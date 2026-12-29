@@ -1,4 +1,5 @@
 use super::*;
+mod native;
 
 const COMMANDS:&[(&str,&str)]=&[
     ("全部选择","all"),("取消选择","none"),("反向选区","inverse"),("重新选择","reselect"),
@@ -52,6 +53,12 @@ pub(super) fn summary(v:&Value)->String{
         "fill"=>format!("{}   {:.0}%",s("color"),n("opacity")*100.),
         "stroke"=>format!("{}   {:.1} px",s("color"),n("width")),
         "resize"=>format!("{:.0} × {:.0} {}",n("width"),n("height"),if s("mode")=="percent"{"%"}else{"px"}),
+        "crop"=>format!("{:.0} × {:.0} px",v["rect"]["w"].as_f64().unwrap_or(0.),v["rect"]["h"].as_f64().unwrap_or(0.)),
+        "scaleContent"=>format!("识别量 {:.0}%  ·  {} 条保护笔迹",v["settings"]["amount"].as_f64().unwrap_or(1.)*100.,
+            v["settings"]["guard"]["marks"].as_array().map_or(0,Vec::len)),
+        "matrix" if v["mesh"].is_object()=>format!("{} × {} 变形网格",v["mesh"]["columns"],v["mesh"]["rows"]),
+        "matrix" if v["quad"].is_array()=>"四角透视".into(),
+        "tone" if v["output"]=="adjustment"=>format!("{}  ·  {:.1}%",short(s("name"),16),n("opacity")*100.),
         "transform"=>format!("X {:.1}   Y {:.1}   {:.1}°",v["params"]["x"].as_f64().unwrap_or(0.),v["params"]["y"].as_f64().unwrap_or(0.),v["params"]["angle"].as_f64().unwrap_or(0.)),
         "filter"=>format!("{} 个效果",size("chain")),
         "layer"|"new"=>v["patch"]["name"].as_str().map(|n|short(n,20)).unwrap_or_else(||format!("{} 项属性",v["patch"].as_object().map_or(0,|p|p.len()))),
@@ -166,7 +173,7 @@ fn filter_controls(ui:&mut Ui,step:&mut Value){
     use mousedraw_filters as fx;
     let mut enabled=step["enabled"].as_bool().unwrap_or(true);
     if ui.checkbox(&mut enabled,"启用此滤镜").changed(){step["enabled"]=enabled.into();}
-    if !step["native"].is_null(){ui.weak("保留录制的专业滤镜参数");}
+    if !step["native"].is_null(){native::effect(ui,&mut step["native"]);}
     else{
         let current=fx::from_key(existing_name(&step["id"]));
         egui::ComboBox::from_id_salt("filter-type").selected_text(current.map_or("选择滤镜",|d|d.name)).show_ui(ui,|ui|{
@@ -257,9 +264,13 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
         "group"=>text(ui,v,"name","名称"),
         "selection"|"region"|"saveSelection"=>{
             choose(ui,v,"mode",&[("replace","替换"),("add","添加"),("subtract","减去"),("intersect","交集")]);
-            if kind=="saveSelection"{text(ui,v,"name","名称");check(ui,v,"replace","替换同名通道");}
+            if kind=="saveSelection"{
+                if v["layerMask"]==true{ui.weak("保存至图层蒙版");}
+                else{text(ui,v,"name","名称");check(ui,v,"replace","替换同名通道");}
+            }
             else if kind=="region"{
                 if v["shape"]!="polygon"{choose(ui,v,"shape",&[("rect","矩形"),("ellipse","椭圆")]);}
+                if v["shape"]=="rect"{number(ui,v,"radius","圆角半径",0.0..=32768.);}
                 check(ui,v,"percent","相对画布百分比");check(ui,v,"antialias","抗锯齿");
                 number(ui,v,"feather","羽化",0.0..=512.);
                 if let Some(points)=v["points"].as_array_mut()&&points.len()==2{
@@ -280,15 +291,54 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
             number(ui,v,"amount","像素",0.1..=512.);
             check(ui,v,"keep","保持画布边界");choose(ui,v,"corner",&[("sharp","直角"),("round","圆角")]);
         }
-        "moveSelection"=>{number(ui,v,"x","水平位移",-65536.0..=65536.);number(ui,v,"y","垂直位移",-65536.0..=65536.);}
+        "moveSelection"=>{
+            number(ui,v,"x","水平位移",-65536.0..=65536.);number(ui,v,"y","垂直位移",-65536.0..=65536.);
+            if !v["sx"].is_null(){
+                number(ui,v,"sx","宽度倍数",-320.0..=320.);number(ui,v,"sy","高度倍数",-320.0..=320.);
+                number(ui,v,"angle","旋转",-360.0..=360.);
+            }
+        }
         "match"=>{
             number(ui,v,"tolerance","容差",0.0..=255.);
             check(ui,v,"connected","只选相邻像素");check(ui,v,"all","取样所有图层");
+            if v["all"]==true{check(ui,v,"visible","包括纸张颜色");}
+            if !v["diagonal"].is_null(){
+                check(ui,v,"diagonal","允许对角相连");check(ui,v,"antialias","抗锯齿");
+                number(ui,v,"sampleRadius","取样半径",0.0..=50.);number(ui,v,"gap","闭合间隙",0.0..=32.);
+            }
         }
         "resize"=>{
             choose(ui,v,"mode",&[("scale","缩放图像"),("fit","适合图像"),("percent","百分比"),("canvas","画布大小"),("crop","裁剪")]);
             number(ui,v,"width","宽度",1.0..=65536.);number(ui,v,"height","高度",1.0..=65536.);
-            if v["mode"]!="percent"{check(ui,v,"preserveDpi","保留分辨率");if v["preserveDpi"]==false{number(ui,v,"dpi","分辨率",1.0..=2400.);}}
+            if v["mode"]!="percent"||v["frame"]==true{
+                check(ui,v,"preserveDpi","保留分辨率");
+                if v["preserveDpi"]!=true{number(ui,v,"dpi","分辨率",1.0..=2400.);}
+            }
+            if v["mode"]!="crop"&&v["mode"]!="canvas"{native::interpolation(ui,v);}
+        }
+        "crop"=>native::canvas(ui,v),
+        "scaleContent" if v["settings"].is_object()=>{
+            let target_mask=v["targetMask"]==true;
+            native::scaling(ui,&mut v["settings"],target_mask);
+        }
+        "matrix"=>{
+            ui.weak(summary(v));native::interpolation(ui,v);
+            if v["selectionOnly"]!=true{check(ui,v,"copy","复制并变换");}
+        }
+        "trim" if v["options"].is_object()=>{
+            let opts=&mut v["options"];
+            choose(ui,opts,"base",&[("transparent","透明像素"),("topLeft","左上像素颜色"),("bottomRight","右下像素颜色")]);
+            check(ui,opts,"current","仅当前图层");number(ui,opts,"threshold","容差",0.0..=255.);
+            number(ui,opts,"padding","留白",0.0..=32768.);
+            if let Some(sides)=opts["sides"].as_array_mut(){
+                ui.horizontal_wrapped(|ui|{
+                    for (flag,key) in sides.iter_mut().zip(["上","右","下","左"]){
+                        let mut on=flag.as_bool().unwrap_or(true);
+                        if ui.checkbox(&mut on,key).changed(){*flag=on.into();}
+                    }
+                });
+            }
+            check(ui,v,"erase","删除裁剪区域外的像素");
         }
         "depth"=>{
             let mut bits=v["bits"].as_u64().unwrap_or(16);
@@ -299,7 +349,11 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
             number(ui,p,"x","水平位移",-65536.0..=65536.);number(ui,p,"y","垂直位移",-65536.0..=65536.);
             number(ui,p,"sx","宽度倍数",-320.0..=320.);number(ui,p,"sy","高度倍数",-320.0..=320.);
             number(ui,p,"angle","角度",-360.0..=360.);number(ui,p,"shear","斜切角度",-89.5..=89.5);
-            check(ui,v,"copy","复制并变换");
+            if !p["pivotX"].is_null(){
+                number(ui,p,"pivotX","参考点 X",-16.0..=16.);number(ui,p,"pivotY","参考点 Y",-16.0..=16.);
+            }
+            native::interpolation(ui,v);
+            if v["selectionOnly"]!=true{check(ui,v,"copy","复制并变换");}
         }
         "filter"=>{
             choose(ui,v,"output",&[("pixels","应用到像素"),("layer","新建图层"),("stack","添加到滤镜组"),("replace","替换滤镜组"),
@@ -313,6 +367,7 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
         }
         "auto"=>choose(ui,v,"id",&[("tone","自动色调"),("color","自动颜色"),("contrast","自动对比度"),("desaturate","去色")]),
         "tone"=>{
+            if v["native"].is_object(){native::adjustment(ui,&mut v["native"]);}
             opacity(ui,v,"opacity","强度");
             if v["output"]=="adjustment"{
                 check(ui,v,"clip","剪贴至下方图层");
@@ -321,7 +376,7 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
             }
             if v["edit"]!=true{check(ui,v,"selection","限制在选区内");}
         }
-        "paint"=>{ui.weak(summary(v));check(ui,v,"relative","随画布缩放笔迹");}
+        "paint"=>native::paint(ui,v),
         _=>{ui.label(summary(v));}
     }
 }

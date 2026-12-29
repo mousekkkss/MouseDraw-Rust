@@ -41,7 +41,7 @@ pub fn draw(size:Coord,depth:Depth,spec:&Spec,pattern:Option<&Tiles>,w:&mut Work
     let map=spec.basis()?;
     let (repeat_x,repeat_y)=match &source.field{
         Field::Solid(_)=>(true,true),
-        Field::Ramp(_) if spec.kind==Kind::Linear||spec.kind==Kind::Reflected=>(map.du[0]==0.,map.du[1]==0.),
+        Field::Ramp(_) if spec.perspective.is_none()&&(spec.kind==Kind::Linear||spec.kind==Kind::Reflected)=>(map.du[0]==0.,map.du[1]==0.),
         _=>(false,false),
     };
     for ty in 0..size[1].div_ceil(EDGE){

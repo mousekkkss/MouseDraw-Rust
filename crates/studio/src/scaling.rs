@@ -41,12 +41,14 @@ struct Session{
     zoom:f32,pan:Vec2,screen:Rect,paper:Rect,drag:Option<Drag>,pen:Option<u64>,hover:Option<Pos2>,
     images:Option<Images>,at:Option<f64>,preview:Option<Ticket<preview::Buffers>>,
     final_job:Option<Ticket<Document>>,progress:Arc<AtomicU32>,error:String,
+    #[cfg(test)] bounds:[Rect;10],
 }
 impl Session{
     fn new(target:Target,setup:Setup)->Self{
         let q=setup.start();
         let size=(setup.size[0].max(setup.size[1])as f32*0.055).round().clamp(3.,4096.);
         Self{target,setup,q,undo:vec![],redo:vec![],before:None,tab:Tab::Size,tool:Tool::Resize,
+            #[cfg(test)] bounds:[Rect::NOTHING;10],
             percent:true,snap:true,centered:false,pressure:true,size,opacity:1.,overlay:0.61,
             grid:false,compare:false,focus:false,zoom:1.,pan:Vec2::ZERO,screen:Rect::NOTHING,paper:Rect::NOTHING,
             drag:None,pen:None,hover:None,images:None,at:Some(0.),preview:None,final_job:None,

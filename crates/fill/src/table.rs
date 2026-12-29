@@ -155,23 +155,24 @@ impl Field{
             du:map.du[0].hypot(map.du[1]),dv:map.dv[0].hypot(map.dv[1])})
     }
     pub(super)fn sample(&self,p:Point,depth:Depth,pixel:f64)->Color{
-        let [u,v]=self.map.uv(p);
-        let [sx,sy]=self.map.du;let [tx,ty]=self.map.dv;
+        let ([u,v],map)=self.map.local(p);
+        let [sx,sy]=map.du;let [tx,ty]=map.dv;
+        let (du,dv)=if map.weights==[1.;2]{(self.du,self.dv)}else{(sx.hypot(sy),tx.hypot(ty))};
         let (coord,width)=match self.kind{
-            Kind::Linear=>(u,self.du),
-            Kind::Reflected=>(u.abs(),self.du),
+            Kind::Linear=>(u,du),
+            Kind::Reflected=>(u.abs(),du),
             Kind::Diamond=>{
                 let s=if u*v<0.{-1.}else{1.};
                 (u.abs()+v.abs(),(sx+s*tx).hypot(sy+s*ty))
             }
             Kind::Radial=>{
                 let r=(u*u+v*v).sqrt();
-                let footprint=if r>1e-9{(u*sx+v*tx).hypot(u*sy+v*ty)/r}else{self.du.max(self.dv)};
+                let footprint=if r>1e-9{(u*sx+v*tx).hypot(u*sy+v*ty)/r}else{du.max(dv)};
                 (r,footprint)
             }
             Kind::Angle=>{
                 let tau=std::f64::consts::TAU;
-                let width=(self.du.max(self.dv)/(tau*(u*u+v*v).sqrt())).min(1.);
+                let width=(du.max(dv)/(tau*(u*u+v*v).sqrt())).min(1.);
                 ((-v).atan2(u)/tau,width)
             }
         };

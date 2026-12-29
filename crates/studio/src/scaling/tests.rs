@@ -79,13 +79,27 @@ fn stale_or_cancelled_work_cannot_replace_current_drawing(){
 #[test]
 fn responsive_controls_do_not_change_the_document(){
     let mut d=desk();let old=d.editor.revision();
-    for (i,size) in [[1180,720],[380,740],[772,416]].into_iter().enumerate(){
+    for (i,size) in [[1390,874],[805,1200],[1180,720],[380,740],[772,416]].into_iter().enumerate(){
         d.size=size;
-        for j in 0..3{
+        for j in 0..4{
             let _=d.run(Duration::from_millis((i*100+j*15) as u64));
         }
         let session=d.scaling.dialog.as_ref().unwrap();
-        assert!(session.screen.is_positive());assert!(session.paper.is_positive());
+        let screen=d.context.screen_rect().expand(1.);
+        let [window,title,close,toolbar,board,nav,inspector,footer,cancel,confirm]=session.bounds;
+        assert!(window.is_positive()&&screen.contains_rect(window),"size={size:?} {screen:?} {window:?}");
+        for (key,area) in [("title",title),("close",close),("tools",toolbar),("board",board),("nav",nav),
+            ("inspector",inspector),("footer",footer),("cancel",cancel),("confirm",confirm)]{
+            assert!(area.is_positive()&&window.expand(1.).contains_rect(area),"size={size:?} {key}={area:?} {window:?}");
+        }
+        assert!(title.right()<=close.left()&&title.bottom()<=toolbar.top());
+        assert!(board.top()>=toolbar.bottom()&&board.bottom()<=nav.top());
+        assert!(!board.intersects(inspector)&&!nav.intersects(inspector));
+        assert!(inspector.bottom()<=footer.top()&&nav.bottom()<=footer.top());
+        assert!(footer.contains_rect(cancel)&&footer.contains_rect(confirm));
+        assert!(cancel.right()<=confirm.left()&&cancel.height()>=32.&&confirm.height()>=32.);
+        assert!(session.screen.is_positive()&&board.expand(1.).contains_rect(session.screen));
+        assert!(session.paper.is_positive()&&board.expand(1.).contains_rect(session.paper));
     }
     assert!(d.scale_cancel());assert_eq!(d.editor.revision(),old);
 }

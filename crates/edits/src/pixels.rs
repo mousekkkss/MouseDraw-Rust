@@ -17,7 +17,7 @@ impl Pass{
 fn luminance([r,g,b,_]:Color)->u16{
     ((u32::from(r)*299+u32::from(g)*587+u32::from(b)*114+500)/1000) as u16
 }
-fn over(original:Color,pass:Pass,strength:u16,mask:bool,x:u32,y:u32)->Color{
+pub(crate) fn over(original:Color,pass:Pass,strength:u16,mask:bool,x:u32,y:u32)->Color{
     if strength==0{return original;}
     match pass.paint{
         Paint::Clear=>{

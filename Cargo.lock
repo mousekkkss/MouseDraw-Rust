@@ -1747,6 +1747,7 @@ dependencies = [
  "base64",
  "flate2",
  "mousedraw-canvas",
+ "mousedraw-fill",
  "mousedraw-filters",
  "mousedraw-guides",
  "mousedraw-mds",
@@ -1779,6 +1780,20 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "mousedraw-fill"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "base64",
+ "flate2",
+ "mousedraw-canvas",
+ "mousedraw-ramp",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1979,6 +1994,7 @@ dependencies = [
  "flate2",
  "image",
  "mousedraw-canvas",
+ "mousedraw-fill",
  "mousedraw-filters",
  "mousedraw-mds",
  "mousedraw-paths",
@@ -1987,6 +2003,13 @@ dependencies = [
  "mousedraw-workset",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "mousedraw-ramp"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -2035,6 +2058,7 @@ dependencies = [
  "mousedraw-delta",
  "mousedraw-edits",
  "mousedraw-exchange",
+ "mousedraw-fill",
  "mousedraw-filters",
  "mousedraw-gallery",
  "mousedraw-guides",

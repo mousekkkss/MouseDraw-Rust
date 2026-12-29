@@ -54,12 +54,13 @@ pub struct Spec{
     #[serde(default)]pub dither:bool,
     #[serde(default)]pub spread:Spread,
     #[serde(skip_serializing_if="Option::is_none")]pub fill:Option<Material>,
+    #[serde(skip_serializing_if="Option::is_none")]pub perspective:Option<[f64;2]>,
 }
 impl Spec{
     pub fn new(size:Coord,ramp:Ramp)->Self{
         let [w,h]=size.map(|v|v as f64);
         let a=Point{x:0.,y:h/2.};
-        Self{kind:Kind::Linear,start:a,end:a.translated(w,0.),axis:a.translated(0.,w),ramp,reverse:false,dither:true,spread:Spread::Clamp,fill:None}
+        Self{kind:Kind::Linear,start:a,end:a.translated(w,0.),axis:a.translated(0.,w),ramp,reverse:false,dither:true,spread:Spread::Clamp,fill:None,perspective:None}
     }
     pub fn solid(rgb:[u16;3])->Self{
         let color=hex(rgb);
@@ -114,6 +115,34 @@ impl Spec{
         let (sin,cos)=degrees.to_radians().sin_cos();
         self.set_line(self.start,self.start.translated(length*cos,-length*sin),None)
     }
+    /// Compose the two projective edge weights with a homogeneous map.
+    /// A third anchor preserves shear, reflection and nonuniform scale.
+    pub fn project(&mut self,m:[f64;9])->Result<()>{
+        let [a,b,c,d,e,f,g,h,i]=m;
+        let project=|p:Point|->Result<(Point,f64)>{
+            let z=g*p.x+h*p.y+i;
+            if z.abs()<1e-10{return Err("变换使填充控制点落在无穷远处".into());}
+            Ok((Point{x:(a*p.x+b*p.y+c)/z,y:(d*p.x+e*p.y+f)/z},z))
+        };
+        let (start,z)=project(self.start)?;
+        let (end,x)=project(self.end)?;
+        let (axis,y)=project(self.axis)?;
+        let [u,v]=self.perspective.unwrap_or([1.;2]);
+        let weights=[u*x/z,v*y/z];
+        let mut next=self.clone();
+        next.perspective=(weights!=[1.;2]).then_some(weights);
+        next.start=start;next.end=end;next.axis=axis;
+        next.basis()?;
+        *self=next;Ok(())
+    }
+    pub fn uv(&self,point:Point)->Result<[f64;2]>{Ok(self.basis()?.uv(point))}
+    pub fn location(&self,u:f64,v:f64)->Point{
+        let [a,b]=self.perspective.unwrap_or([1.;2]);
+        let z=1.+u*(a-1.)+v*(b-1.);
+        let k=if z.abs()<1e-10{0.}else{1./z};
+        self.start.translated((self.end.x-self.start.x)*a*u*k+(self.axis.x-self.start.x)*b*v*k,
+            (self.end.y-self.start.y)*a*u*k+(self.axis.y-self.start.y)*b*v*k)
+    }
     fn basis(&self)->Result<Basis>{
         let a=self.start;let b=self.end;let c=self.axis;
         let (x,y)=(b.x-a.x,b.y-a.y);let (s,t)=(c.x-a.x,c.y-a.y);
@@ -121,15 +150,27 @@ impl Spec{
         if !a.check()||!b.check()||!c.check()||det.abs()<1e-12||a.distance(b)<1e-7||self.aspect().0.abs()<1e-12{
             return Err("填充范围太小或两个方向重合".into())
         }
-        Ok(Basis{start:a,du:[t/det,-s/det],dv:[-y/det,x/det]})
+        let weights=self.perspective.unwrap_or([1.;2]);
+        if weights.iter().any(|v|!v.is_finite()||v.abs()<1e-10||v.abs()>1e10){return Err("填充透视轴已退化".into());}
+        Ok(Basis{start:a,du:[t/det,-s/det],dv:[-y/det,x/det],weights})
     }
 }
 #[derive(Clone,Copy)]
-struct Basis{start:Point,du:[f64;2],dv:[f64;2]}
+struct Basis{start:Point,du:[f64;2],dv:[f64;2],weights:[f64;2]}
 impl Basis{
     #[inline]
-    fn uv(self,p:Point)->[f64;2]{
+    fn local(self,p:Point)->([f64;2],Self){
         let (x,y)=(p.x-self.start.x,p.y-self.start.y);
-        [x*self.du[0]+y*self.du[1],x*self.dv[0]+y*self.dv[1]]
+        let u=x*self.du[0]+y*self.du[1];let v=x*self.dv[0]+y*self.dv[1];
+        if self.weights==[1.;2]{return ([u,v],self);}
+        let [a,b]=self.weights.map(f64::recip);
+        let z=1.+(a-1.)*u+(b-1.)*v;
+        let iz=if z.abs()<1e-10{1e10f64.copysign(z)}else{z.recip()};
+        let (u,v)=(u*a*iz,v*b*iz);
+        let grad=|i:usize|self.du[i]*(a-1.)+self.dv[i]*(b-1.);
+        let du=std::array::from_fn(|i|(a*self.du[i]-u*grad(i))*iz);
+        let dv=std::array::from_fn(|i|(b*self.dv[i]-v*grad(i))*iz);
+        ([u,v],Self{du,dv,..self})
     }
+    fn uv(self,p:Point)->[f64;2]{self.local(p).0}
 }

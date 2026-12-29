@@ -255,7 +255,7 @@ pub fn replace_base(d:&mut Document,id:LayerId,pixels:Tiles,budget:usize,ctx:&Co
 pub fn edit_source(d:&mut Document)->Result<(),String>{
     let l=d.active_layer();
     if l.lock_pixels||!d.editable(l.id)||d.edit_mask{return Err(LOCKED.into())}
-    if effect::smart(l)||effect::vector(l){return Err("请使用对象的编辑内容命令修改原稿".into())}
+    if effect::smart(l)||effect::vector(l)||effect::gradient(l){return Err("请使用对象的编辑内容命令修改原稿".into())}
     let mut stack=Stack::read(d,l.id)?.ok_or("此图层没有可编辑滤镜")?;
     if stack.editing{return Err("正在编辑滤镜原图".into())}
     stack.editing=true;

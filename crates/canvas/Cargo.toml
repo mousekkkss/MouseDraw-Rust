@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-style = { path = "../style" }
 mousedraw-tone = { path = "../tone" }
 mousedraw-ink = { path = "../ink" }
 serde_json = "1"

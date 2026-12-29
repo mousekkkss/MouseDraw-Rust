@@ -1,6 +1,7 @@
 use super::*;
 use lucide_icons::Icon;
 use egui::{RichText,Stroke};
+use crate::dock::chrome::section;
 
 fn icon(ui:&mut Ui,symbol:Icon,title:&str,selected:bool)->bool{
     let side=if ui.ctx().screen_rect().width()<670.{33.}else{29.};
@@ -13,11 +14,14 @@ fn heading(ui:&mut Ui,label:&str){ui.add_space(4.);ui.strong(label);}
 impl Session{
     fn top(&mut self,ui:&mut Ui,now:f64,narrow:bool)->bool{
         let c=widgets::color(ui);
-        ui.horizontal(|ui|{
-            ui.strong("内容识别缩放");
+        ui.horizontal_centered(|ui|{
+            let title=ui.strong("内容识别缩放");
+            #[cfg(test)] {self.bounds[1]=title.rect;}
+            let _=title;
             if !narrow{ui.weak("Content-Aware Scale");}
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                let close=icon(ui,Icon::X,"取消",false);
+                let close=widgets::icon(ui,Icon::X,"取消",false,33.);
+                #[cfg(test)] {self.bounds[2]=close.rect;}
                 if icon(ui,Icon::RotateCcw,"重置缩放参数",false){
                     let old=std::mem::replace(&mut self.q,self.setup.start());
                     self.push(old,now);self.zoom=1.;self.pan=Vec2::ZERO;
@@ -27,12 +31,12 @@ impl Session{
                 if !narrow{
                     ui.colored_label(c.sub,format!("{} × {} px",self.setup.size[0],self.setup.size[1]));
                 }
-                close
+                close.clicked()
             }).inner
         }).inner
     }
     fn toolbar(&mut self,ui:&mut Ui,narrow:bool){
-        ui.horizontal_wrapped(|ui|{
+        ui.horizontal_centered(|ui|{
             for (tool,label) in [(Tool::Resize,"缩放"),(Tool::Brush(Pen::Protect),"保护"),(Tool::Brush(Pen::Reduce),"优先调整"),(Tool::Brush(Pen::Erase),"擦除")]{
                 if ui.selectable_label(self.tool==tool,label).clicked(){
                     self.tool=tool;self.compare=false;
@@ -48,7 +52,7 @@ impl Session{
         });
     }
     fn navigation(&mut self,ui:&mut Ui,narrow:bool){
-        ui.horizontal(|ui|{
+        ui.horizontal_centered(|ui|{
             if icon(ui,Icon::Minus,"缩小预览",false){self.magnify(0.8,self.screen.center());}
             let ratio=self.paper.width()/self.setup.size[0]as f32*100.;
             ui.label(format!("{ratio:.1}%"));
@@ -209,34 +213,91 @@ impl Session{
         if !ui.input(|i|i.pointer.any_down())&&let Some(old)=self.before.take(){self.push(old,now);}
     }
 
-    fn body(&mut self,ui:&mut Ui,now:f64,height:f32,narrow:bool){
-        let width=ui.available_width();
-        if narrow{
-            let preview=(height*0.49).clamp(106.,330.);
-            self.canvas(ui,vec2(width,preview),now);
-            self.navigation(ui,true);
-            let controls=(height-preview-45.).max(68.);
-            egui::ScrollArea::vertical().id_salt("scale-phone-controls").max_height(controls).min_scrolled_height(controls)
-                .auto_shrink([false,false]).show(ui,|ui|self.controls(ui,now));
+    // A modal can offer a very large available height while it is measuring.
+    // Reserve the frame once. Children are clipped to their own rectangles and
+    // never enlarge the parent by requesting all of the remaining space.
+    fn frame(&mut self,ui:&mut Ui,d:&Desk,size:Vec2)->Option<bool>{
+        let c=widgets::color(ui);
+        let r=ui.allocate_exact_size(size,egui::Sense::hover()).0;
+        let portrait=r.height()>466.&&(r.width()<711.||r.width()<r.height()*0.92);
+        let compact=portrait||r.width()<788.;
+        let short=r.height()<378.;
+        let header=Rect::from_min_size(r.min,vec2(r.width(),if short{36.}else{42.}));
+        let footer=Rect::from_min_max(pos2(r.left(),r.bottom()-if short{41.}else{49.}),r.max);
+        let inside=r.shrink2(vec2(9.,0.));
+        ui.painter().hline(r.x_range(),header.bottom(),Stroke::new(1.,c.edge));
+        ui.painter().hline(r.x_range(),footer.top(),Stroke::new(1.,c.edge));
+        let mut top=section(ui,"scale-heading",header.shrink2(vec2(9.,1.)));
+        top.spacing_mut().item_spacing.x=if r.width()<366.{1.}else{4.};
+        let mut close=self.top(&mut top,d.now,compact);
+        let strip=Rect::from_min_max(pos2(inside.left(),header.bottom()+2.),pos2(inside.right(),header.bottom()+40.));
+        let mut tools=section(ui,"scale-tools",strip);
+        tools.spacing_mut().item_spacing.x=3.;
+        egui::ScrollArea::horizontal().id_salt("scale-tool-scroll").show(&mut tools,|ui|self.toolbar(ui,compact));
+        let mut board=Rect::from_min_max(pos2(inside.left(),strip.bottom()+2.),pos2(inside.right(),footer.top()-5.));
+        let mut inspector=board;
+        if portrait{
+            let h=(board.height()*0.42).clamp(132.,430.);
+            inspector.min.y=board.bottom()-h;
+            board.max.y=inspector.top()-8.;
+            ui.painter().hline(inspector.x_range(),inspector.top()-4.,Stroke::new(1.,c.edge));
         }else{
-            let control_width=(width*0.31).clamp(248.,314.);
-            let left=(width-control_width-16.).max(160.);
-            ui.horizontal_top(|ui|{
-                ui.allocate_ui(vec2(left,height),|ui|{
-                    ui.vertical(|ui|{
-                        self.canvas(ui,vec2(left,height-42.),now);
-                        self.navigation(ui,false);
-                    });
-                });
-                ui.separator();
-                ui.allocate_ui(vec2(control_width,height),|ui|{
-                    ui.vertical(|ui|{
-                        egui::ScrollArea::vertical().id_salt("scale-controls").max_height(height).min_scrolled_height(height)
-                            .auto_shrink([false,false]).show(ui,|ui|self.controls(ui,now));
-                    });
-                });
+            let width=if compact{(board.width()*0.41).clamp(154.,280.)}else{(board.width()*0.31).clamp(268.,332.)};
+            inspector.min.x=board.right()-width;
+            board.max.x=inspector.left()-18.;
+            ui.painter().vline(inspector.left()-9.,inspector.y_range(),Stroke::new(1.,c.edge));
+        }
+        let mut viewport=board;
+        viewport.max.y-=if short{34.}else{39.};
+        let navigation=Rect::from_min_max(pos2(board.left(),viewport.bottom()+1.),board.max);
+        let mut canvas=section(ui,"scale-viewport",viewport);
+        self.canvas(&mut canvas,viewport.size(),d.now);
+        let mut nav=section(ui,"scale-navigation",navigation);
+        nav.spacing_mut().item_spacing.x=3.;
+        egui::ScrollArea::horizontal().id_salt("scale-view-scroll").show(&mut nav,|ui|self.navigation(ui,board.width()<415.));
+        let mut controls=section(ui,"scale-inspector",inspector);
+        controls.spacing_mut().item_spacing=vec2(5.,5.);
+        controls.spacing_mut().interact_size.y=if d.android||portrait{32.}else{27.};
+        egui::ScrollArea::vertical().id_salt(("scale-inspector-scroll",self.tab as u8))
+            .auto_shrink([false,false]).min_scrolled_height(12.).show(&mut controls,|ui|self.controls(ui,d.now));
+        let issue=self.q.check(&self.setup).err();
+        let status=issue.as_deref().unwrap_or(&self.error);
+        let can=issue.is_none()&&(self.q.changed()||self.q.save_channel)&&self.drag.is_none();
+        if !status.is_empty(){
+            let warning=Rect::from_min_max(pos2(viewport.left()+3.,viewport.bottom()-30.),viewport.max-vec2(3.,3.));
+            ui.painter().rect_filled(warning,4.,c.pink);
+            let mut message=section(ui,"scale-warning",warning.shrink2(vec2(4.,0.)));
+            message.horizontal_centered(|ui|{
+                ui.add(egui::Label::new(RichText::new(status).color(c.accent)).truncate()).on_hover_text(status);
             });
         }
+        let mut actions=section(ui,"scale-footer",footer.shrink2(vec2(9.,1.)));
+        let (cancel,confirm)=actions.horizontal_centered(|ui|{
+            ui.spacing_mut().item_spacing.x=6.;
+            if !self.setup.mask&&footer.width()>305.{
+                ui.add_enabled(!self.setup.copy_required,egui::Checkbox::new(&mut self.q.copy,"新建缩放副本"));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                let ok=egui::Button::new(RichText::new("确定").strong().color(c.accent)).fill(c.pink).min_size(vec2(78.,34.));
+                let confirm=ui.add_enabled(can,ok);
+                let cancel=ui.add_sized([70.,34.],egui::Button::new("取消"));
+                (cancel,confirm)
+            }).inner
+        }).inner;
+        #[cfg(test)] {
+            self.bounds[0]=r;
+            self.bounds[3]=strip;
+            self.bounds[4]=viewport;
+            self.bounds[5]=navigation;
+            self.bounds[6]=inspector;
+            self.bounds[7]=footer;
+            self.bounds[8]=cancel.rect;
+            self.bounds[9]=confirm.rect;
+        }
+        close|=cancel.clicked();
+        if close{return Some(false);}
+        let enter=can&&!ui.ctx().wants_keyboard_input()&&ui.input(|i|i.key_pressed(Key::Enter));
+        (confirm.clicked()||enter).then_some(true)
     }
     pub(super) fn show(&mut self,d:&Desk,ctx:&Context)->Option<bool>{
         if self.final_job.is_some(){
@@ -248,40 +309,13 @@ impl Session{
             });
             return (dialog.inner||dialog.should_close()).then_some(false)
         }
-        let screen=ctx.screen_rect();
-        let narrow=screen.width()<716.;
-        let rect_height=(screen.height()-if narrow{223.}else{197.}).clamp(210.,667.);
-        let dialog=egui::Modal::new("content-scale".into()).show(ctx,|ui|{
-            ui.set_width((screen.width()-44.).clamp(248.,1120.));
-            ui.spacing_mut().item_spacing=vec2(5.,5.);
-            ui.spacing_mut().interact_size.y=if narrow{31.}else{27.};
-            if self.top(ui,d.now,narrow){return Some(false);}
-            ui.separator();
-            self.toolbar(ui,narrow);
-            if screen.height()<452.{
-                egui::ScrollArea::vertical().max_height((screen.height()-185.).max(98.)).show(ui,|ui|self.body(ui,d.now,rect_height,narrow));
-            }else{self.body(ui,d.now,rect_height,narrow);}
-            ui.separator();
-            let issue=self.q.check(&self.setup).err();
-            let status=issue.as_deref().unwrap_or(&self.error);
-            if !status.is_empty(){
-                ui.add(egui::Label::new(RichText::new(status).color(widgets::color(ui).accent)).truncate()).on_hover_text(status);
-            }
-            let can=issue.is_none()&&(self.q.changed()||self.q.save_channel)&&self.drag.is_none();
-            let mut control=None;
-            ui.horizontal_wrapped(|ui|{
-                if !self.setup.mask{
-                    ui.add_enabled(!self.setup.copy_required,egui::Checkbox::new(&mut self.q.copy,"新建缩放副本"));
-                }
-                ui.add_space((ui.available_width()-165.).max(0.));
-                if ui.add_sized([69.,32.],egui::Button::new("取消")).clicked(){control=Some(false);}
-                let c=widgets::color(ui);
-                let ok=egui::Button::new(RichText::new("确定").strong().color(c.accent)).fill(c.pink).min_size(vec2(72.,32.));
-                if ui.add_enabled(can,ok).clicked(){control=Some(true);}
-            });
-            if can&&!ctx.wants_keyboard_input()&&ctx.input(|i|i.key_pressed(Key::Enter)){control=Some(true);}
-            control
-        });
+        let screen=ctx.screen_rect().size();
+        let max_height=if screen.y>screen.x*1.1{1150.}else{846.};
+        let size=(screen-vec2(16.,16.)).min(vec2(1140.,max_height)).max(vec2(266.,250.));
+        let chrome=crate::dock::chrome::Chrome::from_visuals(&ctx.style().visuals);
+        let dialog=egui::Modal::new("content-scale".into())
+            .frame(egui::Frame::new().fill(chrome.sheet).corner_radius(9.))
+            .show(ctx,|ui|self.frame(ui,d,size));
         if dialog.should_close(){return Some(false);}
         if dialog.inner==Some(true)&&let Err(e)=self.apply(d){self.error=e;}
         dialog.inner

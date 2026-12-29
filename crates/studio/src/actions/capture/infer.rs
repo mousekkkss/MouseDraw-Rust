@@ -70,7 +70,6 @@ pub(super) fn step(d:&Desk,code:u16,before:&Document,label:&str)->Option<Step>{
         }
         56|57=>json!({"kind":"transform","method":"pixel","params":{"sx":if code==56{-1}else{1},"sy":if code==57{-1}else{1},"angle":0,"shear":0,"x":0,"y":0}}),
         58|59=>json!({"kind":"depth","bits":if code==58{8}else{16}}),
-        60|61=>json!({"kind":"resize","mode":if code==61{"canvas"}else{"scale"},"width":doc.width,"height":doc.height,"dpi":doc.dpi}),
         74..=77=>json!({"kind":"auto","id":(["tone","contrast","color","desaturate"][(code-74)as usize])}),
         121=>json!({"kind":"group","name":active.name}),
         190=>json!({"kind":"selection","source":"layer","mode":"replace"}),

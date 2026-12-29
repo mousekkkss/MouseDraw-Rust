@@ -198,7 +198,14 @@ impl TileField{
     pub(super) fn sample(&self,p:Point)->Color{
         let [u,v]=self.map.uv(p);
         let offset=if self.smooth{0.5}else{0.};
-        let x=u*self.image.width as f64-offset;let y=v*self.image.height as f64-offset;
+        // An exact input pixel centre can miss the integer by one ULP
+        // after normalising an odd tile size. Exclude that spurious tap,
+        // including its hidden RGB on a disabled repeat axis.
+        let aligned=|x:f64|{
+            let nearest=x.round();
+            if (x-nearest).abs()<=(8.*f64::EPSILON*x.abs().max(1.)).min(1e-8){nearest}else{x}
+        };
+        let x=aligned(u*self.image.width as f64-offset);let y=aligned(v*self.image.height as f64-offset);
         if x.abs()>9e15||y.abs()>9e15{return CLEAR;}
         let i=x.floor()as i64;let j=y.floor()as i64;
         let a=self.cell(i,j);
