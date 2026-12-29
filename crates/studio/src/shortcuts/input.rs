@@ -87,6 +87,7 @@ impl Desk {
     pub(super) fn other_shortcut_modal(&self) -> bool {
         self.lan.open
             || self.filters.modal()
+            || self.edits.modal()
             || self.projects.modal()
             || self.close
             || self.catalogue.studio

@@ -170,6 +170,9 @@ impl Desk {
         self.dock.layers = layers;
         handled
     }
+    pub fn selected_layers(&self)->Vec<u64>{
+        self.dock.layers.selected_layers(self.editor.doc())
+    }
     pub fn layer_menu(&mut self, ui: &mut Ui) {
         let mut layers = std::mem::take(&mut self.dock.layers);
         layers.menu(ui, self);

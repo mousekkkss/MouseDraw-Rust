@@ -41,13 +41,52 @@ static TABLE:&[FilterDef]=&[
     FilterDef{code:15,key:"sepia",family:"本地计算",group:"色调调整",name:"怀旧棕褐",params:&[p!("强度",0,100,50)]},
     FilterDef{code:16,key:"auto",family:"本地计算",group:"色调调整",name:"自动对比度",params:&[]},
     FilterDef{code:17,key:"equal",family:"本地计算",group:"色调调整",name:"直方图均衡化",params:&[]},
+    FilterDef{code:18,key:"blur",family:"本地计算",group:"模糊与锐化",name:"高斯模糊",params:&[p!("半径",0.1,100,4,0.1)]},
+    FilterDef{code:19,key:"box",family:"本地计算",group:"模糊与锐化",name:"方框模糊",params:&[p!("半径",1,100,8)]},
+    FilterDef{code:20,key:"motion",family:"本地计算",group:"模糊与锐化",name:"动感模糊",params:&[p!("距离",1,160,26),p!("角度",-180,180,0)]},
+    FilterDef{code:21,key:"zoom",family:"本地计算",group:"模糊与锐化",name:"径向缩放模糊",params:&[p!("强度",1,100,15),p!("中心X",0,100,50),p!("中心Y",0,100,50)]},
+    FilterDef{code:22,key:"spin",family:"本地计算",group:"模糊与锐化",name:"旋转模糊",params:&[p!("角度",0.1,45,5,0.1)]},
+    FilterDef{code:23,key:"surface",family:"本地计算",group:"模糊与锐化",name:"表面模糊",params:&[p!("半径",1,8,3),p!("阈值",1,128,28)]},
+    FilterDef{code:24,key:"unsharp",family:"本地计算",group:"模糊与锐化",name:"USM 锐化",params:&[p!("数量",0,400,90),p!("半径",0.3,16,2,0.1),p!("阈值",0,100,2)]},
+    FilterDef{code:25,key:"sharpen",family:"本地计算",group:"模糊与锐化",name:"锐化",params:&[p!("强度",0,100,50)]},
+    FilterDef{code:26,key:"highpass",family:"本地计算",group:"模糊与锐化",name:"高反差保留",params:&[p!("半径",1,100,8)]},
+    FilterDef{code:27,key:"denoise",family:"本地计算",group:"模糊与锐化",name:"中间值降噪",params:&[p!("半径",1,4,1)]},
+    FilterDef{code:28,key:"dilate",family:"本地计算",group:"模糊与锐化",name:"最大值",params:&[p!("半径",1,10,2)]},
+    FilterDef{code:29,key:"erode",family:"本地计算",group:"模糊与锐化",name:"最小值",params:&[p!("半径",1,10,2)]},
+    FilterDef{code:30,key:"edge",family:"本地计算",group:"插画与风格",name:"查找边缘",params:&[p!("灵敏度",1,200,60)]},
+    FilterDef{code:31,key:"sketch",family:"本地计算",group:"插画与风格",name:"铅笔素描",params:&[p!("半径",1,100,8)]},
+    FilterDef{code:32,key:"emboss",family:"本地计算",group:"插画与风格",name:"浮雕",params:&[p!("深度",1,10,2),p!("角度",-180,180,0)]},
+    FilterDef{code:33,key:"comic",family:"本地计算",group:"插画与风格",name:"漫画网点",params:&[p!("点距",3,48,12),p!("角度",-90,90,35),p!("对比度",0.2,2,1,0.1)]},
+    FilterDef{code:34,key:"mosaic",family:"本地计算",group:"插画与风格",name:"马赛克",params:&[p!("块大小",2,128,16)]},
+    FilterDef{code:35,key:"noise",family:"本地计算",group:"插画与风格",name:"添加杂色",params:&[p!("数量",0,100,12),p!("单色",0,1,1)]},
+    FilterDef{code:36,key:"rgb",family:"本地计算",group:"插画与风格",name:"色差偏移",params:&[p!("距离",-40,40,5),p!("角度",-180,180,0)]},
+    FilterDef{code:37,key:"vignette",family:"本地计算",group:"插画与风格",name:"暗角",params:&[p!("强度",0,100,50),p!("范围",0,100,52)]},
+    FilterDef{code:38,key:"glow",family:"本地计算",group:"插画与风格",name:"柔光辉光",params:&[p!("不透明度",0,100,45),p!("半径",1,100,8),p!("亮度阈值",0,255,110)]},
+    FilterDef{code:39,key:"bloom",family:"本地计算",group:"插画与风格",name:"梦幻柔焦",params:&[p!("强度",0,100,50),p!("半径",1,100,8)]},
+    FilterDef{code:40,key:"halftone",family:"本地计算",group:"插画与风格",name:"彩色半调",params:&[p!("点距",2,40,8),p!("角度",-180,180,0)]},
+    FilterDef{code:41,key:"grid",family:"本地计算",group:"插画与风格",name:"像素栅格",params:&[p!("间隔",2,100,10),p!("浓度",0,100,30)]},
+    FilterDef{code:42,key:"line",family:"本地计算",group:"插画与风格",name:"提取线稿",params:&[p!("白场",1,255,244),p!("黑场",0,254,35)]},
+    FilterDef{code:43,key:"matte",family:"本地计算",group:"插画与风格",name:"去除指定颜色",params:&[p!("容差",0,255,35),p!("过渡",1,128,18)]},
+    FilterDef{code:44,key:"swirl",family:"本地计算",group:"扭曲与位移",name:"旋转扭曲",params:&[p!("角度",-720,720,100),p!("半径",1,140,85)]},
+    FilterDef{code:45,key:"pinch",family:"本地计算",group:"扭曲与位移",name:"挤压 / 膨胀",params:&[p!("强度",-90,90,35)]},
+    FilterDef{code:46,key:"wave",family:"本地计算",group:"扭曲与位移",name:"波浪",params:&[p!("振幅",0,100,12),p!("波长",4,300,70),p!("方向",0,1,0)]},
+    FilterDef{code:47,key:"ripple",family:"本地计算",group:"扭曲与位移",name:"水波纹",params:&[p!("振幅",0,64,6),p!("波长",4,180,34)]},
+    FilterDef{code:48,key:"offset",family:"本地计算",group:"扭曲与位移",name:"循环位移",params:&[p!("水平%",-100,100,50),p!("垂直%",-100,100,50)]},
+    FilterDef{code:49,key:"mirror",family:"本地计算",group:"扭曲与位移",name:"镜像拼合",params:&[p!("镜像方向",0,3,0)]},
 ];
 pub fn catalog()->&'static [FilterDef]{ TABLE }
 pub fn definition(code:u16)->Option<&'static FilterDef>{
     TABLE.get(code.checked_sub(1)? as usize).filter(|d|d.code==code)
 }
 pub fn from_key(key:&str)->Option<&'static FilterDef>{TABLE.iter().find(|d|d.key==key)}
-pub fn options(_code:u16,_slot:usize)->Option<&'static [&'static str]>{None}
+pub fn options(code:u16,slot:usize)->Option<&'static [&'static str]>{
+    match (code,slot){
+        (35,1)=>Some(&[]),
+        (46,2)=>Some(&["横向","纵向"]),
+        (49,0)=>Some(&["左侧映到右侧","右侧映到左侧","上侧映到下侧","下侧映到上侧"]),
+        _=>None
+    }
+}
 impl FilterDef{
     pub fn uses_color(&self)->bool{
         matches!(self.code,14|41..=43|90..=96|100|123|169|171|173|179)

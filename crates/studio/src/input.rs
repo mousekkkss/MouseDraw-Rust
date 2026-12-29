@@ -59,6 +59,7 @@ impl Desk {
         !self.close
             && !self.lan.open
             && !self.filters.modal()
+            && !self.edits.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -89,7 +90,7 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape && !*repeat {
-            if self.cancel_filter(){return true;}
+            if self.cancel_edit() || self.cancel_filter(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
             }
@@ -120,6 +121,7 @@ impl Desk {
         }
         if self.close
             || self.filters.modal()
+            || self.edits.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()

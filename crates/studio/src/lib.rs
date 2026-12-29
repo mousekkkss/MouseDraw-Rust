@@ -5,6 +5,7 @@ mod commands;
 mod desk;
 mod display;
 mod dock;
+mod edits;
 mod filters;
 mod gallery;
 mod gesture;

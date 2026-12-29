@@ -71,8 +71,11 @@ pub(crate) fn mix(before:Color,after:Color,t:u16,mode:Blend,x:u32,y:u32,w:u32)->
     top[3]=after[3];
     interpolate(before,top,t)
 }
-pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,_scale:f64,selection:Option<&Selection>,ctx:&Context)->Result<Tiles,String>{
+pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selection:Option<&Selection>,ctx:&Context)->Result<Tiles,String>{
     if !step.active(){return Ok(image.clone())}
+    if let super::Op::Filter(recipe)=&step.op&&recipe.code>=18{
+        return super::spatial::run(image,size,recipe,depth,step,scale,ctx)
+    }
     let shader=Point::prepare(&step.op,image,size,selection,ctx)?;
     let mut out=image.clone();
     let mask=step.mask.as_ref().filter(|_|step.mask_enabled);

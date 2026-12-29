@@ -21,6 +21,7 @@ pub struct Desk {
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub gallery: crate::gallery::Gallery,
     pub filters: crate::filters::Filters,
+    pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
     pub lan: crate::lan::Lan,
@@ -100,6 +101,7 @@ impl Desk {
         let mut desk = Self {
             gallery,
             filters: Default::default(),
+            edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
             wake: wake.clone(),
@@ -300,7 +302,7 @@ impl Desk {
             }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
-                if self.cancel_filter(){return;}
+                if self.cancel_edit() || self.cancel_filter(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -397,6 +399,7 @@ impl Desk {
         self.now = time.as_secs_f64();
         self.poll_resources();
         self.tick_lan();
+        self.tick_edits();
         self.tick_projects();
         self.tick_tabs();
         self.tick_colors();

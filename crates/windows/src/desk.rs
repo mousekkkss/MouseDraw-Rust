@@ -416,6 +416,8 @@ impl Desk {
                                 "tool",
                                 "layer",
                                 "psd",
+                                "psb",
+                                "cube",
                                 "mdmaterial",
                                 "mdmaterials",
                                 "mdcollection",
@@ -434,6 +436,11 @@ impl Desk {
                                 "txt",
                             ],
                         )
+                        .add_filter(
+                            "分层图像",
+                            &["psd", "psb", "ora"],
+                        )
+                        .add_filter("颜色查找表", &["cube"])
                         .add_filter(
                             "色板",
                             &["ase", "aco", "act", "gpl", "pal", "json", "hex", "txt"],

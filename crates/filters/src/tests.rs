@@ -139,3 +139,60 @@ fn legacy_stack_read_is_lossless_until_explicit_conversion(){
     assert!(!d.planes.contains_key("mds1.plane.3"));
     assert!(d.planes.contains_key(&effect::source_key(1)))
 }
+#[test]
+fn gaussian_respects_alpha_and_is_symmetric_at_processing_group_seam(){
+    let mut d=Document::new(1025,1,Depth::Sixteen).unwrap();
+    let t=&mut d.active_mut().pixels;
+    t.row_mut(511,0,1025)[0]=[1,65535,65535,0];
+    t.row_mut(512,0,1025)[0]=[65535,33212,1,65535];
+    let j=Job::single(&d,filter(18),Output::Replace,false).unwrap();
+    execute(&mut d,&j);
+    let t=&d.active_layer().pixels;
+    for dx in 1..=13{
+        let a=t.pixel(512-dx,0);
+        assert_eq!(a,t.pixel(512+dx,0));assert!(a[3]>0);
+        assert_eq!(&a[..3],&[65535,33212,1]);
+    }
+    assert_eq!(t.pixel(470,0),[0;4]);
+}
+#[test]
+fn box_blur_matches_direct_weighted_reference_at_every_tile_edge(){
+    let mut d=Document::new(273,3,Depth::Sixteen).unwrap();
+    for y in 0..3{for x in 0..273{
+        let k=13*x+211*y;
+        d.active_mut().pixels.row_mut(x,y,273)[0]=[(k*7) as u16,(k*3) as u16,1027,(1+k*11) as u16];
+    }}
+    let src=d.active_layer().pixels.clone();
+    let mut r=definition(19).unwrap().defaults([0;3],[0;3]);r.values[0]=2.;
+    let j=Job::single(&d,Op::Filter(r),Output::Replace,false).unwrap();execute(&mut d,&j);
+    for y in 0..3_i32{for x in [0_i32,1,126,127,128,129,255,256,271,272]{
+        let mut sum=[0u64;4];
+        for dy in -2..=2{for dx in -2..=2{
+            let q=src.pixel((x+dx).clamp(0,272) as u32,(y+dy).clamp(0,2) as u32);
+            for i in 0..3{sum[i]+=u64::from(q[i])*u64::from(q[3])}sum[3]+=u64::from(q[3])
+        }}
+        let expected=std::array::from_fn(|i|if i==3{((sum[3]+12)/25) as u16}else{((sum[i]+sum[3]/2)/sum[3]) as u16});
+        assert_eq!(d.active_layer().pixels.pixel(x as u32,y as u32),expected)
+    }}
+}
+#[test]
+fn identity_warps_keep_invisible_rgb_and_fractional_alpha(){
+    let mut d=doc();
+    d.active_mut().pixels.row_mut(81,1,259)[0]=[87,11,12,0];
+    let old=d.active_layer().pixels.clone();
+    for k in [44,45,46,47,48]{
+        let mut r=definition(k).unwrap().defaults([0;3],[0;3]);r.values[0]=0.;
+        if k==48{r.values[1]=0.}
+        let j=Job::single(&d,Op::Filter(r),Output::Replace,false).unwrap();execute(&mut d,&j);
+        for x in 0..259{assert_eq!(old.pixel(x,1),d.active_layer().pixels.pixel(x,1))}
+    }
+}
+#[test]
+fn all_spatial_defaults_are_constant_on_uniform_color_when_required(){
+    for code in [18,19,20,21,22,23,24,25,27,28,29,34,44,45,46,47,48,49]{
+        let mut d=Document::new(3,1,Depth::Sixteen).unwrap();
+        let value=[62344,2072,117,21915];d.active_mut().pixels.row_mut(0,0,3).fill(value);
+        let j=Job::single(&d,filter(code),Output::Replace,false).unwrap();execute(&mut d,&j);
+        assert_eq!(d.active_layer().pixels.pixel(1,0),value,"filter {code}")
+    }
+}

@@ -1,0 +1,144 @@
+//! Regional kernels always receive absolute coordinates. Intermediate images
+//! are sparse RGBA16 pages. A companion coverage plane is never inferred from
+//! the brush selection or from a display thumbnail.
+mod blur;
+mod local;
+mod rank;
+use crate::{Recipe,Step,render::{mix,valid,put}};
+use mousedraw_canvas::{Blend,Color,Coord,Depth,EDGE,SIDE,PIXELS,CLEAR,Tiles,blend,mul,rgba8,rgba16};
+use mousedraw_tone::{luma,word,MAX};
+use mousedraw_workset::Context;
+use std::collections::BTreeSet;
+
+#[derive(Clone,Copy)]
+pub(super) struct Input<'a>{pub tex:&'a Tiles,pub size:Coord}
+impl Input<'_>{
+    fn at(self,x:u32,y:u32)->Color{self.tex.pixel(x,y)}
+    fn near(self,x:i64,y:i64)->Color{
+        self.at(x.clamp(0,self.size[0] as i64-1) as u32,y.clamp(0,self.size[1] as i64-1) as u32)
+    }
+    fn read(self,x:f64,y:f64)->Color{
+        self.near(x.round() as i64,y.round() as i64)
+    }
+    fn gather(self,x:f64,y:f64,weight:f64,acc:&mut Sum){
+        let u=x.clamp(0.,(self.size[0]-1) as f64);
+        let v=y.clamp(0.,(self.size[1]-1) as f64);
+        let i=u as u32;let j=v as u32;
+        let dx=u.fract();let dy=v.fract();
+        acc.add(self.at(i,j),weight*(1.-dx)*(1.-dy));
+        if dx!=0.{acc.add(self.at(i+1,j),weight*dx*(1.-dy))}
+        if dy!=0.{
+            acc.add(self.at(i,j+1),weight*(1.-dx)*dy);
+            if dx!=0.{acc.add(self.at(i+1,j+1),weight*dx*dy)}
+        }
+    }
+    fn sample(self,x:f64,y:f64)->Color{
+        if x.fract()==0.&&y.fract()==0.{return self.read(x,y)}
+        let mut s=Sum::default();self.gather(x,y,1.,&mut s);
+        s.result(self.read(x.floor(),y.floor()))
+    }
+    fn center(self)->[f64;2]{self.size.map(|d|(d as f64-1.)*0.5)}
+    fn pages(self,domain:Domain)->BTreeSet<Coord>{
+        let mut set=BTreeSet::new();
+        let [cw,ch]=self.size.map(|q|q.div_ceil(EDGE));
+        let extra=match domain{Domain::Image=>0,Domain::Halo(n)=>n.div_ceil(EDGE),Domain::Full=>{
+            for y in 0..ch{set.extend((0..cw).map(|x|[x,y]));}
+            return set
+        }};
+        for ([x,y],_) in self.tex.iter(){
+            for j in y.saturating_sub(extra)..=(y+extra).min(ch-1){
+                for i in x.saturating_sub(extra)..=(x+extra).min(cw-1){set.insert([i,j]);}
+            }
+        }
+        set
+    }
+    fn map(self,domain:Domain,ctx:&Context,mut f:impl FnMut(u32,u32,Color)->Color)->Result<Tiles,String>{
+        self.map_set(self.pages(domain),ctx,|x,y,c|f(x,y,c))
+    }
+    fn map_set(self,keys:BTreeSet<Coord>,ctx:&Context,mut f:impl FnMut(u32,u32,Color)->Color)->Result<Tiles,String>{
+        let mut out=Tiles::default();
+        for key in keys{
+            ctx.checkpoint()?;
+            let [w,h]=valid(self.size,key);
+            let mut pixels=vec![CLEAR;PIXELS];
+            let page=self.tex.tile(key);
+            for j in 0..h{
+                if j&15==15{ctx.checkpoint()?}
+                let y=key[1]*EDGE+j as u32;
+                for i in 0..w{
+                    let k=j*SIDE+i;
+                    let original=page.map_or(CLEAR,|p|p.pixels()[k]);
+                    pixels[k]=f(key[0]*EDGE+i as u32,y,original);
+                }
+            }
+            if let Some(prior)=page&&pixels==prior.pixels(){
+                out.set(key,Some(prior.clone()));
+            }else{put(&mut out,key,pixels)}
+        }
+        Ok(out)
+    }
+}
+#[derive(Clone,Copy)]
+enum Domain{Image,Halo(u32),Full}
+#[derive(Default,Clone,Copy)]
+struct Sum{v:[f64;4],total:f64}
+impl Sum{
+    #[inline]
+    fn add(&mut self,p:Color,weight:f64){
+        let a=weight*p[3] as f64;
+        self.total+=weight;
+        for (v,c) in self.v.iter_mut().zip(p).take(3){*v+=a*c as f64}
+        self.v[3]+=a
+    }
+    fn result(self,mut fallback:Color)->Color{
+        if self.total<=0.{return fallback}
+        if self.v[3]>0.{for i in 0..3{fallback[i]=word(self.v[i]/self.v[3])}}
+        fallback[3]=word(self.v[3]/self.total);
+        fallback
+    }
+}
+fn gray(v:f64,a:u16)->Color{let n=word(v);[n,n,n,a]}
+fn rgb(v:[f64;3],a:u16)->Color{[word(v[0]),word(v[1]),word(v[2]),a]}
+fn dot(x:f64,y:f64,interval:f64,angle:f64,value:f64)->f64{
+    let (s,c)=angle.to_radians().sin_cos();
+    let u=(x*c+y*s)/interval;
+    let v=(y*c-x*s)/interval;
+    let dis=(u-u.round()).hypot(v-v.round());
+    let radius=((1.-value/MAX).max(0.)/std::f64::consts::PI).sqrt();
+    MAX*((dis-radius)*interval+0.5).clamp(0.,1.)
+}
+
+pub(crate) fn extra_pages(r:&Recipe,pages:u64,full:u64,scale:f64)->u64{
+    if pages==0{return 0}
+    let radius=match r.code{
+        18|26|31=>4.*r.value(0)*scale,
+        19|34=>r.value(0)*scale,
+        20=>0.5*r.value(0)*scale+1.,
+        24|38|39=>4.*r.value(1)*scale,
+        21|22|44..=49=>return full,
+        _=>return pages,
+    };
+    let k=1+2*(radius.ceil() as u64).max(1).div_ceil(EDGE as u64);
+    (pages*k*k).min(full)
+}
+pub(crate) fn run(image:&Tiles,size:Coord,r:&Recipe,depth:Depth,step:&Step,scale:f64,ctx:&Context)->Result<Tiles,String>{
+    if image.is_empty(){return Ok(Tiles::default())}
+    let src=Input{tex:image,size};
+    let result=match r.code{
+        18..=49=>local::execute(src,r,scale,ctx)?,
+        _=>return Err("尚未支持的空间滤镜".into()),
+    };
+    combine(src,result,step,depth,ctx)
+}
+fn combine(src:Input<'_>,result:Tiles,step:&Step,depth:Depth,ctx:&Context)->Result<Tiles,String>{
+    let mask=step.mask.as_ref().filter(|_|step.mask_enabled);
+    if step.opacity==65535&&mask.is_none()&&step.blend==Blend::Normal&&depth==Depth::Sixteen{return Ok(result)}
+    let mut pages=src.pages(Domain::Image);
+    pages.extend(result.iter().map(|(k,_)|k));
+    src.map_set(pages,ctx,|x,y,p|{
+        let alpha=mask.map_or(step.opacity,|m|mul(step.opacity,m.value(x,y)));
+        if alpha==0{return p}
+        let c=mix(p,result.pixel(x,y),alpha,step.blend,x,y,src.size[0]);
+        if depth==Depth::Eight{rgba16(rgba8(c))}else{c}
+    })
+}

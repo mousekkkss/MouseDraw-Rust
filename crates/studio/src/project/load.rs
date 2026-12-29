@@ -128,7 +128,9 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
         }
         legacy.doc
     } else if matches!(mode, ReadMode::Import | ReadMode::Library) {
-        mousedraw_gallery::image_document(&path, limit, ctx)?
+        let imported = mousedraw_interchange::open(&path, limit, ctx)?;
+        warnings=imported.warnings;
+        imported.doc
     } else {
         return Err("文件标识无效，无法读取为 MouseDraw 工程".into());
     };
@@ -308,5 +310,48 @@ impl Desk {
         self.activate_editor(file, editor, Default::default(), None);
         self.message = String::new();
         self.projects.blank = false;
+    }
+}
+
+#[cfg(test)]
+mod import_safety {
+    use super::*;
+    use mousedraw_canvas::{Depth,Layer};
+    use mousedraw_psd::Format;
+
+    #[test]
+    fn layered_artwork_never_grants_write_access_to_the_import_source(){
+        let dir=tempfile::tempdir().unwrap();
+        let ctx=Context::standalone();
+        let budget=64<<20;
+        let mut doc=Document::new(18,7,Depth::Sixteen).unwrap();
+        let pixel=[1902,37,63400,32897];
+        doc.paper=None;
+        doc.active_mut().pixels.row_mut(2,5,18)[0]=pixel;
+        doc.layers.push(Layer::empty(2,"次图层"));
+        for (extension,kind) in [("psd",Some(Format::Psd)),("psb",Some(Format::Psb)),("ora",None)] {
+            let src=dir.path().join(format!("分层.{extension}"));
+            let file=fs::File::create(&src).unwrap();
+            if let Some(format)=kind{
+                mousedraw_psd::write(file,&doc,format,budget,&ctx).unwrap();
+            }else{
+                mousedraw_interchange::write_ora(file,&doc,budget,&ctx).unwrap();
+            }
+            let bytes=fs::read(&src).unwrap();
+            let opened=read(src.clone(),ReadMode::Library,budget,&ctx).unwrap();
+            assert!(opened.base.is_none());
+            assert_eq!(opened.doc.layers.len(),2);
+            assert_eq!(opened.doc.depth,Depth::Sixteen);
+            assert_eq!(opened.doc.layers[0].pixels.pixel(2,5),pixel);
+            let mut desk=Desk::new(Default::default(),false,None);
+            desk.install_project(opened);
+            assert_eq!(desk.projects.current.source.as_deref(),Some(src.as_path()));
+            assert!(desk.projects.current.path.is_none());
+            assert!(desk.editor.unsaved());
+            let dest=src.with_extension(format!("{extension}.mds"));
+            mds::save(&dest,desk.editor.doc(),None,1,&ctx).unwrap();
+            assert_eq!(mds::load(&dest,&ctx).unwrap().0.layers[0].pixels.pixel(2,5),pixel);
+            assert_eq!(fs::read(&src).unwrap(),bytes);
+        }
     }
 }

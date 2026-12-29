@@ -326,7 +326,7 @@ impl Desk {
         } else {
             self.projects.current.io.busy()
         };
-        if pending || self.filters.busy() {
+        if pending || self.filters.busy() || self.edits.busy() {
             self.context
                 .request_repaint_after(Duration::from_millis(32));
             return;

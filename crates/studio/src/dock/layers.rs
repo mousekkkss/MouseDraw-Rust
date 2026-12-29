@@ -320,6 +320,9 @@ impl LayerPanel {
     pub fn clear_thumbnails(&mut self) {
         self.thumbs.clear();
     }
+    pub(super) fn selected_layers(&self,doc:&Document)->Vec<LayerId>{
+        doc.layers.iter().filter(|l|l.id==doc.active||self.selected.contains(&l.id)).map(|l|l.id).collect()
+    }
 
     pub fn run(&mut self, desk: &mut Desk, action: Action) {
         desk.finish_ink();
@@ -568,6 +571,13 @@ impl LayerPanel {
         if mousedraw_canvas::effect::has_stack(desk.editor.doc().active_layer()){
             desk.command_menu(ui,[321]);
         }
+        ui.menu_button("拷贝、合并与盖印",|ui|{
+            for code in [113,114,119,164,165,166,167]{
+                if command(ui,desk.shortcuts.title(code),true){
+                    desk.edit_command(code,self.selected_layers(desk.editor.doc()));
+                }
+            }
+        });
     }
 
     pub fn options(&mut self, ctx: &Context, desk: &mut Desk) {

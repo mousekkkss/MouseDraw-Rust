@@ -346,7 +346,9 @@ impl Desk {
         ui.set_min_width(182.);
         ui.menu_button("文件", |ui| self.menu_file(ui));
         ui.menu_button("编辑", |ui| {
-            self.command_menu(ui, [26, 27, 0, 116, 0, 303, 304, 305])
+            self.command_menu(ui,26..=35);
+            ui.menu_button("填充与描边",|ui|self.command_menu(ui,36..=44));
+            self.command_menu(ui,[0,116,0,303,304,305])
         });
         ui.menu_button("图层", |ui| self.layer_menu(ui));
         ui.menu_button("图像", |ui| self.command_menu(ui, 56..=95));
@@ -443,6 +445,7 @@ impl Desk {
         self.panel_settings(ctx);
         self.shortcut_windows(ctx);
         self.filter_windows(ctx);
+        self.edit_ui(ctx);
         self.pickup_ring(ctx);
     }
 }

@@ -46,6 +46,7 @@ fn command_mode(code: u16) -> Option<PaintMode> {
 impl Desk {
     pub fn supports_command(&self, code: u16) -> bool {
         Self::tabs_supports(code)
+            || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
             || matches!(code,
             1|2|6..=8|11..=14|22..=28|96|97|109..=111|115..=118|120..=130|132|133|135|153..=163
@@ -53,6 +54,7 @@ impl Desk {
             |322..=327|373..=379|381|441..=469)
     }
     pub(crate) fn run_command(&mut self, code: u16) -> bool {
+        if self.edits.modal(){return false;}
         if !self.supports_command(code) || self.input.contact.is_some() && !matches!(code, 26..=28)
         {
             return false;
@@ -81,6 +83,7 @@ impl Desk {
             25 => self.shortcuts.manual(),
             26 | 28 => self.undo(),
             27 => self.redo(),
+            29..=43|113|114|119|164..=167=>return self.edit_command(code,self.selected_layers()),
             109 | 118 => {
                 self.shell.action_title = if code == 109 {
                     format!("图层 {}", self.editor.doc().layers.len() + 1)

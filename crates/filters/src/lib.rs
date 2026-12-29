@@ -8,6 +8,7 @@ mod point;
 mod stack;
 mod render;
 mod proof;
+mod spatial;
 pub use catalog::*;
 pub use stack::*;
 pub use proof::{Proof,Preview};
@@ -81,12 +82,25 @@ impl Job{
         };
         let pages=u64::from(size[0].div_ceil(EDGE))*u64::from(size[1].div_ceil(EDGE));
         let mut count=if self.visible||self.target_mask||quality!=Quality::Final{pages}else{self.source.len() as u64};
+        let scale=size[0].max(size[1]) as f64/d.width.max(d.height) as f64;
+        let mut spatial=false;
+        let mut scratch=0;
+        for step in self.steps.iter().filter(|s|s.active()){
+            if let Op::Filter(r)=&step.op&&r.code>=18{
+                spatial=true;
+                count=spatial::extra_pages(r,count,pages,scale);
+                if matches!(r.code,18|19|24|26|31|38|39){
+                    let area=u64::from(size[0].min(1300))*u64::from(size[1].min(1300));
+                    scratch=scratch.max(area*16+2*1024*1024);
+                }
+            }
+        }
         let masks:u64=self.steps.iter().flat_map(|s|s.mask.iter().chain(s.depth.iter()))
             .map(|m|if matches!(m,Mask::Coverage(_)){m.pages() as u64}else{0}).sum();
         let extra=if quality!=Quality::Final{pages*5}else if self.visible||self.target_mask{pages}else{0};
-        count=count.saturating_mul(2).saturating_add(extra);
+        count=count.saturating_mul(if spatial{3}else{2}).saturating_add(extra);
         if self.output.editable()&&quality==Quality::Final{count=count.saturating_add(masks)}
-        usize::try_from(count.saturating_mul(tiles::BYTES as u64).saturating_add(4<<20)).map_err(|_|MEMORY.into())
+        usize::try_from(count.saturating_mul(tiles::BYTES as u64).saturating_add((4<<20)+scratch)).map_err(|_|MEMORY.into())
     }
 }
 
