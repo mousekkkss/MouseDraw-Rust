@@ -103,5 +103,7 @@ jobs:
             portrait.png
             brush-shelf.png
             brush-studio.png
+            new-project.png
+            new-portrait.png
           if-no-files-found: ignore
           retention-days: 1

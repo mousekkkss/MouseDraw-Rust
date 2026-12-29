@@ -160,6 +160,12 @@ impl Head {
         Ok(Self {slot,version,root,preview})
     }
 
+    /// A valid pointer whose tail was lost can become superficially valid
+    /// when a later save appends bytes. Clear it before extending the file.
+    pub fn truncated(bytes:&[u8;SLOT],slot:u8,len:u64)->bool {
+        Self::parse(bytes,slot,u64::MAX).is_ok_and(|h|h.root.end().is_ok_and(|end|end>len))
+    }
+
     pub fn candidates(input:&mut (impl Read+Seek))->Result<Vec<Self>> {
         let len=input.seek(SeekFrom::End(0)).map_err(io)?;
         if len<START {return Err(DAMAGED.into());}

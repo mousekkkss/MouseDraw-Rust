@@ -1,0 +1,320 @@
+//! Project a frozen canvas into the old, bottom-to-top layer records.
+//! An unrepresentable attachment, extension or channel stops the export.
+
+use crate::{manifest::{self, ROW, ROOT, STATE}, *};
+use mousedraw_canvas::{Blend, CLEAR, Color, Depth, Layer, Selection, Tiles, tiles};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+
+pub enum Plane<'a> {
+    Raster(&'a Tiles, Color),
+    Constant(Color),
+    Selection(&'a Selection),
+}
+
+impl Plane<'_> {
+    pub fn cell(
+        &self,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        depth: Depth,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let deep = depth == Depth::Sixteen;
+        let constant = match self {
+            Self::Constant(c) => Some(*c),
+            Self::Raster(tiles, blank) if tiles.window(
+                tiles::coord(x, y), tiles::coord(x + w - 1, y + h - 1)
+            ).next().is_none() => Some(*blank),
+            Self::Selection(s) if (y..y+h).step_by(mousedraw_canvas::SIDE).all(|v|
+                (x..x+w).step_by(mousedraw_canvas::SIDE).all(|u| s.page(tiles::coord(u,v)).is_none())
+            ) => Some([0, 0, 0, s.base()]),
+            _ => None,
+        };
+        let n = if constant.is_some() { 4 } else { (w * h * 4) as usize };
+        let mut high = Vec::with_capacity(n);
+        let mut low = Vec::with_capacity(if deep { n } else { 0 });
+        let mut append = |color: Color| -> Result<()> {
+            let a = color.map(|v| (v >> 8) as u8);
+            let b = color.map(|v| v as u8);
+            high.extend_from_slice(&a);
+            if deep {
+                low.extend_from_slice(&b);
+            } else if a != b {
+                return Err("8 位工程含未量化的 16 位分量，已停止兼容导出以保留精度".into());
+            }
+            Ok(())
+        };
+        if let Some(c) = constant {
+            append(c)?;
+            return Ok((high, low));
+        }
+        for v in y..y + h {
+            let mut u = x;
+            while u < x + w {
+                let n = tiles::span(u, x + w);
+                match self {
+                    Self::Raster(tiles, blank) => {
+                        if let Some(page) = tiles.tile(tiles::coord(u, v)) {
+                            let at = tiles::offset(u, v);
+                            for &c in &page.pixels()[at..at + n] { append(c)?; }
+                        } else {
+                            for _ in 0..n { append(*blank)?; }
+                        }
+                    }
+                    Self::Selection(selection) => {
+                        for &a in &selection.row(u, v)[..n] { append([0, 0, 0, a])?; }
+                    }
+                    Self::Constant(_) => unreachable!(),
+                }
+                u += n as u32;
+            }
+        }
+        Ok((high, low))
+    }
+}
+
+pub struct Plan<'a> {
+    pub root: Value,
+    pub planes: Vec<Plane<'a>>,
+    pub parts: Vec<Vec<usize>>,
+}
+
+struct Builder<'a> {
+    doc: &'a Document,
+    planes: Vec<Plane<'a>>,
+    remap: HashMap<usize, usize>,
+    used_extra: HashSet<usize>,
+}
+
+impl<'a> Builder<'a> {
+    fn add(&mut self, old: &Value, plane: Plane<'a>) -> Result<usize> {
+        let id = self.planes.len();
+        if id >= 1024 {
+            return Err(RANGE.into());
+        }
+        if !old.is_null() {
+            self.remap.entry(count(old)?).or_insert(id);
+        }
+        self.planes.push(plane);
+        Ok(id)
+    }
+
+    fn aux(&mut self, index: &mut Value) -> Result<()> {
+        let old = count(index)?;
+        let tiles = self.doc.planes.get(&manifest::plane_key(old)).ok_or(MISSING)?;
+        self.used_extra.insert(old);
+        *index = json!(self.add(index, Plane::Raster(tiles, CLEAR))?);
+        Ok(())
+    }
+}
+
+fn object(raw: Option<&str>, budget: &mut Budget) -> Result<Value> {
+    let Some(text) = raw else { return Ok(json!({})); };
+    let v = directory::parse_json(text.as_bytes(), budget)?;
+    if !v.is_object() || nonnull(&v, STATE).is_some_and(|state| !state.is_object()) {
+        return Err(INVALID.into());
+    }
+    Ok(v)
+}
+
+fn remove(v: &mut Value, key: &str) {
+    if let Some(map) = v.as_object_mut() { map.remove(key); }
+}
+
+fn name(used: &mut HashSet<String>, input: Option<&str>, fallback: &str) -> String {
+    if let Some(id) = input.filter(|s| !s.is_empty())
+        && used.insert(id.to_string())
+    {
+        return id.to_string();
+    }
+    let mut value = fallback.to_owned();
+    while !used.insert(value.clone()) { value.push('_'); }
+    value
+}
+
+fn fraction(v: &mut Value, field: &str, number: u16) {
+    if !v[field].is_number() || manifest::unit(&v[field]) != number {
+        v[field] = json!(f64::from(number) / 65535.0);
+    }
+}
+
+fn fields(row: &mut Value, layer: &Layer, ids: &HashMap<u64, String>, links: &mut HashMap<u64, String>) -> Result<()> {
+    row["id"] = json!(ids[&layer.id]);
+    row[STATE]["id"] = json!(layer.id.to_string());
+    row["name"] = json!(layer.name);
+    row["visible"] = json!(layer.visible);
+    row["locked"] = json!(layer.locked);
+    row["pixelLock"] = json!(layer.lock_pixels);
+    row["positionLock"] = json!(layer.lock_position);
+    row["alphaLock"] = json!(layer.alpha_lock);
+    row["clip"] = json!(layer.clip);
+    row["maskEnabled"] = json!(layer.mask_enabled);
+    row["maskLinked"] = json!(layer.mask_linked);
+    if layer.group { row["collapsed"] = json!(!layer.expanded); }
+    fraction(row, "opacity", layer.opacity);
+    fraction(row, "fillOpacity", layer.fill_opacity);
+    fraction(row, "maskDensity", layer.mask_density);
+    if layer.group && layer.passthrough {
+        if layer.blend != Blend::Normal { return Err(RANGE.into()); }
+        remove(row, "blend");
+    } else if !(layer.blend == Blend::Normal
+        && row["blend"].as_str().is_some_and(|s| s != "pass" && Blend::from_code(s).is_none()))
+    {
+        row["blend"] = json!(layer.blend.code());
+    }
+    let parent = if layer.group { "parent" } else { "group" };
+    if let Some(id) = layer.parent {
+        row[parent] = json!(ids.get(&id).ok_or(INVALID)?);
+    } else {
+        remove(row, parent);
+    }
+    if let Some(link) = layer.link {
+        let original = row["link"].as_str().filter(|id| !id.is_empty());
+        let value = links.entry(link).or_insert_with(|| original.map_or_else(|| format!("rust-{link}"), str::to_owned));
+        row["link"] = json!(value);
+        row[STATE]["link"] = json!(link.to_string());
+    } else {
+        remove(row, "link");
+        remove(&mut row[STATE], "link");
+    }
+    if layer.tag != manifest::tag(&row["colorTag"]) {
+        if layer.tag == 0 {
+            remove(row, "colorTag");
+        } else {
+            row["colorTag"] = json!(manifest::TAGS.get(layer.tag as usize - 1).ok_or(RANGE)?);
+        }
+    }
+    Ok(())
+}
+
+fn part_sizes(doc: &Document) -> Result<Vec<Vec<usize>>> {
+    let Some(raw) = doc.metadata.get(assets::PARTS) else {
+        return if doc.assets.is_empty() { Ok(vec![]) } else { Err(MISSING.into()) };
+    };
+    if raw.len() > HEAD_LIMIT || doc.assets.len() > 2048 {
+        return Err(RANGE.into());
+    }
+    let lengths: Vec<Vec<usize>> = serde_json::from_str(raw).map_err(|_| MISSING)?;
+    if lengths.len() != doc.assets.len() { return Err(MISSING.into()); }
+    let mut refs = 0usize;
+    let mut total = 0usize;
+    for (i, parts) in lengths.iter().enumerate() {
+        let bytes = doc.assets.get(&assets::key(i)).ok_or(MISSING)?;
+        refs += parts.len();
+        total = total.checked_add(bytes.len()).ok_or(RANGE)?;
+        if parts.is_empty() || refs > MAX_REFS || total > ASSET_LIMIT
+            || parts.iter().any(|n| !(2..=MAX_BLOCK).contains(n))
+            || parts.iter().map(|&v| v as u64).sum::<u64>() != bytes.len() as u64
+        {
+            return Err(MISSING.into());
+        }
+    }
+    Ok(lengths)
+}
+
+pub fn plan(doc: &Document) -> Result<Plan<'_>> {
+    doc.validate()?;
+    dims(doc.width as usize, doc.height as usize)?;
+    if doc.layers.len() + usize::from(doc.paper.is_some()) > 512
+        || doc.layers.iter().all(|l| l.group)
+        || doc.layers.iter().any(|l| doc.ancestors(l.id).count() > 32)
+        || doc.metadata.keys().any(|s| s != ROOT && s != assets::PARTS)
+        || doc.layers.iter().any(|l| l.metadata.keys().any(|s| s != ROW))
+    {
+        return Err(RANGE.into());
+    }
+    let mut budget = Budget(256 << 20);
+    let mut root = object(doc.metadata.get(ROOT).map(AsRef::as_ref), &mut budget)?;
+    if (!doc.planes.is_empty() || !doc.assets.is_empty())
+        && (root["width"] != doc.width || root["height"] != doc.height
+            || (root["depth"] == 16) != (doc.depth == Depth::Sixteen))
+    {
+        return Err(MISSING.into());
+    }
+    let mut builder = Builder { doc, planes: vec![], remap: HashMap::new(), used_extra: HashSet::new() };
+    let mut used = HashSet::new();
+    let mut ids = HashMap::new();
+    let mut rows = Vec::new();
+    for channel in manifest::list(&root, "channels")? {
+        used.insert(channel["id"].as_str().ok_or(INVALID)?.to_string());
+    }
+    for l in &doc.layers {
+        let raw = object(l.metadata.get(ROW).map(AsRef::as_ref), &mut budget)?;
+        let id = name(&mut used, raw["id"].as_str(), &format!("rust-{}", l.id));
+        ids.insert(l.id, id);
+        rows.push(raw);
+    }
+    let mut layers = Vec::new();
+    let mut groups = Vec::new();
+    let mut links = HashMap::new();
+    if let Some(color) = doc.paper {
+        let index = builder.add(&Value::Null, Plane::Constant(color))?;
+        let id = name(&mut used, None, "rust-paper");
+        layers.push(json!({
+            "id": id, "image": index, "name": "纸张", "opacity": 1,
+            "locked": true, "visible": true, "background": true,
+            "blend": "source-over", (STATE): {"paper":color}
+        }));
+    }
+    for (layer, mut raw) in doc.layers.iter().zip(rows) {
+        fields(&mut raw, layer, &ids, &mut links)?;
+        if !layer.group {
+            raw["image"] = json!(builder.add(&raw["image"], Plane::Raster(&layer.pixels, CLEAR))?);
+        } else if !layer.pixels.is_empty() || nonnull(&raw, "image").is_some() {
+            return Err(MISSING.into());
+        }
+        if let Some(mask) = &layer.mask {
+            let default = [0, 0, 0, layer.mask_default];
+            raw["mask"] = json!(builder.add(&raw["mask"], Plane::Raster(mask, default))?);
+        } else {
+            remove(&mut raw, "mask");
+        }
+        if layer.group {
+            groups.push(raw);
+        } else {
+            manifest::aux(&mut raw, |v| builder.aux(v))?;
+            layers.push(raw);
+        }
+    }
+    if let Some(channels) = root.get_mut("channels").filter(|v| !v.is_null()) {
+        for ch in channels.as_array_mut().ok_or(INVALID)? {
+            builder.aux(ch.get_mut("mask").ok_or(INVALID)?)?;
+        }
+    }
+    if let Some(selection) = &doc.selection {
+        let index = builder.add(&Value::Null, Plane::Selection(selection))?;
+        let id = name(&mut used, None, "rust-selection");
+        if root["channels"].is_null() { root["channels"] = json!([]); }
+        root["channels"].as_array_mut().ok_or(INVALID)?.push(json!({
+            "id": id, "name":"当前选区", "mask":index, (STATE):{"selection":selection.base()}
+        }));
+    }
+    if builder.used_extra.len() != doc.planes.len() {
+        return Err(MISSING.into());
+    }
+    if doc.active_layer().group {
+        root[STATE]["activeGroup"] = json!(ids[&doc.active]);
+        root["active"] = layers.last().ok_or(INVALID)?["id"].clone();
+    } else {
+        root["active"] = json!(ids[&doc.active]);
+        if let Some(state) = root.get_mut(STATE) { remove(state, "activeGroup"); }
+    }
+    root[STATE]["editMask"] = json!(doc.edit_mask);
+    root["width"] = json!(doc.width);
+    root["height"] = json!(doc.height);
+    root["depth"] = json!(if doc.depth == Depth::Sixteen { 16 } else { 8 });
+    root["dpi"] = json!(doc.dpi);
+    root["layers"] = Value::Array(layers);
+    root["groups"] = Value::Array(groups);
+    if root["extra"].is_null() { root["extra"] = json!({}); }
+    for key in ["assets", "preview", "planes"] { remove(&mut root, key); }
+    assets::move_margins(&mut root, &builder.remap)?;
+    let parts = part_sizes(doc)?;
+    let physical = builder.planes.len() * if doc.depth == Depth::Sixteen { 2 } else { 1 };
+    if grid(doc.width as usize, doc.height as usize) * physical + parts.iter().map(Vec::len).sum::<usize>() > MAX_REFS {
+        return Err(RANGE.into());
+    }
+    Ok(Plan { root, planes: builder.planes, parts })
+}

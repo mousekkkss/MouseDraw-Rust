@@ -1,0 +1,234 @@
+//! Workbench document lifetime. Editors are only mutated by the render loop.
+//! A worker receives an immutable snapshot and cannot clear a later revision.
+mod save;
+mod load;
+mod sleep;
+mod panel;
+#[cfg(test)]
+mod tests;
+use crate::{Request,View,desk::Desk,resources::ColdHistory};
+use mousedraw_canvas::{Document,Editor};
+use mousedraw_mds as mds;
+use mousedraw_workset::{Priority,Scheduler,Ticket};
+use std::{path::{Path,PathBuf},time::{Duration,SystemTime,UNIX_EPOCH},sync::atomic::{AtomicU64,Ordering}};
+use load::{Opened,ReadMode,RestorePoint};
+use save::{Destination,SaveKind};
+use sleep::Tab;
+
+fn next_id()->u64{
+    static NEXT:AtomicU64=AtomicU64::new(1);
+    NEXT.fetch_add(1,Ordering::Relaxed)
+}
+fn name(path:&Path)->String{
+    path.file_stem().and_then(|s|s.to_str()).filter(|s|!s.trim().is_empty())
+        .unwrap_or("未命名工程").to_owned()
+}
+fn safe_name(s:&str)->String{
+    let mut title:String=s.trim().chars().filter(|c|!c.is_control() && !r#"<>:"/\|?*"#.contains(*c))
+        .take(80).collect();
+    title=title.trim_matches([' ','.']).to_owned();
+    let prefix=title.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device=matches!(prefix.as_str(),"CON"|"PRN"|"AUX"|"NUL")
+        || (prefix.len()==4&&(prefix.starts_with("COM")||prefix.starts_with("LPT"))&&prefix.ends_with(|c:char|c.is_ascii_digit()));
+    if title.is_empty(){"未命名工程".into()}else if device{format!("_{title}")}else{title}
+}
+pub struct Project {
+    pub key:u64,
+    pub title:String,
+    pub path:Option<PathBuf>,
+    pub base:Option<mds::Stamp>,
+    pub directory:PathBuf,
+    pub source:Option<PathBuf>,
+    pub warning:Vec<String>,
+    pub io:save::Writes,
+}
+impl Project{
+    fn blank(root:&Path,store:&Path)->Self{
+        let key=next_id();
+        let serial=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let path=store.join(format!("{serial:x}-{:x}-{key:x}.mds",std::process::id()));
+        Self{key,title:"未命名工程".into(),path:None,base:None,directory:root.to_owned(),
+             source:None,warning:vec![],io:save::Writes::new(path)}
+    }
+    pub fn status(&self,dirty:bool)->&str{
+        if self.io.failed.is_some(){"保存失败"}
+        else if self.io.writing(){"正在保存…"}
+        else if dirty{"未保存"}
+        else if self.base.is_some(){"已保存"}else{"新建画布"}
+    }
+}
+#[derive(Copy,Clone,PartialEq,Eq)]
+pub enum Closing{Tab,All}
+
+pub struct Projects {
+    pub presets:Vec<(String,u32,u32,u32)>,
+    pub current:Project,
+    pub tabs:Vec<Tab>,
+    pub root:PathBuf,
+    pub store:PathBuf,
+    pub delay_ms:u32,
+    pub dormant_after:u32,
+    pub new_dialog:Option<panel::New>,
+    pub manage:bool,
+    pub restore_open:bool,
+    pub report_open:bool,
+    pub preferences_open:bool,
+    pub select_root:bool,
+    pub keep:usize,
+    pub confirm_compact:bool,
+    pub archiving:Option<(PathBuf,Ticket<()>)>,
+    pub history_open:bool,
+    pub recovery:Vec<RestorePoint>,
+    pub versions:Vec<mds::Version>,
+    pub stats:crate::timing::Distribution,
+    pub latest:String,
+    rescan:Option<Ticket<Vec<RestorePoint>>>,
+    recovering_scanned:bool,
+    listing:Option<(u64,Ticket<Vec<mds::Version>>)>,
+    opening:Option<Ticket<Opened>>,
+    ready:Option<Opened>,
+    pub launch:Option<ReadMode>,
+    pub picking:Option<(u64,SaveKind)>,
+    pub closing:Option<Closing>,
+    pub leaving:Option<Closing>,
+    activate:Option<u64>,
+    blank:bool,
+}
+impl Projects{
+    pub fn new(data:&Path)->Self{
+        let root=data.join("Projects");
+        let store=data.join("Recovery");
+        Self{
+            presets:Vec::new(),
+            current:Project::blank(&root,&store),root,store,tabs:Vec::new(),
+            delay_ms:650,dormant_after:90,
+            select_root:false,keep:20,confirm_compact:false,archiving:None,
+            new_dialog:None,manage:false,restore_open:false,report_open:false,preferences_open:false,
+            history_open:false,recovery:Vec::new(),versions:Vec::new(),
+            stats:Default::default(),latest:String::new(),rescan:None,recovering_scanned:false,
+            listing:None,opening:None,ready:None,launch:None,picking:None,closing:None,leaving:None,
+            activate:None,blank:true,
+        }
+    }
+    fn any_dirty(&self,editor:&Editor)->bool{
+        editor.unsaved()||self.tabs.iter().any(Tab::dirty)
+    }
+    fn io_pending(&self)->bool{
+        self.current.io.busy()||self.tabs.iter().any(|t|t.file.io.busy())
+    }
+    fn contains(&self,path:&Path)->Option<u64>{
+        std::iter::once(&self.current).chain(self.tabs.iter().map(|t|&t.file))
+            .find(|p|p.path.as_deref()==Some(path)).map(|p|p.key)
+    }
+    pub fn modal(&self)->bool{self.new_dialog.is_some()||self.leaving.is_some()}
+    pub fn reset_timing(&mut self){self.stats=Default::default();}
+}
+impl Desk{
+    pub fn new_project_dialog(&mut self){
+        self.projects.new_dialog=Some(panel::New::default());
+    }
+    pub fn file_picker(&mut self,repair:bool){
+        self.projects.launch=Some(if repair{ReadMode::Repair}else{ReadMode::Import});
+        self.requests.push(Request::Open);
+    }
+    pub fn file_opened(&mut self,path:PathBuf){
+        if std::mem::take(&mut self.projects.select_root){
+            if path.is_absolute()&&!self.android{
+                self.projects.root=path.clone();
+                if self.projects.current.path.is_none()&&!self.projects.current.io.busy(){self.projects.current.directory=path;}
+                self.message="已切换工程目录，已保存的工程仍在原位置".into();
+            }
+            return;
+        }
+        let mode=self.projects.launch.take().unwrap_or(ReadMode::Import);
+        self.read_project(path,mode);
+    }
+    pub fn project_copy(&mut self,legacy:bool,change_path:bool){
+        if self.projects.picking.is_some(){return;}
+        let kind=if legacy{SaveKind::Legacy}else if change_path&&!self.android{SaveKind::As}else{SaveKind::Copy};
+        self.projects.picking=Some((self.projects.current.key,kind));
+        let suffix=if legacy{" - 兼容版"}else if change_path{""}else{" - 副本"};
+        self.requests.push(Request::SaveAs{name:format!("{}{suffix}.mds",safe_name(&self.projects.current.title))});
+    }
+    pub fn project_destination(&mut self,path:Option<PathBuf>){
+        let (Some((key,kind)),Some(path))=(self.projects.picking.take(),path)else{return;};
+        if self.projects.current.key!=key{self.message="工程已切换，请重新选择另存位置".into();return;}
+        if self.projects.contains(&path).is_some()||self.projects.current.source.as_ref()==Some(&path){
+            self.message="请为副本选择新的文件名，已打开的工程和导入原件不能覆盖".into();
+            return;
+        }
+        self.projects.current.io.request(Destination::Named(path,kind));
+        self.context.request_repaint();
+    }
+    pub fn save_project(&mut self){
+        self.projects.current.io.request(Destination::Library);
+        self.context.request_repaint();
+    }
+    pub fn prompt_close(&mut self,all:bool){
+        self.finish_ink();
+        let kind=if all{Closing::All}else{Closing::Tab};
+        if self.editor.unsaved() || (all&&self.projects.any_dirty(&self.editor)){
+            self.projects.closing=Some(kind);self.close=true;
+        }else{
+            self.projects.leaving=Some(kind);
+            self.poll_close();
+        }
+    }
+    fn poll_close(&mut self){
+        let Some(mode)=self.projects.leaving else{return;};
+        let pending=if mode==Closing::All{self.projects.io_pending()}else{self.projects.current.io.busy()};
+        if pending{return;}
+        let dirty=if mode==Closing::All{self.projects.any_dirty(&self.editor)}else{self.editor.unsaved()};
+        if dirty{
+            self.projects.leaving=None;
+            self.projects.closing=Some(mode);
+            self.close=true;
+            return;
+        }
+        self.projects.leaving=None;
+        if mode==Closing::All{self.requests.push(Request::Exit);}
+        else{self.remove_active();}
+    }
+    pub fn cancel_close(&mut self){
+        self.close=false;self.projects.closing=None;self.projects.leaving=None;
+    }
+    pub fn flush_projects(&mut self){
+        if !self.data.is_absolute(){return;}
+        if self.editor.committed_unsaved(){self.save_project();}
+        for tab in &mut self.projects.tabs{
+            if tab.dirty(){tab.file.io.request(Destination::Library);}
+        }
+        self.tick_projects();
+    }
+    pub fn tick_projects(&mut self){
+        let Ok(pool)=self.resources.queue()else{return;};
+        self.poll_loads(&pool);
+        self.tick_writes(&pool);
+        self.tick_hibernation(&pool);
+        self.poll_close();
+    }
+    pub fn project_wake(&self,ctx:&egui::Context){
+        let p=&self.projects;
+        if p.opening.is_some()||p.ready.is_some()||p.activate.is_some()||p.listing.is_some()
+            ||p.rescan.is_some()||p.archiving.is_some()||p.io_pending()||p.tabs.iter().any(Tab::busy){
+            ctx.request_repaint_after(Duration::from_millis(32));
+        }else if self.data.is_absolute() && p.any_dirty(&self.editor){
+            let dt=p.current.io.next_wake(self.now,p.delay_ms);
+            ctx.request_repaint_after(Duration::from_secs_f64(dt.clamp(0.025,2.)));
+        }else if p.dormant_after>0&&p.tabs.iter().any(Tab::resident){
+            ctx.request_repaint_after(Duration::from_secs((p.dormant_after as u64).clamp(1,30)));
+        }
+    }
+    fn reset_for_project(&mut self){
+        self.input=Default::default();
+        self.projection=Default::default();
+        self.dock.release_textures();
+        self.resources.trim_gpu=true;
+        self.projects.history_open=false;
+        self.projects.listing=None;
+        self.projects.versions.clear();
+        self.projects.report_open=!self.projects.current.warning.is_empty();
+        self.projects.latest.clear();
+        self.context.request_repaint();
+    }
+}

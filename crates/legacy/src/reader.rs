@@ -1,0 +1,275 @@
+use crate::{
+    assets::Kind,
+    codec::{Bytes, Pages},
+    directory::{Block, Directory},
+    *,
+};
+use mousedraw_canvas::{Depth, Tiles, rgba16};
+use mousedraw_workset::Context;
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{Cursor, Read, Seek, SeekFrom},
+    path::Path,
+    sync::Arc,
+};
+
+/// Import an explicitly selected project. No operation writes to the source.
+/// The byte budget includes decoded pages, resident attachments, directory
+/// overhead and the transient buffers needed for decompression.
+pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<Imported> {
+    ctx.checkpoint()?;
+    let mut file = File::open(path).map_err(io)?;
+    let original = file.metadata().map_err(io)?;
+    if !original.is_file() {
+        return Err("请选择一个工程文件".into());
+    }
+    let mut budget = Budget(budget);
+    let mut dir = directory::open(&mut file, original.len(), repair, &mut budget)?;
+    let labels = manifest::inspect(&mut dir)?;
+    let kinds = assets::uses(&dir)?;
+    ctx.checkpoint()?;
+    let mut images = vec![false; dir.logical()];
+    for layer in manifest::list(&dir.root, "layers")? {
+        *images.get_mut(count(&layer["image"])?).ok_or(INVALID)? = true;
+    }
+    let mut reader = Reader {
+        images,
+        file, budget, ctx, repair, warnings: Vec::new(), losses: 0, intact: 0,
+    };
+    let attachments = reader.attachments(&dir, &kinds)?;
+    let raster_only = attachments.is_none();
+    if raster_only {
+        manifest::strip_broken_attachments(&mut dir.root)?;
+    }
+    let planes = if dir.mdraw {
+        reader.png_planes(&dir, &labels)?
+    } else {
+        reader.tile_planes(&dir, &labels)?
+    };
+    if reader.intact == 0 {
+        return Err("所有图层的原图块均已损坏，目录无法还原像素".into());
+    }
+    if reader.losses != 0 {
+        reader.warnings.push(format!("修复副本共有 {} 个受损区域或附件，原件未修改", reader.losses));
+    }
+    let current = reader.file.metadata().map_err(io)?;
+    if current.len() != original.len() || current.modified().ok() != original.modified().ok() {
+        return Err("读取期间原工程发生变化，请重新打开".into());
+    }
+    ctx.checkpoint()?;
+    let result = manifest::build(
+        dir, planes, attachments.unwrap_or_default(), reader.warnings, raster_only, &mut reader.budget,
+    )?;
+    ctx.checkpoint()?;
+    Ok(result)
+}
+
+struct Reader<'a> {
+    images: Vec<bool>,
+    file: File,
+    budget: Budget,
+    ctx: &'a Context,
+    repair: bool,
+    warnings: Vec<String>,
+    losses: usize,
+    intact: usize,
+}
+
+fn raw(file: &mut File, block: &Block) -> Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(block.offset)).map_err(io)?;
+    let mut bytes = vec![0; block.size];
+    file.read_exact(&mut bytes).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof { PAYLOAD.to_string() } else { io(e) }
+    })?;
+    if hash(&bytes) != block.digest {
+        return Err(PAYLOAD.into());
+    }
+    Ok(bytes)
+}
+
+#[derive(Clone, Copy)]
+enum Loss {
+    High,
+    Low,
+}
+
+type Cached = (Pages, Option<Loss>);
+type AssetBytes = Vec<Arc<[u8]>>;
+
+impl Reader<'_> {
+    fn damage(&mut self, message: String) {
+        self.losses += 1;
+        if self.losses <= 64 {
+            self.warnings.push(message);
+        }
+    }
+
+    fn attachment(&mut self, dir: &Directory, i: usize, kind: Kind) -> Result<Arc<[u8]>> {
+        let entry = &dir.assets[i];
+        self.budget.spend(entry.size)?;
+        self.budget.need(entry.size.saturating_add(MAX_BLOCK * 3))?;
+        let mut bytes = Vec::with_capacity(entry.size);
+        for (part, &id) in entry.parts.iter().enumerate() {
+            self.ctx.checkpoint()?;
+            let block = raw(&mut self.file, &dir.blocks[id])?;
+            if let Kind::Margin(w, h) = kind {
+                let cell = part % grid(w, h);
+                let x = cell % w.div_ceil(SIDE) * SIDE;
+                let y = cell / w.div_ceil(SIDE) * SIDE;
+                codec::decode(&block, (w - x).min(SIDE), (h - y).min(SIDE))?;
+            }
+            bytes.extend_from_slice(&block);
+        }
+        assets::nested(kind, &bytes, self.budget.0, self.ctx)?;
+        Ok(bytes.into())
+    }
+
+    fn attachments(&mut self, dir: &Directory, kinds: &[Kind]) -> Result<Option<AssetBytes>> {
+        let mut values = Vec::new();
+        let mut damaged = false;
+        for (i, &kind) in kinds.iter().enumerate() {
+            match self.attachment(dir, i, kind) {
+                Ok(bytes) => values.push(bytes),
+                Err(e) if self.repair && e == PAYLOAD => {
+                    self.damage(format!("附件 {} 校验失败", i + 1));
+                    damaged = true;
+                }
+                Err(e) => return Err(format!("附件 {} 读取失败，{e}", i + 1)),
+            }
+        }
+        if damaged {
+            self.warnings.push("附件损坏，已生成仅含原图、蒙版和分组的副本，未保留扩展效果、附件和通道".into());
+            Ok(None)
+        } else {
+            Ok(Some(values))
+        }
+    }
+
+    fn piece(&mut self, block: &Block, w: usize, h: usize) -> Result<Option<Bytes>> {
+        let decoded = raw(&mut self.file, block).and_then(|data| codec::decode(&data, w, h));
+        match decoded {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if self.repair && e == PAYLOAD => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn pages(&mut self, dir: &Directory, high: usize, low: Option<usize>, w: usize, h: usize) -> Result<Cached> {
+        self.budget.need(w * h * 16 + 8)?;
+        let Some(top) = self.piece(&dir.blocks[high], w, h)? else {
+            return Ok((Pages::default(), Some(Loss::High)));
+        };
+        let bottom = match low {
+            Some(id) if id != high => self.piece(&dir.blocks[id], w, h)?,
+            _ => None,
+        };
+        let loss = (low.is_some_and(|id| id != high) && bottom.is_none()).then_some(Loss::Low);
+        let scratch = w * h * if bottom.is_some() { 8 } else { 4 };
+        self.budget.spend(scratch)?;
+        let pages = Pages::make(&top, bottom.as_ref(), w, h, &mut self.budget)?;
+        self.budget.0 += scratch;
+        Ok((pages, loss))
+    }
+
+    fn tile_planes(&mut self, dir: &Directory, labels: &[String]) -> Result<Vec<Option<Tiles>>> {
+        // The same encoded bytes may represent multiple edge geometries.
+        // Include both byte planes and the clipped rectangle in the key.
+        let mut cache = HashMap::new();
+        let logical = dir.logical();
+        let cols = dir.width.div_ceil(SIDE);
+        let mut result = Vec::with_capacity(logical);
+        for (i, name) in labels.iter().enumerate() {
+            let mut tiles = Tiles::default();
+            for (cell, &high) in dir.streams[i].iter().enumerate() {
+                self.ctx.checkpoint()?;
+                let col = cell % cols;
+                let row = cell / cols;
+                let (x, y) = (col * SIDE, row * SIDE);
+                let (w, h) = ((dir.width - x).min(SIDE), (dir.height - y).min(SIDE));
+                let low = (dir.depth == Depth::Sixteen).then(|| dir.streams[logical + i][cell]);
+                let key = (high, low, w, h);
+                let (pages, loss) = match cache.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        self.budget.spend(192)?;
+                        let data = self.pages(dir, high, low, w, h)
+                            .map_err(|e| format!("{name}，面 {i}，像素 ({x}, {y})，{e}"))?;
+                        e.insert(data)
+                    }
+                };
+                if !matches!(loss, Some(Loss::High)) && self.images[i] {
+                    self.intact += 1;
+                }
+                if let Some(loss) = loss {
+                    let action = match loss {
+                        Loss::High => "主块损坏，已替换为透明块",
+                        Loss::Low => "低位损坏，已用高字节重复近似",
+                    };
+                    self.damage(format!("{name}，面 {i}，区域 ({x}, {y}) {w}×{h}，{action}"));
+                }
+                pages.put(&mut tiles, col, row, &mut self.budget)?;
+            }
+            result.push(Some(tiles));
+        }
+        Ok(result)
+    }
+
+    fn png_planes(&mut self, dir: &Directory, labels: &[String]) -> Result<Vec<Option<Tiles>>> {
+        let (width, height) = (dir.width, dir.height);
+        let mut planes = Vec::with_capacity(labels.len());
+        for (i, (block, name)) in dir.blocks.iter().zip(labels).enumerate() {
+            self.ctx.checkpoint()?;
+            let scratch = block.size.saturating_add(width * height * 12).saturating_add(1 << 20);
+            self.budget.need(scratch)?;
+            let image = raw(&mut self.file, block).and_then(|bytes| png(bytes, width, height));
+            let image = match image {
+                Ok(image) => image,
+                Err(e) if self.repair && e == PAYLOAD => {
+                    self.damage(format!("{name} 的 PNG 损坏，已用透明图替代"));
+                    planes.push(Some(Tiles::default()));
+                    continue;
+                }
+                Err(e) => return Err(format!("{name}，{e}")),
+            };
+            if self.images[i] {
+                self.intact += 1;
+            }
+            self.budget.spend(image.len())?;
+            let mut tiles = Tiles::default();
+            for y in (0..height).step_by(SIDE) {
+                for x in (0..width).step_by(SIDE) {
+                    self.ctx.checkpoint()?;
+                    let pages = Pages::pixels(
+                        (width - x).min(SIDE), (height - y).min(SIDE), &mut self.budget,
+                        |dx, dy| rgba16(image.get_pixel((x + dx) as u32, (y + dy) as u32).0),
+                    )?;
+                    pages.put(&mut tiles, x / SIDE, y / SIDE, &mut self.budget)?;
+                }
+            }
+            self.budget.0 += image.len();
+            planes.push(Some(tiles));
+        }
+        Ok(planes)
+    }
+}
+
+fn png(bytes: Vec<u8>, w: usize, h: usize) -> Result<image::RgbaImage> {
+    if bytes.get(..8) != Some(b"\x89PNG\r\n\x1a\n") || bytes.len() < 33
+        || bytes[24] > 8 || bytes[16..20] != (w as u32).to_be_bytes()
+        || bytes[20..24] != (h as u32).to_be_bytes()
+    {
+        return Err(PAYLOAD.into());
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(w as u32);
+    limits.max_image_height = Some(h as u32);
+    limits.max_alloc = Some((w * h * 12 + (1 << 20)) as u64);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| PAYLOAD)?;
+    if decoded.width() as usize != w || decoded.height() as usize != h {
+        return Err(PAYLOAD.into());
+    }
+    Ok(decoded.into_rgba8())
+}

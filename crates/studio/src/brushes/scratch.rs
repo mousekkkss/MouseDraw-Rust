@@ -3,69 +3,108 @@ use crate::widgets::{color, icon};
 use crate::{Phase, Pointer, Source};
 use egui::{Align, ColorImage, Layout, Pos2, Rect, TextureOptions};
 use lucide_icons::Icon;
-use mousedraw_canvas::{rgba16, Change, EDGE};
-use std::{collections::HashMap, time::{Duration,Instant}};
+use mousedraw_canvas::{Change, EDGE, rgba16};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
-const W:u32=512;
-const H:u32=234;
+const W: u32 = 512;
+const H: u32 = 234;
 
-#[derive(Clone,Copy,PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Trial {
-    pub rgb:[u8;3],
-    pub bg:[u8;3],
-    pub variant:u8,
-    pub seed:u64,
-    pub speed:f32,
-    pub tilt:f32,
-    pub pressure:f32,
-    pub scale:f32,
+    pub rgb: [u8; 3],
+    pub bg: [u8; 3],
+    pub variant: u8,
+    pub seed: u64,
+    pub speed: f32,
+    pub tilt: f32,
+    pub pressure: f32,
+    pub scale: f32,
 }
 impl Default for Trial {
-    fn default()->Self{Self{
-        rgb:[32,35,41],bg:[255;3],variant:0,seed:99231,speed:1.35,
-        tilt:43_f32.to_radians(),pressure:1.,scale:1.,
-    }}
+    fn default() -> Self {
+        Self {
+            rgb: [32, 35, 41],
+            bg: [255; 3],
+            variant: 0,
+            seed: 99231,
+            speed: 1.35,
+            tilt: 43_f32.to_radians(),
+            pressure: 1.,
+            scale: 1.,
+        }
+    }
 }
 impl Trial {
-    fn next_seed(&mut self)->u64 {
-        self.seed=self.seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+    fn next_seed(&mut self) -> u64 {
+        self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         self.seed
     }
-    fn spec(&self,mut brush:Brush,tool:Tool,seed:u64,document_per_pixel:f32)->StrokeSpec {
-        brush.background=self.bg.map(|v|u16::from(v)*257);
-        brush.document_per_pixel=document_per_pixel;
-        brush.size=(brush.size*self.scale).clamp(1.,1200.);
-        StrokeSpec {brush,color:rgba(self.rgb),tool,seed}
+    fn spec(&self, mut brush: Brush, tool: Tool, seed: u64, document_per_pixel: f32) -> StrokeSpec {
+        brush.background = self.bg.map(|v| u16::from(v) * 257);
+        brush.document_per_pixel = document_per_pixel;
+        brush.size = (brush.size * self.scale).clamp(1., 1200.);
+        StrokeSpec {
+            brush,
+            color: rgba(self.rgb),
+            tool,
+            seed,
+        }
     }
 }
 
-#[derive(Clone,PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Swatch {
     brush: Brush,
     tool: Tool,
     options: Trial,
-    small:bool,
+    small: bool,
 }
-fn rgba(rgb:[u8;3])->[u16;4]{rgba16([rgb[0],rgb[1],rgb[2],255])}
-fn make_base(w:u32,h:u32,tool:Tool,bg:[u8;3],ink:[u8;3])->Editor {
-    let mut doc=Document::new(w,h,Depth::Sixteen).unwrap();
-    doc.paper=None;
-    if tool!=Tool::Brush {
-        let light=ink.iter().all(|v|*v>202);
-        let a=rgba(if tool==Tool::Eraser && light {[80,102,122]}else{ink});
-        let difference:u16=ink.into_iter().zip(bg).map(|(a,b)|u16::from(a.abs_diff(b))).sum();
-        let b=rgba(if difference>165 {bg}else if ink.iter().any(|v|*v>155){[30,56,85]}else{[247,191,145]});
-        let step=((h as f32*0.26).min(w as f32/10.).round() as u32).max(9);
-        let start=(w/2)%step;
+fn rgba(rgb: [u8; 3]) -> [u16; 4] {
+    rgba16([rgb[0], rgb[1], rgb[2], 255])
+}
+fn make_base(w: u32, h: u32, tool: Tool, bg: [u8; 3], ink: [u8; 3]) -> Editor {
+    let mut doc = Document::new(w, h, Depth::Sixteen).unwrap();
+    doc.paper = None;
+    if tool != Tool::Brush {
+        let light = ink.iter().all(|v| *v > 202);
+        let a = rgba(if tool == Tool::Eraser && light {
+            [80, 102, 122]
+        } else {
+            ink
+        });
+        let difference: u16 = ink
+            .into_iter()
+            .zip(bg)
+            .map(|(a, b)| u16::from(a.abs_diff(b)))
+            .sum();
+        let b = rgba(if difference > 165 {
+            bg
+        } else if ink.iter().any(|v| *v > 155) {
+            [30, 56, 85]
+        } else {
+            [247, 191, 145]
+        });
+        let step = ((h as f32 * 0.26).min(w as f32 / 10.).round() as u32).max(9);
+        let start = (w / 2) % step;
         for y in 0..h {
-            let mut x=0;
-            while x<w {
-                let row=doc.active_mut().pixels.row_mut(x,y,w);
-                for (i,c) in row.iter_mut().enumerate() {
-                    let px=x+i as u32;
-                    *c=if tool==Tool::Smudge && px>=start && ((px-start)/step).is_multiple_of(2) {b}else{a};
+            let mut x = 0;
+            while x < w {
+                let row = doc.active_mut().pixels.row_mut(x, y, w);
+                for (i, c) in row.iter_mut().enumerate() {
+                    let px = x + i as u32;
+                    *c = if tool == Tool::Smudge
+                        && px >= start
+                        && ((px - start) / step).is_multiple_of(2)
+                    {
+                        b
+                    } else {
+                        a
+                    };
                 }
-                x+=row.len() as u32;
+                x += row.len() as u32;
             }
         }
     }
@@ -74,79 +113,107 @@ fn make_base(w:u32,h:u32,tool:Tool,bg:[u8;3],ink:[u8;3])->Editor {
 
 // Scratch sheets have one normal layer. Read straight-alpha rows once per
 // tile, and submit only changed tiles while the stylus is moving.
-fn read(editor:&Editor,[x,y,w,h]:[u32;4])->ColorImage {
-    let layer=editor.doc().current_plane();
-    let mut image=ColorImage::new([w as usize,h as usize],Color32::TRANSPARENT);
+fn read(editor: &Editor, [x, y, w, h]: [u32; 4]) -> ColorImage {
+    let layer = editor.doc().current_plane();
+    let mut image = ColorImage::new([w as usize, h as usize], Color32::TRANSPARENT);
     for dy in 0..h {
-        let mut dx=0;
-        while dx<w {
-            let row=layer.row(x+dx,y+dy,x+w);
-            let dest=(dy*w+dx) as usize;
-            for (dst,src) in image.pixels[dest..].iter_mut().zip(row) {
-                let [r,g,b,a]=rgba8(*src);
-                *dst=Color32::from_rgba_unmultiplied(r,g,b,a);
+        let mut dx = 0;
+        while dx < w {
+            let row = layer.row(x + dx, y + dy, x + w);
+            let dest = (dy * w + dx) as usize;
+            for (dst, src) in image.pixels[dest..].iter_mut().zip(row) {
+                let [r, g, b, a] = rgba8(*src);
+                *dst = Color32::from_rgba_unmultiplied(r, g, b, a);
             }
-            dx+=row.len() as u32;
+            dx += row.len() as u32;
         }
     }
     image
 }
 
-fn sample_line(w:f32,h:f32,size:f32,opt:Trial)->impl Iterator<Item=InkPoint>{
-    let margin=(size*0.68).min(w*0.23).max(12.);
-    let span=w-2.*margin;
-    let steps=((span/4.).ceil() as u32).clamp(45,168);
+fn sample_line(w: f32, h: f32, size: f32, opt: Trial) -> impl Iterator<Item = InkPoint> {
+    let margin = (size * 0.68).min(w * 0.23).max(12.);
+    let span = w - 2. * margin;
+    let steps = ((span / 4.).ceil() as u32).clamp(45, 168);
     (0..=steps).map(move |i| {
-        let t=i as f32/steps as f32;
-        let phase=t*std::f32::consts::PI;
-        let pressure=match opt.variant{
-            0=>0.055+0.945*phase.sin().max(0.).powf(0.72),
-            2=>t,
-            _=>opt.pressure,
+        let t = i as f32 / steps as f32;
+        let phase = t * std::f32::consts::PI;
+        let pressure = match opt.variant {
+            0 => 0.055 + 0.945 * phase.sin().max(0.).powf(0.72),
+            2 => t,
+            _ => opt.pressure,
         };
-        let y=if opt.variant==0 {0.5+(2.2*phase+0.42).sin()*0.21}else{0.5};
-        let movement=t+0.08*(phase*2.).sin();
-        let time_us=((50.+span*movement/opt.speed)*1000.).round() as u64;
-        let tilt_x=(7.*t).sin()*opt.tilt;
-        let tilt_y=(7.*t).cos()*opt.tilt*0.66;
-        InkPoint {x:margin+span*t,y:y*h,pressure,time_us,tilt_x,tilt_y,azimuth:tilt_y.atan2(tilt_x)}
+        let y = if opt.variant == 0 {
+            0.5 + (2.2 * phase + 0.42).sin() * 0.21
+        } else {
+            0.5
+        };
+        let movement = t + 0.08 * (phase * 2.).sin();
+        let time_us = ((50. + span * movement / opt.speed) * 1000.).round() as u64;
+        let tilt_x = (7. * t).sin() * opt.tilt;
+        let tilt_y = (7. * t).cos() * opt.tilt * 0.66;
+        InkPoint {
+            x: margin + span * t,
+            y: y * h,
+            pressure,
+            time_us,
+            tilt_x,
+            tilt_y,
+            azimuth: tilt_y.atan2(tilt_x),
+        }
     })
 }
 
-fn example(request:&Swatch)->ColorImage{
-    let opt=request.options;
-    let (w,h)=if request.small{(190,42)}else{(820,235)};
-    let mut editor=make_base(w,h,request.tool,opt.bg,opt.rgb);
-    let mut brush=request.brush.clone();
-    let size=brush.size.clamp(if brush.shape==TipShape::Pixel{1.}else{3.},h as f32*0.58);
-    if brush.taper_unit==mousedraw_ink::TaperUnit::Pixels {
-        let factor=size/brush.size.max(0.1);
-        brush.taper_start*=factor;
-        brush.taper_end*=factor;
+fn example(request: &Swatch) -> ColorImage {
+    let opt = request.options;
+    let (w, h) = if request.small { (190, 42) } else { (820, 235) };
+    let mut editor = make_base(w, h, request.tool, opt.bg, opt.rgb);
+    let mut brush = request.brush.clone();
+    let size = brush.size.clamp(
+        if brush.shape == TipShape::Pixel {
+            1.
+        } else {
+            3.
+        },
+        h as f32 * 0.58,
+    );
+    if brush.taper_unit == mousedraw_ink::TaperUnit::Pixels {
+        let factor = size / brush.size.max(0.1);
+        brush.taper_start *= factor;
+        brush.taper_end *= factor;
     }
-    brush.size=size;
-    let mut spec=Trial{scale:1.,..opt}.spec(brush,request.tool,opt.seed,1.);
-    if opt.variant==3 {
-        let margin=(size*0.68).min(w as f32*0.23).max(12.);
-        let mut offset=0;
-        for (i,hold) in [0,105,256,480].into_iter().enumerate() {
-            let mut p=InkPoint::new(margin+(w as f32-2.*margin)*i as f32/3.,h as f32*0.5,0.19+0.27*i as f32,1000);
-            p.tilt_x=opt.tilt;
-            spec.seed=opt.seed.wrapping_add(offset);
+    brush.size = size;
+    let mut spec = Trial { scale: 1., ..opt }.spec(brush, request.tool, opt.seed, 1.);
+    if opt.variant == 3 {
+        let margin = (size * 0.68).min(w as f32 * 0.23).max(12.);
+        let mut offset = 0;
+        for (i, hold) in [0, 105, 256, 480].into_iter().enumerate() {
+            let mut p = InkPoint::new(
+                margin + (w as f32 - 2. * margin) * i as f32 / 3.,
+                h as f32 * 0.5,
+                0.19 + 0.27 * i as f32,
+                1000,
+            );
+            p.tilt_x = opt.tilt;
+            spec.seed = opt.seed.wrapping_add(offset);
             editor.begin(spec.clone());
             editor.push(p);
-            p.time_us+=hold*1000;
+            p.time_us += hold * 1000;
             editor.end_at(p);
-            offset+=if hold==0 {1}else{2};
+            offset += if hold == 0 { 1 } else { 2 };
         }
-    }else{
+    } else {
         editor.begin(spec);
-        let mut points=sample_line(w as f32,h as f32,size,opt).peekable();
-        while let Some(p)=points.next() {
-            if points.peek().is_some(){editor.push(p);}else{editor.end_at(p);}
+        let mut points = sample_line(w as f32, h as f32, size, opt).peekable();
+        while let Some(p) = points.next() {
+            if points.peek().is_some() {
+                editor.push(p);
+            } else {
+                editor.end_at(p);
+            }
         }
     }
-    read(&editor,[0,0,w,h])
+    read(&editor, [0, 0, w, h])
 }
 
 #[derive(Default)]
@@ -220,284 +287,495 @@ impl Renderer {
 }
 
 struct Trace {
-    seed:u64,
-    samples:Vec<InkPoint>,
-    pixels:f32,
-    tool:Tool,
+    seed: u64,
+    samples: Vec<InkPoint>,
+    pixels: f32,
+    tool: Tool,
 }
 struct Entry {
-    document:Document,
-    trace:Option<Trace>,
+    document: Document,
+    trace: Option<Trace>,
 }
 struct Sheet {
-    editor:Editor,
-    history:VecDeque<Entry>,
-    cursor:usize,
-    seed:u64,
-    hold:Option<Instant>,
-    trace:Option<Trace>,
-    output:Vec<mousedraw_ink::Dab>,
+    editor: Editor,
+    history: VecDeque<Entry>,
+    cursor: usize,
+    seed: u64,
+    hold: Option<Instant>,
+    trace: Option<Trace>,
+    output: Vec<mousedraw_ink::Dab>,
 }
 impl Sheet {
-    fn new(tool:Tool,trial:Trial)->Self {
-        let editor=make_base(W,H,tool,trial.bg,trial.rgb);
-        let history=VecDeque::from([Entry{document:editor.doc().clone(),trace:None}]);
-        Self{editor,history,cursor:0,seed:trial.seed,hold:None,trace:None,output:Vec::new()}
+    fn new(tool: Tool, trial: Trial) -> Self {
+        let editor = make_base(W, H, tool, trial.bg, trial.rgb);
+        let history = VecDeque::from([Entry {
+            document: editor.doc().clone(),
+            trace: None,
+        }]);
+        Self {
+            editor,
+            history,
+            cursor: 0,
+            seed: trial.seed,
+            hold: None,
+            trace: None,
+            output: Vec::new(),
+        }
     }
     fn cancel(&mut self) {
-        self.trace=None;
-        self.hold=None;
+        self.trace = None;
+        self.hold = None;
         self.editor.cancel();
     }
-    fn step(&mut self,forward:bool) {
+    fn step(&mut self, forward: bool) {
         self.cancel();
-        self.cursor=if forward{(self.cursor+1).min(self.history.len()-1)}else{self.cursor.saturating_sub(1)};
-        self.editor=Editor::new(self.history[self.cursor].document.clone());
+        self.cursor = if forward {
+            (self.cursor + 1).min(self.history.len() - 1)
+        } else {
+            self.cursor.saturating_sub(1)
+        };
+        self.editor = Editor::new(self.history[self.cursor].document.clone());
     }
-    fn record(&mut self,trace:Option<Trace>,replace:bool) {
-        if !replace {self.cursor+=1;}
+    fn record(&mut self, trace: Option<Trace>, replace: bool) {
+        // The scratch log owns all earlier snapshots and replay data.
+        self.editor.set_history_limit(0,1);
+        if !replace {
+            self.cursor += 1;
+        }
         self.history.truncate(self.cursor);
-        self.history.push_back(Entry{document:self.editor.doc().clone(),trace});
-        while self.history.len()>14 {self.history.pop_front();self.cursor-=1;}
+        self.history.push_back(Entry {
+            document: self.editor.doc().clone(),
+            trace,
+        });
+        while self.history.len() > 14 {
+            self.history.pop_front();
+            self.cursor -= 1;
+        }
     }
-    fn clear(&mut self,tool:Tool,trial:Trial){
+    fn clear(&mut self, tool: Tool, trial: Trial) {
         self.cancel();
-        self.editor=make_base(W,H,tool,trial.bg,trial.rgb);
-        self.record(None,false);
+        self.editor = make_base(W, H, tool, trial.bg, trial.rgb);
+        self.record(None, false);
     }
-    fn begin(&mut self,trial:Trial,brush:Brush,tool:Tool,pixels:f32)->bool {
-        self.seed=self.seed.wrapping_add(1);
-        let spray=brush.airbrush_hz>0.;
-        if !self.editor.begin(trial.spec(brush,tool,self.seed,pixels)){return false;}
-        self.hold=spray.then(Instant::now);
-        self.trace=Some(Trace{seed:self.seed,samples:Vec::with_capacity(96),pixels,tool});
+    fn begin(&mut self, trial: Trial, brush: Brush, tool: Tool, pixels: f32) -> bool {
+        self.seed = self.seed.wrapping_add(1);
+        let spray = brush.airbrush_hz > 0.;
+        if !self
+            .editor
+            .begin(trial.spec(brush, tool, self.seed, pixels))
+        {
+            return false;
+        }
+        self.hold = spray.then(Instant::now);
+        self.trace = Some(Trace {
+            seed: self.seed,
+            samples: Vec::with_capacity(96),
+            pixels,
+            tool,
+        });
         true
     }
-    fn push(&mut self,point:InkPoint,up:bool) {
-        let Some(trace)=&mut self.trace else{return;};
+    fn push(&mut self, point: InkPoint, up: bool) {
+        let Some(trace) = &mut self.trace else {
+            return;
+        };
         trace.samples.push(point);
         if up {
             self.editor.end_at(point);
-            self.hold=None;
-            let trace=self.trace.take();
-            self.record(trace,false);
-        }else{
+            self.hold = None;
+            let trace = self.trace.take();
+            self.record(trace, false);
+        } else {
             self.output.clear();
-            self.editor.push_into(point,&mut self.output);
-            if self.hold.is_some(){self.hold=Some(Instant::now());}
+            self.editor.push_into(point, &mut self.output);
+            if self.hold.is_some() {
+                self.hold = Some(Instant::now());
+            }
         }
     }
-    fn pulse(&mut self,ctx:&egui::Context){
-        let Some(start)=self.hold else{return;};
-        let delta=start.elapsed();
-        if delta>=Duration::from_millis(26) &&
-            let Some(mut p)=self.trace.as_ref().and_then(|t|t.samples.last()).copied(){
-            p.time_us=p.time_us.saturating_add(delta.as_micros().min(500_000) as u64);
-            self.push(p,false);
+    fn pulse(&mut self, ctx: &egui::Context) {
+        let Some(start) = self.hold else {
+            return;
+        };
+        let delta = start.elapsed();
+        if delta >= Duration::from_millis(26)
+            && let Some(mut p) = self.trace.as_ref().and_then(|t| t.samples.last()).copied()
+        {
+            p.time_us = p
+                .time_us
+                .saturating_add(delta.as_micros().min(500_000) as u64);
+            self.push(p, false);
         }
         ctx.request_repaint_after(Duration::from_millis(32));
     }
-    fn replay(&mut self,trial:Trial,brush:Brush) {
+    fn replay(&mut self, trial: Trial, brush: Brush) {
         self.cancel();
-        if self.cursor==0 {return;}
-        let Some(trace)=self.history[self.cursor].trace.take() else{return;};
-        let mut editor=Editor::new(self.history[self.cursor-1].document.clone());
-        if let Some((up,moves))=trace.samples.split_last() &&
-            editor.begin(trial.spec(brush,trace.tool,trace.seed,trace.pixels)){
+        if self.cursor == 0 {
+            return;
+        }
+        let Some(trace) = self.history[self.cursor].trace.take() else {
+            return;
+        };
+        let mut editor = Editor::new(self.history[self.cursor - 1].document.clone());
+        if let Some((up, moves)) = trace.samples.split_last()
+            && editor.begin(trial.spec(brush, trace.tool, trace.seed, trace.pixels))
+        {
             for p in moves {
                 self.output.clear();
-                editor.push_into(*p,&mut self.output);
+                editor.push_into(*p, &mut self.output);
             }
             editor.end_at(*up);
-            self.editor=editor;
-            self.record(Some(trace),true);
-        }else{
-            self.history[self.cursor].trace=Some(trace);
+            self.editor = editor;
+            self.record(Some(trace), true);
+        } else {
+            self.history[self.cursor].trace = Some(trace);
         }
     }
-    fn update(&mut self,ui:&Ui,tex:&mut Option<TextureHandle>){
-        let change=self.editor.take_change();
-        if let Some(handle)=tex {
+    fn update(&mut self, ui: &Ui, tex: &mut Option<TextureHandle>) {
+        let change = self.editor.take_change();
+        if let Some(handle) = tex {
             match change {
-                Change::None=>{},
-                Change::Tiles(keys)=>for [cx,cy] in keys {
-                    let (x,y)=(cx*EDGE,cy*EDGE);
-                    let img=read(&self.editor,[x,y,EDGE.min(W-x),EDGE.min(H-y)]);
-                    handle.set_partial([x as usize,y as usize],img,TextureOptions::LINEAR);
+                Change::None => {}
+                Change::Tiles(keys) => {
+                    for [cx, cy] in keys {
+                        let (x, y) = (cx * EDGE, cy * EDGE);
+                        let img = read(&self.editor, [x, y, EDGE.min(W - x), EDGE.min(H - y)]);
+                        handle.set_partial([x as usize, y as usize], img, TextureOptions::LINEAR);
+                    }
                 }
-                Change::All=>handle.set(read(&self.editor,[0,0,W,H]),TextureOptions::LINEAR),
+                Change::All => handle.set(read(&self.editor, [0, 0, W, H]), TextureOptions::LINEAR),
             }
-        }else{
-            *tex=Some(ui.ctx().load_texture("test-ink",read(&self.editor,[0,0,W,H]),TextureOptions::LINEAR));
+        } else {
+            *tex = Some(ui.ctx().load_texture(
+                "test-ink",
+                read(&self.editor, [0, 0, W, H]),
+                TextureOptions::LINEAR,
+            ));
         }
     }
-    fn stats(&self)->Option<String>{
-        let path=&self.trace.as_ref().or(self.history[self.cursor].trace.as_ref())?.samples;
-        let p=path.last()?;
-        let speed=path.iter().rev().nth(1).map_or(0.,|q|{
-            (p.x-q.x).hypot(p.y-q.y)/(p.time_us.saturating_sub(q.time_us) as f32*0.001).max(1.)
+    fn stats(&self) -> Option<String> {
+        let path = &self
+            .trace
+            .as_ref()
+            .or(self.history[self.cursor].trace.as_ref())?
+            .samples;
+        let p = path.last()?;
+        let speed = path.iter().rev().nth(1).map_or(0., |q| {
+            (p.x - q.x).hypot(p.y - q.y)
+                / (p.time_us.saturating_sub(q.time_us) as f32 * 0.001).max(1.)
         });
-        Some(format!("压力 {:.2}　倾角 {:.0}°　{speed:.2} px/ms",p.pressure,p.tilt_x.hypot(p.tilt_y).to_degrees()))
+        Some(format!(
+            "压力 {:.2}　倾角 {:.0}°　{speed:.2} px/ms",
+            p.pressure,
+            p.tilt_x.hypot(p.tilt_y).to_degrees()
+        ))
     }
 }
 
 #[derive(Default)]
 pub(super) struct Preview {
-    gallery:Renderer,
-    studio:Renderer,
-    sheet:Option<Sheet>,
-    tex:Option<TextureHandle>,
-    dark:bool,
-    strip_dark:bool,
-    before:bool,
-    pub expanded:bool,
-    pub trial:Trial,
-    pub defaults:Trial,
-    restore:Option<(Tool,[u8;3],[u8;3])>,
-    surface:Option<(Rect,Rect,egui::LayerId)>,
-    contact:Option<(Source,u64)>,
-    pressure:f32,
+    gallery: Renderer,
+    studio: Renderer,
+    sheet: Option<Sheet>,
+    tex: Option<TextureHandle>,
+    dark: bool,
+    strip_dark: bool,
+    before: bool,
+    pub expanded: bool,
+    pub trial: Trial,
+    pub defaults: Trial,
+    restore: Option<(Tool, [u8; 3], [u8; 3])>,
+    surface: Option<(Rect, Rect, egui::LayerId)>,
+    contact: Option<(Source, u64)>,
+    pressure: f32,
 }
 fn show_image(ui: &Ui, tex: &TextureHandle, rect: Rect) {
-    ui.painter().image(tex.id(),rect,Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),Color32::WHITE);
+    ui.painter().image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+        Color32::WHITE,
+    );
 }
-fn paper(ui:&Ui,r:Rect,dark:bool,dots:bool) {
-    let paper=if dark{Color32::from_rgb(39,39,44)}else{Color32::from_rgb(252,251,251)};
-    ui.painter().rect_filled(r,4.,paper);
-    if dots && ui.is_rect_visible(r){
-        let ink=if dark{Color32::from_gray(67)}else{Color32::from_gray(222)};
-        let mut y=r.top()+11.;
-        while y<r.bottom()-4.{
-            let mut x=r.left()+6.;
-            while x<r.right()-4.{
-                ui.painter().circle_filled(pos2(x,y),0.85,ink);
-                x+=18.;
+fn paper(ui: &Ui, r: Rect, dark: bool, dots: bool) {
+    let paper = if dark {
+        Color32::from_rgb(39, 39, 44)
+    } else {
+        Color32::from_rgb(252, 251, 251)
+    };
+    ui.painter().rect_filled(r, 4., paper);
+    if dots && ui.is_rect_visible(r) {
+        let ink = if dark {
+            Color32::from_gray(67)
+        } else {
+            Color32::from_gray(222)
+        };
+        let mut y = r.top() + 11.;
+        while y < r.bottom() - 4. {
+            let mut x = r.left() + 6.;
+            while x < r.right() - 4. {
+                ui.painter().circle_filled(pos2(x, y), 0.85, ink);
+                x += 18.;
             }
-            y+=18.;
+            y += 18.;
         }
     }
 }
 impl Preview {
     pub(super) fn reset(&mut self) {
         self.cancel();
-        self.tex=None;
+        self.tex = None;
         self.studio.images.clear();
         self.gallery.images.clear();
     }
-    pub(super) fn cancel(&mut self){
-        self.surface=None;
-        self.contact=None;
-        if let Some(sheet)=&mut self.sheet {sheet.cancel();}
+    pub(super) fn cancel(&mut self) {
+        self.surface = None;
+        self.contact = None;
+        if let Some(sheet) = &mut self.sheet {
+            sheet.cancel();
+        }
     }
     pub(super) fn close_session(&mut self) {
+        self.studio.images.clear();
         self.cancel();
-        self.sheet=None;
-        self.tex=None;
-        self.before=false;
-        self.expanded=false;
-        self.dark=false;
-        self.strip_dark=false;
+        self.sheet = None;
+        self.tex = None;
+        self.before = false;
+        self.expanded = false;
+        self.dark = false;
+        self.strip_dark = false;
     }
-    pub(super) fn start(&mut self,rgb:[u8;3],bg:[u8;3]){
+    pub(super) fn start(&mut self, rgb: [u8; 3], bg: [u8; 3]) {
         self.close_session();
-        self.defaults=Trial{rgb,bg,..Trial::default()};
-        self.trial=self.defaults;
+        self.defaults = Trial {
+            rgb,
+            bg,
+            ..Trial::default()
+        };
+        self.trial = self.defaults;
     }
     pub(super) fn strip(&mut self, ui: &Ui, key: &str, brush: &Brush, rect: Rect) {
-        let rgb = if ui.visuals().dark_mode {[248;3]}else{[38;3]};
-        let req=Swatch{brush:brush.clone(),tool:Tool::Brush,small:true,options:Trial{rgb,bg:[0;3],..Trial::default()}};
-        if let Some(tex)=self.gallery.get(ui,key,&req){show_image(ui,tex,rect);}
+        let rgb = if ui.visuals().dark_mode {
+            [248; 3]
+        } else {
+            [38; 3]
+        };
+        let req = Swatch {
+            brush: brush.clone(),
+            tool: Tool::Brush,
+            small: true,
+            options: Trial {
+                rgb,
+                bg: [0; 3],
+                ..Trial::default()
+            },
+        };
+        if let Some(tex) = self.gallery.get(ui, key, &req) {
+            show_image(ui, tex, rect);
+        }
     }
-    pub(super) fn panel(&mut self,ui:&mut Ui,brush:&Brush,original:&Brush,tool:Tool,finger:bool){
-        let width=ui.available_width().max(32.);
-        let wide=width>344.;
-        let expanded=self.expanded;
-        let before=self.before && !expanded;
-        let sample=if before {original}else{brush};
-        ui.horizontal(|ui|{
-            ui.strong(if expanded{"试笔工作区"}else if before{"初始笔迹"}else{"笔迹预览"});
-            let value=(sample.size*10.).round()/10.;
-            ui.colored_label(color(ui).sub,format!("{value} px"));
-            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                if icon(ui,if expanded{Icon::Minimize2}else{Icon::Maximize},if expanded{"返回调笔"}else{"展开试笔"},expanded,28.).clicked(){
-                    self.expanded=!expanded;
+    pub(super) fn panel(
+        &mut self,
+        ui: &mut Ui,
+        brush: &Brush,
+        original: &Brush,
+        tool: Tool,
+        finger: bool,
+    ) {
+        let width = ui.available_width().max(32.);
+        let wide = width > 344.;
+        let expanded = self.expanded;
+        let before = self.before && !expanded;
+        let sample = if before { original } else { brush };
+        ui.horizontal(|ui| {
+            ui.strong(if expanded {
+                "试笔工作区"
+            } else if before {
+                "初始笔迹"
+            } else {
+                "笔迹预览"
+            });
+            let value = (sample.size * 10.).round() / 10.;
+            ui.colored_label(color(ui).sub, format!("{value} px"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon(
+                    ui,
+                    if expanded {
+                        Icon::Minimize2
+                    } else {
+                        Icon::Maximize
+                    },
+                    if expanded {
+                        "返回调笔"
+                    } else {
+                        "展开试笔"
+                    },
+                    expanded,
+                    28.,
+                )
+                .clicked()
+                {
+                    self.expanded = !expanded;
                     self.cancel();
                 }
                 if !expanded && wide {
-                    if icon(ui,if before{Icon::EyeOff}else{Icon::Eye},"对比修改前",before,28.).clicked(){self.before=!before;}
-                    if icon(ui,Icon::Dices,"更换随机种子",false,28.).clicked(){self.trial.next_seed();}
+                    if icon(
+                        ui,
+                        if before { Icon::EyeOff } else { Icon::Eye },
+                        "对比修改前",
+                        before,
+                        28.,
+                    )
+                    .clicked()
+                    {
+                        self.before = !before;
+                    }
+                    if icon(ui, Icon::Dices, "更换随机种子", false, 28.).clicked() {
+                        self.trial.next_seed();
+                    }
                 }
             });
         });
         if !expanded {
-            let (rect,resp)=ui.allocate_exact_size(vec2(width,(width/3.49).clamp(68.,166.)),Sense::click());
-            if resp.on_hover_text("双击切换预览底色").double_clicked(){self.strip_dark=!self.strip_dark;}
-            paper(ui,rect,self.strip_dark,false);
-            let req=Swatch{brush:sample.clone(),tool,small:false,options:self.trial};
-            if let Some(tex)=self.studio.get(ui,"studio",&req){show_image(ui,tex,rect);}
+            let (rect, resp) = ui
+                .allocate_exact_size(vec2(width, (width / 3.49).clamp(68., 166.)), Sense::click());
+            if resp.on_hover_text("双击切换预览底色").double_clicked() {
+                self.strip_dark = !self.strip_dark;
+            }
+            paper(ui, rect, self.strip_dark, false);
+            let req = Swatch {
+                brush: sample.clone(),
+                tool,
+                small: false,
+                options: self.trial,
+            };
+            if let Some(tex) = self.studio.get(ui, "studio", &req) {
+                show_image(ui, tex, rect);
+            }
         }
-        ui.horizontal_wrapped(|ui|{
-            ui.spacing_mut().interact_size.y=28.;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 28.;
             if !expanded {
-                for (i,t) in ["波形","直线","渐压","点按"].iter().enumerate(){
-                    if i<3 || tool!=Tool::Smudge{ui.selectable_value(&mut self.trial.variant,i as u8,*t);}
+                for (i, t) in ["波形", "直线", "渐压", "点按"].iter().enumerate() {
+                    if i < 3 || tool != Tool::Smudge {
+                        ui.selectable_value(&mut self.trial.variant, i as u8, *t);
+                    }
                 }
             }
-            if wide{ui.add_space((ui.available_width()-108.).max(0.));}
+            if wide {
+                ui.add_space((ui.available_width() - 108.).max(0.));
+            }
             ui.color_edit_button_srgb(&mut self.trial.rgb);
-            if icon(ui,Icon::ArrowLeftRight,"交换试笔颜色",false,24.).clicked(){
-                std::mem::swap(&mut self.trial.rgb,&mut self.trial.bg);
+            if icon(ui, Icon::ArrowLeftRight, "交换试笔颜色", false, 24.).clicked() {
+                std::mem::swap(&mut self.trial.rgb, &mut self.trial.bg);
             }
             ui.color_edit_button_srgb(&mut self.trial.bg);
         });
         ui.separator();
-        let key=(tool,self.trial.rgb,self.trial.bg);
-        if self.sheet.is_none() || self.restore.is_none_or(|p|p.0!=tool || p!=key && tool!=Tool::Brush && self.sheet.as_ref().is_some_and(|s|s.history.len()==1 && s.trace.is_none())){
-            self.sheet=Some(Sheet::new(tool,self.trial));
-            self.restore=Some(key);
-            self.tex=None;
+        let key = (tool, self.trial.rgb, self.trial.bg);
+        if self.sheet.is_none()
+            || self.restore.is_none_or(|p| {
+                p.0 != tool
+                    || p != key
+                        && tool != Tool::Brush
+                        && self
+                            .sheet
+                            .as_ref()
+                            .is_some_and(|s| s.history.len() == 1 && s.trace.is_none())
+            })
+        {
+            self.sheet = Some(Sheet::new(tool, self.trial));
+            self.restore = Some(key);
+            self.tex = None;
         }
-        let Some(sheet)=&mut self.sheet else{return;};
-        ui.horizontal(|ui|{
+        let Some(sheet) = &mut self.sheet else {
+            return;
+        };
+        ui.horizontal(|ui| {
             ui.strong("试笔");
-            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                ui.spacing_mut().item_spacing.x=if wide{11.}else{2.};
-                if self.contact.is_some(){ui.disable();}
-                let side=if wide{29.}else{24.};
-                if icon(ui,Icon::Trash2,if tool==Tool::Brush{"清空试笔区"}else{"重置试笔底图"},false,side).clicked(){
-                    sheet.clear(tool,self.trial);
-                    self.tex=None;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = if wide { 11. } else { 2. };
+                if self.contact.is_some() {
+                    ui.disable();
                 }
-                if icon(ui,if self.dark{Icon::Sun}else{Icon::Moon},"切换试笔底色",self.dark,side).clicked(){self.dark=!self.dark;}
-                if ui.add_enabled_ui(sheet.cursor+1<sheet.history.len(),|ui|icon(ui,Icon::Redo2,"重做试笔",false,side)).inner.clicked(){
+                let side = if wide { 29. } else { 24. };
+                if icon(
+                    ui,
+                    Icon::Trash2,
+                    if tool == Tool::Brush {
+                        "清空试笔区"
+                    } else {
+                        "重置试笔底图"
+                    },
+                    false,
+                    side,
+                )
+                .clicked()
+                {
+                    sheet.clear(tool, self.trial);
+                    self.tex = None;
+                }
+                if icon(
+                    ui,
+                    if self.dark { Icon::Sun } else { Icon::Moon },
+                    "切换试笔底色",
+                    self.dark,
+                    side,
+                )
+                .clicked()
+                {
+                    self.dark = !self.dark;
+                }
+                if ui
+                    .add_enabled_ui(sheet.cursor + 1 < sheet.history.len(), |ui| {
+                        icon(ui, Icon::Redo2, "重做试笔", false, side)
+                    })
+                    .inner
+                    .clicked()
+                {
                     sheet.step(true);
-                    self.tex=None;
+                    self.tex = None;
                 }
-                if ui.add_enabled_ui(sheet.cursor>0,|ui|icon(ui,Icon::Undo2,"撤销试笔",false,side)).inner.clicked(){
+                if ui
+                    .add_enabled_ui(sheet.cursor > 0, |ui| {
+                        icon(ui, Icon::Undo2, "撤销试笔", false, side)
+                    })
+                    .inner
+                    .clicked()
+                {
                     sheet.step(false);
-                    self.tex=None;
+                    self.tex = None;
                 }
-                let replay=sheet.cursor>0 && sheet.history[sheet.cursor].trace.is_some();
-                if ui.add_enabled_ui(replay,|ui|icon(ui,Icon::RefreshCw,"用当前设置回放上一笔",false,side)).inner.clicked(){
-                    sheet.replay(self.trial,brush.clone());
-                    self.tex=None;
+                let replay = sheet.cursor > 0 && sheet.history[sheet.cursor].trace.is_some();
+                if ui
+                    .add_enabled_ui(replay, |ui| {
+                        icon(ui, Icon::RefreshCw, "用当前设置回放上一笔", false, side)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    sheet.replay(self.trial, brush.clone());
+                    self.tex = None;
                 }
             });
         });
-        let (r,_)=ui.allocate_exact_size(vec2(width,width*H as f32/W as f32),Sense::hover());
-        self.surface=Some((r,r.intersect(ui.clip_rect()),ui.layer_id()));
+        let (r, _) =
+            ui.allocate_exact_size(vec2(width, width * H as f32 / W as f32), Sense::hover());
+        self.surface = Some((r, r.intersect(ui.clip_rect()), ui.layer_id()));
         sheet.pulse(ui.ctx());
-        sheet.update(ui,&mut self.tex);
-        paper(ui,r,self.dark,true);
-        if let Some(image)=&self.tex{show_image(ui,image,r);}
-        if let Some(stats)=sheet.stats(){
+        sheet.update(ui, &mut self.tex);
+        paper(ui, r, self.dark, true);
+        if let Some(image) = &self.tex {
+            show_image(ui, image, r);
+        }
+        if let Some(stats) = sheet.stats() {
             ui.small(stats);
-        }else{
+        } else {
             ui.small(match tool {
-                Tool::Eraser=>"擦除试笔底图",
-                Tool::Smudge=>"横向拖动混合两色",
-                _ if !finger=>"已关闭手指绘画",
-                _=>"使用画笔、鼠标或手指试画",
+                Tool::Eraser => "擦除试笔底图",
+                Tool::Smudge => "横向拖动混合两色",
+                _ if !finger => "已关闭手指绘画",
+                _ => "使用画笔、鼠标或手指试画",
             });
         }
     }
@@ -507,36 +785,82 @@ impl Desk {
     pub(crate) fn end_tryout(&mut self) {
         self.catalogue.preview.cancel();
     }
-    pub(crate) fn tryout(&mut self,p:Pointer,pos:Pos2)->bool {
-        let cat=&mut self.catalogue;
-        if !cat.studio || self.close{return false;}
-        let Some(draft)=cat.draft.as_ref().filter(|d|d.valid(self.tool,cat) && !d.saving && d.copy_name.is_none()) else{return false;};
-        let pad=&mut cat.preview;
-        let Some((r,visible,layer))=pad.surface else{return false;};
-        let Some(sheet)=pad.sheet.as_mut() else{return false;};
-        if let Some(active)=pad.contact {
-            if active!=(p.source,p.id){return true;}
-        }else{
-            if p.phase!=Phase::Down || !visible.contains(pos) || self.context.layer_id_at(pos)!=Some(layer) ||
-                p.source==Source::Mouse && p.buttons&6!=0 {return false;}
-            if p.source==Source::Finger && !self.finger_paint{return false;}
-            let tool=if p.source==Source::Eraser {Tool::Eraser}else{draft.tool};
-            let brush=if tool==draft.tool {draft.value.effective()}else{self.brushes[slot(tool)].clone()};
-            if !sheet.begin(pad.trial,brush,tool,W as f32/r.width()/self.ppp){return false;}
-            pad.contact=Some((p.source,p.id));
-            pad.pressure=0.005;
+    pub(crate) fn tryout(&mut self, p: Pointer, pos: Pos2) -> bool {
+        let cat = &mut self.catalogue;
+        if !cat.studio || self.close {
+            return false;
         }
-        if matches!(p.phase,Phase::Down|Phase::Move|Phase::Up){
-            if matches!(p.source,Source::Mouse|Source::Finger){
-                pad.pressure=pad.trial.pressure;
-            }else if p.pressure.is_finite() && p.pressure>0. {
-                pad.pressure=self.controls.pressure(p.pressure);
+        let Some(draft) = cat
+            .draft
+            .as_ref()
+            .filter(|d| d.valid(self.tool, cat) && !d.saving && d.copy_name.is_none())
+        else {
+            return false;
+        };
+        let pad = &mut cat.preview;
+        let Some((r, visible, layer)) = pad.surface else {
+            return false;
+        };
+        let Some(sheet) = pad.sheet.as_mut() else {
+            return false;
+        };
+        if let Some(active) = pad.contact {
+            if active != (p.source, p.id) {
+                return true;
             }
-            let xy=(pos-r.min)*W as f32/r.width();
-            sheet.push(InkPoint{x:xy.x,y:xy.y,pressure:pad.pressure,time_us:p.time_us,tilt_x:p.tilt_x,tilt_y:p.tilt_y,azimuth:p.azimuth},p.phase==Phase::Up);
+        } else {
+            if p.phase != Phase::Down
+                || !visible.contains(pos)
+                || self.context.layer_id_at(pos) != Some(layer)
+                || p.source == Source::Mouse && p.buttons & 6 != 0
+            {
+                return false;
+            }
+            if p.source == Source::Finger && !self.finger_paint {
+                return false;
+            }
+            let tool = if p.source == Source::Eraser {
+                Tool::Eraser
+            } else {
+                draft.tool
+            };
+            let brush = if tool == draft.tool {
+                draft.value.effective()
+            } else {
+                self.brushes[slot(tool)].clone()
+            };
+            if !sheet.begin(pad.trial, brush, tool, W as f32 / r.width() / self.ppp) {
+                return false;
+            }
+            pad.contact = Some((p.source, p.id));
+            pad.pressure = 0.005;
         }
-        if p.phase==Phase::Cancel {sheet.cancel();}
-        if matches!(p.phase,Phase::Up|Phase::Cancel){pad.contact=None;}
+        if matches!(p.phase, Phase::Down | Phase::Move | Phase::Up) {
+            if matches!(p.source, Source::Mouse | Source::Finger) {
+                pad.pressure = pad.trial.pressure;
+            } else if p.pressure.is_finite() && p.pressure > 0. {
+                pad.pressure = self.controls.pressure(p.pressure);
+            }
+            let xy = (pos - r.min) * W as f32 / r.width();
+            sheet.push(
+                InkPoint {
+                    x: xy.x,
+                    y: xy.y,
+                    pressure: pad.pressure,
+                    time_us: p.time_us,
+                    tilt_x: p.tilt_x,
+                    tilt_y: p.tilt_y,
+                    azimuth: p.azimuth,
+                },
+                p.phase == Phase::Up,
+            );
+        }
+        if p.phase == Phase::Cancel {
+            sheet.cancel();
+        }
+        if matches!(p.phase, Phase::Up | Phase::Cancel) {
+            pad.contact = None;
+        }
         self.context.request_repaint();
         true
     }
@@ -548,78 +872,155 @@ mod tests {
 
     #[test]
     fn thumbnail_has_authentic_pressure_and_no_background() {
-        let p=Swatch {
-            brush:Brush::studio_default(Tool::Brush),
-            tool:Tool::Brush,
-            options:Trial{rgb:[200;3],..Trial::default()},
-            small:true,
+        let p = Swatch {
+            brush: Brush::studio_default(Tool::Brush),
+            tool: Tool::Brush,
+            options: Trial {
+                rgb: [200; 3],
+                ..Trial::default()
+            },
+            small: true,
         };
-        let image=example(&p);
-        assert!(image.pixels.iter().any(|p|p.a()==255));
-        assert_eq!(image[(0,0)].a(),0);
-        let erased=example(&Swatch{tool:Tool::Eraser,small:false,..p});
-        assert!(erased.pixels.iter().any(|p|p.a()<40));
-        assert_eq!(erased[(0,0)].a(),255);
+        let image = example(&p);
+        assert!(image.pixels.iter().any(|p| p.a() == 255));
+        assert_eq!(image[(0, 0)].a(), 0);
+        let erased = example(&Swatch {
+            tool: Tool::Eraser,
+            small: false,
+            ..p
+        });
+        assert!(erased.pixels.iter().any(|p| p.a() < 40));
+        assert_eq!(erased[(0, 0)].a(), 255);
     }
 
     #[test]
     fn legacy_wave_lifts_at_the_raw_endpoint_and_has_an_independent_mouse_pressure() {
-        let trial=Trial::default();
-        let line:Vec<_>=sample_line(820.,235.,14.,trial).collect();
-        assert_eq!(line.len(),169);
-        assert_eq!(line[0].x,12.);
-        assert_eq!(line[0].time_us,50000);
-        assert!((line[0].pressure-0.055).abs()<1e-6);
-        assert!((line[84].pressure-1.).abs()<1e-6);
-        assert_eq!(line[168].x,808.);
-        assert!(line.windows(2).all(|p|p[0].time_us<p[1].time_us));
-        let mouse=Trial{pressure:0.37,variant:1,..trial};
-        assert!(sample_line(820.,235.,14.,mouse).all(|p|p.pressure==0.37 && p.y==117.5));
-        let ramp=sample_line(820.,235.,14.,Trial{variant:2,..trial});
-        assert_eq!(ramp.last().unwrap().pressure,1.);
+        let trial = Trial::default();
+        let line: Vec<_> = sample_line(820., 235., 14., trial).collect();
+        assert_eq!(line.len(), 169);
+        assert_eq!(line[0].x, 12.);
+        assert_eq!(line[0].time_us, 50000);
+        assert!((line[0].pressure - 0.055).abs() < 1e-6);
+        assert!((line[84].pressure - 1.).abs() < 1e-6);
+        assert_eq!(line[168].x, 808.);
+        assert!(line.windows(2).all(|p| p[0].time_us < p[1].time_us));
+        let mouse = Trial {
+            pressure: 0.37,
+            variant: 1,
+            ..trial
+        };
+        assert!(sample_line(820., 235., 14., mouse).all(|p| p.pressure == 0.37 && p.y == 117.5));
+        let ramp = sample_line(
+            820.,
+            235.,
+            14.,
+            Trial {
+                variant: 2,
+                ..trial
+            },
+        );
+        assert_eq!(ramp.last().unwrap().pressure, 1.);
     }
 
     #[test]
     fn scratch_replays_only_the_last_contact_without_losing_pressure_or_seed() {
-        let tool=Tool::Brush;
-        let trial=Trial::default();
-        let brush=Brush{stabilization:0.72,pressure_smoothing:0.79,size_jitter:0.3,..Brush::studio_default(tool)};
-        let mut s=Sheet::new(tool,trial);
-        let samples=[
-            InkPoint::new(14.,23.,0.7,1000),
-            InkPoint::new(55.,51.,0.08,4000),
-            InkPoint::new(81.,80.,0.99,9000),
+        let tool = Tool::Brush;
+        let trial = Trial::default();
+        let brush = Brush {
+            stabilization: 0.72,
+            pressure_smoothing: 0.79,
+            size_jitter: 0.3,
+            ..Brush::studio_default(tool)
+        };
+        let mut s = Sheet::new(tool, trial);
+        let samples = [
+            InkPoint::new(14., 23., 0.7, 1000),
+            InkPoint::new(55., 51., 0.08, 4000),
+            InkPoint::new(81., 80., 0.99, 9000),
         ];
-        assert!(s.begin(trial,brush.clone(),tool,1.));
-        s.push(samples[0],false);
-        s.push(samples[1],false);
-        s.push(samples[2],true);
-        let seed=s.seed;
-        let mut expected=make_base(W,H,tool,trial.bg,trial.rgb);
-        expected.begin(trial.spec(brush.clone(),tool,seed,1.));
+        assert!(s.begin(trial, brush.clone(), tool, 1.));
+        s.push(samples[0], false);
+        s.push(samples[1], false);
+        s.push(samples[2], true);
+        let seed = s.seed;
+        let mut expected = make_base(W, H, tool, trial.bg, trial.rgb);
+        expected.begin(trial.spec(brush.clone(), tool, seed, 1.));
         expected.push(samples[0]);
         expected.push(samples[1]);
         expected.end_at(samples[2]);
-        let region=[0,0,120,120];
-        let reference=read(&expected,region).pixels;
-        assert_eq!(read(&s.editor,region).pixels,reference);
-        assert_eq!(s.history[1].trace.as_ref().unwrap().samples,samples);
-        s.replay(trial,brush.clone());
-        assert_eq!(s.cursor,1);
-        assert_eq!(s.history[1].trace.as_ref().unwrap().seed,seed);
-        assert_eq!(read(&s.editor,region).pixels,reference);
-        s.replay(Trial{rgb:[244,89,27],..trial},brush.clone());
-        assert_ne!(read(&s.editor,region).pixels,reference);
+        let region = [0, 0, 120, 120];
+        let reference = read(&expected, region).pixels;
+        assert_eq!(read(&s.editor, region).pixels, reference);
+        assert_eq!(s.history[1].trace.as_ref().unwrap().samples, samples);
+        s.replay(trial, brush.clone());
+        assert_eq!(s.cursor, 1);
+        assert_eq!(s.history[1].trace.as_ref().unwrap().seed, seed);
+        assert_eq!(read(&s.editor, region).pixels, reference);
+        s.replay(
+            Trial {
+                rgb: [244, 89, 27],
+                ..trial
+            },
+            brush.clone(),
+        );
+        assert_ne!(read(&s.editor, region).pixels, reference);
         s.step(false);
-        assert!(read(&s.editor,region).pixels.iter().all(|p|p.a()==0));
+        assert!(read(&s.editor, region).pixels.iter().all(|p| p.a() == 0));
         s.step(true);
-        s.replay(trial,brush.clone());
-        s.clear(tool,trial);
+        s.replay(trial, brush.clone());
+        s.clear(tool, trial);
         s.step(false);
-        assert_eq!(read(&s.editor,region).pixels,reference);
-        assert!(s.begin(trial,brush,tool,1.));
-        s.push(InkPoint::new(32.,72.,1.,0),false);
+        assert_eq!(read(&s.editor, region).pixels, reference);
+        assert!(s.begin(trial, brush, tool, 1.));
+        s.push(InkPoint::new(32., 72., 1., 0), false);
         s.cancel();
-        assert_eq!(read(&s.editor,region).pixels,reference);
+        assert_eq!(read(&s.editor, region).pixels, reference);
+    }
+
+    #[test]
+    fn studio_pen_coordinates_and_lift_are_isolated_from_document_and_colors() {
+        let mut desk=Desk::new(PathBuf::new(),false,None);
+        desk.size=[2560,1600];
+        desk.ppp=2.;
+        desk.catalogue.studio=true;
+        for i in 1..=4 {
+            let _=desk.run(Duration::from_millis(i*16));
+        }
+        let saved=desk.brush().clone();
+        let colors=(desk.color,desk.background);
+        let d=desk.catalogue.draft.as_mut().unwrap();
+        d.value.brush.size=93.;
+        d.value.brush.pressure_smoothing=0.9;
+        desk.catalogue.preview.trial.rgb=[43,61,9];
+        let (bounds,visible,_)=desk.catalogue.preview.surface.unwrap();
+        let center=visible.center();
+        assert!(visible.height()>60.);
+        for (i,(phase,pressure)) in [(Phase::Down,0.12),(Phase::Move,0.8),(Phase::Up,0.)].into_iter().enumerate(){
+            let pos=center+vec2(i as f32*8.,0.);
+            desk.pointer(Pointer {
+                phase,pressure,
+                source:Source::Pen,
+                id:31,
+                x:pos.x*2.,y:pos.y*2.,
+                time_us:1000+8000*i as u64,
+                tilt_x:0.35,tilt_y:0.1,azimuth:0.19,
+                buttons:if phase==Phase::Up{0}else{1},
+            });
+        }
+        let sheet=desk.catalogue.preview.sheet.as_ref().unwrap();
+        assert_eq!(sheet.cursor,1);
+        let samples=&sheet.history[1].trace.as_ref().unwrap().samples;
+        assert_eq!(samples.len(),3);
+        let expected=(center.x+16.-bounds.left())*W as f32/bounds.width();
+        assert!((samples[2].x-expected).abs()<0.01);
+        assert_eq!(samples[2].pressure,desk.controls.pressure(0.8));
+        assert_eq!(samples[2].tilt_x,0.35);
+        assert_eq!(samples[2].time_us,17000);
+        assert!(!desk.editor.unsaved());
+        desk.event(crate::Event::Back);
+        let _=desk.run(Duration::from_millis(90));
+        assert!(desk.catalogue.draft.is_none());
+        assert_eq!(desk.brush(),&saved);
+        assert_eq!((desk.color,desk.background),colors);
     }
 }

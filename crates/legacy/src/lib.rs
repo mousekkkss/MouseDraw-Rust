@@ -1,0 +1,89 @@
+//! Read-only access to legacy MouseDraw projects, with explicit MDS 1
+//! compatibility export. Call these blocking operations from a workset job.
+//! The importer never resolves linked files or runs any embedded actions.
+
+#![forbid(unsafe_code)]
+
+mod assets;
+mod codec;
+mod cover;
+mod directory;
+mod export;
+mod manifest;
+mod reader;
+mod writer;
+
+#[cfg(test)]
+mod tests;
+
+pub use cover::preview;
+pub use reader::read;
+pub use writer::write;
+
+use mousedraw_canvas::Document;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+pub struct Imported {
+    pub doc: Document,
+    pub warnings: Vec<String>,
+}
+
+pub const MAGIC: &[u8; 8] = b"MDS\x1a0001";
+pub const MDRAW: &[u8; 8] = b"MDRAW001";
+
+type Result<T> = std::result::Result<T, String>;
+type Hash = [u8; 32];
+const SIDE: usize = 256;
+const MAX_BLOCK: usize = SIDE * SIDE * 4 + 1;
+const MAX_REFS: usize = 65_536;
+const HEADER: usize = 48;
+const HEAD_LIMIT: usize = 16 << 20;
+const COVER_LIMIT: usize = 1 << 20;
+const ASSET_LIMIT: usize = 512 << 20;
+const INVALID: &str = "旧工程目录、尺寸或引用无效";
+const RANGE: &str = "已超出 MDS 1 兼容范围，请改存 MDS 2";
+const BUDGET: &str = "旧工程解码超出当前内存预算，原文件未修改";
+const MISSING: &str = "旧工程的扩展面或附件与图层不再匹配，请改存 MDS 2";
+const PAYLOAD: &str = "数据块截断、校验不符或解码长度无效";
+
+fn hash(data: &[u8]) -> Hash {
+    Sha256::digest(data).into()
+}
+
+fn io(e: std::io::Error) -> String {
+    format!("工程读写失败，{e}")
+}
+
+fn count(n: &Value) -> Result<usize> {
+    n.as_u64().and_then(|n| n.try_into().ok()).ok_or_else(|| INVALID.into())
+}
+
+fn dims(width: usize, height: usize) -> Result<()> {
+    if !(1..=16384).contains(&width)
+        || !(1..=16384).contains(&height)
+        || width * height > 67_108_864
+    {
+        return Err(RANGE.into());
+    }
+    Ok(())
+}
+
+fn grid(width: usize, height: usize) -> usize {
+    width.div_ceil(SIDE) * height.div_ceil(SIDE)
+}
+
+fn nonnull<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    v.get(name).filter(|v| !v.is_null())
+}
+
+struct Budget(usize);
+impl Budget {
+    fn need(&self, bytes: usize) -> Result<()> {
+        if bytes > self.0 { Err(BUDGET.into()) } else { Ok(()) }
+    }
+    fn spend(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self.0.checked_sub(bytes).ok_or(BUDGET)?;
+        Ok(())
+    }
+}

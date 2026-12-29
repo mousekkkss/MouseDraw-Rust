@@ -352,6 +352,8 @@ fn offscreen_draw_and_readback() {
         ("portrait", true, 512, 850),
         ("brush-shelf", false, 1280, 800),
         ("brush-studio", false, 1280, 800),
+        ("new-project", false, 1408, 832),
+        ("new-portrait", true, 448, 780),
     ] {
         let mut d = desk(android, [w, h]);
         d.backend = "Vulkan".into();
@@ -396,6 +398,7 @@ fn offscreen_draw_and_readback() {
         assert!(d.editor.doc().stored_tiles() > 5);
         d.brush_open = name == "brush-shelf";
         d.catalogue.studio = name == "brush-studio";
+        if name.starts_with("new-"){d.new_project_dialog();}
         for i in 5..if d.brush_open || d.catalogue.studio {
             17
         } else {
@@ -441,7 +444,7 @@ fn offscreen_draw_and_readback() {
             file.write_all(&p[..3]).unwrap();
         }
         file.flush().unwrap();
-        if d.brush_open || d.catalogue.studio {
+        if d.brush_open || d.catalogue.studio || name.starts_with("new-") {
             continue;
         }
         let idx = (centre.y.round() as usize * w as usize + centre.x.round() as usize) * 4;

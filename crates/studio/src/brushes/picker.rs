@@ -23,7 +23,10 @@ impl Catalogue {
     pub(super) fn export_draft(&mut self, title: &str, brush: &Brush, out: &mut Vec<Request>) {
         if !self.exporting() {
             let name = safe_name(title, "mdbrush");
-            self.save_next = Some(Job::Export(PathBuf::new(),Box::new(raw_preset(title,brush.clone()))));
+            self.save_next = Some(Job::Export(
+                PathBuf::new(),
+                Box::new(raw_preset(title, brush.clone())),
+            ));
             out.push(Request::SaveAs { name });
         }
     }

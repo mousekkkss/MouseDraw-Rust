@@ -1,12 +1,12 @@
+use super::feel::{ADVANCED, Draft, Group, Style};
 use super::*;
-use super::feel::{ADVANCED,Draft,Group,Style};
-use crate::dock::chrome::{cell,center,glyph,label};
-use crate::widgets::stroke_diamond;
-use mousedraw_ink::{Driver,InputSource};
+use crate::dock::chrome::{cell, center, glyph, label};
 use crate::gesture::{Barrel, Controls};
+use crate::widgets::stroke_diamond;
 use crate::widgets::{brush_slider as slider, color, fraction, icon};
 use egui::{Align, Layout, Rect, ScrollArea, Shape, Stroke, UiBuilder, Vec2};
 use lucide_icons::Icon;
+use mousedraw_ink::{Driver, InputSource};
 use std::f32::consts::{PI, TAU};
 
 const SECTIONS: [&str; 16] = [
@@ -50,111 +50,235 @@ const CURVES: [&str; 20] = [
     "速度 → 笔尖深度",
 ];
 
-fn shape(ui:&mut Ui,tip:&mut TipShape) {
-    let options=[(TipShape::Round,"圆形"),(TipShape::Rectangle,"矩形"),(TipShape::Diamond,"菱形"),(TipShape::Pixel,"像素")];
-    egui::ComboBox::from_id_salt("tip-shape").selected_text(options.iter().find(|(v,_)|v==tip).map_or("圆形",|p|p.1)).width(ui.available_width())
-        .show_ui(ui,|ui|{
-            for (v,title) in options {ui.selectable_value(tip,v,title);}
+fn shape(ui: &mut Ui, tip: &mut TipShape) {
+    let options = [
+        (TipShape::Round, "圆形"),
+        (TipShape::Rectangle, "矩形"),
+        (TipShape::Diamond, "菱形"),
+        (TipShape::Pixel, "像素"),
+    ];
+    egui::ComboBox::from_id_salt("tip-shape")
+        .selected_text(
+            options
+                .iter()
+                .find(|(v, _)| v == tip)
+                .map_or("圆形", |p| p.1),
+        )
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for (v, title) in options {
+                ui.selectable_value(tip, v, title);
+            }
         });
 }
-fn heading(ui:&mut Ui,b:&mut Brush) {
-    #[derive(Clone,Copy,PartialEq)]
-    enum Mode{Basic,Direction,Initial,Azimuth,Driver(InputSource)}
-    let old=if b.follow_azimuth{Mode::Azimuth}else if b.follow_initial{Mode::Initial}else if b.controls.force_direction{Mode::Direction}
-        else if b.controls.angle!=InputSource::Off{Mode::Driver(b.controls.angle)}else{Mode::Basic};
-    let mut selected=old;
-    let labels=[(Mode::Basic,"基础方向"),(Mode::Direction,"路径方向"),(Mode::Initial,"落笔方向"),(Mode::Azimuth,"方位角"),
-        (Mode::Driver(InputSource::Pressure),"压力"),(Mode::Driver(InputSource::Tilt),"倾角"),(Mode::Driver(InputSource::Speed),"速度"),
-        (Mode::Driver(InputSource::Fade),"淡出"),(Mode::Driver(InputSource::Progress),"笔画进度")];
-    ui.horizontal(|ui|{
+fn heading(ui: &mut Ui, b: &mut Brush) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        Basic,
+        Direction,
+        Initial,
+        Azimuth,
+        Driver(InputSource),
+    }
+    let old = if b.follow_azimuth {
+        Mode::Azimuth
+    } else if b.follow_initial {
+        Mode::Initial
+    } else if b.controls.force_direction {
+        Mode::Direction
+    } else if b.controls.angle != InputSource::Off {
+        Mode::Driver(b.controls.angle)
+    } else {
+        Mode::Basic
+    };
+    let mut selected = old;
+    let labels = [
+        (Mode::Basic, "基础方向"),
+        (Mode::Direction, "路径方向"),
+        (Mode::Initial, "落笔方向"),
+        (Mode::Azimuth, "方位角"),
+        (Mode::Driver(InputSource::Pressure), "压力"),
+        (Mode::Driver(InputSource::Tilt), "倾角"),
+        (Mode::Driver(InputSource::Speed), "速度"),
+        (Mode::Driver(InputSource::Fade), "淡出"),
+        (Mode::Driver(InputSource::Progress), "笔画进度"),
+    ];
+    ui.horizontal(|ui| {
         ui.label("角度控制");
-        egui::ComboBox::from_id_salt("angle-source").selected_text(labels.iter().find(|(m,_)|*m==old).map_or("基础方向",|v|v.1))
-            .width(ui.available_width()).show_ui(ui,|ui|{
-                for (mode,label) in labels{ui.selectable_value(&mut selected,mode,label);}
+        egui::ComboBox::from_id_salt("angle-source")
+            .selected_text(
+                labels
+                    .iter()
+                    .find(|(m, _)| *m == old)
+                    .map_or("基础方向", |v| v.1),
+            )
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for (mode, label) in labels {
+                    ui.selectable_value(&mut selected, mode, label);
+                }
             });
     });
-    if old!=selected {
-        b.controls.force_direction=selected==Mode::Direction;
-        b.follow_azimuth=selected==Mode::Azimuth;
-        b.follow_initial=selected==Mode::Initial;
-        b.controls.angle=if let Mode::Driver(source)=selected{source}else{InputSource::Off};
+    if old != selected {
+        b.controls.force_direction = selected == Mode::Direction;
+        b.follow_azimuth = selected == Mode::Azimuth;
+        b.follow_initial = selected == Mode::Initial;
+        b.controls.angle = if let Mode::Driver(source) = selected {
+            source
+        } else {
+            InputSource::Off
+        };
     }
-    if b.fixed_angle.is_some(){ui.small("已固定笔尖角度，请在输入响应中解除固定后查看动态。");}
-    if matches!(selected,Mode::Driver(_)){
-        slider(ui,"角度范围",&mut b.controls.angle_range,-TAU,TAU,"°",false);
+    if b.fixed_angle.is_some() {
+        ui.small("已固定笔尖角度，请在输入响应中解除固定后查看动态。");
+    }
+    if matches!(selected, Mode::Driver(_)) {
+        slider(
+            ui,
+            "角度范围",
+            &mut b.controls.angle_range,
+            -TAU,
+            TAU,
+            "°",
+            false,
+        );
     }
 }
-fn signal(ui:&mut Ui,label:&str,drivers:&mut Vec<Driver>,drag:&mut Option<usize>) {
-    let sources=[(InputSource::Off,"关闭"),(InputSource::Pressure,"压力"),(InputSource::Tilt,"倾角"),(InputSource::Speed,"速度"),
-        (InputSource::Fade,"淡出"),(InputSource::Progress,"笔画进度")];
-    ui.push_id(label,|ui|{
-        let mut drop=None;
+fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option<usize>) {
+    let sources = [
+        (InputSource::Off, "关闭"),
+        (InputSource::Pressure, "压力"),
+        (InputSource::Tilt, "倾角"),
+        (InputSource::Speed, "速度"),
+        (InputSource::Fade, "淡出"),
+        (InputSource::Progress, "笔画进度"),
+    ];
+    ui.push_id(label, |ui| {
+        let mut drop = None;
         for i in 0..drivers.len().max(1) {
-            let mut driver=drivers.get(i).cloned().unwrap_or_default();
-            ui.push_id(i,|ui|{
-                ui.horizontal(|ui|{
-                    if i==0 {ui.strong(label);}else{ui.label(format!("附加 {i}"));}
-                    let text=sources.iter().find(|(source,_)|*source==driver.source).map_or("关闭",|v|v.1);
-                    egui::ComboBox::from_id_salt("input").selected_text(text).width(100.).show_ui(ui,|ui|{
-                        for (source,title) in sources{ui.selectable_value(&mut driver.source,source,title);}
-                    });
-                    if i>0 && icon(ui,Icon::Trash2,"移除此响应",false,24.).clicked(){drop=Some(i);}
+            let mut driver=drivers.get(i).cloned().unwrap_or_else(||Driver{
+                minimum:match label {"圆度"|"数量控制"=>0.25,"印章间距"=>0.20,_=>0.},
+                ..Driver::default()
+            });
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    if i == 0 {
+                        ui.strong(label);
+                    } else {
+                        ui.label(format!("附加 {i}"));
+                    }
+                    let text = sources
+                        .iter()
+                        .find(|(source, _)| *source == driver.source)
+                        .map_or("关闭", |v| v.1);
+                    egui::ComboBox::from_id_salt("input")
+                        .selected_text(text)
+                        .width(100.)
+                        .show_ui(ui, |ui| {
+                            for (source, title) in sources {
+                                ui.selectable_value(&mut driver.source, source, title);
+                            }
+                        });
+                    if driver.source==InputSource::Off && driver.jitter==0. && ui.small_button("抖动").clicked(){driver.jitter=0.1;}
+                    if i > 0 && icon(ui, Icon::Trash2, "移除此响应", false, 24.).clicked() {
+                        drop = Some(i);
+                    }
                 });
-                if driver.source!=InputSource::Off {
-                    fraction(ui,"最小值",&mut driver.minimum);
-                    ui.checkbox(&mut driver.invert,"反向响应");
-                    ui.collapsing("编辑曲线",|ui|curve_graph(ui,&mut driver.curve,drag));
+                if driver.source != InputSource::Off {
+                    fraction(ui, "最小值", &mut driver.minimum);
+                    ui.checkbox(&mut driver.invert, "反向响应");
+                    ui.collapsing("编辑曲线", |ui| {
+                        curve_graph(ui, &mut driver.curve, drag)
+                    });
                 }
-                if driver.source!=InputSource::Off || driver.jitter!=0. {
-                    fraction(ui,"抖动",&mut driver.jitter);
+                if driver.source != InputSource::Off || driver.jitter != 0. {
+                    fraction(ui, "抖动", &mut driver.jitter);
                 }
             });
-            if driver.source==InputSource::Off && driver.jitter==0. {drop=Some(i);}
-            else if let Some(target)=drivers.get_mut(i){*target=driver;}
-            else{drivers.push(driver);}
+            if driver.source == InputSource::Off && driver.jitter == 0. {
+                drop = Some(i);
+            } else if let Some(target) = drivers.get_mut(i) {
+                *target = driver;
+            } else {
+                drivers.push(driver);
+            }
         }
-        if let Some(i)=drop && i<drivers.len(){drivers.remove(i);}
-        if !drivers.is_empty() && drivers.len()<3 && ui.button("＋ 叠加输入").clicked(){
-            let source=[InputSource::Pressure,InputSource::Tilt,InputSource::Speed].into_iter()
-                .find(|s|drivers.iter().all(|d|d.source!=*s)).unwrap_or(InputSource::Pressure);
-            drivers.push(Driver{source,minimum:0.2,..Driver::default()});
+        if let Some(i) = drop
+            && i < drivers.len()
+        {
+            drivers.remove(i);
+        }
+        if !drivers.is_empty() && drivers.len() < 3 && ui.button("＋ 叠加输入").clicked() {
+            let source = [InputSource::Pressure, InputSource::Tilt, InputSource::Speed]
+                .into_iter()
+                .find(|s| drivers.iter().all(|d| d.source != *s))
+                .unwrap_or(InputSource::Pressure);
+            drivers.push(Driver {
+                source,
+                minimum: 0.2,
+                ..Driver::default()
+            });
         }
     });
 }
-fn angle(ui:&mut Ui,label:&str,value:&mut f32){
-    let mut shown=(*value+PI).rem_euclid(TAU)-PI;
-    let old=shown;
-    slider(ui,label,&mut shown,-PI,PI,"°",false);
-    if shown!=old{*value=shown;}
+fn angle(ui: &mut Ui, label: &str, value: &mut f32) {
+    let mut shown = (*value + PI).rem_euclid(TAU) - PI;
+    let old = shown;
+    slider(ui, label, &mut shown, -PI, PI, "°", false);
+    if shown != old {
+        *value = shown;
+    }
 }
-fn pressure_flags(ui:&mut Ui,b:&mut Brush) {
-    ui.horizontal_wrapped(|ui|{
-        if ui.checkbox(&mut b.pressure_size,"压感控制大小").changed() && !b.pressure_size {b.dynamics.size.0.clear();}
-        if ui.checkbox(&mut b.pressure_opacity,"压感控制流量").changed() && !b.pressure_opacity {b.dynamics.flow.0.clear();}
+fn pressure_flags(ui: &mut Ui, b: &mut Brush) {
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut b.pressure_size, "压感控制大小").changed() && !b.pressure_size {
+            b.dynamics.size.0.clear();
+        }
+        if ui
+            .checkbox(&mut b.pressure_opacity, "压感控制流量")
+            .changed()
+            && !b.pressure_opacity
+        {
+            b.dynamics.flow.0.clear();
+        }
     });
 }
-fn response(ui:&mut Ui,b:&Brush)->bool{
-    let c=color(ui);
-    let (r,res)=ui.allocate_exact_size(vec2(ui.available_width(),74.),Sense::click());
-    c.field(ui,r);
-    let area=r.shrink(7.);
-    let points=(0..=120).map(|i|{
-        let p=i as f32/120.;
-        let y=if b.pressure_size{
-            b.minimum_size+(1.-b.minimum_size)*b.dynamics.size.sample(p.powf(b.pressure_curve))
-        }else{1.};
-        pos2(area.left()+p*area.width(),area.bottom()-y*area.height())
-    }).collect();
-    ui.painter().add(Shape::line(points,Stroke::new(2.,c.accent)));
+fn response(ui: &mut Ui, b: &Brush) -> bool {
+    let c = color(ui);
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::click());
+    c.field(ui, r);
+    let area = r.shrink(7.);
+    let points = (0..=120)
+        .map(|i| {
+            let p = i as f32 / 120.;
+            let y = if b.pressure_size {
+                b.minimum_size
+                    + (1. - b.minimum_size) * b.dynamics.size.sample(p.powf(b.pressure_curve))
+            } else {
+                1.
+            };
+            pos2(
+                area.left() + p * area.width(),
+                area.bottom() - y * area.height(),
+            )
+        })
+        .collect();
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(2., c.accent)));
     res.on_hover_text("编辑压感曲线").clicked()
 }
 fn fixed(ui: &mut Ui, label: &str, value: &mut Option<f32>, lo: f32, hi: f32, unit: &str) {
     let mut enabled = value.is_some();
     if ui.checkbox(&mut enabled, label).changed() {
-        *value = enabled.then_some((lo + hi) * 0.5);
+        *value=enabled.then_some(match label{
+            "固定压力"=>0.75,
+            "固定水平倾角"=>35_f32.to_radians(),
+            "固定垂直倾角"=>15_f32.to_radians(),
+            _=>0.,
+        });
     }
     if let Some(v) = value.as_mut() {
-        slider(ui, label, v, lo, hi, unit, false);
+        if label=="固定方向"{angle(ui,label,v);}else{slider(ui,label,v,lo,hi,unit,false);}
     }
 }
 fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>) {
@@ -191,8 +315,12 @@ fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>)
         18 => &mut d.tilt_head_depth,
         _ => &mut d.velocity_head_depth,
     };
-    curve_graph(ui,curve,drag);
-    if !curve.0.is_empty() {
+    let prior=curve.clone();
+    ui.push_id(*key,|ui|curve_graph(ui,curve,drag));
+    if !curve.0.is_empty() && *curve!=prior {
+        if matches!(*key,2|3|4|8|15|18){b.tilt=true;}
+        if matches!(*key,14..=16) && b.dilution==0.{b.dilution=0.5;}
+        if matches!(*key,17..=19) && b.head_depth==0.{b.head_depth=0.5;}
         if *key == 0 {
             b.pressure_size = true;
         }
@@ -204,150 +332,169 @@ fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>)
     slider(ui, "笔迹跨度", &mut b.profile_span, 0., 24., "", false);
 }
 
-fn curve_graph(ui:&mut Ui,curve:&mut Curve,drag:&mut Option<usize>){
+fn position_node(curve:&mut Curve,index:usize,[x,y]:[f32;2]) {
+    let lo=if index==0 {0.} else {curve.0[index-1][0]+0.004};
+    let hi=curve.0.get(index+1).map_or(1.,|p|p[0]-0.004);
+    let x=if lo<=hi {x.clamp(lo,hi)} else {curve.0[index][0]};
+    curve.0[index]=[x,y.clamp(0.,1.)];
+}
+
+fn curve_graph(ui:&mut Ui,curve:&mut Curve,drag:&mut Option<usize>) {
     let c=color(ui);
-    let w = ui.available_width().max(130.);
-    let (box_rect, a) = ui.allocate_exact_size(vec2(w, w.min(270.)), Sense::click_and_drag());
-    c.field(ui, box_rect);
-    let r = box_rect.shrink(12.);
-    let pos = |[x, y]: [f32; 2]| pos2(r.left() + r.width() * x, r.bottom() - r.height() * y);
-    if let Some(p) = a.interact_pointer_pos() {
-        let point = [
-            ((p.x - r.left()) / r.width()).clamp(0., 1.),
-            ((r.bottom() - p.y) / r.height()).clamp(0., 1.),
-        ];
-        if a.clicked() || a.drag_started() || a.secondary_clicked() {
-            if curve.0.is_empty() {
-                curve.0 = vec![[0., 0.], [1., 1.]];
-            }
-            let index = curve.0.iter().position(|p0| pos(*p0).distance(p) < 14.);
-            if a.secondary_clicked() {
-                if let Some(i) = index
-                    && i > 0
-                    && i + 1 < curve.0.len()
-                {
-                    curve.0.remove(i);
-                }
-            } else if let Some(i) = index {
-                *drag = Some(i);
-            } else if curve.0.len() < 128 {
-                let i = curve.0.partition_point(|q| q[0] < point[0]);
-                if i != 0 && i < curve.0.len() {
-                    curve.0.insert(i, point);
-                    *drag = Some(i);
+    let w=ui.available_width().max(100.);
+    let (outer,a)=ui.allocate_exact_size(vec2(w,(w*0.43).clamp(135.,208.)),Sense::click_and_drag());
+    let id=a.id.with("curve-selected");
+    let mut selected=ui.data_mut(|data|data.get_temp::<usize>(id)).filter(|i|*i<curve.0.len());
+    c.field(ui,outer);
+    let r=outer.shrink(10.);
+    let pos=|[x,y]:[f32;2]|pos2(r.left()+r.width()*x,r.bottom()-r.height()*y);
+    let input=|p:egui::Pos2| [((p.x-r.left())/r.width()).clamp(0.,1.),((r.bottom()-p.y)/r.height()).clamp(0.,1.)];
+    let pressed=a.is_pointer_button_down_on() && ui.input(|i|i.pointer.primary_pressed());
+    let mut remove=false;
+    if let Some(p)=a.interact_pointer_pos(){
+        if a.secondary_clicked() {
+            selected=curve.0.iter().position(|q|pos(*q).distance(p)<19.);
+            remove=true;
+        }else if pressed || a.clicked() && drag.is_none(){
+            a.request_focus();
+            if curve.0.is_empty(){curve.0=vec![[0.,0.],[1.,1.]];}
+            selected=curve.0.iter().position(|q|pos(*q).distance(p)<19.);
+            let point=input(p);
+            if selected.is_none() && curve.0.len()<32 {
+                let i=curve.0.partition_point(|q|q[0]<point[0]);
+                let lo=if i==0{0.}else{curve.0[i-1][0]+0.004};
+                let hi=curve.0.get(i).map_or(1.,|q|q[0]-0.004);
+                if lo<=hi{
+                    curve.0.insert(i,point);
+                    selected=Some(i);
                 }
             }
+            *drag=selected;
         }
-        if a.dragged()
-            && let Some(i) = *drag
-            && i < curve.0.len()
-        {
-            let last = curve.0.len() - 1;
-            let x = if i == 0 || i == last {
-                curve.0[i][0]
-            } else {
-                let x0 = curve.0[i - 1][0];
-                let x1 = curve.0[i + 1][0];
-                let pad = 0.005_f32.min((x1 - x0) * 0.25);
-                point[0].clamp(x0 + pad, x1 - pad)
-            };
-            curve.0[i] = [x, point[1]];
+        if (pressed || a.clicked() || a.dragged()) && let Some(i)=*drag && i<curve.0.len(){
+            position_node(curve,i,input(p));
         }
     }
-    if a.drag_stopped() {
-        *drag = None;
+    if a.drag_stopped() || a.clicked() || !ui.input(|i|i.pointer.primary_down()){*drag=None;}
+    if a.has_focus() && let Some(i)=selected{
+        let mut point=curve.0[i];
+        ui.input(|input|{
+            let step=if input.modifiers.shift{0.1}else{0.01};
+            if input.key_pressed(egui::Key::ArrowLeft){point[0]-=step;}
+            if input.key_pressed(egui::Key::ArrowRight){point[0]+=step;}
+            if input.key_pressed(egui::Key::ArrowUp){point[1]+=step;}
+            if input.key_pressed(egui::Key::ArrowDown){point[1]-=step;}
+            remove|=input.key_pressed(egui::Key::Delete)||input.key_pressed(egui::Key::Backspace);
+        });
+        if point!=curve.0[i]{position_node(curve,i,point);}
     }
     for i in 0..=4 {
-        let p = pos([i as f32 / 4.; 2]);
-        ui.painter()
-            .hline(r.x_range(), p.y, Stroke::new(0.8, c.edge));
-        ui.painter()
-            .vline(p.x, r.y_range(), Stroke::new(0.8, c.edge));
+        let p=pos([i as f32*0.25;2]);
+        ui.painter().hline(r.x_range(),p.y,Stroke::new(0.8,c.edge));
+        ui.painter().vline(p.x,r.y_range(),Stroke::new(0.8,c.edge));
     }
-    ui.painter().add(Shape::line(
-        (0..=160)
-            .map(|i| {
-                let t = i as f32 / 160.;
-                pos([t, curve.sample(t)])
-            })
-            .collect(),
-        Stroke::new(2., if curve.0.is_empty() { c.sub } else { c.accent }),
-    ));
-    for p in &curve.0 {
-        ui.painter().circle_filled(pos(*p), 4., c.accent);
+    ui.painter().add(Shape::line((0..=200).map(|i|{
+        let t=i as f32/200.;pos([t,curve.sample(t)])
+    }).collect(),Stroke::new(2.,if curve.0.is_empty(){c.sub}else{c.accent})));
+    for (i,p) in curve.0.iter().enumerate(){
+        ui.painter().circle(pos(*p),5.,if selected==Some(i){c.accent}else{c.sheet},Stroke::new(1.6,c.accent));
     }
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("关闭").clicked() {
-            curve.0.clear();
+    if let Some(i)=selected {
+        let [mut x,mut y]=curve.0[i].map(|v|v*100.);
+        ui.horizontal_wrapped(|ui|{
+            ui.label("输入");
+            let input=ui.add(egui::DragValue::new(&mut x).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix("%"));
+            ui.label("输出");
+            let output=ui.add(egui::DragValue::new(&mut y).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix("%"));
+            if input.changed() || output.changed(){position_node(curve,i,[x*0.01,y*0.01]);}
+            remove|=ui.add_enabled_ui(curve.0.len()>2,|ui|icon(ui,Icon::Trash2,"删除曲线节点",false,24.)).inner.clicked();
+        });
+        if remove && curve.0.len()>2 {
+            curve.0.remove(i);
+            *drag=None;
+            selected=None;
         }
-        if ui.button("线性").clicked() {
-            *curve = Curve(vec![[0., 0.], [1., 1.]]);
-        }
-        if ui.button("轻压").clicked() {
-            *curve = Curve(vec![[0., 0.], [0.36, 0.65], [1., 1.]]);
-        }
-        if ui.button("重压").clicked() {
-            *curve = Curve(vec![[0., 0.], [0.64, 0.36], [1., 1.]]);
-        }
-        if ui.button("反向").clicked() {
-            if curve.0.is_empty() {
-                curve.0 = vec![[0., 0.], [1., 1.]];
-            }
-            for p in &mut curve.0 {
-                p[1] = 1. - p[1];
-            }
+    }
+    ui.horizontal_wrapped(|ui|{
+        let presets:[(&str,&[[f32;2]]);7]=[
+            ("线性",&[[0.,0.],[1.,1.]][..]),
+            ("轻压敏感",&[[0.,0.01],[0.25,0.68],[1.,1.]]),
+            ("重压敏感",&[[0.,0.],[0.63,0.22],[1.,1.]]),
+            ("S 形",&[[0.,0.],[0.29,0.11],[0.71,0.89],[1.,1.]]),
+            ("反向",&[[0.,1.],[1.,0.]]),
+            ("两端渐细",&[[0.,0.],[0.22,1.],[0.74,1.],[1.,0.]]),
+            ("清除",&[]),
+        ];
+        for (name,points) in presets {
+            if ui.button(name).clicked(){curve.0=points.to_vec();*drag=None;selected=None;}
         }
     });
-    ui.small("点击增加节点，拖动调整，右键移除中间节点");
+    ui.data_mut(|data|if let Some(i)=selected {data.insert_temp(id,i);}else{data.remove::<usize>(id);});
+    ui.small("点按增加节点，拖动或输入百分比调整。方向键微调，按住 Shift 放大步长。");
 }
 
 fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
     let tab = cat.tab.min(SECTIONS.len() - 1);
-    if tool == Tool::Smudge && matches!(tab,0|2) {
+    if tool == Tool::Smudge && matches!(tab, 0 | 2) {
         fraction(ui, "涂抹强度", &mut b.smudge_strength);
         fraction(ui, "涂抹模糊", &mut b.smudge_blur);
         ui.checkbox(&mut b.sample_lower, "采样可见下层");
     }
     match tab {
         0 => {
-            ui.horizontal(|ui|{
-                let side=(ui.available_width()*0.32).clamp(76.,106.);
-                let w=(ui.available_width()-side-9.).max(62.);
-                ui.spacing_mut().interact_size.y=36.;
-                ui.allocate_ui(vec2(w,36.),|ui|{
+            ui.horizontal(|ui| {
+                let side = (ui.available_width() * 0.32).clamp(76., 106.);
+                let w = (ui.available_width() - side - 9.).max(62.);
+                ui.spacing_mut().interact_size.y = 36.;
+                ui.allocate_ui(vec2(w, 36.), |ui| {
                     if b.tip.is_some() {
-                        if ui.add_sized([w,36.],egui::Button::new("自定图像")).clicked(){cat.tab=4;}
-                    }else{shape(ui,&mut b.shape);}
+                        if ui
+                            .add_sized([w, 36.], egui::Button::new("自定图像"))
+                            .clicked()
+                        {
+                            cat.tab = 4;
+                        }
+                    } else {
+                        shape(ui, &mut b.shape);
+                    }
                 });
-                if ui.add_sized([side,36.],egui::Button::new("自定笔尖")).clicked(){cat.tab=4;}
+                if ui
+                    .add_sized([side, 36.], egui::Button::new("自定笔尖"))
+                    .clicked()
+                {
+                    cat.tab = 4;
+                }
             });
-            let max_size=b.size.max(1200.);
-            let min_size=b.size.min(1.);
+            let max_size = b.size.max(1200.);
+            let min_size = b.size.min(1.);
             slider(ui, "直径", &mut b.size, min_size, max_size, "px", false);
             fraction(ui, "不透明度", &mut b.opacity);
             fraction(ui, "流量", &mut b.flow);
             fraction(ui, "硬度", &mut b.hardness);
-            spacing(ui,&mut b.spacing);
+            spacing(ui, &mut b.spacing);
             slider(ui, "圆度", &mut b.ratio, 0.01, 1., "%", false);
-            angle(ui,"角度",&mut b.angle);
+            angle(ui, "角度", &mut b.angle);
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut b.follow_direction, "跟随方向");
-                ui.add_space((ui.available_width()-88.).max(0.));
+                ui.add_space((ui.available_width() - 88.).max(0.));
                 ui.checkbox(&mut b.tilt, "笔倾角");
-
             });
             fraction(ui, "混色", &mut b.color_pickup);
             fraction(ui, "防抖", &mut b.stabilization);
-            pressure_flags(ui,b);
-            if response(ui,b){cat.tab=1;cat.curve_key=0;cat.curve_drag=None;}
-            slider(ui,"压感曲线",&mut b.pressure_curve,0.2,3.,"",false);
-            fraction(ui,"最小直径",&mut b.minimum_size);
+            pressure_flags(ui, b);
+            if response(ui, b) {
+                cat.tab = 1;
+                cat.curve_key = 0;
+                cat.curve_drag = None;
+            }
+            slider(ui, "压感曲线", &mut b.pressure_curve, 0.2, 3., "", false);
+            fraction(ui, "最小直径", &mut b.minimum_size);
             ui.strong("随机变化");
-            slider(ui,"散布",&mut b.scatter,0.,4.,"%",false);
-            ui.add(egui::Slider::new(&mut b.count,1..=12).text("数量"));
-            fraction(ui,"大小抖动",&mut b.size_jitter);
-            slider(ui,"角度抖动",&mut b.angle_jitter,0.,PI,"°",false);
-            slider(ui,"色相抖动",&mut b.hue_jitter,0.,PI,"°",false);
+            slider(ui, "散布", &mut b.scatter, 0., 4., "%", false);
+            ui.add(egui::Slider::new(&mut b.count, 1..=12).text("数量"));
+            fraction(ui, "大小抖动", &mut b.size_jitter);
+            slider(ui, "角度抖动", &mut b.angle_jitter, 0., PI, "°", false);
+            slider(ui, "色相抖动", &mut b.hue_jitter, 0., PI, "°", false);
         }
         1 => curves(ui, b, &mut cat.curve_key, &mut cat.curve_drag),
         2 => {
@@ -358,7 +505,7 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "拖拽", &mut b.drag);
             fraction(ui, "取色模糊", &mut b.pickup_blur);
             ui.checkbox(&mut b.wet_alpha, "拾取透明度");
-            fraction(ui,"颜料耗尽",&mut b.dryout);
+            fraction(ui, "颜料耗尽", &mut b.dryout);
         }
         3 => {
             shape(ui, &mut b.shape);
@@ -381,13 +528,13 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
                 });
             }
             fraction(ui, "笔尖深度", &mut b.head_depth);
-            ui.checkbox(&mut b.classic_random,"使用经典版随机序列");
+            ui.checkbox(&mut b.classic_random, "使用经典版随机序列");
             ui.checkbox(&mut b.tilt, "倾斜投影");
-            heading(ui,b);
+            heading(ui, b);
         }
         4 | 10 => {
-            if tab==4{
-                resources(ui,b,cat);
+            if tab == 4 {
+                resources(ui, b, cat);
                 ui.separator();
             }
             fraction(ui, "纹理深度", &mut b.texture_strength);
@@ -401,7 +548,7 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
                 "%",
                 true,
             );
-            angle(ui,"纹理旋转",&mut b.texture_angle);
+            angle(ui, "纹理旋转", &mut b.texture_angle);
             if ui.button("纹理压感曲线").clicked() {
                 cat.tab = 1;
                 cat.curve_key = 6;
@@ -416,23 +563,30 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             slider(ui, "压力指数", &mut b.pressure_curve, 0.2, 3., "", false);
             fraction(ui, "大小抖动", &mut b.size_jitter);
             slider(ui, "角度抖动", &mut b.angle_jitter, 0., PI, "°", false);
-            slider(ui,"落笔角度抖动",&mut b.start_angle_jitter,0.,PI,"°",false);
-            signal(ui,"圆度",&mut b.controls.roundness,&mut cat.curve_drag);
-            signal(ui,"印章间距",&mut b.controls.spacing,&mut cat.curve_drag);
-            heading(ui,b);
+            slider(
+                ui,
+                "落笔角度抖动",
+                &mut b.start_angle_jitter,
+                0.,
+                PI,
+                "°",
+                false,
+            );
+            signal(ui, "圆度", &mut b.controls.roundness, &mut cat.curve_drag);
+            signal(ui, "印章间距", &mut b.controls.spacing, &mut cat.curve_drag);
+            heading(ui, b);
             ui.checkbox(&mut b.follow_direction, "匹配路径方向");
             slider(ui, "方向跟随", &mut b.rotation, -1., 1., "%", false);
             slider(ui, "倾斜偏移", &mut b.tilt_offset, -1., 1., "%", false);
             ui.checkbox(&mut b.projection, "倾斜投影");
             ui.checkbox(&mut b.tilt, "倾斜影响圆度");
-
         }
         6 => {
             slider(ui, "散布", &mut b.scatter, 0., 4., "%", false);
             ui.add(egui::Slider::new(&mut b.count, 1..=12).text("每次盖章数量"));
             ui.checkbox(&mut b.scatter_both, "双轴散布");
-            signal(ui,"散布控制",&mut b.controls.scatter,&mut cat.curve_drag);
-            signal(ui,"数量控制",&mut b.controls.count,&mut cat.curve_drag);
+            signal(ui, "散布控制", &mut b.controls.scatter, &mut cat.curve_drag);
+            signal(ui, "数量控制", &mut b.controls.count, &mut cat.curve_drag);
             if ui.button("压力散布").clicked() {
                 cat.tab = 1;
                 cat.curve_key = 12;
@@ -461,7 +615,12 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
         8 => {
             ui.checkbox(&mut b.color_per_tip, "每个笔印重新取色");
             fraction(ui, "前景与背景", &mut b.background_mix);
-            signal(ui,"前后景控制",&mut b.controls.background,&mut cat.curve_drag);
+            signal(
+                ui,
+                "前后景控制",
+                &mut b.controls.background,
+                &mut cat.curve_drag,
+            );
             slider(ui, "色温", &mut b.temperature, -1., 1., "%", false);
             slider(ui, "纯度", &mut b.purity, -1., 1., "%", false);
             slider(ui, "色相偏移", &mut b.hue_shift, -PI, PI, "°", false);
@@ -469,9 +628,9 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "饱和度抖动", &mut b.saturation_jitter);
             fraction(ui, "明度抖动", &mut b.value_jitter);
             ui.strong("落笔时随机变化");
-            slider(ui,"落笔色相",&mut b.start_hue_jitter,0.,PI,"°",false);
-            fraction(ui,"落笔饱和度",&mut b.start_saturation_jitter);
-            fraction(ui,"落笔明度",&mut b.start_value_jitter);
+            slider(ui, "落笔色相", &mut b.start_hue_jitter, 0., PI, "°", false);
+            fraction(ui, "落笔饱和度", &mut b.start_saturation_jitter);
+            fraction(ui, "落笔明度", &mut b.start_value_jitter);
         }
         9 => {
             let mut enabled = b.dual.is_some();
@@ -510,9 +669,9 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "湿度", &mut b.wetness);
             fraction(ui, "取色", &mut b.color_pickup);
             ui.checkbox(&mut b.wet_alpha, "透明湿混");
-            fraction(ui,"颜料耗尽",&mut b.dryout);
-            fraction(ui,"湿边扩散",&mut b.bleed_spread);
-            fraction(ui,"湿边罩染",&mut b.bleed_glaze);
+            fraction(ui, "颜料耗尽", &mut b.dryout);
+            fraction(ui, "湿边扩散", &mut b.bleed_spread);
+            fraction(ui, "湿边罩染", &mut b.bleed_glaze);
         }
         12 => {
             use mousedraw_ink::TaperUnit as Unit;
@@ -538,8 +697,8 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "流量", &mut b.taper_flow);
             slider(ui, "缓动", &mut b.taper_ease, 0.05, 20., "", true);
         }
-        14=>examples(ui,b,cat),
-        15=>trial(ui,cat),
+        14 => examples(ui, b, cat),
+        15 => trial(ui, cat),
         _ => {
             ui.strong("单支笔刷压力范围");
             fraction(ui, "防抖", &mut b.stabilization);
@@ -547,7 +706,7 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             slider(ui, "满幅速度", &mut b.speed_limit, 0.1, 24., "", false);
             slider(ui, "压力响应", &mut b.pressure_curve, 0.2, 3., "", false);
             slider(ui, "起始压力", &mut b.pressure_low, 0., 0.98, "%", false);
-            b.pressure_high=b.pressure_high.max(b.pressure_low+0.02).min(1.);
+            b.pressure_high = b.pressure_high.max(b.pressure_low + 0.02).min(1.);
             slider(
                 ui,
                 "满幅压力",
@@ -576,9 +735,17 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
                 false,
             );
             slider(ui, "速度平滑", &mut b.speed_damping, 0., 0.995, "%", false);
-            ui.add(egui::Slider::new(&mut b.fade_steps,1..=10000).logarithmic(true).text("淡出步数"));
+            ui.add(
+                egui::Slider::new(&mut b.fade_steps, 1..=10000)
+                    .logarithmic(true)
+                    .text("淡出步数"),
+            );
             ui.small("手写笔先经过本机校准，再经过本支笔刷的压力范围与平滑。");
-            if ui.button("编辑基础响应曲线").clicked(){cat.tab=1;cat.curve_key=0;cat.curve_drag=None;}
+            if ui.button("编辑基础响应曲线").clicked() {
+                cat.tab = 1;
+                cat.curve_key = 0;
+                cat.curve_drag = None;
+            }
             ui.strong("笔势覆盖");
             fixed(ui, "固定压力", &mut b.fixed_pressure, 0., 1., "%");
             fixed(
@@ -649,136 +816,293 @@ pub(super) fn pen(
     }
 }
 
-
-fn spacing(ui:&mut Ui,spacing:&mut f32){
-    let c=color(ui);
-    let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),39.),Sense::hover());
-    let (left,right)=(r.left()+84.,r.right()-77.);
-    if right<=left+20. {
-        let mut n=*spacing*100.;
-        if ui.put(r,egui::Slider::new(&mut n,0.5..=500.).text("间距").suffix("%")).changed(){*spacing=n*0.01;}
+fn spacing(ui: &mut Ui, spacing: &mut f32) {
+    let c = color(ui);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 39.), Sense::hover());
+    let (left, right) = (r.left() + 84., r.right() - 77.);
+    if right <= left + 20. {
+        let mut n = *spacing * 100.;
+        if ui
+            .put(
+                r,
+                egui::Slider::new(&mut n, 0.5..=500.)
+                    .text("间距")
+                    .suffix("%"),
+            )
+            .changed()
+        {
+            *spacing = n * 0.01;
+        }
         return;
     }
-    let y=r.center().y;
-    let rail=Rect::from_min_max(pos2(left-4.,r.top()),pos2(right+4.,r.bottom()));
-    let res=ui.interact(rail,ui.make_persistent_id("spacing"),Sense::click_and_drag());
-    if (res.is_pointer_button_down_on()||res.dragged()||res.clicked()) && let Some(p)=res.interact_pointer_pos(){
-        let t=((p.x-left)/(right-left)).clamp(0.,1.);
-        *spacing=((5.+4995.*t).round()*0.001).clamp(0.005,5.);
+    let y = r.center().y;
+    let rail = Rect::from_min_max(pos2(left - 4., r.top()), pos2(right + 4., r.bottom()));
+    let res = ui.interact(
+        rail,
+        ui.make_persistent_id("spacing"),
+        Sense::click_and_drag(),
+    );
+    if (res.is_pointer_button_down_on() || res.dragged() || res.clicked())
+        && let Some(p) = res.interact_pointer_pos()
+    {
+        let t = ((p.x - left) / (right - left)).clamp(0., 1.);
+        *spacing = ((5. + 4995. * t).round() * 0.001).clamp(0.005, 5.);
     }
-    let x=left+(right-left)*((*spacing-0.005)/4.995).clamp(0.,1.);
-    label(ui,cell(r.left(),r.top(),78.,39.),"间距",12.5,c.sub);
-    ui.painter().hline(left..=right,y,Stroke::new(2.4,c.edge));
-    ui.painter().hline(left..=x,y,Stroke::new(2.4,c.accent));
-    stroke_diamond(ui,pos2(x,y),8.6,c.accent,if res.hovered(){c.pink}else{c.mist});
-    let mut n=*spacing*100.;
-    if ui.put(cell(r.right()-67.,y-11.,67.,22.),egui::DragValue::new(&mut n).range(0.5..=500.).speed(0.1).max_decimals(1).suffix("%")).changed(){
-        *spacing=n*0.01;
+    let x = left + (right - left) * ((*spacing - 0.005) / 4.995).clamp(0., 1.);
+    label(ui, cell(r.left(), r.top(), 78., 39.), "间距", 12.5, c.sub);
+    ui.painter()
+        .hline(left..=right, y, Stroke::new(2.4, c.edge));
+    ui.painter().hline(left..=x, y, Stroke::new(2.4, c.accent));
+    stroke_diamond(
+        ui,
+        pos2(x, y),
+        8.6,
+        c.accent,
+        if res.hovered() { c.pink } else { c.mist },
+    );
+    let mut n = *spacing * 100.;
+    if ui
+        .put(
+            cell(r.right() - 67., y - 11., 67., 22.),
+            egui::DragValue::new(&mut n)
+                .range(0.5..=500.)
+                .speed(0.1)
+                .max_decimals(1)
+                .suffix("%"),
+        )
+        .changed()
+    {
+        *spacing = n * 0.01;
     }
 }
 
-fn resources(ui:&mut Ui,b:&mut Brush,cat:&Catalogue) {
+fn resources(ui: &mut Ui, b: &mut Brush, cat: &Catalogue) {
     ui.strong("自定笔尖");
-    if let Some(tip)=b.tip.as_ref(){
-        ui.label(format!("{} × {} px · {}",tip.width(),tip.height(),if tip.rgb().is_some(){"保留原色"}else{"灰度笔尖"}));
-        if ui.button("改用基础笔尖").clicked(){b.tip=None;b.sequence=None;}
-    }
-    if let Some(tex)=b.texture.as_ref(){
-        ui.label(format!("纸张纹理　{} × {} px",tex.width(),tex.height()));
-        if ui.button("移除纸张纹理").clicked(){b.texture=None;}
-    }
-    let mut select=None;
-    egui::ComboBox::from_id_salt("choose-tip").width(ui.available_width()).selected_text("从本机笔刷库选取…").show_ui(ui,|ui|{
-        let mut found=false;
-        for item in &cat.items {
-            if item.preset.brush.tip.is_none() || cat.choices.hidden.contains(&item.key){continue;}
-            found=true;
-            ui.horizontal(|ui|{
-                ui.label(cat.choices.names.get(&item.key).unwrap_or(&item.preset.name));
-                if ui.button("笔尖").clicked(){select=Some((&item.preset.brush,false));ui.close_menu();}
-                if ui.button("纹理").clicked(){select=Some((&item.preset.brush,true));ui.close_menu();}
-            });
+    if let Some(tip) = b.tip.as_ref() {
+        ui.label(format!(
+            "{} × {} px · {}",
+            tip.width(),
+            tip.height(),
+            if tip.rgb().is_some() {
+                "保留原色"
+            } else {
+                "灰度笔尖"
+            }
+        ));
+        if ui.button("改用基础笔尖").clicked() {
+            b.tip = None;
+            b.sequence = None;
         }
-        if !found {ui.label("请先在笔刷库导入图像笔尖");}
-    });
-    if let Some((source,paper))=select{
-        if paper{
-            b.texture=source.tip.clone();
-            b.texture_strength=1.;
-        }else{
-            b.tip=source.tip.clone();
-            b.sequence=source.sequence.clone();
-            b.ratio=source.ratio;
+    }
+    if let Some(tex) = b.texture.as_ref() {
+        ui.label(format!("纸张纹理　{} × {} px", tex.width(), tex.height()));
+        if ui.button("移除纸张纹理").clicked() {
+            b.texture = None;
+        }
+    }
+    let mut select = None;
+    egui::ComboBox::from_id_salt("choose-tip")
+        .width(ui.available_width())
+        .selected_text("从本机笔刷库选取…")
+        .show_ui(ui, |ui| {
+            let mut found = false;
+            for item in &cat.items {
+                if item.preset.brush.tip.is_none() || cat.choices.hidden.contains(&item.key) {
+                    continue;
+                }
+                found = true;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        cat.choices
+                            .names
+                            .get(&item.key)
+                            .unwrap_or(&item.preset.name),
+                    );
+                    if ui.button("笔尖").clicked() {
+                        select = Some((&item.preset.brush, false));
+                        ui.close_menu();
+                    }
+                    if ui.button("纹理").clicked() {
+                        select = Some((&item.preset.brush, true));
+                        ui.close_menu();
+                    }
+                });
+            }
+            if !found {
+                ui.label("请先在笔刷库导入图像笔尖");
+            }
+        });
+    if let Some((source, paper)) = select {
+        if paper {
+            b.texture = source.tip.clone();
+            b.texture_strength = 1.;
+        } else {
+            b.tip = source.tip.clone();
+            b.sequence = source.sequence.clone();
+            b.ratio = source.ratio;
         }
     }
     ui.small("更换自定图像后可另存为独立笔刷，原文件保持不变。");
 }
 
-fn examples(ui:&mut Ui,b:&mut Brush,cat:&mut Catalogue){
+fn examples(ui: &mut Ui, b: &mut Brush, cat: &mut Catalogue) {
     ui.small("点选示例替换草稿，可以撤销。");
-    for item in cat.items.iter().filter(|it|it.key.starts_with("base-")){
-        let (r,rsp)=ui.allocate_exact_size(vec2(ui.available_width(),65.),Sense::click());
-        if rsp.hovered(){ui.painter().rect_filled(r,4.,color(ui).hover);}
-        let w=(r.width()*0.60).min(190.);
-        let img=cell(r.left()+3.,r.center().y-21.,w,42.);
-        cat.preview.strip(ui,&item.key,&item.preset.brush,img);
-        label(ui,cell(img.right()+6.,r.top(),r.right()-img.right()-6.,r.height()),&item.preset.name,12.5,color(ui).text);
-        if rsp.clicked(){*b=item.preset.brush.clone();}
+    for item in cat.items.iter().filter(|it| it.key.starts_with("base-")) {
+        let (r, rsp) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::click());
+        if rsp.hovered() {
+            ui.painter().rect_filled(r, 4., color(ui).hover);
+        }
+        let w = (r.width() * 0.60).min(190.);
+        let img = cell(r.left() + 3., r.center().y - 21., w, 42.);
+        cat.preview.strip(ui, &item.key, &item.preset.brush, img);
+        label(
+            ui,
+            cell(
+                img.right() + 6.,
+                r.top(),
+                r.right() - img.right() - 6.,
+                r.height(),
+            ),
+            &item.preset.name,
+            12.5,
+            color(ui).text,
+        );
+        if rsp.clicked() {
+            *b = item.preset.brush.clone();
+        }
     }
 }
-fn trial(ui:&mut Ui,cat:&mut Catalogue){
-    let p=&mut cat.preview.trial;
-    slider(ui,"移动速度",&mut p.speed,0.1,6.,"",false);
-    slider(ui,"倾角幅度",&mut p.tilt,0.,80_f32.to_radians(),"°",false);
-    fraction(ui,"鼠标压力",&mut p.pressure);
-    slider(ui,"试笔比例",&mut p.scale,0.05,2.,"%",false);
-    if ui.button("恢复试笔设置").clicked(){*p=cat.preview.defaults;}
+fn trial(ui: &mut Ui, cat: &mut Catalogue) {
+    let p = &mut cat.preview.trial;
+    slider(ui, "移动速度", &mut p.speed, 0.1, 6., "", false);
+    slider(
+        ui,
+        "倾角幅度",
+        &mut p.tilt,
+        0.,
+        80_f32.to_radians(),
+        "°",
+        false,
+    );
+    fraction(ui, "鼠标压力", &mut p.pressure);
+    slider(ui, "试笔比例", &mut p.scale, 0.05, 2., "%", false);
+    if ui.button("恢复试笔设置").clicked() {
+        *p = cat.preview.defaults;
+    }
     ui.small("移动速度以 px/ms 为单位。直线使用设定压力，渐压由轻到重，点按模拟四种停留时长。");
     ui.small("试笔区接收真实笔压，鼠标和手指使用设定压力。回放会保留上一笔的位置、时间、压力和随机种子。");
 }
 
-const SECTION_ICONS:[Icon;16]=[
-    Icon::Brush,Icon::Spline,Icon::Paintbrush,Icon::GalleryHorizontalEnd,Icon::GalleryVerticalEnd,
-    Icon::SlidersHorizontal,Icon::SprayCan,Icon::Blend,Icon::Palette,Icon::CopyPlus,Icon::Layers,Icon::Droplets,
-    Icon::Feather,Icon::Activity,Icon::Sparkles,Icon::PenLine,
+const SECTION_ICONS: [Icon; 16] = [
+    Icon::Brush,
+    Icon::Spline,
+    Icon::Paintbrush,
+    Icon::GalleryHorizontalEnd,
+    Icon::GalleryVerticalEnd,
+    Icon::SlidersHorizontal,
+    Icon::SprayCan,
+    Icon::Blend,
+    Icon::Palette,
+    Icon::CopyPlus,
+    Icon::Layers,
+    Icon::Droplets,
+    Icon::Feather,
+    Icon::Activity,
+    Icon::Sparkles,
+    Icon::PenTool,
 ];
-#[derive(Clone,Copy,PartialEq)]
-enum Command {None,Quit,Undo,Redo,Original,Default,Apply,Save,Copy,ConfirmCopy,CancelCopy,Export}
+#[derive(Clone, Copy, PartialEq)]
+enum Command {
+    None,
+    Quit,
+    Undo,
+    Redo,
+    Original,
+    Default,
+    Apply,
+    Save,
+    Copy,
+    ConfirmCopy,
+    CancelCopy,
+    Export,
+}
 
-fn section(ui:&mut Ui,id:&str,r:Rect)->Ui{
-    let mut child=ui.new_child(UiBuilder::new().id_salt(id).max_rect(r).layout(Layout::top_down(Align::Min)));
+fn section(ui: &mut Ui, id: &str, r: Rect) -> Ui {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .id_salt(id)
+            .max_rect(r)
+            .layout(Layout::top_down(Align::Min)),
+    );
     child.set_clip_rect(ui.clip_rect().intersect(r));
     child
 }
-fn header(ui:&mut Ui,r:Rect,cat:&Catalogue,d:&mut Draft)->Command{
-    let c=color(ui);
-    let compact=r.width()<650.;
-    let side=if compact{26.}else{34.};
-    let tool=match d.tool{Tool::Brush=>"画笔",Tool::Eraser=>"橡皮擦",Tool::Smudge=>"涂抹"};
-    let mut action=Command::None;
-    let mut line=section(ui,"draft-toolbar",r.shrink2(vec2(if compact{5.}else{15.},2.)));
-    line.horizontal_centered(|ui|{
-        ui.spacing_mut().item_spacing.x=if compact{3.}else{10.};
+fn header(ui: &mut Ui, r: Rect, cat: &Catalogue, d: &mut Draft) -> Command {
+    let c = color(ui);
+    let compact = r.width() < 650.;
+    let side = if compact { 26. } else { 34. };
+    let tool = match d.tool {
+        Tool::Brush => "画笔",
+        Tool::Eraser => "橡皮擦",
+        Tool::Smudge => "涂抹",
+    };
+    let mut action = Command::None;
+    let mut line = section(
+        ui,
+        "draft-toolbar",
+        r.shrink2(vec2(if compact { 5. } else { 15. }, 2.)),
+    );
+    line.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = if compact { 3. } else { 10. };
         ui.strong(tool);
-        let reserve=if compact{3.*side+15.}else{317.};
-        let width=(ui.available_width()-reserve).clamp(42.,300.);
-        ui.add_sized([width,34.],egui::TextEdit::singleline(&mut d.value.name).char_limit(64).hint_text("笔刷名称"));
-        if !compact && let Some(item)=cat.items.iter().find(|it|it.key==d.key)
-            && let Some(group)=cat.choices.groups.get(&d.key).or(item.preset.group.as_ref()){
-            ui.add_sized([ui.available_width().min(84.),24.],egui::Label::new(RichText::new(group).size(12.).color(c.sub)).truncate());
+        let reserve = if compact { 3. * side + 15. } else { 317. };
+        let width = (ui.available_width() - reserve).clamp(42., 300.);
+        ui.add_sized(
+            [width, 34.],
+            egui::TextEdit::singleline(&mut d.value.name)
+                .char_limit(64)
+                .hint_text("笔刷名称"),
+        );
+        if !compact
+            && let Some(item) = cat.items.iter().find(|it| it.key == d.key)
+            && let Some(group) = cat
+                .choices
+                .groups
+                .get(&d.key)
+                .or(item.preset.group.as_ref())
+        {
+            ui.add_sized(
+                [ui.available_width().min(84.), 24.],
+                egui::Label::new(RichText::new(group).size(12.).color(c.sub)).truncate(),
+            );
         }
-        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-            if icon(ui,Icon::RotateCcw,"恢复打开时的笔刷",false,side).clicked(){action=Command::Original;}
-            for (redo,pic,tip) in [(true,Icon::Redo2,"重做笔刷修改"),(false,Icon::Undo2,"撤销笔刷修改")]{
-                if ui.add_enabled_ui(d.can_step(redo),|ui|icon(ui,pic,tip,false,side)).inner.clicked(){
-                    action=if redo{Command::Redo}else{Command::Undo};
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if icon(ui, Icon::RotateCcw, "恢复打开时的笔刷", false, side).clicked() {
+                action = Command::Original;
+            }
+            for (redo, pic, tip) in [
+                (true, Icon::Redo2, "重做笔刷修改"),
+                (false, Icon::Undo2, "撤销笔刷修改"),
+            ] {
+                if ui
+                    .add_enabled_ui(d.can_step(redo), |ui| icon(ui, pic, tip, false, side))
+                    .inner
+                    .clicked()
+                {
+                    action = if redo { Command::Redo } else { Command::Undo };
                 }
             }
-            if !compact{
-                let count=d.value.configured.count_ones();
-                let mut enabled=d.value.configured & !d.value.muted!=0;
-                if ui.add_enabled(count>0,egui::Checkbox::new(&mut enabled,format!("高级动态 · {count}"))).changed(){
-                    d.value.muted=if enabled{0}else{d.value.configured};
+            if !compact {
+                let count = d.value.configured.count_ones();
+                let mut enabled = d.value.configured & !d.value.muted != 0;
+                if ui
+                    .add_enabled(
+                        count > 0,
+                        egui::Checkbox::new(&mut enabled, format!("高级动态 · {count}")),
+                    )
+                    .changed()
+                {
+                    d.value.muted = if enabled { 0 } else { d.value.configured };
                 }
             }
         });
@@ -786,297 +1110,653 @@ fn header(ui:&mut Ui,r:Rect,cat:&Catalogue,d:&mut Draft)->Command{
     action
 }
 
-fn navigation(ui:&mut Ui,r:Rect,cat:&mut Catalogue,s:&mut Style){
-    let c=color(ui);
-    ui.painter().rect_filled(r,0.,c.mist);
-    let mut list=section(ui,"studio-tabs",r.shrink2(vec2(7.,9.)));
-    ScrollArea::vertical().id_salt("studio-sections").show(&mut list,|ui|{
-        ui.spacing_mut().item_spacing.y=1.;
-        for (i,name) in SECTIONS.iter().enumerate(){
-            if i==5 || i==14 {
-                let (space,_)=ui.allocate_exact_size(vec2(ui.available_width(),11.),Sense::hover());
-                ui.painter().hline(space.shrink(4.).x_range(),space.center().y,Stroke::new(1.,c.edge));
-            }
-            let (row,_)=ui.allocate_exact_size(vec2(ui.available_width(),35.),Sense::hover());
-            let advanced=ADVANCED.contains(&i);
-            let mut button=row;
-            if advanced{button.max.x-=27.;}
-            let rsp=ui.interact(button,ui.make_persistent_id(("studio-page",i)),Sense::click());
-            if rsp.clicked(){cat.tab=i;cat.curve_drag=None;cat.preview.expanded=false;}
-            let selected=cat.tab==i;
-            if selected || rsp.hovered(){ui.painter().rect_filled(row,4.,if selected{c.sheet}else{c.hover});}
-            let ink=if selected{c.accent}else{c.sub};
-            glyph(ui,cell(row.left()+8.,row.top(),18.,35.),SECTION_ICONS[i],15.,ink);
-            label(ui,cell(row.left()+33.,row.top(),button.width()-32.,35.),name,12.75,ink);
-            if advanced{
-                let at=cell(button.right(),row.top(),27.,35.);
-                let active=s.active(i);
-                if ui.interact(at,ui.make_persistent_id(("studio-switch",i)),Sense::click()).on_hover_text(format!("切换{name}")).clicked(){
-                    s.switch(i,!active);
+fn navigation(ui: &mut Ui, r: Rect, cat: &mut Catalogue, s: &mut Style) {
+    let c = color(ui);
+    ui.painter().rect_filled(r, 0., c.mist);
+    let mut list = section(ui, "studio-tabs", r.shrink2(vec2(7., 9.)));
+    ScrollArea::vertical()
+        .id_salt("studio-sections")
+        .show(&mut list, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            for (i, name) in SECTIONS.iter().enumerate() {
+                if i == 5 || i == 14 {
+                    let (space, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 11.), Sense::hover());
+                    ui.painter().hline(
+                        space.shrink(4.).x_range(),
+                        space.center().y,
+                        Stroke::new(1., c.edge),
+                    );
                 }
-                let active=s.active(i);
-                ui.painter().circle(at.center(),4.7,if active{c.accent}else{Color32::TRANSPARENT},Stroke::new(1.,if active{c.accent}else{c.grip}));
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::hover());
+                let advanced = ADVANCED.contains(&i);
+                let mut button = row;
+                if advanced {
+                    button.max.x -= 27.;
+                }
+                let rsp = ui.interact(
+                    button,
+                    ui.make_persistent_id(("studio-page", i)),
+                    Sense::click(),
+                );
+                if rsp.clicked() {
+                    cat.tab = i;
+                    cat.curve_drag = None;
+                    cat.preview.expanded = false;
+                }
+                let selected = cat.tab == i;
+                if selected || rsp.hovered() {
+                    ui.painter()
+                        .rect_filled(row, 4., if selected { c.sheet } else { c.hover });
+                }
+                let ink = if selected { c.accent } else { c.sub };
+                glyph(
+                    ui,
+                    cell(row.left() + 8., row.top(), 18., 35.),
+                    SECTION_ICONS[i],
+                    15.,
+                    ink,
+                );
+                label(
+                    ui,
+                    cell(row.left() + 33., row.top(), button.width() - 32., 35.),
+                    name,
+                    12.75,
+                    ink,
+                );
+                if advanced {
+                    let at = cell(button.right(), row.top(), 27., 35.);
+                    let active = s.active(i);
+                    if ui
+                        .interact(
+                            at,
+                            ui.make_persistent_id(("studio-switch", i)),
+                            Sense::click(),
+                        )
+                        .on_hover_text(format!("切换{name}"))
+                        .clicked()
+                    {
+                        s.switch(i, !active);
+                    }
+                    let active = s.active(i);
+                    ui.painter().circle(
+                        at.center(),
+                        4.7,
+                        if active {
+                            c.accent
+                        } else {
+                            Color32::TRANSPARENT
+                        },
+                        Stroke::new(1., if active { c.accent } else { c.grip }),
+                    );
+                }
             }
-        }
-    });
+        });
 }
 
-fn panel_heading(ui:&mut Ui,cat:&Catalogue,s:&mut Style,tool:Tool){
-    let tab=cat.tab;
-    ui.horizontal(|ui|{
+fn panel_heading(ui: &mut Ui, cat: &Catalogue, s: &mut Style, tool: Tool) {
+    let tab = cat.tab;
+    ui.horizontal(|ui| {
         ui.strong(SECTIONS[tab]);
-        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-            if ADVANCED.contains(&tab){
-                let mut enabled=s.active(tab);
-                if ui.checkbox(&mut enabled,"启用").changed(){s.switch(tab,enabled);}
-            }else if tab==0 &&
-                let Some(item)=cat.items.iter().find(|it|it.key==cat.choices.active[slot(tool)]) &&
-                let Some(group)=&item.preset.group {
-                ui.colored_label(color(ui).accent,group);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ADVANCED.contains(&tab) {
+                let mut enabled = s.active(tab);
+                if ui.checkbox(&mut enabled, "启用").changed() {
+                    s.switch(tab, enabled);
+                }
+            } else if tab == 0
+                && let Some(item) = cat
+                    .items
+                    .iter()
+                    .find(|it| it.key == cat.choices.active[slot(tool)])
+                && let Some(group) = &item.preset.group
+            {
+                ui.colored_label(color(ui).accent, group);
             }
         });
     });
 }
-fn settings_panel(ui:&mut Ui,cat:&mut Catalogue,d:&mut Draft,action:&mut Command){
-    let old=d.value.brush.clone();
-    let tab=cat.tab;
-    ui.spacing_mut().item_spacing.y=9.5;
-    ui.spacing_mut().interact_size.y=27.;
-    settings(ui,&mut d.value.brush,d.tool,cat);
-    if tab==4 && ui.add_enabled(!cat.exporting(),egui::Button::new("导出当前笔刷")).clicked(){*action=Command::Export;}
-    if old!=d.value.brush {
-        if tab==14{
-            d.value=Style::new(d.value.name.clone(),d.value.brush.clone());
-        }else{d.value.update(&old,tab);}
+fn settings_panel(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, action: &mut Command) {
+    let old = d.value.brush.clone();
+    let tab = cat.tab;
+    ui.spacing_mut().item_spacing.y = 9.5;
+    ui.spacing_mut().interact_size.y = 27.;
+    settings(ui, &mut d.value.brush, d.tool, cat);
+    if tab == 4
+        && ui
+            .add_enabled(!cat.exporting(), egui::Button::new("导出当前笔刷"))
+            .clicked()
+    {
+        *action = Command::Export;
+    }
+    if old != d.value.brush {
+        if tab == 14 {
+            d.value = Style::new(d.value.name.clone(), d.value.brush.clone());
+        } else {
+            d.value.update(&old, tab);
+        }
     }
 }
 
-fn content(ui:&mut Ui,r:Rect,cat:&mut Catalogue,d:&mut Draft,finger:bool,action:&mut Command){
-    let c=color(ui);
-    let expanded=cat.preview.expanded;
-    let compact=r.width()<824.;
-    let mut right=r;
+fn content(
+    ui: &mut Ui,
+    r: Rect,
+    cat: &mut Catalogue,
+    d: &mut Draft,
+    finger: bool,
+    action: &mut Command,
+) {
+    let c = color(ui);
+    let expanded = cat.preview.expanded;
+    let compact = r.width() < 824.;
+    let mut right = r;
     if compact && !expanded {
-        let mut col=section(ui,"compact-studio",r.shrink2(vec2(9.,5.)));
-        col.horizontal_wrapped(|ui|{
-            egui::ComboBox::from_id_salt("settings-category").selected_text(SECTIONS[cat.tab])
-            .width((ui.available_width()*0.5).clamp(120.,192.)).show_ui(ui,|ui|{
-                for (i,name) in SECTIONS.iter().enumerate(){
-                    if ui.selectable_value(&mut cat.tab,i,*name).clicked(){cat.curve_drag=None;}
-                }
+        let mut col = section(ui, "compact-studio", r.shrink2(vec2(9., 5.)));
+        col.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("settings-category")
+                .selected_text(SECTIONS[cat.tab])
+                .width((ui.available_width() * 0.5).clamp(120., 192.))
+                .show_ui(ui, |ui| {
+                    for (i, name) in SECTIONS.iter().enumerate() {
+                        if ui.selectable_value(&mut cat.tab, i, *name).clicked() {
+                            cat.curve_drag = None;
+                        }
+                    }
+                });
+            if ui.button("展开试笔").clicked() {
+                cat.preview.expanded = true;
+            }
+        });
+        ScrollArea::vertical()
+            .id_salt(("compact-settings", cat.tab))
+            .show(&mut col, |ui| {
+                panel_heading(ui, cat, &mut d.value, d.tool);
+                settings_panel(ui, cat, d, action);
+                ui.separator();
+                cat.preview.panel(
+                    ui,
+                    &d.value.effective(),
+                    &d.original.effective(),
+                    d.tool,
+                    finger,
+                );
             });
-            if ui.button("展开试笔").clicked(){cat.preview.expanded=true;}
-        });
-        ScrollArea::vertical().id_salt(("compact-settings",cat.tab)).show(&mut col,|ui|{
-            panel_heading(ui,cat,&mut d.value,d.tool);
-            settings_panel(ui,cat,d,action);
-            ui.separator();
-            cat.preview.panel(ui,&d.value.effective(),&d.original.effective(),d.tool,finger);
-        });
         return;
     }
-    if !expanded{
-        let a=r.left()+157.;
-        let z=a+(r.width()-157.)/2.35;
-        let list=Rect::from_min_max(r.min,pos2(a,r.bottom()));
-        let inspector=Rect::from_min_max(pos2(a,r.top()),pos2(z,r.bottom()));
-        right.min.x=z;
-        navigation(ui,list,cat,&mut d.value);
-        for x in [a,z]{ui.painter().vline(x,r.y_range(),Stroke::new(1.,c.edge));}
-        let h=50_f32.min(inspector.height()*0.23);
-        ui.painter().hline(inspector.x_range(),inspector.top()+h,Stroke::new(1.,c.edge));
-        let mut title=section(ui,"parameter-heading",cell(a+17.,inspector.top()+(h-20.)*0.5,inspector.width()-34.,24.));
-        panel_heading(&mut title,cat,&mut d.value,d.tool);
-        let mut body=section(ui,"parameter-list",cell(a+17.,inspector.top()+h+14.,inspector.width()-34.,inspector.height()-h-18.));
-        ScrollArea::vertical().id_salt(("brush-controls",cat.tab)).show(&mut body,|ui|{
-            settings_panel(ui,cat,d,action);
-        });
+    if !expanded {
+        let a = r.left() + 157.;
+        let z = a + (r.width() - 157.) / 2.35;
+        let list = Rect::from_min_max(r.min, pos2(a, r.bottom()));
+        let inspector = Rect::from_min_max(pos2(a, r.top()), pos2(z, r.bottom()));
+        right.min.x = z;
+        navigation(ui, list, cat, &mut d.value);
+        for x in [a, z] {
+            ui.painter().vline(x, r.y_range(), Stroke::new(1., c.edge));
+        }
+        let h = 50_f32.min(inspector.height() * 0.23);
+        ui.painter().hline(
+            inspector.x_range(),
+            inspector.top() + h,
+            Stroke::new(1., c.edge),
+        );
+        let mut title = section(
+            ui,
+            "parameter-heading",
+            cell(
+                a + 17.,
+                inspector.top() + (h - 20.) * 0.5,
+                inspector.width() - 34.,
+                24.,
+            ),
+        );
+        panel_heading(&mut title, cat, &mut d.value, d.tool);
+        let mut body = section(
+            ui,
+            "parameter-list",
+            cell(
+                a + 17.,
+                inspector.top() + h + 14.,
+                inspector.width() - 34.,
+                inspector.height() - h - 18.,
+            ),
+        );
+        ScrollArea::vertical()
+            .id_salt(("brush-controls", cat.tab))
+            .show(&mut body, |ui| {
+                settings_panel(ui, cat, d, action);
+            });
     }
-    let mut view=section(ui,"preview",right.shrink2(vec2(16.,9.)));
-    view.spacing_mut().item_spacing=vec2(7.,9.);
-    ScrollArea::vertical().id_salt(("studio-preview",expanded)).show(&mut view,|ui|{
-        cat.preview.panel(ui,&d.value.effective(),&d.original.effective(),d.tool,finger);
-    });
+    let mut view = section(ui, "preview", right.shrink2(vec2(16., 9.)));
+    view.spacing_mut().item_spacing = vec2(7., 9.);
+    ScrollArea::vertical()
+        .id_salt(("studio-preview", expanded))
+        .show(&mut view, |ui| {
+            cat.preview.panel(
+                ui,
+                &d.value.effective(),
+                &d.original.effective(),
+                d.tool,
+                finger,
+            );
+        });
 }
 
-fn resource_change(d:&Draft)->bool {
-    fn shared(a:Option<&mousedraw_ink::Texture>,b:Option<&mousedraw_ink::Texture>)->bool {
-        a.map(|t|t.coverage().as_ptr())==b.map(|t|t.coverage().as_ptr())
+fn resource_change(d: &Draft) -> bool {
+    fn shared(a: Option<&mousedraw_ink::Texture>, b: Option<&mousedraw_ink::Texture>) -> bool {
+        a.map(|t| t.coverage().as_ptr()) == b.map(|t| t.coverage().as_ptr())
     }
-    let a=&d.value.brush;
-    let b=&d.original.brush;
-    !shared(a.tip.as_ref(),b.tip.as_ref()) || !shared(a.texture.as_ref(),b.texture.as_ref()) ||
-        a.sequence.as_ref().map(|s|s.tips.len())!=b.sequence.as_ref().map(|s|s.tips.len())
+    let a = &d.value.brush;
+    let b = &d.original.brush;
+    !shared(a.tip.as_ref(), b.tip.as_ref())
+        || !shared(a.texture.as_ref(), b.texture.as_ref())
+        || a.sequence.as_ref().map(|s| s.tips.len()) != b.sequence.as_ref().map(|s| s.tips.len())
 }
-fn footer(ui:&mut Ui,r:Rect,d:&mut Draft,cat:&Catalogue)->Command {
-    let mut action=Command::None;
-    let c=color(ui);
-    let compact=r.width()<680.;
-    let mut bar=section(ui,"studio-actions",r.shrink2(vec2(if compact{5.}else{16.},4.)));
-    let valid=!d.value.name.trim().is_empty() && !d.saving;
-    if let Some(name)=&mut d.copy_name{
-        bar.horizontal_centered(|ui|{
-            if !compact{ui.strong("本机笔刷副本");}
-            ui.add_sized([(ui.available_width()-139.).clamp(36.,340.),32.],egui::TextEdit::singleline(name).char_limit(64).hint_text("副本名称"));
-            if ui.add_enabled(!d.saving,egui::Button::new("取消")).clicked(){action=Command::CancelCopy;}
-            if ui.add_enabled(!name.trim().is_empty() && !d.saving,egui::Button::new(if d.saving{"写入中…"}else{"保存"})).clicked(){action=Command::ConfirmCopy;}
-            if !compact{
-                ui.add(egui::Label::new(RichText::new(&cat.status).color(c.sub).size(11.)).truncate());
+fn footer(ui: &mut Ui, r: Rect, d: &mut Draft, cat: &Catalogue) -> Command {
+    let mut action = Command::None;
+    let c = color(ui);
+    let compact = r.width() < 680.;
+    let mut bar = section(
+        ui,
+        "studio-actions",
+        r.shrink2(vec2(if compact { 5. } else { 16. }, 4.)),
+    );
+    let valid = !d.value.name.trim().is_empty() && !d.saving;
+    if let Some(name) = &mut d.copy_name {
+        bar.horizontal_centered(|ui| {
+            if !compact {
+                ui.strong("本机笔刷副本");
+            }
+            ui.add_sized(
+                [(ui.available_width() - 139.).clamp(36., 340.), 32.],
+                egui::TextEdit::singleline(name)
+                    .char_limit(64)
+                    .hint_text("副本名称"),
+            );
+            if ui
+                .add_enabled(!d.saving, egui::Button::new("取消"))
+                .clicked()
+            {
+                action = Command::CancelCopy;
+            }
+            if ui
+                .add_enabled(
+                    !name.trim().is_empty() && !d.saving,
+                    egui::Button::new(if d.saving { "写入中…" } else { "保存" }),
+                )
+                .clicked()
+            {
+                action = Command::ConfirmCopy;
+            }
+            if !compact {
+                ui.add(
+                    egui::Label::new(RichText::new(&cat.status).color(c.sub).size(11.)).truncate(),
+                );
             }
         });
         return action;
     }
-    let copy=resource_change(d);
+    let copy = resource_change(d);
     if compact {
-        bar.horizontal_wrapped(|ui|{
-            ui.spacing_mut().item_spacing=vec2(4.,4.);
-            ui.spacing_mut().interact_size.y=24.;
-            if ui.button("恢复默认").clicked(){action=Command::Default;}
-            if ui.button("取消").clicked(){action=Command::Quit;}
-            if ui.add_enabled(valid,egui::Button::new("临时应用")).clicked(){action=Command::Apply;}
-            if ui.add_enabled(valid,egui::Button::new("另存副本")).clicked(){action=Command::Copy;}
-            if !copy && ui.add_enabled(valid,egui::Button::new("保存修改")).clicked(){action=Command::Save;}
+        bar.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4., 4.);
+            ui.spacing_mut().interact_size.y = 24.;
+            if ui.button("恢复默认").clicked() {
+                action = Command::Default;
+            }
+            if ui.button("取消").clicked() {
+                action = Command::Quit;
+            }
+            if ui
+                .add_enabled(valid, egui::Button::new("临时应用"))
+                .clicked()
+            {
+                action = Command::Apply;
+            }
+            if ui
+                .add_enabled(valid, egui::Button::new("另存副本"))
+                .clicked()
+            {
+                action = Command::Copy;
+            }
+            if !copy
+                && ui
+                    .add_enabled(valid, egui::Button::new("保存修改"))
+                    .clicked()
+            {
+                action = Command::Save;
+            }
         });
-    }else{
-        let y=r.center().y-20.;
-        let left=r.left()+16.;
-        let mut x=r.right()-16.;
-        if c.action(&bar,cell(left,y,105.,40.),"恢复默认",Icon::RotateCcw,true){action=Command::Default;}
-        let save=if copy{"另存笔刷"}else{"保存修改"};
-        x-=104.;
-        let primary=cell(x,y,104.,40.);
-        let res=bar.interact(primary,bar.make_persistent_id("save"),if valid{Sense::click()}else{Sense::hover()});
-        let red=if !valid{c.grip}else if res.hovered(){Color32::from_rgb(194,36,57)}else{Color32::from_rgb(163,24,43)};
-        bar.painter().rect_filled(primary,4.,red);
-        glyph(&bar,cell(x+13.,y,17.,40.),Icon::Save,15.,Color32::WHITE);
-        label(&bar,cell(x+36.,y,65.,40.),save,13.,Color32::WHITE);
-        if valid && res.clicked(){action=if copy{Command::Copy}else{Command::Save};}
-        x-=112.;
-        if c.action(&bar,cell(x,y,104.,40.),"导出笔刷",Icon::Download,valid && !cat.exporting()){action=Command::Export;}
-        if !copy {
-            x-=112.;
-            if c.action(&bar,cell(x,y,104.,40.),"另存副本",Icon::Copy,valid){action=Command::Copy;}
+    } else {
+        let y = r.center().y - 20.;
+        let left = r.left() + 16.;
+        let mut x = r.right() - 16.;
+        if c.action(
+            &bar,
+            cell(left, y, 105., 40.),
+            "恢复默认",
+            Icon::RotateCcw,
+            true,
+        ) {
+            action = Command::Default;
         }
-        x-=90.;
-        let apply=cell(x,y,82.,40.);
-        let rsp=bar.interact(apply,bar.make_persistent_id("apply"),if valid{Sense::click()}else{Sense::hover()});
-        bar.painter().rect(apply,4.,if rsp.hovered(){c.hover}else{c.field},Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
-        center(&bar,apply,"临时应用",12.5,if valid{c.text}else{c.sub});
-        if valid && rsp.on_hover_text("仅用于当前工具，切换笔刷后还原").clicked(){action=Command::Apply;}
-        if copy {label(&bar,cell(left+120.,y,x-left-132.,40.),"图像已更换，请另存笔刷",11.5,c.sub);}
+        let save = if copy { "另存笔刷" } else { "保存修改" };
+        x -= 104.;
+        let primary = cell(x, y, 104., 40.);
+        let res = bar.interact(
+            primary,
+            bar.make_persistent_id("save"),
+            if valid {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let red = if !valid {
+            c.grip
+        } else if res.hovered() {
+            Color32::from_rgb(194, 36, 57)
+        } else {
+            Color32::from_rgb(163, 24, 43)
+        };
+        bar.painter().rect_filled(primary, 4., red);
+        glyph(
+            &bar,
+            cell(x + 13., y, 17., 40.),
+            Icon::Save,
+            15.,
+            Color32::WHITE,
+        );
+        label(&bar, cell(x + 36., y, 65., 40.), save, 13., Color32::WHITE);
+        if valid && res.clicked() {
+            action = if copy { Command::Copy } else { Command::Save };
+        }
+        x -= 112.;
+        if c.action(
+            &bar,
+            cell(x, y, 104., 40.),
+            "导出笔刷",
+            Icon::Download,
+            valid && !cat.exporting(),
+        ) {
+            action = Command::Export;
+        }
+        if !copy {
+            x -= 112.;
+            if c.action(&bar, cell(x, y, 104., 40.), "另存副本", Icon::Copy, valid) {
+                action = Command::Copy;
+            }
+        }
+        x -= 90.;
+        let apply = cell(x, y, 82., 40.);
+        let rsp = bar.interact(
+            apply,
+            bar.make_persistent_id("apply"),
+            if valid {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        bar.painter().rect(
+            apply,
+            4.,
+            if rsp.hovered() { c.hover } else { c.field },
+            Stroke::new(1., c.edge),
+            egui::StrokeKind::Inside,
+        );
+        center(
+            &bar,
+            apply,
+            "临时应用",
+            12.5,
+            if valid { c.text } else { c.sub },
+        );
+        if valid
+            && rsp
+                .on_hover_text("仅用于当前工具，切换笔刷后还原")
+                .clicked()
+        {
+            action = Command::Apply;
+        }
+        if copy {
+            label(
+                &bar,
+                cell(left + 120., y, x - left - 132., 40.),
+                "图像已更换，请另存笔刷",
+                11.5,
+                c.sub,
+            );
+        }
     }
     action
 }
-fn command(ctx:&egui::Context,d:&Draft)->Command{
-    let typing=ctx.wants_keyboard_input();
-    ctx.input(|i|{
+fn command(ctx: &egui::Context, d: &Draft) -> Command {
+    let typing = ctx.wants_keyboard_input();
+    ctx.input(|i| {
         if i.key_pressed(egui::Key::Escape) {
-            return if d.copy_name.is_some(){Command::CancelCopy}else{Command::Quit};
+            return if d.copy_name.is_some() {
+                Command::CancelCopy
+            } else {
+                Command::Quit
+            };
         }
-        if !(i.modifiers.command || i.modifiers.ctrl) || d.saving {return Command::None;}
+        if !(i.modifiers.command || i.modifiers.ctrl) || d.saving {
+            return Command::None;
+        }
         if i.key_pressed(egui::Key::Enter) {
-            return if d.copy_name.is_some(){Command::ConfirmCopy}else if resource_change(d){Command::Copy}else{Command::Save};
+            return if d.copy_name.is_some() {
+                Command::ConfirmCopy
+            } else if resource_change(d) {
+                Command::Copy
+            } else {
+                Command::Save
+            };
         }
-        if typing || d.copy_name.is_some(){return Command::None;}
-        let z=i.key_pressed(egui::Key::Z);
-        if i.key_pressed(egui::Key::Y) || z && i.modifiers.shift {Command::Redo}
-        else if z {Command::Undo}else{Command::None}
+        if typing || d.copy_name.is_some() {
+            return Command::None;
+        }
+        let z = i.key_pressed(egui::Key::Z);
+        if i.key_pressed(egui::Key::Y) || z && i.modifiers.shift {
+            Command::Redo
+        } else if z {
+            Command::Undo
+        } else {
+            Command::None
+        }
     })
 }
-fn draw(ui:&mut Ui,cat:&mut Catalogue,d:&mut Draft,finger:bool,area:Rect)->Command{
-    let c=color(ui);
-    let size=(area.size()-Vec2::splat(if area.width()<650.{8.}else{26.})).min(vec2(1110.,754.)).max(vec2(236.,202.));
-    let r=Rect::from_center_size(area.center(),size);
+fn draw(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, finger: bool, area: Rect) -> Command {
+    let c = color(ui);
+    let size = (area.size() - Vec2::splat(if area.width() < 650. { 8. } else { 26. }))
+        .min(vec2(1110., 754.))
+        .max(vec2(236., 202.));
+    let r = Rect::from_center_size(area.center(), size);
     ui.set_min_size(area.size());
-    ui.interact(area,ui.make_persistent_id("backdrop"),Sense::click());
-    ui.painter().rect_filled(area,0.,Color32::from_black_alpha(127));
-    ui.painter().rect(r,7.,if ui.visuals().dark_mode{Color32::from_rgb(34,34,37)}else{c.sheet},Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
-    ui.painter().hline((r.left()+5.)..=(r.left()+r.width()*0.24),r.top()+1.5,Stroke::new(2.5,Color32::from_rgb(177,31,51)));
-    let tight=r.height()<470.;
-    let title_h=if tight{32.}else{57.};
-    let top_h=if tight{38.}else{57.};
-    let foot_h=if r.width()<680.{65.}else if tight{48.}else{62.};
-    let title=cell(r.left(),r.top(),r.width(),title_h);
-    let bar=cell(r.left(),title.bottom(),r.width(),top_h);
-    let foot=cell(r.left(),r.bottom()-foot_h,r.width(),foot_h);
-    let main=Rect::from_min_max(bar.left_bottom(),foot.right_top());
-    for y in [bar.top(),bar.bottom(),foot.top()] {ui.painter().hline(r.x_range(),y,Stroke::new(1.,c.edge));}
-    let at=pos2(title.left()+30.,title.center().y);
-    stroke_diamond(ui,at-vec2(4.,0.),8.,c.grip,c.grip);
-    stroke_diamond(ui,at,8.,c.accent,c.accent);
-    label(ui,cell(r.left()+51.,r.top(),84.,title_h),"笔刷设置",17.,c.text);
-    if r.width()>392.{label(ui,cell(r.left()+137.,r.top(),112.,title_h),"B R U S H   S T U D I O",10.,c.sub);}
-    if r.width()>490. {ui.painter().hline((r.left()+246.)..=(r.right()-87.),title.center().y,Stroke::new(1.,c.edge));}
-    let mut event=command(ui.ctx(),d);
-    if c.icon(ui,cell(title.right()-54.,title.center().y-16.,36.,32.),"取消并关闭笔刷设置",Icon::X,17.,false).clicked(){
-        event=Command::Quit;
+    ui.interact(area, ui.make_persistent_id("backdrop"), Sense::click());
+    ui.painter()
+        .rect_filled(area, 0., Color32::from_black_alpha(127));
+    ui.painter().rect(
+        r,
+        7.,
+        if ui.visuals().dark_mode {
+            Color32::from_rgb(34, 34, 37)
+        } else {
+            c.sheet
+        },
+        Stroke::new(1., c.edge),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().hline(
+        (r.left() + 5.)..=(r.left() + r.width() * 0.24),
+        r.top() + 1.5,
+        Stroke::new(2.5, Color32::from_rgb(177, 31, 51)),
+    );
+    let tight = r.height() < 470.;
+    let title_h = if tight { 32. } else { 57. };
+    let top_h = if tight { 38. } else { 57. };
+    let foot_h = if r.width() < 680. {
+        65.
+    } else if tight {
+        48.
+    } else {
+        62.
+    };
+    let title = cell(r.left(), r.top(), r.width(), title_h);
+    let bar = cell(r.left(), title.bottom(), r.width(), top_h);
+    let foot = cell(r.left(), r.bottom() - foot_h, r.width(), foot_h);
+    let main = Rect::from_min_max(bar.left_bottom(), foot.right_top());
+    for y in [bar.top(), bar.bottom(), foot.top()] {
+        ui.painter().hline(r.x_range(), y, Stroke::new(1., c.edge));
     }
-    let mut body=section(ui,"studio-body",Rect::from_min_max(bar.min,main.max));
-    if d.copy_name.is_some() || d.saving{body.disable();}
-    let h=header(&mut body,bar,cat,d);
-    if h!=Command::None {event=h;}
-    content(&mut body,main,cat,d,finger,&mut event);
-    let f=footer(ui,foot,d,cat);
-    if f!=Command::None {event=f;}
+    let at = pos2(title.left() + 30., title.center().y);
+    stroke_diamond(ui, at - vec2(4., 0.), 8., c.grip, c.grip);
+    stroke_diamond(ui, at, 8., c.accent, c.accent);
+    label(
+        ui,
+        cell(r.left() + 51., r.top(), 84., title_h),
+        "笔刷设置",
+        17.,
+        c.text,
+    );
+    if r.width() > 392. {
+        label(
+            ui,
+            cell(r.left() + 137., r.top(), 112., title_h),
+            "B R U S H   S T U D I O",
+            10.,
+            c.sub,
+        );
+    }
+    if r.width() > 490. {
+        ui.painter().hline(
+            (r.left() + 246.)..=(r.right() - 87.),
+            title.center().y,
+            Stroke::new(1., c.edge),
+        );
+    }
+    let mut event = command(ui.ctx(), d);
+    if c.icon(
+        ui,
+        cell(title.right() - 54., title.center().y - 16., 36., 32.),
+        "取消并关闭笔刷设置",
+        Icon::X,
+        17.,
+        false,
+    )
+    .clicked()
+    {
+        event = Command::Quit;
+    }
+    let mut body = section(ui, "studio-body", Rect::from_min_max(bar.min, main.max));
+    if d.copy_name.is_some() || d.saving {
+        body.disable();
+    }
+    let h = header(&mut body, bar, cat, d);
+    if h != Command::None {
+        event = h;
+    }
+    content(&mut body, main, cat, d, finger, &mut event);
+    let f = footer(ui, foot, d, cat);
+    if f != Command::None {
+        event = f;
+    }
     event
 }
 
 impl Desk {
-    pub(super) fn studio_window(&mut self,ctx:&egui::Context) {
-        let cat=&mut self.catalogue;
+    pub(super) fn studio_window(&mut self, ctx: &egui::Context) {
+        let cat = &mut self.catalogue;
         if !cat.studio {
-            if cat.draft.take().is_some(){cat.preview.close_session();}
+            if cat.draft.take().is_some() {
+                cat.preview.close_session();
+                cat.tab=0;
+                cat.curve_drag=None;
+                cat.name=cat.title[slot(self.tool)].clone();
+            }
             return;
         }
-        let index=slot(self.tool);
-        let mut d=match cat.draft.take() {
-            Some(s) if s.valid(self.tool,cat)=>s,
-            _=>{
-                cat.tab=cat.tab.min(SECTIONS.len()-1);
-                cat.preview.start(self.color,self.background);
-                cat.begin_draft(self.tool,&self.brushes[index])
+        let index = slot(self.tool);
+        let mut d = match cat.draft.take() {
+            Some(s) if s.valid(self.tool, cat) => s,
+            _ => {
+                cat.tab = cat.tab.min(SECTIONS.len() - 1);
+                cat.preview.start(self.color, self.background);
+                cat.begin_draft(self.tool, &self.brushes[index])
             }
         };
-        let before=d.value.clone();
-        let area=ctx.screen_rect();
-        let event=egui::Area::new("brush-studio".into()).fixed_pos(area.min).movable(false).order(egui::Order::Middle)
-            .show(ctx,|ui|draw(ui,cat,&mut d,self.finger_paint,area)).inner;
-        let mut close=false;
-        let group=if before.name!=d.value.name {Group::Name}
-            else if event!=Command::None {Group::Single}
-            else{ctx.input(|i|i.pointer.press_origin()).map_or(Group::Single,|p|Group::Pointer(cat.tab,p))};
+        let before = d.value.clone();
+        let area = ctx.screen_rect();
+        let event = egui::Area::new("brush-studio".into())
+            .fixed_pos(area.min)
+            .movable(false)
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| draw(ui, cat, &mut d, self.finger_paint, area))
+            .inner;
+        let mut close = false;
+        let group = if before.name != d.value.name {
+            Group::Name
+        } else if event != Command::None {
+            Group::Single
+        } else {
+            ctx.input(|i| i.pointer.press_origin())
+                .map_or(Group::Single, |p| Group::Pointer(cat.tab, p))
+        };
         match event {
-            Command::Original=>d.value=d.original.clone(),
-            Command::Default=>if let Some(stock)=d.original_preset(cat){d.value=stock;},
-            _=>{}
-        }
-        d.record(before,group,self.now);
-        match event {
-            Command::Undo|Command::Redo=>d.step(event==Command::Redo),
-            Command::Quit=>close=true,
-            Command::Apply|Command::Save=>{
-                if let Some(value)=cat.apply_draft(&d,event==Command::Apply){
-                    self.brushes[index]=value;
-                    self.message=if event==Command::Apply{"已临时应用笔刷".into()}else{"已保存笔刷修改".into()};
-                    close=true;
-                }else{self.message="请输入笔刷名称，或等待本机笔刷载入完成".into();}
+            Command::Original => d.value = d.original.clone(),
+            Command::Default => {
+                if let Some(stock) = d.original_preset(cat) {
+                    d.value = stock;
+                }
             }
-            Command::Copy=>{
+            _ => {}
+        }
+        d.record(before, group, self.now);
+        match event {
+            Command::Undo | Command::Redo => d.step(event == Command::Redo),
+            Command::Quit => close = true,
+            Command::Apply | Command::Save => {
+                if let Some(value) = cat.apply_draft(&d, event == Command::Apply) {
+                    self.brushes[index] = value;
+                    self.message = if event == Command::Apply {
+                        "已临时应用笔刷".into()
+                    } else {
+                        "已保存笔刷修改".into()
+                    };
+                    close = true;
+                } else {
+                    self.message = "请输入笔刷名称，或等待本机笔刷载入完成".into();
+                }
+            }
+            Command::Copy => {
                 cat.preview.cancel();
                 cat.status.clear();
-                d.copy_name=Some(format!("{} 副本",d.value.name.trim().chars().take(61).collect::<String>()));
+                d.copy_name = Some(format!(
+                    "{} 副本",
+                    d.value.name.trim().chars().take(61).collect::<String>()
+                ));
             }
-            Command::CancelCopy=>if !d.saving{d.copy_name=None;},
-            Command::ConfirmCopy=>cat.save_copy(&mut d),
-            Command::Export=>cat.export_draft(d.value.name.trim(),&d.value.effective().normalized(),&mut self.requests),
-            _=>{}
+            Command::CancelCopy => {
+                if !d.saving {
+                    d.copy_name = None;
+                }
+            }
+            Command::ConfirmCopy => cat.save_copy(&mut d),
+            Command::Export => cat.export_draft(
+                d.value.name.trim(),
+                &d.value.effective().normalized(),
+                &mut self.requests,
+            ),
+            _ => {}
         }
-        if close{
+        if close {
             cat.preview.close_session();
-            cat.studio=false;
-            cat.name=cat.title[index].clone();
-            cat.curve_drag=None;
-            cat.tab=0;
-        }else{cat.draft=Some(d);}
+            cat.studio = false;
+            cat.name = cat.title[index].clone();
+            cat.curve_drag = None;
+            cat.tab = 0;
+        } else {
+            cat.draft = Some(d);
+        }
     }
 }

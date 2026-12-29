@@ -49,6 +49,7 @@ fn ui_button(p: Pointer) -> PointerButton {
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
         !self.close
+            && !self.projects.modal()
             && !self.catalogue.studio
             && self.view.rect.contains(p)
             && self
@@ -70,7 +71,12 @@ impl Desk {
         if *key == Key::Space && !*pressed {
             self.input.space = false;
         }
-        if self.context.wants_keyboard_input() || !*pressed {
+        if *pressed && *key==Key::Escape && (self.projects.new_dialog.is_some()||self.close){
+            self.projects.new_dialog=None;
+            self.cancel_close();
+            return true;
+        }
+        if self.context.wants_keyboard_input() || !*pressed || self.projects.modal() || self.close {
             return false;
         }
         if *key == Key::Escape {
@@ -110,6 +116,12 @@ impl Desk {
             return true;
         }
         match (*key, command) {
+            (Key::N,true) if !modifiers.shift=>self.new_project_dialog(),
+            (Key::O,true)=>self.file_picker(false),
+            (Key::S,true) if modifiers.shift=>self.project_copy(false,true),
+            (Key::S,true)=>self.save_project(),
+            (Key::W,true)=>self.prompt_close(false),
+            (Key::Tab,true)=>self.next_project(modifiers.shift),
             (Key::Z, true) if !modifiers.shift => {
                 self.undo();
             }

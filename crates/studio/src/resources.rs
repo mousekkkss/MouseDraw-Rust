@@ -41,7 +41,7 @@ impl Budget {
         }
         self
     }
-    fn root(&self, data: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn root(&self, data: &Path) -> Result<PathBuf, String> {
         let dir = if self.path.is_empty() {
             data
         } else {
@@ -76,6 +76,14 @@ pub struct ColdHistory {
     repetitions: usize,
 }
 impl ColdHistory {
+    pub fn pause(&mut self){
+        self.reading=None;
+        self.saving=None;
+        self.repetitions=0;
+    }
+    pub fn accept(&mut self,editor:&mut Editor,id:HistoryId,archive:FrozenDocument){
+        if editor.park(id){self.older.insert(id,archive);}
+    }
     pub fn busy(&self) -> bool {
         self.reading.is_some() || self.saving.is_some()
     }

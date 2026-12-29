@@ -26,6 +26,7 @@ pub struct Reader<R=File> {
     pub(crate) input:R,
     pub(crate) head:Head,
     pub(crate) body:Manifest,
+    last_index:Option<(Block,Vec<(Coord,Block)>)>,
 }
 
 impl Reader<File> {
@@ -44,7 +45,7 @@ impl<R:Read+Seek> Reader<R> {
         if manifest_memory(head.root)>budget {return Err(BUDGET.into());}
         let body=Manifest::read(&mut input,head.root)?;
         if body.version!=head.version || body.preview!=head.preview {return Err(INVALID.into());}
-        Ok(Self {input,body,head})
+        Ok(Self {input,body,head,last_index:None})
     }
 
     pub fn summary(&self)->Summary {
@@ -61,13 +62,19 @@ impl<R:Read+Seek> Reader<R> {
     }
 
     pub fn previous(&mut self)->Result<bool> {
+        self.previous_with_limit(LIMIT)
+    }
+
+    pub(crate) fn previous_with_limit(&mut self,budget:usize)->Result<bool> {
         let Some(root)=self.body.previous else {return Ok(false);};
+        if manifest_memory(root)>budget {return Err(BUDGET.into());}
         let body=Manifest::read(&mut self.input,root)?;
         if body.version.generation.checked_add(1)!=Some(self.head.version.generation) {
             return Err("工程历史目录不连续".into());
         }
         self.head=Head {version:body.version,root,preview:body.preview,slot:1-self.head.slot};
         self.body=body;
+        self.last_index=None;
         Ok(true)
     }
 
@@ -83,7 +90,13 @@ impl<R:Read+Seek> Reader<R> {
         if coord[0]>=grid[0] || coord[1]>=grid[1] {return Err("请求的图块在画布外".into());}
         let info=self.info(id)?;
         let plane=if mask {info.mask.ok_or("该图层没有蒙版")?}else{info.pixels};
-        let entries=plane.entries(&mut self.input,grid,RGBA)?;
+        let Some(key)=plane.index else {return Ok(None);};
+        // Pan requests usually stay on one layer. Hold just this index,
+        // and never depend on another file or a process-global tile cache.
+        if self.last_index.as_ref().is_none_or(|(old,_)|*old!=key) {
+            self.last_index=Some((key,plane.entries(&mut self.input,grid,RGBA)?));
+        }
+        let entries=&self.last_index.as_ref().ok_or(INVALID)?.1;
         let Ok(index)=entries.binary_search_by_key(&[coord[1],coord[0]],|(p,_)|[p[1],p[0]]) else {
             return Ok(None);
         };

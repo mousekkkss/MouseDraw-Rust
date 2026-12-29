@@ -5,7 +5,7 @@ use crate::{
     widgets::*,
 };
 use egui::{
-    Align, Align2, Color32 as C, Context, Frame, Layout, Margin, Rect, RichText, Sense, Shape,
+    Align, Color32 as C, Context, Frame, Layout, Margin, Rect, RichText, Sense, Shape,
     Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use lucide_icons::Icon;
@@ -73,6 +73,7 @@ impl Desk {
     }
     fn menus(&mut self, ui: &mut Ui) {
         ui.menu_button("文件", |ui| {
+            self.project_menu(ui);
             if ui.button("导入笔刷…").clicked() {
                 self.catalogue.import_next = true;
                 self.requests.push(Request::Open);
@@ -190,24 +191,20 @@ impl Desk {
             let c = color(ui);
             let (r, _) = ui.allocate_exact_size(Vec2::splat(29.), Sense::hover());
             brand(ui, r);
+            if small {ui.menu_button("工程",|ui|self.project_menu(ui));}
             if !small {
-                ui.label("MouseDraw");
+                if ui.button("工程").on_hover_text("已打开的工程  Ctrl+Tab").clicked(){self.projects.manage=true;}
                 sep(ui, 31.);
                 self.menus(ui);
                 let middle = ui.max_rect().center();
-                let title = Rect::from_center_size(middle, vec2(190., 32.));
+                let title = Rect::from_center_size(middle, vec2(238., 32.));
                 if title.left() > ui.cursor().left() + 10. {
-                    center(
-                        ui,
-                        title,
-                        if self.editor.unsaved() {
-                            "未命名画布    •  未保存"
-                        } else {
-                            "未命名画布"
-                        },
-                        13.,
-                        c.text,
-                    );
+                    let status=self.projects.current.status(self.editor.unsaved());
+                    let name=&self.projects.current.title;
+                    let clipped=if name.chars().count()>15{format!("{}…",name.chars().take(14).collect::<String>())}else{name.clone()};
+                    center(ui,title,&format!("{clipped}   {status}"),13.,c.text);
+                    let title_click=ui.interact(title,ui.id().with("projects"),Sense::click()).on_hover_text(name);
+                    if title_click.clicked(){self.projects.manage=true;}
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -231,6 +228,7 @@ impl Desk {
                 if icon(ui, Icon::Brush, "笔刷库", self.brush_open, 32.).clicked() {
                     self.brush_open = !self.brush_open;
                 }
+                if !small || ui.available_width()>136.{self.save_icon(ui);}
                 sep(ui, 20.);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space((ui.available_width() - 72.).max(0.));
@@ -463,11 +461,7 @@ impl Desk {
             sep(ui, 13.);
             if self.message.is_empty() {
                 ui.label(
-                    RichText::new(if self.editor.unsaved() {
-                        "◇  未保存"
-                    } else {
-                        "◇  新建画布"
-                    })
+                    RichText::new(format!("◇  {}",self.projects.current.status(self.editor.unsaved())))
                     .color(sub)
                     .size(12.),
                 );
@@ -608,22 +602,6 @@ impl Desk {
                 });
             self.history_open = open;
         }
-        if self.close {
-            egui::Window::new("未保存的画布")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label("关闭将丢弃当前画布的更改。");
-                    ui.horizontal(|ui| {
-                        if ui.button("继续绘画").clicked() {
-                            self.close = false;
-                        }
-                        if ui.button("丢弃并退出").clicked() {
-                            self.requests.push(Request::Exit);
-                        }
-                    });
-                });
-        }
+        self.project_windows(ctx);
     }
 }

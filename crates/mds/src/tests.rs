@@ -316,3 +316,173 @@ fn malformed_lengths_and_unknown_codecs_fail_before_allocations() {
     assert!(decode_with_limit(&original,1,&ctx).is_err());
     assert_eq!(decode(&original,&ctx).unwrap().dimensions(),[65536,65536]);
 }
+
+#[test]
+fn independent_one_pixel_wire_fixture_does_not_use_the_writer() {
+    use serde_json::json;
+    use sha2::{Digest,Sha256};
+    let hash=|kind:u8,bytes:&[u8]|-> [u8;32] {
+        Sha256::new().chain_update([kind]).chain_update(bytes).finalize().into()
+    };
+    let mut bytes=vec![0u8;8192];
+    let pixel=[0x34u8,0x12,0xcd,0xab,0x00,0xff,0x00,0x00];
+    bytes.extend(pixel);
+    let mut index=[0u8;56];
+    index[4..12].copy_from_slice(&8192u64.to_le_bytes());
+    index[12..16].copy_from_slice(&8u32.to_le_bytes());
+    index[16..20].copy_from_slice(&131072u32.to_le_bytes());
+    index[20]=2;
+    index[21]=1;
+    index[24..].copy_from_slice(&hash(1,&pixel.repeat(16384)));
+    bytes.extend(index);
+    let body=json!({
+        "version":{"generation":1,"revision":7,"unix_ms":0},
+        "previous":null,"preview":null,"size":[1,1],"dpi":96,"depth":"Sixteen",
+        "paper":null,"active":42,"edit_mask":false,"selection":null,
+        "metadata":{},"assets":{},"planes":{},"layers":[{
+            "id":42,"name":"fixture","visible":true,"locked":false,
+            "lock_position":false,"lock_pixels":false,"link":null,"tag":0,
+            "parent":null,"group":false,"expanded":true,"passthrough":false,
+            "alpha_lock":false,"clip":false,"opacity":65535,"fill_opacity":65535,
+            "blend":"Normal","pixels":{"index":{
+                "at":8200,"stored":56,"raw":56,"codec":0,"kind":3,"digest":hash(3,&index)
+            }},
+            "mask":null,"mask_enabled":true,"mask_default":65535,"mask_density":65535,
+            "mask_linked":false,"metadata":{}
+        }]
+    }).to_string().into_bytes();
+    bytes[..8].copy_from_slice(b"MDS\x1a0002");
+    bytes[8]=1;
+    bytes[16]=7;
+    bytes[32..40].copy_from_slice(&8256u64.to_le_bytes());
+    let n=(body.len() as u32).to_le_bytes();
+    bytes[40..44].copy_from_slice(&n);
+    bytes[44..48].copy_from_slice(&n);
+    bytes[49]=6;
+    bytes[52..84].copy_from_slice(&hash(6,&body));
+    let sum=Sha256::digest(&bytes[..224]);
+    bytes[224..256].copy_from_slice(&sum);
+    bytes.extend(body);
+    let doc=decode(&bytes,&Context::standalone()).unwrap();
+    assert_eq!(doc.active,42);
+    assert_eq!(doc.active_layer().pixels.pixel(0,0),[0x1234,0xabcd,0xff00,0]);
+}
+
+#[test]
+fn resave_after_truncation_prevents_a_dormant_pointer_from_becoming_active() {
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("truncated.mds");
+    let mut doc=Document::new(3,3,Depth::Sixteen).unwrap();
+    let base=checkpoint(&path,&doc,None,1,&ctx).unwrap().stamp;
+    doc.active_mut().pixels.row_mut(0,0,3)[0]=[3;4];
+    let next=checkpoint(&path,&doc,Some(&base),2,&ctx).unwrap().stamp;
+    OpenOptions::new().write(true).open(&path).unwrap().set_len(next.len()-1).unwrap();
+    let (_,prior)=load(&path,&ctx).unwrap();
+    assert_eq!(prior.generation,1);
+    doc.active_mut().pixels.row_mut(0,0,3)[0]=[5;4];
+    checkpoint(&path,&doc,Some(&prior),3,&ctx).unwrap();
+    let (restored,saved)=load(&path,&ctx).unwrap();
+    assert_eq!(saved.revision,3);
+    assert_same(&doc,&restored);
+}
+
+#[test]
+fn a_damaged_part_drops_the_entire_attachment_and_corrupt_index_only_its_plane() {
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("parts.mds");
+    let mut d=scene();
+    d.assets.insert("multi".into(),Arc::from(vec![19u8;2*block::PART+1]));
+    checkpoint(&path,&d,None,1,&ctx).unwrap();
+    let reader=Reader::open(&path).unwrap();
+    let parts=&reader.body.assets["multi"].parts;
+    assert_eq!(parts.len(),3);
+    assert_eq!(parts[0],parts[1]);
+    let pos=parts[2].at;
+    let index=reader.body.layers[0].mask.unwrap().index.unwrap().at;
+    drop(reader);
+    flip(&path,pos);
+    flip(&path,index);
+    let before=fs::read(&path).unwrap();
+    assert!(load(&path,&ctx).is_err());
+    assert!(compact(&path,&stamp(&path).unwrap(),1,&ctx).is_err());
+    let rescued=recover(&path,&ctx).unwrap();
+    assert_eq!(rescued.warnings.len(),2);
+    assert!(!rescued.doc.assets.contains_key("multi"));
+    assert_eq!(rescued.doc.assets["odd/name"],d.assets["odd/name"]);
+    assert!(rescued.doc.active_layer().mask.as_ref().unwrap().is_empty());
+    assert_eq!(rescued.doc.active_layer().mask_default,65535);
+    assert_eq!(fs::read(&path).unwrap(),before);
+}
+
+#[test]
+fn concurrent_commit_is_compare_and_swap_even_when_revision_numbers_match() {
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("race.mds");
+    let ctx=Context::standalone();
+    let d=Document::new(3,3,Depth::Sixteen).unwrap();
+    let base=checkpoint(&path,&d,None,1,&ctx).unwrap().stamp;
+    let barrier=std::sync::Barrier::new(2);
+    let submit=|n:u16|{
+        let mut copy=d.clone();
+        copy.active_mut().pixels.row_mut(0,0,3)[0]=[n;4];
+        barrier.wait();
+        checkpoint(&path,&copy,Some(&base),2,&Context::standalone())
+    };
+    let (a,b)=std::thread::scope(|scope|{
+        let a=scope.spawn(||submit(7));
+        let b=scope.spawn(||submit(11));
+        (a.join().unwrap(),b.join().unwrap())
+    });
+    assert_ne!(a.is_ok(),b.is_ok());
+    let (r,s)=load(&path,&ctx).unwrap();
+    assert_eq!(s.generation,2);
+    assert_eq!(r.active_layer().pixels.pixel(0,0),[if a.is_ok(){7}else{11};4]);
+}
+
+#[test]
+fn cancellation_during_encoding_never_publishes_an_uncommitted_block_address() {
+    use mousedraw_workset::{Priority,Scheduler};
+    use std::sync::mpsc::{Receiver,Sender,channel};
+    use std::time::Duration;
+    struct Gate {notify:Option<Sender<()>>,go:Receiver<()>}
+    impl Write for Gate {
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
+            if let Some(tx)=self.notify.take() {
+                tx.send(()).unwrap();
+                self.go.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()> {Ok(())}
+    }
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("cancel.mds");
+    let mut d=scene();
+    let first=checkpoint(&path,&d,None,1,&ctx).unwrap().stamp;
+    let original=fs::read(&path).unwrap();
+    d.active_mut().pixels.row_mut(0,0,257)[0]=[200;4];
+    let copy=d.clone();
+    let token=first.clone();
+    let (notify,ready)=channel();
+    let (release,go)=channel();
+    let pool=Scheduler::new(1,2,16<<20).unwrap();
+    let task=pool.submit(Priority::Save,1<<20,move|ctx| {
+        let mut gate=Gate {notify:Some(notify),go};
+        write::stage(&mut gate,&copy,write::Capture {
+            version:write::version(2,2),at:token.len(),previous:Some(token.head),
+            prior:token.cache.as_deref(),cover:write::Cover::Skip,disk:None,
+        },ctx)?;
+        Ok(())
+    }).unwrap();
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    task.cancel();
+    release.send(()).unwrap();
+    assert!(task.join().is_err());
+    assert_eq!(fs::read(&path).unwrap(),original);
+    let retry=checkpoint(&path,&d,Some(&first),2,&ctx).unwrap();
+    assert_eq!(retry.stats.encoded_tiles,1);
+    assert_same(&d,&load(&path,&ctx).unwrap().0);
+}

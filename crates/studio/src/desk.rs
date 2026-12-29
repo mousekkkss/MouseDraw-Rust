@@ -16,6 +16,7 @@ pub struct Desk {
     pub backend: String,
     pub gpu_enabled: bool,
     pub resources: crate::resources::Resources,
+    pub projects:crate::project::Projects,
     pub raw: RawInput,
     pub requests: Vec<Request>,
     pub refresh: f32,
@@ -85,6 +86,7 @@ impl Desk {
             context: Context::default(),
             fonts,
             catalogue: crate::brushes::Catalogue::new(&data),
+            projects:crate::project::Projects::new(&data),
             preferences: crate::preferences::Preferences::new(&data),
             dock: Default::default(),
             data,
@@ -231,6 +233,7 @@ impl Desk {
             }
             Event::Pause | Event::Interrupted => {
                 self.interrupt();
+                self.flush_projects();
                 self.save_preferences(true);
             }
             Event::Resume => self.raw.focused = true,
@@ -246,12 +249,12 @@ impl Desk {
                     self.catalogue.studio = false;
                 } else if self.brush_open {
                     self.brush_open = false;
+                } else if self.projects.new_dialog.take().is_some(){
+                    self.context.request_repaint();
                 } else if self.close {
-                    self.close = false;
-                } else if self.editor.unsaved() {
-                    self.close = true;
+                    self.cancel_close();
                 } else {
-                    self.requests.push(Request::Exit);
+                    self.prompt_close(true);
                 }
             }
             Event::Status(msg) => self.message = msg,
@@ -262,8 +265,11 @@ impl Desk {
                 self.catalogue.import(path)
             }
             Event::SavePath(path) if self.catalogue.exporting() => self.catalogue.export_to(path),
-            Event::Open(_) => self.message = "无法识别导入的文件类型".into(),
-            Event::SavePath(_) | Event::OpenCancelled => {
+            Event::Open(path) => self.file_opened(path),
+            Event::SavePath(path)=>self.project_destination(path),
+            Event::OpenCancelled => {
+                self.projects.select_root=false;
+                self.projects.launch=None;
                 self.catalogue.import_next = false;
                 self.catalogue.migration_next = false;
             }
@@ -287,6 +293,7 @@ impl Desk {
         self.frame_count += 1;
         self.now = time.as_secs_f64();
         self.poll_resources();
+        self.tick_projects();
         let size = vec2(self.size[0] as f32, self.size[1] as f32) / self.ppp;
         self.raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
         self.raw.max_texture_side = Some(self.max_texture);
@@ -305,6 +312,7 @@ impl Desk {
             }
             self.ui(ctx);
             self.resource_wake(ctx);
+            self.project_wake(ctx);
             if self.catalogue.busy() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }

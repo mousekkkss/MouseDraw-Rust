@@ -11,6 +11,7 @@ mod input;
 mod paint;
 mod platform;
 mod preferences;
+mod project;
 mod resources;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,187 @@
+use super::*;
+use mousedraw_workset::Context;
+use std::{fs,io::{Read,Seek,SeekFrom}};
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum ReadMode{
+    /// External sources always open as independent projects.
+    Import,
+    Library,
+    Repair,
+    Resume,
+    Version(u64),
+}
+pub struct Opened{
+    pub doc:Document,
+    pub title:String,
+    pub origin:Option<PathBuf>,
+    pub base:Option<mds::Stamp>,
+    pub warnings:Vec<String>,
+}
+pub struct RestorePoint{
+    pub title:String,
+    pub path:PathBuf,
+    pub age:Duration,
+    pub len:u64,
+}
+fn scan(store:PathBuf,ctx:&Context)->Result<Vec<RestorePoint>,String>{
+    if !store.is_absolute()||!store.try_exists().map_err(|e|e.to_string())?{return Ok(Vec::new());}
+    let mut files=Vec::new();
+    for file in fs::read_dir(&store).map_err(|e|e.to_string())?.flatten(){
+        ctx.checkpoint()?;
+        if !file.file_type().is_ok_and(|t|t.is_file()){continue;}
+        let path=file.path();
+        if path.extension().and_then(|p|p.to_str())!=Some("mds"){continue;}
+        let Ok(info)=file.metadata()else{continue;};
+        let age=info.modified().ok().and_then(|m|m.elapsed().ok()).unwrap_or_default();
+        let title=format!("恢复副本  {}",name(&path).chars().rev().take(7).collect::<String>().chars().rev().collect::<String>());
+        files.push(RestorePoint{title,path,age,len:info.len()});
+    }
+    files.sort_by_key(|r|r.age);
+    Ok(files)
+}
+fn read(path:PathBuf,mode:ReadMode,limit:usize,ctx:&Context)->Result<Opened,String>{
+    let mut prefix=[0;8];
+    let mut source=fs::File::open(&path).map_err(|e|e.to_string())?;
+    source.read_exact(&mut prefix).map_err(|e|format!("无法读取文件  {e}"))?;
+    if mode==ReadMode::Repair && &prefix!=mds::MAGIC {
+        let mut backup=[0;8];
+        if source.seek(SeekFrom::Start(4096)).is_ok()&&source.read_exact(&mut backup).is_ok()&&&backup==mds::MAGIC{prefix=backup;}
+    }
+    drop(source);
+    ctx.checkpoint()?;
+    let mut warnings=Vec::new();
+    let mut base=None;
+    let mut title=name(&path);
+    let mut doc=if &prefix==mds::MAGIC{
+        match mode{
+            ReadMode::Repair=>{
+                let rescued=mds::recover_with_limit(&path,limit,ctx)?;
+                warnings=rescued.warnings;
+                title.push_str(" - 修复");
+                rescued.doc
+            }
+            ReadMode::Version(generation)=>{
+                title.push_str(&format!(" - 版本 {generation}"));
+                mds::load_version_with_limit(&path,generation,limit,ctx)?
+            }
+            ReadMode::Import|ReadMode::Library|ReadMode::Resume=>{
+                let (doc,stamp)=mds::load_with_limit(&path,limit,ctx)?;
+                if mode==ReadMode::Library{base=Some(stamp);}
+                doc
+            }
+        }
+    }else if &prefix==b"MDS\x1a0001"||&prefix==b"MDRAW001"{
+        let legacy=mousedraw_legacy::read(&path,mode==ReadMode::Repair,limit,ctx)?;
+        warnings=legacy.warnings;
+        warnings.insert(0,"原工程将保持不变，本次编辑保存在新的 MDS 2 文件中。".into());
+        if mode==ReadMode::Repair{title.push_str(" - 修复");}
+        legacy.doc
+    }else{return Err("文件标识无效，无法读取为 MouseDraw 工程".into());};
+    if mode==ReadMode::Resume{
+        if let Some(v)=doc.metadata.remove("mousedraw.recovery.title")
+            && let Ok(s)=serde_json::from_str::<String>(&v){title=safe_name(&s);}
+        title.push_str(" - 恢复");
+        warnings.push("已从本地记录恢复为独立工程。保存后仍可从恢复列表打开原副本。".into());
+    }
+    ctx.checkpoint()?;
+    doc.validate()?;
+    Ok(Opened{doc,title,origin:Some(path),base,warnings})
+}
+impl Desk{
+    pub fn read_project(&mut self,path:PathBuf,mode:ReadMode){
+        if mode==ReadMode::Library&&let Some(id)=self.projects.contains(&path){
+            self.choose_tab(id);return;
+        }
+        if self.projects.opening.is_some()||self.projects.ready.is_some(){
+            self.message="请等待当前工程载入完成".into();return;
+        }
+        let budget=self.resources.limits.bytes();
+        match self.resources.queue().and_then(|pool|pool.submit(Priority::Interactive,budget,move |ctx|read(path,mode,budget,ctx))){
+            Ok(t)=>{
+                self.projects.opening=Some(t);
+                self.message="正在读取工程…".into();
+                self.context.request_repaint();
+            }
+            Err(e)=>self.message=e,
+        }
+    }
+    pub fn scan_recovery(&mut self,pool:&Scheduler){
+        let store=self.projects.store.clone();
+        if self.projects.rescan.is_some(){return;}
+        let scan=pool.submit(Priority::Background,1<<20,move|ctx|scan(store,ctx));
+        match scan{Ok(t)=>self.projects.rescan=Some(t),Err(e)=>self.message=e}
+    }
+    pub fn file_history(&mut self){
+        let Some(path)=self.projects.current.path.clone()else{
+            self.message="请先保存当前工程".into();return;
+        };
+        let key=self.projects.current.key;
+        self.projects.versions.clear();
+        match self.resources.queue().and_then(|p|p.submit(Priority::Background,4<<20,move |ctx|mds::history(path,ctx))){
+            Ok(t)=>{self.projects.listing=Some((key,t));self.projects.history_open=true;}
+            Err(e)=>self.message=e
+        }
+    }
+    pub(super) fn poll_loads(&mut self,pool:&Scheduler){
+        if !self.projects.recovering_scanned{
+            self.projects.recovering_scanned=true;
+            if self.data.is_absolute(){self.scan_recovery(pool);}
+        }
+        let p=&mut self.projects;
+        if let Some((path,t))=&mut p.archiving&&let Some(result)=t.try_take(){
+            match result{
+                Ok(())=>p.recovery.retain(|r|r.path!=*path),
+                Err(e)=>self.message=e
+            }
+            p.archiving=None;
+        }
+        if let Some(job)=&mut p.rescan&&let Some(result)=job.try_take(){
+            p.rescan=None;
+            match result{
+                Ok(mut files)=>{
+                    files.retain(|r|p.current.io.log_path!=r.path&&p.tabs.iter().all(|t|t.file.io.log_path!=r.path));
+                    p.recovery=files;
+                    if !p.recovery.is_empty(){p.restore_open=true;}
+                }
+                Err(e)=>self.message=e,
+            }
+        }
+        if let Some((key,job))=&mut p.listing&&let Some(result)=job.try_take(){
+            if *key==p.current.key{
+                match result{Ok(mut versions)=>{versions.sort_by_key(|v|std::cmp::Reverse(v.generation));p.versions=versions;},Err(e)=>self.message=e}
+            }
+            p.listing=None;
+        }
+        if let Some(task)=&mut p.opening&&let Some(result)=task.try_take(){
+            p.opening=None;
+            match result{
+                Ok(doc)=>p.ready=Some(doc),
+                Err(e)=>{self.message=e;p.report_open=true;p.current.warning.push(self.message.clone());}
+            }
+        }
+        if self.input.contact.is_none()&&!self.paint.busy()&&!self.editor.drawing()&&!self.close&&p.leaving.is_none()
+            && let Some(opened)=p.ready.take(){
+            self.install_project(opened);
+        }
+    }
+    pub(super) fn install_project(&mut self,opened:Opened){
+        let Opened{doc,title,origin,base,warnings}=opened;
+        let mut file=Project::blank(&self.projects.root,&self.projects.store);
+        file.title=safe_name(&title);file.warning=warnings;
+        let mut editor=Editor::new(doc);
+        if let Some(stamp)=base{
+            file.io.generation_count=stamp.generation;
+            file.base=Some(stamp);
+            file.path=origin;
+            if let Some(dir)=file.path.as_deref().and_then(Path::parent){file.directory=dir.to_owned();}
+        }else{
+            file.source=origin;
+            editor.mark_dirty();
+            if self.data.is_absolute(){file.io.request(Destination::Library);}
+        }
+        self.activate_editor(file,editor,Default::default(),None);
+        self.message=String::new();
+        self.projects.blank=false;
+    }
+}

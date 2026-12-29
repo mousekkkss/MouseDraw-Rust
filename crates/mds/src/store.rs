@@ -155,11 +155,13 @@ pub fn load_version_with_limit(
     path:impl AsRef<Path>,generation:u64,budget:usize,ctx:&Context,
 )->Result<Document> {
     ctx.checkpoint()?;
-    let mut reader=Reader::open(path)?;
+    let mut input=File::open(path).map_err(io)?;
+    let head=Head::read(&mut input)?;
+    let mut reader=Reader::at(input,head,budget)?;
     for i in 0..HISTORY_LIMIT {
         tick(ctx,i)?;
         if reader.head.version.generation==generation {return reader.document(budget,ctx);}
-        if reader.head.version.generation<generation || !reader.previous()? {break;}
+        if reader.head.version.generation<generation || !reader.previous_with_limit(budget)? {break;}
     }
     Err("该工程没有此历史版本".into())
 }
@@ -232,7 +234,19 @@ fn append(
     temp.rewind().map_err(io)?;
     file.seek(SeekFrom::Start(base.file.len)).map_err(io)?;
     let mut header_started=false;
+    let mut appended=0u64;
     let result=(||->Result<()> {
+        ctx.checkpoint()?;
+        if Head::truncated(&old,staged.head.slot,base.file.len) {
+            header_started=true;
+            file.seek(SeekFrom::Start(slot)).map_err(io)?;
+            let mut invalid=old;
+            invalid[8..16].fill(0);
+            file.write_all(&invalid).map_err(io)?;
+            file.sync_data().map_err(io)?;
+            file.seek(SeekFrom::Start(base.file.len)).map_err(io)?;
+            staged.stats.written_bytes+=SLOT as u64;
+        }
         let mut left=delta;
         let mut buf=vec![0;PART];
         let mut n=0;
@@ -240,7 +254,13 @@ fn append(
             tick(ctx,n)?;
             let length=left.min(PART as u64) as usize;
             temp.read_exact(&mut buf[..length]).map_err(io)?;
-            file.write_all(&buf[..length]).map_err(io)?;
+            let mut part=&buf[..length];
+            while !part.is_empty() {
+                let written=file.write(part).map_err(io)?;
+                if written==0 {return Err(DISK.into());}
+                appended+=written as u64;
+                part=&part[written..];
+            }
             left-=length as u64;
             n+=1;
         }
@@ -262,7 +282,7 @@ fn append(
     if let Err(error)=result {
         // Roll back only our own append, never an independently grown file.
         // Even if the medium is gone, the original active slot was untouched.
-        if file.metadata().is_ok_and(|m|m.len()<=base.file.len+delta) {
+        if (header_started || appended>0) && file.metadata().is_ok_and(|m|m.len()==base.file.len+appended) {
             if header_started {
                 let _=file.seek(SeekFrom::Start(slot)).and_then(|_|file.write_all(&old));
             }
@@ -325,4 +345,40 @@ pub fn compact(path:impl AsRef<Path>,base:&Stamp,keep:usize,ctx:&Context)->Resul
     drop(guard);
     sync_parent(dir)?;
     after(path,head,pack.cache,pack.stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousedraw_canvas::Depth;
+
+    #[test]
+    fn simulated_short_space_and_bad_staged_delta_preserve_the_original() {
+        let dir=tempfile::tempdir().unwrap();
+        assert_eq!(space(dir.path(),u64::MAX).unwrap_err(),DISK);
+        let path=dir.path().join("fault.mds");
+        let ctx=Context::standalone();
+        let mut d=Document::new(2,2,Depth::Sixteen).unwrap();
+        let base=checkpoint(&path,&d,None,4,&ctx).unwrap().stamp;
+        let original=fs::read(&path).unwrap();
+        d.active_mut().pixels.row_mut(1,0,2)[0]=[3,4,5,6];
+        let mut delta=tempfile::tempfile_in(dir.path()).unwrap();
+        let mut staged=write::stage(&mut delta,&d,Capture {
+            version:write::version(2,5),previous:Some(base.head),prior:base.cache.as_deref(),
+            at:base.len(),cover:Cover::Skip,disk:None,
+        },&ctx).unwrap();
+        // Damage the staged content without changing its length. The
+        // post-append readback must fail before writing the active pointer.
+        delta.rewind().unwrap();
+        let mut first=[0u8];
+        delta.read_exact(&mut first).unwrap();
+        delta.rewind().unwrap();
+        delta.write_all(&[first[0]^0x80]).unwrap();
+        assert!(append(&path,&base,&mut delta,&mut staged,&ctx).is_err());
+        assert_eq!(fs::read(&path).unwrap(),original);
+        let (loaded,stamp)=load(&path,&ctx).unwrap();
+        assert_eq!(stamp.generation,1);
+        assert_eq!(loaded.active_layer().pixels.pixel(1,0),[0;4]);
+        assert_eq!(checkpoint(&path,&d,Some(&stamp),6,&ctx).unwrap().stats.encoded_tiles,1);
+    }
 }
