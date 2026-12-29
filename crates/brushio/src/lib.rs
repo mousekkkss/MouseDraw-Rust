@@ -49,6 +49,26 @@ pub struct Preset {
     pub eraser: Option<ToolSettings>,
     #[serde(default)]
     pub smudge: Option<ToolSettings>,
+    /// Authored but explicitly disabled response curves. These are local
+    /// editing data and never included in a drawing or network StrokeSpec.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub inactive_pressure: Option<InactivePressure>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InactivePressure {
+    pub size: mousedraw_ink::Curve,
+    pub flow: mousedraw_ink::Curve,
+}
+
+impl InactivePressure {
+    pub fn normalized(self) -> Self {
+        let mut brush=Brush::default();
+        brush.dynamics.size=self.size;
+        brush.dynamics.flow=self.flow;
+        let d=brush.normalized().dynamics;
+        Self {size:d.size,flow:d.flow}
+    }
 }
 
 impl Preset {
@@ -60,6 +80,7 @@ impl Preset {
             warnings: Vec::new(),
             eraser: None,
             smudge: None,
+            inactive_pressure: None,
         }
     }
 

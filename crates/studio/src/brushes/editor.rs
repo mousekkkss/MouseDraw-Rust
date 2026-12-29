@@ -257,41 +257,50 @@ fn angle(ui: &mut Ui, label: &str, value: &mut f32) {
 }
 fn pressure_flags(ui: &mut Ui, b: &mut Brush) {
     ui.horizontal_wrapped(|ui| {
-        if ui.checkbox(&mut b.pressure_size, "压感控制大小").changed() && !b.pressure_size {
-            b.dynamics.size.0.clear();
-        }
-        if ui
-            .checkbox(&mut b.pressure_opacity, "压感控制流量")
-            .changed()
-            && !b.pressure_opacity
-        {
-            b.dynamics.flow.0.clear();
-        }
+        ui.checkbox(&mut b.pressure_size, "压感控制大小");
+        ui.checkbox(&mut b.pressure_opacity, "压感控制流量");
     });
 }
 fn response(ui: &mut Ui, b: &Brush) -> bool {
     let c = color(ui);
-    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::click());
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 69.), Sense::click());
+    if !ui.is_rect_visible(r) { return false; }
     c.field(ui, r);
-    let area = r.shrink(7.);
-    let points = (0..=120)
-        .map(|i| {
-            let p = i as f32 / 120.;
-            let y = if b.pressure_size {
-                b.minimum_size
-                    + (1. - b.minimum_size) * b.dynamics.size.sample(p.powf(b.pressure_curve))
-            } else {
-                1.
-            };
-            pos2(
-                area.left() + p * area.width(),
-                area.bottom() - y * area.height(),
-            )
-        })
-        .collect();
-    ui.painter()
-        .add(Shape::line(points, Stroke::new(2., c.accent)));
-    res.on_hover_text("编辑压感曲线").clicked()
+    let area = r.shrink2(vec2(2.,4.));
+    let painter=ui.painter();
+    for i in 1..8 {
+        let t=i as f32/8.;
+        painter.vline(area.left()+area.width()*t,r.y_range(),Stroke::new(0.7,c.edge));
+        if i%2==0 {
+            painter.hline(r.x_range(),area.top()+area.height()*t,Stroke::new(0.7,c.edge));
+        }
+    }
+    let at=|p:f32|pos2(area.left()+p*area.width(),area.bottom()-b.size_response(p)*area.height());
+    let mut fill=egui::Mesh::default();
+    let shade=c.accent.gamma_multiply(0.07);
+    let mut points=Vec::with_capacity(121);
+    for i in 0..=120_u32 {
+        let point=at(i as f32/120.);
+        points.push(point);
+        fill.colored_vertex(point,shade);
+        fill.colored_vertex(pos2(point.x,r.bottom()-1.),shade);
+        if i>0 {
+            let j=i*2;
+            fill.add_triangle(j-2,j-1,j);
+            fill.add_triangle(j-1,j+1,j);
+        }
+    }
+    painter.add(fill);
+    painter.add(Shape::line(points, Stroke::new(2., c.accent)));
+    if let Some(cursor)=res.hover_pos() {
+        let t=((cursor.x-area.left())/area.width().max(1.)).clamp(0.,1.);
+        let p=at(t);
+        painter.vline(p.x,area.y_range(),Stroke::new(0.8,c.accent));
+        painter.circle_filled(p,3.,c.accent);
+        res.on_hover_text(format!(
+            "输入压力 {:.1}%   大小响应 {:.1}%\n按静止笔尖计算，忽略随机变化与笔锋。点按编辑基础曲线。",
+            t*100.,b.size_response(t)*100.)).clicked()
+    } else { res.clicked() }
 }
 fn fixed(ui: &mut Ui, label: &str, value: &mut Option<f32>, lo: f32, hi: f32, unit: &str) {
     let mut enabled = value.is_some();
@@ -557,7 +566,8 @@ fn curve_graph(ui: &mut Ui, curve: &mut Curve, drag: &mut Option<usize>) {
     ui.small("点按增加节点，拖动或输入百分比调整。方向键微调，按住 Shift 放大步长。");
 }
 
-fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
+fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
+    let b=&mut style.brush;
     let tab = cat.tab.min(SECTIONS.len() - 1);
     if tool == Tool::Smudge && matches!(tab, 0 | 2) {
         fraction(ui, "涂抹强度", &mut b.smudge_strength);
@@ -605,12 +615,17 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             });
             fraction(ui, "混色", &mut b.color_pickup);
             fraction(ui, "防抖", &mut b.stabilization);
+            ui.strong("压力");
             pressure_flags(ui, b);
-            if response(ui, b) {
+            let graph_clicked = if style.bypass || style.muted != 0 {
+                response(ui, &style.effective())
+            } else { response(ui, &style.brush) };
+            if graph_clicked {
                 cat.tab = 1;
                 cat.curve_key = 0;
                 cat.curve_drag = None;
             }
+            let b=&mut style.brush;
             slider(ui, "压感曲线", &mut b.pressure_curve, 0.2, 3., "", false);
             fraction(ui, "最小直径", &mut b.minimum_size);
             ui.strong("随机变化");
@@ -689,10 +704,7 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             }
         }
         5 => {
-            if ui.checkbox(&mut b.pressure_size, "压感控制大小").changed() && !b.pressure_size
-            {
-                b.dynamics.size.0.clear();
-            }
+            ui.checkbox(&mut b.pressure_size, "压感控制大小");
             fraction(ui, "最小直径", &mut b.minimum_size);
             slider(ui, "压力指数", &mut b.pressure_curve, 0.2, 3., "", false);
             fraction(ui, "大小抖动", &mut b.size_jitter);
@@ -732,13 +744,7 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             }
         }
         7 => {
-            if ui
-                .checkbox(&mut b.pressure_opacity, "压感控制流量")
-                .changed()
-                && !b.pressure_opacity
-            {
-                b.dynamics.flow.0.clear();
-            }
+            ui.checkbox(&mut b.pressure_opacity, "压感控制流量");
             fraction(ui, "流量", &mut b.flow);
             fraction(ui, "流量抖动", &mut b.flow_jitter);
             fraction(ui, "不透明度", &mut b.opacity);
@@ -1360,7 +1366,7 @@ fn settings_panel(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, action: &mut 
     let tab = cat.tab;
     ui.spacing_mut().item_spacing.y = 9.5;
     ui.spacing_mut().interact_size.y = 27.;
-    settings(ui, &mut d.value.brush, d.tool, cat);
+    settings(ui, &mut d.value, d.tool, cat);
     if tab == 4
         && ui
             .add_enabled(!cat.exporting(), egui::Button::new("导出当前笔刷"))

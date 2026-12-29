@@ -307,6 +307,44 @@ impl Brush {
         }
     }
 
+    #[inline]
+    fn calibrated_pressure(&self, raw: f32) -> f32 {
+        let normalized = fraction(
+            (raw - self.pressure_low) / (self.pressure_high - self.pressure_low),
+        );
+        if self.pressure_curve == 1.0 {
+            normalized
+        } else {
+            normalized.powf(self.pressure_curve)
+        }
+    }
+
+    #[inline]
+    fn size_driver(&self, input: Sensors, random: impl FnMut() -> f32) -> f32 {
+        let base = if self.pressure_size {
+            self.minimum_size + (1.0 - self.minimum_size) * self.dynamics.size.sample(input.pressure)
+        } else {
+            1.0
+        };
+        input.response(&self.controls.size, base, random)
+    }
+
+    /// Deterministic pressure-to-size multiplier used by the brush studio.
+    /// Evaluate at rest with configured sensor overrides and full fade /
+    /// progress, before physical tilt enlargement, taper and size jitter.
+    /// This shares the pressure mapping and all size drivers with a real dab.
+    pub fn size_response(&self, pressure: f32) -> f32 {
+        let inclination = self.fixed_tilt_x.unwrap_or(0.).hypot(self.fixed_tilt_y.unwrap_or(0.));
+        let input = Sensors {
+            pressure: self.calibrated_pressure(self.fixed_pressure.unwrap_or(pressure)),
+            tilt: fraction(inclination / self.max_tilt),
+            speed: 0.,
+            progress: 1.,
+            fade: 1.,
+        };
+        self.size_driver(input, || 0.)
+    }
+
     /// Resolve pressure, orientation and transfer once for a cluster. Particle
     /// variations consume their own streams independently below.
     pub(crate) fn frame(&self, s: Signals, seed: u64, random: &mut Streams) -> Frame {
@@ -322,14 +360,7 @@ impl Brush {
                 variation.jitter(self.start_angle_jitter),
             ];
         }
-        let normalized = fraction(
-            (point.pressure - self.pressure_low) / (self.pressure_high - self.pressure_low),
-        );
-        let p = if self.pressure_curve == 1.0 {
-            normalized
-        } else {
-            normalized.powf(self.pressure_curve)
-        };
+        let p = self.calibrated_pressure(point.pressure);
         let inclination = point.tilt_x.hypot(point.tilt_y);
         let t = fraction(inclination / self.max_tilt);
         // Explicit control sources read the real sensor. The classic tilt
@@ -351,11 +382,6 @@ impl Brush {
             fade: fraction(1.0 - fade_position / self.fade_steps.max(1) as f32),
         };
         random.step = random.step.saturating_add(1);
-        let base_size = if self.pressure_size {
-            self.minimum_size + (1.0 - self.minimum_size) * d.size.sample(p)
-        } else {
-            1.0
-        };
         let tilt_gain = if self.tilt {
             if d.tilt_size.0.is_empty() {
                 1.0 + t * 0.86
@@ -367,7 +393,7 @@ impl Brush {
         };
         let taper = self.taper(s);
         let shape = self.profile(&d.stroke_size, s);
-        let size_driver = input.response(&self.controls.size, base_size, || random.shape.next());
+        let size_driver = self.size_driver(input, || random.shape.next());
         let size = (self.size
             * size_driver
             * tilt_gain

@@ -82,6 +82,7 @@ pub struct Catalogue {
     preview: scratch::Preview,
     draft: Option<feel::Draft>,
     temporary: [Option<String>; 3],
+    temporary_settings: [Option<Box<feel::Suspended>>; 3],
     session: u64,
     curve_key: usize,
     curve_drag: Option<usize>,
@@ -100,6 +101,7 @@ fn raw_preset(name: &str, brush: Brush) -> Preset {
         warnings: Vec::new(),
         eraser: None,
         smudge: None,
+        inactive_pressure: None,
     }
 }
 fn builtins() -> Vec<Item> {
@@ -252,6 +254,7 @@ fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>>
             return Err("无法识别的笔刷版本".into());
         }
         local.preset.brush = local.preset.brush.normalized();
+        local.preset.inactive_pressure=local.preset.inactive_pressure.map(|p|p.normalized());
         vec![local.preset]
     } else {
         mousedraw_brushio::import(name, bytes)?
@@ -395,6 +398,7 @@ impl Catalogue {
             preview: Default::default(),
             draft: None,
             temporary: Default::default(),
+            temporary_settings: Default::default(),
             session: 0,
             curve_key: 0,
             curve_drag: None,
@@ -440,6 +444,7 @@ impl Catalogue {
         let id = &self.choices.active[index];
         let p = self.items.iter().find(|p| p.key == *id)?;
         self.temporary[index] = None;
+        self.temporary_settings[index] = None;
         self.title[index] = self.choices.names.get(id).unwrap_or(&p.preset.name).clone();
         let mut brush = p.preset.for_tool(tool);
         if let Some(saved) = self.choices.tuning[index].get(id) {

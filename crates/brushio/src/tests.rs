@@ -42,6 +42,23 @@ fn parameters() -> serde_json::Value {
 }
 
 #[test]
+fn disabled_legacy_curves_are_editable_without_enabling_them_during_import_or_replay() {
+    let raw=json!({"name":"合成压力","tip":"round","size":24,"pressureSize":false,
+        "pressureOpacity":false,"dynamics":{"size":[0,1,0.5,0.75,1,0],"flow":[0,1,0.5,0.25,1,0]}});
+    let bytes=serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":raw})).unwrap();
+    let preset=import("legacy.mdbrush",&bytes).unwrap().remove(0);
+    let active=preset.for_tool(Tool::Brush);
+    assert!(!active.pressure_size && !active.pressure_opacity);
+    assert_eq!(active,legacy_parameters(&raw).unwrap());
+    assert!(active.dynamics.size.0.is_empty() && active.dynamics.flow.0.is_empty());
+    let encoded=serde_json::to_vec(&preset).unwrap();
+    let again:Preset=serde_json::from_slice(&encoded).unwrap();
+    let saved=again.inactive_pressure.unwrap();
+    assert_eq!(saved.size.sample(0.5),0.25);
+    assert_eq!(saved.flow.sample(0.5),0.75);
+}
+
+#[test]
 fn action_parameters_match_a_procedural_preset_and_never_decode_images() {
     let raw = json!({"name":"合成动作","size":18,"tip":"square","flow":0.84,
         "advanced":{"enabled":true,

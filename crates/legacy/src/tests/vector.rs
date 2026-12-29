@@ -85,3 +85,24 @@ fn constant_inverted_background_mask_needs_no_materialized_page(){
     mousedraw_paths::rebuild_masks(&mut imported,&ctx,LIMIT).unwrap();
     assert_eq!(vector_mask::get(&imported,1).unwrap().1,base);
 }
+
+#[test]
+fn newly_added_selection_or_spot_plane_does_not_require_an_original_legacy_grid(){
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let p=dir.path().join("spot.mds");
+    let mut d=Document::new(44,30,Depth::Sixteen).unwrap();
+    d.metadata.insert(manifest::ROOT.into(),json!({"channels":[
+        {"name":"Color","id":"aux-65536","display":"spot","mask":65536,"color":"#342112","opacity":0.48}
+    ]}).to_string().into());
+    let mut plane=Tiles::default();
+    plane.row_mut(40,19,44)[0][3]=37229;
+    d.planes.insert(manifest::plane_key(65536),plane);
+    write(&p,&d,&[],&ctx).unwrap();
+    let got=load(&p);
+    let raw:Value=serde_json::from_str(&got.metadata[manifest::ROOT]).unwrap();
+    assert_eq!(raw["channels"][0]["display"],"spot");
+    let key=manifest::plane_key(count(&raw["channels"][0]["mask"]).unwrap());
+    assert_eq!(got.planes[&key].pixel(40,19)[3],37229);
+    assert!(d.planes.contains_key(&manifest::plane_key(65536)));
+}

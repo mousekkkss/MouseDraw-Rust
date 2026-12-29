@@ -140,6 +140,19 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     } else {
         return Err("文件标识无效，无法读取为 MouseDraw 工程".into());
     };
+    if &prefix==mds::MAGIC&&doc.metadata.contains_key(mousedraw_psd::CHANNELS_KEY){
+        // Older native projects can carry a raw Photoshop channel directory.
+        // Promote the in-memory copy only, retaining the current on-disk stamp.
+        let pages=doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES+512);
+        let available=doc.assets.values().fold(limit.saturating_sub(pages),|n,value|n.saturating_sub(value.len()));
+        match mousedraw_psd::upgrade_channels(&mut doc,available,ctx){
+            Ok(notes)=>warnings.extend(notes),
+            Err(e)=>{
+                ctx.checkpoint()?;
+                warnings.push(format!("已保留 Photoshop 通道原数据，暂时无法加入通道面板。{e}"));
+            }
+        }
+    }
     if mode == ReadMode::Resume {
         if let Some(v) = doc.metadata.remove("mousedraw.recovery.title")
             && let Ok(s) = serde_json::from_str::<String>(&v)
@@ -326,6 +339,37 @@ mod import_safety {
     use super::*;
     use mousedraw_canvas::{Depth,Layer};
     use mousedraw_psd::Format;
+
+    #[test]
+    fn spot_planes_from_a_photoshop_file_or_older_mds_are_visible_without_saving_over_the_source(){
+        let dir=tempfile::tempdir().unwrap();
+        let ctx=Context::standalone();
+        let budget=64<<20;
+        let mut d=Document::new(20,7,Depth::Sixteen).unwrap();
+        let mut ink=mousedraw_canvas::Tiles::default();
+        ink.row_mut(19,6,20)[0][3]=38503;
+        d.planes.insert("psd.channel.0".into(),ink);
+        d.metadata.insert(mousedraw_psd::CHANNELS_KEY.into(),
+            r##"[{"plane":"psd.channel.0","name":"专色","display":"spot","color":"#cc3399","opacity":0.73}]"##.into());
+        let src=dir.path().join("spot.psd");
+        mousedraw_psd::write(fs::File::create(&src).unwrap(),&d,Format::Psd,budget,&ctx).unwrap();
+        let mds_path=dir.path().join("previous.mds");
+        mds::save(&mds_path,&d,None,41,&ctx).unwrap();
+        for (path,legacy) in [(src,false),(mds_path,true)]{
+            let original=fs::read(&path).unwrap();
+            let opened=read(path.clone(),ReadMode::Library,budget,&ctx).unwrap();
+            assert_eq!(opened.base.is_some(),legacy);
+            let channels=mousedraw_selection::channels(&opened.doc).unwrap();
+            assert_eq!(channels.len(),1);
+            let c=&channels[0];
+            assert_eq!(c.display,mousedraw_selection::Display::Spot);
+            assert_eq!(c.color,[204,51,153]);
+            assert_eq!(c.opacity,0.73);
+            assert_eq!(opened.doc.planes[&c.key()].pixel(19,6)[3],38503);
+            assert_eq!(fs::read(&path).unwrap(),original);
+            if legacy{assert_eq!(opened.base.unwrap(),mds::stamp(&path).unwrap());}
+        }
+    }
 
     #[test]
     fn layered_artwork_never_grants_write_access_to_the_import_source(){

@@ -2,9 +2,12 @@ use super::*;
 use lucide_icons::Icon;
 use std::{collections::BTreeSet,sync::Arc};
 mod math;
+mod thumbs;
+use thumbs::Item;
 pub(super) use math::{Calculator,input_ui};
 
 pub(super) struct Panel{
+    pub(super) previews:thumbs::Thumbs,multiple:bool,
     pub open:bool,pub rows:Vec<Channel>,pub edit:Option<Channel>,pub bits:u8,pub visible:u8,
     pub shown:BTreeSet<usize>,pub colored:bool,pub(super) previous:Option<Previous>,
     directory:Option<Arc<str>>,error:String,hist:Option<Stats>,pending:Option<Computing>,
@@ -12,7 +15,7 @@ pub(super) struct Panel{
 }
 impl Default for Panel{
     fn default()->Self{Self{
-        open:false,rows:Vec::new(),edit:None,bits:7,visible:7,shown:Default::default(),colored:false,
+        previews:Default::default(),multiple:false,open:false,rows:Vec::new(),edit:None,bits:7,visible:7,shown:Default::default(),colored:false,
         previous:None,directory:None,error:String::new(),hist:None,pending:None,channel:Component::Luma,
         range:[0,65535],anchor:None,hist_failed:None,
     }}
@@ -112,6 +115,7 @@ impl Panel{
 }
 enum Choice{Rgb(u8),Extra(Channel)}
 enum Action{
+    ToggleLayerMask,InspectLayerMask,
     Select(Choice,bool),Show(Choice,bool),Load(Input,Mode),Command(u16),Delete(Channel),Edit(Channel),Duplicate(Channel),Move(String,usize),Spot(Channel)
 }
 fn component(bits:u8)->Component{
@@ -119,6 +123,7 @@ fn component(bits:u8)->Component{
 }
 impl Desk{
     pub(super) fn tick_channels(&mut self){
+        self.selections.channels.previews.prune(self.frame_count);
         let panel=&mut self.selections.channels;
         if !panel.open&&!panel.editing()&&!panel.overlay(){
             panel.pending=None;panel.hist=None;return;
@@ -188,6 +193,7 @@ impl Desk{
     }
     fn edit_components(&mut self,bits:u8,extend:bool){
         let old=self.selections.channels.bits;
+        if self.editor.doc().edit_mask{self.editor.edit_mask(false);}
         self.end_channel_edit();self.selection_tool_reset();self.input.clear_tools();
         let c=&mut self.selections.channels;
         let next=if extend&&bits!=7&&old!=0&&old!=bits{old^bits}else{bits};
@@ -252,6 +258,17 @@ impl Desk{
     fn channel_action(&mut self,action:Action)->Result<(),String>{
         if !self.selection_finish(){return Ok(());}
         match action{
+            Action::InspectLayerMask=>{
+                self.end_channel_edit();if !self.inspecting_mask(){self.mask_display(true);}
+            }
+            Action::ToggleLayerMask=>{
+                self.editor.edit("切换图层蒙版",|d|{
+                    let id=d.active;
+                    if d.active_layer().mask.is_none(){return Err("当前层没有蒙版".into());}
+                    if d.active_layer().locked||d.ancestors(id).any(|r|r.locked){return Err("图层已锁定".into());}
+                    let l=d.active_mut();l.mask_enabled=!l.mask_enabled;Ok(())
+                })?;
+            }
             Action::Select(Choice::Rgb(bits),shift)=>self.edit_components(bits,shift),
             Action::Select(Choice::Extra(c),_)=>self.edit_channel(&c),
             Action::Show(choice,solo)=>{
@@ -320,6 +337,8 @@ impl Desk{
     }
     fn channel_list(&mut self,ui:&mut Ui,height:f32,side:f32,graph:bool)->Option<Action>{
         let mut action=None;
+        let mut thumbs=std::mem::take(&mut self.selections.channels.previews);
+        thumbs.update(self);
         let panel=&mut self.selections.channels;
             ui.spacing_mut().item_spacing=vec2(3.,3.);
             if graph{panel.chart(ui);ui.separator();}
@@ -327,23 +346,29 @@ impl Desk{
             let m=ui.input(|i|i.modifiers);
             let mode=pointer::operation(Mode::Replace,0,true,m.shift,m.alt);
             let c=widgets::color(ui);
+            ui.horizontal(|ui|{
+                ui.toggle_value(&mut panel.multiple,if self.android{"多选通道"}else{"多选"});
+                if widgets::icon(ui,Icon::Palette,"用原色显示单通道",panel.colored,side).clicked(){
+                    panel.colored=!panel.colored;
+                    self.selections.overlay.invalidate();
+                }
+            });
             egui::ScrollArea::vertical().id_salt("channels-list").max_height(height)
                 .show(ui,|ui|{
                 for (i,(bits,name,tint)) in [
                     (7,"RGB",c.sub),(1,"红",C::from_rgb(211,97,99)),
                     (2,"绿",C::from_rgb(88,170,121)),(4,"蓝",C::from_rgb(90,144,212))
                 ].into_iter().enumerate(){
-                    let active=if bits==7{panel.bits==7}else{panel.bits!=7&&panel.bits&bits!=0};
+                    let active=!self.editor.doc().edit_mask&&if bits==7{panel.bits==7}else{panel.bits!=7&&panel.bits&bits!=0};
                     let visible=panel.visible&bits==bits;
                     let input=Input::new(Source::Merged,component(bits));
                     ui.horizontal(|ui|{
                         if widgets::icon(ui,if visible{Icon::Eye}else{Icon::EyeOff},"显示通道，Alt 单显",visible,side).clicked(){
                             action=Some(Action::Show(Choice::Rgb(bits),m.alt));
                         }
-                        ui.colored_label(tint,"▣");
-                        let hit=ui.add_sized([ui.available_width()-side-7.,side],egui::Button::new(format!("{name}     Ctrl+{}",i+2)).fill(if active{c.pink}else{C::TRANSPARENT}));
+                        let hit=thumbs.button(ui,Item::Bits(bits),side,side+4.,name,&format!("Ctrl+{}",i+2),active,(bits!=7&&panel.colored).then_some(tint),c);
                         if hit.on_hover_text("编辑通道，Ctrl 载入选区，Shift 多选").clicked(){
-                            action=Some(if m.command{Action::Load(input,mode)}else{Action::Select(Choice::Rgb(bits),m.shift)});
+                            action=Some(if m.command{Action::Load(input,mode)}else{Action::Select(Choice::Rgb(bits),m.shift||panel.multiple)});
                         }
                         if widgets::icon(ui,Icon::CircleDashed,"载入为选区",false,side).clicked(){action=Some(Action::Load(input,mode));}
                     });
@@ -358,13 +383,10 @@ impl Desk{
                         if widgets::icon(ui,if visible{Icon::Eye}else{Icon::EyeOff},"显示通道，Alt 单显",visible,side).clicked(){
                             action=Some(Action::Show(Choice::Extra(row.clone()),m.alt));
                         }
-                        let (swatch,_)=ui.allocate_exact_size(Vec2::splat(15.),Sense::hover());
-                        ui.painter().rect_filled(swatch,3.,C::from_rgb(r,g,b));
                         let prefix=if row.selection_layer{"选区 · "}else if row.display==Display::Spot{"专色 · "}else{""};
                         let name=format!("{prefix}{}",row.name);
-                        let width=(ui.available_width()-side-36.).max(50.);
-                        let hit=ui.add_sized([width,side],egui::Button::new(&name).truncate().fill(if active{c.pink}else{C::TRANSPARENT}));
-                        if crate::widgets::double(&hit){action=Some(Action::Edit(row.clone()));}
+                        let hit=thumbs.button(ui,Item::Extra(row.plane),side,side+39.,&name,"",active,(row.display==Display::Spot).then_some(C::from_rgb(r,g,b)),c);
+                        if crate::widgets::double(&hit)&&!m.command{action=Some(Action::Edit(row.clone()));}
                         else if hit.on_hover_text(&name).clicked(){
                             action=Some(if m.command{Action::Load(input,mode)}else{Action::Select(Choice::Extra(row.clone()),false)});
                         }
@@ -386,6 +408,21 @@ impl Desk{
                         });
                     }));
                 }
+                let doc=self.editor.doc();
+                let l=doc.active_layer();
+                if l.mask.is_some(){
+                    ui.separator();
+                    ui.horizontal(|ui|{
+                        if widgets::icon(ui,if l.mask_enabled{Icon::Eye}else{Icon::EyeOff},"切换图层蒙版",l.mask_enabled,side).clicked(){action=Some(Action::ToggleLayerMask);}
+                        let input=Input::new(Source::Mask(l.id),Component::Alpha);
+                        let name=format!("{} · 蒙版",l.name);
+                        let hit=thumbs.button(ui,Item::Mask(l.id),side,side+4.,&name,"",doc.edit_mask,None,c);
+                        if hit.on_hover_text("编辑图层蒙版，Ctrl 载入选区").clicked(){
+                            action=Some(if m.command{Action::Load(input,mode)}else{Action::InspectLayerMask});
+                        }
+                        if widgets::icon(ui,Icon::CircleDashed,"将蒙版载入选区",false,side).clicked(){action=Some(Action::Load(input,mode));}
+                    });
+                }
             });
             ui.separator();
             ui.horizontal_wrapped(|ui|{
@@ -401,6 +438,61 @@ impl Desk{
                     if ui.checkbox(&mut panel.colored,"原色显示单通道").changed(){self.selections.overlay.invalidate();}
                 });
             });
+        thumbs.submit(self);
+        self.selections.channels.previews=thumbs;
         action
+    }
+}
+#[cfg(test)]
+impl Desk{
+    pub(crate) fn channel_example(&mut self,show_color:bool){
+        self.editor.edit("通道示例",|d|{
+            let mut spot=Channel::new("浅蓝".to_owned());spot.display=Display::Spot;spot.color=[98,147,201];
+            let mask=d.active_layer().pixels.clone();
+            mask::add_channel(d,spot,mask.clone())?;
+            d.active_mut().mask=Some(mask);
+            d.active_mut().mask_default=0;d.active_mut().mask_enabled=false;
+            Ok(())
+        }).unwrap();
+        self.selections.channels.colored=show_color;
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn channel_list_can_inspect_the_current_mask_and_return_to_rgb(){
+        let mut d=Desk::new(Default::default(),false,None);
+        d.channel_example(false);
+        let rev=d.editor.revision();
+        d.channel_action(Action::InspectLayerMask).unwrap();
+        assert!(d.editor.doc().edit_mask&&d.inspecting_mask());
+        d.channel_action(Action::Select(Choice::Rgb(7),false)).unwrap();
+        assert!(!d.editor.doc().edit_mask&&!d.inspecting_mask());
+        assert_eq!(rev,d.editor.revision());
+        d.channel_action(Action::ToggleLayerMask).unwrap();
+        assert!(d.editor.doc().active_layer().mask_enabled);
+        assert!(d.editor.undo());
+        assert!(!d.editor.doc().active_layer().mask_enabled);
+        d.editor.edit("锁定",|d|{d.active_mut().locked=true;Ok(())}).unwrap();
+        assert!(d.channel_action(Action::ToggleLayerMask).is_err());
+    }
+    #[test]
+    fn dock_previews_do_not_schedule_a_histogram_and_stop_after_close(){
+        let mut d=Desk::new(Default::default(),false,None);
+        d.size=[1664,940];d.choose_layout(crate::shell::Mode::Desktop);d.panel=true;
+        d.channel_example(false);
+        d.dock_example("dock-patterns");
+        let start=std::time::Instant::now();
+        for n in 1..{
+            let _=d.run(Duration::from_millis(16*n));
+            assert!(d.selections.channels.hist.is_none()&&d.selections.channels.pending.is_none());
+            if d.selections.channel_ready().unwrap(){break;}
+            assert!(start.elapsed()<Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        d.dock_example("dock-info");
+        for _ in 0..4{let _=d.run(Duration::from_secs_f64(d.now+0.016));}
+        assert!(!d.selections.channel_ready().unwrap());
     }
 }

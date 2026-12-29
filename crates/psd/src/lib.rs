@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 mod binary;
 mod channels;
+mod spot;
+pub use spot::upgrade_channels;
 mod read;
 mod write;
 mod extra;
@@ -58,7 +60,12 @@ pub fn probe<R:Read+Seek>(source:R)->Result<Header,String>{
     read::header(&mut Input::new(source).map_err(|e|e.0)?).map_err(|e|e.0)
 }
 pub fn read<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->Result<Imported,String>{
-    read::open(source,mode,budget,ctx).map_err(|e|e.0)
+    read::open(source,mode,budget,ctx,false).map_err(|e|e.0)
+}
+/// Workbench variant. Attach alpha and spot channels to the editable
+/// channel catalog without duplicating the original pixel planes.
+pub fn read_editable<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->Result<Imported,String>{
+    read::open(source,mode,budget,ctx,true).map_err(|e|e.0)
 }
 /// Write at the beginning of an empty destination. The caller owns flushing
 /// the backing device and committing or discarding the temporary file.

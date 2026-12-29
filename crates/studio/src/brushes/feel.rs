@@ -131,6 +131,23 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
 }
 
 impl Style {
+    fn from_preset(preset:&Preset, tool:Tool) -> Self {
+        let mut style=Self::new(preset.name.clone(),preset.for_tool(tool));
+        style.import_pressure(preset);
+        style
+    }
+
+    fn import_pressure(&mut self,preset:&Preset) {
+        if let Some(saved)=&preset.inactive_pressure {
+            let b=&mut self.brush;
+            if !b.pressure_size && b.dynamics.size.0.is_empty() {
+                b.dynamics.size=saved.size.clone();
+            }
+            if !b.pressure_opacity && b.dynamics.flow.0.is_empty() {
+                b.dynamics.flow=saved.flow.clone();
+            }
+        }
+    }
     pub(super) fn new(name: String, mut brush: Brush) -> Self {
         let configured = transfer(&mut brush, &Brush::default(), 0);
         Self {
@@ -166,7 +183,39 @@ impl Style {
         if suspended != 0 {
             transfer(&mut out, &Brush::default(), suspended);
         }
+        // Normalization enables imported curves for compatibility. Omit a
+        // disabled curve only from this live copy so it stays editable.
+        if !out.pressure_size {
+            out.dynamics.size.0.clear();
+        }
+        if !out.pressure_opacity {
+            out.dynamics.flow.0.clear();
+        }
         out
+    }
+
+    fn dormant_pressure(&self) -> bool {
+        let b=&self.brush;
+        (!b.pressure_size && !b.dynamics.size.0.is_empty())
+            || (!b.pressure_opacity && !b.dynamics.flow.0.is_empty())
+    }
+    fn suspended(&self, temporary:bool) -> Option<Suspended> {
+        (self.muted!=0 || self.bypass || self.dormant_pressure()).then(|| Suspended {
+            fields: if temporary { self.brush.clone() } else { self.brush.style_only() },
+            muted: self.muted,
+            configured: self.configured,
+            bypass: self.bypass,
+        })
+    }
+
+    fn restore_pressure(&mut self, saved:&Brush) {
+        let b=&mut self.brush;
+        if !b.pressure_size && !saved.pressure_size {
+            b.dynamics.size=saved.dynamics.size.clone();
+        }
+        if !b.pressure_opacity && !saved.pressure_opacity {
+            b.dynamics.flow=saved.dynamics.flow.clone();
+        }
     }
     pub(super) fn update(&mut self, prev: &Brush, tab: usize) {
         let changed = transfer(&mut self.brush, prev, 0);
@@ -282,7 +331,7 @@ impl Draft {
     }
     pub(super) fn original_preset(&self, cat: &Catalogue) -> Option<Style> {
         let preset = &cat.items.iter().find(|p| p.key == self.key)?.preset;
-        Some(Style::new(preset.name.clone(), preset.for_tool(self.tool)))
+        Some(Style::from_preset(preset,self.tool))
     }
 }
 impl Catalogue {
@@ -292,11 +341,12 @@ impl Catalogue {
         let i = slot(tool);
         let key = self.choices.active[i].clone();
         let mut value = Style::new(self.title[i].clone(), brush.clone());
-        if self.temporary[i].as_ref() != Some(&key)
-            && let Some(saved) = self.choices.suspended[i].get(&key)
-        {
+        let temporary=self.temporary[i].as_ref()==Some(&key);
+        let pending=if temporary { self.temporary_settings[i].as_deref() }
+            else { self.choices.suspended[i].get(&key) };
+        if let Some(saved) = pending {
             let mut suspended = saved.fields.clone();
-            if let Some(item) = self.items.iter().find(|it| it.key == key) {
+            if !temporary && let Some(item) = self.items.iter().find(|it| it.key == key) {
                 suspended = suspended.with_resources_from(&item.preset.brush);
             }
             let mask = if saved.bypass {
@@ -305,9 +355,13 @@ impl Catalogue {
                 saved.muted
             };
             transfer(&mut value.brush, &suspended, mask);
+            value.restore_pressure(&suspended);
             value.muted = saved.muted;
             value.bypass = saved.bypass;
             value.configured |= saved.configured;
+        } else if !temporary
+            && let Some(item)=self.items.iter().find(|item|item.key==key) {
+            value.import_pressure(&item.preset);
         }
         Draft {
             session: self.session,
@@ -341,6 +395,9 @@ impl Catalogue {
         self.title[i] = name.to_owned();
         self.name = self.title[i].clone();
         self.temporary[i] = temporary.then(|| d.key.clone());
+        self.temporary_settings[i] = if temporary {
+            d.value.suspended(true).map(Box::new)
+        } else { None };
         if !temporary {
             self.remember(d.tool, &value);
             self.choices.names.insert(d.key.clone(), name.to_owned());
@@ -349,18 +406,18 @@ impl Catalogue {
                     self.title[j] = name.to_owned();
                 }
             }
-            if d.value.muted == 0 && !d.value.bypass {
-                self.choices.suspended[i].remove(&d.key);
+            let authored=self.items.iter().find(|p|p.key==d.key)
+                .is_some_and(|p|p.preset.inactive_pressure.is_some());
+            if let Some(saved)=d.value.suspended(false) {
+                self.choices.suspended[i].insert(d.key.clone(),saved);
+            } else if authored {
+                // A cleared curve is an explicit override of the imported
+                // preset. Do not restore it again on the next visit.
+                self.choices.suspended[i].insert(d.key.clone(),Suspended{
+                    fields:value.style_only(),muted:0,configured:d.value.configured,bypass:false
+                });
             } else {
-                self.choices.suspended[i].insert(
-                    d.key.clone(),
-                    Suspended {
-                        fields: d.value.brush.style_only(),
-                        muted: d.value.muted,
-                        configured: d.value.configured,
-                        bypass: d.value.bypass,
-                    },
-                );
+                self.choices.suspended[i].remove(&d.key);
             }
         }
         Some(value)
@@ -416,6 +473,15 @@ impl Catalogue {
         self.status = "已另存本机笔刷副本".into();
         let tool = current?;
         let b = self.choose(&first, tool)?;
+        // A library copy stores only the effective brush. Keep disabled
+        // pressure curves beside the local copy, never inside an export.
+        if let Some(d)=self.draft.as_ref() && d.value.dormant_pressure() {
+            let mut style=Style::new(self.title[slot(tool)].clone(),b.clone());
+            style.restore_pressure(&d.value.brush);
+            if let Some(saved)=style.suspended(false) {
+                self.choices.suspended[slot(tool)].insert(first,saved);
+            }
+        }
         self.status = "已另存本机笔刷副本".into();
         self.studio = false;
         self.draft = None;
@@ -496,6 +562,89 @@ mod tests {
         let restored = cat.choose(&d.key, d.tool).unwrap();
         assert_eq!(restored, d.original.brush);
         assert_eq!(cat.title[0], d.original.name);
+    }
+
+    #[test]
+    fn imported_disabled_pressure_survives_switch_but_user_can_clear_it() {
+        let mut cat=Catalogue::new(Path::new(""));
+        let key=cat.choices.active[0].clone();
+        let preset=&mut cat.items.iter_mut().find(|p|p.key==key).unwrap().preset;
+        preset.brush.pressure_size=false;
+        let shape=Curve(vec![[0.,0.],[0.5,0.23],[1.,1.]]);
+        preset.inactive_pressure=Some(mousedraw_brushio::InactivePressure {
+            size:shape.clone(),flow:Curve::default()
+        });
+        let live=cat.restore(Tool::Brush).unwrap();
+        cat.remember(Tool::Brush,&live);
+        cat.choose("base-1",Tool::Brush).unwrap();
+        cat.choose(&key,Tool::Brush).unwrap();
+        let mut d=open(&mut cat);
+        assert_eq!(d.value.brush.dynamics.size,shape);
+        assert_eq!(d.value.effective().normalized(),live);
+        d.value.brush.dynamics.size.0.clear();
+        cat.apply_draft(&d,false).unwrap();
+        let again=open(&mut cat);
+        assert!(again.value.brush.dynamics.size.0.is_empty());
+        assert_eq!(again.original_preset(&cat).unwrap().brush.dynamics.size,shape);
+    }
+
+    #[test]
+    fn pressure_switches_retain_local_curves_without_leaking_into_active_brush() {
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        let size=Curve(vec![[0.,0.1],[0.5,0.3],[1.,1.]]);
+        let flow=Curve(vec![[0.,0.2],[0.5,0.8],[1.,1.]]);
+        d.value.brush.dynamics.size=size.clone();
+        d.value.brush.dynamics.flow=flow.clone();
+        d.value.brush.pressure_size=true;
+        d.value.brush.pressure_opacity=true;
+        let on=d.value.clone();
+        d.value.brush.pressure_size=false;
+        d.value.brush.pressure_opacity=false;
+        d.record(on.clone(),Group::Single,1.);
+        d.step(false);
+        assert!(d.value==on);
+        d.step(true);
+        let applied=cat.apply_draft(&d,false).unwrap();
+        assert!(!applied.pressure_size && !applied.pressure_opacity);
+        assert!(applied.dynamics.size.0.is_empty() && applied.dynamics.flow.0.is_empty());
+        assert_eq!(applied,d.value.effective().normalized());
+        assert_eq!(applied.size_response(0.2),1.);
+        let state=serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices=serde_json::from_slice(&state).unwrap();
+        cat.choose("base-1",d.tool).unwrap();
+        assert_eq!(cat.choose(&d.key,d.tool),Some(applied.clone()));
+        let mut cancelled=open(&mut cat);
+        cancelled.value.brush.pressure_size=true;
+        cancelled.value.brush.dynamics.size.0.clear();
+        drop(cancelled);
+        let mut reopened=open(&mut cat);
+        assert_eq!(reopened.value.effective().normalized(),applied);
+        assert_eq!(reopened.value.brush.dynamics.size,size);
+        assert_eq!(reopened.value.brush.dynamics.flow,flow);
+        reopened.value.brush.pressure_size=true;
+        reopened.value.brush.pressure_opacity=true;
+        let active=cat.apply_draft(&reopened,false).unwrap();
+        assert_eq!(active,on.effective().normalized());
+        assert_eq!(cat.restore(d.tool),Some(active));
+        assert!(!cat.choices.suspended[0].contains_key(&d.key));
+    }
+
+    #[test]
+    fn temporary_disabled_pressure_is_restored_only_for_the_current_trial() {
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        d.value.brush.pressure_size=false;
+        d.value.brush.dynamics.size=Curve(vec![[0.,0.],[0.75,0.3],[1.,0.9]]);
+        let trial=cat.apply_draft(&d,true).unwrap();
+        let mut reopened=cat.begin_draft(d.tool,&trial);
+        assert_eq!(reopened.value.effective().normalized(),trial);
+        reopened.value.brush.pressure_size=true;
+        assert_eq!(reopened.value.effective().dynamics.size,d.value.brush.dynamics.size);
+        cat.choose("base-1",d.tool).unwrap();
+        let restored=cat.choose(&d.key,d.tool).unwrap();
+        assert_eq!(cat.begin_draft(d.tool,&restored).value.brush,d.original.brush);
+        assert!(cat.temporary_settings[0].is_none());
     }
 
     #[test]

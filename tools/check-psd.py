@@ -78,6 +78,12 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert seen == set(expected)
     title = psd.image_resources.get_data(Resource.ALPHA_NAMES_UNICODE)
     assert title[0].rstrip("\0") == "保护轮廓"
+    channels = psd.image_resources.get_data(1077).alpha_channels
+    assert len(channels) == 1, (extension, channels)
+    spot = channels[0]
+    assert (int(spot.mode), spot.color_space, spot.opacity) == (2, 0, 48)
+    assert (spot.c1, spot.c2, spot.c3) == tuple(c * 257 for c in (32, 114, 209))
+    assert list(psd.image_resources.get_data(1053)) == [28]
     composite = psd._record.image_data.get_data(head)
     assert unpack(">153H", composite[4]) == tuple(n*191 for n in range(153))
     book = psd.image_resources.get_data(Resource.LAYER_COMPS)

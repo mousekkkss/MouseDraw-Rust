@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(any(windows, test))]
+mod cadence;
 #[cfg(windows)]
 mod desk;
 #[cfg(windows)]

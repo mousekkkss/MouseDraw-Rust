@@ -1,11 +1,13 @@
 //! Local, read-only hints. Probe RAM from the existing paint loop and query
-//! active display paths only on monitor/configuration changes. There is no
+//! active display paths on one independent worker. There is no
 //! portable Win32 thermal-severity signal here; keep that metric unknown.
 
 use std::{
     mem,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
+    sync::mpsc::{SyncSender, sync_channel},
+    thread,
 };
 
 use mousedraw_studio::Event;
@@ -17,6 +19,7 @@ use windows_sys::Win32::{
         QueryDisplayConfig,
     },
     Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
+    Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW},
     System::{
         Memory::{
             CreateMemoryResourceNotification, LowMemoryResourceNotification,
@@ -25,7 +28,8 @@ use windows_sys::Win32::{
         SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
     },
 };
-use winit::monitor::MonitorHandle;
+use winit::{monitor::MonitorHandle, platform::windows::MonitorHandleExtWindows};
+use crate::cadence::Latest;
 
 pub struct MemoryProbe {
     notification: Option<OwnedHandle>,
@@ -86,14 +90,83 @@ impl MemoryProbe {
     }
 }
 
+type Query = (u64, MonitorHandle);
+
+pub struct RateProbe {
+    sender: Option<SyncSender<Query>>,
+    latest: Latest<MonitorHandle>,
+}
+
+impl RateProbe {
+    pub fn new(report: impl Fn(u64, Option<u32>) -> bool + Send + 'static) -> Self {
+        let (sender, receiver) = sync_channel::<Query>(1);
+        // A failed worker start leaves the studio's safe default intact.
+        // Dropping the only sender ends the worker without a UI thread join.
+        let started = thread::Builder::new()
+            .name("display-rate".into())
+            .spawn(move || {
+                while let Ok((id, monitor)) = receiver.recv() {
+                    if !report(id, refresh_millihertz(&monitor)) {
+                        break;
+                    }
+                }
+            })
+            .is_ok();
+        Self {
+            sender: started.then_some(sender),
+            latest: Latest::default(),
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.latest.invalidate();
+    }
+
+    pub fn busy(&self) -> bool {
+        self.latest.busy()
+    }
+
+    pub fn request(&mut self, monitor: MonitorHandle) {
+        if self.sender.is_none() {
+            return;
+        }
+        let next = self.latest.request(monitor);
+        self.dispatch(next);
+    }
+
+    pub fn complete(&mut self, id: u64) -> bool {
+        let (current, next) = self.latest.complete(id);
+        self.dispatch(next);
+        current
+    }
+
+    fn dispatch(&mut self, next: Option<Query>) {
+        if let Some(query) = next
+            && let Some(sender) = &self.sender
+            && sender.try_send(query).is_err()
+        {
+            // At most one job can be in the channel. A failed send means
+            // that the worker has stopped. Never wait on the window thread.
+            self.sender = None;
+        }
+    }
+}
+
 /// Winit on Windows reports an integer Hz from DEVMODE. Match this monitor's
 /// GDI name to an active display source for rational rates such as 60000/1001.
 /// Mirrored outputs follow the path-priority order supplied by Windows.
-pub fn refresh_millihertz(monitor: &MonitorHandle) -> Option<u32> {
-    monitor
-        .name()
-        .and_then(|name| active_rate(&name.encode_utf16().collect::<Vec<_>>()))
-        .or_else(|| monitor.refresh_rate_millihertz().filter(|&v| v > 1000))
+fn refresh_millihertz(monitor: &MonitorHandle) -> Option<u32> {
+    // A delayed task can see a disconnected monitor. In winit 0.30 the
+    // Windows implementation of MonitorHandle::name unwraps that failure.
+    // SAFETY: plain integer/UTF-16 record. GetMonitorInfoW checks HMONITOR
+    // validity and writes at most the declared MONITORINFOEXW size.
+    let mut info: MONITORINFOEXW = unsafe { mem::zeroed() };
+    info.monitorInfo.cbSize = mem::size_of_val(&info) as u32;
+    if unsafe { GetMonitorInfoW(monitor.hmonitor() as _, (&raw mut info).cast()) } == 0 {
+        return None;
+    }
+    let name = info.szDevice.split(|&c| c == 0).next()?;
+    active_rate(name).or_else(|| monitor.refresh_rate_millihertz().filter(|&v| v > 1000))
 }
 
 fn active_rate(name: &[u16]) -> Option<u32> {

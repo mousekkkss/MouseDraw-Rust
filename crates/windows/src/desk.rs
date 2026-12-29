@@ -13,14 +13,22 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy},
     monitor::MonitorHandle,
     window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
-use crate::{keys, metrics, native, wake::Wake};
+use crate::{
+    cadence::{Action, Paint, Redraw},
+    keys, metrics, native, wake::Wake,
+};
 
-struct WorkReady;
+#[derive(Clone, Copy)]
+enum WorkReady {
+    Output,
+    Contact,
+    Rate(u64, Option<u32>),
+}
 
 fn frame_status(w: &Window) -> Event {
     Event::WindowState {
@@ -103,19 +111,25 @@ pub fn run() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let proxy = event_loop.create_proxy();
+    let display = event_loop.create_proxy();
+    let rate_probe = metrics::RateProbe::new(move |id, rate| {
+        display.send_event(WorkReady::Rate(id, rate)).is_ok()
+    });
     let wake = Arc::new(Wake::default());
     let producer = Arc::clone(&wake);
     let mut app = App::new(data_dir()?, false, system_font());
     app.set_waker(Arc::new(move || {
         if producer.notify() {
             // The event loop may already have exited during shutdown.
-            let _ = proxy.send_event(WorkReady);
+            let _ = proxy.send_event(WorkReady::Output);
         }
     }));
     let mut desk = Desk {
         app,
         editors:Default::default(),
         wake,
+        contact: event_loop.create_proxy(),
+        rate_probe,
         window: None,
         attached: false,
         error: None,
@@ -139,8 +153,10 @@ pub fn run() -> Result<(), String> {
         refresh_mhz: None,
         memory: metrics::MemoryProbe::new(),
         visible: true,
-        redraw_pending: false,
+        focused: true,
+        redraw: Redraw::default(),
         next_frame: None,
+        next_rate_check: Instant::now(),
         next_memory_check: Instant::now(),
         restore_attempts: 0,
     };
@@ -155,6 +171,8 @@ struct Desk {
     app: App,
     editors:[Option<Companion>;2],
     wake: Arc<Wake>,
+    contact: EventLoopProxy<WorkReady>,
+    rate_probe: metrics::RateProbe,
     window: Option<Window>,
     attached: bool,
     error: Option<String>,
@@ -166,8 +184,10 @@ struct Desk {
     refresh_mhz: Option<u32>,
     memory: metrics::MemoryProbe,
     visible: bool,
-    redraw_pending: bool,
+    focused: bool,
+    redraw: Redraw,
     next_frame: Option<Instant>,
+    next_rate_check: Instant,
     next_memory_check: Instant,
     restore_attempts: u32,
 }
@@ -224,7 +244,10 @@ impl Desk {
         if let RawWindowHandle::Win32(handle) =
             window.window_handle().map_err(|e| e.to_string())?.as_raw()
         {
-            self.native_input = native::install(handle.hwnd.get() as *mut _);
+            let contact = self.contact.clone();
+            self.native_input = native::install(handle.hwnd.get() as *mut _, move || {
+                let _ = contact.send_event(WorkReady::Contact);
+            });
         }
         if !self.native_input {
             window.set_decorations(true);
@@ -256,6 +279,7 @@ impl Desk {
         let window = self.window.as_ref().ok_or("缺少绘画窗口")?;
         let result = attach(&mut self.app, window);
         self.attached = result.is_ok();
+        self.update_contact();
         result
     }
 
@@ -264,36 +288,64 @@ impl Desk {
         // retained during a previous surface reconstruction.
         self.app.detach();
         self.attached = false;
+        self.update_contact();
+    }
+
+    fn update_contact(&self) {
+        if self.native_input {
+            native::enable_contact(self.attached && self.visible && self.focused);
+        }
     }
 
     fn request_frame(&mut self) {
-        if self.visible
-            && self.restore_attempts == 0
-            && !self.redraw_pending
+        if self.visible && self.restore_attempts == 0 {
+            self.queue_redraw();
+        }
+    }
+
+    fn queue_redraw(&mut self) {
+        if !matches!(self.redraw, Redraw::Pending(_))
             && let Some(window) = &self.window
+            && self.redraw.request(Instant::now())
         {
-            self.redraw_pending = true;
             window.request_redraw();
         }
     }
 
+    fn damaged(&self) -> bool {
+        let Some(handle) = self.window.as_ref().and_then(|w| w.window_handle().ok()) else {
+            return true;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return true; };
+        native::damaged(handle.hwnd.get() as *mut _)
+    }
+
     fn refresh(&mut self, force: bool) {
+        if !self.visible || !self.focused {
+            self.monitor = None;
+            self.rate_probe.invalidate();
+            return;
+        }
+        let now = Instant::now();
+        let retry = now + Duration::from_millis(3500);
         let Some(monitor) = self.window.as_ref().and_then(Window::current_monitor) else {
             self.monitor = None;
+            self.next_rate_check = retry;
+            self.rate_probe.invalidate();
             return;
         };
         if !force && self.monitor.as_ref() == Some(&monitor) {
-            return;
+            if now < self.next_rate_check {
+                return;
+            }
+            if self.rate_probe.busy() {
+                self.next_rate_check = retry;
+                return;
+            }
         }
-        let Some(rate) = metrics::refresh_millihertz(&monitor) else {
-            self.monitor = None;
-            return;
-        };
+        self.next_rate_check = retry;
+        self.rate_probe.request(monitor.clone());
         self.monitor = Some(monitor);
-        if self.refresh_mhz != Some(rate) {
-            self.refresh_mhz = Some(rate);
-            self.app.event(Event::RefreshHz(rate as f32 / 1000.0));
-        }
     }
 
     fn memory_check(&mut self, now: Instant) {
@@ -305,9 +357,14 @@ impl Desk {
         }
     }
 
-    fn drain(&mut self, painting: bool) {
+    fn drain(&mut self, painting: bool) -> bool {
         if !self.native_input {
-            return;
+            return false;
+        }
+        if painting {
+            // Reset before handing the current batch to the app. Contact
+            // received during this frame belongs to the following frame.
+            native::begin_frame();
         }
         let changed = native::drain(&mut self.samples);
         if changed {
@@ -342,18 +399,26 @@ impl Desk {
             if !painting {
                 self.request_frame();
             }
+            return true;
         }
+        false
     }
 
     fn visibility(&mut self, visible: bool) {
         if self.visible != visible {
             self.visible = visible;
-            self.redraw_pending = false;
+            self.redraw = Redraw::Idle;
+            self.update_contact();
+            self.refresh(true);
             self.app
                 .event(if visible { Event::Resume } else { Event::Pause });
             if visible {
                 self.next_memory_check = Instant::now();
-                self.refresh(true);
+                if self.restore_attempts != 0 && self.next_frame.is_none() {
+                    // A retry already handed to the OS may have disappeared
+                    // when the window was hidden. Preserve any future delay.
+                    self.next_frame = Some(Instant::now());
+                }
                 self.request_frame();
             }
         }
@@ -365,7 +430,11 @@ impl Desk {
         {
             return;
         }
-        self.memory_check(Instant::now());
+        let now = Instant::now();
+        self.memory_check(now);
+        if self.focused && now >= self.next_rate_check {
+            self.refresh(false);
+        }
         let result = if self.attached {
             Ok(())
         } else {
@@ -385,6 +454,7 @@ impl Desk {
                 // window can recover with the same coordinate system.
                 self.app.suspend_graphics();
                 self.attached = false;
+                self.update_contact();
                 self.restore_attempts = self.restore_attempts.saturating_add(1);
                 self.app
                     .event(Event::Status(format!("正在恢复绘画窗口，{error}")));
@@ -623,11 +693,48 @@ impl Drop for Desk {
 }
 
 impl ApplicationHandler<WorkReady> for Desk {
-    fn user_event(&mut self, _: &ActiveEventLoop, _: WorkReady) {
-        // No polling or GPU work on the event dispatch path. When the
-        // window is hidden, resume will collect the outstanding results.
-        if self.wake.dispatched() {
-            self.request_frame();
+    fn user_event(&mut self, _: &ActiveEventLoop, event: WorkReady) {
+        match event {
+            WorkReady::Output => {
+                if self.wake.dispatched() {
+                    self.request_frame();
+                }
+            }
+            WorkReady::Contact => {
+                let now = Instant::now();
+                let action = native::contact_ready(now);
+                if action == Action::Stale || !self.visible || !self.focused
+                    || !self.attached || self.restore_attempts > 0
+                {
+                    return;
+                }
+                // Only catch up from a serialized winit callback, never
+                // directly in a WM_POINTER/WM_MOUSEMOVE handler.
+                if action == Action::Draw {
+                    self.drain(true);
+                    if let Some(wait) = self.redraw.cover(now) {
+                        self.app.frame_wake(wait);
+                    }
+                    self.draw();
+                } else {
+                    self.drain(false);
+                    self.request_frame();
+                }
+            }
+            WorkReady::Rate(id, rate) => {
+                if self.rate_probe.complete(id)
+                    && self.visible && self.focused
+                    && let Some(rate) = rate
+                    && self.refresh_mhz != Some(rate)
+                {
+                    self.refresh_mhz = Some(rate);
+                    if self.native_input {
+                        native::refresh_rate(rate);
+                    }
+                    self.app.event(Event::RefreshHz(rate as f32 / 1000.0));
+                    self.request_frame();
+                }
+            }
         }
     }
 
@@ -650,7 +757,21 @@ impl ApplicationHandler<WorkReady> for Desk {
         if !self.window.as_ref().is_some_and(|window| id == window.id()) {
             return;
         }
-        self.drain(matches!(event, WindowEvent::RedrawRequested));
+        if matches!(event, WindowEvent::RedrawRequested) {
+            let now = Instant::now();
+            let fresh = self.drain(true);
+            let required = fresh || self.next_frame.is_some_and(|t| t <= now)
+                || self.restore_attempts != 0
+                || (matches!(self.redraw, Redraw::Covered) && self.damaged());
+            if let Paint::Render(wait) = self.redraw.arrive(now, required) {
+                if let Some(wait) = wait {
+                    self.app.frame_wake(wait);
+                }
+                self.draw();
+            }
+            return;
+        }
+        self.drain(false);
         match event {
             WindowEvent::CloseRequested => self.app.event(Event::Close),
             WindowEvent::Destroyed => {
@@ -658,12 +779,10 @@ impl ApplicationHandler<WorkReady> for Desk {
                 event_loop.exit();
                 return;
             }
-            WindowEvent::RedrawRequested => {
-                self.redraw_pending = false;
-                self.draw();
-                return;
-            }
             WindowEvent::Focused(focus) => {
+                self.focused = focus;
+                self.update_contact();
+                self.refresh(true);
                 if !focus {
                     self.modifiers = egui::Modifiers::default();
                     self.app.event(Event::Modifiers(self.modifiers));
@@ -671,7 +790,6 @@ impl ApplicationHandler<WorkReady> for Desk {
                     self.mouse.pressure = 0.0;
                 } else {
                     self.next_memory_check = Instant::now();
-                    self.refresh(true);
                 }
                 self.app.event(Event::Focus(focus));
             }
@@ -787,12 +905,7 @@ impl ApplicationHandler<WorkReady> for Desk {
         let control = match self.next_frame.filter(|_| self.visible) {
             Some(when) if when <= Instant::now() => {
                 self.next_frame = None;
-                if !self.redraw_pending
-                    && let Some(window) = &self.window
-                {
-                    self.redraw_pending = true;
-                    window.request_redraw();
-                }
+                self.queue_redraw();
                 ControlFlow::Wait
             }
             Some(when) => ControlFlow::WaitUntil(when),

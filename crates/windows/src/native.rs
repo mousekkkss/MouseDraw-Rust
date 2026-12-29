@@ -3,12 +3,12 @@
 //! It only appends CPU samples on the window thread. The event loop drains
 //! them after dispatch, outside the re-entrant Win32 call stack.
 
-use std::{cell::RefCell, collections::HashMap, mem, ptr, sync::OnceLock};
+use std::{cell::RefCell, collections::HashMap, mem, ptr, rc::Rc, sync::OnceLock, time::Instant};
 
 use mousedraw_studio::{Phase, Pointer, Source};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::ClientToScreen,
+    Graphics::Gdi::{ClientToScreen, GetUpdateRect},
     System::{
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         SystemInformation::GetTickCount64,
@@ -25,7 +25,10 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::samples::{Stamp, TickAnchor, azimuth, message_us, precise_axis, signed_axis, ticks_to_us};
+use crate::{
+    cadence::{Action, Pulse},
+    samples::{Stamp, TickAnchor, azimuth, message_us, precise_axis, signed_axis, ticks_to_us},
+};
 
 mod digitizer;
 use digitizer::{Axes, Batch, PenState};
@@ -159,6 +162,8 @@ fn client_origin(hwnd: HWND) -> POINT {
 
 #[derive(Default)]
 struct Input {
+    notify: Option<Rc<dyn Fn()>>,
+    pulse: Pulse,
     pending: Vec<Record>,
     contacts: HashMap<u64, Pointer>,
     pens: Vec<POINTER_PEN_INFO>,
@@ -230,8 +235,30 @@ pub fn drain(queue: &mut Vec<Record>) -> bool {
     })
 }
 
+pub fn enable_contact(enabled: bool) {
+    INPUT.with_borrow_mut(|input| input.pulse.enable(enabled));
+}
+
+pub fn refresh_rate(mhz: u32) {
+    INPUT.with_borrow_mut(|input| input.pulse.rate(mhz));
+}
+
+pub fn begin_frame() {
+    INPUT.with_borrow_mut(|input| input.pulse.begin_frame());
+}
+
+pub fn contact_ready(now: Instant) -> Action {
+    INPUT.with_borrow_mut(|input| input.pulse.dispatch(now))
+}
+
+pub fn damaged(hwnd: HWND) -> bool {
+    // SAFETY: queried in the owning window's WM_PAINT. No output buffer
+    // or background erase, so an exposure is preserved without re-entry.
+    unsafe { GetUpdateRect(hwnd, ptr::null_mut(), 0) != 0 }
+}
+
 /// Install only on our own winit window, on the creating thread.
-pub fn install(hwnd: HWND) -> bool {
+pub fn install(hwnd: HWND, notify: impl Fn() + 'static) -> bool {
     INPUT.with_borrow_mut(|input| *input = Input::default());
     // SAFETY: the callback is a static function and keeps no pointer to Rust
     // state. WM_NCDESTROY removes it before Windows can reuse the handle.
@@ -243,6 +270,7 @@ pub fn install(hwnd: HWND) -> bool {
         // WM_POINTER delivery. A WM_TOUCH fallback remains in the event loop.
         UnregisterTouchWindow(hwnd);
     }
+    INPUT.with_borrow_mut(|input| input.notify = Some(Rc::new(notify)));
     true
 }
 
@@ -266,13 +294,38 @@ unsafe extern "system" fn input_proc(
     }
     // A nested dispatch can happen during window activation. Never borrow
     // the input state across DefSubclassProc or unwind through a Win32 frame.
-    let handled = INPUT
+    let (handled, post) = INPUT
         .try_with(|input| {
-            input
-                .try_borrow_mut()
-                .is_ok_and(|mut input| input.message(hwnd, msg, w, l))
+            let mut input = input.try_borrow_mut().ok()?;
+            if msg == WM_NCDESTROY {
+                input.notify = None;
+                input.pulse.enable(false);
+            }
+            let start = input.pending.len();
+            let handled = input.message(hwnd, msg, w, l);
+            let contact = input.pending.get(start..).is_some_and(|new| {
+                new.iter().any(|record| match record {
+                    Record::Pointer(p, _) => matches!(
+                        p.phase, Phase::Down | Phase::Move | Phase::Up | Phase::Cancel
+                    ),
+                    Record::Interrupted => true,
+                })
+            });
+            let post = if contact && input.pulse.contact(Instant::now()) {
+                input.notify.clone()
+            } else {
+                None
+            };
+            Some((handled, post))
         })
-        .unwrap_or(false);
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    // The callback only posts a winit user event. There is no draw, send
+    // to another window procedure, or outstanding RefCell borrow here.
+    if let Some(post) = post {
+        post();
+    }
     if handled {
         return 0;
     }

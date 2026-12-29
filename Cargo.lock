@@ -2002,6 +2002,7 @@ dependencies = [
  "mousedraw-canvas",
  "mousedraw-fill",
  "mousedraw-filters",
+ "mousedraw-guides",
  "mousedraw-mds",
  "mousedraw-paths",
  "mousedraw-style",

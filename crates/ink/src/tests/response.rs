@@ -7,6 +7,84 @@ fn packet(x: f32, pressure: f32, ms: u64) -> InkPoint {
 }
 
 #[test]
+fn pressure_plot_and_actual_dab_share_sensor_range_curves_and_multipliers() {
+    let mut b = Brush {
+        size: 32.,
+        pressure_low: 0.25, pressure_high: 0.75, pressure_curve: 2.,
+        minimum_size: 0.25, fixed_tilt_x: Some(0.5), max_tilt: 1.,
+        ..Brush::default()
+    };
+    b.dynamics.size=Curve(vec![[0.,0.],[0.25,0.5],[1.,1.]]);
+    assert_eq!(b.size_response(0.),0.25);
+    assert_eq!(b.size_response(0.5),0.625);
+    assert_eq!(b.size_response(1.),1.);
+    let tilt=Driver{source:InputSource::Tilt, ..Default::default()};
+    b.controls.size=vec![Driver::default(),tilt.clone()];
+    assert_eq!(b.size_response(0.5),0.3125);
+    b.fixed_pressure=Some(0.5);
+    b.controls.size=vec![Driver{source:InputSource::Pressure,minimum:0.5,
+        invert:true,..Default::default()},tilt];
+    let mut grid=Grid::blank(7);
+    for raw in [0.,0.15,0.5,1.] {
+        // Pressure 0.5 -> normalized 0.5 -> exponent 0.25 -> inverse
+        // 0.75 -> minimum 0.875. The second input halves it.
+        assert_eq!(b.size_response(raw),0.4375);
+        let mut pen=Stroke::new(b.clone(),Tool::Brush,INK,19);
+        let dab=pen.push(packet(22.5,raw,1),&mut grid)[0];
+        assert_eq!(dab.radius*2.,b.size*b.size_response(raw));
+    }
+}
+
+#[test]
+fn long_stationary_prefix_keeps_first_mark_and_last_sensors_for_replay() {
+    let mut b=Brush {
+        size:10., ratio:0.5, follow_direction:true, flow:0.6,
+        pressure_opacity:true, size_jitter:0.4, taper_end:7.,
+        ..Brush::default()
+    };
+    b.dynamics.velocity_flow=Curve(vec![[0.,1.],[1.,0.2]]);
+    let mut actual=Grid::blank(5);
+    let mut reduced=Grid::blank(W);
+    let mut live=Stroke::new(b.clone(),Tool::Brush,INK,42);
+    let mut reference=Stroke::new(b,Tool::Brush,INK,42).scalar_reference();
+    let start=packet(8.5,0.4,1);
+    live.push(start,&mut actual);
+    reference.push(start,&mut reduced);
+    for i in 2..=4097 {
+        let stationary=packet(8.5,if i%2==0 {0.12} else {0.94},i);
+        assert!(live.push(stationary,&mut actual).is_empty());
+        assert_eq!(live.retained_points(),2);
+    }
+    reference.push(packet(8.5,0.94,4097),&mut reduced);
+    let movement=InkPoint::new(30.5,27.5,0.6,4_102_000);
+    assert_eq!(live.push(movement,&mut actual),reference.push(movement,&mut reduced));
+    assert_eq!(actual.pixels,reduced.pixels);
+    let up=packet(49.5,0.32,4110);
+    live.finish_at(up,&mut actual);
+    reference.finish_at(up,&mut reduced);
+    assert_eq!(actual.pixels,reduced.pixels);
+}
+
+#[test]
+fn timed_pulses_and_continuous_pressure_changes_keep_intermediate_stationary_contacts() {
+    for air in [false,true] {
+        let b=Brush{size:20.,hardness:1.,follow_direction:true,minimum_size:0.,
+            airbrush_hz:if air {100.} else {0.},..Brush::default()};
+        assert_eq!(b.continuous(Tool::Brush),!air);
+        let mut grid=Grid::blank(5);
+        let mut pen=Stroke::new(b,Tool::Brush,INK,17);
+        let mut dabs=vec![];
+        for (i,p) in [0.2,1.,0.3,0.15].into_iter().enumerate() {
+            pen.push_into(packet(15.5,p,1+i as u64*10),&mut grid,&mut dabs);
+        }
+        assert_eq!(dabs.len(),4);
+        assert_eq!(pen.retained_points(),4);
+        pen.finish_at(packet(45.5,0.25,40),&mut grid);
+        assert_eq!(grid.at(15,27),INK);
+    }
+}
+
+#[test]
 fn fixed_sensor_duplicates_never_advance_position_or_velocity() {
     let b = Brush {
         fixed_pressure: Some(0.75),

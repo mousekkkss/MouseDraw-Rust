@@ -119,6 +119,7 @@ pub(super) fn plan(l:&Layer,tags:&mut Vec<String>,b:&mut Budget<'_>)->Res<Vec<Bl
 }
 
 struct Slice<'a>(&'a [u8]);
+pub(super) fn sample_color(raw:&[u8])->Option<[u16;3]>{ramps::rgb(&mut Slice(raw))}
 impl<'a> Slice<'a>{
     fn take(&mut self,n:usize)->Option<&'a [u8]>{
         let (a,b)=self.0.split_at_checked(n)?;self.0=b;Some(a)

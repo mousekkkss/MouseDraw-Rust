@@ -104,7 +104,7 @@ fn main()->Result<(),String>{
     doc.layers=vec![base,child,folder];
     doc.active=9;
     doc.planes.insert("spot".into(),extra);
-    doc.metadata.insert(CHANNELS_KEY.into(),r#"[{"plane":"spot","name":"保护轮廓"}]"#.into());
+    doc.metadata.insert(CHANNELS_KEY.into(),r##"[{"plane":"spot","name":"保护轮廓","display":"spot","color":"#2072d1","opacity":0.48,"psdId":28}]"##.into());
     use mousedraw_canvas::history::comps::{Book,Flags,Point as Origin,set_origins};
     let mut comps=Book::default();
     doc.active_mut().visible=false;

@@ -1,33 +1,8 @@
 use super::*;
 use extra::Border;
 use mousedraw_canvas::EDGE;
-use serde_json::Value;
 use std::collections::BTreeSet;
 mod merged;
-
-fn channels(doc:&Document)->Res<Vec<(String,&Tiles)>>{
-    let mut output=vec![];
-    if let Some(text)=doc.metadata.get(CHANNELS_KEY){
-        if text.len()>1<<20{return Err(BAD.into());}
-        let list:Value=serde_json::from_str(text).map_err(|_|BAD)?;
-        for entry in list.as_array().ok_or(BAD)?{
-            let name=entry["name"].as_str().ok_or(BAD)?;
-            let key=entry["plane"].as_str().ok_or(BAD)?;
-            output.push((name.to_owned(),doc.planes.get(key).ok_or("附加通道的像素面不存在")?));
-        }
-    }else if let Some(text)=doc.metadata.get("mds1.root")&&text.len()<=16<<20{
-        let root:Value=serde_json::from_str(text).map_err(|_|BAD)?;
-        if let Some(list)=root["channels"].as_array(){
-            for item in list{
-                let plane=format!("mds1.plane.{}",item["mask"].as_u64().ok_or(BAD)?);
-                let name=item["name"].as_str().unwrap_or("Alpha");
-                output.push((name.into(),doc.planes.get(&plane).ok_or("旧工程附加通道的像素面不存在")?));
-            }
-        }
-    }
-    if output.len()>52{return Err("PSD 附加通道数量超限，请保留 MDS 工程".into());}
-    Ok(output)
-}
 
 struct Channel<'a>{
     id:i16,
@@ -191,7 +166,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
     }
     Ok(out)
 }
-fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],extras:&[(String,&Tiles)],catalog:Option<&comps::Encoded>,styles:&styles::Plan,paths:&vector::catalog::Directory)->Res<()>{
+fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],extras:&spot::Catalog<'_>,catalog:Option<&comps::Encoded>,styles:&styles::Plan,paths:&vector::catalog::Directory)->Res<()>{
     let dpi=(f64::from(doc.dpi)*65536.).round().clamp(1.,u32::MAX as f64) as u32;
     let mut data=Vec::with_capacity(16);
     for _ in 0..2{
@@ -209,25 +184,14 @@ fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],ext
         if icc.len()>8<<20{return Err("嵌入颜色配置超过 8 MiB".into());}
         if !icc.is_empty(){w.resource(1039,icc)?;}
     }
-    if !extras.is_empty(){
-        let mut names=vec![];
-        let mut fallback=vec![];
-        for (title,_) in extras{
-            binary::unicode(title,&mut names)?;
-            if names.len()>65536{return Err("附加通道名称过长".into());}
-            let name:Vec<_>=title.chars().take(255).map(|c|if c.is_ascii(){c as u8}else{b'_'}).collect();
-            fallback.push(name.len() as u8);
-            fallback.extend(name);
-        }
-        w.resource(1006,&fallback)?;
-        w.resource(1045,&names)?;
-    }
+    extras.resources(w)?;
     if let Some(c)=catalog{w.resource(1065,&c.resource)?;}
     styles.resources(w)?;
     paths.resources(w)?;
     for (name,data) in &doc.assets{
         if let Some(id)=name.strip_prefix("psd.resource.").and_then(|s|s.parse::<u16>().ok())&&extra::resource(id){
             if matches!(id,1037|1049)&&styles.light.is_some(){continue;}
+            if matches!(id,1007|1053|1077)&&!extras.planes.is_empty(){continue;}
             if paths.replaces(id){continue;}
             if id==1065&&(catalog.is_some()||doc.metadata.contains_key("psd.comps.decoded")){continue;}
             w.resource(id,data)?;
@@ -450,9 +414,9 @@ pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:
     doc.validate()?;
     let mut b=Budget::new(budget,ctx)?;
     if format==Format::Psd&&doc.width.max(doc.height)>30000{return Err(HUGE.into());}
-    let extras=channels(doc)?;
+    let extras=spot::Catalog::load(doc,&mut b)?;
     let available=b.free;
-    let h=Header{format,width:doc.width,height:doc.height,depth:doc.depth,channels:4+extras.len(),grayscale:false};
+    let h=Header{format,width:doc.width,height:doc.height,depth:doc.depth,channels:4+extras.planes.len(),grayscale:false};
     let mut catalog=comps::Encoded::plan(doc,&mut b)?;
     let mut embedded=placed::Export::new(doc,depth);
     let mut styles=styles::Plan::default();
@@ -474,7 +438,7 @@ pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:
     // allocations must not reduce the compatibility image's working space.
     drop((parts,catalog,embedded,styles,paths));
     b.free=available;
-    merged::encode(&mut w,doc,h,&extras,&mut b)?;
+    merged::encode(&mut w,doc,h,&extras.planes,&mut b)?;
     ctx.checkpoint()?;
     w.inner.flush()?;
     Ok(b.warnings)

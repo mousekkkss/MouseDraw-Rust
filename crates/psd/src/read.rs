@@ -469,7 +469,7 @@ fn merged<R:Read+Seek>(
     let need=doc.layers.is_empty();
     let spare=head.channels-head.colors();
     let marked=s.names.first().is_some_and(|s|s.eq_ignore_ascii_case("transparency"))&&s.names.len()==spare;
-    let has_alpha=spare>0&&(s.alpha||marked||s.names.len()<spare);
+    let has_alpha=spare>0&&(s.alpha||marked||s.names.len().max(spot::count(doc))<spare);
     let first=head.colors()+usize::from(has_alpha);
     let extra=head.channels-first;
     // When no extra channels are present the layer stream is authoritative.
@@ -539,11 +539,13 @@ fn merged<R:Read+Seek>(
             items.push(json!({"name":name,"plane":key}));
             doc.planes.insert(key,plane);
         }
+        spot::annotate(doc,&mut items,b);
+        spot::consume(doc);
         doc.metadata.insert(CHANNELS_KEY.into(),json!(items).to_string().into());
     }
     Ok(())
 }
-pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->Res<Imported>{
+pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context,editable:bool)->Res<Imported>{
     let mut b=Budget::new(budget,ctx)?;
     let mut r=Input::new(source)?;
     let head=header(&mut r)?;
@@ -563,6 +565,10 @@ pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->R
     else{doc.assets.remove("psd.resource.1065");}
     if doc.layers.is_empty()&&mode==Mode::Layers{b.warn("PSD 中没有独立图层，已载入兼容合成图");}
     merged(&mut r,head,&mut doc,&info,&mut b)?;
+    if editable&&let Err(error)=spot::upgrade(&mut doc,&mut b){
+        ctx.checkpoint()?;
+        b.warn(&format!("附加通道保留在原有目录中，未接入通道面板。{}",error.0));
+    }
     if head.grayscale{b.warn("已将灰度通道扩展为 RGB");}
     if b.original&&mode==Mode::Layers{
         if r.limit<=128<<20&&r.limit*2<=b.free as u64{

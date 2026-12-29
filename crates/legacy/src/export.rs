@@ -302,9 +302,12 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
         ids.insert(l.id, id);
         rows.push(raw);
     }
-    // Standalone attachments and proven vector caches require no previous
-    // grid geometry. A projected channel or crop still needs its exact grid.
-    if (doc.planes.len()!=derived || nonnull(&root,"margins").is_some()||nonnull(&root,"cropSource").is_some())
+    // Native selection and PSD alpha channels use temporary IDs starting at
+    // 65536. They have no original MDS 1 grid or off-canvas strip references.
+    let fresh=manifest::list(&root,"channels")?.iter()
+        .filter_map(|ch|ch["mask"].as_u64().filter(|n|*n>=65536))
+        .collect::<HashSet<_>>().len();
+    if (doc.planes.len()!=derived+fresh || nonnull(&root,"margins").is_some()||nonnull(&root,"cropSource").is_some())
         && (root["width"] != doc.width
             || root["height"] != doc.height
             || (root["depth"] == 16) != (doc.depth == Depth::Sixteen))

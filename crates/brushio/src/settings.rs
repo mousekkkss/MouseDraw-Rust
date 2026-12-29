@@ -561,6 +561,18 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         Sampling::Legacy
     };
     b.classic_random = b.sampling != Sampling::Native;
+    // Old JSON keeps the authored curve even with its checkbox off.
+    // An omitted flag remains compatible with curve-only presets.
+    let mut inactive=super::InactivePressure::default();
+    if raw["pressureSize"]==false {
+        inactive.size=std::mem::take(&mut b.dynamics.size);
+    }
+    if raw["pressureOpacity"]==false {
+        inactive.flow=std::mem::take(&mut b.dynamics.flow);
+    }
+    if !inactive.size.0.is_empty() || !inactive.flow.0.is_empty() {
+        preset.inactive_pressure=Some(inactive.normalized());
+    }
     preset.brush = b;
     Ok(preset)
 }

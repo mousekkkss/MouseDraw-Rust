@@ -227,7 +227,7 @@ fn perform(action:Action,dir:&Path,title:&str,doc:&Document,budget:usize,ctx:&Wo
         }
         Action::Layers(entry)=>{
             let mut file=entry.open(dir)?;
-            let mut value=photoshop::read(&mut file,photoshop::Mode::Layers,budget,ctx)?;
+            let mut value=photoshop::read_editable(&mut file,photoshop::Mode::Layers,budget,ctx)?;
             entry.verify(dir,&file)?;
             entry.assign(&mut value.doc)?;
             ctx.checkpoint()?;

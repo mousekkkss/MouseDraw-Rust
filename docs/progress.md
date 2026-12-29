@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- [1,088 项合成检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52626160087)通过。验证经典笔采样、压力、角度和对称绘制，检查快速切换不同控件时不会把选择预设误判为双击。通过[设备偏好](preferences.md)面板按组迁入设置，读取、预览、应用相互独立。旧版没有通用设备偏好导出文件，暂不自动读取个人目录或用户浏览器数据。
+
 - 后续批次记录见[专业工具联测](stage7.md)。[云端输入、涂抹与缩放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52622969454)、[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52621116791)分别通过。详见 [CPU 实测](cpu.md)与[分层文件读写](performance.md)。当前命令台账中 441 项已接入，2 项 AI 待接入，另 26 项动画和漫画专用编辑按范围排除。接入数量仅表示分发可用，具体行为与手感另验。
 
 - [847 项云端测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52609568851)通过，涵盖区域编辑、动作录制、批处理和带嵌入原稿的 PSD。独立解码器读取合成数据、图层复合和智能对象，使用全新生成的测试图像。

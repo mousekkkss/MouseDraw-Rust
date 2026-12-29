@@ -104,6 +104,11 @@ impl Stroke {
         self.seed
     }
 
+    #[cfg(test)]
+    pub(crate) fn retained_points(&self) -> usize {
+        self.recorded.len()
+    }
+
     /// Select the general scalar rasterizer for exact comparison against
     /// specialized span kernels. Call before submitting the first contact.
     pub fn scalar_reference(mut self) -> Self {
@@ -161,7 +166,21 @@ impl Stroke {
             }
         }
         if self.brush.needs_length() || (wait_for_tangent && self.cursor.initial.is_none()) {
-            self.recorded.push(point);
+            // Before movement, a discrete, untimed pen deposits only its
+            // first impression. Retain that and the latest filtered packet
+            // (pressure, pose and clock for the first segment). Motion still
+            // consumes every raw update. Never compact after movement,
+            // where same-position packets can change the damped velocity.
+            if self.cursor.distance == 0.
+                && self.recorded.len() >= 2
+                && self.brush.airbrush_hz == 0.
+                && point.x == self.recorded[0].x && point.y == self.recorded[0].y
+                && !self.brush.continuous(self.tool)
+            {
+                *self.recorded.last_mut().unwrap() = point;
+            } else {
+                self.recorded.push(point);
+            }
         }
         self.trace(point, surface, out);
         self.checkpoint();
