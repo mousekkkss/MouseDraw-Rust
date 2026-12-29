@@ -60,7 +60,10 @@ mod tests {
     fn clock_conversion_survives_rollover_and_long_uptime() {
         assert_eq!(message_us(99_000, 4, u32::MAX - 2), 92_000);
         assert_eq!(message_us(99_000, 4, 5), 99_000);
-        assert_eq!(ticks_to_us(1_000_000_000_000_123, 10_000_000), 100_000_000_000_012);
+        assert_eq!(
+            ticks_to_us(1_000_000_000_000_123, 10_000_000),
+            100_000_000_000_012
+        );
     }
 
     #[test]

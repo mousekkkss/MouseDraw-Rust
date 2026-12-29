@@ -65,8 +65,16 @@ mod tests {
 
     #[test]
     fn preserves_subpixels_timestamps_and_same_time_samples() {
-        let bytes = [record(1 << 43, 0, 1.2), record(1 << 43, 1, 0.25), record((1 << 43) + 37, 2, 0.0)].concat();
-        let samples: Vec<_> = bytes.chunks_exact(STRIDE).map(|r| decode(r).unwrap()).collect();
+        let bytes = [
+            record(1 << 43, 0, 1.2),
+            record(1 << 43, 1, 0.25),
+            record((1 << 43) + 37, 2, 0.0),
+        ]
+        .concat();
+        let samples: Vec<_> = bytes
+            .chunks_exact(STRIDE)
+            .map(|r| decode(r).unwrap())
+            .collect();
         assert_eq!(samples.len(), 3);
         assert_eq!(samples[0].id, u64::MAX - 2);
         assert_eq!(samples[0].x, -2.5);
@@ -79,7 +87,11 @@ mod tests {
 
     #[test]
     fn invalid_or_incomplete_samples_are_never_reinterpreted() {
-        for record in [record(0, 6, 0.5), record(0, 4 << 8, 0.5), record(0, 1, f32::NAN)] {
+        for record in [
+            record(0, 6, 0.5),
+            record(0, 4 << 8, 0.5),
+            record(0, 1, f32::NAN),
+        ] {
             assert!(decode(&record).is_none());
         }
         let valid = record(100, 3 << 8 | 3, 0.0);

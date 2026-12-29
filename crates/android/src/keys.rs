@@ -16,9 +16,7 @@ pub(crate) fn key(code: i32) -> Option<Key> {
     const LETTERS: [Key; 26] = [
         A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
     ];
-    const NUMBERS: [Key; 10] = [
-        Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
-    ];
+    const NUMBERS: [Key; 10] = [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9];
     const FUNCTION: [Key; 12] = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
     Some(match code {
         7..=16 => NUMBERS[(code - 7) as usize],

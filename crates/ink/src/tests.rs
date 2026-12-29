@@ -78,7 +78,10 @@ fn single_tap_retains_sub_byte_alpha_and_does_not_repeat() {
     let mut grid = Grid::blank(7);
     let p = point(17.5, 16.5);
     let release = InkPoint::new(17.5, 16.5, 0.0, 8_000);
-    let brush = Brush { flow: 0.001, ..Brush::default() };
+    let brush = Brush {
+        flow: 0.001,
+        ..Brush::default()
+    };
     let dabs = run(&mut grid, Tool::Brush, brush, &[p, p, release]);
     assert_eq!(dabs.len(), 1);
     assert_eq!(grid.at(17, 16), [INK[0], INK[1], INK[2], 66]);
@@ -88,7 +91,11 @@ fn single_tap_retains_sub_byte_alpha_and_does_not_repeat() {
 fn spacing_survives_new_packets_and_release_caps_a_short_segment() {
     let mut a = Grid::blank(11);
     let mut b = Grid::blank(W);
-    let brush = Brush { size: 10.0, spacing: 0.5, ..Brush::default() };
+    let brush = Brush {
+        size: 10.0,
+        spacing: 0.5,
+        ..Brush::default()
+    };
     let from = point(1.5, 12.5);
     let end = point(20.5, 12.5);
     let points = [from, point(3.5, 12.5), point(13.5, 12.5), end];
@@ -129,7 +136,10 @@ fn mask_and_stroke_opacity_apply_once_even_with_overlap() {
     let mut selection = vec![32768; W * H];
     selection[20 * W + 41] = 0;
     grid.mask = Some(selection);
-    let brush = Brush { opacity: 0.5, ..Brush::default() };
+    let brush = Brush {
+        opacity: 0.5,
+        ..Brush::default()
+    };
     let (a, b) = (point(6.5, 20.5), point(70.5, 20.5));
     run(&mut grid, Tool::Brush, brush, &[a, b, a, b, a]);
     assert_eq!(grid.at(40, 20)[3], 16384);
@@ -216,7 +226,10 @@ fn oblique_strokes_match_on_differently_partitioned_surfaces() {
 fn preview_queries_have_no_effect_on_final_pixels() {
     let mut a = Grid::blank(W);
     let mut b = Grid::blank(3);
-    let brush = Brush { stabilization: 0.83, ..Brush::default() };
+    let brush = Brush {
+        stabilization: 0.83,
+        ..Brush::default()
+    };
     let points = [
         InkPoint::new(2.0, 12.0, 0.3, 1000),
         InkPoint::new(12.0, 12.0, 0.6, 6000),
@@ -240,7 +253,11 @@ fn preview_queries_have_no_effect_on_final_pixels() {
 #[test]
 fn invalid_points_do_not_corrupt_following_contacts() {
     let mut grid = Grid::blank(13);
-    let points = [point(f32::NAN, 1.0), point(1.0, f32::INFINITY), point(6.5, 8.5)];
+    let points = [
+        point(f32::NAN, 1.0),
+        point(1.0, f32::INFINITY),
+        point(6.5, 8.5),
+    ];
     let dabs = run(&mut grid, Tool::Brush, Brush::default(), &points);
     assert_eq!(dabs.len(), 1);
     assert_eq!(grid.at(6, 8), INK);

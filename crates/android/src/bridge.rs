@@ -74,11 +74,7 @@ fn string(env: &mut JNIEnv<'_>, text: &JString<'_>) -> Result<String, String> {
         .map_err(|_| "无法读取平台文字".to_owned())
 }
 
-fn dispatch(
-    env: &mut JNIEnv<'_>,
-    host: &JObject<'_>,
-    app: &mut App,
-) -> Result<(), String> {
+fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(), String> {
     for request in app.take_requests() {
         let (kind, text) = match request {
             Request::Open => (0, String::new()),
@@ -172,11 +168,9 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_resize(
 ) {
     checked(env, |_| {
         on_desk(|session| {
-            session.app.resize(
-                width.max(1) as u32,
-                height.max(1) as u32,
-                scale.max(0.5),
-            );
+            session
+                .app
+                .resize(width.max(1) as u32, height.max(1) as u32, scale.max(0.5));
             Ok(())
         })
     });
@@ -234,18 +228,24 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
     length: jint,
 ) {
     checked(env, |env| {
-        let capacity = env.get_direct_buffer_capacity(&buffer).map_err(|_| "笔迹缓冲区无效")?;
+        let capacity = env
+            .get_direct_buffer_capacity(&buffer)
+            .map_err(|_| "笔迹缓冲区无效")?;
         let used = length as usize;
         if used > capacity || !used.is_multiple_of(packet::STRIDE) {
             return Err("笔迹缓冲区长度无效".to_owned());
         }
-        let start = env.get_direct_buffer_address(&buffer).map_err(|_| "笔迹缓冲区不可用")?;
+        let start = env
+            .get_direct_buffer_address(&buffer)
+            .map_err(|_| "笔迹缓冲区不可用")?;
         // SAFETY: the direct buffer is a local JNI reference for the entire
         // call. PointerStream recycles it only when this invocation returns.
         let bytes = unsafe { std::slice::from_raw_parts(start, used) };
         on_desk(|session| {
             for row in bytes.chunks_exact(packet::STRIDE) {
-                let Some(point) = packet::decode(row) else { continue };
+                let Some(point) = packet::decode(row) else {
+                    continue;
+                };
                 let phase = match point.phase {
                     0 => Phase::Down,
                     1 => Phase::Move,
@@ -297,7 +297,12 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_signal(
             3 => Event::Pause,
             4 => Event::Resume,
             5 => Event::Back,
-            6 => Event::Scroll { x: a, y: b, dx: c, dy: d },
+            6 => Event::Scroll {
+                x: a,
+                y: b,
+                dx: c,
+                dy: d,
+            },
             7 => Event::Ui(egui::Event::Copy),
             8 => Event::Ui(egui::Event::Cut),
             9 => Event::SavePath(None),

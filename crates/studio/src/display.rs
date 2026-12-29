@@ -1,163 +1,229 @@
 //! Visible display cache. The authoritative layer store never depends on a GPU texture.
-use crate::{View,desk::Desk};
-use egui::{Color32,ColorImage,Context,Mesh,Pos2,Rect,Shape,Stroke,TextureHandle,TextureOptions,Ui,Vec2,pos2,vec2};
-use mousedraw_canvas::{Change,Coord,Document,EDGE,SIDE,flatten_tile,rgba8,sample,Color};
+use crate::{View, desk::Desk};
+use egui::{
+    Color32, ColorImage, Context, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions,
+    Ui, Vec2, pos2, vec2,
+};
+use mousedraw_canvas::{Change, Color, Coord, Document, EDGE, SIDE, flatten_tile, rgba8, sample};
 use std::collections::HashMap;
 
-struct Cached { image:TextureHandle, level:u32, used:u64 }
+struct Cached {
+    image: TextureHandle,
+    level: u32,
+    used: u64,
+}
 #[derive(Default)]
 pub struct Projection {
-    tiles:HashMap<Coord,Cached>,
-    tick:u64,
+    tiles: HashMap<Coord, Cached>,
+    tick: u64,
 }
-fn display_color(p:Color)->Color32{
-    let [r,g,b,a]=rgba8(p);
-    Color32::from_rgba_unmultiplied(r,g,b,a)
+fn display_color(p: Color) -> Color32 {
+    let [r, g, b, a] = rgba8(p);
+    Color32::from_rgba_unmultiplied(r, g, b, a)
 }
-fn view_lod(scale:f32)->u32 {
-    if scale>=1. {0}else{(-scale.log2()).floor().clamp(0.,6.) as u32}
+fn view_lod(scale: f32) -> u32 {
+    if scale >= 1. {
+        0
+    } else {
+        (-scale.log2()).floor().clamp(0., 6.) as u32
+    }
 }
 /// One neighbouring texel on all sides prevents seams at non-integer zoom.
-fn pixels(doc:&Document,c:Coord,level:u32)->ColorImage {
-    let tile=flatten_tile(doc,c,true);
-    let block=1i32<<level;
-    let n=EDGE as i32/block;
-    let side=(n+2) as usize;
-    let mut image=ColorImage::new([side,side],Color32::TRANSPARENT);
-    let [ox,oy]=c.map(|v|(v*EDGE) as i32);
-    let get=|x:i32,y:i32|{
-        if (0..EDGE as i32).contains(&x)&&(0..EDGE as i32).contains(&y)&&ox+x<doc.width as i32&&oy+y<doc.height as i32{
-            tile[y as usize*SIDE+x as usize]
+fn pixels(doc: &Document, c: Coord, level: u32) -> ColorImage {
+    let tile = flatten_tile(doc, c, true);
+    let block = 1i32 << level;
+    let n = EDGE as i32 / block;
+    let side = (n + 2) as usize;
+    let mut image = ColorImage::new([side, side], Color32::TRANSPARENT);
+    let [ox, oy] = c.map(|v| (v * EDGE) as i32);
+    let get = |x: i32, y: i32| {
+        if (0..EDGE as i32).contains(&x)
+            && (0..EDGE as i32).contains(&y)
+            && ox + x < doc.width as i32
+            && oy + y < doc.height as i32
+        {
+            tile[y as usize * SIDE + x as usize]
         } else {
-            let px=(x+ox).clamp(0,doc.width as i32-1);
-            let py=(y+oy).clamp(0,doc.height as i32-1);
-            sample(doc,px as u32,py as u32,true)
+            let px = (x + ox).clamp(0, doc.width as i32 - 1);
+            let py = (y + oy).clamp(0, doc.height as i32 - 1);
+            sample(doc, px as u32, py as u32, true)
         }
     };
     for y in -1..=n {
         for x in -1..=n {
-            let p=if block==1 { display_color(get(x,y)) }else {
-                let mut total=[0u64;4];
-                for v in y*block..(y+1)*block {
-                    for u in x*block..(x+1)*block{
-                        let c=get(u,v);
-                        for j in 0..3{total[j]+=u64::from(c[j])*u64::from(c[3]);}
-                        total[3]+=u64::from(c[3]);
+            let p = if block == 1 {
+                display_color(get(x, y))
+            } else {
+                let mut total = [0u64; 4];
+                for v in y * block..(y + 1) * block {
+                    for u in x * block..(x + 1) * block {
+                        let c = get(u, v);
+                        for j in 0..3 {
+                            total[j] += u64::from(c[j]) * u64::from(c[3]);
+                        }
+                        total[3] += u64::from(c[3]);
                     }
                 }
-                let count=(block*block) as u64;
-                let a=total[3].max(1);
-                let f=|i:usize|((total[i]+a/2)/a) as u16;
-                display_color([f(0),f(1),f(2),((total[3]+count/2)/count) as u16])
+                let count = (block * block) as u64;
+                let a = total[3].max(1);
+                let f = |i: usize| ((total[i] + a / 2) / a) as u16;
+                display_color([f(0), f(1), f(2), ((total[3] + count / 2) / count) as u16])
             };
-            image.pixels[(y+1) as usize*side+(x+1) as usize]=p;
+            image.pixels[(y + 1) as usize * side + (x + 1) as usize] = p;
         }
     }
     image
 }
 impl Projection {
-    fn invalidate(&mut self,changes:Change){
+    fn invalidate(&mut self, changes: Change) {
         match changes {
-            Change::None=>{}
-            Change::All=>self.tiles.clear(),
-            Change::Tiles(keys)=>for [x,y] in keys{
-                for cy in y.saturating_sub(1)..=y+1{
-                    for cx in x.saturating_sub(1)..=x+1{
-                        if let Some(v)=self.tiles.get_mut(&[cx,cy]){v.level=u32::MAX;}
+            Change::None => {}
+            Change::All => self.tiles.clear(),
+            Change::Tiles(keys) => {
+                for [x, y] in keys {
+                    for cy in y.saturating_sub(1)..=y + 1 {
+                        for cx in x.saturating_sub(1)..=x + 1 {
+                            if let Some(v) = self.tiles.get_mut(&[cx, cy]) {
+                                v.level = u32::MAX;
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    fn draw(&mut self,ui:&Ui,doc:&Document,view:&View){
-        let painter=ui.painter().with_clip_rect(view.rect);
-        let bounds=view.corners(Pos2::ZERO,view.size.to_pos2());
-        let shadow=bounds.map(|p|p+vec2(0.,3.));
-        painter.add(Shape::convex_polygon(shadow.to_vec(),Color32::from_black_alpha(45),Stroke::NONE));
-        let paper=doc.paper.map(display_color).unwrap_or(Color32::from_gray(190));
-        painter.add(Shape::convex_polygon(bounds.to_vec(),paper,Stroke::NONE));
-        self.tick+=1;
-        let level=view_lod(view.zoom*ui.ctx().pixels_per_point());
-        let n=(EDGE>>level) as f32;
-        let mut keys=doc.content_coords();
-        keys.retain(|&[x,y]|{
-            let a=pos2((x*EDGE) as f32,(y*EDGE) as f32);
-            let corners=view.corners(a,a+Vec2::splat(EDGE as f32));
+    fn draw(&mut self, ui: &Ui, doc: &Document, view: &View) {
+        let painter = ui.painter().with_clip_rect(view.rect);
+        let bounds = view.corners(Pos2::ZERO, view.size.to_pos2());
+        let shadow = bounds.map(|p| p + vec2(0., 3.));
+        painter.add(Shape::convex_polygon(
+            shadow.to_vec(),
+            Color32::from_black_alpha(45),
+            Stroke::NONE,
+        ));
+        let paper = doc
+            .paper
+            .map(display_color)
+            .unwrap_or(Color32::from_gray(190));
+        painter.add(Shape::convex_polygon(bounds.to_vec(), paper, Stroke::NONE));
+        self.tick += 1;
+        let level = view_lod(view.zoom * ui.ctx().pixels_per_point());
+        let n = (EDGE >> level) as f32;
+        let mut keys = doc.content_coords();
+        keys.retain(|&[x, y]| {
+            let a = pos2((x * EDGE) as f32, (y * EDGE) as f32);
+            let corners = view.corners(a, a + Vec2::splat(EDGE as f32));
             view.rect.intersects(Rect::from_points(&corners))
         });
-        let mut mesh=Mesh::default();
+        let mut mesh = Mesh::default();
         for key in keys {
-            let [x,y]=key;
-            let [w,h]=doc.tile_size(key);
-            let origin=pos2((x*EDGE) as f32,(y*EDGE) as f32);
-            let points=view.corners(origin,origin+vec2(w as f32,h as f32));
-            let image=self.ensure(ui.ctx(),doc,key,level);
-            mesh.texture_id=image.id();
-            let s=1./(n+2.);
-            let u=(1.+w as f32/EDGE as f32*n)*s;
-            let v=(1.+h as f32/EDGE as f32*n)*s;
-            for (pos,uv) in points.into_iter().zip([pos2(s,s),pos2(u,s),pos2(u,v),pos2(s,v)]){
-                mesh.vertices.push(egui::epaint::Vertex{pos,uv,color:Color32::WHITE});
+            let [x, y] = key;
+            let [w, h] = doc.tile_size(key);
+            let origin = pos2((x * EDGE) as f32, (y * EDGE) as f32);
+            let points = view.corners(origin, origin + vec2(w as f32, h as f32));
+            let image = self.ensure(ui.ctx(), doc, key, level);
+            mesh.texture_id = image.id();
+            let s = 1. / (n + 2.);
+            let u = (1. + w as f32 / EDGE as f32 * n) * s;
+            let v = (1. + h as f32 / EDGE as f32 * n) * s;
+            for (pos, uv) in
+                points
+                    .into_iter()
+                    .zip([pos2(s, s), pos2(u, s), pos2(u, v), pos2(s, v)])
+            {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos,
+                    uv,
+                    color: Color32::WHITE,
+                });
             }
-            mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);
+            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
             painter.add(Shape::mesh(std::mem::take(&mut mesh)));
         }
-        let tick=self.tick;
-        self.tiles.retain(|_,v| v.used==tick || (v.level==level && tick-v.used<90));
+        let tick = self.tick;
+        self.tiles
+            .retain(|_, v| v.used == tick || (v.level == level && tick - v.used < 90));
     }
-    fn ensure(&mut self,ctx:&Context,doc:&Document,key:Coord,level:u32)->&TextureHandle{
+    fn ensure(&mut self, ctx: &Context, doc: &Document, key: Coord, level: u32) -> &TextureHandle {
         use std::collections::hash_map::Entry;
-        let tile=match self.tiles.entry(key){
-            Entry::Vacant(e)=>e.insert(Cached{image:ctx.load_texture("canvas",pixels(doc,key,level),TextureOptions::LINEAR),level,used:self.tick}),
-            Entry::Occupied(e)=>{
-                let t=e.into_mut();
-                if t.level!=level{t.image.set(pixels(doc,key,level),TextureOptions::LINEAR);t.level=level;}
+        let tile = match self.tiles.entry(key) {
+            Entry::Vacant(e) => e.insert(Cached {
+                image: ctx.load_texture("canvas", pixels(doc, key, level), TextureOptions::LINEAR),
+                level,
+                used: self.tick,
+            }),
+            Entry::Occupied(e) => {
+                let t = e.into_mut();
+                if t.level != level {
+                    t.image.set(pixels(doc, key, level), TextureOptions::LINEAR);
+                    t.level = level;
+                }
                 t
             }
         };
-        tile.used=self.tick;
+        tile.used = self.tick;
         &tile.image
     }
 }
 impl Desk {
-    pub fn canvas(&mut self,ui:&mut Ui) {
+    pub fn canvas(&mut self, ui: &mut Ui) {
         self.view.layout(ui.max_rect());
-        let changes=self.editor.take_change();
+        let changes = self.editor.take_change();
         self.projection.invalidate(changes);
-        self.projection.draw(ui,self.editor.doc(),&self.view);
-        let painter=ui.painter().with_clip_rect(self.view.rect);
-        if self.prediction && self.tool==mousedraw_canvas::Tool::Brush &&
-            let (Some(a),Some(b))=(self.input.last,self.editor.predict((5e5/self.refresh) as u64)) {
-            let start=self.view.screen(pos2(a.x,a.y));
-            let end=self.view.screen(pos2(b.x,b.y));
-            let [r,g,b]=self.color;
-            let width=(self.brush().size*self.view.zoom*a.pressure).max(0.5);
-            let opacity=self.brush().opacity*self.brush().flow;
-            if self.view.hit(end)&&start.distance(end)>0.1{
-                painter.line_segment([start,end],Stroke::new(width,Color32::from_rgba_unmultiplied(r,g,b,(opacity*225.) as u8)));
+        self.projection.draw(ui, self.editor.doc(), &self.view);
+        let painter = ui.painter().with_clip_rect(self.view.rect);
+        if self.prediction
+            && self.tool == mousedraw_canvas::Tool::Brush
+            && let (Some(a), Some(b)) = (
+                self.input.last,
+                self.editor.predict((5e5 / self.refresh) as u64),
+            )
+        {
+            let start = self.view.screen(pos2(a.x, a.y));
+            let end = self.view.screen(pos2(b.x, b.y));
+            let [r, g, b] = self.color;
+            let width = (self.brush().size * self.view.zoom * a.pressure).max(0.5);
+            let opacity = self.brush().opacity * self.brush().flow;
+            if self.view.hit(end) && start.distance(end) > 0.1 {
+                painter.line_segment(
+                    [start, end],
+                    Stroke::new(
+                        width,
+                        Color32::from_rgba_unmultiplied(r, g, b, (opacity * 225.) as u8),
+                    ),
+                );
             }
         }
-        if let Some(p)=self.input.hover && self.view.hit(p)&&!self.input.pan_tool {
-            let radius=(self.brush().size*self.view.zoom*0.5).max(2.);
-            painter.circle_stroke(p,radius+0.6,Stroke::new(1.,Color32::from_black_alpha(155)));
-            painter.circle_stroke(p,radius,Stroke::new(0.8,Color32::from_white_alpha(225)));
+        if let Some(p) = self.input.hover
+            && self.view.hit(p)
+            && !self.input.pan_tool
+        {
+            let radius = (self.brush().size * self.view.zoom * 0.5).max(2.);
+            painter.circle_stroke(
+                p,
+                radius + 0.6,
+                Stroke::new(1., Color32::from_black_alpha(155)),
+            );
+            painter.circle_stroke(p, radius, Stroke::new(0.8, Color32::from_white_alpha(225)));
         }
     }
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
     use mousedraw_canvas::Depth;
     #[test]
     fn display_copies_neighbour_and_retains_thin_line() {
-        let mut doc=Document::new(256,256,Depth::Sixteen).unwrap();
-        for y in 0..128{doc.active_mut().pixels.row_mut(128,y,256)[0]=[0,0,0,65535];}
-        let a=pixels(&doc,[0,0],0);
-        let b=pixels(&doc,[1,0],0);
-        assert_eq!(a[(129,1)],b[(1,1)]);
-        let small=pixels(&doc,[1,0],4);
-        assert!(small[(1,1)].r()<255);
-        assert_eq!(small[(2,1)],Color32::WHITE);
+        let mut doc = Document::new(256, 256, Depth::Sixteen).unwrap();
+        for y in 0..128 {
+            doc.active_mut().pixels.row_mut(128, y, 256)[0] = [0, 0, 0, 65535];
+        }
+        let a = pixels(&doc, [0, 0], 0);
+        let b = pixels(&doc, [1, 0], 0);
+        assert_eq!(a[(129, 1)], b[(1, 1)]);
+        let small = pixels(&doc, [1, 0], 4);
+        assert!(small[(1, 1)].r() < 255);
+        assert_eq!(small[(2, 1)], Color32::WHITE);
     }
 }

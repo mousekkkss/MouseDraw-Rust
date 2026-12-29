@@ -20,9 +20,16 @@ use crate::{keys, native};
 
 fn system_font() -> Option<Vec<u8>> {
     let fonts = PathBuf::from(env::var_os("SystemRoot")?).join("Fonts");
-    ["msyh.ttc", "msyh.ttf", "Deng.ttf", "simsun.ttc", "msjh.ttc", "meiryo.ttc"]
-        .into_iter()
-        .find_map(|file| fs::read(fonts.join(file)).ok())
+    [
+        "msyh.ttc",
+        "msyh.ttf",
+        "Deng.ttf",
+        "simsun.ttc",
+        "msjh.ttc",
+        "meiryo.ttc",
+    ]
+    .into_iter()
+    .find_map(|file| fs::read(fonts.join(file)).ok())
 }
 
 fn data_dir() -> Result<PathBuf, String> {
@@ -116,17 +123,25 @@ impl Desk {
             .with_inner_size(LogicalSize::new(1280, 820))
             .with_min_inner_size(LogicalSize::new(480, 320));
         let window = event_loop.create_window(attrs).map_err(|e| e.to_string())?;
-        if let RawWindowHandle::Win32(handle) = window.window_handle().map_err(|e| e.to_string())?.as_raw() {
+        if let RawWindowHandle::Win32(handle) =
+            window.window_handle().map_err(|e| e.to_string())?.as_raw()
+        {
             self.native_input = native::install(handle.hwnd.get() as *mut _);
         }
         if !self.native_input {
-            self.app.event(Event::Status("Windows Ink 初始化失败，正在使用标准输入".into()));
+            self.app.event(Event::Status(
+                "Windows Ink 初始化失败，正在使用标准输入".into(),
+            ));
         }
         self.window = Some(window);
         self.connect()?;
         self.refresh();
         self.app.event(Event::Resume);
-        for path in env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()) {
+        for path in env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+        {
             self.app.event(Event::Open(path));
         }
         if let Some(window) = &self.window {
@@ -154,17 +169,24 @@ impl Desk {
     }
 
     fn request_frame(&self) {
-        if self.visible && self.restore_attempts == 0 && let Some(window) = &self.window {
+        if self.visible
+            && self.restore_attempts == 0
+            && let Some(window) = &self.window
+        {
             window.request_redraw();
         }
     }
 
     fn refresh(&mut self) {
-        let rate = self.window.as_ref()
+        let rate = self
+            .window
+            .as_ref()
             .and_then(|window| window.current_monitor())
             .and_then(|monitor| monitor.refresh_rate_millihertz())
             .filter(|&rate| rate > 0);
-        if let Some(rate) = rate && self.refresh_mhz != Some(rate) {
+        if let Some(rate) = rate
+            && self.refresh_mhz != Some(rate)
+        {
             self.refresh_mhz = Some(rate);
             self.app.event(Event::RefreshHz(rate as f32 / 1000.0));
         }
@@ -196,7 +218,8 @@ impl Desk {
     fn visibility(&mut self, visible: bool) {
         if self.visible != visible {
             self.visible = visible;
-            self.app.event(if visible { Event::Resume } else { Event::Pause });
+            self.app
+                .event(if visible { Event::Resume } else { Event::Pause });
             if visible {
                 self.refresh();
                 self.request_frame();
@@ -205,7 +228,9 @@ impl Desk {
     }
 
     fn draw(&mut self) {
-        if !self.visible || (self.restore_attempts > 0 && self.next_frame.is_some_and(|t| t > Instant::now())) {
+        if !self.visible
+            || (self.restore_attempts > 0 && self.next_frame.is_some_and(|t| t > Instant::now()))
+        {
             return;
         }
         let now = Instant::now();
@@ -215,8 +240,12 @@ impl Desk {
                 self.app.event(Event::MemoryPressure);
             }
         }
-        let result = if self.attached { Ok(()) } else { self.connect() }
-            .and_then(|()| self.app.frame());
+        let result = if self.attached {
+            Ok(())
+        } else {
+            self.connect()
+        }
+        .and_then(|()| self.app.frame());
         match result {
             Ok(delay) => {
                 self.restore_attempts = 0;
@@ -225,15 +254,21 @@ impl Desk {
             Err(error) => {
                 self.disconnect();
                 self.restore_attempts = self.restore_attempts.saturating_add(1);
-                self.app.event(Event::Status(format!("正在恢复绘画窗口，{error}")));
+                self.app
+                    .event(Event::Status(format!("正在恢复绘画窗口，{error}")));
                 if self.restore_attempts == 3 {
-                    native::alert(&format!("暂时无法恢复绘画窗口。工程仍保留在内存中，程序将继续尝试恢复。\n{error}"));
+                    native::alert(&format!(
+                        "暂时无法恢复绘画窗口。工程仍保留在内存中，程序将继续尝试恢复。\n{error}"
+                    ));
                 }
-                self.next_frame = Some(Instant::now() + match self.restore_attempts {
-                    1 => Duration::ZERO,
-                    2 => Duration::from_millis(250),
-                    _ => Duration::from_secs(2),
-                });
+                self.next_frame = Some(
+                    Instant::now()
+                        + match self.restore_attempts {
+                            1 => Duration::ZERO,
+                            2 => Duration::from_millis(250),
+                            _ => Duration::from_secs(2),
+                        },
+                );
             }
         }
     }
@@ -248,7 +283,10 @@ impl Desk {
                     let path = FileDialog::new()
                         .set_parent(window)
                         .set_title("打开工程或导入")
-                        .add_filter("工程、图像和笔刷", &["mds", "png", "jpg", "jpeg", "prbr", "psd"])
+                        .add_filter(
+                            "工程、图像和笔刷",
+                            &["mds", "png", "jpg", "jpeg", "prbr", "psd"],
+                        )
                         .add_filter("所有文件", &["*"])
                         .pick_file();
                     if let Some(path) = path {
@@ -256,14 +294,19 @@ impl Desk {
                     }
                 }
                 Request::SaveAs { name } => {
-                    let ext = Path::new(&name).extension().and_then(|s| s.to_str()).unwrap_or("mds");
+                    let ext = Path::new(&name)
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("mds");
                     let mut dest = FileDialog::new()
                         .set_parent(window)
                         .set_title("另存为")
                         .set_file_name(&name)
                         .add_filter(ext.to_uppercase(), &[ext])
                         .save_file();
-                    if let Some(path) = &mut dest && path.extension().is_none() {
+                    if let Some(path) = &mut dest
+                        && path.extension().is_none()
+                    {
                         path.set_extension(ext);
                     }
                     self.app.event(Event::SavePath(dest));
@@ -275,7 +318,8 @@ impl Desk {
                         .filter(|(_, dir)| dir.is_absolute())
                         .is_some_and(|(exe, dir)| Command::new(exe).arg(dir).spawn().is_ok());
                     if !opened {
-                        self.app.event(Event::Status("无法打开已导出文件的目录".into()));
+                        self.app
+                            .event(Event::Status("无法打开已导出文件的目录".into()));
                     }
                 }
                 Request::Copy(text) => keys::copy(&mut self.app, text),
@@ -296,7 +340,11 @@ impl Desk {
     fn basic_mouse(&mut self, phase: Phase) {
         self.mouse.phase = phase;
         self.mouse.time_us = native::now_us();
-        self.mouse.pressure = if self.mouse.buttons & 1 != 0 { 1.0 } else { 0.0 };
+        self.mouse.pressure = if self.mouse.buttons & 1 != 0 {
+            1.0
+        } else {
+            0.0
+        };
         self.app.event(Event::Pointer(self.mouse));
     }
 
@@ -375,27 +423,44 @@ impl ApplicationHandler for Desk {
             WindowEvent::Moved(_) => self.refresh(),
             WindowEvent::Resized(size) => {
                 self.visibility(size.width != 0 && size.height != 0);
-                if self.visible && self.attached && let Some(window) = &self.window {
-                    self.app.resize(size.width, size.height, window.scale_factor() as f32);
+                if self.visible
+                    && self.attached
+                    && let Some(window) = &self.window
+                {
+                    self.app
+                        .resize(size.width, size.height, window.scale_factor() as f32);
                     self.refresh();
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                if self.visible && self.attached && let Some(window) = &self.window {
+                if self.visible
+                    && self.attached
+                    && let Some(window) = &self.window
+                {
                     let size = window.inner_size();
-                    self.app.resize(size.width, size.height, scale_factor as f32);
+                    self.app
+                        .resize(size.width, size.height, scale_factor as f32);
                 }
                 self.refresh();
             }
-            WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } if !self.native_input => {
+            WindowEvent::CursorMoved {
+                position: PhysicalPosition { x, y },
+                ..
+            } if !self.native_input => {
                 self.mouse.x = x as f32;
                 self.mouse.y = y as f32;
-                self.basic_mouse(if self.mouse.buttons != 0 { Phase::Move } else { Phase::Hover });
+                self.basic_mouse(if self.mouse.buttons != 0 {
+                    Phase::Move
+                } else {
+                    Phase::Hover
+                });
             }
             WindowEvent::MouseInput { button, state, .. } if !self.native_input => {
                 self.basic_button(button, state.is_pressed());
             }
-            WindowEvent::CursorLeft { .. } if self.mouse.buttons == 0 => self.basic_mouse(Phase::Leave),
+            WindowEvent::CursorLeft { .. } if self.mouse.buttons == 0 => {
+                self.basic_mouse(Phase::Leave)
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(dx, dy) => (dx * 36.0, dy * 36.0),
@@ -404,7 +469,12 @@ impl ApplicationHandler for Desk {
                         ((p.x / dpi) as f32, (p.y / dpi) as f32)
                     }
                 };
-                self.app.event(Event::Scroll { x: self.mouse.x, y: self.mouse.y, dx, dy });
+                self.app.event(Event::Scroll {
+                    x: self.mouse.x,
+                    y: self.mouse.y,
+                    dx,
+                    dy,
+                });
             }
             WindowEvent::Touch(touch) => {
                 let phase = match touch.phase {
@@ -420,7 +490,11 @@ impl ApplicationHandler for Desk {
                     source: Source::Finger,
                     x: touch.location.x as f32,
                     y: touch.location.y as f32,
-                    pressure: if contact { touch.force.map_or(1.0, |force| force.normalized() as f32) } else { 0.0 },
+                    pressure: if contact {
+                        touch.force.map_or(1.0, |force| force.normalized() as f32)
+                    } else {
+                        0.0
+                    },
                     tilt_x: 0.0,
                     tilt_y: 0.0,
                     azimuth: 0.0,
@@ -432,7 +506,11 @@ impl ApplicationHandler for Desk {
                 self.modifiers = keys::modifiers(m.state());
                 self.app.event(Event::Modifiers(self.modifiers));
             }
-            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
                 if !is_synthetic || !event.state.is_pressed() {
                     keys::keyboard(&mut self.app, event, self.modifiers);
                 }

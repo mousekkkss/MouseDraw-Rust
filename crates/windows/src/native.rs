@@ -35,7 +35,12 @@ pub fn alert(message: &str) {
     let title = wide("MouseDraw");
     // SAFETY: both buffers are terminated and live through the modal call.
     unsafe {
-        MessageBoxW(ptr::null_mut(), body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+        MessageBoxW(
+            ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
 
@@ -111,11 +116,19 @@ impl Mapping {
                 if dx > 0.0 && dy > 0.0 {
                     let sx = (f64::from(monitor.right) - f64::from(monitor.left)) / dx;
                     let sy = (f64::from(monitor.bottom) - f64::from(monitor.top)) / dy;
-                    return Self { origin, x: Some((monitor.left, sx)), y: Some((monitor.top, sy)) };
+                    return Self {
+                        origin,
+                        x: Some((monitor.left, sx)),
+                        y: Some((monitor.top, sy)),
+                    };
                 }
             }
         }
-        Self { origin, x: None, y: None }
+        Self {
+            origin,
+            x: None,
+            y: None,
+        }
     }
 
     fn point(self, info: &POINTER_INFO) -> (f32, f32) {
@@ -189,9 +202,13 @@ unsafe extern "system" fn input_proc(
     }
     // A nested dispatch can happen during window activation. Never borrow
     // the input state across DefSubclassProc or unwind through a Win32 frame.
-    let handled = INPUT.try_with(|input| {
-        input.try_borrow_mut().is_ok_and(|mut input| input.message(hwnd, msg, w, l))
-    }).unwrap_or(false);
+    let handled = INPUT
+        .try_with(|input| {
+            input
+                .try_borrow_mut()
+                .is_ok_and(|mut input| input.message(hwnd, msg, w, l))
+        })
+        .unwrap_or(false);
     if handled {
         return 0;
     }
@@ -288,46 +305,56 @@ impl Input {
         }
         let mapping = Mapping::new(hwnd, &current);
         let clock = Clock::capture();
-        let count = if msg == WM_POINTERUPDATE { current.historyCount.max(1) } else { 1 };
+        let count = if msg == WM_POINTERUPDATE {
+            current.historyCount.max(1)
+        } else {
+            1
+        };
         let pending = &mut self.pending;
         let contacts = &mut self.contacts;
-        let mut add = |info: &POINTER_INFO, source, strength: Option<u32>, barrel, tx: f32, ty: f32| {
-            let flags = info.pointerFlags;
-            let contact = flags & POINTER_FLAG_INCONTACT != 0;
-            let phase = if flags & POINTER_FLAG_CANCELED != 0 {
-                Phase::Cancel
-            } else if msg == WM_POINTERLEAVE {
-                Phase::Leave
-            } else if msg == WM_POINTERENTER {
-                Phase::Hover
-            } else if flags & POINTER_FLAG_DOWN != 0 || msg == WM_POINTERDOWN {
-                Phase::Down
-            } else if flags & POINTER_FLAG_UP != 0 || msg == WM_POINTERUP {
-                Phase::Up
-            } else if contact {
-                Phase::Move
-            } else {
-                Phase::Hover
+        let mut add =
+            |info: &POINTER_INFO, source, strength: Option<u32>, barrel, tx: f32, ty: f32| {
+                let flags = info.pointerFlags;
+                let contact = flags & POINTER_FLAG_INCONTACT != 0;
+                let phase = if flags & POINTER_FLAG_CANCELED != 0 {
+                    Phase::Cancel
+                } else if msg == WM_POINTERLEAVE {
+                    Phase::Leave
+                } else if msg == WM_POINTERENTER {
+                    Phase::Hover
+                } else if flags & POINTER_FLAG_DOWN != 0 || msg == WM_POINTERDOWN {
+                    Phase::Down
+                } else if flags & POINTER_FLAG_UP != 0 || msg == WM_POINTERUP {
+                    Phase::Up
+                } else if contact {
+                    Phase::Move
+                } else {
+                    Phase::Hover
+                };
+                let (x, y) = mapping.point(info);
+                let second = barrel || flags & POINTER_FLAG_SECONDBUTTON != 0;
+                let third = flags & POINTER_FLAG_THIRDBUTTON != 0;
+                let buttons =
+                    u32::from(contact) | (u32::from(second) << 1) | (u32::from(third) << 3);
+                let p = Pointer {
+                    id: u64::from(info.pointerId),
+                    phase,
+                    source,
+                    x,
+                    y,
+                    pressure: if contact {
+                        strength.unwrap_or(1024).min(1024) as f32 / 1024.0
+                    } else {
+                        0.0
+                    },
+                    tilt_x: tx,
+                    tilt_y: ty,
+                    azimuth: azimuth(tx, ty),
+                    time_us: clock.sample(info),
+                    buttons,
+                };
+                push(pending, contacts, p);
             };
-            let (x, y) = mapping.point(info);
-            let second = barrel || flags & POINTER_FLAG_SECONDBUTTON != 0;
-            let third = flags & POINTER_FLAG_THIRDBUTTON != 0;
-            let buttons = u32::from(contact) | (u32::from(second) << 1) | (u32::from(third) << 3);
-            let p = Pointer {
-                id: u64::from(info.pointerId),
-                phase,
-                source,
-                x,
-                y,
-                pressure: if contact { strength.unwrap_or(1024).min(1024) as f32 / 1024.0 } else { 0.0 },
-                tilt_x: tx,
-                tilt_y: ty,
-                azimuth: azimuth(tx, ty),
-                time_us: clock.sample(info),
-                buttons,
-            };
-            push(pending, contacts, p);
-        };
         if current.pointerType == PT_PEN {
             let rows = &mut self.pens;
             // Reserve storage once and reuse it across packets. Win32 history
@@ -439,11 +466,18 @@ impl Input {
             tilt_y: 0.0,
             azimuth: 0.0,
         };
-        if phase == Phase::Move && msg == WM_MOUSEMOVE && let Some(prev) = self.mouse {
+        if phase == Phase::Move
+            && msg == WM_MOUSEMOVE
+            && let Some(prev) = self.mouse
+        {
             // Recover the coalesced absolute path between dispatched points.
             // Raw relative deltas would ignore the user's OS acceleration.
             let mut history = [current; 64];
-            let query = MOUSEMOVEPOINT { x: current.x & 0xffff, y: current.y & 0xffff, ..current };
+            let query = MOUSEMOVEPOINT {
+                x: current.x & 0xffff,
+                y: current.y & 0xffff,
+                ..current
+            };
             // SAFETY: history holds exactly 64 writable MOUSEMOVEPOINTs.
             let count = unsafe {
                 GetMouseMovePointsEx(
@@ -463,7 +497,11 @@ impl Input {
             }
         }
         self.mouse = (buttons != 0).then_some(current);
-        push(&mut self.pending, &mut self.contacts, point(x, y, current.time));
+        push(
+            &mut self.pending,
+            &mut self.contacts,
+            point(x, y, current.time),
+        );
     }
 }
 
@@ -550,7 +588,9 @@ mod tests {
         input.interrupt(Some(7));
         assert_eq!(input.pending.len(), 3);
         for (i, e) in input.pending.iter().enumerate() {
-            let Event::Pointer(p) = e else { panic!("unexpected interruption") };
+            let Event::Pointer(p) = e else {
+                panic!("unexpected interruption")
+            };
             assert_eq!(p.source, Source::Eraser);
             assert_eq!(p.time_us, 900 + i as u64);
         }
@@ -559,17 +599,29 @@ mod tests {
     #[test]
     fn capture_loss_is_ordered_once_after_real_samples() {
         let mut input = Input::default();
-        push(&mut input.pending, &mut input.contacts, sample(Phase::Down, Source::Pen));
+        push(
+            &mut input.pending,
+            &mut input.contacts,
+            sample(Phase::Down, Source::Pen),
+        );
         input.interrupt(Some(99));
         input.interrupt(Some(7));
         input.interrupt(None);
-        assert!(matches!(input.pending.as_slice(), [Event::Pointer(_), Event::Interrupted]));
+        assert!(matches!(
+            input.pending.as_slice(),
+            [Event::Pointer(_), Event::Interrupted]
+        ));
         assert!(input.contacts.is_empty());
     }
 
     #[test]
     fn mouse_history_honors_stroke_boundaries_and_touch_promotion() {
-        let point = |x, time| MOUSEMOVEPOINT { x, y: 9, time, dwExtraInfo: 0 };
+        let point = |x, time| MOUSEMOVEPOINT {
+            x,
+            y: 9,
+            time,
+            dwExtraInfo: 0,
+        };
         let history = [point(13, 100), point(12, 99), point(11, 99), point(10, 99)];
         assert_eq!(between(&history, point(11, 99)).len(), 2);
         assert_eq!(between(&history, point(7, 99)).len(), 1);

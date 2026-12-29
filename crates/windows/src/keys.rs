@@ -76,7 +76,10 @@ pub fn keyboard(app: &mut App, event: KeyEvent, modifiers: Modifiers) {
             }
             return;
         }
-        if key == Key::Cut || (ctrl && !modifiers.shift && key == Key::X) || (shift && key == Key::Delete) {
+        if key == Key::Cut
+            || (ctrl && !modifiers.shift && key == Key::X)
+            || (shift && key == Key::Delete)
+        {
             if pressed && !event.repeat {
                 app.event(Event::Ui(Ui::Cut));
             }

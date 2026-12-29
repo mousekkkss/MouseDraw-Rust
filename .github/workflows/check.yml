@@ -2,6 +2,10 @@ name: Check
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/native.yml'
+      - 'tools/package-windows.ps1'
+      - 'tools/preview.iss'
   pull_request:
   workflow_dispatch:
 permissions:
@@ -75,8 +79,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets
       - name: Install CPU Vulkan driver and system font on the runner
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers fonts-wqy-zenhei imagemagick
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends mesa-vulkan-drivers fonts-wqy-zenhei imagemagick
       - name: Exercise drawing and UI on a software Vulkan adapter
         env:
           MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc

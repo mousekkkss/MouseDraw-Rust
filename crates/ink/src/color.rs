@@ -52,12 +52,7 @@ pub(crate) fn mix(a: Color, b: Color, t: u16) -> Color {
     if a[3] == b[3] {
         return mix_rgb(a, b, t);
     }
-    combine(
-        a,
-        b,
-        a[3] as u32 * (MAX - t as u32),
-        b[3] as u32 * t as u32,
-    )
+    combine(a, b, a[3] as u32 * (MAX - t as u32), b[3] as u32 * t as u32)
 }
 
 /// The source alpha is already included in the effective coverage.
@@ -72,7 +67,12 @@ pub(crate) fn over(dst: Color, src: Color, alpha: u16, locked: bool) -> Color {
     if dst[3] == 0 || alpha == u16::MAX {
         return [src[0], src[1], src[2], alpha];
     }
-    combine(dst, src, dst[3] as u32 * (MAX - alpha as u32), MAX * alpha as u32)
+    combine(
+        dst,
+        src,
+        dst[3] as u32 * (MAX - alpha as u32),
+        MAX * alpha as u32,
+    )
 }
 
 #[inline]

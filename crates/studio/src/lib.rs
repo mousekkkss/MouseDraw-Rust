@@ -1,65 +1,97 @@
 //! Cross-platform native painting desk. The shell owns its event loop and window.
 //! A surface may disappear during rotation or device loss without destroying the desk.
-mod platform;
-mod view;
-mod gpu;
 mod desk;
-mod input;
-mod ui;
 mod display;
+mod gpu;
+mod input;
+mod platform;
 #[cfg(test)]
 mod tests;
-pub use platform::{Pointer,Phase,Source,Event,Request};
-pub use view::View;
-use raw_window_handle::{RawDisplayHandle,RawWindowHandle};
-use std::{time::{Duration,Instant},path::PathBuf};
+mod ui;
+mod view;
 use desk::Desk;
+pub use platform::{Event, Phase, Pointer, Request, Source};
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+pub use view::View;
 
 pub struct App {
-    display:Option<gpu::Display>,
-    desk:Desk,
-    start:Instant,
+    display: Option<gpu::Display>,
+    desk: Desk,
+    start: Instant,
 }
 impl App {
-    pub fn new(data:PathBuf,android:bool,font:Option<Vec<u8>>)->Self{
-        Self{display:None,desk:Desk::new(data,android,font),start:Instant::now()}
+    pub fn new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self {
+        Self {
+            display: None,
+            desk: Desk::new(data, android, font),
+            start: Instant::now(),
+        }
     }
     /// # Safety
     /// Both handles must be valid native handles for a single window. The platform
     /// must call detach on the owner thread before destroying or releasing either.
-    pub unsafe fn attach(&mut self,display:RawDisplayHandle,window:RawWindowHandle,width:u32,height:u32,scale:f32)->Result<(),String>{
+    pub unsafe fn attach(
+        &mut self,
+        display: RawDisplayHandle,
+        window: RawWindowHandle,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<(), String> {
         self.detach();
         // SAFETY: see contract above. No window handle is retained after detach.
-        let target=unsafe{gpu::Display::attach(display,window,width,height)}?;
-        self.desk.backend=target.gpu.label.clone();
-        self.desk.max_texture=target.gpu.max_size as usize;
-        self.display=Some(target);
+        let target = unsafe { gpu::Display::attach(display, window, width, height) }?;
+        self.desk.backend = target.gpu.label.clone();
+        self.desk.max_texture = target.gpu.max_size as usize;
+        self.display = Some(target);
         self.desk.reset_graphics();
-        self.resize(width,height,scale);
+        self.resize(width, height, scale);
         Ok(())
     }
-    pub fn detach(&mut self){
+    pub fn detach(&mut self) {
         self.desk.interrupt();
-        self.display=None;
+        self.display = None;
     }
-    pub fn resize(&mut self,width:u32,height:u32,scale:f32){
-        if self.desk.size!=[width,height]{
+    pub fn resize(&mut self, width: u32, height: u32, scale: f32) {
+        if self.desk.size != [width, height] {
             self.desk.interrupt();
-            if let Some(d)=self.display.as_mut(){d.resize(width,height);}
+            if let Some(d) = self.display.as_mut() {
+                d.resize(width, height);
+            }
         }
-        self.desk.size=[width,height];
-        self.desk.ppp=if scale.is_finite(){scale.clamp(0.5,6.)}else{1.};
+        self.desk.size = [width, height];
+        self.desk.ppp = if scale.is_finite() {
+            scale.clamp(0.5, 6.)
+        } else {
+            1.
+        };
     }
-    pub fn event(&mut self,event:Event){self.desk.event(event);}
-    pub fn frame(&mut self)->Result<Option<Duration>,String>{
-        let Some(target)=self.display.as_mut()else{return Ok(None)};
-        if self.desk.size.contains(&0){return Ok(None)}
-        let Some(frame)=target.acquire()? else{return Ok(Some(Duration::from_millis(8)))};
-        let (out,next)=self.desk.run(self.start.elapsed());
-        let view=frame.texture.create_view(&Default::default());
-        target.gpu.draw(&self.desk.context,out,&view,self.desk.size);
+    pub fn event(&mut self, event: Event) {
+        self.desk.event(event);
+    }
+    pub fn frame(&mut self) -> Result<Option<Duration>, String> {
+        let Some(target) = self.display.as_mut() else {
+            return Ok(None);
+        };
+        if self.desk.size.contains(&0) {
+            return Ok(None);
+        }
+        let Some(frame) = target.acquire()? else {
+            return Ok(Some(Duration::from_millis(8)));
+        };
+        let (out, next) = self.desk.run(self.start.elapsed());
+        let view = frame.texture.create_view(&Default::default());
+        target
+            .gpu
+            .draw(&self.desk.context, out, &view, self.desk.size);
         frame.present();
         Ok(next)
     }
-    pub fn take_requests(&mut self)->Vec<Request>{std::mem::take(&mut self.desk.requests)}
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.desk.requests)
+    }
 }

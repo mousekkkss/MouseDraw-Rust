@@ -95,7 +95,10 @@ impl Stroke {
         let mut out = Vec::new();
         if let Some(end) = self.latest {
             self.trace(end, surface, &mut out);
-            if self.last_dab.is_none_or(|dab| dab.x != end.x || dab.y != end.y) {
+            if self
+                .last_dab
+                .is_none_or(|dab| dab.x != end.x || dab.y != end.y)
+            {
                 self.stamp(end, surface, &mut out);
             }
         }
@@ -203,8 +206,17 @@ impl Stroke {
         } else {
             brush.size
         };
-        let pressure = if brush.pressure_opacity { response } else { 1.0 };
-        let angle = brush.angle + if brush.follow_azimuth { point.azimuth } else { 0.0 };
+        let pressure = if brush.pressure_opacity {
+            response
+        } else {
+            1.0
+        };
+        let angle = brush.angle
+            + if brush.follow_azimuth {
+                point.azimuth
+            } else {
+                0.0
+            };
         let flow = brush.flow * pressure;
         let dab = Dab {
             x: point.x,
@@ -219,7 +231,8 @@ impl Stroke {
         self.remaining = (diameter as f64 * brush.spacing as f64).max(0.0625);
         let prior = self.last_dab.replace(dab);
         if dab.radius > 0.0 && dab.opacity > 0.0 {
-            self.raster.draw(surface, self.tool, brush, dab, prior, flow);
+            self.raster
+                .draw(surface, self.tool, brush, dab, prior, flow);
             out.push(dab);
         }
     }

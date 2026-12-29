@@ -1,20 +1,23 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
-pub mod tiles;
-mod history;
 mod composite;
-pub use history::{Editor, Change, StrokeSpec};
+mod history;
+pub mod tiles;
 pub use composite::{Blend, blend, flatten_tile, sample};
+pub use history::{Change, Editor, StrokeSpec};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
-pub use tiles::{Tiles, Tile, EDGE, SIDE, PIXELS, CLEAR};
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+pub use tiles::{CLEAR, EDGE, PIXELS, SIDE, Tile, Tiles};
 
-pub type Coord = [u32;2];
+pub type Coord = [u32; 2];
 pub type LayerId = u64;
 pub const MAX_SIDE: u32 = 65536;
 pub const MAX_LAYERS: usize = 512;
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
-pub enum Depth { Eight, Sixteen }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Depth {
+    Eight,
+    Sixteen,
+}
 
 #[derive(Clone)]
 pub struct Layer {
@@ -31,63 +34,126 @@ pub struct Layer {
     pub mask_enabled: bool,
 }
 impl Layer {
-    pub fn empty(id:LayerId, name:impl Into<String>) -> Self {
-        Self{id,name:name.into(),visible:true,locked:false,alpha_lock:false,
-             opacity:u16::MAX,blend:Blend::Normal,pixels:Tiles::default(),
-             clip:false,mask:None,mask_enabled:true}
+    pub fn empty(id: LayerId, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            visible: true,
+            locked: false,
+            alpha_lock: false,
+            opacity: u16::MAX,
+            blend: Blend::Normal,
+            pixels: Tiles::default(),
+            clip: false,
+            mask: None,
+            mask_enabled: true,
+        }
     }
 }
 
 #[derive(Clone)]
 pub struct Document {
-    pub width:u32, pub height:u32, pub dpi:f32, pub depth:Depth,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: f32,
+    pub depth: Depth,
     /// Back to front. The bottom layer is index 0.
-    pub layers:Vec<Layer>, pub active:LayerId,
+    pub layers: Vec<Layer>,
+    pub active: LayerId,
     /// Display paper. A virtual paper never changes raw layer pixels.
-    pub paper:Option<Color>,
+    pub paper: Option<Color>,
 }
 impl Document {
-    pub fn new(width:u32,height:u32,depth:Depth)->Result<Self,String>{
-        let doc=Self{width,height,dpi:300.,depth,layers:vec![Layer::empty(1,"图层 1")],
-                     active:1,paper:Some([65535;4])};
+    pub fn new(width: u32, height: u32, depth: Depth) -> Result<Self, String> {
+        let doc = Self {
+            width,
+            height,
+            dpi: 300.,
+            depth,
+            layers: vec![Layer::empty(1, "图层 1")],
+            active: 1,
+            paper: Some([65535; 4]),
+        };
         doc.validate()?;
         Ok(doc)
     }
-    pub fn validate(&self)->Result<(),String>{
-        if !(1..=MAX_SIDE).contains(&self.width)||!(1..=MAX_SIDE).contains(&self.height)
-           || !self.dpi.is_finite() || self.dpi<=0. {return Err("无效的画布尺寸或分辨率".into())}
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=MAX_SIDE).contains(&self.width)
+            || !(1..=MAX_SIDE).contains(&self.height)
+            || !self.dpi.is_finite()
+            || self.dpi <= 0.
+        {
+            return Err("无效的画布尺寸或分辨率".into());
+        }
         if !(1..=MAX_LAYERS).contains(&self.layers.len()) || self.active_index().is_none() {
             return Err("无效的图层目录".into());
         }
-        let mut ids=std::collections::BTreeSet::new();
+        let mut ids = std::collections::BTreeSet::new();
         for l in &self.layers {
-            if !ids.insert(l.id) || l.id==0 {return Err("图层标识冲突".into())}
+            if !ids.insert(l.id) || l.id == 0 {
+                return Err("图层标识冲突".into());
+            }
             for plane in std::iter::once(&l.pixels).chain(l.mask.iter()) {
-                if plane.iter().any(|([x,y],_)| x>=self.width.div_ceil(EDGE)||y>=self.height.div_ceil(EDGE)) {
+                if plane.iter().any(|([x, y], _)| {
+                    x >= self.width.div_ceil(EDGE) || y >= self.height.div_ceil(EDGE)
+                }) {
                     return Err("工程含越界图块".into());
                 }
             }
         }
         Ok(())
     }
-    pub fn dimensions(&self)->[u32;2]{[self.width,self.height]}
-    pub fn active_index(&self)->Option<usize>{self.layers.iter().position(|l|l.id==self.active)}
-    pub fn active_layer(&self)->&Layer{&self.layers[self.active_index().expect("valid active layer")]}
-    pub fn active_mut(&mut self)->&mut Layer{
-        let i=self.active_index().expect("valid active layer"); &mut self.layers[i]
+    pub fn dimensions(&self) -> [u32; 2] {
+        [self.width, self.height]
     }
-    pub fn stored_tiles(&self)->usize{self.layers.iter().map(|l|l.pixels.len()+l.mask.as_ref().map_or(0,Tiles::len)).sum()}
-    pub fn content_coords(&self)->std::collections::BTreeSet<Coord> {
-        self.layers.iter().filter(|l|l.visible).flat_map(|l|l.pixels.iter().map(|(c,_)|c)).collect()
+    pub fn active_index(&self) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == self.active)
     }
-    pub fn tile_size(&self,[cx,cy]:Coord)->[u32;2] {
-        [self.width.saturating_sub(cx.saturating_mul(EDGE)).min(EDGE),
-         self.height.saturating_sub(cy.saturating_mul(EDGE)).min(EDGE)]
+    pub fn active_layer(&self) -> &Layer {
+        &self.layers[self.active_index().expect("valid active layer")]
     }
-    pub fn next_id(&self)->u64 {
-        self.layers.iter().map(|l|l.id).max().unwrap_or(0).checked_add(1)
-            .unwrap_or_else(||(1..).find(|id|self.layers.iter().all(|l|l.id!=*id)).unwrap())
+    pub fn active_mut(&mut self) -> &mut Layer {
+        let i = self.active_index().expect("valid active layer");
+        &mut self.layers[i]
+    }
+    pub fn stored_tiles(&self) -> usize {
+        self.layers
+            .iter()
+            .map(|l| l.pixels.len() + l.mask.as_ref().map_or(0, Tiles::len))
+            .sum()
+    }
+    pub fn content_coords(&self) -> std::collections::BTreeSet<Coord> {
+        self.layers
+            .iter()
+            .filter(|l| l.visible)
+            .flat_map(|l| l.pixels.iter().map(|(c, _)| c))
+            .collect()
+    }
+    pub fn tile_size(&self, [cx, cy]: Coord) -> [u32; 2] {
+        [
+            self.width.saturating_sub(cx.saturating_mul(EDGE)).min(EDGE),
+            self.height
+                .saturating_sub(cy.saturating_mul(EDGE))
+                .min(EDGE),
+        ]
+    }
+    pub fn next_id(&self) -> u64 {
+        self.layers
+            .iter()
+            .map(|l| l.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .unwrap_or_else(|| {
+                (1..)
+                    .find(|id| self.layers.iter().all(|l| l.id != *id))
+                    .unwrap()
+            })
     }
 }
-pub fn rgba8(color:Color)->[u8;4] { color.map(|c| ((u32::from(c)+128)/257) as u8) }
-pub fn rgba16(color:[u8;4])->Color { color.map(|c|u16::from(c)*257) }
+pub fn rgba8(color: Color) -> [u8; 4] {
+    color.map(|c| ((u32::from(c) + 128) / 257) as u8)
+}
+pub fn rgba16(color: [u8; 4]) -> Color {
+    color.map(|c| u16::from(c) * 257)
+}

@@ -2,10 +2,22 @@
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase { Down, Move, Up, Cancel, Hover, Leave }
+pub enum Phase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+    Hover,
+    Leave,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source { Pen, Eraser, Mouse, Finger }
+pub enum Source {
+    Pen,
+    Eraser,
+    Mouse,
+    Finger,
+}
 
 /// Physical client pixels. Monotonic microseconds, radians in a y-down view.
 /// Buttons: bit 0 contact/left, bit 1 barrel/right, bit 2 middle, bit 3 secondary barrel.
@@ -27,7 +39,12 @@ pub struct Pointer {
 pub enum Event {
     Pointer(Pointer),
     /// Position in physical pixels, scroll in logical points.
-    Scroll { x: f32, y: f32, dx: f32, dy: f32 },
+    Scroll {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    },
     Ui(egui::Event),
     Modifiers(egui::Modifiers),
     Focus(bool),
@@ -48,7 +65,9 @@ pub enum Event {
 #[derive(Debug)]
 pub enum Request {
     Open,
-    SaveAs { name: String },
+    SaveAs {
+        name: String,
+    },
     /// Android: export an already-written file via SAF. Windows may show its location.
     Share(PathBuf),
     Keyboard(bool),

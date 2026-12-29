@@ -72,7 +72,11 @@ impl Raster {
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
             // consumed before it is overwritten, including subpixel offsets.
-            let y = if delta[1] < 0.0 { bottom - row - 1 } else { top + row };
+            let y = if delta[1] < 0.0 {
+                bottom - row - 1
+            } else {
+                top + row
+            };
             if tool == Tool::Smudge {
                 self.drag.read(surface, left, right, y, delta);
             }
@@ -97,7 +101,9 @@ impl Raster {
                     Some(
                         self.pages
                             .entry((x / SIDE as u32, y / SIDE as u32))
-                            .or_insert_with(|| vec![Deposit::default(); SIDE * SIDE].into_boxed_slice()),
+                            .or_insert_with(|| {
+                                vec![Deposit::default(); SIDE * SIDE].into_boxed_slice()
+                            }),
                     )
                 } else {
                     None
