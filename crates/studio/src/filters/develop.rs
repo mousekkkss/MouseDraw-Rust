@@ -9,6 +9,7 @@ use super::gallery::slider;
 mod controls;
 mod masks;
 mod file;
+mod print;
 use file::Transfer;
 pub(in crate::filters) use file::write_new;
 #[derive(Clone,Copy,PartialEq,Eq,Default)]
@@ -22,8 +23,10 @@ pub(super) struct Panel{
     mask:usize,part:usize,overlay:bool,brush:LocalStroke,drag:Option<masks::Drag>,
     gesture:bool,undo:Vec<Step>,redo:Vec<Step>,
     pub transfer:Transfer,
+    pub print:print::Print,
 }
 impl Panel{
+    pub fn update_print(&mut self,d:&Desk)->bool{self.print.update(d,self.tab==6)}
     pub fn overlay(&self)->Option<usize>{
         (self.tab==4&&self.overlay&&self.view!=View::Original).then_some(self.mask)
     }
@@ -145,11 +148,11 @@ impl Session{
         let mut reset=false;let mut navigate=None;let mut commit=false;
         let mut transfer=None;
         ui.add_enabled_ui(!busy,|ui|{
-            self.develop.canvas(ui,image,&mut model,&mut self.compare,self.cache.as_ref(),d,self.proof.is_some());
+            self.develop.canvas(ui,image,&mut model,&mut self.compare,self.cache.as_ref(),d,self.proof.is_some()||self.develop.print.busy());
             let mut panel=section(ui,"develop-control",settings.shrink2(vec2(if compact{8.}else{14.},7.)));
             self.develop.controls(&mut panel,&mut model,self.cache.as_ref().and_then(|c|c.study()),&mut transfer);
         });
-        let ready=!busy&&self.proof.is_none()&&self.error.is_empty()&&!self.changed;
+        let ready=!busy&&!self.develop.print.busy()&&self.proof.is_none()&&self.error.is_empty()&&!self.changed;
         let nested=self.nested;
         let mut options=|ui:&mut Ui|{
             ui.add_enabled_ui(!self.develop.undo.is_empty(),|ui|if icon(ui,Icon::Undo2,"撤销",false,30.).clicked(){navigate=Some(false)});

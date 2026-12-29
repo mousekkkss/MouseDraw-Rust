@@ -119,6 +119,7 @@ impl Session{
     }
     fn refresh(&mut self,d:&Desk,ctx:&Context){
         if self.page!=Page::Browser{self.changed=false;return}
+        if matches!(self.step.op,Op::Develop(_))&&self.develop.update_print(d){self.invalidate()}
         let ready=self.proof.as_mut().and_then(Ticket::try_take);
         if let Some(result)=ready{
             self.proof=None;
@@ -142,13 +143,14 @@ impl Session{
             let bytes=job.working_bytes(&doc,Quality::Preview(limit))?;
             let prior=self.cache.clone().filter(|p|p.accepts(&job));
             let stamp=self.stamp;
+            let table=if matches!(self.step.op,Op::Develop(_)){self.develop.print.table.clone()}else{None};
             let raw=if matches!(self.step.op,Op::Develop(_)){self.develop.overlay()}else{None};
             let overlay=if matches!(self.step.op,Op::Gallery(_)){self.gallery.overlay()}else{None};
             d.resources.queue()?.submit(Priority::Background,bytes,move|ctx|{
                 let mut cached=match prior{Some(c)=>c,None=>fx::Preview::build(&doc,&job,limit,bytes,ctx)?};
                 let proof=if let Some(depth)=overlay{
                     cached.gallery_overlay(&job.steps[index],depth,ctx)?
-                }else{cached.render_mask(&job,index,raw,ctx)?};
+                }else{cached.render_display(&job,index,raw,table.as_ref(),ctx)?};
                 Ok((stamp,cached,proof))
             })
         };
@@ -178,7 +180,7 @@ impl Filters{
         if self.profiles.modal(){return self.profiles.ready()}
         if let Some(p)=&self.panel{
             if !p.error.is_empty(){return Err(p.error.clone())}
-            return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some())
+            return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some()&&!p.develop.print.busy())
         }
         if let Some(p)=&self.adjust{
             if !p.error.is_empty(){return Err(p.error.clone())}
@@ -188,7 +190,7 @@ impl Filters{
     }
     pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask)}
     pub fn modal(&self)->bool{self.profiles.modal()||self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
-    pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy())}
+    pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy()||p.develop.print.busy())}
     pub fn reset_graphics(&mut self){
         self.profiles.reset_graphics();
         if let Some(p)=self.adjust.as_mut(){p.reset_graphics()}

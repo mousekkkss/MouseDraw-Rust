@@ -46,15 +46,16 @@ fn command_mode(code: u16) -> Option<PaintMode> {
 impl Desk {
     pub fn supports_command(&self, code: u16) -> bool {
         Self::tabs_supports(code)
-            || matches!(code,3|9|10|137|267)
+            || matches!(code,3..=5|9|10|136|137|139..=146|267)
             || Self::selection_supports(code)
             || Self::geometry_supports(code)
             || Self::paths_supports(code)
+            || Self::guides_supports(code)
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
             || matches!(code,
             1|2|6..=8|11..=14|22..=28|96|97|109..=111|115..=118|120..=130|132|133|135|153..=163
-            |176..=182|190|209..=215|217|235..=242|259..=263|266|276|298|303..=309|311..=317
+            |176..=182|190|209..=214|235..=242|259..=263|266|276|298|303..=309|311..=317
             |322..=327|373..=379|381|441..=469)
     }
     pub(crate) fn run_command(&mut self, code: u16) -> bool {
@@ -68,6 +69,7 @@ impl Desk {
         }
         if Self::geometry_supports(code)||code==203{return self.geometry_command(code);}
         if self.geometry.active()&&!matches!(code,26..=28|209..=217|235..=238){return false;}
+        if Self::guides_supports(code){return self.guides_command(code);}
         if Self::paths_supports(code){return self.paths_command(code);}
         if (self.paths.busy()||self.paths.editing()||self.paths.modal())&&
             !matches!(code,26..=28|209..=217|235..=238|262|263|266) && !self.paths_finish(){return false;}
@@ -83,6 +85,8 @@ impl Desk {
             1 => self.new_project_dialog(),
             2 => self.file_picker(false),
             3 => self.delivery("place"),
+            4 => self.delivery("placeEmbedded"),
+            5 => self.delivery("placeLinked"),
             9 => self.delivery("export"),
             10 => self.delivery("exchange"),
             6 => self.save_project(),
@@ -183,8 +187,6 @@ impl Desk {
                 .gesture(p, p, if code == 211 { 1.25 } else { 0.8 }, 0.),
             213 => self.view.mirror = !self.view.mirror,
             214 => self.view.gesture(p, p, 1., -self.view.radians),
-            215 => self.grid = !self.grid,
-            217 => self.rulers = !self.rulers,
             235 => self.focus = !self.focus,
             236 => {
                 let next = !self.shell.options.tools;
@@ -208,7 +210,17 @@ impl Desk {
             240 => self.choose_layout(Mode::Float),
             241 => self.choose_layout(Mode::Sketch),
             242 => self.choose_layout(Mode::Desktop),
+            136 => self.delivery("smart"),
+            139 => self.delivery("smartCopy"),
+            140 => self.delivery("smartEdit"),
+            141 => self.delivery("smartReplace"),
+            142 => self.delivery("smartExport"),
+            143 => self.delivery("smartReset"),
+            144 => self.delivery("smartUnpack"),
+            145 => self.delivery("smartUpdate"),
+            146 => self.delivery("smartEmbed"),
             137=>{
+                if self.rasterize_smart(self.editor.doc().active){return true;}
                 let doc=self.editor.doc();
                 if crate::typography::is_text(doc.active_layer()){self.rasterize_text(doc.active);}
                 else if mousedraw_canvas::effect::vector(doc.active_layer()){self.rasterize_path(doc.active);}

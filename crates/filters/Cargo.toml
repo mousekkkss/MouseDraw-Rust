@@ -8,6 +8,9 @@ publish = false
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 moxcms = "0.8"
+base64 = "0.22"
+flate2 = "1"
+mousedraw-ink = { path = "../ink" }
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-tone = { path = "../tone" }
 mousedraw-workset = { path = "../workset" }

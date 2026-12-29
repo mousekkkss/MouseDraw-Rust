@@ -178,6 +178,7 @@ jobs:
             develop-portrait.png
             shape-library.png
             path-panel.png
+            guide-panel.png
             transform-desktop.png
             transform-portrait.png
             warp-grid.png

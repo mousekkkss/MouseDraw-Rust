@@ -328,6 +328,7 @@ impl Desk {
             t.resident()
                 && paired != Some(t.file.key)
                 && !self.lan.sharing(t.file.key)
+                && !self.interchange.smart_tab(t.file.key)
                 && !t.dirty()
                 && !t.file.io.busy()
                 && !t.busy()

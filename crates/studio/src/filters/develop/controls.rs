@@ -192,7 +192,7 @@ impl Panel{
         let prior=self.tab;
         ScrollArea::horizontal().id_salt("develop-tabs").show(ui,|ui|{
             ui.horizontal(|ui|{
-                for (i,name) in ["基本","颜色","曲线","细节","蒙版","预设"].into_iter().enumerate(){
+                for (i,name) in ["基本","颜色","曲线","细节","蒙版","预设","分色"].into_iter().enumerate(){
                     let o=ui.selectable_value(&mut self.tab,i,name);
                     if self.tab==i{ui.painter().hline(o.rect.x_range(),o.rect.bottom()+1.,Stroke::new(2.,Chrome::from_visuals(ui.visuals()).accent));}
                 }
@@ -212,7 +212,8 @@ impl Panel{
                 2=>tone_graph(ui,&mut v.curve,&mut self.curve,h),
                 3=>Self::details(ui,v),
                 4=>self.local(ui,v),
-                _=>self.presets(ui,v,transfer)
+                5=>self.presets(ui,v,transfer),
+                _=>self.print.ui(ui,transfer)
             }
         });
     }

@@ -5,6 +5,7 @@ pub(super) struct Path{
     pub points:Vec<Point>,pub mode:Mode,code:u16,when:u64,
 }
 pub(super) struct Drag{
+    moving:Option<egui::Rect>,
     pub first:Pointer,pub origin:Pos2,pub fixed:usize,pub code:u16,pub mode:Mode,
     pub points:Vec<InkPoint>,pub center:bool,pub square:bool,pub paint:Option<paint::Recording>,
 }
@@ -58,7 +59,17 @@ impl Desk{
             }
             if p.phase==Phase::Cancel{self.selection_interrupt();return true;}
             if !matches!(p.phase,Phase::Move|Phase::Up){return true;}
-            let point=self.point(p,pos);
+            let mut point=self.point(p,pos);
+            let xy=pos2(point.x,point.y);
+            let start=coords(drag.start());
+            let next=if let Some(bounds)=drag.moving{
+                let delta=xy-start;
+                if delta.length()*self.view.zoom>=2.{xy+self.snap_bounds(bounds.translate(delta),true)}else{xy}
+            }else if matches!(drag.code,271|328..=331|334){
+                let origin=if drag.code==331{self.selections.path.as_ref().and_then(|p|p.points.last()).copied().map(coords)}else{None};
+                self.snap_layout(xy,origin)
+            }else{xy};
+            point.x=next.x;point.y=next.y;
             self.input.last=Some(point);self.input.hover=Some(pos);
             let drag=self.selections.drag.as_mut().unwrap();
             let prev=drag.points.last().unwrap();
@@ -95,7 +106,7 @@ impl Desk{
             self.message="正在处理选区…".into();return true;
         }
         if self.paint.busy(){self.finish_ink();}
-        let pt=self.point(p,pos);
+        let mut pt=self.point(p,pos);
         let mut code=self.selections.tool.unwrap_or(0);
         let m=self.raw.modifiers;
         let sel=self.editor.doc().selection.as_ref();
@@ -110,6 +121,13 @@ impl Desk{
         if code==336&&sel.is_none()&&!self.selections.busy(){self.message="没有可擦除的选区".into();return true;}
         let center=sel.is_none()&&m.alt;
         let square=sel.is_none()&&m.shift;
+        let moving=if code==338{
+            sel.and_then(|s|s.bounds()).map(|[a,b,c,d]|egui::Rect::from_min_max(pos2(a as f32,b as f32),pos2(c as f32,d as f32)))
+        }else{None};
+        if matches!(code,271|328..=331|334){
+            let q=self.snap_layout(pos2(pt.x,pt.y),None);
+            pt.x=q.x;pt.y=q.y;
+        }
         let paint=if code==0{
             match self.record_channel_paint(eraser){
                 Ok(r)=>Some(r),Err(e)=>{self.message=e;return true;}
@@ -118,7 +136,7 @@ impl Desk{
         self.input.last=Some(pt);self.input.hover=Some(pos);
         self.message.clear();
         self.selections.drag=Some(Drag{first:p,origin:pos,fixed:self.selections.path.as_ref().map_or(0,|p|p.points.len()),
-            code,mode,points:vec![pt],center,square,paint});
+            code,mode,points:vec![pt],center,square,paint,moving});
         true
     }
     fn submit_drag(&mut self,drag:Drag,time:u64){

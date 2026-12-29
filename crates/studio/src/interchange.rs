@@ -4,6 +4,7 @@ mod panel;
 mod proof;
 mod placing;
 mod roundtrip;
+mod smart;
 #[cfg(test)]
 mod tests;
 use crate::{desk::Desk,Request,Pointer,Phase,widgets};
@@ -25,8 +26,21 @@ const MIB:usize=1<<20;
 struct Preferences{
     settings:Settings,
     library:bool,
+    pin_embed:bool,
 }
 impl Preferences{
+    fn for_document(&self,doc:&Document)->Self{
+        let mut p=self.clone();
+        if !p.pin_embed{
+            #[derive(Deserialize)]
+            struct ColorChoice{embed:bool}
+            p.settings.embed=doc.metadata.get(mousedraw_filters::icc::SETTINGS)
+                .filter(|v|v.len()<=65536)
+                .and_then(|v|serde_json::from_str::<ColorChoice>(v).ok())
+                .map_or_else(||doc.assets.contains_key(mousedraw_interchange::ICC_KEY),|v|v.embed);
+        }
+        p
+    }
     fn normalize(&mut self){
         let s=&mut self.settings;
         if s.format.layered()||s.format==Format::Tiff{s.format=Format::Png;}
@@ -60,6 +74,7 @@ struct Exporting{
 }
 #[derive(Default)]
 pub(crate) struct Interchange{
+    smart:smart::Hub,
     exchange:Option<roundtrip::Dialog>,
     watch:roundtrip::Watch,
     form:Option<panel::Form>,
@@ -80,10 +95,14 @@ impl Interchange{
     pub fn preview_ready(&self)->Result<bool>{
         self.form.as_ref().ok_or("导出面板未打开")?.proof.ready()
     }
-    pub fn busy(&self)->bool{self.job.is_some()||self.saving.is_some()||self.changed||self.exchange.as_ref().is_some_and(roundtrip::Dialog::busy)}
+    pub fn smart_tab(&self,key:u64)->bool{self.smart.tab(key)}
+    pub fn smart_child(&self,key:u64)->bool{self.smart.child(key)}
+    pub fn smart_depth(&self,key:u64)->usize{self.smart.depth(key)}
+    pub fn smart_descendant(&self,key:u64)->Option<u64>{self.smart.descendant(key)}
+    pub fn busy(&self)->bool{self.smart.busy()||self.job.is_some()||self.saving.is_some()||self.changed||self.exchange.as_ref().is_some_and(roundtrip::Dialog::busy)}
     pub fn psd_updated(&self)->bool{self.watch.changed}
     pub fn modal(&self)->bool{
-        self.form.is_some()||self.defaults.is_some()||self.placement.is_some()||self.job.is_some()
+        self.smart.modal()||self.form.is_some()||self.defaults.is_some()||self.placement.is_some()||self.job.is_some()
             ||self.problem.is_some()||self.selected.is_some()||self.picking.is_some()||self.exchange.is_some()
     }
     pub fn reset_graphics(&mut self){
@@ -170,6 +189,8 @@ impl Interchange{
             self.form=None;
             self.problem=Some(CHANGED.into());
         }
+        let enabled=!self.modal();
+        if let Err(e)=self.smart.tick(d,enabled){self.problem=Some(e);}
     }
     fn begin(&mut self,d:&mut Desk,plan:Plan,format:Format,title:&str,library:bool)->Result<()>{
         let owner=Owner::new(d);
@@ -240,6 +261,28 @@ fn amount(n:u64)->String{
 }
 
 impl Desk{
+    fn smart_action(&mut self,back:bool)->bool{
+        if !self.interchange.smart.child(self.projects.current.key){return false;}
+        if self.interchange.modal(){return true;}
+        let mut state=std::mem::take(&mut self.interchange);
+        if let Err(e)=state.smart.action(self,back){state.problem=Some(e);}
+        self.interchange=state;
+        self.context.request_repaint();
+        true
+    }
+    pub fn smart_save(&mut self)->bool{self.smart_action(false)}
+    pub fn smart_back(&mut self)->bool{self.smart_action(true)}
+    pub fn rasterize_smart(&mut self,id:u64)->bool{
+        if !self.editor.doc().layer(id).is_some_and(mousedraw_smart::is_smart){return false;}
+        if self.interchange.modal()||!self.selection_finish(){return true;}
+        self.finish_ink();
+        if self.editor.drawing()||self.paint.busy(){self.message="请先完成当前笔画".into();return true;}
+        let mut state=std::mem::take(&mut self.interchange);
+        if let Err(e)=state.smart.raster(self,id){state.problem=Some(e);}
+        self.interchange=state;
+        self.context.request_repaint();
+        true
+    }
     pub fn export_regions(&mut self,items:Vec<(String,[i32;4])>){
         if self.interchange.modal()||self.gallery.open||self.edits.modal()||!self.selection_finish(){return;}
         self.finish_ink();
@@ -269,17 +312,21 @@ impl Desk{
         let mut state=std::mem::take(&mut self.interchange);
         match id{
             "exchange"=>state.exchange=Some(roundtrip::Dialog::new(self)),
+            "placeEmbedded"|"placeLinked"|"smart"|"smartCopy"|"smartEdit"|"smartReplace"|"smartExport"
+            |"smartReset"|"smartUnpack"|"smartUpdate"|"smartEmbed"=>{
+                if let Err(e)=state.smart.command(self,id){state.problem=Some(e);}
+            }
             "place"=>{
                 state.picking=Some((Owner::new(self),self.editor.doc().active));
                 self.requests.push(Request::Open);
             }
-            "exportSettings"=>state.defaults=Some(state.prefs.clone()),
+            "exportSettings"=>state.defaults=Some(state.prefs.for_document(self.editor.doc())),
             "quick"|"layerPng"|"layerPngCanvas"=>{
                 let layer=self.editor.doc().active_layer();
                 let current=id!="quick";
                 let (settings,name)=if current{
                     (Settings::layer(layer.id,id=="layerPng"),output::safe_name(layer.name.trim_end_matches(".png")))
-                }else{(state.prefs.settings.clone(),self.projects.current.title.clone())};
+                }else{(state.prefs.for_document(self.editor.doc()).settings,self.projects.current.title.clone())};
                 let format=settings.format;
                 let recipe=Batch{prefix:name.clone(),formats:vec![format],settings,..Default::default()};
                 if let Err(e)=Plan::new(self.editor.doc(),recipe)
@@ -296,6 +343,13 @@ impl Desk{
         self.context.request_repaint();
     }
     pub fn interchange_open(&mut self,path:Option<PathBuf>)->bool{
+        if self.interchange.smart.picking(){
+            let mut state=std::mem::take(&mut self.interchange);
+            if let Err(e)=state.smart.open(self,path){state.problem=Some(e);}
+            self.interchange=state;
+            self.context.request_repaint();
+            return true;
+        }
         if let Some(dialog)=self.interchange.exchange.as_mut()&&dialog.picker{
             dialog.receive(path);
             self.context.request_repaint();
@@ -310,6 +364,13 @@ impl Desk{
         true
     }
     pub fn interchange_save(&mut self,path:Option<PathBuf>)->bool{
+        if self.interchange.smart.saving(){
+            let mut state=std::mem::take(&mut self.interchange);
+            if let Err(e)=state.smart.save(self,path){state.problem=Some(e);}
+            self.interchange=state;
+            self.context.request_repaint();
+            return true;
+        }
         let Some(pick)=self.interchange.selected.take()else{return false;};
         if let Some(path)=path{
             let mut state=std::mem::take(&mut self.interchange);
@@ -321,6 +382,7 @@ impl Desk{
     pub fn interchange_back(&mut self)->bool{
         let state=&mut self.interchange;
         if state.problem.take().is_some(){return true;}
+        if state.smart.back(){return true;}
         if let Some(dialog)=state.exchange.as_mut(){
             if dialog.back(){state.exchange=None;}
             return true;
@@ -340,6 +402,8 @@ impl Desk{
                 if ui.button("知道了").clicked(){close=true;}
             });
             if close||response.should_close(){state.problem=None;}
+        }else if state.smart.modal(){
+            if let Err(e)=state.smart.ui(self,ctx){state.problem=Some(e);}
         }else if let Some(job)=&state.job{
             egui::Modal::new("export-active".into()).show(ctx,|ui|{
                 ui.set_width((ctx.screen_rect().width()-48.).clamp(160.,384.));
@@ -371,7 +435,7 @@ impl Desk{
         }else if state.selected.is_none()&&let Some(mut f)=state.form.take(){
             match f.show(self,ctx){
                 panel::Decision::Close=>{},
-                panel::Decision::Defaults=>{state.defaults=Some(state.prefs.clone());state.form=Some(f);}
+                panel::Decision::Defaults=>{state.defaults=Some(state.prefs.for_document(self.editor.doc()));state.form=Some(f);}
                 action=>{
                     if action==panel::Decision::Accept{
                         let plan=f.plan(self.editor.doc());
@@ -383,6 +447,7 @@ impl Desk{
                 }
             }
         }
+        if !state.modal()&&let Err(e)=state.smart.toolbar(self,ctx){state.problem=Some(e);}
         self.interchange=state;
     }
 }

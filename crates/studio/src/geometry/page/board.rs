@@ -1,5 +1,5 @@
 use super::*;
-use frame::{angle,len,HANDLES};
+use frame::{angle,HANDLES};
 use model::{from_center,MAX};
 use egui::Modifiers;
 use tx::scale;

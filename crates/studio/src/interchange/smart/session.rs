@@ -1,0 +1,254 @@
+use super::*;
+const LABEL:&str="编辑智能对象内容";
+const STALE:&str="上一级工程已变化，未覆盖任何更新。请先保存内部原稿副本，再返回上一级";
+const MISSING:&str="上一级标签已关闭或暂时休眠，请先恢复上一级工程";
+
+#[derive(Clone)]
+struct Session{
+    parent:u64,
+    layer:u64,
+    name:String,
+    expected:u64,
+    seen:u64,
+    last:u64,
+    idle:f64,
+    applied:bool,
+    blocked:bool,
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub(super) enum Intent{Auto,Save,Return,Discard}
+struct Step{
+    child:u64,parent:u64,layer:u64,expected:u64,name:String,replace_last:bool,doc:Document,
+}
+struct Job{
+    key:u64,revision:u64,intent:Intent,task:Ticket<Vec<Step>>,
+}
+struct Flush{
+    root:u64,revision:u64,targets:Vec<(u64,u64)>,intent:Intent,child:u64,
+}
+#[derive(Default)]
+pub(super) struct Sessions{
+    rows:BTreeMap<u64,Session>,
+    pending:Option<Job>,
+    flush:Option<Flush>,
+    closing:Option<(u64,u64)>,
+}
+fn checked(d:&mut Desk,key:u64,revision:u64)->Result<&mut mousedraw_canvas::Editor>{
+    let editor=d.project_editor(key).ok_or(MISSING)?;
+    if editor.drawing()||editor.revision()!=revision{return Err(STALE.into());}
+    Ok(editor)
+}
+fn rebuild(mut source:Document,mut chain:Vec<Step>,budget:usize,ctx:&Work)->Result<Vec<Step>>{
+    for step in &mut chain{
+        ctx.checkpoint()?;
+        let input=smart::Source::from_document(source,&step.name,budget,ctx)?;
+        smart::replace(&mut step.doc,step.layer,input,None,false,budget,ctx)?;
+        source=step.doc.clone();
+    }
+    Ok(chain)
+}
+impl Sessions{
+    pub fn separate(&mut self,d:&mut Desk)->Result<()>{
+        if self.active(){return Err("请先等待上次保存完成".into());}
+        let key=d.projects.current.key;
+        if !self.child(key){return Err(MISSING.into());}
+        self.rows.remove(&key);
+        d.detach_smart_child();
+        Ok(())
+    }
+    pub fn child(&self,key:u64)->bool{self.rows.contains_key(&key)}
+    pub fn depth(&self,mut key:u64)->usize{
+        let mut count=0;
+        while let Some(s)=self.rows.get(&key){key=s.parent;count+=1;}
+        count
+    }
+    pub fn descendant(&self,key:u64)->Option<u64>{
+        self.rows.keys().copied().filter(|child|{
+            let mut ptr=*child;
+            while let Some(row)=self.rows.get(&ptr){
+                if row.parent==key{return true;}
+                ptr=row.parent;
+            }
+            false
+        }).max_by_key(|k|self.depth(*k))
+    }
+    pub fn tab(&self,key:u64)->bool{self.child(key)||self.rows.values().any(|s|s.parent==key)}
+    pub fn active(&self)->bool{self.pending.is_some()||self.flush.is_some()||self.closing.is_some()}
+    pub fn modal(&self)->bool{
+        self.pending.as_ref().is_some_and(|p|p.intent!=Intent::Auto)
+            ||self.flush.as_ref().is_some_and(|p|p.intent!=Intent::Auto)||self.closing.is_some()
+    }
+    pub fn existing(&self,key:u64,id:u64)->Option<u64>{
+        self.rows.iter().find(|(_,s)|s.parent==key&&s.layer==id).map(|(k,_)|*k)
+    }
+    pub fn open(&mut self,d:&mut Desk,layer:u64,name:String,doc:Document)->Result<()>{
+        let mut key=d.projects.current.key;
+        let mut depth=1;
+        while let Some(s)=self.rows.get(&key){
+            depth+=1;key=s.parent;
+            if depth>smart::MAX_DEPTH{return Err("智能对象最多同时打开六层原稿".into());}
+        }
+        let parent=d.projects.current.key;
+        let expected=d.editor.revision();
+        d.open_smart_child(doc,format!("智能对象 · {name}"));
+        let state=d.editor.revision();
+        self.rows.insert(d.projects.current.key,Session{parent,layer,name,expected,
+            seen:state,last:state,applied:false,idle:d.now,blocked:false});
+        Ok(())
+    }
+    fn queue_exit(&mut self,d:&mut Desk,key:u64,parent:u64)->Result<()>{
+        if key!=d.projects.current.key{return Err(CHANGED.into());}
+        if !d.projects.tabs.iter().any(|t|t.file.key==parent&&t.resident()){return Err(MISSING.into());}
+        if self.rows.values().any(|r|r.parent==key){return Err("请先关闭更深一层的智能对象原稿".into());}
+        d.smart_discard_current();
+        self.closing=Some((key,parent));Ok(())
+    }
+    pub fn request(&mut self,d:&mut Desk,intent:Intent)->Result<()>{
+        let child=d.projects.current.key;
+        let Some(frame)=self.rows.get(&child).cloned()else{return Err(MISSING.into());};
+        if let Some(job)=&mut self.pending{
+            if intent==Intent::Discard{job.task.cancel();self.pending=None;}
+            else if job.key==child&&job.revision==d.editor.revision(){job.intent=intent;return Ok(());}
+            else{job.task.cancel();self.pending=None;}
+        }
+        if let Some(wait)=&mut self.flush{
+            if wait.child==child&&intent!=Intent::Discard&&wait.targets.first().is_some_and(|&(_,v)|v==d.editor.revision()){
+                wait.intent=intent;return Ok(());
+            }
+            return Err("正在等待上次原稿保存完成，请稍后再试".into());
+        }
+        if self.closing.is_some(){return Ok(());}
+        if intent!=Intent::Auto{
+            if !d.selection_finish(){return Err("请先结束选区编辑".into());}
+            d.finish_ink();
+        }
+        if d.editor.drawing()||d.paint.busy()||d.edits.modal()||d.filters.busy(){return Err("请先完成当前笔迹或图层操作".into());}
+        if intent==Intent::Discard{
+            if frame.applied{
+                let editor=checked(d,frame.parent,frame.expected)?;
+                if editor.history().next_back()!=Some(LABEL)||!editor.undo(){return Err(STALE.into());}
+                if let Some(row)=self.rows.get_mut(&frame.parent){row.blocked=false;row.idle=d.now-2.;}
+                else{d.save_smart_parent(frame.parent);}
+            }
+            return self.queue_exit(d,child,frame.parent);
+        }
+        let (revision,source)=d.editor.snapshot();
+        if revision==frame.last&&!d.editor.unsaved(){
+            if intent==Intent::Return{return self.queue_exit(d,child,frame.parent);}
+            let mut root=frame.parent;
+            while let Some(s)=self.rows.get(&root){root=s.parent;}
+            d.save_smart_parent(root);
+            d.message="内部原稿已是最新版本".into();return Ok(());
+        }
+        let mut chain=vec![];
+        let mut key=child;
+        while let Some(row)=self.rows.get(&key){
+            let editor=checked(d,row.parent,row.expected)?;
+            chain.push(Step{
+                child:key,parent:row.parent,layer:row.layer,name:row.name.clone(),expected:row.expected,
+                replace_last:row.applied&&editor.history().next_back()==Some(LABEL)
+                    &&editor.waiting_for(false).is_none(),
+                doc:editor.snapshot().1,
+            });
+            key=row.parent;
+            if chain.len()>smart::MAX_DEPTH as usize{return Err(STALE.into());}
+        }
+        let p=d.resources.queue()?;
+        let cap=p.stats().memory_limit.min(if d.android{512*MIB}else{1536*MIB});
+        let priority=if intent==Intent::Auto{Priority::Background}else{Priority::Interactive};
+        let task=p.submit(priority,cap,move|ctx|rebuild(source,chain,cap,ctx))?;
+        self.pending=Some(Job{key:child,revision,intent,task});
+        d.context.request_repaint();Ok(())
+    }
+    fn apply(&mut self,d:&mut Desk,job:Job,steps:Vec<Step>)->Result<()>{
+        checked(d,job.key,job.revision)?;
+        for s in &steps{
+            let e=checked(d,s.parent,s.expected)?;
+            if s.replace_last&&(e.history().next_back()!=Some(LABEL)||e.waiting_for(false).is_some()){
+                return Err(STALE.into());
+            }
+            s.doc.validate()?;
+        }
+        let mut state=job.revision;
+        let mut targets=vec![];
+        let mut root=job.key;
+        for step in steps{
+            targets.push((step.child,state));
+            let e=checked(d,step.parent,step.expected)?;
+            let rewound=step.replace_last&&e.undo();
+            let current=e.doc().active;
+            let mask=e.doc().edit_mask;
+            let mut doc=step.doc;
+            if let Some(l)=doc.layer(current){
+                doc.edit_mask=mask&&l.mask.is_some();
+                doc.active=current;
+            }
+            if let Err(error)=e.edit(LABEL,|d|{*d=doc;Ok(())}){
+                if rewound{e.redo();}
+                return Err(error);
+            }
+            let parent_revision=e.revision();
+            let row=self.rows.get_mut(&step.child).ok_or(MISSING)?;
+            row.last=state;row.seen=state;row.blocked=false;row.applied=true;
+            row.expected=parent_revision;
+            root=step.parent;state=parent_revision;
+        }
+        d.save_smart_parent(root);
+        self.flush=Some(Flush{root,revision:state,targets,intent:job.intent,child:job.key});
+        Ok(())
+    }
+    fn poll(&mut self,d:&mut Desk)->Result<()>{
+        if let Some(result)=self.pending.as_mut().and_then(|p|p.task.try_take()){
+            let job=self.pending.take().ok_or(CHANGED)?;
+            if job.intent==Intent::Auto&&d.project_editor(job.key).is_none_or(|e|e.drawing()||e.revision()!=job.revision){return Ok(());}
+            let key=job.key;
+            if let Err(e)=result.and_then(|steps|self.apply(d,job,steps)){
+                if let Some(row)=self.rows.get_mut(&key){row.blocked=true;}
+                return Err(e);
+            }
+        }
+        if let Some(wait)=self.flush.take(){
+            match d.smart_saved(wait.root,wait.revision){
+                Ok(true)=>{
+                    let mut current=false;
+                    for (child,state) in wait.targets{
+                        let clean=d.smart_cleanup(child,state);
+                        if child==wait.child{current=clean;}
+                    }
+                    if current&&wait.intent==Intent::Return&&d.projects.current.key==wait.child{
+                        let parent=self.rows.get(&wait.child).ok_or(MISSING)?.parent;
+                        self.queue_exit(d,wait.child,parent)?;
+                    }
+                    if wait.intent!=Intent::Auto{d.message="已将原稿和联动副本保存到主工程".into();}
+                }
+                Ok(false)=>self.flush=Some(wait),
+                Err(e)=>{if let Some(row)=self.rows.get_mut(&wait.child){row.blocked=true;}return Err(e);}
+            }
+        }
+        if let Some((key,parent))=self.closing{
+            if key!=d.projects.current.key||!d.projects.tabs.iter().any(|t|t.file.key==parent&&t.resident()){
+                self.closing=None;
+                return Err(CHANGED.into());
+            }
+            if d.close_smart_child(parent){self.rows.remove(&key);self.closing=None;}
+        }
+        Ok(())
+    }
+    pub fn tick(&mut self,d:&mut Desk,enabled:bool)->Result<()>{
+        self.poll(d)?;
+        if self.active(){d.context.request_repaint_after(Duration::from_millis(32));return Ok(());}
+        let key=d.projects.current.key;
+        self.rows.retain(|&k,_|k==key||d.projects.tabs.iter().any(|t|t.file.key==k));
+        if !enabled{return Ok(());}
+        let Some(row)=self.rows.get_mut(&key)else{return Ok(());};
+        let revision=d.editor.revision();
+        if row.seen!=revision{row.idle=d.now;row.seen=revision;row.blocked=false;}
+        if row.blocked||d.editor.drawing()||d.paint.busy()||d.edits.modal()||d.filters.busy()
+            ||d.gallery.open||!d.editor.unsaved(){return Ok(());}
+        let delay=(d.projects.delay_ms as f64*0.001).clamp(0.55,4.);
+        let wait=row.idle+delay-d.now;
+        if wait>0.{d.context.request_repaint_after(Duration::from_secs_f64(wait.min(4.)));return Ok(());}
+        row.blocked=true;
+        self.request(d,Intent::Auto)
+    }
+}

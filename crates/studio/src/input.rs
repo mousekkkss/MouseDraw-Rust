@@ -65,6 +65,7 @@ impl Desk {
             && !self.typography.modal()
             && !self.geometry.modal()
             && !self.paths.modal()
+            && !self.aids.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -96,7 +97,7 @@ impl Desk {
         }
         if *key == Key::Escape && !*repeat {
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
-            if self.geometry_cancel()||self.paths_cancel(){return true;}
+            if self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
@@ -136,6 +137,7 @@ impl Desk {
             || self.typography.modal()
             || self.geometry.modal()
             || self.paths.modal()
+            || self.aids.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()
@@ -295,6 +297,7 @@ impl Desk {
         if !pos.is_finite() {
             return;
         }
+        if self.guides_captured()&&self.guides_pointer(p,pos){return;}
         if self.geometry.captured()&&self.geometry_pointer(p,pos){return;}
         if self.paths_captured()&&self.paths_pointer(p,pos){return;}
         if self.selection_captured() && self.selection_pointer(p,pos){return;}
@@ -454,7 +457,7 @@ impl Desk {
                 if !release {
                     self.timing.moved(received);
                 }
-                let point = self.point(p, pos);
+                let point = self.guided_ink(p, pos);
                 if let Some((last, _)) = &mut self.input.spray {
                     *last = received;
                 }
@@ -490,6 +493,7 @@ impl Desk {
             self.gesture(p, pos);
             return;
         }
+        if p.phase==Phase::Down && self.input.ui.is_none() && !self.geometry.active() && self.guides_pointer(p,pos){return;}
         if self.input.ui.is_some() || !self.in_canvas(pos) {
             self.input.hover = None;
             self.send_ui_pointer(p, pos);
@@ -601,6 +605,7 @@ impl Desk {
         self.seed = self.seed.wrapping_add(1);
         let mut brush = self.brushes[slot(tool)].clone();
         brush.symmetry = self.shell.options.symmetry;
+        self.guide_brush(&mut brush);
         if self.shell.transparent && tool == Tool::Brush {
             brush.paint_mode = mousedraw_ink::PaintMode::Clear;
         }
@@ -613,7 +618,7 @@ impl Desk {
             color: self.color16(),
             seed: self.seed,
         };
-        let point = self.point(p, pos);
+        let point = self.guided_ink(p, pos);
         if self.paint.start(&mut self.editor, spec, point) {
             self.shell.chooser = false;
             if !self.shell.options.pinned {

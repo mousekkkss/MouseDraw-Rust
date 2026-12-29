@@ -100,6 +100,7 @@ impl Desk{
         if self.tool==Tool::Smudge&&!eraser{return Err("编辑选区和通道时请使用画笔或橡皮擦".into());}
         let mut brush=self.brushes[slot(if erasing{Tool::Eraser}else{Tool::Brush})].clone();
         brush.symmetry=self.shell.options.symmetry;
+        self.guide_brush(&mut brush);
         brush.background=self.background.map(|v|u16::from(v)*257);
         brush.document_per_pixel=1./(self.view.zoom*self.ppp);
         let mut color=if erasing{rgba16([self.background[0],self.background[1],self.background[2],255])}else{self.color16()};

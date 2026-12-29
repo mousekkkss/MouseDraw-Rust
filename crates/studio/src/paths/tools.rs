@@ -7,6 +7,7 @@ pub(super) struct Draft{
 }
 pub(super) struct Drag{
     first:Pointer,origin:Pos2,stamp:Stamp,pub code:u16,pub hit:Option<Hit>,
+    moving:Option<Rect>,
     pub points:Vec<InkPoint>,pub shift:bool,pub alt:bool,pub action:Option<Action>,
 }
 pub(super) fn point(p:&InkPoint)->Point{Point::new(p.x as f64,p.y as f64)}
@@ -67,7 +68,17 @@ impl Desk{
             }
             if matches!(p.phase,Phase::Cancel|Phase::Leave){self.paths_interrupt();return true;}
             if !matches!(p.phase,Phase::Move|Phase::Up){return true;}
-            let raw=self.point(p,pos);
+            let mut raw=self.point(p,pos);
+            let pt=pos2(raw.x,raw.y);
+            let start=drag.start();
+            let origin=pos2(start.x as f32,start.y as f32);
+            let adjusted=if let Some(moving)=drag.moving{
+                let delta=pt-origin;
+                if delta.length()*self.view.zoom>=2.{pt+self.snap_rect(moving.translate(delta))}else{pt}
+            }else if shape_kind(drag.code).is_some(){
+                self.snap_layout(pt,Some(origin))
+            }else{pt};
+            raw.x=adjusted.x;raw.y=adjusted.y;
             self.input.hover=Some(pos);self.input.last=Some(raw);
             let drag=self.paths.drag.as_mut().unwrap();
             let free=drag.code==285||drag.code==288&&self.paths.prefs.pen==Pen::Free||drag.action==Some(Action::Redraw);
@@ -99,7 +110,7 @@ impl Desk{
         if self.paint.busy()||self.editor.drawing(){self.finish_ink();}
         let mods=self.raw.modifiers;
         if mods.ctrl&&code==288&&self.paths.draft.is_none(){code=290;}
-        let raw=self.point(p,pos);let at=point(&raw);
+        let mut raw=self.point(p,pos);let at=point(&raw);
         let radius=(if p.source==Source::Finger{14.}else{7.})/self.view.zoom as f64;
         let eraser=p.source==Source::Eraser||p.buttons&8!=0||p.source==Source::Pen&&p.buttons&2!=0&&self.controls.barrel==Barrel::Erase;
         let action=if eraser&&matches!(code,285|293|294){code=294;Some(Action::Erase)}
@@ -117,9 +128,24 @@ impl Desk{
             }
             self.paths.source().and_then(|v|v.hit(at,radius,matches!(code,288|290|294),matches!(code,289|293)))
         }else{None};
+        if shape_kind(code).is_some()||code==288&&hit.is_none()&&matches!(self.paths.prefs.pen,Pen::Bezier|Pen::Curvature){
+            let origin=self.paths.draft.as_ref().and_then(|v|v.curve.nodes.last()).map(|n|pos2(n.at.x as f32,n.at.y as f32));
+            let snapped=self.snap_layout(pos2(raw.x,raw.y),origin);
+            raw.x=snapped.x;raw.y=snapped.y;
+        }
+        let moving=hit.and_then(|h|{
+            let curve=self.paths.source()?.items.get(h.curve)?;
+            if matches!(code,289|293)&&action.is_none(){
+                let b=curve.bounds()?;
+                Some(Rect::from_min_max(pos2(b.min.x as f32,b.min.y as f32),pos2(b.max.x as f32,b.max.y as f32)))
+            }else if action==Some(Action::Move)&&h.part==Handle::Anchor{
+                let at=curve.nodes.get(h.node)?.at;
+                Some(Rect::from_center_size(pos2(at.x as f32,at.y as f32),egui::Vec2::ZERO))
+            }else{None}
+        });
         self.input.hover=Some(pos);self.input.last=Some(raw);self.message.clear();
         self.paths.drag=Some(Drag{
-            first:p,origin:pos,stamp:Stamp::capture(self),code,hit,points:vec![raw],shift:mods.shift,alt:mods.alt,action,
+            first:p,origin:pos,stamp:Stamp::capture(self),code,hit,moving,points:vec![raw],shift:mods.shift,alt:mods.alt,action,
         });
         true
     }

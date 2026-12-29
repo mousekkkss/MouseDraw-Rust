@@ -12,9 +12,9 @@ struct Preset{
 }
 const SCHEMA:&str="MouseDraw Develop Rust 1";
 #[derive(Clone,Copy)]
-pub(super) enum RequestKind{Load,Save,Image(Format)}
-enum Intent{Load,Save(Preset),Image(Format)}
-enum Finished{Read(Preset),Saved(PathBuf)}
+pub(super) enum RequestKind{Load,Save,Image(Format),PrintOpen,PrintSave,Separate}
+enum Intent{Load,Save(Preset),Image(Format),PrintOpen,PrintSave(fx::icc::Profile),Separate(fx::icc::Settings,bool)}
+enum Finished{Read(Preset),Saved(PathBuf),Print(fx::icc::Profile)}
 #[derive(Default)]
 pub(in crate::filters) struct Transfer{
     intent:Option<Intent>,ticket:Option<Ticket<Finished>>,
@@ -60,8 +60,10 @@ fn image(path:PathBuf,(mut doc,job):(Document,Job),format:Format,budget:usize,ct
     fx::render(&doc,&job,budget,ctx)?.apply(&mut doc)?;
     let mut flat=Document::new(doc.width,doc.height,Depth::Sixteen)?;
     flat.active_mut().pixels=doc.active_layer().pixels.clone();
+    flat.dpi=doc.dpi;
+    let profile=fx::icc::Settings::read(&doc)?;
     let icc=mousedraw_interchange::ICC_KEY;
-    if let Some(bytes)=doc.assets.get(icc){flat.assets.insert(icc.into(),bytes.clone());}
+    if profile.embed&&profile.assigned.kind!=fx::icc::Kind::None{flat.assets.insert(icc.into(),profile.assigned.bytes()?);}
     let settings=Settings{format,depth:Some(Depth::Sixteen),paper:false,embed:flat.assets.contains_key(icc),..Default::default()};
     write_new(path,format.extension(),|file|{
         mousedraw_output::write(file,&flat,&settings,budget,ctx)?;
@@ -75,6 +77,9 @@ impl Session{
         if f.busy(){return}
         let (intent,request)=match kind{
             RequestKind::Load=>(Intent::Load,Request::Open),
+            RequestKind::PrintOpen=>(Intent::PrintOpen,Request::Open),
+            RequestKind::PrintSave=>(Intent::PrintSave(self.develop.print.work.target.clone()),Request::SaveAs{name:"分色配置.icc".into()}),
+            RequestKind::Separate=>(Intent::Separate(self.develop.print.work.clone(),!self.develop.print.flatten),Request::SaveAs{name:"原稿显影-CMYK.tiff".into()}),
             RequestKind::Save=>{
                 let mut settings=(**v).clone();
                 if !f.include{settings.masks.clear()}
@@ -89,6 +94,7 @@ impl Session{
         let Some(result)=self.develop.transfer.ticket.as_mut().and_then(Ticket::try_take)else{return};
         self.develop.transfer.ticket=None;
         self.develop.transfer.note=match result{
+            Ok(Finished::Print(profile))=>{self.develop.print.imported(profile);"已载入 CMYK 配置文件".into()}
             Ok(Finished::Read(mut p))=>{
                 if !p.include&&let Op::Develop(v)=&self.step.op{p.settings.masks=v.masks.clone()}
                 self.develop.record(self.step.clone(),false);
@@ -108,16 +114,16 @@ impl Desk{
     pub(in crate::filters) fn raw_file(&mut self,event:&Event)->bool{
         let Some(panel)=self.filters.panel.as_mut()else{return false};
         let path=match (&panel.develop.transfer.intent,event){
-            (Some(Intent::Load),Event::Open(p))=>Some(p.clone()),
-            (Some(Intent::Save(_)|Intent::Image(_)),Event::SavePath(p))=>p.clone(),
+            (Some(Intent::Load|Intent::PrintOpen),Event::Open(p))=>Some(p.clone()),
+            (Some(Intent::Save(_)|Intent::Image(_)|Intent::PrintSave(_)|Intent::Separate(..)),Event::SavePath(p))=>p.clone(),
             (Some(_),Event::OpenCancelled)=>None,
             _=>return false
         };
         let intent=panel.develop.transfer.intent.take().unwrap();
         let Some(path)=path else{panel.develop.transfer.note="已取消选择".into();return true};
         let submit=||->Result<_,String>{
-            let mut budget=32usize<<20;
-            let payload=if matches!(intent,Intent::Image(_)){
+            let mut budget=if matches!(intent,Intent::Separate(..)){72usize<<20}else{32usize<<20};
+            let payload=if matches!(intent,Intent::Image(_)|Intent::Separate(..)){
                 let doc=self.editor.doc();
                 let (job,_)=panel.job(doc)?;
                 budget=budget.saturating_add(job.working_bytes(doc,Quality::Final)?);
@@ -127,6 +133,17 @@ impl Desk{
                 ctx.checkpoint()?;
                 match intent{
                     Intent::Load=>read(path).map(Finished::Read),
+                    Intent::PrintOpen=>print::import(path).map(Finished::Print),
+                    Intent::PrintSave(p)=>{
+                        let data=p.bytes()?;
+                        write_new(path,"icc",|file|file.write_all(&data).map_err(|e|e.to_string())).map(Finished::Saved)
+                    }
+                    Intent::Separate(settings,alpha)=>{
+                        let (mut doc,job)=payload.ok_or("没有原稿")?;
+                        doc.depth=Depth::Sixteen;
+                        fx::render(&doc,&job,budget,ctx)?.apply(&mut doc)?;
+                        write_new(path,"tiff",|file|fx::icc::write_cmyk(file,&doc,&settings,alpha,ctx)).map(Finished::Saved)
+                    }
                     Intent::Save(p)=>preset(path,p).map(Finished::Saved),
                     Intent::Image(format)=>image(path,payload.ok_or("没有原稿")?,format,budget,ctx).map(Finished::Saved),
                 }
@@ -167,11 +184,17 @@ impl Panel{
     pub(super) fn export_strip(&mut self,ui:&mut Ui,ready:bool,request:&mut Option<RequestKind>){
         let format=&mut self.transfer.format;
         let label=|f:Format|if f==Format::Png{"PNG 16 位"}else{"TIFF 16 位"};
-        egui::ComboBox::from_id_salt("develop-format").width(96.).selected_text(label(*format)).show_ui(ui,|ui|{
-            for f in [Format::Png,Format::Tiff]{ui.selectable_value(format,f,label(f));}
+        let print=&mut self.print;
+        let press=print.work.target.kind==fx::icc::Kind::Print;
+        egui::ComboBox::from_id_salt("develop-format").width(127.).selected_text(if print.cmyk{"CMYK TIFF 16 位"}else{label(*format)}).show_ui(ui,|ui|{
+            for f in [Format::Png,Format::Tiff]{
+                if ui.selectable_label(!print.cmyk&&*format==f,label(f)).clicked(){*format=f;print.cmyk=false}
+            }
+            if ui.add_enabled(press,egui::Button::new("CMYK TIFF 16 位").selected(print.cmyk))
+                .on_hover_text("请先在分色面板导入双向 CMYK ICC").clicked(){print.cmyk=true}
         });
         if ui.add_enabled(ready,egui::Button::new("导出…")).on_hover_text("导出显影结果，不含预览叠加").clicked(){
-            *request=Some(RequestKind::Image(*format))
+            *request=Some(if print.cmyk&&press{RequestKind::Separate}else{RequestKind::Image(*format)})
         }
     }
 }

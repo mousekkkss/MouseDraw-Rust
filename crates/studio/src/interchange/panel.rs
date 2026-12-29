@@ -95,7 +95,9 @@ pub(super) fn preferences(ctx:&Context,p:&mut Preferences)->Decision{
             ui.label("快速导出与默认设置");
             choose_format(ui,&mut p.settings,true);
             options(ui,&mut p.settings,Depth::Sixteen);
+            let embed=p.settings.embed;
             labels(ui,&mut p.settings);
+            p.pin_embed|=embed!=p.settings.embed;
             ui.checkbox(&mut p.library,"保存到当前工程目录");
             ui.small("设置仅保存在本设备。快速导出使用原始画布尺寸。");
         });
@@ -131,8 +133,7 @@ impl Form{
         let web=id=="exportWeb";
         let batch=id=="batchExport";
         let layers=matches!(id,"exportLayers"|"exportLayer");
-        let mut settings=if web{Settings::web()}else{prefs.settings.clone()};
-        if !web&&doc.assets.contains_key(mousedraw_interchange::ICC_KEY){settings.embed=true;}
+        let settings=if web{Settings::web()}else{prefs.for_document(doc).settings};
         let mut selected=d.selected_layers();
         if id=="exportLayer"{selected=vec![doc.active];}
         selected.retain(|&id|doc.layer(id).is_some_and(selectable));

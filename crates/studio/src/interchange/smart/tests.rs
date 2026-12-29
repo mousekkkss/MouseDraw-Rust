@@ -1,0 +1,148 @@
+use super::*;
+use mousedraw_canvas::Editor;
+
+const CAP:usize=64<<20;
+fn scene(red:u16)->Document{
+    let mut doc=Document::new(18,13,Depth::Sixteen).unwrap();
+    doc.paper=None;
+    doc.active_mut().pixels.row_mut(2,1,18)[0]=[red,5432,1,65535];
+    doc
+}
+fn desk(root:PathBuf)->(Desk,u64){
+    let mut d=Desk::new(root,false,None);
+    d.gallery.open=false;
+    let ctx=Work::standalone();
+    let mut host=scene(5);
+    let input=smart::Source::from_document(scene(901),"Study",CAP,&ctx).unwrap();
+    let id=smart::place(&mut host,input,smart::Fit::Actual,false,CAP,&ctx).unwrap();
+    d.editor=Editor::new(host);
+    d.projects.delay_ms=3500;
+    (d,id)
+}
+fn ink(d:&mut Desk,red:u16){
+    d.editor.edit("合成笔画",|doc|{
+        doc.active_mut().pixels.row_mut(2,1,18)[0]=[red,5432,1,65535];
+        Ok(())
+    }).unwrap();
+}
+fn red(doc:&Document)->u16{doc.active_layer().pixels.pixel(2,1)[0]}
+fn until(d:&mut Desk,ready:impl Fn(&Desk)->bool){
+    let start=Instant::now();
+    loop{
+        d.tick_interchange();
+        d.tick_projects();
+        assert_eq!(d.interchange.problem,None);
+        if ready(d){return;}
+        assert!(start.elapsed()<Duration::from_secs(20),"{} {:?}",d.message,d.projects.current.io.warning());
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+#[test]
+fn nested_edits_only_clean_after_the_containing_file_is_saved(){
+    let root=tempfile::tempdir().unwrap();
+    let (mut d,id)=desk(root.path().to_owned());
+    let main=d.projects.current.key;
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    let child=d.projects.current.key;
+    assert_ne!(child,main);
+    assert!(d.interchange.smart_tab(main));
+    assert!(d.projects.current.io.embedded);
+    assert!(d.projects.current.path.is_none());
+    assert_eq!(red(d.editor.doc()),901);
+    ink(&mut d,2307);
+    let log=d.projects.current.io.log_path.clone();
+    until(&mut d,|d|!d.projects.current.io.busy()&&log.exists());
+    assert_eq!(red(&mousedraw_mds::load(&log,&Work::standalone()).unwrap().0),2307);
+    assert!(d.editor.unsaved());
+    assert!(d.smart_save());
+    until(&mut d,|d|!d.interchange.busy()&&!d.editor.unsaved()&&!d.projects.current.io.busy()&&!log.exists());
+    let path=d.projects.tabs.iter().find(|t|t.file.key==main).unwrap().file.path.clone().unwrap();
+    let saved=mousedraw_mds::load(&path,&Work::standalone()).unwrap().0;
+    assert_eq!(red(&saved),2307);
+    assert_eq!(red(&smart::source(&saved,id,CAP,&Work::standalone()).unwrap().doc),2307);
+    assert!(d.projects.current.path.is_none());
+    ink(&mut d,4911);
+    assert!(d.smart_back());
+    until(&mut d,|d|!d.interchange.busy()&&d.projects.current.key==main);
+    assert_eq!(red(d.editor.doc()),4911);
+    assert!(!d.interchange.smart_tab(main));
+    assert!(!d.interchange.smart_child(child));
+    assert_eq!(d.editor.history().count(),1);
+    assert!(d.editor.undo());
+    assert_eq!(red(d.editor.doc()),901);
+    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().flatten()
+        .filter(|f|f.path().extension().is_some_and(|x|x=="mds")).count(),1);
+}
+#[test]
+fn a_changed_parent_cannot_be_overwritten_by_the_child_or_by_a_late_job(){
+    let (mut d,_)=desk(PathBuf::new());
+    let parent=d.projects.current.key;
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    ink(&mut d,65213);
+    assert!(d.smart_save());
+    d.project_editor(parent).unwrap().add_layer().unwrap();
+    let after=d.project_editor(parent).unwrap().revision();
+    let start=Instant::now();
+    while d.interchange.busy(){
+        d.tick_interchange();
+        assert!(start.elapsed()<Duration::from_secs(15));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert!(d.interchange.problem.as_deref().unwrap().contains("上一级"));
+    assert_eq!(d.project_editor(parent).unwrap().revision(),after);
+    assert_eq!(red(d.editor.doc()),65213);
+    assert!(d.editor.unsaved());
+}
+#[test]
+fn discard_after_idle_update_restores_the_parent(){
+    let (mut d,_)=desk(PathBuf::new());
+    let parent=d.projects.current.key;
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    ink(&mut d,501);
+    d.tick_interchange();d.now+=5.;
+    until(&mut d,|d|!d.interchange.busy()&&!d.editor.unsaved());
+    assert_eq!(red(d.project_editor(parent).unwrap().doc()),501);
+    let mut state=std::mem::take(&mut d.interchange);
+    state.smart.sessions.request(&mut d,Intent::Discard).unwrap();
+    d.interchange=state;
+    until(&mut d,|d|d.projects.current.key==parent);
+    assert_eq!(red(d.editor.doc()),901);
+}
+#[test]
+fn old_picker_never_grants_access_and_cancel_keeps_the_original(){
+    let (mut d,_)=desk(PathBuf::new());
+    d.delivery("placeLinked");
+    assert!(matches!(d.requests.pop(),Some(Request::Open)));
+    d.editor.add_layer().unwrap();
+    assert!(d.interchange_open(Some(PathBuf::from("untouched.png"))));
+    assert_eq!(d.interchange.problem.as_deref(),Some(CHANGED));
+    assert!(d.interchange_back());
+    d.delivery("placeEmbedded");
+    assert!(d.interchange_open(None));
+    assert!(!d.interchange.modal()&&d.interchange.smart.grants.is_empty());
+}
+#[test]
+fn a_link_update_needs_a_fresh_grant_and_original_exports_never_overwrite(){
+    let dir=tempfile::tempdir().unwrap();
+    let destination=dir.path().join("item.png");
+    publish(&destination,&[9,5],&Work::standalone()).unwrap();
+    assert!(publish(&destination,&[0],&Work::standalone()).is_err());
+    assert_eq!(std::fs::read(&destination).unwrap(),[9,5]);
+    assert!(file(Path::new("relative.png")).is_err());
+    let (mut d,_)=desk(PathBuf::new());
+    d.editor.edit("模拟重新打开的链接对象",|doc|{
+        let layer=doc.active_mut();
+        let key=mousedraw_canvas::effect::SMART;
+        let mut item:smart::Object=serde_json::from_str(&layer.metadata[key]).unwrap();
+        item.linked=true;
+        layer.metadata.insert(key.into(),serde_json::to_string(&item).unwrap().into());
+        Ok(())
+    }).unwrap();
+    d.delivery("smartUpdate");
+    assert!(matches!(&d.interchange.smart.prompt,Some(Prompt{dialog:Dialog::Update(None),..})));
+    assert!(d.interchange_back());
+    assert!(!d.interchange.busy());
+}

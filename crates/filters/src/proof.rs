@@ -139,11 +139,12 @@ fn shrink_mask(m:&Mask,from:Coord,to:Coord,ctx:&Context)->Result<Mask,String>{
     }
     Ok(Mask::Coverage(reduced))
 }
-fn display(size:Coord,t:&Tiles)->Vec<[u8;4]>{
+fn display(size:Coord,t:&Tiles)->Vec<[u8;4]>{display_as(size,t,None)}
+fn display_as(size:Coord,t:&Tiles,table:Option<&crate::icc::Lut>)->Vec<[u8;4]>{
     let mut out=Vec::with_capacity((size[0]*size[1]) as usize);
     for y in 0..size[1]{
         for x in (0..size[0]).step_by(SIDE){
-            out.extend(t.row(x,y,size[0]).iter().copied().map(rgba8))
+            out.extend(t.row(x,y,size[0]).iter().copied().map(|p|rgba8(crate::icc::lookup(table,p))))
         }
     }
     out
@@ -202,6 +203,9 @@ impl Preview{
         crate::study::sample(&self.cached,self.target,uv)
     }
     pub fn render_mask(&mut self,j:&Job,edited:usize,overlay:Option<usize>,ctx:&Context)->Result<Proof,String>{
+        self.render_display(j,edited,overlay,None,ctx)
+    }
+    pub fn render_display(&mut self,j:&Job,edited:usize,overlay:Option<usize>,table:Option<&crate::icc::Lut>,ctx:&Context)->Result<Proof,String>{
         ctx.checkpoint()?;
         if !self.accepts(j)||j.steps.len()>crate::STEPS{return Err(super::CHANGED.into())}
         let prefix=edited.min(j.steps.len());
@@ -229,6 +233,6 @@ impl Preview{
             image=crate::spatial::develop_overlay(&self.cached,&image,self.target,mask,ctx)?;
         }
         let source=if j.steps.get(edited).is_some_and(|s|matches!(s.op,crate::Op::Develop(_))){&self.cached}else{&self.original};
-        Ok(Proof{size:self.target,before:display(self.target,source),after:display(self.target,&image)})
+        Ok(Proof{size:self.target,before:display_as(self.target,source,table),after:display_as(self.target,&image,table)})
     }
 }

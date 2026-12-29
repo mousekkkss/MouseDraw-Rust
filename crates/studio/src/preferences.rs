@@ -22,6 +22,8 @@ struct State {
     #[serde(default)]
     paths:crate::paths::Preferences,
     #[serde(default)]
+    aids:crate::guides::Preferences,
+    #[serde(default)]
     selection:crate::selection::Preferences,
     #[serde(default)]
     shell: Option<crate::shell::Options>,
@@ -127,6 +129,7 @@ impl Desk {
             self.selections.restore_preferences(state.selection.clone());
             self.geometry.settings=state.geometry;
             self.paths.restore_preferences(state.paths.clone());
+            self.aids.restore_preferences(state.aids.clone());
             if let Some(layout) = &state.dock {
                 self.dock.layout = layout.clone().validated();
             }
@@ -194,6 +197,7 @@ impl Desk {
                 && self.selections.matches_preferences(&s.selection)
                 && self.geometry.settings==s.geometry
                 && self.paths.preferences()==&s.paths
+                && self.aids.preferences()==&s.aids
                 && s.dock.as_ref() == Some(&self.dock.layout)
                 && s.shell.as_ref() == Some(&self.shell.options)
                 && s.budget.as_ref() == Some(&self.resources.limits)
@@ -228,6 +232,7 @@ impl Desk {
         let next = State {
             geometry:self.geometry.settings,
             paths:self.paths.preferences().clone(),
+            aids:self.aids.preferences().clone(),
             selection:self.selections.preferences(),
             shell: Some(self.shell.options.clone()),
             dock: Some(self.dock.layout.clone()),

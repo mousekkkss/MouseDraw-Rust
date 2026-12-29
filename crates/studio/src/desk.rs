@@ -26,6 +26,7 @@ pub struct Desk {
     pub typography:crate::typography::Typography,
     pub geometry:crate::geometry::Geometry,
     pub paths:crate::paths::Paths,
+    pub aids:crate::guides::Guides,
     pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
@@ -111,6 +112,7 @@ impl Desk {
             typography:Default::default(),
             geometry:Default::default(),
             paths:Default::default(),
+            aids:Default::default(),
             edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
@@ -195,7 +197,7 @@ impl Desk {
         &mut self.brushes[slot(self.tool)]
     }
     pub fn select_tool(&mut self, t: Tool) {
-        if !self.geometry_finish()||!self.paths_finish(){return;}
+        if !self.geometry_finish()||!self.paths_finish()||!self.guides_finish(){return;}
         if self.input.contact.is_none() {
             self.selection_tool_reset();
             self.tool = t;
@@ -205,6 +207,7 @@ impl Desk {
     pub fn interrupt(&mut self) {
         self.geometry_interrupt();
         self.paths_interrupt();
+        self.guides_interrupt();
         self.selection_interrupt();
         self.cancel_layer_drag();
         self.cancel_split_gesture();
@@ -325,7 +328,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
-                if self.geometry_cancel()||self.paths_cancel(){return;}
+                if self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -437,6 +440,7 @@ impl Desk {
         self.tick_edits();
         self.tick_geometry();
         self.tick_paths();
+        self.tick_guides();
         self.tick_projects();
         self.tick_tabs();
         self.tick_colors();

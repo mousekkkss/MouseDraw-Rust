@@ -401,6 +401,7 @@ fn offscreen_draw_and_readback() {
         ("develop-portrait",true,768,1112),
         ("shape-library",false,1472,880),
         ("path-panel",true,768,1112),
+        ("guide-panel",true,768,1112),
         ("transform-desktop",false,1536,876),
         ("transform-portrait",true,768,1112),
         ("warp-grid",false,1408,840),
@@ -513,6 +514,7 @@ fn offscreen_draw_and_readback() {
             "develop"|"develop-portrait"=>{assert!(d.run_command(287));}
             "shape-library"=>{assert!(d.run_command(106));}
             "path-panel"=>{assert!(d.run_command(413));}
+            "guide-panel"=>{assert!(d.run_command(230));}
             "transform-desktop"|"transform-portrait"=>d.geometry_example(45),
             "warp-grid"=>d.geometry_example(49),
             "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}

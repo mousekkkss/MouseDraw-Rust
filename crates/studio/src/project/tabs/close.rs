@@ -23,6 +23,7 @@ pub(super) struct Batch {
     keys: VecDeque<u64>,
     step: Step,
     keep: Option<u64>,
+    exit_after: bool,
     verifying: Option<Verification>,
 }
 impl Desk {
@@ -30,7 +31,7 @@ impl Desk {
     // Check both that invariant and the saved file before dropping a spool.
     fn parked_commit(&self, id: u64) -> Option<(PathBuf, Stamp)> {
         let p = &self.projects;
-        if self.lan.sharing(id)
+        if self.lan.sharing(id) || self.interchange.smart_tab(id)
             || p.activate.is_some()
             || p.tabs_ui.visible_key() == Some(id)
             || p.picking.is_some()
@@ -50,6 +51,16 @@ impl Desk {
         }
         Some((tab.file.path.clone()?, tab.file.base.clone()?))
     }
+    pub(in crate::project) fn close_embedded_first(&mut self)->bool{
+        let keys:Vec<_>=self.projects.tabs.iter().map(|t|t.file.key)
+            .chain([self.projects.current.key]).filter(|&k|self.interchange.smart_child(k)).collect();
+        if keys.is_empty(){return false;}
+        if self.projects.tabs_ui.close.is_none(){
+            self.close_projects(keys);
+            if let Some(batch)=self.projects.tabs_ui.close.as_mut(){batch.exit_after=true;batch.keep=None;}
+        }
+        true
+    }
     pub(super) fn close_projects(&mut self, mut keys: Vec<u64>) {
         if self.tab_interaction_locked() {
             return;
@@ -66,11 +77,12 @@ impl Desk {
         // Ask the collaboration participant first, before any other project
         // is removed. Never infer permission from the absence of local edits.
         let shared = self.lan.key();
-        keys.sort_by_key(|k| (Some(*k) != shared, *k == active));
+        keys.sort_by_key(|k| (std::cmp::Reverse(self.interchange.smart_depth(*k)),Some(*k) != shared,*k == active));
         let keep = (!keys.contains(&active)).then_some(active);
         self.projects.tabs_ui.close = Some(Batch {
             keys: keys.into(),
             step: Step::Ready,
+            exit_after:false,
             keep,
             verifying: None,
         });
@@ -100,12 +112,14 @@ impl Desk {
             batch.step = Step::Ready;
         }
         let Some(&id) = batch.keys.front() else {
+            if batch.exit_after{self.prompt_close(true);return;}
             if let Some(keep) = batch.keep.filter(|&k| k != current && present(k)) {
                 self.choose_tab(keep);
             }
             return;
         };
-        if self.close || self.lan.open || p.closing.is_some() || p.leaving.is_some() {
+        if self.close || self.lan.open || p.closing.is_some() || p.leaving.is_some()
+            ||self.interchange.modal()||self.interchange.busy(){
             self.projects.tabs_ui.close = Some(batch);
             return;
         }

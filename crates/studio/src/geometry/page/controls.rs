@@ -243,8 +243,8 @@ impl Page{
                             if self.m.kind!=Kind::Resize&&icon(ui,Icon::Magnet,"磁力吸附",self.snap,side).clicked(){self.snap=!self.snap;}
                             if self.m.kind!=Kind::Canvas&&icon(ui,Icon::ArrowLeftRight,"交换宽高",false,side).clicked(){self.m.swap();}
                             if self.m.kind.frame(){
-                                if icon(ui,Icon::SquareDashed,"重新框选",self.draw,side).clicked(){self.draw=!self.draw;self.hand=false;}
-                                if icon(ui,Icon::Grid3x3,"切换构图线   O",self.m.grid!=6,side).clicked(){self.m.grid=(self.m.grid+1)%GRIDS.len();}
+                                if icon(ui,Icon::Scan,"重新框选",self.draw,side).clicked(){self.draw=!self.draw;self.hand=false;}
+                                if icon(ui,Icon::Grid2X2,"切换构图线   O",self.m.grid!=6,side).clicked(){self.m.grid=(self.m.grid+1)%GRIDS.len();}
                             }
                         }
                         if icon(ui,Icon::RotateCcw,"重置",false,side).clicked(){self.m=Model::new(self.m.kind,d.editor.doc());self.fit=true;}

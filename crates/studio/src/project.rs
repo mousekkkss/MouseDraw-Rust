@@ -4,6 +4,7 @@ mod load;
 mod panel;
 mod save;
 mod sleep;
+mod smart;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -254,6 +255,7 @@ impl Desk {
     }
     pub fn project_copy(&mut self, legacy: bool, change_path: bool) {
         if !self.selection_finish(){return;}
+        let change_path=change_path&&!self.interchange.smart_child(self.projects.current.key);
         if self.projects.picking.is_some() {
             return;
         }
@@ -298,12 +300,23 @@ impl Desk {
     }
     pub fn save_project(&mut self) {
         if !self.selection_finish(){return;}
+        if self.smart_save(){return;}
         self.projects.current.io.request(Destination::Library);
         self.context.request_repaint();
     }
     pub fn prompt_close(&mut self, all: bool) {
         if !self.selection_finish(){return;}
         self.finish_ink();
+        if all {
+            if self.close_embedded_first(){return;}
+        }else{
+            if let Some(key)=self.interchange.smart_descendant(self.projects.current.key){
+                self.choose_tab(key);
+                self.message="请先完成内部原稿编辑，再关闭原工程".into();
+                return;
+            }
+            if self.smart_back(){return;}
+        }
         if self
             .lan
             .confirm_before_close(self.projects.current.key, all)
@@ -330,7 +343,7 @@ impl Desk {
         } else {
             self.projects.current.io.busy()
         };
-        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy(){
+        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy()||self.aids.busy(){
             self.context
                 .request_repaint_after(Duration::from_millis(32));
             return;

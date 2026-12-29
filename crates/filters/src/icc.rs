@@ -7,6 +7,8 @@ use moxcms::{ColorProfile,DataColorSpace,Layout,RenderingIntent,TransformOptions
 use serde::{Deserialize,Serialize};
 use std::sync::Arc;
 mod engine;
+mod tiff;
+pub use tiff::write_cmyk;
 mod convert;
 pub use convert::{convert,working_bytes,issue,preview,Image,Sample,PreviewColors};
 pub use engine::{display_lut,lookup,Separation};

@@ -70,3 +70,25 @@ fn region_export_binds_rectangles_to_the_form_and_checks_dimensions(){
     d.export_regions(vec![("bad".into(),[0,0,0,1])]);
     assert!(d.interchange.problem.is_some());
 }
+
+#[test]
+fn icc_defaults_are_read_once_and_explicit_user_choices_have_priority(){
+    let mut d=Desk::new(PathBuf::new(),false,None);
+    d.editor.edit("设置颜色配置",|doc|{
+        doc.metadata.insert(mousedraw_filters::icc::SETTINGS.into(),r#"{"embed":true,"intent":1}"#.into());
+        Ok(())
+    }).unwrap();
+    d.delivery("exportSettings");
+    assert!(d.interchange.defaults.as_ref().unwrap().settings.embed);
+    d.interchange_back();
+    d.delivery("export");
+    let f=d.interchange.form.as_mut().unwrap();
+    assert!(f.recipe.settings.embed);
+    f.recipe.settings.embed=false;
+    assert!(!f.plan(d.editor.doc()).unwrap().item(d.editor.doc(),0,&Work::standalone()).unwrap().settings.embed);
+    d.interchange_back();
+    d.interchange.prefs.pin_embed=true;
+    d.interchange.prefs.settings.embed=false;
+    d.delivery("export");
+    assert!(!d.interchange.form.as_ref().unwrap().recipe.settings.embed);
+}

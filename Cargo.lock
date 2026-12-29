@@ -1723,8 +1723,10 @@ name = "mousedraw-edits"
 version = "1.0.0-alpha.1"
 dependencies = [
  "mousedraw-canvas",
+ "mousedraw-guides",
  "mousedraw-mds",
  "mousedraw-paths",
+ "mousedraw-smart",
  "mousedraw-typography",
  "mousedraw-workset",
  "serde",
@@ -1758,6 +1760,7 @@ dependencies = [
  "mousedraw-canvas",
  "mousedraw-tone",
  "mousedraw-workset",
+ "moxcms",
  "serde",
  "serde_json",
 ]
@@ -1781,6 +1784,17 @@ dependencies = [
  "tiny-skia",
  "windows-sys 0.59.0",
  "zip",
+]
+
+[[package]]
+name = "mousedraw-guides"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-paths",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1934,6 +1948,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-smart"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-filters",
+ "mousedraw-interchange",
+ "mousedraw-mds",
+ "mousedraw-output",
+ "mousedraw-paths",
+ "mousedraw-typography",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "mousedraw-studio"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1952,6 +1984,7 @@ dependencies = [
  "mousedraw-exchange",
  "mousedraw-filters",
  "mousedraw-gallery",
+ "mousedraw-guides",
  "mousedraw-ink",
  "mousedraw-interchange",
  "mousedraw-legacy",
@@ -1962,6 +1995,7 @@ dependencies = [
  "mousedraw-preview",
  "mousedraw-psd",
  "mousedraw-selection",
+ "mousedraw-smart",
  "mousedraw-tone",
  "mousedraw-typography",
  "mousedraw-wire",
