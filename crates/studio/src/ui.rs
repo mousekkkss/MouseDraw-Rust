@@ -372,7 +372,7 @@ impl Desk {
             self.command_menu(ui, [209, 210, 211, 212, 213, 214, 215, 217, 235, 238])
         });
         ui.separator();
-        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 0, 313, 314]);
+        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 267, 0, 313, 314]);
         self.symmetry(ui);
         ui.separator();
         if ui.button("素材库").clicked() {
@@ -468,6 +468,7 @@ impl Desk {
         self.filter_windows(ctx);
         self.edit_ui(ctx);
         self.interchange_ui(ctx);
+        self.typography_ui(ctx);
         self.pickup_ring(ctx);
     }
 }

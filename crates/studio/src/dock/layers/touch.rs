@@ -365,7 +365,11 @@ impl LayerPanel {
                             } else if !strip && pt.is_some_and(|p| p.x >= eye.left() - 50.) {
                                 self.run(desk, Action::Options);
                             } else if response.double_clicked() && !strip {
-                                self.run(desk, Action::Rename);
+                                if crate::typography::is_text(desk.editor.doc().active_layer()){
+                                    desk.edit_text(id);
+                                }else if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()){
+                                    desk.edit_adjustment();
+                                }else{self.run(desk, Action::Rename);}
                             }
                         }
                     }

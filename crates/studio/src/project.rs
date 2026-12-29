@@ -330,7 +330,7 @@ impl Desk {
         } else {
             self.projects.current.io.busy()
         };
-        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() {
+        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() {
             self.context
                 .request_repaint_after(Duration::from_millis(32));
             return;

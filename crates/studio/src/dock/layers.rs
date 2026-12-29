@@ -569,6 +569,10 @@ impl LayerPanel {
             }
         }
         desk.command_menu(ui,[112]);
+        if crate::typography::is_text(desk.editor.doc().active_layer()){
+            if command(ui,"编辑文字…",true){desk.edit_text(desk.editor.doc().active);}
+            desk.command_menu(ui,[137]);
+        }
         if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()) && command(ui,"编辑调整图层…",true){
             desk.edit_adjustment();
         }
@@ -1322,7 +1326,9 @@ impl LayerPanel {
                     desk.editor.edit_mask(hit_mask);
                 }
                 if body.double_clicked() && !hit_mask && !hit_folder {
-                    if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()){
+                    if crate::typography::is_text(desk.editor.doc().active_layer()){
+                        desk.edit_text(id);
+                    }else if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()){
                         desk.edit_adjustment();
                     }else{
                         self.run(desk, Action::Rename);

@@ -39,7 +39,13 @@ pub struct Rendering{pub pixels:Tiles,pub metrics:Metrics}
 struct Mapper<'a>{t:&'a Spec,frame:[f32;4],view:Viewport}
 impl Mapper<'_>{
     fn map(self,point:Point)->Point{
-        (self.t.world(self.t.warp.map(point,self.frame))-self.view.origin)*self.view.scale
+        // Stroke expansion, join selection and warp subdivision must all use
+        // identical coordinates for a full document and any cropped viewport.
+        // Apply the camera translation only in the final page transform.
+        self.t.world(self.t.warp.map(point,self.frame))*self.view.scale
+    }
+    fn offset(self)->Point{
+        self.view.origin*self.view.scale
     }
 }
 
@@ -160,6 +166,8 @@ impl Grid<'_>{
         let mut ext=self.bounds.unwrap_or([x,y,r,s]);
         ext=[ext[0].min(x),ext[1].min(y),ext[2].max(r),ext[3].max(s)];
         self.bounds=Some(ext);
+        let origin=self.map.offset();
+        let (x,y,r,s)=(x-origin.x,y-origin.y,r-origin.x,s-origin.y);
         let [w,h]=self.map.view.size;
         if x>=w as f32||y>=h as f32||r<=0.||s<=0.{return Ok(());}
         if (r-x).max(s-y)>1048576.{return Err(LIMIT.into());}
@@ -205,7 +213,7 @@ impl Grid<'_>{
     }
     fn ink(&self)->Option<[f32;4]>{
         let view=self.map.view;
-        self.bounds.map(|[a,b,c,d]|[a/view.scale+view.origin.x,b/view.scale+view.origin.y,(c-a)/view.scale,(d-b)/view.scale])
+        self.bounds.map(|[a,b,c,d]|[a/view.scale,b/view.scale,(c-a)/view.scale,(d-b)/view.scale])
     }
     fn clipping(&self,budget:&mut Budget<'_>)->Result<Option<sk::Path>>{
         let t=self.map.t;
@@ -233,7 +241,8 @@ impl Grid<'_>{
             let w=EDGE.min(view.size[0]-x) as usize;
             let h=EDGE.min(view.size[1]-y) as usize;
             let n=factor as f32;
-            let transform=sk::Transform::from_row(n,0.,0.,n,-(x as f32)*n,-(y as f32)*n);
+            let origin=self.map.offset();
+            let transform=sk::Transform::from_row(n,0.,0.,n,-(origin.x+x as f32)*n,-(origin.y+y as f32)*n);
             let mask=if let Some(frame)=&clip{
                 let mut mask=sk::Mask::new(side,side).ok_or(LIMIT)?;
                 mask.fill_path(frame,sk::FillRule::Winding,true,transform);

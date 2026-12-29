@@ -46,7 +46,7 @@ fn command_mode(code: u16) -> Option<PaintMode> {
 impl Desk {
     pub fn supports_command(&self, code: u16) -> bool {
         Self::tabs_supports(code)
-            || matches!(code,3|9|10)
+            || matches!(code,3|9|10|137|267)
             || Self::selection_supports(code)
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
@@ -201,6 +201,16 @@ impl Desk {
             240 => self.choose_layout(Mode::Float),
             241 => self.choose_layout(Mode::Sketch),
             242 => self.choose_layout(Mode::Desktop),
+            137=>{
+                let doc=self.editor.doc();
+                if crate::typography::is_text(doc.active_layer()){self.rasterize_text(doc.active);}
+                else{self.message="请选择可栅格化的图层".into();}
+            }
+            267=>{
+                if !self.selection_finish(){return false;}
+                self.finish_ink();self.selection_tool_reset();self.input.clear_tools();
+                self.input.extra=Some(267);self.shell.chooser=false;
+            }
             259 => self.select_tool(Tool::Brush),
             260 => self.select_tool(Tool::Eraser),
             261 | 262 | 263 | 266 => {

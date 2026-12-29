@@ -62,6 +62,7 @@ impl Desk {
             && !self.edits.modal()
             && !self.selections.modal()
             && !self.interchange.modal()
+            && !self.typography.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -92,7 +93,7 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape && !*repeat {
-            if self.cancel_edit() || self.cancel_filter() || self.interchange_back(){return true;}
+            if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
@@ -129,6 +130,7 @@ impl Desk {
             || self.edits.modal()
             || self.selections.modal()
             || self.interchange.modal()
+            || self.typography.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()
@@ -289,6 +291,11 @@ impl Desk {
             return;
         }
         if self.selection_captured() && self.selection_pointer(p,pos){return;}
+        if self.typography.modal(){
+            self.typography.pointer(p,self.ppp);
+            self.send_ui_pointer(p,pos);
+            return;
+        }
         if self.interchange.modal(){
             self.interchange.pointer(p,self.ppp);
             self.send_ui_pointer(p,pos);
@@ -515,6 +522,17 @@ impl Desk {
                 self.view.gesture(centre, centre, 1., -self.view.radians);
             } else {
                 self.input.turn = Some((p.id, centre, (pos - centre).angle(), self.view.radians));
+            }
+            return;
+        }
+        if self.input.extra==Some(267){
+            if self.view.hit(pos){
+                let at=self.view.document(pos);
+                let doc=self.editor.doc();
+                let layer=doc.active_layer();
+                if crate::typography::is_text(layer)&&layer.pixels.pixel(at.x as u32,at.y as u32)[3]>0{
+                    self.edit_text(layer.id);
+                }else{self.add_text([at.x,at.y]);}
             }
             return;
         }

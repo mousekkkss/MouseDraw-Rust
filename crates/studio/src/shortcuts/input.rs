@@ -93,6 +93,7 @@ impl Desk {
             || self.edits.modal()
             || self.selections.modal()
             || self.interchange.modal()
+            || self.typography.modal()
             || self.projects.modal()
             || self.close
             || self.catalogue.studio
@@ -174,6 +175,9 @@ impl Desk {
                 modifiers,
                 ..
             } => {
+                if *pressed&&!self.shortcuts.keys.composing&&self.typography.modal()&&self.typography_key(*key,*modifiers){
+                    return true;
+                }
                 let name = format!("{:?}", physical_key.unwrap_or(*key));
                 if self.shortcut_key(&name, *pressed, *repeat, *modifiers) {
                     return true;

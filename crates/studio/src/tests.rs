@@ -390,6 +390,8 @@ fn offscreen_draw_and_readback() {
         ("adjustment",false,1280,800),
         ("export-workbench",false,1472,880),
         ("export-portrait",true,768,1112),
+        ("type-desktop",false,1472,880),
+        ("type-portrait",true,768,1112),
     ] {
         let mut d = desk(android, [w, h]);
         if name.starts_with("sketch") {
@@ -484,6 +486,7 @@ fn offscreen_draw_and_readback() {
             "filter-workbench"|"filter-portrait"=>{assert!(d.run_command(319));}
             "adjustment"=>{assert!(d.run_command(79));}
             "export-workbench"|"export-portrait"=>{assert!(d.run_command(9));}
+            "type-desktop"|"type-portrait"=>d.typography_example(),
             "sketch-colors" => {
                 d.dock.color_page(373);
                 d.shell.palette = true;

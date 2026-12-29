@@ -23,6 +23,7 @@ pub struct Desk {
     pub filters: crate::filters::Filters,
     pub selections:crate::selection::Selections,
     pub interchange:crate::interchange::Interchange,
+    pub typography:crate::typography::Typography,
     pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
@@ -105,6 +106,7 @@ impl Desk {
             filters: Default::default(),
             selections:Default::default(),
             interchange:Default::default(),
+            typography:Default::default(),
             edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
@@ -167,6 +169,7 @@ impl Desk {
         self.filters.reset_graphics();
         self.selections.release_textures();
         self.interchange.reset_graphics();
+        self.typography.reset_graphics();
         self.materials.reset_graphics();
         self.shell.cursor = None;
         self.shell.hot = None;
@@ -298,6 +301,7 @@ impl Desk {
                 self.projects.tabs_ui.release_textures();
                 self.gallery.release_textures();
                 self.materials.reset_graphics();
+                self.typography.reset_graphics();
                 self.dock.release_textures();
                 self.catalogue.reset_graphics();
                 self.projection = Projection::default();
@@ -311,7 +315,7 @@ impl Desk {
             }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
-                if self.cancel_edit() || self.cancel_filter() || self.interchange_back(){return;}
+                if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -346,6 +350,9 @@ impl Desk {
                 }
             }
             Event::Status(msg) => self.message = msg,
+            Event::Open(ref path) if self.typography_open(Some(path.clone())) => {}
+            Event::SavePath(ref path) if self.typography_save(path.clone()) => {}
+            Event::OpenCancelled if self.typography_open(None)||self.typography_save(None)=>{}
             Event::Open(ref path) if self.interchange_open(Some(path.clone())) => {}
             Event::SavePath(ref path) if self.interchange_save(path.clone()) => {}
             Event::OpenCancelled if self.interchange_open(None)||self.interchange_save(None)=>{}
@@ -416,6 +423,7 @@ impl Desk {
         self.tick_lan();
         self.tick_selection();
         self.tick_interchange();
+        self.tick_typography();
         self.tick_edits();
         self.tick_projects();
         self.tick_tabs();

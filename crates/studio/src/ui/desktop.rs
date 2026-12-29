@@ -355,6 +355,16 @@ impl Desk {
                 self.selection_options(ui);
                 return;
             }
+            if self.input.extra==Some(267){
+                if ui.button("添加文字").clicked(){
+                    let p=self.view.document(self.view.rect.center());self.add_text([p.x,p.y]);
+                }
+                if crate::typography::is_text(self.editor.doc().active_layer()){
+                    if ui.button("编辑文字…").clicked(){self.edit_text(self.editor.doc().active);}
+                    if ui.button("栅格化图层").clicked(){self.run_command(137);}
+                }
+                return;
+            }
             if self.input.picker {
                 self.pick_options(ui);
                 ui.checkbox(&mut self.input.pick_background, "取样为背景色");
