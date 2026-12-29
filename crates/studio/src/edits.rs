@@ -52,6 +52,7 @@ pub(crate) struct Edits{
 }
 impl Edits{
     pub fn busy(&self)->bool{self.pending.is_some()}
+    pub(crate) fn clipboard(&self)->Option<&Clipboard>{self.clip.as_ref()}
     pub fn modal(&self)->bool{self.busy()||self.dialog.is_some()}
 }
 

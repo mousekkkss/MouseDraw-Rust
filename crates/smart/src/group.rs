@@ -39,15 +39,24 @@ fn carry_outer(inner:&mut Layer,outer:&mut Layer)->Result<()>{
     if let Some(base)=inner.metadata.remove(vector_mask::BASE){
         outer.metadata.insert(vector_mask::BASE.into(),base);
     }
-    if let Some(row)=inner.metadata.get(paths::ROW).filter(|s|s.contains("\"vectorMask\"")){
+    for role in ["vector","mask"]{
+        let key=format!("{}{role}",canvas::history::comps::EDGE_PREFIX);
+        if let Some(link)=inner.metadata.remove(&key){outer.metadata.insert(key,link);}
+    }
+    if let Some(row)=inner.metadata.get(paths::ROW){
         let mut json:Value=serde_json::from_str(row).map_err(|_|BAD)?;
         let entries=json.as_object_mut().ok_or(BAD)?;
         let mut mask=serde_json::Map::new();
-        for k in ["vectorMask","vectorMaskEnabled","vectorMaskLinked","vectorMaskDensity","vectorMaskFeather"]{
+        for k in ["vectorMask","vectorMaskEnabled","vectorMaskLinked","vectorMaskDensity","vectorMaskFeather",
+            "maskOrigin","maskFeather","compOrigin","id","style"]{
             if let Some(value)=entries.remove(k){mask.insert(k.to_owned(),value);}
         }
-        inner.metadata.insert(paths::ROW.into(),json.to_string().into());
-        outer.metadata.insert(paths::ROW.into(),Value::Object(mask).to_string().into());
+        if let Some(id)=entries.get("mouseDrawRustV1").and_then(|v|v.get("id")).cloned(){
+            mask.insert("mouseDrawRustV1".into(),serde_json::json!({"id":id}));
+        }
+        if entries.is_empty(){inner.metadata.remove(paths::ROW);}
+        else{inner.metadata.insert(paths::ROW.into(),json.to_string().into());}
+        if !mask.is_empty(){outer.metadata.insert(paths::ROW.into(),Value::Object(mask).to_string().into());}
     }
     Ok(())
 }
@@ -161,6 +170,8 @@ fn project_scene(d:&mut Document,target:Coord,depth:Depth,m:Matrix,free:&mut usi
         *plane=project::plane(plane,old,target,Depth::Sixteen,m,base,free,ctx)?;
     }
     [d.width,d.height]=target;d.depth=depth;
+    let charge=comps::remap_edges(d,old,m.0,*free,ctx)?;
+    *free=free.checked_sub(charge).ok_or(LIMIT)?;
     Ok(())
 }
 /// Expand into a real group. Preserve a hidden instance below it for any
@@ -173,6 +184,11 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     let src=source(&next,id,budget,ctx)?;
     let mut free=budget.checked_sub(memory(&src.doc)).ok_or(LIMIT)?;
     let mut scene=src.into_document();
+    if let Some(id)=item.variant{
+        let catalog=canvas::history::comps::Book::load(&scene)?;
+        comps::project(&mut scene,catalog.find(id)?,free/2,ctx)?;
+        free=free.checked_sub(scene.stored_tiles().saturating_mul(PAGE)).ok_or(LIMIT)?;
+    }
     scene.selection=None;scene.edit_mask=false;
     paper_layer(&mut scene,&mut free,ctx)?;
     let slot=next.layers.iter().position(|l|l.id==id).ok_or(MISS)?;
@@ -217,7 +233,7 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
         }
         l.metadata.remove("psd.tagged");
     }
-    for (key,raw) in scene.assets.iter().filter(|(k,_)|k.starts_with("mds1.asset.")){
+    for (key,raw) in scene.assets.iter().filter(|(k,_)|k.starts_with("mds1.asset.")||k.starts_with(canvas::history::comps::EDGE_PREFIX)){
         if let Some(old)=next.assets.get(key)&&old!=raw{return Err("旧版素材附件编号冲突，请单独打开原稿并另存".into());}
         next.assets.insert(key.clone(),raw.clone());
     }

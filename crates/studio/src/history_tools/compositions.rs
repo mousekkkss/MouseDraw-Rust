@@ -216,6 +216,14 @@ impl Workspace{
     }
 }
 impl HistoryTools{
+    #[cfg(test)]
+    pub(crate) fn comp_ready(&self)->Result<bool>{
+        if self.busy(){return Ok(false);}
+        if let Some(e)=&self.problem{return Err(e.clone());}
+        let Some(v)=&self.comps.browser else{return Ok(false);};
+        if let Some(e)=&v.error{return Err(e.clone());}
+        Ok(v.texture.is_some())
+    }
     pub(crate) fn picking_comps(&self)->bool{self.comps.picking.is_some()}
     pub(super) fn comp_command(&mut self,d:&mut Desk,cmd:Command)->Result<()>{
         if let Some(view)=&mut self.comps.browser{

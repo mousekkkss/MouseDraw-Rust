@@ -238,3 +238,59 @@ fn smart_instance_comp_isolated_from_its_peer_survives_movement_and_replacement(
     comps::set_variant(&mut d,first,None,CAP,&ctx).unwrap();
     assert_eq!(d.layer(first).unwrap().pixels.pixel(131,10),[1,3,7,149]);
 }
+
+#[test]
+fn hidden_margins_follow_canvas_turns_flips_and_expansion_exactly(){
+    use canvas::history::comps as model;
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let mut book=model::Book::default();
+    let home=book.add(&mut d,"原位","",model::Flags::ALL).unwrap();
+    book.save(&mut d).unwrap();
+    comps::move_for_transform(&mut d,1,translate(1000.,0.),false,CAP,&ctx).unwrap();
+    assert!(d.active_layer().pixels.is_empty());
+    let mut wider=d.clone();
+    wider.width=1250;
+    comps::remap_edges(&mut wider,d.dimensions(),translate(3.,0.),CAP,&ctx).unwrap();
+    assert_eq!(wider.active_layer().pixels.pixel(1133,9),[123,234,345,65535]);
+    assert_eq!(wider.active_layer().pixels.pixel(1009,14),[6,5,1,0]);
+    assert!(wider.assets.keys().all(|k|!k.starts_with(model::EDGE_PREFIX)));
+    for (m,size,visible,clear) in [
+        ([0.,-1.,22.,1.,0.,0.,0.,0.,1.],[22,156],[12,130],[7,6]),
+        ([-1.,0.,156.,0.,1.,0.,0.,0.,1.],[156,22],[25,9],[149,14]),
+        ([1.,0.,0.,0.,-1.,22.,0.,0.,1.],[156,22],[130,12],[6,7]),
+    ]{
+        let mut turned=d.clone();
+        model::remap(&mut turned,[m[0],m[3],m[1],m[4]]).unwrap();
+        [turned.width,turned.height]=size;
+        comps::remap_edges(&mut turned,d.dimensions(),m,CAP,&ctx).unwrap();
+        let book=model::Book::load(&turned).unwrap();
+        comps::project(&mut turned,book.find(home).unwrap(),CAP,&ctx).unwrap();
+        let row=turned.active_layer();
+        assert_eq!(row.pixels.pixel(visible[0],visible[1]),[123,234,345,65535]);
+        assert_eq!(row.pixels.pixel(clear[0],clear[1]),[6,5,1,0]);
+    }
+}
+#[test]
+fn offpage_resample_retains_transparent_rgb_and_respects_the_transform_budget(){
+    use canvas::history::comps as model;
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let mut book=model::Book::default();
+    let home=book.add(&mut d,"原位","",model::Flags::ALL).unwrap();
+    book.save(&mut d).unwrap();
+    let before=d.clone();
+    d.active_mut().pixels=Tiles::default();
+    let op=[2.,0.,1000.,0.,2.,0.,0.,0.,1.];
+    assert!(comps::finish_transform(&mut d,&before,1,false,op,48,&ctx).is_err());
+    comps::finish_transform(&mut d,&before,1,false,op,CAP,&ctx).unwrap();
+    let mut larger=d.clone();
+    larger.width=420;larger.height=90;
+    comps::remap_edges(&mut larger,d.dimensions(),Matrix::IDENTITY.0,CAP,&ctx).unwrap();
+    comps::project(&mut larger,book.find(home).unwrap(),CAP,&ctx).unwrap();
+    let pixel=larger.active_layer().pixels.pixel(260,18);
+    assert_eq!(pixel[..3],[123,234,345]);
+    assert_eq!(pixel[3],36863);
+    let clear=larger.active_layer().pixels.pixel(12,28);
+    assert_eq!(clear,[3,3,1,0]);
+}

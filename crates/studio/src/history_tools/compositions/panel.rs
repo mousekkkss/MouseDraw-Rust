@@ -171,9 +171,9 @@ impl Browser{
             }
             paint.image(texture.id(),image,Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)),C::WHITE);
         }else if let Some(e)=&self.error{
-            ui.put(r.shrink(10.),egui::Label::new(RichText::new(e).color(c.accent)).wrap());
+            ui.new_child(UiBuilder::new().max_rect(r.shrink(10.))).add(egui::Label::new(RichText::new(e).color(c.accent)).wrap());
         }else{
-            ui.put(Rect::from_center_size(r.center(),vec2(24.,24.)),egui::Spinner::new());
+            ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(r.center(),vec2(24.,24.)))).add(egui::Spinner::new());
         }
     }
     fn detail(&mut self,ui:&mut Ui,command:&mut Option<Command>){

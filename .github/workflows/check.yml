@@ -164,6 +164,8 @@ jobs:
             channels.png
             filter-workbench.png
             filter-portrait.png
+            liquify-desktop.png
+            liquify-portrait.png
             adjustment.png
             export-workbench.png
             export-portrait.png

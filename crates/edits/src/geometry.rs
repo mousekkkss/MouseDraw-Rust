@@ -210,6 +210,8 @@ impl Layout{
             if s.bounds().is_none(){next.selection=None;}
         }
         [next.width,next.height]=self.size;
+        let charge=mousedraw_smart::comps::remap_edges(&mut next,self.source,[a,c,tx,b,d,ty,0.,0.,1.],w.remaining(),w.ctx)?;
+        w.reserve(charge)?;
         crate::transform::replace_smart(&mut next, [a,c,tx,b,d,ty,0.,0.,1.],w)?;
         next.validate()?;
         *doc=next;

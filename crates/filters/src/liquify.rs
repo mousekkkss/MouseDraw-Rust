@@ -28,7 +28,7 @@ pub enum Edge{#[default] Transparent,Clamp}
 #[derive(Clone,Copy,PartialEq,Default,Debug)]
 struct Node{uv:[f32;2],frozen:u8}
 #[derive(Clone,Debug,PartialEq)]
-struct Block{nodes:Vec<Node>,active:u16}
+struct Block{nodes:Vec<Node>,active:u16,frozen:u16}
 #[derive(Clone,Debug,PartialEq)]
 pub struct Grid{
     cols:usize,rows:usize,stride:usize,blocks:Arc<Vec<Arc<Block>>>,
@@ -37,7 +37,7 @@ impl Grid{
     fn new(cols:usize,rows:usize)->Result<Self,String>{
         if !(2..=1537).contains(&cols)||!(2..=1537).contains(&rows)||cols*rows>MAX_NODES{return Err(INVALID.into())}
         let stride=cols.div_ceil(BLOCK);
-        let block=Arc::new(Block{nodes:vec![Node::default();BLOCK*BLOCK],active:0});
+        let block=Arc::new(Block{nodes:vec![Node::default();BLOCK*BLOCK],active:0,frozen:0});
         Ok(Self{cols,rows,stride,blocks:Arc::new(vec![block;stride*rows.div_ceil(BLOCK)])})
     }
     pub fn blank([w,h]:Coord,mobile:bool)->Result<Self,String>{
@@ -57,6 +57,7 @@ impl Grid{
         count*(BLOCK*BLOCK*size_of::<Node>()+48)+self.blocks.len()*size_of::<Arc<Block>>()
     }
     pub fn same(&self,other:&Self)->bool{Arc::ptr_eq(&self.blocks,&other.blocks)}
+    pub fn protected(&self)->bool{self.blocks.iter().any(|p|p.frozen>0)}
     pub fn active(&self)->bool{self.blocks.iter().any(|p|p.active>0)}
     #[inline]
     fn node(&self,x:usize,y:usize)->Node{
@@ -70,6 +71,8 @@ impl Grid{
         let block=Arc::make_mut(&mut Arc::make_mut(&mut self.blocks)[address]);
         if old.uv!=[0.;2]{block.active-=1;}
         if p.uv!=[0.;2]{block.active+=1;}
+        if old.frozen!=0{block.frozen-=1;}
+        if p.frozen!=0{block.frozen+=1;}
         block.nodes[index]=p;
     }
     /// Bilinear interpolation of inverse displacement and freeze strength.

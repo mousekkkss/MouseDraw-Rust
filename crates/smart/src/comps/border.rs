@@ -11,13 +11,14 @@ struct Map{
     size:Coord,
     base:Color,
     tiles:Tiles,
+    writes:BTreeSet<Coord>,
     edge:Vec<u8>,
     free:usize,
     wide:bool,
 }
 impl Map{
     fn new(size:Coord,base:Color,tiles:Tiles,free:usize,wide:bool)->Self{
-        Self{size,base,tiles,edge:Vec::new(),free,wide}
+        Self{size,base,tiles,writes:BTreeSet::new(),edge:Vec::new(),free,wide}
     }
     fn reserve(&mut self,n:usize)->Result<()>{
         self.free=self.free.checked_sub(n).ok_or(RANGE)?;
@@ -30,7 +31,7 @@ impl Map{
         let x=x+first as i32;
         if x.unsigned_abs()>30_000_000||y.unsigned_abs()>30_000_000||row.len()>SIDE{return Err(RANGE.into());}
         let n=10+8*row.len();
-        if self.edge.len()+n>MAX{return Err(RANGE.into());}
+        if self.edge.len()+n+12>MAX{return Err(RANGE.into());}
         self.reserve(3*n)?;
         if self.edge.is_empty(){
             self.edge.extend_from_slice(b"MCE1");
@@ -56,7 +57,7 @@ impl Map{
             let n=tiles::span(dx,width).min(src.len()-i);
             let span=&src[i..i+n];
             if span.iter().any(|v|*v!=self.base){
-                if self.tiles.tile(tiles::coord(dx,dy)).is_none(){self.reserve(PAGE)?;}
+                if self.writes.insert(tiles::coord(dx,dy)){self.reserve(PAGE)?;}
                 let dst=&mut self.tiles.row_mut_with(dx,dy,width,self.base)[..n];
                 if self.wide{dst.copy_from_slice(span);}
                 else{for (p,v) in dst.iter_mut().zip(span){*p=canvas::rgba16(canvas::rgba8(*v));}}
@@ -100,6 +101,7 @@ fn hash(bytes:&[u8],ctx:&Context)->Result<String>{
 }
 fn decode(d:&Document,id:u64,key:&str,size:Coord,ctx:&Context,mut emit:impl FnMut(i32,i32,&[Color])->Result<()>)->Result<()>{
     let Some(v)=d.layer(id).ok_or(MISS)?.metadata.get(key)else{return Ok(());};
+    if v.len()!=66{return Err(CORRUPT.into());}
     let digest:String=serde_json::from_str(v).map_err(|_|CORRUPT)?;
     if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err(CORRUPT.into());}
     let src=d.assets.get(&format!("{EDGE_PREFIX}{digest}")).ok_or(CORRUPT)?;
@@ -142,3 +144,6 @@ pub(super) fn shift(d:&mut Document,p:Plane<'_>,delta:[i32;2],free:&mut usize,ct
     decode(d,p.layer,&key,size,ctx,|x,y,row|out.emit(x+delta[0],y+delta[1],row))?;
     out.finish(d,p.layer,&key,free,ctx)
 }
+
+mod warp;
+pub(super) use warp::{canvas_edges,layer_edges};

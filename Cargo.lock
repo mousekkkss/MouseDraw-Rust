@@ -1628,6 +1628,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-actions"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "base64",
+ "flate2",
+ "mousedraw-canvas",
+ "mousedraw-edits",
+ "mousedraw-filters",
+ "mousedraw-ink",
+ "mousedraw-interchange",
+ "mousedraw-mds",
+ "mousedraw-output",
+ "mousedraw-selection",
+ "mousedraw-tone",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "mousedraw-android"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1992,6 +2014,7 @@ dependencies = [
  "egui-wgpu",
  "getrandom 0.4.4",
  "lucide-icons",
+ "mousedraw-actions",
  "mousedraw-assist",
  "mousedraw-brushio",
  "mousedraw-canvas",

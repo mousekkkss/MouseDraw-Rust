@@ -175,6 +175,7 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
         let extended=field.forward().filter(|m|m.0[6].abs()<1e-12&&m.0[7].abs()<1e-12)
             .and_then(|m|Field::mapped(canvas(size),m).ok());
         let field=extended.as_ref().unwrap_or(field);
+        let copied=options.copy.then(||next.clone());
         for id in ids{
             if let Some(matrix)=field.forward()
                 &&let Some(charge)=mousedraw_smart::comps::move_for_transform(&mut next,id,matrix.0,options.scope==Scope::Mask,w.remaining(),w.ctx)?{
@@ -210,6 +211,11 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
                     w.reserve(charge)?;
                 }
             }
+            if let Some(matrix)=field.forward(){
+                let charge=mousedraw_smart::comps::finish_transform(&mut next,copied.as_ref().unwrap_or(doc),id,
+                    mask,matrix.0,w.remaining(),w.ctx)?;
+                w.reserve(charge)?;
+            }
         }
     }
     next.validate()?;
@@ -243,6 +249,10 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
         if v.bounds().is_none(){next.selection=None;}
     }
     [next.width,next.height]=size;
+    if let Some(m)=field.forward(){
+        let charge=mousedraw_smart::comps::remap_edges(&mut next,src,m.0,w.remaining(),w.ctx)?;
+        w.reserve(charge)?;
+    }
     if next.layers.iter().any(mousedraw_smart::is_smart){
         let matrix=field.forward().ok_or("智能对象需要先栅格化副本才能使用网格变形")?;
         super::replace_smart(&mut next,matrix.0,w)?;
@@ -251,4 +261,26 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     w.checkpoint()?;
     *doc=next;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn comp_position_survives_layer_transform_and_clockwise_page_turn(){
+    use mousedraw_canvas::history::comps::{Book,Flags};
+    use crate::geometry::{Layout,Basis};
+    let ctx=Context::standalone();
+    let mut work=Work::new(&ctx,64<<20);
+    let mut d=Document::new(262,43,Depth::Sixteen).unwrap();
+    d.active_mut().pixels.row_mut(257,17,262)[0]=[1,2,3,411];
+    d.active_mut().pixels.row_mut(230,17,262)[0]=[13,43,56,0];
+    let mut book=Book::default();
+    let key=book.add(&mut d,"原位","",Flags::ALL).unwrap();
+    book.save(&mut d).unwrap();
+    let f=Field::mapped(canvas(d.dimensions()),Matrix::translation([29.,1.])).unwrap();
+    apply(&mut d,&[],&f,Options::default(),&mut work).unwrap();
+    Layout::turn(d.dimensions(),Basis::Clockwise).apply(&mut d,&mut work).unwrap();
+    let b=Book::load(&d).unwrap();
+    mousedraw_smart::comps::project(&mut d,b.find(key).unwrap(),32<<20,&ctx).unwrap();
+    assert_eq!(d.active_layer().pixels.pixel(25,257),[1,2,3,411]);
+    assert_eq!(d.active_layer().pixels.pixel(25,230),[13,43,56,0]);
 }

@@ -60,6 +60,7 @@ impl Session{
                 ui.painter().hline(head.left()..=head.left()+head.width()*0.24,head.top()+1.5,Stroke::new(3.,C::from_rgb(170,28,48)));
                 ui.painter().hline(head.x_range(),head.bottom(),Stroke::new(1.,c.edge));
                 let (name,en)=match self.page{
+                    Page::Browser if matches!(self.step.op,Op::Liquify(_))=>("液化","LIQUIFY"),
                     Page::Browser if matches!(self.step.op,Op::Develop(_))=>("原稿显影","DEVELOP"),
                     Page::Browser if matches!(self.step.op,Op::Matting(_))=>("图层修边","MATTING"),
                     Page::Browser if matches!(&self.step.op,Op::Gallery(g) if g.mode==fx::Mode::Lens)=>("镜头模糊","LENS BLUR"),
@@ -73,6 +74,7 @@ impl Session{
                 let body=Rect::from_min_max(pos2(r.left(),head.bottom()+1.),pos2(r.right(),footer.top()));
                 let mut bottom=section(ui,"filter-footer",footer.shrink2(vec2(12.,7.)));
                 match self.page{
+                    Page::Browser if matches!(self.step.op,Op::Liquify(_))=>self.liquid_ui(ui,body,d,&mut bottom,&mut action),
                     Page::Browser if matches!(self.step.op,Op::Develop(_))=>self.develop_ui(ui,body,d,&mut bottom,&mut action),
                     Page::Browser if matches!(self.step.op,Op::Matting(_))=>self.matte_ui(ui,body,d,&mut bottom,&mut action),
                     Page::Browser if matches!(self.step.op,Op::Gallery(_))=>self.gallery_ui(ui,body,d,&mut bottom,&mut action),

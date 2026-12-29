@@ -22,6 +22,7 @@ impl Session{
         self.step.enabled=true;
         self.gallery=gallery::Panel::for_step(&self.step);
         self.develop=develop::Panel::default();
+        self.liquid=liquify::Panel::for_step(&self.step,doc.dimensions());
         self.edit=slot;
         self.nested=true;self.page=Page::Browser;self.output=Output::Stack;
         self.pane=if slot.is_some(){Pane::Parameters}else{Pane::Catalog};
@@ -46,6 +47,12 @@ impl Session{
                         self.recipe(doc,None,Op::Filter(fx::definition(1).unwrap().defaults(d.color,d.background)))
                     }
                     ui.add_enabled_ui(!self.locked&&n<fx::STEPS,|ui|{
+                        if ui.button("液化").clicked(){
+                            match fx::liquify::Grid::blank(doc.dimensions(),d.android){
+                                Ok(grid)=>self.recipe(doc,None,Op::Liquify(fx::liquify::Liquify::new(grid).into())),
+                                Err(e)=>self.error=e,
+                            }
+                        }
                         ui.menu_button(if slim{"模糊"}else{"模糊画廊"},|ui|{
                             for mode in fx::Mode::GROUP.into_iter().chain([fx::Mode::Lens]){
                                 if ui.button(mode.name()).clicked(){

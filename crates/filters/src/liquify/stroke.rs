@@ -44,6 +44,7 @@ pub enum Operation{
     Mask(MaskOp,Option<Mask>),
     Rebuild(f32,Option<Mask>),
     Smooth(f32,Option<Mask>),
+    Load(Grid),
     Clear,
 }
 struct Stroke<'a>{
@@ -107,6 +108,7 @@ impl Grid{
                     }
                 }
             }
+            Operation::Load(grid)=>*self=self.fit(&grid,ctx)?,
             Operation::Clear=>self.adjust(size,1.,None,None,true,ctx)?,
             Operation::Rebuild(amount,scope)=>self.adjust(size,amount,scope.as_ref(),None,false,ctx)?,
             Operation::Smooth(amount,scope)=>{

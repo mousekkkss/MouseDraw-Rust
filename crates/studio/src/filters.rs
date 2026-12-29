@@ -4,6 +4,7 @@ mod browser;
 mod profiles;
 mod gallery;
 mod develop;
+mod liquify;
 mod matte;
 mod adjust;
 mod manager;
@@ -63,6 +64,7 @@ struct Session{
     gallery:gallery::Panel,
     matte:matte::Panel,
     develop:develop::Panel,
+    liquid:liquify::Panel,
     parameters:bool,
     compare:proof::Display,
     stamp:u64,
@@ -89,7 +91,7 @@ impl Session{
         let op=Op::Filter(fx::definition(1).unwrap().defaults(d.color,d.background));
         Ok(Self{origin:Origin::capture(d),page,stack,output,visible,locked,nested:false,edit:None,
             step:Step::new(op,doc.selection.as_ref()),search:String::new(),group:"全部".into(),
-            list:true,pane:Pane::Catalog,gallery:gallery::Panel::default(),matte:matte::Panel::default(),develop:develop::Panel::default(),parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
+            list:true,pane:Pane::Catalog,gallery:gallery::Panel::default(),matte:matte::Panel::default(),develop:develop::Panel::default(),liquid:liquify::Panel::default(),parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
             proof:None,error:String::new(),painter:None,draft:false,confirm:false})
     }
     fn invalidate(&mut self){
@@ -145,12 +147,14 @@ impl Session{
             let stamp=self.stamp;
             let table=if matches!(self.step.op,Op::Develop(_)){self.develop.print.table.clone()}else{None};
             let raw=if matches!(self.step.op,Op::Develop(_)){self.develop.overlay()}else{None};
+            let mesh=if matches!(self.step.op,Op::Liquify(_)){self.liquid.guide()}else{None};
             let overlay=if matches!(self.step.op,Op::Gallery(_)){self.gallery.overlay()}else{None};
             d.resources.queue()?.submit(Priority::Background,bytes,move|ctx|{
                 let mut cached=match prior{Some(c)=>c,None=>fx::Preview::build(&doc,&job,limit,bytes,ctx)?};
-                let proof=if let Some(depth)=overlay{
+                let mut proof=if let Some(depth)=overlay{
                     cached.gallery_overlay(&job.steps[index],depth,ctx)?
                 }else{cached.render_display(&job,index,raw,table.as_ref(),ctx)?};
+                if let Some(guide)=mesh{guide.paint(&job.steps[index],&doc,&mut proof,ctx)?;}
                 Ok((stamp,cached,proof))
             })
         };
@@ -171,6 +175,7 @@ pub struct Filters{
     layer_job:Option<adjust::ApplyLayer>,
     pending:Option<Pending>,
     last:Option<(u64,Recipe)>,
+    last_mesh:Option<std::sync::Arc<fx::liquify::Liquify>>,
     favorites:BTreeSet<u16>,
     clipboard:Option<([u32;2],Vec<Step>)>,
 }
@@ -180,7 +185,7 @@ impl Filters{
         if self.profiles.modal(){return self.profiles.ready()}
         if let Some(p)=&self.panel{
             if !p.error.is_empty(){return Err(p.error.clone())}
-            return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some()&&!p.develop.print.busy())
+            return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some()&&!p.develop.print.busy()&&!p.liquid.busy())
         }
         if let Some(p)=&self.adjust{
             if !p.error.is_empty(){return Err(p.error.clone())}
@@ -188,9 +193,9 @@ impl Filters{
         }
         Err("未打开滤镜参数窗口".into())
     }
-    pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask)}
+    pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask||p.page==Page::Browser&&matches!(p.step.op,Op::Liquify(_)))}
     pub fn modal(&self)->bool{self.profiles.modal()||self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
-    pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy()||p.develop.print.busy())}
+    pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy()||p.page==Page::Browser&&(p.develop.print.busy()||p.liquid.busy()))}
     pub fn reset_graphics(&mut self){
         self.profiles.reset_graphics();
         if let Some(p)=self.adjust.as_mut(){p.reset_graphics()}
@@ -229,6 +234,9 @@ impl Filters{
                 if let Some(tiles)=channel{mousedraw_selection::add_channel(doc,mousedraw_selection::Channel::new("模糊蒙版"),tiles)?;}
                 Ok(())
             })?;
+            if let Some(panel)=&self.panel&&panel.page==Page::Browser&&let Op::Liquify(mesh)=&panel.step.op{
+                self.last_mesh=Some(mesh.clone());
+            }
             if let Some(last)=task.last{self.last=Some((d.projects.current.key,last))}
             d.after_history();d.message=format!("已应用「{label}」");
             self.panel=None;self.adjust=None;
@@ -247,9 +255,9 @@ impl Filters{
         if self.layer_job.take().is_some(){return true}
         if let Some(p)=self.adjust.as_ref(){if !p.transfer.busy(){self.adjust=None}return true}
         let Some(p)=self.panel.as_mut()else{return false};
-        if p.develop.transfer.busy(){return true}
+        if p.develop.transfer.busy()||p.liquid.picking(){return true}
         if p.page==Page::Mask||p.nested{
-            p.painter=None;p.edit=None;p.nested=false;p.page=Page::Manage;p.invalidate()
+            p.liquid=liquify::Panel::default();p.painter=None;p.edit=None;p.nested=false;p.page=Page::Manage;p.invalidate()
         }else{self.panel=None}
         true
     }
@@ -265,6 +273,7 @@ impl Filters{
             78..=95|112=>self.adjust=Some(adjust::Panel::new(d,code,false)?),
             147..=150=>self.panel=Some(Box::new(Session::matte(d,code)?)),
             395..=400=>self.profiles.command(d,code)?,
+            284=>self.panel=Some(Box::new(Session::liquid(d,self.last_mesh.clone())?)),
             287=>self.panel=Some(Box::new(Session::development(d)?)),
             348..=353=>{
                 let mut session=Session::new(d,Page::Browser)?;
@@ -292,7 +301,7 @@ enum Action{
     #[default] None,Cancel,Apply,ApplyTone,EditSource,Bake,UpdateSource(bool),
 }
 impl Desk{
-    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|147..=150|287|319..=321|348..=353|395..=400)}
+    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|147..=150|284|287|319..=321|348..=353|395..=400)}
     pub fn filter_command(&mut self,code:u16)->bool{
         if !self.supports_filter_command(code)||self.gallery.open{return false}
         self.finish_ink();
@@ -305,7 +314,7 @@ impl Desk{
         let mut f=std::mem::take(&mut self.filters);
         f.poll(self);f.poll_tone(self);
         f.update_display(self,ctx);
-        if f.panel.as_ref().is_some_and(|p|!p.origin.matches(self)&&!p.develop.transfer.busy()){
+        if f.panel.as_ref().is_some_and(|p|!p.origin.matches(self)&&!p.develop.transfer.busy()&&!p.liquid.picking()){
             f.panel=None;
             if let Some(pending)=f.pending.take(){pending.task.cancel()}
             self.message="图层或选区已变化，已关闭滤镜预览".into();

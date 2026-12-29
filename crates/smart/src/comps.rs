@@ -201,3 +201,11 @@ pub fn move_for_transform(d:&mut Document,id:u64,matrix:[f64;9],mask:bool,budget
     Move{to,variant:None,mapped:true,depth:0}.run(d,id,&mut free,ctx)?;
     Ok(Some(budget-free))
 }
+
+/// Finish the ordinary in-canvas resampling in a private workbench transaction.
+pub fn remap_edges(d:&mut Document,source:Coord,matrix:[f64;9],budget:usize,ctx:&Context)->Result<usize>{
+    border::canvas_edges(d,source,matrix,budget,ctx)
+}
+pub fn finish_transform(d:&mut Document,old:&Document,id:u64,mask:bool,matrix:[f64;9],budget:usize,ctx:&Context)->Result<usize>{
+    border::layer_edges(d,old,id,mask,matrix,budget,ctx)
+}

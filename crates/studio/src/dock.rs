@@ -170,6 +170,9 @@ impl Desk {
         self.dock.layers = layers;
         handled
     }
+    pub fn set_action_layers(&mut self,ids:&[u64]){
+        self.dock.layers.replace_selection(self.editor.doc(),ids);
+    }
     pub fn selected_layers(&self)->Vec<u64>{
         self.dock.layers.selected_layers(self.editor.doc())
     }

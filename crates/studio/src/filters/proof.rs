@@ -43,6 +43,11 @@ impl Display{
         upload(ctx,&mut self.textures,proof)
     }
     pub fn fit(&mut self){self.zoom=1.;self.offset=egui::Vec2::ZERO;self.split=None;self.before=false}
+    pub(super) fn zoom_at(&mut self,area:Rect,p:egui::Pos2,factor:f32){
+        let old=self.zoom.max(0.05);self.zoom=(old*factor).clamp(0.05,32.);
+        let anchor=p-area.center();
+        self.offset=anchor-(anchor-self.offset)*(self.zoom/old);
+    }
     pub fn paint(&mut self,ui:&mut Ui,r:Rect){self.interactive(ui,r,false);}
     pub fn interactive(&mut self,ui:&mut Ui,r:Rect,editing:bool)->Option<(Rect,egui::Response)>{
         self.click=None;

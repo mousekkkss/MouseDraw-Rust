@@ -320,6 +320,11 @@ impl LayerPanel {
     pub fn clear_thumbnails(&mut self) {
         self.thumbs.clear();
     }
+    pub(super) fn replace_selection(&mut self,doc:&Document,ids:&[LayerId]){
+        self.selected.clear();
+        self.selected.extend(ids.iter().copied().filter(|&id|id!=doc.active&&doc.layer(id).is_some()));
+        if !self.selected.is_empty(){self.selected.insert(doc.active);}
+    }
     pub(super) fn selected_layers(&self,doc:&Document)->Vec<LayerId>{
         doc.layers.iter().filter(|l|l.id==doc.active||self.selected.contains(&l.id)).map(|l|l.id).collect()
     }

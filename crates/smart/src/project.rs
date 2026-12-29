@@ -48,7 +48,7 @@ impl Matrix{
         let [x,y]=p;let scale=self.div(p).recip();
         [(a*x+b*y+c)*scale,(d*x+e*y+f)*scale]
     }
-    fn inverse(self)->Result<Self>{
+    pub(super) fn inverse(self)->Result<Self>{
         let [a,b,c,d,e,f,g,h,i]=self.0;
         let v=[e*i-f*h,c*h-b*i,b*f-c*e,f*g-d*i,a*i-c*g,c*d-a*f,d*h-e*g,b*g-a*h,a*e-b*d];
         let determinant=a*v[0]+b*v[3]+c*v[6];
