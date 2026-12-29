@@ -82,7 +82,7 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
             Request::Window(_) => continue,
             Request::Open | Request::PickDirectory { .. } => (0, String::new()),
             Request::SaveAs { name } => (1, name),
-            Request::Share(path) => (2, path.to_string_lossy().into_owned()),
+            Request::Share(path) | Request::EditPsd{path,..} => (2, path.to_string_lossy().into_owned()),
             Request::Copy(text) => (3, text),
             Request::Paste => (4, String::new()),
             Request::Exit => (5, String::new()),

@@ -151,6 +151,8 @@ jobs:
             dual-float.png
             selection-desktop.png
             selection-portrait.png
+            selection-refine.png
+            selection-subject.png
             channels.png
             filter-workbench.png
             filter-portrait.png

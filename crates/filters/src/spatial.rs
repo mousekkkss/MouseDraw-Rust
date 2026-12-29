@@ -4,6 +4,9 @@
 mod blur;
 mod local;
 mod rank;
+mod optics;
+mod photo;
+mod style;
 use crate::{Recipe,Step,render::{mix,valid,put}};
 use mousedraw_canvas::{Blend,Color,Coord,Depth,EDGE,SIDE,PIXELS,CLEAR,Tiles,blend,mul,rgba8,rgba16};
 use mousedraw_tone::{luma,word,MAX};
@@ -115,7 +118,15 @@ pub(crate) fn extra_pages(r:&Recipe,pages:u64,full:u64,scale:f64)->u64{
         19|34=>r.value(0)*scale,
         20=>0.5*r.value(0)*scale+1.,
         24|38|39=>4.*r.value(1)*scale,
-        21|22|44..=49=>return full,
+        21|22|44..=49|55|83|84=>return full,
+        50..=52|63|64|66|67|68|82=>4.*r.value(0)*scale+1.,
+        53=>r.values[..4].iter().copied().fold(0f64,f64::max)*scale+1.,
+        54=>r.value(0)*scale*3.+1.,
+        88=>4.*r.value(0)+1.,
+        90|91|94=>(4.*r.value(2)+r.value(0).abs().max(r.value(1).abs()))*scale+1.,
+        92|93|95=>4.*r.value(0)*scale+1.,
+        96=>(4.*r.value(2)+r.value(1))*scale+1.,
+        97..=99=>4.*r.value(0).max(r.value(1))*scale+1.,
         _=>return pages,
     };
     let k=1+2*(radius.ceil() as u64).max(1).div_ceil(EDGE as u64);
@@ -126,6 +137,9 @@ pub(crate) fn run(image:&Tiles,size:Coord,r:&Recipe,depth:Depth,step:&Step,scale
     let src=Input{tex:image,size};
     let result=match r.code{
         18..=49=>local::execute(src,r,scale,ctx)?,
+        50..=62=>optics::execute(src,r,scale,ctx)?,
+        63..=89=>photo::execute(src,r,scale,ctx)?,
+        90..=99=>style::execute(src,r,scale,ctx)?,
         _=>return Err("尚未支持的空间滤镜".into()),
     };
     combine(src,result,step,depth,ctx)

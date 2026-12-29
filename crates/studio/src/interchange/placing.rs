@@ -61,7 +61,7 @@ impl Place{
         });
     }
 }
-fn placement(source:[u32;2],target:[u32;2],fit:u8)->[u32;2]{
+pub(super) fn placement(source:[u32;2],target:[u32;2],fit:u8)->[u32;2]{
     if fit==1{return source;}
     if fit==4{return target;}
     let x=f64::from(target[0])/f64::from(source[0]);

@@ -6,7 +6,7 @@ fn dialogs_fit_tablet_desktop_and_phone_and_do_not_touch_the_document(){
         let mut d=Desk::new(PathBuf::new(),pad,None);
         let revision=d.editor.revision();
         let ctx=d.context.clone();
-        for id in ["export","exportWeb","exportLayers","batchExport","exportSettings"]{
+        for id in ["export","exportWeb","exportLayers","batchExport","exportSettings","exchange"]{
             d.delivery(id);
             assert!(d.interchange.modal());
             let output=ctx.run(egui::RawInput{

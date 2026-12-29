@@ -1629,6 +1629,7 @@ name = "mousedraw-edits"
 version = "1.0.0-alpha.1"
 dependencies = [
  "mousedraw-canvas",
+ "mousedraw-mds",
  "mousedraw-workset",
  "serde",
  "serde_json",

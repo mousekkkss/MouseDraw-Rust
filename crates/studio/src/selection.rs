@@ -13,6 +13,7 @@ mod overlay;
 mod ui;
 mod channels;
 mod paint;
+mod lab;
 #[cfg(test)]
 mod tests;
 
@@ -99,11 +100,15 @@ pub struct Selections{
     key:u64,tool:Option<u16>,options:Options,drag:Option<Drag>,path:Option<Path>,
     return_to:Option<Previous>,last_area:Option<u16>,
     hidden:bool,quick:Option<Quick>,channels:Panel,dialog:Option<Dialog>,settings:Settings,
+    lab:Option<Box<lab::Workspace>>,
     overlay:overlay::Overlay,job:Option<Job>,pending:VecDeque<Request>,
 }
 impl Selections{
-    pub fn modal(&self)->bool{self.dialog.is_some()}
-    pub fn release_textures(&mut self){self.overlay=overlay::Overlay::default();}
+    pub fn modal(&self)->bool{self.dialog.is_some()||self.lab.is_some()}
+    pub fn release_textures(&mut self){
+        self.overlay=overlay::Overlay::default();
+        if let Some(workspace)=&mut self.lab{workspace.release();}
+    }
     pub fn painting(&self)->bool{self.quick.is_some()||self.channels.editing()}
     pub fn busy(&self)->bool{self.job.is_some()||!self.pending.is_empty()}
 }
@@ -112,7 +117,7 @@ fn matches_selection(token:&Option<SelectionToken>,current:Option<&Selection>)->
 }
 impl Desk {
     pub fn selection_supports(code:u16)->bool{
-        matches!(code,171..=175|192..=208|271..=273|300..=302|328..=333|335|336|338|354..=372)
+        matches!(code,171..=175|184..=189|192..=208|271..=273|300..=302|328..=338|354..=372)
     }
     pub fn selection_tool_id(&self)->Option<u16>{self.selections.tool}
     pub fn selection_restore_tool(&mut self,id:Option<u16>){
@@ -134,6 +139,7 @@ impl Desk {
         }
     }
     pub fn selection_cancel(&mut self)->bool{
+        if self.selections.lab.take().is_some(){return true;}
         if self.selection_captured(){self.selection_interrupt();return true;}
         if self.selections.path.take().is_some(){return true;}
         if self.selections.dialog.take().is_some(){return true;}
@@ -151,6 +157,7 @@ impl Desk {
         false
     }
     pub fn selection_history(&mut self,redo:bool)->bool{
+        if let Some(s)=&mut self.selections.lab{s.history(redo,self.now);return true;}
         if self.selection_captured(){return self.selection_cancel();}
         if let Some(path)=&mut self.selections.path{
             if !redo{path.points.pop();}
@@ -173,6 +180,7 @@ impl Desk {
     }
     /// Barrier for save/switch/close. Never block the render thread on a job.
     pub fn selection_finish(&mut self)->bool{
+        if self.selections.modal(){self.message="请先确认或取消选区对话框".into();return false;}
         if self.selections.busy(){
             self.poll_selection_jobs();
             if self.selections.busy(){
@@ -240,11 +248,12 @@ impl Desk {
             271..=273|328..=338=>self.selection_set_tool(code),
             300..=302=>{
                 let choices:&[u16]=match code{
-                    300=>&[271,328,329,330],301=>&[272,331,332],_=>&[273,333]
+                    300=>&[271,328,329,330],301=>&[272,331,332],_=>&[273,333,334]
                 };
                 let next=choices.iter().position(|c|Some(*c)==self.selections.tool).map_or(0,|i|(i+1)%choices.len());
                 self.selection_set_tool(choices[next]);
             }
+            184..=189=>self.open_lab(code),
             192..=195=>{
                 let pick=[Component::Luma,Component::Red,Component::Green,Component::Blue][(code-192) as usize];
                 self.load_source(Input::new(Source::Merged,pick),Mode::Replace);
@@ -270,6 +279,7 @@ impl Desk {
         self.end_channel_edit();
         self.selections.key=key;
         self.selections.dialog=None;self.selections.path=None;self.selections.drag=None;
+        self.selections.lab=None;
         self.selections.overlay=Default::default();
         self.selections.job=None;self.selections.pending.clear();
         let open=self.selections.channels.open;

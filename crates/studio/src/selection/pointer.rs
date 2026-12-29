@@ -63,7 +63,7 @@ impl Desk{
             let drag=self.selections.drag.as_mut().unwrap();
             let prev=drag.points.last().unwrap();
             let gap=delta(position(prev),position(&point));
-            if matches!(drag.code,271|328..=331|338){
+            if matches!(drag.code,271|328..=331|334|338){
                 if drag.points.len()>1{drag.points.pop();}
                 drag.points.push(point);
             }else if p.phase==Phase::Up||!matches!(drag.code,272|332|337)||gap*self.view.zoom>=0.4{
@@ -176,6 +176,27 @@ impl Desk{
                 self.select_job(if code==335{"选择笔"}else{"擦除选区"},move|d,_,w|{
                     let drawn=paint::selection_ink(d,&options,&drag.points,w)?;
                     area_result(d,drawn,&options,mode,w)
+                });
+            }
+            334|337=>{
+                let simple=code==334;
+                let [a,b]=drag.bounds(self.editor.doc().dimensions());
+                let tap=simple&&delta(start,end)*self.view.zoom<=3.;
+                let path=if simple{mask::Shape::rect(a,b)}else{mask::Shape::Polygon(drag.points.iter().map(position).collect())};
+                self.select_job(super::ui::tool_name(code),move|d,_,w|{
+                    let opt=options.matching(d);
+                    let found=if tap{
+                        mask::lab::pick_object(d,start.map(|v|v as u32),opt,w)?
+                    }else{
+                        let area=mask::rasterize(d.dimensions(),&path,options.aa,w)?;
+                        let region=mask::lab::enclosed(d,opt.source,Some(&area),opt.tolerance,false,w.reserve(area.bytes())?)?;
+                        if simple{
+                            mask::objects(&region,1,1,opt.diagonal,true,w.reserve(area.bytes()+region.bytes())?)?
+                                .pop().ok_or("框内未找到对象")?.mask
+                        }else{region}
+                    };
+                    if found.bounds().is_none(){return Err("没有找到对象，请调整参照或容差".into());}
+                    area_result(d,found,&options,mode,w)
                 });
             }
             _=>{

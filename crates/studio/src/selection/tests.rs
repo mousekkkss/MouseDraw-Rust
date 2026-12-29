@@ -30,6 +30,7 @@ fn pen(d:&mut Desk){
 }
 #[test]
 fn selection_commands_exclude_layer_path_and_unknown_entries(){
+    for id in [184,185,186,187,188,189,334,337]{assert!(Desk::selection_supports(id));}
     for code in [171,175,192,201,202,203,204,205,206,207,208,271,272,273,300,301,302,328,331,332,333,335,336,338,354,360,372]{
         assert!(Desk::selection_supports(code));
     }
@@ -37,6 +38,32 @@ fn selection_commands_exclude_layer_path_and_unknown_entries(){
     assert_eq!(pointer::operation(Mode::Replace,271,true,true,true),Mode::Intersect);
     assert_eq!(pointer::operation(Mode::Replace,335,true,false,false),Mode::Add);
     assert_eq!(pointer::operation(Mode::Add,336,true,true,false),Mode::Subtract);
+}
+
+#[test]
+fn selection_workspace_is_modal_in_landscape_and_portrait_and_cancels_without_edits(){
+    let mut d=desk();
+    for (code,size) in [(184,[1160,680]),(186,[430,815]),(188,[512,371]),(189,[391,813])]{
+        d.size=size;
+        let revision=d.editor.revision();
+        assert!(d.selection_command(code));
+        assert!(d.selections.modal());
+        for i in 1..=2{let _=d.run(Duration::from_millis(i*16+u64::from(code)*100));}
+        assert!(d.selection_cancel());
+        assert_eq!(d.editor.revision(),revision);
+        assert!(!d.selections.modal());
+    }
+}
+#[test]
+fn quick_mask_returns_to_a_non_brush_tool_without_resetting_the_foreground(){
+    let mut d=desk();
+    d.input.extra=Some(274);
+    d.color=[3,17,221];
+    d.selection_command(204);
+    assert!(d.input.extra.is_none());
+    d.selection_command(204);
+    assert_eq!(d.input.extra,Some(274));
+    assert_eq!(d.color,[3,17,221]);
 }
 #[test]
 fn mirrored_marquee_and_polygon_node_undo_do_not_touch_paint(){

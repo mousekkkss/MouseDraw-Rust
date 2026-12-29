@@ -382,6 +382,8 @@ fn offscreen_draw_and_readback() {
         ("dual-float", true, 1280, 800),
         ("selection-desktop",false,1536,876),
         ("selection-portrait",true,768,1112),
+        ("selection-refine",false,1472,880),
+        ("selection-subject",true,768,1112),
         ("channels",false,1280,800),
         ("filter-workbench",false,1472,880),
         ("filter-portrait",true,768,1112),
@@ -472,6 +474,13 @@ fn offscreen_draw_and_readback() {
                 assert!(d.run_command(271));
             }
             "channels"=>{assert!(d.run_command(354));}
+            "selection-subject"|"selection-refine"=>{
+                d.editor.edit("选区",|doc|{
+                    doc.selection=Some(mousedraw_canvas::Selection::rectangle(doc.dimensions(),[418,220],[1524,848]));
+                    Ok(())
+                }).unwrap();
+                assert!(d.run_command(if name=="selection-refine"{189}else{186}));
+            }
             "filter-workbench"|"filter-portrait"=>{assert!(d.run_command(319));}
             "adjustment"=>{assert!(d.run_command(79));}
             "export-workbench"|"export-portrait"=>{assert!(d.run_command(9));}
@@ -516,7 +525,7 @@ fn offscreen_draw_and_readback() {
         for i in 5..if modal { 17 } else { 8 } {
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.draw(&d.context, out, &tv, [w, h]);
-            if d.brush_open || d.catalogue.studio || name.starts_with("export-")
+            if d.brush_open || d.catalogue.studio || name.starts_with("export-") || name.starts_with("selection-")
                 || name.starts_with("filter-") || matches!(name,"adjustment"|"channels") {
                 std::thread::sleep(Duration::from_millis(24));
             }

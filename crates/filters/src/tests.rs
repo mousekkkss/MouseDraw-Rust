@@ -196,3 +196,37 @@ fn all_spatial_defaults_are_constant_on_uniform_color_when_required(){
         assert_eq!(d.active_layer().pixels.pixel(1,0),value,"filter {code}")
     }
 }
+#[test]
+fn custom_matrix_identity_and_shadow_preserve_low_alpha(){
+    let mut d=doc();
+    let original=d.active_layer().pixels.clone();
+    let mut op=definition(89).unwrap().defaults([0;3],[0;3]);op.values.fill(0.);op.values[4]=1.;
+    let j=Job::single(&d,Op::Filter(op),Output::Replace,false).unwrap();execute(&mut d,&j);
+    assert_eq!(d.active_layer().pixels.pixel(127,1),original.pixel(127,1));
+    let mut d=Document::new(258,4,Depth::Sixteen).unwrap();
+    d.active_mut().pixels.row_mut(127,2,258)[0]=[1,3,9,15];
+    let mut op=definition(91).unwrap().defaults([170,20,12],[255;3]);
+    op.values=vec![1.,0.,0.1,100.];
+    let j=Job::single(&d,Op::Filter(op),Output::Replace,false).unwrap();execute(&mut d,&j);
+    assert_eq!(d.active_layer().pixels.pixel(128,2),[43690,5140,3084,15]);
+    assert_eq!(d.active_layer().pixels.pixel(127,2),[0;4]);
+}
+#[test]
+fn aperture_and_deformation_keep_uniform_straight_pixels(){
+    for k in [50,51,52,53,54,56,63,64,82,88,98,99]{
+        let mut d=Document::new(4,3,Depth::Sixteen).unwrap();
+        let value=[1,253,4209,30015];for y in 0..3{d.active_mut().pixels.row_mut(0,y,4).fill(value)}
+        let j=Job::single(&d,filter(k),Output::Replace,false).unwrap();execute(&mut d,&j);
+        assert_eq!(d.active_layer().pixels.pixel(1,1),value,"F{k:03}");
+    }
+}
+#[test]
+fn style_expansion_uses_associated_channels_and_independent_radii(){
+    let mut d=Document::new(259,6,Depth::Sixteen).unwrap();
+    let value=[1,253,4209,30015];d.active_mut().pixels.row_mut(127,3,259)[0]=value;
+    d.active_mut().pixels.row_mut(128,3,259)[0]=[65535,65535,65535,0];
+    let mut r=definition(98).unwrap().defaults([0;3],[0;3]);r.values=vec![2.,0.];
+    let j=Job::single(&d,Op::Filter(r),Output::Replace,false).unwrap();execute(&mut d,&j);
+    assert_eq!(d.active_layer().pixels.pixel(129,3),value);
+    assert_eq!(d.active_layer().pixels.pixel(128,2),[0;4])
+}

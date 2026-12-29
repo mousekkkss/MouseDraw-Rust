@@ -89,7 +89,7 @@ impl Job{
             if let Op::Filter(r)=&step.op&&r.code>=18{
                 spatial=true;
                 count=spatial::extra_pages(r,count,pages,scale);
-                if matches!(r.code,18|19|24|26|31|38|39){
+                if matches!(r.code,18|19|24|26|31|38|39|63|64|66..=68|90..=99){
                     let area=u64::from(size[0].min(1300))*u64::from(size[1].min(1300));
                     scratch=scratch.max(area*16+2*1024*1024);
                 }

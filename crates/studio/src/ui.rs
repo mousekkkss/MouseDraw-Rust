@@ -433,6 +433,12 @@ impl Desk {
                 }
                 self.dock_windows(ctx, mode);
                 self.adjust_panel(ctx);
+                if (mode!=Mode::Desktop||ctx.screen_rect().width()<960.)&&self.interchange.psd_updated()&&!self.interchange.modal(){
+                    egui::Area::new("psd-update".into()).movable(false)
+                        .fixed_pos(self.view.rect.center_top()+vec2(-48.,6.)).show(ctx,|ui|{
+                            if ui.button("PSD 有更新").clicked(){self.delivery("exchange");}
+                        });
+                }
             }
         }
         self.materials_ui(ctx);

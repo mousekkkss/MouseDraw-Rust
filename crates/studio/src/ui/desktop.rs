@@ -259,6 +259,12 @@ impl Desk {
             end -= 34.;
             self.undo_icon(ui, cell(end, y - 15., 32., 30.), redo, 16.);
         }
+        if self.interchange.psd_updated() && end-x>89. {
+            end-=87.;
+            if ui.put(cell(end,y-13.,83.,26.),egui::Button::new(RichText::new("PSD 有更新").color(c.accent))).clicked(){
+                self.delivery("exchange");
+            }
+        }
         if end - x > 150. {
             let mut quick = section(
                 ui,

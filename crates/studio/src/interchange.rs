@@ -3,6 +3,7 @@
 mod panel;
 mod proof;
 mod placing;
+mod roundtrip;
 #[cfg(test)]
 mod tests;
 use crate::{desk::Desk,Request,Pointer,Phase,widgets};
@@ -59,6 +60,8 @@ struct Exporting{
 }
 #[derive(Default)]
 pub(crate) struct Interchange{
+    exchange:Option<roundtrip::Dialog>,
+    watch:roundtrip::Watch,
     form:Option<panel::Form>,
     selected:Option<Pick>,
     picking:Option<(Owner,u64)>,
@@ -73,10 +76,11 @@ pub(crate) struct Interchange{
     problem:Option<String>,
 }
 impl Interchange{
-    pub fn busy(&self)->bool{self.job.is_some()||self.saving.is_some()||self.changed}
+    pub fn busy(&self)->bool{self.job.is_some()||self.saving.is_some()||self.changed||self.exchange.as_ref().is_some_and(roundtrip::Dialog::busy)}
+    pub fn psd_updated(&self)->bool{self.watch.changed}
     pub fn modal(&self)->bool{
         self.form.is_some()||self.defaults.is_some()||self.placement.is_some()||self.job.is_some()
-            ||self.problem.is_some()||self.selected.is_some()||self.picking.is_some()
+            ||self.problem.is_some()||self.selected.is_some()||self.picking.is_some()||self.exchange.is_some()
     }
     pub fn reset_graphics(&mut self){
         if let Some(form)=self.form.as_mut(){form.proof=Default::default();}
@@ -131,6 +135,8 @@ impl Interchange{
     }
     fn tick(&mut self,d:&mut Desk){
         self.tick_prefs(d);
+        self.watch.tick(d);
+        if let Some(mut dialog)=self.exchange.take()&&dialog.tick(d){self.exchange=Some(dialog);}
         if let Some(job)=&mut self.job{
             if !job.owner.matches(d)&&!job.changed{job.changed=true;job.task.cancel();}
             if let Some(result)=job.task.try_take(){
@@ -245,6 +251,7 @@ impl Desk{
         }
         let mut state=std::mem::take(&mut self.interchange);
         match id{
+            "exchange"=>state.exchange=Some(roundtrip::Dialog::new(self)),
             "place"=>{
                 state.picking=Some((Owner::new(self),self.editor.doc().active));
                 self.requests.push(Request::Open);
@@ -272,6 +279,11 @@ impl Desk{
         self.context.request_repaint();
     }
     pub fn interchange_open(&mut self,path:Option<PathBuf>)->bool{
+        if let Some(dialog)=self.interchange.exchange.as_mut()&&dialog.picker{
+            dialog.receive(path);
+            self.context.request_repaint();
+            return true;
+        }
         let Some((owner,layer))=self.interchange.picking.take()else{return false;};
         if let Some(path)=path{
             if owner.matches(self)&&layer==self.editor.doc().active{
@@ -292,6 +304,10 @@ impl Desk{
     pub fn interchange_back(&mut self)->bool{
         let state=&mut self.interchange;
         if state.problem.take().is_some(){return true;}
+        if let Some(dialog)=state.exchange.as_mut(){
+            if dialog.back(){state.exchange=None;}
+            return true;
+        }
         if let Some(job)=&mut state.job{job.task.cancel();return true;}
         state.selected.take().is_some()||state.picking.take().is_some()||state.defaults.take().is_some()
             ||state.placement.take().is_some()||state.form.take().is_some()
@@ -316,6 +332,8 @@ impl Desk{
                 ui.add(egui::ProgressBar::new(done as f32/job.total as f32).animate(true));
                 if ui.button("取消").clicked(){job.task.cancel();}
             });
+        }else if let Some(mut dialog)=state.exchange.take(){
+            if dialog.show(self,ctx){state.exchange=Some(dialog);}
         }else if let Some(mut defaults)=state.defaults.take(){
             match panel::preferences(ctx,&mut defaults){
                 panel::Decision::Accept=>{

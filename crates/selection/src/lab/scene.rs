@@ -148,7 +148,7 @@ impl Scene{
         let background=self.geodesic(|i|self.seeds[i]<0||self.seeds[i]==0&&(outer(i)||self.colors[i][3]==0),w)?;
         let center=|i:usize|{
             let x=(i%self.columns) as f32+0.5;let y=(i/self.columns) as f32+0.5;
-            ((x/self.columns as f32-0.5).hypot(y/self.rows as f32-0.5)*1.4142135).min(1.)
+            ((x/self.columns as f32-0.5).hypot(y/self.rows as f32-0.5)*std::f32::consts::SQRT_2).min(1.)
         };
         let manually=self.seeds.contains(&1);
         let confidence=|i:usize|{
@@ -214,7 +214,7 @@ impl Scene{
         for y in 0..h{
             let mut row=0.;
             for x in 0..w{
-                row+=f64::from((gradient[y*w+x]-noise).max(0.).min(50.));
+                row+=f64::from((gradient[y*w+x]-noise).clamp(0.,50.));
                 sums[(y+1)*(w+1)+x+1]=row+sums[y*(w+1)+x+1];
             }
         }

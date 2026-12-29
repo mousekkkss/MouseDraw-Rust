@@ -48,56 +48,56 @@ F046	本地计算	扭曲与位移	波浪	已接入·待验收
 F047	本地计算	扭曲与位移	水波纹	已接入·待验收
 F048	本地计算	扭曲与位移	循环位移	已接入·待验收
 F049	本地计算	扭曲与位移	镜像拼合	已接入·待验收
-F050	镜头与光效	景深与镜头	光圈散景	待迁移
-F051	镜头与光效	景深与镜头	光圈模糊	待迁移
-F052	镜头与光效	景深与镜头	移轴模糊	待迁移
-F053	镜头与光效	景深与镜头	场景模糊	待迁移
-F054	镜头与光效	景深与镜头	路径模糊	待迁移
-F055	镜头与光效	景深与镜头	镜头畸变	待迁移
-F056	镜头与光效	景深与镜头	径向色散	待迁移
-F057	镜头与光效	光源与氛围	体积光束	待迁移
-F058	镜头与光效	光源与氛围	镜头光晕	待迁移
-F059	镜头与光效	光源与氛围	星芒	待迁移
-F060	镜头与光效	光源与氛围	电影横向光斑	待迁移
-F061	镜头与光效	光源与氛围	胶片红晕	待迁移
-F062	镜头与光效	光源与氛围	聚光照明	待迁移
-F063	GPUPixel	GPUPixel · 模糊与细节	高斯柔焦 · GPU	待迁移
-F064	GPUPixel	GPUPixel · 模糊与细节	方框柔焦 · GPU	待迁移
-F065	GPUPixel	GPUPixel · 模糊与细节	方向浮雕	待迁移
-F066	GPUPixel	GPUPixel · 模糊与细节	平滑卡通	待迁移
-F067	GPUPixel	GPUPixel · 模糊与细节	磨砂背景	待迁移
-F068	GPUPixel	GPUPixel · 模糊与细节	方框高通	待迁移
-F069	GPUPixel	GPUPixel · 实时调色	曝光	待迁移
-F070	GPUPixel	GPUPixel · 实时调色	明亮度	待迁移
-F071	GPUPixel	GPUPixel · 实时调色	对比增强	待迁移
-F072	GPUPixel	GPUPixel · 实时调色	色彩浓度	待迁移
-F073	GPUPixel	GPUPixel · 实时调色	色相旋转	待迁移
-F074	GPUPixel	GPUPixel · 实时调色	冷暖平衡	待迁移
-F075	GPUPixel	GPUPixel · 实时调色	分色增益	待迁移
-F076	GPUPixel	GPUPixel · 实时调色	压缩亮度范围	待迁移
-F077	GPUPixel	GPUPixel · 实时调色	灰度	待迁移
-F078	GPUPixel	GPUPixel · 实时调色	负片	待迁移
-F079	GPUPixel	GPUPixel · 实时调色	色彩分阶	待迁移
-F080	GPUPixel	GPUPixel · 实时效果	交叉排线	待迁移
-F081	GPUPixel	GPUPixel · 实时效果	单色半调	待迁移
-F082	GPUPixel	GPUPixel · 实时效果	像素化	待迁移
-F083	GPUPixel	GPUPixel · 实时效果	玻璃球	待迁移
-F084	GPUPixel	GPUPixel · 实时效果	球面折射	待迁移
-F085	GPUPixel	GPUPixel · 实时效果	卡通色块	待迁移
-F086	GPUPixel	GPUPixel · 实时效果	速写线稿	待迁移
-F087	GPUPixel	GPUPixel · 实时效果	Sobel 轮廓	待迁移
-F088	GPUPixel	GPUPixel · 实时效果	双边柔化	待迁移
-F089	GPUPixel	GPUPixel · 实时效果	自定 3 × 3 卷积	待迁移
-F090	Skia	Skia · 图层样式	投影	待迁移
-F091	Skia	Skia · 图层样式	仅投影	待迁移
-F092	Skia	Skia · 图层样式	外发光	待迁移
-F093	Skia	Skia · 图层样式	内发光	待迁移
-F094	Skia	Skia · 图层样式	内阴影	待迁移
-F095	Skia	Skia · 图层样式	外描边	待迁移
-F096	Skia	Skia · 图层样式	斜面与浮雕	待迁移
-F097	Skia	Skia · 图层样式	分轴模糊	待迁移
-F098	Skia	Skia · 图层样式	扩展边缘	待迁移
-F099	Skia	Skia · 图层样式	收缩边缘	待迁移
+F050	镜头与光效	景深与镜头	光圈散景	CPU 已接入·待验收
+F051	镜头与光效	景深与镜头	光圈模糊	CPU 已接入·待验收
+F052	镜头与光效	景深与镜头	移轴模糊	CPU 已接入·待验收
+F053	镜头与光效	景深与镜头	场景模糊	CPU 已接入·待验收
+F054	镜头与光效	景深与镜头	路径模糊	CPU 已接入·待验收
+F055	镜头与光效	景深与镜头	镜头畸变	CPU 已接入·待验收
+F056	镜头与光效	景深与镜头	径向色散	CPU 已接入·待验收
+F057	镜头与光效	光源与氛围	体积光束	CPU 已接入·待验收
+F058	镜头与光效	光源与氛围	镜头光晕	CPU 已接入·待验收
+F059	镜头与光效	光源与氛围	星芒	CPU 已接入·待验收
+F060	镜头与光效	光源与氛围	电影横向光斑	CPU 已接入·待验收
+F061	镜头与光效	光源与氛围	胶片红晕	CPU 已接入·待验收
+F062	镜头与光效	光源与氛围	聚光照明	CPU 已接入·待验收
+F063	GPUPixel	GPUPixel · 模糊与细节	高斯柔焦 · GPU	CPU 已接入·待验收
+F064	GPUPixel	GPUPixel · 模糊与细节	方框柔焦 · GPU	CPU 已接入·待验收
+F065	GPUPixel	GPUPixel · 模糊与细节	方向浮雕	CPU 已接入·待验收
+F066	GPUPixel	GPUPixel · 模糊与细节	平滑卡通	CPU 已接入·待验收
+F067	GPUPixel	GPUPixel · 模糊与细节	磨砂背景	CPU 已接入·待验收
+F068	GPUPixel	GPUPixel · 模糊与细节	方框高通	CPU 已接入·待验收
+F069	GPUPixel	GPUPixel · 实时调色	曝光	CPU 已接入·待验收
+F070	GPUPixel	GPUPixel · 实时调色	明亮度	CPU 已接入·待验收
+F071	GPUPixel	GPUPixel · 实时调色	对比增强	CPU 已接入·待验收
+F072	GPUPixel	GPUPixel · 实时调色	色彩浓度	CPU 已接入·待验收
+F073	GPUPixel	GPUPixel · 实时调色	色相旋转	CPU 已接入·待验收
+F074	GPUPixel	GPUPixel · 实时调色	冷暖平衡	CPU 已接入·待验收
+F075	GPUPixel	GPUPixel · 实时调色	分色增益	CPU 已接入·待验收
+F076	GPUPixel	GPUPixel · 实时调色	压缩亮度范围	CPU 已接入·待验收
+F077	GPUPixel	GPUPixel · 实时调色	灰度	CPU 已接入·待验收
+F078	GPUPixel	GPUPixel · 实时调色	负片	CPU 已接入·待验收
+F079	GPUPixel	GPUPixel · 实时调色	色彩分阶	CPU 已接入·待验收
+F080	GPUPixel	GPUPixel · 实时效果	交叉排线	CPU 已接入·待验收
+F081	GPUPixel	GPUPixel · 实时效果	单色半调	CPU 已接入·待验收
+F082	GPUPixel	GPUPixel · 实时效果	像素化	CPU 已接入·待验收
+F083	GPUPixel	GPUPixel · 实时效果	玻璃球	CPU 已接入·待验收
+F084	GPUPixel	GPUPixel · 实时效果	球面折射	CPU 已接入·待验收
+F085	GPUPixel	GPUPixel · 实时效果	卡通色块	CPU 已接入·待验收
+F086	GPUPixel	GPUPixel · 实时效果	速写线稿	CPU 已接入·待验收
+F087	GPUPixel	GPUPixel · 实时效果	Sobel 轮廓	CPU 已接入·待验收
+F088	GPUPixel	GPUPixel · 实时效果	双边柔化	CPU 已接入·待验收
+F089	GPUPixel	GPUPixel · 实时效果	自定 3 × 3 卷积	CPU 已接入·待验收
+F090	Skia	Skia · 图层样式	投影	CPU 已接入·待验收
+F091	Skia	Skia · 图层样式	仅投影	CPU 已接入·待验收
+F092	Skia	Skia · 图层样式	外发光	CPU 已接入·待验收
+F093	Skia	Skia · 图层样式	内发光	CPU 已接入·待验收
+F094	Skia	Skia · 图层样式	内阴影	CPU 已接入·待验收
+F095	Skia	Skia · 图层样式	外描边	CPU 已接入·待验收
+F096	Skia	Skia · 图层样式	斜面与浮雕	CPU 已接入·待验收
+F097	Skia	Skia · 图层样式	分轴模糊	CPU 已接入·待验收
+F098	Skia	Skia · 图层样式	扩展边缘	CPU 已接入·待验收
+F099	Skia	Skia · 图层样式	收缩边缘	CPU 已接入·待验收
 F100	Ocular	Ocular · 艺术画笔	彩色铅笔	待迁移
 F101	Ocular	Ocular · 艺术画笔	剪纸	待迁移
 F102	Ocular	Ocular · 艺术画笔	干画笔	待迁移

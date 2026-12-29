@@ -114,6 +114,7 @@ pub fn run() -> Result<(), String> {
     }));
     let mut desk = Desk {
         app,
+        editors:Default::default(),
         wake,
         window: None,
         attached: false,
@@ -152,6 +153,7 @@ pub fn run() -> Result<(), String> {
 
 struct Desk {
     app: App,
+    editors:[Option<Companion>;2],
     wake: Arc<Wake>,
     window: Option<Window>,
     attached: bool,
@@ -168,6 +170,42 @@ struct Desk {
     next_frame: Option<Instant>,
     next_memory_check: Instant,
     restore_attempts: u32,
+}
+
+/// The process stores an explicit choice for this session only. A project
+/// never supplies an executable, command line or shell script.
+struct Companion{
+    path:PathBuf,
+    len:u64,
+    modified:std::time::SystemTime,
+}
+impl Companion{
+    fn load(path:PathBuf)->Option<Self>{
+        if !path.is_absolute()||!path.extension()?.to_str()?.eq_ignore_ascii_case("exe"){return None;}
+        let m=fs::symlink_metadata(&path).ok()?;
+        if !m.is_file(){return None;}
+        Some(Self{path,len:m.len(),modified:m.modified().ok()?})
+    }
+    fn unchanged(&self)->bool{
+        Self::load(self.path.clone()).is_some_and(|f|f.len==self.len&&f.modified==self.modified)
+    }
+}
+fn open_companion(window:&Window,editors:&mut [Option<Companion>;2],path:&Path,editor:u8,choose:bool)->Result<(),String>{
+    let title=match editor{0=>"Photoshop",1=>"CLIP STUDIO PAINT",_=>return Err("请选择图像编辑器".into())};
+    if !path.is_absolute()||!path.is_file()||
+        !path.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("psd")||e.eq_ignore_ascii_case("psb")){
+        return Err("未找到当前工程的分层交换文件".into());
+    }
+    let slot=&mut editors[editor as usize];
+    if choose||slot.as_ref().is_none_or(|f|!f.unchanged()){
+        let Some(app)=FileDialog::new().set_parent(window).set_title(format!("选择 {title} 应用程序"))
+            .add_filter("Windows 应用程序",&["exe"]).pick_file() else{return Ok(());};
+        *slot=Some(Companion::load(app).ok_or("请选择有效的应用程序")?);
+    }
+    let app=slot.as_ref().ok_or("未选择应用程序")?;
+    let parent=app.path.parent().ok_or("应用程序目录无效")?;
+    Command::new(&app.path).current_dir(parent).arg(path).spawn().map(drop)
+        .map_err(|e|format!("无法在 {title} 中打开分层副本，{e}"))
 }
 
 impl Desk {
@@ -470,6 +508,11 @@ impl Desk {
                         path.set_extension(ext);
                     }
                     self.app.event(Event::SavePath(dest));
+                }
+                Request::EditPsd{path,editor,choose}=>{
+                    if let Err(e)=open_companion(window,&mut self.editors,&path,editor,choose){
+                        self.app.event(Event::Status(e));
+                    }
                 }
                 Request::Share(path) => {
                     let opened = env::var_os("SystemRoot")

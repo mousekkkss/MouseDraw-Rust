@@ -14,6 +14,7 @@ pub(super) enum Answer{
     Selection(Option<Selection>),
     Quick(Selection),
     Document(Box<Document>,Option<Channel>),
+    Open(Box<Document>,String),
     NoChange,
 }
 pub(super) struct Stamp{
@@ -89,6 +90,10 @@ impl Desk{
                 self.editor.edit(title,|d|{*d=*next;Ok(())})?;
                 if changed{self.shell.last_selection=old;}
                 if let Some(c)=focus{self.edit_channel(&c);}
+            }
+            Answer::Open(doc,title)=>{
+                self.open_generated(*doc,title);
+                self.editor.mark_dirty();
             }
             Answer::NoChange=>return Ok(()),
         }

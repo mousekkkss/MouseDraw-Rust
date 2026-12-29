@@ -92,6 +92,7 @@ impl Desk{
     }
     pub fn selection_ui(&mut self,ctx:&Context){
         if self.gallery.open||self.materials.modal()||self.projects.modal()||self.close||self.shell.settings||self.lan.open{return;}
+        if self.selections.lab.is_some(){self.lab_window(ctx);return;}
         if !self.focus{self.channels_window(ctx);}
         if let Some(dialog)=self.selections.dialog.take(){
             self.selection_dialog_ui(ctx,dialog);

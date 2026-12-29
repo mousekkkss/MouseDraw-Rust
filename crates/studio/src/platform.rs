@@ -98,6 +98,8 @@ pub enum Request {
     },
     /// Android: export an already-written file via SAF. Windows may show its location.
     Share(PathBuf),
+    /// Sent only by a user action on a completed, local PSD/PSB copy.
+    EditPsd {path:PathBuf,editor:u8,choose:bool},
     Keyboard(bool),
     Copy(String),
     Paste,

@@ -190,10 +190,31 @@ impl Session{
                 self.step.op=Op::Filter(def.defaults(d.color,d.background));changed=true
             }
         });
-        if d.editor.doc().depth==mousedraw_canvas::Depth::Sixteen{ui.weak("16 位计算");}
+        if d.editor.doc().depth==mousedraw_canvas::Depth::Sixteen{ui.weak("16 位计算 · CPU");}else{ui.weak("CPU 计算");}
         if self.output.editable(){changed|=combo(ui,&mut self.step);ui.separator();}
         if let Op::Filter(r)=&mut self.step.op{
+            if code==89{
+                ui.label("自定义卷积核");
+                let width=((ui.available_width()-12.)/3.).max(28.);
+                for row in r.values.chunks_exact_mut(3){
+                    ui.horizontal(|ui|{
+                        ui.spacing_mut().item_spacing.x=4.;
+                        for n in row{
+                            changed|=ui.add_sized([width,32.],egui::DragValue::new(n).speed(0.05).range(-8.0..=10.).max_decimals(2)).changed()
+                        }
+                    });
+                }
+                ui.horizontal_wrapped(|ui|{
+                    if ui.button("单位矩阵").clicked(){r.values.fill(0.);r.values[4]=1.;changed=true}
+                    let sum=r.values.iter().sum::<f64>();
+                    if ui.add_enabled(sum.abs()>1e-9&&r.values.iter().all(|n|(-8.0..=10.).contains(&(n/sum))),egui::Button::new("归一化")).clicked(){
+                        for n in &mut r.values{*n/=sum}
+                        changed=true
+                    }
+                });
+            }
             for (i,(p,n)) in def.params.iter().zip(&mut r.values).enumerate(){
+                if code==89{break}
                 if let Some(names)=fx::options(code,i){
                     let k=((*n-p.low).round() as usize).min(names.len().saturating_sub(1));
                     if names.is_empty(){
