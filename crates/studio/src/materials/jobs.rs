@@ -297,7 +297,7 @@ impl Desk {
                 let mut parts=std::mem::take(&mut self.materials.parts);
                 parts.retain(|p|p.marked);
                 if parts.is_empty(){return Err("请至少选择一张贴图".into());}
-                let parts:Vec<_>=parts.into_iter().map(|p|(p.title,p.image,p.paper)).collect();
+                let parts:Vec<_>=parts.into_iter().map(|p|(p.title,p.image,p.kind)).collect();
                 self.material_task("正在登记选择的贴图",true,640*MIB,move |lib,budget,ctx|{
                     parts::store(parts,&lib,budget,ctx).map(|c|Done::Collection(c,Next::Image))
                 })?;

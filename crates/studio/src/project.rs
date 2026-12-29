@@ -319,7 +319,7 @@ impl Desk {
             return;
         };
         let pending = if mode == Closing::All {
-            self.projects.io_pending() || self.materials.busy() || self.gallery.busy() || self.catalogue.busy()
+            self.projects.io_pending()
         } else {
             self.projects.current.io.busy()
         };
@@ -336,6 +336,12 @@ impl Desk {
             self.projects.leaving = None;
             self.projects.closing = Some(mode);
             self.close = true;
+            return;
+        }
+        // A failed document save takes precedence over background work. Stop
+        // leaving as soon as we can report it, even on a cold library load.
+        if mode==Closing::All && (self.materials.busy() || self.gallery.busy() || self.catalogue.busy() || self.shortcuts.busy()){
+            self.context.request_repaint_after(Duration::from_millis(32));
             return;
         }
         self.projects.leaving = None;

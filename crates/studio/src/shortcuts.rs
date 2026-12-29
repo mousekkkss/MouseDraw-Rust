@@ -126,7 +126,7 @@ impl Shortcuts {
     pub fn modal(&self)->bool { self.page!=Page::Closed }
     pub fn importing(&self)->bool { matches!(self.selection,Some(FileChoice::Import)) }
     pub fn exporting(&self)->bool { matches!(self.selection,Some(FileChoice::Export)) }
-    fn busy(&self)->bool { self.job.is_some() || self.selection.is_some() }
+    pub(crate) fn busy(&self)->bool { self.job.is_some() || self.selection.is_some() }
     pub fn label(&self,code:u16)->String {
         get(code).and_then(|c|self.active.keys(c).first()).cloned().unwrap_or_default()
     }

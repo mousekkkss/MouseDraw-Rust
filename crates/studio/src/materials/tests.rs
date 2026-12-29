@@ -161,6 +161,38 @@ fn back_closes_the_active_level_first(){
     assert!(!shelf.back());
 }
 #[test]
+fn embedded_maps_keep_color_and_deduplicate_shared_references(){
+    use mousedraw_ink::{DualTip,TipSequence};
+    let tip=Texture::new(2,1,vec![65535,5243]).unwrap();
+    let colored=Texture::colored(2,1,vec![[7,7,7,65535],[0,0,111,5243]]).unwrap();
+    let grain=Texture::new(1,2,vec![65535,5243]).unwrap();
+    let brush=Brush{
+        tip:Some(tip.clone()),
+        dual:Some(DualTip{tip:Some(tip.clone()),..Default::default()}),
+        sequence:Some(TipSequence{tips:vec![tip,colored.clone()],..Default::default()}),
+        texture:Some(grain.clone()),..Default::default()
+    };
+    let ctx=materials::Context::standalone();
+    let result=parts::inspect([("甲".into(),brush.clone()),("乙".into(),brush)],8*MIB,&ctx).unwrap();
+    assert_eq!(result.len(),3);
+    assert!(result.iter().all(|p|p.marked && p.handle.is_none()));
+    assert_eq!(result[0].kind,Kind::Tip);
+    assert_eq!(result[1].image.rgb(),colored.rgb());
+    assert_eq!(result[2].kind,Kind::Texture);
+    assert_eq!(result[2].image,grain);
+}
+#[test]
+fn map_inspection_rejects_missing_and_over_budget_payloads(){
+    let ctx=materials::Context::standalone();
+    let make=|tip|[("合成".into(),Brush{tip,..Default::default()})];
+    assert!(parts::inspect(make(None),MIB,&ctx).is_err());
+    assert!(parts::inspect(make(Texture::new(3,1,vec![1;3])),12,&ctx).is_err());
+    for ext in ["LAYER","tool","SUT","sutg"]{
+        assert!(parts::tool_file(Path::new(&format!("local.{ext}"))));
+    }
+    assert!(!parts::tool_file(Path::new("local.sut.zip")));
+}
+#[test]
 fn compact_and_desktop_layouts_build_without_an_android_or_gpu_surface(){
     let (_tmp,mut shelf)=example();
     let ctx=Context::default();

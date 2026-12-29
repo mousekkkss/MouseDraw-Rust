@@ -317,7 +317,7 @@ fn generated_layer(plane: &[u8], layout: [usize; 3]) -> (Vec<u8>, Vec<u8>) {
     (attrs, tile)
 }
 
-fn decoded_layer(attrs: &[u8], bytes: &[u8]) -> Parse<Texture> {
+fn single_layer(attrs: &[u8], bytes: &[u8]) -> Vec<u8> {
     let mut plain = vec![0; 7168];
     leaf(
         &mut plain[3072..],
@@ -334,8 +334,38 @@ fn decoded_layer(attrs: &[u8], bytes: &[u8]) -> Parse<Texture> {
             ],
         )],
     );
-    let source = Asset::read("test", &envelope(&plain)).unwrap();
+    envelope(&plain)
+}
+
+fn decoded_layer(attrs: &[u8], bytes: &[u8]) -> Parse<Texture> {
+    let source = Asset::read("test", &single_layer(attrs, bytes)).unwrap();
     source.mask(Use::Head, false, &mut Budget::default())
+}
+
+#[test]
+fn layer_image_preserves_monochrome_color_and_translucency() {
+    let mut plane = vec![0; 327680];
+    plane[..3].copy_from_slice(&[200, 0, 255]);
+    plane[65536..65540].copy_from_slice(&[7, 7, 7, 0]);
+    let (attrs, tile) = generated_layer(&plane, [33, 4, 5]);
+    let mut bytes = single_layer(&attrs, &tile);
+    let image = crate::layer_image(&bytes, 8*MIB).unwrap();
+    assert_eq!((image.width(), image.height()), (3, 1));
+    assert_eq!(image.rgb().unwrap()[0], [7 * 257; 3]);
+    assert_eq!(image.coverage(), [200 * 257, 0, 65535]);
+    assert!(crate::layer_image(&bytes, bytes.len()).is_err());
+    assert!(crate::layer_image(&bytes[..bytes.len()-1], 8*MIB).is_err());
+    bytes[0] ^= 1;
+    assert!(crate::layer_image(&bytes, 8*MIB).is_err());
+}
+
+#[test]
+fn layer_image_preserves_mask_opacity() {
+    let mut plane = vec![0; 65536];
+    plane[..3].copy_from_slice(&[22, 0, 255]);
+    let (attrs, tile) = generated_layer(&plane, [1, 0, 1]);
+    let image = crate::layer_image(&single_layer(&attrs, &tile), 8*MIB).unwrap();
+    assert_eq!(image.coverage(), [22 * 257, 0, 65535]);
 }
 
 #[test]

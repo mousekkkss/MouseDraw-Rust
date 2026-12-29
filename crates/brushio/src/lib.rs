@@ -136,6 +136,21 @@ fn debit(left: &mut usize, n: usize, reason: &'static str) -> Parse<()> {
 }
 
 impl Budget {
+    /// Restrict temporary decoding as well as retained textures. A CSP import
+    /// may keep the input, database pages and converted RGBA planes alive
+    /// together. The task reservation includes the caller's input bytes.
+    fn material_file(input: usize, reservation: usize) -> Result<Self, String> {
+        if input == 0 || input > 64 * MIB || input > reservation / 4 {
+            return Err("素材文件为空或超过本次内存预算".into());
+        }
+        let usable = reservation.saturating_sub(input * 2);
+        let mut limits = Self::default();
+        limits.records = limits.records.min(usable / 2);
+        limits.expanded = limits.expanded.min(usable);
+        limits.pixels = limits.pixels.min(usable / 8);
+        Ok(limits)
+    }
+
     fn pixels(&mut self, width: u32, height: u32) -> Parse<usize> {
         if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
             return Err("笔尖或纹理边长须在 1 至 4096 像素之间".into());
@@ -198,11 +213,20 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String> {
 
 /// An explicitly selected, single-plane CSP image. Reuses the bounded plain
 /// layer reader without interpreting tool settings or reducing RGB to a mask.
-pub fn layer_image(data: &[u8]) -> Result<mousedraw_ink::Texture, String> {
-    if data.is_empty() || data.len() > 64 * MIB {
-        return Err("图层素材为空或超过 64 MiB".into());
+pub fn layer_image(data: &[u8], reservation: usize) -> Result<mousedraw_ink::Texture, String> {
+    let mut limits = Budget::material_file(data.len(), reservation)?;
+    csp::layer_image(data, &mut limits).map_err(|p|p.message().to_owned())
+}
+
+/// Read just the formats supported by the material picker. No external paths
+/// are consulted when resolving the textures in a local tool.
+pub fn tool_images(name: &str, data: &[u8], reservation: usize) -> Result<Vec<Preset>, String> {
+    let ext = name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    if !matches!(ext.as_str(), "sut" | "tool" | "sutg") {
+        return Err("请选择可读的子工具文件".into());
     }
-    csp::layer_image(data, &mut Budget::default()).map_err(|p|p.message().to_owned())
+    let mut limits = Budget::material_file(data.len(), reservation)?;
+    decode(name, data, &mut limits).map_err(|p|p.message().to_owned())
 }
 
 fn decode(name: &str, bytes: &[u8], budget: &mut Budget) -> Parse<Vec<Preset>> {
