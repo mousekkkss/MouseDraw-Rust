@@ -186,6 +186,8 @@ jobs:
             paper-dialog.png
             actions.png
             actions-batch.png
+            perspective.png
+            perspective-tablet.png
             content-scale.png
             content-scale-tablet.png
             artboards.png

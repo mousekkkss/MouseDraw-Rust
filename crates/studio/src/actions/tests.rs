@@ -1,5 +1,5 @@
 use super::*;
-use mousedraw_canvas::{Editor,Depth};
+use mousedraw_canvas::{Editor,Depth,StrokeSpec,InkPoint};
 use std::time::Instant;
 fn desk()->Desk{
     let mut d=Desk::new(PathBuf::new(),false,None);
@@ -46,9 +46,9 @@ fn clipboard_steps_require_success_and_aborted_ink_is_ignored(){
     capture(&mut d);
     d.action_invoked(30);d.action_clipboard();d.tick_actions();
     let spec=StrokeSpec{brush:Default::default(),tool:mousedraw_canvas::Tool::Brush,color:[0,0,0,65535],seed:0};
-    d.action_begin(&spec,InkPoint::new(3.,2.,1.,10000));
-    d.action_ink(InkPoint::new(5.,6.,0.8,20000),false);
-    d.action_abort();
+    assert!(d.paint.start(&mut d.editor,spec,InkPoint::new(3.,2.,1.,10000)));
+    d.paint.point(&mut d.editor,InkPoint::new(5.,6.,0.8,20000));
+    d.paint.cancel(&mut d.editor);
     d.actions_command(403);
     let steps=&d.actions.book.selected().unwrap().steps;
     assert_eq!(steps.len(),1);assert_eq!(steps[0].op["id"],"copy");
@@ -61,18 +61,38 @@ fn recording_pressure_uses_relative_time_and_discards_texture_payloads(){
     let brush=mousedraw_canvas::Brush{size:3.,tip:Some(tip),..Default::default()};
     let spec=StrokeSpec{brush,tool:mousedraw_canvas::Tool::Brush,color:[0,0,0,65535],seed:0};
     let p=InkPoint::new(5.,5.,1.,100000);
-    d.action_begin(&spec,p);
-    assert!(d.editor.begin(spec));
-    d.editor.push(p);
+    assert!(d.paint.start(&mut d.editor,spec,p));
     let end=InkPoint::new(9.,8.,0.25,108000);
-    d.action_ink(end,true);
-    d.editor.end_at(end);
+    d.paint.release_at(&mut d.editor,end,Instant::now());
+    d.paint.finish_all(&mut d.editor,&mut d.timing);
     d.tick_actions();d.actions_command(403);wait(&mut d);
     let steps=&d.actions.book.selected().unwrap().steps;
     assert_eq!(steps.len(),1,"{}",d.message);
     assert!(steps[0].op["native"]["brush"]["tip"].is_null());
     assert_eq!(steps[0].op["points"][1]["us"],8000);
     assert_eq!(steps[0].op["points"][1]["p"],0.25);
+}
+#[test]
+fn three_commits_between_frames_keep_order_and_do_not_change_sharing(){
+    let mut d=desk();d.actions.book.tools=true;
+    assert!(d.paint.action_results.is_none());
+    capture(&mut d);d.paint.sharing=true;
+    for i in 0..3{
+        let spec=StrokeSpec{brush:mousedraw_canvas::Brush{size:2.,..Default::default()},
+            tool:mousedraw_canvas::Tool::Brush,color:[24000,0,0,65535],seed:10+i};
+        let y=4.+i as f32*5.;
+        let p=InkPoint::new(3.,y,1.,10000);
+        assert!(d.paint.start(&mut d.editor,spec,p));
+        d.paint.release_at(&mut d.editor,InkPoint::new(18.,y,1.,18000),Instant::now());
+    }
+    d.paint.finish_all(&mut d.editor,&mut d.timing);
+    assert_eq!(d.paint.recorded.len(),3);
+    assert!(d.paint.recorded.iter().all(|(_,_,ink)|!ink.points.is_empty()&&ink.up.is_some()));
+    d.actions_command(403);wait(&mut d);
+    assert!(d.paint.action_results.is_none());
+    let steps=&d.actions.book.selected().unwrap().steps;
+    assert_eq!(steps.len(),3);
+    for (i,step) in steps.iter().enumerate(){assert_eq!(step.op["native"]["seed"],10+i);}
 }
 #[test]
 fn playback_commits_once_and_never_publishes_a_stale_result(){

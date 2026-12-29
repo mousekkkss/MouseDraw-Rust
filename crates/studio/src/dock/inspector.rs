@@ -230,7 +230,7 @@ impl Properties {
                         Icon::Image,
                         true,
                     ) {
-                        layers.run(desk, Action::Paper);
+                        desk.paper_dialog(if mousedraw_edits::paper::has_paper(desk.editor.doc()){97}else{96},false);
                     }
                     y += 53.;
                 }

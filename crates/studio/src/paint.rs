@@ -213,6 +213,21 @@ struct Trail {
     display: DisplayInk,
     baseline: Option<Tiles>,
 }
+/// A replayable committed stroke for a user-started action recording. The
+/// layer snapshot and resource-backed brush images never enter this queue.
+pub(crate) struct ActionInk {
+    pub spec: StrokeSpec,
+    pub points: Vec<InkPoint>,
+    pub size: [u32;2],
+    pub release: bool,
+}
+#[derive(Default)]
+pub(crate) struct ActionResults {
+    pub strokes: VecDeque<(u64,Box<ActionInk>)>,
+    pub skipped: usize,
+    pub last: Option<u64>,
+    samples: usize,
+}
 pub struct Paint {
     lane: Option<Lane>,
     trails: VecDeque<Trail>,
@@ -223,6 +238,7 @@ pub struct Paint {
     /// Recording is opt-in for the one project bound to this LAN session.
     pub sharing: bool,
     pub recorded: VecDeque<(u64, Document, mousedraw_coop::Replay)>,
+    pub(crate) action_results: Option<ActionResults>,
 }
 impl Default for Paint {
     fn default() -> Self {
@@ -239,6 +255,7 @@ impl Paint {
             peak_backlog: 0,
             sharing: false,
             recorded: VecDeque::new(),
+            action_results: None,
         }
     }
 }
@@ -403,9 +420,36 @@ impl Paint {
         }
     }
     fn complete(&mut self, editor: &Editor, changed: bool) {
-        let Some(trail) = self.trails.pop_front() else {
+        let Some(mut trail) = self.trails.pop_front() else {
             return;
         };
+        if changed && let Some(queue) = &mut self.action_results {
+            use mousedraw_actions::{MAX_SAMPLES,MAX_STEPS};
+            queue.last = Some(editor.revision());
+            let count = trail.points.len() + usize::from(trail.up.is_some());
+            if trail.history.is_some() || count > MAX_SAMPLES || queue.samples + count > MAX_SAMPLES * 2
+                || queue.strokes.len() >= MAX_STEPS
+            {
+                queue.skipped += 1;
+            } else {
+                let mut points = if self.sharing {
+                    trail.points.clone()
+                } else {
+                    std::mem::take(&mut trail.points)
+                };
+                points.extend(trail.up);
+                let spec = StrokeSpec {
+                    brush: trail.spec.brush.style_only(),
+                    tool: trail.spec.tool,
+                    color: trail.spec.color,
+                    seed: trail.spec.seed,
+                };
+                queue.samples += count;
+                queue.strokes.push_back((editor.revision(),Box::new(ActionInk{
+                    spec,points,size:editor.doc().dimensions(),release:trail.up.is_some(),
+                })));
+            }
+        }
         // A history brush reads a private, session-only source. Peers get
         // the resulting tile delta, never the source or a regular pen replay.
         if self.sharing && changed && trail.history.is_none() {

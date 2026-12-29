@@ -121,7 +121,6 @@ impl Desk {
             } else if self.shell.dismiss() || self.materials.back() || self.gallery_back() {
                 self.context.request_repaint();
             } else if self.input.contact.is_some() {
-                self.action_abort();
                 self.paint.cancel(&mut self.editor);
                 self.timing.cancel();
                 self.input = Input::default();
@@ -192,7 +191,7 @@ impl Desk {
         if self.input.ui.is_some_and(|(s, i, _)| (s, i) != id) {
             return;
         }
-        if (self.shell.palette || self.filters.paints_mask())
+        if (self.shell.palette || self.filters.paints_mask() || self.retouch.paints_planes())
             && (self.input.ui.is_some() || p.phase == Phase::Down)
             && p.phase != Phase::Hover
         {
@@ -433,8 +432,7 @@ impl Desk {
                     && active.0 == Source::Finger
                     && matches!(p.source, Source::Finger | Source::Pen | Source::Eraser)
                 {
-                    self.action_abort();
-                self.paint.cancel(&mut self.editor);
+                    self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
                     self.input.contact = None;
                     self.input.last = None;
@@ -463,7 +461,6 @@ impl Desk {
             }
             if p.phase == Phase::Cancel {
                 self.timing.cancel();
-                self.action_abort();
                 self.paint.cancel(&mut self.editor);
                 self.input.contact = None;
                 self.input.last = None;
@@ -475,7 +472,6 @@ impl Desk {
                     self.timing.moved(received);
                 }
                 let point = self.guided_ink(p, pos);
-                self.action_ink(point,release);
                 if let Some((last, _)) = &mut self.input.spray {
                     *last = received;
                 }
@@ -640,7 +636,6 @@ impl Desk {
             seed: self.seed,
         };
         let point = self.guided_ink(p, pos);
-        self.action_begin(&spec,point);
         if self.start_history_ink(spec, point) {
             self.shell.chooser = false;
             if !self.shell.options.pinned {
@@ -662,7 +657,6 @@ impl Desk {
             self.input.last = Some(point);
             self.raw.events.push(egui::Event::PointerGone);
         } else {
-            self.action_abort();
             if !self.message.is_empty(){return;}
             self.message = if mousedraw_canvas::effect::protected(self.editor.doc().active_layer()){
                 "当前层带有可编辑效果，请编辑原图或切换到蒙版".into()
@@ -679,7 +673,6 @@ impl Desk {
             point.time_us = point
                 .time_us
                 .saturating_add(delta.as_micros().min(1000000) as u64);
-            self.action_ink(point,false);
             self.paint.point(&mut self.editor, point);
             self.input.last = Some(point);
             self.input.spray = Some((std::time::Instant::now(), hz));

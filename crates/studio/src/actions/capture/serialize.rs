@@ -1,7 +1,8 @@
 use super::*;
 use mousedraw_canvas::Tool;
 
-pub(super) fn stroke(s:Stroke,label:&str,ctx:&Work)->Result<Step>{
+pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
+    let label=match s.spec.tool{Tool::Brush=>"画笔",Tool::Eraser=>"橡皮擦",Tool::Smudge=>"涂抹"};
     let time=s.points.first().ok_or("没有可用笔迹")?.time_us;
     let mut points=Vec::with_capacity(s.points.len());
     for (i,p) in s.points.iter().enumerate(){
@@ -17,7 +18,7 @@ pub(super) fn stroke(s:Stroke,label:&str,ctx:&Work)->Result<Step>{
             "hardness":brush.hardness,"spacing":brush.spacing,"ratio":brush.ratio,"angle":brush.angle.to_degrees(),
             "pressureSize":brush.pressure_size,"pressureOpacity":brush.pressure_opacity,"smoothing":brush.stabilization}});
     let mut op=json!({"kind":"paint","style":style,"native":s.spec,"width":s.size[0],"height":s.size[1],
-        "relative":s.relative,"erase":s.spec.tool==Tool::Eraser,"release":s.release});
+        "relative":relative,"erase":s.spec.tool==Tool::Eraser,"release":s.release});
     op["points"]=Value::Array(points);
     Ok(Step::new(label,op))
 }

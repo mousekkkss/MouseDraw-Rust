@@ -249,7 +249,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
+        if self.retouch_file(&event)||self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
@@ -357,7 +357,6 @@ impl Desk {
                 if self.selections.modal()&&self.selection_cancel(){return;}
                 if self.input.contact.is_none()&&self.actions_cancel(){return;}
                 if self.input.contact.is_some() {
-                    self.action_abort();
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
                     self.input = Input::default();
@@ -440,7 +439,6 @@ impl Desk {
         }
     }
     pub fn finish_ink(&mut self) {
-        if self.input.contact.is_some(){self.action_end();}
         self.paint.finish_all(&mut self.editor, &mut self.timing);
         self.input.contact = None;
         self.input.last = None;

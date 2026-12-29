@@ -4,7 +4,7 @@ use crate::{Desk,Request,Event,edits::Target,widgets};
 use egui::{Context,Key,Modifiers,Ui,Color32 as C,RichText,vec2};
 use lucide_icons::Icon;
 use mousedraw_actions::{self as act,Book,Recipe,Set,Step,Playback,Pause,Colors,BatchOptions,Result};
-use mousedraw_canvas::{Document,InkPoint,StrokeSpec,rgba16};
+use mousedraw_canvas::{Document,rgba16};
 use mousedraw_workset::{Priority,Ticket};
 use serde_json::{Value,json};
 use std::{path::PathBuf,sync::{Arc,Mutex},time::Duration};

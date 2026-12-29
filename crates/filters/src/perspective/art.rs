@@ -46,6 +46,7 @@ pub struct Texture{
     surface:Option<(Transform,Area)>,
 }
 impl Texture{
+    pub fn same_source(&self,other:&Self)->bool{Arc::ptr_eq(&self.sample,&other.sample)}
     pub fn capture(doc:&Document,input:Input,trim:bool,ctx:&Context)->Result<Self,String>{
         ctx.checkpoint()?;
         let mut mask=None;

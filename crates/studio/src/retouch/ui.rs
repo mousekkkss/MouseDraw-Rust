@@ -145,6 +145,7 @@ fn body(ui:&mut Ui,d:&Desk,s:&mut Sources,pick:&mut bool)->Result<(),String>{
 }
 impl Desk{
     pub fn retouch_windows(&mut self,ctx:&Context){
+        if self.retouch.plane.is_some(){self.plane_window(ctx);return}
         if self.retouch.lab.is_some(){self.repair_lab_window(ctx);return}
         if self.retouch.patch.modal(){self.patch_window(ctx);return}
         let Some(mut s)=self.retouch.source_dialog.take()else{return};
