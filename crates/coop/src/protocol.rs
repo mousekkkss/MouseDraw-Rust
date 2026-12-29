@@ -4,7 +4,7 @@ use delta::{Delta, Summary};
 
 // Multi-source size, flow and opacity add positional fields to postcard.
 // Refuse earlier frame layouts before decoding any business message.
-const MAGIC: [u8; 4] = *b"MDC4";
+const MAGIC: [u8; 4] = *b"MDC5";
 const HEADER: usize = 16;
 /// Leaves a byte for application multiplexing even on a 4 MiB transport.
 pub const MAX_FRAME: usize = (4 << 20) - 1;

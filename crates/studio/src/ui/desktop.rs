@@ -546,7 +546,7 @@ impl Desk {
                     if response.clicked() {
                         self.run_command(code);
                     }
-                    if response.double_clicked() && matches!(code, 259 | 260 | 276) {
+                    if crate::widgets::double(&response) && matches!(code, 259 | 260 | 276) {
                         self.brush_open = true;
                     }
                     if response.secondary_clicked() && matches!(code, 259 | 260 | 276) {

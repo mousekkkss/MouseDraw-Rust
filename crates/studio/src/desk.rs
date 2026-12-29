@@ -265,7 +265,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.pattern_file(&event)||self.style_file(&event)||self.gradient_file(&event)||self.retouch_file(&event)||self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
+        if self.preferences_file(&event)||self.pattern_file(&event)||self.style_file(&event)||self.gradient_file(&event)||self.retouch_file(&event)||self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
@@ -508,6 +508,7 @@ impl Desk {
         let ctx = self.context.clone();
         let raw = self.raw.take();
         let out = ctx.run(raw, |ctx| {
+            crate::widgets::begin_clicks(ctx);
             if let Some(p) = self.input.gesture.timer(ctx) {
                 self.pick(p);
             }

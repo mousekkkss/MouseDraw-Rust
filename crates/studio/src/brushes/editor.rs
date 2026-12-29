@@ -652,6 +652,16 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
                 });
             }
             fraction(ui, "笔尖深度", &mut b.head_depth);
+            ui.label("采样方式");
+            ui.horizontal_wrapped(|ui| {
+                use mousedraw_ink::Sampling;
+                ui.selectable_value(&mut b.sampling, Sampling::Legacy, "按旧版位深")
+                    .on_hover_text("依据当前工程位深和笔刷参数选择姿态插值方式");
+                ui.selectable_value(&mut b.sampling, Sampling::Classic, "经典分段")
+                    .on_hover_text("同一输入段使用终点倾角，压力仍逐点插值");
+                ui.selectable_value(&mut b.sampling, Sampling::Native, "专业插值")
+                    .on_hover_text("按笔尖位置插值倾角和压力");
+            });
             ui.checkbox(&mut b.classic_random, "使用经典版随机序列");
             ui.checkbox(&mut b.tilt, "倾斜投影");
             heading(ui, b);
@@ -1785,7 +1795,9 @@ fn draw(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, finger: bool, area: Rec
 impl Desk {
     pub(super) fn studio_window(&mut self, ctx: &egui::Context) {
         let cat = &mut self.catalogue;
+        let sixteen = self.editor.doc().depth == Depth::Sixteen;
         if !cat.studio {
+            cat.preview.trial.sixteen = sixteen;
             if cat.draft.take().is_some() {
                 cat.preview.close_session();
                 cat.tab = 0;
@@ -1799,7 +1811,7 @@ impl Desk {
             Some(s) if s.valid(self.tool, cat) => s,
             _ => {
                 cat.tab = cat.tab.min(SECTIONS.len() - 1);
-                cat.preview.start(self.color, self.background);
+                cat.preview.start(self.color, self.background, sixteen);
                 cat.begin_draft(self.tool, &self.brushes[index])
             }
         };

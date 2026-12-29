@@ -21,7 +21,7 @@ fn tile(ui:&mut Ui,p:&Preset,size:f32,current:bool,favorite:bool)->Option<Task>{
     }
     let response=hit.on_hover_text(format!("{} · {}   {:.0} × {:.0}",p.folder,p.name,p.width,p.height));
     if response.secondary_clicked(){Some(Task::Favorite(p.id.clone()))}
-    else if response.double_clicked()||response.clicked(){Some(Task::Choose(p.id.clone(),response.double_clicked()))}
+    else if crate::widgets::double(&response)||response.clicked(){Some(Task::Choose(p.id.clone(),crate::widgets::double(&response)))}
     else{None}
 }
 impl Desk{

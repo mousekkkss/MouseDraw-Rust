@@ -2,6 +2,7 @@
 mod frame;
 pub(crate) mod pickup;
 mod settings;
+mod import;
 
 use crate::desk::Desk;
 use egui::{Color32 as C, CursorIcon, Rect, Vec2};
@@ -119,6 +120,7 @@ impl Options {
     }
 }
 pub struct Shell {
+    import:import::Import,
     pub adjust: crate::ui::adjust::Adjust,
     pub options: Options,
     pub native_scale: f32,
@@ -150,6 +152,7 @@ impl Shell {
                 ..Options::default()
             },
             native_scale: 1.,
+            import:Default::default(),
             settings: false,
             settings_tab: 0,
             adjust: Default::default(),
@@ -211,6 +214,7 @@ impl Shell {
         }
     }
     pub fn dismiss(&mut self) -> bool {
+        if self.settings&&self.import.cancel(){return true;}
         if self.action_dialog.take().is_some()
             || self.adjust.close()
             || self.foreground.take().is_some()

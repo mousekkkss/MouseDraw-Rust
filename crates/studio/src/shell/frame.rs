@@ -13,7 +13,7 @@ impl Desk {
             return;
         }
         let response = ui.interact(rect, ui.id().with("window-move"), Sense::click_and_drag());
-        if response.double_clicked() {
+        if crate::widgets::double(&response) {
             self.requests
                 .push(Request::Window(WindowOp::ToggleMaximize));
         } else if response.drag_started_by(egui::PointerButton::Primary) {

@@ -237,7 +237,7 @@ impl Desk {
             ui.id().with("view-divider"),
             Sense::click_and_drag(),
         );
-        if hit.double_clicked() {
+        if crate::widgets::double(&hit) {
             split.portion = 0.5;
         } else if hit.dragged()
             && let Some(pos) = hit.interact_pointer_pos()
@@ -249,7 +249,7 @@ impl Desk {
             let min = split.limit(bounds);
             split.portion = fraction.clamp(min, 1. - min);
         }
-        if hit.dragged() || hit.double_clicked() {
+        if hit.dragged() || crate::widgets::double(&hit) {
             pieces = split.geometry(bounds, touch)?;
             self.context.request_repaint();
         }

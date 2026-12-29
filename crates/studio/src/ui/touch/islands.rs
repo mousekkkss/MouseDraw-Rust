@@ -8,7 +8,7 @@ fn drag_handle(ui: &Ui, id: &str, grip: Rect, r: Rect, s: Rect, saved: &mut Opti
     let h = ui
         .interact(grip, ui.id().with(id), Sense::click_and_drag())
         .on_hover_cursor(egui::CursorIcon::Grab);
-    if h.double_clicked() {
+    if crate::widgets::double(&h) {
         *saved = None;
     } else if h.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);

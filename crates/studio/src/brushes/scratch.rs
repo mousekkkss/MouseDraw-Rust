@@ -14,6 +14,7 @@ const H: u32 = 234;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Trial {
+    pub sixteen: bool,
     pub rgb: [u8; 3],
     pub bg: [u8; 3],
     pub variant: u8,
@@ -26,6 +27,7 @@ pub(super) struct Trial {
 impl Default for Trial {
     fn default() -> Self {
         Self {
+            sixteen: true,
             rgb: [32, 35, 41],
             bg: [255; 3],
             variant: 0,
@@ -47,7 +49,9 @@ impl Trial {
         brush.document_per_pixel = document_per_pixel;
         brush.size = (brush.size * self.scale).clamp(1., 1200.);
         StrokeSpec {
-            brush,
+            // The tryout stores high-precision words, but its input pose
+            // follows the depth of the document the user is working on.
+            brush: brush.for_precision(self.sixteen),
             color: rgba(self.rgb),
             tool,
             seed,
@@ -545,11 +549,12 @@ impl Preview {
         self.dark = false;
         self.strip_dark = false;
     }
-    pub(super) fn start(&mut self, rgb: [u8; 3], bg: [u8; 3]) {
+    pub(super) fn start(&mut self, rgb: [u8; 3], bg: [u8; 3], sixteen: bool) {
         self.close_session();
         self.defaults = Trial {
             rgb,
             bg,
+            sixteen,
             ..Trial::default()
         };
         self.trial = self.defaults;
@@ -567,6 +572,7 @@ impl Preview {
             options: Trial {
                 rgb,
                 bg: [0; 3],
+                sixteen: self.trial.sixteen,
                 ..Trial::default()
             },
         };
@@ -891,6 +897,25 @@ mod tests {
         });
         assert!(erased.pixels.iter().any(|p| p.a() < 40));
         assert_eq!(erased[(0, 0)].a(), 255);
+    }
+
+    #[test]
+    fn tryout_uses_the_open_document_pose_without_downgrading_its_scratch_sheet() {
+        use mousedraw_ink::Sampling;
+        let brush = Brush {
+            tilt: true,
+            hardness: 0.55,
+            ..Brush::studio_default(Tool::Brush)
+        };
+        for (sixteen, sampling) in [(false, Sampling::Classic), (true, Sampling::Native)] {
+            let trial = Trial { sixteen, ..Trial::default() };
+            let mut sheet = Sheet::new(Tool::Brush, trial);
+            let resolved = trial.spec(brush.clone(), Tool::Brush, 12, 1.);
+            assert_eq!(resolved.brush.sampling, sampling);
+            assert!(sheet.begin(trial, brush.clone(), Tool::Brush, 1.));
+            assert_eq!(sheet.editor.doc().depth, Depth::Sixteen);
+        }
+        assert_eq!(brush.sampling, Sampling::Legacy);
     }
 
     #[test]

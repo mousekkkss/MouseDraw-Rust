@@ -121,7 +121,7 @@ fn mirrored_pen_remains_one_replay_across_the_wire() {
 }
 
 #[test]
-fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc4() {
+fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc5() {
     use mousedraw_ink::{Driver, InputSource};
     let mut h = host(blank());
     let mut sender = attach(&mut h, 5);
@@ -143,8 +143,8 @@ fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc4() {
         assert!(matches!(&message.body, Body::Offer(_,ops)
             if ops.len() == 1 && matches!(ops[0].action,Action::Ink(_))));
         let mut legacy = message.frames(DEFAULT_BUDGET).unwrap().remove(0);
-        assert_eq!(&legacy[..4], b"MDC4");
-        legacy[..4].copy_from_slice(b"MDC3");
+        assert_eq!(&legacy[..4], b"MDC5");
+        legacy[..4].copy_from_slice(b"MDC4");
         assert!(Decoder::new(DEFAULT_BUDGET).push(&legacy).is_err());
         h.receive(5, wire(message)).unwrap();
         settle(&mut h, &mut sender);
@@ -503,6 +503,46 @@ fn device_binding_budget_and_frame_boundaries_are_checked_before_install() {
 }
 
 #[test]
+fn legacy_geometry_follows_document_precision_and_cannot_be_read_as_ink4() {
+    use mousedraw_ink::Sampling;
+    let mut replay = stroke(3, 22.);
+    replay.spec.brush = Brush {
+        size: 23.,
+        hardness: 0.65,
+        ratio: 0.78,
+        pressure_size: false,
+        tilt: true,
+        sampling: Sampling::Legacy,
+        ..Brush::default()
+    };
+    replay.points[1].tilt_y = 65_f32.to_radians();
+    let raw = postcard::to_allocvec(&(*b"INK4", &replay.spec)).unwrap();
+    let incompatible = postcard::to_allocvec(&(replay.layer, replay.mask, raw, &replay.points, replay.up)).unwrap();
+    assert!(postcard::from_bytes::<Replay>(&incompatible).is_err());
+    for (depth, mode) in [(Depth::Eight, Sampling::Classic), (Depth::Sixteen, Sampling::Native)] {
+        let original = Document::new(256, 128, depth).unwrap();
+        let mut forced = replay.clone();
+        forced.spec.brush.sampling = mode;
+        let reference = fingerprint(&forced.apply(&original).unwrap());
+        forced.spec.brush.sampling = if mode == Sampling::Native { Sampling::Classic } else { Sampling::Native };
+        assert_ne!(reference, fingerprint(&forced.apply(&original).unwrap()));
+        let mut h = host(original);
+        let mut sender = attach(&mut h, 5);
+        let mut receiver = attach(&mut h, 7);
+        ink(&mut sender, replay.clone());
+        let message = sender.drain().pop().unwrap();
+        assert!(matches!(&message.body, Body::Offer(_, batch)
+            if batch.len() == 1 && matches!(batch[0].action, Action::Ink(_))));
+        h.receive(5, wire(message)).unwrap();
+        settle(&mut h, &mut sender);
+        settle(&mut h, &mut receiver);
+        equal(&h, &sender);
+        equal(&h, &receiver);
+        assert_eq!(fingerprint(h.doc()), reference);
+    }
+}
+
+#[test]
 fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay() {
     use mousedraw_ink::{Driver, DualTip, InputSource, TipSequence};
     for slot in 0..12 {
@@ -551,7 +591,7 @@ fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay() {
         assert!(!s.portable());
         assert!(postcard::to_allocvec(&s).is_err());
         // Send an envelope constructed without invoking Replay::serialize.
-        let inner = postcard::to_allocvec(&(*b"INK4", &s.spec)).unwrap();
+        let inner = postcard::to_allocvec(&(*b"INK5", &s.spec)).unwrap();
         let raw = postcard::to_allocvec(&(s.layer, s.mask, inner, s.points, s.up)).unwrap();
         assert!(postcard::from_bytes::<Replay>(&raw).is_err());
     }

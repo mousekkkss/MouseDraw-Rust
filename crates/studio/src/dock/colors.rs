@@ -216,7 +216,7 @@ impl Colors {
             if hit.clicked() {
                 self.background = bg;
             }
-            if hit.double_clicked() {
+            if crate::widgets::double(&hit) {
                 self.precise = true;
             }
         }

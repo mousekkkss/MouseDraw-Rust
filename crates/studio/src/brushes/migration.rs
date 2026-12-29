@@ -107,6 +107,29 @@ impl Catalogue {
 mod tests {
     use super::*;
     #[test]
+    fn repeated_import_preserves_preset_geometry_and_local_random_choice() {
+        use mousedraw_ink::Sampling;
+        let dir = tempfile::tempdir().unwrap();
+        let mut preset = mousedraw_brushio::import("synthetic.json",
+            br#"{"name":"test-ink","tip":"round","flow":0.25}"#)
+            .unwrap().remove(0);
+        assert_eq!(preset.brush.sampling, Sampling::Legacy);
+        preset.brush.classic_random = false;
+        let bytes = encode(preset.clone()).unwrap();
+        let first = unpack(dir.path(), "one.mdbrush", &bytes, true).unwrap().remove(0);
+        let repeated = unpack(dir.path(), "two.mdbrush", &bytes, true).unwrap().remove(0);
+        assert_eq!(first.key, repeated.key);
+        assert_eq!(first.preset.brush, preset.brush);
+        assert_eq!(repeated.preset.brush, first.preset.brush);
+        assert_eq!(encode(repeated.preset).unwrap(), bytes);
+        let mut legacy = serde_json::to_value(LocalBrush { format: CUSTOM.to_owned(), preset }).unwrap();
+        legacy["preset"]["brush"].as_object_mut().unwrap().remove("sampling");
+        let old: LocalBrush = serde_json::from_value(legacy).unwrap();
+        assert_eq!(old.preset.brush.sampling, Sampling::Native);
+        assert!(!old.preset.brush.classic_random);
+    }
+
+    #[test]
     fn restore_backup_without_overwriting_other_tools() {
         let dir = tempfile::tempdir().unwrap();
         let mut migration = Migration::default();

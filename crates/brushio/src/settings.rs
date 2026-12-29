@@ -4,7 +4,7 @@ use mousedraw_ink::{
     Brush, Curve, DualMode, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
     TipShape,
 };
-use mousedraw_ink::{Driver, InputSource};
+use mousedraw_ink::{Driver, InputSource, Sampling};
 use serde_json::Value;
 use std::f32::consts::PI;
 
@@ -374,20 +374,19 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     let mut preset = Preset::new(&label, Brush::default());
     preset.group = title(text(raw, "category"));
     let mut b = Brush {
-        size: n(raw, "size", 15.0),
+        size: n(raw, "size", 15.0).clamp(1., 1200.),
         opacity: unit(raw, "opacity", 1.0),
-        flow: unit(raw, "flow", 1.0),
+        flow: unit(raw, "flow", 1.0).max(0.001),
         hardness: unit(raw, "hardness", 1.0),
         spacing: n(raw, "spacing", 0.1),
-        ratio: n(raw, "ratio", 1.0),
-        angle: n(raw, "angle", 0.0).to_radians(),
+        ratio: n(raw, "ratio", 1.0).clamp(0.02, 1.),
+        angle: n(raw, "angle", 0.0).clamp(-180., 180.).to_radians(),
         follow_direction: flag(raw, "follow"),
         pressure_size: flag(raw, "pressureSize"),
         pressure_opacity: flag(raw, "pressureOpacity"),
-        classic_random: !flag(&raw["advanced"], "enabled") && !flag(&raw["painter"], "enabled"),
         tilt: flag(raw, "tilt"),
         minimum_size: unit(raw, "minSize", 0.0),
-        pressure_curve: n(raw, "curve", 1.0),
+        pressure_curve: n(raw, "curve", 1.0).clamp(0.2, 3.),
         stabilization: unit(raw, "smoothing", 0.0),
         scatter: n(raw, "scatter", 0.0),
         count: n(raw, "count", 1.0).round().clamp(1.0, 8.0) as u32,
@@ -498,6 +497,24 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     if kind == "sample" {
         sequence(&mut b, raw, budget)?;
     }
+    // The outer "enabled" bit alone did not select the advanced walker:
+    // a plain pen could have an entirely inactive settings object.
+    let sections = ["shape", "transfer", "scatter", "texture", "dual", "paint",
+        "color", "taper", "inputs"];
+    let enabled = flag(advanced, "enabled")
+        && sections.iter().any(|key| flag(&advanced[*key], "enabled"));
+    b.sampling = if enabled || flag(painter, "enabled") || b.sequence.is_some()
+        || (kind == "sample" && (flag(raw, "sampleColor") || flag(&raw["ribbon"], "enabled")))
+    {
+        Sampling::Native
+    } else if painter.is_object() {
+        // An explicit compatibility selection keeps classic interpolation
+        // even when painting into a high-depth layer.
+        Sampling::Classic
+    } else {
+        Sampling::Legacy
+    };
+    b.classic_random = b.sampling != Sampling::Native;
     preset.brush = b;
     Ok(preset)
 }
@@ -703,12 +720,12 @@ fn advanced_settings(
             "percent" => TaperUnit::Percent,
             _ => TaperUnit::Pixels,
         };
-        b.taper_start = n(taper, "start", 0.0);
-        b.taper_end = n(taper, "end", 0.0);
+        b.taper_start = n(taper, "start", 22.0);
+        b.taper_end = n(taper, "end", 44.0);
         b.keep_point = flag(taper, "keepPoint");
-        b.taper_minimum = unit(taper, "size", 0.0);
+        b.taper_minimum = unit(taper, "size", 0.12);
         b.taper_flow = unit(taper, "flow", 1.0);
-        b.taper_ease = n(taper, "ease", 1.0);
+        b.taper_ease = n(taper, "ease", 1.0).clamp(0.1, 6.);
     }
     let input = &a["inputs"];
     if flag(input, "enabled") {
@@ -716,7 +733,7 @@ fn advanced_settings(
         b.pressure_high = unit(input, "high", 1.0);
         b.pressure_smoothing = unit(input, "pressureSmooth", 0.0);
         b.max_tilt = n(input, "maxTilt", 70.0).to_radians();
-        b.speed_limit = n(input, "speed", 2.7);
+        b.speed_limit = n(input, "speed", 2.7).clamp(0.1, 24.);
         b.speed_damping = unit(input, "damping", 0.68);
         b.fade_steps = n(input, "steps", 120.0).round().clamp(1.0, 10000.0) as u32;
         b.fixed_pressure = flag(input, "fixedPressure").then(|| unit(input, "pressure", 0.75));

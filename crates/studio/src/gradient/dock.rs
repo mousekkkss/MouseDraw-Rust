@@ -37,7 +37,7 @@ impl Desk{
                         g.strips.paint(self,ui,rect.shrink(2.),preset);
                         let selected=*g.settings.ramp==*preset;
                         ui.painter().rect_stroke(rect,3.,Stroke::new(1.,if selected||response.hovered(){c.accent}else{c.edge}),StrokeKind::Inside);
-                        if response.clicked(){choice=Some(preset.clone());open=response.double_clicked();}
+                        if response.clicked(){choice=Some(preset.clone());open=crate::widgets::double(&response);}
                         response.on_hover_text(format!("{} · 选择后在画布拖动",preset.name));
                     }
                 }

@@ -122,6 +122,7 @@ mod tests{
         click(&mut d,corner+vec2(80.,HEADER+40.));
         assert_eq!(d.input.extra,Some(270));
         assert_eq!(*d.gradient.settings.ramp,mousedraw_fill::Ramp::linked(true));
+        assert!(!d.gradient.modal(),"switching targets must not count as a double-click");
         click(&mut d,corner+vec2(129.,14.));
         assert_eq!(d.dock.layout.tabs.current(Group::Color),Tab::Patterns);
         click(&mut d,corner+vec2(25.,HEADER+54.));
@@ -129,6 +130,16 @@ mod tests{
         let p=d.current_pattern().unwrap();
         assert_eq!(p.name,crate::patterns::builtins()[0].name);
         assert_eq!(d.editor.revision(),revision);
+    }
+    #[test]
+    fn only_repeating_the_same_target_opens_the_editor(){
+        let mut d=setup();
+        let p=d.dock.panel_rect.unwrap().min+vec2(RAIL,0.);
+        click(&mut d,p+vec2(85.,14.));
+        click(&mut d,p+vec2(80.,HEADER+40.));
+        assert!(!d.gradient.modal());
+        click(&mut d,p+vec2(82.,HEADER+42.));
+        assert!(d.gradient.modal());
     }
     #[test]
     fn footer_changes_only_the_display_and_esc_leaves_its_saved_amount(){

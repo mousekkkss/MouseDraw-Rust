@@ -374,7 +374,7 @@ impl Brush {
             * shape
             * d.velocity_size.factor(s.speed)
             * (self.taper_minimum + (1.0 - self.taper_minimum) * taper))
-            .clamp(if self.keep_point { 1.0 } else if self.classic_random { 0.38 } else { 0.36 }, 4100.0);
+            .clamp(if self.keep_point { 1.0 } else if self.classic() { 0.38 } else { 0.36 }, 4100.0);
         let response = if self.pressure_opacity {
             d.flow.sample(p)
         } else {
@@ -460,7 +460,13 @@ impl Brush {
             angle: self
                 .fixed_angle
                 .unwrap_or(self.angle + random.start[3] + rotation),
-            ratio: if projected {
+            ratio: if self.classic() && projected {
+                if inclination > 8_f32.to_radians() {
+                    (self.ratio * (1. - inclination.to_degrees() / 130.)).max(0.12)
+                } else {
+                    self.ratio
+                }
+            } else if projected {
                 (self.ratio * (1.0 - t * 0.67)).max(0.02)
             } else {
                 self.ratio
@@ -542,13 +548,14 @@ impl Frame {
     pub fn mark(&self, brush: &Brush, seed: u64, random: &mut Streams, color: Color) -> Mark {
         let (variation, mut offset_x, mut offset_y, turn, roundness) = if brush.classic_random {
             let rng = &mut random.classic;
+            let round = self.input.factor(&brush.controls.roundness, || random.shape.next());
             // Classic contacts advance four draws, including zero jitter.
             (
                 rng.next(),
                 (2.0 * rng.next() - 1.0) * self.spread,
                 (2.0 * rng.next() - 1.0) * self.spread,
                 (2.0 * rng.next() - 1.0) * brush.angle_jitter,
-                1.0,
+                round,
             )
         } else {
             let variation = random.shape.next();

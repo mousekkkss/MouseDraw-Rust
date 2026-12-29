@@ -91,7 +91,7 @@ impl Panel{
             let y=area.bottom()-((count as f32/high).sqrt()*(area.height()-3.)).max(1.);
             ui.painter().rect_filled(Rect::from_min_max(pos2(x_at(i as f32),y),pos2(x_at(i as f32+1.),area.bottom())),0.,channel_tint);
         }
-        if hit.double_clicked(){self.range=[0,65535];self.anchor=None;}
+        if crate::widgets::double(&hit){self.range=[0,65535];self.anchor=None;}
         else if let Some(pos)=hit.interact_pointer_pos()&&(hit.dragged()||hit.clicked()){
             let bin=(((pos.x-area.left())/area.width())*256.).floor().clamp(0.,255.) as u16;
             let a=*self.anchor.get_or_insert(bin);
@@ -364,7 +364,7 @@ impl Desk{
                         let name=format!("{prefix}{}",row.name);
                         let width=(ui.available_width()-side-36.).max(50.);
                         let hit=ui.add_sized([width,side],egui::Button::new(&name).truncate().fill(if active{c.pink}else{C::TRANSPARENT}));
-                        if hit.double_clicked(){action=Some(Action::Edit(row.clone()));}
+                        if crate::widgets::double(&hit){action=Some(Action::Edit(row.clone()));}
                         else if hit.on_hover_text(&name).clicked(){
                             action=Some(if m.command{Action::Load(input,mode)}else{Action::Select(Choice::Extra(row.clone()),false)});
                         }

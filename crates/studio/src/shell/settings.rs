@@ -284,6 +284,8 @@ impl Desk {
                         if ui.button("崩溃恢复…").clicked(){self.projects.restore_open=true;close=true;}
                         if ui.button("迁移本机笔刷备份…").clicked(){self.catalogue.migration_next=true;self.requests.push(crate::Request::Open);close=true;}
                         if ui.button("局域网同步…").clicked(){self.network_window();close=true;}
+                        ui.separator();
+                        self.preferences_import_ui(ui);
                     }
                     _=>{
                         let (r,_)=ui.allocate_exact_size(vec2(68.,68.),Sense::hover());
@@ -300,6 +302,7 @@ impl Desk {
             });
         });
         if close || response.should_close() {
+            self.shell.import.cancel();
             self.shell.settings = false;
         }
     }

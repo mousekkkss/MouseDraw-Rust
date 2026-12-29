@@ -521,6 +521,43 @@ mod tests {
     }
 
     #[test]
+    fn suspended_transfer_survives_reopen_without_disabling_basic_pressure_or_shape() {
+        use mousedraw_ink::{Driver, InputSource};
+        let mut cat = Catalogue::new(Path::new(""));
+        let mut d = open(&mut cat);
+        let signal = |source| Driver {
+            source,
+            minimum: 0.125,
+            invert: true,
+            curve: Curve(vec![[0., 0.], [0.5, 0.25], [1., 1.]]),
+            ..Driver::default()
+        };
+        let b = &mut d.value.brush;
+        b.pressure_opacity = true;
+        b.controls.flow = vec![Driver::default(), signal(InputSource::Speed)];
+        b.controls.opacity = vec![signal(InputSource::Pressure), signal(InputSource::Progress)];
+        b.controls.size = vec![signal(InputSource::Tilt)];
+        let fields = b.controls.clone();
+        d.value.switch(5, true);
+        d.value.switch(7, false);
+        let applied = cat.apply_draft(&d, false).unwrap();
+        assert_eq!(applied.controls.size, fields.size);
+        assert!(applied.pressure_opacity);
+        assert!(applied.controls.flow.is_empty() && applied.controls.opacity.is_empty());
+        let store = serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices = serde_json::from_slice(&store).unwrap();
+        let mut reopened = open(&mut cat);
+        assert_eq!(reopened.value.effective().normalized(), applied);
+        reopened.value.switch(7, true);
+        assert_eq!(reopened.value.effective().normalized().controls, fields);
+        reopened.value.switch(5, false);
+        let effective = reopened.value.effective().normalized();
+        assert!(effective.controls.size.is_empty());
+        assert_eq!(effective.controls.flow, fields.flow);
+        assert_eq!(effective.controls.opacity, fields.opacity);
+    }
+
+    #[test]
     fn global_bypass_remembers_individually_muted_channels_after_reopen() {
         let mut cat = Catalogue::new(Path::new(""));
         let mut d = open(&mut cat);

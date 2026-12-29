@@ -81,7 +81,7 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {
-        let brush=brush.normalized();
+        let brush=brush.normalized().for_precision(true);
         Self {
             symmetry: Plan::new(brush.symmetry,brush.symmetry_angle),
             pull: Pull::for_tool(&brush, tool),
@@ -136,7 +136,7 @@ impl Stroke {
     }
 
     fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
-        let orient = (self.brush.follow_direction
+        let orient = ((!self.brush.classic() && self.brush.follow_direction)
             || self.brush.follow_initial
             || self.brush.controls.force_direction
             || self.brush.rotation != 0.)
@@ -283,10 +283,12 @@ impl Stroke {
                 if at != end {
                     self.recorded.push(end);
                 }
-                let angle = self
-                    .cursor
-                    .initial
-                    .or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32));
+                let angle = if self.brush.classic() && !self.brush.follow_initial {
+                    None
+                } else {
+                    self.cursor.initial.or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32))
+                };
+                let length = if self.brush.classic() { length.max(1.) } else { length };
                 self.replay(surface, Some(length), angle);
             } else if at != end {
                 // A stationary airbrush may still have a final timed pulse.
@@ -378,7 +380,7 @@ pub struct PreviewSampler {
 
 impl PreviewSampler {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2]) -> Self {
-        let brush = brush.normalized();
+        let brush = brush.normalized().for_precision(true);
         Self {
             pull: Pull::for_tool(&brush, tool),
             brush,
@@ -553,18 +555,27 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         let dx = point.x as f64 - start.x as f64;
         let dy = point.y as f64 - start.y as f64;
         let length = dx.hypot(dy);
-        let dt = (point.time_us.saturating_sub(start.time_us) as f64 * 0.001).min(500.0);
-        let elapsed = if dt == 0.0 { 8.3333 } else { dt };
-        let speed = (length / elapsed / self.brush.speed_limit as f64).min(1.0) as f32;
-        self.cursor.speed += (1.0 - self.brush.speed_damping) * (speed - self.cursor.speed);
+        let classic = self.brush.classic();
+        let elapsed = point.time_us.saturating_sub(start.time_us) as f64 * 0.001;
+        let dt = elapsed.min(500.);
+        // Invalid timestamps only use the synthetic 120Hz interval in the
+        // interpolating walker. Classic brushes keep their prior velocity.
+        if !classic || (start.time_us != 0 && elapsed > 0.) {
+            let ms = if classic { elapsed } else if dt == 0. { 8.3333 } else { dt };
+            let speed = (length / ms / self.brush.speed_limit as f64).min(1.0) as f32;
+            self.cursor.speed += (1.0 - self.brush.speed_damping) * (speed - self.cursor.speed);
+        }
         let origin = self.cursor.distance;
         let end = origin + length;
-        if length > 0.001 {
+        if length > if classic { 0.01 } else { 0.001 } {
             self.cursor.angle = dy.atan2(dx) as f32;
             self.cursor.initial.get_or_insert(self.cursor.angle);
         }
         if self.brush.continuous(self.tool) {
-            if length > 0.0 || point.pressure != start.pressure {
+            if length > 0.0 || point.pressure != start.pressure
+                || (!self.brush.controls.size.is_empty() && (point.tilt_x != start.tilt_x
+                    || point.tilt_y != start.tilt_y))
+            {
                 let b = self.brush;
                 let nonlinear = b.taper_start > 0.0
                     || b.taper_end > 0.0
@@ -575,7 +586,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                     || !b.controls.size.is_empty()
                     || !b.dynamics.velocity_size.0.is_empty()
                     || !b.dynamics.stroke_size.0.is_empty();
-                let steps = if nonlinear {
+                let steps = if nonlinear && !classic {
                     ((length / (b.size as f64 * 0.4).max(2.0)).ceil() as usize).clamp(1, 2048)
                 } else {
                     1
@@ -622,7 +633,15 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             }
             while next <= limit {
                 let t = ((next - origin) / length).clamp(0.0, 1.0);
-                let pitch = self.stamp(start.between(point, t), next, false);
+                let mut contact = start.between(point, t);
+                if classic {
+                    // The older head sees a single reported tilt for every
+                    // intermediate contact. Pressure remains interpolated.
+                    contact.tilt_x = point.tilt_x;
+                    contact.tilt_y = point.tilt_y;
+                    contact.azimuth = point.azimuth;
+                }
+                let pitch = self.stamp(contact, next, false);
                 next += pitch;
             }
             self.cursor.next = if limit == end { next } else { end + 0.42 };

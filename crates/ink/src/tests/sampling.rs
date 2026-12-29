@@ -1,0 +1,166 @@
+//! Analytic packet-level tests. The two walkers differ in pose, speed,
+//! orientation and interpolation, independently of the random sequence.
+use super::*;
+
+fn near(value: f32, expected: f32) {
+    assert!((value - expected).abs() < 2e-5, "expected {expected}, got {value}");
+}
+
+#[test]
+fn ordinary_presets_resolve_per_document_without_rewriting_the_original() {
+    for (tool, high) in [
+        (Tool::Brush, Sampling::Classic),
+        (Tool::Eraser, Sampling::Native),
+        (Tool::Smudge, Sampling::Native),
+    ] {
+        let preset = Brush::studio_default(tool);
+        assert_eq!(preset.sampling, Sampling::Legacy);
+        let modern = preset.clone().for_precision(true);
+        let classic = preset.clone().for_precision(false);
+        assert_eq!(modern.sampling, high);
+        assert_eq!(classic.sampling, Sampling::Classic);
+        assert_eq!(classic.clone().for_precision(true), classic);
+        assert_eq!(modern.clone().for_precision(false), modern);
+        assert_eq!(preset.clone().normalized(), preset);
+        assert_eq!(serde_json::from_slice::<Brush>(&serde_json::to_vec(&preset).unwrap()).unwrap(), preset);
+        let mut advanced = preset;
+        advanced.controls.size.push(Driver {
+            source: InputSource::Tilt,
+            ..Driver::default()
+        });
+        assert_eq!(advanced.for_precision(false).sampling, Sampling::Native);
+    }
+    let rust: Brush = serde_json::from_str(r#"{"size":13.0,"classic_random":true}"#).unwrap();
+    assert_eq!(rust.sampling, Sampling::Native);
+    assert!(rust.classic_random);
+}
+
+#[test]
+fn classic_pose_is_segment_terminal_while_pressure_is_interpolated() {
+    for classic_random in [false, true] {
+        let mut b = Brush {
+            size: 8.,
+            spacing: 0.25,
+            pressure_size: false,
+            pressure_opacity: true,
+            ratio: 0.8,
+            tilt: true,
+            sampling: Sampling::Classic,
+            classic_random,
+            speed_damping: 0.5,
+            speed_limit: 1.,
+            ..Brush::default()
+        };
+        b.dynamics.tilt_size = Curve(vec![[0., 0.], [1., 0.]]);
+        b.dynamics.velocity_flow = Curve(vec![[0., 1.], [1., 0.]]);
+        let mut grid = Grid::blank(4);
+        let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 21);
+        let mut preview = PreviewSampler::new(b, Tool::Brush, INK, 21, grid.size());
+        let p = |x, pressure, time_us, tilt: f32| InkPoint {
+            tilt_y: tilt.to_radians(),
+            ..InkPoint::new(x, 18.5, pressure, time_us)
+        };
+        let mut expected = Vec::new();
+        let mut shown = Vec::new();
+        for point in [
+            p(10.5, 0.25, 0, 0.),
+            p(14.5, 0.75, 6000, 65.),
+            p(18.5, 0.75, 6000, 5.),
+        ] {
+            pen.push_into(point, &mut grid, &mut expected);
+            preview.push_into(point, &mut shown);
+        }
+        let up = p(22.5, 0.75, 12000, 130.);
+        // Device tilt components are clamped to 90 degrees before use.
+        pen.finish_at_into(up, &mut grid, &mut expected);
+        preview.finish_at_into(up, &mut shown);
+        assert_eq!(expected, shown);
+        assert_eq!(shown.len(), 7);
+        for (i, dab) in shown.iter().enumerate() {
+            near(dab.x, 10.5 + i as f32 * 2.);
+            near(dab.radius, 4.);
+            near(dab.ratio, [0.8, 0.4, 0.4, 0.8, 0.8, 0.8 * 40. / 130., 0.8 * 40. / 130.][i]);
+            // No initial timestamp, then a repeated timestamp, then 4px in
+            // 6ms. Only the final interval changes velocity to one third.
+            near(dab.flow, [0.25, 0.5, 0.75, 0.75, 0.75, 0.5, 0.5][i]);
+            let rotated = matches!(i, 1 | 2 | 5 | 6);
+            near(dab.angle, if rotated { std::f32::consts::FRAC_PI_2 } else { 0. });
+        }
+    }
+}
+
+#[test]
+fn classic_first_contact_has_base_heading_and_professional_uses_initial_tangent() {
+    let render = |sampling| {
+        let mut grid = Grid::blank(2);
+        let mut pen = Stroke::new(Brush {
+            sampling,
+            size: 20.,
+            ratio: 0.2,
+            spacing: 1.,
+            hardness: 1.,
+            pressure_size: false,
+            follow_direction: true,
+            ..Brush::default()
+        }, Tool::Brush, INK, 3);
+        pen.push(point(20.5, 10.5), &mut grid);
+        pen.finish_at(point(20.5, 30.5), &mut grid);
+        grid
+    };
+    let classic = render(Sampling::Classic);
+    let modern = render(Sampling::Native);
+    assert_eq!(classic.at(28, 10), INK);
+    assert_eq!(modern.at(28, 10), [0; 4]);
+    assert_eq!(classic.at(20, 3), [0; 4]);
+    assert_eq!(modern.at(20, 3), INK);
+    assert_eq!(classic.at(20, 30), INK);
+    assert_eq!(modern.at(20, 30), INK);
+}
+
+#[test]
+fn sequence_switch_alone_changes_neither_tip_floor_nor_shape_driver() {
+    for (sampling, radius) in [(Sampling::Native, 0.18), (Sampling::Classic, 0.19)] {
+        for classic_random in [true, false] {
+            let mut b = Brush {
+                sampling,
+                classic_random,
+                minimum_size: 0.,
+                ..Brush::default()
+            };
+            b.controls.roundness.push(Driver {
+                source: InputSource::Pressure,
+                minimum: 0.5,
+                ..Driver::default()
+            });
+            let mut pen = Stroke::new(b, Tool::Brush, INK, 9);
+            let mut grid = Grid::blank(3);
+            let d = pen.push(InkPoint::new(14.5, 21.5, 0., 12), &mut grid)[0];
+            near(d.radius, radius);
+            near(d.ratio, 0.5);
+        }
+    }
+}
+
+#[test]
+fn stationary_explicit_tilt_can_expand_a_continuous_tip_without_a_pressure_change() {
+    let mut b = Brush {
+        size: 20.,
+        pressure_size: false,
+        stabilization: 0.,
+        ..Brush::studio_default(Tool::Brush)
+    };
+    b.controls.size.push(Driver {
+        source: InputSource::Tilt,
+        minimum: 0.2,
+        ..Driver::default()
+    });
+    let mut pen = Stroke::new(b, Tool::Brush, INK, 5);
+    let mut grid = Grid::blank(2);
+    let p = point(30.5, 20.5);
+    let before = pen.push(p, &mut grid);
+    near(before[0].radius, 2.);
+    assert_eq!(grid.at(30, 25), [0; 4]);
+    let after = pen.push(InkPoint { tilt_x: 70_f32.to_radians(), ..p }, &mut grid);
+    near(after[0].radius, 10.);
+    assert_eq!(grid.at(30, 25), INK);
+}

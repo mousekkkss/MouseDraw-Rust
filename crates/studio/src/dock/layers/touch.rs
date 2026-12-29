@@ -365,7 +365,7 @@ impl LayerPanel {
                                 desk.panel = true;
                             } else if !strip && pt.is_some_and(|p| p.x >= eye.left() - 50.) {
                                 self.run(desk, Action::Options);
-                            } else if response.double_clicked() && !strip {
+                            } else if crate::widgets::double(&response) && !strip {
                                 if crate::typography::is_text(desk.editor.doc().active_layer()){
                                     desk.edit_text(id);
                                 }else if !is_mask&&mousedraw_canvas::effect::gradient(desk.editor.doc().active_layer()){

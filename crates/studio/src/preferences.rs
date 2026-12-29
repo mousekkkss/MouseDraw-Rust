@@ -6,6 +6,8 @@ use crate::{
     gesture::Controls,
 };
 use mousedraw_canvas::{Brush, Tool};
+mod import;
+pub use import::{IMPORT_LIMIT,ImportPreview,preview_import};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
@@ -49,6 +51,8 @@ struct State {
     finger_paint: bool,
     tool: Tool,
     panel: bool,
+    #[serde(default)]
+    layer_strip:Option<bool>,
     #[serde(default)]
     grid: bool,
     #[serde(default)]
@@ -181,6 +185,7 @@ impl Desk {
             self.finger_paint = state.finger_paint;
             self.tool = state.tool;
             self.panel = state.panel;
+            if let Some(visible)=state.layer_strip{self.shell.layer_strip=visible;}
             self.grid = state.grid;
             self.rulers = state.rulers;
             for t in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
@@ -229,6 +234,7 @@ impl Desk {
                 && s.background == background
                 && s.tool == tool
                 && s.panel == self.panel
+                && s.layer_strip==Some(self.shell.layer_strip)
                 && self.grid == s.grid
                 && self.rulers == s.rulers
                 && s.choices == self.catalogue.choices
@@ -271,6 +277,7 @@ impl Desk {
             color,
             background,
             panel: self.panel,
+            layer_strip:Some(self.shell.layer_strip),
             grid: self.grid,
             rulers: self.rulers,
         };

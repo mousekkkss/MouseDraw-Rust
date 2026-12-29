@@ -42,6 +42,41 @@ fn parameters() -> serde_json::Value {
 }
 
 #[test]
+fn old_import_selects_sampling_from_active_sections_and_preserves_it_per_tool() {
+    use mousedraw_ink::Sampling;
+    for (extra, source, eight, sixteen) in [
+        (json!({}), Sampling::Legacy, Sampling::Classic, Sampling::Native),
+        (json!({"advanced":{"enabled":true,"inputs":{"enabled":false}}}),
+            Sampling::Legacy, Sampling::Classic, Sampling::Native),
+        (json!({"advanced":{"enabled":true,"shape":{"enabled":true}}}),
+            Sampling::Native, Sampling::Native, Sampling::Native),
+        (json!({"painter":{"enabled":true,"rotation":0.7}}),
+            Sampling::Native, Sampling::Native, Sampling::Native),
+        (json!({"painter":{"enabled":false}}),
+            Sampling::Classic, Sampling::Classic, Sampling::Classic),
+    ] {
+        let mut source_json = json!({"name":"合成轨迹","tip":"round","hardness":0.6,"tilt":true});
+        source_json.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let data = serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":source_json})).unwrap();
+        let first = import("one.mdbrush", &data).unwrap().remove(0);
+        let second = import("renamed.mdbrush", &data).unwrap().remove(0);
+        assert_eq!(first.brush, second.brush);
+        assert_eq!(first.brush.sampling, source);
+        for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+            let b = first.for_tool(tool);
+            assert_eq!(b.clone().for_precision(false).sampling, eight);
+            assert_eq!(b.clone().for_precision(true).sampling, sixteen);
+            assert_eq!(b, second.for_tool(tool));
+        }
+        assert_eq!(first.brush.sampling, source);
+    }
+    let data = zip(&[("properties.json", parameters().to_string().as_bytes())]);
+    let b = import("test.prbr", &data).unwrap().remove(0).brush;
+    assert_eq!(b.sampling, Sampling::Native);
+    assert!(!b.classic_random);
+}
+
+#[test]
 fn painter_rotation_tilt_and_stroke_start_variations_keep_their_units() {
     let mut data = parameters();
     data["head-properties"]["rotation"] = json!(-0.42);

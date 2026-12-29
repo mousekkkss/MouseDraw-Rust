@@ -6,6 +6,7 @@ mod mirrored;
 mod modes;
 mod replay;
 mod response;
+mod sampling;
 mod pull;
 
 const W: usize = 83;

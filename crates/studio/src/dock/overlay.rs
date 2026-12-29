@@ -144,7 +144,7 @@ impl Dock {
                 {
                     d.panel = false;
                 }
-                if hit.double_clicked() {
+                if crate::widgets::double(&hit) {
                     d.shell.options.overlay = false;
                     d.shell.options.dock = None;
                     d.shell.options.dock_size = [310., 570.];

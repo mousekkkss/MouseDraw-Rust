@@ -51,7 +51,7 @@ fn row(ui:&mut Ui,name:&str,target:Target,v:&Vector,d:&Desk,clip:bool)->Option<A
         text.text(pos2(x,rect.center().y-8.),Align2::LEFT_CENTER,name,FontId::proportional(13.),ink);
         text.text(pos2(x,rect.center().y+9.),Align2::LEFT_CENTER,format!("{sub} · {} 个轮廓",v.items.len()),FontId::proportional(11.),c.sub);
     }
-    if hit.double_clicked(){Some(Act::Edit(target))}
+    if crate::widgets::double(&hit){Some(Act::Edit(target))}
     else if hit.clicked()&&ui.input(|i|i.modifiers.command||i.modifiers.ctrl){Some(Act::Load(target))}
     else if hit.clicked(){Some(Act::Focus(target))}else{None}
 }
@@ -73,7 +73,7 @@ fn preview(ui:&mut Ui,v:Option<&Vector>,height:f32){
         scale*=(pan*0.0016).exp()*mul;
     }
     if hit.dragged(){offset+=hit.drag_delta();}
-    if hit.double_clicked(){scale=1.;offset=egui::Vec2::ZERO;}
+    if crate::widgets::double(&hit){scale=1.;offset=egui::Vec2::ZERO;}
     scale=scale.clamp(0.1,32.);
     if let Some(v)=v{thumbnail(ui,area,v,c.accent,true,scale,offset);}
     else{ui.painter().text(area.center(),Align2::CENTER_CENTER,"暂无路径",FontId::proportional(14.),c.sub);}

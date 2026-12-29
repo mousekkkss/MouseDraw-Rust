@@ -204,3 +204,37 @@ pub fn control(
     }
     a
 }
+// Two fast releases on different controls are two independent actions.
+// Track the target as well as the time and distance between releases.
+// No scan or storage allocation is needed while dragging on the canvas.
+#[derive(Default,Clone,Copy)]
+struct Clicks{
+    previous:Option<(egui::Id,egui::Pos2,f64)>,
+    current:Option<(egui::Id,egui::Pos2,f64)>,
+    paired:bool,
+}
+fn click_key()->egui::Id{egui::Id::new("mousedraw:click-targets")}
+pub(crate) fn begin_clicks(ctx:&egui::Context){
+    let (release,reset)=ctx.input(|i|(i.pointer.primary_released(),!i.focused||i.pointer.secondary_pressed()));
+    if release||reset{
+        ctx.data_mut(|data|{
+            let old=data.get_temp::<Clicks>(click_key()).unwrap_or_default();
+            let previous=if reset||old.paired{None}else{old.current};
+            data.insert_temp(click_key(),Clicks{previous,..Default::default()});
+        });
+    }
+}
+pub(crate) fn double(hit:&Response)->bool{
+    if !hit.clicked_by(egui::PointerButton::Primary){return false;}
+    let Some(pos)=hit.interact_pointer_pos() else{return false};
+    let now=hit.ctx.input(|i|i.time);
+    hit.ctx.data_mut(|data|{
+        let mut state=data.get_temp::<Clicks>(click_key()).unwrap_or_default();
+        if state.current.is_none(){
+            state.paired=state.previous.is_some_and(|(id,at,start)|id==hit.id&&pos.distance_sq(at)<=49.&&(0.0..=0.30).contains(&(now-start)));
+            state.current=Some((hit.id,pos,now));
+            data.insert_temp(click_key(),state);
+        }
+        state.paired&&state.current.is_some_and(|(id,_,_)|id==hit.id)
+    })
+}

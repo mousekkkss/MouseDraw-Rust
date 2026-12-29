@@ -62,7 +62,7 @@ impl Browser{
                             ui.painter().circle_filled(at,8.,c.pink);
                             glyph(ui,Rect::from_center_size(at,vec2(14.,14.)),Icon::Star,12.,c.accent);
                         }
-                        if response.double_clicked()&&!self.pending()&&!self.multiple{
+                        if crate::widgets::double(&response)&&!self.pending()&&!self.multiple{
                             self.single(item.key);action=Act::Choose(item.key,item.p.clone(),mode);
                         }else if response.clicked(){
                             let mods=ui.input(|i|i.modifiers);

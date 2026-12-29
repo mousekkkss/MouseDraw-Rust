@@ -417,7 +417,12 @@ impl Editor {
             mask_row: mask.then(|| Box::new([[0, 0, 0, layer.mask_default]; tiles::SIDE])),
             lower: (!mask && spec.brush.sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
-            stroke: Stroke::new(spec.brush, spec.tool, spec.color, spec.seed),
+            stroke: Stroke::new(
+                spec.brush.for_precision(self.doc.depth == Depth::Sixteen),
+                spec.tool,
+                spec.color,
+                spec.seed,
+            ),
             dirty: BTreeSet::new(),
             restore:None,
         });

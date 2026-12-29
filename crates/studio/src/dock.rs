@@ -551,7 +551,7 @@ impl Dock {
         let grip = ui
             .interact(free, ui.make_persistent_id("free"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::Grab);
-        if grip.double_clicked() {
+        if crate::widgets::double(&grip) {
             self.toggle(group, open);
         }
         if grip.drag_started()
@@ -695,7 +695,7 @@ impl Dock {
                 }
             }
         }
-        if hit.double_clicked()
+        if crate::widgets::double(&hit)
             || hit.has_focus()
                 && ui.input(|i| i.key_pressed(Key::Home) || i.key_pressed(Key::Enter))
         {

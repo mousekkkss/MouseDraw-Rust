@@ -325,7 +325,10 @@ impl Paint {
         if source.check(editor.doc()).is_err(){return false;}
         self.start_inner(editor,spec,point,Some(source))
     }
-    fn start_inner(&mut self,editor:&mut Editor,spec:StrokeSpec,point:InkPoint,history:Option<HistoryInk>)->bool{
+    fn start_inner(&mut self,editor:&mut Editor,mut spec:StrokeSpec,point:InkPoint,history:Option<HistoryInk>)->bool{
+        // Freeze automatic compatibility once. The preview, raster thread,
+        // restart log and remote peer must use identical sampling semantics.
+        spec.brush = spec.brush.for_precision(editor.doc().depth == mousedraw_canvas::Depth::Sixteen);
         if self.trails.is_empty() {
             if !begin(editor,spec.clone(),history.clone()) {
                 return false;

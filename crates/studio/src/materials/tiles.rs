@@ -266,7 +266,7 @@ impl Shelf {
         {
             self.dragging.begin(&id, pos, time, self.touch);
         }
-        if response.clicked() || response.secondary_clicked() || response.double_clicked() {
+        if response.clicked() || response.secondary_clicked() || crate::widgets::double(&response) {
             let range = response.clicked() && ui.input(|i| i.modifiers.shift);
             if range {
                 self.select_range(index);
@@ -283,7 +283,7 @@ impl Shelf {
                     if !self.checked.remove(&id) {
                         self.checked.insert(id.clone());
                     }
-                } else if response.double_clicked() {
+                } else if crate::widgets::double(&response) {
                     if quick {
                         self.activate_default();
                     } else {

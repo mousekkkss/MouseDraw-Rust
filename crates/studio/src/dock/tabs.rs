@@ -74,7 +74,7 @@ impl Dock{
                 ui.painter().rect_filled(cell(x+1.,r.top(),w-2.,2.),0.,c.accent);
             }else if hit.hovered(){ui.painter().rect_filled(tab,0.,c.hover);}
             center(ui,tab,t.title(),12.,if active==t{c.text}else{c.sub});
-            if hit.double_clicked(){self.toggle(group,open);}
+            if crate::widgets::double(&hit){self.toggle(group,open);}
             else if hit.clicked(){self.choose(t);ui.ctx().request_repaint();}
             x+=w;
         }

@@ -1352,7 +1352,7 @@ impl LayerPanel {
                 if body.clicked() && desk.editor.doc().edit_mask != hit_mask {
                     desk.editor.edit_mask(hit_mask);
                 }
-                if body.double_clicked() && !hit_mask && !hit_folder {
+                if crate::widgets::double(&body) && !hit_mask && !hit_folder {
                     if body.interact_pointer_pos().is_some_and(|p|thumb.contains(p))
                         &&mousedraw_smart::is_smart(desk.editor.doc().active_layer()){
                         desk.delivery("smartEdit");

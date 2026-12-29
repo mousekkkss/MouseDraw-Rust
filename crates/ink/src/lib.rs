@@ -35,6 +35,7 @@ mod motion;
 mod path;
 mod raster;
 mod pull;
+mod sampling;
 mod sequence;
 mod symmetry;
 #[cfg(test)]
@@ -46,6 +47,7 @@ pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
 pub use pull::Pickup;
+pub use sampling::Sampling;
 pub use sequence::{SequenceMode, TipSequence};
 use serde::{Deserialize, Serialize};
 pub use symmetry::Symmetry;
@@ -288,6 +290,9 @@ pub struct Brush {
     pub flow_jitter: f32,
     /// Select the early, single-stream tool format for imported classic ink.
     pub classic_random: bool,
+    /// Segment interpolation and sensor timing, independent of jitter.
+    #[serde(default)]
+    pub sampling: Sampling,
     pub hue_jitter: f32,
     pub saturation_jitter: f32,
     pub value_jitter: f32,
@@ -395,6 +400,7 @@ impl Default for Brush {
             angle_jitter: 0.0,
             flow_jitter: 0.0,
             classic_random: false,
+            sampling: Sampling::Native,
             hue_jitter: 0.0,
             saturation_jitter: 0.0,
             value_jitter: 0.0,
@@ -523,6 +529,7 @@ impl Brush {
             && self.dynamics.tilt_flow.0.is_empty()
             && self.dynamics.velocity_flow.0.is_empty()
             && self.dynamics.stroke_flow.0.is_empty()
+            && (!self.classic() || self.dynamics.stroke_size.0.is_empty())
             && self.dynamics.tilt_scatter.0.is_empty()
     }
 
@@ -580,6 +587,7 @@ impl Brush {
             spacing,
             stabilization,
             smudge_strength: 0.55,
+            sampling: Sampling::Legacy,
             ..Self::default()
         }
     }
