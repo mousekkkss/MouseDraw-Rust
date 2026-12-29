@@ -508,3 +508,59 @@ fn cancellation_before_export_leaves_the_folder_empty() {
     assert!(ticket.join().is_err());
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(),0);
 }
+
+fn extension_samples(doc: &Document) -> Vec<[u16; 4]> {
+    let root: Value = serde_json::from_str(&doc.metadata[manifest::ROOT]).unwrap();
+    let row: Value = serde_json::from_str(&doc.active_layer().metadata[manifest::ROW]).unwrap();
+    [
+        &row["filterBase"],
+        &row["smart"]["source"],
+        &row["filters"][0]["mask"],
+        &row["filters"][0]["depthMap"],
+        &row["warpSelection"],
+        &root["channels"][0]["mask"],
+    ].map(|index| {
+        let key = manifest::plane_key(count(index).unwrap());
+        doc.planes[&key].pixel(0,0)
+    }).to_vec()
+}
+
+#[test]
+fn mds_one_to_two_to_one_keeps_hidden_planes_and_opaque_attachments_bound_to_their_roles() {
+    let mut doc = open(&extended(), false).unwrap().doc;
+    // Distinct RGB in fully transparent pages makes an accidental reordering
+    // or a premature alpha-only empty-page optimization observable.
+    for (i, plane) in doc.planes.values_mut().enumerate() {
+        plane.row_mut(0, 0, 1)[0] = rgba16([i as u8 + 1, 11, 22, 0]);
+    }
+    doc.active_mut().visible = false;
+    doc.active_mut().pixels.row_mut(0, 0, 1)[0] = rgba16([91, 47, 5, 0]);
+    doc.active_mut().mask.as_mut().unwrap().row_mut(0, 0, 1)[0] = rgba16([6, 30, 41, 0]);
+    let expected = extension_samples(&doc);
+    let ctx = Context::standalone();
+    let checkpoint = mousedraw_mds::encode(&doc, 31, &ctx).unwrap();
+    let mut current = mousedraw_mds::decode_with_limit(&checkpoint, LIMIT, &ctx).unwrap();
+    assert_eq!(current.assets, doc.assets);
+    assert_eq!(current.metadata, doc.metadata);
+    assert_eq!(current.active_layer().metadata, doc.active_layer().metadata);
+    assert_eq!(extension_samples(&current), expected);
+
+    let mut visible = Layer::empty(911, "普通层");
+    visible.pixels.row_mut(0,0,1)[0] = rgba16([6, 7, 8, 255]);
+    current.layers.insert(0, visible);
+    let folder = tempdir().unwrap();
+    let copy = folder.path().join("copy.mds");
+    write(&copy, &current, &[], &ctx).unwrap();
+    let restored = load(&copy);
+    assert_eq!(restored.assets, doc.assets);
+    assert_eq!(restored.metadata[assets::PARTS], doc.metadata[assets::PARTS]);
+    assert_eq!(extension_samples(&restored), expected);
+    assert_eq!(restored.layers[0].pixels.pixel(0,0), rgba16([6, 7, 8, 255]));
+    let layer = restored.active_layer();
+    assert!(!layer.visible);
+    assert_eq!(layer.pixels.pixel(0,0), rgba16([91, 47, 5, 0]));
+    assert_eq!(layer.mask.as_ref().unwrap().pixel(0,0), rgba16([6, 30, 41, 0]));
+    let root: Value = serde_json::from_str(&restored.metadata[manifest::ROOT]).unwrap();
+    assert_eq!(root["margins"]["1"][0]["attachment"], 1);
+    assert_eq!(root["extra"]["future"]["key"], json!([42,"a"]));
+}

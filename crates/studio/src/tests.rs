@@ -401,7 +401,7 @@ fn offscreen_draw_and_readback() {
         if name.starts_with("new-") {
             d.new_project_dialog();
         }
-        for i in 5..if d.brush_open || d.catalogue.studio {
+        for i in 5..if d.brush_open || d.catalogue.studio || name.starts_with("new-") {
             17
         } else {
             8
