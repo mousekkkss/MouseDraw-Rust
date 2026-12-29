@@ -43,6 +43,29 @@ impl Reference{
         if !size.iter().all(|v|(1..=65536).contains(v)){return Err("图案尺寸无效".into())}
         Ok(Self{source:Source::Plane{pixels,mask:None},size,tiled:true})
     }
+    /// Identity sampling of a contiguous input segment. This avoids tile
+    /// reconstruction and per-channel lookups during local repair.
+    pub fn row(&self,mut x:u32,y:u32,mut out:&mut [Color]){
+        out.fill(CLEAR);
+        if y>=self.size[1]{return}
+        if let Source::Composite(doc)=&self.source{
+            mousedraw_canvas::sample_span(doc,x,y,false,out);
+            return
+        }
+        let Source::Plane{pixels,mask}=&self.source else{return};
+        while x<self.size[0]&&!out.is_empty(){
+            let n=tiles::span(x,self.size[0]).min(out.len());
+            let (dst,rest)=out.split_at_mut(n);
+            if let Some(default)=mask{
+                if let Some(t)=pixels.tile(tiles::coord(x,y)){
+                    for (v,src) in dst.iter_mut().zip(&t.pixels()[tiles::offset(x,y)..]){
+                        let a=src[3];*v=[a,a,a,65535];
+                    }
+                }else{dst.fill([*default,*default,*default,65535])}
+            }else{dst.copy_from_slice(&pixels.row(x,y,self.size[0])[..n])}
+            x+=n as u32;out=rest;
+        }
+    }
     pub fn bytes(&self)->usize{
         let count=match &self.source{
             Source::Plane{pixels,..}=>pixels.len(),

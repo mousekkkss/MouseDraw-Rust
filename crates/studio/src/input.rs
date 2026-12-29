@@ -42,7 +42,7 @@ impl Input {
         self.turn_tool = false;
     }
     pub fn ink_tool(&self) -> bool {
-        !self.pan_tool && !self.zoom_tool && !self.turn_tool && !self.picker && self.extra.is_none()
+        !self.pan_tool && !self.zoom_tool && !self.turn_tool && !self.picker && matches!(self.extra,None|Some(385|386))
     }
 }
 fn ui_button(p: Pointer) -> PointerButton {
@@ -67,6 +67,8 @@ impl Desk {
             && !self.paths.modal()
             && !self.aids.modal()
             && !self.retouch.modal()
+            && !self.history_tools.modal()
+            && !self.measures.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -98,7 +100,7 @@ impl Desk {
         }
         if *key == Key::Escape && !*repeat {
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
-            if self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
+            if self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
@@ -140,6 +142,8 @@ impl Desk {
             || self.paths.modal()
             || self.aids.modal()
             || self.retouch.modal()
+            || self.history_tools.modal()
+            || self.measures.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()
@@ -170,6 +174,7 @@ impl Desk {
             return false;
         }
         if *key==Key::Enter && !*repeat && (self.transform_accept()||self.paths_enter()||self.selection_enter()){return true;}
+        if self.measure_key(*key,*modifiers){return true;}
         if *key == Key::F8 && !*repeat {
             self.materials.open = true;
             return true;
@@ -299,6 +304,7 @@ impl Desk {
         if !pos.is_finite() {
             return;
         }
+        if self.measure_captured()&&self.measure_pointer(p,pos){return;}
         if self.retouch_captured()&&self.retouch_pointer(p,pos){return;}
         if self.guides_captured()&&self.guides_pointer(p,pos){return;}
         if self.geometry.captured()&&self.geometry_pointer(p,pos){return;}
@@ -546,6 +552,7 @@ impl Desk {
             return;
         }
         if self.geometry_pointer(p,pos){return;}
+        if self.measure_pointer(p,pos){return;}
         if self.retouch_pointer(p,pos){return;}
         if self.paths_pointer(p,pos){return;}
         if self.input.extra==Some(267){
@@ -623,7 +630,7 @@ impl Desk {
             seed: self.seed,
         };
         let point = self.guided_ink(p, pos);
-        if self.paint.start(&mut self.editor, spec, point) {
+        if self.start_history_ink(spec, point) {
             self.shell.chooser = false;
             if !self.shell.options.pinned {
                 if !self.dock.color_pinned() {
@@ -643,7 +650,7 @@ impl Desk {
             self.input.spray = (spray > 0.).then_some((received, spray));
             self.input.last = Some(point);
             self.raw.events.push(egui::Event::PointerGone);
-        } else {
+        } else if self.message.is_empty() {
             self.message = if mousedraw_canvas::effect::protected(self.editor.doc().active_layer()){
                 "当前层带有可编辑效果，请编辑原图或切换到蒙版".into()
             }else{"当前图层隐藏、透明或已锁定".into()};

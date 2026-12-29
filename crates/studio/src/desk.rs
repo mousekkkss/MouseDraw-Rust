@@ -28,6 +28,8 @@ pub struct Desk {
     pub paths:crate::paths::Paths,
     pub retouch:crate::retouch::Retouch,
     pub fills:crate::fills::Fills,
+    pub history_tools:crate::history_tools::HistoryTools,
+    pub measures:crate::measure::Measures,
     pub aids:crate::guides::Guides,
     pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
@@ -116,6 +118,8 @@ impl Desk {
             paths:Default::default(),
             retouch:Default::default(),
             fills:Default::default(),
+            history_tools:Default::default(),
+            measures:Default::default(),
             aids:Default::default(),
             edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
@@ -182,6 +186,9 @@ impl Desk {
         self.typography.reset_graphics();
         self.geometry.reset_graphics();
         self.retouch.reset_graphics();
+        self.history_tools.reset_graphics();
+        self.measures.release_textures();
+        self.aids.release_textures();
         self.materials.reset_graphics();
         self.shell.cursor = None;
         self.shell.hot = None;
@@ -202,7 +209,7 @@ impl Desk {
         &mut self.brushes[slot(self.tool)]
     }
     pub fn select_tool(&mut self, t: Tool) {
-        if !self.geometry_finish()||!self.paths_finish()||!self.guides_finish()||!self.retouch_finish(){return;}
+        if !self.geometry_finish()||!self.paths_finish()||!self.guides_finish()||!self.retouch_finish()||!self.measure_finish(){return;}
         if self.input.contact.is_none() {
             self.selection_tool_reset();
             self.tool = t;
@@ -213,6 +220,7 @@ impl Desk {
         self.geometry_interrupt();
         self.paths_interrupt();
         self.retouch_interrupt();
+        self.measure_interrupt();
         self.guides_interrupt();
         self.selection_interrupt();
         self.cancel_layer_drag();
@@ -237,7 +245,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.paths_file(&event)||self.filter_file(&event){return;}
+        if self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
@@ -321,6 +329,9 @@ impl Desk {
                 self.typography.reset_graphics();
                 self.geometry.reset_graphics();
                 self.retouch.reset_graphics();
+                self.history_tools.reset_graphics();
+        self.measures.release_textures();
+        self.aids.release_textures();
                 self.dock.release_textures();
                 self.catalogue.reset_graphics();
                 self.projection = Projection::default();
@@ -335,7 +346,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
-                if self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
+                if self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -449,6 +460,8 @@ impl Desk {
         self.tick_paths();
         self.tick_guides();
         self.tick_retouch();
+        self.tick_history_tools();
+        self.tick_measure();
         self.tick_projects();
         self.tick_tabs();
         self.tick_colors();

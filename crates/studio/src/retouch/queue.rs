@@ -35,6 +35,7 @@ impl Track{
         recipe.blend=d.retouch.blend;
         recipe.seed=first.time_us.wrapping_add(first.id.rotate_left(7));
         let source=match kind{
+            Kind::Spot|Kind::Heal=>healing::prepare(d,&mut recipe,start)?,
             Kind::Clone=>{
                 let s=&mut d.retouch.sources;
                 let a=s.active().ok_or("请按 Alt 点按画布，或使用取样按钮选定来源")?;
@@ -70,6 +71,7 @@ pub(super) struct Pipeline{
     pub(super) preview:Option<Document>,dirty:Change,
 }
 impl Pipeline{
+    pub(super) fn start(&self)->Option<Pos2>{self.queue.back().filter(|t|t.up.is_none()).map(|t|t.origin)}
     pub(super) fn active_map(&self)->Option<Map>{self.queue.back().filter(|t|t.up.is_none()).map(|t|t.map)}
     pub(super) fn captured(&self)->bool{self.queue.back().is_some_and(|t|t.up.is_none())}
     pub(super) fn editing(&self)->bool{!self.queue.is_empty()}
@@ -174,12 +176,17 @@ impl Desk{
         self.ensure_retouch();
         self.input.hover=Some(pos);
         let raw=self.point(p,pos);
-        if kind==Kind::Clone&&(self.raw.modifiers.alt||self.retouch.sources.pick){
+        if (kind==Kind::Clone||kind==Kind::Heal&&!self.retouch.healing.pattern)&&(self.raw.modifiers.alt||self.retouch.sources.pick){
             let mut sources=std::mem::take(&mut self.retouch.sources);
+            let prior=(sources.range,sources.ignore);
+            if kind==Kind::Heal{
+                let o=self.retouch.healing.settings;sources.range=o.range;sources.ignore=o.ignore_adjust;
+            }
             self.message=match sources.select(self,[raw.x as f64,raw.y as f64]){
                 Ok(())=>format!("已设置仿制源 {}",sources.index+1),Err(e)=>e,
             };
             self.retouch.overlay=Default::default();
+            (sources.range,sources.ignore)=prior;
             self.retouch.sources=sources;self.context.request_repaint();return true
         }
         if self.raw.modifiers.alt{return false}

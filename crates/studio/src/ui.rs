@@ -48,30 +48,6 @@ pub fn brand(ui: &Ui, r: Rect) {
     }
 }
 impl Desk {
-    fn actions(&mut self, ui: &mut Ui, w: f32) {
-        let key = self.projects.current.key;
-        ui.add_enabled_ui(
-            self.lan
-                .history(key, false)
-                .unwrap_or_else(|| self.editor.can_undo())
-                || self.editor.drawing(),
-            |ui| {
-                if icon(ui, Icon::Undo2, "撤销  Ctrl+Z", false, w).clicked() {
-                    self.undo();
-                }
-            },
-        );
-        ui.add_enabled_ui(
-            self.lan
-                .history(key, true)
-                .unwrap_or_else(|| self.editor.can_redo()),
-            |ui| {
-                if icon(ui, Icon::Redo2, "重做  Ctrl+Shift+Z", false, w).clicked() {
-                    self.redo();
-                }
-            },
-        );
-    }
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let doc = self.editor.doc();
@@ -452,25 +428,12 @@ impl Desk {
         }
         self.geometry_ui(ctx);
         self.retouch_windows(ctx);
+        self.measure_ui(ctx);
         self.fill_windows(ctx);
         self.brush_windows(ctx);
         self.timing_panel(ctx);
         self.resource_panel(ctx);
-        if self.history_open {
-            let mut open = true;
-            egui::Window::new("历史记录")
-                .default_width(245.)
-                .open(&mut open)
-                .vscroll(true)
-                .show(ctx, |ui| {
-                    self.actions(ui, 30.);
-                    ui.separator();
-                    for (i, s) in self.editor.history().enumerate() {
-                        ui.label(format!("{}   {}", i + 1, s));
-                    }
-                });
-            self.history_open = open;
-        }
+        self.history_ui(ctx);
         self.project_windows(ctx);
         self.lan_panel(ctx);
         self.panel_settings(ctx);

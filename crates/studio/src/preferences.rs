@@ -24,6 +24,10 @@ struct State {
     #[serde(default)]
     aids:crate::guides::Preferences,
     #[serde(default)]
+    history:crate::history_tools::Preferences,
+    #[serde(default)]
+    measures:crate::measure::Preferences,
+    #[serde(default)]
     selection:crate::selection::Preferences,
     #[serde(default)]
     shell: Option<crate::shell::Options>,
@@ -130,6 +134,8 @@ impl Desk {
             self.geometry.settings=state.geometry;
             self.paths.restore_preferences(state.paths.clone());
             self.aids.restore_preferences(state.aids.clone());
+            self.history_tools.prefs=state.history.clone();
+            self.measures.restore_preferences(state.measures.clone());
             if let Some(layout) = &state.dock {
                 self.dock.layout = layout.clone().validated();
             }
@@ -198,6 +204,8 @@ impl Desk {
                 && self.geometry.settings==s.geometry
                 && self.paths.preferences()==&s.paths
                 && self.aids.preferences()==&s.aids
+                && self.history_tools.prefs==s.history
+                && self.measures.preferences()==&s.measures
                 && s.dock.as_ref() == Some(&self.dock.layout)
                 && s.shell.as_ref() == Some(&self.shell.options)
                 && s.budget.as_ref() == Some(&self.resources.limits)
@@ -233,6 +241,8 @@ impl Desk {
             geometry:self.geometry.settings,
             paths:self.paths.preferences().clone(),
             aids:self.aids.preferences().clone(),
+            history:self.history_tools.prefs.clone(),
+            measures:self.measures.preferences().clone(),
             selection:self.selections.preferences(),
             shell: Some(self.shell.options.clone()),
             dock: Some(self.dock.layout.clone()),

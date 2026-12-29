@@ -46,6 +46,7 @@ pub struct Guides{
     targets:Targets,version:Option<u64>,collect:Option<(u64,Ticket<Targets>)>,align:Option<(Hit,f64)>,
 }
 impl Guides{
+    pub fn release_textures(&mut self){if let Some(panel)=&mut self.dialog{panel.release_preview();}}
     pub fn preferences(&self)->&Preferences{&self.prefs}
     pub fn restore_preferences(&mut self,mut p:Preferences){
         p.snaps.strength=p.snaps.strength.clamp(0.,100.);p.snaps.radius=p.snaps.radius.clamp(1.,64.);
@@ -72,6 +73,11 @@ impl Guides{
     }
 }
 impl Desk{
+    #[cfg(test)]
+    pub(crate) fn guide_example(&mut self){
+        self.guides_command(230);
+        if let Some(p)=self.aids.dialog.as_mut(){p.example();}
+    }
     pub fn guides_supports(code:u16)->bool{(215..=234).contains(&code)}
     pub fn guides_captured(&self)->bool{self.aids.drag.is_some()}
     pub fn guides_cancel(&mut self)->bool{

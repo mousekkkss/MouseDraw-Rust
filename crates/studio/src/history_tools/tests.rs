@@ -1,0 +1,121 @@
+use super::*;
+use canvas::{Editor,Depth,Layer};
+use std::{path::PathBuf,time::Instant};
+fn scene()->Document{
+    let mut d=Document::new(141,9,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.active_mut().pixels.row_mut(130,4,141)[0]=[451,789,801,31642];
+    d
+}
+fn desk()->Desk{
+    let mut d=Desk::new(PathBuf::new(),false,None);
+    d.editor=Editor::new(scene());
+    d.tick_history_tools();
+    d
+}
+fn action(d:&mut Desk,a:Action){
+    let mut h=std::mem::take(&mut d.history_tools);
+    h.action(d,a).unwrap();
+    d.history_tools=h;
+    let start=Instant::now();
+    while d.history_tools.busy(){
+        d.tick_history_tools();
+        assert!(d.history_tools.problem.is_none(),"{:?}",d.history_tools.problem);
+        assert!(start.elapsed()<Duration::from_secs(15));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+#[test]
+fn full_merged_and_layer_snapshots_are_distinct_and_restore_is_undoable(){
+    let ctx=Work::standalone();
+    let mut d=desk();
+    let mut row=Layer::empty(2,"纹理");
+    row.pixels.row_mut(130,4,141)[0]=[65033,31,52,46198];
+    d.editor.edit("添加",|doc|{doc.layers.push(row);doc.active=2;Ok(())}).unwrap();
+    let point=d.editor.revision();
+    for kind in [Kind::Full,Kind::Merged,Kind::Layer]{
+        action(&mut d,Action::Use(Origin::Revision(point),Read::Capture("capture".into(),kind)));
+    }
+    let book=d.history_tools.book();
+    assert_eq!(book.items.len(),3);
+    let data=|i:usize|book.items[i].body.clone().read(64*MIB,&ctx).unwrap();
+    let (full,merged,single)=(data(0),data(1),data(2));
+    assert_eq!(full.layers.len(),2);
+    assert_eq!(merged.layers.len(),1);
+    assert_eq!(merged.current_plane().pixel(130,4),canvas::sample(&full,130,4,false));
+    assert_eq!(single.current_plane().pixel(130,4),[65033,31,52,46198]);
+    d.editor.edit("删除",|doc|{doc.layers.pop();doc.active=1;Ok(())}).unwrap();
+    action(&mut d,Action::Use(Origin::Snapshot(3),Read::Restore));
+    assert_eq!(d.editor.doc().active,2);
+    assert!(d.editor.undo());
+    assert_eq!(d.editor.doc().layers.len(),1);
+    action(&mut d,Action::Use(Origin::Snapshot(1),Read::Restore));
+    assert_eq!(d.editor.doc().layers.len(),2);
+    assert!(d.editor.undo());
+    assert_eq!(d.editor.doc().layers.len(),1);
+}
+#[test]
+fn selecting_a_frozen_revision_as_a_paint_source_does_not_move_the_cursor(){
+    let dir=tempfile::tempdir().unwrap();
+    let mut d=desk();
+    d.editor.add_layer().unwrap();
+    d.editor.add_layer().unwrap();
+    let (id,doc)=d.editor.cold_candidate(1).unwrap();
+    let spool=mousedraw_workset::Spool::new(dir.path(),16<<20).unwrap();
+    let frozen=spool.freeze(&doc,&Work::standalone()).unwrap();
+    d.resources.cold.accept(&mut d.editor,id,frozen);
+    let p=Origin::Revision(0);
+    action(&mut d,Action::Use(p,Read::Select(true)));
+    assert_eq!(d.editor.revision(),2);
+    assert!(d.editor.history_point(0).unwrap().parked);
+    d.history_command(385);
+    assert_eq!(d.input.extra,Some(385));
+    action(&mut d,Action::Fill(false));
+    assert_eq!(d.editor.doc().current_plane().pixel(130,4),[451,789,801,31642]);
+    action(&mut d,Action::Jump(0));
+    assert_eq!(d.editor.revision(),0);
+    assert!(d.editor.can_redo());
+    action(&mut d,Action::Clear(true));
+    assert!(d.history_tools.book().source.is_none());
+    assert_eq!(d.editor.history_len(),1);
+}
+#[test]
+fn manual_save_capture_and_source_removal_never_change_project_pixels(){
+    let mut d=desk();
+    d.history_tools.prefs.manual=true;
+    d.history_on_save();
+    let start=Instant::now();
+    while !d.history_tools.automatic.is_empty(){
+        d.tick_history_tools();
+        assert!(start.elapsed()<Duration::from_secs(15));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let id=d.history_tools.book().items[0].id;
+    action(&mut d,Action::Use(Origin::Snapshot(id),Read::Select(false)));
+    action(&mut d,Action::Title(id,"改名".into()));
+    assert_eq!(d.history_tools.book().source.as_ref().unwrap().title,"改名");
+    action(&mut d,Action::Forget(id));
+    assert!(d.history_tools.book().source.is_none());
+    assert_eq!(d.editor.revision(),0);
+    let packed=mds::encode_embedded(d.editor.doc(),8*MIB,&Work::standalone()).unwrap();
+    let copy=mds::decode_with_limit(&packed,32*MIB,&Work::standalone()).unwrap();
+    assert!(copy.metadata.is_empty()&&copy.assets.is_empty());
+}
+#[test]
+fn panel_and_options_render_across_small_and_large_displays(){
+    let mut d=desk();
+    d.history_open=true;
+    let ctx=d.context.clone();
+    for wh in [vec2(360.,685.),vec2(1280.,845.)]{
+        for command in [0u16,380,382,384]{
+            if command>0{d.history_command(command);}
+            let output=ctx.run(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,wh)),..Default::default()
+            },|ctx|d.history_ui(ctx));
+            assert!(!output.shapes.is_empty());
+            if command>0{assert!(d.history_back());}
+        }
+    }
+    assert!(!d.history_tools.modal());
+    assert!(!d.editor.unsaved());
+}

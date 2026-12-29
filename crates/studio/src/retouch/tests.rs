@@ -86,3 +86,24 @@ fn adjustments_to_a_source_can_be_cancelled_and_reset_per_document(){
     d.retouch.project=None;d.tick_retouch();
     assert!(d.retouch.sources.active().is_none());
 }
+#[test]
+fn healing_uses_stamp_slot_without_overwriting_its_alignment(){
+    let mut d=desk();
+    d.retouch_command(275);d.retouch.sources.pick=true;event(&mut d,Phase::Down,22.5,1000);
+    d.retouch_command(280);d.retouch.healing.settings.replace=true;
+    d.retouch.tips[5].diameter=7.;
+    let expected=d.editor.doc().active_layer().pixels.pixel(22,12);
+    event(&mut d,Phase::Down,143.5,2000);event(&mut d,Phase::Up,143.5,3500);
+    wait(&mut d);
+    assert_eq!(d.editor.doc().active_layer().pixels.pixel(143,12),expected,"{}",d.message);
+    let a=d.retouch.sources.active().unwrap();
+    assert_eq!(a.destination,None);assert_eq!(a.healing_destination,Some([143.5,12.5]));
+}
+#[test]
+fn manual_illumination_settings_do_not_override_spot_healing_algorithm(){
+    let mut d=desk();
+    assert!(d.retouch_command(279));assert_eq!(d.input.extra,Some(279));
+    d.retouch.healing.settings.method=mousedraw_filters::retouch::repair::Method::Texture;
+    assert!(d.retouch_command(282));assert_eq!(d.input.extra,Some(280));
+    assert!(d.retouch_command(279));assert_eq!(d.retouch.healing.settings.method,mousedraw_filters::retouch::repair::Method::Texture);
+}

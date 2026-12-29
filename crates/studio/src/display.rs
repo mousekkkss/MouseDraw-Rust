@@ -280,6 +280,7 @@ impl Desk {
         );
         self.guides(ui);
         self.retouch_overlay(ui);
+        self.measure_overlay(ui);
         if !self.geometry.active(){self.selection_overlay(ui);self.paths_overlay(ui);}
         self.geometry_overlay(ui);
         self.render_peers(&painter);

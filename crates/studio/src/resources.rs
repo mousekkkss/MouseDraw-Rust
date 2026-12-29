@@ -357,6 +357,7 @@ impl Desk {
         } else {
             limit / 2
         };
+        let hot=hot.min(self.history_tools.hot_limit(self.android));
         let hard = if r.limits.scratch == 0 { hot } else { limit };
         self.editor.set_history_limit(hard, r.limits.steps as usize);
         if let Some(req) = &mut r.cold.saving

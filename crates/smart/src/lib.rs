@@ -17,7 +17,7 @@ mod group;
 mod tests;
 pub use source::{Source,Format,Object,info,source,export_bytes,is_smart,prune};
 pub use content::{place,replace,embed,rasterize,independent,reset,transform,transform_canvas,upgrade};
-pub use group::{convert,unpack};
+pub use group::{convert,unpack,isolate_layer};
 pub use project::{Fit,Matrix};
 pub type Result<T>=std::result::Result<T,String>;
 pub const MAX_DEPTH:u8=6;

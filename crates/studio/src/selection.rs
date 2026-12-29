@@ -190,7 +190,7 @@ impl Desk {
     }
     /// Barrier for save/switch/close. Never block the render thread on a job.
     pub fn selection_finish(&mut self)->bool{
-        if !self.geometry_finish()||!self.paths_finish()||!self.guides_finish()||!self.retouch_finish(){return false;}
+        if !self.geometry_finish()||!self.paths_finish()||!self.guides_finish()||!self.retouch_finish()||!self.measure_finish(){return false;}
         if self.selections.modal(){self.message="请先确认或取消选区对话框".into();return false;}
         if self.selections.busy(){
             self.poll_selection_jobs();

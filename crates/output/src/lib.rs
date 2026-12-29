@@ -9,7 +9,7 @@ mod batch;
 #[cfg(test)]
 mod tests;
 
-pub use batch::{Axis,Batch,Composition,Destination,Fit,Item,Mode,Plan,Report,Size,deliver,write_file,safe_name};
+pub use batch::{Axis,Batch,Composition,Destination,Fit,Item,Mode,Plan,Report,Size,deliver,deliver_with,write_file,safe_name};
 pub use render::{Preview,dimensions,isolate,preview,place,trim};
 use mousedraw_canvas::{Color,Coord,Depth,Document,LayerId,Tiles,Blend,rgba8};
 use mousedraw_interchange as interchange;

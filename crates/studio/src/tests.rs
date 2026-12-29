@@ -404,6 +404,9 @@ fn offscreen_draw_and_readback() {
         ("guide-panel",true,768,1112),
         ("clone-sources",true,810,1080),
         ("clone-toolbar",true,1220,834),
+        ("history-states",false,1270,816),
+        ("measure-line",true,1220,834),
+        ("history-options",true,768,1112),
         ("transform-desktop",false,1536,876),
         ("transform-portrait",true,768,1112),
         ("warp-grid",false,1408,840),
@@ -516,9 +519,12 @@ fn offscreen_draw_and_readback() {
             "develop"|"develop-portrait"=>{assert!(d.run_command(287));}
             "shape-library"=>{assert!(d.run_command(106));}
             "path-panel"=>{assert!(d.run_command(413));}
-            "guide-panel"=>{assert!(d.run_command(230));}
+            "guide-panel"=>d.guide_example(),
             "clone-sources"=>{assert!(d.run_command(296));}
             "clone-toolbar"=>{assert!(d.run_command(275));}
+            "measure-line"=>d.measure_example(),
+            "history-states"=>{assert!(d.run_command(317));}
+            "history-options"=>{assert!(d.run_command(382));}
             "transform-desktop"|"transform-portrait"=>d.geometry_example(45),
             "warp-grid"=>d.geometry_example(49),
             "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}

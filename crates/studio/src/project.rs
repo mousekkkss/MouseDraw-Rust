@@ -300,6 +300,7 @@ impl Desk {
     }
     pub fn save_project(&mut self) {
         if !self.selection_finish(){return;}
+        self.history_on_save();
         if self.smart_save(){return;}
         self.projects.current.io.request(Destination::Library);
         self.context.request_repaint();
@@ -343,7 +344,7 @@ impl Desk {
         } else {
             self.projects.current.io.busy()
         };
-        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy()||self.aids.busy()||self.retouch.busy(){
+        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy()||self.aids.busy()||self.retouch.busy()||self.history_tools.busy()||self.measures.busy(){
             self.context
                 .request_repaint_after(Duration::from_millis(32));
             return;

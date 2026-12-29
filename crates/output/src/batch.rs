@@ -1,5 +1,5 @@
 use super::*;
-use std::{collections::BTreeSet,fs,io::{BufWriter,Read},path::PathBuf};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::{BufWriter,Read},path::PathBuf};
 use tempfile::NamedTempFile;
 use zip::{ZipWriter,write::SimpleFileOptions};
 
@@ -267,34 +267,107 @@ pub fn write_file(path:&Path,doc:&Document,s:&Settings,budget:usize,ctx:&Context
     drop(out);
     Ok(Report{count:1,bytes:commit(tmp,path,ctx)?,warnings})
 }
-fn unique(name:&str,names:&mut BTreeSet<String>)->String{
-    if names.insert(name.to_lowercase()){return name.to_owned();}
+fn unique(name:&str,names:&mut BTreeMap<String,u32>)->String{
+    let key=name.to_lowercase();
+    let Some(&start)=names.get(&key) else{
+        names.insert(key,2);
+        return name.to_owned();
+    };
     let (stem,ext)=name.rsplit_once('.').unwrap_or((name,"png"));
-    for i in 2..{
+    for i in start..{
         let out=format!("{stem}_{i}.{ext}");
-        if names.insert(out.to_lowercase()){return out;}
+        if let std::collections::btree_map::Entry::Vacant(entry)=names.entry(out.to_lowercase()){
+            entry.insert(2);
+            names.insert(key,i+1);
+            return out;
+        }
     }
     unreachable!()
+}
+fn custom_name(item:&Item)->Result<()>{
+    let (stem,extension)=item.name.rsplit_once('.').ok_or("请给输出文件指定扩展名")?;
+    let first=stem.split('.').next().unwrap_or("");
+    if stem.is_empty()||stem.len()>224||stem.trim_matches([' ','.'])!=stem||
+        first.len()<=16&&safe_name(first)!=first||
+        stem.chars().any(|c|c.is_control()||r#"<>:"/\|?*"#.contains(c))||
+        !extension.eq_ignore_ascii_case(item.settings.format.extension()){
+        return Err("请使用不含路径和特殊字符的文件名，并核对格式".into());
+    }
+    Ok(())
+}
+fn copy_to(input:&mut fs::File,output:&mut impl Write,ctx:&Context)->Result<()>{
+    input.rewind().map_err(err)?;
+    let mut buffer=[0u8;65536];
+    loop{
+        ctx.checkpoint()?;
+        let n=input.read(&mut buffer).map_err(err)?;
+        if n==0{return Ok(());}
+        output.write_all(&buffer[..n]).map_err(err)?;
+    }
+}
+type Prepared=(Option<Item>,serde_json::Value);
+fn record((item,extra):&mut Prepared,name:&str)->Result<()>{
+    if extra.is_null(){*extra=serde_json::json!({});}
+    let object=extra.as_object_mut().ok_or("清单条目需要是一个 JSON 对象")?;
+    if let Some(it)=item{
+        if it.variant.len()>16384{return Err("差分名称过长".into());}
+        object.insert("name".into(),name.into());
+        object.insert("variant".into(),it.variant.as_str().into());
+        object.insert("width".into(),it.size[0].into());
+        object.insert("height".into(),it.size[1].into());
+        object.insert("format".into(),it.settings.format.extension().into());
+        object.insert("depth".into(),it.settings.bits(&it.doc).into());
+    }else{
+        object.insert("format".into(),"none".into());
+    }
+    Ok(())
 }
 /// Directory delivery keeps already completed files on cancellation. A ZIP
 /// is committed only after every item and its manifest have been flushed.
 pub fn deliver(
     destination:&Destination,doc:&Document,plan:&Plan,budget:usize,ctx:&Context,
-    mut progress:impl FnMut(usize,usize,&str)
+    progress:impl FnMut(usize,usize,&str)
+)->Result<Report>{
+    stream(destination,plan.total(),budget,ctx,false,
+        |i,_,ctx|Ok((Some(plan.item(doc,i,ctx)?),serde_json::Value::Null)),progress)
+}
+/// Prepare and drop one immutable, rendered variant at a time. A None item is
+/// a manifest-only entry. The supplied object is merged with verified output
+/// fields. A single File contains only the image, or the manifest for None.
+pub fn deliver_with(
+    destination:&Destination,total:usize,budget:usize,ctx:&Context,
+    prepare:impl FnMut(usize,usize,&Context)->Result<(Option<Item>,serde_json::Value)>,
+    progress:impl FnMut(usize,usize,&str),
+)->Result<Report>{
+    stream(destination,total,budget,ctx,true,prepare,progress)
+}
+fn stream(
+    destination:&Destination,total:usize,budget:usize,ctx:&Context,custom:bool,
+    mut prepare:impl FnMut(usize,usize,&Context)->Result<Prepared>,
+    mut progress:impl FnMut(usize,usize,&str),
 )->Result<Report>{
     ctx.checkpoint()?;
-    let total=plan.total();
+    if !(1..=20000).contains(&total){return Err("每次可导出一至两万项".into());}
+    let cap=budget.checked_sub(total.saturating_mul(1536)).ok_or(LIMIT)?;
     if let Destination::File(path)=destination{
         if total!=1{return Err("多项输出请选择 ZIP 或工程目录".into());}
-        let item=plan.item(doc,0,ctx)?;
-        progress(0,1,&item.name);
-        let result=write_file(path,&item.doc,&item.settings,budget,ctx)?;
-        progress(1,1,&item.name);
+        let mut prepared=prepare(0,cap,ctx)?;
+        let name=prepared.0.as_ref().map(|v|v.name.clone()).unwrap_or_default();
+        progress(0,1,&name);
+        let result=if let Some(item)=prepared.0{
+            write_file(path,&item.doc,&item.settings,cap,ctx)?
+        }else{
+            record(&mut prepared,&name)?;
+            let mut tmp=staged(path)?;
+            serde_json::to_writer(&mut tmp,&serde_json::json!({"files":[prepared.1]})).map_err(err)?;
+            if tmp.as_file().metadata().map_err(err)?.len()>65536{return Err("清单条目过长".into());}
+            Report{count:1,bytes:commit(tmp,path,ctx)?,warnings:vec![]}
+        };
+        progress(1,1,&name);
         return Ok(result);
     }
     let mut result=Report::default();
-    let mut names=BTreeSet::new();
-    let mut manifest=Vec::new();
+    let mut names=BTreeMap::new();
     let path=destination.path();
     let mut zip=match destination{
         Destination::Archive(path,limit)=>Some((ZipWriter::new(staged(path)?),*limit)),
@@ -306,30 +379,44 @@ pub fn deliver(
         Destination::File(_)=>unreachable!(),
     };
     let entry=SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    let reserve=plan.total().saturating_mul(1536).min(32<<20);
-    let cap=budget.checked_sub(reserve).ok_or(LIMIT)?;
+    // Spool JSON as each row arrives. Large slices with URL/alt attributes
+    // should not hold all of their decoded metadata in memory simultaneously.
+    let mut manifest=if custom||zip.is_some(){
+        let mut tmp=tempfile::tempfile_in(parent(path)?).map_err(err)?;
+        tmp.write_all(br#"{"files":["#).map_err(err)?;
+        Some(BufWriter::new(tmp))
+    }else{None};
     for index in 0..total{
         ctx.checkpoint()?;
-        let item=plan.item(doc,index,ctx)?;
-        let name=unique(&item.name,&mut names);
+        let mut prepared=prepare(index,cap,ctx)?;
+        let name=if let Some(item)=prepared.0.as_mut(){
+            if custom{
+                custom_name(item)?;
+                item.size=dimensions(&item.doc,&item.settings,ctx)?;
+            }
+            unique(&item.name,&mut names)
+        }else{String::new()};
         progress(index,total,&name);
+        if let Some(out)=&mut manifest{
+            record(&mut prepared,&name)?;
+            if index>0{out.write_all(b",").map_err(err)?;}
+            let start=out.stream_position().map_err(err)?;
+            serde_json::to_writer(&mut *out,&prepared.1).map_err(err)?;
+            let end=out.stream_position().map_err(err)?;
+            if end.saturating_sub(start)>65536||end>32<<20{return Err("清单或单项描述过长".into());}
+        }
+        let Some(item)=prepared.0 else{
+            result.count+=1;
+            progress(index+1,total,&name);
+            continue;
+        };
         let current=if let Some((archive,limit))=&mut zip{
             let mut temp=tempfile::tempfile_in(parent(path)?).map_err(err)?;
             let warnings=write(&mut temp,&item.doc,&item.settings,cap,ctx)?;
             let bytes=temp.metadata().map_err(err)?.len();
             if result.bytes.saturating_add(bytes)>*limit{return Err("压缩包超出上限，请改用工程目录输出".into());}
-            temp.rewind().map_err(err)?;
             archive.start_file(&name,entry).map_err(err)?;
-            let mut buffer=[0u8;65536];
-            loop{
-                ctx.checkpoint()?;
-                let n=temp.read(&mut buffer).map_err(err)?;
-                if n==0{break;}
-                archive.write_all(&buffer[..n]).map_err(err)?;
-            }
-            if item.variant.len()>16384{return Err("差分名称过长".into());}
-            manifest.push(serde_json::json!({"name":name,"variant":item.variant,"width":item.size[0],"height":item.size[1],
-                "format":item.settings.format.extension(),"depth":item.settings.bits(&item.doc)}));
+            copy_to(&mut temp,archive,ctx)?;
             Report{count:1,bytes,warnings}
         }else{
             write_file(&path.join(&name),&item.doc,&item.settings,cap,ctx)?
@@ -340,10 +427,21 @@ pub fn deliver(
         }
         progress(index+1,total,&name);
     }
-    if let Some((mut archive,limit))=zip{
+    if let Some(mut out)=manifest{
+        out.write_all(b"]}").map_err(err)?;
+        out.flush().map_err(err)?;
         ctx.checkpoint()?;
-        archive.start_file("manifest.json",entry).map_err(err)?;
-        serde_json::to_writer(&mut archive,&serde_json::json!({"files":manifest})).map_err(err)?;
+        if let Some((archive,_))=&mut zip{
+            archive.start_file("manifest.json",entry).map_err(err)?;
+            copy_to(out.get_mut(),archive,ctx)?;
+        }else{
+            let target=path.join("manifest.json");
+            let mut tmp=staged(&target)?;
+            copy_to(out.get_mut(),&mut tmp,ctx)?;
+            result.bytes=result.bytes.saturating_add(commit(tmp,&target,ctx)?);
+        }
+    }
+    if let Some((archive,limit))=zip{
         let tmp=archive.finish().map_err(err)?;
         if tmp.as_file().metadata().map_err(err)?.len()>limit{return Err("压缩包超出上限，请改用工程目录输出".into());}
         result.bytes=commit(tmp,path,ctx)?;

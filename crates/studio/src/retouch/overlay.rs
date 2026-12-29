@@ -82,6 +82,22 @@ impl Desk{
         let radius=brush.map_or(t.diameter,|b|b.size).clamp(1.,1200.)*0.5;
         let ratio=brush.map_or(t.ratio*0.01,|b|b.ratio);
         let angle=brush.map_or(t.angle.to_radians(),|b|b.angle);
+        if code==279&&self.retouch.healing.settings.method==mousedraw_filters::retouch::repair::Method::Eye{
+            if let Some(start)=self.retouch.painting.start(){
+                let a=self.view.document(start);
+                let c=self.view.corners(a.min(p),a.max(p));
+                painter.add(egui::Shape::closed_line(c.to_vec(),Stroke::new(2.5,C::BLACK)));
+                painter.add(egui::Shape::closed_line(c.to_vec(),Stroke::new(1.,C::WHITE)));
+                return
+            }
+        }
+        if code==280&&!self.retouch.healing.pattern{
+            if self.raw.modifiers.alt||s.pick{cross(&painter,at);return}
+            if let Some(a)=s.active(){
+                let m=self.retouch.painting.active_map().unwrap_or_else(||self.retouch.healing.source_map(a,xy));
+                if let Some([x,y])=m.at(xy){cross(&painter,self.view.screen(pos2(x as f32,y as f32)));}
+            }
+        }
         if code==275{
             if self.raw.modifiers.alt||s.pick{cross(&painter,at);return}
             if let Some(a)=s.active(){

@@ -183,3 +183,65 @@ fn embedded_default_srgb_has_a_strictly_aligned_icc_directory(){
     assert!(!decoded.kind.print());
     assert!(!Profile::builtin(Kind::Srgb).bytes().unwrap().is_empty());
 }
+
+#[test]
+fn streamed_manifest_is_case_unique_and_contains_non_image_slices(){
+    let d=example();let ctx=Context::standalone();
+    let dir=tempfile::tempdir().unwrap();
+    let plan=Plan::new(&d,Batch::default()).unwrap();
+    let extra=serde_json::json!({"url":"#test","alt":"雪","x":-31,"bleed":[1,2,3,4],"width":999});
+    let prepare=|i:usize,budget:usize,c:&Context|{
+        assert!(budget>0&&budget<=CAP);
+        let mut item=plan.item(&d,0,c)?;
+        item.name=if i==0{"A.png"}else{"a.png"}.into();
+        item.size=[888,888];
+        Ok(((i!=1).then_some(item),extra.clone()))
+    };
+    let path=dir.path().join("test.zip");
+    let mut n=0;
+    let out=deliver_with(&Destination::Archive(path.clone(),1<<20),4,CAP,&ctx,prepare,|i,total,_|{
+        assert_eq!(total,4);n=i;
+    }).unwrap();
+    assert_eq!((n,out.count),(4,4));
+    let mut zip=zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    assert_eq!(zip.len(),4);
+    let value:serde_json::Value=serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+    let files=&value["files"];
+    assert_eq!(files[0]["name"],"A.png");
+    assert_eq!(files[0]["depth"],16);
+    assert_eq!(files[0]["width"],135);
+    assert_eq!(files[1]["format"],"none");
+    assert_eq!(files[1]["url"],"#test");
+    assert_eq!(files[1]["bleed"],extra["bleed"]);
+    assert!(files[1].get("name").is_none());
+    assert_eq!(files[2]["name"],"a_2.png");
+    assert_eq!(files[3]["name"],"a_3.png");
+    let target=dir.path().join("directory");
+    deliver_with(&Destination::Directory(target.clone()),4,CAP,&ctx,prepare,|_,_,_|{}).unwrap();
+    let saved=std::fs::read(target.join("manifest.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),value);
+    let manifest=dir.path().join("manifest.json");
+    deliver_with(&Destination::File(manifest.clone()),1,CAP,&ctx,|_,_,_|Ok((None,extra.clone())),|_,_,_|{}).unwrap();
+    let result:serde_json::Value=serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(result["files"][0]["alt"],"雪");
+    assert_eq!(result["files"][0]["format"],"none");
+}
+#[test]
+fn streamed_export_refuses_unsafe_names_and_rolls_back_on_preparation_error(){
+    let d=example();let ctx=Context::standalone();
+    let dir=tempfile::tempdir().unwrap();
+    let plan=Plan::new(&d,Batch::default()).unwrap();
+    let path=dir.path().join("test.zip");
+    for name in ["../out.png","A/B.png",r"A\B.png","NUL.png","test.exe","later"]{
+        let r=deliver_with(&Destination::Archive(path.clone(),1<<20),2,CAP,&ctx,|i,_,c|{
+            let mut item=plan.item(&d,0,c)?;
+            if i==1{
+                if name=="later"{return Err("工作取消".into());}
+                item.name=name.into();
+            }
+            Ok((Some(item),serde_json::Value::Null))
+        },|_,_,_|{});
+        assert!(r.is_err(),"{name}");
+        assert!(!path.exists());
+    }
+}

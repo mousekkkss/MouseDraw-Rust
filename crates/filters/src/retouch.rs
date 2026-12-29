@@ -8,21 +8,22 @@ use mousedraw_workset::Context;
 use std::{collections::BTreeSet,sync::Arc};
 mod source;
 mod dab;
+pub mod repair;
 pub use source::{Map,Range,Reference,Sampler};
 const LIMIT:&str="修饰笔迹超出本次内存预算，请分成较短的笔迹";
 const NO_SOURCE:&str="按 Alt 点按画布或使用取样按钮选取来源";
 const SCRATCH:usize=15<<20;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Kind{Clone,Pattern,Dodge,Burn,Blur,Sharpen,Push}
+pub enum Kind{Clone,Pattern,Dodge,Burn,Blur,Sharpen,Push,Spot,Heal}
 impl Kind{
     pub fn command(code:u16)->Option<Self>{
         Some(match code{275=>Self::Clone,346=>Self::Pattern,277=>Self::Dodge,278=>Self::Burn,
-            344=>Self::Blur,345=>Self::Sharpen,283=>Self::Push,_=>return None})
+            344=>Self::Blur,345=>Self::Sharpen,283=>Self::Push,279=>Self::Spot,280=>Self::Heal,_=>return None})
     }
     pub fn label(self)->&'static str{
         match self{Self::Clone=>"仿制图章",Self::Pattern=>"图案图章",Self::Dodge=>"减淡",Self::Burn=>"加深",
-            Self::Blur=>"模糊",Self::Sharpen=>"锐化",Self::Push=>"液化推移"}
+            Self::Blur=>"模糊",Self::Sharpen=>"锐化",Self::Push=>"液化推移",Self::Spot=>"污点修复画笔",Self::Heal=>"修复画笔"}
     }
     pub fn stamp(self)->bool{matches!(self,Self::Clone|Self::Pattern)}
 }
@@ -36,10 +37,12 @@ pub struct Recipe{
     pub smooth:bool,
     pub impression:bool,
     pub seed:u64,
+    pub repair:repair::Repair,
+    pub preview_opacity:u16,
 }
 impl Recipe{
     pub fn new(kind:Kind,brush:Brush)->Self{
-        Self{kind,brush,strength:1.,blend:Blend::Normal,map:Map::default(),smooth:true,impression:false,seed:1}
+        Self{kind,brush,strength:1.,blend:Blend::Normal,map:Map::default(),smooth:true,impression:false,seed:1,repair:repair::Repair::default(),preview_opacity:49151}
     }
 }
 pub fn editable(doc:&Document)->Result<(),String>{
@@ -219,7 +222,7 @@ impl Stamp{
         Ok(())
     }
 }
-enum Paint{Stamp(Box<Stamp>),Local(Box<dab::Local>)}
+enum Paint{Stamp(Box<Stamp>),Local(Box<dab::Local>),Repair(Box<repair::RepairStroke>)}
 pub struct Session{
     target:Target,paint:Paint,kind:Kind,done:bool,
 }
@@ -239,6 +242,10 @@ impl Session{
             let ink=Stroke::new(brush,Tool::Brush,[65535;4],recipe.seed);
             Paint::Stamp(Box::new(Stamp{ink:Some(ink),source:sampler,blend:recipe.blend,impression:recipe.impression,
                 coverage:Field::new(size,capacity)}))
+        }else if matches!(kind,Kind::Spot|Kind::Heal){
+            let mut options=recipe.repair;
+            if kind==Kind::Heal{options.method=repair::Method::Manual;}
+            Paint::Repair(Box::new(repair::RepairStroke::new(brush,options,source,(size,capacity,budget),recipe.seed,recipe.preview_opacity)))
         }else{
             Paint::Local(Box::new(dab::Local::new(kind,brush,size,recipe.seed,recipe.strength.clamp(0.,1.))))
         };
@@ -250,6 +257,10 @@ impl Session{
         match &mut self.paint{
             Paint::Stamp(stamp)=>stamp.next(points,up,&mut self.target,ctx)?,
             Paint::Local(local)=>local.next(points,up,&mut self.target,ctx)?,
+            Paint::Repair(stroke)=>{
+                let changes=stroke.next(points,up,&mut self.target,ctx)?;
+                self.done=up.is_some();return Ok(changes)
+            }
         }
         self.done=up.is_some();
         self.target.publish(ctx)

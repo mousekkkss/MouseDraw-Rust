@@ -10,6 +10,7 @@ use std::{collections::VecDeque};
 mod queue;
 mod ui;
 mod overlay;
+mod healing;
 
 struct Stamp{
     project:u64,revision:u64,layer:u64,mask:bool,pixels:TilesToken,selection:Option<SelectionToken>,
@@ -51,7 +52,7 @@ impl Tip{
 }
 #[derive(Clone)]
 struct Anchor{
-    point:[f64;2],destination:Option<[f64;2]>,name:String,layer:u64,mask:bool,
+    point:[f64;2],destination:Option<[f64;2]>,healing_destination:Option<[f64;2]>,name:String,layer:u64,mask:bool,
     mapping:Map,linked:bool,fixed:Option<Reference>,
 }
 impl Anchor{
@@ -90,7 +91,7 @@ impl Sources{
             Some(reference)
         }else{None};
         let l=doc.active_layer();
-        self.slots[self.index]=Some(Anchor{point,destination:None,name:l.name.clone(),layer:l.id,mask:doc.edit_mask,
+        self.slots[self.index]=Some(Anchor{point,destination:None,healing_destination:None,name:l.name.clone(),layer:l.id,mask:doc.edit_mask,
             mapping:Map::default(),linked:true,fixed});
         self.pick=false;Ok(())
     }
@@ -100,7 +101,7 @@ struct Pattern{scale:f64,angle:f64,smooth:bool,aligned:bool,impression:bool}
 impl Default for Pattern{fn default()->Self{Self{scale:100.,angle:0.,smooth:true,aligned:true,impression:false}}}
 
 pub struct Retouch{
-    project:Option<u64>,tips:[Tip;5],sources:Sources,pattern:Pattern,blend:Blend,
+    project:Option<u64>,tips:[Tip;6],healing:healing::Healing,sources:Sources,pattern:Pattern,blend:Blend,
     painting:queue::Pipeline,source_dialog:Option<Sources>,overlay:overlay::Preview,
 }
 impl Default for Retouch{
@@ -108,11 +109,11 @@ impl Default for Retouch{
         let clone=Tip{diameter:44.,hardness:80.,..Default::default()};
         let tone=Tip{diameter:48.,hardness:52.,amount:50.,..Default::default()};
         let push=Tip{diameter:98.,hardness:48.,amount:72.,..Default::default()};
-        Self{project:None,tips:[clone.clone(),tone.clone(),tone,push,clone],sources:Default::default(),pattern:Default::default(),blend:Blend::Normal,
+        Self{project:None,tips:[clone.clone(),tone.clone(),tone,push,clone,Tip::default()],healing:Default::default(),sources:Default::default(),pattern:Default::default(),blend:Blend::Normal,
             painting:Default::default(),source_dialog:None,overlay:Default::default()}
     }
 }
-fn tip_index(code:u16)->usize{match code{275=>0,277|278=>1,344|345=>2,283=>3,_=>4}}
+fn tip_index(code:u16)->usize{match code{275=>0,277|278=>1,344|345=>2,283=>3,279|280=>5,_=>4}}
 impl Retouch{
     pub fn modal(&self)->bool{self.source_dialog.is_some()}
     pub fn busy(&self)->bool{self.painting.busy()||self.overlay.busy()}
@@ -122,7 +123,7 @@ impl Retouch{
 }
 impl Desk{
     pub fn retouch_tool(code:u16)->bool{Kind::command(code).is_some()}
-    pub fn retouch_supports(code:u16)->bool{Self::retouch_tool(code)||matches!(code,296|297)}
+    pub fn retouch_supports(code:u16)->bool{Self::retouch_tool(code)||matches!(code,282|296|297)}
     pub fn retouch_captured(&self)->bool{self.retouch.painting.captured()}
     fn ensure_retouch(&mut self){
         let project=self.projects.current.key;
@@ -141,10 +142,14 @@ impl Desk{
         if !self.retouch_finish()||!self.paths_finish()||!self.selection_finish(){return true}
         if self.selections.painting(){self.selection_command(361);}
         if code==296{self.retouch.source_dialog=Some(self.retouch.sources.clone());return true}
-        let code=if code==297{if self.input.extra==Some(275){346}else{275}}else{code};
+        let code=match code{
+            297=>if self.input.extra==Some(275){346}else{275},
+            282=>match self.input.extra{Some(279)=>280,_=>279},
+            _=>code,
+        };
         self.selection_tool_reset();self.input.clear_tools();self.input.extra=Some(code);
         self.shell.chooser=false;self.retouch.sources.pick=false;self.retouch.overlay=Default::default();
-        self.message=if code==275&&self.retouch.sources.active().is_none(){"按 Alt 点按或使用取样按钮选择仿制源".into()}else{String::new()};
+        self.message=if (code==275||code==280&&!self.retouch.healing.pattern)&&self.retouch.sources.active().is_none(){"按 Alt 点按或使用取样按钮选择来源".into()}else{String::new()};
         true
     }
     pub fn retouch_finish(&mut self)->bool{

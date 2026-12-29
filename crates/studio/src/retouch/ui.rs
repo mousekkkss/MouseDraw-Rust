@@ -1,6 +1,6 @@
 use super::*;
 
-fn blend(ui:&mut Ui,mode:&mut Blend,overlay:bool){
+pub(super) fn blend(ui:&mut Ui,mode:&mut Blend,overlay:bool){
     let choices:&[Blend]=if overlay{
         &[Blend::Normal,Blend::Difference,Blend::Multiply,Blend::Screen,Blend::Darken,Blend::Lighten]
     }else{Blend::ALL};
@@ -8,18 +8,18 @@ fn blend(ui:&mut Ui,mode:&mut Blend,overlay:bool){
         for &b in choices{ui.selectable_value(mode,b,b.name());}
     });
 }
-fn range(ui:&mut Ui,r:&mut Range){
+pub(super) fn range(ui:&mut Ui,r:&mut Range){
     egui::ComboBox::from_id_salt("rt-source").width(123.).selected_text(r.name()).show_ui(ui,|ui|{
         for v in [Range::Current,Range::Below,Range::All]{ui.selectable_value(r,v,v.name());}
     });
 }
-fn number(ui:&mut Ui,title:&str,value:&mut f32,min:f32,max:f32,unit:&str){
+pub(super) fn number(ui:&mut Ui,title:&str,value:&mut f32,min:f32,max:f32,unit:&str){
     ui.label(title);ui.add(egui::DragValue::new(value).speed(0.5).range(min..=max).max_decimals(1).suffix(unit));
 }
 fn align(ui:&mut Ui,s:&mut Sources){
     if ui.checkbox(&mut s.aligned,"对齐").changed()&&!s.aligned&&let Some(a)=&mut s.slots[s.index]{a.destination=None;}
 }
-fn brush(ui:&mut Ui,tip:&mut Tip,kind:Kind){
+pub(super) fn brush(ui:&mut Ui,tip:&mut Tip,kind:Kind){
     ui.menu_button(if tip.current{"当前笔刷"}else{"笔尖"},|ui|{
         ui.set_width(236.);
         if kind.stamp(){ui.checkbox(&mut tip.current,"使用当前画笔的笔尖和动态");}
@@ -39,6 +39,7 @@ fn brush(ui:&mut Ui,tip:&mut Tip,kind:Kind){
 impl Desk{
     pub fn retouch_options(&mut self,ui:&mut Ui){
         let Some(code)=self.input.extra.filter(|c|Self::retouch_tool(*c))else{return};
+        if code==279||code==280{self.healing_options(ui,code);return}
         let Some(kind)=Kind::command(code)else{return};
         let mobile=self.android||self.shell.active_layout!=crate::shell::Mode::Desktop;
         let side=if mobile{37.}else{26.};
@@ -171,7 +172,8 @@ impl Desk{
             s.pick=pick;self.retouch.sources=s;
             self.retouch.overlay=Default::default();
             if pick{
-                self.input.clear_tools();self.input.extra=Some(275);
+                let id=if self.input.extra==Some(280){280}else{275};
+                self.selection_tool_reset();self.input.clear_tools();self.input.extra=Some(id);
                 self.message="点按画布选取仿制源".into();
             }
         }else{self.retouch.source_dialog=Some(s)}

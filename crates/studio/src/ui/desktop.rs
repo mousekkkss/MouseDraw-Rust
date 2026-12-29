@@ -353,6 +353,9 @@ impl Desk {
             popup(ui, "toolbar-tools", &res, |ui| self.tool_menu(ui));
             sep(ui, 22.);
             if self.geometry_options(ui,false){return;}
+            if self.input.picker||matches!(self.input.extra,Some(243..=246)){
+                self.measure_options(ui);return;
+            }
             if self.input.extra.is_some_and(Self::retouch_tool){
                 self.retouch_options(ui);return;
             }

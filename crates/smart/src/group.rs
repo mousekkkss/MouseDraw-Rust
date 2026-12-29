@@ -91,6 +91,14 @@ fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64])->Result<Document>{
     out.validate()?;
     Ok(out)
 }
+/// A detached, single-layer snapshot with just that layer's editable sources.
+pub fn isolate_layer(d:&Document,id:u64)->Result<Document>{
+    let mut layer=d.layer(id).ok_or(MISS)?.clone();
+    if layer.group||effect::adjustment(&layer){return Err("图层组和调整图层请使用完整文档快照".into());}
+    layer.parent=None;layer.clip=false;layer.link=None;layer.visible=true;
+    layer.forget_exterior(false);layer.forget_exterior(true);
+    subset(d,vec![layer],&[id])
+}
 pub fn convert(d:&mut Document,ids:&[u64],budget:usize,ctx:&Context)->Result<u64>{
     ctx.checkpoint()?;d.validate()?;
     let (roots,all)=children(d,ids)?;
