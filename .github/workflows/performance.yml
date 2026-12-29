@@ -1,0 +1,50 @@
+name: Synthetic benchmarks
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Measurement on a standard Linux runner
+        type: choice
+        options: [ink]
+        default: ink
+permissions:
+  contents: read
+concurrency:
+  group: performance-${{ github.ref }}-${{ inputs.suite }}
+  cancel-in-progress: false
+jobs:
+  ink:
+    if: inputs.suite == 'ink'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Record the software runner
+        run: |
+          python3 tools/public_tree.py
+          {
+            echo "Only synthetic sampling and CPU raster time on a shared cloud runner."
+            echo "This does not measure input hardware, GPU, display latency or refresh rate."
+            git rev-parse HEAD
+            rustc -Vv
+            lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
+          } > environment.txt
+      - name: Run the synthetic brush matrix
+        run: |
+          cargo run --locked --release -p mousedraw-ink --example ink_bench -- target/ink-bench
+          cp environment.txt target/ink-bench/
+          test -s target/ink-bench/ink-bench.tsv
+          test -s target/ink-bench/ink-bench.json
+          python3 -m json.tool target/ink-bench/ink-bench.json > /dev/null
+          head -n 4 target/ink-bench/ink-bench.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-ink
+          path: target/ink-bench/
+          if-no-files-found: error
+          retention-days: 5
