@@ -17,6 +17,7 @@ final class PointerBatch {
     private static final class Contact {
         long id, time;
         int source;
+        boolean coarse;
         float x, y, pressure, tiltX, tiltY, azimuth;
     }
 
@@ -60,7 +61,8 @@ final class PointerBatch {
             current = free.poll();
             if (current == null) current = ByteBuffer.allocateDirect(CAPACITY).order(ByteOrder.nativeOrder());
         }
-        current.putLong(p.id).putLong(time).putInt(p.source << 8 | phase).putInt(buttons)
+        int flags = p.source << 8 | phase | (p.coarse ? 1 << 16 : 0);
+        current.putLong(p.id).putLong(time).putInt(flags).putInt(buttons)
                 .putFloat(p.x).putFloat(p.y).putFloat(p.pressure)
                 .putFloat(p.tiltX).putFloat(p.tiltY).putFloat(p.azimuth);
         if (!current.hasRemaining()) flush();
@@ -93,6 +95,16 @@ final class PointerBatch {
 
     boolean recentPen(long time) {
         return time >= lastPen && time - lastPen < BROAD_GUARD_US;
+    }
+
+    // A Java fallback on API 31–33 can only tell us the millisecond.
+    // Never lose a second real sample because its rounded time appears
+    // slightly earlier than an NDK sample in that same millisecond.
+    long roundedPenTime(int device, long time) {
+        if (device == lastDevice && time >= 0 && time < lastPen && time / 1000 == lastPen / 1000) {
+            return lastPen;
+        }
+        return time;
     }
 
     // Use only an actual two-axis touchscreen contact area. A single
@@ -145,6 +157,11 @@ final class PointerBatch {
 
     void sample(int phase, int source, int buttons, long id, long time,
                 float x, float y, float pressure, float tilt, float orientation) {
+        sample(phase, source, buttons, id, time, x, y, pressure, tilt, orientation, false);
+    }
+
+    void sample(int phase, int source, int buttons, long id, long time,
+                float x, float y, float pressure, float tilt, float orientation, boolean coarse) {
         if (time < 0 || phase < DOWN || phase > LEAVE || source < PEN || source > FINGER) return;
         boolean positioned = Float.isFinite(x) && Float.isFinite(y);
         if (!positioned && phase != UP && phase != CANCEL && phase != LEAVE) return;
@@ -184,6 +201,7 @@ final class PointerBatch {
         }
         p.id = id;
         p.source = source;
+        p.coarse = coarse;
         p.time = time;
         if (positioned) {
             p.x = x;

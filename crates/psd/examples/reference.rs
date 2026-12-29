@@ -185,7 +185,25 @@ fn main()->Result<(),String>{
     let stack=Stack{base:filters.active_layer().pixels.clone(),steps:iter.collect(),editing:false};
     let job=Job::stack(&filters,&stack);
     render(&filters,&job,48<<20,&ctx)?.apply(&mut filters)?;
+    let mut shapes=Document::new(64,32,Depth::Sixteen)?;
+    shapes.paper=None;
+    let mut shape=Curve::polyline("test",[Point::new(8.,4.),Point::new(56.,4.),Point::new(51.,28.),Point::new(8.,28.)],true);
+    shape.nodes[1].exit=Point::new(62.,16.);
+    shape.fill="#1177cc".into();
+    shape.color="#ff6633".into();
+    shape.stroked=true;
+    shape.width=3.25;
+    shape.style.join=mousedraw_paths::Join::Round;
+    let vector=Paths::single(shape);
+    let pixels=mousedraw_paths::project(&vector,shapes.dimensions(),Work::new(&ctx,16<<20))?;
+    shapes.active_mut().pixels=pixels;
+    mousedraw_paths::put_layer_vector(shapes.active_mut(),Some(&vector))?;
     for (ext,format) in [("psd",Format::Psd),("psb",Format::Psb)]{
+        let path=format!("synthetic-shape.{ext}");
+        let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
+        let warnings=write(BufWriter::new(file),&shapes,format,32<<20,&ctx)?;
+        assert!(warnings.is_empty(),"{warnings:?}");
+        println!("written {path}");
         let path=format!("synthetic-vector.{ext}");
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
         write(BufWriter::new(file),&other,format,32<<20,&ctx)?;

@@ -31,12 +31,12 @@ fn mode(blend:Blend)->Field{Field::choice("BlnM",comps::name(blend.code()))}
 fn read_mode(f:&Fields,key:&str,default:Blend)->Blend{
     get(f,key).and_then(comps::mode).and_then(Blend::from_code).unwrap_or(default)
 }
-fn rgb(value:[u16;3])->Field{
+pub(super) fn rgb(value:[u16;3])->Field{
     let mut f=Fields::new();
     for (key,v) in ["Rd  ","Grn ","Bl  "].into_iter().zip(value){f.insert(key.into(),Field::Real(f64::from(v)/257.));}
     Field::Object("RGBC".into(),f)
 }
-fn color(f:&Fields,key:&str)->Option<[u16;3]>{
+pub(super) fn color(f:&Fields,key:&str)->Option<[u16;3]>{
     let Field::Object(class,c)=f.get(key)? else{return None};
     let channel=|k:&str|descriptor::number(c,k,f64::NAN).filter(|v|v.is_finite());
     let word=|n:f64|(n.clamp(0.,1.)*65535.).round()as u16;

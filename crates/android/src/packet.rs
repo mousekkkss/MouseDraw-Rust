@@ -6,6 +6,7 @@ pub(crate) const STRIDE: usize = 48;
 pub(crate) struct Sample {
     pub id: u64,
     pub time_us: u64,
+    pub coarse: bool,
     pub phase: u8,
     pub source: u8,
     pub buttons: u32,
@@ -24,7 +25,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Sample> {
     let mut next = || Some(u32::from_ne_bytes(words.next()?.try_into().ok()?));
     let flags = next()?;
     let (phase, source) = (flags as u8, (flags >> 8) as u8);
-    if phase > 5 || source > 3 || flags >> 16 != 0 {
+    if phase > 5 || source > 3 || flags >> 17 != 0 {
         return None;
     }
     let buttons = next()? & 15;
@@ -35,6 +36,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Sample> {
     Some(Sample {
         id,
         time_us,
+        coarse: flags & (1 << 16) != 0,
         phase,
         source,
         buttons,
@@ -45,6 +47,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Sample> {
         tilt_y: scalar()?,
         azimuth: scalar()?,
     })
+}
+
+impl Sample {
+    /// MotionEvent timestamps and System.nanoTime use Android's monotonic
+    /// uptime clock. A future timestamp must not masquerade as a zero-lag
+    /// sample. Reject it only for statistics, never for drawing.
+    pub(crate) fn age(&self, received_ns: i64) -> Option<std::time::Duration> {
+        if self.phase > 2 {
+            return None;
+        }
+        let now = u64::try_from(received_ns).ok()? / 1000;
+        now.checked_sub(self.time_us).map(std::time::Duration::from_micros)
+    }
 }
 
 #[cfg(test)]
@@ -83,6 +98,23 @@ mod tests {
         assert_eq!(samples[1].buttons, 11);
         assert_eq!(samples[2].pressure, 0.0);
         assert_eq!(samples[2].time_us - samples[0].time_us, 37);
+    }
+
+    #[test]
+    fn delivery_excludes_hover_cancel_and_clock_skew_preserving_coarse_resolution() {
+        let first = decode(&record(5000, 1 << 16 | 3 << 8, 1.)).unwrap();
+        assert!(first.coarse);
+        assert_eq!(first.source, 3);
+        assert_eq!(first.age(5_375_999).unwrap().as_micros(), 375);
+        assert!(first.age(4_999_999).is_none());
+        assert!(first.age(-1).is_none());
+        let next = decode(&record(5392, 1, 0.25)).unwrap();
+        assert!(!next.coarse);
+        assert_eq!(next.age(5_555_000).unwrap().as_micros(), 163);
+        for phase in 3..=5 {
+            assert!(decode(&record(2, phase, 0.)).unwrap().age(10000).is_none());
+        }
+        assert!(decode(&record(2, 1 << 17, 0.)).is_none());
     }
 
     #[test]

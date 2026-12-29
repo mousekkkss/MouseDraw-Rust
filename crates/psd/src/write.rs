@@ -45,6 +45,7 @@ struct Part<'a>{
     pixels_outside:Option<margins::Rows<'a>>,
     mask_outside:Option<margins::Rows<'a>>,
     vector:Option<vector::Encoded>,
+    shape:bool,
     object:Option<Vec<u8>>,
     text:Option<Vec<u8>>,
     placed:placed::Placement,
@@ -92,7 +93,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
         b.ctx.checkpoint()?;
         let paper=if i==0{doc.paper}else{None};
         let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,real:None,
-            coverage:None,pixels_outside:None,mask_outside:None,vector:None,object:None,text:None,placed:placed::Placement::default(),
+            coverage:None,pixels_outside:None,mask_outside:None,vector:None,shape:false,object:None,text:None,placed:placed::Placement::default(),
             adjustments:vec![],style:styles::Row::default(),settings:None,blank:0,channels:vec![],tags:vec![]};
         if let Some(l)=layer{
             if l.group{p.section=if l.expanded{1}else{2};}else{p.rect=bounds(&l.pixels,h)?;}
@@ -129,7 +130,20 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
             p.placed=embedded.layer(doc,l,&mut p.tags,b)?;
             p.adjustments=adjust::plan(l,&mut p.tags,b)?;
             p.style=styles.layer(doc,l,&mut p.tags,b)?;
-            if p.generated(){p.tags.retain(|s|!matches!(extra::tag(s).as_ref(),Some(b"vmsk"|b"vsms")));}
+            let has_paths=p.object.is_some()&&!mousedraw_typography::is_text(l)
+                &&l.metadata.get(mousedraw_paths::ROW).is_some_and(|s|s.contains("\"vector\""));
+            if p.generated()||has_paths{p.tags.retain(|s|!extra::tag(s).as_ref().is_some_and(vector::shape::owns));}
+            if has_paths{
+                if !p.generated()&&p.placed.native.is_none()&&p.adjustments.is_empty()
+                    &&let Some(exact)=&mut p.object
+                    &&let Some(blocks)=vector::shape::plan(l,doc.dimensions(),exact,b.free){
+                    b.claim(36+blocks.iter().map(|(_,raw)|raw.len()).sum::<usize>())?;
+                    p.style.blocks.extend(blocks);
+                    p.shape=true;
+                }else{b.warn(vector::shape::PARTIAL);}
+            }else{
+                p.shape=p.tags.iter().any(|s|extra::tag(s)==Some(*b"vsms"));
+            }
             let original=p.tags.iter().find(|s|extra::tag(s)==Some(*b"TySh"))
                 .and_then(|s|doc.assets.get(s)).map(|s|s.as_ref());
             if original.is_none()&&mousedraw_typography::is_text(l){
@@ -266,7 +280,7 @@ fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)
     w.u8(l.map_or(255,|l|byte(l.opacity)))?;
     w.u8(u8::from(l.is_some_and(|l|l.clip)))?;
     let mut flags=8u8;
-    if p.section!=0{flags|=16;}
+    if p.section!=0||p.shape{flags|=16;}
     if l.is_some_and(|l|!l.visible){flags|=2;}
     if l.is_some_and(|l|l.alpha_lock){flags|=1;}
     w.u8(flags)?;

@@ -3,6 +3,7 @@
 use super::*;
 use mousedraw_paths::{self as path,Curve,Mask,Node,Op,Paths,Point};
 use sha2::{Digest,Sha256};
+pub(crate) mod shape;
 
 pub(super) const FALLBACK:&str="部分矢量蒙版没有可用路径，已使用兼容蒙版，请保留原件";
 const PRECISE:&str="部分高精度矢量参数已更改、损坏或超出限制，已按 PSD 标准路径恢复";
@@ -20,6 +21,9 @@ fn point(raw:&[u8],offset:usize,size:[u32;2])->Point{
     Point::new(f64::from(at(offset+4))*f64::from(size[0])/FIX,f64::from(at(offset))*f64::from(size[1])/FIX)
 }
 fn encode(m:&Mask,size:[u32;2])->Option<Vec<u8>>{
+    encode_records(m,size,false,false)
+}
+fn encode_records(m:&Mask,size:[u32;2],open:bool,legacy:bool)->Option<Vec<u8>>{
     let mut result=3u32.to_be_bytes().to_vec();
     let flags=(u32::from(!m.linked)<<1)|(u32::from(!m.enabled)<<2);
     result.extend_from_slice(&flags.to_be_bytes());
@@ -31,15 +35,17 @@ fn encode(m:&Mask,size:[u32;2])->Option<Vec<u8>>{
     let mut total=0usize;
     for (index,c) in m.vector.items.iter().enumerate(){
         total+=c.nodes.len();
-        if total>path::MAX_NODES||!c.closed||c.opacity!=1.{return None;}
+        if total>path::MAX_NODES||(!c.closed&&!open)||c.opacity!=1.{return None;}
         let op=if index==0{Op::Add}else{c.style.op.unwrap_or_default()};
         let op:u16=match op{Op::Xor=>0,Op::Add=>1,Op::Subtract=>2,Op::Intersect=>3};
-        for n in [0,c.nodes.len() as u16,op,1]{result.extend_from_slice(&n.to_be_bytes());}
+        let start=if c.closed{0u16}else{3};
+        let rule=if !legacy&&c.style.rule==path::Rule::Nonzero{2}else{1};
+        for n in [start,c.nodes.len() as u16,op,rule]{result.extend_from_slice(&n.to_be_bytes());}
         result.extend_from_slice(&[0;4]);
         result.extend_from_slice(&(index as u32).to_be_bytes());
         result.extend_from_slice(&[0;10]);
         for n in &c.nodes{
-            result.extend_from_slice(&(if n.smooth{1u16}else{2u16}).to_be_bytes());
+            result.extend_from_slice(&(start+if n.smooth{1u16}else{2u16}).to_be_bytes());
             for p in [n.enter,n.at,n.exit]{
                 result.extend_from_slice(&fixed(p.y,size[1])?);
                 result.extend_from_slice(&fixed(p.x,size[0])?);
@@ -49,6 +55,9 @@ fn encode(m:&Mask,size:[u32;2])->Option<Vec<u8>>{
     Some(result)
 }
 fn decode(raw:&[u8],size:[u32;2])->Option<Mask>{
+    decode_records(raw,size,false)
+}
+fn decode_records(raw:&[u8],size:[u32;2],open:bool)->Option<Mask>{
     if raw.len()<8||raw.len()>MAX||raw[..4]!=3u32.to_be_bytes(){return None;}
     let flags=u32::from_be_bytes(raw[4..8].try_into().ok()?);
     if flags&!6!=0{return None;}
@@ -57,25 +66,29 @@ fn decode(raw:&[u8],size:[u32;2])->Option<Mask>{
     let mut paths=Paths::default();
     let mut total=0usize;
     while let Some(record)=parts.next(){
-        match pair(record,0){
+        let start=pair(record,0);
+        match start{
             6|7=>continue,
             8 if pair(record,2)==0=>continue,
             0=>{},
+            3 if open=>{},
             _=>return None,
         }
         let n=pair(record,2) as usize;
         total+=n;
         if n<2||total>path::MAX_NODES||paths.items.len()>=path::MAX_CURVES||n>parts.len(){return None;}
         let mut c=Curve::new(format!("psd{}",paths.items.len()+1));
-        c.closed=true;c.filled=true;c.stroked=false;
+        c.closed=start==0;c.filled=true;c.stroked=false;
+        c.style.rule=if pair(record,6)==2{path::Rule::Nonzero}else{path::Rule::Evenodd};
         c.style.op=Some(match pair(record,4){
             0=>Op::Xor,1=>Op::Add,
+            65535 if paths.items.is_empty()=>Op::Add,
             2 if !paths.items.is_empty()=>Op::Subtract,
             3 if !paths.items.is_empty()=>Op::Intersect,
             _=>return None,
         });
         for p in parts.by_ref().take(n){
-            let smooth=match pair(p,0){1=>true,2=>false,_=>return None};
+            let smooth=match pair(p,0).checked_sub(start)?{1=>true,2=>false,_=>return None};
             c.nodes.push(Node{enter:point(p,2,size),at:point(p,10,size),exit:point(p,18,size),smooth});
         }
         paths.items.push(c);
@@ -141,7 +154,7 @@ impl Source{
             if data.len()>36&&&data[..4]==b"MDV1"&&checksum(native,size,density,self.feather,&data[36..])==data[4..36]
                 &&let Ok(exact)=object::read_mask(&data[36..],b.free)
                 &&exact.feather==self.feather&&(exact.density*255.).round() as u8==density
-                &&encode(&exact,size).as_deref()==Some(native){
+                &&(encode(&exact,size).as_deref()==Some(native)||encode_records(&exact,size,false,true).as_deref()==Some(native)){
                 return Some(exact);
             }
             b.warn(PRECISE);

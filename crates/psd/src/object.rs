@@ -15,7 +15,10 @@ fn clean(p:&mut Paths)->Result<(),String>{
     p.validate()?;
     p.rest.clear();
     for curve in &mut p.items{
-        curve.rest.clear();
+        // Keep the validated pressure profile, never arbitrary source metadata.
+        let nodes=curve.nodes.len();
+        curve.rest.retain(|key,value|key=="mousedrawWidth"&&value.as_array().is_some_and(|values|
+            values.len()==nodes&&values.iter().all(|n|n.as_f64().is_some_and(|v|(0.01..=8.).contains(&v)))));
         curve.style.rest.clear();
         if let Some(shape)=&mut curve.shape{shape.rest.clear();}
     }

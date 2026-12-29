@@ -11,6 +11,9 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
     private final RenderLoop render;
     private final PointerBatch batch;
     private final StylusButtons buttons = new StylusButtons();
+    private final PenSamples samples = new PenSamples();
+    private int device, buttonState, penIndex, penTool;
+    private long penId;
     private float density = 1;
 
     PointerStream(RenderLoop render) {
@@ -53,7 +56,7 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         return PointerBatch.id(e.getDeviceId(), source, e.getPointerId(index));
     }
 
-    private static long micros(MotionEvent e, int history) {
+    private static long javaMicros(MotionEvent e, int history) {
         if (Build.VERSION.SDK_INT >= 34) {
             return (history < 0 ? e.getEventTimeNanos() : e.getHistoricalEventTimeNanos(history)) / 1000;
         }
@@ -64,12 +67,41 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         return history < 0 ? e.getAxisValue(axis, index) : e.getHistoricalAxisValue(axis, index, history);
     }
 
+    private void prepare(MotionEvent e, int at, int source, int count, int history, int action) {
+        device = e.getDeviceId();
+        buttonState = e.getButtonState();
+        penIndex = source <= ERASER ? at : -1;
+        penTool = source;
+        // The active pen can move from pointer index 1 to 0 as a palm lifts.
+        // Cache indices only for the lifetime of this particular event.
+        if (penIndex < 0 && count > 1) {
+            for (int i = 0; i < count; i++) {
+                if (i == at) continue;
+                int candidate = tool(e, i);
+                if (candidate <= ERASER) {
+                    penIndex = i;
+                    penTool = candidate;
+                    break;
+                }
+            }
+        }
+        if (penIndex >= 0) penId = id(e, penIndex, penTool);
+        samples.capture(e, action == MotionEvent.ACTION_CANCEL ? -1 : penIndex, history);
+    }
+
     @Override public void sample(MotionEvent e, int index, int history, int phase) {
-        int source = tool(e, index);
+        int source = index == penIndex ? penTool : tool(e, index);
         boolean pen = source <= ERASER;
-        int device = e.getDeviceId();
-        long time = micros(e, history);
-        long pointer = id(e, index, source);
+        long pointer = index == penIndex ? penId : PointerBatch.id(device, source, e.getPointerId(index));
+        int mask = buttons.bits(device, source, phase, buttonState);
+        int offset = samples.offset(index, history);
+        if (offset >= 0) {
+            samples.emit(batch, offset, phase, source, mask, pointer);
+            if (phase == CANCEL) buttons.cancel(device);
+            return;
+        }
+        long time = javaMicros(e, history);
+        if (pen && Build.VERSION.SDK_INT < 34) time = batch.roundedPenTime(device, time);
         if (source == FINGER && (phase == DOWN || phase == MOVE)) {
             if (phase == DOWN && e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN
                     && !batch.hasFinger(device)) return;
@@ -80,12 +112,11 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
                 return;
             }
         }
-        int mask = buttons.bits(device, source, phase, e.getButtonState());
         batch.sample(phase, source, mask, pointer, time,
                 axis(e, index, history, MotionEvent.AXIS_X), axis(e, index, history, MotionEvent.AXIS_Y),
                 pen ? axis(e, index, history, MotionEvent.AXIS_PRESSURE) : 1,
                 pen ? axis(e, index, history, MotionEvent.AXIS_TILT) : 0,
-                pen ? axis(e, index, history, MotionEvent.AXIS_ORIENTATION) : 0);
+                pen ? axis(e, index, history, MotionEvent.AXIS_ORIENTATION) : 0, Build.VERSION.SDK_INT < 34);
         if (pen && phase == CANCEL) buttons.cancel(device);
     }
 
@@ -99,6 +130,11 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         if (at < 0 || at >= count) return false;
         int source = tool(e, at);
         boolean rejected = (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+        int history = e.getHistorySize();
+        if (action != MotionEvent.ACTION_SCROLL && action != MotionEvent.ACTION_BUTTON_PRESS
+                && action != MotionEvent.ACTION_BUTTON_RELEASE) {
+            prepare(e, at, source, count, history, action);
+        }
         switch (action) {
             case MotionEvent.ACTION_SCROLL -> {
                 render.scroll(e.getX(), e.getY(), e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 42,
@@ -119,20 +155,22 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
                 // Some digitizers resume hover after leaving their sensing area
                 // without an UP. Keep the last real contact, never paint a
                 // synthetic segment to the new hover or down coordinates.
-                if (source <= ERASER && batch.orphan(id(e, at, source), micros(e, -1),
+                int offset = samples.offset(at, -1);
+                long time = offset >= 0 ? samples.data.getLong(offset) : javaMicros(e, -1);
+                if (source <= ERASER && batch.orphan(penId, time,
                         action == MotionEvent.ACTION_DOWN)) interrupt();
-                if (action == MotionEvent.ACTION_DOWN && source == FINGER && batch.lostPen(micros(e, -1))) {
+                if (action == MotionEvent.ACTION_DOWN && source == FINGER && batch.lostPen(time)) {
                     buttons.reset();
                     interrupt();
                 }
             }
             default -> { }
         }
-        boolean accepted = PointerOrder.emit(e, this, action, at, count, e.getHistorySize(), rejected);
+        boolean accepted = PointerOrder.emit(e, this, action, at, count, history, rejected);
         if (action == MotionEvent.ACTION_CANCEL) {
             // A device may report only its primary pointer on cancellation.
             // Do not let a simultaneous finger stream cancel an unrelated pen.
-            batch.cancelFamily(e.getDeviceId(), source, micros(e, -1));
+            batch.cancelFamily(device, source, javaMicros(e, -1));
         }
         batch.flush();
         return accepted;

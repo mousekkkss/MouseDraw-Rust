@@ -1860,10 +1860,12 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "image",
  "mousedraw-canvas",
+ "mousedraw-fill",
  "mousedraw-legacy",
  "mousedraw-mds",
  "mousedraw-paths",
  "mousedraw-psd",
+ "mousedraw-style",
  "mousedraw-typography",
  "mousedraw-workset",
  "png 0.18.1",

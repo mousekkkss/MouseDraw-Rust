@@ -57,6 +57,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
         worker.post(() -> {
             try {
                 System.loadLibrary("mousedraw_android");
+                PenSamples.install();
                 clock = Choreographer.getInstance();
                 int reader = create(directory);
                 try {
@@ -98,7 +99,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     private void deliver(ByteBuffer packet) {
         if (!ready) return;
-        points(packet, packet.position());
+        points(packet, packet.position(), System.nanoTime());
         schedule(0);
     }
 
@@ -257,6 +258,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     @Override public void doFrame(long frameTimeNanos) {
+        long wakeDelay = System.nanoTime() - frameTimeNanos;
         if (closed || !attached || !resumed || !gate.live()) {
             framePosted = false;
             return;
@@ -267,7 +269,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
             pipe.beforeFrame();
             framePosted = false;
             if (!gate.live() || closed) return;
-            long next = frame();
+            long next = frame(wakeDelay);
             attempts = 0;
             schedule(next);
         } catch (IllegalStateException error) {
@@ -321,8 +323,8 @@ final class RenderLoop implements Choreographer.FrameCallback {
     private native void resize(int width, int height, float scale);
     private native void detach();
     private native void destroy();
-    private native long frame();
-    private native void points(ByteBuffer packet, int length);
+    private native long frame(long wakeDelayNanos);
+    private native void points(ByteBuffer packet, int length, long receivedNanos);
     private native void signal(int kind, float a, float b, float c, float d);
     private native void text(int kind, String value);
     private native void key(int code, int modifiers, int state);

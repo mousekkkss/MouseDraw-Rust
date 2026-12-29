@@ -119,6 +119,9 @@ jobs:
           else
             cargo check --locked --target aarch64-linux-android -p mousedraw-android
           fi
+      - name: Test the Android input queue, pressure history and native handoff
+        if: inputs.mode == 'check'
+        run: gradle --no-daemon --console=plain -p android testPreviewReleaseUnitTest -x stageRenderer
       - name: Test Java and package independent preview
         if: inputs.mode == 'preview'
         run: gradle --no-daemon --console=plain -p android testPreviewReleaseUnitTest assemblePreviewRelease
@@ -132,7 +135,12 @@ jobs:
           "$sdk/aapt" dump badging "$apk" > manifest.txt
           grep -F "package: name='studio.mousedraw.rust.preview'" manifest.txt
           unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libmousedraw_android.so'
-          readelf -lW target/aarch64-linux-android/release/libmousedraw_android.so | grep LOAD
+          so=target/aarch64-linux-android/release/libmousedraw_android.so
+          readelf -lW "$so" | grep LOAD
+          readelf --dyn-syms --wide "$so" > symbols.txt
+          for symbol in PenSamples_available PenSamples_read; do
+            grep -Fw "Java_studio_mousedraw_rust_${symbol}" symbols.txt
+          done
           mkdir out
           cp "$apk" out/MouseDraw-Rust-Android-arm64-preview.apk
           cd out

@@ -232,7 +232,8 @@ fn layer_pixels<R:Read+Seek>(
     r:&mut Input<R>,rec:&mut Record,head:Header,doc:&mut Document,b:&mut Budget<'_>,
 )->Res<()>{
     let l=&mut rec.layer;
-    let vector=rec.section!=3&&rec.vector.apply(doc,l,b)?;
+    let shape=rec.section==0&&rec.vector.native.is_some()&&vector::shape::present(&rec.blocks);
+    let vector=shape||rec.section!=3&&rec.vector.apply(doc,l,b)?;
     let synthesized=rec.generated||rec.real.is_some();
     let real=rec.channels.iter().any(|&(id,n)|id==-3&&n>=2)
         &&(vector||!rec.channels.iter().any(|&(id,n)|id==-2&&n>=2));
@@ -295,6 +296,11 @@ fn layer_pixels<R:Read+Seek>(
     }
     if !skip_composite&&l.mask.is_none()&&rec.mask.is_some_and(Bounds::empty){l.mask=Some(Tiles::default());}
     margins::import(doc,l,head.grayscale,b)?;
+    if shape{
+        let data=rec.object.take();
+        vector::shape::restore(doc,l,&mut rec.vector,&mut rec.blocks,data.as_deref(),!has_color||rec.rectangle.empty(),b)?;
+        if let Some(data)=data{b.free+=data.len()+512;}
+    }
     let native=rec.blocks.iter().find(|(k,_)|k==b"TySh").map(|(_,data)|data.as_slice());
     if let Some(data)=rec.object.take(){
         let restored=type_layer::unwrap(native,&data).ok_or_else(||object::STALE.to_owned())

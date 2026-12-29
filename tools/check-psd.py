@@ -72,6 +72,18 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert float(runs["RunArray"][0]["StyleSheet"]["StyleSheetData"]["FontSize"]) == 12.0
     print(f"Verified vector mask, user mask and text in {extension}")
 
+    shape = PSDImage.open(Path(f"synthetic-shape.{extension}"))[0]
+    assert shape.kind == "shape" and shape.has_vector_mask() and not shape.has_mask(), (
+        extension, shape.kind, list(shape.tagged_blocks.keys())
+    )
+    assert tuple(shape.vector_mask.paths[0][1].leaving) == (0.5, 0.96875)
+    assert shape.stroke.enabled and shape.stroke.fill_enabled and shape.stroke.line_width == 3.25
+    stroke = shape.tagged_blocks.get_data(Tag.VECTOR_STROKE_DATA)
+    assert float(stroke[b"strokeStyleContent"][b"Clr "][b"Grn "]) == 102.0
+    fill = shape.tagged_blocks.get_data(Tag.VECTOR_STROKE_CONTENT_DATA)
+    assert float(fill[b"Clr "][b"Bl  "]) == 204.0
+    print(f"Verified editable vector fill and outline in {extension}")
+
     placed = PSDImage.open(Path(f"synthetic-placed.{extension}"))
     assert len(placed) == 2
     assert all(layer.kind == "smartobject" for layer in placed), (

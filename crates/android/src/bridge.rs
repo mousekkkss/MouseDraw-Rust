@@ -240,9 +240,13 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_destroy(
 pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_frame(
     env: JNIEnv<'_>,
     host: JObject<'_>,
+    wake_delay_ns: jlong,
 ) -> jlong {
     checked(env, |env| {
         on_desk(|session| {
+            if let Ok(ns) = u64::try_from(wake_delay_ns) {
+                session.app.frame_wake(std::time::Duration::from_nanos(ns));
+            }
             let delay = session.app.frame()?;
             dispatch(env, &host, &mut session.app)?;
             Ok(delay.map_or(-1_i64, |d| d.as_millis().min(i32::MAX as u128) as i64))
@@ -256,6 +260,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
     host: JObject<'_>,
     buffer: JByteBuffer<'_>,
     length: jint,
+    received_ns: jlong,
 ) {
     checked(env, |env| {
         let capacity = env
@@ -276,6 +281,9 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
                 let Some(point) = packet::decode(row) else {
                     continue;
                 };
+                if let Some(age) = point.age(received_ns) {
+                    session.app.input_delivery(age, point.coarse);
+                }
                 let phase = match point.phase {
                     0 => Phase::Down,
                     1 => Phase::Move,

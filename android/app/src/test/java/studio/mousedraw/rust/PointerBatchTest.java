@@ -222,4 +222,30 @@ public class PointerBatchTest {
         assertEquals(3, rows.size());
         assertEquals(-Math.PI / 2, rows.get(2).getFloat(44), 1e-5);
     }
+
+    @Test public void aLowerResolutionFallbackRetainsContactsInTheSameMillisecond() {
+        sample(DOWN, PEN, PEN_ID, 4998);
+        assertEquals(3000, batch.roundedPenTime(7, 3000));
+        assertEquals(4000, batch.roundedPenTime(8, 4000));
+        assertEquals(5000, batch.roundedPenTime(7, 5000));
+        long next = batch.roundedPenTime(7, 4000);
+        assertEquals(4998, next);
+        batch.sample(MOVE, PEN, 1, PEN_ID, next, 7, 8, 0.8f, 0, 0);
+        batch.sample(UP, PEN, 0, PEN_ID, next, 9, 10, 0, 0, 0);
+        batch.flush();
+        assertEquals(3, rows.size());
+        assertEquals(7, rows.get(1).getFloat(24), 0);
+        assertEquals(9, rows.get(2).getFloat(24), 0);
+    }
+
+    @Test public void eachRecordReportsItsOwnTimestampResolutionInsideAMergedPacket() {
+        batch.sample(DOWN, PEN, 1, PEN_ID, 1000, 2, 3, 0.3f, 0, 0, true);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 1275, 3, 4, 0.8f, 0, 0, false);
+        batch.sample(UP, PEN, 0, PEN_ID, 2000, 4, 5, 0, 0, 0, true);
+        batch.flush();
+        assertEquals((1 << 16) | DOWN, rows.get(0).getInt(16));
+        assertEquals(MOVE, rows.get(1).getInt(16));
+        assertEquals((1 << 16) | UP, rows.get(2).getInt(16));
+        assertEquals(1275, rows.get(1).getLong(8));
+    }
 }

@@ -32,6 +32,9 @@ impl Distribution {
 }
 #[derive(Default)]
 pub struct Timing {
+    delivery: Distribution,
+    frame_wake: Distribution,
+    coarse: VecDeque<bool>,
     pub down: Distribution,
     pub moved: Distribution,
     pub commit: Distribution,
@@ -56,6 +59,13 @@ pub struct Timing {
     pub open: bool,
 }
 impl Timing {
+    fn delivered(&mut self, age: Duration, millisecond_clock: bool) {
+        self.delivery.record(age);
+        if self.coarse.len() >= WINDOW {
+            self.coarse.pop_front();
+        }
+        self.coarse.push_back(millisecond_clock);
+    }
     pub fn control(&mut self) {
         self.control.get_or_insert_with(Instant::now);
     }
@@ -112,13 +122,25 @@ impl Timing {
         self.previous = drawing.then_some(now);
     }
 }
+impl crate::App {
+    /// Measured by the platform before entering the desk. These intervals
+    /// must not be added to the per-frame distributions as percentiles.
+    pub fn input_delivery(&mut self, age: Duration, millisecond_clock: bool) {
+        self.desk.timing.delivered(age, millisecond_clock);
+    }
+    pub fn frame_wake(&mut self, delay: Duration) {
+        self.desk.timing.frame_wake.record(delay);
+    }
+}
 impl crate::desk::Desk {
     pub fn timing_panel(&mut self, ctx: &egui::Context) {
         if !self.timing.open {
             return;
         }
         let mut open = true;
-        egui::Window::new("画笔性能").open(&mut open).default_width(430.).resizable(true).show(ctx,|ui|{
+        let screen = ctx.screen_rect().size();
+        egui::Window::new("画笔性能").open(&mut open).default_width((screen.x-36.).clamp(180.,430.)).resizable(true).show(ctx,|ui|{
+            egui::ScrollArea::vertical().max_height((screen.y - 92.).max(96.)).show(ui, |ui| {
             ui.label(&self.backend);
             if ui.button("性能设置…").clicked(){self.resources.settings=true;}
             if let Some((available,total,low))=self.memory{
@@ -135,7 +157,12 @@ impl crate::desk::Desk {
             egui::ScrollArea::horizontal().show(ui,|ui|{
                 egui::Grid::new("timers").spacing([10.,8.]).striped(true).show(ui,|ui|{
                     for s in ["项目","样本","P50","P95","P99","最大值"]{ui.strong(s);}ui.end_row();
-                    for (name,series) in [("落笔到提交",&self.timing.down),("移动到提交",&self.timing.moved),("抬笔计算",&self.timing.commit),("笔中提交间隔",&self.timing.submitted),("控件到提交",&self.timing.interface),("视图操作到提交",&self.timing.movement),("等待交换链",&self.timing.surface),("工作台与布局",&self.timing.widgets),("渲染编码与提交",&self.timing.submit),("整帧含呈现",&self.timing.frame_work)]{
+                    let android = [
+                        ("采样到收包", &self.timing.delivery),
+                        ("帧时间到回调", &self.timing.frame_wake),
+                    ];
+                    for (name,series) in android.into_iter().take(if self.android { 2 } else { 0 }).chain([
+                        ("落笔到提交",&self.timing.down),("移动到提交",&self.timing.moved),("抬笔计算",&self.timing.commit),("笔中提交间隔",&self.timing.submitted),("控件到提交",&self.timing.interface),("视图操作到提交",&self.timing.movement),("等待交换链",&self.timing.surface),("工作台与布局",&self.timing.widgets),("渲染编码与提交",&self.timing.submit),("整帧含呈现",&self.timing.frame_work)]){
                         ui.label(name);ui.monospace(series.count().to_string());
                         if let Some(data)=series.summary(){for ms in data{ui.monospace(format!("{ms:.2}"));}}
                         else{for _ in 0..4{ui.weak("—");}}
@@ -143,8 +170,15 @@ impl crate::desk::Desk {
                     }
                 });
             });
-            ui.label("单位为毫秒，每项保留最近 512 个样本。计时从工作台收到输入开始，到调用呈现接口返回为止。移动取同一帧最早收到的移动样本。系统排队和屏幕发光延迟需另测。");
+            if self.android {
+                let ms = self.timing.coarse.iter().filter(|&&value| value).count();
+                let us = self.timing.coarse.len() - ms;
+                ui.label(format!("系统单调时钟 · 触点采样至绘画线程收包，含历史点。MotionEvent 时间戳按微秒记录 {us} 项，按毫秒记录 {ms} 项。"));
+                ui.label("帧时间取自 Choreographer，回调开始取自 System.nanoTime。");
+            }
+            ui.label("单位为毫秒，每项保留最近 512 个样本。落笔和移动从工作台收点计到呈现接口返回，移动取同帧最早收到的点。各项分位数不能相加。屏幕实际显示延迟需另测。");
             if ui.button("重置记录").clicked(){self.timing=Timing{open:true,..Default::default()};}
+            });
         });
         self.timing.open = open;
     }
@@ -153,6 +187,21 @@ impl crate::desk::Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delivery_and_callback_intervals_are_bounded_and_separate_from_submission() {
+        let mut t = Timing::default();
+        t.delivered(Duration::from_millis(4), true);
+        for i in 0..WINDOW {
+            t.delivered(Duration::from_millis(2), i % 4 == 0);
+        }
+        t.frame_wake.record(Duration::from_millis(1));
+        assert_eq!(t.coarse.len(), WINDOW);
+        assert_eq!(t.coarse.iter().filter(|&&value| value).count(), WINDOW / 4);
+        assert_eq!(t.delivery.summary(), Some([2.; 4]));
+        assert_eq!(t.frame_wake.summary(), Some([1.; 4]));
+        assert_eq!((t.down.count(), t.moved.count(), t.contacts), (0, 0, 0));
+        assert!(!t.interacting());
+    }
     #[test]
     fn separate_input_time_from_wait_and_do_not_count_idle_frames() {
         let mut t = Timing::default();
