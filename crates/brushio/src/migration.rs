@@ -17,9 +17,12 @@
 //! A bare array or single MouseDrawBrush/1 object also works.
 mod android;
 mod desktop;
+mod electron;
+mod level;
 mod source;
 #[cfg(test)]
 mod tests;
+mod v8;
 
 use crate::{Budget, MAX_FILE_BYTES, MIB, Parse, Preset, Problem, debit, settings, title};
 use mousedraw_ink::{Brush, Tool};
@@ -155,6 +158,8 @@ impl Builder {
                 self.recover(result)?;
             }
         }
+        let result = self.electron(&mut source, budget);
+        self.recover(result)?;
         let result = self.restore_desktop(budget);
         self.recover(result)?;
         let settings = source.names(Kind::Native);

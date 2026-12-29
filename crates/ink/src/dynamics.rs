@@ -146,8 +146,6 @@ pub(crate) struct Signals {
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     pub dab: Dab,
-    pub flow: f32,
-    pub dilution: f32,
     pub seed: u64,
 }
 
@@ -337,6 +335,9 @@ impl Brush {
             color
         };
         let dab = Dab {
+            distance: s.distance,
+            flow,
+            dilution: self.dilution * modulate(&d.dilution, &d.tilt_dilution, &d.velocity_dilution),
             shape: self.shape,
             tip_index: self.sequence.as_ref().map_or(0, |seq| random.picker.choose(seq, seed as u32, p, t, s.speed)),
             texture: self.texture_strength * modulate(&d.texture, &d.tilt_texture, &d.velocity_texture),
@@ -350,12 +351,7 @@ impl Brush {
             hardness: self.hardness,
             color,
         };
-        let mark = Mark {
-            dab,
-            flow,
-            dilution: self.dilution * modulate(&d.dilution, &d.tilt_dilution, &d.velocity_dilution),
-            seed,
-        };
+        let mark = Mark { dab, seed };
         let diameter = size as f64;
         let pitch = (self.spacing as f64).max((diameter * 0.000024).min(0.065));
         (mark, (diameter * pitch).max(0.42))

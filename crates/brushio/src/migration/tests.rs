@@ -3,6 +3,8 @@ use crate::tests::{alpha_image, zip};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 
+mod electron;
+
 fn shelf() -> Vec<u8> {
     serde_json::to_vec(&json!({
         "format":"MouseDrawBrush/1", "brush": {"tip":"round", "name":"合成笔尖", "size":17}

@@ -225,10 +225,10 @@ impl Stroke {
         let mut walk = Walker {
             cursor: &mut self.cursor, brush, tool, color: self.color, seed: self.seed,
             size: surface.size(),
-            emit: |mut mark: Mark, prior: Option<Dab>, distance: f64, liquid: &mut Liquid| {
+            emit: |mut mark: Mark, prior: Option<Dab>, liquid: &mut Liquid| {
                 if tool == Tool::Brush && brush.uses_liquid() {
-                    liquid.pick(surface, &raster.originals, brush, &mut mark, distance);
-                    mark.dab.opacity = brush.opacity * mark.flow;
+                    liquid.pick(brush, &mut mark.dab, |x, y| raster.originals.read(surface, x, y), surface.size());
+                    mark.dab.opacity = brush.opacity * mark.dab.flow;
                 }
                 raster.draw(surface, tool, brush, mark, prior);
                 out.push(mark.dab);
@@ -299,10 +299,10 @@ impl PreviewSampler {
 fn preview<'a>(
     brush: &'a Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2],
     cursor: &'a mut Cursor, out: &'a mut Vec<Dab>,
-) -> Walker<'a, impl FnMut(Mark, Option<Dab>, f64, &mut Liquid) + 'a> {
+) -> Walker<'a, impl FnMut(Mark, Option<Dab>, &mut Liquid) + 'a> {
     Walker {
         brush, tool, color, seed, size, cursor,
-        emit: move |mark: Mark, _: Option<Dab>, _: f64, _: &mut Liquid| out.push(mark.dab),
+        emit: move |mark: Mark, _: Option<Dab>, _: &mut Liquid| out.push(mark.dab),
     }
 }
 
@@ -318,7 +318,7 @@ struct Walker<'a, F> {
     emit: F,
 }
 
-impl<F: FnMut(Mark, Option<Dab>, f64, &mut Liquid)> Walker<'_, F> {
+impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
     fn cap(&mut self, point: InkPoint) {
         let needs_cap = self.tool == Tool::Smudge
             || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);
@@ -423,12 +423,12 @@ impl<F: FnMut(Mark, Option<Dab>, f64, &mut Liquid)> Walker<'_, F> {
         let (mut mark, pitch) = brush.evaluate(signals, self.seed, &mut self.cursor.streams, self.color);
         self.cursor.last_center = Some([point.x, point.y]);
         if self.tool == Tool::Brush {
-            mark.flow *= brush.pigment_load;
-            mark.dab.opacity = brush.opacity * mark.flow;
+            mark.dab.flow *= brush.pigment_load;
+            mark.dab.opacity = brush.opacity * mark.dab.flow;
         }
         let prior = self.cursor.last_dab.replace(mark.dab);
         if mark.dab.opacity > 0.0 {
-            (self.emit)(mark, prior, distance, &mut self.cursor.liquid);
+            (self.emit)(mark, prior, &mut self.cursor.liquid);
         }
         pitch
     }

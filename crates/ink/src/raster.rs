@@ -5,8 +5,8 @@ use crate::liquid::Originals;
 use crate::{Brush, Color, Dab, Surface, Tool};
 use std::collections::HashMap;
 
-/// A partially opaque stroke must composite its accumulated paint on top of
-/// the untouched pixel. A fully opaque, unmasked stroke needs no extra pages.
+/// A partially opaque stroke composites against the untouched pixel. A hard
+/// opaque contour needs extra pages only for pixels on its antialiased edge.
 const SIDE: usize = 32;
 
 #[derive(Clone, Copy, Default)]
@@ -42,6 +42,15 @@ impl Epoch {
 }
 
 impl Deposit {
+    /// Connected line segments describe one geometric union. Repeated input
+    /// or subdividing a segment must not darken its antialiased edge.
+    fn grow(&mut self, pixel: Color, ink: Color, amount: u16) -> Option<(Color, Color)> {
+        if amount <= self.paint[3] { return None; }
+        if self.paint[3] == 0 { self.original = pixel; }
+        self.paint = [ink[0], ink[1], ink[2], amount];
+        Some((self.original, self.paint))
+    }
+
     fn add(&mut self, pixel: Color, ink: Color, amount: u16) -> (Color, Color) {
         if self.paint[3] == 0 {
             self.original = pixel;
@@ -107,7 +116,7 @@ impl Raster {
         prior: Option<Dab>,
     ) {
         let dab = mark.dab;
-        let flow = mark.flow;
+        let flow = dab.flow;
         let locked = surface.alpha_lock();
         if tool == Tool::Eraser && locked {
             return;
@@ -122,7 +131,8 @@ impl Raster {
         }
         let [w, h] = surface.size();
         let mut head = Head::new(brush, mark);
-        if brush.continuous(tool) && let Some(from) = prior {
+        let continuous = brush.continuous(tool);
+        if continuous && let Some(from) = prior {
             head.contour = Some(crate::contour::Contour::new(from, dab));
         }
         let [left, top, right, bottom] = head.bounds(w, h);
@@ -163,28 +173,18 @@ impl Raster {
                     n = n.min(values.len());
                 }
                 let capped = tool != Tool::Smudge && (mask.is_some() || cap != u16::MAX);
-                if capped {
+                if capped || continuous {
                     n = n.min(SIDE - x as usize % SIDE);
                 }
                 assert!(n > 0, "empty surface span inside the canvas");
-                let mut page = if capped {
-                    if mask.is_some_and(|values| values[..n].iter().all(|v| *v == 0)) {
-                        x += n as u32;
-                        continue;
-                    }
-                    if let Some(epoch) = self.epochs.last_mut() {
-                        epoch.save_coverage(&self.pages, (x / SIDE as u32, y / SIDE as u32));
-                    }
-                    Some(
-                        self.pages
-                            .entry((x / SIDE as u32, y / SIDE as u32))
-                            .or_insert_with(|| {
-                                vec![Deposit::default(); SIDE * SIDE].into_boxed_slice()
-                            }),
-                    )
-                } else {
-                    None
-                };
+                if mask.is_some_and(|values| values[..n].iter().all(|v| *v == 0)) {
+                    x += n as u32;
+                    continue;
+                }
+                // At most one page lookup per span. An empty span and a
+                // fully opaque interior perform no page lookup at all.
+                let mut pending = Some(&mut self.pages);
+                let mut page = None;
                 let mut first = n;
                 let mut last = 0;
                 self.changes.clear();
@@ -192,6 +192,10 @@ impl Raster {
                 for i in 0..n {
                     let src = pixels[i];
                     if (locked || tool == Tool::Eraser) && src[3] == 0 {
+                        continue;
+                    }
+                    if continuous && !capped && tool == Tool::Brush
+                        && (locked || src[3] == u16::MAX) && src[..3] == dab.color[..3] {
                         continue;
                     }
                     let coverage = head.coverage(x as f32 + i as f32 + 0.5, y as f32 + 0.5);
@@ -206,9 +210,24 @@ impl Raster {
                     let ink = if tool == Tool::Brush {
                         head.source(x as f32 + i as f32 + 0.5, y as f32 + 0.5, dab.color)
                     } else { dab.color };
-                    let (base, paint) = if let Some(tile) = page.as_mut() {
+                    let (base, paint) = if capped || (continuous && amount < u16::MAX) {
+                        let tile = page.get_or_insert_with(|| {
+                            let pages = pending.take().expect("uninitialized coverage span");
+                            let key = (x / SIDE as u32, y / SIDE as u32);
+                            if let Some(epoch) = self.epochs.last_mut() {
+                                epoch.save_coverage(pages, key);
+                            }
+                            pages.entry(key).or_insert_with(|| {
+                                vec![Deposit::default(); SIDE * SIDE].into_boxed_slice()
+                            })
+                        });
                         let index = (y as usize % SIDE) * SIDE + (x as usize % SIDE) + i;
-                        tile[index].add(src, ink, amount)
+                        if continuous {
+                            let Some(pair) = tile[index].grow(src, ink, amount) else { continue; };
+                            pair
+                        } else {
+                            tile[index].add(src, ink, amount)
+                        }
                     } else {
                         let mut paint = ink;
                         paint[3] = amount;

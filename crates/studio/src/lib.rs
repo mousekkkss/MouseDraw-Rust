@@ -8,6 +8,7 @@ mod preferences;
 mod display;
 mod gpu;
 mod gesture;
+mod guides;
 mod input;
 mod paint;
 mod platform;

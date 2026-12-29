@@ -14,6 +14,10 @@ pub struct Input {
     pub last: Option<InkPoint>,
     pub pan_tool: bool,
     pub picker: bool,
+    pub zoom_tool:bool,
+    pub turn_tool:bool,
+    pub resize:Option<(u64,Pos2,f32,f32)>,
+    pub turn:Option<(u64,Pos2,f32,f32)>,
     pub space: bool,
     pub pan: Option<(u64, Pos2)>,
     pub ui: Option<(Source, u64, PointerButton)>,
@@ -21,6 +25,17 @@ pub struct Input {
     pub spray:Option<(std::time::Instant,f32)>,
     pub finger_origin:Option<(Pointer,Pos2)>,
     pub sampling:Option<(Source,u64)>,
+}
+impl Input {
+    pub fn clear_tools(&mut self){
+        self.zoom_tool=false;
+        self.pan_tool=false;
+        self.picker=false;
+        self.turn_tool=false;
+    }
+    pub fn ink_tool(&self)->bool{
+        !self.pan_tool&&!self.zoom_tool&&!self.turn_tool&&!self.picker
+    }
 }
 fn ui_button(p: Pointer) -> PointerButton {
     if p.buttons & 2 != 0 {
@@ -33,7 +48,7 @@ fn ui_button(p: Pointer) -> PointerButton {
 }
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
-        !self.close
+        !self.close && !self.catalogue.studio
             && self.view.rect.contains(p)
             && self
                 .context
@@ -58,7 +73,10 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape {
-            if self.close {
+            if self.catalogue.pen_open{self.catalogue.pen_open=false;}
+            else if self.catalogue.studio{self.end_tryout();self.catalogue.studio=false;}
+            else if self.brush_open{self.brush_open=false;}
+            else if self.close {
                 self.close = false;
             } else {
                 self.paint.cancel(&mut self.editor);
@@ -66,7 +84,7 @@ impl Desk {
             }
             return true;
         }
-        if self.input.contact.is_some() || self.close {
+        if self.input.contact.is_some() || self.close || self.catalogue.studio {
             return false;
         }
         let command = modifiers.command || modifiers.ctrl;
@@ -92,16 +110,19 @@ impl Desk {
             }
             (Key::Space, false) => self.input.space = true,
             (Key::H, false) => {
+                self.input.clear_tools();
                 self.input.pan_tool = true;
                 self.input.picker = false;
             }
             (Key::I, false) => {
+                self.input.clear_tools();
                 self.input.pan_tool = false;
                 self.input.picker = true;
             }
             (Key::B, false) => self.select_tool(Tool::Brush),
             (Key::E, false) => self.select_tool(Tool::Eraser),
-            (Key::R, false) => self.select_tool(Tool::Smudge),
+            (Key::R, false) => {self.input.clear_tools();self.input.turn_tool=true;}
+            (Key::Z, false) => {self.input.clear_tools();self.input.zoom_tool=true;}
             (Key::D,false)=>{self.color=[0;3];self.background=[255;3];}
             (Key::X,false)=>std::mem::swap(&mut self.color,&mut self.background),
             (Key::OpenBracket, false) => {
@@ -204,9 +225,29 @@ impl Desk {
         if !pos.is_finite() {
             return;
         }
+        if self.input.ui.is_none()&&self.tryout(p,pos){return;}
         let id = (p.source, p.id);
         let down = p.phase == Phase::Down;
         let release = matches!(p.phase, Phase::Up | Phase::Cancel);
+        if let Some((id,anchor,initial,hardness))=self.input.resize{
+            if p.id!=id{return;}
+            let adjust=if p.phase==Phase::Cancel{egui::Vec2::ZERO}else{pos-anchor};
+            let diameter=(initial+adjust.x*2./self.view.zoom).round().clamp(1.,1200.);
+            let b=self.brush_mut();
+            b.size=if p.phase==Phase::Cancel{initial}else{diameter};
+            b.hardness=(hardness+adjust.y/150.).clamp(0.,1.);
+            if release{self.input.resize=None;}
+            return;
+        }
+        if let Some((id,centre,start,base))=self.input.turn{
+            if p.id!=id{return;}
+            let mut target=base+(pos-centre).angle()-start;
+            if self.raw.modifiers.shift{target=((target.to_degrees()/15.).round()*15.).to_radians();}
+            if p.phase==Phase::Cancel{target=base;}
+            self.view.gesture(centre,centre,1.,target-self.view.radians);
+            if release{self.input.turn=None;}
+            return;
+        }
         if self.input.sampling==Some(id){
             if p.phase!=Phase::Cancel{self.pick(pos);}
             if release{self.input.sampling=None;}
@@ -298,6 +339,20 @@ impl Desk {
             return;
         }
         let side=p.source==Source::Pen&&p.buttons&2!=0;
+        if self.input.zoom_tool{
+            self.view.gesture(pos,pos,if self.raw.modifiers.alt||p.buttons&2!=0{0.8}else{1.25},0.);
+            return;
+        }
+        if self.input.turn_tool{
+            let centre=self.view.rect.center();
+            if p.buttons&2!=0{self.view.gesture(centre,centre,1.,-self.view.radians);}
+            else{self.input.turn=Some((p.id,centre,(pos-centre).angle(),self.view.radians));}
+            return;
+        }
+        if self.raw.modifiers.alt&&p.buttons&2!=0&&p.source==Source::Mouse&&self.input.ink_tool(){
+            self.input.resize=Some((p.id,pos,self.brush().size,self.brush().hardness));
+            return;
+        }
         if side{
             match self.controls.barrel{
                 Barrel::Undo=>{self.undo();return;}

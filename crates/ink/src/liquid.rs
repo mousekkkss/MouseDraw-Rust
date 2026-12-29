@@ -1,5 +1,4 @@
-use crate::dynamics::Mark;
-use crate::{Brush, Color, Surface};
+use crate::{Brush, Color, Dab, Surface};
 use std::collections::HashMap;
 
 const EDGE: u32 = 32;
@@ -35,7 +34,7 @@ impl Originals {
         }
     }
 
-    fn read(&self, surface: &impl Surface, x: u32, y: u32) -> Color {
+    pub fn read(&self, surface: &impl Surface, x: u32, y: u32) -> Color {
         if let Some(row) = surface.baseline_row(x, y) {
             row[0]
         } else if let Some(saved) = self.0.get(&(x - x % EDGE, y)) {
@@ -72,29 +71,51 @@ impl Brush {
     }
 }
 
+/// One independent pigment reservoir per live preview. Feed real dabs once
+/// in their generated order. Copy this state for a speculative prediction.
+/// The callback must read the immutable layer as it was before pointer-down.
+#[derive(Clone, Copy, Default)]
+pub struct PreviewLiquid(Liquid);
+
+impl PreviewLiquid {
+    pub fn new() -> Self { Self::default() }
+
+    pub fn mix(
+        &mut self,
+        brush: &Brush,
+        mut dab: Dab,
+        sample: impl FnMut(u32, u32) -> Color,
+        size: [u32; 2],
+    ) -> Dab {
+        if brush.uses_liquid() {
+            self.0.pick(brush, &mut dab, sample, size);
+            dab.opacity = brush.opacity * dab.flow;
+        }
+        dab
+    }
+}
+
 impl Liquid {
     /// Update pigment once per real impression, sampling the immutable
     /// underlying layer rather than accidentally feeding back the preview.
     pub fn pick(
         &mut self,
-        surface: &impl Surface,
-        originals: &Originals,
         brush: &Brush,
-        mark: &mut Mark,
-        distance: f64,
+        dab: &mut Dab,
+        mut read: impl FnMut(u32, u32) -> Color,
+        [w, h]: [u32; 2],
     ) {
-        let dab = mark.dab;
+        let distance = dab.distance;
         let diameter = dab.radius as f64 * 2.0;
         let travel = ((distance - self.previous) / diameter.max(2.0)).clamp(0.001, 4.0);
         self.previous = distance;
         let radius = brush.pickup_blur as f64 * (diameter * 0.41).clamp(0.2, 138.0);
         let mut sample = [0.0_f64; 4];
-        let [w, h] = surface.size();
         let mut add = |dx: f64, dy: f64, weight: f64| {
             let x = dab.x as f64 + dx;
             let y = dab.y as f64 + dy;
             if x >= 0.0 && y >= 0.0 && x < w as f64 && y < h as f64 {
-                let color = originals.read(surface, x as u32, y as u32);
+                let color = read(x as u32, y as u32);
                 let alpha = color[3] as f64 * weight / 65535.0;
                 for i in 0..3 {
                     sample[i] += color[i] as f64 * alpha;
@@ -115,10 +136,10 @@ impl Liquid {
             }
         }
         let alpha = sample[3].min(1.0);
-        let water = mark.dilution as f64;
+        let water = dab.dilution as f64;
         if alpha == 0.0 && self.supply.is_none() {
             if brush.wet_alpha {
-                mark.flow *= (1.0 - water * 0.95) as f32;
+                dab.flow *= (1.0 - water * 0.95) as f32;
             }
             return;
         }
@@ -138,7 +159,7 @@ impl Liquid {
         carry[3] += rate * (alpha - carry[3]);
         let tint = water + brush.wetness as f64 * (1.0 - water);
         let strength = if brush.wet_alpha {
-            mark.flow *= (1.0 - water * (1.0 - carry[3]) * 0.95) as f32;
+            dab.flow *= (1.0 - water * (1.0 - carry[3]) * 0.95) as f32;
             tint
         } else {
             tint * carry[3]
@@ -147,7 +168,7 @@ impl Liquid {
             carry[k] += rate * alpha * (sample[k] - carry[k]);
             supply[k] += brush.color_pickup as f64 * rate * alpha * (carry[k] - supply[k]);
             let base = if brush.color_pickup > 0.0 { supply[k] } else { pigment[k] };
-            mark.dab.color[k] = (base + strength * (carry[k] - base)).round() as u16;
+            dab.color[k] = (base + strength * (carry[k] - base)).round() as u16;
         }
     }
 }

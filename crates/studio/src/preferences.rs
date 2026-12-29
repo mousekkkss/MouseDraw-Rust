@@ -1,136 +1,211 @@
 //! Small, device-private preferences. Imported images remain in the local library.
 //! A busy input loop coalesces updates. Only a completed temp file can replace a preference file.
-use crate::{brushes::{Choices, atomic_write}, desk::{Desk,slot},gesture::Controls};
-use mousedraw_canvas::{Tool,Brush};
-use serde::{Deserialize,Serialize};
-use std::{path::Path,io::Read,thread::JoinHandle,sync::mpsc::{self,SyncSender,Receiver},time::Duration};
+use crate::{
+    brushes::{Choices, atomic_write},
+    desk::{Desk, slot},
+    gesture::Controls,
+};
+use mousedraw_canvas::{Brush, Tool};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::Read,
+    path::Path,
+    sync::mpsc::{self, Receiver, SyncSender},
+    thread::JoinHandle,
+    time::Duration,
+};
 
-#[derive(Clone,PartialEq,Serialize,Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct State {
-    choices:Choices,
-    color:[u8;3],
-    background:[u8;3],
-    controls:Controls,
-    prediction:bool,
-    finger_paint:bool,
-    tool:Tool,
-    panel:bool,
+    choices: Choices,
+    color: [u8; 3],
+    background: [u8; 3],
+    controls: Controls,
+    prediction: bool,
+    finger_paint: bool,
+    tool: Tool,
+    panel: bool,
     #[serde(default)]
-    grid:bool,
+    grid: bool,
     #[serde(default)]
-    rulers:bool,
+    rulers: bool,
 }
 struct Sink {
-    send:Option<SyncSender<State>>,errors:Receiver<String>,handle:Option<JoinHandle<()>>,
+    send: Option<SyncSender<State>>,
+    errors: Receiver<String>,
+    handle: Option<JoinHandle<()>>,
 }
-impl Drop for Sink{
-    fn drop(&mut self){
+impl Drop for Sink {
+    fn drop(&mut self) {
         self.send.take();
-        if let Some(handle)=self.handle.take(){let _=handle.join();}
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }
 #[derive(Default)]
 pub struct Preferences {
-    last:Option<State>,
-    brushes:Option<[Brush;3]>,
-    sink:Option<Sink>,
-    changed_at:Option<f64>,
+    last: Option<State>,
+    brushes: Option<[Brush; 3]>,
+    sink: Option<Sink>,
+    changed_at: Option<f64>,
 }
-const LIMIT:u64=8<<20;
-impl Preferences{
-    pub fn new(data:&Path)->Self{
-        if !data.is_absolute(){return Self::default();}
-        let path=data.join("preferences.json");
-        let last=std::fs::File::open(&path).ok().and_then(|f|serde_json::from_reader(f.take(LIMIT)).ok());
-        let (tx,rx)=mpsc::sync_channel::<State>(1);
-        let (alert,errors)=mpsc::sync_channel(1);
-        let dir=data.to_path_buf();
-        let handle=std::thread::Builder::new().name("local-preferences".into()).spawn(move||{
-            for state in rx{
-                let result=||->Result<(),String>{
-                    std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-                    let bytes=serde_json::to_vec(&state).map_err(|e|e.to_string())?;
-                    if bytes.len()>LIMIT as usize{return Err("笔刷设置过大".into());}
-                    atomic_write(&path,&bytes)
-                };
-                if let Err(e)=result(){let _=alert.try_send(format!("无法保存本机设置  {e}"));}
-            }
-        }).ok();
-        let sink=handle.map(|handle|Sink{send:Some(tx),errors,handle:Some(handle)});
-        Preferences{last,sink,..Default::default()}
+const LIMIT: u64 = 8 << 20;
+impl Preferences {
+    pub fn new(data: &Path) -> Self {
+        if !data.is_absolute() {
+            return Self::default();
+        }
+        let path = data.join("preferences.json");
+        let last = std::fs::File::open(&path)
+            .ok()
+            .and_then(|f| serde_json::from_reader(f.take(LIMIT)).ok());
+        let (tx, rx) = mpsc::sync_channel::<State>(1);
+        let (alert, errors) = mpsc::sync_channel(1);
+        let dir = data.to_path_buf();
+        let handle = std::thread::Builder::new()
+            .name("local-preferences".into())
+            .spawn(move || {
+                for state in rx {
+                    let result = || -> Result<(), String> {
+                        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                        let bytes = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
+                        if bytes.len() > LIMIT as usize {
+                            return Err("笔刷设置过大".into());
+                        }
+                        atomic_write(&path, &bytes)
+                    };
+                    if let Err(e) = result() {
+                        let _ = alert.try_send(format!("无法保存本机设置  {e}"));
+                    }
+                }
+            })
+            .ok();
+        let sink = handle.map(|handle| Sink {
+            send: Some(tx),
+            errors,
+            handle: Some(handle),
+        });
+        Preferences {
+            last,
+            sink,
+            ..Default::default()
+        }
     }
 }
-impl Desk{
-    pub fn restore_preferences(&mut self){
-        if let Some(state)=&self.preferences.last{
-            self.catalogue.choices=state.choices.clone();
-            self.controls=state.controls;
-            self.color=state.color;
-            self.background=state.background;
-            self.prediction=state.prediction;
-            self.finger_paint=state.finger_paint;
-            self.tool=state.tool;
-            self.panel=state.panel;
-            self.grid=state.grid;
-            self.rulers=state.rulers;
-            for t in [Tool::Brush,Tool::Eraser,Tool::Smudge]{
-                if let Some(brush)=self.catalogue.restore(t){self.brushes[slot(t)]=brush;}
+impl Desk {
+    pub fn restore_preferences(&mut self) {
+        if let Some(state) = &self.preferences.last {
+            self.catalogue.choices = state.choices.clone();
+            self.controls = state.controls;
+            self.color = state.color;
+            self.background = state.background;
+            self.prediction = state.prediction;
+            self.finger_paint = state.finger_paint;
+            self.tool = state.tool;
+            self.panel = state.panel;
+            self.grid = state.grid;
+            self.rulers = state.rulers;
+            for t in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+                if let Some(brush) = self.catalogue.restore(t) {
+                    self.brushes[slot(t)] = brush;
+                }
             }
         }
     }
-    pub fn save_preferences(&mut self,flush:bool){
-        let prefs=&mut self.preferences;
-        let Some(sink)=prefs.sink.as_ref()else{return;};
-        if let Ok(msg)=sink.errors.try_recv(){self.message=msg;prefs.last=None;}
-        if !flush&&(self.input.contact.is_some()||self.context.input(|i|i.pointer.any_down())){return;}
-        let same=prefs.last.as_ref().is_some_and(|s|
-            s.controls==self.controls && s.prediction==self.prediction&&s.finger_paint==self.finger_paint&&
-            s.color==self.color&&s.background==self.background&&s.tool==self.tool&&s.panel==self.panel
-            &&self.grid==s.grid&&self.rulers==s.rulers&&s.choices==self.catalogue.choices
-        )&&prefs.brushes.as_ref()==Some(&self.brushes);
-        if same{prefs.changed_at=None;return;}
-        if !flush&&self.now-*prefs.changed_at.get_or_insert(self.now)<0.25{
-            self.context.request_repaint_after(Duration::from_millis(265));
+    pub fn save_preferences(&mut self, flush: bool) {
+        let prefs = &mut self.preferences;
+        let Some(sink) = prefs.sink.as_ref() else {
+            return;
+        };
+        if let Ok(msg) = sink.errors.try_recv() {
+            self.message = msg;
+            prefs.last = None;
+        }
+        if !flush && (self.input.contact.is_some() || self.context.input(|i| i.pointer.any_down()))
+        {
             return;
         }
-        for t in [Tool::Brush,Tool::Eraser,Tool::Smudge]{
-            self.catalogue.remember(t,&self.brushes[slot(t)]);
+        let same = prefs.last.as_ref().is_some_and(|s| {
+            s.controls == self.controls
+                && s.prediction == self.prediction
+                && s.finger_paint == self.finger_paint
+                && s.color == self.color
+                && s.background == self.background
+                && s.tool == self.tool
+                && s.panel == self.panel
+                && self.grid == s.grid
+                && self.rulers == s.rulers
+                && s.choices == self.catalogue.choices
+        }) && prefs.brushes.as_ref() == Some(&self.brushes);
+        if same {
+            prefs.changed_at = None;
+            return;
         }
-        let next=State{
-            choices:self.catalogue.choices.clone(),controls:self.controls,prediction:self.prediction,
-            finger_paint:self.finger_paint,tool:self.tool,color:self.color,background:self.background,
-            panel:self.panel,grid:self.grid,rulers:self.rulers,
+        if !flush && self.now - *prefs.changed_at.get_or_insert(self.now) < 0.25 {
+            self.context
+                .request_repaint_after(Duration::from_millis(265));
+            return;
+        }
+        for t in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+            self.catalogue.remember(t, &self.brushes[slot(t)]);
+        }
+        let next = State {
+            choices: self.catalogue.choices.clone(),
+            controls: self.controls,
+            prediction: self.prediction,
+            finger_paint: self.finger_paint,
+            tool: self.tool,
+            color: self.color,
+            background: self.background,
+            panel: self.panel,
+            grid: self.grid,
+            rulers: self.rulers,
         };
-        let Some(tx)=sink.send.as_ref()else{return;};
-        let sent=if flush{tx.send(next.clone()).is_ok()}else{tx.try_send(next.clone()).is_ok()};
-        if sent{
-            prefs.brushes=Some(self.brushes.clone());
-            prefs.last=Some(next);prefs.changed_at=None;
-        }else if !flush{self.context.request_repaint_after(Duration::from_millis(200));}
+        let Some(tx) = sink.send.as_ref() else {
+            return;
+        };
+        let sent = if flush {
+            tx.send(next.clone()).is_ok()
+        } else {
+            tx.try_send(next.clone()).is_ok()
+        };
+        if sent {
+            prefs.brushes = Some(self.brushes.clone());
+            prefs.last = Some(next);
+            prefs.changed_at = None;
+        } else if !flush {
+            self.context
+                .request_repaint_after(Duration::from_millis(200));
+        }
     }
 }
-impl Drop for Desk{
-    fn drop(&mut self){self.save_preferences(true);}
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.save_preferences(true);
+    }
 }
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
     #[test]
-    fn persisted_independent_eraser_and_pen_pressure(){
-        let dir=tempfile::tempdir().unwrap();
-        let mk=||Desk::new(dir.path().into(),false,None);
+    fn persisted_independent_eraser_and_pen_pressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mk = || Desk::new(dir.path().into(), false, None);
         {
-            let mut d=mk();
-            d.brushes[0].size=15.;
-            d.brushes[1].size=99.;
-            d.brushes[2].smudge_strength=0.234;
-            d.color=[12,56,42];
-            d.controls.peak=0.85;
+            let mut d = mk();
+            d.brushes[0].size = 15.;
+            d.brushes[1].size = 99.;
+            d.brushes[2].smudge_strength = 0.234;
+            d.color = [12, 56, 42];
+            d.controls.peak = 0.85;
             d.save_preferences(true);
         }
-        let d=mk();
-        assert_eq!(d.color,[12,56,42]);assert_eq!(d.controls.peak,0.85);
-        assert_eq!(d.brushes[0].size,15.);assert_eq!(d.brushes[1].size,99.);
-        assert_eq!(d.brushes[2].smudge_strength,0.234);
+        let d = mk();
+        assert_eq!(d.color, [12, 56, 42]);
+        assert_eq!(d.controls.peak, 0.85);
+        assert_eq!(d.brushes[0].size, 15.);
+        assert_eq!(d.brushes[1].size, 99.);
+        assert_eq!(d.brushes[2].smudge_strength, 0.234);
     }
 }

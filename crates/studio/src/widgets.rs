@@ -44,7 +44,7 @@ pub fn control(ui:&mut Ui,rect:Rect,title:&str,value:&mut f32,(min,max):(f32,f32
     let digits=if percent&&max<=0.5||unit=="px"&&*value<10.{1}else if unit.is_empty(){2}else{0};
     let readout=if narrow{if unit=="px"{49.}else{42.}}else{67.};
     let x0=rect.left()+title_w;
-    let x1=(rect.right()-readout-5.).max(x0+2.);
+    let x1=(rect.right()-readout-10.).max(x0+2.);
     let rail=Rect::from_min_max(pos2(x0-3.,rect.top()+2.),pos2(x1+3.,rect.bottom()-2.));
     let mut a=ui.interact(rail,ui.make_persistent_id(("value",title)),Sense::click_and_drag());
     if (a.is_pointer_button_down_on()||a.clicked()||a.dragged())&&let Some(pt)=a.interact_pointer_pos(){

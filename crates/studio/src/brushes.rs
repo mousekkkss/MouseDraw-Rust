@@ -168,6 +168,8 @@ fn worker(data:PathBuf,job:Receiver<Job>,reply:SyncSender<Reply>){
     }
 }
 impl Catalogue {
+    #[cfg(test)]
+    pub(crate) fn select_tab(&mut self,tab:usize){self.tab=tab;}
     pub(crate) fn option_strip(&mut self,ui:&Ui,brush:&Brush,r:egui::Rect){
         self.preview.strip(ui,"toolbar",brush,r);
     }
@@ -222,7 +224,7 @@ impl Catalogue {
         let recent=&mut self.choices.recent[index];
         recent.retain(|v|*v!=old&&v!=id);
         if old!=id{recent.push_front(old);}
-        recent.push_front(id.into());recent.truncate(40);
+        recent.push_front(id.into());recent.truncate(24);
         let value=self.restore(tool);
         self.name=self.title[index].clone();
         value

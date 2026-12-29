@@ -162,13 +162,15 @@ impl Desk {
         });
     }
     fn tools(&mut self,ui:&mut Ui,pad:bool){
-        let drawing=!self.input.pan_tool&&!self.input.picker;
+        let drawing=self.input.ink_tool();
         let mut show=|ui:&mut Ui,id:usize|{
             let (symbol,tip,on)=match id{
                 0=>(Icon::Brush,"画笔  B",drawing&&self.tool==Tool::Brush),
                 1=>(Icon::Eraser,"橡皮擦  E",drawing&&self.tool==Tool::Eraser),
                 2=>(Icon::Pipette,"吸管  I",self.input.picker),
                 3=>(Icon::Hand,"抓手  H",self.input.pan_tool),
+                5=>(Icon::ZoomIn,"缩放  Z",self.input.zoom_tool),
+                6=>(Icon::RotateCw,"旋转画布  R",self.input.turn_tool),
                 _=>(Icon::Fingerprint,"涂抹",drawing&&self.tool==Tool::Smudge)
             };
             let (r,res)=ui.allocate_exact_size(vec2(34.,34.),Sense::click());
@@ -177,10 +179,13 @@ impl Desk {
             glyph(ui,r,symbol,18.,c.text);
             let res=res.on_hover_text(tip);
             if res.clicked(){
+                self.input.clear_tools();
                 match id{
                     0=>self.select_tool(Tool::Brush),1=>self.select_tool(Tool::Eraser),
                     2=>{self.input.picker=true;self.input.pan_tool=false;},
                     3=>{self.input.pan_tool=true;self.input.picker=false;},
+                    5=>self.input.zoom_tool=true,
+                    6=>self.input.turn_tool=true,
                     _=>self.select_tool(Tool::Smudge)
                 }
             }
@@ -190,8 +195,8 @@ impl Desk {
             for id in [0,4,1,2,3]{show(ui,id);}
         }else{
             ui.spacing_mut().item_spacing=vec2(1.,3.);
-            for pair in [[0,1],[2,3]]{ui.horizontal(|ui|{for id in pair{show(ui,id);}});}
-            show(ui,4);
+            for pair in [[0,1],[2,3],[4,5]]{ui.horizontal(|ui|{for id in pair{show(ui,id);}});}
+            show(ui,6);
             ui.with_layout(Layout::bottom_up(Align::Min),|ui|{
                 ui.horizontal(|ui|{
                     ui.color_edit_button_srgb(&mut self.color);

@@ -56,32 +56,44 @@ struct Live {
 /// Lazily flattened *lower* layers at pointer-down. Only rows touched by
 /// pickup allocate page slots. Reset between samples to bound cache memory.
 type CellRow = Vec<std::cell::OnceCell<Vec<Color>>>;
-struct Underlay{
-    doc:Document,
-    rows:Vec<std::cell::OnceCell<CellRow>>,
-    pages:std::cell::Cell<usize>,
+struct Underlay {
+    doc: Document,
+    rows: Vec<std::cell::OnceCell<CellRow>>,
+    pages: std::cell::Cell<usize>,
 }
-impl Underlay{
-    fn new(current:&Document)->Self{
-        let mut doc=current.clone();
+impl Underlay {
+    fn new(current: &Document) -> Self {
+        let mut doc = current.clone();
         doc.layers.truncate(current.active_index().unwrap());
-        doc.paper=None;
-        let rows=(0..doc.height.div_ceil(tiles::EDGE)).map(|_|Default::default()).collect();
-        Self{doc,rows,pages:std::cell::Cell::new(0)}
+        doc.paper = None;
+        let rows = (0..doc.height.div_ceil(tiles::EDGE))
+            .map(|_| Default::default())
+            .collect();
+        Self {
+            doc,
+            rows,
+            pages: std::cell::Cell::new(0),
+        }
     }
-    fn row(&self,x:u32,y:u32)->&[Color]{
-        let [cx,cy]=tiles::coord(x,y);
-        let band=self.rows[cy as usize].get_or_init(||(0..self.doc.width.div_ceil(tiles::EDGE)).map(|_|Default::default()).collect());
-        let tile=band[cx as usize].get_or_init(||{
-            self.pages.set(self.pages.get()+1);
-            crate::flatten_tile(&self.doc,[cx,cy],false)
+    fn row(&self, x: u32, y: u32) -> &[Color] {
+        let [cx, cy] = tiles::coord(x, y);
+        let band = self.rows[cy as usize].get_or_init(|| {
+            (0..self.doc.width.div_ceil(tiles::EDGE))
+                .map(|_| Default::default())
+                .collect()
         });
-        let i=tiles::offset(x,y);
-        &tile[i..i+tiles::span(x,self.doc.width)]
+        let tile = band[cx as usize].get_or_init(|| {
+            self.pages.set(self.pages.get() + 1);
+            crate::flatten_tile(&self.doc, [cx, cy], false)
+        });
+        let i = tiles::offset(x, y);
+        &tile[i..i + tiles::span(x, self.doc.width)]
     }
-    fn trim(&mut self){
-        if self.pages.get()>=128{
-            for band in &mut self.rows{band.take();}
+    fn trim(&mut self) {
+        if self.pages.get() >= 128 {
+            for band in &mut self.rows {
+                band.take();
+            }
             self.pages.set(0);
         }
     }
@@ -126,12 +138,20 @@ impl Surface for Target<'_> {
     fn alpha_lock(&self) -> bool {
         self.lock
     }
-    fn has_baseline(&self)->bool { true }
-    fn baseline_row(&self,x:u32,y:u32)->Option<&[Color]>{Some(self.baseline.row(x,y,self.size[0]))}
-    fn lower_row(&self,x:u32,y:u32)->Option<&[Color]>{self.lower.map(|l|l.row(x,y))}
+    fn has_baseline(&self) -> bool {
+        true
+    }
+    fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> {
+        Some(self.baseline.row(x, y, self.size[0]))
+    }
+    fn lower_row(&self, x: u32, y: u32) -> Option<&[Color]> {
+        self.lower.map(|l| l.row(x, y))
+    }
     fn reset_to_baseline(&mut self) {
-        *self.pixels=self.baseline.clone();
-        for &key in self.dirty.iter() { self.change.mark(key); }
+        *self.pixels = self.baseline.clone();
+        for &key in self.dirty.iter() {
+            self.change.mark(key);
+        }
     }
 }
 impl Editor {
@@ -213,34 +233,37 @@ impl Editor {
         }
         self.live = Some(Live {
             before: self.doc.clone(),
-            lower: (spec.brush.sample_lower&&self.doc.active_index()!=Some(0)).then(||Underlay::new(&self.doc)),
+            lower: (spec.brush.sample_lower && self.doc.active_index() != Some(0))
+                .then(|| Underlay::new(&self.doc)),
             stroke: Stroke::new(spec.brush, spec.tool, spec.color, spec.seed),
             dirty: BTreeSet::new(),
         });
         true
     }
     pub fn push(&mut self, point: InkPoint) -> Vec<Dab> {
-        let mut dabs=Vec::new();
-        self.push_into(point,&mut dabs);
+        let mut dabs = Vec::new();
+        self.push_into(point, &mut dabs);
         dabs
     }
-    pub fn push_into(&mut self,point:InkPoint,dabs:&mut Vec<Dab>){
+    pub fn push_into(&mut self, point: InkPoint, dabs: &mut Vec<Dab>) {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        if let Some(lower)=&mut live.lower{lower.trim();}
+        if let Some(lower) = &mut live.lower {
+            lower.trim();
+        }
         let size = self.doc.dimensions();
         let layer = self.doc.active_mut();
         let mut target = Target {
             pixels: &mut layer.pixels,
             baseline: &live.before.active_layer().pixels,
-            lower:live.lower.as_ref(),
+            lower: live.lower.as_ref(),
             size,
             lock: layer.alpha_lock,
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
-        live.stroke.push_into(point, &mut target,dabs);
+        live.stroke.push_into(point, &mut target, dabs);
     }
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
         self.live.as_ref()?.stroke.predict(horizon_us)
@@ -261,7 +284,7 @@ impl Editor {
         let mut target = Target {
             pixels: &mut layer.pixels,
             baseline: &live.before.active_layer().pixels,
-            lower:live.lower.as_ref(),
+            lower: live.lower.as_ref(),
             size,
             lock: layer.alpha_lock,
             change: &mut self.change,
@@ -307,17 +330,23 @@ impl Editor {
     }
     /// Install confirmed spans from the ordered raster lane. The visible paper and the
     /// snapshot used for saving remain distinct until the last span is acknowledged.
-    pub fn raster_update(&mut self,pixels:Tiles,change:Change,finished:Option<bool>){
-        let Some(live)=&mut self.live else{return;};
-        if let Change::Tiles(keys)=&change{live.dirty.extend(keys);}
-        self.doc.active_mut().pixels=pixels;
+    pub fn raster_update(&mut self, pixels: Tiles, change: Change, finished: Option<bool>) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        if let Change::Tiles(keys) = &change {
+            live.dirty.extend(keys);
+        }
+        self.doc.active_mut().pixels = pixels;
         self.change.merge(change);
-        if let Some(changed)=finished{
+        if let Some(changed) = finished {
             if changed {
-                let live=self.live.take().unwrap();
-                let cost=live.dirty.len()*tiles::BYTES;
-                self.commit(live.before,Change::Tiles(live.dirty),cost,"笔迹".into());
-            }else{self.cancel();}
+                let live = self.live.take().unwrap();
+                let cost = live.dirty.len() * tiles::BYTES;
+                self.commit(live.before, Change::Tiles(live.dirty), cost, "笔迹".into());
+            } else {
+                self.cancel();
+            }
         }
     }
     fn commit(&mut self, doc: Document, change: Change, cost: usize, label: String) {

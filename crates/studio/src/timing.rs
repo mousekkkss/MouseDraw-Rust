@@ -1,69 +1,90 @@
 //! Internal submission metrics. These clocks never estimate display scan-out.
-use std::{collections::VecDeque,time::{Duration,Instant}};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
-pub const WINDOW:usize=512;
+pub const WINDOW: usize = 512;
 #[derive(Default)]
 pub struct Distribution(VecDeque<u32>);
-impl Distribution{
-    pub(crate) fn record(&mut self,duration:Duration){
-        if self.0.len()>=WINDOW {self.0.pop_front();}
-        self.0.push_back(duration.as_micros().min(u128::from(u32::MAX)) as u32);
+impl Distribution {
+    pub(crate) fn record(&mut self, duration: Duration) {
+        if self.0.len() >= WINDOW {
+            self.0.pop_front();
+        }
+        self.0
+            .push_back(duration.as_micros().min(u128::from(u32::MAX)) as u32);
     }
-    pub fn summary(&self)->Option<[f32;4]>{
-        if self.0.is_empty(){return None;}
-        let mut samples=self.0.iter().copied().collect::<Vec<_>>();
+    pub fn summary(&self) -> Option<[f32; 4]> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let mut samples = self.0.iter().copied().collect::<Vec<_>>();
         samples.sort_unstable();
-        Some([50,95,99,100].map(|p|samples[(samples.len()*p).div_ceil(100)-1] as f32*0.001))
+        Some(
+            [50, 95, 99, 100]
+                .map(|p| samples[(samples.len() * p).div_ceil(100) - 1] as f32 * 0.001),
+        )
     }
-    pub fn count(&self)->usize{self.0.len()}
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
 }
 #[derive(Default)]
-pub struct Timing{
-    pub down:Distribution,
-    pub moved:Distribution,
-    pub commit:Distribution,
-    pub submitted:Distribution,
-    pub frame_work:Distribution,
-    pub contacts:u64,
-    pub points:u64,
-    pub cancelled:u64,
-    start:Option<Instant>,
-    motion:Option<Instant>,
-    previous:Option<Instant>,
-    pub open:bool,
+pub struct Timing {
+    pub down: Distribution,
+    pub moved: Distribution,
+    pub commit: Distribution,
+    pub submitted: Distribution,
+    pub frame_work: Distribution,
+    pub contacts: u64,
+    pub points: u64,
+    pub cancelled: u64,
+    start: Option<Instant>,
+    motion: Option<Instant>,
+    previous: Option<Instant>,
+    pub open: bool,
 }
-impl Timing{
-    pub fn begin(&mut self,time:Instant){
+impl Timing {
+    pub fn begin(&mut self, time: Instant) {
         self.start.get_or_insert(time);
-        self.contacts+=1;
-        self.points+=1;
+        self.contacts += 1;
+        self.points += 1;
     }
-    pub fn moved(&mut self,time:Instant){
+    pub fn moved(&mut self, time: Instant) {
         self.motion.get_or_insert(time);
-        self.points+=1;
+        self.points += 1;
     }
-    pub fn up(&mut self){
-        self.points+=1;
+    pub fn up(&mut self) {
+        self.points += 1;
     }
-    pub fn cancel(&mut self){
-        self.cancelled+=1;
-        self.start=None;
-        self.motion=None;
-        self.previous=None;
+    pub fn cancel(&mut self) {
+        self.cancelled += 1;
+        self.start = None;
+        self.motion = None;
+        self.previous = None;
     }
-    pub fn present(&mut self,frame_start:Instant,drawing:bool){
-        let now=Instant::now();
+    pub fn present(&mut self, frame_start: Instant, drawing: bool) {
+        let now = Instant::now();
         self.frame_work.record(now.duration_since(frame_start));
-        if let Some(t)=self.start.take(){self.down.record(now.duration_since(t));}
-        if let Some(t)=self.motion.take(){self.moved.record(now.duration_since(t));}
-        if let Some(last)=self.previous{self.submitted.record(now.duration_since(last));}
-        self.previous=drawing.then_some(now);
+        if let Some(t) = self.start.take() {
+            self.down.record(now.duration_since(t));
+        }
+        if let Some(t) = self.motion.take() {
+            self.moved.record(now.duration_since(t));
+        }
+        if let Some(last) = self.previous {
+            self.submitted.record(now.duration_since(last));
+        }
+        self.previous = drawing.then_some(now);
     }
 }
-impl crate::desk::Desk{
-    pub fn timing_panel(&mut self,ctx:&egui::Context){
-        if !self.timing.open {return;}
-        let mut open=true;
+impl crate::desk::Desk {
+    pub fn timing_panel(&mut self, ctx: &egui::Context) {
+        if !self.timing.open {
+            return;
+        }
+        let mut open = true;
         egui::Window::new("画笔性能").open(&mut open).default_width(430.).resizable(true).show(ctx,|ui|{
             ui.label(&self.backend);
             ui.label(format!("刷新率 {:.1} Hz    帧预算 {:.2} ms",self.refresh,1000./self.refresh));
@@ -84,21 +105,25 @@ impl crate::desk::Desk{
             ui.label("单位为毫秒，每项保留最近 512 个样本。计时从工作台收到输入开始，到调用呈现接口返回为止。移动取同一帧最早收到的移动样本。系统排队和屏幕发光延迟需另测。");
             if ui.button("重置记录").clicked(){self.timing=Timing{open:true,..Default::default()};}
         });
-        self.timing.open=open;
+        self.timing.open = open;
     }
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
     #[test]
-    fn percentile_uses_nearest_rank_and_retires_old_samples(){
-        let mut d=Distribution::default();
+    fn percentile_uses_nearest_rank_and_retires_old_samples() {
+        let mut d = Distribution::default();
         assert!(d.summary().is_none());
-        for ms in 1..=100{d.record(Duration::from_millis(ms));}
-        assert_eq!(d.summary().unwrap().map(f32::round),[50.,95.,99.,100.]);
-        for _ in 0..WINDOW{d.record(Duration::from_millis(1));}
-        assert_eq!(d.count(),WINDOW);
-        assert_eq!(d.summary().unwrap(),[1.;4]);
+        for ms in 1..=100 {
+            d.record(Duration::from_millis(ms));
+        }
+        assert_eq!(d.summary().unwrap().map(f32::round), [50., 95., 99., 100.]);
+        for _ in 0..WINDOW {
+            d.record(Duration::from_millis(1));
+        }
+        assert_eq!(d.count(), WINDOW);
+        assert_eq!(d.summary().unwrap(), [1.; 4]);
     }
 }

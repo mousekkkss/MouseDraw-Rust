@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Phase,Pointer,Source};
 use crate::widgets::{icon,color};
 use egui::{ColorImage,Rect,Pos2,TextureOptions};
 use lucide_icons::Icon;
@@ -47,7 +48,8 @@ fn example(request:&Swatch)->ColorImage{
     let mut b=brush.clone();
     let shrink=(h as f32*0.58/b.size).min(1.);
     b.size=(b.size*shrink).max(if *small{1.5}else{1.});
-    b.taper_start*=shrink;b.taper_end*=shrink;b.document_per_pixel=1.;
+    if b.taper_unit==mousedraw_ink::TaperUnit::Pixels{b.taper_start*=shrink;b.taper_end*=shrink;}
+    b.document_per_pixel=1.;
     let spec=StrokeSpec{brush:b,color:rgba(*rgb),tool:*tool,seed:54};
     let line=|editor:&mut Editor,start:f32,end:f32,mode:u8|{
         editor.begin(spec.clone());
@@ -115,12 +117,15 @@ impl Renderer{
 pub(super) struct Preview{
     gallery:Renderer,studio:Renderer,variant:u8,
     sheet:Option<Editor>,tex:Option<TextureHandle>,dark:bool,restore:Option<Tool>,
+    surface:Option<(Rect,Rect,egui::LayerId)>,contact:Option<(Source,u64)>,pressure:f32,repaint:bool,
 }
 fn show_image(ui:&Ui,tex:&TextureHandle,rect:Rect){
     ui.painter().image(tex.id(),rect,Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),Color32::WHITE);
 }
 impl Preview{
     pub(super) fn reset(&mut self){
+        self.surface=None;self.contact=None;
+        if let Some(e)=&mut self.sheet&&e.drawing(){e.end();}
         self.tex=None;
         self.studio.images.clear();self.gallery.images.clear();
     }
@@ -161,26 +166,50 @@ impl Preview{
             self.restore=Some(tool);dirty=true;
         }
         let Some(editor)=self.sheet.as_mut()else{return;};
-        let (r,res)=ui.allocate_exact_size(vec2(width,width*234./512.),Sense::click_and_drag());
-        if res.is_pointer_button_down_on()||res.clicked(){
-            if !editor.drawing(){
-                let mut ink=brush.clone();
-                ink.size=ink.size.min(384.);
-                editor.begin(StrokeSpec{brush:ink,color:rgba(*rgb),seed:editor.revision()+17,tool});
-            }
-            if let Some(p)=res.interact_pointer_pos(){
-                let xy=(p-r.min)*512./width;
-                editor.push(InkPoint::new(xy.x,xy.y,0.9,ui.input(|i|(i.time*1000000.) as u64)));
-                dirty=true;
-            }
-        }
-        if (res.drag_stopped()||!res.is_pointer_button_down_on())&&editor.drawing(){editor.end();dirty=true;}
+        let (r,_)=ui.allocate_exact_size(vec2(width,width*234./512.),Sense::hover());
+        self.surface=Some((r,r.intersect(ui.clip_rect()),ui.layer_id()));
+        dirty|=std::mem::take(&mut self.repaint);
         if dirty||self.tex.is_none(){
             let img=read(editor,false);
             if let Some(handle)=&mut self.tex{handle.set(img,TextureOptions::LINEAR);}
             else{self.tex=Some(ui.ctx().load_texture("test-ink",img,TextureOptions::LINEAR));}
         }
         if let Some(image)=&self.tex{show_image(ui,image,r);}
+    }
+}
+impl Desk{
+    pub(crate) fn end_tryout(&mut self){
+        let pad=&mut self.catalogue.preview;
+        if pad.contact.take().is_some()&&let Some(editor)=&mut pad.sheet{editor.end();pad.repaint=true;}
+        pad.surface=None;
+    }
+    pub(crate) fn tryout(&mut self,p:Pointer,pos:Pos2)->bool{
+        if !self.catalogue.studio||self.close{return false;}
+        let pad=&mut self.catalogue.preview;
+        let Some((r,visible,layer))=pad.surface else{return false;};
+        let Some(editor)=&mut pad.sheet else{return false;};
+        if let Some(active)=pad.contact{
+            if active!=(p.source,p.id){return true;}
+        }else{
+            if p.phase!=Phase::Down||!visible.contains(pos)||self.context.layer_id_at(pos)!=Some(layer){return false;}
+            if p.source==Source::Finger&&!self.finger_paint{return false;}
+            let tool=if p.source==Source::Eraser{Tool::Eraser}else{self.tool};
+            let mut b=self.brushes[slot(tool)].clone();
+            b.document_per_pixel=512./r.width()/self.ppp;
+            let spec=StrokeSpec{brush:b,color:rgba(self.color),seed:editor.revision()+17,tool};
+            if !editor.begin(spec){return false;}
+            pad.contact=Some((p.source,p.id));pad.pressure=0.005;
+        }
+        if matches!(p.phase,Phase::Down|Phase::Move|Phase::Up){
+            if p.source==Source::Mouse||p.source==Source::Finger{pad.pressure=1.;}
+            else if p.pressure.is_finite()&&p.pressure>0.{pad.pressure=self.controls.pressure(p.pressure);}
+            let xy=(pos-r.min)*512./r.width();
+            editor.push(InkPoint{x:xy.x,y:xy.y,pressure:pad.pressure,time_us:p.time_us,tilt_x:p.tilt_x,tilt_y:p.tilt_y,azimuth:p.azimuth});
+        }
+        if p.phase==Phase::Cancel{editor.cancel();pad.contact=None;}
+        if p.phase==Phase::Up{editor.end();pad.contact=None;}
+        pad.repaint=true;
+        true
     }
 }
 #[cfg(test)]

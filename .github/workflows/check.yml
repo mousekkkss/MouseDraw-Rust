@@ -100,5 +100,7 @@ jobs:
           path: |
             desktop.png
             portrait.png
+            brush-shelf.png
+            brush-studio.png
           if-no-files-found: ignore
           retention-days: 1

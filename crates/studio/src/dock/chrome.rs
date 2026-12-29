@@ -1,4 +1,7 @@
-use egui::{Align2, Color32 as C, FontFamily, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{
+    Align2, Color32 as C, FontFamily, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder, pos2, vec2,
+};
 use lucide_icons::Icon;
 
 #[derive(Clone, Copy)]
@@ -51,10 +54,24 @@ impl Chrome {
     }
 
     pub fn field(self, ui: &Ui, r: Rect) {
-        ui.painter().rect(r, 3.0, self.field, Stroke::new(1.0, self.edge), StrokeKind::Inside);
+        ui.painter().rect(
+            r,
+            3.0,
+            self.field,
+            Stroke::new(1.0, self.edge),
+            StrokeKind::Inside,
+        );
     }
 
-    pub fn icon(self, ui: &Ui, r: Rect, key: &str, symbol: Icon, size: f32, active: bool) -> Response {
+    pub fn icon(
+        self,
+        ui: &Ui,
+        r: Rect,
+        key: &str,
+        symbol: Icon,
+        size: f32,
+        active: bool,
+    ) -> Response {
         let response = ui.interact(r, ui.make_persistent_id(key), Sense::click());
         let color = if active {
             ui.painter().rect_filled(r, 3.0, self.pink);
@@ -70,14 +87,46 @@ impl Chrome {
     }
 
     pub fn action(self, ui: &Ui, r: Rect, text: &str, symbol: Icon, enabled: bool) -> bool {
-        let response = ui.interact(r, ui.make_persistent_id(text), if enabled { Sense::click() } else { Sense::hover() });
+        let response = ui.interact(
+            r,
+            ui.make_persistent_id(text),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
         let hot = enabled && response.hovered();
         let fill = if hot { self.hover } else { self.field };
-        let ink = if !enabled { self.sub.gamma_multiply(0.5) } else if hot { self.accent } else { self.text };
-        ui.painter().rect(r, 4.0, fill, Stroke::new(1.0, self.edge), StrokeKind::Inside);
+        let ink = if !enabled {
+            self.sub.gamma_multiply(0.5)
+        } else if hot {
+            self.accent
+        } else {
+            self.text
+        };
+        ui.painter().rect(
+            r,
+            4.0,
+            fill,
+            Stroke::new(1.0, self.edge),
+            StrokeKind::Inside,
+        );
         let start = r.center().x - 8.0 - 5.75 * text.chars().count() as f32;
-        glyph(ui, cell(start, r.top(), 14.0, r.height()), symbol, 14.0, ink);
-        label(ui, Rect::from_min_max(pos2(start + 18.0, r.top()), r.max), text, 11.5, ink);
+        glyph(
+            ui,
+            cell(start, r.top(), 14.0, r.height()),
+            symbol,
+            14.0,
+            ink,
+        );
+        label(
+            ui,
+            Rect::from_min_max(pos2(start + 18.0, r.top()), r.max),
+            text,
+            11.5,
+            ink,
+        );
         enabled && response.clicked()
     }
 }
@@ -88,7 +137,9 @@ pub(crate) fn cell(x: f32, y: f32, width: f32, height: f32) -> Rect {
 
 pub(crate) fn section(ui: &mut Ui, key: &str, r: Rect) -> Ui {
     let mut body = ui.new_child(
-        UiBuilder::new().id_salt(key).max_rect(r)
+        UiBuilder::new()
+            .id_salt(key)
+            .max_rect(r)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     body.set_clip_rect(ui.clip_rect().intersect(r));
@@ -108,48 +159,77 @@ pub(crate) fn glyph(ui: &Ui, r: Rect, symbol: Icon, size: f32, color: C) {
 
 pub(crate) fn label(ui: &Ui, r: Rect, text: &str, size: f32, color: C) {
     ui.painter().with_clip_rect(r).text(
-        r.left_center(), Align2::LEFT_CENTER, text,
-        FontId::proportional(size), color,
+        r.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(size),
+        color,
     );
 }
 
 pub(crate) fn center(ui: &Ui, r: Rect, text: &str, size: f32, color: C) {
     ui.painter().with_clip_rect(r).text(
-        r.center(), Align2::CENTER_CENTER, text, FontId::proportional(size), color,
+        r.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(size),
+        color,
     );
 }
 
 pub(crate) fn end(ui: &Ui, r: Rect, text: &str, size: f32, color: C) {
     ui.painter().with_clip_rect(r).text(
-        r.right_center(), Align2::RIGHT_CENTER, text, FontId::proportional(size), color,
+        r.right_center(),
+        Align2::RIGHT_CENTER,
+        text,
+        FontId::proportional(size),
+        color,
     );
 }
 
-pub(crate) fn popup(
-    ui: &mut Ui,
-    key: &str,
-    trigger: &Response,
-    contents: impl FnOnce(&mut Ui),
-) {
+pub(crate) fn popup(ui: &mut Ui, key: &str, trigger: &Response, contents: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(key);
     if trigger.clicked() {
         ui.memory_mut(|memory| memory.toggle_popup(id));
     }
-    egui::popup_below_widget(ui, id, trigger, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
-        ui.set_min_width(156.0);
-        contents(ui);
-    });
+    egui::popup_below_widget(
+        ui,
+        id,
+        trigger,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+            ui.set_min_width(156.0);
+            contents(ui);
+        },
+    );
 }
 
 pub(crate) fn command(ui: &mut Ui, text: &str, enabled: bool) -> bool {
-    let (r, clicked) = ui.allocate_exact_size(vec2(ui.available_width().max(156.0), 23.0),
-        if enabled { Sense::click() } else { Sense::hover() });
+    let (r, clicked) = ui.allocate_exact_size(
+        vec2(ui.available_width().max(156.0), 23.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     if enabled && clicked.hovered() {
-        ui.painter().rect_filled(r, 3.0, ui.visuals().widgets.hovered.bg_fill);
+        ui.painter()
+            .rect_filled(r, 3.0, ui.visuals().widgets.hovered.bg_fill);
     }
     let text_col = ui.visuals().text_color();
-    label(ui, r.shrink2(vec2(8.0, 0.0)), text, 12.0, if enabled { text_col } else { text_col.gamma_multiply(0.46) });
+    label(
+        ui,
+        r.shrink2(vec2(8.0, 0.0)),
+        text,
+        12.0,
+        if enabled {
+            text_col
+        } else {
+            text_col.gamma_multiply(0.46)
+        },
+    );
     if enabled && clicked.clicked() {
         ui.close_menu();
         ui.memory_mut(|m| m.close_popup());

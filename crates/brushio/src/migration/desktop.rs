@@ -44,16 +44,23 @@ fn entries(value: Value) -> impl Iterator<Item = (String, Value)> {
 impl Builder {
     pub(super) fn local(&mut self, key: &str, value: Value, budget: &mut Budget) -> Parse<()> {
         if !known_preference(key) { return Ok(()); }
-        let decoded = match value {
+        let mut decoded = match value {
             Value::String(raw) => settings::json(raw.as_bytes(), budget)?,
             _ => value,
         };
+        if let Some(fields) = decoded.as_object_mut() {
+            fields.retain(|name, _| {
+                if key == TOOLS_KEY { SLOTS.contains(&name.as_str()) }
+                else { matches!(name.as_str(), "params" | "token") }
+            });
+        }
         self.desktop.local.insert(key.to_owned(), decoded);
         Ok(())
     }
 
-    pub(super) fn tips(&mut self, key: &str, value: Value) {
-        if SLOTS.contains(&key) && value.is_object() {
+    pub(super) fn tips(&mut self, key: &str, mut value: Value) {
+        if SLOTS.contains(&key) && let Some(fields) = value.as_object_mut() {
+            fields.retain(|name, _| matches!(name.as_str(), "images" | "token"));
             self.desktop.tips.insert(key.to_owned(), value);
         }
     }

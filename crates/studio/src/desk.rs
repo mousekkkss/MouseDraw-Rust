@@ -137,12 +137,12 @@ impl Desk {
     pub fn select_tool(&mut self, t: Tool) {
         if self.input.contact.is_none() {
             self.tool = t;
-            self.input.pan_tool = false;
-            self.input.picker = false;
+            self.input.clear_tools();
         }
     }
     pub fn interrupt(&mut self) {
         self.finish_ink();
+        self.end_tryout();
         if let Some((_, _, button)) = self.input.ui.take() {
             let pos = egui::pos2(-999., -999.);
             self.raw.events.push(egui::Event::PointerButton {
@@ -209,10 +209,13 @@ impl Desk {
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
                     self.input = Input::default();
-                } else if self.brush_open {
-                    self.brush_open=false;
                 } else if self.catalogue.pen_open {
                     self.catalogue.pen_open=false;
+                } else if self.catalogue.studio {
+                    self.end_tryout();
+                    self.catalogue.studio=false;
+                } else if self.brush_open {
+                    self.brush_open=false;
                 } else if self.close {
                     self.close = false;
                 } else if self.editor.unsaved() {

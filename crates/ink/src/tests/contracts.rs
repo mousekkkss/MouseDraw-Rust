@@ -562,3 +562,68 @@ fn initial_direction_stays_fixed_after_a_turn() {
         near(d.angle,std::f32::consts::FRAC_PI_2);
     }
 }
+
+#[test]
+fn splitting_or_retracing_a_continuous_path_cannot_darkly_band_its_edge() {
+    for tool in [Tool::Brush, Tool::Eraser] {
+        for opacity in [1., 0.58] {
+            let b = Brush { size: 10.5, hardness:1., opacity, ..Brush::default() };
+            let mut sparse = Grid::blank(9);
+            sparse.pixels.fill([316, 40007, 60010, 45024]);
+            let mut dense = sparse.clone();
+            let at = |x| point(x, 20.5);
+            let path = [at(5.5),at(70.5)];
+            let segmented = [at(5.5), at(16.5), at(33.5), at(70.5), at(5.5), at(70.5)];
+            run(&mut sparse, tool, b.clone(), &path);
+            run(&mut dense, tool, b, &segmented);
+            assert_eq!(sparse.pixels, dense.pixels);
+        }
+    }
+}
+
+#[test]
+fn subpixel_contact_area_and_motion_coverage_are_distinct() {
+    let brush = Brush { size: 0.5, hardness:1., ..Brush::default() };
+    let mut grid = Grid::blank(3);
+    let mut pen = Stroke::new(brush, Tool::Brush, INK, 0);
+    pen.push(point(14.5, 20.5), &mut grid);
+    assert_eq!(grid.at(14,20)[3], 16384);
+    pen.push(point(45.5, 20.5), &mut grid);
+    pen.finish(&mut grid);
+    for x in 14..=45 { assert_eq!(grid.at(x,20)[3], 32768); }
+}
+
+#[test]
+fn wet_preview_uses_identical_immutable_pickup_and_reservoir_state() {
+    let mut original = Grid::blank(7);
+    for (i,pixel) in original.pixels.iter_mut().enumerate() {
+        *pixel = [111, (37*i) as u16, (119*i) as u16, (73*i) as u16];
+    }
+    let mut b = Brush {
+        wetness: 0.4, color_pickup: 0.52, drag: 0.78, wet_alpha:true,
+        dilution: 0.65, pigment_load: 0.78, opacity: 0.86, flow: 0.5,
+        scatter: 0.18, pressure_opacity: true, stabilization: 0.57,
+        ..Brush::default()
+    };
+    b.dynamics.dilution = Curve(vec![[0.,0.1],[0.45,0.72],[1.,1.]]);
+    let path = [
+        InkPoint::new(0.5,1.5,0.26,0),
+        InkPoint::new(41.5,22.5,0.8,8100),
+        InkPoint::new(81.5,39.5,0.57,16000),
+        InkPoint::new(8.5,5.5,0.75,24000),
+    ];
+    let expected = run(&mut original.clone(), Tool::Brush, b.clone(), &path);
+    let mut sampler = PreviewSampler::new(b.clone(),Tool::Brush,INK,17,original.size());
+    let mut live = Vec::new();
+    for p in path { sampler.push_into(p,&mut live); }
+    sampler.finish_into(&mut live);
+    let mut pigment = PreviewLiquid::new();
+    let at = |x:u32,y:u32| original.at(x as usize,y as usize);
+    for item in &mut live {
+        let mut speculative = pigment;
+        let predicted = speculative.mix(&b,*item,at,original.size());
+        *item = pigment.mix(&b,*item,at,original.size());
+        assert_eq!(predicted,*item);
+    }
+    assert_eq!(expected,live);
+}

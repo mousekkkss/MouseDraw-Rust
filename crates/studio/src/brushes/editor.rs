@@ -14,6 +14,11 @@ fn shape(ui:&mut Ui,tip:&mut TipShape){
         for (id,name) in opts{ui.selectable_value(tip,id,name);}
     });
 }
+fn fixed(ui:&mut Ui,label:&str,value:&mut Option<f32>,lo:f32,hi:f32,unit:&str){
+    let mut enabled=value.is_some();
+    if ui.checkbox(&mut enabled,label).changed(){*value=enabled.then_some((lo+hi)*0.5);}
+    if let Some(v)=value.as_mut(){slider(ui,label,v,lo,hi,unit,false);}
+}
 fn curves(ui:&mut Ui,b:&mut Brush,key:&mut usize,drag:&mut Option<usize>){
     let c=color(ui);
     egui::ComboBox::from_id_salt("curve-list").width(ui.available_width()).selected_text(CURVES[*key]).show_ui(ui,|ui|{
@@ -135,6 +140,7 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
             slider(ui,"压力指数",&mut b.pressure_curve,0.1,5.,"",true);
             fraction(ui,"大小抖动",&mut b.size_jitter);slider(ui,"角度抖动",&mut b.angle_jitter,0.,PI,"°",false);
             ui.checkbox(&mut b.follow_direction,"匹配路径方向");
+            ui.checkbox(&mut b.follow_initial,"保持落笔方向");
             ui.checkbox(&mut b.tilt,"倾斜影响圆度");ui.checkbox(&mut b.follow_azimuth,"方位角");
         }
         6=>{
@@ -156,6 +162,12 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
             let mut enabled=b.dual.is_some();
             if ui.checkbox(&mut enabled,"启用第二笔尖").changed(){b.dual=enabled.then(DualTip::default);}
             if let Some(d)=&mut b.dual{
+                use mousedraw_ink::DualMode as Mode;
+                ui.horizontal_wrapped(|ui|{
+                    for (m,n) in [(Mode::Multiply,"正片叠底"),(Mode::Minimum,"变暗"),(Mode::Burn,"加深"),(Mode::Subtract,"减去"),(Mode::Overlay,"叠加"),(Mode::Hard,"强光"),(Mode::Screen,"滤色"),(Mode::Mix,"混合")]{
+                        ui.selectable_value(&mut d.mode,m,n);
+                    }
+                });
                 shape(ui,&mut d.shape);
                 slider(ui,"缩放",&mut d.scale,0.01,8.,"%",true);slider(ui,"圆度",&mut d.ratio,0.01,1.,"%",false);
                 slider(ui,"角度",&mut d.angle,0.,TAU,"°",false);
@@ -172,8 +184,16 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
             ui.checkbox(&mut b.wet_alpha,"透明湿混");
         }
         12=>{
-            slider(ui,"起笔",&mut b.taper_start,0.,2048.,"px",false);
-            slider(ui,"收笔",&mut b.taper_end,0.,2048.,"px",false);
+            use mousedraw_ink::TaperUnit as Unit;
+            ui.horizontal_wrapped(|ui|{
+                ui.selectable_value(&mut b.taper_unit,Unit::Pixels,"像素");
+                ui.selectable_value(&mut b.taper_unit,Unit::Percent,"百分比");
+                ui.selectable_value(&mut b.taper_unit,Unit::Fade,"淡出");
+            });
+            let (max,unit)=match b.taper_unit{Unit::Percent=>(100.,"％"),Unit::Fade=>(2048.,""),_=>(2048.,"px")};
+            slider(ui,"起笔",&mut b.taper_start,0.,max,unit,false);
+            slider(ui,"收笔",&mut b.taper_end,0.,max,unit,false);
+            ui.checkbox(&mut b.keep_point,"保持笔锋");
             fraction(ui,"最细",&mut b.taper_minimum);fraction(ui,"流量",&mut b.taper_flow);
             slider(ui,"缓动",&mut b.taper_ease,0.05,20.,"",true);
         }
@@ -182,6 +202,15 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
             ui.checkbox(&mut b.adaptive_stabilization,"智能防抖");
             slider(ui,"速度上限",&mut b.speed_limit,0.01,20.,"",true);
             slider(ui,"压力响应",&mut b.pressure_curve,0.1,5.,"",true);
+            slider(ui,"压力下限",&mut b.pressure_low,0.,0.98,"%",false);
+            slider(ui,"压力上限",&mut b.pressure_high,(b.pressure_low+0.02).min(0.9999),1.,"%",false);
+            slider(ui,"压力平滑",&mut b.pressure_smoothing,0.,0.97,"%",false);
+            slider(ui,"倾斜上限",&mut b.max_tilt,10_f32.to_radians(),PI*0.5,"°",false);
+            slider(ui,"速度阻尼",&mut b.speed_damping,0.,0.995,"%",false);
+            fixed(ui,"固定压力",&mut b.fixed_pressure,0.,1.,"%");
+            fixed(ui,"固定水平倾角",&mut b.fixed_tilt_x,-PI*0.5,PI*0.5,"°");
+            fixed(ui,"固定垂直倾角",&mut b.fixed_tilt_y,-PI*0.5,PI*0.5,"°");
+            fixed(ui,"固定方向",&mut b.fixed_angle,0.,TAU,"°");
             if ui.button("笔与触摸…").clicked(){cat.pen_open=true;}
         }
     }
@@ -289,5 +318,6 @@ impl Desk{
             });
         });
         cat.studio=open&&!close;
+        if !cat.studio{self.end_tryout();}
     }
 }

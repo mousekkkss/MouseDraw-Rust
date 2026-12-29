@@ -36,6 +36,7 @@ mod texture;
 mod tests;
 
 pub use dynamics::{Curve, Dynamics};
+pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
 pub use sequence::{SequenceMode, TipSequence};
 pub use texture::Texture;
@@ -495,6 +496,12 @@ fn fraction(value: f32) -> f32 {
 /// includes flow and pressure, while color retains its original alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dab {
+    /// Distance along the filtered path before any scatter.
+    pub distance: f64,
+    /// Per-contact flow including pigment load. Opacity additionally
+    /// includes the per-stroke ceiling.
+    pub flow: f32,
+    pub dilution: f32,
     pub texture: f32,
     pub depth: f32,
     pub shape: TipShape,

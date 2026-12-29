@@ -185,7 +185,7 @@ impl Desk{
                     ui.set_min_size(ui.available_size().min(vec2(w,h)));
                     let old=self.tool;
                     close=self.catalogue.shelf(ui,&mut self.tool,&mut self.brushes,&mut self.requests,self.android);
-                    if old!=self.tool||close{self.input.picker=false;self.input.pan_tool=false;}
+                    if old!=self.tool||close{self.input.clear_tools();}
                 });
             self.brush_open=open&&!close;
         }

@@ -10,6 +10,8 @@ pub(crate) struct Contour {
     length: f32,
     slope: f32,
     tangent: f32,
+    stationary: bool,
+    hard_edge: bool,
 }
 
 impl Contour {
@@ -18,12 +20,15 @@ impl Contour {
         let length = x.hypot(y);
         if length <= (b.radius-a.radius).abs() + 1.0e-5 {
             let larger = if a.radius > b.radius { a } else { b };
-            return Self { a: larger, b: larger, axis: [1.,0.], length: 0., slope: 0., tangent: 1. };
+            return Self { a: larger, b: larger, axis: [1.,0.], length: 0., slope: 0., tangent: 1.,
+                stationary: length < 1.0e-5, hard_edge: false };
         }
         let slope = (b.radius - a.radius) / length;
         Self {
             a, b, axis: [x/length, y/length], length, slope,
             tangent: (1.0 - slope*slope).max(0.0).sqrt(),
+            stationary: false,
+            hard_edge: a.hardness == 1.0 && a.radius.min(b.radius) >= 0.5,
         }
     }
 
@@ -60,22 +65,37 @@ impl Contour {
         let across = (dx * self.axis[1] - dy * self.axis[0]).abs();
         let contact = along * self.tangent + across * self.slope;
         if contact <= 0.0 || self.length == 0.0 {
-            return disk(dx,dy,self.a.radius);
+            return disk(dx,dy,self.a,self.stationary);
         }
         if contact >= self.length * self.tangent {
-            return disk(x-self.b.x, y-self.b.y, self.b.radius);
+            return disk(x-self.b.x, y-self.b.y, self.b, false);
         }
-        let width = (self.a.radius + self.slope * along).max(0.0);
-        let d = across * self.tangent;
-        // For a subpixel line, integrate both parallel edges of the stroke.
-        (width + 0.5 - d).clamp(0.0,1.0) - (0.5 - width - d).clamp(0.0,1.0)
+        if self.hard_edge {
+            let width = self.a.radius + self.slope * along;
+            return (width + 0.5 - across * self.tangent).clamp(0.0, 1.0);
+        }
+        // For hairlines the visible area of a moving brush scales with
+        // diameter. A stationary contact scales with its projected area.
+        let distance = across / self.tangent;
+        let radius = self.a.radius + self.slope * (along + distance * self.slope);
+        falloff(distance, radius, self.a.hardness, false)
     }
 }
 
 #[inline]
-fn disk(dx:f32, dy:f32, radius:f32) -> f32 {
+fn disk(dx:f32, dy:f32, tip:Dab, stationary:bool) -> f32 {
     let r2 = dx*dx + dy*dy;
-    if r2 >= (radius + 0.5).powi(2) { 0.0 }
-    else if radius >= 0.5 && r2 <= (radius-0.5).powi(2) { 1.0 }
-    else { (radius + 0.5 - r2.sqrt()).clamp(0.0,1.0) }
+    if r2 >= (tip.radius.max(0.5) + 0.5).powi(2) { 0.0 }
+    else if tip.radius >= 0.5 && r2 <= (tip.hardness * tip.radius-0.5).max(0.0).powi(2) { 1.0 }
+    else { falloff(r2.sqrt(),tip.radius,tip.hardness,stationary) }
+}
+
+#[inline]
+fn falloff(distance:f32, radius:f32, hardness:f32, stationary:bool) -> f32 {
+    let r = radius.max(0.5);
+    let inner = (r * hardness - 0.5).max(0.0);
+    let outer = r + 0.5;
+    let thin = (radius * 2.0).clamp(0.0,1.0);
+    let area = if stationary { thin * thin } else { thin };
+    area * ((outer - distance) / (outer - inner)).clamp(0.,1.)
 }

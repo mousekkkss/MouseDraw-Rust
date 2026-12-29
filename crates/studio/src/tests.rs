@@ -86,6 +86,72 @@ fn ui_contact_never_crosses_into_canvas() {
     d.event(pointer(4, Source::Mouse, Phase::Up, 450., 450., 700));
     assert_eq!(d.editor.doc().stored_tiles(), 0);
 }
+#[test]
+fn pen_pressure_survives_zero_packets_and_barrel_does_not_switch_tools(){
+    let mut d=desk(false,[1280,800]);settle(&mut d);
+    let p=|phase,time,pressure,buttons|Event::Pointer(Pointer{
+        phase,source:Source::Pen,id:2,x:450.,y:350.,time_us:time,pressure,buttons,tilt_x:0.3,tilt_y:0.1,azimuth:0.4
+    });
+    d.event(p(Phase::Down,0,0.725,1));
+    d.event(p(Phase::Move,8000,0.,1));
+    assert_eq!(d.input.last.unwrap().pressure,0.725);
+    d.event(p(Phase::Up,16000,0.,0));
+    d.finish_ink();
+    let n=d.editor.history().count();
+    d.event(p(Phase::Down,28000,0.8,2));
+    d.event(p(Phase::Up,30000,0.,0));
+    assert_eq!(d.editor.history().count(),n);
+    assert_eq!(d.tool,mousedraw_canvas::Tool::Brush);
+}
+#[test]
+fn second_finger_cancels_transient_ink_before_pinch(){
+    let mut d=desk(true,[1280,800]);settle(&mut d);
+    d.finger_paint=true;
+    let before=d.view.zoom;
+    d.event(pointer(0,Source::Finger,Phase::Down,400.,420.,1));
+    assert!(d.editor.drawing());
+    d.event(pointer(1,Source::Finger,Phase::Down,550.,420.,2));
+    d.event(pointer(1,Source::Finger,Phase::Move,780.,420.,3));
+    assert!(d.view.zoom>before);
+    for id in [0,1]{d.event(pointer(id,Source::Finger,Phase::Up,570.,420.,4));}
+    d.finish_ink();
+    assert_eq!(d.editor.doc().stored_tiles(),0);
+    assert!(!d.editor.can_undo());
+}
+#[test]
+fn resize_drag_and_rotation_obey_view_space() {
+    let mut d=desk(false,[1280,800]);settle(&mut d);
+    let centre=d.view.rect.center();
+    let p=|phase,x,y,buttons|Event::Pointer(Pointer{
+        phase,id:1,source:Source::Mouse,x,y,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:2000,buttons
+    });
+    let size=d.brush().size;
+    d.raw.modifiers.alt=true;
+    d.event(p(Phase::Down,430.,380.,2));d.event(p(Phase::Up,455.,305.,0));
+    assert_eq!(d.brush().size,(size+50./d.view.zoom).round());
+    assert_eq!(d.brush().hardness,0.5);
+    d.raw.modifiers.alt=false;
+    d.raw.modifiers.shift=true;
+    d.input.turn_tool=true;
+    d.event(p(Phase::Down,centre.x+100.,centre.y,1));
+    d.event(p(Phase::Up,centre.x+3.,centre.y+100.,0));
+    assert!((d.view.radians.to_degrees()-90.).abs()<0.001);
+    d.event(p(Phase::Down,430.,380.,2));assert!(d.view.radians.abs()<1e-5);
+    assert!(!d.editor.unsaved());
+}
+#[test]
+fn all_brush_sections_fit_tablet_and_desktop_without_mutating_project(){
+    for (android,size) in [(true,[512,830]),(false,[1420,860])]{
+        let mut d=desk(android,size);settle(&mut d);
+        d.catalogue.studio=true;
+        for tab in 0..14{
+            d.catalogue.select_tab(tab);
+            let _=d.run(Duration::from_millis(70+16*tab as u64));
+        }
+        assert!(!d.editor.unsaved());
+        d.event(Event::Back);assert!(!d.catalogue.studio);
+    }
+}
 
 #[test]
 fn burst_queued_while_previous_stroke_seals_keeps_order() {
@@ -162,7 +228,10 @@ fn offscreen_draw_and_readback() {
     use std::io::Write;
     let mut gpu = pollster::block_on(gpu::Gpu::offscreen()).unwrap();
     println!("Offscreen adapter: {}", gpu.label);
-    for (name, android, w, h) in [("desktop", false, 1280, 800), ("portrait", true, 512, 850)] {
+    for (name, android, w, h) in [
+        ("desktop", false, 1664,940), ("portrait", true,512,850),
+        ("brush-shelf",false,1280,800),("brush-studio",false,1280,800)
+    ] {
         let mut d = desk(android, [w, h]);
         d.backend = "Vulkan".into();
         let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -202,9 +271,11 @@ fn offscreen_draw_and_readback() {
         }
         d.finish_ink();
         assert!(d.editor.doc().stored_tiles() > 5);
-        for i in 5..8 {
+        d.brush_open=name=="brush-shelf";d.catalogue.studio=name=="brush-studio";
+        for i in 5..if d.brush_open||d.catalogue.studio{17}else{8} {
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.draw(&d.context, out, &tv, [w, h]);
+            if d.brush_open||d.catalogue.studio{std::thread::sleep(Duration::from_millis(24));}
         }
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -240,6 +311,7 @@ fn offscreen_draw_and_readback() {
             file.write_all(&p[..3]).unwrap();
         }
         file.flush().unwrap();
+        if d.brush_open||d.catalogue.studio{continue;}
         let idx = (centre.y.round() as usize * w as usize + centre.x.round() as usize) * 4;
         let rgb = &bytes[idx..idx + 3];
         assert!(
