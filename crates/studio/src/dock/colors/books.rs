@@ -93,6 +93,9 @@ impl Colors{
     }
 
     pub(super) fn book_tools(&mut self,ui:&mut Ui,desk:&mut Desk,custom:&mut Vec<Rgb>){
+        if let Some(problem)=&self.library.read_error{
+            ui.colored_label(ui.visuals().warn_fg_color,problem.as_str());
+        }
         if let Some(mut edit)=self.books.edit.take(){
             if !self.transfer.status.is_empty(){ui.small(&self.transfer.status);}
             if !self.edit_book(&mut edit,ui){self.books.edit=Some(edit);}

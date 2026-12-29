@@ -200,7 +200,10 @@ impl Desk {
                     self.symmetry(ui);
                     ui.checkbox(&mut self.finger_paint,"允许手指绘画");
                 });
-                let edit=touch_button(ui,entry(1),"编辑工具",Icon::SquarePen,false,19.);
+                let edit=touch_button(ui,entry(1),"编辑工具",Icon::Pencil,false,14.);
+                let origin=entry(1).center();
+                let path=[(-0.5,-7.5),(-6.,-7.5),(-7.5,-6.),(-7.5,6.),(-6.,7.5),(6.,7.5),(7.5,6.),(7.5,0.5)];
+                ui.painter().add(Shape::line(path.map(|(x,y)|origin+vec2(x,y)).to_vec(),Stroke::new(1.35,color(ui).text)));
                 popup(ui,"edit",&edit,|ui|{
                     self.command_menu(ui,[26,27,0,109,110,115,116,118,117,0,176,177,178,179,180,181,182,0,209,210,213]);
                 });

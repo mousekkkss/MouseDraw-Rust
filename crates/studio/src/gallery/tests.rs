@@ -68,6 +68,41 @@ fn inaccessible_layout_keeps_scan_results_and_avoids_overwriting_settings(){
 }
 
 #[test]
+fn preview_pan_respects_the_letterboxed_image(){
+    let bounds=cell(0.,0.,400.,700.);
+    let mut look=input::Look::default();
+    look.fit(bounds,vec2(400.,100.));
+    look.adjust(bounds,bounds.center(),2.,vec2(350.,450.));
+    assert_eq!(look.shift,vec2(200.,0.));
+    look.adjust(bounds,bounds.center(),5.,vec2(-5000.,5000.));
+    assert_eq!(look.shift,vec2(-1800.,150.));
+}
+
+#[test]
+fn scrolling_a_preview_cannot_advance_the_gallery_behind_it(){
+    let mut desk=Desk::new(PathBuf::new(),false,None);
+    let ctx=desk.context.clone();
+    let mut g=Gallery::default();
+    g.ready=true;
+    g.page=Arc::new(Page{items:(0..3).map(Card::study).collect(),..Default::default()});
+    g.preview=Some(input::Look::default());
+    for i in 0..4{
+        let mut raw=egui::RawInput{screen_rect:Some(cell(0.,0.,1280.,800.)),..Default::default()};
+        raw.events.push(egui::Event::PointerMoved(pos2(720.,370.)));
+        if i==3{raw.events.push(egui::Event::MouseWheel{
+            unit:egui::MouseWheelUnit::Point,delta:vec2(0.,90.),modifiers:Modifiers::default()
+        });}
+        let _=ctx.run(raw,|ctx|{
+            g.cache.begin(ctx,false,false);
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx,|ui|g.ui(ui,&mut desk));
+            g.dialogs(ctx,&mut desk);
+        });
+    }
+    assert_eq!(g.choose.focus,0);
+    assert!(g.preview.as_ref().unwrap().zoom>1.);
+}
+
+#[test]
 fn sorted_results_follow_the_same_file_and_a_new_query_cannot_launch_an_old_row(){
     let mut g=Gallery::default();
     let original=(0..3).map(Card::study).collect::<Vec<_>>();

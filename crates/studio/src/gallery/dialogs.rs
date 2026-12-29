@@ -173,22 +173,28 @@ impl Gallery {
             self.preview=None;return;
         }
         let mut pose=self.preview.take().unwrap_or_default();
+        let thumb=self.cache.get(ui,&card,1920);
+        let base=thumb.as_ref().map(|t|cards::fitted(surface,&t.texture));
+        if let Some(base)=base{pose.fit(surface,base.size());}
         let response=ui.interact(surface,ui.id().with("preview-surface"),Sense::click_and_drag());
-        let cursor=response.hover_pos().unwrap_or(surface.center());
+        let cursor=response.interact_pointer_pos().or_else(||response.hover_pos()).unwrap_or(surface.center());
         if response.hovered() {
-            let delta=ui.input(|i|i.raw_scroll_delta.y.clamp(-180.,180.));
+            let delta=ui.input_mut(|i|{
+                let y=i.raw_scroll_delta.y.clamp(-180.,180.);
+                i.raw_scroll_delta=Vec2::ZERO;
+                i.smooth_scroll_delta=Vec2::ZERO;
+                y
+            });
             if delta!=0.{pose.adjust(surface,cursor,(delta*0.002).exp(),Vec2::ZERO);}
         }
         if response.double_clicked(){
             if pose.zoom>1.{pose=input::Look::default();}
             else{pose.adjust(surface,cursor,2.,Vec2::ZERO);}
         }
-        let thumb=self.cache.get(ui,&card,1920);
         ui.painter().rect_filled(surface,2.,C::from_rgb(25,25,27));
         let old=ui.clip_rect();
         ui.set_clip_rect(old.intersect(surface));
-        if let Some(t)=&thumb{
-            let base=cards::fitted(surface,&t.texture);
+        if let (Some(t),Some(base))=(&thumb,base){
             let area=Rect::from_center_size(base.center()+pose.shift,base.size()*pose.zoom);
             cards::image(ui,area,t,false,1.);
         }
@@ -226,6 +232,7 @@ impl Gallery {
             let [width,height]=t.texture.size();
             label(ui,cell(r.right()-190.,y-13.,181.,26.),Align2::RIGHT_CENTER,12.,c.sub,&format!("预览　{width} × {height}"));
         }
+        if let Some(base)=base{pose.fit(surface,base.size());}
         self.preview=Some(pose);
         if previous{self.preview_step(-1);}else if next{self.preview_step(1);}
     }

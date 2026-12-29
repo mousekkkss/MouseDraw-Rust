@@ -77,6 +77,8 @@ pub(crate) struct Adjust {
     fresh:bool
 }
 impl Adjust {
+    #[cfg(test)]
+    pub fn size_center(&self)->Option<Pos2>{self.hits[0].map(|t|t.area.center())}
     pub fn begin(&mut self){self.hits=[None;2];}
     pub fn dragging(&self)->bool{self.active.is_some()}
     pub fn modal(&self)->bool{self.edit.is_some()}

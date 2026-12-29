@@ -394,6 +394,28 @@ fn png_thumbnail_streams_below_frame_size_without_transparent_color_bleed(){
 }
 
 #[test]
+fn rgba16_low_alpha_keeps_fine_weight_and_no_hidden_blue_edge(){
+    let dir=tempdir().unwrap();
+    let root=dir.path();
+    let ctx=Context::standalone();
+    let lanes=[
+        [65535u16,0,0,1],[0,65535,0,257],
+        [65535,0,0,32769],[0,0,65535,0],
+    ];
+    let raw:Vec<u8>=lanes.into_iter().cycle().take(128*2).flatten().flat_map(u16::to_ne_bytes).collect();
+    PngEncoder::new(fs::File::create(root.join("edge.png")).unwrap())
+        .write_image(&raw,128,2,ExtendedColorType::Rgba16).unwrap();
+    let bank=scan(root,false,&ctx).unwrap();
+    let p=thumbnail(root,&bank.entries["edge.png"],64,2<<20,&ctx).unwrap();
+    assert_eq!((p.width,p.height),(64,1));
+    for px in p.rgba.chunks_exact(8){
+        assert_eq!(px,&[1,254,0,1,255,0,0,64]);
+    }
+    let original=image_document(&root.join("edge.png"),2<<20,&ctx).unwrap();
+    assert_eq!(original.active_layer().pixels.pixel(3,1),lanes[3]);
+}
+
+#[test]
 fn png_gray_alpha_preserves_full_precision_until_the_final_byte(){
     let dir=tempdir().unwrap();
     let root=dir.path();

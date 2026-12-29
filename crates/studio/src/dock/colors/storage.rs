@@ -136,6 +136,7 @@ pub(super) struct Storage{
     due:Option<f64>,
     retry:bool,
     failed_paint:bool,
+    retry_books:bool,
 }
 
 fn apply_read(s:&mut Storage,live:&mut Settings,page:Option<Page>,mut saved:Settings){
@@ -151,7 +152,7 @@ fn apply_read(s:&mut Storage,live:&mut Settings,page:Option<Page>,mut saved:Sett
 }
 impl Colors{
     pub(super) fn flush_library(&mut self,desk:&Desk){
-        if !self.library.dirty || self.library.loading{return;}
+        if !self.library.dirty || self.library.loading || self.library.read_error.is_some(){return;}
         let Some(worker)=&self.storage.worker else{return;};
         let due=*self.library.due.get_or_insert(desk.now+0.55);
         if desk.now<due{
@@ -159,7 +160,7 @@ impl Colors{
             return;
         }
         match worker.tx.try_send(Job::Library(self.library.data.clone())){
-            Ok(())=>{self.library.dirty=false;self.library.due=None;}
+            Ok(())=>{self.library.dirty=false;self.library.due=None;self.storage.retry_books=false;}
             Err(TrySendError::Full(_))=>desk.context.request_repaint_after(Duration::from_millis(120)),
             Err(TrySendError::Disconnected(_))=>self.transfer.status="色板存储线程不可用".into(),
         }
@@ -176,15 +177,24 @@ impl Colors{
             if self.storage.worker.is_none(){self.storage.ready=true;self.storage.loaded=true;}
         }
         while let Some(reply)=self.storage.worker.as_ref().and_then(|w|w.rx.try_recv().ok()){
+            self.storage_event(desk,reply);
+        }
+    }
+    fn storage_event(&mut self,desk:&mut Desk,reply:ResultEvent){
             match reply{
                 ResultEvent::Library(data)=>{
                     self.library.loading=false;
                     match data{
                         Ok(books)=>self.library.data=Arc::new(books),
-                        Err(e)=>desk.message=format!("无法读取本机色板 · {e}"),
+                        Err(e)=>{
+                            let message=format!("本机色板读取失败，原文件已保留。新色板仅本次可用，请手动导出。{e}");
+                            self.library.read_error=Some(message.clone());
+                            desk.message=message;
+                        }
                     }
                 }
                 ResultEvent::LibraryError(e)=>{
+                    self.storage.retry_books=true;
                     self.transfer.status=format!("本机色板保存失败 · {e}");
                     desk.message=self.transfer.status.clone();
                 }
@@ -211,7 +221,6 @@ impl Colors{
                     desk.message=format!("本机调色保存失败 · {e}");
                 }
             }
-        }
     }
     pub(super) fn board_available(&mut self)->bool{
         if !self.storage.loaded && !self.storage.requested && let Some(w)=&self.storage.worker{
@@ -278,7 +287,7 @@ impl Drop for Colors{
             let paint=(self.mix.changed || self.storage.failed_paint).then(||self.mix.snapshot());
             if opts.is_some() || paint.is_some(){let _=worker.tx.send(Job::Write(opts,paint));}
         }
-        if self.library.dirty && !self.library.loading{
+        if (self.library.dirty || self.storage.retry_books) && !self.library.loading && self.library.read_error.is_none(){
             let _=worker.tx.send(Job::Library(self.library.data.clone()));
         }
         drop(worker.tx);
@@ -289,6 +298,29 @@ impl Drop for Colors{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn unreadable_local_library_is_not_replaced_by_later_imports(){
+        let folder=tempfile::tempdir().unwrap();
+        let path=folder.path().join(LIBRARY);
+        let old=b"{incomplete";
+        std::fs::write(&path,old).unwrap();
+        let mut desk=Desk::new(Default::default(),false,None);
+        desk.data=folder.path().to_path_buf();
+        {
+            let mut colors=Colors::default();
+            colors.poll_storage(&mut desk);
+            // Wait for the two startup reads via the actual worker channel,
+            // independent of scheduler speed or test-machine timing.
+            while colors.library.loading{
+                let reply=colors.storage.worker.as_ref().unwrap().rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                colors.storage_event(&mut desk,reply);
+            }
+            assert!(colors.library.read_error.is_some());
+            colors.library.append(library::Book::plain("暂存",&[[22,35,77]])).unwrap();
+            colors.flush_library(&desk);
+        }
+        assert_eq!(std::fs::read(path).unwrap(),old);
+    }
     #[test]
     fn immediate_close_preserves_previous_history_and_flushes_the_last_drag(){
         let dir=tempfile::tempdir().unwrap();

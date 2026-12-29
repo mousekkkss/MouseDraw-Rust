@@ -1,14 +1,18 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub(super) struct Look{pub zoom:f32,pub shift:Vec2}
-impl Default for Look{fn default()->Self{Self{zoom:1.,shift:Vec2::ZERO}}}
+pub(super) struct Look{pub zoom:f32,pub shift:Vec2,content:Option<Vec2>}
+impl Default for Look{fn default()->Self{Self{zoom:1.,shift:Vec2::ZERO,content:None}}}
 impl Look{
+    pub fn fit(&mut self,bounds:Rect,content:Vec2){
+        self.content=Some(content);
+        self.adjust(bounds,bounds.center(),1.,Vec2::ZERO);
+    }
     pub fn adjust(&mut self,bounds:Rect,point:Pos2,scale:f32,pan:Vec2) {
         let z=(self.zoom*scale).clamp(1.,12.);
         let rel=point-bounds.center();
         let p=(self.shift-rel)*(z/self.zoom)+rel+pan;
-        let limit=bounds.size()*(z-1.)*0.5;
+        let limit=((self.content.unwrap_or(bounds.size())*z-bounds.size())*0.5).max(Vec2::ZERO);
         self.shift=vec2(p.x.clamp(-limit.x,limit.x),p.y.clamp(-limit.y,limit.y));
         self.zoom=z;
     }
@@ -167,6 +171,7 @@ impl Gallery{
     }
     pub(super) fn gesture_frame(&mut self,ctx:&Context){
         let now=Instant::now();
+        if self.modal(){self.gesture.speed=0.;}
         let dt=self.gesture.last_frame.replace(now).map_or(0.,|last|(now-last).as_secs_f32().min(0.05));
         if let Some(p)=&mut self.gesture.press{
             if p.source==Source::Finger&&!p.held&&!p.moved&&self.state.view!=View::Gallery

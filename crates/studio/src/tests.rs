@@ -3,6 +3,7 @@ use egui::pos2;
 use mousedraw_canvas::sample;
 use std::time::Duration;
 mod workbench;
+mod interaction;
 
 fn desk(android: bool, size: [u32; 2]) -> Desk {
     let font = std::env::var_os("MOUSEDRAW_CI_FONT").and_then(|p| std::fs::read(p).ok());

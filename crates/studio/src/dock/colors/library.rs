@@ -210,13 +210,14 @@ pub(super) struct Library{
     pub data:Arc<Catalog>,
     pub dirty:bool,
     pub loading:bool,
+    pub read_error:Option<String>,
     pub due:Option<f64>,
 }
 impl Default for Library{
     fn default()->Self{
         // Taking the desk's dock for a frame must not allocate a fresh library.
         static EMPTY:std::sync::OnceLock<Arc<Catalog>>=std::sync::OnceLock::new();
-        Self{data:EMPTY.get_or_init(Arc::default).clone(),dirty:false,loading:false,due:None}
+        Self{data:EMPTY.get_or_init(Arc::default).clone(),dirty:false,loading:false,due:None,read_error:None}
     }
 }
 impl Library{

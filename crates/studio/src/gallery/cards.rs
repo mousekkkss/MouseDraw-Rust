@@ -89,7 +89,7 @@ impl Gallery {
         let height=(width/if !narrow&&!short&&w>1180.{1.57}else{1.52}).min(orbit_h*0.84);
         let c=color(ui);
         let pointer=ui.input(|i|i.pointer.interact_pos()).or(self.gesture.released.take());
-        if pointer.is_some_and(|p|orbit.contains(p)){
+        if !self.modal()&&ui.rect_contains_pointer(orbit){
             let delta=ui.input(|i|i.raw_scroll_delta);
             let motion=if delta.y.abs()>delta.x.abs(){delta.y}else{delta.x};
             if motion.abs()>4.&&self.wheel.is_none_or(|t|t.elapsed()>=Duration::from_millis(190)){
@@ -311,7 +311,7 @@ impl Gallery {
         if !grid {self.headings(ui,cell(r.left(),r.top(),r.width()-10.,head),touch);}
         let body=cell(r.left(),r.top()+head,r.width()-10.,(r.height()-head).max(1.));
         self.gesture.area=body;
-        if ui.rect_contains_pointer(body) {
+        if !self.modal()&&ui.rect_contains_pointer(body) {
             let (wheel,ctrl)=ui.input(|i|(i.smooth_scroll_delta.y,i.modifiers.command||i.modifiers.ctrl));
             if ctrl&&grid {
                 let raw=ui.input(|i|i.raw_scroll_delta.y);
