@@ -1745,6 +1745,7 @@ name = "mousedraw-edits"
 version = "1.0.0-alpha.1"
 dependencies = [
  "mousedraw-canvas",
+ "mousedraw-filters",
  "mousedraw-guides",
  "mousedraw-mds",
  "mousedraw-measure",
@@ -1787,8 +1788,10 @@ dependencies = [
  "mousedraw-tone",
  "mousedraw-workset",
  "moxcms",
+ "png 0.18.1",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
@@ -1970,6 +1973,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "flate2",
  "mousedraw-canvas",
+ "mousedraw-mds",
  "mousedraw-paths",
  "mousedraw-typography",
  "mousedraw-workset",

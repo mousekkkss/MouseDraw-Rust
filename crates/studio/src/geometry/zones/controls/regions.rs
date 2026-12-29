@@ -9,9 +9,9 @@ impl Panel{
                 for row in rows{
                     ui.push_id(row,|ui|{
                         let active=self.draft.selected.contains(&row);
-                        let item=&mut self.draft.book.items[row];
                         let side=h.max(26.);
                         ui.horizontal(|ui|{
+                            let item=&mut self.draft.book.items[row];
                             if !slices&&icon(ui,Icon::Eye,"在画布上显示此画板边框",!item.hidden,side).clicked(){
                                 item.hidden=!item.hidden;
                             }

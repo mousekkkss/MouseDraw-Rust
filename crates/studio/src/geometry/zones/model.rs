@@ -4,7 +4,7 @@ pub(super) enum LayoutTool{Select,Draw,Hand,Content}
 #[derive(PartialEq,Eq,Clone,Debug)]
 pub(super) enum Contents{Empty,Layer(u64),Group,Existing,File(PathBuf)}
 impl Contents{
-    fn resolve(&self,ids:&[u64])->picture::Content{
+    pub(super) fn resolve(&self,ids:&[u64])->picture::Content{
         match self{
             Self::Empty=>picture::Content::Empty,Self::Group=>picture::Content::Layers(ids.to_vec()),
             Self::Existing=>picture::Content::Existing,Self::File(path)=>picture::Content::File(path.clone()),
