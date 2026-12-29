@@ -123,7 +123,7 @@ impl Stroke {
         let Some(point) = point.checked() else {
             return;
         };
-        if self.motion.latest == Some(point) {
+        if self.motion.duplicate(&self.brush, point) {
             return;
         }
         let filtered = self
@@ -235,17 +235,43 @@ impl Stroke {
     /// Consume a real pointer-up exactly once. The final sample bypasses
     /// the moving-point filters but respects fixed sensor overrides.
     /// Do not also submit this sample via push or push_into.
-    pub fn finish_at(mut self, raw: InkPoint, surface: &mut impl Surface) -> Vec<Dab> {
-        if let Some(up) = raw.checked() {
-            self.motion.latest = Some(Motion::sensors(&self.brush, up));
-        }
-        self.finish(surface)
+    pub fn finish_at(self, raw: InkPoint, surface: &mut impl Surface) -> Vec<Dab> {
+        let mut out = Vec::new();
+        let _ = self.finish_at_into(raw, surface, &mut out);
+        out
     }
 
-    pub fn finish(mut self, surface: &mut impl Surface) -> Vec<Dab> {
+    /// Like push_into, append impressions to reusable storage. Return the
+    /// resolved terminal sensor packet, even when spacing permits no new dab.
+    pub fn finish_at_into(
+        mut self,
+        raw: InkPoint,
+        surface: &mut impl Surface,
+        out: &mut Vec<Dab>,
+    ) -> Option<InkPoint> {
+        let up = raw.checked();
+        if let Some(point) = up {
+            self.motion.latest = Some(Motion::sensors(&self.brush, point));
+        }
+        self.seal(surface, out, up.is_none())
+    }
+
+    /// No hardware up sample is available. Preserve the synthetic end cap
+    /// for existing geometric paths that explicitly terminate at the last point.
+    pub fn finish(self, surface: &mut impl Surface) -> Vec<Dab> {
         let mut out = Vec::new();
+        let _ = self.seal(surface, &mut out, true);
+        out
+    }
+
+    fn seal(
+        mut self,
+        surface: &mut impl Surface,
+        out: &mut Vec<Dab>,
+        synthetic: bool,
+    ) -> Option<InkPoint> {
         let (Some(end), Some(at)) = (self.motion.latest, self.cursor.point) else {
-            return out;
+            return None;
         };
         if self.brush.needs_length() {
             let (dx, dy) = (end.x as f64 - at.x as f64, end.y as f64 - at.y as f64);
@@ -259,12 +285,21 @@ impl Stroke {
                     .initial
                     .or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32));
                 self.replay(surface, Some(length), angle);
+            } else if at != end {
+                // A stationary airbrush may still have a final timed pulse.
+                // There is no meaningful progress ratio to replay here.
+                self.accept(end, surface, out);
             }
         } else if at != end {
-            self.accept(end, surface, &mut out);
+            self.accept(end, surface, out);
         }
-        self.walk(end, surface, &mut out, true);
-        out
+        // An actual up is a last segment, not permission for an extra
+        // impression. At low flow a second dab on a short interval visibly
+        // darkens the tail. Continuous pens already reach the up position.
+        if synthetic || self.tool == Tool::Smudge {
+            self.walk(end, surface, out, true);
+        }
+        self.cursor.point
     }
 
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
@@ -342,7 +377,7 @@ impl PreviewSampler {
 
     pub fn push_into(&mut self, point: InkPoint, out: &mut Vec<Dab>) {
         let Some(point) = point.checked() else { return };
-        if self.motion.latest == Some(point) {
+        if self.motion.duplicate(&self.brush, point) {
             return;
         }
         let filtered = self
@@ -387,22 +422,29 @@ impl PreviewSampler {
     }
 
     /// The geometry-only counterpart of Stroke::finish_at.
-    pub fn finish_at_into(mut self, raw: InkPoint, out: &mut Vec<Dab>) {
-        if self.cursor.point.is_none() {
-            return;
+    pub fn finish_at_into(self, raw: InkPoint, out: &mut Vec<Dab>) {
+        let _ = self.finish_sample_into(raw, out);
+    }
+
+    /// Return the accepted release as well as appending any remaining
+    /// impressions. This also observes lifts shorter than the next spacing.
+    pub fn finish_sample_into(mut self, raw: InkPoint, out: &mut Vec<Dab>) -> Option<InkPoint> {
+        self.cursor.point?;
+        let up = raw.checked();
+        if let Some(point) = up {
+            self.motion.latest = Some(Motion::sensors(&self.brush, point));
         }
-        if let Some(up) = raw.checked() {
-            self.motion.latest = Some(Motion::sensors(&self.brush, up));
-        }
-        self.finish_into(out);
+        self.seal(out, up.is_none())
     }
 
     /// Append the remaining end of the live trace. Do not send these dabs
     /// back as input, and drop the overlay when the real tiles are confirmed.
-    pub fn finish_into(mut self, out: &mut Vec<Dab>) {
-        let Some(end) = self.motion.latest else {
-            return;
-        };
+    pub fn finish_into(self, out: &mut Vec<Dab>) {
+        let _ = self.seal(out, true);
+    }
+
+    fn seal(mut self, out: &mut Vec<Dab>, synthetic: bool) -> Option<InkPoint> {
+        let end = self.motion.latest?;
         let mut walker = preview(
             &self.brush,
             self.tool,
@@ -415,7 +457,10 @@ impl PreviewSampler {
         if walker.cursor.point != Some(end) {
             walker.trace(end);
         }
-        walker.cap(end);
+        if synthetic || self.tool == Tool::Smudge {
+            walker.cap(end);
+        }
+        walker.cursor.point
     }
 }
 
@@ -490,6 +535,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                     || b.pressure_low > 0.0
                     || b.pressure_high < 1.0
                     || !b.dynamics.size.0.is_empty()
+                    || !b.dynamics.velocity_size.0.is_empty()
                     || !b.dynamics.stroke_size.0.is_empty();
                 let steps = if nonlinear {
                     ((length / (b.size as f64 * 0.4).max(2.0)).ceil() as usize).clamp(1, 2048)
@@ -542,13 +588,10 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                 next += pitch;
             }
             self.cursor.next = if limit == end { next } else { end + 0.42 };
-        } else if point.pressure > start.pressure
-            && (self.brush.pressure_size || self.brush.pressure_opacity)
-        {
-            // A stationary contact may gain pressure. Dropping pressure at
-            // release cannot add a second dot to a tap.
-            self.stamp(point, end, false);
         }
+        // A stationary pressure update changes the next interpolation, but
+        // advances neither spacing nor the random stream. A timed airbrush
+        // and the variable-radius continuous envelope are separate cases.
         if self.brush.airbrush_hz > 0.0 && dt > 0.0 {
             let period = 1000.0 / self.brush.airbrush_hz as f64;
             while self.cursor.spray_in <= dt + 1e-6 {

@@ -183,3 +183,51 @@ fn space_repositions_a_live_line_alt_copies_a_stop_and_dragging_out_deletes_it()
     assert!((ramp(&d).ramp.colors[1].stop.at-0.2).abs()<0.0001);
     assert_eq!(d.editor.doc().layers.len(),2);
 }
+#[test]
+fn proof_gesture_follows_centroid_across_contact_changes_and_undoes_once(){
+    let mut d=desk();
+    assert!(d.gradient_command(101));
+    for i in 1..=5{let _=d.run(Duration::from_millis(i*16));}
+    let panel=|d:&Desk|d.gradient.panel.as_ref().unwrap().value.recipe.spec.clone();
+    let initial=panel(&d);
+    let r=d.gradient.panel.as_ref().unwrap().proof_rect();
+    let scale=r.width()/96.;
+    let c=r.center();
+    let map=|d:&mut Desk,id,phase,p:Pos2|{
+        let xy=pos2(p.x*d.ppp,p.y*d.ppp);
+        d.pointer(packet(id,Source::Finger,phase,xy));
+        assert!(d.input.ui.is_none());
+    };
+    map(&mut d,41,Phase::Down,c-vec2(22.,0.));
+    map(&mut d,78,Phase::Down,c+vec2(22.,0.));
+    map(&mut d,78,Phase::Move,c+vec2(0.,44.));
+    map(&mut d,41,Phase::Move,c-vec2(0.,44.));
+    let _=d.run(Duration::from_millis(96));
+    let turn=panel(&d);
+    let pivot=Point{x:48.,y:32.};
+    let uv=initial.uv(pivot).unwrap();
+    assert!(turn.location(uv[0],uv[1]).distance(pivot)<0.001);
+    assert!((turn.start.distance(turn.end)-2.*initial.start.distance(initial.end)).abs()<0.001);
+    assert!((turn.angle()+90.).abs()<0.001);
+    map(&mut d,41,Phase::Up,c-vec2(0.,44.));
+    let shift=vec2(13.,-7.);
+    map(&mut d,78,Phase::Move,c+vec2(0.,44.)+shift);
+    let _=d.run(Duration::from_millis(112));
+    let moved=panel(&d);
+    let delta=shift/scale;
+    assert!(moved.start.distance(turn.start.translated(delta.x as f64,delta.y as f64))<0.001);
+    assert_eq!(d.gradient.panel.as_ref().unwrap().undo_len(),0);
+    map(&mut d,78,Phase::Up,c+vec2(0.,44.)+shift);
+    let _=d.run(Duration::from_millis(128));
+    assert_eq!(d.gradient.panel.as_ref().unwrap().undo_len(),1);
+    assert!(d.gradient_history(false));assert!(panel(&d)==initial);
+    assert!(d.gradient_history(true));assert!(panel(&d)==moved);
+    for blur in [false,true]{
+        map(&mut d,89,Phase::Down,c);
+        map(&mut d,89,Phase::Move,c+shift);
+        assert!(panel(&d)!=moved);
+        if blur{d.interrupt();}else{map(&mut d,89,Phase::Cancel,c+shift);}
+        assert!(panel(&d)==moved);
+    }
+    assert!(!d.editor.can_undo());
+}

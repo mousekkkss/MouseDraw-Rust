@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, mds, gallery, ui]
+        options: [ink, mds, gallery, ui, psd]
         default: ink
 permissions:
   contents: read
@@ -159,5 +159,38 @@ jobs:
           path: |
             environment.txt
             gallery-report.json
+          if-no-files-found: error
+          retention-days: 5
+  psd:
+    if: inputs.suite == 'psd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify public inputs and log the runner
+        run: |
+          python3 tools/public_tree.py
+          {
+            echo "Generated layers and temporary files. No user projects or real devices."
+            git rev-parse HEAD
+            rustc -Vv
+            lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
+          } > environment.txt
+      - name: Measure PSD memory, save and reload in release mode
+        run: |
+          cargo run --locked --release -p mousedraw-psd --example bench_psd
+          test -s psd-report.json
+          python3 -m json.tool psd-report.json >/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-psd
+          path: |
+            environment.txt
+            psd-report.json
           if-no-files-found: error
           retention-days: 5

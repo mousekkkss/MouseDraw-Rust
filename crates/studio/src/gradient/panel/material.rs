@@ -146,6 +146,7 @@ impl Panel{
         let size=d.editor.doc().dimensions();
         let (dst,res)=controls::show_image(&mut board,self.overlay.image.as_ref(),size,frame.height());
         if pattern&&self.mode!=Mode::Original{
+            self.frame_for_pattern(dst,size[0]);
             self.control.drag_image(&mut board,dst,&res,&mut self.value.recipe.spec,size[0],true,self.material.show_grid);
         }else if !pattern&&(self.material.picker||ui.input(|i|i.modifiers.alt)||self.mode==Mode::Original){
             if res.hovered(){ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);}
@@ -158,7 +159,7 @@ impl Panel{
             }
         }
         let note=cell(side.left(),side.bottom()-23.,side.width()-90.,22.);
-        label(ui,note,if pattern{"拖动定位，调整缩放和旋转"}else{"按住 Alt 点画面取色"},11.8,widgets::color(ui).sub);
+        label(ui,note,if pattern{"拖动定位，双指缩放和旋转"}else{"按住 Alt 点画面取色"},11.8,widgets::color(ui).sub);
         crate::dock::chrome::end(ui,cell(side.right()-96.,note.top(),96.,22.),&format!("{} × {} px",size[0],size[1]),11.6,widgets::color(ui).sub);
     }
     pub(super) fn material_body(&mut self,ui:&mut Ui,d:&mut Desk,r:Rect,files:&mut Files){

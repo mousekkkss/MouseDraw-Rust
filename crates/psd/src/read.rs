@@ -479,14 +479,18 @@ fn merged<R:Read+Seek>(
     let mut flat=Layer::empty(1,"合成图");
     let mut planes=vec![Tiles::default();extra];
     let rect=head.rectangle();
-    channels::image(r,head,if need{0}else{first},b,|index,y,line,b|{
+    // A marked composite stores RGB pre-blended with white. Unmarked
+    // composites and the actual layer data retain their hidden straight RGB.
+    let white_matte=need&&has_alpha&&s.matte;
+    let initial=if white_matte{[ONE,ONE,ONE,0]}else{[0;4]};
+    channels::image(r,head,if need{0}else{first},white_matte,b,|index,y,line,b|{
         if index>=first{
             let mut p=Plane{pixels:&mut planes[index-first],channel:3,blank:0,rect,head};
             p.apply(y,Some(line),b)?;
         }else if need{
             let channel=if index<head.colors(){index}else{3};
-            let mut p=Plane{pixels:&mut flat.pixels,channel,blank:0,rect,head};
-            p.apply(y,Some(line),b)?;
+            let mut p=Plane{pixels:&mut flat.pixels,channel,blank:initial[channel],rect,head};
+            p.apply_with(y,Some(line),initial,b)?;
         }
         Ok(())
     })?;
@@ -494,26 +498,33 @@ fn merged<R:Read+Seek>(
         if !has_alpha{
             let mut a=Plane{pixels:&mut flat.pixels,channel:3,blank:0,rect,head};
             for y in 0..head.height{if y%32==0{b.ctx.checkpoint()?;}a.apply(y,None,b)?;}
-        }else if s.matte{
-            for y in 0..head.height{
-                if y%32==0{b.ctx.checkpoint()?;}
-                let mut x=0;
-                while x<head.width{
-                    let n=tiles::span(x,head.width);
-                    if flat.pixels.tile(tiles::coord(x,y)).is_some(){
-                        for p in flat.pixels.row_mut(x,y,head.width){
-                            let a=u32::from(p[3]);
-                            if a==0{p[..3].fill(0);}else if a<65535{
-                                for v in &mut p[..3]{
-                                    *v=((u32::from(*v).saturating_sub(65535-a)*65535+a/2)/a) as u16;
-                                    if head.stride()==1{*v=word(byte(*v));}
-                                }
+        }else if white_matte{
+            // Process complete pages, including the padding outside the image.
+            // Padding starts out transparent white and must become clear.
+            let memory=flat.pixels.len()*size_of::<[u32;2]>();
+            b.claim(memory)?;
+            let mut keys=Vec::with_capacity(flat.pixels.len());
+            keys.extend(flat.pixels.iter().map(|(key,_)|key));
+            for key@[cx,cy] in keys{
+                b.ctx.checkpoint()?;
+                let (x0,y0)=(cx*tiles::EDGE,cy*tiles::EDGE);
+                let mut used=false;
+                for y in y0..y0+tiles::EDGE{
+                    for p in flat.pixels.row_mut(x0,y,x0+tiles::EDGE){
+                        let a=u32::from(p[3]);
+                        if a==0{*p=[0;4];continue;}
+                        used=true;
+                        if a<65535{
+                            for v in &mut p[..3]{
+                                *v=((u32::from(*v).saturating_sub(65535-a)*65535+a/2)/a) as u16;
+                                if head.stride()==1{*v=word(byte(*v));}
                             }
                         }
                     }
-                    x+=n as u32;
                 }
+                if !used{flat.pixels.set(key,None);b.free+=tiles::BYTES+512;}
             }
+            b.free+=memory;
         }
         doc.layers.push(flat);
         doc.active=1;

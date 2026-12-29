@@ -157,8 +157,18 @@ impl Desk{
         self.context.request_repaint();true
     }
     pub fn gradient_interrupt(&mut self){
+        if let Some(panel)=&mut self.gradient.panel{panel.cancel_pattern_gesture();}
         self.gradient.drag=None;self.gradient.overlay.clear();
         self.gradient.handles=None;self.gradient.adjustment=None;self.gradient.bypass=None;
+    }
+    pub fn gradient_touch(&mut self,p:Pointer,pos:Pos2)->bool{
+        if self.input.ui.is_some()||self.materials.modal()||self.patterns.modal()||self.context.memory(|m|m.any_popup_open()){return false;}
+        if let Some(panel)=&mut self.gradient.panel&&panel.touch_pattern(p,pos){
+            self.timing.control();
+            self.context.request_repaint();
+            return true;
+        }
+        false
     }
     pub fn gradient_cancel(&mut self)->bool{
         if self.materials.modal()||self.patterns.modal(){return false;}

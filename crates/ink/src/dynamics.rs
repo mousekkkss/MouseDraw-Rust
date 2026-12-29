@@ -364,7 +364,7 @@ impl Brush {
             * shape
             * d.velocity_size.factor(s.speed)
             * (self.taper_minimum + (1.0 - self.taper_minimum) * taper))
-            .clamp(if self.keep_point { 1.0 } else { 0.36 }, 4100.0);
+            .clamp(if self.keep_point { 1.0 } else if self.classic_random { 0.38 } else { 0.36 }, 4100.0);
         let response = if self.pressure_opacity {
             d.flow.sample(p)
         } else {

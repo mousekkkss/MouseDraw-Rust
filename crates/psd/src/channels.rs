@@ -52,16 +52,19 @@ pub(super) fn plane<R:Read+Seek>(
     emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
 )->Res<()>{
     let compression=r.u16()?;
-    if compression==1{return rle::decode(r,head,rect,[0,1],blank,b,emit);}
+    if compression==1{
+        let defaults=blank.map_or(rle::Defaults::Full,rle::Defaults::Value);
+        return rle::decode(r,head,rect,[0,1],defaults,b,emit);
+    }
     decode_data(r,head,rect,1,compression,b,emit)
 }
 pub(super) fn image<R:Read+Seek>(
-    r:&mut Input<R>,head:Header,first:usize,b:&mut Budget<'_>,
+    r:&mut Input<R>,head:Header,first:usize,white_matte:bool,b:&mut Budget<'_>,
     mut emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
 )->Res<()>{
     let count=head.channels;
     let rect=head.rectangle();
-    if first==0{return decode(r,head,rect,count,b,emit);}
+    if first==0&&!white_matte{return decode(r,head,rect,count,b,emit);}
     if first>count{return Err(BAD.into());}
     let compression=r.u16()?;
     match compression{
@@ -69,7 +72,10 @@ pub(super) fn image<R:Read+Seek>(
             r.skip(u64::from(rect.w)*u64::from(rect.h)*first as u64*head.stride()as u64)?;
             decode_data(r,head,rect,count-first,compression,b,|c,y,line,b|emit(c+first,y,line,b))
         }
-        1=>rle::decode(r,head,rect,[first,count],Some(0),b,emit),
+        1=>{
+            let defaults=if white_matte{rle::Defaults::WhiteMatte}else{rle::Defaults::Value(0)};
+            rle::decode(r,head,rect,[first,count],defaults,b,emit)
+        }
         _=>decode_data(r,head,rect,count,compression,b,|c,y,line,b|{
             if c>=first{emit(c,y,line,b)}else{Ok(())}
         })
@@ -80,7 +86,7 @@ pub(super) fn decode_data<R:Read+Seek>(
     mut emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
 )->Res<()>{
     if rect.empty(){return Ok(());}
-    if compression==1{return rle::decode(r,head,rect,[0,count],None,b,emit);}
+    if compression==1{return rle::decode(r,head,rect,[0,count],rle::Defaults::Full,b,emit);}
     let stride=head.stride();
     let width=rect.w as usize*stride;
     let lines=rect.h as usize*count;
@@ -100,7 +106,7 @@ pub(super) fn decode_data<R:Read+Seek>(
         2|3=>{
             let mut n=0;
             let mut quota=width as u64*lines as u64+65536;
-            let mut consumed=0;
+            let mut consumed=0u64;
             while n<lines{
                 // Require a complete zlib trailer. Some readers report EOF
                 // after all rows even when the stream checksum was truncated.
@@ -159,6 +165,9 @@ pub(super) struct Plane<'a>{
 }
 impl Plane<'_>{
     pub fn apply(&mut self,y:u32,line:Option<&[u8]>,b:&mut Budget<'_>)->Res<()>{
+        self.apply_with(y,line,[0,0,0,self.blank],b)
+    }
+    pub fn apply_with(&mut self,y:u32,line:Option<&[u8]>,initial:Color,b:&mut Budget<'_>)->Res<()>{
         let absolute=i64::from(self.rect.y)+i64::from(y);
         if !(0..i64::from(self.head.height)).contains(&absolute){return Ok(());}
         let y=absolute as u32;
@@ -183,7 +192,7 @@ impl Plane<'_>{
                 if (line.is_none()||repeated.is_none())&&(0..n).all(|i|at(i)==self.blank){x+=n as u32;continue;}
                 b.claim(tiles::BYTES+512)?;
             }
-            let result=self.pixels.row_mut_with(x,y,end,[0,0,0,self.blank]);
+            let result=self.pixels.row_mut_with(x,y,end,initial);
             for (i,p) in result.iter_mut().enumerate(){
                 let v=at(i);
                 if self.head.grayscale&&self.channel==0{p[..3].fill(v);}

@@ -14,8 +14,13 @@ fn repeat(out:&mut Vec<u8>,bytes:usize,v:u8){
 fn uniform(h:Header,v:u16)->Option<u8>{
     if h.stride()==1{Some(byte(v))}else{v.is_multiple_of(257).then_some(v as u8)}
 }
+pub(super) enum Defaults{
+    Full,
+    Value(u16),
+    WhiteMatte,
+}
 pub(super) fn decode<R:Read+Seek>(
-    r:&mut Input<R>,head:Header,rect:Bounds,counts:[usize;2],blank:Option<u16>,b:&mut Budget<'_>,
+    r:&mut Input<R>,head:Header,rect:Bounds,counts:[usize;2],defaults:Defaults,b:&mut Budget<'_>,
     mut emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
 )->Res<()>{
     let [first,count]=counts;
@@ -44,7 +49,16 @@ pub(super) fn decode<R:Read+Seek>(
     b.charge(total-offset)?;
     let mut row=vec![0u8;width];
     let mut canonical=Vec::with_capacity(width.div_ceil(128)*2+2);
-    if let Some(v)=blank.and_then(|v|uniform(head,v)){repeat(&mut canonical,width,v);}
+    let mut white=vec![];
+    match defaults{
+        Defaults::Full=>{},
+        Defaults::Value(v)=>if let Some(v)=uniform(head,v){repeat(&mut canonical,width,v);},
+        Defaults::WhiteMatte=>{
+            repeat(&mut canonical,width,0);
+            repeat(&mut white,width,255);
+        }
+    }
+    let white_rows=if white.is_empty(){0}else{head.colors()*height};
     let mut encoded=Vec::with_capacity(max);
     for (row_index,n) in lengths.into_iter().enumerate(){
         let i=row_index+skip;
@@ -53,7 +67,8 @@ pub(super) fn decode<R:Read+Seek>(
         r.exact(&mut encoded)?;
         // Byte equality proves both the value and the exact row length.
         // Other valid packet choices are always fully checked and decoded.
-        if encoded==canonical{continue;}
+        let expected=if i<white_rows{white.as_slice()}else{canonical.as_slice()};
+        if encoded.as_slice()==expected{continue;}
         b.left=b.left.checked_sub(width as u64).ok_or(LIMIT)?;
         unpack(&encoded,&mut row)?;
         emit(i/height,(i%height)as u32,&row,b)?;

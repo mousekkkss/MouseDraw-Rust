@@ -4,6 +4,7 @@ mod contracts;
 mod mirrored;
 mod modes;
 mod replay;
+mod response;
 
 const W: usize = 83;
 const H: usize = 43;

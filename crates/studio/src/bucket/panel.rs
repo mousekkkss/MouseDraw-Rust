@@ -11,8 +11,9 @@ fn choose<T:PartialEq+Copy>(ui:&mut Ui,key:&str,value:&mut T,choices:&[T],name:i
     });
 }
 fn opacity(ui:&mut Ui,opt:&mut Options){
-    let mut n=f64::from(opt.opacity)/655.35;
-    if ui.add(egui::Slider::new(&mut n,0.0..=100.).text("不透明度").suffix("%")).changed(){opt.opacity=(n*655.35).round() as u16;}
+    let old=(i32::from(opt.opacity)*100+32767)/65535;
+    let n=settings::integral(ui,"不透明度",old,(0,100),"%",Some(172.));
+    if n!=old{opt.opacity=((n*65535+50)/100) as u16;}
 }
 fn heading(ui:&mut Ui,title:&str){workbench::divider(ui,title);}
 fn button(ui:&mut Ui,icon:Icon,label:&str)->bool{
@@ -24,23 +25,24 @@ impl Desk{
     pub fn bucket_options(&mut self,ui:&mut Ui){
         let o=&mut self.bucket.settings.options;
         let before=*o;
-        choose(ui,"bucket-mode",&mut o.mode,Mode::ALL,Mode::name,86.);
         let open=button(ui,Icon::SlidersHorizontal,"填充设置");
-        let prev=ui.spacing().slider_width;
-        ui.spacing_mut().slider_width=68.;
+        choose(ui,"bucket-mode",&mut o.mode,Mode::ALL,Mode::name,86.);
         if o.mode!=Mode::Lasso{
             choose(ui,"bucket-source",&mut o.reference,Reference::ALL,Reference::name,109.);
             if o.mode==Mode::Missed{ui.label("直径");ui.add(egui::DragValue::new(&mut o.diameter).range(1..=1200).suffix(" px"));}
             if o.mode==Mode::Point{
-                ui.label("容差");ui.add(egui::DragValue::new(&mut o.tolerance).range(0..=255));
+                o.tolerance=settings::integral(ui,"容差",o.tolerance.into(),(0,255),"",Some(143.))as u8;
                 ui.checkbox(&mut o.contiguous,"连续");
             }else{choose(ui,"bucket-match",&mut o.target,Target::ALL,Target::name,120.);}
         }
         opacity(ui,o);
         if o.gaps(){ui.label("闭隙");ui.add(egui::DragValue::new(&mut o.gap).range(0..=64).suffix(" px"));}
-        ui.label("扩缩");ui.add(egui::DragValue::new(&mut o.scale).range(-128..=128).suffix(" px"));
-        ui.checkbox(&mut o.aa,"抗锯齿");
-        ui.spacing_mut().slider_width=prev;
+        ui.label("缩放");ui.add(egui::DragValue::new(&mut o.scale).range(-128..=128).suffix(" px"));
+        ui.checkbox(&mut o.aa,"消除锯齿");
+        choose(ui,"bucket-paint",&mut o.ink,Ink::ALL,Ink::name,92.);
+        if o.ink==Ink::Custom{
+            ui.color_edit_button_srgb(&mut o.custom).on_hover_text("指定填充色");
+        }
         if *o!=before{self.context.request_repaint();}
         if open{self.open_bucket_settings();}
     }
@@ -83,7 +85,7 @@ impl LayoutPlan{
     }
 }
 impl Dialog{
-    fn inspector(&mut self,d:&Desk,ui:&mut Ui,plan:LayoutPlan){
+    fn inspector(&mut self,d:&Desk,ui:&mut Ui,plan:LayoutPlan)->bool{
         let r=ui.max_rect();
         let gap=if plan.short{6.}else{10.};
         let toolbar=if plan.stacked{42.}else{38.};
@@ -107,25 +109,25 @@ impl Dialog{
             0=>Tab::Region,1 if !lasso=>Tab::Source,_=>Tab::Paint,
         };
         let scroll=Rect::from_min_max(pos2(r.left()+1.,tabs.bottom()+gap),r.max-vec2(5.,0.));
-        if !scroll.is_positive(){return;}
+        if !scroll.is_positive(){return false;}
         let mut columns=section(ui,"fill-scroll",scroll);
         columns.spacing_mut().item_spacing=vec2(if plan.slim{5.}else{9.},gap);
         columns.spacing_mut().interact_size.y=38.;
         egui::ScrollArea::vertical().id_salt(("bucket-parameters",self.tab as u8,*mode as u8))
             .min_scrolled_height(12.).auto_shrink([false,false]).show(&mut columns,|ui|{
                 match self.tab{
-                    Tab::Region=>settings::region(ui,&mut self.settings.options),
+                    Tab::Region=>{settings::region(ui,&mut self.settings.options);false},
                     Tab::Source=>self.references(ui,d),
-                    Tab::Paint=>settings::ink(ui,d,&mut self.settings.options),
+                    Tab::Paint=>{settings::ink(ui,d,&mut self.settings.options);false},
                 }
-            });
+            }).inner
     }
     pub(super) fn show(&mut self,d:&Desk,ctx:&Context)->Option<bool>{
         let c=crate::dock::chrome::Chrome::from_visuals(&ctx.style().visuals);
         let plan=LayoutPlan::new(ctx.screen_rect().size());
         let old=self.settings.options;
         let old_preset=self.preset;
-        let old_refs=self.refs.clone();
+        let mut refs_changed=false;
         let result=egui::Modal::new("bucket-dialog".into())
             .frame(workbench::surface(c)).show(ctx,|ui|{
             workbench::skin(ui);
@@ -138,7 +140,7 @@ impl Dialog{
             let mut preview=section(ui,"bucket-preview",demo);
             self.demo(d,&mut preview,demo);
             let mut inspector=section(ui,"bucket-controls",options);
-            self.inspector(d,&mut inspector,plan);
+            refs_changed=self.inspector(d,&mut inspector,plan);
             let mut presets=foot.shrink2(vec2(if plan.slim{12.}else{20.},3.));
             let mut commit=presets;
             if plan.split_footer{
@@ -167,7 +169,7 @@ impl Dialog{
             #[cfg(test)] {self.bounds=[r,heading,demo,options,foot,cancel.rect,apply.rect];}
             if cancel.clicked()||close{Some(false)}else if apply.clicked(){Some(true)}else{None}
         });
-        if self.settings.options!=old||self.refs!=old_refs{
+        if self.settings.options!=old||refs_changed{
             if self.preset==old_preset{self.preset=None;}
             if old.mode!=self.settings.options.mode{self.preview.reset(self.settings.options.mode);}
             else{self.preview.invalidate(d.now+0.065);}

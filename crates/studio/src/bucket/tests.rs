@@ -43,6 +43,26 @@ fn local_fill_is_one_edit_and_cancel_and_plane_changes_never_publish(){
     assert!(d.editor.undo());assert_eq!(d.editor.revision(),before);
 }
 #[test]
+fn replace_all_uses_only_the_seed_without_recording_a_drag(){
+    let mut d=desk();
+    let center=d.view.rect.center();
+    d.bucket.settings.options.contiguous=false;
+    d.bucket.settings.options.multi=true;
+    assert!(d.bucket_pointer(pen(Phase::Down),center));
+    let first=d.bucket.drag.as_ref().unwrap().request.points[0];
+    for i in 1..=64{
+        assert!(d.bucket_pointer(pen(Phase::Move),center+vec2(i as f32,5.)));
+    }
+    assert_eq!(d.bucket.drag.as_ref().unwrap().request.points,[first]);
+    assert!(d.bucket_cancel());
+    assert!(!d.edits.busy()&&!d.editor.can_undo());
+    d.bucket.settings.options.contiguous=true;
+    assert!(d.bucket_pointer(pen(Phase::Down),center));
+    assert!(d.bucket_pointer(pen(Phase::Move),center+vec2(30.,5.)));
+    assert_eq!(d.bucket.drag.as_ref().unwrap().request.points.len(),2);
+    assert!(d.bucket_cancel());
+}
+#[test]
 fn pressure_and_mode_are_frozen_and_the_second_finger_navigates(){
     let mut d=desk();
     d.bucket.settings.options.mode=Mode::Missed;

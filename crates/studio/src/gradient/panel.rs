@@ -7,6 +7,7 @@ use strips::Cache;
 mod bank;
 mod material;
 mod layout;
+mod touch;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(super)enum Page{Stops,Shape,Layer}
@@ -29,6 +30,7 @@ pub(super)struct Panel{
     page:Page,control:Controls,
     start:Value,last:Value,before:Vec<Value>,after:Vec<Value>,
     tracking:bool,mode:Mode,overlay:Overlay,dirty:bool,
+    touch:Option<touch::Touch>,pattern_rect:Option<(Rect,u32)>,
     decode:Option<Ticket<Pattern>>,choosing:Option<u64>,
     bank:bank::Choice,material:material::State,
     #[cfg(test)]pub bounds:[Rect;4],
@@ -40,7 +42,7 @@ impl Panel{
         if let Some(node)=d.gradient.focus{control.focus(node);}
         Self{target:Target::new(d),last:value.clone(),start:value.clone(),value,configure,
             page,control,before:vec![],after:vec![],tracking:false,
-            mode:Mode::Composite,overlay:Default::default(),dirty:true,
+            mode:Mode::Composite,overlay:Default::default(),dirty:true,touch:None,pattern_rect:None,
             decode:None,choosing:None,bank:Default::default(),material:Default::default(),
             #[cfg(test)]bounds:[Rect::NOTHING;4]}
     }
@@ -52,6 +54,7 @@ impl Panel{
         self.value.recipe.spec.clone().validate()
     }
     pub fn reset_graphics(&mut self){
+        self.cancel_pattern_gesture();self.pattern_rect=None;
         self.overlay.clear();self.material.clear();self.dirty=true;self.tracking=false;
     }
     pub fn read_pattern(&mut self,d:&Desk)->Result<()>{
@@ -103,10 +106,11 @@ impl Panel{
                 self.overlay.request_mode(d,self.value.recipe.clone(),self.value.source.clone(),self.mode);
                 self.dirty=false;
             }
-            self.overlay.update(d,!self.tracking);
+            self.overlay.update(d,!self.tracking&&self.touch.is_none());
         }
     }
     fn update(&mut self,down:bool,d:&Desk){
+        if self.touch.is_some(){return;}
         if self.value!=self.last{
             if !self.tracking{
                 if self.before.len()>=64{self.before.remove(0);}
@@ -123,6 +127,7 @@ impl Panel{
         }
     }
     pub fn history(&mut self,redo:bool){
+        if self.touch.is_some(){self.cancel_pattern_gesture();return;}
         let (from,to)=if redo{(&mut self.after,&mut self.before)}else{(&mut self.before,&mut self.after)};
         if let Some(v)=from.pop(){
             to.push(std::mem::replace(&mut self.value,v));self.restored();
@@ -167,6 +172,8 @@ pub(super)fn initial_pattern()->Pattern{crate::patterns::builtins()[2].clone()}
         if name=="gradient-range"{self.page=Page::Shape;}
         self.last=self.value.clone();
     }
+    pub(super)fn proof_rect(&self)->Rect{self.pattern_rect.unwrap().0}
+    pub(super)fn undo_len(&self)->usize{self.before.len()}
     pub(super)fn ready(&self)->Result<bool>{
         if self.page==Page::Stops{return Ok(true);}
         if !self.overlay.error.is_empty(){return Err(self.overlay.error.clone());}

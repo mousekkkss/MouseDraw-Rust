@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn white_matte_is_implicit_only_in_the_marked_composite(){
+    let ctx=Context::standalone();
+    for (f,depth) in [(Format::Psd,Depth::Eight),(Format::Psb,Depth::Sixteen)]{
+        let mut d=Document::new(4096,2049,depth).unwrap();
+        d.paper=None;
+        let hidden=[word(49),word(27),word(18),0];
+        let colored=[0,ONE,0,word(62)];
+        let p=&mut d.active_mut().pixels;
+        p.row_mut(0,0,4096)[0]=[ONE;4];
+        p.row_mut(1024,256,4096)[0]=hidden;
+        p.row_mut(4095,2048,4096)[0]=colored;
+        let mut out=Cursor::new(Vec::new());
+        write(&mut out,&d,f,8<<20,&ctx).unwrap();
+        let bytes=out.into_inner();
+        let layers=read(Cursor::new(&bytes),Mode::Layers,6<<20,&ctx).unwrap().doc;
+        assert_eq!(layers.active_layer().pixels.pixel(1024,256),hidden);
+        let merged=read(Cursor::new(&bytes),Mode::Merged,6<<20,&ctx).unwrap().doc;
+        let flat=&merged.active_layer().pixels;
+        assert_eq!(flat.len(),2);
+        assert_eq!(flat.pixel(0,0),[ONE;4]);
+        assert_eq!(flat.pixel(1,0),[0;4]);
+        assert_eq!(flat.pixel(1024,256),[0;4]);
+        assert_eq!(flat.pixel(4095,2048),colored);
+        assert_eq!(flat.pixel(4095,2049),[0;4]);
+    }
+    let mut d=Document::new(256,2,Depth::Eight).unwrap();
+    d.paper=None;
+    d.active_mut().pixels.row_mut(0,0,256)[0]=[0,ONE,0,word(34)];
+    let mut bytes=encode(&d,Format::Psd);
+    let tag=bytes.windows(8).position(|s|s==b"8BIMMtrn").unwrap()+4;
+    bytes[tag..tag+4].copy_from_slice(b"ZZZZ");
+    let straight=decode(&bytes,Mode::Merged);
+    let p=&straight.active_layer().pixels;
+    assert_eq!(p.pixel(0,0),[word(221),ONE,word(221),word(34)]);
+    assert_eq!(p.pixel(255,1),[ONE,ONE,ONE,0]);
+}
+
+#[test]
 fn large_paper_distant_corners_and_auxiliary_alpha_fit_in_a_sparse_workset(){
     for (f,depth) in [(Format::Psd,Depth::Eight),(Format::Psb,Depth::Sixteen)]{
         let ctx=Context::standalone();
@@ -92,7 +130,7 @@ fn skipping_the_flattened_preview_never_hides_a_missing_extra_plane(){
             let mut r=Input::new(Cursor::new(&image)).unwrap();
             let mut b=Budget::new(CAP,&ctx).unwrap();
             let mut calls=0;
-            let res=channels::image(&mut r,h,4,&mut b,|c,y,data,_|{
+            let res=channels::image(&mut r,h,4,false,&mut b,|c,y,data,_|{
                 assert_eq!((c,y),(4,0));assert_eq!(data,&[7;4]);calls+=1;Ok(())
             });
             assert_eq!(res.is_err(),truncated);

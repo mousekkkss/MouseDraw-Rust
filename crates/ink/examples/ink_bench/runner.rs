@@ -30,10 +30,13 @@ impl Trial {
         let p = self.points[id];
         assert_eq!(p.time_us, id as u64 * INTERVAL_US);
         if id == SAMPLES - 1 {
-            // These presets have no center scatter and cap the stroke at
-            // the raw contact. The filter is consumed by the release API.
-            let last = emitted.last().expect("missing release");
-            assert_eq!([last.x, last.y], [p.x, p.y], "filtered release");
+            // A physical lift consumes all sensor channels. With a spaced
+            // head the remaining distance may be shorter than one pitch.
+            assert_eq!(probe, Some(p), "missing or filtered release");
+            if self.brush.continuous(self.tool) {
+                let last = emitted.last().expect("missing continuous endpoint");
+                assert_eq!([last.x, last.y], [p.x, p.y], "filtered endpoint");
+            }
             return;
         }
         if id == 0 {
@@ -65,9 +68,9 @@ impl Trial {
             self.accepted(id, &dabs, stroke.predict(1));
             expected.extend(dabs);
         }
-        let tail = stroke.finish_at(self.points[SAMPLES - 1], &mut field);
-        self.accepted(SAMPLES - 1, &tail, None);
-        expected.extend(tail);
+        let first = expected.len();
+        let up = stroke.finish_at_into(self.points[SAMPLES - 1], &mut field, &mut expected);
+        self.accepted(SAMPLES - 1, &expected[first..], up);
         (field, expected)
     }
 
@@ -100,9 +103,9 @@ impl Trial {
         }
         let first = output.len();
         let start = Instant::now();
-        sampler.finish_at_into(self.points[SAMPLES - 1], &mut output);
+        let up = sampler.finish_sample_into(self.points[SAMPLES - 1], &mut output);
         let lift = elapsed_ns(start);
-        self.accepted(SAMPLES - 1, &output[first..], None);
+        self.accepted(SAMPLES - 1, &output[first..], up);
         count += 1;
         data.push("preview_lift", lift);
         data.push("preview_trace", total + lift);
@@ -142,9 +145,9 @@ impl Trial {
         }
         let first = output.len();
         let start = Instant::now();
-        output.extend(pen.finish_at(self.points[SAMPLES - 1], field));
+        let up = pen.finish_at_into(self.points[SAMPLES - 1], field, &mut output);
         let lift = elapsed_ns(start);
-        self.accepted(SAMPLES - 1, &output[first..], None);
+        self.accepted(SAMPLES - 1, &output[first..], up);
         count += 1;
         data.push("raster_lift", lift);
         data.push("raster_trace", total + lift);

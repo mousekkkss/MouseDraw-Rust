@@ -336,6 +336,7 @@ impl Desk {
             if !self.page_pointer(p,pos){self.send_ui_pointer(p,pos);}
             return;
         }
+        if self.gradient.modal()&&self.gradient_touch(p,pos){return;}
         if self.typography.modal(){
             self.typography.pointer(p,self.ppp);
             self.send_ui_pointer(p,pos);

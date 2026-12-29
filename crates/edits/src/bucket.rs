@@ -75,7 +75,13 @@ impl Options{
     }
     pub fn gaps(&self)->bool{self.enclosed()||self.mode==Mode::Point&&self.contiguous}
     pub fn polygon(&self)->bool{matches!(self.mode,Mode::Lasso|Mode::Enclose)}
-    pub fn tracks(&self)->bool{self.mode!=Mode::Area&&(self.mode!=Mode::Point||self.multi)}
+    pub fn tracks(&self)->bool{
+        match self.mode{
+            Mode::Point=>self.contiguous&&self.multi,
+            Mode::Area=>false,
+            _=>true,
+        }
+    }
     pub fn pigment(&self,front:Color,back:Color)->Color{
         match self.ink{Ink::Fg=>front,Ink::Bg=>back,Ink::Erase=>CLEAR,Ink::Custom=>rgb(self.custom)}
     }

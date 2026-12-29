@@ -48,10 +48,57 @@ fn choice<T:Copy+PartialEq>(ui:&mut Ui,title:&str,key:&str,value:&mut T,items:&[
     choose(&mut row,key,value,items,name,select.width());
 }
 
+// Bucket distances are whole pixels. Use an integral DragValue all the way
+// through editing, including typed input, instead of rounding every frame.
+fn on_rail(x:f32,rail:Rect,range:(i32,i32))->i32{
+    let t=((x-rail.left())/rail.width().max(1.)).clamp(0.,1.);
+    range.0+(t*(range.1-range.0) as f32).round() as i32
+}
+pub(super) fn integral(ui:&mut Ui,label:&str,mut n:i32,range:(i32,i32),unit:&str,bar:Option<f32>)->i32{
+    let c=widgets::color(ui);
+    let compact=bar.is_some();
+    let height=if compact{ui.spacing().interact_size.y.clamp(28.,40.)}else{38.};
+    let size=vec2(bar.unwrap_or_else(||ui.available_width()).max(126.),height);
+    let (row,_)=ui.allocate_exact_size(size,Sense::hover());
+    let font=if compact{12.}else{13.};
+    let padding=if compact{5.}else{7.};
+    let unit_width=if unit.is_empty(){0.}else{16.};
+    let input_width=if compact{37.}else{50.};
+    let label_width=(label.chars().count()as f32*font+padding)
+        .max(if compact{30.}else if row.width()>=300.{72.}else{63.})
+        .min(row.width()-input_width-unit_width-padding-32.);
+    let right=row.right()-unit_width;
+    let cell=Rect::from_min_max(pos2(right-input_width,row.top()),pos2(right,row.bottom()));
+    let rail=Rect::from_min_max(row.min+vec2(label_width,0.),pos2(cell.left()-padding,row.bottom()));
+    let title=Rect::from_min_max(row.min,pos2(rail.left()-3.,row.bottom()));
+    ui.painter_at(title).text(title.left_center(),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(font),c.sub);
+    let response=ui.interact(rail.expand2(vec2(2.,0.)),ui.make_persistent_id(("fill-range",label)),Sense::click_and_drag());
+    if (response.is_pointer_button_down_on()||response.clicked()||response.dragged())
+        && let Some(point)=response.interact_pointer_pos(){
+        n=on_rail(point.x,rail,range);
+    }
+    let mut input=section(ui,label,cell);
+    input.spacing_mut().button_padding=vec2(3.,2.);
+    input.spacing_mut().interact_size=cell.size();
+    let visual=&mut input.visuals_mut().widgets.inactive;
+    visual.weak_bg_fill=C::TRANSPARENT;
+    visual.bg_stroke=Stroke::NONE;
+    input.painter().rect(Rect::from_center_size(cell.center(),vec2(cell.width(),28.)),3.,c.mist,
+        Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
+    input.add_sized(cell.size(),egui::DragValue::new(&mut n).range(range.0..=range.1).speed(1.).max_decimals(0));
+    if !unit.is_empty(){
+        ui.painter().text(cell.right_center()+vec2(1.,0.),egui::Align2::LEFT_CENTER,unit,egui::FontId::proportional(11.5),c.sub);
+    }
+    let y=rail.center().y;
+    let x=rail.left()+rail.width()*(n-range.0)as f32/(range.1-range.0)as f32;
+    ui.painter().hline(rail.x_range(),y,Stroke::new(2.6,c.edge));
+    ui.painter().hline(rail.left()..=x,y,Stroke::new(2.6,c.accent));
+    widgets::stroke_diamond(ui,pos2(x,y),if compact{6.5}else{8.6},c.accent,
+        if response.hovered(){c.pink}else{c.mist});
+    n
+}
 fn number(ui:&mut Ui,label:&str,n:i32,low:i32,high:i32,unit:&str)->i32{
-    let mut v=n as f32;
-    workbench::slider(ui,label,&mut v,low as f32,high as f32,unit);
-    (v.round() as i32).clamp(low,high)
+    integral(ui,label,n,(low,high),unit,None)
 }
 
 fn tip(ui:&mut Ui,title:&str){
@@ -67,7 +114,8 @@ pub(super) fn region(ui:&mut Ui,o:&mut Options){
         }
         o.tolerance=number(ui,"颜色容差",o.tolerance.into(),0,255,"") as u8;
         if o.mode==Mode::Point{
-            checks(ui,("仅相邻像素",&mut o.contiguous,true),Some(("拖动连续填充",&mut o.multi,true)));
+            let adjacent=o.contiguous;
+            checks(ui,("仅相邻像素",&mut o.contiguous,true),Some(("拖动连续填充",&mut o.multi,adjacent)));
         }
         if o.mode==Mode::Missed{
             o.diameter=number(ui,"补漏笔直径",o.diameter.into(),1,1200,"px") as u16;
@@ -96,29 +144,42 @@ pub(super) fn region(ui:&mut Ui,o:&mut Options){
         else{"正值扩张，负值收缩。沿线稿扩张会在线条最深或最不透明处停止。"});
 }
 impl Dialog{
-    pub(super) fn references(&mut self,ui:&mut Ui,d:&Desk){
+    pub(super) fn references(&mut self,ui:&mut Ui,d:&Desk)->bool{
         let o=&mut self.settings.options;
         let doc=d.editor.doc();
+        let mut changed=false;
         choice(ui,"取样范围","fill-reference",&mut o.reference,Reference::ALL,Reference::name);
         if o.reference==Reference::Layer||o.reference==Reference::Group&&doc.active_layer().parent.is_none(){
             tip(ui,if doc.edit_mask{"仅取样当前蒙版。"}else{"仅取样编辑图层。"});
         }else{
-            tip(ui,&format!("已指定 {} 个参照层。多层取样忽略隐藏图层，未分组时同组取样只读取编辑图层。",self.refs.len()));
+            match o.reference{
+                Reference::Reference if self.refs.is_empty()=>{
+                    ui.colored_label(widgets::color(ui).accent,"请在下方指定可见的参照图层。");
+                }
+                Reference::Reference=>tip(ui,&format!("已指定 {} 项。隐藏或排除的图层不参与取样。",self.refs.len())),
+                Reference::Selected=>tip(ui,&format!("从已选的 {} 项中取样，结果只写入编辑图层。",self.selected.len())),
+                Reference::Group=>tip(ui,"从编辑图层所在组的可见图层中取样。"),
+                _=>tip(ui,"从所有可见图层中取样。可在下方排除特定类型的图层。"),
+            }
             heading(ui,"排除参照");
             checks(ui,("纸张图层",&mut o.skip_paper,true),Some(("草稿图层",&mut o.skip_draft,true)));
             checks(ui,("文字图层",&mut o.skip_text,true),Some(("锁定图层",&mut o.skip_locked,true)));
             checks(ui,("编辑图层",&mut o.skip_active,true),None);
         }
         heading(ui,"矢量线稿");
-        checks(ui,("填到矢量路径",&mut o.vector,true),None);
-        checks(ui,("包含路径",&mut o.include_path,o.vector),None);
+        let enabled=o.vector;
+        checks(ui,("填到矢量路径",&mut o.vector,true),Some(("包含路径",&mut o.include_path,enabled)));
         heading(ui,"指定参照层");
         ui.horizontal_wrapped(|ui|{
-            if ui.button("用已选图层").clicked(){
+            if ui.add_enabled(!self.selected.is_empty(),egui::Button::new("用已选图层")).clicked(){
                 self.refs=self.selected.iter().copied().collect();
                 o.reference=Reference::Reference;
+                changed=true;
             }
-            if ui.add_enabled(!self.refs.is_empty(),egui::Button::new("清空")).clicked(){self.refs.clear();}
+            if ui.add_enabled(!self.refs.is_empty(),egui::Button::new("清空")).clicked(){
+                self.refs.clear();
+                changed=true;
+            }
         });
         let row_height=ui.spacing().interact_size.y+4.;
         egui::ScrollArea::vertical().id_salt("fill-reference-list").max_height(275.).min_scrolled_height(81.).show_rows(ui,row_height,doc.layers.len(),|ui,range|{
@@ -133,12 +194,15 @@ impl Dialog{
                 let shown=if name.chars().count()>limit{format!("{}…",name.chars().take(limit).collect::<String>())}else{name.clone()};
                 let response=ui.add_sized([ui.available_width(),row_height],egui::Checkbox::new(&mut selected,shown));
                 if response.changed(){
-                    if selected{self.refs.insert(l.id);o.reference=Reference::Reference;}
+                    if selected{self.refs.insert(l.id);}
                     else{self.refs.remove(&l.id);}
+                    o.reference=Reference::Reference;
+                    changed=true;
                 }
                 response.on_hover_text(name);
             }
         });
+        changed
     }
 }
 pub(super) fn ink(ui:&mut Ui,d:&Desk,o:&mut Options){
@@ -195,4 +259,21 @@ pub(super) fn ink(ui:&mut Ui,d:&Desk,o:&mut Options){
         else if locked{"已锁定透明度，只会在已有颜色上着色。"}
         else if o.ink==Ink::Erase{"透明色按设定的不透明度擦除像素。"}
         else{"可单独设置填充不透明度。在线稿下方的独立图层铺色，可以保留线条原色。"});
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn drag_rails_reach_whole_pixel_endpoints_and_signed_zero(){
+        let rail=Rect::from_min_size(pos2(75.,50.),vec2(128.,38.));
+        for (range,mid) in [((0,255),128),((-128,128),0),((0,64),32),((1,1200),601)]{
+            assert_eq!(on_rail(-10.,rail,range),range.0);
+            assert_eq!(on_rail(rail.left(),rail,range),range.0);
+            assert_eq!(on_rail(rail.center().x,rail,range),mid);
+            assert_eq!(on_rail(rail.right(),rail,range),range.1);
+            assert_eq!(on_rail(999.,rail,range),range.1);
+        }
+        assert_eq!(on_rail(rail.left()+6.,rail,(0,64)),3);
+    }
 }

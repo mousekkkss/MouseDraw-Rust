@@ -23,7 +23,7 @@ fn start(mode:Mode,example:bool)->Vec<Dot>{
         }).collect(),
         Mode::Lasso=>vec![Dot::at(0.20,0.28),Dot::at(0.67,0.30),Dot::at(0.73,0.62),Dot::at(0.37,0.79)],
         Mode::Point if example=>vec![Dot::at(212./464.,58./334.)],
-        Mode::Missed if example=>vec![Dot::at(0.44,0.37)],
+        Mode::Missed if example=>vec![Dot::at(65./464.,65./334.)],
         _=>vec![Dot::at(0.5,0.5)],
     }
 }
@@ -68,11 +68,24 @@ impl State{
         }
     }
     fn size(&self,doc:&Document)->[u32;2]{if self.example{core::SAMPLE_SIZE}else{doc.dimensions()}}
+    fn samples(&self,o:&Options)->&[Dot]{
+        if o.tracks(){&self.path}else{&self.path[..self.path.len().min(1)]}
+    }
+    fn hints(&self,o:&Options)->&[Dot]{
+        if self.mask||o.mode==Mode::Area{&[]}else{self.samples(o)}
+    }
     fn trace(&mut self,d:&Desk,area:Rect,o:&Options,p:Pointer,eligible:bool)->bool{
         let owner=(p.source,p.id);
         let at=pos2(p.x,p.y)/d.ppp.max(0.01);
         if p.phase==Phase::Down{
-            if !eligible||self.previous.is_some()||!area.contains(at)||p.buttons&6!=0||o.mode==Mode::Area{return false;}
+            if !eligible||!area.contains(at)||p.buttons&6!=0||o.mode==Mode::Area{return false;}
+            if let Some(current)=&self.previous{
+                if current.owner.0!=Source::Finger||owner==current.owner{return false;}
+                // A second finger retracts the trial. A real pen may take
+                // over the same surface without keeping the accidental seed.
+                self.interrupt();
+                if !matches!(p.source,Source::Pen|Source::Eraser){return true;}
+            }
             let refresh=self.busy()||self.texture.is_none();
             self.previous=Some(Trial{
                 owner,path:std::mem::take(&mut self.path),texture:self.texture.take(),
@@ -182,10 +195,10 @@ impl Dialog{
         let o=self.settings.options;
         let size=p.size(d.editor.doc());
         let [width,height]=size.map(|n|n as f32);
-        let path=p.path.iter().map(|point|Dot{x:point.x*width,y:point.y*height,pressure:point.pressure}).collect();
+        let path=p.samples(&o).iter().map(|point|Dot{x:point.x*width,y:point.y*height,pressure:point.pressure}).collect();
         let req=Request{size,points:path,options:o,color:pigment(d,&o),mask:false};
         let visible=if p.example||o.mode==Mode::Lasso{Options::default()}else{o};
-        let refs=if p.example{BTreeSet::new()}else{self.refs.clone()};
+        let refs=if !p.example&&visible.reference==Reference::Reference{self.refs.clone()}else{BTreeSet::new()};
         let key=Key{example:p.example,reference:visible.reference,refs,
             exclusions:[visible.vector,visible.skip_paper,visible.skip_draft,visible.skip_locked,visible.skip_text,visible.skip_active]};
         let cache=p.sheet.as_ref().filter(|s|s.key==key).map(|s|s.doc.clone());
@@ -264,7 +277,7 @@ impl Dialog{
         }
         if response.hovered()&&o.mode!=Mode::Area{ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);}
         p.input(d,ui,rect,o,&response,self.name.is_none()&&!self.remove);
-        interaction::hints(&painter.with_clip_rect(rect),o,&p.path,scale,
+        interaction::hints(&painter.with_clip_rect(rect),o,p.hints(o),scale,
             |pt|rect.min+vec2(pt.x*rect.width(),pt.y*rect.height()),pigment(d,o));
         if p.busy(){
             let spin=Rect::from_center_size(frame.right_top()+vec2(-17.,17.),Vec2::splat(18.));
@@ -278,6 +291,8 @@ impl Dialog{
             let left=note.left()+if tight{10.}else{13.};
             let top=note.top()+if tight{7.}else{10.};
             let description=if !p.error.is_empty(){&p.error}else{match o.mode{
+                Mode::Point if !o.contiguous=>"点按一种颜色，试填所有符合容差的像素。",
+                Mode::Point if !o.multi=>"点按一个相邻区域试填。",
                 Mode::Point if p.example=>"点按试填，可拖过多个相邻区域。右上方圆环留有 3 px 断口。",
                 Mode::Point=>"点按试填，可拖过多个相邻区域。",
                 Mode::Area=>"按照目标颜色和封闭条件自动匹配参照区域。",
@@ -289,7 +304,8 @@ impl Dialog{
                 o.mode.name(),egui::FontId::proportional(12.5),c.text);
             let label=Rect::from_min_max(pos2(caption.right()+10.,top),note.max-vec2(7.,1.));
             let color=if p.error.is_empty(){c.sub}else{c.accent};
-            note_ui.put(label,egui::Label::new(RichText::new(description).size(12.).color(color)).wrap())
+            let mut message=crate::dock::chrome::section(&mut note_ui,"bucket-tip",label);
+            message.add(egui::Label::new(RichText::new(description).size(12.).color(color)).wrap())
                 .on_hover_text(description);
         }
     }
@@ -309,6 +325,44 @@ mod tests{
         let opt=Options{mode:Mode::Missed,pressure:true,..Default::default()};
         let area=Rect::from_min_size(pos2(40.,25.),vec2(200.,100.));
         (d,State::new(opt.mode),opt,area)
+    }
+    #[test]
+    fn fingers_cannot_leave_an_accidental_seed_when_a_pen_takes_over(){
+        let (d,mut p,o,r)=scene();
+        let saved=p.path.clone();
+        let first=Pointer{id:11,source:Source::Finger,..point(Phase::Down,105.,1.)};
+        let second=Pointer{id:12,x:250.,..first};
+        assert!(p.trace(&d,r,&o,first,true));
+        assert!(p.trace(&d,r,&o,second,true));
+        assert!(p.previous.is_none());
+        assert_eq!(p.path,saved);
+        assert!(!p.trace(&d,r,&o,Pointer{phase:Phase::Up,..first},true));
+        assert!(p.trace(&d,r,&o,first,true));
+        assert!(p.trace(&d,r,&o,point(Phase::Down,215.,0.41),true));
+        assert_eq!(p.path.len(),1);
+        assert_eq!(p.path[0].pressure,d.controls.pressure(0.41));
+        assert!(!p.trace(&d,r,&o,second,true));
+        assert!(p.trace(&d,r,&o,point(Phase::Cancel,225.,0.),true));
+        assert_eq!(p.path,saved);
+    }
+    #[test]
+    fn clean_mask_view_and_inactive_multi_do_not_add_a_gesture_overlay(){
+        let mut state=State::new(Mode::Point);
+        let mut o=Options::default();
+        state.path.push(Dot::at(0.7,0.5));
+        assert_eq!(state.hints(&o).len(),2);
+        state.mask=true;
+        assert!(state.hints(&o).is_empty());
+        assert_eq!(state.samples(&o).len(),2);
+        state.mask=false;
+        o.contiguous=false;
+        assert_eq!(state.hints(&o),&state.path[..1]);
+        o.contiguous=true;
+        o.multi=false;
+        assert_eq!(state.samples(&o),&state.path[..1]);
+        o.mode=Mode::Area;
+        assert!(state.hints(&o).is_empty());
+        assert_eq!(state.samples(&o).len(),1);
     }
     #[test]
     fn same_frame_pressure_and_zero_pressure_lift_keep_the_last_real_width(){

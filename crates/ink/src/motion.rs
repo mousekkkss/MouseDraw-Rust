@@ -15,13 +15,25 @@ pub(crate) struct Motion {
 }
 
 impl Motion {
+    /// A historical packet may be reported both individually and in the next
+    /// coalesced batch. Compare in the same space as the retained contact.
+    /// Keep distinct timestamps, even during a stationary airbrush hold.
+    #[inline]
+    pub fn duplicate(&self, brush: &Brush, point: InkPoint) -> bool {
+        self.latest == Some(Self::sensors(brush, point))
+    }
+
     pub fn sensors(brush: &Brush, point: InkPoint) -> InkPoint {
-        InkPoint {
+        let mut point = InkPoint {
             pressure: brush.fixed_pressure.unwrap_or(point.pressure),
             tilt_x: brush.fixed_tilt_x.unwrap_or(point.tilt_x),
             tilt_y: brush.fixed_tilt_y.unwrap_or(point.tilt_y),
             ..point
+        };
+        if brush.follow_azimuth && (brush.fixed_tilt_x.is_some() || brush.fixed_tilt_y.is_some()) {
+            point.azimuth = point.tilt_y.atan2(point.tilt_x).rem_euclid(std::f32::consts::TAU);
         }
+        point
     }
 
     pub fn filter(
