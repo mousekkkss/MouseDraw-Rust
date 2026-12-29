@@ -1,0 +1,21 @@
+[package]
+name = "mousedraw-output"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-interchange = { path = "../interchange" }
+mousedraw-psd = { path = "../psd" }
+mousedraw-workset = { path = "../workset" }
+image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","webp","tiff"] }
+png = "0.18"
+image-webp = "0.2"
+gif = "0.14"
+flate2 = "1"
+moxcms = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+zip = { version = "2.6", default-features = false }

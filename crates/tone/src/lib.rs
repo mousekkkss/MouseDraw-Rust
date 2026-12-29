@@ -1,6 +1,16 @@
 //! Shared color math for live adjustments and destructive filters. Values and
 //! histogram bins are full straight-alpha words, independent of display depth.
 #![forbid(unsafe_code)]
+mod model;
+mod cube;
+mod program;
+mod legacy;
+#[cfg(test)]
+mod checks;
+pub use model::*;
+pub use cube::*;
+pub use program::Program;
+pub use legacy::legacy;
 use serde::{Deserialize,Serialize};
 pub type Pixel=[u16;4];
 pub const MAX:f64=65535.;

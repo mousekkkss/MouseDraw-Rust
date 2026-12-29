@@ -1,7 +1,9 @@
 //! Ownership rules for auxiliary images. No filter evaluation runs while a
 //! brush stroke is using the document. Clones get separate keys and share pages.
 use crate::{Document,Layer,LayerId};
-use std::collections::BTreeSet;
+use std::{collections::{BTreeSet,VecDeque},sync::{Weak,Arc},cell::RefCell};
+use mousedraw_tone::{Adjustment,Program};
+use crate::{Color,Blend,blend_at,interpolate};
 
 pub const STACK:&str = "mousedraw.fx.stack.v1";
 pub const SOURCE_EDIT:&str = "mousedraw.fx.source-edit.v1";
@@ -14,11 +16,80 @@ pub fn source_key(owner:LayerId)->String {format!("{}source",plane_prefix(owner)
 pub fn mask_key(owner:LayerId,slot:usize)->String {format!("{}mask.{slot}",plane_prefix(owner))}
 pub fn depth_key(owner:LayerId,slot:usize)->String {format!("{}depth.{slot}",plane_prefix(owner))}
 
-fn has_legacy(l:&Layer, field:&str) -> bool {
-    let Some(old)=l.metadata.get(OLD_ROW) else{return false};
-    if !old.contains(field){return false}
-    // Recognized rows are compact when written. Parsing also handles explicit nulls.
-    serde_json::from_str::<serde_json::Value>(old).map_or(true,|row|row.get(field).is_some_and(|x|!x.is_null()))
+#[derive(Clone)]
+struct Memo{
+    token:Weak<str>,
+    old:bool,
+    has_stack:bool,
+    adjustment:bool,
+    program:Option<Arc<Program>>,
+}
+thread_local!{
+    static CACHE:RefCell<VecDeque<Memo>>=const{RefCell::new(VecDeque::new())};
+}
+fn parse(data:&Arc<str>,old:bool)->Memo{
+    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,program:None};
+    if data.len()>8<<20{
+        result.has_stack=old&&data.contains("filterBase");
+        result.adjustment=!old||data.contains("adjustment");
+        return result
+    }
+    let model=if old{
+        let Ok(v)=serde_json::from_str::<serde_json::Value>(data)else{
+            result.has_stack=data.contains("filterBase");result.adjustment=data.contains("adjustment");
+            return result
+        };
+        result.has_stack=!v["filterBase"].is_null();
+        result.adjustment=!v["adjustment"].is_null();
+        if !result.adjustment{return result}
+        mousedraw_tone::legacy(&v["adjustment"]).ok()
+    }else{serde_json::from_str::<Adjustment>(data).ok()};
+    result.program=model.and_then(|a|Program::compile(Arc::new(a)).ok()).map(Arc::new);
+    result
+}
+fn cached(data:&Arc<str>,old:bool)->Memo{
+    CACHE.with(|cache|{
+        let mut store=cache.borrow_mut();
+        if let Some(item)=store.iter().find(|item|item.old==old&&std::ptr::eq(item.token.as_ptr(),Arc::as_ptr(data))){
+            return item.clone()
+        }
+        store.retain(|item|item.token.strong_count()!=0);
+        if store.len()>=24{store.pop_back();}
+        let item=parse(data,old);store.push_front(item.clone());item
+    })
+}
+fn has_legacy(l:&Layer,field:&str)->bool{
+    l.metadata.get(OLD_ROW).is_some_and(|data|{
+        let entry=cached(data,true);
+        if field=="filterBase"{entry.has_stack}else{entry.adjustment}
+    })
+}
+/// Cache identity is weak so a closed project does not keep its auxiliary
+/// images alive. Invalid or unknown recipes continue to show their raster.
+pub fn compiled(l:&Layer)->Option<Arc<Program>>{
+    if let Some(data)=l.metadata.get(ADJUSTMENT){cached(data,false).program}
+    else{l.metadata.get(OLD_ROW).and_then(|data|cached(data,true).program)}
+}
+pub fn set_adjustment(l:&mut Layer,a:&Adjustment)->Result<(),String>{
+    a.validate()?;
+    let data=serde_json::to_string(a).map_err(|e|e.to_string())?;
+    if data.len()>8<<20{return Err("调整图层参数过大".into())}
+    if let Some(old)=l.metadata.get(OLD_ROW){
+        let mut v:serde_json::Value=serde_json::from_str(old).map_err(|e|e.to_string())?;
+        if let Some(row)=v.as_object_mut(){row.remove("adjustment");}
+        l.metadata.insert(OLD_ROW.into(),v.to_string().into());
+    }
+    l.metadata.insert(ADJUSTMENT.into(),data.into());
+    Ok(())
+}
+pub fn adjust_pixel(program:&Program,original:Color,opacity:u16,mode:Blend,x:u32,y:u32)->Color{
+    if opacity==0||original[3]==0{return original}
+    let result=program.apply(original,x,y);
+    if mode==Blend::Normal{return interpolate(original,result,opacity)}
+    let mut top=result;top[3]=65535;
+    let mut bottom=original;bottom[3]=65535;
+    let mut mixed=blend_at(bottom,top,opacity,mode,x,y);
+    mixed[3]=original[3];mixed
 }
 pub fn has_stack(l:&Layer)->bool {
     l.metadata.contains_key(STACK)||has_legacy(l,"filterBase")

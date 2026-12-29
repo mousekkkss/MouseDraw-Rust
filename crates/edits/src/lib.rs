@@ -7,6 +7,7 @@ use mousedraw_workset::Context;
 use std::{collections::BTreeSet,sync::Arc};
 mod pixels;
 mod merge;
+pub mod geometry;
 pub use pixels::{Clipboard,Paint,Pass,Paste,copy,paste,fill,extract};
 pub use merge::{Merge,combine};
 #[cfg(test)]mod tests;

@@ -169,6 +169,11 @@ impl Scene {
         ppp: f32,
     ) -> Result<Option<Self>, ()> {
         let size = doc.dimensions();
+        if doc.layers.iter().any(|l|l.visible && mousedraw_canvas::effect::compiled(l).is_some()) {
+            // A baked plane would obscure edits made underneath the adjustment.
+            // Use the tile compositor for stacks that require live color math.
+            return Err(());
+        }
         if size.contains(&0)
             || !ppp.is_finite()
             || ppp <= 0.

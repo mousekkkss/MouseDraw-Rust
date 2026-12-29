@@ -1,0 +1,146 @@
+use super::*;
+use std::io::{Cursor,Read};
+const CAP:usize=48<<20;
+fn example()->Document{
+    let mut d=Document::new(135,37,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.dpi=144.;
+    d.active_mut().name="云层".into();
+    d.active_mut().pixels.row_mut(0,0,135)[0]=[6,7,8,0];
+    d.active_mut().pixels.row_mut(134,36,135)[0]=[17,333,61512,17361];
+    d
+}
+fn output(d:&Document,s:&Settings)->Vec<u8>{
+    let mut file=Cursor::new(vec![]);
+    write(&mut file,d,s,CAP,&Context::standalone()).unwrap();
+    file.into_inner()
+}
+#[test]
+fn png_tiff_and_layered_formats_keep_low_bits_and_unassociated_alpha(){
+    let d=example();
+    for f in [Format::Png,Format::Tiff,Format::Ora,Format::Psd,Format::Psb]{
+        let bytes=output(&d,&Settings{format:f,..Default::default()});
+        let row=interchange::from_bytes(&bytes,CAP,&Context::standalone()).unwrap().doc;
+        assert_eq!(d.dimensions(),row.dimensions());
+        assert_eq!(row.depth,Depth::Sixteen);
+        assert!((d.dpi-row.dpi).abs()<0.1,"{f:?} dpi {}",row.dpi);
+        for [x,y] in [[0,0],[134,36]]{
+            assert_eq!(row.layers[0].pixels.pixel(x,y),d.layers[0].pixels.pixel(x,y),"{f:?}");
+        }
+    }
+}
+#[test]
+fn quick_layer_png_removes_only_transparent_borders_and_ignores_parent(){
+    let mut d=example();
+    d.paper=Some([65535;4]);
+    let l=d.active_mut();
+    l.visible=false;l.clip=true;l.blend=Blend::Multiply;l.opacity=32768;
+    let mut mask=Tiles::default();
+    mask.row_mut(134,36,135)[0][3]=32768;
+    l.mask=Some(mask);
+    let ctx=Context::standalone();
+    let trimmed=Settings::layer(1,true);
+    let bytes=output(&d,&trimmed);
+    let result=interchange::from_bytes(&bytes,CAP,&ctx).unwrap().doc;
+    assert_eq!(result.dimensions(),[1,1]);
+    let p=result.layers[0].pixels.pixel(0,0);
+    assert_eq!(p[..3],[17,333,61512]);
+    assert!((4339..=4342).contains(&p[3]));
+    let whole=output(&d,&Settings::layer(1,false));
+    assert_eq!(interchange::from_bytes(&whole,CAP,&ctx).unwrap().doc.dimensions(),d.dimensions());
+    d.active_mut().pixels=Tiles::default();
+    assert_eq!(dimensions(&d,&trimmed,&ctx).unwrap(),d.dimensions());
+    assert!(!d.active_layer().visible&&d.active_layer().clip);
+}
+#[test]
+fn resize_prevents_blue_fringes_and_preserves_white_matte(){
+    let mut d=Document::new(2,1,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.active_mut().pixels.row_mut(0,0,2).copy_from_slice(&[[65535,0,0,65535],[0,0,65535,0]]);
+    for sampler in Sampler::ALL{
+        if sampler==Sampler::Nearest{continue;}
+        let mut s=Settings{sampler,image:Some([1,1]),canvas:Some([3,3]),..Default::default()};
+        let ctx=Context::standalone();
+        let p=preview(&d,&s,16,CAP,&ctx).unwrap();
+        assert_eq!(p.rgba[..4],[0;4]);
+        assert_eq!(p.rgba[16..20],[255,0,0,128]);
+        s.alpha=false;
+        let p=preview(&d,&s,16,CAP,&ctx).unwrap();
+        assert_eq!(p.rgba[..4],[255;4]);
+        assert_eq!(p.rgba[16..20],[255,127,127,255]);
+    }
+}
+#[test]
+fn static_formats_can_be_reopened_with_an_image_decoder(){
+    let d=example();
+    for f in [Format::Png,Format::Jpeg,Format::Gif,Format::WebP]{
+        let s=Settings{indexed:true,format:f,rights:"版权所有".into(),contact:"A/B".into(),..Default::default()};
+        let data=output(&d,&s);
+        let im=image::load_from_memory(&data).unwrap();
+        assert_eq!([im.width(),im.height()],d.dimensions());
+        let p=im.to_rgba8().get_pixel(0,0).0;
+        if f==Format::Jpeg{assert!(p.iter().all(|&v|v>245));}else{assert_eq!(p[3],0);}
+    }
+}
+#[test]
+fn dimensions_and_mixed_radix_variants_do_not_mutate_the_snapshot(){
+    let mut d=example();
+    for id in [2,3,4,5,6]{
+        let mut l=mousedraw_canvas::Layer::empty(id,id.to_string());
+        if id==2||id==5{l.group=true;}else{l.parent=Some(if id<5{2}else{5});}
+        d.layers.push(l);
+    }
+    let a=Axis{parent:Some(2),selected:vec![3,4],optional:true,preserve_others:false};
+    let b=Axis{parent:Some(5),selected:vec![6],optional:true,preserve_others:false};
+    let plan=Plan::new(&d,Batch{mode:Mode::Variations,axes:vec![a.clone(),b.clone()],formats:vec![Format::Png,Format::Jpeg],
+        sizes:vec![Size::Percent(100.),Size::Pixels([64,64])],..Default::default()}).unwrap();
+    assert_eq!(plan.total(),24);
+    let ctx=Context::standalone();
+    let first=plan.item(&d,0,&ctx).unwrap();
+    assert!(first.doc.layer(3).unwrap().visible&&!first.doc.layer(4).unwrap().visible);
+    let last=plan.item(&d,23,&ctx).unwrap();
+    for id in [3,4,6]{assert!(!last.doc.layer(id).unwrap().visible);}
+    assert_eq!(last.size,[64,64]);
+    assert_eq!(last.settings.image,Some([64,18]));
+    assert!(d.layers.iter().all(|l|l.visible));
+    d.layer_mut(5).unwrap().parent=Some(2);
+    assert!(Plan::new(&d,Batch{mode:Mode::Variations,axes:vec![a,b],..Default::default()}).is_err());
+}
+#[test]
+fn archive_manifest_and_noclobber_delivery(){
+    let dir=tempfile::tempdir().unwrap();
+    let p=dir.path().join("test.zip");
+    let doc=example();
+    let plan=Plan::new(&doc,Batch{formats:vec![Format::Png,Format::WebP],prefix:"../CON".into(),..Default::default()}).unwrap();
+    let ctx=Context::standalone();
+    let a=Destination::Archive(p.clone(),10);
+    assert!(deliver(&a,&doc,&plan,CAP,&ctx,|_,_,_|{}).is_err());
+    assert!(!p.exists());
+    let a=Destination::Archive(p.clone(),1<<20);
+    let report=deliver(&a,&doc,&plan,CAP,&ctx,|_,_,_|{}).unwrap();
+    assert_eq!(report.count,2);
+    assert!(deliver(&a,&doc,&plan,CAP,&ctx,|_,_,_|{}).is_err());
+    let mut zip=zip::ZipArchive::new(std::fs::File::open(&p).unwrap()).unwrap();
+    assert_eq!(zip.len(),3);
+    assert!(zip.file_names().all(|s|!s.contains(['/', '\\'])));
+    let mut manifest=String::new();
+    zip.by_name("manifest.json").unwrap().read_to_string(&mut manifest).unwrap();
+    let book:serde_json::Value=serde_json::from_str(&manifest).unwrap();
+    assert_eq!(book["files"][0]["depth"],16);assert_eq!(book["files"][1]["depth"],8);
+    assert_eq!(safe_name("COM8.png"),"_COM8.png");
+}
+
+#[test]
+fn outside_artboard_padding_is_always_transparent_before_resize(){
+    let mut d=example();
+    d.paper=Some([65535;4]);
+    let s=Settings{area:Some([-1,-1,4,3]),..Default::default()};
+    let bytes=output(&d,&s);
+    let result=interchange::from_bytes(&bytes,CAP,&Context::standalone()).unwrap().doc;
+    assert_eq!(result.dimensions(),[4,3]);
+    assert_eq!(result.layers[0].pixels.pixel(0,0),[0;4]);
+    assert_eq!(result.layers[0].pixels.pixel(1,1),[65535;4]);
+    assert_eq!(result.layers[0].pixels.pixel(0,2),[0;4]);
+    let bad=Settings{area:Some([0,0,-1,0]),..Default::default()};
+    assert!(write(Cursor::new(vec![]),&d,&bad,CAP,&Context::standalone()).is_err());
+}

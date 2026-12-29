@@ -34,6 +34,26 @@ impl Region<'_> {
                 }
                 continue;
             }
+            // Adjustment layers take their input from the composited siblings
+            // below them. They never add alpha to a transparent background.
+            if !l.group && let Some(program)=crate::effect::compiled(l){
+                let mask=l.mask.as_ref().filter(|_|l.mask_enabled&&l.mask_density!=0);
+                let tile=mask.and_then(|mask|mask.tile(self.key));
+                for (i,dst) in out.iter_mut().enumerate(){
+                    let index=self.start+i;
+                    let mut factor=if mask.is_some(){
+                        mul(alpha,l.mask_strength(tile.map_or(l.mask_default,|m|m.pixels()[index][3])))
+                    }else{alpha};
+                    if l.clip{factor=mul(factor,base[i]);}
+                    else if !base.is_empty(){base[i]=mul(dst[3],factor);}
+                    if factor!=0&&dst[3]!=0{
+                        let x=self.key[0]*EDGE+index as u32%EDGE;
+                        let y=self.key[1]*EDGE+index as u32/EDGE;
+                        *dst=crate::effect::adjust_pixel(&program,*dst,factor,l.blend,x,y);
+                    }
+                }
+                continue;
+            }
             let pass = l.group && l.passthrough && l.blend == Blend::Normal;
             let local;
             let mut isolated_alpha = None;
@@ -175,6 +195,39 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
 mod tests {
     use super::*;
     use crate::{Depth, Tiles};
+    #[test]
+    fn live_adjustment_samples_mask_and_clipping_stack_without_filling_paper(){
+        let mut d=Document::new(130,5,Depth::Sixteen).unwrap();
+        let raw=[221,32777,4991,33331];
+        for x in 127..129{d.active_mut().pixels.row_mut(x,3,130)[0]=raw;}
+        let mut l=Layer::empty(2,"反相");
+        crate::effect::set_adjustment(&mut l,&mousedraw_tone::Adjustment::new(83,[0;3],[255;3]).unwrap()).unwrap();
+        l.mask=Some(Tiles::default());
+        l.mask.as_mut().unwrap().row_mut(128,3,130)[0]=[0;4];
+        d.layers.push(l);
+        let inverted=[!raw[0],!raw[1],!raw[2],raw[3]];
+        assert_eq!(sample(&d,127,3,false),inverted);
+        assert_eq!(sample(&d,128,3,false),raw);
+        assert_eq!(sample(&d,126,3,false),CLEAR);
+        assert_eq!(sample(&d,126,3,true),[65535;4]);
+        let mut row=[CLEAR;3];
+        sample_span(&d,126,3,false,&mut row);
+        assert_eq!(row,[CLEAR,inverted,raw]);
+        d.layers[1].clip=true;
+        d.layers[1].opacity=12345;
+        assert_eq!(sample(&d,127,3,false),interpolate(raw,inverted,mul(raw[3],12345)));
+        d.layers[0].pixels.row_mut(127,3,130)[0]=[1,2,3,0];
+        assert_eq!(sample(&d,127,3,false),CLEAR);
+        assert_eq!(flatten_tile(&d,[1,0],false)[3*128],raw);
+    }
+    #[test]
+    fn unsupported_adjustment_uses_preserved_raster(){
+        let mut d=Document::new(11,5,Depth::Sixteen).unwrap();
+        let value=[449,23233,8,42255];
+        d.active_mut().pixels.row_mut(3,2,11)[0]=value;
+        d.active_mut().metadata.insert(crate::effect::ADJUSTMENT.into(),"{\"command\":9999}".into());
+        assert_eq!(sample(&d,3,2,false),value);
+    }
     #[test]
     fn clipping_through_a_deep_folder_stack_uses_each_coverage_once() {
         let mut doc = Document::new(1, 1, Depth::Sixteen).unwrap();
