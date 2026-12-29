@@ -192,6 +192,17 @@ jobs:
             content-scale-tablet.png
             bucket.png
             bucket-tablet.png
+            pattern-library.png
+            pattern-define.png
+            pattern-portrait.png
+            bucket-compact.png
+            gradient-editor.png
+            gradient-curve.png
+            gradient-range.png
+            gradient-noise.png
+            gradient-canvas.png
+            gradient-solid.png
+            gradient-pattern.png
             layer-style.png
             layer-style-tablet.png
             layer-style-library.png

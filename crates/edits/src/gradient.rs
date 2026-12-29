@@ -7,7 +7,7 @@ use mousedraw_fill::{self as fill,Spec,Material};
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 pub enum Destination{#[default]Pixels,Layer,Edit}
-#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+#[derive(Clone,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
 pub struct Recipe{
     pub spec:Spec,pub destination:Destination,pub opacity:u16,pub blend:Blend,pub clip:bool,
 }

@@ -20,6 +20,7 @@ pub use reference::{references,assign_references};
 pub use preview::{thumbnail,example,render,Preview};
 
 pub const MAX_POINTS:usize=32768;
+pub const SAMPLE_SIZE:Coord=[464,334];
 const EMPTY:&str="未找到符合条件的着色区域";
 const LIMIT:&str="填充范围超过内存预算，请缩小选区或降低闭隙距离";
 

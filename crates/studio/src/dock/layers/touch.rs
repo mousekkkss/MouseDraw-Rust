@@ -373,6 +373,8 @@ impl LayerPanel {
                             } else if response.double_clicked() && !strip {
                                 if crate::typography::is_text(desk.editor.doc().active_layer()){
                                     desk.edit_text(id);
+                                }else if !is_mask&&mousedraw_canvas::effect::gradient(desk.editor.doc().active_layer()){
+                                    desk.gradient_command(0);
                                 }else if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()){
                                     desk.edit_adjustment();
                                 }else{self.run(desk, Action::Rename);}

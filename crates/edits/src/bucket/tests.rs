@@ -185,6 +185,33 @@ fn large_sparse_page_uses_a_local_window_and_refuses_insufficient_budget(){
     assert!(before.same(&d.active_layer().pixels));
 }
 #[test]
+fn sample_has_separate_petals_and_a_three_pixel_gap_in_the_corner(){
+    let context=Context::standalone();
+    let doc=example(&mut Work::new(&context,MEMORY)).unwrap();
+    assert_eq!(doc.dimensions(),SAMPLE_SIZE);
+    assert!(doc.paper.is_none());
+    let pixels=&doc.active_layer().pixels;
+    assert_eq!(pixels.pixel(0,0),CLEAR);
+    assert_eq!(pixels.pixel(212,58),CLEAR);
+    assert_eq!(pixels.pixel(389,68),CLEAR);
+    assert_eq!(pixels.pixel(387,41)[3],FULL);
+    for x in 388..=390{assert_eq!(pixels.pixel(x,41),CLEAR);}
+    assert_eq!(pixels.pixel(391,41)[3],FULL);
+    let upper=mask(&doc,&request(&doc,212.,58.)).unwrap();
+    assert_eq!(upper.value(212,58),FULL);
+    assert_eq!(upper.value(0,0),0);
+    assert_eq!(upper.value(140,93),0);
+    let mut ring=request(&doc,389.,68.);
+    ring.options.gap=2;
+    assert_eq!(mask(&doc,&ring).unwrap().value(0,0),FULL);
+    ring.options.gap=3;
+    let closed=mask(&doc,&ring).unwrap();
+    assert_eq!(closed.value(389,68),FULL);
+    assert_eq!(closed.value(0,0),0);
+    assert_eq!(pixels.pixel(389,41),CLEAR);
+}
+
+#[test]
 fn preview_sheet_and_thumbnail_do_not_publish_any_project_data(){
     let ctx=Context::standalone();
     let mut w=Work::new(&ctx,MEMORY);

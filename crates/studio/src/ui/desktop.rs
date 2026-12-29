@@ -357,6 +357,7 @@ impl Desk {
                 self.measure_options(ui);return;
             }
             if self.input.extra==Some(269){self.bucket_options(ui);return;}
+            if self.input.extra==Some(270){self.gradient_options(ui);return;}
             if self.input.extra.is_some_and(Self::retouch_tool){
                 self.retouch_options(ui);return;
             }

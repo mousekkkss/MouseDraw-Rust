@@ -58,9 +58,18 @@ pub fn decode_texture(raw:&[u8],w:&mut Work<'_>)->Result<(Swatch,Tiles)>{
 }
 /// Neutral built-ins are generated independently of the user's assets.
 pub fn builtins()->Vec<Ramp>{
-    let mut list=vec![Ramp::linked(false),Ramp::linked(true),Ramp::default()];
+    let reverse=Ramp{name:"白到黑".into(),..Ramp::pair([FULL;3],[0;3])};
+    let mut list=vec![Ramp::linked(false),Ramp::linked(true),Ramp::default(),reverse];
     for (name,colors) in [
-        ("冷暖对比",&[0x273a6e,0x97bcea,0xf5cc90,0xab4639][..]),
+        ("彩虹",&[0xf74a4e,0xffad3b,0xffec55,0x6cce76,0x26b3db,0x7851cb,0xcf356e][..]),
+        ("透明彩虹",&[0xff3e64,0xfca949,0xffec55,0x6cce76,0x26b3db,0x7851cb,0xcf356e]),
+        ("清晨",&[0x5177a8,0x85b2d5,0xc0dce1,0xffead7,0xffab88]),
+        ("云隙",&[0x254376,0x387db0,0x7fc8de,0xf8f0d8]),
+        ("晚霞",&[0x2f285c,0x834979,0xe07188,0xa82535,0xff995d,0xffdc9b]),
+        ("日落余晖",&[0x381e44,0x92344b,0xe97758,0xffcb87,0xffefd5]),
+        ("暮色",&[0x1d283f,0x595f8b,0xbfa1b7,0xfbe4c7]),
+        ("极夜",&[0x0c213c,0x154c76,0x046477,0x56bea5,0xc2fbdd]),
+        ("冷暖对比",&[0x273a6e,0x97bcea,0xf5cc90,0xab4639]),
         ("青蓝",&[0x023846,0x0099ba,0x91f5eb]),
         ("黄昏",&[0x241635,0x904671,0xf48256,0xffebc0]),
         ("晨光",&[0x8bb1df,0xf7decb,0xfff8dd]),
@@ -75,7 +84,13 @@ pub fn builtins()->Vec<Ramp>{
             let rgb=[value>>16,value>>8,value].map(|c|(c&255)as u16*257);
             Ink::new(i as f64/(colors.len()-1)as f64,rgb)
         }).collect();
-        list.push(Ramp{name:name.into(),colors,method:Method::Perceptual,..Default::default()});
+        let mut ramp=Ramp{name:name.into(),colors,method:Method::Perceptual,..Default::default()};
+        if name=="透明彩虹"{ramp.opacity=vec![Opacity::new(0.,0.),Opacity::new(0.24,1.),Opacity::new(0.76,1.),Opacity::new(1.,0.)];}
+        if name=="晚霞"{
+            for (ink,at)in ramp.colors.iter_mut().zip([0.,0.35,0.58,0.68,0.78,1.]){ink.stop.at=at;}
+            ramp.opacity=vec![Opacity::new(0.,1.),Opacity::new(0.32,0.5),Opacity::new(0.66,0.5),Opacity::new(1.,1.)];
+        }
+        list.push(ramp);
     }
     for (name,model,roughness,seed) in [("水纹",Model::Hsb,0.6,509),("细砂",Model::Lab,0.87,31),("杂色",Model::Rgb,0.52,2093)]{
         let mut noise=Noise{model,roughness,seed,..Default::default()};

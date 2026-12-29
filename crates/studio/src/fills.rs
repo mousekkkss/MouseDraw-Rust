@@ -10,9 +10,10 @@ pub(crate) struct Pattern{
 #[derive(Default)]
 pub(crate) struct Fills{
     pattern:Option<Pattern>,
+    serial:u64,
 }
 impl Fills{
-    pub fn set_pattern(&mut self,pattern:Pattern){self.pattern=Some(pattern);}
+    pub fn set_pattern(&mut self,pattern:Pattern){self.pattern=Some(pattern);self.serial=self.serial.wrapping_add(1);}
 }
 pub(crate) fn decode(mat:&Material,name:String,budget:usize,ctx:&Context)->Result<Pattern,String>{
     let image=mat.image(budget/2)?;
@@ -42,20 +43,19 @@ pub(crate) fn decode(mat:&Material,name:String,budget:usize,ctx:&Context)->Resul
     Ok(Pattern{width,height,pixels,name})
 }
 impl Desk{
+    pub fn pattern_serial(&self)->u64{self.fills.serial}
     pub fn current_pattern(&self)->Option<Pattern>{self.fills.pattern.clone()}
     pub fn pick_pattern(&mut self){self.open_pattern_shelf(false);}
-    pub fn fill_supports(code:u16)->bool{matches!(code,102|103|269)}
+    pub fn fill_supports(code:u16)->bool{matches!(code,100..=105|269|270)}
     pub fn fill_command(&mut self,code:u16)->bool{
         if !Self::fill_supports(code){return false;}
         if code==269{return self.bucket_command();}
-        if !self.selection_finish(){return true;}
-        self.finish_ink();
-        self.open_pattern_shelf(code==102);
-        true
+        if matches!(code,100|101|104|105|270){return self.gradient_command(code);}
+        self.pattern_command(code)
     }
     pub fn fill_windows(&mut self,ctx:&egui::Context){
         if self.focus||self.gallery.open||self.shell.active_layout==crate::shell::Mode::Desktop||self.retouch.modal()
-            ||self.bucket.modal()||!self.input.extra.is_some_and(|k|Self::retouch_tool(k)||k==269){return;}
+            ||self.bucket.modal()||self.gradient.modal()||!self.input.extra.is_some_and(|k|Self::retouch_tool(k)||matches!(k,269|270)){return;}
         let r=self.view.rect;
         if r.width()<196.||!r.is_positive(){return;}
         let offset=if matches!(self.shell.active_layout,crate::shell::Mode::Sketch|crate::shell::Mode::Float){
@@ -64,6 +64,7 @@ impl Desk{
         let full=match self.input.extra{
             Some(275|346|279|280|281)=>1010.,
             Some(269)=>1090.,
+            Some(270)=>1128.,
             Some(277|278)=>770.,
             _=>690.,
         };
@@ -74,6 +75,7 @@ impl Desk{
                     ui.set_width(width);
                     egui::ScrollArea::horizontal().max_width(width).show(ui,|ui|ui.horizontal(|ui|{
                         if self.input.extra==Some(269){self.bucket_options(ui);return;}
+                        if self.input.extra==Some(270){self.gradient_options(ui);return;}
                         self.retouch_options(ui);
                     }));
                 });

@@ -35,52 +35,14 @@ pub fn thumbnail(doc:&Document,selected:&[LayerId],refs:&BTreeSet<LayerId>,o:&Op
     Ok(page)
 }
 
-/// An analytic flower study with a broken outline, narrow cells, a pair of
-/// leaves and a coloured centre. It does not require bundled images or fonts.
+mod flower;
+
+/// Build a neutral line-art exercise in memory. The paper visible behind
+/// this sample is a UI background, never a flood-fill target.
 pub fn example(w:&mut Work<'_>)->Result<Document>{
-    let mut d=sheet([480,346],w)?;
-    let petals:[(f32,f32);8]=std::array::from_fn(|i|(i as f32*std::f32::consts::FRAC_PI_4).sin_cos());
-    let pixels=&mut d.active_mut().pixels;
-    let dark=rgb([67,49,53]);
-    let gold=rgb([243,180,72]);
-    let ellipse=|x:f32,y:f32,a:f32,b:f32|((x/a).hypot(y/b)-1.)*a.min(b);
-    for y in 0..346{
-        w.checkpoint()?;
-        for x in 0..480{
-            let (u,v)=(x as f32+0.5,y as f32+0.5);
-            let (dx,dy)=(u-211.,v-128.);
-            let mut line=1000f32;
-            let mut inside=false;
-            for &(s,c) in &petals{
-                let a=c*dx+s*dy;
-                let b=s*dx-c*dy-68.;
-                let z=ellipse(a,b,23.,46.);
-                if z<0.{inside=true;}
-                if !(v<18.&&(u-211.).abs()<2.){line=line.min(z.abs());}
-            }
-            for (cx,cy,sign,rx,ry) in [(343.,243.,1.,70.,24.),(171.,288.,-1.,55.,21.)]{
-                let a=(u-cx)*0.88-sign*(v-cy)*0.48;
-                let b=sign*(u-cx)*0.48+(v-cy)*0.88;
-                let leaf=ellipse(a,b,rx,ry);
-                if leaf<0.{inside=true;}
-                line=line.min(leaf.abs());
-                if a.abs()<rx-7.{line=line.min(b.abs()+0.9);}
-            }
-            if !inside&&(141.0..=327.).contains(&v){
-                let axis=211.+(v-141.).powi(2)*0.003;
-                line=line.min(((u-axis).abs()-6.).abs());
-            }
-            let distance=dx.hypot(dy);
-            if distance<32.{line=1000.;}
-            line=line.min((distance-32.).abs());
-            let mut fill=if distance<32.{gold}else{CLEAR};
-            if distance<24.&&(dx+24.).rem_euclid(11.).hypot((dy+24.).rem_euclid(11.))<2.5{fill=dark;}
-            let alpha=((2.55-line).clamp(0.,1.)*65535.) as u16;
-            if alpha>0{fill=blend_at(fill,dark,alpha,Blend::Normal,x,y);}
-            if fill[3]!=0{pixels.row_mut(x,y,480)[0]=fill;}
-        }
-    }
-    Ok(d)
+    let mut doc=sheet(SAMPLE_SIZE,w)?;
+    flower::draw(&mut doc,w)?;
+    Ok(doc)
 }
 
 pub fn render(mut doc:Document,mut req:Request,only_mask:bool,w:&mut Work<'_>)->Result<Preview>{

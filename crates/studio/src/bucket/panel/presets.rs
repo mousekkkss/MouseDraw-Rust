@@ -18,7 +18,10 @@ impl Dialog{
     pub(super) fn presets(&mut self,ui:&mut Ui){
         ui.horizontal_centered(|ui|{
             let selected=self.preset.map_or("自定义设置",|i|self.preset_name(i)).to_owned();
-            let width=(ui.available_width()-117.).clamp(98.,230.);
+            let screen=ui.ctx().screen_rect().width();
+            let width=if screen<=620.{116.}else if screen<=880.{139.}else{170.};
+            let width=(ui.available_width()-129.).clamp(70.,width);
+            ui.spacing_mut().combo_width=width;
             let mut select=None;
             egui::ComboBox::from_id_salt("fill-presets").width(width).selected_text(selected).show_ui(ui,|ui|{
                 for i in 0..NAMES.len()+self.settings.presets.len(){

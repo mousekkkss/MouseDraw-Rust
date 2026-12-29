@@ -1,7 +1,7 @@
 //! Desktop colour, properties and layer panes. All dimensions are logical
 //! points, leaving the native renderer in control of display scaling.
 pub(crate) mod chrome;
-mod colors;
+pub(crate) mod colors;
 mod inspector;
 mod layers;
 mod overlay;

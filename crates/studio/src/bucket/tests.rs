@@ -83,7 +83,9 @@ fn preview_and_responsive_controls_are_bounded_and_do_not_change_the_source(){
     let mut d=desk();let old=d.editor.revision();
     d.bucket_example();settle(&mut d);
     assert_eq!(d.bucket.preview_ready(),Ok(true));
-    for (i,(size,tab)) in [([1390,874],Tab::Region),([805,1200],Tab::Source),([362,742],Tab::Paint),([753,396],Tab::Region)].into_iter().enumerate(){
+    for (i,(size,tab)) in [([1390,874],Tab::Region),([805,1200],Tab::Source),
+        ([362,742],Tab::Paint),([753,396],Tab::Region),([800,500],Tab::Paint),
+        ([800,500],Tab::Source),([534,435],Tab::Region)].into_iter().enumerate(){
         d.size=size;d.bucket.panel.as_mut().unwrap().tab=tab;
         for j in 0..4{let _=d.run(Duration::from_millis((i*100+j*15) as u64));}
         let [r,title,preview,options,footer,cancel,apply]=d.bucket.panel.as_ref().unwrap().bounds;

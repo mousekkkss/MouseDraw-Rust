@@ -610,6 +610,9 @@ impl LayerPanel {
             if command(ui,"编辑文字…",true){desk.edit_text(desk.editor.doc().active);}
             desk.command_menu(ui,[137]);
         }
+        if mousedraw_canvas::effect::gradient(desk.editor.doc().active_layer()) && command(ui,"编辑填充图层…",!multiple){
+            desk.gradient_command(0);
+        }
         if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()) && command(ui,"编辑调整图层…",true){
             desk.edit_adjustment();
         }
@@ -1333,6 +1336,8 @@ impl LayerPanel {
                         desk.delivery("smartEdit");
                     }else if crate::typography::is_text(desk.editor.doc().active_layer()){
                         desk.edit_text(id);
+                    }else if mousedraw_canvas::effect::gradient(desk.editor.doc().active_layer()){
+                        desk.gradient_command(0);
                     }else if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()){
                         desk.edit_adjustment();
                     }else{

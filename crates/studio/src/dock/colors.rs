@@ -542,3 +542,34 @@ mod tests {
         assert_eq!(parse_hex("你好"), None);
     }
 }
+/// Inline HSV field for fill dialogs. The held hue survives edits at
+/// black and zero saturation. An untouched swatch retains all 16 bits.
+pub(crate) fn fill_field(ui:&mut Ui,bytes:&mut Rgb,held:&mut [f32;3],height:f32)->bool{
+    let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),height+29.),Sense::hover());
+    let field=cell(r.left(),r.top(),r.width(),height);
+    let hue=cell(r.left(),r.bottom()-17.,r.width(),17.);
+    if rgb(*held)!=*bytes{*held=hsv(*bytes,*held);}
+    let prior=*held;
+    if let Some(p)=position(ui,hue,"fill-hue"){held[0]=((p.x-hue.left())/hue.width()).clamp(0.,1.);}
+    if let Some(p)=position(ui,field,"fill-sv"){
+        held[1]=((p.x-field.left())/field.width()).clamp(0.,1.);
+        held[2]=((field.bottom()-p.y)/field.height()).clamp(0.,1.);
+    }
+    let [h,s,v]=*held;
+    palette::shade_field(ui,field,h,Model::Hsv);
+    for i in 0..6{
+        let a=i as f32/6.;let b=(i+1)as f32/6.;
+        let start=color(rgb([a,1.,1.]));let end=color(rgb([b,1.,1.]));
+        gradient(ui,cell(hue.left()+hue.width()*a,hue.top(),hue.width()/6.,hue.height()),[start,end,end,start]);
+    }
+    let p=pos2(field.left()+field.width()*s,field.bottom()-field.height()*v);
+    let x=(hue.left()+h*hue.width()).clamp(hue.left()+2.,hue.right()-2.);
+    for (offset,col)in [(1.,C::from_black_alpha(206)),(0.,C::WHITE)]{
+        let stroke=Stroke::new(1.6,col);
+        ui.painter().circle_stroke(p,5.5+offset,stroke);
+        ui.painter().rect_stroke(cell(x-2.,hue.top()-1.,4.,hue.height()+2.).expand(offset),1.,stroke,StrokeKind::Inside);
+    }
+    if prior==*held{return false;}
+    *bytes=rgb(*held);
+    true
+}

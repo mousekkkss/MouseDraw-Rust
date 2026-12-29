@@ -28,6 +28,8 @@ pub struct Desk {
     pub paths:crate::paths::Paths,
     pub retouch:crate::retouch::Retouch,
     pub fills:crate::fills::Fills,
+    pub patterns:crate::patterns::Patterns,
+    pub gradient:crate::gradient::Gradient,
     pub styles:crate::styles::Styles,
     pub bucket:crate::bucket::Bucket,
     pub history_tools:crate::history_tools::HistoryTools,
@@ -122,6 +124,8 @@ impl Desk {
             paths:Default::default(),
             retouch:Default::default(),
             fills:Default::default(),
+            patterns:Default::default(),
+            gradient:Default::default(),
             styles:Default::default(),
             bucket:Default::default(),
             history_tools:Default::default(),
@@ -193,7 +197,7 @@ impl Desk {
         self.interchange.reset_graphics();
         self.typography.reset_graphics();
         self.geometry.reset_graphics();
-        self.retouch.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
+        self.retouch.reset_graphics();self.patterns.reset_graphics();self.gradient.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
         self.history_tools.reset_graphics();self.scaling.reset_graphics();
         self.measures.release_textures();
         self.aids.release_textures();
@@ -228,6 +232,7 @@ impl Desk {
         self.geometry_interrupt();
         self.paths_interrupt();
         self.retouch_interrupt();
+        self.gradient_interrupt();
         self.bucket_interrupt();
         self.measure_interrupt();
         self.guides_interrupt();
@@ -260,7 +265,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.style_file(&event)||self.retouch_file(&event)||self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
+        if self.pattern_file(&event)||self.style_file(&event)||self.gradient_file(&event)||self.retouch_file(&event)||self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
@@ -343,7 +348,7 @@ impl Desk {
                 self.materials.reset_graphics();
                 self.typography.reset_graphics();
                 self.geometry.reset_graphics();
-                self.retouch.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
+                self.retouch.reset_graphics();self.patterns.reset_graphics();self.gradient.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
                 self.history_tools.reset_graphics();self.scaling.reset_graphics();
         self.measures.release_textures();
         self.aids.release_textures();
@@ -361,7 +366,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
-                if self.bucket_cancel()||self.style_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
+                if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -479,6 +484,8 @@ impl Desk {
         self.tick_retouch();
         self.tick_history_tools();
         self.tick_scaling();
+        self.tick_patterns();
+        self.tick_gradient();
         self.tick_styles();
         self.tick_bucket();
         self.tick_actions();

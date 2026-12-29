@@ -20,6 +20,8 @@ struct State {
     #[serde(default)]
     geometry:crate::geometry::Settings,
     #[serde(default)]
+    gradient:crate::gradient::Settings,
+    #[serde(default)]
     bucket:crate::bucket::Settings,
     #[serde(default)]
     paths:crate::paths::Preferences,
@@ -134,6 +136,7 @@ impl Desk {
         if let Some(state) = &self.preferences.last {
             self.selections.restore_preferences(state.selection.clone());
             self.geometry.settings=state.geometry;
+            self.gradient.settings=state.gradient.clone().validated();
             self.bucket.settings=state.bucket.clone();
             self.paths.restore_preferences(state.paths.clone());
             self.aids.restore_preferences(state.aids.clone());
@@ -205,6 +208,7 @@ impl Desk {
             s.controls == self.controls
                 && self.selections.matches_preferences(&s.selection)
                 && self.geometry.settings==s.geometry
+                && self.gradient.settings==s.gradient
                 && self.bucket.settings==s.bucket
                 && self.paths.preferences()==&s.paths
                 && self.aids.preferences()==&s.aids
@@ -243,6 +247,7 @@ impl Desk {
         }
         let next = State {
             geometry:self.geometry.settings,
+            gradient:self.gradient.settings.clone(),
             bucket:self.bucket.settings.clone(),
             paths:self.paths.preferences().clone(),
             aids:self.aids.preferences().clone(),

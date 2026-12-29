@@ -4,6 +4,60 @@ from io import BytesIO
 from struct import unpack
 from psd_tools import PSDImage
 from psd_tools.constants import Resource, Tag
+from psd_tools.psd.descriptor import DescriptorBlock
+from psd_tools.psd.patterns import Pattern, Patterns
+
+
+def size(stream):
+    return unpack(">I", stream.read(4))[0]
+
+
+def check_pattern(tile):
+    channels = tile.data.channels
+    assert len(channels) == 26 and channels[0].depth == 16
+    assert unpack(">3H", channels[0].get_data()) == (1, 417, 61234)
+    assert unpack(">3H", channels[25].get_data()) == (0, 5555, 65535)
+
+
+with Path("synthetic-library.grd").open("rb") as stream:
+    assert stream.read(6) == b"8BGR\x00\x05"
+    ramps = DescriptorBlock.read(stream)[b"GrdL"]
+    assert len(ramps) == 1 and not stream.read(1)
+    ramp = ramps[0][b"Grad"]
+    assert int(ramp[b"Clrs"][0][b"Mdpn"]) == 78
+    assert round(float(ramp[b"Clrs"][0][b"Clr "][b"Grn "]) * 257) == 55878
+    assert float(ramp[b"Trns"][1][b"Opct"]) == 31.25
+
+with Path("synthetic-library.pat").open("rb") as stream:
+    assert stream.read(6) == b"8BPT\x00\x01" and size(stream) == 1
+    check_pattern(Pattern.read(stream))
+    assert stream.read(8) == b"8BIMphry"
+    DescriptorBlock.read(BytesIO(stream.read(size(stream))))
+    assert not stream.read(1)
+
+with Path("synthetic-library.asl").open("rb") as stream:
+    assert stream.read(8) == b"\x00\x028BSL\x00\x03"
+    patterns = Patterns.read(BytesIO(stream.read(size(stream))))
+    assert len(patterns) == 1 and size(stream) == 3
+    check_pattern(patterns[0])
+    for part in ("Full", "Blend", "Effects"):
+        block = BytesIO(stream.read(size(stream)))
+        header = DescriptorBlock.read(block)
+        assert header[b"Nm  "].value.rstrip("\0") == f"样式 {part}"
+        model = DescriptorBlock.read(block)
+        assert (b"Lefx" in model) == (part != "Blend")
+        assert (b"blendOptions" in model) == (part != "Effects")
+        if part != "Blend":
+            fx = model[b"Lefx"]
+            assert fx[b"patternFill"][b"Ptrn"][b"Idnt"].value.rstrip("\0") == patterns[0].pattern_id
+            assert float(fx[b"dropShadowMulti"][0][b"Dstn"]) == 8.25
+        if part != "Effects":
+            blend = model[b"blendOptions"]
+            assert blend[b"Md  "].enum == b"Mltp"
+            assert abs(float(blend[b"fillOpacity"]) * 3 - 200) < 1e-9
+        assert block.read() in (b"", b"\0", b"\0\0", b"\0\0\0")
+    assert not stream.read(1)
+print("Verified GRD, PAT and complete, effects-only and blend-only ASL styles independently")
 
 for extension, version in (("psd", 1), ("psb", 2)):
     psd = PSDImage.open(Path(f"synthetic-rgba16.{extension}"))
@@ -170,10 +224,7 @@ for extension, version in (("psd", 1), ("psb", 2)):
     tile = sheet[0]
     refs = [linked[b"Ptrn"], fx[b"patternFill"][b"Ptrn"]]
     assert all(ref[b"Idnt"].value.rstrip("\0") == tile.pattern_id for ref in refs)
-    channels = tile.data.channels
-    assert len(channels) == 26 and channels[0].depth == 16
-    assert unpack(">3H", channels[0].get_data()) == (1, 417, 61234)
-    assert unpack(">3H", channels[25].get_data()) == (0, 5555, 65535)
+    check_pattern(tile)
     meta = pattern.tagged_blocks.get_data(Tag.METADATA_SETTING)
     states = [m.data for m in meta if m.key == b"cmls"][0][b"layerSettings"]
     assert not states[0][b"Lefx"][b"masterFXSwitch"].value

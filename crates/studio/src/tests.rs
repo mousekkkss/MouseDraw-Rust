@@ -426,7 +426,18 @@ fn offscreen_draw_and_readback() {
         ("layer-style",false,1392,870),
         ("layer-style-tablet",true,805,1200),
         ("layer-style-library",true,1240,805),
-        ("bucket",false,1330,820),
+        ("gradient-editor",true,1280,800),
+        ("gradient-curve",true,1280,800),
+        ("gradient-range",true,800,500),
+        ("gradient-noise",true,805,1200),
+        ("gradient-canvas",true,1280,800),
+        ("gradient-solid",true,800,480),
+        ("gradient-pattern",true,960,540),
+        ("pattern-library",true,800,500),
+        ("pattern-define",true,800,500),
+        ("pattern-portrait",true,805,1200),
+        ("bucket",false,1280,800),
+        ("bucket-compact",true,800,500),
         ("bucket-tablet",true,805,1200),
         ("content-scale-tablet",true,805,1200),
         ("artboards",false,1390,867),
@@ -590,7 +601,10 @@ fn offscreen_draw_and_readback() {
                 assert!(d.layer_style());d.styles.select_effect(0);
             }
             "layer-style-library"=>{assert!(d.run_command(310));}
-            "bucket"|"bucket-tablet"=>d.bucket_example(),
+            "pattern-define"=>{assert!(d.run_command(102));}
+            "pattern-library"|"pattern-portrait"=>{assert!(d.run_command(103));}
+            n if n.starts_with("gradient-")=>d.gradient_example(n),
+            "bucket"|"bucket-tablet"|"bucket-compact"=>d.bucket_example(),
             "content-scale"|"content-scale-tablet"=>{assert!(d.run_command(52));}
             "artboards"=>d.zones_example(169),
             "slices-portrait"=>d.zones_example(66),
@@ -660,11 +674,11 @@ fn offscreen_draw_and_readback() {
             }
         }
         let await_effect=name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
-        if matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        if matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("layer-style"){d.styles.preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("layer-style"){d.styles.preview_ready()}else if name.starts_with("gradient-"){d.gradient.preview_ready()}else if name.starts_with("pattern-"){d.patterns.preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));

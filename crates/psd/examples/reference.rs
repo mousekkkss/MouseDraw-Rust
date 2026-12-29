@@ -54,8 +54,34 @@ fn appearance_fixture(ctx:&Context)->Result<Document,String>{
     book.save(&mut d)?;
     Ok(d)
 }
+fn library_fixture(ctx:&Context)->Result<(),String>{
+    use std::io::Write;
+    use mousedraw_fill as fill;
+    use mousedraw_psd::{asl::{self,Entry,Part},pat,grd};
+    let save=|name:&str,data:Vec<u8>|->Result<(),String>{
+        let mut file=fs::File::options().write(true).create_new(true).open(name).map_err(|e|e.to_string())?;
+        file.write_all(&data).map_err(|e|e.to_string())?;
+        println!("written {name}");
+        Ok(())
+    };
+    let d=appearance_fixture(ctx)?;
+    let mut w=fill::Work::new(ctx,48<<20);
+    let gradient=fill::open(&d.layers[1])?;
+    save("synthetic-library.grd",grd::encode(&[gradient.ramp])?)?;
+    let shape=fill::open(d.active_layer())?;
+    let pixels=fill::pattern_tile(&d,&shape,&mut w)?.ok_or("missing synthetic pattern")?;
+    let swatch=fill::Swatch::new("Stamp".into(),[3,1]);
+    save("synthetic-library.pat",pat::encode(&[(swatch,pixels)],&mut w)?)?;
+    let style=mousedraw_canvas::style::read(d.active_layer())?.ok_or("missing synthetic style")?;
+    let entries=[Part::Full,Part::Blend,Part::Effects].map(|part|{
+        (Entry{name:format!("样式 {part:?}"),id:String::new(),style:style.clone(),
+            opacity:21845,fill:43690,blend:mousedraw_canvas::Blend::Multiply},part)
+    });
+    save("synthetic-library.asl",asl::encode_parts(&entries,48<<20,ctx)?)
+}
 fn main()->Result<(),String>{
     let ctx=Context::standalone();
+    library_fixture(&ctx)?;
     let io=|e:std::io::Error|e.to_string();
     let mut doc=Document::new(17,9,Depth::Sixteen)?;
     doc.paper=None;

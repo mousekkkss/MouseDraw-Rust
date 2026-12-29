@@ -100,6 +100,8 @@ impl Desk {
             || self.retouch.modal()
             || self.history_tools.modal()
             || self.scaling.modal()
+            || self.patterns.modal()
+            || self.gradient.modal()
             || self.styles.modal()
             || self.bucket.modal()
             || self.actions.modal()
@@ -121,6 +123,7 @@ impl Desk {
             || self.paths_captured()
             || self.guides_captured()
             || self.retouch_captured()
+            || self.gradient.captured()
             || self.bucket.captured()
             || self.measure_captured()
             || self.input.pan.is_some()
@@ -346,6 +349,7 @@ impl Desk {
             }
             return false;
         }
+        if key=="Space"&&self.gradient.captured(){self.input.space=true;return true;}
         if self.context.wants_keyboard_input() || self.shortcut_dragging() || key == "Escape" {
             return false;
         }

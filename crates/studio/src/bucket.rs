@@ -132,7 +132,7 @@ impl Desk{
     }
     #[cfg(test)]
     pub fn bucket_example(&mut self){
-        self.bucket.settings.options=Options{gap:3,scale:2,..Default::default()};
+        self.bucket.settings.options=Options::default();
         self.bucket_command();
         if !self.bucket.modal(){self.open_bucket_settings();}
     }

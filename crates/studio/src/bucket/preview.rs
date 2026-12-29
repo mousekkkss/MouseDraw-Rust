@@ -18,7 +18,7 @@ fn start(mode:Mode,example:bool)->Vec<Dot>{
             if example{Dot::at(0.45+0.33*c,0.41+0.39*s)}else{Dot::at(0.5+0.4*c,0.5+0.4*s)}
         }).collect(),
         Mode::Lasso=>vec![Dot::at(0.20,0.28),Dot::at(0.67,0.30),Dot::at(0.73,0.62),Dot::at(0.37,0.79)],
-        Mode::Point if example=>vec![Dot::at(0.44,0.18)],
+        Mode::Point if example=>vec![Dot::at(212./464.,58./334.)],
         Mode::Missed if example=>vec![Dot::at(0.44,0.37)],
         _=>vec![Dot::at(0.5,0.5)],
     }
@@ -47,7 +47,7 @@ impl State{
     pub(super) fn reset(&mut self,mode:Mode){
         self.previous=None;self.path=start(mode,self.example);self.invalidate(0.);
     }
-    fn size(&self,doc:&Document)->[u32;2]{if self.example{[480,346]}else{doc.dimensions()}}
+    fn size(&self,doc:&Document)->[u32;2]{if self.example{core::SAMPLE_SIZE}else{doc.dimensions()}}
     fn update(&mut self,d:&Desk){
         if let Some(frame)=self.ticket.as_mut().and_then(Ticket::try_take){
             self.ticket=None;
@@ -105,32 +105,40 @@ impl Dialog{
         let p=&mut self.preview;
         let o=&self.settings.options;
         let c=widgets::color(ui);
-        let mut bar=crate::dock::chrome::section(ui,"bucket-source",Rect::from_min_size(box_rect.min,vec2(box_rect.width(),36.)));
-        bar.spacing_mut().item_spacing.x=3.;
-        bar.horizontal_centered(|ui|{
-            let prior=p.example;
-            ui.selectable_value(&mut p.example,true,"示例");
-            ui.selectable_value(&mut p.example,false,"当前参照");
-            if p.example!=prior{p.reset(o.mode);}
-            if ui.checkbox(&mut p.mask,"遮罩").changed(){p.invalidate(d.now);}
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if widgets::icon(ui,Icon::RotateCcw,"重置试填手势",false,29.).clicked(){p.reset(o.mode);}
-                if p.busy(){ui.spinner();}
-            });
-        });
-        let frame=Rect::from_min_max(box_rect.min+vec2(0.,38.),box_rect.max-vec2(0.,30.));
+        let screen=ui.ctx().screen_rect().size();
+        let tight=screen.x<=880.;
+        let bar_h=if tight{50.}else{54.};
+        let bottom:f32=if screen.x<=620.{0.}else if screen.y<=690.{40.}else{54.};
+        let frame=Rect::from_min_max(box_rect.min+vec2(1.,bar_h+1.),box_rect.max-vec2(1.,bottom.max(1.)));
+        ui.painter().rect(box_rect,7.,c.sheet,Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
+        let tools=Rect::from_min_size(box_rect.min,vec2(box_rect.width(),bar_h)).shrink2(vec2(if tight{7.}else{9.},0.));
+        let width=if tight{(box_rect.width()*0.64).round()}else{240.};
+        let width=width.min((tools.width()-88.).max(82.));
+        let tabs=Rect::from_center_size(tools.left_center()+vec2(width*0.5,0.),vec2(width,44.));
+        let chosen=crate::workbench::tabs(ui,tabs,&["示例线稿","当前参照"],usize::from(!p.example));
+        if (chosen==0)!=p.example{p.example=chosen==0;p.reset(o.mode);}
+        let reset=Rect::from_center_size(tools.right_center()-vec2(19.5,0.),Vec2::splat(39.));
+        let mask=reset.translate(vec2(-43.,0.));
+        if c.icon(ui,mask,"仅查看填充遮罩",if p.mask{Icon::EyeOff}else{Icon::Eye},16.,p.mask).clicked(){
+            p.mask=!p.mask;p.invalidate(d.now);
+        }
+        if c.icon(ui,reset,"重置试填手势",Icon::RotateCcw,16.,false).clicked(){p.reset(o.mode);}
+        if !frame.is_positive(){return;}
         let size=p.size(d.editor.doc()).map(|n|n as f32);
-        let scale=((frame.width()-10.)/size[0]).min((frame.height()-10.)/size[1]).max(0.0001);
+        let scale=(frame.width()/size[0]).min(frame.height()/size[1]).max(0.0001);
+        let scale=if p.example{scale.min(1.)}else{scale};
         let rect=Rect::from_center_size(frame.center(),vec2(size[0],size[1])*scale);
         let painter=ui.painter_at(frame);
-        painter.rect_filled(frame,5.,c.mist);
+        painter.rect_filled(frame,0.,if p.example{C::from_rgb(251,246,237)}else{c.mist});
         let response=ui.interact(rect,ui.make_persistent_id("bucket-hit"),Sense::click_and_drag());
-        painter.rect_filled(rect,1.,C::from_gray(248));
-        let step=12.;
-        for j in 0..(rect.height()/step).ceil() as usize{
-            for i in (j%2..(rect.width()/step).ceil()as usize).step_by(2){
-                let tile=Rect::from_min_size(rect.min+vec2(i as f32*step,j as f32*step),Vec2::splat(step));
-                painter.rect_filled(tile.intersect(rect),0.,C::from_gray(229));
+        if !p.example&&!p.mask{
+            painter.rect_filled(rect,1.,C::from_gray(248));
+            let step=12.;
+            for j in 0..(rect.height()/step).ceil() as usize{
+                for i in (j%2..(rect.width()/step).ceil()as usize).step_by(2){
+                    let tile=Rect::from_min_size(rect.min+vec2(i as f32*step,j as f32*step),Vec2::splat(step));
+                    painter.rect_filled(tile.intersect(rect),0.,C::from_gray(229));
+                }
             }
         }
         if let Some(texture)=&p.texture{
@@ -153,12 +161,31 @@ impl Dialog{
         }
         interaction::hints(&painter.with_clip_rect(rect),o,&p.path,scale,
             |pt|rect.min+vec2(pt.x*rect.width(),pt.y*rect.height()),pigment(d,o));
-        let mut note=crate::dock::chrome::section(ui,"bucket-note",Rect::from_min_max(pos2(box_rect.left(),frame.bottom()+1.),box_rect.max));
-        note.horizontal_centered(|ui|{
-            let description=if !p.error.is_empty(){&p.error}else if o.mode==Mode::Area{"自动处理参照范围内的目标区域"}
-                else if o.polygon(){"在图上拖出闭合轮廓试填"}else{"点击或拖动试填，不会修改工程"};
+        if p.busy(){
+            let spin=Rect::from_center_size(frame.right_top()+vec2(-17.,17.),Vec2::splat(18.));
+            ui.put(spin,egui::Spinner::new().size(17.).color(c.accent));
+        }
+        if bottom>0.||!p.error.is_empty(){
+            let note=if bottom>0.{Rect::from_min_max(pos2(box_rect.left(),frame.bottom()),box_rect.max)}
+                else{Rect::from_min_max(pos2(frame.left(),frame.bottom()-34.),frame.max)};
+            let mut note_ui=crate::dock::chrome::section(ui,"bucket-note",note);
+            if !p.error.is_empty(){note_ui.painter().rect_filled(note,4.,c.sheet);}
+            let left=note.left()+if tight{10.}else{13.};
+            let top=note.top()+if tight{7.}else{10.};
+            let description=if !p.error.is_empty(){&p.error}else{match o.mode{
+                Mode::Point if p.example=>"点按试填，可拖过多个相邻区域。右上方圆环留有 3 px 断口。",
+                Mode::Point=>"点按试填，可拖过多个相邻区域。",
+                Mode::Area=>"按照目标颜色和封闭条件自动匹配参照区域。",
+                Mode::Enclose=>"围住需要填色的区域后松开。",
+                Mode::Lasso=>"画出轮廓，松开时自动闭合并试填。",
+                Mode::Missed=>"从细小封闭区域上方划过，检查笔径与闭隙范围。",
+            }};
+            let caption=note_ui.painter().text(pos2(left,top),egui::Align2::LEFT_TOP,
+                o.mode.name(),egui::FontId::proportional(12.5),c.text);
+            let label=Rect::from_min_max(pos2(caption.right()+10.,top),note.max-vec2(7.,1.));
             let color=if p.error.is_empty(){c.sub}else{c.accent};
-            ui.add(egui::Label::new(RichText::new(description).color(color)).truncate()).on_hover_text(description);
-        });
+            note_ui.put(label,egui::Label::new(RichText::new(description).size(12.).color(color)).wrap())
+                .on_hover_text(description);
+        }
     }
 }
