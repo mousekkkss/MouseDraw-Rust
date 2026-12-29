@@ -62,6 +62,23 @@ fn work_and_named_paths_keep_clip_selection_when_pascal_names_collide(){
     }
 }
 #[test]
+fn origin_resource_only_affects_the_matching_saved_path(){
+    let (mut d,mut book,_)=fixture();
+    let mut rect=path::Primitive::new(path::Kind::Rect,Point::new(0.,1.),Point::new(20.,15.));
+    rect.corners=[0.5,1.,2.,4.];
+    book.items[1].vector=Paths::single(rect.build("round").unwrap());
+    path::set_book(&mut d,&book).unwrap();
+    let mut bytes=encode(&d,Format::Psb);
+    assert!(resource(&bytes,3000).0.is_empty());
+    let i=bytes.windows(8).position(|v|v==b"8BIMmDph").unwrap();
+    bytes[i+4]=b'X';
+    let out=decode(&bytes,Mode::Layers);
+    let rows=path::book(&out).unwrap().items;
+    assert!(rows[0].vector.items[0].shape.is_none());
+    assert_eq!(rows[1].vector.items[0].shape.as_ref(),Some(&rect));
+    assert!(rows[2].vector.items[0].shape.is_none());
+}
+#[test]
 fn one_bad_resource_does_not_hide_other_paths_or_shift_their_names(){
     let (doc,_,_)=fixture();
     let mut bytes=encode(&doc,Format::Psd);

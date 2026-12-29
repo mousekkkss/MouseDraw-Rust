@@ -1,5 +1,6 @@
 //! Shelf browsing, immutable built-ins and explicit import staging.
 use super::*;
+mod shelf;
 type Icons=Vec<(String,egui::ColorImage)>;
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Prompt{Save,Rename,Move,Delete,Import}
@@ -11,7 +12,7 @@ impl Scope{
 pub(super) struct Catalog{
     pub book:Book,pub signature:files::Signature,pub loaded:bool,pub read_only:bool,
     stock:Vec<Preset>,pack:Option<files::Import>,scope:Scope,
-    selected:BTreeSet<String>,find:String,multi:bool,list:bool,stack:bool,
+    selected:BTreeSet<String>,find:String,anchor:Option<String>,list:bool,stack:bool,
     name:String,folder:String,part:Part,prompt:Option<Prompt>,
     thumbs:BTreeMap<String,TextureHandle>,failed:BTreeSet<String>,pending:Vec<Preset>,ticket:Option<Ticket<Icons>>,
     saving:Option<Prompt>,
@@ -19,7 +20,7 @@ pub(super) struct Catalog{
 impl Default for Catalog{
     fn default()->Self{
         Self{book:Book::default(),signature:None,loaded:false,read_only:false,stock:stock::samples(),
-            pack:None,scope:Scope::All,selected:BTreeSet::new(),find:String::new(),multi:false,list:false,
+            pack:None,scope:Scope::All,selected:BTreeSet::new(),find:String::new(),anchor:None,list:false,
             stack:false,name:String::new(),folder:HOME.into(),part:Part::Full,prompt:None,thumbs:BTreeMap::new(),
             failed:BTreeSet::new(),pending:vec![],ticket:None,saving:None}
     }
@@ -36,7 +37,7 @@ impl Catalog{
                 Ok(items)=>{
                     for (key,pixels)in items{
                         if self.thumbs.len()>=224{
-                            let victim=self.thumbs.keys().find(|key|!self.selected.contains(*key)).cloned();
+                            let victim=self.thumbs.keys().find(|key|!self.selected.contains(*key)).or_else(||self.thumbs.keys().next()).cloned();
                             if let Some(v)=victim{self.thumbs.remove(&v);}
                         }
                         self.thumbs.insert(key,d.context.load_texture("样式缩略图",pixels,egui::TextureOptions::LINEAR));
@@ -60,7 +61,7 @@ impl Catalog{
     }
     pub fn open(&mut self,pack:files::Import){
         self.reset_graphics();self.selected.clear();self.find.clear();self.scope=Scope::All;
-        self.folder=pack.folder.clone();self.prompt=None;self.multi=true;
+        self.folder=pack.folder.clone();self.prompt=None;self.anchor=None;
         self.selected.extend(pack.rows.iter().map(|r|r.id.clone()));self.pack=Some(pack);
     }
     pub fn commit(&mut self,book:Book,key:files::Signature,wrote:bool){
@@ -75,7 +76,7 @@ impl Catalog{
         self.prompt=None;
     }
     fn finish_import(&mut self){
-        self.pack=None;self.selected.clear();self.reset_graphics();self.multi=false;self.find.clear();self.scope=Scope::All;
+        self.pack=None;self.selected.clear();self.reset_graphics();self.anchor=None;self.find.clear();self.scope=Scope::All;
     }
     pub fn dismiss(&mut self)->bool{
         if self.prompt.take().is_some(){return true}
@@ -134,6 +135,41 @@ impl Catalog{
         };
         Ok((book,note))
     }
+    fn select(&mut self,p:&Preset,toggle:bool,range:bool){
+        if range&&let Some(anchor)=&self.anchor{
+            let rows=self.items();
+            if let Some(a)=rows.iter().position(|q|q.id==*anchor)&&let Some(b)=rows.iter().position(|q|q.id==p.id){
+                if !toggle{self.selected.clear();}
+                self.selected.extend(rows[a.min(b)..=a.max(b)].iter().map(|q|q.id.clone()));
+                return
+            }
+        }
+        if toggle{
+            if !self.selected.insert(p.id.clone()){self.selected.remove(&p.id);}
+        }else{self.selected.clear();self.selected.insert(p.id.clone());}
+        self.anchor=Some(p.id.clone());
+    }
+    fn thumbnail(&mut self,ui:&Ui,p:&Preset,r:Rect){
+        let mut mesh=egui::Mesh::default();
+        let dark=p.draft.style.items.iter().any(|s|matches!(s.kind,Kind::OuterGlow|Kind::Bevel|Kind::GradientOverlay|Kind::Tone));
+        let (from,to)=if dark{(C::from_rgb(81,79,92),C::from_rgb(42,42,51))}
+            else{(C::from_rgb(158,153,164),C::from_rgb(111,106,118))};
+        for (pt,v)in [(r.left_top(),from),(r.right_top(),from),(r.right_bottom(),to),(r.left_bottom(),to)]{
+            mesh.colored_vertex(pt,v);
+        }
+        mesh.add_triangle(0,1,2);mesh.add_triangle(0,2,3);
+        let pen=ui.painter_at(r);
+        pen.add(egui::Shape::mesh(mesh));
+        if let Some(t)=self.thumbs.get(&p.id){
+            let icon=Rect::from_center_size(r.center(),Vec2::splat((r.width().min(r.height())*1.05).min(161.)));
+            pen.image(t.id(),icon,Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)),C::WHITE);
+        }else{
+            if self.ticket.is_none()&&!self.failed.contains(&p.id)&&self.pending.len()<12&&!self.pending.iter().any(|v|v.id==p.id){
+                self.pending.push(p.clone());ui.ctx().request_repaint();
+            }
+            pen.text(r.center(),Align2::CENTER_CENTER,if self.failed.contains(&p.id){"暂无预览"}else{"…"},FontId::proportional(12.),C::WHITE);
+        }
+    }
     fn card(&mut self,ui:&mut Ui,p:&Preset,size:Vec2,compact:bool)->bool{
         let selected=self.selected.contains(&p.id);
         let c=Chrome::from_visuals(ui.visuals());
@@ -141,42 +177,46 @@ impl Catalog{
         if !ui.is_rect_visible(r){return false}
         let painter=ui.painter();
         let border=if selected{c.accent}else{c.edge};
-        painter.rect(r,5.,if selected{c.pink}else if res.hovered(){c.hover}else{c.sheet},Stroke::new(if selected{1.6}else{0.8},border),egui::StrokeKind::Inside);
-        let large=!self.list&&!compact;
-        let side=if large{(size.x-12.).min(size.y-24.)}else{size.y-5.};
-        let icon=Rect::from_center_size(if large{pos2(r.center().x,r.top()+side*0.5+2.)}else{pos2(r.left()+side*0.5+4.,r.center().y)},vec2(side,side));
-        if let Some(t)=self.thumbs.get(&p.id){
-            painter.image(t.id(),icon,Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)),C::WHITE);
-        }else{
-            if self.ticket.is_none()&&!self.failed.contains(&p.id)&&self.pending.len()<8&&!self.pending.iter().any(|v|v.id==p.id){
-                self.pending.push(p.clone());ui.ctx().request_repaint();
-            }
-            painter.text(icon.center(),Align2::CENTER_CENTER,"ƒx",FontId::proportional(19.),c.sub);
+        painter.rect_filled(r,7.,if selected{c.pink}else if res.hovered(){c.hover}else{c.sheet});
+        let large=!self.list||compact;
+        let image=if large{Rect::from_min_max(r.left_top()+vec2(1.,1.),r.right_bottom()-vec2(1.,32.))}
+            else{cell(r.left()+1.,r.top()+1.,r.height()+7.,r.height()-2.)};
+        self.thumbnail(ui,p,image);
+        painter.rect_stroke(r,7.,Stroke::new(if selected{1.8}else{1.},border),egui::StrokeKind::Inside);
+        let pen=ui.painter_at(r.shrink(4.));
+        let at=if large{pos2(r.center().x,r.bottom()-16.)}else{pos2(image.right()+8.,r.center().y-10.)};
+        pen.text(at,if large{Align2::CENTER_CENTER}else{Align2::LEFT_CENTER},&p.name,FontId::proportional(12.5),if selected{c.accent}else{c.text});
+        if !large{pen.text(at+vec2(0.,20.),Align2::LEFT_CENTER,p.summary(),FontId::proportional(11.),c.sub);}
+        if self.book.favorites.contains(&p.id){
+            crate::dock::chrome::glyph(ui,cell(r.right()-25.,r.top()+4.,19.,19.),Icon::Star,14.,c.accent);
         }
-        let pen=painter.with_clip_rect(r.shrink(4.));
-        let at=if large{pos2(r.center().x,r.bottom()-13.)}else{pos2(icon.right()+7.,r.center().y-8.)};
-        pen.text(at,if large{Align2::CENTER_CENTER}else{Align2::LEFT_CENTER},&p.name,FontId::proportional(13.),if selected{c.accent}else{c.text});
-        if !large{pen.text(at+vec2(0.,18.),Align2::LEFT_CENTER,p.summary(),FontId::proportional(11.),c.sub);}
-        if self.book.favorites.contains(&p.id){pen.text(r.right_top()+vec2(-7.,5.),Align2::RIGHT_TOP,"★",FontId::proportional(13.),c.accent);}
-        if selected&&self.multi{pen.text(r.left_top()+vec2(6.,5.),Align2::LEFT_TOP,"✓",FontId::proportional(15.),c.accent);}
-        let clicked=res.clicked();let apply=res.double_clicked()||compact&&clicked;
+        let slot=cell(r.left()+1.,r.top()+1.,if large{45.}else{33.},if large{45.}else{33.});
+        if !compact{
+            let box_=Rect::from_center_size(slot.center(),Vec2::splat(20.));
+            if selected{chrome::mark(ui,c,box_,true);}
+            else{pen.rect(box_,5.,C::from_black_alpha(40),Stroke::new(1.,C::from_white_alpha(174)),egui::StrokeKind::Inside);}
+        }
+        let checked=!compact&&res.interact_pointer_pos().is_some_and(|pt|slot.contains(pt));
+        let clicked=res.clicked();let apply=!checked&&(res.double_clicked()||compact&&clicked);
         res.on_hover_text(format!("{} · {}\n{}\n{}",p.folder,p.name,p.summary(),p.part.label()));
         if clicked||apply{
-            if !compact&&!apply&&(self.multi||ui.input(|i|i.modifiers.command||i.modifiers.ctrl)){
-                if !self.selected.insert(p.id.clone()){self.selected.remove(&p.id);}
-            }else{self.selected.clear();self.selected.insert(p.id.clone());}
+            let mods=ui.input(|i|i.modifiers);
+            self.select(p,!apply&&(checked||mods.ctrl||mods.command),!apply&&mods.shift);
         }
         apply
     }
     fn grid(&mut self,ui:&mut Ui,compact:bool)->Option<Preset>{
         let items=self.items();
         if items.is_empty(){ui.add_space(20.);ui.weak("没有符合条件的样式");return None}
-        let width=(ui.available_width()-14.).max(88.);
-        let columns=if compact{1}else{(width/if self.list{222.}else{106.}).floor().max(1.)as usize};
-        let gap=6.;let w=(width+gap)/columns as f32-gap;let h=if self.list||compact{58.}else{108.};
+        let gap=10.;
+        let width=(ui.available_width()-5.).max(82.);
+        let list=self.list&&!compact;
+        let columns=((width+gap)/if list{235.}else{106.}).floor().max(1.)as usize;
+        let w=(width+gap)/columns as f32-gap;let h=if list{66.}else{(w*0.75).clamp(68.,106.)+32.};
         let mut apply=None;
         ui.spacing_mut().item_spacing=vec2(gap,gap);
-        egui::ScrollArea::vertical().id_salt("style-book-grid").auto_shrink([false,false]).show_rows(ui,h,items.len().div_ceil(columns),|ui,rows|{
+        egui::ScrollArea::vertical().id_salt(("style-book-grid",compact,list,&self.find,&self.scope.name().to_owned()))
+            .auto_shrink([false,false]).show_rows(ui,h,items.len().div_ceil(columns),|ui,rows|{
             for n in rows{
                 ui.horizontal(|ui|{
                     for item in &items[n*columns..((n+1)*columns).min(items.len())]{
@@ -202,14 +242,15 @@ impl Catalog{
                 ui.selectable_value(&mut self.list,false,"网格");ui.selectable_value(&mut self.list,true,"列表");
             }
         });
-        if before!=(self.scope.clone(),self.find.clone()){self.selected.clear();}
+        if before!=(self.scope.clone(),self.find.clone()){self.selected.clear();self.anchor=None;}
     }
 }
 impl Panel{
     fn apply_preset(&mut self,d:&Desk,p:&Preset,edit:&mut Edit){
         if self.stamp.is_none(){self.warning="请先选择一个可编辑的图层".into();return}
         match edit.draft.combine(p,self.catalog.stack,edit.link){
-            Ok(next)=>{
+            Ok(mut next)=>{
+                for p in &mut next.style.items{if let Err(e)=ramp::freeze(p,d){self.warning=e;return}}
                 edit.draft=next;edit.page=Page::Blend;
                 self.controls.reset_focus();self.library=false;self.tab=Tab::Options;
                 self.preview.schedule(d.now);
@@ -269,56 +310,5 @@ impl Panel{
                 Err(e)=>self.warning=e,
             }
         }
-    }
-    pub(super) fn library_body(&mut self,ui:&mut Ui,d:&mut Desk,edit:&mut Edit){
-        self.catalog.filters(ui,false);
-        let import=self.catalog.pack.is_some();
-        let picked=self.catalog.picked();
-        let writable=self.catalog.writable();
-        let local=!import&&writable&&!picked.is_empty()&&!picked.iter().any(Preset::stock);
-        let one=picked.len()==1;
-        let mut load=false;let mut favorite=None;
-        ui.horizontal_wrapped(|ui|{
-            load=ui.button("载入文件").on_hover_text("ASL、MDSTYLE 或 JSON，可多选").clicked();
-            ui.checkbox(&mut self.catalog.multi,"多选");
-            if ui.button("全选").clicked(){self.catalog.selected=self.catalog.items().into_iter().map(|r|r.id).collect();}
-            if ui.button("取消选择").clicked(){self.catalog.selected.clear();}
-            ui.weak(format!("已选 {}",picked.len()));
-            if !import{
-                let starred=picked.iter().all(|p|self.catalog.book.favorites.contains(&p.id));
-                if ui.add_enabled(writable&&!picked.is_empty(),egui::Button::new(if starred&&!picked.is_empty(){"取消收藏"}else{"收藏"})).clicked(){favorite=Some(!starred)}
-                if ui.add_enabled(local&&one,egui::Button::new("重命名")).clicked(){self.catalog.name=picked[0].name.clone();self.catalog.prompt=Some(Prompt::Rename);}
-                if ui.add_enabled(local,egui::Button::new("移动")).clicked(){self.catalog.prompt=Some(Prompt::Move);}
-                if ui.add_enabled(local,egui::Button::new("删除")).clicked(){self.catalog.prompt=Some(Prompt::Delete);}
-            }
-        });
-        if load{self.choose(d,Intent::Open)}
-        if let Some(star)=favorite{
-            let mut book=self.catalog.book.clone();
-            for p in &picked{if star{book.favorites.insert(p.id.clone());}else{book.favorites.remove(&p.id);}}
-            self.catalog.saving=None;self.run(d,Task::Save(book,if star{"已收藏样式"}else{"已取消收藏"}.into()));
-        }
-        ui.separator();
-        if let Some(p)=self.catalog.grid(ui,false)&&self.stamp.is_some(){self.apply_preset(d,&p,edit);}
-    }
-    pub(super) fn library_footer(&mut self,ui:&mut Ui,d:&mut Desk,edit:&mut Edit){
-        let import=self.catalog.pack.is_some();let picked=self.catalog.picked();let one=picked.len()==1;
-        let mut use_style=false;let mut format=None;
-        ui.horizontal_wrapped(|ui|{
-            if ui.button(if import{"返回样式库"}else{"完成"}).clicked(){
-                if import{self.catalog.finish_import();self.notice.clear();self.warning.clear();}else{self.close();}
-            }
-            if ui.add_enabled(one,egui::Button::new("MDSTYLE")).clicked(){format=Some(Format::Native)}
-            if ui.add_enabled(!picked.is_empty()&&picked.len()<=512,egui::Button::new("导出 ASL")).clicked(){format=Some(Format::Asl)}
-            if self.stamp.is_some(){
-                ui.checkbox(&mut self.catalog.stack,"叠加效果");
-                use_style=ui.add_enabled(one,egui::Button::new("试用于图层")).clicked();
-            }
-            if import&&ui.add_enabled(!picked.is_empty()&&self.catalog.writable(),egui::Button::new("导入所选")).clicked(){
-                self.catalog.prompt=Some(Prompt::Import);
-            }
-        });
-        if use_style&&one{self.apply_preset(d,&picked[0],edit)}
-        if let Some(format)=format{self.choose(d,Intent::Export(format,picked));}
     }
 }

@@ -168,6 +168,7 @@ impl Panel{
                 let index=next.selected().ok_or("请先选择一个图层效果")?;
                 let first=items.first().ok_or("未找到可用的图案或渐变")?;
                 first.install(&mut next.draft.style.items[index]);
+                ramp::freeze(&mut next.draft.style.items[index],d)?;
                 self.controls.assets=items;self.changed(d,next,None);
             }
         }

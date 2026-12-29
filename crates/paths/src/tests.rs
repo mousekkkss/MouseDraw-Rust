@@ -59,6 +59,32 @@ fn named_paths_and_unknown_metadata_round_trip(){
     b.remove(&id);assert!(b.clip.is_none());
 }
 #[test]
+fn legacy_dash_metadata_defaults_to_zero_and_round_trips_signed_values(){
+    let mut d=Document::new(64,24,Depth::Sixteen).unwrap();
+    let mut line=Curve::polyline("ink",[p(2.,8.),p(62.,8.)],false);
+    line.width=4.;
+    let mut row=json!({"vector":Paths::single(line),"custom":5});
+    row["vector"]["items"][0]["style"]=json!({"dash":"dash","vendor":42});
+    d.active_mut().metadata.insert(ROW.into(),row.to_string().into());
+    let plain=layer_vector(d.active_layer()).unwrap().unwrap();
+    assert_eq!(plain.items[0].style.offset,0.);
+    row["vector"]["items"][0]["style"]["offset"]=json!(-0.5);
+    d.active_mut().metadata.insert(ROW.into(),row.to_string().into());
+    let shifted=layer_vector(d.active_layer()).unwrap().unwrap();
+    run(|w|{
+        let a=project(&plain,d.dimensions(),w).unwrap();
+        let b=project(&shifted,d.dimensions(),w).unwrap();
+        assert_eq!(a.pixel(2,8)[3],FULL);
+        assert_eq!(b.pixel(2,8)[3],0);
+        assert_eq!(b.pixel(4,8)[3],FULL);
+    });
+    put_layer_vector(d.active_mut(),Some(&shifted)).unwrap();
+    let saved:Value=serde_json::from_str(&d.active_layer().metadata[ROW]).unwrap();
+    assert_eq!(saved["vector"]["items"][0]["style"]["offset"],-0.5);
+    assert_eq!(saved["vector"]["items"][0]["style"]["vendor"],42);
+    assert_eq!(saved["custom"],5);
+}
+#[test]
 fn broken_nodes_and_missing_references_are_rejected(){
     let mut x=Paths::single(rect("r",Point::ZERO,p(4.,6.)));
     x.items.push(x.items[0].clone());assert!(x.validate().is_err());

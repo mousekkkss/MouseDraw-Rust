@@ -136,7 +136,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
             if has_paths{
                 if !p.generated()&&p.placed.native.is_none()&&p.adjustments.is_empty()
                     &&let Some(exact)=&mut p.object
-                    &&let Some(blocks)=vector::shape::plan(l,doc.dimensions(),exact,b.free){
+                    &&let Some(blocks)=vector::shape::plan(l,doc,exact,b.free){
                     b.claim(36+blocks.iter().map(|(_,raw)|raw.len()).sum::<usize>())?;
                     p.style.blocks.extend(blocks);
                     p.shape=true;

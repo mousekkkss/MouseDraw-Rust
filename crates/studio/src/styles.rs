@@ -1,6 +1,6 @@
 //! Layer-style workbench. All previews target a private document snapshot.
 //! Publications are revision-checked and enter history exactly once.
-use crate::{desk::Desk,Event,Request,widgets::icon,dock::chrome::{Chrome,cell,section}};
+use crate::{desk::Desk,Event,Request,dock::chrome::{Chrome,cell,section}};
 use egui::{Align,Align2,Color32 as C,Context,FontId,Key,Layout,Rect,Sense,Stroke,TextureHandle,Ui,Vec2,pos2,vec2};
 use mousedraw_canvas::{self as canvas,Blend,Color,Document,Layer,Tiles,CLEAR,EDGE,SIDE,PIXELS,rgba8,mul};
 use mousedraw_style::{self as fx,Step,Style,Kind};
@@ -17,6 +17,8 @@ mod controls;
 mod curves;
 mod catalog;
 mod dialog;
+mod ramp;
+mod chrome;
 #[cfg(test)]mod tests;
 use model::*;
 use files::Format;
@@ -68,7 +70,8 @@ impl Panel{
         let mut result=Self{stamp,history,group:layer.group,light_count,library,catalog:Catalog::default(),
             preview:Preview::new(layer),controls:Controls::default(),tab:Tab::Options,fold:false,expanded:false,drag:None,
             task:None,intent:None,writing:false,notice:String::new(),warning:String::new(),closed:false};
-        if let Err(e)=result.submit(d,Task::Load){result.catalog.read_only=true;result.warning=e;}
+        if !d.data.is_absolute(){result.catalog.loaded=true;result.catalog.read_only=true;}
+        else if let Err(e)=result.submit(d,Task::Load){result.catalog.read_only=true;result.warning=e;}
         Ok(result)
     }
     fn blocked(&self)->bool{self.task.is_some()||self.intent.is_some()}
@@ -99,7 +102,7 @@ impl Panel{
         self.close()
     }
     fn reset_graphics(&mut self){
-        self.catalog.reset_graphics();self.preview.reset_graphics();
+        self.catalog.reset_graphics();self.preview.reset_graphics();self.controls.reset_focus();
     }
 }
 #[derive(Default)]
@@ -113,7 +116,7 @@ impl Styles{
     #[cfg(test)]
     pub(crate) fn select_effect(&mut self,index:usize){
         if let Some(p)=&mut self.panel&&index<p.history.current.draft.style.items.len(){
-            p.history.current.page=Page::Item(index);p.tab=Tab::Options;
+            p.history.current.page=Page::Item(index);p.tab=Tab::Options;p.controls.reset_focus();
         }
     }
     #[cfg(test)]
@@ -133,6 +136,7 @@ impl Desk{
         if self.styles.modal(){return true}
         self.finish_ink();
         if self.editor.drawing(){self.message="请等待画笔完成后再打开图层样式".into();return true}
+        self.load_patterns();
         match Panel::new(self,library){
             Ok(panel)=>{self.styles.panel=Some(panel);self.message.clear();self.context.request_repaint();}
             Err(e)=>self.message=e,

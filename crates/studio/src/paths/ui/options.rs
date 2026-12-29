@@ -107,7 +107,7 @@ pub(super) fn settings(ui:&mut Ui,p:&mut Preferences){
     if p.dash!=Dash::Solid{
         ui.horizontal_wrapped(|ui|{
             if p.dash==Dash::Dash{number(ui,"虚线长度",&mut p.length,0.1,2048.," 倍线宽");}
-            number(ui,"间隙",&mut p.gap,0.1,2048.," 倍线宽");number(ui,"偏移",&mut p.offset,-10000.,10000.," px");
+            number(ui,"间隙",&mut p.gap,0.1,2048.," 倍线宽");number(ui,"虚线偏移",&mut p.offset,-10000.,10000.," 倍线宽");
         });
     }
     ui.horizontal_wrapped(|ui|{

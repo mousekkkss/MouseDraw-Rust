@@ -598,7 +598,7 @@ fn offscreen_draw_and_readback() {
                 let mut style=Style::default();
                 for k in [Kind::DropShadow,Kind::GradientOverlay,Kind::Stroke,Kind::Bevel]{style.add(k).unwrap();}
                 d.editor.edit("图层样式",|doc|mousedraw_canvas::style::write(doc.active_mut(),&style)).unwrap();
-                assert!(d.layer_style());d.styles.select_effect(0);
+                assert!(d.layer_style());d.styles.select_effect(if name=="layer-style"{2}else{0});
             }
             "layer-style-library"=>{assert!(d.run_command(310));}
             "pattern-define"=>{assert!(d.run_command(102));}

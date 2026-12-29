@@ -1,80 +1,138 @@
 use super::*;
 use fx::{Band,Contour,Knot,Range};
 
-fn track(ui:&mut Ui,key:&str,values:&mut Range,band:Band,split:bool,handle:&mut Option<(bool,usize)>,under:bool){
+#[derive(Clone,Copy)]
+pub(super) struct Handle{
+    under:bool,start:Range,index:usize,both:bool,offset:f32,
+}
+impl Handle{
+    fn drag(self,level:f32)->Range{
+        let mut values=self.start;
+        let level=(level-self.offset).round().clamp(0.,255.)as u8;
+        let index=self.index;
+        if self.both{
+            let a=index&2;
+            let low=if a==0{0}else{values[1]};
+            let high=if a==0{values[2]}else{255};
+            let delta=(i16::from(level)-i16::from(values[index])).clamp(
+                i16::from(low)-i16::from(values[a]),i16::from(high)-i16::from(values[a+1]));
+            for v in &mut values[a..=a+1]{*v=(i16::from(*v)+delta)as u8;}
+        }else{
+            let i=if values[index]==values[index^1]{(index&2)+usize::from(level>values[index])}else{index};
+            let low=if i==0{0}else{values[i-1]};let high=if i==3{255}else{values[i+1]};
+            values[i]=level.clamp(low,high);
+        }
+        values
+    }
+}
+fn caption(a:u8,b:u8)->String{if a==b{a.to_string()}else{format!("{a} / {b}")}}
+fn track(ui:&mut Ui,key:&str,values:&mut Range,band:Band,split:bool,handle:&mut Option<Handle>,under:bool){
     let c=Chrome::from_visuals(ui.visuals());
     let id=ui.id().with(key);
-    ui.horizontal_wrapped(|ui|{
-        ui.label(key);
-        ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-            for i in (0..4).rev(){
-                let low=if i==0{0}else{values[i-1]};
-                let high=if i==3{255}else{values[i+1]};
-                ui.add(egui::DragValue::new(&mut values[i]).range(low..=high).speed(0.5));
+    ui.push_id(key,|ui|{
+        let (title,_)=ui.allocate_exact_size(vec2(ui.available_width(),33.),Sense::hover());
+        let button=cell(title.right()-32.,title.top(),32.,32.);
+        if c.icon(ui,button,&format!("复位{key}"),Icon::RotateCcw,14.,false).clicked(){
+            *values=fx::OPEN;*handle=None;
+        }
+        let pen=ui.painter();
+        pen.text(title.left_center(),Align2::LEFT_CENTER,key,FontId::proportional(13.),c.text);
+        let a=pen.text(title.left_center()+vec2(62.,0.),Align2::LEFT_CENTER,caption(values[0],values[1]),FontId::proportional(12.),c.sub);
+        let b=pen.text(button.left_center()-vec2(8.,0.),Align2::RIGHT_CENTER,caption(values[2],values[3]),FontId::proportional(12.),c.sub);
+        if b.left()>a.right()+16.{pen.hline(a.right()+9.0..=b.left()-8.,title.center().y,Stroke::new(1.,c.edge));}
+    });
+    let (area,_)=ui.allocate_exact_size(vec2(ui.available_width(),54.),Sense::hover());
+    let response=ui.interact(area,id,Sense::click_and_drag());
+    let r=cell(area.left()+21.,area.top()+3.,(area.width()-42.).max(16.),17.);
+    let x=|v:u8|r.left()+r.width()*v as f32/255.;
+    let level=|at:f32|(at-r.left())/r.width()*255.;
+    if response.drag_started()||response.clicked(){
+        if let Some(point)=ui.input(|i|i.pointer.press_origin()).or_else(||response.interact_pointer_pos()){
+            let mut best=0;
+            let mut distance=f32::MAX;
+            for (i,&value)in values.iter().enumerate(){
+                let side=if point.y>r.bottom(){if i%2==0{-7.}else{7.}}else{0.};
+                let d=(x(value)+side-point.x).abs();
+                if d<distance{distance=d;best=i;}
+            }
+            let offset=if distance<16.&&point.y>=r.bottom(){level(point.x)-values[best]as f32}else{0.};
+            *handle=Some(Handle{under,start:*values,index:best,both:!split&&!ui.input(|i|i.modifiers.alt),offset});
+        }
+    }
+    if let Some(active)=*handle&&active.under==under{
+        if response.double_clicked(){*values=fx::OPEN;}
+        else if (response.dragged()||response.clicked()||response.drag_stopped())&&let Some(point)=response.interact_pointer_pos(){
+            *values=active.drag(level(point.x));
+        }
+        if response.drag_stopped()||response.clicked()||!ui.input(|i|i.pointer.primary_down()){*handle=None;}
+    }
+    let painter=ui.painter_at(area);
+    let tint=match band{Band::Gray=>C::WHITE,Band::Red=>C::RED,Band::Green=>C::GREEN,Band::Blue=>C::BLUE};
+    let mut mesh=egui::Mesh::default();
+    for (at,color)in [(r.left(),C::BLACK),(r.right(),tint)]{
+        mesh.colored_vertex(pos2(at,r.top()),color);mesh.colored_vertex(pos2(at,r.bottom()),color);
+    }
+    mesh.add_triangle(0,1,2);mesh.add_triangle(1,3,2);
+    for (i,&value)in values.iter().enumerate(){
+        let color=if i==1||i==2{c.accent}else{C::TRANSPARENT};
+        for dy in [0.,3.]{mesh.colored_vertex(pos2(x(value),r.bottom()+dy),color);}
+        if i>0{let n=(i+2)as u32*2;mesh.add_triangle(n-2,n-1,n);mesh.add_triangle(n-1,n+1,n);}
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.rect_stroke(r,2.,Stroke::new(0.8,c.edge),egui::StrokeKind::Outside);
+    for (n,&v)in values.iter().enumerate(){
+        let xp=x(v);let y=r.bottom()+6.;
+        let dx=if n%2==0{-14.}else{14.};
+        let path=vec![pos2(xp,y),pos2(xp+dx,y+12.),pos2(xp+dx,y+24.),pos2(xp,y+24.)];
+        let selected=handle.as_ref().is_some_and(|a|a.under==under&&a.index==n);
+        painter.add(egui::Shape::convex_polygon(path,if n<2{C::from_gray(17)}else{C::WHITE},Stroke::new(1.,if selected{c.accent}else{c.sub})));
+    }
+    if split{
+        ui.horizontal(|ui|{
+            let width=(ui.available_width()-18.)/4.;
+            ui.spacing_mut().item_spacing.x=6.;
+            for (i,label)in ["暗部起点","暗部终点","亮部起点","亮部终点"].into_iter().enumerate(){
+                let low=if i==0{0}else{values[i-1]};let high=if i==3{255}else{values[i+1]};
+                ui.add_sized([width,43.],egui::DragValue::new(&mut values[i]).range(low..=high).speed(0.5)).on_hover_text(label);
             }
         });
-    });
-    let area=ui.allocate_exact_size(vec2(ui.available_width(),38.),Sense::hover()).0;
-    let response=ui.interact(area,id,Sense::click_and_drag());
-    let r=Rect::from_min_max(area.left_top()+vec2(7.,4.),area.right_bottom()-vec2(7.,15.));
-    let painter=ui.painter();
-    for i in 0..96{
-        let n=(i*255/95)as u8;
-        let ink=match band{Band::Gray=>C::from_gray(n),Band::Red=>C::from_rgb(n,0,0),Band::Green=>C::from_rgb(0,n,0),Band::Blue=>C::from_rgb(0,0,n)};
-        painter.rect_filled(cell(r.left()+r.width()*i as f32/96.,r.top(),r.width()/96.+1.,r.height()),0.,ink);
-    }
-    let x=|v:u8|r.left()+r.width()*v as f32/255.;
-    let separate=split||ui.input(|i|i.modifiers.alt);
-    if let Some(point)=response.interact_pointer_pos(){
-        let level=((point.x-r.left())/r.width()*255.).round().clamp(0.,255.)as u8;
-        if response.drag_started()||response.clicked(){
-            let start=ui.input(|i|i.pointer.press_origin()).unwrap_or(point);
-            let mut best=0;
-            for i in 1..4{if (x(values[i])-start.x).abs()<(x(values[best])-start.x).abs(){best=i;}}
-            let left=best&!1;
-            if values[left]==values[left+1]&&separate{
-                best=left+usize::from(start.x>=x(values[left])||left==0&&level>values[left]);
-                if left==2&&level<values[left]{best=2}
-            }
-            *handle=Some((under,best));
-        }
-        if let Some((side,index))=*handle&&side==under&&(response.dragged()||response.clicked()){
-            if separate{
-                let min=if index==0{0}else{values[index-1]};let max=if index==3{255}else{values[index+1]};
-                values[index]=level.clamp(min,max);
-            }else{
-                let a=index&!1;
-                let delta=(level as i16-values[index]as i16).clamp(
-                    if a==0{-(values[a]as i16)}else{values[1]as i16-values[a]as i16},
-                    if a==0{values[2]as i16-values[1]as i16}else{255-values[3]as i16});
-                values[a]=(values[a]as i16+delta)as u8;values[a+1]=(values[a+1]as i16+delta)as u8;
-            }
-        }
-    }
-    if response.double_clicked(){*values=fx::OPEN}
-    if response.drag_stopped(){*handle=None}
-    for (n,&v)in values.iter().enumerate(){
-        let xp=x(v);let y=r.bottom();
-        let dx=if n%2==0{-6.}else{6.};
-        let path=vec![pos2(xp,y-2.),pos2(xp+dx,y+4.),pos2(xp+dx,y+12.),pos2(xp,y+12.)];
-        painter.add(egui::Shape::convex_polygon(path,if n<2{C::BLACK}else{C::WHITE},Stroke::new(1.,c.sub)));
     }
 }
 pub(super) fn gates(ui:&mut Ui,s:&mut Style,controls:&mut Controls){
-    ui.horizontal_wrapped(|ui|{
-        ui.strong("混合颜色带");
-        egui::ComboBox::from_id_salt("blend-band").width(72.).selected_text(controls.band.name()).show_ui(ui,|ui|{
-            for &b in Band::ALL{ui.selectable_value(&mut controls.band,b,b.name());}
+    ui.horizontal(|ui|{
+        chrome::prefix(ui,"混合颜色带",69.,ui.spacing().interact_size.y);
+        egui::ComboBox::from_id_salt("blend-band").width((ui.available_width()-52.).max(72.)).selected_text(controls.band.name()).show_ui(ui,|ui|{
+            for &b in Band::ALL{
+                let star=if s.blend_if.get(&b).is_some_and(fx::Gate::active){" ·"}else{""};
+                if ui.selectable_value(&mut controls.band,b,format!("{}{star}",b.name())).clicked(){controls.handle=None;}
+            }
         });
-        if icon(ui,Icon::RotateCcw,"复位全部混合颜色带",false,26.).clicked(){
+        if chrome::tool(ui,Icon::RotateCcw,"复位全部混合颜色带",36.,false,true){
             for gate in s.blend_if.values_mut(){*gate=fx::Gate::default();}
+            controls.handle=None;
         }
     });
     let gate=s.blend_if.entry(controls.band).or_default();
-    ui.checkbox(&mut controls.split,"拆分滑块");
     track(ui,"本图层",&mut gate.source,controls.band,controls.split,&mut controls.handle,false);
     track(ui,"下一图层",&mut gate.under,controls.band,controls.split,&mut controls.handle,true);
+    chrome::check(ui,&mut controls.split,"拆分滑块");
     ui.weak("拖动黑白滑块限定混合范围。按住 Alt 拆分，双击色带复位。");
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn drag_keeps_touch_offset_and_resolves_both_halves_of_a_joined_handle(){
+        let point=Handle{start:[32,32,210,233],under:true,index:0,both:false,offset:9.};
+        assert_eq!(point.drag(41.),point.start);
+        assert_eq!(point.drag(20.),[11,32,210,233]);
+        assert_eq!(point.drag(63.),[32,54,210,233]);
+        assert_eq!(point.drag(256.),[32,210,210,233]);
+        let group=Handle{both:true,index:3,..point};
+        assert_eq!(group.drag(22.),[32,32,32,55]);
+        assert_eq!(group.drag(277.),[32,32,232,255]);
+        assert_eq!(group.drag(242.),group.start);
+    }
 }
 
 pub(super) fn contour(ui:&mut Ui,p:&mut Step,shape:bool,selected:&mut usize){

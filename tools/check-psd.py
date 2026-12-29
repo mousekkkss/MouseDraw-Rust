@@ -148,6 +148,18 @@ for extension, version in (("psd", 1), ("psb", 2)):
     fill = shape.tagged_blocks.get_data(Tag.VECTOR_STROKE_CONTENT_DATA)
     assert float(fill[b"Clr "][b"Bl  "]) == 204.0
     print(f"Verified editable vector fill and outline in {extension}")
+    rounded = drawing[1]
+    assert rounded.kind == "shape" and not rounded.stroke.enabled and rounded.stroke.fill_enabled
+    origin = rounded.tagged_blocks.get_data(b"vogk")[b"keyDescriptorList"][0]
+    assert int(origin[b"keyOriginType"]) == 2
+    assert float(origin[b"keyOriginRRectRadii"][b"topLeft"]) == 1.5
+    assert float(origin[b"keyOriginShapeBBox"][b"Rght"]) == 32.0
+    assert [float(origin[b"Trnf"][k]) for k in (b"tx", b"ty")] == [16.0, 8.0]
+    ink = rounded.tagged_blocks.get_data(Tag.VECTOR_STROKE_CONTENT_DATA)
+    assert ink[b"Type"].enum == b"Lnr " and ink[b"Algn"].value
+    assert float(ink[b"Angl"]) == -13.25
+    assert [float(node[b"Opct"]) for node in ink[b"Grad"][b"Trns"]] == [37.5, 37.5]
+    print(f"Verified a live rounded rectangle with precise fill opacity in {extension}")
 
     placed = PSDImage.open(Path(f"synthetic-placed.{extension}"))
     assert len(placed) == 2

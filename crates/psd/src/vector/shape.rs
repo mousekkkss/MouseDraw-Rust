@@ -4,11 +4,12 @@ use super::*;
 use descriptor::{self as desc,Field,Fields};
 use path::{Align,Cap,Dash,Fill,Join};
 use mousedraw_canvas::effect;
+mod paint;
 
-pub(crate) const PARTIAL:&str="复合笔触、渐变、箭头或带独立矢量蒙版的形状已保留像素，精确编辑请使用 MDS";
+pub(crate) const PARTIAL:&str="复合笔触、特殊填充、箭头或带独立矢量蒙版的形状已保留像素，精确编辑请使用 MDS";
 const UNREADABLE:&str="部分 Photoshop 形状无法完整编辑，已保留兼容像素与可用的原始记录";
 const FOREIGN:&str="已按 Photoshop 路径与描边参数恢复可编辑形状，重新投影时边缘可能略有不同";
-const KEYS:[[u8;4];3]=[*b"vsms",*b"vscg",*b"vstk"];
+const KEYS:[[u8;4];4]=[*b"vsms",*b"vscg",*b"vstk",*b"vogk"];
 
 fn solid(color:[u16;3])->Fields{Fields::from([("Clr ".into(),styles::rgb(color))])}
 fn add_descriptor(data:&mut Vec<u8>,class:&str,fields:&Fields){
@@ -21,7 +22,7 @@ fn widths(c:&Curve)->Vec<Field>{
     let start=if s.dash==Dash::Dot{0.}else{s.length};
     [start,s.gap].into_iter().chain(s.extra.iter().copied()).map(|n|Field::Unit(*b"#Nne",n)).collect()
 }
-fn stroke(c:&Curve)->Fields{
+fn stroke(c:&Curve,dpi:f64)->Fields{
     let s=&c.style;
     let cap=match if s.dash==Dash::Dot{Cap::Round}else{s.cap}{
         Cap::Butt=>"strokeStyleButtCap",Cap::Square=>"strokeStyleSquareCap",Cap::Round=>"strokeStyleRoundCap",
@@ -38,7 +39,7 @@ fn stroke(c:&Curve)->Fields{
         ("strokeEnabled".into(),Field::Bool(c.stroked)),
         ("fillEnabled".into(),Field::Bool(c.filled)),
         ("strokeStyleLineWidth".into(),Field::Unit(*b"#Pxl",c.width)),
-        ("strokeStyleLineDashOffset".into(),Field::Unit(*b"#Pxl",s.offset)),
+        ("strokeStyleLineDashOffset".into(),Field::Unit(*b"#Pxl",s.offset*c.width)),
         ("strokeStyleMiterLimit".into(),Field::Real(8.)),
         ("strokeStyleLineCapType".into(),Field::choice("strokeStyleLineCapType",cap)),
         ("strokeStyleLineJoinType".into(),Field::choice("strokeStyleLineJoinType",join)),
@@ -47,16 +48,17 @@ fn stroke(c:&Curve)->Fields{
         ("strokeStyleStrokeAdjust".into(),Field::Bool(false)),
         ("strokeStyleLineDashSet".into(),Field::List(widths(c))),
         ("strokeStyleBlendMode".into(),Field::choice("BlnM","Nrml")),
-        ("strokeStyleOpacity".into(),Field::Unit(*b"#Prc",100.)),
+        ("strokeStyleOpacity".into(),Field::Unit(*b"#Prc",if c.stroked{100.*c.opacity}else{100.})),
         ("strokeStyleContent".into(),Field::Object("solidColorLayer".into(),solid(rgb))),
-        ("strokeStyleResolution".into(),Field::Real(72.)),
+        ("strokeStyleResolution".into(),Field::Real(dpi)),
     ])
 }
 
-fn checksum(parts:[&[u8];3])->[u8;32]{
+fn checksum(parts:[&[u8];4])->[u8;32]{
     let mut hash=Sha256::new();
     hash.update(b"MDH1");
     for (key,data) in KEYS.into_iter().zip(parts){
+        if data.is_empty(){continue;}
         hash.update(key);
         hash.update((data.len()as u32).to_be_bytes());
         hash.update(data);
@@ -64,12 +66,13 @@ fn checksum(parts:[&[u8];3])->[u8;32]{
     hash.finalize().into()
 }
 fn compatible(c:&Curve)->bool{
-    c.opacity==1.&&(c.stroked||c.filled)&&(c.closed||!c.filled)
-        &&(!c.filled||c.style.ink==Fill::Solid)
+    (c.opacity==1.||!c.stroked||!c.filled)&&(c.stroked||c.filled)&&(c.closed||!c.filled)
+        &&(!c.filled||matches!(c.style.ink,Fill::Solid|Fill::Linear|Fill::Radial))
         &&(!c.stroked||(c.style.arrow.is_none()&&!c.rest.contains_key("mousedrawWidth")))
 }
 fn same_ink(a:&Curve,b:&Curve)->bool{
-    if a.stroked!=b.stroked||a.filled!=b.filled{return false;}
+    if a.stroked!=b.stroked||a.filled!=b.filled||a.opacity!=1.||b.opacity!=1.{return false;}
+    if a.filled&&(a.style.ink!=Fill::Solid||b.style.ink!=Fill::Solid){return false;}
     if a.filled&&path::exact(&a.fill,a.style.fill16)!=path::exact(&b.fill,b.style.fill16){return false;}
     if !a.stroked{return true;}
     let (x,y)=(&a.style,&b.style);
@@ -78,24 +81,27 @@ fn same_ink(a:&Curve,b:&Curve)->bool{
         &&x.offset==y.offset&&x.length==y.length&&x.gap==y.gap&&x.extra==y.extra
         &&x.op.unwrap_or_default()==Op::Add&&y.op.unwrap_or_default()==Op::Add
 }
-pub(crate) fn plan(l:&Layer,size:[u32;2],exact:&mut Vec<u8>,free:usize)->Option<Vec<extra::Block>>{
+pub(crate) fn plan(l:&Layer,doc:&Document,exact:&mut Vec<u8>,free:usize)->Option<Vec<extra::Block>>{
     if l.group||effect::has_stack(l)||effect::gradient(l)||effect::adjustment(l)
         ||mousedraw_typography::is_text(l)||exact.len()+36>object::CAP
         ||l.metadata.get(path::ROW)?.len().saturating_mul(36)>free{return None;}
-    let paths=path::layer_vector(l).ok()??;
+    let mut paths=path::layer_vector(l).ok()??;
     if paths.ink||!paths.items.iter().all(compatible){return None;}
     let c=paths.items.first()?;
     if !paths.items.iter().skip(1).all(|item|same_ink(c,item)){return None;}
-    let mut color=b"SoCo".to_vec();
-    add_descriptor(&mut color,"null",&solid(path::exact(&c.fill,c.style.fill16)));
+    let color=paint::encode(c);
     let mut pen=Vec::new();
-    add_descriptor(&mut pen,"strokeStyle",&stroke(c));
-    let data=encode_records(&Mask::new(paths),size,true,false)?;
+    let dpi=f64::from(doc.dpi).clamp(1.,100000.);
+    add_descriptor(&mut pen,"strokeStyle",&stroke(c,dpi));
+    let controls=origin::tag(&paths,dpi);
+    for c in &mut paths.items{c.opacity=1.;}
+    let data=encode_records(&Mask::new(paths),doc.dimensions(),true,false)?;
+    if data.len()+color.len()+pen.len()+controls.len()>object::CAP{return None;}
     let mut wrapped=b"MDH1".to_vec();
-    wrapped.extend_from_slice(&checksum([&data,&color,&pen]));
+    wrapped.extend_from_slice(&checksum([&data,&color,&pen,&controls]));
     wrapped.append(exact);
     *exact=wrapped;
-    Some(KEYS.into_iter().zip([data,color,pen]).collect())
+    Some(KEYS.into_iter().zip([data,color,pen,controls]).filter(|(_,raw)|!raw.is_empty()).collect())
 }
 pub(crate) fn owns(key:&[u8;4])->bool{matches!(key,b"vsms"|b"vmsk"|b"vstk"|b"vscg"|b"vogk"|b"vowv")}
 pub(crate) fn present(blocks:&[extra::Block])->bool{
@@ -138,16 +144,15 @@ fn outlines(data:&[u8],size:[u32;2],color:&[u8],pen:&[u8])->Option<Paths>{
     let stroked=bool_field(&v,"strokeEnabled",false)?;
     let filled=bool_field(&v,"fillEnabled",true)?;
     if !stroked&&!filled{return None;}
-    let fill=if filled{
-        let fill=color.strip_prefix(b"SoCo")?;
-        let (_,f)=desc::Reader::new(fill).descriptor()?;
-        Some(styles::color(&f,"Clr ")?)
-    }else{None};
     let mut s=path::Style::default();
+    let mut opacity=if filled{paint::decode(color,&mut s)?}else{1.};
+    if paths.items.len()>1&&(s.ink!=Fill::Solid||opacity!=1.){return None;}
     let mut width=1.;
     if stroked{
-        if desc::get(&v,"strokeStyleBlendMode").is_some_and(|k|!matches!(k,"Nrml"|"normal"))||
-            desc::number(&v,"strokeStyleOpacity",100.)?!=100.{return None;}
+        let alpha=desc::number(&v,"strokeStyleOpacity",100.)?/100.;
+        if desc::get(&v,"strokeStyleBlendMode").is_some_and(|k|!matches!(k,"Nrml"|"normal"))
+            ||filled&&(opacity!=1.||alpha!=1.)||paths.items.len()>1&&alpha!=1.{return None;}
+        opacity=alpha;
         let res=desc::number(&v,"strokeStyleResolution",72.)?;
         if !(1.0..=100000.).contains(&res){return None;}
         width=distance(v.get("strokeStyleLineWidth")?,res)?;
@@ -165,14 +170,16 @@ fn outlines(data:&[u8],size:[u32;2],color:&[u8],pen:&[u8])->Option<Paths>{
             "strokeStyleAlignCenter"=>Align::Center,"strokeStyleAlignInside"=>Align::Inside,"strokeStyleAlignOutside"=>Align::Outside,
             _=>return None,
         };
-        if let Some(n)=v.get("strokeStyleLineDashOffset"){s.offset=distance(n,res)?;}
+        if let Some(n)=v.get("strokeStyleLineDashOffset"){
+            s.offset=if matches!(n,Field::Unit(k,_)if k==b"#Nne"){distance(n,res)?}else{distance(n,res)?/width};
+        }
         dashes(&mut s,&v,width,res)?;
     }
-    s.fill16=fill;
     for c in &mut paths.items{
         if !c.closed&&filled{return None;}
         c.stroked=stroked;c.filled=filled;c.width=width;
-        if let Some(rgb)=fill{c.fill=path::hex(rgb);}
+        c.opacity=opacity;
+        if let Some(rgb)=s.fill16{c.fill=path::hex(rgb);}
         if let Some(rgb)=s.stroke16{c.color=path::hex(rgb);}
         let (op,rule)=(c.style.op,c.style.rule);
         c.style=s.clone();c.style.op=op;c.style.rule=rule;
@@ -181,7 +188,7 @@ fn outlines(data:&[u8],size:[u32;2],color:&[u8],pen:&[u8])->Option<Paths>{
     Some(paths)
 }
 
-fn unpack(l:&mut Layer,size:[u32;2],depth:Depth,parts:[&[u8];3],private:Option<&[u8]>,missing:bool,b:&mut Budget<'_>)->Res<()>{
+fn unpack(l:&mut Layer,size:[u32;2],depth:Depth,parts:[&[u8];4],private:Option<&[u8]>,missing:bool,b:&mut Budget<'_>)->Res<()>{
     let total=parts.iter().map(|data|data.len()).sum::<usize>();
     if total>object::CAP||total.saturating_mul(36)>b.free{return Err(LIMIT.into());}
     let mut candidate=l.clone();
@@ -198,7 +205,8 @@ fn unpack(l:&mut Layer,size:[u32;2],depth:Depth,parts:[&[u8];3],private:Option<&
         }else{b.warn(object::STALE);}
     }
     if !loaded{
-        let paths=outlines(parts[0],size,parts[1],parts[2]).ok_or(UNREADABLE)?;
+        let mut paths=outlines(parts[0],size,parts[1],parts[2]).ok_or(UNREADABLE)?;
+        origin::read(&mut paths,parts[3],size);
         path::put_layer_vector(&mut candidate,Some(&paths))?;
     }
     let len=candidate.metadata.get(path::ROW).map_or(0,|row|row.len());
@@ -229,7 +237,7 @@ fn unpack(l:&mut Layer,size:[u32;2],depth:Depth,parts:[&[u8];3],private:Option<&
 pub(crate) fn restore(doc:&Document,l:&mut Layer,source:&mut Source,blocks:&mut Vec<extra::Block>,private:Option<&[u8]>,missing:bool,b:&mut Budget<'_>)->Res<()>{
     let Some(native)=source.native.take()else{b.preserve(UNREADABLE);return Ok(());};
     let locate=|tag:&[u8;4]|blocks.iter().find(|(k,_)|k==tag).map_or(&[][..],|(_,v)|v.as_slice());
-    let parts=[native.as_slice(),locate(b"vscg"),locate(b"vstk")];
+    let parts=[native.as_slice(),locate(b"vscg"),locate(b"vstk"),locate(b"vogk")];
     let result=if source.density.unwrap_or(255)==255&&source.feather==0.{
         unpack(l,doc.dimensions(),doc.depth,parts,private,missing,b)
     }else{Err(UNREADABLE.into())};

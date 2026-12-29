@@ -66,10 +66,19 @@ fn demo(side:u32)->Result<Basis,String>{
     let l=doc.active_mut();
     for y in 0..side{
         for x in 0..side{
-            let u=(x as f64+0.5)/side as f64-0.5;let v=(y as f64+0.5)/side as f64-0.5;
-            let a=(u*0.94+v*0.34).abs();let b=(-u*0.34+v*0.94).abs();
-            let shape=(a-0.172).max(0.).hypot((b-0.158).max(0.))-0.108;
-            let hole=(a-0.057).max(0.).hypot((b-0.04).max(0.))-0.051;
+            let u=(x as f64+0.5)/side as f64-0.5;let v=(y as f64+0.5)/side as f64-0.534;
+            // Fold into the 36 degree sector of a star, then evaluate the
+            // nearest point on its edge. The round join remains antialiased
+            // at both shelf and preview sizes.
+            let radius=u.hypot(v);
+            let a=std::f64::consts::PI/5.;
+            let angle=((u.atan2(-v)+a).rem_euclid(2.*a)-a).abs();
+            let dx=angle.sin()*radius;let dy=angle.cos()*radius-0.352;
+            let ax=a.sin()*0.206;let ay=a.cos()*0.206-0.352;
+            let k=((dx*ax+dy*ay)/(ax*ax+ay*ay)).clamp(0.,1.);
+            let sign=if dy*ax>dx*ay{1.}else{-1.};
+            let shape=sign*(dx-ax*k).hypot(dy-ay*k)-0.024;
+            let hole=radius-0.076;
             let alpha=((0.5-shape.max(-hole)*side as f64).clamp(0.,1.)*65535.).round()as u16;
             if alpha==0{continue}
             let t=(0.5+v-u*0.33).clamp(0.,1.);
@@ -193,48 +202,72 @@ impl Preview{
             d.context.request_repaint();
         }
     }
-    pub fn show(&mut self,ui:&mut Ui,r:Rect,c:Chrome){
+    pub fn show(&mut self,ui:&mut Ui,r:Rect,c:Chrome,wide:bool){
         if r.height()<87.||r.width()<100.{return}
-        let mut bar=section(ui,"style-source",cell(r.left(),r.top(),r.width(),33.));
-        bar.horizontal_centered(|ui|{
-            ui.spacing_mut().item_spacing.x=1.;
-            for (v,title)in [(View::Composite,"合成"),(View::Layer,"本层"),(View::Demo,"范例")]{
-                if ui.selectable_label(self.view==v,title).clicked()&&v!=self.view{
-                    self.view=v;self.reset_graphics();self.zoom=1.;self.pan=Vec2::ZERO;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                if icon(ui,Icon::Sun,"切换预览底色",false,26.).clicked(){self.mat=(self.mat+1)%4;}
-            });
-        });
+        let short=r.height()<295.;let tiny=r.width()<258.;
+        let h=if short{37.}else{56.};
+        let note=if short{0.}else if r.height()<483.||r.width()<315.{36.}else{59.};
+        let tabs=cell(r.left(),r.top()+2.,(r.width()-h-6.).min(360.),h-4.);
+        let current=match self.view{View::Composite=>0,View::Layer=>1,View::Demo=>2};
+        let chosen=crate::workbench::tabs(ui,tabs,&["合成","本层","范例"],current);
+        if chosen!=current{
+            self.view=match chosen{0=>View::Composite,1=>View::Layer,_=>View::Demo};
+            self.reset_graphics();self.zoom=1.;self.pan=Vec2::ZERO;
+        }
+        if c.icon(ui,cell(r.right()-h+3.,r.top()+3.,h-6.,h-6.),"切换预览底色",Icon::Sun,16.,false).clicked(){self.mat=(self.mat+1)%4;}
         let mut before=false;
-        let mut status=section(ui,"style-compare",cell(r.left(),r.bottom()-34.,r.width(),34.));
+        let strip=cell(r.left(),r.bottom()-h-note,r.width(),h);
+        let mut status=section(ui,"style-compare",strip);
         status.horizontal_centered(|ui|{
             ui.spacing_mut().item_spacing.x=2.;
-            if icon(ui,Icon::Minus,"缩小样式预览",false,26.).clicked(){self.zoom/=1.25}
-            if ui.button(format!("{:.0}%",self.zoom*100.)).on_hover_text("适合预览区域").clicked(){self.zoom=1.;self.pan=Vec2::ZERO}
-            if icon(ui,Icon::Plus,"放大样式预览",false,26.).clicked(){self.zoom*=1.25}
-            if self.busy()&&r.width()>236.{ui.spinner();}
+            let side=if tiny{31.}else{(h-5.).min(45.)};
+            if chrome::tool(ui,Icon::ZoomOut,"缩小样式预览",side,false,self.zoom>1.){self.zoom/=1.25}
+            if chrome::action(ui,None,&format!("{:.0}%",self.zoom*100.),49.,side,true).on_hover_text("复位预览比例").clicked(){
+                self.zoom=1.;self.pan=Vec2::ZERO;
+            }
+            if chrome::tool(ui,Icon::ZoomIn,"放大样式预览",side,false,self.zoom<12.){self.zoom*=1.25}
+            if r.width()>218.&&chrome::tool(ui,Icon::Scan,"适合预览区域",side,false,true){self.zoom=1.;self.pan=Vec2::ZERO;}
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                let hold=ui.button("按住对比");before=hold.is_pointer_button_down_on();
+                let compact=r.width()<269.;
+                let hold=chrome::action(ui,Some(Icon::PanelLeft),if compact{""}else{"对比"},if compact{35.}else{65.},side,false);
+                before=hold.is_pointer_button_down_on();
+                hold.on_hover_text("按住显示修改前的画面");
             });
         });
-        let frame=Rect::from_min_max(pos2(r.left(),r.top()+37.),pos2(r.right(),r.bottom()-37.));
+        if note>0.{
+            let x=r.left();let y=strip.bottom();
+            ui.painter().hline(strip.x_range(),y,Stroke::new(1.,c.edge));
+            let label=match self.view{View::Composite=>"当前合成图",View::Layer=>"当前图层",View::Demo=>"样式范例"};
+            let text=format!("{label} · {} 位",if wide||self.view==View::Demo{16}else{8});
+            let p=ui.painter_at(r);
+            let end=p.text(pos2(x,y+18.),Align2::LEFT_CENTER,text,FontId::proportional(12.),c.text);
+            p.text(end.right_center()+vec2(10.,0.),Align2::LEFT_CENTER,"应用时按原始尺寸计算",FontId::proportional(if tiny{10.5}else{12.}),c.sub);
+            if note>40.{
+                crate::dock::chrome::glyph(ui,cell(x,y+30.,13.,20.),Icon::Move,12.,c.sub);
+                p.text(pos2(x+20.,y+40.),Align2::LEFT_CENTER,"双指或滚轮缩放，拖动平移",FontId::proportional(11.5),c.sub);
+            }
+        }
+        let frame=Rect::from_min_max(pos2(r.left(),r.top()+h),pos2(r.right(),strip.top()));
         let response=ui.interact(frame,ui.id().with("style-paper"),Sense::click_and_drag());
         if response.dragged(){self.pan+=response.drag_delta()}
         if response.double_clicked(){self.zoom=1.;self.pan=Vec2::ZERO}
         if response.hovered(){
             let gain=ui.input(|i|((i.raw_scroll_delta.y*0.003).exp()*i.zoom_delta()).clamp(0.5,2.));
-            self.zoom*=gain;
+            let at=response.hover_pos().unwrap_or(frame.center())-frame.center();
+            let zoom=(self.zoom*gain).clamp(1.,12.);
+            self.pan=at-(at-self.pan)*(zoom/self.zoom);self.zoom=zoom;
         }
         self.zoom=self.zoom.clamp(1.,12.);
-        let painter=ui.painter().with_clip_rect(frame);
-        let fill=match self.mat{1=>C::WHITE,2=>C::from_gray(116),3=>C::from_gray(29),_=>c.field};
-        painter.rect_filled(frame,6.,fill);
+        let painter=ui.painter_at(frame);
+        let fill=match self.mat{1=>C::WHITE,2=>C::from_gray(116),3=>C::from_gray(29),_=>C::from_gray(239)};
+        painter.rect_filled(frame,7.,fill);
         if self.mat==0{
-            for y in 0..(frame.height()/12.).ceil()as usize{for x in 0..(frame.width()/12.).ceil()as usize{
-                if (x+y)%2==0{painter.rect_filled(cell(frame.left()+x as f32*12.,frame.top()+y as f32*12.,12.,12.),0.,c.sheet);}
-            }}
+            let side=(frame.width().max(frame.height())/67.).max(8.);
+            for y in 0..(frame.height()/side).ceil()as usize{
+                for x in (y%2..(frame.width()/side).ceil()as usize).step_by(2){
+                    painter.rect_filled(cell(frame.left()+x as f32*side,frame.top()+y as f32*side,side,side),0.,C::from_gray(207));
+                }
+            }
         }
         if let Some(texture)=if before{self.original.as_ref()}else{self.updated.as_ref()}{
             let native=texture.size_vec2();
@@ -242,12 +275,15 @@ impl Preview{
             let limit=((size-frame.size())*0.5).max(Vec2::ZERO);
             self.pan=self.pan.clamp(-limit,limit);
             painter.image(texture.id(),Rect::from_center_size(frame.center()+self.pan,size),Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)),C::WHITE);
-        }else if self.error.is_empty(){
-            painter.text(frame.center(),Align2::CENTER_CENTER,"正在生成预览…",FontId::proportional(13.),c.sub);
         }
         if !self.error.is_empty(){
             let mut warning=section(ui,"style-proof-error",frame.shrink(8.));
-            warning.colored_label(c.accent,&self.error);
+            egui::Frame::new().fill(c.field).inner_margin(8.).show(&mut warning,|ui|{ui.colored_label(c.accent,&self.error);});
+        }else if before||self.busy(){
+            let stamp=cell(frame.left()+9.,frame.top()+9.,if before{64.}else{98.},26.);
+            painter.rect_filled(stamp,4.,C::from_black_alpha(172));
+            painter.text(stamp.center(),Align2::CENTER_CENTER,if before{"修改前"}else{"正在生成预览…"},FontId::proportional(12.),C::WHITE);
         }
+        painter.rect_stroke(frame,7.,Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
     }
 }

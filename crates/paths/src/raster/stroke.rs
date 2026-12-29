@@ -76,10 +76,20 @@ fn dash(src:&[Point],closed:bool,style:&Style,width:f64,mut emit:impl FnMut(&[Po
     if style.dash==Dash::Solid&&style.extra.is_empty(){return emit(src,closed,style.cap);}
     let dot=style.dash==Dash::Dot;
     let step=|v:f64|(v*width).max(0.05);
-    let mut cycle=vec![if dot{0.02}else{step(style.length)},step(style.gap)];
-    cycle.extend(style.extra.iter().map(|&v|step(v)));
+    let mut cycle=if dot{
+        // Round caps should form discrete dots even if a saved dash gap
+        // is shorter than a cap. A one-sided outline is clipped afterwards.
+        let diameter=if closed&&style.align!=Align::Center{2.*width}else{width};
+        vec![0.001,step(style.gap).max(diameter)]
+    }else{
+        let mut pieces=vec![step(style.length),step(style.gap)];
+        pieces.extend(style.extra.iter().map(|&v|step(v)));
+        pieces
+    };
     if cycle.len()%2==1{cycle.extend_from_within(..);}
-    let mut phase=style.offset.rem_euclid(cycle.iter().sum());
+    // MDS stores signed offset, lengths and gaps in multiples of the
+    // original stroke width. Convert once before wrapping a compound cycle.
+    let mut phase=(style.offset*width).rem_euclid(cycle.iter().sum());
     let mut k=0;
     while phase>=cycle[k]{phase-=cycle[k];k=(k+1)%cycle.len();}
     let mut remaining=cycle[k]-phase;
@@ -151,4 +161,39 @@ pub(super) fn stroke(c:&Curve,size:Coord,inside:Option<&Selection>,aa:bool,w:Wor
         out=mask::combine(Some(&out),fill,op,w.reserve(out.bytes())?)?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn marks(style:&Style,width:f64,closed:bool)->Vec<[f64;2]>{
+        let mut runs=vec![];
+        dash(&[Point::ZERO,Point::new(96.,0.)],closed,style,width,|points,_,_|{
+            runs.push([points[0].x,points.last().unwrap().x]);
+            Ok(())
+        }).unwrap();
+        runs
+    }
+    #[test]
+    fn signed_width_multiples_wrap_the_whole_dash_cycle(){
+        let mut style=Style{dash:Dash::Dash,offset:1.5,..Default::default()};
+        let normal=marks(&style,4.,false);
+        assert_eq!(&normal[..2],&[[0.,10.],[18.,34.]]);
+        assert_eq!(marks(&style,8.,false)[0],[0.,20.]);
+        style.offset=7.5;
+        assert_eq!(marks(&style,4.,false),normal);
+        style.offset=-0.5;
+        assert_eq!(marks(&style,4.,false)[0],[2.,18.]);
+        style.extra=vec![2.];
+        style.offset=7.;
+        assert_eq!(&marks(&style,4.,false)[..2],&[[0.,4.],[20.,28.]]);
+    }
+    #[test]
+    fn dot_caps_keep_their_spacing_without_doubling_the_offset(){
+        let style=Style{dash:Dash::Dot,align:Align::Inside,gap:0.25,offset:0.5,..Default::default()};
+        let open=marks(&style,4.,false);
+        let closed=marks(&style,4.,true);
+        assert!((open[0][0]-2.001).abs()<1e-8);
+        assert!((closed[0][0]-6.001).abs()<1e-8);
+    }
 }

@@ -22,7 +22,7 @@ pub(crate) struct Directory{
     fine:Vec<u8>,
     bytes:usize,
 }
-pub(crate) fn resource(id:u16)->bool{matches!(id,1025|2000..=2999)}
+pub(crate) fn resource(id:u16)->bool{matches!(id,1025|2000..=3000)}
 
 fn short(used:&mut BTreeSet<String>,name:&str,index:usize)->String{
     if name.is_ascii()&&used.insert(name.to_owned()){return name.to_owned();}
@@ -88,7 +88,8 @@ impl Directory{
             let index=self.positions.len();
             self.positions.entry(id).or_insert(index);
         }
-        if n>MAX||n+1024>b.free/2||self.bytes+n>path::DIRECTORY_LIMIT||self.rows.contains_key(&id){
+        let cap=if id==3000{PRECISE}else{MAX};
+        if n>cap||n+1024>b.free/2||self.bytes+n>path::DIRECTORY_LIMIT||self.rows.contains_key(&id){
             b.preserve(SKIP);return Ok(());
         }
         b.claim(n+1024)?;
@@ -128,21 +129,32 @@ impl Directory{
         let names=if self.names.len().saturating_mul(16)<b.free{unicode_names(&self.names)}else{None};
         let names=names.unwrap_or_else(||{b.warn(PARTIAL);Vec::new()});
         let clip=self.rows.get(&2999).and_then(|(_,bytes)|clipping(bytes));
+        let controls=self.rows.get(&3000).and_then(|(_,raw)|{
+            if raw.len().saturating_mul(32)>b.free/2{return None;}
+            let (_,mut f)=Reader::presets(raw).descriptor()?;
+            let Field::List(items)=f.remove("keyRootDescriptorList")?else{return None;};
+            (items.len()<=path::MAX_PATHS).then_some(items)
+        });
+        if self.rows.contains_key(&3000)&&controls.is_none(){b.warn(PARTIAL);}
         let mut book=Book::default();
         let mut work=None;
         let mut chosen=Vec::new();
         let mut remaining=b.free/3;
         let mut index=0usize;
         for (&id,(alias,raw)) in &self.rows{
-            if id==2999{continue;}
+            if id>=2999{continue;}
             b.ctx.checkpoint()?;
-            let label=names.get(self.positions.get(&id).copied().unwrap_or(index));
+            let pos=self.positions.get(&id).copied().unwrap_or(index);
+            let label=names.get(pos);
             if id!=1025{index+=1;}
             let cost=raw.len().saturating_mul(42).saturating_add(4096);
             if cost>remaining{b.preserve(SKIP);continue;}
-            let Some(vector)=decode_outline(raw,size)else{b.preserve(SKIP);continue;};
+            let Some(mut vector)=decode_outline(raw,size)else{b.preserve(SKIP);continue;};
             remaining-=cost;
             if id==1025{work=Some(vector);continue;}
+            if let Some(info)=controls.as_ref().and_then(|list|list.get(pos)).and_then(styles::record){
+                origin::restore(&mut vector,info,size);
+            }
             let name=label.cloned().unwrap_or_else(||String::from_utf8_lossy(alias).into_owned());
             let mut name:String=name.chars().filter(|c|!c.is_control()).take(120).collect();
             if name.trim().is_empty(){name=format!("路径 {index}");}
@@ -209,6 +221,9 @@ impl Directory{
         }
         let mut used=BTreeSet::new();
         let mut names=Vec::with_capacity(book.items.len());
+        let mut controls=Vec::new();
+        let mut live=false;
+        let can_store=book.items.iter().map(|i|i.vector.items.len()).sum::<usize>()<=2048;
         let mut clipping=None;
         for item in &book.items{
             b.ctx.checkpoint()?;
@@ -226,11 +241,24 @@ impl Directory{
                 clipping=Some(link);
             }
             dir.rows.insert(2000+index as u16,(name.into_bytes(),data));
+            if can_store{
+                let info=origin::fields(&item.vector,f64::from(doc.dpi));
+                live|=info.is_some();
+                let fields=info.unwrap_or_else(||Fields::from([("keyDescriptorList".into(),Field::List(vec![]))]));
+                controls.push(Field::Object("null".into(),fields));
+            }
             let info=Fields::from([("pathUnicodeName".into(),Field::Text(item.name.clone()))]);
             names.push(Field::Object("pathInfoClass".into(),info));
         }
         if let Some(link)=clipping{dir.rows.insert(2999,(vec![],link));}
         else if book.clip.is_some(){b.warn(CLIP);}
+        if live{
+            let fields=Fields::from([("keyRootDescriptorList".into(),Field::List(controls))]);
+            let mut raw=Vec::new();
+            descriptor::write(&mut raw,"null",&fields);
+            if raw.len()<=PRECISE&&raw.len().saturating_mul(32)<=b.free/2{dir.rows.insert(3000,(vec![],raw));}
+            else{b.warn(PARTIAL);}
+        }
         if !names.is_empty(){
             let fields=Fields::from([("pathList".into(),Field::List(names))]);
             descriptor::write(&mut dir.names,"pathsDataClass",&fields);
