@@ -12,6 +12,7 @@ pub(crate) mod exact;
 mod material;
 pub(crate) mod composition;
 mod surface;
+mod legacy;
 mod layers;
 #[cfg(test)]mod tests;
 type Blocks=std::collections::BTreeMap<[u8;4],Arc<[u8]>>;
@@ -45,16 +46,16 @@ fn color(f:&Fields,key:&str)->Option<[u16;3]>{
             let factor=(1.-channel("Blck")?/100.).clamp(0.,1.);
             [channel("Cyn ")?,channel("Mgnt")?,channel("Ylw ")?].map(|n|word((1.-n/100.)*factor))
         }
-        "HSBC"|"HSBl"=>{
-            let hue=channel("H   ")?.rem_euclid(360.)/60.;
-            let s=channel("Strt")?.clamp(0.,100.)/100.;
-            let v=channel("Brgh")?.clamp(0.,100.)/100.;
-            [5.,3.,1.].map(|k|word(v*(1.-s*(2.-((hue+k)%6.-2.).abs()).clamp(0.,1.))))
-        }
+        "HSBC"|"HSBl"=>hsb(channel("H   ")?/360.,channel("Strt")?/100.,channel("Brgh")?/100.).map(word),
         "LbCl"|"LABC"=>lab(channel("Lmnc")?,channel("A   ")?,channel("B   ")?).map(word),
         _ if c.contains_key("redFloat")=>[channel("redFloat")?,channel("greenFloat")?,channel("blueFloat")?].map(word),
         _=>[channel("Rd  ")?,channel("Grn ")?,channel("Bl  ")?].map(|n|word(n/255.)),
     })
+}
+fn hsb(h:f64,s:f64,v:f64)->[f64;3]{
+    let hue=h.rem_euclid(1.)*6.;
+    let s=s.clamp(0.,1.);let v=v.clamp(0.,1.);
+    [5.,3.,1.].map(|k|v*(1.-s*(2.-((hue+k)%6.-2.).abs()).clamp(0.,1.)))
 }
 // Lab descriptors use a D50 reference white. Bradford adaptation is
 // performed before the D65 sRGB transfer curve and final gamut clipping.

@@ -12,6 +12,8 @@ final class PointerBatch {
     static final int PEN = 0, ERASER = 1, MOUSE = 2, FINGER = 3;
     private static final float HALF_PI = (float) (Math.PI / 2);
     private static final long PALM_GUARD_US = 140_000;
+    private static final long BROAD_GUARD_US = 700_000;
+    private static final long LOST_PEN_US = 2_500_000;
     private static final class Contact {
         long id, time;
         int source;
@@ -26,6 +28,7 @@ final class PointerBatch {
     private final Sink sink;
     private ByteBuffer current;
     private long lastPen = -1_000_000;
+    private int lastDevice;
     private float lastAzimuth;
     private int azimuthDevice;
 
@@ -80,6 +83,40 @@ final class PointerBatch {
 
     boolean contact() { return !contacts.isEmpty(); }
 
+    boolean hasFinger(int device) {
+        for (int i = 0; i < contacts.size(); i++) {
+            Contact c = contacts.get(i);
+            if (c.source == FINGER && c.id >> 32 == device) return true;
+        }
+        return false;
+    }
+
+    boolean recentPen(long time) {
+        return time >= lastPen && time - lastPen < BROAD_GUARD_US;
+    }
+
+    // Use only an actual two-axis touchscreen contact area. A single
+    // oversized major axis, pressure or a vendor's arbitrary SIZE scale
+    // cannot identify a palm. Apply only in the wake of a real pen event.
+    static boolean broadTouch(float major, float minor, float density) {
+        return Float.isFinite(major) && Float.isFinite(minor) && Float.isFinite(density)
+                && density > 0 && major >= minor && major >= 144 * density && minor >= 96 * density;
+    }
+
+    boolean lostPen(long time) {
+        return time - lastPen >= LOST_PEN_US && hasPen();
+    }
+
+    void cancelFamily(int device, int source, long time) {
+        for (int i = contacts.size() - 1; i >= 0; i--) {
+            Contact c = contacts.get(i);
+            if (c.id >> 32 != device) continue;
+            if (c.source != source && !(c.source <= ERASER && source <= ERASER)) continue;
+            append(c, Math.max(time, c.time), CANCEL, 0);
+            contacts.remove(i);
+        }
+    }
+
     boolean orphan(long id, long time, boolean freshDown) {
         for (int i = 0; i < contacts.size(); i++) {
             Contact p = contacts.get(i);
@@ -100,7 +137,7 @@ final class PointerBatch {
         for (int i = contacts.size() - 1; i >= 0; i--) {
             Contact c = contacts.get(i);
             if (c.source == FINGER) {
-                append(c, time, CANCEL, 0);
+                append(c, Math.max(c.time, time), CANCEL, 0);
                 contacts.remove(i);
             }
         }
@@ -124,7 +161,8 @@ final class PointerBatch {
             if (device == azimuthDevice) p.azimuth = lastAzimuth;
             contacts.add(p);
         } else if (phase == HOVER || phase == LEAVE) {
-            if (p != null) return;
+            if (p != null || hasPen()) return;
+            if (source <= ERASER && device == lastDevice && time < lastPen) return;
             p = hovering;
             if (p.id == id && time < p.time) return;
             if (p.id != id && !positioned) return;
@@ -152,7 +190,10 @@ final class PointerBatch {
             p.y = y;
         }
         if (source <= ERASER) {
-            lastPen = Math.max(time, lastPen);
+            if (time >= lastPen) {
+                lastPen = time;
+                lastDevice = device;
+            }
             if (phase == HOVER || phase == LEAVE || phase == CANCEL) {
                 p.pressure = 0;
             } else if (Float.isFinite(pressure)) {

@@ -148,13 +148,14 @@ pub(super) fn restore(raw:&[u8],native:&Fields,parsed:&Style,pool:&Pool,b:&mut B
 }
 pub(super) fn decode(records:&Blocks,ranges:&[u8],light:Option<[i32;2]>,pool:&Pool,b:&mut Budget<'_>)->Res<Option<Style>>{
     let raw=FX.iter().find_map(|key|records.get(key));
-    if records.contains_key(b"lrFX")&&raw.is_none(){return Err(INVALID.into());}
     let mut effects=Fields::new();
     let mut style=if let Some(raw)=raw{
         if raw.len()>CAP||raw.len()>b.free/12||!raw.starts_with(&[0;4]){return Err(INVALID.into());}
         let (_,f)=descriptor::Reader::presets(&raw[4..]).descriptor().ok_or(INVALID)?;
         effects=f;
         effect::decode(&effects,pool,b)?
+    }else if let Some(data)=records.get(b"lrFX"){
+        legacy::parse(data,b)?
     }else{Style::default()};
     let uses_global=style.items.iter().any(|s|s.global);
     if let Some([angle,altitude])=light&&uses_global{
@@ -169,6 +170,6 @@ pub(super) fn decode(records:&Blocks,ranges:&[u8],light:Option<[i32;2]>,pool:&Po
             Err(_)=>b.preserve(STALE),
         }
     }
-    let present=raw.is_some()||style!=Style::default();
+    let present=raw.is_some()||records.contains_key(b"lrFX")||style!=Style::default();
     Ok(present.then_some(style))
 }

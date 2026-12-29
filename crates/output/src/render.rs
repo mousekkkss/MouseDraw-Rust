@@ -42,15 +42,25 @@ fn region(doc:&Document,s:&Settings,ctx:&Context)->Result<Crop>{
     let mut min=[doc.width,doc.height];
     let mut max=[0,0];
     let mut row=[[0u16;4];tiles::SIDE];
-    for cy in y0/EDGE..y1.div_ceil(EDGE){
-        for cx in x0/EDGE..x1.div_ceil(EDGE){
-            if !doc.layers.iter().any(|l|l.visible&&l.pixels.tile([cx,cy]).is_some()){continue;}
+    let styled=mousedraw_canvas::style::present(doc);
+    // Empty source tiles may still contain an outline, glow or shadow,
+    // including pixels originating outside an exported slice.
+    for first in (y0/EDGE..y1.div_ceil(EDGE)).step_by(32){
+        ctx.checkpoint()?;
+        let last=(first+31).min((y1-1)/EDGE);
+        for [cx,cy] in doc.content_in([x0/EDGE,first],[(x1-1)/EDGE,last]){
             ctx.checkpoint()?;
             let x=(cx*EDGE).max(x0);
             let n=tiles::span(x,x1);
+            let page=styled.then(||mousedraw_canvas::flatten_tile(doc,[cx,cy],false));
             for y in (cy*EDGE).max(y0)..((cy+1)*EDGE).min(y1){
-                let line=&mut row[..n];
-                sample_span(doc,x,y,false,line);
+                let line=if let Some(pixels)=&page{
+                    let start=tiles::offset(x,y);
+                    &pixels[start..start+n]
+                }else{
+                    sample_span(doc,x,y,false,&mut row[..n]);
+                    &row[..n]
+                };
                 let Some(left)=line.iter().position(|c|c[3]>0)else{continue;};
                 let right=line.iter().rposition(|c|c[3]>0).unwrap_or(left);
                 min[0]=min[0].min(x+left as u32);

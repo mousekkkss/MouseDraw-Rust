@@ -25,7 +25,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     private final PowerManager power;
     private final DevicePolicy policy = new DevicePolicy();
     private boolean valid, editing, active, elevated, watching;
-    private long activeUntil;
+    private long activeUntil, boostRetryAt;
     private int width, height;
     private final Runnable cool = new Runnable() {
         @Override public void run() {
@@ -69,6 +69,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
         constraints();
         renderer.controls(RenderLoop.RESUME);
         refresh();
+        boost(900);
     }
 
     void pause() {
@@ -94,6 +95,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     private void stopBoost() {
         removeCallbacks(cool);
         activeUntil = 0;
+        boostRetryAt = 0;
         setFast(false);
     }
 
@@ -123,12 +125,15 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
         }
     }
 
-    private void boost() {
-        if (!active || !valid || policy.constrained()) return;
-        activeUntil = SystemClock.uptimeMillis() + 350;
+    private void boost(int duration) {
+        if (!active || !valid || Build.VERSION.SDK_INT < 31 || policy.constrained()) return;
+        long now = SystemClock.uptimeMillis();
+        if (!elevated && now < boostRetryAt) return;
+        activeUntil = Math.max(activeUntil, now + duration);
         if (elevated) return;
         setFast(true);
-        if (elevated) postDelayed(cool, 350);
+        if (elevated) postDelayed(cool, duration);
+        else boostRetryAt = now + 1000;
     }
 
     private void setFast(boolean fast) {
@@ -163,9 +168,14 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override public void onDisplayRemoved(int id) { refresh(); }
     @Override public void surfaceCreated(SurfaceHolder holder) { valid = true; }
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        boolean first = width == 0 || height == 0;
+        // Rust closes active strokes on resize before applying the new
+        // coordinate system. Discard the old contact IDs here as well.
+        if (width != w || height != h) input.reset();
         width = w;
         height = h;
         configure();
+        if (first) boost(900);
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         if (input.contact()) renderer.controls(RenderLoop.INTERRUPTED);
@@ -178,26 +188,38 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     void configure() {
         if (!valid || width <= 0 || height <= 0) return;
         refresh();
-        renderer.viewport(getHolder().getSurface(), width, height, getResources().getDisplayMetrics().density);
+        float density = getResources().getDisplayMetrics().density;
+        input.density(density);
+        renderer.viewport(getHolder().getSurface(), width, height, density);
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
-        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
             requestFocus();
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        }
+        // Frame-aligned resampling is useful for finger scrolling. Give the
+        // pen immediate delivery even if a palm had started this stream.
+        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)
+                && PointerStream.immediate(e)) {
             requestUnbufferedDispatch(e);
         }
         boolean handled = input.accept(e);
-        if (handled && input.contact()) boost();
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+        }
+        if (handled && input.contact()) boost(350);
         return handled;
     }
 
     @Override public boolean onHoverEvent(MotionEvent e) {
-        if (e.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT) boost();
+        if (e.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT) boost(350);
         return input.accept(e) || super.onHoverEvent(e);
     }
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_SCROLL) boost(350);
         return input.accept(e) || super.onGenericMotionEvent(e);
     }
 

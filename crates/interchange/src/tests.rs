@@ -108,6 +108,42 @@ fn alter_ora(bytes:&[u8],mut change:impl FnMut(&str,&mut Vec<u8>))->Vec<u8>{
     out.finish().unwrap().into_inner()
 }
 #[test]
+fn direct_requires_unstyled_pixels_and_flatten_keeps_neighbour_effects(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(264,140,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.active_mut().pixels.row_mut(127,127,264)[0]=[34,30402,46745,65535];
+    assert!(direct(&d,false).is_some());
+    d.active_mut().metadata.insert("mds1.row".into(),r##"{"style":{"items":[{"kind":"stroke","size":5,"color":"#bc1980"}]}}"##.into());
+    assert!(mousedraw_canvas::style::present(&d));
+    assert!(direct(&d,false).is_none());
+    let painted=flatten(&d,false,CAP,&ctx).unwrap();
+    for [x,y] in [[127,127],[128,127],[127,128],[128,128]]{
+        let expected=mousedraw_canvas::sample(&d,x,y,false);
+        assert_ne!(expected[3],0);
+        assert_eq!(painted.pixel(x,y),expected);
+    }
+    d.active_mut().fill_opacity=0;
+    let edge=flatten(&d,false,CAP,&ctx).unwrap();
+    assert!(edge.pixel(128,127)[3]>0);
+    assert_eq!(edge.pixel(128,127),mousedraw_canvas::sample(&d,128,127,false));
+    assert!(flatten(&d,false,tiles::BYTES,&ctx).is_err());
+    d.active_mut().visible=false;
+    assert!(flatten(&d,false,CAP,&ctx).unwrap().is_empty());
+}
+#[test]
+fn direct_skips_an_empty_overlay_only_when_its_appearance_is_inactive(){
+    let mut d=Document::new(11,7,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.active_mut().pixels.row_mut(5,3,11)[0]=[1111,2222,3333,65535];
+    let mut top=Layer::empty(2,"Effect");
+    top.metadata.insert("mds1.row".into(),r#"{"style":{"items":[{"kind":"outerGlow"}]}}"#.into());
+    d.layers.push(top);
+    assert!(direct(&d,true).is_none());
+    d.layers[1].visible=false;
+    assert!(direct(&d,true).is_some());
+}
+#[test]
 fn masked_single_layer_never_exposes_hidden_colors_in_placement_or_merged_read(){
     let ctx=Context::standalone();
     let d=mask_doc(Depth::Sixteen);
@@ -158,6 +194,70 @@ fn ora_preserves_black_mask_pages_vector_controls_and_editable_text(){
         assert_eq!(l.mask_weight(x,6),d.active_layer().mask_weight(x,6));
         assert_eq!(mousedraw_canvas::sample(out,x,6,false),mousedraw_canvas::sample(&d,x,6,false));
     }
+}
+#[test]
+fn ora_bakes_the_styled_edge_but_restores_its_unpainted_source_separately(){
+    use mousedraw_canvas::style;
+    use mousedraw_style::{Kind,Style};
+    let ctx=Context::standalone();
+    let mut d=Document::new(145,28,Depth::Sixteen).unwrap();
+    d.paper=None;
+    let l=d.active_mut();l.fill_opacity=0;
+    l.pixels.row_mut(127,15,145)[0]=[37,62441,12055,65535];
+    let mut settings=Style::default();settings.add(Kind::Stroke).unwrap();
+    settings.items[0].set_color(false,[11549,123,65531]);settings.items[0].size=4.;
+    style::write(l,&settings).unwrap();
+    let expected=mousedraw_canvas::sample(&d,128,15,false);
+    assert_ne!(expected[3],0);
+    let bytes=saved_ora(&d);
+    let restored=from_bytes(&bytes,CAP,&ctx).unwrap();
+    assert!(restored.warnings.is_empty(),"{:?}",restored.warnings);
+    let l=restored.doc.active_layer();
+    assert_eq!(l.fill_opacity,0);
+    assert_eq!(style::read(l).unwrap(),Some(settings));
+    assert_eq!(l.pixels.pixel(128,15),[0;4]);
+    assert_eq!(l.pixels.pixel(127,15),[37,62441,12055,65535]);
+    assert_eq!(mousedraw_canvas::sample(&restored.doc,128,15,false),expected);
+    // An ordinary reader sees only the standard paint layer and opacity.
+    let standard=alter_ora(&bytes,|name,data|if name=="stack.xml"{
+        *data=String::from_utf8_lossy(data).replace("urn:mousedraw:openraster:1","urn:unrecognized").into_bytes();
+    });
+    let visible=from_bytes(&standard,CAP,&ctx).unwrap().doc;
+    assert_eq!(visible.active_layer().pixels.pixel(128,15),expected);
+    assert_eq!(visible.active_layer().fill_opacity,65535);
+    let damaged=alter_ora(&bytes,|name,data|if name=="data/1-appearance.json"{data.push(0);});
+    let fallback=from_bytes(&damaged,CAP,&ctx).unwrap();
+    assert!(!fallback.warnings.is_empty());
+    assert!(style::read(fallback.doc.active_layer()).unwrap().is_none());
+    assert_eq!(mousedraw_canvas::sample(&fallback.doc,128,15,false),expected);
+}
+#[test]
+fn ora_preserves_pattern_recipes_and_rejects_an_unbound_texture(){
+    use mousedraw_fill as fill;
+    let ctx=Context::standalone();let mut w=fill::Work::new(&ctx,CAP);
+    let mut d=Document::new(9,11,Depth::Sixteen).unwrap();d.paper=None;
+    let mut tile=Tiles::default();
+    let samples=[[1000,0,15666,0],[13,345,43210,50001]];
+    tile.row_mut(0,0,2).copy_from_slice(&samples);
+    let mut m=fill::Spec::swatch(fill::Swatch::new("Tile".into(),[2,1]));
+    if let Some(fill::Material::Pattern(p))=&mut m.fill{p.mode=fill::Repeat::Flip;}
+    m.scale_angle(2.375,71.);
+    fill::embed(&mut d,&mut m,&tile,&mut w).unwrap();
+    d.active_mut().pixels=fill::draw(d.dimensions(),d.depth,&m,Some(&tile),&mut w).unwrap();
+    fill::save(d.active_mut(),&m).unwrap();
+    let bytes=saved_ora(&d);
+    let restored=from_bytes(&bytes,CAP,&ctx).unwrap();
+    assert!(restored.warnings.is_empty(),"{:?}",restored.warnings);
+    let spec=fill::open(restored.doc.active_layer()).unwrap();
+    assert_eq!(spec,fill::open(d.active_layer()).unwrap());
+    let original=fill::pattern_tile(&restored.doc,&spec,&mut w).unwrap().unwrap();
+    assert_eq!(original.pixel(0,0),samples[0]);
+    let broken=alter_ora(&bytes,|name,data|if name=="data/1-pattern.json"{data.clear()});
+    let preview=from_bytes(&broken,CAP,&ctx).unwrap();
+    assert!(!preview.warnings.is_empty());
+    assert!(fill::open(preview.doc.active_layer()).is_err());
+    assert!(!preview.doc.assets.keys().any(|k|k.starts_with("mds1.asset.")));
+    assert_eq!(preview.doc.active_layer().pixels.pixel(7,6),d.active_layer().pixels.pixel(7,6));
 }
 #[test]
 fn ora_modified_standard_or_damaged_optional_record_falls_back_to_visible_png(){

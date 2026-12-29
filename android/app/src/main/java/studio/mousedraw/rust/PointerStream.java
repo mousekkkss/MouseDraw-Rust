@@ -11,6 +11,7 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
     private final RenderLoop render;
     private final PointerBatch batch;
     private final StylusButtons buttons = new StylusButtons();
+    private float density = 1;
 
     PointerStream(RenderLoop render) {
         this.render = render;
@@ -18,6 +19,15 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
     }
 
     boolean contact() { return batch.contact(); }
+
+    void density(float value) {
+        density = Float.isFinite(value) && value > 0 ? value : 1;
+    }
+
+    static boolean immediate(MotionEvent e) {
+        int index = e.getActionIndex();
+        return index >= 0 && index < e.getPointerCount() && tool(e, index) != FINGER;
+    }
 
     void reset() {
         batch.reset();
@@ -57,13 +67,26 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
     @Override public void sample(MotionEvent e, int index, int history, int phase) {
         int source = tool(e, index);
         boolean pen = source <= ERASER;
-        int mask = buttons.bits(e.getDeviceId(), source, phase, e.getButtonState());
-        batch.sample(phase, source, mask, id(e, index, source), micros(e, history),
+        int device = e.getDeviceId();
+        long time = micros(e, history);
+        long pointer = id(e, index, source);
+        if (source == FINGER && (phase == DOWN || phase == MOVE)) {
+            if (phase == DOWN && e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN
+                    && !batch.hasFinger(device)) return;
+            if (batch.recentPen(time) && e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                    && PointerBatch.broadTouch(axis(e, index, history, MotionEvent.AXIS_TOUCH_MAJOR),
+                    axis(e, index, history, MotionEvent.AXIS_TOUCH_MINOR), density)) {
+                batch.sample(CANCEL, FINGER, 0, pointer, time, Float.NaN, Float.NaN, 0, 0, 0);
+                return;
+            }
+        }
+        int mask = buttons.bits(device, source, phase, e.getButtonState());
+        batch.sample(phase, source, mask, pointer, time,
                 axis(e, index, history, MotionEvent.AXIS_X), axis(e, index, history, MotionEvent.AXIS_Y),
                 pen ? axis(e, index, history, MotionEvent.AXIS_PRESSURE) : 1,
                 pen ? axis(e, index, history, MotionEvent.AXIS_TILT) : 0,
                 pen ? axis(e, index, history, MotionEvent.AXIS_ORIENTATION) : 0);
-        if (pen && phase == CANCEL) buttons.reset();
+        if (pen && phase == CANCEL) buttons.cancel(device);
     }
 
     private void interrupt() {
@@ -91,28 +114,26 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
                 }
                 return false;
             }
-            case MotionEvent.ACTION_CANCEL -> {
-                if (!rejected) {
-                    for (int i = 0; i < count; i++) {
-                        int family = tool(e, i);
-                        if (family <= ERASER && batch.active(id(e, i, family))) {
-                            buttons.reset();
-                            interrupt();
-                            return true;
-                        }
-                    }
-                }
-            }
             case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                if (!Float.isFinite(e.getX(at)) || !Float.isFinite(e.getY(at))) return true;
                 // Some digitizers resume hover after leaving their sensing area
                 // without an UP. Keep the last real contact, never paint a
                 // synthetic segment to the new hover or down coordinates.
                 if (source <= ERASER && batch.orphan(id(e, at, source), micros(e, -1),
                         action == MotionEvent.ACTION_DOWN)) interrupt();
+                if (action == MotionEvent.ACTION_DOWN && source == FINGER && batch.lostPen(micros(e, -1))) {
+                    buttons.reset();
+                    interrupt();
+                }
             }
             default -> { }
         }
         boolean accepted = PointerOrder.emit(e, this, action, at, count, e.getHistorySize(), rejected);
+        if (action == MotionEvent.ACTION_CANCEL) {
+            // A device may report only its primary pointer on cancellation.
+            // Do not let a simultaneous finger stream cancel an unrelated pen.
+            batch.cancelFamily(e.getDeviceId(), source, micros(e, -1));
+        }
         batch.flush();
         return accepted;
     }

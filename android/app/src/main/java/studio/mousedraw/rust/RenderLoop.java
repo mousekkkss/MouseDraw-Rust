@@ -32,7 +32,8 @@ final class RenderLoop implements Choreographer.FrameCallback {
     private final HandlerThread thread = new HandlerThread("MouseDraw render", Process.THREAD_PRIORITY_DISPLAY);
     private final Handler worker;
     private final Host host;
-    private final PointerPipe pipe = new PointerPipe(this::enqueue, buffer -> points(buffer, buffer.position()));
+    private final PointerPipe pipe = new PointerPipe(this::enqueue, this::deliver);
+    private final FrameGate gate = new FrameGate();
     private volatile boolean closed;
 
     // Owned by the rendering looper below this point.
@@ -88,17 +89,24 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     private void execute(Runnable operation) {
-        pipe.barrier();
-        enqueue(operation);
+        pipe.barrier(() -> {
+            if (!ready) return;
+            operation.run();
+            schedule(0);
+        });
     }
 
-    private void enqueue(Runnable operation) {
-        if (closed) return;
-        worker.post(() -> {
-            if (!ready) return;
+    private void deliver(ByteBuffer packet) {
+        if (!ready) return;
+        points(packet, packet.position());
+        schedule(0);
+    }
+
+    private boolean enqueue(Runnable operation) {
+        if (closed) return false;
+        return worker.post(() -> {
             try {
                 operation.run();
-                schedule(0);
             } catch (IllegalStateException error) {
                 report(error.getMessage(), attached || target != null);
             }
@@ -108,14 +116,19 @@ final class RenderLoop implements Choreographer.FrameCallback {
     void controls(int code) { controls(code, 0); }
 
     void controls(int code, float value) {
+        long session = code == PAUSE || code == RESUME ? gate.activityChanged() : 0;
         execute(() -> {
             if (code == PAUSE) {
                 resumed = false;
                 unschedule();
             } else if (code == RESUME) {
+                gate.resume(session);
                 resumed = true;
+            } else if (code == RATE) {
+                gate.refresh(value);
             }
             signal(code, value, 0, 0, 0);
+            if (code == RESUME && !attached && target != null) openWindow();
         });
     }
 
@@ -134,12 +147,15 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     void submit(ByteBuffer buffer, PointerBatch owner) {
-        pipe.submit(buffer, owner);
+        if (closed) owner.recycle(buffer);
+        else pipe.submit(buffer, owner);
     }
 
     void viewport(Surface surface, int width, int height, float scale) {
         if (width < 1 || height < 1) return;
+        long window = gate.windowChanged();
         execute(() -> {
+            if (!gate.useWindow(window)) return;
             this.width = width;
             this.height = height;
             this.scale = scale;
@@ -162,7 +178,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     private void openWindow() {
         worker.removeCallbacks(retry);
-        if (closed || target == null || !target.isValid()) return;
+        if (closed || !gate.live() || target == null || !target.isValid()) return;
         try {
             attach(target, width, height, scale);
             attached = true;
@@ -207,7 +223,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     /** Coalesce frame requests only. Input records keep their original order and timestamps. */
     private void schedule(long delay) {
-        if (!resumed || !attached || closed) return;
+        if (!resumed || !attached || closed || !gate.live()) return;
         if (!watching) {
             Looper.myQueue().addOnFileDescriptorEventListener(updates.getFileDescriptor(),
                     OnFileDescriptorEventListener.EVENT_INPUT, this::updated);
@@ -215,7 +231,9 @@ final class RenderLoop implements Choreographer.FrameCallback {
         }
         if (framePosted || delay < 0) return;
         long now = SystemClock.uptimeMillis();
-        if (delay <= 1) {
+        // A timer followed by a second vsync wait can miss one whole refresh.
+        // If the deadline is already within the next interval, request it now.
+        if (gate.nextVsync(delay)) {
             if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
             wakeAt = Long.MAX_VALUE;
             framePosted = true;
@@ -239,9 +257,16 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     @Override public void doFrame(long frameTimeNanos) {
-        framePosted = false;
-        if (closed || !attached || !resumed) return;
+        if (closed || !attached || !resumed || !gate.live()) {
+            framePosted = false;
+            return;
+        }
         try {
+            // Keep framePosted set while accepting points. They are covered by
+            // this pass, so a late Handler callback must not request another.
+            pipe.beforeFrame();
+            framePosted = false;
+            if (!gate.live() || closed) return;
             long next = frame();
             attempts = 0;
             schedule(next);
@@ -253,30 +278,22 @@ final class RenderLoop implements Choreographer.FrameCallback {
     /** SurfaceHolder requires all other threads to finish using the surface before return. */
     void releaseWindow() {
         if (closed) return;
-        pipe.barrier();
+        gate.windowChanged();
         CountDownLatch finished = new CountDownLatch(1);
-        boolean queued = worker.post(() -> {
+        boolean queued = pipe.barrier(() -> {
             try {
                 worker.removeCallbacks(retry);
                 unschedule();
                 target = null;
                 if (ready && attached) detach();
-                attached = false;
+            } catch (IllegalStateException error) {
+                report(error.getMessage(), false);
             } finally {
+                attached = false;
                 finished.countDown();
             }
         });
-        if (!queued) return;
-        boolean interrupted = false;
-        while (true) {
-            try {
-                finished.await();
-                break;
-            } catch (InterruptedException ignored) {
-                interrupted = true;
-            }
-        }
-        if (interrupted) Thread.currentThread().interrupt();
+        if (queued) FrameGate.awaitRelease(thread, finished);
     }
 
     void close() {

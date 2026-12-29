@@ -25,6 +25,12 @@ final class PointerOrder {
                         if (i != at || (!down && !rejected)) sink.sample(event, i, h, MOVE);
                     }
                 }
+                // Other pointers can move at precisely the moment of this
+                // transition. Deliver that sample before rebasing a pinch, or
+                // the live pen position disappears when a palm lifts.
+                for (int i = 0; i < count; i++) {
+                    if (i != at) sink.sample(event, i, -1, MOVE);
+                }
                 sink.sample(event, at, -1, down ? DOWN : rejected ? CANCEL : UP);
             }
             case MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {

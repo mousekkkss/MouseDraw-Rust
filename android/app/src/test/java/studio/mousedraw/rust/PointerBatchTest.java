@@ -172,4 +172,54 @@ public class PointerBatchTest {
         assertEquals(3, rows.size());
         assertEquals(FINGER << 8 | DOWN, rows.get(2).getInt(16));
     }
+
+    @Test public void familyCancellationCleansMissingTouchesWithoutStoppingAnotherDevice() {
+        long finger = id(5, FINGER, 4), other = id(6, FINGER, 4), pen = id(5, PEN, 4);
+        sample(DOWN, FINGER, finger, 100);
+        sample(DOWN, FINGER, id(5, FINGER, 5), 102);
+        sample(DOWN, FINGER, other, 103);
+        assertTrue(batch.hasFinger(5));
+        batch.cancelFamily(5, FINGER, 90);
+        assertFalse(batch.hasFinger(5));
+        assertTrue(batch.hasFinger(6));
+        sample(DOWN, ERASER, pen, 111);
+        batch.cancelFamily(5, FINGER, 120);
+        assertTrue(batch.active(pen));
+        batch.cancelFamily(5, PEN, 130);
+        assertFalse(batch.contact());
+        batch.flush();
+        assertEquals(8, rows.size());
+        assertEquals(FINGER << 8 | CANCEL, rows.get(3).getInt(16));
+        assertEquals(102, rows.get(3).getLong(8));
+        assertEquals(ERASER << 8 | CANCEL, rows.get(7).getInt(16));
+    }
+
+    @Test public void shortPalmGuardAndBroaderContactGuardHaveDifferentWindows() {
+        sample(DOWN, PEN, PEN_ID, 100);
+        sample(UP, PEN, PEN_ID, 200);
+        sample(DOWN, FINGER, FINGER_ID, 140_199);
+        assertFalse(batch.active(FINGER_ID));
+        sample(DOWN, FINGER, FINGER_ID, 140_200);
+        assertTrue(batch.active(FINGER_ID));
+        assertTrue(batch.recentPen(700_199));
+        assertFalse(batch.recentPen(700_200));
+        assertFalse(batch.recentPen(199));
+        assertFalse(broadTouch(180, 0, 1));
+        assertFalse(broadTouch(200, 120, 2));
+        assertFalse(broadTouch(Float.NaN, 150, 1));
+        assertFalse(broadTouch(200, 160, 0));
+        assertTrue(broadTouch(300, 200, 2));
+    }
+
+    @Test public void aLateHoverCannotRewindTheLastReliableAzimuth() {
+        batch.sample(DOWN, PEN, 1, PEN_ID, 1000, 11, 12, 0.2f, 0.5f, 0);
+        assertFalse(batch.lostPen(2_500_999));
+        assertTrue(batch.lostPen(2_501_000));
+        sample(UP, PEN, PEN_ID, 1200);
+        batch.sample(HOVER, PEN, 0, PEN_ID, 1100, 5, 8, 0, 0.4f, 1);
+        sample(DOWN, PEN, PEN_ID, 1300);
+        batch.flush();
+        assertEquals(3, rows.size());
+        assertEquals(-Math.PI / 2, rows.get(2).getFloat(44), 1e-5);
+    }
 }

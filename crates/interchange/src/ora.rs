@@ -6,6 +6,7 @@ use roxmltree::Node;
 use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 use zip::{ZipArchive,ZipWriter,write::SimpleFileOptions};
+mod appearance;
 
 const ORA:&str="OpenRaster 图层目录或像素记录无效";
 const NS:&str="urn:mousedraw:openraster:1";
@@ -79,7 +80,10 @@ impl<R:Read+Seek> Reader<'_,R>{
         if !l.group{
             let visible=n.attribute("src").ok_or(ORA)?;
             if let Some(src)=n.attribute((NS,"source")){
-                if n.attribute((NS,"mask")).is_none()&&n.attribute((NS,"vector")).is_none(){return Err(BAD_EXT.into());}
+                if n.attribute((NS,"mask")).is_none()&&n.attribute((NS,"vector")).is_none()&&!flag(n,"baked-style"){return Err(BAD_EXT.into());}
+                if n.attribute((NS,"appearance")).is_some()&&n.attribute((NS,"source-hash")).is_none(){
+                    return Err(BAD_EXT.into());
+                }
                 // Never resurrect stale unmasked pixels when an external
                 // application edits only the standard visible PNG.
                 if let Some(expected)=n.attribute((NS,"visible-hash")){
@@ -89,7 +93,8 @@ impl<R:Read+Seek> Reader<'_,R>{
                 }
                 self.plane(src,l,at,false,n.attribute((NS,"source-hash")))?;
             }else{
-                self.plane(visible,l,at,false,None)?;
+                if flag(n,"baked-style"){return Err(BAD_EXT.into());}
+                self.plane(visible,l,at,false,n.attribute((NS,"visible-hash")))?;
             }
         }
         if let Some(src)=n.attribute((NS,"mask")){
@@ -137,7 +142,7 @@ impl<R:Read+Seek> Reader<'_,R>{
         Ok(None)
     }
     fn contents(&mut self,n:Node<'_,'_>,l:&mut Layer,at:[i32;2])->Result<()>{
-        if !["mask","source","vector","object","mask-hash","vector-hash"].iter().any(|&k|n.attribute((NS,k)).is_some()){
+        if !["mask","source","vector","object","mask-hash","vector-hash","appearance","appearance-hash","baked-style"].iter().any(|&k|n.attribute((NS,k)).is_some()){
             if !l.group{self.plane(n.attribute("src").ok_or(ORA)?,l,at,false,None)?;}
             return Ok(());
         }
@@ -145,7 +150,11 @@ impl<R:Read+Seek> Reader<'_,R>{
         let free=self.free;
         let depth=self.doc.depth;
         let profile=self.doc.assets.get(ICC_KEY).cloned();
-        match self.expand(n,&mut staged,at){
+        let expanded=self.expand(n,&mut staged,at).and_then(|cache|{
+            self.appearance(n,&mut staged,at)?;
+            Ok(cache)
+        });
+        match expanded{
             Ok(cache)=>{
                 if let Some(p)=cache{self.doc.planes.insert(vector_mask::key(l.id),p);}
                 *l=staged;
@@ -157,6 +166,7 @@ impl<R:Read+Seek> Reader<'_,R>{
                 self.doc.depth=depth;
                 if profile.is_none(){self.doc.assets.remove(ICC_KEY);}
                 note(&mut self.warnings,BAD_EXT);
+                if flag(n,"baked-style"){l.fill_opacity=65535;}
                 if !l.group{self.plane(n.attribute("src").ok_or(ORA)?,l,at,false,None)?;}
             }
         }
@@ -385,6 +395,9 @@ fn stack<W:Write+Seek>(
             ("collapsed",!l.expanded),("clip",l.clip),("alpha-lock",l.alpha_lock),
             ("pixel-lock",l.lock_pixels),("position-lock",l.lock_position),
         ]{if yes{text.push_str(&format!(" md:{key}=\"1\""));}}
+        let appearance=match appearance::Prepared::prepare(doc,l,free,ctx,notes){
+            Ok(data)=>data,Err(_)=>{ctx.checkpoint()?;note(notes,appearance::FALLBACK);None}
+        };
         if mousedraw_typography::is_text(l)||l.metadata.contains_key(paths::ROW){
             match object::encode(l,doc.dimensions(),doc.depth,free,ctx){
                 Ok(Some(bytes))=>{
@@ -421,18 +434,29 @@ fn stack<W:Write+Seek>(
                 if merge{65535}else{l.mask_density},u8::from(!merge&&!l.mask_enabled),u8::from(!l.mask_linked)));
         }
         if l.group{
+            if let Some(data)=appearance{data.write(zip,l,text,"","",ctx)?;}
             text.push_str(if l.passthrough{" isolation=\"auto\">"}else{" isolation=\"isolate\">"});
             stack(zip,doc,Some(l.id),text,ctx,free,notes)?;
             text.push_str("</stack>");
         }else{
             let src=format!("data/{}.png",l.id);
-            let bake=l.mask.is_some()&&l.mask_enabled||coverage.is_some();
-            let check=image(zip,&src,Source::Plane(l,bake),doc,ctx)?;
-            if bake{
+            let styled=mousedraw_canvas::style::active(l);
+            let bake=styled||l.mask.is_some()&&l.mask_enabled||coverage.is_some();
+            let check=if styled{
+                text.push_str(" md:baked-style=\"1\"");
+                let scene=appearance::isolated(doc,l);
+                image(zip,&src,Source::Merged,&scene,ctx)?
+            }else{image(zip,&src,Source::Plane(l,bake),doc,ctx)?};
+            let raw=if bake&&(!styled||appearance.is_some()){
                 let original=format!("data/{}-raw.png",l.id);
                 let raw=image(zip,&original,Source::Plane(l,false),doc,ctx)?;
-                text.push_str(&format!(r#" md:source="{original}" md:visible-hash="{check}" md:source-hash="{raw}""#));
+                text.push_str(&format!(r#" md:source="{original}" md:source-hash="{raw}""#));
+                raw
+            }else{check.clone()};
+            if appearance.is_some()||bake{
+                text.push_str(&format!(r#" md:visible-hash="{check}""#));
             }
+            if let Some(data)=appearance{data.write(zip,l,text,&check,&raw,ctx)?;}
             text.push_str(&format!(" x=\"0\" y=\"0\" src=\"{src}\"/>"));
         }
         if text.len()>2<<20{return Err("OpenRaster 目录过大".into());}

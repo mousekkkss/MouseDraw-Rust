@@ -30,6 +30,28 @@ fn png_tiff_and_layered_formats_keep_low_bits_and_unassociated_alpha(){
     }
 }
 #[test]
+fn trimmed_layer_and_slice_include_outline_from_a_different_source_tile(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(260,67,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.active_mut().pixels.row_mut(127,34,260)[0]=[23,58,99,65535];
+    d.active_mut().metadata.insert("mds1.row".into(),r##"{"style":{"items":[{"kind":"stroke","size":6,"color":"#f14872"}]}}"##.into());
+    assert!(mousedraw_canvas::style::present(&d));
+    let expected=mousedraw_canvas::sample(&d,128,34,false);
+    assert_ne!(expected[3],0);
+    let [x,y,w,h]=render::trim(&d,&ctx).unwrap();
+    assert!(x<=127&&x+w>128&&y<34&&y+h>34);
+    let settings=Settings::layer(1,true);
+    let decoded=interchange::from_bytes(&output(&d,&settings),CAP,&ctx).unwrap().doc;
+    assert_eq!(decoded.dimensions(),[w,h]);
+    assert_eq!(decoded.layers[0].pixels.pixel(128-x,34-y),expected);
+    let slice=Settings{area:Some([128,25,48,21]),..settings};
+    let bytes=output(&d,&slice);
+    let cropped=interchange::from_bytes(&bytes,CAP,&ctx).unwrap().doc;
+    assert!(cropped.width<=7&&cropped.height<21);
+    assert!(cropped.layers[0].pixels.pixel(0,cropped.height/2)[3]>0);
+}
+#[test]
 fn quick_layer_png_removes_only_transparent_borders_and_ignores_parent(){
     let mut d=example();
     d.paper=Some([65535;4]);

@@ -234,10 +234,20 @@ fn reference(id:&str)->Field{
 pub(crate) fn decode<R:Read+Seek>(r:&mut Input<R>,b:&mut Budget<'_>)->Res<(String,String,Tile)>{
     if r.u32()?!=1{return Err(INVALID.into());}
     let mode=r.u32()?;
-    let count=match mode{3=>3,1=>1,_=>return Err(INVALID.into())};
+    let count=match mode{
+        3|9=>3,4=>4,0..=2|7|8=>1,_=>return Err(INVALID.into()),
+    };
+    match mode{
+        4=>b.warn("CMYK 图案已按各墨色比例近似转换为 RGB，请核对印刷颜色"),
+        7=>b.warn("多通道图案使用第一通道作为灰度"),
+        8=>b.warn("双色调图案已按灰度读取"),
+        9=>b.warn("Lab 图案已按 D50 白点转换到 sRGB"),
+        _=>{}
+    }
     r.skip(4)?;
     let title=r.unicode()?;let id=r.pascal(1)?;
-    if r.u32()?!=3{return Err(INVALID.into());}
+    let palette=if mode==2{Some(r.array::<768>()?)}else{None};
+    if r.u32()?!=3&&(mode!=2||r.u32()?!=3){return Err(INVALID.into());}
     let n=u64::from(r.u32()?);
     let tile=r.section(n,1,|r|{
         let outer=r.bounds()?;
@@ -250,32 +260,52 @@ pub(crate) fn decode<R:Read+Seek>(r:&mut Input<R>,b:&mut Budget<'_>)->Res<(Strin
         let mut pixels=Tiles::default();
         let mut color=0;let mut alpha=false;
         for i in 0..layers+2{
-            if r.u32()?==0{continue;}
+            match r.u32()?{0=>continue,1=>{},_=>return Err(INVALID.into())}
             let length=u64::from(r.u32()?);
             if length==0{continue;}
-            let coverage=i==layers+1||color==count;
+            let coverage=i==layers+1||color==count&&mode!=7;
             let index=if coverage{3}else{color};
             r.section(length,1,|r|{
-                if coverage&&alpha{return Ok(());}
+                if coverage&&alpha||!coverage&&color>=count{return Ok(());}
                 let declared=r.u32()?;let mut rect=r.bounds()?;
                 rect.x=rect.x.checked_sub(outer.x).ok_or(INVALID)?;
                 rect.y=rect.y.checked_sub(outer.y).ok_or(INVALID)?;
                 if rect.x<0||rect.y<0||rect.x as u64+u64::from(rect.w)>u64::from(width)
                     ||rect.y as u64+u64::from(rect.h)>u64::from(height){return Err(INVALID.into());}
                 let depth=r.u16()?;
-                let depth=match if depth==0{declared}else{u32::from(depth)}{
-                    8=>Depth::Eight,16=>Depth::Sixteen,_=>return Err(INVALID.into()),
+                let bits=if depth==0{declared}else{u32::from(depth)};
+                let depth=match bits{
+                    1|8=>Depth::Eight,16|32=>Depth::Sixteen,_=>return Err(INVALID.into()),
                 };
                 let compression=u16::from(r.u8()?);
                 let header=Header{format:Format::Psd,width,height,depth,channels:4,grayscale:false};
                 let mut plane=channels::Plane{pixels:&mut pixels,channel:index,blank:0,rect,head:header};
-                channels::decode_data(r,header,rect,1,compression,b,|_,y,row,b|plane.apply(y,Some(row),b))?;
+                if rect.empty(){return Ok(());}
+                match bits{
+                    1|32=>special_data(r,&mut plane,bits,compression,b)?,
+                    _=>channels::decode_data(r,header,rect,1,compression,b,|_,y,row,b|plane.apply(y,Some(row),b))?,
+                }
+                if r.remaining()>3{return Err(INVALID.into());}
+                if !coverage&&mode==4&&color==3{
+                    // CMYK writes white as 65535. Consume the K plane in
+                    // place before the optional alpha plane is loaded.
+                    for y in 0..height{
+                        if y%32==0{b.ctx.checkpoint()?;}
+                        for x in (0..width).step_by(tiles::SIDE){
+                            if pixels.tile(tiles::coord(x,y)).is_none(){continue;}
+                            for p in pixels.row_mut(x,y,width){
+                                let k=p[3];p[3]=0;
+                                for n in &mut p[..3]{*n=mousedraw_canvas::mul(*n,k);}
+                            }
+                        }
+                    }
+                }
                 if coverage{alpha=true;}else{color+=1;}
                 Ok(())
             })?;
         }
         if color!=count{return Err(INVALID.into());}
-        if !alpha||mode==1{
+        if !alpha||count==1||mode==9{
             for y in 0..height{
                 if y%32==0{b.ctx.checkpoint()?;}
                 let mut x=0;
@@ -284,7 +314,13 @@ pub(crate) fn decode<R:Read+Seek>(r:&mut Input<R>,b:&mut Budget<'_>)->Res<(Strin
                     let row=pixels.row_mut(x,y,width);
                     for p in &mut *row{
                         if !alpha{p[3]=65535;}
-                        if mode==1{p[1]=p[0];p[2]=p[0];}
+                        if let Some(rgb)=&palette{
+                            let i=usize::from(byte(p[0]))*3;
+                            p[..3].copy_from_slice(&[word(rgb[i]),word(rgb[i+1]),word(rgb[i+2])]);
+                        }else if mode==9{
+                            let v=lab(f64::from(p[0])*100./65535.,f64::from(p[1])/257.-128.,f64::from(p[2])/257.-128.);
+                            p[..3].copy_from_slice(&v.map(|n|(n.clamp(0.,1.)*65535.).round()as u16));
+                        }else if count==1{p[1]=p[0];p[2]=p[0];}
                     }
                     x+=row.len()as u32;
                 }
@@ -293,4 +329,31 @@ pub(crate) fn decode<R:Read+Seek>(r:&mut Input<R>,b:&mut Budget<'_>)->Res<(Strin
         Ok(Tile{pixels,size:[width,height]})
     })?;
     Ok((title,id,tile))
+}
+
+fn special_data<R:Read+Seek>(r:&mut Input<R>,plane:&mut channels::Plane<'_>,bits:u32,compression:u16,b:&mut Budget<'_>)->Res<()>{
+    let width=plane.rect.w;
+    let packed=Bounds{w:if bits==1{width.div_ceil(8)}else{width*4},..plane.rect};
+    let stream=Header{depth:Depth::Eight,..plane.head};
+    let size=width as usize*plane.head.stride();
+    b.claim(size)?;
+    if bits==32{b.warn("浮点图案已裁剪至标准色域并转换为 16 位");}
+    let mut out=vec![0;size];
+    channels::decode_data(r,stream,packed,1,compression,b,|_,y,row,b|{
+        let w=width as usize;
+        if bits==1{
+            for x in 0..w{out[x]=if row[x/8]&(128>>(x%8))==0{255}else{0};}
+        }else{
+            // ZIP prediction stores four byte planes within each row.
+            for x in 0..w{
+                let bytes=std::array::from_fn(|i|if compression==3{row[i*w+x]}else{row[4*x+i]});
+                let sample=f32::from_be_bytes(bytes);
+                let word=(f64::from(sample.clamp(0.,1.))*65535.).round()as u16;
+                channels::put(&mut out,x,2,word);
+            }
+        }
+        plane.apply(y,Some(&out),b)
+    })?;
+    b.free+=size;
+    Ok(())
 }

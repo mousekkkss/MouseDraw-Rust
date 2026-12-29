@@ -115,10 +115,10 @@ fn decode<R:Read+Seek>(input:&mut R,tag:[u8;8],mode:Mode,budget:usize,ctx:&Conte
 }
 
 /// A direct read preserves RGB at A=0. Never bypass an ancestor, either
-/// mask, or a live adjustment just because it has no paint of its own.
+/// mask, live appearance or adjustment just because it has no paint of its own.
 pub fn direct(doc:&Document,paper:bool)->Option<&Tiles>{
     use mousedraw_canvas::{Blend,effect,vector_mask};
-    if paper&&doc.paper.is_some(){return None;}
+    if paper&&doc.paper.is_some()||mousedraw_canvas::style::present(doc){return None;}
     let mut visible=doc.layers.iter().filter(|l|l.visible&&(!l.pixels.is_empty()||l.clip||l.group||effect::adjustment(l)));
     let l=visible.next()?;
     (visible.next().is_none()&&l.parent.is_none()&&!l.group&&!l.clip&&l.mask.is_none()
@@ -133,22 +133,28 @@ pub fn flatten(doc:&Document,paper:bool,budget:usize,ctx:&Context)->Result<Tiles
     let mut result=Tiles::default();
     let mut free=budget;
     let dense=paper&&doc.paper.is_some_and(|c|c[3]!=0);
-    let mut row=vec![[0;4];EDGE as usize];
-    for cy in 0..doc.height.div_ceil(EDGE){
-        let y=cy*EDGE;
+    let cols=doc.width.div_ceil(EDGE);
+    let rows=doc.height.div_ceil(EDGE);
+    let mut project=|key|->Result<()>{
         ctx.checkpoint()?;
-        for cx in 0..doc.width.div_ceil(EDGE){
-            let x=cx*EDGE;
-            if !dense&&!doc.layers.iter().any(|l|l.visible&&l.pixels.tile([cx,cy]).is_some()){continue;}
+        let pixels=mousedraw_canvas::flatten_tile(doc,key,paper);
+        if pixels.iter().all(|&p|p==[0;4]){return Ok(());}
+        free=free.checked_sub(tiles::BYTES+512).ok_or(LIMIT)?;
+        let tile=mousedraw_canvas::Tile::from_pixels(pixels).ok_or(LIMIT)?;
+        result.set(key,Some(std::sync::Arc::new(tile)));
+        Ok(())
+    };
+    if dense{
+        for y in 0..rows{for x in 0..cols{project([x,y])?;}}
+    }else if (cols as usize)*(rows as usize)*64<=budget/8{
+        for key in doc.content_coords(){project(key)?;}
+    }else{
+        // Cap the temporary coordinate set on large, sparse canvases. The
+        // canvas expands each query by the effect reach of source and groups.
+        let band=(budget/8/64/cols as usize).clamp(1,rows as usize);
+        for top in (0..rows).step_by(band){
             ctx.checkpoint()?;
-            let mut saved=false;
-            let n=EDGE.min(doc.width-x) as usize;
-            for yy in y..(y+EDGE).min(doc.height){
-                mousedraw_canvas::sample_span(doc,x,yy,paper,&mut row[..n]);
-                if row[..n].iter().all(|p|*p==[0;4]){continue;}
-                if !saved{free=free.checked_sub(tiles::BYTES+512).ok_or(LIMIT)?;saved=true;}
-                result.row_mut(x,yy,doc.width).copy_from_slice(&row[..n]);
-            }
+            for key in doc.content_in([0,top],[cols-1,top+band as u32-1]){project(key)?;}
         }
     }
     Ok(result)

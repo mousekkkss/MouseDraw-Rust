@@ -31,9 +31,9 @@ public class PointerOrderTest {
     }
 
     @Test public void rejectedPalmNeverReplaysItsHistoryOrRemovesPenHistory() {
-        assertEquals(Arrays.asList("0/0/1","0/1/1","1/-1/0"),
+        assertEquals(Arrays.asList("0/0/1","0/1/1","0/-1/1","1/-1/0"),
                 frame(MotionEvent.ACTION_POINTER_DOWN, 1, 2, 2, false));
-        assertEquals(Arrays.asList("0/0/1","0/1/1","1/-1/3"),
+        assertEquals(Arrays.asList("0/0/1","0/1/1","0/-1/1","1/-1/3"),
                 frame(MotionEvent.ACTION_POINTER_UP, 1, 2, 2, true));
         assertEquals(Arrays.asList("0/-1/3","1/-1/3"),
                 frame(MotionEvent.ACTION_CANCEL, 0, 2, 2, true));
@@ -70,5 +70,27 @@ public class PointerOrderTest {
                 MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY));
         assertEquals(0, state.bits(3, PEN, CANCEL, MotionEvent.BUTTON_STYLUS_PRIMARY));
         assertEquals(1, state.bits(3, PEN, DOWN, 0));
+    }
+
+    @Test public void pointerIndexCanChangeAtThePreciseInstantAPalmLifts() {
+        assertEquals(List.of("1/0/1", "2/0/1", "1/-1/1", "2/-1/1", "0/-1/3"),
+                frame(MotionEvent.ACTION_POINTER_UP, 0, 3, 1, true));
+        assertEquals(List.of("0/0/1", "1/0/1", "0/-1/1", "1/-1/2"),
+                frame(MotionEvent.ACTION_POINTER_UP, 1, 2, 1, false));
+        assertEquals(List.of("0/-1/3"), frame(MotionEvent.ACTION_CANCEL, 0, 1, 5, false));
+        assertEquals(List.of("0/-1/3"), frame(MotionEvent.ACTION_UP, 0, 1, 5, true));
+    }
+
+    @Test public void missingButtonReleaseIsRecoveredOnlyForSnapshotCapablePens() {
+        StylusButtons state = new StylusButtons();
+        assertTrue(state.action(MotionEvent.BUTTON_STYLUS_PRIMARY, 5, true));
+        assertEquals(3, state.bits(5, PEN, DOWN, MotionEvent.BUTTON_STYLUS_PRIMARY));
+        assertEquals(1, state.bits(5, PEN, MOVE, 0));
+        assertEquals(1, state.bits(5, PEN, DOWN, 0));
+        assertTrue(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY, 5, true));
+        state.cancel(6);
+        for (int i = 0; i < 8; i++) assertEquals(9, state.bits(5, PEN, MOVE, 0));
+        state.cancel(5);
+        assertEquals(1, state.bits(5, PEN, MOVE, 0));
     }
 }

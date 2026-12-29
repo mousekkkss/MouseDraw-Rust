@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 mousedraw-canvas = { path = "../canvas" }
+mousedraw-fill = { path = "../fill" }
+mousedraw-style = { path = "../style" }
 mousedraw-paths = { path = "../paths" }
 mousedraw-typography = { path = "../typography" }
 sha2 = "0.10"

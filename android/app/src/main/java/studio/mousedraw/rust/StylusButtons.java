@@ -11,18 +11,25 @@ import static studio.mousedraw.rust.PointerBatch.*;
  * button snapshot. Either release path clears a duplicated press.
  */
 final class StylusButtons {
-    private int device, held;
+    private int device, held, confirmed;
 
-    void reset() { held = 0; }
+    void reset() { held = confirmed = 0; }
+
+    void cancel(int device) {
+        if (device == this.device) reset();
+    }
 
     private void update(int device, int bits, boolean down) {
         if (this.device != device) {
             if (!down) return;
             this.device = device;
-            held = 0;
+            reset();
         }
         if (down) held |= bits;
-        else held &= ~bits;
+        else {
+            held &= ~bits;
+            confirmed &= ~bits;
+        }
     }
 
     boolean key(int code, int device, boolean down) {
@@ -60,6 +67,13 @@ final class StylusButtons {
             if ((state & MotionEvent.BUTTON_TERTIARY) != 0) mask |= 4;
             return mask;
         }
-        return contact | penBits(state) | (this.device == device ? held : 0);
+        int snapshot = penBits(state);
+        if (this.device != device) return contact | snapshot;
+        // Some digitizers omit BUTTON_RELEASE on leaving their hover range.
+        // A disappearing snapshot is a release only after that driver has
+        // actually confirmed the press in a snapshot. Key-only pens also work.
+        held &= ~confirmed | snapshot;
+        confirmed = held & snapshot;
+        return contact | snapshot | held;
     }
 }
