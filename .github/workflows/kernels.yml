@@ -37,7 +37,7 @@ jobs:
           if [[ $(uname -m) == x86_64 ]]; then
             /usr/bin/python3.12 -m venv "$RUNNER_TEMP/halide"
             echo 'halide==19.0.0 --hash=sha256:2b0a283d9653dac81ea8ebdefe46f88461a2bae894b7ea83baa112740a132466' | \
-              "$RUNNER_TEMP/halide/bin/pip" install --require-hashes --only-binary=:all: --no-deps -r -
+              "$RUNNER_TEMP/halide/bin/pip" install --require-hashes --only-binary=:all: --no-deps -r /dev/stdin
           fi
       - name: Cross-language equality, synthetic measurements and format report
         run: bash tools/run-kernels.sh
