@@ -412,6 +412,9 @@ fn offscreen_draw_and_readback() {
         ("perspective",false,1430,896),
         ("perspective-tablet",true,795,1177),
         ("content-scale",false,1390,874),
+        ("layer-style",false,1392,870),
+        ("layer-style-tablet",true,805,1200),
+        ("layer-style-library",true,1240,805),
         ("bucket",false,1330,820),
         ("bucket-tablet",true,805,1200),
         ("content-scale-tablet",true,805,1200),
@@ -568,6 +571,14 @@ fn offscreen_draw_and_readback() {
                 }).unwrap();
                 assert!(d.run_command(286));
             }
+            "layer-style"|"layer-style-tablet"=>{
+                use mousedraw_style::{Kind,Style};
+                let mut style=Style::default();
+                for k in [Kind::DropShadow,Kind::GradientOverlay,Kind::Stroke,Kind::Bevel]{style.add(k).unwrap();}
+                d.editor.edit("图层样式",|doc|mousedraw_canvas::style::write(doc.active_mut(),&style)).unwrap();
+                assert!(d.layer_style());d.styles.select_effect(0);
+            }
+            "layer-style-library"=>{assert!(d.run_command(310));}
             "bucket"|"bucket-tablet"=>d.bucket_example(),
             "content-scale"|"content-scale-tablet"=>{assert!(d.run_command(52));}
             "artboards"=>d.zones_example(169),
@@ -638,11 +649,11 @@ fn offscreen_draw_and_readback() {
             }
         }
         let await_effect=name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
-        if matches!(name,"perspective"|"perspective-tablet")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        if matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("layer-style"){d.styles.preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));

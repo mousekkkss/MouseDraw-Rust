@@ -100,6 +100,7 @@ impl Desk {
             || self.retouch.modal()
             || self.history_tools.modal()
             || self.scaling.modal()
+            || self.styles.modal()
             || self.bucket.modal()
             || self.actions.modal()
             || self.measures.modal()

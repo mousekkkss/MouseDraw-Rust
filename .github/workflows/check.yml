@@ -192,6 +192,9 @@ jobs:
             content-scale-tablet.png
             bucket.png
             bucket-tablet.png
+            layer-style.png
+            layer-style-tablet.png
+            layer-style-library.png
             artboards.png
             slices-portrait.png
             frame-mask.png

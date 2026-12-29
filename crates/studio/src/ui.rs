@@ -436,6 +436,7 @@ impl Desk {
         self.history_ui(ctx);
         self.actions_ui(ctx);
         self.scale_ui(ctx);
+        self.style_window(ctx);
         self.bucket_windows(ctx);
         self.project_windows(ctx);
         self.lan_panel(ctx);

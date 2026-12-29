@@ -26,6 +26,7 @@ mod geometry;
 mod paths;
 mod retouch;
 mod fills;
+mod styles;
 mod bucket;
 mod history_tools;
 mod scaling;

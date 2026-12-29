@@ -134,7 +134,7 @@ impl Desk {
         if let Some(state) = &self.preferences.last {
             self.selections.restore_preferences(state.selection.clone());
             self.geometry.settings=state.geometry;
-            self.bucket.settings=state.bucket;
+            self.bucket.settings=state.bucket.clone();
             self.paths.restore_preferences(state.paths.clone());
             self.aids.restore_preferences(state.aids.clone());
             self.history_tools.prefs=state.history.clone();

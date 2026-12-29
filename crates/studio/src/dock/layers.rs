@@ -601,6 +601,7 @@ impl LayerPanel {
                 if command(ui,name,enabled){desk.paper_dialog(code,multiple);}
             }
         });
+        if command(ui,"图层样式…",!multiple&&unlocked){desk.layer_style();}
         if command(ui,if reference{"取消参照图层"}else{"设为参照图层"},true){self.invoke(desk,138);}
         if command(ui,if isolating{"解除隔离"}else{"隔离图层"},true){self.invoke(desk,183);}
         if command(ui,if desk.inspecting_mask(){"关闭红色蒙版叠加"}else{"红色蒙版叠加"},mask){desk.mask_display(true);}

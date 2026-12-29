@@ -46,7 +46,7 @@ fn command_mode(code: u16) -> Option<PaintMode> {
 impl Desk {
     pub fn supports_command(&self, code: u16) -> bool {
         Self::tabs_supports(code)
-            || code==52
+            || matches!(code,52|310)
             || matches!(code,3..=5|9|10|136|137|139..=146|267)
             || Self::selection_supports(code)
             || Self::geometry_supports(code)
@@ -66,7 +66,7 @@ impl Desk {
     }
     pub(crate) fn run_command(&mut self, code: u16) -> bool {
         if self.edits.modal()||self.actions.modal(){return false;}
-        if self.retouch.editing()||self.retouch.modal()||self.history_tools.modal()||self.scaling.modal()||self.bucket.modal(){return false;}
+        if self.retouch.editing()||self.retouch.modal()||self.history_tools.modal()||self.scaling.modal()||self.styles.modal()||self.bucket.modal(){return false;}
         if !self.supports_command(code) || self.input.contact.is_some() && !matches!(code, 26..=28)
         {
             return false;
@@ -86,6 +86,7 @@ impl Desk {
         if Self::paths_supports(code){return self.paths_command(code);}
         if (self.paths.busy()||self.paths.editing()||self.paths.modal())&&
             !matches!(code,26..=28|209..=217|235..=238|262|263|266) && !self.paths_finish(){return false;}
+        if code==310{return self.style_command(code);}
         if Self::selection_supports(code){return self.selection_command(code);}
         if matches!(code,29..=208|319..=321) && !self.selection_finish(){return false;}
         if self.supports_filter_command(code){return self.filter_command(code);}
