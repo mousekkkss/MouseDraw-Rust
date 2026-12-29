@@ -50,7 +50,7 @@ pub fn read_mask(data:&[u8],free:usize)->Result<Mask,String>{
 
 /// Hash only stored, nonzero pixels in canvas coordinates. The file decoder
 /// may omit zero pages, or clear padding on a partially visible edge page.
-fn seal(l:&Layer,size:[u32;2],depth:Depth,payload:&[u8],ctx:&Context)->Result<[u8;32],String>{
+pub(super) fn seal(l:&Layer,size:[u32;2],depth:Depth,payload:&[u8],ctx:&Context)->Result<[u8;32],String>{
     let mut hash=Sha256::new();
     hash.update(b"MDO1");
     for v in size{hash.update(v.to_be_bytes());}

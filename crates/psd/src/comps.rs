@@ -15,13 +15,13 @@ const MODES:[&str;27]=[
     "CDdg","linearDodge","lighterColor","Ovrl","SftL","HrdL","vividLight","linearLight",
     "pinLight","hardMix","Dfrn","Xclu","blendSubtraction","blendDivide","H   ","Strt","Clr ","Lmns",
 ];
-fn mode(key:&str)->Option<&'static str>{
+pub(super) fn mode(key:&str)->Option<&'static str>{
     if matches!(key,"passThrough"|"pass"){return Some("pass");}
     if key=="Sbtr"{return Some(Blend::Subtract.code());}
     MODES.iter().position(|&name|name==key).and_then(|n|Blend::ALL.get(n)).copied()
         .or_else(||key.as_bytes().try_into().ok().and_then(blend)).map(Blend::code)
 }
-fn name(value:&str)->&'static str{
+pub(super) fn name(value:&str)->&'static str{
     if value=="pass"{return "passThrough";}
     MODES[Blend::from_code(value).unwrap_or_default() as usize]
 }

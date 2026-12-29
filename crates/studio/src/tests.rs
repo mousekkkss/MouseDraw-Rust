@@ -635,11 +635,11 @@ fn offscreen_draw_and_readback() {
             }
         }
         let await_effect=name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
-        if name.starts_with("perspective")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        if matches!(name,"perspective"|"perspective-tablet")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if name.starts_with("perspective"){d.retouch.perspective_preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));

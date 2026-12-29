@@ -140,3 +140,51 @@ fn archive_paths_are_fixed_measurement_csv_is_escaped_and_png_preserves_words(){
     assert_eq!(info.bit_depth,png::BitDepth::Sixteen);
     assert_eq!(&data[..8],&[0,19,160,253,32,107,255,255]);
 }
+#[test]
+fn trim_respects_sparse_vector_and_raster_masks_on_opposite_pages(){
+    let mut d=Document::new(8192,8192,Depth::Sixteen).unwrap();
+    let ctx=Context::standalone();
+    let c=[1507,31051,53177,65535];
+    for (x,y)in [(3,5),(256,7019),(7091,33)]{d.active_mut().pixels.row_mut(x,y,8192)[0]=c;}
+    let mut vector=mousedraw_canvas::Selection::new(d.dimensions(),0);
+    vector.row_mut(256,7019)[0]=45321;vector.row_mut(7091,33)[0]=65535;
+    let id=d.active;
+    mousedraw_canvas::vector_mask::set(&mut d,id,Some(&vector)).unwrap();
+    let mut mask=mousedraw_canvas::Selection::new(d.dimensions(),0);
+    mask.row_mut(3,5)[0]=65535;mask.row_mut(256,7019)[0]=29073;
+    mask.install_mask(d.active_mut());
+    for input in [Input::Layer(id),Input::Merged]{
+        let texture=Texture::capture(&d,input,true,&ctx).unwrap();
+        assert_eq!(texture.size,Point::new(1.,1.));
+        let color=texture.reader(true).unwrap().read(Point::new(0.5,0.5),false);
+        assert_eq!(color,[c[0],c[1],c[2],mul(29073,45321)]);
+    }
+}
+#[test]
+fn cached_preview_keeps_paper_out_of_the_blend_stack(){
+    let (mut d,mut s,ctx)=setup();
+    d.paper=Some([12125,4337,17693,65535]);
+    let (_,base,cache)=preview_cached(&d,&s,Settings::default(),192,CAP,None,&ctx).unwrap();
+    assert_eq!(base[0],d.paper.unwrap());
+    let ink=[41351,51025,20202,65535];stamp(&d,&mut s,ink,&ctx);
+    let settings=Settings{blend:Blend::Multiply,..Default::default()};
+    let (_,image,_)=preview_cached(&d,&s,settings,192,CAP,Some(cache),&ctx).unwrap();
+    let (_,uncached)=preview(&d,&s,settings,192,CAP,&ctx).unwrap();
+    assert_eq!(image,uncached);assert_eq!(image[0],ink);
+}
+#[test]
+fn sparse_active_atlas_pages_keep_interpolation_across_destination_tiles(){
+    let d=Document::new(1024,768,Depth::Sixteen).unwrap();
+    let ctx=Context::standalone();
+    let mut scene=Scene::default();
+    scene.book.add(d.dimensions(),Some(square(0.,1024.,768.))).unwrap();
+    let sample=InkPoint::new(0.5,0.5,1.,901);
+    let trace=Trace{ink:Ink::Color,color:[739,9331,21173,65535],seed:4,healing:Healing::Off,
+        samples:Arc::new(vec![sample]),up:InkPoint{time_us:914,..sample},clip:None,
+        brush:Brush{size:18.,pressure_size:false,hardness:1.,..Default::default()}};
+    scene.push(scene.book.active.clone(),Item::Paint(Box::new(trace))).unwrap();
+    let out=apply(&d,&scene,Settings::default(),CAP,&ctx).unwrap();
+    let t=&out.active_layer().pixels;
+    assert_eq!(t.len(),4);
+    for x in 511..=512{for y in 383..=384{assert_eq!(t.pixel(x,y)[3],65535);}}
+}

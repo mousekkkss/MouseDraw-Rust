@@ -5,7 +5,7 @@ pub(super) type Fields=BTreeMap<String,Field>;
 #[derive(Debug,Clone)]
 pub(super) enum Field{
     Text(String),Enum(String,String),Data(Vec<u8>),Int(i32),Real(f64),Bool(bool),
-    Object(String,Fields),List(Vec<Field>),Unit([u8;4],f64),
+    Object(String,Fields),List(Vec<Field>),Unit([u8;4],f64),Channel(String),
 }
 impl Field{
     pub fn choice(group:&str,key:&str)->Self{Self::Enum(group.into(),key.into())}
@@ -60,6 +60,14 @@ impl<'a> Reader<'a>{
             b"doub"=>Field::Real(self.float()?),
             b"bool"=>Field::Bool(self.take(1)?[0]!=0),
             b"UntF"=>Field::Unit(self.exact()?,self.float()?),
+            b"obj "=>{
+                // A single enumerated channel reference. Never follow an
+                // object path, file alias, or a reference to another layer.
+                if self.word()?!=1||self.exact::<4>()?!=*b"Enmr"{return None;}
+                self.unicode()?;
+                if self.name()?!="Chnl"||self.name()?!="Chnl"{return None;}
+                Field::Channel(self.name()?)
+            }
             b"ObAr"=>{
                 // Placed image envelopes use arrays of unit-bearing numbers.
                 self.word()?;
@@ -123,6 +131,10 @@ fn field(b:&mut Vec<u8>,item:&Field){
     match item{
         Field::Text(s)=>{b.extend_from_slice(b"TEXT");unicode(b,s);}
         Field::Enum(ty,id)=>{b.extend_from_slice(b"enum");name(b,ty);name(b,id);}
+        Field::Channel(id)=>{
+            b.extend_from_slice(b"obj ");word(b,1);b.extend_from_slice(b"Enmr");unicode(b,"");
+            name(b,"Chnl");name(b,"Chnl");name(b,id);
+        }
         Field::Data(raw)=>{b.extend_from_slice(b"tdta");word(b,raw.len());b.extend_from_slice(raw);}
         Field::Int(n)=>{b.extend_from_slice(b"long");b.extend_from_slice(&n.to_be_bytes());}
         Field::Real(n)=>{b.extend_from_slice(b"doub");b.extend_from_slice(&n.to_be_bytes());}

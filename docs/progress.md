@@ -11,7 +11,7 @@
 |4 工程|云端合成读写与应用联测通过，实际旧文件待验|[MDS 1](mds1.md) · [MDS 2](mds2.md) · [核心测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52571522233) · [整合](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52572630953) · [基准](performance.md)|
 |5 协作|共享画布工作台和目录联测，设备互连待验|[传输](transport.md) · [像素合并](delta.md) · [协作](collaboration.md) · [目录](exchange.md) · [云端环回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001)|
 |6 工作台与库|云端工作台与库检查通过，实机手感和后续专业面板待验|[工程库](gallery.md)、[素材库](materials.md)、[快捷键](shortcuts.md)、[调色](colors.md)、[多工程](tabs.md)、[界面耗时](performance.md)|
-|7 专业工具|两批回退点已验证，继续接入剩余工作台与专项优化|[阶段记录](stage7.md) · [命令](commands.tsv) · [滤镜](filters.tsv)|
+|7 专业工具|三批回退点已验证，继续接入剩余工作台与专项优化|[阶段记录](stage7.md) · [命令](commands.tsv) · [滤镜](filters.tsv)|
 |8 AI|待开发|NovelAI、Rat Image、后台生成与融合，离线接口测试|
 |9 验收|待验证|全功能核对、真机性能和长期稳定性、用户本地资源兼容|
 |10 发布|未放行|统一版本、正式签名与发布，另行授权后覆盖安装|
@@ -21,6 +21,10 @@
 本轮执行环境不使用个人电脑构建、安装依赖、回放或跑分。无法复测目标机旧版和新版的原始延迟、真实 S Pen 以及热降频。历史表有独立标记。云端不接收个人笔刷、素材、样本、原项目和凭据。
 
 ## 里程碑
+
+- [847 项云端测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52609568851)通过，涵盖区域编辑、动作录制、批处理和带嵌入原稿的 PSD。独立解码器读取合成数据、图层复合和智能对象，使用全新生成的测试图像。
+
+- `stage-7c-history` [819 项云端测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607745321)和[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607747875)通过。历史、测量、图层复合、修复、液化工作台及[隔离预览包](stage7.md)已可用。前述结果仅反映云端合成数据，未验证安装覆盖和真实手写笔输入。
 
 - `stage-7b-guides` [756 项云端测试及 60 张合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52603677595)与[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52604387771)通过。369 个命令已接入，测量、历史、修饰工具及区域编辑界面继续开发。
 

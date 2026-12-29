@@ -64,11 +64,12 @@ fn normalize(id:&str)->String{
     if value.len()==32&&value.bytes().all(|c|c.is_ascii_hexdigit()){return value.to_ascii_lowercase();}
     format!("{:x}",Sha256::digest(id.as_bytes()))[..32].to_owned()
 }
-struct Prepared{token:String,digest:String,bytes:Arc<[u8]>}
-fn placed(data:&[u8],links:&BTreeMap<String,Embedded<'_>>,b:&mut Budget<'_>,cache:&mut BTreeMap<String,Prepared>)->Option<Arc<str>>{
+struct Prepared{token:String,digest:String,bytes:Arc<[u8]>,keep:bool}
+struct LayerData{info:Option<Arc<str>>,stack:Option<filters::Recovered>}
+struct Current<'a>{doc:&'a Document,layer:&'a Layer,exact:Option<&'a [u8]>}
+fn placed(data:&[u8],links:&BTreeMap<String,Embedded<'_>>,b:&mut Budget<'_>,cache:&mut BTreeMap<String,Prepared>,current:Current<'_>)->Option<LayerData>{
     if data.len().saturating_mul(12)>b.free{return None;}
     let fields=block(data)?;
-    if fields.contains_key("filterFX"){return None;}
     let identifier=descriptor::get(&fields,"Idnt")?;
     let src=links.get(identifier)?;
     let dimensions=dimensions(&fields,src)?;
@@ -84,15 +85,74 @@ fn placed(data:&[u8],links:&BTreeMap<String,Embedded<'_>>,b:&mut Budget<'_>,cach
     if !cache.contains_key(&id){
         b.claim(src.payload.len()+1024).ok()?;
         let digest=sha(src.payload,b.ctx).ok()?;
-        cache.insert(id.clone(),Prepared{token:identifier.to_owned(),digest,bytes:Arc::from(src.payload)});
+        cache.insert(id.clone(),Prepared{token:identifier.to_owned(),digest,bytes:Arc::from(src.payload),keep:false});
     }
-    let ready=cache.get(&id)?;
+    let ready=cache.get_mut(&id)?;
     if ready.token!=identifier{return None;}
+    if let Some(previous)=current.doc.assets.get(&format!("{PREFIX}{id}"))&&previous.as_ref()!=src.payload{return None;}
+    let stack=if let Some(fx)=fields.get("filterFX"){
+        let token=filters::Binding{descriptor:data,digest:&ready.digest};
+        let stored=current.exact.and_then(|raw|filters::decode(current.doc,current.layer,Some(token),raw,b).ok());
+        if let Some(recovered)=stored{Some(recovered)}else{
+            if current.exact.is_some(){b.preserve(filters::STALE);}
+            let source=filters::Source{raw:src.payload,dimensions,matrix,variant};
+            Some(filters::read_native(current.doc,source,fx,b).ok()?)
+        }
+    }else{
+        if current.exact.is_some(){b.preserve(filters::STALE);}
+        None
+    };
+    if stack.as_ref().is_some_and(|f|f.plain){return Some(LayerData{info:None,stack});}
+    ready.keep=true;
     let value=json!({"id":id,"name":src.name,"format":format,"dimensions":dimensions,"digest":ready.digest,
         "linked":false,"matrix":matrix,"reset":reset,"levels":levels,"variant":variant});
-    Some(value.to_string().into())
+    Some(LayerData{info:Some(value.to_string().into()),stack})
+}
+fn rewrite(layer:&Layer,keys:Vec<String>,b:&mut Budget<'_>)->Res<Option<Arc<str>>>{
+    if keys.is_empty(){return Ok(None);}
+    let old=layer.metadata.get(extra::TAGS).ok_or(BAD)?;
+    let mut v:Value=serde_json::from_str(old).map_err(|_|BAD)?;
+    v["keys"]=json!(keys);
+    let data=v.to_string();
+    b.claim(data.len())?;
+    Ok(Some(data.into()))
+}
+fn assign(layer:&mut Layer,tags:Option<Arc<str>>){
+    if let Some(data)=tags{layer.metadata.insert(extra::TAGS.into(),data);}
+    else{layer.metadata.remove(extra::TAGS);}
+}
+fn standalone(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
+    for index in 0..doc.layers.len(){
+        let l=&doc.layers[index];
+        if l.group||effect::text(l)||effect::adjustment(l)||effect::smart(l){continue;}
+        let Some(mut keys)=metadata(l)else{continue;};
+        if keys.iter().any(|key|matches!(extra::tag(key).as_ref(),Some(b"SoLd"|b"SoLE"|b"PlLd"|b"plLd"))){continue;}
+        let Some(at)=keys.iter().position(|s|extra::tag(s)==Some(filters::TAG))else{continue;};
+        let key=keys.remove(at);
+        b.ctx.checkpoint()?;
+        let start=b.free;
+        let raw=doc.assets.get(&key).ok_or(BAD)?;
+        let Ok(record)=filters::decode(doc,l,None,raw,b)else{
+            b.ctx.checkpoint()?;b.free=start;b.preserve(filters::STALE);continue;
+        };
+        if doc.planes.len()+record.planes()>4096||record.smart.as_ref().is_some_and(|s|
+            doc.assets.get(&s.key).is_some_and(|old|old!=&s.data)){
+            b.free=start;b.preserve(filters::STALE);continue;
+        }
+        let id=l.id;
+        let tags=rewrite(l,keys,b)?;
+        record.stack.store(doc,id)?;
+        if let Some(source)=record.smart{
+            doc.layers[index].metadata.insert(effect::SMART.into(),source.info);
+            doc.assets.entry(source.key).or_insert(source.data);
+        }
+        assign(&mut doc.layers[index],tags);
+        if let Some(data)=doc.assets.remove(&key){b.free=b.free.saturating_add(data.len());}
+    }
+    Ok(())
 }
 pub(crate) fn restore(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
+    standalone(doc,b)?;
     let labels=extra::keys(doc.metadata.get(extra::TAGS));
     let native=labels.iter().filter(|key|matches!(extra::tag(key).as_ref(),Some(b"lnkD"|b"lnk2"|b"lnk3"))).collect::<BTreeSet<_>>();
     if native.is_empty(){
@@ -111,6 +171,7 @@ pub(crate) fn restore(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
     let mut partial=false;
     let start=b.free;
     let mut changes=vec![];
+    let mut planes=doc.planes.len();
     let mut obsolete=Vec::new();
     for (index,layer) in doc.layers.iter().enumerate(){
         let Some(mut keys)=metadata(layer)else{continue;};
@@ -121,28 +182,24 @@ pub(crate) fn restore(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
         b.ctx.checkpoint()?;
         let raw=doc.assets.get(key).ok_or(BAD)?;
         if layer.group||effect::text(layer)||effect::adjustment(layer){partial=true;continue;}
-        let Some(info)=placed(raw,&sources,b,&mut ready)else{partial=true;continue;};
-        b.claim(info.len()+128)?;
+        let exact=keys.iter().find(|key|extra::tag(key)==Some(filters::TAG)).and_then(|key|doc.assets.get(key)).map(AsRef::as_ref);
+        let current=Current{doc,layer,exact};
+        let Some(data)=placed(raw,&sources,b,&mut ready,current)else{partial=true;continue;};
+        if let Some(record)=&data.stack{planes+=record.planes();}
+        b.claim(data.info.as_ref().map_or(0,|info|info.len())+128)?;
         keys.retain(|k|{
-            if matches!(extra::tag(k).as_ref(),Some(b"SoLd"|b"PlLd"|b"plLd")){
+            if matches!(extra::tag(k).as_ref(),Some(b"SoLd"|b"PlLd"|b"plLd"|b"mDfx")){
                 obsolete.push(k.clone());false
             }else{true}
         });
-        let tags=if keys.is_empty(){None}
-        else if let Some(old)=layer.metadata.get(extra::TAGS){
-            let mut v:Value=serde_json::from_str(old).map_err(|_|BAD)?;
-            v["keys"]=json!(keys);
-            let data=v.to_string();
-            b.claim(data.len())?;
-            Some(Arc::<str>::from(data))
-        }else{return Err(BAD.into());};
-        changes.push((index,info,tags));
+        let tags=rewrite(layer,keys,b)?;
+        changes.push((index,data,tags));
     }
     drop(sources);
     b.ctx.checkpoint()?;
     // One payload may back several instances. Avoid forking the shared
     // original if one of those instances uses an unsupported warp or filter.
-    if partial||changes.is_empty(){
+    if partial||changes.is_empty()||planes>4096{
         b.free=start;b.preserve(FALLBACK);
         return Ok(());
     }
@@ -150,17 +207,18 @@ pub(crate) fn restore(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
     if keys.is_empty(){doc.metadata.remove(extra::TAGS);}
     else{doc.metadata.insert(extra::TAGS.into(),json!(keys).to_string().into());}
     obsolete.extend(native.into_iter().cloned());
-    for (index,info,tags) in changes{
+    for (index,data,tags) in changes{
         let layer=&mut doc.layers[index];
-        layer.metadata.insert(effect::SMART.into(),info);
-        if let Some(data)=tags{layer.metadata.insert(extra::TAGS.into(),data);}
-        else{layer.metadata.remove(extra::TAGS);}
+        if let Some(info)=data.info{layer.metadata.insert(effect::SMART.into(),info);}
+        assign(layer,tags);
+        let id=layer.id;
+        if let Some(record)=data.stack{record.stack.store(doc,id)?;}
     }
     for key in obsolete{
         if let Some(data)=doc.assets.remove(&key){b.free=b.free.saturating_add(data.len());}
     }
     for (id,link) in ready{
-        doc.assets.insert(format!("{PREFIX}{id}"),link.bytes);
+        if link.keep{doc.assets.insert(format!("{PREFIX}{id}"),link.bytes);}
     }
     Ok(())
 }

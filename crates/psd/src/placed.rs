@@ -7,12 +7,13 @@ use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
 mod geometry;
+mod filters;
 mod input;
 mod output;
 #[cfg(test)]
 mod tests;
 pub(super) use input::restore;
-pub(super) use output::Export;
+pub(super) use output::{Export,Placement};
 
 const PREFIX:&str="mousedraw.smart.source.";
 const INVALID:&str="PSD 智能对象的嵌入源、尺寸或投影无效";

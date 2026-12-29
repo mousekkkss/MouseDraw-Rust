@@ -33,8 +33,10 @@ struct Link{
     kind:[u8;4],
     data:Data,
     digest:String,
+    placed_digest:String,
     dimensions:Coord,
 }
+#[derive(Clone)]
 struct Instance{
     token:String,
     id:String,
@@ -62,7 +64,7 @@ impl Instance{
         Some(Self{token:uuid(&id)?,id,digest:digest.to_owned(),name:title(v["name"].as_str()?),
             format:v["format"].as_str()?.to_owned(),size,quad:matrix("matrix")?,reset:matrix("reset")?,variant,levels})
     }
-    fn describe(&self,layer:u64,dpi:f32)->Vec<u8>{
+    fn describe(&self,layer:u64,dpi:f32,fx:Option<Field>)->Vec<u8>{
         use Field::{Int,Real,Text,Object,List,Unit};
         let size=Object("Pnt ".into(),Fields::from([
             ("Wdth".into(),Real(self.size[0]as f64)),("Hght".into(),Real(self.size[1]as f64))
@@ -81,6 +83,7 @@ impl Instance{
             ("Rslt".into(),Unit(*b"#Rsl",f64::from(dpi))),
             ("mouseDrawReset".into(),frame(self.reset)),("mouseDrawSourceDepth".into(),Int(i32::from(self.levels))),
         ]);
+        if let Some(fx)=fx{fields.insert("filterFX".into(),fx);}
         if self.variant>=0{
             fields.insert("comp".into(),Int(self.variant));
             fields.insert("compInfo".into(),Object("null".into(),Fields::from([
@@ -91,7 +94,26 @@ impl Instance{
         descriptor::write(&mut out,"null",&fields);
         out.resize(out.len().next_multiple_of(4),0);out
     }
+    fn original(&self,data:Arc<[u8]>,ctx:&Context)->Res<filters::Original>{
+        let (fmt,_)=format(&data).ok_or(INVALID)?;
+        if native_size(&data).is_some_and(|s|s!=self.size){return Err(INVALID.into());}
+        let decode=|p:[f64;8]|geometry::placement(self.size,&Field::List(p.into_iter().map(Field::Real).collect())).ok_or(INVALID);
+        let digest=sha(&data,ctx)?;
+        let info=json!({"id":self.id,"name":self.name,"format":fmt,"dimensions":self.size,"digest":digest,
+            "linked":false,"matrix":decode(self.quad)?,"reset":decode(self.reset)?,"levels":self.levels,
+            "variant":(self.variant>=0).then_some(self.variant)});
+        Ok(filters::Original{info:info.to_string().into(),key:format!("{PREFIX}{}",self.id),data})
+    }
 }
+pub(super) fn original(doc:&Document,ctx:&Context)->Res<filters::Original>{
+    let raw=doc.active_layer().metadata.get(effect::SMART).ok_or(INVALID)?;
+    let i=Instance::parse(raw).ok_or(INVALID)?;
+    let data=doc.assets.get(&format!("{PREFIX}{}",i.id)).ok_or(INVALID)?;
+    if format(data).is_none_or(|(fmt,_)|fmt!=i.format)||sha(data,ctx)?!=i.digest{return Err(INVALID.into());}
+    i.original(data.clone(),ctx)
+}
+#[derive(Default)]
+pub(crate) struct Placement{pub native:Option<Vec<u8>>,pub exact:Option<Vec<u8>>}
 pub(crate) struct Export{
     depth:u8,
     entries:BTreeMap<String,Link>,
@@ -140,20 +162,97 @@ impl Export{
         let used=data.bytes().len()+1024;
         b.claim(1024)?;
         self.remaining=self.remaining.checked_sub(used).ok_or(LIMIT)?;
-        self.entries.insert(i.token.clone(),Link{file,kind,data,digest:i.digest.clone(),dimensions:i.size});
+        let placed_digest=match &data{Data::Generated(v)=>sha(v,b.ctx)?,Data::Original(_)=>i.digest.clone()};
+        self.entries.insert(i.token.clone(),Link{file,kind,data,digest:i.digest.clone(),placed_digest,dimensions:i.size});
         Ok(())
     }
-    pub(crate) fn layer(&mut self,doc:&Document,l:&Layer,tags:&mut Vec<String>,b:&mut Budget<'_>)->Res<Option<Vec<u8>>>{
-        let Some(raw)=l.metadata.get(effect::SMART)else{return Ok(None);};
-        if l.group||effect::text(l)||effect::adjustment(l)||effect::has_stack(l){
-            b.warn(LEGACY);return Ok(None);
+    fn raster_source(&mut self,doc:&Document,l:&Layer,pixels:&Tiles,b:&mut Budget<'_>)->Res<Instance>{
+        if self.entries.len()>=1024||self.key.is_none()||self.depth>=MAX_NEST{return Err(LIMIT.into());}
+        let cap=(b.free/3).min(self.remaining.saturating_sub(1024));
+        if cap<1<<20{return Err(LIMIT.into());}
+        let mut image=Document::new(doc.width,doc.height,doc.depth)?;
+        image.paper=None;image.dpi=doc.dpi;
+        image.active_mut().pixels=pixels.clone();
+        image.active_mut().name="滤镜原图".into();
+        if let Some(icc)=doc.assets.get(ICC_KEY){image.assets.insert(ICC_KEY.into(),icc.clone());}
+        let mut output=Bounded{data:Cursor::new(Vec::new()),cap};
+        write::save_at(&mut output,&image,Format::Psb,b.free/3,b.ctx,self.depth+1)?;
+        let payload=output.data.into_inner();
+        let digest=sha(&payload,b.ctx)?;
+        let seed=format!("layer-{}-{digest}",l.id);
+        let id=format!("{:x}",Sha256::digest(seed.as_bytes()))[..32].to_string();
+        let token=uuid(&id).ok_or(INVALID)?;
+        if self.entries.contains_key(&token)||doc.assets.contains_key(&format!("{PREFIX}{id}")){return Err(INVALID.into());}
+        let size=doc.dimensions();
+        let quad=geometry::corners(size,[1.,0.,0.,0.,1.,0.,0.,0.,1.]).ok_or(INVALID)?;
+        let mut file=vec![];
+        binary::unicode("Filter.psb\0",&mut file)?;
+        b.claim(payload.capacity()+1024)?;
+        self.remaining-=payload.len()+1024;
+        self.entries.insert(token.clone(),Link{
+            data:Data::Generated(payload),kind:*b"8BPB",file,digest:digest.clone(),placed_digest:digest.clone(),dimensions:size,
+        });
+        Ok(Instance{token,id,digest,name:"Filter".into(),format:"psb".into(),size,quad,reset:quad,variant:-1,levels:1})
+    }
+    fn filtered(&mut self,doc:&Document,l:&Layer,b:&mut Budget<'_>)->Res<Placement>{
+        let stack=filters::load(doc,l,b)?;
+        let source=if effect::smart(l){
+            Some(Instance::parse(l.metadata.get(effect::SMART).ok_or(INVALID)?).ok_or(INVALID)?)
+        }else{None};
+        if let Some(fx)=filters::native(&stack,doc.dimensions()){
+            let instance=match &source{
+                Some(i)=>self.prepare(doc,i,b).map(|_|i.clone()),
+                None=>self.raster_source(doc,l,&stack.base,b),
+            };
+            if let Ok(i)=instance{
+                let entry=self.entries.get(&i.token).ok_or(INVALID)?;
+                let data=i.describe(l.id,doc.dpi,Some(fx));
+                b.claim(data.capacity())?;
+                let token=filters::Binding{descriptor:&data,digest:&entry.placed_digest};
+                let exact=filters::encode(doc,l,&stack,Some(token),None,b).ok();
+                b.ctx.checkpoint()?;
+                b.warn(filters::NATIVE);
+                return Ok(Placement{native:Some(data),exact});
+            }
+            b.ctx.checkpoint()?;
         }
-        let Some(i)=Instance::parse(raw)else{b.warn(LEGACY);return Ok(None);};
-        if self.prepare(doc,&i,b).is_err(){b.ctx.checkpoint()?;b.warn(LEGACY);return Ok(None);}
-        let out=i.describe(l.id,doc.dpi);
+        // Unsupported effects are shown through the visible raster. A
+        // separate, bounded capture keeps just this stack's editable data.
+        let free=b.free;
+        let backup=if let Some(i)=source{
+            let mut local=Self::new(doc,self.depth);
+            local.key=Some(*b"lnk2");
+            local.prepare(doc,&i,b)?;
+            let link=local.entries.remove(&i.token).ok_or(INVALID)?;
+            let bytes=match link.data{Data::Original(raw)=>raw,Data::Generated(raw)=>raw.into()};
+            Some(i.original(bytes,b.ctx)?)
+        }else{None};
+        let exact=filters::encode(doc,l,&stack,None,backup,b)?;
+        b.free=free.saturating_sub(exact.capacity());b.warn(filters::CUSTOM);
+        Ok(Placement{native:None,exact:Some(exact)})
+    }
+    pub(crate) fn layer(&mut self,doc:&Document,l:&Layer,tags:&mut Vec<String>,b:&mut Budget<'_>)->Res<Placement>{
+        let stack=effect::has_stack(l);
+        let raw=l.metadata.get(effect::SMART);
+        if !stack&&raw.is_none(){return Ok(Placement::default());}
+        tags.retain(|key|!matches!(extra::tag(key).as_ref(),Some(b"SoLd"|b"SoLE"|b"PlLd"|b"plLd"|b"mDfx")));
+        if l.group||effect::text(l)||effect::adjustment(l){b.warn(LEGACY);return Ok(Placement::default());}
+        if stack{
+            let free=b.free;let count=self.entries.len();
+            return match self.filtered(doc,l,b){
+                Ok(p)=>Ok(p),
+                Err(e)=>{
+                    b.ctx.checkpoint()?;
+                    if self.entries.len()!=count{return Err(e);}
+                    b.free=free;b.warn(filters::PIXELS);Ok(Placement::default())
+                }
+            };
+        }
+        let Some(i)=raw.and_then(|s|Instance::parse(s))else{b.warn(LEGACY);return Ok(Placement::default());};
+        if self.prepare(doc,&i,b).is_err(){b.ctx.checkpoint()?;b.warn(LEGACY);return Ok(Placement::default());}
+        let out=i.describe(l.id,doc.dpi,None);
         b.claim(out.capacity())?;
-        tags.retain(|key|!matches!(extra::tag(key).as_ref(),Some(b"SoLd"|b"SoLE"|b"PlLd"|b"plLd")));
-        Ok(Some(out))
+        Ok(Placement{native:Some(out),exact:None})
     }
     pub(crate) fn write<W:Write+Seek>(&self,w:&mut Output<W>,h:Header,b:&mut Budget<'_>)->Res<()>{
         if self.entries.is_empty(){return Ok(());}

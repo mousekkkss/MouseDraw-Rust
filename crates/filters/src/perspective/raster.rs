@@ -79,23 +79,38 @@ fn sample(sheets:&[&Sheet],xy:Point,quality:Quality,x:u32,y:u32)->Color{
     [ch(0),ch(1),ch(2),((a+2)/4)as u16]
 }
 fn project(sheets:&[Sheet],size:Coord,depth:Depth,quality:Quality,budget:usize,ctx:&Context)->Result<Tiles,String>{
-    let mut pages=BTreeSet::new();
-    for sheet in sheets{
-        let [a,b]=sheet.map.bounds;
-        let [x0,y0]=[a.x as u32/EDGE,a.y as u32/EDGE];
-        let [x1,y1]=[(b.x.ceil()as u32).min(size[0]).div_ceil(EDGE),(b.y.ceil()as u32).min(size[1]).div_ceil(EDGE)];
-        for y in y0..y1{for x in x0..x1{pages.insert([x,y]);}}
-    }
     let mut output=Tiles::default();
-    for key in pages{
+    if sheets.is_empty(){return Ok(output)}
+    // At most 48 surfaces. Each destination page needs one bit per face.
+    // Project only occupied UV pages, padded by the interpolation support.
+    // A tiny pen mark on a large empty plane never visits a full image.
+    let [cols,rows]=size.map(|n|n.div_ceil(EDGE)as usize);
+    let mut touched=vec![0u64;cols*rows];
+    for (index,sheet) in sheets.iter().enumerate(){
+        let [w,h]=sheet.atlas.size;
+        let bit=1u64<<index;
+        for ([cx,cy],tile) in sheet.atlas.pixels.iter(){
+            ctx.checkpoint()?;
+            if tile.pixels().iter().all(|v|v[3]==0){continue}
+            let range=|cell:u32,n:u32|[(cell*EDGE).saturating_sub(2)as f64/n as f64,((cell+1)*EDGE+2).min(n)as f64/n as f64];
+            let (xs,ys)=(range(cx,w),range(cy,h));
+            let mut low=Point::new(f64::INFINITY,f64::INFINITY);let mut high=Point::default();
+            for x in xs{for y in ys{
+                let q=sheet.map.map(Point::new(x,y)).ok_or(INVALID)?;
+                low.x=low.x.min(q.x);low.y=low.y.min(q.y);high.x=high.x.max(q.x);high.y=high.y.max(q.y);
+            }}
+            let [x0,y0]=[low.x as usize/SIDE,low.y as usize/SIDE];
+            let [x1,y1]=[(high.x.ceil()as usize).div_ceil(SIDE).min(cols),(high.y.ceil()as usize).div_ceil(SIDE).min(rows)];
+            for y in y0..y1{for x in x0..x1{touched[y*cols+x]|=bit;}}
+        }
+    }
+    for (i,bits) in touched.into_iter().enumerate(){
+        if bits==0{continue}
+        let key=[(i%cols)as u32,(i/cols)as u32];
         ctx.checkpoint()?;
         let [x0,y0]=key.map(|n|n*EDGE);
         let [w,h]=[(size[0]-x0).min(EDGE),(size[1]-y0).min(EDGE)];
-        let group=sheets.iter().filter(|s|{
-            let [lo,hi]=s.map.bounds;
-            lo.x<((x0+w)as f64)&&lo.y<((y0+h)as f64)&&hi.x>x0 as f64&&hi.y>y0 as f64
-        }).collect::<Vec<_>>();
-        if group.is_empty(){continue}
+        let group=sheets.iter().enumerate().filter_map(|(i,s)|((bits>>i)&1!=0).then_some(s)).collect::<Vec<_>>();
         let mut page:Option<Vec<Color>>=None;
         for j in 0..h{
             if j%8==0{ctx.checkpoint()?}
@@ -113,32 +128,68 @@ fn project(sheets:&[Sheet],size:Coord,depth:Depth,quality:Quality,budget:usize,c
     }
     Ok(output)
 }
+/// A bounded composite thumbnail. The owning dialog keeps this cache only
+/// while the source document revision, layer and selection still match.
+#[derive(Clone)]
+pub struct Backdrop{size:Coord,pixels:Arc<Vec<Color>>}
+impl Backdrop{
+    fn make(doc:&Document,size:Coord,ctx:&Context)->Result<Self,String>{
+        let [w,h]=size;
+        let mut pixels=Vec::with_capacity(w as usize*h as usize);
+        let source=Reference::from_doc(doc,doc.active,false,Range::All,false)?;
+        if size==doc.dimensions(){
+            pixels.resize(w as usize*h as usize,CLEAR);
+            for (y,line)in pixels.chunks_exact_mut(w as usize).enumerate(){
+                ctx.checkpoint()?;
+                source.row(0,y as u32,line);
+            }
+        }else{
+            let k=w as f64/doc.width as f64;
+            let mut src=Sampler::new(source,Map::default(),k>0.45)?;
+            if k<0.22{src=src.sparse()}
+            for y in 0..h{
+                ctx.checkpoint()?;
+                let v=(y as f64+0.5)*doc.height as f64/h as f64;
+                for x in 0..w{
+                    let u=(x as f64+0.5)*doc.width as f64/w as f64;
+                    pixels.push(src.get(u-0.5,v-0.5));
+                }
+            }
+        }
+        Ok(Self{size,pixels:Arc::new(pixels)})
+    }
+}
 pub fn preview(doc:&Document,scene:&Scene,settings:Settings,side:u32,budget:usize,ctx:&Context)->Result<(Coord,Vec<Color>),String>{
+    let (size,pixels,_)=preview_cached(doc,scene,settings,side,budget,None,ctx)?;
+    Ok((size,pixels))
+}
+pub fn preview_cached(doc:&Document,scene:&Scene,settings:Settings,side:u32,budget:usize,cache:Option<Backdrop>,ctx:&Context)->Result<(Coord,Vec<Color>,Backdrop),String>{
     scene.book.validate()?;
     let k=(side.clamp(1,1536)as f64/doc.width.max(doc.height)as f64).min(1.);
     let size=doc.dimensions().map(|v|((v as f64*k).round()as u32).max(1));
     let [w,h]=size;
     let count=w as usize*h as usize;
-    let mut free=budget.checked_sub(RESERVE+count*16).ok_or(MEMORY)?;
+    let mut free=budget.checked_sub(RESERVE+count*24).ok_or(MEMORY)?;
+    let background=match cache{
+        Some(c)if c.size==size=>c,
+        _=>Backdrop::make(doc,size,ctx)?,
+    };
     let layers=sheets(doc,scene,true,size,settings.mobile,true,&mut free,ctx)?;
     let image=project(&layers,size,Depth::Sixteen,Quality::Linear,free,ctx)?;
     drop(layers);
     let mut pixels=Vec::with_capacity(count);
-    let source=Reference::from_doc(doc,doc.active,false,Range::All,false)?;
-    let mut src=Sampler::new(source,Map::default(),k>0.45)?;
-    if k<0.22{src=src.sparse()}
     for y in 0..h{
         ctx.checkpoint()?;
         let v=(y as f64+0.5)*doc.height as f64/h as f64;
         for x in 0..w{
             let u=(x as f64+0.5)*doc.width as f64/w as f64;
-            let mut base=src.get(u-0.5,v-0.5);
-            if let Some(paper)=doc.paper{base=blend_at(paper,base,65535,Blend::Normal,x,y)}
+            let base=background.pixels[(y*w+x)as usize];
             let opacity=if settings.clip{doc.selection.as_ref().map_or(65535,|s|s.value(u as u32,v as u32))}else{65535};
-            pixels.push(blend_at(base,image.pixel(x,y),opacity,settings.blend,x,y));
+            let color=blend_at(base,image.pixel(x,y),opacity,settings.blend,x,y);
+            pixels.push(doc.paper.map_or(color,|paper|blend_at(paper,color,65535,Blend::Normal,x,y)));
         }
     }
-    Ok((size,pixels))
+    Ok((size,pixels,background))
 }
 pub fn apply(doc:&Document,scene:&Scene,settings:Settings,budget:usize,ctx:&Context)->Result<Document,String>{
     ctx.checkpoint()?;

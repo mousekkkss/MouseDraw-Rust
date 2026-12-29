@@ -19,15 +19,16 @@ impl Area{
 #[derive(Clone)]
 enum Mask{
     Selection(Selection),
-    Layer(Tiles,u16,u16),
+    Layer{raster:Option<(Tiles,u16,u16)>,vector:Option<(Tiles,u16)>},
 }
 impl Mask{
     fn alpha(&self,x:u32,y:u32)->u16{
         match self{
             Self::Selection(s)=>s.value(x,y),
-            Self::Layer(t,base,density)=>{
-                let a=t.tile(tiles::coord(x,y)).map_or(*base,|v|v.pixels()[tiles::offset(x,y)][3]);
-                u16::MAX-mul(u16::MAX-a,*density)
+            Self::Layer{raster,vector}=>{
+                let at=|t:&Tiles,base:u16|t.tile(tiles::coord(x,y)).map_or(base,|v|v.pixels()[tiles::offset(x,y)][3]);
+                let a=raster.as_ref().map_or(u16::MAX,|(m,base,density)|u16::MAX-mul(u16::MAX-at(m,*base),*density));
+                vector.as_ref().map_or(a,|(m,base)|mul(a,at(m,*base)))
             }
         }
     }
@@ -52,6 +53,20 @@ impl Texture{
         let mut mask=None;
         let mut surface=None;
         let mut crop=None;
+        let mut candidates=BTreeSet::new();
+        if trim{
+            let mut collect=|pixels:&Tiles|{
+                for (key,_) in pixels.iter(){candidates.insert(key);}
+            };
+            match &input{
+                Input::Layer(id)=>if let Some(l)=doc.layer(*id){collect(&l.pixels)},
+                Input::Pixels(_,pixels,_)=>collect(pixels),
+                Input::Merged=>for layer in doc.layers.iter().filter(|l|l.visible&&!l.group){
+                    ctx.checkpoint()?;collect(&layer.pixels);
+                },
+                _=>{}
+            }
+        }
         let merged=||Reference::from_doc(doc,doc.active,false,Range::All,false);
         let (sample,name)=match input{
             Input::Pixels(name,t,size)=>(Reference::pattern(t,size)?,name),
@@ -63,7 +78,10 @@ impl Texture{
             }
             Input::Layer(id)=>{
                 let layer=doc.layer(id).ok_or("找不到原图层")?;
-                if layer.mask_enabled&&let Some(m)=&layer.mask{mask=Some(Mask::Layer(m.clone(),layer.mask_default,layer.mask_density))}
+                let raster=layer.mask.as_ref().filter(|_|layer.mask_enabled&&layer.mask_density>0)
+                    .map(|m|(m.clone(),layer.mask_default,layer.mask_density));
+                let vector=mousedraw_canvas::vector_mask::for_layer(doc,layer).map(|(t,b)|(t.clone(),b));
+                if raster.is_some()||vector.is_some(){mask=Some(Mask::Layer{raster,vector})}
                 (Reference::from_doc(doc,id,false,Range::Current,false)?,layer.name.clone())
             }
             Input::Surface(p,a)=>{
@@ -80,7 +98,7 @@ impl Texture{
             }
         };
         let [w,h]=sample.size;
-        let [l,t,r,b]=match crop{Some(q)=>q,None if trim=>trim_bounds(&sample,mask.as_ref(),ctx)?,_=>[0,0,w,h]};
+        let [l,t,r,b]=match crop{Some(q)=>q,None if trim=>trim_bounds(&sample,mask.as_ref(),candidates,ctx)?,_=>[0,0,w,h]};
         Ok(Self{name,size:Point::new((r-l)as f64,(b-t)as f64),crop:[l,t,r,b],sample:Arc::new(sample),mask,surface})
     }
     pub(super) fn reader(&self,fast:bool)->Result<Reader<'_>,String>{
@@ -88,16 +106,25 @@ impl Texture{
         Ok(Reader{texture:self,sampler:if fast{s.sparse()}else{s}})
     }
 }
-fn trim_bounds(sample:&Reference,mask:Option<&Mask>,ctx:&Context)->Result<[u32;4],String>{
-    let [w,h]=sample.size;let mut row=vec![CLEAR;w as usize];
+fn trim_bounds(sample:&Reference,mask:Option<&Mask>,pages:BTreeSet<Coord>,ctx:&Context)->Result<[u32;4],String>{
+    // No visible contribution exists outside an allocated colour page. The
+    // mask and adjustment layer stack can remove coverage but never add it.
+    let [w,h]=sample.size;let mut row=[CLEAR;SIDE];
     let (mut x0,mut y0,mut x1,mut y1)=(w,h,0,0);
-    for y in 0..h{
+    for key in pages{
         ctx.checkpoint()?;
-        sample.row(0,y,&mut row);
-        let present=|(i,c):(usize,&Color)|c[3]!=0&&mask.is_none_or(|m|m.alpha(i as u32,y)>0);
-        if let Some((x,_))=row.iter().enumerate().find(|&v|present(v)){
-            let right=row.iter().enumerate().rfind(|&v|present(v)).map(|(x,_)|x+1).unwrap_or(x+1);
-            x0=x0.min(x as u32);y0=y0.min(y);x1=x1.max(right as u32);y1=y+1;
+        let [left,top]=key.map(|v|v.saturating_mul(EDGE));
+        if left>=w||top>=h{continue}
+        let right=(left+EDGE).min(w);let bottom=(top+EDGE).min(h);
+        let width=(right-left)as usize;
+        if x0<=left&&x1>=right&&y0<=top&&y1>=bottom{continue}
+        for y in top..bottom{
+            let row=&mut row[..width];sample.row(left,y,row);
+            let present=|(i,c):(usize,&Color)|c[3]!=0&&mask.is_none_or(|m|m.alpha(left+i as u32,y)>0);
+            if let Some((x,_))=row.iter().enumerate().find(|&v|present(v)){
+                let end=row.iter().enumerate().rfind(|&v|present(v)).map(|(x,_)|x+1).unwrap_or(x+1);
+                x0=x0.min(left+x as u32);y0=y0.min(y);x1=x1.max(left+end as u32);y1=y1.max(y+1);
+            }
         }
     }
     if x0>=x1{return Err("来源中没有可见像素".into())}Ok([x0,y0,x1,y1])

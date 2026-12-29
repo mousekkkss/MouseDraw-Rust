@@ -64,6 +64,14 @@ PSD 与 PSB 用 1065 资源保存复合列表，层内 shmd/cmls 保存可见性
 
 字段布局与独立校验参考 [psd-tools 调整记录](https://github.com/psd-tools/psd-tools/blob/main/src/psd_tools/psd/adjustments.py) 和 [ag-psd 的描述字段](https://github.com/Agamnentzar/ag-psd/blob/master/src/descriptor.ts)。照片滤镜的 D50 转换可对照 [W3C 色彩转换](https://www.w3.org/TR/css-color-4/#color-conversion-code)。
 
+### 可编辑智能滤镜
+
+对可直接表达的滤镜组，导出时将未处理的普通图层封装成内嵌 PSB，已有智能对象复用其原稿。SoLd 中的 filterFXList 记录处理顺序、开关、混合模式和不透明度。可交换常用的高斯、方框、动感、居中缩放和表面模糊，USM 锐化、高反差保留、中间值、最大值、最小值、马赛克、均匀杂色、全幅旋转扭曲、挤压、循环位移、亮度与对比度、综合通道色阶与五点曲线、反相。各软件的滤镜算法和取整可能有差别。
+
+每层最多另存 32 MiB 的 MouseDraw 滤镜记录，包含原图、参数和逐项蒙版。独立蒙版、液化及无法逐项转换的复杂效果在其他软件中按已渲染的图层显示。记录与图层像素、原稿和原生滤镜参数共同校验。读取时优先识别外部编辑器的新改动。解码预算不足、记录损坏或不支持的滤镜组会提示保留原件，避免将部分参数重复叠加到已有结果。读取外部滤镜的嵌入式 PSD 和 PSB 时只展开其兼容合成图。
+
+原生滤镜的通道引用可对照 [psd-tools 的描述符定义](https://github.com/psd-tools/psd-tools/blob/main/src/psd_tools/psd/descriptor.py)。独立解码的合成样例同时核对滤镜顺序、模糊半径、色阶输入、禁用状态、混合模式和原稿的 16 位通道。
+
 ## 面向其他模块的接口
 
 所有读写、裁切、缩放和编码在工作池运行，传入内存预算与可取消的 Context。原件通过签名识别，安卓系统选择器无需依赖文件后缀。

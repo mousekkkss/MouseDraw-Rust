@@ -69,7 +69,8 @@ impl Panel{
         self.queue.job=None;
         match reply{
             Ok(v)=>{
-                if !v.loading&&(v.model.grid().zip(model.grid()).is_none_or(|(a,b)|!a.same(b))){self.dirty=true;}
+                if v.loading{self.dirty|=self.guide.grid||self.guide.backdrop||self.guide.freeze&&v.model.grid().is_some_and(Grid::protected);}
+                else if v.model.grid().zip(model.grid()).is_none_or(|(a,b)|!a.same(b)){self.dirty=true;}
                 model.set_grid(v.model.resolve()?);
                 if v.finish&&let Some(original)=self.queue.original.take(){self.history.push(original,model,d.android);}
                 d.context.request_repaint();Ok(())

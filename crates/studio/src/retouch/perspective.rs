@@ -126,7 +126,7 @@ pub(super) struct Panel{
     snap:bool,hidden:bool,fit:Fit,source:SourceChoice,trim:bool,copied:Option<Texture>,
     corner:usize,pending:Vec<Point>,constraint:Constraint,known:f64,
     settings:Settings,ruler:bool,format:Format,side:u32,
-    original:Option<TextureHandle>,preview:Option<TextureHandle>,ticket:Option<Ticket<(egui::ColorImage,bool)>>,debounce:Option<f64>,
+    backdrop:Option<vp::Backdrop>,original:Option<TextureHandle>,preview:Option<TextureHandle>,ticket:Option<Ticket<(egui::ColorImage,bool,vp::Backdrop)>>,debounce:Option<f64>,
     task:Option<Ticket<Work>>,intent:bool,warning:String,notice:String,pub(super) closed:bool,
     pan:Vec2,zoom:f32,scale:f32,gesture:Option<Gesture>,frame:Option<u64>,
 }
@@ -144,7 +144,7 @@ impl Panel{
         Ok(Self{stamp:Stamp::new(d),size:doc.dimensions(),history,tool,page:Page::Face,pen,
             snap:false,hidden:false,fit:Fit::Contain,source,trim:true,copied:None,corner:0,pending:vec![],constraint:Constraint::Free,known:100.,
             settings:Settings{mobile:d.android,..Default::default()},ruler:false,format:Format::Png,side:2048,
-            original:None,preview:None,ticket:None,debounce:Some(0.),task:None,intent:false,warning:String::new(),notice:String::new(),closed:false,
+            backdrop:None,original:None,preview:None,ticket:None,debounce:Some(0.),task:None,intent:false,warning:String::new(),notice:String::new(),closed:false,
             pan:Vec2::ZERO,zoom:1.,scale:1.,gesture:None,frame:None})
     }
     fn blocked(&self)->bool{self.task.is_some()||self.intent}

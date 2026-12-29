@@ -9,7 +9,7 @@ pub(super) const TAGS:&str="psd.tagged";
 pub(super) const ADVANCED:&str="部分文字、样式或智能对象以兼容像素显示，请核对合成图和原文件";
 pub(super) const MISSING:&str="部分原生属性没有对应的编辑器，请保留原始文件";
 pub(super) fn editable(key:&[u8;4])->bool{
-    matches!(key,b"TySh"|b"tySh"|b"SoLd"|b"PlLd"|b"plLd"|b"SoLE"|b"vogk"|b"vstk"|b"vscg"|b"vmsk"|b"vsms"|
+    matches!(key,b"TySh"|b"tySh"|b"SoLd"|b"PlLd"|b"plLd"|b"SoLE"|b"mDfx"|b"vogk"|b"vstk"|b"vscg"|b"vmsk"|b"vsms"|
         b"lfx2"|b"lrFX"|b"lmfx"|b"lfxs"|b"SoCo"|b"GdFl"|b"PtFl"|b"brit"|b"levl"|b"curv"|b"expA"|b"vibA"|
         b"hue2"|b"hue "|b"CgEd"|b"mDaj"|b"blnc"|b"blwh"|b"phfl"|b"mixr"|b"clrL"|b"nvrt"|b"post"|b"thrs"|b"grdm"|b"selc"|
         b"brst"|b"clbl"|b"infx"|b"knko"|b"lmgm"|b"vmgm"|b"shmd"|b"fxrp"|b"artb")

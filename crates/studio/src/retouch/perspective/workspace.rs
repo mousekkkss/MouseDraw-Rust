@@ -12,15 +12,16 @@ impl Panel{
         let doc=d.editor.doc().clone();
         let scene=self.history.edit.scene.clone();
         let settings=self.settings;
+        let backdrop=self.backdrop.clone();
         let side=if d.low_memory(){448}else if d.android{684}else{1032};
         let lut=d.filters.display_lut(&doc);
         let budget=jobs::budget(d).min(108<<20);
         self.ticket=Some(d.resources.queue()?.submit(Priority::Interactive,budget,move|ctx|{
-            let ([w,h],pixels)=vp::preview(&doc,&scene,settings,side,budget,ctx)?;
+            let ([w,h],pixels,cache)=vp::preview_cached(&doc,&scene,settings,side,budget,backdrop,ctx)?;
             let mut bytes=Vec::with_capacity(pixels.len()*4);
             for p in pixels{bytes.extend_from_slice(&rgba8(icc::lookup(lut.as_ref(),p)));}
             ctx.checkpoint()?;
-            Ok((egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],&bytes),scene.art.is_empty()))
+            Ok((egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],&bytes),scene.art.is_empty(),cache))
         })?);
         Ok(())
     }
@@ -92,7 +93,8 @@ impl Panel{
         if let Some(r)=self.ticket.as_mut().and_then(Ticket::try_take){
             self.ticket=None;
             match r{
-                Ok((image,original))=>{
+                Ok((image,original,cache))=>{
+                    self.backdrop=Some(cache);
                     if let Some(t)=&mut self.preview&&self.original.as_ref().is_none_or(|o|o.id()!=t.id()){
                         t.set(image,egui::TextureOptions::LINEAR)
                     }else{self.preview=Some(d.context.load_texture("消失点预览",image,egui::TextureOptions::LINEAR))}

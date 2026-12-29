@@ -120,6 +120,20 @@ fn main()->Result<(),String>{
         mousedraw_canvas::effect::set_adjustment(&mut l,&a)?;
         adjustments.layers.push(l);
     }
+    use mousedraw_filters::{Job,Step,Stack,Op,definition,render};
+    let mut filters=Document::new(11,7,Depth::Sixteen)?;
+    filters.paper=None;
+    filters.active_mut().pixels.row_mut(2,3,11)[0]=[101,333,59987,65535];
+    let iter=[18,3,11].into_iter().map(|n|{
+        let mut r=definition(n).unwrap().defaults([0;3],[255;3]);
+        if n==18{r.values[0]=2.75;}
+        let mut step=Step::new(Op::Filter(r),None);
+        if n==11{step.enabled=false;step.opacity=21845;step.blend=mousedraw_canvas::Blend::Multiply;}
+        step
+    });
+    let stack=Stack{base:filters.active_layer().pixels.clone(),steps:iter.collect(),editing:false};
+    let job=Job::stack(&filters,&stack);
+    render(&filters,&job,48<<20,&ctx)?.apply(&mut filters)?;
     for (ext,format) in [("psd",Format::Psd),("psb",Format::Psb)]{
         let path=format!("synthetic-vector.{ext}");
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
@@ -133,6 +147,10 @@ fn main()->Result<(),String>{
         let path=format!("synthetic-adjustments.{ext}");
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
         write(BufWriter::new(file),&adjustments,format,48<<20,&ctx)?;
+        println!("written {path}");
+        let path=format!("synthetic-filters.{ext}");
+        let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
+        write(BufWriter::new(file),&filters,format,48<<20,&ctx)?;
         println!("written {path}");
     }
     Ok(())

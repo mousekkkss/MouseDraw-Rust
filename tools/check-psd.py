@@ -109,3 +109,26 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert int(layers["A91"].threshold) == 225
     assert layers["A92"].reversed and len(layers["A92"].color_stops) == 2
     print(f"Verified all standard adjustment layer types in {extension}")
+
+    filtered = PSDImage.open(Path(f"synthetic-filters.{extension}"))[0]
+    assert filtered.kind == "smartobject" and filtered.smart_object.kind == "data"
+    source = PSDImage.open(BytesIO(filtered.smart_object.data))
+    planes = source._record.image_data.get_data(source._record.header)
+    assert unpack(">77H", planes[2])[3 * 11 + 2] == 59987
+    settings = filtered.tagged_blocks.get_data(b"SoLd").data[b"filterFX"]
+    assert settings.classID == b"filterFXStyle"
+    assert settings[b"enab"].value and not settings[b"filterMaskEnable"].value
+    chain = settings[b"filterFXList"]
+    assert len(chain) == 3
+    assert chain[0][b"Fltr"].classID == b"GsnB"
+    assert float(chain[0][b"Fltr"][b"Rds "]) == 2.75
+    assert chain[1][b"Fltr"].classID == b"Lvls"
+    levels = chain[1][b"Fltr"][b"Adjs"][0]
+    assert levels[b"Chnl"][0].enum == b"Cmps"
+    assert [int(n) for n in levels[b"Inpt"]] == [12, 244]
+    assert int(chain[2][b"filterID"]) == int.from_bytes(b"Invr", "big")
+    assert not chain[2][b"enab"].value
+    options = chain[2][b"blendOptions"]
+    assert options[b"Md  "].enum == b"Mltp"
+    assert abs(3 * float(options[b"Opct"]) - 100) < 1e-10
+    print(f"Verified the editable filter sequence and its unfiltered source in {extension}")
