@@ -188,6 +188,7 @@ impl Desk {
         bank: ColdHistory,
         view: Option<View>,
     ) {
+        self.submit_lan();
         self.resources.cold.pause();
         let view = view.unwrap_or_else(|| View::new(editor.doc().dimensions()));
         let previous = mem::replace(&mut self.projects.current, file);
@@ -217,6 +218,7 @@ impl Desk {
         self.reset_for_project();
     }
     pub(super) fn remove_active(&mut self) {
+        if self.lan.sharing(self.projects.current.key){self.end_sharing();}
         let file = Project::blank(&self.projects.root, &self.projects.store);
         let doc = Document::new(1920, 1080, mousedraw_canvas::Depth::Sixteen).unwrap();
         let view = View::new(doc.dimensions());
@@ -299,6 +301,7 @@ impl Desk {
         }
         let Some(tab) = p.tabs.iter_mut().find(|t| {
             t.resident()
+                && !self.lan.sharing(t.file.key)
                 && !t.dirty()
                 && !t.file.io.busy()
                 && !t.busy()

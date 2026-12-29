@@ -1,4 +1,4 @@
-use crate::{keys, packet};
+use crate::{keys, packet, wake::Wake};
 use jni::JNIEnv;
 use jni::objects::{JByteBuffer, JObject, JString, JValue};
 use jni::sys::{jfloat, jint, jlong, jobject};
@@ -9,6 +9,7 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 #[link(name = "android")]
 unsafe extern "C" {
@@ -30,6 +31,7 @@ struct Session {
     // The desk and any associated GPU surfaces must drop before the NDK reference.
     app: App,
     window: Option<Window>,
+    wake: Arc<Wake>,
 }
 
 impl Session {
@@ -85,6 +87,7 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
             Request::Exit => (5, String::new()),
             Request::Keyboard(true) => (6, String::new()),
             Request::Keyboard(false) => (7, String::new()),
+            Request::ScanPairing => (8, String::new()),
         };
         let arg = env.new_string(text).map_err(|_| "平台请求过大")?;
         env.call_method(
@@ -104,7 +107,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_create(
     env: JNIEnv<'_>,
     _host: JObject<'_>,
     directory: JString<'_>,
-) {
+) -> jint {
     checked(env, |env| {
         let root = PathBuf::from(string(env, &directory)?);
         let font = [
@@ -115,10 +118,35 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_create(
         ]
         .iter()
         .find_map(|path| std::fs::read(path).ok());
-        let app = App::new(root, true, font);
-        SESSION.with(|slot| slot.replace(Some(Session { app, window: None })));
-        Ok(())
-    });
+        let wake = Wake::new().map_err(|_| "无法创建绘画通知通道")?;
+        let mut app = App::new(root, true, font);
+        app.set_waker(wake.callback());
+        let reader = wake.reader();
+        SESSION.with(|slot| {
+            slot.replace(Some(Session {
+                app,
+                window: None,
+                wake,
+            }))
+        });
+        Ok(reader)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_consumeWake(
+    env: JNIEnv<'_>,
+    _host: JObject<'_>,
+) -> jint {
+    checked(env, |_| {
+        on_desk(|session| {
+            session
+                .wake
+                .consume()
+                .map(i32::from)
+                .map_err(|_| "无法接收后台更新".to_owned())
+        })
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -353,6 +381,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_text(
             6 => Event::Ui(Ui::Ime(ImeEvent::Preedit(value))),
             7 => Event::Ui(Ui::Ime(ImeEvent::Commit(value))),
             8 => Event::Ui(Ui::Ime(ImeEvent::Disabled)),
+            9 => Event::Pairing((!value.is_empty() && value.len() <= 192).then_some(value)),
             _ => return Err("未知文本事件".to_owned()),
         };
         on_desk(|session| {

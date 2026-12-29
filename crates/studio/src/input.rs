@@ -49,6 +49,7 @@ fn ui_button(p: Pointer) -> PointerButton {
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
         !self.close
+            && !self.lan.open
             && !self.projects.modal()
             && !self.catalogue.studio
             && self.view.rect.contains(p)
@@ -70,6 +71,10 @@ impl Desk {
         };
         if *key == Key::Space && !*pressed {
             self.input.space = false;
+        }
+        if self.lan.open {
+            if *pressed && *key==Key::Escape{self.lan.hide();return true;}
+            return false;
         }
         if *pressed && *key == Key::Escape && (self.projects.new_dialog.is_some() || self.close) {
             self.projects.new_dialog = None;

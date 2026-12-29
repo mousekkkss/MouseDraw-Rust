@@ -3,6 +3,8 @@ plugins {
 }
 
 dependencies {
+    // Apache 2.0. Local QR decoder only, no network or Play Services SDK.
+    implementation "com.google.zxing:core:3.5.4"
     testImplementation "junit:junit:4.13.2"
 }
 
@@ -24,6 +26,32 @@ def stageRenderer = tasks.register("stageRenderer", Sync) {
     inputs.file(library)
     from(library) { into("arm64-v8a") }
     into(nativeDir)
+}
+
+// The official Gradle distribution already contains the Apache 2.0 text.
+// Include this copy with the QR library's notice without downloading a second document.
+def noticeDir = layout.buildDirectory.dir("generated/notices")
+def apacheTerms = new File(gradle.gradleHomeDir, "LICENSE")
+def stageNotices = tasks.register("stageNotices", Sync) {
+    inputs.file(apacheTerms)
+    from(apacheTerms) {
+        into("licenses")
+        rename { "Gradle-LICENSE.txt" }
+    }
+    into(noticeDir)
+    doLast {
+        new File(destinationDir, "licenses/ZXing.txt").setText(
+            """ZXing Core 3.5.4
+Copyright ZXing authors
+https://github.com/zxing/zxing/tree/zxing-3.5.4/core
+
+The unmodified ZXing Core library decodes QR codes offline.
+The Apache License, Version 2.0 is included in the first section of
+Gradle-LICENSE.txt in this directory. Further Gradle notices do not
+apply to ZXing.
+https://github.com/zxing/zxing/blob/zxing-3.5.4/LICENSE
+""", "UTF-8")
+    }
 }
 
 android {
@@ -57,6 +85,7 @@ android {
         }
     }
     sourceSets.main.jniLibs.srcDir(nativeDir)
+    sourceSets.main.assets.srcDir(noticeDir)
     packaging.jniLibs.useLegacyPackaging = false
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -64,4 +93,4 @@ android {
     }
 }
 
-tasks.named("preBuild").configure { dependsOn(stageRenderer) }
+tasks.named("preBuild").configure { dependsOn(stageRenderer, stageNotices) }

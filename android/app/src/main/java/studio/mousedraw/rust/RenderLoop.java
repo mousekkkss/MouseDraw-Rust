@@ -3,11 +3,15 @@ package studio.mousedraw.rust;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.MessageQueue.OnFileDescriptorEventListener;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.Surface;
 
+import java.io.FileDescriptor;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CountDownLatch;
 
@@ -17,7 +21,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
             SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10,
             OPEN_CANCELLED = 11, THERMAL = 12, MEMORY_BUDGET = 13;
     static final int OPEN = 0, SAVE = 1, PASTE = 2, STATUS = 3, TYPE = 4, IME_BEGIN = 5,
-            IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8;
+            IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8, PAIRING = 9;
 
     interface Host {
         void request(int kind, String argument);
@@ -33,7 +37,8 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     // Owned by the rendering looper below this point.
     private Choreographer clock;
-    private boolean ready, attached, resumed, framePosted;
+    private ParcelFileDescriptor updates;
+    private boolean ready, attached, resumed, framePosted, watching;
     private long wakeAt = Long.MAX_VALUE;
     private Surface target;
     private int width, height, attempts;
@@ -52,9 +57,17 @@ final class RenderLoop implements Choreographer.FrameCallback {
             try {
                 System.loadLibrary("mousedraw_android");
                 clock = Choreographer.getInstance();
-                create(directory);
+                int reader = create(directory);
+                try {
+                    // Duplicate the borrowed Rust fd. No Java reference or
+                    // attachment to the VM is needed on a background worker.
+                    updates = ParcelFileDescriptor.fromFd(reader);
+                } catch (IOException | RuntimeException failure) {
+                    destroy();
+                    throw failure;
+                }
                 ready = true;
-            } catch (RuntimeException | LinkageError e) {
+            } catch (IOException | RuntimeException | LinkageError e) {
                 report("无法启动本机绘画引擎。请检查安装包和设备架构。", false);
             }
         });
@@ -173,9 +186,34 @@ final class RenderLoop implements Choreographer.FrameCallback {
         }
     }
 
+    // This callback runs on the same Looper as frame(), never on the Activity thread.
+    private int updated(FileDescriptor descriptor, int events) {
+        if (!watching || closed || !attached || !resumed) {
+            watching = false;
+            return 0;
+        }
+        try {
+            if ((events & OnFileDescriptorEventListener.EVENT_ERROR) != 0) {
+                throw new IllegalStateException();
+            }
+            if (consumeWake() != 0) schedule(0);
+            return OnFileDescriptorEventListener.EVENT_INPUT;
+        } catch (IllegalStateException failure) {
+            watching = false;
+            report("无法接收后台更新，请重新打开工作台。", false);
+            return 0;
+        }
+    }
+
     /** Coalesce frame requests only. Input records keep their original order and timestamps. */
     private void schedule(long delay) {
-        if (!resumed || !attached || framePosted || closed || delay < 0) return;
+        if (!resumed || !attached || closed) return;
+        if (!watching) {
+            Looper.myQueue().addOnFileDescriptorEventListener(updates.getFileDescriptor(),
+                    OnFileDescriptorEventListener.EVENT_INPUT, this::updated);
+            watching = true;
+        }
+        if (framePosted || delay < 0) return;
         long now = SystemClock.uptimeMillis();
         if (delay <= 1) {
             if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
@@ -190,6 +228,10 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     private void unschedule() {
+        if (watching) {
+            Looper.myQueue().removeOnFileDescriptorEventListener(updates.getFileDescriptor());
+            watching = false;
+        }
         worker.removeCallbacks(wake);
         wakeAt = Long.MAX_VALUE;
         if (framePosted) clock.removeFrameCallback(this);
@@ -243,6 +285,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
         closed = true;
         worker.post(() -> {
             try {
+                if (updates != null) {
+                    try { updates.close(); }
+                    catch (IOException ignored) { /* Native session closes its copy below. */ }
+                    updates = null;
+                }
                 if (ready) destroy();
                 ready = false;
             } finally {
@@ -251,7 +298,8 @@ final class RenderLoop implements Choreographer.FrameCallback {
         });
     }
 
-    private native void create(String directory);
+    private native int create(String directory);
+    private native int consumeWake();
     private native void attach(Surface window, int width, int height, float scale);
     private native void resize(int width, int height, float scale);
     private native void detach();

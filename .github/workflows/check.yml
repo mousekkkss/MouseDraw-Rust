@@ -105,5 +105,7 @@ jobs:
             brush-studio.png
             new-project.png
             new-portrait.png
+            network.png
+            network-portrait.png
           if-no-files-found: ignore
           retention-days: 1

@@ -10,6 +10,8 @@ mod metrics;
 mod native;
 #[cfg(any(windows, test))]
 mod samples;
+#[cfg(any(windows, test))]
+mod wake;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {

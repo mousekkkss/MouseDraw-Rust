@@ -89,12 +89,17 @@ struct Lane {
     rx: Receiver<Packet>,
 }
 impl Lane {
-    fn spawn() -> Option<Self> {
+    fn spawn(wake:crate::wake::Wake) -> Option<Self> {
         let (work, inbox) = sync_channel::<Batch>(2);
         let (out, ready) = sync_channel(2);
         std::thread::Builder::new()
             .name("ink-raster".into())
             .spawn(move || {
+                struct NotifyOnExit(crate::wake::Wake);
+                impl Drop for NotifyOnExit {
+                    fn drop(&mut self){self.0.notify();}
+                }
+                let _guard=NotifyOnExit(wake.clone());
                 let mut active: Option<(u64, Editor)> = None;
                 let mut dabs = Vec::new();
                 while let Ok(batch) = inbox.recv() {
@@ -133,6 +138,7 @@ impl Lane {
                     if out.send(packet).is_err() {
                         return;
                     }
+                    wake.notify();
                 }
             })
             .ok()?;
@@ -163,15 +169,25 @@ pub struct Paint {
     /// Count of confirmed or in-flight samples, excluding prediction.
     pub committed: u64,
     pub peak_backlog: usize,
+    /// Recording is opt-in for the one project bound to this LAN session.
+    pub sharing: bool,
+    pub recorded: VecDeque<(u64,Document,mousedraw_coop::Replay)>,
 }
 impl Default for Paint {
     fn default() -> Self {
+        Self::with_wake(Default::default())
+    }
+}
+impl Paint{
+    pub fn with_wake(wake:crate::wake::Wake)->Self{
         Self {
-            lane: Lane::spawn(),
+            lane: Lane::spawn(wake),
             trails: VecDeque::new(),
             serial: 0,
             committed: 0,
             peak_backlog: 0,
+            sharing: false,
+            recorded: VecDeque::new(),
         }
     }
 }
@@ -310,12 +326,23 @@ impl Paint {
                     .record(p.completed.saturating_duration_since(up));
             }
             self.committed += 1;
-            self.trails.pop_front();
+            self.complete(editor,p.sealed==Some(true));
             if let Some(next) = self.trails.front_mut() {
                 next.baseline = Some(editor.doc().active_layer().pixels.clone());
                 let ok = editor.begin(next.spec.clone());
                 debug_assert!(ok);
             }
+        }
+    }
+    fn complete(&mut self,editor:&Editor,changed:bool) {
+        let Some(trail)=self.trails.pop_front() else {return;};
+        if self.sharing && changed {
+            let (revision,doc)=editor.snapshot();
+            let replay=mousedraw_coop::Replay{
+                layer:doc.active,mask:doc.edit_mask,spec:trail.spec,
+                points:trail.points,up:trail.up,
+            };
+            self.recorded.push_back((revision,doc,replay));
         }
     }
     pub fn poll(&mut self, editor: &mut Editor, timing: &mut Timing) {
@@ -343,10 +370,10 @@ impl Paint {
                 t.ack = t.sent;
                 t.display.trim(t.ack);
                 if let Some(up) = t.released {
-                    commit(editor, t.up);
+                    let changed=commit(editor, t.up);
                     timing.commit.record(up.elapsed());
                     self.committed += 1;
-                    self.trails.pop_front();
+                    self.complete(editor,changed);
                     if let Some(next) = self.trails.front_mut() {
                         next.baseline = Some(editor.doc().active_layer().pixels.clone());
                         editor.begin(next.spec.clone());

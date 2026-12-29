@@ -2,6 +2,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -17,7 +18,9 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::{keys, metrics, native};
+use crate::{keys, metrics, native, wake::Wake};
+
+struct WorkReady;
 
 fn system_font() -> Option<Vec<u8>> {
     let fonts = PathBuf::from(env::var_os("SystemRoot")?).join("Fonts");
@@ -61,9 +64,22 @@ fn attach(app: &mut App, window: &Window) -> Result<(), String> {
 }
 
 pub fn run() -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let event_loop = EventLoop::<WorkReady>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let proxy = event_loop.create_proxy();
+    let wake = Arc::new(Wake::default());
+    let producer = Arc::clone(&wake);
+    let mut app = App::new(data_dir()?, false, system_font());
+    app.set_waker(Arc::new(move || {
+        if producer.notify() {
+            // The event loop may already have exited during shutdown.
+            let _ = proxy.send_event(WorkReady);
+        }
+    }));
     let mut desk = Desk {
-        app: App::new(data_dir()?, false, system_font()),
+        app,
+        wake,
         window: None,
         attached: false,
         error: None,
@@ -101,6 +117,7 @@ pub fn run() -> Result<(), String> {
 
 struct Desk {
     app: App,
+    wake: Arc<Wake>,
     window: Option<Window>,
     attached: bool,
     error: Option<String>,
@@ -269,7 +286,10 @@ impl Desk {
         } else {
             self.connect()
         }
-        .and_then(|()| self.app.frame());
+        .and_then(|()| {
+            self.wake.begin_frame();
+            self.app.frame()
+        });
         match result {
             Ok(delay) => {
                 self.restore_attempts = 0;
@@ -362,6 +382,7 @@ impl Desk {
                 }
                 Request::Copy(text) => keys::copy(&mut self.app, text),
                 Request::Paste => keys::paste(&mut self.app),
+                Request::ScanPairing => self.app.event(Event::Pairing(None)),
                 Request::Keyboard(active) => {
                     window.set_ime_allowed(active);
                     continue;
@@ -421,7 +442,15 @@ impl Drop for Desk {
     }
 }
 
-impl ApplicationHandler for Desk {
+impl ApplicationHandler<WorkReady> for Desk {
+    fn user_event(&mut self, _: &ActiveEventLoop, _: WorkReady) {
+        // No polling or GPU work on the event dispatch path. When the
+        // window is hidden, resume will collect the outstanding results.
+        if self.wake.dispatched() {
+            self.request_frame();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             self.visibility(true);

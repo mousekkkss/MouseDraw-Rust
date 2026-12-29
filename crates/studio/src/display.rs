@@ -231,6 +231,7 @@ impl Desk {
             self.refresh,
         );
         self.guides(ui);
+        self.render_peers(&painter);
         if let Some((_, at, _, _)) = self.input.resize {
             let b = self.brush();
             let r = b.size * self.view.zoom * 0.5;

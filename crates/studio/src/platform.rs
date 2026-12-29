@@ -67,10 +67,11 @@ pub enum Event {
     /// Result of a Save As dialog. None indicates cancellation.
     SavePath(Option<PathBuf>),
     Paste(String),
+    /// A one-time in-memory camera result. Never persist or log this.
+    Pairing(Option<String>),
     Status(String),
 }
 
-#[derive(Debug)]
 pub enum Request {
     Open,
     PickDirectory {
@@ -84,8 +85,14 @@ pub enum Request {
     Keyboard(bool),
     Copy(String),
     Paste,
+    ScanPairing,
     /// Only emitted once the close policy is satisfied.
     Exit,
+}
+impl std::fmt::Debug for Request{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        f.debug_tuple("Request").field(&std::mem::discriminant(self)).finish()
+    }
 }
 
 // App::new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self

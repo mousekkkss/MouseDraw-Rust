@@ -256,21 +256,23 @@ impl Editor {
     /// A peer edit cannot be undone by swapping back a local full snapshot.
     /// The collaboration worker retains reversible guarded deltas for local
     /// edits. Return the old branch so expensive drops can run off the UI.
-    pub fn adopt_remote(&mut self, mut next:Document) -> Result<Editor,String> {
-        if self.drawing() {return Err("请先结束当前笔迹".into());}
+    pub fn adopt_remote(&mut self, mut next: Document) -> Result<Editor, String> {
+        if self.drawing() {
+            return Err("请先结束当前笔迹".into());
+        }
         if let Some(l) = next.layer(self.doc.active) {
             let mask = self.doc.edit_mask && l.mask.is_some();
-            next.active=self.doc.active;
-            next.edit_mask=mask;
+            next.active = self.doc.active;
+            next.edit_mask = mask;
         }
         next.validate()?;
-        let mut fresh=Editor::new(next);
-        fresh.sequence=self.sequence.checked_add(1).ok_or("工程版本已达上限")?;
-        fresh.state=fresh.sequence;
-        fresh.saved=self.saved;
-        fresh.budget=self.budget;
-        fresh.steps=self.steps;
-        Ok(std::mem::replace(self,fresh))
+        let mut fresh = Editor::new(next);
+        fresh.sequence = self.sequence.checked_add(1).ok_or("工程版本已达上限")?;
+        fresh.state = fresh.sequence;
+        fresh.saved = self.saved;
+        fresh.budget = self.budget;
+        fresh.steps = self.steps;
+        Ok(std::mem::replace(self, fresh))
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -691,21 +693,21 @@ mod tests {
 
     #[test]
     fn remote_paint_is_a_new_revision_and_preserves_local_target() {
-        let mut e=editor();
+        let mut e = editor();
         e.add_layer().unwrap();
-        let local=e.doc().active;
-        let state=e.revision();
-        let mut remote=e.doc().clone();
-        remote.active=remote.layers[0].id;
-        remote.active_mut().pixels.row_mut(0,0,1)[0]=[9;4];
-        let old=e.adopt_remote(remote).unwrap();
+        let local = e.doc().active;
+        let state = e.revision();
+        let mut remote = e.doc().clone();
+        remote.active = remote.layers[0].id;
+        remote.active_mut().pixels.row_mut(0, 0, 1)[0] = [9; 4];
+        let old = e.adopt_remote(remote).unwrap();
         e.saved_revision(state);
         assert!(old.can_undo() && e.unsaved() && !e.can_undo());
-        assert_eq!(e.doc().active,local);
-        assert_eq!(e.doc().layers[0].pixels.pixel(0,0),[9;4]);
+        assert_eq!(e.doc().active, local);
+        assert_eq!(e.doc().layers[0].pixels.pixel(0, 0), [9; 4]);
         e.clear_layer().unwrap();
         assert!(e.undo());
-        assert_eq!(e.doc().layers[0].pixels.pixel(0,0),[9;4]);
+        assert_eq!(e.doc().layers[0].pixels.pixel(0, 0), [9; 4]);
     }
     fn editor() -> Editor {
         Editor::new(Document::new(16384, 16384, Depth::Sixteen).unwrap())

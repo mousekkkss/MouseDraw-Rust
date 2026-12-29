@@ -6,6 +6,7 @@ use mousedraw_canvas::{Brush, Depth, Document, Editor, Tool, rgba16};
 use std::{path::PathBuf, time::Duration};
 
 pub struct Desk {
+    pub wake:crate::wake::Wake,
     pub context: Context,
     pub fonts: FontDefinitions,
     pub data: PathBuf,
@@ -17,6 +18,7 @@ pub struct Desk {
     pub gpu_enabled: bool,
     pub resources: crate::resources::Resources,
     pub projects: crate::project::Projects,
+    pub lan: crate::lan::Lan,
     pub raw: RawInput,
     pub requests: Vec<Request>,
     pub refresh: f32,
@@ -82,11 +84,19 @@ impl Desk {
         }
         let doc = Document::new(1920, 1080, Depth::Sixteen).unwrap();
         let view = View::new(doc.dimensions());
+        let wake=crate::wake::Wake::default();
+        let resources=crate::resources::Resources::new(android);
+        if let Ok(pool)=resources.queue(){
+            let w=wake.clone();
+            pool.on_completion(std::sync::Arc::new(move||w.notify()));
+        }
         let mut desk = Self {
+            wake:wake.clone(),
             context: Context::default(),
             fonts,
             catalogue: crate::brushes::Catalogue::new(&data),
             projects: crate::project::Projects::new(&data),
+            lan: Default::default(),
             preferences: crate::preferences::Preferences::new(&data),
             dock: Default::default(),
             data,
@@ -96,14 +106,14 @@ impl Desk {
             max_texture: 4096,
             backend: String::new(),
             gpu_enabled: false,
-            resources: crate::resources::Resources::new(android),
+            resources,
             raw: RawInput::default(),
             requests: Vec::new(),
             refresh: 60.,
             thermal: None,
             memory: None,
             editor: Editor::new(doc),
-            paint: Default::default(),
+            paint: crate::paint::Paint::with_wake(wake),
             view,
             projection: Projection::default(),
             input: Input::default(),
@@ -201,7 +211,12 @@ impl Desk {
                     self.raw.events.push(ev);
                 }
             }
-            Event::Paste(s) => self.raw.events.push(egui::Event::Paste(s)),
+            Event::Paste(s) => {
+                if let Some(s)=self.lan.paste(s) && !s.is_empty(){
+                    self.raw.events.push(egui::Event::Paste(s));
+                }
+            }
+            Event::Pairing(text) => self.lan.pairing(text),
             Event::Focus(f) => {
                 self.raw.focused = f;
                 if !f {
@@ -245,6 +260,8 @@ impl Desk {
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
                     self.input = Input::default();
+                } else if self.lan.open {
+                    self.lan.hide();
                 } else if self.catalogue.pen_open {
                     self.catalogue.pen_open = false;
                 } else if self.catalogue.studio {
@@ -290,12 +307,14 @@ impl Desk {
         self.step_history(true);
     }
     pub fn run(&mut self, time: Duration) -> (egui::FullOutput, Option<Duration>) {
+        self.wake.begin();
         self.paint.poll(&mut self.editor, &mut self.timing);
         self.receive_brushes();
         let spray = self.spray();
         self.frame_count += 1;
         self.now = time.as_secs_f64();
         self.poll_resources();
+        self.tick_lan();
         self.tick_projects();
         let size = vec2(self.size[0] as f32, self.size[1] as f32) / self.ppp;
         self.raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
@@ -321,6 +340,7 @@ impl Desk {
                 ctx.request_repaint();
             }
             self.project_wake(ctx);
+            self.lan_wake(ctx);
             if self.catalogue.busy() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
@@ -346,7 +366,7 @@ impl Desk {
             .filter(|&d| d < Duration::from_secs(3600));
         (
             out,
-            if self.paint.busy() && (self.paint.backlog() > 0 || self.input.contact.is_none()) {
+            if !self.wake.active() && self.paint.busy() && (self.paint.backlog() > 0 || self.input.contact.is_none()) {
                 Some(Duration::ZERO)
             } else {
                 next

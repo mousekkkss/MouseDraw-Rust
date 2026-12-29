@@ -1,32 +1,32 @@
 use super::*;
-use crate::operation::{Commit,Proposal};
+use crate::operation::{Commit, Proposal};
 use crate::protocol::Body;
 use delta::Summary;
 use mousedraw_workset::Context;
-use std::collections::{BTreeMap,VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
-const PEERS:usize=128;
+const PEERS: usize = 128;
 struct Journal {
-    item:Arc<Commit>,
-    len:usize,
+    item: Arc<Commit>,
+    len: usize,
 }
 
 #[derive(Default)]
 struct Peer {
-    online:bool,
-    ticket:u64,
-    through:u64,
-    seen:Option<Checkpoint>,
-    dirty:bool,
-    force:bool,
-    summary:Option<Arc<Summary>>,
-    notice:Option<Body>,
-    conflict:Option<String>,
+    online: bool,
+    ticket: u64,
+    through: u64,
+    seen: Option<Checkpoint>,
+    dirty: bool,
+    force: bool,
+    summary: Option<Arc<Summary>>,
+    notice: Option<Body>,
+    conflict: Option<String>,
 }
 impl Peer {
-    fn update(&mut self,at:Checkpoint){
-        if self.seen.is_none_or(|v|v.revision<=at.revision) {
-            self.seen=Some(at);
+    fn update(&mut self, at: Checkpoint) {
+        if self.seen.is_none_or(|v| v.revision <= at.revision) {
+            self.seen = Some(at);
         }
     }
 }
@@ -34,265 +34,414 @@ impl Peer {
 /// One authority for the lifetime of one project session. The project ID is
 /// an epoch, not a file name. Generate a new ID if this state is discarded.
 pub struct Authority {
-    project:u64,
-    host:Device,
-    budget:usize,
-    doc:Document,
-    head:Checkpoint,
-    host_seq:u64,
-    peers:BTreeMap<Device,Peer>,
-    journal:VecDeque<Journal>,
-    journal_bytes:usize,
-    snapshot:Option<Arc<[u8]>>,
-    conflict:Option<(Document,String)>,
-    counters:Stats,
+    project: u64,
+    host: Device,
+    budget: usize,
+    doc: Document,
+    head: Checkpoint,
+    host_seq: u64,
+    peers: BTreeMap<Device, Peer>,
+    journal: VecDeque<Journal>,
+    journal_bytes: usize,
+    snapshot: Option<Arc<[u8]>>,
+    conflict: Option<(Document, String)>,
+    counters: Stats,
 }
 
 impl Authority {
-    pub fn new(project:u64,host:Device,doc:Document,budget:usize)->Result<Self>{
-        if project==0||host==0{return Err("工程会话和主机设备编号必须非零".into());}
+    pub fn new(project: u64, host: Device, doc: Document, budget: usize) -> Result<Self> {
+        if project == 0 || host == 0 {
+            return Err("工程会话和主机设备编号必须非零".into());
+        }
         check_budget(budget)?;
         doc.validate()?;
-        let head=Checkpoint{revision:0,hash:delta::digest(&canonical(&doc))?};
-        Ok(Self{project,host,budget,doc,head,host_seq:0,peers:Default::default(),
-            journal:Default::default(),journal_bytes:0,snapshot:None,conflict:None,counters:Stats::default()})
+        let head = Checkpoint {
+            revision: 0,
+            hash: delta::digest(&canonical(&doc))?,
+        };
+        Ok(Self {
+            project,
+            host,
+            budget,
+            doc,
+            head,
+            host_seq: 0,
+            peers: Default::default(),
+            journal: Default::default(),
+            journal_bytes: 0,
+            snapshot: None,
+            conflict: None,
+            counters: Stats::default(),
+        })
     }
-    pub fn doc(&self)->&Document{&self.doc}
-    pub fn revision(&self)->Revision{self.head.revision}
-    pub fn generation(&self)->u64{self.counters.generation}
-    pub fn project(&self)->u64{self.project}
-    pub fn pending(&self)->usize{
-        self.peers.values().filter(|p|p.online && (p.seen!=Some(self.head)||p.force||p.notice.is_some())).count()
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+    pub fn revision(&self) -> Revision {
+        self.head.revision
+    }
+    pub fn generation(&self) -> u64 {
+        self.counters.generation
+    }
+    pub fn project(&self) -> u64 {
+        self.project
+    }
+    pub fn pending(&self) -> usize {
+        self.peers
+            .values()
+            .filter(|p| p.online && (p.seen != Some(self.head) || p.force || p.notice.is_some()))
+            .count()
             + usize::from(self.conflict.is_some())
     }
-    pub fn stats(&self)->Stats{
-        Stats{revision:self.revision(),pending:self.pending(),queued_bytes:self.journal_bytes,
-            peers:self.peers.values().filter(|p|p.online).count(),..self.counters}
+    pub fn stats(&self) -> Stats {
+        Stats {
+            revision: self.revision(),
+            pending: self.pending(),
+            queued_bytes: self.journal_bytes,
+            peers: self.peers.values().filter(|p| p.online).count(),
+            ..self.counters
+        }
     }
-    pub fn acknowledged(&self,peer:Device)->Option<Revision>{
-        self.peers.get(&peer)?.seen.map(|v|v.revision)
+    pub fn acknowledged(&self, peer: Device) -> Option<Revision> {
+        self.peers.get(&peer)?.seen.map(|v| v.revision)
     }
-    pub fn conflict(&self)->Option<&str>{
-        self.conflict.as_ref().map(|(_,why)|why.as_str()).or_else(||
-            self.peers.values().filter(|p|p.online).find_map(|p|p.conflict.as_deref()))
+    pub fn conflict(&self) -> Option<&str> {
+        self.conflict
+            .as_ref()
+            .map(|(_, why)| why.as_str())
+            .or_else(|| {
+                self.peers
+                    .values()
+                    .filter(|p| p.online)
+                    .find_map(|p| p.conflict.as_deref())
+            })
     }
     /// Local stale edits are retained apart from the authoritative state.
     /// A rejected *remote* document remains at that replica.
-    pub fn take_conflict(&mut self)->Option<Document>{self.conflict.take().map(|(doc,_)|doc)}
-    pub fn disconnect(&mut self,device:Device){
-        if let Some(peer)=self.peers.get_mut(&device){
-            peer.online=false;
-            peer.summary=None;
-            peer.notice=None;
-            peer.dirty=false;
-            peer.force=false;
-        }
-        if !self.peers.values().any(|p|p.online){self.snapshot=None;}
+    pub fn take_conflict(&mut self) -> Option<Document> {
+        self.conflict.take().map(|(doc, _)| doc)
     }
-    pub fn repair(&mut self,device:Device)->Result<()>{
-        let peer=self.peers.get_mut(&device).filter(|p|p.online).ok_or("设备未连接")?;
-        peer.force=true;
-        peer.dirty=true;
-        peer.summary=None;
+    pub fn disconnect(&mut self, device: Device) {
+        if let Some(peer) = self.peers.get_mut(&device) {
+            peer.online = false;
+            peer.summary = None;
+            peer.notice = None;
+            peer.dirty = false;
+            peer.force = false;
+        }
+        if !self.peers.values().any(|p| p.online) {
+            self.snapshot = None;
+        }
+    }
+    pub fn repair(&mut self, device: Device) -> Result<()> {
+        let peer = self
+            .peers
+            .get_mut(&device)
+            .filter(|p| p.online)
+            .ok_or("设备未连接")?;
+        peer.force = true;
+        peer.dirty = true;
+        peer.summary = None;
         Ok(())
     }
-    pub fn mark_local(&mut self,doc:Document,stroke:Option<Replay>)->Result<()>{
-        self.mark_from(&self.doc.clone(),doc,stroke)
+    pub fn mark_local(&mut self, doc: Document, stroke: Option<Replay>) -> Result<()> {
+        self.mark_from(&self.doc.clone(), doc, stroke)
     }
-    pub fn mark_from(&mut self,before:&Document,after:Document,stroke:Option<Replay>)->Result<()>{
-        let result=self.local(before,&after,stroke);
-        if let Err(why)=&result{
-            self.counters.conflicts+=1;
-            self.conflict=Some((after,why.clone()));
+    pub fn mark_from(
+        &mut self,
+        before: &Document,
+        after: Document,
+        stroke: Option<Replay>,
+    ) -> Result<()> {
+        let result = self.local(before, &after, stroke);
+        if let Err(why) = &result {
+            self.counters.conflicts += 1;
+            self.conflict = Some((after, why.clone()));
         }
         result
     }
-    fn local(&mut self,before:&Document,after:&Document,stroke:Option<Replay>)->Result<()>{
-        if self.conflict.is_some(){return Err("请先取出未合并的本机修改".into());}
-        let seq=self.host_seq.checked_add(1).ok_or(INVALID)?;
-        let focus=Focus::of(after);
-        let Some(op)=Proposal::prepare(self.host,seq,before,after,stroke,self.budget)? else{
-            let old=Focus::of(&self.doc);
+    fn local(&mut self, before: &Document, after: &Document, stroke: Option<Replay>) -> Result<()> {
+        if self.conflict.is_some() {
+            return Err("请先取出未合并的本机修改".into());
+        }
+        let seq = self.host_seq.checked_add(1).ok_or(INVALID)?;
+        let focus = Focus::of(after);
+        let Some(op) = Proposal::prepare(self.host, seq, before, after, stroke, self.budget)?
+        else {
+            let old = Focus::of(&self.doc);
             focus.apply(&mut self.doc);
-            if old!=Focus::of(&self.doc){self.counters.generation+=1;}
+            if old != Focus::of(&self.doc) {
+                self.counters.generation += 1;
+            }
             return Ok(());
         };
-        let next=if op.base==self.head.hash {canonical(after)}else{op.apply(&self.doc,false,self.budget)?};
-        self.commit(&op,next,focus)?;
-        self.host_seq=seq;
+        let next = if op.base == self.head.hash {
+            canonical(after)
+        } else {
+            op.apply(&self.doc, false, self.budget)?
+        };
+        self.commit(&op, next, focus)?;
+        self.host_seq = seq;
         Ok(())
     }
-    fn commit(&mut self,op:&Proposal,mut next:Document,focus:Focus)->Result<()>{
-        let updated=op.rebased(&self.doc,&next,self.budget)?;
-        let revision=self.head.revision.checked_add(1).ok_or(INVALID)?;
-        let head=Checkpoint{revision,hash:updated.target};
-        let item=Arc::new(Commit{revision,proposal:Arc::new(updated)});
-        let len=size(&item)?;
-        if len>payload_budget(self.budget){return Err(LARGE.into());}
+    fn commit(&mut self, op: &Proposal, mut next: Document, focus: Focus) -> Result<()> {
+        let updated = op.rebased(&self.doc, &next, self.budget)?;
+        let revision = self.head.revision.checked_add(1).ok_or(INVALID)?;
+        let head = Checkpoint {
+            revision,
+            hash: updated.target,
+        };
+        let item = Arc::new(Commit {
+            revision,
+            proposal: Arc::new(updated),
+        });
+        let len = size(&item)?;
+        if len > payload_budget(self.budget) {
+            return Err(LARGE.into());
+        }
         focus.apply(&mut next);
-        if head.hash!=self.head.hash || Focus::of(&next)!=Focus::of(&self.doc){
-            self.counters.generation+=1;
+        if head.hash != self.head.hash || Focus::of(&next) != Focus::of(&self.doc) {
+            self.counters.generation += 1;
         }
-        self.doc=next;
-        self.head=head;
-        self.snapshot=None;
-        self.journal.push_back(Journal{item,len});
-        self.journal_bytes+=len;
-        while self.journal.len()>1 && (self.journal_bytes>self.budget/2 || self.journal.len()>MAX_PENDING){
-            if let Some(old)=self.journal.pop_front(){self.journal_bytes-=old.len;}
+        self.doc = next;
+        self.head = head;
+        self.snapshot = None;
+        self.journal.push_back(Journal { item, len });
+        self.journal_bytes += len;
+        while self.journal.len() > 1
+            && (self.journal_bytes > self.budget / 2 || self.journal.len() > MAX_PENDING)
+        {
+            if let Some(old) = self.journal.pop_front() {
+                self.journal_bytes -= old.len;
+            }
         }
-        for peer in self.peers.values_mut().filter(|p|p.online){peer.dirty=true;}
+        for peer in self.peers.values_mut().filter(|p| p.online) {
+            peer.dirty = true;
+        }
         Ok(())
     }
     /// 'device' must come from the transport's already bound connection.
     /// Never let a second connection impersonate a live peer.
-    pub fn receive(&mut self,device:Device,msg:Message)->Result<()>{
+    pub fn receive(&mut self, device: Device, msg: Message) -> Result<()> {
         msg.validate()?;
-        if device==self.host || device!=msg.device || (msg.project!=self.project && !(msg.project==0 && msg.is_handshake())){
+        if device == self.host
+            || device != msg.device
+            || (msg.project != self.project && !(msg.project == 0 && msg.is_handshake()))
+        {
             return Err("协作设备或工程会话不匹配".into());
         }
-        if !self.peers.contains_key(&device) && (!msg.is_handshake() || self.peers.len()>=PEERS) {
+        if !self.peers.contains_key(&device) && (!msg.is_handshake() || self.peers.len() >= PEERS) {
             return Err("请先建立设备会话，或检查参与设备数量".into());
         }
-        let mut peer=self.peers.remove(&device).unwrap_or_default();
-        let result=self.incoming(&mut peer,msg);
-        self.peers.insert(device,peer);
+        let mut peer = self.peers.remove(&device).unwrap_or_default();
+        let result = self.incoming(&mut peer, msg);
+        self.peers.insert(device, peer);
         result
     }
-    fn incoming(&mut self,p:&mut Peer,msg:Message)->Result<()>{
-        if !msg.is_handshake() && (!p.online || p.ticket!=msg.ticket){
+    fn incoming(&mut self, p: &mut Peer, msg: Message) -> Result<()> {
+        if !msg.is_handshake() && (!p.online || p.ticket != msg.ticket) {
             return Err("协作连接已过期".into());
         }
         match msg.body {
-            Body::Hello(known)=>{
-                if known.is_some_and(|v|v.revision>self.head.revision){return Err("主机修订落后，请检查工程会话".into());}
-                if p.online && msg.ticket<p.ticket {
-                    self.counters.duplicates+=1;
+            Body::Hello(known) => {
+                if known.is_some_and(|v| v.revision > self.head.revision) {
+                    return Err("主机修订落后，请检查工程会话".into());
+                }
+                if p.online && msg.ticket < p.ticket {
+                    self.counters.duplicates += 1;
                     return Ok(());
                 }
-                if p.ticket!=0{self.counters.retries+=1;}
-                p.online=true;
-                p.seen=known;
-                p.ticket=msg.ticket;
-                p.force=known.is_none();
-                p.dirty=true;
-                p.summary=None;
-                p.notice=None;
+                if p.ticket != 0 {
+                    self.counters.retries += 1;
+                }
+                p.online = true;
+                p.seen = known;
+                p.ticket = msg.ticket;
+                p.force = known.is_none();
+                p.dirty = true;
+                p.summary = None;
+                p.notice = None;
             }
-            Body::Seen(at,check)=>{
-                if at.revision>self.revision(){return Err(INVALID.into());}
-                p.update(at);
-                p.dirty=check || p.force || p.seen!=Some(self.head);
-            }
-            Body::Audit(at,summary)=>{
-                if at.revision>self.revision(){return Err(INVALID.into());}
-                p.update(at);
-                if p.seen==Some(at){p.summary=Some(summary);}
-                p.dirty=true;
-            }
-            Body::Full=>{p.force=true;p.dirty=true;}
-            Body::Retire(at,to)=>{
-                if at.revision>self.revision() || to>p.through.saturating_add(MAX_PENDING as u64){
+            Body::Seen(at, check) => {
+                if at.revision > self.revision() {
                     return Err(INVALID.into());
                 }
                 p.update(at);
-                p.through=p.through.max(to);
-                p.conflict=None;
-                p.notice=None;
-                p.dirty=true;
+                p.dirty = check || p.force || p.seen != Some(self.head);
             }
-            Body::Offer(at,ops)=>{
-                if at.revision>self.revision(){return Err(INVALID.into());}
+            Body::Audit(at, summary) => {
+                if at.revision > self.revision() {
+                    return Err(INVALID.into());
+                }
                 p.update(at);
-                p.dirty=true;
+                if p.seen == Some(at) {
+                    p.summary = Some(summary);
+                }
+                p.dirty = true;
+            }
+            Body::Full => {
+                p.force = true;
+                p.dirty = true;
+            }
+            Body::Retire(at, to) => {
+                if at.revision > self.revision()
+                    || to > p.through.saturating_add(MAX_PENDING as u64)
+                {
+                    return Err(INVALID.into());
+                }
+                p.update(at);
+                p.through = p.through.max(to);
+                p.conflict = None;
+                p.notice = None;
+                p.dirty = true;
+            }
+            Body::Offer(at, ops) => {
+                if at.revision > self.revision() {
+                    return Err(INVALID.into());
+                }
+                p.update(at);
+                p.dirty = true;
                 for op in ops {
-                    if op.seq<=p.through{self.counters.duplicates+=1;continue;}
-                    if p.through.checked_add(1)!=Some(op.seq){
+                    if op.seq <= p.through {
+                        self.counters.duplicates += 1;
+                        continue;
+                    }
+                    if p.through.checked_add(1) != Some(op.seq) {
                         // No unbounded reorder buffer. The sender keeps every
                         // unacknowledged operation and resends the missing head.
-                        self.counters.retries+=1;
+                        self.counters.retries += 1;
                         break;
                     }
-                    let applied=op.apply(&self.doc,false,self.budget)
-                        .and_then(|next|self.commit(&op,next,Focus::of(&self.doc)));
-                    if let Err(reason)=applied{
-                        self.counters.conflicts+=1;
-                        let why=reason.chars().take(512).collect::<String>();
-                        p.conflict=Some(why.clone());
-                        p.notice=Some(Body::Rejected(op.seq,why));
+                    let applied = op
+                        .apply(&self.doc, false, self.budget)
+                        .and_then(|next| self.commit(&op, next, Focus::of(&self.doc)));
+                    if let Err(reason) = applied {
+                        self.counters.conflicts += 1;
+                        let why = reason.chars().take(512).collect::<String>();
+                        p.conflict = Some(why.clone());
+                        p.notice = Some(Body::Rejected(op.seq, why));
                         break;
                     }
-                    p.through=op.seq;
-                    p.conflict=None;
-                    p.notice=None;
+                    p.through = op.seq;
+                    p.conflict = None;
+                    p.notice = None;
                 }
             }
-            _=>return Err(INVALID.into()),
+            _ => return Err(INVALID.into()),
         }
         Ok(())
     }
-    fn bootstrap(&mut self,p:&Peer)->Result<Body>{
-        if self.snapshot.is_none(){
-            let mut footprint=self.doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES);
-            for asset in self.doc.assets.values(){footprint=footprint.saturating_add(asset.len());}
-            if footprint>self.budget{return Err(LARGE.into());}
-            let data=mousedraw_mds::encode(&self.doc,self.revision(),&Context::standalone())?;
-            if data.len()>payload_budget(self.budget){return Err(LARGE.into());}
-            self.snapshot=Some(data.into());
+    fn bootstrap(&mut self, p: &Peer) -> Result<Body> {
+        if self.snapshot.is_none() {
+            let mut footprint = self
+                .doc
+                .stored_tiles()
+                .saturating_mul(mousedraw_canvas::tiles::BYTES);
+            for asset in self.doc.assets.values() {
+                footprint = footprint.saturating_add(asset.len());
+            }
+            if footprint > self.budget {
+                return Err(LARGE.into());
+            }
+            let data = mousedraw_mds::encode(&self.doc, self.revision(), &Context::standalone())?;
+            if data.len() > payload_budget(self.budget) {
+                return Err(LARGE.into());
+            }
+            self.snapshot = Some(data.into());
         }
-        Ok(Body::Snapshot(self.head,p.through,self.snapshot.as_ref().unwrap().clone()))
+        Ok(Body::Snapshot(
+            self.head,
+            p.through,
+            self.snapshot.as_ref().unwrap().clone(),
+        ))
     }
-    fn next(&mut self,p:&mut Peer)->Result<Body>{
-        if p.force || p.seen.is_none(){
-            p.force=false;
-            p.summary=None;
+    fn next(&mut self, p: &mut Peer) -> Result<Body> {
+        if p.force || p.seen.is_none() {
+            p.force = false;
+            p.summary = None;
             return self.bootstrap(p);
         }
-        let seen=p.seen.unwrap();
-        if seen==self.head {
-            p.summary=None;
-            return Ok(Body::Receipt(self.head,p.through));
+        let seen = p.seen.unwrap();
+        if seen == self.head {
+            p.summary = None;
+            return Ok(Body::Receipt(self.head, p.through));
         }
-        if let Some(summary)=p.summary.take() && summary.digest==seen.hash{
-            self.counters.repairs+=1;
-            return match delta::repair(&canonical(&self.doc),&summary,payload_budget(self.budget)){
-                Ok(patch) if size(&patch)?<=payload_budget(self.budget)=>Ok(Body::Repair(self.head,p.through,Arc::new(patch))),
-                _=>self.bootstrap(p),
+        if let Some(summary) = p.summary.take()
+            && summary.digest == seen.hash
+        {
+            self.counters.repairs += 1;
+            return match delta::repair(&canonical(&self.doc), &summary, payload_budget(self.budget))
+            {
+                Ok(patch) if size(&patch)? <= payload_budget(self.budget) => {
+                    Ok(Body::Repair(self.head, p.through, Arc::new(patch)))
+                }
+                _ => self.bootstrap(p),
             };
         }
-        let mut entries=Vec::new();
-        let mut room=payload_budget(self.budget);
-        let mut prev=seen;
-        for j in self.journal.iter().filter(|j|j.item.revision>seen.revision){
-            if entries.len()==MAX_BATCH || j.len>room || prev.revision.checked_add(1)!=Some(j.item.revision)
-                || j.item.proposal.base!=prev.hash{break;}
+        let mut entries = Vec::new();
+        let mut room = payload_budget(self.budget);
+        let mut prev = seen;
+        for j in self
+            .journal
+            .iter()
+            .filter(|j| j.item.revision > seen.revision)
+        {
+            if entries.len() == MAX_BATCH
+                || j.len > room
+                || prev.revision.checked_add(1) != Some(j.item.revision)
+                || j.item.proposal.base != prev.hash
+            {
+                break;
+            }
             entries.push(j.item.clone());
-            room-=j.len;
-            prev=Checkpoint{revision:j.item.revision,hash:j.item.proposal.target};
+            room -= j.len;
+            prev = Checkpoint {
+                revision: j.item.revision,
+                hash: j.item.proposal.target,
+            };
         }
-        if entries.is_empty(){Ok(Body::NeedSummary(self.head))}else{Ok(Body::Updates(entries))}
+        if entries.is_empty() {
+            Ok(Body::NeedSummary(self.head))
+        } else {
+            Ok(Body::Updates(entries))
+        }
     }
-    fn outbound(&mut self,device:Device,control_only:bool)->Vec<Message>{
-        let Some(mut peer)=self.peers.remove(&device) else{return Vec::new();};
-        let mut replies=Vec::new();
-        let (host,project,ticket)=(self.host,self.project,peer.ticket);
-        let mut send=|body|replies.push(Message{device:host,project,ticket,body});
+    fn outbound(&mut self, device: Device, control_only: bool) -> Vec<Message> {
+        let Some(mut peer) = self.peers.remove(&device) else {
+            return Vec::new();
+        };
+        let mut replies = Vec::new();
+        let (host, project, ticket) = (self.host, self.project, peer.ticket);
+        let mut send = |body| {
+            replies.push(Message {
+                device: host,
+                project,
+                ticket,
+                body,
+            })
+        };
         if peer.online {
-            if let Some(notice)=peer.notice.take(){send(notice);}
-            if peer.dirty && (!control_only || (!peer.force && peer.seen==Some(self.head))) {
-                peer.dirty=false;
-                match self.next(&mut peer){
-                    Ok(body)=>send(body),
-                    Err(why)=>{
-                        peer.conflict=Some(why.clone());
+            if let Some(notice) = peer.notice.take() {
+                send(notice);
+            }
+            if peer.dirty && (!control_only || (!peer.force && peer.seen == Some(self.head))) {
+                peer.dirty = false;
+                match self.next(&mut peer) {
+                    Ok(body) => send(body),
+                    Err(why) => {
+                        peer.conflict = Some(why.clone());
                         send(Body::Unavailable(why.chars().take(512).collect()));
                     }
                 }
             }
         }
-        self.peers.insert(device,peer);
+        self.peers.insert(device, peer);
         replies
     }
-    pub fn drain(&mut self,device:Device)->Vec<Message>{self.outbound(device,false)}
-    pub fn drain_control(&mut self,device:Device)->Vec<Message>{self.outbound(device,true)}
+    pub fn drain(&mut self, device: Device) -> Vec<Message> {
+        self.outbound(device, false)
+    }
+    pub fn drain_control(&mut self, device: Device) -> Vec<Message> {
+        self.outbound(device, true)
+    }
 }

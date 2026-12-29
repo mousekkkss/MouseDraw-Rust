@@ -1537,6 +1537,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-exchange"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "fs2",
+ "getrandom 0.4.4",
+ "image",
+ "libc",
+ "mousedraw-canvas",
+ "mousedraw-legacy",
+ "mousedraw-mds",
+ "mousedraw-workset",
+ "postcard",
+ "serde",
+ "serde_bytes",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "mousedraw-ink"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1606,6 +1626,7 @@ dependencies = [
  "mousedraw-composite-gpu",
  "mousedraw-coop",
  "mousedraw-delta",
+ "mousedraw-exchange",
  "mousedraw-ink",
  "mousedraw-legacy",
  "mousedraw-mds",

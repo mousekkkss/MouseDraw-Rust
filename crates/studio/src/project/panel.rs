@@ -20,6 +20,7 @@ impl Desk {
             ("恢复副本…", 8),
             ("尝试修复工程…", 9),
             ("工程设置…", 10),
+            ("局域网同步…", 12),
             ("关闭工程", 11),
         ] {
             if matches!(key, 2 | 6 | 8 | 10) {
@@ -58,6 +59,7 @@ impl Desk {
                     }
                     9 => self.file_picker(true),
                     10 => self.projects.preferences_open = true,
+                    12 => self.network_window(),
                     _ => self.prompt_close(false),
                 }
                 clicked = true;

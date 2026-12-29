@@ -1,5 +1,6 @@
 package studio.mousedraw.rust;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -9,10 +10,12 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PersistableBundle;
 import android.os.PowerManager;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -21,11 +24,14 @@ import android.window.OnBackInvokedDispatcher;
 
 /** Owns Android lifecycle, display insets and user-mediated system interactions. */
 public final class StudioActivity extends Activity implements RenderLoop.Host {
+    private static final int CAMERA_REQUEST = 483;
     private StudioSurface surface;
     private RenderLoop render;
     private Documents documents;
     private Runnable stopThermal;
     private AlertDialog warning;
+    private PairingScanner scanner;
+    private boolean resumed, askingCamera, resumeScan;
     private final BroadcastReceiver powerChanged = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             surface.constraints();
@@ -95,9 +101,16 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         super.onResume();
         surface.resume();
         memory(false);
+        resumed = true;
+        if (resumeScan) {
+            resumeScan = false;
+            openScanner();
+        }
     }
 
     @Override protected void onPause() {
+        resumed = false;
+        if (scanner != null) scanner.cancel();
         surface.pause();
         super.onPause();
     }
@@ -155,6 +168,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     }
 
     @Override protected void onDestroy() {
+        if (scanner != null) scanner.cancel();
         if (warning != null) warning.dismiss();
         documents.close();
         render.close();
@@ -165,13 +179,71 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         if (!documents.result(code, status, data)) super.onActivityResult(code, status, data);
     }
 
-    void paste() {
-        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+    private void scanPairing() {
+        if (scanner != null || askingCamera || resumeScan) return;
         try {
+            if (!resumed || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                pairingResult("", "当前无法使用相机，可手动粘贴连接信息");
+            } else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                openScanner();
+            } else {
+                askingCamera = true;
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_REQUEST);
+            }
+        } catch (RuntimeException unavailable) {
+            askingCamera = false;
+            pairingResult("", "无法请求相机权限，可手动粘贴连接信息");
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants);
+        if (requestCode != CAMERA_REQUEST || !askingCamera) return;
+        askingCamera = false;
+        if (permissions.length != 1 || !Manifest.permission.CAMERA.equals(permissions[0])
+                || grants.length != 1 || grants[0] != PackageManager.PERMISSION_GRANTED) {
+            pairingResult("", "未获相机权限，可手动粘贴连接信息");
+        } else if (resumed) {
+            openScanner();
+        } else {
+            resumeScan = true;
+        }
+    }
+
+    private void openScanner() {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                pairingResult("", "未获相机权限，可手动粘贴连接信息");
+                return;
+            }
+            scanner = new PairingScanner(this, this::pairingResult);
+            scanner.start();
+        } catch (RuntimeException unavailable) {
+            pairingResult("", "相机不可用，可手动粘贴连接信息");
+        }
+    }
+
+    private void pairingResult(String code, String status) {
+        scanner = null;
+        if (isDestroyed()) return;
+        render.message(RenderLoop.PAIRING, code);
+        if (!status.isEmpty()) render.message(RenderLoop.STATUS, status);
+    }
+
+    void paste() {
+        try {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
             ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
             CharSequence selected = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
-            if (selected != null) render.message(RenderLoop.PASTE, selected.toString());
+            if (selected != null && selected.length() > 0 && selected.length() <= 1_048_576) {
+                render.message(RenderLoop.PASTE, selected.toString());
+            } else {
+                render.message(RenderLoop.PASTE, "");
+                render.message(RenderLoop.STATUS, "剪贴板中没有可粘贴的文本");
+            }
         } catch (RuntimeException unavailable) {
+            render.message(RenderLoop.PASTE, "");
             render.message(RenderLoop.STATUS, "当前无法读取剪贴板");
         }
     }
@@ -185,7 +257,15 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 3 -> {
                 try {
                     ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-                    if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("MouseDraw", argument));
+                    if (clipboard == null) throw new IllegalStateException();
+                    ClipData clip = ClipData.newPlainText("MouseDraw", argument);
+                    if (argument.contains("mdraw-lan-v1|")) {
+                        PersistableBundle extras = new PersistableBundle();
+                        // ClipDescription.EXTRA_IS_SENSITIVE, also set on pre-33 devices.
+                        extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                        clip.getDescription().setExtras(extras);
+                    }
+                    clipboard.setPrimaryClip(clip);
                 } catch (RuntimeException unavailable) {
                     render.message(RenderLoop.STATUS, "当前无法复制到剪贴板");
                 }
@@ -193,6 +273,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 4 -> paste();
             case 5 -> finish();
             case 6, 7 -> surface.keyboard(kind == 6);
+            case 8 -> scanPairing();
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }
     }

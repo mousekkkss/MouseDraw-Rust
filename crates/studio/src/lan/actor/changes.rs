@@ -1,0 +1,59 @@
+use super::*;
+impl Worker {
+    pub(super) fn publish(&mut self){
+        if self.fork{return;}
+        let Some(doc)=self.state.doc() else{return;};
+        self.version+=1;
+        let next=Visible{doc:doc.clone(),epoch:self.epoch,serial:self.version};
+        // Only the newest fully verified view is useful. Don't hold the
+        // exchange lock while releasing potentially large stale snapshots.
+        let previous=self.io.inbox.lock().unwrap_or_else(|e|e.into_inner()).replace(next);
+        drop(previous);
+        self.io.wake.notify();
+        self.report=true;
+    }
+    pub(super) fn edit(&mut self,op:Local)->Result<()>{
+        self.epoch=op.epoch;
+        let previous=self.state.doc().ok_or(OFFLINE)?.clone();
+        let before=self.state.stats().generation;
+        let result=self.state.mark(&op.before,op.doc,op.stroke);
+        if result.is_err() && self.state.host(){
+            self.fork=true;
+            return result;
+        }
+        if result.is_ok() && self.state.stats().generation!=before
+            && let Some(next)=self.state.doc()
+            && let Err(e)=self.history.record(&previous,next,self.budget){self.hint(e);}
+        // A remote edit could have landed after the UI snapshot was taken.
+        // Send the resulting rebased view with the new local epoch. Avoid an
+        // expensive editor exchange for ordinary acknowledged local ink.
+        if self.version!=op.observed { self.publish(); }
+        result
+    }
+    pub(super) fn step(&mut self,redo:bool)->Result<()>{
+        if self.fork || !self.state.host()&&self.state.conflict().is_some(){
+            return Err("请先处理协作冲突".into());
+        }
+        let before=self.state.doc().ok_or(OFFLINE)?.clone();
+        let (after,other)=self.history.target(&before,redo,self.budget)?;
+        if let Err(e)=self.state.mark(&before,after,None){
+            self.fork=self.state.host();
+            return Err(e);
+        }
+        self.history.applied(redo,other);
+        self.publish();
+        Ok(())
+    }
+    pub(super) fn resolve(&mut self)->Result<()>{
+        let old=match &mut self.state {
+            State::Host(h)=>h.take_conflict().ok_or("请在发生冲突的设备上保留该设备原稿")?,
+            State::Guest(r) if r.conflict().is_some()=>r.accept_authority()?,
+            _=>return Err("当前没有需处理的本机冲突".into()),
+        };
+        self.fork=false;
+        self.history=Default::default();
+        self.product("协作冲突原稿",old);
+        self.publish();
+        self.sync()
+    }
+}

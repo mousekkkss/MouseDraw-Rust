@@ -29,3 +29,23 @@
 1. 在云端重放合成事件，覆盖历史样本、压力变化、抬笔零压、侧键切换、误触取消、笔指 ID 冲突、旋转、暂停及恢复。比较有效采样数、撤销次数、最终像素和持久化结果。
 2. 在隔离包检查按需渲染、后台恢复、低存储、图块损坏、低内存、并发保存和 Surface 重建。分别检查已保存副本和待恢复草稿。
 3. 真机另测实体手写笔与模拟回放，区分系统事件时间、首帧提交、实际呈现和光学延迟。记录实时刷新率、帧时间分位数、温控、资源占用和同步积压。云端结果仅作构建与回归证据。
+
+## 局域网配对与相机
+
+电脑开启共享后，在 Android 的配对界面选择扫码，把电脑上的完整二维码放入取景框。只有点击扫码才会申请相机权限。没有相机、拒绝权限、相机被占用或扫描超时都可以返回手动输入。系统网络权限用于[局域网传输](transport.md)，扫码功能本身不访问网络，不会打开网页或启动第三方应用。邀请含有本次共享的密钥，请只交给可信的协作者。
+
+当前目标 SDK 为 36。按 [Android 局域网权限说明](https://developer.android.com/privacy-and-security/local-network-permission)，此目标版本由 INTERNET 授予局域网访问。升级到目标 SDK 37 时，需在连接或监听前另行处理 ACCESS_LOCAL_NETWORK 运行时授权和拒绝。
+
+取景器用 [Camera2](https://developer.android.com/media/camera/camera2/camera-preview) 和 [ImageReader](https://developer.android.com/reference/android/media/ImageReader) 获取一个 YUV 流，优先选择后置镜头。在后台线程按行读取中央正方形的亮度，最多每秒识别八帧。显示端只接收缩小的灰度预览。取景窗口禁止系统截屏。扫描成功、返回、切到后台或满一分钟时停止取景并释放相机。应用不把图像、识别结果或密钥写入文件、日志和恢复状态。
+
+仅接受桌面端生成的邀请格式，其余二维码会被忽略。传输层在连接前再次验证地址、端口和密钥。只有主动粘贴时才读取剪贴板的纯文本。复制邀请会按 [Android 敏感内容规范](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste) 标记，支持该标记的系统会隐藏复制预览。系统剪贴板仍可能保留副本。
+
+识别库为 [ZXing Core 3.5.4](https://central.sonatype.com/artifact/com.google.zxing/core/3.5.4)，采用 [Apache 2.0 许可](https://github.com/zxing/zxing/blob/zxing-3.5.4/LICENSE)。预览包在 `assets/licenses/` 随附说明及许可文本。无需 Google Play 服务。
+
+云端单测用合成二维码覆盖旋转、反色、陌生二维码、非法地址、密钥长度和缓冲区行距。真实相机还需要分别验证首次授权、拒绝、系统返回、权限撤回、前后摄像头方向、后台释放和再次打开。测试邀请使用临时会话，不保存截图或配对文本。
+
+## 后台进度唤醒
+
+工作台通过 `App::set_waker` 通知渲染线程。Rust 在进程内使用一对匿名、非阻塞的 [Unix 数据报套接字](https://doc.rust-lang.org/std/os/unix/net/struct.UnixDatagram.html)，无端口、路径或对外连接。突发进度只发出一个唤醒字节。渲染线程用 [ParcelFileDescriptor.fromFd](https://developer.android.com/reference/android/os/ParcelFileDescriptor#fromFd(int)) 复制接收端句柄，通过 [MessageQueue](https://developer.android.com/reference/android/os/MessageQueue) 订阅可读事件，收到后再申请下一次屏幕同步回调。后台工作无需持有 Activity，也不必进入 Java 主线程。
+
+暂停或销毁 Surface 时取消订阅和待显示帧。恢复窗口时重新订阅并提交首帧。工作台销毁时关闭两端，迟到的通知只持有弱引用。没有待显示内容或定时任务时，渲染线程等待事件。保留的定时更新以工作台返回的延迟为准。云端回归覆盖并发进度合并、空闲非阻塞、重复句柄可读状态和会话释放。

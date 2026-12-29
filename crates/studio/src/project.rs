@@ -193,6 +193,14 @@ impl Projects {
     }
 }
 impl Desk {
+    pub(crate) fn open_generated(&mut self,doc:Document,title:String) {
+        self.install_project(Opened{doc,title,origin:None,base:None,warnings:vec![]});
+    }
+    pub(crate) fn project_editor(&mut self,key:u64)->Option<&mut Editor>{
+        if self.projects.current.key==key{return Some(&mut self.editor);}
+        self.projects.tabs.iter_mut().find(|t|t.file.key==key)?.body.editor_mut()
+    }
+    pub(crate) fn keep_current(&mut self){self.projects.blank=false;}
     pub fn new_project_dialog(&mut self) {
         self.projects.new_dialog = Some(panel::New::default());
     }
@@ -357,6 +365,7 @@ impl Desk {
         }
     }
     fn reset_for_project(&mut self) {
+        self.paint.sharing=self.lan.sharing(self.projects.current.key);
         self.input = Default::default();
         self.projection = Default::default();
         self.dock.release_textures();

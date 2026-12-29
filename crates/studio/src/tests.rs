@@ -354,6 +354,8 @@ fn offscreen_draw_and_readback() {
         ("brush-studio", false, 1280, 800),
         ("new-project", false, 1408, 832),
         ("new-portrait", true, 448, 780),
+        ("network", false, 1344, 820),
+        ("network-portrait", true, 448, 780),
     ] {
         let mut d = desk(android, [w, h]);
         d.backend = "Vulkan".into();
@@ -401,7 +403,8 @@ fn offscreen_draw_and_readback() {
         if name.starts_with("new-") {
             d.new_project_dialog();
         }
-        for i in 5..if d.brush_open || d.catalogue.studio || name.starts_with("new-") {
+        d.lan.open=name.starts_with("network");
+        for i in 5..if d.brush_open || d.catalogue.studio || d.lan.open || name.starts_with("new-") {
             17
         } else {
             8
@@ -446,7 +449,7 @@ fn offscreen_draw_and_readback() {
             file.write_all(&p[..3]).unwrap();
         }
         file.flush().unwrap();
-        if d.brush_open || d.catalogue.studio || name.starts_with("new-") {
+        if d.brush_open || d.catalogue.studio || d.lan.open || name.starts_with("new-") {
             continue;
         }
         let idx = (centre.y.round() as usize * w as usize + centre.x.round() as usize) * 4;
