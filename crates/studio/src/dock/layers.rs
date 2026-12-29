@@ -215,68 +215,104 @@ fn small_image(
 }
 
 impl LayerPanel {
-    pub(super) fn invoke(&mut self,desk:&mut Desk,code:u16)->bool {
-        let d=desk.editor.doc();
-        let id=d.active;
-        let a=d.active_layer();
-        let action=match code{
-            96|97=>Action::Paper,
-            110=>Action::Add,
-            115=>Action::Duplicate,
-            116=>Action::Clear,
-            117=>Action::Remove,
-            121=>Action::Group,
-            122=>Action::Ungroup,
-            123=>Action::Clip,
-            124=>Action::Link(a.link.is_none()),
-            125=>{
+    pub(super) fn invoke(&mut self, desk: &mut Desk, code: u16) -> bool {
+        let d = desk.editor.doc();
+        let id = d.active;
+        let a = d.active_layer();
+        let action = match code {
+            96 | 97 => Action::Paper,
+            110 => Action::Add,
+            115 => Action::Duplicate,
+            116 => Action::Clear,
+            117 => Action::Remove,
+            121 => Action::Group,
+            122 => Action::Ungroup,
+            123 => Action::Clip,
+            124 => Action::Link(a.link.is_none()),
+            125 => {
                 self.selected.clear();
-                if let Some(link)=a.link {
-                    self.selected.extend(d.layers.iter().filter(|l|l.link==Some(link)).map(|l|l.id));
+                if let Some(link) = a.link {
+                    self.selected.extend(
+                        d.layers
+                            .iter()
+                            .filter(|l| l.link == Some(link))
+                            .map(|l| l.id),
+                    );
                 }
                 return true;
             }
-            126=>Action::Alpha,
-            128=>{
-                if let Some(prior)=self.solo.take(){
-                    edit(desk,"恢复图层可见性",|doc|{
-                        for (key,shown) in prior{if let Some(layer)=doc.layer_mut(key){layer.visible=shown;}}
+            126 => Action::Alpha,
+            128 => {
+                if let Some(prior) = self.solo.take() {
+                    edit(desk, "恢复图层可见性", |doc| {
+                        for (key, shown) in prior {
+                            if let Some(layer) = doc.layer_mut(key) {
+                                layer.visible = shown;
+                            }
+                        }
                     });
-                }else{
-                    self.solo=Some(d.layers.iter().map(|l|(l.id,l.visible)).collect());
-                    let keep:HashSet<_>=d.layers.iter().filter(|l|l.id==id||d.inside(id,l.id)||d.inside(l.id,id)).map(|l|l.id).collect();
-                    edit(desk,"单独显示活动图层",|doc|{for l in &mut doc.layers{l.visible=keep.contains(&l.id);}});
+                } else {
+                    self.solo = Some(d.layers.iter().map(|l| (l.id, l.visible)).collect());
+                    let keep: HashSet<_> = d
+                        .layers
+                        .iter()
+                        .filter(|l| l.id == id || d.inside(id, l.id) || d.inside(l.id, id))
+                        .map(|l| l.id)
+                        .collect();
+                    edit(desk, "单独显示活动图层", |doc| {
+                        for l in &mut doc.layers {
+                            l.visible = keep.contains(&l.id);
+                        }
+                    });
                 }
                 return true;
             }
-            129=>Action::Reveal(true),
-            130=>Action::EditMask(!d.edit_mask),
-            133=>Action::Reveal(false),
-            135=>Action::Options,
-            153=>Action::Move(i32::MAX),
-            154=>Action::Move(1),
-            155=>Action::Move(-1),
-            156=>Action::Move(i32::MIN),
-            157..=162=>{
-                let rows=d.display_order();
-                if let Some(i)=rows.iter().position(|&i|d.layers[i].id==id){
-                    let j=match code{157|159=>i.saturating_sub(1),158|160=>(i+1).min(rows.len()-1),161=>0,_=>rows.len()-1};
-                    let next=d.layers[rows[j]].id;
-                    if code==159 || code==160{
-                        self.selected.extend([id,next]);
-                    }else{self.selected.clear();}
+            129 => Action::Reveal(true),
+            130 => Action::EditMask(!d.edit_mask),
+            133 => Action::Reveal(false),
+            135 => Action::Options,
+            153 => Action::Move(i32::MAX),
+            154 => Action::Move(1),
+            155 => Action::Move(-1),
+            156 => Action::Move(i32::MIN),
+            157..=162 => {
+                let rows = d.display_order();
+                if let Some(i) = rows.iter().position(|&i| d.layers[i].id == id) {
+                    let j = match code {
+                        157 | 159 => i.saturating_sub(1),
+                        158 | 160 => (i + 1).min(rows.len() - 1),
+                        161 => 0,
+                        _ => rows.len() - 1,
+                    };
+                    let next = d.layers[rows[j]].id;
+                    if code == 159 || code == 160 {
+                        self.selected.extend([id, next]);
+                    } else {
+                        self.selected.clear();
+                    }
                     desk.editor.activate(next);
                 }
                 return true;
             }
-            163=>Action::Merge,
-            180=>{self.selected.extend(d.layers.iter().map(|l|l.id));return true;}
-            181=>{self.selected.clear(); return true;}
-            182=>{desk.panel=true;self.search=true;self.query.clear();return true;}
-            190=>Action::LoadMask,
-            _=>return false,
+            163 => Action::Merge,
+            180 => {
+                self.selected.extend(d.layers.iter().map(|l| l.id));
+                return true;
+            }
+            181 => {
+                self.selected.clear();
+                return true;
+            }
+            182 => {
+                desk.panel = true;
+                self.search = true;
+                self.query.clear();
+                return true;
+            }
+            190 => Action::LoadMask,
+            _ => return false,
         };
-        self.run(desk,action);
+        self.run(desk, action);
         true
     }
     pub fn clear_thumbnails(&mut self) {

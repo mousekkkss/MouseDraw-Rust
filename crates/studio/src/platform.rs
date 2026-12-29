@@ -48,7 +48,11 @@ pub enum Event {
     Ui(egui::Event),
     Modifiers(egui::Modifiers),
     Focus(bool),
-    WindowState { custom:bool, maximized:bool, fullscreen:bool },
+    WindowState {
+        custom: bool,
+        maximized: bool,
+        fullscreen: bool,
+    },
     Close,
     RefreshHz(f32),
     /// Platform thermal status, 0 normal through 6 imminent shutdown.
@@ -74,9 +78,13 @@ pub enum Event {
     Status(String),
 }
 
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowOp {
-    Minimize, ToggleMaximize, ToggleFullscreen, StartDrag, Cursor(egui::CursorIcon)
+    Minimize,
+    ToggleMaximize,
+    ToggleFullscreen,
+    StartDrag,
+    Cursor(egui::CursorIcon),
 }
 
 pub enum Request {

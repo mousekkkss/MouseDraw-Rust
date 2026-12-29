@@ -232,29 +232,38 @@ fn cover(bytes: Vec<u8>, info: Info, edge: u32, budget: usize, ctx: &Context) ->
 
 /// Read version headers through the checked file handle only. Keep both
 /// the current and previous manifest within the worker's reservation.
-pub fn history(root:&Path,card:&Card,budget:usize,ctx:&Context)->Result<Vec<mousedraw_mds::Version>>{
+pub fn history(
+    root: &Path,
+    card: &Card,
+    budget: usize,
+    ctx: &Context,
+) -> Result<Vec<mousedraw_mds::Version>> {
     ctx.checkpoint()?;
-    if card.kind!=Kind::Project || crate::extension(&card.path)!="mds" {
+    if card.kind != Kind::Project || crate::extension(&card.path) != "mds" {
         return Err("请选择 MDS 2 工程".into());
     }
-    let file=card.read(root)?;
-    let mut head=[0_u8;8];
-    let mut input=BufReader::new(&file);
+    let file = card.read(root)?;
+    let mut head = [0_u8; 8];
+    let mut input = BufReader::new(&file);
     input.read_exact(&mut head).map_err(io)?;
-    if &head==mousedraw_legacy::MAGIC {
+    if &head == mousedraw_legacy::MAGIC {
         return Err("旧版 MDS 没有内嵌修订。打开并保存为 MDS 2 后可在此查看历史。".into());
     }
     input.rewind().map_err(io)?;
-    let limit=budget/3;
-    let mut reader=mousedraw_mds::Reader::new_with_limit(input,limit)?;
-    let mut list=Vec::new();
-    loop{
+    let limit = budget / 3;
+    let mut reader = mousedraw_mds::Reader::new_with_limit(input, limit)?;
+    let mut list = Vec::new();
+    loop {
         ctx.checkpoint()?;
-        if list.len()>=65536||list.len()>=limit/(2*std::mem::size_of::<mousedraw_mds::Version>()){
+        if list.len() >= 65536
+            || list.len() >= limit / (2 * std::mem::size_of::<mousedraw_mds::Version>())
+        {
             return Err("版本目录过大，请先整理工程历史".into());
         }
         list.push(reader.summary().version);
-        if !reader.previous_with_limit(limit)?{break;}
+        if !reader.previous_with_limit(limit)? {
+            break;
+        }
     }
     card.matches(&file.metadata().map_err(io)?)?;
     card.matches(&std::fs::symlink_metadata(root.join(&card.path)).map_err(io)?)?;
@@ -281,12 +290,19 @@ pub fn thumbnail(
     }
     let mut file = c.read(root)?;
     let result = if c.kind == Kind::Picture {
-        if let Some(picture)=png_rows::thumbnail(&mut file,edge,available,ctx)?{
+        if let Some(picture) = png_rows::thumbnail(&mut file, edge, available, ctx)? {
             picture
-        }else{
+        } else {
             file.rewind().map_err(io)?;
             let img = image(BufReader::new(&file), available, false, ctx)?;
-            picture(img,edge,Info {layers:1,..Default::default()})
+            picture(
+                img,
+                edge,
+                Info {
+                    layers: 1,
+                    ..Default::default()
+                },
+            )
         }
     } else {
         let mut head = [0u8; 48];
@@ -325,16 +341,21 @@ pub fn thumbnail(
                 layers: details.layers.len(),
                 dpi: details.dpi,
             };
-            if edge<=384&&details.has_preview{
+            if edge <= 384 && details.has_preview {
                 cover(reader.preview()?, info, edge, available, ctx)?
             } else {
-                match reader.preview_pixels(edge,budget,ctx){
-                    Ok(([width,height],rgba))=>Picture{width,height,info,rgba},
-                    Err(_) if details.has_preview=>{
+                match reader.preview_pixels(edge, budget, ctx) {
+                    Ok(([width, height], rgba)) => Picture {
+                        width,
+                        height,
+                        info,
+                        rgba,
+                    },
+                    Err(_) if details.has_preview => {
                         ctx.checkpoint()?;
                         cover(reader.preview()?, info, edge, available, ctx)?
                     }
-                    Err(e)=>return Err(e),
+                    Err(e) => return Err(e),
                 }
             }
         }

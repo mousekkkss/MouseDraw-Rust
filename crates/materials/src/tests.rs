@@ -7,15 +7,15 @@ const B: usize = 64 * MIB;
 
 #[test]
 fn stale_window_cannot_replace_more_recent_classification() {
-    let (root, first, card)=workspace();
-    let second=Library::new(root.path());
-    let mut a=first.scan(&job()).unwrap().book;
-    let mut b=second.scan(&job()).unwrap().book;
-    a.mark(card.id()).star=true;
+    let (root, first, card) = workspace();
+    let second = Library::new(root.path());
+    let mut a = first.scan(&job()).unwrap().book;
+    let mut b = second.scan(&job()).unwrap().book;
+    a.mark(card.id()).star = true;
     first.save_book(&a).unwrap();
-    b.mark(card.id()).hidden=true;
+    b.mark(card.id()).hidden = true;
     assert!(second.save_book(&b).is_err());
-    let live=second.scan(&job()).unwrap().book;
+    let live = second.scan(&job()).unwrap().book;
     assert!(live.marks[card.id()].star);
     assert!(!live.marks[card.id()].hidden);
 }

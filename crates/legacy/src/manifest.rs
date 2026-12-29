@@ -4,14 +4,17 @@
 use crate::{directory::Directory, *};
 use mousedraw_canvas::{Blend, Color, Layer, Selection, Tiles};
 use serde_json::{Value, json};
-use std::{collections::{BTreeSet, HashMap, HashSet}, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 pub const ROOT: &str = "mds1.root";
 pub const ROW: &str = "mds1.row";
 pub const STATE: &str = "mouseDrawRustV1";
 pub const TAGS: &[&str] = &[
-    "#d94643", "#e88130", "#ebbc3b", "#36a773", "#4288d5", "#9560bb",
-    "#8d9296", "#27b5a2", "#5755c5", "#c84389", "#ef4ec1",
+    "#d94643", "#e88130", "#ebbc3b", "#36a773", "#4288d5", "#9560bb", "#8d9296", "#27b5a2",
+    "#5755c5", "#c84389", "#ef4ec1",
 ];
 
 pub fn plane_key(i: usize) -> String {
@@ -23,13 +26,17 @@ pub fn unit(value: &Value) -> u16 {
 }
 
 pub fn tag(value: &Value) -> u8 {
-    TAGS.iter().position(|s| value.as_str().is_some_and(|v| s.eq_ignore_ascii_case(v)))
+    TAGS.iter()
+        .position(|s| value.as_str().is_some_and(|v| s.eq_ignore_ascii_case(v)))
         .map_or(0, |i| i as u8 + 1)
 }
 
 pub fn list<'a>(root: &'a Value, key: &str) -> Result<&'a [Value]> {
     match nonnull(root, key) {
-        Some(v) => v.as_array().map(Vec::as_slice).ok_or_else(|| INVALID.into()),
+        Some(v) => v
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| INVALID.into()),
         None => Ok(&[]),
     }
 }
@@ -51,7 +58,11 @@ pub fn aux(layer: &mut Value, mut f: impl FnMut(&mut Value) -> Result<()>) -> Re
     }
     if let Some(smart) = layer.get_mut("smart").filter(|v| !v.is_null()) {
         let matrix = smart["matrix"].as_array().ok_or(INVALID)?;
-        if matrix.len() != 6 || matrix.iter().any(|n| n.as_f64().is_none_or(|n| n.abs() >= 1.0e8)) {
+        if matrix.len() != 6
+            || matrix
+                .iter()
+                .any(|n| n.as_f64().is_none_or(|n| n.abs() >= 1.0e8))
+        {
             return Err("智能对象变换记录无效".into());
         }
         f(smart.get_mut("source").ok_or(INVALID)?)?;
@@ -81,7 +92,12 @@ pub fn inspect(dir: &mut Directory) -> Result<Vec<String>> {
     };
     let mut names = HashSet::new();
     let root = &mut dir.root;
-    for (i, row) in root["layers"].as_array_mut().ok_or(INVALID)?.iter_mut().enumerate() {
+    for (i, row) in root["layers"]
+        .as_array_mut()
+        .ok_or(INVALID)?
+        .iter_mut()
+        .enumerate()
+    {
         if !row.is_object() {
             return Err(INVALID.into());
         }
@@ -103,12 +119,17 @@ pub fn inspect(dir: &mut Directory) -> Result<Vec<String>> {
     }
     for field in ["groups", "channels"] {
         for (i, item) in list(root, field)?.iter().enumerate() {
-            let id = item["id"].as_str().filter(|s| !s.is_empty()).ok_or(INVALID)?;
+            let id = item["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(INVALID)?;
             if !names.insert(id.to_owned()) {
                 return Err("图层、组或通道标识重复".into());
             }
             if field == "channels" {
-                if !item["name"].is_string() { return Err(INVALID.into()); }
+                if !item["name"].is_string() {
+                    return Err(INVALID.into());
+                }
                 set(&item["mask"], format!("通道 {}", i + 1))?;
             } else if let Some(v) = nonnull(item, "mask") {
                 set(v, format!("图层组 {} 蒙版", i + 1))?;
@@ -122,14 +143,21 @@ pub fn inspect(dir: &mut Directory) -> Result<Vec<String>> {
 }
 
 fn take(planes: &mut [Option<Tiles>], n: &Value) -> Result<Tiles> {
-    planes.get_mut(count(n)?).and_then(Option::take).ok_or_else(|| INVALID.into())
+    planes
+        .get_mut(count(n)?)
+        .and_then(Option::take)
+        .ok_or_else(|| INVALID.into())
 }
 
 fn parent(raw: &Value, group: bool, ids: &HashMap<String, u64>) -> Result<Option<u64>> {
     let name = if group { "parent" } else { "group" };
     match nonnull(raw, name) {
         None => Ok(None),
-        Some(v) => ids.get(v.as_str().ok_or(INVALID)?).copied().map(Some).ok_or_else(|| "父图层组不存在".into()),
+        Some(v) => ids
+            .get(v.as_str().ok_or(INVALID)?)
+            .copied()
+            .map(Some)
+            .ok_or_else(|| "父图层组不存在".into()),
     }
 }
 
@@ -142,7 +170,9 @@ fn row(
     planes: &mut [Option<Tiles>],
     warnings: &mut Vec<String>,
 ) -> Result<Layer> {
-    let name = raw["name"].as_str().unwrap_or(if group { "图层组" } else { "图层" });
+    let name = raw["name"]
+        .as_str()
+        .unwrap_or(if group { "图层组" } else { "图层" });
     let mut layer = Layer::empty(id, name);
     layer.group = group;
     layer.parent = parent(&raw, group, ids)?;
@@ -158,16 +188,23 @@ fn row(
     layer.tag = tag(&raw["colorTag"]);
     if let Some(link) = raw["link"].as_str().filter(|v| !v.is_empty()) {
         let next = links.len() as u64 + 1;
-        let token = raw[STATE]["link"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(next);
+        let token = raw[STATE]["link"]
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(next);
         layer.link = Some(*links.entry(link.to_string()).or_insert(token));
     }
     let code = raw["blend"].as_str();
     layer.passthrough = group && matches!(code, None | Some("pass"));
-    if !layer.passthrough && let Some(code) = code {
+    if !layer.passthrough
+        && let Some(code) = code
+    {
         if let Some(blend) = Blend::from_code(code) {
             layer.blend = blend;
         } else if warnings.len() < 32 {
-            warnings.push(format!("第 {id} 项使用未知混合模式，暂按正常模式显示并保留原始名称"));
+            warnings.push(format!(
+                "第 {id} 项使用未知混合模式，暂按正常模式显示并保留原始名称"
+            ));
         }
     }
     if !group {
@@ -182,11 +219,17 @@ fn row(
     layer.mask_enabled = raw["maskEnabled"] != false;
     layer.mask_linked = raw["maskLinked"] != false;
     layer.mask_density = unit(&raw["maskDensity"]);
-    layer.metadata.insert(ROW.into(), Arc::from(raw.to_string()));
+    layer
+        .metadata
+        .insert(ROW.into(), Arc::from(raw.to_string()));
     Ok(layer)
 }
 
-fn arrange(layers: Vec<Layer>, groups: Vec<Layer>, warnings: &mut Vec<String>) -> Result<Vec<Layer>> {
+fn arrange(
+    layers: Vec<Layer>,
+    groups: Vec<Layer>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Layer>> {
     // The old renderer starts another branch when a folder appears again
     // after intervening layers. Reproduce these runs without reordering paint.
     let templates: HashMap<_, _> = groups.iter().map(|g| (g.id, g)).collect();
@@ -211,16 +254,21 @@ fn arrange(layers: Vec<Layer>, groups: Vec<Layer>, warnings: &mut Vec<String>) -
     let mut next = (groups.len() + layers.len()) as u64 + 1;
     for mut layer in layers {
         let chain = path(layer.parent)?;
-        let shared = chain.iter().zip(&open).take_while(|(a, b)| **a == b.0).count();
+        let shared = chain
+            .iter()
+            .zip(&open)
+            .take_while(|(a, b)| **a == b.0)
+            .count();
         while open.len() > shared {
             result.push(open.pop().unwrap().1);
         }
         for &original in &chain[shared..] {
             let mut g = (*templates[&original]).clone();
             if !used.insert(original) {
-                if next > 512 { return Err(RANGE.into()); }
-                if !warnings.iter().any(|w| w.contains("不连续"))
-                {
+                if next > 512 {
+                    return Err(RANGE.into());
+                }
+                if !warnings.iter().any(|w| w.contains("不连续")) {
                     warnings.push("旧图层组不连续，已按原绘制顺序拆分显示".into());
                 }
                 g.id = next;
@@ -243,13 +291,23 @@ fn restore_selection(
     planes: &mut [Option<Tiles>],
     budget: &mut Budget,
 ) -> Result<()> {
-    let Some(channels) = root.get_mut("channels").and_then(Value::as_array_mut) else { return Ok(()); };
-    let Some(i) = channels.iter().position(|v| v[STATE]["selection"].is_u64()) else { return Ok(()); };
-    let source = planes.get(count(&channels[i]["mask"])?).and_then(Option::as_ref).ok_or(INVALID)?;
+    let Some(channels) = root.get_mut("channels").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    let Some(i) = channels.iter().position(|v| v[STATE]["selection"].is_u64()) else {
+        return Ok(());
+    };
+    let source = planes
+        .get(count(&channels[i]["mask"])?)
+        .and_then(Option::as_ref)
+        .ok_or(INVALID)?;
     // A legacy editor may have repurposed this channel since our export.
     // Keep an ordinary full-color channel if selection conversion would
     // otherwise drop any hidden RGB.
-    if source.iter().any(|(_, p)| p.pixels().iter().any(|c| c[..3] != [0,0,0])) {
+    if source
+        .iter()
+        .any(|(_, p)| p.pixels().iter().any(|c| c[..3] != [0, 0, 0]))
+    {
         return Ok(());
     }
     let base = u16::try_from(count(&channels[i][STATE]["selection"])?).map_err(|_| INVALID)?;
@@ -282,8 +340,12 @@ fn restore_mask_defaults(doc: &mut Document, budget: &mut Budget) -> Result<()> 
     use mousedraw_canvas::{EDGE, SIDE as PAGE, Tile, tiles};
     let mut zero: Option<Arc<Tile>> = None;
     for layer in &mut doc.layers {
-        if layer.mask_default == 0 { continue; }
-        let Some(mask) = &mut layer.mask else { continue; };
+        if layer.mask_default == 0 {
+            continue;
+        }
+        let Some(mask) = &mut layer.mask else {
+            continue;
+        };
         let default = [0, 0, 0, layer.mask_default];
         for y in 0..doc.height.div_ceil(EDGE) {
             for x in 0..doc.width.div_ceil(EDGE) {
@@ -299,9 +361,12 @@ fn restore_mask_defaults(doc: &mut Document, budget: &mut Budget) -> Result<()> 
                 };
                 let w = (doc.width - x * EDGE).min(EDGE) as usize;
                 let h = (doc.height - y * EDGE).min(EDGE) as usize;
-                if page.pixels().chunks_exact(PAGE).take(h).all(|row|
-                    row[..w].iter().all(|&p| p == default)
-                ) {
+                if page
+                    .pixels()
+                    .chunks_exact(PAGE)
+                    .take(h)
+                    .all(|row| row[..w].iter().all(|&p| p == default))
+                {
                     mask.set(key, None);
                 }
             }
@@ -311,8 +376,13 @@ fn restore_mask_defaults(doc: &mut Document, budget: &mut Budget) -> Result<()> 
 }
 
 fn matches_paper(layer: &Layer, color: Color, size: [u32; 2]) -> bool {
-    if !layer.locked || !layer.visible || layer.parent.is_some() || layer.mask.is_some()
-        || layer.blend != Blend::Normal || layer.opacity != u16::MAX || layer.fill_opacity != u16::MAX
+    if !layer.locked
+        || !layer.visible
+        || layer.parent.is_some()
+        || layer.mask.is_some()
+        || layer.blend != Blend::Normal
+        || layer.opacity != u16::MAX
+        || layer.fill_opacity != u16::MAX
     {
         return false;
     }
@@ -321,7 +391,9 @@ fn matches_paper(layer: &Layer, color: Color, size: [u32; 2]) -> bool {
         let mut x = 0;
         while x < width {
             let row = layer.pixels.row(x, y, width);
-            if row.iter().any(|&p| p != color) { return false; }
+            if row.iter().any(|&p| p != color) {
+                return false;
+            }
             x += row.len() as u32;
         }
     }
@@ -330,9 +402,11 @@ fn matches_paper(layer: &Layer, color: Color, size: [u32; 2]) -> bool {
 
 fn restore_ids(doc: &mut Document, original: &HashMap<u64, u64>) {
     let mut unique = HashSet::new();
-    if doc.layers.iter().any(|l|
-        original.get(&l.id).is_none_or(|&id| id == 0 || !unique.insert(id))
-    ) {
+    if doc.layers.iter().any(|l| {
+        original
+            .get(&l.id)
+            .is_none_or(|&id| id == 0 || !unique.insert(id))
+    }) {
         return;
     }
     for l in &mut doc.layers {
@@ -356,18 +430,32 @@ pub fn build(
     let mut ids = HashMap::new();
     let mut original = HashMap::new();
     for (i, item) in raw_layers.iter().chain(&raw_groups).enumerate() {
-        if let Some(id) = item[STATE]["id"].as_str().and_then(|s| s.parse::<u64>().ok()) {
+        if let Some(id) = item[STATE]["id"]
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
             original.insert(i as u64 + 1, id);
         }
     }
     for (i, g) in raw_groups.iter().enumerate() {
-        ids.insert(g["id"].as_str().ok_or(INVALID)?.to_owned(), (raw_layers.len() + i + 1) as u64);
+        ids.insert(
+            g["id"].as_str().ok_or(INVALID)?.to_owned(),
+            (raw_layers.len() + i + 1) as u64,
+        );
     }
     let mut links = HashMap::new();
     let mut groups = Vec::new();
     for raw in raw_groups {
         let id = ids[raw["id"].as_str().ok_or(INVALID)?];
-        groups.push(row(raw, id, true, &ids, &mut links, &mut planes, &mut warnings)?);
+        groups.push(row(
+            raw,
+            id,
+            true,
+            &ids,
+            &mut links,
+            &mut planes,
+            &mut warnings,
+        )?);
     }
     let mut doc = Document::new(dir.width as u32, dir.height as u32, dir.depth)?;
     doc.dpi = dir.dpi;
@@ -381,43 +469,69 @@ pub fn build(
         if raw["id"] == root["active"] {
             active = Some(id);
         }
-        if ["text", "style", "smart", "vector", "gradient", "adjustment", "filters", "vectorMask", "perspectiveWarp"]
-            .iter().any(|name| nonnull(&raw, name).is_some())
+        if [
+            "text",
+            "style",
+            "smart",
+            "vector",
+            "gradient",
+            "adjustment",
+            "filters",
+            "vectorMask",
+            "perspectiveWarp",
+        ]
+        .iter()
+        .any(|name| nonnull(&raw, name).is_some())
         {
             advanced = true;
         }
         let paper = serde_json::from_value::<Color>(raw[STATE]["paper"].clone()).ok();
         let l = row(raw, id, false, &ids, &mut links, &mut planes, &mut warnings)?;
-        if i == 0 && let Some(color) = paper && matches_paper(&l, color, size) {
+        if i == 0
+            && let Some(color) = paper
+            && matches_paper(&l, color, size)
+        {
             doc.paper = Some(color);
         } else {
             layers.push(l);
         }
     }
     if advanced {
-        warnings.push("文字、智能对象或效果按已存图像显示，原参数和扩展面随工程保留，部分效果暂不可编辑".into());
+        warnings.push(
+            "文字、智能对象或效果按已存图像显示，原参数和扩展面随工程保留，部分效果暂不可编辑"
+                .into(),
+        );
     }
     let fallback = layers.last().ok_or(INVALID)?.id;
     doc.layers = arrange(layers, groups, &mut warnings)?;
-    doc.active = root[STATE]["activeGroup"].as_str().and_then(|s| ids.get(s).copied())
-        .or(active.filter(|&id| doc.layer(id).is_some())).unwrap_or(fallback);
+    doc.active = root[STATE]["activeGroup"]
+        .as_str()
+        .and_then(|s| ids.get(s).copied())
+        .or(active.filter(|&id| doc.layer(id).is_some()))
+        .unwrap_or(fallback);
     doc.edit_mask = root[STATE]["editMask"] == true && doc.active_layer().mask.is_some();
     if !raster_only {
         restore_selection(root, &mut doc, &mut planes, budget)?;
         for (i, plane) in planes.into_iter().enumerate() {
-            if let Some(tiles) = plane { doc.planes.insert(plane_key(i), tiles); }
+            if let Some(tiles) = plane {
+                doc.planes.insert(plane_key(i), tiles);
+            }
         }
         if !attachments.is_empty() {
-            let sizes: Vec<Vec<usize>> = dir.assets.iter().map(|a|
-                a.parts.iter().map(|&i| dir.blocks[i].size).collect()
-            ).collect();
-            doc.metadata.insert(assets::PARTS.into(), Arc::from(json!(sizes).to_string()));
+            let sizes: Vec<Vec<usize>> = dir
+                .assets
+                .iter()
+                .map(|a| a.parts.iter().map(|&i| dir.blocks[i].size).collect())
+                .collect();
+            doc.metadata
+                .insert(assets::PARTS.into(), Arc::from(json!(sizes).to_string()));
             for (i, bytes) in attachments.into_iter().enumerate() {
                 doc.assets.insert(assets::key(i), bytes);
             }
         }
     }
-    doc.metadata.insert(ROOT.into(), Arc::from(root.to_string()));
+    doc.metadata
+        .insert(ROOT.into(), Arc::from(root.to_string()));
     restore_mask_defaults(&mut doc, budget)?;
     doc.validate()?;
     restore_ids(&mut doc, &original);
@@ -427,15 +541,41 @@ pub fn build(
 
 pub fn strip_broken_attachments(root: &mut Value) -> Result<()> {
     let map = root.as_object_mut().ok_or(INVALID)?;
-    map.retain(|k, _| matches!(k.as_str(), "width" | "height" | "depth" | "dpi" | "active" | "layers" | "groups"));
+    map.retain(|k, _| {
+        matches!(
+            k.as_str(),
+            "width" | "height" | "depth" | "dpi" | "active" | "layers" | "groups"
+        )
+    });
     for field in ["layers", "groups"] {
         if let Some(rows) = map.get_mut(field).and_then(Value::as_array_mut) {
             for row in rows {
-                row.as_object_mut().ok_or(INVALID)?.retain(|key, _| matches!(key.as_str(),
-                    "image" | "mask" | "name" | "id" | "group" | "parent" | "collapsed" | "opacity" |
-                    "fillOpacity" | "blend" | "locked" | "visible" | "pixelLock" | "positionLock" |
-                    "alphaLock" | "maskEnabled" | "maskDensity" | "maskLinked" | "clip" | "link" | "colorTag"
-                ));
+                row.as_object_mut().ok_or(INVALID)?.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "image"
+                            | "mask"
+                            | "name"
+                            | "id"
+                            | "group"
+                            | "parent"
+                            | "collapsed"
+                            | "opacity"
+                            | "fillOpacity"
+                            | "blend"
+                            | "locked"
+                            | "visible"
+                            | "pixelLock"
+                            | "positionLock"
+                            | "alphaLock"
+                            | "maskEnabled"
+                            | "maskDensity"
+                            | "maskLinked"
+                            | "clip"
+                            | "link"
+                            | "colorTag"
+                    )
+                });
             }
         }
     }

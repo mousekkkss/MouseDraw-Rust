@@ -474,17 +474,30 @@ impl Catalogue {
     pub fn busy(&self) -> bool {
         self.pending > 0
     }
-    pub(crate) fn material_brushes(&self)->Vec<(String,String,Brush)>{
-        self.items.iter().filter(|v|!self.choices.hidden.contains(&v.key)).map(|v|{
-            let title=self.choices.names.get(&v.key).unwrap_or(&v.preset.name).clone();
-            let mut b=v.preset.for_tool(Tool::Brush);
-            if let Some(brush)=self.choices.tuning[0].get(&v.key){b=brush.clone().with_resources_from(&b).normalized();}
-            (v.key.clone(),title,b)
-        }).collect()
+    pub(crate) fn material_brushes(&self) -> Vec<(String, String, Brush)> {
+        self.items
+            .iter()
+            .filter(|v| !self.choices.hidden.contains(&v.key))
+            .map(|v| {
+                let title = self
+                    .choices
+                    .names
+                    .get(&v.key)
+                    .unwrap_or(&v.preset.name)
+                    .clone();
+                let mut b = v.preset.for_tool(Tool::Brush);
+                if let Some(brush) = self.choices.tuning[0].get(&v.key) {
+                    b = brush.clone().with_resources_from(&b).normalized();
+                }
+                (v.key.clone(), title, b)
+            })
+            .collect()
     }
-    pub(crate) fn use_material_brush(&mut self,key:&str,tool:Tool)->Option<Brush>{
-        if self.choices.hidden.contains(key){return None;}
-        self.choose(key,tool)
+    pub(crate) fn use_material_brush(&mut self, key: &str, tool: Tool) -> Option<Brush> {
+        if self.choices.hidden.contains(key) {
+            return None;
+        }
+        self.choose(key, tool)
     }
 }
 impl Desk {

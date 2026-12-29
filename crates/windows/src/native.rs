@@ -165,26 +165,49 @@ thread_local! {
     static RESIZABLE: std::cell::Cell<bool> = const {std::cell::Cell::new(true)};
 }
 
-pub fn allow_resize(allow:bool){RESIZABLE.set(allow);}
+pub fn allow_resize(allow: bool) {
+    RESIZABLE.set(allow);
+}
 
-fn edge_handle(hwnd:HWND, cursor:LPARAM)->Option<LRESULT>{
-    let x=cursor as i16 as i32;
-    let y=(cursor>>16) as i16 as i32;
+fn edge_handle(hwnd: HWND, cursor: LPARAM) -> Option<LRESULT> {
+    let x = cursor as i16 as i32;
+    let y = (cursor >> 16) as i16 as i32;
     // SAFETY: the HWND lives through this synchronous hit test. These calls
     // only query its bounds. The signed cursor coordinates include monitor offsets.
-    let (r,edge)=unsafe{
-        let mut r:RECT=mem::zeroed();
-        if IsZoomed(hwnd)!=0 || GetWindowRect(hwnd,&mut r)==0{return None;}
-        (r,GetSystemMetrics(SM_CXSIZEFRAME).clamp(5,12))
+    let (r, edge) = unsafe {
+        let mut r: RECT = mem::zeroed();
+        if IsZoomed(hwnd) != 0 || GetWindowRect(hwnd, &mut r) == 0 {
+            return None;
+        }
+        (r, GetSystemMetrics(SM_CXSIZEFRAME).clamp(5, 12))
     };
-    if x<r.left || y<r.top || x>=r.right || y>=r.bottom{return None;}
-    let h=if x<r.left+edge{-1}else if x>=r.right-edge{1}else{0};
-    let v=if y<r.top+edge{-1}else if y>=r.bottom-edge{1}else{0};
-    let area=match (h,v) {
-        (-1,-1)=>HTTOPLEFT, (1,-1)=>HTTOPRIGHT,
-        (-1,1)=>HTBOTTOMLEFT,(1,1)=>HTBOTTOMRIGHT,
-        (0,-1)=>HTTOP, (0,1)=>HTBOTTOM,
-        (-1,0)=>HTLEFT,(1,0)=>HTRIGHT,_=>return None
+    if x < r.left || y < r.top || x >= r.right || y >= r.bottom {
+        return None;
+    }
+    let h = if x < r.left + edge {
+        -1
+    } else if x >= r.right - edge {
+        1
+    } else {
+        0
+    };
+    let v = if y < r.top + edge {
+        -1
+    } else if y >= r.bottom - edge {
+        1
+    } else {
+        0
+    };
+    let area = match (h, v) {
+        (-1, -1) => HTTOPLEFT,
+        (1, -1) => HTTOPRIGHT,
+        (-1, 1) => HTBOTTOMLEFT,
+        (1, 1) => HTBOTTOMRIGHT,
+        (0, -1) => HTTOP,
+        (0, 1) => HTBOTTOM,
+        (-1, 0) => HTLEFT,
+        (1, 0) => HTRIGHT,
+        _ => return None,
     };
     Some(area as LRESULT)
 }
@@ -221,8 +244,12 @@ unsafe extern "system" fn input_proc(
     id: usize,
     _: usize,
 ) -> LRESULT {
-    if msg==WM_NCHITTEST && RESIZABLE.try_with(|s|s.get()).unwrap_or(false)
-        && let Some(edge)=edge_handle(hwnd,l){return edge;}
+    if msg == WM_NCHITTEST
+        && RESIZABLE.try_with(|s| s.get()).unwrap_or(false)
+        && let Some(edge) = edge_handle(hwnd, l)
+    {
+        return edge;
+    }
     if msg == WM_NCDESTROY {
         // SAFETY: remove this precise callback during final destruction.
         unsafe { RemoveWindowSubclass(hwnd, Some(input_proc), id) };

@@ -79,7 +79,12 @@ pub fn parse_json(bytes: &[u8], budget: &mut Budget) -> Result<Value> {
     serde_json::from_slice(bytes).map_err(|_| "工程 JSON 格式无效".into())
 }
 
-pub fn open(source: &mut impl Read, total: u64, repair: bool, budget: &mut Budget) -> Result<Directory> {
+pub fn open(
+    source: &mut impl Read,
+    total: u64,
+    repair: bool,
+    budget: &mut Budget,
+) -> Result<Directory> {
     let mut prefix = [0; 12];
     source.read_exact(&mut prefix).map_err(io)?;
     let length = dword(&prefix, 8);
@@ -149,8 +154,11 @@ fn png_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) ->
     for plane in raw {
         let size = count(&plane["size"])?;
         let hex = plane["hash"].as_str().ok_or(INVALID)?;
-        if !(33..=(320 << 20)).contains(&size) || hex.len() != 64
-            || !hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        if !(33..=(320 << 20)).contains(&size)
+            || hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         {
             return Err(INVALID.into());
         }
@@ -158,7 +166,11 @@ fn png_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) ->
         for (i, out) in digest.iter_mut().enumerate() {
             *out = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| INVALID)?;
         }
-        blocks.push(Block { offset, size, digest });
+        blocks.push(Block {
+            offset,
+            size,
+            digest,
+        });
         offset += size as u64;
     }
     exact_end(offset, total, repair)?;
@@ -168,12 +180,25 @@ fn png_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) ->
     map.remove("planes");
     map.remove("preview");
     Ok(Directory {
-        root, width, height, depth: Depth::Eight, dpi, blocks, streams, assets: vec![], cover,
+        root,
+        width,
+        height,
+        depth: Depth::Eight,
+        dpi,
+        blocks,
+        streams,
+        assets: vec![],
+        cover,
         mdraw: true,
     })
 }
 
-fn tile_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) -> Result<Directory> {
+fn tile_directory(
+    bytes: &[u8],
+    total: u64,
+    repair: bool,
+    budget: &mut Budget,
+) -> Result<Directory> {
     if crc32fast::hash(&bytes[16..]) != dword(bytes, 12) as u32 {
         return Err("MDS 目录 CRC 校验失败，不能安全定位损坏区域".into());
     }
@@ -182,9 +207,14 @@ fn tile_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) -
     let n = dword(bytes, 24);
     let physical = dword(bytes, 28);
     let flags = word(bytes, 34);
-    if !(2..=HEAD_LIMIT).contains(&json_len) || cover_len > COVER_LIMIT
-        || n == 0 || n > MAX_REFS || !(1..=2048).contains(&physical)
-        || word(bytes, 32) != SIDE || flags > 3 || word(bytes, 46) != 0
+    if !(2..=HEAD_LIMIT).contains(&json_len)
+        || cover_len > COVER_LIMIT
+        || n == 0
+        || n > MAX_REFS
+        || !(1..=2048).contains(&physical)
+        || word(bytes, 32) != SIDE
+        || flags > 3
+        || word(bytes, 46) != 0
     {
         return Err(INVALID.into());
     }
@@ -193,8 +223,12 @@ fn tile_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) -
     let mut root = parse_json(bytes.get(start..pos).ok_or(INVALID)?, budget)?;
     let (width, height, layers) = geometry(&root)?;
     let dpi = root["dpi"].as_f64().ok_or(INVALID)? as f32;
-    if width != word(bytes, 36) || height != word(bytes, 38) || layers != word(bytes, 44)
-        || !dpi.is_finite() || dpi <= 0.0 || dpi.to_bits() != dword(bytes, 40) as u32
+    if width != word(bytes, 36)
+        || height != word(bytes, 38)
+        || layers != word(bytes, 44)
+        || !dpi.is_finite()
+        || dpi <= 0.0
+        || dpi.to_bits() != dword(bytes, 40) as u32
     {
         return Err(INVALID.into());
     }
@@ -234,7 +268,11 @@ fn tile_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) -
     let mut assets = Vec::new();
     if let Some(items) = assets_json {
         let items = items.as_array().ok_or(INVALID)?;
-        let max = if root.pointer("/extra/nai").is_some_and(|v| v.is_object()) { 2048 } else { 512 };
+        let max = if root.pointer("/extra/nai").is_some_and(|v| v.is_object()) {
+            2048
+        } else {
+            512
+        };
         if items.is_empty() || items.len() > max {
             return Err(INVALID.into());
         }
@@ -247,7 +285,10 @@ fn tile_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) -
             if size < 2 || size_sum > ASSET_LIMIT || parts.is_empty() || refs > MAX_REFS {
                 return Err(INVALID.into());
             }
-            let parts = parts.iter().map(|v| reference(crate::count(v)?)).collect::<Result<_>>()?;
+            let parts = parts
+                .iter()
+                .map(|v| reference(crate::count(v)?))
+                .collect::<Result<_>>()?;
             assets.push(Asset { size, parts });
         }
     }
@@ -263,19 +304,37 @@ fn tile_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) -
         if !(2..=MAX_BLOCK).contains(&size) || !hashes.insert(digest) {
             return Err("MDS 块长无效或摘要重复".into());
         }
-        blocks.push(Block { offset, size, digest });
+        blocks.push(Block {
+            offset,
+            size,
+            digest,
+        });
         offset += size as u64;
         pos += 36;
     }
     exact_end(offset, total, repair)?;
     for entry in &assets {
-        if entry.parts.iter().map(|&i| blocks[i].size as u64).sum::<u64>() != entry.size as u64 {
+        if entry
+            .parts
+            .iter()
+            .map(|&i| blocks[i].size as u64)
+            .sum::<u64>()
+            != entry.size as u64
+        {
             return Err("附件长度与分块不一致".into());
         }
     }
     root.as_object_mut().ok_or(INVALID)?.remove("assets");
     Ok(Directory {
-        root, width, height, depth, dpi, blocks, streams, assets,
-        cover: bytes[HEADER..start].to_vec(), mdraw: false,
+        root,
+        width,
+        height,
+        depth,
+        dpi,
+        blocks,
+        streams,
+        assets,
+        cover: bytes[HEADER..start].to_vec(),
+        mdraw: false,
     })
 }

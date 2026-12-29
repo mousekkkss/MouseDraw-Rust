@@ -14,7 +14,7 @@ pub(crate) struct Head<'a> {
 }
 
 impl<'a> Head<'a> {
-    pub fn new(brush: &'a Brush, mark: Mark, reference: bool, arm: Arm, size: [u32;2]) -> Self {
+    pub fn new(brush: &'a Brush, mark: Mark, reference: bool, arm: Arm, size: [u32; 2]) -> Self {
         let dab = mark.dab;
         let primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index), arm, size);
         let secondary = brush
@@ -23,7 +23,11 @@ impl<'a> Head<'a> {
             .filter(|v| v.strength > 0.0)
             .map(|dual| {
                 let (s, c) = arm.basis(dab.angle);
-                let offset_x = if arm.reflected() { -dual.offset_x } else { dual.offset_x };
+                let offset_x = if arm.reflected() {
+                    -dual.offset_x
+                } else {
+                    dual.offset_x
+                };
                 let width = dab.radius * 2.0;
                 let second = Dab {
                     x: dab.x + width * (offset_x * c - dual.offset_y * s),
@@ -91,20 +95,33 @@ impl<'a> Head<'a> {
     /// Foreground color already includes the dynamics of this impression.
     /// Only a colored image tip can contribute different colors on the axis.
     /// Average exact ties so a mirrored image cannot win by draw order.
-    pub fn shared_source(&self,others:&[Self],x:f32,y:f32,peak:f32,ink:crate::Color)->crate::Color {
-        if !self.primary.tip.is_some_and(|v|v.colored()){return ink;}
-        let mut sum=[0u32;3];
-        let mut count=0;
-        for variant in std::iter::once(self).chain(others){
-            if variant.coverage(x,y)==peak{
-                let color=variant.source(x,y,ink);
-                for i in 0..3{sum[i]+=u32::from(color[i]);}
-                count+=1;
+    pub fn shared_source(
+        &self,
+        others: &[Self],
+        x: f32,
+        y: f32,
+        peak: f32,
+        ink: crate::Color,
+    ) -> crate::Color {
+        if !self.primary.tip.is_some_and(|v| v.colored()) {
+            return ink;
+        }
+        let mut sum = [0u32; 3];
+        let mut count = 0;
+        for variant in std::iter::once(self).chain(others) {
+            if variant.coverage(x, y) == peak {
+                let color = variant.source(x, y, ink);
+                for i in 0..3 {
+                    sum[i] += u32::from(color[i]);
+                }
+                count += 1;
             }
         }
-        let mut color=ink;
-        if count>0{
-            for i in 0..3{color[i]=((sum[i]+count/2)/count) as u16;}
+        let mut color = ink;
+        if count > 0 {
+            for i in 0..3 {
+                color[i] = ((sum[i] + count / 2) / count) as u16;
+            }
         }
         color
     }
@@ -362,7 +379,7 @@ struct Footprint<'a> {
 }
 
 impl<'a> Footprint<'a> {
-    fn new(dab: Dab, shape: TipShape, tip: Option<&'a Texture>, arm: Arm, size:[u32;2]) -> Self {
+    fn new(dab: Dab, shape: TipShape, tip: Option<&'a Texture>, arm: Arm, size: [u32; 2]) -> Self {
         let mut a = dab.radius;
         let mut b = dab.radius * dab.ratio;
         let mut shape = shape;
@@ -370,7 +387,7 @@ impl<'a> Footprint<'a> {
         let (sin, cos) = if shape == TipShape::Pixel && tip.is_none() {
             a = (2.0 * a).round().max(1.0) * 0.5;
             b = (2.0 * b).round().max(1.0) * 0.5;
-            center = arm.pixel_center(center,[a,b],size);
+            center = arm.pixel_center(center, [a, b], size);
             (0.0, 1.0)
         } else {
             arm.basis(dab.angle)
@@ -403,8 +420,8 @@ impl<'a> Footprint<'a> {
     }
 
     #[inline]
-    fn orient_u(&self,u:f32)->f32 {
-        if self.reflected {-u} else {u}
+    fn orient_u(&self, u: f32) -> f32 {
+        if self.reflected { -u } else { u }
     }
 
     #[inline]
@@ -453,7 +470,11 @@ impl<'a> Footprint<'a> {
         let base = self.area * ((end - d) / (end - start)).clamp(0.0, 1.0);
         match self.tip {
             Some(view) if base > 0.0 => {
-                base * view.sample(0.5 * (self.orient_u(u) + 1.0), 0.5 * (v + 1.0), Address::Clamp)
+                base * view.sample(
+                    0.5 * (self.orient_u(u) + 1.0),
+                    0.5 * (v + 1.0),
+                    Address::Clamp,
+                )
             }
             _ => base,
         }

@@ -338,7 +338,7 @@ impl Sheet {
     }
     fn record(&mut self, trace: Option<Trace>, replace: bool) {
         // The scratch log owns all earlier snapshots and replay data.
-        self.editor.set_history_limit(0,1);
+        self.editor.set_history_limit(0, 1);
         if !replace {
             self.cursor += 1;
         }
@@ -979,48 +979,55 @@ mod tests {
 
     #[test]
     fn studio_pen_coordinates_and_lift_are_isolated_from_document_and_colors() {
-        let mut desk=Desk::new(PathBuf::new(),false,None);
-        desk.size=[2560,1600];
-        desk.ppp=2.;
-        desk.catalogue.studio=true;
+        let mut desk = Desk::new(PathBuf::new(), false, None);
+        desk.size = [2560, 1600];
+        desk.ppp = 2.;
+        desk.catalogue.studio = true;
         for i in 1..=4 {
-            let _=desk.run(Duration::from_millis(i*16));
+            let _ = desk.run(Duration::from_millis(i * 16));
         }
-        let saved=desk.brush().clone();
-        let colors=(desk.color,desk.background);
-        let d=desk.catalogue.draft.as_mut().unwrap();
-        d.value.brush.size=93.;
-        d.value.brush.pressure_smoothing=0.9;
-        desk.catalogue.preview.trial.rgb=[43,61,9];
-        let (bounds,visible,_)=desk.catalogue.preview.surface.unwrap();
-        let center=visible.center();
-        assert!(visible.height()>60.);
-        for (i,(phase,pressure)) in [(Phase::Down,0.12),(Phase::Move,0.8),(Phase::Up,0.)].into_iter().enumerate(){
-            let pos=center+vec2(i as f32*8.,0.);
+        let saved = desk.brush().clone();
+        let colors = (desk.color, desk.background);
+        let d = desk.catalogue.draft.as_mut().unwrap();
+        d.value.brush.size = 93.;
+        d.value.brush.pressure_smoothing = 0.9;
+        desk.catalogue.preview.trial.rgb = [43, 61, 9];
+        let (bounds, visible, _) = desk.catalogue.preview.surface.unwrap();
+        let center = visible.center();
+        assert!(visible.height() > 60.);
+        for (i, (phase, pressure)) in [(Phase::Down, 0.12), (Phase::Move, 0.8), (Phase::Up, 0.)]
+            .into_iter()
+            .enumerate()
+        {
+            let pos = center + vec2(i as f32 * 8., 0.);
             desk.pointer(Pointer {
-                phase,pressure,
-                source:Source::Pen,
-                id:31,
-                x:pos.x*2.,y:pos.y*2.,
-                time_us:1000+8000*i as u64,
-                tilt_x:0.35,tilt_y:0.1,azimuth:0.19,
-                buttons:if phase==Phase::Up{0}else{1},
+                phase,
+                pressure,
+                source: Source::Pen,
+                id: 31,
+                x: pos.x * 2.,
+                y: pos.y * 2.,
+                time_us: 1000 + 8000 * i as u64,
+                tilt_x: 0.35,
+                tilt_y: 0.1,
+                azimuth: 0.19,
+                buttons: if phase == Phase::Up { 0 } else { 1 },
             });
         }
-        let sheet=desk.catalogue.preview.sheet.as_ref().unwrap();
-        assert_eq!(sheet.cursor,1);
-        let samples=&sheet.history[1].trace.as_ref().unwrap().samples;
-        assert_eq!(samples.len(),3);
-        let expected=(center.x+16.-bounds.left())*W as f32/bounds.width();
-        assert!((samples[2].x-expected).abs()<0.01);
-        assert_eq!(samples[2].pressure,desk.controls.pressure(0.8));
-        assert_eq!(samples[2].tilt_x,0.35);
-        assert_eq!(samples[2].time_us,17000);
+        let sheet = desk.catalogue.preview.sheet.as_ref().unwrap();
+        assert_eq!(sheet.cursor, 1);
+        let samples = &sheet.history[1].trace.as_ref().unwrap().samples;
+        assert_eq!(samples.len(), 3);
+        let expected = (center.x + 16. - bounds.left()) * W as f32 / bounds.width();
+        assert!((samples[2].x - expected).abs() < 0.01);
+        assert_eq!(samples[2].pressure, desk.controls.pressure(0.8));
+        assert_eq!(samples[2].tilt_x, 0.35);
+        assert_eq!(samples[2].time_us, 17000);
         assert!(!desk.editor.unsaved());
         desk.event(crate::Event::Back);
-        let _=desk.run(Duration::from_millis(90));
+        let _ = desk.run(Duration::from_millis(90));
         assert!(desk.catalogue.draft.is_none());
-        assert_eq!(desk.brush(),&saved);
-        assert_eq!((desk.color,desk.background),colors);
+        assert_eq!(desk.brush(), &saved);
+        assert_eq!((desk.color, desk.background), colors);
     }
 }

@@ -132,74 +132,79 @@ fn flip(path: &Path, position: u64) {
 }
 
 #[test]
-fn sparse_preview_preserves_masks_clip_groups_and_dissolve_in_source_space(){
-    let ctx=Context::standalone();
-    let mut d=scene();
-    d.layers[0].visible=true;
-    d.layers[0].mask_enabled=true;
-    d.layers[0].mask_default=47231;
-    let mut clipped=Layer::empty(3,"剪贴");
-    clipped.clip=true;
-    clipped.blend=Blend::Dissolve;
-    clipped.opacity=49203;
-    for y in 0..d.height{
-        for x in 0..d.width{
-            if x%5!=1||y%3==0{
-                d.layers[0].pixels.row_mut(x,y,d.width)[0]=[159,48136,1309,53211];
-                clipped.pixels.row_mut(x,y,d.width)[0]=[62001,2804,777,58432];
+fn sparse_preview_preserves_masks_clip_groups_and_dissolve_in_source_space() {
+    let ctx = Context::standalone();
+    let mut d = scene();
+    d.layers[0].visible = true;
+    d.layers[0].mask_enabled = true;
+    d.layers[0].mask_default = 47231;
+    let mut clipped = Layer::empty(3, "剪贴");
+    clipped.clip = true;
+    clipped.blend = Blend::Dissolve;
+    clipped.opacity = 49203;
+    for y in 0..d.height {
+        for x in 0..d.width {
+            if x % 5 != 1 || y % 3 == 0 {
+                d.layers[0].pixels.row_mut(x, y, d.width)[0] = [159, 48136, 1309, 53211];
+                clipped.pixels.row_mut(x, y, d.width)[0] = [62001, 2804, 777, 58432];
             }
-            if x<128{
-                d.layers[1].mask.as_mut().unwrap().row_mut(x,y,d.width)[0]=[0,0,0,11500];
+            if x < 128 {
+                d.layers[1].mask.as_mut().unwrap().row_mut(x, y, d.width)[0] = [0, 0, 0, 11500];
             }
         }
     }
     d.layers.push(clipped);
     d.validate().unwrap();
-    let bytes=encode(&d,13,&ctx).unwrap();
-    let mut reader=Reader::new(Cursor::new(bytes)).unwrap();
-    for edge in [1,47,129,256,1920]{
-        let ([width,height],out)=reader.preview_pixels(edge,8<<20,&ctx).unwrap();
-        assert_eq!(width,edge.min(d.width));
-        assert_eq!(out.len(),(width*height*4) as usize);
-        for y in 0..height{
-            for x in 0..width{
-                let sx=(x*2+1)*d.width/(2*width);
-                let sy=(y*2+1)*d.height/(2*height);
-                let at=(4*(y*width+x)) as usize;
-                let pixel=mousedraw_canvas::rgba8(mousedraw_canvas::sample(&d,sx,sy,true));
-                assert_eq!(&out[at..at+4],&pixel);
+    let bytes = encode(&d, 13, &ctx).unwrap();
+    let mut reader = Reader::new(Cursor::new(bytes)).unwrap();
+    for edge in [1, 47, 129, 256, 1920] {
+        let ([width, height], out) = reader.preview_pixels(edge, 8 << 20, &ctx).unwrap();
+        assert_eq!(width, edge.min(d.width));
+        assert_eq!(out.len(), (width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let sx = (x * 2 + 1) * d.width / (2 * width);
+                let sy = (y * 2 + 1) * d.height / (2 * height);
+                let at = (4 * (y * width + x)) as usize;
+                let pixel = mousedraw_canvas::rgba8(mousedraw_canvas::sample(&d, sx, sy, true));
+                assert_eq!(&out[at..at + 4], &pixel);
             }
         }
     }
-    assert!(reader.preview_pixels(1920,128,&ctx).is_err());
-    assert!(reader.preview_pixels(0,8<<20,&ctx).is_err());
-    assert_same(&d,&reader.document(16<<20,&ctx).unwrap());
+    assert!(reader.preview_pixels(1920, 128, &ctx).is_err());
+    assert!(reader.preview_pixels(0, 8 << 20, &ctx).is_err());
+    assert_same(&d, &reader.document(16 << 20, &ctx).unwrap());
 }
 
 #[test]
-fn preview_skips_large_extension_planes_and_never_replaces_editor_data(){
-    let ctx=Context::standalone();
-    let mut d=Document::new(8192,4096,Depth::Sixteen).unwrap();
-    d.paper=None;
-    let [x,y]=[4100,2052];
-    let original=[34667,307,16433,40175];
-    d.active_mut().pixels.row_mut(x,y,8192)[0]=original;
-    let mut extra=Tiles::default();
-    let tile=d.active_layer().pixels.tile([32,16]).unwrap().clone();
-    for i in 0..320{extra.set([i%64,i/64],Some(tile.clone()));}
-    d.planes.insert("large".into(),extra);
-    let bytes=encode(&d,9,&ctx).unwrap();
-    let mut reader=Reader::new(Cursor::new(bytes)).unwrap();
-    let budget=12<<20;
-    assert!(reader.document(budget,&ctx).is_err());
-    let (size,rgba)=reader.preview_pixels(1024,budget,&ctx).unwrap();
-    assert_eq!(size,[1024,512]);
-    assert_eq!(&rgba[0..4],&[0;4]);
-    let offset=4*(256*1024+512);
-    let source=mousedraw_canvas::sample(&d,4100,2052,true);
-    assert_eq!(&rgba[offset..offset+4],&mousedraw_canvas::rgba8(source));
-    let real=reader.read_tile(d.active,false,[32,16],&ctx).unwrap().unwrap();
-    assert_eq!(real.pixels()[4*128+4],original);
+fn preview_skips_large_extension_planes_and_never_replaces_editor_data() {
+    let ctx = Context::standalone();
+    let mut d = Document::new(8192, 4096, Depth::Sixteen).unwrap();
+    d.paper = None;
+    let [x, y] = [4100, 2052];
+    let original = [34667, 307, 16433, 40175];
+    d.active_mut().pixels.row_mut(x, y, 8192)[0] = original;
+    let mut extra = Tiles::default();
+    let tile = d.active_layer().pixels.tile([32, 16]).unwrap().clone();
+    for i in 0..320 {
+        extra.set([i % 64, i / 64], Some(tile.clone()));
+    }
+    d.planes.insert("large".into(), extra);
+    let bytes = encode(&d, 9, &ctx).unwrap();
+    let mut reader = Reader::new(Cursor::new(bytes)).unwrap();
+    let budget = 12 << 20;
+    assert!(reader.document(budget, &ctx).is_err());
+    let (size, rgba) = reader.preview_pixels(1024, budget, &ctx).unwrap();
+    assert_eq!(size, [1024, 512]);
+    assert_eq!(&rgba[0..4], &[0; 4]);
+    let offset = 4 * (256 * 1024 + 512);
+    let source = mousedraw_canvas::sample(&d, 4100, 2052, true);
+    assert_eq!(&rgba[offset..offset + 4], &mousedraw_canvas::rgba8(source));
+    let real = reader
+        .read_tile(d.active, false, [32, 16], &ctx)
+        .unwrap()
+        .unwrap();
+    assert_eq!(real.pixels()[4 * 128 + 4], original);
 }
 
 #[test]

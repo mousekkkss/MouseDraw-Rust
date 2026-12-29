@@ -35,7 +35,13 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
     }
     let mut reader = Reader {
         images,
-        file, budget, ctx, repair, warnings: Vec::new(), losses: 0, intact: 0,
+        file,
+        budget,
+        ctx,
+        repair,
+        warnings: Vec::new(),
+        losses: 0,
+        intact: 0,
     };
     let attachments = reader.attachments(&dir, &kinds)?;
     let raster_only = attachments.is_none();
@@ -51,7 +57,10 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
         return Err("所有图层的原图块均已损坏，目录无法还原像素".into());
     }
     if reader.losses != 0 {
-        reader.warnings.push(format!("修复副本共有 {} 个受损区域或附件，原件未修改", reader.losses));
+        reader.warnings.push(format!(
+            "修复副本共有 {} 个受损区域或附件，原件未修改",
+            reader.losses
+        ));
     }
     let current = reader.file.metadata().map_err(io)?;
     if current.len() != original.len() || current.modified().ok() != original.modified().ok() {
@@ -59,7 +68,12 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
     }
     ctx.checkpoint()?;
     let result = manifest::build(
-        dir, planes, attachments.unwrap_or_default(), reader.warnings, raster_only, &mut reader.budget,
+        dir,
+        planes,
+        attachments.unwrap_or_default(),
+        reader.warnings,
+        raster_only,
+        &mut reader.budget,
     )?;
     ctx.checkpoint()?;
     Ok(result)
@@ -80,7 +94,11 @@ fn raw(file: &mut File, block: &Block) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(block.offset)).map_err(io)?;
     let mut bytes = vec![0; block.size];
     file.read_exact(&mut bytes).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::UnexpectedEof { PAYLOAD.to_string() } else { io(e) }
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            PAYLOAD.to_string()
+        } else {
+            io(e)
+        }
     })?;
     if hash(&bytes) != block.digest {
         return Err(PAYLOAD.into());
@@ -139,7 +157,9 @@ impl Reader<'_> {
             }
         }
         if damaged {
-            self.warnings.push("附件损坏，已生成仅含原图、蒙版和分组的副本，未保留扩展效果、附件和通道".into());
+            self.warnings.push(
+                "附件损坏，已生成仅含原图、蒙版和分组的副本，未保留扩展效果、附件和通道".into(),
+            );
             Ok(None)
         } else {
             Ok(Some(values))
@@ -155,7 +175,14 @@ impl Reader<'_> {
         }
     }
 
-    fn pages(&mut self, dir: &Directory, high: usize, low: Option<usize>, w: usize, h: usize) -> Result<Cached> {
+    fn pages(
+        &mut self,
+        dir: &Directory,
+        high: usize,
+        low: Option<usize>,
+        w: usize,
+        h: usize,
+    ) -> Result<Cached> {
         self.budget.need(w * h * 16 + 8)?;
         let Some(top) = self.piece(&dir.blocks[high], w, h)? else {
             return Ok((Pages::default(), Some(Loss::High)));
@@ -193,7 +220,8 @@ impl Reader<'_> {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
                         self.budget.spend(192)?;
-                        let data = self.pages(dir, high, low, w, h)
+                        let data = self
+                            .pages(dir, high, low, w, h)
                             .map_err(|e| format!("{name}，面 {i}，像素 ({x}, {y})，{e}"))?;
                         e.insert(data)
                     }
@@ -220,7 +248,10 @@ impl Reader<'_> {
         let mut planes = Vec::with_capacity(labels.len());
         for (i, (block, name)) in dir.blocks.iter().zip(labels).enumerate() {
             self.ctx.checkpoint()?;
-            let scratch = block.size.saturating_add(width * height * 12).saturating_add(1 << 20);
+            let scratch = block
+                .size
+                .saturating_add(width * height * 12)
+                .saturating_add(1 << 20);
             self.budget.need(scratch)?;
             let image = raw(&mut self.file, block).and_then(|bytes| png(bytes, width, height));
             let image = match image {
@@ -241,7 +272,9 @@ impl Reader<'_> {
                 for x in (0..width).step_by(SIDE) {
                     self.ctx.checkpoint()?;
                     let pages = Pages::pixels(
-                        (width - x).min(SIDE), (height - y).min(SIDE), &mut self.budget,
+                        (width - x).min(SIDE),
+                        (height - y).min(SIDE),
+                        &mut self.budget,
                         |dx, dy| rgba16(image.get_pixel((x + dx) as u32, (y + dy) as u32).0),
                     )?;
                     pages.put(&mut tiles, x / SIDE, y / SIDE, &mut self.budget)?;
@@ -255,8 +288,10 @@ impl Reader<'_> {
 }
 
 fn png(bytes: Vec<u8>, w: usize, h: usize) -> Result<image::RgbaImage> {
-    if bytes.get(..8) != Some(b"\x89PNG\r\n\x1a\n") || bytes.len() < 33
-        || bytes[24] > 8 || bytes[16..20] != (w as u32).to_be_bytes()
+    if bytes.get(..8) != Some(b"\x89PNG\r\n\x1a\n")
+        || bytes.len() < 33
+        || bytes[24] > 8
+        || bytes[16..20] != (w as u32).to_be_bytes()
         || bytes[20..24] != (h as u32).to_be_bytes()
     {
         return Err(PAYLOAD.into());

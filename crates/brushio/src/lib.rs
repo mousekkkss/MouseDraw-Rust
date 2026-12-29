@@ -215,18 +215,22 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String> {
 /// layer reader without interpreting tool settings or reducing RGB to a mask.
 pub fn layer_image(data: &[u8], reservation: usize) -> Result<mousedraw_ink::Texture, String> {
     let mut limits = Budget::material_file(data.len(), reservation)?;
-    csp::layer_image(data, &mut limits).map_err(|p|p.message().to_owned())
+    csp::layer_image(data, &mut limits).map_err(|p| p.message().to_owned())
 }
 
 /// Read just the formats supported by the material picker. No external paths
 /// are consulted when resolving the textures in a local tool.
 pub fn tool_images(name: &str, data: &[u8], reservation: usize) -> Result<Vec<Preset>, String> {
-    let ext = name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let ext = name
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if !matches!(ext.as_str(), "sut" | "tool" | "sutg") {
         return Err("请选择可读的子工具文件".into());
     }
     let mut limits = Budget::material_file(data.len(), reservation)?;
-    decode(name, data, &mut limits).map_err(|p|p.message().to_owned())
+    decode(name, data, &mut limits).map_err(|p| p.message().to_owned())
 }
 
 fn decode(name: &str, bytes: &[u8], budget: &mut Budget) -> Parse<Vec<Preset>> {

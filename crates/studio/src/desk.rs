@@ -18,9 +18,9 @@ pub struct Desk {
     pub gpu_enabled: bool,
     pub resources: crate::resources::Resources,
     pub shell: crate::shell::Shell,
-    pub shortcuts:crate::shortcuts::Shortcuts,
-    pub gallery:crate::gallery::Gallery,
-    pub materials:crate::materials::Shelf,
+    pub shortcuts: crate::shortcuts::Shortcuts,
+    pub gallery: crate::gallery::Gallery,
+    pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
     pub lan: crate::lan::Lan,
     pub raw: RawInput,
@@ -94,12 +94,12 @@ impl Desk {
             let w = wake.clone();
             pool.on_completion(std::sync::Arc::new(move || w.notify()));
         }
-        let mut gallery=crate::gallery::Gallery::default();
-        gallery.open=data.is_absolute();
+        let mut gallery = crate::gallery::Gallery::default();
+        gallery.open = data.is_absolute();
         let mut desk = Self {
             gallery,
-            shortcuts:crate::shortcuts::Shortcuts::new(&data),
-            materials:crate::materials::Shelf::new(&data),
+            shortcuts: crate::shortcuts::Shortcuts::new(&data),
+            materials: crate::materials::Shelf::new(&data),
             wake: wake.clone(),
             context: Context::default(),
             fonts,
@@ -157,8 +157,8 @@ impl Desk {
         self.projects.tabs_ui.release_textures();
         self.gallery.release_textures();
         self.materials.reset_graphics();
-        self.shell.cursor=None;
-        self.shell.hot=None;
+        self.shell.cursor = None;
+        self.shell.hot = None;
         self.catalogue.reset_graphics();
         self.dock.release_textures();
         self.projection = Projection::default();
@@ -208,7 +208,9 @@ impl Desk {
             Event::Scroll { x, y, dx, dy } => {
                 let pos = egui::pos2(x / self.ppp, y / self.ppp);
                 if self.in_canvas(pos) && !self.editor.drawing() {
-                    if self.shortcut_wheel(pos,dx,dy){return;}
+                    if self.shortcut_wheel(pos, dx, dy) {
+                        return;
+                    }
                     self.timing.transform();
                     let delta = dy.clamp(-250., 250.);
                     if self.raw.modifiers.alt {
@@ -243,10 +245,14 @@ impl Desk {
             }
             Event::Pairing(text) => self.lan.pairing(text),
             Event::Close => self.prompt_close(true),
-            Event::WindowState {custom,maximized,fullscreen} => {
-                self.shell.custom_window=custom;
-                self.shell.maximized=maximized;
-                self.shell.fullscreen=fullscreen;
+            Event::WindowState {
+                custom,
+                maximized,
+                fullscreen,
+            } => {
+                self.shell.custom_window = custom;
+                self.shell.maximized = maximized;
+                self.shell.fullscreen = fullscreen;
             }
             Event::Focus(f) => {
                 self.raw.focused = f;
@@ -290,7 +296,9 @@ impl Desk {
             }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
-                if self.cancel_adjust() || self.cancel_swatch() || self.shortcut_back(){return;}
+                if self.cancel_adjust() || self.cancel_swatch() || self.shortcut_back() {
+                    return;
+                }
                 if self.input.contact.is_some() {
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
@@ -311,7 +319,7 @@ impl Desk {
                 } else if self.shell.dismiss() || self.materials.back() || self.gallery_back() {
                     self.context.request_repaint();
                 } else if self.focus {
-                    self.focus=false;
+                    self.focus = false;
                 } else if self.android && !self.gallery.open && self.data.is_absolute() {
                     self.show_gallery();
                 } else {
@@ -319,15 +327,23 @@ impl Desk {
                 }
             }
             Event::Status(msg) => self.message = msg,
-            Event::Open(path) if self.gallery.choosing_organization()=>{self.gallery.organization_path(Some(path));}
+            Event::Open(path) if self.gallery.choosing_organization() => {
+                self.gallery.organization_path(Some(path));
+            }
             Event::Open(path) if self.lan.awaits_path() => self.lan.selected_path(path),
-            Event::Open(path) if self.shortcuts.importing()=>{self.shortcut_file(Some(&path));}
-            Event::SavePath(path) if self.shortcuts.exporting()=>{self.shortcut_file(path.as_deref());}
-            Event::Open(path) if self.dock.importing()=>self.dock.color_file(Some(path)),
-            Event::SavePath(path) if self.dock.exporting()=>self.dock.color_file(path),
-            Event::OpenCancelled if self.dock.importing()||self.dock.exporting()=>self.dock.color_file(None),
-            Event::Open(path) if self.materials.accepts(&path)=>self.material_opened(path),
-            Event::SavePath(path) if self.materials.exporting()=>self.material_destination(path),
+            Event::Open(path) if self.shortcuts.importing() => {
+                self.shortcut_file(Some(&path));
+            }
+            Event::SavePath(path) if self.shortcuts.exporting() => {
+                self.shortcut_file(path.as_deref());
+            }
+            Event::Open(path) if self.dock.importing() => self.dock.color_file(Some(path)),
+            Event::SavePath(path) if self.dock.exporting() => self.dock.color_file(path),
+            Event::OpenCancelled if self.dock.importing() || self.dock.exporting() => {
+                self.dock.color_file(None)
+            }
+            Event::Open(path) if self.materials.accepts(&path) => self.material_opened(path),
+            Event::SavePath(path) if self.materials.exporting() => self.material_destination(path),
             Event::Open(path) if self.catalogue.migration_next => self.catalogue.migrate(path),
             Event::Open(path)
                 if self.catalogue.import_next || crate::brushes::brush_extension(&path) =>
@@ -337,13 +353,17 @@ impl Desk {
             Event::SavePath(path) if self.catalogue.exporting() => self.catalogue.export_to(path),
             Event::Open(path) => self.file_opened(path),
             Event::SavePath(path) => {
-                if !self.gallery.export_path(path.clone()){self.project_destination(path);}
+                if !self.gallery.export_path(path.clone()) {
+                    self.project_destination(path);
+                }
             }
             Event::OpenCancelled => {
                 self.gallery.organization_path(None);
                 self.materials.cancel_picker();
                 self.gallery.export_path(None);
-                if self.shortcuts.importing() || self.shortcuts.exporting(){self.shortcut_file(None);}
+                if self.shortcuts.importing() || self.shortcuts.exporting() {
+                    self.shortcut_file(None);
+                }
                 self.lan.cancel_picker();
                 self.projects.select_root = false;
                 self.projects.launch = None;
@@ -414,7 +434,9 @@ impl Desk {
         let input = ctx.wants_keyboard_input();
         if !self.android && self.shell.cursor != Some(out.platform_output.cursor_icon) {
             self.shell.cursor = Some(out.platform_output.cursor_icon);
-            self.requests.push(Request::Window(crate::WindowOp::Cursor(out.platform_output.cursor_icon)));
+            self.requests.push(Request::Window(crate::WindowOp::Cursor(
+                out.platform_output.cursor_icon,
+            )));
         }
         if input != self.keyboard {
             self.requests.push(Request::Keyboard(input));

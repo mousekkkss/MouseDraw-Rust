@@ -9,7 +9,10 @@ fn older_profiles_are_plain_and_arm_counts_are_bounded() {
         b = b.normalized();
         assert_eq!(b.symmetry, Symmetry::Radial(n));
         let data = serde_json::to_vec(&b).unwrap();
-        assert_eq!(serde_json::from_slice::<Brush>(&data).unwrap().symmetry, b.symmetry);
+        assert_eq!(
+            serde_json::from_slice::<Brush>(&data).unwrap().symmetry,
+            b.symmetry
+        );
     }
 }
 
@@ -27,7 +30,10 @@ fn center_does_not_recharge_flow_and_axis_motion_is_one_pen() {
     assert!(plain.at(41, 21)[3] > 0);
     for symmetry in [Symmetry::X, Symmetry::Y, Symmetry::XY, Symmetry::Radial(24)] {
         let mut mirrored = Grid::blank(8);
-        let brush = Brush { symmetry, ..pen.clone() };
+        let brush = Brush {
+            symmetry,
+            ..pen.clone()
+        };
         let dabs = run(&mut mirrored, Tool::Brush, brush, &[center]);
         assert_eq!(dabs.len(), 1);
         assert_eq!(plain.pixels, mirrored.pixels);
@@ -37,7 +43,15 @@ fn center_does_not_recharge_flow_and_axis_motion_is_one_pen() {
     let mut b = Grid::blank(11);
     let path = [point(41.5, 2.5), point(41.5, 38.5)];
     run(&mut a, Tool::Brush, pen.clone(), &path);
-    run(&mut b, Tool::Brush, Brush { symmetry: Symmetry::X, ..pen }, &path);
+    run(
+        &mut b,
+        Tool::Brush,
+        Brush {
+            symmetry: Symmetry::X,
+            ..pen
+        },
+        &path,
+    );
     assert_eq!(a.pixels, b.pixels);
 }
 
@@ -63,17 +77,22 @@ fn quarter_turns_use_the_document_center_even_when_the_source_is_outside() {
 
 #[test]
 fn mirrored_tips_reverse_color_coordinates_orientation_and_secondary_offset() {
-    let pixels = (1..=12_u16).map(|i| [i * 4100, 61023 - i * 3600, i, i * 4900]).collect();
+    let pixels = (1..=12_u16)
+        .map(|i| [i * 4100, 61023 - i * 3600, i, i * 4900])
+        .collect();
     let tip = Texture::colored(4, 3, pixels).unwrap();
-    for dual in [None, Some(DualTip {
-        offset_x: 0.25,
-        offset_y: -0.125,
-        angle: 0.45,
-        ..DualTip::default()
-    })] {
+    for dual in [
+        None,
+        Some(DualTip {
+            offset_x: 0.25,
+            offset_y: -0.125,
+            angle: 0.45,
+            ..DualTip::default()
+        }),
+    ] {
         let pen = Brush {
             size: 16.,
-            angle: if dual.is_some() {0.} else {0.39},
+            angle: if dual.is_some() { 0. } else { 0.39 },
             ratio: 0.74,
             tip: Some(tip.clone()),
             dual,
@@ -85,8 +104,8 @@ fn mirrored_tips_reverse_color_coordinates_orientation_and_secondary_offset() {
         assert!(grid.writes > 0);
         for y in 0..H {
             for x in 0..W {
-                assert_eq!(grid.at(x, y), grid.at(W-1-x, y));
-                assert_eq!(grid.at(x, y), grid.at(x, H-1-y));
+                assert_eq!(grid.at(x, y), grid.at(W - 1 - x, y));
+                assert_eq!(grid.at(x, y), grid.at(x, H - 1 - y));
             }
         }
     }
@@ -109,7 +128,7 @@ fn axis_aligned_colored_ties_have_no_order_bias_or_extra_alpha() {
     assert!(pixel[0].abs_diff(pixel[2]) <= 1);
     assert_eq!(pixel[3], 16384);
     for x in 0..W {
-        assert_eq!(grid.at(x, 16), grid.at(W-1-x, 16));
+        assert_eq!(grid.at(x, 16), grid.at(W - 1 - x, 16));
     }
 }
 
@@ -120,7 +139,7 @@ fn each_smudge_arm_drags_its_own_source_in_its_own_direction() {
         grid.mask_paint = mask_paint;
         for (i, px) in grid.pixels.iter_mut().enumerate() {
             let x = (i % W) as u16;
-            *px = [x, 320, 2481, if mask_paint {x*600} else {65535}];
+            *px = [x, 320, 2481, if mask_paint { x * 600 } else { 65535 }];
         }
         let brush = Brush {
             size: 12.,
@@ -130,7 +149,12 @@ fn each_smudge_arm_drags_its_own_source_in_its_own_direction() {
             symmetry: Symmetry::X,
             ..Brush::default()
         };
-        run(&mut grid, Tool::Smudge, brush, &[point(19.5, 21.5), point(22.5, 21.5)]);
+        run(
+            &mut grid,
+            Tool::Smudge,
+            brush,
+            &[point(19.5, 21.5), point(22.5, 21.5)],
+        );
         let left = grid.at(22, 21);
         let right = grid.at(W - 1 - 22, 21);
         if mask_paint {
@@ -145,16 +169,24 @@ fn each_smudge_arm_drags_its_own_source_in_its_own_direction() {
 
 #[test]
 fn every_eraser_arm_respects_the_local_selection_on_pixels_and_masks() {
-    let pen = Brush { size: 6., symmetry: Symmetry::XY, ..Brush::default() };
+    let pen = Brush {
+        size: 6.,
+        symmetry: Symmetry::XY,
+        ..Brush::default()
+    };
     for mask_paint in [false, true] {
         let mut grid = Grid::blank(5);
         grid.mask_paint = mask_paint;
         grid.pixels.fill(INK);
-        grid.mask = Some((0..W*H).map(|i| if i%W > W/2 {65535} else {0}).collect());
+        grid.mask = Some(
+            (0..W * H)
+                .map(|i| if i % W > W / 2 { 65535 } else { 0 })
+                .collect(),
+        );
         run(&mut grid, Tool::Eraser, pen.clone(), &[point(12.5, 10.5)]);
-        for y in [10, H-1-10] {
+        for y in [10, H - 1 - 10] {
             assert_eq!(grid.at(12, y), INK);
-            assert_eq!(grid.at(W-1-12, y)[3], 0);
+            assert_eq!(grid.at(W - 1 - 12, y)[3], 0);
         }
     }
     let mut clear = Grid::blank(5);
@@ -172,7 +204,12 @@ fn mirrored_pressure_and_real_lift_match_the_scalar_reference_across_spans() {
     ];
     let up = InkPoint::new(72.3, 27.2, 0., 35000);
     for pen in [
-        Brush { size: 21., hardness: 1., symmetry: Symmetry::XY, ..Brush::default() },
+        Brush {
+            size: 21.,
+            hardness: 1.,
+            symmetry: Symmetry::XY,
+            ..Brush::default()
+        },
         Brush {
             size: 9.25,
             shape: TipShape::Rectangle,
@@ -183,9 +220,12 @@ fn mirrored_pressure_and_real_lift_match_the_scalar_reference_across_spans() {
             pressure_smoothing: 0.38,
             symmetry: Symmetry::Radial(7),
             ..Brush::default()
-        }
+        },
     ] {
-        let pen = Brush { taper_end: 12., ..pen };
+        let pen = Brush {
+            taper_end: 12.,
+            ..pen
+        };
         let mut fast = Stroke::new(pen.clone(), Tool::Brush, INK, 71);
         let mut slow = Stroke::new(pen, Tool::Brush, INK, 71).scalar_reference();
         let mut a = Grid::blank(5);

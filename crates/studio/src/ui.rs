@@ -1,11 +1,12 @@
 //! Shared native workbench. Only the occupied bounds of an overlay receive input.
+pub(crate) mod adjust;
 mod desktop;
 mod touch;
-pub(crate) mod adjust;
 use crate::{
-    Request,shell::Mode,
+    Request,
     desk::{Desk, slot},
     dock::chrome::*,
+    shell::Mode,
     widgets::*,
 };
 use egui::{
@@ -74,14 +75,26 @@ impl Desk {
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let doc = self.editor.doc();
-            ui.spacing_mut().item_spacing.x = if ui.available_width()<840.{1.}else{5.};
+            ui.spacing_mut().item_spacing.x = if ui.available_width() < 840. { 1. } else { 5. };
             let sub = color(ui).sub;
             let depth = if doc.depth == Depth::Eight { 8 } else { 16 };
-            ui.label(RichText::new(format!("{} × {} px", doc.width, doc.height)).size(12.).color(sub));
+            ui.label(
+                RichText::new(format!("{} × {} px", doc.width, doc.height))
+                    .size(12.)
+                    .color(sub),
+            );
             sep(ui, 13.);
-            ui.label(RichText::new(format!("{:.0} DPI", doc.dpi)).size(12.).color(sub));
+            ui.label(
+                RichText::new(format!("{:.0} DPI", doc.dpi))
+                    .size(12.)
+                    .color(sub),
+            );
             sep(ui, 13.);
-            ui.label(RichText::new(format!("RGB／{depth} 位")).size(12.).color(sub));
+            ui.label(
+                RichText::new(format!("RGB／{depth} 位"))
+                    .size(12.)
+                    .color(sub),
+            );
             sep(ui, 13.);
             if self.message.is_empty() {
                 ui.label(
@@ -95,7 +108,8 @@ impl Desk {
             } else {
                 ui.add_sized(
                     [(ui.available_width() - 394.).clamp(100., 460.), 25.],
-                    egui::Label::new(RichText::new(&self.message).color(color(ui).accent)).truncate(),
+                    egui::Label::new(RichText::new(&self.message).color(color(ui).accent))
+                        .truncate(),
                 )
                 .on_hover_text(&self.message);
             }
@@ -143,111 +157,260 @@ impl Desk {
         });
     }
 
-    fn back_to_library(&mut self,ui:&mut Ui,r:Rect,pad:bool){
-        let c=color(ui);
-        let response=ui.interact(r,ui.id().with("gallery"),Sense::click()).on_hover_text("返回工程库");
-        if response.hovered() {ui.painter().rect_filled(r,5.,c.hover);}
-        let y=r.center().y;
-        glyph(ui,cell(r.left(),y-9.,14.,18.),Icon::ChevronLeft,14.,c.sub);
-        brand(ui,cell(r.left()+17.,y-14.,28.,28.));
-        if r.width()>53.{
-            label(ui,cell(r.left()+48.,y-14.,r.width()-48.,28.),if pad{"图库"}else{"库浏览"},if pad{15.}else{13.},if pad {c.text}else{c.sub});
+    fn back_to_library(&mut self, ui: &mut Ui, r: Rect, pad: bool) {
+        let c = color(ui);
+        let response = ui
+            .interact(r, ui.id().with("gallery"), Sense::click())
+            .on_hover_text("返回工程库");
+        if response.hovered() {
+            ui.painter().rect_filled(r, 5., c.hover);
         }
-        if response.clicked(){self.show_gallery();}
-    }
-    fn project_title(&mut self,ui:&mut Ui,space:Rect,pad:bool) {
-        let c=color(ui);
-        let title=&self.projects.current.title;
-        let state=self.projects.current.status(self.editor.unsaved());
-        let len=|s:&str|s.chars().take(48).map(|c|if c.is_ascii(){7.}else{14.}).sum::<f32>();
-        let end=if pad{22.}else{8.};
-        let state_w=if space.width()>114.{len(state).min(88.)+10.}else{0.};
-        let used=(len(title)+state_w+end+11.).min(space.width().max(0.));
-        let r=Rect::from_center_size(space.center(),vec2(used,space.height()));
-        if r.width()>50.{
-            let text=cell(r.left()+4.,r.top(),used-state_w-end-4.,r.height());
-            label(ui,text,title,13.,c.text);
-            if state_w>0.{label(ui,cell(text.right()+6.,r.top(),state_w-6.,r.height()),state,11.5,c.sub);}
-            if pad{glyph(ui,cell(r.right()-20.,r.top(),16.,r.height()),Icon::ChevronDown,11.,c.sub);}
-            let hit=ui.interact(r,ui.id().with("project-tabs"),Sense::click_and_drag()).on_hover_text(title);
-            if hit.clicked(){self.projects.manage=true;}
-            if hit.drag_started()&&self.shell.window_width()>0.{self.interrupt();self.requests.push(Request::Window(crate::WindowOp::StartDrag));}
+        let y = r.center().y;
+        glyph(
+            ui,
+            cell(r.left(), y - 9., 14., 18.),
+            Icon::ChevronLeft,
+            14.,
+            c.sub,
+        );
+        brand(ui, cell(r.left() + 17., y - 14., 28., 28.));
+        if r.width() > 53. {
+            label(
+                ui,
+                cell(r.left() + 48., y - 14., r.width() - 48., 28.),
+                if pad { "图库" } else { "库浏览" },
+                if pad { 15. } else { 13. },
+                if pad { c.text } else { c.sub },
+            );
         }
-    }
-    fn undo_icon(&mut self,ui:&Ui,r:Rect,redo:bool,side:f32){
-        let key=self.projects.current.key;
-        let c=color(ui);
-        let ready=self.lan.history(key,redo).unwrap_or_else(||if redo{self.editor.can_redo()}else{self.editor.can_undo()||self.editor.drawing()});
-        let response=ui.interact(r,ui.id().with(("history-step",redo)),if ready {Sense::click()}else{Sense::hover()});
-        if response.hovered()&&ready {ui.painter().rect_filled(r,5.,c.hover);}
-        glyph(ui,r,if redo{Icon::Redo2}else{Icon::Undo2},side,if ready{c.text}else{c.sub.gamma_multiply(0.39)});
-        if response.on_hover_text(if redo{"重做"}else{"撤销"}).clicked()&&ready{
-            if redo {self.redo();}else{self.undo();}
+        if response.clicked() {
+            self.show_gallery();
         }
     }
-    fn symmetry(&mut self,ui:&mut Ui){
+    fn project_title(&mut self, ui: &mut Ui, space: Rect, pad: bool) {
+        let c = color(ui);
+        let title = &self.projects.current.title;
+        let state = self.projects.current.status(self.editor.unsaved());
+        let len = |s: &str| {
+            s.chars()
+                .take(48)
+                .map(|c| if c.is_ascii() { 7. } else { 14. })
+                .sum::<f32>()
+        };
+        let end = if pad { 22. } else { 8. };
+        let state_w = if space.width() > 114. {
+            len(state).min(88.) + 10.
+        } else {
+            0.
+        };
+        let used = (len(title) + state_w + end + 11.).min(space.width().max(0.));
+        let r = Rect::from_center_size(space.center(), vec2(used, space.height()));
+        if r.width() > 50. {
+            let text = cell(
+                r.left() + 4.,
+                r.top(),
+                used - state_w - end - 4.,
+                r.height(),
+            );
+            label(ui, text, title, 13., c.text);
+            if state_w > 0. {
+                label(
+                    ui,
+                    cell(text.right() + 6., r.top(), state_w - 6., r.height()),
+                    state,
+                    11.5,
+                    c.sub,
+                );
+            }
+            if pad {
+                glyph(
+                    ui,
+                    cell(r.right() - 20., r.top(), 16., r.height()),
+                    Icon::ChevronDown,
+                    11.,
+                    c.sub,
+                );
+            }
+            let hit = ui
+                .interact(r, ui.id().with("project-tabs"), Sense::click_and_drag())
+                .on_hover_text(title);
+            if hit.clicked() {
+                self.projects.manage = true;
+            }
+            if hit.drag_started() && self.shell.window_width() > 0. {
+                self.interrupt();
+                self.requests
+                    .push(Request::Window(crate::WindowOp::StartDrag));
+            }
+        }
+    }
+    fn undo_icon(&mut self, ui: &Ui, r: Rect, redo: bool, side: f32) {
+        let key = self.projects.current.key;
+        let c = color(ui);
+        let ready = self.lan.history(key, redo).unwrap_or_else(|| {
+            if redo {
+                self.editor.can_redo()
+            } else {
+                self.editor.can_undo() || self.editor.drawing()
+            }
+        });
+        let response = ui.interact(
+            r,
+            ui.id().with(("history-step", redo)),
+            if ready {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        if response.hovered() && ready {
+            ui.painter().rect_filled(r, 5., c.hover);
+        }
+        glyph(
+            ui,
+            r,
+            if redo { Icon::Redo2 } else { Icon::Undo2 },
+            side,
+            if ready {
+                c.text
+            } else {
+                c.sub.gamma_multiply(0.39)
+            },
+        );
+        if response
+            .on_hover_text(if redo { "重做" } else { "撤销" })
+            .clicked()
+            && ready
+        {
+            if redo {
+                self.redo();
+            } else {
+                self.undo();
+            }
+        }
+    }
+    fn symmetry(&mut self, ui: &mut Ui) {
         use mousedraw_ink::Symmetry as S;
-        let sym=&mut self.shell.options.symmetry;
-        let arms=match sym{S::Radial(n)=>*n,_=>6};
-        let choices=[(S::None,"无对称"),(S::X,"左右对称"),(S::Y,"上下对称"),(S::XY,"四向对称"),(S::Radial(arms),"旋转对称")];
-        let name=choices.iter().find_map(|(key,title)|(*key==*sym).then_some(*title)).unwrap_or("无对称");
-        egui::ComboBox::from_id_salt("symmetry").width(90.).selected_text(name).show_ui(ui,|ui|{
-            for (mode,title) in choices { ui.selectable_value(sym,mode,title); }
-        }).response.on_hover_text("对称绘画");
-        if let S::Radial(n)=sym{
-            ui.add(egui::DragValue::new(n).range(2..=24).suffix(" 轴")).on_hover_text("旋转对称轴数");
+        let sym = &mut self.shell.options.symmetry;
+        let arms = match sym {
+            S::Radial(n) => *n,
+            _ => 6,
+        };
+        let choices = [
+            (S::None, "无对称"),
+            (S::X, "左右对称"),
+            (S::Y, "上下对称"),
+            (S::XY, "四向对称"),
+            (S::Radial(arms), "旋转对称"),
+        ];
+        let name = choices
+            .iter()
+            .find_map(|(key, title)| (*key == *sym).then_some(*title))
+            .unwrap_or("无对称");
+        egui::ComboBox::from_id_salt("symmetry")
+            .width(90.)
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                for (mode, title) in choices {
+                    ui.selectable_value(sym, mode, title);
+                }
+            })
+            .response
+            .on_hover_text("对称绘画");
+        if let S::Radial(n) = sym {
+            ui.add(egui::DragValue::new(n).range(2..=24).suffix(" 轴"))
+                .on_hover_text("旋转对称轴数");
         }
     }
-    fn tool_id(&self)->u16{
-        let input=&self.input;
-        if input.picker{261}else if input.pan_tool{262}else if input.zoom_tool{266}else if input.turn_tool{263}
-        else{match self.tool{Tool::Brush=>259,Tool::Smudge=>276,Tool::Eraser=>260}}
+    fn tool_id(&self) -> u16 {
+        let input = &self.input;
+        if input.picker {
+            261
+        } else if input.pan_tool {
+            262
+        } else if input.zoom_tool {
+            266
+        } else if input.turn_tool {
+            263
+        } else {
+            match self.tool {
+                Tool::Brush => 259,
+                Tool::Smudge => 276,
+                Tool::Eraser => 260,
+            }
+        }
     }
-    fn tool_menu(&mut self,ui:&mut Ui) {
+    fn tool_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(182.);
-        ui.menu_button("文件",|ui|self.menu_file(ui));
-        ui.menu_button("编辑",|ui|self.command_menu(ui,[26,27,0,116,0,303,304,305]));
-        ui.menu_button("图层",|ui|self.layer_menu(ui));
-        ui.menu_button("选择",|ui|self.command_menu(ui,176..=190));
-        ui.menu_button("视图",|ui|self.command_menu(ui,[209,210,211,212,213,214,215,217,235,238]));
+        ui.menu_button("文件", |ui| self.menu_file(ui));
+        ui.menu_button("编辑", |ui| {
+            self.command_menu(ui, [26, 27, 0, 116, 0, 303, 304, 305])
+        });
+        ui.menu_button("图层", |ui| self.layer_menu(ui));
+        ui.menu_button("选择", |ui| self.command_menu(ui, 176..=190));
+        ui.menu_button("视图", |ui| {
+            self.command_menu(ui, [209, 210, 211, 212, 213, 214, 215, 217, 235, 238])
+        });
         ui.separator();
-        self.command_menu(ui,[259,260,276,261,262,266,263,0,313,314]);
+        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 0, 313, 314]);
         self.symmetry(ui);
         ui.separator();
-        if ui.button("素材库").clicked(){self.materials.open=true;ui.close_menu();}
-        if ui.button("悬浮参考图…").clicked(){self.reference_from_file();ui.close_menu();}
-        self.command_menu(ui,[0,22,23,24,25]);
+        if ui.button("素材库").clicked() {
+            self.materials.open = true;
+            ui.close_menu();
+        }
+        if ui.button("悬浮参考图…").clicked() {
+            self.reference_from_file();
+            ui.close_menu();
+        }
+        self.command_menu(ui, [0, 22, 23, 24, 25]);
     }
-    pub fn ui(&mut self,ctx:&Context){
+    pub fn ui(&mut self, ctx: &Context) {
         self.prepare_swatch();
         self.shell.adjust.begin();
-        let mode=self.shell.layout(ctx.screen_rect().width());
-        self.shell.active_layout=mode;
-        if self.gallery.open {self.gallery_ui(ctx);} else {
-            if !self.focus{
-                match mode{
-                    Mode::Desktop=>self.desktop_bars(ctx),
-                    Mode::Tablet=>{self.tablet_bar(ctx);self.tab_bar(ctx);}
-                    Mode::Float|Mode::Sketch=>self.tab_bar(ctx)
+        let mode = self.shell.layout(ctx.screen_rect().width());
+        self.shell.active_layout = mode;
+        if self.gallery.open {
+            self.gallery_ui(ctx);
+        } else {
+            if !self.focus {
+                match mode {
+                    Mode::Desktop => self.desktop_bars(ctx),
+                    Mode::Tablet => {
+                        self.tablet_bar(ctx);
+                        self.tab_bar(ctx);
+                    }
+                    Mode::Float | Mode::Sketch => self.tab_bar(ctx),
                 }
             }
             egui::CentralPanel::default()
-                .frame(frame(self.shell.board(),0,0))
-                .show(ctx,|ui|{
+                .frame(frame(self.shell.board(), 0, 0))
+                .show(ctx, |ui| {
                     if !self.focus && self.projects.tabs_ui.visible_key().is_some() {
-                        let rect=self.split_ui(ui);
-                        let mut active=ui.new_child(egui::UiBuilder::new().id_salt("active-view").max_rect(rect));
+                        let rect = self.split_ui(ui);
+                        let mut active = ui.new_child(
+                            egui::UiBuilder::new().id_salt("active-view").max_rect(rect),
+                        );
                         active.set_clip_rect(ui.clip_rect().intersect(rect));
                         self.canvas(&mut active);
                     } else {
                         self.canvas(ui);
                     }
                 });
-            if self.focus{
-                egui::Area::new("leave-focus".into()).fixed_pos(pos2(8.,8.)).movable(false)
-                    .show(ctx,|ui|{if icon(ui,Icon::Minimize2,"退出专注模式  Tab",true,34.).clicked(){self.focus=false;}});
-            }else{
-                if mode!=Mode::Desktop{self.touch_bars(ctx,mode);}
+            if self.focus {
+                egui::Area::new("leave-focus".into())
+                    .fixed_pos(pos2(8., 8.))
+                    .movable(false)
+                    .show(ctx, |ui| {
+                        if icon(ui, Icon::Minimize2, "退出专注模式  Tab", true, 34.).clicked()
+                        {
+                            self.focus = false;
+                        }
+                    });
+            } else {
+                if mode != Mode::Desktop {
+                    self.touch_bars(ctx, mode);
+                }
                 self.dock_windows(ctx, mode);
                 self.adjust_panel(ctx);
             }

@@ -15,31 +15,44 @@ use winit::{
     event::{MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop},
     monitor::MonitorHandle,
-    window::{Window, WindowId, CursorIcon, Fullscreen},
+    window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
 use crate::{keys, metrics, native, wake::Wake};
 
 struct WorkReady;
 
-fn frame_status(w:&Window)->Event {
-    Event::WindowState {custom:!w.is_decorated(), maximized:w.is_maximized(), fullscreen:w.fullscreen().is_some()}
+fn frame_status(w: &Window) -> Event {
+    Event::WindowState {
+        custom: !w.is_decorated(),
+        maximized: w.is_maximized(),
+        fullscreen: w.fullscreen().is_some(),
+    }
 }
-fn cursor(w:&Window,icon:egui::CursorIcon) {
+fn cursor(w: &Window, icon: egui::CursorIcon) {
     use egui::CursorIcon as E;
-    w.set_cursor_visible(icon!=E::None);
-    let native=match icon {
-        E::None=>return,
-        E::Text=>CursorIcon::Text, E::VerticalText=>CursorIcon::VerticalText,
-        E::PointingHand=>CursorIcon::Pointer, E::Crosshair=>CursorIcon::Crosshair,
-        E::ResizeHorizontal | E::ResizeEast | E::ResizeWest | E::ResizeColumn=>CursorIcon::EwResize,
-        E::ResizeVertical | E::ResizeNorth | E::ResizeSouth | E::ResizeRow=>CursorIcon::NsResize,
-        E::ResizeNeSw | E::ResizeNorthEast | E::ResizeSouthWest=>CursorIcon::NeswResize,
-        E::ResizeNwSe | E::ResizeNorthWest | E::ResizeSouthEast=>CursorIcon::NwseResize,
-        E::Grab=>CursorIcon::Grab,E::Grabbing=>CursorIcon::Grabbing,
-        E::Move=>CursorIcon::Move,E::ZoomIn=>CursorIcon::ZoomIn,E::ZoomOut=>CursorIcon::ZoomOut,
-        E::Wait=>CursorIcon::Wait,E::Progress=>CursorIcon::Progress,E::NotAllowed=>CursorIcon::NotAllowed,
-        _=>CursorIcon::Default,
+    w.set_cursor_visible(icon != E::None);
+    let native = match icon {
+        E::None => return,
+        E::Text => CursorIcon::Text,
+        E::VerticalText => CursorIcon::VerticalText,
+        E::PointingHand => CursorIcon::Pointer,
+        E::Crosshair => CursorIcon::Crosshair,
+        E::ResizeHorizontal | E::ResizeEast | E::ResizeWest | E::ResizeColumn => {
+            CursorIcon::EwResize
+        }
+        E::ResizeVertical | E::ResizeNorth | E::ResizeSouth | E::ResizeRow => CursorIcon::NsResize,
+        E::ResizeNeSw | E::ResizeNorthEast | E::ResizeSouthWest => CursorIcon::NeswResize,
+        E::ResizeNwSe | E::ResizeNorthWest | E::ResizeSouthEast => CursorIcon::NwseResize,
+        E::Grab => CursorIcon::Grab,
+        E::Grabbing => CursorIcon::Grabbing,
+        E::Move => CursorIcon::Move,
+        E::ZoomIn => CursorIcon::ZoomIn,
+        E::ZoomOut => CursorIcon::ZoomOut,
+        E::Wait => CursorIcon::Wait,
+        E::Progress => CursorIcon::Progress,
+        E::NotAllowed => CursorIcon::NotAllowed,
+        _ => CursorIcon::Default,
     };
     w.set_cursor(native);
 }
@@ -351,12 +364,20 @@ impl Desk {
             match request {
                 Request::Window(op) => {
                     match op {
-                        WindowOp::Cursor(icon)=>{cursor(window,icon);continue;}
-                        WindowOp::StartDrag=>{let _=window.drag_window();}
-                        WindowOp::Minimize=>window.set_minimized(true),
-                        WindowOp::ToggleMaximize=>window.set_maximized(!window.is_maximized()),
-                        WindowOp::ToggleFullscreen=>{
-                            let next=window.fullscreen().is_none().then(||Fullscreen::Borderless(window.current_monitor()));
+                        WindowOp::Cursor(icon) => {
+                            cursor(window, icon);
+                            continue;
+                        }
+                        WindowOp::StartDrag => {
+                            let _ = window.drag_window();
+                        }
+                        WindowOp::Minimize => window.set_minimized(true),
+                        WindowOp::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                        WindowOp::ToggleFullscreen => {
+                            let next = window
+                                .fullscreen()
+                                .is_none()
+                                .then(|| Fullscreen::Borderless(window.current_monitor()));
                             native::allow_resize(next.is_none());
                             window.set_fullscreen(next);
                         }
@@ -378,13 +399,45 @@ impl Desk {
                         .add_filter(
                             "工程、图像、素材、笔刷和色板",
                             &[
-                                "mds", "mdraw", "png", "jpg", "jpeg", "webp", "prbr", "przp",
-                                "abr", "mdbrush", "json", "zip", "sut", "sutg", "tool", "layer", "psd",
-                                "mdmaterial", "mdmaterials", "mdcollection", "gif", "bmp", "tif", "tiff", "ora", "svg",
-                                "ase","aco","act","gpl","pal","hex","txt",
+                                "mds",
+                                "mdraw",
+                                "png",
+                                "jpg",
+                                "jpeg",
+                                "webp",
+                                "prbr",
+                                "przp",
+                                "abr",
+                                "mdbrush",
+                                "json",
+                                "zip",
+                                "sut",
+                                "sutg",
+                                "tool",
+                                "layer",
+                                "psd",
+                                "mdmaterial",
+                                "mdmaterials",
+                                "mdcollection",
+                                "gif",
+                                "bmp",
+                                "tif",
+                                "tiff",
+                                "ora",
+                                "svg",
+                                "ase",
+                                "aco",
+                                "act",
+                                "gpl",
+                                "pal",
+                                "hex",
+                                "txt",
                             ],
                         )
-                        .add_filter("色板", &["ase","aco","act","gpl","pal","json","hex","txt"])
+                        .add_filter(
+                            "色板",
+                            &["ase", "aco", "act", "gpl", "pal", "json", "hex", "txt"],
+                        )
                         .add_filter("所有文件", &["*"])
                         .pick_file();
                     if let Some(path) = path {
@@ -540,7 +593,9 @@ impl ApplicationHandler<WorkReady> for Desk {
             WindowEvent::Occluded(value) => self.visibility(!value),
             WindowEvent::Moved(_) => self.refresh(false),
             WindowEvent::Resized(size) => {
-                if let Some(window)=&self.window{self.app.event(frame_status(window));}
+                if let Some(window) = &self.window {
+                    self.app.event(frame_status(window));
+                }
                 self.visibility(size.width != 0 && size.height != 0);
                 if self.visible
                     && self.attached

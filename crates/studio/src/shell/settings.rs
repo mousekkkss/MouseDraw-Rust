@@ -1,124 +1,191 @@
-use super::{Mode,Theme};
-use crate::{desk::Desk,widgets::*,dock::chrome::*};
-use egui::{Ui,Context,vec2,Button,RichText,Stroke,Sense};
+use super::{Mode, Theme};
+use crate::{desk::Desk, dock::chrome::*, widgets::*};
+use egui::{Button, Context, RichText, Sense, Stroke, Ui, vec2};
 use lucide_icons::Icon;
 
 impl Desk {
-    pub(crate) fn outline_setting(&mut self,ui:&mut Ui){
-        let mut show=self.shell.options.brush_outline.unwrap_or(!self.android);
-        if ui.checkbox(&mut show,"显示笔刷光标范围").changed(){self.shell.options.brush_outline=Some(show);}
-    }
-    pub(crate) fn layout_switch(&mut self,ui:&mut Ui) {
-        let c=color(ui);
-        let w=ui.available_width();
-        let (bar,_)=ui.allocate_exact_size(vec2(w,44.),Sense::hover());
-        ui.painter().rect_filled(bar,4.,c.field);
-        for (i,m) in Mode::ALL.into_iter().enumerate(){
-            let r=cell(bar.left()+i as f32*w/4.,bar.top(),w/4.,bar.height()).shrink(3.);
-            let active=m==self.shell.options.layout;
-            let hit=ui.interact(r,ui.id().with(("workspace",i)),Sense::click());
-            if active||hit.hovered(){ui.painter().rect_filled(r,3.,if active{c.sheet}else{c.hover});}
-            let s=if w>305.{format!("{}布局",m.title())}else{m.title().into()};
-            center(ui,r,&s,12.5,if active{c.accent}else{c.sub});
-            if hit.clicked(){self.choose_layout(m);}
+    pub(crate) fn outline_setting(&mut self, ui: &mut Ui) {
+        let mut show = self.shell.options.brush_outline.unwrap_or(!self.android);
+        if ui.checkbox(&mut show, "显示笔刷光标范围").changed() {
+            self.shell.options.brush_outline = Some(show);
         }
-        if self.shell.options.layout==Mode::Desktop && ui.ctx().screen_rect().width()<748.{
+    }
+    pub(crate) fn layout_switch(&mut self, ui: &mut Ui) {
+        let c = color(ui);
+        let w = ui.available_width();
+        let (bar, _) = ui.allocate_exact_size(vec2(w, 44.), Sense::hover());
+        ui.painter().rect_filled(bar, 4., c.field);
+        for (i, m) in Mode::ALL.into_iter().enumerate() {
+            let r = cell(
+                bar.left() + i as f32 * w / 4.,
+                bar.top(),
+                w / 4.,
+                bar.height(),
+            )
+            .shrink(3.);
+            let active = m == self.shell.options.layout;
+            let hit = ui.interact(r, ui.id().with(("workspace", i)), Sense::click());
+            if active || hit.hovered() {
+                ui.painter()
+                    .rect_filled(r, 3., if active { c.sheet } else { c.hover });
+            }
+            let s = if w > 305. {
+                format!("{}布局", m.title())
+            } else {
+                m.title().into()
+            };
+            center(ui, r, &s, 12.5, if active { c.accent } else { c.sub });
+            if hit.clicked() {
+                self.choose_layout(m);
+            }
+        }
+        if self.shell.options.layout == Mode::Desktop && ui.ctx().screen_rect().width() < 748. {
             ui.small("窗口较窄时自动使用平板布局。");
         }
     }
-    fn appearance(&mut self,ui:&mut Ui) {
+    fn appearance(&mut self, ui: &mut Ui) {
         ui.weak("绘画区外观");
-        ui.horizontal_wrapped(|ui|{
-            for (theme,label) in [(Theme::Light,"珠白"),(Theme::Graphite,"深灰"),(Theme::Dark,"暗色")]{
-                let w=(ui.max_rect().width()-18.)/3.;
-                if ui.add_sized([w,34.],Button::new(label).selected(self.shell.options.theme==theme)).clicked(){
+        ui.horizontal_wrapped(|ui| {
+            for (theme, label) in [
+                (Theme::Light, "珠白"),
+                (Theme::Graphite, "深灰"),
+                (Theme::Dark, "暗色"),
+            ] {
+                let w = (ui.max_rect().width() - 18.) / 3.;
+                if ui
+                    .add_sized(
+                        [w, 34.],
+                        Button::new(label).selected(self.shell.options.theme == theme),
+                    )
+                    .clicked()
+                {
                     self.set_theme(theme);
                 }
             }
         });
     }
-    fn gestures_ui(&mut self,ui:&mut Ui){
-        ui.checkbox(&mut self.finger_paint,"允许手指绘画");
+    fn gestures_ui(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.finger_paint, "允许手指绘画");
         ui.small("关闭后单指平移，双指缩放和旋转。仍可用手写笔和鼠标绘画。");
-        ui.checkbox(&mut self.controls.tap_undo,"双指轻点撤销");
-        ui.checkbox(&mut self.controls.tap_redo,"三指轻点重做");
-        ui.checkbox(&mut self.controls.hold_pick,"单指长按画布取色");
-        ui.checkbox(&mut self.controls.tap_focus,"四指轻点专注模式");
+        ui.checkbox(&mut self.controls.tap_undo, "双指轻点撤销");
+        ui.checkbox(&mut self.controls.tap_redo, "三指轻点重做");
+        ui.checkbox(&mut self.controls.hold_pick, "单指长按画布取色");
+        ui.checkbox(&mut self.controls.tap_focus, "四指轻点专注模式");
     }
-    pub fn panel_settings(&mut self,ctx:&Context){
+    pub fn panel_settings(&mut self, ctx: &Context) {
         if self.shell.chooser {
-            let mut open=true;
-            let screen=ctx.screen_rect();
-            let w=(screen.width()-58.).clamp(185.,334.);
+            let mut open = true;
+            let screen = ctx.screen_rect();
+            let w = (screen.width() - 58.).clamp(185., 334.);
             egui::Window::new("界面布局")
-                .open(&mut open).default_pos(egui::pos2((screen.width()-w-36.).max(4.),66.))
-                .default_width(w).max_width(w).max_height((screen.height()-120.).max(100.))
-                .collapsible(false).resizable(false).vscroll(true).show(ctx,|ui|{
-                    ui.spacing_mut().interact_size.y=32.;
-                    ui.spacing_mut().item_spacing.y=9.;
+                .open(&mut open)
+                .default_pos(egui::pos2((screen.width() - w - 36.).max(4.), 66.))
+                .default_width(w)
+                .max_width(w)
+                .max_height((screen.height() - 120.).max(100.))
+                .collapsible(false)
+                .resizable(false)
+                .vscroll(true)
+                .show(ctx, |ui| {
+                    ui.spacing_mut().interact_size.y = 32.;
+                    ui.spacing_mut().item_spacing.y = 9.;
                     self.layout_switch(ui);
-                    ui.checkbox(&mut self.shell.options.footer,"显示底部工具栏");
-                    let label=if self.controls.left_handed{"滑杆移到左侧"}else{"滑杆移到右侧"};
-                    if ui.add_sized([ui.available_width(),38.],Button::new(label)).clicked(){
-                        self.controls.left_handed=!self.controls.left_handed;
-                        self.shell.options.floating=None;
+                    ui.checkbox(&mut self.shell.options.footer, "显示底部工具栏");
+                    let label = if self.controls.left_handed {
+                        "滑杆移到左侧"
+                    } else {
+                        "滑杆移到右侧"
+                    };
+                    if ui
+                        .add_sized([ui.available_width(), 38.], Button::new(label))
+                        .clicked()
+                    {
+                        self.controls.left_handed = !self.controls.left_handed;
+                        self.shell.options.floating = None;
                     }
-                    ui.checkbox(&mut self.shell.options.pinned,"固定面板，落笔时不收起");
+                    ui.checkbox(&mut self.shell.options.pinned, "固定面板，落笔时不收起");
                     self.gestures_ui(ui);
                     self.appearance(ui);
-                    ui.checkbox(&mut self.controls.pressure_enabled,"启用笔压");
-                    ui.horizontal_wrapped(|ui|{
-                        if ui.button("压感测试").clicked(){self.catalogue.pen_open=true;self.shell.chooser=false;}
-                        if ui.button("更多设置").clicked(){self.shell.chooser=false;self.shell.settings=true;}
-                        if ui.button("重置位置").clicked(){self.reset_panels();}
+                    ui.checkbox(&mut self.controls.pressure_enabled, "启用笔压");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("压感测试").clicked() {
+                            self.catalogue.pen_open = true;
+                            self.shell.chooser = false;
+                        }
+                        if ui.button("更多设置").clicked() {
+                            self.shell.chooser = false;
+                            self.shell.settings = true;
+                        }
+                        if ui.button("重置位置").clicked() {
+                            self.reset_panels();
+                        }
                     });
                 });
-            if !open{self.shell.chooser=false;}
+            if !open {
+                self.shell.chooser = false;
+            }
         }
-        if self.shell.settings{self.settings_dialog(ctx);}
-        if let Some(code)=self.shell.action_dialog {
-            let title=self.shortcuts.title(code);
-            let mut apply=false;
-            let r=egui::Modal::new("name-layer".into()).show(ctx,|ui|{
-                ui.set_width((ctx.screen_rect().width()-72.).clamp(170.,372.));
+        if self.shell.settings {
+            self.settings_dialog(ctx);
+        }
+        if let Some(code) = self.shell.action_dialog {
+            let title = self.shortcuts.title(code);
+            let mut apply = false;
+            let r = egui::Modal::new("name-layer".into()).show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 72.).clamp(170., 372.));
                 ui.heading(title);
                 ui.add_space(8.);
                 ui.label("名称");
-                let field=ui.add(egui::TextEdit::singleline(&mut self.shell.action_title).desired_width(f32::INFINITY).char_limit(256));
-                let ready=!self.shell.action_title.trim().is_empty();
-                ui.horizontal(|ui|{
-                    if ui.button("取消").clicked(){self.shell.action_dialog=None;}
-                    apply=ready&&field.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter))
-                        ||ui.add_enabled(ready,Button::new("确定")).clicked();
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.shell.action_title)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(256),
+                );
+                let ready = !self.shell.action_title.trim().is_empty();
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        self.shell.action_dialog = None;
+                    }
+                    apply = ready
+                        && field.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        || ui.add_enabled(ready, Button::new("确定")).clicked();
                 });
             });
             if apply {
-                let name=self.shell.action_title.trim().to_string();
-                self.shell.action_dialog=None;
+                let name = self.shell.action_title.trim().to_string();
+                self.shell.action_dialog = None;
                 self.finish_ink();
-                if let Err(e)=self.editor.edit(title,|d|{
-                    if code==109 {
-                        let id=d.next_id();
-                        let index=d.active_index().ok_or("图层不存在")?;
-                        let mut l=mousedraw_canvas::Layer::empty(id,name);
-                        let old=d.active_layer();
-                        l.parent=if old.group{Some(old.id)}else{old.parent};
-                        let at=index+usize::from(!old.group);
-                        d.layers.insert(at,l);d.active=id;d.edit_mask=false;d.canonicalize()?;
-                    }else{
-                        d.active_mut().name=name;
+                if let Err(e) = self.editor.edit(title, |d| {
+                    if code == 109 {
+                        let id = d.next_id();
+                        let index = d.active_index().ok_or("图层不存在")?;
+                        let mut l = mousedraw_canvas::Layer::empty(id, name);
+                        let old = d.active_layer();
+                        l.parent = if old.group { Some(old.id) } else { old.parent };
+                        let at = index + usize::from(!old.group);
+                        d.layers.insert(at, l);
+                        d.active = id;
+                        d.edit_mask = false;
+                        d.canonicalize()?;
+                    } else {
+                        d.active_mut().name = name;
                     }
                     Ok(())
-                }){self.message=e;}
-            }else if r.should_close(){self.shell.action_dialog=None;}
+                }) {
+                    self.message = e;
+                }
+            } else if r.should_close() {
+                self.shell.action_dialog = None;
+            }
         }
     }
-    fn settings_dialog(&mut self,ctx:&Context) {
-        let s=ctx.screen_rect().size();
-        let compact=s.x<675.;
-        let w=(s.x-58.).clamp(200.,712.);
-        let h=(s.y-98.).clamp(150.,502.);
-        let mut close=false;
+    fn settings_dialog(&mut self, ctx: &Context) {
+        let s = ctx.screen_rect().size();
+        let compact = s.x < 675.;
+        let w = (s.x - 58.).clamp(200., 712.);
+        let h = (s.y - 98.).clamp(150., 502.);
+        let mut close = false;
         let response=egui::Modal::new("desk-settings".into()).show(ctx,|ui|{
             let c=color(ui);
             ui.set_width(w);
@@ -232,17 +299,26 @@ impl Desk {
                 ui.add_space(10.);
             });
         });
-        if close || response.should_close(){self.shell.settings=false;}
+        if close || response.should_close() {
+            self.shell.settings = false;
+        }
     }
-    pub(crate) fn pick_options(&mut self,ui:&mut Ui){
-        ui.horizontal_wrapped(|ui|{
+    pub(crate) fn pick_options(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
             ui.label("取样范围");
-            egui::ComboBox::from_id_salt("sample-size").selected_text(format!("{0} × {0}",self.shell.options.sample_side)).width(99.).show_ui(ui,|ui|{
-                for i in [1,3,5,11,31,51,101]{
-                    ui.selectable_value(&mut self.shell.options.sample_side,i,format!("{i} × {i}"));
-                }
-            });
-            ui.checkbox(&mut self.shell.options.sample_all,"所有图层");
+            egui::ComboBox::from_id_salt("sample-size")
+                .selected_text(format!("{0} × {0}", self.shell.options.sample_side))
+                .width(99.)
+                .show_ui(ui, |ui| {
+                    for i in [1, 3, 5, 11, 31, 51, 101] {
+                        ui.selectable_value(
+                            &mut self.shell.options.sample_side,
+                            i,
+                            format!("{i} × {i}"),
+                        );
+                    }
+                });
+            ui.checkbox(&mut self.shell.options.sample_all, "所有图层");
         });
     }
 }

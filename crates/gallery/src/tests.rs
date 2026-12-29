@@ -138,52 +138,66 @@ fn layout_migration_preserves_offline_members_and_isolates_roots() {
 }
 
 #[test]
-fn damaged_layout_preserves_bytes_and_recovers_only_its_own_library(){
-    let dir=tempdir().unwrap();
-    let data=dir.path();
-    let root=data.join("workspace");
-    let ctx=Context::standalone();
-    let mut state=State::default();
+fn damaged_layout_preserves_bytes_and_recovers_only_its_own_library() {
+    let dir = tempdir().unwrap();
+    let data = dir.path();
+    let root = data.join("workspace");
+    let ctx = Context::standalone();
+    let mut state = State::default();
     state.recent("journey.mds");
     state.stars.insert("journey.mds".into());
-    state.store(data,&root,&ctx).unwrap();
-    let private=data.join("Gallery");
-    let all=||fs::read_dir(&private).unwrap()
-        .map(|entry|entry.unwrap().path()).collect::<Vec<_>>();
-    let primary=all().into_iter().find(|p|!p.to_string_lossy().contains(".recovery.")).unwrap();
-    let mirror=primary.with_extension("recovery.json");
-    let broken=br#"{"partial":"#;
-    fs::write(&primary,broken).unwrap();
-    assert!(State::load(data,&root).is_err());
-    let (again,note)=State::recover(data,&root,&ctx).unwrap();
-    assert_eq!(again,state);
+    state.store(data, &root, &ctx).unwrap();
+    let private = data.join("Gallery");
+    let all = || {
+        fs::read_dir(&private)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    let primary = all()
+        .into_iter()
+        .find(|p| !p.to_string_lossy().contains(".recovery."))
+        .unwrap();
+    let mirror = primary.with_extension("recovery.json");
+    let broken = br#"{"partial":"#;
+    fs::write(&primary, broken).unwrap();
+    assert!(State::load(data, &root).is_err());
+    let (again, note) = State::recover(data, &root, &ctx).unwrap();
+    assert_eq!(again, state);
     assert!(note.is_some());
-    assert_eq!(State::load(data,&root).unwrap(),state);
-    assert!(all().iter().any(|p|fs::read(p).unwrap().as_slice()==broken));
-    assert_eq!(all().len(),3);
-    fs::write(&primary,broken).unwrap();
-    fs::write(&mirror,b"invalid mirror").unwrap();
-    let (fallback,note)=State::recover(data,&root,&ctx).unwrap();
-    assert_eq!(fallback,State::default());
+    assert_eq!(State::load(data, &root).unwrap(), state);
+    assert!(
+        all()
+            .iter()
+            .any(|p| fs::read(p).unwrap().as_slice() == broken)
+    );
+    assert_eq!(all().len(), 3);
+    fs::write(&primary, broken).unwrap();
+    fs::write(&mirror, b"invalid mirror").unwrap();
+    let (fallback, note) = State::recover(data, &root, &ctx).unwrap();
+    assert_eq!(fallback, State::default());
     assert!(note.is_some());
-    assert_eq!(all().len(),4);
-    assert_eq!(fs::read(&primary).unwrap().as_slice(),broken);
-    assert_eq!(State::recover(data,&data.join("elsewhere"),&ctx).unwrap(),(State::default(),None));
-    assert_eq!(all().len(),4);
+    assert_eq!(all().len(), 4);
+    assert_eq!(fs::read(&primary).unwrap().as_slice(), broken);
+    assert_eq!(
+        State::recover(data, &data.join("elsewhere"), &ctx).unwrap(),
+        (State::default(), None)
+    );
+    assert_eq!(all().len(), 4);
 }
 
 #[cfg(unix)]
 #[test]
-fn unsafe_layout_path_keeps_external_record_untouched(){
-    let private=tempdir().unwrap();
-    let external=tempdir().unwrap();
-    let data=private.path();
-    let root=data.join("workspace");
-    let ctx=Context::standalone();
-    std::os::unix::fs::symlink(external.path(),data.join("Gallery")).unwrap();
-    assert!(State::default().store(data,&root,&ctx).is_err());
-    assert!(State::recover(data,&root,&ctx).is_err());
-    assert_eq!(fs::read_dir(external.path()).unwrap().count(),0);
+fn unsafe_layout_path_keeps_external_record_untouched() {
+    let private = tempdir().unwrap();
+    let external = tempdir().unwrap();
+    let data = private.path();
+    let root = data.join("workspace");
+    let ctx = Context::standalone();
+    std::os::unix::fs::symlink(external.path(), data.join("Gallery")).unwrap();
+    assert!(State::default().store(data, &root, &ctx).is_err());
+    assert!(State::recover(data, &root, &ctx).is_err());
+    assert_eq!(fs::read_dir(external.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -222,37 +236,62 @@ fn disk_moves_guard_open_files_revisions_and_existing_targets() {
 }
 
 #[test]
-fn batch_relocation_rewrites_paths_once_and_reports_the_successful_prefix(){
-    let (dir,bank)=synthetic(&["first/a.mds","second/a.mds","third/a.mds","dest/keep.png"]);
-    let root=dir.path();
-    let ctx=Context::standalone();
-    let cards:Vec<_>=["first/a.mds","second/a.mds","third/a.mds"].into_iter()
-        .map(|name|bank.entries[name].clone()).collect();
-    let mut state=State::default();
-    state.layout.order=cards.iter().map(|c|c.key.clone()).collect();
+fn batch_relocation_rewrites_paths_once_and_reports_the_successful_prefix() {
+    let (dir, bank) = synthetic(&[
+        "first/a.mds",
+        "second/a.mds",
+        "third/a.mds",
+        "dest/keep.png",
+    ]);
+    let root = dir.path();
+    let ctx = Context::standalone();
+    let cards: Vec<_> = ["first/a.mds", "second/a.mds", "third/a.mds"]
+        .into_iter()
+        .map(|name| bank.entries[name].clone())
+        .collect();
+    let mut state = State::default();
+    state.layout.order = cards.iter().map(|c| c.key.clone()).collect();
     state.stars.extend(state.layout.order.iter().cloned());
     state.recent("first/a.mds");
-    let mut progress=vec![];
-    fs::write(root.join("third/a.mds"),b"replaced behind the editor").unwrap();
-    let moved=apply_with_progress(root,&cards,Job::Move("dest".into()),&[],&ctx,|n|progress.push(n)).unwrap();
+    let mut progress = vec![];
+    fs::write(root.join("third/a.mds"), b"replaced behind the editor").unwrap();
+    let moved = apply_with_progress(root, &cards, Job::Move("dest".into()), &[], &ctx, |n| {
+        progress.push(n)
+    })
+    .unwrap();
     assert!(moved.error.is_some());
-    assert_eq!(progress,vec![1,2]);
+    assert_eq!(progress, vec![1, 2]);
     state.remap_batch(&moved.done);
-    assert_eq!(state.recent,["dest/a.mds"]);
+    assert_eq!(state.recent, ["dest/a.mds"]);
     assert!(state.stars.contains("dest/a (2).mds"));
-    assert_eq!(state.layout.order,["dest/a.mds","dest/a (2).mds","third/a.mds"]);
-    state.layout.stacks.push(Stack{id:":stack/1".into(),title:"组".into(),
-        paths:vec!["third/a.mds".into()]});
+    assert_eq!(
+        state.layout.order,
+        ["dest/a.mds", "dest/a (2).mds", "third/a.mds"]
+    );
+    state.layout.stacks.push(Stack {
+        id: ":stack/1".into(),
+        title: "组".into(),
+        paths: vec!["third/a.mds".into()],
+    });
     state.layout.order.push(":stack/1".into());
     state.remap_batch(&[
-        Change{from:Some("dest".into()),to:Some("moved".into())},
-        Change{from:Some("dest/a.mds".into()),to:Some("override.mds".into())},
-        Change{from:Some("third".into()),to:None},
+        Change {
+            from: Some("dest".into()),
+            to: Some("moved".into()),
+        },
+        Change {
+            from: Some("dest/a.mds".into()),
+            to: Some("override.mds".into()),
+        },
+        Change {
+            from: Some("third".into()),
+            to: None,
+        },
     ]);
-    assert_eq!(state.layout.order,["override.mds","moved/a (2).mds"]);
+    assert_eq!(state.layout.order, ["override.mds", "moved/a (2).mds"]);
     assert!(state.layout.stacks.is_empty());
-    assert_eq!(state.recent,["override.mds"]);
-    assert_eq!(state.stars.len(),2);
+    assert_eq!(state.recent, ["override.mds"]);
+    assert_eq!(state.stars.len(), 2);
 }
 
 #[test]
@@ -319,23 +358,26 @@ fn export_zip_uses_distinct_basenames_and_no_extension_assumptions() {
 }
 
 #[test]
-fn history_checks_revision_and_rejects_a_replaced_project(){
-    let dir=tempdir().unwrap();
-    let root=dir.path();
-    let file=root.join("scene.mds");
-    let ctx=Context::standalone();
-    let mut doc=Document::new(128,128,Depth::Sixteen).unwrap();
-    let saved=mousedraw_mds::save(&file,&doc,None,7,&ctx).unwrap();
-    let bank=scan(root,false,&ctx).unwrap();
-    let card=&bank.entries["scene.mds"];
-    assert!(history(root,card,64,&ctx).is_err());
-    assert_eq!(history(root,card,16<<20,&ctx).unwrap()[0].revision,7);
-    doc.active_mut().pixels.row_mut(0,0,1)[0]=[123,456,789,65535];
-    mousedraw_mds::save(&file,&doc,Some(&saved.stamp),13,&ctx).unwrap();
-    assert!(history(root,card,16<<20,&ctx).is_err());
-    let updated=scan(root,false,&ctx).unwrap();
-    let records=history(root,&updated.entries["scene.mds"],16<<20,&ctx).unwrap();
-    assert_eq!(records.iter().map(|r|r.revision).collect::<Vec<_>>(),vec![13,7]);
+fn history_checks_revision_and_rejects_a_replaced_project() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("scene.mds");
+    let ctx = Context::standalone();
+    let mut doc = Document::new(128, 128, Depth::Sixteen).unwrap();
+    let saved = mousedraw_mds::save(&file, &doc, None, 7, &ctx).unwrap();
+    let bank = scan(root, false, &ctx).unwrap();
+    let card = &bank.entries["scene.mds"];
+    assert!(history(root, card, 64, &ctx).is_err());
+    assert_eq!(history(root, card, 16 << 20, &ctx).unwrap()[0].revision, 7);
+    doc.active_mut().pixels.row_mut(0, 0, 1)[0] = [123, 456, 789, 65535];
+    mousedraw_mds::save(&file, &doc, Some(&saved.stamp), 13, &ctx).unwrap();
+    assert!(history(root, card, 16 << 20, &ctx).is_err());
+    let updated = scan(root, false, &ctx).unwrap();
+    let records = history(root, &updated.entries["scene.mds"], 16 << 20, &ctx).unwrap();
+    assert_eq!(
+        records.iter().map(|r| r.revision).collect::<Vec<_>>(),
+        vec![13, 7]
+    );
 }
 
 #[test]
@@ -375,58 +417,73 @@ fn quick_cover_then_high_resolution_and_low_image_bits() {
 }
 
 #[test]
-fn png_thumbnail_streams_below_frame_size_without_transparent_color_bleed(){
-    let dir=tempdir().unwrap();
-    let root=dir.path();
-    let ctx=Context::standalone();
-    let file=root.join("mixed.png");
+fn png_thumbnail_streams_below_frame_size_without_transparent_color_bleed() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let ctx = Context::standalone();
+    let file = root.join("mixed.png");
     {
-        let samples=[255,0,0,255,0,0,255,0].repeat(1024*1024);
+        let samples = [255, 0, 0, 255, 0, 0, 255, 0].repeat(1024 * 1024);
         PngEncoder::new(fs::File::create(&file).unwrap())
-            .write_image(&samples,2048,1024,ExtendedColorType::Rgba8).unwrap();
+            .write_image(&samples, 2048, 1024, ExtendedColorType::Rgba8)
+            .unwrap();
     }
-    let bank=scan(root,false,&ctx).unwrap();
-    assert!(image_document(&file,2<<20,&ctx).is_err());
-    let p=thumbnail(root,&bank.entries["mixed.png"],128,2<<20,&ctx).unwrap();
-    assert_eq!((p.width,p.height),(128,64));
-    assert_eq!((p.info.width,p.info.height),(2048,1024));
-    assert!(p.rgba.chunks_exact(4).all(|pixel|pixel==[255,0,0,128]));
+    let bank = scan(root, false, &ctx).unwrap();
+    assert!(image_document(&file, 2 << 20, &ctx).is_err());
+    let p = thumbnail(root, &bank.entries["mixed.png"], 128, 2 << 20, &ctx).unwrap();
+    assert_eq!((p.width, p.height), (128, 64));
+    assert_eq!((p.info.width, p.info.height), (2048, 1024));
+    assert!(
+        p.rgba
+            .chunks_exact(4)
+            .all(|pixel| pixel == [255, 0, 0, 128])
+    );
 }
 
 #[test]
-fn rgba16_low_alpha_keeps_fine_weight_and_no_hidden_blue_edge(){
-    let dir=tempdir().unwrap();
-    let root=dir.path();
-    let ctx=Context::standalone();
-    let lanes=[
-        [65535u16,0,0,1],[0,65535,0,257],
-        [65535,0,0,32769],[0,0,65535,0],
+fn rgba16_low_alpha_keeps_fine_weight_and_no_hidden_blue_edge() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let ctx = Context::standalone();
+    let lanes = [
+        [65535u16, 0, 0, 1],
+        [0, 65535, 0, 257],
+        [65535, 0, 0, 32769],
+        [0, 0, 65535, 0],
     ];
-    let raw:Vec<u8>=lanes.into_iter().cycle().take(128*2).flatten().flat_map(u16::to_ne_bytes).collect();
+    let raw: Vec<u8> = lanes
+        .into_iter()
+        .cycle()
+        .take(128 * 2)
+        .flatten()
+        .flat_map(u16::to_ne_bytes)
+        .collect();
     PngEncoder::new(fs::File::create(root.join("edge.png")).unwrap())
-        .write_image(&raw,128,2,ExtendedColorType::Rgba16).unwrap();
-    let bank=scan(root,false,&ctx).unwrap();
-    let p=thumbnail(root,&bank.entries["edge.png"],64,2<<20,&ctx).unwrap();
-    assert_eq!((p.width,p.height),(64,1));
-    for px in p.rgba.chunks_exact(8){
-        assert_eq!(px,&[1,254,0,1,255,0,0,64]);
+        .write_image(&raw, 128, 2, ExtendedColorType::Rgba16)
+        .unwrap();
+    let bank = scan(root, false, &ctx).unwrap();
+    let p = thumbnail(root, &bank.entries["edge.png"], 64, 2 << 20, &ctx).unwrap();
+    assert_eq!((p.width, p.height), (64, 1));
+    for px in p.rgba.chunks_exact(8) {
+        assert_eq!(px, &[1, 254, 0, 1, 255, 0, 0, 64]);
     }
-    let original=image_document(&root.join("edge.png"),2<<20,&ctx).unwrap();
-    assert_eq!(original.active_layer().pixels.pixel(3,1),lanes[3]);
+    let original = image_document(&root.join("edge.png"), 2 << 20, &ctx).unwrap();
+    assert_eq!(original.active_layer().pixels.pixel(3, 1), lanes[3]);
 }
 
 #[test]
-fn png_gray_alpha_preserves_full_precision_until_the_final_byte(){
-    let dir=tempdir().unwrap();
-    let root=dir.path();
-    let ctx=Context::standalone();
-    let samples=[257u16*85+128,257*142+129,257*10+129,65535];
-    let data:Vec<_>=samples.into_iter().flat_map(u16::to_ne_bytes).collect();
+fn png_gray_alpha_preserves_full_precision_until_the_final_byte() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let ctx = Context::standalone();
+    let samples = [257u16 * 85 + 128, 257 * 142 + 129, 257 * 10 + 129, 65535];
+    let data: Vec<_> = samples.into_iter().flat_map(u16::to_ne_bytes).collect();
     PngEncoder::new(fs::File::create(root.join("gray.png")).unwrap())
-        .write_image(&data,2,1,ExtendedColorType::La16).unwrap();
-    let bank=scan(root,false,&ctx).unwrap();
-    let p=thumbnail(root,&bank.entries["gray.png"],192,2<<20,&ctx).unwrap();
-    assert_eq!(p.rgba,[85,85,85,143,11,11,11,255]);
+        .write_image(&data, 2, 1, ExtendedColorType::La16)
+        .unwrap();
+    let bank = scan(root, false, &ctx).unwrap();
+    let p = thumbnail(root, &bank.entries["gray.png"], 192, 2 << 20, &ctx).unwrap();
+    assert_eq!(p.rgba, [85, 85, 85, 143, 11, 11, 11, 255]);
 }
 
 #[test]

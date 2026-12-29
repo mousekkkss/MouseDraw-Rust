@@ -3,14 +3,26 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageFormat, ImageReader};
 use mousedraw_canvas::{rgba8, sample};
 use mousedraw_workset::Context;
-use std::{fs::File, io::{Cursor, Read, Seek}, path::Path};
+use std::{
+    fs::File,
+    io::{Cursor, Read, Seek},
+    path::Path,
+};
 
 const BAD_COVER: &str = "旧工程封面格式或尺寸无效";
 
 pub fn data_url(value: &Value) -> Vec<u8> {
-    let Some(url) = value.as_str() else { return vec![]; };
-    for prefix in ["data:image/webp;base64,", "data:image/jpeg;base64,", "data:image/png;base64,"] {
-        if let Some(text) = url.strip_prefix(prefix) && text.len() <= COVER_LIMIT.div_ceil(3) * 4 {
+    let Some(url) = value.as_str() else {
+        return vec![];
+    };
+    for prefix in [
+        "data:image/webp;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/png;base64,",
+    ] {
+        if let Some(text) = url.strip_prefix(prefix)
+            && text.len() <= COVER_LIMIT.div_ceil(3) * 4
+        {
             return STANDARD.decode(text).unwrap_or_default();
         }
     }
@@ -19,11 +31,15 @@ pub fn data_url(value: &Value) -> Vec<u8> {
 
 fn format(bytes: &[u8]) -> Result<ImageFormat> {
     let format = image::guess_format(bytes).map_err(|_| BAD_COVER)?;
-    if !matches!(format, ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Png) {
+    if !matches!(
+        format,
+        ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Png
+    ) {
         return Err(BAD_COVER.into());
     }
     let (w, h) = ImageReader::with_format(Cursor::new(bytes), format)
-        .into_dimensions().map_err(|_| BAD_COVER)?;
+        .into_dimensions()
+        .map_err(|_| BAD_COVER)?;
     if w == 0 || h == 0 || w > 4096 || h > 4096 || u64::from(w) * u64::from(h) > 4_194_304 {
         return Err(BAD_COVER.into());
     }
@@ -41,7 +57,8 @@ pub fn preview(path: &Path) -> Result<Vec<u8>> {
         let dword = |i| u32::from_le_bytes(head[i..i + 4].try_into().unwrap()) as usize;
         let len = dword(8);
         let count = dword(20);
-        if count > COVER_LIMIT || len < HEADER + count + 2 || len > HEAD_LIMIT || len as u64 > total {
+        if count > COVER_LIMIT || len < HEADER + count + 2 || len > HEAD_LIMIT || len as u64 > total
+        {
             return Err(INVALID.into());
         }
         let mut cover = vec![0; count];
@@ -67,8 +84,12 @@ pub fn preview(path: &Path) -> Result<Vec<u8>> {
     } else {
         return Err(INVALID.into());
     };
-    if bytes.len() > COVER_LIMIT { return Err(BAD_COVER.into()); }
-    if !bytes.is_empty() { format(&bytes)?; }
+    if bytes.len() > COVER_LIMIT {
+        return Err(BAD_COVER.into());
+    }
+    if !bytes.is_empty() {
+        format(&bytes)?;
+    }
     Ok(bytes)
 }
 
@@ -89,7 +110,9 @@ pub fn make(doc: &Document, supplied: &[u8], ctx: &Context) -> Result<Vec<u8>> {
         }
         DynamicImage::ImageRgba8(pixels)
     } else {
-        if supplied.len() > HEAD_LIMIT { return Err(BAD_COVER.into()); }
+        if supplied.len() > HEAD_LIMIT {
+            return Err(BAD_COVER.into());
+        }
         let format = format(supplied)?;
         let mut reader = ImageReader::with_format(Cursor::new(supplied), format);
         let mut limits = image::Limits::default();
@@ -109,8 +132,11 @@ pub fn make(doc: &Document, supplied: &[u8], ctx: &Context) -> Result<Vec<u8>> {
     };
     let mut output = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(image.into_rgba8())
-        .write_to(&mut output, ImageFormat::WebP).map_err(|_| BAD_COVER)?;
+        .write_to(&mut output, ImageFormat::WebP)
+        .map_err(|_| BAD_COVER)?;
     let bytes = output.into_inner();
-    if bytes.len() > COVER_LIMIT { return Err(BAD_COVER.into()); }
+    if bytes.len() > COVER_LIMIT {
+        return Err(BAD_COVER.into());
+    }
     Ok(bytes)
 }

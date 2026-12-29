@@ -66,7 +66,7 @@ struct Checkpoint {
 /// For cancellation the document discards the in-progress transaction.
 pub struct Stroke {
     brush: Brush,
-    symmetry:Plan,
+    symmetry: Plan,
     tool: Tool,
     color: Color,
     seed: u64,
@@ -80,7 +80,7 @@ pub struct Stroke {
 impl Stroke {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {
         Self {
-            symmetry:Plan::new(brush.symmetry),
+            symmetry: Plan::new(brush.symmetry),
             brush: brush.normalized(),
             tool,
             color,
@@ -277,7 +277,7 @@ impl Stroke {
     fn walk(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>, cap: bool) {
         let raster = &mut self.raster;
         let brush = &self.brush;
-        let symmetry=&self.symmetry;
+        let symmetry = &self.symmetry;
         let tool = self.tool;
         let mut walk = Walker {
             cursor: &mut self.cursor,
@@ -296,8 +296,8 @@ impl Stroke {
                     );
                     mark.dab.opacity = brush.opacity * mark.dab.flow;
                 }
-                symmetry.visit(brush,tool,surface.size(),mark,prior,|projection|{
-                    raster.draw(surface,tool,brush,projection);
+                symmetry.visit(brush, tool, surface.size(), mark, prior, |projection| {
+                    raster.draw(surface, tool, brush, projection);
                 });
                 out.push(mark.dab);
             },
@@ -510,11 +510,12 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             // A malformed out-of-window jump must not generate millions of
             // invisible marks. Padding includes scatter and tilt projection.
             if length > w as f64 + h as f64 + self.brush.size as f64 + 4.0 {
-                let mut pad = self.brush.size as f64 * (self.brush.scatter as f64 + 1.75) * 2.35 + 3.0;
-                if matches!(self.brush.symmetry,crate::Symmetry::Radial(_)){
+                let mut pad =
+                    self.brush.size as f64 * (self.brush.scatter as f64 + 1.75) * 2.35 + 3.0;
+                if matches!(self.brush.symmetry, crate::Symmetry::Radial(_)) {
                     // A source outside a narrow canvas can rotate into it.
                     // Clip to a box enclosing the full circumscribed circle.
-                    pad+=0.5*((w as f64).hypot(h as f64)-w.min(h) as f64);
+                    pad += 0.5 * ((w as f64).hypot(h as f64) - w.min(h) as f64);
                 }
                 for (pos, dir, size) in [(start.x, dx, w), (start.y, dy, h)] {
                     if dir == 0.0 {

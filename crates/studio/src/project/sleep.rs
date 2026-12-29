@@ -61,7 +61,9 @@ impl Tab {
             self.file.io.discard = true;
         }
     }
-    pub(super) fn cancel_hydrate(&mut self){self.reading=None;}
+    pub(super) fn cancel_hydrate(&mut self) {
+        self.reading = None;
+    }
     pub(super) fn hydrate(&mut self, pool: &Scheduler, budget: usize) -> Result<bool, String> {
         self.pending = None;
         match &self.body {
@@ -159,8 +161,10 @@ impl Tab {
 impl Desk {
     pub fn choose_tab(&mut self, key: u64) {
         if key == self.projects.current.key {
-            self.gallery.open=false;
-            if let Some(path)=&self.projects.current.path{self.gallery.recent(path.clone());}
+            self.gallery.open = false;
+            if let Some(path) = &self.projects.current.path {
+                self.gallery.recent(path.clone());
+            }
             self.projects.activate = None;
             return;
         }
@@ -176,7 +180,11 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn next_project(&mut self, reverse: bool) {
-        if let Some(key)=self.projects.tabs_ui.adjacent(self.projects.current.key, reverse) {
+        if let Some(key) = self
+            .projects
+            .tabs_ui
+            .adjacent(self.projects.current.key, reverse)
+        {
             self.choose_tab(key);
             return;
         }
@@ -199,8 +207,10 @@ impl Desk {
         self.resources.cold.pause();
         let view = view.unwrap_or_else(|| View::new(editor.doc().dimensions()));
         let previous = mem::replace(&mut self.projects.current, file);
-        self.gallery.open=false;
-        if let Some(path)=&self.projects.current.path{self.gallery.recent(path.clone());}
+        self.gallery.open = false;
+        if let Some(path) = &self.projects.current.path {
+            self.gallery.recent(path.clone());
+        }
         let old = mem::replace(&mut self.editor, editor);
         let cold = mem::replace(&mut self.resources.cold, bank);
         let old_view = mem::replace(&mut self.view, view);
@@ -227,7 +237,9 @@ impl Desk {
         self.reset_for_project();
     }
     pub(super) fn remove_active(&mut self) {
-        if self.lan.sharing(self.projects.current.key){self.end_sharing();}
+        if self.lan.sharing(self.projects.current.key) {
+            self.end_sharing();
+        }
         let file = Project::blank(&self.projects.root, &self.projects.store);
         let doc = Document::new(1920, 1080, mousedraw_canvas::Depth::Sixteen).unwrap();
         let view = View::new(doc.dimensions());
@@ -310,10 +322,10 @@ impl Desk {
         {
             return;
         }
-        let paired=p.tabs_ui.visible_key();
+        let paired = p.tabs_ui.visible_key();
         let Some(tab) = p.tabs.iter_mut().find(|t| {
             t.resident()
-                && paired!=Some(t.file.key)
+                && paired != Some(t.file.key)
                 && !self.lan.sharing(t.file.key)
                 && !t.dirty()
                 && !t.file.io.busy()

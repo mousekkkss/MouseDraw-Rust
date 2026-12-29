@@ -765,7 +765,10 @@ mod tests {
         let corners = |e: &Editor| {
             for x in [30, 16383 - 30] {
                 for y in [37, 16383 - 37] {
-                    assert_eq!(e.doc().active_layer().pixels.pixel(x, y), [17, 55012, 1317, 65535]);
+                    assert_eq!(
+                        e.doc().active_layer().pixels.pixel(x, y),
+                        [17, 55012, 1317, 65535]
+                    );
                 }
             }
             assert_eq!(e.doc().stored_tiles(), 4);

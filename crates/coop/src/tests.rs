@@ -126,7 +126,10 @@ fn invalid_or_over_budget_symmetry_is_never_a_remote_replay() {
     let mut replay = stroke(5, 16.);
     replay.spec.brush.symmetry = Symmetry::Radial(255);
     assert!(!replay.portable());
-    replay.spec.brush = Brush { size: 4096., ..Brush::default() };
+    replay.spec.brush = Brush {
+        size: 4096.,
+        ..Brush::default()
+    };
     assert!(replay.portable());
     replay.spec.brush.symmetry = Symmetry::Radial(24);
     assert!(!replay.portable());

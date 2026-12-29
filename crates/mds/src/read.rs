@@ -100,143 +100,205 @@ impl<R: Read + Seek> Reader<R> {
     /// No asset, selection, extension plane or history payload is decoded.
     /// The budget includes the output. Complex trees may yield a smaller
     /// result. Fall back to preview() if this method exceeds the allowance.
-    pub fn preview_pixels(&mut self, edge:u32, budget:usize, ctx:&Context)->Result<(Coord,Vec<u8>)>{
-        use mousedraw_canvas::{EDGE,SIDE,rgba8,sample,sample_span,tiles};
+    pub fn preview_pixels(
+        &mut self,
+        edge: u32,
+        budget: usize,
+        ctx: &Context,
+    ) -> Result<(Coord, Vec<u8>)> {
+        use mousedraw_canvas::{EDGE, SIDE, rgba8, sample, sample_span, tiles};
         ctx.checkpoint()?;
-        if edge==0{return Err(INVALID.into());}
-        self.last_index=None;
-        let mut free=budget.min(LIMIT)
-            .checked_sub(manifest_memory(self.head.root).saturating_mul(2))
-            .and_then(|n|n.checked_sub(512<<10)).ok_or(BUDGET)?;
-        let mut doc=self.body.shell();
-        let [w,h]=doc.dimensions();
-        let [nx,ny]=self.body.grid();
-        let groups=doc.layers.iter().filter(|l|l.group&&l.visible).count();
-        let visits=if doc.layers.iter().any(|l|l.clip){groups+1}else{1};
-        let cost=doc.layers.len().saturating_mul(groups+1).saturating_mul(visits);
-        let max_pixels=128_000_000usize/cost.max(1);
-        if max_pixels==0{return Err(BUDGET.into());}
-        let span=w.max(h);
-        let mut long=edge.min(span).min(1920);
-        let dims=|long:u32|[w,h].map(|n|((n*long+span/2)/span).max(1));
-        let initial=dims(long);
-        let area=(initial[0]*initial[1]) as usize;
-        if area>max_pixels{
-            let ratio=(max_pixels as f64/area as f64).sqrt();
-            long=((long as f64*ratio) as u32).max(1);
+        if edge == 0 {
+            return Err(INVALID.into());
         }
-        let size=dims(long);
-        let [width,height]=size;
-        let len=(width*height*4) as usize;
-        free=free.checked_sub(len).ok_or(BUDGET)?;
+        self.last_index = None;
+        let mut free = budget
+            .min(LIMIT)
+            .checked_sub(manifest_memory(self.head.root).saturating_mul(2))
+            .and_then(|n| n.checked_sub(512 << 10))
+            .ok_or(BUDGET)?;
+        let mut doc = self.body.shell();
+        let [w, h] = doc.dimensions();
+        let [nx, ny] = self.body.grid();
+        let groups = doc.layers.iter().filter(|l| l.group && l.visible).count();
+        let visits = if doc.layers.iter().any(|l| l.clip) {
+            groups + 1
+        } else {
+            1
+        };
+        let cost = doc
+            .layers
+            .len()
+            .saturating_mul(groups + 1)
+            .saturating_mul(visits);
+        let max_pixels = 128_000_000usize / cost.max(1);
+        if max_pixels == 0 {
+            return Err(BUDGET.into());
+        }
+        let span = w.max(h);
+        let mut long = edge.min(span).min(1920);
+        let dims = |long: u32| [w, h].map(|n| ((n * long + span / 2) / span).max(1));
+        let initial = dims(long);
+        let area = (initial[0] * initial[1]) as usize;
+        if area > max_pixels {
+            let ratio = (max_pixels as f64 / area as f64).sqrt();
+            long = ((long as f64 * ratio) as u32).max(1);
+        }
+        let size = dims(long);
+        let [width, height] = size;
+        let len = (width * height * 4) as usize;
+        free = free.checked_sub(len).ok_or(BUDGET)?;
 
         // Each source tile owns a contiguous rectangle in the output.
         // Some source tiles have no samples at the requested scale.
-        let source=|p:u32,n:u32,d:u32|(2*p+1)*d/(2*n);
-        let ranges=|out:u32,n:u32,tiles:u32|{
-            let mut ranges=vec![0..0;tiles as usize];
-            for p in 0..out{
-                let target=&mut ranges[(source(p,out,n)/EDGE) as usize];
-                if target.start==target.end{target.start=p;}
-                target.end=p+1;
+        let source = |p: u32, n: u32, d: u32| (2 * p + 1) * d / (2 * n);
+        let ranges = |out: u32, n: u32, tiles: u32| {
+            let mut ranges = vec![0..0; tiles as usize];
+            for p in 0..out {
+                let target = &mut ranges[(source(p, out, n) / EDGE) as usize];
+                if target.start == target.end {
+                    target.start = p;
+                }
+                target.end = p + 1;
             }
             ranges
         };
-        let xs=ranges(width,w,nx);
-        let ys=ranges(height,h,ny);
-        let mut planes=vec![];
-        let mut pages=0usize;
-        let mut largest=0usize;
-        for (i,info) in self.body.layers.iter().enumerate(){
-            let layer=&doc.layers[i];
-            let mut visible=true;
-            let mut current=Some(layer);
-            while let Some(row)=current {
-                if !row.visible||row.opacity==0||row.fill_opacity==0{visible=false;break;}
-                current=row.parent.and_then(|id|doc.layers.iter().find(|l|l.id==id));
+        let xs = ranges(width, w, nx);
+        let ys = ranges(height, h, ny);
+        let mut planes = vec![];
+        let mut pages = 0usize;
+        let mut largest = 0usize;
+        for (i, info) in self.body.layers.iter().enumerate() {
+            let layer = &doc.layers[i];
+            let mut visible = true;
+            let mut current = Some(layer);
+            while let Some(row) = current {
+                if !row.visible || row.opacity == 0 || row.fill_opacity == 0 {
+                    visible = false;
+                    break;
+                }
+                current = row
+                    .parent
+                    .and_then(|id| doc.layers.iter().find(|l| l.id == id));
             }
-            if !visible{continue;}
-            for (mask,plane) in [(false,Some(info.pixels)),(true,info.mask)]{
-                let Some(plane)=plane else{continue;};
-                if !mask&&layer.group || mask&&(!layer.mask_enabled||layer.mask_density==0){continue;}
-                if plane.count()==0{continue;}
-                pages=pages.checked_add(plane.count()).ok_or(BUDGET)?;
-                largest=largest.max(plane.count());
-                planes.push((i,mask,plane));
+            if !visible {
+                continue;
+            }
+            for (mask, plane) in [(false, Some(info.pixels)), (true, info.mask)] {
+                let Some(plane) = plane else {
+                    continue;
+                };
+                if !mask && layer.group || mask && (!layer.mask_enabled || layer.mask_density == 0)
+                {
+                    continue;
+                }
+                if plane.count() == 0 {
+                    continue;
+                }
+                pages = pages.checked_add(plane.count()).ok_or(BUDGET)?;
+                largest = largest.max(plane.count());
+                planes.push((i, mask, plane));
             }
         }
         // Reserve the largest transient index and its compressed input
         // separately from the sortable descriptors retained for rendering.
-        type Part=(u32,usize,bool,Block);
-        free=free.checked_sub(largest.saturating_mul(2*ENTRY+size_of::<(Coord,Block)>()))
-            .and_then(|n|n.checked_sub(pages.saturating_mul(size_of::<Part>())))
+        type Part = (u32, usize, bool, Block);
+        free = free
+            .checked_sub(largest.saturating_mul(2 * ENTRY + size_of::<(Coord, Block)>()))
+            .and_then(|n| n.checked_sub(pages.saturating_mul(size_of::<Part>())))
             .ok_or(BUDGET)?;
-        let mut index:Vec<Part>=Vec::new();
-        index.try_reserve_exact(pages).map_err(|_|BUDGET)?;
-        for (i,mask,plane) in planes{
+        let mut index: Vec<Part> = Vec::new();
+        index.try_reserve_exact(pages).map_err(|_| BUDGET)?;
+        for (i, mask, plane) in planes {
             ctx.checkpoint()?;
-            for ([x,y],block) in plane.entries(&mut self.input,[nx,ny],RGBA)?{
-                if !xs[x as usize].is_empty()&&!ys[y as usize].is_empty(){
-                    index.push((y*nx+x,i,mask,block));
+            for ([x, y], block) in plane.entries(&mut self.input, [nx, ny], RGBA)? {
+                if !xs[x as usize].is_empty() && !ys[y as usize].is_empty() {
+                    index.push((y * nx + x, i, mask, block));
                 }
             }
         }
         ctx.checkpoint()?;
-        index.sort_unstable_by_key(|e|e.0);
-        let empty=rgba8(sample(&doc,0,0,true));
-        let mut pixels=vec![0;len];
-        if empty!=[0;4]{
-            for dst in pixels.chunks_exact_mut(4){dst.copy_from_slice(&empty);}
+        index.sort_unstable_by_key(|e| e.0);
+        let empty = rgba8(sample(&doc, 0, 0, true));
+        let mut pixels = vec![0; len];
+        if empty != [0; 4] {
+            for dst in pixels.chunks_exact_mut(4) {
+                dst.copy_from_slice(&empty);
+            }
         }
         // Limit aggregate decompression too. Repeated solid and shared pages
         // can reuse one verified tile without pinning an unbounded cache.
-        let mut reads=budget.saturating_mul(24).checked_div(tiles::BYTES).unwrap_or(0).min(32768);
-        let mut last:Option<(Block,Arc<Tile>)>=None;
-        let mut scratch=[[0u16;4];SIDE];
-        for (j,region) in index.chunk_by(|a,b|a.0==b.0).enumerate(){
-            tick(ctx,j)?;
-            if !region.iter().any(|part|!part.2){continue;}
-            let coord=[region[0].0%nx,region[0].0/nx];
-            let xr=xs[coord[0] as usize].clone();
-            let yr=ys[coord[1] as usize].clone();
-            if region.len()>free/(tiles::BYTES+1024){return Err(BUDGET.into());}
-            for &(_,i,mask,block) in region{
-                let tile=if let Some((old,tile))=&last&&*old==block{
+        let mut reads = budget
+            .saturating_mul(24)
+            .checked_div(tiles::BYTES)
+            .unwrap_or(0)
+            .min(32768);
+        let mut last: Option<(Block, Arc<Tile>)> = None;
+        let mut scratch = [[0u16; 4]; SIDE];
+        for (j, region) in index.chunk_by(|a, b| a.0 == b.0).enumerate() {
+            tick(ctx, j)?;
+            if !region.iter().any(|part| !part.2) {
+                continue;
+            }
+            let coord = [region[0].0 % nx, region[0].0 / nx];
+            let xr = xs[coord[0] as usize].clone();
+            let yr = ys[coord[1] as usize].clone();
+            if region.len() > free / (tiles::BYTES + 1024) {
+                return Err(BUDGET.into());
+            }
+            for &(_, i, mask, block) in region {
+                let tile = if let Some((old, tile)) = &last
+                    && *old == block
+                {
                     tile.clone()
-                }else{
-                    if ctx.cancelled(){ctx.checkpoint()?;}
-                    reads=reads.checked_sub(1).ok_or(BUDGET)?;
-                    let tile=Arc::new(decode_tile(&block.read(&mut self.input)?)?);
-                    last=Some((block,tile.clone()));
+                } else {
+                    if ctx.cancelled() {
+                        ctx.checkpoint()?;
+                    }
+                    reads = reads.checked_sub(1).ok_or(BUDGET)?;
+                    let tile = Arc::new(decode_tile(&block.read(&mut self.input)?)?);
+                    last = Some((block, tile.clone()));
                     tile
                 };
-                let layer=&mut doc.layers[i];
-                let plane=if mask{layer.mask.as_mut().ok_or(INVALID)?}else{&mut layer.pixels};
-                plane.set(coord,Some(tile));
+                let layer = &mut doc.layers[i];
+                let plane = if mask {
+                    layer.mask.as_mut().ok_or(INVALID)?
+                } else {
+                    &mut layer.pixels
+                };
+                plane.set(coord, Some(tile));
             }
-            for y in yr{
-                let sy=source(y,height,h);
-                let origin=coord[0]*EDGE;
-                let rows=w<=width*3;
-                if rows{
-                    let count=(w-origin).min(EDGE) as usize;
-                    sample_span(&doc,origin,sy,true,&mut scratch[..count]);
+            for y in yr {
+                let sy = source(y, height, h);
+                let origin = coord[0] * EDGE;
+                let rows = w <= width * 3;
+                if rows {
+                    let count = (w - origin).min(EDGE) as usize;
+                    sample_span(&doc, origin, sy, true, &mut scratch[..count]);
                 }
-                for x in xr.clone(){
-                    let sx=source(x,width,w);
-                    let value=if rows{scratch[(sx-origin) as usize]}else{sample(&doc,sx,sy,true)};
-                    let at=(4*(y*width+x)) as usize;
-                    pixels[at..at+4].copy_from_slice(&rgba8(value));
+                for x in xr.clone() {
+                    let sx = source(x, width, w);
+                    let value = if rows {
+                        scratch[(sx - origin) as usize]
+                    } else {
+                        sample(&doc, sx, sy, true)
+                    };
+                    let at = (4 * (y * width + x)) as usize;
+                    pixels[at..at + 4].copy_from_slice(&rgba8(value));
                 }
             }
-            for &(_,i,mask,_) in region{
-                let layer=&mut doc.layers[i];
-                let plane=if mask{layer.mask.as_mut().ok_or(INVALID)?}else{&mut layer.pixels};
-                plane.set(coord,None);
+            for &(_, i, mask, _) in region {
+                let layer = &mut doc.layers[i];
+                let plane = if mask {
+                    layer.mask.as_mut().ok_or(INVALID)?
+                } else {
+                    &mut layer.pixels
+                };
+                plane.set(coord, None);
             }
         }
         ctx.checkpoint()?;
-        Ok((size,pixels))
+        Ok((size, pixels))
     }
 
     pub fn previous(&mut self) -> Result<bool> {

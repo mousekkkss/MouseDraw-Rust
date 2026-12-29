@@ -4,7 +4,7 @@ use crate::{CHANGED, Card, INVALID, Kind, MAX, Result, TOO_MANY, catalog::*, io}
 use mousedraw_workset::Context;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap,HashSet},
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -109,14 +109,20 @@ fn fresh(root: &Path, rel: &str) -> Result<PathBuf> {
         Err(e) => Err(io(e)),
     }
 }
-fn available(path: &str, ctx:&Context, next:&mut HashMap<String,usize>,
-    mut taken: impl FnMut(&str) -> Result<bool>) -> Result<String> {
+fn available(
+    path: &str,
+    ctx: &Context,
+    next: &mut HashMap<String, usize>,
+    mut taken: impl FnMut(&str) -> Result<bool>,
+) -> Result<String> {
     let file = leaf(path);
     let folder = parent(path);
     let (base, suffix) = file.rfind('.').map_or((file, ""), |p| file.split_at(p));
-    let first=next.get(path).copied().unwrap_or(1);
+    let first = next.get(path).copied().unwrap_or(1);
     for n in first..=MAX {
-        if n>first&&(n-first)%64==0{ctx.checkpoint()?;}
+        if n > first && (n - first) % 64 == 0 {
+            ctx.checkpoint()?;
+        }
         let name = if n == 1 {
             file.to_string()
         } else {
@@ -124,7 +130,7 @@ fn available(path: &str, ctx:&Context, next:&mut HashMap<String,usize>,
         };
         let candidate = join(folder, &name)?;
         if !taken(&candidate)? {
-            next.insert(path.to_owned(),n+1);
+            next.insert(path.to_owned(), n + 1);
             return Ok(candidate);
         }
     }
@@ -284,8 +290,13 @@ fn descriptor(root: &Path, source: &str, ctx: &Context) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn one(root: &Path, c: &Card, op: &Job, ctx: &Context,
-    names:&mut HashMap<String,usize>) -> Result<Option<Change>> {
+fn one(
+    root: &Path,
+    c: &Card,
+    op: &Job,
+    ctx: &Context,
+    names: &mut HashMap<String, usize>,
+) -> Result<Option<Change>> {
     ctx.checkpoint()?;
     let restore = matches!(op, Job::Restore);
     if c.virtual_row() || restore != (c.path != c.key) {
@@ -313,7 +324,9 @@ fn one(root: &Path, c: &Card, op: &Job, ctx: &Context,
     };
     if matches!(op, Job::Copy) {
         let mut file = c.read(root)?;
-        let next = available(&c.path,ctx,names, |p| resolve(root, p)?.try_exists().map_err(io))?;
+        let next = available(&c.path, ctx, names, |p| {
+            resolve(root, p)?.try_exists().map_err(io)
+        })?;
         let dest = fresh(root, &next)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().ok_or(INVALID)?).map_err(io)?;
         copy_stream(&mut file, &mut tmp, c, ctx)?;
@@ -341,7 +354,9 @@ fn one(root: &Path, c: &Card, op: &Job, ctx: &Context,
             if moved.to_lowercase().starts_with(&stem) {
                 return Err("不能移入自身或子目录".into());
             }
-            let dest = available(&moved,ctx,names, |p| resolve(root, p)?.try_exists().map_err(io))?;
+            let dest = available(&moved, ctx, names, |p| {
+                resolve(root, p)?.try_exists().map_err(io)
+            })?;
             let path = fresh(root, &dest)?;
             changed.to = Some(dest);
             path
@@ -381,12 +396,17 @@ pub fn apply(
     open: &[PathBuf],
     ctx: &Context,
 ) -> Result<Outcome> {
-    apply_with_progress(root,items,op,open,ctx,|_|{})
+    apply_with_progress(root, items, op, open, ctx, |_| {})
 }
 
 pub fn apply_with_progress(
-    root:&Path,items:&[Arc<Card>],op:Job,open:&[PathBuf],ctx:&Context,mut progress:impl FnMut(usize),
-)->Result<Outcome>{
+    root: &Path,
+    items: &[Arc<Card>],
+    op: Job,
+    open: &[PathBuf],
+    ctx: &Context,
+    mut progress: impl FnMut(usize),
+) -> Result<Outcome> {
     check_root(root)?;
     ctx.checkpoint()?;
     let mut outcome = Outcome::default();
@@ -403,22 +423,30 @@ pub fn apply_with_progress(
     if items.is_empty() || items.len() > MAX || matches!(op, Job::Rename(_)) && items.len() != 1 {
         return Err(INVALID.into());
     }
-    if !open.is_empty()&&!matches!(op, Job::Copy | Job::Restore) {
-        let active:Vec<_>=open.iter()
-            .map(|p|p.to_string_lossy().replace('\\',"/").to_lowercase()).collect();
-        for (i,item) in items.iter().enumerate() {
-            if i%64==0{ctx.checkpoint()?;}
+    if !open.is_empty() && !matches!(op, Job::Copy | Job::Restore) {
+        let active: Vec<_> = open
+            .iter()
+            .map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase())
+            .collect();
+        for (i, item) in items.iter().enumerate() {
+            if i % 64 == 0 {
+                ctx.checkpoint()?;
+            }
             let path = resolve(root, &item.path)?;
-            let source=path.to_string_lossy().replace('\\',"/").to_lowercase();
-            if open.iter().zip(&active).any(|(p,key)|p.starts_with(&path)
-                ||key.strip_prefix(&source).is_some_and(|tail|tail.is_empty()||tail.starts_with('/'))) {
+            let source = path.to_string_lossy().replace('\\', "/").to_lowercase();
+            if open.iter().zip(&active).any(|(p, key)| {
+                p.starts_with(&path)
+                    || key
+                        .strip_prefix(&source)
+                        .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+            }) {
                 return Err(format!("请先关闭正在编辑的工程「{}」", item.title));
             }
         }
     }
-    let mut names=HashMap::new();
-    for (i,c) in items.iter().enumerate() {
-        match one(root, c, &op, ctx,&mut names) {
+    let mut names = HashMap::new();
+    for (i, c) in items.iter().enumerate() {
+        match one(root, c, &op, ctx, &mut names) {
             Ok(Some(change)) => outcome.done.push(change),
             Ok(None) => {}
             Err(e) => {
@@ -426,7 +454,7 @@ pub fn apply_with_progress(
                 break;
             }
         }
-        progress(i+1);
+        progress(i + 1);
     }
     Ok(outcome)
 }
@@ -440,12 +468,17 @@ pub fn export(
     archive: bool,
     ctx: &Context,
 ) -> Result<()> {
-    export_with_progress(root,items,path,archive,ctx,|_|{})
+    export_with_progress(root, items, path, archive, ctx, |_| {})
 }
 
 pub fn export_with_progress(
-    root:&Path,items:&[Arc<Card>],path:&Path,archive:bool,ctx:&Context,mut progress:impl FnMut(usize),
-)->Result<()>{
+    root: &Path,
+    items: &[Arc<Card>],
+    path: &Path,
+    archive: bool,
+    ctx: &Context,
+    mut progress: impl FnMut(usize),
+) -> Result<()> {
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
     if !path.is_absolute()
         || items.is_empty()
@@ -462,17 +495,19 @@ pub fn export_with_progress(
     if archive {
         let mut zip = ZipWriter::new(&mut tmp);
         let mut used = HashSet::new();
-        let mut names=HashMap::new();
-        for (i,c) in items.iter().enumerate() {
+        let mut names = HashMap::new();
+        for (i, c) in items.iter().enumerate() {
             let mut file = c.read(root)?;
-            let name = available(leaf(&c.path),ctx,&mut names, |s| Ok(used.contains(&s.to_lowercase())))?;
+            let name = available(leaf(&c.path), ctx, &mut names, |s| {
+                Ok(used.contains(&s.to_lowercase()))
+            })?;
             used.insert(name.to_lowercase());
             let options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Stored)
                 .large_file(c.bytes >= u32::MAX as u64);
             zip.start_file(name, options).map_err(|e| e.to_string())?;
             copy_stream(&mut file, &mut zip, c, ctx)?;
-            progress(i+1);
+            progress(i + 1);
         }
         zip.finish().map_err(|e| e.to_string())?;
     } else {

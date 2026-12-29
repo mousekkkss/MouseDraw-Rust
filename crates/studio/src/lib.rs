@@ -2,23 +2,23 @@
 //! A surface may disappear during rotation or device loss without destroying the desk.
 mod brushes;
 mod commands;
-mod gallery;
-mod materials;
-mod shortcuts;
 mod desk;
 mod display;
 mod dock;
+mod gallery;
 mod gesture;
 mod gpu;
 mod guides;
 mod input;
 mod lan;
+mod materials;
 mod paint;
 mod platform;
 mod preferences;
 mod project;
 mod resources;
 mod shell;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -41,8 +41,14 @@ pub struct App {
     start: Instant,
 }
 impl App {
-    pub fn shortcut_key(&mut self,key:&str,pressed:bool,repeat:bool,modifiers:egui::Modifiers)->bool{
-        self.desk.shortcut_key(key,pressed,repeat,modifiers)
+    pub fn shortcut_key(
+        &mut self,
+        key: &str,
+        pressed: bool,
+        repeat: bool,
+        modifiers: egui::Modifiers,
+    ) -> bool {
+        self.desk.shortcut_key(key, pressed, repeat, modifiers)
     }
     pub fn set_waker(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync + 'static>) {
         self.desk.wake.bind(wake);

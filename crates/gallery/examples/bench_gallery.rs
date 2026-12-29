@@ -120,13 +120,21 @@ fn library(n: usize, ctx: &Context) -> Result<Value> {
         ("recent", Sort::Time, Mode::Recent, "", 100),
     ] {
         state.sort = order;
-        let query = Query { mode, search: needle.into(), ..Default::default() };
-        let t = measure(repeats, || select(&bank, &state, &query, ctx), |p| {
-            assert_eq!(p.items.len(), expected);
-            if !needle.is_empty() {
-                assert!(p.items.iter().all(|i| i.path.contains(needle)));
-            }
-        })?;
+        let query = Query {
+            mode,
+            search: needle.into(),
+            ..Default::default()
+        };
+        let t = measure(
+            repeats,
+            || select(&bank, &state, &query, ctx),
+            |p| {
+                assert_eq!(p.items.len(), expected);
+                if !needle.is_empty() {
+                    assert!(p.items.iter().all(|i| i.path.contains(needle)));
+                }
+            },
+        )?;
         cases.insert(name.into(), t);
     }
     // 10% of projects are in ten-item stacks, with newest first in each.
@@ -137,10 +145,14 @@ fn library(n: usize, ctx: &Context) -> Result<Value> {
             paths: rows.iter().map(|c| c.key.clone()).collect(),
         });
     }
-    let stacked = measure(repeats, || select(&bank, &state, &query, ctx), |p| {
-        assert_eq!(p.items.len(), n - n / 10 + n / 100);
-        assert_eq!(p.eligible, n - n / 10);
-    })?;
+    let stacked = measure(
+        repeats,
+        || select(&bank, &state, &query, ctx),
+        |p| {
+            assert_eq!(p.items.len(), n - n / 10 + n / 100);
+            assert_eq!(p.eligible, n - n / 10);
+        },
+    )?;
     Ok(json!({
         "synthetic_metadata_only": true, "entries": n, "select": cases,
         "stacked": stacked, "grid": grid, "list": list
@@ -166,14 +178,24 @@ fn disk(ctx: &Context) -> Result<Value> {
         let doc = study_document(2, BUDGET, ctx)?;
         mousedraw_mds::save(&root.join("scene.mds"), &doc, None, 1, ctx)?;
         let p = thumbnail(root, &study, 1536, BUDGET, ctx)?;
-        image::save_buffer(root.join("scene.png"), &p.rgba, p.width, p.height, image::ColorType::Rgba8)
-            .map_err(|e| e.to_string())?;
+        image::save_buffer(
+            root.join("scene.png"),
+            &p.rgba,
+            p.width,
+            p.height,
+            image::ColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())?;
     }
     let files = GROUPS * PER_GROUP + 2;
-    let scan_time = measure(15, || scan(root, false, ctx), |b| {
-        assert_eq!(b.entries.len(), GROUPS + files);
-        assert_eq!(b.skipped, 0);
-    })?;
+    let scan_time = measure(
+        15,
+        || scan(root, false, ctx),
+        |b| {
+            assert_eq!(b.entries.len(), GROUPS + files);
+            assert_eq!(b.skipped, 0);
+        },
+    )?;
     let bank = scan(root, false, ctx)?;
     let mut previews = serde_json::Map::new();
     for (name, source, edge, repeat) in [
@@ -182,18 +204,26 @@ fn disk(ctx: &Context) -> Result<Value> {
         ("image", &bank.entries["scene.png"], 320, 9),
         ("practice", &study, 320, 9),
     ] {
-        let cost = measure(repeat, || thumbnail(root, source, edge, BUDGET, ctx), |p| {
-            assert_eq!((p.info.width, p.info.height), (1536, 1024));
-            assert_eq!(p.rgba.len(), (p.width * p.height * 4) as usize);
-            assert!(p.width > 0 && p.width <= edge);
-            if edge > 384 {
-                assert_eq!((p.width, p.info.layers), (edge, 2));
-            }
-        })?;
-        previews.insert(name.into(), json!({"requested_edge_px": edge, "times": cost}));
+        let cost = measure(
+            repeat,
+            || thumbnail(root, source, edge, BUDGET, ctx),
+            |p| {
+                assert_eq!((p.info.width, p.info.height), (1536, 1024));
+                assert_eq!(p.rgba.len(), (p.width * p.height * 4) as usize);
+                assert!(p.width > 0 && p.width <= edge);
+                if edge > 384 {
+                    assert_eq!((p.width, p.info.layers), (edge, 2));
+                }
+            },
+        )?;
+        previews.insert(
+            name.into(),
+            json!({"requested_edge_px": edge, "times": cost}),
+        );
     }
     let bytes = (GROUPS * PER_GROUP * png.len()) as u64
-        + bank.entries["scene.mds"].bytes + bank.entries["scene.png"].bytes;
+        + bank.entries["scene.mds"].bytes
+        + bank.entries["scene.png"].bytes;
     drop(bank);
     dir.close().map_err(|e| e.to_string())?;
     Ok(json!({
@@ -207,9 +237,15 @@ fn peak_bytes() -> Option<u64> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    fs::read_to_string("/proc/self/status").ok()?.lines()
+    fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
         .find_map(|line| line.strip_prefix("VmHWM:"))?
-        .split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024)
 }
 
 fn main() -> Result<()> {

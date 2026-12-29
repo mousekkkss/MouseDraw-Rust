@@ -456,8 +456,13 @@ impl Desk {
                                                 new.presets(ui, &mut self.projects.presets, false);
                                             },
                                         );
-                                        let (rule,_) = ui.allocate_exact_size(vec2(3.,374.),Sense::hover());
-                                        ui.painter().vline(rule.center().x,rule.y_range(),Stroke::new(1.,c.edge));
+                                        let (rule, _) =
+                                            ui.allocate_exact_size(vec2(3., 374.), Sense::hover());
+                                        ui.painter().vline(
+                                            rule.center().x,
+                                            rule.y_range(),
+                                            Stroke::new(1., c.edge),
+                                        );
                                         ui.add_space(10.);
                                         ui.vertical(|ui| {
                                             ui.set_width((available - left - 42.).max(270.));

@@ -2,8 +2,8 @@ use super::*;
 use egui::pos2;
 use mousedraw_canvas::sample;
 use std::time::Duration;
-mod workbench;
 mod interaction;
+mod workbench;
 
 fn desk(android: bool, size: [u32; 2]) -> Desk {
     let font = std::env::var_os("MOUSEDRAW_CI_FONT").and_then(|p| std::fs::read(p).ok());
@@ -379,14 +379,25 @@ fn offscreen_draw_and_readback() {
         ("floating-dock", false, 1536, 890),
         ("dual-view", false, 1664, 940),
         ("dual-tablet", true, 1280, 800),
-        ("dual-float",true,1280,800),
+        ("dual-float", true, 1280, 800),
     ] {
         let mut d = desk(android, [w, h]);
-        if name.starts_with("sketch"){d.choose_layout(shell::Mode::Sketch);}
-        if matches!(name,"float"|"dual-float"){d.choose_layout(shell::Mode::Float);}
-        if name=="light-left"{d.controls.left_handed=true;d.set_theme(shell::Theme::Light);}
-        if name=="graphite"{d.set_theme(shell::Theme::Graphite);}
-        if matches!(name,"gallery-light"|"gallery-grid"){d.set_theme(shell::Theme::Light);}
+        if name.starts_with("sketch") {
+            d.choose_layout(shell::Mode::Sketch);
+        }
+        if matches!(name, "float" | "dual-float") {
+            d.choose_layout(shell::Mode::Float);
+        }
+        if name == "light-left" {
+            d.controls.left_handed = true;
+            d.set_theme(shell::Theme::Light);
+        }
+        if name == "graphite" {
+            d.set_theme(shell::Theme::Graphite);
+        }
+        if matches!(name, "gallery-light" | "gallery-grid") {
+            d.set_theme(shell::Theme::Light);
+        }
         d.backend = "Vulkan".into();
         assert!(gpu.composite);
         d.gpu_enabled = gpu.composite;
@@ -432,45 +443,67 @@ fn offscreen_draw_and_readback() {
         if name.starts_with("new-") {
             d.new_project_dialog();
         }
-        d.lan.open=name.starts_with("network");
+        d.lan.open = name.starts_with("network");
         match name {
-            "gallery"=>d.gallery.fixture(&d.context,0,0),
-            "gallery-light"=>d.gallery.fixture(&d.context,0,1),
-            "gallery-portrait"=>d.gallery.fixture(&d.context,0,2),
-            "gallery-grid"=>d.gallery.fixture(&d.context,1,1),
-            "gallery-list"=>d.gallery.fixture(&d.context,2,0),
-            "materials"|"materials-portrait"=>d.materials.fixture(&d.context),
-            "settings"=>{d.shell.settings=true;d.shell.settings_tab=1;}
-            "shortcuts"=>d.shortcuts.settings(),
-            "sketch-colors"=>{d.dock.color_page(373);d.shell.palette=true;}
-            "tablet-layers"=>{d.editor.add_layer().unwrap();d.panel=true;}
-            "floating-dock"=>d.shell.options.overlay=true,
-            "dual-view"|"dual-tablet"|"dual-float"=>{
+            "gallery" => d.gallery.fixture(&d.context, 0, 0),
+            "gallery-light" => d.gallery.fixture(&d.context, 0, 1),
+            "gallery-portrait" => d.gallery.fixture(&d.context, 0, 2),
+            "gallery-grid" => d.gallery.fixture(&d.context, 1, 1),
+            "gallery-list" => d.gallery.fixture(&d.context, 2, 0),
+            "materials" | "materials-portrait" => d.materials.fixture(&d.context),
+            "settings" => {
+                d.shell.settings = true;
+                d.shell.settings_tab = 1;
+            }
+            "shortcuts" => d.shortcuts.settings(),
+            "sketch-colors" => {
+                d.dock.color_page(373);
+                d.shell.palette = true;
+            }
+            "tablet-layers" => {
+                d.editor.add_layer().unwrap();
+                d.panel = true;
+            }
+            "floating-dock" => d.shell.options.overlay = true,
+            "dual-view" | "dual-tablet" | "dual-float" => {
                 d.keep_current();
-                let copy=d.editor.doc().clone();
-                d.open_generated(copy,"局部观察".into());
+                let copy = d.editor.doc().clone();
+                d.open_generated(copy, "局部观察".into());
                 d.tick_tabs();
-                assert!(d.run_command(if name=="dual-view"{20}else if name=="dual-float"{18}else{17}));
+                assert!(d.run_command(if name == "dual-view" {
+                    20
+                } else if name == "dual-float" {
+                    18
+                } else {
+                    17
+                }));
                 assert!(d.projects.tabs_ui.visible_key().is_some());
             }
-            _=>{}
+            _ => {}
         }
-        d.event(pointer(1,Source::Pen,Phase::Leave,0.,0.,345000));
-        let modal=!matches!(name,"desktop"|"portrait"|"tablet"|"float"|"sketch"|"sketch-portrait"|"tablet-compact"|"light-left"|"graphite");
-        for i in 5..if modal {
-            17
-        } else {
-            8
-        } {
+        d.event(pointer(1, Source::Pen, Phase::Leave, 0., 0., 345000));
+        let modal = !matches!(
+            name,
+            "desktop"
+                | "portrait"
+                | "tablet"
+                | "float"
+                | "sketch"
+                | "sketch-portrait"
+                | "tablet-compact"
+                | "light-left"
+                | "graphite"
+        );
+        for i in 5..if modal { 17 } else { 8 } {
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.draw(&d.context, out, &tv, [w, h]);
             if d.brush_open || d.catalogue.studio {
                 std::thread::sleep(Duration::from_millis(24));
             }
-            if name.starts_with("dual-"){
-                if i==6{
-                    let anchor=d.view.rect.center();
-                    d.view.gesture(anchor,anchor,2.,0.12);
+            if name.starts_with("dual-") {
+                if i == 6 {
+                    let anchor = d.view.rect.center();
+                    d.view.gesture(anchor, anchor, 2., 0.12);
                 }
                 std::thread::sleep(Duration::from_millis(16));
             }

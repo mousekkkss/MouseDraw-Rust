@@ -3,19 +3,19 @@ use crate::desk::Desk;
 use egui::{Color32 as C, Context, Mesh, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use lucide_icons::Icon;
 
-mod model;
-mod library;
-mod exchange;
-mod swatch_binary;
 mod books;
-mod precision;
-mod palette;
-mod pages;
-mod mixer;
-mod storage;
 #[cfg(test)]
 mod checks;
-use model::{Page, Model, Settings, Recent};
+mod exchange;
+mod library;
+mod mixer;
+mod model;
+mod pages;
+mod palette;
+mod precision;
+mod storage;
+mod swatch_binary;
+use model::{Model, Page, Recent, Settings};
 
 type Rgb = [u8; 3];
 
@@ -98,9 +98,9 @@ fn position(ui: &Ui, r: Rect, key: &str) -> Option<Pos2> {
 
 #[derive(Default)]
 pub(super) struct Colors {
-    library:library::Library,
-    books:books::Editor,
-    transfer:exchange::Transfer,
+    library: library::Library,
+    books: books::Editor,
+    transfer: exchange::Transfer,
     settings: Settings,
     panel: palette::Panel,
     grid_cache: pages::GridCache,
@@ -149,11 +149,11 @@ impl Colors {
         self.last[i] = Some(new);
         self.set(desk, new);
     }
-    fn swap(&mut self,desk:&mut Desk){
+    fn swap(&mut self, desk: &mut Desk) {
         std::mem::swap(&mut desk.color, &mut desk.background);
-        self.remembered.swap(0,1);
-        self.last.swap(0,1);
-        desk.shell.transparent=false;
+        self.remembered.swap(0, 1);
+        self.last.swap(0, 1);
+        desk.shell.transparent = false;
     }
     pub fn show(
         &mut self,
@@ -283,14 +283,16 @@ impl Colors {
         .clicked()
         {
             self.background = false;
-            let enabled=!desk.input.picker || desk.input.pick_background;
+            let enabled = !desk.input.picker || desk.input.pick_background;
             desk.input.clear_tools();
-            desk.input.picker=enabled;
+            desk.input.picker = enabled;
         }
     }
 
     fn picker(&mut self, ui: &mut Ui, desk: &mut Desk, field: Rect, hue: Rect) {
-        if !field.is_positive() || hue.height()<4.0 || hue.width()<=0.0{return;}
+        if !field.is_positive() || hue.height() < 4.0 || hue.width() <= 0.0 {
+            return;
+        }
         let mut value = self.bind(desk);
         if let Some(p) = position(ui, hue, "hue") {
             value[0] = (1.0 - (p.y - hue.top()) / hue.height()).clamp(0.0, 1.0);
@@ -301,10 +303,10 @@ impl Colors {
         }
         let i = usize::from(self.background);
         if value != self.remembered[i] {
-            self.apply_coords(desk,value);
+            self.apply_coords(desk, value);
         }
         let [h, s, v] = value;
-        palette::shade_field(ui,field,h,self.settings.model);
+        palette::shade_field(ui, field, h, self.settings.model);
         for j in 0..6 {
             let f = j as f32 / 6.0;
             let g = (j + 1) as f32 / 6.0;
@@ -362,8 +364,8 @@ impl Colors {
             13.0,
             c.sub,
         );
-        let choice=ui.interact(choose, ui.make_persistent_id("book"), Sense::click());
-        self.desktop_books(ui,desk,choice);
+        let choice = ui.interact(choose, ui.make_persistent_id("book"), Sense::click());
+        self.desktop_books(ui, desk, choice);
         if c.icon(
             ui,
             cell(r.right() - 49.0, r.top(), 24.0, 24.0),
@@ -374,7 +376,7 @@ impl Colors {
         )
         .clicked()
         {
-            self.add_current(desk,custom);
+            self.add_current(desk, custom);
         }
         if c.icon(
             ui,
@@ -394,8 +396,11 @@ impl Colors {
         egui::ScrollArea::vertical()
             .id_salt("palette-grid")
             .show(&mut child, |ui| {
-                let active=self.library.current();
-                let count=active.map_or(custom.len()+if self.custom_only{0}else{72},|b|b.colors.len());
+                let active = self.library.current();
+                let count = active
+                    .map_or(custom.len() + if self.custom_only { 0 } else { 72 }, |b| {
+                        b.colors.len()
+                    });
                 if count == 0 {
                     ui.label("点 ＋ 加入当前颜色");
                     return;
@@ -407,24 +412,27 @@ impl Colors {
                     Sense::hover(),
                 );
                 for i in 0..count {
-                    let named=active.and_then(|b|b.colors.get(i));
-                    let swatch = named.map(|v|v.rgb).or_else(||custom.get(i).copied()).unwrap_or_else(|| {
-                        let k = i - custom.len();
-                        let h = (k % 12) as f32 / 12.0;
-                        if k < 12 {
-                            [((k * 255) / 11) as u8; 3]
-                        } else {
-                            let (s, v) = [
-                                (0.0, 1.0),
-                                (0.33, 1.0),
-                                (0.72, 1.0),
-                                (1.0, 1.0),
-                                (0.81, 0.72),
-                                (0.76, 0.44),
-                            ][k / 12];
-                            rgb([h, s, v])
-                        }
-                    });
+                    let named = active.and_then(|b| b.colors.get(i));
+                    let swatch = named
+                        .map(|v| v.rgb)
+                        .or_else(|| custom.get(i).copied())
+                        .unwrap_or_else(|| {
+                            let k = i - custom.len();
+                            let h = (k % 12) as f32 / 12.0;
+                            if k < 12 {
+                                [((k * 255) / 11) as u8; 3]
+                            } else {
+                                let (s, v) = [
+                                    (0.0, 1.0),
+                                    (0.33, 1.0),
+                                    (0.72, 1.0),
+                                    (1.0, 1.0),
+                                    (0.81, 0.72),
+                                    (0.76, 0.44),
+                                ][k / 12];
+                                rgb([h, s, v])
+                            }
+                        });
                     let chip = cell(
                         box_rect.left() + (i % cols) as f32 * size,
                         box_rect.top() + (i / cols) as f32 * size,
@@ -436,7 +444,7 @@ impl Colors {
                     }
                     let hit = ui
                         .interact(chip, ui.make_persistent_id(("chip", i)), Sense::click())
-                        .on_hover_text(named.map_or_else(||hex(swatch),library::Chip::describe));
+                        .on_hover_text(named.map_or_else(|| hex(swatch), library::Chip::describe));
                     ui.painter().rect_filled(chip, 2.0, color(swatch));
                     if value == swatch || hit.hovered() {
                         ui.painter().rect_stroke(
@@ -447,7 +455,7 @@ impl Colors {
                         );
                     }
                     if hit.clicked() {
-                        self.choose_chip(desk,swatch,named.is_some_and(|c|c.transparent));
+                        self.choose_chip(desk, swatch, named.is_some_and(|c| c.transparent));
                     }
                     if named.is_some() || i < custom.len() {
                         hit.context_menu(|ui| {
@@ -459,7 +467,11 @@ impl Colors {
                 }
             });
         if let Some(i) = remove {
-            if let Some(chips)=self.library.colors(){chips.remove(i);}else{custom.remove(i);}
+            if let Some(chips) = self.library.colors() {
+                chips.remove(i);
+            } else {
+                custom.remove(i);
+            }
             self.books.reset();
         }
     }
@@ -492,11 +504,11 @@ impl Colors {
                     cell(r.left(), r.top(), 244.0, 165.0),
                     cell(r.right() - 20.0, r.top(), 17.0, 165.0),
                 );
-                self.sliders(ui,desk);
+                self.sliders(ui, desk);
                 ui.horizontal(|ui| {
                     let (sample, _) = ui.allocate_exact_size(vec2(40.0, 23.0), Sense::hover());
                     ui.painter().rect_filled(sample, 2.0, color(self.get(desk)));
-                    self.hex_edit(ui,desk,100.);
+                    self.hex_edit(ui, desk, 100.);
                     if ui.button("复制色值").clicked() {
                         ctx.copy_text(hex(self.get(desk)));
                     }

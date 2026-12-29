@@ -304,7 +304,8 @@ fn layer(
     };
     let area = budget.pixels(width as u32, height as u32)?;
     let native_color = matches!(role, Use::Head | Use::Color)
-        && !invert && matches!(raw_size, 327680 | 131072 | 16384);
+        && !invert
+        && matches!(raw_size, 327680 | 131072 | 16384);
     if native_color {
         debit(&mut budget.pixels, area * 3, "彩色素材图层超出像素预算")?;
     }

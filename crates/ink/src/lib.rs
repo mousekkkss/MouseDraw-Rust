@@ -44,8 +44,8 @@ pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
 pub use sequence::{SequenceMode, TipSequence};
-pub use symmetry::Symmetry;
 use serde::{Deserialize, Serialize};
+pub use symmetry::Symmetry;
 pub use texture::Texture;
 
 /// Unassociated sRGB channels. Display projections must never be written back.

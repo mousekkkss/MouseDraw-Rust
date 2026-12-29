@@ -24,10 +24,18 @@ struct Store {
 
 impl Store {
     fn new(path: &Path) -> Result<Self> {
-        let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let folder = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         let mut tmp = NamedTempFile::new_in(folder).map_err(io)?;
         tmp.seek(SeekFrom::Start(HEAD_LIMIT as u64)).map_err(io)?;
-        Ok(Self { tmp, known: HashMap::new(), unique: Vec::new(), size: 0 })
+        Ok(Self {
+            tmp,
+            known: HashMap::new(),
+            unique: Vec::new(),
+            size: 0,
+        })
     }
 
     fn add(&mut self, bytes: &[u8]) -> Result<usize> {
@@ -35,9 +43,13 @@ impl Store {
             return Err(RANGE.into());
         }
         let digest = hash(bytes);
-        if let Some(&i) = self.known.get(&digest) { return Ok(i); }
+        if let Some(&i) = self.known.get(&digest) {
+            return Ok(i);
+        }
         let i = self.unique.len();
-        if i == MAX_REFS { return Err(RANGE.into()); }
+        if i == MAX_REFS {
+            return Err(RANGE.into());
+        }
         self.tmp.write_all(bytes).map_err(io)?;
         self.size += bytes.len() as u64;
         self.known.insert(digest, i);
@@ -72,13 +84,20 @@ impl Store {
     }
 }
 
-fn verify_bytes(file: &mut File, header: &[u8], blocks: &[(usize, Hash)], ctx: &Context) -> Result<()> {
+fn verify_bytes(
+    file: &mut File,
+    header: &[u8],
+    blocks: &[(usize, Hash)],
+    ctx: &Context,
+) -> Result<()> {
     file.rewind().map_err(io)?;
     let mut scratch = vec![0; MAX_BLOCK];
     for part in header.chunks(MAX_BLOCK) {
         ctx.checkpoint()?;
         file.read_exact(&mut scratch[..part.len()]).map_err(io)?;
-        if &scratch[..part.len()] != part { return Err("写入后的 MDS 目录校验失败".into()); }
+        if &scratch[..part.len()] != part {
+            return Err("写入后的 MDS 目录校验失败".into());
+        }
     }
     for &(len, digest) in blocks {
         ctx.checkpoint()?;
@@ -87,7 +106,9 @@ fn verify_bytes(file: &mut File, header: &[u8], blocks: &[(usize, Hash)], ctx: &
             return Err("写入后的 MDS 载荷校验失败".into());
         }
     }
-    if file.read(&mut scratch[..1]).map_err(io)? != 0 { return Err(INVALID.into()); }
+    if file.read(&mut scratch[..1]).map_err(io)? != 0 {
+        return Err(INVALID.into());
+    }
     Ok(())
 }
 
@@ -104,7 +125,8 @@ fn directory_bytes(
     if len > HEAD_LIMIT || cover.len() > COVER_LIMIT || refs > MAX_REFS {
         return Err(RANGE.into());
     }
-    let flags = u16::from(root.get("assets").is_some()) | (u16::from(doc.depth == Depth::Sixteen) << 1);
+    let flags =
+        u16::from(root.get("assets").is_some()) | (u16::from(doc.depth == Depth::Sixteen) << 1);
     let mut out = Vec::with_capacity(len);
     out.extend_from_slice(MAGIC);
     for value in [len, 0, json.len(), cover.len(), unique.len(), streams.len()] {
@@ -147,7 +169,11 @@ fn check_header(doc: &Document, bytes: &[u8], size: u64, ctx: &Context) -> Resul
                 let x = cell % w.div_ceil(SIDE) * SIDE;
                 let y = cell / w.div_ceil(SIDE) * SIDE;
                 let end = pos + dir.blocks[id].size;
-                codec::decode(content.get(pos..end).ok_or(MISSING)?, (w - x).min(SIDE), (h - y).min(SIDE))?;
+                codec::decode(
+                    content.get(pos..end).ok_or(MISSING)?,
+                    (w - x).min(SIDE),
+                    (h - y).min(SIDE),
+                )?;
                 pos = end;
             }
         }
@@ -179,12 +205,18 @@ pub fn write(path: &Path, doc: &Document, cover: &[u8], ctx: &Context) -> Result
                 let index = store.add(&codec::encode(&a, w as usize))?;
                 upper.push(index);
                 if !b.is_empty() {
-                    lower.push(if a == b { index } else { store.add(&codec::encode(&b, w as usize))? });
+                    lower.push(if a == b {
+                        index
+                    } else {
+                        store.add(&codec::encode(&b, w as usize))?
+                    });
                 }
             }
         }
         high.push(upper);
-        if !lower.is_empty() { low.push(lower); }
+        if !lower.is_empty() {
+            low.push(lower);
+        }
     }
     high.extend(low);
     let mut assets = Vec::with_capacity(plan.parts.len());
@@ -200,7 +232,9 @@ pub fn write(path: &Path, doc: &Document, cover: &[u8], ctx: &Context) -> Result
         }
         assets.push(json!({"size":bytes.len(), "parts":parts}));
     }
-    if !assets.is_empty() { plan.root["assets"] = Value::Array(assets); }
+    if !assets.is_empty() {
+        plan.root["assets"] = Value::Array(assets);
+    }
     let header = directory_bytes(doc, &plan.root, &high, &store.unique, &cover)?;
     check_header(doc, &header, header.len() as u64 + store.size, ctx)?;
     store.commit(path, &header, ctx)

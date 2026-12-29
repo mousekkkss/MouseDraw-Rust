@@ -56,7 +56,9 @@ fn io(e: std::io::Error) -> String {
 }
 
 fn count(n: &Value) -> Result<usize> {
-    n.as_u64().and_then(|n| n.try_into().ok()).ok_or_else(|| INVALID.into())
+    n.as_u64()
+        .and_then(|n| n.try_into().ok())
+        .ok_or_else(|| INVALID.into())
 }
 
 fn dims(width: usize, height: usize) -> Result<()> {
@@ -80,7 +82,11 @@ fn nonnull<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
 struct Budget(usize);
 impl Budget {
     fn need(&self, bytes: usize) -> Result<()> {
-        if bytes > self.0 { Err(BUDGET.into()) } else { Ok(()) }
+        if bytes > self.0 {
+            Err(BUDGET.into())
+        } else {
+            Ok(())
+        }
     }
     fn spend(&mut self, bytes: usize) -> Result<()> {
         self.0 = self.0.checked_sub(bytes).ok_or(BUDGET)?;

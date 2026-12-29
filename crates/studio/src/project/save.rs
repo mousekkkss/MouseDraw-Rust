@@ -34,8 +34,8 @@ pub struct Writes {
     log_base: Option<mds::Stamp>,
     log: Option<LogJob>,
     log_retry: f64,
-    floor:Option<(u64,u64)>,
-    tidy_after:f64,
+    floor: Option<(u64, u64)>,
+    tidy_after: f64,
     log_warning: Option<String>,
     last_seen: Option<u64>,
     first: f64,
@@ -54,8 +54,8 @@ impl Writes {
             log_base: None,
             log: None,
             log_retry: 0.,
-            floor:None,
-            tidy_after:0.,
+            floor: None,
+            tidy_after: 0.,
             log_warning: None,
             last_seen: None,
             first: 0.,
@@ -100,24 +100,26 @@ impl Writes {
     }
     fn poll_log(&mut self, now: f64) {
         let result = match self.log.as_mut() {
-            Some(LogJob::Write(ticket)|LogJob::Compact(ticket)) => ticket.try_take().map(|r| r.map(Some)),
+            Some(LogJob::Write(ticket) | LogJob::Compact(ticket)) => {
+                ticket.try_take().map(|r| r.map(Some))
+            }
             Some(LogJob::Clean(ticket)) => ticket.try_take().map(|r| r.map(|()| None)),
             _ => None,
         };
         if let Some(result) = result {
-            let job=self.log.take();
+            let job = self.log.take();
             let cleanup = matches!(job, Some(LogJob::Clean(_)));
-            let compact=matches!(job,Some(LogJob::Compact(_)));
+            let compact = matches!(job, Some(LogJob::Compact(_)));
             match result {
                 Ok(stamp) => {
-                    if self.floor.is_none()||compact||cleanup{
-                        self.floor=stamp.as_ref().map(|s|(s.generation,s.len()));
+                    if self.floor.is_none() || compact || cleanup {
+                        self.floor = stamp.as_ref().map(|s| (s.generation, s.len()));
                     }
                     self.log_base = stamp;
                     self.log_warning = None;
                     self.log_retry = 0.;
                 }
-                Err(_)if compact=>self.tidy_after=now+120.,
+                Err(_) if compact => self.tidy_after = now + 120.,
                 Err(e) => {
                     if cleanup && self.discard {
                         self.log_base = None;
@@ -130,24 +132,41 @@ impl Writes {
     }
     /// Automatic compaction applies only to the private recovery journal.
     /// Real document history is pruned only by explicit user choice.
-    fn maintain(&mut self,pool:&Scheduler,editor:&Editor,now:f64,controlled:bool){
-        let Some(base)=self.log_base.as_ref()else{return;};
-        let pause=controlled || self.writing() || self.discard || !editor.committed_unsaved()
-            || base.revision!=editor.revision();
-        if let Some(LogJob::Compact(t))=&self.log&&pause{
+    fn maintain(&mut self, pool: &Scheduler, editor: &Editor, now: f64, controlled: bool) {
+        let Some(base) = self.log_base.as_ref() else {
+            return;
+        };
+        let pause = controlled
+            || self.writing()
+            || self.discard
+            || !editor.committed_unsaved()
+            || base.revision != editor.revision();
+        if let Some(LogJob::Compact(t)) = &self.log
+            && pause
+        {
             // Retain the ticket. Cancellation may race the final durable
             // commit, in which case its new stamp is still authoritative.
             t.cancel();
         }
-        let Some((count,bytes))=self.floor else{return;};
-        if pause||self.log.is_some()||now<self.tidy_after||now-self.last<5.{return;}
-        let added=base.generation.saturating_sub(count);
-        if added<256 && (added<64 || base.len().saturating_sub(bytes)<(8<<20).max(bytes/4)){return;}
-        let base=base.clone();
-        let path=self.log_path.clone();
-        match pool.submit(Priority::Idle,48<<20,move |ctx| Ok(mds::compact(path,&base,3,ctx)?.stamp)){
-            Ok(task)=>self.log=Some(LogJob::Compact(task)),
-            Err(_)=>self.tidy_after=now+60.,
+        let Some((count, bytes)) = self.floor else {
+            return;
+        };
+        if pause || self.log.is_some() || now < self.tidy_after || now - self.last < 5. {
+            return;
+        }
+        let added = base.generation.saturating_sub(count);
+        if added < 256
+            && (added < 64 || base.len().saturating_sub(bytes) < (8 << 20).max(bytes / 4))
+        {
+            return;
+        }
+        let base = base.clone();
+        let path = self.log_path.clone();
+        match pool.submit(Priority::Idle, 48 << 20, move |ctx| {
+            Ok(mds::compact(path, &base, 3, ctx)?.stamp)
+        }) {
+            Ok(task) => self.log = Some(LogJob::Compact(task)),
+            Err(_) => self.tidy_after = now + 60.,
         }
     }
     fn update_log(
@@ -354,7 +373,7 @@ impl Project {
             let job = self.io.active.take().unwrap();
             self.accept(editor, &mut out, job, result);
         }
-        self.io.maintain(pool,editor,now,controlled);
+        self.io.maintain(pool, editor, now, controlled);
         self.io.poll_log(now);
         if self.io.discard {
             self.io.queued.clear();
@@ -430,7 +449,9 @@ impl Desk {
             p.stats.record(elapsed);
         }
         if feedback.changed {
-            if let Some(path)=&p.current.path{self.gallery.recent(path.clone());}
+            if let Some(path) = &p.current.path {
+                self.gallery.recent(path.clone());
+            }
             p.latest = p.current.io.summary.clone();
             if p.history_open {
                 p.history_open = false;
@@ -438,7 +459,9 @@ impl Desk {
         }
         for tab in &mut p.tabs {
             if let Some(m) = tab.process(pool, self.now, p.delay_ms, enabled) {
-                if m.changed {self.gallery.refresh();}
+                if m.changed {
+                    self.gallery.refresh();
+                }
                 if let Some(s) = m.alert {
                     self.message = s;
                 }

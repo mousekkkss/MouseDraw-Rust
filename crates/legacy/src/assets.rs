@@ -22,8 +22,10 @@ pub enum Kind {
 struct Rect(i64, i64, i64, i64);
 impl Rect {
     fn overlaps(self, other: Self) -> bool {
-        self.0 < other.0 + other.2 && other.0 < self.0 + self.2
-            && self.1 < other.1 + other.3 && other.1 < self.1 + self.3
+        self.0 < other.0 + other.2
+            && other.0 < self.0 + self.2
+            && self.1 < other.1 + other.3
+            && other.1 < self.1 + self.3
     }
 }
 
@@ -70,7 +72,10 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
             mark(v, Kind::Blob, (64 << 20) + 65536)?;
         }
     }
-    for path in ["/extra/colorManagement/assigned", "/extra/colorManagement/proof/target"] {
+    for path in [
+        "/extra/colorManagement/assigned",
+        "/extra/colorManagement/proof/target",
+    ] {
         if let Some(profile) = root.pointer(path)
             && profile["id"] == "icc"
             && let Some(v) = nonnull(profile, "attachment")
@@ -102,7 +107,14 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
             }
         }
         for frame in project["boxes"].as_array().ok_or(INVALID)? {
-            for field in ["/link", "/link/paint", "/mask", "/displayMask", "/lockArea", "/lockImage"] {
+            for field in [
+                "/link",
+                "/link/paint",
+                "/mask",
+                "/displayMask",
+                "/lockArea",
+                "/lockImage",
+            ] {
                 if let Some(link) = frame.pointer(field).filter(|v| !v.is_null()) {
                     mark(&link["data"], Kind::Blob, 64 << 20)?;
                 }
@@ -118,7 +130,10 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
         for (name, list) in margins.as_object().ok_or(INVALID)? {
             let plane = name.parse::<usize>().map_err(|_| INVALID)?;
             let pieces = list.as_array().ok_or(INVALID)?;
-            if plane.to_string() != *name || plane >= dir.logical() || !(1..=4).contains(&pieces.len()) {
+            if plane.to_string() != *name
+                || plane >= dir.logical()
+                || !(1..=4).contains(&pieces.len())
+            {
                 return Err(INVALID.into());
             }
             let mut prior = Vec::new();
@@ -128,8 +143,10 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
                 let (w, h) = (count(&piece["w"])?, count(&piece["h"])?);
                 dims(w, h)?;
                 let rect = Rect(x, y, w as i64, h as i64);
-                if x.unsigned_abs() > 10_000_000 || y.unsigned_abs() > 10_000_000
-                    || rect.overlaps(canvas) || prior.iter().any(|&other| rect.overlaps(other))
+                if x.unsigned_abs() > 10_000_000
+                    || y.unsigned_abs() > 10_000_000
+                    || rect.overlaps(canvas)
+                    || prior.iter().any(|&other| rect.overlaps(other))
                 {
                     return Err("画布外像素的位置无效或区域重叠".into());
                 }
@@ -142,16 +159,29 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
             }
         }
     }
-    kinds.into_iter().map(|kind| kind.ok_or_else(|| "存在未引用的附件".into())).collect()
+    kinds
+        .into_iter()
+        .map(|kind| kind.ok_or_else(|| "存在未引用的附件".into()))
+        .collect()
 }
 
 /// Verify the first embedded directory and the exact child payload hashes.
 /// Do not recursively expand layers or follow any child links.
-pub fn nested(kind: Kind, bytes: &[u8], budget: usize, ctx: &mousedraw_workset::Context) -> Result<()> {
+pub fn nested(
+    kind: Kind,
+    bytes: &[u8],
+    budget: usize,
+    ctx: &mousedraw_workset::Context,
+) -> Result<()> {
     if !matches!(kind, Kind::Object | Kind::Crop(..)) {
         return Ok(());
     }
-    let child = directory::open(&mut Cursor::new(bytes), bytes.len() as u64, false, &mut Budget(budget))?;
+    let child = directory::open(
+        &mut Cursor::new(bytes),
+        bytes.len() as u64,
+        false,
+        &mut Budget(budget),
+    )?;
     if child.mdraw {
         return Err(INVALID.into());
     }

@@ -1,192 +1,321 @@
 //! The colour button owns its contact all the way to lift or cancellation.
 //! No temporary tool, brush, history transaction or document edit is required.
-use super::{Mode,anchor};
-use crate::{desk::Desk,Source,Phase,Pointer};
-use egui::{Ui,Color32 as C,Pos2,Rect,LayerId,Sense,Stroke,vec2,Context,Order};
-use mousedraw_canvas::{sample_span,tiles};
+use super::{Mode, anchor};
+use crate::{Phase, Pointer, Source, desk::Desk};
+use egui::{Color32 as C, Context, LayerId, Order, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use mousedraw_canvas::{sample_span, tiles};
 #[derive(Clone, Copy)]
 pub struct Target {
-    pub button:Rect, pub toolbar:Rect, pub layer:LayerId, pub screen:Rect, pub mode:Mode,
+    pub button: Rect,
+    pub toolbar: Rect,
+    pub layer: LayerId,
+    pub screen: Rect,
+    pub mode: Mode,
 }
-#[derive(Clone,Copy,PartialEq,Eq)]
-enum Intent{Tap,Pick,Move}
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intent {
+    Tap,
+    Pick,
+    Move,
+}
+#[derive(Clone, Copy)]
 pub struct Capture {
-    owner:(Source,u64),
-    started:u64,
-    initial:Pos2,
-    last:Pos2,
-    intent:Intent,
-    target:Target,
-    original:Option<[f32;2]>,
-    before:[u8;3],
-    preview:Option<[u8;3]>,
-    pending:bool,
+    owner: (Source, u64),
+    started: u64,
+    initial: Pos2,
+    last: Pos2,
+    intent: Intent,
+    target: Target,
+    original: Option<[f32; 2]>,
+    before: [u8; 3],
+    preview: Option<[u8; 3]>,
+    pending: bool,
 }
-fn rgb([r,g,b]:[u8;3])->C{C::from_rgb(r,g,b)}
+fn rgb([r, g, b]: [u8; 3]) -> C {
+    C::from_rgb(r, g, b)
+}
 impl Desk {
-    pub(crate) fn show_outline(&self)->bool{
+    pub(crate) fn show_outline(&self) -> bool {
         self.shell.options.brush_outline.unwrap_or(!self.android)
-        && (self.controls.hover || !self.input.hovering_pen)
+            && (self.controls.hover || !self.input.hovering_pen)
     }
-    pub(crate) fn sample_color(&self,pos:Pos2)->Option<[u8;3]> {
-        if !self.view.hit(pos){return None;}
-        let p=self.view.document(pos);
-        let doc=self.editor.doc();
-        if p.x<0. || p.y<0. || p.x>=doc.width as f32 || p.y>=doc.height as f32{return None;}
-        let (x,y)=(p.x as u32,p.y as u32);
-        let r=self.shell.options.sample_side.min(101)/2;
-        let (x0,x1)=(x.saturating_sub(r),(x+r+1).min(doc.width));
-        let mut words=[[0;4];101];
-        let row=&mut words[..(x1-x0) as usize];
-        let mut accum=[0u64;3];
-        let mut weight=0u64;
-        for yy in y.saturating_sub(r)..(y+r+1).min(doc.height){
+    pub(crate) fn sample_color(&self, pos: Pos2) -> Option<[u8; 3]> {
+        if !self.view.hit(pos) {
+            return None;
+        }
+        let p = self.view.document(pos);
+        let doc = self.editor.doc();
+        if p.x < 0. || p.y < 0. || p.x >= doc.width as f32 || p.y >= doc.height as f32 {
+            return None;
+        }
+        let (x, y) = (p.x as u32, p.y as u32);
+        let r = self.shell.options.sample_side.min(101) / 2;
+        let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(doc.width));
+        let mut words = [[0; 4]; 101];
+        let row = &mut words[..(x1 - x0) as usize];
+        let mut accum = [0u64; 3];
+        let mut weight = 0u64;
+        for yy in y.saturating_sub(r)..(y + r + 1).min(doc.height) {
             if self.shell.options.sample_all {
-                sample_span(doc,x0,yy,true,row);
-            }else if doc.edit_mask{
-                let layer=doc.active_layer();
-                for (pixel,xx) in row.iter_mut().zip(x0..x1) {
-                    let value=layer.mask.as_ref().and_then(|m|m.tile(tiles::coord(xx,yy)))
-                        .map_or(layer.mask_default,|t|t.pixels()[tiles::offset(xx,yy)][3]);
-                    *pixel=[value,value,value,u16::MAX];
+                sample_span(doc, x0, yy, true, row);
+            } else if doc.edit_mask {
+                let layer = doc.active_layer();
+                for (pixel, xx) in row.iter_mut().zip(x0..x1) {
+                    let value = layer
+                        .mask
+                        .as_ref()
+                        .and_then(|m| m.tile(tiles::coord(xx, yy)))
+                        .map_or(layer.mask_default, |t| t.pixels()[tiles::offset(xx, yy)][3]);
+                    *pixel = [value, value, value, u16::MAX];
                 }
-            }else{
-                for (pixel,xx) in row.iter_mut().zip(x0..x1){*pixel=doc.current_plane().pixel(xx,yy);}
+            } else {
+                for (pixel, xx) in row.iter_mut().zip(x0..x1) {
+                    *pixel = doc.current_plane().pixel(xx, yy);
+                }
             }
             for px in row.iter() {
-                let a=u64::from(px[3]);
-                for k in 0..3 {accum[k]+=u64::from(px[k])*a;}
-                weight+=a;
+                let a = u64::from(px[3]);
+                for k in 0..3 {
+                    accum[k] += u64::from(px[k]) * a;
+                }
+                weight += a;
             }
         }
-        if weight==0{return None;}
-        let den=weight*257;
-        Some(accum.map(|sum|((sum+den/2)/den) as u8))
+        if weight == 0 {
+            return None;
+        }
+        let den = weight * 257;
+        Some(accum.map(|sum| ((sum + den / 2) / den) as u8))
     }
-    fn clean_pick(&self,p:Pos2,target:Target)->Option<[u8;3]>{
-        if target.toolbar.contains(p) || !self.in_canvas(p) {return None;}
+    fn clean_pick(&self, p: Pos2, target: Target) -> Option<[u8; 3]> {
+        if target.toolbar.contains(p) || !self.in_canvas(p) {
+            return None;
+        }
         self.sample_color(p)
     }
-    fn cluster_anchor(&mut self,mode:Mode)->&mut Option<[f32;2]> {
-        let prefs=&mut self.shell.options;
+    fn cluster_anchor(&mut self, mode: Mode) -> &mut Option<[f32; 2]> {
+        let prefs = &mut self.shell.options;
         match mode {
-            Mode::Sketch=>&mut prefs.header,
-            Mode::Float=>&mut prefs.floating,
-            _=>&mut prefs.tablet_cluster,
+            Mode::Sketch => &mut prefs.header,
+            Mode::Float => &mut prefs.floating,
+            _ => &mut prefs.tablet_cluster,
         }
     }
-    pub fn cancel_swatch(&mut self)->bool{
-        let Some(t)=self.input.swatch.take()else{return false;};
-        if t.intent==Intent::Move{*self.cluster_anchor(t.target.mode)=t.original;}
+    pub fn cancel_swatch(&mut self) -> bool {
+        let Some(t) = self.input.swatch.take() else {
+            return false;
+        };
+        if t.intent == Intent::Move {
+            *self.cluster_anchor(t.target.mode) = t.original;
+        }
         self.context.request_repaint();
         true
     }
-    pub(crate) fn swatch_pointer(&mut self,p:Pointer,pos:Pos2)->bool {
-        let id=(p.source,p.id);
-        if self.input.swatch.is_none(){
-            if p.phase!=Phase::Down || p.buttons&6!=0 || self.input.ui.is_some()
-                || self.input.contact.is_some() || self.input.pan.is_some() || self.input.sampling.is_some()
-                || self.input.gesture.active() || self.close || self.lan.open || self.projects.modal()
-                || self.shell.adjust.modal() || self.shell.action_dialog.is_some() || self.catalogue.pen_open
-                || self.catalogue.studio || self.shell.settings || self.shortcuts.modal() || self.materials.modal()
-                || self.gallery.open || self.focus {return false;}
-            let Some(target)=self.shell.hot.filter(|t|t.button.contains(pos)) else{return false;};
-            if let Some(layer)=self.context.layer_id_at(pos)
-                && layer!=target.layer && layer.order>Order::Background{return false;}
-            self.input.swatch=Some(Capture{
-                owner:id,started:p.time_us,initial:pos,last:pos,intent:Intent::Tap,
-                target,original:*self.cluster_anchor(target.mode),before:self.color,preview:None,pending:false
+    pub(crate) fn swatch_pointer(&mut self, p: Pointer, pos: Pos2) -> bool {
+        let id = (p.source, p.id);
+        if self.input.swatch.is_none() {
+            if p.phase != Phase::Down
+                || p.buttons & 6 != 0
+                || self.input.ui.is_some()
+                || self.input.contact.is_some()
+                || self.input.pan.is_some()
+                || self.input.sampling.is_some()
+                || self.input.gesture.active()
+                || self.close
+                || self.lan.open
+                || self.projects.modal()
+                || self.shell.adjust.modal()
+                || self.shell.action_dialog.is_some()
+                || self.catalogue.pen_open
+                || self.catalogue.studio
+                || self.shell.settings
+                || self.shortcuts.modal()
+                || self.materials.modal()
+                || self.gallery.open
+                || self.focus
+            {
+                return false;
+            }
+            let Some(target) = self.shell.hot.filter(|t| t.button.contains(pos)) else {
+                return false;
+            };
+            if let Some(layer) = self.context.layer_id_at(pos)
+                && layer != target.layer
+                && layer.order > Order::Background
+            {
+                return false;
+            }
+            self.input.swatch = Some(Capture {
+                owner: id,
+                started: p.time_us,
+                initial: pos,
+                last: pos,
+                intent: Intent::Tap,
+                target,
+                original: *self.cluster_anchor(target.mode),
+                before: self.color,
+                preview: None,
+                pending: false,
             });
-            self.input.hover=None;
+            self.input.hover = None;
             self.timing.control();
             self.raw.events.push(egui::Event::PointerGone);
             return true;
         }
-        let Some(mut tracker)=self.input.swatch else{return false;};
-        if tracker.owner!=id{return true;}
-        if matches!(p.phase,Phase::Cancel|Phase::Leave){
-            self.cancel_swatch();return true;
+        let Some(mut tracker) = self.input.swatch else {
+            return false;
+        };
+        if tracker.owner != id {
+            return true;
         }
-        if !matches!(p.phase,Phase::Move|Phase::Up){return true;}
-        let delta=pos-tracker.initial;
-        let threshold=if p.source==Source::Finger {7.}else{4.};
-        if tracker.intent==Intent::Tap && delta.x.abs().max(delta.y.abs())>=threshold {
-            tracker.intent=if p.time_us.saturating_sub(tracker.started)>=400_000{Intent::Move}else{Intent::Pick};
+        if matches!(p.phase, Phase::Cancel | Phase::Leave) {
+            self.cancel_swatch();
+            return true;
+        }
+        if !matches!(p.phase, Phase::Move | Phase::Up) {
+            return true;
+        }
+        let delta = pos - tracker.initial;
+        let threshold = if p.source == Source::Finger { 7. } else { 4. };
+        if tracker.intent == Intent::Tap && delta.x.abs().max(delta.y.abs()) >= threshold {
+            tracker.intent = if p.time_us.saturating_sub(tracker.started) >= 400_000 {
+                Intent::Move
+            } else {
+                Intent::Pick
+            };
         }
         self.timing.control();
-        tracker.last=pos;
-        let t=tracker.target;
-        let done=p.phase==Phase::Up;
-        match tracker.intent{
-            Intent::Tap if done=>{self.shell.palette=!self.shell.palette;}
-            Intent::Pick if done=>{
-                if let Some(value)=self.clean_pick(pos,t){self.color=value;self.shell.transparent=false;}
+        tracker.last = pos;
+        let t = tracker.target;
+        let done = p.phase == Phase::Up;
+        match tracker.intent {
+            Intent::Tap if done => {
+                self.shell.palette = !self.shell.palette;
             }
-            Intent::Pick=>tracker.pending=true,
-            Intent::Move=>{
-                *self.cluster_anchor(t.mode)=Some(anchor(t.toolbar.min+delta,t.screen,t.toolbar.size()));
+            Intent::Pick if done => {
+                if let Some(value) = self.clean_pick(pos, t) {
+                    self.color = value;
+                    self.shell.transparent = false;
+                }
             }
-            _=>{}
+            Intent::Pick => tracker.pending = true,
+            Intent::Move => {
+                *self.cluster_anchor(t.mode) =
+                    Some(anchor(t.toolbar.min + delta, t.screen, t.toolbar.size()));
+            }
+            _ => {}
         }
-        self.input.swatch=(!done).then_some(tracker);
+        self.input.swatch = (!done).then_some(tracker);
         true
     }
     /// Coalesce a burst into one sample per display frame. The final release
     /// always uses its own position, even if no intermediate frame ran.
-    pub(crate) fn prepare_swatch(&mut self){
-        if let Some(mut t)=self.input.swatch && t.pending{
-            t.preview=self.clean_pick(t.last,t.target);
-            t.pending=false;
-            self.input.swatch=Some(t);
+    pub(crate) fn prepare_swatch(&mut self) {
+        if let Some(mut t) = self.input.swatch
+            && t.pending
+        {
+            t.preview = self.clean_pick(t.last, t.target);
+            t.pending = false;
+            self.input.swatch = Some(t);
         }
-        self.shell.hot=None;
+        self.shell.hot = None;
     }
-    pub(crate) fn color_disc(&mut self,ui:&Ui,button:Rect,toolbar:Rect,screen:Rect,mode:Mode) {
-        let target=Target{button,toolbar,screen,mode,layer:ui.layer_id()};
-        self.shell.hot=Some(target);
-        let hit=ui.interact(button,ui.id().with("ink-color"),Sense::hover());
-        let value=self.input.swatch.and_then(|t|t.preview).unwrap_or(self.color);
-        let sketch=mode==Mode::Sketch;
-        let r=(button.height().min(button.width())*0.42).min(if sketch{12.5}else{17.});
-        let edge=if hit.hovered(){ui.visuals().selection.stroke.color}else{ui.visuals().widgets.noninteractive.bg_stroke.color};
-        if sketch {
-            if hit.hovered()||self.shell.palette{
-                ui.painter().circle_filled(button.center(),button.width()*0.49,ui.visuals().widgets.hovered.weak_bg_fill);
-            }
-            ui.painter().circle(button.center(),r,rgb(value),Stroke::new(0.7,edge));
+    pub(crate) fn color_disc(
+        &mut self,
+        ui: &Ui,
+        button: Rect,
+        toolbar: Rect,
+        screen: Rect,
+        mode: Mode,
+    ) {
+        let target = Target {
+            button,
+            toolbar,
+            screen,
+            mode,
+            layer: ui.layer_id(),
+        };
+        self.shell.hot = Some(target);
+        let hit = ui.interact(button, ui.id().with("ink-color"), Sense::hover());
+        let value = self
+            .input
+            .swatch
+            .and_then(|t| t.preview)
+            .unwrap_or(self.color);
+        let sketch = mode == Mode::Sketch;
+        let r = (button.height().min(button.width()) * 0.42).min(if sketch { 12.5 } else { 17. });
+        let edge = if hit.hovered() {
+            ui.visuals().selection.stroke.color
         } else {
-            ui.painter().circle(button.center(),r,C::from_black_alpha(51),Stroke::new(1.,edge));
-            ui.painter().circle_filled(button.center(),r-2.4,rgb(value));
+            ui.visuals().widgets.noninteractive.bg_stroke.color
+        };
+        if sketch {
+            if hit.hovered() || self.shell.palette {
+                ui.painter().circle_filled(
+                    button.center(),
+                    button.width() * 0.49,
+                    ui.visuals().widgets.hovered.weak_bg_fill,
+                );
+            }
+            ui.painter()
+                .circle(button.center(), r, rgb(value), Stroke::new(0.7, edge));
+        } else {
+            ui.painter().circle(
+                button.center(),
+                r,
+                C::from_black_alpha(51),
+                Stroke::new(1., edge),
+            );
+            ui.painter()
+                .circle_filled(button.center(), r - 2.4, rgb(value));
         }
         if self.shell.transparent {
-            let a=vec2(r*0.68,-r*0.68);
-            ui.painter().line_segment([button.center()-a,button.center()+a],Stroke::new(2.,C::WHITE));
+            let a = vec2(r * 0.68, -r * 0.68);
+            ui.painter().line_segment(
+                [button.center() - a, button.center() + a],
+                Stroke::new(2., C::WHITE),
+            );
         }
-        if self.input.swatch.is_none(){hit.on_hover_text("单击选色，直接拖到画布吸色，长按拖动工具栏");}
+        if self.input.swatch.is_none() {
+            hit.on_hover_text("单击选色，直接拖到画布吸色，长按拖动工具栏");
+        }
     }
-    pub(crate) fn pickup_ring(&self,ctx:&Context){
-        if let Some((center,before,sample))=self.input.pick_feedback{
-            self.paint_pick_ring(ctx,center,before,sample);
+    pub(crate) fn pickup_ring(&self, ctx: &Context) {
+        if let Some((center, before, sample)) = self.input.pick_feedback {
+            self.paint_pick_ring(ctx, center, before, sample);
             return;
         }
-        let Some(t)=self.input.swatch else{return;};
-        if t.intent==Intent::Move{ctx.set_cursor_icon(egui::CursorIcon::Grabbing);return;}
-        if t.intent!=Intent::Pick{return;}
-        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-        let Some(color)=t.preview else{return;};
-        self.paint_pick_ring(ctx,t.last,t.before,color);
-    }
-    fn paint_pick_ring(&self,ctx:&Context,center:Pos2,before:[u8;3],color:[u8;3]){
-        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-        let painter=ctx.layer_painter(LayerId::new(Order::Tooltip,egui::Id::new("live-pick")));
-        painter.circle_stroke(center,32.,Stroke::new(16.,C::from_black_alpha(146)));
-        for (offset,tint) in [(0.,rgb(before)),(std::f32::consts::PI,rgb(color))]{
-            let pts=(0..=40).map(|i|center+egui::Vec2::angled(offset+i as f32*std::f32::consts::PI/40.)*32.).collect();
-            painter.add(egui::Shape::line(pts,Stroke::new(13.,tint)));
+        let Some(t) = self.input.swatch else {
+            return;
+        };
+        if t.intent == Intent::Move {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            return;
         }
-        painter.circle_stroke(center,39.,Stroke::new(1.2,C::WHITE));
-        painter.circle_stroke(center,3.,Stroke::new(2.,C::BLACK));
-        painter.circle_stroke(center,3.,Stroke::new(1.,C::WHITE));
+        if t.intent != Intent::Pick {
+            return;
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        let Some(color) = t.preview else {
+            return;
+        };
+        self.paint_pick_ring(ctx, t.last, t.before, color);
+    }
+    fn paint_pick_ring(&self, ctx: &Context, center: Pos2, before: [u8; 3], color: [u8; 3]) {
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, egui::Id::new("live-pick")));
+        painter.circle_stroke(center, 32., Stroke::new(16., C::from_black_alpha(146)));
+        for (offset, tint) in [(0., rgb(before)), (std::f32::consts::PI, rgb(color))] {
+            let pts = (0..=40)
+                .map(|i| {
+                    center
+                        + egui::Vec2::angled(offset + i as f32 * std::f32::consts::PI / 40.) * 32.
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(13., tint)));
+        }
+        painter.circle_stroke(center, 39., Stroke::new(1.2, C::WHITE));
+        painter.circle_stroke(center, 3., Stroke::new(2., C::BLACK));
+        painter.circle_stroke(center, 3., Stroke::new(1., C::WHITE));
     }
 }

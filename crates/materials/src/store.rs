@@ -5,6 +5,7 @@ use super::{
     codec::{self, CONTAINER},
     guard, new_id, stock,
 };
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -13,7 +14,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
-use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const INDEX: &str = "分类.mdmaterials";
@@ -31,11 +31,11 @@ enum Version {
     #[default]
     Unknown,
     Empty,
-    Bytes([u8;32]),
+    Bytes([u8; 32]),
 }
 impl Version {
-    fn of(raw:Option<&[u8]>)->Self {
-        raw.map_or(Self::Empty,|v|Self::Bytes(Sha256::digest(v).into()))
+    fn of(raw: Option<&[u8]>) -> Self {
+        raw.map_or(Self::Empty, |v| Self::Bytes(Sha256::digest(v).into()))
     }
 }
 
@@ -128,7 +128,9 @@ fn suffix(path: &Path) -> String {
 }
 impl Library {
     /// Original procedural recipes. This accessor does not query the filesystem.
-    pub fn samples(book:&Book)->Vec<Card>{stock::cards(book)}
+    pub fn samples(book: &Book) -> Vec<Card> {
+        stock::cards(book)
+    }
     pub fn new(data: &Path) -> Self {
         Self {
             root: data.join("materials"),
@@ -160,17 +162,19 @@ impl Library {
         }
         Ok(())
     }
-    fn primary(&self)->Result<Option<Vec<u8>>>{
-        let index=self.root.join(INDEX);
-        if !index.try_exists().map_err(|_|IO_ERROR)? {return Ok(None);}
-        Ok(Some(read_limit(safe_file(&index)?,MAX_BOOK)?))
+    fn primary(&self) -> Result<Option<Vec<u8>>> {
+        let index = self.root.join(INDEX);
+        if !index.try_exists().map_err(|_| IO_ERROR)? {
+            return Ok(None);
+        }
+        Ok(Some(read_limit(safe_file(&index)?, MAX_BOOK)?))
     }
     pub fn scan(&self, ctx: &Context) -> Result<Report> {
         self.prepare()?;
         let mut warnings = Vec::new();
         let mut recovered = false;
-        let original=self.primary()?;
-        let version=Version::of(original.as_deref());
+        let original = self.primary()?;
+        let version = Version::of(original.as_deref());
         let book = if original.is_some() || self.root.join(BACKUP).is_file() {
             match Book::decode(original.as_deref().unwrap_or_default()) {
                 Ok(book) => book,
@@ -239,7 +243,7 @@ impl Library {
             warnings.push(format!("已跳过 {skipped} 个无法读取的文件，原件仍保留"));
         }
         cards.sort_by_key(|c| std::cmp::Reverse(c.added));
-        *self.version.lock().map_err(|_|CONFLICT)?=version;
+        *self.version.lock().map_err(|_| CONFLICT)? = version;
         Ok(Report {
             cards,
             book,
@@ -253,28 +257,42 @@ impl Library {
         let index = self.root.join(INDEX);
         // A second window may have loaded an earlier version. Only replace
         // the exact version we observed, even when the new bytes are valid.
-        let mut expected=self.version.lock().map_err(|_|CONFLICT)?;
-        let lock_path=self.root.join(".catalog.lock");
-        if lock_path.symlink_metadata().is_ok_and(|m|!m.file_type().is_file()){return Err(DISK.into());}
-        let writer=File::options().create(true).truncate(false).read(true).write(true).open(lock_path).map_err(|_|DISK)?;
-        writer.try_lock().map_err(|_|CONFLICT)?;
-        let prior=self.primary()?;
-        let version=Version::of(prior.as_deref());
-        if prior.as_ref()==Some(&data){*expected=version;return Ok(());}
-        if *expected!=version && !(*expected==Version::Unknown && version==Version::Empty){
+        let mut expected = self.version.lock().map_err(|_| CONFLICT)?;
+        let lock_path = self.root.join(".catalog.lock");
+        if lock_path
+            .symlink_metadata()
+            .is_ok_and(|m| !m.file_type().is_file())
+        {
+            return Err(DISK.into());
+        }
+        let writer = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .map_err(|_| DISK)?;
+        writer.try_lock().map_err(|_| CONFLICT)?;
+        let prior = self.primary()?;
+        let version = Version::of(prior.as_deref());
+        if prior.as_ref() == Some(&data) {
+            *expected = version;
+            return Ok(());
+        }
+        if *expected != version && !(*expected == Version::Unknown && version == Version::Empty) {
             return Err(CONFLICT.into());
         }
-        if let Some(old)=prior {
+        if let Some(old) = prior {
             if Book::decode(&old).is_ok() {
                 atomic(&self.root.join(BACKUP), &old, true)?;
             } else {
                 // Preserve the broken original for offline recovery.
                 let spare = self.root.join(format!("{}.damaged", new_id()?));
-                atomic(&spare,&old,false)?;
+                atomic(&spare, &old, false)?;
             }
         }
         atomic(&index, &data, true)?;
-        *expected=Version::of(Some(&data));
+        *expected = Version::of(Some(&data));
         Ok(())
     }
     pub fn load(&self, card: &Card, budget: usize) -> Result<Material> {
@@ -492,7 +510,11 @@ impl Library {
             ctx.checkpoint()?;
             let entry = zip.by_index(index).map_err(|_| INVALID)?;
             let name = entry.name().to_owned();
-            if !entry.is_file() || name.len()>110 || name.contains(['\\', '/']) || !names.insert(name.to_ascii_lowercase()) {
+            if !entry.is_file()
+                || name.len() > 110
+                || name.contains(['\\', '/'])
+                || !names.insert(name.to_ascii_lowercase())
+            {
                 return Err(INVALID.into());
             }
             let length = usize::try_from(entry.size()).map_err(|_| INVALID)?;
@@ -514,8 +536,8 @@ impl Library {
                 return Err(INVALID.into());
             }
             let mut item = Material::decode(data)?;
-            descriptors+=serde_json::to_vec(&item.meta).map_err(|_|INVALID)?.len()+1024;
-            guard(descriptors,MAX_DESCRIPTORS.min(budget/3))?;
+            descriptors += serde_json::to_vec(&item.meta).map_err(|_| INVALID)?.len() + 1024;
+            guard(descriptors, MAX_DESCRIPTORS.min(budget / 3))?;
             if key != item.meta.id || key.starts_with("recipe-") || key.starts_with("brush-") {
                 return Err(INVALID.into());
             }

@@ -65,8 +65,8 @@ pub fn control(
     log: bool,
 ) -> Response {
     let c = color(ui);
-    let bar=rect.height()<=31.;
-    let narrow = bar||rect.width() < 220.;
+    let bar = rect.height() <= 31.;
+    let narrow = bar || rect.width() < 220.;
     let size = if narrow { 11.75 } else { 12.5 };
     let title_w = if narrow {
         (title.chars().count() as f32 * 12.2 + 9.).min(rect.width() * 0.38)
@@ -90,7 +90,7 @@ pub fn control(
         0
     };
     let readout = if bar {
-        if unit=="px"{59.}else{55.}
+        if unit == "px" { 59. } else { 55. }
     } else if narrow {
         if unit == "px" { 49. } else { 42. }
     } else {
@@ -116,10 +116,10 @@ pub fn control(
         } else {
             min + t * (max - min)
         };
-        if bar && percent{
-            *value=(*value*100.).round()*0.01;
+        if bar && percent {
+            *value = (*value * 100.).round() * 0.01;
         }
-        if (bar||*value>10.) && unit=="px" {
+        if (bar || *value > 10.) && unit == "px" {
             *value = value.round();
         }
         a.mark_changed();
@@ -138,30 +138,62 @@ pub fn control(
             Align2::LEFT_CENTER,
             title,
             FontId::proportional(size),
-            if bar{c.text}else{c.sub},
+            if bar { c.text } else { c.sub },
         );
     ui.painter().hline(x0..=x1, y, Stroke::new(2.4, c.edge));
     ui.painter().hline(x0..=x, y, Stroke::new(2.4, c.accent));
     stroke_diamond(
         ui,
         pos2(x, y),
-        if bar{7.}else if narrow { 6. } else { 8.6 },
+        if bar {
+            7.
+        } else if narrow {
+            6.
+        } else {
+            8.6
+        },
         c.accent,
         if a.hovered() { c.pink } else { c.mist },
     );
     let mut n = *value * factor;
-    let units=if bar {if percent{12.}else{16.}}else{0.};
-    let read = cell(rect.right() - readout, y - 13., readout-units-if bar{3.}else{0.}, 26.);
-    if bar{
-        crate::dock::chrome::label(ui,cell(read.right()+3.,y-11.,units+2.,22.),unit,11.,c.text);
-        ui.painter().rect_stroke(read.expand(1.),3.,Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
+    let units = if bar {
+        if percent { 12. } else { 16. }
+    } else {
+        0.
+    };
+    let read = cell(
+        rect.right() - readout,
+        y - 13.,
+        readout - units - if bar { 3. } else { 0. },
+        26.,
+    );
+    if bar {
+        crate::dock::chrome::label(
+            ui,
+            cell(read.right() + 3., y - 11., units + 2., 22.),
+            unit,
+            11.,
+            c.text,
+        );
+        ui.painter().rect_stroke(
+            read.expand(1.),
+            3.,
+            Stroke::new(1., c.edge),
+            egui::StrokeKind::Inside,
+        );
     }
     let changed = ui.put(
         read,
         egui::DragValue::new(&mut n)
             .max_decimals(digits)
-            .suffix(if bar{""}else{unit})
-            .range(min * factor..=if bar&&unit=="px"{4096.}else{max*factor})
+            .suffix(if bar { "" } else { unit })
+            .range(
+                min * factor..=if bar && unit == "px" {
+                    4096.
+                } else {
+                    max * factor
+                },
+            )
             .speed(if digits == 2 { 0.01 } else { 0.5 }),
     );
     if changed.changed() {

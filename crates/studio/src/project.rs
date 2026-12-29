@@ -245,11 +245,11 @@ impl Desk {
         let mode = self.projects.launch.take().unwrap_or(ReadMode::Import);
         self.read_project(path, mode);
     }
-    pub fn open_gallery_file(&mut self,path:PathBuf) {
-        self.read_project(path,ReadMode::Library);
+    pub fn open_gallery_file(&mut self, path: PathBuf) {
+        self.read_project(path, ReadMode::Library);
     }
-    pub fn open_gallery_version(&mut self,path:PathBuf,generation:u64) {
-        self.read_project(path,ReadMode::Version(generation));
+    pub fn open_gallery_version(&mut self, path: PathBuf, generation: u64) {
+        self.read_project(path, ReadMode::Version(generation));
     }
     pub fn project_copy(&mut self, legacy: bool, change_path: bool) {
         if self.projects.picking.is_some() {
@@ -327,7 +327,8 @@ impl Desk {
             self.projects.current.io.busy()
         };
         if pending {
-            self.context.request_repaint_after(Duration::from_millis(32));
+            self.context
+                .request_repaint_after(Duration::from_millis(32));
             return;
         }
         let dirty = if mode == Closing::All {
@@ -343,8 +344,15 @@ impl Desk {
         }
         // A failed document save takes precedence over background work. Stop
         // leaving as soon as we can report it, even on a cold library load.
-        if mode==Closing::All && (self.materials.busy() || self.gallery.busy() || self.catalogue.busy() || self.shortcuts.busy() || self.dock.colors_busy()){
-            self.context.request_repaint_after(Duration::from_millis(32));
+        if mode == Closing::All
+            && (self.materials.busy()
+                || self.gallery.busy()
+                || self.catalogue.busy()
+                || self.shortcuts.busy()
+                || self.dock.colors_busy())
+        {
+            self.context
+                .request_repaint_after(Duration::from_millis(32));
             return;
         }
         self.projects.leaving = None;
@@ -406,8 +414,8 @@ impl Desk {
         }
     }
     fn reset_for_project(&mut self) {
-        self.shell.last_selection=None;
-        self.shell.hot=None;
+        self.shell.last_selection = None;
+        self.shell.hot = None;
         self.dock.clear_layer_state();
         self.paint.sharing = self.lan.sharing(self.projects.current.key);
         self.input = Default::default();

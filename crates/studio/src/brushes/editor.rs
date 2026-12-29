@@ -156,8 +156,12 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
     ui.push_id(label, |ui| {
         let mut drop = None;
         for i in 0..drivers.len().max(1) {
-            let mut driver=drivers.get(i).cloned().unwrap_or_else(||Driver{
-                minimum:match label {"圆度"|"数量控制"=>0.25,"印章间距"=>0.20,_=>0.},
+            let mut driver = drivers.get(i).cloned().unwrap_or_else(|| Driver {
+                minimum: match label {
+                    "圆度" | "数量控制" => 0.25,
+                    "印章间距" => 0.20,
+                    _ => 0.,
+                },
                 ..Driver::default()
             });
             ui.push_id(i, |ui| {
@@ -179,7 +183,12 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
                                 ui.selectable_value(&mut driver.source, source, title);
                             }
                         });
-                    if driver.source==InputSource::Off && driver.jitter==0. && ui.small_button("抖动").clicked(){driver.jitter=0.1;}
+                    if driver.source == InputSource::Off
+                        && driver.jitter == 0.
+                        && ui.small_button("抖动").clicked()
+                    {
+                        driver.jitter = 0.1;
+                    }
                     if i > 0 && icon(ui, Icon::Trash2, "移除此响应", false, 24.).clicked() {
                         drop = Some(i);
                     }
@@ -270,15 +279,19 @@ fn response(ui: &mut Ui, b: &Brush) -> bool {
 fn fixed(ui: &mut Ui, label: &str, value: &mut Option<f32>, lo: f32, hi: f32, unit: &str) {
     let mut enabled = value.is_some();
     if ui.checkbox(&mut enabled, label).changed() {
-        *value=enabled.then_some(match label{
-            "固定压力"=>0.75,
-            "固定水平倾角"=>35_f32.to_radians(),
-            "固定垂直倾角"=>15_f32.to_radians(),
-            _=>0.,
+        *value = enabled.then_some(match label {
+            "固定压力" => 0.75,
+            "固定水平倾角" => 35_f32.to_radians(),
+            "固定垂直倾角" => 15_f32.to_radians(),
+            _ => 0.,
         });
     }
     if let Some(v) = value.as_mut() {
-        if label=="固定方向"{angle(ui,label,v);}else{slider(ui,label,v,lo,hi,unit,false);}
+        if label == "固定方向" {
+            angle(ui, label, v);
+        } else {
+            slider(ui, label, v, lo, hi, unit, false);
+        }
     }
 }
 fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>) {
@@ -315,12 +328,18 @@ fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>)
         18 => &mut d.tilt_head_depth,
         _ => &mut d.velocity_head_depth,
     };
-    let prior=curve.clone();
-    ui.push_id(*key,|ui|curve_graph(ui,curve,drag));
-    if !curve.0.is_empty() && *curve!=prior {
-        if matches!(*key,2|3|4|8|15|18){b.tilt=true;}
-        if matches!(*key,14..=16) && b.dilution==0.{b.dilution=0.5;}
-        if matches!(*key,17..=19) && b.head_depth==0.{b.head_depth=0.5;}
+    let prior = curve.clone();
+    ui.push_id(*key, |ui| curve_graph(ui, curve, drag));
+    if !curve.0.is_empty() && *curve != prior {
+        if matches!(*key, 2 | 3 | 4 | 8 | 15 | 18) {
+            b.tilt = true;
+        }
+        if matches!(*key, 14..=16) && b.dilution == 0. {
+            b.dilution = 0.5;
+        }
+        if matches!(*key, 17..=19) && b.head_depth == 0. {
+            b.head_depth = 0.5;
+        }
         if *key == 0 {
             b.pressure_size = true;
         }
@@ -332,104 +351,192 @@ fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>)
     slider(ui, "笔迹跨度", &mut b.profile_span, 0., 24., "", false);
 }
 
-fn position_node(curve:&mut Curve,index:usize,[x,y]:[f32;2]) {
-    let lo=if index==0 {0.} else {curve.0[index-1][0]+0.004};
-    let hi=curve.0.get(index+1).map_or(1.,|p|p[0]-0.004);
-    let x=if lo<=hi {x.clamp(lo,hi)} else {curve.0[index][0]};
-    curve.0[index]=[x,y.clamp(0.,1.)];
+fn position_node(curve: &mut Curve, index: usize, [x, y]: [f32; 2]) {
+    let lo = if index == 0 {
+        0.
+    } else {
+        curve.0[index - 1][0] + 0.004
+    };
+    let hi = curve.0.get(index + 1).map_or(1., |p| p[0] - 0.004);
+    let x = if lo <= hi {
+        x.clamp(lo, hi)
+    } else {
+        curve.0[index][0]
+    };
+    curve.0[index] = [x, y.clamp(0., 1.)];
 }
 
-fn curve_graph(ui:&mut Ui,curve:&mut Curve,drag:&mut Option<usize>) {
-    let c=color(ui);
-    let w=ui.available_width().max(100.);
-    let (outer,a)=ui.allocate_exact_size(vec2(w,(w*0.43).clamp(135.,208.)),Sense::click_and_drag());
-    let id=a.id.with("curve-selected");
-    let mut selected=ui.data_mut(|data|data.get_temp::<usize>(id)).filter(|i|*i<curve.0.len());
-    c.field(ui,outer);
-    let r=outer.shrink(10.);
-    let pos=|[x,y]:[f32;2]|pos2(r.left()+r.width()*x,r.bottom()-r.height()*y);
-    let input=|p:egui::Pos2| [((p.x-r.left())/r.width()).clamp(0.,1.),((r.bottom()-p.y)/r.height()).clamp(0.,1.)];
-    let pressed=a.is_pointer_button_down_on() && ui.input(|i|i.pointer.primary_pressed());
-    let mut remove=false;
-    if let Some(p)=a.interact_pointer_pos(){
+fn curve_graph(ui: &mut Ui, curve: &mut Curve, drag: &mut Option<usize>) {
+    let c = color(ui);
+    let w = ui.available_width().max(100.);
+    let (outer, a) = ui.allocate_exact_size(
+        vec2(w, (w * 0.43).clamp(135., 208.)),
+        Sense::click_and_drag(),
+    );
+    let id = a.id.with("curve-selected");
+    let mut selected = ui
+        .data_mut(|data| data.get_temp::<usize>(id))
+        .filter(|i| *i < curve.0.len());
+    c.field(ui, outer);
+    let r = outer.shrink(10.);
+    let pos = |[x, y]: [f32; 2]| pos2(r.left() + r.width() * x, r.bottom() - r.height() * y);
+    let input = |p: egui::Pos2| {
+        [
+            ((p.x - r.left()) / r.width()).clamp(0., 1.),
+            ((r.bottom() - p.y) / r.height()).clamp(0., 1.),
+        ]
+    };
+    let pressed = a.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+    let mut remove = false;
+    if let Some(p) = a.interact_pointer_pos() {
         if a.secondary_clicked() {
-            selected=curve.0.iter().position(|q|pos(*q).distance(p)<19.);
-            remove=true;
-        }else if pressed || a.clicked() && drag.is_none(){
+            selected = curve.0.iter().position(|q| pos(*q).distance(p) < 19.);
+            remove = true;
+        } else if pressed || a.clicked() && drag.is_none() {
             a.request_focus();
-            if curve.0.is_empty(){curve.0=vec![[0.,0.],[1.,1.]];}
-            selected=curve.0.iter().position(|q|pos(*q).distance(p)<19.);
-            let point=input(p);
-            if selected.is_none() && curve.0.len()<32 {
-                let i=curve.0.partition_point(|q|q[0]<point[0]);
-                let lo=if i==0{0.}else{curve.0[i-1][0]+0.004};
-                let hi=curve.0.get(i).map_or(1.,|q|q[0]-0.004);
-                if lo<=hi{
-                    curve.0.insert(i,point);
-                    selected=Some(i);
+            if curve.0.is_empty() {
+                curve.0 = vec![[0., 0.], [1., 1.]];
+            }
+            selected = curve.0.iter().position(|q| pos(*q).distance(p) < 19.);
+            let point = input(p);
+            if selected.is_none() && curve.0.len() < 32 {
+                let i = curve.0.partition_point(|q| q[0] < point[0]);
+                let lo = if i == 0 {
+                    0.
+                } else {
+                    curve.0[i - 1][0] + 0.004
+                };
+                let hi = curve.0.get(i).map_or(1., |q| q[0] - 0.004);
+                if lo <= hi {
+                    curve.0.insert(i, point);
+                    selected = Some(i);
                 }
             }
-            *drag=selected;
+            *drag = selected;
         }
-        if (pressed || a.clicked() || a.dragged()) && let Some(i)=*drag && i<curve.0.len(){
-            position_node(curve,i,input(p));
+        if (pressed || a.clicked() || a.dragged())
+            && let Some(i) = *drag
+            && i < curve.0.len()
+        {
+            position_node(curve, i, input(p));
         }
     }
-    if a.drag_stopped() || a.clicked() || !ui.input(|i|i.pointer.primary_down()){*drag=None;}
-    if a.has_focus() && let Some(i)=selected{
-        let mut point=curve.0[i];
-        ui.input(|input|{
-            let step=if input.modifiers.shift{0.1}else{0.01};
-            if input.key_pressed(egui::Key::ArrowLeft){point[0]-=step;}
-            if input.key_pressed(egui::Key::ArrowRight){point[0]+=step;}
-            if input.key_pressed(egui::Key::ArrowUp){point[1]+=step;}
-            if input.key_pressed(egui::Key::ArrowDown){point[1]-=step;}
-            remove|=input.key_pressed(egui::Key::Delete)||input.key_pressed(egui::Key::Backspace);
+    if a.drag_stopped() || a.clicked() || !ui.input(|i| i.pointer.primary_down()) {
+        *drag = None;
+    }
+    if a.has_focus()
+        && let Some(i) = selected
+    {
+        let mut point = curve.0[i];
+        ui.input(|input| {
+            let step = if input.modifiers.shift { 0.1 } else { 0.01 };
+            if input.key_pressed(egui::Key::ArrowLeft) {
+                point[0] -= step;
+            }
+            if input.key_pressed(egui::Key::ArrowRight) {
+                point[0] += step;
+            }
+            if input.key_pressed(egui::Key::ArrowUp) {
+                point[1] += step;
+            }
+            if input.key_pressed(egui::Key::ArrowDown) {
+                point[1] -= step;
+            }
+            remove |=
+                input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace);
         });
-        if point!=curve.0[i]{position_node(curve,i,point);}
+        if point != curve.0[i] {
+            position_node(curve, i, point);
+        }
     }
     for i in 0..=4 {
-        let p=pos([i as f32*0.25;2]);
-        ui.painter().hline(r.x_range(),p.y,Stroke::new(0.8,c.edge));
-        ui.painter().vline(p.x,r.y_range(),Stroke::new(0.8,c.edge));
+        let p = pos([i as f32 * 0.25; 2]);
+        ui.painter()
+            .hline(r.x_range(), p.y, Stroke::new(0.8, c.edge));
+        ui.painter()
+            .vline(p.x, r.y_range(), Stroke::new(0.8, c.edge));
     }
-    ui.painter().add(Shape::line((0..=200).map(|i|{
-        let t=i as f32/200.;pos([t,curve.sample(t)])
-    }).collect(),Stroke::new(2.,if curve.0.is_empty(){c.sub}else{c.accent})));
-    for (i,p) in curve.0.iter().enumerate(){
-        ui.painter().circle(pos(*p),5.,if selected==Some(i){c.accent}else{c.sheet},Stroke::new(1.6,c.accent));
+    ui.painter().add(Shape::line(
+        (0..=200)
+            .map(|i| {
+                let t = i as f32 / 200.;
+                pos([t, curve.sample(t)])
+            })
+            .collect(),
+        Stroke::new(2., if curve.0.is_empty() { c.sub } else { c.accent }),
+    ));
+    for (i, p) in curve.0.iter().enumerate() {
+        ui.painter().circle(
+            pos(*p),
+            5.,
+            if selected == Some(i) {
+                c.accent
+            } else {
+                c.sheet
+            },
+            Stroke::new(1.6, c.accent),
+        );
     }
-    if let Some(i)=selected {
-        let [mut x,mut y]=curve.0[i].map(|v|v*100.);
-        ui.horizontal_wrapped(|ui|{
+    if let Some(i) = selected {
+        let [mut x, mut y] = curve.0[i].map(|v| v * 100.);
+        ui.horizontal_wrapped(|ui| {
             ui.label("输入");
-            let input=ui.add(egui::DragValue::new(&mut x).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix("%"));
+            let input = ui.add(
+                egui::DragValue::new(&mut x)
+                    .range(0.0..=100.0)
+                    .speed(0.1)
+                    .max_decimals(1)
+                    .suffix("%"),
+            );
             ui.label("输出");
-            let output=ui.add(egui::DragValue::new(&mut y).range(0.0..=100.0).speed(0.1).max_decimals(1).suffix("%"));
-            if input.changed() || output.changed(){position_node(curve,i,[x*0.01,y*0.01]);}
-            remove|=ui.add_enabled_ui(curve.0.len()>2,|ui|icon(ui,Icon::Trash2,"删除曲线节点",false,24.)).inner.clicked();
+            let output = ui.add(
+                egui::DragValue::new(&mut y)
+                    .range(0.0..=100.0)
+                    .speed(0.1)
+                    .max_decimals(1)
+                    .suffix("%"),
+            );
+            if input.changed() || output.changed() {
+                position_node(curve, i, [x * 0.01, y * 0.01]);
+            }
+            remove |= ui
+                .add_enabled_ui(curve.0.len() > 2, |ui| {
+                    icon(ui, Icon::Trash2, "删除曲线节点", false, 24.)
+                })
+                .inner
+                .clicked();
         });
-        if remove && curve.0.len()>2 {
+        if remove && curve.0.len() > 2 {
             curve.0.remove(i);
-            *drag=None;
-            selected=None;
+            *drag = None;
+            selected = None;
         }
     }
-    ui.horizontal_wrapped(|ui|{
-        let presets:[(&str,&[[f32;2]]);7]=[
-            ("线性",&[[0.,0.],[1.,1.]][..]),
-            ("轻压敏感",&[[0.,0.01],[0.25,0.68],[1.,1.]]),
-            ("重压敏感",&[[0.,0.],[0.63,0.22],[1.,1.]]),
-            ("S 形",&[[0.,0.],[0.29,0.11],[0.71,0.89],[1.,1.]]),
-            ("反向",&[[0.,1.],[1.,0.]]),
-            ("两端渐细",&[[0.,0.],[0.22,1.],[0.74,1.],[1.,0.]]),
-            ("清除",&[]),
+    ui.horizontal_wrapped(|ui| {
+        let presets: [(&str, &[[f32; 2]]); 7] = [
+            ("线性", &[[0., 0.], [1., 1.]][..]),
+            ("轻压敏感", &[[0., 0.01], [0.25, 0.68], [1., 1.]]),
+            ("重压敏感", &[[0., 0.], [0.63, 0.22], [1., 1.]]),
+            ("S 形", &[[0., 0.], [0.29, 0.11], [0.71, 0.89], [1., 1.]]),
+            ("反向", &[[0., 1.], [1., 0.]]),
+            ("两端渐细", &[[0., 0.], [0.22, 1.], [0.74, 1.], [1., 0.]]),
+            ("清除", &[]),
         ];
-        for (name,points) in presets {
-            if ui.button(name).clicked(){curve.0=points.to_vec();*drag=None;selected=None;}
+        for (name, points) in presets {
+            if ui.button(name).clicked() {
+                curve.0 = points.to_vec();
+                *drag = None;
+                selected = None;
+            }
         }
     });
-    ui.data_mut(|data|if let Some(i)=selected {data.insert_temp(id,i);}else{data.remove::<usize>(id);});
+    ui.data_mut(|data| {
+        if let Some(i) = selected {
+            data.insert_temp(id, i);
+        } else {
+            data.remove::<usize>(id);
+        }
+    });
     ui.small("点按增加节点，拖动或输入百分比调整。方向键微调，按住 Shift 放大步长。");
 }
 
@@ -1094,7 +1201,7 @@ fn header(ui: &mut Ui, r: Rect, cat: &Catalogue, d: &mut Draft) -> Command {
             }
             if !compact {
                 let count = (d.value.configured & !d.value.muted).count_ones();
-                let mut enabled = !d.value.bypass && count!=0;
+                let mut enabled = !d.value.bypass && count != 0;
                 if ui
                     .add_enabled(
                         count > 0,
@@ -1521,7 +1628,7 @@ fn footer(ui: &mut Ui, r: Rect, d: &mut Draft, cat: &Catalogue) -> Command {
     }
     action
 }
-fn command(ctx: &egui::Context, d: &Draft,cat:&Catalogue) -> Command {
+fn command(ctx: &egui::Context, d: &Draft, cat: &Catalogue) -> Command {
     let typing = ctx.wants_keyboard_input();
     ctx.input(|i| {
         if i.key_pressed(egui::Key::Escape) {
@@ -1625,7 +1732,7 @@ fn draw(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, finger: bool, area: Rec
             Stroke::new(1., c.edge),
         );
     }
-    let mut event = command(ui.ctx(), d,cat);
+    let mut event = command(ui.ctx(), d, cat);
     if c.icon(
         ui,
         cell(title.right() - 54., title.center().y - 16., 36., 32.),
@@ -1660,9 +1767,9 @@ impl Desk {
         if !cat.studio {
             if cat.draft.take().is_some() {
                 cat.preview.close_session();
-                cat.tab=0;
-                cat.curve_drag=None;
-                cat.name=cat.title[slot(self.tool)].clone();
+                cat.tab = 0;
+                cat.curve_drag = None;
+                cat.name = cat.title[slot(self.tool)].clone();
             }
             return;
         }

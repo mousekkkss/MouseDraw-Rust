@@ -51,7 +51,10 @@ pub fn decode(input: &[u8], width: usize, height: usize) -> Result<Bytes> {
                     }
                     let [g, r, b, a] = sum;
                     pixels[i * 4..i * 4 + 4].copy_from_slice(&[
-                        r.wrapping_add(g), g, b.wrapping_add(g), if mode == 3 { a } else { 255 },
+                        r.wrapping_add(g),
+                        g,
+                        b.wrapping_add(g),
+                        if mode == 3 { a } else { 255 },
                     ]);
                 }
             }
@@ -73,7 +76,11 @@ pub fn encode(data: &[u8], width: usize) -> Vec<u8> {
     // Differential planes are especially effective for opaque gradients.
     // Avoid a second pass for very small or already tiny blocks.
     if n >= 32 && direct.len() > 32 {
-        let channels = if data.chunks_exact(4).all(|p| p[3] == 255) { 3 } else { 4 };
+        let channels = if data.chunks_exact(4).all(|p| p[3] == 255) {
+            3
+        } else {
+            4
+        };
         let mut delta = vec![0u8; n * channels];
         for (y, row) in data.chunks_exact(width * 4).enumerate() {
             let mut last = [0u8; 4];
@@ -92,7 +99,11 @@ pub fn encode(data: &[u8], width: usize) -> Vec<u8> {
             direct = packed;
         }
     }
-    let (mode, body) = if direct.len() < data.len() { (mode, direct.as_slice()) } else { (1, data) };
+    let (mode, body) = if direct.len() < data.len() {
+        (mode, direct.as_slice())
+    } else {
+        (1, data)
+    };
     let mut result = Vec::with_capacity(body.len() + 1);
     result.push(mode);
     result.extend_from_slice(body);
@@ -103,7 +114,13 @@ pub fn encode(data: &[u8], width: usize) -> Vec<u8> {
 pub struct Pages([Option<Arc<Tile>>; 4]);
 
 impl Pages {
-    pub fn make(high: &Bytes, low: Option<&Bytes>, w: usize, h: usize, budget: &mut Budget) -> Result<Self> {
+    pub fn make(
+        high: &Bytes,
+        low: Option<&Bytes>,
+        w: usize,
+        h: usize,
+        budget: &mut Budget,
+    ) -> Result<Self> {
         let low = low.unwrap_or(high);
         if matches!(high, Bytes::Solid([0, 0, 0, 0])) && matches!(low, Bytes::Solid([0, 0, 0, 0])) {
             return Ok(Self::default());
@@ -147,7 +164,13 @@ impl Pages {
         Ok(pages)
     }
 
-    pub fn put(&self, tiles: &mut Tiles, col: usize, row: usize, budget: &mut Budget) -> Result<()> {
+    pub fn put(
+        &self,
+        tiles: &mut Tiles,
+        col: usize,
+        row: usize,
+        budget: &mut Budget,
+    ) -> Result<()> {
         for (i, page) in self.0.iter().enumerate() {
             if let Some(page) = page {
                 budget.spend(128)?;

@@ -58,7 +58,13 @@ impl Track {
 }
 
 impl Layout {
-    pub fn validated(mut self)->Self{ self.colors.truncate(512); for v in self.lengths.iter_mut().flatten(){*v=v.clamp(0.,1440.);} self }
+    pub fn validated(mut self) -> Self {
+        self.colors.truncate(512);
+        for v in self.lengths.iter_mut().flatten() {
+            *v = v.clamp(0., 1440.);
+        }
+        self
+    }
     fn width(&self, screen: f32, available: f32) -> (f32, f32, f32) {
         let high = (available - 185.0).clamp(RAIL, 560.0);
         let low = 256.0_f32.min(high);
@@ -144,7 +150,7 @@ struct Resize {
 pub struct Dock {
     panel_rect: Option<Rect>,
     pub(crate) layout: Layout,
-    reversed:bool,
+    reversed: bool,
     focus: Group,
     resize: Option<Resize>,
     colors: colors::Colors,
@@ -154,20 +160,20 @@ pub struct Dock {
 
 impl Desk {
     pub fn tick_colors(&mut self) {
-        let mut dock=std::mem::take(&mut self.dock);
-        dock.colors.tick_files(self,&mut dock.layout.colors);
-        self.dock=dock;
+        let mut dock = std::mem::take(&mut self.dock);
+        dock.colors.tick_files(self, &mut dock.layout.colors);
+        self.dock = dock;
     }
-    pub fn layer_command(&mut self,code:u16)->bool {
-        let mut layers=std::mem::take(&mut self.dock.layers);
-        let handled=layers.invoke(self,code);
-        self.dock.layers=layers;
+    pub fn layer_command(&mut self, code: u16) -> bool {
+        let mut layers = std::mem::take(&mut self.dock.layers);
+        let handled = layers.invoke(self, code);
+        self.dock.layers = layers;
         handled
     }
-    pub fn layer_menu(&mut self,ui:&mut Ui) {
-        let mut layers=std::mem::take(&mut self.dock.layers);
-        layers.menu(ui,self);
-        self.dock.layers=layers;
+    pub fn layer_menu(&mut self, ui: &mut Ui) {
+        let mut layers = std::mem::take(&mut self.dock.layers);
+        layers.menu(ui, self);
+        self.dock.layers = layers;
     }
     pub fn desktop_dock(&mut self, ctx: &Context) {
         let mut dock = std::mem::take(&mut self.dock);
@@ -177,20 +183,37 @@ impl Desk {
 }
 
 impl Dock {
-    pub fn color_pinned(&self)->bool{self.colors.pinned()}
-    pub fn importing(&self)->bool{self.colors.importing()}
-    pub fn exporting(&self)->bool{self.colors.exporting()}
-    pub fn color_file(&mut self,path:Option<std::path::PathBuf>){self.colors.file(path);}
-    pub fn colors_busy(&self)->bool{self.colors.busy()}
-    pub fn clear_layer_state(&mut self){
-        self.layers=Default::default();
-        self.properties=Default::default();
+    pub fn color_pinned(&self) -> bool {
+        self.colors.pinned()
     }
-    pub fn swatches(&mut self){self.layout.hidden[0]=false;self.layout.solo=false;self.layout.swatches=true;self.focus=Group::Color;}
+    pub fn importing(&self) -> bool {
+        self.colors.importing()
+    }
+    pub fn exporting(&self) -> bool {
+        self.colors.exporting()
+    }
+    pub fn color_file(&mut self, path: Option<std::path::PathBuf>) {
+        self.colors.file(path);
+    }
+    pub fn colors_busy(&self) -> bool {
+        self.colors.busy()
+    }
+    pub fn clear_layer_state(&mut self) {
+        self.layers = Default::default();
+        self.properties = Default::default();
+    }
+    pub fn swatches(&mut self) {
+        self.layout.hidden[0] = false;
+        self.layout.solo = false;
+        self.layout.swatches = true;
+        self.focus = Group::Color;
+    }
     pub fn toggle_color_editor(&mut self) {
         self.colors.precise = !self.colors.precise;
     }
-    pub fn color_page(&mut self,id:u16){self.colors.page(id);}
+    pub fn color_page(&mut self, id: u16) {
+        self.colors.page(id);
+    }
 
     pub fn reset_layout(&mut self) {
         self.layout = Layout {
@@ -207,30 +230,56 @@ impl Dock {
     }
 
     fn show(&mut self, desk: &mut Desk, ctx: &Context) {
-        self.reversed=desk.controls.left_handed;
+        self.reversed = desk.controls.left_handed;
         let (width, low, high) = self
             .layout
             .width(ctx.screen_rect().width(), ctx.available_rect().width());
         let expanded = desk.panel && !desk.shell.options.overlay && width >= 230.0;
         let w = if expanded { width } else { RAIL };
         let c = Chrome::from_visuals(&ctx.style().visuals);
-        let panel = if self.reversed {SidePanel::left("desktop-dock")}else{SidePanel::right("desktop-dock")}
-            .resizable(false)
-            .show_separator_line(false)
-            .exact_width(w)
-            .frame(Frame::NONE.fill(c.mist))
-            .show(ctx, |ui| {
-                let r = ui.max_rect();
-                let rail = cell(if self.reversed {r.right()-RAIL}else{r.left()}, r.top(), RAIL, r.height());
-                self.rail(ui, desk, rail, desk.panel, c);
-                if expanded {
-                    let body = if self.reversed {cell(r.left(),r.top(),r.width()-RAIL,r.height())}else{Rect::from_min_max(pos2(rail.right(), r.top()), r.max)};
-                    self.groups(ui, desk, body, c);
-                    let vertical = cell(if self.reversed{r.right()-4.}else{r.left()}, r.top(), 4.0, r.height());
-                    self.divider(ui, vertical, 0, width, (low, high), c);
-                }
-            });
-        self.panel_rect=Some(panel.response.rect);
+        let panel = if self.reversed {
+            SidePanel::left("desktop-dock")
+        } else {
+            SidePanel::right("desktop-dock")
+        }
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_width(w)
+        .frame(Frame::NONE.fill(c.mist))
+        .show(ctx, |ui| {
+            let r = ui.max_rect();
+            let rail = cell(
+                if self.reversed {
+                    r.right() - RAIL
+                } else {
+                    r.left()
+                },
+                r.top(),
+                RAIL,
+                r.height(),
+            );
+            self.rail(ui, desk, rail, desk.panel, c);
+            if expanded {
+                let body = if self.reversed {
+                    cell(r.left(), r.top(), r.width() - RAIL, r.height())
+                } else {
+                    Rect::from_min_max(pos2(rail.right(), r.top()), r.max)
+                };
+                self.groups(ui, desk, body, c);
+                let vertical = cell(
+                    if self.reversed {
+                        r.right() - 4.
+                    } else {
+                        r.left()
+                    },
+                    r.top(),
+                    4.0,
+                    r.height(),
+                );
+                self.divider(ui, vertical, 0, width, (low, high), c);
+            }
+        });
+        self.panel_rect = Some(panel.response.rect);
     }
 
     fn rail(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, open: bool, c: Chrome) {
@@ -248,7 +297,13 @@ impl Dock {
         } else {
             ("展开面板", Icon::ChevronsLeft)
         };
-        if self.reversed {arrow=if open{Icon::ChevronsLeft}else{Icon::ChevronsRight};}
+        if self.reversed {
+            arrow = if open {
+                Icon::ChevronsLeft
+            } else {
+                Icon::ChevronsRight
+            };
+        }
         if c.icon(ui, bar(0.0), action, arrow, 15.0, false).clicked() {
             desk.panel = !open;
             desk.history_open = false;
@@ -282,7 +337,11 @@ impl Dock {
             self.colors.precise = false;
             desk.brush_open = false;
         }
-        if c.icon(ui,bar(65.+offset),"快捷操作",Icon::Wrench,16.,false).clicked(){desk.shortcuts.search();}
+        if c.icon(ui, bar(65. + offset), "快捷操作", Icon::Wrench, 16., false)
+            .clicked()
+        {
+            desk.shortcuts.search();
+        }
         rule(101.0 + offset);
         if c.icon(
             ui,
@@ -327,8 +386,30 @@ impl Dock {
             self.toggle_color_editor();
         }
         rule(205.0 + offset);
-        if c.icon(ui,bar(211.+offset),"素材库",Icon::Library,17.,desk.materials.open).clicked(){desk.materials.open=true;}
-        if c.icon(ui,bar(242.+offset),"悬浮参考图",Icon::ImagePlus,17.,false).clicked(){desk.reference_from_file();}
+        if c.icon(
+            ui,
+            bar(211. + offset),
+            "素材库",
+            Icon::Library,
+            17.,
+            desk.materials.open,
+        )
+        .clicked()
+        {
+            desk.materials.open = true;
+        }
+        if c.icon(
+            ui,
+            bar(242. + offset),
+            "悬浮参考图",
+            Icon::ImagePlus,
+            17.,
+            false,
+        )
+        .clicked()
+        {
+            desk.reference_from_file();
+        }
     }
 
     fn groups(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome) {
@@ -499,14 +580,28 @@ impl Dock {
             r.right() - x - if group == Group::Layers { 51.0 } else { 27.0 },
             HEADER,
         );
-        let grip=ui.interact(free,ui.make_persistent_id("free"),Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
-        if grip.double_clicked(){self.toggle(group,open);}
-        if grip.drag_started()&&!desk.shell.options.overlay&&let Some(at)=grip.interact_pointer_pos(){
-            let screen=ui.ctx().screen_rect();
-            let size=vec2(r.width().clamp(245.,565.),(screen.height()-165.).clamp(230.,720.));
-            desk.shell.options.overlay=true;
-            desk.shell.options.dock_size=size.into();
-            desk.shell.options.dock=Some(crate::shell::anchor(at-vec2(size.x/2.,16.),screen,size));
+        let grip = ui
+            .interact(free, ui.make_persistent_id("free"), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::Grab);
+        if grip.double_clicked() {
+            self.toggle(group, open);
+        }
+        if grip.drag_started()
+            && !desk.shell.options.overlay
+            && let Some(at) = grip.interact_pointer_pos()
+        {
+            let screen = ui.ctx().screen_rect();
+            let size = vec2(
+                r.width().clamp(245., 565.),
+                (screen.height() - 165.).clamp(230., 720.),
+            );
+            desk.shell.options.overlay = true;
+            desk.shell.options.dock_size = size.into();
+            desk.shell.options.dock = Some(crate::shell::anchor(
+                at - vec2(size.x / 2., 16.),
+                screen,
+                size,
+            ));
         }
         let resp = c.icon(
             ui,
@@ -539,9 +634,19 @@ impl Dock {
             ) {
                 self.layout.solo = !self.layout.solo;
             }
-            if command(ui,if desk.shell.options.overlay{"停靠面板"}else{"浮动面板"},true){desk.shell.options.overlay=!desk.shell.options.overlay;}
+            if command(
+                ui,
+                if desk.shell.options.overlay {
+                    "停靠面板"
+                } else {
+                    "浮动面板"
+                },
+                true,
+            ) {
+                desk.shell.options.overlay = !desk.shell.options.overlay;
+            }
             if command(ui, "还原右栏布局", true) {
-                desk.shell.options.overlay=false;
+                desk.shell.options.overlay = false;
                 self.reset_layout();
             }
         });
@@ -568,7 +673,13 @@ impl Dock {
             } else {
                 CursorIcon::ResizeVertical
             });
-        let position = |p: egui::Pos2| if vertical { if self.reversed {p.x}else{-p.x} } else { p.y };
+        let position = |p: egui::Pos2| {
+            if vertical {
+                if self.reversed { p.x } else { -p.x }
+            } else {
+                p.y
+            }
+        };
         if hit.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -605,20 +716,21 @@ impl Dock {
         {
             self.layout.lengths[track] = None;
         } else if hit.has_focus() {
-            let step = (if vertical && self.reversed{-1.}else{1.})*ui.input(|i| {
-                let dec = if vertical {
-                    Key::ArrowRight
-                } else {
-                    Key::ArrowUp
-                };
-                let inc = if vertical {
-                    Key::ArrowLeft
-                } else {
-                    Key::ArrowDown
-                };
-                (i32::from(i.key_pressed(inc)) - i32::from(i.key_pressed(dec))) as f32
-                    * if i.modifiers.shift { 10.0 } else { 1.0 }
-            });
+            let step = (if vertical && self.reversed { -1. } else { 1. })
+                * ui.input(|i| {
+                    let dec = if vertical {
+                        Key::ArrowRight
+                    } else {
+                        Key::ArrowUp
+                    };
+                    let inc = if vertical {
+                        Key::ArrowLeft
+                    } else {
+                        Key::ArrowDown
+                    };
+                    (i32::from(i.key_pressed(inc)) - i32::from(i.key_pressed(dec))) as f32
+                        * if i.modifiers.shift { 10.0 } else { 1.0 }
+                });
             if step != 0.0 {
                 self.layout.lengths[track] = Some((value + step).clamp(min, max));
             }
