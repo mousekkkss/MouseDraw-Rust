@@ -104,7 +104,7 @@ impl Workspace{
             }
         }
         ui.separator();
-        changed|=ui.checkbox(&mut o.invert,"反相").changed();
+        changed|=ui.checkbox(&mut o.invert,if o.kind==Kind::Refine{"反相最终结果"}else{"反相"}).changed();
         if d.editor.doc().selection.is_some(){
             ui.horizontal_wrapped(|ui|{
                 ui.label("运算");let before=o.combine;

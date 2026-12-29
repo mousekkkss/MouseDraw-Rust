@@ -76,6 +76,7 @@ fn mesh_and_pins_interpolate_through_rotation_and_subpixel_translation(){
     let field=Field::mesh(&mesh).unwrap();
     let old=field.source_at(warped).unwrap();
     assert!(sub(old,[34.,100.]).iter().all(|v|v.abs()<1e-7));
+    assert!(sub(field.map_point(old),warped).iter().all(|v|v.abs()<1e-7));
     let mut mesh=Mesh::uniform(frame,3,4).unwrap();
     mesh.destination[6]=[230.75,111.25];
     let field=Field::mesh(&mesh).unwrap();

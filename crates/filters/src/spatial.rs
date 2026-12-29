@@ -14,6 +14,8 @@ mod edge;
 mod threshold;
 mod restore;
 mod guide;
+mod color;
+mod atmosphere;
 use crate::{Recipe,Step,render::{mix,valid,put}};
 use mousedraw_canvas::{Blend,Color,Coord,Depth,EDGE,SIDE,PIXELS,CLEAR,Tiles,blend,mul,rgba8,rgba16};
 use mousedraw_tone::{luma,word,MAX};
@@ -157,6 +159,7 @@ pub(crate) fn run(image:&Tiles,size:Coord,r:&Recipe,depth:Depth,step:&Step,scale
         118..=133=>geometry::execute(src,r,scale,ctx)?,
         134..=140=>edge::execute(src,r,scale,ctx)?,
         141..=161=>restore::execute(src,r,scale,ctx)?,
+        162..=190=>color::execute(src,r,scale,ctx)?,
         _=>return Err("尚未支持的空间滤镜".into()),
     };
     combine(src,result,step,depth,ctx)

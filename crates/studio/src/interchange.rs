@@ -76,6 +76,10 @@ pub(crate) struct Interchange{
     problem:Option<String>,
 }
 impl Interchange{
+    #[cfg(test)]
+    pub fn preview_ready(&self)->Result<bool>{
+        self.form.as_ref().ok_or("导出面板未打开")?.proof.ready()
+    }
     pub fn busy(&self)->bool{self.job.is_some()||self.saving.is_some()||self.changed||self.exchange.as_ref().is_some_and(roundtrip::Dialog::busy)}
     pub fn psd_updated(&self)->bool{self.watch.changed}
     pub fn modal(&self)->bool{

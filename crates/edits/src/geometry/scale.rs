@@ -178,13 +178,18 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     if doc.dimensions()==size{return Ok(());}
     let grid=Grid::new(doc.dimensions(),size,kernel,w)?;
     let mut next=doc.clone();
+    let transform=[size[0] as f32/doc.width as f32,0.,0.,size[1] as f32/doc.height as f32,0.,0.];
+    mousedraw_paths::transform(&mut next,None,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
     for l in &mut next.layers{
+        mousedraw_typography::transform(l,transform)?;
         l.pixels=grid.pixels(&l.pixels,CLEAR,next.depth,w)?;
         if let Some(m)=&mut l.mask{
             *m=grid.pixels(m,alpha(l.mask_default),Depth::Sixteen,w)?;
         }
     }
-    for p in next.planes.values_mut(){*p=grid.pixels(p,CLEAR,Depth::Sixteen,w)?;}
+    for (key,p) in &mut next.planes{
+        *p=grid.pixels(p,mousedraw_canvas::vector_mask::base_for(doc,key),Depth::Sixteen,w)?;
+    }
     if let Some(s)=&mut next.selection{*s=grid.selection(s,w)?;}
     [next.width,next.height]=size;
     next.validate()?;

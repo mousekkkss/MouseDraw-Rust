@@ -1,6 +1,7 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
 mod composite;
 pub mod effect;
+pub mod vector_mask;
 mod history;
 mod layers;
 mod reorder;

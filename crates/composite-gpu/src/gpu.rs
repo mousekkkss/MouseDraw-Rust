@@ -522,13 +522,17 @@ impl Frame {
             let start = records.len() as u32;
             for leaf in &job.stack.leaves {
                 let s = leaf.style;
+                // The atlas holds at most 1024 sources. High halves carry
+                // the independent vector plane without enlarging a record.
+                let missing=u32::from(u16::MAX);
+                let vector=leaf.vector.as_ref().map_or(missing,|t|self.raw_cache.slot(t));
                 records.push([
                     leaf.color
                         .as_ref()
-                        .map_or(u32::MAX, |t| self.raw_cache.slot(t)),
+                        .map_or(missing, |t| self.raw_cache.slot(t)) | (vector<<16),
                     leaf.mask
                         .as_ref()
-                        .map_or(u32::MAX, |t| self.raw_cache.slot(t)),
+                        .map_or(missing, |t| self.raw_cache.slot(t)) | (u32::from(s.vector_base)<<16),
                     s.mode | (u32::from(s.clipped) << 8) | (u32::from(s.opacity) << 16),
                     u32::from(s.default) | (u32::from(s.density) << 16),
                 ]);

@@ -1,6 +1,21 @@
 use super::*;
 use crate::{widgets::{stroke_diamond,icon},dock::chrome::{cell,section,label}};
 use lucide_icons::Icon;
+pub(super) fn compact_layout(size:egui::Vec2)->bool{
+    size.x<848.||size.x<1280.&&size.y>size.x
+}
+fn split(body:Rect,compact:bool,list:bool,parameters:bool)->(Rect,Rect){
+    let mut view=body;let mut panel=body;
+    if compact&&body.height()>=275.{
+        let target=(body.height()*0.48).min(484.);
+        panel.min.y=body.bottom()-target;view.max.y=panel.top();
+    }else{
+        let target:f32=if parameters&&list{465.}else if list{205.}else{288.};
+        let cap=body.width()*if compact{0.39}else{0.59};
+        panel.min.x=body.right()-target.min(cap);view.max.x=panel.left();
+    }
+    (view,panel)
+}
 fn title(ui:&Ui,r:Rect,name:&str,en:&str,c:Chrome){
     let y=r.center().y;
     stroke_diamond(ui,pos2(r.left()+23.,y),8.,c.accent,c.pink);
@@ -66,13 +81,22 @@ impl Session{
     }
     fn browser(&mut self,ui:&mut Ui,r:Rect,d:&Desk,favorites:&mut BTreeSet<u16>,footer:&mut Ui,action:&mut Action){
         let c=Chrome::from_visuals(ui.visuals());
-        let compact=r.width()<710.;
+        let compact=compact_layout(r.size());
         let h=if r.height()<360.{35.}else{42.};
         let mut tools=section(ui,"fx-toolbar",cell(r.left()+6.,r.top()+2.,r.width()-12.,h-3.));
         ScrollArea::horizontal().id_salt("fx-tools").show(&mut tools,|ui|{
             ui.horizontal_centered(|ui|{
-                if ui.selectable_label(self.list,"列表").clicked(){self.list=!self.list}
-                if ui.selectable_label(self.parameters,"参数").clicked(){self.parameters=!self.parameters}
+                if compact{
+                    for (name,pane) in [("列表",Pane::Catalog),("参数",Pane::Parameters)]{
+                        let active=self.pane==pane;
+                        if ui.selectable_label(active,name).clicked(){
+                            self.pane=if active{Pane::Hidden}else{pane}
+                        }
+                    }
+                }else{
+                    if ui.selectable_label(self.list,"列表").clicked(){self.list=!self.list}
+                    if ui.selectable_label(self.parameters,"参数").clicked(){self.parameters=!self.parameters}
+                }
                 ui.separator();
                 if icon(ui,Icon::Hand,"平移预览",self.compare.pan,31.).clicked(){self.compare.pan=!self.compare.pan}
                 if icon(ui,Icon::Maximize,"适应预览",false,31.).clicked(){self.compare.fit()}
@@ -98,36 +122,33 @@ impl Session{
             });
         });
         let body=cell(r.left(),r.top()+h,r.width(),r.height()-h);
+        let (show_list,show_parameters)=if compact{
+            (self.pane==Pane::Catalog,self.pane==Pane::Parameters)
+        }else{(self.list,self.parameters)};
         let mut view=body;
-        let mut panel=body;
-        if self.list||self.parameters{
-            if compact&&body.height()>270.{
-                let n=(body.height()*0.54).min(405.);
-                panel.min.y=body.bottom()-n;view.max.y=panel.top();
-            }else{
-                let target:f32=if self.parameters&&self.list{465.}else if self.list{205.}else{288.};
-                panel.min.x=body.right()-target.min(body.width()*0.62);view.max.x=panel.left();
-            }
+        if show_list||show_parameters{
+            let (preview,mut panel)=split(body,compact,show_list,show_parameters);
+            view=preview;
             ui.painter().rect_filled(panel,0.,c.mist);
             panel=panel.shrink(9.);
             let mut params=panel;
-            if self.list{
+            if show_list{
                 let mut list=panel;
-                if self.parameters{
+                if show_parameters{
                     list.max.x=panel.left()+(panel.width()*0.39).min(184.);
                     params.min.x=list.right()+10.;
                 }
-                self.options(&mut section(ui,"filter-list",list),d,favorites);
+                self.options(&mut section(ui,"filter-list",list),d,favorites,compact);
             }
-            if self.parameters{
+            if show_parameters{
                 let mut controls=section(ui,"filter-control",params);
-                ScrollArea::vertical().id_salt("fx-params").show(&mut controls,|ui|self.parameters(ui,d,favorites));
+                ScrollArea::vertical().id_salt(("fx-params",self.step.op.name())).show(&mut controls,|ui|self.parameters(ui,d,favorites));
             }
         }
         self.compare.paint(ui,view);
         footer.horizontal_centered(|ui|{
             if self.proof.is_some(){ui.spinner();}
-            ui.label(RichText::new(self.step.op.name()).strong());
+            if ui.available_width()>280.{ui.add(egui::Label::new(RichText::new(self.step.op.name()).strong()).truncate());}
             if !compact{
                 ui.label(RichText::new(if self.compare.pan{"拖动平移，双击适应画面"}else{"拖动画面比较调整前后"}).size(12.).color(c.sub));
             }
@@ -142,7 +163,7 @@ impl Session{
             });
         });
     }
-    fn options(&mut self,ui:&mut Ui,d:&Desk,favorites:&BTreeSet<u16>){
+    fn options(&mut self,ui:&mut Ui,d:&Desk,favorites:&BTreeSet<u16>,compact:bool){
         ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(ui.available_width()).hint_text("搜索滤镜"));
         let mut groups=BTreeSet::new();
         egui::ComboBox::from_id_salt("fx-type").width(ui.available_width()).selected_text(&self.group).show_ui(ui,|ui|{
@@ -169,8 +190,11 @@ impl Session{
                     .fill(if selected{c.pink}else{C::TRANSPARENT}).stroke(Stroke::NONE).wrap();
                 let button=ui.add_sized([w,29.],label);
                 if selected{ui.painter().vline(button.rect.left()+1.,button.rect.y_range(),Stroke::new(2.,c.accent));}
-                if button.clicked()&&!selected{
-                    self.step.op=Op::Filter(def.defaults(d.color,d.background));self.compare.before=false;self.invalidate()
+                if button.clicked(){
+                    if compact{self.pane=Pane::Parameters}
+                    if !selected{
+                        self.step.op=Op::Filter(def.defaults(d.color,d.background));self.compare.before=false;self.invalidate()
+                    }
                 }
             }
             if last_group.is_empty(){ui.weak("没有匹配的滤镜");}
@@ -241,5 +265,27 @@ impl Session{
             }
         }
         if changed{self.invalidate()}
+    }
+}
+#[cfg(test)]
+mod layout_tests{
+    use super::*;
+    #[test]
+    fn portrait_prioritizes_live_image_and_desktop_keeps_both_panels(){
+        for (width,height) in [(380.,602.),(758.,956.),(1014.,1220.)]{
+            let r=Rect::from_min_size(pos2(5.,82.),vec2(width,height));
+            assert!(compact_layout(r.size()));
+            for list in [true,false]{
+                let (image,controls)=split(r,true,list,!list);
+                assert_eq!(image.width(),width);
+                assert!(image.height()>=0.5*height);
+                assert_eq!(image.bottom(),controls.top());
+            }
+        }
+        let r=Rect::from_min_size(pos2(2.,42.),vec2(1360.,660.));
+        assert!(!compact_layout(r.size()));
+        let (image,controls)=split(r,false,true,true);
+        assert_eq!(controls.width(),465.);
+        assert!(image.right()<=controls.left());
     }
 }

@@ -15,6 +15,7 @@ fn original()->Document{
         saved.row_mut(x,y,259)[0]=alpha(32769);
         s.row_mut(x,y)[0]=23743;
     }
+    mousedraw_canvas::vector_mask::set(&mut d,1,Some(&s)).unwrap();
     d.selection=Some(s);
     d.layers.push(l);
     d.planes.insert("alpha".into(),saved);
@@ -32,6 +33,9 @@ fn odd_canvas_quarter_turns_are_lossless_even_on_hidden_rgb_and_a16_planes(){
             assert_eq!(d.active_layer().pixels.pixel(1,258),CLEAR);
             assert_eq!(d.active_layer().pixels.pixel(0,258),[1258,10132,53,43929]);
             assert_eq!(d.planes["alpha"].pixel(130,128),alpha(32769));
+            let layer=d.active_layer();
+            assert_eq!(mousedraw_canvas::vector_mask::weight(&d,layer,130,128),23743);
+            assert_eq!(mousedraw_canvas::vector_mask::weight(&d,layer,131,128),FULL);
             assert_eq!(d.layers[1].mask.as_ref().unwrap().pixel(130,128),alpha(15323));
             assert_eq!(d.layers[1].mask.as_ref().unwrap().pixel(131,128),alpha(FULL));
             assert_eq!(d.selection.as_ref().unwrap().value(130,128),23743);

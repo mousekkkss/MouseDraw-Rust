@@ -68,6 +68,11 @@ pub(super) struct Proof{
     grid:Option<TextureHandle>,
 }
 impl Proof{
+    #[cfg(test)]
+    pub(super) fn ready(&self)->Result<bool>{
+        if !self.error.is_empty(){return Err(self.error.clone());}
+        Ok(self.task.is_none()&&self.due.is_none()&&self.ready.is_some())
+    }
     pub fn pointer(&mut self,p:Pointer,ppp:f32){
         if p.source!=crate::Source::Finger{return;}
         let Some(area)=self.bounds else{return;};

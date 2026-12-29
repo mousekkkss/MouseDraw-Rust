@@ -1,6 +1,15 @@
 use super::*;
 use super::raster::Surface;
-use mousedraw_canvas::{Editor,effect};
+use mousedraw_canvas::{Editor,effect,vector_mask};
+fn text(layer:&mut Layer,field:&Field)->Result<()>{
+    if effect::text(layer){
+        let invalid="文字图层仅支持仿射变换，变形前请先制作副本并栅格化";
+        let Matrix([a,b,c,d,e,f,g,h,i])=field.forward().ok_or(invalid)?;
+        if g.abs()>1e-10||h.abs()>1e-10||i.abs()<1e-10{return Err(invalid.into());}
+        mousedraw_typography::transform(layer,[a,d,b,e,c,f].map(|v|(v/i) as f32))?;
+    }
+    Ok(())
+}
 #[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
 pub enum Scope{#[default] Layers,Mask,Selection}
 #[derive(Debug,Clone,Copy)]
@@ -157,17 +166,33 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
     }else{
         if options.scope==Scope::Selection{return Err("请先建立选区".into());}
         if options.copy{ids=copied(&mut next,&ids)?;}
+        if options.scope!=Scope::Mask||next.active_layer().mask_linked{
+            mousedraw_paths::transform(&mut next,Some(&ids),|p|field.map_point(p))?;
+        }
+        // A selection box only describes the visible extent. A linked mask
+        // or a hidden filter source can have data far beyond that box.
+        let extended=field.forward().filter(|m|m.0[6].abs()<1e-12&&m.0[7].abs()<1e-12)
+            .and_then(|m|Field::mapped(canvas(size),m).ok());
+        let field=extended.as_ref().unwrap_or(field);
         for id in ids{
             let l=next.layer_mut(id).ok_or("变换源已不存在")?;
             let mask=options.scope==Scope::Mask;
             let only_mask=mask&&!l.mask_linked;
             if !only_mask{
+                text(l,field)?;
+                l.forget_exterior(false);
                 apply_plane(&mut l.pixels,size,size,CLEAR,doc.depth,field,options.kernel,w)?;
             }
+            if l.mask_linked||mask{l.forget_exterior(true);}
             if (l.mask_linked||mask)&&let Some(m)=&mut l.mask{
                 apply_plane(m,size,size,alpha(l.mask_default),Depth::Sixteen,field,options.kernel,w)?;
             }
             if !only_mask{
+                if let Some((_,base))=vector_mask::get(&next,id)
+                    &&!mousedraw_paths::layer_mask(next.layer(id).ok_or("图层不存在")?)?.is_some_and(|v|!v.linked)
+                    &&let Some(v)=next.planes.get_mut(&vector_mask::key(id)){
+                    apply_plane(v,size,size,alpha(base),Depth::Sixteen,field,options.kernel,w)?;
+                }
                 let prefix=effect::plane_prefix(id);
                 for (_,data) in next.planes.range_mut(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){
                     apply_plane(data,size,size,CLEAR,Depth::Sixteen,field,options.kernel,w)?;
@@ -186,11 +211,15 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     if size.iter().any(|&v|v==0||v>MAX_SIDE){return Err("变换目标尺寸无效".into());}
     let src=doc.dimensions();
     let mut next=doc.clone();
+    mousedraw_paths::transform(&mut next,None,|p|field.map_point(p))?;
     for l in &mut next.layers{
+        text(l,field)?;
         apply_plane(&mut l.pixels,src,size,CLEAR,doc.depth,field,k,w)?;
         if let Some(m)=&mut l.mask{apply_plane(m,src,size,alpha(l.mask_default),Depth::Sixteen,field,k,w)?;}
     }
-    for p in next.planes.values_mut(){apply_plane(p,src,size,CLEAR,Depth::Sixteen,field,k,w)?;}
+    for (key,p) in &mut next.planes{
+        apply_plane(p,src,size,vector_mask::base_for(doc,key),Depth::Sixteen,field,k,w)?;
+    }
     if let Some(v)=&mut next.selection{
         *v=field.transform_selection(v,size,k,w)?;
         if v.bounds().is_none(){next.selection=None;}

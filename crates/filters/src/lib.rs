@@ -94,6 +94,12 @@ impl Job{
                     let line=if matches!(r.code,150|151){u64::from(size[0].max(size[1]))*48}else{0};
                     scratch=scratch.max((count+1)*u64::from(EDGE).pow(2)*stride+line+pages*8);
                 }
+                if matches!(r.code,174|183|186|187){
+                    let stride=match r.code{186=>12,187=>24,_=>8};
+                    let area=u64::from(size[0].min(2020))*u64::from(size[1].min(2020));
+                    let block=u64::from(size[0].min(512))*u64::from(size[1].min(512));
+                    scratch=scratch.max((count+1)*u64::from(EDGE).pow(2)*stride+pages*8+area*8+block*40);
+                }
                 if matches!(r.code,18|19|24|26|31|38|39|63|64|66..=68|90..=111|113|117|141..=143|147|152|160){
                     let area=u64::from(size[0].min(1300))*u64::from(size[1].min(1300));
                     scratch=scratch.max(area*16+2*1024*1024);

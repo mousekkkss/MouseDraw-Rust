@@ -189,6 +189,9 @@ impl SourceCache {
                 if let Some(mask) = &leaf.mask {
                     unique.insert(key(mask), mask);
                 }
+                if let Some(mask) = &leaf.vector {
+                    unique.insert(key(mask), mask);
+                }
             }
         }
         self.pool.reserve(capacity, unique.keys().copied());

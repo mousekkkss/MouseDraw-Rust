@@ -577,6 +577,7 @@ impl Editor {
         let mut next = self.doc.clone();
         f(&mut next)?;
         crate::effect::prune(&mut next);
+        crate::vector_mask::prune(&mut next);
         if next.active != self.doc.active {
             next.edit_mask = false;
         }

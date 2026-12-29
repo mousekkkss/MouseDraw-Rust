@@ -40,6 +40,8 @@ impl Origin{
 }
 #[derive(PartialEq,Eq,Clone,Copy)]
 enum Page{Browser,Manage,Mask}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Pane{Catalog,Parameters,Hidden}
 struct Session{
     origin:Origin,
     page:Page,
@@ -53,6 +55,7 @@ struct Session{
     search:String,
     group:String,
     list:bool,
+    pane:Pane,
     parameters:bool,
     compare:proof::Display,
     stamp:u64,
@@ -68,8 +71,8 @@ impl Session{
     fn new(d:&Desk,page:Page)->Result<Self,String>{
         let doc=d.editor.doc();let l=doc.active_layer();
         if doc.edit_mask&&page==Page::Manage{return Err("请先选中图层缩略图".into())}
-        if page==Page::Manage&&(l.group||effect::adjustment(l)){return Err("请选择普通图层".into())}
-        let locked=!doc.editable(l.id)||!doc.edit_mask&&(l.lock_pixels||l.group||effect::adjustment(l));
+        if page==Page::Manage&&(l.group||effect::adjustment(l)||effect::text(l)){return Err("请选择普通图层".into())}
+        let locked=!doc.editable(l.id)||!doc.edit_mask&&(l.lock_pixels||l.group||effect::adjustment(l)||effect::text(l));
         let stack=if doc.edit_mask{None}else{Stack::read(doc,l.id)?}.unwrap_or_else(||
             Stack{base:l.pixels.clone(),steps:vec![],editing:false});
         let visible=!doc.edit_mask&&stack.steps.is_empty()&&(l.group||effect::adjustment(l)||l.pixels.is_empty()&&doc.layers.len()>1);
@@ -79,7 +82,7 @@ impl Session{
         let op=Op::Filter(fx::definition(1).unwrap().defaults(d.color,d.background));
         Ok(Self{origin:Origin::capture(d),page,stack,output,visible,locked,nested:false,edit:None,
             step:Step::new(op,doc.selection.as_ref()),search:String::new(),group:"全部".into(),
-            list:true,parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
+            list:true,pane:Pane::Catalog,parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
             proof:None,error:String::new(),painter:None,draft:false,confirm:false})
     }
     fn invalidate(&mut self){

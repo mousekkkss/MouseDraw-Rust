@@ -29,18 +29,21 @@ pub(crate) struct Style {
     pub opacity: u16,
     pub default: u16,
     pub density: u16,
+    pub vector_base:u16,
 }
 
 #[derive(Clone)]
 pub(crate) struct Leaf {
     pub color: Option<Arc<Tile>>,
     pub mask: Option<Arc<Tile>>,
+    pub vector: Option<Arc<Tile>>,
     pub style: Style,
 }
 
 pub(crate) struct Identity {
     color: Option<Weak<Tile>>,
     mask: Option<Weak<Tile>>,
+    vector: Option<Weak<Tile>>,
     style: Style,
 }
 
@@ -49,6 +52,7 @@ impl Identity {
         self.style == leaf.style
             && self.color.as_ref().map(Weak::as_ptr) == leaf.color.as_ref().map(Arc::as_ptr)
             && self.mask.as_ref().map(Weak::as_ptr) == leaf.mask.as_ref().map(Arc::as_ptr)
+            && self.vector.as_ref().map(Weak::as_ptr) == leaf.vector.as_ref().map(Arc::as_ptr)
     }
 }
 
@@ -57,16 +61,19 @@ impl Leaf {
         Self {
             color: None,
             mask: None,
+            vector: None,
             style: Style {
                 mode,
                 clipped: false,
                 opacity: u16::MAX,
                 default: u16::MAX,
                 density: 0,
+                vector_base:u16::MAX,
             },
         }
     }
-    fn capture(layer: &Layer, coord: Coord, tile: Option<&Arc<Tile>>, opacity: u16) -> Self {
+    fn capture(layer: &Layer, coord: Coord, tile: Option<&Arc<Tile>>, opacity: u16,
+        vector:Option<(&mousedraw_canvas::Tiles,u16)>) -> Self {
         let mask = layer
             .mask
             .as_ref()
@@ -75,6 +82,7 @@ impl Leaf {
             mode: layer.blend as u32,
             clipped: layer.clip,
             opacity,
+            vector_base:vector.map_or(u16::MAX,|(_,a)|a),
             default: if mask.is_some() {
                 layer.mask_default
             } else {
@@ -89,6 +97,7 @@ impl Leaf {
         Self {
             color: tile.cloned(),
             mask: mask.and_then(|plane| plane.tile(coord)).cloned(),
+            vector: vector.and_then(|(plane,_)|plane.tile(coord)).cloned(),
             style,
         }
     }
@@ -96,6 +105,7 @@ impl Leaf {
         Identity {
             color: self.color.as_ref().map(Arc::downgrade),
             mask: self.mask.as_ref().map(Arc::downgrade),
+            vector: self.vector.as_ref().map(Arc::downgrade),
             style: self.style,
         }
     }
@@ -113,7 +123,7 @@ impl Stack {
     pub fn cost(&self) -> u32 {
         self.leaves
             .iter()
-            .map(|leaf| 1 + u32::from(leaf.mask.is_some()))
+            .map(|leaf| 1 + u32::from(leaf.mask.is_some()) + u32::from(leaf.vector.is_some()))
             .sum()
     }
     pub fn matches(&self, old: &[Identity]) -> bool {
@@ -315,6 +325,7 @@ impl Planner<'_> {
         for index in 0..count {
             let order = children.map_or(index, |v| v[index]);
             let layer = &doc.layers[order];
+            let vector=mousedraw_canvas::vector_mask::for_layer(doc,layer);
             if !layer.clip {
                 base = order + 1;
             }
@@ -329,7 +340,7 @@ impl Planner<'_> {
                     && children
                         .and_then(|v| v.get(index + 1))
                         .is_some_and(|&i| doc.layers[i].clip);
-                let masked = layer.mask.is_some() && layer.mask_enabled && layer.mask_density != 0;
+                let masked = vector.is_some() || layer.mask.is_some() && layer.mask_enabled && layer.mask_density != 0;
                 if pass && opacity == u16::MAX && !masked && !layer.clip && !replay {
                     // No parent depends on this group's isolated alpha. A new
                     // logical base still prevents its first clipped child
@@ -371,7 +382,7 @@ impl Planner<'_> {
                         stack.leaves.push(Leaf::marker(SAVE));
                     }
                     stack.leaves.extend(child.leaves);
-                    let mut close = Leaf::capture(layer, coord, None, opacity);
+                    let mut close = Leaf::capture(layer, coord, None, opacity,vector);
                     close.style.mode |= CLOSE | flags | if replay { REPLAY } else { 0 };
                     stack.leaves.push(close);
                 }
@@ -423,7 +434,7 @@ impl Planner<'_> {
                 stack.base = base;
                 stack
                     .leaves
-                    .push(Leaf::capture(layer, coord, Some(tile), opacity));
+                    .push(Leaf::capture(layer, coord, Some(tile), opacity,vector));
                 Ok(())
             };
             if probes <= 1024 && probes as usize <= layer.pixels.len() * 3 {

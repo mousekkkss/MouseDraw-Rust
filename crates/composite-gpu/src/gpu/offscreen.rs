@@ -307,6 +307,33 @@ fn compare_all_modes_masks_and_clipping_before_and_after_display_quantization() 
 
 #[test]
 #[ignore = "requires a Vulkan or DX12 adapter"]
+fn independent_vector_and_raster_masks_match_cpu_and_upload_only_changed_pages(){
+    let mut gpu=pollster::block_on(Gpu::new());
+    let mut doc=stack();
+    let mut coverage=mousedraw_canvas::Selection::new(doc.dimensions(),27501);
+    for y in 0..HEIGHT{
+        for (x,v) in coverage.row_mut(0,y).iter_mut().enumerate(){*v=(x as u32*199+y*211) as u16;}
+    }
+    mousedraw_canvas::vector_mask::set(&mut doc,2,Some(&coverage)).unwrap();
+    for mode in [Blend::Normal,Blend::Multiply,Blend::Dissolve]{
+        doc.active_mut().blend=mode;
+        let out=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+        check_words(&out,&doc,mode);
+    }
+    let entry=mousedraw_canvas::vector_mask::key(2);
+    doc.planes.get_mut(&entry).unwrap().row_mut(25,25,WIDTH)[0][3]=0;
+    let changed=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&changed,&doc,doc.active_layer().blend);
+    assert_eq!(changed.stats.uploaded_tiles,1);
+    assert_eq!(changed.stats.composited_tiles,1);
+    assert_eq!(changed.stats.reused_tiles,1);
+    mousedraw_canvas::vector_mask::set(&mut doc,2,None).unwrap();
+    let off=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&off,&doc,doc.active_layer().blend);
+}
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
 fn fractional_edges_resolve_changed_neighbours_and_downsampling_preserves_a_hairline() {
     let mut gpu = pollster::block_on(Gpu::new());
     let mut doc = Document::new(WIDTH, HEIGHT, Depth::Sixteen).unwrap();

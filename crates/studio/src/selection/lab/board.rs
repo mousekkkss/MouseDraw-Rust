@@ -1,10 +1,15 @@
 use super::*;
 
 impl Workspace{
-    fn toolbar(&mut self,ui:&mut Ui,d:&Desk){
-        let side=if self.compact{30.}else{35.};
+    fn toolbar(&mut self,ui:&mut Ui,d:&Desk,width:f32,side:f32){
+        let budget=((width-66.)/(side+3.)).floor().max(1.) as usize;
+        let mut count=0;
+        let mut hidden=Vec::new();
         let mut tool=|cursor:Cursor,icon:Icon,help:&str|{
-            if widgets::icon(ui,icon,help,self.ui_tool==cursor,side).clicked(){self.ui_tool=cursor;}
+            if count<budget{
+                if widgets::icon(ui,icon,help,self.ui_tool==cursor,side).clicked(){self.ui_tool=cursor;}
+            }else{hidden.push((cursor,help.to_owned()));}
+            count+=1;
         };
         tool(Cursor::Pan,Icon::Hand,"平移");
         if self.options.kind==Kind::Range{
@@ -21,6 +26,22 @@ impl Workspace{
         tool(Cursor::Draw(Pen::Edge),Icon::Scan,"调整边缘");
         tool(Cursor::Draw(Pen::Lasso),Icon::Lasso,"套索添加，按住 Alt 减去");
         tool(Cursor::Draw(Pen::Cut),Icon::CircleDashed,"套索减去");
+        if count+5>budget||!hidden.is_empty(){
+            ui.spacing_mut().interact_size.y=side;
+            ui.menu_button("更多",|ui|{
+                for (cursor,label) in hidden{
+                    if ui.selectable_label(self.ui_tool==cursor,label).clicked(){self.ui_tool=cursor;ui.close_menu();}
+                }
+                if ui.button("撤销标记").clicked(){self.history(false,d.now);ui.close_menu();}
+                if ui.button("重做标记").clicked(){self.history(true,d.now);ui.close_menu();}
+                ui.separator();
+                ui.label(format!("缩放 {:.0}%",self.view.zoom*100.));
+                if ui.button("缩小").clicked(){self.zoom(0.8);}
+                if ui.button("放大").clicked(){self.zoom(1.25);}
+                if ui.button("适合窗口").clicked(){self.view.fit();ui.close_menu();}
+            });
+            return;
+        }
         widgets::sep(ui,side-6.);
         if widgets::icon(ui,Icon::Undo2,"撤销标记",false,side).clicked(){self.history(false,d.now);}
         if widgets::icon(ui,Icon::Redo2,"重做标记",false,side).clicked(){self.history(true,d.now);}
@@ -28,6 +49,7 @@ impl Workspace{
         if widgets::icon(ui,Icon::ZoomOut,"缩小",false,side).clicked(){self.zoom(0.8);}
         if widgets::icon(ui,Icon::ZoomIn,"放大",false,side).clicked(){self.zoom(1.25);}
         if widgets::icon(ui,Icon::Maximize,"适合窗口",self.view.fitted,side).clicked(){self.view.fit();}
+        if count+8>budget{return;}
         ui.small(format!("{:.0}%",self.view.zoom*100.));
         let previous=self.visible;
         egui::ComboBox::from_id_salt("selection-lab-view").selected_text(self.visible.title()).width(66.).show_ui(ui,|ui|{
@@ -42,11 +64,12 @@ impl Workspace{
     }
     pub(super) fn board(&mut self,ui:&mut Ui,rect:Rect,d:&Desk){
         let c=widgets::color(ui);
-        let height=if self.compact{39.}else{44.};
+        let side=if d.android||self.compact||rect.width()<540.{40.}else{35.};
+        let height=side+9.;
         ui.painter().rect_filled(rect,6.,c.mist);
         let bar=Rect::from_min_size(rect.min,vec2(rect.width(),height));
-        egui::ScrollArea::horizontal().id_salt("selection-tools").show(&mut section(ui,bar),|ui|{
-            ui.horizontal(|ui|{ui.spacing_mut().item_spacing.x=3.;self.toolbar(ui,d);});
+        section(ui,bar).horizontal(|ui|{
+            ui.spacing_mut().item_spacing.x=3.;self.toolbar(ui,d,rect.width(),side);
         });
         let target=Rect::from_min_max(pos2(rect.left()+1.,bar.bottom()),rect.max-Vec2::splat(1.));
         if !target.is_positive(){return;}

@@ -104,8 +104,9 @@ fn complete(doc:&Document,work:&mut Work<'_>)->Result<(Document,[i32;2])>{
     }
     for (name,live) in &mut full.planes{
         if let Some(saved)=original.planes.get(name){
-            let p=archived.tiles(saved,CLEAR,work)?;
-            join(live,&p,[CLEAR;2],size,old,keep,work)?;
+            let bases=[doc,&original].map(|d|mousedraw_canvas::vector_mask::base_for(d,name));
+            let p=archived.tiles(saved,bases[1],work)?;
+            join(live,&p,bases,size,old,keep,work)?;
         }
     }
     forget(&mut full);

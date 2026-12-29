@@ -38,14 +38,19 @@ fn source_at(slot:u32,offset:vec2u)->vec4u {
 }
 
 fn opacity_at(fields:vec4u,offset:vec2u)->u32 {
-    let opacity=fields.z>>16u;
+    var opacity=fields.z>>16u;
     let density=fields.w>>16u;
-    if density==0u {return opacity;}
-    var alpha=fields.w & WORD;
-    if fields.y!=0xffffffffu {
-        alpha=source_at(fields.y,offset).a;
+    if density!=0u {
+        var alpha=fields.w & WORD;
+        let raster=fields.y & WORD;
+        if raster!=WORD {alpha=source_at(raster,offset).a;}
+        opacity=product(opacity,WORD-product(WORD-alpha,density));
     }
-    return product(opacity,WORD-product(WORD-alpha,density));
+    let vector=fields.x>>16u;
+    if vector!=WORD {return product(opacity,source_at(vector,offset).a);}
+    let fallback=fields.y>>16u;
+    if fallback==WORD {return opacity;}
+    return product(opacity,fallback);
 }
 
 fn flatten(stack:vec4u,point:vec2u)->vec4u {
@@ -58,7 +63,7 @@ fn flatten(stack:vec4u,point:vec2u)->vec4u {
         let clip=(fields.z & 256u)!=0u;
         if clip && base_alpha==0u {continue;}
         var opacity=opacity_at(fields,offset);
-        let src=source_at(fields.x,offset);
+        let src=source_at(fields.x & WORD,offset);
         if clip {
             opacity=product(opacity,base_alpha);
         } else {

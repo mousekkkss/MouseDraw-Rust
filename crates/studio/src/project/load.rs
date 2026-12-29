@@ -126,7 +126,13 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
         if mode == ReadMode::Repair {
             title.push_str(" - 修复");
         }
-        legacy.doc
+        let mut imported=legacy.doc;
+        let remaining=limit.saturating_sub(imported.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES));
+        if let Err(error)=mousedraw_paths::rebuild_masks(&mut imported,ctx,remaining){
+            ctx.checkpoint()?;
+            warnings.push(format!("保留了原矢量数据，但未重新生成部分矢量蒙版。{error}"));
+        }
+        imported
     } else if matches!(mode, ReadMode::Import | ReadMode::Library) {
         let imported = mousedraw_interchange::open(&path, limit, ctx)?;
         warnings=imported.warnings;

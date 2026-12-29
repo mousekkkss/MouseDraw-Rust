@@ -118,17 +118,18 @@ pub struct Field{
     pub source:Bounds,pub dest:Bounds,
     projection:Option<(Matrix,Matrix)>,
     triangles:Vec<Triangle>,
+    lattice:Option<Mesh>,
 }
 impl Field{
     pub fn projection(src:Quad,dst:Quad)->Result<Self>{
         let matrix=Matrix::projection(src,dst)?;
-        Ok(Self{source:bbox(src),dest:bbox(dst),projection:Some((matrix,matrix.inverse()?)),triangles:vec![]})
+        Ok(Self{source:bbox(src),dest:bbox(dst),projection:Some((matrix,matrix.inverse()?)),triangles:vec![],lattice:None})
     }
     pub fn mapped(src:Bounds,m:Matrix)->Result<Self>{
         let corners=rectangle(src);
         let dst=corners.map(|p|m.map(p));
         if !convex(dst)||!convex(corners){return Err(INVALID.into());}
-        Ok(Self{source:src,dest:bbox(dst),projection:Some((m,m.inverse()?)),triangles:vec![]})
+        Ok(Self{source:src,dest:bbox(dst),projection:Some((m,m.inverse()?)),triangles:vec![],lattice:None})
     }
     pub fn mesh(grid:&Mesh)->Result<Self>{
         if !(1..=128).contains(&grid.rows)||!(1..=128).contains(&grid.columns)
@@ -143,7 +144,23 @@ impl Field{
             }
         }
         if triangles.is_empty(){return Err(INVALID.into());}
-        Ok(Self{source:bbox(grid.source.iter().copied()),dest:bbox(grid.destination.iter().copied()),projection:None,triangles})
+        Ok(Self{source:bbox(grid.source.iter().copied()),dest:bbox(grid.destination.iter().copied()),projection:None,triangles,lattice:Some(grid.clone())})
+    }
+    /// Forward map editable anchors on the same triangulation used for
+    /// inverse raster lookup. Uniform source lattices have constant-time
+    /// lookup even on a dense grid with thousands of path knots.
+    pub fn map_point(&self,p:Pt)->Pt{
+        if let Some(m)=self.forward(){return m.map(p);}
+        let Some(g)=&self.lattice else{return p;};
+        let [l,t,r,b]=self.source;
+        let u=(p[0]-l)*g.columns as f64/(r-l).max(1e-12);
+        let v=(p[1]-t)*g.rows as f64/(b-t).max(1e-12);
+        let x=(u as usize).min(g.columns-1);let y=(v as usize).min(g.rows-1);
+        let (u,v)=(u-x as f64,v-y as f64);
+        let stride=g.columns+1;let i=y*stride+x;
+        let [a,b,c,d]=[i,i+1,i+stride+1,i+stride].map(|i|g.destination[i]);
+        if u>=v{add(a,add(scale(sub(b,a),u-v),scale(sub(c,a),v)))}
+        else{add(a,add(scale(sub(c,a),u),scale(sub(d,a),v-u)))}
     }
     pub fn forward(&self)->Option<Matrix>{self.projection.map(|v|v.0)}
     pub fn source_at(&self,p:Pt)->Option<Pt>{

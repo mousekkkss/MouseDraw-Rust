@@ -28,6 +28,11 @@ pub(super) struct Workspace{
     settings_tab:usize,pan_start:Option<Pos2>,compact:bool,
 }
 impl Workspace{
+    #[cfg(test)]
+    pub(super) fn ready(&self)->Result<bool,String>{
+        if !self.error.is_empty(){return Err(self.error.clone());}
+        Ok(self.job.is_none()&&!self.dirty&&self.preview.is_some())
+    }
     fn new(d:&Desk,kind:Kind)->Self{
         let doc=d.editor.doc();
         let mut options=Analysis::new(kind);

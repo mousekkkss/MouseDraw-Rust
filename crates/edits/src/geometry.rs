@@ -42,6 +42,19 @@ fn check(size:Coord)->Result<()>{
     Ok(())
 }
 impl Layout{
+    /// SVG/typography boundary convention uses width, not the last pixel index.
+    pub fn matrix(self)->[f32;6]{
+        let [w,h]=self.source.map(|n|n as f32);
+        let [x,y]=self.offset.map(|n|n as f32);
+        match self.basis{
+            Basis::Upright=>[1.,0.,0.,1.,x,y],
+            Basis::FlipX=>[-1.,0.,0.,1.,w+x,y],
+            Basis::FlipY=>[1.,0.,0.,-1.,x,h+y],
+            Basis::Half=>[-1.,0.,0.,-1.,w+x,h+y],
+            Basis::Clockwise=>[0.,1.,-1.,0.,h+x,y],
+            Basis::Counterclockwise=>[0.,-1.,1.,0.,x,w+y],
+        }
+    }
     pub fn turn(size:Coord,basis:Basis)->Self{
         Self{source:size,basis,offset:[0;2],size:basis.size(size)}
     }
@@ -178,11 +191,16 @@ impl Layout{
         if self.source!=doc.dimensions(){return Err("画布尺寸已发生变化".into());}
         if self.id(){return Err("画布尺寸未变化".into());}
         let mut next=doc.clone();
+        let [a,b,c,d,tx,ty]=self.matrix().map(f64::from);
+        mousedraw_paths::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         for layer in &mut next.layers{
+            mousedraw_typography::transform(layer,self.matrix())?;
             layer.pixels=self.tiles(&layer.pixels,CLEAR,w)?;
             if let Some(v)=&mut layer.mask{*v=self.tiles(v,alpha(layer.mask_default),w)?;}
         }
-        for plane in next.planes.values_mut(){*plane=self.tiles(plane,CLEAR,w)?;}
+        for (key,plane) in &mut next.planes{
+            *plane=self.tiles(plane,mousedraw_canvas::vector_mask::base_for(doc,key),w)?;
+        }
         if let Some(s)=&mut next.selection{
             *s=self.selection(s,w)?;
             if s.bounds().is_none(){next.selection=None;}

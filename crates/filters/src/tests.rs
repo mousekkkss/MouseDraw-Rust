@@ -301,3 +301,28 @@ fn crosstile_thinning_does_not_break_a_straight_line(){
         assert_eq!(n,1,"column {x}")
     }
 }
+#[test]
+fn color_families_use_all_word_bits(){
+    let mut d=Document::new(260,1,Depth::Sixteen).unwrap();
+    for (x,v) in [(127,1000),(128,1001),(129,1002)]{
+        d.active_mut().pixels.row_mut(x,0,260)[0]=[v,v,v,4127];
+    }
+    let j=Job::single(&d,filter(182),Output::Replace,false).unwrap();execute(&mut d,&j);
+    assert_eq!(d.active_layer().pixels.pixel(127,0),[0,0,0,4127]);
+    assert_eq!(d.active_layer().pixels.pixel(128,0),[32768,32768,32768,4127]);
+    assert_eq!(d.active_layer().pixels.pixel(129,0),[65535,65535,65535,4127]);
+}
+#[test]
+fn camera_effects_preserve_transparency_and_flat_retinex_is_identity(){
+    for code in 162..=190{
+        let mut d=Document::new(130,1,Depth::Sixteen).unwrap();
+        let p=[15275,29007,12398,13907];
+        d.active_mut().pixels.row_mut(127,0,130)[0]=p;
+        d.active_mut().pixels.row_mut(128,0,130)[0]=[0,65535,0,0];
+        let j=Job::single(&d,filter(code),Output::Replace,false).unwrap();execute(&mut d,&j);
+        let c=d.active_layer().pixels.pixel(127,0);
+        assert_eq!(c[3],p[3],"F{code}");
+        assert_eq!(d.active_layer().pixels.pixel(128,0),[0,65535,0,0],"F{code}");
+        if code==186{assert_eq!(c,p)}
+    }
+}

@@ -159,7 +159,7 @@ impl Panel{
         .show(ctx,|ui|{
             let size=(ctx.screen_rect().size()-vec2(10.,10.)).min(vec2(1180.,882.)).max(vec2(230.,180.));
             let r=ui.allocate_exact_size(size,Sense::hover()).0;
-            let compact=size.x<710.;
+            let compact=browser::compact_layout(size);
             let header=cell(r.left(),r.top(),size.x,if compact{40.}else{51.});
             ui.painter().hline(header.left()..=header.left()+header.width()*0.24,r.top()+1.5,Stroke::new(3.,C::from_rgb(163,31,47)));
             ui.painter().hline(header.x_range(),header.bottom(),Stroke::new(1.,c.edge));
@@ -172,7 +172,7 @@ impl Panel{
             let bounds=Rect::from_min_max(pos2(r.left()+9.,header.bottom()+7.),pos2(r.right()-9.,bottom.top()-6.));
             let mut left=bounds;let mut right=bounds;
             if compact&&bounds.height()>300.{
-                left.max.y=bounds.top()+bounds.height()*0.44;right.min.y=left.bottom()+8.;
+                left.max.y=bounds.top()+bounds.height()*0.54;right.min.y=left.bottom()+8.;
             }else{
                 left.max.x=bounds.right()-(bounds.width()*0.45).min(457.);right.min.x=left.right()+11.;
             }

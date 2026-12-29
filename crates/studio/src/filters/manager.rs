@@ -22,6 +22,7 @@ impl Session{
         self.step.enabled=true;
         self.edit=slot;
         self.nested=true;self.page=Page::Browser;self.output=Output::Stack;
+        self.pane=if slot.is_some(){Pane::Parameters}else{Pane::Catalog};
         self.visible=false;self.list=true;self.parameters=true;self.search.clear();
         self.invalidate()
     }

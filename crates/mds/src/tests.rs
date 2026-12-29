@@ -154,6 +154,12 @@ fn sparse_preview_preserves_masks_clip_groups_and_dissolve_in_source_space() {
         }
     }
     d.layers.push(clipped);
+    let mut coverage=mousedraw_canvas::Selection::new(d.dimensions(),42121);
+    for y in 0..d.height{
+        coverage.row_mut(0,y).fill(32768);
+        coverage.row_mut(128,y)[0]=0;
+    }
+    mousedraw_canvas::vector_mask::set(&mut d,3,Some(&coverage)).unwrap();
     d.validate().unwrap();
     let bytes = encode(&d, 13, &ctx).unwrap();
     let mut reader = Reader::new(Cursor::new(bytes)).unwrap();

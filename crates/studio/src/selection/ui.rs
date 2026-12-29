@@ -106,9 +106,12 @@ fn number(ui:&mut Ui,name:&str,x:&mut f32,max:f32,unit:&str){
 impl Desk{
     pub fn selection_options(&mut self,ui:&mut Ui){
         let Some(code)=self.selections.tool else{return;};
-        let side=if self.android{31.}else{25.};
+        let mobile=self.android||self.shell.active_layout!=crate::shell::Mode::Desktop;
+        let side=if mobile{40.}else{25.};
+        if mobile{ui.spacing_mut().interact_size.y=side;}
         let mut next=None;
-        ui.menu_button(format!("{} ▾",tool_name(code)),|ui|{
+        egui::ComboBox::from_id_salt("selection-tool-list")
+            .selected_text(if mobile{tool_name(code)}else{"切换工具"}).width(85.).show_ui(ui,|ui|{
             for id in [271,328,329,330,272,331,332,273,333,334,335,336,337,338]{
                 if Self::selection_supports(id)&&ui.selectable_label(code==id,tool_name(id)).clicked(){
                     next=Some(id);ui.close_menu();
@@ -130,7 +133,7 @@ impl Desk{
             if widgets::icon(ui,Icon::Check,"闭合套索",false,side).clicked(){self.close_selection_path();}
             if widgets::icon(ui,Icon::X,"取消套索",false,side).clicked(){self.selection_cancel();}
         }
-        if ui.small_button("变换选区").clicked(){next=Some(203);}
+        if ui.button("变换选区").clicked(){next=Some(203);}
         if let Some(id)=next{self.selection_command(id);}
     }
     pub fn selection_ui(&mut self,ctx:&Context){
@@ -181,9 +184,9 @@ impl Desk{
                     ui.set_width(width-8.);ui.spacing_mut().item_spacing.x=4.;
                     ui.horizontal(|ui|{
                         if active{
-                            toggle=widgets::icon(ui,Icon::ArrowLeft,"返回之前的工具",false,34.).clicked();
-                            egui::ScrollArea::horizontal().id_salt("selection-touch-options").max_width(width-54.).show(ui,|ui|ui.horizontal(|ui|self.selection_options(ui)));
-                        }else{toggle=ui.add_sized([75.,33.],egui::Button::new("选区工具").frame(false)).clicked();}
+                            toggle=widgets::icon(ui,Icon::ArrowLeft,"返回之前的工具",false,44.).clicked();
+                            egui::ScrollArea::horizontal().id_salt("selection-touch-options").max_width(width-60.).show(ui,|ui|ui.horizontal(|ui|self.selection_options(ui)));
+                        }else{toggle=ui.add_sized([75.,44.],egui::Button::new("选区工具").frame(false)).clicked();}
                     });
                 });
             });
@@ -225,7 +228,8 @@ impl Desk{
         let s=&self.selections.settings;
         let view=self.view.rect;
         if !view.is_positive(){return;}
-        let height=if self.android{44.}else{35.};
+        let mobile=self.android||self.shell.active_layout!=crate::shell::Mode::Desktop;
+        let height=if mobile{52.}else{35.};
         let width=s.launch.iter().enumerate().map(|(i,&id)|{
             if i!=0&&s.looks.get(&id).is_some_and(|l|l.group){22.}
             else if s.compact{height-4.}else{height-3.+13.*action_label(s,id).chars().count().min(6) as f32}
@@ -254,7 +258,8 @@ impl Desk{
                             while i<s.launch.len()&&s.looks.get(&s.launch[i]).is_some_and(|v|v.group)
                                 && !s.looks.get(&s.launch[i-1]).is_some_and(|v|v.divider){i+=1;}
                             if i!=start{
-                                ui.push_id(id,|ui|ui.menu_button("▾",|ui|{
+                                if mobile{ui.spacing_mut().interact_size.y=44.;}
+                                ui.push_id(id,|ui|ui.menu_button("…",|ui|{
                                     for &entry in &s.launch[start..i]{
                                         if self.supports_command(entry)&&ui.button(action_label(s,entry)).clicked(){
                                             command=Some(entry);ui.close_menu();

@@ -1,0 +1,23 @@
+[package]
+name = "mousedraw-typography"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-workset = { path = "../workset" }
+rustybuzz = "0.20.1"
+unicode-bidi = "0.3"
+unicode-segmentation = "1"
+unicode-script = "0.5"
+tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+ttf-parser = "0.25"
+woff2-rs = "=0.1.0"
+flate2 = "1"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+epaint_default_fonts = "=0.31.1"

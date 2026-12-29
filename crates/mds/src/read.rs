@@ -166,6 +166,9 @@ impl<R: Read + Seek> Reader<R> {
         let xs = ranges(width, w, nx);
         let ys = ranges(height, h, ny);
         let mut planes = vec![];
+        #[derive(Clone,Copy,PartialEq)]
+        enum Kind {Paint,Mask,Vector}
+        use Kind::*;
         let mut pages = 0usize;
         let mut largest = 0usize;
         for (i, info) in self.body.layers.iter().enumerate() {
@@ -184,11 +187,17 @@ impl<R: Read + Seek> Reader<R> {
             if !visible {
                 continue;
             }
-            for (mask, plane) in [(false, Some(info.pixels)), (true, info.mask)] {
+            let vector=if layer.metadata.contains_key(mousedraw_canvas::vector_mask::BASE) {
+                let key=mousedraw_canvas::vector_mask::key(layer.id);
+                let plane=self.body.planes.get(&key).copied();
+                if plane.is_some(){doc.planes.insert(key,Default::default());}
+                plane
+            }else{None};
+            for (mask, plane) in [(Paint, Some(info.pixels)), (Mask, info.mask),(Vector,vector)] {
                 let Some(plane) = plane else {
                     continue;
                 };
-                if !mask && layer.group || mask && (!layer.mask_enabled || layer.mask_density == 0)
+                if mask==Paint && layer.group || mask==Mask && (!layer.mask_enabled || layer.mask_density == 0)
                 {
                     continue;
                 }
@@ -202,7 +211,7 @@ impl<R: Read + Seek> Reader<R> {
         }
         // Reserve the largest transient index and its compressed input
         // separately from the sortable descriptors retained for rendering.
-        type Part = (u32, usize, bool, Block);
+        type Part = (u32, usize, Kind, Block);
         free = free
             .checked_sub(largest.saturating_mul(2 * ENTRY + size_of::<(Coord, Block)>()))
             .and_then(|n| n.checked_sub(pages.saturating_mul(size_of::<Part>())))
@@ -237,7 +246,7 @@ impl<R: Read + Seek> Reader<R> {
         let mut scratch = [[0u16; 4]; SIDE];
         for (j, region) in index.chunk_by(|a, b| a.0 == b.0).enumerate() {
             tick(ctx, j)?;
-            if !region.iter().any(|part| !part.2) {
+            if !region.iter().any(|part| part.2==Paint) {
                 continue;
             }
             let coord = [region[0].0 % nx, region[0].0 / nx];
@@ -261,10 +270,10 @@ impl<R: Read + Seek> Reader<R> {
                     tile
                 };
                 let layer = &mut doc.layers[i];
-                let plane = if mask {
-                    layer.mask.as_mut().ok_or(INVALID)?
-                } else {
-                    &mut layer.pixels
+                let plane = match mask {
+                    Paint=>&mut layer.pixels,
+                    Mask=>layer.mask.as_mut().ok_or(INVALID)?,
+                    Vector=>doc.planes.get_mut(&mousedraw_canvas::vector_mask::key(layer.id)).ok_or(INVALID)?,
                 };
                 plane.set(coord, Some(tile));
             }
@@ -289,10 +298,10 @@ impl<R: Read + Seek> Reader<R> {
             }
             for &(_, i, mask, _) in region {
                 let layer = &mut doc.layers[i];
-                let plane = if mask {
-                    layer.mask.as_mut().ok_or(INVALID)?
-                } else {
-                    &mut layer.pixels
+                let plane = match mask {
+                    Paint=>&mut layer.pixels,
+                    Mask=>layer.mask.as_mut().ok_or(INVALID)?,
+                    Vector=>doc.planes.get_mut(&mousedraw_canvas::vector_mask::key(layer.id)).ok_or(INVALID)?,
                 };
                 plane.set(coord, None);
             }

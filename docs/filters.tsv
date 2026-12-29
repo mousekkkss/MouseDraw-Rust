@@ -160,32 +160,32 @@ F158	Ocular	Ocular · 模糊与修复	最小邻域值	CPU 已接入·待验收
 F159	Ocular	Ocular · 模糊与修复	最大邻域值	CPU 已接入·待验收
 F160	Ocular	Ocular · 模糊与修复	高通滤波	CPU 已接入·待验收
 F161	Ocular	Ocular · 模糊与修复	骨架提取	CPU 已接入·待验收
-F162	Ocular	Ocular · 色彩调校	RGB 增益	待迁移
-F163	Ocular	Ocular · 色彩调校	HSL 调节	待迁移
-F164	Ocular	Ocular · 色彩调校	平均亮度阈值	待迁移
-F165	Ocular	Ocular · 色彩调校	褐色色调	待迁移
-F166	Ocular	Ocular · 色彩调校	饱和度	待迁移
-F167	Ocular	Ocular · 色彩调校	分通道伽马	待迁移
-F168	Ocular	Ocular · 色彩调校	亮度与对比	待迁移
-F169	Ocular	Ocular · 色彩调校	伪彩色	待迁移
-F170	Ocular	Ocular · 色彩调校	薄雾	待迁移
-F171	Ocular	Ocular · 色彩调校	高光与阴影着色	待迁移
-F172	Ocular	Ocular · 色彩调校	三段影调	待迁移
-F173	Ocular	Ocular · 色彩调校	单色着色	待迁移
-F174	Ocular	Ocular · 色彩调校	自适应对比	待迁移
-F175	Ocular	Ocular · 色彩调校	自动伽马校正	待迁移
-F176	Ocular	Ocular · 色彩调校	自动白平衡	待迁移
-F177	Ocular	Ocular · 色彩调校	白平衡	待迁移
-F178	Ocular	Ocular · 色彩调校	鲜艳度	待迁移
-F179	Ocular	Ocular · 色彩调校	分离色调	待迁移
-F180	Ocular	Ocular · 色彩调校	自动色阶	待迁移
-F181	Ocular	Ocular · 色彩调校	均衡直方图	待迁移
-F182	Ocular	Ocular · 色彩调校	直方图拉伸	待迁移
-F183	Ocular	Ocular · 色彩调校	逆光修复	待迁移
-F184	Ocular	Ocular · 色彩调校	分区色彩平衡	待迁移
-F185	Ocular	Ocular · 色彩调校	色温滤镜	待迁移
-F186	Ocular	Ocular · 色彩调校	多尺度 Retinex	待迁移
-F187	Ocular	Ocular · 色彩调校	暗通道去雾	待迁移
-F188	Ocular	Ocular · 色彩调校	减色	待迁移
-F189	Ocular	Ocular · 色彩调校	肤色调节	待迁移
-F190	Ocular	Ocular · 色彩调校	通道混合器	待迁移
+F162	Ocular	Ocular · 色彩调校	RGB 增益	CPU 已接入·待验收
+F163	Ocular	Ocular · 色彩调校	HSL 调节	CPU 已接入·待验收
+F164	Ocular	Ocular · 色彩调校	平均亮度阈值	CPU 已接入·待验收
+F165	Ocular	Ocular · 色彩调校	褐色色调	CPU 已接入·待验收
+F166	Ocular	Ocular · 色彩调校	饱和度	CPU 已接入·待验收
+F167	Ocular	Ocular · 色彩调校	分通道伽马	CPU 已接入·待验收
+F168	Ocular	Ocular · 色彩调校	亮度与对比	CPU 已接入·待验收
+F169	Ocular	Ocular · 色彩调校	伪彩色	CPU 已接入·待验收
+F170	Ocular	Ocular · 色彩调校	薄雾	CPU 已接入·待验收
+F171	Ocular	Ocular · 色彩调校	高光与阴影着色	CPU 已接入·待验收
+F172	Ocular	Ocular · 色彩调校	三段影调	CPU 已接入·待验收
+F173	Ocular	Ocular · 色彩调校	单色着色	CPU 已接入·待验收
+F174	Ocular	Ocular · 色彩调校	自适应对比	CPU 已接入·待验收
+F175	Ocular	Ocular · 色彩调校	自动伽马校正	CPU 已接入·待验收
+F176	Ocular	Ocular · 色彩调校	自动白平衡	CPU 已接入·待验收
+F177	Ocular	Ocular · 色彩调校	白平衡	CPU 已接入·待验收
+F178	Ocular	Ocular · 色彩调校	鲜艳度	CPU 已接入·待验收
+F179	Ocular	Ocular · 色彩调校	分离色调	CPU 已接入·待验收
+F180	Ocular	Ocular · 色彩调校	自动色阶	CPU 已接入·待验收
+F181	Ocular	Ocular · 色彩调校	均衡直方图	CPU 已接入·待验收
+F182	Ocular	Ocular · 色彩调校	直方图拉伸	CPU 已接入·待验收
+F183	Ocular	Ocular · 色彩调校	逆光修复	CPU 已接入·待验收
+F184	Ocular	Ocular · 色彩调校	分区色彩平衡	CPU 已接入·待验收
+F185	Ocular	Ocular · 色彩调校	色温滤镜	CPU 已接入·待验收
+F186	Ocular	Ocular · 色彩调校	多尺度 Retinex	CPU 已接入·待验收
+F187	Ocular	Ocular · 色彩调校	暗通道去雾	CPU 已接入·待验收
+F188	Ocular	Ocular · 色彩调校	减色	CPU 已接入·待验收
+F189	Ocular	Ocular · 色彩调校	肤色调节	CPU 已接入·待验收
+F190	Ocular	Ocular · 色彩调校	通道混合器	CPU 已接入·待验收

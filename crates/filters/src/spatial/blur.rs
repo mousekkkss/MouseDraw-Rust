@@ -141,3 +141,65 @@ fn convolve(src:Input<'_>,kernel:[Shape;2],clamp:bool,ctx:&Context)->Result<Tile
     }
     Ok(out)
 }
+/// Convolve a small collection of scalar fields with coverage normalization.
+/// Recycle the same halo for each field. Only the inner block is retained;
+/// this allows large Retinex scales without allocating a dense source plane.
+pub(super) fn fields<const N:usize>(
+    src:Input<'_>,radius:f64,uniform:bool,ctx:&Context,
+    read:impl Fn(u32,u32,Color,usize)->f64,
+    mut emit:impl FnMut(u32,u32,Color,[f64;N]),
+)->Result<(),String>{
+    let shape=Shape::make(radius,uniform);
+    let halo=shape.halo();
+    let blocks:BTreeSet<_>=src.tex.iter().map(|(k,_)|k.map(|u|u/4)).collect();
+    let [width,height]=src.size.map(|u|u as usize);
+    let mut values=Vec::new();let mut result=Vec::new();let mut line=Vec::new();
+    for block in blocks{
+        ctx.checkpoint()?;
+        let [x,y]=block.map(|u|u as usize*4*SIDE);
+        let w=(width-x).min(4*SIDE);let h=(height-y).min(4*SIDE);
+        let left=x.saturating_sub(halo);let top=y.saturating_sub(halo);
+        let right=(x+w+halo).min(width);let bottom=(y+h+halo).min(height);
+        let stride=right-left;let rows=bottom-top;
+        if values.capacity()<stride*rows{values=Vec::with_capacity(stride*rows)}
+        values.resize(stride*rows,0.);
+        result.resize(w*h,(0f64,[0f64;N]));
+        line.resize(rows.max(stride)+2*(halo+2),0.);
+        for pass in 0..=N{
+            for j in top..bottom{
+                if j&63==0{ctx.checkpoint()?}
+                let mut start=left;
+                while start<right{
+                    let strip=src.tex.row(start as u32,j as u32,right as u32);
+                    let offset=(j-top)*stride+start-left;
+                    for (k,&p) in strip.iter().enumerate(){
+                        let a=p[3] as f64;
+                        values[offset+k]=if pass==0||a==0.{a}else{a*read((start+k) as u32,j as u32,p,pass-1)};
+                    }
+                    start+=strip.len()
+                }
+            }
+            for axis in [false,true]{
+                ctx.checkpoint()?;
+                shape.process(&mut values,[stride,rows],axis,true,&mut line)
+            }
+            for j in 0..h{for i in 0..w{
+                let v=values[(j+y-top)*stride+i+x-left];
+                let dst=&mut result[j*w+i];
+                if pass==0{dst.0=v}
+                else{dst.1[pass-1]=if dst.0>1e-12{v/dst.0}else{0.}}
+            }}
+        }
+        for j in 0..h{
+            let mut start=x;
+            while start<x+w{
+                let strip=src.tex.row(start as u32,(y+j) as u32,(x+w) as u32);
+                for (i,&p) in strip.iter().enumerate(){
+                    if p[3]!=0{emit((start+i) as u32,(y+j) as u32,p,result[j*w+start+i-x].1)}
+                }
+                start+=strip.len()
+            }
+        }
+    }
+    Ok(())
+}

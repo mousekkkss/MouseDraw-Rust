@@ -110,6 +110,10 @@ pub struct Selections{
     overlay:overlay::Overlay,job:Option<Job>,pending:VecDeque<Request>,
 }
 impl Selections{
+    #[cfg(test)]
+    pub fn preview_ready(&self)->Result<bool,String>{
+        self.lab.as_ref().ok_or("选区预览未打开")?.ready()
+    }
     pub fn modal(&self)->bool{self.dialog.is_some()||self.lab.is_some()}
     pub fn release_textures(&mut self){
         self.overlay=overlay::Overlay::default();

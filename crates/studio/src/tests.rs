@@ -537,6 +537,19 @@ fn offscreen_draw_and_readback() {
                 std::thread::sleep(Duration::from_millis(16));
             }
         }
+        if matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+            let timeout=std::time::Instant::now()+Duration::from_secs(30);
+            let mut tick=17;
+            loop{
+                let ready=if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
+                assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
+                std::thread::sleep(Duration::from_millis(50));
+                let (out,_)=d.run(Duration::from_millis(tick*16));
+                gpu.draw(&d.context,out,&tv,[w,h]);
+                tick+=3;
+            }
+        }
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 4 * w as u64 * h as u64,
