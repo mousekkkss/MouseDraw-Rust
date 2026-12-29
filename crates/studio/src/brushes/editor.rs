@@ -1093,8 +1093,8 @@ fn header(ui: &mut Ui, r: Rect, cat: &Catalogue, d: &mut Draft) -> Command {
                 }
             }
             if !compact {
-                let count = d.value.configured.count_ones();
-                let mut enabled = d.value.configured & !d.value.muted != 0;
+                let count = (d.value.configured & !d.value.muted).count_ones();
+                let mut enabled = !d.value.bypass && count!=0;
                 if ui
                     .add_enabled(
                         count > 0,
@@ -1102,7 +1102,7 @@ fn header(ui: &mut Ui, r: Rect, cat: &Catalogue, d: &mut Draft) -> Command {
                     )
                     .changed()
                 {
-                    d.value.muted = if enabled { 0 } else { d.value.configured };
+                    d.value.bypass = !enabled;
                 }
             }
         });
@@ -1342,16 +1342,6 @@ fn content(
         });
 }
 
-fn resource_change(d: &Draft) -> bool {
-    fn shared(a: Option<&mousedraw_ink::Texture>, b: Option<&mousedraw_ink::Texture>) -> bool {
-        a.map(|t| t.coverage().as_ptr()) == b.map(|t| t.coverage().as_ptr())
-    }
-    let a = &d.value.brush;
-    let b = &d.original.brush;
-    !shared(a.tip.as_ref(), b.tip.as_ref())
-        || !shared(a.texture.as_ref(), b.texture.as_ref())
-        || a.sequence.as_ref().map(|s| s.tips.len()) != b.sequence.as_ref().map(|s| s.tips.len())
-}
 fn footer(ui: &mut Ui, r: Rect, d: &mut Draft, cat: &Catalogue) -> Command {
     let mut action = Command::None;
     let c = color(ui);
@@ -1396,7 +1386,7 @@ fn footer(ui: &mut Ui, r: Rect, d: &mut Draft, cat: &Catalogue) -> Command {
         });
         return action;
     }
-    let copy = resource_change(d);
+    let copy = d.needs_copy(cat);
     if compact {
         bar.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4., 4.);
@@ -1531,7 +1521,7 @@ fn footer(ui: &mut Ui, r: Rect, d: &mut Draft, cat: &Catalogue) -> Command {
     }
     action
 }
-fn command(ctx: &egui::Context, d: &Draft) -> Command {
+fn command(ctx: &egui::Context, d: &Draft,cat:&Catalogue) -> Command {
     let typing = ctx.wants_keyboard_input();
     ctx.input(|i| {
         if i.key_pressed(egui::Key::Escape) {
@@ -1547,7 +1537,7 @@ fn command(ctx: &egui::Context, d: &Draft) -> Command {
         if i.key_pressed(egui::Key::Enter) {
             return if d.copy_name.is_some() {
                 Command::ConfirmCopy
-            } else if resource_change(d) {
+            } else if d.needs_copy(cat) {
                 Command::Copy
             } else {
                 Command::Save
@@ -1635,7 +1625,7 @@ fn draw(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, finger: bool, area: Rec
             Stroke::new(1., c.edge),
         );
     }
-    let mut event = command(ui.ctx(), d);
+    let mut event = command(ui.ctx(), d,cat);
     if c.icon(
         ui,
         cell(title.right() - 54., title.center().y - 16., 36., 32.),

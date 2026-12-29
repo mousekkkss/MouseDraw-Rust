@@ -347,7 +347,10 @@ impl Desk {
         {
             ctx.request_repaint_after(Duration::from_millis(32));
         } else if self.data.is_absolute() && p.any_dirty(&self.editor) {
-            let dt = p.current.io.next_wake(self.now, p.delay_ms);
+            let dt = std::iter::once((&p.current,self.editor.unsaved()))
+                .chain(p.tabs.iter().map(|t|(&t.file,t.dirty())))
+                .filter(|(_,dirty)| *dirty)
+                .map(|(f,_)|f.io.next_wake(self.now,p.delay_ms)).fold(2_f64,f64::min);
             ctx.request_repaint_after(Duration::from_secs_f64(dt.clamp(0.025, 2.)));
         } else if p.dormant_after > 0 && p.tabs.iter().any(Tab::resident) {
             ctx.request_repaint_after(Duration::from_secs((p.dormant_after as u64).clamp(1, 30)));

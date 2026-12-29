@@ -11,6 +11,8 @@ pub(super) struct Suspended {
     fields: Brush,
     muted: u16,
     configured: u16,
+    #[serde(default)]
+    bypass: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -19,6 +21,7 @@ pub(super) struct Style {
     pub brush: Brush,
     pub configured: u16,
     pub muted: u16,
+    pub bypass: bool,
 }
 
 // The primary pressure, tilt, wetness and smoothing controls remain available
@@ -134,10 +137,11 @@ impl Style {
             brush,
             configured,
             muted: 0,
+            bypass: false,
         }
     }
     pub(super) fn active(&self, tab: usize) -> bool {
-        (self.configured & !self.muted & (1 << tab)) != 0
+        !self.bypass && (self.configured & !self.muted & (1 << tab)) != 0
     }
     pub(super) fn switch(&mut self, tab: usize, on: bool) {
         if !ADVANCED.contains(&tab) {
@@ -145,6 +149,7 @@ impl Style {
         }
         self.configured |= 1 << tab;
         if on {
+            self.bypass=false;
             self.muted &= !(1 << tab);
         } else {
             self.muted |= 1 << tab;
@@ -152,13 +157,15 @@ impl Style {
     }
     pub(super) fn effective(&self) -> Brush {
         let mut out = self.brush.clone();
-        if self.muted != 0 {
-            transfer(&mut out, &Brush::default(), self.muted);
+        let suspended=if self.bypass{self.configured}else{self.muted};
+        if suspended != 0 {
+            transfer(&mut out, &Brush::default(), suspended);
         }
         out
     }
     pub(super) fn update(&mut self, prev: &Brush, tab: usize) {
         let changed = transfer(&mut self.brush, prev, 0);
+        if changed!=0{self.bypass=false;}
         self.configured |= changed;
         self.muted &= !changed;
         if ADVANCED.contains(&tab) && changed != 0 {
@@ -228,6 +235,29 @@ impl Draft {
     pub(super) fn valid(&self, tool: Tool, cat: &Catalogue) -> bool {
         self.tool == tool && cat.choices.active[slot(tool)] == self.key
     }
+    /// Preferences only store parameters. Compare shared image planes to
+    /// the original library item, even after reopening a temporary brush.
+    /// Pixel equality would scan large arrays while the dialog is visible.
+    pub(super) fn needs_copy(&self,cat:&Catalogue)->bool {
+        use mousedraw_ink::Texture;
+        fn shared(a:Option<&Texture>,b:Option<&Texture>)->bool {
+            a.map(|t|t.coverage().as_ptr())==b.map(|t|t.coverage().as_ptr())
+        }
+        let Some(item)=cat.items.iter().find(|p|p.key==self.key) else{return false;};
+        let (a,b)=(&self.value.brush,&item.preset.brush);
+        if !shared(a.tip.as_ref(),b.tip.as_ref()) || !shared(a.texture.as_ref(),b.texture.as_ref()){
+            return true;
+        }
+        if let Some(dual)=&a.dual && !shared(dual.tip.as_ref(),b.dual.as_ref().and_then(|d|d.tip.as_ref())){
+            return true;
+        }
+        if let Some(seq)=&a.sequence {
+            let Some(source)=&b.sequence else{return true;};
+            return seq.tips.len()!=source.tips.len()
+                || seq.tips.iter().zip(&source.tips).any(|(x,y)|!shared(Some(x),Some(y)));
+        }
+        false
+    }
     pub(super) fn original_preset(&self, cat: &Catalogue) -> Option<Style> {
         let preset = &cat.items.iter().find(|p| p.key == self.key)?.preset;
         Some(Style::new(preset.name.clone(), preset.for_tool(self.tool)))
@@ -247,8 +277,10 @@ impl Catalogue {
             if let Some(item) = self.items.iter().find(|it| it.key == key) {
                 suspended = suspended.with_resources_from(&item.preset.brush);
             }
-            transfer(&mut value.brush, &suspended, saved.muted);
+            let mask=if saved.bypass{saved.configured}else{saved.muted};
+            transfer(&mut value.brush, &suspended, mask);
             value.muted = saved.muted;
+            value.bypass = saved.bypass;
             value.configured |= saved.configured;
         }
         Draft {
@@ -267,7 +299,8 @@ impl Catalogue {
     pub(super) fn apply_draft(&mut self, d: &Draft, temporary: bool) -> Option<Brush> {
         let name = d.value.name.trim();
         let i = slot(d.tool);
-        if name.is_empty() || !d.valid(d.tool, self) || !self.items.iter().any(|p| p.key == d.key) {
+        if name.is_empty() || !d.valid(d.tool, self) || !self.items.iter().any(|p| p.key == d.key)
+            || !temporary && d.needs_copy(self) {
             return None;
         }
         let value = d.value.effective().normalized();
@@ -287,7 +320,7 @@ impl Catalogue {
                     self.title[j] = name.to_owned();
                 }
             }
-            if d.value.muted == 0 {
+            if d.value.muted == 0 && !d.value.bypass {
                 self.choices.suspended[i].remove(&d.key);
             } else {
                 self.choices.suspended[i].insert(
@@ -296,6 +329,7 @@ impl Catalogue {
                         fields: d.value.brush.style_only(),
                         muted: d.value.muted,
                         configured: d.value.configured,
+                        bypass: d.value.bypass,
                     },
                 );
             }
@@ -455,6 +489,41 @@ mod tests {
         reopened.value.switch(13, true);
         assert_eq!(reopened.value.effective().pressure_smoothing, 0.72);
         assert_eq!(reopened.value.effective().pressure_low, 0.35);
+    }
+
+    #[test]
+    fn global_bypass_remembers_individually_muted_channels_after_reopen(){
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        d.value.brush.scatter=0.5;
+        d.value.brush.background_mix=0.7;
+        d.value.switch(6,false);
+        d.value.switch(8,true);
+        d.value.bypass=true;
+        let applied=cat.apply_draft(&d,false).unwrap();
+        assert_eq!(applied.scatter,0.);
+        assert_eq!(applied.background_mix,0.);
+        let mut reopened=open(&mut cat);
+        assert!(reopened.value.bypass);
+        reopened.value.bypass=false;
+        assert_eq!(reopened.value.effective().scatter,0.);
+        assert_eq!(reopened.value.effective().background_mix,0.7);
+        reopened.value.switch(6,true);
+        assert_eq!(reopened.value.effective().scatter,0.5);
+    }
+
+    #[test]
+    fn reopening_a_temporary_image_cannot_discard_it_in_parameter_only_preferences(){
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        assert!(!d.needs_copy(&cat));
+        d.value.brush.tip=mousedraw_ink::Texture::new(2,2,vec![1,6000,49000,65535]);
+        let current=cat.apply_draft(&d,true).unwrap();
+        let reopened=cat.begin_draft(d.tool,&current);
+        assert!(reopened.needs_copy(&cat));
+        assert!(cat.apply_draft(&reopened,false).is_none());
+        assert!(cat.choices.tuning[0][&d.key].tip.is_none());
+        assert_eq!(reopened.value.brush.tip,current.tip);
     }
 
     #[test]

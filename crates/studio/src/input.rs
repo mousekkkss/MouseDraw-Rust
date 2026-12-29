@@ -79,6 +79,9 @@ impl Desk {
         if self.context.wants_keyboard_input() || !*pressed || self.projects.modal() || self.close {
             return false;
         }
+        if *key==Key::Escape && self.catalogue.studio && !self.catalogue.pen_open{
+            return false;
+        }
         if *key == Key::Escape {
             if self.catalogue.pen_open {
                 self.catalogue.pen_open = false;

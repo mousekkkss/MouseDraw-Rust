@@ -49,17 +49,10 @@ fn scan(store: PathBuf, ctx: &Context) -> Result<Vec<RestorePoint>, String> {
             .ok()
             .and_then(|m| m.elapsed().ok())
             .unwrap_or_default();
-        let title = format!(
-            "恢复副本  {}",
-            name(&path)
-                .chars()
-                .rev()
-                .take(7)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
-        );
+        let title=mds::Reader::open(&path).ok().and_then(|reader|{
+            let label=reader.metadata("mousedraw.recovery.title")?;
+            serde_json::from_str::<String>(label).ok().map(|t|safe_name(&t))
+        }).unwrap_or_else(||format!("恢复副本  {}",name(&path).chars().take(12).collect::<String>()));
         files.push(RestorePoint {
             title,
             path,
@@ -76,7 +69,7 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     source
         .read_exact(&mut prefix)
         .map_err(|e| format!("无法读取文件  {e}"))?;
-    if mode == ReadMode::Repair && &prefix != mds::MAGIC {
+    if &prefix != mds::MAGIC && &prefix!=mousedraw_legacy::MAGIC && &prefix!=mousedraw_legacy::MDRAW {
         let mut backup = [0; 8];
         if source.seek(SeekFrom::Start(4096)).is_ok()
             && source.read_exact(&mut backup).is_ok()

@@ -77,6 +77,11 @@ impl<R: Read + Seek> Reader<R> {
             required_bytes: self.body.required(self.head.root),
         }
     }
+    /// Read a namespaced JSON field from the verified directory. No source
+    /// tiles or attachments are decoded when listing recovery candidates.
+    pub fn metadata(&self,key:&str)->Option<&str>{
+        self.body.metadata.get(key).map(AsRef::as_ref)
+    }
 
     pub fn preview(&mut self) -> Result<Vec<u8>> {
         cover(&mut self.input, self.head)

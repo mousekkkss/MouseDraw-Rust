@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink]
+        options: [ink, mds]
         default: ink
 permissions:
   contents: read
@@ -46,5 +46,39 @@ jobs:
         with:
           name: synthetic-ink
           path: target/ink-bench/
+          if-no-files-found: error
+          retention-days: 5
+  mds:
+    if: inputs.suite == 'mds'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify public inputs and log the runner
+        run: |
+          python3 tools/public_tree.py
+          {
+            echo "Synthetic documents and temporary files on a shared runner."
+            echo "These measurements exclude application scheduling and pen hardware."
+            git rev-parse HEAD
+            rustc -Vv
+            lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
+          } > environment.txt
+      - name: Compare saves, journal checkpoints, lazy reads and reopening
+        run: |
+          cargo run --locked --release -p mousedraw-mds --example bench_mds
+          test -s mds-report.json
+          python3 -m json.tool mds-report.json > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-mds
+          path: |
+            environment.txt
+            mds-report.json
           if-no-files-found: error
           retention-days: 5

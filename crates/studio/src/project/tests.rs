@@ -89,6 +89,7 @@ fn checkpoint_survives_unexpected_shutdown_and_opens_only_as_copy() {
     d.projects.recovering_scanned = false;
     until(&mut d, |d| d.projects.rescan.is_none());
     assert_eq!(d.projects.recovery.len(), 1);
+    assert_eq!(d.projects.recovery[0].title,"断电前");
     d.read_project(journal.clone(), ReadMode::Resume);
     settle(&mut d);
     assert!(d.projects.current.title.starts_with("断电前"));
