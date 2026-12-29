@@ -182,6 +182,7 @@ impl Desk {
         }
     }
     pub fn interrupt(&mut self) {
+        self.cancel_layer_drag();
         self.cancel_split_gesture();
         self.cancel_adjust();
         self.cancel_swatch();
@@ -296,7 +297,7 @@ impl Desk {
             }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
-                if self.cancel_adjust() || self.cancel_swatch() || self.shortcut_back() {
+                if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
                 if self.input.contact.is_some() {

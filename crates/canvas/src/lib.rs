@@ -2,6 +2,8 @@
 mod composite;
 mod history;
 mod layers;
+mod reorder;
+pub use reorder::Placement;
 mod selection;
 pub mod tiles;
 mod tree;

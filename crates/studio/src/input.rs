@@ -86,7 +86,7 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape && !*repeat {
-            if self.cancel_adjust() || self.cancel_swatch() || self.shortcut_back() {
+            if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
             }
             if self.lan.open {
@@ -273,6 +273,7 @@ impl Desk {
         if !pos.is_finite() {
             return;
         }
+        if self.touch_layer_pointer(p,pos){return;}
         if self.shell.adjust.dragging() {
             self.adjust_pointer(p, pos);
             return;

@@ -182,7 +182,9 @@ pub fn control(
             egui::StrokeKind::Inside,
         );
     }
-    let changed = ui.put(
+    let mut input=ui.new_child(egui::UiBuilder::new().id_salt(("numeric",title)).max_rect(read));
+    input.spacing_mut().button_padding.x=3.;
+    let changed = input.put(
         read,
         egui::DragValue::new(&mut n)
             .max_decimals(digits)

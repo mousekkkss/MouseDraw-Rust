@@ -141,17 +141,19 @@ impl LayerPanel {
                 c.sub,
             );
         }
-        ScrollArea::vertical()
+        let manual=self.touch.prepare(desk,&list,area,strip);
+        let mut scroll=ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("tablet-layers")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show_rows(&mut list, height, rows.len(), |ui, range| {
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(y)=manual{scroll=scroll.vertical_scroll_offset(y);}
+        let scrolled=scroll.show_rows(&mut list, height, rows.len(), |ui, range| {
                 for i in range {
                     let id = rows[i];
                     let paper = id == PAPER;
                     let (area, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-                    let r = area.shrink2(vec2(0., 1.8));
+                    let r = area.shrink2(vec2(0., 1.8)).translate(self.touch.shift(id));
                     let doc = desk.editor.doc();
                     let Some(layer) = doc.layer(id).or_else(|| paper.then(|| doc.active_layer()))
                     else {
@@ -208,6 +210,8 @@ impl LayerPanel {
                         cell(r.left() + 8., r.center().y - sz / 2., sz, sz)
                     };
                     let mut tx = thumb.right() + 11.;
+                    let quick=!strip&&!paper&&self.touch.quick==Some(id);
+                    self.touch.rows.push(swipe::Row{id,body:main,thumb,eye,can_sort:!paper&&!layer.locked&&!layer.lock_position});
                     let mut is_mask = false;
                     if paper {
                         let [r, g, b, a] =
@@ -240,7 +244,7 @@ impl LayerPanel {
                             (false, !strip && on && !doc.edit_mask),
                             c,
                         );
-                        if !strip && r.width() > 249. && layer.mask.is_some() {
+                        if !strip && !quick && r.width() > 249. && layer.mask.is_some() {
                             let mask = thumb.translate(vec2(55., 0.));
                             self.thumbs(ui, desk, mask, layer, (true, doc.edit_mask && on), c);
                             tx = mask.right() + 11.;
@@ -253,6 +257,8 @@ impl LayerPanel {
                         ui.painter()
                             .rect_filled(thumb, 1., C::from_black_alpha(138));
                     }
+                    self.touch.highlight(ui,id,r,c);
+                    if quick{self.quick_strip(ui,desk,id,r,c);continue;}
                     let tint = if on {
                         c.accent
                     } else if visible {
@@ -311,11 +317,17 @@ impl LayerPanel {
                     glyph(
                         ui,
                         eye,
-                        if visible { Icon::Eye } else { Icon::EyeOff },
+                        if self.multi&&!strip&&!paper {
+                            if self.selected.contains(&id){Icon::Check}else{Icon::Square}
+                        }else if visible { Icon::Eye } else { Icon::EyeOff },
                         if strip { 12. } else { 17. },
                         if strip { C::WHITE } else { tint },
                     );
                     if eye_hit.clicked() {
+                        if self.multi&&!strip&&!paper{
+                            if !self.selected.insert(id){self.selected.remove(&id);}
+                            continue;
+                        }
                         edit(desk, "切换图层显示", |doc| {
                             set_visible(
                                 doc,
@@ -362,6 +374,7 @@ impl LayerPanel {
                     }
                 }
             });
+        self.touch.offset=scrolled.state.offset.y;
         self.thumbs.retain(|_, t| t.used == desk.frame_count);
     }
 }

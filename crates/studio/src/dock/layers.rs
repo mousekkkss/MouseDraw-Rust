@@ -1,4 +1,5 @@
 mod touch;
+mod swipe;
 use super::chrome::*;
 use crate::desk::Desk;
 use egui::{
@@ -104,6 +105,7 @@ struct Scrub {
 
 #[derive(Default)]
 pub(super) struct LayerPanel {
+    touch:swipe::Gestures,
     thumbs: HashMap<(LayerId, bool), Thumbnail>,
     edit: Option<Rename>,
     sweep: Option<Sweep>,
@@ -1322,7 +1324,7 @@ impl LayerPanel {
                 ui.painter()
                     .rect_stroke(r, 3., Stroke::new(1.5, c.accent), StrokeKind::Inside);
                 if ui.input(|i| i.pointer.any_released())
-                    && let Err(msg) = desk.editor.reparent(from, Some(id))
+                    && let Err(msg) = desk.editor.place_layer(from, id, mousedraw_canvas::Placement::Inside)
                 {
                     desk.message = msg;
                 }
@@ -1335,27 +1337,9 @@ impl LayerPanel {
                 Stroke::new(2.0, C::from_rgb(53, 140, 241)),
             );
             if ui.input(|i| i.pointer.any_released()) {
-                let doc = desk.editor.doc();
-                if let Some(dest) = doc.layer(id)
-                    && doc
-                        .layer(from)
-                        .is_some_and(|source| source.parent != dest.parent)
-                {
-                    if let Err(msg) = desk.editor.reparent(from, dest.parent) {
-                        desk.message = msg;
-                    }
-                    return;
-                }
-                if let (Some(a), Some(b)) = (
-                    doc.layers.iter().position(|l| l.id == from),
-                    doc.layers.iter().position(|l| l.id == id),
-                ) {
-                    let dest = b + usize::from(above);
-                    let final_index = dest - usize::from(dest > a);
-                    if final_index != a {
-                        self.run(desk, Action::Move(final_index as i32 - a as i32));
-                    }
-                }
+                use mousedraw_canvas::Placement;
+                let side=if above {Placement::Above}else{Placement::Below};
+                if let Err(msg)=desk.editor.place_layer(from,id,side){desk.message=msg;}
             }
         }
     }
