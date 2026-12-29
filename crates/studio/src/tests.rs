@@ -32,6 +32,17 @@ fn settle(d: &mut Desk) {
     }
 }
 #[test]
+fn interruption_cancels_ui_contact_and_keeps_tool(){
+    let mut d=desk(true,[1024,720]);
+    settle(&mut d);
+    assert!(d.run_command(269));
+    d.input.ui=Some((Source::Finger,142,egui::PointerButton::Primary));
+    d.interrupt();
+    assert!(d.input.ui.is_none());
+    assert_eq!(d.input.extra,Some(269));
+    assert!(d.raw.events.iter().any(|v|matches!(v,egui::Event::Touch{id:egui::TouchId(142),phase:egui::TouchPhase::Cancel,..})));
+}
+#[test]
 fn rejection_restores_but_interruption_commits() {
     let mut d = desk(true, [1024, 720]);
     settle(&mut d);

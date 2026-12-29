@@ -24,7 +24,9 @@ pub(super) fn resource(id:u16)->bool{
 pub(super) type Block=([u8;4],Vec<u8>);
 pub(super) fn keep<R:Read+Seek>(r:&mut Input<R>,key:[u8;4],list:&mut Vec<Block>,b:&mut Budget<'_>)->Res<()>{
     let len=usize::try_from(r.remaining()).map_err(|_|LIMIT)?;
-    if len>64<<20||len.saturating_mul(3)>b.free||list.len()>=128{
+    let pattern=matches!(&key,b"Patt"|b"Pat2"|b"Pat3");
+    let cap=if pattern{160<<20}else{64<<20};
+    if len>cap||len.saturating_mul(if pattern{2}else{3})>b.free||list.len()>=128{
         b.preserve(MISSING);
         return Ok(());
     }

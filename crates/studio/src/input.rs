@@ -195,6 +195,13 @@ impl Desk {
         if self.input.ui.is_some_and(|(s, i, _)| (s, i) != id) {
             return;
         }
+        if p.source == Source::Finger && (self.input.ui.is_some() || p.phase == Phase::Down)
+            && let Some(touch) = crate::gesture::ui_touch(p.id, p.phase, pos)
+        {
+            // Keep mouse-compatible pointer events for ordinary buttons. Only a
+            // touch captured by UI may drive egui's direct manipulation state.
+            self.raw.events.push(touch);
+        }
         if (self.shell.palette || self.filters.paints_mask() || self.retouch.paints_planes())
             && (self.input.ui.is_some() || p.phase == Phase::Down)
             && p.phase != Phase::Hover

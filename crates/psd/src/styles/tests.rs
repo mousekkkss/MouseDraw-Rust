@@ -194,3 +194,50 @@ fn layer_comps_restore_separate_effects_clears_channels_and_shared_patterns(){
         }
     }
 }
+
+#[test]
+fn lab_endpoints_cmyk_and_float_color_records_do_not_collapse_to_eight_bits(){
+    let convert=|class:&str,pairs:&[(&str,f64)]|{
+        let attributes=pairs.iter().map(|&(k,v)|(k.to_owned(),Field::Real(v))).collect();
+        let fields=Fields::from([("Clr ".into(),Field::Object(class.into(),attributes))]);
+        color(&fields,"Clr ").unwrap()
+    };
+    for (l,value) in [(0.,0),(100.,65535)]{
+        assert_eq!(convert("LbCl",&[("Lmnc",l),("A   ",0.),("B   ",0.)]),[value;3]);
+    }
+    let gray=convert("LABC",&[("Lmnc",50.),("A   ",0.),("B   ",0.)]);
+    assert!(gray.iter().all(|v|(30555..=30565).contains(v)));
+    assert_eq!(convert("HSBC",&[("H   ",120.),("Strt",100.),("Brgh",100.)]),[0,65535,0]);
+    assert_eq!(convert("CMYC",&[("Cyn ",0.),("Mgnt",100.),("Ylw ",100.),("Blck",0.)]),[65535,0,0]);
+    assert_eq!(convert("RGBC",&[("redFloat",0.5),("greenFloat",1./65535.),("blueFloat",1.)]),[32768,1,65535]);
+}
+
+#[test]
+fn mirrored_or_recolored_patterns_keep_source_and_repeat_as_native_units(){
+    for mode in [fill::Repeat::Flip,fill::Repeat::Reverse]{
+        let mut d=doc();
+        let mut pixels=Tiles::default();
+        pixels.row_mut(0,0,2).copy_from_slice(&[[14001,45123,15824,54001],[444,533,777,1865]]);
+        pixels.row_mut(0,1,2).copy_from_slice(&[[24777,30777,64444,32221],[189,247,0,ONE]]);
+        let mut spec=fill::Spec::swatch(fill::Swatch::new("Tile".into(),[2,2]));
+        if let Some(fill::Material::Pattern(p))=&mut spec.fill{p.mode=mode;p.colors=fill::Tint::Gray;}
+        add(&mut d,&spec,Some(&pixels));
+        let (mut bytes,warnings)=save(&d,Format::Psd);
+        assert!(warnings.is_empty(),"{warnings:?}");
+        assert!(bytes.windows(8).any(|s|s==b"8BIMPtFl"));
+        let ctx=Context::standalone();let mut w=fill::Work::new(&ctx,CAP);
+        let complete=load(&bytes);
+        let model=fill::open(complete.doc.active_layer()).unwrap();
+        let original=fill::pattern_tile(&complete.doc,&model,&mut w).unwrap().unwrap();
+        assert_eq!(original.pixel(0,0),pixels.pixel(0,0));
+        assert!(matches!(&model.fill,Some(fill::Material::Pattern(p)) if p.mode==mode&&p.colors==fill::Tint::Gray));
+        strip(&mut bytes,b"mDfi");
+        let native=load(&bytes);
+        let restored=fill::open(native.doc.active_layer()).unwrap();
+        let tile=fill::pattern_tile(&native.doc,&restored,&mut w).unwrap();
+        let rendered=fill::draw(d.dimensions(),d.depth,&restored,tile.as_ref(),&mut w).unwrap();
+        for y in 0..d.height{for x in 0..d.width{
+            assert_eq!(rendered.pixel(x,y),d.active_layer().pixels.pixel(x,y));
+        }}
+    }
+}

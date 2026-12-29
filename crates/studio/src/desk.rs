@@ -241,8 +241,11 @@ impl Desk {
         self.release_shortcuts();
         self.finish_ink();
         self.end_tryout();
-        if let Some((_, _, button)) = self.input.ui.take() {
+        if let Some((source, id, button)) = self.input.ui.take() {
             let pos = egui::pos2(-999., -999.);
+            if source==crate::Source::Finger&&let Some(cancel)=crate::gesture::ui_touch(id,crate::Phase::Cancel,pos){
+                self.raw.events.push(cancel);
+            }
             self.raw.events.push(egui::Event::PointerButton {
                 pos,
                 button,
@@ -250,7 +253,10 @@ impl Desk {
                 modifiers: self.raw.modifiers,
             });
         }
-        self.input = Input::default();
+        // Losing focus releases captures, but preserves the selected workbench tool.
+        let i=&self.input;
+        self.input=Input{pan_tool:i.pan_tool,picker:i.picker,extra:i.extra,pick_background:i.pick_background,
+            zoom_tool:i.zoom_tool,turn_tool:i.turn_tool,..Default::default()};
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {

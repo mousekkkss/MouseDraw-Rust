@@ -51,8 +51,27 @@ fn color(f:&Fields,key:&str)->Option<[u16;3]>{
             let v=channel("Brgh")?.clamp(0.,100.)/100.;
             [5.,3.,1.].map(|k|word(v*(1.-s*(2.-((hue+k)%6.-2.).abs()).clamp(0.,1.))))
         }
+        "LbCl"|"LABC"=>lab(channel("Lmnc")?,channel("A   ")?,channel("B   ")?).map(word),
+        _ if c.contains_key("redFloat")=>[channel("redFloat")?,channel("greenFloat")?,channel("blueFloat")?].map(word),
         _=>[channel("Rd  ")?,channel("Grn ")?,channel("Bl  ")?].map(|n|word(n/255.)),
     })
+}
+// Lab descriptors use a D50 reference white. Bradford adaptation is
+// performed before the D65 sRGB transfer curve and final gamut clipping.
+fn lab(l:f64,a:f64,b:f64)->[f64;3]{
+    let f=(l.clamp(0.,100.)+16.)/116.;
+    let linear=|v:f64|if v>6./29.{v*v*v}else{(108./841.)*(v-4./29.)};
+    let x=linear(f+a.clamp(-128.,127.)/500.)*(0.3457/0.3585);
+    let y=linear(f);
+    let z=linear(f-b.clamp(-128.,127.)/200.)*(0.2958/0.3585);
+    let u=0.955473421488075*x-0.023098454948765*y+0.063259243200571*z;
+    let v=-0.028369709333864*x+1.009995398081304*y+0.021041441191917*z;
+    let w=0.012314014864482*x-0.020507649298899*y+1.330365926242124*z;
+    [
+        (12831.*u-1974.*w)/3959.-329.*v/214.,
+        (-851781.*u+1648619.*v+36519.*w)/878810.,
+        (705.*u-2585.*v)/12673.+705.*w/667.,
+    ].map(|value|if value<=0.0031308{value*12.92}else{1.055*value.powf(1./2.4)-0.055})
 }
 fn point(x:Field,y:Field)->Field{
     Field::Object("Pnt ".into(),Fields::from([("Hrzn".into(),x),("Vrtc".into(),y)]))

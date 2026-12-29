@@ -59,13 +59,13 @@ fn angle(ui:&mut Ui,v:&mut f64){
         if (response.dragged()||response.clicked())&&let Some(p)=response.interact_pointer_pos(){
             let vector=p-center;*v=(-vector.y).atan2(vector.x).to_degrees().round()as f64;
         }
-        let painter=ui.painter();painter.circle_filled(center,23.,c.field);painter.circle_stroke(center,23.,Stroke::new(1.,c.edge));
+        let painter=ui.painter();painter.circle_filled(center,23.,c.field);painter.circle_stroke(center,23.,egui::Stroke::new(1.,c.edge));
         for i in 0..12{
             let a=Vec2::angled(i as f32*std::f32::consts::TAU/12.);
-            painter.line_segment([center+a*19.,center+a*23.],Stroke::new(1.,c.sub));
+            painter.line_segment([center+a*19.,center+a*23.],egui::Stroke::new(1.,c.sub));
         }
         let end=center+Vec2::angled((-*v as f32).to_radians())*19.;
-        painter.line_segment([center,end],Stroke::new(1.6,c.accent));painter.circle_filled(end,3.4,c.accent);
+        painter.line_segment([center,end],egui::Stroke::new(1.6,c.accent));painter.circle_filled(end,3.4,c.accent);
         ui.label("角度");ui.add(egui::DragValue::new(v).speed(1.).range(-360.0..=360.).suffix("°"));
     });
 }

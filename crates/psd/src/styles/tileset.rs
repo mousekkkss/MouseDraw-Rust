@@ -5,7 +5,7 @@ use sha2::{Digest,Sha256};
 use mousedraw_style::Swatch;
 const INVALID:&str="图案的通道、尺寸或标识无效";
 const BIG:&str="图案超出当前容量，已保留图层的现有像素";
-const MAX:usize=64<<20;
+const MAX:usize=160<<20;
 const NAME:&str="MouseDraw";
 
 pub(crate) struct Tile{pub pixels:Tiles,pub size:[u32;2]}
@@ -94,12 +94,20 @@ impl Pool{
     }
     pub fn swatch(&mut self,tile:&Swatch,b:&mut Budget<'_>)->Res<Field>{
         let pixels=tile.pixels()?;
-        self.add([tile.width,tile.height],|x,y|pixels[(y*tile.width+x)as usize],b)
+        self.insert([tile.width,tile.height],|y,out|{
+            let base=(y*tile.width)as usize;
+            out.copy_from_slice(&pixels[base..base+tile.width as usize]);
+        },None,b)
     }
-    pub fn add(&mut self,size:[u32;2],at:impl Fn(u32,u32)->Color,b:&mut Budget<'_>)->Res<Field>{
-        self.insert(size,at,None,b)
+    pub fn add(&mut self,size:[u32;2],pixels:&Tiles,external:Option<(&str,&str)>,b:&mut Budget<'_>)->Res<Field>{
+        self.insert(size,|y,out|{
+            for x in (0..size[0]).step_by(tiles::SIDE){
+                let row=pixels.row(x,y,size[0]);
+                out[x as usize..x as usize+row.len()].copy_from_slice(row);
+            }
+        },external,b)
     }
-    pub fn insert(&mut self,size:[u32;2],at:impl Fn(u32,u32)->Color,external:Option<(&str,&str)>,b:&mut Budget<'_>)->Res<Field>{
+    pub fn insert(&mut self,size:[u32;2],row:impl Fn(u32,&mut [Color]),external:Option<(&str,&str)>,b:&mut Budget<'_>)->Res<Field>{
         let [w,h]=size;
         let cells=(w as usize).saturating_mul(h as usize);
         let limit=if external.is_some(){512<<20}else{MAX};
@@ -109,29 +117,48 @@ impl Pool{
         if external.is_some(){hash.update((self.known.len() as u32).to_be_bytes());}
         hash.update(w.to_be_bytes());hash.update(h.to_be_bytes());
         let mut alpha=false;let mut precise=false;
+        let scratch=(w as usize*24+131072).max(512<<10);
+        if scratch>b.free{return Err(BIG.into());}
+        let mut values=vec![[0;4];w as usize];
+        let mut words=vec![0;w as usize*8];
         for y in 0..h{
             b.ctx.checkpoint()?;
-            for x in 0..w{
-                let p=at(x,y);alpha|=p[3]!=65535;
-                for n in p{hash.update(n.to_be_bytes());precise|=!n.is_multiple_of(257);}
+            row(y,&mut values);
+            for (&p,bytes) in values.iter().zip(words.chunks_exact_mut(8)){
+                alpha|=p[3]!=65535;
+                for (n,pair) in p.into_iter().zip(bytes.chunks_exact_mut(2)){
+                    pair.copy_from_slice(&n.to_be_bytes());precise|=!n.is_multiple_of(257);
+                }
             }
+            hash.update(&words);
         }
+        drop(words);
         let key=format!("{:x}",hash.finalize());
         if let Some(id)=self.known.get(&key){return Ok(reference(id));}
         let bytes=if precise{2}else{1};
         let needed=(3+usize::from(alpha))*bytes*cells+1024;
-        if needed+self.data.len()>limit||self.known.len()>=512||needed>b.free/2{return Err(BIG.into());}
+        if needed+self.data.len()>limit||self.known.len()>=512{return Err(BIG.into());}
         let (name,hint)=external.unwrap_or((NAME,""));
         let id=if hint.len()==36&&hint.bytes().enumerate().all(|(i,c)|
                 if matches!(i,8|13|18|23){c==b'-'}else{c.is_ascii_hexdigit()})
                 &&!self.known.values().any(|v|v.eq_ignore_ascii_case(hint)){hint.to_owned()}
             else{format!("{}-{}-{}-{}-{}",&key[..8],&key[8..12],&key[12..16],&key[16..20],&key[20..32])};
-        let mut buf=Cursor::new(Vec::with_capacity(needed));
-        {
-            let mut wtr=Output::new(&mut buf)?;
+        let offset=self.data.len();
+        let target=offset+needed;
+        if target>self.data.capacity(){
+            let free=self.data.capacity().saturating_add(b.free-scratch);
+            if target>free{return Err(BIG.into());}
+            let next=target.max((self.data.capacity()*2).min(free).min(limit));
+            b.claim(next-self.data.capacity())?;
+            self.data.try_reserve_exact(next-offset).map_err(|_|BIG)?;
+        }
+        let result=(||->Res<()>{
+            let mut cursor=Cursor::new(&mut self.data);
+            cursor.set_position(offset as u64);
+            let mut wtr=Output{inner:std::io::BufWriter::with_capacity(65536,cursor)};
             let edges=Bounds{x:0,y:0,w,h};
             let mut title=Vec::new();binary::unicode(&format!("{}\0",clean(name)),&mut title)?;
-            wtr.section(false,4,|r|{
+            let mut body=|r:&mut Output<_>|->Res<()>{
                 r.u32(1)?;r.u32(3)?;r.u16(h as u16)?;r.u16(w as u16)?;
                 r.put(&title)?;r.pascal(&id,1)?;r.u32(3)?;
                 r.section(false,1,|r|{
@@ -142,35 +169,64 @@ impl Pool{
                         let channel=c.min(3);
                         r.u32(1)?;
                         r.section(false,1,|r|{
-                            r.u32((bytes*8)as u32)?;r.bounds(edges)?;r.u16((bytes*8)as u16)?;r.u8(0)?;
-                            for y in 0..h{
-                                b.ctx.checkpoint()?;
-                                for x in 0..w{channels::put(&mut scan,x as usize,bytes,at(x,y)[channel]);}
-                                r.put(&scan)?;
-                            }
-                            Ok(())
+                            r.u32((bytes*8)as u32)?;r.bounds(edges)?;r.u16((bytes*8)as u16)?;
+                            channel_rows(r,h,&mut scan,b,|y,line|{
+                                row(y,&mut values);
+                                for (x,p) in values.iter().enumerate(){channels::put(line,x,bytes,p[channel]);}
+                            })
                         })?;
                     }
                     Ok(())
                 })
-            })?;
+            };
+            if external.is_some(){body(&mut wtr)?;}else{wtr.section(false,4,body)?;}
             wtr.inner.flush()?;
+            Ok(())
+        })();
+        if let Err(e)=result{self.data.truncate(offset);return Err(e);}
+        if external.is_none(){
+            let raw=&self.data[offset..];
+            let size=u32::from_be_bytes(raw[..4].try_into().map_err(|_|INVALID)?)as usize;
+            let record=raw.get(4..4+size).ok_or(INVALID)?;
+            self.signatures.insert(id.clone(),Sha256::digest(record).into());
         }
-        let raw=buf.into_inner();
-        let size=u32::from_be_bytes(raw[..4].try_into().map_err(|_|INVALID)?)as usize;
-        let record=raw.get(4..4+size).ok_or(INVALID)?;
-        if external.is_none(){self.signatures.insert(id.clone(),Sha256::digest(record).into());}
-        let payload=if external.is_some(){record}else{&raw[..]};
-        let target=self.data.len()+payload.len();
-        if target>self.data.capacity(){
-            let next=target.max((self.data.capacity()*2).min(limit).min(self.data.capacity()+b.free-needed));
-            b.claim(next-self.data.capacity())?;
-            self.data.try_reserve_exact(next-self.data.len()).map_err(|_|BIG)?;
-        }
-        self.data.extend_from_slice(payload);
         self.known.insert(key,id.clone());
         Ok(reference(&id))
     }
+}
+fn channel_rows<W:Write+Seek>(w:&mut Output<W>,height:u32,scan:&mut [u8],b:&Budget<'_>,mut fill:impl FnMut(u32,&mut [u8]))->Res<()>{
+    let total=height as usize*scan.len();
+    if total>=4096&&scan.len()>=16{
+        let mut encoded=Vec::new();
+        let mut lengths=vec![0;height as usize*2];
+        let mut used=lengths.len();
+        let start=w.pos()?;
+        w.u8(1)?;w.put(&lengths)?;
+        let mut complete=true;
+        for y in 0..height{
+            b.ctx.checkpoint()?;
+            fill(y,scan);channels::pack(scan,&mut encoded);
+            used+=encoded.len();
+            if used>=total||encoded.len()>65535{complete=false;break;}
+            let i=y as usize*2;
+            lengths[i..i+2].copy_from_slice(&(encoded.len()as u16).to_be_bytes());
+            w.put(&encoded)?;
+        }
+        if complete{
+            let end=w.pos()?;
+            w.goto(start+1)?;w.put(&lengths)?;w.goto(end)?;
+            return Ok(());
+        }
+        // Never write an RLE candidate longer than the raw plane. Reusing
+        // its start is safe even on cursors without a truncate operation.
+        w.goto(start)?;
+    }
+    w.u8(0)?;
+    for y in 0..height{
+        b.ctx.checkpoint()?;
+        fill(y,scan);w.put(scan)?;
+    }
+    Ok(())
 }
 fn reference(id:&str)->Field{
     Field::Object("Ptrn".into(),Fields::from([("Idnt".into(),Field::Text(id.into())),("Nm  ".into(),Field::Text(NAME.into()))]))
@@ -188,7 +244,7 @@ pub(crate) fn decode<R:Read+Seek>(r:&mut Input<R>,b:&mut Budget<'_>)->Res<(Strin
         if outer.empty()||outer.w.max(outer.h)>16384||u64::from(outer.w)*u64::from(outer.h)>16*1024*1024{return Err(INVALID.into());}
         let width=outer.w;let height=outer.h;
         let required=u64::from(width.div_ceil(tiles::EDGE))*u64::from(height.div_ceil(tiles::EDGE))*(tiles::BYTES+512)as u64;
-        if required>b.free as u64/2{return Err(BIG.into());}
+        if required+(1<<20)>b.free as u64{return Err(BIG.into());}
         let layers=r.u32()?;
         if layers>64{return Err(INVALID.into());}
         let mut pixels=Tiles::default();

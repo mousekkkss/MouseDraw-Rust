@@ -10,6 +10,25 @@ const TAP: f32 = 5.;
 const MIN_SPAN: f32 = 10.;
 const PICK_DELAY: Duration = Duration::from_millis(420);
 
+/// One primary UI contact. Its ID already includes the platform device bits.
+/// The platform sends a constant paint pressure for fingers, not measured force.
+pub(crate) fn ui_touch(id: u64, phase: Phase, pos: Pos2) -> Option<egui::Event> {
+    use egui::TouchPhase;
+    Some(egui::Event::Touch {
+        device_id: egui::TouchDeviceId(id >> 32),
+        id: egui::TouchId(id),
+        phase: match phase {
+            Phase::Down => TouchPhase::Start,
+            Phase::Move => TouchPhase::Move,
+            Phase::Up => TouchPhase::End,
+            Phase::Cancel => TouchPhase::Cancel,
+            Phase::Leave | Phase::Hover => return None,
+        },
+        pos,
+        force: None,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Barrel {
     Pick,
@@ -165,7 +184,10 @@ impl Gesture {
                     self.hold = None;
                 }
                 let pick = self.sampling && n == 1;
-                if n == 1 && !pick && (self.dragging || distance > TAP) {
+                // The finger left behind by a pinch often slides just before
+                // lift. A new down may start a new pair, but the tail alone
+                // must never pull the page away from its last pinch anchor.
+                if n == 1 && self.count == 1 && !pick && (self.dragging || distance > TAP) {
                     view.gesture(if self.dragging { old } else { t.start }, pos, 1., 0.);
                     self.dragging = true;
                 } else if let Some(pair) = &mut self.pair
@@ -258,6 +280,49 @@ mod tests {
             time_us: t,
             buttons: 0,
         }
+    }
+    #[test]
+    fn a_pinch_tail_does_not_pan_until_a_new_contact_arrives() {
+        let mut view = View::new([800, 600]);
+        view.layout(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.)));
+        let mut g = Gesture::default();
+        g.process(event(1, Phase::Down, 1), pos2(160., 180.), &mut view, true);
+        g.process(event(2, Phase::Down, 2), pos2(500., 180.), &mut view, true);
+        g.process(event(2, Phase::Move, 3), pos2(650., 190.), &mut view, true);
+        g.process(event(2, Phase::Up, 4), pos2(650., 190.), &mut view, true);
+        let after = (view.pan, view.zoom, view.radians);
+        g.process(event(1, Phase::Move, 5), pos2(200., 205.), &mut view, true);
+        assert_eq!((view.pan, view.zoom, view.radians), after);
+        assert!(g.hold.is_none());
+        g.process(event(3, Phase::Down, 6), pos2(520., 205.), &mut view, true);
+        g.process(event(3, Phase::Move, 7), pos2(610., 205.), &mut view, true);
+        assert!(view.zoom > after.1);
+        g.process(event(3, Phase::Cancel, 8), pos2(610., 205.), &mut view, true);
+        assert!(!g.active());
+        let settled = view.pan;
+        g.process(event(1, Phase::Down, 9), pos2(130., 120.), &mut view, true);
+        g.process(event(1, Phase::Move, 10), pos2(150., 120.), &mut view, true);
+        assert_ne!(view.pan, settled);
+    }
+    #[test]
+    fn ui_reports_touch_phase_and_identity_without_fabricated_pressure() {
+        use egui::TouchPhase;
+        let key = (31u64 << 32) | 4;
+        let point = pos2(3.25, 8.5);
+        for (input, expected) in [
+            (Phase::Down, TouchPhase::Start),
+            (Phase::Move, TouchPhase::Move),
+            (Phase::Up, TouchPhase::End),
+            (Phase::Cancel, TouchPhase::Cancel),
+        ] {
+            let Some(egui::Event::Touch {device_id, id, phase, pos, force}) =
+                ui_touch(key, input, point)
+            else { panic!("missing touch event") };
+            assert_eq!(phase, expected);
+            assert_eq!((device_id.0, id.0, pos, force), (31, key, point, None));
+        }
+        assert!(ui_touch(key, Phase::Hover, point).is_none());
+        assert!(ui_touch(key, Phase::Leave, point).is_none());
     }
     #[test]
     fn crossing_contacts_never_flip_the_paper() {

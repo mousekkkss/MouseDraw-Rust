@@ -50,14 +50,42 @@ fn pattern_fields(spec:&Spec,material:&fill::Pattern,ptrn:Field)->Option<Fields>
     let (aspect,shear)=spec.aspect();
     let scale=spec.start.distance(spec.end)/width;
     if spec.perspective.is_some()||shear.abs()>1e-6||(aspect-height/width).abs()>1e-6||
-        material.mode!=fill::Repeat::Repeat||material.direction!=fill::Direction::Both||
-        material.colors!=fill::Tint::Original||!(0.0001..=100.).contains(&scale){return None;}
+        material.mode==fill::Repeat::Single||material.direction!=fill::Direction::Both||
+        !(0.0001..=100.).contains(&scale){return None;}
     Some(Fields::from([
         ("Ptrn".into(),ptrn),("Lnkd".into(),Field::Bool(material.linked)),
         ("Algn".into(),Field::Bool(false)),("Scl ".into(),percent(scale)),
         ("Angl".into(),degrees(spec.angle())),
         ("phase".into(),point(Field::Real(spec.start.x),Field::Real(spec.start.y))),
     ]))
+}
+fn pattern_record(spec:&Spec,p:&fill::Pattern,tile:&Tiles,pool:&mut Pool,b:&mut Budget<'_>)->Res<(String,Option<Fields>)>{
+    let field=pool.add(p.tile.size(),tile,None,b)?;
+    let id=get(record(&field).ok_or(INVALID)?,"Idnt").ok_or(INVALID)?.to_owned();
+    let Some(mut controls)=pattern_fields(spec,p,field)else{return Ok((id,None))};
+    if p.mode!=fill::Repeat::Repeat||p.colors!=fill::Tint::Original{
+        // Reverse and flip have a period of two cells on each axis. Build
+        // the repeating unit without the user's translation or rotation.
+        let repeat=if p.mode==fill::Repeat::Repeat{1}else{2};
+        let size=p.tile.size().map(|x|x*repeat);
+        if size[0].max(size[1])>16384||u64::from(size[0])*u64::from(size[1])>16*1024*1024{
+            return Ok((id,None));
+        }
+        let mut unit=Spec::swatch(p.tile.clone());
+        unit.fill=spec.fill.clone();
+        let mut work=Work::new(b.ctx,b.free);
+        let Ok(source)=fill::Source::new(&unit,Some(tile),Depth::Sixteen,1.,&mut work)else{
+            b.ctx.checkpoint()?;return Ok((id,None));
+        };
+        let scratch=b.free-work.remaining();b.free=work.remaining();
+        let native=pool.insert(size,|y,row|{
+            for (x,pixel) in row.iter_mut().enumerate(){*pixel=source.pixel(x as u32,y);}
+        },None,b);
+        b.free+=scratch;
+        let Ok(native)=native else{b.ctx.checkpoint()?;return Ok((id,None));};
+        controls.insert("Ptrn".into(),native);
+    }
+    Ok((id,Some(controls)))
 }
 fn render_tag(key:[u8;4],fields:&Fields)->extra::Block{
     let mut data=Vec::new();
@@ -67,7 +95,14 @@ fn render_tag(key:[u8;4],fields:&Fields)->extra::Block{
 }
 fn signature(native:Option<([u8;4],&[u8])>,id:&str,pool:&Pool)->Res<[u8;32]>{
     let mut hash=Sha256::new();hash.update(b"FILL");
-    if let Some((tag,bytes))=native{hash.update(tag);hash.update(bytes);}
+    if let Some((tag,bytes))=native{
+        hash.update(tag);hash.update(bytes);
+        if tag==*b"PtFl"{
+            let (_,d)=descriptor::Reader::new(bytes).descriptor().ok_or(INVALID)?;
+            let mapped=get(object(&d,"Ptrn").ok_or(INVALID)?,"Idnt").ok_or(INVALID)?;
+            if mapped!=id{hash.update(pool.signature(mapped).ok_or(INVALID)?);}
+        }
+    }
     if !id.is_empty(){hash.update(pool.signature(id).ok_or(INVALID)?);}
     Ok(hash.finalize().into())
 }
@@ -84,11 +119,11 @@ pub(super) fn encode(doc:&Document,layer:&Layer,pool:&mut Pool,b:&mut Budget<'_>
             let mut work=Work::new(b.ctx,b.free);
             let tile=fill::pattern_tile(doc,&spec,&mut work)?.ok_or(INVALID)?;
             let before=b.free;b.free=work.remaining();
-            let generated=pool.add(p.tile.size(),|x,y|tile.pixel(x,y),b);
+            let generated=pattern_record(&spec,p,&tile,pool,b);
             b.free+=before-work.remaining();
-            let field=generated?;
-            id=get(record(&field).ok_or(INVALID)?,"Idnt").ok_or(INVALID)?.to_owned();
-            if let Some(f)=pattern_fields(&spec,p,field){rows.push(render_tag(*b"PtFl",&f));}
+            let (original,projected)=generated?;
+            id=original;
+            if let Some(f)=projected{rows.push(render_tag(*b"PtFl",&f));}
         }
         None=>{
             if let Some(f)=ramp_fields(&spec,doc.dimensions(),b)?{rows.push(render_tag(*b"GdFl",&f));}

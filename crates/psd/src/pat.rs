@@ -45,7 +45,7 @@ pub fn encode(items:&[Preset],w:&mut Work<'_>)->Result<Vec<u8>,String>{
     pool.data.extend_from_slice(b"8BPT\0\x01");
     pool.data.extend_from_slice(&(items.len()as u32).to_be_bytes());
     for (swatch,pixels) in items{
-        pool.insert(swatch.size(),|x,y|pixels.pixel(x,y),Some((&swatch.name,&swatch.id)),&mut b).map_err(|e|e.0)?;
+        pool.add(swatch.size(),pixels,Some((&swatch.name,&swatch.id)),&mut b).map_err(|e|e.0)?;
     }
     let mut tree=Vec::new();
     descriptor::write(&mut tree,"null",&descriptor::Fields::from([("hierarchy".into(),descriptor::Field::List(vec![]))]));
@@ -59,6 +59,29 @@ pub fn encode(items:&[Preset],w:&mut Work<'_>)->Result<Vec<u8>,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn compressed_and_raw_planes_share_one_record_without_truncating_the_next(){
+        let ctx=Context::standalone();
+        let mut w=Work::new(&ctx,24<<20);
+        let mut source=Tiles::default();
+        let size=[131,79];
+        for y in 0..size[1]{
+            for x in 0..size[0]{
+                let n=(x+size[0]*y)as u16;
+                source.row_mut(x,y,size[0])[0]=[0,n.wrapping_mul(1771),65535,if y%2==0{0}else{65535}];
+            }
+        }
+        let item=(Swatch::new("RLE".into(),size),source.clone());
+        let raw=encode(&[item.clone(),item],&mut w).unwrap();
+        assert!(raw.len()<size[0]as usize*size[1]as usize*9);
+        let decoded=decode(&raw,&mut w).unwrap();
+        assert_eq!(decoded.len(),2);
+        for (_,pixels) in decoded{
+            for y in 0..size[1]{for x in 0..size[0]{
+                assert_eq!(pixels.pixel(x,y),source.pixel(x,y));
+            }}
+        }
+    }
     #[test]
     fn adjacent_unaligned_patterns_alpha_and_hidden_color(){
         let ctx=Context::standalone();
