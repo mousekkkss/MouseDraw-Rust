@@ -41,6 +41,8 @@ pub struct Object{
     pub matrix:Matrix,
     pub reset:Matrix,
     pub levels:u8,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub variant:Option<i32>,
 }
 impl Object{
     pub fn key(&self)->String{format!("{PREFIX}{}",self.id)}
@@ -48,7 +50,7 @@ impl Object{
     fn validate(&self)->Result<()>{
         if self.id.len()!=32||self.digest.len()!=64||!self.id.bytes().chain(self.digest.bytes()).all(|b|b.is_ascii_hexdigit())
             ||self.dimensions.iter().any(|n|!(1..=canvas::MAX_SIDE).contains(n))||title(&self.name)!=self.name
-            ||!(1..=MAX_DEPTH).contains(&self.levels){return Err(BAD.into());}
+            ||self.variant.is_some_and(|n|n<0)||!(1..=MAX_DEPTH).contains(&self.levels){return Err(BAD.into());}
         self.matrix.check(self.dimensions)?;
         self.reset.check(self.dimensions)?;
         Ok(())
@@ -207,7 +209,7 @@ impl Source{
     pub fn size(&self)->Coord{self.doc.dimensions()}
     pub(super) fn item(&self,d:&Document,matrix:Matrix,linked:bool)->Object{
         Object{id:unique(d),name:self.name.clone(),format:self.format,dimensions:self.size(),matrix,reset:matrix,
-            digest:self.digest.clone(),linked,levels:self.levels}
+            digest:self.digest.clone(),linked,levels:self.levels,variant:None}
     }
     pub(super) fn composite(&self,budget:usize,ctx:&Context)->Result<(Tiles,usize)>{
         let free=budget.checked_sub(memory(&self.doc).saturating_add(self.bytes.len())).ok_or(LIMIT)?;

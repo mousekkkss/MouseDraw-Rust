@@ -434,7 +434,12 @@ impl Desk {
                     let paths=FileDialog::new().set_parent(window).set_title("选择动作批处理文件")
                         .add_filter("绘画工程与图像",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","ora","tiff","tif","gif","bmp","svg"])
                         .add_filter("所有文件",&["*"]).pick_files().unwrap_or_default();
-                    self.app.event(Event::BatchFiles(paths));
+                    if paths.len() > 500 {
+                        self.app.event(Event::BatchFiles(Vec::new()));
+                        self.app.event(Event::Status("请每次选择不超过 500 个文件".into()));
+                    } else {
+                        self.app.event(Event::BatchFiles(paths.into_iter().filter(|path|path.is_file()).collect()));
+                    }
                 }
                 Request::Open => {
                     let path = FileDialog::new()
@@ -467,6 +472,7 @@ impl Desk {
                                 "mdmaterial",
                                 "mdmaterials",
                                 "mdcollection",
+                                "mdmesh",
                                 "gif",
                                 "bmp",
                                 "tif",
@@ -487,6 +493,7 @@ impl Desk {
                             &["psd", "psb", "ora"],
                         )
                         .add_filter("动作",&["mdactions","atn","json"])
+                        .add_filter("液化网格",&["mdmesh","json"])
                         .add_filter("渐变和图案",&["grd","pat","json"])
                         .add_filter("颜色查找表", &["cube"])
                         .add_filter("ICC 颜色配置文件", &["icc","icm"])

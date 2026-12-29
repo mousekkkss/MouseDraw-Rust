@@ -176,6 +176,11 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
             .and_then(|m|Field::mapped(canvas(size),m).ok());
         let field=extended.as_ref().unwrap_or(field);
         for id in ids{
+            if let Some(matrix)=field.forward()
+                &&let Some(charge)=mousedraw_smart::comps::move_for_transform(&mut next,id,matrix.0,options.scope==Scope::Mask,w.remaining(),w.ctx)?{
+                w.reserve(charge)?;
+                continue;
+            }
             let l=next.layer_mut(id).ok_or("变换源已不存在")?;
             let mask=options.scope==Scope::Mask;
             let only_mask=mask&&!l.mask_linked;
@@ -221,6 +226,9 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     mousedraw_paths::transform(&mut next,None,|p|field.map_point(p))?;
     mousedraw_guides::transform(&mut next,None,|p|field.map_point(p))?;
     mousedraw_measure::transform(&mut next,src,size,|p|field.map_point(p))?;
+    if let Some(m)=field.forward()&&let Some([a,b,c,d,_,_])=mousedraw_smart::Matrix(m.0).affine(){
+        mousedraw_canvas::history::comps::remap(&mut next,[a,b,c,d].map(f64::from))?;
+    }
     crate::regions::transform(&mut next,size,|p|field.map_point(p))?;
     for l in &mut next.layers{
         text(l,field)?;

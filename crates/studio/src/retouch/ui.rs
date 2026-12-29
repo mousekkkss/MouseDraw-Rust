@@ -39,6 +39,7 @@ pub(super) fn brush(ui:&mut Ui,tip:&mut Tip,kind:Kind){
 impl Desk{
     pub fn retouch_options(&mut self,ui:&mut Ui){
         let Some(code)=self.input.extra.filter(|c|Self::retouch_tool(*c))else{return};
+        if code==281{self.patch_options(ui);return}
         if code==279||code==280{self.healing_options(ui,code);return}
         let Some(kind)=Kind::command(code)else{return};
         let mobile=self.android||self.shell.active_layout!=crate::shell::Mode::Desktop;
@@ -144,6 +145,8 @@ fn body(ui:&mut Ui,d:&Desk,s:&mut Sources,pick:&mut bool)->Result<(),String>{
 }
 impl Desk{
     pub fn retouch_windows(&mut self,ctx:&Context){
+        if self.retouch.lab.is_some(){self.lab_window(ctx);return}
+        if self.retouch.patch.modal(){self.patch_window(ctx);return}
         let Some(mut s)=self.retouch.source_dialog.take()else{return};
         let mobile=self.android||self.shell.active_layout!=crate::shell::Mode::Desktop;
         let mut close=false;let mut apply=false;let mut pick=false;

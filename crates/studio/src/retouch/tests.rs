@@ -107,3 +107,36 @@ fn manual_illumination_settings_do_not_override_spot_healing_algorithm(){
     assert!(d.retouch_command(282));assert_eq!(d.input.extra,Some(280));
     assert!(d.retouch_command(279));assert_eq!(d.retouch.healing.settings.method,mousedraw_filters::retouch::repair::Method::Texture);
 }
+#[test]
+fn patch_polygon_creates_selection_and_the_repair_cycle_visits_each_tool(){
+    let mut d=desk();
+    for expected in [279,280,281]{d.retouch_command(282);assert_eq!(d.input.extra,Some(expected));}
+    for (i,(phase,x,y)) in [(Phase::Down,24.,6.),(Phase::Move,61.,6.),(Phase::Move,61.,24.),(Phase::Move,24.,24.),(Phase::Up,24.,6.)].into_iter().enumerate(){
+        let at=d.view.screen(pos2(x,y));
+        let p=Pointer{source:Source::Mouse,id:12,phase,x:at.x,y:at.y,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,buttons:1,time_us:i as u64*2400};
+        assert!(d.retouch_pointer(p,at));
+    }
+    let start=Instant::now();
+    while d.retouch.busy(){
+        d.tick_retouch();assert!(start.elapsed().as_secs()<10);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(d.editor.doc().selection.as_ref().expect("patch lasso").value(37,17),65535);
+    assert_eq!(d.editor.doc().selection.as_ref().unwrap().value(183,17),0);
+    assert!(d.editor.undo());assert!(d.editor.doc().selection.is_none());
+    d.retouch_command(282);assert_eq!(d.input.extra,Some(279));
+}
+#[test]
+fn cancelling_a_content_aware_preview_keeps_the_exact_selection(){
+    let mut d=desk();
+    d.editor.edit("合成区域",|doc|{
+        doc.selection=Some(mousedraw_canvas::Selection::rectangle(doc.dimensions(),[21,9],[39,21]));Ok(())
+    }).unwrap();
+    let start=d.editor.revision();
+    let mask=d.editor.doc().selection.clone().unwrap();
+    d.retouch_command(44);assert!(d.retouch.modal());
+    assert!(!d.retouch.repair_preview_ready().unwrap());d.tick_retouch();
+    assert!(d.retouch_cancel());assert_eq!(d.editor.revision(),start);
+    assert!(d.editor.doc().selection.as_ref().unwrap().same(&mask));
+    assert!(!d.retouch.modal());assert!(!d.retouch.editing());
+}

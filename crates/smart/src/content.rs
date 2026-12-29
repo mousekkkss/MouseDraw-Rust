@@ -34,7 +34,7 @@ fn shared(d:&Document,expected:&Object)->Result<Vec<(u64,Object)>>{
     if rows.is_empty(){return Err(MISS.into());}
     Ok(rows)
 }
-fn refresh(d:&mut Document,id:u64,object:&Object,plane:&Tiles,free:&mut usize,ctx:&Context)->Result<()>{
+pub(super) fn refresh(d:&mut Document,id:u64,object:&Object,plane:&Tiles,free:&mut usize,ctx:&Context)->Result<()>{
     ctx.checkpoint()?;
     let before=*free;
     let pixels=project::instance(plane,object.dimensions,d.dimensions(),d.depth,object.matrix,free,ctx)?;
@@ -56,6 +56,9 @@ pub fn replace(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,budge
     let root=info(&next,id)?;
     let copies=shared(&next,&root)?;
     let (plane,mut free)=s.composite(budget,ctx)?;
+    let variants=if copies.iter().any(|(_,o)|o.variant.is_some()){
+        Some(canvas::history::comps::Book::load(&s.doc)?)
+    }else{None};
     let scale=Matrix::rescale(s.size(),root.dimensions);
     for (key,mut item) in copies.iter().cloned(){
         ctx.checkpoint()?;
@@ -68,7 +71,16 @@ pub fn replace(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,budge
             item.matrix=scale.then(item.matrix);
             item.reset=scale.then(item.reset);
         }
-        refresh(&mut next,key,&item,&plane,&mut free,ctx)?;
+        item.variant=item.variant.filter(|v|variants.as_ref().is_some_and(|b|b.find(*v).is_ok()));
+        if item.variant.is_some(){
+            let allowance=free.saturating_add(memory(&s.doc)).saturating_add(s.bytes.len());
+            let (pixels,mut cap)=comps::image(&s,item.variant,allowance,1,ctx)?;
+            let prior=cap;
+            refresh(&mut next,key,&item,&pixels,&mut cap,ctx)?;
+            free=free.checked_sub(prior-cap).ok_or(LIMIT)?;
+        }else{
+            refresh(&mut next,key,&item,&plane,&mut free,ctx)?;
+        }
     }
     next.assets.insert(root.key(),s.bytes);
     publish(d,next,ctx)?;
@@ -135,7 +147,7 @@ fn remap(d:&mut Document,id:u64,op:Option<Matrix>,canvas:bool,budget:usize,ctx:&
     item.matrix.check(item.dimensions)?;
     item.reset.check(item.dimensions)?;
     let s=source(&next,id,budget,ctx)?;
-    let (plane,mut free)=s.composite(budget,ctx)?;
+    let (plane,mut free)=comps::image(&s,item.variant,budget,1,ctx)?;
     let prior=free;
     refresh(&mut next,id,&item,&plane,&mut free,ctx)?;
     let charge=(prior-free).max(next.layer(id).ok_or(MISS)?.pixels.len()*PAGE);
@@ -203,6 +215,7 @@ pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
         }else{Matrix::rescale(src.size(),d.dimensions())};
         item.reset=initial;
         item.matrix=initial.then(matrix(&v["matrix"])?);
+        item.variant=v["variant"].as_i64().and_then(|v|i32::try_from(v).ok()).filter(|v|*v>=0);
         item.store(next.layer_mut(key).ok_or(MISS)?)?;
     }
     next.assets.insert(item.key(),src.bytes);

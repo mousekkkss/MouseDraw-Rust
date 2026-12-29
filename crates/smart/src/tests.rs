@@ -151,3 +151,90 @@ fn old_smart_plane_migration_keeps_cached_data_and_never_interprets_project_link
     assert!(d.active_layer().metadata[effect::OLD_ROW].contains("keep"));
     assert_eq!(source(&d,1,CAP,&ctx).unwrap().doc.active_layer().pixels.pixel(130,9),[123,234,345,65535]);
 }
+
+#[test]
+fn comp_translation_retains_margin_pixels_mask_origins_and_unrelated_new_paint(){
+    use canvas::history::comps::{Book,Flags,EDGE_PREFIX};
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let mut mask=Tiles::default();
+    mask.row_mut_with(130,9,156,[0,0,0,65535])[0]=[0,0,0,405];
+    d.active_mut().mask=Some(mask);d.active_mut().mask_default=65535;
+    d.active_mut().mask_linked=false;
+    let mut b=Book::default();
+    let a=b.add(&mut d,"前","",Flags::ALL).unwrap();
+    b.save(&mut d).unwrap();
+    for (image,x,y) in [(true,43.,-1.),(false,-290.,0.)]{
+        assert!(comps::move_for_transform(&mut d,1,translate(x,y),!image,CAP,&ctx).unwrap().is_some());
+    }
+    assert!(d.assets.keys().filter(|k|k.starts_with(EDGE_PREFIX)).count()>=2);
+    assert_eq!(d.active_layer().pixels.pixel(49,13),[6,5,1,0]);
+    d.active_mut().pixels.row_mut(77,5,156)[0]=[11,12,13,14];
+    d.active_mut().opacity=287;
+    let z=b.add(&mut d,"后","",Flags::ALL).unwrap();
+    b.save(&mut d).unwrap();
+    let bytes=make(d).bytes;
+    let mut d=Source::from_bytes(bytes,"copy",CAP,&ctx).unwrap().doc;
+    let b=Book::load(&d).unwrap();
+    for _ in 0..3{
+        assert_eq!(comps::project(&mut d,b.find(a).unwrap(),CAP,&ctx).unwrap(),0);
+        let l=d.active_layer();
+        assert_eq!(l.pixels.pixel(130,9),[123,234,345,65535]);
+        assert_eq!(l.pixels.pixel(6,14),[6,5,1,0]);
+        assert_eq!(l.pixels.pixel(34,6),[11,12,13,14]);
+        assert_eq!(l.mask.as_ref().unwrap().pixel(130,9)[3],405);
+        assert_eq!(l.mask_weight(131,9),65535);
+        assert_eq!(l.opacity,65535);
+        assert_eq!(comps::project(&mut d,b.find(z).unwrap(),CAP,&ctx).unwrap(),0);
+        assert_eq!(d.active_layer().opacity,287);
+        assert_eq!(d.active_layer().pixels.pixel(77,5),[11,12,13,14]);
+    }
+    let before=d.clone();
+    assert!(comps::project(&mut d,b.find(a).unwrap(),16,&ctx).is_err());
+    assert!(before.active_layer().pixels.same(&d.active_layer().pixels));
+    let edge=d.assets.keys().find(|s|s.starts_with(EDGE_PREFIX)).unwrap().clone();
+    d.assets.insert(edge,vec![0;60].into());
+    assert!(comps::project(&mut d,b.find(a).unwrap(),CAP,&ctx).is_err());
+    assert!(before.active_layer().pixels.same(&d.active_layer().pixels));
+}
+#[test]
+fn smart_instance_comp_isolated_from_its_peer_survives_movement_and_replacement(){
+    use canvas::history::comps::{Book,Flags};
+    let ctx=Context::standalone();
+    let mut src=scene();
+    let mut b=Book::default();
+    let yes=b.add(&mut src,"有墨","",Flags::ALL).unwrap();
+    src.active_mut().visible=false;
+    let no=b.add(&mut src,"无墨","",Flags::ALL).unwrap();
+    src.active_mut().visible=true;b.save(&mut src).unwrap();
+    let mut d=host();
+    let first=place(&mut d,make(src.clone()),Fit::Actual,false,CAP,&ctx).unwrap();
+    let mut editor=canvas::Editor::new(d);
+    editor.duplicate_layer().unwrap();
+    let mut d=editor.snapshot().1;
+    let second=d.active;
+    let initial=d.assets.clone();
+    comps::set_variant(&mut d,first,Some(no),CAP,&ctx).unwrap();
+    assert_eq!(d.assets,initial);
+    assert_eq!(d.layer(first).unwrap().pixels.pixel(130,9)[3],0);
+    assert_eq!(d.layer(second).unwrap().pixels.pixel(130,9)[3],65535);
+    assert_eq!(comps::variants(&d,first,CAP,&ctx).unwrap().0,Some(no));
+    assert_eq!(comps::variants(&d,second,CAP,&ctx).unwrap().0,None);
+    let mut parent=Book::default();
+    let hidden=parent.add(&mut d,"隐藏","",Flags::ALL).unwrap();
+    parent.save(&mut d).unwrap();
+    comps::set_variant(&mut d,first,Some(yes),CAP,&ctx).unwrap();
+    assert_eq!(d.layer(first).unwrap().pixels.pixel(130,9)[3],65535);
+    comps::project(&mut d,parent.find(hidden).unwrap(),CAP,&ctx).unwrap();
+    transform(&mut d,first,translate(1.,1.),CAP,&ctx).unwrap();
+    assert_eq!(d.layer(first).unwrap().pixels.pixel(131,10)[3],0);
+    src.active_mut().pixels.row_mut(130,9,156)[0]=[1,3,7,149];
+    replace(&mut d,first,make(src),None,false,CAP,&ctx).unwrap();
+    assert_eq!(d.layer(first).unwrap().pixels.pixel(131,10)[3],0);
+    assert_eq!(d.layer(second).unwrap().pixels.pixel(130,9)[3],149);
+    let before=d.clone();
+    assert!(comps::set_variant(&mut d,first,Some(0),CAP,&ctx).is_err());
+    assert!(before.layer(first).unwrap().pixels.same(&d.layer(first).unwrap().pixels));
+    comps::set_variant(&mut d,first,None,CAP,&ctx).unwrap();
+    assert_eq!(d.layer(first).unwrap().pixels.pixel(131,10),[1,3,7,149]);
+}

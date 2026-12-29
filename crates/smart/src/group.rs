@@ -79,6 +79,9 @@ fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64])->Result<Document>{
         let prefix=effect::plane_prefix(l.id);
         for (k,_) in d.planes.range(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){planes.insert(k.clone());}
         for (key,raw) in &l.metadata{
+            if key.starts_with(canvas::history::comps::EDGE_PREFIX)&&raw.len()==66&&let Ok(hash)=serde_json::from_str::<String>(raw){
+                assets.insert(format!("{}{hash}",canvas::history::comps::EDGE_PREFIX));
+            }
             if (key==effect::OLD_ROW||key.starts_with("psd.")||key=="interchange.source")&&raw.len()<=8<<20
                 &&let Ok(v)=serde_json::from_str(raw){legacy_refs(&v,&mut assets,&mut planes);}
         }

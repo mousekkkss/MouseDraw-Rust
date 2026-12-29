@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 
 mod timeline;
+pub mod comps;
 pub use timeline::{HistoryPoint, HistoryValue};
 mod restore;
 pub use restore::{ArtStyle,HistoryInk,restore_area};
@@ -627,6 +628,7 @@ impl Editor {
         f(&mut next)?;
         crate::effect::prune(&mut next);
         crate::vector_mask::prune(&mut next);
+        comps::prune(&mut next);
         if next.active != self.doc.active {
             next.edit_mask = false;
         }

@@ -13,6 +13,7 @@ mod source;
 mod project;
 mod content;
 mod group;
+pub mod comps;
 #[cfg(test)]
 mod tests;
 pub use source::{Source,Format,Object,info,source,export_bytes,is_smart,prune};

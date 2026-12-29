@@ -42,7 +42,7 @@ C040	编辑	保留透明度并填充前景色	Alt+Shift+Delete、Alt+Shift+Backs
 C041	编辑	保留透明度并填充背景色	Ctrl+Shift+Delete、Ctrl+Shift+Backspace	Ctrl+Shift+Delete、Ctrl+Shift+Backspace	已接入·待验收
 C042	编辑	填充…	Shift+F5、Shift+Delete、Shift+Backspace	Shift+F5	已接入·待验收
 C043	编辑	描边选区…	—	—	已接入·待验收
-C044	编辑	内容识别填充…	—	—	待迁移
+C044	编辑	内容识别填充…	—	—	已接入·待验收
 C045	编辑	自由变换	Ctrl+T	Ctrl+T	已接入·待验收
 C046	编辑	再次变换	Ctrl+Shift+T	Ctrl+Shift+T	已接入·待验收
 C047	编辑	四角透视…	—	—	已接入·待验收
@@ -279,7 +279,7 @@ C277	工具与窗口	减淡	O	—	已接入·待验收
 C278	工具与窗口	加深	Shift+O	Shift+O	已接入·待验收
 C279	工具与窗口	污点修复画笔	J	—	已接入·待验收
 C280	工具与窗口	修复画笔	—	—	已接入·待验收
-C281	工具与窗口	修补工具	—	—	待迁移
+C281	工具与窗口	修补工具	—	—	已接入·待验收
 C282	工具与窗口	切换修复工具	Shift+J	—	已接入·待验收
 C283	工具与窗口	液化推移	—	Shift+J	已接入·待验收
 C284	工具与窗口	液化…	Ctrl+Shift+X	Ctrl+Shift+X	待迁移

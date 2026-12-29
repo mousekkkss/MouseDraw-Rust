@@ -11,6 +11,9 @@ mod queue;
 mod ui;
 mod overlay;
 mod healing;
+mod jobs;
+mod patch;
+mod lab;
 
 struct Stamp{
     project:u64,revision:u64,layer:u64,mask:bool,pixels:TilesToken,selection:Option<SelectionToken>,
@@ -102,6 +105,7 @@ impl Default for Pattern{fn default()->Self{Self{scale:100.,angle:0.,smooth:true
 
 pub struct Retouch{
     project:Option<u64>,tips:[Tip;6],healing:healing::Healing,sources:Sources,pattern:Pattern,blend:Blend,
+    patch:patch::Patch,lab:Option<Box<lab::Lab>>,
     painting:queue::Pipeline,source_dialog:Option<Sources>,overlay:overlay::Preview,
 }
 impl Default for Retouch{
@@ -110,27 +114,28 @@ impl Default for Retouch{
         let tone=Tip{diameter:48.,hardness:52.,amount:50.,..Default::default()};
         let push=Tip{diameter:98.,hardness:48.,amount:72.,..Default::default()};
         Self{project:None,tips:[clone.clone(),tone.clone(),tone,push,clone,Tip::default()],healing:Default::default(),sources:Default::default(),pattern:Default::default(),blend:Blend::Normal,
-            painting:Default::default(),source_dialog:None,overlay:Default::default()}
+            patch:Default::default(),lab:None,painting:Default::default(),source_dialog:None,overlay:Default::default()}
     }
 }
 fn tip_index(code:u16)->usize{match code{275=>0,277|278=>1,344|345=>2,283=>3,279|280=>5,_=>4}}
 impl Retouch{
-    pub fn modal(&self)->bool{self.source_dialog.is_some()}
-    pub fn busy(&self)->bool{self.painting.busy()||self.overlay.busy()}
-    pub fn editing(&self)->bool{self.painting.editing()}
+    pub fn modal(&self)->bool{self.source_dialog.is_some()||self.patch.modal()||self.lab.is_some()}
+    pub fn busy(&self)->bool{self.painting.busy()||self.overlay.busy()||self.patch.busy()||self.lab.as_deref().is_some_and(lab::Lab::busy)}
+    pub fn editing(&self)->bool{self.painting.editing()||self.patch.editing()}
     pub fn preview(&self)->Option<&Document>{self.painting.preview.as_ref()}
-    pub fn reset_graphics(&mut self){self.overlay=Default::default()}
+    pub fn reset_graphics(&mut self){self.overlay=Default::default();self.patch.reset_image();if let Some(v)=&mut self.lab{v.reset();}}
 }
 impl Desk{
-    pub fn retouch_tool(code:u16)->bool{Kind::command(code).is_some()}
-    pub fn retouch_supports(code:u16)->bool{Self::retouch_tool(code)||matches!(code,282|296|297)}
-    pub fn retouch_captured(&self)->bool{self.retouch.painting.captured()}
+    pub fn retouch_tool(code:u16)->bool{code==281||Kind::command(code).is_some()}
+    pub fn retouch_supports(code:u16)->bool{Self::retouch_tool(code)||matches!(code,44|282|296|297)}
+    pub fn retouch_captured(&self)->bool{self.retouch.painting.captured()||self.retouch.patch.captured()}
     fn ensure_retouch(&mut self){
         let project=self.projects.current.key;
         if self.retouch.project!=Some(project){
             self.retouch_interrupt();
             self.retouch.project=Some(project);self.retouch.sources.slots=Default::default();
             self.retouch.sources.index=0;self.retouch.sources.pick=false;
+            if let Some(mut lab)=self.retouch.lab.take(){lab.cancel();}
             self.retouch.source_dialog=None;self.retouch.overlay=Default::default();
         }
     }
@@ -141,10 +146,11 @@ impl Desk{
         self.finish_ink();
         if !self.retouch_finish()||!self.paths_finish()||!self.selection_finish(){return true}
         if self.selections.painting(){self.selection_command(361);}
+        if code==44{self.retouch.lab=Some(Box::new(lab::Lab::new(self)));self.message.clear();return true}
         if code==296{self.retouch.source_dialog=Some(self.retouch.sources.clone());return true}
         let code=match code{
             297=>if self.input.extra==Some(275){346}else{275},
-            282=>match self.input.extra{Some(279)=>280,_=>279},
+            282=>match self.input.extra{Some(279)=>280,Some(280)=>281,_=>279},
             _=>code,
         };
         self.selection_tool_reset();self.input.clear_tools();self.input.extra=Some(code);
@@ -158,10 +164,12 @@ impl Desk{
     }
     pub fn retouch_interrupt(&mut self){
         if self.retouch_captured(){self.input.last=None}
+        self.retouch.patch.cancel();
         let change=self.retouch.painting.abort();
         self.projection.invalidate(change);self.retouch.overlay=Default::default()
     }
     pub fn retouch_cancel(&mut self)->bool{
+        if let Some(mut lab)=self.retouch.lab.take(){lab.cancel();return true}
         if self.retouch.source_dialog.take().is_some(){return true}
         if self.retouch.editing(){self.retouch_interrupt();self.message="已取消修饰".into();return true}
         if self.retouch.sources.pick{self.retouch.sources.pick=false;return true}
@@ -169,6 +177,10 @@ impl Desk{
     }
     pub fn tick_retouch(&mut self){
         self.ensure_retouch();
+        self.tick_lab();
+        if self.retouch.patch.editing()||self.retouch.patch.busy(){
+            let mut patch=std::mem::take(&mut self.retouch.patch);patch.tick(self);self.retouch.patch=patch;
+        }
         let mut state=std::mem::take(&mut self.retouch.painting);
         if let Err(e)=state.tick(self){self.projection.invalidate(state.abort());self.input.last=None;self.message=e}
         self.retouch.painting=state;

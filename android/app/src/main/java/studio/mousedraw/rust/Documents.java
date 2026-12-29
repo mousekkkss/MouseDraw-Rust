@@ -172,6 +172,11 @@ final class Documents {
         ArrayList<String> paths = new ArrayList<>();
         try {
             ClipData list = data.getClipData();
+            if (list != null && list.getItemCount() > 500) {
+                renderer.message(RenderLoop.BATCH_FILES, "");
+                renderer.message(RenderLoop.STATUS, "请每次选择不超过 500 个文件");
+                return;
+            }
             if (list == null) inputs.add(data.getData());
             else for (int i = 0; i < list.getItemCount(); i++) inputs.add(list.getItemAt(i).getUri());
             for (Uri uri : inputs) {

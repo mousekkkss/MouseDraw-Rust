@@ -403,6 +403,7 @@ fn offscreen_draw_and_readback() {
         ("path-panel",true,768,1112),
         ("guide-panel",true,768,1112),
         ("clone-sources",true,810,1080),
+        ("repair-lab",false,1366,900),
         ("clone-toolbar",true,1220,834),
         ("history-states",false,1270,816),
         ("measure-line",true,1220,834),
@@ -520,6 +521,13 @@ fn offscreen_draw_and_readback() {
             "shape-library"=>{assert!(d.run_command(106));}
             "path-panel"=>{assert!(d.run_command(413));}
             "guide-panel"=>d.guide_example(),
+            "repair-lab"=>{
+                d.editor.edit("合成目标",|doc|{
+                    doc.selection=Some(mousedraw_canvas::Selection::rectangle(doc.dimensions(),[904,490],[1024,585]));
+                    Ok(())
+                }).unwrap();
+                assert!(d.retouch_command(44));
+            }
             "clone-sources"=>{assert!(d.run_command(296));}
             "clone-toolbar"=>{assert!(d.run_command(275));}
             "measure-line"=>d.measure_example(),
@@ -584,11 +592,11 @@ fn offscreen_draw_and_readback() {
             }
         }
         let await_effect=name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
-        if await_effect||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        if await_effect||name=="repair-lab"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));

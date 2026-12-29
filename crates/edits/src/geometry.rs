@@ -192,6 +192,7 @@ impl Layout{
         if self.id(){return Err("画布尺寸未变化".into());}
         let mut next=doc.clone();
         let [a,b,c,d,tx,ty]=self.matrix().map(f64::from);
+        mousedraw_canvas::history::comps::remap(&mut next,[a,b,c,d])?;
         mousedraw_paths::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         mousedraw_guides::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         mousedraw_measure::transform(&mut next,self.source,self.size,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;

@@ -11,6 +11,7 @@ mousedraw-mds = { path = "../mds" }
 mousedraw-interchange = { path = "../interchange" }
 mousedraw-output = { path = "../output" }
 mousedraw-paths = { path = "../paths" }
+mousedraw-guides = { path = "../guides" }
 mousedraw-typography = { path = "../typography" }
 mousedraw-filters = { path = "../filters" }
 serde = { version = "1", features = ["derive"] }

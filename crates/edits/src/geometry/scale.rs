@@ -179,6 +179,7 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     let grid=Grid::new(doc.dimensions(),size,kernel,w)?;
     let mut next=doc.clone();
     let transform=[size[0] as f32/doc.width as f32,0.,0.,size[1] as f32/doc.height as f32,0.,0.];
+    mousedraw_canvas::history::comps::remap(&mut next,[size[0] as f64/doc.width as f64,0.,0.,size[1] as f64/doc.height as f64])?;
     mousedraw_paths::transform(&mut next,None,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
     mousedraw_guides::transform(&mut next,None,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
     mousedraw_measure::transform(&mut next,doc.dimensions(),size,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
