@@ -4,6 +4,7 @@
 mod binary;
 mod channels;
 mod spot;
+mod layout;
 pub use spot::upgrade_channels;
 mod read;
 mod write;

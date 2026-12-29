@@ -5,6 +5,30 @@ use crate::{Brush, Controls};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Contact {
+    /// Preserve the native edge and accumulation rules.
+    #[default]
+    Standard,
+    /// Resolve the imported contact based on target precision.
+    Legacy,
+    /// Analytic soft round head and high precision deposition.
+    Fine,
+}
+
+/// Fixed sheet material. Texture values remain 16-bit coverage, independent
+/// of the pressure-controlled amount of material mixed into the ceiling.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Paper {
+    pub depth: f32,
+    pub stretch: f32,
+}
+
+impl Default for Paper {
+    fn default() -> Self { Self { depth:0.5,stretch:1. } }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Sampling {
     /// Native and professional brushes interpolate pen pose along a segment.
     #[default]
@@ -22,6 +46,8 @@ impl Brush {
     pub fn for_precision(mut self, sixteen: bool) -> Self {
         if self.sampling == Sampling::Legacy {
             let advanced = self.controls != Controls::default()
+                || self.flat_flow()
+                || self.paper_enabled()
                 || self.dual.is_some()
                 || self.sequence.is_some()
                 || self.tip.as_ref().is_some_and(|t| t.rgb().is_some())
@@ -61,7 +87,41 @@ impl Brush {
                     || self.texture_strength > 0.);
             self.sampling = if advanced || fine { Sampling::Native } else { Sampling::Classic };
         }
+        if self.contact==Contact::Legacy {
+            self.contact=if sixteen && self.sampling!=Sampling::Classic {
+                Contact::Fine
+            } else { Contact::Standard };
+        }
         self
+    }
+
+    #[inline]
+    pub fn flat_flow(&self)->bool {
+        self.flat_deposit && (self.pressure_opacity || self.flow<1.
+            || !self.dynamics.velocity_flow.0.is_empty() || !self.dynamics.tilt_flow.0.is_empty())
+    }
+
+    #[inline]
+    pub fn paper_enabled(&self)->bool {
+        self.paper.is_some() && self.texture.is_some() && self.texture_strength>0.
+    }
+
+    /// One mapping for CPU tile sampling and GPU feedback. A legacy material
+    /// tile occupies 256 reference units regardless of source resolution.
+    pub fn paper_projection(&self, tex:&crate::Texture)->([f32;4],f32) {
+        let (s,c)=self.texture_angle.sin_cos();
+        let scale=self.texture_scale.clamp(1./512.,256.);
+        let (w,h,level)=if let Some(paper)=self.paper {
+            let h=256.*(scale*2.).clamp(0.2,8.);
+            let w=h*paper.stretch;
+            (w,h,(w/tex.width() as f32).min(h/tex.height() as f32))
+        } else {(tex.width() as f32*scale,tex.height() as f32*scale,scale)};
+        ([c/w,s/w,-s/h,c/h],level)
+    }
+
+    #[inline]
+    pub fn dynamic_ceiling(&self)->bool {
+        !self.controls.opacity.is_empty() || self.flat_flow() || self.paper_enabled()
     }
 
     #[inline]

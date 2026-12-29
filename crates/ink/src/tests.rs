@@ -1,6 +1,7 @@
 use crate::*;
 
 mod contracts;
+mod contact;
 mod drivers;
 mod mirrored;
 mod modes;

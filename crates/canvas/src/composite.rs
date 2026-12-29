@@ -111,6 +111,22 @@ impl Region<'_> {
                 }
                 continue;
             }
+            // A single interval proof covers every pixel in this span.
+            // Varying masks, clipping and group pass-through require their
+            // normal coverage updates, even on opaque pages.
+            if out.len()>=16 && !pass && l.blend==Blend::Normal && constant==65535
+                && matte.is_none() && vector.is_none() && base.is_empty(){
+                if out.iter().all(|d|d[3]==65535){
+                    crate::kernels::Engine::native().over(out,source);
+                    continue;
+                }
+                if out.iter().all(|d|d[3]==0){
+                    // A transparent source leaves the existing color word
+                    // untouched, including hidden RGB on either layer.
+                    for (d,s)in out.iter_mut().zip(source){if s[3]!=0{*d=*s;}}
+                    continue;
+                }
+            }
             for (i, (dst, &src)) in out.iter_mut().zip(source).enumerate() {
                 let index = self.start + i;
                 let mut factor = if let Some(m) = matte {
@@ -211,6 +227,34 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
 mod tests {
     use super::*;
     use crate::{Depth, Tiles};
+    #[test]
+    fn normal_stack_span_matches_individual_samples_including_transparent_words(){
+        for depth in [Depth::Eight,Depth::Sixteen]{
+            let mut d=Document::new(295,3,depth).unwrap();
+            let mut paint=Layer::empty(2,"着色");
+            let mut hidden=Layer::empty(3,"隐藏色");
+            for x in 0..d.width{
+                for y in 0..d.height{
+                    let pixel=|p:Color|if depth==Depth::Eight{p.map(|c|(c/257)*257)}else{p};
+                    let coverage=if y==1&&x==90{65534}else if y==2{0}else{65535};
+                    d.active_mut().pixels.row_mut(x,y,295)[0]=pixel([(x*125)as u16,51001,(x*1717)as u16,coverage]);
+                    paint.pixels.row_mut(x,y,295)[0]=pixel([1,23777,999,(x*1639)as u16]);
+                    hidden.pixels.row_mut(x,y,295)[0]=[65535,51515,3,0];
+                }
+            }
+            d.layers.extend([paint,hidden]);
+            for opacity in [65535,65534,40002]{
+                d.layers[1].opacity=opacity;
+                for y in 0..3{
+                    let mut row=vec![CLEAR;292];
+                    sample_span(&d,3,y,false,&mut row);
+                    for (i,&p) in row.iter().enumerate(){
+                        assert_eq!(p,sample(&d,i as u32+3,y,false),"{depth:?} x={} y={y} opacity={opacity}",3+i);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn optimized_paper_is_identical_to_the_picker_across_tiles_and_depths(){
         for depth in [Depth::Eight,Depth::Sixteen]{

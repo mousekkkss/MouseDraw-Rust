@@ -84,6 +84,17 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert (int(spot.mode), spot.color_space, spot.opacity) == (2, 0, 48)
     assert (spot.c1, spot.c2, spot.c3) == tuple(c * 257 for c in (32, 114, 209))
     assert list(psd.image_resources.get_data(1053)) == [28]
+    grid = psd.image_resources.get_data(1032)
+    assert (grid.horizontal, grid.vertical) == (384, 640)
+    assert list(grid.data) == [(100, 0), (176, 1)]
+    pages = psd.image_resources.get_data(1050)
+    assert pages.version == 6 and len(pages.data.items) == 2
+    icon, caption = pages.data.items
+    assert (icon.origin, icon.associated_id, icon.slice_type) == (1, 9, 1)
+    assert tuple(icon.bbox) == (2, 1, 11, 6)
+    assert (icon.name, icon.alt_tag, icon.url) == ("图标", "示例", "#icon")
+    assert (icon.alpha, icon.red, icon.green, icon.blue) == (255, 131, 28, 201)
+    assert (caption.slice_type, caption.cell_text) == (0, "图注")
     composite = psd._record.image_data.get_data(head)
     assert unpack(">153H", composite[4]) == tuple(n*191 for n in range(153))
     book = psd.image_resources.get_data(Resource.LAYER_COMPS)

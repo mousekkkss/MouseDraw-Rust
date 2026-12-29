@@ -1,6 +1,6 @@
 //! Tile arithmetic on RGBA16 straight pixels and A16 selection pages.
 //! The scalar path defines the rounding rule. The explicit vector paths
-//! only specialize a fully opaque backing color and UNORM16 mask products.
+//! specialize fully opaque backdrops and UNORM16 mask products.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(target_arch="aarch64")]
@@ -29,6 +29,7 @@ impl Coverage {
 
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub enum Engine {
+    #[cfg_attr(all(target_arch="x86_64",not(test)),allow(dead_code))]
     Portable,
     #[cfg(target_arch="x86_64")]
     Sse2,
@@ -36,6 +37,8 @@ pub enum Engine {
     Avx2,
     #[cfg(target_arch="aarch64")]
     Neon,
+    #[cfg(target_arch="aarch64")]
+    NeonWide,
 }
 impl Engine {
     #[inline]
@@ -73,7 +76,37 @@ impl Engine {
                 // SAFETY: CPU feature checked. No alignment beyond u16 is required.
                 unsafe{neon::paper(pixels,rgb)}
             }
+            #[cfg(target_arch="aarch64")]
+            Self::NeonWide if std::arch::is_aarch64_feature_detected!("neon")=>{
+                // SAFETY: CPU support checked and the function handles its own remainder.
+                unsafe{neon::paper_wide(pixels,rgb)}
+            }
             _=>paper_scalar(pixels,rgb),
+        }
+    }
+    /// One straight RGBA16 span at full layer opacity over an already
+    /// opaque RGB image. The caller proves opacity when selecting this path.
+    #[inline]
+    pub fn over(self,dst:&mut [Pixel],src:&[Pixel]){
+        assert_eq!(dst.len(),src.len());
+        debug_assert!(dst.iter().all(|p|p[3]==65535));
+        match self{
+            #[cfg(target_arch="x86_64")]
+            Self::Avx2 if std::is_x86_feature_detected!("avx2")=>{
+                // SAFETY: feature guarded, equal spans with no aliasing.
+                unsafe{x86::over256(dst,src)}
+            }
+            #[cfg(target_arch="x86_64")]
+            Self::Sse2=>{
+                // SAFETY: SSE2 is baseline, lengths checked above.
+                unsafe{x86::over128(dst,src)}
+            }
+            #[cfg(target_arch="aarch64")]
+            Self::Neon|Self::NeonWide if std::arch::is_aarch64_feature_detected!("neon")=>{
+                // SAFETY: NEON feature detected, independent spans of equal length.
+                unsafe{neon::over(dst,src)}
+            }
+            _=>over_scalar(dst,src)
         }
     }
     /// Combine two equal-length, immutable coverage planes into a third.
@@ -94,7 +127,7 @@ impl Engine {
                 unsafe{x86::mask128(a,b,out,masks)}
             }
             #[cfg(target_arch="aarch64")]
-            Self::Neon if std::arch::is_aarch64_feature_detected!("neon")=>{
+            Self::Neon|Self::NeonWide if std::arch::is_aarch64_feature_detected!("neon")=>{
                 // SAFETY: feature checked and all spans have the same extent.
                 unsafe{neon::mask(a,b,out,masks)}
             }
@@ -113,6 +146,14 @@ fn paper_scalar(pixels:&mut [Pixel],rgb:[u16;3]){
             p[c]=normalized(u32::from(p[c])*a+u32::from(rgb[c])*(65535-a));
         }
         p[3]=65535;
+    }
+}
+fn over_scalar(dst:&mut [Pixel],src:&[Pixel]){
+    for (d,s) in dst.iter_mut().zip(src){
+        let a=u32::from(s[3]);
+        for c in 0..3{
+            d[c]=normalized(u32::from(s[c])*a+u32::from(d[c])*(65535-a));
+        }
     }
 }
 fn mask_scalar(a:&[u16],b:&[u16],out:&mut [u16],(ma,mb,mo):(u16,u16,u16)){

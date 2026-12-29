@@ -247,6 +247,19 @@ fn transfer_pen() -> StrokeSpec {
     spec
 }
 
+fn flat_soft_pen()->StrokeSpec {
+    let mut spec=pen(0.79);
+    let b=&mut spec.brush;
+    b.size=74.;
+    b.hardness=0.57;
+    b.spacing=0.01;
+    b.flow=0.041;
+    b.pressure_size=false;
+    b.pressure_opacity=true;
+    b.flat_deposit=true;
+    spec
+}
+
 #[test]
 fn advanced_transfer_needs_ordered_history_and_compatible_paint() {
     let doc = Document::new(128, 32, Depth::Sixteen).unwrap();
@@ -295,6 +308,7 @@ fn offscreen_advanced_transfer_matches_the_document_before_and_after_ack() {
         view_formats: &[],
     });
     let ctx = egui::Context::default();
+    for active in [transfer_pen(),flat_soft_pen()] {
     let at = |x: f32, pressure: f32, n: u64| InkPoint::new(x, 16.25, pressure, n * 8000);
     for depth in [Depth::Eight, Depth::Sixteen] {
         let mut handles = Vec::new();
@@ -333,8 +347,8 @@ fn offscreen_advanced_transfer_matches_the_document_before_and_after_ack() {
                 paint.paint(&canvas.with_clip_rect(test), &view, visible.doc(), true, 120., None);
             };
             let first = at(14.25, 1., 0);
-            assert!(paint.start(&mut showing, transfer_pen(), first));
-            assert!(direct.begin(transfer_pen()));
+            assert!(paint.start(&mut showing, active.clone(), first));
+            assert!(direct.begin(active.clone()));
             direct.push(first);
             frame(0, &paint, &showing, &direct);
             paint.poll(&mut showing, &mut timing);
@@ -378,9 +392,10 @@ fn offscreen_advanced_transfer_matches_the_document_before_and_after_ack() {
             let tolerance = if matches!(phase, 2 | 5) { 0 } else { 2 };
             for (x, (&a, &b)) in row[..512].iter().zip(&row[512..]).enumerate() {
                 assert!(a.abs_diff(b) <= tolerance,
-                    "13px 79% {depth:?} phase {phase}, ({}, {}) channel {} expected {a}, saw {b}",
-                    x / 4, y % 32, x % 4);
+                    "{}px 79% {depth:?} phase {phase}, ({}, {}) channel {} expected {a}, saw {b}",
+                    active.brush.size,x / 4, y % 32, x % 4);
             }
         }
+    }
     }
 }

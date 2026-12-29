@@ -49,3 +49,13 @@ export void spmd_filter(uniform uint16 src[],uniform uint16 out[],uniform uint32
         }
     }
 }
+export void spmd_over(uniform uint16 below[],uniform uint16 above[],uniform int count){
+    foreach(i=0 ... count){
+        uint32 a=above[4*i+3];
+        for(uniform int c=0;c<3;c++){
+            uint32 fg=above[4*i+c];
+            uint32 bg=below[4*i+c];
+            below[4*i+c]=(uint16)normalized(fg*a+bg*(65535u-a));
+        }
+    }
+}

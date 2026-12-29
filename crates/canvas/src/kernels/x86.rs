@@ -121,3 +121,44 @@ pub(super) unsafe fn mask256(a:&[u16],b:&[u16],out:&mut[u16],masks:(u16,u16,u16)
     }
     mask_scalar(xt,yt,tail,masks);
 }
+#[target_feature(enable="sse2")]
+pub(super) unsafe fn over128(dst:&mut [Pixel],src:&[Pixel]){
+    let opaque=_mm_setr_epi16(0,0,0,-1,0,0,0,-1);
+    let (blocks,tail)=dst.as_chunks_mut::<2>();
+    let (fore,last)=src.as_chunks::<2>();
+    for (d,s)in blocks.iter_mut().zip(fore){
+        let ptr=d.as_mut_ptr().cast::<__m128i>();
+        // SAFETY: each span is a pair of RGBA16 pixels. Unaligned IO.
+        unsafe{
+            let p=_mm_loadu_si128(s.as_ptr().cast());
+            let bg=_mm_loadu_si128(ptr);
+            let a=_mm_shufflehi_epi16::<255>(_mm_shufflelo_epi16::<255>(p));
+            let (u,v)=product128(p,a);
+            let (x,y)=product128(bg,_mm_xor_si128(a,_mm_set1_epi16(-1)));
+            let sum=pack128(_mm_add_epi32(u,x),_mm_add_epi32(v,y));
+            _mm_storeu_si128(ptr,_mm_or_si128(sum,opaque));
+        }
+    }
+    super::over_scalar(tail,last);
+}
+
+#[target_feature(enable="avx2")]
+pub(super) unsafe fn over256(dst:&mut [Pixel],src:&[Pixel]){
+    let opaque=_mm256_setr_epi16(0,0,0,-1,0,0,0,-1,0,0,0,-1,0,0,0,-1);
+    let (blocks,tail)=dst.as_chunks_mut::<4>();
+    let (fore,last)=src.as_chunks::<4>();
+    for (d,s)in blocks.iter_mut().zip(fore){
+        let ptr=d.as_mut_ptr().cast::<__m256i>();
+        // SAFETY: four RGBA16 pixels in each unaliased slice.
+        unsafe{
+            let p=_mm256_loadu_si256(s.as_ptr().cast());
+            let bg=_mm256_loadu_si256(ptr);
+            let a=_mm256_shufflehi_epi16::<255>(_mm256_shufflelo_epi16::<255>(p));
+            let (u,v)=product256(p,a);
+            let (x,y)=product256(bg,_mm256_xor_si256(a,_mm256_set1_epi16(-1)));
+            let sum=pack256(_mm256_add_epi32(u,x),_mm256_add_epi32(v,y));
+            _mm256_storeu_si256(ptr,_mm256_or_si256(sum,opaque));
+        }
+    }
+    super::over_scalar(tail,last);
+}

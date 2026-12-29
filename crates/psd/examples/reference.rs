@@ -104,8 +104,21 @@ fn main()->Result<(),String>{
     doc.layers=vec![base,child,folder];
     doc.active=9;
     doc.planes.insert("spot".into(),extra);
+    doc.metadata.insert("mds1.root".into(),serde_json::json!({"extra":{
+        "guides":{"items":[
+            {"id":"vertical","axis":"x","at":3.125,"color":"#07113b"},
+            {"id":"horizontal","axis":"y","at":5.5,"color":"#ff197a"}
+        ],"grid":{"x":48.0,"y":80.0,"divisions":4}},
+        "slices":{"items":[
+            {"id":"native-web","name":"图标","x":2,"y":1,"w":9,"h":5,"layer":"rust-9",
+                "format":"webp","alt":"示例","url":"#icon","background":"#831cc9"},
+            {"id":"native-no-image","name":"说明","x":11,"y":1,"w":4,"h":5,
+                "format":"none","text":"图注"}
+        ]}
+    }}).to_string().into());
     doc.metadata.insert(CHANNELS_KEY.into(),r##"[{"plane":"spot","name":"保护轮廓","display":"spot","color":"#2072d1","opacity":0.48,"psdId":28}]"##.into());
     use mousedraw_canvas::history::comps::{Book,Flags,Point as Origin,set_origins};
+    doc.active_mut().metadata.insert("mds1.row".into(),r#"{"id":"rust-9"}"#.into());
     let mut comps=Book::default();
     doc.active_mut().visible=false;
     doc.active_mut().blend=mousedraw_canvas::Blend::Multiply;
@@ -125,6 +138,9 @@ fn main()->Result<(),String>{
         let check=read(fs::File::open(&path).map_err(io)?,Mode::Layers,32<<20,&ctx)?;
         assert_eq!(check.doc.layers.len(),3);
         assert_eq!(Book::load(&check.doc)?.items.len(),2);
+        assert_eq!(mousedraw_guides::State::load(&check.doc)?.guides.items.len(),2);
+        let menu:serde_json::Value=serde_json::from_str(&check.doc.metadata["mds1.root"]).map_err(|e|e.to_string())?;
+        assert_eq!(menu["extra"]["slices"]["items"][0]["format"],"webp");
         assert_eq!(check.doc.active_layer().pixels.pixel(16,8),doc.active_layer().pixels.pixel(16,8));
         println!("written {path}");
     }

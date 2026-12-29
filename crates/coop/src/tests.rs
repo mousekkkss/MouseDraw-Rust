@@ -143,9 +143,12 @@ fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc5() {
         assert!(matches!(&message.body, Body::Offer(_,ops)
             if ops.len() == 1 && matches!(ops[0].action,Action::Ink(_))));
         let mut legacy = message.frames(DEFAULT_BUDGET).unwrap().remove(0);
-        assert_eq!(&legacy[..4], b"MDC5");
-        legacy[..4].copy_from_slice(b"MDC4");
-        assert!(Decoder::new(DEFAULT_BUDGET).push(&legacy).is_err());
+        assert_eq!(&legacy[..4], b"MDC6");
+        for old in [b"MDC4",b"MDC5"] {
+            legacy[..4].copy_from_slice(old);
+            let reason=Decoder::new(DEFAULT_BUDGET).push(&legacy).err().unwrap();
+            assert!(reason.contains("版本不兼容"));
+        }
         h.receive(5, wire(message)).unwrap();
         settle(&mut h, &mut sender);
         settle(&mut h, &mut peer);
@@ -503,7 +506,7 @@ fn device_binding_budget_and_frame_boundaries_are_checked_before_install() {
 }
 
 #[test]
-fn legacy_geometry_follows_document_precision_and_cannot_be_read_as_ink4() {
+fn legacy_geometry_follows_document_precision_and_rejects_old_ink_layouts() {
     use mousedraw_ink::Sampling;
     let mut replay = stroke(3, 22.);
     replay.spec.brush = Brush {
@@ -516,9 +519,11 @@ fn legacy_geometry_follows_document_precision_and_cannot_be_read_as_ink4() {
         ..Brush::default()
     };
     replay.points[1].tilt_y = 65_f32.to_radians();
-    let raw = postcard::to_allocvec(&(*b"INK4", &replay.spec)).unwrap();
-    let incompatible = postcard::to_allocvec(&(replay.layer, replay.mask, raw, &replay.points, replay.up)).unwrap();
-    assert!(postcard::from_bytes::<Replay>(&incompatible).is_err());
+    for old in [*b"INK4",*b"INK5"] {
+        let raw = postcard::to_allocvec(&(old, &replay.spec)).unwrap();
+        let incompatible = postcard::to_allocvec(&(replay.layer, replay.mask, raw, &replay.points, replay.up)).unwrap();
+        assert!(postcard::from_bytes::<Replay>(&incompatible).is_err());
+    }
     for (depth, mode) in [(Depth::Eight, Sampling::Classic), (Depth::Sixteen, Sampling::Native)] {
         let original = Document::new(256, 128, depth).unwrap();
         let mut forced = replay.clone();
@@ -591,9 +596,41 @@ fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay() {
         assert!(!s.portable());
         assert!(postcard::to_allocvec(&s).is_err());
         // Send an envelope constructed without invoking Replay::serialize.
-        let inner = postcard::to_allocvec(&(*b"INK5", &s.spec)).unwrap();
+        let inner = postcard::to_allocvec(&(*b"INK6", &s.spec)).unwrap();
         let raw = postcard::to_allocvec(&(s.layer, s.mask, inner, s.points, s.up)).unwrap();
         assert!(postcard::from_bytes::<Replay>(&raw).is_err());
+    }
+}
+
+#[test]
+fn flat_contacts_and_fractional_millisecond_velocity_round_trip_through_both_peers() {
+    use mousedraw_ink::{Contact,Curve};
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let source=Document::new(256,128,depth).unwrap();
+        let mut draw=stroke(9,46.);
+        let mut b=Brush {size:72., flow:0.041, flat_deposit:true, contact:Contact::Legacy,
+            opacity:0.79, hardness:0.45, pressure_size:false,spacing:0.03,..Brush::default()};
+        b.dynamics.velocity_flow=Curve(vec![[0.,0.91],[1.,0.26]]);
+        draw.spec.brush=b;
+        draw.points=(0..68).map(|i|InkPoint::new(54.+3.*(i%26) as f32,48.5,0.68,1+i*732)).collect();
+        draw.up=Some(InkPoint::new(79.5,48.5,0.27,51_313));
+        let expected=fingerprint(&draw.apply(&source).unwrap());
+        let mut build=draw.clone();
+        build.spec.brush.flat_deposit=false;
+        assert_ne!(expected,fingerprint(&build.apply(&source).unwrap()));
+        let mut h=host(source);
+        let mut author=attach(&mut h,7);
+        let mut peer=attach(&mut h,8);
+        ink(&mut author,draw);
+        let message=author.drain().pop().unwrap();
+        assert!(matches!(&message.body,Body::Offer(_,batch)
+            if batch.len()==1 && matches!(batch[0].action,Action::Ink(_))));
+        h.receive(7,wire(message)).unwrap();
+        settle(&mut h,&mut author);
+        settle(&mut h,&mut peer);
+        equal(&h,&author);
+        equal(&h,&peer);
+        assert_eq!(fingerprint(h.doc()),expected);
     }
 }
 

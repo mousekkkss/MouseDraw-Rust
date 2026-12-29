@@ -47,7 +47,7 @@ pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
 pub use pull::Pickup;
-pub use sampling::Sampling;
+pub use sampling::{Contact,Paper,Sampling};
 pub use sequence::{SequenceMode, TipSequence};
 use serde::{Deserialize, Serialize};
 pub use symmetry::Symmetry;
@@ -293,6 +293,13 @@ pub struct Brush {
     /// Segment interpolation and sensor timing, independent of jitter.
     #[serde(default)]
     pub sampling: Sampling,
+    /// Choose exact 16-bit mark response at pen-down. Stored native presets
+    /// lacking this setting retain their original rasterizer.
+    pub contact: Contact,
+    /// Use flow as a per-pixel maximum for the whole stroke.
+    pub flat_deposit: bool,
+    /// Paper pigment limit, independent of the sampled head's alpha.
+    pub paper: Option<Paper>,
     pub hue_jitter: f32,
     pub saturation_jitter: f32,
     pub value_jitter: f32,
@@ -401,6 +408,9 @@ impl Default for Brush {
             flow_jitter: 0.0,
             classic_random: false,
             sampling: Sampling::Native,
+            contact: Contact::Standard,
+            flat_deposit: false,
+            paper: None,
             hue_jitter: 0.0,
             saturation_jitter: 0.0,
             value_jitter: 0.0,
@@ -457,7 +467,7 @@ impl Brush {
     /// layer pixels. Do not use this for a contact whose prefix may be redrawn
     /// at lift, or whose first orientation can change after the next sample.
     pub fn stable_transfer(&self) -> bool {
-        (!self.controls.opacity.is_empty() || !self.controls.flow.is_empty())
+        (self.dynamic_ceiling() || !self.controls.flow.is_empty())
             && !self.needs_length()
             && !self.uses_liquid()
             && self.paint_mode == PaintMode::default()
@@ -588,6 +598,7 @@ impl Brush {
             stabilization,
             smudge_strength: 0.55,
             sampling: Sampling::Legacy,
+            contact: Contact::Legacy,
             ..Self::default()
         }
     }
@@ -637,6 +648,10 @@ impl Brush {
         self.pressure_size |= !self.dynamics.size.0.is_empty();
         self.pressure_opacity |= !self.dynamics.flow.0.is_empty();
         self.texture_strength = fraction(self.texture_strength);
+        if let Some(paper)=&mut self.paper {
+            paper.depth=fraction(paper.depth);
+            paper.stretch=finite(paper.stretch,1.).clamp(0.1,24.);
+        }
         self.texture_scale = finite(self.texture_scale, 1.0).clamp(1.0 / 512.0, 256.0);
         self.texture_angle = finite(self.texture_angle, 0.0).rem_euclid(std::f32::consts::TAU);
         self.grain = fraction(self.grain);

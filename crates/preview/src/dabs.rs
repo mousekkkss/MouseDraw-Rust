@@ -63,6 +63,7 @@ struct Feedback {
     dual: f32,
     dual_mode: u32,
     paper: [f32; 4],
+    contact_flags:u32,
     batch: Batch,
     split: u32,
     slot: AtomicUsize,
@@ -358,13 +359,18 @@ impl Feedback {
             .texture
             .as_ref()
             .filter(|_| brush.texture_strength > 0.);
-        let scale = brush.texture_scale.clamp(1. / 512., 256.);
-        let paper = source.map_or([0.; 4], |tex| {
-            let (s, c) = brush.texture_angle.sin_cos();
-            let dx = 1. / (tex.width() as f32 * scale);
-            let dy = 1. / (tex.height() as f32 * scale);
-            [c * dx, s * dx, -s * dy, c * dy]
-        });
+        let (paper,scale)=source.map_or(([0.;4],1.),|tex|brush.paper_projection(tex));
+        let fine=match brush.contact {
+            mousedraw_ink::Contact::Standard=>false,
+            mousedraw_ink::Contact::Fine=>true,
+            mousedraw_ink::Contact::Legacy=>doc.depth==mousedraw_canvas::Depth::Sixteen &&
+                brush.sampling!=mousedraw_ink::Sampling::Classic,
+        };
+        // Low bit selects analytic soft contacts. The other bits encode the
+        // optional material depth plus one, reserving zero for normal texture.
+        let material=brush.paper.filter(|_|source.is_some())
+            .map_or(0,|p|1+(p.depth.clamp(0.,1.)*65535.).round() as u32);
+        let contact_flags=(material<<1)|u32::from(fine);
         let mut prepare = Prepare {
             tool: spec.tool,
             brush,
@@ -376,7 +382,7 @@ impl Feedback {
         let mut area = Rect::NOTHING;
         let mut batch = Batch::default();
         let continuous = liquid && brush.continuous(spec.tool);
-        let dynamic = spec.tool != Tool::Smudge && !brush.controls.opacity.is_empty();
+        let dynamic = spec.tool != Tool::Smudge && brush.dynamic_ceiling();
         if spec.tool == Tool::Smudge {
             area = prepare.smear(&mut batch, confirmed, pending, predicted)?;
         } else if continuous {
@@ -430,6 +436,7 @@ impl Feedback {
             dual: brush.dual.as_ref().map_or(0., |v| v.strength.clamp(0., 1.)),
             dual_mode: brush.dual.as_ref().map_or(0, |v| v.mode as u32),
             paper,
+            contact_flags,
             batch,
             split,
             slot: AtomicUsize::new(usize::MAX),

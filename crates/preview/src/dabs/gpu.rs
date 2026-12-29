@@ -720,7 +720,8 @@ impl CallbackTrait for Feedback {
             ],
             crop: substrate.map_or([0.; 4], |s| s.crop.map(|v| v as f32)),
             base: substrate.map_or([0.; 4], |s| s.base),
-            effect: substrate.map_or([0; 4], |s| [s.mode, s.bits, s.stride, 0]),
+            effect: substrate.map_or([0,0,0,self.contact_flags],
+                |s| [s.mode, s.bits, s.stride,self.contact_flags]),
         };
         queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&slot.vertices, 0, bytes);

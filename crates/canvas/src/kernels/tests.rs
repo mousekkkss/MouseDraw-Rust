@@ -8,7 +8,7 @@ fn engines()->Vec<Engine>{
         candidates.push(Engine::Avx2);
     }
     #[cfg(target_arch="aarch64")]
-    candidates.push(Engine::Neon);
+    candidates.extend([Engine::Neon,Engine::NeonWide]);
     candidates
 }
 
@@ -84,4 +84,20 @@ fn unaligned_tails_and_guards(){
 #[should_panic]
 fn reject_short_source_before_writing(){
     Engine::native().coverage(&[1;15],&[1;16],&mut [1;16],Coverage::Union);
+}
+#[test]
+fn layer_over_opaque_matches_for_all_alpha_values_offsets_and_tails(){
+    let fore=(0..=u16::MAX).map(|v|[v.rotate_right(4),v.wrapping_mul(19),!v,v]).collect::<Vec<_>>();
+    let bg=(0..=u16::MAX).map(|v|[v.wrapping_mul(3367),!v,v.rotate_left(6),65535]).collect::<Vec<_>>();
+    let expected=fore.iter().zip(&bg).map(|(&s,&[r,g,b,_])|pixel(s,[r,g,b])).collect::<Vec<_>>();
+    for engine in engines(){
+        for (start,count)in [(0,65536),(1,65535),(2,17),(7,128),(11,5),(1,1),(11,0)]{
+            let mut out=bg.clone();
+            let span=start..start+count;
+            engine.over(&mut out[span.clone()],&fore[span.clone()]);
+            assert_eq!(out[span.clone()],expected[span]);
+            assert_eq!(out[..start],bg[..start]);
+            assert_eq!(out[start+count..],bg[start+count..]);
+        }
+    }
 }

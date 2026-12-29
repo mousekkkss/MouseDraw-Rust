@@ -19,7 +19,7 @@ pub(super) fn global(key:&[u8;4])->bool{
     matches!(key,b"lnkD"|b"lnk2"|b"lnk3"|b"PatS"|b"Patt"|b"Pat2"|b"Pat3"|b"Txt2"|b"FMsk")
 }
 pub(super) fn resource(id:u16)->bool{
-    matches!(id,1007|1025|1032|1037|1049|1050|1053|1065|1077|2000..=2999)
+    matches!(id,1007|1025|1032|1037|1049|1050|1053|1065|1077|1092|1097|2000..=2999)
 }
 pub(super) type Block=([u8;4],Vec<u8>);
 pub(super) fn keep<R:Read+Seek>(r:&mut Input<R>,key:[u8;4],list:&mut Vec<Block>,b:&mut Budget<'_>)->Res<()>{

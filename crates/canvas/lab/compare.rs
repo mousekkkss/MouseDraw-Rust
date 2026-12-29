@@ -12,10 +12,13 @@ type PaperFn=unsafe extern "C" fn(*mut u16,*const u16,i32);
 type FilterFn=unsafe extern "C" fn(*const u16,*mut u16,*mut u32,i32,i32,i32);
 unsafe extern "C" {
     fn cpp_mask(a:*const u16,b:*const u16,out:*mut u16,n:i32);
+    fn cpp_over(dst:*mut u16,src:*const u16,n:i32);
     fn cpp_paper(rgba:*mut u16,rgb:*const u16,pixels:i32);
     fn cpp_filter(src:*const u16,dst:*mut u16,tmp:*mut u32,w:i32,h:i32,sharp:i32);
     #[cfg(lab_spmd)]
     fn spmd_mask(a:*const u16,b:*const u16,out:*mut u16,n:i32);
+    #[cfg(lab_spmd)]
+    fn spmd_over(dst:*mut u16,src:*const u16,n:i32);
     #[cfg(lab_spmd)]
     fn spmd_paper(rgba:*mut u16,rgb:*const u16,pixels:i32);
     #[cfg(lab_spmd)]
@@ -28,7 +31,7 @@ const BG:[u16;3]=[54781,1245,41630];
 #[derive(Clone,Copy)]
 enum Method{
     Rust(Engine),
-    Extern(&'static str,MaskFn,PaperFn,FilterFn),
+    Extern(&'static str,MaskFn,PaperFn,PaperFn,FilterFn),
     #[cfg(lab_full)]
     Halide,
 }
@@ -42,9 +45,9 @@ impl Method{
                 list.push(Self::Rust(Engine::native()));
             }
         }
-        list.push(Self::Extern("Clang-SIMD",cpp_mask,cpp_paper,cpp_filter));
+        list.push(Self::Extern("Clang-SIMD",cpp_mask,cpp_paper,cpp_over,cpp_filter));
         #[cfg(lab_spmd)]
-        list.push(Self::Extern("ISPC",spmd_mask,spmd_paper,spmd_filter));
+        list.push(Self::Extern("ISPC",spmd_mask,spmd_paper,spmd_over,spmd_filter));
         #[cfg(lab_full)]
         if filter{list.push(Self::Halide);}
         list
@@ -74,7 +77,18 @@ impl Method{
         match self{
             Self::Rust(e)=>e.paper(out,BG),
             // SAFETY: n complete interleaved pixels, plus three read-only background channels.
-            Self::Extern(_,_,f,_)=>unsafe{f(out.as_mut_ptr().cast(),BG.as_ptr(),n)},
+            Self::Extern(_,_,f,_,_)=>unsafe{f(out.as_mut_ptr().cast(),BG.as_ptr(),n)},
+            #[cfg(lab_full)]
+            Self::Halide=>unreachable!(),
+        }
+    }
+    fn over(self,out:&mut[Pixel],src:&[Pixel]){
+        let n=i32::try_from(out.len()).unwrap();
+        assert_eq!(src.len(),out.len()); assert!(n<=i32::MAX/4);
+        match self{
+            Self::Rust(e)=>e.over(out,src),
+            // SAFETY: each span contains n complete pixels, independent buffers.
+            Self::Extern(_,_,_,f,_)=>unsafe{f(out.as_mut_ptr().cast(),src.as_ptr().cast(),n)},
             #[cfg(lab_full)]
             Self::Halide=>unreachable!(),
         }
@@ -85,7 +99,7 @@ impl Method{
         match self{
             Self::Rust(_)=>filter::apply(src,out,tmp,w,h,sharp),
             // SAFETY: nonempty dense spans of w*h values and five scratch rows.
-            Self::Extern(_,_,_,f)=>unsafe{f(src.as_ptr(),out.as_mut_ptr(),tmp.as_mut_ptr(),w as i32,h as i32,i32::from(sharp))},
+            Self::Extern(_,_,_,_,f)=>unsafe{f(src.as_ptr(),out.as_mut_ptr(),tmp.as_mut_ptr(),w as i32,h as i32,i32::from(sharp))},
             #[cfg(lab_full)]
             Self::Halide=>{
                 // SAFETY: the AOT wrapper borrows these dense buffers for this call only.
@@ -140,7 +154,10 @@ fn check_corners(){
 }
 
 fn measure<T:Eq+std::fmt::Debug+Copy>(label:&str,w:usize,h:usize,initial:&[T],filter:bool,mut call:impl FnMut(Method,&mut[T])){
-    let methods=Method::all(filter);
+    #[allow(unused_mut)]
+    let mut methods=Method::all(filter);
+    #[cfg(target_arch="aarch64")]
+    if label.starts_with("paper"){methods.push(Method::Rust(Engine::NeonWide));}
     let mut reference=initial.to_vec();
     call(methods[0],&mut reference);
     let mut out=initial.to_vec();
@@ -179,8 +196,11 @@ fn main(){
         let blank=vec![0u16;n];
         measure("intersection",w,h,&blank,false,|m,dst|m.mask(a,b,dst));
         let mut rgba:Vec<_>=input.chunks_exact(4).map(|p|[p[0],p[1],p[2],p[3]]).collect();
+        let opaque=rgba.iter().map(|&[r,g,b,_]|[g,b,r,65535]).collect::<Vec<_>>();
+        measure("over",w,h,&opaque,false,|m,dst|m.over(dst,&rgba));
         measure("paper",w,h,&rgba,false,|m,dst|m.paper(dst));
         for (i,p) in rgba.iter_mut().enumerate(){if i%128>7{*p=[0;4];}}
+        measure("over-sparse",w,h,&opaque,false,|m,dst|m.over(dst,&rgba));
         measure("paper-sparse",w,h,&rgba,false,|m,dst|m.paper(dst));
         let mut rows=vec![0u32;w*5];
         for (sharp,name) in [(false,"binomial5"),(true,"sharpen5")]{

@@ -70,7 +70,7 @@ pub(super) fn consume(d:&mut Document){
     for key in [DISPLAY,EARLY,IDS]{d.assets.remove(key);}
 }
 
-fn parse(text:&str,b:&Budget<'_>,limit:usize)->Res<Value>{
+pub(super) fn parse(text:&str,b:&Budget<'_>,limit:usize)->Res<Value>{
     if text.len()>limit{return Err(LIMIT.into());}
     let (mut quoted,mut escape,mut nodes)=(false,false,1usize);
     for c in text.bytes(){
@@ -88,7 +88,7 @@ fn list(doc:&Document,b:&Budget<'_>)->Res<Vec<Value>>{
     if items.len()>56||items.iter().any(|v|!v.is_object()){return Err(INVALID.into());}
     Ok(items)
 }
-fn root(doc:&Document,b:&Budget<'_>)->Res<Value>{
+pub(super) fn root(doc:&Document,b:&Budget<'_>)->Res<Value>{
     let value=match doc.metadata.get(ROOT){
         Some(text)=>parse(text,b,16<<20)?,None=>json!({}),
     };

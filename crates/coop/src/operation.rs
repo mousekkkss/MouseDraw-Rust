@@ -4,7 +4,7 @@ use mousedraw_canvas::{Editor, InkPoint, MAX_SIDE, StrokeSpec};
 const MAX_POINTS: usize = 65536;
 const MAX_SPEC: usize = 64 << 10;
 // Also guard non-framed Replay payloads used in in-memory transports.
-const SPEC_LAYOUT: [u8; 4] = *b"INK5";
+const SPEC_LAYOUT: [u8; 4] = *b"INK6";
 
 fn read_points<'de, D: serde::Deserializer<'de>>(
     d: D,

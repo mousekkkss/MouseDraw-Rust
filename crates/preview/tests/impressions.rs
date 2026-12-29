@@ -376,6 +376,46 @@ fn twenty_nine_ink_modes_match_the_authoritative_deposit() {
 
 #[test]
 #[ignore = "requires a GPU or the CI Vulkan software adapter"]
+fn translucent_material_and_low_flow_obey_the_peak_after_partial_confirmation() {
+    use mousedraw_ink::{Contact,Paper};
+    let mut gpu=pollster::block_on(TestGpu::new());
+    let b=Brush {
+        size:48.,spacing:0.125,hardness:0.34,opacity:0.79,
+        pressure_size:false,pressure_opacity:true,flow:0.35,
+        flat_deposit:true,contact:Contact::Fine,
+        texture:Texture::new(2,2,vec![65535,18752,1021,35431]),
+        texture_strength:1.,texture_scale:0.1,texture_angle:0.37,
+        paper:Some(Paper{depth:0.62,stretch:1.3}),..Brush::default()
+    };
+    compare(&mut gpu,b.clone());
+    let mut spec=spec(b);
+    spec.color=[65535;4];
+    let doc=blank();
+    let mut editor=Editor::new(doc.clone());
+    assert!(editor.begin(spec.clone()));
+    let mut marks=Vec::new();
+    for (i,(x,p)) in [(25.5,0.5),(31.5,1.),(37.5,0.33),(31.5,0.8),(25.5,0.1)].into_iter().enumerate() {
+        marks.extend(editor.push(InkPoint::new(x,28.5,p,1+i as u64*882)));
+    }
+    assert_eq!(marks.len(),5);
+    for split in [0,1,3,4] {
+        let (confirmed,pending)=marks.split_at(split);
+        let frame=gpu.draw(|p|{
+            paint_dabs(p,&spec,&doc,VIEW,&[],confirmed,&[]);
+            paint_dabs(p,&spec,&doc,VIEW,confirmed,pending,&[]);
+        });
+        for y in 0..N { for x in 0..N {
+            let alpha=editor.doc().active_layer().pixels.pixel(x,y)[3];
+            let expected=((u32::from(alpha)+128)/257) as u8;
+            let pixel=frame[(y*N+x) as usize];
+            assert!(pixel.iter().all(|v|v.abs_diff(expected)<=2),
+                "material at ({x},{y}) split {split} expected {expected}, observed {pixel:?}");
+        }}
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn dynamic_opacity_accumulates_only_the_peak_across_an_acknowledgement() {
     use mousedraw_ink::{Driver, InputSource};
     let mut gpu = pollster::block_on(TestGpu::new());

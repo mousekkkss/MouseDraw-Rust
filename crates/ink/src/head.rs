@@ -11,12 +11,20 @@ pub(crate) struct Head<'a> {
     grain: f32,
     seed: u32,
     depth: f32,
+    fine: bool,
 }
 
 impl<'a> Head<'a> {
     pub fn new(brush: &'a Brush, mark: Mark, reference: bool, arm: Arm, size: [u32; 2]) -> Self {
         let dab = mark.dab;
-        let primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index), arm, size);
+        let mut primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index), arm, size);
+        let fine=brush.contact==crate::Contact::Fine;
+        if fine && primary.shape==TipShape::Round && primary.hardness<0.995 {
+            primary.hardness=primary.hardness.min(0.98);
+            primary.inner_sq=primary.hardness*primary.hardness;
+            primary.outer_sq=1.;
+            primary.analytic=true;
+        }
         let secondary = brush
             .dual
             .as_ref()
@@ -49,20 +57,14 @@ impl<'a> Head<'a> {
             .as_ref()
             .filter(|_| dab.texture > 0.0)
             .map(|tex| {
-                let (s, c) = brush.texture_angle.sin_cos();
-                let view = tex.view(brush.texture_scale);
+                let ([u0,u1,v0,v1],scale)=brush.paper_projection(tex);
+                let view = tex.view(scale);
                 Paper {
                     view,
                     address: view.repeat_mode(reference),
-                    u: [
-                        c / (tex.width() as f32 * brush.texture_scale),
-                        s / (tex.width() as f32 * brush.texture_scale),
-                    ],
-                    v: [
-                        -s / (tex.height() as f32 * brush.texture_scale),
-                        c / (tex.height() as f32 * brush.texture_scale),
-                    ],
+                    u:[u0,u1],v:[v0,v1],
                     strength: dab.texture,
+                    depth:brush.paper.map(|p|p.depth),
                 }
             });
         Self {
@@ -73,6 +75,7 @@ impl<'a> Head<'a> {
             grain: brush.grain,
             seed: mark.seed as u32 ^ (mark.seed >> 32) as u32,
             depth: dab.depth,
+            fine,
         }
     }
 
@@ -131,6 +134,7 @@ impl<'a> Head<'a> {
     pub fn circle(&self, flow: f32) -> Option<Circle> {
         let p = &self.primary;
         if self.contour.is_some()
+            || p.analytic
             || self.secondary.is_some()
             || self.paper.is_some()
             || self.grain != 0.0
@@ -213,6 +217,11 @@ impl<'a> Head<'a> {
     }
 
     #[inline]
+    pub fn paper_limit(&self,x:f32,y:f32)->f32 {
+        self.paper.as_ref().map_or(1.,|paper|paper.factor(x,y))
+    }
+
+    #[inline]
     pub fn coverage(&self, x: f32, y: f32) -> f32 {
         if let Some(contour) = &self.contour {
             return contour.coverage(x, y);
@@ -222,16 +231,19 @@ impl<'a> Head<'a> {
             return 0.0;
         }
         if self.depth > 0.0 {
-            c *= 1.0 - self.depth * (1.0 - c);
+            if self.fine {
+                c=(c-self.depth*self.primary.area).max(0.)/(1.-self.depth).max(0.04);
+                if c<=0. {return 0.;}
+            } else {
+                c *= 1.0 - self.depth * (1.0 - c);
+            }
         }
         if let Some((second, amount, mode)) = &self.secondary {
             let constrained = mode.combine(c, second.coverage(x, y));
             c = c * (1.0 - amount) + constrained * amount;
         }
-        if let Some(paper) = &self.paper {
-            let u = x * paper.u[0] + y * paper.u[1];
-            let v = x * paper.v[0] + y * paper.v[1];
-            c *= 1.0 - paper.strength * (1.0 - paper.view.sample(u, v, paper.address));
+        if let Some(paper) = &self.paper && paper.depth.is_none() {
+            c*=paper.factor(x,y);
         }
         if self.grain > 0.0 {
             // Document coordinates keep the grain fixed across zoom and tiles.
@@ -252,6 +264,20 @@ struct Paper<'a> {
     u: [f32; 2],
     v: [f32; 2],
     strength: f32,
+    depth:Option<f32>,
+}
+
+impl Paper<'_> {
+    #[inline]
+    fn factor(&self,x:f32,y:f32)->f32 {
+        let u=x*self.u[0]+y*self.u[1];
+        let v=x*self.v[0]+y*self.v[1];
+        let mut sample=self.view.sample(u,v,self.address);
+        if let Some(depth)=self.depth {
+            sample=((sample-depth*0.23)/(1.-depth*0.57).max(0.15)).clamp(0.,1.);
+        }
+        1.-self.strength*(1.-sample)
+    }
 }
 
 /// Intersect both rotated bands at a scanline before allocating any
@@ -363,6 +389,7 @@ impl CircleRow<'_> {
 }
 
 struct Footprint<'a> {
+    analytic:bool,
     reflected: bool,
     shape: TipShape,
     tip: Option<View<'a>>,
@@ -403,6 +430,7 @@ impl<'a> Footprint<'a> {
         let ry = b.max(0.5);
         let fringe = 0.5 / rx.min(ry);
         Self {
+            analytic:false,
             reflected: arm.reflected(),
             shape,
             tip: view,
@@ -457,6 +485,15 @@ impl<'a> Footprint<'a> {
                     return 0.0;
                 }
                 let d = d2.sqrt();
+                if self.analytic {
+                    let t=(d-self.hardness)/(1.-self.hardness);
+                    let weight=if t<0.48 {
+                        1.-t*(124./(255.*0.48))
+                    } else {
+                        (1.-t)*(131./(255.*0.52))
+                    };
+                    return self.area*weight;
+                }
                 let half = if self.inv_x == self.inv_y {
                     0.5 * self.inv_x
                 } else {

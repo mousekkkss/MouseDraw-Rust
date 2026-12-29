@@ -166,7 +166,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
     }
     Ok(out)
 }
-fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],extras:&spot::Catalog<'_>,catalog:Option<&comps::Encoded>,styles:&styles::Plan,paths:&vector::catalog::Directory)->Res<()>{
+fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],extras:&spot::Catalog<'_>,catalog:Option<&comps::Encoded>,styles:&styles::Plan,paths:&vector::catalog::Directory,layout:&layout::Plan)->Res<()>{
     let dpi=(f64::from(doc.dpi)*65536.).round().clamp(1.,u32::MAX as f64) as u32;
     let mut data=Vec::with_capacity(16);
     for _ in 0..2{
@@ -185,6 +185,7 @@ fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],ext
         if !icc.is_empty(){w.resource(1039,icc)?;}
     }
     extras.resources(w)?;
+    layout.resources(w)?;
     if let Some(c)=catalog{w.resource(1065,&c.resource)?;}
     styles.resources(w)?;
     paths.resources(w)?;
@@ -193,6 +194,7 @@ fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],ext
             if matches!(id,1037|1049)&&styles.light.is_some(){continue;}
             if matches!(id,1007|1053|1077)&&!extras.planes.is_empty(){continue;}
             if paths.replaces(id){continue;}
+            if layout.replaces(id){continue;}
             if id==1065&&(catalog.is_some()||doc.metadata.contains_key("psd.comps.decoded")){continue;}
             w.resource(id,data)?;
         }
@@ -372,7 +374,7 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
     }
     Ok(())
 }
-fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],h:Header,b:&mut Budget<'_>,embedded:&placed::Export,styles:&styles::Plan,paths:&vector::catalog::Directory)->Res<()>{
+fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],h:Header,b:&mut Budget<'_>,embedded:&placed::Export,styles:&styles::Plan,paths:&vector::catalog::Directory,layout:&layout::Plan)->Res<()>{
     w.section(h.long(),1,|w|{
         let deep=h.depth==Depth::Sixteen;
         if deep{
@@ -394,6 +396,7 @@ fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],
         embedded.write(w,h,b)?;
         styles.patterns(w,doc,b)?;
         paths.tags(w,h)?;
+        layout.tags(w,h)?;
         let original_links=parts.iter().flat_map(|p|&p.tags).any(|k|
             matches!(extra::tag(k).as_ref(),Some(b"SoLd"|b"PlLd"|b"plLd"|b"SoLE")));
         for label in extra::keys(doc.metadata.get(extra::TAGS)){
@@ -422,6 +425,8 @@ pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:
     let mut styles=styles::Plan::default();
     let mut parts=plan(doc,h,&mut b,&mut catalog,&mut embedded,&mut styles)?;
     let paths=vector::catalog::Directory::plan(doc,&mut b)?;
+    let ids=parts.iter().filter_map(|p|p.layer.map(|l|(l.id,p.id))).collect();
+    let layout=layout::Plan::prepare(doc,&ids,&mut b)?;
     let mut w=Output::new(output)?;
     w.put(SIGNATURE)?;
     w.u16(if h.long(){2}else{1})?;
@@ -432,11 +437,11 @@ pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:
     w.u16(if h.stride()==2{16}else{8})?;
     w.u16(3)?;
     w.u32(0)?;
-    w.section(false,1,|w|resources(w,doc,&parts,&extras,catalog.as_ref(),&styles,&paths))?;
-    directory(&mut w,doc,&mut parts,h,&mut b,&embedded,&styles,&paths)?;
+    w.section(false,1,|w|resources(w,doc,&parts,&extras,catalog.as_ref(),&styles,&paths,&layout))?;
+    directory(&mut w,doc,&mut parts,h,&mut b,&embedded,&styles,&paths,&layout)?;
     // All tagged blocks and temporary embedded PSBs are on disk. Their
     // allocations must not reduce the compatibility image's working space.
-    drop((parts,catalog,embedded,styles,paths));
+    drop((parts,catalog,embedded,styles,paths,layout,ids));
     b.free=available;
     merged::encode(&mut w,doc,h,&extras.planes,&mut b)?;
     ctx.checkpoint()?;

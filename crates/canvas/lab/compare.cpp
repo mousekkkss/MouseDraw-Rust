@@ -79,3 +79,21 @@ extern "C" void cpp_filter(const H *__restrict src,H *__restrict out,U *__restri
         }
     }
 }
+extern "C" void cpp_over(H *__restrict below,const H *__restrict above,int pixels) {
+    Wide opaque{};
+    for(int c=3;c<N;c+=4) opaque[c]=65535;
+    int i=0;
+    for(;i+N/4<=pixels;i+=N/4){
+        auto v=read16(above+4*i);
+        Wide alpha{};
+        for(int c=0;c<N;++c) alpha[c]=v[c|3];
+        auto bg=read16(below+4*i);
+        put16(below+4*i,norm(v*alpha+bg*(65535u-alpha))|opaque);
+    }
+    for(;i<pixels;i++){
+        auto p=above+4*i;
+        H* d=below+4*i;
+        U a=p[3];
+        for(int c=0;c<3;c++) d[c]=(p[c]*a+d[c]*(65535u-a)+32767u)/65535u;
+    }
+}

@@ -41,6 +41,16 @@ PSD、PSB 的附加通道进入工作台通道面板。通道名称、顺序、�
 
 库调用方可以用 `read_editable` 获取工作台可编辑目录，或用 `read` 保留独立的 `interchange.channels` 索引。打开旧 MDS 2 时，仅在内存中接入旧的 Photoshop 通道，像素页继续共享。编号冲突时分配空闲编号。缺失、重复或绑定了其他用途的像素面时整个迁移停止，保留旧索引并提示。打开不会回写原件。独立验证对照 [psd-tools 图像资源结构](https://github.com/psd-tools/psd-tools/blob/main/src/psd_tools/psd/image_resources.py) 和 [ag-psd 通道显示约定](https://github.com/Agamnentzar/ag-psd/blob/master/src/imageResources.ts)。
 
+### 参考线、网格和网页切片
+
+分层读取 PSD 或 PSB 时，参考线、网格和网页切片进入工程的布局面板。横竖参考线和网格最小间距使用资源 1032，单位为 1/32 像素。1092 记录线色，1097 记录名称标识。若两个位置表不一致，以 1032 为准。斜线、原点、标尺单位、细分数量和锁定状态另存于 `mDgu`，其他编辑器只能看到标准记录覆盖的部分。
+
+资源 1050 支持读取版本 6、7 和 8，写出版本 6。图像切片和无图像切片保留名称、矩形、关联图层、背景色、链接、目标、替代文字、消息和单元格文字。链接和单元格内容仅是文本，导入时不发起访问。图层编号缺失或重复时，切片保留矩形并提示解除关联。自动区域从手动矩形间的空白重新计算，最多写出 512 个手动区域和 4096 个自动区域。多组同类资源仅读取第一组并提醒保留原件。
+
+`mDsl` 保存切片原有标识、格式、缩放、品质、可见性与锁定状态。两种布局附加记录各限 1 MiB，按文档尺寸、相关标准资源与自身内容校验。外部软件改过标准记录时，导入优先采用新几何与属性。若附加信息已被移除，图像切片默认导出 PNG。自定义 HTML 标记、对齐模式及多套独立自动区域不保证往返，建议同时保留 MDS 原稿。
+
+记录结构可参阅 [Adobe 文件格式说明](https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/)、[ag-psd 图像资源](https://github.com/Agamnentzar/ag-psd/blob/master/src/imageResources.ts) 和 [psd-tools 图像资源](https://github.com/psd-tools/psd-tools/blob/main/src/psd_tools/psd/image_resources.py)。
+
 ### 大幅 PSD 和 PSB 的资源使用
 
 分层打开时优先读原始通道，保留完全透明像素下的 RGB。普通层没有附加 Alpha 通道时无需读取兼容合成图。有附加通道时，未压缩或 PackBits 数据可以按偏移定位，ZIP 仍需顺序解压。PackBits 空行经字节和长度核对后可以跳过，其他分包方式仍逐行验证。纸张只有在全部真实通道和纸张记录相符时才使用单色表示。其他软件在纸张层上作画后，该层会按普通图层打开。

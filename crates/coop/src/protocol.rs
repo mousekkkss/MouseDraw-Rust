@@ -2,9 +2,9 @@ use super::*;
 use crate::operation::{Commit, Proposal};
 use delta::{Delta, Summary};
 
-// Multi-source size, flow and opacity add positional fields to postcard.
-// Refuse earlier frame layouts before decoding any business message.
-const MAGIC: [u8; 4] = *b"MDC5";
+// Fine contacts, material ceilings and flat deposition affect the positional
+// postcard layout. Reject other versions even on the initial hello.
+const MAGIC: [u8; 4] = *b"MDC6";
 const HEADER: usize = 16;
 /// Leaves a byte for application multiplexing even on a 4 MiB transport.
 pub const MAX_FRAME: usize = (4 << 20) - 1;
@@ -216,8 +216,13 @@ impl Decoder {
         result
     }
     fn accept(&mut self, frame: &[u8]) -> Result<Option<Message>> {
-        if frame.len() <= HEADER || frame.len() > MAX_FRAME || frame[..4] != MAGIC {
+        if frame.len() <= HEADER || frame.len() > MAX_FRAME {
             return Err(INVALID.into());
+        }
+        if frame[..4] != MAGIC {
+            return Err(if frame.starts_with(b"MDC") {
+                "协作协议版本不兼容，请两端更新为相同版本后重新连接".into()
+            } else { INVALID.into() });
         }
         let word = |i: usize| u32::from_le_bytes(frame[i..i + 4].try_into().unwrap());
         let target = word(4) as usize;

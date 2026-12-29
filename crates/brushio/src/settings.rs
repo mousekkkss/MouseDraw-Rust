@@ -4,7 +4,7 @@ use mousedraw_ink::{
     Brush, Curve, DualMode, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
     TipShape,
 };
-use mousedraw_ink::{Driver, InputSource, Sampling};
+use mousedraw_ink::{Contact, Driver, InputSource, Paper, Sampling};
 use serde_json::Value;
 use std::f32::consts::PI;
 
@@ -187,6 +187,8 @@ pub(crate) fn painter(
         size: paint.size,
         opacity: paint.opacity,
         flow: paint.flow,
+        flat_deposit:n(head,"style",0.)==1.,
+        contact:Contact::Legacy,
         hardness: 1.0 - unit(head, "softness", 0.0),
         spacing: n(head, "spacing", 0.09),
         stabilization: unit(stroke, "lazy-stroke", 0.0),
@@ -275,6 +277,11 @@ pub(crate) fn painter(
     brush.texture = lookup(paper_ref, Use::Paper, flag(texture, "invert"), budget)?;
     if brush.texture.is_some() {
         brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
+        brush.paper=Some(Paper{depth:unit(texture,"pressure",0.5),stretch:n(texture,"stretch",1.)});
+        if n(texture,"style",0.)!=0. || flag(texture,"scale-size") || unit(jitter,"texture-angle",0.)>0.
+            || unit(jitter,"texture-scale",0.)>0. || unit(jitter,"texture-position",0.)>0. {
+            preset.warn("随笔尖变形或随机变化的纸纹暂按固定纸面计算");
+        }
     } else if !paper_ref.is_empty() {
         if paper.is_empty()
             && matches!(
@@ -421,6 +428,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     preset.group = title(text(raw, "category"));
     let mut b = Brush {
         size: n(raw, "size", 15.0).clamp(1., 1200.),
+        contact: Contact::Legacy,
         opacity: unit(raw, "opacity", 1.0),
         flow: unit(raw, "flow", 1.0).max(0.001),
         hardness: unit(raw, "hardness", 1.0),
@@ -496,6 +504,17 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         }
     }
     if flag(painter, "enabled") {
+        b.flat_deposit=text(painter,"deposit")=="flat";
+        let per_tip=flag(advanced,"enabled") && flag(tex,"enabled")
+            && (flag(tex,"perTip") || controls(&tex["depth"],0.).iter()
+                .any(|v|v.source!=InputSource::Off||v.jitter>0.));
+        if b.texture.is_some() && !flag(painter,"fill") && !per_tip {
+            b.paper=Some(Paper{depth:unit(raw,"textureDepth",0.5),stretch:n(raw,"paperStretch",1.)});
+            if matches!(text(painter,"mapping"),"rotate"|"warp") || flag(painter,"relative")
+                || ["textureAngle","textureOffset","textureScale"].iter().any(|k|unit(painter,k,0.)>0.) {
+                preset.warn("随笔尖变形或随机变化的纸纹暂按固定纸面计算");
+            }
+        }
         b.profile_span = n(painter, "profileSpan", 0.0);
         b.rotation = n(painter, "rotation", 0.0);
         b.tilt_offset = n(painter, "tiltOffset", 0.0);

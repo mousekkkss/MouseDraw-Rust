@@ -9,7 +9,7 @@ struct Params {
     mask: vec4f,        // Active target dimensions, physical scale, dynamic opacity
     crop: vec4f,        // Confirmed crop origin in the document, extent in texels
     base: vec4f,        // Paper RGB and active layer gain
-    effect: vec4u,      // Tool, substrate flags, crop stride, reserved
+    effect: vec4u,      // Tool, substrate flags, crop stride, contact flags
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(1) @binding(0) var primary_map: texture_2d<u32>;
@@ -87,7 +87,7 @@ fn sample_plane(t:texture_2d<u32>, uv:vec2f, tiled:bool) -> vec4f {
     return mix(top,bottom,f.y);
 }
 
-fn footprint(p:vec2f, shape:f32, box_:vec4f, style:vec4f, t:texture_2d<u32>) -> vec4f {
+fn footprint(p:vec2f, shape:f32, box_:vec4f, style:vec4f, t:texture_2d<u32>, fine:bool) -> vec4f {
     let delta = p-box_.xy;
     let inv = vec2f(1.0)/box_.zw;
     let local = vec2f(dot(delta,style.xy),dot(delta,vec2f(-style.y,style.x))) * inv;
@@ -97,6 +97,12 @@ fn footprint(p:vec2f, shape:f32, box_:vec4f, style:vec4f, t:texture_2d<u32>) -> 
     var edge = half_width*select(inv.y,inv.x,q.x>q.y);
     if shape==0.0 {
         dist=length(q);
+        if fine && style.z<0.995 {
+            let start=min(style.z,0.98);
+            let k=clamp((dist-start)/(1.0-start),0.0,1.0);
+            let soft=select((1.0-k)*(131.0/(255.0*0.52)),1.0-k*(124.0/(255.0*0.48)),k<0.48);
+            return vec4f(0.0,0.0,0.0,style.w*soft);
+        }
         edge=half_width*length(q*inv)/max(dist,1.0e-8);
     } else if shape==2.0 {
         dist=q.x+q.y;
@@ -136,21 +142,35 @@ fn grain(p:vec2f) -> f32 {
     return f32(bits>>8u)/16777216.0;
 }
 
+fn paper_gain(p:vec2f,strength:f32) -> f32 {
+    let uv=vec2f(dot(p,params.pattern.xy),dot(p,params.pattern.zw));
+    var paper=sample_plane(pattern_map,uv,true).a;
+    let encoded=params.effect.w>>1u;
+    if encoded!=0u {
+        let depth=f32(encoded-1u)/65535.0;
+        paper=clamp((paper-depth*0.23)/max(0.15,1.0-depth*0.57),0.0,1.0);
+    }
+    return 1.0-strength*(1.0-paper);
+}
+
 fn paint_amount(input:Impression) -> vec4f {
     var p = input.doc;
     if input.options.x==3.0 { p=floor(p)+vec2f(0.5); }
-    let first = footprint(p,input.options.x,input.a,input.b,primary_map);
+    let fine=(params.effect.w & 1u)!=0u;
+    let first = footprint(p,input.options.x,input.a,input.b,primary_map,fine);
     if first.a<=0.0 {return vec4f(0.0);}
     var ink = input.ink.rgb;
     if input.options.x==5.0 { ink=first.rgb/first.a; }
     var a = first.a*(1.0-input.options.z*(1.0-first.a));
+    if fine && input.options.z>0.0 {
+        a=max(0.0,first.a-input.options.z*input.b.w)/max(0.04,1.0-input.options.z);
+    }
     if params.style.z>0.0 {
-        let b=footprint(p,input.options.y,input.c,input.d,secondary_map).a;
+        let b=footprint(p,input.options.y,input.c,input.d,secondary_map,false).a;
         a=mix(a,dual(a,b),params.style.z);
     }
-    if input.options.w>0.0 {
-        let uv=vec2f(dot(p,params.pattern.xy),dot(p,params.pattern.zw));
-        a*=1.0-input.options.w*(1.0-sample_plane(pattern_map,uv,true).a);
+    if input.options.w>0.0 && (params.effect.w<2u || params.effect.x==2u) {
+        a*=paper_gain(p,input.options.w);
     }
     if params.style.w>0.0 { a*=1.0-params.style.w*grain(p); }
     a*=input.ink.a;
@@ -168,7 +188,14 @@ fn fs_dab(input:Impression) -> @location(0) vec4f {
 @fragment
 fn fs_peak(input:Impression) -> @location(0) f32 {
     let amount=paint_amount(input).a;
-    return select(0.0,input.drag.x,amount>=0.5/65535.0);
+    if amount<=0.0 || ((params.effect.w & 1u)==0u && amount<0.5/65535.0) { return 0.0; }
+    var cap=input.drag.x;
+    if params.effect.w>=2u && input.options.w>0.0 {
+        var p=input.doc;
+        if input.options.x==3.0 {p=floor(p)+vec2f(0.5);}
+        cap*=paper_gain(p,input.options.w);
+    }
+    return cap;
 }
 
 struct InkGrowth {

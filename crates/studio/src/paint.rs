@@ -47,7 +47,7 @@ impl DisplayInk {
             && !layer.alpha_lock
             && brush.stable_transfer();
         let full_prefix = transfer || (spec.tool == Tool::Eraser
-            && (brush.opacity < 1. || !brush.controls.opacity.is_empty()));
+            && (brush.opacity < 1. || brush.dynamic_ceiling()));
         // The ordinary partially transparent pen stays on worker pixels.
         // Advanced transfer uses only the increment over the visible prefix.
         let preview = (spec.tool != Tool::Brush || opaque || transfer)

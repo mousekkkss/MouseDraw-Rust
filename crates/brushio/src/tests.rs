@@ -247,6 +247,30 @@ fn painter_tool_slots_and_screen_space_curves() {
 }
 
 #[test]
+fn legacy_material_settings_enable_flat_transfer_only_when_requested() {
+    use mousedraw_ink::{Contact,Paper};
+    let mut raw=parameters();
+    raw["head-properties"]["style"]=json!(1);
+    raw["source-properties"]["custom-stroke texture"]=json!("paper.png");
+    raw["texture-properties"]=json!({"pressure":0.75,"stretch":1.8});
+    let paper=alpha_image(&[65535,322,1234,17892]);
+    let data=zip(&[("properties.json",raw.to_string().as_bytes()),("paper.png",&paper)]);
+    let preset=import("flat.prbr",&data).unwrap().remove(0);
+    for tool in [Tool::Brush,Tool::Smudge,Tool::Eraser] {
+        let b=preset.for_tool(tool);
+        assert_eq!(b.paper,Some(Paper{depth:0.75,stretch:1.8}));
+        assert!(b.flat_flow() && b.paper_enabled());
+        assert_eq!(b.clone().for_precision(true).contact,Contact::Fine);
+        assert_eq!(b.for_precision(false).contact,Contact::Standard);
+    }
+    for (enabled,mode,flat) in [(true,"flat",true),(false,"flat",false),(true,"build",false)] {
+        let b=legacy_parameters(&json!({"tip":"round","size":13,"flow":0.25,
+            "painter":{"enabled":enabled,"deposit":mode}})).unwrap();
+        assert_eq!(b.flat_flow(),flat);
+    }
+}
+
+#[test]
 fn pack_resolves_inner_heads_and_outer_paper_with_no_loss_of_16_bit_alpha() {
     let mut raw = parameters();
     raw["source-properties"] =

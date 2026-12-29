@@ -637,6 +637,12 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
         }
         1 => curves(ui, b, &mut cat.curve_key, &mut cat.curve_drag),
         2 => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("叠加方式");
+                ui.selectable_value(&mut b.flat_deposit,false,"逐次叠加");
+                ui.selectable_value(&mut b.flat_deposit,true,"限制单笔浓度")
+                    .on_hover_text("低流量或开启压感流量时，单笔浓度取每个位置曾达到的最高值。");
+            });
             fraction(ui, "湿度", &mut b.wetness);
             fraction(ui, "混色", &mut b.color_pickup);
             fraction(ui, "稀释", &mut b.dilution);
@@ -678,6 +684,13 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                     .on_hover_text("按笔尖位置插值倾角和压力");
             });
             ui.checkbox(&mut b.classic_random, "使用经典版随机序列");
+            let mut legacy=b.contact!=mousedraw_ink::Contact::Standard;
+            if ui.checkbox(&mut legacy,"16 位精细笔印").on_hover_text(
+                "按 16 位笔印计算柔边与低流量累积。经典分段保留原有边缘。"
+            ).changed() {
+                b.contact=if legacy {mousedraw_ink::Contact::Legacy}
+                    else {mousedraw_ink::Contact::Standard};
+            }
             ui.checkbox(&mut b.tilt, "倾斜投影");
             heading(ui, b);
         }
@@ -687,6 +700,16 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                 ui.separator();
             }
             fraction(ui, "纹理深度", &mut b.texture_strength);
+            if b.texture.is_some() {
+                let mut sheet=b.paper.is_some();
+                if ui.checkbox(&mut sheet,"按固定纸纹限制单笔浓度").changed() {
+                    b.paper=sheet.then(mousedraw_ink::Paper::default);
+                }
+                if let Some(material)=&mut b.paper {
+                    fraction(ui,"纸纹深度",&mut material.depth);
+                    slider(ui,"纸纹横向拉伸",&mut material.stretch,0.1,24.,"%",true);
+                }
+            }
             fraction(ui, "颗粒", &mut b.grain);
             slider(
                 ui,
@@ -747,6 +770,7 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             ui.checkbox(&mut b.pressure_opacity, "压感控制流量");
             fraction(ui, "流量", &mut b.flow);
             fraction(ui, "流量抖动", &mut b.flow_jitter);
+            ui.checkbox(&mut b.flat_deposit,"限制单笔浓度");
             fraction(ui, "不透明度", &mut b.opacity);
             signal(ui, "流量控制", &mut b.controls.flow, &mut cat.curve_drag);
             signal(ui, "不透明度控制", &mut b.controls.opacity, &mut cat.curve_drag);

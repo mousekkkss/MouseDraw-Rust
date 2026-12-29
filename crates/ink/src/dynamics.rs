@@ -418,7 +418,7 @@ impl Brush {
         } else {
             (-self.dryout * s.distance as f32 / (2.0 * self.size).max(10.0)).exp()
         };
-        let flow = fraction(
+        let deposit = fraction(
             self.flow
                 * response
                 * if tilt > 0.0 { d.tilt_flow.factor(tilt) } else { 1.0 }
@@ -427,8 +427,14 @@ impl Brush {
                 * (self.taper_flow + (1.0 - self.taper_flow) * taper)
                 * if s.spray { self.spray_flow } else { 1.0 }
                 * (1.0 - flow_variation),
-        ) * dry
-            * (1.0 - self.bleed_glaze * 0.75);
+        );
+        // A flat deposit limits the final colour, not the coverage. Soft
+        // contacts may fill their edges but they cannot exceed the largest
+        // pressure-driven deposit at that pixel. A zero-flow contact is inert.
+        let (flow,ceiling) = if self.flat_flow() && deposit>0. {
+            (1.,ceiling*deposit)
+        } else {(deposit,ceiling)};
+        let flow=flow*dry*(1.0-self.bleed_glaze*0.75);
         let modulate = |pressure: &Curve, incline: &Curve, speed: &Curve| {
             pressure.factor(p) * incline.factor(tilt) * speed.factor(s.speed)
         };
@@ -497,8 +503,14 @@ impl Brush {
             } else {
                 self.ratio
             },
-            texture: self.texture_strength
-                * modulate(&d.texture, &d.tilt_texture, &d.velocity_texture),
+            texture: {
+                let t=modulate(&d.texture, &d.tilt_texture, &d.velocity_texture);
+                if let Some(paper)=self.paper {
+                    fraction(self.texture_strength*(0.08+0.85*(1.-t)+0.56*paper.depth))
+                } else {
+                    self.texture_strength*t
+                }
+            },
             depth: self.head_depth
                 * modulate(&d.head_depth, &d.tilt_head_depth, &d.velocity_head_depth),
             dilution: self.dilution * modulate(&d.dilution, &d.tilt_dilution, &d.velocity_dilution),

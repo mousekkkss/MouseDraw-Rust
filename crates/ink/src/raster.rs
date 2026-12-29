@@ -129,6 +129,27 @@ impl Deposit {
         }
         (self.original, self.paint)
     }
+
+    // Round only after the new density has been applied to the remaining
+    // coverage. Quantizing a weak contact first biases every repetition.
+    #[inline]
+    fn add_density(&mut self,pixel:Color,ink:Color,density:f64)->(Color,Color) {
+        let old=f64::from(self.paint[3]);
+        let next=old+(65535.-old)*density;
+        if old==0. {
+            self.original=pixel;
+            self.paint=ink;
+        } else if self.paint[..3]!=ink[..3] {
+            // Preserve chroma even if the final alpha is a single low bit.
+            let gain=65535.*density/next.max(1.);
+            for (channel,source) in self.paint[..3].iter_mut().zip(ink) {
+                let before=f64::from(*channel);
+                *channel=(before+(f64::from(source)-before)*gain+0.5) as u16;
+            }
+        }
+        self.paint[3]=(next+0.5) as u16;
+        (self.original,self.paint)
+    }
 }
 
 #[derive(Default)]
@@ -244,7 +265,8 @@ impl Raster {
         if tool == Tool::Eraser && locked {
             return;
         }
-        let dynamic = tool != Tool::Smudge && !brush.controls.opacity.is_empty();
+        let dynamic = tool != Tool::Smudge && brush.dynamic_ceiling();
+        let material=brush.paper_enabled();
         let local_cap = unit(dab.ceiling);
         let transport = brush.smudge_gain() * f64::from(dab.ceiling);
         let cap = match tool {
@@ -259,6 +281,7 @@ impl Raster {
         let [w, h] = surface.size();
         let mut head = Head::new(brush, mark, self.scalar, arm, [w, h]);
         let continuous = brush.continuous(tool);
+        let fine=brush.contact==crate::Contact::Fine && !continuous && tool!=Tool::Smudge;
         if continuous && let Some(from) = prior {
             head.contour = Some(crate::contour::Contour::new(from, dab));
         }
@@ -313,6 +336,7 @@ impl Raster {
         let circle = if self.scalar
             || !variants.is_empty()
             || dynamic
+            || fine
             || custom
             || mask_paint
             || locked
@@ -394,7 +418,7 @@ impl Raster {
                     continue;
                 }
                 // Non-linear ink must see the original pixel throughout a stroke.
-                let capped = custom || dynamic
+                let capped = custom || dynamic || fine
                     || tool != Tool::Smudge
                         && (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
                 if capped || continuous {
@@ -433,10 +457,13 @@ impl Raster {
                         coverage = coverage.max(other.coverage(px, py));
                     }
                     let amount = unit(coverage * flow);
-                    if amount == 0 {
+                    if amount == 0 && !(fine && dynamic && coverage>0. && flow>0.) {
                         continue;
                     }
                     let mut limit = mask.map_or(cap, |values| mul(cap, values[i]));
+                    if material && tool==Tool::Smudge {
+                        limit=mul(limit,unit(head.paper_limit(px,py)));
+                    }
                     if limit == 0 {
                         continue;
                     }
@@ -467,6 +494,9 @@ impl Raster {
                         } else {
                             let mut raised = false;
                             if let Some(peaks) = &mut tile.peaks {
+                                let local_cap=if material {
+                                    unit(dab.ceiling*head.paper_limit(px,py))
+                                } else { local_cap };
                                 let high = &mut peaks[index];
                                 raised = local_cap > *high;
                                 *high = (*high).max(local_cap);
@@ -480,7 +510,11 @@ impl Raster {
                             {
                                 continue;
                             }
-                            tile.data[index].add(src, ink, amount)
+                            if fine {
+                                tile.data[index].add_density(src,ink,f64::from(coverage)*f64::from(flow))
+                            } else {
+                                tile.data[index].add(src, ink, amount)
+                            }
                         }
                     } else {
                         let mut paint = ink;

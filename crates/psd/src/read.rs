@@ -28,6 +28,7 @@ pub(super) fn header<R:Read+Seek>(r:&mut Input<R>)->Res<Header>{
 #[derive(Default)]
 struct Info{
     paths:vector::catalog::Directory,
+    layout:layout::Source,
     active:Option<usize>,
     selected:Option<u32>,
     names:Vec<String>,
@@ -75,9 +76,14 @@ fn resources<R:Read+Seek>(r:&mut Input<R>,d:&mut Document,s:&mut Info,mode:Mode,
                     if mode==Mode::Layers{s.paths.collect(id,name,r,b)?;}
                 }
                 _ if extra::resource(id)&&len<=16<<20&&len*3<b.free as u64=>{
+                    if matches!(id,1032|1050|1092|1097)&&d.assets.contains_key(&format!("psd.resource.{id}")){
+                        b.preserve("文件中有多组同类参考线或切片，已读取第一组，其余请保留原件");
+                        return Ok(());
+                    }
                     b.claim(len as usize+512)?;
                     d.assets.insert(format!("psd.resource.{id}"),r.bytes(len as usize)?.into());
                 }
+                1032|1050|1092|1097=>b.preserve("参考线或切片数据超过预算，已跳过布局读取"),
                 _=>{}
             }
             Ok(())
@@ -354,6 +360,7 @@ fn layered<R:Read+Seek>(r:&mut Input<R>,head:Header,doc:&mut Document,s:&mut Inf
                 while !used.insert(next){next+=1;}
                 rec.layer.id=next;next+=1;
             }
+            s.layout.layer(id,rec.layer.id);
             if s.active==Some(i)||target.is_none()&&s.selected.map(u64::from)==Some(id){
                 target=Some(rec.layer.id);
             }
@@ -442,6 +449,7 @@ fn directory<R:Read+Seek>(
                     b"Mt16"|b"Mtrn"=>{s.alpha=true;s.matte=true;}
                     b"lnkE"=>b.preserve("链接内容仅使用内嵌预览，未访问外部文件"),
                     b"pths"|b"mDph" if mode==Mode::Layers=>s.paths.collect_tag(key,r,b)?,
+                    b"mDgu"|b"mDsl" if mode==Mode::Layers=>s.layout.collect(key,r,b)?,
                     k if mode==Mode::Layers&&extra::global(k)=>extra::keep(r,*k,&mut blocks,b)?,
                     _=>{}
                 }
@@ -565,6 +573,12 @@ pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context,edi
     else{doc.assets.remove("psd.resource.1065");}
     if doc.layers.is_empty()&&mode==Mode::Layers{b.warn("PSD 中没有独立图层，已载入兼容合成图");}
     merged(&mut r,head,&mut doc,&info,&mut b)?;
+    if mode==Mode::Layers{
+        if std::mem::take(&mut info.layout).apply(&mut doc,&mut b).is_err(){
+            ctx.checkpoint()?;
+            b.preserve("参考线或切片无法解析，原生布局记录已保留");
+        }
+    }
     if editable&&let Err(error)=spot::upgrade(&mut doc,&mut b){
         ctx.checkpoint()?;
         b.warn(&format!("附加通道保留在原有目录中，未接入通道面板。{}",error.0));

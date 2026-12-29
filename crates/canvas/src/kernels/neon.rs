@@ -49,3 +49,51 @@ pub(super) unsafe fn mask(a:&[u16],b:&[u16],out:&mut[u16],masks:(u16,u16,u16)){
     }
     mask_scalar(xt,yt,tail,masks);
 }
+#[target_feature(enable="neon")]
+fn channel(s:uint16x8_t,d:uint16x8_t,a:uint16x8_t,b:uint16x8_t)->uint16x8_t{
+    let lo=vmull_u16(vget_low_u16(s),vget_low_u16(a));
+    let hi=vmull_high_u16(s,a);
+    let lo=vmlal_u16(lo,vget_low_u16(d),vget_low_u16(b));
+    let hi=vmlal_high_u16(hi,d,b);
+    vcombine_u16(normalized(lo),normalized(hi))
+}
+#[target_feature(enable="neon")]
+fn compose(front:uint16x8x4_t,r:uint16x8_t,g:uint16x8_t,b:uint16x8_t)->uint16x8x4_t{
+    let a=front.3;
+    let inv=vmvnq_u16(a);
+    uint16x8x4_t(
+        channel(front.0,r,a,inv),
+        channel(front.1,g,a,inv),
+        channel(front.2,b,a,inv),
+        vdupq_n_u16(65535),
+    )
+}
+
+#[target_feature(enable="neon")]
+pub(super) unsafe fn paper_wide(pixels:&mut [Pixel],rgb:[u16;3]){
+    let [r,g,b]=rgb.map(|v|vdupq_n_u16(v));
+    let (blocks,tail)=pixels.as_chunks_mut::<8>();
+    for tile in blocks{
+        let ptr=tile.as_mut_ptr().cast::<u16>();
+        // SAFETY: eight pixels hold all four interleaved 8-lane vectors.
+        unsafe{let p=vld4q_u16(ptr);vst4q_u16(ptr,compose(p,r,g,b));}
+    }
+    // SAFETY: the short path accepts any remaining complete pixels.
+    unsafe{paper(tail,rgb)};
+}
+
+#[target_feature(enable="neon")]
+pub(super) unsafe fn over(dst:&mut [Pixel],src:&[Pixel]){
+    let (blocks,tail)=dst.as_chunks_mut::<8>();
+    let (fore,last)=src.as_chunks::<8>();
+    for (d,s)in blocks.iter_mut().zip(fore){
+        let ptr=d.as_mut_ptr().cast::<u16>();
+        // SAFETY: the inputs cover exactly 32 u16 words each, the output is exclusive.
+        unsafe{
+            let p=vld4q_u16(s.as_ptr().cast());
+            let bg=vld4q_u16(ptr);
+            vst4q_u16(ptr,compose(p,bg.0,bg.1,bg.2));
+        }
+    }
+    super::over_scalar(tail,last);
+}
