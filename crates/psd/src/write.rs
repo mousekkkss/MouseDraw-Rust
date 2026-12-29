@@ -416,7 +416,7 @@ fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],
         if !deep{w.u32(0)?;}
         w.tag(if deep{b"Mt16"}else{b"Mtrn"},&[],h.long(),4)?;
         embedded.write(w,h,b)?;
-        styles.patterns(w,doc)?;
+        styles.patterns(w,doc,b)?;
         let original_links=parts.iter().flat_map(|p|&p.tags).any(|k|
             matches!(extra::tag(k).as_ref(),Some(b"SoLd"|b"PlLd"|b"plLd"|b"SoLE")));
         for label in extra::keys(doc.metadata.get(extra::TAGS)){

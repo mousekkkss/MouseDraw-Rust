@@ -8,6 +8,7 @@ use sha2::{Digest,Sha256};
 const INVALID:&str="填充层的参数、图案或参考尺寸无效";
 const PREVIEW:&str="倾斜、透视、特殊平铺等填充方式在 Photoshop 中按现有图层像素显示";
 const STALE:&str="填充层的扩展设置已变化或损坏，将使用 Photoshop 参数与原有像素";
+const PARTIAL:&str="部分填充的高精度扩展未能写入，已保留 Photoshop 原生填充，请保存 MDS 正本";
 const MAX:usize=2<<20;
 pub(super) fn key(k:&[u8;4])->bool{matches!(k,b"PtFl"|b"GdFl"|b"SoCo"|b"mDfi")}
 
@@ -133,16 +134,23 @@ pub(super) fn encode(doc:&Document,layer:&Layer,pool:&mut Pool,b:&mut Budget<'_>
     if let Some(Material::Pattern(p))=&mut spec.fill{
         p.tile.attachment=None;p.tile.data=None;p.tile.id=id.clone();
     }
-    let signed=signature(rows.first().map(|(k,d)|(*k,d.as_slice())),&id,pool)?;
+    match extension(doc,layer,&spec,&id,rows.first(),pool,b){
+        Ok(content)=>rows.push((*b"mDfi",content)),
+        Err(e)if rows.is_empty()=>return Err(e),
+        Err(_)=>{b.ctx.checkpoint()?;b.warn(PARTIAL);}
+    }
+    Ok(rows)
+}
+fn extension(doc:&Document,layer:&Layer,spec:&Spec,id:&str,native:Option<&extra::Block>,pool:&Pool,b:&Budget<'_>)->Res<Vec<u8>>{
+    let signed=signature(native.map(|(k,d)|(*k,d.as_slice())),id,pool)?;
     let mut data=Vec::from(signed);
-    serde_json::to_writer(&mut data,&spec).map_err(|_|INVALID)?;
+    serde_json::to_writer(&mut data,spec).map_err(|_|INVALID)?;
     if data.len()>MAX||data.len()>b.free/4{return Err(LIMIT.into());}
     let mut content=b"MFI1".to_vec();
     content.extend_from_slice(&(data.len()as u32).to_be_bytes());
     content.extend_from_slice(&crate::object::seal(layer,doc.dimensions(),doc.depth,&data,b.ctx)?);
     content.extend(data);
-    rows.push((*b"mDfi",content));
-    Ok(rows)
+    Ok(content)
 }
 fn gradient_spec(f:&Fields,size:[u32;2])->Res<Spec>{
     let mut ramp=gradient::parse(object(f,"Grad").ok_or(INVALID)?)?;

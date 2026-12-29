@@ -50,7 +50,7 @@ impl Plan{
         }
         Ok(())
     }
-    pub fn patterns<W:Write+Seek>(&self,w:&mut Output<W>,doc:&Document)->Res<()>{
+    pub fn patterns<W:Write+Seek>(&self,w:&mut Output<W>,doc:&Document,b:&mut Budget<'_>)->Res<()>{
         if self.pool.data.is_empty(){return Ok(());}
         let old=extra::keys(doc.metadata.get(extra::TAGS)).into_iter()
             .filter(|label|extra::tag(label)==Some(*b"Patt"))
@@ -58,7 +58,8 @@ impl Plan{
         w.put(b"8BIMPatt")?;
         w.section(false,4,|w|{
             w.put(&self.pool.data)?;
-            for blob in old{self.pool.append_original(w,blob)?;}
+            let mut carry=self.pool.carry();
+            for blob in old{carry.append_original(w,blob,b)?;}
             Ok(())
         })?;
         Ok(())
@@ -164,7 +165,7 @@ pub(crate) fn import(doc:&mut Document,b:&mut Budget<'_>)->Res<Pool>{
         remove(doc,&mut layer,keys,style,fill,b)?;
         doc.layers[i]=layer;
     }
-    if touched&&!preserve&&!doc.assets.contains_key("psd.resource.1065")&&global.iter().any(|s|pattern(s)){
+    if touched&&!preserve&&!pool.partial&&!doc.assets.contains_key("psd.resource.1065")&&global.iter().any(|s|pattern(s)){
         let mut kept=Vec::new();
         for label in global{
             if pattern(&label){

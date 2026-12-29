@@ -31,6 +31,56 @@ fn doc()->Document{
     d
 }
 #[test]
+fn extension_budget_failure_preserves_the_standard_controls(){
+    let mut d=doc();
+    add(&mut d,&fill::Spec::solid([1,2214,33114]),None);
+    let ctx=Context::standalone();
+    let mut b=Budget::new(CAP,&ctx).unwrap();
+    let mut plan=Plan::default();
+    let mut style=Style::default();
+    style.add(Kind::ColorOverlay).unwrap();
+    let mut row=Row::default();
+    b.free=1024;
+    surface::encode(&style,false,&mut plan,&mut row,&mut b).unwrap();
+    assert!(row.blocks.iter().any(|(k,_)|k==b"lfx2"));
+    assert!(!row.blocks.iter().any(|(k,_)|k==b"mDsx"));
+    b.free=128;
+    let tags=material::encode(&d,d.active_layer(),&mut plan.pool,&mut b).unwrap();
+    assert!(tags.iter().any(|(k,_)|k==b"SoCo"));
+    assert!(!tags.iter().any(|(k,_)|k==b"mDfi"));
+    assert_eq!(b.warnings.len(),2);
+}
+#[test]
+fn bad_old_pattern_tail_does_not_cancel_a_save_or_duplicate_a_swatch(){
+    let mut d=doc();
+    let mut tile=Tiles::default();
+    tile.row_mut(0,0,2).copy_from_slice(&[[1,17,378,24817],[111,4215,41920,65535]]);
+    let spec=fill::Spec::swatch(fill::Swatch::new("校验".into(),[2,1]));
+    add(&mut d,&spec,Some(&tile));
+    let (raw,notes)=save(&d,Format::Psd);
+    assert!(notes.is_empty(),"{notes:?}");
+    let i=raw.windows(8).position(|k|k==b"8BIMPatt").unwrap()+8;
+    let len=u32::from_be_bytes(raw[i..i+4].try_into().unwrap())as usize;
+    let mut original=raw[i+4..i+4+len].to_vec();
+    original.extend_from_slice(&u32::MAX.to_be_bytes());
+    let key="psd.block.0.1.Patt";
+    d.assets.insert(key.into(),original.into());
+    d.metadata.insert(extra::TAGS.into(),serde_json::json!([key]).to_string().into());
+    let (fresh,notes)=save(&d,Format::Psd);
+    assert!(notes.iter().any(|v|v.contains("旧图案")),"{notes:?}");
+    assert_eq!(fresh.windows(8).filter(|k|*k==b"8BIMPatt").count(),1);
+    let j=fresh.windows(8).position(|k|k==b"8BIMPatt").unwrap()+8;
+    assert_eq!(&fresh[j..j+4+len],&raw[i..i+4+len]);
+    let restored=load(&fresh);
+    assert!(restored.warnings.is_empty(),"{:?}",restored.warnings);
+    let s=fill::open(restored.doc.active_layer()).unwrap();
+    let ctx=Context::standalone();
+    let mut work=fill::Work::new(&ctx,CAP);
+    let out=fill::pattern_tile(&restored.doc,&s,&mut work).unwrap().unwrap();
+    assert_eq!(out.pixel(0,0),tile.pixel(0,0));
+    assert_eq!(out.pixel(1,0),tile.pixel(1,0));
+}
+#[test]
 fn native_solid_and_elliptical_gradient_have_word_color_and_reciprocal_geometry(){
     let mut d=doc();
     let mut ramp=fill::Ramp::pair([23,54,999],[42140,53211,202]);

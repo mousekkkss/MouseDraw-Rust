@@ -233,7 +233,7 @@ pub(crate) fn restore(doc:&Document,l:&mut Layer,source:&mut Source,blocks:&mut 
     let result=if source.density.unwrap_or(255)==255&&source.feather==0.{
         unpack(l,doc.dimensions(),doc.depth,parts,private,missing,b)
     }else{Err(UNREADABLE.into())};
-    if result.is_ok()||result.as_ref().is_err_and(|e|e==object::STALE){
+    if result.is_ok()||result.as_ref().is_err_and(|e|e.0==object::STALE){
         if result.is_err(){
             b.ctx.checkpoint()?;
             b.preserve(object::STALE);

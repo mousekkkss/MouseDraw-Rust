@@ -6,6 +6,7 @@ use sha2::{Digest,Sha256};
 
 const INVALID:&str="Photoshop 样式参数不完整";
 const PRIVATE:&str="部分样式没有对应的 Photoshop 效果，完整外观见兼容合成图，原始样式保留在 MouseDraw 扩展中";
+const PARTIAL:&str="部分样式的高精度扩展未能写入，已保留可用的 Photoshop 选项，请保存 MDS 正本";
 const STALE:&str="图层样式的扩展设置已变化或损坏，将使用 Photoshop 原生效果";
 const FX:[[u8;4];3]=[*b"lfxs",*b"lmfx",*b"lfx2"];
 const CAP:usize=8<<20;
@@ -106,7 +107,7 @@ pub(super) fn encode(style:&Style,group:bool,plan:&mut Plan,row:&mut Row,b:&mut 
     let mut rows=switches(style);
     let fx=effect::encode(&spec,&mut plan.pool,b);
     let custom=fx.is_err();
-    if custom{b.ctx.checkpoint()?;b.warn(PRIVATE);}
+    if custom{b.ctx.checkpoint()?;}
     let fx=fx.unwrap_or_default();
     if !custom{
         let key=if group{*b"lfxs"}else if effect::multi(&fx){*b"lmfx"}else{*b"lfx2"};
@@ -117,8 +118,13 @@ pub(super) fn encode(style:&Style,group:bool,plan:&mut Plan,row:&mut Row,b:&mut 
     }
     let uses_global=!custom&&spec.items.iter().any(|s|s.global);
     let mut fields=dictionary(fx,style,if uses_global{plan.light}else{None});
-    let block=extension(&mut fields,style,custom,&plan.pool,b)?;
-    rows.push((*b"mDsx",block));
+    match extension(&mut fields,style,custom,&plan.pool,b){
+        Ok(block)=>{
+            if custom{b.warn(PRIVATE);}
+            rows.push((*b"mDsx",block));
+        }
+        Err(_)=>{b.ctx.checkpoint()?;b.warn(PARTIAL);}
+    }
     row.ranges=ranges(style);
     row.blocks.extend(rows);
     Ok(())

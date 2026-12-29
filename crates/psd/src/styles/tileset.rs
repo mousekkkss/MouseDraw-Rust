@@ -35,26 +35,47 @@ pub(crate) struct Pool{
     pub data:Vec<u8>,
     known:BTreeMap<String,String>,
     signatures:BTreeMap<String,[u8;32]>,
+    pub partial:bool,
+}
+pub(super) struct Carry{
+    available:usize,
+    used:std::collections::BTreeSet<[u8;32]>,
+}
+impl Carry{
+    // Untouched global pattern blocks may be retained for an opaque style
+    // or cmls record. Re-exporting must not grow the table on every save.
+    pub fn append_original<W:Write+Seek>(&mut self,w:&mut Output<W>,mut raw:&[u8],b:&mut Budget<'_>)->Res<()>{
+        const PARTIAL:&str="部分旧图案记录损坏或超过容量，已保留新图案和可用的旧记录，请同时保存 MDS 正本";
+        let mut count=0;
+        while !raw.is_empty(){
+            b.ctx.checkpoint()?;
+            if raw.len()<4&&raw.iter().all(|v|*v==0){break;}
+            if raw.len()<4||count>=512{b.warn(PARTIAL);break;}
+            count+=1;
+            let len=u32::from_be_bytes(raw[..4].try_into().map_err(|_|INVALID)?)as usize;
+            if len==0||len>raw.len()-4||len>MAX{b.warn(PARTIAL);break;}
+            let data=&raw[4..4+len];
+            let mut h=Sha256::new();
+            for chunk in data.chunks(1<<20){b.ctx.checkpoint()?;h.update(chunk);}
+            let signature:[u8;32]=h.finalize().into();
+            let used=4+len.next_multiple_of(4);
+            if !self.used.contains(&signature){
+                if self.used.len()>=512||used>self.available{b.warn(PARTIAL);}
+                else{
+                    self.available-=used;
+                    self.used.insert(signature);
+                    w.put(&raw[..4+len])?;w.pad(len as u64,4)?;
+                }
+            }
+            raw=&raw[used.min(raw.len())..];
+        }
+        Ok(())
+    }
 }
 impl Pool{
     pub fn by_id(&self,id:&str)->Option<&Tile>{self.tiles.get(id)}
-    // Untouched global pattern blocks may be retained for an opaque style
-    // or cmls record. Re-exporting must not grow the table on every save.
-    pub fn append_original<W:Write+Seek>(&self,w:&mut Output<W>,mut raw:&[u8])->Res<()>{
-        let mut count=0;
-        while !raw.is_empty(){
-            if raw.len()<4||count>=512{return Err(INVALID.into());}
-            count+=1;
-            let len=u32::from_be_bytes(raw[..4].try_into().map_err(|_|INVALID)?)as usize;
-            if len==0||len>raw.len()-4{return Err(INVALID.into());}
-            let data=&raw[4..4+len];
-            let signature:[u8;32]=Sha256::digest(data).into();
-            if !self.signatures.values().any(|d|*d==signature){
-                w.put(&raw[..4+len])?;w.pad(len as u64,4)?;
-            }
-            raw=&raw[(4+len.next_multiple_of(4)).min(raw.len())..];
-        }
-        Ok(())
+    pub(super) fn carry(&self)->Carry{
+        Carry{available:MAX.saturating_sub(self.data.len()),used:self.signatures.values().copied().collect()}
     }
     pub fn signature(&self,id:&str)->Option<&[u8;32]>{self.signatures.get(id)}
     pub fn collect(&mut self,raw:&[u8],b:&mut Budget<'_>)->Res<()>{
@@ -78,7 +99,7 @@ impl Pool{
                     self.names.entry(name).and_modify(|v|*v=None).or_insert(Some(id.clone()));
                     self.tiles.insert(id,tile);
                 }
-                _=>{b.ctx.checkpoint()?;b.free=start;b.warn("跳过了无法读取、过大或标识重复的图案");}
+                _=>{b.ctx.checkpoint()?;b.free=start;self.partial=true;b.warn("跳过了无法读取、过大或标识重复的图案");}
             }
             offset+=len;
             if offset<raw.len(){offset+=(4-len%4)%4;}
