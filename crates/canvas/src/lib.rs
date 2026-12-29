@@ -1,12 +1,11 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
-mod blend;
 mod composite;
 mod history;
 mod layers;
 mod selection;
 pub mod tiles;
 mod tree;
-pub use blend::{Blend, blend, blend_at, interpolate, mul};
+pub use mousedraw_ink::blend::{Blend, PaintMode, blend, blend_at, interpolate, mul};
 pub use composite::{flatten_tile, sample};
 pub use history::{Change, Editor, HistoryId, StrokeSpec, Suspended};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};

@@ -1,6 +1,7 @@
 use crate::*;
 
 mod contracts;
+mod modes;
 mod replay;
 
 const W: usize = 83;

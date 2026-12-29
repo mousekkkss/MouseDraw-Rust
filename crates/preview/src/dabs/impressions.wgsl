@@ -157,7 +157,7 @@ fn paint_amount(input:Impression) -> vec4f {
 
 @fragment
 fn fs_dab(input:Impression) -> @location(0) vec4f {
-    if input.options.x==6.0 {return vec4f(contour(input));}
+    if input.options.x==6.0 {return vec4f(input.options.yzw,1.0)*contour(input);}
     return paint_amount(input);
 }
 

@@ -9,7 +9,7 @@ use egui::{
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use lucide_icons::Icon;
-use mousedraw_canvas::{Blend, Depth, Tool};
+use mousedraw_canvas::{PaintMode, Depth, Tool};
 
 const PANEL: C = C::from_rgb(43, 43, 46);
 const BAR: C = C::from_rgb(33, 33, 36);
@@ -330,26 +330,18 @@ impl Desk {
             if pick.clicked() {
                 self.brush_open = !self.brush_open;
             }
-            if ui.available_width() > 920. {
-                let mut mode = self.editor.doc().active_layer().blend;
-                egui::ComboBox::from_id_salt("active-layer-mode")
-                    .width(120.)
+            if ui.available_width() > 920. && self.tool==Tool::Brush {
+                let mode=&mut self.brushes[i].paint_mode;
+                egui::ComboBox::from_id_salt("brush-ink-mode")
+                    .width(128.)
                     .selected_text(mode.name())
                     .show_ui(ui, |ui| {
-                        for &t in Blend::ALL {
-                            ui.selectable_value(&mut mode, t, t.name());
+                        for t in PaintMode::all() {
+                            ui.selectable_value(mode, t, t.name());
                         }
                     })
                     .response
-                    .on_hover_text("当前图层混合模式");
-                if mode != self.editor.doc().active_layer().blend
-                    && let Err(msg) = self.editor.edit("混合模式", |d| {
-                        d.active_mut().blend = mode;
-                        Ok(())
-                    })
-                {
-                    self.message = msg;
-                }
+                    .on_hover_text("当前画笔混合模式");
             }
             let count = if ui.available_width() > 760. {
                 4

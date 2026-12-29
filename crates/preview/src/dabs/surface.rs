@@ -100,7 +100,14 @@ pub fn paint_liquid_with_baseline(
             spec, doc, corners, clip, ppp, confirmed, pending, predicted, true,
         )
     };
-    if let Some(stroke) = stroke {
+    if let Some(mut stroke) = stroke {
+        // The irreversible colour operations are applied once to the growth of
+        // the deposit over its untouched base, just like the canonical pen.
+        if spec.tool==Tool::Brush && spec.brush.paint_mode.index()!=0
+            && let Some(s)=&mut stroke.substrate {
+            let [x,y,w,h]=s.crop;
+            s.active=read_rows([x,y],[w,h],s.stride,doc,baseline);
+        }
         painter.add(egui_wgpu::Callback::new_paint_callback(stroke.area, stroke));
     }
 }
@@ -183,7 +190,7 @@ impl Prepare<'_> {
                     main,
                     second,
                     ink: [last, gain, 0., 1.],
-                    options: [6., 0., 0., 0.],
+                    options: [6., d.color[0] as f32/65535., d.color[1] as f32/65535., d.color[2] as f32/65535.],
                     drag: [unit.x, unit.y, len, slope],
                 },
                 Material([None, None, None]),
@@ -306,7 +313,7 @@ impl Backdrop {
         continuous: bool,
     ) -> Option<Self> {
         let mode = match spec.tool {
-            Tool::Eraser if continuous => CONTINUOUS,
+            Tool::Eraser | Tool::Brush if continuous => CONTINUOUS,
             Tool::Eraser => ERASE,
             Tool::Smudge => DRAG,
             Tool::Brush => WET,
@@ -388,7 +395,8 @@ impl Backdrop {
                 pixels
             }
         };
-        let bits = u32::from(layer.alpha_lock)
+        let ink = if spec.tool == Tool::Brush { 1+spec.brush.paint_mode.index() } else { 0 };
+        let bits = (ink << 8) | u32::from(layer.alpha_lock)
             | (u32::from(spec.brush.sample_lower) << 1)
             | (u32::from(!below.is_empty()) << 2);
         let fallback = 190. / 255.;

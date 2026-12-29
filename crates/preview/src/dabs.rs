@@ -369,7 +369,7 @@ impl Feedback {
         };
         let mut area = Rect::NOTHING;
         let mut batch = Batch::default();
-        let continuous = spec.tool == Tool::Eraser && brush.continuous(spec.tool);
+        let continuous = liquid && brush.continuous(spec.tool);
         if spec.tool == Tool::Smudge {
             area = prepare.smear(&mut batch, confirmed, pending, predicted)?;
         } else if continuous {
@@ -400,7 +400,7 @@ impl Feedback {
         if continuous && !confirmed.is_empty() {
             prepare.visible = area;
             prepare.contour(&mut batch, None, confirmed, &[]);
-        } else if cap < 1. && spec.tool != Tool::Smudge {
+        } else if (cap < 1. || brush.paint_mode.index()!=0) && spec.tool != Tool::Smudge {
             prepare.visible = area;
             for d in confirmed {
                 // Reject distant confirmed history before trigonometry or

@@ -11,6 +11,8 @@ use wgpu::{
 };
 
 const SHADER: &str = concat!(
+    include_str!("../../../composite-gpu/src/blend.wgsl"),
+    "\n",
     include_str!("impressions.wgsl"),
     "\n",
     include_str!("liquid.wgsl")

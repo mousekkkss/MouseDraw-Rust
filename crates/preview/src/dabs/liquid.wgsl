@@ -139,6 +139,22 @@ fn correction(before:vec3f,after:vec3f) -> vec4f {
     return vec4f(source,weight);
 }
 
+fn word_color(color:vec4f)->vec4u {
+    return encode(vec4f(color.rgb / max(color.a, 1.0e-7), color.a));
+}
+
+fn mounted_ink(base:vec4f,deposit:vec4f,mode:u32,doc:vec2f)->vec4f {
+    let locked=(params.effect.y & 1u)!=0u;
+    if deposit.a<=0.0 || (locked && (base.a<=0.0 || mode>=27u)) { return base; }
+    if mode==28u {return base*(1.0-deposit.a);}
+    if mode==27u {return base+deposit*(1.0-base.a);}
+    var prior=word_color(base);
+    if locked {prior.a=WORD;}
+    let output=composite(prior,word_color(deposit),WORD,mode,vec2u(max(doc,vec2f(0.0))));
+    let alpha=select(f32(output.a)/ONE,base.a,locked);
+    return vec4f(vec3f(output.rgb)*(alpha/ONE),alpha);
+}
+
 @fragment
 fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
     let local=pixel.xy-params.viewport.xy;
@@ -149,7 +165,7 @@ fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
     let clip=clamp(min(edge.x,edge.y)*params.mask.z+0.5,0.0,1.0);
     if clip<=0.0 {return vec4f(0.0);}
     let layers=layers_at_doc(doc);
-    let a=layers.paint;
+    var a=layers.paint;
     var difference=layers.delta;
     if params.effect.x!=2u {
         let uv=local/params.viewport.zw;
@@ -162,7 +178,11 @@ fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
         var goal=fresh*cap+old*(1.0-fresh.a);
         if params.effect.x==4u {goal=max(old,fresh*cap);}
         let weight=clamp((goal.a-old.a)/max(1.0-old.a,1.0e-7),0.0,1.0);
-        if params.effect.x==3u {
+        let ink=params.effect.y>>8u;
+        if ink>1u {
+            a=mounted_ink(layers.paint,old,ink-1u,doc);
+            difference=mounted_ink(layers.paint,goal,ink-1u,doc)-a;
+        } else if ink==1u {
             let added=goal.rgb-old.rgb*(1.0-weight);
             if (params.effect.y & 1u)!=0u {
                 difference=vec4f(added*a.a-a.rgb*weight,0.0);

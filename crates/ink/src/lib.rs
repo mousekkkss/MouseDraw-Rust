@@ -22,6 +22,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod blend;
+pub use blend::PaintMode;
 mod color;
 mod contour;
 mod controls;
@@ -322,6 +324,7 @@ pub struct Brush {
     /// Captured at pointer-down and included in deterministic replay.
     pub document_per_pixel: f32,
     pub adaptive_stabilization: bool,
+    pub paint_mode: PaintMode,
 }
 
 impl Default for Brush {
@@ -414,6 +417,7 @@ impl Default for Brush {
             taper_flow: 1.0,
             document_per_pixel: 1.0,
             adaptive_stabilization: true,
+            paint_mode: PaintMode::default(),
         }
     }
 }

@@ -1,5 +1,5 @@
 //! Straight-alpha compositing. Mode codes follow the workbench's layer order.
-//! The same operation is used for picking, flattening, import and export.
+//! Shared by the pen, layers, picking, flattening, import and export.
 use crate::Color;
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +54,45 @@ modes! {
 impl Default for Blend {
     fn default() -> Self {
         Self::Normal
+    }
+}
+/// Behind and clear are tools for writing a layer and never layer modes.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PaintMode {
+    Color(Blend),
+    Behind,
+    Clear,
+}
+impl Default for PaintMode {
+    fn default()->Self { Self::Color(Blend::Normal) }
+}
+impl PaintMode {
+    pub fn all()->impl Iterator<Item=Self> {
+        Blend::ALL.iter().copied().map(Self::Color).chain([Self::Behind, Self::Clear])
+    }
+    pub fn name(self)->&'static str {
+        match self {
+            Self::Color(b)=>b.name(), Self::Behind=>"背后", Self::Clear=>"清除",
+        }
+    }
+    pub fn index(self)->u32 {
+        match self {Self::Color(b)=>b as u32,Self::Behind=>27,Self::Clear=>28}
+    }
+    #[inline]
+    pub(crate) fn ink(self,mut base:Color,mut src:Color,weight:u16,lock:bool,x:u32,y:u32)->Color{
+        if lock && (base[3]==0 || !matches!(self,Self::Color(_))) { return base; }
+        src[3]=weight;
+        match self {
+            Self::Color(mode)=>{
+                let alpha=base[3];
+                if lock {base[3]=u16::MAX;}
+                let mut out=blend_at(base,src,u16::MAX,mode,x,y);
+                if lock {out[3]=alpha;}
+                out
+            }
+            Self::Behind=>blend_at(src,base,u16::MAX,Blend::Normal,x,y),
+            Self::Clear=>crate::color::erase(base,weight),
+        }
     }
 }
 const HIGH: u64 = u16::MAX as u64;

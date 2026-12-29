@@ -435,12 +435,11 @@ impl Paint {
         for trail in &self.trails {
             let brush = &trail.spec.brush;
             let wet = trail.spec.tool != Tool::Brush
+                || brush.paint_mode != mousedraw_ink::PaintMode::default()
+                || layer.alpha_lock
                 || brush.color_pickup > 0.
                 || brush.wetness > 0.
                 || brush.dilution > 0.;
-            if layer.alpha_lock && !wet {
-                continue;
-            }
             let line = &trail.display;
             let mut predicted = Vec::new();
             if prediction && let Some(sampler) = &line.sampler {
