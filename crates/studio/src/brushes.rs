@@ -4,7 +4,7 @@ use crate::{
     desk::{Desk, slot},
 };
 use mousedraw_brushio::{MAX_FILE_BYTES, Preset};
-use mousedraw_canvas::{Brush, Depth, Document, Editor, InkPoint, StrokeSpec, Tool, rgba8, sample};
+use mousedraw_canvas::{Brush, Depth, Document, Editor, InkPoint, StrokeSpec, Tool, rgba8};
 use mousedraw_ink::{Curve, DualTip, TipShape};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -13,6 +13,7 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender},
 };
 mod editor;
+mod feel;
 mod migration;
 mod picker;
 mod scratch;
@@ -38,12 +39,13 @@ enum Job {
     Import(PathBuf),
     Migration(PathBuf),
     Merge(Box<mousedraw_brushio::migration::Migration>),
-    Save(Box<Preset>),
+    Save(u64, Box<Preset>),
     Export(PathBuf, Box<Preset>),
     Copy(PathBuf, PathBuf),
 }
 enum Reply {
     Loaded(Vec<Item>, bool),
+    Saved(u64, Result<Vec<Item>>),
     Written(PathBuf),
     Error(String),
     Preview(Box<mousedraw_brushio::migration::Migration>),
@@ -57,6 +59,7 @@ pub struct Choices {
     pub stars: BTreeSet<String>,
     pub recent: [VecDeque<String>; 3],
     pub tuning: [BTreeMap<String, Brush>; 3],
+    suspended: [BTreeMap<String, feel::Suspended>; 3],
     pub names: BTreeMap<String, String>,
     pub groups: BTreeMap<String, String>,
     pub hidden: BTreeSet<String>,
@@ -77,6 +80,9 @@ pub struct Catalogue {
     pub name: String,
     tab: usize,
     preview: scratch::Preview,
+    draft: Option<feel::Draft>,
+    temporary: [Option<String>; 3],
+    session: u64,
     curve_key: usize,
     curve_drag: Option<usize>,
     pub pen_open: bool,
@@ -322,13 +328,10 @@ fn worker(data: PathBuf, job: Receiver<Job>, reply: SyncSender<Reply>) {
                 let bytes = read_source(&source)?;
                 Ok(Reply::Loaded(unpack(&dir, name, &bytes, true)?, true))
             }
-            Job::Save(preset) => {
-                let bytes = encode(*preset)?;
-                Ok(Reply::Loaded(
-                    unpack(&dir, "new.mdbrush", &bytes, true)?,
-                    true,
-                ))
-            }
+            Job::Save(session, preset) => Ok(Reply::Saved(
+                session,
+                encode(*preset).and_then(|bytes| unpack(&dir, "new.mdbrush", &bytes, true)),
+            )),
             Job::Export(path, preset) => {
                 atomic_write(&path, &encode(*preset)?)?;
                 Ok(Reply::Written(path))
@@ -390,6 +393,9 @@ impl Catalogue {
             name: "G 笔".into(),
             tab: 0,
             preview: Default::default(),
+            draft: None,
+            temporary: Default::default(),
+            session: 0,
             curve_key: 0,
             curve_drag: None,
             pen_open: false,
@@ -433,6 +439,7 @@ impl Catalogue {
         let index = slot(tool);
         let id = &self.choices.active[index];
         let p = self.items.iter().find(|p| p.key == *id)?;
+        self.temporary[index] = None;
         self.title[index] = self.choices.names.get(id).unwrap_or(&p.preset.name).clone();
         let mut brush = p.preset.for_tool(tool);
         if let Some(saved) = self.choices.tuning[index].get(id) {
@@ -443,7 +450,7 @@ impl Catalogue {
     pub(super) fn remember(&mut self, tool: Tool, brush: &Brush) {
         let index = slot(tool);
         let id = &self.choices.active[index];
-        if !self.items.iter().any(|i| i.key == *id) {
+        if self.temporary[index].as_ref() == Some(id) || !self.items.iter().any(|i| i.key == *id) {
             return;
         }
         self.choices.tuning[index].insert(id.clone(), brush.style_only());
@@ -526,6 +533,12 @@ impl Desk {
                 }
                 Reply::Error(e) => {
                     cat.status = e;
+                    self.message = cat.status.clone();
+                }
+                Reply::Saved(session, result) => {
+                    if let Some((tool, brush)) = cat.finish_copy(session, result) {
+                        self.brushes[slot(tool)] = brush;
+                    }
                     self.message = cat.status.clone();
                 }
                 Reply::Loaded(items, select) => {

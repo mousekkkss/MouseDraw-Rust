@@ -20,12 +20,11 @@ fn safe_name(title: &str, ext: &str) -> String {
     )
 }
 impl Catalogue {
-    pub(super) fn reset_brush(&mut self, tool: Tool, brush: &mut Brush) {
-        let i = slot(tool);
-        let key = self.choices.active[i].clone();
-        self.choices.tuning[i].remove(&key);
-        if let Some(default) = self.restore(tool) {
-            *brush = default;
+    pub(super) fn export_draft(&mut self, title: &str, brush: &Brush, out: &mut Vec<Request>) {
+        if !self.exporting() {
+            let name = safe_name(title, "mdbrush");
+            self.save_next = Some(Job::Export(PathBuf::new(),Box::new(raw_preset(title,brush.clone()))));
+            out.push(Request::SaveAs { name });
         }
     }
     pub(super) fn export(&mut self, tool: Tool, brush: &Brush, raw: bool, out: &mut Vec<Request>) {

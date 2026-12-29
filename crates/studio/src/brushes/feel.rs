@@ -1,0 +1,328 @@
+//! The brush studio owns a private edit session. Nothing in this file writes
+//! a working brush, a calibration profile or a shared name until Apply/Save.
+use super::*;
+
+pub(super) const ADVANCED:std::ops::RangeInclusive<usize> = 5..=13;
+const HISTORY:usize=90;
+const GROUP_S:f64=0.450;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Suspended {
+    fields: Brush,
+    muted: u16,
+    configured: u16,
+}
+
+#[derive(Clone,PartialEq)]
+pub(super) struct Style {
+    pub name:String,
+    pub brush:Brush,
+    pub configured:u16,
+    pub muted:u16,
+}
+
+// The primary pressure, tilt, wetness and smoothing controls remain available
+// when advanced dynamics are bypassed. One map drives detection, bypass, and
+// restoration so they cannot disagree about which controls a switch owns.
+fn transfer(to:&mut Brush, from:&Brush, mask:u16)->u16 {
+    let mut changed=0;
+    macro_rules! channel {
+        ($id:literal, $($field:ident $(.$path:ident)*),+ $(,)?) => {
+            if $(to.$field$(.$path)* != from.$field$(.$path)*)||+ {
+                changed |= 1 << $id;
+                if mask & (1 << $id)!=0 {
+                    $(to.$field$(.$path)* = from.$field$(.$path)*.clone();)+
+                }
+            }
+        }
+    }
+    channel!(5, controls.roundness, controls.spacing, controls.angle, controls.angle_range,
+        controls.force_direction, follow_initial, follow_azimuth, projection, rotation, tilt_offset,
+        start_angle_jitter, size_jitter, angle_jitter);
+    channel!(6, controls.count, controls.scatter, scatter, scatter_both, count,
+        dynamics.pressure_scatter, dynamics.tilt_scatter, dynamics.velocity_scatter);
+    channel!(7, flow_jitter, dynamics.tilt_flow, dynamics.velocity_flow);
+    channel!(8, controls.background, color_per_tip, background_mix, temperature, purity, hue_shift,
+        hue_jitter, saturation_jitter, value_jitter, start_hue_jitter, start_saturation_jitter,
+        start_value_jitter);
+    channel!(9, dual);
+    channel!(10, grain, texture_strength, dynamics.texture, dynamics.tilt_texture,
+        dynamics.velocity_texture, dynamics.head_depth, dynamics.tilt_head_depth, dynamics.velocity_head_depth);
+    channel!(11, dryout, bleed_spread, bleed_glaze, airbrush_hz, spray_flow);
+    channel!(12, taper_start, taper_end, taper_minimum, taper_unit, taper_flow, taper_ease, keep_point);
+    channel!(13, pressure_low, pressure_high, pressure_smoothing, max_tilt, speed_damping, speed_limit,
+        fixed_pressure, fixed_tilt_x, fixed_tilt_y, fixed_angle, fade_steps);
+    changed
+}
+
+impl Style {
+    pub(super) fn new(name:String, mut brush:Brush)->Self {
+        let configured=transfer(&mut brush,&Brush::default(),0);
+        Self {name,brush,configured,muted:0}
+    }
+    pub(super) fn active(&self,tab:usize)->bool {
+        (self.configured & !self.muted & (1 << tab)) != 0
+    }
+    pub(super) fn switch(&mut self,tab:usize,on:bool) {
+        if !ADVANCED.contains(&tab) {return;}
+        self.configured |= 1 << tab;
+        if on {self.muted &= !(1 << tab);}else{self.muted |= 1 << tab;}
+    }
+    pub(super) fn effective(&self)->Brush {
+        let mut out=self.brush.clone();
+        if self.muted!=0 {transfer(&mut out,&Brush::default(),self.muted);}
+        out
+    }
+    pub(super) fn update(&mut self,prev:&Brush,tab:usize) {
+        let changed=transfer(&mut self.brush,prev,0);
+        self.configured|=changed;
+        self.muted&=!changed;
+        if ADVANCED.contains(&tab) && changed!=0 {self.switch(tab,true);}
+    }
+}
+
+#[derive(Clone,Copy,PartialEq)]
+pub(super) enum Group {
+    Name,
+    Pointer(usize,egui::Pos2),
+    Single,
+}
+
+pub(super) struct Draft {
+    pub session:u64,
+    pub tool:Tool,
+    pub key:String,
+    pub original:Style,
+    pub value:Style,
+    pub saving:bool,
+    pub copy_name:Option<String>,
+    undo:VecDeque<Style>,
+    redo:Vec<Style>,
+    last:Option<(Group,f64)>,
+}
+impl Draft {
+    pub(super) fn record(&mut self,before:Style,group:Group,now:f64) {
+        if before==self.value{return;}
+        let merging=group!=Group::Single && self.last.is_some_and(|(g,t)|g==group && (0.0..=GROUP_S).contains(&(now-t)));
+        if !merging {
+            if self.undo.len()>=HISTORY-1 {self.undo.pop_front();}
+            self.undo.push_back(before);
+        }
+        self.redo.clear();
+        self.last=Some((group,now));
+    }
+    pub(super) fn can_step(&self,redo:bool)->bool {
+        if redo {!self.redo.is_empty()}else{!self.undo.is_empty()}
+    }
+    pub(super) fn step(&mut self,redo:bool) {
+        if self.saving {return;}
+        self.last=None;
+        if redo {
+            if let Some(next)=self.redo.pop() {self.undo.push_back(std::mem::replace(&mut self.value,next));}
+        }else if let Some(prev)=self.undo.pop_back() {
+            self.redo.push(std::mem::replace(&mut self.value,prev));
+        }
+    }
+    pub(super) fn valid(&self,tool:Tool,cat:&Catalogue)->bool {
+        self.tool==tool && cat.choices.active[slot(tool)]==self.key
+    }
+    pub(super) fn original_preset(&self,cat:&Catalogue)->Option<Style>{
+        let preset=&cat.items.iter().find(|p|p.key==self.key)?.preset;
+        Some(Style::new(preset.name.clone(),preset.for_tool(self.tool)))
+    }
+}
+impl Catalogue {
+    pub(super) fn begin_draft(&mut self,tool:Tool,brush:&Brush)->Draft {
+        self.session=self.session.wrapping_add(1);
+        self.curve_drag=None;
+        let i=slot(tool);
+        let key=self.choices.active[i].clone();
+        let mut value=Style::new(self.title[i].clone(),brush.clone());
+        if self.temporary[i].as_ref()!=Some(&key)
+            && let Some(saved)=self.choices.suspended[i].get(&key) {
+            let mut suspended=saved.fields.clone();
+            if let Some(item)=self.items.iter().find(|it|it.key==key){
+                suspended=suspended.with_resources_from(&item.preset.brush);
+            }
+            transfer(&mut value.brush,&suspended,saved.muted);
+            value.muted=saved.muted;
+            value.configured|=saved.configured;
+        }
+        Draft {session:self.session,tool,key,original:value.clone(),value,saving:false,copy_name:None,
+            undo:VecDeque::new(),redo:Vec::new(),last:None}
+    }
+    pub(super) fn apply_draft(&mut self,d:&Draft,temporary:bool)->Option<Brush>{
+        let name=d.value.name.trim();
+        let i=slot(d.tool);
+        if name.is_empty() || !d.valid(d.tool,self) || !self.items.iter().any(|p|p.key==d.key){return None;}
+        let value=d.value.effective().normalized();
+        if temporary {
+            // Save any toolbar edits made before opening the dialog. A
+            // second temporary application must not promote the first.
+            self.remember(d.tool,&d.original.effective());
+        }
+        self.title[i]=name.to_owned();
+        self.name=self.title[i].clone();
+        self.temporary[i]=temporary.then(||d.key.clone());
+        if !temporary {
+            self.remember(d.tool,&value);
+            self.choices.names.insert(d.key.clone(),name.to_owned());
+            for j in 0..3 {
+                if self.choices.active[j]==d.key && self.temporary[j].is_none(){self.title[j]=name.to_owned();}
+            }
+            if d.value.muted==0 {
+                self.choices.suspended[i].remove(&d.key);
+            }else{
+                self.choices.suspended[i].insert(d.key.clone(),Suspended{
+                    fields:d.value.brush.style_only(),muted:d.value.muted,configured:d.value.configured,
+                });
+            }
+        }
+        Some(value)
+    }
+    pub(super) fn save_copy(&mut self,d:&mut Draft) {
+        let Some(name)=d.copy_name.as_deref().map(str::trim).filter(|s|!s.is_empty()) else{return;};
+        if !d.valid(d.tool,self) || d.saving {return;}
+        let mut preset=raw_preset(name,d.value.effective().normalized());
+        preset.group=Some("我的笔刷".into());
+        let pending=self.pending;
+        self.post(Job::Save(d.session,Box::new(preset)));
+        d.saving=self.pending>pending;
+    }
+    // A queued save may finish after Escape, after switching tools or after
+    // opening a different brush. Keep the saved item without stealing focus.
+    pub(super) fn finish_copy(&mut self,session:u64,result:Result<Vec<Item>>)->Option<(Tool,Brush)>{
+        let current=self.draft.as_ref().filter(|d|self.studio && d.saving && d.session==session && d.valid(d.tool,self)).map(|d|d.tool);
+        let items=match result{
+            Ok(v)=>v,
+            Err(e)=>{
+                if current.is_some() && let Some(d)=&mut self.draft {d.saving=false;}
+                self.status=e;
+                return None;
+            }
+        };
+        let first=items.first()?.key.clone();
+        for it in items {
+            if !self.items.iter().any(|p|p.key==it.key){self.items.push(it);}
+        }
+        self.status="已另存本机笔刷副本".into();
+        let tool=current?;
+        let b=self.choose(&first,tool)?;
+        self.status="已另存本机笔刷副本".into();
+        self.studio=false;
+        self.draft=None;
+        self.preview.close_session();
+        self.category=0;
+        self.query.clear();
+        Some((tool,b))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(cat:&mut Catalogue)->Draft {
+        let tool=Tool::Brush;
+        let b=cat.restore(tool).unwrap();
+        cat.studio=true;
+        cat.begin_draft(tool,&b)
+    }
+
+    #[test]
+    fn cancelled_drafts_and_default_preview_leave_the_library_unchanged(){
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut b=cat.restore(Tool::Brush).unwrap();
+        b.size=129.;
+        cat.remember(Tool::Brush,&b);
+        let before=cat.choices.clone();
+        let mut d=open(&mut cat);
+        d.value.brush.pressure_low=0.3;
+        d.value.name="草稿".into();
+        d.value=d.original_preset(&cat).unwrap();
+        assert_ne!(d.value.brush.size,b.size);
+        drop(d);
+        assert!(cat.choices==before);
+        assert_eq!(cat.restore(Tool::Brush),Some(b));
+    }
+
+    #[test]
+    fn drag_edits_coalesce_then_split_after_450_ms_and_branch_after_undo() {
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        let group=Group::Pointer(0,pos2(20.,35.));
+        for (t,size) in [(0.,40.),(0.20,42.),(0.7,43.)] {
+            let before=d.value.clone();
+            d.value.brush.size=size;
+            d.record(before,group,t);
+        }
+        assert_eq!(d.undo.len(),2);
+        d.step(false);
+        assert_eq!(d.value.brush.size,42.);
+        d.step(true);
+        assert_eq!(d.value.brush.size,43.);
+        d.step(false);
+        let before=d.value.clone();
+        d.value.brush.size=35.;
+        d.record(before,group,0.75);
+        assert!(!d.can_step(true));
+        for k in 0..180 {
+            let before=d.value.clone();
+            d.value.brush.size=100.+k as f32;
+            d.record(before,Group::Single,1.+k as f64);
+        }
+        assert_eq!(d.undo.len(),89);
+    }
+
+    #[test]
+    fn temporary_edits_survive_only_until_a_brush_switch_or_restart() {
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        d.value.brush.size=112.;
+        d.value.name="临时试用".into();
+        let applied=cat.apply_draft(&d,true).unwrap();
+        cat.remember(d.tool,&applied);
+        assert_eq!(cat.choices.tuning[0][&d.key].size,d.original.brush.size);
+        assert!(!cat.choices.names.contains_key(&d.key));
+        cat.choose("base-1",d.tool).unwrap();
+        let restored=cat.choose(&d.key,d.tool).unwrap();
+        assert_eq!(restored,d.original.brush);
+        assert_eq!(cat.title[0],d.original.name);
+    }
+
+    #[test]
+    fn save_keeps_disabled_stylus_controls_and_other_slots_independent(){
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        let eraser=cat.choose(&d.key,Tool::Eraser).unwrap();
+        d.value.brush.pressure_low=0.35;
+        d.value.brush.pressure_smoothing=0.72;
+        d.value.brush.size=64.;
+        d.value.switch(13,false);
+        let applied=cat.apply_draft(&d,false).unwrap();
+        assert_eq!(applied.pressure_low,0.);
+        assert_eq!(applied.size,64.);
+        assert_eq!(cat.restore(Tool::Eraser),Some(eraser));
+        let state=serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices=serde_json::from_slice(&state).unwrap();
+        let mut reopened=open(&mut cat);
+        assert_eq!(reopened.value.effective().pressure_smoothing,0.);
+        reopened.value.switch(13,true);
+        assert_eq!(reopened.value.effective().pressure_smoothing,0.72);
+        assert_eq!(reopened.value.effective().pressure_low,0.35);
+    }
+
+    #[test]
+    fn stale_copy_completion_does_not_switch_the_working_brush(){
+        let mut cat=Catalogue::new(Path::new(""));
+        let mut d=open(&mut cat);
+        d.saving=true;
+        let token=d.session;
+        cat.draft=Some(d);
+        cat.choose("base-2",Tool::Brush).unwrap();
+        let item=Item {key:"local-copy".into(),preset:raw_preset("测试",Brush::default()),original:None};
+        assert!(cat.finish_copy(token,Ok(vec![item])).is_none());
+        assert_eq!(cat.choices.active[0],"base-2");
+        assert!(cat.items.iter().any(|i|i.key=="local-copy"));
+    }
+}
