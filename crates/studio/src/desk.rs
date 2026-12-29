@@ -176,6 +176,7 @@ impl Desk {
             Event::Scroll { x, y, dx, dy } => {
                 let pos = egui::pos2(x / self.ppp, y / self.ppp);
                 if self.in_canvas(pos) && !self.editor.drawing() {
+                    self.timing.transform();
                     let delta = dy.clamp(-250., 250.);
                     if self.raw.modifiers.alt {
                         self.view
@@ -184,6 +185,7 @@ impl Desk {
                         self.view.gesture(pos, pos, (delta * 0.0016).exp(), 0.);
                     }
                 } else {
+                    self.timing.control();
                     self.raw.events.push(egui::Event::PointerMoved(pos));
                     self.raw.events.push(egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
@@ -194,6 +196,7 @@ impl Desk {
             }
             Event::Modifiers(m) => self.raw.modifiers = m,
             Event::Ui(ev) => {
+                self.timing.control();
                 if !self.shortcut(&ev) {
                     self.raw.events.push(ev);
                 }
@@ -312,6 +315,11 @@ impl Desk {
             }
             self.ui(ctx);
             self.resource_wake(ctx);
+            if self.timing.interacting() {
+                // A quiet frame must release the short background throttle
+                // after the last scroll or slider event, even on an idle desk.
+                ctx.request_repaint();
+            }
             self.project_wake(ctx);
             if self.catalogue.busy() {
                 ctx.request_repaint_after(Duration::from_millis(16));

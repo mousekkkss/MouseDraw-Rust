@@ -214,6 +214,9 @@ impl Desk {
             self.raw.events.push(egui::Event::PointerGone);
             return;
         }
+        if self.input.ui.is_some() || p.phase == Phase::Down {
+            self.timing.control();
+        }
         self.raw.events.push(egui::Event::PointerMoved(pos));
         if p.phase == Phase::Down {
             let button = ui_button(p);
@@ -244,6 +247,7 @@ impl Desk {
         }
     }
     fn gesture(&mut self, p: Pointer, pos: Pos2) {
+        self.timing.transform();
         match self
             .input
             .gesture
@@ -306,6 +310,7 @@ impl Desk {
         let down = p.phase == Phase::Down;
         let release = matches!(p.phase, Phase::Up | Phase::Cancel);
         if let Some((id, anchor, initial, hardness)) = self.input.resize {
+            self.timing.control();
             if p.id != id {
                 return;
             }
@@ -330,6 +335,7 @@ impl Desk {
             return;
         }
         if let Some((id, centre, start, base)) = self.input.turn {
+            self.timing.transform();
             if p.id != id {
                 return;
             }
@@ -423,6 +429,7 @@ impl Desk {
         if let Some((i, prev)) = self.input.pan
             && i == p.id
         {
+            self.timing.transform();
             if p.phase == Phase::Move {
                 self.view.gesture(prev, pos, 1., 0.);
                 self.input.pan = Some((i, pos));

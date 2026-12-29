@@ -330,7 +330,8 @@ impl Desk {
         let Ok(pool) = self.resources.queue() else {
             return;
         };
-        pool.set_drawing(drawing);
+        let interactive = drawing || self.timing.interacting();
+        pool.set_drawing(interactive);
         let budget = 1000. / self.refresh;
         pool.adapt(Load {
             thermal: self.thermal.unwrap_or_default(),
@@ -373,7 +374,7 @@ impl Desk {
                 }
             }
         }
-        if !drawing {
+        if !interactive {
             r.cold.prune(&self.editor, &pool);
             if self.editor.history_bytes() > hot
                 && r.limits.scratch > 0
