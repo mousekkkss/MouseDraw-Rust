@@ -1,7 +1,7 @@
 //! A small, independent PNG. Its bytes are never imported as document pixels.
 use crate::{DAMAGED, Result, block::THUMB_LIMIT, tick};
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
-use mousedraw_canvas::{Blend, Document, sample};
+use mousedraw_canvas::{Blend, Document, EDGE, flatten_tile, rgba8, sample,style,tiles};
 use mousedraw_workset::Context;
 
 fn work(doc: &Document, parent: Option<u64>) -> u64 {
@@ -19,6 +19,55 @@ fn work(doc: &Document, parent: Option<u64>) -> u64 {
     cost
 }
 
+fn source(p:u32,out:u32,side:u32)->u32{(2*p+1)*side/(2*out)}
+
+fn coverage(n:u32,out:u32)->Vec<std::ops::Range<u32>>{
+    let mut runs=vec![0..0;n.div_ceil(EDGE)as usize];
+    for i in 0..out{
+        let coord=source(i,out,n)/EDGE;
+        let r=&mut runs[coord as usize];
+        if r.start==r.end{r.start=i;}
+        r.end=i+1;
+    }
+    runs
+}
+
+/// Style kernels operate on neighbourhoods. Group samples by source tile,
+/// including those where outlines and shadows extend past the stored paint.
+fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
+    let mut out=vec![0;(w*h*4)as usize];
+    if let Some(paper)=doc.paper{
+        let c=rgba8(paper);
+        for dst in out.chunks_exact_mut(4){dst.copy_from_slice(&c);}
+    }
+    let xs=coverage(doc.width,w);
+    let ys=coverage(doc.height,h);
+    let radius=doc.style_reach().0;
+    for (cy,yr) in ys.iter().enumerate(){
+        if yr.start==yr.end{continue;}
+        ctx.checkpoint()?;
+        let cy=cy as u32;
+        for key in doc.content_in([0,cy],[(doc.width-1)/EDGE,cy]){
+            let xr=&xs[key[0]as usize];
+            if xr.start==xr.end{continue;}
+            ctx.checkpoint()?;
+            let count=xr.len()*yr.len();
+            let page=(count>=64||radius>=8&&count>=6).then(||flatten_tile(doc,key,true));
+            for y in yr.clone(){
+                let sy=source(y,h,doc.height);
+                for x in xr.clone(){
+                    let sx=source(x,w,doc.width);
+                    let p=if let Some(pixels)=&page{pixels[tiles::offset(sx,sy)]}
+                        else{sample(doc,sx,sy,true)};
+                    let at=(4*(w*y+x))as usize;
+                    out[at..at+4].copy_from_slice(&rgba8(p));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
     // Keep work bounded for deep clipped hierarchies. No cover is safer
     // than a misleading flat preview of an unrendered subtree.
@@ -32,22 +81,54 @@ pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
         .dimensions()
         .map(|d| ((d * limit.min(span) + span / 2) / span).max(1));
     let [w, h] = size;
-    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-    let source = |p: u32, n: u32, d: u32| (2 * p + 1) * d / (2 * n);
-    for y in 0..h {
-        tick(ctx, y as usize)?;
-        let sy = source(y, h, doc.height);
-        for x in 0..w {
-            let c = sample(doc, source(x, w, doc.width), sy, true);
-            pixels.extend(c.map(|v| ((u32::from(v) + 128) / 257) as u8));
+    let pixels=if style::present(doc){
+        styled(doc,size,ctx)?
+    }else{
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            tick(ctx, y as usize)?;
+            let sy = source(y, h, doc.height);
+            for x in 0..w {
+                pixels.extend(rgba8(sample(doc, source(x, w, doc.width), sy, true)));
+            }
         }
-    }
+        pixels
+    };
     let mut bytes = Vec::new();
     PngEncoder::new(&mut bytes)
         .write_image(&pixels, w, h, ExtendedColorType::Rgba8)
         .map_err(|_| "工程封面编码失败")?;
     validate(&bytes)?;
     Ok(Some(bytes))
+}
+
+#[cfg(test)]
+#[test]
+fn saved_cover_includes_a_zero_fill_outline_and_translucent_paper(){
+    use mousedraw_canvas::{Depth,effect::OLD_ROW};
+    let ctx=Context::standalone();
+    let mut doc=Document::new(517,127,Depth::Sixteen).unwrap();
+    doc.paper=Some([103,1101,49271,21583]);
+    let row=doc.active_mut();
+    row.pixels.row_mut(127,64,517)[0]=[65535;4];
+    row.fill_opacity=0;
+    row.metadata.insert(OLD_ROW.into(),r##"{"style":{"items":[{"id":"s","kind":"stroke","size":7,"side":"outside","color":"#32BD5D"}]}}"##.into());
+    assert!(style::present(&doc));
+    let raw=render(&doc,&ctx).unwrap().unwrap();
+    let image=image::load_from_memory(&raw).unwrap().to_rgba8();
+    let (w,h)=image.dimensions();
+    let mut outside=false;
+    for y in 0..h{
+        let sy=source(y,h,doc.height);
+        for x in (0..w).step_by(3){
+            let sx=source(x,w,doc.width);
+            if sx.abs_diff(127)>12&&x%63!=0{continue;}
+            let expected=rgba8(sample(&doc,sx,sy,true));
+            assert_eq!(image.get_pixel(x,y).0,expected,"at {sx} {sy}");
+            outside|=sx>=128&&expected!=rgba8(doc.paper.unwrap());
+        }
+    }
+    assert!(outside);
 }
 
 pub(crate) fn validate(bytes: &[u8]) -> Result<()> {

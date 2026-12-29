@@ -113,9 +113,13 @@ impl Playback{
         let size=d.dimensions();
         let i=d.active_index().ok_or("没有活动图层")?;
         match id{
-            "duplicate"=>editor(d,Editor::duplicate_layer)?,
+            "duplicate"=>{
+                let mut copies=Vec::new();
+                editor(d,|e|{copies=e.duplicate_layers(&self.rows)?;Ok(())})?;
+                self.rows=copies;
+            }
             "viaCopy"|"viaCut"=>{edits::extract(d,id=="viaCut",w)?;}
-            "remove"=>editor(d,Editor::remove_layer)?,
+            "remove"=>editor(d,|e|e.remove_layers(&self.rows))?,
             "merge" if self.rows.len()==1=>{
                 w.reserve(d.active_layer().pixels.len().saturating_mul(BYTES))?;
                 editor(d,Editor::merge_down)?;
@@ -146,7 +150,7 @@ impl Playback{
             }
             "moveUp"|"moveDown"|"front"|"back"=>{
                 let delta=match id{"moveUp"=>1,"moveDown"=> -1,"front"=>i32::MAX,_=>i32::MIN};
-                editor(d,|e|e.move_layer(delta))?;
+                editor(d,|e|e.move_layers(&self.rows,delta))?;
             }
             "clip"|"release"=>{
                 if d.active_layer().locked{return Err("图层已锁定".into());}
@@ -199,7 +203,7 @@ impl Playback{
                 w.reserve(mask.bytes())?;mask.invert();
             }
             "reselect"=>d.selection=Some(self.previous.clone().filter(|s|s.size()==size).ok_or("没有上一个选区")?),
-            "clearLayer"=>editor(d,Editor::clear_layer)?,
+            "clearLayer"=>edits::clear::content(d,w)?,
             "clear"|"clearOutside"=>{
                 if id=="clearOutside"&&d.selection.is_none(){return Err("请先建立选区".into());}
                 edits::fill(d,Pass::clear(id=="clearOutside"),w)?;

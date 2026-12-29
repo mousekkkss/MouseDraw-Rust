@@ -89,6 +89,38 @@ fn semi_transparent_worker_and_fallback_keep_thin_edges_and_lift() {
     }
 }
 
+fn read_pixels(gpu: &crate::gpu::Gpu, texture: &wgpu::Texture) -> Vec<u8> {
+    use wgpu::*;
+    let size = texture.size();
+    let row = 4 * size.width;
+    assert_eq!(row % COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+    let buffer = gpu.device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: u64::from(row) * u64::from(size.height),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(size.height),
+            },
+        },
+        size,
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(MapMode::Read, move |ok| tx.send(ok).unwrap());
+    gpu.device.poll(Maintain::Wait);
+    rx.recv().unwrap().unwrap();
+    buffer.slice(..).get_mapped_range().to_vec()
+}
+
 #[test]
 #[ignore = "requires the CI Vulkan adapter"]
 fn offscreen_no_second_tip_on_partially_covered_pixels() {
@@ -175,33 +207,7 @@ fn offscreen_no_second_tip_on_partially_covered_pixels() {
                 },
             );
             gpu.draw(&ctx, out, &view, [W, H]);
-            let buffer = gpu.device.create_buffer(&BufferDescriptor {
-                label: None,
-                size: (W * H * 4) as u64,
-                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(W * 4),
-                        rows_per_image: Some(H),
-                    },
-                },
-                texture.size(),
-            );
-            gpu.queue.submit([encoder.finish()]);
-            let (tx, rx) = std::sync::mpsc::channel();
-            buffer
-                .slice(..)
-                .map_async(MapMode::Read, move |ok| tx.send(ok).unwrap());
-            gpu.device.poll(Maintain::Wait);
-            rx.recv().unwrap().unwrap();
-            let bytes = buffer.slice(..).get_mapped_range();
+            let bytes = read_pixels(&gpu, &texture);
             let mut changed = 0;
             for block in bytes.chunks_exact((W * 4 * 32) as usize) {
                 if block
@@ -221,4 +227,160 @@ fn offscreen_no_second_tip_on_partially_covered_pixels() {
         }
     }
     assert_eq!(checked, 132);
+}
+
+fn transfer_pen() -> StrokeSpec {
+    use mousedraw_ink::{Driver, InputSource};
+    let mut spec = pen(0.79);
+    spec.brush.spacing = 0.0625;
+    spec.brush.flow = 0.5;
+    spec.brush.pressure_size = false;
+    spec.brush.controls.opacity.push(Driver {
+        source: InputSource::Pressure,
+        ..Driver::default()
+    });
+    spec.brush.controls.flow.push(Driver {
+        source: InputSource::Speed,
+        minimum: 0.625,
+        ..Driver::default()
+    });
+    spec
+}
+
+#[test]
+fn advanced_transfer_needs_ordered_history_and_compatible_paint() {
+    let doc = Document::new(128, 32, Depth::Sixteen).unwrap();
+    let visible = |s: &StrokeSpec| DisplayInk::new(s, &doc, sample(0)).preview;
+    let mut spec = transfer_pen();
+    assert!(visible(&spec));
+    spec.brush.taper_end = 8.;
+    assert!(!visible(&spec));
+    spec = transfer_pen();
+    spec.brush.hue_jitter = 0.05;
+    assert!(!visible(&spec));
+    spec = transfer_pen();
+    spec.brush.wetness = 0.35;
+    assert!(!visible(&spec));
+    for tool in [Tool::Brush, Tool::Eraser] {
+        let spec = StrokeSpec { tool, ..transfer_pen() };
+        let mut line = DisplayInk::new(&spec, &doc, sample(0));
+        assert!(line.preview && line.full_prefix && !line.predict);
+        for i in 1..40 {
+            let x = if i % 2 == 1 { 112.25 } else { 10.25 };
+            line.point(InkPoint::new(x, 16.25, 0.5, i * 4000));
+            if !line.preview { break; }
+            line.trim(line.ends.len());
+            assert_eq!(line.history(&line.dabs).len(), line.dabs.len());
+            assert_eq!(line.discarded, 0);
+        }
+        assert!(!line.preview && line.sampler.is_none() && line.dabs.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires the CI Vulkan adapter"]
+fn offscreen_advanced_transfer_matches_the_document_before_and_after_ack() {
+    use wgpu::*;
+    const W: u32 = 256;
+    const H: u32 = 32 * 6;
+    let mut gpu = pollster::block_on(crate::gpu::Gpu::offscreen()).unwrap();
+    let texture = gpu.device.create_texture(&TextureDescriptor {
+        label: Some("live transfer and reference pixels"),
+        size: Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let ctx = egui::Context::default();
+    let at = |x: f32, pressure: f32, n: u64| InkPoint::new(x, 16.25, pressure, n * 8000);
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut handles = Vec::new();
+        let out = ctx.run(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(W as f32, H as f32))),
+            ..Default::default()
+        }, |ctx| {
+            let mut showing = Editor::new(Document::new(128, 32, depth).unwrap());
+            let mut direct = Editor::new(showing.doc().clone());
+            let mut paint = Paint::default();
+            // Manual poll boundaries give deterministic control of the visible
+            // prefix without sleeps or scheduling assumptions.
+            paint.disconnect();
+            let mut timing = Timing::default();
+            let mut frame = |slot: usize, paint: &Paint, visible: &Editor, expected: &Editor| {
+                let rect = Rect::from_min_size(pos2(0., 32. * slot as f32), vec2(128., 32.));
+                let test = rect.translate(vec2(128., 0.));
+                let canvas = ctx.layer_painter(egui::LayerId::background());
+                for (r, src) in [(rect, expected), (test, visible)] {
+                    let mut image = egui::ColorImage::new([128, 32], Color32::WHITE);
+                    let mut row = [[0; 4]; 128];
+                    for y in 0..32 {
+                        mousedraw_canvas::sample_span(src.doc(), 0, y, true, &mut row);
+                        for (x, word) in row.iter().enumerate() {
+                            let [r, g, b, _] = rgba8(*word);
+                            image[(x, y as usize)] = Color32::from_rgb(r, g, b);
+                        }
+                    }
+                    let h = ctx.load_texture("transfer pixels", image, egui::TextureOptions::NEAREST);
+                    canvas.image(h.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
+                    handles.push(h);
+                }
+                let mut view = View::new([128, 32]);
+                view.fitted = false;
+                view.layout(test);
+                paint.paint(&canvas.with_clip_rect(test), &view, visible.doc(), true, 120., None);
+            };
+            let first = at(14.25, 1., 0);
+            assert!(paint.start(&mut showing, transfer_pen(), first));
+            assert!(direct.begin(transfer_pen()));
+            direct.push(first);
+            frame(0, &paint, &showing, &direct);
+            paint.poll(&mut showing, &mut timing);
+            let next = at(48.25, 1., 1);
+            paint.point(&mut showing, next);
+            direct.push(next);
+            frame(1, &paint, &showing, &direct);
+            paint.poll(&mut showing, &mut timing);
+            frame(2, &paint, &showing, &direct);
+            for p in [at(112.25, 0.25, 2), at(60.25, 0.25, 3)] {
+                paint.point(&mut showing, p);
+                direct.push(p);
+            }
+            paint.poll(&mut showing, &mut timing);
+            let trail = &paint.trails[0];
+            assert!(trail.display.confirmed(trail.ack) > 128);
+            // Revisit the strong first segment with low pressure. A suffix
+            // alone would darken pixels that had already reached their cap.
+            let back = at(21.25, 0.25, 4);
+            paint.point(&mut showing, back);
+            direct.push(back);
+            frame(3, &paint, &showing, &direct);
+            paint.poll(&mut showing, &mut timing);
+            let up = at(9.25, 0.5, 5);
+            paint.release_at(&mut showing, up, Instant::now());
+            assert!(direct.end_at(up));
+            frame(4, &paint, &showing, &direct);
+            paint.poll(&mut showing, &mut timing);
+            assert!(!paint.busy());
+            frame(5, &paint, &showing, &direct);
+            for y in 0..32 {
+                assert_eq!(showing.doc().current_plane().row(0, y, 128),
+                    direct.doc().current_plane().row(0, y, 128));
+            }
+        });
+        gpu.draw(&ctx, out, &texture.create_view(&Default::default()), [W, H]);
+        let pixels = read_pixels(&gpu, &texture);
+        for (y, row) in pixels.chunks_exact((W * 4) as usize).enumerate() {
+            let phase = y / 32;
+            // Pause and final display have no preview. Require byte identity.
+            let tolerance = if matches!(phase, 2 | 5) { 0 } else { 2 };
+            for (x, (&a, &b)) in row[..512].iter().zip(&row[512..]).enumerate() {
+                assert!(a.abs_diff(b) <= tolerance,
+                    "13px 79% {depth:?} phase {phase}, ({}, {}) channel {} expected {a}, saw {b}",
+                    x / 4, y % 32, x % 4);
+            }
+        }
+    }
 }

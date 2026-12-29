@@ -78,7 +78,54 @@ pub fn paint_proof(
     focus: Option<Pos2>,
     lut: Option<Lut>,
 ) -> bool {
-    paint_frame(painter, doc, corners, budget_bytes, focus, lut, None)
+    paint_frame(painter, doc, corners, budget_bytes, focus, lut, Presentation::default())
+}
+
+/// A transient view of a selected subset over the ordinary projection.
+/// Only the fragment pass uses this information. The atlas still stores
+/// the original RGBA16 result, including transparent pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerMatte {
+    pub fade: u8,
+    pub touch: bool,
+}
+
+impl LayerMatte {
+    pub fn opacity(self) -> f32 {
+        f32::from(self.fade.min(100)) / 100.
+    }
+
+    /// Canvas-space 16 px checks on desktop. Blend the two check colors
+    /// when a check would occupy less than a single physical pixel.
+    pub fn backdrop(self, x: u32, y: u32, level: u32) -> [u16; 4] {
+        let rgb = if self.touch || level > 3 {
+            [239u16, 239, 241]
+        } else if ((x ^ y) & 8) == 0 {
+            [243, 243, 244]
+        } else {
+            [235, 235, 238]
+        };
+        [rgb[0] * 257, rgb[1] * 257, rgb[2] * 257, u16::MAX]
+    }
+
+    /// Return false for an empty overlay so the caller can draw a single
+    /// backdrop mesh without allocating even one atlas page.
+    #[must_use]
+    pub fn paint(
+        self, painter: &Painter, doc: &Document, corners: [Pos2; 4],
+        budget_bytes: u64, lut: Option<Lut>, navigation: Option<&mut Navigation>,
+    ) -> bool {
+        self.fade == 0 || paint_frame(
+            painter, doc, corners, budget_bytes, None, lut,
+            Presentation { navigation, matte: Some(self) },
+        )
+    }
+}
+
+#[derive(Default)]
+struct Presentation<'a> {
+    navigation: Option<&'a mut Navigation>,
+    matte: Option<LayerMatte>,
 }
 
 /// A single live viewport's navigation preview. The caller must return to
@@ -124,7 +171,8 @@ impl Navigation {
         focus: Option<Pos2>,
         lut: Option<Lut>,
     ) -> bool {
-        paint_frame(painter, doc, corners, budget_bytes, focus, lut, Some(self))
+        paint_frame(painter, doc, corners, budget_bytes, focus, lut,
+                    Presentation { navigation: Some(self), matte: None })
     }
 }
 
@@ -135,7 +183,7 @@ fn paint_frame(
     budget_bytes: u64,
     focus: Option<Pos2>,
     lut: Option<Lut>,
-    navigating: Option<&mut Navigation>,
+    pass: Presentation<'_>,
 ) -> bool {
     if lut.as_ref().is_some_and(|v|v.len()!=proof::CELLS) {return false;}
     let ppp = painter.ctx().pixels_per_point();
@@ -144,15 +192,21 @@ fn paint_frame(
         corners,
         painter.clip_rect(),
         ppp,
-        navigating.is_some(),
+        pass.navigation.is_some(),
     ) {
         Ok(Some(mut scene)) => {
             scene.budget = budget_bytes;
             scene.lut = lut;
+            // An isolated subset can be sparse or partially outside the
+            // viewport. Its backdrop must still cover the entire page.
+            if pass.matte.is_some() {
+                scene.area = painter.clip_rect().intersect(egui::Rect::from_points(&corners).expand(1. / ppp));
+                scene.matte = pass.matte;
+            }
             scene.focus = focus
                 .filter(|v| v.is_finite())
                 .map(|v| scene.view.document(v));
-            let fits = match navigating {
+            let fits = match pass.navigation {
                 Some(nav) => nav.fit(&mut scene, ppp),
                 None => gpu::pages(&scene).is_some(),
             };
@@ -162,7 +216,7 @@ fn paint_frame(
             painter.add(egui_wgpu::Callback::new_paint_callback(scene.area, scene));
             true
         }
-        Ok(None) => true,
+        Ok(None) => pass.matte.is_none(),
         Err(()) => false,
     }
 }
@@ -213,6 +267,26 @@ mod navigation_tests {
         assert_eq!(close.level,0);
         assert_eq!(cache.update(&close,1024).dirty.len(),1024);
     }
+    #[test]
+    fn matte_amount_and_backdrop_do_not_change_tile_identity() {
+        let doc=filled(2);
+        let mut scene=plan(&doc,1.,24,false);
+        let mut cache=cache::OutputCache::default();
+        assert_eq!(cache.update(&scene,16).dirty.len(),4);
+        for fade in [0,17,68,100,250] {
+            let matte=LayerMatte { fade, touch:false };
+            scene.matte=Some(matte);
+            assert!(cache.update(&scene,16).dirty.is_empty());
+            assert_eq!(matte.opacity(),f32::from(fade.min(100))/100.);
+            assert_eq!(matte.backdrop(7,7,0),matte.backdrop(15,15,0));
+            assert_ne!(matte.backdrop(127,7,0),matte.backdrop(128,7,0));
+            let touch=LayerMatte { touch:true,..matte };
+            assert_eq!(matte.backdrop(10,7,4),touch.backdrop(127,215,0));
+        }
+        scene.matte=None;
+        assert!(cache.update(&scene,16).dirty.is_empty());
+    }
+
     #[test]
     fn a_large_low_memory_pinch_has_a_hard_quality_and_memory_limit() {
         let doc=filled(34);

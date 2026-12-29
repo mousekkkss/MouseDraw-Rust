@@ -55,6 +55,7 @@ fn safe_name(s: &str) -> String {
 }
 pub struct Project {
     pub key: u64,
+    pub(crate) layer_view:bool,
     pub title: String,
     pub path: Option<PathBuf>,
     pub base: Option<mds::Stamp>,
@@ -73,6 +74,7 @@ impl Project {
         let path = store.join(format!("{serial:x}-{:x}-{key:x}.mds", std::process::id()));
         Self {
             key,
+            layer_view:false,
             title: "未命名工程".into(),
             path: None,
             base: None,

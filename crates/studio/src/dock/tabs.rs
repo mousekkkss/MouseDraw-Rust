@@ -95,7 +95,7 @@ impl Dock{
         match self.layout.tabs.current(Group::Layers){
             Channels=>d.docked_channels(ui,r),
             Paths=>d.docked_paths(ui,r),
-            _=>self.layers.show(ui,d,r,c),
+            _=>self.layers.show(ui,d,r,c,&mut self.pending),
         }
     }
     pub(super) fn docked_adjustments(&mut self,ui:&mut Ui,d:&mut Desk,r:Rect,c:Chrome){
@@ -103,7 +103,7 @@ impl Dock{
         let blocked=d.editor.drawing()||d.editor.doc().edit_mask||d.filters.modal()||d.edits.modal();
         egui::ScrollArea::vertical().id_salt("adjustments-grid").auto_shrink([false,false]).show(&mut sheet,|ui|{
             for (name,choices)in [
-                ("明度与对比度", &[(84,"亮度 / 对比度",Icon::Sun),(78,"色阶",Icon::ChartColumn),
+                ("明度与对比度", &[(84,"亮度 / 对比度",Icon::Sun),(78,"色阶",Icon::SlidersHorizontal),
                     (79,"曲线",Icon::Spline),(85,"曝光度",Icon::Contrast)][..]),
                 ("颜色", &[(86,"自然饱和度",Icon::Droplets),(80,"色相 / 饱和度",Icon::Palette),
                     (81,"色彩平衡",Icon::SlidersHorizontal),(82,"黑白",Icon::Moon),
@@ -123,7 +123,12 @@ impl Dock{
                         let hit=ui.interact(area,ui.make_persistent_id(code),if blocked{Sense::hover()}else{Sense::click()});
                         let hover=hit.hovered()&&!blocked;
                         ui.painter().rect_filled(area,4.,if hover{c.hover}else{c.mist});
-                        glyph(ui,area,symbol,17.,if blocked{c.grip}else if hover{c.accent}else{c.text});
+                        let ink=if blocked{c.grip}else if hover{c.accent}else{c.text};
+                        if code==78{
+                            for (n,h)in [4.,9.,13.,8.,16.,10.].into_iter().enumerate(){
+                                ui.painter().rect_filled(cell(area.center().x-8.+n as f32*3.,area.center().y+8.-h,2.,h),0.,ink);
+                            }
+                        }else{glyph(ui,area,symbol,17.,ink);}
                         if hit.on_hover_text(format!("新建调整图层 · {hint}")).clicked(){self.pending=Some(Jump::Tone(code));}
                     }
                 }
@@ -132,7 +137,7 @@ impl Dock{
     }
 }
 
-pub(super) enum Jump{Command(u16),Tone(u16),EditFill}
+pub(super) enum Jump{Command(u16),Tone(u16),EditFill,EditStyle}
 impl Desk{
     pub(crate) fn dock_paths_selected(&self)->bool{
         self.panel&&self.shell.active_layout==Mode::Desktop&&!self.focus
@@ -151,6 +156,7 @@ impl Desk{
         match jump{
             Some(Jump::Command(code))=>{self.run_command(code);}
             Some(Jump::Tone(code))=>self.new_tone_layer(code),
+            Some(Jump::EditStyle)=>{self.layer_style();}
             Some(Jump::EditFill)=>{self.gradient_command(0);}
             None=>{}
         }

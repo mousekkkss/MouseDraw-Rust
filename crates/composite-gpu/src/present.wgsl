@@ -1,6 +1,6 @@
 struct Projection {
     origin_x:vec4f,   // physical origin and physical document x-axis
-    y_scale:vec4f,    // y-axis, physical scale, flags (bit 0 sRGB and 1 proof)
+    y_scale:vec4f,    // y-axis, physical scale, flags (sRGB, proof, matte, checks)
     shape:vec4u,      // document width, height, tile side and reduction
     paper:vec4f,
 }
@@ -57,17 +57,29 @@ fn show_fragment(@builtin(position) position:vec4f)->@location(0) vec4f {
     let clip=clamp(min(border.x,border.y)*projection.y_scale.z+0.5,0.0,1.0);
     if clip<=0.0 {return vec4f(0.0);}
     var value=sample_projection(p);
-    if value.a<=0.0 {return vec4f(0.0);}
+    let flags=u32(projection.y_scale.w);
+    let matte=(flags&4u)!=0u;
+    if value.a<=0.0 && !matte {return vec4f(0.0);}
     // Opaque paper is resolved in the document's gamma space. Translucent
     // paper has already been drawn by the caller and remains a backdrop.
-    if projection.paper.a>=1.0 {
+    if !matte && projection.paper.a>=1.0 {
         value=vec4f(value.rgb+projection.paper.rgb*(1.0-value.a),1.0);
     }
-    let flags=u32(projection.y_scale.w);
-    if (flags&2u)!=0u {
+    if (flags&2u)!=0u && value.a>0.0 {
         let uvw=(clamp(value.rgb/value.a,vec3f(0.0),vec3f(1.0))*32.0+vec3f(0.5))/33.0;
         let rgb=textureSampleLevel(proof_lut,trilinear,uvw,0.0).rgb;
         value=vec4f(rgb*value.a,value.a);
+    }
+    // Resolve the display-only background after proofing the target.
+    // Apply opacity once, including at a transparent or absent tile.
+    if matte {
+        var bg=projection.paper.rgb;
+        if (flags&8u)!=0u {
+            let cell=vec2u(max(p,vec2f(0.0)));
+            let dark=((cell.x ^ cell.y)&8u)!=0u;
+            bg=select(vec3f(243.0,243.0,244.0),vec3f(235.0,235.0,238.0),dark)/255.0;
+        }
+        value=vec4f(value.rgb+bg*(1.0-value.a),1.0)*projection.paper.a;
     }
     value*=clip;
     if (flags&1u)!=0u {

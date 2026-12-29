@@ -542,17 +542,6 @@ fn sequence(brush: &mut Brush, raw: &Value, budget: &mut Budget) -> Parse<()> {
     Ok(())
 }
 
-fn driver(input: &Value) -> Curve {
-    let mut curve = profile(&input["curve"]).unwrap_or_else(|| Curve(vec![[0.0, 0.0], [1.0, 1.0]]));
-    if flag(input, "invert") {
-        for point in &mut curve.0 {
-            point[0] = 1.0 - point[0];
-        }
-        curve.0.reverse();
-    }
-    curve
-}
-
 fn source(kind: &str) -> InputSource {
     match kind {
         "pressure" => InputSource::Pressure,
@@ -568,10 +557,10 @@ fn source(kind: &str) -> InputSource {
 /// multipliers. Do not follow additional nested extras in an imported file.
 fn controls(raw: &Value, minimum: f32) -> Vec<Driver> {
     let mut result = Vec::new();
-    let mut add = |input: &Value, default_min: f32| {
+    let mut add = |input: &Value, default_min: f32, primary: bool| {
         let source = source(text(input, "source"));
         let jitter = unit(input, "jitter", 0.0);
-        if source != InputSource::Off || jitter > 0.0 {
+        if primary || source != InputSource::Off || jitter > 0.0 {
             result.push(Driver {
                 source,
                 minimum: unit(input, "minimum", default_min),
@@ -581,10 +570,12 @@ fn controls(raw: &Value, minimum: f32) -> Vec<Driver> {
             });
         }
     };
-    add(raw, minimum);
+    // An inactive primary plus active extras still inherits the original
+    // pressure response. Preserve that slot until channel normalization.
+    add(raw, minimum, true);
     if let Some(extra) = raw["extra"].as_array() {
         for item in extra.iter().take(2) {
-            add(item, 0.0);
+            add(item, 0.0, false);
         }
     }
     result
@@ -603,22 +594,7 @@ fn advanced_settings(
         b.controls.roundness = controls(&shape["roundness"], 0.25);
         b.controls.spacing = controls(&shape["spacing"], 0.2);
         b.controls.angle_range = n(shape, "range", 180.0).to_radians();
-        let size = &shape["size"];
-        b.size_jitter = b.size_jitter.max(unit(size, "jitter", 0.0));
-        match text(size, "source") {
-            "pressure" => {
-                b.dynamics.size = driver(size);
-                b.minimum_size = unit(size, "minimum", b.minimum_size);
-            }
-            "tilt" => {
-                b.tilt = true;
-                b.dynamics.tilt_size = driver(size);
-            }
-            "speed" => b.dynamics.velocity_size = driver(size),
-            "progress" => b.dynamics.stroke_size = driver(size),
-            "fade" => preset.warn("尺寸淡出需在笔锋面板中核对"),
-            _ => {}
-        }
+        b.controls.size = controls(&shape["size"], 0.08);
         match text(shape, "angle") {
             "direction" => {
                 b.follow_direction = true;
@@ -656,22 +632,9 @@ fn advanced_settings(
         b.controls.scatter = controls(&scatter["spread"], 0.0);
     }
     if flag(&a["transfer"], "enabled") {
-        for key in ["opacity", "flow"] {
-            let control = &a["transfer"][key];
-            b.flow_jitter = b.flow_jitter.max(unit(control, "jitter", 0.0));
-            let mut curve = driver(control);
-            let low = unit(control, "minimum", 0.0);
-            for p in &mut curve.0 {
-                p[1] = low + p[1] * (1.0 - low);
-            }
-            match text(control, "source") {
-                "pressure" => b.dynamics.flow = curve,
-                "speed" => b.dynamics.velocity_flow = curve,
-                "tilt" => b.dynamics.tilt_flow = curve,
-                "progress" => b.dynamics.stroke_flow = curve,
-                _ => {}
-            }
-        }
+        let transfer = &a["transfer"];
+        b.controls.flow = controls(&transfer["flow"], 0.1);
+        b.controls.opacity = controls(&transfer["opacity"], 0.08);
     }
     let dual = &a["dual"];
     if flag(dual, "enabled") {

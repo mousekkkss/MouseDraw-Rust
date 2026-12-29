@@ -804,16 +804,27 @@ impl CallbackTrait for Scene {
         let origin = self.view.origin.to_vec2() * ppp;
         let x = self.view.dx * ppp;
         let y = self.view.dy * ppp;
+        let mut flags = u8::from(programs.srgb) | (u8::from(self.lut.is_some()) << 1);
+        let paper = if let Some(matte) = self.matte {
+            flags |= 4;
+            if !matte.touch && self.level <= 3 {
+                flags |= 8;
+            }
+            let [r, g, b, _] = matte.backdrop(0, 0, 4);
+            [f32::from(r) / 65535., f32::from(g) / 65535., f32::from(b) / 65535., matte.opacity()]
+        } else {
+            self.paper
+        };
         let projection = Projection {
             origin_x: [origin.x, origin.y, x.x, x.y],
             y_scale: [
                 y.x,
                 y.y,
                 x.length().min(y.length()),
-                f32::from(u8::from(programs.srgb) | (u8::from(self.lut.is_some()) << 1)),
+                f32::from(flags),
             ],
             shape: [self.size[0], self.size[1], side, 1 << self.level],
-            paper: self.paper,
+            paper,
         };
         queue.write_buffer(&frame.uniform, 0, bytemuck::bytes_of(&projection));
         let max = frame.sources.pages * RAW_PER_PAGE;

@@ -391,7 +391,7 @@ impl Desk {
                     self.cancel_close();
                 } else if self.shell.dismiss() || self.materials.back() || self.gallery_back() {
                     self.context.request_repaint();
-                } else if self.selection_cancel(){
+                } else if self.selection_cancel()||self.end_layer_view(){
                     self.context.request_repaint();
                 } else if self.focus {
                     self.focus = false;

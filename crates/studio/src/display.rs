@@ -1,4 +1,5 @@
 //! Visible display cache. The authoritative layer store never depends on a GPU texture.
+mod isolated;
 use crate::{View, desk::Desk};
 use egui::{
     Color32, ColorImage, Context, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions,
@@ -6,7 +7,7 @@ use egui::{
 };
 use mousedraw_canvas::{Change, Color, Coord, Document, EDGE, SIDE, flatten_tile, rgba8, sample_span};
 use std::{collections::HashMap, time::Duration};
-use mousedraw_composite_gpu::Lut;
+use mousedraw_composite_gpu::{Lut,LayerMatte};
 
 pub(crate) fn same_lut(a:Option<&Lut>,b:Option<&Lut>)->bool{
     match (a,b){
@@ -51,6 +52,8 @@ impl Navigation {
 #[derive(Default)]
 pub struct Projection {
     navigation: Navigation,
+    independent: Option<Box<isolated::Proof>>,
+    board: Option<isolated::Board>,
     lut:Option<Lut>,
     tiles: HashMap<(Coord, u32), Cached>,
     tick: u64,
@@ -70,11 +73,25 @@ pub(crate) fn view_lod(scale: f32) -> u32 {
 }
 /// One neighbouring texel on all sides prevents seams at non-integer zoom.
 pub(crate) fn pixels(doc: &Document, c: Coord, level: u32,lut:Option<&Lut>) -> ColorImage {
+    texture(doc,c,level,lut,None)
+}
+fn texture(doc:&Document,c:Coord,level:u32,lut:Option<&Lut>,matte:Option<LayerMatte>)->ColorImage {
     let tile = flatten_tile(doc, c, true);
     let block = 1usize << level.min(7);
     let side = SIDE / block + 2;
     let mut image = ColorImage::new([side, side], Color32::TRANSPARENT);
     let [ox,oy] = c.map(|v|v.saturating_mul(EDGE));
+    let color=|p:Color,x:usize,y:usize|{
+        let p=in_proof(p,lut);
+        if let Some(m)=matte {
+            let at=|origin:u32,n:usize,limit:u32|origin.saturating_add((n*block)as u32)
+                .saturating_sub(block as u32).min(limit-1);
+            let bg=m.backdrop(at(ox,x,doc.width),at(oy,y,doc.height),level);
+            display_color(mousedraw_canvas::blend(bg,p,u16::MAX,mousedraw_canvas::Blend::Normal))
+        } else {
+            display_color(p)
+        }
+    };
     let x0 = ox.saturating_sub(block as u32).min(doc.width-1);
     let x1 = ox.saturating_add(EDGE + block as u32).min(doc.width);
     let left = block.saturating_sub(ox as usize);
@@ -109,8 +126,8 @@ pub(crate) fn pixels(doc: &Document, c: Coord, level: u32,lut:Option<&Lut>) -> C
                 prior=Some(py);
             }
             if block==1 {
-                for (dst,&p) in output.iter_mut().zip(line.iter()) {
-                    *dst=display_color(in_proof(p,lut));
+                for (x,(dst,&p)) in output.iter_mut().zip(line.iter()).enumerate() {
+                    *dst=color(p,x,y);
                 }
                 continue;
             }
@@ -124,11 +141,11 @@ pub(crate) fn pixels(doc: &Document, c: Coord, level: u32,lut:Option<&Lut>) -> C
         }
         if block>1 {
             let count=(block*block) as u64;
-            for (dst,total) in output.iter_mut().zip(sums.iter_mut()) {
+            for (x,(dst,total)) in output.iter_mut().zip(sums.iter_mut()).enumerate() {
                 let a=total[3].max(1);
                 let f=|j:usize| ((total[j]+a/2)/a) as u16;
                 let p=[f(0),f(1),f(2),((total[3]+count/2)/count) as u16];
-                *dst=display_color(in_proof(p,lut));
+                *dst=color(p,x,y);
                 *total=[0;4];
             }
         }
@@ -137,6 +154,14 @@ pub(crate) fn pixels(doc: &Document, c: Coord, level: u32,lut:Option<&Lut>) -> C
 }
 impl Projection {
     pub(crate) fn invalidate(&mut self, changes: Change) {
+        if matches!(&changes,Change::All){
+            self.independent=None;
+        }else if let Some(view)=self.independent.as_mut(){
+            view.surface.dirty(&changes);
+        }
+        self.dirty(&changes);
+    }
+    fn dirty(&mut self,changes:&Change){
         match changes {
             Change::None => {}
             Change::All => {
@@ -149,7 +174,7 @@ impl Projection {
                     for entry in self.tiles.values_mut(){entry.dirty=true;}
                     return;
                 }
-                for [x, y] in keys {
+                for &[x, y] in keys {
                     for cy in y.saturating_sub(radius)..=y.saturating_add(radius) {
                         for cx in x.saturating_sub(radius)..=x.saturating_add(radius) {
                             for level in 0..=6 {
@@ -179,6 +204,7 @@ impl Projection {
         }
         let painter = ui.painter().with_clip_rect(view.rect);
         let bounds = view.corners(Pos2::ZERO, view.size.to_pos2());
+        if self.board.is_none(){
         let shadow = bounds.map(|p| p + vec2(0., 3.));
         painter.add(Shape::convex_polygon(
             shadow.to_vec(),
@@ -190,12 +216,16 @@ impl Projection {
             .map(|p| display_color(in_proof(p,lut)))
             .unwrap_or(Color32::from_gray(190));
         painter.add(Shape::convex_polygon(bounds.to_vec(), paper, Stroke::NONE));
+        }
         let moving = self.navigation.expires.is_some();
         // A warm CPU view already owns display textures. Keep that path
         // through this gesture instead of transiently allocating a second
         // atlas, then reconsider the normal backend on release.
         if gpu_budget != 0 && (!moving || self.tiles.is_empty()) {
-            let scheduled = if moving {
+            let scheduled = if let Some(board)=self.board.as_ref(){
+                board.matte.paint(&painter,doc,bounds,gpu_budget,lut.cloned(),
+                                  moving.then_some(&mut self.navigation.atlas))
+            } else if moving {
                 self.navigation.atlas.paint(&painter,doc,bounds,gpu_budget,focus,lut.cloned())
             } else {
                 mousedraw_composite_gpu::paint_proof(&painter,doc,bounds,gpu_budget,focus,lut.cloned())
@@ -231,6 +261,10 @@ impl Projection {
             let corners = view.corners(to_view(a), to_view(a + Vec2::splat(EDGE as f32)));
             view.rect.intersects(Rect::from_points(&corners))
         });
+        let tint=if let Some(board)=self.board.as_mut(){
+            board.gaps(&painter,doc,view,visible,level,&keys);
+            board.tint()
+        }else{Color32::WHITE};
         let tip = to_source(focus.unwrap_or_else(|| view.rect.center()));
         keys.sort_unstable_by_key(|&[x, y]| {
             let mid = pos2(
@@ -260,7 +294,7 @@ impl Projection {
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos,
                     uv,
-                    color: Color32::WHITE,
+                    color: tint,
                 });
             }
             mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
@@ -309,16 +343,21 @@ impl Projection {
     }
     fn ensure(&mut self, ctx: &Context, doc: &Document, key: Coord, level: u32) -> &TextureHandle {
         use std::collections::hash_map::Entry;
+        let matte=self.board.as_ref().map(|b|b.matte);
+        let bitmap=||match matte {
+            Some(m)=>texture(doc,key,level,self.lut.as_ref(),Some(m)),
+            None=>pixels(doc,key,level,self.lut.as_ref()),
+        };
         let tile = match self.tiles.entry((key, level)) {
             Entry::Vacant(e) => e.insert(Cached {
-                image: ctx.load_texture("canvas", pixels(doc, key, level,self.lut.as_ref()), TextureOptions::LINEAR),
+                image: ctx.load_texture("canvas", bitmap(), TextureOptions::LINEAR),
                 dirty: false,
                 used: self.tick,
             }),
             Entry::Occupied(e) => {
                 let t = e.into_mut();
                 if t.dirty {
-                    t.image.set(pixels(doc, key, level,self.lut.as_ref()), TextureOptions::LINEAR);
+                    t.image.set(bitmap(), TextureOptions::LINEAR);
                     t.dirty = false;
                 }
                 t
@@ -349,10 +388,25 @@ impl Desk {
         } else {
             0
         };
+        let previous=self.projection.independent.take();
+        self.projection.independent=self.layer_view_fade()
+            .filter(|&fade|fade!=0)
+            .map(|fade|isolated::Proof::select(previous,self.editor.doc(),self.layer_view_targets(),
+                LayerMatte{fade,touch:self.android}));
+        let (budget,second)=isolated::budgets(budget,self.projection.independent.is_some());
         let lut=self.filters.display_lut(self.editor.doc());
-        let used_gpu = self.geometry.projection(ui,&self.view,budget,self.input.hover,lut.as_ref()).unwrap_or_else(||
+        let mut used_gpu = self.geometry.projection(ui,&self.view,budget,self.input.hover,lut.as_ref()).unwrap_or_else(||
             self.projection
                 .draw(ui, self.retouch.preview().unwrap_or_else(||self.editor.doc()), &self.view, budget, self.input.hover,lut.as_ref()));
+        if let Some(proof)=self.projection.independent.as_mut(){
+            // One deadline is sufficient for both projections. The ink
+            // preview remains above them until the exact tiles arrive.
+            proof.surface.navigation.expires=self.projection.navigation.expires;
+            if proof.surface.navigation.expires.is_none(){
+                proof.surface.navigation.atlas=Default::default();
+            }
+            used_gpu |= proof.draw(ui,self.editor.doc(),&self.view,second,lut.as_ref());
+        }
         if !used_gpu && self.resources.gpu.is_some() {
             self.resources.trim_gpu = true;
         }

@@ -409,6 +409,7 @@ impl Desk {
                 if mode != Mode::Desktop {
                     self.touch_bars(ctx, mode);
                 }
+                self.layer_view_badge(ctx);
                 self.dock_windows(ctx, mode);
                 self.adjust_panel(ctx);
                 if (mode!=Mode::Desktop||ctx.screen_rect().width()<960.)&&self.interchange.psd_updated()&&!self.interchange.modal(){

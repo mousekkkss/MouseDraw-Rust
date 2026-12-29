@@ -121,6 +121,42 @@ fn mirrored_pen_remains_one_replay_across_the_wire() {
 }
 
 #[test]
+fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc4() {
+    use mousedraw_ink::{Driver, InputSource};
+    let mut h = host(blank());
+    let mut sender = attach(&mut h, 5);
+    let mut peer = attach(&mut h, 6);
+    let mut draw = stroke(1, 45.);
+    let driver = |source| Driver { source, minimum: 0.23, ..Driver::default() };
+    let controls = &mut draw.spec.brush.controls;
+    controls.size = vec![driver(InputSource::Pressure), driver(InputSource::Speed)];
+    controls.flow = vec![Driver::default(), driver(InputSource::Fade)];
+    controls.opacity = vec![driver(InputSource::Progress)];
+    let mut drag = stroke(2, 45.);
+    drag.spec.tool = Tool::Smudge;
+    drag.spec.brush = Brush::studio_default(Tool::Smudge);
+    for op in [draw, drag] {
+        assert!(op.portable());
+        let before = fingerprint(h.doc());
+        ink(&mut sender, op);
+        let message = sender.drain().pop().unwrap();
+        assert!(matches!(&message.body, Body::Offer(_,ops)
+            if ops.len() == 1 && matches!(ops[0].action,Action::Ink(_))));
+        let mut legacy = message.frames(DEFAULT_BUDGET).unwrap().remove(0);
+        assert_eq!(&legacy[..4], b"MDC4");
+        legacy[..4].copy_from_slice(b"MDC3");
+        assert!(Decoder::new(DEFAULT_BUDGET).push(&legacy).is_err());
+        h.receive(5, wire(message)).unwrap();
+        settle(&mut h, &mut sender);
+        settle(&mut h, &mut peer);
+        equal(&h, &sender);
+        equal(&h, &peer);
+        assert_ne!(fingerprint(h.doc()), before);
+    }
+    assert_eq!(h.revision(), 2);
+}
+
+#[test]
 fn invalid_or_over_budget_symmetry_is_never_a_remote_replay() {
     use mousedraw_ink::Symmetry;
     let mut replay = stroke(5, 16.);
@@ -469,7 +505,7 @@ fn device_binding_budget_and_frame_boundaries_are_checked_before_install() {
 #[test]
 fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay() {
     use mousedraw_ink::{Driver, DualTip, InputSource, TipSequence};
-    for slot in 0..9 {
+    for slot in 0..12 {
         let mut s = stroke(1, 12.);
         let texture = Texture::new(2, 1, vec![11, 65431]).unwrap();
         let b = &mut s.spec.brush;
@@ -501,12 +537,21 @@ fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay() {
                 ..Driver::default()
             }),
             7 => b.dynamics.size.0 = vec![[0., 0.], [1., f32::NAN]],
+            8 => b.controls.size.push(Driver {
+                source: InputSource::Tilt, minimum: f32::NAN, ..Driver::default()
+            }),
+            9 => b.controls.opacity = vec![Driver {
+                source: InputSource::Speed, ..Driver::default()
+            }; 4],
+            10 => b.controls.flow.push(Driver {
+                source: InputSource::Pressure, jitter: f32::INFINITY, ..Driver::default()
+            }),
             _ => b.fixed_pressure = Some(f32::NEG_INFINITY),
         }
         assert!(!s.portable());
         assert!(postcard::to_allocvec(&s).is_err());
         // Send an envelope constructed without invoking Replay::serialize.
-        let inner = postcard::to_allocvec(&s.spec).unwrap();
+        let inner = postcard::to_allocvec(&(*b"INK4", &s.spec)).unwrap();
         let raw = postcard::to_allocvec(&(s.layer, s.mask, inner, s.points, s.up)).unwrap();
         assert!(postcard::from_bytes::<Replay>(&raw).is_err());
     }

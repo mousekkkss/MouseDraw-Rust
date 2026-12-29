@@ -446,6 +446,35 @@ fn finite(value: f32, fallback: f32) -> f32 {
 }
 
 impl Brush {
+    /// A dry deposit with a single constant colour. The display can safely
+    /// solve the opacity increment against its earlier prefix without reading
+    /// layer pixels. Do not use this for a contact whose prefix may be redrawn
+    /// at lift, or whose first orientation can change after the next sample.
+    pub fn stable_transfer(&self) -> bool {
+        (!self.controls.opacity.is_empty() || !self.controls.flow.is_empty())
+            && !self.needs_length()
+            && !self.uses_liquid()
+            && self.paint_mode == PaintMode::default()
+            && self.shape == TipShape::Round
+            && self.size <= 512.
+            && self.ratio == 1.
+            && self.count == 1
+            && self.tip.is_none()
+            && self.sequence.is_none()
+            && self.texture.is_none()
+            && self.dual.is_none()
+            && self.scatter == 0.
+            && self.dynamics.tilt_scatter.0.is_empty()
+            && self.grain == 0.
+            && !self.tilt
+            && !self.projection
+            && self.controls.roundness.is_empty()
+            && self.background_mix == 0.
+            && self.hue_jitter == 0.
+            && self.saturation_jitter == 0.
+            && self.value_jitter == 0.
+    }
+
     /// Hard round strokes are continuous cones of pressure-varying discs.
     /// Keep bitmap dynamics and individual low-flow impressions separate.
     pub fn continuous(&self, tool: Tool) -> bool {
@@ -471,6 +500,9 @@ impl Brush {
             && self.background_mix == 0.0
             && self.controls.spacing.is_empty()
             && self.controls.roundness.is_empty()
+            && self.controls.flow.is_empty()
+            && self.controls.opacity.is_empty()
+            && !self.controls.size.iter().any(|d| d.jitter > 0.)
             && self.temperature == 0.0
             && self.purity == 0.0
             && self.hue_shift == 0.0
@@ -666,6 +698,10 @@ pub struct Dab {
     /// Per-contact flow including pigment load. Opacity additionally
     /// includes the per-stroke ceiling.
     pub flow: f32,
+    /// The independent opacity limit at this impression. When a pixel is
+    /// covered repeatedly, multiply accumulated flow by the highest limit.
+    /// This is deliberately kept separate from the global brush opacity.
+    pub ceiling: f32,
     /// A soft round smudge emits one pickup after a group of masks.
     /// Other tools and non-terminal masks leave this marker empty.
     pub pickup: Option<Pickup>,

@@ -41,6 +41,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
     }
     channel!(
         5,
+        controls.size,
         controls.roundness,
         controls.spacing,
         controls.angle,
@@ -66,7 +67,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
         dynamics.tilt_scatter,
         dynamics.velocity_scatter
     );
-    channel!(7, flow_jitter, dynamics.tilt_flow, dynamics.velocity_flow);
+    channel!(7, controls.flow, controls.opacity, flow_jitter, dynamics.tilt_flow, dynamics.velocity_flow);
     channel!(
         8,
         controls.background,

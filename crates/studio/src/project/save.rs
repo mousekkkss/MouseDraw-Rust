@@ -166,7 +166,8 @@ impl Writes {
         }
         let base = base.clone();
         let path = self.log_path.clone();
-        match pool.submit(Priority::Idle, 48 << 20, move |ctx| {
+        let reservation=(48usize<<20).max(base.directory_reservation()).max(mds::log_reservation(editor.doc(),Some(&base)));
+        match pool.submit(Priority::Idle, reservation, move |ctx| {
             Ok(mds::compact(path, &base, 3, ctx)?.stamp)
         }) {
             Ok(task) => self.log = Some(LogJob::Compact(task)),
@@ -187,7 +188,8 @@ impl Writes {
         let base = self.log_base.clone();
         if self.discard || !editor.committed_unsaved() {
             if let Some(expected) = base {
-                let t = pool.submit(Priority::Save, 256 << 10, move |ctx| {
+                let reservation=expected.directory_reservation().max(256<<10);
+                let t = pool.submit(Priority::Save, reservation, move |ctx| {
                     ctx.checkpoint()?;
                     // This name is a session-created recovery file. Never
                     // remove an imported document or a replaced journal.
@@ -213,9 +215,10 @@ impl Writes {
         let label = serde_json::to_string(&safe_name(title)).map_err(|e| e.to_string())?;
         doc.metadata
             .insert("mousedraw.recovery.title".into(), label.into());
-        let task = pool.submit(Priority::Save, 8 << 20, move |ctx| {
+        let reservation=mds::log_reservation(&doc,base.as_ref());
+        let task = pool.submit(Priority::Save, reservation, move |ctx| {
             fs::create_dir_all(path.parent().ok_or("恢复位置无效")?).map_err(|e| e.to_string())?;
-            let saved = mds::checkpoint(&path, &doc, base.as_ref(), revision, ctx)?;
+            let saved = mds::checkpoint_log(&path, &doc, base.as_ref(), revision, ctx)?;
             Ok(saved.stamp)
         })?;
         self.log = Some(LogJob::Write(task));

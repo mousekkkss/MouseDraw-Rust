@@ -2,9 +2,9 @@ use super::*;
 use crate::operation::{Commit, Proposal};
 use delta::{Delta, Summary};
 
-// StrokeSpec now carries the pen's own blend operation. Refuse readers of
-// earlier postcard layouts before interpreting an operation.
-const MAGIC: [u8; 4] = *b"MDC3";
+// Multi-source size, flow and opacity add positional fields to postcard.
+// Refuse earlier frame layouts before decoding any business message.
+const MAGIC: [u8; 4] = *b"MDC4";
 const HEADER: usize = 16;
 /// Leaves a byte for application multiplexing even on a 4 MiB transport.
 pub const MAX_FRAME: usize = (4 << 20) - 1;

@@ -572,6 +572,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                     || b.pressure_low > 0.0
                     || b.pressure_high < 1.0
                     || !b.dynamics.size.0.is_empty()
+                    || !b.controls.size.is_empty()
                     || !b.dynamics.velocity_size.0.is_empty()
                     || !b.dynamics.stroke_size.0.is_empty();
                 let steps = if nonlinear {
@@ -645,6 +646,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         let brush = self.brush;
         let signals = Signals {
             point,
+            continuous: !brush.controls.size.is_empty() && brush.continuous(self.tool),
             distance,
             total: self.cursor.total,
             speed: self.cursor.speed,

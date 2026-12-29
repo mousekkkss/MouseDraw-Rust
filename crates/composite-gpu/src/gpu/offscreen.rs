@@ -30,6 +30,7 @@ impl Capture {
 
 struct Gpu {
     proof:Option<crate::Lut>,
+    matte:Option<crate::LayerMatte>,
     ctx: Context,
     device: Device,
     queue: Queue,
@@ -71,6 +72,7 @@ impl Gpu {
         );
         Self {
             proof:None,
+            matte:None,
             ctx: Context::default(),
             device,
             queue,
@@ -99,7 +101,9 @@ impl Gpu {
             let p = ctx
                 .layer_painter(egui::LayerId::background())
                 .with_clip_rect(clip);
-            let ok = if self.proof.is_some(){
+            let ok = if let Some(matte)=self.matte {
+                matte.paint(&p,doc,corners,budget,self.proof.clone(),None)
+            } else if self.proof.is_some(){
                 crate::paint_proof(&p,doc,corners,budget,focus,self.proof.clone())
             }else if budget == u64::MAX {
                 paint(&p, doc, corners)
@@ -268,6 +272,37 @@ fn check_words(actual: &Capture, doc: &Document, mode: Blend) {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
+fn layer_matte_fades_empty_and_partial_areas_once_without_touching_the_atlas(){
+    let mut gpu=pollster::block_on(Gpu::new());
+    let mut doc=Document::new(WIDTH,HEIGHT,Depth::Sixteen).unwrap();
+    doc.paper=Some([65535,0,0,65535]);
+    doc.active_mut().pixels.row_mut(5,5,WIDTH)[0]=[0,65535,0,32768];
+    let original=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    gpu.matte=Some(crate::LayerMatte{fade:100,touch:false});
+    let desktop=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    assert_eq!(desktop.stats.composited_tiles,0);
+    assert_eq!(desktop.words,original.words);
+    assert_eq!(desktop.at(130,5),[243,243,244,255]);
+    assert_eq!(desktop.at(139,5),[235,235,238,255]);
+    let [r,g,b,a]=desktop.at(5,5);
+    assert!(r.abs_diff(122)<=1 && g.abs_diff(249)<=1 && b.abs_diff(122)<=1 && a==255);
+    gpu.matte=Some(crate::LayerMatte{fade:68,touch:true});
+    let touch=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    assert_eq!(touch.words,original.words);
+    assert_eq!(touch.stats.uploaded_tiles,0);
+    for x in [70,130,139,237]{
+        for (a,b) in touch.at(x,5).into_iter().zip([163,163,164,173]){
+            assert!(a.abs_diff(b)<=1);
+        }
+    }
+    gpu.matte=None;
+    let restored=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    assert_eq!(restored.screen,original.screen);
+    assert_eq!(restored.stats.composited_tiles,0);
 }
 
 #[test]

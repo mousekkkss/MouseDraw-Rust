@@ -57,6 +57,7 @@ struct Feedback {
     area: Rect,
     map: Mapping,
     cap: f32,
+    dynamic: bool,
     grain: f32,
     seed: u32,
     dual: f32,
@@ -224,7 +225,7 @@ struct Prepare<'a> {
 impl Prepare<'_> {
     fn add(&self, batch: &mut Batch, d: &Dab, fade: f32) -> Option<Rect> {
         if ![
-            d.x, d.y, d.radius, d.ratio, d.angle, d.hardness, d.texture, d.depth, d.opacity,
+            d.x, d.y, d.radius, d.ratio, d.angle, d.hardness, d.texture, d.depth, d.opacity, d.ceiling,
         ]
         .iter()
         .all(|v| v.is_finite())
@@ -291,7 +292,9 @@ impl Prepare<'_> {
                 second,
                 ink: [r, g, b, flow],
                 options: [kind, mode, d.depth.clamp(0., 1.), strength],
-                drag: [0.; 4],
+                // Non-smudge impressions use this lane for the independent
+                // opacity ceiling. A zero ceiling can still add flow.
+                drag: [d.ceiling.clamp(0., 1.), 0., 0., 0.],
             },
             material,
         );
@@ -373,6 +376,7 @@ impl Feedback {
         let mut area = Rect::NOTHING;
         let mut batch = Batch::default();
         let continuous = liquid && brush.continuous(spec.tool);
+        let dynamic = spec.tool != Tool::Smudge && !brush.controls.opacity.is_empty();
         if spec.tool == Tool::Smudge {
             area = prepare.smear(&mut batch, confirmed, pending, predicted)?;
         } else if continuous {
@@ -403,7 +407,7 @@ impl Feedback {
         if continuous && !confirmed.is_empty() {
             prepare.visible = area;
             prepare.contour(&mut batch, None, confirmed, &[]);
-        } else if (cap < 1. || brush.paint_mode.index() != 0) && spec.tool != Tool::Smudge {
+        } else if (dynamic || cap < 1. || brush.paint_mode.index() != 0) && spec.tool != Tool::Smudge {
             prepare.visible = area;
             for d in confirmed {
                 // Reject distant confirmed history before trigonometry or
@@ -419,6 +423,7 @@ impl Feedback {
             area,
             map,
             cap,
+            dynamic,
             substrate,
             grain: brush.grain.clamp(0., 1.),
             seed: spec.seed as u32 ^ (spec.seed >> 32) as u32,

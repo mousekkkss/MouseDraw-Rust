@@ -17,7 +17,28 @@ struct Deposit {
     paint: Color,
 }
 
-type Page = Box<[Deposit]>;
+/// Allocate a second word plane only for brushes whose individual contacts
+/// can raise the opacity ceiling. A constant-opacity pen pays no per-pixel
+/// cost for this channel.
+#[derive(Clone)]
+struct Page {
+    data: Box<[Deposit]>,
+    peaks: Option<Box<[u16]>>,
+}
+
+impl Page {
+    fn new(dynamic: bool) -> Self {
+        Self {
+            data: vec![Deposit::default(); SIDE * SIDE].into_boxed_slice(),
+            peaks: dynamic.then(|| vec![0; SIDE * SIDE].into_boxed_slice()),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(&self.data[..])
+            + self.peaks.as_deref().map_or(0, std::mem::size_of_val)
+    }
+}
 type Key = (u32, u32);
 
 /// A continuous line uses the maximum coverage of its segments. For a
@@ -73,7 +94,7 @@ impl Epoch {
     fn save_coverage(&mut self, pages: &HashMap<Key, Page>, key: Key) {
         self.pages.entry(key).or_insert_with(|| {
             let page = pages.get(&key)?;
-            self.copied += std::mem::size_of_val(&page[..]);
+            self.copied += page.bytes();
             Some(page.clone())
         });
     }
@@ -223,7 +244,9 @@ impl Raster {
         if tool == Tool::Eraser && locked {
             return;
         }
-        let transport = brush.smudge_gain();
+        let dynamic = tool != Tool::Smudge && !brush.controls.opacity.is_empty();
+        let local_cap = unit(dab.ceiling);
+        let transport = brush.smudge_gain() * f64::from(dab.ceiling);
         let cap = match tool {
             Tool::Brush => mul(unit(brush.opacity), dab.color[3]),
             Tool::Eraser => unit(brush.opacity),
@@ -289,6 +312,7 @@ impl Raster {
         }
         let circle = if self.scalar
             || !variants.is_empty()
+            || dynamic
             || custom
             || mask_paint
             || locked
@@ -370,7 +394,7 @@ impl Raster {
                     continue;
                 }
                 // Non-linear ink must see the original pixel throughout a stroke.
-                let capped = custom
+                let capped = custom || dynamic
                     || tool != Tool::Smudge
                         && (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
                 if capped || continuous {
@@ -412,7 +436,7 @@ impl Raster {
                     if amount == 0 {
                         continue;
                     }
-                    let limit = mask.map_or(cap, |values| mul(cap, values[i]));
+                    let mut limit = mask.map_or(cap, |values| mul(cap, values[i]));
                     if limit == 0 {
                         continue;
                     }
@@ -432,26 +456,31 @@ impl Raster {
                             if let Some(epoch) = self.epochs.last_mut() {
                                 epoch.save_coverage(pages, key);
                             }
-                            pages.entry(key).or_insert_with(|| {
-                                vec![Deposit::default(); SIDE * SIDE].into_boxed_slice()
-                            })
+                            pages.entry(key).or_insert_with(|| Page::new(dynamic))
                         });
                         let index = (y as usize % SIDE) * SIDE + (x as usize % SIDE) + i;
                         if continuous {
-                            let Some(pair) = tile[index].grow(src, ink, amount) else {
+                            let Some(pair) = tile.data[index].grow(src, ink, amount) else {
                                 continue;
                             };
                             pair
                         } else {
-                            // Fully saturated constant-color marker ink
-                            // cannot change again at a fixed stroke ceiling.
-                            if !self.scalar
-                                && tile[index].paint[3] == u16::MAX
-                                && tile[index].paint[..3] == ink[..3]
+                            let mut raised = false;
+                            if let Some(peaks) = &mut tile.peaks {
+                                let high = &mut peaks[index];
+                                raised = local_cap > *high;
+                                *high = (*high).max(local_cap);
+                                limit = mul(limit, *high);
+                            }
+                            // Even a saturated constant-color pixel may
+                            // become more opaque if the pen presses harder.
+                            if !self.scalar && !raised
+                                && tile.data[index].paint[3] == u16::MAX
+                                && tile.data[index].paint[..3] == ink[..3]
                             {
                                 continue;
                             }
-                            tile[index].add(src, ink, amount)
+                            tile.data[index].add(src, ink, amount)
                         }
                     } else {
                         let mut paint = ink;

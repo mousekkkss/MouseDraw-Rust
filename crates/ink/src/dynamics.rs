@@ -144,6 +144,7 @@ impl Dynamics {
 #[derive(Clone, Copy)]
 pub(crate) struct Signals {
     pub point: InkPoint,
+    pub continuous: bool,
     pub distance: f64,
     pub total: Option<f64>,
     pub speed: f32,
@@ -331,6 +332,14 @@ impl Brush {
         };
         let inclination = point.tilt_x.hypot(point.tilt_y);
         let t = fraction(inclination / self.max_tilt);
+        // Explicit control sources read the real sensor. The classic tilt
+        // response only sees a tilt when tilt-dependent painting is enabled.
+        let tilt = if self.tilt { t } else { 0. };
+        let fade_position = if s.continuous {
+            (s.distance / (f64::from(self.size) * f64::from(self.spacing)).max(0.42)) as f32
+        } else {
+            random.step as f32
+        };
         let input = Sensors {
             pressure: p,
             tilt: t,
@@ -339,7 +348,7 @@ impl Brush {
                 .total
                 .filter(|length| *length > 0.)
                 .map_or(1., |length| fraction((s.distance / length) as f32)),
-            fade: fraction(1.0 - random.step as f32 / self.fade_steps.max(1) as f32),
+            fade: fraction(1.0 - fade_position / self.fade_steps.max(1) as f32),
         };
         random.step = random.step.saturating_add(1);
         let base_size = if self.pressure_size {
@@ -358,8 +367,9 @@ impl Brush {
         };
         let taper = self.taper(s);
         let shape = self.profile(&d.stroke_size, s);
+        let size_driver = input.response(&self.controls.size, base_size, || random.shape.next());
         let size = (self.size
-            * base_size
+            * size_driver
             * tilt_gain
             * shape
             * d.velocity_size.factor(s.speed)
@@ -370,6 +380,8 @@ impl Brush {
         } else {
             1.0
         };
+        let response = input.response(&self.controls.flow, response, || random.flow.next());
+        let ceiling = input.factor(&self.controls.opacity, || random.flow.next());
         let flow_variation = if self.flow_jitter > 0.0 {
             self.flow_jitter * random.flow.next()
         } else {
@@ -383,7 +395,7 @@ impl Brush {
         let flow = fraction(
             self.flow
                 * response
-                * if t > 0.0 { d.tilt_flow.factor(t) } else { 1.0 }
+                * if tilt > 0.0 { d.tilt_flow.factor(tilt) } else { 1.0 }
                 * d.velocity_flow.factor(s.speed)
                 * self.profile(&d.stroke_flow, s)
                 * (self.taper_flow + (1.0 - self.taper_flow) * taper)
@@ -391,8 +403,8 @@ impl Brush {
                 * (1.0 - flow_variation),
         ) * dry
             * (1.0 - self.bleed_glaze * 0.75);
-        let modulate = |pressure: &Curve, tilt: &Curve, speed: &Curve| {
-            pressure.factor(p) * tilt.factor(t) * speed.factor(s.speed)
+        let modulate = |pressure: &Curve, incline: &Curve, speed: &Curve| {
+            pressure.factor(p) * incline.factor(tilt) * speed.factor(s.speed)
         };
         let count = ((self.count as f32
             * input.factor(&self.controls.count, || random.scatter.next()))
@@ -401,7 +413,7 @@ impl Brush {
         let tilt_scatter = if d.tilt_scatter.0.is_empty() {
             0.0
         } else {
-            0.2 * d.tilt_scatter.sample(t)
+            0.2 * d.tilt_scatter.sample(tilt)
         };
         let spread = (self.scatter + tilt_scatter)
             * size
@@ -441,6 +453,7 @@ impl Brush {
             size,
             spread,
             flow,
+            ceiling,
             center,
             distance: s.distance,
             direction: s.direction,
@@ -482,6 +495,7 @@ pub(crate) struct Frame {
     size: f32,
     spread: f32,
     flow: f32,
+    ceiling: f32,
     center: [f32; 2],
     distance: f64,
     direction: f32,
@@ -565,6 +579,7 @@ impl Frame {
         let dab = Dab {
             distance: self.distance,
             flow: self.flow,
+            ceiling: self.ceiling,
             pickup: None,
             dilution: self.dilution,
             shape: brush.shape,

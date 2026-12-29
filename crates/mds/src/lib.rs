@@ -20,10 +20,10 @@ mod write;
 pub use block::MAGIC;
 pub use read::{Reader, Summary, decode, decode_with_limit};
 pub use store::{
-    checkpoint, compact, history, load, load_version, load_version_with_limit, load_with_limit,
+    checkpoint, checkpoint_log, compact, history, load, load_version, load_version_with_limit, load_with_limit,
     preview, recover, recover_with_limit, save, stamp,
 };
-pub use write::{encode,encode_embedded};
+pub use write::{encode,encode_embedded,log_reservation};
 
 use block::{Block, Hash, Head};
 use directory::{Asset, Plane};
@@ -99,6 +99,10 @@ impl Stamp {
     }
     pub fn digest(&self) -> [u8; 32] {
         self.head.root.digest
+    }
+    /// Memory estimate for validating this commit's directory only.
+    pub fn directory_reservation(&self)->usize{
+        directory::manifest_memory(self.head.root)
     }
 
     fn from_head(head: Head, file: FileInfo, cache: Option<Cache>) -> Self {

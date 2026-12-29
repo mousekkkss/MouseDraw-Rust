@@ -1,4 +1,5 @@
 mod touch;
+mod footer;
 mod swipe;
 use super::chrome::*;
 use mousedraw_edits::paper;
@@ -341,6 +342,7 @@ impl LayerPanel {
     pub fn clear_thumbnails(&mut self) {
         self.thumbs.clear();
     }
+    pub(super) fn selected_ids(&self)->&HashSet<LayerId>{&self.selected}
     pub(super) fn replace_selection(&mut self,doc:&Document,ids:&[LayerId]){
         self.selected.clear();
         self.selected.extend(ids.iter().copied().filter(|&id|id!=doc.active&&doc.layer(id).is_some()));
@@ -413,12 +415,15 @@ impl LayerPanel {
                 return;
             }
             Action::Link(link) => desk.editor.link_layers(&ids, link),
-            Action::Add => desk.editor.add_layer(),
-            Action::Duplicate => desk.editor.duplicate_layer(),
-            Action::Clear => desk.editor.clear_layer(),
+            Action::Add => desk.editor.add_layer().map(|()|{self.selected.clear();self.multi=false;}),
+            Action::Duplicate => desk.editor.duplicate_layers(&ids).map(|new|self.replace_selection(desk.editor.doc(),&new)),
+            Action::Clear => {
+                desk.request_layer_clear(ids.len());
+                return;
+            }
             Action::Merge => desk.editor.merge_down(),
-            Action::Remove => desk.editor.remove_layer(),
-            Action::Move(delta) => desk.editor.move_layer(delta),
+            Action::Remove => desk.editor.remove_layers(&ids).map(|()|{self.selected.clear();self.multi=false;}),
+            Action::Move(delta) => desk.editor.move_layers(&ids,delta),
             Action::Options => {
                 self.options_open = true;
                 return;
@@ -569,7 +574,7 @@ impl LayerPanel {
             ("上移一层", Action::Move(1), unlocked && index + 1 < n),
             ("下移一层", Action::Move(-1), unlocked && index > 0),
             ("向下合并", Action::Merge, unlocked && index > 0),
-            ("清除图层", Action::Clear, unlocked && !l.pixels.is_empty()),
+            ("清除图层", Action::Clear, unlocked && !l.group && !l.lock_pixels && !l.alpha_lock),
             ("删除图层", Action::Remove, unlocked && n > 1),
 
         ];
@@ -603,6 +608,7 @@ impl LayerPanel {
         });
         if command(ui,"图层样式…",!multiple&&unlocked){desk.layer_style();}
         if command(ui,if reference{"取消参照图层"}else{"设为参照图层"},true){self.invoke(desk,138);}
+        if command(ui,if desk.projects.current.layer_view{"退出图层独立编辑"}else{"图层独立编辑"},true){desk.toggle_layer_view();}
         if command(ui,if isolating{"解除隔离"}else{"隔离图层"},true){self.invoke(desk,183);}
         if command(ui,if desk.inspecting_mask(){"关闭红色蒙版叠加"}else{"红色蒙版叠加"},mask){desk.mask_display(true);}
         desk.command_menu(ui,[112]);
@@ -1309,11 +1315,18 @@ impl LayerPanel {
                                 .filter(|&k| k != PAPER),
                         );
                     }
-                } else if body.clicked() && (modifiers.ctrl || modifiers.command) {
+                } else if body.clicked() && (self.multi||modifiers.ctrl||modifiers.command) {
                     self.selected.insert(desk.editor.doc().active);
-                    if !self.selected.insert(id) && selected {
-                        self.selected.remove(&id);
+                    if self.selected.contains(&id){
+                        if self.selected.len()>1{
+                            self.selected.remove(&id);
+                            if selected&&let Some(&next)=all.iter().find(|v|self.selected.contains(*v)){
+                                desk.finish_ink();desk.editor.activate(next);
+                            }
+                        }
+                        return;
                     }
+                    self.selected.insert(id);
                 } else if body.clicked() || !self.selected.contains(&id) {
                     self.selected.clear();
                 }
@@ -1429,63 +1442,7 @@ impl LayerPanel {
         }
     }
 
-    fn footer(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome) {
-        ui.painter().rect_filled(r, 0.0, c.sheet);
-        ui.painter()
-            .rect_filled(cell(r.left(), r.top(), r.width(), 1.0), 0.0, c.edge);
-        let doc = desk.editor.doc();
-        let l = doc.active_layer();
-        let i = doc.active_index().unwrap_or(0);
-        let n = doc.layers.len();
-        let editable = !l.locked;
-        let buttons = [
-            (
-                "上移图层",
-                Icon::ArrowUp,
-                Action::Move(1),
-                editable && i + 1 < n,
-            ),
-            (
-                "下移图层",
-                Icon::ArrowDown,
-                Action::Move(-1),
-                editable && i > 0,
-            ),
-            ("混合选项", Icon::Layers, Action::Options, editable),
-            (
-                "新建图层蒙版",
-                Icon::Square,
-                Action::Reveal(true),
-                editable && l.mask.is_none(),
-            ),
-            ("编组", Icon::FolderPlus, Action::Group, editable),
-            ("复制图层", Icon::Copy, Action::Duplicate, true),
-            (
-                "清除图层",
-                Icon::BrushCleaning,
-                Action::Clear,
-                editable && !l.pixels.is_empty(),
-            ),
-            ("新建图层", Icon::Plus, Action::Add, true),
-            ("删除图层", Icon::Trash2, Action::Remove, editable && n > 1),
-        ];
-        let width = ((r.width() - 8.0) / buttons.len() as f32).min(31.0);
-        let x = r.right() - 4.0 - width * buttons.len() as f32;
-        for (k, (title, icon, action, available)) in buttons.into_iter().enumerate() {
-            let box_r = cell(x + k as f32 * width, r.top() + 2.0, width, 27.0);
-            if available {
-                if c.icon(ui, box_r, title, icon, 15.0, false).clicked() {
-                    self.run(desk, action);
-                }
-            } else {
-                glyph(ui, box_r, icon, 15.0, c.sub.gamma_multiply(0.42));
-                ui.interact(box_r, ui.make_persistent_id(title), Sense::hover())
-                    .on_hover_text(title);
-            }
-        }
-    }
-
-    pub fn show(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome) {
+    pub fn show(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome,pending:&mut Option<super::Jump>) {
         let mut child = section(ui, "layer-body", r);
         let ui = &mut child;
         let controls = if r.height() >= 170.0 {
@@ -1552,7 +1509,7 @@ impl LayerPanel {
                 ui,
                 desk,
                 cell(r.left(), r.bottom() - footer, r.width(), footer),
-                c,
+                c,pending,
             );
         }
         let cancel = ui.input(|i| !i.focused || i.key_pressed(Key::Escape));

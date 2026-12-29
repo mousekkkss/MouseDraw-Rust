@@ -3,6 +3,8 @@ use delta::Delta;
 use mousedraw_canvas::{Editor, InkPoint, MAX_SIDE, StrokeSpec};
 const MAX_POINTS: usize = 65536;
 const MAX_SPEC: usize = 64 << 10;
+// Also guard non-framed Replay payloads used in in-memory transports.
+const SPEC_LAYOUT: [u8; 4] = *b"INK4";
 
 fn read_points<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -28,7 +30,7 @@ fn encode_spec<S: serde::Serializer>(
     if !valid_spec(spec) {
         return Err(serde::ser::Error::custom(INVALID));
     }
-    let data = postcard::to_allocvec(spec).map_err(serde::ser::Error::custom)?;
+    let data = postcard::to_allocvec(&(SPEC_LAYOUT, spec)).map_err(serde::ser::Error::custom)?;
     if data.len() > MAX_SPEC {
         return Err(serde::ser::Error::custom(LARGE));
     }
@@ -38,8 +40,9 @@ fn decode_spec<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<StrokeSpec, D::Error> {
     let data = crate::protocol::bounded::<D, u8, MAX_SPEC>(d)?;
+    let data = data.strip_prefix(&SPEC_LAYOUT).ok_or_else(|| serde::de::Error::custom(INVALID))?;
     let (spec, extra) =
-        postcard::take_from_bytes::<StrokeSpec>(&data).map_err(serde::de::Error::custom)?;
+        postcard::take_from_bytes::<StrokeSpec>(data).map_err(serde::de::Error::custom)?;
     if !extra.is_empty() || !valid_spec(&spec) {
         return Err(serde::de::Error::custom(INVALID));
     }
@@ -92,7 +95,7 @@ impl Replay {
             prev = *p;
         }
         let size = b.size as f64 * if b.tilt { 2.35 } else { 1. };
-        let pitch = if b.controls.spacing.is_empty() {
+        let pitch = if b.controls.spacing.is_empty() && b.controls.size.is_empty() {
             (size * b.spacing as f64 * 0.15).max(0.42)
         } else {
             0.42

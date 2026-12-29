@@ -58,6 +58,41 @@ impl Staged {
 pub(crate) enum Cover {
     Generate,
     Skip,
+    Journal,
+}
+
+const LOG_INLINE:usize=512<<10;
+
+/// Scheduling estimate for an app-private checkpoint. Count descriptor
+/// lengths without scanning the JSON or hashing pixels on the UI thread.
+pub fn log_reservation(doc:&Document,base:Option<&crate::Stamp>)->usize{
+    let mut root=4096usize;
+    let mut eligible=0usize;
+    let mut descriptors=0usize;
+    let mut parts=0usize;
+    for map in std::iter::once(&doc.metadata).chain(doc.layers.iter().map(|l|&l.metadata)){
+        for (key,value) in map{
+            root=root.saturating_add(key.len().saturating_mul(6)+16);
+            if value.len()>=fields::THRESHOLD{
+                eligible=eligible.saturating_add(value.len());
+                let n=value.len().div_ceil(PART);
+                parts=parts.saturating_add(n);
+                descriptors=descriptors.saturating_add(96+n*256);
+            }else{root=root.saturating_add(value.len()*6);}
+        }
+    }
+    root=root.saturating_add(if eligible>LOG_INLINE{descriptors}else{eligible*6});
+    for l in &doc.layers{root=root.saturating_add(l.name.len().saturating_mul(6)+1100);}
+    for key in doc.planes.keys(){root=root.saturating_add(key.len().saturating_mul(6)+320);}
+    for (key,value) in &doc.assets{
+        let n=value.len().div_ceil(PART);
+        parts=parts.saturating_add(n);
+        root=root.saturating_add(key.len().saturating_mul(6)+32+n*256);
+    }
+    let old=base.map_or(0,|stamp|stamp.head.root.raw as usize);
+    let directory=(root.min(MAX_ROOT)*3).max(old*2);
+    let sparse=doc.stored_tiles().saturating_add(parts).saturating_mul(320);
+    (8usize<<20).max((4usize<<20).saturating_add(directory).saturating_add(sparse))
 }
 
 pub(crate) struct Capture<'a> {
@@ -141,9 +176,12 @@ impl<W: Write> Writer<'_, W> {
         Ok(())
     }
 
-    fn directory(&mut self,mut body:Manifest)->Result<Vec<u8>>{
+    fn directory(&mut self,mut body:Manifest,journal:bool)->Result<Vec<u8>>{
         body.check(self.next)?;
-        if self.inline_minimum(&body)<=MAX_ROOT&&let Some(bytes)=fields::encode(&body)?{
+        let split=journal&&std::iter::once(&body.metadata).chain(body.layers.iter().map(|l|&l.metadata))
+            .flat_map(|map|map.values()).filter(|value|value.len()>=fields::THRESHOLD)
+            .map(|value|value.len()).sum::<usize>()>LOG_INLINE;
+        if !split&&self.inline_minimum(&body)<=MAX_ROOT&&let Some(bytes)=fields::encode(&body)?{
             return Ok(bytes);
         }
         self.spill(None,&mut body.metadata,&mut body.fields)?;
@@ -394,9 +432,10 @@ pub(crate) fn stage(
     for (key, data) in &doc.assets {
         assets.insert(key.clone(), w.asset(key, data)?);
     }
+    let journal=matches!(cover,Cover::Journal);
     let png = match cover {
         Cover::Generate => thumbnail::render(doc, ctx)?,
-        Cover::Skip => None,
+        Cover::Skip|Cover::Journal => None,
     };
     let preview = png
         .as_deref()
@@ -419,7 +458,7 @@ pub(crate) fn stage(
         metadata: doc.metadata.clone(),
         fields: Vec::new(),
     };
-    let bytes = w.directory(manifest)?;
+    let bytes = w.directory(manifest,journal)?;
     let root = w.put(ROOT, &bytes)?;
     let head = Head {
         root,

@@ -159,6 +159,7 @@ impl View {
 
 pub(crate) struct Scene {
     pub grouped: bool,
+    pub matte: Option<crate::LayerMatte>,
     pub budget: u64,
     pub lut: Option<crate::Lut>,
     pub focus: Option<Pos2>,
@@ -280,6 +281,7 @@ impl Scene {
         let paper = doc.paper.unwrap_or([0; 4]).map(|v| f32::from(v) / 65535.);
         Ok(Some(Self {
             area: planner.area,
+            matte: None,
             grouped: tiles.iter().any(|s| s.grouped),
             view,
             size,

@@ -1,111 +1,16 @@
 use crate::{Blend, Editor, Layer, Tile, flatten_tile};
 use std::sync::Arc;
 
+mod set;
 impl Editor {
     pub fn duplicate_layer(&mut self) -> Result<(), String> {
-        self.edit("复制图层", |d| {
-            let root = d.active;
-            let mut copies: Vec<_> = d
-                .layers
-                .iter()
-                .filter(|l| l.id == root || d.inside(l.id, root))
-                .cloned()
-                .collect();
-            if d.layers.len() + copies.len() > crate::MAX_LAYERS {
-                return Err("图层数量达到上限".into());
-            }
-            let ids: Vec<_> = (d.next_id()..=u64::MAX)
-                .chain(1..d.next_id())
-                .filter(|&id| d.layer(id).is_none())
-                .take(copies.len())
-                .collect();
-            let remap: std::collections::BTreeMap<_, _> =
-                copies.iter().map(|p| p.id).zip(ids).collect();
-            for (&old,&new) in &remap {
-                crate::effect::duplicate(d,old,new)?;
-                crate::vector_mask::duplicate(d,old,new);
-            }
-            for l in &mut copies {
-                if l.id == root {
-                    l.name = format!("{} 副本", l.name);
-                    l.locked = false;
-                }
-                l.id = remap[&l.id];
-                if let Some(p) = l.parent.and_then(|id| remap.get(&id).copied()) {
-                    l.parent = Some(p);
-                }
-            }
-            let index = d.active_index().unwrap() + 1;
-            d.layers.splice(index..index, copies);
-            d.active = remap[&root];
-            d.canonicalize()
-        })
+        self.duplicate_layers(&[self.doc().active]).map(|_|())
     }
     pub fn remove_layer(&mut self) -> Result<(), String> {
-        self.edit("删除图层", |d| {
-            if d.layers.len() == 1 {
-                return Err("至少保留一个可编辑图层".into());
-            }
-            if d.active_layer().locked {
-                return Err("图层已锁定".into());
-            }
-            let removal: std::collections::BTreeSet<_> = d
-                .layers
-                .iter()
-                .filter(|l| l.id == d.active || d.inside(l.id, d.active))
-                .map(|l| l.id)
-                .collect();
-            if removal.len() == d.layers.len() {
-                return Err("至少保留一个图层".into());
-            }
-            if d.layers.iter().any(|l| removal.contains(&l.id) && l.locked) {
-                return Err("组内含有锁定图层".into());
-            }
-            let i = d
-                .layers
-                .iter()
-                .position(|l| removal.contains(&l.id))
-                .unwrap();
-            let parent = d.active_layer().parent;
-            d.layers.retain(|l| !removal.contains(&l.id));
-            d.active = d.layers[i.saturating_sub(1)].id;
-            if let Some(first) = d.layers.iter_mut().find(|l| l.parent == parent) {
-                first.clip = false;
-            }
-            d.canonicalize()
-        })
+        self.remove_layers(&[self.doc().active])
     }
     pub fn move_layer(&mut self, delta: i32) -> Result<(), String> {
-        self.edit("排列图层", |d| {
-            let i = d.active_index().unwrap();
-            let siblings: Vec<_> = d
-                .layers
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| l.parent == d.active_layer().parent)
-                .map(|(i, _)| i)
-                .collect();
-            let current = siblings.iter().position(|&a| a == i).unwrap();
-            let target = siblings
-                [(current as i64 + i64::from(delta)).clamp(0, siblings.len() as i64 - 1) as usize];
-            if i == target {
-                return Err("图层已在边界".into());
-            }
-            if d.active_layer().locked || d.active_layer().lock_position {
-                return Err("图层已锁定".into());
-            }
-            let layer = d.layers.remove(i);
-            let parent = layer.parent;
-            d.layers.insert(target, layer);
-            if d.layers
-                .iter()
-                .find(|l| l.parent == parent)
-                .is_some_and(|l| l.clip)
-            {
-                return Err("最下层不能是剪贴层，请先释放剪贴".into());
-            }
-            d.canonicalize()
-        })
+        self.move_layers(&[self.doc().active],delta)
     }
     pub fn merge_down(&mut self) -> Result<(), String> {
         self.edit("向下合并", |d| {

@@ -12,6 +12,10 @@ use std::{
     path::Path,
     sync::Arc,
 };
+mod styled;
+#[derive(Clone,Copy,PartialEq)]
+enum Channel{Paint,Mask,Vector}
+type Part=(u32,usize,Channel,Block);
 
 #[derive(Clone, Debug)]
 pub struct Summary {
@@ -112,7 +116,8 @@ impl<R: Read + Seek> Reader<R> {
     /// Composite a display-only, straight RGBA8 preview directly from the
     /// verified paint and mask planes. Coordinates stay in source space so
     /// dissolve, clipped layers and group masks match the canvas renderer.
-    /// No asset, selection, extension plane or history payload is decoded.
+    /// No unrelated asset, selection, extension plane or history payload
+    /// is decoded. Active vector masks and appearance metadata are included.
     /// The budget includes the output. Complex trees may yield a smaller
     /// result. Fall back to preview() if this method exceeds the allowance.
     pub fn preview_pixels(
@@ -134,10 +139,16 @@ impl<R: Read + Seek> Reader<R> {
             .ok_or(BUDGET)?;
         let mut doc = self.body.shell();
         if !self.body.fields.is_empty(){
-            free=free.checked_sub(fields::required(&self.body.fields,None)).ok_or(BUDGET)?;
+            use mousedraw_canvas::{effect,vector_mask};
             let mut loader=Loader::new(&mut self.input,self.body.grid(),false,ctx);
-            loader.restore_fields(&self.body.fields,&mut doc)?;
+            for field in &self.body.fields{
+                let Some(id)=field.layer else{continue;};
+                if !matches!(field.key.as_str(),effect::OLD_ROW|effect::ADJUSTMENT|vector_mask::BASE){continue;}
+                free=free.checked_sub(fields::cost(field.data.len())).ok_or(BUDGET)?;
+                doc.layer_mut(id).ok_or(INVALID)?.metadata.insert(field.key.clone(),loader.field(field)?);
+            }
         }
+        let styled=mousedraw_canvas::style::present(&doc);
         let [w, h] = doc.dimensions();
         let [nx, ny] = self.body.grid();
         let groups = doc.layers.iter().filter(|l| l.group && l.visible).count();
@@ -186,9 +197,7 @@ impl<R: Read + Seek> Reader<R> {
         let xs = ranges(width, w, nx);
         let ys = ranges(height, h, ny);
         let mut planes = vec![];
-        #[derive(Clone,Copy,PartialEq)]
-        enum Kind {Paint,Mask,Vector}
-        use Kind::*;
+        use Channel::*;
         let mut pages = 0usize;
         let mut largest = 0usize;
         for (i, info) in self.body.layers.iter().enumerate() {
@@ -196,7 +205,7 @@ impl<R: Read + Seek> Reader<R> {
             let mut visible = true;
             let mut current = Some(layer);
             while let Some(row) = current {
-                if !row.visible || row.opacity == 0 || row.fill_opacity == 0 {
+                if !row.visible || row.opacity == 0 || !styled && row.fill_opacity == 0 {
                     visible = false;
                     break;
                 }
@@ -231,7 +240,6 @@ impl<R: Read + Seek> Reader<R> {
         }
         // Reserve the largest transient index and its compressed input
         // separately from the sortable descriptors retained for rendering.
-        type Part = (u32, usize, Kind, Block);
         free = free
             .checked_sub(largest.saturating_mul(2 * ENTRY + size_of::<(Coord, Block)>()))
             .and_then(|n| n.checked_sub(pages.saturating_mul(size_of::<Part>())))
@@ -241,13 +249,17 @@ impl<R: Read + Seek> Reader<R> {
         for (i, mask, plane) in planes {
             ctx.checkpoint()?;
             for ([x, y], block) in plane.entries(&mut self.input, [nx, ny], RGBA)? {
-                if !xs[x as usize].is_empty() && !ys[y as usize].is_empty() {
+                if styled||!xs[x as usize].is_empty() && !ys[y as usize].is_empty() {
                     index.push((y * nx + x, i, mask, block));
                 }
             }
         }
         ctx.checkpoint()?;
         index.sort_unstable_by_key(|e| e.0);
+        if styled{
+            let view=styled::View{size,xs:&xs,ys:&ys,free,budget,ctx};
+            return view.paint(&mut self.input,&mut doc,&index).map(|pixels|(size,pixels));
+        }
         let empty = rgba8(sample(&doc, 0, 0, true));
         let mut pixels = vec![0; len];
         if empty != [0; 4] {

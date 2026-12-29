@@ -9,6 +9,7 @@ use std::{
 };
 use tempfile::tempdir;
 mod extended;
+mod styled;
 
 fn scene() -> Document {
     let mut d = Document::new(257, 129, Depth::Sixteen).unwrap();

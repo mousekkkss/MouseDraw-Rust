@@ -251,6 +251,14 @@ pub fn checkpoint(
     submit(path.as_ref(), doc, base, revision, Cover::Skip, ctx)
 }
 
+/// App-private recovery only. Large editable descriptors are shared
+/// between strokes before the regular project directory would overflow.
+pub fn checkpoint_log(
+    path:impl AsRef<Path>,doc:&Document,base:Option<&Stamp>,revision:u64,ctx:&Context,
+)->Result<Saved>{
+    submit(path.as_ref(),doc,base,revision,Cover::Journal,ctx)
+}
+
 fn submit(
     path: &Path,
     doc: &Document,

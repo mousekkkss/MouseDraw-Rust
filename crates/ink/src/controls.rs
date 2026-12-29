@@ -38,6 +38,12 @@ pub struct Controls {
     pub angle: InputSource,
     pub angle_range: f32,
     pub force_direction: bool,
+    /// An active first term replaces the basic pressure response. A leading
+    /// Off instead keeps it, followed by up to two independent multipliers.
+    pub size: Vec<Driver>,
+    pub flow: Vec<Driver>,
+    /// Peak opacity at each covered pixel, independent of flow accumulation.
+    pub opacity: Vec<Driver>,
 }
 
 impl Default for Controls {
@@ -51,6 +57,9 @@ impl Default for Controls {
             angle: InputSource::Off,
             angle_range: std::f32::consts::PI,
             force_direction: false,
+            size: vec![],
+            flow: vec![],
+            opacity: vec![],
         }
     }
 }
@@ -59,12 +68,15 @@ impl Controls {
     pub(crate) fn normalize(&mut self) {
         let range = std::f32::consts::TAU;
         self.angle_range = finite(self.angle_range, 0.0).clamp(-range, range);
-        for terms in [
-            &mut self.count,
-            &mut self.scatter,
-            &mut self.background,
-            &mut self.spacing,
-            &mut self.roundness,
+        for (terms, inherit) in [
+            (&mut self.count, false),
+            (&mut self.scatter, false),
+            (&mut self.background, false),
+            (&mut self.spacing, false),
+            (&mut self.roundness, false),
+            (&mut self.size, true),
+            (&mut self.flow, true),
+            (&mut self.opacity, false),
         ] {
             terms.truncate(3);
             for input in &mut *terms {
@@ -72,7 +84,9 @@ impl Controls {
                 input.jitter = fraction(input.jitter);
                 input.curve.normalize();
             }
-            terms.retain(|d| d.source != InputSource::Off || d.jitter > 0.0);
+            let active = |d: &Driver| d.source != InputSource::Off || d.jitter > 0.;
+            let mut preserve = inherit && terms.iter().skip(1).any(active);
+            terms.retain(|d| std::mem::take(&mut preserve) || active(d));
         }
     }
 
@@ -84,6 +98,9 @@ impl Controls {
                 &self.background,
                 &self.spacing,
                 &self.roundness,
+                &self.size,
+                &self.flow,
+                &self.opacity,
             ]
             .iter()
             .any(|terms| terms.iter().any(|d| d.source == InputSource::Progress))
@@ -112,8 +129,17 @@ impl Sensors {
     }
 
     #[inline]
-    pub fn factor(self, drivers: &[Driver], mut random: impl FnMut() -> f32) -> f32 {
-        let mut result = 1.0;
+    pub fn factor(self, drivers: &[Driver], random: impl FnMut() -> f32) -> f32 {
+        self.response(drivers, 1., random)
+    }
+
+    #[inline]
+    pub fn response(self, drivers: &[Driver], fallback: f32, mut random: impl FnMut() -> f32) -> f32 {
+        let mut result = if drivers.first().is_some_and(|d| d.source != InputSource::Off) {
+            1.0
+        } else {
+            fallback
+        };
         for d in drivers {
             if d.source != InputSource::Off {
                 let v = self.value(d.source);

@@ -18,6 +18,7 @@ const SHADER: &str = concat!(
     include_str!("liquid.wgsl")
 );
 const DEPOSIT: TextureFormat = TextureFormat::Rgba16Float;
+const LIMIT: TextureFormat = TextureFormat::R16Float;
 const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     0=>Float32x4, 1=>Float32x4, 2=>Float32x4,
     3=>Float32x4, 4=>Float32x4, 5=>Float32x4, 6=>Float32x4
@@ -45,6 +46,7 @@ struct Programs {
     backdrop: BindGroupLayout,
     deposit: RenderPipeline,
     envelope: RenderPipeline,
+    peak: RenderPipeline,
     drag: RenderPipeline,
     liquid: RenderPipeline,
     present: RenderPipeline,
@@ -117,7 +119,7 @@ impl Programs {
             })
         };
         let material = textures(0..3, 3);
-        let samples = textures(3..5, 3);
+        let samples = textures(3..7, 3);
         let backdrop = textures(0..4, 2);
         let attributes = [wgpu::VertexBufferLayout {
             array_stride: size_of::<Instance>() as u64,
@@ -190,6 +192,14 @@ impl Programs {
             true,
             union,
         );
+        let peak = pipeline(
+            "vs_dab",
+            "fs_peak",
+            &[&uniform, &material],
+            LIMIT,
+            true,
+            union,
+        );
         let present = pipeline(
             "vs_present",
             "fs_present",
@@ -222,6 +232,7 @@ impl Programs {
             deposit,
             present,
             envelope,
+            peak,
             drag,
             liquid,
             srgb: format.is_srgb(),
@@ -242,14 +253,16 @@ struct Deposit {
     texture: wgpu::Texture,
     pending: TextureView,
     confirmed: Option<TextureView>,
+    peak: Option<TextureView>,
+    prior_peak: Option<TextureView>,
     bind: BindGroup,
 }
 
 impl Deposit {
-    fn new(device: &Device, layout: &BindGroupLayout, size: [u32; 2], history: bool) -> Self {
+    fn new(device: &Device, layout: &BindGroupLayout, size: [u32; 2], history: bool, dynamic: bool) -> Self {
         let max = device.limits().max_texture_dimension_2d;
         let allocated = size.map(|v| v.next_multiple_of(32).min(max));
-        let create = || {
+        let create = |format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Flow deposit"),
                 size: wgpu::Extent3d {
@@ -260,16 +273,18 @@ impl Deposit {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: DEPOSIT,
+                format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             })
         };
-        let texture = create();
+        let texture = create(DEPOSIT);
         let pending = texture.create_view(&Default::default());
-        let confirmed = history.then(|| create().create_view(&Default::default()));
+        let confirmed = history.then(|| create(DEPOSIT).create_view(&Default::default()));
+        let peak = dynamic.then(|| create(LIMIT).create_view(&Default::default()));
+        let prior_peak = (history && dynamic).then(|| create(LIMIT).create_view(&Default::default()));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Visible and pending deposits"),
             layout,
@@ -284,6 +299,14 @@ impl Deposit {
                         confirmed.as_ref().unwrap_or(&pending),
                     ),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(peak.as_ref().unwrap_or(&pending)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(prior_peak.as_ref().unwrap_or(&pending)),
+                },
             ],
         });
         Self {
@@ -291,16 +314,19 @@ impl Deposit {
             texture,
             pending,
             confirmed,
+            peak,
+            prior_peak,
             bind,
         }
     }
 
-    fn fits(&self, [w, h]: [u32; 2], history: bool) -> bool {
+    fn fits(&self, [w, h]: [u32; 2], history: bool, dynamic: bool) -> bool {
         let [a, b] = self.allocated;
         w <= a
             && h <= b
             && (a * b) <= (w * h * 4).max(16384)
             && (!history || self.confirmed.is_some())
+            && (!dynamic || (self.peak.is_some() && (!history || self.prior_peak.is_some())))
     }
 }
 
@@ -456,6 +482,7 @@ impl Slot {
         bytes: u64,
         size: [u32; 2],
         history: bool,
+        dynamic: bool,
     ) -> Self {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Dab transform"),
@@ -471,7 +498,7 @@ impl Slot {
                 resource: uniform.as_entire_binding(),
             }],
         });
-        let paint = Deposit::new(device, &programs.samples, size, history);
+        let paint = Deposit::new(device, &programs.samples, size, history, dynamic);
         Self {
             uniform,
             bind,
@@ -655,14 +682,14 @@ impl CallbackTrait for Feedback {
         if index == state.slots.len() {
             state
                 .slots
-                .push(Slot::new(device, programs, len, size, history));
+                .push(Slot::new(device, programs, len, size, history, self.dynamic));
         }
         let slot = &mut state.slots[index];
         if slot.vertices.size() < len {
             slot.vertices = instances(device, len);
         }
-        if !slot.paint.fits(size, history) {
-            slot.paint = Deposit::new(device, &programs.samples, size, history);
+        if !slot.paint.fits(size, history, self.dynamic) {
+            slot.paint = Deposit::new(device, &programs.samples, size, history, self.dynamic);
         }
         let left = vp.left_px as f32;
         let top = vp.top_px as f32;
@@ -689,7 +716,7 @@ impl CallbackTrait for Feedback {
                 size[0] as f32,
                 size[1] as f32,
                 x.length().min(y.length()),
-                0.,
+                if self.dynamic { 1. } else { 0. },
             ],
             crop: substrate.map_or([0.; 4], |s| s.crop.map(|v| v as f32)),
             base: substrate.map_or([0.; 4], |s| s.base),
@@ -742,6 +769,14 @@ impl CallbackTrait for Feedback {
                     &self.batch.runs,
                     self.split..count,
                 );
+            }
+            if self.dynamic {
+                if let Some(view) = &slot.paint.peak {
+                    slot.render(encoder, &programs.peak, view, size, &groups, &self.batch.runs, 0..self.split);
+                }
+                if history && let Some(view) = &slot.paint.prior_peak {
+                    slot.render(encoder, &programs.peak, view, size, &groups, &self.batch.runs, self.split..count);
+                }
             }
         }
         self.slot.store(index, Ordering::Relaxed);
@@ -817,7 +852,7 @@ mod tests {
         });
         assert_eq!(span, Some(size_of::<Params>() as u32));
         assert_eq!(size_of::<Instance>(), 112);
-        assert_eq!(module.entry_points.len(), 6);
+        assert_eq!(module.entry_points.len(), 7);
     }
 
     #[test]

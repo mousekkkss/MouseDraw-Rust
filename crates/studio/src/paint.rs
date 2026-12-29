@@ -14,11 +14,15 @@ use std::{
 // Even when the pen stays down, a motion estimate must disappear once the
 // last observation is old. Never refresh this deadline just by rendering.
 const PREDICTION_LIFETIME: Duration = Duration::from_millis(16);
+const PREFIX_LIMIT: usize = 1536;
 
 #[derive(Default)]
 struct DisplayInk {
     preview: bool,
     predict: bool,
+    // A partially opaque deposit depends on the whole covering prefix.
+    // Never reuse an arbitrary suffix as its opacity or flow history.
+    full_prefix: bool,
     expires: Option<Instant>,
     sampler: Option<PreviewSampler>,
     dabs: Vec<Dab>,
@@ -36,14 +40,23 @@ impl DisplayInk {
             && brush.hardness == 1.
             && layer.opacity == u16::MAX
             && layer.fill_opacity == u16::MAX;
-        // A partially covered dab belongs to exactly one document projection.
-        // Never redraw a second tip over its actual, partially transparent cap.
-        let preview = (spec.tool != Tool::Brush || opaque)
+        let transfer = spec.tool == Tool::Brush
+            && spec.color[3] == u16::MAX
+            && layer.opacity == u16::MAX
+            && layer.fill_opacity == u16::MAX
+            && !layer.alpha_lock
+            && brush.stable_transfer();
+        let full_prefix = transfer || (spec.tool == Tool::Eraser
+            && (brush.opacity < 1. || !brush.controls.opacity.is_empty()));
+        // The ordinary partially transparent pen stays on worker pixels.
+        // Advanced transfer uses only the increment over the visible prefix.
+        let preview = (spec.tool != Tool::Brush || opaque || transfer)
             && brush.symmetry == mousedraw_ink::Symmetry::None
             && !doc.edit_mask
             && doc.selection.is_none()
             && layer.parent.is_none()
             && layer.mask.is_none()
+            && !mousedraw_canvas::style::active(layer)
             && mousedraw_canvas::vector_mask::for_layer(doc,layer).is_none()
             && !layer.clip
             && layer.blend == mousedraw_canvas::Blend::Normal
@@ -67,6 +80,7 @@ impl DisplayInk {
         let mut line = Self {
             preview,
             predict,
+            full_prefix,
             expires: None,
             sampler,
             dabs: Vec::new(),
@@ -87,6 +101,7 @@ impl DisplayInk {
             }
         }
         self.ends.push(self.discarded + self.dabs.len());
+        self.limit_prefix();
     }
     fn predict_until(&self, now: Instant, hz: f32, out: &mut Vec<Dab>) -> Option<Instant> {
         let deadline = self.expires.filter(|&d| d > now)?;
@@ -106,10 +121,28 @@ impl DisplayInk {
     }
     fn trim(&mut self, ack: usize) {
         let n = self.confirmed(ack);
-        if n > 1536 {
+        if n > PREFIX_LIMIT {
+            if self.full_prefix {
+                *self = Self::default();
+                return;
+            }
             let drop = n - 128;
             self.dabs.drain(..drop);
             self.discarded += drop;
+        }
+    }
+    fn limit_prefix(&mut self) {
+        if self.full_prefix && self.dabs.len() > PREFIX_LIMIT {
+            // Keep raw points on Trail. Dropping this cache cannot change
+            // the final document, action recording, or a worker restart.
+            *self = Self::default();
+        }
+    }
+    fn history<'a>(&self, complete: &'a [Dab]) -> &'a [Dab] {
+        if self.full_prefix {
+            complete
+        } else {
+            &complete[complete.len().saturating_sub(128)..]
         }
     }
     fn seal(&mut self, up: Option<InkPoint>) {
@@ -120,6 +153,7 @@ impl DisplayInk {
             } else {
                 sampler.finish_into(&mut self.dabs);
             }
+            self.limit_prefix();
         }
     }
 }
@@ -338,8 +372,9 @@ impl Paint {
         // Wake the writer immediately for ink that must come from real pixels.
         // Further coalesced samples stay in the contiguous input log until a
         // channel slot is known to be free, even under GPU or disk pressure.
-        if (!t.display.preview && t.in_flight == 0)
-            || t.points.len().saturating_sub(t.sent) >= if t.display.preview { 16 } else { 4 }
+        let early = !t.display.preview || t.display.full_prefix;
+        if (early && t.in_flight == 0)
+            || t.points.len().saturating_sub(t.sent) >= if early { 4 } else { 16 }
         {
             self.dispatch(editor);
         }
@@ -406,6 +441,11 @@ impl Paint {
     fn disconnect(&mut self) {
         self.lane = None;
         if let Some(t) = self.trails.front_mut() {
+            if t.ack > 0 && t.display.full_prefix {
+                // Old confirmed pixels remain on screen until poll replays
+                // the point log. Their old prefix cannot be painted again.
+                t.display = DisplayInk::default();
+            }
             t.ack = 0;
             t.sent = 0;
             t.in_flight = 0;
@@ -625,7 +665,7 @@ impl Paint {
                 let Some(baseline) = trail.baseline.as_ref() else {
                     continue;
                 };
-                let visible = &complete[complete.len().saturating_sub(128)..];
+                let visible = line.history(complete);
                 mousedraw_preview::paint_liquid_with_baseline(
                     painter,
                     &trail.spec,
@@ -663,7 +703,7 @@ impl Paint {
                 };
                 draw(painter, &points, rgba, brush.hardness, corners);
             } else {
-                let visible = &complete[complete.len().saturating_sub(128)..];
+                let visible = line.history(complete);
                 mousedraw_preview::paint_dabs(
                     painter,
                     &trail.spec,

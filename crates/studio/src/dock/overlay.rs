@@ -173,7 +173,7 @@ impl Dock {
                 );
                 if inside.width() > 90. && inside.height() > 58. {
                     if small {
-                        self.layers.tablet(ui, d, inside, c);
+                        self.layers.tablet(ui, d, inside, c,&mut self.pending);
                     } else {
                         self.groups(ui, d, inside, c);
                     }

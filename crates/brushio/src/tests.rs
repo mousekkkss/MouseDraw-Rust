@@ -62,6 +62,47 @@ fn painter_rotation_tilt_and_stroke_start_variations_keep_their_units() {
 }
 
 #[test]
+fn shelf_import_keeps_three_shape_inputs_and_separate_opacity_and_flow() {
+    use mousedraw_ink::InputSource;
+    let data = json!({
+        "name": "合成输入响应", "tip": "round", "minSize": 0.375,
+        "pressureSize": true, "pressureOpacity": true,
+        "dynamics": {"size":[0,1,1,0], "flow":[0,0.75,1,0]},
+        "advanced": {
+            "enabled": true,
+            "shape": {"enabled":true,
+                "size":{"source":"speed","minimum":0.25,"invert":true,"jitter":0.15,
+                    "curve":[0,1,0.5,0.75,1,0],
+                    "extra":[{"source":"pressure"},{"source":"tilt"},{"source":"fade"}]
+                }
+            },
+            "transfer":{"enabled":true,
+                "flow":{"source":"off", "extra":[{"source":"fade","minimum":0.2}]},
+                "opacity":{"source":"pressure","minimum":0.125,"extra":[{"source":"progress"}]}
+            }
+        }
+    });
+    let b = import("json", &serde_json::to_vec(&data).unwrap()).unwrap().remove(0).brush;
+    assert_eq!(b.controls.size.len(), 3);
+    assert_eq!(b.controls.size[0].source, InputSource::Speed);
+    assert_eq!(b.controls.size[1].source, InputSource::Pressure);
+    assert_eq!(b.controls.size[2].source, InputSource::Tilt);
+    assert!(b.controls.size[0].invert);
+    assert_eq!(b.controls.size[0].curve.sample(0.5), 0.25);
+    assert_eq!(b.controls.size[0].jitter, 0.15);
+    assert_eq!(b.controls.flow[0].source, InputSource::Off);
+    assert_eq!(b.controls.flow[1].source, InputSource::Fade);
+    assert_eq!(b.controls.opacity[0].source, InputSource::Pressure);
+    assert_eq!(b.controls.opacity[1].source, InputSource::Progress);
+    assert_eq!(b.controls.opacity[0].minimum, 0.125);
+    assert_eq!(b.minimum_size, 0.375);
+    assert_eq!(b.dynamics.size.sample(0.5), 0.5);
+    assert_eq!(b.dynamics.flow.sample(0.), 0.25);
+    assert!(b.dynamics.velocity_size.0.is_empty() && !b.tilt);
+    assert_eq!(b.size_jitter, 0.);
+}
+
+#[test]
 fn shelf_import_maps_color_cluster_controls_and_bounded_additional_inputs() {
     use mousedraw_ink::InputSource;
     let data = json!({

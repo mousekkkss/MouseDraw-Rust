@@ -6,6 +6,7 @@ mod inspector;
 mod layers;
 mod overlay;
 mod tabs;
+mod fade;
 use tabs::{Tab,Tabs,Jump};
 
 use crate::desk::Desk;
@@ -32,6 +33,7 @@ pub(crate) struct Layout {
     #[serde(skip_serializing)]
     info: bool,
     tabs: Tabs,
+    fade: fade::Fade,
     solo: bool,
     colors: Vec<[u8; 3]>,
 }
@@ -66,6 +68,7 @@ impl Track {
 impl Layout {
     pub fn validated(mut self) -> Self {
         self.colors.truncate(512);
+        self.fade.0=self.fade.0.min(100);
         if std::mem::take(&mut self.swatches){self.tabs.select(Tab::Swatches);}
         if std::mem::take(&mut self.info){self.tabs.select(Tab::Info);}
         for v in self.lengths.iter_mut().flatten() {
@@ -165,6 +168,7 @@ pub struct Dock {
     properties: inspector::Properties,
     layers: layers::LayerPanel,
     pending: Option<Jump>,
+    fade_open: bool,
 }
 
 impl Desk {
@@ -214,6 +218,7 @@ impl Dock {
         self.colors.busy()
     }
     pub fn clear_layer_state(&mut self) {
+        self.fade_open=false;
         self.layers = Default::default();
         self.properties = Default::default();
     }

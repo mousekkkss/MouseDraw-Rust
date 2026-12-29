@@ -263,7 +263,7 @@ impl Prepare<'_> {
                     0.
                 };
                 inst.drag = [delta.x, delta.y, span, blur * 0.2];
-                inst.ink[3] *= brush.smudge_gain() as f32;
+                inst.ink[3] *= brush.smudge_gain() as f32 * d.ceiling;
                 area = area.union(bounds);
             }
         }

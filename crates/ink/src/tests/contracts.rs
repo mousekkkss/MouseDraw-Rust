@@ -92,6 +92,7 @@ fn pressure_tilt_speed_and_physical_profile_span() {
     brush.dynamics.velocity_flow = Curve(vec![[0., 1.], [1., 0.]]);
     let sample = |distance, total| {
         let s = Signals {
+            continuous: false,
             point: p,
             distance,
             total,
@@ -757,6 +758,7 @@ fn percentage_taper_tracks_final_length_and_absolute_fade_is_incremental() {
     };
     let radius = |brush: &Brush, distance, total| {
         let s = Signals {
+            continuous: false,
             point: point(5., 5.),
             distance,
             total,

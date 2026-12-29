@@ -74,6 +74,39 @@ fn asynchronous_save_of_an_earlier_revision_does_not_clean_new_ink() {
     assert_eq!(mds::history(&p, &Context::standalone()).unwrap().len(), 3);
 }
 #[test]
+fn recovery_journal_shares_large_extensions_and_keeps_the_list_title_inline(){
+    let dir=tempfile::tempdir().unwrap();
+    let mut d=desk(&dir);
+    d.projects.current.title="色板和画板".into();
+    let data:std::sync::Arc<str>=format!("\"{}\"","x".repeat(650<<10)).into();
+    d.editor.edit("图层描述",|doc|{
+        doc.active_mut().metadata.insert("example.large".into(),data.clone());
+        Ok(())
+    }).unwrap();
+    settle(&mut d);
+    let path=d.projects.current.io.log_path.clone();
+    let first=mds::stamp(&path).unwrap();
+    ink(&mut d,41);
+    settle(&mut d);
+    let next=mds::stamp(&path).unwrap();
+    assert_eq!(next.generation,first.generation+1);
+    assert!(next.len()-first.len()<65536);
+    let mut r=mds::Reader::open(&path).unwrap();
+    assert_eq!(r.metadata("mousedraw.recovery.title"),Some("\"色板和画板\""));
+    let id=d.editor.doc().active;
+    let ctx=Context::standalone();
+    assert_eq!(r.read_metadata(Some(id),"example.large",8<<20,&ctx).unwrap().unwrap(),data);
+    assert_eq!(pixel(&r.document(32<<20,&ctx).unwrap()),41);
+    drop(r);
+    d.save_project();
+    settle(&mut d);
+    assert!(!path.exists());
+    let saved=read(d.projects.current.path.as_ref().unwrap());
+    assert!(!saved.metadata.contains_key("mousedraw.recovery.title"));
+    assert_eq!(saved.active_layer().metadata["example.large"],data);
+}
+
+#[test]
 fn checkpoint_survives_unexpected_shutdown_and_opens_only_as_copy() {
     let dir = tempfile::tempdir().unwrap();
     let journal = {

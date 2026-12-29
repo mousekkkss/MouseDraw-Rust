@@ -376,6 +376,68 @@ fn twenty_nine_ink_modes_match_the_authoritative_deposit() {
 
 #[test]
 #[ignore = "requires a GPU or the CI Vulkan software adapter"]
+fn dynamic_opacity_accumulates_only_the_peak_across_an_acknowledgement() {
+    use mousedraw_ink::{Driver, InputSource};
+    let mut gpu = pollster::block_on(TestGpu::new());
+    let mut brush = Brush {
+        size: 20.,
+        pressure_size: false,
+        hardness: 1.,
+        spacing: 0.125,
+        flow: 0.5,
+        ..Brush::default()
+    };
+    brush.controls.opacity.push(Driver {
+        source: InputSource::Pressure,
+        ..Driver::default()
+    });
+    let path = [
+        InkPoint::new(30.5, 20.5, 0.25, 0),
+        InkPoint::new(33., 20.5, 0.75, 4000),
+        InkPoint::new(35.5, 20.5, 0.125, 8000),
+    ];
+    let mut stroke = spec(brush);
+    stroke.color = [65535; 4];
+    let doc = blank();
+    let mut editor = Editor::new(doc.clone());
+    assert!(editor.begin(stroke.clone()));
+    let mut marks = vec![];
+    for p in path { marks.extend(editor.push(p)); }
+    assert_eq!(marks.len(), 3);
+    assert_eq!(editor.doc().active_layer().pixels.pixel(32, 20)[3], 43008);
+    for split in [0, 1, 2] {
+        let (confirmed, pending) = marks.split_at(split);
+        let frame = gpu.draw(|p| {
+            paint_dabs(p, &stroke, &doc, VIEW, &[], confirmed, &[]);
+            paint_dabs(p, &stroke, &doc, VIEW, confirmed, pending, &[]);
+        });
+        for y in 0..N {
+            for x in 0..N {
+                let alpha = editor.doc().active_layer().pixels.pixel(x, y)[3];
+                let expected = ((u32::from(alpha) + 128) / 257) as u8;
+                let pixel = frame[(y * N + x) as usize];
+                assert!(pixel.iter().all(|v| v.abs_diff(expected) <= 2),
+                    "at {x},{y} split {split} preview {pixel:?}, expected {expected}");
+            }
+        }
+    }
+    stroke.tool = Tool::Eraser;
+    let doc = stack([255; 4], [0, 0, 0, 255]);
+    let mut eraser = Editor::new(doc.clone());
+    assert!(eraser.begin(stroke.clone()));
+    let mut marks = vec![];
+    for p in path { marks.extend(eraser.push(p)); }
+    let frame = gpu.draw(|p| {
+        p.rect_filled(Rect::from_min_max(VIEW[0], VIEW[2]), 0., egui::Color32::WHITE);
+        mousedraw_preview::paint_liquid(p, &stroke, &doc, VIEW, &[], &marks, &[]);
+    });
+    let expected = mousedraw_canvas::rgba8(mousedraw_canvas::sample(eraser.doc(), 32, 20, false));
+    let actual = frame[20 * 64 + 32];
+    for k in 0..4 { assert!(actual[k].abs_diff(expected[k]) <= 2, "{actual:?}, {expected:?}"); }
+}
+
+#[test]
+#[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
     use egui::Color32;
     use mousedraw_ink::PreviewSampler;

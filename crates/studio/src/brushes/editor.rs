@@ -145,6 +145,7 @@ fn heading(ui: &mut Ui, b: &mut Brush) {
     }
 }
 fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option<usize>) {
+    let inherit = matches!(label, "大小控制" | "流量控制");
     let sources = [
         (InputSource::Off, "关闭"),
         (InputSource::Pressure, "压力"),
@@ -160,6 +161,8 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
                 minimum: match label {
                     "圆度" | "数量控制" => 0.25,
                     "印章间距" => 0.20,
+                    "大小控制" | "不透明度控制" => 0.08,
+                    "流量控制" => 0.10,
                     _ => 0.,
                 },
                 ..Driver::default()
@@ -175,12 +178,22 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
                         .iter()
                         .find(|(source, _)| *source == driver.source)
                         .map_or("关闭", |v| v.1);
+                    let text = if i == 0 && inherit && driver.source == InputSource::Off {
+                        "沿用基础"
+                    } else {
+                        text
+                    };
                     egui::ComboBox::from_id_salt("input")
                         .selected_text(text)
                         .width(100.)
                         .show_ui(ui, |ui| {
                             for (source, title) in sources {
-                                ui.selectable_value(&mut driver.source, source, title);
+                                let caption = if i == 0 && inherit && source == InputSource::Off {
+                                    "沿用基础"
+                                } else {
+                                    title
+                                };
+                                ui.selectable_value(&mut driver.source, source, caption);
                             }
                         });
                     if driver.source == InputSource::Off
@@ -204,7 +217,8 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
                     fraction(ui, "抖动", &mut driver.jitter);
                 }
             });
-            if driver.source == InputSource::Off && driver.jitter == 0. {
+            if driver.source == InputSource::Off && driver.jitter == 0.
+                && !(i == 0 && inherit && drivers.len() > 1) {
                 drop = Some(i);
             } else if let Some(target) = drivers.get_mut(i) {
                 *target = driver;
@@ -217,7 +231,10 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
         {
             drivers.remove(i);
         }
-        if !drivers.is_empty() && drivers.len() < 3 && ui.button("＋ 叠加输入").clicked() {
+        if (inherit || !drivers.is_empty()) && drivers.len() < 3 && ui.button("＋ 叠加输入").clicked() {
+            if drivers.is_empty() {
+                drivers.push(Driver::default());
+            }
             let source = [InputSource::Pressure, InputSource::Tilt, InputSource::Speed]
                 .into_iter()
                 .find(|s| drivers.iter().all(|d| d.source != *s))
@@ -679,6 +696,7 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
                 "°",
                 false,
             );
+            signal(ui, "大小控制", &mut b.controls.size, &mut cat.curve_drag);
             signal(ui, "圆度", &mut b.controls.roundness, &mut cat.curve_drag);
             signal(ui, "印章间距", &mut b.controls.spacing, &mut cat.curve_drag);
             heading(ui, b);
@@ -714,6 +732,9 @@ fn settings(ui: &mut Ui, b: &mut Brush, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "流量", &mut b.flow);
             fraction(ui, "流量抖动", &mut b.flow_jitter);
             fraction(ui, "不透明度", &mut b.opacity);
+            signal(ui, "流量控制", &mut b.controls.flow, &mut cat.curve_drag);
+            signal(ui, "不透明度控制", &mut b.controls.opacity, &mut cat.curve_drag);
+            ui.small("流量逐次累积，同一笔的不透明度取此处经过的最高值。");
             if ui.button("流量压感曲线").clicked() {
                 cat.tab = 1;
                 cat.curve_key = 1;

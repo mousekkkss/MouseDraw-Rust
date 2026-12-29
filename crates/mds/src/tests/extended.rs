@@ -133,6 +133,39 @@ fn damage_to_a_field_is_local_and_never_hidden_on_normal_open(){
 }
 
 #[test]
+fn private_checkpoints_share_medium_fields_while_ordinary_copies_remain_inline(){
+    let ctx=Context::standalone();
+    let tmp=tempdir().unwrap();
+    let mut d=Document::new(2,2,Depth::Sixteen).unwrap();
+    d.metadata.insert("mousedraw.recovery.title".into(),"\"Test\"".into());
+    let text:Arc<str>=format!("\"{}\"","x".repeat(128<<10)).into();
+    for n in 0..6{d.metadata.insert(format!("payload.{n}"),text.clone());}
+    let normal=tmp.path().join("copy.mds");
+    let old=checkpoint(&normal,&d,None,9,&ctx).unwrap();
+    assert_eq!(old_decode(&normal).1.unwrap().version.revision,9);
+    assert!(old.stamp.directory_reservation()>3<<20);
+    let path=tmp.path().join("private.mds");
+    let first=checkpoint_log(&path,&d,None,9,&ctx).unwrap();
+    let reader=Reader::open(&path).unwrap();
+    assert!(reader.body.preview.is_none());
+    assert_eq!(reader.metadata("mousedraw.recovery.title"),Some("\"Test\""));
+    assert!(reader.metadata("payload.0").is_none());
+    assert_eq!(reader.body.fields.len(),6);
+    assert!(first.stamp.directory_reservation()<256<<10);
+    assert_eq!(log_reservation(&d,Some(&first.stamp)),8<<20);
+    drop(reader);
+    d.active_mut().pixels.row_mut(1,1,2)[0]=[1,212,43121,57632];
+    let next=checkpoint_log(&path,&d,Some(&first.stamp),10,&ctx).unwrap();
+    assert_eq!(next.stats.shared_fields,6);
+    assert!(next.stats.written_bytes<8192);
+    assert_same(&d,&load(&path,&ctx).unwrap().0);
+    assert!(checkpoint_log(&path,&d,Some(&first.stamp),11,&ctx).is_err());
+    let mut extra=d.clone();
+    for n in 0..3000{extra.metadata.insert(format!("small.{n}")," ".repeat(950).into());}
+    assert!(log_reservation(&extra,None)>log_reservation(&d,None));
+}
+
+#[test]
 fn malformed_owners_duplicate_fields_and_large_aggregates_are_rejected(){
     let ctx=Context::standalone();
     let mut doc=scene();

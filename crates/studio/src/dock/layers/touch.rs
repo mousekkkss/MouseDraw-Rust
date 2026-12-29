@@ -2,7 +2,7 @@ use super::*;
 use egui::{Area, ScrollArea, Vec2};
 
 impl LayerPanel {
-    pub(in crate::dock) fn tablet(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome) {
+    pub(in crate::dock) fn tablet(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome,pending:&mut Option<crate::dock::Jump>) {
         let mut tools = section(
             ui,
             "touch-layer-actions",
@@ -11,13 +11,14 @@ impl LayerPanel {
         let bar = &mut tools;
         let commands = [
             ("搜索图层", Icon::Search),
-            ("多选图层", Icon::Check),
-            ("混合选项", Icon::Blend),
+            ("图层独立编辑", Icon::Focus),
+            ("多选图层", Icon::CheckCheck),
+            ("新建调整图层",Icon::Contrast),
             ("建立图层组", Icon::FolderPlus),
             ("图层操作", Icon::Ellipsis),
             ("新建图层", Icon::Plus),
         ];
-        let unit = (r.width() - 8.) / 6.;
+        let unit = (r.width() - 8.) / commands.len() as f32;
         for (i, (tip, symbol)) in commands.into_iter().enumerate() {
             let b = cell(
                 r.left() + 5. + unit * i as f32,
@@ -25,9 +26,11 @@ impl LayerPanel {
                 unit - 5.,
                 38.,
             );
-            let active = matches!(i, 0) && self.search || i == 1 && self.multi || i == 5;
-            let hit = c.icon(bar, b, tip, symbol, if i == 5 { 20. } else { 18. }, active);
-            if i == 4 {
+            let active = i==0&&self.search||i==1&&desk.projects.current.layer_view||i==2&&self.multi||i==6;
+            let hit = c.icon(bar, b, tip, symbol, if i == 6 { 20. } else { 18. }, active);
+            if i==6 {self.add_button(bar,desk,hit,pending);}
+            else if i==3{Self::adjustment_menu(bar,&hit,pending);}
+            else if i == 5 {
                 popup(bar, "layer-operations", &hit, |ui| {
                     ScrollArea::vertical()
                         .max_height((ui.ctx().screen_rect().height() - 190.).max(100.))
@@ -41,16 +44,10 @@ impl LayerPanel {
                             self.query.clear();
                         }
                     }
-                    1 => {
-                        self.multi = !self.multi;
-                        self.selected.clear();
-                        if self.multi {
-                            self.selected.insert(desk.editor.doc().active);
-                        }
-                    }
-                    2 => self.run(desk, Action::Options),
-                    3 => self.run(desk, Action::Group),
-                    _ => self.run(desk, Action::Add),
+                    1=>desk.toggle_layer_view(),
+                    2=>self.toggle_multi(desk),
+                    4=>self.run(desk,Action::Group),
+                    _=>{}
                 }
             }
         }

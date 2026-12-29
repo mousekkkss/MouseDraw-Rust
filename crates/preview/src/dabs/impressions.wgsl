@@ -6,7 +6,7 @@ struct Params {
     style: vec4f,       // Filter width, opacity ceiling, dual strength, grain
     pattern: vec4f,     // Document-space texture coordinate transform
     flags: vec4u,       // Grain seed, dual mode, sRGB, has confirmed deposit
-    mask: vec4f,        // Active target dimensions and physical scale
+    mask: vec4f,        // Active target dimensions, physical scale, dynamic opacity
     crop: vec4f,        // Confirmed crop origin in the document, extent in texels
     base: vec4f,        // Paper RGB and active layer gain
     effect: vec4u,      // Tool, substrate flags, crop stride, reserved
@@ -17,6 +17,8 @@ struct Params {
 @group(1) @binding(2) var pattern_map: texture_2d<u32>;
 @group(1) @binding(3) var fresh_map: texture_2d<f32>;
 @group(1) @binding(4) var prior_map: texture_2d<f32>;
+@group(1) @binding(5) var peak_map: texture_2d<f32>;
+@group(1) @binding(6) var old_peak_map: texture_2d<f32>;
 
 struct Impression {
     @builtin(position) position: vec4f,
@@ -161,6 +163,35 @@ fn fs_dab(input:Impression) -> @location(0) vec4f {
     return paint_amount(input);
 }
 
+// Flow accumulates with source-over. The opacity limit uses a separate
+// maximum pass and is updated only by footprints with nonzero coverage.
+@fragment
+fn fs_peak(input:Impression) -> @location(0) f32 {
+    let amount=paint_amount(input).a;
+    return select(0.0,input.drag.x,amount>=0.5/65535.0);
+}
+
+struct InkGrowth {
+    previous: vec4f,
+    goal: vec4f,
+}
+
+fn accumulate_ink(q:vec2i,fresh:vec4f,cap:f32) -> InkGrowth {
+    var before=vec4f(0.0);
+    if params.flags.w!=0u {
+        before=textureLoad(prior_map,q,0);
+    }
+    if params.mask.w==0.0 {
+        let old=before*cap;
+        return InkGrowth(old,fresh*cap+old*(1.0-fresh.a));
+    }
+    var prior=0.0;
+    if params.flags.w!=0u {prior=textureLoad(old_peak_map,q,0).r;}
+    let ceiling=max(prior,textureLoad(peak_map,q,0).r);
+    let total=fresh+before*(1.0-fresh.a);
+    return InkGrowth(before*(cap*prior),total*(cap*ceiling));
+}
+
 @vertex
 fn vs_present(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
     return clip_position(corner(i));
@@ -184,13 +215,14 @@ fn fs_present(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
     let fresh = textureLoad(fresh_map,pos,0);
     if fresh.a<=0.0 {return vec4f(0.0);}
     let cap = params.style.y*clip;
-    if params.flags.w==0u {
+    if params.flags.w==0u && params.mask.w==0.0 {
         return vec4f(surface_color(fresh.rgb*cap),fresh.a*cap);
     }
     // Source-over deposits accumulate flow before the stroke-opacity cap.
     // Solve for only the additional overlay above the already visible crop.
-    let old = textureLoad(prior_map,pos,0)*cap;
-    let goal = fresh*cap+old*(1.0-fresh.a);
+    let change=accumulate_ink(pos,fresh,cap);
+    let old=change.previous;
+    let goal=change.goal;
     let alpha = clamp((goal.a-old.a)/max(1.0-old.a,1.0e-7),0.0,1.0);
     let color = surface_color(goal.rgb)-surface_color(old.rgb)*(1.0-alpha);
     return vec4f(max(color,vec3f(0.0)),alpha);

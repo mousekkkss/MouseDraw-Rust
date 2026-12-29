@@ -6,6 +6,7 @@ use mousedraw_canvas::{Color,Coord,Depth,Document,Layer,LayerId,Blend,Selection,
 use mousedraw_workset::Context;
 use std::{collections::BTreeSet,sync::Arc};
 mod pixels;
+pub mod clear;
 mod merge;
 pub mod geometry;
 pub mod transform;

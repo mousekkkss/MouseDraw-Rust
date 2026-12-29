@@ -122,6 +122,7 @@ impl Selections{
         self.overlay=overlay::Overlay::default();
         if let Some(workspace)=&mut self.lab{workspace.release();}
     }
+    pub(crate) fn special_view(&self)->bool{self.painting()||self.channels.overlay()}
     pub fn painting(&self)->bool{self.quick.is_some()||self.channels.editing()}
     pub fn busy(&self)->bool{self.job.is_some()||!self.pending.is_empty()}
 }

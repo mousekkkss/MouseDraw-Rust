@@ -199,9 +199,9 @@ fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
         let fresh=textureLoad(fresh_map,q,0);
         if fresh.a<=0.0 {return vec4f(0.0);}
         let cap=params.style.y;
-        var old=vec4f(0.0);
-        if params.flags.w!=0u {old=textureLoad(prior_map,q,0)*cap;}
-        var goal=fresh*cap+old*(1.0-fresh.a);
+        let change=accumulate_ink(q,fresh,cap);
+        let old=change.previous;
+        var goal=change.goal;
         if params.effect.x==4u {goal=max(old,fresh*cap);}
         let weight=clamp((goal.a-old.a)/max(1.0-old.a,1.0e-7),0.0,1.0);
         let ink=params.effect.y>>8u;

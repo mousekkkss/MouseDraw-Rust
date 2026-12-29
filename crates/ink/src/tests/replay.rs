@@ -57,6 +57,7 @@ fn stage_and_brush_pressure_keep_distinct_history_at_every_zoom() {
             if i == 1 {
                 close(out.tilt_x.to_degrees(), 38.15);
                 let at = Signals {
+                    continuous: false,
                     point: out,
                     distance: 0.,
                     total: None,
@@ -134,6 +135,7 @@ fn tilt_threshold_initial_azimuth_and_fixed_angle_have_distinct_priorities() {
             ..point(4., 8.)
         };
         let at = Signals {
+            continuous: false,
             point,
             distance: 5.,
             total: None,
