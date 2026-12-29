@@ -42,7 +42,7 @@ fn tint(ui:&mut Ui,p:&mut fill::Pattern){
         }
     });
     ui.horizontal_wrapped(|ui|{
-        ui.checkbox(&mut p.linked,"与图层链接");ui.checkbox(&mut p.smooth,"平滑缩放");
+        crate::workbench::check(ui,&mut p.linked,"与图层链接");crate::workbench::check(ui,&mut p.smooth,"平滑缩放");
     });
 }
 impl Panel{
@@ -59,7 +59,7 @@ impl Panel{
         let state=&mut self.material;
         ui.horizontal(|ui|{
             combo(ui,"source",109.,&mut state.group,&[(0,"全部图案"),(1,"内置"),(2,"导入"),(3,"当前素材"),(4,"我的图案")]);
-            ui.add(egui::TextEdit::singleline(&mut state.filter).hint_text("搜索图案").desired_width((ui.available_width()-10.).max(30.)).char_limit(80));
+            ui.add(egui::TextEdit::singleline(&mut state.filter).hint_text("搜索图案").margin(egui::Margin::symmetric(10,8)).desired_width((ui.available_width()-21.).max(30.)).char_limit(80));
         });
         let mut action=None;
         let base=crate::patterns::builtins();
@@ -110,7 +110,7 @@ impl Panel{
         ui.label("混合模式");
         controls::mode(ui,&mut q.blend,ui.available_width());
         controls::opacity(ui,"不透明度",&mut q.opacity,ui.available_width());
-        ui.checkbox(&mut q.clip,"剪贴到下方图层");
+        crate::workbench::check(ui,&mut q.clip,"剪贴到下方图层");
         if q.destination==Destination::Layer&&d.editor.doc().selection.is_some(){ui.weak("当前选区将保留为图层蒙版");}
         if q.destination==Destination::Edit{
             ui.weak("保留当前图层的蒙版、图层样式和滤镜");
@@ -164,7 +164,7 @@ impl Panel{
     pub(super) fn material_body(&mut self,ui:&mut Ui,d:&mut Desk,r:Rect,files:&mut Files){
         let pattern=matches!(self.value.recipe.spec.fill,Some(Material::Pattern(_)));
         let (board,options)=if r.width()>=610.{
-            let w=(r.width()*0.39).clamp(268.,333.);
+            let w=(r.width()*0.40).clamp(268.,333.);
             (cell(r.left(),r.top(),r.width()-w-14.,r.height()),cell(r.right()-w,r.top(),w,r.height()))
         }else{
             let h=(r.height()*0.45).max(95.);
@@ -181,8 +181,8 @@ impl Panel{
             ui.spacing_mut().interact_size.y=30.;
             ui.spacing_mut().combo_width=91.;
             if self.page==Page::Layer{self.layer_options(ui,d);}
-            else if pattern{self.pattern_list(ui,d,files,r.height()-161.);}
-            else{self.control.solid(ui,d,&mut self.value.recipe.spec,(r.height()-127.).clamp(128.,243.));}
+            else if pattern{self.pattern_list(ui,d,files,r.height()-179.);}
+            else{self.control.solid(ui,d,&mut self.value.recipe.spec,(r.height()-143.).clamp(128.,243.));}
         });
         let c=widgets::color(ui);
         let q=&self.value.recipe;

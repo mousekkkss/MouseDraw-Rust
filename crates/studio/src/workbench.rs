@@ -108,3 +108,26 @@ pub(crate)fn divider(ui:&mut Ui,title:&str){
     let size=ui.painter().text(pt+vec2(12.,0.),Align2::LEFT_CENTER,title,FontId::proportional(13.),c.text);
     if r.right()>size.right()+12.{ui.painter().hline(size.right()+9.0..=r.right(),pt.y,Stroke::new(1.,c.edge));}
 }
+pub(crate) fn dropdown(id:&str)->egui::ComboBox{
+    egui::ComboBox::from_id_salt(id).icon(|ui,r,_,open,_|{
+        let c=widgets::color(ui);
+        glyph(ui,r,if open{Icon::ChevronUp}else{Icon::ChevronDown},13.,if open{c.accent}else{c.sub});
+    })
+}
+/// Keep the whole caption clickable on touch screens, while the mark
+/// itself remains the same size as the compact controls in the toolbar.
+pub(crate) fn check(ui:&mut Ui,on:&mut bool,label:&str)->Response{
+    let c=widgets::color(ui);
+    let font=FontId::proportional(12.6);
+    let text=ui.painter().layout_no_wrap(label.to_string(),font,c.text);
+    let (r,mut res)=ui.allocate_exact_size(vec2(text.size().x+22.,ui.spacing().interact_size.y),Sense::click());
+    if res.clicked(){*on=!*on;res.mark_changed();}
+    let box_rect=Rect::from_center_size(r.left_center()+vec2(7.5,0.),vec2(15.,15.));
+    let fill=if *on{C::from_rgb(220,77,94)}else if res.hovered(){c.hover}else{c.mist};
+    let border=if *on{Stroke::NONE}else{Stroke::new(1.,if res.has_focus()||res.hovered(){c.accent}else{c.grip})};
+    ui.painter().rect(box_rect,2.,fill,border,StrokeKind::Inside);
+    if *on{glyph(ui,box_rect,Icon::Check,14.,C::WHITE);}
+    ui.painter_at(r).galley(r.left_center()+vec2(21.,-text.size().y*0.5),text,c.text);
+    res.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Checkbox,ui.is_enabled(),*on,label));
+    res
+}

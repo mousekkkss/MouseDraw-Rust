@@ -55,6 +55,7 @@ pub use view::View;
 
 pub struct App {
     display: Option<gpu::Display>,
+    recovering: Option<([u32; 2], f32)>,
     desk: Desk,
     start: Instant,
 }
@@ -74,8 +75,30 @@ impl App {
     pub fn new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self {
         Self {
             display: None,
+            recovering: None,
             desk: Desk::new(data, android, font),
             start: Instant::now(),
+        }
+    }
+    /// Release the GPU after a temporary device failure on the same live
+    /// window. A real window replacement must still call `detach`, even if
+    /// a retry has not acquired a display yet.
+    pub fn suspend_graphics(&mut self) {
+        self.display = None;
+        self.recovering.get_or_insert((self.desk.size, self.desk.shell.native_scale));
+    }
+    fn prepare_attach(&mut self, size: [u32; 2], scale: f32) {
+        let compatible = self.display.is_none()
+            && self.recovering == Some((size, scale))
+            && self.desk.size == size
+            && self.desk.shell.native_scale == scale
+            && !size.contains(&0);
+        if !compatible {
+            self.detach();
+        } else if self.desk.input.contact.is_none() {
+            // Captures belonging to an old GUI context cannot cross a
+            // context reset. The CPU brush and its sample log can.
+            self.desk.interrupt();
         }
     }
     /// # Safety
@@ -89,18 +112,23 @@ impl App {
         height: u32,
         scale: f32,
     ) -> Result<(), String> {
-        self.detach();
+        self.prepare_attach([width, height], scale);
         // SAFETY: see contract above. No window handle is retained after detach.
         let target = unsafe { gpu::Display::attach(display, window, width, height) }?;
         self.desk.backend = target.gpu.label.clone();
         self.desk.gpu_enabled = target.gpu.composite;
         self.desk.max_texture = target.gpu.max_size as usize;
         self.display = Some(target);
-        self.desk.reset_graphics();
-        self.resize(width, height, scale);
+        self.restore_viewport(width, height, scale);
         Ok(())
     }
+    fn restore_viewport(&mut self, width: u32, height: u32, scale: f32) {
+        self.recovering = None;
+        self.desk.reset_graphics();
+        self.resize(width, height, scale);
+    }
     pub fn detach(&mut self) {
+        self.recovering = None;
         self.desk.interrupt();
         self.display = None;
     }
@@ -118,6 +146,16 @@ impl App {
             1.
         };
         self.desk.apply_ui_scale();
+    }
+    /// Native platforms with a comparable monotonic sample clock can
+    /// backdate the preview without changing any recorded point or pressure.
+    pub fn pointer_at(&mut self, p: Pointer, sampled: Instant) {
+        self.event(Event::Pointer(p));
+        if matches!(p.phase, Phase::Down | Phase::Move)
+            && self.desk.input.contact == Some((p.source, p.id))
+        {
+            self.desk.paint.date_sample(p.time_us, sampled);
+        }
     }
     pub fn event(&mut self, event: Event) {
         if (matches!(event, Event::MemoryPressure)
@@ -174,9 +212,104 @@ impl App {
         frame.present();
         self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);
         self.desk.timing.present(start, self.desk.editor.drawing());
-        Ok(next.map(|d| d.saturating_sub(acquired.elapsed())))
+        let now = Instant::now();
+        let next = next.map(|d| d.saturating_sub(now.duration_since(acquired)));
+        Ok(self.desk.paint.next_frame(now, next))
     }
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.desk.requests)
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use mousedraw_canvas::Tiles;
+
+    fn with_pen_down(android: bool) -> App {
+        let mut app = App::new(PathBuf::new(), android, None);
+        app.resize(1024, 720, 1.);
+        for n in 1..=3 {
+            let _ = app.desk.run(Duration::from_millis(16 * n));
+        }
+        sample(&mut app, Phase::Down, 0);
+        assert_eq!(app.desk.input.contact, Some((Source::Pen, 31)));
+        app
+    }
+    fn sample(app: &mut App, phase: Phase, n: u64) {
+        let center = app.desk.view.rect.center() * app.desk.ppp;
+        app.pointer_at(Pointer {
+            id: 31,
+            source: Source::Pen,
+            phase,
+            x: center.x - 46. + 23. * n as f32,
+            y: center.y + if n == 2 { 27. } else { 0. },
+            time_us: 100_000 + 4167 * n,
+            pressure: 0.96 - 0.15 * n as f32,
+            tilt_x: 0.17,
+            tilt_y: -0.25,
+            azimuth: 0.5,
+            buttons: u32::from(matches!(phase, Phase::Down | Phase::Move)),
+        }, Instant::now());
+    }
+    fn stroke(android: bool, retry: bool) -> Tiles {
+        let mut app = with_pen_down(android);
+        sample(&mut app, Phase::Move, 1);
+        if retry {
+            app.suspend_graphics();
+            app.prepare_attach([1024, 720], 1.);
+            // A failed first acquisition, then another real motion event
+            // before a later retry can rebuild the GUI context.
+            app.suspend_graphics();
+        }
+        sample(&mut app, Phase::Move, 2);
+        if retry {
+            app.prepare_attach([1024, 720], 1.);
+            app.restore_viewport(1024, 720, 1.);
+            assert_eq!(app.desk.input.contact, Some((Source::Pen, 31)));
+            assert!(app.recovering.is_none());
+        }
+        sample(&mut app, Phase::Move, 3);
+        sample(&mut app, Phase::Up, 4);
+        app.desk.finish_ink();
+        assert_eq!(app.desk.paint.committed, 1);
+        assert_eq!(app.desk.editor.history().count(), 1);
+        let result = app.desk.editor.doc().current_plane().clone();
+        assert!(app.desk.editor.undo());
+        assert_eq!(app.desk.editor.doc().stored_tiles(), 0);
+        result
+    }
+    #[test]
+    fn graphics_retry_in_the_same_window_keeps_every_real_sample() {
+        for android in [true, false] {
+            let expected = stroke(android, false);
+            let actual = stroke(android, true);
+            assert!(!expected.is_empty());
+            assert_eq!(expected.len(), actual.len());
+            for (key, tile) in expected.iter() {
+                assert_eq!(tile.pixels(), actual.tile(key).unwrap().pixels());
+            }
+        }
+    }
+    #[test]
+    fn hidden_window_retry_respects_cancel_lift_rotation_and_focus_loss() {
+        for boundary in 0..6 {
+            let mut app = with_pen_down(true);
+            app.suspend_graphics();
+            sample(&mut app, Phase::Move, 1);
+            match boundary {
+                0 => sample(&mut app, Phase::Cancel, 2),
+                1 => sample(&mut app, Phase::Up, 2),
+                2 => app.prepare_attach([720, 1024], 1.),
+                3 => app.prepare_attach([1024, 720], 2.),
+                4 => app.event(Event::Focus(false)),
+                _ => app.detach(),
+            }
+            assert!(app.desk.input.contact.is_none());
+            app.detach();
+            assert!(app.recovering.is_none());
+            assert_eq!(app.desk.editor.history().count(), usize::from(boundary != 0));
+            assert_eq!(app.desk.editor.doc().stored_tiles() == 0, boundary == 0);
+        }
     }
 }

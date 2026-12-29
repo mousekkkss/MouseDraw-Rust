@@ -11,7 +11,7 @@ impl Panel{
         let gap=if compact{10.}else{18.};
         let mut right=r;
         if !narrow{
-            let width=(r.width()*0.30).clamp(210.,285.);
+            let width=if compact{(r.width()*0.307).clamp(210.,260.)}else{(r.width()*0.30).clamp(210.,285.)};
             let left=cell(r.left(),r.top(),width,r.height());
             self.shelf(ui,d,left,files,cache,compact);
             right.min.x=left.right()+gap;
@@ -26,7 +26,7 @@ impl Panel{
             ui.spacing_mut().item_spacing=vec2(if compact{3.}else{9.},0.);
             if narrow&&icon(ui,Icon::Folder,"渐变预设",false,32.).clicked(){self.bank.expanded=true;}
             let width=(ui.available_width()-if compact{113.}else{141.}).max(42.);
-            ui.add_sized(vec2(width,35.),egui::TextEdit::singleline(&mut self.value.recipe.spec.ramp.name).char_limit(96));
+            ui.add_sized(vec2(width,35.),egui::TextEdit::singleline(&mut self.value.recipe.spec.ramp.name).char_limit(96).margin(egui::Margin::symmetric(10,9)));
             self.undo_buttons(ui,34.);
             if icon(ui,Icon::RotateCcw,"重置渐变",false,34.).clicked(){
                 self.value=self.start.clone();self.bank.current=None;self.control=Default::default();
@@ -34,13 +34,13 @@ impl Panel{
         });
         let tabs=cell(right.left(),right.top()+if compact{43.}else{47.},right.width(),39.);
         Self::tabs(ui,tabs,&[(Page::Stops,"色标与透明度"),(Page::Shape,"形状与范围")],&mut self.page);
-        let body=Rect::from_min_max(pos2(right.left(),tabs.bottom()+if compact{6.}else{10.}),right.max);
+        let body=Rect::from_min_max(pos2(right.left(),tabs.bottom()+if compact{7.}else{11.}),right.max);
         frame(ui,body,c);
         let inner=body.shrink(if compact{11.}else{16.});
         let mut section=section(ui,"gradient-body",inner);
         egui::ScrollArea::vertical().id_salt(if self.page==Page::Stops{"edit-stops"}else{"edit-shape"})
             .auto_shrink([false,false]).show(&mut section,|ui|{
-                ui.spacing_mut().item_spacing=vec2(7.,if compact{7.}else{10.});
+                ui.spacing_mut().item_spacing=vec2(7.,if compact{7.}else{13.});
                 ui.spacing_mut().interact_size.y=if compact{30.}else{32.};
                 ui.spacing_mut().combo_width=86.;
                 let q=&mut self.value.recipe;
@@ -58,12 +58,13 @@ impl Panel{
                         combo(ui,"spread",98.,&mut q.spec.spread,&[(Spread::Clamp,"端点延伸"),(Spread::Repeat,"重复"),(Spread::Reflect,"镜像重复"),(Spread::Transparent,"透明")]);
                     });
                     ui.horizontal_wrapped(|ui|{
-                        ui.checkbox(&mut q.spec.reverse,"反向");ui.checkbox(&mut q.spec.dither,"仿色");
-                        if q.destination!=Destination::Pixels{ui.checkbox(&mut q.clip,"剪贴到下方图层");}
+                        crate::workbench::check(ui,&mut q.spec.reverse,"反向");crate::workbench::check(ui,&mut q.spec.dither,"仿色");
+                        if q.destination!=Destination::Pixels{crate::workbench::check(ui,&mut q.clip,"剪贴到下方图层");}
                     });
-                    ui.horizontal_wrapped(|ui|{
+                    ui.horizontal(|ui|{
                         controls::mode(ui,&mut q.blend,if inner.width()>420.{131.}else{88.});
-                        controls::opacity(ui,"不透明度",&mut q.opacity,ui.available_width());
+                        let width=ui.available_size_before_wrap().x;
+                        controls::opacity(ui,"不透明度",&mut q.opacity,width);
                     });
                     controls::geometry(ui,&mut q.spec,size,false);
                     ui.weak("拖动预览调整位置，拖动端点调整范围，按住 Shift 约束角度");
@@ -94,7 +95,7 @@ impl Panel{
             let footer_height=if r.height()<375.{43.}else if compact{51.}else{59.};
             let header=cell(r.left(),r.top(),r.width(),head_height);
             let footer=cell(r.left(),r.bottom()-footer_height,r.width(),footer_height);
-            let pad=if compact{10.}else{16.};
+            let pad=if compact&&!material{10.}else if material{12.}else{16.};
             let body=Rect::from_min_max(pos2(r.left()+pad,header.bottom()+if compact{8.}else{16.}),pos2(r.right()-pad,footer.top()-if compact{4.}else{16.}));
             #[cfg(test)]{self.bounds=[r,header,body,footer];}
             ui.painter().hline(r.x_range(),footer.top(),Stroke::new(1.,c.edge));
@@ -112,7 +113,7 @@ impl Panel{
                 ui.add_enabled_ui(enabled,|ui|{
                     accept=crate::workbench::accept(ui,label,w,h).clicked();
                 });
-                close|=ui.add_sized([56.,h],egui::Button::new("取消")).clicked();
+                close|=ui.add_sized([56.,h],egui::Button::new("取消").frame(material)).clicked();
                 if files.busy()||self.decode.is_some()||self.overlay.active(){ui.spinner();}
                 if !self.control.warning.is_empty()||!self.overlay.error.is_empty()||!files.status.is_empty(){
                     let s=if !self.control.warning.is_empty(){&self.control.warning}else if !self.overlay.error.is_empty(){&self.overlay.error}else{&files.status};

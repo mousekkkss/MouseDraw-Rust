@@ -147,8 +147,12 @@ impl Region<'_> {
             self.render(out, None, 0, &mut Coverage::new());
         }
         if with_paper && let Some(paper) = self.doc.paper {
-            for dst in out {
-                *dst = blend(paper, *dst, 65535, Blend::Normal);
+            if paper[3]==u16::MAX && out.len()>=8 {
+                crate::kernels::Engine::native().paper(out,[paper[0],paper[1],paper[2]]);
+            } else {
+                for dst in out {
+                    *dst = blend(paper, *dst, 65535, Blend::Normal);
+                }
             }
         }
     }
@@ -207,6 +211,29 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
 mod tests {
     use super::*;
     use crate::{Depth, Tiles};
+    #[test]
+    fn optimized_paper_is_identical_to_the_picker_across_tiles_and_depths(){
+        for depth in [Depth::Eight,Depth::Sixteen]{
+            let mut d=Document::new(221,3,depth).unwrap();
+            for x in 0..221u32{
+                let mut p=[(x*211)as u16,(x*303)as u16,(x*12347)as u16,(x*779)as u16];
+                if depth==Depth::Eight{p=p.map(|v|(v/257)*257);}
+                d.active_mut().pixels.row_mut(x,1,221)[0]=p;
+            }
+            for a in [0,32768,65534,65535]{
+                d.paper=Some([123,37717,45510,a]);
+                let mut row=vec![CLEAR;224];
+                sample_span(&d,3,1,true,&mut row);
+                let tiles=[flatten_tile(&d,[0,0],true),flatten_tile(&d,[1,0],true)];
+                for (i,&p) in row.iter().enumerate(){
+                    let x=i as u32+3;
+                    let single=sample(&d,x,1,true);
+                    assert_eq!(p,single,"{depth:?} {a} x={x}");
+                    assert_eq!(tiles[(x/EDGE)as usize][tiles::offset(x,1)],single);
+                }
+            }
+        }
+    }
     #[test]
     fn live_adjustment_samples_mask_and_clipping_stack_without_filling_paper(){
         let mut d=Document::new(130,5,Depth::Sixteen).unwrap();

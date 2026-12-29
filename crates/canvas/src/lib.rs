@@ -1,5 +1,11 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
 mod composite;
+mod kernels;
+pub use kernels::Coverage;
+/// Combine equal-length contiguous selection spans, dispatching once per span.
+pub fn combine_coverage(a:&[u16], b:&[u16], out:&mut [u16], op:Coverage) {
+    kernels::Engine::native().coverage(a,b,out,op);
+}
 pub mod effect;
 pub mod style;
 mod style_bounds;

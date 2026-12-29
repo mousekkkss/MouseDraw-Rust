@@ -256,17 +256,14 @@ impl Desk {
         let window = self.window.as_ref().ok_or("缺少绘画窗口")?;
         let result = attach(&mut self.app, window);
         self.attached = result.is_ok();
-        if !self.attached {
-            self.app.detach();
-        }
         result
     }
 
     fn disconnect(&mut self) {
-        if self.attached {
-            self.app.detach();
-            self.attached = false;
-        }
+        // A true loss of focus or window lifetime also ends a contact
+        // retained during a previous surface reconstruction.
+        self.app.detach();
+        self.attached = false;
     }
 
     fn request_frame(&mut self) {
@@ -372,7 +369,10 @@ impl Desk {
                 self.next_frame = delay.and_then(|d| Instant::now().checked_add(d));
             }
             Err(error) => {
-                self.disconnect();
+                // Keep the CPU stroke and queued samples when the same
+                // window can recover with the same coordinate system.
+                self.app.suspend_graphics();
+                self.attached = false;
                 self.restore_attempts = self.restore_attempts.saturating_add(1);
                 self.app
                     .event(Event::Status(format!("正在恢复绘画窗口，{error}")));

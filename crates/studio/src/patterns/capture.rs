@@ -119,15 +119,41 @@ pub(super) fn image(pattern:&Pattern)->egui::ColorImage{
     }}
     egui::ColorImage::from_rgba_unmultiplied([pattern.width as usize,pattern.height as usize],&rgba)
 }
+/// Filter in premultiplied space so transparent RGB does not create a dark
+/// edge around a light design. The small repeating period is intentional.
 pub(super) fn icon(p:&Pattern)->egui::ColorImage{
-    let mut bytes=Vec::with_capacity(80*80*4);
-    let period=p.width.max(p.height).max(32)as u64;
-    for y in 0..80u64{
-        for x in 0..80u64{
-            let u=(((x*2+1)*period/160)%p.width as u64)as u32;
-            let v=(((y*2+1)*period/160)%p.height as u64)as u32;
-            bytes.extend_from_slice(&canvas::rgba8(p.pixels.pixel(u,v)));
+    const N:usize=80;
+    let period=p.width.max(p.height).max(32)as f64;
+    let step=period/N as f64;
+    let count=if step>1.5{2}else{1};
+    let axis=|extent:u32|{
+        let n=extent as f64;
+        (0..N*count).map(|i|{
+            let x=((i as f64+0.5)*step/count as f64-0.5).rem_euclid(n);
+            let left=(x.floor()as u32).min(extent-1);let right=(left+1)%extent;
+            let t=(x-x.floor())as f32;
+            [(left,1.-t),(right,t)]
+        }).collect::<Vec<_>>()
+    };
+    let u=axis(p.width);let v=axis(p.height);
+    let mut image=egui::ColorImage::new([N,N],C::TRANSPARENT);
+    let normalization=1./(257.*(count*count)as f32);
+    for (j,row)in v.chunks_exact(count).enumerate(){
+        for (i,col)in u.chunks_exact(count).enumerate(){
+            let mut mix=[0f32;4];
+            for ys in row{for xs in col{
+                for &(y,wy)in ys{for &(x,wx)in xs{
+                    let source=p.pixels.pixel(x,y);
+                    let a=source[3]as f32*wx*wy;
+                    for c in 0..3{mix[c]+=source[c]as f32*a;}
+                    mix[3]+=a;
+                }}
+            }}
+            if mix[3]>0.{
+                let channel=|c:usize|(mix[c]/(257.*mix[3])).round()as u8;
+                image.pixels[j*N+i]=C::from_rgba_unmultiplied(channel(0),channel(1),channel(2),(mix[3]*normalization).round()as u8);
+            }
         }
     }
-    egui::ColorImage::from_rgba_unmultiplied([80,80],&bytes)
+    image
 }

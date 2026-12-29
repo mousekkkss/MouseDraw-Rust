@@ -47,14 +47,16 @@ impl Browser{
             ui.spacing_mut().interact_size.y=35.;
             if pending{
                 ui.label("载入分组");
-                ui.add_sized([(r.width()-198.).clamp(84.,208.),34.],egui::TextEdit::singleline(&mut self.folder).char_limit(48));
+                ui.add_sized([(r.width()-198.).clamp(84.,208.),34.],dialog::input(&mut self.folder,48));
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|self.mode(ui,n));
             }else{
                 let group_width=if compact{(r.width()*0.41).min(165.)}else{(r.width()*0.222).min(185.)};
                 self.scope_picker(ui,store,group_width);
                 let rest=if compact{0.}else if n==self.chosen.len(){384.}else{351.};
                 let w=(ui.available_width()-rest).max(62.);
-                ui.add_sized([w,34.],egui::TextEdit::singleline(&mut self.query).hint_text("搜索图案").char_limit(100));
+                let search=ui.add_sized([w,35.],egui::TextEdit::singleline(&mut self.query).hint_text("搜索图案").char_limit(100)
+                    .margin(egui::Margin{left:29,right:6,top:8,bottom:8}));
+                glyph(ui,cell(search.rect.left()+7.,search.rect.top(),16.,search.rect.height()),Icon::Search,13.,c.sub);
             }
         });
         if !pending{
@@ -62,9 +64,9 @@ impl Browser{
             let mut lower=section(ui,"pattern-management",cell(min_x,r.top()+if compact{41.}else{0.},r.right()-min_x,39.));
             dialog::spacing(&mut lower,false);
             lower.horizontal_centered(|ui|{
-                ui.spacing_mut().item_spacing.x=4.;
+                ui.spacing_mut().item_spacing.x=if r.width()>658.{8.}else{4.};
                 ui.spacing_mut().interact_size.y=34.;
-                egui::ComboBox::from_id_salt("pattern-order").width(if r.width()<355.{74.}else{102.}).selected_text(self.order.label()).show_ui(ui,|ui|{
+                egui::ComboBox::from_id_salt("pattern-order").width(if r.width()<355.{74.}else{107.}).selected_text(self.order.label()).show_ui(ui,|ui|{
                     for sort in [Order::Manual,Order::Name,Order::Size]{ui.selectable_value(&mut self.order,sort,sort.label());}
                 });
                 self.mode(ui,n);
@@ -96,11 +98,12 @@ impl Browser{
         panel.spacing_mut().item_spacing=vec2(3.,4.);
         panel.spacing_mut().interact_size.y=31.;
         egui::ScrollArea::vertical().id_salt("pattern-sidebar").auto_shrink([false,false]).show(&mut panel,|ui|{
+            let top=ui.cursor().top();
             if let Some(e)=entry{
-                let side=if r.height()<250.{44.}else{72.};
+                let side=if r.height()<250.{44.}else if r.height()>421.{ui.available_width().min(192.)}else{72.};
                 let (box_,_)=ui.allocate_exact_size(vec2(ui.available_width(),side),Sense::hover());
                 self.cache.draw(ui,Rect::from_center_size(box_.center(),Vec2::splat(side)),c,e);
-                ui.add(egui::Label::new(egui::RichText::new(&e.p.name).strong().size(13.)).truncate()).on_hover_text(&e.p.name);
+                ui.add(egui::Label::new(egui::RichText::new(&e.p.name).strong().size(13.).color(c.text)).truncate()).on_hover_text(&e.p.name);
                 let meta=format!("{} × {} px    {}",e.p.width,e.p.height,e.folder);
                 ui.add(egui::Label::new(egui::RichText::new(&meta).color(c.sub).size(12.)).truncate()).on_hover_text(meta);
             }else{ui.weak("暂无图案");}
@@ -109,9 +112,9 @@ impl Browser{
                 for warning in &pack.warnings{ui.weak(warning);}
                 return
             }
-            let side=((ui.available_width()-9.)/4.).clamp(20.,34.);
+            let side=((ui.available_width()-9.)/4.).clamp(20.,if r.height()>405.{40.}else{34.});
             for (j,row)in [
-                [(Icon::Star,"收藏",can_star),(Icon::Copy,"复制",allow&&count>0),(Icon::Pencil,"重命名",local&&count==1),(Icon::FolderInput,"移动到分组",local)],
+                [(Icon::Heart,if stars{"取消收藏"}else{"收藏"},can_star),(Icon::Copy,"复制",allow&&count>0),(Icon::Pencil,"重命名",local&&count==1),(Icon::FolderInput,"移动到分组",local)],
                 [(Icon::Trash2,"删除",local),(Icon::ArrowUp,"上移",upper.is_some()),(Icon::ArrowDown,"下移",lower.is_some()),(Icon::FolderPlus,"新建分组",allow)],
             ].into_iter().enumerate(){
                 ui.horizontal(|ui|{
@@ -151,6 +154,8 @@ impl Browser{
                     if ui.button("解散").clicked(){self.prompt(Edit::Ungroup,store,entry);}
                 });
             }
+            let gap=(r.height()-(ui.cursor().top()-top)-100.).max(0.);
+            ui.add_space(gap);
             ui.separator();
             egui::ComboBox::from_id_salt("pattern-export-type").width(ui.available_width()).selected_text(self.format.name()).show_ui(ui,|ui|{
                 for fmt in Format::ALL{ui.selectable_value(&mut self.format,fmt,fmt.name());}
@@ -184,7 +189,7 @@ impl Browser{
                         let result=self.confirm(rows,store,Use::Layer);action=self.check(result);
                     }
                 }
-                if ui.button(if pending{"取消"}else{"关闭"}).clicked(){action=Act::Close;}
+                if ui.add_sized([if narrow{43.}else{51.},39.],egui::Button::new(if pending{"取消"}else{"关闭"})).clicked(){action=Act::Close;}
             });
         });
         action
@@ -208,7 +213,7 @@ impl Browser{
         }
         let main=Rect::from_min_max(dock.left_bottom()+vec2(0.,8.),area.right_bottom());
         if main.is_positive(){
-            let side_width=(width*0.23).clamp(148.,190.).min(width*0.47);
+            let side_width=if width<515.{132f32.min(width*0.47)}else if width<650.{164.}else if main.height()<406.{174.}else{(width*0.24).clamp(184.,215.)};
             let sidebar=cell(main.right()-side_width,main.top(),side_width,main.height());
             let grid=Rect::from_min_max(main.left_top(),sidebar.left_bottom());
             ui.painter().rect(main,6.,c.mist,Stroke::new(1.,c.edge),egui::StrokeKind::Inside);

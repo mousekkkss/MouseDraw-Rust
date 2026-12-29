@@ -74,12 +74,36 @@ pub fn combine(before: Option<&Selection>, next: &Selection, mode: Mode, work: W
     };
     if a.size()!=next.size(){return Err("选区尺寸不匹配".into());}
     if mode==Mode::Replace{return Ok(next.clone());}
+    use mousedraw_canvas::Coverage;
+    let op=match mode{
+        Mode::Add=>Coverage::Union,
+        Mode::Subtract=>Coverage::Subtract,
+        Mode::Intersect=>Coverage::Intersect,
+        Mode::Replace=>unreachable!(),
+    };
     let base=mode.apply(a.base(),next.base());
     let mut out=Selection::new(a.size(),base);
     for key in a.iter().map(|(k,_)|k).chain(next.iter().map(|(k,_)|k).filter(|k|a.page(*k).is_none())) {
         work.check()?;
         let (x,y)=(a.page(key),next.page(key));
-        let page=(0..PIXELS).map(|i|mode.apply(x.map_or(a.base(),|p|p[i]),y.map_or(next.base(),|p|p[i]))).collect();
+        let page=match (x,y){
+            (Some(x),Some(y))=>{
+                let mut result=vec![0;PIXELS];
+                mousedraw_canvas::combine_coverage(x,y,&mut result,op);
+                result
+            }
+            (Some(x),None)=>{
+                let fill=next.base();
+                if matches!((mode,fill),(Mode::Add,FULL)|(Mode::Subtract,FULL)|(Mode::Intersect,0)){continue;}
+                x.iter().map(|&p|mode.apply(p,fill)).collect()
+            }
+            (None,Some(y))=>{
+                let fill=a.base();
+                if matches!((mode,fill),(Mode::Add,FULL)|(Mode::Subtract|Mode::Intersect,0)){continue;}
+                y.iter().map(|&p|mode.apply(fill,p)).collect()
+            }
+            (None,None)=>continue,
+        };
         work.write(&mut out,key,page)?;
     }
     Ok(out)

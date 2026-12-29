@@ -69,7 +69,7 @@ impl Panel{
         row.horizontal_centered(|ui|{
             ui.spacing_mut().item_spacing.x=7.;
             ui.spacing_mut().interact_size.y=34.;
-            egui::ComboBox::from_id_salt("select-bank").selected_text(CATEGORIES[self.bank.filter]).width(area.width()-88.).show_ui(ui,|ui|{
+            crate::workbench::dropdown("select-bank").selected_text(CATEGORIES[self.bank.filter]).width(area.width()-94.).show_ui(ui,|ui|{
                 for (i,&name)in CATEGORIES.iter().enumerate(){ui.selectable_value(&mut self.bank.filter,i,name);}
             });
             ui.add_enabled_ui(files.available(),|ui|{

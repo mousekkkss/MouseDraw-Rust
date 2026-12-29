@@ -280,7 +280,7 @@ fn layer_pixels<R:Read+Seek>(
         let mut plane=Plane{pixels,channel,blank,rect,head};
         let mut margin=extra::Overflow::new(rect,head,b)?;
         r.section(n,1,|r|{
-            channels::decode(r,head,rect,1,b,|_,y,line,b|{
+            channels::plane(r,head,rect,margin.is_none().then_some(blank),b,|_,y,line,b|{
                 if let Some(extra)=margin.as_mut(){extra.row(y,line);}
                 plane.apply(y,Some(line),b)
             })
@@ -374,13 +374,12 @@ fn layered<R:Read+Seek>(r:&mut Input<R>,head:Header,doc:&mut Document,s:&mut Inf
     }
     if !parents.is_empty(){return Err("PSD 图层组缺少结束标记".into());}
     for (i,mut rec) in records.into_iter().enumerate(){
-        layer_pixels(r,&mut rec,head,doc,b)?;
-        if rec.section==3{continue;}
-        if i==0&&let Some(c)=rec.paper&&paper_matches(&rec,head,c,b.ctx)?{
+        if i==0&&let Some(c)=rec.paper&&paper_matches(r,&rec,head,c,b)?{
             doc.paper=Some(c);
-            b.free+=rec.layer.pixels.len()*(tiles::BYTES+512);
             continue;
         }
+        layer_pixels(r,&mut rec,head,doc,b)?;
+        if rec.section==3{continue;}
         doc.layers.push(rec.layer);
     }
     if let Some(last)=doc.layers.last(){
@@ -388,18 +387,32 @@ fn layered<R:Read+Seek>(r:&mut Input<R>,head:Header,doc:&mut Document,s:&mut Inf
     }
     Ok(())
 }
-fn paper_matches(rec:&Record,h:Header,c:Color,ctx:&Context)->Res<bool>{
+fn paper_matches<R:Read+Seek>(r:&mut Input<R>,rec:&Record,h:Header,c:Color,b:&mut Budget<'_>)->Res<bool>{
     let l=&rec.layer;
-    if rec.rectangle!=h.rectangle()||l.parent.is_some()||!l.visible||l.mask.is_some()||l.group||l.clip
+    if h.grayscale||rec.rectangle!=h.rectangle()||l.parent.is_some()||!l.visible||rec.mask.is_some()||l.group||l.clip
+        ||rec.channels.len()!=4||rec.channels.iter().any(|&(id,n)|!(-1..=2).contains(&id)||n<2)
+        ||rec.section!=0||rec.flags!=0||l.alpha_lock||l.tag!=0||!rec.blocks.is_empty()||rec.object.is_some()
+        ||rec.vector.native.is_some()||rec.vector.exact.is_some()
         ||l.opacity!=ONE||l.fill_opacity!=ONE||l.blend!=Blend::Normal||!l.metadata.is_empty(){return Ok(false);}
-    let target=if h.stride()==1{c.map(|x|word(byte(x)))}else{c};
-    for y in 0..h.height{
-        if y%32==0{ctx.checkpoint()?;}
-        let mut x=0;
-        while x<h.width{
-            let row=l.pixels.row(x,y,h.width);
-            if row.iter().any(|&p|p!=target){return Ok(false);}
-            x+=row.len() as u32;
+    // A marker alone is not authoritative. Verify the file's real channels
+    // before keeping the background implicit. If it was painted over by
+    // another application, decode it again as an ordinary editable layer.
+    let start=r.pos;
+    for &(id,n) in &rec.channels{
+        let value=c[if id<0{3}else{id as usize}];
+        let mut equal=true;
+        r.section(n,1,|r|{
+            channels::plane(r,h,rec.rectangle,Some(value),b,|_,_,line,_|{
+                if equal{
+                    equal=if h.stride()==1{line.iter().all(|&v|v==byte(value))}
+                        else{line.chunks_exact(2).all(|pair|pair==value.to_be_bytes())};
+                }
+                Ok(())
+            })
+        })?;
+        if !equal{
+            r.goto(start)?;
+            return Ok(false);
         }
     }
     Ok(true)
@@ -466,7 +479,7 @@ fn merged<R:Read+Seek>(
     let mut flat=Layer::empty(1,"合成图");
     let mut planes=vec![Tiles::default();extra];
     let rect=head.rectangle();
-    channels::decode(r,head,rect,head.channels,b,|index,y,line,b|{
+    channels::image(r,head,if need{0}else{first},b,|index,y,line,b|{
         if index>=first{
             let mut p=Plane{pixels:&mut planes[index-first],channel:3,blank:0,rect,head};
             p.apply(y,Some(line),b)?;

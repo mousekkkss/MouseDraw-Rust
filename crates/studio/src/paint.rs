@@ -5,14 +5,21 @@ use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, To
 use mousedraw_canvas::history::HistoryInk;
 use mousedraw_ink::{Dab, PreviewSampler};
 use std::{
+    cell::Cell,
     collections::VecDeque,
     sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel},
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+// Even when the pen stays down, a motion estimate must disappear once the
+// last observation is old. Never refresh this deadline just by rendering.
+const PREDICTION_LIFETIME: Duration = Duration::from_millis(16);
+
 #[derive(Default)]
 struct DisplayInk {
     preview: bool,
     predict: bool,
+    expires: Option<Instant>,
     sampler: Option<PreviewSampler>,
     dabs: Vec<Dab>,
     ends: Vec<usize>,
@@ -60,6 +67,7 @@ impl DisplayInk {
         let mut line = Self {
             preview,
             predict,
+            expires: None,
             sampler,
             dabs: Vec::new(),
             ends: Vec::new(),
@@ -74,8 +82,19 @@ impl DisplayInk {
         }
         if let Some(sampler) = &mut self.sampler {
             sampler.push_into(p, &mut self.dabs);
+            if self.predict {
+                self.expires = Some(Instant::now() + PREDICTION_LIFETIME);
+            }
         }
         self.ends.push(self.discarded + self.dabs.len());
+    }
+    fn predict_until(&self, now: Instant, hz: f32, out: &mut Vec<Dab>) -> Option<Instant> {
+        let deadline = self.expires.filter(|&d| d > now)?;
+        let len = out.len();
+        self.sampler.as_ref()?.predict_into(
+            (500_000. / hz.clamp(30., 240.)) as u64, out,
+        );
+        (out.len() > len).then_some(deadline)
     }
     fn confirmed(&self, ack: usize) -> usize {
         if !self.preview || ack == 0 {
@@ -94,6 +113,7 @@ impl DisplayInk {
         }
     }
     fn seal(&mut self, up: Option<InkPoint>) {
+        self.expires = None;
         if let Some(sampler) = self.sampler.take() {
             if let Some(raw) = up {
                 sampler.finish_at_into(raw, &mut self.dabs);
@@ -231,6 +251,9 @@ pub(crate) struct ActionResults {
 pub struct Paint {
     lane: Option<Lane>,
     trails: VecDeque<Trail>,
+    // Only the visible frame can arm this one-shot deadline. A stationary
+    // pen without predicted dabs needs no extra frame.
+    retract: Cell<Option<Instant>>,
     serial: u64,
     /// Count of confirmed or in-flight samples, excluding prediction.
     pub committed: u64,
@@ -250,6 +273,7 @@ impl Paint {
         Self {
             lane: Lane::spawn(wake),
             trails: VecDeque::new(),
+            retract: Cell::new(None),
             serial: 0,
             committed: 0,
             peak_backlog: 0,
@@ -318,6 +342,32 @@ impl Paint {
             || t.points.len().saturating_sub(t.sent) >= if t.display.preview { 16 } else { 4 }
         {
             self.dispatch(editor);
+        }
+    }
+    pub(crate) fn date_sample(&mut self, time_us: u64, sampled: Instant) {
+        if let Some(t) = self.trails.back_mut()
+            && let Some(expires) = &mut t.display.expires
+            && t.points.last().is_some_and(|p| p.time_us == time_us)
+            && let Some(deadline) = sampled.checked_add(PREDICTION_LIFETIME)
+        {
+            // Receipt can only shorten the default window. Invalid/future
+            // hardware timestamps can never prolong it.
+            *expires = (*expires).min(deadline);
+        }
+    }
+    pub(crate) fn next_frame(&self, now: Instant, next: Option<Duration>) -> Option<Duration> {
+        match self.retract.take() {
+            Some(at) => {
+                let delay = at.saturating_duration_since(now);
+                Some(next.map_or(delay, |other| other.min(delay)))
+            }
+            None => next,
+        }
+    }
+    fn append_prediction(&self, line: &DisplayInk, now: Instant, hz: f32, out: &mut Vec<Dab>) {
+        if let Some(until) = line.predict_until(now, hz, out) {
+            // The newest open trail is the sole possible predictor.
+            self.retract.set(Some(until));
         }
     }
     pub fn release(&mut self, editor: &mut Editor, time: Instant) {
@@ -562,11 +612,8 @@ impl Paint {
             // exact worker tiles for those brushes when proofing.
             if lut.is_some() && (wet || !brush.continuous(trail.spec.tool)){continue;}
             let mut predicted = Vec::new();
-            if prediction
-                && line.predict
-                && let Some(sampler) = &line.sampler
-            {
-                sampler.predict_into((500_000. / hz.clamp(30., 240.)) as u64, &mut predicted);
+            if prediction && line.predict {
+                self.append_prediction(line, Instant::now(), hz, &mut predicted);
             }
             let ack = line.confirmed(trail.ack);
             let (complete, pending) = line.dabs.split_at(ack);
@@ -637,6 +684,79 @@ mod tests {
     use mousedraw_canvas::Depth;
     use mousedraw_ink::Brush;
     mod fence;
+
+    #[test]
+    fn forecast_retracts_once_even_if_the_pen_and_worker_are_idle() {
+        let doc = Document::new(128, 32, Depth::Sixteen).unwrap();
+        let mut editor = Editor::new(doc.clone());
+        let mut direct = Editor::new(doc);
+        let mut paint = Paint::default();
+        let spec = StrokeSpec {
+            brush: Brush {
+                size: 12.,
+                stabilization: 0.,
+                ..Brush::studio_default(Tool::Brush)
+            },
+            tool: Tool::Brush,
+            color: [4000, 15000, 37000, 65535],
+            seed: 19,
+        };
+        let down = InkPoint::new(8., 16., 0.7, 2_000);
+        let moved = InkPoint::new(37., 16., 0.9, 10_000);
+        let up = InkPoint::new(37., 22., 0.3, 90_000);
+        assert!(direct.begin(spec.clone()));
+        direct.push(down);
+        direct.push(moved);
+        assert!(direct.end_at(up));
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        assert!(paint.start(&mut editor, spec, down));
+        let mut out = Vec::new();
+        paint.append_prediction(&paint.trails[0].display, t, 120., &mut out);
+        assert!(out.is_empty());
+        assert_eq!(paint.next_frame(t, None), None);
+
+        paint.point(&mut editor, moved);
+        paint.date_sample(moved.time_us, t);
+        let line = &paint.trails[0].display;
+        assert_eq!(line.expires, Some(t + ms(16)));
+        let n = line.dabs.len();
+        for hz in [60., 120., 240.] {
+            for (next, present_ms, expected) in [
+                (None, 5, ms(11)),
+                (Some(ms(2)), 7, ms(2)),
+                (Some(ms(200)), 13, ms(3)),
+                (None, 24, Duration::ZERO),
+            ] {
+                out.clear();
+                paint.append_prediction(line, t + ms(4), hz, &mut out);
+                assert!(!out.is_empty());
+                let presented = t + ms(present_ms);
+                assert_eq!(paint.next_frame(presented, next), Some(expected));
+                assert_eq!(paint.next_frame(presented, None), None);
+            }
+            // A late packet, or the scheduled expiry frame itself, cannot
+            // create another estimate just because the sampler still exists.
+            for elapsed in [16, 100, 5000] {
+                out.clear();
+                paint.append_prediction(line, t + ms(elapsed), hz, &mut out);
+                assert!(out.is_empty());
+                assert_eq!(paint.next_frame(t + ms(elapsed), None), None);
+            }
+        }
+        assert_eq!(line.dabs.len(), n);
+        assert_eq!(paint.trails[0].points, [down, moved]);
+        paint.release_at(&mut editor, up, Instant::now());
+        paint.append_prediction(&paint.trails[0].display, t, 120., &mut out);
+        assert!(out.is_empty());
+        paint.finish_all(&mut editor, &mut Timing::default());
+        for y in 0..32 {
+            assert_eq!(
+                editor.doc().current_plane().row(0, y, 128),
+                direct.doc().current_plane().row(0, y, 128),
+            );
+        }
+    }
 
     #[test]
     fn restored_pixels_survive_restart_and_are_never_sent_as_a_pen_replay(){

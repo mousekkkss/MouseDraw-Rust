@@ -17,16 +17,17 @@ fn title(ui:&Ui,r:Rect,text:&str,size:f32,color:C){
 }
 impl Browser{
     pub(super) fn grid(&mut self,ui:&mut Ui,r:Rect,rows:&[Entry],store:&Store,c:Chrome,mode:Use,can_edit:bool)->Act{
-        let mut pane=section(ui,"pattern-cards",r.shrink(8.));
+        let tall=r.height()>406.;
+        let mut pane=section(ui,"pattern-cards",r.shrink(if tall{12.}else{8.}));
         if rows.is_empty(){
             pane.painter().text(pane.max_rect().center(),Align2::CENTER_CENTER,if self.query.is_empty(){"此分组暂无图案"}else{"没有匹配的图案"},FontId::proportional(13.),c.sub);
             return Act::None
         }
         let manual=can_edit&&!self.pending()&&self.order==Order::Manual&&!self.multiple;
         let mut action=Act::None;
-        let gap=6.;let available=(pane.available_width()-6.).max(64.);
-        let cols=if self.list{1}else{((available+gap)/90.).floor().max(1.)as usize};
-        let w=(available+gap)/cols as f32-gap;let h=if self.list{58.}else{w.clamp(62.,91.)+26.};
+        let gap=if tall{9.}else{6.};let available=(pane.available_width()-6.).max(64.);
+        let cols=if self.list{1}else{((available+gap)/if tall{103.}else{84.}).floor().max(1.)as usize};
+        let w=(available+gap)/cols as f32-gap;let h=if self.list{58.}else{w.clamp(62.,116.)+26.};
         pane.spacing_mut().item_spacing=vec2(0.,gap);
         let mut place=None;
         egui::ScrollArea::vertical().id_salt(("pattern-cards-scroll",self.view,self.list)).auto_shrink([false,false])

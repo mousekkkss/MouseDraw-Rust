@@ -4,6 +4,7 @@ use std::io::Cursor;
 const CAP:usize=24<<20;
 mod shape;
 mod paths;
+mod sparse;
 fn encode(doc:&Document,f:Format)->Vec<u8>{
     let mut target=Cursor::new(vec![]);
     write(&mut target,doc,f,CAP,&Context::standalone()).unwrap();

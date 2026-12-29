@@ -1,6 +1,7 @@
 use super::*;
 use flate2::{Compression,Decompress,FlushDecompress,Status,write::ZlibEncoder};
 use std::io::BufRead;
+pub(super) mod rle;
 
 fn unpack(line:&[u8],out:&mut [u8])->Res<()>{
     let (mut i,mut j)=(0,0);
@@ -44,45 +45,62 @@ pub(super) fn decode<R:Read+Seek>(
     let compression=r.u16()?;
     decode_data(r,head,rect,count,compression,b,emit)
 }
+/// A plane can skip blank rows only when its destination starts with that
+/// exact value. Off-canvas strips and arbitrary callbacks must see all rows.
+pub(super) fn plane<R:Read+Seek>(
+    r:&mut Input<R>,head:Header,rect:Bounds,blank:Option<u16>,b:&mut Budget<'_>,
+    emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
+)->Res<()>{
+    let compression=r.u16()?;
+    if compression==1{return rle::decode(r,head,rect,[0,1],blank,b,emit);}
+    decode_data(r,head,rect,1,compression,b,emit)
+}
+pub(super) fn image<R:Read+Seek>(
+    r:&mut Input<R>,head:Header,first:usize,b:&mut Budget<'_>,
+    mut emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
+)->Res<()>{
+    let count=head.channels;
+    let rect=head.rectangle();
+    if first==0{return decode(r,head,rect,count,b,emit);}
+    if first>count{return Err(BAD.into());}
+    let compression=r.u16()?;
+    match compression{
+        0=>{
+            r.skip(u64::from(rect.w)*u64::from(rect.h)*first as u64*head.stride()as u64)?;
+            decode_data(r,head,rect,count-first,compression,b,|c,y,line,b|emit(c+first,y,line,b))
+        }
+        1=>rle::decode(r,head,rect,[first,count],Some(0),b,emit),
+        _=>decode_data(r,head,rect,count,compression,b,|c,y,line,b|{
+            if c>=first{emit(c,y,line,b)}else{Ok(())}
+        })
+    }
+}
 pub(super) fn decode_data<R:Read+Seek>(
     r:&mut Input<R>,head:Header,rect:Bounds,count:usize,compression:u16,b:&mut Budget<'_>,
     mut emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
 )->Res<()>{
     if rect.empty(){return Ok(());}
+    if compression==1{return rle::decode(r,head,rect,[0,count],None,b,emit);}
     let stride=head.stride();
     let width=rect.w as usize*stride;
     let lines=rect.h as usize*count;
     b.charge(width as u64*lines as u64)?;
-    let table=if compression==1{lines*4}else{0};
-    if table+width*4+65536>b.free{return Err(LIMIT.into());}
-    b.claim(table+width*4+65536)?;
+    let scratch=width+if compression==0{0}else{128<<10};
+    b.claim(scratch)?;
     let mut row=vec![0u8;width];
-    let mut visit=|i:usize,row:&[u8]|{
+    let mut visit=|i:usize,row:&[u8],b:&mut Budget<'_>|{
         if i%32==0{b.ctx.checkpoint()?;}
         emit(i/rect.h as usize,(i%rect.h as usize) as u32,row,b)
     };
     match compression{
         0=>{
             r.end(width as u64*lines as u64)?;
-            for i in 0..lines{r.exact(&mut row)?;visit(i,&row)?;}
-        }
-        1=>{
-            let mut lengths=Vec::with_capacity(lines);
-            for _ in 0..lines{
-                let n=if head.long(){r.u32()?}else{u32::from(r.u16()?)};
-                if n==0||n as usize>2*width+4096{return Err(BAD.into());}
-                lengths.push(n);
-            }
-            let mut line=Vec::new();
-            for (i,n) in lengths.into_iter().enumerate(){
-                line.resize(n as usize,0);
-                r.exact(&mut line)?;
-                unpack(&line,&mut row)?;
-                visit(i,&row)?;
-            }
+            for i in 0..lines{r.exact(&mut row)?;visit(i,&row,b)?;}
         }
         2|3=>{
             let mut n=0;
+            let mut quota=width as u64*lines as u64+65536;
+            let mut consumed=0;
             while n<lines{
                 // Require a complete zlib trailer. Some readers report EOF
                 // after all rows even when the stream checksum was truncated.
@@ -100,11 +118,17 @@ pub(super) fn decode_data<R:Read+Seek>(
                     let wrote=(z.total_out()-out) as usize;
                     r.inner.consume(used as usize);
                     r.pos+=used;
+                    consumed+=used;
+                    if consumed>=1<<20{
+                        b.charge(consumed.saturating_sub(quota))?;
+                        quota=quota.saturating_sub(consumed);
+                        consumed=0;
+                    }
                     if n==lines&&wrote!=0{return Err(BAD.into());}
                     filled+=wrote;
                     if filled==width{
                         if compression==3{reverse_delta(&mut row,stride);}
-                        visit(n,&row)?;
+                        visit(n,&row,b)?;
                         n+=1;
                         filled=0;
                     }
@@ -113,10 +137,11 @@ pub(super) fn decode_data<R:Read+Seek>(
                 }
                 if n==start||filled!=0||!n.is_multiple_of(rect.h as usize){return Err(BAD.into());}
             }
+            b.charge(consumed.saturating_sub(quota))?;
         }
         _=>return Err("不支持该 PSD 压缩方式".into()),
     }
-    b.free+=table+width*4+65536;
+    b.free+=scratch;
     Ok(())
 }
 pub(super) fn value(raw:&[u8],at:usize,stride:usize)->u16{
@@ -140,13 +165,22 @@ impl Plane<'_>{
         let mut x=self.rect.x.max(0) as u32;
         let end=(self.rect.right().max(0) as u32).min(self.head.width);
         let stride=self.head.stride();
+        // Each component is written once to a plane initialized with its
+        // declared default. Test complete empty spans using contiguous
+        // source bytes, before looking up or detaching a COW page.
+        let repeated=self.blank.is_multiple_of(257).then_some(self.blank as u8);
         while x<end{
             let offset=(i64::from(x)-i64::from(self.rect.x)) as usize;
             let n=tiles::span(x,end);
+            if let (Some(raw),Some(v))=(line,repeated)
+                &&raw[offset*stride..(offset+n)*stride].iter().all(|&c|c==v){
+                x+=n as u32;
+                continue;
+            }
             let at=|i|line.map_or(ONE,|buf|value(buf,offset+i,stride));
             let key=tiles::coord(x,y);
             if self.pixels.tile(key).is_none(){
-                if (0..n).all(|i|at(i)==self.blank){x+=n as u32;continue;}
+                if (line.is_none()||repeated.is_none())&&(0..n).all(|i|at(i)==self.blank){x+=n as u32;continue;}
                 b.claim(tiles::BYTES+512)?;
             }
             let result=self.pixels.row_mut_with(x,y,end,[0,0,0,self.blank]);

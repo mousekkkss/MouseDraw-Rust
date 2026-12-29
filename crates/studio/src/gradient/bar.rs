@@ -69,9 +69,9 @@ impl Gradient{
                 if space<=486.{controls::opacity(ui,"不透明度",&mut recipe.opacity,220.);}
                 controls::mode(ui,&mut recipe.blend,129.);
                 if q.ramp.style==Type::Solid{controls::method(ui,&mut q.ramp.method);}
-                ui.checkbox(&mut q.dither,"仿色");
-                ui.checkbox(&mut self.settings.handles,"显示控制点");
-                ui.checkbox(&mut recipe.clip,"剪贴到下方图层");
+                crate::workbench::check(ui,&mut q.dither,"仿色");
+                crate::workbench::check(ui,&mut self.settings.handles,"显示控制点");
+                crate::workbench::check(ui,&mut recipe.clip,"剪贴到下方图层");
                 if ui.button("新建渐变填充图层").clicked(){create_layer=true;ui.close_menu();}
                 if ui.button("下一笔新建渐变图层").clicked(){self.create_new=true;self.settings.layer=true;arm=true;ui.close_menu();}
             });
@@ -81,11 +81,11 @@ impl Gradient{
                     self.create_new^=true;self.adjustment=None;arm=true;self.overlay.clear();
                 }
                 if icon(ui,Icon::Layers,"新建渐变填充图层",false,side).clicked(){create_layer=true;}
-                ui.checkbox(&mut recipe.clip,"剪贴");
+                crate::workbench::check(ui,&mut recipe.clip,"剪贴");
             }
             controls::mode(ui,&mut recipe.blend,if compact{92.}else{123.});
             if q.ramp.style==Type::Solid{controls::method(ui,&mut q.ramp.method);}
-            ui.checkbox(&mut q.dither,"仿色");
+            crate::workbench::check(ui,&mut q.dither,"仿色");
             if icon(ui,if self.settings.handles{Icon::Eye}else{Icon::EyeOff},"显示渐变控制柄",self.settings.handles,side).clicked(){self.settings.handles^=true;}
         }
         if arm{self.settings.update(&recipe);}

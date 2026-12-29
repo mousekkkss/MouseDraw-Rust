@@ -346,6 +346,16 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
             let blank=if id<=-2{l.map_or(0,|l|l.mask_default)}else{0};
             let plane=l.map(|l|l.plane(id<=-2));
             let combined=id==-2&&p.generated();
+            let outside=if id<=-2{p.mask_outside.as_ref()}else{p.pixels_outside.as_ref()};
+            let simple=if let Some(color)=p.paper{Some(channels::rle::Backing::Paper(color[channel]))}
+                else if ch.extra.is_none()&&outside.is_none()&&!combined{
+                    plane.map(|tiles|channels::rle::Backing::Plane{tiles,component:channel,default:blank})
+                }else{None};
+            if let Some(source)=simple&&channels::rle::encode(w,h,target,source,b)?{
+                let n=w.pos()?-start;
+                w.patch(ch.pos,n,h.long())?;
+                continue;
+            }
             channels::encode(w,h,target,b,|y,line|{
                 if let Some(color)=p.paper{
                     let v=color[channel];
@@ -357,7 +367,6 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                 else if stride==1{line.fill(byte(blank));}
                 else{for v in line.chunks_exact_mut(2){v.copy_from_slice(&blank.to_be_bytes());}}
                 if let Some(margin)=ch.extra{margin.write(target,y,line,stride);}
-                let outside=if id<=-2{p.mask_outside.as_ref()}else{p.pixels_outside.as_ref()};
                 if let Some(rows)=outside&&!combined{rows.write(target,y,channel,line,stride);}
                 if y<0||y>=h.height as i32{return Ok(());}
                 let y=y as u32;

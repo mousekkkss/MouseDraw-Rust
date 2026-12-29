@@ -164,6 +164,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
                 resize(width, height, scale);
                 return;
             }
+            if (target != null && target != surface) {
+                unschedule();
+                attached = false;
+                detach(false);
+            }
             target = surface;
             attempts = 0;
             openWindow();
@@ -185,16 +190,20 @@ final class RenderLoop implements Choreographer.FrameCallback {
             attached = true;
             schedule(0);
         } catch (IllegalStateException e) {
-            attached = false;
             recoverWindow(e.getMessage());
         }
     }
 
     private void recoverWindow(String message) {
         unschedule();
-        if (attached) {
-            detach();
-            attached = false;
+        attached = false;
+        try {
+            // The Surface is still alive. Release its GPU resources, including
+            // an incomplete attachment, without ending this pen contact.
+            detach(true);
+        } catch (IllegalStateException error) {
+            report(error.getMessage(), true);
+            return;
         }
         if (++attempts <= 2) {
             worker.postDelayed(retry, 150L * attempts);
@@ -286,11 +295,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
             try {
                 worker.removeCallbacks(retry);
                 unschedule();
-                target = null;
-                if (ready && attached) detach();
+                if (ready && target != null) detach(false);
             } catch (IllegalStateException error) {
                 report(error.getMessage(), false);
             } finally {
+                target = null;
                 attached = false;
                 finished.countDown();
             }
@@ -321,7 +330,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
     private native int consumeWake();
     private native void attach(Surface window, int width, int height, float scale);
     private native void resize(int width, int height, float scale);
-    private native void detach();
+    private native void detach(boolean retry);
     private native void destroy();
     private native long frame(long wakeDelayNanos);
     private native void points(ByteBuffer packet, int length, long receivedNanos);

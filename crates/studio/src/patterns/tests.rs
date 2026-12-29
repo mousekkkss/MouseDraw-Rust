@@ -173,3 +173,11 @@ fn png_export_uses_a_single_sixteen_bit_tile(){
     assert_eq!(p.pixels.pixel(0,0),INK);
     assert_eq!(p.pixels.pixel(2,0),[13,57,99,65535]);
 }
+#[test]
+fn thumbnail_interpolation_preserves_red_without_a_hidden_green_fringe(){
+    let mut p=sample();
+    p.pixels.row_mut(0,0,3).copy_from_slice(&[[65535,0,0,65535],[0,65535,0,0],[65535,0,0,65535]]);
+    let img=capture::icon(&p);
+    assert!(img.pixels.iter().any(|p|p.a()>0&&p.a()<255));
+    assert!(img.pixels.iter().all(|p|p.g()==0&&p.b()==0&&(p.a()==0||p.r()>0)));
+}

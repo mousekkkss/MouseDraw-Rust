@@ -1,7 +1,7 @@
 use crate::{keys, packet, wake::Wake};
 use jni::JNIEnv;
 use jni::objects::{JByteBuffer, JObject, JString, JValue};
-use jni::sys::{jfloat, jint, jlong, jobject};
+use jni::sys::{jboolean, jfloat, jint, jlong, jobject};
 use mousedraw_studio::{App, Event, Phase, Pointer, Request, Source};
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
 use std::cell::RefCell;
@@ -35,11 +35,15 @@ struct Session {
 }
 
 impl Session {
-    fn detach(&mut self) {
-        if self.window.is_some() {
+    fn detach(&mut self, retry: bool) {
+        if retry {
+            self.app.suspend_graphics();
+        } else {
+            // A destroyed Surface terminates a retry even if no native
+            // reference remains after an unsuccessful acquisition.
             self.app.detach();
-            self.window = None;
         }
+        self.window = None;
     }
 }
 
@@ -162,7 +166,9 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_attach(
 ) {
     checked(env, |env| {
         on_desk(|session| {
-            session.detach();
+            if session.window.is_some() {
+                session.detach(false);
+            }
             // SAFETY: SurfaceHolder.Callback keeps this Android Surface alive
             // until the rendering looper acknowledges the detach barrier.
             let raw = unsafe { ANativeWindow_fromSurface(env.get_raw(), surface.as_raw()) };
@@ -181,7 +187,9 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_attach(
                 )
             };
             if attached.is_err() {
-                session.detach();
+                // App::attach keeps the sample log across failed retries and
+                // does not install a display on error.
+                session.window = None;
             }
             attached
         })
@@ -210,11 +218,12 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_resize(
 pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_detach(
     env: JNIEnv<'_>,
     _host: JObject<'_>,
+    retry: jboolean,
 ) {
     checked(env, |_| {
         SESSION.with(|slot| {
             if let Some(session) = slot.borrow_mut().as_mut() {
-                session.detach();
+                session.detach(retry != 0);
             }
         });
         Ok(())
@@ -229,7 +238,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_destroy(
     checked(env, |_| {
         SESSION.with(|slot| {
             if let Some(mut session) = slot.take() {
-                session.detach();
+                session.detach(false);
             }
         });
         Ok(())
@@ -262,6 +271,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
     length: jint,
     received_ns: jlong,
 ) {
+    let received = std::time::Instant::now();
     checked(env, |env| {
         let capacity = env
             .get_direct_buffer_capacity(&buffer)
@@ -281,9 +291,6 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
                 let Some(point) = packet::decode(row) else {
                     continue;
                 };
-                if let Some(age) = point.age(received_ns) {
-                    session.app.input_delivery(age, point.coarse);
-                }
                 let phase = match point.phase {
                     0 => Phase::Down,
                     1 => Phase::Move,
@@ -298,7 +305,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
                     2 => Source::Mouse,
                     _ => Source::Finger,
                 };
-                session.app.event(Event::Pointer(Pointer {
+                let pointer = Pointer {
                     id: point.id,
                     phase,
                     source,
@@ -310,7 +317,15 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
                     azimuth: point.azimuth,
                     time_us: point.time_us,
                     buttons: point.buttons,
-                }));
+                };
+                if let Some(age) = point.age(received_ns) {
+                    session.app.input_delivery(age, point.coarse);
+                    if let Some(at) = received.checked_sub(age) {
+                        session.app.pointer_at(pointer, at);
+                        continue;
+                    }
+                }
+                session.app.event(Event::Pointer(pointer));
             }
             dispatch(env, &host, &mut session.app)
         })

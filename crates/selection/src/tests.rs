@@ -155,3 +155,27 @@ fn border_is_inside_for_width_one_and_low_alpha_smoothing_is_stable(){
         assert_eq!(soft.value(1,1),0);
     });
 }
+#[test]
+fn sparse_and_dense_mask_products_match_one_pixel_operations(){
+    exercise(|work|{
+        for paper in [0,21837,FULL]{
+            for ink in [0,43810,FULL]{
+                let mut left=Selection::new([385,11],paper);
+                let mut right=Selection::new([385,11],ink);
+                for x in 0..256{
+                    left.row_mut(x,0)[0]=(x*1249)as u16;
+                    right.row_mut(x+128,0)[0]=(x*7919)as u16;
+                }
+                for mode in [Mode::Add,Mode::Subtract,Mode::Intersect]{
+                    let out=combine(Some(&left),&right,mode,work).unwrap();
+                    for y in 0..2{
+                        for x in 0..385{
+                            assert_eq!(out.value(x,y),mode.apply(left.value(x,y),right.value(x,y)),
+                                       "{mode:?} {paper} {ink} x={x}");
+                        }
+                    }
+                }
+            }
+        }
+    });
+}

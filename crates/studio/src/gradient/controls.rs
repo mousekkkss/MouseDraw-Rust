@@ -5,12 +5,12 @@ mod shape;
 pub(super)use shape::{geometry,show_image};
 pub(super)fn combo<T:Copy+PartialEq>(ui:&mut Ui,id:&str,width:f32,value:&mut T,items:&[(T,&str)]){
     let name=items.iter().find(|p|p.0==*value).map_or("自定义",|item|item.1);
-    egui::ComboBox::from_id_salt(id).selected_text(name).width(width).show_ui(ui,|ui|{
+    crate::workbench::dropdown(id).selected_text(name).width(width).show_ui(ui,|ui|{
         for &(v,title) in items{ui.selectable_value(value,v,title);}
     });
 }
 pub(super)fn mode(ui:&mut Ui,mode:&mut Blend,width:f32){
-    egui::ComboBox::from_id_salt("gradient-blend").selected_text(mode.name()).width(width).height(390.).show_ui(ui,|ui|{
+    crate::workbench::dropdown("gradient-blend").selected_text(mode.name()).width(width).height(390.).show_ui(ui,|ui|{
         for &m in Blend::ALL{ui.selectable_value(mode,m,m.name());}
     });
 }
@@ -24,6 +24,12 @@ pub(super)fn opacity(ui:&mut Ui,title:&str,v:&mut u16,width:f32){
         *v=(value*65535.).round() as u16;
     }
 }
+// In a wrapping row available_width is the entire row. Use the remainder
+// to right-align controls, leaving one gap before the following widget.
+fn dock_end(ui:&mut Ui,width:f32){
+    let gap=ui.available_size_before_wrap().x-width-ui.spacing().item_spacing.x;
+    if gap>0.{ui.add_space(gap);}
+}
 fn fraction(ui:&mut Ui,title:&str,f:&mut f64){
     let mut a=*f as f32;
     let (r,_)=ui.allocate_exact_size(vec2(ui.available_width().max(80.),33.),Sense::hover());
@@ -32,7 +38,7 @@ fn fraction(ui:&mut Ui,title:&str,f:&mut f64){
 fn number(ui:&mut Ui,title:&str,f:&mut f64,range:std::ops::RangeInclusive<f64>)->bool{
     ui.weak(title);
     let mut value=(*f*100.).clamp(*range.start(),*range.end());
-    let change=ui.add_sized([51.,27.],egui::DragValue::new(&mut value).range(range).max_decimals(1).speed(0.25)).changed();
+    let change=ui.add_sized([51.,27.],egui::DragValue::new(&mut value).range(range).min_decimals(0).max_decimals(1).speed(0.25)).changed();
     if change{*f=value/100.;}
     ui.label("%");change
 }
@@ -60,7 +66,7 @@ fn noise(ui:&mut Ui,n:&mut fill::Noise){
             if max_changed{n.max[i]=f64::from(max).max(n.min[i]);}
         });
     }
-    ui.horizontal_wrapped(|ui|{ui.checkbox(&mut n.restrict,"限制颜色");ui.checkbox(&mut n.alpha,"添加透明度");});
+    ui.horizontal_wrapped(|ui|{crate::workbench::check(ui,&mut n.restrict,"限制颜色");crate::workbench::check(ui,&mut n.alpha,"添加透明度");});
 }
 #[derive(Default)]
 pub(super)struct Controls{
@@ -77,7 +83,7 @@ impl Controls{
         let id=ui.make_persistent_id("stop-hex");
         if !ui.memory(|m|m.has_focus(id)){self.hex=fill::hex(old).to_ascii_uppercase();}
         if ui.color_edit_button_srgb(&mut bytes).changed(){*value=wide(bytes);}
-        let field=ui.add(egui::TextEdit::singleline(&mut self.hex).char_limit(7).id(id).desired_width(73.));
+        let field=ui.add(egui::TextEdit::singleline(&mut self.hex).char_limit(7).id(id).margin(egui::Margin::symmetric(7,8)).desired_width(68.));
         if field.changed(){
             let hex=format!("#{}",self.hex.trim().trim_start_matches('#'));
             if let Ok(v)=fill::words(&hex,None){*value=v;}
@@ -97,7 +103,7 @@ impl Controls{
         ui.horizontal_wrapped(|ui|{
             self.color(ui,&mut v,d.editor.doc().depth==Depth::Sixteen);
             if ui.button("前景色").clicked(){v=wide(d.color);}
-            if ui.available_width()>57.&&ui.button("背景色").clicked(){v=wide(d.background);}
+            if ui.available_size_before_wrap().x>62.&&ui.button("背景色").clicked(){v=wide(d.background);}
         });
         let mut bytes=small(v);
         if crate::dock::colors::fill_field(ui,&mut bytes,&mut self.hsv,height){v=wide(bytes);}
@@ -129,7 +135,7 @@ impl Controls{
             if icon(ui,Icon::ChevronLeft,"上一个色标",false,28.).clicked(){self.focus(track.node((self.current.i+n-1)%n));}
             ui.label(format!("{} / {n}",self.current.i+1));
             if icon(ui,Icon::ChevronRight,"下一个色标",false,28.).clicked(){self.focus(track.node((self.current.i+1)%n));}
-            ui.add_space((ui.available_width()-118.).max(0.));
+            dock_end(ui,117.);
             let x=self.current.at(r);
             let next=self.current.next(r).unwrap_or(if x>=1.{0.}else{1.});
             let new=icon(ui,Icon::Plus,"添加色标",false,31.).clicked();
@@ -162,10 +168,10 @@ impl Controls{
             }else{
                 let mut a=(r.opacity[node.i].opacity*65535.).round()as u16;
                 let original=a;
-                opacity(ui,"不透明度",&mut a,ui.available_width().clamp(171.,287.));
+                opacity(ui,"不透明度",&mut a,(ui.available_size_before_wrap().x-220.).clamp(171.,287.));
                 if original!=a{r.opacity[node.i].opacity=a as f64/65535.;}
             }
-            ui.add_space((ui.available_width()-218.).max(0.));
+            dock_end(ui,211.);
             let mut x=node.stop(r).at;
             if number(ui,"位置",&mut x,0.0..=100.0){self.current.mid=false;self.current.move_to(r,x);}
             ui.add_enabled_ui(self.current.next(r).is_some(),|ui|{
@@ -179,9 +185,9 @@ impl Controls{
         ui.horizontal_wrapped(|ui|{
             combo(ui,"fill-style",86.,&mut r.style,&[(Type::Solid,"实底"),(Type::Noise,"噪声")]);
             if r.style==Type::Solid{method(ui,&mut r.method);}
-            ui.checkbox(&mut r.transparency,"透明区域");
+            crate::workbench::check(ui,&mut r.transparency,"透明区域");
             if r.style==Type::Solid{
-                ui.add_space((ui.available_width()-37.).max(0.));
+                dock_end(ui,30.);
                 if icon(ui,Icon::ArrowLeftRight,"反转色标和曲线",false,30.).clicked(){
                     let end=self.current.track.len(r)-1;
                     self.current.i=end-self.current.i-usize::from(self.current.mid);
@@ -191,7 +197,9 @@ impl Controls{
         });
         self.current.valid(r);
         if r.style==Type::Solid{
-            ui.add_enabled_ui(r.method!=Method::Smooth,|ui|fraction(ui,"平滑度",&mut r.smoothness));
+            // Constrain the rail to this column even after a wrapped toolbar.
+            let width=ui.available_width().min(ui.clip_rect().width());
+            ui.add_enabled_ui(r.method!=Method::Smooth,|ui|{ui.set_width(width);fraction(ui,"平滑度",&mut r.smoothness);});
         }else{noise(ui,&mut r.noise);}
         if !self.current.track.enabled(r){return;}
         ui.separator();
@@ -199,13 +207,13 @@ impl Controls{
         self.fields(ui,d,r);
         let can_curve=self.current.next(r).is_some();
         ui.horizontal_wrapped(|ui|{
-            ui.add_enabled_ui(can_curve,|ui|{ui.checkbox(&mut self.graph,"编辑混合率曲线");});
+            ui.add_enabled_ui(can_curve,|ui|{crate::workbench::check(ui,&mut self.graph,"编辑混合率曲线");});
             if can_curve{
                 let count=self.current.stop(r).curve.len();
                 if count>0{ui.weak(format!("已应用 · {count} 个节点"));}
             }
-            if ui.available_width()>111.{
-                ui.add_space(ui.available_width()-108.);ui.weak("拖离色条可删除");
+            if ui.available_size_before_wrap().x>111.{
+                dock_end(ui,91.);ui.weak("拖离色条可删除");
             }
         });
         if self.graph&&can_curve{self.curve(ui,self.current.stop_mut(r));}

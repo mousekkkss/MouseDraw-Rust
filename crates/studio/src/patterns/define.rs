@@ -102,11 +102,13 @@ impl Define{
     }
     fn controls(&mut self,ui:&mut Ui,store:&Store){
         ui.label("图案名称");
-        ui.add_sized([ui.available_width(),32.],egui::TextEdit::singleline(&mut self.name).char_limit(150));
+        ui.add_sized([ui.available_width(),35.],dialog::input(&mut self.name,150));
         ui.label("存储分组");
         ui.horizontal(|ui|{
-            let w=(ui.available_width()-50.).max(65.);
-            ui.add_sized([w,32.],egui::TextEdit::singleline(&mut self.folder).char_limit(48));
+            let many=store.index.folders.len()>1;
+            let w=(ui.available_width()-if many{50.}else{0.}).max(65.);
+            ui.add_sized([w,35.],dialog::input(&mut self.folder,48));
+            if !many{return}
             egui::ComboBox::from_id_salt("pattern-folders").width(34.).selected_text("").show_ui(ui,|ui|{
                 for folder in &store.index.folders{
                     if ui.selectable_label(self.folder==*folder,folder).clicked(){self.folder=folder.clone();}
@@ -132,7 +134,7 @@ impl Define{
                     let k=n+i;
                     ui.label(["左边界","上边界","图案宽度","图案高度"][k]);
                     let (lo,hi)=match k{0=>(0,width-1),1=>(0,height-1),2=>(1,width-area[0]),_=>(1,height-area[1])};
-                    ui.add_sized([ui.available_width(),31.],egui::DragValue::new(&mut area[k]).speed(1.).range(lo..=hi));
+                    ui.add_sized([ui.available_width(),35.],egui::DragValue::new(&mut area[k]).speed(1.).range(lo..=hi));
                 }
             });
         }
@@ -144,13 +146,15 @@ impl Define{
             if ui.button("接缝居中").clicked(){self.def.offset=self.def.size().map(|n|n as i32/2);}
             if icon(ui,Icon::RotateCcw,"重置循环位移",false,27.).clicked(){self.def.offset=[0,0];self.def.edge=0;}
         });
-        ui.spacing_mut().slider_width=(ui.available_width()-134.).max(48.);
+
         for (i,label)in ["水平位移","垂直位移"].into_iter().enumerate(){
-            let span=self.def.area[i+2]as i32;
-            ui.add(egui::Slider::new(&mut self.def.offset[i],-span..=span).suffix(" px").text(label));
+            let span=self.def.area[i+2]as f32;
+            let mut amount=self.def.offset[i]as f32;
+            if crate::workbench::slider(ui,label,&mut amount,-span,span,"px").changed(){self.def.offset[i]=amount.round()as i32;}
         }
         let max=self.def.limit();
-        if max!=0{ui.add(egui::Slider::new(&mut self.def.edge,0..=max).suffix(" px").text("边缘融合"));}
+        let mut edge=self.def.edge as f32;
+        if max!=0&&crate::workbench::slider(ui,"边缘融合",&mut edge,0.,max as f32,"px").changed(){self.def.edge=edge.round()as u32;}
         ui.weak("边缘融合会混合相对两边的颜色和透明度，保留原图层内容。");
     }
     pub fn body(&mut self,ui:&mut Ui,r:Rect,c:Chrome,store:&Store,d:&Desk){
@@ -159,7 +163,7 @@ impl Define{
             let split=r.top()+r.height()*0.48;
             (Rect::from_min_max(r.left_top(),pos2(r.right(),split)),Rect::from_min_max(pos2(r.left(),split+6.),r.right_bottom()))
         }else{
-            let right=(r.width()*0.39).clamp(175.,317.).min(r.width()*0.62);
+            let right=if r.width()>760.{(r.width()*0.36).clamp(296.,354.)}else{(r.width()*0.4).clamp(175.,326.).min(r.width()*0.62)};
             (Rect::from_min_max(r.left_top(),pos2(r.right()-right-14.,r.bottom())),
                 Rect::from_min_max(pos2(r.right()-right,r.top()),r.right_bottom()))
         };
@@ -177,9 +181,9 @@ impl Define{
             if ui.available_width()>348.{ui.weak(format!("所选范围 {w} × {h} px"));}
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                 let name=store::clean(&self.name,150);let folder=store::clean(&self.folder,48);
-                let enabled=self.initialized&&!name.is_empty()&&!folder.is_empty()&&!read_only&&self.stamp.valid(d)&&store::valid([w,h]).is_ok();
+                let enabled=self.initialized&&!self.busy()&&self.warning.is_empty()&&!name.is_empty()&&!folder.is_empty()&&!read_only&&self.stamp.valid(d)&&store::valid([w,h]).is_ok();
                 if dialog::primary(ui,"存储图案",enabled,c){result=Act::Task(Task::Capture(self.def,name,folder));}
-                if ui.button("取消").clicked(){result=Act::Close}
+                if ui.add_sized([52.,39.],egui::Button::new("取消")).clicked(){result=Act::Close}
             });
         });
         result

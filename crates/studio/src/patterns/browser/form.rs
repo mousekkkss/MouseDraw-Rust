@@ -73,7 +73,7 @@ impl Browser{
                 Edit::NewGroup|Edit::GroupName|Edit::Rename|Edit::Copy if edit!=Edit::Copy||self.chosen.len()==1=>{
                     let group=matches!(edit,Edit::NewGroup|Edit::GroupName);
                     ui.label(if group{"分组名称"}else{"图案名称"});
-                    let response=ui.add_sized([ui.available_width(),34.],egui::TextEdit::singleline(&mut self.name).char_limit(if group{48}else{150}));
+                    let response=ui.add_sized([ui.available_width(),34.],dialog::input(&mut self.name,if group{48}else{150}));
                     submit=response.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
                 }
                 _=>{ui.label(format!("已选 {} 个图案",self.chosen.len()));}
@@ -82,7 +82,7 @@ impl Browser{
                 ui.label("存储分组");
                 ui.horizontal(|ui|{
                     let w=(ui.available_width()-64.).max(72.);
-                    ui.add_sized([w,34.],egui::TextEdit::singleline(&mut self.folder).char_limit(48));
+                    ui.add_sized([w,34.],dialog::input(&mut self.folder,48));
                     egui::ComboBox::from_id_salt("pattern-group-target").selected_text("").width(43.).show_ui(ui,|ui|{
                         for folder in &store.index.folders{ui.selectable_value(&mut self.folder,folder.clone(),folder);}
                     });
