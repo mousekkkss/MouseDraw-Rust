@@ -26,7 +26,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     private final DevicePolicy policy = new DevicePolicy();
     private boolean valid, editing, active, elevated, watching;
     private long activeUntil, boostRetryAt;
-    private int width, height;
+    private final ViewportChange viewport = new ViewportChange();
     private final Runnable cool = new Runnable() {
         @Override public void run() {
             long left = activeUntil - SystemClock.uptimeMillis();
@@ -168,29 +168,38 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override public void onDisplayRemoved(int id) { refresh(); }
     @Override public void surfaceCreated(SurfaceHolder holder) { valid = true; }
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
-        boolean first = width == 0 || height == 0;
-        // Rust closes active strokes on resize before applying the new
-        // coordinate system. Discard the old contact IDs here as well.
-        if (width != w || height != h) input.reset();
-        width = w;
-        height = h;
-        configure();
-        if (first) boost(900);
+        boolean first = !viewport.drawable();
+        configure(w, h);
+        if (first && viewport.drawable()) boost(900);
+    }
+    private void endCoordinates() {
+        boolean activeContact = input.contact();
+        // Flush real points first. A separate ordered signal survives even
+        // if two rapid resizes later collapse into the original dimensions.
+        input.reset();
+        if (activeContact) renderer.controls(RenderLoop.INTERRUPTED);
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
-        if (input.contact()) renderer.controls(RenderLoop.INTERRUPTED);
-        resetInput();
+        endCoordinates();
+        stopBoost();
         valid = false;
-        width = height = 0;
+        viewport.reset();
         renderer.releaseWindow();
     }
 
     void configure() {
-        if (!valid || width <= 0 || height <= 0) return;
+        configure(viewport.width(), viewport.height());
+    }
+
+    private void configure(int width, int height) {
+        if (!valid) return;
+        if (viewport.update(width, height, getResources().getDisplayMetrics().density)) {
+            endCoordinates();
+        }
+        if (!viewport.drawable()) return;
         refresh();
-        float density = getResources().getDisplayMetrics().density;
-        input.density(density);
-        renderer.viewport(getHolder().getSurface(), width, height, density);
+        input.density(viewport.density());
+        renderer.viewport(getHolder().getSurface(), width, height, viewport.density());
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {

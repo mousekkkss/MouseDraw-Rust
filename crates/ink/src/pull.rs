@@ -1,0 +1,115 @@
+//! Schedule soft-head pickup boundaries independently of the rasterizer.
+//! One reported corner always ends a subdivision. Batching multiple reports
+//! into one frame must not rotate or shorten a displacement.
+
+use crate::{Brush, Dab, Dynamics, InkPoint, Symmetry, TipShape, Tool};
+
+impl Brush {
+    /// The strength slider scales the amount of transported pigment. At
+    /// maximum pressure a single pickup keeps 17% of the destination.
+    pub fn smudge_gain(&self) -> f64 {
+        f64::from(self.opacity) * f64::from(self.smudge_strength) * 0.83
+    }
+}
+
+/// The final mask of a soft smudge group carries the offset to read from and
+/// the number of consecutive masks in this group, including the final mark.
+/// An isolated down sample is a probe and never moves pigment. The first
+/// moving group includes its own copy of that probe, so it can be presented
+/// even when pointer-down was already acknowledged by the document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pickup {
+    pub source: [f32; 2],
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Pull {
+    down: Option<Dab>,
+    pending: [f64; 2],
+}
+
+impl Pull {
+    pub fn for_tool(brush: &Brush, tool: Tool) -> Option<Self> {
+        (tool == Tool::Smudge
+            && brush.symmetry == Symmetry::None
+            && brush.shape == TipShape::Round
+            && brush.size <= 1024.
+            && brush.hardness < 0.995
+            && brush.ratio == 1.
+            && brush.flow == 1.
+            && !brush.pressure_opacity
+            && !brush.follow_direction
+            && !brush.follow_initial
+            && brush.rotation == 0.
+            && !brush.tilt
+            && !brush.projection
+            && brush.tip.is_none()
+            && brush.sequence.is_none()
+            && brush.texture.is_none()
+            && brush.dual.is_none()
+            && brush.count == 1
+            && brush.scatter == 0.
+            && brush.size_jitter == 0.
+            && brush.flow_jitter == 0.
+            && brush.grain == 0.
+            && brush.head_depth == 0.
+            && brush.bleed_spread == 0.
+            && brush.bleed_glaze == 0.
+            && brush.dryout == 0.
+            && brush.taper_start == 0.
+            && brush.taper_end == 0.
+            && brush.airbrush_hz == 0.
+            && brush.controls == Default::default()
+            && brush.dynamics == Dynamics::default())
+        .then(Self::default)
+    }
+
+    pub fn schedule(
+        &mut self,
+        brush: &Brush,
+        previous: Option<InkPoint>,
+        point: InkPoint,
+        distance: f64,
+        out: &mut Vec<Dab>,
+        first: usize,
+    ) {
+        let Some(prev) = previous else {
+            self.down = out.get(first).copied();
+            return;
+        };
+        let x = f64::from(point.x) - f64::from(prev.x);
+        let y = f64::from(point.y) - f64::from(prev.y);
+        let travel = x.hypot(y);
+        if travel < 0.001 || brush.drag == 0. || brush.smudge_strength == 0. {
+            return;
+        }
+        if let Some(contact) = self.down.take() {
+            out.insert(first, contact);
+        }
+        let width = f64::from(brush.size);
+        let step = (0.105 * width).max(2.);
+        let count = (travel / step).ceil().clamp(1., 160.) as u32;
+        let per_step = travel / f64::from(count);
+        let reach = (width * 0.25).max(2.).max(per_step);
+        let mut next = first;
+        for i in 1..=count {
+            self.pending[0] += x / f64::from(count);
+            self.pending[1] += y / f64::from(count);
+            let end = distance + per_step * f64::from(i);
+            let begin = next;
+            while next < out.len() && (i == count || out[next].distance <= end) {
+                next += 1;
+            }
+            if next == begin {
+                continue;
+            }
+            let [dx, dy] = std::mem::take(&mut self.pending);
+            let gain = -2. * f64::from(brush.drag) * reach / dx.hypot(dy).max(reach);
+            out[next - 1].pickup = Some(Pickup {
+                source: [(dx * gain) as f32, (dy * gain) as f32],
+                count: (next - begin) as u32,
+            });
+        }
+    }
+}

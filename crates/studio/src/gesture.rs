@@ -90,11 +90,27 @@ struct Touch {
 }
 #[derive(Clone, Copy)]
 struct Pair {
-    view: View,
+    anchor: Pos2,
+    zoom: f32,
+    rotation: f32,
     origin: Pos2,
     distance: f32,
     angle: f32,
     crossing: bool,
+}
+impl Pair {
+    fn new(view: View, origin: Pos2, delta: Vec2) -> Self {
+        let distance = delta.length();
+        Self {
+            anchor: view.document(origin),
+            zoom: view.zoom,
+            rotation: view.radians,
+            origin,
+            distance: distance.max(MIN_SPAN),
+            angle: delta.angle(),
+            crossing: distance < MIN_SPAN,
+        }
+    }
 }
 #[derive(Default)]
 pub struct Gesture {
@@ -133,13 +149,7 @@ impl Gesture {
         self.touches.contains_key(&id)
     }
     fn rebase(&mut self, view: View) {
-        self.pair = between(&self.touches).map(|(origin, v)| Pair {
-            view,
-            origin,
-            distance: v.length().max(MIN_SPAN),
-            angle: v.angle(),
-            crossing: v.length() < MIN_SPAN,
-        });
+        self.pair = between(&self.touches).map(|(origin, v)| Pair::new(view, origin, v));
         self.dragging = false;
     }
     pub fn timer(&mut self, ctx: &egui::Context) -> Option<Pos2> {
@@ -188,7 +198,11 @@ impl Gesture {
                 // lift. A new down may start a new pair, but the tail alone
                 // must never pull the page away from its last pinch anchor.
                 if n == 1 && self.count == 1 && !pick && (self.dragging || distance > TAP) {
-                    view.gesture(if self.dragging { old } else { t.start }, pos, 1., 0.);
+                    // Direct translation avoids two inverse transforms (and
+                    // their accumulated roundoff) on every historical point.
+                    view.fitted = false;
+                    view.pan += pos - if self.dragging { old } else { t.start };
+                    view.constrain_touch();
                     self.dragging = true;
                 } else if let Some(pair) = &mut self.pair
                     && let Some((mid, v)) = between(&self.touches)
@@ -197,11 +211,7 @@ impl Gesture {
                     if span < MIN_SPAN {
                         pair.crossing = true;
                     }
-                    if pair.crossing && span >= MIN_SPAN + 4. {
-                        pair.view.radians = view.radians;
-                        pair.angle = v.angle();
-                        pair.crossing = false;
-                    }
+                    let separated = pair.crossing && span >= MIN_SPAN + 4.;
                     let change = if pair.crossing {
                         0.
                     } else {
@@ -215,7 +225,7 @@ impl Gesture {
                         self.moved = true;
                     }
                     if self.moved {
-                        let base = pair.view.radians.to_degrees();
+                        let base = pair.rotation.to_degrees();
                         let mut angle = if pair.crossing {
                             view.radians.to_degrees()
                         } else {
@@ -226,12 +236,27 @@ impl Gesture {
                             let offset = angle - right;
                             angle += (ease(offset, 2.07) - offset) * (change.abs() / 6.).min(1.);
                         }
-                        let anchor = pair.view.document(pair.origin);
                         view.fitted = false;
-                        view.zoom =
-                            (pair.view.zoom * span.max(MIN_SPAN) / pair.distance).clamp(0.005, 64.);
-                        view.radians = angle.to_radians();
-                        view.pan += mid - view.screen(anchor);
+                        let zoom = pair.zoom * span.max(MIN_SPAN) / pair.distance;
+                        view.zoom = zoom.clamp(0.005, 64.);
+                        view.radians = ((angle + 180.).rem_euclid(360.) - 180.).to_radians();
+                        view.pan = Vec2::ZERO;
+                        view.pan = mid - view.screen(pair.anchor);
+                        if view.constrain_touch() {
+                            // A reversal should immediately move away from
+                            // an edge, without undoing invisible overdrag.
+                            pair.anchor = view.document(mid);
+                        }
+                        if zoom != view.zoom {
+                            pair.zoom = view.zoom;
+                            pair.distance = span.max(MIN_SPAN);
+                        }
+                    }
+                    if separated {
+                        // First apply this midpoint with rotation held. Then
+                        // take a consistent origin, zoom, angle and anchor,
+                        // as the two fingers may have exchanged sides.
+                        *pair = Pair::new(*view, mid, v);
                     }
                 }
                 if p.phase == Phase::Up {
@@ -323,6 +348,47 @@ mod tests {
         }
         assert!(ui_touch(key, Phase::Hover, point).is_none());
         assert!(ui_touch(key, Phase::Leave, point).is_none());
+    }
+    #[test]
+    fn crossed_fingers_preserve_the_off_center_rotated_anchor() {
+        for mirror in [false, true] {
+            let mut view = View::new([720,480]);
+            view.layout(Rect::from_min_size(Pos2::ZERO,vec2(1000.,800.)));
+            view.mirror=mirror;
+            view.fitted=false;
+            view.zoom=1.;
+            view.radians=0.31;
+            view.pan=vec2(68.,-28.);
+            let mut g=Gesture::default();
+            let first=pos2(200.,250.);
+            let second=pos2(520.,250.);
+            let anchor=view.document(first+(second-first)*0.5);
+            g.process(event(1,Phase::Down,1),first,&mut view,false);
+            g.process(event(2,Phase::Down,2),second,&mut view,false);
+            let mut held=0.;
+            for (n,p) in [pos2(320.,130.),pos2(515.,247.),pos2(553.,270.),pos2(586.,289.)]
+                .into_iter().enumerate(){
+                g.process(event(1,Phase::Move,10+n as u64),p,&mut view,false);
+                let midpoint=p+(second-p)*0.5;
+                assert!(view.screen(anchor).distance(midpoint)<0.003);
+                let zoom=p.distance(second).max(MIN_SPAN)/first.distance(second);
+                assert!((view.zoom-zoom).abs()<0.0001);
+                if n==0{held=view.radians;assert!((held-0.31).abs()>0.1);}
+                if n==1||n==2{assert!((view.radians-held).abs()<0.0001);}
+            }
+        }
+    }
+    #[test]
+    fn reversing_the_finger_at_the_paper_edge_responds_immediately() {
+        let mut view = View::new([160,120]);
+        view.layout(Rect::from_min_size(Pos2::ZERO,vec2(800.,600.)));
+        view.zoom=0.2;
+        let mut g=Gesture::default();
+        g.process(event(1,Phase::Down,1),pos2(400.,300.),&mut view,true);
+        g.process(event(1,Phase::Move,2),pos2(3000.,300.),&mut view,true);
+        assert_eq!(view.pan,vec2(376.,0.));
+        g.process(event(1,Phase::Move,3),pos2(2990.,300.),&mut view,true);
+        assert_eq!(view.pan,vec2(366.,0.));
     }
     #[test]
     fn crossing_contacts_never_flip_the_paper() {

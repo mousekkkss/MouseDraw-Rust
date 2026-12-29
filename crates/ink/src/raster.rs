@@ -5,6 +5,8 @@ use crate::symmetry::Projection;
 use crate::{Brush, Color, Dab, Surface, Tool};
 use std::collections::HashMap;
 
+mod pull;
+
 /// A partially opaque stroke composites against the untouched pixel. A hard
 /// opaque contour needs extra pages only for pixels on its antialiased edge.
 const SIDE: usize = 32;
@@ -120,6 +122,7 @@ pub(crate) struct Raster {
     pub abandoned: bool,
     changes: Vec<Color>,
     drag: DragRows,
+    pull: pull::Rows,
 }
 
 impl Raster {
@@ -220,10 +223,12 @@ impl Raster {
         if tool == Tool::Eraser && locked {
             return;
         }
+        let transport = brush.smudge_gain();
         let cap = match tool {
             Tool::Brush => mul(unit(brush.opacity), dab.color[3]),
             Tool::Eraser => unit(brush.opacity),
-            Tool::Smudge => unit(brush.opacity * brush.smudge_strength),
+            Tool::Smudge if transport == 0. => return,
+            Tool::Smudge => u16::MAX,
         };
         if cap == 0 {
             return;
@@ -356,7 +361,7 @@ impl Raster {
                             let drag = &self.drag;
                             row.apply(x, &pixels[..n], dest, |old, amount, i| {
                                 drag.sample((x - left) as usize + i)
-                                    .blend_span(old, mul(amount, cap))
+                                    .blend_span(old, f64::from(amount) / 65535. * transport)
                             })
                         }
                     };
@@ -459,7 +464,7 @@ impl Raster {
                             let sample = self.drag.sample((x - left) as usize + i);
                             let mut result = src;
                             let alpha = src[3] as f64;
-                            result[3] = (alpha + (sample.alpha - alpha) * (weight as f64 / 65535.0))
+                            result[3] = (alpha + (sample.alpha - alpha) * (weight as f64 / 65535.0 * transport))
                                 .round() as u16;
                             result
                         }
@@ -479,7 +484,7 @@ impl Raster {
                         Tool::Eraser => erase(base, weight),
                         Tool::Smudge => {
                             let sample = self.drag.sample((x - left) as usize + i);
-                            sample.blend(src, weight, locked)
+                            sample.blend(src, f64::from(weight) / 65535. * transport, locked)
                         }
                     };
                     if color != src {
@@ -508,12 +513,11 @@ impl Pick {
     /// Explicitly exclude values immediately below 0.5, where adding 0.5
     /// could itself round to 1.0. Keep the three divisions in binary64.
     #[inline]
-    fn blend_span(&self, dst: Color, weight: u16) -> Color {
-        if weight == 0 {
+    fn blend_span(&self, dst: Color, amount: f64) -> Color {
+        if amount == 0. {
             return dst;
         }
         let word = |v: f64| if v < 0.5 { 0_u16 } else { (v + 0.5) as u16 };
-        let amount = weight as f64 / 65535.0;
         let keep = dst[3] as f64 * (1.0 - amount);
         let alpha = self.alpha * amount + keep;
         let a = word(alpha);
@@ -524,12 +528,12 @@ impl Pick {
         [channel(0), channel(1), channel(2), a]
     }
 
-    fn blend(&self, dst: Color, weight: u16, locked: bool) -> Color {
-        if weight == 0 || (locked && (dst[3] == 0 || self.alpha == 0.0)) {
+    #[inline]
+    fn blend(&self, dst: Color, amount: f64, locked: bool) -> Color {
+        if amount == 0. || (locked && (dst[3] == 0 || self.alpha == 0.0)) {
             return dst;
         }
         let mut out = dst;
-        let amount = weight as f64 / 65535.0;
         let keep = if locked {
             65535.0 - self.alpha * amount
         } else {
@@ -576,15 +580,15 @@ fn binary64_smudge_rounding_matches_the_general_path_around_ties() {
             rgb: [tie.next_down(), tie, tie.next_up()],
             alpha: 1.,
         };
-        assert_eq!(rgb.blend_span(dst, 65535), rgb.blend(dst, 65535, false));
+        assert_eq!(rgb.blend_span(dst, 1.), rgb.blend(dst, 1., false));
         for alpha in [tie.next_down(), tie, tie.next_up()] {
             let sample = Pick {
                 rgb: [0., alpha * 765., alpha * 65535.],
                 alpha,
             };
             assert_eq!(
-                sample.blend_span(dst, 65535),
-                sample.blend(dst, 65535, false)
+                sample.blend_span(dst, 1.),
+                sample.blend(dst, 1., false)
             );
         }
     }

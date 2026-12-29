@@ -178,6 +178,7 @@ impl Scene {
         corners: [Pos2; 4],
         clip: Rect,
         ppp: f32,
+        navigating: bool,
     ) -> Result<Option<Self>, ()> {
         let size = doc.dimensions();
         if mousedraw_canvas::style::present(doc)||doc.layers.iter().any(|l|l.visible && mousedraw_canvas::effect::compiled(l).is_some()) {
@@ -222,9 +223,13 @@ impl Scene {
             return Err(());
         }
         let level = (-scale.log2()).floor().clamp(0., 7.) as u32;
-        let side = EDGE >> level;
+        // Collect once for the widest neighbour footprint that might be
+        // sampled this frame. The smaller atlas allocation is chosen only
+        // after the actual visible, nonempty layer stacks are known.
+        let widest = if navigating { crate::Navigation::coarsest(level) } else { level };
+        let side = EDGE >> widest;
         let max_tiles = MAX_PAGES * (PAGE / side) * (PAGE / side);
-        let half_texel = (1u32 << level) as f32 * 0.5;
+        let half_texel = (1u32 << widest) as f32 * 0.5;
         let visible = clip.intersect(Rect::from_points(&corners).expand(1. / ppp));
         if !visible.is_positive() {
             return Ok(None);
@@ -474,6 +479,7 @@ mod tests {
             ],
             clip,
             1.,
+            false,
         )
     }
 

@@ -705,6 +705,9 @@ pub(crate) fn pages(scene: &Scene) -> Option<Allocation> {
     let input = total.min(256).max(largest);
     let per_side = PAGE / (EDGE >> scene.level);
     let outputs = (scene.tiles.len() as u32).div_ceil(per_side * per_side);
+    if outputs > MAX_PAGES {
+        return None;
+    }
     let overview = scene.level >= 3 || (scene.grouped && scene.level > 0);
     let reserved=BOOKKEEPING + if scene.lut.is_some(){LUT_BYTES}else{0};
     let available = scene.budget.checked_sub(reserved)? / PAGE_BYTES;

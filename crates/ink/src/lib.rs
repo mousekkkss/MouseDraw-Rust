@@ -3,7 +3,7 @@
 //! One stroke owns its spacing, input filter and raster scratch buffers.
 //! Document ownership and undo transactions remain with the caller.
 //!
-//! ## 与 0.10.18 画笔手感的对照
+//! ## 与 0.10.19 画笔手感的对照
 //!
 //! - 旧版以屏幕像素估算原始速度，新版在落笔时固定文档像素比例。
 //!   8 ms 采样、50% 防抖、慢速移动 1 屏幕像素，滤波后前进 0.545 像素。
@@ -12,12 +12,13 @@
 //!   保留，最小 0.42 文档像素。触点时间决定喷枪累积，预测不参与落墨。
 //! - 固定长度收笔可利用最近两段的局部快照，按整笔进度变化的曲线仍需
 //!   重放实际轨迹。压力、角度、颜料、随机流和间距余量随检查点恢复。
-//! - 涂抹从当前印章写入前的邻域插值，可读取可见下层。湿笔从落笔前
+//! - 基础柔圆涂抹按真实输入段合并覆盖，每个搬运步只取一次颜色。其余
+//!   涂抹按印章从写入前的邻域插值，可读取可见下层。湿笔从落笔前
 //!   的不可变像素拾色。合成对照检查 16 位低字节、半透明和图块边界。
 //!
 //! 硬圆笔按相邻变径圆盘的解析包络逐行绘制。旧版设备特有的抗锯齿、
-//! 独立第二笔距与旧笔头的程序生成纹理尚未逐像素对齐。普通盖章补最终接触点，
-//! 对稀疏散布或超宽笔距保留原间距。合成用例见 src/tests/contracts.rs。
+//! 独立第二笔距与旧笔头的程序生成纹理尚未逐像素对齐。按间距盖章的
+//! 画笔和橡皮在收到真实抬笔事件时沿用余量，避免在末端重复叠色。
 //! 仍需在旧版与新版使用相同实体输入、画布、笔刷及缩放进行离线对比。
 
 #![forbid(unsafe_code)]
@@ -33,6 +34,7 @@ mod liquid;
 mod motion;
 mod path;
 mod raster;
+mod pull;
 mod sequence;
 mod symmetry;
 #[cfg(test)]
@@ -43,6 +45,7 @@ pub use controls::{Controls, Driver, InputSource};
 pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
+pub use pull::Pickup;
 pub use sequence::{SequenceMode, TipSequence};
 use serde::{Deserialize, Serialize};
 pub use symmetry::Symmetry;
@@ -663,6 +666,9 @@ pub struct Dab {
     /// Per-contact flow including pigment load. Opacity additionally
     /// includes the per-stroke ceiling.
     pub flow: f32,
+    /// A soft round smudge emits one pickup after a group of masks.
+    /// Other tools and non-terminal masks leave this marker empty.
+    pub pickup: Option<Pickup>,
     pub dilution: f32,
     pub texture: f32,
     pub depth: f32,

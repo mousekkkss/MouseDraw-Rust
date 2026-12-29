@@ -207,7 +207,8 @@ fn half_pixel_smudge_associates_alpha_only_once() {
         b,
         &[point(30., 17.5), point(30.5, 17.5)],
     );
-    assert_eq!(grid.at(30, 17), [43690, 0, 21845, 49152]);
+    // 41.5% red and 58.5% blue before division by the blended alpha.
+    assert_eq!(grid.at(30, 17), [38441, 0, 27094, 46366]);
 }
 
 #[test]
@@ -566,7 +567,7 @@ fn substrate_is_composited_for_pickup_only() {
     pen.push(point(10.5, 21.5), &mut layers);
     pen.push(point(12.5, 21.5), &mut layers);
     pen.finish(&mut layers);
-    assert_eq!(layers.active.at(12, 21), [32767, 0, 32768, 65535]);
+    assert_eq!(layers.active.at(12, 21), [32767, 0, 32768, 54394]);
     assert_eq!(layers.lower.pixels, background);
 }
 
@@ -589,7 +590,7 @@ fn diffusion_samples_an_immutable_cross_in_both_directions() {
             b.clone(),
             &[point(25.5 + offset, 21.5), point(25.5, 21.5)],
         );
-        assert_eq!(grid.at(25, 21), [13107, 10000, 4, 65535]);
+        assert_eq!(grid.at(25, 21), [10879, 8300, 3, 65535]);
     }
 }
 
@@ -1116,7 +1117,7 @@ fn mask_smudge_drags_only_unassociated_16_bit_values() {
     pen.push(point(17., 11.5), &mut layers);
     pen.push(point(17.5, 11.5), &mut layers);
     pen.finish(&mut layers);
-    assert_eq!(layers.active.at(17, 11), [515, 411, 33, 25005]);
+    assert_eq!(layers.active.at(17, 11), [515, 411, 33, 29255]);
 }
 
 #[test]

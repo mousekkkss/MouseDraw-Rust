@@ -565,6 +565,7 @@ impl Frame {
         let dab = Dab {
             distance: self.distance,
             flow: self.flow,
+            pickup: None,
             dilution: self.dilution,
             shape: brush.shape,
             tip_index: brush.sequence.as_ref().map_or(0, |seq| {

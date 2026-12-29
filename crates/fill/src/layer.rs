@@ -1,13 +1,12 @@
 //! Existing editable layer rows and compressed pattern attachments. The
 //! renderer accepts only bytes addressed by the current document.
 use super::*;
-use std::io::{Read,Write};
-use flate2::{bufread::ZlibDecoder,write::ZlibEncoder,Compression};
+use std::io::Write;
+use flate2::{write::ZlibEncoder,Compression};
 use base64::{Engine,engine::general_purpose::STANDARD};
 use sha2::{Sha256,Digest};
 use mousedraw_canvas::effect::OLD_ROW;
 const PARTS:&str="mds1.parts";
-const LIMIT:usize=(64<<20)+65536;
 fn key(n:usize)->String{format!("mds1.asset.{n}")}
 fn row(l:&Layer)->Result<Value>{
     let Some(s)=l.metadata.get(OLD_ROW)else{return Ok(serde_json::json!({}))};
@@ -55,10 +54,16 @@ fn sizes(doc:&Document)->Result<Vec<Vec<usize>>>{
     }){return Err("工程附件目录和图层不一致".into());}
     Ok(index)
 }
-fn intern(doc:&mut Document,bytes:Vec<u8>)->Result<usize>{
+fn intern(doc:&mut Document,bytes:Vec<u8>,size:archive::Size)->Result<usize>{
     let mut parts=sizes(doc)?;
+    let mut tracked=archive::index(doc)?;
     for i in 0..parts.len(){
-        if doc.assets.get(&key(i)).is_some_and(|v|v.as_ref()==bytes.as_slice()){return Ok(i);}
+        // A known non-pattern object may share a byte string. Retain
+        // its original role and keep distinct references for export.
+        if tracked.get(&i).is_some_and(|v|v.bytes()==size.bytes())&&
+            doc.assets.get(&key(i)).is_some_and(|v|v.as_ref()==bytes.as_slice()){
+            return Ok(i);
+        }
     }
     let index=parts.len();
     if index>=2048||doc.assets.contains_key(&key(index)){return Err("工程无法加入新的图案附件".into());}
@@ -71,7 +76,10 @@ fn intern(doc:&mut Document,bytes:Vec<u8>)->Result<usize>{
     }
     parts.push(lengths);
     let raw=serde_json::to_string(&parts).map_err(|e|e.to_string())?;
+    tracked.insert(index,size);
+    let roles=serde_json::to_string(&tracked).map_err(|e|e.to_string())?;
     doc.metadata.insert(PARTS.into(),raw.into());
+    doc.metadata.insert(archive::INDEX.into(),roles.into());
     doc.assets.insert(key(index),bytes.into());
     Ok(index)
 }
@@ -81,6 +89,12 @@ impl Write for Capped{
         if buf.len()>self.limit.saturating_sub(self.buffer.len()){
             return Err(std::io::Error::other("图案压缩后超过附件或内存上限"));
         }
+        let end=self.buffer.len()+buf.len();
+        if end>self.buffer.capacity(){
+            let capacity=end.max(self.buffer.capacity().saturating_mul(2)).min(self.limit);
+            self.buffer.try_reserve_exact(capacity-self.buffer.len())
+                .map_err(|_|std::io::Error::other("图案压缩内存不足"))?;
+        }
         self.buffer.extend_from_slice(buf);Ok(buf.len())
     }
     fn flush(&mut self)->std::io::Result<()>{Ok(())}
@@ -88,7 +102,7 @@ impl Write for Capped{
 pub(super) fn encode(tile:&Swatch,pattern:&Tiles,w:&mut Work<'_>)->Result<Vec<u8>>{
     tile.area()?;
     w.reserve(512*1024+tile.width as usize*8)?;
-    let target=Capped{buffer:Vec::new(),limit:(w.remaining()/2).min(LIMIT)};
+    let target=Capped{buffer:Vec::new(),limit:(w.remaining()/2).min(archive::MAX_16)};
     let mut writer=ZlibEncoder::new(target,Compression::new(3));
     let mut line=Vec::with_capacity(tile.width as usize*8);
     for y in 0..tile.height{
@@ -101,8 +115,9 @@ pub(super) fn encode(tile:&Swatch,pattern:&Tiles,w:&mut Work<'_>)->Result<Vec<u8
         }
         writer.write_all(&line).map_err(|e|e.to_string())?;
     }
-    let bytes=writer.finish().map_err(|e|e.to_string())?.buffer;
-    w.reserve(bytes.len()*2)?;
+    let mut bytes=writer.finish().map_err(|e|e.to_string())?.buffer;
+    bytes.shrink_to_fit();
+    w.reserve(bytes.len()+bytes.capacity())?;
     Ok(bytes)
 }
 pub fn embed(doc:&mut Document,spec:&mut Spec,pattern:&Tiles,w:&mut Work<'_>)->Result<()>{
@@ -110,32 +125,30 @@ pub fn embed(doc:&mut Document,spec:&mut Spec,pattern:&Tiles,w:&mut Work<'_>)->R
     let Some(Material::Pattern(p))=&mut spec.fill else{return Err("没有图案填充".into());};
     let bytes=encode(&p.tile,pattern,w)?;
     let id=format!("md{:x}",Sha256::digest(&bytes));
-    let index=intern(doc,bytes)?;
+    let size=archive::Size{width:p.tile.width,height:p.tile.height,depth:16};
+    let index=intern(doc,bytes,size)?;
     p.tile.attachment=Some(index);p.tile.depth=Some(16);p.tile.data=None;p.tile.id=id;
     Ok(())
 }
 pub fn pattern_tile(doc:&Document,spec:&Spec,w:&mut Work<'_>)->Result<Option<Tiles>>{
     let Some(Material::Pattern(p))=&spec.fill else{return Ok(None);};
     let tile=&p.tile;tile.area()?;
+    let size=archive::Size::of(tile);
     let payload;
     let bytes=if let Some(index)=tile.attachment{
         doc.assets.get(&key(index)).ok_or("当前图层的图案附件不存在")?.as_ref()
     }else if let Some(data)=&tile.data{
-        w.reserve(data.len())?;
+        if data.len()>size.limit().div_ceil(3)*4{return Err("图案压缩数据大小无效".into());}
+        w.reserve(data.len().div_ceil(4)*3)?;
         payload=STANDARD.decode(data.as_bytes()).map_err(|_|"图案编码损坏")?;
         payload.as_slice()
     }else{return Err("请选择图案素材".into());};
-    if bytes.len()<6||bytes.len()>LIMIT{return Err("图案压缩数据大小无效".into());}
     let high=tile.depth==Some(16);
     let bpp=if high{8}else{4};
-    w.reserve(256*1024+tile.width as usize*bpp)?;
-    let mut z=ZlibDecoder::new(bytes);
-    let mut row=vec![0;tile.width as usize*bpp];
+    let pages=tile.width.div_ceil(EDGE)as usize*tile.height.div_ceil(EDGE)as usize;
+    w.reserve(pages*(PIXELS*8+256))?;
     let mut result=Tiles::default();
-    for y in 0..tile.height{
-        if y%32==0{w.checkpoint()?;}
-        if y%EDGE==0{w.reserve(tile.width.div_ceil(EDGE)as usize*(PIXELS*8+96))?;}
-        z.read_exact(&mut row).map_err(|_|"图案数据不完整")?;
+    size.rows(bytes,w,|y,row|{
         for x in (0..tile.width).step_by(SIDE){
             let dst=result.row_mut(x,y,tile.width);
             let pixels=row[x as usize*bpp..].chunks_exact(bpp);
@@ -143,7 +156,6 @@ pub fn pattern_tile(doc:&Document,spec:&Spec,w:&mut Work<'_>)->Result<Option<Til
                 *v=std::array::from_fn(|i|if high{u16::from_le_bytes([b[2*i],b[2*i+1]])}else{b[i]as u16*257});
             }
         }
-    }
-    if z.read(&mut[0]).map_err(|_|"图案校验失败")?!=0||z.total_in()!=bytes.len()as u64{return Err("图案数据长度与尺寸不符".into());}
+    })?;
     Ok(Some(result))
 }

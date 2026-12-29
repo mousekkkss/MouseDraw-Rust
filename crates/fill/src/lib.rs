@@ -25,6 +25,7 @@ use serde::{Deserialize,Serialize};
 use serde_json::Value;
 
 mod table;
+pub mod archive;
 mod pattern;
 mod layer;
 mod render;

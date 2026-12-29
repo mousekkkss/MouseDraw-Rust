@@ -18,6 +18,7 @@ struct Pool<K, T> {
     entries: HashMap<K, Entry<T>>,
     epoch: u64,
     capacity: u32,
+    allocated: u32,
     free: Vec<u32>,
 }
 
@@ -27,16 +28,22 @@ impl<K: Hash + Eq + Copy, T> Pool<K, T> {
             entries: HashMap::new(),
             epoch: 0,
             capacity: 0,
+            allocated: 0,
             free: Vec::new(),
         }
     }
 
     fn reserve(&mut self, capacity: u32, wanted: impl Iterator<Item = K>) {
         self.epoch = self.epoch.wrapping_add(1);
-        if capacity > self.capacity {
-            self.free.extend((self.capacity..capacity).rev());
-            self.capacity = capacity;
+        // At a one-texel LOD one old atlas page can hold 262144 slots.
+        // Assign never-used addresses lazily, even if most of that atlas
+        // was allocated at a different scale before a pinch.
+        if capacity < self.allocated {
+            self.entries.clear();
+            self.free.clear();
+            self.allocated = 0;
         }
+        self.capacity = capacity;
         let mut missing = 0;
         for key in wanted {
             match self.entries.get_mut(&key) {
@@ -44,7 +51,8 @@ impl<K: Hash + Eq + Copy, T> Pool<K, T> {
                 None => missing += 1,
             }
         }
-        if missing <= self.free.len() {
+        let spare = self.free.len() + (self.capacity - self.allocated) as usize;
+        if missing <= spare {
             return;
         }
         let mut stale: Vec<_> = self
@@ -53,7 +61,7 @@ impl<K: Hash + Eq + Copy, T> Pool<K, T> {
             .filter_map(|(&key, v)| (v.epoch != self.epoch).then_some((key, v.epoch)))
             .collect();
         stale.sort_unstable_by_key(|v| v.1);
-        for (key, _) in stale.into_iter().take(missing - self.free.len()) {
+        for (key, _) in stale.into_iter().take(missing - spare) {
             if let Some(old) = self.entries.remove(&key) {
                 self.free.push(old.slot);
             }
@@ -61,10 +69,14 @@ impl<K: Hash + Eq + Copy, T> Pool<K, T> {
     }
 
     fn insert(&mut self, key: K, value: T) -> u32 {
-        let slot = self
-            .free
-            .pop()
-            .expect("cache reservation precedes insertion");
+        let slot = if let Some(slot) = self.free.pop() {
+            slot
+        } else {
+            assert!(self.allocated < self.capacity, "cache reservation precedes insertion");
+            let slot = self.allocated;
+            self.allocated += 1;
+            slot
+        };
         self.entries.insert(
             key,
             Entry {
@@ -216,7 +228,7 @@ mod tests {
 
     fn view(d: &Document) -> Scene {
         let bounds = [Pos2::ZERO, pos2(256., 0.), pos2(256., 128.), pos2(0., 128.)];
-        Scene::plan(d, bounds, Rect::EVERYTHING, 1.)
+        Scene::plan(d, bounds, Rect::EVERYTHING, 1., false)
             .unwrap()
             .unwrap()
     }
@@ -253,6 +265,24 @@ mod tests {
         // The two-slot source cache may have evicted either previous source.
         source.prepare(&update.dirty, 2, |_, _| uploads += 1);
         assert!(uploads <= 4);
+    }
+
+    #[test]
+    fn distant_zoom_does_not_materialize_millions_of_spare_addresses(){
+        let mut pool=Pool::new();
+        pool.reserve(512*512*64,[3,7].into_iter());
+        assert_eq!(pool.free.capacity(),0);
+        assert_eq!(pool.insert(3,()),0);
+        assert_eq!(pool.insert(7,()),1);
+        pool.reserve(3,[7,8,9].into_iter());
+        pool.insert(8,());
+        pool.insert(9,());
+        assert_eq!(pool.entries[&7].slot,1);
+        assert_eq!(pool.allocated,3);
+        assert!(!pool.entries.contains_key(&3));
+        pool.reserve(1,[8].into_iter());
+        assert!(pool.entries.is_empty());
+        assert_eq!(pool.insert(8,()),0);
     }
 
     #[test]

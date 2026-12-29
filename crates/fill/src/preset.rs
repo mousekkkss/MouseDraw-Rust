@@ -39,12 +39,24 @@ pub fn import(dest:&mut Vec<Ramp>,items:Vec<Ramp>)->Result<()>{
 }
 pub fn encode_texture(tile:&Swatch,t:&Tiles,w:&mut Work<'_>)->Result<Vec<u8>>{
     let bytes=layer::encode(tile,t,w)?;
-    w.reserve(bytes.len()*3)?;
-    let mut p=tile.clone();p.data=Some(STANDARD.encode(bytes));p.attachment=None;p.depth=Some(16);
-    serde_json::to_vec(&p).map_err(|e|e.to_string())
+    let encoded=bytes.len().div_ceil(3)*4;
+    w.reserve(encoded+65536)?;
+    // Only the small header needs JSON escaping. Encode base64 directly
+    // into the final buffer rather than retaining a second copy.
+    let mut p=Swatch::new(tile.name.chars().take(150).collect(),tile.size());
+    p.id=tile.id.chars().take(96).collect();
+    let mut result=serde_json::to_vec(&p).map_err(|e|e.to_string())?;
+    if result.pop()!=Some(b'}'){return Err("图案头部无法写出".into());}
+    result.try_reserve_exact(encoded+16).map_err(|_|"图案预设内存不足")?;
+    result.extend_from_slice(b",\"data\":\"");
+    let start=result.len();
+    result.resize(start+encoded,0);
+    STANDARD.encode_slice(&bytes,&mut result[start..]).map_err(|_|"图案预设无法编码")?;
+    result.extend_from_slice(b"\"}");
+    Ok(result)
 }
 pub fn decode_texture(raw:&[u8],w:&mut Work<'_>)->Result<(Swatch,Tiles)>{
-    if raw.len()>90<<20{return Err("图案预设文件过大".into());}
+    if raw.len()>archive::MAX_JSON{return Err("图案预设文件过大".into());}
     w.reserve(raw.len())?;
     let tile:Swatch=serde_json::from_slice(raw).map_err(|_|"图案预设文件无效")?;
     tile.area()?;

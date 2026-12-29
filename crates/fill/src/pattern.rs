@@ -25,7 +25,7 @@ impl Swatch{
     pub(super) fn area(&self)->Result<usize>{
         let area=self.width as u64*self.height as u64;
         if self.version!=1||self.width.max(self.height)>16384||area==0||area>16*1024*1024
-            ||self.depth.is_some_and(|v|v!=16)||self.data.as_ref().is_some_and(|s|s.len()>180<<20)
+            ||self.depth.is_some_and(|v|v!=16)||self.data.as_ref().is_some_and(|s|s.len()>archive::Size::of(self).limit().div_ceil(3)*4)
             ||self.attachment.is_some_and(|id|id>=2048)||self.data.is_some()&&self.attachment.is_some(){
             return Err("图案尺寸或附件参数无效".into())
         }

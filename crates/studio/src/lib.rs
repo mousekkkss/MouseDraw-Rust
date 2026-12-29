@@ -87,7 +87,11 @@ impl App {
         self.display = None;
         self.recovering.get_or_insert((self.desk.size, self.desk.shell.native_scale));
     }
+    fn native_scale(value: f32) -> f32 {
+        if value.is_finite() && value > 0. { value.clamp(0.5, 6.) } else { 1. }
+    }
     fn prepare_attach(&mut self, size: [u32; 2], scale: f32) {
+        let scale = Self::native_scale(scale);
         let compatible = self.display.is_none()
             && self.recovering == Some((size, scale))
             && self.desk.size == size
@@ -133,18 +137,19 @@ impl App {
         self.display = None;
     }
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) {
-        if self.desk.size != [width, height] {
+        let scale = Self::native_scale(scale);
+        let pixels_changed = self.desk.size != [width, height];
+        if pixels_changed || self.desk.shell.native_scale != scale {
+            // A monitor/density change can leave exactly the same number of
+            // physical pixels but change every pointer-to-document mapping.
+            self.recovering = None;
             self.desk.interrupt();
-            if let Some(d) = self.display.as_mut() {
-                d.resize(width, height);
-            }
+        }
+        if pixels_changed && let Some(d) = self.display.as_mut() {
+            d.resize(width, height);
         }
         self.desk.size = [width, height];
-        self.desk.shell.native_scale = if scale.is_finite() {
-            scale.clamp(0.5, 6.)
-        } else {
-            1.
-        };
+        self.desk.shell.native_scale = scale;
         self.desk.apply_ui_scale();
     }
     /// Native platforms with a comparable monotonic sample clock can
@@ -290,6 +295,25 @@ mod recovery_tests {
                 assert_eq!(tile.pixels(), actual.tile(key).unwrap().pixels());
             }
         }
+    }
+    #[test]
+    fn density_change_at_constant_pixel_size_commits_only_the_old_contact() {
+        let mut app = with_pen_down(true);
+        sample(&mut app, Phase::Move, 1);
+        app.resize(1024,720,1.);
+        assert_eq!(app.desk.input.contact, Some((Source::Pen,31)));
+        app.resize(1024,720,1.5);
+        assert!(app.desk.input.contact.is_none());
+        assert_eq!(app.desk.editor.history().count(),1);
+        assert_eq!(app.desk.paint.committed,1);
+        let revision=app.desk.editor.revision();
+        sample(&mut app,Phase::Move,2);
+        sample(&mut app,Phase::Up,3);
+        app.resize(1024,720,1.);
+        assert_eq!(app.desk.editor.revision(),revision);
+        assert_eq!(app.desk.paint.committed,1);
+        assert!(app.desk.editor.undo());
+        assert_eq!(app.desk.editor.doc().stored_tiles(),0);
     }
     #[test]
     fn hidden_window_retry_respects_cancel_lift_rotation_and_focus_loss() {

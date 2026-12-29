@@ -477,7 +477,12 @@ fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
         })
     };
     let bytes = drag(&mut gpu, &smudge, &doc);
-    assert_eq!(bytes[32 * 64 + 19], red);
+    // Two source pickups at the legacy maximum strength retain 0.83² of
+    // the original red. The substrate remains fully opaque on screen.
+    let transported = bytes[32 * 64 + 19];
+    assert!(transported[0].abs_diff(176) <= 1 && transported[1].abs_diff(79) <= 1,
+        "unexpected pigment after two pickups {transported:?}");
+    assert_eq!(&transported[2..], &[0, 255]);
     assert_eq!(bytes[32 * 64 + 24], green);
     assert_eq!(bytes[18 * 64 + 15], green);
     assert!(bytes.iter().all(|p| p[2] == 0));

@@ -5,6 +5,7 @@ mod mirrored;
 mod modes;
 mod replay;
 mod response;
+mod pull;
 
 const W: usize = 83;
 const H: usize = 43;
@@ -191,7 +192,7 @@ fn dragging_a_stamp_never_samples_the_unfinished_stamp() {
     let mut grid = Grid::blank(3);
     for y in 0..H {
         for x in 0..W {
-            grid.pixels[y * W + x] = [x as u16, y as u16, 2457, 65535];
+            grid.pixels[y * W + x] = [x as u16 * 500, y as u16, 2457, 65535];
         }
     }
     let brush = Brush {
@@ -204,8 +205,10 @@ fn dragging_a_stamp_never_samples_the_unfinished_stamp() {
     let from = point(19.5, 21.5);
     let end = point(22.5, 21.5);
     run(&mut grid, Tool::Smudge, brush, &[from, end]);
-    assert_eq!(grid.at(22, 21), [19, 21, 2457, 65535]);
-    assert_eq!(grid.at(25, 21), [22, 21, 2457, 65535]);
+    // 3px at 500 levels per pixel, with 83% transported from the same
+    // pre-stamp image. The second destination must not sample the first.
+    assert_eq!(grid.at(22, 21), [9755, 21, 2457, 65535]);
+    assert_eq!(grid.at(25, 21), [11255, 21, 2457, 65535]);
 }
 
 #[test]

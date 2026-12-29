@@ -128,6 +128,58 @@ fn source_has_low_bits_after_project_and_interchange_roundtrip(){
     assert!(doc.active_layer().metadata[effect::OLD_ROW].contains("retained"));
 }
 #[test]
+fn pattern_sizes_and_checksum_apply_before_pixel_allocation(){
+    use flate2::{Compression,write::ZlibEncoder};
+    use std::io::Write;
+    let ctx=Context::standalone();
+    let full=archive::Size{width:16384,height:1024,depth:16};
+    assert_eq!(full.bytes(),128<<20);
+    assert_eq!(full.limit(),2*((64<<20)+65536));
+    assert_eq!(archive::Size{depth:8,..full}.limit(),(64<<20)+65536);
+    assert!(archive::Size{height:1025,..full}.check().is_err());
+    assert!(archive::Size{width:u32::MAX,..full}.check().is_err());
+    for depth in [8,16]{
+        let shape=archive::Size{width:300,height:51,depth};
+        let mut z=ZlibEncoder::new(Vec::new(),Compression::fast());
+        let raw:Vec<_>=(0..shape.bytes()).map(|i|((i*1307)^(i>>3))as u8).collect();
+        z.write_all(&raw).unwrap();
+        let data=z.finish().unwrap();
+        let verify=|bytes:&[u8]|shape.verify(bytes,&mut Work::new(&ctx,512<<10));
+        verify(&data).unwrap();
+        for n in [1,2,4,5]{assert!(verify(&data[..data.len()-n]).is_err());}
+        let mut changed=data.clone();
+        *changed.last_mut().unwrap()^=1;
+        assert!(verify(&changed).is_err());
+        let mut extra=data.clone();
+        extra.push(0);
+        assert!(verify(&extra).is_err());
+        for height in [50,52]{
+            assert!(archive::Size{height,..shape}.verify(&data,&mut Work::new(&ctx,512<<10)).is_err());
+        }
+        assert!(shape.verify(&data,&mut Work::new(&ctx,1)).is_err());
+    }
+}
+#[test]
+fn pattern_inventory_is_shared_without_mutating_prior_attachments(){
+    let ctx=Context::standalone();let mut w=Work::new(&ctx,16<<20);
+    let mut doc=Document::new(5,3,Depth::Sixteen).unwrap();
+    let (mut q,mut pixels)=pattern();
+    embed(&mut doc,&mut q,&pixels,&mut w).unwrap();
+    let original=doc.clone();
+    pixels.row_mut(0,0,5)[0][0]^=1;
+    embed(&mut doc,&mut q,&pixels,&mut w).unwrap();
+    assert_eq!(archive::index(&doc).unwrap().len(),2);
+    assert_eq!(archive::index(&original).unwrap().len(),1);
+    assert!(Arc::ptr_eq(&doc.assets["mds1.asset.0"],&original.assets["mds1.asset.0"]));
+    let tile=Swatch::new("新 \"图案\" \\ 织物".into(),[5,3]);
+    let raw=preset::encode_texture(&tile,&pixels,&mut w).unwrap();
+    let (loaded,out)=preset::decode_texture(&raw,&mut w).unwrap();
+    assert_eq!(loaded.name,tile.name);
+    assert_eq!(out.row(0,0,5),pixels.row(0,0,5));
+    doc.assets.remove("mds1.asset.0");
+    assert!(archive::index(&doc).is_err());
+}
+#[test]
 fn invalid_recipe_or_budget_cannot_silently_change_the_layer(){
     let ctx=Context::standalone();
     let mut l=Layer::empty(1,"填充");

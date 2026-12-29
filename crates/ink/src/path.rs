@@ -1,6 +1,7 @@
 use crate::dynamics::{Mark, Signals, Streams};
 use crate::liquid::Liquid;
 use crate::motion::Motion;
+use crate::pull::Pull;
 use crate::raster::Raster;
 use crate::symmetry::Plan;
 use crate::{Brush, Color, Dab, InkPoint, Surface, Tool, finite};
@@ -73,6 +74,7 @@ pub struct Stroke {
     motion: Motion,
     cursor: Cursor,
     recorded: Vec<InkPoint>,
+    pull: Option<Pull>,
     checkpoints: Vec<Checkpoint>,
     raster: Raster,
 }
@@ -82,6 +84,7 @@ impl Stroke {
         let brush=brush.normalized();
         Self {
             symmetry: Plan::new(brush.symmetry,brush.symmetry_angle),
+            pull: Pull::for_tool(&brush, tool),
             brush,
             tool,
             color,
@@ -315,6 +318,19 @@ impl Stroke {
         let brush = &self.brush;
         let symmetry = &self.symmetry;
         let tool = self.tool;
+        if let Some(pull) = &mut self.pull {
+            if cap {
+                return;
+            }
+            let first = out.len();
+            let before = self.cursor.point;
+            let distance = self.cursor.distance;
+            preview(brush, tool, self.color, self.seed, surface.size(), &mut self.cursor, out)
+                .trace(point);
+            pull.schedule(brush, before, point, distance, out, first);
+            raster.pull(surface, brush, &out[first..]);
+            return;
+        }
         let mut walk = Walker {
             cursor: &mut self.cursor,
             brush,
@@ -357,12 +373,15 @@ pub struct PreviewSampler {
     size: [u32; 2],
     motion: Motion,
     cursor: Cursor,
+    pull: Option<Pull>,
 }
 
 impl PreviewSampler {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2]) -> Self {
+        let brush = brush.normalized();
         Self {
-            brush: brush.normalized(),
+            pull: Pull::for_tool(&brush, tool),
+            brush,
             tool,
             color,
             seed,
@@ -383,7 +402,10 @@ impl PreviewSampler {
         let filtered = self
             .motion
             .filter(&self.brush, self.tool, self.cursor.point, point);
-        let mut walker = preview(
+        let first = out.len();
+        let before = self.cursor.point;
+        let distance = self.cursor.distance;
+        preview(
             &self.brush,
             self.tool,
             self.color,
@@ -391,8 +413,10 @@ impl PreviewSampler {
             self.size,
             &mut self.cursor,
             out,
-        );
-        walker.trace(filtered);
+        ).trace(filtered);
+        if let Some(pull) = &mut self.pull {
+            pull.schedule(&self.brush, before, filtered, distance, out, first);
+        }
     }
 
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
@@ -408,6 +432,7 @@ impl PreviewSampler {
         let mut cursor = self.cursor;
         let mut motion = self.motion;
         let filtered = motion.filter(&self.brush, self.tool, cursor.point, point);
+        let first = out.len();
         let mut walker = preview(
             &self.brush,
             self.tool,
@@ -418,7 +443,12 @@ impl PreviewSampler {
             out,
         );
         walker.trace(filtered);
-        walker.cap(filtered);
+        if let Some(mut pull) = self.pull {
+            drop(walker);
+            pull.schedule(&self.brush, self.cursor.point, filtered, self.cursor.distance, out, first);
+        } else {
+            walker.cap(filtered);
+        }
     }
 
     /// The geometry-only counterpart of Stroke::finish_at.
@@ -445,6 +475,9 @@ impl PreviewSampler {
 
     fn seal(mut self, out: &mut Vec<Dab>, synthetic: bool) -> Option<InkPoint> {
         let end = self.motion.latest?;
+        let first = out.len();
+        let before = self.cursor.point;
+        let distance = self.cursor.distance;
         let mut walker = preview(
             &self.brush,
             self.tool,
@@ -457,10 +490,14 @@ impl PreviewSampler {
         if walker.cursor.point != Some(end) {
             walker.trace(end);
         }
-        if synthetic || self.tool == Tool::Smudge {
+        if self.pull.is_none() && (synthetic || self.tool == Tool::Smudge) {
             walker.cap(end);
         }
-        walker.cursor.point
+        drop(walker);
+        if let Some(pull) = &mut self.pull {
+            pull.schedule(&self.brush, before, end, distance, out, first);
+        }
+        self.cursor.point
     }
 }
 

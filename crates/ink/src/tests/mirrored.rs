@@ -192,11 +192,11 @@ fn each_smudge_arm_drags_its_own_source_in_its_own_direction() {
         let left = grid.at(22, 21);
         let right = grid.at(W - 1 - 22, 21);
         if mask_paint {
-            assert_eq!(left[3], 19 * 600);
-            assert_eq!(right[3], (W as u16 - 1 - 19) * 600);
+            assert_eq!(left[3], 11706);
+            assert_eq!(right[3], 37494);
         } else {
-            assert_eq!(left, [19, 320, 2481, 65535]);
-            assert_eq!(right, [W as u16 - 1 - 19, 320, 2481, 65535]);
+            assert_eq!(left, [20, 320, 2481, 65535]);
+            assert_eq!(right, [W as u16 - 1 - 20, 320, 2481, 65535]);
         }
     }
 }
