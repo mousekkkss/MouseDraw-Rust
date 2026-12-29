@@ -148,9 +148,10 @@ impl Display {
         self.waiting=None;
         let now=ui.input(|i|i.time);
         if self.desired.is_none_or(|(last,_)|last!=patch){
-            self.desired=Some((patch,now));
+            let first=self.desired.is_none();
+            self.desired=Some((patch,if first{now-1.}else{now}));
         }
-        if self.ready.is_some() && self.desired.is_some_and(|(_,time)|now-time<0.055) {
+        if self.desired.is_some_and(|(_,time)|now-time<0.055) {
             ui.ctx().request_repaint_after(Duration::from_millis(60));
             return Some("正在更新…".into());
         }

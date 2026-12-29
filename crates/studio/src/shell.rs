@@ -18,7 +18,7 @@ pub enum Mode {
     Desktop, Tablet, Float, Sketch,
 }
 impl Mode {
-    pub const ALL: [Mode;4]=[Self::Desktop, Self::Tablet, Self::Float, Self::Sketch];
+    pub const ALL: [Mode;4]=[Self::Tablet,Self::Float,Self::Sketch,Self::Desktop];
     pub fn title(self)->&'static str{
         match self {
             Self::Desktop=>"桌面",Self::Tablet=>"平板",Self::Float=>"悬浮",Self::Sketch=>"轻绘"

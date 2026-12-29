@@ -195,6 +195,10 @@ impl Desk {
     pub fn tick_tabs(&mut self){
         self.reconcile_tabs();
         self.tick_tab_closures();
+        if self.projects.blank && self.gallery.open && self.projects.tabs.is_empty()
+            && self.projects.tabs_ui.split.is_some(){
+            self.leave_split();
+        }
         let state=&mut self.projects.tabs_ui;
         if state.swap {
             state.swap=false;
@@ -205,9 +209,17 @@ impl Desk {
                 state.contacts=Default::default();
             }
         }
-        state.preview.poll(&self.context);
         let Some(id)=state.visible_key() else{return;};
-        if self.gallery.open || self.projects.activate.is_some() || self.projects.leaving.is_some(){return;}
+        if self.gallery.open || self.focus {
+            if let Some(key)=state.wake.take() && self.projects.activate!=Some(key)
+                && let Some(tab)=self.projects.tabs.iter_mut().find(|tab|tab.file.key==key){
+                tab.cancel_hydrate();
+            }
+            if state.outside.is_some(){state.release_textures();}
+            return;
+        }
+        state.preview.poll(&self.context);
+        if self.projects.activate.is_some() || self.projects.leaving.is_some(){return;}
         if let Some(old)=state.wake.filter(|key|*key!=id){
             if let Some(t)=self.projects.tabs.iter_mut().find(|t|t.file.key==old){t.cancel_hydrate();}
             state.wake=None;

@@ -1,5 +1,4 @@
 use super::*;
-use crate::project::Closing;
 use mousedraw_canvas::{Depth,Document,EDGE};
 use mousedraw_workset::Context as Work;
 
@@ -153,4 +152,106 @@ fn sparse_atlas_removes_gutters_and_retains_partial_edge_tiles(){
         assert_eq!(image.pixels[(i*size[0]+i) as usize],Color32::RED);
     }
     assert_eq!(image.pixels[0],Color32::TRANSPARENT);
+}
+
+#[test]
+fn pointer_cancel_and_two_finger_motion_do_not_switch_panes(){
+    let mut d=desk(1);
+    d.tabs_command(20);
+    let rect=Rect::from_min_size(pos2(600.,0.),vec2(580.,540.));
+    d.projects.tabs_ui.outside=Some(rect);
+    let twin=|d:&Desk|d.projects.tabs_ui.split.unwrap().twin.unwrap();
+    d.projects.tabs_ui.split.as_mut().unwrap().twin.as_mut().unwrap().layout(rect);
+    let initial=twin(&d).zoom;
+    let p=|id,phase|Pointer{
+        id,source:Source::Finger,phase,x:0.,y:0.,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:1000,buttons:0,
+    };
+    let a=pos2(720.,100.);
+    let b=pos2(840.,160.);
+    assert!(d.split_pointer(p(1,Phase::Down),a));
+    assert!(d.split_pointer(p(2,Phase::Down),b));
+    assert!(d.split_pointer(p(2,Phase::Move),b+vec2(62.,0.)));
+    assert!(twin(&d).zoom>initial);
+    assert!(d.split_pointer(p(2,Phase::Up),b));
+    assert!(d.split_pointer(p(1,Phase::Cancel),a));
+    assert!(!d.projects.tabs_ui.swap);
+    assert!(d.split_pointer(p(3,Phase::Down),a));
+    assert!(d.split_pointer(p(3,Phase::Up),a));
+    assert!(d.projects.tabs_ui.swap);
+    d.tick_tabs();
+    assert!(d.projects.tabs_ui.split.unwrap().second_active);
+    d.focus=true;
+    assert!(!d.split_pointer(p(4,Phase::Down),a));
+}
+
+#[test]
+fn all_four_tab_layouts_render_and_keep_painting_inside_its_pane(){
+    use crate::shell::Mode;
+    let mut d=desk(3);
+    let ctx=d.context.clone();
+    d.tabs_command(17);
+    for (mode,w,h) in [(Mode::Desktop,1420.,820.),(Mode::Tablet,768.,1024.),
+        (Mode::Float,860.,540.),(Mode::Sketch,390.,760.)] {
+        d.shell.active_layout=mode;
+        let viewport=Rect::from_min_size(Pos2::ZERO,vec2(w,h));
+        for _ in 0..2 {
+            let raw=egui::RawInput{screen_rect:Some(viewport),..Default::default()};
+            let frame=ctx.run(raw,|ctx|{
+                d.tab_bar(ctx);
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let active=d.split_ui(ui);
+                    let other=d.projects.tabs_ui.outside.unwrap();
+                    assert!(active.is_positive() && !active.intersects(other));
+                    assert!(ui.max_rect().contains_rect(active) && ui.max_rect().contains_rect(other));
+                    if matches!(mode,Mode::Float|Mode::Sketch){
+                        assert!(active.top()>93. && other.top()>93.);
+                    }
+                    assert!(d.in_canvas(active.center()));
+                    assert!(!d.in_canvas(other.center()));
+                    assert!(!d.in_canvas(active.center_top()-vec2(0.,12.)));
+                });
+            });
+            assert!(!frame.shapes.is_empty());
+        }
+    }
+}
+#[test]
+fn dormant_close_checks_commit_without_loading_the_document(){
+    use std::time::Instant;
+    let dir=tempfile::tempdir().unwrap();
+    let mut d=Desk::new(dir.path().to_owned(),false,None);
+    d.gallery.open=false;
+    d.projects.recovering_scanned=true;
+    d.keep_current();
+    d.editor.mark_dirty();
+    d.save_project();
+    let until=|d:&mut Desk,predicate:fn(&Desk)->bool|{
+        let start=Instant::now();
+        loop{
+            ticks(d,1);
+            if predicate(d){return;}
+            assert!(start.elapsed()<Duration::from_secs(12),"{}",d.message);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    };
+    until(&mut d,|d|d.projects.current.base.is_some() && !d.projects.io_pending());
+    let path=d.projects.current.path.clone().unwrap();
+    let sleeping=d.projects.current.key;
+    d.open_generated(Document::new(63,64,Depth::Sixteen).unwrap(),"活动".into());
+    until(&mut d,|d|!d.projects.io_pending());
+    let current=d.projects.current.key;
+    d.projects.tabs[0].force=true;
+    until(&mut d,|d|!d.projects.tabs[0].resident());
+    let spare=dir.path().join("reserved.mds");
+    std::fs::rename(&path,&spare).unwrap();
+    d.close_projects(vec![sleeping]);
+    until(&mut d,|d|d.projects.tabs_ui.close.is_none());
+    assert_eq!(d.projects.current.key,current);
+    assert!(!d.projects.tabs[0].resident());
+    std::fs::rename(&spare,&path).unwrap();
+    d.close_projects(vec![sleeping]);
+    until(&mut d,|d|d.projects.tabs_ui.close.is_none());
+    assert_eq!(d.projects.current.key,current);
+    assert!(d.projects.tabs.is_empty());
+    assert!(mousedraw_mds::stamp(path).is_ok());
 }

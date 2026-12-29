@@ -137,7 +137,7 @@ impl<R: Read + Seek> Reader<R> {
             let mut ranges=vec![0..0;tiles as usize];
             for p in 0..out{
                 let target=&mut ranges[(source(p,out,n)/EDGE) as usize];
-                if target.is_empty(){target.start=p;}
+                if target.start==target.end{target.start=p;}
                 target.end=p+1;
             }
             ranges

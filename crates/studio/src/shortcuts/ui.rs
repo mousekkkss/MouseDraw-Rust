@@ -67,7 +67,8 @@ impl Desk {
             if ui.available_width()<side+ui.spacing().item_spacing.x {break;}
             let Some(c)=get(code) else{continue;};
             let key=self.shortcuts.label(code);
-            let hint=if key.is_empty(){c.title.to_owned()}else{format!("{}    {key}",c.title)};
+            let group=self.shortcuts.category(code);
+            let hint=if key.is_empty(){format!("{group} · {}",c.title)}else{format!("{group} · {}    {key}",c.title)};
             if icon(ui,symbol(code),&hint,false,side).clicked(){clicked=Some(code);}
         }
         if let Some(code)=clicked{self.run_command(code);}

@@ -123,7 +123,8 @@ fn synthetic_workbench_latency(){
             let v=i as f32/21.;
             emit(d,Source::Pen,center+vec2(v.sin()*325.,(v*1.8).cos()*122.),Phase::Hover,0);
         }));
-        runs.push(run(&mut d,if d.android{90}else{165},"zoom-rotate",N,|d,i|{
+        let transform_hz=if d.android{90}else{165};
+        runs.push(run(&mut d,transform_hz,"zoom-rotate",N,|d,i|{
             let anchor=center+vec2(4.,16.);
             let s=if i%60<30{1.}else{-1.};
             d.event(Event::Scroll{x:anchor.x*d.ppp,y:anchor.y*d.ppp,dx:0.,dy:s*7.});

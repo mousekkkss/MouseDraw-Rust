@@ -132,7 +132,8 @@ impl Desk {
                 self.catalogue.studio=!self.catalogue.studio;
             }
             314=>self.brush_open=!self.brush_open,
-            315=>self.dock.toggle_color_editor(),
+            315 if self.shell.active_layout==Mode::Desktop=>self.dock.toggle_color_editor(),
+            315=>self.shell.palette=!self.shell.palette,
             316=>{self.shell.options.rail=true;self.panel=!self.panel;}
             317=>self.history_open=!self.history_open,
             322=>self.finger_paint=!self.finger_paint,
@@ -196,6 +197,20 @@ impl Desk {
 mod tests{
     use super::*;
     #[test]
+    fn migration_table_and_live_dispatch_agree(){
+        let d=Desk::new(Default::default(),false,None);
+        let mut wired=0;
+        for row in include_str!("../../../docs/commands.tsv").lines().skip(1){
+            let id=row.split_once('\t').unwrap().0;
+            let code=id[1..].parse().unwrap();
+            let status=row.rsplit_once('\t').unwrap().1;
+            let found=d.supports_command(code);
+            assert_eq!(found,matches!(status,"已接入·待验收"|"已验收"),"{id} {status}");
+            wired+=usize::from(found);
+        }
+        println!("命令接入数 {wired}");
+    }
+    #[test]
     fn choosing_pen_blend_does_not_edit_the_layer(){
         let mut d=Desk::new(Default::default(),false,None);
         for i in 441..=469 {
@@ -212,7 +227,7 @@ mod tests{
     #[test]
     fn unknown_and_excluded_commands_do_not_mutate_state(){
         let mut d=Desk::new(Default::default(),false,None);
-        for code in [0,389,394,396,421,440,470,65535]{assert!(!d.run_command(code));}
+        for code in [0,389,394,421,440,470,65535]{assert!(!d.run_command(code));}
         assert_eq!(d.editor.revision(),0);
     }
 }

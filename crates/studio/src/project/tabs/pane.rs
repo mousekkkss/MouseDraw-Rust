@@ -97,15 +97,21 @@ impl Desk {
     }
     pub fn split_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
         if p.source!=Source::Finger || !pos.is_finite(){return false;}
+        if self.focus || self.gallery.open {
+            self.cancel_split_gesture();
+            return false;
+        }
         let Some(split)=self.projects.tabs_ui.split else{return false;};
         let Some(rect)=self.projects.tabs_ui.outside else{return false;};
         if p.phase==Phase::Down{
-            if self.gallery.open || self.materials.modal() || self.shell.settings || self.shortcuts.modal()
+            if self.materials.modal() || self.shell.settings || self.shortcuts.modal()
                 || self.catalogue.studio || self.tab_interaction_locked() || self.input.ui.is_some()
+                || self.catalogue.pen_open || self.shell.action_dialog.is_some() || self.shell.adjust.modal()
                 || self.context.layer_id_at(pos).is_some_and(|l|l.order>egui::Order::Background)
                 || self.other_camera().is_none() {return false;}
             let g=&mut self.projects.tabs_ui.contacts;
             if !rect.contains(pos){return !g.points.is_empty();}
+            if g.points.len()>=2{return true;}
             if g.points.is_empty(){g.moved=0.;g.multiple=false;}else{g.multiple=true;}
             g.points.insert(p.id,pos);
             return true;
@@ -230,18 +236,26 @@ impl Desk {
     }
 
     pub fn split_ui(&mut self,ui:&mut Ui)->Rect{
-        let bounds=ui.max_rect();
+        let whole=ui.max_rect();
         self.projects.tabs_ui.outside=None;
-        let Some(mut split)=self.projects.tabs_ui.split else{return bounds;};
+        let Some(mut split)=self.projects.tabs_ui.split else{return whole;};
+        let mut bounds=whole;
+        if matches!(self.shell.active_layout,crate::shell::Mode::Float|crate::shell::Mode::Sketch){
+            // The floating tab strip is an overlay at logical y=61. Keep
+            // the title bars and both painting surfaces clear of its hits.
+            let top=if self.projects.tabs.is_empty(){61.}else{99.};
+            bounds.min.y=bounds.top().max(ui.ctx().screen_rect().top()+top);
+        }
         let Some(layout)=self.divider(ui,bounds,&mut split)else{
             self.cancel_split_gesture();
-            return bounds;
+            return whole;
         };
         self.projects.tabs_ui.split=Some(split);
-        let mut primary=self.view;
         let mut rect=layout.main;
         if self.rulers{rect.min+=vec2(20.,20.);}
-        primary.layout(rect);
+        self.view.layout(rect);
+        self.fit_around_controls(rect);
+        let primary=self.view;
         let camera=self.other_camera();
         let mut other=camera.unwrap_or(primary);
         let twin=split.twin.is_some();
@@ -256,7 +270,7 @@ impl Desk {
         if exit {
             self.leave_split();
             ui.ctx().request_repaint();
-            return bounds;
+            return whole;
         }
         if camera.is_none(){
             ui.painter().text(layout.other.center(),Align2::CENTER_CENTER,"正在唤醒工程…",FontId::proportional(13.),ui.visuals().text_color());

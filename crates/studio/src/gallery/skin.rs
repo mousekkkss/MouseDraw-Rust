@@ -195,20 +195,23 @@ fn header(ui:&mut Ui,desk:&mut Desk,r:Rect)->bool{
         wordmark(ui,pos2(l+if w>900.{44.}else{38.},mid),size);
     }
     let start=l+if brand{(0.20*w).clamp(147.,220.)}else{34.};
-    let compact_tabs=right-start<182.;
+    let compact_tabs=right-start<if w>900.{205.}else{185.};
     let tab=if compact_tabs{34.}else if w>900.{84.}else{64.};
     let here=cell(start,r.top(),tab,r.height()-1.);
     let draw=cell(here.right()+if compact_tabs{5.}else{13.},r.top(),if compact_tabs{34.}else{108.},r.height()-1.);
     let show=|rect:Rect,icon:Icon,title:&str,col:C| {
-        glyph(ui,cell(rect.left()+7.,mid-8.,16.,16.),icon,16.,col);
-        if !compact_tabs{label(ui,cell(rect.left()+27.,r.top(),rect.width()-27.,r.height()),Align2::LEFT_CENTER,14.,col,title);}
+        let narrow=!compact_tabs&&rect.width()<78.;
+        let inset=if narrow{3.}else{7.};
+        let text=if narrow{21.}else{27.};
+        glyph(ui,cell(rect.left()+inset,mid-8.,16.,16.),icon,16.,col);
+        if !compact_tabs{label(ui,cell(rect.left()+text,r.top(),rect.width()-text,r.height()),Align2::LEFT_CENTER,14.,col,title);}
     };
     show(here,Icon::Library,"库浏览",c.accent);
     ui.painter().hline(here.x_range(),here.bottom(),Stroke::new(2.,c.accent));
     diamond(ui,here.center_bottom(),2.4,c.accent,c.accent);
     let go=hit(ui,draw,"绘画工作台").on_hover_text("绘画工作台");
     show(draw,Icon::Paintbrush,"绘画工作台",if go.hovered(){c.accent}else{c.sub});
-    desk.window_drag(ui,cell(draw.right(),r.top(),right-draw.right(),r.height()));
+    if right>draw.right(){desk.window_drag(ui,cell(draw.right(),r.top(),right-draw.right(),r.height()));}
     go.clicked()
 }
 
@@ -563,7 +566,10 @@ impl Gallery{
             }
             right-=65.;
         }
-        let note=if self.status_at.is_some_and(|t|t.elapsed()<Duration::from_secs(7)){
+        let remaining=self.status_at.map(|t|Duration::from_secs(7).saturating_sub(t.elapsed())).unwrap_or_default();
+        let active=!remaining.is_zero();
+        let note=if active{
+            ui.ctx().request_repaint_after(remaining);
             self.message.as_str()
         }else if self.work.tasks.scan.is_some(){"正在刷新工程库…"}
         else if self.work.read_only{"布局只读 · 刷新以重试"}
@@ -571,6 +577,19 @@ impl Gallery{
         else if self.state.view==View::Gallery{"左右滑动浏览 · 轻点封面打开"}
         else if self.query.organized(){"长按多选 · 拖动排序与堆叠 · 空格预览"}
         else{"空格快速预览"};
-        label(ui,cell(root.right(),r.top(),right-root.right(),r.height()),Align2::RIGHT_CENTER,12.,c.sub,note);
+        let gap=right-root.right()-10.;
+        let p=ui.painter();
+        let line=p.layout_no_wrap(note.to_owned(),FontId::proportional(12.),c.sub);
+        if line.size().x<=gap&&line.size().y<=r.height(){
+            p.galley(pos2(right-line.size().x,y-line.size().y*0.5),line,c.sub);
+        }else if active{
+            let message=p.layout(note.to_owned(),FontId::proportional(13.),c.text,(r.width()-56.).clamp(60.,475.));
+            let size=message.size()+vec2(30.,20.);
+            let panel=Rect::from_min_size(pos2(r.center().x-size.x*0.5,r.top()-size.y-9.),size);
+            p.rect_filled(panel,6.,c.sheet);
+            p.rect_stroke(panel,6.,Stroke::new(1.,c.edge),StrokeKind::Inside);
+            p.vline(panel.left()+6.,(panel.top()+9.)..=(panel.bottom()-9.),Stroke::new(2.,c.accent));
+            p.galley(panel.min+vec2(15.,10.),message,c.text);
+        }
     }
 }

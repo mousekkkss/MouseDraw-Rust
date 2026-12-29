@@ -13,7 +13,7 @@ impl Desk {
         let w=ui.available_width();
         let (bar,_)=ui.allocate_exact_size(vec2(w,44.),Sense::hover());
         ui.painter().rect_filled(bar,4.,c.field);
-        for (i,m) in [Mode::Tablet,Mode::Float,Mode::Sketch,Mode::Desktop].into_iter().enumerate(){
+        for (i,m) in Mode::ALL.into_iter().enumerate(){
             let r=cell(bar.left()+i as f32*w/4.,bar.top(),w/4.,bar.height()).shrink(3.);
             let active=m==self.shell.options.layout;
             let hit=ui.interact(r,ui.id().with(("workspace",i)),Sense::click());

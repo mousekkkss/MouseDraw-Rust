@@ -141,6 +141,7 @@ impl Desk {
         if floating{
             let at=pos2(screen.center().x-floating_width*0.5,screen.top()+61.);
             egui::Area::new("md-floating-project-strip".into()).order(egui::Order::Middle).movable(false)
+                .default_size(vec2(floating_width,height+2.)).constrain(false).fade_in(false)
                 .fixed_pos(at).show(ctx,|ui|{
                     frame.corner_radius(7).stroke(Stroke::new(1.,c.edge)).show(ui,|ui|{
                         let size=vec2(floating_width-2.,height);
