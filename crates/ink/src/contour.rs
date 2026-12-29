@@ -65,7 +65,7 @@ impl Contour {
         if contact >= self.length * self.tangent {
             return disk(x-self.b.x, y-self.b.y, self.b.radius);
         }
-        let width = self.a.radius + self.slope * along;
+        let width = (self.a.radius + self.slope * along).max(0.0);
         let d = across * self.tangent;
         // For a subpixel line, integrate both parallel edges of the stroke.
         (width + 0.5 - d).clamp(0.0,1.0) - (0.5 - width - d).clamp(0.0,1.0)

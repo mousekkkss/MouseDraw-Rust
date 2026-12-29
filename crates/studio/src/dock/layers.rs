@@ -305,7 +305,7 @@ impl LayerPanel {
         self.scrub.as_ref().filter(|s| s.id==id && s.fill==fill).map_or_else(||percent(stored),|s|s.value)
     }
 
-    fn slider(&mut self,ui:&mut Ui,desk:&mut Desk,id:LayerId,fill:bool,stored:u16,label:&str) {
+    fn slider(&mut self,ui:&mut Ui,_desk:&mut Desk,id:LayerId,fill:bool,stored:u16,label:&str) {
         let mut value=self.displayed(id,fill,stored);
         let hit=ui.add(egui::Slider::new(&mut value,0.0..=100.0).text(label).suffix("%").integer());
         if hit.changed() {
@@ -387,7 +387,7 @@ impl LayerPanel {
         let ly=y+63.0;
         label(ui,cell(x,ly,28.0,23.0),"锁定",11.0,c.sub);
         let alpha=cell(x+26.0,ly,21.0,23.0);
-        if c.icon(ui,alpha,"锁定透明像素",Icon::Grid2x2,13.0,layer.alpha_lock).clicked() {self.run(desk,Action::Alpha);}
+        if c.icon(ui,alpha,"锁定透明像素",Icon::Grid2X2,13.0,layer.alpha_lock).clicked() {self.run(desk,Action::Alpha);}
         if c.icon(ui,cell(x+48.0,ly,21.0,23.0),"锁定图层",Icon::Lock,13.0,layer.locked).clicked() {
             self.run(desk,Action::Lock);
         }
@@ -495,7 +495,7 @@ impl LayerPanel {
         }
         let lock=cell(r.right()-28.0,r.top(),23.0,r.height());
         if locked {glyph(ui,lock,Icon::Lock,13.0,c.sub);}
-        else if layer.as_ref().is_some_and(|l|l.alpha_lock) {glyph(ui,lock,Icon::Grid2x2,13.0,c.sub);}
+        else if layer.as_ref().is_some_and(|l|l.alpha_lock) {glyph(ui,lock,Icon::Grid2X2,13.0,c.sub);}
         if body.clicked() || body.secondary_clicked() || body.drag_started() {
             if paper {
                 if body.clicked() {self.paper_open=true;}

@@ -447,3 +447,118 @@ fn rolling_tail_equals_full_replay_including_color_and_random_state() {
         assert_eq!(local.grid.pixels, grid.pixels);
     }
 }
+
+#[test]
+fn hard_round_uses_two_tapered_discs_without_spacing_holes() {
+    let b = Brush {
+        size: 10., stabilization: 0., minimum_size: 0.,
+        ..Brush::studio_default(Tool::Brush)
+    };
+    assert!(b.continuous(Tool::Brush));
+    assert!(!b.continuous(Tool::Smudge));
+    let points = [InkPoint::new(8.5, 15.5, 0.2, 0), InkPoint::new(70.5, 15.5, 1., 8000)];
+    let mut grid = Grid::blank(7);
+    let dabs = run(&mut grid, Tool::Brush, b.clone(), &points);
+    assert_eq!(dabs.len(), 2);
+    assert_eq!((dabs[0].radius, dabs[1].radius), (1., 5.));
+    for x in 8..=70 { assert_eq!(grid.at(x,15), INK); }
+    assert_eq!(grid.at(15,18), [0;4]);
+    assert_eq!(grid.at(61,18), INK);
+    let mut preview = PreviewSampler::new(b, Tool::Brush, INK, 17, grid.size());
+    let mut actual = vec![];
+    for p in points { preview.push_into(p, &mut actual); }
+    preview.finish_into(&mut actual);
+    assert_eq!(actual, dabs);
+}
+
+#[test]
+fn clipped_diagonal_contour_survives_contained_endpoints_and_tiling() {
+    let b = Brush {
+        size: 18., minimum_size: 0., hardness: 1., opacity: 0.65,
+        ..Brush::default()
+    };
+    let points = [
+        InkPoint::new(-45.5, -24.5, 0.35, 0),
+        InkPoint::new(35.5, 19.5, 0.04, 1000),
+        InkPoint::new(36.5, 20.5, 1., 2000),
+        InkPoint::new(121.5, 71.5, 0.2, 3000),
+    ];
+    let mut narrow = Grid::blank(1);
+    let mut wide = Grid::blank(W);
+    run(&mut narrow, Tool::Brush, b.clone(), &points);
+    run(&mut wide, Tool::Brush, b, &points);
+    assert_eq!(wide.pixels, narrow.pixels);
+    assert_eq!(narrow.at(36, 27)[3], crate::color::unit(0.65));
+    assert_eq!(narrow.at(55, 8)[3], 0);
+    assert_ne!(narrow.at(0, 0)[3], 0);
+}
+
+#[test]
+fn normalized_fixed_sensors_and_independent_pressure_filter() {
+    let b = Brush {
+        pressure_low: 0.2, pressure_high: 0.8, pressure_curve: 2.,
+        fixed_pressure: Some(0.5), fixed_angle: Some(0.7), follow_direction: true,
+        minimum_size: 0., size: 20., ..Brush::default()
+    };
+    let mut p = PreviewSampler::new(b, Tool::Brush, INK, 27, [100,100]);
+    let mut dabs = Vec::new();
+    p.push_into(InkPoint::new(15., 10., 0., 0), &mut dabs);
+    p.push_into(InkPoint::new(15., 60., 1., 8000), &mut dabs);
+    p.finish_into(&mut dabs);
+    assert!(dabs.len() > 2);
+    for d in dabs { near(d.radius,2.5); near(d.angle,0.7); }
+    let b = Brush { pressure_smoothing: 0.75, ..Brush::default() };
+    let mut m = Motion::default();
+    let a = m.filter(&b, Tool::Brush, None, InkPoint::new(5.,5.,0.2,0));
+    let next = m.filter(&b, Tool::Brush, Some(a), InkPoint::new(6.,5.,1.,8000));
+    near(next.pressure,0.4);
+    near(next.x,6.);
+}
+
+#[test]
+fn dual_head_blending_keeps_non_overlapping_masks_empty() {
+    use DualMode::*;
+    for (mode, expected) in [
+        (Multiply,0.1875), (Minimum,0.25), (Burn,0.), (Subtract,0.5),
+        (Overlay,0.328125), (Hard,0.09375), (Screen,0.375), (Mix,0.75)
+    ] {
+        near(mode.combine(0.75,0.25),expected);
+        near(mode.combine(0.,0.25),0.);
+        near(mode.combine(0.75,0.),0.);
+    }
+}
+
+#[test]
+fn percentage_taper_tracks_final_length_and_absolute_fade_is_incremental() {
+    let mut b = Brush {
+        taper_unit: TaperUnit::Percent, taper_start: 20., taper_end: 10.,
+        size: 20., minimum_size: 0., ..Brush::default()
+    };
+    let radius = |brush: &Brush, distance, total| {
+        let s = Signals { point: point(5.,5.), distance, total, speed: 0., direction: 0., spray: false };
+        brush.evaluate(s, 0, &mut crate::dynamics::Streams::new(0), INK).0.dab.radius
+    };
+    assert!(b.needs_length());
+    near(radius(&b,10.,Some(100.)),5.);
+    near(radius(&b,10.,Some(200.)),2.5);
+    near(radius(&b,95.,Some(100.)),5.);
+    b.taper_unit = TaperUnit::Fade;
+    b.keep_point = true;
+    assert!(!b.needs_length());
+    near(radius(&b,5.,None),5.);
+    near(radius(&b,11.,None),0.5);
+}
+
+#[test]
+fn initial_direction_stays_fixed_after_a_turn() {
+    let b = Brush {
+        shape: TipShape::Rectangle, follow_initial: true, ratio: 0.35,
+        ..Brush::default()
+    };
+    let points = [point(9.5,5.5),point(9.5,20.5),point(70.5,20.5)];
+    let dabs = run(&mut Grid::blank(2), Tool::Brush, b, &points);
+    assert!(dabs.len() > 2);
+    for d in dabs.iter().skip(1) {
+        near(d.angle,std::f32::consts::FRAC_PI_2);
+    }
+}

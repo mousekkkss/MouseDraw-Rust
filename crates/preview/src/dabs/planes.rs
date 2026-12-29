@@ -10,6 +10,26 @@ struct Key {
     color: usize,
     width: u32,
     height: u32,
+    stride: u32,
+}
+
+const MIB:u32=1024*1024;
+
+// Keep the entire sequence resident even when the sampler visits every tip
+// in one frame. A 24-image set must not evict its own first tip on each dab.
+// A primary chain reserves 24 MiB, and dual and paper reserve 8 MiB each.
+// Power-of-two reductions make precomputed levels directly reusable.
+fn minimum_level(width:u32,height:u32,colored:bool,budget:u32) -> u32 {
+    let limit=if colored {1024}else{4096};
+    let channels=if colored {8}else{2};
+    let mut level=0;
+    let (mut w,mut h)=(width,height);
+    while (w>limit || h>limit || w*h*channels>budget) && (w!=1 || h!=1) {
+        w=w.div_ceil(2);
+        h=h.div_ceil(2);
+        level+=1;
+    }
+    level
 }
 
 #[derive(Clone)]
@@ -21,14 +41,23 @@ pub(super) struct Plane {
 
 impl Plane {
     pub fn new(source:&Texture, scale:f32) -> Self {
+        Self::bounded(source,scale,8*MIB)
+    }
+
+    pub fn primary(source:&Texture, scale:f32, tips:usize) -> Self {
+        Self::bounded(source,scale,24*MIB/(tips.clamp(1,24) as u32))
+    }
+
+    fn bounded(source:&Texture, scale:f32, budget:u32) -> Self {
         let span=source.width().max(source.height());
-        let wanted=((-scale.log2()) as u32).min(span.next_power_of_two().ilog2());
+        let minimum=minimum_level(source.width(),source.height(),source.rgb().is_some(),budget);
+        let wanted=((-scale.log2()) as u32).clamp(minimum,span.next_power_of_two().ilog2());
         let (width,height,alpha,color)=source.mip(wanted);
         let level=if width==source.width() && height==source.height() {0} else {wanted};
         let key=Key {
             alpha:alpha.as_ptr() as usize,
             color:color.map_or(0,|rgb|rgb.as_ptr() as usize),
-            width,height,
+            width,height,stride:1<<minimum.saturating_sub(level),
         };
         Self { source:source.clone(), level, key }
     }
@@ -84,8 +113,8 @@ fn load(device:&Device,queue:&Queue,plane:&Plane,frame:u64) -> Resident {
     let (width,height,alpha,rgb)=plane.source.mip(plane.level);
     // CPU-side interleaving is required only for RGB tips. This cap also
     // bounds one-time packing work if the import worker is still preparing.
-    let limit=device.limits().max_texture_dimension_2d.min(if rgb.is_some(){1024}else{4096});
-    let stride=width.max(height).div_ceil(limit);
+    let limit=device.limits().max_texture_dimension_2d;
+    let stride=width.max(height).div_ceil(limit).max(plane.key.stride);
     let w=width.div_ceil(stride);
     let h=height.div_ceil(stride);
     let index=|i:u32| {
@@ -156,6 +185,18 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_sequence_budgets_all_heads_before_gpu_upload() {
+        for colored in [true,false] {
+            for count in 1..=24 {
+                let shift=minimum_level(4096,4096,colored,24*MIB/count);
+                let side=4096_u32>>shift;
+                let bytes=if colored {8} else {2};
+                assert!(count*side*side*bytes<=24*MIB);
+            }
+        }
+    }
 
     #[test]
     fn unprepared_mips_do_not_block_or_alias_prepared_mips() {

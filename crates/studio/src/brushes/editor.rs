@@ -211,7 +211,7 @@ pub(super) fn pen(ui:&mut Ui,p:&mut Controls,prediction:&mut bool,finger:&mut bo
     if ui.button("恢复本机默认设置").clicked(){*p=Controls::default();*prediction=true;*finger=false;}
 }
 
-fn section(ui:&Ui,id:&str,r:Rect)->Ui{
+fn section(ui:&mut Ui,id:&str,r:Rect)->Ui{
     let r=r.shrink2(vec2(12.,6.));
     let mut content=ui.new_child(UiBuilder::new().id_salt(id).max_rect(r).layout(Layout::top_down(Align::Min)));
     content.set_clip_rect(ui.clip_rect().intersect(r));

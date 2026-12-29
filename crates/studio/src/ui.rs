@@ -216,7 +216,7 @@ impl Desk {
             }else{ui.add_sized([(ui.available_width()-394.).clamp(100.,460.),25.],egui::Label::new(RichText::new(&self.message).color(ACCENT)).truncate()).on_hover_text(&self.message);}
             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
                 if icon(ui,Icon::Maximize2,"专注模式  Tab",self.focus,27.).clicked(){self.focus=!self.focus;}
-                if icon(ui,Icon::Grid2x2,"网格",self.grid,27.).clicked(){self.grid=!self.grid;}
+                if icon(ui,Icon::Grid2X2,"网格",self.grid,27.).clicked(){self.grid=!self.grid;}
                 if icon(ui,Icon::FlipHorizontal2,"水平翻转",self.view.mirror,27.).clicked(){self.view.mirror=!self.view.mirror;}
                 let p=self.view.rect.center();
                 if icon(ui,Icon::RotateCw,"顺时针",false,27.).clicked(){self.view.gesture(p,p,1.,15_f32.to_radians());}

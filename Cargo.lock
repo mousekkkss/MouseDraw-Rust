@@ -364,6 +364,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1079,12 +1088,17 @@ name = "mousedraw-brushio"
 version = "1.0.0-alpha.1"
 dependencies = [
  "base64",
+ "crc32c",
  "crc32fast",
  "flate2",
  "image",
+ "libc",
  "mousedraw-ink",
+ "roxmltree",
  "serde",
  "serde_json",
+ "snap",
+ "tempfile",
  "zip",
 ]
 
@@ -1111,7 +1125,10 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "mousedraw-canvas",
+ "mousedraw-ink",
  "naga",
+ "pollster",
  "wgpu",
 ]
 
@@ -1801,6 +1818,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1994,6 +2017,12 @@ checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "spirv"

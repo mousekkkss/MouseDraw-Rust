@@ -113,7 +113,7 @@ impl Properties {
                 y+=26.;
                 if !self.folded {
                     if c.icon(ui,cell(x+9.,y+4.,26.,25.),"显示标尺",Icon::Ruler,15.,desk.rulers).clicked() {desk.rulers=!desk.rulers;}
-                    if c.icon(ui,cell(x+39.,y+4.,26.,25.),"显示网格",Icon::Grid2x2,15.,desk.grid).clicked() {desk.grid=!desk.grid;}
+                    if c.icon(ui,cell(x+39.,y+4.,26.,25.),"显示网格",Icon::Grid2X2,15.,desk.grid).clicked() {desk.grid=!desk.grid;}
                     y+=34.;
                 }
                 ui.set_min_height(y-origin.y);

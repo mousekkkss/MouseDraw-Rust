@@ -194,10 +194,7 @@ impl Prepare<'_> {
         let bounds = self.map.bounds(&main).expand(self.margin).intersect(self.visible);
         if !bounds.is_positive() || !bounds.is_finite() { return None; }
 
-        let tip = |tex:&Texture,radius:f32| {
-            let scale = (2.*radius)/(tex.width().max(tex.height()) as f32*self.map.step);
-            Plane::new(tex,scale)
-        };
+        let scale = |tex:&Texture,radius:f32| (2.*radius)/(tex.width().max(tex.height()) as f32*self.map.step);
         let (second,mode,alternate) = if let Some(head)=brush.dual.as_ref().filter(|v|v.strength>0.) {
             let (s,c)=d.angle.sin_cos();
             let width=d.radius*2.;
@@ -212,11 +209,11 @@ impl Prepare<'_> {
                 ..*d
             };
             let (second,shape) = Head::new(&other,head.tip.as_ref(),self.map.step);
-            (second,shape,head.tip.as_ref().map(|tex|tip(tex,other.radius)))
+            (second,shape,head.tip.as_ref().map(|tex|Plane::new(tex,scale(tex,other.radius))))
         } else { (main,0.,None) };
-        let material = Material([
-            image.map(|tex|tip(tex,d.radius)),alternate,self.paper.clone()
-        ]);
+        let count=brush.sequence.as_ref().map_or(1,|seq|seq.tips.len());
+        let main_image=image.map(|tex|Plane::primary(tex,scale(tex,d.radius),count));
+        let material = Material([main_image,alternate,self.paper.clone()]);
         let [r,g,b,_]=d.color.map(|v|f32::from(v)/65535.);
         let flow = (d.opacity/brush.opacity).clamp(0.,1.)*fade;
         let strength = if self.paper.is_some() {d.texture.clamp(0.,1.)} else {0.};
