@@ -150,3 +150,47 @@ fn specialised_appearance_and_perspective_recipe_survive_but_stale_recipes_do_no
     assert!(fill::open(bad.doc.active_layer()).is_err());
     assert_eq!(bad.doc.active_layer().pixels.pixel(4,4),d.active_layer().pixels.pixel(4,4));
 }
+
+#[test]
+fn layer_comps_restore_separate_effects_clears_channels_and_shared_patterns(){
+    use mousedraw_canvas::history::comps::{Book,Flags};
+    let mut d=doc();
+    d.active_mut().pixels.row_mut(3,1,12)[0]=[2,19009,11,ONE];
+    let mut comps=Book::default();
+    comps.add(&mut d,"基础","",Flags::ALL).unwrap();
+    let mut first=Style{channels:[true,true,false],..Style::default()};
+    first.add(Kind::PatternOverlay).unwrap();
+    first.items[0].pattern=Pattern::Custom;
+    first.items[0].swatch=Some(Arc::new(fx::Swatch::new(1,1,&[[34,17,19,789]]).unwrap()));
+    appearance::write(d.active_mut(),&first).unwrap();
+    comps.add(&mut d,"纹理","",Flags::ALL).unwrap();
+    let mut second=first.clone();
+    second.channels=[false,true,true];
+    second.add(Kind::DropShadow).unwrap();
+    second.items[0].distance=8.375;
+    appearance::write(d.active_mut(),&second).unwrap();
+    comps.add(&mut d,"阴影","",Flags::ALL).unwrap();
+    comps.save(&mut d).unwrap();
+    for mode in [Format::Psd,Format::Psb]{
+        let (raw,warnings)=save(&d,mode);
+        assert!(warnings.is_empty(),"{warnings:?}");
+        let loaded=load(&raw);
+        assert!(loaded.warnings.is_empty(),"{:?}",loaded.warnings);
+        let book=Book::load(&loaded.doc).unwrap();
+        assert_eq!(book.items.len(),3);
+        for (comp,expected) in book.items.iter().zip([None,Some(first.clone()),Some(second.clone())]){
+            let mut row=loaded.doc.active_layer().clone();
+            comp.rows[0].look.as_ref().unwrap().apply(&mut row).unwrap();
+            assert_eq!(appearance::read(&row).unwrap(),expected);
+        }
+        let (again,warnings)=save(&loaded.doc,mode);
+        assert!(warnings.is_empty(),"{warnings:?}");
+        assert!(load(&again).warnings.is_empty());
+        for bytes in [&raw,&again]{
+            let at=bytes.windows(8).position(|k|k==b"8BIMPatt").unwrap()+8;
+            let size=u32::from_be_bytes(bytes[at..at+4].try_into().unwrap());
+            let tile=u32::from_be_bytes(bytes[at+4..at+8].try_into().unwrap());
+            assert_eq!(size,4+tile.next_multiple_of(4));
+        }
+    }
+}

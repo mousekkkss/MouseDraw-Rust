@@ -521,8 +521,8 @@ pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->R
     directory(&mut r,head,&mut doc,mode,&mut info,&mut b)?;
     if mode==Mode::Layers&&!doc.layers.is_empty(){
         placed::restore(&mut doc,&mut b)?;
-        let _pool=styles::import(&mut doc,&mut b)?;
-        comps::import(&mut doc,&mut b)?;
+        let pool=styles::import(&mut doc,&mut b)?;
+        comps::import(&mut doc,&pool,&mut b)?;
     }
     else{doc.assets.remove("psd.resource.1065");}
     if doc.layers.is_empty()&&mode==Mode::Layers{b.warn("PSD 中没有独立图层，已载入兼容合成图");}

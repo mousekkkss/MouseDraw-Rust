@@ -28,6 +28,7 @@ pub struct Desk {
     pub paths:crate::paths::Paths,
     pub retouch:crate::retouch::Retouch,
     pub fills:crate::fills::Fills,
+    pub bucket:crate::bucket::Bucket,
     pub history_tools:crate::history_tools::HistoryTools,
     pub scaling:crate::scaling::Scaling,
     pub actions:crate::actions::Actions,
@@ -120,6 +121,7 @@ impl Desk {
             paths:Default::default(),
             retouch:Default::default(),
             fills:Default::default(),
+            bucket:Default::default(),
             history_tools:Default::default(),
             scaling:Default::default(),
             actions:Default::default(),
@@ -189,7 +191,7 @@ impl Desk {
         self.interchange.reset_graphics();
         self.typography.reset_graphics();
         self.geometry.reset_graphics();
-        self.retouch.reset_graphics();
+        self.retouch.reset_graphics();self.bucket.reset_graphics();
         self.history_tools.reset_graphics();self.scaling.reset_graphics();
         self.measures.release_textures();
         self.aids.release_textures();
@@ -224,6 +226,7 @@ impl Desk {
         self.geometry_interrupt();
         self.paths_interrupt();
         self.retouch_interrupt();
+        self.bucket_interrupt();
         self.measure_interrupt();
         self.guides_interrupt();
         self.selection_interrupt();
@@ -332,7 +335,7 @@ impl Desk {
                 self.materials.reset_graphics();
                 self.typography.reset_graphics();
                 self.geometry.reset_graphics();
-                self.retouch.reset_graphics();
+                self.retouch.reset_graphics();self.bucket.reset_graphics();
                 self.history_tools.reset_graphics();self.scaling.reset_graphics();
         self.measures.release_textures();
         self.aids.release_textures();
@@ -350,7 +353,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
-                if self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
+                if self.bucket_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -468,6 +471,7 @@ impl Desk {
         self.tick_retouch();
         self.tick_history_tools();
         self.tick_scaling();
+        self.tick_bucket();
         self.tick_actions();
         self.tick_measure();
         self.tick_projects();

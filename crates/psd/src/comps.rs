@@ -5,6 +5,7 @@ use descriptor::{Field,Fields,Reader};
 use mousedraw_canvas::history::comps::{self as model,Book,Comp,Flags,Look,Point,Row};
 use std::collections::{BTreeMap,BTreeSet};
 use serde_json::{Value,json};
+use styles::{composition,tileset::Pool};
 const RESOURCE:&str="psd.resource.1065";
 const FALLBACK:&str="部分 PSD 图层复合不受支持或已损坏，保留了图层像素和可用的原生记录";
 const EFFECTS:&str="部分图层复合的样式需使用原始 PSD 或 MDS 工程完整编辑";
@@ -49,7 +50,7 @@ fn xy(p:&Field)->Option<Point>{
 fn group(id:i32,f:Flags)->Fields{
     Fields::from([("compID".into(),Field::Int(id)),("capturedInfo".into(),Field::Int(flags(f)))])
 }
-fn blend_options(look:&Look,b:&mut Budget<'_>)->Field{
+fn blend_options(look:&Look)->Field{
     let mut options=Fields::from([
         ("Opct".into(),Field::Unit(*b"#Prc",100.*look.opacity)),
         ("fillOpacity".into(),Field::Unit(*b"#Prc",100.*look.fill.unwrap_or(1.))),
@@ -62,11 +63,10 @@ fn blend_options(look:&Look,b:&mut Budget<'_>)->Field{
         if let Some(s)=style["knockout"].as_str().filter(|s|matches!(*s,"none"|"shallow"|"deep")){
             options.insert("knockout".into(),Field::choice("knockout",s));
         }
-        if style["items"].as_array().is_some_and(|a|!a.is_empty()){b.warn(EFFECTS);}
     }
     object(options)
 }
-fn setting(id:i32,f:Flags,r:&Row,origin:[Point;2],l:&Layer,b:&mut Budget<'_>)->Field{
+fn setting(id:i32,f:Flags,r:&Row,origin:[Point;2],l:&Layer,plan:&mut styles::Plan,b:&mut Budget<'_>)->Field{
     let mut state=Fields::from([("compList".into(),Field::List(vec![Field::Int(id)]))]);
     let mut extra=Fields::new();
     if f.visibility&&let Some(v)=r.visible{state.insert("enab".into(),Field::Bool(v));}
@@ -86,7 +86,19 @@ fn setting(id:i32,f:Flags,r:&Row,origin:[Point;2],l:&Layer,b:&mut Budget<'_>)->F
         if let Some(p)=mask{extra.insert("maskOffset".into(),offset(p,true));}
     }
     if f.appearance&&let Some(look)=&r.look{
-        state.insert("blendOptions".into(),blend_options(look,b));
+        let options=blend_options(look);
+        if let Some(style)=&look.style{
+            match composition::encode(style,options.clone(),plan,b){
+                Ok(settings)=>state.extend(settings),
+                Err(_)=>{b.warn(EFFECTS);state.insert("blendOptions".into(),options);}
+            }
+        }else{
+            state.insert("blendOptions".into(),options);
+            if l.metadata.get(mousedraw_canvas::effect::OLD_ROW).is_some_and(|s|s.contains("\"style\"")){
+                state.insert("Lefx".into(),composition::clear());
+                extra.insert("clearStyle".into(),Field::Bool(true));
+            }
+        }
         for (k,v) in [("clip",look.clip),("mask",look.mask),("vector",look.vector)]{
             if let Some(v)=v{extra.insert(k.into(),Field::Bool(v));}
         }
@@ -136,11 +148,28 @@ impl Encoded{
         b.claim(resource.len().saturating_add(stored*2))?;
         Ok(Some(Self{resource,rows}))
     }
-    pub fn layer(&mut self,l:&Layer,id:u32,b:&mut Budget<'_>)->Res<Option<Vec<u8>>>{
+    pub fn layer(&mut self,l:&Layer,id:u32,plan:&mut styles::Plan,b:&mut Budget<'_>)->Res<Option<Vec<u8>>>{
         let Some(rows)=self.rows.remove(&l.id)else{return Ok(None);};
         let origin=model::origins(l)?;
         if rows.len()*4096>b.free{return Err(LIMIT.into());}
-        let layers=rows.into_iter().map(|(key,flags,row)|setting(key,flags,&row,origin,l,b)).collect::<Vec<_>>();
+        let mut layers=Vec::with_capacity(rows.len());
+        let mut spent=0usize;
+        for (key,flags,row) in rows{
+            b.ctx.checkpoint()?;
+            let mut state=setting(key,flags,&row,origin,l,plan,b);
+            if let Field::Object(_,fields)=&mut state{
+                let mut probe=Vec::new();
+                descriptor::write(&mut probe,"null",fields);
+                if spent+probe.len()>CAP-16384||spent+probe.len()>b.free/10{
+                    fields.remove("Lefx");fields.remove("mouseDrawAppearance");
+                    b.warn(EFFECTS);
+                    probe.clear();descriptor::write(&mut probe,"null",fields);
+                }
+                spent+=probe.len();
+                if spent>CAP-256||spent>b.free/5{return Err(LIMIT.into());}
+            }
+            layers.push(state);
+        }
         let fields=Fields::from([("LyrI".into(),Field::Int(id as i32)),("layerSettings".into(),Field::List(layers))]);
         let mut block=Vec::new();
         descriptor::write(&mut block,"null",&fields);
@@ -248,13 +277,16 @@ fn template(row:&Row,f:Flags)->Row{
         look:if f.appearance{row.look.clone()}else{None},
         variant:if f.objects{row.variant}else{None}}
 }
-fn load(raw:&[u8],doc:&mut Document,b:&mut Budget<'_>)->Option<Book>{
+fn load(raw:&[u8],doc:&mut Document,pool:&Pool,b:&mut Budget<'_>)->Option<Book>{
     if raw.len()>CAP||raw.len().saturating_mul(8)>b.free{return None;}
     let (_,fields)=Reader::new(raw).descriptor()?;
     let values=list(fields.get("list")?)?;
     let n=values.len();
     if !(1..=model::MAX).contains(&n)||doc.layers.len()*n*2600>b.free{return None;}
     let base=Comp::capture(doc,&Book::default(),-1,"","",Flags::ALL).ok()?;
+    let base_bytes=base.rows.iter().filter_map(|r|r.look.as_ref()?.style.as_ref())
+        .map(|s|s.to_string().len()).sum::<usize>();
+    if base_bytes.saturating_mul(n)>b.free/6{return None;}
     let mut book=Book::default();
     let mut ids=BTreeMap::new();
     for item in values{
@@ -278,10 +310,14 @@ fn load(raw:&[u8],doc:&mut Document,b:&mut Budget<'_>)->Option<Book>{
             let raw=doc.assets.get(label)?;
             if raw.len().saturating_mul(12)>b.free{return None;}
             for entry in split(raw)?.into_iter().filter(|v|v.cmls){
-                let (_,settings)=Reader::new(&entry.raw[16..]).descriptor()?;
+                let (_,settings)=Reader::presets(&entry.raw[16..]).descriptor()?;
                 for item in list(settings.get("layerSettings")?)?{
                     let state=map(item)?;
-                    if state.contains_key("Lefx"){b.preserve(EFFECTS);}
+                    let captured=match composition::decode(state,pool,b){
+                        Ok(v)=>v,
+                        Err(_)=>{b.preserve(EFFECTS);composition::Capture::Unchanged}
+                    };
+                    let style_bytes=if let composition::Capture::Set(v)=&captured{v.to_string().len()}else{0};
                     let mut seen=BTreeSet::new();
                     for key in list(state.get("compList")?)?{
                         let id=integer(key)?;
@@ -289,6 +325,16 @@ fn load(raw:&[u8],doc:&mut Document,b:&mut Budget<'_>)->Option<Book>{
                         let Some(&i)=ids.get(&id)else{continue;};
                         let slot=&mut book.items[i];
                         apply(&mut slot.rows[index],slot.capture,layer,state);
+                        if let Some(look)=slot.rows[index].look.as_mut(){
+                            match &captured{
+                                composition::Capture::Clear=>look.style=None,
+                                composition::Capture::Set(v)=>{
+                                    b.claim(style_bytes.saturating_mul(3)).ok()?;
+                                    look.style=Some(v.clone());
+                                }
+                                composition::Capture::Unchanged=>{}
+                            }
+                        }
                     }
                 }
             }
@@ -296,11 +342,13 @@ fn load(raw:&[u8],doc:&mut Document,b:&mut Budget<'_>)->Option<Book>{
     }
     Some(book)
 }
-pub(super) fn import(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
+pub(super) fn import(doc:&mut Document,pool:&Pool,b:&mut Budget<'_>)->Res<()>{
     let Some(raw)=doc.assets.get(RESOURCE)else{return Ok(());};
     let mut candidate=doc.clone();
-    if let Some(book)=load(raw,&mut candidate,b)
+    let before=b.free;
+    if let Some(book)=load(raw,&mut candidate,pool,b)
         &&book.save(&mut candidate).is_ok(){
+        b.free=before;
         let size=candidate.metadata.get("mds1.root").map_or(0,|v|v.len());
         b.claim(size+candidate.layers.len()*192)?;
         candidate.assets.remove(RESOURCE);
@@ -310,6 +358,7 @@ pub(super) fn import(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
         *doc=candidate;
     }else{
         b.ctx.checkpoint()?;
+        b.free=before;
         b.preserve(FALLBACK);
     }
     Ok(())

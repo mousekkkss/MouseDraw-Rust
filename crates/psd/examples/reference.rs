@@ -44,9 +44,14 @@ fn appearance_fixture(ctx:&Context)->Result<Document,String>{
     appearance.items[1].distance=8.25;
     appearance.items[2].enabled=false;
     appearance.items[3].size=3.5;
-    mousedraw_canvas::style::write(&mut printed,&appearance)?;
     d.layers=vec![solid,stripe,printed];
     d.active=3;
+    use mousedraw_canvas::history::comps::{Book,Flags};
+    let mut book=Book::default();
+    book.add(&mut d,"Flat","",Flags::ALL)?;
+    mousedraw_canvas::style::write(d.active_mut(),&appearance)?;
+    book.add(&mut d,"Shadow","",Flags::ALL)?;
+    book.save(&mut d)?;
     Ok(d)
 }
 fn main()->Result<(),String>{

@@ -157,7 +157,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
             p.id=next;next+=1;
         }
         if let Some(l)=layer&&(catalog.is_some()||doc.metadata.contains_key("psd.comps.decoded")){
-            let data=if let Some(c)=catalog.as_mut(){c.layer(l,p.id,b)?}else{None};
+            let data=if let Some(c)=catalog.as_mut(){c.layer(l,p.id,styles,b)?}else{None};
             p.settings=comps::merge(doc,&mut p.tags,data.as_deref(),b)?;
         }
         for id in [-1,0,1,2,-2,-3]{

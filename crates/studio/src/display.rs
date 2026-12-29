@@ -286,6 +286,7 @@ impl Desk {
             self.refresh,
             lut.as_ref(),
         );
+        self.bucket_overlay(ui);
         self.region_overlay(ui);
         self.guides(ui);
         self.retouch_overlay(ui);

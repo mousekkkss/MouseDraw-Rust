@@ -38,6 +38,24 @@ pub(crate) struct Pool{
 }
 impl Pool{
     pub fn by_id(&self,id:&str)->Option<&Tile>{self.tiles.get(id)}
+    // Untouched global pattern blocks may be retained for an opaque style
+    // or cmls record. Re-exporting must not grow the table on every save.
+    pub fn append_original<W:Write+Seek>(&self,w:&mut Output<W>,mut raw:&[u8])->Res<()>{
+        let mut count=0;
+        while !raw.is_empty(){
+            if raw.len()<4||count>=512{return Err(INVALID.into());}
+            count+=1;
+            let len=u32::from_be_bytes(raw[..4].try_into().map_err(|_|INVALID)?)as usize;
+            if len==0||len>raw.len()-4{return Err(INVALID.into());}
+            let data=&raw[4..4+len];
+            let signature:[u8;32]=Sha256::digest(data).into();
+            if !self.signatures.values().any(|d|*d==signature){
+                w.put(&raw[..4+len])?;w.pad(len as u64,4)?;
+            }
+            raw=&raw[(4+len.next_multiple_of(4)).min(raw.len())..];
+        }
+        Ok(())
+    }
     pub fn signature(&self,id:&str)->Option<&[u8;32]>{self.signatures.get(id)}
     pub fn collect(&mut self,raw:&[u8],b:&mut Budget<'_>)->Res<()>{
         if raw.len()>MAX{return Err(BIG.into());}

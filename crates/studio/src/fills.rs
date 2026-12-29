@@ -44,9 +44,10 @@ pub(crate) fn decode(mat:&Material,name:String,budget:usize,ctx:&Context)->Resul
 impl Desk{
     pub fn current_pattern(&self)->Option<Pattern>{self.fills.pattern.clone()}
     pub fn pick_pattern(&mut self){self.open_pattern_shelf(false);}
-    pub fn fill_supports(code:u16)->bool{matches!(code,102|103)}
+    pub fn fill_supports(code:u16)->bool{matches!(code,102|103|269)}
     pub fn fill_command(&mut self,code:u16)->bool{
         if !Self::fill_supports(code){return false;}
+        if code==269{return self.bucket_command();}
         if !self.selection_finish(){return true;}
         self.finish_ink();
         self.open_pattern_shelf(code==102);
@@ -54,7 +55,7 @@ impl Desk{
     }
     pub fn fill_windows(&mut self,ctx:&egui::Context){
         if self.focus||self.gallery.open||self.shell.active_layout==crate::shell::Mode::Desktop||self.retouch.modal()
-            ||!self.input.extra.is_some_and(Self::retouch_tool){return;}
+            ||self.bucket.modal()||!self.input.extra.is_some_and(|k|Self::retouch_tool(k)||k==269){return;}
         let r=self.view.rect;
         if r.width()<196.||!r.is_positive(){return;}
         let offset=if matches!(self.shell.active_layout,crate::shell::Mode::Sketch|crate::shell::Mode::Float){
@@ -62,6 +63,7 @@ impl Desk{
         }else{7.};
         let full=match self.input.extra{
             Some(275|346|279|280|281)=>1010.,
+            Some(269)=>1090.,
             Some(277|278)=>770.,
             _=>690.,
         };
@@ -71,6 +73,7 @@ impl Desk{
                 egui::Frame::popup(ui.style()).inner_margin(5).corner_radius(8.).show(ui,|ui|{
                     ui.set_width(width);
                     egui::ScrollArea::horizontal().max_width(width).show(ui,|ui|ui.horizontal(|ui|{
+                        if self.input.extra==Some(269){self.bucket_options(ui);return;}
                         self.retouch_options(ui);
                     }));
                 });

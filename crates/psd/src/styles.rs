@@ -10,6 +10,7 @@ pub(crate) mod options;
 pub(crate) mod effect;
 pub(crate) mod exact;
 mod material;
+pub(crate) mod composition;
 mod surface;
 mod layers;
 #[cfg(test)]mod tests;
@@ -59,4 +60,4 @@ fn point(x:Field,y:Field)->Field{
 fn coords(f:&Fields,key:&str)->[f64;2]{
     object(f,key).map_or([0.;2],|p|[number(p,"Hrzn",0.),number(p,"Vrtc",0.)])
 }
-fn clean(text:&str)->String{text.trim().chars().filter(|c|!c.is_control()).take(96).collect()}
+pub(super) fn clean(text:&str)->String{text.trim().chars().filter(|c|!c.is_control()).take(96).collect()}

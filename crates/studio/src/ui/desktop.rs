@@ -356,6 +356,7 @@ impl Desk {
             if self.input.picker||matches!(self.input.extra,Some(243..=246)){
                 self.measure_options(ui);return;
             }
+            if self.input.extra==Some(269){self.bucket_options(ui);return;}
             if self.input.extra.is_some_and(Self::retouch_tool){
                 self.retouch_options(ui);return;
             }

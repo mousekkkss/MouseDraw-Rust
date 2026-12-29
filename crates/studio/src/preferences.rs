@@ -20,6 +20,8 @@ struct State {
     #[serde(default)]
     geometry:crate::geometry::Settings,
     #[serde(default)]
+    bucket:crate::bucket::Settings,
+    #[serde(default)]
     paths:crate::paths::Preferences,
     #[serde(default)]
     aids:crate::guides::Preferences,
@@ -132,6 +134,7 @@ impl Desk {
         if let Some(state) = &self.preferences.last {
             self.selections.restore_preferences(state.selection.clone());
             self.geometry.settings=state.geometry;
+            self.bucket.settings=state.bucket;
             self.paths.restore_preferences(state.paths.clone());
             self.aids.restore_preferences(state.aids.clone());
             self.history_tools.prefs=state.history.clone();
@@ -202,6 +205,7 @@ impl Desk {
             s.controls == self.controls
                 && self.selections.matches_preferences(&s.selection)
                 && self.geometry.settings==s.geometry
+                && self.bucket.settings==s.bucket
                 && self.paths.preferences()==&s.paths
                 && self.aids.preferences()==&s.aids
                 && self.history_tools.prefs==s.history
@@ -239,6 +243,7 @@ impl Desk {
         }
         let next = State {
             geometry:self.geometry.settings,
+            bucket:self.bucket.settings.clone(),
             paths:self.paths.preferences().clone(),
             aids:self.aids.preferences().clone(),
             history:self.history_tools.prefs.clone(),

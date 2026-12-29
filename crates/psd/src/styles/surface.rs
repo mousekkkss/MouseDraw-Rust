@@ -72,7 +72,7 @@ fn dictionary(fx:Fields,model:&Style,light:Option<[i32;2]>)->Fields{
     }
     fields
 }
-fn settings(model:&Style,light:&mut Option<[i32;2]>)->Style{
+pub(super) fn settings(model:&Style,light:&mut Option<[i32;2]>)->Style{
     let mut spec=model.clone();
     if model.items.iter().any(|s|s.global){
         let source=[model.angle.round()as i32,model.altitude.round()as i32];
@@ -85,17 +85,17 @@ fn settings(model:&Style,light:&mut Option<[i32;2]>)->Style{
     }
     spec
 }
-fn private_fallback(style:&Style,controls:&Fields,pool:&Pool,b:&Budget<'_>)->Res<Vec<u8>>{
+fn private_fallback(style:&Style,controls:&Fields,b:&Budget<'_>)->Res<Vec<u8>>{
     let mut saved=style.clone();
     exact::clean(&mut saved)?;
     let mut raw=vec![0;32];
     serde_json::to_writer(&mut raw,&saved).map_err(|_|INVALID)?;
     if raw.len()>CAP||raw.len()>b.free/4{return Err(LIMIT.into());}
-    let digest=signature(controls,&raw[32..],pool);
+    let digest=signature(controls,&raw[32..]);
     raw[..32].copy_from_slice(&digest);
     Ok(raw)
 }
-fn signature(f:&Fields,bytes:&[u8],_pool:&Pool)->[u8;32]{
+fn signature(f:&Fields,bytes:&[u8])->[u8;32]{
     let mut native=Vec::new();
     descriptor::write(&mut native,"Styl",f);
     let mut hash=Sha256::new();hash.update(b"MDX2");hash.update(native);hash.update(bytes);hash.finalize().into()
@@ -117,27 +117,31 @@ pub(super) fn encode(style:&Style,group:bool,plan:&mut Plan,row:&mut Row,b:&mut 
     }
     let uses_global=!custom&&spec.items.iter().any(|s|s.global);
     let mut fields=dictionary(fx,style,if uses_global{plan.light}else{None});
-    let data=if custom{
-        private_fallback(style,&fields,&plan.pool,b)?
-    }else{
-        exact::bind(&mut fields,style,&plan.pool,b)?;
-        let Some(Field::Data(data))=fields.remove(exact::KEY)else{return Err(INVALID.into())};
-        data
-    };
-    let mut block=if custom{b"MDX2".to_vec()}else{b"MDX1".to_vec()};
-    block.extend_from_slice(&(data.len()as u32).to_be_bytes());block.extend(data);
+    let block=extension(&mut fields,style,custom,&plan.pool,b)?;
     rows.push((*b"mDsx",block));
     row.ranges=ranges(style);
     row.blocks.extend(rows);
     Ok(())
 }
-fn restore(raw:&[u8],native:&Fields,parsed:&Style,pool:&Pool,b:&mut Budget<'_>)->Res<Style>{
+pub(super) fn extension(fields:&mut Fields,style:&Style,custom:bool,pool:&Pool,b:&Budget<'_>)->Res<Vec<u8>>{
+    let data=if custom{
+        private_fallback(style,fields,b)?
+    }else{
+        exact::bind(fields,style,pool,b)?;
+        let Some(Field::Data(data))=fields.remove(exact::KEY)else{return Err(INVALID.into())};
+        data
+    };
+    let mut block=if custom{b"MDX2".to_vec()}else{b"MDX1".to_vec()};
+    block.extend_from_slice(&(data.len()as u32).to_be_bytes());block.extend(data);
+    Ok(block)
+}
+pub(super) fn restore(raw:&[u8],native:&Fields,parsed:&Style,pool:&Pool,b:&mut Budget<'_>)->Res<Style>{
     if raw.len()<41||raw.len()>CAP+9{return Err(STALE.into());}
     let len=u32::from_be_bytes(raw[4..8].try_into().map_err(|_|STALE)?)as usize;
     if !(33..=CAP).contains(&len)||len>b.free/8{return Err(STALE.into());}
     let bytes=raw.get(8..8+len).ok_or(STALE)?;
     if raw.starts_with(b"MDX1"){return exact::read(bytes,native,parsed,pool,b);}
-    if !raw.starts_with(b"MDX2")||bytes[..32]!=signature(native,&bytes[32..],pool){return Err(STALE.into());}
+    if !raw.starts_with(b"MDX2")||bytes[..32]!=signature(native,&bytes[32..]){return Err(STALE.into());}
     let mut model=Style::parse(&bytes[32..])?;
     exact::clean(&mut model)?;
     Ok(model)

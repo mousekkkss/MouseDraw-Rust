@@ -190,6 +190,8 @@ jobs:
             perspective-tablet.png
             content-scale.png
             content-scale-tablet.png
+            bucket.png
+            bucket-tablet.png
             artboards.png
             slices-portrait.png
             frame-mask.png

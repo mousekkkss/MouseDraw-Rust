@@ -58,9 +58,7 @@ impl Plan{
         w.put(b"8BIMPatt")?;
         w.section(false,4,|w|{
             w.put(&self.pool.data)?;
-            for blob in old{
-                w.put(blob)?;w.pad(blob.len()as u64,4)?;
-            }
+            for blob in old{self.pool.append_original(w,blob)?;}
             Ok(())
         })?;
         Ok(())

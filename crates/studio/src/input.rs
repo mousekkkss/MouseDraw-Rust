@@ -69,6 +69,7 @@ impl Desk {
             && !self.retouch.modal()
             && !self.history_tools.modal()
             && !self.scaling.modal()
+            && !self.bucket.modal()
             && !self.actions.modal()
             && !self.measures.modal()
             && !self.gallery.open
@@ -102,7 +103,7 @@ impl Desk {
         }
         if *key == Key::Escape && !*repeat {
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
-            if self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
+            if self.bucket_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.input.contact.is_none()&&self.actions_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
@@ -147,6 +148,7 @@ impl Desk {
             || self.retouch.modal()
             || self.history_tools.modal()
             || self.scaling.modal()
+            || self.bucket.modal()
             || self.actions.modal()
             || self.measures.modal()
             || self.lan.open
@@ -310,6 +312,7 @@ impl Desk {
             return;
         }
         if self.measure_captured()&&self.measure_pointer(p,pos){return;}
+        if self.bucket.captured()&&self.bucket_pointer(p,pos){return;}
         if self.retouch_captured()&&self.retouch_pointer(p,pos){return;}
         if self.guides_captured()&&self.guides_pointer(p,pos){return;}
         if self.geometry.captured()&&self.geometry_pointer(p,pos){return;}
@@ -560,6 +563,7 @@ impl Desk {
         if self.geometry_pointer(p,pos){return;}
         if self.measure_pointer(p,pos){return;}
         if self.retouch_pointer(p,pos){return;}
+        if self.bucket_pointer(p,pos){return;}
         if self.paths_pointer(p,pos){return;}
         if self.input.extra==Some(267){
             if self.view.hit(pos){

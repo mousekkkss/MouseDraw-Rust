@@ -162,4 +162,11 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert len(channels) == 26 and channels[0].depth == 16
     assert unpack(">3H", channels[0].get_data()) == (1, 417, 61234)
     assert unpack(">3H", channels[25].get_data()) == (0, 5555, 65535)
-    print(f"Verified editable fills, shared 16-bit patterns and native styles in {extension}")
+    meta = pattern.tagged_blocks.get_data(Tag.METADATA_SETTING)
+    states = [m.data for m in meta if m.key == b"cmls"][0][b"layerSettings"]
+    assert not states[0][b"Lefx"][b"masterFXSwitch"].value
+    assert float(states[1][b"Lefx"][b"dropShadowMulti"][0][b"Dstn"]) == 8.25
+    gates = states[1][b"blendOptions"][b"Blnd"]
+    assert gates[0][b"Chnl"][0].enum == b"Bl  "
+    assert [int(gates[0][k]) for k in [b"SrcB", b"Srcl", b"SrcW", b"Srcm"]] == [3, 24, 166, 195]
+    print(f"Verified fills, shared 16-bit patterns, styles and layer comp effects in {extension}")
