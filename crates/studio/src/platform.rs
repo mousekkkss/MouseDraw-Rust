@@ -1,0 +1,69 @@
+//! Stable boundary between platform event loops and the native painting desk.
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase { Down, Move, Up, Cancel, Hover, Leave }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source { Pen, Eraser, Mouse, Finger }
+
+/// Physical client pixels. Monotonic microseconds, radians in a y-down view.
+/// Buttons: bit 0 contact/left, bit 1 barrel/right, bit 2 middle, bit 3 secondary barrel.
+#[derive(Debug, Clone, Copy)]
+pub struct Pointer {
+    pub id: u64,
+    pub phase: Phase,
+    pub source: Source,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub tilt_x: f32,
+    pub tilt_y: f32,
+    pub azimuth: f32,
+    pub time_us: u64,
+    pub buttons: u32,
+}
+
+pub enum Event {
+    Pointer(Pointer),
+    /// Position in physical pixels, scroll in logical points.
+    Scroll { x: f32, y: f32, dx: f32, dy: f32 },
+    Ui(egui::Event),
+    Modifiers(egui::Modifiers),
+    Focus(bool),
+    RefreshHz(f32),
+    MemoryPressure,
+    Pause,
+    Resume,
+    Back,
+    /// Path to an imported file. The original is always read-only to the application.
+    Open(PathBuf),
+    /// Result of a Save As dialog. None indicates cancellation.
+    SavePath(Option<PathBuf>),
+    Paste(String),
+    Status(String),
+}
+
+#[derive(Debug)]
+pub enum Request {
+    Open,
+    SaveAs { name: String },
+    /// Android: export an already-written file via SAF. Windows may show its location.
+    Share(PathBuf),
+    Keyboard(bool),
+    Copy(String),
+    Paste,
+    /// Only emitted once the close policy is satisfied.
+    Exit,
+}
+
+// App::new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self
+// unsafe App::attach(&mut self, display: RawDisplayHandle, window: RawWindowHandle,
+//                    width: u32, height: u32, scale: f32) -> Result<(), String>
+// App::resize(&mut self, width: u32, height: u32, scale: f32)
+// App::detach(&mut self)          // before window is destroyed
+// App::event(&mut self, event: Event)
+// App::frame(&mut self) -> Result<Option<std::time::Duration>, String>
+//   None: sleep until the next event. Some(0): request next display frame.
+// App::take_requests(&mut self) -> Vec<Request>
+// All App methods must be called serially on the owning thread.

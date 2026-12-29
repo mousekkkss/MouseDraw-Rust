@@ -1,0 +1,116 @@
+//! Sparse, persistent rows of tiles. A snapshot costs one Arc increment per layer.
+//! No map lookups are needed within a raster span.
+use crate::{Color, Coord};
+use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
+
+pub const SIDE: usize = 128;
+pub const EDGE: u32 = SIDE as u32;
+pub const PIXELS: usize = SIDE*SIDE;
+pub const BYTES: usize = PIXELS * size_of::<Color>();
+pub const CLEAR: Color = [0;4];
+static EMPTY: [Color; SIDE] = [CLEAR; SIDE];
+
+#[derive(Clone)]
+pub struct Tile { pixels: Box<[Color]> }
+impl Default for Tile {
+    fn default() -> Self { Self{pixels: vec![CLEAR;PIXELS].into_boxed_slice()} }
+}
+impl Tile {
+    pub fn pixels(&self)->&[Color] { &self.pixels }
+    pub fn is_empty(&self)->bool { self.pixels.iter().all(|c|*c==CLEAR) }
+    pub fn from_pixels(pixels: Vec<Color>) -> Option<Self> {
+        (pixels.len()==PIXELS).then(||Self{pixels:pixels.into_boxed_slice()})
+    }
+}
+
+type Band = BTreeMap<u32,Arc<Tile>>;
+#[derive(Default,Clone)]
+pub struct Tiles(Arc<BTreeMap<u32,Arc<Band>>>);
+
+pub fn coord(x:u32, y:u32) -> Coord { [x / EDGE, y / EDGE] }
+pub fn offset(x:u32, y:u32) -> usize { ((y%EDGE) * EDGE + x%EDGE) as usize }
+
+impl Tiles {
+    pub fn len(&self) -> usize { self.0.values().map(|b|b.len()).sum() }
+    pub fn is_empty(&self) -> bool { self.0.is_empty() }
+    pub fn same(&self, other:&Self) -> bool { Arc::ptr_eq(&self.0,&other.0) }
+    pub fn tile(&self,[x,y]:Coord) -> Option<&Arc<Tile>> { self.0.get(&y)?.get(&x) }
+    pub fn iter(&self) -> impl Iterator<Item=(Coord,&Arc<Tile>)> + '_ {
+        self.0.iter().flat_map(|(&y,row)|row.iter().map(move |(&x,p)|([x,y],p)))
+    }
+    pub fn set(&mut self,[x,y]:Coord,tile:Option<Arc<Tile>>) {
+        let rows=Arc::make_mut(&mut self.0);
+        if let Some(t)=tile {
+            Arc::make_mut(rows.entry(y).or_default()).insert(x,t);
+        } else if let Some(b)=rows.get_mut(&y) {
+            Arc::make_mut(b).remove(&x);
+            if b.is_empty() { rows.remove(&y); }
+        }
+    }
+    pub fn prune(&mut self,dirty:&BTreeSet<Coord>) {
+        for &key in dirty {
+            if self.tile(key).is_some_and(|p|p.is_empty()) {self.set(key,None);}
+        }
+    }
+    pub fn pixel(&self,x:u32,y:u32)->Color {
+        self.tile(coord(x,y)).map_or(CLEAR,|t|t.pixels[offset(x,y)])
+    }
+    pub fn row(&self,x:u32,y:u32,width:u32) -> &[Color] {
+        let n=span(x,width);
+        let i=offset(x,y);
+        self.tile(coord(x,y)).map_or(&EMPTY[..n], |t|&t.pixels[i..i+n])
+    }
+    pub fn row_mut(&mut self,x:u32,y:u32,width:u32) -> &mut [Color] {
+        let n=span(x,width);
+        let i=offset(x,y);
+        let [cx,cy]=coord(x,y);
+        let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
+        let tile = Arc::make_mut(band).entry(cx).or_default();
+        &mut Arc::make_mut(tile).pixels[i..i+n]
+    }
+    pub fn blit(&mut self,origin:[u32;2],size:[u32;2],pixels:&[Color],width:u32) {
+        let [x,y]=origin;
+        let [w,h]=size;
+        assert!(x<=width && w<=width-x && h.checked_add(y).is_some());
+        assert_eq!(pixels.len(),w as usize*h as usize);
+        for j in 0..h {
+            let mut i=0;
+            while i<w {
+                let n=span(x+i,x+w);
+                let src=(w as usize*j as usize)+i as usize;
+                let part=&pixels[src..src+n];
+                if self.tile(coord(x+i,y+j)).is_some() || part.iter().any(|p|*p!=CLEAR) {
+                    self.row_mut(x+i,y+j,width)[..n].copy_from_slice(part);
+                }
+                i+=n as u32;
+            }
+        }
+    }
+}
+pub fn span(x:u32,width:u32)->usize { (EDGE-x%EDGE).min(width.saturating_sub(x)) as usize }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn snapshots_copy_only_written_tile() {
+        let mut tiles=Tiles::default();
+        tiles.row_mut(2,4,16384)[0]=[123,0,0,0];
+        tiles.row_mut(128,4,16384)[0]=[1;4];
+        let old=tiles.clone();
+        tiles.row_mut(2,4,16384)[0]=CLEAR;
+        assert!(Arc::ptr_eq(old.tile([1,0]).unwrap(),tiles.tile([1,0]).unwrap()));
+        assert_eq!(old.pixel(2,4),[123,0,0,0]);
+        tiles.prune(&BTreeSet::from([[0,0]]));
+        assert_eq!(tiles.len(),1);
+        assert_eq!(old.len(),2);
+    }
+    #[test]
+    fn edge_blit_and_empty() {
+        let mut p=Tiles::default();
+        p.blit([127,127],[2,2],&[CLEAR,CLEAR,[65280,10,11,0],[7;4]],129);
+        assert_eq!(p.len(),2);
+        assert_eq!(p.row(128,128,129),&[[7;4]]);
+        assert_eq!(p.pixel(127,128),[65280,10,11,0]);
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "mousedraw-canvas"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-ink = { path = "../ink" }
+serde = { version = "1", features = ["derive", "rc"] }

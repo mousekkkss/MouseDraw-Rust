@@ -1,0 +1,14 @@
+[package]
+name = "mousedraw-android"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+mousedraw-studio = { path = "../studio" }
+egui = "=0.31.1"
+jni = { version = "=0.21.1", default-features = false }
+raw-window-handle = "0.6"

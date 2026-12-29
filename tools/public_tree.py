@@ -33,6 +33,7 @@ sensitive = re.compile(
     r"(?:[a-z0-9+/]{180,}={0,2})")
 
 issues = []
+paths = []
 for entry in git("ls-files", "-sz").split(b"\0"):
     if not entry:
         continue
@@ -42,16 +43,27 @@ for entry in git("ls-files", "-sz").split(b"\0"):
     if mode not in {"100644", "100755"} or stage != "0" or not approved(path) or private.search(path):
         issues.append((path, "unapproved path / file type"))
         continue
-    if int(git("cat-file", "-s", obj)) > 768 * 1024:
+    paths.append((path, obj))
+with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as reader:
+  for path, obj in paths:
+    reader.stdin.write(obj.encode("ascii") + b"\n")
+    reader.stdin.flush()
+    name, kind, size = reader.stdout.readline().split()
+    if kind != b"blob" or name.decode() != obj or int(size) > 768 * 1024:
         issues.append((path, "oversize"))
-        continue
+        reader.kill()
+        break
+    payload = reader.stdout.read(int(size))
+    if reader.stdout.read(1) != b"\n":
+        raise RuntimeError("incomplete git object")
     try:
-        data = git("cat-file", "blob", obj).decode("utf8")
+        data = payload.decode("utf8")
     except UnicodeDecodeError:
         issues.append((path, "binary file"))
         continue
     if "\0" in data or sensitive.search(data):
         issues.append((path, "possible private or encoded data"))
+  reader.stdin.close()
 for path, reason in issues:
     print(f"Blocked {path} ({reason})", file=sys.stderr)
 if issues:

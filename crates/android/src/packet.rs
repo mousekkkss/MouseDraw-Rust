@@ -1,0 +1,92 @@
+//! Native-endian layout shared with PointerStream. Read fields by value rather
+//! than casting the direct buffer to an aligned Rust struct.
+pub(crate) const STRIDE: usize = 48;
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Sample {
+    pub id: u64,
+    pub time_us: u64,
+    pub phase: u8,
+    pub source: u8,
+    pub buttons: u32,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub tilt_x: f32,
+    pub tilt_y: f32,
+    pub azimuth: f32,
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Option<Sample> {
+    let id = u64::from_ne_bytes(bytes.get(..8)?.try_into().ok()?);
+    let time_us = u64::from_ne_bytes(bytes.get(8..16)?.try_into().ok()?);
+    let mut words = bytes.get(16..STRIDE)?.chunks_exact(4);
+    let mut next = || Some(u32::from_ne_bytes(words.next()?.try_into().ok()?));
+    let flags = next()?;
+    let (phase, source) = (flags as u8, (flags >> 8) as u8);
+    if phase > 5 || source > 3 || flags >> 16 != 0 {
+        return None;
+    }
+    let buttons = next()? & 15;
+    let mut scalar = || {
+        let n = f32::from_bits(next()?);
+        n.is_finite().then_some(n)
+    };
+    Some(Sample {
+        id,
+        time_us,
+        phase,
+        source,
+        buttons,
+        x: scalar()?,
+        y: scalar()?,
+        pressure: scalar()?.clamp(0.0, 1.0),
+        tilt_x: scalar()?,
+        tilt_y: scalar()?,
+        azimuth: scalar()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(time: u64, flags: u32, pressure: f32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend((u64::MAX - 2).to_ne_bytes());
+        bytes.extend(time.to_ne_bytes());
+        bytes.extend(flags.to_ne_bytes());
+        bytes.extend(11u32.to_ne_bytes());
+        for v in [-2.5_f32, 0.125, pressure, -0.5, 0.25, 1.4] {
+            bytes.extend(v.to_ne_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn preserves_subpixels_timestamps_and_same_time_samples() {
+        let bytes = [record(1 << 43, 0, 1.2), record(1 << 43, 1, 0.25), record((1 << 43) + 37, 2, 0.0)].concat();
+        let samples: Vec<_> = bytes.chunks_exact(STRIDE).map(|r| decode(r).unwrap()).collect();
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples[0].id, u64::MAX - 2);
+        assert_eq!(samples[0].x, -2.5);
+        assert_eq!(samples[0].pressure, 1.0);
+        assert_eq!(samples[1].pressure, 0.25);
+        assert_eq!(samples[1].buttons, 11);
+        assert_eq!(samples[2].pressure, 0.0);
+        assert_eq!(samples[2].time_us - samples[0].time_us, 37);
+    }
+
+    #[test]
+    fn invalid_or_incomplete_samples_are_never_reinterpreted() {
+        for record in [record(0, 6, 0.5), record(0, 4 << 8, 0.5), record(0, 1, f32::NAN)] {
+            assert!(decode(&record).is_none());
+        }
+        let valid = record(100, 3 << 8 | 3, 0.0);
+        for len in 0..STRIDE {
+            assert!(decode(&valid[..len]).is_none());
+        }
+        let cancelled = decode(&valid).unwrap();
+        assert_eq!((cancelled.phase, cancelled.source), (3, 3));
+    }
+}

@@ -34,3 +34,38 @@ jobs:
           rustup show active-toolchain
           rustc -Vv
           cargo -V
+  core:
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      XDG_RUNTIME_DIR: /tmp/mousedraw-runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: linux-1.96-dev-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: linux-1.96-dev-
+      - name: Resolve workspace
+        run: |
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          cargo metadata --format-version=1 > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          retention-days: 1
+      - name: Input and canonical pixels
+        run: cargo test --locked -p mousedraw-ink -p mousedraw-canvas
+      - name: Cross-platform tests
+        run: cargo test --locked --workspace --exclude mousedraw-ink --exclude mousedraw-canvas
+      - name: Report lints
+        run: cargo clippy --locked --workspace --all-targets

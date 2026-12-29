@@ -1,0 +1,28 @@
+[package]
+name = "mousedraw-windows"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "MouseDraw-Rust"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+mousedraw-studio = { path = "../studio" }
+egui = "=0.31.1"
+winit = { version = "=0.30.12", default-features = false, features = ["rwh_06"] }
+raw-window-handle = "0.6"
+arboard = { version = "=3.6.1", default-features = false }
+rfd = { version = "=0.15.4", default-features = false }
+windows-sys = { version = "=0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_Input_Touch",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
