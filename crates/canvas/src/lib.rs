@@ -8,7 +8,7 @@ pub mod tiles;
 mod tree;
 pub use blend::{Blend, blend, blend_at, interpolate, mul};
 pub use composite::{flatten_tile, sample};
-pub use history::{Change, Editor, HistoryId, StrokeSpec};
+pub use history::{Change, Editor, HistoryId, StrokeSpec,Suspended};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
 pub use selection::{Selection,SelectionToken};
 use serde::{Deserialize, Serialize};

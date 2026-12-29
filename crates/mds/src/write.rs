@@ -1,0 +1,385 @@
+//! Incremental capture. Only immutable pages that have lost their weak
+//! identity are hashed. The digest ledger is updated *after* successful
+//! publication, so cancelling a job can never publish a dangling address.
+use crate::{
+    AssetState,Axis,Cache,Context,Document,PlaneState,Result,Stats,Version,
+    block::*,directory::*,io,store::space,thumbnail,tick,
+};
+use mousedraw_canvas::{Selection,Tiles};
+use std::{
+    collections::{BTreeMap,HashMap},io::{Cursor,Read,Seek,SeekFrom,Write},
+    path::Path,sync::Arc,time::{SystemTime,UNIX_EPOCH},
+};
+
+pub(crate) fn version(generation:u64,revision:u64)->Version {
+    let unix_ms=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    Version {generation,revision,unix_ms}
+}
+
+pub(crate) struct Staged {
+    pub head:Head,
+    pub cache:Cache,
+    pub stats:Stats,
+    fresh:HashMap<Hash,Block>,
+}
+
+impl Staged {
+    pub fn verify(&self,input:&mut (impl Read+Seek),shift:u64,ctx:&Context)->Result<()> {
+        let mut blocks:Vec<_>=self.fresh.values().copied().collect();
+        blocks.sort_unstable_by_key(|b|b.at);
+        for (index,block) in blocks.into_iter().enumerate() {
+            tick(ctx,index)?;
+            block.read_shifted(input,shift)?;
+        }
+        Ok(())
+    }
+
+    pub fn publish(&mut self) {
+        let mut ledger=self.cache.ledger.lock().unwrap_or_else(|e|e.into_inner());
+        // A long-running session should not retain every historical edit
+        // in RAM. Eviction costs only a potential extra encode.
+        if ledger.len().saturating_add(self.fresh.len())>1_048_576 {ledger.clear();}
+        ledger.extend(self.fresh.drain().filter(|(_,b)|b.kind!=ROOT));
+    }
+}
+
+pub(crate) enum Cover {Generate,Skip}
+
+pub(crate) struct Capture<'a> {
+    pub version:Version,
+    pub previous:Option<Head>,
+    pub prior:Option<&'a Cache>,
+    pub at:u64,
+    pub cover:Cover,
+    pub disk:Option<&'a Path>,
+}
+
+struct Writer<'a,W> {
+    out:&'a mut W,
+    next:u64,
+    disk:Option<&'a Path>,
+    checked:u64,
+    prior:Option<&'a Cache>,
+    cache:Cache,
+    pending:HashMap<Hash,Block>,
+    stats:Stats,
+    ctx:&'a Context,
+    encoder:snap::raw::Encoder,
+    packed:Vec<u8>,
+    visited:usize,
+}
+
+impl<W:Write> Writer<'_,W> {
+    fn pulse(&mut self)->Result<()> {
+        self.visited+=1;
+        tick(self.ctx,self.visited)
+    }
+
+    fn put(&mut self,kind:u8,bytes:&[u8])->Result<Block> {
+        let key=digest(kind,bytes);
+        if let Some(&block)=self.pending.get(&key) {
+            self.stats.deduplicated_blocks+=1;
+            return Ok(block);
+        }
+        if let Some(&block)=self.cache.ledger.lock().unwrap_or_else(|e|e.into_inner()).get(&key) {
+            self.stats.reused_blocks+=1;
+            return Ok(block);
+        }
+        let unit=match kind {RGBA=>8,ALPHA=>2,_=>0};
+        let (codec,payload)=if unit!=0 && bytes.chunks_exact(unit).all(|b|b==&bytes[..unit]) {
+            (2,&bytes[..unit])
+        } else if kind==THUMB {
+            (0,bytes)
+        } else {
+            self.packed.resize(snap::raw::max_compress_len(bytes.len()),0);
+            let n=self.encoder.compress(bytes,&mut self.packed).map_err(|_|"工程分块压缩失败")?;
+            if n<bytes.len() {(1,&self.packed[..n])}else{(0,bytes)}
+        };
+        let block=Block {
+            at:self.next,stored:payload.len() as u32,raw:bytes.len() as u32,
+            codec,kind,digest:key,
+        };
+        block.check(kind,u64::MAX)?;
+        if let Some(dir)=self.disk && block.end()?>self.checked {
+            space(dir,u64::from(block.stored))?;
+            self.checked=block.end()?.saturating_add(4<<20);
+        }
+        self.out.write_all(payload).map_err(io)?;
+        self.pending.insert(key,block);
+        self.next=block.end()?;
+        self.stats.written_bytes+=u64::from(block.stored);
+        self.stats.encoded_blocks+=1;
+        self.stats.encoded_tiles+=u64::from(matches!(kind,RGBA|ALPHA));
+        Ok(block)
+    }
+
+    fn index(&mut self,data:&[u8])->Result<Plane> {
+        Ok(Plane {index:if data.is_empty(){None}else{Some(self.put(INDEX,data)?)}})
+    }
+
+    fn tiles(&mut self,key:Axis,tiles:&Tiles)->Result<Plane> {
+        let prior=self.prior.and_then(|c|c.planes.get(&key)).cloned();
+        if let Some(state)=&prior && state.token.matches(tiles) {
+            self.stats.shared_planes+=1;
+            self.stats.shared_tiles+=state.pages.len() as u64;
+            self.stats.reused_blocks+=state.pages.len() as u64+u64::from(state.plane.index.is_some());
+            self.cache.planes.insert(key,state.clone());
+            return Ok(state.plane);
+        }
+        let mut index=Vec::with_capacity(tiles.len()*ENTRY);
+        let mut pages=BTreeMap::new();
+        for (coord,tile) in tiles.iter() {
+            self.pulse()?;
+            let old=prior.as_ref().and_then(|p|p.pages.get(&coord));
+            let block=if let Some((token,block))=old && token.as_ptr()==Arc::as_ptr(tile) {
+                self.stats.shared_tiles+=1;
+                self.stats.reused_blocks+=1;
+                *block
+            } else {
+                #[cfg(target_endian="little")]
+                let bytes=bytemuck::cast_slice(tile.pixels());
+                #[cfg(target_endian="big")]
+                let bytes=&tile.pixels().iter().flatten().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();
+                self.put(RGBA,bytes)?
+            };
+            record(&mut index,coord,block);
+            pages.insert(coord,(Arc::downgrade(tile),block));
+        }
+        let plane=self.index(&index)?;
+        self.cache.planes.insert(key,Arc::new(PlaneState {token:tiles.token(),plane,pages}));
+        Ok(plane)
+    }
+
+    fn selection(&mut self,selection:&Selection)->Result<A16> {
+        let plane=if let Some((token,plane))=self.prior.and_then(|c|c.selection.as_ref())
+            && token.matches(selection) {
+            self.stats.shared_planes+=1;
+            self.stats.shared_tiles+=plane.count() as u64;
+            self.stats.reused_blocks+=plane.count() as u64+u64::from(plane.index.is_some());
+            *plane
+        } else {
+            // Selection::iter sorts by coordinate tuple (x,y). Plane
+            // records on disk are canonical row-major (y,x).
+            let mut pages:Vec<_>=selection.iter().collect();
+            pages.sort_unstable_by_key(|(p,_)|[p[1],p[0]]);
+            let mut index=Vec::with_capacity(pages.len()*ENTRY);
+            for (coord,values) in pages {
+                self.pulse()?;
+                #[cfg(target_endian="little")]
+                let bytes=bytemuck::cast_slice(values);
+                #[cfg(target_endian="big")]
+                let bytes=&values.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();
+                record(&mut index,coord,self.put(ALPHA,bytes)?);
+            }
+            self.index(&index)?
+        };
+        self.cache.selection=Some((selection.token(),plane));
+        Ok(A16 {plane,base:selection.base()})
+    }
+
+    fn asset(&mut self,key:&str,bytes:&Arc<[u8]>)->Result<Asset> {
+        if let Some(state)=self.prior.and_then(|c|c.assets.get(key))
+            && std::ptr::eq(state.token.as_ptr(),Arc::as_ptr(bytes)) {
+            self.stats.reused_blocks+=state.parts.parts.len() as u64;
+            self.stats.shared_assets+=1;
+            self.cache.assets.insert(key.to_owned(),state.clone());
+            return Ok(state.parts.clone());
+        }
+        if bytes.len().div_ceil(PART)>4096 {return Err("单个附件超过 4 GiB".into());}
+        let mut parts=Vec::with_capacity(bytes.len().div_ceil(PART));
+        for part in bytes.chunks(PART) {
+            self.pulse()?;
+            parts.push(self.put(BLOB,part)?);
+        }
+        let asset=Asset {parts};
+        self.cache.assets.insert(key.to_owned(),Arc::new(AssetState {
+            token:Arc::downgrade(bytes),parts:asset.clone(),
+        }));
+        Ok(asset)
+    }
+}
+
+pub(crate) fn stage(
+    output:&mut impl Write,doc:&Document,capture:Capture<'_>,ctx:&Context,
+)->Result<Staged> {
+    ctx.checkpoint()?;
+    doc.validate()?;
+    let Capture {version,previous,prior,at,cover,disk}=capture;
+    let mut w=Writer {
+        out:output,next:at,checked:at,disk,prior,ctx,cache:Cache {
+            ledger:prior.map(|c|c.ledger.clone()).unwrap_or_default(),..Default::default()
+        },
+        pending:HashMap::new(),stats:Stats::default(),encoder:snap::raw::Encoder::new(),
+        packed:Vec::new(),visited:0,
+    };
+    let mut layers=Vec::with_capacity(doc.layers.len());
+    for l in &doc.layers {
+        w.pulse()?;
+        let pixels=w.tiles(Axis::Pixels(l.id),&l.pixels)?;
+        let mask=l.mask.as_ref().map(|m|w.tiles(Axis::Mask(l.id),m)).transpose()?;
+        layers.push(LayerInfo::capture(l,pixels,mask));
+    }
+    let mut planes=BTreeMap::new();
+    for (key,tiles) in &doc.planes {
+        planes.insert(key.clone(),w.tiles(Axis::Extra(key.clone()),tiles)?);
+    }
+    let selection=doc.selection.as_ref().map(|s|w.selection(s)).transpose()?;
+    let mut assets=BTreeMap::new();
+    for (key,data) in &doc.assets {assets.insert(key.clone(),w.asset(key,data)?);}
+    let png=match cover {
+        Cover::Generate=>thumbnail::render(doc,ctx)?,
+        Cover::Skip=>None,
+    };
+    let preview=png.as_deref().map(|bytes|w.put(THUMB,bytes)).transpose()?;
+    let manifest=Manifest {
+        version,previous:previous.map(|p|p.root),preview,size:doc.dimensions(),
+        dpi:doc.dpi,depth:doc.depth,paper:doc.paper,active:doc.active,edit_mask:doc.edit_mask,
+        layers,selection,planes,assets,metadata:doc.metadata.clone(),
+    };
+    manifest.check(w.next)?;
+    let bytes=serde_json::to_vec(&manifest).map_err(|_|"无法编码工程目录")?;
+    if bytes.len()>MAX_ROOT {return Err("工程目录超过 16 MiB，请减少扩展描述或附件数量".into());}
+    let root=w.put(ROOT,&bytes)?;
+    let head=Head {root,version,preview,slot:previous.map_or(0,|h|1-h.slot)};
+    ctx.checkpoint()?;
+    Ok(Staged {head,cache:w.cache,stats:w.stats,fresh:w.pending})
+}
+
+/// A self-contained, single-version copy for Android document providers or
+/// transport. Use save() for files so large projects need no output buffer.
+pub fn encode(doc:&Document,revision:u64,ctx:&Context)->Result<Vec<u8>> {
+    let mut output=Cursor::new(Vec::new());
+    output.seek(SeekFrom::Start(START)).map_err(io)?;
+    let staged=stage(&mut output,doc,Capture {
+        version:version(1,revision),previous:None,prior:None,
+        at:START,cover:Cover::Generate,disk:None,
+    },ctx)?;
+    staged.head.write(&mut output)?;
+    Head {slot:1,..staged.head}.write(&mut output)?;
+    Ok(output.into_inner())
+}
+
+// Compaction streams one sparse plane directory and one pixel block at a
+// time. No historical Document or full-size image is decoded into memory.
+#[derive(Default)]
+pub(crate) struct Repack {
+    pub head:Option<Head>,
+    pub cache:Cache,
+    pub stats:Stats,
+    mapped:HashMap<Block,Block>,
+}
+
+impl<W:Write> Writer<'_,W> {
+    fn relocate(
+        &mut self,source:&mut (impl Read+Seek),old:Block,mapped:&mut HashMap<Block,Block>,
+    )->Result<Block> {
+        self.pulse()?;
+        if let Some(&new)=mapped.get(&old) {
+            self.stats.reused_blocks+=1;
+            return Ok(new);
+        }
+        if mapped.len()>=1_048_576 {return Err("整理所需的分块索引超过预算，请减少保留版本数".into());}
+        let bytes=old.read(source)?;
+        if old.kind==THUMB {thumbnail::validate(&bytes)?;}
+        let new=self.put(old.kind,&bytes)?;
+        mapped.insert(old,new);
+        Ok(new)
+    }
+    fn move_plane(
+        &mut self,source:&mut (impl Read+Seek),plane:&mut Plane,grid:[u32;2],kind:u8,
+        mapped:&mut HashMap<Block,Block>,
+    )->Result<()> {
+        let Some(old)=plane.index else {return Ok(());};
+        let entries=plane.entries(source,grid,kind)?;
+        if let Some(&new)=mapped.get(&old) {
+            self.stats.reused_blocks+=entries.len() as u64+1;
+            plane.index=Some(new);
+            return Ok(());
+        }
+        let mut bytes=Vec::with_capacity(old.raw as usize);
+        for (coord,block) in entries {
+            record(&mut bytes,coord,self.relocate(source,block,mapped)?);
+        }
+        let new=self.put(INDEX,&bytes)?;
+        mapped.insert(old,new);
+        plane.index=Some(new);
+        Ok(())
+    }
+}
+
+impl Repack {
+    pub fn push(
+        &mut self,source:&mut (impl Read+Seek),mut body:Manifest,
+        output:&mut std::fs::File,dir:&Path,ctx:&Context,
+    )->Result<()> {
+        let at=self.head.map_or(Ok(START),|head|head.root.end())?;
+        output.seek(SeekFrom::Start(at)).map_err(io)?;
+        let mut writer=Writer {
+            out:&mut *output,next:at,checked:at,disk:Some(dir),prior:None,ctx,
+            cache:Cache {ledger:self.cache.ledger.clone(),..Default::default()},
+            pending:HashMap::new(),stats:self.stats,encoder:snap::raw::Encoder::new(),
+            packed:Vec::new(),visited:0,
+        };
+        let grid=body.grid();
+        for layer in &mut body.layers {
+            writer.move_plane(source,&mut layer.pixels,grid,RGBA,&mut self.mapped)?;
+            if let Some(mask)=&mut layer.mask {writer.move_plane(source,mask,grid,RGBA,&mut self.mapped)?;}
+        }
+        for plane in body.planes.values_mut() {
+            writer.move_plane(source,plane,grid,RGBA,&mut self.mapped)?;
+        }
+        if let Some(s)=&mut body.selection {
+            writer.move_plane(source,&mut s.plane,grid,ALPHA,&mut self.mapped)?;
+        }
+        for asset in body.assets.values_mut() {
+            for block in &mut asset.parts {*block=writer.relocate(source,*block,&mut self.mapped)?;}
+        }
+        if let Some(cover)=body.preview {body.preview=Some(writer.relocate(source,cover,&mut self.mapped)?);}
+        body.previous=self.head.map(|h|h.root);
+        body.check(writer.next)?;
+        let bytes=serde_json::to_vec(&body).map_err(|_|"无法整理工程目录")?;
+        if bytes.len()>MAX_ROOT {return Err("整理后的目录超过格式上限".into());}
+        let root=writer.put(ROOT,&bytes)?;
+        let head=Head {
+            root,version:body.version,preview:body.preview,slot:self.head.map_or(0,|h|1-h.slot),
+        };
+        let mut staged=Staged {head,cache:writer.cache,stats:writer.stats,fresh:writer.pending};
+        staged.verify(output,0,ctx)?;
+        staged.publish();
+        head.write(output)?;
+        if self.head.is_none() {Head {slot:1,..head}.write(output)?;}
+        self.stats=staged.stats;
+        self.stats.written_bytes+=if self.head.is_none() {START}else{SLOT as u64};
+        self.head=Some(head);
+        Ok(())
+    }
+
+    /// Preserve weak COW identities across a successful file replacement.
+    pub fn rebind(&mut self,source:&Cache)->Result<()> {
+        let mapped=&self.mapped;
+        let translate=|block:&Block|mapped.get(block).copied().ok_or(crate::INVALID);
+        let plane=|p:Plane|->Result<Plane> {
+            Ok(Plane {index:p.index.as_ref().map(translate).transpose()?})
+        };
+        for (axis,old) in &source.planes {
+            let mut pages=BTreeMap::new();
+            for (coord,(token,block)) in &old.pages {
+                pages.insert(*coord,(token.clone(),translate(block)?));
+            }
+            self.cache.planes.insert(axis.clone(),Arc::new(PlaneState {
+                token:old.token.clone(),plane:plane(old.plane)?,pages,
+            }));
+        }
+        for (key,old) in &source.assets {
+            let mut parts=Vec::new();
+            for block in &old.parts.parts {parts.push(translate(block)?);}
+            self.cache.assets.insert(key.clone(),Arc::new(AssetState {
+                token:old.token.clone(),parts:Asset {parts},
+            }));
+        }
+        if let Some((token,p))=&source.selection {
+            self.cache.selection=Some((token.clone(),plane(*p)?));
+        }
+        Ok(())
+    }
+}

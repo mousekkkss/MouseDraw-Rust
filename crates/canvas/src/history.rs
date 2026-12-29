@@ -124,6 +124,16 @@ pub struct Editor {
     steps: usize,
     used: usize,
 }
+/// History and saved-revision identity preserved while a document is on disk.
+/// This value can be created only from a quiescent editor with parked entries.
+pub struct Suspended(Editor);
+impl Suspended {
+    pub fn resume(mut self,doc:Document)->Editor {
+        self.0.doc=doc;
+        self.0.change=Change::All;
+        self.0
+    }
+}
 struct Target<'a> {
     pixels: &'a mut Tiles,
     mask_row: Option<&'a [Color; tiles::SIDE]>,
@@ -209,6 +219,17 @@ impl Editor {
     }
     pub fn revision(&self) -> u64 {
         self.state
+    }
+    pub fn mark_dirty(&mut self) { self.saved=None; }
+    pub fn committed_unsaved(&self)->bool {self.saved!=Some(self.state)}
+    pub fn suspendable(&self)->bool{
+        !self.drawing() && self.undo.iter().chain(&self.redo).all(|e|e.doc.is_none())
+    }
+    /// The caller retains an independently verified snapshot to supply on resume.
+    pub fn suspend(mut self)->Result<Suspended,Self>{
+        if !self.suspendable(){return Err(self);}
+        self.doc=Document::new(1,1,self.doc.depth).unwrap();
+        Ok(Suspended(self))
     }
     pub fn drawing(&self) -> bool {
         self.live.is_some()

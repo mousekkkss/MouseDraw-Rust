@@ -1,0 +1,182 @@
+//! All numbers are little endian. No platform-sized value crosses the wire.
+//! Slots are sector-separated, independently hashed commit pointers. They
+//! are the only bytes ever overwritten by an incremental save.
+use crate::{DAMAGED,INVALID,Result,Version,io};
+use mousedraw_canvas::{PIXELS,tiles};
+use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
+use std::io::{Read,Seek,SeekFrom,Write};
+
+pub const MAGIC:&[u8;8]=b"MDS\x1a0002";
+pub(crate) const STRIDE:u64=4096;
+pub(crate) const START:u64=2*STRIDE;
+pub(crate) const SLOT:usize=256;
+pub(crate) const BLOCK:usize=52;
+pub(crate) const ENTRY:usize=4+BLOCK;
+pub(crate) const MAX_ROOT:usize=16<<20;
+pub(crate) const PART:usize=1<<20;
+pub(crate) const THUMB_LIMIT:usize=2<<20;
+pub(crate) const RGBA:u8=1;
+pub(crate) const ALPHA:u8=2;
+pub(crate) const INDEX:u8=3;
+pub(crate) const BLOB:u8=4;
+pub(crate) const THUMB:u8=5;
+pub(crate) const ROOT:u8=6;
+pub(crate) type Hash=[u8;32];
+
+pub(crate) fn digest(kind:u8,raw:&[u8])->Hash {
+    Sha256::new().chain_update([kind]).chain_update(raw).finalize().into()
+}
+
+#[derive(Serialize,Deserialize,Clone,Copy,Debug,PartialEq,Eq,Hash)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Block {
+    pub at:u64,
+    pub stored:u32,
+    pub raw:u32,
+    pub codec:u8,
+    pub kind:u8,
+    pub digest:Hash,
+}
+
+fn u32_at(b:&[u8])->u32 {u32::from_le_bytes(b[..4].try_into().unwrap())}
+fn u64_at(b:&[u8])->u64 {u64::from_le_bytes(b[..8].try_into().unwrap())}
+
+impl Block {
+    pub fn wire(self)->[u8;BLOCK] {
+        let mut out=[0;BLOCK];
+        out[..8].copy_from_slice(&self.at.to_le_bytes());
+        out[8..12].copy_from_slice(&self.stored.to_le_bytes());
+        out[12..16].copy_from_slice(&self.raw.to_le_bytes());
+        out[16]=self.codec;
+        out[17]=self.kind;
+        out[20..].copy_from_slice(&self.digest);
+        out
+    }
+    pub fn parse(b:&[u8])->Result<Self> {
+        if b.len()!=BLOCK || b[18..20]!=[0;2] {return Err(INVALID.into());}
+        Ok(Self {
+            at:u64_at(b),stored:u32_at(&b[8..]),raw:u32_at(&b[12..]),
+            codec:b[16],kind:b[17],digest:b[20..].try_into().unwrap(),
+        })
+    }
+    pub fn end(self)->Result<u64> {
+        self.at.checked_add(u64::from(self.stored)).ok_or_else(||INVALID.into())
+    }
+    /// A descendant must lie strictly before the index that names it.
+    /// This prevents cycles and references into an uncommitted append.
+    pub fn check(self,expected:u8,upper:u64)->Result<()> {
+        let n=self.raw as usize;
+        let length=match expected {
+            RGBA=>n==tiles::BYTES,
+            ALPHA=>n==PIXELS*2,
+            INDEX=>n<=512*512*ENTRY && n.is_multiple_of(ENTRY),
+            BLOB=>n<=PART,
+            THUMB=>n<=THUMB_LIMIT,
+            ROOT=>n<=MAX_ROOT,
+            _=>false,
+        };
+        let codec=match self.codec {
+            0=>self.stored==self.raw,
+            1=>self.stored<self.raw,
+            2=>matches!((self.kind,self.stored),(RGBA,8)|(ALPHA,2)),
+            _=>false,
+        };
+        if !length || !codec || self.kind!=expected || n==0 || self.stored==0
+            || self.at<START || self.end()?>upper {return Err(INVALID.into());}
+        Ok(())
+    }
+
+    pub fn read(self,input:&mut (impl Read+Seek))->Result<Vec<u8>> {
+        self.read_shifted(input,0)
+    }
+
+    pub fn read_shifted(self,input:&mut (impl Read+Seek),origin:u64)->Result<Vec<u8>> {
+        self.check(self.kind,u64::MAX)?;
+        let position=self.at.checked_sub(origin).ok_or(INVALID)?;
+        input.seek(SeekFrom::Start(position)).map_err(io)?;
+        let mut bytes=vec![0;self.stored as usize];
+        input.read_exact(&mut bytes).map_err(|_|DAMAGED.to_string())?;
+        let raw=match self.codec {
+            0=>bytes,
+            1=>{
+                let n=self.raw as usize;
+                if snap::raw::decompress_len(&bytes).map_err(|_|DAMAGED)?!=n {
+                    return Err(DAMAGED.into());
+                }
+                let mut raw=vec![0;n];
+                let actual=snap::raw::Decoder::new().decompress(&bytes,&mut raw).map_err(|_|DAMAGED)?;
+                if actual!=n {return Err(DAMAGED.into());}
+                raw
+            }
+            2=>bytes.repeat(self.raw as usize/bytes.len()),
+            _=>return Err(INVALID.into()),
+        };
+        if digest(self.kind,&raw)!=self.digest {return Err(DAMAGED.into());}
+        Ok(raw)
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct Head {
+    pub version:Version,
+    pub root:Block,
+    pub preview:Option<Block>,
+    pub slot:u8,
+}
+
+impl Head {
+    pub fn wire(self)->[u8;SLOT] {
+        let mut bytes=[0;SLOT];
+        bytes[..8].copy_from_slice(MAGIC);
+        bytes[8..16].copy_from_slice(&self.version.generation.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.version.revision.to_le_bytes());
+        bytes[24..32].copy_from_slice(&self.version.unix_ms.to_le_bytes());
+        bytes[32..84].copy_from_slice(&self.root.wire());
+        if let Some(cover)=self.preview {bytes[84..136].copy_from_slice(&cover.wire());}
+        let checksum=Sha256::digest(&bytes[..224]);
+        bytes[224..].copy_from_slice(&checksum);
+        bytes
+    }
+    pub fn write(self,output:&mut (impl Write+Seek))->Result<()> {
+        output.seek(SeekFrom::Start(u64::from(self.slot)*STRIDE)).map_err(io)?;
+        output.write_all(&self.wire()).map_err(io)
+    }
+    fn parse(bytes:&[u8;SLOT],slot:u8,len:u64)->Result<Self> {
+        if &bytes[..8]!=MAGIC || bytes[136..224].iter().any(|&b|b!=0)
+            || Sha256::digest(&bytes[..224])[..]!=bytes[224..] {return Err(DAMAGED.into());}
+        let version=Version {
+            generation:u64_at(&bytes[8..]),revision:u64_at(&bytes[16..]),unix_ms:u64_at(&bytes[24..]),
+        };
+        if version.generation==0 {return Err(INVALID.into());}
+        let root=Block::parse(&bytes[32..84])?;
+        root.check(ROOT,len)?;
+        let preview=if bytes[84..136].iter().all(|b|*b==0) {None}
+        else {
+            let cover=Block::parse(&bytes[84..136])?;
+            cover.check(THUMB,root.at)?;
+            Some(cover)
+        };
+        Ok(Self {slot,version,root,preview})
+    }
+
+    pub fn candidates(input:&mut (impl Read+Seek))->Result<Vec<Self>> {
+        let len=input.seek(SeekFrom::End(0)).map_err(io)?;
+        if len<START {return Err(DAMAGED.into());}
+        let mut heads=Vec::with_capacity(2);
+        for slot in 0..2 {
+            input.seek(SeekFrom::Start(u64::from(slot)*STRIDE)).map_err(io)?;
+            let mut bytes=[0;SLOT];
+            input.read_exact(&mut bytes).map_err(io)?;
+            if let Ok(head)=Self::parse(&bytes,slot,len) {heads.push(head);}
+        }
+        heads.sort_by_key(|h|std::cmp::Reverse(h.version.generation));
+        if heads.len()==2 && heads[0].version.generation==heads[1].version.generation &&
+            heads[0].root!=heads[1].root {return Err(INVALID.into());}
+        if heads.is_empty() {return Err("没有可验证的 MDS 2 提交记录".into());}
+        Ok(heads)
+    }
+    pub fn read(input:&mut (impl Read+Seek))->Result<Self> {
+        Ok(Self::candidates(input)?[0])
+    }
+}

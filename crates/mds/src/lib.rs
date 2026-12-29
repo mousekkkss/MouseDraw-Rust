@@ -1,0 +1,169 @@
+//! MouseDraw MDS 2. The durable unit is a manifest plus immutable data blocks.
+//! A save freezes an existing copy-on-write Document. Call these blocking APIs
+//! from a workset job, never from the drawing or input thread.
+//!
+//! A Stamp represents the file version observed by one successful load or
+//! commit. Always use the returned Stamp for the *next* write, even after
+//! the user draws again or undoes a change during that save. Mark the editor
+//! clean only if its document identity and state still match the request.
+
+#![forbid(unsafe_code)]
+
+mod block;
+mod directory;
+mod write;
+mod read;
+mod store;
+mod thumbnail;
+
+pub use read::{Reader,Summary,decode,decode_with_limit};
+pub use store::{checkpoint,compact,history,load,load_version,load_version_with_limit,load_with_limit,preview,recover,
+                recover_with_limit,save,stamp};
+pub use write::encode;
+pub use block::MAGIC;
+
+use mousedraw_canvas::{Coord,Document,Tile,tiles::TilesToken};
+use mousedraw_workset::Context;
+use serde::{Deserialize,Serialize};
+use std::{
+    collections::{BTreeMap,HashMap},
+    fmt,
+    sync::{Arc,Mutex,Weak},
+    time::SystemTime,
+};
+use block::{Block,Head,Hash};
+use directory::{Asset,Plane};
+
+type Result<T> = std::result::Result<T,String>;
+const LIMIT:usize=8usize.saturating_mul(1<<30);
+const BUDGET:&str="工程解码超过当前内存预算，请提高内存上限或按图层读取。原文件未修改";
+const CONFLICT:&str="文件已被替换、修改或另一个保存任务抢先完成。请重新打开或另存为新文件";
+const INVALID:&str="MDS 2 工程目录或块引用无效";
+const DAMAGED:&str="MDS 2 数据块损坏或截断";
+const DISK:&str="磁盘可用空间不足，已停止写入。请清理空间或另存到其他磁盘";
+const BUSY:&str="工程正在被其他任务写入，请稍后重试";
+
+#[derive(Clone,Copy,Debug,Eq,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Version {
+    /// Strictly increasing per file. This is independent of undo state.
+    pub generation:u64,
+    /// Opaque editor state number supplied by the caller.
+    pub revision:u64,
+    pub unix_ms:u64,
+}
+
+#[derive(Debug,Default,Clone,Copy,PartialEq,Eq)]
+pub struct Stats {
+    /// New bytes sent to the destination, including commit records.
+    /// Temporary staging, filesystem metadata and hardware overhead excluded.
+    pub written_bytes:u64,
+    pub encoded_blocks:u64,
+    pub reused_blocks:u64,
+    pub deduplicated_blocks:u64,
+    pub shared_tiles:u64,
+    pub encoded_tiles:u64,
+    pub shared_planes:u64,
+    pub shared_assets:u64,
+}
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct FileInfo {
+    len:u64,
+    modified:SystemTime,
+    created:Option<SystemTime>,
+    #[cfg(unix)]
+    inode:(u64,u64),
+}
+
+#[derive(Clone)]
+pub struct Stamp {
+    pub revision:u64,
+    pub generation:u64,
+    head:Head,
+    file:FileInfo,
+    cache:Option<Arc<Cache>>,
+}
+
+impl Stamp {
+    pub fn len(&self)->u64 {self.file.len}
+    pub fn is_empty(&self)->bool {self.file.len==0}
+    pub fn digest(&self)->[u8;32] {self.head.root.digest}
+
+    fn from_head(head:Head,file:FileInfo,cache:Option<Cache>)->Self {
+        Self {
+            revision:head.version.revision,generation:head.version.generation,
+            head,file,cache:cache.map(Arc::new),
+        }
+    }
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self,other:&Self)->bool {
+        self.head==other.head && self.file==other.file
+            && self.revision==other.revision && self.generation==other.generation
+    }
+}
+impl Eq for Stamp {}
+impl fmt::Debug for Stamp {
+    fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result {
+        f.debug_struct("Stamp").field("generation",&self.generation)
+            .field("revision",&self.revision).field("bytes",&self.file.len).finish()
+    }
+}
+
+#[derive(Clone,Debug)]
+pub struct Saved {
+    pub stamp:Stamp,
+    pub stats:Stats,
+}
+
+/// A separate, unsaved document. No write capability to the original is
+/// returned. Display warnings before the user chooses a fresh destination.
+pub struct Recovery {
+    pub doc:Document,
+    pub warnings:Vec<String>,
+}
+
+#[derive(PartialEq,Eq,PartialOrd,Ord,Clone,Debug)]
+enum Axis {
+    Pixels(u64),
+    Mask(u64),
+    Extra(String),
+}
+
+struct PlaneState {
+    token:TilesToken,
+    plane:Plane,
+    pages:BTreeMap<Coord,(Weak<Tile>,Block)>,
+}
+
+struct AssetState {
+    token:Weak<[u8]>,
+    parts:Asset,
+}
+
+// Sharing these maps never retains a previous document's pixel or asset
+// payloads. Never publish an entry into the shared ledger before commit.
+type Ledger=Arc<Mutex<HashMap<Hash,Block>>>;
+
+#[derive(Default)]
+struct Cache {
+    ledger:Ledger,
+    planes:BTreeMap<Axis,Arc<PlaneState>>,
+    assets:BTreeMap<String,Arc<AssetState>>,
+    selection:Option<(mousedraw_canvas::SelectionToken,Plane)>,
+}
+
+fn tick(ctx:&Context,n:usize)->Result<()> {
+    if n.is_multiple_of(32) || ctx.cancelled() {ctx.checkpoint()?;}
+    Ok(())
+}
+
+fn io(e:std::io::Error)->String {
+    if e.kind()==std::io::ErrorKind::StorageFull {DISK.into()}
+    else {format!("MDS 2 文件读写失败（{e}）")}
+}
+
+#[cfg(test)]
+mod tests;

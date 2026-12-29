@@ -1,0 +1,18 @@
+[package]
+name = "mousedraw-mds"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-workset = { path = "../workset" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+sha2 = "0.10"
+snap = "1"
+bytemuck = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"
+same-file = "1"
+fs2 = "0.4"
