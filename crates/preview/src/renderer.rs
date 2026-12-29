@@ -51,6 +51,7 @@ struct Resources {
 /// Install on a single-sample egui renderer using the renderer's output format.
 /// Recreate the resources when the wgpu device is replaced.
 pub fn install(renderer: &mut Renderer, device: &Device, format: TextureFormat) {
+    crate::dabs::install(renderer, device, format);
     let pipelines = Pipelines::new(device, format);
     renderer.callback_resources.insert(Resources {
         pipelines,
@@ -62,6 +63,7 @@ pub fn install(renderer: &mut Renderer, device: &Device, format: TextureFormat) 
 /// Free temporary buffers and coverage textures between frames, e.g. in
 /// response to memory pressure. This does not discard the compiled pipelines.
 pub fn trim(renderer: &mut Renderer) {
+    crate::dabs::trim(renderer);
     if let Some(resources) = renderer.callback_resources.get_mut::<Resources>() {
         resources.slots.clear();
         resources.used = 0;

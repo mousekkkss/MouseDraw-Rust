@@ -23,18 +23,21 @@
 #![forbid(unsafe_code)]
 
 mod color;
+mod contour;
 mod dynamics;
 mod head;
 mod liquid;
 mod motion;
 mod path;
 mod raster;
+mod sequence;
 mod texture;
 #[cfg(test)]
 mod tests;
 
 pub use dynamics::{Curve, Dynamics};
-pub use path::Stroke;
+pub use path::{PreviewSampler, Stroke};
+pub use sequence::{SequenceMode, TipSequence};
 pub use texture::Texture;
 use serde::{Deserialize, Serialize};
 
@@ -99,11 +102,52 @@ pub enum TipShape {
     Pixel,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaperUnit {
+    #[default]
+    Pixels,
+    Percent,
+    Fade,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u32)]
+pub enum DualMode {
+    #[default]
+    Multiply,
+    Minimum,
+    Burn,
+    Subtract,
+    Overlay,
+    Hard,
+    Screen,
+    Mix,
+}
+
+impl DualMode {
+    pub fn combine(self, primary: f32, secondary: f32) -> f32 {
+        let a = fraction(primary);
+        let b = fraction(secondary);
+        if a == 0.0 || b == 0.0 { return 0.0; }
+        match self {
+            Self::Multiply => a * b,
+            Self::Minimum => a.min(b),
+            Self::Burn => (a + b - 1.0).max(0.0),
+            Self::Subtract => (a - b).max(0.0),
+            Self::Overlay => a * (1.0 - (1.0 - b).powi(2)),
+            Self::Hard => a * if b < 0.5 { 2.0*b*b } else { 1.0 - 2.0*(1.0-b).powi(2) },
+            Self::Screen => a * b.sqrt(),
+            Self::Mix => if a + b >= 1.0 {a} else {0.0},
+        }
+    }
+}
+
 /// The secondary head modulates the primary coverage. Scale and offsets are
 /// expressed as fractions of the instantaneous primary diameter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DualTip {
+    pub mode: DualMode,
     pub shape: TipShape,
     pub tip: Option<Texture>,
     pub scale: f32,
@@ -118,6 +162,7 @@ pub struct DualTip {
 impl Default for DualTip {
     fn default() -> Self {
         Self {
+            mode: DualMode::Multiply,
             shape: TipShape::Round,
             tip: None,
             scale: 0.72,
@@ -169,6 +214,15 @@ pub struct Brush {
     pub stabilization: f32,
     pub minimum_size: f32,
     pub pressure_curve: f32,
+    pub pressure_low: f32,
+    pub pressure_high: f32,
+    pub pressure_smoothing: f32,
+    pub max_tilt: f32,
+    pub speed_damping: f32,
+    pub fixed_pressure: Option<f32>,
+    pub fixed_tilt_x: Option<f32>,
+    pub fixed_tilt_y: Option<f32>,
+    pub fixed_angle: Option<f32>,
     pub ratio: f32,
     pub angle: f32,
     pub smudge_strength: f32,
@@ -178,10 +232,12 @@ pub struct Brush {
     pub pressure_opacity: bool,
     pub follow_azimuth: bool,
     pub follow_direction: bool,
+    pub follow_initial: bool,
     pub shape: TipShape,
     pub tip: Option<Texture>,
     pub texture: Option<Texture>,
     pub dual: Option<DualTip>,
+    pub sequence: Option<TipSequence>,
     pub dynamics: Dynamics,
     pub texture_strength: f32,
     pub texture_scale: f32,
@@ -205,6 +261,8 @@ pub struct Brush {
     pub taper_start: f32,
     pub taper_end: f32,
     pub taper_minimum: f32,
+    pub taper_unit: TaperUnit,
+    pub keep_point: bool,
     pub speed_limit: f32,
     pub airbrush_hz: f32,
     pub spray_flow: f32,
@@ -230,6 +288,15 @@ impl Default for Brush {
             stabilization: 0.0,
             minimum_size: 0.12,
             pressure_curve: 1.0,
+            pressure_low: 0.0,
+            pressure_high: 1.0,
+            pressure_smoothing: 0.0,
+            max_tilt: 70.0_f32.to_radians(),
+            speed_damping: 0.68,
+            fixed_pressure: None,
+            fixed_tilt_x: None,
+            fixed_tilt_y: None,
+            fixed_angle: None,
             ratio: 1.0,
             angle: 0.0,
             smudge_strength: 0.75,
@@ -239,10 +306,12 @@ impl Default for Brush {
             pressure_opacity: false,
             follow_azimuth: false,
             follow_direction: false,
+            follow_initial: false,
             shape: TipShape::Round,
             tip: None,
             texture: None,
             dual: None,
+            sequence: None,
             dynamics: Dynamics::default(),
             texture_strength: 0.0,
             texture_scale: 1.0,
@@ -265,6 +334,8 @@ impl Default for Brush {
             taper_start: 0.0,
             taper_end: 0.0,
             taper_minimum: 0.0,
+            taper_unit: TaperUnit::Pixels,
+            keep_point: false,
             speed_limit: 2.7,
             airbrush_hz: 0.0,
             spray_flow: 1.0,
@@ -285,6 +356,62 @@ fn finite(value: f32, fallback: f32) -> f32 {
 }
 
 impl Brush {
+    /// Hard round strokes are continuous cones of pressure-varying discs.
+    /// Keep bitmap dynamics and individual low-flow impressions separate.
+    pub fn continuous(&self, tool: Tool) -> bool {
+        tool != Tool::Smudge && self.shape == TipShape::Round
+            && self.tip.is_none() && self.texture.is_none() && self.sequence.is_none()
+            && self.dual.is_none() && self.ratio == 1.0 && self.hardness >= 0.995
+            && self.flow == 1.0 && self.pigment_load == 1.0 && !self.pressure_opacity
+            && self.taper_flow == 1.0 && self.flow_jitter == 0.0 && self.head_depth == 0.0
+            && self.size_jitter == 0.0 && self.scatter == 0.0 && self.grain == 0.0
+            && !self.tilt && self.hue_jitter == 0.0 && self.saturation_jitter == 0.0
+            && self.value_jitter == 0.0 && self.airbrush_hz == 0.0 && self.spacing <= 0.26
+            && !self.uses_liquid() && self.dynamics.flow.0.is_empty()
+            && self.dynamics.tilt_flow.0.is_empty() && self.dynamics.velocity_flow.0.is_empty()
+            && self.dynamics.stroke_flow.0.is_empty() && self.dynamics.tilt_scatter.0.is_empty()
+    }
+
+    /// A parameter snapshot safe for preferences. It keeps the selected
+    /// dynamics, including sequence mode, but never embeds local image data.
+    pub fn style_only(&self) -> Self {
+        let mut style = self.clone();
+        style.tip = None;
+        style.texture = None;
+        if let Some(dual) = &mut style.dual { dual.tip = None; }
+        if let Some(sequence) = &mut style.sequence { sequence.tips.clear(); }
+        style
+    }
+
+    /// Apply only the source's shared image planes to this parameter set.
+    pub fn with_resources_from(mut self, source: &Brush) -> Self {
+        self.tip = source.tip.clone();
+        self.texture = source.texture.clone();
+        if let Some(dual) = &mut self.dual {
+            dual.tip = source.dual.as_ref().and_then(|d| d.tip.clone());
+        }
+        if let Some(sequence) = &mut self.sequence {
+            sequence.tips = source.sequence.as_ref()
+                .map(|s| s.tips.iter().take(24).cloned().collect()).unwrap_or_default();
+        }
+        self
+    }
+
+    pub fn tip_at(&self, index: usize) -> Option<&Texture> {
+        self.sequence.as_ref().and_then(|s| s.tips.get(index)).or(self.tip.as_ref())
+    }
+
+    /// Procedural studio tools. No private preset data is embedded. A local
+    /// user-selected preset, when available, takes priority over these.
+    pub fn studio_default(tool: Tool) -> Self {
+        let (size, hardness, minimum_size, spacing, stabilization) = match tool {
+            Tool::Brush => (14.0, 1.0, 0.06, 0.085, 0.32),
+            Tool::Eraser => (52.0, 0.95, 0.18, 0.085, 0.32),
+            Tool::Smudge => (68.0, 0.6, 0.2, 0.012, 0.0),
+        };
+        Self { size, hardness, minimum_size, spacing, stabilization, smudge_strength: 0.55, ..Self::default() }
+    }
+
     pub fn normalized(mut self) -> Self {
         self.size = finite(self.size, 12.0).clamp(0.0625, 4096.0);
         self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
@@ -294,11 +421,25 @@ impl Brush {
         self.stabilization = finite(self.stabilization, 0.0).clamp(0.0, 1.0);
         self.minimum_size = finite(self.minimum_size, 0.12).clamp(0.0, 1.0);
         self.pressure_curve = finite(self.pressure_curve, 1.0).clamp(0.05, 20.0);
+        self.pressure_low = finite(self.pressure_low, 0.0).clamp(0.0, 0.98);
+        self.pressure_high = finite(self.pressure_high, 1.0).clamp((self.pressure_low + 0.02).min(1.0), 1.0);
+        self.pressure_smoothing = fraction(self.pressure_smoothing).min(0.97);
+        self.max_tilt = finite(self.max_tilt, 70.0_f32.to_radians()).clamp(10.0_f32.to_radians(), std::f32::consts::FRAC_PI_2);
+        self.speed_damping = finite(self.speed_damping, 0.68).clamp(0.0, 0.995);
+        self.fixed_pressure = self.fixed_pressure.filter(|v| v.is_finite()).map(fraction);
+        let tilt = |v:f32| v.clamp(-std::f32::consts::FRAC_PI_2,std::f32::consts::FRAC_PI_2);
+        self.fixed_tilt_x = self.fixed_tilt_x.filter(|v| v.is_finite()).map(tilt);
+        self.fixed_tilt_y = self.fixed_tilt_y.filter(|v| v.is_finite()).map(tilt);
+        self.fixed_angle = self.fixed_angle.filter(|v| v.is_finite()).map(|v| v.rem_euclid(std::f32::consts::TAU));
         self.ratio = finite(self.ratio, 1.0).clamp(0.01, 1.0);
         self.angle = finite(self.angle, 0.0).rem_euclid(std::f32::consts::TAU);
         self.smudge_strength = finite(self.smudge_strength, 0.75).clamp(0.0, 1.0);
         self.smudge_blur = fraction(self.smudge_blur);
         self.dynamics.normalize();
+        if let Some(sequence) = &mut self.sequence {
+            sequence.tips.truncate(24);
+            sequence.repeat = sequence.repeat.clamp(1, 128);
+        }
         self.pressure_size |= !self.dynamics.size.0.is_empty();
         self.pressure_opacity |= !self.dynamics.flow.0.is_empty();
         self.texture_strength = fraction(self.texture_strength);
@@ -319,6 +460,10 @@ impl Brush {
         self.drag = fraction(self.drag);
         self.taper_start = finite(self.taper_start, 0.0).clamp(0.0, 65536.0);
         self.taper_end = finite(self.taper_end, 0.0).clamp(0.0, 65536.0);
+        if self.taper_unit == TaperUnit::Percent {
+            self.taper_start = self.taper_start.min(100.0);
+            self.taper_end = self.taper_end.min(100.0);
+        }
         self.taper_minimum = fraction(self.taper_minimum);
         self.speed_limit = finite(self.speed_limit, 2.7).clamp(0.001, 256.0);
         self.airbrush_hz = finite(self.airbrush_hz, 0.0).clamp(0.0, 240.0);
@@ -350,6 +495,10 @@ fn fraction(value: f32) -> f32 {
 /// includes flow and pressure, while color retains its original alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dab {
+    pub texture: f32,
+    pub depth: f32,
+    pub shape: TipShape,
+    pub tip_index: usize,
     pub x: f32,
     pub y: f32,
     pub radius: f32,

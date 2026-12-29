@@ -7,7 +7,7 @@ mod tests;
 use self::database::{Db, Field, Row, Table, be, real};
 use self::material::Asset;
 use super::{Batch, Budget, MIB, MOBILE, Parse, Preset, Problem, archive::Pack, mask::{self, Use}};
-use mousedraw_ink::{Brush, Curve, DualTip, Texture};
+use mousedraw_ink::{Brush, Curve, DualTip, SequenceMode, Texture, TipSequence};
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
@@ -76,27 +76,33 @@ impl Pool {
         None
     }
 
-    fn image(
+    fn images(
         &mut self, field: &Field, role: Use, invert: bool, main: bool, preset: &mut Preset,
         budget: &mut Budget,
-    ) -> Parse<Option<Texture>> {
+    ) -> Parse<Vec<Texture>> {
         let names = references(field)?;
         let mut choices = names.iter().filter_map(|key| self.locate(key)).collect::<Vec<_>>();
         if names.is_empty() && main && self.single && self.assets.len() == 1 {
             choices.push(0);
             preset.warn("未提供素材索引，已使用子工具唯一的内嵌图像");
         }
-        if names.len() > 1 { preset.warn("多笔尖序列暂采用第一张可用取样"); }
+        let mut images = Vec::new();
+        let max = if main { 24 } else { 1 };
+        if choices.len() < names.len() { preset.warn("部分内嵌图像引用缺失或有歧义"); }
         for index in choices {
+            if images.len() >= max {
+                preset.warn(if main { "仅恢复前 24 个可用主笔尖" } else { "仅使用第一张可用的辅助取样" });
+                break;
+            }
             let value = self.ready.entry((index, role, invert))
                 .or_insert_with(|| self.assets[index].mask(role, invert, budget));
             match value {
-                Ok(texture) => return Ok(Some(texture.clone())),
+                Ok(texture) => images.push(texture.clone()),
                 Err(Problem::Invalid(reason)) => preset.warn(reason),
                 Err(limit) => return Err(*limit),
             }
         }
-        Ok(None)
+        Ok(images)
     }
 }
 
@@ -201,9 +207,24 @@ fn convert(
     if active("BrushSizeUnit") { preset.warn("物理单位尺寸按像素近似"); }
     if active("BrushAutoIntervalType") { preset.warn("自动间距已映射为笔径比例"); }
     if active("BrushUsePatternImage") || fallback("BrushUsePatternImage") && !fallback("BrushPatternImageArray") {
-        let head = pool.image(field("BrushPatternImageArray"),Use::Head,false,true,&mut preset,budget)?
-            .ok_or("没有找到可读取的内嵌主笔尖")?;
-        b.tip = Some(mask::flip(&head,active("BrushPatternReverseHorizontal"),active("BrushPatternReverseVertical"),budget)?);
+        let mut tips = pool.images(field("BrushPatternImageArray"),Use::Head,false,true,&mut preset,budget)?;
+        if tips.is_empty() { return Err("没有找到可读取的内嵌主笔尖".into()); }
+        let reverse_x = active("BrushPatternReverseHorizontal");
+        let reverse_y = active("BrushPatternReverseVertical");
+        for tip in &mut tips {
+            *tip = mask::flip(tip, reverse_x, reverse_y, budget)?;
+        }
+        if tips.len() == 1 {
+            b.tip = tips.pop();
+        } else {
+            let mode = match integer("BrushPatternOrderType") {
+                1 => SequenceMode::Random,
+                2 => SequenceMode::Bounce,
+                3 => SequenceMode::Shuffle,
+                _ => SequenceMode::Cycle,
+            };
+            b.sequence = Some(TipSequence { tips, mode, repeat: 1 });
+        }
     }
     for key in ["BrushSizeEffector","BrushFlowEffector","BrushOpacityEffector","TextureDensityEffector"] {
         if let Some(raw) = field(key).bytes() && effector(&mut b,key,raw,&mut preset).is_err() {
@@ -211,7 +232,7 @@ fn convert(
         }
     }
     if !fallback("TextureImage") && percent("TextureDensity",1.0) > 0.0 {
-        b.texture = pool.image(field("TextureImage"),Use::Paper,!active("TextureReverseDensity"),false,&mut preset,budget)?;
+        b.texture = pool.images(field("TextureImage"),Use::Paper,!active("TextureReverseDensity"),false,&mut preset,budget)?.pop();
         if b.texture.is_some() {
             b.texture_strength = percent("TextureDensity",1.0);
             b.texture_scale = percent("TextureScale2",percent("TextureScale",1.0));
@@ -222,7 +243,7 @@ fn convert(
         .find(|key| !fallback(key)).is_some_and(|name| active(name)) {
         let sampled = active("DualUsePatternImage");
         let tip = if sampled {
-            pool.image(field("DualPatternImageArray"),Use::Head,false,false,&mut preset,budget)?
+            pool.images(field("DualPatternImageArray"),Use::Head,false,false,&mut preset,budget)?.pop()
         } else { None };
         if !sampled || tip.is_some() {
             b.dual = Some(DualTip {

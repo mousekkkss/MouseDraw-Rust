@@ -121,7 +121,10 @@ impl Raster {
             return;
         }
         let [w, h] = surface.size();
-        let head = Head::new(brush, mark);
+        let mut head = Head::new(brush, mark);
+        if brush.continuous(tool) && let Some(from) = prior {
+            head.contour = Some(crate::contour::Contour::new(from, dab));
+        }
         let [left, top, right, bottom] = head.bounds(w, h);
         if left >= right || top >= bottom {
             return;
@@ -151,7 +154,7 @@ impl Raster {
             if tool == Tool::Smudge {
                 self.drag.read(surface, left, right, y, delta);
             }
-            let mut x = left;
+            let (mut x, right) = head.contour.as_ref().map_or((left, right), |line| line.row_span(y,left,right));
             while x < right {
                 let pixels = surface.row(x, y);
                 let mask = surface.mask(x, y);
@@ -200,11 +203,14 @@ impl Raster {
                     if limit == 0 {
                         continue;
                     }
+                    let ink = if tool == Tool::Brush {
+                        head.source(x as f32 + i as f32 + 0.5, y as f32 + 0.5, dab.color)
+                    } else { dab.color };
                     let (base, paint) = if let Some(tile) = page.as_mut() {
                         let index = (y as usize % SIDE) * SIDE + (x as usize % SIDE) + i;
-                        tile[index].add(src, dab.color, amount)
+                        tile[index].add(src, ink, amount)
                     } else {
-                        let mut paint = dab.color;
+                        let mut paint = ink;
                         paint[3] = amount;
                         (src, paint)
                     };

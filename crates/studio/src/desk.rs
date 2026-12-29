@@ -23,6 +23,9 @@ pub struct Desk {
     pub projection: Projection,
     pub input: Input,
     pub brushes: [Brush; 3],
+    pub catalogue:crate::brushes::Catalogue,
+    pub dock:crate::dock::Dock,
+    pub preferences:crate::preferences::Preferences,
     pub tool: Tool,
     pub color: [u8; 3],
     pub background: [u8;3],
@@ -36,7 +39,6 @@ pub struct Desk {
     pub finger_paint: bool,
     pub seed: u64,
     pub panel: bool,
-    pub panel_w: f32,
     pub close: bool,
     pub message: String,
     pub keyboard: bool,
@@ -73,6 +75,9 @@ impl Desk {
         let mut desk = Self {
             context: Context::default(),
             fonts,
+            catalogue:crate::brushes::Catalogue::new(&data),
+            preferences:crate::preferences::Preferences::new(&data),
+            dock: Default::default(),
             data,
             android,
             size: [0, 0],
@@ -87,30 +92,11 @@ impl Desk {
             view,
             projection: Projection::default(),
             input: Input::default(),
-            brushes: [
-                Brush {
-                    size: 18.,
-                    minimum_size: 0.22,
-                    ..Default::default()
-                },
-                Brush {
-                    size: 48.,
-                    hardness: 0.92,
-                    ..Default::default()
-                },
-                Brush {
-                    size: 66.,
-                    hardness: 0.52,
-                    ..Default::default()
-                },
-            ],
+            brushes: [Tool::Brush,Tool::Eraser,Tool::Smudge].map(Brush::studio_default),
             tool: Tool::Brush,
-            color: [157,23,39],
+            color: [157,21,38],
             background: [255;3],
-            controls:crate::gesture::Controls{
-                barrel:if android{crate::gesture::Barrel::Erase}else{crate::gesture::Barrel::Pick},
-                ..Default::default()
-            },
+            controls:Default::default(),
             focus:false,
             rulers:false,
             grid:false,
@@ -120,7 +106,6 @@ impl Desk {
             finger_paint: false,
             seed: 0,
             panel: !android,
-            panel_w: 239.,
             close: false,
             message: String::new(),
             keyboard: false,
@@ -128,10 +113,13 @@ impl Desk {
             timing: Default::default(),
             now: 0.,
         };
+        desk.restore_preferences();
         desk.reset_graphics();
         desk
     }
     pub fn reset_graphics(&mut self) {
+        self.catalogue.reset_graphics();
+        self.dock.release_textures();
         self.projection = Projection::default();
         self.context = Context::default();
         self.context.set_fonts(self.fonts.clone());
@@ -147,7 +135,7 @@ impl Desk {
         &mut self.brushes[slot(self.tool)]
     }
     pub fn select_tool(&mut self, t: Tool) {
-        if !self.editor.drawing() {
+        if self.input.contact.is_none() {
             self.tool = t;
             self.input.pan_tool = false;
             self.input.picker = false;
@@ -209,16 +197,22 @@ impl Desk {
                 }
             }
             Event::MemoryPressure => {
+                self.dock.release_textures();
+                self.catalogue.reset_graphics();
                 self.projection = Projection::default();
                 self.editor.set_history_limit(64 << 20, 32);
             }
-            Event::Pause | Event::Interrupted => self.interrupt(),
+            Event::Pause | Event::Interrupted => {self.interrupt(); self.save_preferences(true);}
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.input.contact.is_some() {
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
                     self.input = Input::default();
+                } else if self.brush_open {
+                    self.brush_open=false;
+                } else if self.catalogue.pen_open {
+                    self.catalogue.pen_open=false;
                 } else if self.close {
                     self.close = false;
                 } else if self.editor.unsaved() {
@@ -228,9 +222,11 @@ impl Desk {
                 }
             }
             Event::Status(msg) => self.message = msg,
-            Event::Open(_) | Event::SavePath(_) => {
-                self.message = "此开发版本尚未启用文件交换".into()
-            }
+            Event::Open(path) if self.catalogue.migration_next => self.catalogue.migrate(path),
+            Event::Open(path) if self.catalogue.import_next || crate::brushes::brush_extension(&path) => self.catalogue.import(path),
+            Event::SavePath(path) if self.catalogue.exporting() => self.catalogue.export_to(path),
+            Event::Open(_) => self.message="无法识别导入的文件类型".into(),
+            Event::SavePath(_)|Event::OpenCancelled=>{self.catalogue.import_next=false;self.catalogue.migration_next=false;},
         }
     }
     pub fn finish_ink(&mut self){
@@ -244,7 +240,8 @@ impl Desk {
     }
     pub fn run(&mut self, time: Duration) -> (egui::FullOutput, Option<Duration>) {
         self.paint.poll(&mut self.editor,&mut self.timing);
-        if let Some(p)=self.input.gesture.timer(&self.context){self.pick(p);}
+        self.receive_brushes();
+        let spray=self.spray();
         self.frame_count += 1;
         self.now = time.as_secs_f64();
         let size = vec2(self.size[0] as f32, self.size[1] as f32) / self.ppp;
@@ -259,7 +256,13 @@ impl Desk {
             .native_pixels_per_point = Some(self.ppp);
         let ctx = self.context.clone();
         let raw = self.raw.take();
-        let out = ctx.run(raw, |ctx| self.ui(ctx));
+        let out = ctx.run(raw, |ctx| {
+            if let Some(p)=self.input.gesture.timer(ctx){self.pick(p);}
+            self.ui(ctx);
+            if self.catalogue.busy(){ctx.request_repaint_after(Duration::from_millis(16));}
+            if let Some(period)=spray{ctx.request_repaint_after(period);}
+            self.save_preferences(false);
+        });
         let input = ctx.wants_keyboard_input();
         if input != self.keyboard {
             self.requests.push(Request::Keyboard(input));

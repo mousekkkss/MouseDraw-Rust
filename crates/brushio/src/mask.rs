@@ -1,4 +1,4 @@
-use super::{Budget, MIB, Parse};
+use super::{Budget, MIB, Parse, debit};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use mousedraw_ink::Texture;
@@ -10,9 +10,18 @@ pub(crate) enum Use {
     Paper,
     /// MouseDraw samples already store their coverage in the alpha channel.
     Alpha,
+    Color,
 }
 
 pub(crate) fn inline(data: &str, invert: bool, budget: &mut Budget) -> Parse<Texture> {
+    embedded(data, Use::Alpha, invert, budget)
+}
+
+pub(crate) fn tip(data: &str, color: bool, budget: &mut Budget) -> Parse<Texture> {
+    embedded(data, if color { Use::Color } else { Use::Alpha }, false, budget)
+}
+
+fn embedded(data: &str, mode: Use, invert: bool, budget: &mut Budget) -> Parse<Texture> {
     let (header, payload) = data.split_once(',').ok_or("取样笔尖缺少图像数据")?;
     if !matches!(
         header,
@@ -21,7 +30,7 @@ pub(crate) fn inline(data: &str, invert: bool, budget: &mut Budget) -> Parse<Tex
         return Err("笔刷仅可使用内嵌的 PNG、JPEG 或 WebP 图像".into());
     }
     let bytes = STANDARD.decode(payload.as_bytes()).map_err(|_| "取样图像编码损坏")?;
-    decode(&bytes, Use::Alpha, invert, budget)
+    decode(&bytes, mode, invert, budget)
 }
 
 pub(crate) fn decode(bytes: &[u8], mode: Use, invert: bool, budget: &mut Budget) -> Parse<Texture> {
@@ -41,10 +50,17 @@ pub(crate) fn decode(bytes: &[u8], mode: Use, invert: bool, budget: &mut Budget)
     let decoder = reader.into_decoder().map_err(|_| "图像头损坏或尺寸超限")?;
     let (w, h) = decoder.dimensions();
     let area = budget.pixels(w, h)?;
+    if mode == Use::Color {
+        debit(&mut budget.pixels, area * 3, "彩色笔尖通道总量过大，请分批导入")?;
+    }
     if decoder.total_bytes() > (area * 8) as u64 {
         return Err("取样图像位深过高".into());
     }
     let image = DynamicImage::from_decoder(decoder).map_err(|_| "无法解码内嵌笔刷图像")?;
+    if mode == Use::Color {
+        let pixels = image.into_rgba16().pixels().map(|p| p.0).collect();
+        return colored(w, h, pixels);
+    }
     // Do not expand a single-channel source into another full RGBA bitmap.
     let values = match image {
         DynamicImage::ImageLuma8(v) => coverage(v.as_raw(), 1, 257, w, h, mode, invert),
@@ -58,6 +74,11 @@ pub(crate) fn decode(bytes: &[u8], mode: Use, invert: bool, budget: &mut Budget)
         _ => return Err("无法映射此取样色彩类型".into()),
     };
     texture(w, h, values)
+}
+
+fn colored(width: u32, height: u32, pixels: Vec<[u16; 4]>) -> Parse<Texture> {
+    if !pixels.iter().any(|v| v[3] != 0) { return Err("彩色笔尖没有可见内容".into()); }
+    Texture::colored(width, height, pixels).ok_or_else(|| "彩色笔尖尺寸无效".into())
 }
 
 pub(crate) fn texture(width: u32, height: u32, values: Vec<u16>) -> Parse<Texture> {
@@ -113,7 +134,22 @@ fn coverage<T: Copy + Into<u16>>(
 pub(crate) fn flip(tip: &Texture, x: bool, y: bool, budget: &mut Budget) -> Parse<Texture> {
     if !x && !y { return Ok(tip.clone()); }
     let (w, h) = (tip.width(), tip.height());
-    let mut values = Vec::with_capacity(budget.pixels(w, h)?);
+    let area = budget.pixels(w, h)?;
+    if let Some(rgb) = tip.rgb() {
+        debit(&mut budget.pixels, area * 3, "翻转彩色笔尖超出像素预算")?;
+        let mut pixels = Vec::with_capacity(area);
+        for row in 0..h {
+            let y = if y { h - 1 - row } else { row };
+            for column in 0..w {
+                let x = if x { w - 1 - column } else { column };
+                let i = (y * w + x) as usize;
+                let [r, g, b] = rgb[i];
+                pixels.push([r, g, b, tip.coverage()[i]]);
+            }
+        }
+        return colored(w, h, pixels);
+    }
+    let mut values = Vec::with_capacity(area);
     for row in 0..h {
         let source_row = if y { h - 1 - row } else { row };
         let offset = (source_row * w) as usize;

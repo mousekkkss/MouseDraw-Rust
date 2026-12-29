@@ -9,6 +9,7 @@ use crate::gesture::{Gesture,Action,Barrel};
 #[derive(Default)]
 pub struct Input {
     pub hover: Option<Pos2>,
+    pub last_pressure:f32,
     pub contact: Option<(Source, u64)>,
     pub last: Option<InkPoint>,
     pub pan_tool: bool,
@@ -17,7 +18,8 @@ pub struct Input {
     pub pan: Option<(u64, Pos2)>,
     pub ui: Option<(Source, u64, PointerButton)>,
     pub gesture:Gesture,
-    pub recent:Option<Tool>,
+    pub spray:Option<(std::time::Instant,f32)>,
+    pub finger_origin:Option<(Pointer,Pos2)>,
     pub sampling:Option<(Source,u64)>,
 }
 fn ui_button(p: Pointer) -> PointerButton {
@@ -110,6 +112,7 @@ impl Desk {
             }
             (Key::Tab,false)=>self.focus=!self.focus,
             (Key::F5,false)=>self.brush_open=!self.brush_open,
+            (Key::F6,false)=>self.dock.toggle_color_editor(),
             (Key::F7,false)=>self.panel=!self.panel,
             _ => return false,
         }
@@ -172,8 +175,8 @@ impl Desk {
         }
         let pressure = if matches!(p.source, Source::Mouse | Source::Finger) {
             1.
-        } else if p.phase == Phase::Up && p.pressure <= 0. {
-            self.input.last.map_or(0., |v| v.pressure)
+        } else if p.pressure <= 0. || !p.pressure.is_finite(){
+            self.input.last.map_or(0.005, |v| v.pressure)
         } else {
             self.controls.pressure(p.pressure)
         };
@@ -196,6 +199,7 @@ impl Desk {
     }
     pub fn pointer(&mut self, p: Pointer) {
         let received=std::time::Instant::now();
+        if matches!(p.source,Source::Pen|Source::Eraser)&&p.pressure.is_finite(){self.input.last_pressure=p.pressure;}
         let pos = pos2(p.x, p.y) / self.ppp;
         if !pos.is_finite() {
             return;
@@ -210,6 +214,24 @@ impl Desk {
         }
         if let Some(active) = self.input.contact {
             if active != id {
+                if down&&active.0==Source::Finger&&matches!(p.source,Source::Finger|Source::Pen|Source::Eraser){
+                    self.paint.cancel(&mut self.editor);
+                    self.timing.cancel();
+                    self.input.contact=None;
+                    self.input.last=None;
+                    self.input.spray=None;
+                    if p.source==Source::Finger {
+                        if let Some((start,at))=self.input.finger_origin.take(){
+                            self.gesture(start,at);
+                            if let Some(hover)=self.input.hover&&hover!=at{
+                                self.gesture(Pointer{phase:Phase::Move,..start},hover);
+                            }
+                        }
+                        self.gesture(p,pos);
+                    }else{
+                        self.pointer(p);
+                    }
+                }
                 return;
             }
             if p.phase == Phase::Cancel {
@@ -223,6 +245,7 @@ impl Desk {
             if matches!(p.phase, Phase::Move | Phase::Up) {
                 if !release{self.timing.moved(received);}
                 let point = self.point(p, pos);
+                if let Some((last,_))=&mut self.input.spray{*last=received;}
                 self.paint.point(&mut self.editor,point);
                 self.input.last = Some(point);
                 self.input.hover = Some(pos);
@@ -256,7 +279,7 @@ impl Desk {
             self.send_ui_pointer(p, pos);
             return;
         }
-        if p.source == Source::Finger && !self.finger_paint {
+        if p.source == Source::Finger && (!self.finger_paint||self.input.gesture.active()) {
             self.gesture(p, pos);
             return;
         }
@@ -279,7 +302,7 @@ impl Desk {
             match self.controls.barrel{
                 Barrel::Undo=>{self.undo();return;}
                 Barrel::Ignore=>return,
-                Barrel::Recent=>{self.brush_open=true;return;}
+                Barrel::Recent=>{self.last_brush();return;}
                 _=>{}
             }
         }
@@ -304,6 +327,7 @@ impl Desk {
         self.seed = self.seed.wrapping_add(1);
         let mut brush = self.brushes[slot(tool)].clone();
         brush.document_per_pixel=1./(self.view.zoom*self.ppp);
+        let spray=brush.airbrush_hz;
         let spec = StrokeSpec {
             brush,
             tool,
@@ -314,10 +338,26 @@ impl Desk {
         if self.paint.start(&mut self.editor,spec,point) {
             self.timing.begin(received);
             self.input.contact = Some(id);
+            self.input.finger_origin=(p.source==Source::Finger).then_some((p,pos));
+            self.input.spray=(spray>0.).then_some((received,spray));
             self.input.last = Some(point);
             self.raw.events.push(egui::Event::PointerGone);
         } else {
             self.message = "当前图层隐藏、透明或已锁定".into();
         }
+    }
+    pub fn spray(&mut self)->Option<std::time::Duration>{
+        self.input.contact?;
+        let (last,hz)=self.input.spray?;
+        let period=std::time::Duration::from_secs_f32(1./hz.clamp(0.1,240.));
+        let delta=last.elapsed();
+        if delta>=period{
+            let mut point=self.input.last?;
+            point.time_us=point.time_us.saturating_add(delta.as_micros().min(1000000) as u64);
+            self.paint.point(&mut self.editor,point);
+            self.input.last=Some(point);
+            self.input.spray=Some((std::time::Instant::now(),hz));
+            Some(period)
+        }else{Some(period-delta)}
     }
 }

@@ -260,6 +260,127 @@ fn classic_random_uses_the_historical_four_draws_in_order() {
     near(first.angle, 2.0 * roll(307599695) - 1.0);
 }
 
+#[test]
+fn independent_realtime_sampler_matches_canonical_dabs_without_replaying_points() {
+    let mut b = Brush {
+        shape: TipShape::Rectangle, stabilization: 0.57, angle_jitter: 0.34,
+        size_jitter: 0.4, hue_jitter: 0.48, pressure_opacity: true,
+        flow_jitter: 0.5, ratio: 0.43, opacity: 0.77, tilt: true,
+        ..Brush::default()
+    };
+    b.dynamics.size = Curve(vec![[0.,0.1],[0.44,0.5],[1.,1.]]);
+    let mut raster = Stroke::new(b.clone(), Tool::Brush, INK, 836);
+    let mut grid = Grid::blank(7);
+    let mut preview = PreviewSampler::new(b, Tool::Brush, INK, 836, grid.size());
+    let mut visible = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..16 {
+        let mut p = InkPoint::new(4. + i as f32 * 4., 18.5, 0.2 + i as f32 * 0.045, i * 8200);
+        p.tilt_y = 0.42;
+        raster.push_into(p, &mut grid, &mut expected);
+        preview.push_into(p, &mut visible);
+        assert_eq!(visible, expected);
+        let mut once = Vec::new();
+        let mut again = Vec::new();
+        preview.predict_into(7000, &mut once);
+        preview.predict_into(7000, &mut again);
+        assert_eq!(once, again);
+        if i != 0 { assert!(!once.is_empty()); }
+    }
+    preview.finish_into(&mut visible);
+    expected.extend(raster.finish(&mut grid));
+    assert_eq!(visible, expected);
+}
+
+#[test]
+fn studio_tool_defaults_remain_independent_when_one_changes() {
+    let mut brush = Brush::studio_default(Tool::Brush);
+    let eraser = Brush::studio_default(Tool::Eraser);
+    let smudge = Brush::studio_default(Tool::Smudge);
+    assert_eq!([brush.size, brush.stabilization, brush.minimum_size], [14., 0.32, 0.06]);
+    brush.size *= 3.;
+    assert_ne!(brush.size, eraser.size);
+    assert_eq!([eraser.size, eraser.hardness, eraser.minimum_size], [52., 0.95, 0.18]);
+    assert_eq!([smudge.size, smudge.spacing, smudge.smudge_strength], [68., 0.012, 0.55]);
+}
+
+#[test]
+fn style_preferences_never_embed_personal_image_planes() {
+    let tex = Texture::colored(1, 1, vec![[172, 195, 313, 2525]]).unwrap();
+    let b = Brush {
+        tip: Some(tex.clone()),
+        texture: Some(tex.clone()),
+        dual: Some(DualTip { tip: Some(tex.clone()), ..DualTip::default() }),
+        sequence: Some(TipSequence { tips: vec![tex.clone(), tex], mode: SequenceMode::Bounce, repeat: 3 }),
+        ..Brush::default()
+    };
+    let encoded = serde_json::to_string(&b).unwrap();
+    assert_eq!(serde_json::from_str::<Brush>(&encoded).unwrap(), b);
+    let mut clean = b.style_only();
+    let plain = serde_json::to_string(&clean).unwrap();
+    assert!(!plain.contains("coverage") && !plain.contains("rgb"));
+    assert!(clean.tip.is_none() && clean.texture.is_none());
+    assert!(clean.dual.as_ref().unwrap().tip.is_none());
+    assert!(clean.sequence.as_ref().unwrap().tips.is_empty());
+    assert_eq!(clean.clone().with_resources_from(&b), b);
+    clean.size = 20.;
+    assert_eq!(clean.with_resources_from(&b).size, 20.);
+}
+
+#[test]
+fn reduced_and_bilinear_color_samples_exclude_hidden_transparent_rgb() {
+    let tex = Texture::colored(2, 1, vec![[123, 456, 789, 65535], [65535, 1, 0, 0]]).unwrap();
+    assert_eq!(tex.mip(1).0, 2);
+    assert_eq!(tex.view(1.).color(0.5, 0.5), Some([123, 456, 789]));
+    tex.prepare();
+    let (w, h, alpha, rgb) = tex.mip(1);
+    assert_eq!((w,h), (1,1));
+    assert_eq!(alpha, &[32768]);
+    assert_eq!(rgb.unwrap(), &[[123,456,789]]);
+}
+
+#[test]
+fn color_tip_sequence_tracks_spacing_and_repeat_count() {
+    let tips: Vec<_> = (1..=3).map(|i| {
+        Texture::colored(1, 1, vec![[111*i, 333*i, 777*i, 65535]]).unwrap()
+    }).collect();
+    let b = Brush {
+        size: 3.0, spacing: 2.0, pressure_size: false,
+        sequence: Some(TipSequence { tips, mode: SequenceMode::Bounce, repeat: 2 }),
+        ..Brush::default()
+    };
+    let mut grid = Grid::blank(7);
+    let dabs = run(&mut grid, Tool::Brush, b, &[point(2.5, 10.5), point(56.5, 10.5)]);
+    let expected = [0,0,1,1,2,2,1,1,0,0];
+    assert_eq!(dabs.len(), expected.len());
+    for (i, (&index, dab)) in expected.iter().zip(&dabs).enumerate() {
+        assert_eq!(dab.tip_index, index);
+        assert_eq!(grid.at(2+6*i,10)[0], 111*(index+1) as u16);
+    }
+}
+
+#[test]
+fn shuffle_visits_every_tip_once_and_avoids_repeating_at_cycle_boundaries() {
+    use crate::sequence::Picker;
+    let seq = TipSequence {
+        tips: vec![Texture::new(1, 1, vec![65535]).unwrap(); 24],
+        mode: SequenceMode::Shuffle,
+        repeat: 1,
+    };
+    let mut picker = Picker::default();
+    let mut previous = None;
+    for _ in 0..20 {
+        let mut seen = [false;24];
+        for _ in 0..24 {
+            let i = picker.choose(&seq, 101, 1., 0., 0.);
+            assert!(!seen[i]);
+            assert_ne!(previous, Some(i));
+            seen[i] = true;
+            previous = Some(i);
+        }
+    }
+}
+
 struct Layered {
     active: Grid,
     lower: Grid,

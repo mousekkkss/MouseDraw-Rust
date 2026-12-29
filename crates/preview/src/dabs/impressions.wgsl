@@ -1,0 +1,175 @@
+// Geometry uses document pixels, including when the paper is mirrored.
+struct Params {
+    viewport: vec4f,    // Physical viewport origin and extent
+    basis: vec4f,       // Physical x and y axes per document pixel
+    document: vec4f,    // Document origin relative to viewport, width, height
+    style: vec4f,       // Filter width, opacity ceiling, dual strength, grain
+    pattern: vec4f,     // Document-space texture coordinate transform
+    flags: vec4u,       // Grain seed, dual mode, sRGB, has confirmed deposit
+    mask: vec4f,        // Active target dimensions and physical scale
+}
+@group(0) @binding(0) var<uniform> params: Params;
+@group(1) @binding(0) var primary_map: texture_2d<u32>;
+@group(1) @binding(1) var secondary_map: texture_2d<u32>;
+@group(1) @binding(2) var pattern_map: texture_2d<u32>;
+@group(1) @binding(3) var fresh_map: texture_2d<f32>;
+@group(1) @binding(4) var prior_map: texture_2d<f32>;
+
+struct Impression {
+    @builtin(position) position: vec4f,
+    @location(0) doc: vec2f,
+    @location(1) @interpolate(flat) a: vec4f,
+    @location(2) @interpolate(flat) b: vec4f,
+    @location(3) @interpolate(flat) c: vec4f,
+    @location(4) @interpolate(flat) d: vec4f,
+    @location(5) @interpolate(flat) ink: vec4f,
+    @location(6) @interpolate(flat) options: vec4f,
+}
+
+fn corner(i:u32) -> vec2f {
+    return vec2f(f32(i & 1u), f32(i >> 1u));
+}
+
+fn clip_position(uv:vec2f) -> vec4f {
+    return vec4f(uv * vec2f(2.0,-2.0) + vec2f(-1.0,1.0),0.0,1.0);
+}
+
+@vertex
+fn vs_dab(@builtin(vertex_index) i:u32,
+          @location(0) a:vec4f, @location(1) b:vec4f,
+          @location(2) c:vec4f, @location(3) d:vec4f,
+          @location(4) ink:vec4f, @location(5) options:vec4f) -> Impression {
+    let xy = (corner(i)*2.0-vec2f(1.0)) * (a.zw+vec2f(params.style.x));
+    let p = a.xy + b.xy*xy.x + vec2f(-b.y,b.x)*xy.y;
+    let pixel = params.document.xy + params.basis.xy*p.x + params.basis.zw*p.y;
+    return Impression(clip_position(pixel/params.viewport.zw),p,a,b,c,d,ink,options);
+}
+
+// Input planes are integer UNORM16. Filtering RGB after alpha weighting
+// prevents tinted edges around transparent parts of a multicolour tip.
+fn texel(t:texture_2d<u32>, at:vec2i) -> vec4f {
+    let value = vec4f(textureLoad(t,at,0)) / 65535.0;
+    return vec4f(value.yzw*value.x,value.x);
+}
+
+fn sample_plane(t:texture_2d<u32>, uv:vec2f, tiled:bool) -> vec4f {
+    let dims = vec2i(textureDimensions(t));
+    let st = select(uv,fract(uv),tiled)*vec2f(dims)-vec2f(0.5);
+    let f = fract(st);
+    let base = vec2i(floor(st));
+    var lo = clamp(base,vec2i(0),dims-vec2i(1));
+    var hi = clamp(base+vec2i(1),vec2i(0),dims-vec2i(1));
+    if tiled {
+        lo = (base+dims)%dims;
+        hi = (lo+vec2i(1))%dims;
+    }
+    let top = mix(texel(t,lo),texel(t,vec2i(hi.x,lo.y)),f.x);
+    let bottom = mix(texel(t,vec2i(lo.x,hi.y)),texel(t,hi),f.x);
+    return mix(top,bottom,f.y);
+}
+
+fn footprint(p:vec2f, shape:f32, box_:vec4f, style:vec4f, t:texture_2d<u32>) -> vec4f {
+    let delta = p-box_.xy;
+    let inv = vec2f(1.0)/box_.zw;
+    let local = vec2f(dot(delta,style.xy),dot(delta,vec2f(-style.y,style.x))) * inv;
+    let q = abs(local);
+    let half_width = 0.5*params.style.x;
+    var dist = max(q.x,q.y);
+    var edge = half_width*select(inv.y,inv.x,q.x>q.y);
+    if shape==0.0 {
+        dist=length(q);
+        edge=half_width*length(q*inv)/max(dist,1.0e-8);
+    } else if shape==2.0 {
+        dist=q.x+q.y;
+        edge=half_width*length(inv);
+    } else if shape==3.0 {
+        return vec4f(0.0,0.0,0.0,select(0.0,style.w,all(q<vec2f(1.0))));
+    }
+    let inner = max(style.z-edge,0.0);
+    let outer = 1.0+edge;
+    let opacity = style.w*clamp((outer-dist)/max(outer-inner,1.0e-7),0.0,1.0);
+    if shape>=4.0 && opacity>0.0 {
+        return opacity*sample_plane(t,(local+vec2f(1.0))*0.5,false);
+    }
+    return vec4f(0.0,0.0,0.0,opacity);
+}
+
+fn dual(a:f32,b:f32) -> f32 {
+    if a<=0.0 || b<=0.0 { return 0.0; }
+    let complement = (1.0-b)*(1.0-b);
+    switch params.flags.y {
+        case 1u: { return min(a,b); }
+        case 2u: { return max(0.0,a+b-1.0); }
+        case 3u: { return max(0.0,a-b); }
+        case 4u: { return a*(1.0-complement); }
+        case 5u: { return a*select(1.0-2.0*complement,2.0*b*b,b<0.5); }
+        case 6u: { return a*sqrt(b); }
+        case 7u: { return select(0.0,a,a+b>=1.0); }
+        default: { return a*b; }
+    }
+}
+
+fn grain(p:vec2f) -> f32 {
+    let point = vec2u(max(p,vec2f(0.0)));
+    var bits = (point.x*0x85ebca6bu) ^ (point.y*0x9e3779b9u) ^ params.flags.x;
+    bits = (bits ^ (bits>>16u))*0x7feb352du;
+    bits = (bits ^ (bits>>15u))*0x846ca68bu;
+    return f32(bits>>8u)/16777216.0;
+}
+
+@fragment
+fn fs_dab(input:Impression) -> @location(0) vec4f {
+    var p = input.doc;
+    if input.options.x==3.0 { p=floor(p)+vec2f(0.5); }
+    let first = footprint(p,input.options.x,input.a,input.b,primary_map);
+    if first.a<=0.0 {return vec4f(0.0);}
+    var ink = input.ink.rgb;
+    if input.options.x==5.0 { ink=first.rgb/first.a; }
+    var a = first.a*(1.0-input.options.z*(1.0-first.a));
+    if params.style.z>0.0 {
+        let b=footprint(p,input.options.y,input.c,input.d,secondary_map).a;
+        a=mix(a,dual(a,b),params.style.z);
+    }
+    if input.options.w>0.0 {
+        let uv=vec2f(dot(p,params.pattern.xy),dot(p,params.pattern.zw));
+        a*=1.0-input.options.w*(1.0-sample_plane(pattern_map,uv,true).a);
+    }
+    if params.style.w>0.0 { a*=1.0-params.style.w*grain(p); }
+    a*=input.ink.a;
+    return vec4f(ink*a,a);
+}
+
+@vertex
+fn vs_present(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
+    return clip_position(corner(i));
+}
+
+fn surface_color(value:vec3f) -> vec3f {
+    if params.flags.z==0u { return value; }
+    return select(pow((value+vec3f(0.055))/1.055,vec3f(2.4)),value/12.92,value<=vec3f(0.04045));
+}
+
+@fragment
+fn fs_present(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
+    let local = pixel.xy-params.viewport.xy;
+    let delta = local-params.document.xy;
+    let m = params.basis;
+    let doc = vec2f(delta.x*m.w-delta.y*m.z,delta.y*m.x-delta.x*m.y)/(m.x*m.w-m.y*m.z);
+    let border = min(doc,params.document.zw-doc);
+    let clip = clamp(min(border.x,border.y)*params.mask.z+0.5,0.0,1.0);
+    if clip<=0.0 {return vec4f(0.0);}
+    let pos = vec2i(clamp(local/params.viewport.zw*params.mask.xy,vec2f(0.0),params.mask.xy-vec2f(1.0)));
+    let fresh = textureLoad(fresh_map,pos,0);
+    if fresh.a<=0.0 {return vec4f(0.0);}
+    let cap = params.style.y*clip;
+    if params.flags.w==0u {
+        return vec4f(surface_color(fresh.rgb*cap),fresh.a*cap);
+    }
+    // Source-over deposits accumulate flow before the stroke-opacity cap.
+    // Solve for only the additional overlay above the already visible crop.
+    let old = textureLoad(prior_map,pos,0)*cap;
+    let goal = fresh*cap+old*(1.0-fresh.a);
+    let alpha = clamp((goal.a-old.a)/max(1.0-old.a,1.0e-7),0.0,1.0);
+    let color = surface_color(goal.rgb)-surface_color(old.rgb)*(1.0-alpha);
+    return vec4f(max(color,vec3f(0.0)),alpha);
+}

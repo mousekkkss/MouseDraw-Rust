@@ -9,7 +9,7 @@ const PICK_DELAY:Duration=Duration::from_millis(420);
 
 #[derive(Clone,Copy,PartialEq,Eq,Debug,Serialize,Deserialize)]
 pub enum Barrel { Pick, Erase, Smudge, Undo, Recent, Ignore }
-#[derive(Clone,Copy,Serialize,Deserialize)]
+#[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Controls {
     pub floor:f32,
@@ -60,6 +60,7 @@ fn between(touches:&BTreeMap<u64,Touch>)->Option<(Pos2,Vec2)>{
     Some((a+(b-a)*0.5,b-a))
 }
 impl Gesture {
+    pub fn active(&self)->bool{!self.touches.is_empty()}
     pub fn contains(&self,id:u64)->bool{self.touches.contains_key(&id)}
     fn rebase(&mut self,view:View){
         self.pair=between(&self.touches).map(|(origin,v)|Pair{

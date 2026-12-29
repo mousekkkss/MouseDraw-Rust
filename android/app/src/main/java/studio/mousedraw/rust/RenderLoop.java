@@ -14,7 +14,8 @@ import java.util.concurrent.CountDownLatch;
 /** Single owner of the Rust desk and its NDK window, independent of the input thread. */
 final class RenderLoop implements Choreographer.FrameCallback {
     static final int FOCUS = 0, RATE = 1, MEMORY = 2, PAUSE = 3, RESUME = 4, BACK = 5,
-            SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10;
+            SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10,
+            OPEN_CANCELLED = 11;
     static final int OPEN = 0, SAVE = 1, PASTE = 2, STATUS = 3, TYPE = 4, IME_BEGIN = 5,
             IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8;
 

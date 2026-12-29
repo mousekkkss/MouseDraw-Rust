@@ -1,4 +1,4 @@
-use crate::dynamics::{Signals, Streams};
+use crate::dynamics::{Mark, Signals, Streams};
 use crate::liquid::Liquid;
 use crate::motion::Motion;
 use crate::raster::Raster;
@@ -114,7 +114,7 @@ impl Stroke {
     }
 
     fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
-        let wait_for_tangent = self.brush.follow_direction
+        let wait_for_tangent = (self.brush.follow_direction || self.brush.follow_initial)
             && !self.brush.follow_azimuth && self.cursor.initial.is_none();
         let record = self.brush.needs_length() || wait_for_tangent;
         self.raster.capture = !surface.has_baseline() && (record || self.brush.uses_liquid());
@@ -139,7 +139,7 @@ impl Stroke {
     }
 
     fn checkpoint(&mut self) {
-        if self.brush.taper_end == 0.0 || self.brush.dynamics.needs_length()
+        if self.brush.taper_end == 0.0 || self.brush.taper_unit != crate::TaperUnit::Pixels || self.brush.dynamics.needs_length()
             || self.raster.abandoned || self.cursor.initial.is_none()
         {
             return;
@@ -206,11 +206,7 @@ impl Stroke {
         } else if at != end {
             self.accept(end, surface, &mut out);
         }
-        let needs_cap = self.tool == Tool::Smudge
-            || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);
-        if needs_cap && self.cursor.last_center != Some([end.x, end.y]) {
-            self.stamp(end, self.cursor.distance, false, surface, &mut out);
-        }
+        self.walk(end, surface, &mut out, true);
         out
     }
 
@@ -219,8 +215,121 @@ impl Stroke {
     }
 
     fn trace(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+        self.walk(point, surface, out, false);
+    }
+
+    fn walk(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>, cap: bool) {
+        let raster = &mut self.raster;
+        let brush = &self.brush;
+        let tool = self.tool;
+        let mut walk = Walker {
+            cursor: &mut self.cursor, brush, tool, color: self.color, seed: self.seed,
+            size: surface.size(),
+            emit: |mut mark: Mark, prior: Option<Dab>, distance: f64, liquid: &mut Liquid| {
+                if tool == Tool::Brush && brush.uses_liquid() {
+                    liquid.pick(surface, &raster.originals, brush, &mut mark, distance);
+                    mark.dab.opacity = brush.opacity * mark.flow;
+                }
+                raster.draw(surface, tool, brush, mark, prior);
+                out.push(mark.dab);
+            },
+        };
+        if cap { walk.cap(point); } else { walk.trace(point); }
+    }
+}
+
+/// Incremental geometry-only front end for GPU preview. It never reads a
+/// surface, rasterizes, decodes a tip, or retains a list of points. Wet
+/// pigment and final-length effects are resolved by the authoritative pen.
+pub struct PreviewSampler {
+    brush: Brush,
+    tool: Tool,
+    color: Color,
+    seed: u64,
+    size: [u32; 2],
+    motion: Motion,
+    cursor: Cursor,
+}
+
+impl PreviewSampler {
+    pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2]) -> Self {
+        Self {
+            brush: brush.normalized(), tool, color, seed, size,
+            motion: Motion::default(),
+            cursor: Cursor {streams: Streams::new(seed), ..Cursor::default()},
+        }
+    }
+
+    pub fn push_into(&mut self, point: InkPoint, out: &mut Vec<Dab>) {
+        let Some(point) = point.checked() else { return };
+        if self.motion.latest == Some(point) { return; }
+        let filtered = self.motion.filter(&self.brush, self.tool, self.cursor.point, point);
+        let mut walker = preview(&self.brush, self.tool, self.color, self.seed, self.size, &mut self.cursor, out);
+        walker.trace(filtered);
+    }
+
+    pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
+        self.motion.predict(&self.brush, horizon_us)
+    }
+
+    /// Write speculative impressions to a separate transient buffer. Neither
+    /// sequence selection nor the real input filter advances.
+    pub fn predict_into(&self, horizon_us: u64, out: &mut Vec<Dab>) {
+        let Some(point) = self.predict(horizon_us) else { return };
+        let mut cursor = self.cursor;
+        let mut motion = self.motion;
+        let filtered = motion.filter(&self.brush, self.tool, cursor.point, point);
+        let mut walker = preview(&self.brush, self.tool, self.color, self.seed, self.size, &mut cursor, out);
+        walker.trace(filtered);
+        walker.cap(filtered);
+    }
+
+    /// Append the remaining end of the live trace. Do not send these dabs
+    /// back as input, and drop the overlay when the real tiles are confirmed.
+    pub fn finish_into(mut self, out: &mut Vec<Dab>) {
+        let Some(end) = self.motion.latest else { return };
+        let mut walker = preview(&self.brush, self.tool, self.color, self.seed, self.size, &mut self.cursor, out);
+        if walker.cursor.point != Some(end) {
+            walker.trace(end);
+        }
+        walker.cap(end);
+    }
+}
+
+fn preview<'a>(
+    brush: &'a Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2],
+    cursor: &'a mut Cursor, out: &'a mut Vec<Dab>,
+) -> Walker<'a, impl FnMut(Mark, Option<Dab>, f64, &mut Liquid) + 'a> {
+    Walker {
+        brush, tool, color, seed, size, cursor,
+        emit: move |mark: Mark, _: Option<Dab>, _: f64, _: &mut Liquid| out.push(mark.dab),
+    }
+}
+
+/// The canonical renderer and the display-only sampler share one walker.
+/// Spacing, dynamics, scattering and orientation cannot drift between them.
+struct Walker<'a, F> {
+    brush: &'a Brush,
+    tool: Tool,
+    color: Color,
+    seed: u64,
+    size: [u32; 2],
+    cursor: &'a mut Cursor,
+    emit: F,
+}
+
+impl<F: FnMut(Mark, Option<Dab>, f64, &mut Liquid)> Walker<'_, F> {
+    fn cap(&mut self, point: InkPoint) {
+        let needs_cap = self.tool == Tool::Smudge
+            || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);
+        if needs_cap && self.cursor.last_center != Some([point.x, point.y]) {
+            self.stamp(point, self.cursor.distance, false);
+        }
+    }
+
+    fn trace(&mut self, point: InkPoint) {
         let Some(start) = self.cursor.point.replace(point) else {
-            self.cursor.next = self.stamp(point, 0.0, false, surface, out);
+            self.cursor.next = self.stamp(point, 0.0, false);
             if self.brush.airbrush_hz > 0.0 {
                 self.cursor.spray_in = 1000.0 / self.brush.airbrush_hz as f64;
             }
@@ -232,17 +341,33 @@ impl Stroke {
         let dt = (point.time_us.saturating_sub(start.time_us) as f64 * 0.001).min(500.0);
         let elapsed = if dt == 0.0 { 8.3333 } else { dt };
         let speed = (length / elapsed / self.brush.speed_limit as f64).min(1.0) as f32;
-        self.cursor.speed = 0.68 * self.cursor.speed + 0.32 * speed;
+        self.cursor.speed += (1.0 - self.brush.speed_damping) * (speed - self.cursor.speed);
         let origin = self.cursor.distance;
         let end = origin + length;
         if length > 0.001 {
             self.cursor.angle = dy.atan2(dx) as f32;
             self.cursor.initial.get_or_insert(self.cursor.angle);
         }
+        if self.brush.continuous(self.tool) {
+            if length > 0.0 || point.pressure != start.pressure {
+                let b = self.brush;
+                let nonlinear = b.taper_start > 0.0 || b.taper_end > 0.0 || b.pressure_curve != 1.0
+                    || !b.dynamics.size.0.is_empty() || !b.dynamics.stroke_size.0.is_empty();
+                let steps = if nonlinear {
+                    ((length / (b.size as f64 * 0.4).max(2.0)).ceil() as usize).clamp(1, 2048)
+                } else { 1 };
+                for i in 1..=steps {
+                    let t = i as f64 / steps as f64;
+                    self.stamp(start.between(point,t),origin+length*t,false);
+                }
+            }
+            self.cursor.distance = end;
+            return;
+        }
         if length > 0.0 {
             let mut next = self.cursor.next;
             let mut limit = end;
-            let [w, h] = surface.size();
+            let [w, h] = self.size;
             // A malformed out-of-window jump must not generate millions of
             // invisible marks. Padding includes scatter and tilt projection.
             if length > w as f64 + h as f64 + self.brush.size as f64 + 4.0 {
@@ -262,7 +387,7 @@ impl Stroke {
             }
             while next <= limit {
                 let t = ((next - origin) / length).clamp(0.0, 1.0);
-                let pitch = self.stamp(start.between(point, t), next, false, surface, out);
+                let pitch = self.stamp(start.between(point, t), next, false);
                 next += pitch;
             }
             self.cursor.next = if limit == end {next} else {end + 0.42};
@@ -271,13 +396,13 @@ impl Stroke {
         {
             // A stationary contact may gain pressure. Dropping pressure at
             // release cannot add a second dot to a tap.
-            self.stamp(point, end, false, surface, out);
+            self.stamp(point, end, false);
         }
         if self.brush.airbrush_hz > 0.0 && dt > 0.0 {
             let period = 1000.0 / self.brush.airbrush_hz as f64;
             while self.cursor.spray_in <= dt + 1e-6 {
                 let t = (self.cursor.spray_in / dt).clamp(0.0, 1.0);
-                self.stamp(start.between(point, t), origin + length*t, true, surface, out);
+                self.stamp(start.between(point, t), origin + length*t, true);
                 self.cursor.spray_in += period;
             }
             self.cursor.spray_in -= dt;
@@ -285,29 +410,25 @@ impl Stroke {
         self.cursor.distance = end;
     }
 
-    fn stamp(&mut self, point: InkPoint, distance: f64, spray: bool, surface: &mut impl Surface, out: &mut Vec<Dab>) -> f64 {
-        let brush = &self.brush;
+    fn stamp(&mut self, point: InkPoint, distance: f64, spray: bool) -> f64 {
+        let brush = self.brush;
         let signals = Signals {
             point,
             distance,
             total: self.cursor.total,
             speed: self.cursor.speed,
-            direction: self.cursor.angle,
+            direction: if brush.follow_initial {self.cursor.initial.unwrap_or(self.cursor.angle)} else {self.cursor.angle},
             spray,
         };
         let (mut mark, pitch) = brush.evaluate(signals, self.seed, &mut self.cursor.streams, self.color);
         self.cursor.last_center = Some([point.x, point.y]);
         if self.tool == Tool::Brush {
-            if brush.uses_liquid() {
-                self.cursor.liquid.pick(surface, &self.raster.originals, brush, &mut mark, distance);
-            }
             mark.flow *= brush.pigment_load;
             mark.dab.opacity = brush.opacity * mark.flow;
         }
         let prior = self.cursor.last_dab.replace(mark.dab);
         if mark.dab.opacity > 0.0 {
-            self.raster.draw(surface, self.tool, brush, mark, prior);
-            out.push(mark.dab);
+            (self.emit)(mark, prior, distance, &mut self.cursor.liquid);
         }
         pitch
     }

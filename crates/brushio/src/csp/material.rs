@@ -78,7 +78,7 @@ fn inner_records(db: &Db<'_>, budget: &mut Budget) -> Parse<Vec<Row>> {
     Db::plain(complete,missing,db.size,false)?.plain_rows(budget)
 }
 
-pub(super) fn tool(bytes: &[u8], budget: &mut Budget) -> Parse<(Table, Vec<Row>, Table, Vec<Row>, Vec<Asset>)> {
+pub(super) fn tool(bytes: &[u8], budget: &mut Budget) -> Parse<super::Data> {
     let outer = Db::plain(plain(bytes)?, 5120, 0, true)?;
     let contents = inner_records(&outer, budget)?;
     let nodes = Table::find(&contents, "Node")?.ok_or(CORRUPT)?;

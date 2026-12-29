@@ -3,8 +3,9 @@ use crate::texture::View;
 use crate::{Brush, Dab, Texture, TipShape};
 
 pub(crate) struct Head<'a> {
+    pub contour: Option<crate::contour::Contour>,
     primary: Footprint<'a>,
-    secondary: Option<(Footprint<'a>, f32)>,
+    secondary: Option<(Footprint<'a>, f32, crate::DualMode)>,
     paper: Option<Paper<'a>>,
     grain: f32,
     seed: u32,
@@ -14,7 +15,7 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     pub fn new(brush: &'a Brush, mark: Mark) -> Self {
         let dab = mark.dab;
-        let primary = Footprint::new(dab, brush.shape, brush.tip.as_ref());
+        let primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index));
         let secondary = brush.dual.as_ref().filter(|v| v.strength > 0.0).map(|dual| {
             let (s, c) = dab.angle.sin_cos();
             let width = dab.radius * 2.0;
@@ -27,28 +28,44 @@ impl<'a> Head<'a> {
                 hardness: dual.hardness,
                 ..dab
             };
-            (Footprint::new(second, dual.shape, dual.tip.as_ref()), dual.strength)
+            (Footprint::new(second, dual.shape, dual.tip.as_ref()), dual.strength, dual.mode)
         });
-        let paper = brush.texture.as_ref().filter(|_| mark.texture > 0.0).map(|tex| {
+        let paper = brush.texture.as_ref().filter(|_| dab.texture > 0.0).map(|tex| {
             let (s, c) = brush.texture_angle.sin_cos();
             Paper {
                 view: tex.view(brush.texture_scale),
                 u: [c / (tex.width() as f32 * brush.texture_scale), s / (tex.width() as f32 * brush.texture_scale)],
                 v: [-s / (tex.height() as f32 * brush.texture_scale), c / (tex.height() as f32 * brush.texture_scale)],
-                strength: mark.texture,
+                strength: dab.texture,
             }
         });
         Self {
+            contour: None,
             primary,
             secondary,
             paper,
             grain: brush.grain,
             seed: mark.seed as u32 ^ (mark.seed >> 32) as u32,
-            depth: mark.depth,
+            depth: dab.depth,
         }
     }
 
+    #[inline]
+    pub fn source(&self, x: f32, y: f32, ink: crate::Color) -> crate::Color {
+        let p = &self.primary;
+        if let Some(view) = p.tip && view.colored() {
+            let (dx, dy) = (x - p.x, y - p.y);
+            let u = (dx * p.cos + dy * p.sin) * p.inv_x;
+            let v = (dy * p.cos - dx * p.sin) * p.inv_y;
+            if let Some([r,g,b]) = view.color((u+1.)*0.5, (v+1.)*0.5) {
+                return [r,g,b,ink[3]];
+            }
+        }
+        ink
+    }
+
     pub fn bounds(&self, w: u32, h: u32) -> [u32; 4] {
+        if let Some(contour) = &self.contour { return contour.bounds(w,h); }
         let p = &self.primary;
         let rx = 1.0 / p.inv_x;
         let ry = 1.0 / p.inv_y;
@@ -67,6 +84,7 @@ impl<'a> Head<'a> {
 
     #[inline]
     pub fn coverage(&self, x: f32, y: f32) -> f32 {
+        if let Some(contour) = &self.contour { return contour.coverage(x,y); }
         let mut c = self.primary.coverage(x, y);
         if c == 0.0 {
             return 0.0;
@@ -74,8 +92,9 @@ impl<'a> Head<'a> {
         if self.depth > 0.0 {
             c *= 1.0 - self.depth * (1.0 - c);
         }
-        if let Some((second, amount)) = &self.secondary {
-            c *= 1.0 - amount * (1.0 - second.coverage(x, y));
+        if let Some((second, amount, mode)) = &self.secondary {
+            let constrained = mode.combine(c, second.coverage(x, y));
+            c = c * (1.0 - amount) + constrained * amount;
         }
         if let Some(paper) = &self.paper {
             let u = x * paper.u[0] + y * paper.u[1];

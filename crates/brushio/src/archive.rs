@@ -7,7 +7,7 @@ use zip::ZipArchive;
 
 const BAD: &str = "笔刷包目录损坏或使用不支持的 ZIP 结构";
 
-fn safe(path: &str) -> bool {
+pub(crate) fn safe(path: &str) -> bool {
     !path.is_empty() && path.len() <= 640
         && !path.chars().any(|c| c.is_control() || matches!(c, ':' | '\\'))
         && path.strip_suffix('/').unwrap_or(path).split('/').all(|part| {

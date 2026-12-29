@@ -86,7 +86,7 @@ impl Field {
 
 fn decode_text(bytes: &[u8], encoding: u8) -> Parse<String> {
     if encoding == 1 { return String::from_utf8(bytes.to_vec()).map_err(|_| BAD.into()); }
-    if bytes.len() % 2 != 0 { return Err(BAD.into()); }
+    if !bytes.len().is_multiple_of(2) { return Err(BAD.into()); }
     let data = bytes.chunks_exact(2).map(|v| {
         if encoding == 2 { u16::from_le_bytes([v[0], v[1]]) } else { u16::from_be_bytes([v[0], v[1]]) }
     });
@@ -154,7 +154,7 @@ impl<'a> Db<'a> {
         }
         let size = match short(data, 16)? { 1 => 65_536, n => n };
         let encoding = be(data, 56)?;
-        if !size.is_power_of_two() || !(512..=65536).contains(&size) || data.len() % size != 0
+        if !size.is_power_of_two() || !(512..=65536).contains(&size) || !data.len().is_multiple_of(size)
             || !(1..=3).contains(&encoding) || size - usize::from(data[20]) < 480 {
             return Err(BAD.into());
         }
@@ -168,7 +168,7 @@ impl<'a> Db<'a> {
         let mut best = None;
         let mut score = 0;
         for candidate in [1024, 4096, 2048, 8192] {
-            if (size != 0 && size != candidate) || (data.len() + start) % candidate != 0 { continue; }
+            if (size != 0 && size != candidate) || !(data.len() + start).is_multiple_of(candidate) { continue; }
             let db = Self {data, start, size: candidate, usable: candidate, encoding};
             let count = db.leaves().count();
             if count > score { best = Some(db); score = count; }
@@ -208,7 +208,7 @@ impl<'a> Db<'a> {
             let local = min + (n - min) % (self.usable - 4);
             let local = if local > max { min } else { local };
             let mut joined = take(&mut input, local)?.to_vec();
-            let mut pointer = be(&input, 0)?;
+            let mut pointer = be(input, 0)?;
             while joined.len() < n {
                 if pointer == 0 || !used.insert(pointer) { return Err("子工具溢出页缺失或成环".into()); }
                 let overflow = self.page(pointer)?;

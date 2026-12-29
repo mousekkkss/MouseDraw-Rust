@@ -56,6 +56,7 @@ pub enum Event {
     Back,
     /// Path to an imported file. The original is always read-only to the application.
     Open(PathBuf),
+    OpenCancelled,
     /// Result of a Save As dialog. None indicates cancellation.
     SavePath(Option<PathBuf>),
     Paste(String),
@@ -65,6 +66,7 @@ pub enum Event {
 #[derive(Debug)]
 pub enum Request {
     Open,
+    PickDirectory {title:String},
     SaveAs {
         name: String,
     },

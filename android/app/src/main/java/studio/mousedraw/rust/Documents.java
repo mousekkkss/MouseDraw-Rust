@@ -98,6 +98,7 @@ final class Documents {
             activity.startActivityForResult(request, importing ? IMPORT : EXPORT);
         } catch (RuntimeException unavailable) {
             current = null;
+            if (importing) renderer.controls(RenderLoop.OPEN_CANCELLED);
             renderer.message(RenderLoop.STATUS, "系统文件选择器不可用");
             next();
         }
@@ -127,6 +128,8 @@ final class Documents {
                 ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
             if (request == IMPORT && source.isEmpty()) io.execute(() -> importCopy(uri));
             if (request == EXPORT && !source.isEmpty()) io.execute(() -> writeCopy(source, uri));
+        } else if (request == IMPORT) {
+            renderer.controls(RenderLoop.OPEN_CANCELLED);
         } else if (request == EXPORT) {
             renderer.message(RenderLoop.STATUS, "已取消导出，本机副本仍保留");
         }
@@ -167,6 +170,7 @@ final class Documents {
         } catch (IOException | RuntimeException failed) {
             if (copy != null) copy.delete();
             if (directory != null) directory.delete();
+            renderer.controls(RenderLoop.OPEN_CANCELLED);
             renderer.message(RenderLoop.STATUS, "导入失败，请检查文件和剩余空间。原件未修改");
         }
     }

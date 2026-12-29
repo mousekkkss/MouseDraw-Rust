@@ -147,8 +147,6 @@ pub(crate) struct Signals {
 pub(crate) struct Mark {
     pub dab: Dab,
     pub flow: f32,
-    pub texture: f32,
-    pub depth: f32,
     pub dilution: f32,
     pub seed: u64,
 }
@@ -174,6 +172,7 @@ impl Sequence {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Streams {
+    picker: crate::sequence::Picker,
     shape: Sequence,
     scatter: Sequence,
     color: Sequence,
@@ -189,6 +188,7 @@ impl Streams {
             Sequence(if n == 0 {114067} else {n})
         };
         Self {
+            picker: crate::sequence::Picker::default(),
             shape: stream(0x5ac2_991d),
             scatter: stream(0x7de6_0ba9_u32.wrapping_neg()),
             color: stream(0x5443_8b03_u32.wrapping_neg()),
@@ -227,7 +227,11 @@ fn jitter_color(source: Color, hue: f32, saturation: f32, light: f32) -> Color {
 
 impl Brush {
     pub(crate) fn needs_length(&self) -> bool {
-        self.taper_end > 0.0 || self.dynamics.needs_length()
+        self.dynamics.needs_length() || match self.taper_unit {
+            crate::TaperUnit::Pixels => self.taper_end > 0.0,
+            crate::TaperUnit::Percent => self.taper_start > 0.0 || self.taper_end > 0.0,
+            crate::TaperUnit::Fade => false,
+        }
     }
 
     /// A profile with a physical span keeps its two outside thirds fixed in
@@ -251,20 +255,32 @@ impl Brush {
 
     fn taper(&self, s: Signals) -> f32 {
         let mut factor = 1.0_f32;
+        let scale = match self.taper_unit {
+            crate::TaperUnit::Pixels => 1.0,
+            crate::TaperUnit::Percent => match s.total {
+                Some(n) if n > 0.0 => n / 100.0,
+                _ => return 1.0,
+            },
+            crate::TaperUnit::Fade => {
+                if self.taper_end <= 0.0 { return 1.0; }
+                return fraction(1.0 - (s.distance / self.taper_end as f64) as f32).powf(self.taper_ease);
+            }
+        };
         if self.taper_start > 0.0 {
-            factor = factor.min((s.distance / self.taper_start as f64) as f32);
+            factor = factor.min((s.distance / (scale * self.taper_start as f64)) as f32);
         }
         if self.taper_end > 0.0 && let Some(total) = s.total {
-            factor = factor.min(((total - s.distance) / self.taper_end as f64) as f32);
+            factor = factor.min(((total - s.distance) / (scale * self.taper_end as f64)) as f32);
         }
-        fraction(factor).powf(self.taper_ease)
+        if factor == 1.0 {1.0} else {fraction(factor).powf(self.taper_ease)}
     }
 
     pub(crate) fn evaluate(&self, s: Signals, seed: u64, random: &mut Streams, color: Color) -> (Mark, f64) {
         let point = s.point;
         let d = &self.dynamics;
-        let p = if self.pressure_curve == 1.0 {point.pressure} else {point.pressure.powf(self.pressure_curve)};
-        let t = fraction(point.tilt_x.hypot(point.tilt_y) / 70.0_f32.to_radians());
+        let normalized = fraction((point.pressure-self.pressure_low)/(self.pressure_high-self.pressure_low));
+        let p = if self.pressure_curve == 1.0 {normalized} else {normalized.powf(self.pressure_curve)};
+        let t = fraction(point.tilt_x.hypot(point.tilt_y) / self.max_tilt);
         let base_size = if self.pressure_size {
             self.minimum_size + (1.0 - self.minimum_size) * d.size.sample(p)
         } else {
@@ -278,7 +294,7 @@ impl Brush {
         let taper = self.taper(s);
         let shape = self.profile(&d.stroke_size, s);
         let size = (self.size * base_size * tilt_gain * shape * d.velocity_size.factor(s.speed)
-            * (self.taper_minimum + (1.0 - self.taper_minimum) * taper)).clamp(0.36, 4100.0);
+            * (self.taper_minimum + (1.0 - self.taper_minimum) * taper)).clamp(if self.keep_point {1.0} else {0.36}, 4100.0);
         let response = if self.pressure_opacity { d.flow.sample(p) } else { 1.0 };
         let flow_variation = if self.flow_jitter > 0.0 { self.flow_jitter * random.flow.next() } else { 0.0 };
         let flow = fraction(self.flow * response
@@ -296,7 +312,9 @@ impl Brush {
             * d.pressure_scatter.factor(p) * d.velocity_scatter.factor(s.speed);
         let rotation = if self.follow_azimuth {
             point.azimuth
-        } else if self.tilt && t > 8.0 / 70.0 {
+        } else if self.follow_initial {
+            s.direction
+        } else if self.tilt && t * self.max_tilt > 8.0_f32.to_radians() {
             point.tilt_y.atan2(point.tilt_x)
         } else if self.follow_direction {
             s.direction
@@ -319,11 +337,15 @@ impl Brush {
             color
         };
         let dab = Dab {
+            shape: self.shape,
+            tip_index: self.sequence.as_ref().map_or(0, |seq| random.picker.choose(seq, seed as u32, p, t, s.speed)),
+            texture: self.texture_strength * modulate(&d.texture, &d.tilt_texture, &d.velocity_texture),
+            depth: self.head_depth * modulate(&d.head_depth, &d.tilt_head_depth, &d.velocity_head_depth),
             x: point.x + offset_x,
             y: point.y + offset_y,
             radius: 0.5 * (size * (1.0 - self.size_jitter * variation)).max(0.35),
             ratio: if self.tilt { (self.ratio * (1.0 - t * 0.67)).max(0.02) } else { self.ratio },
-            angle: self.angle + rotation + turn,
+            angle: self.fixed_angle.unwrap_or(self.angle + rotation) + turn,
             opacity: self.opacity * flow,
             hardness: self.hardness,
             color,
@@ -331,8 +353,6 @@ impl Brush {
         let mark = Mark {
             dab,
             flow,
-            texture: self.texture_strength * modulate(&d.texture, &d.tilt_texture, &d.velocity_texture),
-            depth: self.head_depth * modulate(&d.head_depth, &d.tilt_head_depth, &d.velocity_head_depth),
             dilution: self.dilution * modulate(&d.dilution, &d.tilt_dilution, &d.velocity_dilution),
             seed,
         };

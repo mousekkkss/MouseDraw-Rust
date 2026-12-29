@@ -279,18 +279,24 @@ impl Desk {
         };
         for request in self.app.take_requests() {
             match request {
+                Request::PickDirectory{title}=>{
+                    let path=FileDialog::new().set_parent(window).set_title(title).pick_folder();
+                    self.app.event(path.map_or(Event::OpenCancelled,Event::Open));
+                }
                 Request::Open => {
                     let path = FileDialog::new()
                         .set_parent(window)
                         .set_title("打开工程或导入")
                         .add_filter(
                             "工程、图像和笔刷",
-                            &["mds", "png", "jpg", "jpeg", "prbr", "psd"],
+                            &["mds", "png", "jpg", "jpeg", "webp", "prbr", "przp", "abr", "mdbrush", "json", "sut", "sutg", "tool", "psd"],
                         )
                         .add_filter("所有文件", &["*"])
                         .pick_file();
                     if let Some(path) = path {
                         self.app.event(Event::Open(path));
+                    }else{
+                        self.app.event(Event::OpenCancelled);
                     }
                 }
                 Request::SaveAs { name } => {

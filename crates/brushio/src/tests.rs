@@ -251,3 +251,58 @@ fn truncated_headers_and_unknown_extensions_fail_without_panicking() {
     }
     assert!(import("image.svg", b"<svg/>").is_err());
 }
+
+#[test]
+fn sequence_preserves_straight_color_and_orients_all_heads() {
+    let source = |value| {
+        let raw = ImageBuffer::from_fn(2, 1, |x, _| Rgba([value, x as u16, 300_u16, 900_u16 + x as u16]));
+        let mut data = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba16(raw).write_to(&mut data, ImageFormat::Png).unwrap();
+        format!("data:image/png;base64,{}", STANDARD.encode(data.into_inner()))
+    };
+    let mut record = json!({
+        "name":"测试", "tip":"sample", "sampleColor":true, "sample":source(231),
+        "sequence":{"enabled":true,"mode":"shuffle","hold":7,"images":[source(989)]},
+        "advanced":{"enabled":true,"shape":{"enabled":true, "flipX":true}}
+    });
+    let brush = import("json", &serde_json::to_vec(&record).unwrap()).unwrap().remove(0).brush;
+    let seq = brush.sequence.as_ref().unwrap();
+    assert_eq!(seq.mode, mousedraw_ink::SequenceMode::Shuffle);
+    assert_eq!(seq.repeat, 7);
+    assert_eq!(seq.tips.len(), 2);
+    for (index, value) in [231, 989].into_iter().enumerate() {
+        let head = brush.tip_at(index).unwrap();
+        assert_eq!(head.coverage(), [901, 900]);
+        assert_eq!(head.rgb().unwrap(), [[value,1,300], [value,0,300]]);
+    }
+    record["sequence"]["images"] = json!(vec![source(321); 24]);
+    assert!(import("json", &serde_json::to_vec(&record).unwrap()).is_err());
+}
+
+#[test]
+fn advanced_inputs_keep_their_units_and_only_enabled_overrides() {
+    let raw = json!({
+        "name":"校准", "tip":"round",
+        "advanced":{
+            "enabled":true,
+            "shape":{"enabled":true,"angle":"initial"},
+            "dual":{"enabled":true,"mode":"hard"},
+            "taper":{"enabled":true,"unit":"percent","start":24,"end":35,"keepPoint":true},
+            "inputs":{"enabled":true,"low":0.1,"high":0.9,"pressureSmooth":0.75,
+                "fixedX":true,"tiltX":30,"tiltY":60,"fixedAngle":true,"angle":90,
+                "fixedPressure":true,"pressure":0.37,"damping":0.25}
+        }
+    });
+    let brush = import("json", &serde_json::to_vec(&raw).unwrap()).unwrap().remove(0).brush;
+    assert_eq!(brush.taper_unit, mousedraw_ink::TaperUnit::Percent);
+    assert_eq!(brush.taper_start, 24.0);
+    assert!(brush.keep_point && brush.follow_initial);
+    assert_eq!(brush.pressure_low, 0.1);
+    assert_eq!(brush.pressure_high, 0.9);
+    assert_eq!(brush.pressure_smoothing, 0.75);
+    assert_eq!(brush.fixed_pressure, Some(0.37));
+    assert_eq!(brush.fixed_tilt_x, Some(30_f32.to_radians()));
+    assert!(brush.fixed_tilt_y.is_none());
+    assert_eq!(brush.fixed_angle, Some(90_f32.to_radians()));
+    assert_eq!(brush.dual.unwrap().mode, mousedraw_ink::DualMode::Hard);
+}

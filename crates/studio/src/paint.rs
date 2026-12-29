@@ -3,7 +3,40 @@
 //! until acknowledgement, so a lost worker can restart from its input.
 use std::{collections::VecDeque,sync::mpsc::{sync_channel,Receiver,SyncSender,TrySendError,TryRecvError},time::Instant};
 use mousedraw_canvas::{Document,Editor,StrokeSpec,InkPoint,Tiles,Change,Tool,rgba8};
-use mousedraw_ink::TipShape;
+use mousedraw_ink::{PreviewSampler,Dab};
+struct DisplayInk{
+    sampler:Option<PreviewSampler>,
+    dabs:Vec<Dab>,
+    ends:Vec<usize>,
+    discarded:usize,
+}
+impl DisplayInk{
+    fn new(spec:&StrokeSpec,size:[u32;2],point:InkPoint)->Self{
+        let sampler=PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,size);
+        let mut line=Self{sampler:Some(sampler),dabs:Vec::new(),ends:Vec::new(),discarded:0};
+        line.point(point);
+        line
+    }
+    fn point(&mut self,p:InkPoint){
+        if let Some(sampler)=&mut self.sampler{sampler.push_into(p,&mut self.dabs);}
+        self.ends.push(self.discarded+self.dabs.len());
+    }
+    fn confirmed(&self,ack:usize)->usize{
+        if ack==0{return 0;}
+        self.ends[ack-1].saturating_sub(self.discarded).min(self.dabs.len())
+    }
+    fn trim(&mut self,ack:usize){
+        let n=self.confirmed(ack);
+        if n>1536{
+            let drop=n-128;
+            self.dabs.drain(..drop);
+            self.discarded+=drop;
+        }
+    }
+    fn seal(&mut self){
+        if let Some(sampler)=self.sampler.take(){sampler.finish_into(&mut self.dabs);}
+    }
+}
 use crate::{View,timing::Timing};
 
 struct Batch {
@@ -49,6 +82,7 @@ impl Lane{
 struct Trail {
     id:u64, spec:StrokeSpec, points:Vec<InkPoint>, ack:usize, sent:usize,
     released:Option<Instant>,seal_sent:bool,
+    display:DisplayInk,
 }
 pub struct Paint {
     lane:Option<Lane>,
@@ -68,7 +102,8 @@ impl Paint{
         }else if self.trails.back().is_some_and(|t|t.released.is_none())||
             editor.doc().active_layer().alpha_lock&&spec.tool==Tool::Eraser {return false;}
         self.serial+=1;
-        self.trails.push_back(Trail{id:self.serial,spec,points:vec![point],ack:0,sent:0,released:None,seal_sent:false});
+        let display=DisplayInk::new(&spec,editor.doc().dimensions(),point);
+        self.trails.push_back(Trail{id:self.serial,display,spec,points:vec![point],ack:0,sent:0,released:None,seal_sent:false});
         self.dispatch(editor);
         true
     }
@@ -76,10 +111,11 @@ impl Paint{
         let Some(t)=self.trails.back_mut() else{return;};
         if t.released.is_some(){return;}
         t.points.push(point);
+        t.display.point(point);
         if t.points.len().saturating_sub(t.sent)>=16{self.dispatch(editor);}
     }
     pub fn release(&mut self,editor:&mut Editor,time:Instant){
-        if let Some(t)=self.trails.back_mut(){t.released.get_or_insert(time);}
+        if let Some(t)=self.trails.back_mut(){t.released.get_or_insert(time);t.display.seal();}
         self.dispatch(editor);
     }
     pub fn cancel(&mut self,editor:&mut Editor){
@@ -112,6 +148,7 @@ impl Paint{
         let Some(t)=self.trails.front_mut() else{return;};
         if t.id!=p.id || p.ack<t.ack {return;}
         t.ack=p.ack;
+        t.display.trim(p.ack);
         editor.raster_update(p.pixels,p.change,p.sealed);
         if p.sealed.is_some(){
             if let Some(up)=t.released{timing.commit.record(p.completed.saturating_duration_since(up));}
@@ -139,7 +176,7 @@ impl Paint{
                     editor.begin(t.spec.clone());
                 }
                 for &point in &t.points[t.sent..]{editor.push(point);}
-                t.sent=t.points.len();t.ack=t.sent;
+                t.sent=t.points.len();t.ack=t.sent;t.display.trim(t.ack);
                 if let Some(up)=t.released {
                     editor.end();timing.commit.record(up.elapsed());self.committed+=1;
                     self.trails.pop_front();
@@ -168,34 +205,28 @@ impl Paint{
         if layer.alpha_lock || layer.mask.is_some() || layer.clip || layer.blend!=mousedraw_canvas::Blend::Normal || doc.layers.iter().rev().find(|l|l.visible).is_none_or(|l|l.id!=doc.active){return;}
         for trail in &self.trails{
             let brush=&trail.spec.brush;
-            if trail.spec.tool!=Tool::Brush||brush.shape!=TipShape::Round||brush.tip.is_some()||brush.texture.is_some()||
-               brush.dual.is_some() || brush.ratio<0.97 || brush.grain>0. ||brush.scatter>0.|| brush.wetness>0. {continue;}
-            let mut points=Vec::new();
-            let ink=&trail.points;
-            let mut rgba=rgba8(trail.spec.color);
-            rgba[3]=(rgba[3] as f32*brush.opacity*(layer.opacity as f32/65535.)*(layer.fill_opacity as f32/65535.)).round() as u8;
-            let make=|p:InkPoint|{
-                let at=view.screen(egui::pos2(p.x,p.y));
-                let pressure=p.pressure.clamp(0.,1.).powf(brush.pressure_curve);
-                let size=if brush.pressure_size{brush.minimum_size+(1.-brush.minimum_size)*pressure}else{1.};
-                let opacity=if brush.pressure_opacity{pressure}else{1.};
-                mousedraw_preview::Point{x:at.x,y:at.y,radius:0.5*size*brush.size*view.zoom,opacity:opacity*brush.flow}
-            };
-            let start=trail.ack.saturating_sub(1);
-            if trail.ack<ink.len(){points.extend(ink[start..].iter().copied().map(make));}
-            if prediction && trail.released.is_none()&&ink.len()>=2 {
-                let b=ink[ink.len()-1];let a=ink[ink.len()-2];
-                let dt=b.time_us.saturating_sub(a.time_us);
-                let delta=egui::vec2(b.x-a.x,b.y-a.y);
-                if (1..=80000).contains(&dt)&&delta.length()>0.01 {
-                    let scale=(500000./hz/dt as f32).min(brush.size.clamp(12.,48.)/delta.length());
-                    if points.is_empty(){points.push(make(b));}
-                    points.push(make(InkPoint{x:b.x+delta.x*scale,y:b.y+delta.y*scale,..b}));
-                }
+            if trail.spec.tool!=Tool::Brush||brush.color_pickup>0.||brush.wetness>0.||brush.dilution>0.{continue;}
+            let line=&trail.display;
+            let mut predicted=Vec::new();
+            if prediction&&let Some(sampler)=&line.sampler{
+                sampler.predict_into((500_000./hz.clamp(30.,240.)) as u64,&mut predicted);
             }
-            if !points.is_empty(){
-                let draw=if trail.ack>0 {mousedraw_preview::paint_tail}else{mousedraw_preview::paint_clipped};
-                draw(painter,&points,rgba,brush.hardness,view.corners(egui::Pos2::ZERO,view.size.to_pos2()));
+            let ack=line.confirmed(trail.ack);
+            let (complete,pending)=line.dabs.split_at(ack);
+            if predicted.is_empty()&&pending.is_empty(){continue;}
+            let corners=view.corners(egui::Pos2::ZERO,view.size.to_pos2());
+            if brush.continuous(trail.spec.tool){
+                let mut rgba=rgba8(trail.spec.color);
+                rgba[3]=(rgba[3] as f32*brush.opacity*(layer.opacity as f32/65535.)*(layer.fill_opacity as f32/65535.)).round() as u8;
+                let points:Vec<_>=line.dabs[ack.saturating_sub(1)..].iter().chain(&predicted).map(|d|{
+                    let at=view.screen(egui::pos2(d.x,d.y));
+                    mousedraw_preview::Point{x:at.x,y:at.y,radius:d.radius*view.zoom,opacity:(d.opacity/brush.opacity.max(0.00001)).clamp(0.,1.)}
+                }).collect();
+                let draw=if ack>0{mousedraw_preview::paint_tail}else{mousedraw_preview::paint_clipped};
+                draw(painter,&points,rgba,brush.hardness,corners);
+            }else{
+                let visible=&complete[complete.len().saturating_sub(128)..];
+                mousedraw_preview::paint_dabs(painter,&trail.spec,doc,corners,visible,pending,&predicted);
             }
         }
     }

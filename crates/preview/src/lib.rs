@@ -4,10 +4,12 @@
 //! The caller removes confirmed samples when the canonical tiles become visible.
 //! This crate never writes to document layers, the undo history or project data.
 
+mod dabs;
 mod geometry;
 mod renderer;
 
 pub use geometry::Point;
+pub use dabs::paint_dabs;
 pub use renderer::{install, trim};
 
 use egui::{Painter, Pos2};

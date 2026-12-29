@@ -3,7 +3,7 @@
 
 use crate::{Brush, InkPoint, Tool};
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub(crate) struct Motion {
     pub latest: Option<InkPoint>,
     previous: Option<InkPoint>,
@@ -13,13 +13,19 @@ pub(crate) struct Motion {
 
 impl Motion {
     pub fn filter(&mut self, brush: &Brush, tool: Tool, origin: Option<InkPoint>, point: InkPoint) -> InkPoint {
+        let point = InkPoint {
+            pressure: brush.fixed_pressure.unwrap_or(point.pressure),
+            tilt_x: brush.fixed_tilt_x.unwrap_or(point.tilt_x),
+            tilt_y: brush.fixed_tilt_y.unwrap_or(point.tilt_y),
+            ..point
+        };
         self.older = self.previous;
         self.previous = self.latest.replace(point);
         let (Some(last), Some(at)) = (self.previous, origin) else {
             return point;
         };
         let amount = brush.stabilization as f64;
-        if amount <= 0.0 {
+        if amount <= 0.0 && brush.pressure_smoothing == 0.0 {
             return point;
         }
         let scale = brush.document_per_pixel as f64;
@@ -60,6 +66,7 @@ impl Motion {
             filtered.tilt_x = smooth(point.tilt_x, at.tilt_x);
             filtered.tilt_y = smooth(point.tilt_y, at.tilt_y);
         }
+        filtered.pressure += (at.pressure - filtered.pressure) * brush.pressure_smoothing;
         filtered
     }
 

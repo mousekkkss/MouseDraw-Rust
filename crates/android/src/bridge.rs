@@ -77,7 +77,7 @@ fn string(env: &mut JNIEnv<'_>, text: &JString<'_>) -> Result<String, String> {
 fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(), String> {
     for request in app.take_requests() {
         let (kind, text) = match request {
-            Request::Open => (0, String::new()),
+            Request::Open | Request::PickDirectory{..} => (0, String::new()),
             Request::SaveAs { name } => (1, name),
             Request::Share(path) => (2, path.to_string_lossy().into_owned()),
             Request::Copy(text) => (3, text),
@@ -307,6 +307,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_signal(
             8 => Event::Ui(egui::Event::Cut),
             9 => Event::SavePath(None),
             10 => Event::Interrupted,
+            11 => Event::OpenCancelled,
             _ => return Err("未知平台事件".to_owned()),
         };
         on_desk(|session| {

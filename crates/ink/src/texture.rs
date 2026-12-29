@@ -13,6 +13,8 @@ pub struct Texture {
     width: u32,
     height: u32,
     coverage: Arc<[u16]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rgb: Option<Arc<[[u16; 3]]>>,
     #[serde(skip)]
     levels: Arc<OnceLock<Vec<Level>>>,
 }
@@ -23,12 +25,18 @@ struct WireTexture {
     height: u32,
     #[serde(deserialize_with = "read_texels")]
     coverage: Vec<u16>,
+    #[serde(default)]
+    rgb: Option<WireRgb>,
 }
 
-fn read_texels<'de, D: de::Deserializer<'de>>(decoder: D) -> Result<Vec<u16>, D::Error> {
-    struct Plane;
-    impl<'de> de::Visitor<'de> for Plane {
-        type Value = Vec<u16>;
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct WireRgb(#[serde(deserialize_with = "read_texels")] Vec<[u16; 3]>);
+
+fn read_texels<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(decoder: D) -> Result<Vec<T>, D::Error> {
+    struct Plane<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Plane<T> {
+        type Value = Vec<T>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("a bounded sequence of unsigned 16-bit coverage values")
@@ -40,7 +48,7 @@ fn read_texels<'de, D: de::Deserializer<'de>>(decoder: D) -> Result<Vec<u16>, D:
                 return Err(de::Error::custom("oversized texture"));
             }
             let mut data = Vec::with_capacity(hint.min(65536));
-            while let Some(v) = seq.next_element::<u16>()? {
+            while let Some(v) = seq.next_element::<T>()? {
                 if data.len() == TEXEL_LIMIT {
                     return Err(de::Error::custom("oversized texture"));
                 }
@@ -49,14 +57,19 @@ fn read_texels<'de, D: de::Deserializer<'de>>(decoder: D) -> Result<Vec<u16>, D:
             Ok(data)
         }
     }
-    decoder.deserialize_seq(Plane)
+    decoder.deserialize_seq(Plane::<T>(std::marker::PhantomData))
 }
 
 impl TryFrom<WireTexture> for Texture {
     type Error = &'static str;
 
     fn try_from(value: WireTexture) -> Result<Self, Self::Error> {
-        Self::new(value.width, value.height, value.coverage).ok_or("invalid brush texture dimensions")
+        let mut texture = Self::new(value.width, value.height, value.coverage).ok_or("invalid brush texture dimensions")?;
+        if let Some(WireRgb(rgb)) = value.rgb {
+            if rgb.len() != texture.coverage.len() { return Err("invalid brush RGB length"); }
+            texture.rgb = Some(rgb.into());
+        }
+        Ok(texture)
     }
 }
 
@@ -74,6 +87,11 @@ impl PartialEq for Texture {
         self.width == other.width
             && self.height == other.height
             && (Arc::ptr_eq(&self.coverage, &other.coverage) || self.coverage == other.coverage)
+            && match (&self.rgb, &other.rgb) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a,b) || a == b,
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -81,6 +99,7 @@ struct Level {
     width: u32,
     height: u32,
     data: Box<[u16]>,
+    rgb: Option<Box<[[u16; 3]]>>,
 }
 
 /// A twofold reduction of an odd-sized axis straddles at most three texels.
@@ -110,6 +129,7 @@ impl Texture {
             width,
             height,
             coverage: coverage.into(),
+            rgb: None,
             levels: Arc::default(),
         })
     }
@@ -126,6 +146,34 @@ impl Texture {
         &self.coverage
     }
 
+    /// Original, unassociated RGBA. Zero-alpha texels carry no visible color.
+    pub fn colored(width: u32, height: u32, pixels: Vec<crate::Color>) -> Option<Self> {
+        if !(1..=EDGE_LIMIT).contains(&width)
+            || !(1..=EDGE_LIMIT).contains(&height)
+            || pixels.len() != (width*height) as usize
+        {
+            return None;
+        }
+        let coverage = pixels.iter().map(|v| v[3]).collect();
+        let mut texture = Self::new(width, height, coverage)?;
+        texture.rgb = Some(pixels.into_iter().map(|[r,g,b,_]| [r,g,b]).collect());
+        Some(texture)
+    }
+
+    pub fn rgb(&self) -> Option<&[[u16; 3]]> {
+        self.rgb.as_deref()
+    }
+
+    /// Nonblocking preview lookup. Unprepared and out-of-range requests use
+    /// the original pixels while an import worker builds reduction levels.
+    pub fn mip(&self, level: u32) -> (u32, u32, &[u16], Option<&[[u16; 3]]>) {
+        if level > 0 && let Some(v) = self.levels.get().and_then(|all| all.get(level as usize - 1)) {
+            (v.width, v.height, &v.data, v.rgb.as_deref())
+        } else {
+            (self.width, self.height, self.coverage(), self.rgb())
+        }
+    }
+
     /// Can be called on the import or prefetch worker before the first dab.
     pub fn prepare(&self) {
         self.levels();
@@ -135,16 +183,17 @@ impl Texture {
         self.levels.get_or_init(|| {
             let mut levels: Vec<Level> = Vec::new();
             loop {
-                let (width, height, data) = match levels.last() {
-                    None => (self.width, self.height, self.coverage()),
-                    Some(level) => (level.width, level.height, &level.data[..]),
+                let (width, height, data, rgb) = match levels.last() {
+                    None => (self.width, self.height, self.coverage(), self.rgb()),
+                    Some(level) => (level.width, level.height, &level.data[..], level.rgb.as_deref()),
                 };
                 if width == 1 && height == 1 {
                     break;
                 }
                 let (w, h) = (width.div_ceil(2), height.div_ceil(2));
                 let mut reduced = Vec::with_capacity((w * h) as usize);
-                if width == 2*w && height == 2*h {
+                let mut colors = rgb.map(|_| Vec::with_capacity((w * h) as usize));
+                if width == 2*w && height == 2*h && rgb.is_none() {
                     for y in 0..h {
                         let offset = (2 * y * width) as usize;
                         for x in 0..w {
@@ -162,14 +211,25 @@ impl Texture {
                         let rows = footprint(y, height, h);
                         for col in &cols {
                             let mut sum = 0_u64;
+                            let mut channels = [0_u64;3];
                             for (row, dy) in rows {
                                 if dy == 0 { break; }
                                 for &(x, dx) in col {
                                     if dx == 0 { break; }
-                                    sum += (dx * dy) as u64 * data[(row * width + x) as usize] as u64;
+                                    let index = (row * width + x) as usize;
+                                    let weight = (dx * dy) as u64 * data[index] as u64;
+                                    sum += weight;
+                                    if let Some(rgb) = rgb {
+                                        for (total, channel) in channels.iter_mut().zip(rgb[index]) {
+                                            *total += weight * channel as u64;
+                                        }
+                                    }
                                 }
                             }
                             reduced.push(((sum + denominator / 2) / denominator) as u16);
+                            if let Some(colors) = colors.as_mut() {
+                                colors.push(channels.map(|v| ((v + sum/2) / sum.max(1)) as u16));
+                            }
                         }
                     }
                 }
@@ -177,6 +237,7 @@ impl Texture {
                     width: w,
                     height: h,
                     data: reduced.into_boxed_slice(),
+                    rgb: colors.map(Vec::into_boxed_slice),
                 });
             }
             levels
@@ -190,10 +251,10 @@ impl Texture {
             let index = ((-scale.log2()) as usize).min(levels.len());
             if index > 0 {
                 let level = &levels[index - 1];
-                return View { w: level.width, h: level.height, data: &level.data };
+                return View { w: level.width, h: level.height, data: &level.data, rgb: level.rgb.as_deref() };
             }
         }
-        View { w: self.width, h: self.height, data: self.coverage() }
+        View { w: self.width, h: self.height, data: self.coverage(), rgb: self.rgb() }
     }
 }
 
@@ -202,9 +263,37 @@ pub(crate) struct View<'a> {
     w: u32,
     h: u32,
     data: &'a [u16],
+    rgb: Option<&'a [[u16;3]]>,
 }
 
 impl View<'_> {
+    pub(crate) fn colored(self) -> bool {
+        self.rgb.is_some()
+    }
+
+    #[inline]
+    pub(crate) fn color(&self, u: f32, v: f32) -> Option<[u16; 3]> {
+        let rgb = self.rgb?;
+        let x = (u * self.w as f32 - 0.5).clamp(0.0, (self.w-1) as f32);
+        let y = (v * self.h as f32 - 0.5).clamp(0.0, (self.h-1) as f32);
+        let (x0, y0) = (x as u32, y as u32);
+        let (x1, y1) = ((x0+1).min(self.w-1), (y0+1).min(self.h-1));
+        let (tx, ty) = (x.fract() as f64, y.fract() as f64);
+        let mut channels = [0.0; 3];
+        let mut sum = 0.0;
+        for (px, py, factor) in [
+            (x0,y0,(1.-tx)*(1.-ty)), (x1,y0,tx*(1.-ty)),
+            (x0,y1,(1.-tx)*ty), (x1,y1,tx*ty),
+        ] {
+            let index = (py*self.w+px) as usize;
+            let weight = factor*self.data[index] as f64;
+            sum += weight;
+            for (value, channel) in channels.iter_mut().zip(rgb[index]) {
+                *value += channel as f64 * weight;
+            }
+        }
+        (sum > 0.0).then(|| channels.map(|c| (c/sum).round() as u16))
+    }
     #[inline]
     fn texel(&self, x: u32, y: u32) -> f32 {
         self.data[(y * self.w + x) as usize] as f32 * (1.0 / 65535.0)

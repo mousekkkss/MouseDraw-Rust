@@ -1,6 +1,6 @@
 use super::{Batch, Budget, MIB, MOBILE, Parse, Preset, ToolSettings, debit, mask, title};
 use mask::Use;
-use mousedraw_ink::{Brush, Curve, DualTip, Dynamics, Texture, TipShape};
+use mousedraw_ink::{Brush, Curve, DualMode, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence, TipShape};
 use serde_json::Value;
 use std::f32::consts::PI;
 
@@ -59,7 +59,7 @@ fn tool_values(size: f32, opacity: f32, flow: f32) -> ToolSettings {
     }
 }
 
-fn profile(nodes: &Value) -> Option<Curve> {
+pub(crate) fn profile(nodes: &Value) -> Option<Curve> {
     let nodes = nodes.as_array()?;
     if !(4..=64).contains(&nodes.len()) || nodes.len() % 2 != 0 {
         return None;
@@ -292,7 +292,7 @@ fn geometric(kind: &str, budget: &mut Budget) -> Parse<Texture> {
     mask::texture(EDGE, EDGE, pixels)
 }
 
-fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
+pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     let label = title(text(raw, "name")).ok_or("缺少有效的笔刷名称")?;
     let kind = text(raw, "tip");
     let mut preset = Preset::new(&label, Brush::default());
@@ -325,8 +325,7 @@ fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     };
     match kind {
         "sample" => {
-            b.tip = Some(mask::inline(text(raw, "sample"), false, budget)?);
-            if flag(raw, "sampleColor") { preset.warn("彩色笔尖暂使用原图透明度，颜色由前景色提供"); }
+            b.tip = Some(mask::tip(text(raw, "sample"), flag(raw, "sampleColor"), budget)?);
         }
         "round" => {}
         "square" | "flat" => b.shape = TipShape::Rectangle,
@@ -347,9 +346,6 @@ fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
             preset.warn("喷雾采用连续散布近似");
         }
         _ => return Err("未知的 MouseDraw 笔尖类型".into()),
-    }
-    if raw["sequence"]["images"].as_array().is_some_and(|a| !a.is_empty()) {
-        preset.warn("序列笔尖暂使用首个取样");
     }
     if flag(&raw["ribbon"], "enabled") {
         preset.warn("丝带沿笔画方向盖印，未复原连续变形");
@@ -397,8 +393,38 @@ fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
         b.smudge_strength = unit(smear, "flow", b.smudge_strength);
     }
     if flag(advanced, "enabled") { advanced_settings(&mut b, raw, &mut preset, budget)?; }
+    if kind == "sample" { sequence(&mut b, raw, budget)?; }
     preset.brush = b;
     Ok(preset)
+}
+
+fn sequence(brush: &mut Brush, raw: &Value, budget: &mut Budget) -> Parse<()> {
+    let sequence = &raw["sequence"];
+    if sequence.is_null() || sequence["enabled"] == false { return Ok(()); }
+    let frames = sequence["images"].as_array().ok_or("序列笔尖缺少图像列表")?;
+    if frames.is_empty() { return Ok(()); }
+    if frames.len() >= 24 { return Err("序列笔尖最多支持 24 张图像".into()); }
+    let shape = &raw["advanced"]["shape"];
+    let enabled = flag(&raw["advanced"], "enabled") && flag(shape, "enabled");
+    let (x, y) = (enabled && flag(shape, "flipX"), enabled && flag(shape, "flipY"));
+    let mut tips = vec![brush.tip.take().ok_or("缺少首个序列笔尖")?];
+    for frame in frames {
+        let data = frame.as_str().ok_or("序列笔尖图像格式无效")?;
+        let tip = mask::tip(data, flag(raw, "sampleColor"), budget)?;
+        tips.push(mask::flip(&tip, x, y, budget)?);
+    }
+    let mode = match text(sequence, "mode") {
+        "bounce" => SequenceMode::Bounce,
+        "random" => SequenceMode::Random,
+        "shuffle" => SequenceMode::Shuffle,
+        "pressure" => SequenceMode::Pressure,
+        "tilt" => SequenceMode::Tilt,
+        "speed" => SequenceMode::Speed,
+        _ => SequenceMode::Cycle,
+    };
+    let repeat = n(sequence, "hold", 1.0).round().clamp(1.0, 128.0) as u32;
+    brush.sequence = Some(TipSequence { tips, mode, repeat });
+    Ok(())
 }
 
 fn driver(input: &Value) -> Curve {
@@ -433,6 +459,7 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
         match text(shape, "angle") {
             "direction" => b.follow_direction = true,
             "stylus" => b.follow_azimuth = true,
+            "initial" => b.follow_initial = true,
             "" | "base" => {}
             _ => preset.warn("角度动态仅保留基础角度"),
         }
@@ -474,6 +501,16 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
         } else { None };
         b.dual = Some(DualTip {
             shape, tip,
+            mode: match text(dual, "mode") {
+                "minimum" => DualMode::Minimum,
+                "burn" => DualMode::Burn,
+                "subtract" => DualMode::Subtract,
+                "overlay" => DualMode::Overlay,
+                "hard" => DualMode::Hard,
+                "screen" => DualMode::Screen,
+                "mix" => DualMode::Mix,
+                _ => DualMode::Multiply,
+            },
             scale: n(dual, "size", 1.0),
             ratio: n(dual, "ratio", 1.0),
             angle: n(dual, "angle", 0.0).to_radians(),
@@ -481,9 +518,6 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
             hardness: unit(dual, "hardness", 1.0),
             ..Default::default()
         });
-        if !matches!(text(dual, "mode"), "" | "multiply") {
-            preset.warn("双重笔尖以相乘覆盖近似");
-        }
     }
     let paint = &a["paint"];
     if flag(paint, "enabled") && flag(paint, "airbrush") {
@@ -497,18 +531,30 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
     }
     let taper = &a["taper"];
     if flag(taper, "enabled") {
-        if text(taper, "unit") == "pixels" {
-            b.taper_start = n(taper, "start", 0.0);
-            b.taper_end = n(taper, "end", 0.0);
-        } else {
-            preset.warn("非固定长度的笔锋需要另行设置");
-        }
+        b.taper_unit = match text(taper, "unit") {
+            "fade" => TaperUnit::Fade,
+            "percent" => TaperUnit::Percent,
+            _ => TaperUnit::Pixels,
+        };
+        b.taper_start = n(taper, "start", 0.0);
+        b.taper_end = n(taper, "end", 0.0);
+        b.keep_point = flag(taper, "keepPoint");
         b.taper_minimum = unit(taper, "size", 0.0);
         b.taper_flow = unit(taper, "flow", 1.0);
         b.taper_ease = n(taper, "ease", 1.0);
     }
-    if flag(&a["inputs"], "enabled") {
-        b.speed_limit = n(&a["inputs"], "speed", 2.7);
+    let input = &a["inputs"];
+    if flag(input, "enabled") {
+        b.pressure_low = unit(input, "low", 0.0);
+        b.pressure_high = unit(input, "high", 1.0);
+        b.pressure_smoothing = unit(input, "pressureSmooth", 0.0);
+        b.max_tilt = n(input, "maxTilt", 70.0).to_radians();
+        b.speed_limit = n(input, "speed", 2.7);
+        b.speed_damping = unit(input, "damping", 0.68);
+        b.fixed_pressure = flag(input, "fixedPressure").then(|| unit(input, "pressure", 0.75));
+        b.fixed_tilt_x = flag(input, "fixedX").then(|| n(input, "tiltX", 35.0).to_radians());
+        b.fixed_tilt_y = flag(input, "fixedY").then(|| n(input, "tiltY", 15.0).to_radians());
+        b.fixed_angle = flag(input, "fixedAngle").then(|| n(input, "angle", 0.0).to_radians());
     }
     Ok(())
 }

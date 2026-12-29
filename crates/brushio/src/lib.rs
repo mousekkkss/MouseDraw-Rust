@@ -1,11 +1,12 @@
-//! Offline brush import. All paths are archive-local identifiers. No file names,
-//! database queries, scripts or URLs from untrusted input are ever executed.
+//! Offline brush import. No database queries, scripts or URLs from untrusted
+//! input are executed. Only `migration::directory` reads from the filesystem.
 #![forbid(unsafe_code)]
 
 mod abr;
 mod archive;
 mod csp;
 mod mask;
+pub mod migration;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -184,21 +185,24 @@ impl Batch {
 /// Import a local file (or just its extension) without retaining the input.
 /// Run this potentially expensive call on a bounded background worker.
 pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String> {
+    decode(name, bytes, &mut Budget::default()).map_err(|p| p.message().to_owned())
+}
+
+fn decode(name: &str, bytes: &[u8], budget: &mut Budget) -> Parse<Vec<Preset>> {
     let mut batch = Batch::default();
-    let mut budget = Budget::default();
     if bytes.is_empty() || bytes.len() > MAX_FILE_BYTES {
-        return Err("笔刷文件为空或过大，请拆分后导入".to_owned());
+        return Err("笔刷文件为空或过大，请拆分后导入".into());
     }
     let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
     let ext = leaf.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
     let result = match ext.as_str() {
-        "prbr" | "przp" => archive::painter(bytes, &mut budget, &mut batch),
-        "mdbrush" | "json" => settings::legacy(bytes, ext == "mdbrush", &mut budget, &mut batch),
-        "abr" => abr::read(bytes, &mut budget, &mut batch),
-        "sut" | "sutg" | "tool" => csp::import(&ext, bytes, &mut budget, &mut batch),
+        "prbr" | "przp" => archive::painter(bytes, budget, &mut batch),
+        "mdbrush" | "json" => settings::legacy(bytes, ext == "mdbrush", budget, &mut batch),
+        "abr" => abr::read(bytes, budget, &mut batch),
+        "sut" | "sutg" | "tool" => csp::import(&ext, bytes, budget, &mut batch),
         "png" | "jpg" | "jpeg" | "webp" => {
             let name = leaf.rsplit_once('.').map_or("图像笔尖", |(stem, _)| stem);
-            mask::decode(bytes, mask::Use::Head, false, &mut budget).and_then(|tip| {
+            mask::decode(bytes, mask::Use::Head, false, budget).and_then(|tip| {
                 let size = tip.width().max(tip.height()) as f32;
                 batch.add(Ok(Preset::new(name, Brush {
                     size,
@@ -209,5 +213,5 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String> {
         }
         _ => Err("暂不支持这种笔刷文件".into()),
     };
-    result.and_then(|_| batch.finish()).map_err(|p| p.message().to_owned())
+    result.and_then(|_| batch.finish())
 }

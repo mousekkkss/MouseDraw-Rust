@@ -1,6 +1,10 @@
 //! Cross-platform native painting desk. The shell owns its event loop and window.
 //! A surface may disappear during rotation or device loss without destroying the desk.
+mod brushes;
+mod widgets;
 mod desk;
+mod dock;
+mod preferences;
 mod display;
 mod gpu;
 mod gesture;
