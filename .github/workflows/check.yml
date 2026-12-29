@@ -198,6 +198,8 @@ jobs:
             dock-gradients.png
             dock-patterns.png
             dock-info.png
+            focus-layer.png
+            focus-tablet.png
             pattern-library.png
             pattern-define.png
             pattern-portrait.png

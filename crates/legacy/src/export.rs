@@ -8,6 +8,7 @@ use crate::{
 use mousedraw_canvas::{Blend, CLEAR, Color, Depth, Layer, Selection, Tiles, tiles};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+mod vector;
 
 pub enum Plane<'a> {
     Raster(&'a Tiles, Color),
@@ -260,7 +261,7 @@ fn part_sizes(doc: &Document) -> Result<Vec<Vec<usize>>> {
     Ok(lengths)
 }
 
-pub fn plan<'a>(doc: &'a Document,ctx:&mousedraw_workset::Context) -> Result<Plan<'a>> {
+pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -> Result<Plan<'a>> {
     doc.validate()?;
     dims(doc.width as usize, doc.height as usize)?;
     if doc.layers.len() + usize::from(doc.paper.is_some()) > 512
@@ -270,21 +271,12 @@ pub fn plan<'a>(doc: &'a Document,ctx:&mousedraw_workset::Context) -> Result<Pla
         || doc
             .layers
             .iter()
-            .any(|l| l.metadata.keys().any(|s| s != ROW))
+            .any(|l| l.metadata.keys().any(|s| s != ROW && s != mousedraw_canvas::vector_mask::BASE))
     {
         return Err(RANGE.into());
     }
-    let mut budget = Budget(256 << 20);
+    let mut budget = Budget(limit);
     let mut root = object(doc.metadata.get(ROOT).map(AsRef::as_ref), &mut budget)?;
-    // Standalone pattern, profile and image attachments are independent
-    // of the canvas grid. A new project has no prior MDS 1 geometry.
-    if (!doc.planes.is_empty() || nonnull(&root,"margins").is_some()||nonnull(&root,"cropSource").is_some())
-        && (root["width"] != doc.width
-            || root["height"] != doc.height
-            || (root["depth"] == 16) != (doc.depth == Depth::Sixteen))
-    {
-        return Err(MISSING.into());
-    }
     let mut builder = Builder {
         doc,
         planes: vec![],
@@ -297,11 +289,27 @@ pub fn plan<'a>(doc: &'a Document,ctx:&mousedraw_workset::Context) -> Result<Pla
     for channel in manifest::list(&root, "channels")? {
         used.insert(channel["id"].as_str().ok_or(INVALID)?.to_string());
     }
+    let mut derived=0;
     for l in &doc.layers {
+        ctx.checkpoint()?;
+        let before=budget.0;
         let raw = object(l.metadata.get(ROW).map(AsRef::as_ref), &mut budget)?;
+        if l.metadata.contains_key(mousedraw_canvas::vector_mask::BASE){
+            let scratch=budget.0.checked_sub((before-budget.0).saturating_mul(2)).ok_or(BUDGET)?;
+            derived+=vector::check(doc,l,scratch,ctx)?;
+        }
         let id = name(&mut used, raw["id"].as_str(), &format!("rust-{}", l.id));
         ids.insert(l.id, id);
         rows.push(raw);
+    }
+    // Standalone attachments and proven vector caches require no previous
+    // grid geometry. A projected channel or crop still needs its exact grid.
+    if (doc.planes.len()!=derived || nonnull(&root,"margins").is_some()||nonnull(&root,"cropSource").is_some())
+        && (root["width"] != doc.width
+            || root["height"] != doc.height
+            || (root["depth"] == 16) != (doc.depth == Depth::Sixteen))
+    {
+        return Err(MISSING.into());
     }
     let mut layers = Vec::new();
     let mut groups = Vec::new();
@@ -352,7 +360,7 @@ pub fn plan<'a>(doc: &'a Document,ctx:&mousedraw_workset::Context) -> Result<Pla
             "id": id, "name":"当前选区", "mask":index, (STATE):{"selection":selection.base()}
         }));
     }
-    if builder.used_extra.len() != doc.planes.len() {
+    if builder.used_extra.len()+derived != doc.planes.len() {
         return Err(MISSING.into());
     }
     if doc.active_layer().group {
@@ -378,7 +386,7 @@ pub fn plan<'a>(doc: &'a Document,ctx:&mousedraw_workset::Context) -> Result<Pla
         remove(&mut root, key);
     }
     assets::move_margins(&mut root, &builder.remap)?;
-    let parts = assets::project(&mut root,doc,part_sizes(doc)?,ctx)?;
+    let parts = assets::project(&mut root,doc,part_sizes(doc)?,limit,ctx)?;
     let physical = builder.planes.len() * if doc.depth == Depth::Sixteen { 2 } else { 1 };
     if grid(doc.width as usize, doc.height as usize) * physical
         + parts.iter().map(|(_,v)|v.len()).sum::<usize>()

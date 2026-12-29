@@ -16,6 +16,15 @@ pub struct Gpu {
     pub lost: Arc<AtomicBool>,
     pub max_size: u32,
     pub composite: bool,
+    submissions: u64,
+}
+impl crate::App {
+    /// Compare on either side of a successful frame() call. A transient
+    /// acquire timeout also returns a wake deadline but did not submit the
+    /// redraw requested by Android. This is local to one attached surface.
+    pub fn frame_submissions(&self) -> u64 {
+        self.display.as_ref().map_or(0, |d| d.gpu.submissions)
+    }
 }
 pub struct Display {
     pub gpu: Gpu,
@@ -50,6 +59,7 @@ impl Gpu {
         let composite = mousedraw_composite_gpu::install(&mut renderer, &device, format);
         Ok(Self {
             composite,
+            submissions: 0,
             device,
             queue,
             renderer,
@@ -107,6 +117,7 @@ impl Gpu {
         }
         self.queue
             .submit(before.into_iter().chain(std::iter::once(encoder.finish())));
+        self.submissions = self.submissions.wrapping_add(1);
         for id in frame.textures_delta.free {
             self.renderer.free_texture(&id);
         }

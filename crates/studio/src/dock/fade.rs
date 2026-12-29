@@ -86,3 +86,82 @@ impl Desk {
         }
     }
 }
+#[cfg(test)]
+impl Dock{pub(crate) fn show_fade_controls(&mut self){self.fade_open=true;}}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::time::Duration;
+    use egui::{Event,Pos2,PointerButton,Modifiers};
+    fn frame(d:&mut Desk){
+        let _=d.run(Duration::from_secs_f64(d.now+1./120.));
+    }
+    fn setup()->Desk{
+        let mut d=Desk::new(Default::default(),false,None);
+        d.size=[1664,940];d.choose_layout(Mode::Desktop);d.panel=true;
+        for _ in 0..4{frame(&mut d);}
+        d
+    }
+    fn click(d:&mut Desk,at:Pos2){
+        let pos=at;
+        d.raw.events.push(Event::PointerMoved(pos));
+        frame(d);
+        for pressed in [true,false]{
+            d.raw.events.push(Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE});
+            frame(d);
+        }
+        frame(d);
+    }
+    #[test]
+    fn tabs_pick_a_real_ramp_and_stamp_without_touching_the_image(){
+        let mut d=setup();
+        let revision=d.editor.revision();
+        let corner=d.dock.panel_rect.unwrap().min+vec2(RAIL,0.);
+        click(&mut d,corner+vec2(85.,14.));
+        assert_eq!(d.dock.layout.tabs.current(Group::Color),Tab::Gradients);
+        click(&mut d,corner+vec2(80.,HEADER+40.));
+        assert_eq!(d.input.extra,Some(270));
+        assert_eq!(*d.gradient.settings.ramp,mousedraw_fill::Ramp::linked(true));
+        click(&mut d,corner+vec2(129.,14.));
+        assert_eq!(d.dock.layout.tabs.current(Group::Color),Tab::Patterns);
+        click(&mut d,corner+vec2(25.,HEADER+54.));
+        assert_eq!(d.input.extra,Some(346));
+        let p=d.current_pattern().unwrap();
+        assert_eq!(p.name,crate::patterns::builtins()[0].name);
+        assert_eq!(d.editor.revision(),revision);
+    }
+    #[test]
+    fn footer_changes_only_the_display_and_esc_leaves_its_saved_amount(){
+        let mut d=setup();
+        let rev=d.editor.revision();
+        let area=d.dock.panel_rect.unwrap();
+        click(&mut d,pos2(area.left()+RAIL+18.,area.bottom()-15.));
+        assert_eq!(d.layer_view_fade(),Some(68));
+        d.dock.layout.fade=Fade(81);
+        assert_eq!(d.layer_view_fade(),Some(81));
+        assert!(d.selection_command(362));
+        assert_eq!(d.layer_view_fade(),None);
+        assert!(d.selection_command(361));
+        assert_eq!(d.layer_view_fade(),Some(81));
+        let key=Event::Key{key:Key::Escape,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE};
+        assert!(d.shortcut(&key));
+        assert_eq!(d.layer_view_fade(),None);
+        let prefs=serde_json::to_string(&d.dock.layout).unwrap();
+        assert_eq!(serde_json::from_str::<Layout>(&prefs).unwrap().validated().fade,Fade(81));
+        assert!(!prefs.contains("layer_view"));
+        assert_eq!(d.editor.revision(),rev);
+    }
+    #[test]
+    fn every_adjustment_button_starts_a_cancelable_edit(){
+        let mut d=setup();
+        let rev=d.editor.revision();
+        for code in 78..=95{
+            let mut dock=std::mem::take(&mut d.dock);
+            dock.pending=Some(Jump::Tone(code));
+            d.finish_dock(dock);
+            assert!(d.filters.modal(),"C{code}: {}",d.message);
+            assert!(d.cancel_filter());
+            assert_eq!(d.editor.revision(),rev);
+        }
+    }
+}

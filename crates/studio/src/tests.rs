@@ -43,6 +43,31 @@ fn interruption_cancels_ui_contact_and_keeps_tool(){
     assert!(d.raw.events.iter().any(|v|matches!(v,egui::Event::Touch{id:egui::TouchId(142),phase:egui::TouchPhase::Cancel,..})));
 }
 #[test]
+fn eraser_takes_precedence_over_an_undo_barrel_chord(){
+    for tablet in [false,true]{
+        let mut d=desk(tablet,[1240,820]);settle(&mut d);
+        d.controls.barrel=crate::gesture::Barrel::Undo;
+        let c=d.view.rect.center();
+        let pt=d.view.document(c);
+        d.editor.edit("source",|doc|{
+            let width=doc.width;
+            doc.active_mut().pixels.row_mut(pt.x as u32,pt.y as u32,width)[0]=[777,2222,34567,65535];
+            Ok(())
+        }).unwrap();
+        let baseline=d.editor.revision();
+        for (i,phase)in [Phase::Down,Phase::Up].into_iter().enumerate(){
+            let mut event=pointer(4,Source::Pen,phase,c.x,c.y,400+i as u64*4000);
+            if let Event::Pointer(ref mut p)=event{p.buttons=1|2|8;}
+            d.event(event);
+            if i==0{assert!(d.editor.drawing());}
+        }
+        d.finish_ink();
+        assert!(d.editor.doc().active_layer().pixels.pixel(pt.x as u32,pt.y as u32)[3]<65535);
+        assert!(d.editor.undo());assert_eq!(d.editor.revision(),baseline);
+        assert_eq!(d.tool,mousedraw_canvas::Tool::Brush);
+    }
+}
+#[test]
 fn rejection_restores_but_interruption_commits() {
     let mut d = desk(true, [1024, 720]);
     settle(&mut d);
@@ -365,6 +390,8 @@ fn offscreen_draw_and_readback() {
         ("dock-gradients",false,1664,940),
         ("dock-patterns",false,1664,940),
         ("dock-info",false,1280,800),
+        ("focus-layer",false,1280,800),
+        ("focus-tablet",true,1280,800),
         ("portrait", true, 512, 850),
         ("brush-shelf", false, 1280, 800),
         ("brush-studio", false, 1280, 800),
@@ -609,6 +636,25 @@ fn offscreen_draw_and_readback() {
             }
             "layer-style-library"=>{assert!(d.run_command(310));}
             n if n.starts_with("dock-")=>d.dock_example(n),
+            "focus-layer"|"focus-tablet"=>{
+                d.editor.add_layer().unwrap();
+                d.editor.edit("测试色块",|doc|{
+                    let w=doc.width;
+                    for y in 340..740{
+                        let mut x=760;
+                        while x<1160{
+                            let tile=doc.active_mut().pixels.row_mut(x,y,w);
+                            let n=tile.len().min((1160-x)as usize);
+                            tile[..n].fill([13700,31121,48231,65535]);
+                            x+=n as u32;
+                        }
+                    }
+                    Ok(())
+                }).unwrap();
+                d.toggle_layer_view();
+                d.dock.show_fade_controls();
+                if android{d.panel=true;}
+            }
             "pattern-define"=>{assert!(d.run_command(102));}
             "pattern-library"|"pattern-portrait"=>{assert!(d.run_command(103));}
             n if n.starts_with("gradient-")=>d.gradient_example(n),

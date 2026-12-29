@@ -29,6 +29,8 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final SurfaceAcks redraws = new SurfaceAcks(
+            callback -> ui.postDelayed(callback, SurfaceAcks.TIMEOUT_MS), ui::removeCallbacks);
     private final HandlerThread thread = new HandlerThread("MouseDraw render", Process.THREAD_PRIORITY_DISPLAY);
     private final Handler worker;
     private final Host host;
@@ -41,6 +43,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
     private ParcelFileDescriptor updates;
     private boolean ready, attached, resumed, framePosted, watching;
     private long wakeAt = Long.MAX_VALUE;
+    private long redrawThrough;
     private Surface target;
     private int width, height, attempts;
     private float scale;
@@ -84,6 +87,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     private void report(String message, boolean canRetry) {
+        finishRedraw();
         ui.post(() -> {
             if (!closed) host.displayError(message, canRetry);
         });
@@ -118,9 +122,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     void controls(int code, float value) {
         long session = code == PAUSE || code == RESUME ? gate.activityChanged() : 0;
+        if (code == PAUSE) redraws.release();
         execute(() -> {
             if (code == PAUSE) {
                 resumed = false;
+                redrawThrough = 0;
                 unschedule();
             } else if (code == RESUME) {
                 gate.resume(session);
@@ -182,6 +188,28 @@ final class RenderLoop implements Choreographer.FrameCallback {
         });
     }
 
+    /** Main thread. The barrier associates this request with the posted
+     * viewport, even when Choreographer overtakes earlier Handler messages. */
+    void redraw(Runnable finished) {
+        if (closed) {
+            finished.run();
+            return;
+        }
+        long ticket = redraws.expect(finished);
+        if (!pipe.barrier(() -> {
+            redrawThrough = ticket;
+            if (!ready || !resumed || closed) finishRedraw();
+            else schedule(0);
+        })) redraws.finish(ticket);
+    }
+
+    private void finishRedraw() {
+        if (redrawThrough == 0) return;
+        long ticket = redrawThrough;
+        redrawThrough = 0;
+        ui.post(() -> redraws.finish(ticket));
+    }
+
     private void openWindow() {
         worker.removeCallbacks(retry);
         if (closed || !gate.live() || target == null || !target.isValid()) return;
@@ -232,7 +260,9 @@ final class RenderLoop implements Choreographer.FrameCallback {
     }
 
     /** Coalesce frame requests only. Input records keep their original order and timestamps. */
-    private void schedule(long delay) {
+    private void schedule(long delay) { schedule(delay, 0); }
+
+    private void schedule(long delay, long frameTimeNanos) {
         if (!resumed || !attached || closed || !gate.live()) return;
         if (!watching) {
             Looper.myQueue().addOnFileDescriptorEventListener(updates.getFileDescriptor(),
@@ -240,17 +270,18 @@ final class RenderLoop implements Choreographer.FrameCallback {
             watching = true;
         }
         if (framePosted || delay < 0) return;
+        long sleep = delay == 0 ? 0 : gate.wakeDelay(delay, frameTimeNanos, System.nanoTime());
         long now = SystemClock.uptimeMillis();
         // A timer followed by a second vsync wait can miss one whole refresh.
         // If the deadline is already within the next interval, request it now.
-        if (gate.nextVsync(delay)) {
+        if (sleep == 0) {
             if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
             wakeAt = Long.MAX_VALUE;
             framePosted = true;
             clock.postFrameCallback(this);
-        } else if (now + delay < wakeAt) {
+        } else if (now + sleep < wakeAt) {
             if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
-            wakeAt = now + delay;
+            wakeAt = now + sleep;
             worker.postAtTime(wake, wakeAt);
         }
     }
@@ -278,9 +309,12 @@ final class RenderLoop implements Choreographer.FrameCallback {
             pipe.beforeFrame();
             framePosted = false;
             if (!gate.live() || closed) return;
-            long next = frame(wakeDelay);
-            attempts = 0;
-            schedule(next);
+            long reply = frame(wakeDelay);
+            if (FrameGate.submitted(reply)) {
+                attempts = 0;
+                if (gate.live()) finishRedraw();
+            }
+            schedule(FrameGate.next(reply), frameTimeNanos);
         } catch (IllegalStateException error) {
             recoverWindow(error.getMessage());
         }
@@ -290,9 +324,13 @@ final class RenderLoop implements Choreographer.FrameCallback {
     void releaseWindow() {
         if (closed) return;
         gate.windowChanged();
+        // No handler timeout can run while this thread waits for the
+        // required native window hand-off. Release redraw tokens first.
+        redraws.release();
         CountDownLatch finished = new CountDownLatch(1);
         boolean queued = pipe.barrier(() -> {
             try {
+                redrawThrough = 0;
                 worker.removeCallbacks(retry);
                 unschedule();
                 if (ready && target != null) detach(false);

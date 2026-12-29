@@ -18,7 +18,7 @@ mod tests;
 
 pub use cover::preview;
 pub use reader::read;
-pub use writer::write;
+pub use writer::{write,write_reservation,write_with_limit};
 
 use mousedraw_canvas::Document;
 use serde_json::Value;

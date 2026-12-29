@@ -18,7 +18,7 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
 /** Native screen, including the display clock and the system IME endpoint. */
-final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback, DisplayManager.DisplayListener {
+final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2, DisplayManager.DisplayListener {
     private final RenderLoop renderer;
     private final PointerStream input;
     private final DisplayManager displays;
@@ -171,6 +171,14 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
         boolean first = !viewport.drawable();
         configure(w, h);
         if (first && viewport.drawable()) boost(900);
+    }
+    @Override public void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable drawingFinished) {
+        if (active && valid && viewport.drawable()) renderer.redraw(drawingFinished);
+        else drawingFinished.run();
+    }
+    @Override public void surfaceRedrawNeeded(SurfaceHolder holder) {
+        // Android 8+ uses the asynchronous callback above.
+        if (active && valid && viewport.drawable()) renderer.redraw(() -> { });
     }
     private void endCoordinates() {
         boolean activeContact = input.contact();

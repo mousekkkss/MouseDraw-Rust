@@ -322,14 +322,14 @@ impl LayerPanel {
                         ui,
                         eye,
                         if self.multi&&!strip&&!paper {
-                            if self.selected.contains(&id){Icon::Check}else{Icon::Square}
+                            if on{Icon::Check}else{Icon::Square}
                         }else if visible { Icon::Eye } else { Icon::EyeOff },
                         if strip { 12. } else { 17. },
                         if strip { C::WHITE } else { tint },
                     );
                     if eye_hit.clicked() {
                         if self.multi&&!strip&&!paper{
-                            if !self.selected.insert(id){self.selected.remove(&id);}
+                            self.toggle_member(desk,id);
                             continue;
                         }
                         edit(desk, "切换图层显示", |doc| {
@@ -349,9 +349,7 @@ impl LayerPanel {
                         if paper {
                             desk.paper_dialog(if paper::has_paper(desk.editor.doc()){97}else{96},false);
                         } else if self.multi && !strip {
-                            if !self.selected.insert(id) {
-                                self.selected.remove(&id);
-                            }
+                            self.toggle_member(desk,id);
                         } else {
                             desk.finish_ink();
                             let old = desk.editor.doc().active;

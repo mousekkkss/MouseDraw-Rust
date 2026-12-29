@@ -68,6 +68,45 @@ public class FrameGateTest {
         }
     }
 
+    @Test public void delayedFramesRegisterBeforeTheRequestedBeatWithoutPolling() {
+        FrameGate gate = new FrameGate();
+        long start = 1_000_000_000L;
+        assertEquals(9, gate.wakeDelay(24, start, start + 9_000_000));
+        gate.refresh(120);
+        assertEquals(8, gate.wakeDelay(14, start, start + 2_000_000));
+        assertEquals(0, gate.wakeDelay(8, start, start + 2_000_000));
+        assertEquals(-1, gate.wakeDelay(-1, start, start + 2_000_000));
+        assertEquals(14, gate.wakeDelay(14, start, start - 1));
+        assertEquals(14, gate.wakeDelay(14, start, start + 400_000_000));
+        assertEquals(450, gate.wakeDelay(450, start, start + 2_000_000));
+        gate.refresh(144);
+        assertEquals(6, gate.wakeDelay(11, start, start + 2_000_000));
+        for (float rate : new float[] {24, 59.94f, 60, 90, 120, 144, 240, 480}) {
+            gate.refresh(rate);
+            for (long ms = 0; ms <= 200; ms++) {
+                for (long age = 0; age <= 50_000_000; age += 1_357_100) {
+                    long wake = gate.wakeDelay(ms, start, start + age);
+                    assertTrue(wake >= 0 && wake <= ms);
+                    assertEquals(gate.nextVsync(ms), wake == 0);
+                }
+            }
+        }
+    }
+
+    @Test public void frameReplyDoesNotTreatNativeAcquireRetryAsPresentation() {
+        assertFalse(FrameGate.submitted(0));
+        assertEquals(-1, FrameGate.next(0));
+        assertTrue(FrameGate.submitted(1));
+        assertEquals(-1, FrameGate.next(1));
+        assertTrue(FrameGate.submitted(3));
+        assertEquals(0, FrameGate.next(3));
+        assertFalse(FrameGate.submitted(18));
+        assertEquals(8, FrameGate.next(18));
+        assertTrue(FrameGate.submitted(19));
+        assertEquals(8, FrameGate.next(19));
+        assertEquals(Integer.MAX_VALUE, FrameGate.next(4_294_967_297L));
+    }
+
     @Test(timeout = 1000) public void aTerminatedOwnerCannotDeadlockSurfaceDestruction() {
         FrameGate.awaitRelease(new Thread(), new CountDownLatch(1));
     }

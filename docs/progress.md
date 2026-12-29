@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- 后续批次记录见[专业工具联测](stage7.md)。[云端输入、涂抹与缩放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52622969454)、[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52621116791)分别通过。详见 [CPU 实测](cpu.md)与[分层文件读写](performance.md)。当前命令台账中 441 项已接入，2 项 AI 待接入，另 26 项动画和漫画专用编辑按范围排除。接入数量仅表示分发可用，具体行为与手感另验。
+
 - [847 项云端测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52609568851)通过，涵盖区域编辑、动作录制、批处理和带嵌入原稿的 PSD。独立解码器读取合成数据、图层复合和智能对象，使用全新生成的测试图像。
 
 - `stage-7c-history` [819 项云端测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607745321)和[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607747875)通过。历史、测量、图层复合、修复、液化工作台及[隔离预览包](stage7.md)已可用。前述结果仅反映云端合成数据，未验证安装覆盖和真实手写笔输入。

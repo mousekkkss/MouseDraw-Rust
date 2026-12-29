@@ -93,4 +93,38 @@ public class PointerOrderTest {
         state.cancel(5);
         assertEquals(1, state.bits(5, PEN, MOVE, 0));
     }
+
+    @Test public void concurrentStylusKeysRemainOnTheirOwnDevicesUntilAnExplicitRelease() {
+        StylusButtons state = new StylusButtons();
+        assertTrue(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY, 3, true));
+        assertTrue(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY, 4, true));
+        assertTrue(state.action(MotionEvent.BUTTON_STYLUS_PRIMARY, 5, true, FINGER));
+        assertFalse(state.action(MotionEvent.BUTTON_SECONDARY, 6, true, MOUSE));
+        assertEquals(3, state.bits(3, PEN, DOWN, 0));
+        assertEquals(9, state.bits(4, PEN, DOWN, 0));
+        assertEquals(3, state.bits(5, PEN, DOWN, 0));
+        state.cancel(4);
+        assertEquals(1, state.bits(4, PEN, DOWN, 0));
+        assertEquals(3, state.bits(3, PEN, MOVE, 0));
+        assertEquals(3, state.bits(5, PEN, MOVE, 0));
+        state.reset();
+        assertEquals(1, state.bits(3, PEN, MOVE, 0));
+        assertEquals(1, state.bits(5, PEN, MOVE, 0));
+    }
+
+    @Test public void leaveCanMeanContactOrTheEndOfAMotionButtonStream() {
+        StylusButtons state = new StylusButtons();
+        assertTrue(state.action(MotionEvent.BUTTON_STYLUS_SECONDARY, 3, true));
+        assertEquals(0, state.bits(3, PEN, LEAVE, 0));
+        assertEquals(9, state.bits(3, PEN, DOWN, 0));
+        assertEquals(8, state.bits(3, PEN, UP, 0));
+        assertEquals(0, state.bits(3, PEN, LEAVE, 0));
+        assertEquals(0, state.bits(3, PEN, HOVER, 0));
+        assertEquals(1, state.bits(3, PEN, DOWN, 0));
+        assertTrue(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY, 3, true));
+        assertEquals(0, state.bits(3, PEN, LEAVE, 0));
+        assertEquals(2, state.bits(3, PEN, HOVER, 0));
+        assertEquals(0, state.bits(3, PEN, CANCEL, 0));
+        assertEquals(1, state.bits(3, PEN, DOWN, 0));
+    }
 }

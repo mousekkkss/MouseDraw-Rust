@@ -93,15 +93,19 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         int source = index == penIndex ? penTool : tool(e, index);
         boolean pen = source <= ERASER;
         long pointer = index == penIndex ? penId : PointerBatch.id(device, source, e.getPointerId(index));
-        int mask = buttons.bits(device, source, phase, buttonState);
         int offset = samples.offset(index, history);
+        long time = offset < 0 ? javaMicros(e, history) : 0;
+        if (pen && offset < 0 && Build.VERSION.SDK_INT < 34) time = batch.roundedPenTime(device, time);
+        if (pen && (phase == HOVER || phase == LEAVE)) {
+            long clock = offset >= 0 ? samples.data.getLong(offset) : time;
+            // Ignore late hover before it can alter a held barrel button.
+            if (batch.staleHover(device, clock)) return;
+        }
+        int mask = buttons.bits(device, source, phase, buttonState);
         if (offset >= 0) {
             samples.emit(batch, offset, phase, source, mask, pointer);
-            if (phase == CANCEL) buttons.cancel(device);
             return;
         }
-        long time = javaMicros(e, history);
-        if (pen && Build.VERSION.SDK_INT < 34) time = batch.roundedPenTime(device, time);
         if (source == FINGER && (phase == DOWN || phase == MOVE)) {
             if (phase == DOWN && e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN
                     && !batch.hasFinger(device)) return;
@@ -117,11 +121,10 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
                 pen ? axis(e, index, history, MotionEvent.AXIS_PRESSURE) : 1,
                 pen ? axis(e, index, history, MotionEvent.AXIS_TILT) : 0,
                 pen ? axis(e, index, history, MotionEvent.AXIS_ORIENTATION) : 0, Build.VERSION.SDK_INT < 34);
-        if (pen && phase == CANCEL) buttons.cancel(device);
     }
 
     private void interrupt() {
-        batch.reset();
+        batch.interrupt();
         render.controls(RenderLoop.INTERRUPTED);
     }
 
@@ -144,11 +147,8 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
             case MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
                 // A side button is not a new position or a pressure sample.
                 // The mapper uses the held state on the next actual point.
-                if (source <= ERASER) {
-                    return buttons.action(e.getActionButton(), e.getDeviceId(),
-                            action == MotionEvent.ACTION_BUTTON_PRESS);
-                }
-                return false;
+                return buttons.action(e.getActionButton(), e.getDeviceId(),
+                        action == MotionEvent.ACTION_BUTTON_PRESS, source);
             }
             case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 if (!Float.isFinite(e.getX(at)) || !Float.isFinite(e.getY(at))) return true;
@@ -171,6 +171,7 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
             // A device may report only its primary pointer on cancellation.
             // Do not let a simultaneous finger stream cancel an unrelated pen.
             batch.cancelFamily(device, source, javaMicros(e, -1));
+            if (source <= ERASER) buttons.cancel(device);
         }
         batch.flush();
         return accepted;

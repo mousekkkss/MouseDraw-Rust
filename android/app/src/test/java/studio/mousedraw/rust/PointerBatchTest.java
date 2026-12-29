@@ -238,6 +238,32 @@ public class PointerBatchTest {
         assertEquals(9, rows.get(2).getFloat(24), 0);
     }
 
+    @Test public void orphanHoverDoesNotReplayOldAzimuthOrForgetTheRecentPalmGuard() {
+        batch.sample(DOWN, PEN, 1, PEN_ID, 2000, 11, 10, 0.5f, 0.4f, 0);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 3000, 13, 14, 0.8f, 0.3f, 0);
+        assertTrue(batch.staleHover(7, 3000));
+        assertTrue(batch.orphan(PEN_ID, 4100, false));
+        batch.interrupt();
+        assertFalse(batch.contact());
+        assertTrue(batch.recentPen(4100));
+        assertTrue(batch.staleHover(7, 2400));
+        assertFalse(batch.staleHover(7, 4100));
+        batch.sample(HOVER, PEN, 0, PEN_ID, 2400, 110, 90, 0, 0.6f, 1);
+        batch.sample(HOVER, PEN, 0, PEN_ID, 4100, 14, 15, 0, 0, 0);
+        sample(DOWN, FINGER, FINGER_ID, 5100);
+        assertFalse(batch.active(FINGER_ID));
+        sample(DOWN, PEN, PEN_ID, 6000);
+        batch.flush();
+        assertEquals(4, rows.size());
+        assertEquals(HOVER, rows.get(2).getInt(16));
+        assertEquals(-Math.PI / 2, rows.get(2).getFloat(44), 1e-5);
+        assertEquals(rows.get(2).getFloat(44), rows.get(3).getFloat(44), 0);
+        batch.reset();
+        sample(DOWN, PEN, PEN_ID, 9000);
+        batch.flush();
+        assertEquals(0, rows.get(4).getFloat(44), 0);
+    }
+
     @Test public void eachRecordReportsItsOwnTimestampResolutionInsideAMergedPacket() {
         batch.sample(DOWN, PEN, 1, PEN_ID, 1000, 2, 3, 0.3f, 0, 0, true);
         batch.sample(MOVE, PEN, 1, PEN_ID, 1275, 3, 4, 0.8f, 0, 0, false);

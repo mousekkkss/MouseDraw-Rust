@@ -44,7 +44,7 @@ fn references(root:&mut Value,mut apply:impl FnMut(&mut Value)->Result<()>)->Res
 }
 
 pub(crate) fn project<'a>(
-    root:&mut Value,doc:&'a Document,lengths:Vec<Vec<usize>>,ctx:&Context,
+    root:&mut Value,doc:&'a Document,lengths:Vec<Vec<usize>>,limit:usize,ctx:&Context,
 )->Result<Vec<(&'a [u8],Vec<usize>)>>{
     let tracked=archive::index(doc)?;
     let mut live=vec![false;lengths.len()];
@@ -64,7 +64,7 @@ pub(crate) fn project<'a>(
             // stream can be omitted. Unknown attachments remain an error.
             let size=*tracked.get(&i).ok_or(MISSING)?;
             verify=verify.saturating_add(size.bytes()as u64);
-            if verify>4u64<<30{return Err(BUDGET.into());}
+            if verify>(limit as u64).saturating_mul(16).min(4u64<<30){return Err(BUDGET.into());}
             nested(Kind::Pattern(size),bytes,512<<10,ctx)?;
             continue;
         }

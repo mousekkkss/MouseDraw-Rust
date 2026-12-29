@@ -53,3 +53,52 @@ pub fn content(doc:&mut Document,w:&mut Work<'_>)->Result<()>{
     effect::prune(doc);
     w.checkpoint()
 }
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use mousedraw_canvas::Editor;
+    #[test]
+    fn whole_layer_clear_keeps_selection_mask_and_opaque_legacy_metadata(){
+        for depth in [Depth::Eight,Depth::Sixteen]{
+            let mut d=Document::new(215,113,depth).unwrap();
+            let a=d.active_mut();
+            a.pixels.row_mut(156,63,215)[0]=[202,707,9911,54321];
+            a.mask=Some(Tiles::default());a.mask_default=31001;
+            a.metadata.insert(effect::OLD_ROW.into(),r#"{"gradient":{"v":9},"foreign":{"original":true},"vectorMask":{"items":[]}}"#.into());
+            a.metadata.insert("mousedraw.crop.pixels".into(),"true".into());
+            a.metadata.insert("mousedraw.crop.mask".into(),"true".into());
+            d.edit_mask=true;
+            d.selection=Some(Selection::new(d.dimensions(),115));
+            assert_eq!(check(&d),Ok(true));
+            let mut e=Editor::new(d);
+            let context=Context::standalone();
+            e.edit("清除图层",|d|content(d,&mut Work::new(&context,1024*1024))).unwrap();
+            let doc=e.doc();let row=doc.active_layer();
+            assert!(!doc.edit_mask&&row.pixels.is_empty()&&row.mask.is_some());
+            assert_eq!(row.mask_default,31001);
+            assert!(!row.metadata.contains_key("mousedraw.crop.pixels"));
+            assert!(row.metadata.contains_key("mousedraw.crop.mask"));
+            let kept:serde_json::Value=serde_json::from_str(&row.metadata[effect::OLD_ROW]).unwrap();
+            assert!(kept.get("gradient").is_none());
+            assert!(kept["vectorMask"]["items"].is_array());
+            assert_eq!(kept["foreign"]["original"],true);
+            assert_eq!(doc.selection.as_ref().unwrap().base(),115);
+            assert!(e.undo());assert!(e.doc().edit_mask);
+            assert_eq!(e.doc().active_layer().pixels.row(156,63,215)[0],[202,707,9911,54321]);
+            assert!(effect::gradient(e.doc().active_layer()));
+        }
+    }
+    #[test]
+    fn clearing_locked_or_corrupt_content_cannot_replace_a_document(){
+        let mut d=Document::new(90,90,Depth::Sixteen).unwrap();
+        d.active_mut().metadata.insert(effect::OLD_ROW.into(),"{".into());
+        d.active_mut().pixels.row_mut(0,0,90)[0]=[102,803,3900,45731];
+        let mut e=Editor::new(d);let state=e.revision();
+        let ctx=Context::standalone();
+        assert!(e.edit("clear",|d|content(d,&mut Work::new(&ctx,1000))).is_err());
+        assert_eq!(state,e.revision());
+        assert_eq!(e.doc().active_layer().pixels.row(0,0,90)[0],[102,803,3900,45731]);
+        e.edit("lock",|d|{d.active_mut().lock_pixels=true;Ok(())}).unwrap();
+        assert!(check(e.doc()).is_err());
+    }
+}

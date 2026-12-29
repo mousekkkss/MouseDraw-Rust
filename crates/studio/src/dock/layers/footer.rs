@@ -42,7 +42,7 @@ impl LayerPanel {
         let doc=desk.editor.doc();
         let l=doc.active_layer();
         let unlocked=!l.locked;
-        let linked=l.link.is_some();
+        let linked=l.link.is_some()&&!doc.layers.iter().any(|r|self.selected.contains(&r.id)&&r.link!=l.link);
         let mask=l.mask.is_some();
         let masked=doc.edit_mask;
         let count=if self.selected.is_empty(){1}else{self.selected_layers(doc).len()};

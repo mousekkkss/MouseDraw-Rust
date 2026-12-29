@@ -265,7 +265,10 @@ impl Project {
         let dir = self.directory.clone();
         let title = self.title.clone();
         let kind = dest.clone();
-        let task = pool.submit(Priority::Save, 16 << 20, move |ctx| {
+        let reservation=if matches!(&dest,Destination::Named(_,SaveKind::Legacy)){
+            mousedraw_legacy::write_reservation(&doc).min(pool.stats().memory_limit)
+        }else{16<<20};
+        let task = pool.submit(Priority::Save, reservation, move |ctx| {
             ctx.checkpoint()?;
             let (target, previous) = match dest {
                 Destination::Library => {
@@ -276,7 +279,7 @@ impl Project {
                     }
                 }
                 Destination::Named(p, SaveKind::Legacy) => {
-                    mousedraw_legacy::write(&p, &doc, &[], ctx)?;
+                    mousedraw_legacy::write_with_limit(&p, &doc, &[], reservation,ctx)?;
                     return Ok(Commit {
                         path: p,
                         saved: None,

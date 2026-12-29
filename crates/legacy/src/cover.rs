@@ -93,7 +93,7 @@ pub fn preview(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn make(doc: &Document, supplied: &[u8], ctx: &Context) -> Result<Vec<u8>> {
+pub fn make(doc: &Document, supplied: &[u8], limit:usize, ctx: &Context) -> Result<Vec<u8>> {
     let image = if supplied.is_empty() {
         // A thumbnail is only ever synthesized from the immutable drawing.
         let scale = doc.width.max(doc.height).div_ceil(256);
@@ -118,7 +118,7 @@ pub fn make(doc: &Document, supplied: &[u8], ctx: &Context) -> Result<Vec<u8>> {
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(4096);
         limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(64 << 20);
+        limits.max_alloc = Some(((limit/2)as u64).min(64<<20));
         reader.limits(limits);
         let original = reader.decode().map_err(|_| BAD_COVER)?;
         if format != ImageFormat::Png && supplied.len() <= COVER_LIMIT {

@@ -1,5 +1,7 @@
 package studio.mousedraw.rust;
 
+import android.view.MotionEvent;
+
 import org.junit.Test;
 
 import java.util.ArrayDeque;
@@ -112,5 +114,42 @@ public class PointerPipeTest {
         assertEquals(List.of(101L), samples);
         while (!inbox.isEmpty()) inbox.remove().run();
         assertEquals(List.of(101L, 102L), samples);
+    }
+
+    @Test public void shortMarksKeepAllLiftHistoryEvenAtTheSameMillisecondAsAnotherStroke() {
+        ArrayDeque<Runnable> inbox = new ArrayDeque<>();
+        List<Integer> phases = new ArrayList<>();
+        List<Float> pressure = new ArrayList<>();
+        List<Float> x = new ArrayList<>();
+        PointerPipe pipe = new PointerPipe(inbox::add, bytes -> {
+            for (int i = 0; i < bytes.position(); i += STRIDE) {
+                assertEquals(7298, bytes.getLong(i + 8));
+                phases.add(bytes.getInt(i + 16) & 255);
+                pressure.add(bytes.getFloat(i + 32));
+                x.add(bytes.getFloat(i + 24));
+            }
+        });
+        long pointer = id(5, PEN, 0);
+        PointerBatch source = new PointerBatch(pipe);
+        source.sample(DOWN, PEN, 1, pointer, 7298, 1, 9, .24f, .25f, 0);
+        source.flush();
+        source.sample(UP, PEN, 0, pointer, 7298, 1.5f, 9, 0, 0, 0);
+        source.flush();
+        long time = source.roundedPenTime(5, 7000);
+        source.sample(DOWN, PEN, 1, pointer, time, 5, 9, .19f, .3f, 1, true);
+        source.flush();
+        float[] values = {.7f, .92f, .4f, 0};
+        assertTrue(PointerOrder.emit(values, (history, index, slot, phase) -> {
+            int i = slot == -1 ? history.length - 1 : slot;
+            source.sample(phase, PEN, phase == UP ? 0 : 1, pointer, time,
+                    5.25f + i * .25f, 9, history[i], .3f, 1, true);
+        }, MotionEvent.ACTION_UP, 0, 1, 3, false));
+        source.flush();
+        assertFalse(source.contact());
+        assertEquals(1, pipe.beforeFrame());
+        while (!inbox.isEmpty()) inbox.remove().run();
+        assertEquals(List.of(DOWN, UP, DOWN, MOVE, MOVE, MOVE, UP), phases);
+        assertEquals(List.of(.24f, 0f, .19f, .7f, .92f, .4f, 0f), pressure);
+        assertEquals(List.of(1f, 1.5f, 5f, 5.25f, 5.5f, 5.75f, 6f), x);
     }
 }

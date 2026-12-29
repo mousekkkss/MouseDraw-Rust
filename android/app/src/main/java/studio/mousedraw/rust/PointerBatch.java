@@ -41,13 +41,22 @@ final class PointerBatch {
     }
 
     void reset() {
-        // Pause is handled by the desk. A CANCEL here would erase real samples.
-        flush();
-        contacts.clear();
+        interrupt();
         lastPen = -1_000_000;
         lastAzimuth = 0;
         hovering.time = -1;
         hovering.pressure = 0;
+    }
+
+    // The desk ends the stroke at its last actual sample. Keep that
+    // sample's clock and azimuth when a missing UP is followed by hover.
+    void interrupt() {
+        flush();
+        contacts.clear();
+    }
+
+    boolean staleHover(int device, long time) {
+        return hasPen() || (device == lastDevice && time < lastPen);
     }
 
     void flush() {

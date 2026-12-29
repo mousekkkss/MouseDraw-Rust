@@ -256,9 +256,11 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_frame(
             if let Ok(ns) = u64::try_from(wake_delay_ns) {
                 session.app.frame_wake(std::time::Duration::from_nanos(ns));
             }
+            let before = session.app.frame_submissions();
             let delay = session.app.frame()?;
+            let submitted = session.app.frame_submissions() != before;
             dispatch(env, &host, &mut session.app)?;
-            Ok(delay.map_or(-1_i64, |d| d.as_millis().min(i32::MAX as u128) as i64))
+            Ok(crate::frame::reply(submitted, delay))
         })
     })
 }

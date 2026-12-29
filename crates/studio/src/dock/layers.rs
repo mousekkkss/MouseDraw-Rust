@@ -90,7 +90,10 @@ impl Sweep {
 }
 
 struct Thumbnail {
-    source: Tiles,
+    // Keep a weak revision marker only. A thumbnail must not keep
+    // deleted pixel pages alive or force the next dab to copy them.
+    source: mousedraw_canvas::tiles::TilesToken,
+    default_alpha:u16,
     canvas: [u32; 2],
     handle: TextureHandle,
     refreshed: f64,
@@ -238,7 +241,7 @@ impl LayerPanel {
             121 => Action::Group,
             122 => Action::Ungroup,
             123 => Action::Clip,
-            124 => Action::Link(a.link.is_none()),
+            124 => Action::Link(a.link.is_none()||d.layers.iter().any(|r|self.selected.contains(&r.id)&&r.link!=a.link)),
             125 => {
                 self.selected.clear();
                 if let Some(link) = a.link {
@@ -343,6 +346,24 @@ impl LayerPanel {
         self.thumbs.clear();
     }
     pub(super) fn selected_ids(&self)->&HashSet<LayerId>{&self.selected}
+    // The active layer participates in every batch operation. A row cannot
+    // look unchecked while still being affected by Delete or Duplicate.
+    fn toggle_member(&mut self,desk:&mut Desk,id:LayerId){
+        let d=desk.editor.doc();
+        if id==PAPER||d.layer(id).is_none(){return;}
+        self.selected.insert(d.active);
+        let owner=if self.selected.contains(&id){
+            if self.selected.len()==1{return;}
+            self.selected.remove(&id);
+            if d.active!=id{return;}
+            d.layers.iter().rev().find(|l|self.selected.contains(&l.id)).map(|l|l.id)
+        }else{
+            self.selected.insert(id);Some(id)
+        };
+        if let Some(next)=owner{
+            desk.finish_ink();desk.editor.activate(next);
+        }
+    }
     pub(super) fn replace_selection(&mut self,doc:&Document,ids:&[LayerId]){
         self.selected.clear();
         self.selected.extend(ids.iter().copied().filter(|&id|id!=doc.active&&doc.layer(id).is_some()));
@@ -368,14 +389,8 @@ impl LayerPanel {
             .find(|l| l.parent == active.parent)
             .is_none_or(|l| l.id == active.id);
         let result = match action {
-            Action::Group => {
-                self.selected.clear();
-                desk.editor.group_layers(&ids)
-            }
-            Action::Ungroup => {
-                self.selected.clear();
-                desk.editor.ungroup()
-            }
+            Action::Group => desk.editor.group_layers(&ids).map(|()|{self.selected.clear();self.multi=false;}),
+            Action::Ungroup => desk.editor.ungroup().map(|()|{self.selected.clear();self.multi=false;}),
             Action::Flatten => desk.editor.flatten_group(),
             Action::Reveal(reveal) => desk.editor.add_mask(reveal),
             Action::DeleteMask(apply) => desk.editor.remove_mask(apply),
@@ -1002,14 +1017,16 @@ impl LayerPanel {
         if !tiles.is_empty() || is_mask {
             let refresh = self.thumbs.get(&key).is_none_or(|t| {
                 t.canvas != dimensions
-                    || (!t.source.same(tiles)
+                    || is_mask&&t.default_alpha!=layer.mask_default
+                    || (!t.source.matches(tiles)
                         && (!desk.editor.drawing() || desk.now - t.refreshed > 0.18))
             });
             if refresh {
                 let image = small_image(tiles, dimensions, is_mask, layer.mask_default);
                 if let Some(old) = self.thumbs.get_mut(&key) {
                     old.handle.set(image, egui::TextureOptions::LINEAR);
-                    old.source = tiles.clone();
+                    old.source = tiles.token();
+                    old.default_alpha=layer.mask_default;
                     old.canvas = dimensions;
                     old.refreshed = desk.now;
                 } else {
@@ -1021,7 +1038,8 @@ impl LayerPanel {
                     self.thumbs.insert(
                         key,
                         Thumbnail {
-                            source: tiles.clone(),
+                            source: tiles.token(),
+                            default_alpha:layer.mask_default,
                             canvas: dimensions,
                             handle,
                             refreshed: desk.now,
@@ -1316,17 +1334,8 @@ impl LayerPanel {
                         );
                     }
                 } else if body.clicked() && (self.multi||modifiers.ctrl||modifiers.command) {
-                    self.selected.insert(desk.editor.doc().active);
-                    if self.selected.contains(&id){
-                        if self.selected.len()>1{
-                            self.selected.remove(&id);
-                            if selected&&let Some(&next)=all.iter().find(|v|self.selected.contains(*v)){
-                                desk.finish_ink();desk.editor.activate(next);
-                            }
-                        }
-                        return;
-                    }
-                    self.selected.insert(id);
+                    self.toggle_member(desk,id);
+                    return;
                 } else if body.clicked() || !self.selected.contains(&id) {
                     self.selected.clear();
                 }
@@ -1540,6 +1549,25 @@ mod tests {
     use super::*;
     use mousedraw_canvas::{Depth, Editor};
 
+    #[test]
+    fn unchecking_the_active_layer_makes_another_selected_layer_active(){
+        let mut desk=Desk::new(Default::default(),true,None);
+        desk.editor.add_layer().unwrap();desk.editor.add_layer().unwrap();
+        let mut panel=LayerPanel::default();panel.toggle_multi(&desk);
+        panel.toggle_member(&mut desk,2);
+        assert_eq!(desk.editor.doc().active,2);
+        panel.toggle_member(&mut desk,2);
+        assert_eq!(desk.editor.doc().active,3);
+        assert_eq!(panel.selected_layers(desk.editor.doc()),[3]);
+        panel.toggle_member(&mut desk,3);
+        assert_eq!(panel.selected_layers(desk.editor.doc()),[3]);
+        panel.toggle_member(&mut desk,1);
+        panel.run(&mut desk,Action::Remove);
+        assert_eq!(desk.editor.doc().layers.len(),1);
+        assert_eq!(desk.editor.doc().active,2);
+        assert!(desk.editor.undo());
+        assert_eq!(desk.editor.doc().layers.len(),3);
+    }
     #[test]
     fn isolation_changes_only_the_list_and_uses_document_order(){
         let mut d=Document::new(12,4,Depth::Eight).unwrap();

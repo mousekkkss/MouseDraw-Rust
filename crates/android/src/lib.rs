@@ -6,6 +6,8 @@
 
 #[cfg(target_os = "android")]
 mod bridge;
+#[cfg(any(test, target_os = "android"))]
+mod frame;
 #[cfg(target_os = "android")]
 mod keys;
 #[cfg(any(test, target_os = "android"))]

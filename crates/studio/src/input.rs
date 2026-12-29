@@ -552,7 +552,9 @@ impl Desk {
             self.input.pan = Some((p.id, pos));
             return;
         }
-        let side = p.source == Source::Pen && p.buttons & 2 != 0;
+        // A combined barrel press still carries its original raw bits.
+        // Prefer the eraser end over the primary button action.
+        let side = p.source == Source::Pen && p.buttons & 2 != 0 && p.buttons & 8 == 0;
         if self.input.zoom_tool {
             self.view.gesture(
                 pos,

@@ -155,15 +155,17 @@ fn directory_bytes(
     Ok(out)
 }
 
-fn check_header(parts:&[(&[u8],Vec<usize>)], bytes: &[u8], size: u64, ctx: &Context) -> Result<()> {
-    let mut dir = directory::open(&mut Cursor::new(bytes), size, false, &mut Budget(256 << 20))?;
+fn check_header(parts:&[(&[u8],Vec<usize>)], bytes: &[u8], size: u64, limit:usize, ctx: &Context) -> Result<()> {
+    let mut remaining=Budget(limit);
+    remaining.spend(bytes.len())?;
+    let mut dir = directory::open(&mut Cursor::new(bytes), size, false, &mut remaining)?;
     manifest::inspect(&mut dir)?;
     let kinds=assets::uses(&dir)?;
-    assets::check_work(&kinds,256<<20)?;
+    assets::check_work(&kinds,limit)?;
     if kinds.len()!=parts.len(){return Err(MISSING.into());}
     for (i, kind) in kinds.into_iter().enumerate() {
         let content = parts[i].0;
-        assets::nested(kind, content, 256 << 20, ctx)?;
+        assets::nested(kind, content, remaining.0, ctx)?;
         if let assets::Kind::Margin(w, h) = kind {
             let mut pos = 0;
             for (part, &id) in dir.assets[i].parts.iter().enumerate() {
@@ -187,12 +189,44 @@ fn check_header(parts:&[(&[u8],Vec<usize>)], bytes: &[u8], size: u64, ctx: &Cont
 /// Write an independent MDS 1 snapshot to a new path. Supplying no cover
 /// generates one from the frozen pixels. Existing files are never replaced.
 pub fn write(path: &Path, doc: &Document, cover: &[u8], ctx: &Context) -> Result<()> {
+    write_with_limit(path,doc,cover,256<<20,ctx)
+}
+
+/// Only measure the lengths of resident data and cache directories here.
+/// A foreground save request never parses the JSON or touches a pixel.
+pub fn write_reservation(doc:&Document)->usize{
+    let mut fields=doc.metadata.values().fold(0usize,|n,v|n.saturating_add(v.len()));
+    let mut scratch=0;
+    for layer in &doc.layers{
+        fields=layer.metadata.values().fold(fields,|n,v|n.saturating_add(v.len()));
+        if layer.metadata.contains_key(mousedraw_canvas::vector_mask::BASE)
+            && let Some(cache)=doc.planes.get(&mousedraw_canvas::vector_mask::key(layer.id)){
+            // A16 masks and intermediate selection operations are reused one
+            // layer at a time. Include additional room for edge geometry.
+            scratch=scratch.max(cache.len().saturating_mul(mousedraw_canvas::tiles::BYTES)
+                .saturating_add(8<<20));
+        }
+    }
+    let attachment=if doc.assets.is_empty(){0}else{32<<20};
+    let refs=grid(doc.width as usize,doc.height as usize)
+        .saturating_mul(doc.layers.len()+doc.planes.len()+1)
+        .saturating_mul(if doc.depth==Depth::Sixteen{2}else{1})
+        .min(MAX_REFS);
+    (16usize<<20).saturating_add(attachment).saturating_add(scratch)
+        .saturating_add(fields.saturating_mul(24)).saturating_add(refs*160)
+        .min(512<<20)
+}
+
+/// As with write(), but reserve scratch space from the caller's work pool.
+pub fn write_with_limit(path:&Path,doc:&Document,cover:&[u8],budget:usize,ctx:&Context)->Result<()>{
     ctx.checkpoint()?;
     if path.try_exists().map_err(io)? {
         return Err("兼容导出只写入新文件，请选择尚不存在的文件名".into());
     }
-    let mut plan = export::plan(doc,ctx)?;
-    let cover = cover::make(doc, cover, ctx)?;
+    if budget<8<<20{return Err(BUDGET.into());}
+    let limit=budget.saturating_sub(4<<20);
+    let mut plan = export::plan(doc,limit,ctx)?;
+    let cover = cover::make(doc, cover, limit,ctx)?;
     let mut store = Store::new(path)?;
     let mut high = Vec::new();
     let mut low = Vec::new();
@@ -238,6 +272,9 @@ pub fn write(path: &Path, doc: &Document, cover: &[u8], ctx: &Context) -> Result
         plan.root["assets"] = Value::Array(assets);
     }
     let header = directory_bytes(doc, &plan.root, &high, &store.unique, &cover)?;
-    check_header(&plan.parts, &header, header.len() as u64 + store.size, ctx)?;
+    drop(plan.root);
+    drop(high);
+    store.known=HashMap::new();
+    check_header(&plan.parts, &header, header.len() as u64 + store.size, limit, ctx)?;
     store.commit(path, &header, ctx)
 }
