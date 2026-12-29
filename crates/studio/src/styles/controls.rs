@@ -7,7 +7,7 @@ use crate::workbench;
 #[derive(Default)]
 pub(super) struct Controls{
     pub band:fx::Band,pub split:bool,pub handle:Option<curves::Handle>,
-    pub assets:Vec<Asset>,node:usize,shape:usize,gradient:ramp::Editor,
+    pub assets:Vec<Asset>,node:curves::CurveState,shape:curves::CurveState,gradient:ramp::Editor,
 }
 pub(super) enum Action{Asset(bool),Pattern(crate::fills::Pattern),Layer}
 fn choice<T:Copy+PartialEq>(ui:&mut Ui,title:&str,value:&mut T,items:&[T],name:fn(T)->&'static str){
@@ -106,7 +106,7 @@ fn precise_alpha(ui:&mut Ui,label:&str,value:&mut f64){
 }
 fn precise(ui:&mut Ui,p:&mut Step){
     let both=matches!(p.kind,Bevel|LayerColor)||matches!(p.kind,PatternOverlay|Tone|LineExtract|Expression)&&!p.transparent;
-    let color=both||!matches!(p.kind,GradientOverlay)&&p.paint==Paint::Solid;
+    let color=p.kind!=GradientOverlay&&p.paint!=Paint::Gradient&&!(p.pattern==Pattern::Custom&&matches!(p.paint,Paint::Pattern));
     ui.collapsing(if color{"16 位精确颜色"}else{"16 位精确不透明度"},|ui|{
         if color{
             if both{ui.strong(if p.kind==Bevel{"阴影"}else{"主色"});}
@@ -119,38 +119,51 @@ fn precise(ui:&mut Ui,p:&mut Step){
         }
     });
 }
-fn angle(ui:&mut Ui,v:&mut f64){
+fn angle(ui:&mut Ui,v:&mut f64,global:Option<&mut bool>,altitude:Option<&mut f64>,link:Option<(&mut bool,usize)>){
     let c=Chrome::from_visuals(ui.visuals());
+    ui.separator();
     ui.horizontal(|ui|{
         let side=if ui.available_width()<334.{55.}else{68.};
         let (area,response)=ui.allocate_exact_size(Vec2::splat(side),Sense::click_and_drag());
         let center=area.center();let radius=side*0.5-2.;
         if (response.dragged()||response.clicked())&&let Some(p)=response.interact_pointer_pos(){
-            let vector=p-center;let a=(-vector.y).atan2(vector.x).to_degrees();
-            *v=if ui.input(|i|i.modifiers.shift){(a/15.).round()as f64*15.}else{a.round()as f64};
+            let vector=p-center;
+            if vector.length_sq()>=9.{let a=(-vector.y).atan2(vector.x).to_degrees();
+            *v=if ui.input(|i|i.modifiers.shift){(a/15.).round()as f64*15.}else{a.round()as f64};}
+            response.request_focus();
+        }
+        if response.has_focus(){
+            if ui.input(|i|i.key_pressed(Key::ArrowLeft)){*v=(*v+179.).rem_euclid(360.)-180.;}
+            if ui.input(|i|i.key_pressed(Key::ArrowRight)){*v=(*v+181.).rem_euclid(360.)-180.;}
         }
         let painter=ui.painter();painter.circle_filled(center,radius,c.field);
-        painter.circle_stroke(center,radius,Stroke::new(1.,c.edge));
-        for d in [Vec2::X,Vec2::Y]{painter.line_segment([center-d*radius,center+d*radius],Stroke::new(1.,c.edge));}
+        painter.circle_stroke(center,radius,egui::Stroke::new(1.,c.edge));
+        for d in [Vec2::X,Vec2::Y]{painter.line_segment([center-d*radius,center+d*radius],egui::Stroke::new(1.,c.edge));}
         let end=center+Vec2::angled((-*v as f32).to_radians())*(radius-4.);
-        painter.line_segment([center,end],Stroke::new(2.,c.accent));painter.circle_filled(end,4.,c.accent);
+        painter.line_segment([center,end],egui::Stroke::new(2.,c.accent));painter.circle_filled(end,4.,c.accent);
         painter.circle_filled(center,2.5,c.accent);
-        ui.add_space(6.);
+        ui.add_space(if side>60.{6.}else{1.});
         ui.vertical(|ui|{
-            ui.horizontal(|ui|{
-                chrome::prefix(ui,"角度",52.,34.);
-                ui.add_sized([66.,34.],egui::DragValue::new(v).speed(1.).range(-360.0..=360.));
+            let linked=global.is_some();
+            ui.horizontal_wrapped(|ui|{
+                ui.spacing_mut().item_spacing.x=5.;
+                chrome::prefix(ui,"角度",30.,34.);
+                ui.add_sized([53.,34.],egui::DragValue::new(v).speed(1.).range(-360.0..=360.));
                 ui.weak("°");
+                if let Some(on)=global{chrome::check(ui,on,"使用全局光");}
             });
-            ui.horizontal(|ui|{
+            if let Some(height)=altitude{slide(ui,"高度",height,0.,90.,1.,"°");}
+            if let Some((on,count))=link{chrome::check(ui,on,&format!("联动其他图层和组（{count}）"));}
+            if !linked{ui.horizontal(|ui|{
                 let w=((ui.available_width()-16.)/5.).max(25.);
                 ui.spacing_mut().item_spacing.x=3.;ui.spacing_mut().button_padding=vec2(2.,3.);
-                for n in [-90,0,45,90,120]{
+                for n in [0,45,90,135,-90]{
                     if ui.add_sized([w,27.],egui::Button::new(format!("{n}°")).selected(*v==n as f64)).clicked(){*v=n as f64;}
                 }
-            });
+            });}
         });
     });
+    ui.separator();
 }
 fn channels(ui:&mut Ui,bits:&mut[bool;3]){
     let c=Chrome::from_visuals(ui.visuals());
@@ -161,7 +174,7 @@ fn channels(ui:&mut Ui,bits:&mut[bool;3]){
         for (on,(name,dot))in bits.iter_mut().zip([("红 R",C::from_rgb(209,53,58)),("绿 G",C::from_rgb(33,147,102)),("蓝 B",C::from_rgb(50,103,192))]){
             let (r,res)=ui.allocate_exact_size(vec2(w,h),Sense::click());
             if res.clicked(){*on=!*on;}
-            ui.painter().rect(r,4.,if res.hovered(){c.hover}else if *on{c.field}else{c.mist},Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
+            ui.painter().rect(r,4.,if res.hovered(){c.hover}else if *on{c.field}else{c.mist},egui::Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
             let center=r.center()-vec2(if *on{6.}else{0.},0.);
             if w>59.{ui.painter().circle_filled(center-vec2(18.,0.),3.6,dot);}
             ui.painter_at(r).text(center,Align2::CENTER_CENTER,name,FontId::proportional(12.),if *on{c.text}else{c.sub});
@@ -203,7 +216,8 @@ fn common(ui:&mut Ui,p:&mut Step,d:&Desk,light:bool){
     else{percent(ui,if bevel{"阴影不透明度"}else{"效果不透明度"},&mut p.opacity);}
 }
 impl Controls{
-    pub fn reset_focus(&mut self){self.node=0;self.shape=0;self.handle=None;self.gradient.reset();}
+    pub fn reset_focus(&mut self){self.node=Default::default();self.shape=Default::default();self.handle=None;self.gradient.reset();}
+    pub fn focus_curve(&self,ctx:&Context)->bool{self.node.focused(ctx)||self.shape.focused(ctx)}
     pub fn blend(&mut self,ui:&mut Ui,edit:&mut Edit){
         let draft=&mut edit.draft;
         choice(ui,"混合模式",&mut draft.blend,Blend::ALL,Blend::name);
@@ -303,7 +317,7 @@ impl Controls{
         });
         if !glow{
             choice(ui,"样式",&mut p.gradient,fx::Gradient::ALL,fx::Gradient::name);
-            angle(ui,&mut p.angle);let max=500f64.max(p.scale*100.);
+            angle(ui,&mut p.angle,None,None,None);let max=500f64.max(p.scale*100.);
             slide(ui,"缩放",&mut p.scale,1.,max,100.,"%");
             ui.horizontal_wrapped(|ui|{chrome::check(ui,&mut p.dither,"仿色");chrome::check(ui,&mut p.invert,"反向");});
             ui.collapsing("位置",|ui|phase(ui,p,false));
@@ -337,14 +351,11 @@ impl Controls{
             choice(ui,"填充类型",&mut p.paint,items,Paint::name);
         }
         if matches!(k,Bevel|DropShadow|InnerShadow|Satin){
-            if k!=Satin{chrome::check(ui,&mut p.global,"使用全局光");}
             let global=p.global&&k!=Satin;
-            let dir=if global{&mut s.angle}else{&mut p.angle};angle(ui,dir);
-            if k==Bevel{
-                let height=if global{&mut s.altitude}else{&mut p.altitude};
-                slide(ui,"高度",height,0.,90.,1.,"°");
-            }
-            if global&&lights>0{chrome::check(ui,&mut edit.link,&format!("联动另外 {lights} 个图层的全局光"));}
+            let dir=if global{&mut s.angle}else{&mut p.angle};
+            let height=if k!=Bevel{None}else if global{Some(&mut s.altitude)}else{Some(&mut p.altitude)};
+            let link=(global&&lights>0).then_some((&mut edit.link,lights));
+            angle(ui,dir,(k!=Satin).then_some(&mut p.global),height,link);
         }
         if shadow||k==Satin{
             let max=300f64.max(p.distance);number(ui,"距离",&mut p.distance,0.,max);
@@ -432,7 +443,7 @@ impl Controls{
             }
             _=>{}
         }
-        precise(ui,p);
+        if d.editor.doc().depth==canvas::Depth::Sixteen{precise(ui,p);}
         action
     }
 }

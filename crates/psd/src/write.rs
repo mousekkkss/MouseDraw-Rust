@@ -3,6 +3,7 @@ use extra::Border;
 use mousedraw_canvas::EDGE;
 use serde_json::Value;
 use std::collections::BTreeSet;
+mod merged;
 
 fn channels(doc:&Document)->Res<Vec<(String,&Tiles)>>{
     let mut output=vec![];
@@ -432,60 +433,6 @@ fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],
         Ok(())
     })
 }
-fn merged<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,extras:&[(String,&Tiles)],b:&mut Budget<'_>)->Res<()>{
-    let width=h.width as usize;
-    let nrows=h.height as usize*h.channels;
-    let stride=h.stride();
-    let entry=if h.long(){4}else{2};
-    let memory=nrows*entry;
-    b.claim(memory+width*(stride*4+8))?;
-    w.u16(1)?;
-    let table=w.pos()?;
-    let mut lengths=vec![0u8;memory];
-    w.put(&lengths)?;
-    let mut line=vec![0;width*stride];
-    let mut packed=Vec::with_capacity(width*stride*2);
-    let area=u64::from(h.width)*u64::from(h.height);
-    b.charge(area*h.channels as u64*stride as u64)?;
-    // Reuse the composite across planes when cheap. For a large PSB a
-    // single row suffices even when the image contains hundreds of layers.
-    let reuse=area*8<=b.free.min(64<<20) as u64;
-    let mut pixels=vec![[0u16;4];if reuse{area as usize}else{width}];
-    for c in 0..h.channels{
-        for y in 0..h.height{
-            if y%8==0{b.ctx.checkpoint()?;}
-            if c<4{
-                let first=if reuse{y as usize*width}else{0};
-                let span=&mut pixels[first..first+width];
-                if c==0||!reuse{mousedraw_canvas::sample_span(doc,0,y,true,span);}
-                for (i,p) in span.iter().enumerate(){
-                    // The compatibility composite uses a white matte. Raw
-                    // layers, masks and extra channels are never premultiplied.
-                    let value=if c==3{p[3]}else{!mousedraw_canvas::mul(!p[c],p[3])};
-                    channels::put(&mut line,i,stride,value);
-                }
-            }else{
-                let mut x=0;
-                while x<h.width{
-                    let span=extras[c-4].1.row(x,y,h.width);
-                    for (i,p) in span.iter().enumerate(){channels::put(&mut line,x as usize+i,stride,p[3]);}
-                    x+=span.len() as u32;
-                }
-            }
-            channels::pack(&line,&mut packed);
-            let index=(c*h.height as usize+y as usize)*entry;
-            if entry==2{
-                let len=u16::try_from(packed.len()).map_err(|_|HUGE)?;
-                lengths[index..index+2].copy_from_slice(&len.to_be_bytes());
-            }else{lengths[index..index+4].copy_from_slice(&(packed.len() as u32).to_be_bytes());}
-            w.put(&packed)?;
-        }
-    }
-    let end=w.pos()?;
-    w.goto(table)?;w.put(&lengths)?;w.goto(end)?;
-    if !h.long()&&end>i32::MAX as u64{return Err(HUGE.into());}
-    Ok(())
-}
 
 pub(super) fn save<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:usize,ctx:&Context)->Res<Vec<String>>{
     save_at(output,doc,format,budget,ctx,0)
@@ -495,6 +442,7 @@ pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:
     let mut b=Budget::new(budget,ctx)?;
     if format==Format::Psd&&doc.width.max(doc.height)>30000{return Err(HUGE.into());}
     let extras=channels(doc)?;
+    let available=b.free;
     let h=Header{format,width:doc.width,height:doc.height,depth:doc.depth,channels:4+extras.len(),grayscale:false};
     let mut catalog=comps::Encoded::plan(doc,&mut b)?;
     let mut embedded=placed::Export::new(doc,depth);
@@ -513,7 +461,11 @@ pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:
     w.u32(0)?;
     w.section(false,1,|w|resources(w,doc,&parts,&extras,catalog.as_ref(),&styles,&paths))?;
     directory(&mut w,doc,&mut parts,h,&mut b,&embedded,&styles,&paths)?;
-    merged(&mut w,doc,h,&extras,&mut b)?;
+    // All tagged blocks and temporary embedded PSBs are on disk. Their
+    // allocations must not reduce the compatibility image's working space.
+    drop((parts,catalog,embedded,styles,paths));
+    b.free=available;
+    merged::encode(&mut w,doc,h,&extras,&mut b)?;
     ctx.checkpoint()?;
     w.inner.flush()?;
     Ok(b.warnings)

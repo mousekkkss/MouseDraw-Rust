@@ -459,7 +459,11 @@ fn offscreen_draw_and_readback() {
         ("matte",false,1472,880),
         ("type-portrait",true,768,1112),
     ] {
+        let session = tempfile::tempdir().unwrap();
         let mut d = desk(android, [w, h]);
+        if name.starts_with("pattern-")||name.starts_with("layer-style")||name.starts_with("gradient-"){
+            d.data=session.path().to_path_buf();
+        }
         if name.starts_with("sketch") {
             d.choose_layout(shell::Mode::Sketch);
         }

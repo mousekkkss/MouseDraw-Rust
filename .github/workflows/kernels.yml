@@ -1,0 +1,53 @@
+name: CPU kernel comparison
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Architecture
+        type: choice
+        options: [both, x64, arm64]
+        default: both
+permissions:
+  contents: read
+concurrency:
+  group: cpu-lab-${{ github.ref }}-${{ inputs.target }}
+  cancel-in-progress: false
+jobs:
+  pixels:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.target == 'both' && '["x64","arm64"]') || (inputs.target == 'x64' && '["x64"]') || '["arm64"]') }}
+    runs-on: ${{ matrix.cpu == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native exhaustive arithmetic and guard checks
+        run: |
+          python3 tools/public_tree.py
+          rustc -Vv
+          rustc --edition=2024 --test -C opt-level=3 crates/canvas/src/kernels/mod.rs -o "$RUNNER_TEMP/arithmetic"
+          "$RUNNER_TEMP/arithmetic"
+      - name: Prepare Clang, ISPC and Halide on the runner only
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clang-18 ispc=1.22.0-4
+          if [[ $(uname -m) == x86_64 ]]; then
+            /usr/bin/python3.12 -m venv "$RUNNER_TEMP/halide"
+            echo 'halide==19.0.0 --hash=sha256:2b0a283d9653dac81ea8ebdefe46f88461a2bae894b7ea83baa112740a132466' | \
+              "$RUNNER_TEMP/halide/bin/pip" install --require-hashes --only-binary=:all: --no-deps -r -
+          fi
+      - name: Cross-language equality, synthetic measurements and format report
+        run: bash tools/run-kernels.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kernels-${{ matrix.cpu }}
+          path: |
+            environment.txt
+            baseline.tsv
+            native.tsv
+            laboratory.patch
+          if-no-files-found: error
+          retention-days: 5

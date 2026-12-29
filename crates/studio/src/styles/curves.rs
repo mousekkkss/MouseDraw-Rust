@@ -135,74 +135,30 @@ mod tests{
     }
 }
 
-pub(super) fn contour(ui:&mut Ui,p:&mut Step,shape:bool,selected:&mut usize){
+mod editor;
+pub(super) use editor::CurveState;
+pub(super) fn contour(ui:&mut Ui,p:&mut Step,shape:bool,state:&mut CurveState){
     let (curve,key,aa)=if shape{(&mut p.shape_curve,&mut p.profile,&mut p.shape_antialias)}
         else{(&mut p.curve,&mut p.contour,&mut p.antialias)};
     let name=if shape{"形状等高线"}else if p.kind==Kind::Bevel{"光泽等高线"}else{"等高线"};
     ui.push_id(name,|ui|{
-        ui.horizontal_wrapped(|ui|{
-            ui.label(name);
-            egui::ComboBox::from_id_salt("profile").width(78.).selected_text(if curve.is_some(){"自定义"}else{key.name()}).show_ui(ui,|ui|{
-                for &value in Contour::ALL{
-                    if ui.selectable_label(*key==value&&curve.is_none(),value.name()).clicked(){*key=value;*curve=None;*selected=0;}
-                }
-            });
-            ui.checkbox(aa,"消除锯齿");
-        });
         let c=Chrome::from_visuals(ui.visuals());
-        let (area,response)=ui.allocate_exact_size(vec2(ui.available_width(),108.),Sense::click_and_drag());
-        ui.painter().rect_filled(area,5.,c.field);
-        let r=area.shrink(8.);
-        let pos=|x:f64,y:f64|pos2(r.left()+x as f32*r.width(),r.bottom()-y as f32*r.height());
-        for n in 0..=4{
-            let u=n as f64*0.25;
-            ui.painter().line_segment([pos(u,0.),pos(u,1.)],Stroke::new(1.,c.edge));
-            ui.painter().line_segment([pos(0.,u),pos(1.,u)],Stroke::new(1.,c.edge));
-        }
-        let points=(0..=100).map(|i|{let x=i as f64/100.;pos(x,fx::evaluate(*key,curve.as_deref(),x))}).collect::<Vec<_>>();
-        ui.painter().add(egui::Shape::line(points,Stroke::new(1.8,c.accent)));
-        if let Some(point)=response.interact_pointer_pos()&&(response.dragged()||response.clicked()){
-            let x=((point.x-r.left())/r.width()).clamp(0.,1.)as f64;
-            let y=((r.bottom()-point.y)/r.height()).clamp(0.,1.)as f64;
-            let list=curve.get_or_insert_with(||{
-                let n=if *key==Contour::Linear{1}else{8};
-                (0..=n).map(|i|{let x=i as f64/n as f64;Knot{x,y:fx::evaluate(*key,None,x),curved:true}}).collect()
-            });
-            if response.drag_started()||response.clicked(){
-                let start=ui.input(|i|i.pointer.press_origin()).unwrap_or(point);
-                *selected=list.iter().enumerate().min_by(|(_,a),(_,b)|
-                    pos(a.x,a.y).distance_sq(start).total_cmp(&pos(b.x,b.y).distance_sq(start))).map_or(0,|(i,_)|i);
-                let near=list[*selected];
-                if list.len()<32&&pos(near.x,near.y).distance(start)>10.&&list.iter().all(|p|(p.x-x).abs()>1./65535.)&&x>0.&&x<1.{
-                    let i=list.partition_point(|p|p.x<x);
-                    list.insert(i,Knot{x,y,curved:true});*selected=i;
+        ui.horizontal_wrapped(|ui|{
+            let w=ui.available_width();
+            let h=ui.spacing().interact_size.y;
+            let label_width=if name.chars().count()>3{68.}else{48.};
+            chrome::prefix(ui,name,label_width,h);
+            let (rect,toggle)=ui.allocate_exact_size(vec2(47.,h),Sense::click());
+            ui.painter().rect(rect,4.,if state.open{c.pink}else{c.field},Stroke::new(1.,if state.open{c.accent}else{c.edge}),egui::StrokeKind::Inside);
+            editor::paint(ui,rect.shrink2(vec2(7.,7.)),*key,curve.as_deref(),c.text);
+            if toggle.on_hover_text(format!("编辑{name}")).clicked(){state.open=!state.open;}
+            egui::ComboBox::from_id_salt("profile").width((w-label_width-169.).max(68.)).selected_text(if curve.is_some(){"自定义"}else{key.name()}).show_ui(ui,|ui|{
+                for &value in Contour::ALL{
+                    if ui.selectable_label(*key==value&&curve.is_none(),value.name()).clicked(){*key=value;*curve=None;let open=state.open;*state=CurveState::default();state.open=open;}
                 }
-            }
-            let i=(*selected).min(list.len()-1);
-            if i!=0&&i+1<list.len(){
-                let low=list[i-1].x+1./65536.;let high=list[i+1].x-1./65536.;
-                if low<=high{list[i].x=x.clamp(low,high);}
-            }
-            list[i].y=y;
-        }
-        if let Some(list)=curve{
-            *selected=(*selected).min(list.len()-1);
-            for (i,n)in list.iter().enumerate(){
-                ui.painter().circle_filled(pos(n.x,n.y),if i==*selected{4.8}else{3.2},if i==*selected{c.accent}else{c.text});
-            }
-            let i=*selected;let mut erase=false;
-            ui.horizontal_wrapped(|ui|{
-                let left=if i==0{0.}else{list[i-1].x+1./65536.};
-                let right=if i+1==list.len(){1.}else{list[i+1].x-1./65536.};
-                ui.label("输入");
-                if i>0&&i+1<list.len()&&left<=right{ui.add(egui::DragValue::new(&mut list[i].x).range(left..=right).speed(0.002));}
-                else{ui.monospace(format!("{:.2}",list[i].x));}
-                ui.label("输出");ui.add(egui::DragValue::new(&mut list[i].y).range(0.0..=1.).speed(0.002));
-                ui.checkbox(&mut list[i].curved,"平滑");
-                if ui.add_enabled(i>0&&i+1<list.len(),egui::Button::new("删除点")).clicked(){list.remove(i);*selected=i-1;}
-                erase=ui.button("复位").clicked();
             });
-            if erase{*curve=None;}
-        }else{ui.weak("点击曲线添加控制点，拖动可调整。");}
+            chrome::check(ui,aa,"消除锯齿");
+        });
+        if state.open{state.show(ui,curve,*key);}
     });
 }

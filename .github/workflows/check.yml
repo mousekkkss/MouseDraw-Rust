@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths-ignore:
       - '.github/workflows/native.yml'
+      - '.github/workflows/kernels.yml'
+      - 'tools/run-kernels.sh'
+      - 'crates/canvas/lab/**'
       - 'tools/package-windows.ps1'
       - 'tools/preview.iss'
   pull_request:

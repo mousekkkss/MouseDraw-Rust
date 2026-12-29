@@ -40,6 +40,8 @@ def select(changed):
         return None
     selected = set()
     for path in changed:
+        if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml"):
+            continue
         elements = path.split("/")
         if elements[0] == "crates" and len(elements) > 2 and elements[1] in scopes:
             selected.add(scopes[elements[1]])
@@ -68,7 +70,7 @@ flags = {
     "ink": all_packages or bool(scope & core),
     "platform": all_packages or bool(scope - core),
     "visual": all_packages or any(
-        path.startswith(("crates/studio/", "crates/preview/", "crates/ink/", "crates/canvas/",
+        not path.startswith("crates/canvas/lab/") and path.startswith(("crates/studio/", "crates/preview/", "crates/ink/", "crates/canvas/",
                          "crates/composite-gpu/", "crates/gallery/", "crates/materials/"))
         for path in changes
     ),

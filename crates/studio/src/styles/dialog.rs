@@ -219,7 +219,7 @@ impl Panel{
         chrome::rule(ui,side);
     }
     fn keys(&mut self,ctx:&Context,d:&Desk,edit:&mut Edit)->bool{
-        if ctx.wants_keyboard_input()||self.library||self.blocked()||self.catalog.saving(){return false}
+        if ctx.wants_keyboard_input()||self.controls.focus_curve(ctx)||self.library||self.blocked()||self.catalog.saving(){return false}
         let key=|k|ctx.input(|i|i.key_pressed(k));let mods=ctx.input(|i|i.modifiers);
         if mods.command||mods.ctrl{
             if key(Key::Z)||key(Key::Y){
