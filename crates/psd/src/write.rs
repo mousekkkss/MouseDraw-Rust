@@ -44,6 +44,7 @@ struct Part<'a>{
     coverage:Option<(&'a Tiles,u16)>,
     vector:Option<vector::Encoded>,
     object:Option<Vec<u8>>,
+    text:Option<Vec<u8>>,
     blank:u16,
     channels:Vec<Channel<'a>>,
     tags:Vec<String>,
@@ -79,12 +80,13 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
     order(doc,None,&mut layout);
     let mut ids=doc.layers.iter().filter_map(|l|u32::try_from(l.id).ok()).collect::<BTreeSet<_>>();
     let mut next=1u32;
+    let mut text_index=0i32;
     let mut out=vec![];
     for (i,layer) in layout.into_iter().enumerate(){
         b.ctx.checkpoint()?;
         let paper=if i==0{doc.paper}else{None};
         let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,real:None,
-            coverage:None,vector:None,object:None,blank:0,channels:vec![],tags:vec![]};
+            coverage:None,vector:None,object:None,text:None,blank:0,channels:vec![],tags:vec![]};
         if let Some(l)=layer{
             if l.group{p.section=if l.expanded{1}else{2};}else{p.rect=bounds(&l.pixels,h)?;}
             p.coverage=mousedraw_canvas::vector_mask::for_layer(doc,l);
@@ -112,6 +114,21 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
             if let Ok(id)=u32::try_from(l.id){p.id=id;}
             p.tags=extra::reusable(doc,l,b)?;
             if p.generated(){p.tags.retain(|s|!matches!(extra::tag(s).as_ref(),Some(b"vmsk"|b"vsms")));}
+            let original=p.tags.iter().find(|s|extra::tag(s)==Some(*b"TySh"))
+                .and_then(|s|doc.assets.get(s)).map(|s|s.as_ref());
+            if original.is_none()&&mousedraw_typography::is_text(l){
+                if let Some(data)=type_layer::encode(l,text_index,b.free){
+                    b.claim(data.len())?;
+                    p.text=Some(data);
+                }else{b.warn(type_layer::PIXELS);}
+            }
+            if let Some(native)=original.or(p.text.as_deref()){
+                text_index+=1;
+                if let Some(data)=p.object.take(){
+                    p.object=type_layer::wrap(native,&data);
+                    if p.object.is_none(){b.warn(object::UNSUPPORTED);}else{b.claim(36)?;}
+                }
+            }
             if l.metadata.contains_key("mds1.row")&&let Some(info)=l.metadata.get("mds1.row")
                 &&["\"adjustment\"","\"smart\"","\"text\"","\"style\"","\"vector\""].iter().any(|k|info.contains(k))
                 &&p.object.is_none()&&p.vector.is_none(){
@@ -259,6 +276,7 @@ fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)
                 if let Some(exact)=&v.exact{w.tag(b"mDvm",exact,h.long(),2)?;}
             }
             if let Some(data)=&p.object{w.tag(b"mDob",data,h.long(),2)?;}
+            if let Some(data)=&p.text{w.tag(b"TySh",data,h.long(),2)?;}
             for label in &p.tags{
                 let k=extra::tag(label).filter(extra::editable).ok_or(BAD)?;
                 let value=doc.assets.get(label).ok_or("PSD 原生对象记录不完整")?;
@@ -351,6 +369,7 @@ fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],
         w.tag(if deep{b"Mt16"}else{b"Mtrn"},&[],h.long(),4)?;
         for label in extra::keys(doc.metadata.get(extra::TAGS)){
             let tag=extra::tag(&label).filter(extra::global).ok_or(BAD)?;
+            if tag==*b"Txt2"&&parts.iter().any(|p|p.text.is_some()){continue;}
             w.tag(&tag,doc.assets.get(&label).ok_or(BAD)?,h.long(),4)?;
         }
         Ok(())

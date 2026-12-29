@@ -331,6 +331,13 @@ pub struct Brush {
     /// view mirroring never change this transform during a stroke.
     #[serde(default)]
     pub symmetry: Symmetry,
+    /// Optional axis intersection in document coordinates. A missing value
+    /// keeps the original convention of centering the arms on the canvas.
+    #[serde(default)]
+    pub symmetry_center: Option<[f32;2]>,
+    /// Clockwise rotation of the reflection axes, in radians.
+    #[serde(default)]
+    pub symmetry_angle:f32,
 }
 
 impl Default for Brush {
@@ -425,6 +432,8 @@ impl Default for Brush {
             adaptive_stabilization: true,
             paint_mode: PaintMode::default(),
             symmetry: Symmetry::None,
+            symmetry_center:None,
+            symmetry_angle:0.,
         }
     }
 }
@@ -542,6 +551,9 @@ impl Brush {
 
     pub fn normalized(mut self) -> Self {
         self.symmetry = self.symmetry.normalized();
+        self.symmetry_center=self.symmetry_center.filter(|p|p.iter().all(|n|n.is_finite()))
+            .map(|p|p.map(|n|n.clamp(0.,65536.)));
+        self.symmetry_angle=finite(self.symmetry_angle,0.)%std::f32::consts::TAU;
         self.size = finite(self.size, 12.0).clamp(0.0625, 4096.0);
         self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
         self.flow = finite(self.flow, 1.0).clamp(0.0, 1.0);

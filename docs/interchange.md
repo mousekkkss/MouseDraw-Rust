@@ -31,11 +31,20 @@
 
 PSD 遇到复杂文字、样式、智能对象和其他编辑器独有数据时优先读取兼容像素。能保留的原生描述与图层绑定，像素改变后不再用旧描述替代已编辑结果。对部分无法直接编辑的对象，在预算允许时同时保留原始文件附件。外部链接不会自动访问。未支持的色彩模式、浮点位深、过大尺寸或异常文件会给出错误。跨软件往返请保留原件，并分别核对分层与合成外观。
 
+### 文字与矢量蒙版
+
+- PSD 和 PSB 的普通横排文字使用标准 TySh 记录，包含 UTF-16 文本、字体名称、字符和段落分段、文字框、仿射矩阵及常见的变形参数。字距、基线和字形随外部编辑器与本机字体变化。竖排、路径文字、注音及字符级透明效果通过图层像素交换。自定义字体文件不会被复制。
+- 闭合矢量蒙版使用标准 vmsk 路径。文件中的 -2 通道带有合成覆盖率，同时存在手绘蒙版时另写 -3 原始通道。重新编辑分别读取两种蒙版，避免边缘透明度重复相乘。无法表示的描边型开放路径、反相和复杂轮廓使用可用的兼容蒙版，并提示保留原件。
+- OpenRaster 的普通图层 PNG 带有两种蒙版的可见结果。独立的原始图层、矢量参数和 16 位手绘蒙版使用 md 命名空间。手绘蒙版采用相对默认值的逐位异或，纯黑图块与隐含白底可区分。只修改了标准 PNG 时，原始图层校验失败，重开时优先显示改后的图像。
+- 两种格式的 MouseDraw 文字和矢量扩展每项最多 512 KiB。扩展按白名单编码，绑定画布尺寸及像素或对应的原生记录。读取失败时保留标准层可读的像素并提示。核对其他软件实际输出时可单独打开兼容合成图。旧版 PSD 中无法识别的特殊文字描述不会被执行。
+
+原生字段依据 [Adobe 文件格式规范](https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/)、[psd-tools 矢量结构](https://psd-tools.readthedocs.io/en/latest/reference/psd_tools.psd.vector.html) 与 [ag-psd 文字字段](https://github.com/Agamnentzar/ag-psd/blob/master/src/text.ts)。合成双蒙版和横排文字样例另用 psd-tools 核对锚点、两通道的像素、文字、分段和字号。
+
 ## 面向其他模块的接口
 
 所有读写、裁切、缩放和编码在工作池运行，传入内存预算与可取消的 Context。原件通过签名识别，安卓系统选择器无需依赖文件后缀。
 
-- mousedraw_interchange 的 open 与 from_bytes 返回 Imported，包含 doc 和 warnings。open_merged 对 PSD 优先兼容合成。flatten 返回直通道 RGBA16 稀疏图块。具备原始数据的简单单层可复用图块。
+- mousedraw_interchange 的 open 与 from_bytes 返回 Imported，包含 doc 和 warnings。open_merged 对 PSD 和 OpenRaster 优先使用兼容合成图。flatten 返回直通道 RGBA16 稀疏图块。简单单层在满足 direct 条件时可复用图块。
 - mousedraw_psd 的 probe、read、write 接受支持定位的文件或内存流。Mode::Layers 与 Mode::Merged 分开调用。Format::Psd、Format::Psb 明确指定写出版本。
 - mousedraw_output 的 write 可以写入空白可定位流。write_file 在目标目录准备临时文件并以禁止覆盖的方式提交。png 可以直接写到连续字节流。alpha 为真时隐藏虚拟纸张。
 - Settings.area 传入有符号坐标和尺寸 [left, top, width, height]。坐标原点是画布左上，允许负数，范围外留透明底。先裁切区域，再做可选 trim，随后调整 image 大小，最后按 canvas 居中裁切或补边。分层文件始终用完整工程。

@@ -37,5 +37,36 @@ fn main()->Result<(),String>{
         assert_eq!(check.doc.active_layer().pixels.pixel(16,8),doc.active_layer().pixels.pixel(16,8));
         println!("written {path}");
     }
+    let mut other=Document::new(64,32,Depth::Sixteen)?;
+    other.paper=None;
+    other.active_mut().name="mask".into();
+    let mut mask=Tiles::default();
+    for y in 0..32{
+        other.active_mut().pixels.row_mut(0,y,64).fill([101,202,303,65535]);
+        mask.row_mut(0,y,64).fill([0,0,0,40003]);
+    }
+    other.active_mut().mask=Some(mask);
+    other.active_mut().mask_default=0;
+    use mousedraw_paths::{Curve,Point,Mask,Paths,Work,set_mask};
+    let mut m=Mask::new(Paths::single(Curve::polyline("box",[
+        Point::new(8.,4.),Point::new(56.,4.),Point::new(56.,28.),Point::new(8.,28.),
+    ],true)));
+    m.linked=false;
+    set_mask(&mut other,1,Some(&m),Work::new(&ctx,32<<20))?;
+    use mousedraw_typography as ty;
+    let mut t=ty::Spec{value:"Test 文".into(),x:6.5,y:4.,..Default::default()};
+    t.character.size=12.;
+    t.character.font="ArialMT".into();
+    t.runs.push(ty::Run{start:0,end:4,style:ty::CharacterPatch{weight:Some(true),..Default::default()}});
+    let mut title=Layer::empty(2,"label");
+    title.metadata.insert(ty::TEXT.to_owned(),serde_json::to_string(&t).map_err(|e|e.to_string())?.into());
+    title.pixels.row_mut(7,4,64)[0]=[65535;4];
+    other.layers.push(title);
+    for (ext,format) in [("psd",Format::Psd),("psb",Format::Psb)]{
+        let path=format!("synthetic-vector.{ext}");
+        let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
+        write(BufWriter::new(file),&other,format,32<<20,&ctx)?;
+        println!("written {path}");
+    }
     Ok(())
 }

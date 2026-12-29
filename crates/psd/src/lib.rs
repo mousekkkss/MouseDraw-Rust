@@ -7,6 +7,9 @@ mod read;
 mod write;
 mod extra;
 mod vector;
+mod descriptor;
+mod engine;
+mod type_layer;
 pub mod object;
 #[cfg(test)]
 mod tests;

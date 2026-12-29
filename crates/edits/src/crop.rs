@@ -6,6 +6,8 @@ use super::geometry::Layout;
 use mousedraw_mds as mds;
 use serde::{Serialize,Deserialize};
 #[cfg(test)]mod tests;
+mod frame;
+pub use frame::Frame;
 pub const SOURCE:&str="mousedraw.crop.original.v1";
 const PIX:&str="mousedraw.crop.pixels";
 const MASK:&str="mousedraw.crop.mask";
@@ -158,7 +160,7 @@ pub fn reframe(doc:&mut Document,size:Coord,offset:[i32;2],preserve:bool,work:&m
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
 pub enum Reference{#[default]Transparent,First,Last}
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Trim{
     pub reference:Reference,pub threshold:u8,pub current:bool,
     pub sides:[bool;4],pub padding:u32,

@@ -4,6 +4,8 @@ use super::*;
 fn older_profiles_are_plain_and_arm_counts_are_bounded() {
     let mut b = serde_json::from_str::<Brush>("{}").unwrap();
     assert_eq!(b.symmetry, Symmetry::None);
+    assert_eq!(b.symmetry_center,None);
+    assert_eq!(b.symmetry_angle,0.);
     for (raw, n) in [(0, 2), (1, 2), (6, 6), (24, 24), (255, 24)] {
         b.symmetry = Symmetry::Radial(raw);
         b = b.normalized();
@@ -14,6 +16,38 @@ fn older_profiles_are_plain_and_arm_counts_are_bounded() {
             b.symmetry
         );
     }
+}
+
+#[test]
+fn custom_axes_move_marks_and_deduplicate_low_flow_on_a_slanted_mirror(){
+    let pivot=[16.5,18.5];
+    let mut ink=Brush{size:3.,symmetry_center:Some(pivot),..Default::default()};
+    for (mode,angle,expected) in [
+        (Symmetry::X,0.,[9,20]),
+        (Symmetry::X,std::f32::consts::FRAC_PI_2,[23,16]),
+        (Symmetry::X,std::f32::consts::FRAC_PI_4,[14,11]),
+        (Symmetry::Y,std::f32::consts::FRAC_PI_4,[18,25]),
+        (Symmetry::Radial(4),0.7,[14,25]),
+    ]{
+        ink.symmetry=mode;ink.symmetry_angle=angle;
+        let preset=serde_json::to_vec(&ink).unwrap();
+        let brush:Brush=serde_json::from_slice(&preset).unwrap();
+        assert_eq!(brush.symmetry_center,Some(pivot));
+        let mut g=Grid::blank(12);
+        run(&mut g,Tool::Brush,brush,&[point(23.5,20.5)]);
+        assert_eq!(g.at(23,20),INK);
+        assert_eq!(g.at(expected[0],expected[1]),INK,"{mode:?} {angle}");
+    }
+    let points=[point(22.5,12.5),point(9.5,25.5)];
+    let mut a=Grid::blank(6);
+    let mut b=Grid::blank(6);
+    ink.symmetry_angle=std::f32::consts::FRAC_PI_4;
+    ink.flow=0.35;ink.opacity=0.79;
+    ink.symmetry=Symmetry::X;
+    run(&mut a,Tool::Brush,ink.clone(),&points);
+    ink.symmetry=Symmetry::None;
+    run(&mut b,Tool::Brush,ink,&points);
+    assert_eq!(a.pixels,b.pixels);
 }
 
 #[test]
@@ -208,6 +242,13 @@ fn mirrored_pressure_and_real_lift_match_the_scalar_reference_across_spans() {
             size: 21.,
             hardness: 1.,
             symmetry: Symmetry::XY,
+            ..Brush::default()
+        },
+        Brush {
+            size:13.,opacity:0.79,hardness:0.66,ratio:0.63,
+            symmetry:Symmetry::XY,
+            symmetry_center:Some([24.3,20.6]),
+            symmetry_angle:0.83,
             ..Brush::default()
         },
         Brush {

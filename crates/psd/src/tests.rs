@@ -242,7 +242,7 @@ fn disabled_vector_mask_does_not_leave_an_extra_raster_mask(){
 fn typed_extensions_only_follow_the_matching_source_pixels(){
     use mousedraw_typography as text;
     let mut d=Document::new(4,3,Depth::Eight).unwrap();
-    let t=text::Spec{value:"A字🙂".into(),..Default::default()};
+    let t=text::Spec{value:"A字🙂".into(),vertical:true,..Default::default()};
     let l=d.active_mut();
     l.metadata.insert(text::TEXT.into(),serde_json::to_string(&t).unwrap().into());
     l.metadata.insert("private.test".into(),"\"never_copy_unknown_metadata\"".into());
@@ -266,4 +266,58 @@ fn typed_extensions_only_follow_the_matching_source_pixels(){
     for input in ["42","[1]","null","{}","\"bad\""]{
         assert!(object::read_mask(input.as_bytes(),CAP).is_err());
     }
+}
+
+#[test]
+fn native_horizontal_type_descriptor_runs_box_and_warp_roundtrip_without_private_blocks(){
+    use mousedraw_typography as ty;
+    let mut d=Document::new(192,80,Depth::Sixteen).unwrap();
+    let mut t=ty::Spec{x:17.,y:8.,box_width:112.,box_height:52.,value:"A(中)🙂\nInk".into(),
+        matrix:[1.,0.125,-0.125,1.],..Default::default()};
+    t.character.font="ArialMT".into();t.character.size=14.;t.character.tracking=23.;
+    t.runs.push(ty::Run{start:2,end:6,style:ty::CharacterPatch{
+        color:Some("#e73c41".into()),italic:Some(true),underline:Some(true),..Default::default()
+    }});
+    t.paragraphs.push(ty::Run{start:7,end:10,style:ty::ParagraphPatch{
+        align:Some(ty::Align::Right),spacing:Some(1.75),..Default::default()
+    }});
+    t.warp=ty::Warp{style:ty::Envelope::Flag,bend:0.125,horizontal:0.25,vertical:-0.25,axis:ty::Axis::Vertical};
+    d.active_mut().metadata.insert(ty::TEXT.into(),serde_json::to_string(&t).unwrap().into());
+    d.active_mut().pixels.row_mut(18,9,192)[0]=[44,111,321,6543];
+    let mut bytes=encode(&d,Format::Psb);
+    let out=decode(&bytes,Mode::Layers);
+    assert_eq!(ty::read(out.active_layer()).unwrap(),t);
+    let private=bytes.windows(8).position(|s|s==b"8BIMmDob").unwrap();
+    bytes[private+4]=b'X';
+    let native=decode(&bytes,Mode::Layers);
+    let x=ty::read(native.active_layer()).unwrap();
+    assert_eq!(x.value,t.value);
+    assert_eq!(x.matrix,t.matrix);
+    assert_eq!((x.x,x.y,x.box_width,x.box_height),(t.x,t.y,t.box_width,t.box_height));
+    assert_eq!(x.character_at(3).color,"#e73c41");
+    assert!(x.character_at(3).italic&&x.character_at(3).underline);
+    assert_eq!(x.character_at(7).color,t.character.color);
+    assert_eq!(x.paragraph_at(8).align,ty::Align::Right);
+    assert_eq!(x.paragraph_at(8).spacing,1.75);
+    assert_eq!(x.warp,t.warp);
+    assert_eq!(native.active_layer().pixels.pixel(18,9),[44,111,321,6543]);
+    let raw=type_layer::encode(d.active_layer(),0,CAP).unwrap();
+    for n in [0,1,49,105,raw.len()/2]{assert!(type_layer::decode(&raw[..n],CAP).is_none());}
+    assert!(type_layer::decode(&raw,1024).is_none());
+}
+#[test]
+fn changed_type_descriptor_invalidates_stale_extension_and_rasterizing_drops_native_text(){
+    use mousedraw_typography as ty;
+    let mut d=Document::new(64,32,Depth::Eight).unwrap();
+    let t=ty::Spec{value:"A".to_owned(),..Default::default()};
+    d.active_mut().metadata.insert(ty::TEXT.into(),serde_json::to_string(&t).unwrap().into());
+    let mut file=encode(&d,Format::Psd);
+    let pos=file.windows(8).position(|s|s==b"8BIMTySh").unwrap();
+    file[pos+12+2+32..pos+12+2+40].copy_from_slice(&12.5f64.to_be_bytes());
+    let imported=read(Cursor::new(&file),Mode::Layers,CAP,&Context::standalone()).unwrap();
+    assert!(imported.warnings.iter().any(|msg|msg==object::STALE));
+    let mut out=imported.doc;
+    assert_eq!(ty::read(out.active_layer()).unwrap().x,12.5);
+    assert!(ty::rasterize(out.active_mut()).unwrap());
+    assert!(!encode(&out,Format::Psd).windows(8).any(|s|s==b"8BIMTySh"));
 }

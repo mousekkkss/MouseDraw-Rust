@@ -161,7 +161,7 @@ impl Record{
                 }
             }
             k if extra::editable(k)=>{
-                if matches!(k,b"TySh"|b"tySh"|b"PlLd"|b"SoLd"|b"lfx2"|b"lrFX"|b"GdFl"|b"curv"|b"levl"|b"brst"){
+                if matches!(k,b"tySh"|b"PlLd"|b"SoLd"|b"lfx2"|b"lrFX"|b"GdFl"|b"curv"|b"levl"|b"brst"){
                     b.preserve(extra::ADVANCED);
                 }
                 extra::keep(r,*k,&mut self.blocks,b)?;
@@ -288,12 +288,23 @@ fn layer_pixels<R:Read+Seek>(
         if let Some(m)=margin{m.store(doc,l,-1);}
     }
     if !skip_composite&&l.mask.is_none()&&rec.mask.is_some_and(Bounds::empty){l.mask=Some(Tiles::default());}
+    let native=rec.blocks.iter().find(|(k,_)|k==b"TySh").map(|(_,data)|data.as_slice());
     if let Some(data)=rec.object.take(){
-        match object::restore(l,doc.dimensions(),doc.depth,&data,b.free,b.ctx){
+        let restored=type_layer::unwrap(native,&data).ok_or_else(||object::STALE.to_owned())
+            .and_then(|payload|object::restore(l,doc.dimensions(),doc.depth,payload,b.free,b.ctx));
+        match restored{
             Ok(n)=>b.claim(n)?,
             Err(_)=>{b.ctx.checkpoint()?;b.preserve(object::STALE);}
         }
         b.free+=data.len()+512;
+    }
+    if let Some(raw)=native&&!mousedraw_typography::is_text(l){
+        if !l.group&&let Some(t)=type_layer::decode(raw,b.free)
+            &&let Ok(value)=serde_json::to_string(&t)&&value.len()<=object::CAP&&value.len()+256<b.free/2{
+            b.claim(value.len()+256)?;
+            l.metadata.insert(mousedraw_typography::TEXT.into(),value.into());
+            b.preserve(type_layer::EDITABLE);
+        }else{b.preserve(extra::ADVANCED);}
     }
     if let Some(raw)=rec.vector.native.take(){b.free+=raw.len()+512;}
     if let Some(raw)=rec.vector.exact.take(){b.free+=raw.len()+512;}

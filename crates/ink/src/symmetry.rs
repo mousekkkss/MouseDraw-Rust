@@ -38,6 +38,7 @@ pub(crate) enum Arm {
     X,
     Y,
     Turn { sin: f64, cos: f64 },
+    Mirror { sin:f64,cos:f64 },
 }
 impl Arm {
     const OPPOSITE: Self = Self::Turn { sin: 0., cos: -1. };
@@ -55,7 +56,19 @@ impl Arm {
         }
     }
     pub fn reflected(self) -> bool {
-        matches!(self, Self::X | Self::Y)
+        matches!(self, Self::X | Self::Y |Self::Mirror{..})
+    }
+    /// Reflection about a tilted vertical line is the horizontal flip
+    /// followed by twice the tilt. Resolve quadrants before the first mark.
+    fn mirrors(angle:f32)->[Self;2]{
+        if angle==0.{return [Self::X,Self::Y];}
+        let (s,c)=(2.*f64::from(angle)).sin_cos();
+        let exact=|n:f64|if n.abs()<0.0000005{0.}else if n.abs()>1.-1e-13{n.signum()}else{n};
+        let (sin,cos)=(exact(s),exact(c));
+        if sin==0.{
+            return if cos>0.{[Self::X,Self::Y]}else{[Self::Y,Self::X]};
+        }
+        [Self::Mirror{sin,cos},Self::Mirror{sin:-sin,cos:-cos}]
     }
     pub fn pixel_center(self, [x, y]: [f32; 2], [a, b]: [f32; 2], [w, h]: [u32; 2]) -> [f32; 2] {
         // Resolve ties in the original grid before reflecting, including the
@@ -84,20 +97,25 @@ impl Arm {
             Self::Original => (s, c),
             Self::X => (-s, c),
             Self::Y => (s, -c),
+            Self::Mirror{sin,cos}=>(
+                (sin*f64::from(c)-cos*f64::from(s)) as f32,
+                (cos*f64::from(c)+sin*f64::from(s)) as f32,
+            ),
             Self::Turn { sin, cos } => (
                 (f64::from(s) * cos + f64::from(c) * sin) as f32,
                 (f64::from(c) * cos - f64::from(s) * sin) as f32,
             ),
         }
     }
-    fn position(self, [w, h]: [u32; 2], mut dab: Dab) -> Dab {
+    fn position(self, [cx,cy]: [f32; 2], mut dab: Dab) -> Dab {
         match self {
             Self::Original => {}
-            Self::X => dab.x = w as f32 - dab.x,
-            Self::Y => dab.y = h as f32 - dab.y,
-            Self::Turn { sin, cos } => {
-                let (cx, cy) = (f64::from(w) * 0.5, f64::from(h) * 0.5);
-                let (x, y) = (f64::from(dab.x) - cx, f64::from(dab.y) - cy);
+            Self::X => dab.x = 2.*cx - dab.x,
+            Self::Y => dab.y = 2.*cy - dab.y,
+            Self::Turn { sin, cos }|Self::Mirror{sin,cos} => {
+                let (cx, cy) = (f64::from(cx),f64::from(cy));
+                let (mut x, y) = (f64::from(dab.x) - cx, f64::from(dab.y) - cy);
+                if self.reflected(){x= -x;}
                 dab.x = (cx + x * cos - y * sin) as f32;
                 dab.y = (cy + x * sin + y * cos) as f32;
             }
@@ -119,18 +137,19 @@ pub(crate) struct Projection<'a> {
 
 pub(crate) struct Plan(Box<[Arm]>);
 impl Plan {
-    pub fn new(mode: Symmetry) -> Self {
+    pub fn new(mode: Symmetry,angle:f32) -> Self {
         let n = mode.count();
         let mut arms = match mode {
             Symmetry::None => return Self(Box::default()),
             _ => Vec::with_capacity(n.into()),
         };
         arms.push(Arm::Original);
+        let [x,y]=Arm::mirrors(angle);
         match mode {
             Symmetry::None => unreachable!(),
-            Symmetry::X => arms.push(Arm::X),
-            Symmetry::Y => arms.push(Arm::Y),
-            Symmetry::XY => arms.extend([Arm::X, Arm::Y, Arm::OPPOSITE]),
+            Symmetry::X => arms.push(x),
+            Symmetry::Y => arms.push(y),
+            Symmetry::XY => arms.extend([x,y, Arm::OPPOSITE]),
             Symmetry::Radial(_) => arms.extend((1..n).map(|i| Arm::rotation(i, n))),
         }
         Self(arms.into_boxed_slice())
@@ -158,10 +177,16 @@ impl Plan {
         }
         let center = |d: Dab| [d.x, d.y];
         let [x, y] = center(mark.dab);
-        let on_x = x == size[0] as f32 * 0.5;
-        let on_y = y == size[1] as f32 * 0.5;
+        let [w,h]=size.map(|n| n as f32);
+        let pivot=brush.symmetry_center.map_or([w*0.5,h*0.5],|[x,y]|[x.min(w),y.min(h)]);
+        let on_x = x == pivot[0];
+        let on_y = y == pivot[1];
+        let tilted=brush.symmetry_angle!=0.&&!matches!(brush.symmetry,Symmetry::Radial(_));
+        let coincides=|a:[f32;2],b:[f32;2]| a==b||tilted&&
+            (a[0]-b[0]).abs().max((a[1]-b[1]).abs())<=w.max(h)*f32::EPSILON*2.;
         let on_axis = match brush.symmetry {
             Symmetry::Radial(_) => on_x && on_y,
+            _ if tilted=>true,
             Symmetry::X => on_x,
             Symmetry::Y => on_y,
             _ => on_x || on_y,
@@ -172,17 +197,17 @@ impl Plan {
             if drawn & (1 << i) != 0 {
                 continue;
             }
-            let dab = arm.position(size, mark.dab);
-            let from = prior.map(|p| arm.position(size, p));
+            let dab = arm.position(pivot, mark.dab);
+            let from = prior.map(|p| arm.position(pivot, p));
             let mut overlaps = 0;
             if on_axis {
                 // Away from an axis no pair of orthogonal copies can have
                 // the same center. Keep that fast path linear in arm count.
                 for (j, &other) in self.0.iter().enumerate().skip(i + 1) {
-                    if center(dab) != center(other.position(size, mark.dab)) {
+                    if !coincides(center(dab),center(other.position(pivot,mark.dab))){
                         continue;
                     }
-                    if swept && from.map(center) != prior.map(|p| center(other.position(size, p))) {
+                    if swept && from.zip(prior).is_some_and(|(f,p)|!coincides(center(f),center(other.position(pivot,p)))){
                         continue;
                     }
                     overlaps |= 1u32 << j;

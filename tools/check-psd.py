@@ -26,3 +26,27 @@ for extension, version in (("psd", 1), ("psb", 2)):
     composite = psd._record.image_data.get_data(head)
     assert unpack(">153H", composite[4]) == tuple(n*191 for n in range(153))
     print(f"Verified {extension} with a separate decoder")
+
+    # Native tags and both mask planes must be meaningful without reading
+    # any of MouseDraw's private records or its compatibility composite.
+    drawing = PSDImage.open(Path(f"synthetic-vector.{extension}"))
+    assert len(drawing) == 2
+    paint, label = drawing[0], drawing[1]
+    assert paint.has_vector_mask() and paint.has_mask()
+    vector = paint.vector_mask
+    assert vector.not_linked and not vector.disabled
+    assert len(vector.paths) == 1 and len(vector.paths[0]) == 4
+    assert tuple(vector.paths[0][0].anchor) == (0.125, 0.125)
+    planes = {}
+    for record, channel in zip(paint._record.channel_info, paint._channels):
+        if int(record.id) in (-2, -3):
+            planes[int(record.id)] = unpack(">2048H", channel.get_data(64, 32, 16, version))
+    assert planes[-2][0] == 0 and planes[-2][10 * 64 + 10] == 40003
+    assert planes[-3][0] == 40003 and planes[-3][10 * 64 + 10] == 40003
+    assert label.kind == "type" and label.text == "Test 文"
+    assert label.transform[4] == 6.5
+    runs = label.engine_dict["StyleRun"]
+    assert [int(x) for x in runs["RunLengthArray"]] == [4, 3]
+    assert len(runs["RunArray"]) == 2
+    assert float(runs["RunArray"][0]["StyleSheet"]["StyleSheetData"]["FontSize"]) == 12.0
+    print(f"Verified vector mask, user mask and text in {extension}")
