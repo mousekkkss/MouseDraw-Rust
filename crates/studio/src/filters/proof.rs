@@ -8,6 +8,7 @@ pub(super) struct Display{
     split:Option<f32>,
     pub before:bool,
     pub pan:bool,
+    pub click:Option<[f32;2]>,
 }
 fn upload(ctx:&Context,t:&mut Option<[TextureHandle;2]>,proof:fx::Proof){
     let size=proof.size.map(|v|v as usize);
@@ -67,6 +68,10 @@ impl Display{
         }else{self.split=None}
         let scale=(r.width()/self.extent.x).min(r.height()/self.extent.y)*self.zoom*0.93;
         let dst=Rect::from_center_size(r.center()+self.offset,self.extent*scale);
+        self.click=None;
+        if reply.clicked()&&let Some(at)=reply.interact_pointer_pos()&&dst.contains(at){
+            self.click=Some([(at.x-dst.left())/dst.width(),(at.y-dst.top())/dst.height()]);
+        }
         let visible=dst.intersect(r);
         if !visible.is_positive(){return}
         checker(ui,visible);

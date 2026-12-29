@@ -642,6 +642,7 @@ impl Editor {
                 return Err("图层已锁定或是图层组".into());
             }
             *l.plane_mut(mask) = Tiles::default();
+            l.forget_exterior(mask);
             if mask {
                 l.mask_default = 0;
             }

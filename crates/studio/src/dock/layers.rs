@@ -568,6 +568,20 @@ impl LayerPanel {
                 self.run(desk, action);
             }
         }
+        desk.command_menu(ui,[112]);
+        if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()) && command(ui,"编辑调整图层…",true){
+            desk.edit_adjustment();
+        }
+        ui.menu_button("导出图层",|ui|{
+            for (title,id) in [("快速导出为 PNG","layerPng"),("整画布 PNG","layerPngCanvas"),("导出当前图层…","exportLayer"),("批量导出图层…","exportLayers")]{
+                if command(ui,title,true){
+                    // The dock is temporarily borrowed out of Desk during layout.
+                    std::mem::swap(&mut self.selected,&mut desk.dock.layers.selected);
+                    desk.delivery(id);
+                    std::mem::swap(&mut self.selected,&mut desk.dock.layers.selected);
+                }
+            }
+        });
         if mousedraw_canvas::effect::has_stack(desk.editor.doc().active_layer()){
             desk.command_menu(ui,[321]);
         }
@@ -1308,7 +1322,11 @@ impl LayerPanel {
                     desk.editor.edit_mask(hit_mask);
                 }
                 if body.double_clicked() && !hit_mask && !hit_folder {
-                    self.run(desk, Action::Rename);
+                    if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()){
+                        desk.edit_adjustment();
+                    }else{
+                        self.run(desk, Action::Rename);
+                    }
                 }
                 if body.drag_started() && !locked {
                     self.drag = Some(id);

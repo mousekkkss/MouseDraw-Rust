@@ -461,6 +461,7 @@ impl Desk {
         self.shortcut_windows(ctx);
         self.filter_windows(ctx);
         self.edit_ui(ctx);
+        self.interchange_ui(ctx);
         self.pickup_ring(ctx);
     }
 }

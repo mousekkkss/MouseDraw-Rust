@@ -54,14 +54,10 @@ impl<'a> Rows<'a>{
         span(width,false)
     }
 }
-pub fn connected(mask:&Selection,seeds:&[Coord],seed_mask:Option<&Selection>,diagonal:bool,work:Work<'_>)->Result<Selection>{
+fn label(mask:&Selection,seeds:&[Coord],seed_mask:Option<&Selection>,diagonal:bool,cutoff:u16,work:Work<'_>)->Result<(Vec<Span>,u64)>{
     valid_size(mask.size())?;
     work.check()?;
     if seed_mask.is_some_and(|s|s.size()!=mask.size()){return Err(INVALID.into());}
-    if mask.bytes()==0 && seed_mask.is_none() {
-        if seeds.iter().any(|p|p[0]<mask.size()[0]&&p[1]<mask.size()[1]){return Ok(mask.clone());}
-        return Ok(Selection::new(mask.size(),0));
-    }
     let index_bytes=(mask.bytes()+seed_mask.map_or(0,Selection::bytes))/PAGE_BYTES*128+seeds.len()*32;
     let work=work.reserve(index_bytes)?;
     let rows=Rows::new(mask);
@@ -73,7 +69,7 @@ pub fn connected(mask:&Selection,seeds:&[Coord],seed_mask:Option<&Selection>,dia
     let mut previous=0..0;
     let mut row_hits=Vec::new();
     let guard=u32::from(diagonal);
-    let [w,h]=mask.size();
+    let h=mask.size()[1];
     let mut populated=0u64;
     for y in 0..h{
         if y%16==0{work.check()?;}
@@ -85,7 +81,7 @@ pub fn connected(mask:&Selection,seeds:&[Coord],seed_mask:Option<&Selection>,dia
         let mut hit_index=0;
         let start=nodes.len();
         let mut left=previous.start;
-        rows.each(y,1,|x0,x1|{
+        rows.each(y,cutoff.max(1),|x0,x1|{
             work.reserve((nodes.len()+1)*size_of::<Span>()*2+row_hits.len()*16)?;
             if nodes.len()>=u32::MAX as usize{return Err(LIMITED.into());}
             while hit_index<row_hits.len()&&row_hits[hit_index].1<=x0{hit_index+=1;}
@@ -104,6 +100,17 @@ pub fn connected(mask:&Selection,seeds:&[Coord],seed_mask:Option<&Selection>,dia
         })?;
         previous=start..nodes.len();
     }
+    Ok((nodes,populated))
+}
+pub fn connected(mask:&Selection,seeds:&[Coord],seed_mask:Option<&Selection>,diagonal:bool,work:Work<'_>)->Result<Selection>{
+    let [w,h]=mask.size();
+    valid_size(mask.size())?;
+    work.check()?;
+    if mask.bytes()==0 && seed_mask.is_none() {
+        if seeds.iter().any(|p|p[0]<w&&p[1]<h){return Ok(mask.clone());}
+        return Ok(Selection::new(mask.size(),0));
+    }
+    let (mut nodes,populated)=label(mask,seeds,seed_mask,diagonal,1,work)?;
     let mut selected=0u64;
     for i in 0..nodes.len(){
         if i%8192==0{work.check()?;}
@@ -133,4 +140,50 @@ pub fn connected(mask:&Selection,seeds:&[Coord],seed_mask:Option<&Selection>,dia
     }
     out.trim();
     Ok(out)
+}
+
+#[derive(Clone)]
+pub struct Object{
+    pub mask:Selection,pub bounds:[u32;4],pub pixels:u64,
+}
+pub fn objects(mask:&Selection,minimum:u64,cutoff:u16,diagonal:bool,largest:bool,work:Work<'_>)->Result<Vec<Object>>{
+    let (mut spans,_)=label(mask,&[],None,diagonal,cutoff,work)?;
+    let local=work.reserve(spans.capacity()*size_of::<Span>()+spans.len()*16)?;
+    let mut sizes=vec![0u64;spans.len()];
+    for i in 0..spans.len(){
+        if i%8192==0{work.check()?;}
+        let k=root(&mut spans,i);
+        spans[i].parent=k as u32;
+        sizes[k]+=u64::from(spans[i].x1-spans[i].x0);
+    }
+    let single=if largest{sizes.iter().copied().enumerate().max_by_key(|(_,size)|*size).map(|(i,_)|i)}else{None};
+    let mut ids=vec![usize::MAX;spans.len()];
+    let mut result=Vec::new();
+    for (id,n) in sizes.into_iter().enumerate(){
+        if n<minimum.max(1)||single.is_some_and(|key|key!=id){continue;}
+        if result.len()==128{return Err("对象超过 128 个，请提高最小面积或缩小范围".into());}
+        let [w,h]=mask.size();
+        let m=if n==u64::from(w)*u64::from(h){mask.clone()}else{Selection::new(mask.size(),0)};
+        ids[id]=result.len();result.push(Object{mask:m,bounds:[w,h,0,0],pixels:n});
+    }
+    let mut held=0;
+    for (i,span) in spans.into_iter().enumerate(){
+        if i%1024==0{work.check()?;}
+        let Some(obj)=result.get_mut(ids[span.parent as usize])else{continue;};
+        let b=&mut obj.bounds;
+        b[0]=b[0].min(span.x0);b[1]=b[1].min(span.y);b[2]=b[2].max(span.x1);b[3]=b[3].max(span.y+1);
+        if obj.mask.same(mask){continue;}
+        let before=obj.mask.bytes();
+        let current=local.reserve(held-before)?;
+        let mut x=span.x0;
+        while x<span.x1{
+            let row=mask.row(x,span.y);
+            let n=row.len().min((span.x1-x) as usize);
+            put_row(&mut obj.mask,x,span.y,&row[..n],current)?;
+            x+=n as u32;
+        }
+        held+=obj.mask.bytes()-before;
+    }
+    result.sort_by_key(|o|(o.bounds[1],o.bounds[0]));
+    Ok(result)
 }

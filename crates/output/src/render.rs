@@ -196,15 +196,18 @@ pub(super) fn rows(
     let required=table+(w as usize+r.w as usize)*8+(256<<10);
     if required>budget{return Err(LIMIT.into());}
     let transform=if s.convert_srgb&&let Some(icc)=d.assets.get(interchange::ICC_KEY){
-        if icc.len()>8<<20||budget-required<8<<20{return Err(LIMIT.into());}
+        if icc.len()>8<<20||budget-required<(8<<20)+w as usize*8{return Err(LIMIT.into());}
         let source=ColorProfile::new_from_slice(icc).map_err(err)?;
-        Some(source.create_in_place_transform_16bit(Layout::Rgba,&ColorProfile::new_srgb(),Default::default()).map_err(err)?)
+        Some(source.create_transform_16bit(Layout::Rgba,&ColorProfile::new_srgb(),Layout::Rgba,Default::default()).map_err(err)?)
     }else{None};
+    let mut converted=vec![[0u16;4];if transform.is_some(){w as usize}else{0}];
     let opaque=s.format==Format::Jpeg||!s.alpha;
     let mut finish=|y,values:&mut [Color]|->Result<()>{
-        if let Some(t)=&transform{
-            t.transform(values.as_flattened_mut()).map_err(err)?;
-        }
+        let values=if let Some(t)=&transform{
+            t.transform(values.as_flattened(),converted.as_flattened_mut()).map_err(err)?;
+            for (dst,src) in converted.iter_mut().zip(values){dst[3]=src[3];}
+            &mut converted[..]
+        }else{values};
         if opaque{for p in &mut *values{
             let a=p[3];
             for v in &mut p[..3]{*v=!mousedraw_canvas::mul(!*v,a);}

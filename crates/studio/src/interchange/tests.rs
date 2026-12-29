@@ -1,0 +1,59 @@
+use super::*;
+
+#[test]
+fn dialogs_fit_tablet_desktop_and_phone_and_do_not_touch_the_document(){
+    for (w,h,pad) in [(1280.,800.,false),(840.,1280.,true),(390.,750.,true)]{
+        let mut d=Desk::new(PathBuf::new(),pad,None);
+        let revision=d.editor.revision();
+        let ctx=d.context.clone();
+        for id in ["export","exportWeb","exportLayers","batchExport","exportSettings"]{
+            d.delivery(id);
+            assert!(d.interchange.modal());
+            let output=ctx.run(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,vec2(w,h))),..Default::default()
+            },|ctx|d.interchange_ui(ctx));
+            assert!(!output.shapes.is_empty());
+            assert!(d.interchange_back());
+            assert!(!d.interchange.modal());
+        }
+        assert_eq!(d.editor.revision(),revision);
+        assert!(!d.interchange.busy());
+    }
+}
+
+#[test]
+fn picker_responses_belong_only_to_their_request_and_revision(){
+    let mut d=Desk::new(PathBuf::new(),false,None);
+    assert!(!d.interchange_save(None));
+    assert!(!d.interchange_open(None));
+    d.delivery("quick");
+    assert!(matches!(d.requests.pop(),Some(Request::SaveAs{name}) if name.ends_with(".png")));
+    assert!(d.interchange_save(None));
+    assert!(!d.interchange.busy());
+    d.delivery("layerPngCanvas");
+    assert!(d.interchange.selected.is_some());
+    d.editor.add_layer().unwrap();
+    assert!(d.interchange_save(Some(PathBuf::from("inaccessible"))));
+    assert_eq!(d.interchange.problem.as_deref(),Some(CHANGED));
+    assert!(d.interchange_back());
+    d.delivery("place");
+    assert!(d.interchange_open(None));
+    assert!(!d.interchange.modal());
+}
+
+#[test]
+fn local_defaults_and_batch_state_are_independent(){
+    let d=Desk::new(PathBuf::new(),false,None);
+    let mut p=Preferences::default();
+    p.settings.format=Format::WebP;
+    p.settings.quality=62;
+    let f=panel::Form::new(&d,"exportWeb",&p);
+    assert!(f.proof.pair);
+    assert_eq!(f.recipe.settings.quality,80);
+    assert_eq!(f.format(),Format::Jpeg);
+    assert_eq!(p.settings.format,Format::WebP);
+    let l=panel::Form::new(&d,"exportLayers",&p);
+    assert_eq!(l.recipe.mode,Mode::Layers);
+    assert!(!l.recipe.layers.is_empty());
+    assert_eq!(l.plan(d.editor.doc()).unwrap().total(),l.recipe.layers.len());
+}

@@ -53,13 +53,13 @@ impl Mask {
     }
 }
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
-pub enum Op{ Filter(Recipe), Automatic(mousedraw_tone::Automatic) }
+pub enum Op{ Filter(Recipe), Automatic(mousedraw_tone::Automatic), Tone(Arc<mousedraw_tone::Adjustment>) }
 impl Op{
     pub fn name(&self)->&'static str{
-        match self{ Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
+        match self{Self::Tone(a)=>a.name(), Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
     }
     pub fn validate(&self)->Result<(),String>{
-        match self{Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(())}
+        match self{Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(()),Self::Tone(a)=>a.validate()}
     }
 }
 #[derive(Clone)]

@@ -50,3 +50,26 @@ fn proof_matches_the_final_snapshot_when_not_reduced(){
     fx::render(&compact,&j,budget,&ctx).unwrap().apply(&mut compact).unwrap();
     assert_eq!(proof.after[3*129+128],mousedraw_canvas::rgba8(compact.active_layer().pixels.pixel(128,3)));
 }
+#[test]
+fn adjustment_commands_open_real_models_and_cancel_cleanly(){
+    let mut d=desk();
+    for code in (78..=95).chain([112]){
+        assert!(d.filter_command(code));assert!(d.filters.modal());
+        assert!(d.filters.adjust.is_some());
+        assert!(d.cancel_filter());assert!(!d.filters.modal());
+    }
+    assert!(!d.filter_file(&crate::Event::OpenCancelled));
+}
+#[test]
+fn curve_layer_edits_respect_existing_identity(){
+    let mut d=desk();
+    d.editor.edit("样本调整层",|doc|{
+        let mut l=mousedraw_canvas::Layer::empty(2,"曲线");
+        effect::set_adjustment(&mut l,&mousedraw_tone::Adjustment::new(79,[0;3],[255;3])?)?;
+        l.mask=Some(Default::default());l.mask_default=65535;
+        doc.layers.push(l);doc.active=2;Ok(())
+    }).unwrap();
+    let original=d.editor.revision();
+    assert!(d.edit_adjustment());
+    assert!(d.cancel_filter());assert_eq!(d.editor.revision(),original)
+}

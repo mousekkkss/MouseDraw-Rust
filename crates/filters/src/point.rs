@@ -4,6 +4,7 @@ use mousedraw_canvas::{Color,Tiles,Selection,EDGE,SIDE};
 use mousedraw_workset::Context;
 
 pub(crate) enum Point {
+    Adjustment(mousedraw_tone::Program),
     Levels(Levels),
     Desaturate,
     Table(Vec<u16>),
@@ -37,6 +38,7 @@ fn curve(v:f64,p:[f64;3])->f64{
 impl Point{
     pub fn prepare(op:&Op,image:&Tiles,size:[u32;2],mask:Option<&Selection>,ctx:&Context)->Result<Self,String>{
         match op{
+            Op::Tone(a)=>Ok(Self::Adjustment(mousedraw_tone::Program::compile(a.clone())?)),
             Op::Filter(r)=>Self::filter(r,image,size,ctx),
             Op::Automatic(Automatic::Desaturate)=>Ok(Self::Desaturate),
             Op::Automatic(mode)=>{
@@ -91,9 +93,10 @@ impl Point{
         Ok(Self::Color{code:r.code,parameters:[a,b,c],fg:r.fg.map(|v|v as f64*257.),bg:r.bg.map(|v|v as f64*257.),rotation:[cosine,sine]})
     }
     #[inline]
-    pub fn apply(&self,mut p:Color)->Color{
+    pub fn apply(&self,mut p:Color,x:u32,y:u32)->Color{
         if p[3]==0{return p}
         match self{
+            Self::Adjustment(program)=>program.apply(p,x,y),
             Self::Desaturate=>mousedraw_tone::desaturate(p),
             Self::Levels(l)=>l.apply(p),
             Self::Table(t)=>{for c in &mut p[..3]{*c=t[*c as usize]}p}

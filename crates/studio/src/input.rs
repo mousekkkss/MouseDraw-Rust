@@ -61,6 +61,7 @@ impl Desk {
             && !self.filters.modal()
             && !self.edits.modal()
             && !self.selections.modal()
+            && !self.interchange.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -91,7 +92,7 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape && !*repeat {
-            if self.cancel_edit() || self.cancel_filter(){return true;}
+            if self.cancel_edit() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
@@ -127,6 +128,7 @@ impl Desk {
             || self.filters.modal()
             || self.edits.modal()
             || self.selections.modal()
+            || self.interchange.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()
@@ -287,6 +289,11 @@ impl Desk {
             return;
         }
         if self.selection_captured() && self.selection_pointer(p,pos){return;}
+        if self.interchange.modal(){
+            self.interchange.pointer(p,self.ppp);
+            self.send_ui_pointer(p,pos);
+            return;
+        }
         if self.touch_layer_pointer(p,pos){return;}
         if self.shell.adjust.dragging() {
             self.adjust_pointer(p, pos);

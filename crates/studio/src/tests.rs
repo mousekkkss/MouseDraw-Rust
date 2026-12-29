@@ -380,6 +380,14 @@ fn offscreen_draw_and_readback() {
         ("dual-view", false, 1664, 940),
         ("dual-tablet", true, 1280, 800),
         ("dual-float", true, 1280, 800),
+        ("selection-desktop",false,1536,876),
+        ("selection-portrait",true,768,1112),
+        ("channels",false,1280,800),
+        ("filter-workbench",false,1472,880),
+        ("filter-portrait",true,768,1112),
+        ("adjustment",false,1280,800),
+        ("export-workbench",false,1472,880),
+        ("export-portrait",true,768,1112),
     ] {
         let mut d = desk(android, [w, h]);
         if name.starts_with("sketch") {
@@ -456,6 +464,17 @@ fn offscreen_draw_and_readback() {
                 d.shell.settings_tab = 1;
             }
             "shortcuts" => d.shortcuts.settings(),
+            "selection-desktop"|"selection-portrait"=>{
+                d.editor.edit("选区",|doc|{
+                    doc.selection=Some(mousedraw_canvas::Selection::rectangle(doc.dimensions(),[381,270],[1433,792]));
+                    Ok(())
+                }).unwrap();
+                assert!(d.run_command(271));
+            }
+            "channels"=>{assert!(d.run_command(354));}
+            "filter-workbench"|"filter-portrait"=>{assert!(d.run_command(319));}
+            "adjustment"=>{assert!(d.run_command(79));}
+            "export-workbench"|"export-portrait"=>{assert!(d.run_command(9));}
             "sketch-colors" => {
                 d.dock.color_page(373);
                 d.shell.palette = true;
@@ -497,7 +516,8 @@ fn offscreen_draw_and_readback() {
         for i in 5..if modal { 17 } else { 8 } {
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.draw(&d.context, out, &tv, [w, h]);
-            if d.brush_open || d.catalogue.studio {
+            if d.brush_open || d.catalogue.studio || name.starts_with("export-")
+                || name.starts_with("filter-") || matches!(name,"adjustment"|"channels") {
                 std::thread::sleep(Duration::from_millis(24));
             }
             if name.starts_with("dual-") {

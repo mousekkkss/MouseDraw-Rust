@@ -22,6 +22,7 @@ pub struct Desk {
     pub gallery: crate::gallery::Gallery,
     pub filters: crate::filters::Filters,
     pub selections:crate::selection::Selections,
+    pub interchange:crate::interchange::Interchange,
     pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
@@ -103,6 +104,7 @@ impl Desk {
             gallery,
             filters: Default::default(),
             selections:Default::default(),
+            interchange:Default::default(),
             edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
@@ -164,6 +166,7 @@ impl Desk {
         self.gallery.release_textures();
         self.filters.reset_graphics();
         self.selections.release_textures();
+        self.interchange.reset_graphics();
         self.materials.reset_graphics();
         self.shell.cursor = None;
         self.shell.hot = None;
@@ -214,6 +217,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
+        if self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
@@ -307,7 +311,7 @@ impl Desk {
             }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
-                if self.cancel_edit() || self.cancel_filter(){return;}
+                if self.cancel_edit() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -342,6 +346,9 @@ impl Desk {
                 }
             }
             Event::Status(msg) => self.message = msg,
+            Event::Open(ref path) if self.interchange_open(Some(path.clone())) => {}
+            Event::SavePath(ref path) if self.interchange_save(path.clone()) => {}
+            Event::OpenCancelled if self.interchange_open(None)||self.interchange_save(None)=>{}
             Event::Open(path) if self.gallery.choosing_organization() => {
                 self.gallery.organization_path(Some(path));
             }
@@ -408,6 +415,7 @@ impl Desk {
         self.poll_resources();
         self.tick_lan();
         self.tick_selection();
+        self.tick_interchange();
         self.tick_edits();
         self.tick_projects();
         self.tick_tabs();

@@ -58,6 +58,9 @@ pub struct Layer {
     pub mask_linked: bool,
 }
 impl Layer {
+    pub fn forget_exterior(&mut self,mask:bool){
+        self.metadata.remove(if mask{"mousedraw.crop.mask"}else{"mousedraw.crop.pixels"});
+    }
     pub fn empty(id: LayerId, name: impl Into<String>) -> Self {
         Self {
             metadata: Default::default(),

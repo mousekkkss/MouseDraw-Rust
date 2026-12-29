@@ -56,6 +56,7 @@ pub fn fill(doc:&mut Document,mut pass:Pass,work:&mut Work<'_>)->Result<()>{
     if pass.outside&&doc.selection.is_none(){return Err("请先建立选区".into());}
     if pass.opacity==0{return Err("不透明度为零".into());}
     if clear&&doc.selection.is_none(){
+        doc.active_mut().forget_exterior(mask);
         if mask{
             let l=doc.active_mut();l.mask=Some(Tiles::default());l.mask_default=0;
         }else{doc.active_mut().pixels=Tiles::default();}

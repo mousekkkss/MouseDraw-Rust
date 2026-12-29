@@ -149,5 +149,13 @@ jobs:
             dual-view.png
             dual-tablet.png
             dual-float.png
+            selection-desktop.png
+            selection-portrait.png
+            channels.png
+            filter-workbench.png
+            filter-portrait.png
+            adjustment.png
+            export-workbench.png
+            export-portrait.png
           if-no-files-found: ignore
           retention-days: 1

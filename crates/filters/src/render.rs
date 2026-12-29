@@ -93,7 +93,7 @@ pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selec
                 let x=key[0]*EDGE+i as u32;
                 let strength=mask.map_or(step.opacity,|m|mul(step.opacity,m.value(x,y)));
                 if strength==0{continue}
-                let mut c=mix(p,shader.apply(p),strength,step.blend,x,y,size[0]);
+                let mut c=mix(p,shader.apply(p,x,y),strength,step.blend,x,y,size[0]);
                 if depth==Depth::Eight{c=rgba16(rgba8(c))}
                 if c!=p{diff.get_or_insert_with(||src.to_vec())[k]=c}
             }

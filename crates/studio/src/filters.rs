@@ -1,6 +1,7 @@
 //! Filter dialogs are local to one project and never edit the main document
 //! while dragging. Workers consume immutable revisions and return transactions.
 mod browser;
+mod adjust;
 mod manager;
 mod proof;
 mod mask;
@@ -146,6 +147,8 @@ struct Pending {
 #[derive(Default)]
 pub struct Filters{
     panel:Option<Box<Session>>,
+    adjust:Option<Box<adjust::Panel>>,
+    layer_job:Option<adjust::ApplyLayer>,
     pending:Option<Pending>,
     last:Option<(u64,Recipe)>,
     favorites:BTreeSet<u16>,
@@ -153,9 +156,10 @@ pub struct Filters{
 }
 impl Filters{
     pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask)}
-    pub fn modal(&self)->bool{self.panel.is_some()||self.pending.is_some()}
-    pub fn busy(&self)->bool{self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some())}
+    pub fn modal(&self)->bool{self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
+    pub fn busy(&self)->bool{self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some())}
     pub fn reset_graphics(&mut self){
+        if let Some(p)=self.adjust.as_mut(){p.reset_graphics()}
         if let Some(p)=self.panel.as_mut(){
             p.compare=Default::default();p.invalidate();
             if let Some(m)=p.painter.as_mut(){m.reset()}
@@ -177,17 +181,20 @@ impl Filters{
             d.editor.edit(&label,|doc|p.apply(doc))?;
             if let Some(last)=task.last{self.last=Some((d.projects.current.key,last))}
             d.after_history();d.message=format!("已应用「{label}」");
-            self.panel=None;
+            self.panel=None;self.adjust=None;
             Ok(())
         });
         if let Err(e)=result{self.error(d,e)}
     }
     fn error(&mut self,d:&mut Desk,e:String){
+        if let Some(p)=self.adjust.as_mut(){p.error=e.clone()}
         if let Some(p)=self.panel.as_mut(){p.error=e.clone()}
         d.message=e;
     }
     fn cancel(&mut self)->bool{
         if let Some(task)=self.pending.take(){task.task.cancel();return true}
+        if self.layer_job.take().is_some(){return true}
+        if let Some(p)=self.adjust.as_ref(){if !p.transfer.busy(){self.adjust=None}return true}
         let Some(p)=self.panel.as_mut()else{return false};
         if p.page==Page::Mask||p.nested{
             p.painter=None;p.edit=None;p.nested=false;p.page=Page::Manage;p.invalidate()
@@ -203,6 +210,7 @@ impl Filters{
                 let j=Job::single(doc,Op::Automatic(op),Output::Replace,false)?;
                 self.run(d,j,None)?
             }
+            78..=95|112=>self.adjust=Some(adjust::Panel::new(d,code,false)?),
             319..=321=>{
                 if code==320{
                     if let Some((tab,r))=&self.last&&*tab==d.projects.current.key{
@@ -220,10 +228,10 @@ impl Filters{
 }
 #[derive(Default)]
 enum Action{
-    #[default] None,Cancel,Apply,EditSource,Bake,UpdateSource(bool),
+    #[default] None,Cancel,Apply,ApplyTone,EditSource,Bake,UpdateSource(bool),
 }
 impl Desk{
-    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=77|319..=321)}
+    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|319..=321)}
     pub fn filter_command(&mut self,code:u16)->bool{
         if !self.supports_filter_command(code)||self.gallery.open{return false}
         self.finish_ink();
@@ -234,17 +242,24 @@ impl Desk{
     pub fn cancel_filter(&mut self)->bool{self.filters.cancel()}
     pub fn filter_windows(&mut self,ctx:&Context){
         let mut f=std::mem::take(&mut self.filters);
-        f.poll(self);
+        f.poll(self);f.poll_tone(self);
         if f.panel.as_ref().is_some_and(|p|!p.origin.matches(self)){
             f.panel=None;
             if let Some(pending)=f.pending.take(){pending.task.cancel()}
             self.message="图层或选区已变化，已关闭滤镜预览".into();
         }
-        let action=if f.pending.is_some(){
+        if f.adjust.as_ref().is_some_and(|p|!p.origin.matches(self)&&!p.transfer.busy()){
+            f.adjust=None;f.layer_job=None;
+            if let Some(pending)=f.pending.take(){pending.task.cancel()}
+            self.message="图层或选区已变化，已关闭调整预览".into()
+        }
+        let action=if f.pending.is_some()||f.layer_job.is_some(){
             let mut a=Action::None;
             egui::Modal::new("applying-fx".into()).show(ctx,|ui|{
                 ui.horizontal(|ui|{ui.spinner();ui.label("正在应用滤镜");if ui.button("取消").clicked(){a=Action::Cancel}});
             });a
+        }else if let Some(p)=f.adjust.as_mut(){
+            match p.show(self,ctx){adjust::Done::Open=>Action::None,adjust::Done::Close=>Action::Cancel,adjust::Done::Apply=>Action::ApplyTone}
         }else if let Some(p)=f.panel.as_mut(){
             p.refresh(self,ctx);
             p.window(self,ctx,&mut f.favorites,&mut f.clipboard)
@@ -255,6 +270,7 @@ impl Desk{
             match action{
                 Action::None=>{}
                 Action::Cancel=>{f.cancel();}
+                Action::ApplyTone=>f.apply_tone(self)?,
                 Action::Apply=>{
                     let Some(p)=f.panel.as_ref()else{return Ok(())};
                     let (j,_)=p.job(self.editor.doc())?;

@@ -46,6 +46,7 @@ fn command_mode(code: u16) -> Option<PaintMode> {
 impl Desk {
     pub fn supports_command(&self, code: u16) -> bool {
         Self::tabs_supports(code)
+            || matches!(code,3|9)
             || Self::selection_supports(code)
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
@@ -74,6 +75,8 @@ impl Desk {
         match code {
             1 => self.new_project_dialog(),
             2 => self.file_picker(false),
+            3 => self.delivery("place"),
+            9 => self.delivery("export"),
             6 => self.save_project(),
             7 | 8 => self.project_copy(false, code == 7),
             11 => self.show_gallery(),

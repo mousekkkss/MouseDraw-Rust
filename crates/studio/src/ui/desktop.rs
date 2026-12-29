@@ -62,6 +62,15 @@ impl Desk {
     pub(super) fn menu_file(&mut self, ui: &mut Ui) {
         self.project_menu(ui);
         self.command_menu(ui, [3, 4, 5, 9, 10, 11]);
+        ui.menu_button("导出",|ui|{
+            if ui.button(format!("快速导出为 {}",self.interchange.quick_name())).clicked(){
+                self.delivery("quick");ui.close_menu();
+            }
+            for (label,id) in [("导出为…","export"),("存储为 Web 所用格式…","exportWeb"),
+                ("导出图层…","exportLayers"),("批量导出…","batchExport"),("导出设置…","exportSettings")]{
+                if ui.button(label).clicked(){self.delivery(id);ui.close_menu();}
+            }
+        });
         ui.menu_button("多工程与视图", |ui| self.command_menu(ui, 13..=21));
         ui.menu_button("导入", |ui| {
             if ui.button("笔刷…").clicked() {
@@ -127,7 +136,9 @@ impl Desk {
                 self.command_menu(ui, [116, 0, 303, 304, 305, 0, 313, 24, 23]);
             }
             "图像" => {
-                self.command_menu(ui, 56..=95);
+                self.command_menu(ui, 56..=73);
+                ui.menu_button("调整",|ui|self.command_menu(ui,78..=95));
+                self.command_menu(ui,74..=77);
                 self.command_menu(ui, [97, 381]);
                 if ui.button("工程设置…").clicked() {
                     self.projects.preferences_open = true;

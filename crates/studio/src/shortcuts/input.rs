@@ -92,6 +92,7 @@ impl Desk {
             || self.filters.modal()
             || self.edits.modal()
             || self.selections.modal()
+            || self.interchange.modal()
             || self.projects.modal()
             || self.close
             || self.catalogue.studio

@@ -377,17 +377,44 @@ pub(crate) fn stage(
 /// A self-contained, single-version copy for Android document providers or
 /// transport. Use save() for files so large projects need no output buffer.
 pub fn encode(doc: &Document, revision: u64, ctx: &Context) -> Result<Vec<u8>> {
+    encode_memory(doc,revision,Cover::Generate,usize::MAX,ctx)
+}
+
+/// Limit the *encoded* capture as well as its decoded working set. Embedded
+/// originals are never shown in the library, so no duplicate cover is made.
+pub fn encode_embedded(doc:&Document,limit:usize,ctx:&Context)->Result<Vec<u8>>{
+    encode_memory(doc,0,Cover::Skip,limit,ctx)
+}
+struct Limited<'a>{
+    out:&'a mut Cursor<Vec<u8>>,
+    limit:usize,
+}
+impl Write for Limited<'_>{
+    fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+        let failure=||std::io::Error::other("嵌入原稿超出当前内存预算");
+        let end=(self.out.position() as usize).checked_add(bytes.len()).ok_or_else(failure)?;
+        if end>self.limit{return Err(failure());}
+        let buf=self.out.get_mut();
+        if end>buf.capacity(){
+            let n=end.max(buf.capacity().saturating_mul(2)).min(self.limit);
+            buf.try_reserve_exact(n-buf.len()).map_err(|_|failure())?;
+        }
+        self.out.write(bytes)
+    }
+    fn flush(&mut self)->std::io::Result<()>{self.out.flush()}
+}
+fn encode_memory(doc:&Document,revision:u64,cover:Cover,limit:usize,ctx:&Context)->Result<Vec<u8>>{
     let mut output = Cursor::new(Vec::new());
     output.seek(SeekFrom::Start(START)).map_err(io)?;
     let staged = stage(
-        &mut output,
+        &mut Limited{out:&mut output,limit},
         doc,
         Capture {
             version: version(1, revision),
             previous: None,
             prior: None,
             at: START,
-            cover: Cover::Generate,
+            cover,
             disk: None,
         },
         ctx,

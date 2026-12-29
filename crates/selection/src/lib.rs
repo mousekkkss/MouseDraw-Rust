@@ -14,8 +14,9 @@ pub use source::{Source,Component,Input,Reader,luma,extract,Histogram,Statistics
 pub use math::{Arithmetic,Calculation,calculate,merge,split};
 mod regions;
 mod color;
-pub use regions::connected;
+pub use regions::{connected,Object,objects};
 pub use color::{Match,wand,similar,color_range};
+pub mod lab;
 #[cfg(test)]
 mod tests;
 
