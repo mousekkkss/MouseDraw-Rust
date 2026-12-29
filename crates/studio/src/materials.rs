@@ -45,7 +45,7 @@ enum Surface {#[default] Checks,Light,Gray,Dark}
 struct Preferences {
     mode:Mode, surface:Surface, sort:Sort, reverse:bool,
     scope:Scope, selected:String,
-    refs:Vec<Reference>, hidden:bool, single:bool, palette:bool,
+    refs:Vec<Reference>, hidden:bool, single:bool, palette:bool, tiled_refs:bool,
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Next { Image, Reference }

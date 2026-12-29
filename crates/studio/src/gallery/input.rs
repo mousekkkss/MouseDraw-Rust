@@ -23,21 +23,33 @@ pub(super) struct DropPoint{pub at:usize,pub how:Place,pub cursor:Pos2}
 pub(super) struct Gestures{
     pub area:Rect,
     pub hits:Vec<(usize,Rect)>,
+    pub controls:Vec<Rect>,
+    pub released:Option<Pos2>,
     pub feedback:Option<DropPoint>,
     press:Option<Press>,
     fingers:BTreeMap<u64,Pos2>,
+    pinching:bool,
     blocked:Option<Instant>,
     pub speed:f32,
     pub last_frame:Option<Instant>,
 }
 impl Default for Gestures{
-    fn default()->Self{Self{area:Rect::NOTHING,hits:vec![],feedback:None,press:None,
+    fn default()->Self{Self{area:Rect::NOTHING,hits:vec![],controls:vec![],released:None,
+        pinching:false,feedback:None,press:None,
         fingers:BTreeMap::new(),blocked:None,speed:0.,last_frame:None}}
 }
 impl Gestures {
-    pub fn clear_press(&mut self){self.press=None;self.feedback=None;self.speed=0.;}
+    pub fn clear_press(&mut self){self.press=None;self.feedback=None;self.speed=0.;self.released=None;}
+    pub fn abort_drag(&mut self){
+        if self.press.is_some()||self.released.is_some(){
+            self.clear_press();
+            self.suppress();
+        }
+        self.hits.clear();
+        self.controls.clear();
+    }
     fn suppress(&mut self){self.blocked=Some(Instant::now()+Duration::from_millis(420));}
-    pub fn allow(&self)->bool{self.blocked.is_none_or(|t|t<=Instant::now())}
+    pub fn allow(&self)->bool{!self.pinching&&self.blocked.is_none_or(|t|t<=Instant::now())}
     fn pair(&self)->Option<(Pos2,f32)>{
         let mut points=self.fingers.values();
         let (&a,&b)=(points.next()?,points.next()?);
@@ -62,7 +74,10 @@ impl Gallery{
                 Phase::Up|Phase::Leave=>{self.gesture.fingers.remove(&p.id);}
                 _=>{}
             }
-            if old.is_some()||self.gesture.fingers.len()>=2{
+            if old.is_some()||self.gesture.fingers.len()>=2||self.gesture.pinching{
+                // egui still owns the primary contact. Suppress its eventual
+                // click even when one finger rests long after the pinch.
+                self.gesture.pinching=!self.gesture.fingers.is_empty();
                 self.gesture.clear_press();
                 self.gesture.suppress();
                 if let (Some((center,d0)),Some((now,d1)))=(old,self.gesture.pair()){
@@ -80,7 +95,8 @@ impl Gallery{
             self.gesture.clear_press();
             self.gesture.blocked=None;
             if !self.gesture.area.contains(point)||(!touch&&p.buttons&1==0){return;}
-            let index=self.gesture.hits.iter().rev().find(|(_,r)|r.contains(point)).map(|x|x.0);
+            let index=if self.gesture.controls.iter().any(|r|r.contains(point)){None}
+                else{self.gesture.hits.iter().rev().find(|(_,r)|r.contains(point)).map(|x|x.0)};
             self.gesture.press=Some(Press{source:p.source,id:p.id,index,origin:point,pos:point,
                 when:Instant::now(),held:false,moved:false,time:p.time_us});
             return;
@@ -116,6 +132,7 @@ impl Gallery{
         }
         if p.phase==Phase::Up{
             if down.held{self.gesture.suppress();}
+            if !down.held&&!down.moved{self.gesture.released=Some(point);}
             if let (Some(src),Some(dest))=(down.index,self.gesture.feedback.take()){
                 self.drop_cards(src,dest.at,dest.how);
             }
@@ -135,6 +152,19 @@ impl Gallery{
         }else if progress<0.5{Place::Before}else{Place::After};
         Some(DropPoint{at:index,how,cursor:p})
     }
+    fn dragging(&self)->Option<(usize,Pos2)>{
+        let p=self.gesture.press.as_ref()?;
+        if !p.moved||self.preview.is_some()||!self.query.organized()
+            ||p.source==Source::Finger&&!p.held||self.state.view==View::Gallery{return None;}
+        let source=p.index?;
+        matches!(self.page.items.get(source)?.kind,Kind::Project|Kind::Stack)
+            .then_some((source,p.pos))
+    }
+    pub(super) fn drag_target(&mut self){
+        if let Some((index,pos))=self.dragging(){
+            self.gesture.feedback=self.target(index,pos);
+        }
+    }
     pub(super) fn gesture_frame(&mut self,ctx:&Context){
         let now=Instant::now();
         let dt=self.gesture.last_frame.replace(now).map_or(0.,|last|(now-last).as_secs_f32().min(0.05));
@@ -153,9 +183,12 @@ impl Gallery{
             self.gesture.speed*=(-8.8*dt).exp();
             ctx.request_repaint();
         }
-        if let Some(f)=self.gesture.feedback{
-            if f.cursor.y<self.gesture.area.top()+36.{self.scroll=(self.scroll-12.).max(0.);ctx.request_repaint();}
-            if f.cursor.y>self.gesture.area.bottom()-36.{self.scroll+=12.;ctx.request_repaint();}
+        if let Some((_,p))=self.dragging()&&let Some(metrics)=self.metrics{
+            let area=self.gesture.area;
+            let dy=if p.y<area.top()+36.{-1.}else if p.y>area.bottom()-36.{1.}else{0.};
+            let max=(metrics.extent(self.page.items.len())-area.height()).max(0.);
+            let target=(self.scroll+dy*720.*dt).clamp(0.,max);
+            if target!=self.scroll{self.scroll=target;ctx.request_repaint();}
         }
     }
     pub(super) fn toggle(&mut self,index:usize,range:bool){
@@ -241,7 +274,7 @@ impl Desk{
         let g=&mut self.gallery;
         if key==Key::Escape{return g.back();}
         if g.dialog.is_some()||g.work.busy(){return false;}
-        if m.command&&key==Key::F{g.search_focus=true;return true;}
+        if (m.command||m.ctrl)&&key==Key::F&&g.preview.is_none(){g.search_focus=true;return true;}
         if self.context.wants_keyboard_input(){return false;}
         if g.preview.is_some(){
             match key{
@@ -259,7 +292,7 @@ impl Desk{
             return true;
         }
         match key{
-            Key::A if m.command=>g.select_all(),
+            Key::A if m.command||m.ctrl=>g.select_all(),
             Key::ArrowLeft=>g.step(-1),
             Key::ArrowRight=>g.step(1),
             Key::ArrowUp|Key::ArrowDown=>{

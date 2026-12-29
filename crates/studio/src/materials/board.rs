@@ -6,6 +6,8 @@ pub(super) struct Reference {
     pub zoom:Zoom,
     position:[f32;2],
     size:[f32;2],
+    #[serde(default)]
+    basis:[f32;2],
 }
 impl Reference {
     fn new(card:&Card,index:usize)->Self{
@@ -15,16 +17,25 @@ impl Reference {
         Self {
             id:card.id().to_owned(), zoom:Zoom::default(),
             position:[24.+(index%5) as f32*57.,90.+(index%7) as f32*35.],
-            size:[(scale*ratio).max(110.),scale.max(90.)]
+            size:[(scale*ratio).max(110.),scale.max(90.)],
+            basis:[0.;2],
         }
     }
     pub fn valid(&self)->bool{
         self.id.len()<=88 && self.zoom.valid() && self.size.iter().all(|n|(16.0..=8192.).contains(n))
             && self.position.iter().all(|p|p.is_finite() && p.abs()<100_000.)
+            && self.basis.iter().all(|p|(0.0..=100_000.).contains(p))
     }
     fn rect(&mut self,canvas:Rect)->Rect{
         let size=Vec2::from(self.size).min(canvas.size()).max(Vec2::splat(1.));
-        let origin=Vec2::from(self.position).max(Vec2::ZERO).min((canvas.size()-size).max(Vec2::ZERO));
+        let basis=Vec2::from(self.basis);
+        let mut origin=Vec2::from(self.position);
+        if basis!=canvas.size() && basis.x>1. && basis.y>1. {
+            let anchor=(origin+Vec2::from(self.size).min(basis)*0.5)/basis;
+            origin=anchor*canvas.size()-size*0.5;
+        }
+        self.basis=canvas.size().into();
+        let origin=origin.max(Vec2::ZERO).min((canvas.size()-size).max(Vec2::ZERO));
         self.position=origin.into();
         Rect::from_min_size(canvas.min+origin,size)
     }
@@ -50,7 +61,7 @@ impl Shelf {
         self.current_ref=selected;
         self.prefs.refs=refs;
         self.prefs.hidden=false;
-        if ids.len()>1 {self.prefs.single=false;}
+        if ids.len()>1 {self.prefs.single=false;self.prefs.tiled_refs=true;}
         self.pick=false;
         self.board_tools=true;
         self.remember(ids);
@@ -58,14 +69,42 @@ impl Shelf {
     }
     pub(super) fn shift_reference(&mut self,index:usize,delta:Vec2){
         if let Some(r)=self.prefs.refs.get_mut(index) {
+            self.prefs.tiled_refs=false;
             r.position=(Vec2::from(r.position)+delta).into();
             self.reference_changed=true;
+        }
+    }
+    fn tile_references(&mut self,canvas:Rect){
+        let count=self.prefs.refs.len();
+        if count<2 || self.prefs.single || !self.prefs.tiled_refs{return;}
+        let strip=if self.touch{42.}else{37.};
+        let columns=((canvas.width()-28.)/strip).floor().max(1.) as usize;
+        let controls=if self.board_tools{strip*(12_usize.div_ceil(columns)+1) as f32+68.}else{strip+14.};
+        let top=controls.min(canvas.height()*0.4);
+        let room=canvas.size()-vec2(8.,top);
+        let mut best=(0.,1,Vec2::ZERO);
+        for cols in 1..=count{
+            let rows=count.div_ceil(cols);
+            let cell=room/vec2(cols as f32,rows as f32);
+            let quality=cell.x.min(cell.y)*(0.7+0.3*cell.x.min(cell.y)/cell.x.max(cell.y));
+            if cell.x.min(cell.y)>=24. && quality>best.0 {best=(quality,cols,cell);}
+        }
+        let (_,cols,cell)=best;
+        if cell==Vec2::ZERO{return;}
+        for (i,r) in self.prefs.refs.iter_mut().enumerate() {
+            let col=i%cols;
+            let row=i/cols;
+            let size=(cell-Vec2::splat(8.)).min(Vec2::splat(8192.));
+            r.size=size.into();
+            r.position=(vec2(8.,top)+cell*vec2(col as f32,row as f32)).into();
+            r.basis=canvas.size().into();
         }
     }
     pub(super) fn reference_board(&mut self,ctx:&Context,canvas:Rect) {
         if !canvas.is_positive() || !canvas.is_finite() || canvas.width()<110. || canvas.height()<96. {return;}
         self.current_ref=self.current_ref.min(self.prefs.refs.len()-1);
         if !self.prefs.hidden {
+            self.tile_references(canvas);
             let current=self.current_ref;
             for i in (0..self.prefs.refs.len()).filter(|&i|i!=current).chain([current]) {
                 if self.prefs.single && i!=current{continue;}
@@ -94,6 +133,11 @@ impl Shelf {
                     if icon(ui,Icon::Folder,"从素材库选择",false,size).clicked(){self.open=true;}
                     if count>1 && icon(ui,Icon::Grid2X2,"同时显示多张参考图",!self.prefs.single,size).clicked(){
                         self.prefs.single=!self.prefs.single;self.dirty=true;
+                    }
+                    if count>1 && icon(ui,Icon::LayoutGrid,"平铺排列参考图",self.prefs.tiled_refs && !self.prefs.single,size).clicked(){
+                        self.prefs.tiled_refs=!self.prefs.tiled_refs || self.prefs.single;
+                        self.prefs.single=false;
+                        self.dirty=true;
                     }
                     if icon(ui,Icon::Pipette,"从参考图取色",self.pick,size).clicked(){self.pick=!self.pick;}
                     let selected=&mut self.prefs.refs[self.current_ref];
@@ -205,10 +249,44 @@ impl Shelf {
         if changed {self.prefs.refs[index].zoom=zoom;self.reference_changed=true;}
         if delta!=Vec2::ZERO {self.shift_reference(index,delta);}
         if resize!=Vec2::ZERO{
+            self.prefs.tiled_refs=false;
             let size=(rect.size()+resize).max(vec2(90.,72.)).min(canvas.size());
             self.prefs.refs[index].size=size.into();
             self.reference_changed=true;
         }
         if self.form.is_none(){self.viewports.push((Target::Reference(index),rect));}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tiled_references_fit_after_rotation_and_manual_motion_exits_tiling(){
+        let folder=tempfile::tempdir().unwrap();
+        let mut shelf=Shelf::new(folder.path());
+        shelf.cards=Library::samples(&shelf.book);
+        shelf.reindex();
+        let ids:Vec<_>=shelf.cards.iter().take(12).map(|c|c.id().to_owned()).collect();
+        shelf.pin(&ids).unwrap();
+        assert!(shelf.prefs.tiled_refs);
+        for size in [vec2(380.,720.),vec2(1280.,740.),vec2(720.,1024.)]{
+            let canvas=Rect::from_min_size(pos2(20.,38.),size);
+            shelf.tile_references(canvas);
+            let mut occupied:Vec<Rect>=Vec::new();
+            for r in &mut shelf.prefs.refs {
+                let rect=r.rect(canvas);
+                assert!(canvas.contains_rect(rect) && r.valid());
+                assert!(!occupied.iter().any(|other|other.intersects(rect)));
+                occupied.push(rect);
+            }
+        }
+        shelf.shift_reference(0,vec2(20.,52.));
+        assert!(!shelf.prefs.tiled_refs);
+        let old=shelf.prefs.refs[0].position;
+        let small=Rect::from_min_size(pos2(12.,24.),vec2(352.,664.));
+        shelf.tile_references(small);
+        assert_eq!(shelf.prefs.refs[0].position,old);
+        assert!(small.contains_rect(shelf.prefs.refs[0].rect(small)));
     }
 }

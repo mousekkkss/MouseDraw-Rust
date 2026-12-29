@@ -27,7 +27,7 @@ impl Shelf {
         let gap=if self.mode()==Mode::List{5.}else{12.};
         let total=self.results.list.len().div_ceil(cols);
         let visible_rows=(ui.available_height()/(height+gap)).ceil() as usize;
-        self.cache.visible_grid(self.results.list.len().min(cols*visible_rows.saturating_add(2)));
+        self.cache.visible_grid(self.results.list.len().min(cols.saturating_mul(visible_rows.saturating_add(2))));
         let mut area=egui::ScrollArea::vertical().id_salt(("material-cards",quick)).auto_shrink([false,false]);
         ui.spacing_mut().item_spacing.y=gap;
         if self.scroll_to && !quick{

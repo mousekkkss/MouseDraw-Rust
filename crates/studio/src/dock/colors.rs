@@ -96,6 +96,7 @@ fn position(ui: &Ui, r: Rect, key: &str) -> Option<Pos2> {
 pub(super) struct Colors {
     settings: Settings,
     panel: palette::Panel,
+    grid_cache: pages::GridCache,
     recent: Recent,
     mix: mixer::Mixer,
     storage: storage::Storage,

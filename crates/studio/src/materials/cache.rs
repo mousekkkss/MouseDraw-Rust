@@ -66,7 +66,7 @@ impl Cache {
     }
     pub fn reference_size(&self,active:bool,count:usize)->u32{
         if self.limit<=720 {
-            if active || count==1{640}else{300}
+            if active || count==1{600}else{300}
         }else if active || count<=4 {960}
         else if self.limit<=1536 {512}
         else {768}
@@ -226,7 +226,10 @@ impl Desk {
             let brush=shelf.sources.items.get(&key.0).map(|q|q.1.clone());
             let requested=key.1;
             let big=requested>300;
-            let bytes=if !big {if brush.is_some(){18*MIB}else{12*MIB}}else{
+            let bytes=if !big {
+                let area=source.meta.preview_width as usize*source.meta.preview_height as usize;
+                if brush.is_some(){18*MIB}else{(area*10+2*MIB).max(12*MIB)}
+            }else{
                 (source.meta.width as usize*source.meta.height as usize*12+source.meta.bytes+8*MIB).max(20*MIB)
             };
             if bytes>budget {
@@ -246,6 +249,29 @@ impl Desk {
                 Ok(ticket)=>{cache.waiting.insert(key,ticket);}
                 Err(_)=>{ctx.request_repaint_after(Duration::from_millis(200));break;}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn low_memory_limits_visible_textures_without_degrading_stored_pixels(){
+        let mut cache=Cache::default();
+        let cards=Library::samples(&Book::default());
+        let card=&cards[0];
+        let size=(card.meta.width,card.meta.height);
+        for (low,android,limit) in [(true,true,12),(false,true,48),(false,false,96)] {
+            cache.begin_frame(low,android,4096);
+            cache.visible_grid(72);
+            let side=cache.key(card,300).1 as usize;
+            assert!(side*side*8*72<=limit*MIB/2);
+            let active=cache.reference_size(true,12) as usize;
+            let other=cache.reference_size(false,12) as usize;
+            let full=active*active+11*other*other+12*128*128;
+            assert!(full*8<=limit*MIB);
+            assert_eq!((card.meta.width,card.meta.height),size);
         }
     }
 }

@@ -51,11 +51,27 @@ impl Scan {
 }
 type Export=(Items,bool);
 type Operation=(Job,Items);
+struct Filtered{
+    page:Arc<Page>,
+    current:Option<(String,Option<usize>)>,
+    anchor:Option<(String,Option<usize>)>,
+}
+impl Filtered{
+    fn new(page:Page,current:Option<String>,anchor:Option<String>)->Self{
+        let find=|key:String|{
+            let index=page.items.iter().position(|c|c.key==key);
+            (key,index)
+        };
+        let current=current.map(find);
+        let anchor=anchor.map(find);
+        Self{page:Arc::new(page),current,anchor}
+    }
+}
 enum Resume {File(PathBuf),Study(Document,String)}
 #[derive(Default)]
 struct Jobs {
     scan:Option<Ticket<Scan>>,
-    filter:Option<Ticket<Arc<Page>>>,
+    filter:Option<Ticket<Filtered>>,
     save:Option<Ticket<()>>,
     study:Option<Ticket<Document>>,
     operation:Option<Ticket<Outcome>>,
@@ -72,6 +88,9 @@ struct Work {
     read_only:bool,
     refresh:bool,
     filter:bool,
+    filter_due:Option<Instant>,
+    reveal_active:bool,
+    rescan_due:Option<Instant>,
     dirty:bool,
     save_due:Option<Instant>,
     operation:Option<Operation>,
@@ -185,15 +204,43 @@ impl Gallery {
     }
     fn filter(&mut self) {
         self.work.filter=true;
+        self.work.filter_due=None;
         self.work.tasks.filter=None;
     }
     fn reset(&mut self) {
+        // A fresh query cannot act on stale rows while its task is pending.
+        self.page=Arc::new(Page{counts:self.page.counts,..Default::default()});
         self.choose=Selection::default();
+        self.work.reveal_active=false;
         self.scroll=0.;
         self.preview=None;
         self.transitioning=None;
         self.gesture.clear_press();
         self.filter();
+    }
+    fn search_changed(&mut self){
+        self.query.inside.clear();
+        self.reset();
+        if !self.query.search.is_empty()&&self.bank.entries.len()>4096{
+            self.work.filter_due=Some(Instant::now()+Duration::from_millis(65));
+        }
+    }
+    fn page_ready(&mut self,filtered:Filtered){
+        let locate=|i:usize,prepared:&Option<(String,Option<usize>)>|{
+            let previous=self.page.items.get(i)?;
+            if let Some((key,position))=prepared&&key==&previous.key{return *position;}
+            // Only needed if the focus moved while the worker was sorting.
+            filtered.page.items.iter().position(|row|row.key==previous.key)
+        };
+        let current=locate(self.choose.focus,&filtered.current);
+        let anchor=self.choose.anchor.and_then(|i|locate(i,&filtered.anchor));
+        if current.is_none(){self.preview=None;}
+        self.choose.focus=current.unwrap_or_else(||self.choose.focus.min(filtered.page.items.len().saturating_sub(1)));
+        self.choose.anchor=anchor;
+        self.choose.reveal|=std::mem::take(&mut self.work.reveal_active);
+        self.gesture.abort_drag();
+        self.transitioning=None;
+        self.page=filtered.page;
     }
     fn switch(&mut self,mode:Mode){
         self.initial=false;
@@ -219,7 +266,7 @@ impl Gallery {
         state.asc=if state.sort==by{!state.asc}else{matches!(by,Sort::Name|Sort::Kind)};
         state.sort=by;
         if organized{state.layout.manual=by==Sort::Manual;}
-        self.choose.reveal=true;
+        self.work.reveal_active=true;
         self.filter();
     }
     fn current(&self)->Option<Arc<Card>>{
@@ -232,6 +279,9 @@ impl Gallery {
         if card.virtual_row(){return;}
         let state=self.update();
         if !state.stars.remove(&card.key){state.stars.insert(card.key.clone());}
+        else if self.query.mode==Mode::Star&&self.query.search.is_empty(){
+            self.choose.keys.remove(&card.key);
+        }
         self.filter();
     }
     fn select(&mut self,index:usize){
@@ -335,17 +385,14 @@ impl Gallery {
         if let Some(result)=self.work.tasks.filter.as_mut().and_then(Ticket::try_take){
             self.work.tasks.filter=None;
             match result {
-                Ok(page)=>{
-                    self.page=page;
-                    self.choose.focus=self.choose.focus.min(self.page.items.len().saturating_sub(1));
-                    if self.query.inside.is_empty()||self.page.items.is_empty(){self.transitioning=None;}
-                    if self.page.items.is_empty(){self.preview=None;}
-                }
+                Ok(page)=>self.page_ready(page),
                 Err(e)=>self.notice(e),
             }
         }
-        let wake=||desk.context.request_repaint_after(Duration::from_millis(80));
-        if self.open && self.work.refresh && self.work.tasks.scan.is_none() && !self.work.busy(){
+        let now=Instant::now();
+        let retry=now+Duration::from_millis(80);
+        if self.open && self.work.refresh && self.work.tasks.scan.is_none() && !self.work.busy()
+            &&self.work.rescan_due.is_none_or(|t|t<=now){
             let (root,data,load)=(self.root.clone(),desk.data.clone(),self.work.load);
             let create=root==data.join("Projects");
             let job=pool.submit(Priority::Background,mem.min(64<<20),move|ctx|{
@@ -357,17 +404,22 @@ impl Gallery {
                 Scan::new(bank,state,ctx)
             });
             match job {
-                Ok(ticket)=>{self.work.tasks.scan=Some(ticket);self.work.refresh=false;}
-                Err(_)=>wake(),
+                Ok(ticket)=>{self.work.tasks.scan=Some(ticket);self.work.refresh=false;self.work.rescan_due=None;}
+                Err(_)=>self.work.rescan_due=Some(retry),
             }
         }
-        if self.open&&self.ready&&self.work.filter&&self.work.tasks.filter.is_none(){
+        if self.open&&self.ready&&self.work.filter&&self.work.tasks.filter.is_none()
+            &&self.work.filter_due.is_none_or(|t|t<=now){
             let (bank,state,query)=(self.bank.clone(),self.state.clone(),self.query.clone());
-            let job=pool.submit(Priority::Background,mem.min(16<<20),
-                move|ctx|model::select(&bank,&state,&query,ctx).map(Arc::new));
+            let focus=self.current().map(|c|c.key.clone());
+            let anchor=self.choose.anchor.and_then(|i|self.page.items.get(i)).map(|c|c.key.clone());
+            let job=pool.submit(Priority::Background,mem.min(24<<20),move|ctx|{
+                let page=model::select(&bank,&state,&query,ctx)?;
+                Ok(Filtered::new(page,focus,anchor))
+            });
             match job {
-                Ok(ticket)=>{self.work.tasks.filter=Some(ticket);self.work.filter=false;}
-                Err(_)=>wake(),
+                Ok(ticket)=>{self.work.tasks.filter=Some(ticket);self.work.filter=false;self.work.filter_due=None;}
+                Err(_)=>self.work.filter_due=Some(retry),
             }
         }
     }
@@ -529,8 +581,13 @@ impl Desk {
         if let Some(t)=g.work.save_due&&g.work.dirty&&g.work.tasks.save.is_none(){
             ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
         }
-        if g.launch.is_some()||g.work.filter&&g.ready||g.work.operation.is_some()||
-            g.work.study.is_some()||g.work.refresh&&!g.work.busy()&&g.work.tasks.scan.is_none()||g.work.history.is_some(){
+        if g.work.filter&&g.ready{
+            ctx.request_repaint_after(g.work.filter_due.map_or(Duration::ZERO,|due|due.saturating_duration_since(Instant::now())));
+        }
+        if g.work.refresh&&!g.work.busy()&&g.work.tasks.scan.is_none(){
+            ctx.request_repaint_after(g.work.rescan_due.map_or(Duration::ZERO,|due|due.saturating_duration_since(Instant::now())));
+        }
+        if g.launch.is_some()||g.work.operation.is_some()||g.work.study.is_some()||g.work.history.is_some(){
             ctx.request_repaint();
         }
         if let Ok(pool)=self.resources.queue(){

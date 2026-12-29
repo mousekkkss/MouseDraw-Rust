@@ -68,6 +68,56 @@ fn inaccessible_layout_keeps_scan_results_and_avoids_overwriting_settings(){
 }
 
 #[test]
+fn sorted_results_follow_the_same_file_and_a_new_query_cannot_launch_an_old_row(){
+    let mut g=Gallery::default();
+    let original=(0..3).map(Card::study).collect::<Vec<_>>();
+    g.page=Arc::new(Page{items:original.clone(),..Default::default()});
+    g.choose.anchor=Some(2);
+    g.preview=Some(input::Look::default());
+    g.sort(Sort::Name);
+    let reverse=Page{items:original.iter().rev().cloned().collect(),..Default::default()};
+    g.page_ready(Filtered::new(reverse,Some(original[0].key.clone()),Some(original[2].key.clone())));
+    assert_eq!(g.choose.focus,2);
+    assert_eq!(g.choose.anchor,Some(0));
+    assert!(g.choose.reveal);
+    assert!(g.preview.is_some());
+    g.query.search="another".into();
+    g.search_changed();
+    assert!(g.preview.is_none());
+    assert!(g.work.filter);
+    assert!(g.current().is_none());
+}
+
+#[test]
+fn pointer_tracks_new_rows_during_drag_and_ignores_button_origins(){
+    let mut g=Gallery::default();
+    g.view(View::Grid);
+    g.page=Arc::new(Page{items:(0..4).map(|i|{
+        let path=format!("{i}.mds");
+        Arc::new(Card{key:path.clone(),title:path.clone(),path,kind:Kind::Project,
+            stamp:Default::default(),time:0,bytes:0,members:vec![]})
+    }).collect(),..Default::default()});
+    let a=cell(10.,10.,180.,90.);
+    let b=cell(10.,110.,180.,90.);
+    g.gesture.area=cell(0.,0.,250.,210.);
+    g.gesture.hits=vec![(0,a),(1,b)];
+    g.gesture.controls.push(cell(11.,11.,32.,32.));
+    g.pointer(point(8,Phase::Down,25.,25.,Source::Mouse),1.);
+    g.pointer(point(8,Phase::Move,95.,165.,Source::Mouse),1.);
+    assert!(g.gesture.feedback.is_none());
+    g.pointer(point(8,Phase::Up,95.,165.,Source::Mouse),1.);
+    g.pointer(point(9,Phase::Down,70.,45.,Source::Mouse),1.);
+    g.pointer(point(9,Phase::Move,95.,165.,Source::Mouse),1.);
+    assert_eq!(g.gesture.feedback.unwrap().how,Place::Stack);
+    g.gesture.hits=vec![(2,a),(3,b)];
+    g.drag_target();
+    assert_eq!(g.gesture.feedback.unwrap().at,3);
+    g.pointer(point(9,Phase::Up,95.,165.,Source::Mouse),1.);
+    assert!(g.dialog.is_some());
+    assert!(!g.gesture.allow());
+}
+
+#[test]
 fn inactive_gallery_never_blocks_shutdown_and_only_owns_its_picker() {
     let mut g=Gallery::default();
     g.update().zoom=1.2;

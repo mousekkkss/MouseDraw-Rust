@@ -250,6 +250,7 @@ impl Gallery{
         let area=cell(x,y,width,(bottom-y).max(1.));
         self.gesture.area=area;
         self.gesture.hits.clear();
+        self.gesture.controls.clear();
         if self.page.items.is_empty(){
             self.empty(ui,desk,area);
         }else{
@@ -420,8 +421,7 @@ impl Gallery{
         let clear=has_text&&icon(ui,cell(search.right()-25.,search.center().y-11.,22.,22.),"清空搜索",Icon::X,false);
         if edit.changed()||clear{
             if clear{self.query.search.clear();}
-            self.query.inside.clear();
-            self.reset();
+            self.search_changed();
         }
     }
     fn crumb(&mut self,ui:&mut Ui,r:Rect){
