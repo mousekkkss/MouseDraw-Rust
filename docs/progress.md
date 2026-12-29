@@ -10,7 +10,7 @@
 |3 分块与调度|主路径通过云端检查，实机内存上限待验|[16 位图层与任务调度](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568408647) · [预算与大比例缩小](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568781852) · [磁盘历史](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52569391209)|
 |4 工程|云端合成读写与应用联测通过，实际旧文件待验|[MDS 1](mds1.md) · [MDS 2](mds2.md) · [核心测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52571522233) · [整合](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52572630953) · [基准](performance.md)|
 |5 协作|共享画布工作台和目录联测，设备互连待验|[传输](transport.md) · [像素合并](delta.md) · [协作](collaboration.md) · [目录](exchange.md) · [云端环回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001)|
-|6 工作台与库|待开发|四布局、工程库、素材库、快捷键、个性化|
+|6 工作台与库|进行中|四布局、工程库、素材库、快捷键、个性化，纳入 0.10.19 的手感修正|
 |7 专业工具|待开发|命令与滤镜台账、转换、交换、专项优化|
 |8 AI|待开发|NovelAI、Rat Image、后台生成与融合，离线接口测试|
 |9 验收|待验证|全功能核对、真机性能和长期稳定性、用户本地资源兼容|
@@ -21,6 +21,8 @@
 本轮执行环境不使用个人电脑构建、安装依赖、回放或跑分。无法复测目标机旧版和新版的原始延迟、真实 S Pen 以及热降频。历史表有独立标记。云端不接收个人笔刷、素材、样本、原项目和凭据。
 
 ## 里程碑
+
+- `stage-5-sync` 记录双端协作、独立文件授权和目录操作的回退点。[补充检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52578952427)覆盖迟到回执、断开保护、独立绘画与共享状态。此前[独立预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52577325691)包含配对与协作核心。新画笔混合模式改变了实时笔迹格式，协作要使用同版本的预览包。
 
 - `stage-0-inventory` 记录旧版范围、阶段计划、历史基线和私有资源排除规则。
 - `stage-1-prototype` 跑通了 27 项 Linux 主机测试和 1 项独立软件 Vulkan 离屏读回。渲染器为 llvmpipe。另有 Windows 7 项原生用例及安装程序、便携 ZIP、EXE。Android 初次运行缺少 sdkmanager 路径，显式配置后 JNI、Java 测试、ARM64 APK 的 v2 签名和 zipalign 均通过。预览签名是临时测试签名，不保证不同运行之间可覆盖。该里程碑只有内存画布，不用于保存作品。

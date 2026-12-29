@@ -9,17 +9,30 @@ use std::{
     time::Instant,
 };
 struct DisplayInk {
+    preview:bool,
+    predict:bool,
     sampler: Option<PreviewSampler>,
     dabs: Vec<Dab>,
     ends: Vec<usize>,
     discarded: usize,
 }
 impl DisplayInk {
-    fn new(spec: &StrokeSpec, size: [u32; 2], point: InkPoint) -> Self {
-        let sampler =
-            PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, spec.seed, size);
+    fn new(spec: &StrokeSpec, doc:&Document, point: InkPoint) -> Self {
+        let layer=doc.active_layer();
+        let brush=&spec.brush;
+        let opaque=spec.tool==Tool::Brush && spec.color[3]==u16::MAX && brush.opacity==1.
+            && brush.continuous(spec.tool) && brush.hardness==1.
+            && layer.opacity==u16::MAX && layer.fill_opacity==u16::MAX;
+        // A partially covered dab belongs to exactly one document projection.
+        // Never redraw a second tip over its actual, partially transparent cap.
+        let preview=(spec.tool!=Tool::Brush || opaque)
+            && !doc.edit_mask && doc.selection.is_none() && layer.parent.is_none()
+            && layer.mask.is_none() && !layer.clip && layer.blend==mousedraw_canvas::Blend::Normal
+            && doc.layers.iter().rev().find(|l|l.visible).is_some_and(|l|l.id==doc.active);
+        let predict=preview && opaque && !layer.alpha_lock && brush.paint_mode==Default::default();
+        let sampler = preview.then(||PreviewSampler::new(brush.clone(), spec.tool, spec.color, spec.seed, doc.dimensions()));
         let mut line = Self {
-            sampler: Some(sampler),
+            preview,predict,sampler,
             dabs: Vec::new(),
             ends: Vec::new(),
             discarded: 0,
@@ -28,13 +41,14 @@ impl DisplayInk {
         line
     }
     fn point(&mut self, p: InkPoint) {
+        if !self.preview {return;}
         if let Some(sampler) = &mut self.sampler {
             sampler.push_into(p, &mut self.dabs);
         }
         self.ends.push(self.discarded + self.dabs.len());
     }
     fn confirmed(&self, ack: usize) -> usize {
-        if ack == 0 {
+        if !self.preview || ack == 0 {
             return 0;
         }
         self.ends[ack - 1]
@@ -156,6 +170,7 @@ struct Trail {
     points: Vec<InkPoint>,
     ack: usize,
     sent: usize,
+    in_flight: usize,
     released: Option<Instant>,
     /// Retain the real lift separately from moves until this stroke is
     /// committed. A disconnected worker can then replay the same boundary.
@@ -207,7 +222,7 @@ impl Paint {
             return false;
         }
         self.serial += 1;
-        let display = DisplayInk::new(&spec, editor.doc().dimensions(), point);
+        let display = DisplayInk::new(&spec, editor.doc(), point);
         let baseline = self
             .trails
             .is_empty()
@@ -220,6 +235,7 @@ impl Paint {
             points: vec![point],
             ack: 0,
             sent: 0,
+            in_flight:0,
             released: None,
             up: None,
             seal_sent: false,
@@ -236,7 +252,11 @@ impl Paint {
         }
         t.points.push(point);
         t.display.point(point);
-        if t.points.len().saturating_sub(t.sent) >= 16 {
+        // Wake the writer immediately for ink that must come from real pixels.
+        // Further coalesced samples stay in the contiguous input log until a
+        // channel slot is known to be free, even under GPU or disk pressure.
+        if (!t.display.preview && t.in_flight==0)
+            || t.points.len().saturating_sub(t.sent) >= if t.display.preview {16}else{4} {
             self.dispatch(editor);
         }
     }
@@ -278,6 +298,7 @@ impl Paint {
         if let Some(t) = self.trails.front_mut() {
             t.ack = 0;
             t.sent = 0;
+            t.in_flight=0;
             t.seal_sent = false;
         }
     }
@@ -289,7 +310,7 @@ impl Paint {
         let Some(t) = self.trails.front_mut() else {
             return;
         };
-        if t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
+        if t.in_flight>=2 || t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
             return;
         }
         let end = t.released.is_some();
@@ -304,6 +325,7 @@ impl Paint {
         };
         match lane.tx.try_send(batch) {
             Ok(()) => {
+                t.in_flight+=1;
                 t.sent = t.points.len();
                 t.seal_sent = end;
             }
@@ -319,6 +341,7 @@ impl Paint {
             return;
         }
         t.ack = p.ack;
+        t.in_flight=t.in_flight.saturating_sub(1);
         t.display.trim(p.ack);
         editor.raster_update(p.pixels, p.change, p.sealed);
         if p.sealed.is_some() {
@@ -433,6 +456,7 @@ impl Paint {
             return;
         }
         for trail in &self.trails {
+            if !trail.display.preview {continue;}
             let brush = &trail.spec.brush;
             let wet = trail.spec.tool != Tool::Brush
                 || brush.paint_mode != mousedraw_ink::PaintMode::default()
@@ -442,7 +466,7 @@ impl Paint {
                 || brush.dilution > 0.;
             let line = &trail.display;
             let mut predicted = Vec::new();
-            if prediction && let Some(sampler) = &line.sampler {
+            if prediction && line.predict && let Some(sampler) = &line.sampler {
                 sampler.predict_into((500_000. / hz.clamp(30., 240.)) as u64, &mut predicted);
             }
             let ack = line.confirmed(trail.ack);
@@ -513,6 +537,7 @@ mod tests {
     use super::*;
     use mousedraw_canvas::Depth;
     use mousedraw_ink::Brush;
+    mod fence;
 
     #[test]
     fn queued_and_restarted_contacts_preserve_the_real_lift_exactly_once() {
