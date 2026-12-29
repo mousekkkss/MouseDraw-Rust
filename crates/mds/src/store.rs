@@ -2,56 +2,78 @@
 //! publication. Updates stage an immutable delta, then append it under
 //! an exclusive lock and publish one inactive commit slot after sync.
 use crate::{
-    BUDGET,BUSY,CONFLICT,Cache,Context,DISK,Document,FileInfo,INVALID,LIMIT,Reader,
-    Recovery,Result,Saved,Stamp,Stats,Version,block::*,io,read::cover,tick,
-    write::{self,Capture,Cover,Staged},
+    BUDGET, BUSY, CONFLICT, Cache, Context, DISK, Document, FileInfo, INVALID, LIMIT, Reader,
+    Recovery, Result, Saved, Stamp, Stats, Version,
+    block::*,
+    io,
+    read::cover,
+    tick,
+    write::{self, Capture, Cover, Staged},
 };
 use same_file::Handle;
 use std::{
-    fs::{self,File,OpenOptions},io::{Read,Seek,SeekFrom,Write},path::Path,
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
 };
 use tempfile::NamedTempFile;
 
-const RESERVE:u64=16<<20;
-const HISTORY_LIMIT:usize=65536;
+const RESERVE: u64 = 16 << 20;
+const HISTORY_LIMIT: usize = 65536;
 
-fn directory(path:&Path)->&Path {
-    path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+fn directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
-pub(crate) fn space(dir:&Path,need:u64)->Result<()> {
-    let available=fs2::available_space(dir).map_err(io)?;
-    if available<need.saturating_add(RESERVE) {return Err(DISK.into());}
+pub(crate) fn space(dir: &Path, need: u64) -> Result<()> {
+    let available = fs2::available_space(dir).map_err(io)?;
+    if available < need.saturating_add(RESERVE) {
+        return Err(DISK.into());
+    }
     Ok(())
 }
 
-fn info(file:&File)->Result<FileInfo> {
+fn info(file: &File) -> Result<FileInfo> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    let m=file.metadata().map_err(io)?;
-    if !m.is_file() {return Err("工程目标不是普通文件".into());}
+    let m = file.metadata().map_err(io)?;
+    if !m.is_file() {
+        return Err("工程目标不是普通文件".into());
+    }
     Ok(FileInfo {
-        len:m.len(),modified:m.modified().map_err(io)?,created:m.created().ok(),
+        len: m.len(),
+        modified: m.modified().map_err(io)?,
+        created: m.created().ok(),
         #[cfg(unix)]
-        inode:(m.dev(),m.ino()),
+        inode: (m.dev(), m.ino()),
     })
 }
 
-fn check_path(path:&Path,file:&File)->Result<()> {
-    let open=Handle::from_file(file.try_clone().map_err(io)?).map_err(io)?;
-    let here=Handle::from_path(path).map_err(|_|CONFLICT)?;
-    if open!=here {return Err(CONFLICT.into());}
+fn check_path(path: &Path, file: &File) -> Result<()> {
+    let open = Handle::from_file(file.try_clone().map_err(io)?).map_err(io)?;
+    let here = Handle::from_path(path).map_err(|_| CONFLICT)?;
+    if open != here {
+        return Err(CONFLICT.into());
+    }
     Ok(())
 }
 
-fn current(path:&Path,file:&mut File,expected:&Stamp)->Result<()> {
-    if fs::symlink_metadata(path).map_err(|_|CONFLICT)?.file_type().is_symlink() {
+fn current(path: &Path, file: &mut File, expected: &Stamp) -> Result<()> {
+    if fs::symlink_metadata(path)
+        .map_err(|_| CONFLICT)?
+        .file_type()
+        .is_symlink()
+    {
         return Err("请使用工程原始路径或另存到新文件".into());
     }
-    check_path(path,file)?;
-    if info(file)?!=expected.file || Head::read(file)?!=expected.head
-        || expected.generation!=expected.head.version.generation
-        || expected.revision!=expected.head.version.revision {
+    check_path(path, file)?;
+    if info(file)? != expected.file
+        || Head::read(file)? != expected.head
+        || expected.generation != expected.head.version.generation
+        || expected.revision != expected.head.version.revision
+    {
         return Err(CONFLICT.into());
     }
     // Check the manifest checksum as well as the two commit pointers.
@@ -59,109 +81,148 @@ fn current(path:&Path,file:&mut File,expected:&Stamp)->Result<()> {
     Ok(())
 }
 
-fn locked(path:&Path,base:&Stamp)->Result<File> {
-    let mut file=OpenOptions::new().read(true).write(true).open(path).map_err(io)?;
-    file.try_lock().map_err(|_|BUSY)?;
-    current(path,&mut file,base)?;
+fn locked(path: &Path, base: &Stamp) -> Result<File> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(io)?;
+    file.try_lock().map_err(|_| BUSY)?;
+    current(path, &mut file, base)?;
     Ok(file)
 }
 
-fn after(path:&Path,head:Head,cache:Cache,stats:Stats)->Result<Saved> {
-    let mut file=File::open(path).map_err(io)?;
-    let file_info=info(&file)?;
-    if Head::read(&mut file)?!=head || file_info.len!=head.root.end()? {
+fn after(path: &Path, head: Head, cache: Cache, stats: Stats) -> Result<Saved> {
+    let mut file = File::open(path).map_err(io)?;
+    let file_info = info(&file)?;
+    if Head::read(&mut file)? != head || file_info.len != head.root.end()? {
         return Err(CONFLICT.into());
     }
-    Ok(Saved {stamp:Stamp::from_head(head,file_info,Some(cache)),stats})
+    Ok(Saved {
+        stamp: Stamp::from_head(head, file_info, Some(cache)),
+        stats,
+    })
 }
 
 /// Inspect the current commit and manifest without reading pixel blocks.
-pub fn stamp(path:impl AsRef<Path>)->Result<Stamp> {
-    let path=path.as_ref();
-    let file=File::open(path).map_err(io)?;
-    let before=info(&file)?;
-    let reader=Reader::new(file)?;
-    check_path(path,&reader.input)?;
-    if info(&reader.input)?!=before {return Err(CONFLICT.into());}
-    Ok(Stamp::from_head(reader.head,before,None))
+pub fn stamp(path: impl AsRef<Path>) -> Result<Stamp> {
+    let path = path.as_ref();
+    let file = File::open(path).map_err(io)?;
+    let before = info(&file)?;
+    let reader = Reader::new(file)?;
+    check_path(path, &reader.input)?;
+    if info(&reader.input)? != before {
+        return Err(CONFLICT.into());
+    }
+    Ok(Stamp::from_head(reader.head, before, None))
 }
 
 /// Read two short commit records and the compressed PNG only.
-pub fn preview(path:impl AsRef<Path>)->Result<Vec<u8>> {
-    let mut file=File::open(path).map_err(io)?;
-    let head=Head::read(&mut file)?;
-    cover(&mut file,head)
+pub fn preview(path: impl AsRef<Path>) -> Result<Vec<u8>> {
+    let mut file = File::open(path).map_err(io)?;
+    let head = Head::read(&mut file)?;
+    cover(&mut file, head)
 }
 
-pub fn load(path:impl AsRef<Path>,ctx:&Context)->Result<(Document,Stamp)> {
-    load_with_limit(path,LIMIT,ctx)
+pub fn load(path: impl AsRef<Path>, ctx: &Context) -> Result<(Document, Stamp)> {
+    load_with_limit(path, LIMIT, ctx)
 }
 
-pub fn load_with_limit(path:impl AsRef<Path>,budget:usize,ctx:&Context)->Result<(Document,Stamp)> {
+pub fn load_with_limit(
+    path: impl AsRef<Path>,
+    budget: usize,
+    ctx: &Context,
+) -> Result<(Document, Stamp)> {
     ctx.checkpoint()?;
-    let path=path.as_ref();
-    let mut file=File::open(path).map_err(io)?;
-    let before=info(&file)?;
-    let head=Head::read(&mut file)?;
-    let mut reader=Reader::at(file,head,budget)?;
-    let (doc,cache,_)=reader.materialize(budget,false,ctx)?;
-    check_path(path,&reader.input)?;
-    if info(&reader.input)?!=before || Head::read(&mut reader.input)?!=head {return Err(CONFLICT.into());}
-    Ok((doc,Stamp::from_head(head,before,Some(cache))))
+    let path = path.as_ref();
+    let mut file = File::open(path).map_err(io)?;
+    let before = info(&file)?;
+    let head = Head::read(&mut file)?;
+    let mut reader = Reader::at(file, head, budget)?;
+    let (doc, cache, _) = reader.materialize(budget, false, ctx)?;
+    check_path(path, &reader.input)?;
+    if info(&reader.input)? != before || Head::read(&mut reader.input)? != head {
+        return Err(CONFLICT.into());
+    }
+    Ok((doc, Stamp::from_head(head, before, Some(cache))))
 }
 
-pub fn recover(path:impl AsRef<Path>,ctx:&Context)->Result<Recovery> {
-    recover_with_limit(path,LIMIT,ctx)
+pub fn recover(path: impl AsRef<Path>, ctx: &Context) -> Result<Recovery> {
+    recover_with_limit(path, LIMIT, ctx)
 }
 
-pub fn recover_with_limit(path:impl AsRef<Path>,budget:usize,ctx:&Context)->Result<Recovery> {
+pub fn recover_with_limit(
+    path: impl AsRef<Path>,
+    budget: usize,
+    ctx: &Context,
+) -> Result<Recovery> {
     ctx.checkpoint()?;
-    let mut file=File::open(path).map_err(io)?;
-    let len=info(&file)?.len;
-    let mut last=INVALID.to_owned();
-    for (i,head) in Head::candidates(&mut file)?.into_iter().enumerate() {
-        let mut reader=match Reader::at(&mut file,head,budget) {
-            Ok(reader)=>reader,
-            Err(error) if error==BUDGET=>return Err(error),
-            Err(error)=>{last=error;continue;}
+    let mut file = File::open(path).map_err(io)?;
+    let len = info(&file)?.len;
+    let mut last = INVALID.to_owned();
+    for (i, head) in Head::candidates(&mut file)?.into_iter().enumerate() {
+        let mut reader = match Reader::at(&mut file, head, budget) {
+            Ok(reader) => reader,
+            Err(error) if error == BUDGET => return Err(error),
+            Err(error) => {
+                last = error;
+                continue;
+            }
         };
-        let (doc,_,mut warnings)=reader.materialize(budget,true,ctx)?;
-        if i>0 || head.root.end()?!=len {
-            warnings.insert(0,format!("文件含未完成的写入或损坏的目录，恢复到第 {} 次提交",head.version.generation));
+        let (doc, _, mut warnings) = reader.materialize(budget, true, ctx)?;
+        if i > 0 || head.root.end()? != len {
+            warnings.insert(
+                0,
+                format!(
+                    "文件含未完成的写入或损坏的目录，恢复到第 {} 次提交",
+                    head.version.generation
+                ),
+            );
         }
-        return Ok(Recovery {doc,warnings});
+        return Ok(Recovery { doc, warnings });
     }
     Err(last)
 }
 
 /// The current generation is first. Undo state numbers need not increase.
-pub fn history(path:impl AsRef<Path>,ctx:&Context)->Result<Vec<Version>> {
+pub fn history(path: impl AsRef<Path>, ctx: &Context) -> Result<Vec<Version>> {
     ctx.checkpoint()?;
-    let mut reader=Reader::open(path)?;
-    let mut versions=Vec::new();
+    let mut reader = Reader::open(path)?;
+    let mut versions = Vec::new();
     loop {
-        tick(ctx,versions.len())?;
+        tick(ctx, versions.len())?;
         versions.push(reader.head.version);
-        if !reader.previous()? {return Ok(versions);}
-        if versions.len()>=HISTORY_LIMIT {return Err("版本过多，请先在空闲时整理工程".into());}
+        if !reader.previous()? {
+            return Ok(versions);
+        }
+        if versions.len() >= HISTORY_LIMIT {
+            return Err("版本过多，请先在空闲时整理工程".into());
+        }
     }
 }
 
-pub fn load_version(path:impl AsRef<Path>,generation:u64,ctx:&Context)->Result<Document> {
-    load_version_with_limit(path,generation,LIMIT,ctx)
+pub fn load_version(path: impl AsRef<Path>, generation: u64, ctx: &Context) -> Result<Document> {
+    load_version_with_limit(path, generation, LIMIT, ctx)
 }
 
 pub fn load_version_with_limit(
-    path:impl AsRef<Path>,generation:u64,budget:usize,ctx:&Context,
-)->Result<Document> {
+    path: impl AsRef<Path>,
+    generation: u64,
+    budget: usize,
+    ctx: &Context,
+) -> Result<Document> {
     ctx.checkpoint()?;
-    let mut input=File::open(path).map_err(io)?;
-    let head=Head::read(&mut input)?;
-    let mut reader=Reader::at(input,head,budget)?;
+    let mut input = File::open(path).map_err(io)?;
+    let head = Head::read(&mut input)?;
+    let mut reader = Reader::at(input, head, budget)?;
     for i in 0..HISTORY_LIMIT {
-        tick(ctx,i)?;
-        if reader.head.version.generation==generation {return reader.document(budget,ctx);}
-        if reader.head.version.generation<generation || !reader.previous_with_limit(budget)? {break;}
+        tick(ctx, i)?;
+        if reader.head.version.generation == generation {
+            return reader.document(budget, ctx);
+        }
+        if reader.head.version.generation < generation || !reader.previous_with_limit(budget)? {
+            break;
+        }
     }
     Err("该工程没有此历史版本".into())
 }
@@ -169,182 +230,239 @@ pub fn load_version_with_limit(
 /// None is create-only. An existing file, including a legacy drawing, can
 /// never be replaced by a save that did not observe its MDS 2 Stamp.
 pub fn save(
-    path:impl AsRef<Path>,doc:&Document,base:Option<&Stamp>,revision:u64,ctx:&Context,
-)->Result<Saved> {
-    submit(path.as_ref(),doc,base,revision,Cover::Generate,ctx)
+    path: impl AsRef<Path>,
+    doc: &Document,
+    base: Option<&Stamp>,
+    revision: u64,
+    ctx: &Context,
+) -> Result<Saved> {
+    submit(path.as_ref(), doc, base, revision, Cover::Generate, ctx)
 }
 
 /// Durable recovery checkpoint. This writes no preview and does not copy
 /// a prior preview that would inaccurately depict the new revision.
 pub fn checkpoint(
-    path:impl AsRef<Path>,doc:&Document,base:Option<&Stamp>,revision:u64,ctx:&Context,
-)->Result<Saved> {
-    submit(path.as_ref(),doc,base,revision,Cover::Skip,ctx)
+    path: impl AsRef<Path>,
+    doc: &Document,
+    base: Option<&Stamp>,
+    revision: u64,
+    ctx: &Context,
+) -> Result<Saved> {
+    submit(path.as_ref(), doc, base, revision, Cover::Skip, ctx)
 }
 
 fn submit(
-    path:&Path,doc:&Document,base:Option<&Stamp>,revision:u64,cover:Cover,ctx:&Context,
-)->Result<Saved> {
+    path: &Path,
+    doc: &Document,
+    base: Option<&Stamp>,
+    revision: u64,
+    cover: Cover,
+    ctx: &Context,
+) -> Result<Saved> {
     ctx.checkpoint()?;
-    let dir=directory(path);
-    if let Some(base)=base {
-        let mut file=File::open(path).map_err(io)?;
-        current(path,&mut file,base)?;
+    let dir = directory(path);
+    if let Some(base) = base {
+        let mut file = File::open(path).map_err(io)?;
+        current(path, &mut file, base)?;
     } else if path.try_exists().map_err(io)? {
         return Err("目标文件已存在，请另存到新名称。旧工程和已有文件均未覆盖".into());
     }
-    let generation=base.map_or(0,|b|b.generation).checked_add(1).ok_or(INVALID)?;
-    space(dir,START)?;
-    let mut temp=NamedTempFile::new_in(dir).map_err(io)?;
-    let at=base.map_or(START,|s|s.file.len);
-    if base.is_none() {temp.seek(SeekFrom::Start(START)).map_err(io)?;}
-    let mut staged=write::stage(&mut temp,doc,Capture {
-        at,cover,version:write::version(generation,revision),disk:Some(dir),
-        previous:base.map(|s|s.head),prior:base.and_then(|s|s.cache.as_deref()),
-    },ctx)?;
+    let generation = base
+        .map_or(0, |b| b.generation)
+        .checked_add(1)
+        .ok_or(INVALID)?;
+    space(dir, START)?;
+    let mut temp = NamedTempFile::new_in(dir).map_err(io)?;
+    let at = base.map_or(START, |s| s.file.len);
+    if base.is_none() {
+        temp.seek(SeekFrom::Start(START)).map_err(io)?;
+    }
+    let mut staged = write::stage(
+        &mut temp,
+        doc,
+        Capture {
+            at,
+            cover,
+            version: write::version(generation, revision),
+            disk: Some(dir),
+            previous: base.map(|s| s.head),
+            prior: base.and_then(|s| s.cache.as_deref()),
+        },
+        ctx,
+    )?;
     temp.flush().map_err(io)?;
-    if let Some(base)=base {
-        append(path,base,temp.as_file_mut(),&mut staged,ctx)?;
+    if let Some(base) = base {
+        append(path, base, temp.as_file_mut(), &mut staged, ctx)?;
     } else {
-        staged.verify(temp.as_file_mut(),0,ctx)?;
+        staged.verify(temp.as_file_mut(), 0, ctx)?;
         staged.head.write(&mut temp)?;
-        Head {slot:1,..staged.head}.write(&mut temp)?;
+        Head {
+            slot: 1,
+            ..staged.head
+        }
+        .write(&mut temp)?;
         temp.as_file().sync_all().map_err(io)?;
-        staged.stats.written_bytes+=START;
+        staged.stats.written_bytes += START;
         ctx.checkpoint()?;
         // Another process may have created this pathname during encoding.
-        drop(temp.persist_noclobber(path).map_err(|e|io(e.error))?);
+        drop(temp.persist_noclobber(path).map_err(|e| io(e.error))?);
         sync_parent(dir)?;
     }
     staged.publish();
-    after(path,staged.head,staged.cache,staged.stats)
+    after(path, staged.head, staged.cache, staged.stats)
 }
 
 fn append(
-    path:&Path,base:&Stamp,temp:&mut File,staged:&mut Staged,ctx:&Context,
-)->Result<()> {
-    let mut file=locked(path,base)?;
-    let delta=staged.stats.written_bytes;
-    space(directory(path),delta)?;
-    if temp.metadata().map_err(io)?.len()!=delta {return Err(INVALID.into());}
-    let slot=u64::from(staged.head.slot)*STRIDE;
-    let mut old=[0;SLOT];
+    path: &Path,
+    base: &Stamp,
+    temp: &mut File,
+    staged: &mut Staged,
+    ctx: &Context,
+) -> Result<()> {
+    let mut file = locked(path, base)?;
+    let delta = staged.stats.written_bytes;
+    space(directory(path), delta)?;
+    if temp.metadata().map_err(io)?.len() != delta {
+        return Err(INVALID.into());
+    }
+    let slot = u64::from(staged.head.slot) * STRIDE;
+    let mut old = [0; SLOT];
     file.seek(SeekFrom::Start(slot)).map_err(io)?;
     file.read_exact(&mut old).map_err(io)?;
     temp.rewind().map_err(io)?;
     file.seek(SeekFrom::Start(base.file.len)).map_err(io)?;
-    let mut header_started=false;
-    let mut appended=0u64;
-    let result=(||->Result<()> {
+    let mut header_started = false;
+    let mut appended = 0u64;
+    let result = (|| -> Result<()> {
         ctx.checkpoint()?;
-        if Head::truncated(&old,staged.head.slot,base.file.len) {
-            header_started=true;
+        if Head::truncated(&old, staged.head.slot, base.file.len) {
+            header_started = true;
             file.seek(SeekFrom::Start(slot)).map_err(io)?;
-            let mut invalid=old;
+            let mut invalid = old;
             invalid[8..16].fill(0);
             file.write_all(&invalid).map_err(io)?;
             file.sync_data().map_err(io)?;
             file.seek(SeekFrom::Start(base.file.len)).map_err(io)?;
-            staged.stats.written_bytes+=SLOT as u64;
+            staged.stats.written_bytes += SLOT as u64;
         }
-        let mut left=delta;
-        let mut buf=vec![0;PART];
-        let mut n=0;
-        while left>0 {
-            tick(ctx,n)?;
-            let length=left.min(PART as u64) as usize;
+        let mut left = delta;
+        let mut buf = vec![0; PART];
+        let mut n = 0;
+        while left > 0 {
+            tick(ctx, n)?;
+            let length = left.min(PART as u64) as usize;
             temp.read_exact(&mut buf[..length]).map_err(io)?;
-            let mut part=&buf[..length];
+            let mut part = &buf[..length];
             while !part.is_empty() {
-                let written=file.write(part).map_err(io)?;
-                if written==0 {return Err(DISK.into());}
-                appended+=written as u64;
-                part=&part[written..];
+                let written = file.write(part).map_err(io)?;
+                if written == 0 {
+                    return Err(DISK.into());
+                }
+                appended += written as u64;
+                part = &part[written..];
             }
-            left-=length as u64;
-            n+=1;
+            left -= length as u64;
+            n += 1;
         }
         file.sync_data().map_err(io)?;
-        staged.verify(&mut file,0,ctx)?;
-        check_path(path,&file)?;
-        if file.metadata().map_err(io)?.len()!=staged.head.root.end()? || Head::read(&mut file)?!=base.head {
+        staged.verify(&mut file, 0, ctx)?;
+        check_path(path, &file)?;
+        if file.metadata().map_err(io)?.len() != staged.head.root.end()?
+            || Head::read(&mut file)? != base.head
+        {
             return Err(CONFLICT.into());
         }
         ctx.checkpoint()?;
         // No cancellation past this point: the active slot stays readable
         // until a complete, checksummed successor has reached the medium.
-        header_started=true;
+        header_started = true;
         staged.head.write(&mut file)?;
         file.sync_all().map_err(io)?;
-        if Head::read(&mut file)?!=staged.head {return Err(INVALID.into());}
+        if Head::read(&mut file)? != staged.head {
+            return Err(INVALID.into());
+        }
         Ok(())
     })();
-    if let Err(error)=result {
+    if let Err(error) = result {
         // Roll back only our own append, never an independently grown file.
         // Even if the medium is gone, the original active slot was untouched.
-        if (header_started || appended>0) && file.metadata().is_ok_and(|m|m.len()==base.file.len+appended) {
+        if (header_started || appended > 0)
+            && file
+                .metadata()
+                .is_ok_and(|m| m.len() == base.file.len + appended)
+        {
             if header_started {
-                let _=file.seek(SeekFrom::Start(slot)).and_then(|_|file.write_all(&old));
+                let _ = file
+                    .seek(SeekFrom::Start(slot))
+                    .and_then(|_| file.write_all(&old));
             }
-            let _=file.set_len(base.file.len);
-            let _=file.set_modified(base.file.modified);
-            let _=file.sync_all();
+            let _ = file.set_len(base.file.len);
+            let _ = file.set_modified(base.file.modified);
+            let _ = file.sync_all();
         }
         return Err(error);
     }
-    staged.stats.written_bytes+=SLOT as u64;
+    staged.stats.written_bytes += SLOT as u64;
     Ok(())
 }
 
-fn sync_parent(dir:&Path)->Result<()> {
+fn sync_parent(dir: &Path) -> Result<()> {
     #[cfg(unix)]
-    File::open(dir).and_then(|f|f.sync_all()).map_err(io)?;
+    File::open(dir).and_then(|f| f.sync_all()).map_err(io)?;
     #[cfg(not(unix))]
-    let _=dir;
+    let _ = dir;
     Ok(())
 }
 
 /// Run on an idle workset job. Rebuild only the latest 'keep' versions
 /// (always including the current one). Named archival copies have independent
 /// paths and are never touched by this function.
-pub fn compact(path:impl AsRef<Path>,base:&Stamp,keep:usize,ctx:&Context)->Result<Saved> {
+pub fn compact(path: impl AsRef<Path>, base: &Stamp, keep: usize, ctx: &Context) -> Result<Saved> {
     ctx.checkpoint()?;
-    let path=path.as_ref();
-    let dir=directory(path);
-    if keep>HISTORY_LIMIT {return Err("保留的历史版本过多".into());}
-    let mut source=File::open(path).map_err(io)?;
-    current(path,&mut source,base)?;
-    let mut heads=vec![base.head];
+    let path = path.as_ref();
+    let dir = directory(path);
+    if keep > HISTORY_LIMIT {
+        return Err("保留的历史版本过多".into());
+    }
+    let mut source = File::open(path).map_err(io)?;
+    current(path, &mut source, base)?;
+    let mut heads = vec![base.head];
     {
-        let mut reader=Reader::at(&mut source,base.head,LIMIT)?;
-        while heads.len()<keep {
-            tick(ctx,heads.len())?;
-            if !reader.previous()? {break;}
+        let mut reader = Reader::at(&mut source, base.head, LIMIT)?;
+        while heads.len() < keep {
+            tick(ctx, heads.len())?;
+            if !reader.previous()? {
+                break;
+            }
             heads.push(reader.head);
         }
     }
-    space(dir,START)?;
-    let mut temp=NamedTempFile::new_in(dir).map_err(io)?;
-    let mut pack=write::Repack::default();
+    space(dir, START)?;
+    let mut temp = NamedTempFile::new_in(dir).map_err(io)?;
+    let mut pack = write::Repack::default();
     for head in heads.into_iter().rev() {
         ctx.checkpoint()?;
-        let reader=Reader::at(&mut source,head,LIMIT)?;
-        pack.push(reader.input,reader.body,temp.as_file_mut(),dir,ctx)?;
+        let reader = Reader::at(&mut source, head, LIMIT)?;
+        pack.push(reader.input, reader.body, temp.as_file_mut(), dir, ctx)?;
     }
     drop(source);
-    if let Some(cache)=base.cache.as_deref() {pack.rebind(cache)?;}
-    let head=pack.head.ok_or(INVALID)?;
+    if let Some(cache) = base.cache.as_deref() {
+        pack.rebind(cache)?;
+    }
+    let head = pack.head.ok_or(INVALID)?;
     temp.as_file().sync_all().map_err(io)?;
-    if Head::read(&mut temp)?!=head {return Err(INVALID.into());}
+    if Head::read(&mut temp)? != head {
+        return Err(INVALID.into());
+    }
     // Lock only for publication. A foreground save can win while a large
     // compaction is in progress; in that case discard this staging file.
     ctx.checkpoint()?;
-    let guard=locked(path,base)?;
-    fs::set_permissions(temp.path(),guard.metadata().map_err(io)?.permissions()).map_err(io)?;
-    drop(temp.persist(path).map_err(|e|io(e.error))?);
+    let guard = locked(path, base)?;
+    fs::set_permissions(temp.path(), guard.metadata().map_err(io)?.permissions()).map_err(io)?;
+    drop(temp.persist(path).map_err(|e| io(e.error))?);
     drop(guard);
     sync_parent(dir)?;
-    after(path,head,pack.cache,pack.stats)
+    after(path, head, pack.cache, pack.stats)
 }
 
 #[cfg(test)]
@@ -354,31 +472,47 @@ mod tests {
 
     #[test]
     fn simulated_short_space_and_bad_staged_delta_preserve_the_original() {
-        let dir=tempfile::tempdir().unwrap();
-        assert_eq!(space(dir.path(),u64::MAX).unwrap_err(),DISK);
-        let path=dir.path().join("fault.mds");
-        let ctx=Context::standalone();
-        let mut d=Document::new(2,2,Depth::Sixteen).unwrap();
-        let base=checkpoint(&path,&d,None,4,&ctx).unwrap().stamp;
-        let original=fs::read(&path).unwrap();
-        d.active_mut().pixels.row_mut(1,0,2)[0]=[3,4,5,6];
-        let mut delta=tempfile::tempfile_in(dir.path()).unwrap();
-        let mut staged=write::stage(&mut delta,&d,Capture {
-            version:write::version(2,5),previous:Some(base.head),prior:base.cache.as_deref(),
-            at:base.len(),cover:Cover::Skip,disk:None,
-        },&ctx).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(space(dir.path(), u64::MAX).unwrap_err(), DISK);
+        let path = dir.path().join("fault.mds");
+        let ctx = Context::standalone();
+        let mut d = Document::new(2, 2, Depth::Sixteen).unwrap();
+        let base = checkpoint(&path, &d, None, 4, &ctx).unwrap().stamp;
+        let original = fs::read(&path).unwrap();
+        d.active_mut().pixels.row_mut(1, 0, 2)[0] = [3, 4, 5, 6];
+        let mut delta = tempfile::tempfile_in(dir.path()).unwrap();
+        let mut staged = write::stage(
+            &mut delta,
+            &d,
+            Capture {
+                version: write::version(2, 5),
+                previous: Some(base.head),
+                prior: base.cache.as_deref(),
+                at: base.len(),
+                cover: Cover::Skip,
+                disk: None,
+            },
+            &ctx,
+        )
+        .unwrap();
         // Damage the staged content without changing its length. The
         // post-append readback must fail before writing the active pointer.
         delta.rewind().unwrap();
-        let mut first=[0u8];
+        let mut first = [0u8];
         delta.read_exact(&mut first).unwrap();
         delta.rewind().unwrap();
-        delta.write_all(&[first[0]^0x80]).unwrap();
-        assert!(append(&path,&base,&mut delta,&mut staged,&ctx).is_err());
-        assert_eq!(fs::read(&path).unwrap(),original);
-        let (loaded,stamp)=load(&path,&ctx).unwrap();
-        assert_eq!(stamp.generation,1);
-        assert_eq!(loaded.active_layer().pixels.pixel(1,0),[0;4]);
-        assert_eq!(checkpoint(&path,&d,Some(&stamp),6,&ctx).unwrap().stats.encoded_tiles,1);
+        delta.write_all(&[first[0] ^ 0x80]).unwrap();
+        assert!(append(&path, &base, &mut delta, &mut staged, &ctx).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let (loaded, stamp) = load(&path, &ctx).unwrap();
+        assert_eq!(stamp.generation, 1);
+        assert_eq!(loaded.active_layer().pixels.pixel(1, 0), [0; 4]);
+        assert_eq!(
+            checkpoint(&path, &d, Some(&stamp), 6, &ctx)
+                .unwrap()
+                .stats
+                .encoded_tiles,
+            1
+        );
     }
 }

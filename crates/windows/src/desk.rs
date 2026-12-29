@@ -319,7 +319,7 @@ impl Desk {
                         .add_filter(
                             "工程、图像和笔刷",
                             &[
-                                "mds", "png", "jpg", "jpeg", "webp", "prbr", "przp", "abr",
+                                "mds", "mdraw", "png", "jpg", "jpeg", "webp", "prbr", "przp", "abr",
                                 "mdbrush", "json", "zip", "sut", "sutg", "tool", "psd",
                             ],
                         )

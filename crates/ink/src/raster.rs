@@ -208,7 +208,7 @@ impl Raster {
             return;
         }
         let [w, h] = surface.size();
-        let mut head = Head::new(brush, mark,self.scalar);
+        let mut head = Head::new(brush, mark, self.scalar);
         let continuous = brush.continuous(tool);
         if continuous && let Some(from) = prior {
             head.contour = Some(crate::contour::Contour::new(from, dab));
@@ -249,7 +249,7 @@ impl Raster {
         } else {
             head.circle(flow)
         };
-        let rectangle=if self.scalar {None} else {head.rectangle()};
+        let rectangle = if self.scalar { None } else { head.rectangle() };
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
             // consumed before it is overwritten, including subpixel offsets.
@@ -261,8 +261,8 @@ impl Raster {
             let arc = circle.as_ref().map(|c| c.row(y));
             let (mut x, stop) = if let Some(row) = &arc {
                 row.clip(left, right)
-            } else if let Some(rect)=&rectangle {
-                rect.clip(y,left,right)
+            } else if let Some(rect) = &rectangle {
+                rect.clip(y, left, right)
             } else {
                 head.contour
                     .as_ref()
@@ -380,8 +380,10 @@ impl Raster {
                         } else {
                             // Fully saturated constant-color marker ink
                             // cannot change again at a fixed stroke ceiling.
-                            if !self.scalar && tile[index].paint[3]==u16::MAX
-                                && tile[index].paint[..3]==ink[..3] {
+                            if !self.scalar
+                                && tile[index].paint[3] == u16::MAX
+                                && tile[index].paint[..3] == ink[..3]
+                            {
                                 continue;
                             }
                             tile[index].add(src, ink, amount)
@@ -407,7 +409,7 @@ impl Raster {
                         Tool::Brush if weight == u16::MAX && !locked => {
                             [paint[0], paint[1], paint[2], weight]
                         }
-                        Tool::Brush if !self.scalar && !locked => over_span(base,paint,weight),
+                        Tool::Brush if !self.scalar && !locked => over_span(base, paint, weight),
                         Tool::Brush => over(base, paint, weight, locked),
                         Tool::Eraser => erase(base, weight),
                         Tool::Smudge => {

@@ -268,8 +268,10 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>> {
         if let Some(mask) = &layer.mask {
             let default = [0, 0, 0, layer.mask_default];
             raw["mask"] = json!(builder.add(&raw["mask"], Plane::Raster(mask, default))?);
+            raw[STATE]["maskDefault"] = json!(layer.mask_default);
         } else {
             remove(&mut raw, "mask");
+            remove(&mut raw[STATE], "maskDefault");
         }
         if layer.group {
             groups.push(raw);

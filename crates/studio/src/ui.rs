@@ -5,8 +5,8 @@ use crate::{
     widgets::*,
 };
 use egui::{
-    Align, Color32 as C, Context, Frame, Layout, Margin, Rect, RichText, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Color32 as C, Context, Frame, Layout, Margin, Rect, RichText, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use lucide_icons::Icon;
 use mousedraw_canvas::{Blend, Depth, Tool};
@@ -165,7 +165,7 @@ impl Desk {
             ui.checkbox(&mut self.panel, "图层   F7");
             ui.checkbox(&mut self.history_open, "历史记录");
             ui.checkbox(&mut self.timing.open, "绘画性能");
-            ui.checkbox(&mut self.resources.settings,"性能设置");
+            ui.checkbox(&mut self.resources.settings, "性能设置");
             if ui.button("复位右侧面板").clicked() {
                 self.dock.reset_layout();
                 self.panel = true;
@@ -191,20 +191,36 @@ impl Desk {
             let c = color(ui);
             let (r, _) = ui.allocate_exact_size(Vec2::splat(29.), Sense::hover());
             brand(ui, r);
-            if small {ui.menu_button("工程",|ui|self.project_menu(ui));}
+            if small {
+                ui.menu_button("工程", |ui| self.project_menu(ui));
+            }
             if !small {
-                if ui.button("工程").on_hover_text("已打开的工程  Ctrl+Tab").clicked(){self.projects.manage=true;}
+                if ui
+                    .button("工程")
+                    .on_hover_text("已打开的工程  Ctrl+Tab")
+                    .clicked()
+                {
+                    self.projects.manage = true;
+                }
                 sep(ui, 31.);
                 self.menus(ui);
                 let middle = ui.max_rect().center();
                 let title = Rect::from_center_size(middle, vec2(238., 32.));
                 if title.left() > ui.cursor().left() + 10. {
-                    let status=self.projects.current.status(self.editor.unsaved());
-                    let name=&self.projects.current.title;
-                    let clipped=if name.chars().count()>15{format!("{}…",name.chars().take(14).collect::<String>())}else{name.clone()};
-                    center(ui,title,&format!("{clipped}   {status}"),13.,c.text);
-                    let title_click=ui.interact(title,ui.id().with("projects"),Sense::click()).on_hover_text(name);
-                    if title_click.clicked(){self.projects.manage=true;}
+                    let status = self.projects.current.status(self.editor.unsaved());
+                    let name = &self.projects.current.title;
+                    let clipped = if name.chars().count() > 15 {
+                        format!("{}…", name.chars().take(14).collect::<String>())
+                    } else {
+                        name.clone()
+                    };
+                    center(ui, title, &format!("{clipped}   {status}"), 13., c.text);
+                    let title_click = ui
+                        .interact(title, ui.id().with("projects"), Sense::click())
+                        .on_hover_text(name);
+                    if title_click.clicked() {
+                        self.projects.manage = true;
+                    }
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -228,7 +244,9 @@ impl Desk {
                 if icon(ui, Icon::Brush, "笔刷库", self.brush_open, 32.).clicked() {
                     self.brush_open = !self.brush_open;
                 }
-                if !small || ui.available_width()>136.{self.save_icon(ui);}
+                if !small || ui.available_width() > 136. {
+                    self.save_icon(ui);
+                }
                 sep(ui, 20.);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space((ui.available_width() - 72.).max(0.));
@@ -461,7 +479,10 @@ impl Desk {
             sep(ui, 13.);
             if self.message.is_empty() {
                 ui.label(
-                    RichText::new(format!("◇  {}",self.projects.current.status(self.editor.unsaved())))
+                    RichText::new(format!(
+                        "◇  {}",
+                        self.projects.current.status(self.editor.unsaved())
+                    ))
                     .color(sub)
                     .size(12.),
                 );

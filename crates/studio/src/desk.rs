@@ -16,7 +16,7 @@ pub struct Desk {
     pub backend: String,
     pub gpu_enabled: bool,
     pub resources: crate::resources::Resources,
-    pub projects:crate::project::Projects,
+    pub projects: crate::project::Projects,
     pub raw: RawInput,
     pub requests: Vec<Request>,
     pub refresh: f32,
@@ -86,7 +86,7 @@ impl Desk {
             context: Context::default(),
             fonts,
             catalogue: crate::brushes::Catalogue::new(&data),
-            projects:crate::project::Projects::new(&data),
+            projects: crate::project::Projects::new(&data),
             preferences: crate::preferences::Preferences::new(&data),
             dock: Default::default(),
             data,
@@ -249,7 +249,7 @@ impl Desk {
                     self.catalogue.studio = false;
                 } else if self.brush_open {
                     self.brush_open = false;
-                } else if self.projects.new_dialog.take().is_some(){
+                } else if self.projects.new_dialog.take().is_some() {
                     self.context.request_repaint();
                 } else if self.close {
                     self.cancel_close();
@@ -266,10 +266,10 @@ impl Desk {
             }
             Event::SavePath(path) if self.catalogue.exporting() => self.catalogue.export_to(path),
             Event::Open(path) => self.file_opened(path),
-            Event::SavePath(path)=>self.project_destination(path),
+            Event::SavePath(path) => self.project_destination(path),
             Event::OpenCancelled => {
-                self.projects.select_root=false;
-                self.projects.launch=None;
+                self.projects.select_root = false;
+                self.projects.launch = None;
                 self.catalogue.import_next = false;
                 self.catalogue.migration_next = false;
             }

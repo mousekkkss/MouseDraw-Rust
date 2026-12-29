@@ -1,154 +1,206 @@
 //! Page residency is independent of canvas IDs and layer names. Weak links
 //! preserve allocation identity without retaining old 128 KiB CPU payloads.
-use crate::scene::{Identity,Scene,Stack};
-use mousedraw_canvas::{Coord,Tile,EDGE};
-use std::{collections::HashMap,hash::Hash,sync::{Arc,Weak}};
+use crate::scene::{Identity, Scene, Stack};
+use mousedraw_canvas::{Coord, EDGE, Tile};
+use std::{
+    collections::HashMap,
+    hash::Hash,
+    sync::{Arc, Weak},
+};
 
 struct Entry<T> {
-    slot:u32,
-    epoch:u64,
-    value:T,
+    slot: u32,
+    epoch: u64,
+    value: T,
 }
 
-struct Pool<K,T> {
-    entries:HashMap<K,Entry<T>>,
-    epoch:u64,
-    capacity:u32,
-    free:Vec<u32>,
+struct Pool<K, T> {
+    entries: HashMap<K, Entry<T>>,
+    epoch: u64,
+    capacity: u32,
+    free: Vec<u32>,
 }
 
-impl<K:Hash+Eq+Copy,T> Pool<K,T> {
-    fn new()->Self {
-        Self {entries:HashMap::new(),epoch:0,capacity:0,free:Vec::new()}
+impl<K: Hash + Eq + Copy, T> Pool<K, T> {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            epoch: 0,
+            capacity: 0,
+            free: Vec::new(),
+        }
     }
 
-    fn reserve(&mut self,capacity:u32,wanted:impl Iterator<Item=K>) {
-        self.epoch=self.epoch.wrapping_add(1);
-        if capacity>self.capacity {
+    fn reserve(&mut self, capacity: u32, wanted: impl Iterator<Item = K>) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if capacity > self.capacity {
             self.free.extend((self.capacity..capacity).rev());
-            self.capacity=capacity;
+            self.capacity = capacity;
         }
-        let mut missing=0;
+        let mut missing = 0;
         for key in wanted {
             match self.entries.get_mut(&key) {
-                Some(old)=>old.epoch=self.epoch,
-                None=>missing+=1,
+                Some(old) => old.epoch = self.epoch,
+                None => missing += 1,
             }
         }
-        if missing<=self.free.len() {return;}
-        let mut stale:Vec<_>=self.entries.iter().filter_map(|(&key,v)| {
-            (v.epoch!=self.epoch).then_some((key,v.epoch))
-        }).collect();
-        stale.sort_unstable_by_key(|v|v.1);
-        for (key,_) in stale.into_iter().take(missing-self.free.len()) {
-            if let Some(old)=self.entries.remove(&key) { self.free.push(old.slot); }
+        if missing <= self.free.len() {
+            return;
+        }
+        let mut stale: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(&key, v)| (v.epoch != self.epoch).then_some((key, v.epoch)))
+            .collect();
+        stale.sort_unstable_by_key(|v| v.1);
+        for (key, _) in stale.into_iter().take(missing - self.free.len()) {
+            if let Some(old) = self.entries.remove(&key) {
+                self.free.push(old.slot);
+            }
         }
     }
 
-    fn insert(&mut self,key:K,value:T)->u32 {
-        let slot=self.free.pop().expect("cache reservation precedes insertion");
-        self.entries.insert(key,Entry {slot,value,epoch:self.epoch});
+    fn insert(&mut self, key: K, value: T) -> u32 {
+        let slot = self
+            .free
+            .pop()
+            .expect("cache reservation precedes insertion");
+        self.entries.insert(
+            key,
+            Entry {
+                slot,
+                value,
+                epoch: self.epoch,
+            },
+        );
         slot
     }
 }
 
 pub(crate) struct Job<'a> {
-    pub stack:&'a Stack,
-    pub slot:u32,
+    pub stack: &'a Stack,
+    pub slot: u32,
 }
 
 pub(crate) struct Update<'a> {
-    pub addresses:Vec<u32>,
-    pub dirty:Vec<Job<'a>>,
+    pub addresses: Vec<u32>,
+    pub dirty: Vec<Job<'a>>,
 }
 
 pub(crate) struct OutputCache {
-    pool:Pool<Coord,Vec<Identity>>,
-    dimensions:Coord,
-    level:u32,
+    pool: Pool<Coord, Vec<Identity>>,
+    dimensions: Coord,
+    level: u32,
 }
 
 impl Default for OutputCache {
-    fn default()->Self {
-        Self {pool:Pool::new(),dimensions:[0;2],level:0}
+    fn default() -> Self {
+        Self {
+            pool: Pool::new(),
+            dimensions: [0; 2],
+            level: 0,
+        }
     }
 }
 
 impl OutputCache {
-    pub fn update<'a>(&mut self,scene:&'a Scene,capacity:u32)->Update<'a> {
-        if self.dimensions!=scene.size || self.level!=scene.level {
-            self.dimensions=scene.size;
-            self.level=scene.level;
-            self.pool=Pool::new();
+    pub fn update<'a>(&mut self, scene: &'a Scene, capacity: u32) -> Update<'a> {
+        if self.dimensions != scene.size || self.level != scene.level {
+            self.dimensions = scene.size;
+            self.level = scene.level;
+            self.pool = Pool::new();
         }
-        self.pool.reserve(capacity,scene.tiles.iter().map(|s|s.coord));
-        let mut addresses=vec![0;(scene.grid[0]*scene.grid[1]) as usize];
-        let mut dirty=Vec::new();
+        self.pool
+            .reserve(capacity, scene.tiles.iter().map(|s| s.coord));
+        let mut addresses = vec![0; (scene.grid[0] * scene.grid[1]) as usize];
+        let mut dirty = Vec::new();
         for stack in &scene.tiles {
-            let coord=stack.coord;
-            let capture=||stack.leaves.iter().map(|l|l.identity()).collect();
-            let slot=if let Some(entry)=self.pool.entries.get_mut(&coord) {
+            let coord = stack.coord;
+            let capture = || stack.leaves.iter().map(|l| l.identity()).collect();
+            let slot = if let Some(entry) = self.pool.entries.get_mut(&coord) {
                 if !stack.matches(&entry.value) {
-                    entry.value=capture();
-                    dirty.push(Job {stack,slot:entry.slot});
+                    entry.value = capture();
+                    dirty.push(Job {
+                        stack,
+                        slot: entry.slot,
+                    });
                 }
                 entry.slot
             } else {
-                let slot=self.pool.insert(coord,capture());
-                dirty.push(Job {stack,slot});
+                let slot = self.pool.insert(coord, capture());
+                dirty.push(Job { stack, slot });
                 slot
             };
-            addresses[(coord[1]*scene.grid[0]+coord[0]) as usize]=slot+1;
+            addresses[(coord[1] * scene.grid[0] + coord[0]) as usize] = slot + 1;
         }
-        if let Some(at)=scene.focus {
+        if let Some(at) = scene.focus {
             // A clipped or mirrored view is already inverted by the planner.
             // Group near-pointer work into the first resident source batch.
             dirty.sort_by_cached_key(|job| {
-                let [x,y]=job.stack.coord.map(|n|(n*EDGE) as f32);
-                let dx=(at.x-x).abs();
-                let dy=(at.y-y).abs();
-                let nearest_x=if at.x<x {dx}else{(dx-EDGE as f32).max(0.)};
-                let nearest_y=if at.y<y {dy}else{(dy-EDGE as f32).max(0.)};
-                ((nearest_x*nearest_x+nearest_y*nearest_y).to_bits(),job.slot)
+                let [x, y] = job.stack.coord.map(|n| (n * EDGE) as f32);
+                let dx = (at.x - x).abs();
+                let dy = (at.y - y).abs();
+                let nearest_x = if at.x < x {
+                    dx
+                } else {
+                    (dx - EDGE as f32).max(0.)
+                };
+                let nearest_y = if at.y < y {
+                    dy
+                } else {
+                    (dy - EDGE as f32).max(0.)
+                };
+                (
+                    (nearest_x * nearest_x + nearest_y * nearest_y).to_bits(),
+                    job.slot,
+                )
             });
         } else {
-            dirty.sort_unstable_by_key(|j|j.slot);
+            dirty.sort_unstable_by_key(|j| j.slot);
         }
-        Update {addresses,dirty}
+        Update { addresses, dirty }
     }
 }
 
 pub(crate) struct SourceCache {
-    pool:Pool<usize,Weak<Tile>>,
+    pool: Pool<usize, Weak<Tile>>,
 }
 
 impl Default for SourceCache {
-    fn default()->Self {Self {pool:Pool::new()}}
+    fn default() -> Self {
+        Self { pool: Pool::new() }
+    }
 }
 
-fn key(tile:&Arc<Tile>)->usize {Arc::as_ptr(tile) as usize}
+fn key(tile: &Arc<Tile>) -> usize {
+    Arc::as_ptr(tile) as usize
+}
 
 impl SourceCache {
-    pub fn prepare(&mut self,jobs:&[Job<'_>],capacity:u32,mut upload:impl FnMut(u32,&Tile)) {
+    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile)) {
         // Unique allocation keys allow a mask or duplicated layer to point
         // at a resident colour plane without another upload.
-        let mut unique=HashMap::new();
+        let mut unique = HashMap::new();
         for job in jobs {
             for leaf in &job.stack.leaves {
-                if let Some(color)=&leaf.color {unique.insert(key(color),color);}
-                if let Some(mask)=&leaf.mask {unique.insert(key(mask),mask);}
+                if let Some(color) = &leaf.color {
+                    unique.insert(key(color), color);
+                }
+                if let Some(mask) = &leaf.mask {
+                    unique.insert(key(mask), mask);
+                }
             }
         }
-        self.pool.reserve(capacity,unique.keys().copied());
-        for (id,plane) in unique {
+        self.pool.reserve(capacity, unique.keys().copied());
+        for (id, plane) in unique {
             if !self.pool.entries.contains_key(&id) {
-                let slot=self.pool.insert(id,Arc::downgrade(plane));
-                upload(slot,plane);
+                let slot = self.pool.insert(id, Arc::downgrade(plane));
+                upload(slot, plane);
             }
         }
     }
 
-    pub fn slot(&self,tile:&Arc<Tile>)->u32 {
+    pub fn slot(&self, tile: &Arc<Tile>) -> u32 {
         self.pool.entries[&key(tile)].slot
     }
 }
@@ -156,57 +208,62 @@ impl SourceCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Pos2,Rect,pos2};
-    use mousedraw_canvas::{Depth,Document};
+    use egui::{Pos2, Rect, pos2};
+    use mousedraw_canvas::{Depth, Document};
 
-    fn view(d:&Document)->Scene {
-        let bounds=[Pos2::ZERO,pos2(256.,0.),pos2(256.,128.),pos2(0.,128.)];
-        Scene::plan(d,bounds,Rect::EVERYTHING,1.).unwrap().unwrap()
+    fn view(d: &Document) -> Scene {
+        let bounds = [Pos2::ZERO, pos2(256., 0.), pos2(256., 128.), pos2(0., 128.)];
+        Scene::plan(d, bounds, Rect::EVERYTHING, 1.)
+            .unwrap()
+            .unwrap()
     }
 
     #[test]
     fn replacing_a_tile_invalidates_one_output_and_reuses_its_neighbour() {
-        let mut d=Document::new(256,128,Depth::Sixteen).unwrap();
-        for x in [127,128] {
-            d.active_mut().pixels.row_mut(x,0,256)[0]=[1;4];
+        let mut d = Document::new(256, 128, Depth::Sixteen).unwrap();
+        for x in [127, 128] {
+            d.active_mut().pixels.row_mut(x, 0, 256)[0] = [1; 4];
         }
-        let mut output=OutputCache::default();
-        let mut source=SourceCache::default();
-        let mut uploads=0;
+        let mut output = OutputCache::default();
+        let mut source = SourceCache::default();
+        let mut uploads = 0;
         {
-            let scene=view(&d);
-            let first=output.update(&scene,2);
-            assert_eq!(first.dirty.len(),2);
-            source.prepare(&first.dirty,2,|_,_|uploads+=1);
-            assert!(output.update(&scene,2).dirty.is_empty());
+            let scene = view(&d);
+            let first = output.update(&scene, 2);
+            assert_eq!(first.dirty.len(), 2);
+            source.prepare(&first.dirty, 2, |_, _| uploads += 1);
+            assert!(output.update(&scene, 2).dirty.is_empty());
         }
-        d.active_mut().pixels.row_mut(128,0,256)[0]=[2;4];
+        d.active_mut().pixels.row_mut(128, 0, 256)[0] = [2; 4];
         {
-            let scene=view(&d);
-            let update=output.update(&scene,2);
-            assert_eq!(update.dirty.len(),1);
-            assert_eq!(update.dirty[0].stack.coord,[1,0]);
-            source.prepare(&update.dirty,2,|_,_|uploads+=1);
-            assert_eq!(uploads,3);
+            let scene = view(&d);
+            let update = output.update(&scene, 2);
+            assert_eq!(update.dirty.len(), 1);
+            assert_eq!(update.dirty[0].stack.coord, [1, 0]);
+            source.prepare(&update.dirty, 2, |_, _| uploads += 1);
+            assert_eq!(uploads, 3);
         }
-        d.active_mut().opacity=30000;
-        let scene=view(&d);
-        let update=output.update(&scene,2);
-        assert_eq!(update.dirty.len(),2);
+        d.active_mut().opacity = 30000;
+        let scene = view(&d);
+        let update = output.update(&scene, 2);
+        assert_eq!(update.dirty.len(), 2);
         // The two-slot source cache may have evicted either previous source.
-        source.prepare(&update.dirty,2,|_,_|uploads+=1);
-        assert!(uploads<=4);
+        source.prepare(&update.dirty, 2, |_, _| uploads += 1);
+        assert!(uploads <= 4);
     }
 
     #[test]
     fn eviction_protects_every_requested_slot_before_replacing_others() {
-        let mut p=Pool::new();
-        p.reserve(3,[1,2,3].into_iter());
-        for i in 1..=3 {p.insert(i,i);}
-        let keep=p.entries[&1].slot;
-        p.reserve(3,[4,5,1].into_iter());
-        p.insert(4,4);p.insert(5,5);
-        assert_eq!(p.entries[&1].slot,keep);
-        assert_eq!(p.entries.len(),3);
+        let mut p = Pool::new();
+        p.reserve(3, [1, 2, 3].into_iter());
+        for i in 1..=3 {
+            p.insert(i, i);
+        }
+        let keep = p.entries[&1].slot;
+        p.reserve(3, [4, 5, 1].into_iter());
+        p.insert(4, 4);
+        p.insert(5, 5);
+        assert_eq!(p.entries[&1].slot, keep);
+        assert_eq!(p.entries.len(), 3);
     }
 }

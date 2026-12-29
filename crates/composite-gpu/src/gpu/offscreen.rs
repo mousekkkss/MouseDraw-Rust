@@ -2,394 +2,514 @@
 //! the unquantized-to-8-bit integer atlas. No saved projects or presets.
 use super::*;
 use crate::paint;
-use egui::{Context,Pos2,Rect,pos2};
-use mousedraw_canvas::{Blend,Color,Depth,Document,Layer,Tiles,flatten_tile};
+use egui::{Context, Pos2, Rect, pos2};
+use mousedraw_canvas::{Blend, Color, Depth, Document, Layer, Tiles, flatten_tile};
 
-const WIDTH:u32=256;
-const HEIGHT:u32=128;
-const SCREEN_BYTES:u64=(WIDTH*HEIGHT*4) as u64;
-const FORMAT:TextureFormat=TextureFormat::Rgba8Unorm;
-const VIEW:[Pos2;4]=[pos2(0.,0.),pos2(256.,0.),pos2(256.,128.),pos2(0.,128.)];
+const WIDTH: u32 = 256;
+const HEIGHT: u32 = 128;
+const SCREEN_BYTES: u64 = (WIDTH * HEIGHT * 4) as u64;
+const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+const VIEW: [Pos2; 4] = [
+    pos2(0., 0.),
+    pos2(256., 0.),
+    pos2(256., 128.),
+    pos2(0., 128.),
+];
 
 struct Capture {
-    screen:Vec<[u8;4]>,
-    words:Vec<Color>,
-    stats:Stats,
+    screen: Vec<[u8; 4]>,
+    words: Vec<Color>,
+    stats: Stats,
 }
 
 impl Capture {
-    fn at(&self,x:usize,y:usize)->[u8;4] {self.screen[y*WIDTH as usize+x]}
+    fn at(&self, x: usize, y: usize) -> [u8; 4] {
+        self.screen[y * WIDTH as usize + x]
+    }
 }
 
 struct Gpu {
-    ctx:Context,
-    device:Device,
-    queue:Queue,
-    renderer:Renderer,
-    output:Texture,
+    ctx: Context,
+    device: Device,
+    queue: Queue,
+    renderer: Renderer,
+    output: Texture,
 }
 
 impl Gpu {
-    async fn new()->Self {
-        let instance=wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12,
+    async fn new() -> Self {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12,
             ..Default::default()
         });
-        let adapter=instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
             .expect("test requires a Vulkan or DX12 adapter");
-        let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor {
-            label:Some("Layer projection verification"),
-            required_features:wgpu::Features::empty(),
-            required_limits:wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            memory_hints:wgpu::MemoryHints::MemoryUsage,
-        },None).await.unwrap();
-        let mut renderer=Renderer::new(&device,FORMAT,None,1,false);
-        assert!(install(&mut renderer,&device,FORMAT));
-        let output=texture(&device,"Test view",[WIDTH,HEIGHT,1],FORMAT,
-            TextureUsages::RENDER_ATTACHMENT|TextureUsages::COPY_SRC);
-        Self {ctx:Context::default(),device,queue,renderer,output}
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("Layer projection verification"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::downlevel_defaults()
+                        .using_resolution(adapter.limits()),
+                    memory_hints: wgpu::MemoryHints::MemoryUsage,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let mut renderer = Renderer::new(&device, FORMAT, None, 1, false);
+        assert!(install(&mut renderer, &device, FORMAT));
+        let output = texture(
+            &device,
+            "Test view",
+            [WIDTH, HEIGHT, 1],
+            FORMAT,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        );
+        Self {
+            ctx: Context::default(),
+            device,
+            queue,
+            renderer,
+            output,
+        }
     }
 
-    fn draw(&mut self,doc:&Document,corners:[Pos2;4],clip:Rect)->Capture {
-        self.draw_budgeted(doc,corners,clip,u64::MAX,None)
+    fn draw(&mut self, doc: &Document, corners: [Pos2; 4], clip: Rect) -> Capture {
+        self.draw_budgeted(doc, corners, clip, u64::MAX, None)
     }
 
     fn draw_budgeted(
-        &mut self,doc:&Document,corners:[Pos2;4],clip:Rect,budget:u64,focus:Option<Pos2>,
-    )->Capture {
-        let raw=egui::RawInput {
-            screen_rect:Some(Rect::from_min_max(VIEW[0],VIEW[2])),..Default::default()
+        &mut self,
+        doc: &Document,
+        corners: [Pos2; 4],
+        clip: Rect,
+        budget: u64,
+        focus: Option<Pos2>,
+    ) -> Capture {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_max(VIEW[0], VIEW[2])),
+            ..Default::default()
         };
-        let frame=self.ctx.run(raw,|ctx| {
-            let p=ctx.layer_painter(egui::LayerId::background()).with_clip_rect(clip);
-            let ok=if budget==u64::MAX {paint(&p,doc,corners)}
-                else {crate::paint_budgeted(&p,doc,corners,budget,focus)};
+        let frame = self.ctx.run(raw, |ctx| {
+            let p = ctx
+                .layer_painter(egui::LayerId::background())
+                .with_clip_rect(clip);
+            let ok = if budget == u64::MAX {
+                paint(&p, doc, corners)
+            } else {
+                crate::paint_budgeted(&p, doc, corners, budget, focus)
+            };
             assert!(ok);
         });
-        let desc=ScreenDescriptor {
-            size_in_pixels:[WIDTH,HEIGHT],pixels_per_point:frame.pixels_per_point,
+        let desc = ScreenDescriptor {
+            size_in_pixels: [WIDTH, HEIGHT],
+            pixels_per_point: frame.pixels_per_point,
         };
-        let jobs=self.ctx.tessellate(frame.shapes,frame.pixels_per_point);
-        assert_eq!(jobs.iter().filter(|j|matches!(&j.primitive,egui::epaint::Primitive::Callback(_))).count(),1);
-        for (id,change) in frame.textures_delta.set {
-            self.renderer.update_texture(&self.device,&self.queue,id,&change);
+        let jobs = self.ctx.tessellate(frame.shapes, frame.pixels_per_point);
+        assert_eq!(
+            jobs.iter()
+                .filter(|j| matches!(&j.primitive, egui::epaint::Primitive::Callback(_)))
+                .count(),
+            1
+        );
+        for (id, change) in frame.textures_delta.set {
+            self.renderer
+                .update_texture(&self.device, &self.queue, id, &change);
         }
-        let view=self.output.create_view(&Default::default());
-        let read=self.device.create_buffer(&wgpu::BufferDescriptor {
-            label:Some("RGBA8 and two RGBA16 readbacks"),
-            size:SCREEN_BYTES+2*tiles::BYTES as u64,
-            usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation:false,
+        let view = self.output.create_view(&Default::default());
+        let read = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("RGBA8 and two RGBA16 readbacks"),
+            size: SCREEN_BYTES + 2 * tiles::BYTES as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
         });
-        let mut encoder=self.device.create_command_encoder(&Default::default());
-        let before=self.renderer.update_buffers(&self.device,&self.queue,&mut encoder,&jobs,&desc);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let before =
+            self.renderer
+                .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &desc);
         {
-            let pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label:Some("Layer projection readback"),
-                color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                    view:&view,resolve_target:None,
-                    ops:wgpu::Operations {
-                        load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store:wgpu::StoreOp::Store,
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Layer projection readback"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None,
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
             });
-            self.renderer.render(&mut pass.forget_lifetime(),&jobs,&desc);
+            self.renderer
+                .render(&mut pass.forget_lifetime(), &jobs, &desc);
         }
-        let target=|offset,bytes_per_row|wgpu::TexelCopyBufferInfo {
-            buffer:&read,layout:wgpu::TexelCopyBufferLayout {
-                offset,bytes_per_row:Some(bytes_per_row),rows_per_image:Some(HEIGHT),
+        let target = |offset, bytes_per_row| wgpu::TexelCopyBufferInfo {
+            buffer: &read,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(HEIGHT),
             },
         };
-        encoder.copy_texture_to_buffer(self.output.as_image_copy(),target(0,WIDTH*4),self.output.size());
-        let stats=stats(&self.renderer).unwrap();
-        if stats.level==0 {
-            let resident=&self.renderer.callback_resources.get::<State>().unwrap().frames[0];
-            for (i,&slot) in resident.addresses.iter().take(2).enumerate() {
-                if slot==0 {continue;}
-                let [x,y,z]=address(slot-1,EDGE);
-                let mut copy=resident.merged.data.as_image_copy();
-                copy.origin=wgpu::Origin3d {x,y,z};
-                let offset=SCREEN_BYTES+i as u64*tiles::BYTES as u64;
-                encoder.copy_texture_to_buffer(copy,target(offset,EDGE*8),
-                    wgpu::Extent3d {width:EDGE,height:EDGE,depth_or_array_layers:1});
+        encoder.copy_texture_to_buffer(
+            self.output.as_image_copy(),
+            target(0, WIDTH * 4),
+            self.output.size(),
+        );
+        let stats = stats(&self.renderer).unwrap();
+        if stats.level == 0 {
+            let resident = &self
+                .renderer
+                .callback_resources
+                .get::<State>()
+                .unwrap()
+                .frames[0];
+            for (i, &slot) in resident.addresses.iter().take(2).enumerate() {
+                if slot == 0 {
+                    continue;
+                }
+                let [x, y, z] = address(slot - 1, EDGE);
+                let mut copy = resident.merged.data.as_image_copy();
+                copy.origin = wgpu::Origin3d { x, y, z };
+                let offset = SCREEN_BYTES + i as u64 * tiles::BYTES as u64;
+                encoder.copy_texture_to_buffer(
+                    copy,
+                    target(offset, EDGE * 8),
+                    wgpu::Extent3d {
+                        width: EDGE,
+                        height: EDGE,
+                        depth_or_array_layers: 1,
+                    },
+                );
             }
         }
-        self.queue.submit(before.into_iter().chain([encoder.finish()]));
-        let (tx,rx)=std::sync::mpsc::channel();
-        read.slice(..).map_async(wgpu::MapMode::Read,move|result|tx.send(result).unwrap());
+        self.queue
+            .submit(before.into_iter().chain([encoder.finish()]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
         self.device.poll(wgpu::Maintain::Wait);
         rx.recv().unwrap().unwrap();
-        let mapped=read.slice(..).get_mapped_range();
-        let (screen,words)=mapped.split_at(SCREEN_BYTES as usize);
-        Capture {screen:bytemuck::cast_slice(screen).to_vec(),words:bytemuck::cast_slice(words).to_vec(),stats}
+        let mapped = read.slice(..).get_mapped_range();
+        let (screen, words) = mapped.split_at(SCREEN_BYTES as usize);
+        Capture {
+            screen: bytemuck::cast_slice(screen).to_vec(),
+            words: bytemuck::cast_slice(words).to_vec(),
+            stats,
+        }
     }
 }
 
-fn stack()->Document {
-    let mut doc=Document::new(WIDTH,HEIGHT,Depth::Sixteen).unwrap();
-    doc.paper=None;
-    let mut layer=Layer::empty(2,"masked");
-    layer.clip=true;
-    layer.fill_opacity=59837;
-    layer.opacity=48881;
-    layer.mask_default=30415;
-    layer.mask_density=39528;
-    let mut mask=Tiles::default();
+fn stack() -> Document {
+    let mut doc = Document::new(WIDTH, HEIGHT, Depth::Sixteen).unwrap();
+    doc.paper = None;
+    let mut layer = Layer::empty(2, "masked");
+    layer.clip = true;
+    layer.fill_opacity = 59837;
+    layer.opacity = 48881;
+    layer.mask_default = 30415;
+    layer.mask_density = 39528;
+    let mut mask = Tiles::default();
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            let r=(x*191+y*43)%44000+7000;
-            let b=(y*173+x*29)%41000+15000;
-            let a=if (x+y)%17==0 {0} else {34819+(x*7+y*11) as u16};
-            doc.active_mut().pixels.row_mut(x,y,WIDTH)[0]=[r as u16,35001,b as u16,a];
-            layer.pixels.row_mut(x,y,WIDTH)[0]=[19327,53855,13161,54033];
-            if x<EDGE {mask.row_mut(x,y,WIDTH)[0]=[0,0,0,((x*251+y*107)%65536) as u16];}
+            let r = (x * 191 + y * 43) % 44000 + 7000;
+            let b = (y * 173 + x * 29) % 41000 + 15000;
+            let a = if (x + y) % 17 == 0 {
+                0
+            } else {
+                34819 + (x * 7 + y * 11) as u16
+            };
+            doc.active_mut().pixels.row_mut(x, y, WIDTH)[0] = [r as u16, 35001, b as u16, a];
+            layer.pixels.row_mut(x, y, WIDTH)[0] = [19327, 53855, 13161, 54033];
+            if x < EDGE {
+                mask.row_mut(x, y, WIDTH)[0] = [0, 0, 0, ((x * 251 + y * 107) % 65536) as u16];
+            }
         }
     }
-    layer.mask=Some(mask);
+    layer.mask = Some(mask);
     doc.layers.push(layer);
-    doc.active=2;
+    doc.active = 2;
     doc
 }
 
-fn check_words(actual:&Capture,doc:&Document,mode:Blend) {
+fn check_words(actual: &Capture, doc: &Document, mode: Blend) {
     for cx in 0..2 {
-        let expected=flatten_tile(doc,[cx,0],false);
-        let start=cx as usize*tiles::PIXELS;
-        for (i,&reference) in expected.iter().enumerate() {
-            let x=(cx*EDGE) as usize+i%tiles::SIDE;
-            let y=i/tiles::SIDE;
-            let value=actual.words[start+i];
+        let expected = flatten_tile(doc, [cx, 0], false);
+        let start = cx as usize * tiles::PIXELS;
+        for (i, &reference) in expected.iter().enumerate() {
+            let x = (cx * EDGE) as usize + i % tiles::SIDE;
+            let y = i / tiles::SIDE;
+            let value = actual.words[start + i];
             for channel in 0..4 {
-                let tolerance=if mode==Blend::Dissolve {0} else {2};
-                assert!(value[channel].abs_diff(reference[channel])<=tolerance,
-                    "{mode:?} RGBA16({x},{y}) GPU {value:?}, CPU {reference:?}");
+                let tolerance = if mode == Blend::Dissolve { 0 } else { 2 };
+                assert!(
+                    value[channel].abs_diff(reference[channel]) <= tolerance,
+                    "{mode:?} RGBA16({x},{y}) GPU {value:?}, CPU {reference:?}"
+                );
             }
-            let display=actual.at(x,y);
-            let [r,g,b,a]=reference;
-            let visible=[r,g,b,65535].map(|v|(f64::from(v)*f64::from(a)/(65535.*257.)).round() as u8);
+            let display = actual.at(x, y);
+            let [r, g, b, a] = reference;
+            let visible = [r, g, b, 65535]
+                .map(|v| (f64::from(v) * f64::from(a) / (65535. * 257.)).round() as u8);
             for channel in 0..4 {
-                assert!(display[channel].abs_diff(visible[channel])<=1,
-                    "{mode:?} display({x},{y}) GPU {display:?}, CPU {visible:?}");
+                assert!(
+                    display[channel].abs_diff(visible[channel]) <= 1,
+                    "{mode:?} display({x},{y}) GPU {display:?}, CPU {visible:?}"
+                );
             }
         }
     }
 }
 
 #[test]
-#[ignore="requires a Vulkan or DX12 adapter"]
+#[ignore = "requires a Vulkan or DX12 adapter"]
 fn compare_all_modes_masks_and_clipping_before_and_after_display_quantization() {
-    let mut gpu=pollster::block_on(Gpu::new());
-    let mut doc=stack();
-    assert_eq!(Blend::ALL.len(),27);
-    for (index,&mode) in Blend::ALL.iter().enumerate() {
-        doc.active_mut().blend=mode;
-        let frame=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-        check_words(&frame,&doc,mode);
-        assert_eq!(frame.stats.visible_tiles,2);
-        assert_eq!(frame.stats.composited_tiles,2);
-        assert_eq!(frame.stats.uploaded_tiles,if index==0 {5}else{0});
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = stack();
+    assert_eq!(Blend::ALL.len(), 27);
+    for (index, &mode) in Blend::ALL.iter().enumerate() {
+        doc.active_mut().blend = mode;
+        let frame = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        check_words(&frame, &doc, mode);
+        assert_eq!(frame.stats.visible_tiles, 2);
+        assert_eq!(frame.stats.composited_tiles, 2);
+        assert_eq!(frame.stats.uploaded_tiles, if index == 0 { 5 } else { 0 });
     }
-    let same=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    assert_eq!(same.stats.reused_tiles,2);
-    assert_eq!(same.stats.batches,0);
-    assert_eq!(same.stats.upload_bytes,0);
-    doc.active_mut().pixels.row_mut(128,41,WIDTH)[0]=[60000,1,5555,54033];
-    let edit=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    assert_eq!(edit.stats.composited_tiles,1);
-    assert_eq!(edit.stats.upload_bytes,tiles::BYTES as u64);
-    check_words(&edit,&doc,doc.active_layer().blend);
-    doc.active_mut().mask.as_mut().unwrap().row_mut(127,45,WIDTH)[0][3]=65535;
-    let mask=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    assert_eq!(mask.stats.composited_tiles,1);
-    assert_eq!(mask.stats.uploaded_tiles,1);
-    check_words(&mask,&doc,doc.active_layer().blend);
+    let same = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    assert_eq!(same.stats.reused_tiles, 2);
+    assert_eq!(same.stats.batches, 0);
+    assert_eq!(same.stats.upload_bytes, 0);
+    doc.active_mut().pixels.row_mut(128, 41, WIDTH)[0] = [60000, 1, 5555, 54033];
+    let edit = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    assert_eq!(edit.stats.composited_tiles, 1);
+    assert_eq!(edit.stats.upload_bytes, tiles::BYTES as u64);
+    check_words(&edit, &doc, doc.active_layer().blend);
+    doc.active_mut()
+        .mask
+        .as_mut()
+        .unwrap()
+        .row_mut(127, 45, WIDTH)[0][3] = 65535;
+    let mask = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    assert_eq!(mask.stats.composited_tiles, 1);
+    assert_eq!(mask.stats.uploaded_tiles, 1);
+    check_words(&mask, &doc, doc.active_layer().blend);
     trim(&mut gpu.renderer);
     assert!(stats(&gpu.renderer).is_none());
-    let rebuilt=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    assert_eq!(rebuilt.stats.uploaded_tiles,5);
-    assert_eq!(rebuilt.screen,mask.screen);
+    let rebuilt = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    assert_eq!(rebuilt.stats.uploaded_tiles, 5);
+    assert_eq!(rebuilt.screen, mask.screen);
 }
 
 #[test]
-#[ignore="requires a Vulkan or DX12 adapter"]
+#[ignore = "requires a Vulkan or DX12 adapter"]
 fn fractional_edges_resolve_changed_neighbours_and_downsampling_preserves_a_hairline() {
-    let mut gpu=pollster::block_on(Gpu::new());
-    let mut doc=Document::new(WIDTH,HEIGHT,Depth::Sixteen).unwrap();
-    doc.paper=None;
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = Document::new(WIDTH, HEIGHT, Depth::Sixteen).unwrap();
+    doc.paper = None;
     for y in 0..HEIGHT {
-        doc.active_mut().pixels.row_mut(0,y,WIDTH).fill([65535,0,0,65535]);
-        doc.active_mut().pixels.row_mut(128,y,WIDTH).fill([0,0,65535,65535]);
+        doc.active_mut()
+            .pixels
+            .row_mut(0, y, WIDTH)
+            .fill([65535, 0, 0, 65535]);
+        doc.active_mut()
+            .pixels
+            .row_mut(128, y, WIDTH)
+            .fill([0, 0, 65535, 65535]);
     }
-    let shifted=VIEW.map(|p|p+egui::vec2(0.5,0.));
-    let initial=gpu.draw(&doc,shifted,Rect::EVERYTHING);
-    let edge=initial.at(128,40);
-    assert!(edge[0].abs_diff(128)<=1 && edge[2].abs_diff(128)<=1 && edge[3]==255);
-    doc.active_mut().pixels.row_mut(128,40,WIDTH)[0]=[0,65535,0,65535];
-    let changed=gpu.draw(&doc,shifted,Rect::EVERYTHING);
-    assert_eq!(changed.stats.reused_tiles,1);
-    let edge=changed.at(128,40);
-    assert!(edge[0].abs_diff(128)<=1 && edge[1].abs_diff(128)<=1 && edge[2]==0);
+    let shifted = VIEW.map(|p| p + egui::vec2(0.5, 0.));
+    let initial = gpu.draw(&doc, shifted, Rect::EVERYTHING);
+    let edge = initial.at(128, 40);
+    assert!(edge[0].abs_diff(128) <= 1 && edge[2].abs_diff(128) <= 1 && edge[3] == 255);
+    doc.active_mut().pixels.row_mut(128, 40, WIDTH)[0] = [0, 65535, 0, 65535];
+    let changed = gpu.draw(&doc, shifted, Rect::EVERYTHING);
+    assert_eq!(changed.stats.reused_tiles, 1);
+    let edge = changed.at(128, 40);
+    assert!(edge[0].abs_diff(128) <= 1 && edge[1].abs_diff(128) <= 1 && edge[2] == 0);
 
-    let rotated=[pos2(64.,128.),pos2(64.,0.),pos2(128.,0.),pos2(128.,128.)];
-    let clip=Rect::from_min_max(pos2(77.,7.),pos2(120.,125.));
-    let frame=gpu.draw(&doc,rotated,clip);
-    assert_eq!(frame.stats.level,1);
-    assert_eq!(frame.stats.uploaded_tiles,0);
-    assert_eq!(frame.at(90,32),[0,0,255,255]);
-    assert_eq!(frame.at(90,96),[255,0,0,255]);
-    assert_eq!(frame.at(75,32),[0;4]);
-    let mut doc=Document::new(WIDTH,HEIGHT,Depth::Sixteen).unwrap();
-    doc.paper=None;
+    let rotated = [
+        pos2(64., 128.),
+        pos2(64., 0.),
+        pos2(128., 0.),
+        pos2(128., 128.),
+    ];
+    let clip = Rect::from_min_max(pos2(77., 7.), pos2(120., 125.));
+    let frame = gpu.draw(&doc, rotated, clip);
+    assert_eq!(frame.stats.level, 1);
+    assert_eq!(frame.stats.uploaded_tiles, 0);
+    assert_eq!(frame.at(90, 32), [0, 0, 255, 255]);
+    assert_eq!(frame.at(90, 96), [255, 0, 0, 255]);
+    assert_eq!(frame.at(75, 32), [0; 4]);
+    let mut doc = Document::new(WIDTH, HEIGHT, Depth::Sixteen).unwrap();
+    doc.paper = None;
     for y in 0..HEIGHT {
-        doc.active_mut().pixels.row_mut(128,y,WIDTH)[0]=[65535,0,0,65535];
+        doc.active_mut().pixels.row_mut(128, y, WIDTH)[0] = [65535, 0, 0, 65535];
     }
-    let overview=VIEW.map(|p|pos2(p.x*0.25,p.y*0.25));
-    let frame=gpu.draw(&doc,overview,Rect::EVERYTHING);
-    assert_eq!(frame.stats.level,2);
-    assert_eq!(frame.at(32,4),[64,0,0,64]);
-    assert_eq!(frame.at(31,4),[0;4]);
-    assert_eq!(frame.at(33,4),[0;4]);
+    let overview = VIEW.map(|p| pos2(p.x * 0.25, p.y * 0.25));
+    let frame = gpu.draw(&doc, overview, Rect::EVERYTHING);
+    assert_eq!(frame.stats.level, 2);
+    assert_eq!(frame.at(32, 4), [64, 0, 0, 64]);
+    assert_eq!(frame.at(31, 4), [0; 4]);
+    assert_eq!(frame.at(33, 4), [0; 4]);
 }
 
 #[test]
-#[ignore="requires a Vulkan or DX12 adapter"]
+#[ignore = "requires a Vulkan or DX12 adapter"]
 fn atlas_growth_and_streamed_batches_preserve_distant_coordinates() {
-    let mut gpu=pollster::block_on(Gpu::new());
-    let mut doc=Document::new(17*EDGE,EDGE,Depth::Sixteen).unwrap();
-    doc.paper=None;
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = Document::new(17 * EDGE, EDGE, Depth::Sixteen).unwrap();
+    doc.paper = None;
     for tile in 0..17 {
-        let value=(tile+1) as u16*10*257;
+        let value = (tile + 1) as u16 * 10 * 257;
         for y in 0..EDGE {
-            doc.active_mut().pixels.row_mut(tile*EDGE,y,17*EDGE).fill([value,0,0,65535]);
+            doc.active_mut()
+                .pixels
+                .row_mut(tile * EDGE, y, 17 * EDGE)
+                .fill([value, 0, 0, 65535]);
         }
     }
-    let view=[pos2(0.,0.),pos2(136.,0.),pos2(136.,8.),pos2(0.,8.)];
-    let clip=Rect::from_min_max(Pos2::ZERO,pos2(60.,8.));
-    let small=gpu.draw(&doc,view,clip);
-    assert_eq!(small.stats.visible_tiles,8);
-    let full=gpu.draw(&doc,view,Rect::EVERYTHING);
-    assert_eq!(full.stats.visible_tiles,17);
-    assert_eq!(full.stats.reused_tiles,8);
-    assert_eq!(full.stats.uploaded_tiles,9);
-    let mut copy=doc.active_layer().clone();
+    let view = [pos2(0., 0.), pos2(136., 0.), pos2(136., 8.), pos2(0., 8.)];
+    let clip = Rect::from_min_max(Pos2::ZERO, pos2(60., 8.));
+    let small = gpu.draw(&doc, view, clip);
+    assert_eq!(small.stats.visible_tiles, 8);
+    let full = gpu.draw(&doc, view, Rect::EVERYTHING);
+    assert_eq!(full.stats.visible_tiles, 17);
+    assert_eq!(full.stats.reused_tiles, 8);
+    assert_eq!(full.stats.uploaded_tiles, 9);
+    let mut copy = doc.active_layer().clone();
     for i in 0..16 {
-        copy.id=2+i;
+        copy.id = 2 + i;
         doc.layers.push(copy.clone());
     }
-    let many=gpu.draw(&doc,view,Rect::EVERYTHING);
-    assert!(many.stats.batches>1);
-    assert_eq!(many.stats.uploaded_tiles,0);
+    let many = gpu.draw(&doc, view, Rect::EVERYTHING);
+    assert!(many.stats.batches > 1);
+    assert_eq!(many.stats.uploaded_tiles, 0);
     for i in 0..17 {
-        assert_eq!(many.at(8*i+4,4),[(i as u8+1)*10,0,0,255]);
+        assert_eq!(many.at(8 * i + 4, 4), [(i as u8 + 1) * 10, 0, 0, 255]);
     }
     // A smaller budget cannot retain the former atlas. Stream the same
     // image through two input pages, one output page and one scratch page.
-    let limit=BOOKKEEPING+4*PAGE_BYTES;
-    let focused=gpu.draw_budgeted(&doc,view,Rect::EVERYTHING,limit,Some(pos2(131.,4.)));
-    assert!(focused.stats.resident_bytes<=limit);
-    assert_eq!(focused.stats.first_dirty_tile,Some([16,0]));
-    assert_eq!(focused.screen,many.screen);
-    let warm=gpu.draw_budgeted(&doc,view,Rect::EVERYTHING,limit,Some(pos2(35.,2.)));
-    assert_eq!(warm.stats.batches,0);
-    assert_eq!(warm.screen,many.screen);
+    let limit = BOOKKEEPING + 4 * PAGE_BYTES;
+    let focused = gpu.draw_budgeted(&doc, view, Rect::EVERYTHING, limit, Some(pos2(131., 4.)));
+    assert!(focused.stats.resident_bytes <= limit);
+    assert_eq!(focused.stats.first_dirty_tile, Some([16, 0]));
+    assert_eq!(focused.screen, many.screen);
+    let warm = gpu.draw_budgeted(&doc, view, Rect::EVERYTHING, limit, Some(pos2(35., 2.)));
+    assert_eq!(warm.stats.batches, 0);
+    assert_eq!(warm.screen, many.screen);
 }
 
 #[test]
 fn insufficient_budget_falls_back_without_submitting_a_partial_canvas() {
-    let ctx=Context::default();
-    let doc=stack();
-    let small=VIEW.map(|p|pos2(p.x/8.,p.y/8.));
-    let output=ctx.run(egui::RawInput::default(),|ctx| {
-        let p=ctx.layer_painter(egui::LayerId::background());
-        assert!(!crate::paint_budgeted(&p,&doc,VIEW,0,None));
-        let budget=BOOKKEEPING+2*PAGE_BYTES;
-        assert!(!crate::paint_budgeted(&p,&doc,small,budget,None));
-        assert!(crate::paint_budgeted(&p,&doc,VIEW,budget,None));
+    let ctx = Context::default();
+    let doc = stack();
+    let small = VIEW.map(|p| pos2(p.x / 8., p.y / 8.));
+    let output = ctx.run(egui::RawInput::default(), |ctx| {
+        let p = ctx.layer_painter(egui::LayerId::background());
+        assert!(!crate::paint_budgeted(&p, &doc, VIEW, 0, None));
+        let budget = BOOKKEEPING + 2 * PAGE_BYTES;
+        assert!(!crate::paint_budgeted(&p, &doc, small, budget, None));
+        assert!(crate::paint_budgeted(&p, &doc, VIEW, budget, None));
     });
-    assert_eq!(output.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Callback(_))).count(),1);
+    assert_eq!(
+        output
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Callback(_)))
+            .count(),
+        1
+    );
 }
 
-fn check_half(native:&Capture,overview:&Capture,x:usize,y:usize) {
-    let reduced=overview.at(x,y);
+fn check_half(native: &Capture, overview: &Capture, x: usize, y: usize) {
+    let reduced = overview.at(x, y);
     for c in 0..4 {
-        let sum:u16=[(0,0),(1,0),(0,1),(1,1)].into_iter()
-            .map(|(dx,dy)|u16::from(native.at(x*2+dx,y*2+dy)[c])).sum();
-        assert!(reduced[c].abs_diff(((sum+2)/4) as u8)<=1);
+        let sum: u16 = [(0, 0), (1, 0), (0, 1), (1, 1)]
+            .into_iter()
+            .map(|(dx, dy)| u16::from(native.at(x * 2 + dx, y * 2 + dy)[c]))
+            .sum();
+        assert!(reduced[c].abs_diff(((sum + 2) / 4) as u8) <= 1);
     }
 }
 
 #[test]
-#[ignore="requires a Vulkan or DX12 adapter"]
+#[ignore = "requires a Vulkan or DX12 adapter"]
 fn nested_groups_isolation_pass_through_and_clip_mattes_follow_the_cpu() {
-    let mut gpu=pollster::block_on(Gpu::new());
-    let mut doc=stack();
-    doc.active_mut().parent=Some(4);
-    doc.active_mut().clip=false;
-    doc.active_mut().blend=Blend::Multiply;
-    let mut outer=Layer::empty(3,"outer");
-    outer.group=true;
-    outer.passthrough=true;
-    let mut inner=outer.clone();
-    inner.id=4;
-    inner.parent=Some(3);
-    let mut child=doc.layers[0].clone();
-    child.id=5;
-    child.parent=Some(4);
-    child.clip=true;
-    child.fill_opacity=42500;
-    child.blend=Blend::Screen;
-    doc.layers.extend([outer,inner,child]);
-    let direct=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    check_words(&direct,&doc,Blend::Normal);
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = stack();
+    doc.active_mut().parent = Some(4);
+    doc.active_mut().clip = false;
+    doc.active_mut().blend = Blend::Multiply;
+    let mut outer = Layer::empty(3, "outer");
+    outer.group = true;
+    outer.passthrough = true;
+    let mut inner = outer.clone();
+    inner.id = 4;
+    inner.parent = Some(3);
+    let mut child = doc.layers[0].clone();
+    child.id = 5;
+    child.parent = Some(4);
+    child.clip = true;
+    child.fill_opacity = 42500;
+    child.blend = Blend::Screen;
+    doc.layers.extend([outer, inner, child]);
+    let direct = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&direct, &doc, Blend::Normal);
 
     // The same textures participate in a masked isolated subgroup,
     // an inherited backdrop with partial opacity, and a clip inside.
-    doc.layers[2].opacity=45812;
-    doc.layers[3].passthrough=false;
-    doc.layers[3].blend=Blend::Overlay;
-    doc.layers[3].mask=doc.layers[1].mask.clone();
-    doc.layers[3].mask_default=52473;
-    doc.layers[3].mask_density=53324;
-    let isolated=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    check_words(&isolated,&doc,Blend::Normal);
-    assert_eq!(isolated.stats.uploaded_tiles,0);
-    assert_ne!(direct.screen,isolated.screen);
-    doc.layers[3].mask.as_mut().unwrap().row_mut(121,30,WIDTH)[0][3]=257;
-    let edit=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    check_words(&edit,&doc,Blend::Normal);
-    assert_eq!(edit.stats.composited_tiles,1);
-    assert_eq!(edit.stats.uploaded_tiles,1);
+    doc.layers[2].opacity = 45812;
+    doc.layers[3].passthrough = false;
+    doc.layers[3].blend = Blend::Overlay;
+    doc.layers[3].mask = doc.layers[1].mask.clone();
+    doc.layers[3].mask_default = 52473;
+    doc.layers[3].mask_density = 53324;
+    let isolated = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&isolated, &doc, Blend::Normal);
+    assert_eq!(isolated.stats.uploaded_tiles, 0);
+    assert_ne!(direct.screen, isolated.screen);
+    doc.layers[3].mask.as_mut().unwrap().row_mut(121, 30, WIDTH)[0][3] = 257;
+    let edit = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&edit, &doc, Blend::Normal);
+    assert_eq!(edit.stats.composited_tiles, 1);
+    assert_eq!(edit.stats.uploaded_tiles, 1);
 
     // A clipped sibling must see only the group's isolated alpha.
-    let mut sibling=doc.layers[1].clone();
-    sibling.id=6;
-    sibling.parent=None;
-    sibling.mask=None;
-    sibling.clip=true;
-    sibling.blend=Blend::Normal;
+    let mut sibling = doc.layers[1].clone();
+    sibling.id = 6;
+    sibling.parent = None;
+    sibling.mask = None;
+    sibling.clip = true;
+    sibling.blend = Blend::Normal;
     doc.layers.push(sibling);
-    let clipped=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    check_words(&clipped,&doc,Blend::Normal);
-    let half=VIEW.map(|p|pos2(p.x*0.5,p.y*0.5));
-    let overview=gpu.draw(&doc,half,Rect::EVERYTHING);
-    assert_eq!(overview.stats.level,1);
-    for x in [15,63,64,110] {check_half(&clipped,&overview,x,42);}
+    let clipped = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&clipped, &doc, Blend::Normal);
+    let half = VIEW.map(|p| pos2(p.x * 0.5, p.y * 0.5));
+    let overview = gpu.draw(&doc, half, Rect::EVERYTHING);
+    assert_eq!(overview.stats.level, 1);
+    for x in [15, 63, 64, 110] {
+        check_half(&clipped, &overview, x, 42);
+    }
     // When the group is itself clipped, its sibling keeps the same
     // original root base. Switching group semantics invalidates both tiles.
-    doc.layers[2].clip=true;
-    let grouped_clip=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    check_words(&grouped_clip,&doc,Blend::Normal);
-    assert_ne!(grouped_clip.screen,clipped.screen);
+    doc.layers[2].clip = true;
+    let grouped_clip = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&grouped_clip, &doc, Blend::Normal);
+    assert_ne!(grouped_clip.screen, clipped.screen);
 
     // Only the left tile retains a group. The right tile's clipped
     // inner child has no base and must never inherit the root layer.
-    doc.layers[1].pixels.set([1,0],None);
-    let sparse=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
-    check_words(&sparse,&doc,Blend::Normal);
-    assert_eq!(sparse.stats.composited_tiles,1);
-    let half_sparse=gpu.draw(&doc,half,Rect::EVERYTHING);
-    assert_eq!(half_sparse.stats.composited_tiles,2);
-    for x in [30,90] {check_half(&sparse,&half_sparse,x,17);}
+    doc.layers[1].pixels.set([1, 0], None);
+    let sparse = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&sparse, &doc, Blend::Normal);
+    assert_eq!(sparse.stats.composited_tiles, 1);
+    let half_sparse = gpu.draw(&doc, half, Rect::EVERYTHING);
+    assert_eq!(half_sparse.stats.composited_tiles, 2);
+    for x in [30, 90] {
+        check_half(&sparse, &half_sparse, x, 17);
+    }
 }

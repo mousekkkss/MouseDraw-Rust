@@ -217,6 +217,8 @@ fn writer_round_trip_keeps_group_order_links_masks_paper_and_live_selection() {
     assert_eq!(l.pixels.pixel(256,128),[1,0xbaff,0x1000,0]);
     let g = new.layer(202).unwrap();
     assert!(g.group && g.passthrough && !g.expanded);
+    assert_eq!(g.mask_default,65535);
+    assert!(g.mask.as_ref().unwrap().is_empty());
     assert_eq!(g.mask_weight(111,0),65535);
     let s = new.selection.unwrap();
     assert_eq!(s.value(2,4),65535);
@@ -240,7 +242,8 @@ fn extended() -> Vec<u8> {
         "assets":[{"size":image.len(),"parts":[1,2]}, {"size":5,"parts":[0]}],
         "extra":{"future":{"key":[42,"a"]}}, "futureRoot":true
     });
-    fixture(root,&[&[0];9],&[vec![0,2,3,4,5], image[..10].to_vec(), image[10..].to_vec()], &[])
+    let plane: &[u32] = &[0];
+    fixture(root,&[plane;9],&[vec![0,2,3,4,5], image[..10].to_vec(), image[10..].to_vec()], &[])
 }
 
 #[test]
@@ -354,4 +357,154 @@ fn low_budget_large_canvas_wrong_precision_and_existing_path_fail_safely() {
     assert!(write(&new,&huge,&[],&ctx).is_err());
     assert!(!new.exists());
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(),1);
+}
+
+#[test]
+fn gradient_spanning_partial_legacy_blocks_deduplicates_unchanged_layers() {
+    let mut doc = Document::new(255,257,Depth::Sixteen).unwrap();
+    doc.paper = None;
+    for y in 0..257 {
+        for x in [0,128] {
+            let row = doc.active_mut().pixels.row_mut(x,y,255);
+            for (n,c) in row.iter_mut().enumerate() {
+                let u = x + n as u32;
+                *c = [
+                    (u * 251 + y) as u16,
+                    (y * 223 + u) as u16,
+                    (u * y) as u16,
+                    if (u+y).is_multiple_of(13) { 0 } else { 65535 }
+                ];
+            }
+        }
+    }
+    let mut copy = doc.active_layer().clone();
+    copy.id = 2;
+    doc.layers.push(copy);
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("gradient.mds");
+    write(&path,&doc,&png(),&Context::standalone()).unwrap();
+    let data = fs::read(&path).unwrap();
+    assert!(u32_at(&data,24) <= 4);
+    let restored = load(&path);
+    assert!(std::sync::Arc::ptr_eq(
+        restored.layers[0].pixels.tile([0,0]).unwrap(),
+        restored.layers[1].pixels.tile([0,0]).unwrap()
+    ));
+    for y in 0..257 {
+        for x in [0,128] {
+            assert_eq!(restored.active_layer().pixels.row(x,y,255), doc.active_layer().pixels.row(x,y,255));
+        }
+    }
+}
+
+#[test]
+fn wrapped_mask_default_preserves_an_explicit_all_zero_hole() {
+    let mut doc = Document::new(256,3,Depth::Sixteen).unwrap();
+    doc.paper = None;
+    doc.edit_mask = true;
+    doc.active_mut().mask_default = u16::MAX;
+    let mut mask = Tiles::default();
+    mask.set([0,0],Some(std::sync::Arc::new(mousedraw_canvas::Tile::default())));
+    doc.active_mut().mask = Some(mask);
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("mask.mds");
+    write(&path,&doc,&png(),&Context::standalone()).unwrap();
+    let restored = load(&path);
+    let l = restored.active_layer();
+    assert_eq!(l.mask_default,u16::MAX);
+    assert_eq!(l.mask_weight(0,0),0);
+    assert_eq!(l.mask_weight(127,2),0);
+    assert_eq!(l.mask_weight(128,2),u16::MAX);
+    assert_eq!(l.mask.as_ref().unwrap().len(),1);
+}
+
+#[test]
+fn margin_geometry_asset_accounting_and_nested_dimensions_are_strict() {
+    let mut meta = base();
+    meta["assets"] = json!([{"size":5,"parts":[0]}]);
+    let color = vec![0,50,0,70,0];
+    let archive = |root: &Value| fixture(root.clone(),&[&[0]],std::slice::from_ref(&color),&[]);
+    assert!(open(&archive(&meta),false).is_err());
+    meta["margins"] = json!({"0":[{"x":0,"y":0,"w":1,"h":1,"attachment":0}]});
+    assert!(open(&archive(&meta),true).is_err());
+    meta["margins"]["0"][0]["x"] = json!(-1);
+    assert!(open(&archive(&meta),false).is_ok());
+    meta["assets"][0]["size"] = json!(6);
+    assert!(open(&archive(&meta),false).is_err());
+
+    let nested = archive(&base());
+    let mut wrapper = base();
+    wrapper["assets"] = json!([{"size":nested.len(),"parts":[1]}]);
+    wrapper["cropSource"] = json!({"data":0,"width":1,"height":1});
+    let chunks = [color,nested];
+    assert!(open(&fixture(wrapper.clone(),&[&[0]],&chunks,&[]),false).is_ok());
+    wrapper["cropSource"]["width"] = json!(2);
+    assert!(open(&fixture(wrapper,&[&[0]],&chunks,&[]),false).is_err());
+}
+
+#[test]
+fn cover_inspection_never_claims_payload_integrity() {
+    let mut bytes = fixture(base(),&[&[0]],&[vec![0,1,2,3,4]],&png());
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("cover.mds");
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path,&bytes).unwrap();
+    assert_eq!(preview(&path).unwrap(), png());
+    assert!(open(&bytes,false).is_err());
+    bytes[12] ^= 1;
+    fs::write(&path,&bytes).unwrap();
+    assert!(preview(&path).is_err());
+}
+
+#[test]
+fn discontinuous_folder_runs_preserve_bottom_to_top_order() {
+    let mut root = base();
+    root["layers"] = json!([
+        {"id":"a","name":"A","group":"folder","image":0},
+        {"id":"b","name":"B","image":1},
+        {"id":"c","name":"C","group":"folder","image":2}
+    ]);
+    root["groups"] = json!([{"id":"folder","name":"F"}]);
+    let data = fixture(root,&[&[0],&[0],&[0]],&[vec![0,0,0,0,0]],&[]);
+    let imported = open(&data,false).unwrap();
+    assert!(imported.warnings.iter().any(|s|s.contains("不连续")));
+    let names: Vec<_> = imported.doc.layers.iter().map(|l|l.name.as_str()).collect();
+    assert_eq!(names,["A","F","B","C","F"]);
+    assert_ne!(imported.doc.layers[0].parent, imported.doc.layers[3].parent);
+}
+
+#[test]
+fn missing_extension_or_nonlegacy_metadata_never_silently_disappears() {
+    let mut doc = open(&extended(),false).unwrap().doc;
+    doc.planes.clear();
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("incomplete.mds");
+    let ctx = Context::standalone();
+    assert!(write(&path,&doc,&[],&ctx).is_err());
+    let mut other = Document::new(1,1,Depth::Eight).unwrap();
+    other.metadata.insert("other.format".into(), "{}".into());
+    assert!(write(&path,&other,&[],&ctx).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn cancellation_before_export_leaves_the_folder_empty() {
+    use mousedraw_workset::{Priority, Scheduler};
+    use std::sync::mpsc::channel;
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("cancelled.mds");
+    let pool = Scheduler::new(1,2,16 << 20).unwrap();
+    let (started,ready) = channel();
+    let (resume,wait) = channel();
+    let ticket = pool.submit(Priority::Save, 1 << 20, move |ctx| {
+        started.send(()).unwrap();
+        wait.recv().unwrap();
+        let doc = Document::new(3,2,Depth::Eight)?;
+        write(&path,&doc,&[],ctx)
+    }).unwrap();
+    ready.recv().unwrap();
+    ticket.cancel();
+    resume.send(()).unwrap();
+    assert!(ticket.join().is_err());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(),0);
 }

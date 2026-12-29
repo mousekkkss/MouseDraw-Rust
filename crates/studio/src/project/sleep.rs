@@ -1,192 +1,331 @@
 //! Inactive projects keep independent undo stacks and views. Refuse to
 //! evict any active data until a verified archive is available.
 use super::*;
-use mousedraw_canvas::{Suspended,HistoryId};
-use mousedraw_workset::{FrozenDocument,Spool};
+use mousedraw_canvas::{HistoryId, Suspended};
+use mousedraw_workset::{FrozenDocument, Spool};
 use std::mem;
 
-pub(super) enum Body{
+pub(super) enum Body {
     Live(Box<Editor>),
-    OnDisk(Box<Suspended>,FrozenDocument),
+    OnDisk(Box<Suspended>, FrozenDocument),
     Moving,
 }
-impl Body{
-    pub(super) fn editor_mut(&mut self)->Option<&mut Editor>{
-        match self{Body::Live(e)=>Some(e),_=>None}
+impl Body {
+    pub(super) fn editor_mut(&mut self) -> Option<&mut Editor> {
+        match self {
+            Body::Live(e) => Some(e),
+            _ => None,
+        }
     }
 }
 struct Freeze {
-    id:Option<HistoryId>,root:PathBuf,
-    task:Ticket<(Spool,FrozenDocument)>,
+    id: Option<HistoryId>,
+    root: PathBuf,
+    task: Ticket<(Spool, FrozenDocument)>,
 }
-pub struct Tab{
-    pub file:Project,
-    pub(super) body:Body,
-    pub view:View,
-    cold:ColdHistory,
-    pub parked_at:f64,
-    pending:Option<Freeze>,
-    reading:Option<Ticket<Document>>,
-    retry:f64,
-    pub force:bool,
+pub struct Tab {
+    pub file: Project,
+    pub(super) body: Body,
+    pub view: View,
+    cold: ColdHistory,
+    pub parked_at: f64,
+    pending: Option<Freeze>,
+    reading: Option<Ticket<Document>>,
+    retry: f64,
+    pub force: bool,
 }
-impl Tab{
-    pub fn dirty(&self)->bool{matches!(&self.body,Body::Live(e) if e.unsaved())}
-    pub fn busy(&self)->bool{self.pending.is_some()||self.reading.is_some()}
-    pub fn resident(&self)->bool{matches!(self.body,Body::Live(_))}
-    pub fn bytes(&self)->usize{
-        match &self.body{
-            Body::Live(e)=>e.doc().stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES).saturating_add(e.history_bytes()),
-            Body::OnDisk(_,archive)=>archive.disk_bytes() as usize,
-            _=>0,
+impl Tab {
+    pub fn dirty(&self) -> bool {
+        matches!(&self.body,Body::Live(e) if e.unsaved())
+    }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some() || self.reading.is_some()
+    }
+    pub fn resident(&self) -> bool {
+        matches!(self.body, Body::Live(_))
+    }
+    pub fn bytes(&self) -> usize {
+        match &self.body {
+            Body::Live(e) => e
+                .doc()
+                .stored_tiles()
+                .saturating_mul(mousedraw_canvas::tiles::BYTES)
+                .saturating_add(e.history_bytes()),
+            Body::OnDisk(_, archive) => archive.disk_bytes() as usize,
+            _ => 0,
         }
     }
-    pub fn discard(&mut self){
-        if let Some(e)=self.body.editor_mut(){
-            e.saved_revision(e.revision());self.file.io.discard=true;
+    pub fn discard(&mut self) {
+        if let Some(e) = self.body.editor_mut() {
+            e.saved_revision(e.revision());
+            self.file.io.discard = true;
         }
     }
-    fn hydrate(&mut self,pool:&Scheduler,budget:usize)->Result<bool,String>{
-        self.pending=None;
-        match &self.body{
-            Body::Live(_)=>return Ok(true),
-            Body::Moving=>return Ok(false),
-            Body::OnDisk(_,archive)=>{
-                if self.reading.is_none(){
-                    let bytes=archive.raw_bytes().saturating_add(1<<20);
-                    if bytes>budget{return Err("此工程超过工作内存上限，请先在性能设置中调高上限".into());}
-                    let archive=archive.clone();
-                    self.reading=Some(pool.submit(Priority::Interactive,bytes,move|ctx|archive.thaw_with_limit(ctx,budget))?);
+    fn hydrate(&mut self, pool: &Scheduler, budget: usize) -> Result<bool, String> {
+        self.pending = None;
+        match &self.body {
+            Body::Live(_) => return Ok(true),
+            Body::Moving => return Ok(false),
+            Body::OnDisk(_, archive) => {
+                if self.reading.is_none() {
+                    let bytes = archive.raw_bytes().saturating_add(1 << 20);
+                    if bytes > budget {
+                        return Err("此工程超过工作内存上限，请先在性能设置中调高上限".into());
+                    }
+                    let archive = archive.clone();
+                    self.reading = Some(pool.submit(Priority::Interactive, bytes, move |ctx| {
+                        archive.thaw_with_limit(ctx, budget)
+                    })?);
                 }
             }
         }
-        if let Some(ticket)=self.reading.as_mut()&&let Some(result)=ticket.try_take(){
-            self.reading=None;
-            let doc=result?;
-            if let Body::OnDisk(shell,_)=mem::replace(&mut self.body,Body::Moving){
-                self.body=Body::Live(Box::new(shell.resume(doc)));
+        if let Some(ticket) = self.reading.as_mut()
+            && let Some(result) = ticket.try_take()
+        {
+            self.reading = None;
+            let doc = result?;
+            if let Body::OnDisk(shell, _) = mem::replace(&mut self.body, Body::Moving) {
+                self.body = Body::Live(Box::new(shell.resume(doc)));
                 return Ok(true);
             }
         }
         Ok(false)
     }
-    fn freeze(&mut self,pool:&Scheduler,root:PathBuf,disk:Option<Spool>,limit:u64,urgent:bool)->Result<(),String>{
-        let Some(editor)=self.body.editor_mut() else{return Ok(())};
-        let (id,doc)=match editor.cold_candidate(0){
-            Some((key,doc))=>(Some(key),doc),
-            None=>(None,editor.snapshot().1),
+    fn freeze(
+        &mut self,
+        pool: &Scheduler,
+        root: PathBuf,
+        disk: Option<Spool>,
+        limit: u64,
+        urgent: bool,
+    ) -> Result<(), String> {
+        let Some(editor) = self.body.editor_mut() else {
+            return Ok(());
         };
-        let path=root.clone();
-        let task=pool.submit(if urgent{Priority::Background}else{Priority::Idle},2<<20,move|ctx|{
-            let spool=match disk{Some(v)=>v,None=>Spool::new(path,limit)?};
-            let snap=spool.freeze(&doc,ctx)?;
-            Ok((spool,snap))
-        })?;
-        self.pending=Some(Freeze{id,root,task});Ok(())
+        let (id, doc) = match editor.cold_candidate(0) {
+            Some((key, doc)) => (Some(key), doc),
+            None => (None, editor.snapshot().1),
+        };
+        let path = root.clone();
+        let task = pool.submit(
+            if urgent {
+                Priority::Background
+            } else {
+                Priority::Idle
+            },
+            2 << 20,
+            move |ctx| {
+                let spool = match disk {
+                    Some(v) => v,
+                    None => Spool::new(path, limit)?,
+                };
+                let snap = spool.freeze(&doc, ctx)?;
+                Ok((spool, snap))
+            },
+        )?;
+        self.pending = Some(Freeze { id, root, task });
+        Ok(())
     }
-    fn accept(&mut self)->Result<Option<(PathBuf,Spool)>,String>{
-        let Some(job)=&mut self.pending else{return Ok(None);};
-        let Some(result)=job.task.try_take() else{return Ok(None);};
-        let job=self.pending.take().unwrap();
-        let (spool,snapshot)=result?;
-        if let Some(key)=job.id {
-            if let Some(editor)=self.body.editor_mut(){self.cold.accept(editor,key,snapshot);}
-        }else if self.body.editor_mut().is_some_and(|e|e.suspendable()&&!e.unsaved())
-            && let Body::Live(editor)=mem::replace(&mut self.body,Body::Moving){
-            self.body=match editor.suspend(){
-                Ok(state)=>Body::OnDisk(Box::new(state),snapshot),
-                Err(e)=>Body::Live(Box::new(e)),
+    fn accept(&mut self) -> Result<Option<(PathBuf, Spool)>, String> {
+        let Some(job) = &mut self.pending else {
+            return Ok(None);
+        };
+        let Some(result) = job.task.try_take() else {
+            return Ok(None);
+        };
+        let job = self.pending.take().unwrap();
+        let (spool, snapshot) = result?;
+        if let Some(key) = job.id {
+            if let Some(editor) = self.body.editor_mut() {
+                self.cold.accept(editor, key, snapshot);
+            }
+        } else if self
+            .body
+            .editor_mut()
+            .is_some_and(|e| e.suspendable() && !e.unsaved())
+            && let Body::Live(editor) = mem::replace(&mut self.body, Body::Moving)
+        {
+            self.body = match editor.suspend() {
+                Ok(state) => Body::OnDisk(Box::new(state), snapshot),
+                Err(e) => Body::Live(Box::new(e)),
             };
-            self.force=false;
+            self.force = false;
         }
-        Ok(Some((job.root,spool)))
+        Ok(Some((job.root, spool)))
     }
 }
 
-impl Desk{
-    pub fn choose_tab(&mut self,key:u64){
-        if key==self.projects.current.key{self.projects.activate=None;return;}
-        if !self.projects.tabs.iter().any(|t|t.file.key==key){return;}
-        for t in &mut self.projects.tabs{
-            if t.file.key!=key{t.reading=None;}
+impl Desk {
+    pub fn choose_tab(&mut self, key: u64) {
+        if key == self.projects.current.key {
+            self.projects.activate = None;
+            return;
         }
-        self.projects.activate=Some(key);
+        if !self.projects.tabs.iter().any(|t| t.file.key == key) {
+            return;
+        }
+        for t in &mut self.projects.tabs {
+            if t.file.key != key {
+                t.reading = None;
+            }
+        }
+        self.projects.activate = Some(key);
         self.context.request_repaint();
     }
-    pub fn next_project(&mut self,reverse:bool){
-        if let Some(tab)=if reverse{self.projects.tabs.last()}else{self.projects.tabs.first()}{
+    pub fn next_project(&mut self, reverse: bool) {
+        if let Some(tab) = if reverse {
+            self.projects.tabs.last()
+        } else {
+            self.projects.tabs.first()
+        } {
             self.choose_tab(tab.file.key);
         }
     }
-    pub(super) fn activate_editor(&mut self,file:Project,editor:Editor,bank:ColdHistory,view:Option<View>){
+    pub(super) fn activate_editor(
+        &mut self,
+        file: Project,
+        editor: Editor,
+        bank: ColdHistory,
+        view: Option<View>,
+    ) {
         self.resources.cold.pause();
-        let view=view.unwrap_or_else(||View::new(editor.doc().dimensions()));
-        let previous=mem::replace(&mut self.projects.current,file);
-        let old=mem::replace(&mut self.editor,editor);
-        let cold=mem::replace(&mut self.resources.cold,bank);
-        let old_view=mem::replace(&mut self.view,view);
-        if !(self.projects.blank&&old.revision()==0&&!old.unsaved()&&!previous.io.busy()&&previous.path.is_none()){
-            self.projects.tabs.push(Tab{file:previous,body:Body::Live(Box::new(old)),view:old_view,cold,
-                parked_at:self.now,pending:None,reading:None,retry:0.,force:false});
+        let view = view.unwrap_or_else(|| View::new(editor.doc().dimensions()));
+        let previous = mem::replace(&mut self.projects.current, file);
+        let old = mem::replace(&mut self.editor, editor);
+        let cold = mem::replace(&mut self.resources.cold, bank);
+        let old_view = mem::replace(&mut self.view, view);
+        if !(self.projects.blank
+            && old.revision() == 0
+            && !old.unsaved()
+            && !previous.io.busy()
+            && previous.path.is_none())
+        {
+            self.projects.tabs.push(Tab {
+                file: previous,
+                body: Body::Live(Box::new(old)),
+                view: old_view,
+                cold,
+                parked_at: self.now,
+                pending: None,
+                reading: None,
+                retry: 0.,
+                force: false,
+            });
         }
-        self.projects.blank=false;
-        self.projects.activate=None;
+        self.projects.blank = false;
+        self.projects.activate = None;
         self.reset_for_project();
     }
-    pub(super) fn remove_active(&mut self){
-        let file=Project::blank(&self.projects.root,&self.projects.store);
-        let doc=Document::new(1920,1080,mousedraw_canvas::Depth::Sixteen).unwrap();
-        let view=View::new(doc.dimensions());
-        let old=mem::replace(&mut self.resources.cold,ColdHistory::default());
-        let editor=mem::replace(&mut self.editor,Editor::new(doc));
-        if let Ok(pool)=self.resources.queue() && let Ok(t)=pool.submit(Priority::Background,1,move |_|{drop((old,editor));Ok(())}){t.detach();}
-        self.view=view;self.projects.current=file;self.projects.blank=true;self.reset_for_project();
-        if let Some(last)=self.projects.tabs.last(){self.choose_tab(last.file.key);}
+    pub(super) fn remove_active(&mut self) {
+        let file = Project::blank(&self.projects.root, &self.projects.store);
+        let doc = Document::new(1920, 1080, mousedraw_canvas::Depth::Sixteen).unwrap();
+        let view = View::new(doc.dimensions());
+        let old = mem::replace(&mut self.resources.cold, ColdHistory::default());
+        let editor = mem::replace(&mut self.editor, Editor::new(doc));
+        if let Ok(pool) = self.resources.queue()
+            && let Ok(t) = pool.submit(Priority::Background, 1, move |_| {
+                drop((old, editor));
+                Ok(())
+            })
+        {
+            t.detach();
+        }
+        self.view = view;
+        self.projects.current = file;
+        self.projects.blank = true;
+        self.reset_for_project();
+        if let Some(last) = self.projects.tabs.last() {
+            self.choose_tab(last.file.key);
+        }
     }
-    pub(super) fn tick_hibernation(&mut self,pool:&Scheduler){
-        let low=self.low_memory();
-        let busy=self.paint.busy()||self.input.contact.is_some()||self.editor.drawing()||self.close;
-        if !busy && let Some(id)=self.projects.activate {
-            let Some(i)=self.projects.tabs.iter().position(|t|t.file.key==id)else{self.projects.activate=None;return;};
-            match self.projects.tabs[i].hydrate(pool,self.resources.limits.bytes()){
-                Ok(true)=>{
-                    let tab=self.projects.tabs.remove(i);
-                    if let Body::Live(editor)=tab.body{
-                        self.activate_editor(tab.file,*editor,tab.cold,Some(tab.view));
+    pub(super) fn tick_hibernation(&mut self, pool: &Scheduler) {
+        let low = self.low_memory();
+        let busy = self.paint.busy()
+            || self.input.contact.is_some()
+            || self.editor.drawing()
+            || self.close;
+        if !busy && let Some(id) = self.projects.activate {
+            let Some(i) = self.projects.tabs.iter().position(|t| t.file.key == id) else {
+                self.projects.activate = None;
+                return;
+            };
+            match self.projects.tabs[i].hydrate(pool, self.resources.limits.bytes()) {
+                Ok(true) => {
+                    let tab = self.projects.tabs.remove(i);
+                    if let Body::Live(editor) = tab.body {
+                        self.activate_editor(tab.file, *editor, tab.cold, Some(tab.view));
                         self.message.clear();
                     }
                 }
-                Ok(false)=>{self.message="正在唤醒休眠工程…".into();}
-                Err(e)=>{self.message=e;self.projects.activate=None;}
+                Ok(false) => {
+                    self.message = "正在唤醒休眠工程…".into();
+                }
+                Err(e) => {
+                    self.message = e;
+                    self.projects.activate = None;
+                }
             }
             return;
         }
-        let r=&mut self.resources;
-        let p=&mut self.projects;
-        for tab in &mut p.tabs{
-            if tab.pending.is_some(){
-                match tab.accept(){
-                    Ok(Some((root,spool)))=>{
-                        if r.limits.root(&self.data).ok().as_ref()==Some(&root){
-                            spool.set_limit(u64::from(r.limits.scratch)<<20);
-                            r.spool=Some((root,spool));
+        let r = &mut self.resources;
+        let p = &mut self.projects;
+        for tab in &mut p.tabs {
+            if tab.pending.is_some() {
+                match tab.accept() {
+                    Ok(Some((root, spool))) => {
+                        if r.limits.root(&self.data).ok().as_ref() == Some(&root) {
+                            spool.set_limit(u64::from(r.limits.scratch) << 20);
+                            r.spool = Some((root, spool));
                         }
                     }
-                    Err(e)=>{tab.force=false;tab.retry=self.now+60.;r.warning=e.clone();self.message=e;}
-                    _=>{}
+                    Err(e) => {
+                        tab.force = false;
+                        tab.retry = self.now + 60.;
+                        r.warning = e.clone();
+                        self.message = e;
+                    }
+                    _ => {}
                 }
                 return;
             }
         }
-        if busy||!self.data.is_absolute()||r.limits.scratch==0||r.cold.busy()||p.leaving.is_some(){return;}
-        let Some(tab)=p.tabs.iter_mut().find(|t| t.resident() && !t.dirty() && !t.file.io.busy()
-            && !t.busy() && self.now>=t.retry
-            &&(t.force||low||p.dormant_after>0&&self.now-t.parked_at>=p.dormant_after as f64))
-            else{return;};
-        let Ok(root)=r.limits.root(&self.data)else{return;};
-        let spool=r.spool.as_ref().filter(|(d,_)|*d==root).map(|(_,d)|d.clone());
-        if let Err(e)=tab.freeze(pool,root,spool,u64::from(r.limits.scratch)<<20,low||tab.force){
-            tab.retry=self.now+15.;self.message=e;
+        if busy
+            || !self.data.is_absolute()
+            || r.limits.scratch == 0
+            || r.cold.busy()
+            || p.leaving.is_some()
+        {
+            return;
+        }
+        let Some(tab) = p.tabs.iter_mut().find(|t| {
+            t.resident()
+                && !t.dirty()
+                && !t.file.io.busy()
+                && !t.busy()
+                && self.now >= t.retry
+                && (t.force
+                    || low
+                    || p.dormant_after > 0 && self.now - t.parked_at >= p.dormant_after as f64)
+        }) else {
+            return;
+        };
+        let Ok(root) = r.limits.root(&self.data) else {
+            return;
+        };
+        let spool = r
+            .spool
+            .as_ref()
+            .filter(|(d, _)| *d == root)
+            .map(|(_, d)| d.clone());
+        if let Err(e) = tab.freeze(
+            pool,
+            root,
+            spool,
+            u64::from(r.limits.scratch) << 20,
+            low || tab.force,
+        ) {
+            tab.retry = self.now + 15.;
+            self.message = e;
         }
     }
 }

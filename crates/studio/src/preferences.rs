@@ -18,7 +18,7 @@ use std::{
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
-    project:Option<ProjectPreferences>,
+    project: Option<ProjectPreferences>,
     #[serde(default)]
     budget: Option<crate::resources::Budget>,
     choices: Choices,
@@ -34,9 +34,12 @@ struct State {
     #[serde(default)]
     rulers: bool,
 }
-#[derive(Clone,PartialEq,Serialize,Deserialize)]
-struct ProjectPreferences{
-    delay:u32,hibernate:u32,root:std::path::PathBuf,presets:Vec<(String,u32,u32,u32)>,
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct ProjectPreferences {
+    delay: u32,
+    hibernate: u32,
+    root: std::path::PathBuf,
+    presets: Vec<(String, u32, u32, u32)>,
 }
 struct Sink {
     send: Option<SyncSender<State>>,
@@ -104,14 +107,26 @@ impl Preferences {
 impl Desk {
     pub fn restore_preferences(&mut self) {
         if let Some(state) = &self.preferences.last {
-            if let Some(p)=&state.project{
-                self.projects.delay_ms=p.delay.clamp(250,3000);
-                self.projects.dormant_after=p.hibernate.min(600);
-                if !self.android&&p.root.is_absolute(){
-                    self.projects.root=p.root.clone();self.projects.current.directory=p.root.clone();
+            if let Some(p) = &state.project {
+                self.projects.delay_ms = p.delay.clamp(250, 3000);
+                self.projects.dormant_after = p.hibernate.min(600);
+                if !self.android && p.root.is_absolute() {
+                    self.projects.root = p.root.clone();
+                    self.projects.current.directory = p.root.clone();
                 }
-                self.projects.presets=p.presets.iter().filter(|(s,w,h,dpi)|!s.trim().is_empty()&&s.chars().count()<=40
-                    &&(1..=65536).contains(w)&&(1..=65536).contains(h)&&(1..=2400).contains(dpi)).take(512).cloned().collect();
+                self.projects.presets = p
+                    .presets
+                    .iter()
+                    .filter(|(s, w, h, dpi)| {
+                        !s.trim().is_empty()
+                            && s.chars().count() <= 40
+                            && (1..=65536).contains(w)
+                            && (1..=65536).contains(h)
+                            && (1..=2400).contains(dpi)
+                    })
+                    .take(512)
+                    .cloned()
+                    .collect();
             }
             if let Some(budget) = &state.budget {
                 self.resources
@@ -150,8 +165,12 @@ impl Desk {
         let same = prefs.last.as_ref().is_some_and(|s| {
             s.controls == self.controls
                 && s.budget.as_ref() == Some(&self.resources.limits)
-                && s.project.as_ref().is_some_and(|p|p.delay==self.projects.delay_ms&&p.hibernate==self.projects.dormant_after
-                    &&p.root==self.projects.root&&p.presets==self.projects.presets)
+                && s.project.as_ref().is_some_and(|p| {
+                    p.delay == self.projects.delay_ms
+                        && p.hibernate == self.projects.dormant_after
+                        && p.root == self.projects.root
+                        && p.presets == self.projects.presets
+                })
                 && s.prediction == self.prediction
                 && s.finger_paint == self.finger_paint
                 && s.color == self.color
@@ -175,8 +194,12 @@ impl Desk {
             self.catalogue.remember(t, &self.brushes[slot(t)]);
         }
         let next = State {
-            project:Some(ProjectPreferences{delay:self.projects.delay_ms,hibernate:self.projects.dormant_after,
-                root:self.projects.root.clone(),presets:self.projects.presets.clone()}),
+            project: Some(ProjectPreferences {
+                delay: self.projects.delay_ms,
+                hibernate: self.projects.dormant_after,
+                root: self.projects.root.clone(),
+                presets: self.projects.presets.clone(),
+            }),
             budget: Some(self.resources.limits.clone()),
             choices: self.catalogue.choices.clone(),
             controls: self.controls,

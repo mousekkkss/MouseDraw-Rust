@@ -182,7 +182,7 @@ fn tile_directory(bytes: &[u8], total: u64, repair: bool, budget: &mut Budget) -
     let n = dword(bytes, 24);
     let physical = dword(bytes, 28);
     let flags = word(bytes, 34);
-    if json_len < 2 || json_len > HEAD_LIMIT || cover_len > COVER_LIMIT
+    if !(2..=HEAD_LIMIT).contains(&json_len) || cover_len > COVER_LIMIT
         || n == 0 || n > MAX_REFS || !(1..=2048).contains(&physical)
         || word(bytes, 32) != SIDE || flags > 3 || word(bytes, 46) != 0
     {

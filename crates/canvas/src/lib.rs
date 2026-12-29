@@ -8,11 +8,11 @@ pub mod tiles;
 mod tree;
 pub use blend::{Blend, blend, blend_at, interpolate, mul};
 pub use composite::{flatten_tile, sample};
-pub use history::{Change, Editor, HistoryId, StrokeSpec,Suspended};
+pub use history::{Change, Editor, HistoryId, StrokeSpec, Suspended};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
-pub use selection::{Selection,SelectionToken};
+pub use selection::{Selection, SelectionToken};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap,sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 pub use tiles::{CLEAR, EDGE, PIXELS, SIDE, Tile, Tiles};
 
 pub type Coord = [u32; 2];
@@ -30,7 +30,7 @@ pub enum Depth {
 pub struct Layer {
     /// Namespaced JSON for editable features and unrecognized legacy settings.
     /// Keys are data, never commands or filesystem paths.
-    pub metadata:BTreeMap<String,Arc<str>>,
+    pub metadata: BTreeMap<String, Arc<str>>,
     pub id: LayerId,
     pub name: String,
     pub visible: bool,
@@ -58,7 +58,7 @@ pub struct Layer {
 impl Layer {
     pub fn empty(id: LayerId, name: impl Into<String>) -> Self {
         Self {
-            metadata:Default::default(),
+            metadata: Default::default(),
             id,
             name: name.into(),
             visible: true,
@@ -89,10 +89,10 @@ impl Layer {
 #[derive(Clone)]
 pub struct Document {
     /// Opaque extension payloads are shared by snapshots and private to this project.
-    pub metadata:BTreeMap<String,Arc<str>>,
-    pub assets:BTreeMap<String,Arc<[u8]>>,
+    pub metadata: BTreeMap<String, Arc<str>>,
+    pub assets: BTreeMap<String, Arc<[u8]>>,
     /// Extra full-size planes, e.g. a filter source, channel or protection mask.
-    pub planes:BTreeMap<String,Tiles>,
+    pub planes: BTreeMap<String, Tiles>,
     pub width: u32,
     pub height: u32,
     pub dpi: f32,
@@ -108,9 +108,9 @@ pub struct Document {
 impl Document {
     pub fn new(width: u32, height: u32, depth: Depth) -> Result<Self, String> {
         let doc = Self {
-            metadata:Default::default(),
-            assets:Default::default(),
-            planes:Default::default(),
+            metadata: Default::default(),
+            assets: Default::default(),
+            planes: Default::default(),
             width,
             height,
             dpi: 300.,
@@ -141,12 +141,16 @@ impl Document {
                 return Err("图层标识冲突".into());
             }
             for plane in std::iter::once(&l.pixels).chain(l.mask.iter()) {
-                if !plane.within(self.width.div_ceil(EDGE),self.height.div_ceil(EDGE)){
+                if !plane.within(self.width.div_ceil(EDGE), self.height.div_ceil(EDGE)) {
                     return Err("工程含越界图块".into());
                 }
             }
         }
-        if self.planes.values().any(|t|!t.within(self.width.div_ceil(EDGE),self.height.div_ceil(EDGE))){
+        if self
+            .planes
+            .values()
+            .any(|t| !t.within(self.width.div_ceil(EDGE), self.height.div_ceil(EDGE)))
+        {
             return Err("工程附加通道含越界图块".into());
         }
         self.check_tree()?;
@@ -178,14 +182,21 @@ impl Document {
             .sum()
     }
     pub fn content_coords(&self) -> std::collections::BTreeSet<Coord> {
-        self.content_in([0,0],[u32::MAX;2])
+        self.content_in([0, 0], [u32::MAX; 2])
     }
-    pub fn content_in(&self,lo:Coord,hi:Coord) -> std::collections::BTreeSet<Coord> {
+    pub fn content_in(&self, lo: Coord, hi: Coord) -> std::collections::BTreeSet<Coord> {
         self.layers
             .iter()
-            .filter(|l| l.visible&&!l.group&&l.opacity!=0&&l.fill_opacity!=0&&
-                self.ancestors(l.id).all(|p|p.visible&&p.opacity!=0&&p.fill_opacity!=0))
-            .flat_map(|l| l.pixels.window(lo,hi).map(|(c, _)| c))
+            .filter(|l| {
+                l.visible
+                    && !l.group
+                    && l.opacity != 0
+                    && l.fill_opacity != 0
+                    && self
+                        .ancestors(l.id)
+                        .all(|p| p.visible && p.opacity != 0 && p.fill_opacity != 0)
+            })
+            .flat_map(|l| l.pixels.window(lo, hi).map(|(c, _)| c))
             .collect()
     }
     pub fn tile_size(&self, [cx, cy]: Coord) -> [u32; 2] {

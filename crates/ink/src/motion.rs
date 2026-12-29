@@ -15,7 +15,7 @@ pub(crate) struct Motion {
 }
 
 impl Motion {
-    pub fn sensors(brush:&Brush, point:InkPoint)->InkPoint {
+    pub fn sensors(brush: &Brush, point: InkPoint) -> InkPoint {
         InkPoint {
             pressure: brush.fixed_pressure.unwrap_or(point.pressure),
             tilt_x: brush.fixed_tilt_x.unwrap_or(point.tilt_x),
@@ -31,8 +31,8 @@ impl Motion {
         origin: Option<InkPoint>,
         point: InkPoint,
     ) -> InkPoint {
-        let point = Self::sensors(brush,point);
-        let prior_pressure = std::mem::replace(&mut self.stage_pressure,point.pressure);
+        let point = Self::sensors(brush, point);
+        let prior_pressure = std::mem::replace(&mut self.stage_pressure, point.pressure);
         self.older = self.previous;
         self.previous = self.latest.replace(point);
         let (Some(last), Some(at)) = (self.previous, origin) else {

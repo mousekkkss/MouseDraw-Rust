@@ -257,10 +257,16 @@ fn non_square_bitmaps_store_mips_separately_and_preserve_16_bit_coverage() {
 #[test]
 fn shrinking_odd_coverage_planes_does_not_brighten_the_last_column() {
     let tex = Texture::new(3, 1, vec![0, 0, 65535]).unwrap();
-    let average = tex.view(0.25).sample(0.5, 0.5, crate::texture::Address::Clamp);
+    let average = tex
+        .view(0.25)
+        .sample(0.5, 0.5, crate::texture::Address::Clamp);
     near(average, 1.0 / 3.0);
     let even = Texture::new(2, 2, vec![0, 0, 65535, 65535]).unwrap();
-    near(even.view(0.5).sample(0.5, 0.5, crate::texture::Address::Clamp), 32768.0 / 65535.0);
+    near(
+        even.view(0.5)
+            .sample(0.5, 0.5, crate::texture::Address::Clamp),
+        32768.0 / 65535.0,
+    );
 }
 
 #[test]

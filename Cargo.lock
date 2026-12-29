@@ -1034,6 +1034,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "684c86b9784061d9053c6d96b69b102160bce20d59d9e72673f3b7390f04eaef"
 
 [[package]]
+name = "lz4_flex"
+version = "0.11.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
+
+[[package]]
 name = "malloc_buf"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1142,6 +1148,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-legacy"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "base64",
+ "crc32fast",
+ "image",
+ "lz4_flex",
+ "mousedraw-canvas",
+ "mousedraw-workset",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "mousedraw-mds"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1184,6 +1205,8 @@ dependencies = [
  "mousedraw-canvas",
  "mousedraw-composite-gpu",
  "mousedraw-ink",
+ "mousedraw-legacy",
+ "mousedraw-mds",
  "mousedraw-preview",
  "mousedraw-workset",
  "pollster",

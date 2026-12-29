@@ -9,14 +9,14 @@ use crate::{
 // A pass-through group beneath a clipping stack needs its alpha on a
 // transparent backdrop. Nested groups share one coverage memo per region,
 // so a chain of clipped folders cannot grow exponentially.
-type Coverage=std::collections::BTreeMap<LayerId, Box<[u16]>>;
+type Coverage = std::collections::BTreeMap<LayerId, Box<[u16]>>;
 struct Region<'a> {
     doc: &'a Document,
     key: Coord,
     start: usize,
 }
 impl Region<'_> {
-    fn render(&self, out: &mut [Color], parent: Option<LayerId>, depth: u16, cache:&mut Coverage) {
+    fn render(&self, out: &mut [Color], parent: Option<LayerId>, depth: u16, cache: &mut Coverage) {
         if depth > 64 {
             return;
         }
@@ -39,7 +39,7 @@ impl Region<'_> {
             let mut isolated_alpha = None;
             let source = if l.group {
                 if pass && alpha == u16::MAX && l.mask.is_none() && base.is_empty() {
-                    self.render(out, Some(l.id), depth + 1,cache);
+                    self.render(out, Some(l.id), depth + 1, cache);
                     continue;
                 }
                 let mut buf = if pass {
@@ -47,13 +47,13 @@ impl Region<'_> {
                 } else {
                     vec![CLEAR; out.len()]
                 };
-                self.render(&mut buf, Some(l.id), depth + 1,cache);
+                self.render(&mut buf, Some(l.id), depth + 1, cache);
                 if pass && !l.clip && !base.is_empty() {
                     if !cache.contains_key(&l.id) {
                         let mut coverage = vec![CLEAR; out.len()];
                         self.render(&mut coverage, Some(l.id), depth + 1, cache);
-                        let matte=coverage.into_iter().map(|p|p[3]).collect();
-                        cache.insert(l.id,matte);
+                        let matte = coverage.into_iter().map(|p| p[3]).collect();
+                        cache.insert(l.id, matte);
                     }
                     isolated_alpha = cache.get(&l.id);
                 }
@@ -157,27 +157,34 @@ mod tests {
     use super::*;
     use crate::{Depth, Tiles};
     #[test]
-    fn clipping_through_a_deep_folder_stack_uses_each_coverage_once(){
-        let mut doc=Document::new(1,1,Depth::Sixteen).unwrap();
-        doc.active_mut().pixels.row_mut(0,0,1)[0]=[998,2448,7704,32768];
-        let mut base=1;
+    fn clipping_through_a_deep_folder_stack_uses_each_coverage_once() {
+        let mut doc = Document::new(1, 1, Depth::Sixteen).unwrap();
+        doc.active_mut().pixels.row_mut(0, 0, 1)[0] = [998, 2448, 7704, 32768];
+        let mut base = 1;
         for i in 0..32 {
-            let mut group=Layer::empty(i*2+2,String::new());
-            group.group=true;
-            group.passthrough=true;
-            let mut clipped=Layer::empty(i*2+3,String::new());
-            clipped.clip=true;
-            doc.layer_mut(base).unwrap().parent=Some(group.id);
-            if base!=1 {doc.layer_mut(base+1).unwrap().parent=Some(group.id);}
-            base=group.id;
-            doc.layers.extend([group,clipped]);
+            let mut group = Layer::empty(i * 2 + 2, String::new());
+            group.group = true;
+            group.passthrough = true;
+            let mut clipped = Layer::empty(i * 2 + 3, String::new());
+            clipped.clip = true;
+            doc.layer_mut(base).unwrap().parent = Some(group.id);
+            if base != 1 {
+                doc.layer_mut(base + 1).unwrap().parent = Some(group.id);
+            }
+            base = group.id;
+            doc.layers.extend([group, clipped]);
         }
         doc.validate().unwrap();
-        let mut cache=Coverage::new();
-        let mut value=[CLEAR];
-        Region{doc:&doc,key:[0,0],start:0}.render(&mut value,None,0,&mut cache);
-        assert_eq!(value[0],[998,2448,7704,32768]);
-        assert_eq!(cache.len(),32);
+        let mut cache = Coverage::new();
+        let mut value = [CLEAR];
+        Region {
+            doc: &doc,
+            key: [0, 0],
+            start: 0,
+        }
+        .render(&mut value, None, 0, &mut cache);
+        assert_eq!(value[0], [998, 2448, 7704, 32768]);
+        assert_eq!(cache.len(), 32);
     }
     #[test]
     fn blend_endpoints_and_precision() {

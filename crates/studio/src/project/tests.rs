@@ -1,169 +1,226 @@
 use super::*;
-use crate::{desk::Desk,Event};
+use crate::{Event, desk::Desk};
 use mousedraw_canvas::Depth;
 use mousedraw_workset::Context;
-use std::{fs,time::Instant};
-fn desk(dir:&tempfile::TempDir)->Desk{
-    let mut d=Desk::new(dir.path().to_owned(),false,None);
-    d.size=[1280,720];d.projects.recovering_scanned=true;
+use std::{fs, time::Instant};
+fn desk(dir: &tempfile::TempDir) -> Desk {
+    let mut d = Desk::new(dir.path().to_owned(), false, None);
+    d.size = [1280, 720];
+    d.projects.recovering_scanned = true;
     d
 }
-fn ink(d:&mut Desk,value:u16){
-    d.editor.edit("合成颜色",|doc|{
-        let width=doc.width;doc.active_mut().pixels.row_mut(0,0,width)[0]=[value,129,55003,65535];
-        Ok(())
-    }).unwrap();
+fn ink(d: &mut Desk, value: u16) {
+    d.editor
+        .edit("合成颜色", |doc| {
+            let width = doc.width;
+            doc.active_mut().pixels.row_mut(0, 0, width)[0] = [value, 129, 55003, 65535];
+            Ok(())
+        })
+        .unwrap();
 }
-fn until(d:&mut Desk,condition:impl Fn(&Desk)->bool){
-    let start=Instant::now();
-    loop{
+fn until(d: &mut Desk, condition: impl Fn(&Desk) -> bool) {
+    let start = Instant::now();
+    loop {
         d.tick_projects();
-        if condition(d){return;}
-        assert!(start.elapsed()<Duration::from_secs(10),"timeout: {:?} {}",d.projects.current.io.warning(),d.message);
+        if condition(d) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timeout: {:?} {}",
+            d.projects.current.io.warning(),
+            d.message
+        );
         std::thread::sleep(Duration::from_millis(3));
     }
 }
-fn settle(d:&mut Desk){until(d,|d|!d.projects.io_pending()&&d.projects.opening.is_none()&&d.projects.ready.is_none());}
-fn pixel(doc:&Document)->u16{doc.active_layer().pixels.pixel(0,0)[0]}
-fn read(path:&Path)->Document{mds::load(path,&Context::standalone()).unwrap().0}
-#[test]
-fn asynchronous_save_of_an_earlier_revision_does_not_clean_new_ink(){
-    let dir=tempfile::tempdir().unwrap();let mut d=desk(&dir);
-    ink(&mut d,701);
-    d.save_project();d.tick_projects();
-    ink(&mut d,790);
-    settle(&mut d);
-    assert!(d.editor.unsaved());
-    assert_eq!(pixel(d.editor.doc()),790);
-    let p=d.projects.current.path.clone().unwrap();
-    assert_eq!(pixel(&read(&p)),701);
-    assert_eq!(pixel(&read(&d.projects.current.io.log_path)),790);
-    d.now=0.648;d.tick_projects();
-    assert!(d.editor.unsaved()&&!d.projects.current.io.writing());
-    d.now=0.655;settle(&mut d);
-    assert!(!d.editor.unsaved());
-    assert_eq!(pixel(&read(&p)),790);
-    assert!(!d.projects.current.io.log_path.exists());
-    assert!(d.editor.undo());d.save_project();settle(&mut d);
-    assert_eq!(pixel(&read(&p)),701);
-    assert_eq!(mds::history(&p,&Context::standalone()).unwrap().len(),3);
+fn settle(d: &mut Desk) {
+    until(d, |d| {
+        !d.projects.io_pending() && d.projects.opening.is_none() && d.projects.ready.is_none()
+    });
+}
+fn pixel(doc: &Document) -> u16 {
+    doc.active_layer().pixels.pixel(0, 0)[0]
+}
+fn read(path: &Path) -> Document {
+    mds::load(path, &Context::standalone()).unwrap().0
 }
 #[test]
-fn checkpoint_survives_unexpected_shutdown_and_opens_only_as_copy(){
-    let dir=tempfile::tempdir().unwrap();
-    let journal={
-        let mut d=desk(&dir);
-        d.projects.current.title="断电前".into();
-        ink(&mut d,4321);
+fn asynchronous_save_of_an_earlier_revision_does_not_clean_new_ink() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    ink(&mut d, 701);
+    d.save_project();
+    d.tick_projects();
+    ink(&mut d, 790);
+    settle(&mut d);
+    assert!(d.editor.unsaved());
+    assert_eq!(pixel(d.editor.doc()), 790);
+    let p = d.projects.current.path.clone().unwrap();
+    assert_eq!(pixel(&read(&p)), 701);
+    assert_eq!(pixel(&read(&d.projects.current.io.log_path)), 790);
+    d.now = 0.648;
+    d.tick_projects();
+    assert!(d.editor.unsaved() && !d.projects.current.io.writing());
+    d.now = 0.655;
+    settle(&mut d);
+    assert!(!d.editor.unsaved());
+    assert_eq!(pixel(&read(&p)), 790);
+    assert!(!d.projects.current.io.log_path.exists());
+    assert!(d.editor.undo());
+    d.save_project();
+    settle(&mut d);
+    assert_eq!(pixel(&read(&p)), 701);
+    assert_eq!(mds::history(&p, &Context::standalone()).unwrap().len(), 3);
+}
+#[test]
+fn checkpoint_survives_unexpected_shutdown_and_opens_only_as_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = {
+        let mut d = desk(&dir);
+        d.projects.current.title = "断电前".into();
+        ink(&mut d, 4321);
         settle(&mut d);
         assert!(d.projects.current.path.is_none());
         d.projects.current.io.log_path.clone()
     };
     assert!(journal.exists());
-    let mut d=desk(&dir);d.projects.recovering_scanned=false;
-    until(&mut d,|d|d.projects.rescan.is_none());
-    assert_eq!(d.projects.recovery.len(),1);
-    d.read_project(journal.clone(),ReadMode::Resume);
+    let mut d = desk(&dir);
+    d.projects.recovering_scanned = false;
+    until(&mut d, |d| d.projects.rescan.is_none());
+    assert_eq!(d.projects.recovery.len(), 1);
+    d.read_project(journal.clone(), ReadMode::Resume);
     settle(&mut d);
     assert!(d.projects.current.title.starts_with("断电前"));
-    assert_ne!(d.projects.current.path.as_ref(),Some(&journal));
-    assert!(journal.exists()&&d.projects.current.path.as_ref().unwrap().exists());
-    assert_eq!(pixel(d.editor.doc()),4321);
-    assert!(!d.editor.doc().metadata.contains_key("mousedraw.recovery.title"));
+    assert_ne!(d.projects.current.path.as_ref(), Some(&journal));
+    assert!(journal.exists() && d.projects.current.path.as_ref().unwrap().exists());
+    assert_eq!(pixel(d.editor.doc()), 4321);
+    assert!(
+        !d.editor
+            .doc()
+            .metadata
+            .contains_key("mousedraw.recovery.title")
+    );
 }
 #[test]
-fn two_live_projects_keep_undo_views_and_saves_while_one_sleeps(){
-    let dir=tempfile::tempdir().unwrap();
-    let mut d=desk(&dir);
-    ink(&mut d,22);d.save_project();d.tick_projects();
-    let k=d.projects.current.key;
-    let next=Opened{
-        doc:Document::new(320,320,Depth::Sixteen).unwrap(),
-        title:"独立文档".into(),origin:None,base:None,warnings:Vec::new(),
+fn two_live_projects_keep_undo_views_and_saves_while_one_sleeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    ink(&mut d, 22);
+    d.save_project();
+    d.tick_projects();
+    let k = d.projects.current.key;
+    let next = Opened {
+        doc: Document::new(320, 320, Depth::Sixteen).unwrap(),
+        title: "独立文档".into(),
+        origin: None,
+        base: None,
+        warnings: Vec::new(),
     };
-    d.view.zoom=2.5;d.view.fitted=false;
-    d.install_project(next);ink(&mut d,95);d.save_project();settle(&mut d);
-    let other=d.projects.current.key;
-    assert_eq!(d.projects.tabs.len(),1);
-    assert_eq!(pixel(&read(d.projects.current.path.as_ref().unwrap())),95);
-    assert_eq!(pixel(&read(d.projects.tabs[0].file.path.as_ref().unwrap())),22);
-    d.projects.tabs[0].force=true;
-    until(&mut d,|d|!d.projects.tabs[0].resident());
-    d.choose_tab(k);until(&mut d,|d|d.projects.current.key==k);
-    assert_eq!(d.view.zoom,2.5);
-    assert_eq!(pixel(d.editor.doc()),22);
+    d.view.zoom = 2.5;
+    d.view.fitted = false;
+    d.install_project(next);
+    ink(&mut d, 95);
+    d.save_project();
+    settle(&mut d);
+    let other = d.projects.current.key;
+    assert_eq!(d.projects.tabs.len(), 1);
+    assert_eq!(pixel(&read(d.projects.current.path.as_ref().unwrap())), 95);
+    assert_eq!(
+        pixel(&read(d.projects.tabs[0].file.path.as_ref().unwrap())),
+        22
+    );
+    d.projects.tabs[0].force = true;
+    until(&mut d, |d| !d.projects.tabs[0].resident());
+    d.choose_tab(k);
+    until(&mut d, |d| d.projects.current.key == k);
+    assert_eq!(d.view.zoom, 2.5);
+    assert_eq!(pixel(d.editor.doc()), 22);
     d.undo();
-    let start=Instant::now();
-    while d.resources.cold.busy(){
+    let start = Instant::now();
+    while d.resources.cold.busy() {
         d.poll_resources();
-        assert!(start.elapsed()<Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert_eq!(pixel(d.editor.doc()),0);
-    d.choose_tab(other);until(&mut d,|d|d.projects.current.key==other);
-    assert_eq!(pixel(d.editor.doc()),95);
+    assert_eq!(pixel(d.editor.doc()), 0);
+    d.choose_tab(other);
+    until(&mut d, |d| d.projects.current.key == other);
+    assert_eq!(pixel(d.editor.doc()), 95);
 }
 #[test]
-fn foreign_v2_import_and_history_restore_never_mutate_source(){
-    let dir=tempfile::tempdir().unwrap();
-    let original=dir.path().join("original.mds");
-    let mut doc=Document::new(130,131,Depth::Sixteen).unwrap();
-    doc.active_mut().pixels.row_mut(0,0,130)[0]=[4401,2231,55,0];
-    mds::save(&original,&doc,None,8,&Context::standalone()).unwrap();
-    let bytes=fs::read(&original).unwrap();
-    let mut d=desk(&dir);
-    d.event(Event::Open(original.clone()));settle(&mut d);
-    assert_eq!(pixel(d.editor.doc()),4401);
-    assert_ne!(d.projects.current.path.as_ref(),Some(&original));
-    let p=d.projects.current.path.clone().unwrap();
-    let generation=d.projects.current.base.as_ref().unwrap().generation;
-    ink(&mut d,5555);d.save_project();settle(&mut d);
-    d.read_project(p.clone(),ReadMode::Version(generation));settle(&mut d);
-    assert_eq!(pixel(d.editor.doc()),4401);
-    assert_ne!(d.projects.current.path.as_ref(),Some(&p));
-    assert_eq!(pixel(&read(&p)),5555);
-    assert_eq!(fs::read(&original).unwrap(),bytes);
-}
-#[test]
-fn conflict_retains_unsaved_work_and_blocks_exit(){
-    let dir=tempfile::tempdir().unwrap();
-    let mut d=desk(&dir);
-    ink(&mut d,4);d.save_project();settle(&mut d);
-    let path=d.projects.current.path.clone().unwrap();
-    fs::write(&path,b"different document").unwrap();
-    ink(&mut d,64);
-    d.projects.leaving=Some(Closing::All);
-    d.save_project();settle(&mut d);
-    assert!(d.editor.unsaved()&&d.close);
-    assert!(d.projects.current.io.warning().is_some());
-    assert!(!d.requests.iter().any(|r|matches!(r,Request::Exit)));
-    assert_eq!(fs::read(path).unwrap(),b"different document");
-    assert_eq!(pixel(&read(&d.projects.current.io.log_path)),64);
-}
-#[test]
-fn writes_that_collide_with_a_destination_leave_it_untouched(){
-    let dir=tempfile::tempdir().unwrap();let mut d=desk(&dir);
-    let path=dir.path().join("taken.mds");fs::write(&path,b"sentinel").unwrap();
-    ink(&mut d,122);
-    d.project_copy(false,true);d.project_destination(Some(path.clone()));
+fn foreign_v2_import_and_history_restore_never_mutate_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.mds");
+    let mut doc = Document::new(130, 131, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(0, 0, 130)[0] = [4401, 2231, 55, 0];
+    mds::save(&original, &doc, None, 8, &Context::standalone()).unwrap();
+    let bytes = fs::read(&original).unwrap();
+    let mut d = desk(&dir);
+    d.event(Event::Open(original.clone()));
     settle(&mut d);
-    assert_eq!(fs::read(&path).unwrap(),b"sentinel");
-    assert!(d.editor.unsaved());
-    assert_eq!(safe_name("  .CON  "),"_CON");
-    assert!(!safe_name("../x\\b:*.mds").contains(['/','\\',':','*']));
+    assert_eq!(pixel(d.editor.doc()), 4401);
+    assert_ne!(d.projects.current.path.as_ref(), Some(&original));
+    let p = d.projects.current.path.clone().unwrap();
+    let generation = d.projects.current.base.as_ref().unwrap().generation;
+    ink(&mut d, 5555);
+    d.save_project();
+    settle(&mut d);
+    d.read_project(p.clone(), ReadMode::Version(generation));
+    settle(&mut d);
+    assert_eq!(pixel(d.editor.doc()), 4401);
+    assert_ne!(d.projects.current.path.as_ref(), Some(&p));
+    assert_eq!(pixel(&read(&p)), 5555);
+    assert_eq!(fs::read(&original).unwrap(), bytes);
 }
 #[test]
-fn old_mds_is_migrated_to_a_new_file_with_its_sub_byte_pixels(){
-    let dir=tempfile::tempdir().unwrap();let mut d=desk(&dir);
-    ink(&mut d,12051);
-    let p=dir.path().join("legacy.mds");
-    mousedraw_legacy::write(&p,d.editor.doc(),&[],&Context::standalone()).unwrap();
-    let original=fs::read(&p).unwrap();
-    d.file_opened(p.clone());settle(&mut d);
-    assert_eq!(pixel(d.editor.doc()),12051);
+fn conflict_retains_unsaved_work_and_blocks_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    ink(&mut d, 4);
+    d.save_project();
+    settle(&mut d);
+    let path = d.projects.current.path.clone().unwrap();
+    fs::write(&path, b"different document").unwrap();
+    ink(&mut d, 64);
+    d.projects.leaving = Some(Closing::All);
+    d.save_project();
+    settle(&mut d);
+    assert!(d.editor.unsaved() && d.close);
+    assert!(d.projects.current.io.warning().is_some());
+    assert!(!d.requests.iter().any(|r| matches!(r, Request::Exit)));
+    assert_eq!(fs::read(path).unwrap(), b"different document");
+    assert_eq!(pixel(&read(&d.projects.current.io.log_path)), 64);
+}
+#[test]
+fn writes_that_collide_with_a_destination_leave_it_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    let path = dir.path().join("taken.mds");
+    fs::write(&path, b"sentinel").unwrap();
+    ink(&mut d, 122);
+    d.project_copy(false, true);
+    d.project_destination(Some(path.clone()));
+    settle(&mut d);
+    assert_eq!(fs::read(&path).unwrap(), b"sentinel");
+    assert!(d.editor.unsaved());
+    assert_eq!(safe_name("  .CON  "), "_CON");
+    assert!(!safe_name("../x\\b:*.mds").contains(['/', '\\', ':', '*']));
+}
+#[test]
+fn old_mds_is_migrated_to_a_new_file_with_its_sub_byte_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    ink(&mut d, 12051);
+    let p = dir.path().join("legacy.mds");
+    mousedraw_legacy::write(&p, d.editor.doc(), &[], &Context::standalone()).unwrap();
+    let original = fs::read(&p).unwrap();
+    d.file_opened(p.clone());
+    settle(&mut d);
+    assert_eq!(pixel(d.editor.doc()), 12051);
     assert!(!d.projects.current.warning.is_empty());
-    let saved=d.projects.current.path.clone().unwrap();
-    assert_ne!(saved,p);
-    assert_eq!(pixel(&read(&saved)),12051);
-    assert_eq!(fs::read(p).unwrap(),original);
+    let saved = d.projects.current.path.clone().unwrap();
+    assert_ne!(saved, p);
+    assert_eq!(pixel(&read(&saved)), 12051);
+    assert_eq!(fs::read(p).unwrap(), original);
 }

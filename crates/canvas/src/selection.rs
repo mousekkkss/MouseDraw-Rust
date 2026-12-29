@@ -3,13 +3,15 @@
 use crate::{Coord, EDGE, Layer, PIXELS, SIDE, Tiles, tiles};
 use std::{collections::BTreeMap, sync::Arc};
 type Page = Arc<[u16]>;
-#[derive(Clone,Debug)]
-pub struct SelectionToken{
-    size:Coord,base:u16,pages:std::sync::Weak<BTreeMap<Coord,Page>>
+#[derive(Clone, Debug)]
+pub struct SelectionToken {
+    size: Coord,
+    base: u16,
+    pages: std::sync::Weak<BTreeMap<Coord, Page>>,
 }
-impl SelectionToken{
-    pub fn matches(&self,s:&Selection)->bool{
-        self.size==s.size&&self.base==s.base()&&self.pages.as_ptr()==Arc::as_ptr(&s.pages)
+impl SelectionToken {
+    pub fn matches(&self, s: &Selection) -> bool {
+        self.size == s.size && self.base == s.base() && self.pages.as_ptr() == Arc::as_ptr(&s.pages)
     }
 }
 #[derive(Clone)]
@@ -19,8 +21,12 @@ pub struct Selection {
     pages: Arc<BTreeMap<Coord, Page>>,
 }
 impl Selection {
-    pub fn token(&self)->SelectionToken{
-        SelectionToken{size:self.size,base:self.base(),pages:Arc::downgrade(&self.pages)}
+    pub fn token(&self) -> SelectionToken {
+        SelectionToken {
+            size: self.size,
+            base: self.base(),
+            pages: Arc::downgrade(&self.pages),
+        }
     }
     pub fn new(size: Coord, base: u16) -> Self {
         Self {

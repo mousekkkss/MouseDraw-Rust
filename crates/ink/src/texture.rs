@@ -298,14 +298,20 @@ pub(crate) struct View<'a> {
     rgb: Option<&'a [[u16; 3]]>,
 }
 
-#[derive(Clone,Copy)]
-pub(crate) enum Address { Clamp, Repeat, RepeatPowerOfTwo }
+#[derive(Clone, Copy)]
+pub(crate) enum Address {
+    Clamp,
+    Repeat,
+    RepeatPowerOfTwo,
+}
 
 impl View<'_> {
-    pub(crate) fn repeat_mode(&self, reference:bool)->Address {
+    pub(crate) fn repeat_mode(&self, reference: bool) -> Address {
         if !reference && self.w.is_power_of_two() && self.h.is_power_of_two() {
             Address::RepeatPowerOfTwo
-        } else {Address::Repeat}
+        } else {
+            Address::Repeat
+        }
     }
     pub(crate) fn colored(self) -> bool {
         self.rgb.is_some()
@@ -342,18 +348,18 @@ impl View<'_> {
     }
 
     #[inline]
-    pub(crate) fn sample(&self, u: f32, v: f32, address:Address) -> f32 {
+    pub(crate) fn sample(&self, u: f32, v: f32, address: Address) -> f32 {
         let axis = |p: f32, len: u32| {
             let coord = p * len as f32 - 0.5;
             let low = coord.floor();
             let a = low as i32;
-            if matches!(address,Address::RepeatPowerOfTwo) {
+            if matches!(address, Address::RepeatPowerOfTwo) {
                 // Two's-complement masking equals Euclidean remainder
                 // for every signed coordinate, including a negative seam.
-                let mask=len-1;
-                let first=(a as u32)&mask;
-                (first,(first+1)&mask,coord-low)
-            } else if matches!(address,Address::Repeat) {
+                let mask = len - 1;
+                let first = (a as u32) & mask;
+                (first, (first + 1) & mask, coord - low)
+            } else if matches!(address, Address::Repeat) {
                 let first = a.rem_euclid(len as i32) as u32;
                 (
                     first,

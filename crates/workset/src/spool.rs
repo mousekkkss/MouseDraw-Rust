@@ -387,7 +387,9 @@ impl Spool {
                 planes.push(std::mem::take(mask));
             }
         }
-        for extra in metadata.planes.values_mut(){planes.push(std::mem::take(extra));}
+        for extra in metadata.planes.values_mut() {
+            planes.push(std::mem::take(extra));
+        }
         let selection = metadata.selection.take();
         let pages = self.pack(&planes, selection.as_ref(), context)?;
         Ok(FrozenDocument(Arc::new(Frozen {
@@ -496,7 +498,9 @@ impl FrozenDocument {
                 *mask = planes.next().ok_or(BAD)?;
             }
         }
-        for extra in doc.planes.values_mut(){*extra=planes.next().ok_or(BAD)?;}
+        for extra in doc.planes.values_mut() {
+            *extra = planes.next().ok_or(BAD)?;
+        }
         if planes.next().is_some() {
             return Err(BAD.into());
         }

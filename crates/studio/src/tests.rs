@@ -398,7 +398,9 @@ fn offscreen_draw_and_readback() {
         assert!(d.editor.doc().stored_tiles() > 5);
         d.brush_open = name == "brush-shelf";
         d.catalogue.studio = name == "brush-studio";
-        if name.starts_with("new-"){d.new_project_dialog();}
+        if name.starts_with("new-") {
+            d.new_project_dialog();
+        }
         for i in 5..if d.brush_open || d.catalogue.studio {
             17
         } else {

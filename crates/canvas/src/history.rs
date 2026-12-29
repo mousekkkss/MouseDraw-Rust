@@ -128,9 +128,9 @@ pub struct Editor {
 /// This value can be created only from a quiescent editor with parked entries.
 pub struct Suspended(Editor);
 impl Suspended {
-    pub fn resume(mut self,doc:Document)->Editor {
-        self.0.doc=doc;
-        self.0.change=Change::All;
+    pub fn resume(mut self, doc: Document) -> Editor {
+        self.0.doc = doc;
+        self.0.change = Change::All;
         self.0
     }
 }
@@ -220,15 +220,21 @@ impl Editor {
     pub fn revision(&self) -> u64 {
         self.state
     }
-    pub fn mark_dirty(&mut self) { self.saved=None; }
-    pub fn committed_unsaved(&self)->bool {self.saved!=Some(self.state)}
-    pub fn suspendable(&self)->bool{
-        !self.drawing() && self.undo.iter().chain(&self.redo).all(|e|e.doc.is_none())
+    pub fn mark_dirty(&mut self) {
+        self.saved = None;
+    }
+    pub fn committed_unsaved(&self) -> bool {
+        self.saved != Some(self.state)
+    }
+    pub fn suspendable(&self) -> bool {
+        !self.drawing() && self.undo.iter().chain(&self.redo).all(|e| e.doc.is_none())
     }
     /// The caller retains an independently verified snapshot to supply on resume.
-    pub fn suspend(mut self)->Result<Suspended,Self>{
-        if !self.suspendable(){return Err(self);}
-        self.doc=Document::new(1,1,self.doc.depth).unwrap();
+    pub fn suspend(mut self) -> Result<Suspended, Self> {
+        if !self.suspendable() {
+            return Err(self);
+        }
+        self.doc = Document::new(1, 1, self.doc.depth).unwrap();
         Ok(Suspended(self))
     }
     pub fn drawing(&self) -> bool {
@@ -555,11 +561,20 @@ impl Editor {
         next.validate()?;
         let old = std::mem::replace(&mut self.doc, next);
         let mut cost = old.layers.len() * size_of::<Layer>();
-        for (key,plane) in &old.planes{
-            if self.doc.planes.get(key).is_none_or(|n|!plane.same(n)){cost=cost.saturating_add(plane.len()*tiles::BYTES);}
+        for (key, plane) in &old.planes {
+            if self.doc.planes.get(key).is_none_or(|n| !plane.same(n)) {
+                cost = cost.saturating_add(plane.len() * tiles::BYTES);
+            }
         }
-        for (key,asset) in &old.assets{
-            if self.doc.assets.get(key).is_none_or(|n|!std::sync::Arc::ptr_eq(asset,n)){cost=cost.saturating_add(asset.len());}
+        for (key, asset) in &old.assets {
+            if self
+                .doc
+                .assets
+                .get(key)
+                .is_none_or(|n| !std::sync::Arc::ptr_eq(asset, n))
+            {
+                cost = cost.saturating_add(asset.len());
+            }
         }
         if let Some(s) = old.selection.as_ref()
             && self.doc.selection.as_ref().is_none_or(|n| !s.same(n))

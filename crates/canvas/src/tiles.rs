@@ -43,10 +43,12 @@ type Band = BTreeMap<u32, Arc<Tile>>;
 pub struct Tiles(Arc<BTreeMap<u32, Arc<Band>>>);
 /// A weak cache identity never pins a page or permits pointer-reuse hits.
 /// Arc::make_mut detaches outstanding weak identities even for a sole owner.
-#[derive(Clone,Debug)]
-pub struct TilesToken(std::sync::Weak<BTreeMap<u32,Arc<Band>>>);
+#[derive(Clone, Debug)]
+pub struct TilesToken(std::sync::Weak<BTreeMap<u32, Arc<Band>>>);
 impl TilesToken {
-    pub fn matches(&self,tiles:&Tiles)->bool{self.0.as_ptr()==Arc::as_ptr(&tiles.0)}
+    pub fn matches(&self, tiles: &Tiles) -> bool {
+        self.0.as_ptr() == Arc::as_ptr(&tiles.0)
+    }
 }
 
 pub fn coord(x: u32, y: u32) -> Coord {
@@ -57,7 +59,9 @@ pub fn offset(x: u32, y: u32) -> usize {
 }
 
 impl Tiles {
-    pub fn token(&self)->TilesToken{TilesToken(Arc::downgrade(&self.0))}
+    pub fn token(&self) -> TilesToken {
+        TilesToken(Arc::downgrade(&self.0))
+    }
     pub fn len(&self) -> usize {
         self.0.values().map(|b| b.len()).sum()
     }
@@ -72,14 +76,23 @@ impl Tiles {
     }
     /// Inclusive, sparse rectangular query. Empty rows and off-screen
     /// columns do not require a probe for each possible coordinate.
-    pub fn window(&self,[x0,y0]:Coord,[x1,y1]:Coord)->impl Iterator<Item=(Coord,&Arc<Tile>)> + '_ {
-        self.0.range(y0..=y1.max(y0)).flat_map(move |(&y,row)|
-            row.range(x0..=x1.max(x0)).filter(move |_|x1>=x0&&y1>=y0)
-                .map(move |(&x,t)|([x,y],t)))
+    pub fn window(
+        &self,
+        [x0, y0]: Coord,
+        [x1, y1]: Coord,
+    ) -> impl Iterator<Item = (Coord, &Arc<Tile>)> + '_ {
+        self.0.range(y0..=y1.max(y0)).flat_map(move |(&y, row)| {
+            row.range(x0..=x1.max(x0))
+                .filter(move |_| x1 >= x0 && y1 >= y0)
+                .map(move |(&x, t)| ([x, y], t))
+        })
     }
-    pub fn within(&self,columns:u32,rows:u32)->bool{
-        self.0.last_key_value().is_none_or(|(&y,_)|y<rows)
-            && self.0.values().all(|row|row.last_key_value().is_none_or(|(&x,_)|x<columns))
+    pub fn within(&self, columns: u32, rows: u32) -> bool {
+        self.0.last_key_value().is_none_or(|(&y, _)| y < rows)
+            && self
+                .0
+                .values()
+                .all(|row| row.last_key_value().is_none_or(|(&x, _)| x < columns))
     }
     pub fn iter(&self) -> impl Iterator<Item = (Coord, &Arc<Tile>)> + '_ {
         self.0

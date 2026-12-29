@@ -175,6 +175,9 @@ fn row(
     }
     if let Some(mask) = nonnull(&raw, "mask") {
         layer.mask = Some(take(planes, mask)?);
+        if let Some(value) = raw[STATE]["maskDefault"].as_u64() {
+            layer.mask_default = u16::try_from(value).map_err(|_| INVALID)?;
+        }
     }
     layer.mask_enabled = raw["maskEnabled"] != false;
     layer.mask_linked = raw["maskLinked"] != false;
@@ -242,6 +245,13 @@ fn restore_selection(
 ) -> Result<()> {
     let Some(channels) = root.get_mut("channels").and_then(Value::as_array_mut) else { return Ok(()); };
     let Some(i) = channels.iter().position(|v| v[STATE]["selection"].is_u64()) else { return Ok(()); };
+    let source = planes.get(count(&channels[i]["mask"])?).and_then(Option::as_ref).ok_or(INVALID)?;
+    // A legacy editor may have repurposed this channel since our export.
+    // Keep an ordinary full-color channel if selection conversion would
+    // otherwise drop any hidden RGB.
+    if source.iter().any(|(_, p)| p.pixels().iter().any(|c| c[..3] != [0,0,0])) {
+        return Ok(());
+    }
     let base = u16::try_from(count(&channels[i][STATE]["selection"])?).map_err(|_| INVALID)?;
     let mask = take(planes, &channels.remove(i)["mask"])?;
     let mut selection = Selection::new(doc.dimensions(), base);
@@ -262,6 +272,41 @@ fn restore_selection(
         }
     }
     doc.selection = Some(selection);
+    Ok(())
+}
+
+/// A missing canvas mask page can mean full coverage, whereas a missing
+/// MDS 1 page always means zero. Preserve zero holes explicitly, and elide
+/// pages that consist entirely of the saved virtual default.
+fn restore_mask_defaults(doc: &mut Document, budget: &mut Budget) -> Result<()> {
+    use mousedraw_canvas::{EDGE, SIDE as PAGE, Tile, tiles};
+    let mut zero: Option<Arc<Tile>> = None;
+    for layer in &mut doc.layers {
+        if layer.mask_default == 0 { continue; }
+        let Some(mask) = &mut layer.mask else { continue; };
+        let default = [0, 0, 0, layer.mask_default];
+        for y in 0..doc.height.div_ceil(EDGE) {
+            for x in 0..doc.width.div_ceil(EDGE) {
+                let key = [x, y];
+                let Some(page) = mask.tile(key) else {
+                    if zero.is_none() {
+                        budget.spend(tiles::BYTES)?;
+                        zero = Some(Arc::new(Tile::default()));
+                    }
+                    budget.spend(128)?;
+                    mask.set(key, zero.clone());
+                    continue;
+                };
+                let w = (doc.width - x * EDGE).min(EDGE) as usize;
+                let h = (doc.height - y * EDGE).min(EDGE) as usize;
+                if page.pixels().chunks_exact(PAGE).take(h).all(|row|
+                    row[..w].iter().all(|&p| p == default)
+                ) {
+                    mask.set(key, None);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -373,6 +418,7 @@ pub fn build(
         }
     }
     doc.metadata.insert(ROOT.into(), Arc::from(root.to_string()));
+    restore_mask_defaults(&mut doc, budget)?;
     doc.validate()?;
     restore_ids(&mut doc, &original);
     doc.canonicalize()?;

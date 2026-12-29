@@ -229,9 +229,9 @@ impl Stroke {
     /// Consume a real pointer-up exactly once. The final sample bypasses
     /// the moving-point filters but respects fixed sensor overrides.
     /// Do not also submit this sample via push or push_into.
-    pub fn finish_at(mut self, raw:InkPoint, surface:&mut impl Surface) -> Vec<Dab> {
-        if let Some(up)=raw.checked() {
-            self.motion.latest=Some(Motion::sensors(&self.brush,up));
+    pub fn finish_at(mut self, raw: InkPoint, surface: &mut impl Surface) -> Vec<Dab> {
+        if let Some(up) = raw.checked() {
+            self.motion.latest = Some(Motion::sensors(&self.brush, up));
         }
         self.finish(surface)
     }
@@ -378,10 +378,12 @@ impl PreviewSampler {
     }
 
     /// The geometry-only counterpart of Stroke::finish_at.
-    pub fn finish_at_into(mut self, raw:InkPoint,out:&mut Vec<Dab>) {
-        if self.cursor.point.is_none() {return;}
-        if let Some(up)=raw.checked() {
-            self.motion.latest=Some(Motion::sensors(&self.brush,up));
+    pub fn finish_at_into(mut self, raw: InkPoint, out: &mut Vec<Dab>) {
+        if self.cursor.point.is_none() {
+            return;
+        }
+        if let Some(up) = raw.checked() {
+            self.motion.latest = Some(Motion::sensors(&self.brush, up));
         }
         self.finish_into(out);
     }

@@ -71,8 +71,8 @@ impl Desk {
         if *key == Key::Space && !*pressed {
             self.input.space = false;
         }
-        if *pressed && *key==Key::Escape && (self.projects.new_dialog.is_some()||self.close){
-            self.projects.new_dialog=None;
+        if *pressed && *key == Key::Escape && (self.projects.new_dialog.is_some() || self.close) {
+            self.projects.new_dialog = None;
             self.cancel_close();
             return true;
         }
@@ -116,12 +116,12 @@ impl Desk {
             return true;
         }
         match (*key, command) {
-            (Key::N,true) if !modifiers.shift=>self.new_project_dialog(),
-            (Key::O,true)=>self.file_picker(false),
-            (Key::S,true) if modifiers.shift=>self.project_copy(false,true),
-            (Key::S,true)=>self.save_project(),
-            (Key::W,true)=>self.prompt_close(false),
-            (Key::Tab,true)=>self.next_project(modifiers.shift),
+            (Key::N, true) if !modifiers.shift => self.new_project_dialog(),
+            (Key::O, true) => self.file_picker(false),
+            (Key::S, true) if modifiers.shift => self.project_copy(false, true),
+            (Key::S, true) => self.save_project(),
+            (Key::W, true) => self.prompt_close(false),
+            (Key::Tab, true) => self.next_project(modifiers.shift),
             (Key::Z, true) if !modifiers.shift => {
                 self.undo();
             }

@@ -1,286 +1,401 @@
 //! Open validates the manifest without inflating paint, masks or assets.
 //! Each accessor subsequently verifies just the data it consumes.
 use crate::{
-    AssetState,Axis,BUDGET,Cache,Context,DAMAGED,Document,INVALID,LIMIT,PlaneState,Result,
-    Version,block::*,directory::*,io,thumbnail,tick,
+    AssetState, Axis, BUDGET, Cache, Context, DAMAGED, Document, INVALID, LIMIT, PlaneState,
+    Result, Version, block::*, directory::*, io, thumbnail, tick,
 };
-use mousedraw_canvas::{Coord,Depth,Layer,Selection,Tile,Tiles};
+use mousedraw_canvas::{Coord, Depth, Layer, Selection, Tile, Tiles};
 use std::{
-    collections::{BTreeMap,HashMap},fs::File,io::{Cursor,Read,Seek},
-    path::Path,sync::Arc,
+    collections::{BTreeMap, HashMap},
+    fs::File,
+    io::{Cursor, Read, Seek},
+    path::Path,
+    sync::Arc,
 };
 
-#[derive(Clone,Debug)]
+#[derive(Clone, Debug)]
 pub struct Summary {
-    pub version:Version,
-    pub width:u32,
-    pub height:u32,
-    pub dpi:f32,
-    pub depth:Depth,
-    pub layers:Vec<(u64,String)>,
-    pub has_preview:bool,
-    pub required_bytes:usize,
+    pub version: Version,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: f32,
+    pub depth: Depth,
+    pub layers: Vec<(u64, String)>,
+    pub has_preview: bool,
+    pub required_bytes: usize,
 }
 
-pub struct Reader<R=File> {
-    pub(crate) input:R,
-    pub(crate) head:Head,
-    pub(crate) body:Manifest,
-    last_index:Option<(Block,Vec<(Coord,Block)>)>,
+pub struct Reader<R = File> {
+    pub(crate) input: R,
+    pub(crate) head: Head,
+    pub(crate) body: Manifest,
+    last_index: Option<(Block, Vec<(Coord, Block)>)>,
 }
 
 impl Reader<File> {
-    pub fn open(path:impl AsRef<Path>)->Result<Self> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::new(File::open(path).map_err(io)?)
     }
 }
 
-impl<R:Read+Seek> Reader<R> {
-    pub fn new(mut input:R)->Result<Self> {
-        let head=Head::read(&mut input)?;
-        Self::at(input,head,LIMIT)
+impl<R: Read + Seek> Reader<R> {
+    pub fn new(mut input: R) -> Result<Self> {
+        let head = Head::read(&mut input)?;
+        Self::at(input, head, LIMIT)
     }
 
-    pub(crate) fn at(mut input:R,head:Head,budget:usize)->Result<Self> {
-        if manifest_memory(head.root)>budget {return Err(BUDGET.into());}
-        let body=Manifest::read(&mut input,head.root)?;
-        if body.version!=head.version || body.preview!=head.preview {return Err(INVALID.into());}
-        Ok(Self {input,body,head,last_index:None})
+    pub(crate) fn at(mut input: R, head: Head, budget: usize) -> Result<Self> {
+        if manifest_memory(head.root) > budget {
+            return Err(BUDGET.into());
+        }
+        let body = Manifest::read(&mut input, head.root)?;
+        if body.version != head.version || body.preview != head.preview {
+            return Err(INVALID.into());
+        }
+        Ok(Self {
+            input,
+            body,
+            head,
+            last_index: None,
+        })
     }
 
-    pub fn summary(&self)->Summary {
+    pub fn summary(&self) -> Summary {
         Summary {
-            version:self.head.version,width:self.body.size[0],height:self.body.size[1],
-            dpi:self.body.dpi,depth:self.body.depth,
-            layers:self.body.layers.iter().map(|l|(l.id,l.name.clone())).collect(),
-            has_preview:self.head.preview.is_some(),required_bytes:self.body.required(self.head.root),
+            version: self.head.version,
+            width: self.body.size[0],
+            height: self.body.size[1],
+            dpi: self.body.dpi,
+            depth: self.body.depth,
+            layers: self
+                .body
+                .layers
+                .iter()
+                .map(|l| (l.id, l.name.clone()))
+                .collect(),
+            has_preview: self.head.preview.is_some(),
+            required_bytes: self.body.required(self.head.root),
         }
     }
 
-    pub fn preview(&mut self)->Result<Vec<u8>> {
-        cover(&mut self.input,self.head)
+    pub fn preview(&mut self) -> Result<Vec<u8>> {
+        cover(&mut self.input, self.head)
     }
 
-    pub fn previous(&mut self)->Result<bool> {
+    pub fn previous(&mut self) -> Result<bool> {
         self.previous_with_limit(LIMIT)
     }
 
-    pub(crate) fn previous_with_limit(&mut self,budget:usize)->Result<bool> {
-        let Some(root)=self.body.previous else {return Ok(false);};
-        if manifest_memory(root)>budget {return Err(BUDGET.into());}
-        let body=Manifest::read(&mut self.input,root)?;
-        if body.version.generation.checked_add(1)!=Some(self.head.version.generation) {
+    pub(crate) fn previous_with_limit(&mut self, budget: usize) -> Result<bool> {
+        let Some(root) = self.body.previous else {
+            return Ok(false);
+        };
+        if manifest_memory(root) > budget {
+            return Err(BUDGET.into());
+        }
+        let body = Manifest::read(&mut self.input, root)?;
+        if body.version.generation.checked_add(1) != Some(self.head.version.generation) {
             return Err("工程历史目录不连续".into());
         }
-        self.head=Head {version:body.version,root,preview:body.preview,slot:1-self.head.slot};
-        self.body=body;
-        self.last_index=None;
+        self.head = Head {
+            version: body.version,
+            root,
+            preview: body.preview,
+            slot: 1 - self.head.slot,
+        };
+        self.body = body;
+        self.last_index = None;
         Ok(true)
     }
 
-    fn info(&self,id:u64)->Result<&LayerInfo> {
-        self.body.layers.iter().find(|l|l.id==id).ok_or_else(||"工程中没有这个图层".into())
+    fn info(&self, id: u64) -> Result<&LayerInfo> {
+        self.body
+            .layers
+            .iter()
+            .find(|l| l.id == id)
+            .ok_or_else(|| "工程中没有这个图层".into())
     }
 
     /// Returns None for a missing sparse page. Missing mask pages inherit
     /// the layer's mask_default, which may be opaque.
-    pub fn read_tile(&mut self,id:u64,mask:bool,coord:Coord,ctx:&Context)->Result<Option<Arc<Tile>>> {
+    pub fn read_tile(
+        &mut self,
+        id: u64,
+        mask: bool,
+        coord: Coord,
+        ctx: &Context,
+    ) -> Result<Option<Arc<Tile>>> {
         ctx.checkpoint()?;
-        let grid=self.body.grid();
-        if coord[0]>=grid[0] || coord[1]>=grid[1] {return Err("请求的图块在画布外".into());}
-        let info=self.info(id)?;
-        let plane=if mask {info.mask.ok_or("该图层没有蒙版")?}else{info.pixels};
-        let Some(key)=plane.index else {return Ok(None);};
+        let grid = self.body.grid();
+        if coord[0] >= grid[0] || coord[1] >= grid[1] {
+            return Err("请求的图块在画布外".into());
+        }
+        let info = self.info(id)?;
+        let plane = if mask {
+            info.mask.ok_or("该图层没有蒙版")?
+        } else {
+            info.pixels
+        };
+        let Some(key) = plane.index else {
+            return Ok(None);
+        };
         // Pan requests usually stay on one layer. Hold just this index,
         // and never depend on another file or a process-global tile cache.
-        if self.last_index.as_ref().is_none_or(|(old,_)|*old!=key) {
-            self.last_index=Some((key,plane.entries(&mut self.input,grid,RGBA)?));
+        if self.last_index.as_ref().is_none_or(|(old, _)| *old != key) {
+            self.last_index = Some((key, plane.entries(&mut self.input, grid, RGBA)?));
         }
-        let entries=&self.last_index.as_ref().ok_or(INVALID)?.1;
-        let Ok(index)=entries.binary_search_by_key(&[coord[1],coord[0]],|(p,_)|[p[1],p[0]]) else {
+        let entries = &self.last_index.as_ref().ok_or(INVALID)?.1;
+        let Ok(index) = entries.binary_search_by_key(&[coord[1], coord[0]], |(p, _)| [p[1], p[0]])
+        else {
             return Ok(None);
         };
         ctx.checkpoint()?;
-        let block=entries[index].1;
+        let block = entries[index].1;
         Ok(Some(Arc::new(decode_tile(&block.read(&mut self.input)?)?)))
     }
 
-    pub fn read_layer(&mut self,id:u64,budget:usize,ctx:&Context)->Result<Layer> {
-        let info=self.info(id)?.clone();
-        let count=info.pixels.count()+info.mask.unwrap_or_default().count();
-        if count.saturating_mul(mousedraw_canvas::tiles::BYTES+512)>budget {return Err(BUDGET.into());}
-        let mut loader=Loader::new(&mut self.input,self.body.grid(),false,ctx);
+    pub fn read_layer(&mut self, id: u64, budget: usize, ctx: &Context) -> Result<Layer> {
+        let info = self.info(id)?.clone();
+        let count = info.pixels.count() + info.mask.unwrap_or_default().count();
+        if count.saturating_mul(mousedraw_canvas::tiles::BYTES + 512) > budget {
+            return Err(BUDGET.into());
+        }
+        let mut loader = Loader::new(&mut self.input, self.body.grid(), false, ctx);
         loader.layer(&info)
     }
 
-    pub fn read_asset(&mut self,key:&str,budget:usize,ctx:&Context)->Result<Arc<[u8]>> {
-        let asset=self.body.assets.get(key).ok_or("工程中没有这个附件")?;
-        if asset.len().saturating_mul(2)>budget {return Err(BUDGET.into());}
-        let mut loader=Loader::new(&mut self.input,self.body.grid(),false,ctx);
+    pub fn read_asset(&mut self, key: &str, budget: usize, ctx: &Context) -> Result<Arc<[u8]>> {
+        let asset = self.body.assets.get(key).ok_or("工程中没有这个附件")?;
+        if asset.len().saturating_mul(2) > budget {
+            return Err(BUDGET.into());
+        }
+        let mut loader = Loader::new(&mut self.input, self.body.grid(), false, ctx);
         loader.asset(asset)
     }
 
-    pub fn document(&mut self,budget:usize,ctx:&Context)->Result<Document> {
-        Ok(self.materialize(budget,false,ctx)?.0)
+    pub fn document(&mut self, budget: usize, ctx: &Context) -> Result<Document> {
+        Ok(self.materialize(budget, false, ctx)?.0)
     }
 
     pub(crate) fn materialize(
-        &mut self,budget:usize,repair:bool,ctx:&Context,
-    )->Result<(Document,Cache,Vec<String>)> {
+        &mut self,
+        budget: usize,
+        repair: bool,
+        ctx: &Context,
+    ) -> Result<(Document, Cache, Vec<String>)> {
         ctx.checkpoint()?;
-        if self.body.required(self.head.root)>budget {return Err(BUDGET.into());}
-        let mut doc=self.body.shell();
-        let mut loader=Loader::new(&mut self.input,self.body.grid(),repair,ctx);
-        if let Some(thumb)=self.body.preview {
-            let checked=loader.block(thumb).and_then(|bytes|thumbnail::validate(&bytes));
-            if let Err(e)=checked {loader.warn(format!("封面无法读取，重新保存时会重建。{e}"))?;}
+        if self.body.required(self.head.root) > budget {
+            return Err(BUDGET.into());
         }
-        for (layer,info) in doc.layers.iter_mut().zip(&self.body.layers) {
-            *layer=loader.layer(info)?;
+        let mut doc = self.body.shell();
+        let mut loader = Loader::new(&mut self.input, self.body.grid(), repair, ctx);
+        if let Some(thumb) = self.body.preview {
+            let checked = loader
+                .block(thumb)
+                .and_then(|bytes| thumbnail::validate(&bytes));
+            if let Err(e) = checked {
+                loader.warn(format!("封面无法读取，重新保存时会重建。{e}"))?;
+            }
         }
-        for (name,&plane) in &self.body.planes {
-            let key=Axis::Extra(name.clone());
-            let tiles=loader.tiles(key,plane,||format!("扩展面“{name}”"))?;
-            doc.planes.insert(name.clone(),tiles);
+        for (layer, info) in doc.layers.iter_mut().zip(&self.body.layers) {
+            *layer = loader.layer(info)?;
         }
-        if let Some(s)=self.body.selection {doc.selection=Some(loader.selection(s,self.body.size)?);}
-        for (key,asset) in &self.body.assets {
+        for (name, &plane) in &self.body.planes {
+            let key = Axis::Extra(name.clone());
+            let tiles = loader.tiles(key, plane, || format!("扩展面“{name}”"))?;
+            doc.planes.insert(name.clone(), tiles);
+        }
+        if let Some(s) = self.body.selection {
+            doc.selection = Some(loader.selection(s, self.body.size)?);
+        }
+        for (key, asset) in &self.body.assets {
             match loader.asset(asset) {
-                Ok(data)=>{
-                    loader.cache.assets.insert(key.clone(),Arc::new(AssetState {
-                        token:Arc::downgrade(&data),parts:asset.clone(),
-                    }));
-                    doc.assets.insert(key.clone(),data);
+                Ok(data) => {
+                    loader.cache.assets.insert(
+                        key.clone(),
+                        Arc::new(AssetState {
+                            token: Arc::downgrade(&data),
+                            parts: asset.clone(),
+                        }),
+                    );
+                    doc.assets.insert(key.clone(), data);
                 }
-                Err(e)=>loader.warn(format!("附件“{key}”不完整，未载入。{e}"))?,
+                Err(e) => loader.warn(format!("附件“{key}”不完整，未载入。{e}"))?,
             }
         }
         ctx.checkpoint()?;
         doc.validate()?;
-        Ok((doc,loader.cache,loader.warnings))
+        Ok((doc, loader.cache, loader.warnings))
     }
 }
 
-pub(crate) fn cover(input:&mut (impl Read+Seek),head:Head)->Result<Vec<u8>> {
-    let preview=head.preview.ok_or("这个工程修订没有封面")?;
-    let bytes=preview.read(input)?;
+pub(crate) fn cover(input: &mut (impl Read + Seek), head: Head) -> Result<Vec<u8>> {
+    let preview = head.preview.ok_or("这个工程修订没有封面")?;
+    let bytes = preview.read(input)?;
     thumbnail::validate(&bytes)?;
     Ok(bytes)
 }
 
-fn decode_tile(bytes:&[u8])->Result<Tile> {
-    let pixels=bytes.chunks_exact(8).map(|p|[
-        u16::from_le_bytes([p[0],p[1]]),u16::from_le_bytes([p[2],p[3]]),
-        u16::from_le_bytes([p[4],p[5]]),u16::from_le_bytes([p[6],p[7]]),
-    ]).collect();
-    Tile::from_pixels(pixels).ok_or_else(||DAMAGED.into())
+fn decode_tile(bytes: &[u8]) -> Result<Tile> {
+    let pixels = bytes
+        .chunks_exact(8)
+        .map(|p| {
+            [
+                u16::from_le_bytes([p[0], p[1]]),
+                u16::from_le_bytes([p[2], p[3]]),
+                u16::from_le_bytes([p[4], p[5]]),
+                u16::from_le_bytes([p[6], p[7]]),
+            ]
+        })
+        .collect();
+    Tile::from_pixels(pixels).ok_or_else(|| DAMAGED.into())
 }
 
-struct Loader<'a,R> {
-    input:&'a mut R,
-    grid:Coord,
-    repair:bool,
-    ctx:&'a Context,
-    seen:HashMap<Block,Arc<Tile>>,
-    cache:Cache,
-    warnings:Vec<String>,
-    visited:usize,
+struct Loader<'a, R> {
+    input: &'a mut R,
+    grid: Coord,
+    repair: bool,
+    ctx: &'a Context,
+    seen: HashMap<Block, Arc<Tile>>,
+    cache: Cache,
+    warnings: Vec<String>,
+    visited: usize,
 }
 
-impl<'a,R:Read+Seek> Loader<'a,R> {
-    fn new(input:&'a mut R,grid:Coord,repair:bool,ctx:&'a Context)->Self {
+impl<'a, R: Read + Seek> Loader<'a, R> {
+    fn new(input: &'a mut R, grid: Coord, repair: bool, ctx: &'a Context) -> Self {
         Self {
-            input,grid,repair,ctx,seen:HashMap::new(),cache:Cache::default(),
-            warnings:Vec::new(),visited:0,
+            input,
+            grid,
+            repair,
+            ctx,
+            seen: HashMap::new(),
+            cache: Cache::default(),
+            warnings: Vec::new(),
+            visited: 0,
         }
     }
-    fn warn(&mut self,message:String)->Result<()> {
-        if self.ctx.cancelled() {self.ctx.checkpoint()?;}
-        if !self.repair {return Err(message);}
+    fn warn(&mut self, message: String) -> Result<()> {
+        if self.ctx.cancelled() {
+            self.ctx.checkpoint()?;
+        }
+        if !self.repair {
+            return Err(message);
+        }
         match self.warnings.len() {
-            0..4096=>self.warnings.push(message),
-            4096=>self.warnings.push("其余损坏位置过多，已截断列表。请保留原件".into()),
-            _=>{}
+            0..4096 => self.warnings.push(message),
+            4096 => self
+                .warnings
+                .push("其余损坏位置过多，已截断列表。请保留原件".into()),
+            _ => {}
         }
         Ok(())
     }
-    fn pulse(&mut self)->Result<()> {
-        self.visited+=1;
-        tick(self.ctx,self.visited)
+    fn pulse(&mut self) -> Result<()> {
+        self.visited += 1;
+        tick(self.ctx, self.visited)
     }
-    fn remember(&mut self,block:Block) {
-        self.cache.ledger.lock().unwrap_or_else(|e|e.into_inner()).insert(block.digest,block);
+    fn remember(&mut self, block: Block) {
+        self.cache
+            .ledger
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(block.digest, block);
     }
-    fn block(&mut self,block:Block)->Result<Vec<u8>> {
-        let data=block.read(self.input)?;
+    fn block(&mut self, block: Block) -> Result<Vec<u8>> {
+        let data = block.read(self.input)?;
         self.remember(block);
         Ok(data)
     }
-    fn page(&mut self,block:Block)->Result<Arc<Tile>> {
-        if let Some(tile)=self.seen.get(&block) {return Ok(tile.clone());}
-        let tile=Arc::new(decode_tile(&self.block(block)?)?);
-        self.seen.insert(block,tile.clone());
+    fn page(&mut self, block: Block) -> Result<Arc<Tile>> {
+        if let Some(tile) = self.seen.get(&block) {
+            return Ok(tile.clone());
+        }
+        let tile = Arc::new(decode_tile(&self.block(block)?)?);
+        self.seen.insert(block, tile.clone());
         Ok(tile)
     }
     fn entries(
-        &mut self,plane:Plane,kind:u8,label:&impl Fn()->String,
-    )->Result<Vec<(Coord,Block)>> {
+        &mut self,
+        plane: Plane,
+        kind: u8,
+        label: &impl Fn() -> String,
+    ) -> Result<Vec<(Coord, Block)>> {
         self.pulse()?;
-        match plane.entries(self.input,self.grid,kind) {
-            Ok(entries)=>{
-                if let Some(index)=plane.index {self.remember(index);}
+        match plane.entries(self.input, self.grid, kind) {
+            Ok(entries) => {
+                if let Some(index) = plane.index {
+                    self.remember(index);
+                }
                 Ok(entries)
             }
-            Err(e)=>{
-                self.warn(format!("{}的索引损坏，已恢复为默认面。{e}",label()))?;
+            Err(e) => {
+                self.warn(format!("{}的索引损坏，已恢复为默认面。{e}", label()))?;
                 Ok(Vec::new())
             }
         }
     }
-    fn tiles(&mut self,key:Axis,plane:Plane,label:impl Fn()->String)->Result<Tiles> {
-        let entries=self.entries(plane,RGBA,&label)?;
-        let mut pages=BTreeMap::new();
-        let mut tiles=Tiles::default();
-        for ([x,y],block) in entries {
+    fn tiles(&mut self, key: Axis, plane: Plane, label: impl Fn() -> String) -> Result<Tiles> {
+        let entries = self.entries(plane, RGBA, &label)?;
+        let mut pages = BTreeMap::new();
+        let mut tiles = Tiles::default();
+        for ([x, y], block) in entries {
             self.pulse()?;
             match self.page(block) {
-                Ok(tile)=>{
-                    pages.insert([x,y],(Arc::downgrade(&tile),block));
-                    tiles.set([x,y],Some(tile));
+                Ok(tile) => {
+                    pages.insert([x, y], (Arc::downgrade(&tile), block));
+                    tiles.set([x, y], Some(tile));
                 }
-                Err(e)=>self.warn(format!("{}的图块 ({x},{y}) 损坏，已使用默认值。{e}",label()))?,
+                Err(e) => self.warn(format!(
+                    "{}的图块 ({x},{y}) 损坏，已使用默认值。{e}",
+                    label()
+                ))?,
             }
         }
-        self.cache.planes.insert(key,Arc::new(PlaneState {token:tiles.token(),plane,pages}));
+        self.cache.planes.insert(
+            key,
+            Arc::new(PlaneState {
+                token: tiles.token(),
+                plane,
+                pages,
+            }),
+        );
         Ok(tiles)
     }
-    fn layer(&mut self,info:&LayerInfo)->Result<Layer> {
-        let mut layer=info.layer();
-        layer.pixels=self.tiles(Axis::Pixels(info.id),info.pixels,||format!("图层“{}”",info.name))?;
-        if let Some(mask)=info.mask {
-            layer.mask=Some(self.tiles(Axis::Mask(info.id),mask,||format!("图层“{}”的蒙版",info.name))?);
+    fn layer(&mut self, info: &LayerInfo) -> Result<Layer> {
+        let mut layer = info.layer();
+        layer.pixels = self.tiles(Axis::Pixels(info.id), info.pixels, || {
+            format!("图层“{}”", info.name)
+        })?;
+        if let Some(mask) = info.mask {
+            layer.mask = Some(self.tiles(Axis::Mask(info.id), mask, || {
+                format!("图层“{}”的蒙版", info.name)
+            })?);
         }
         Ok(layer)
     }
-    fn selection(&mut self,s:A16,size:Coord)->Result<Selection> {
-        let entries=self.entries(s.plane,ALPHA,&||"选区".into())?;
-        let mut selection=Selection::new(size,s.base);
-        for ([x,y],block) in entries {
+    fn selection(&mut self, s: A16, size: Coord) -> Result<Selection> {
+        let entries = self.entries(s.plane, ALPHA, &|| "选区".into())?;
+        let mut selection = Selection::new(size, s.base);
+        for ([x, y], block) in entries {
             self.pulse()?;
             match self.block(block) {
-                Ok(data)=>{
-                    let values=data.chunks_exact(2).map(|v|u16::from_le_bytes([v[0],v[1]])).collect();
-                    selection.set_page([x,y],values)?;
+                Ok(data) => {
+                    let values = data
+                        .chunks_exact(2)
+                        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                        .collect();
+                    selection.set_page([x, y], values)?;
                 }
-                Err(e)=>self.warn(format!("选区图块 ({x},{y}) 损坏，已恢复为默认选区。{e}"))?,
+                Err(e) => self.warn(format!("选区图块 ({x},{y}) 损坏，已恢复为默认选区。{e}"))?,
             }
         }
-        self.cache.selection=Some((selection.token(),s.plane));
+        self.cache.selection = Some((selection.token(), s.plane));
         Ok(selection)
     }
-    fn asset(&mut self,asset:&Asset)->Result<Arc<[u8]>> {
-        let mut data=Vec::new();
-        data.try_reserve_exact(asset.len()).map_err(|_|BUDGET)?;
+    fn asset(&mut self, asset: &Asset) -> Result<Arc<[u8]>> {
+        let mut data = Vec::new();
+        data.try_reserve_exact(asset.len()).map_err(|_| BUDGET)?;
         for &part in &asset.parts {
             self.pulse()?;
             data.extend(self.block(part)?);
@@ -289,13 +404,13 @@ impl<'a,R:Read+Seek> Loader<'a,R> {
     }
 }
 
-pub fn decode(bytes:&[u8],ctx:&Context)->Result<Document> {
-    decode_with_limit(bytes,LIMIT,ctx)
+pub fn decode(bytes: &[u8], ctx: &Context) -> Result<Document> {
+    decode_with_limit(bytes, LIMIT, ctx)
 }
 
-pub fn decode_with_limit(bytes:&[u8],budget:usize,ctx:&Context)->Result<Document> {
+pub fn decode_with_limit(bytes: &[u8], budget: usize, ctx: &Context) -> Result<Document> {
     ctx.checkpoint()?;
-    let mut input=Cursor::new(bytes);
-    let head=Head::read(&mut input)?;
-    Reader::at(input,head,budget)?.document(budget,ctx)
+    let mut input = Cursor::new(bytes);
+    let head = Head::read(&mut input)?;
+    Reader::at(input, head, budget)?.document(budget, ctx)
 }
