@@ -89,6 +89,7 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
             Request::Keyboard(true) => (6, String::new()),
             Request::Keyboard(false) => (7, String::new()),
             Request::ScanPairing => (8, String::new()),
+            Request::OpenBatch => (9, String::new()),
         };
         let arg = env.new_string(text).map_err(|_| "平台请求过大")?;
         env.call_method(
@@ -383,6 +384,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_text(
             7 => Event::Ui(Ui::Ime(ImeEvent::Commit(value))),
             8 => Event::Ui(Ui::Ime(ImeEvent::Disabled)),
             9 => Event::Pairing((!value.is_empty() && value.len() <= 192).then_some(value)),
+            10 => Event::BatchFiles(value.lines().filter(|s|!s.is_empty()).map(Into::into).collect()),
             _ => return Err("未知文本事件".to_owned()),
         };
         on_desk(|session| {

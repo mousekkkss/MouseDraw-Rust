@@ -69,6 +69,8 @@ pub enum Event {
     Back,
     /// Path to an imported file. The original is always read-only to the application.
     Open(PathBuf),
+    /// Only files explicitly selected in a multi-document picker. Empty on cancellation.
+    BatchFiles(Vec<PathBuf>),
     OpenCancelled,
     /// Result of a Save As dialog. None indicates cancellation.
     SavePath(Option<PathBuf>),
@@ -90,6 +92,7 @@ pub enum WindowOp {
 pub enum Request {
     Window(WindowOp),
     Open,
+    OpenBatch,
     PickDirectory {
         title: String,
     },

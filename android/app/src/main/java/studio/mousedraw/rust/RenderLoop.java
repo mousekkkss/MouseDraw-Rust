@@ -21,7 +21,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
             SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10,
             OPEN_CANCELLED = 11, THERMAL = 12, MEMORY_BUDGET = 13;
     static final int OPEN = 0, SAVE = 1, PASTE = 2, STATUS = 3, TYPE = 4, IME_BEGIN = 5,
-            IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8, PAIRING = 9;
+            IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8, PAIRING = 9, BATCH_FILES = 10;
 
     interface Host {
         void request(int kind, String argument);

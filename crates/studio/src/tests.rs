@@ -597,9 +597,11 @@ fn offscreen_draw_and_readback() {
                 tick+=3;
             }
         }
+        // Host readback buffers require aligned row strides even for odd-sized tablet windows.
+        let pitch=(w*4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 4 * w as u64 * h as u64,
+            size: u64::from(pitch)*u64::from(h),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -610,7 +612,7 @@ fn offscreen_draw_and_readback() {
                 buffer: &buf,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(w * 4),
+                    bytes_per_row: Some(pitch),
                     rows_per_image: Some(h),
                 },
             },
@@ -627,22 +629,22 @@ fn offscreen_draw_and_readback() {
         let mut file =
             std::io::BufWriter::new(std::fs::File::create(format!("{name}.ppm")).unwrap());
         writeln!(file, "P6\n{w} {h}\n255").unwrap();
-        for p in bytes.chunks_exact(4) {
-            file.write_all(&p[..3]).unwrap();
+        for row in bytes.chunks_exact(pitch as usize){
+            for p in row[..(w*4) as usize].chunks_exact(4){file.write_all(&p[..3]).unwrap();}
         }
         file.flush().unwrap();
         if modal {
             continue;
         }
-        let idx = (centre.y.round() as usize * w as usize + centre.x.round() as usize) * 4;
+        let idx = centre.y.round() as usize*pitch as usize+centre.x.round() as usize*4;
         let rgb = &bytes[idx..idx + 3];
         assert!(
             rgb[0] > 140 && rgb[0] < 190 && rgb[1] < 60,
             "unpainted centre {rgb:?}"
         );
         assert!(
-            bytes
-                .chunks_exact(4)
+            bytes.chunks_exact(pitch as usize)
+                .flat_map(|row|row[..(w*4) as usize].chunks_exact(4))
                 .filter(|p| p[0] > 250 && p[1] > 250 && p[2] > 250)
                 .count()
                 > (w * h / 20) as usize

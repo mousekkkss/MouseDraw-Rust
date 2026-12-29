@@ -274,6 +274,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 5 -> finish();
             case 6, 7 -> surface.keyboard(kind == 6);
             case 8 -> scanPairing();
+            case 9 -> documents.openBatch();
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }
     }

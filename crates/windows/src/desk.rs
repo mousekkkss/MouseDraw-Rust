@@ -430,6 +430,12 @@ impl Desk {
                     self.app
                         .event(path.map_or(Event::OpenCancelled, Event::Open));
                 }
+                Request::OpenBatch => {
+                    let paths=FileDialog::new().set_parent(window).set_title("选择动作批处理文件")
+                        .add_filter("绘画工程与图像",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","ora","tiff","tif","gif","bmp","svg"])
+                        .add_filter("所有文件",&["*"]).pick_files().unwrap_or_default();
+                    self.app.event(Event::BatchFiles(paths));
+                }
                 Request::Open => {
                     let path = FileDialog::new()
                         .set_parent(window)
@@ -447,7 +453,7 @@ impl Desk {
                                 "przp",
                                 "abr",
                                 "mdbrush",
-                                "json",
+                                "json","atn","mdactions","grd","pat",
                                 "zip",
                                 "sut",
                                 "sutg",
@@ -480,6 +486,8 @@ impl Desk {
                             "分层图像",
                             &["psd", "psb", "ora"],
                         )
+                        .add_filter("动作",&["mdactions","atn","json"])
+                        .add_filter("渐变和图案",&["grd","pat","json"])
                         .add_filter("颜色查找表", &["cube"])
                         .add_filter("ICC 颜色配置文件", &["icc","icm"])
                         .add_filter("字体", &["ttf","otf","ttc","otc","woff","woff2"])

@@ -2,6 +2,9 @@ package studio.mousedraw.rust;
 
 import android.app.Activity;
 import android.content.ContentResolver;
+import android.content.ClipData;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
@@ -24,6 +27,7 @@ import java.util.concurrent.Executors;
 /** Read user-selected originals once. Only an explicit Create Document can write outside the app. */
 final class Documents {
     private static final int IMPORT = 481, EXPORT = 482;
+    private static final String BATCH = "mousedraw:batch";
     private static final long RESERVED = 64L << 20;
     private static final String PENDING = "pending-document";
     private final Activity activity;
@@ -50,6 +54,7 @@ final class Documents {
     void saveState(Bundle state) { if (current != null) state.putString(PENDING, current); }
     void close() { io.shutdown(); }
     void open() { queue.add(""); next(); }
+    void openBatch() { queue.add(BATCH); next(); }
     void export(String path) {
         if (path.isEmpty()) {
             renderer.message(RenderLoop.STATUS, "未找到导出文件");
@@ -84,11 +89,13 @@ final class Documents {
     private void next() {
         if (current != null || queue.isEmpty() || activity.isFinishing() || activity.isDestroyed()) return;
         current = queue.remove();
-        boolean importing = current.isEmpty();
+        boolean batch = BATCH.equals(current);
+        boolean importing = current.isEmpty() || batch;
         Intent request = new Intent(importing ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
         request.addCategory(Intent.CATEGORY_OPENABLE);
         if (importing) {
             request.setType("*/*");
+            if (batch) request.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         } else {
             String title = name(new File(current).getName());
             request.setType(mediaType(title));
@@ -98,7 +105,8 @@ final class Documents {
             activity.startActivityForResult(request, importing ? IMPORT : EXPORT);
         } catch (RuntimeException unavailable) {
             current = null;
-            if (importing) renderer.controls(RenderLoop.OPEN_CANCELLED);
+            if (batch) renderer.message(RenderLoop.BATCH_FILES, "");
+            else if (importing) renderer.controls(RenderLoop.OPEN_CANCELLED);
             renderer.message(RenderLoop.STATUS, "系统文件选择器不可用");
             next();
         }
@@ -123,6 +131,12 @@ final class Documents {
         if (request != IMPORT && request != EXPORT) return false;
         String source = current;
         current = null;
+        if (request == IMPORT && BATCH.equals(source)) {
+            if (status == Activity.RESULT_OK && data != null) io.execute(() -> readBatch(data));
+            else renderer.message(RenderLoop.BATCH_FILES, "");
+            next();
+            return true;
+        }
         Uri uri = data == null ? null : data.getData();
         if (status == Activity.RESULT_OK && source != null && uri != null &&
                 ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
@@ -153,7 +167,38 @@ final class Documents {
         };
     }
 
+    private void readBatch(Intent data) {
+        LinkedHashSet<Uri> inputs = new LinkedHashSet<>();
+        ArrayList<String> paths = new ArrayList<>();
+        try {
+            ClipData list = data.getClipData();
+            if (list == null) inputs.add(data.getData());
+            else for (int i = 0; i < list.getItemCount(); i++) inputs.add(list.getItemAt(i).getUri());
+            for (Uri uri : inputs) {
+                if (uri == null || !ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) continue;
+                File copy = stage(uri);
+                if (copy != null) paths.add(copy.getAbsolutePath());
+            }
+        } catch (RuntimeException failure) {
+            renderer.message(RenderLoop.STATUS, "部分批处理文件无法读取");
+        }
+        // Only sanitized private file names cross JNI. The original URIs
+        // never become durable file permissions or export destinations.
+        renderer.message(RenderLoop.BATCH_FILES, String.join("\n", paths));
+        int skipped = inputs.size() - paths.size();
+        if (skipped > 0) renderer.message(RenderLoop.STATUS, "未导入 " + skipped + " 项，请检查权限和剩余空间");
+    }
+
     private void importCopy(Uri uri) {
+        File local = stage(uri);
+        if (local != null) renderer.message(RenderLoop.OPEN, local.getAbsolutePath());
+        else {
+            renderer.controls(RenderLoop.OPEN_CANCELLED);
+            renderer.message(RenderLoop.STATUS, "导入失败，请检查文件和剩余空间。原件未修改");
+        }
+    }
+
+    private File stage(Uri uri) {
         File directory = null, copy = null;
         try {
             directory = Files.createTempDirectory(cacheRoot.toPath(), "import-").toFile();
@@ -166,12 +211,11 @@ final class Documents {
                 }
                 out.getFD().sync();
             }
-            renderer.message(RenderLoop.OPEN, copy.getAbsolutePath());
+            return copy;
         } catch (IOException | RuntimeException failed) {
             if (copy != null) copy.delete();
             if (directory != null) directory.delete();
-            renderer.controls(RenderLoop.OPEN_CANCELLED);
-            renderer.message(RenderLoop.STATUS, "导入失败，请检查文件和剩余空间。原件未修改");
+            return null;
         }
     }
 
