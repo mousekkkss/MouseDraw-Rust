@@ -48,6 +48,7 @@ struct Part<'a>{
     object:Option<Vec<u8>>,
     text:Option<Vec<u8>>,
     placed:Option<Vec<u8>>,
+    adjustments:Vec<extra::Block>,
     settings:Option<Vec<u8>>,
     blank:u16,
     channels:Vec<Channel<'a>>,
@@ -90,7 +91,8 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
         b.ctx.checkpoint()?;
         let paper=if i==0{doc.paper}else{None};
         let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,real:None,
-            coverage:None,pixels_outside:None,mask_outside:None,vector:None,object:None,text:None,placed:None,settings:None,blank:0,channels:vec![],tags:vec![]};
+            coverage:None,pixels_outside:None,mask_outside:None,vector:None,object:None,text:None,placed:None,
+            adjustments:vec![],settings:None,blank:0,channels:vec![],tags:vec![]};
         if let Some(l)=layer{
             if l.group{p.section=if l.expanded{1}else{2};}else{p.rect=bounds(&l.pixels,h)?;}
             p.coverage=mousedraw_canvas::vector_mask::for_layer(doc,l);
@@ -124,6 +126,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
             if let Ok(id)=u32::try_from(l.id){p.id=id;}
             p.tags=extra::reusable(doc,l,b)?;
             p.placed=embedded.layer(doc,l,&mut p.tags,b)?;
+            p.adjustments=adjust::plan(l,&mut p.tags,b)?;
             if p.generated(){p.tags.retain(|s|!matches!(extra::tag(s).as_ref(),Some(b"vmsk"|b"vsms")));}
             let original=p.tags.iter().find(|s|extra::tag(s)==Some(*b"TySh"))
                 .and_then(|s|doc.assets.get(s)).map(|s|s.as_ref());
@@ -142,7 +145,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
             }
             if l.metadata.contains_key("mds1.row")&&let Some(info)=l.metadata.get("mds1.row")
                 &&["\"adjustment\"","\"smart\"","\"text\"","\"style\"","\"vector\""].iter().any(|k|info.contains(k))
-                &&p.object.is_none()&&p.vector.is_none()&&p.placed.is_none(){
+                &&p.object.is_none()&&p.vector.is_none()&&p.placed.is_none()&&p.adjustments.is_empty(){
                 b.warn("部分旧工程对象仅按已有像素写出，编辑参数请保留在 MDS 正本中");
             }
         }else if paper.is_some(){p.rect=h.rectangle();}
@@ -295,6 +298,7 @@ fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)
             if let Some(data)=&p.object{w.tag(b"mDob",data,h.long(),2)?;}
             if let Some(data)=&p.text{w.tag(b"TySh",data,h.long(),2)?;}
             if let Some(data)=&p.placed{w.tag(b"SoLd",data,h.long(),2)?;}
+            for (k,data) in &p.adjustments{w.tag(k,data,h.long(),2)?;}
             if let Some(data)=&p.settings{w.tag(b"shmd",data,h.long(),2)?;}
             for label in &p.tags{
                 let k=extra::tag(label).filter(extra::editable).ok_or(BAD)?;

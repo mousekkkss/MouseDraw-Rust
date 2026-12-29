@@ -68,6 +68,7 @@ impl Desk {
             && !self.aids.modal()
             && !self.retouch.modal()
             && !self.history_tools.modal()
+            && !self.scaling.modal()
             && !self.actions.modal()
             && !self.measures.modal()
             && !self.gallery.open
@@ -101,7 +102,7 @@ impl Desk {
         }
         if *key == Key::Escape && !*repeat {
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
-            if self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
+            if self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.input.contact.is_none()&&self.actions_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
@@ -146,6 +147,7 @@ impl Desk {
             || self.aids.modal()
             || self.retouch.modal()
             || self.history_tools.modal()
+            || self.scaling.modal()
             || self.actions.modal()
             || self.measures.modal()
             || self.lan.open
@@ -510,6 +512,7 @@ impl Desk {
             return;
         }
         if p.phase==Phase::Down && self.input.ui.is_none() && !self.geometry.active() && self.guides_pointer(p,pos){return;}
+        if self.scale_pointer(p,pos){return;}
         if self.input.ui.is_some() || !self.in_canvas(pos) {
             self.input.hover = None;
             self.send_ui_pointer(p, pos);

@@ -99,6 +99,7 @@ impl Desk {
             || self.aids.modal()
             || self.retouch.modal()
             || self.history_tools.modal()
+            || self.scaling.modal()
             || self.actions.modal()
             || self.measures.modal()
             || self.projects.modal()

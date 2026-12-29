@@ -46,6 +46,7 @@ fn command_mode(code: u16) -> Option<PaintMode> {
 impl Desk {
     pub fn supports_command(&self, code: u16) -> bool {
         Self::tabs_supports(code)
+            || code==52
             || matches!(code,3..=5|9|10|136|137|139..=146|267)
             || Self::selection_supports(code)
             || Self::geometry_supports(code)
@@ -59,13 +60,13 @@ impl Desk {
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
             || matches!(code,
-            1|2|6..=8|11..=14|22..=28|96|97|109..=111|115..=118|120..=130|132|133|135|153..=163
-            |176..=182|190|209..=214|235..=242|259..=263|266|276|298|303..=309|311..=317
+            1|2|6..=8|11..=14|22..=28|96..=99|109..=111|115..=118|120..=133|135|138|153..=163
+            |176..=183|190|209..=214|235..=242|259..=263|266|276|298|303..=309|311..=317
             |322..=327|373..=379|381|441..=469)
     }
     pub(crate) fn run_command(&mut self, code: u16) -> bool {
         if self.edits.modal()||self.actions.modal(){return false;}
-        if self.retouch.editing()||self.retouch.modal()||self.history_tools.modal(){return false;}
+        if self.retouch.editing()||self.retouch.modal()||self.history_tools.modal()||self.scaling.modal(){return false;}
         if !self.supports_command(code) || self.input.contact.is_some() && !matches!(code, 26..=28)
         {
             return false;
@@ -75,6 +76,7 @@ impl Desk {
         }
         if Self::actions_supports(code){return self.actions_command(code);}
         self.action_invoked(code);
+        if code==52&&!self.geometry.active(){return self.scale_command();}
         if Self::geometry_supports(code)||code==203{return self.geometry_command(code);}
         if self.geometry.active()&&!matches!(code,26..=28|209..=217|235..=238){return false;}
         if Self::guides_supports(code){return self.guides_command(code);}
@@ -178,16 +180,16 @@ impl Desk {
                     self.shell.last_selection = prev;
                 }
             }
-            96
-            | 97
+            96..=99
             | 110
             | 115..=117
             | 121..=126
-            | 128..=130
+            | 128..=131
             | 133
             | 135
+            | 138
             | 153..=163
-            | 180..=182
+            | 180..=183
             | 190 => {
                 return self.layer_command(code);
             }

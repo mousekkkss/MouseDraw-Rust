@@ -181,8 +181,13 @@ jobs:
             shape-library.png
             path-panel.png
             guide-panel.png
+            layer-isolation.png
+            mask-overlay.png
+            paper-dialog.png
             actions.png
             actions-batch.png
+            content-scale.png
+            content-scale-tablet.png
             artboards.png
             slices-portrait.png
             frame-mask.png

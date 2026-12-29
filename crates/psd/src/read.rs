@@ -161,7 +161,7 @@ impl Record{
                 }
             }
             k if extra::editable(k)=>{
-                if matches!(k,b"tySh"|b"lfx2"|b"lrFX"|b"GdFl"|b"curv"|b"levl"|b"brst"){
+                if matches!(k,b"tySh"|b"lfx2"|b"lrFX"|b"GdFl"|b"brst"){
                     b.preserve(extra::ADVANCED);
                 }
                 extra::keep(r,*k,&mut self.blocks,b)?;
@@ -315,6 +315,7 @@ fn layer_pixels<R:Read+Seek>(
     }
     if let Some(raw)=rec.vector.native.take(){b.free+=raw.len()+512;}
     if let Some(raw)=rec.vector.exact.take(){b.free+=raw.len()+512;}
+    adjust::restore(l,&mut rec.blocks,b)?;
     extra::bind(doc,l,std::mem::take(&mut rec.blocks),b.ctx)?;
     Ok(())
 }

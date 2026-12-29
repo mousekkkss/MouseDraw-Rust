@@ -6,6 +6,7 @@ use mousedraw_workset::{Context,Priority,Ticket};
 use mousedraw_edits::{self as edit,Clipboard,Merge,Pass,Paste,Work};
 use egui::Ui;
 mod fill;
+mod paper;
 #[cfg(test)]mod tests;
 type Result<T>=std::result::Result<T,String>;
 
@@ -48,12 +49,13 @@ pub(crate) struct Edits{
     pending:Option<Pending>,
     clip:Option<Clipboard>,
     dialog:Option<(Target,fill::Dialog)>,
+    paper:Option<paper::Dialog>,
     recipe:fill::Options,
 }
 impl Edits{
     pub fn busy(&self)->bool{self.pending.is_some()}
     pub(crate) fn clipboard(&self)->Option<&Clipboard>{self.clip.as_ref()}
-    pub fn modal(&self)->bool{self.busy()||self.dialog.is_some()}
+    pub fn modal(&self)->bool{self.busy()||self.dialog.is_some()||self.paper.is_some()}
 }
 
 impl Desk{
@@ -90,7 +92,7 @@ impl Desk{
         if let Some(job)=self.edits.pending.take(){
             job.task.cancel();
             self.message="已取消操作".into();
-        }else if self.edits.dialog.take().is_none(){
+        }else if self.edits.dialog.take().is_none()&&self.edits.paper.take().is_none(){
             return false;
         }
         self.context.request_repaint();
@@ -125,6 +127,7 @@ impl Desk{
         self.context.request_repaint();
     }
     pub(crate) fn edit_ui(&mut self,ctx:&egui::Context){
+        if self.edits.paper.is_some(){self.paper_ui(ctx);return;}
         if let Some(pending)=&self.edits.pending{
             let wait=0.16-(self.now-pending.start);
             if wait>0.{

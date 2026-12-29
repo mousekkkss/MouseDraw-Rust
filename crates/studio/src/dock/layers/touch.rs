@@ -64,6 +64,10 @@ impl LayerPanel {
             );
             start += 38.;
         }
+        if self.isolated.is_some(){
+            if ui.put(cell(r.left()+9.,start,r.width()-18.,34.),egui::Button::new("隔离图层　×　解除隔离").fill(c.pink)).clicked(){self.isolated=None;}
+            start+=38.;
+        }
         let rows = cell(r.left() + 7., start, r.width() - 14., r.bottom() - start);
         self.touch_list(ui, desk, rows, c, false);
     }
@@ -122,13 +126,13 @@ impl LayerPanel {
             String::new()
         };
         self.selected.retain(|id| doc.layer(*id).is_some());
-        let mut rows = doc
-            .display_order()
-            .into_iter()
-            .filter(|i| q.is_empty() || doc.layers[*i].name.to_lowercase().contains(&q))
-            .map(|i| doc.layers[i].id)
-            .collect::<Vec<_>>();
-        if q.is_empty() || "纸张".contains(&q) {
+        let mut rows=self.list_ids(doc);
+        if !q.is_empty(){
+            let keep=doc.layers.iter().filter(|l|l.name.to_lowercase().contains(&q)).map(|l|l.id).collect::<HashSet<_>>();
+            rows.retain(|id|keep.contains(id));
+        }
+        if self.isolated.is_none()&&paper::background(doc).is_none()&&(doc.paper.is_some()||paper::hidden(doc).is_some())
+            &&(q.is_empty()||paper::title(doc).to_lowercase().contains(&q)){
             rows.push(PAPER);
         }
         let height = if strip { area.width() + 3. } else { 74. };
@@ -164,7 +168,7 @@ impl LayerPanel {
                     } else {
                         layer.visible
                     };
-                    let name = if paper { "纸张" } else { layer.name.as_str() };
+                    let name = if paper { paper::title(doc) } else { layer.name.as_str() };
                     let on = doc.active == id || self.selected.contains(&id);
                     let eye = if strip {
                         cell(r.right() - 21., r.top(), 21., 19.)
@@ -210,12 +214,15 @@ impl LayerPanel {
                         cell(r.left() + 8., r.center().y - sz / 2., sz, sz)
                     };
                     let mut tx = thumb.right() + 11.;
+                    if !paper&&paper::reference(layer)&&!strip{
+                        glyph(ui,cell(tx,r.center().y-18.,17.,30.),Icon::Scan,15.,c.accent);tx+=19.;
+                    }
                     let quick=!strip&&!paper&&self.touch.quick==Some(id);
                     self.touch.rows.push(swipe::Row{id,body:main,thumb,eye,can_sort:!paper&&!layer.locked&&!layer.lock_position});
                     let mut is_mask = false;
                     if paper {
                         let [r, g, b, a] =
-                            rgba8(doc.paper.or(self.hidden_paper).unwrap_or([65535; 4]));
+                            rgba8(doc.paper.or_else(||paper::hidden(doc)).unwrap_or([65535; 4]));
                         let tint = C::from_rgba_unmultiplied(r, g, b, a);
                         ui.painter().circle(
                             thumb.center(),
@@ -336,7 +343,6 @@ impl LayerPanel {
                                     previous: i,
                                     ids: HashSet::from([id]),
                                 },
-                                &mut self.hidden_paper,
                             )
                         });
                         continue;
@@ -344,7 +350,7 @@ impl LayerPanel {
                     if response.clicked() || response.secondary_clicked() {
                         let pt = response.interact_pointer_pos();
                         if paper {
-                            self.paper_open = true;
+                            desk.paper_dialog(if paper::has_paper(desk.editor.doc()){97}else{96},false);
                         } else if self.multi && !strip {
                             if !self.selected.insert(id) {
                                 self.selected.remove(&id);

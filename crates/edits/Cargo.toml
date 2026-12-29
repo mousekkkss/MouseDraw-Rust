@@ -5,6 +5,9 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+flate2 = "1"
+base64 = "0.22"
+sha2 = "0.10"
 mousedraw-filters = { path = "../filters" }
 mousedraw-selection = { path = "../selection" }
 mousedraw-typography = { path = "../typography" }

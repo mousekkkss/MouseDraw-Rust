@@ -27,6 +27,7 @@ mod paths;
 mod retouch;
 mod fills;
 mod history_tools;
+mod scaling;
 mod actions;
 mod measure;
 mod shell;

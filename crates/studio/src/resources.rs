@@ -222,6 +222,7 @@ impl Desk {
         }
     }
     pub fn step_history(&mut self, redo: bool) {
+        if self.scale_history(redo){return;}
         if self.geometry_history(redo){return;}
         if self.paths_history(redo){return;}
         if self.selection_history(redo){return;}

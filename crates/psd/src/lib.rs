@@ -11,6 +11,7 @@ mod descriptor;
 mod comps;
 mod margins;
 mod placed;
+mod adjust;
 mod engine;
 mod type_layer;
 pub mod object;

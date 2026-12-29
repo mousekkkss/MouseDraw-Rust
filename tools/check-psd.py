@@ -89,3 +89,23 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert unpack(">40H", planes[0])[2] == 12345
     assert unpack(">40H", planes[3])[2] == 65535
     print(f"Verified two placed layers and their shared PSB source in {extension}")
+
+    tones = PSDImage.open(Path(f"synthetic-adjustments.{extension}"))
+    expected = [
+        "levels", "curves", "huesaturation", "colorbalance", "blackandwhite", "invert",
+        "brightnesscontrast", "exposure", "vibrance", "photofilter", "channelmixer",
+        "colorlookup", "posterize", "threshold", "gradientmap", "selectivecolor",
+        "colorlookup", "colorlookup",
+    ]
+    layers = {layer.name: layer for layer in tones}
+    kinds = [layers[f"A{cmd}"].kind for cmd in range(78, 96)]
+    assert kinds == expected, (extension, kinds)
+    assert layers["A78"].master.gamma == 115
+    assert tuple(layers["A79"].data.data[1][1]) == (100, 80)
+    assert tuple(layers["A80"].master) == (-19, 12, 4)
+    assert (layers["A84"].brightness, layers["A84"].contrast) == (21, -32)
+    assert layers["A85"].exposure == 0.75
+    assert int(layers["A86"].vibrance) == -50
+    assert int(layers["A91"].threshold) == 225
+    assert layers["A92"].reversed and len(layers["A92"].color_stops) == 2
+    print(f"Verified all standard adjustment layer types in {extension}")

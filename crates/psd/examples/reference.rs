@@ -97,6 +97,29 @@ fn main()->Result<(),String>{
         }).to_string().into());
         layer.pixels.row_mut(x+2,0,40)[0]=[12345,2,3,65535];
     }
+    let mut adjustments=Document::new(8,6,Depth::Sixteen)?;
+    adjustments.paper=None;
+    adjustments.active_mut().pixels.row_mut(0,0,8).fill([171,54321,3389,65535]);
+    for cmd in 78..=95u16{
+        let mut a=mousedraw_tone::Adjustment::new(cmd,[30,55,125],[210,155,241])?;
+        match cmd{
+            78=>a.values[1]=1.15,
+            79=>a.curves[1].insert(1,mousedraw_tone::Knot{input:257*80,output:257*100}),
+            80=>a.values=vec![-19.,12.,4.],
+            84=>a.values=vec![21.,-32.],
+            85=>a.values[0]=0.75,
+            86=>a.values[0]=-50.,
+            89=>a.cube=Some(std::sync::Arc::new(mousedraw_tone::Cube{
+                name:"双色".into(),size:2,pixels:(0..8).map(|i|[0,i*7500,9]).collect()
+            })),
+            91=>a.values[0]=224.5,
+            92=>a.reverse=true,
+            _=>{}
+        }
+        let mut l=Layer::empty(u64::from(cmd),format!("A{cmd}"));
+        mousedraw_canvas::effect::set_adjustment(&mut l,&a)?;
+        adjustments.layers.push(l);
+    }
     for (ext,format) in [("psd",Format::Psd),("psb",Format::Psb)]{
         let path=format!("synthetic-vector.{ext}");
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
@@ -106,6 +129,10 @@ fn main()->Result<(),String>{
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
         let notes=write(BufWriter::new(file),&objects,format,32<<20,&ctx)?;
         assert!(notes.is_empty(),"{notes:?}");
+        println!("written {path}");
+        let path=format!("synthetic-adjustments.{ext}");
+        let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
+        write(BufWriter::new(file),&adjustments,format,48<<20,&ctx)?;
         println!("written {path}");
     }
     Ok(())

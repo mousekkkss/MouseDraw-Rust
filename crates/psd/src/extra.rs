@@ -11,7 +11,7 @@ pub(super) const MISSING:&str="部分原生属性没有对应的编辑器，请�
 pub(super) fn editable(key:&[u8;4])->bool{
     matches!(key,b"TySh"|b"tySh"|b"SoLd"|b"PlLd"|b"plLd"|b"SoLE"|b"vogk"|b"vstk"|b"vscg"|b"vmsk"|b"vsms"|
         b"lfx2"|b"lrFX"|b"lmfx"|b"lfxs"|b"SoCo"|b"GdFl"|b"PtFl"|b"brit"|b"levl"|b"curv"|b"expA"|b"vibA"|
-        b"hue2"|b"blnc"|b"blwh"|b"phfl"|b"mixr"|b"clrL"|b"nvrt"|b"post"|b"thrs"|b"grdm"|b"selc"|
+        b"hue2"|b"hue "|b"CgEd"|b"mDaj"|b"blnc"|b"blwh"|b"phfl"|b"mixr"|b"clrL"|b"nvrt"|b"post"|b"thrs"|b"grdm"|b"selc"|
         b"brst"|b"clbl"|b"infx"|b"knko"|b"lmgm"|b"vmgm"|b"shmd"|b"fxrp"|b"artb")
 }
 pub(super) fn global(key:&[u8;4])->bool{

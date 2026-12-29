@@ -173,6 +173,7 @@ fn stripe(p:&egui::Painter,a:Pos2,b:Pos2,phase:f32){
 }
 impl Desk{
     pub fn selection_overlay(&mut self,ui:&Ui){
+        self.mask_overlay(ui);
         let view=self.view;
         let painter=ui.painter_at(view.rect);
         let sel=self.current_mask().cloned();

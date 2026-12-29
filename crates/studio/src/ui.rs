@@ -435,6 +435,7 @@ impl Desk {
         self.resource_panel(ctx);
         self.history_ui(ctx);
         self.actions_ui(ctx);
+        self.scale_ui(ctx);
         self.project_windows(ctx);
         self.lan_panel(ctx);
         self.panel_settings(ctx);

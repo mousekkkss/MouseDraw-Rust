@@ -10,6 +10,7 @@ use std::{collections::VecDeque,time::Duration};
 mod jobs;
 mod pointer;
 mod overlay;
+mod inspection;
 mod ui;
 mod channels;
 mod paint;
@@ -107,6 +108,7 @@ pub struct Selections{
     hidden:bool,quick:Option<Quick>,channels:Panel,dialog:Option<Dialog>,settings:Settings,
     lab:Option<Box<lab::Workspace>>,
     backup:Option<Box<Preferences>>,
+    inspection:inspection::Mask,
     overlay:overlay::Overlay,job:Option<Job>,pending:VecDeque<Request>,
 }
 impl Selections{
@@ -116,6 +118,7 @@ impl Selections{
     }
     pub fn modal(&self)->bool{self.dialog.is_some()||self.lab.is_some()}
     pub fn release_textures(&mut self){
+        self.inspection.reset_graphics();
         self.overlay=overlay::Overlay::default();
         if let Some(workspace)=&mut self.lab{workspace.release();}
     }

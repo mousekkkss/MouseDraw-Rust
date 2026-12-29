@@ -1974,8 +1974,10 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "flate2",
  "mousedraw-canvas",
+ "mousedraw-filters",
  "mousedraw-mds",
  "mousedraw-paths",
+ "mousedraw-tone",
  "mousedraw-typography",
  "mousedraw-workset",
  "serde_json",

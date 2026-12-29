@@ -56,6 +56,14 @@ PSD 与 PSB 用 1065 资源保存复合列表，层内 shmd/cmls 保存可见性
 
 字段可对照 [psd-tools 内嵌原稿结构](https://github.com/psd-tools/psd-tools/blob/main/src/psd_tools/psd/linked_layer.py) 和 [ag-psd 图层描述](https://github.com/Agamnentzar/ag-psd/blob/master/src/additionalInfo.ts)。独立验证还会读取同一原稿的两个实例，继续解析内嵌 PSB 的图层、颜色和透明度。
 
+### 可编辑调整层
+
+标准 PSD 和 PSB 图层记录覆盖色阶、曲线、色相与饱和度、色彩平衡、黑白、反相、亮度与对比度、曝光度、自然饱和度、照片滤镜、通道混合器、嵌入式 CUBE 查找表、色调分离、阈值、渐变映射和可选颜色。渐变映射支持实色控制点和独立透明度控制点，无法重建的噪声渐变会提示保留原件。曲线控制点过密时写入 256 个样本的可编辑曲线。标准通道、手绘蒙版及兼容合成图仍按文档位深写出。
+
+匹配颜色、替换颜色以 33 阶三维颜色查找表交给其他编辑器，可能有插值色差。读取 0.10.18 的同类文件时，只采用校验通过的内嵌参数。文件中的预设或查找表路径不用于访问设备。每个调整层最多附带 1 MiB 高精度参数，绑定对应的原生记录。其他软件改动原生数值后，以新数值为准。Adobe 和 MouseDraw 的算法、颜色空间与量化精度存在差异，跨软件交付前应比较兼容合成图。
+
+字段布局与独立校验参考 [psd-tools 调整记录](https://github.com/psd-tools/psd-tools/blob/main/src/psd_tools/psd/adjustments.py) 和 [ag-psd 的描述字段](https://github.com/Agamnentzar/ag-psd/blob/master/src/descriptor.ts)。照片滤镜的 D50 转换可对照 [W3C 色彩转换](https://www.w3.org/TR/css-color-4/#color-conversion-code)。
+
 ## 面向其他模块的接口
 
 所有读写、裁切、缩放和编码在工作池运行，传入内存预算与可取消的 Context。原件通过签名识别，安卓系统选择器无需依赖文件后缀。

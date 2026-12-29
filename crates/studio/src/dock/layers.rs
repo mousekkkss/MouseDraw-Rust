@@ -1,12 +1,13 @@
 mod touch;
 mod swipe;
 use super::chrome::*;
+use mousedraw_edits::paper;
 use crate::desk::Desk;
 use egui::{
     Color32 as C, Context, Key, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2,
 };
 use lucide_icons::Icon;
-use mousedraw_canvas::{Blend, Document, Layer, LayerId, Tiles, rgba8, rgba16};
+use mousedraw_canvas::{Blend, Document, Layer, LayerId, Tiles, rgba8};
 use std::collections::{HashMap, HashSet};
 
 const ROW: f32 = 33.0;
@@ -38,7 +39,6 @@ pub(super) enum Action {
     Amount(bool, u16),
     Options,
     Rename,
-    Paper,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -115,8 +115,7 @@ pub(super) struct LayerPanel {
     filter: Filter,
     scrub: Option<Scrub>,
     options_open: bool,
-    paper_open: bool,
-    hidden_paper: Option<[u16; 4]>,
+    isolated:Option<HashSet<LayerId>>,
     selected: HashSet<LayerId>,
     multi: bool,
     solo: Option<Vec<(LayerId, bool)>>,
@@ -132,21 +131,13 @@ fn edit(desk: &mut Desk, title: &str, apply: impl FnOnce(&mut Document)) {
     }
 }
 
-fn set_visible(doc: &mut Document, stroke: &Sweep, paper: &mut Option<[u16; 4]>) {
+fn set_visible(doc: &mut Document, stroke: &Sweep) {
     for layer in &mut doc.layers {
         if stroke.ids.contains(&layer.id) {
             layer.visible = stroke.show;
         }
     }
-    if stroke.ids.contains(&PAPER) {
-        if stroke.show {
-            if doc.paper.is_none() {
-                doc.paper = Some(paper.unwrap_or([65535; 4]));
-            }
-        } else if let Some(old) = doc.paper.take() {
-            *paper = Some(old);
-        }
-    }
+    if stroke.ids.contains(&PAPER){paper::visibility(doc,stroke.show);}
 }
 
 fn amount(percent: f32) -> u16 {
@@ -222,7 +213,23 @@ impl LayerPanel {
         let id = d.active;
         let a = d.active_layer();
         let action = match code {
-            96 | 97 => Action::Paper,
+            96..=99=>{
+                let multiple=self.selected_layers(d).len()>1;
+                desk.paper_dialog(code,multiple);
+                return true;
+            }
+            131=>{desk.mask_display(false);return true;}
+            138=>{
+                let ids=self.selected_layers(d);
+                desk.finish_ink();
+                if let Err(e)=desk.editor.edit("设为参照图层",|doc|paper::toggle_reference(doc,&ids)){desk.message=e;}
+                return true;
+            }
+            183=>{
+                desk.panel=true;
+                self.toggle_isolation(d);
+                return true;
+            }
             110 => Action::Add,
             115 => Action::Duplicate,
             116 => Action::Clear,
@@ -317,6 +324,20 @@ impl LayerPanel {
         self.run(desk, action);
         true
     }
+    fn toggle_isolation(&mut self,doc:&Document){
+        if self.isolated.take().is_some(){return;}
+        self.query.clear();self.filter=Filter::All;
+        let selected=self.selected_layers(doc).into_iter().collect::<HashSet<_>>();
+        let members=doc.layers.iter().filter(|l|selected.contains(&l.id)||doc.ancestors(l.id).any(|p|selected.contains(&p.id))).map(|l|l.id).collect();
+        self.isolated=Some(members);
+    }
+    fn list_ids(&mut self,d:&Document)->Vec<LayerId>{
+        if let Some(ids)=&self.isolated&&d.layers.iter().any(|l|ids.contains(&l.id)){
+            return d.layers.iter().rev().filter(|l|ids.contains(&l.id)).map(|l|l.id).collect();
+        }
+        self.isolated=None;
+        d.display_order().into_iter().map(|i|d.layers[i].id).collect()
+    }
     pub fn clear_thumbnails(&mut self) {
         self.thumbs.clear();
     }
@@ -400,10 +421,6 @@ impl LayerPanel {
             Action::Move(delta) => desk.editor.move_layer(delta),
             Action::Options => {
                 self.options_open = true;
-                return;
-            }
-            Action::Paper => {
-                self.paper_open = true;
                 return;
             }
             Action::Rename => {
@@ -554,7 +571,7 @@ impl LayerPanel {
             ("向下合并", Action::Merge, unlocked && index > 0),
             ("清除图层", Action::Clear, unlocked && !l.pixels.is_empty()),
             ("删除图层", Action::Remove, unlocked && n > 1),
-            ("纸张颜色", Action::Paper, true),
+
         ];
         for (title, actions) in [
             ("图层组与链接", sub.as_slice()),
@@ -573,6 +590,20 @@ impl LayerPanel {
                 self.run(desk, action);
             }
         }
+        let doc=desk.editor.doc();
+        let exists=paper::has_paper(doc);
+        let multiple=self.selected_layers(doc).len()>1;
+        let reference=paper::reference(doc.active_layer());
+        let isolating=self.isolated.is_some();
+        ui.menu_button("用纸与背景",|ui|{
+            for (code,name,enabled) in [(96,"新建用纸…",!exists),(97,"用纸颜色…",exists),
+                (98,"从背景建立图层…",exists),(99,"从图层建立背景…",!exists&&!multiple&&!group&&unlocked)]{
+                if command(ui,name,enabled){desk.paper_dialog(code,multiple);}
+            }
+        });
+        if command(ui,if reference{"取消参照图层"}else{"设为参照图层"},true){self.invoke(desk,138);}
+        if command(ui,if isolating{"解除隔离"}else{"隔离图层"},true){self.invoke(desk,183);}
+        if command(ui,if desk.inspecting_mask(){"关闭红色蒙版叠加"}else{"红色蒙版叠加"},mask){desk.mask_display(true);}
         desk.command_menu(ui,[112]);
         if crate::typography::is_text(desk.editor.doc().active_layer()){
             if command(ui,"编辑文字…",true){desk.edit_text(desk.editor.doc().active);}
@@ -681,46 +712,6 @@ impl LayerPanel {
                     });
                 });
             self.options_open = open;
-        }
-        if self.paper_open {
-            let mut open = true;
-            egui::Window::new("纸张颜色")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    let original = desk.editor.doc().paper;
-                    let mut next = original;
-                    let [r, g, b, _] =
-                        rgba8(original.or(self.hidden_paper).unwrap_or([u16::MAX; 4]));
-                    let mut rgb = [r, g, b];
-                    ui.horizontal(|ui| {
-                        ui.label("纸张");
-                        if ui.color_edit_button_srgb(&mut rgb).changed() {
-                            next = Some(rgba16([rgb[0], rgb[1], rgb[2], 255]));
-                        }
-                        ui.label(format!("#{r:02X}{g:02X}{b:02X}"));
-                    });
-                    ui.horizontal(|ui| {
-                        for (label, value) in [
-                            ("前景色", desk.color),
-                            ("背景色", desk.background),
-                            ("白色", [255; 3]),
-                        ] {
-                            if ui.button(label).clicked() {
-                                next = Some(rgba16([value[0], value[1], value[2], 255]));
-                            }
-                        }
-                        if ui.button("透明").clicked() {
-                            next = None;
-                        }
-                    });
-                    if next != original {
-                        self.hidden_paper = next.or(original);
-                        edit(desk, "更改纸张颜色", |d| d.paper = next);
-                    }
-                });
-            self.paper_open = open;
         }
     }
 
@@ -1080,7 +1071,8 @@ impl LayerPanel {
         }
         let selected = desk.editor.doc().active == id;
         let locked = layer.as_ref().is_none_or(|l| l.locked);
-        let name = layer.as_ref().map_or("纸张", |l| l.name.as_str());
+        let layer_name=paper::title(desk.editor.doc()).to_owned();
+        let name = layer.as_ref().map_or(layer_name.as_str(), |l| l.name.as_str());
         let visible = layer
             .as_ref()
             .map_or(desk.editor.doc().paper.is_some(), |l| l.visible);
@@ -1241,6 +1233,10 @@ impl LayerPanel {
                 }
                 text_start += 40.0;
             }
+            if paper::reference(l){
+                glyph(ui,cell(text_start,r.top(),13.,r.height()),Icon::Scan,13.,c.accent);
+                text_start+=15.;
+            }
             if l.clip {
                 glyph(
                     ui,
@@ -1253,7 +1249,7 @@ impl LayerPanel {
             }
         } else {
             checker(ui, thumb);
-            if let Some(p) = desk.editor.doc().paper.or(self.hidden_paper) {
+            if let Some(p) = desk.editor.doc().paper.or_else(||paper::hidden(desk.editor.doc())) {
                 let [a, b, d, alpha] = rgba8(p);
                 let ratio = desk.editor.doc().width as f32 / desk.editor.doc().height as f32;
                 let width = thumb.width().min(thumb.height() * ratio);
@@ -1296,7 +1292,7 @@ impl LayerPanel {
         if body.clicked() || body.secondary_clicked() || body.drag_started() {
             if paper {
                 if body.clicked() {
-                    self.paper_open = true;
+                    desk.paper_dialog(if paper::has_paper(desk.editor.doc()){97}else{96},false);
                 }
             } else {
                 let modifiers = ui.input(|input| input.modifiers);
@@ -1350,7 +1346,7 @@ impl LayerPanel {
         body.context_menu(|ui| {
             if paper {
                 if command(ui, "纸张颜色", true) {
-                    self.paper_open = true;
+                    desk.paper_dialog(if paper::has_paper(desk.editor.doc()){97}else{96},false);
                 }
             } else {
                 self.menu(ui, desk);
@@ -1492,6 +1488,7 @@ impl LayerPanel {
             0.0
         };
         let footer = if r.height() > 68.0 { 32.0 } else { 0.0 };
+        let ribbon=if self.isolated.is_some()&&r.height()-controls-footer>64.{27.}else{0.};
         if controls > 0.0 {
             let panel = cell(r.left(), r.top(), r.width(), controls);
             ui.painter().rect_filled(panel, 0.0, c.sheet);
@@ -1499,25 +1496,23 @@ impl LayerPanel {
         }
         let list = cell(
             r.left(),
-            r.top() + controls,
+            r.top() + controls + ribbon,
             r.width(),
-            r.height() - controls - footer,
+            r.height() - controls - footer - ribbon,
         );
+        if ribbon>0.&&ui.put(cell(r.left()+4.,r.top()+controls,r.width()-8.,ribbon-2.),egui::Button::new("隔离图层　×　解除隔离").fill(c.pink)).clicked(){self.isolated=None;}
         let mut body = section(ui, "layer-list", list);
         let doc = desk.editor.doc();
         let query = self.query.to_lowercase();
         self.selected.retain(|&id| doc.layer(id).is_some());
-        let mut rows: Vec<_> = doc
-            .display_order()
-            .into_iter()
-            .map(|index| &doc.layers[index])
-            .filter(|l| {
-                self.filter.accepts(l)
-                    && (query.is_empty() || l.name.to_lowercase().contains(&query))
-            })
-            .map(|l| l.id)
-            .collect();
-        if (query.is_empty() || "纸张".contains(&query))
+        let mut rows=self.list_ids(doc);
+        if !query.is_empty()||self.filter!=Filter::All{
+            let keep=doc.layers.iter().filter(|l|self.filter.accepts(l)&&(query.is_empty()||l.name.to_lowercase().contains(&query)))
+                .map(|l|l.id).collect::<HashSet<_>>();
+            rows.retain(|id|keep.contains(id));
+        }
+        if self.isolated.is_none()&&paper::background(doc).is_none()&&(doc.paper.is_some()||paper::hidden(doc).is_some())
+            && (query.is_empty() || paper::title(doc).to_lowercase().contains(&query))
             && match self.filter {
                 Filter::All | Filter::Locked => true,
                 Filter::Visible => doc.paper.is_some(),
@@ -1561,7 +1556,7 @@ impl LayerPanel {
                 && !cancel
             {
                 edit(desk, "显示或隐藏图层", |d| {
-                    set_visible(d, &sweep, &mut self.hidden_paper)
+                    set_visible(d, &sweep)
                 });
             }
             if let Some(s) = self.scrub.take()
@@ -1583,6 +1578,19 @@ mod tests {
     use mousedraw_canvas::{Depth, Editor};
 
     #[test]
+    fn isolation_changes_only_the_list_and_uses_document_order(){
+        let mut d=Document::new(12,4,Depth::Eight).unwrap();
+        d.layers.push(Layer::empty(2,"底色"));
+        d.layers.push(Layer::empty(3,"线稿"));
+        let mut panel=LayerPanel::default();
+        panel.replace_selection(&d,&[1,3]);
+        panel.toggle_isolation(&d);
+        assert_eq!(panel.list_ids(&d),vec![3,1]);
+        assert!(d.layers.iter().all(|l|l.visible));
+        panel.toggle_isolation(&d);
+        assert_eq!(panel.list_ids(&d),vec![3,2,1]);
+    }
+    #[test]
     fn eye_drag_spans_skipped_rows_in_one_undo() {
         let mut doc = Document::new(12, 8, Depth::Eight).unwrap();
         for i in 2..=5 {
@@ -1595,10 +1603,9 @@ mod tests {
             ids: HashSet::from([5]),
         };
         stroke.visit(5, &[5, 4, 3, 2, 1, PAPER]);
-        let mut paper = None;
         editor
             .edit("显示或隐藏图层", |d| {
-                set_visible(d, &stroke, &mut paper);
+                set_visible(d, &stroke);
                 Ok(())
             })
             .unwrap();
