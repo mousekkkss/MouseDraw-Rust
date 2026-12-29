@@ -1,0 +1,36 @@
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 tools/public_tree.py
+      - name: Verify migration register
+        run: |
+          python3 - <<'PY'
+          import csv
+          for name, total, prefix in [('commands', 469, 'C'), ('filters', 190, 'F')]:
+              with open(f'docs/{name}.tsv', encoding='utf8') as f:
+                  rows = list(csv.reader(f, delimiter='\t'))
+              assert len(rows) == total + 1
+              for i, row in enumerate(rows[1:], 1):
+                  assert row[0] == f'{prefix}{i:03}' and len(row) == len(rows[0]) and all(row)
+          PY
+      - name: Verify pinned toolchain
+        run: |
+          rustup show active-toolchain
+          rustc -Vv
+          cargo -V

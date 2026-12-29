@@ -1,0 +1,191 @@
+ID	来源	类别	条目	迁移
+F001	本地计算	色调调整	亮度 / 对比度	待迁移
+F002	本地计算	色调调整	色相 / 饱和度	待迁移
+F003	本地计算	色调调整	色阶	待迁移
+F004	本地计算	色调调整	曲线	待迁移
+F005	本地计算	色调调整	色彩平衡	待迁移
+F006	本地计算	色调调整	曝光度	待迁移
+F007	本地计算	色调调整	色温与色调	待迁移
+F008	本地计算	色调调整	自然饱和度	待迁移
+F009	本地计算	色调调整	阴影 / 高光	待迁移
+F010	本地计算	色调调整	黑白	待迁移
+F011	本地计算	色调调整	反相	待迁移
+F012	本地计算	色调调整	色调分离	待迁移
+F013	本地计算	色调调整	阈值	待迁移
+F014	本地计算	色调调整	渐变映射	待迁移
+F015	本地计算	色调调整	怀旧棕褐	待迁移
+F016	本地计算	色调调整	自动对比度	待迁移
+F017	本地计算	色调调整	直方图均衡化	待迁移
+F018	本地计算	模糊与锐化	高斯模糊	待迁移
+F019	本地计算	模糊与锐化	方框模糊	待迁移
+F020	本地计算	模糊与锐化	动感模糊	待迁移
+F021	本地计算	模糊与锐化	径向缩放模糊	待迁移
+F022	本地计算	模糊与锐化	旋转模糊	待迁移
+F023	本地计算	模糊与锐化	表面模糊	待迁移
+F024	本地计算	模糊与锐化	USM 锐化	待迁移
+F025	本地计算	模糊与锐化	锐化	待迁移
+F026	本地计算	模糊与锐化	高反差保留	待迁移
+F027	本地计算	模糊与锐化	中间值降噪	待迁移
+F028	本地计算	模糊与锐化	最大值	待迁移
+F029	本地计算	模糊与锐化	最小值	待迁移
+F030	本地计算	插画与风格	查找边缘	待迁移
+F031	本地计算	插画与风格	铅笔素描	待迁移
+F032	本地计算	插画与风格	浮雕	待迁移
+F033	本地计算	插画与风格	漫画网点	待迁移
+F034	本地计算	插画与风格	马赛克	待迁移
+F035	本地计算	插画与风格	添加杂色	待迁移
+F036	本地计算	插画与风格	色差偏移	待迁移
+F037	本地计算	插画与风格	暗角	待迁移
+F038	本地计算	插画与风格	柔光辉光	待迁移
+F039	本地计算	插画与风格	梦幻柔焦	待迁移
+F040	本地计算	插画与风格	彩色半调	待迁移
+F041	本地计算	插画与风格	像素栅格	待迁移
+F042	本地计算	插画与风格	提取线稿	待迁移
+F043	本地计算	插画与风格	去除指定颜色	待迁移
+F044	本地计算	扭曲与位移	旋转扭曲	待迁移
+F045	本地计算	扭曲与位移	挤压 / 膨胀	待迁移
+F046	本地计算	扭曲与位移	波浪	待迁移
+F047	本地计算	扭曲与位移	水波纹	待迁移
+F048	本地计算	扭曲与位移	循环位移	待迁移
+F049	本地计算	扭曲与位移	镜像拼合	待迁移
+F050	镜头与光效	景深与镜头	光圈散景	待迁移
+F051	镜头与光效	景深与镜头	光圈模糊	待迁移
+F052	镜头与光效	景深与镜头	移轴模糊	待迁移
+F053	镜头与光效	景深与镜头	场景模糊	待迁移
+F054	镜头与光效	景深与镜头	路径模糊	待迁移
+F055	镜头与光效	景深与镜头	镜头畸变	待迁移
+F056	镜头与光效	景深与镜头	径向色散	待迁移
+F057	镜头与光效	光源与氛围	体积光束	待迁移
+F058	镜头与光效	光源与氛围	镜头光晕	待迁移
+F059	镜头与光效	光源与氛围	星芒	待迁移
+F060	镜头与光效	光源与氛围	电影横向光斑	待迁移
+F061	镜头与光效	光源与氛围	胶片红晕	待迁移
+F062	镜头与光效	光源与氛围	聚光照明	待迁移
+F063	GPUPixel	GPUPixel · 模糊与细节	高斯柔焦 · GPU	待迁移
+F064	GPUPixel	GPUPixel · 模糊与细节	方框柔焦 · GPU	待迁移
+F065	GPUPixel	GPUPixel · 模糊与细节	方向浮雕	待迁移
+F066	GPUPixel	GPUPixel · 模糊与细节	平滑卡通	待迁移
+F067	GPUPixel	GPUPixel · 模糊与细节	磨砂背景	待迁移
+F068	GPUPixel	GPUPixel · 模糊与细节	方框高通	待迁移
+F069	GPUPixel	GPUPixel · 实时调色	曝光	待迁移
+F070	GPUPixel	GPUPixel · 实时调色	明亮度	待迁移
+F071	GPUPixel	GPUPixel · 实时调色	对比增强	待迁移
+F072	GPUPixel	GPUPixel · 实时调色	色彩浓度	待迁移
+F073	GPUPixel	GPUPixel · 实时调色	色相旋转	待迁移
+F074	GPUPixel	GPUPixel · 实时调色	冷暖平衡	待迁移
+F075	GPUPixel	GPUPixel · 实时调色	分色增益	待迁移
+F076	GPUPixel	GPUPixel · 实时调色	压缩亮度范围	待迁移
+F077	GPUPixel	GPUPixel · 实时调色	灰度	待迁移
+F078	GPUPixel	GPUPixel · 实时调色	负片	待迁移
+F079	GPUPixel	GPUPixel · 实时调色	色彩分阶	待迁移
+F080	GPUPixel	GPUPixel · 实时效果	交叉排线	待迁移
+F081	GPUPixel	GPUPixel · 实时效果	单色半调	待迁移
+F082	GPUPixel	GPUPixel · 实时效果	像素化	待迁移
+F083	GPUPixel	GPUPixel · 实时效果	玻璃球	待迁移
+F084	GPUPixel	GPUPixel · 实时效果	球面折射	待迁移
+F085	GPUPixel	GPUPixel · 实时效果	卡通色块	待迁移
+F086	GPUPixel	GPUPixel · 实时效果	速写线稿	待迁移
+F087	GPUPixel	GPUPixel · 实时效果	Sobel 轮廓	待迁移
+F088	GPUPixel	GPUPixel · 实时效果	双边柔化	待迁移
+F089	GPUPixel	GPUPixel · 实时效果	自定 3 × 3 卷积	待迁移
+F090	Skia	Skia · 图层样式	投影	待迁移
+F091	Skia	Skia · 图层样式	仅投影	待迁移
+F092	Skia	Skia · 图层样式	外发光	待迁移
+F093	Skia	Skia · 图层样式	内发光	待迁移
+F094	Skia	Skia · 图层样式	内阴影	待迁移
+F095	Skia	Skia · 图层样式	外描边	待迁移
+F096	Skia	Skia · 图层样式	斜面与浮雕	待迁移
+F097	Skia	Skia · 图层样式	分轴模糊	待迁移
+F098	Skia	Skia · 图层样式	扩展边缘	待迁移
+F099	Skia	Skia · 图层样式	收缩边缘	待迁移
+F100	Ocular	Ocular · 艺术画笔	彩色铅笔	待迁移
+F101	Ocular	Ocular · 艺术画笔	剪纸	待迁移
+F102	Ocular	Ocular · 艺术画笔	干画笔	待迁移
+F103	Ocular	Ocular · 艺术画笔	壁画	待迁移
+F104	Ocular	Ocular · 艺术画笔	绘画涂抹	待迁移
+F105	Ocular	Ocular · 艺术画笔	调色刀	待迁移
+F106	Ocular	Ocular · 艺术画笔	塑料包装	待迁移
+F107	Ocular	Ocular · 艺术画笔	海报边缘	待迁移
+F108	Ocular	Ocular · 艺术画笔	粗糙蜡笔	待迁移
+F109	Ocular	Ocular · 艺术画笔	水彩	待迁移
+F110	Ocular	Ocular · 艺术画笔	底纹效果	待迁移
+F111	Ocular	Ocular · 艺术画笔	海绵	待迁移
+F112	Ocular	Ocular · 风格化	油画	待迁移
+F113	Ocular	Ocular · 风格化	磨砂玻璃	待迁移
+F114	Ocular	Ocular · 风格化	胶片颗粒	待迁移
+F115	Ocular	Ocular · 风格化	浮雕边缘	待迁移
+F116	Ocular	Ocular · 风格化	桑原平滑	待迁移
+F117	Ocular	Ocular · 风格化	人像辉光	待迁移
+F118	Ocular	Ocular · 风格化	玻璃砖	待迁移
+F119	Ocular	Ocular · 风格化	大理石纹	待迁移
+F120	Ocular	Ocular · 风格化	风	待迁移
+F121	Ocular	Ocular · 风格化	凸出	待迁移
+F122	Ocular	Ocular · 风格化	块状像素	待迁移
+F123	Ocular	Ocular · 风格化	点彩	待迁移
+F124	Ocular	Ocular · 风格化	彩色印刷网点	待迁移
+F125	Ocular	Ocular · 风格化	碎片	待迁移
+F126	Ocular	Ocular · 风格化	晶格化	待迁移
+F127	Ocular	Ocular · 几何扭曲	挤压变形	待迁移
+F128	Ocular	Ocular · 几何扭曲	漩涡扭曲	待迁移
+F129	Ocular	Ocular · 几何扭曲	涟漪	待迁移
+F130	Ocular	Ocular · 几何扭曲	球面化	待迁移
+F131	Ocular	Ocular · 几何扭曲	极坐标	待迁移
+F132	Ocular	Ocular · 几何扭曲	多重波浪	待迁移
+F133	Ocular	Ocular · 几何扭曲	万花筒	待迁移
+F134	Ocular	Ocular · 轮廓检测	Prewitt 边缘	待迁移
+F135	Ocular	Ocular · 轮廓检测	Roberts 交叉边缘	待迁移
+F136	Ocular	Ocular · 轮廓检测	拉普拉斯边缘	待迁移
+F137	Ocular	Ocular · 轮廓检测	Canny 边缘	待迁移
+F138	Ocular	Ocular · 轮廓检测	Sobel 边缘	待迁移
+F139	Ocular	Ocular · 轮廓检测	梯度边缘	待迁移
+F140	Ocular	Ocular · 轮廓检测	自动阈值	待迁移
+F141	Ocular	Ocular · 模糊与修复	方框柔化	待迁移
+F142	Ocular	Ocular · 模糊与修复	高斯柔化	待迁移
+F143	Ocular	Ocular · 模糊与修复	指数模糊	待迁移
+F144	Ocular	Ocular · 模糊与修复	运动轨迹	待迁移
+F145	Ocular	Ocular · 模糊与修复	径向模糊	待迁移
+F146	Ocular	Ocular · 模糊与修复	缩放模糊	待迁移
+F147	Ocular	Ocular · 模糊与修复	均值模糊	待迁移
+F148	Ocular	Ocular · 模糊与修复	中值平滑	待迁移
+F149	Ocular	Ocular · 模糊与修复	表面平滑	待迁移
+F150	Ocular	Ocular · 模糊与修复	双边滤波	待迁移
+F151	Ocular	Ocular · 模糊与修复	保边平滑 BEEPS	待迁移
+F152	Ocular	Ocular · 模糊与修复	反锐化蒙版	待迁移
+F153	Ocular	Ocular · 模糊与修复	细节锐化	待迁移
+F154	Ocular	Ocular · 模糊与修复	肤质平滑	待迁移
+F155	Ocular	Ocular · 模糊与修复	去斑	待迁移
+F156	Ocular	Ocular · 模糊与修复	形态腐蚀	待迁移
+F157	Ocular	Ocular · 模糊与修复	形态膨胀	待迁移
+F158	Ocular	Ocular · 模糊与修复	最小邻域值	待迁移
+F159	Ocular	Ocular · 模糊与修复	最大邻域值	待迁移
+F160	Ocular	Ocular · 模糊与修复	高通滤波	待迁移
+F161	Ocular	Ocular · 模糊与修复	骨架提取	待迁移
+F162	Ocular	Ocular · 色彩调校	RGB 增益	待迁移
+F163	Ocular	Ocular · 色彩调校	HSL 调节	待迁移
+F164	Ocular	Ocular · 色彩调校	平均亮度阈值	待迁移
+F165	Ocular	Ocular · 色彩调校	褐色色调	待迁移
+F166	Ocular	Ocular · 色彩调校	饱和度	待迁移
+F167	Ocular	Ocular · 色彩调校	分通道伽马	待迁移
+F168	Ocular	Ocular · 色彩调校	亮度与对比	待迁移
+F169	Ocular	Ocular · 色彩调校	伪彩色	待迁移
+F170	Ocular	Ocular · 色彩调校	薄雾	待迁移
+F171	Ocular	Ocular · 色彩调校	高光与阴影着色	待迁移
+F172	Ocular	Ocular · 色彩调校	三段影调	待迁移
+F173	Ocular	Ocular · 色彩调校	单色着色	待迁移
+F174	Ocular	Ocular · 色彩调校	自适应对比	待迁移
+F175	Ocular	Ocular · 色彩调校	自动伽马校正	待迁移
+F176	Ocular	Ocular · 色彩调校	自动白平衡	待迁移
+F177	Ocular	Ocular · 色彩调校	白平衡	待迁移
+F178	Ocular	Ocular · 色彩调校	鲜艳度	待迁移
+F179	Ocular	Ocular · 色彩调校	分离色调	待迁移
+F180	Ocular	Ocular · 色彩调校	自动色阶	待迁移
+F181	Ocular	Ocular · 色彩调校	均衡直方图	待迁移
+F182	Ocular	Ocular · 色彩调校	直方图拉伸	待迁移
+F183	Ocular	Ocular · 色彩调校	逆光修复	待迁移
+F184	Ocular	Ocular · 色彩调校	分区色彩平衡	待迁移
+F185	Ocular	Ocular · 色彩调校	色温滤镜	待迁移
+F186	Ocular	Ocular · 色彩调校	多尺度 Retinex	待迁移
+F187	Ocular	Ocular · 色彩调校	暗通道去雾	待迁移
+F188	Ocular	Ocular · 色彩调校	减色	待迁移
+F189	Ocular	Ocular · 色彩调校	肤色调节	待迁移
+F190	Ocular	Ocular · 色彩调校	通道混合器	待迁移
