@@ -84,6 +84,20 @@ CPU 按行读取图块四周的相邻像素，先在 16 位通道上按透明度
 
 “帧时间到回调”取 [Choreographer.FrameCallback](https://developer.android.com/reference/android/view/Choreographer.FrameCallback) 给出的帧时间和回调入口的单调时间之差。该值只能反映软件调度间隔。工作台原有的落笔、移动到提交则从收到点时开始，到呈现接口返回为止。以上指标的样本单位分别为触点和帧，不能直接相加各自分位数。每项仅在内存中保留最近 512 个耗时，不记录笔迹坐标、设备标识或文件信息。屏幕发光时间还需要实体笔和独立高速相机测量。
 
+## 控件、输入法和实体键盘
+
+只有工作台的可编辑文本框拥有输入会话。按钮和滑条得到键盘焦点时保留方向键和确认键的操作。数字参数切换到直接输入时才打开软键盘。同一帧收到两次控件点按时，普通控件按顺序分别命中。系统取消触点或窗口失焦时取消按压，避免把释放误认成一次点击。
+
+每次切换输入框都分配新的会话编号，通过 [InputMethodManager.restartInput](https://developer.android.com/reference/android/view/inputmethod/InputMethodManager#restartInput(android.view.View)) 重新连接。旧的 [InputConnection](https://developer.android.com/reference/android/view/inputmethod/InputConnection) 会被标记为失效，绘画线程也会核对编号。横竖屏重建图形界面时，如果原编辑框仍存在且标识相同，恢复其光标与选区，再启用新的输入会话。
+
+组词期间的拼音显示在光标附近。候选字确认后才进入文本框。输入法要求结束组词时保留当前组合文本，已经提交过的候选不会重复写入。单行框中的回车结束编辑，多行框中换行。工作台收到系统返回键时先释放文本焦点，再次返回才处理当前面板。如果软键盘被系统自行收起，重新点按同一输入框即可再次请求显示。
+
+Android 13 起，编辑浮层使用[专属的返回回调](https://developer.android.com/reference/android/window/OnBackInvokedDispatcher#PRIORITY_OVERLAY)。仅在编辑期间注册，切框和失焦时撤销。旧版本通过 [onKeyPreIme](https://developer.android.com/reference/android/view/View#onKeyPreIme(int,android.view.KeyEvent)) 将按下和抬起绑定到同一编辑会话。取消的按压不关闭其他面板。窗口尺寸变化本身不会触发返回。
+
+实体键盘的主键区、小键盘和大写锁定键可以分别处理。Ctrl+Insert、Shift+Insert 和 Shift+Delete 对应复制、粘贴、剪切，Ctrl+Shift+C 保留给段落居中。输入法发出的删除、移动光标等编辑动作限定在当前输入框，不会执行绘画快捷键。最近一次插入的增补字符占两个 UTF-16 单元，退格只需要一次。输入连接只缓存有限个字符宽度，不读取整个工程、其他文本框或系统剪贴板历史。移动光标、切换编辑框后不再使用这些宽度，已有文字的复杂字形、字素簇和输入法自动纠错仍需真机验证。
+
+云端合成用例覆盖快速点按、失焦、取消、提交后立即切框、中文候选、空候选、回车、关闭输入连接、输入会话重建和增补字符退格。真机验证还应覆盖系统返回手势、浮动键盘、外接实体键盘和打开软键盘时旋转设备。
+
 ## 分层验证
 
 1. 在云端重放合成事件，覆盖历史样本、压力变化、抬笔零压、侧键切换、误触取消、笔指 ID 冲突、旋转、暂停及恢复。比较有效采样数、撤销次数、最终像素和持久化结果。

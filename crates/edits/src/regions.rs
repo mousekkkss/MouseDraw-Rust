@@ -4,6 +4,8 @@
 use super::*;
 use serde_json::{json,Value};
 use mousedraw_paths::ROOT;
+pub use mousedraw_canvas::history::comps::layer_key;
+use mousedraw_canvas::history::comps::layout_aliases;
 use crate::transform as tx;
 mod grid;
 pub mod frame;
@@ -31,11 +33,6 @@ pub struct Item{
 #[derive(Clone,Debug,PartialEq)]
 pub struct Book{
     pub kind:Kind,pub items:Vec<Item>,pub visible:bool,pub automatic:bool,pub locked:bool,
-}
-pub fn layer_key(l:&Layer)->String{
-    l.metadata.get("mds1.row").and_then(|s|serde_json::from_str::<Value>(s).ok())
-        .and_then(|v|v.get("id").and_then(|v|v.as_str()).filter(|s|valid_id(s)).map(str::to_owned))
-        .unwrap_or_else(||format!("rust-{}",l.id))
 }
 fn valid_id(id:&str)->bool{
     !id.is_empty()&&id.len()<=96&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'))
@@ -137,8 +134,19 @@ impl Item{
 }
 impl Book{
     pub fn empty(kind:Kind)->Self{Self{kind,items:vec![],visible:true,automatic:false,locked:false}}
+
     pub fn read(d:&Document,kind:Kind)->Result<Self>{
-        Self::from_root(&root(d)?,d.dimensions(),kind)
+        let mut result=Self::from_root(&root(d)?,d.dimensions(),kind)?;
+        let aliases=layout_aliases(d,result.items.iter().flat_map(|item|
+            item.linked.iter().chain(item.layers.iter().flatten()).map(String::as_str)));
+        if !aliases.is_empty(){
+            for item in &mut result.items{
+                for key in item.linked.iter_mut().chain(item.layers.iter_mut().flatten()){
+                    if let Some(current)=aliases.get(key.as_str()){key.clone_from(current);}
+                }
+            }
+        }
+        Ok(result)
     }
     fn from_root(root:&Value,size:Coord,kind:Kind)->Result<Self>{
         let extra=&root["extra"];let mut book=Self::empty(kind);
@@ -213,4 +221,32 @@ pub fn transform(doc:&mut Document,into:Coord,map:impl Fn(tx::Pt)->tx::Pt)->Resu
         }
     }
     save_root(doc,r)
+}
+
+#[cfg(test)]
+#[test]
+fn saved_region_bindings_survive_first_comp_and_reopen_an_older_generated_key(){
+    use mousedraw_canvas::history::comps::{Book as Comps,Flags};
+    let mut d=Document::new(10,12,Depth::Eight).unwrap();
+    let mut boards=Book::empty(Kind::Boards);
+    let mut board=Item::new(Kind::Boards,0,[1,1,4,5]);
+    let key=layer_key(d.active_layer());
+    board.layers=Some(vec![key.clone()]);
+    boards.push(board).unwrap();boards.save(&mut d).unwrap();
+    let mut slices=Book::empty(Kind::Slices);
+    let mut row=Item::new(Kind::Slices,0,[2,2,4,5]);
+    row.linked=Some(key.clone());
+    slices.push(row).unwrap();slices.save(&mut d).unwrap();
+    let mut comps=Comps::default();
+    comps.add(&mut d,"方案","",Flags::ALL).unwrap();
+    assert_eq!(layer_key(d.active_layer()),key);
+    d.active_mut().metadata.insert("mds1.row".into(),r#"{"id":"mdr-1","mouseDrawRustV1":{"id":"1"}}"#.into());
+    let before=d.metadata[ROOT].clone();
+    let old=Book::read(&d,Kind::Boards).unwrap();
+    let slices=Book::read(&d,Kind::Slices).unwrap();
+    assert_eq!(old.items[0].layers.as_ref().unwrap()[0],"mdr-1");
+    assert_eq!(slices.items[0].linked.as_deref(),Some("mdr-1"));
+    assert_eq!(d.metadata[ROOT],before);
+    old.save(&mut d).unwrap();
+    assert_eq!(root(&d).unwrap()["extra"]["artboards"][0]["layerIds"][0],"mdr-1");
 }

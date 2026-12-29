@@ -70,7 +70,7 @@ pub struct Desk {
     pub panel: bool,
     pub close: bool,
     pub message: String,
-    pub keyboard: bool,
+    pub ime: crate::ime::Editor,
     pub frame_count: u64,
     pub now: f64,
     pub timing: crate::timing::Timing,
@@ -179,7 +179,7 @@ impl Desk {
             panel: !android,
             close: false,
             message: String::new(),
-            keyboard: false,
+            ime: Default::default(),
             frame_count: 0,
             timing: Default::default(),
             now: 0.,
@@ -207,7 +207,14 @@ impl Desk {
         self.catalogue.reset_graphics();
         self.dock.release_textures();
         self.projection = Projection::default();
+        let restore = self.ime.focused_id(&self.context)
+            .and_then(|id| egui::TextEdit::load_state(&self.context, id).map(|s| (id, s)));
+        self.suspend_editor();
         self.context = Context::default();
+        if let Some((id, state)) = restore {
+            egui::TextEdit::store_state(&self.context, id, state);
+            self.context.memory_mut(|m| m.request_focus(id));
+        }
         self.context.set_fonts(self.fonts.clone());
         self.configure_ui();
     }
@@ -223,6 +230,7 @@ impl Desk {
     pub fn select_tool(&mut self, t: Tool) {
         if !self.geometry_finish()||!self.paths_finish()||!self.guides_finish()||!self.retouch_finish()||!self.measure_finish(){return;}
         if self.input.contact.is_none() {
+            self.dismiss_editor();
             self.selection_tool_reset();
             self.tool = t;
             self.input.clear_tools();
@@ -251,6 +259,7 @@ impl Desk {
             if source==crate::Source::Finger&&let Some(cancel)=crate::gesture::ui_touch(id,crate::Phase::Cancel,pos){
                 self.raw.events.push(cancel);
             }
+            self.raw.events.push(egui::Event::PointerMoved(pos));
             self.raw.events.push(egui::Event::PointerButton {
                 pos,
                 button,
@@ -295,6 +304,7 @@ impl Desk {
             Event::Modifiers(m) => self.raw.modifiers = m,
             Event::Ui(ev) => {
                 self.timing.control();
+                if self.editor_event(&ev) { return; }
                 if !self.shortcut_event(&ev) && !self.shortcut(&ev) {
                     self.raw.events.push(ev);
                 }
@@ -320,6 +330,7 @@ impl Desk {
             Event::Focus(f) => {
                 self.raw.focused = f;
                 if !f {
+                    self.suspend_editor();
                     self.interrupt();
                     self.raw.modifiers = Default::default();
                 }
@@ -359,12 +370,17 @@ impl Desk {
                 self.resources.trim_gpu = true;
             }
             Event::Pause | Event::Interrupted => {
+                if matches!(event, Event::Pause) {
+                    self.raw.focused = false;
+                    self.suspend_editor();
+                }
                 self.interrupt();
                 self.flush_projects();
                 self.save_preferences(true);
             }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
+                if self.dismiss_editor() { return; }
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
@@ -506,13 +522,19 @@ impl Desk {
             .or_default()
             .native_pixels_per_point = Some(self.ppp);
         let ctx = self.context.clone();
-        let raw = self.raw.take();
+        let raw = self.take_frame_input();
+        let delay_blur = self.ime.delay_blur(&raw);
         let out = ctx.run(raw, |ctx| {
+            self.ime.begin(ctx, delay_blur);
             crate::widgets::begin_clicks(ctx);
             if let Some(p) = self.input.gesture.timer(ctx) {
                 self.pick(p);
             }
             self.ui(ctx);
+            self.ime.draw(ctx);
+            if !self.raw.events.is_empty() {
+                ctx.request_repaint();
+            }
             self.resource_wake(ctx);
             if self.timing.interacting() {
                 // A quiet frame must release the short background throttle
@@ -530,16 +552,12 @@ impl Desk {
             self.save_preferences(false);
         });
         self.input.palette_packets.clear();
-        let input = ctx.wants_keyboard_input();
+        self.sync_editor(out.platform_output.ime.map(|i| (i.rect, i.cursor_rect)));
         if !self.android && self.shell.cursor != Some(out.platform_output.cursor_icon) {
             self.shell.cursor = Some(out.platform_output.cursor_icon);
             self.requests.push(Request::Window(crate::WindowOp::Cursor(
                 out.platform_output.cursor_icon,
             )));
-        }
-        if input != self.keyboard {
-            self.requests.push(Request::Keyboard(input));
-            self.keyboard = input;
         }
         for cmd in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(s) = cmd {

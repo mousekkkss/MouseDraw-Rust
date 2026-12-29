@@ -126,6 +126,60 @@ fn relative_size_and_affine_selection_are_bounded(){
     assert_eq!(mask.value(2,0),65535);
 }
 #[test]
+fn forty_thousand_old_samples_keep_the_last_contact_and_obey_the_budget() {
+    use serde_json::Value;
+    let mut legacy = json!({"kind":"paint","style":{"brush":{"tip":"round","size":2,
+        "smoothing":0,"pressureSize":false},"color":"#704030"}});
+    let mut points = vec![json!({"x":1.5,"y":2.5,"time":100});40_000];
+    *points.last_mut().unwrap() = json!({"x":10.5,"y":2.5,"time":111});
+    legacy["points"] = Value::Array(points);
+    let step = Step::new("旧版上限",legacy);
+    let mut limited = Playback::new(sample(),recipe(vec![step.clone()]),Colors::default(),0,false).unwrap();
+    let error = limited.advance(&Context::standalone(),4096,false,false,true).unwrap_err();
+    assert!(error.contains("采样点超过内存预算"),"{error}");
+    assert_eq!(limited.preview().stored_tiles(),0);
+    let doc = play(vec![step]);
+    let line = &doc.active_layer().pixels;
+    assert!(line.pixel(1,2)[3]>0 && line.pixel(10,2)[3]>0);
+
+    let spec = StrokeSpec{brush:Brush::default(),tool:Tool::Brush,color:[0,0,0,65535],seed:1};
+    for (mut op,count) in [
+        (json!({"kind":"paint","style":{"brush":{"size":2},"color":"#100000"}}),40_001),
+        (json!({"kind":"paint","native":spec}),MAX_SAMPLES+1),
+    ] {
+        op["points"] = Value::Array(vec![Value::Null;count]);
+        let mut player = Playback::new(sample(),recipe(vec![Step::new("超长",op)]),Colors::default(),0,false).unwrap();
+        let error = player.advance(&Context::standalone(),BUDGET,false,false,true).unwrap_err();
+        assert!(error.contains("采样点数量不正确"),"{error}");
+        assert_eq!(player.preview().stored_tiles(),0);
+    }
+}
+
+#[test]
+fn a_sparse_legacy_action_matches_an_explicit_g_pen_at_either_depth() {
+    let mut sparse = json!({"kind":"paint","style":{"color":"#408020","brush":{"tip":"round"}},
+        "points":[{"x":2,"y":3,"p":0.125},{"x":10,"y":6,"p":0.6},{"x":15,"y":2,"p":0.2}]});
+    let mut full = sparse.clone();
+    full["style"]["brush"] = json!({"tip":"round","size":14,"spacing":0.085,
+        "pressureSize":true,"smoothing":0.32,"minSize":0.06});
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let draw = |op| run(Document::new(20,10,depth).unwrap(),recipe(vec![Step::new("合成",op)]),
+            Colors::default(),BUDGET,&Context::standalone()).unwrap();
+        let a = draw(sparse.clone());
+        let b = draw(full.clone());
+        assert!(a.stored_tiles()>0);
+        for y in 0..10 {for x in 0..20 {
+            assert_eq!(a.active_layer().pixels.pixel(x,y),b.active_layer().pixels.pixel(x,y));
+        }}
+    }
+    for invalid in [json!({"size":"bad","tip":"round"}), json!({"size":1e10}), json!({})] {
+        sparse["style"]["brush"] = invalid;
+        assert!(run(sample(),recipe(vec![Step::new("无效",sparse.clone())]),
+            Colors::default(),BUDGET,&Context::standalone()).is_err());
+    }
+}
+
+#[test]
 fn legacy_paint_scales_once_filters_moves_and_uses_the_true_release() {
     use mousedraw_canvas::{Editor,InkPoint};
     let raw=json!({"size":3,"tip":"round","smoothing":0.5,"spacing":0.2,

@@ -42,7 +42,7 @@ impl Panel{
         let alt=ui.input(|i|i.modifiers.alt);
         if pan&&self.capture.is_none(){
             if response.hovered(){ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);}
-            if response.double_clicked(){display.fit();}
+            if crate::widgets::double(&response){display.fit();}
             return Ok(())
         }
         if self.tool==Tool::Zoom&&self.capture.is_none(){

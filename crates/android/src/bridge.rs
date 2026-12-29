@@ -90,8 +90,8 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
             Request::Copy(text) => (3, text),
             Request::Paste => (4, String::new()),
             Request::Exit => (5, String::new()),
-            Request::Keyboard(true) => (6, String::new()),
-            Request::Keyboard(false) => (7, String::new()),
+            Request::Keyboard { session: 0, .. } => (7, String::new()),
+            Request::Keyboard { session, .. } => (6, session.to_string()),
             Request::ScanPairing => (8, String::new()),
             Request::OpenBatch => (9, String::new()),
         };
@@ -394,6 +394,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_text(
     host: JObject<'_>,
     kind: jint,
     value: JString<'_>,
+    editor: jint,
 ) {
     use egui::{Event as Ui, ImeEvent};
     checked(env, |env| {
@@ -410,9 +411,16 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_text(
             8 => Event::Ui(Ui::Ime(ImeEvent::Disabled)),
             9 => Event::Pairing((!value.is_empty() && value.len() <= 192).then_some(value)),
             10 => Event::BatchFiles(value.lines().filter(|s|!s.is_empty()).map(Into::into).collect()),
+            11 => Event::Ui(Ui::Copy),
+            12 => Event::Ui(Ui::Cut),
+            13 => Event::Ui(Ui::Paste(value)),
+            14 if editor > 0 => Event::Back,
             _ => return Err("未知文本事件".to_owned()),
         };
         on_desk(|session| {
+            if editor != 0 && !session.app.accepts_editor(editor as u32) {
+                return Ok(());
+            }
             session.app.event(event);
             dispatch(env, &host, &mut session.app)
         })
@@ -426,11 +434,27 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_key(
     code: jint,
     flags: jint,
     state: jint,
+    editor: jint,
 ) {
     checked(env, |env| {
         let modifiers = keys::modifiers(flags);
         on_desk(|session| {
+            if editor != 0 && !session.app.accepts_editor(editor as u32) {
+                return Ok(());
+            }
+            if state < 0 {
+                if let Some(key) = keys::key(code) {
+                    session.app.editor_strokes(editor as u32, key, modifiers, state.unsigned_abs());
+                }
+                return Ok(());
+            }
             session.app.event(Event::Modifiers(modifiers));
+            if editor == 0
+                && let Some(name) = crate::physical::name(code)
+                && session.app.shortcut_key(name, state != 0, state > 1, modifiers)
+            {
+                return dispatch(env, &host, &mut session.app);
+            }
             if let Some(key) = keys::key(code) {
                 session.app.event(Event::Ui(egui::Event::Key {
                     key,

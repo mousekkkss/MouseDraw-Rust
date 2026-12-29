@@ -27,7 +27,7 @@ use windows_sys::Win32::{
 
 use crate::{
     cadence::{Action, Pulse},
-    samples::{Stamp, TickAnchor, azimuth, message_us, precise_axis, signed_axis, ticks_to_us},
+    samples::{Stamp, TickAnchor, azimuth, contact_us, message_us, precise_axis, signed_axis, ticks_to_us},
 };
 
 mod digitizer;
@@ -353,7 +353,7 @@ fn promoted_mouse() -> bool {
 
 fn push(pending: &mut Vec<Record>, contacts: &mut HashMap<u64, Pointer>, mut p: Pointer, stamp:Stamp) {
     if let Some(prev) = contacts.get(&p.id) {
-        p.time_us = p.time_us.max(prev.time_us.saturating_add(1));
+        p.time_us = contact_us(prev.time_us,p.time_us);
         // Some digitizers clear the inverted/eraser bits before reporting
         // pen-up. The contact identity must survive through the final packet.
         if p.phase != Phase::Down {
@@ -744,13 +744,32 @@ mod tests {
         assert!(input.contacts.is_empty());
         input.interrupt(Some(7));
         assert_eq!(input.pending.len(), 3);
-        for (i, e) in input.pending.iter().enumerate() {
+        for e in &input.pending {
             let Record::Pointer(p, stamp) = e else {
                 panic!("unexpected interruption")
             };
             assert_eq!(p.source, Source::Eraser);
-            assert_eq!(p.time_us, 900 + i as u64);
+            assert_eq!(p.time_us, 900);
             assert_eq!(*stamp, Stamp::Counter(900));
+        }
+    }
+
+    #[test]
+    fn packet_order_and_queue_age_are_independent_of_contact_clock_clamping() {
+        let mut input=Input::default();
+        for (i,time) in [900,900,881,901,1026].into_iter().enumerate() {
+            let mut p=sample(if i==0 {Phase::Down} else if i==4 {Phase::Up} else {Phase::Move},Source::Pen);
+            p.time_us=time;
+            p.x+=i as f32*0.125;
+            push(&mut input.pending,&mut input.contacts,p,Stamp::Counter(time));
+        }
+        assert_eq!(input.pending.len(),5);
+        for (i,e) in input.pending.iter().enumerate() {
+            let Record::Pointer(p,stamp)=e else {panic!("unexpected interruption")};
+            assert_eq!(p.x,32.5+i as f32*0.125);
+            assert_eq!(p.time_us,[900,900,900,901,1026][i]);
+            let age=[300,300,319,299,174][i];
+            assert_eq!(stamp.age(1200,0),Some((std::time::Duration::from_micros(age),false)));
         }
     }
 

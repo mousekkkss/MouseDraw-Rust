@@ -484,7 +484,7 @@ impl Preview{
             if widgets::icon(ui,Icon::Maximize,"适应预览",false,side).clicked(){self.camera.reset();}
         });
         let response=ui.interact(area,ui.id().with("type-grab"),Sense::click_and_drag());
-        if response.double_clicked(){self.camera.reset();}
+        if crate::widgets::double(&response){self.camera.reset();}
         if response.hovered()&&!self.pinch{
             let (scroll,p)=ui.input(|i|(i.smooth_scroll_delta.y,i.pointer.hover_pos()));
             if scroll!=0.{self.camera.adjust(area,p.unwrap_or(area.center()),(scroll*0.0025).clamp(-1.,1.).exp(),Vec2::ZERO);}

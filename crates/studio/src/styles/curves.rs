@@ -60,7 +60,7 @@ fn track(ui:&mut Ui,key:&str,values:&mut Range,band:Band,split:bool,handle:&mut 
         }
     }
     if let Some(active)=*handle&&active.under==under{
-        if response.double_clicked(){*values=fx::OPEN;}
+        if crate::widgets::double(&response){*values=fx::OPEN;}
         else if (response.dragged()||response.clicked()||response.drag_stopped())&&let Some(point)=response.interact_pointer_pos(){
             *values=active.drag(level(point.x));
         }

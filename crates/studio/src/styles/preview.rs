@@ -250,7 +250,7 @@ impl Preview{
         let frame=Rect::from_min_max(pos2(r.left(),r.top()+h),pos2(r.right(),strip.top()));
         let response=ui.interact(frame,ui.id().with("style-paper"),Sense::click_and_drag());
         if response.dragged(){self.pan+=response.drag_delta()}
-        if response.double_clicked(){self.zoom=1.;self.pan=Vec2::ZERO}
+        if crate::widgets::double(&response){self.zoom=1.;self.pan=Vec2::ZERO}
         if response.hovered(){
             let gain=ui.input(|i|((i.raw_scroll_delta.y*0.003).exp()*i.zoom_delta()).clamp(0.5,2.));
             let at=response.hover_pos().unwrap_or(frame.center())-frame.center();

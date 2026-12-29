@@ -221,7 +221,7 @@ impl Panel{
                     }else if matches!(handle,Handle::Ring){
                         let mode=g.mode;
                         apply(g,self.pin,r,Drag{mode,handle,initial:at,snap:at},at)
-                    }else if hit.double_clicked()&&let Handle::Node(k)=handle&&let Some(point)=g.path.get_mut(self.pin).and_then(|v|v.points.get_mut(k)){
+                    }else if crate::widgets::double(&hit)&&let Handle::Node(k)=handle&&let Some(point)=g.path.get_mut(self.pin).and_then(|v|v.points.get_mut(k)){
                         point.corner=!point.corner;
                     }
                 }else if r.contains(origin){
@@ -239,7 +239,7 @@ impl Panel{
                         }
                         if let Some((i,k))=near{
                             self.pin=i;
-                            if hit.double_clicked()||mods.shift{self.insert(&mut g.path[i],k,Some(coord))}
+                            if crate::widgets::double(&hit)||mods.shift{self.insert(&mut g.path[i],k,Some(coord))}
                             return
                         }
                     }

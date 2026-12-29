@@ -7,6 +7,7 @@ mod layers;
 mod overlay;
 mod tabs;
 mod fade;
+pub(crate) mod workspace;
 use tabs::{Tab,Tabs,Jump};
 
 use crate::desk::Desk;
@@ -26,6 +27,11 @@ const SPLIT: f32 = 5.0;
 pub(crate) struct Layout {
     // Width of the whole panel, colour height, property and info heights.
     lengths: [Option<f32>; 4],
+    #[serde(skip)]
+    preview:Option<Resize>,
+    #[serde(default)]
+    other_heights:[Option<f32>;2],
+    pub(crate) sizes:workspace::Sizes,
     hidden: [bool; 2],
     // Read early previews without forcing future settings back to old tabs.
     #[serde(skip_serializing)]
@@ -71,19 +77,32 @@ impl Layout {
         self.fade.0=self.fade.0.min(100);
         if std::mem::take(&mut self.swatches){self.tabs.select(Tab::Swatches);}
         if std::mem::take(&mut self.info){self.tabs.select(Tab::Info);}
-        for v in self.lengths.iter_mut().flatten() {
+        self.sizes.validate();
+        for v in self.lengths.iter_mut().chain(&mut self.other_heights).flatten() {
             *v = v.clamp(0., 1440.);
         }
         self
     }
     fn width(&self, screen: f32, available: f32) -> (f32, f32, f32) {
-        let high = (available - 185.0).clamp(RAIL, 560.0);
-        let low = 256.0_f32.min(high);
+        let high = (available-240.).min((screen*0.58).floor()).clamp(RAIL,720.);
+        let low = 246.0_f32.min(high);
         let default = (screen * 0.21).clamp(298.0, 342.0);
-        let current = self.lengths[0].unwrap_or(default).round().clamp(low, high);
+        let current = self.saved(0).unwrap_or(default).round().clamp(low, high);
         (current, low, high)
     }
 
+    fn middle(&self)->(usize,f32){
+        match self.tabs.current(Group::Properties){
+            Tab::Library=>(4,0.34),Tab::Adjust=>(5,0.27),Tab::Info=>(3,0.19),_=>(2,0.30)
+        }
+    }
+    fn saved(&self,track:usize)->Option<f32>{
+        if let Some(ongoing)=self.preview.filter(|v|v.track==track){return Some(ongoing.current);}
+        if track<4{self.lengths[track]}else{self.other_heights[track-4]}
+    }
+    fn size_slot(&mut self,track:usize)->&mut Option<f32>{
+        if track<4{&mut self.lengths[track]}else{&mut self.other_heights[track-4]}
+    }
     fn tracks(&self, h: f32, focus: Group) -> [Track; 2] {
         let tiny = h < 380.0;
         let one = h < 485.0;
@@ -110,12 +129,9 @@ impl Layout {
         let low_b = if properties { 108.0 } else { HEADER };
         let layers = (h * 0.38).round().clamp(209.0, 354.0);
         let budget = (h - 2.0 * SPLIT - layers).max(low_a + low_b);
-        let a = self.lengths[1].unwrap_or_else(|| (h * 0.215).round().clamp(128.0, 256.0));
-        let b = if self.tabs.current(Group::Properties)==Tab::Info {
-            self.lengths[3].unwrap_or_else(|| (h * 0.19).round().clamp(169.0, 174.0))
-        } else {
-            self.lengths[2].unwrap_or_else(|| (h * 0.30).round().clamp(135.0, 336.0))
-        };
+        let a = self.saved(1).unwrap_or_else(|| (h * 0.215).round().clamp(128.0, 256.0));
+        let (slot,ratio)=self.middle();
+        let b=self.saved(slot).unwrap_or_else(||if slot==3{(h*ratio).round().clamp(169.,174.)}else{(h*ratio).round().clamp(135.,336.)});
         let mut a = if color {
             a.clamp(low_a, budget - low_b)
         } else {
@@ -150,9 +166,11 @@ impl Layout {
     }
 }
 
+#[derive(Clone,Copy,Debug,PartialEq)]
 struct Resize {
     track: usize,
-    original: Option<f32>,
+    screen: Rect,
+    current: f32,
     start: f32,
     pointer: f32,
 }
@@ -163,7 +181,6 @@ pub struct Dock {
     pub(crate) layout: Layout,
     reversed: bool,
     focus: Group,
-    resize: Option<Resize>,
     colors: colors::Colors,
     properties: inspector::Properties,
     layers: layers::LayerPanel,
@@ -241,7 +258,7 @@ impl Dock {
             ..Default::default()
         };
         self.focus = Group::Layers;
-        self.resize = None;
+        self.layout.preview = None;
     }
 
     pub fn release_textures(&mut self) {
@@ -249,6 +266,17 @@ impl Dock {
         self.colors.release_textures();
     }
 
+    pub(crate) fn check_dividers(&mut self, ctx:&Context, hidden:bool){
+        if self.layout.preview.is_none() && !self.layout.sizes.dragging(){return;}
+        let s=ctx.screen_rect();
+        if hidden||self.layout.preview.is_some_and(|v|v.screen!=s)||self.layout.sizes.resized(s)||ctx.input(|i|{
+            !i.focused || i.key_pressed(Key::Escape) || !i.pointer.primary_down() && !i.pointer.primary_released()
+                || i.events.iter().any(|e|matches!(e,egui::Event::PointerButton{pos,pressed:false,..} if !workspace::valid_drag_pos(*pos)))
+        }){
+            self.layout.preview=None;
+            self.layout.sizes.dismiss();
+        }
+    }
     fn show(&mut self, desk: &mut Desk, ctx: &Context) {
         self.reversed = desk.controls.left_handed;
         let (width, low, high) = self
@@ -257,6 +285,10 @@ impl Dock {
         let expanded = desk.panel && !desk.shell.options.overlay && width >= 230.0;
         let w = if expanded { width } else { RAIL };
         let c = Chrome::from_visuals(&ctx.style().visuals);
+        let screen=ctx.screen_rect();
+        if expanded&&screen.width()<=1100.&&screen.height()>screen.width()&&ctx.available_rect().height()>=315.{
+            self.bottom(desk,ctx,c);return;
+        }
         let panel = if self.reversed {
             SidePanel::left("desktop-dock")
         } else {
@@ -278,7 +310,7 @@ impl Dock {
                 RAIL,
                 r.height(),
             );
-            self.rail(ui, desk, rail, desk.panel, c);
+            self.scrollable_rail(ui, desk, rail, desk.panel, c);
             if expanded {
                 let body = if self.reversed {
                     cell(r.left(), r.top(), r.width() - RAIL, r.height())
@@ -430,6 +462,9 @@ impl Dock {
     }
 
     fn groups(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome) {
+        if !self.layout.solo&&(r.width()>=765.||r.width()>=490.&&r.height()<480.){
+            self.columns(ui,desk,r,c);return;
+        }
         let mut y = r.top();
         let tracks = self.layout.tracks(r.height(), self.focus);
         if !self.layout.solo {
@@ -449,13 +484,7 @@ impl Dock {
                 y += track.height;
                 if track.open && r.height() >= 380.0 {
                     let separator = cell(r.left(), y, r.width(), SPLIT);
-                    let key = if i == 0 {
-                        1
-                    } else if self.layout.tabs.current(Group::Properties)==Tab::Info {
-                        3
-                    } else {
-                        2
-                    };
+                    let key=if i==0{1}else{self.layout.middle().0};
                     self.divider(ui, separator, key, track.height, (track.low, track.high), c);
                     y += SPLIT;
                 }
@@ -658,6 +687,7 @@ impl Dock {
             } else {
                 CursorIcon::ResizeVertical
             });
+        workspace::focus_divider(ui,&hit,vertical);
         let position = |p: egui::Pos2| {
             if vertical {
                 if self.reversed { p.x } else { -p.x }
@@ -668,38 +698,29 @@ impl Dock {
         if hit.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            self.resize = Some(Resize {
+            self.layout.preview = Some(Resize {
                 track,
-                original: self.layout.lengths[track],
+                current:value,
+                screen: ui.ctx().screen_rect(),
                 start: value,
                 pointer: position(origin),
             });
             hit.request_focus();
         }
-        if let Some(drag) = &self.resize
-            && drag.track == track
-        {
-            if ui.input(|i| i.key_pressed(Key::Escape) || !i.focused) {
-                self.layout.lengths[track] = drag.original;
-                self.resize = None;
-            } else {
-                if let Some(at) = hit.interact_pointer_pos() {
-                    self.layout.lengths[track] = Some(
-                        (drag.start + position(at) - drag.pointer)
-                            .round()
-                            .clamp(min, max),
-                    );
-                }
-                if hit.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
-                    self.resize = None;
-                }
+        if let Some(mut drag) = self.layout.preview.filter(|v|v.track==track){
+            if let Some(at)=hit.interact_pointer_pos().filter(|&at|workspace::valid_drag_pos(at)){
+                drag.current=(drag.start+position(at)-drag.pointer).round().clamp(min,max);
+                self.layout.preview=Some(drag);
+                if hit.drag_stopped(){*self.layout.size_slot(track)=Some(drag.current);}
             }
+            if hit.drag_stopped()||!ui.input(|i|i.pointer.primary_down()){self.layout.preview=None;}
+            ui.ctx().request_repaint();
         }
         if crate::widgets::double(&hit)
             || hit.has_focus()
                 && ui.input(|i| i.key_pressed(Key::Home) || i.key_pressed(Key::Enter))
         {
-            self.layout.lengths[track] = None;
+            *self.layout.size_slot(track) = None;
         } else if hit.has_focus() {
             let step = (if vertical && self.reversed { -1. } else { 1. })
                 * ui.input(|i| {
@@ -717,7 +738,7 @@ impl Dock {
                         * if i.modifiers.shift { 10.0 } else { 1.0 }
                 });
             if step != 0.0 {
-                self.layout.lengths[track] = Some((value + step).clamp(min, max));
+                *self.layout.size_slot(track) = Some((value + step).clamp(min, max));
             }
         }
         let hot = hit.dragged() || hit.hovered();

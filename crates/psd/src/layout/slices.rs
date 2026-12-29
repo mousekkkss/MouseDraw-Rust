@@ -2,6 +2,7 @@
 //! are strings only. No html is evaluated and no document link is followed.
 use super::*;
 use descriptor::{Field,Fields};
+use mousedraw_canvas::history::comps::{layer_key,layout_aliases};
 mod modern;
 const MAX_MANUAL:usize=512;
 const MAX_AUTO:usize=4096;
@@ -57,16 +58,11 @@ fn rows(bytes:&[u8],b:&mut Budget<'_>)->Res<Vec<Row>>{
         _=>Err(BAD.into())
     }
 }
-fn layer_key(layer:&Layer,b:&Budget<'_>)->Res<String>{
-    if let Some(raw)=layer.metadata.get("mds1.row")
-        &&let Some(id)=spot::parse(raw,b,16<<20)?["id"].as_str().filter(|s|valid_id(s)){return Ok(id.to_owned());}
-    Ok(format!("rust-{}",layer.id))
-}
 fn layer_keys(doc:&Document,b:&Budget<'_>)->Res<BTreeMap<String,u64>>{
     let mut ids=BTreeMap::new();
-    for layer in doc.layers.iter().filter(|l|!l.group){
+    for layer in &doc.layers{
         b.ctx.checkpoint()?;
-        ids.entry(layer_key(layer,b)?).and_modify(|v|*v=0).or_insert(layer.id);
+        ids.entry(layer_key(layer)).and_modify(|v|*v=0).or_insert(layer.id);
     }
     Ok(ids)
 }
@@ -196,6 +192,7 @@ pub(super) fn encode(doc:&Document,book:&Value,ids:&BTreeMap<u64,u32>,b:&mut Bud
     let mut boxes=vec![];
     for row in items{boxes.push(area(row,doc)?);}
     let links=if items.iter().any(|r|r["layer"].is_string()){layer_keys(doc,b)?}else{BTreeMap::new()};
+    let aliases=layout_aliases(doc,items.iter().filter_map(|r|r["layer"].as_str()));
     let auto=if book["automatic"]==true&&!items.is_empty(){uncovered(&boxes,doc.dimensions(),b)?}else{vec![]};
     let mut raw=vec![];
     for n in [6,0,0,doc.height,doc.width]{push(&mut raw,n);}
@@ -217,7 +214,7 @@ pub(super) fn encode(doc:&Document,book:&Value,ids:&BTreeMap<u64,u32>,b:&mut Bud
         let label=row["id"].as_str().filter(|s|valid_id(s)).ok_or(BAD)?;
         if !names.insert(label){return Err(BAD.into());}
         let index=native_id(row).filter(|n|assigned.insert(*n)).unwrap_or_else(&mut fresh);
-        let link=row["layer"].as_str().and_then(|name|links.get(name)).filter(|n|**n!=0)
+        let link=row["layer"].as_str().and_then(|name|links.get(aliases.get(name).map_or(name,String::as_str))).filter(|n|**n!=0)
             .and_then(|n|ids.get(n)).copied().unwrap_or(0);
         if row["layer"].is_string()&&link==0{b.warn(UNBOUND);}
         record(&mut raw,row,index,rect,if link!=0{1}else{2},link)?;

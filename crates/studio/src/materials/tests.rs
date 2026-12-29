@@ -1,6 +1,13 @@
 use super::*;
 
 impl Shelf {
+    pub(crate) fn fixture_docked(&mut self,ctx:&egui::Context){
+        self.fixture(ctx);
+        // Start directly in the dock. Closing a full browser triggers a real
+        // preferences commit and discards its preview textures.
+        self.was_open=false;
+        self.open=false;
+    }
     /// Only deterministic procedural recipes, immediately available to a
     /// headless render. Never enumerate the local library or brush directory.
     pub(crate) fn fixture(&mut self, ctx: &egui::Context) {

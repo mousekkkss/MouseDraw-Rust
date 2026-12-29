@@ -426,22 +426,27 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     let kind = if parameters && kind.is_empty() { "round" } else { kind };
     let mut preset = Preset::new(&label, Brush::default());
     preset.group = title(text(raw, "category"));
+    // Sparse 0.10 records inherited the G pen before validation. Explicit
+    // zeroes and disabled options must win over those historical defaults.
+    let inherited = |key: &str, initial: f32, invalid: f32| {
+        if raw.get(key).is_none() { initial } else { n(raw, key, invalid) }
+    };
     let mut b = Brush {
-        size: n(raw, "size", 15.0).clamp(1., 1200.),
+        size: inherited("size", 14., 15.).clamp(1., 1200.),
         contact: Contact::Legacy,
         opacity: unit(raw, "opacity", 1.0),
         flow: unit(raw, "flow", 1.0).max(0.001),
         hardness: unit(raw, "hardness", 1.0),
-        spacing: n(raw, "spacing", 0.1),
+        spacing: inherited("spacing", 0.085, 0.1),
         ratio: n(raw, "ratio", 1.0).clamp(0.02, 1.),
         angle: n(raw, "angle", 0.0).clamp(-180., 180.).to_radians(),
         follow_direction: flag(raw, "follow"),
-        pressure_size: flag(raw, "pressureSize"),
+        pressure_size: raw.get("pressureSize").is_none() || flag(raw, "pressureSize"),
         pressure_opacity: flag(raw, "pressureOpacity"),
         tilt: flag(raw, "tilt"),
-        minimum_size: unit(raw, "minSize", 0.0),
+        minimum_size: inherited("minSize", 0.06, 0.).clamp(0., 1.),
         pressure_curve: n(raw, "curve", 1.0).clamp(0.2, 3.),
-        stabilization: unit(raw, "smoothing", 0.0),
+        stabilization: inherited("smoothing", 0.32, 0.).clamp(0., 1.),
         scatter: n(raw, "scatter", 0.0),
         count: n(raw, "count", 1.0).round().clamp(1.0, 8.0) as u32,
         size_jitter: unit(raw, "sizeJitter", 0.0),

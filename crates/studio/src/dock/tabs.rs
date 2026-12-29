@@ -176,8 +176,7 @@ impl Desk{
         let tabs=match name{
             "dock-gradients"=>[Gradients,Adjust,Paths],
             "dock-patterns"=>{
-                self.materials.fixture(&self.context);
-                self.materials.open=false;
+                self.materials.fixture_docked(&self.context);
                 [Patterns,Library,Channels]
             }
             _=>[Swatches,Info,Layers],

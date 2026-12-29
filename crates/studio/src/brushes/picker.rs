@@ -186,7 +186,7 @@ impl Catalogue {
                         self.choices.stars.insert(id.clone());
                     }
                     if res.clicked() {
-                        selected = Some((id.clone(), res.double_clicked()));
+                        selected = Some((id.clone(), crate::widgets::double(&res)));
                     }
                     res.context_menu(|ui| {
                         if ui.button("笔刷设置").clicked() {

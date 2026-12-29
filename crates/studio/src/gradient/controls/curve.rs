@@ -25,7 +25,7 @@ impl Controls{
             if start||g.secondary_clicked(){
                 let from=ui.input(|i|i.pointer.press_origin()).unwrap_or(pt);
                 self.selected=nearest(curve,from);
-                if self.selected.is_some()&&(g.double_clicked()||g.secondary_clicked()){
+                if self.selected.is_some()&&(crate::widgets::double(&g)||g.secondary_clicked()){
                     erase=true;
                 }else if !g.secondary_clicked(){
                     if self.selected.is_none()&&curve.len()<24{

@@ -29,6 +29,8 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     private RenderLoop render;
     private Documents documents;
     private Runnable stopThermal;
+    private Runnable releaseEditorBack;
+    private int activeEditor;
     private AlertDialog warning;
     private PairingScanner scanner;
     private boolean resumed, askingCamera, resumeScan;
@@ -111,6 +113,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     @Override protected void onPause() {
         resumed = false;
         if (scanner != null) scanner.cancel();
+        if (activeEditor != 0) editSession(0);
         surface.pause();
         super.onPause();
     }
@@ -162,12 +165,37 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         render.controls(RenderLoop.BACK);
     }
 
+    private void editSession(int editor) {
+        if (Build.VERSION.SDK_INT >= 33 && activeEditor != editor) {
+            if (releaseEditorBack != null) {
+                releaseEditorBack.run();
+                releaseEditorBack = null;
+            }
+            if (editor > 0) {
+                // onKeyPreIme is unreliable on Android 13/14. Only the
+                // active editing overlay can precede the normal IME Back
+                // callback. The UI never infers Back from a resize.
+                OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+                android.window.OnBackInvokedCallback back =
+                        () -> render.edit(RenderLoop.EDIT_DONE, "", editor);
+                dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, back);
+                releaseEditorBack = () -> dispatcher.unregisterOnBackInvokedCallback(back);
+            }
+        }
+        activeEditor = editor;
+        surface.keyboard(editor);
+    }
+
     @Override protected void onSaveInstanceState(Bundle out) {
         documents.saveState(out);
         super.onSaveInstanceState(out);
     }
 
     @Override protected void onDestroy() {
+        if (releaseEditorBack != null) {
+            releaseEditorBack.run();
+            releaseEditorBack = null;
+        }
         if (scanner != null) scanner.cancel();
         if (warning != null) warning.dismiss();
         documents.close();
@@ -231,19 +259,20 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         if (!status.isEmpty()) render.message(RenderLoop.STATUS, status);
     }
 
-    void paste() {
+    void paste(int editor) {
         try {
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);
             ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
             CharSequence selected = clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
             if (selected != null && selected.length() > 0 && selected.length() <= 1_048_576) {
-                render.message(RenderLoop.PASTE, selected.toString());
+                if (editor > 0) render.edit(RenderLoop.EDIT_PASTE, selected.toString(), editor);
+                else render.message(RenderLoop.PASTE, selected.toString());
             } else {
-                render.message(RenderLoop.PASTE, "");
+                if (editor == 0) render.message(RenderLoop.PASTE, "");
                 render.message(RenderLoop.STATUS, "剪贴板中没有可粘贴的文本");
             }
         } catch (RuntimeException unavailable) {
-            render.message(RenderLoop.PASTE, "");
+            if (editor == 0) render.message(RenderLoop.PASTE, "");
             render.message(RenderLoop.STATUS, "当前无法读取剪贴板");
         }
     }
@@ -270,9 +299,12 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
                     render.message(RenderLoop.STATUS, "当前无法复制到剪贴板");
                 }
             }
-            case 4 -> paste();
+            case 4 -> paste(0);
             case 5 -> finish();
-            case 6, 7 -> surface.keyboard(kind == 6);
+            case 6 -> {
+                if (resumed) editSession(Integer.parseInt(argument));
+            }
+            case 7 -> editSession(0);
             case 8 -> scanPairing();
             case 9 -> documents.openBatch();
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");

@@ -163,7 +163,7 @@ impl Panel{
         if (response.clicked()||response.drag_started())&&let Some(p)=response.interact_pointer_pos(){
             let at=tone::word(((p.x-rect.left())/width) as f64*65535.);
             self.current_stop=a.stops.iter().enumerate().min_by_key(|(_,s)|s.at.abs_diff(at)).map_or(0,|(k,_)|k);
-            if response.double_clicked()&&a.stops.len()<256{
+            if crate::widgets::double(&response)&&a.stops.len()<256{
                 let idx=a.stops.partition_point(|s|s.at<=at);
                 a.stops.insert(idx,Stop::new(at,a.fg));self.current_stop=idx;
             }

@@ -31,8 +31,8 @@ impl Panel{
                 for (_,mode,image,title)in tools(){
                     let button=icon(ui,image,title,self.tool==mode,side);
                     if button.clicked(){self.select(mode);}
-                    if button.double_clicked()&&mode==Tool::Hand{self.fit_view();}
-                    if button.double_clicked()&&mode==Tool::Define{
+                    if crate::widgets::double(&button)&&mode==Tool::Hand{self.fit_view();}
+                    if crate::widgets::double(&button)&&mode==Tool::Define{
                         let [w,h]=self.size;
                         let q=CORNERS.map(|pt|Point::new(pt.x*w as f64,pt.y*h as f64));
                         self.edit(d,|v|{v.scene.book.add([w,h],Some(q))?;v.activate();Ok(())});

@@ -13,6 +13,9 @@ const GONE:&str="找不到图层复合，请重新选择";
 const ROOT:&str="mds1.root";
 const STATE:&str="mouseDrawRustV1";
 const ROW:&str=effect::OLD_ROW;
+mod identity;
+pub use identity::{layer_key,layout_aliases};
+pub(crate) use identity::{assign_copies,retire};
 
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default)]
@@ -131,14 +134,12 @@ fn bind(doc:&mut Document,book:&Book)->Result<()>{
     let current=references(doc)?;
     let mut used=current.keys().cloned().collect::<BTreeSet<_>>();
     used.extend(book.items.iter().flat_map(|c|c.rows.iter().map(|r|r.id.clone())));
+    identity::channels(doc,&mut used)?;
     for l in &mut doc.layers{
         let mut obj=data(l)?;
         if !obj[STATE].is_null()&&!obj[STATE].is_object(){return Err(INVALID.into());}
         if obj["id"].as_str().and_then(|id|current.get(id))!=Some(&l.id){
-            let mut token=format!("mdr-{:x}",l.id);
-            let mut i=1;
-            while !used.insert(token.clone()){i+=1;token=format!("mdr-{:x}-{i}",l.id);}
-            obj["id"]=token.into();
+            obj["id"]=identity::fresh(&mut used,l.id).into();
         }else if owner(&obj)==Some(l.id){continue;}
         obj[STATE]["id"]=l.id.to_string().into();
         store(l,&obj)?;

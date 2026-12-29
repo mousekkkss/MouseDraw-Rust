@@ -21,7 +21,8 @@ final class RenderLoop implements Choreographer.FrameCallback {
             SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10,
             OPEN_CANCELLED = 11, THERMAL = 12, MEMORY_BUDGET = 13;
     static final int OPEN = 0, SAVE = 1, PASTE = 2, STATUS = 3, TYPE = 4, IME_BEGIN = 5,
-            IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8, PAIRING = 9, BATCH_FILES = 10;
+            IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8, PAIRING = 9, BATCH_FILES = 10,
+            EDIT_COPY = 11, EDIT_CUT = 12, EDIT_PASTE = 13, EDIT_DONE = 14;
 
     interface Host {
         void request(int kind, String argument);
@@ -147,10 +148,20 @@ final class RenderLoop implements Choreographer.FrameCallback {
         execute(() -> signal(MEMORY_BUDGET, available, total, low ? 1 : 0, 0));
     }
 
-    void message(int kind, String value) { execute(() -> text(kind, value)); }
+    void message(int kind, String value) { execute(() -> text(kind, value, 0)); }
 
-    void keyboard(int code, int modifiers, int state) {
-        execute(() -> key(code, modifiers, state));
+    void edit(int kind, String value, int session) {
+        if (session > 0) execute(() -> text(kind, value, session));
+    }
+
+    void keyboard(int code, int modifiers, int state, int session) {
+        execute(() -> key(code, modifiers, state, session));
+    }
+
+    void stroke(int code, int modifiers, int count, int session) {
+        if (session > 0 && count > 0 && count <= 256) {
+            execute(() -> key(code, modifiers, -count, session));
+        }
     }
 
     void submit(ByteBuffer buffer, PointerBatch owner) {
@@ -373,6 +384,6 @@ final class RenderLoop implements Choreographer.FrameCallback {
     private native long frame(long wakeDelayNanos);
     private native void points(ByteBuffer packet, int length, long receivedNanos);
     private native void signal(int kind, float a, float b, float c, float d);
-    private native void text(int kind, String value);
-    private native void key(int code, int modifiers, int state);
+    private native void text(int kind, String value, int editor);
+    private native void key(int code, int modifiers, int state, int editor);
 }

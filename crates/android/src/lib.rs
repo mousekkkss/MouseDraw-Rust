@@ -16,5 +16,7 @@ mod metrics;
 mod motion;
 #[cfg(any(test, target_os = "android"))]
 mod packet;
+#[cfg(any(test, target_os = "android"))]
+mod physical;
 #[cfg(any(target_os = "android", all(unix, test)))]
 mod wake;

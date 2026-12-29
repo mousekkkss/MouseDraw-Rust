@@ -387,6 +387,9 @@ fn offscreen_draw_and_readback() {
     println!("Offscreen adapter: {}", gpu.label);
     for (name, android, w, h) in [
         ("desktop", false, 1664, 940),
+        ("workspace-portrait",false,800,1200),
+        ("workspace-wide",false,1024,1366),
+        ("workspace-short",false,816,512),
         ("dock-gradients",false,1664,940),
         ("dock-patterns",false,1664,940),
         ("dock-info",false,1280,800),
@@ -491,6 +494,7 @@ fn offscreen_draw_and_readback() {
     ] {
         let session = tempfile::tempdir().unwrap();
         let mut d = desk(android, [w, h]);
+        d.materials = crate::materials::Shelf::new(session.path());
         if name.starts_with("pattern-")||name.starts_with("layer-style")||name.starts_with("gradient-"){
             d.data=session.path().to_path_buf();
         }
@@ -575,6 +579,7 @@ fn offscreen_draw_and_readback() {
                 }).unwrap();
                 assert!(d.run_command(271));
             }
+            "workspace-portrait"|"workspace-wide"=>{d.workspace_example();}
             "channels"=>{d.channel_example(true);assert!(d.run_command(354));}
             "dock-patterns"=>{d.channel_example(false);d.dock_example(name);}
             "selection-subject"|"selection-refine"=>{

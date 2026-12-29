@@ -1,8 +1,8 @@
 //! Pure coordinate and time conversions shared by the Win32 input paths.
 use std::time::Duration;
 
-/// Preserve the original clock separately from the monotonic ordering
-/// timestamp. Several distinct samples can share a single Windows tick.
+/// Preserve the original clock separately from the brush's nondecreasing
+/// contact time. Several distinct samples can share a single Windows tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stamp {
     Counter(u64),
@@ -39,6 +39,14 @@ pub fn precise_axis(raw: i32, himetric: i32, axis: Option<(i32, f64)>) -> f64 {
 
 pub fn ticks_to_us(count: u64, frequency: u64) -> u64 {
     ((u128::from(count) * 1_000_000) / u128::from(frequency.max(1))) as u64
+}
+
+/// The pending queue already preserves packet order. Do not manufacture a
+/// microsecond between equal device times: brush speed depends on this
+/// interval, and two coalesced packets may have distinct axes or positions.
+#[inline]
+pub fn contact_us(previous:u64, reported:u64)->u64 {
+    previous.max(reported)
 }
 
 /// Older devices supply only the 32-bit tick clock. Anchor each group of
@@ -110,6 +118,29 @@ mod tests {
         assert_eq!(precise_axis(-970, 3803, Some((0, 0.25))), -970.0);
         assert_eq!(signed_axis(0xff00, -255), -256);
         assert_eq!(signed_axis(33_003, 33_000), 33_003);
+    }
+
+    #[test]
+    fn high_rate_history_keeps_equal_ticks_and_real_submillisecond_intervals() {
+        let mut coarse=1_000_000;
+        let mut precise=coarse;
+        let mut shared=0;
+        for i in 1..8000_u64 {
+            let tick=1_000_000+(i/8)*1000;
+            let qpc=ticks_to_us(10_000_000+i*1250,10_000_000);
+            let next=contact_us(coarse,tick);
+            shared+=u32::from(next==coarse);
+            assert_eq!(next-coarse,if i%8==0 {1000} else {0});
+            coarse=next;
+            let next=contact_us(precise,qpc);
+            assert_eq!(next-precise,125);
+            precise=next;
+        }
+        assert_eq!(shared,7000);
+        assert_eq!(precise,1_999_875);
+        assert_eq!(coarse,1_999_000);
+        assert_eq!(contact_us(precise,precise-19),precise);
+        assert_eq!(contact_us(precise,precise+1),precise+1);
     }
 
     #[test]

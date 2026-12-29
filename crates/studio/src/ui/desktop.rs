@@ -1,4 +1,5 @@
 use super::*;
+use crate::dock::workspace::{Edge,Sizes};
 use egui::{SidePanel, TopBottomPanel};
 
 const TOOLS: [(u16, Icon); 40] = [
@@ -329,7 +330,9 @@ impl Desk {
         let c = color(ui);
         let bar = ui.max_rect();
         let width = bar.width();
-        ui.horizontal_centered(|ui| {
+        let wrap=bar.height()>=72.;
+        let options=|ui:&mut Ui|{
+            ui.spacing_mut().item_spacing.y=3.;
             ui.spacing_mut().item_spacing.x = if width > 1400. { 13. } else { 8. };
             if self.geometry.active()&&self.geometry_options(ui,false){return;}
             let name = self.tool_id();
@@ -391,8 +394,8 @@ impl Desk {
                 }
                 return;
             }
-            self.brush_card(ui, if width < 960. { 125. } else { 158. });
-            if width > 1040. && self.tool == Tool::Brush {
+            self.brush_card(ui, if width < 960.&&!wrap { 125. } else { 158. });
+            if (wrap||width>1040.) && self.tool == Tool::Brush {
                 let mode = &mut self.brush_mut().paint_mode;
                 egui::ComboBox::from_id_salt("brush-ink-mode")
                     .width(128.)
@@ -416,7 +419,7 @@ impl Desk {
             };
             let trailing = if width > 1020. { 295. } else { 194. } + extra;
             let spacing = ui.spacing().item_spacing.x;
-            let budget = ui.available_width() - trailing;
+            let budget = if wrap{(ui.available_width()+width-trailing-60.).max(300.)}else{ui.available_width()-trailing};
             let count =
                 ((budget / (154. + spacing)).floor() as usize).clamp(1, if smudge { 5 } else { 4 });
             let size = (budget / count as f32 - spacing).clamp(137., 224.);
@@ -461,7 +464,7 @@ impl Desk {
             {
                 self.run_command(313);
             }
-            if ui.available_width() >= 91. + extra {
+            if wrap||ui.available_width() >= 91. + extra {
                 self.symmetry(ui);
             }
             if ui.available_width() >= 90. {
@@ -497,13 +500,17 @@ impl Desk {
                     }
                 });
             }
-        });
+        };
+        if wrap{ui.horizontal_wrapped(options);}else{ui.horizontal_centered(options);}
     }
     fn desktop_tools(&mut self, ui: &mut Ui) {
         let c = color(ui);
         let r = ui.max_rect();
         let start = pos2(r.left() + 4., r.top() + 7.);
-        let area = cell(r.left(), r.top() + 6., r.width(), r.height() - 65.);
+        let columns=Sizes::columns(r.width());
+        let small=columns==1;
+        let colors=if small{78.}else{56.};
+        let area=cell(r.left(),r.top()+6.,r.width(),(r.height()-colors-9.).max(1.));
         let mut tools = section(ui, "toolbar", area);
         let tool = self.tool_id();
         let selected = C::from_rgb(166, 29, 48);
@@ -516,16 +523,18 @@ impl Desk {
                     .iter()
                     .filter(|(id, _)| self.supports_command(*id))
                     .count();
-                let gap = ((area.height() - 2.) / (len.div_ceil(2).max(1)) as f32).clamp(34., 37.5);
-                let p = ui.min_rect().min + vec2(4., 1.);
-                ui.set_min_height(gap * len.div_ceil(2) as f32 + 1.);
+                let pitch=(area.width()-9.)/columns as f32;
+                let height=if ui.ctx().screen_rect().height()<=690.{32.}else{34.};
+                let gap=height+3.;
+                let p=ui.min_rect().min+vec2(4.,1.);
+                ui.set_min_height(gap*len.div_ceil(columns)as f32+5.);
                 let mut at = 0;
                 for (code, symbol) in TOOLS {
                     if !self.supports_command(code) {
                         continue;
                     }
-                    let pos = p + vec2((at % 2) as f32 * 35., (at / 2) as f32 * gap);
-                    let b = Rect::from_min_size(pos, Vec2::splat(34.));
+                    let pos=p+vec2((at%columns)as f32*pitch,(at/columns)as f32*gap+if at>=columns{4.}else{0.});
+                    let b=Rect::from_min_size(pos,vec2(pitch-1.,height));
                     at += 1;
                     let response = ui.interact(b, ui.id().with(code), Sense::click());
                     let active = code == tool;
@@ -576,11 +585,11 @@ impl Desk {
                     }
                 }
             });
-        let y = r.bottom() - 56.;
+        let y = r.bottom() - colors;
         ui.painter()
             .hline(start.x..=r.right() - 5., y, Stroke::new(1., c.edge));
         for foreground in [false, true] {
-            let base = cell(r.left() + 9., y + 10., 26., 26.);
+            let base=if small{cell(r.center().x-16.,y+7.,23.,23.)}else{cell(r.center().x-30.,y+10.,26.,26.)};
             let square = if foreground {
                 base
             } else {
@@ -619,7 +628,7 @@ impl Desk {
         }
         if c.icon(
             ui,
-            cell(r.left() + 47., y + 16., 23., 25.),
+            if small{cell(r.center().x-12.,y+44.,24.,27.)}else{cell(r.center().x+8.,y+16.,23.,25.)},
             "交换前后景色  X",
             Icon::ArrowLeftRight,
             14.,
@@ -636,16 +645,27 @@ impl Desk {
         };
         ui.painter()
             .vline(edge, r.y_range(), Stroke::new(1., c.edge));
+        self.dock.layout.sizes.divider(ui,Edge::Strip,r,r.width(),self.controls.left_handed,c);
     }
     pub(super) fn desktop_bars(&mut self, ctx: &Context) {
         TopBottomPanel::top("header")
             .exact_height(49.)
             .frame(frame(self.shell.panel(), 0, 0))
             .show(ctx, |ui| self.desktop_title(ui));
+        let screen=ctx.screen_rect();
+        let height=self.dock.layout.sizes.length(Edge::Top,screen,screen.height());
         TopBottomPanel::top("options")
-            .exact_height(46.)
-            .frame(frame(self.shell.bar(), 14, 3))
-            .show(ctx, |ui| self.desktop_options(ui));
+            .exact_height(height)
+            .frame(frame(self.shell.bar(),0,0))
+            .show(ctx, |ui|{
+                let r=ui.max_rect();
+                let inner=r.shrink2(vec2(14.,3.));
+                let mut body=section(ui,"desktop-options",inner);
+                if inner.height()>=72.{
+                    egui::ScrollArea::vertical().auto_shrink([false,false]).id_salt("option-rows").show(&mut body,|ui|self.desktop_options(ui));
+                }else{self.desktop_options(&mut body);}
+                self.dock.layout.sizes.divider(ui,Edge::Top,r,r.height(),false,color(ui));
+            });
         self.tab_bar(ctx);
         if self.shell.options.footer {
             TopBottomPanel::bottom("status")
@@ -662,7 +682,7 @@ impl Desk {
             tools
                 .resizable(false)
                 .show_separator_line(false)
-                .exact_width(79.)
+                .exact_width(self.dock.layout.sizes.length(Edge::Strip,screen,screen.width()))
                 .frame(frame(self.shell.bar(), 0, 0))
                 .show(ctx, |ui| self.desktop_tools(ui));
         }

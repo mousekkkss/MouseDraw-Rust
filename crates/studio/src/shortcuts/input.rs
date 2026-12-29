@@ -214,7 +214,7 @@ impl Desk {
                 }
             }
             Event::Copy | Event::Cut | Event::Paste(_)
-                if !self.context.wants_keyboard_input()
+                if !self.ime.active()
                     && !self.other_shortcut_modal()
                     && !self.shortcuts.modal() =>
             {
@@ -278,7 +278,7 @@ impl Desk {
             return false;
         }
         if key == "Escape"
-            && self.context.wants_keyboard_input()
+            && self.ime.active()
             && !self
                 .shortcuts
                 .draft
@@ -286,11 +286,7 @@ impl Desk {
                 .is_some_and(|edit| edit.record.is_some())
         {
             if !repeat {
-                self.context.memory_mut(|m| {
-                    if let Some(id) = m.focused() {
-                        m.surrender_focus(id);
-                    }
-                });
+                self.dismiss_editor();
             }
             return true;
         }
@@ -350,7 +346,10 @@ impl Desk {
             return false;
         }
         if key=="Space"&&self.gradient.captured(){self.input.space=true;return true;}
-        if self.context.wants_keyboard_input() || self.shortcut_dragging() || key == "Escape" {
+        if self.ime.active() || self.shortcut_dragging() || key == "Escape"
+            || matches!(key, "Space"|"Enter"|"Tab"|"ArrowLeft"|"ArrowRight"|"ArrowUp"|"ArrowDown")
+                && self.context.wants_keyboard_input()
+        {
             return false;
         }
         self.settle_temporary_tool();

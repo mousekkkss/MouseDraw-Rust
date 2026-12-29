@@ -157,7 +157,7 @@ fn measure<T:Eq+std::fmt::Debug+Copy>(label:&str,w:usize,h:usize,initial:&[T],fi
     #[allow(unused_mut)]
     let mut methods=Method::all(filter);
     #[cfg(target_arch="aarch64")]
-    if label.starts_with("paper"){methods.push(Method::Rust(Engine::NeonWide));}
+    if label.starts_with("paper"){methods.push(Method::Rust(Engine::Neon));}
     let mut reference=initial.to_vec();
     call(methods[0],&mut reference);
     let mut out=initial.to_vec();

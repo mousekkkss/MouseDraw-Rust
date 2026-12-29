@@ -11,6 +11,7 @@ mod gallery;
 mod gesture;
 mod gpu;
 mod guides;
+mod ime;
 mod input;
 mod interchange;
 mod lan;
@@ -133,6 +134,7 @@ impl App {
     }
     pub fn detach(&mut self) {
         self.recovering = None;
+        self.desk.suspend_editor();
         self.desk.interrupt();
         self.display = None;
     }

@@ -58,7 +58,7 @@ impl Display{
             return None
         };
         let reply=ui.interact(r,ui.id().with("filter-proof"),Sense::click_and_drag());
-        if !editing&&reply.double_clicked(){self.offset=egui::Vec2::ZERO;self.zoom=1.;self.split=None}
+        if !editing&&crate::widgets::double(&reply){self.offset=egui::Vec2::ZERO;self.zoom=1.;self.split=None}
         if reply.hovered(){
             let delta=ui.input(|s|s.smooth_scroll_delta.y);
             if delta!=0.{

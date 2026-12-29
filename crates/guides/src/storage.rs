@@ -1,4 +1,5 @@
 use super::*;
+use mousedraw_canvas::history::comps::{layer_key,layout_aliases};
 use std::sync::Arc;
 const LIMIT:usize=mousedraw_paths::DIRECTORY_LIMIT;
 
@@ -36,7 +37,11 @@ impl State{
         if raw.len()>LIMIT{return Err(BIG.into());}
         let data:Header=serde_json::from_str(raw).map_err(|_|"无法解析工程参考线与尺规，原数据保留")?;
         let Some(extra)=data.extra else{return Ok(Self::default());};
-        let state=Self{guides:extra.guides.unwrap_or_default(),rulers:extra.rulers.unwrap_or_default()};
+        let mut state=Self{guides:extra.guides.unwrap_or_default(),rulers:extra.rulers.unwrap_or_default()};
+        let aliases=layout_aliases(d,state.rulers.items.iter().filter_map(|r|r.layer.as_deref()));
+        for key in state.rulers.items.iter_mut().filter_map(|r|r.layer.as_mut()){
+            if let Some(current)=aliases.get(key.as_str()){key.clone_from(current);}
+        }
         state.validate()?;
         Ok(state)
     }
@@ -60,9 +65,7 @@ impl State{
     }
 }
 pub fn layer_name(d:&Document,id:u64)->String{
-    #[derive(Deserialize)]struct Id{id:String}
-    let Some(raw)=d.layer(id).and_then(|l|l.metadata.get(ROW))else{return format!("layer-{id}");};
-    serde_json::from_str::<Id>(raw).ok().map(|r|r.id).filter(|s|valid_id(s)).unwrap_or_else(||format!("layer-{id}"))
+    d.layer(id).map_or_else(||format!("rust-{id}"),layer_key)
 }
 fn move_line(line:&mut Line,f:&impl Fn(Point)->Point,span:f64)->Result<()>{
     let n=line.normal();
@@ -105,6 +108,7 @@ pub fn transform(d:&mut Document,ids:Option<&[u64]>,map:impl Fn([f64;2])->[f64;2
         let layers=ids.map(|v|v.iter().map(|&id|layer_name(d,id)).collect::<BTreeSet<_>>());
         for (r,row) in state.rulers.items.iter().zip(rows){
             if layers.as_ref().is_some_and(|ids|r.layer.as_ref().is_none_or(|id|!ids.contains(id))){continue;}
+            if let Some(key)=&r.layer{row["layer"]=json!(key);}
             let base=r.points[0];
             let p=f(base);
             let det=(f(base+Point::new(1.,0.))-p).cross(f(base+Point::new(0.,1.))-p);
@@ -121,4 +125,32 @@ pub fn transform(d:&mut Document,ids:Option<&[u64]>,map:impl Fn([f64;2])->[f64;2
     }
     if changed{encode(d,&data)?;}
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn old_ruler_link_is_resolved_in_memory_and_stays_on_its_original_during_a_transform(){
+    use mousedraw_canvas::{Depth,Editor};
+    let mut d=Document::new(24,26,Depth::Eight).unwrap();
+    let mut state=State::default();
+    let mut ruler=Ruler::new(Kind::Line,d.dimensions());
+    let start=ruler.points[0];
+    ruler.layer=Some("layer-1".into());
+    state.rulers.add(ruler).unwrap();
+    state.save(&mut d).unwrap();
+    let old=d.metadata[ROOT].clone();
+    d.active_mut().metadata.insert("mds1.row".into(),r#"{"id":"mdr-1","mouseDrawRustV1":{"id":"1"}}"#.into());
+    let loaded=State::load(&d).unwrap();
+    assert!(loaded.rulers.items[0].belongs_to(&layer_name(&d,d.active)));
+    assert_eq!(d.metadata[ROOT],old);
+    let mut e=Editor::new(d);
+    e.duplicate_layer().unwrap();
+    let mut work=e.snapshot().1;
+    let new_id=work.active;
+    transform(&mut work,Some(&[new_id]),|[x,y]|[x+5.,y]).unwrap();
+    assert_eq!(work.metadata[ROOT],old);
+    transform(&mut work,Some(&[1]),|[x,y]|[x+5.,y]).unwrap();
+    let moved=State::load(&work).unwrap();
+    assert_eq!(moved.rulers.items[0].points[0].x,start.x+5.);
+    assert_eq!(root(&work).unwrap()["extra"]["rulers"]["items"][0]["layer"],"mdr-1");
 }

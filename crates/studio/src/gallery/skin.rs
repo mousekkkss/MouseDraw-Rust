@@ -1064,7 +1064,7 @@ impl Gallery {
                 cell(right - 94., r.center().y - 11., 90., 22.),
                 egui::Slider::new(&mut zoom, 0.62..=2.).show_value(false),
             );
-            if slider.double_clicked() {
+            if crate::widgets::double(&slider) {
                 zoom = 1.;
             }
             if zoom != self.state.zoom {

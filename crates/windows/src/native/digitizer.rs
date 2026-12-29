@@ -9,7 +9,7 @@ pub(super) struct PenState {
     direction: Option<(usize, f32)>,
     last_pen: Option<u64>,
     // Only the last unmodified device sample for each live contact. The
-    // studio's strictly increasing timestamps cannot identify an overlap.
+    // brush's nondecreasing timestamps alone cannot identify an overlap.
     last_sample: HashMap<u64, Sample>,
 }
 
@@ -244,7 +244,7 @@ impl PenState {
                         phase: Phase::Cancel,
                         pressure: 0.0,
                         buttons: 0,
-                        time_us: time_us.max(p.time_us.saturating_add(1)),
+                        time_us: contact_us(p.time_us,time_us),
                         ..*p
                     },stamp));
                     false
@@ -405,7 +405,7 @@ mod tests {
             let tick=if i==3{731}else{730};
             assert_eq!(*stamp,Stamp::Tick(tick));
             assert_eq!(stamp.age(751_000,751),Some((std::time::Duration::from_millis(u64::from(751-tick)),true)));
-            assert_eq!(p.time_us,[730_000,730_001,730_002,731_000][i]);
+            assert_eq!(p.time_us,[730_000,730_000,730_000,731_000][i]);
         }
     }
 
@@ -436,10 +436,10 @@ mod tests {
             [
                 (Phase::Down, 100, 20_000),
                 (Phase::Move, 200, 21_000),
-                (Phase::Move, 300, 21_001),
-                (Phase::Move, 400, 21_002),
+                (Phase::Move, 300, 21_000),
+                (Phase::Move, 400, 21_000),
                 (Phase::Move, 500, 22_000),
-                (Phase::Up, 0, 22_001),
+                (Phase::Up, 0, 22_000),
             ]
         );
         assert!(input.contacts.is_empty());
@@ -509,7 +509,7 @@ mod tests {
         let next = last(&input);
         assert_eq!(next.pressure, down.pressure);
         assert_eq!(next.azimuth, down.azimuth);
-        assert!(next.time_us > down.time_us);
+        assert_eq!(next.time_us,down.time_us);
         assert_eq!(next.buttons, 3);
         pen.pointerInfo.pointerFlags = POINTER_FLAG_THIRDBUTTON;
         record(&mut input, WM_POINTERUP, &pen, Source::Pen);

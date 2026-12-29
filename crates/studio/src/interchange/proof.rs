@@ -172,7 +172,7 @@ impl Proof{
             if delta!=0.{self.adjust(area,pivot,(delta.clamp(-200.,200.)*0.002).exp(),Vec2::ZERO);}
         }
         if r.dragged()&&self.fingers.len()<2{self.adjust(area,pivot,1.,r.drag_delta());}
-        if r.double_clicked(){if self.zoom>1.{reset=true;}else{self.adjust(area,pivot,2.,Vec2::ZERO);}}
+        if crate::widgets::double(&r){if self.zoom>1.{reset=true;}else{self.adjust(area,pivot,2.,Vec2::ZERO);}}
         let checker=self.grid.get_or_insert_with(||{
             let pixels=(0..256).flat_map(|i|{
                 let n=if (i/128+i%16/8)%2==0{232}else{204};

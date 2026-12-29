@@ -11,7 +11,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 use rfd::FileDialog;
 use winit::{
     application::ApplicationHandler,
-    dpi::{LogicalSize, PhysicalPosition},
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy},
     monitor::MonitorHandle,
@@ -149,6 +149,7 @@ pub fn run() -> Result<(), String> {
         },
         samples: Vec::with_capacity(64),
         modifiers: egui::Modifiers::default(),
+        ime_session: 0,
         monitor: None,
         refresh_mhz: None,
         memory: metrics::MemoryProbe::new(),
@@ -180,6 +181,7 @@ struct Desk {
     mouse: Pointer,
     samples: Vec<native::Record>,
     modifiers: egui::Modifiers,
+    ime_session: u32,
     monitor: Option<MonitorHandle>,
     refresh_mhz: Option<u32>,
     memory: metrics::MemoryProbe,
@@ -633,8 +635,21 @@ impl Desk {
                 Request::Copy(text) => keys::copy(&mut self.app, text),
                 Request::Paste => keys::paste(&mut self.app),
                 Request::ScanPairing => self.app.event(Event::Pairing(None)),
-                Request::Keyboard(active) => {
-                    window.set_ime_allowed(active);
+                Request::Keyboard { session, caret } => {
+                    if self.ime_session != session {
+                        if self.ime_session != 0 {
+                            window.set_ime_allowed(false);
+                        }
+                        if session != 0 {
+                            window.set_ime_allowed(true);
+                        }
+                        self.ime_session = session;
+                    }
+                    if session != 0 {
+                        let [x,y,w,h] = caret;
+                        window.set_ime_cursor_area(PhysicalPosition::new(x,y),
+                            PhysicalSize::new(w.max(1) as u32,h.max(1) as u32));
+                    }
                     continue;
                 }
                 Request::Exit => {

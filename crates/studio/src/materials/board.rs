@@ -377,7 +377,7 @@ impl Shelf {
                 if response.clicked() || response.secondary_clicked() {
                     activate = true;
                 }
-                if response.double_clicked() {
+                if crate::widgets::double(&response) {
                     zoom.recenter();
                     changed = true;
                 }

@@ -197,7 +197,7 @@ impl Catalog{
             else{pen.rect(box_,5.,C::from_black_alpha(40),Stroke::new(1.,C::from_white_alpha(174)),egui::StrokeKind::Inside);}
         }
         let checked=!compact&&res.interact_pointer_pos().is_some_and(|pt|slot.contains(pt));
-        let clicked=res.clicked();let apply=!checked&&(res.double_clicked()||compact&&clicked);
+        let clicked=res.clicked();let apply=!checked&&(crate::widgets::double(&res)||compact&&clicked);
         res.on_hover_text(format!("{} · {}\n{}\n{}",p.folder,p.name,p.summary(),p.part.label()));
         if clicked||apply{
             let mods=ui.input(|i|i.modifiers);

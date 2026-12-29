@@ -103,7 +103,9 @@ pub enum Request {
     Share(PathBuf),
     /// Sent only by a user action on a completed, local PSD/PSB copy.
     EditPsd {path:PathBuf,editor:u8,choose:bool},
-    Keyboard(bool),
+    /// Positive identifiers belong to exactly one focused text editor.
+    /// Zero closes the input session. The caret is physical [x,y,w,h].
+    Keyboard { session: u32, caret: [i32; 4] },
     Copy(String),
     Paste,
     ScanPairing,

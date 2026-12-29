@@ -101,7 +101,9 @@ impl Desk {
         else {
             return false;
         };
-        if self.context.wants_keyboard_input() {
+        if self.ime.active() || (matches!(*key, Key::Space | Key::Enter | Key::Tab
+            | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)
+            && self.context.wants_keyboard_input()) {
             return false;
         }
         if *key == Key::Escape && !*repeat {
@@ -233,6 +235,9 @@ impl Desk {
             && let Some((_, _, button)) = self.input.ui.take()
         {
             let end = if p.phase == Phase::Cancel {
+                // egui decides whether this was a click from PointerMoved,
+                // before considering the coordinates on the release event.
+                self.raw.events.push(egui::Event::PointerMoved(pos2(-2000., -2000.)));
                 pos2(-2000., -2000.)
             } else {
                 pos
@@ -323,6 +328,9 @@ impl Desk {
         let pos = pos2(p.x, p.y) / self.ppp;
         if !pos.is_finite() {
             return;
+        }
+        if p.phase == Phase::Down && self.input.ui.is_none() && self.input.contact.is_none() {
+            self.editor_press(pos);
         }
         if self.measure_captured()&&self.measure_pointer(p,pos){return;}
         if self.bucket.captured()&&self.bucket_pointer(p,pos){return;}

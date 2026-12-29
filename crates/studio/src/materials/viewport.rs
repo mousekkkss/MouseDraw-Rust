@@ -462,7 +462,7 @@ impl Shelf {
                 0.,
             );
         }
-        if response.double_clicked() {
+        if crate::widgets::double(&response) {
             self.zoom.recenter();
         }
         if let Some(v) = visual {

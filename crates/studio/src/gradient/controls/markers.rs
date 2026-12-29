@@ -70,7 +70,7 @@ impl Controls{
                 self.focus(n);
                 self.marker_drag=res.drag_started();
                 remove=res.secondary_clicked();
-                if n.mid&&res.double_clicked(){self.graph=true;}
+                if n.mid&&crate::widgets::double(&res){self.graph=true;}
             }
         }
         let erase=self.marker_drag&&(pos.y<block.top()-20.||pos.y>block.bottom()+20.);

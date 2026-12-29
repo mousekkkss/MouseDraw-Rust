@@ -52,7 +52,7 @@ impl CurveState{
                 let pt=screen(list[closest]);
                 if pt.distance(point)<13.{
                     self.node=closest;self.offset=Some(point-pt);
-                    if response.double_clicked(){list[closest].curved=!list[closest].curved;changed=true;}
+                    if crate::widgets::double(&response){list[closest].curved=!list[closest].curved;changed=true;}
                 }else{
                     let at=norm(point);
                     if self.insert(list,at.x,at.y){changed=true;self.offset=Some(Vec2::ZERO);}

@@ -50,7 +50,7 @@ impl Engine {
         }
         #[cfg(target_arch="aarch64")]
         {
-            if std::arch::is_aarch64_feature_detected!("neon"){return Self::Neon;}
+            if std::arch::is_aarch64_feature_detected!("neon"){return Self::NeonWide;}
             Self::Portable
         }
         #[cfg(not(any(target_arch="aarch64",target_arch="x86_64")))]

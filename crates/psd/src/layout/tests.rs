@@ -38,6 +38,17 @@ fn source(d:&Document,p:Plan)->Source{
     src
 }
 #[test]
+fn older_comp_key_is_verified_before_exporting_a_linked_slice(){
+    let ctx=Context::standalone();
+    let mut b=Budget::new(CAP,&ctx).unwrap();
+    let mut d=artwork();
+    d.active_mut().metadata.insert("mds1.row".into(),r#"{"id":"mdr-1","mouseDrawRustV1":{"id":"1"}}"#.into());
+    let p=plan(&d,&mut b);
+    install(&mut d,&p);
+    source(&d,p).apply(&mut d,&mut b).unwrap();
+    assert_eq!(decode(&d)["extra"]["slices"]["items"][0]["layer"],"mdr-1");
+}
+#[test]
 fn native_layout_and_angled_companion_survive_both_layer_directories(){
     let ctx=Context::standalone();
     let d=artwork();

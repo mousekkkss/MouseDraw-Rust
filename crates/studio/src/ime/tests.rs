@@ -1,0 +1,256 @@
+use super::*;
+use crate::{Event, Phase, Pointer, Source};
+use egui::{CentralPanel, TextEdit, pos2};
+use std::path::PathBuf;
+
+#[derive(Default)]
+struct Page {
+    fields: [String;2],
+    areas: Vec<Rect>,
+    taps: [u32;2],
+    lost: [bool;2],
+}
+
+impl Page {
+    fn show(&mut self, desk: &mut Desk, focus: Option<usize>) {
+        let mut raw = desk.take_frame_input();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(520.,320.)));
+        let delay = desk.ime.delay_blur(&raw);
+        let ctx = desk.context.clone();
+        let out = ctx.run(raw, |ctx| {
+            desk.ime.begin(ctx,delay);
+            self.areas.clear();
+            CentralPanel::default().show(ctx,|ui| {
+                for i in 0..2 {
+                    let id = Id::new(("session",i));
+                    if focus == Some(i) { ui.memory_mut(|m| m.request_focus(id)); }
+                    let edit = if i == 0 {TextEdit::singleline(&mut self.fields[i])}
+                        else {TextEdit::multiline(&mut self.fields[i]).desired_rows(2)};
+                    let response = ui.add(edit.id(id).desired_width(180.));
+                    self.areas.push(response.rect);
+                    self.lost[i] = response.lost_focus();
+                }
+                for i in 0..2 {
+                    let response = ui.add_sized([160.,40.],egui::Button::new(format!("control {i}")));
+                    if focus == Some(2+i) {response.request_focus();}
+                    self.areas.push(response.rect);
+                    if response.clicked() { self.taps[i] += 1; }
+                }
+            });
+            desk.ime.draw(ctx);
+        });
+        desk.sync_editor(out.platform_output.ime.map(|i| (i.rect,i.cursor_rect)));
+    }
+}
+
+fn setup(android:bool) -> (Desk,Page) {
+    let mut desk = Desk::new(PathBuf::new(),android,None);
+    desk.ppp = 1.;
+    desk.close = true; // All of this synthetic dialog is UI, including its gaps.
+    let mut page = Page::default();
+    page.show(&mut desk,None);
+    (desk,page)
+}
+
+fn ime(d:&mut Desk, action:ImeEvent) {
+    d.event(Event::Ui(Ui::Ime(action)));
+}
+
+fn tap(d:&mut Desk, area:Rect, source:Source, release:Phase) {
+    let pos = area.center() * d.ppp;
+    for (time,phase) in [Phase::Down,release].into_iter().enumerate() {
+        d.event(Event::Pointer(Pointer {
+            id:1, phase, source, x:pos.x,y:pos.y,time_us:100+time as u64,
+            buttons:1, pressure:0.8,tilt_x:0.,tilt_y:0.,azimuth:0.,
+        }));
+    }
+}
+
+#[test]
+fn preedit_never_mutates_text_and_final_candidate_replaces_the_selection_once() {
+    let (mut d, mut page) = setup(true);
+    page.fields[0] = "selected".into();
+    page.show(&mut d,Some(0));
+    assert!(d.ime.active());
+    for pressed in [true,false] {
+        d.event(Event::Ui(Ui::Key {
+            key:Key::A, physical_key:None,pressed,repeat:false,
+            modifiers:egui::Modifiers {ctrl:true,command:true,..Default::default()},
+        }));
+    }
+    page.show(&mut d,None);
+    ime(&mut d,ImeEvent::Enabled);
+    for draft in ["z","zh","zhong"] {
+        ime(&mut d,ImeEvent::Preedit(draft.to_owned()));
+        page.show(&mut d,None);
+        assert_eq!(page.fields[0],"selected");
+    }
+    ime(&mut d,ImeEvent::Preedit(String::new()));
+    ime(&mut d,ImeEvent::Commit("中".into()));
+    ime(&mut d,ImeEvent::Disabled);
+    page.show(&mut d,None);
+    assert_eq!(page.fields[0],"中");
+    ime(&mut d,ImeEvent::Preedit("wen".into()));
+    ime(&mut d,ImeEvent::Disabled);
+    page.show(&mut d,None);
+    assert_eq!(page.fields[0],"中");
+}
+
+#[test]
+fn commit_before_tapping_a_new_field_lands_in_the_previous_field() {
+    let (mut d,mut page) = setup(true);
+    page.show(&mut d,Some(0));
+    let first = d.ime.session;
+    assert!(d.ime.accepts(first));
+    ime(&mut d,ImeEvent::Commit("甲".into()));
+    tap(&mut d,page.areas[1],Source::Finger,Phase::Up);
+    assert!(!d.ime.accepts(first));
+    page.show(&mut d,None);
+    assert_eq!(page.fields[0],"甲");
+    assert_eq!(page.fields[1],"");
+    page.show(&mut d,None);
+    assert!(d.ime.active());
+    assert!(!d.ime.accepts(first));
+    ime(&mut d,ImeEvent::Commit("乙".into()));
+    page.show(&mut d,None);
+    assert_eq!(page.fields[1],"乙");
+}
+
+#[test]
+fn back_releases_editor_without_dismissing_the_dialog_or_committing_pinyin() {
+    let (mut d,mut page) = setup(true);
+    page.show(&mut d,Some(0));
+    ime(&mut d,ImeEvent::Preedit("pin".into()));
+    d.event(Event::Back);
+    assert!(d.close);
+    page.show(&mut d,None);
+    assert!(!d.ime.active());
+    assert_eq!(page.fields[0],"");
+    assert!(page.lost[0]);
+    assert!(d.requests.iter().any(|r|matches!(r,Request::Keyboard{session:0,..})));
+}
+
+#[test]
+fn newlines_respect_one_and_multiple_lines_and_real_cursor_coordinates() {
+    let (mut d,mut page) = setup(false);
+    page.show(&mut d,Some(1));
+    assert!(d.requests.iter().any(|r|matches!(r,Request::Keyboard{session,caret}
+        if *session>0 && caret[2]>=1 && caret[3]>1)));
+    ime(&mut d,ImeEvent::Commit("\r\n".into()));
+    page.show(&mut d,None);
+    assert_eq!(page.fields[1],"\n");
+    page.show(&mut d,Some(0));
+    ime(&mut d,ImeEvent::Commit("\n".into()));
+    page.show(&mut d,None);
+    assert!(!d.ime.active());
+    assert_eq!(page.fields[0],"");
+    assert_eq!(caret_rect(Rect::from_min_size(pos2(15.,28.),vec2(0.,17.)),2.), [30,56,1,34]);
+}
+
+#[test]
+fn real_focus_and_graphics_recreation_never_reuse_the_old_editor_token() {
+    let (mut d,mut page) = setup(true);
+    page.show(&mut d,Some(2));
+    assert!(!d.ime.active());
+    page.show(&mut d,Some(1));
+    let token = d.ime.session;
+    assert!(d.ime.accepts(token));
+    d.event(Event::Focus(false));
+    assert!(!d.ime.accepts(token));
+    d.reset_graphics();
+    d.event(Event::Focus(true));
+    page.show(&mut d,None);
+    assert!(d.ime.active());
+    assert!(!d.ime.accepts(token));
+    d.event(Event::Pause);
+    assert!(!d.ime.active());
+    d.event(Event::Resume);
+    page.show(&mut d,None);
+    assert!(d.ime.active());
+}
+
+#[test]
+fn cancelled_or_interrupted_ui_contacts_never_click_a_button() {
+    let (mut d,mut page) = setup(true);
+    for source in [Source::Pen, Source::Finger, Source::Mouse] {
+        tap(&mut d,page.areas[2],source,Phase::Cancel);
+        page.show(&mut d,None);
+        assert_eq!(page.taps,[0,0]);
+        let pos = page.areas[2].center();
+        d.event(Event::Pointer(Pointer {
+            id:2,phase:Phase::Down,source,x:pos.x,y:pos.y,time_us:201,
+            buttons:1,pressure:0.6,tilt_x:0.,tilt_y:0.,azimuth:0.,
+        }));
+        page.show(&mut d,None);
+        d.event(Event::Interrupted);
+        page.show(&mut d,None);
+        assert_eq!(page.taps,[0,0]);
+    }
+}
+
+#[test]
+fn a_tool_switch_releases_the_editor_and_shortcuts_resume() {
+    let (mut d,mut page) = setup(false);
+    d.close = false;
+    page.show(&mut d,Some(0));
+    assert!(d.ime.active());
+    assert!(!d.shortcut_key("KeyE", true, false, egui::Modifiers::default()));
+    assert_eq!(d.tool,mousedraw_canvas::Tool::Brush);
+    d.select_tool(mousedraw_canvas::Tool::Smudge);
+    page.show(&mut d,None);
+    assert!(!d.ime.active());
+    assert!(page.lost[0]);
+    assert!(d.shortcut_key("KeyE", true, false, egui::Modifiers::default()));
+    assert_eq!(d.tool,mousedraw_canvas::Tool::Eraser);
+}
+
+#[test]
+fn same_field_retap_reopens_a_hidden_keyboard_and_retires_an_old_candidate() {
+    let (mut d,mut page) = setup(true);
+    page.show(&mut d,Some(1));
+    let token = d.ime.session;
+    d.requests.clear();
+    d.editor_press(page.areas[1].center());
+    page.show(&mut d,None);
+    assert!(d.requests.iter().any(|r|matches!(r,Request::Keyboard{session,..} if *session == token)));
+    ime(&mut d,ImeEvent::Preedit("zao".into()));
+    d.editor_press(page.areas[1].center());
+    assert!(!d.ime.accepts(token));
+    page.show(&mut d,None);
+    assert!(d.ime.active() && !d.ime.accepts(token));
+    assert_eq!(page.fields[1],"");
+}
+
+#[test]
+fn scoped_editor_actions_cannot_mutate_a_new_field_or_trigger_tools() {
+    let mut app = App::new(PathBuf::new(),true,None);
+    let mut page = Page::default();
+    page.show(&mut app.desk,Some(0));
+    let old = app.desk.ime.session;
+    page.show(&mut app.desk,Some(1));
+    let current = app.desk.ime.session;
+    assert!(app.accepts_editor(current));
+    assert!(!app.accepts_editor(old));
+    app.editor_strokes(old, Key::Enter, egui::Modifiers::default(), 1);
+    app.editor_strokes(current, Key::Enter, egui::Modifiers::default(), 257);
+    assert!(app.desk.raw.events.is_empty());
+    app.editor_strokes(current, Key::Enter, egui::Modifiers::default(), 2);
+    assert_eq!(app.desk.raw.events.len(),4);
+    page.show(&mut app.desk,None);
+    assert_eq!(page.fields[1],"\n\n");
+    assert_eq!(app.desk.tool,mousedraw_canvas::Tool::Brush);
+}
+
+#[test]
+fn two_controls_tapped_before_a_frame_are_hit_tested_separately() {
+    for (mobile,source) in [(true,Source::Finger),(false,Source::Mouse)] {
+        let (mut d,mut page) = setup(mobile);
+        tap(&mut d,page.areas[2],source,Phase::Up);
+        tap(&mut d,page.areas[3],source,Phase::Up);
+        page.show(&mut d,None);
+        assert_eq!(page.taps,[1,0]);
+        page.show(&mut d,None);
+        assert_eq!(page.taps,[1,1]);
+        assert!(d.raw.events.is_empty());
+    }
+}

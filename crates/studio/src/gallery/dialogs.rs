@@ -382,7 +382,7 @@ impl Gallery {
                 pose.adjust(surface, cursor, (delta * 0.002).exp(), Vec2::ZERO);
             }
         }
-        if response.double_clicked() {
+        if crate::widgets::double(&response) {
             if pose.zoom > 1. {
                 pose = input::Look::default();
             } else {

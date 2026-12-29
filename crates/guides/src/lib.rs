@@ -2,7 +2,7 @@
 use mousedraw_canvas::{Document,tiles};
 use mousedraw_workset::Context;
 pub use mousedraw_paths::{Point,Bounds};
-use mousedraw_paths::{Segment,Extras,ROOT,ROW};
+use mousedraw_paths::{Segment,Extras,ROOT};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use std::collections::BTreeSet;

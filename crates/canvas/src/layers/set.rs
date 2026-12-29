@@ -38,6 +38,7 @@ impl Editor{
             let index=d.layers.iter().position(|l|all.contains(&l.id)).ok_or("未选择图层")?;
             let mut released=Ids::new();
             let mut touched=BTreeSet::new();
+            crate::history::comps::retire(d,&all)?;
             d.layers.retain(|l|{
                 if !all.contains(&l.id){return true;}
                 if let Some(link)=l.link{released.insert(link);}
@@ -90,6 +91,7 @@ impl Editor{
                     selected.push(l.id);
                 }
             }
+            crate::history::comps::assign_copies(d,&mut copies)?;
             d.layers.splice(insert..insert,copies);
             d.active=*selected.last().ok_or("未找到要复制的图层")?;
             d.canonicalize()

@@ -42,6 +42,22 @@ fn parameters() -> serde_json::Value {
 }
 
 #[test]
+fn omitted_legacy_fields_inherit_the_g_pen_but_explicit_zeroes_survive() {
+    let raw = json!({"name":"合成省略字段","tip":"round"});
+    let bytes = serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":raw})).unwrap();
+    let imported = import("sparse.mdbrush",&bytes).unwrap().remove(0).for_tool(Tool::Brush);
+    assert_eq!(imported, legacy_parameters(&raw).unwrap());
+    assert_eq!((imported.size, imported.spacing, imported.minimum_size, imported.stabilization),
+        (14., 0.085, 0.06, 0.32));
+    assert!(imported.pressure_size && !imported.pressure_opacity);
+    let explicit = legacy_parameters(&json!({"tip":"round","size":19,"spacing":0.03,
+        "minSize":0,"smoothing":0,"pressureSize":false})).unwrap();
+    assert_eq!((explicit.size,explicit.spacing,explicit.minimum_size,explicit.stabilization),
+        (19.,0.03,0.,0.));
+    assert!(!explicit.pressure_size);
+}
+
+#[test]
 fn disabled_legacy_curves_are_editable_without_enabling_them_during_import_or_replay() {
     let raw=json!({"name":"合成压力","tip":"round","size":24,"pressureSize":false,
         "pressureOpacity":false,"dynamics":{"size":[0,1,0.5,0.75,1,0],"flow":[0,1,0.5,0.25,1,0]}});

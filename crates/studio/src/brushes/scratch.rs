@@ -645,7 +645,7 @@ impl Preview {
         if !expanded {
             let (rect, resp) = ui
                 .allocate_exact_size(vec2(width, (width / 3.49).clamp(68., 166.)), Sense::click());
-            if resp.on_hover_text("双击切换预览底色").double_clicked() {
+            if crate::widgets::double(&resp.on_hover_text("双击切换预览底色")) {
                 self.strip_dark = !self.strip_dark;
             }
             paper(ui, rect, self.strip_dark, false);

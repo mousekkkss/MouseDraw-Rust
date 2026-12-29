@@ -189,7 +189,7 @@ impl Actions{
                 else{self.select(d,self.book.index(),i);}
                 if buttons&&let Err(e)=self.play(d,0,false){self.fail(d,e);}
             }
-            if hit.double_clicked()&&!recording&&!buttons{self.dialog=Some(Dialog::Properties(Settings::edit(self,false)));}
+            if crate::widgets::double(&hit)&&!recording&&!buttons{self.dialog=Some(Dialog::Properties(Settings::edit(self,false)));}
             if !active||buttons||self.collapsed{continue;}
             let steps=self.book.current().items[i].steps.len();
             if steps==0{ui.weak("点击录制或添加步骤");}
@@ -229,7 +229,7 @@ impl Actions{
                             if !caption.is_empty(){paint.text(area.left_center()+vec2(0.,8.),Align2::LEFT_CENTER,short(&caption,n+2),FontId::proportional(10.5),c.sub);}
                         }
                         choose=row.clicked();
-                        edit=row.double_clicked()&&!recording&&available;
+                        edit=crate::widgets::double(&row)&&!recording&&available;
                         let (handle,grip)=ui.allocate_exact_size(vec2(s,height),Sense::drag());
                         for dy in [-3.,0.,3.]{ui.painter().line_segment([handle.center()+vec2(-5.,dy),handle.center()+vec2(5.,dy)],Stroke::new(1.,c.grip));}
                         if !recording&&grip.drag_started(){drag=true;}

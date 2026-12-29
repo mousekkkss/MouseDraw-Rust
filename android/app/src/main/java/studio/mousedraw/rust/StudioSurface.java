@@ -24,7 +24,10 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     private final DisplayManager displays;
     private final PowerManager power;
     private final DevicePolicy policy = new DevicePolicy();
-    private boolean valid, editing, active, elevated, watching;
+    private boolean valid, active, elevated, watching;
+    private int editor, deadAccent;
+    private Composition connection;
+    private final EditorBack editBack = new EditorBack();
     private long activeUntil, boostRetryAt;
     private final ViewportChange viewport = new ViewportChange();
     private final Runnable cool = new Runnable() {
@@ -88,6 +91,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     boolean active() { return active; }
 
     void resetInput() {
+        editBack.reset();
         stopBoost();
         input.reset();
     }
@@ -240,14 +244,22 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         return input.accept(e) || super.onGenericMotionEvent(e);
     }
 
-    void keyboard(boolean show) {
-        if (editing == show) return;
-        editing = show;
+    void keyboard(int next) {
+        boolean changed = next != editor;
+        if (!changed && next == 0) return;
+        if (changed) {
+            editor = next;
+            deadAccent = 0;
+            if (connection != null) connection.session.retire();
+            connection = null;
+        } else if (connection != null) {
+            connection.session.cursorMoved();
+        }
         InputMethodManager service = getContext().getSystemService(InputMethodManager.class);
         if (service == null) return;
-        if (show) {
+        if (next > 0) {
             requestFocus();
-            service.restartInput(this);
+            if (changed) service.restartInput(this);
             service.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
         } else {
             service.hideSoftInputFromWindow(getWindowToken(), 0);
@@ -255,15 +267,17 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         }
     }
 
-    @Override public boolean onCheckIsTextEditor() { return editing; }
+    @Override public boolean onCheckIsTextEditor() { return editor != 0; }
 
     @Override public InputConnection onCreateInputConnection(EditorInfo out) {
-        if (!editing) return null;
+        if (editor == 0) return null;
+        if (connection != null) connection.session.retire();
         out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
         out.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
         out.initialSelStart = out.initialSelEnd = 0;
-        return new Composition(this);
+        connection = new Composition(this);
+        return connection;
     }
 
     private static int modifiers(KeyEvent e) {
@@ -271,92 +285,153 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
                 | (e.isShiftPressed() ? 4 : 0) | (e.isMetaPressed() ? 8 : 0);
     }
 
-    private boolean hardwareKey(int code, KeyEvent e, boolean down) {
+    private boolean hardwareKey(int code, KeyEvent e, boolean down, boolean fromIme) {
         if (input.stylusKey(code, e.getDeviceId(), down && !e.isCanceled())) return true;
         if (code == KeyEvent.KEYCODE_STYLUS_BUTTON_TERTIARY || code == KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL) {
             return false;
         }
         if (e.isSystem() || code == KeyEvent.KEYCODE_BACK) return false;
         int mask = modifiers(e);
-        if (editing && ((mask & 10) != 0 || code == KeyEvent.KEYCODE_PASTE ||
-                code == KeyEvent.KEYCODE_COPY || code == KeyEvent.KEYCODE_CUT)) {
-            if (code == KeyEvent.KEYCODE_V || code == KeyEvent.KEYCODE_PASTE) {
-                if (down && e.getRepeatCount() == 0) ((StudioActivity) getContext()).paste();
-                return true;
+        if (editor > 0 && down && connection != null) connection.session.cursorMoved();
+        int operation = editor > 0 ? KeyboardCommands.clipboard(code, mask) : 0;
+        if (operation != 0) {
+            if (down && e.getRepeatCount() == 0) {
+                if (operation == RenderLoop.EDIT_PASTE) ((StudioActivity) getContext()).paste(editor);
+                else renderer.edit(operation, "", editor);
             }
-            if (code == KeyEvent.KEYCODE_C || code == KeyEvent.KEYCODE_COPY ||
-                    code == KeyEvent.KEYCODE_X || code == KeyEvent.KEYCODE_CUT) {
-                if (down && e.getRepeatCount() == 0) {
-                    renderer.controls(code == KeyEvent.KEYCODE_C || code == KeyEvent.KEYCODE_COPY
-                            ? RenderLoop.COPY : RenderLoop.CUT);
-                }
-                return true;
-            }
+            return true;
         }
-        renderer.keyboard(code, mask, down ? 1 + e.getRepeatCount() : 0);
-        if (down && editing && (mask & 10) == 0) {
+        // Physical releases must clear temporary tools and modifiers even
+        // if the editor changed between the original press and release.
+        renderer.keyboard(code, mask, down ? 1 + e.getRepeatCount() : 0, down || fromIme ? editor : 0);
+        if (down && editor > 0 && ((mask & 10) == 0 || (mask & 11) == 3)) {
             int unicode = e.getUnicodeChar();
-            if (Character.isValidCodePoint(unicode) && !Character.isISOControl(unicode)) {
-                renderer.message(RenderLoop.TYPE, new String(Character.toChars(unicode)));
+            if ((unicode & android.view.KeyCharacterMap.COMBINING_ACCENT) != 0) {
+                deadAccent = unicode & android.view.KeyCharacterMap.COMBINING_ACCENT_MASK;
+                if (!Character.isValidCodePoint(deadAccent)) deadAccent = 0;
+            } else if (Character.isValidCodePoint(unicode) && !Character.isISOControl(unicode)) {
+                String prefix = "";
+                if (deadAccent != 0) {
+                    int combined = KeyEvent.getDeadChar(deadAccent, unicode);
+                    if (combined != 0) unicode = combined;
+                    else prefix = new String(Character.toChars(deadAccent));
+                    deadAccent = 0;
+                }
+                renderer.edit(RenderLoop.TYPE, prefix + new String(Character.toChars(unicode)), editor);
+            } else if (!KeyEvent.isModifierKey(code)) {
+                deadAccent = 0;
             }
         }
         return true;
     }
 
+    @Override public boolean onKeyPreIme(int code, KeyEvent e) {
+        if (Build.VERSION.SDK_INT < 33 && code == KeyEvent.KEYCODE_BACK) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && editBack.down(editor, e.getRepeatCount())) {
+                return true;
+            }
+            if (e.getAction() == KeyEvent.ACTION_UP && editBack.pending()) {
+                int target = editBack.up(editor, e.isCanceled());
+                if (target != 0) renderer.edit(RenderLoop.EDIT_DONE, "", target);
+                return true;
+            }
+        }
+        return super.onKeyPreIme(code, e);
+    }
+
     @Override public boolean onKeyDown(int code, KeyEvent e) {
-        return hardwareKey(code, e, true) || super.onKeyDown(code, e);
+        return hardwareKey(code, e, true, false) || super.onKeyDown(code, e);
     }
 
     @Override public boolean onKeyUp(int code, KeyEvent e) {
-        return hardwareKey(code, e, false) || super.onKeyUp(code, e);
+        return hardwareKey(code, e, false, false) || super.onKeyUp(code, e);
     }
 
-    private void stroke(int key) {
-        renderer.keyboard(key, 0, 1);
-        renderer.keyboard(key, 0, 0);
+    @Override public boolean onKeyMultiple(int code, int count, KeyEvent e) {
+        if (editor > 0 && code == KeyEvent.KEYCODE_UNKNOWN && e.getCharacters() != null) {
+            renderer.edit(RenderLoop.IME_COMMIT, e.getCharacters(), editor);
+            return true;
+        }
+        return super.onKeyMultiple(code, count, e);
     }
 
     private final class Composition extends BaseInputConnection {
-        private String composing;
-        Composition(StudioSurface target) { super(target, true); }
+        final TextSession session;
+        Composition(StudioSurface target) {
+            super(target, true);
+            session = new TextSession(editor, renderer::edit);
+        }
+        @Override public void closeConnection() {
+            // BaseInputConnection may call finishComposingText on close.
+            // Invalidate first so a retired connection cannot commit again.
+            session.retire();
+            if (connection == this) connection = null;
+            super.closeConnection();
+        }
         @Override public boolean setComposingText(CharSequence text, int cursor) {
-            if (!editing) return false;
-            if (composing == null) renderer.message(RenderLoop.IME_BEGIN, "");
-            composing = text.toString();
-            renderer.message(RenderLoop.IME_UPDATE, composing);
-            return true;
+            return session.update(editor, text);
         }
         @Override public boolean commitText(CharSequence text, int cursor) {
-            if (!editing) return false;
-            if (composing == null) renderer.message(RenderLoop.TYPE, text.toString());
-            else {
-                renderer.message(RenderLoop.IME_COMMIT, text.toString());
-                composing = null;
-                renderer.message(RenderLoop.IME_END, "");
+            if (!session.commit(editor, text)) return false;
+            int move = TextSession.moveAfterCommit(text, cursor);
+            if (move != 0) {
+                session.cursorMoved();
+                renderer.stroke(move < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT,
+                        0, Math.abs(move), editor);
             }
             return true;
         }
-        @Override public boolean finishComposingText() {
-            if (composing != null) {
-                if (editing && !composing.isEmpty()) renderer.message(RenderLoop.IME_COMMIT, composing);
-                renderer.message(RenderLoop.IME_END, "");
-                composing = null;
-            }
+        @Override public boolean finishComposingText() { return session.finish(editor); }
+
+        private boolean erase(int before, int after, boolean codePoints) {
+            if (!session.accepts(editor) || after < 0 || after > 256) return false;
+            int backwards = session.backspaces(before, codePoints);
+            if (backwards < 0) return false;
+            renderer.stroke(KeyEvent.KEYCODE_DEL, 0, backwards, editor);
+            renderer.stroke(KeyEvent.KEYCODE_FORWARD_DEL, 0, after, editor);
             return true;
         }
         @Override public boolean deleteSurroundingText(int before, int after) {
-            if (!editing || before < 0 || after < 0 || before > 256 || after > 256) return false;
-            for (int i = 0; i < before; i++) stroke(KeyEvent.KEYCODE_DEL);
-            for (int i = 0; i < after; i++) stroke(KeyEvent.KEYCODE_FORWARD_DEL);
-            return true;
+            return erase(before, after, false);
         }
         @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
-            return deleteSurroundingText(before, after);
+            return erase(before, after, true);
         }
         @Override public boolean performEditorAction(int code) {
-            if (!editing) return false;
-            stroke(KeyEvent.KEYCODE_ENTER);
+            if (!session.finish(editor)) return false;
+            session.cursorMoved();
+            switch (code) {
+                case EditorInfo.IME_ACTION_DONE -> renderer.edit(RenderLoop.EDIT_DONE, "", editor);
+                case EditorInfo.IME_ACTION_NEXT -> renderer.stroke(KeyEvent.KEYCODE_TAB, 0, 1, editor);
+                case EditorInfo.IME_ACTION_PREVIOUS -> renderer.stroke(KeyEvent.KEYCODE_TAB, 4, 1, editor);
+                default -> renderer.stroke(KeyEvent.KEYCODE_ENTER, 0, 1, editor);
+            }
             return true;
+        }
+        @Override public boolean performContextMenuAction(int code) {
+            if (!session.accepts(editor)) return false;
+            session.cursorMoved();
+            switch (code) {
+                case android.R.id.selectAll -> renderer.stroke(KeyEvent.KEYCODE_A, 2, 1, editor);
+                case android.R.id.copy -> renderer.edit(RenderLoop.EDIT_COPY, "", editor);
+                case android.R.id.cut -> renderer.edit(RenderLoop.EDIT_CUT, "", editor);
+                case android.R.id.paste, android.R.id.pasteAsPlainText -> ((StudioActivity) getContext()).paste(editor);
+                default -> { return false; }
+            }
+            return true;
+        }
+        @Override public boolean sendKeyEvent(KeyEvent event) {
+            if (!session.accepts(editor)) return false;
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                    renderer.edit(RenderLoop.EDIT_DONE, "", editor);
+                }
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_MULTIPLE) {
+                return onKeyMultiple(event.getKeyCode(), event.getRepeatCount(), event);
+            }
+            return hardwareKey(event.getKeyCode(), event, event.getAction() == KeyEvent.ACTION_DOWN, true);
         }
     }
 }

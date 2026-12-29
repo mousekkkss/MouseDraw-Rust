@@ -57,7 +57,7 @@ fn draw_comp(ui:&mut Ui,v:&Browser,n:usize)->(bool,bool){
             egui::FontId::proportional(13.),sub);
     }
     let choose=enabled&&b.clicked();
-    let apply=enabled&&(a.clicked()||b.double_clicked());
+    let apply=enabled&&(a.clicked()||crate::widgets::double(&b));
     if enabled{a.on_hover_text("应用此方案");}
     (choose,apply)
 }

@@ -44,7 +44,9 @@ fn brush(v: &Value) -> Result<StrokeSpec> {
         return Ok(spec);
     }
     let style = &v["style"];
-    num(&style["brush"],"size",0.0625,4096.)?;
+    if style["brush"].get("size").is_some() || field(&style["brush"], "tip").is_empty() {
+        num(&style["brush"],"size",0.0625,4096.)?;
+    }
     let mut brush = mousedraw_brushio::legacy_parameters(&style["brush"])?;
     brush.symmetry = match field(style,"symmetry") {
         "x" | "vertical" => Symmetry::X,
@@ -142,12 +144,15 @@ impl Cost {
 }
 
 pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize) -> Result<()> {
-    let list = v["points"].as_array().filter(|l|!l.is_empty() && l.len()<=MAX_SAMPLES)
+    // Imported 0.10 strokes accepted 40,000 samples. Keep the native
+    // recorder's lower limit and charge either representation in full.
+    let legacy = v["native"].is_null();
+    let limit = if legacy { 40_000 } else { MAX_SAMPLES };
+    let list = v["points"].as_array().filter(|l|!l.is_empty() && l.len()<=limit)
         .ok_or("采样点数量不正确")?;
     if list.len()>budget/(3*size_of::<InkPoint>()) {
         return Err("采样点超过内存预算".into());
     }
-    let legacy = v["native"].is_null();
     let relative = legacy && (!v["width"].is_null() || !v["height"].is_null());
     let [sx,sy] = if flag(v,"relative",relative) {
         [d.width as f32/num(v,"width",1.,65536.)? as f32,
