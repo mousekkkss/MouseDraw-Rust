@@ -310,3 +310,86 @@ fn insufficient_budget_falls_back_without_submitting_a_partial_canvas() {
     });
     assert_eq!(output.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Callback(_))).count(),1);
 }
+
+fn check_half(native:&Capture,overview:&Capture,x:usize,y:usize) {
+    let reduced=overview.at(x,y);
+    for c in 0..4 {
+        let sum:u16=[(0,0),(1,0),(0,1),(1,1)].into_iter()
+            .map(|(dx,dy)|u16::from(native.at(x*2+dx,y*2+dy)[c])).sum();
+        assert!(reduced[c].abs_diff(((sum+2)/4) as u8)<=1);
+    }
+}
+
+#[test]
+#[ignore="requires a Vulkan or DX12 adapter"]
+fn nested_groups_isolation_pass_through_and_clip_mattes_follow_the_cpu() {
+    let mut gpu=pollster::block_on(Gpu::new());
+    let mut doc=stack();
+    doc.active_mut().parent=Some(4);
+    doc.active_mut().clip=false;
+    doc.active_mut().blend=Blend::Multiply;
+    let mut outer=Layer::empty(3,"outer");
+    outer.group=true;
+    outer.passthrough=true;
+    let mut inner=outer.clone();
+    inner.id=4;
+    inner.parent=Some(3);
+    let mut child=doc.layers[0].clone();
+    child.id=5;
+    child.parent=Some(4);
+    child.clip=true;
+    child.fill_opacity=42500;
+    child.blend=Blend::Screen;
+    doc.layers.extend([outer,inner,child]);
+    let direct=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&direct,&doc,Blend::Normal);
+
+    // The same textures participate in a masked isolated subgroup,
+    // an inherited backdrop with partial opacity, and a clip inside.
+    doc.layers[2].opacity=45812;
+    doc.layers[3].passthrough=false;
+    doc.layers[3].blend=Blend::Overlay;
+    doc.layers[3].mask=doc.layers[1].mask.clone();
+    doc.layers[3].mask_default=52473;
+    doc.layers[3].mask_density=53324;
+    let isolated=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&isolated,&doc,Blend::Normal);
+    assert_eq!(isolated.stats.uploaded_tiles,0);
+    assert_ne!(direct.screen,isolated.screen);
+    doc.layers[3].mask.as_mut().unwrap().row_mut(121,30,WIDTH)[0][3]=257;
+    let edit=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&edit,&doc,Blend::Normal);
+    assert_eq!(edit.stats.composited_tiles,1);
+    assert_eq!(edit.stats.uploaded_tiles,1);
+
+    // A clipped sibling must see only the group's isolated alpha.
+    let mut sibling=doc.layers[1].clone();
+    sibling.id=6;
+    sibling.parent=None;
+    sibling.mask=None;
+    sibling.clip=true;
+    sibling.blend=Blend::Normal;
+    doc.layers.push(sibling);
+    let clipped=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&clipped,&doc,Blend::Normal);
+    let half=VIEW.map(|p|pos2(p.x*0.5,p.y*0.5));
+    let overview=gpu.draw(&doc,half,Rect::EVERYTHING);
+    assert_eq!(overview.stats.level,1);
+    for x in [15,63,64,110] {check_half(&clipped,&overview,x,42);}
+    // When the group is itself clipped, its sibling keeps the same
+    // original root base. Switching group semantics invalidates both tiles.
+    doc.layers[2].clip=true;
+    let grouped_clip=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&grouped_clip,&doc,Blend::Normal);
+    assert_ne!(grouped_clip.screen,clipped.screen);
+
+    // Only the left tile retains a group. The right tile's clipped
+    // inner child has no base and must never inherit the root layer.
+    doc.layers[1].pixels.set([1,0],None);
+    let sparse=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+    check_words(&sparse,&doc,Blend::Normal);
+    assert_eq!(sparse.stats.composited_tiles,1);
+    let half_sparse=gpu.draw(&doc,half,Rect::EVERYTHING);
+    assert_eq!(half_sparse.stats.composited_tiles,2);
+    for x in [30,90] {check_half(&sparse,&half_sparse,x,17);}
+}

@@ -62,6 +62,17 @@ impl Tiles {
     pub fn tile(&self, [x, y]: Coord) -> Option<&Arc<Tile>> {
         self.0.get(&y)?.get(&x)
     }
+    /// Inclusive, sparse rectangular query. Empty rows and off-screen
+    /// columns do not require a probe for each possible coordinate.
+    pub fn window(&self,[x0,y0]:Coord,[x1,y1]:Coord)->impl Iterator<Item=(Coord,&Arc<Tile>)> + '_ {
+        self.0.range(y0..=y1.max(y0)).flat_map(move |(&y,row)|
+            row.range(x0..=x1.max(x0)).filter(move |_|x1>=x0&&y1>=y0)
+                .map(move |(&x,t)|([x,y],t)))
+    }
+    pub fn within(&self,columns:u32,rows:u32)->bool{
+        self.0.last_key_value().is_none_or(|(&y,_)|y<rows)
+            && self.0.values().all(|row|row.last_key_value().is_none_or(|(&x,_)|x<columns))
+    }
     pub fn iter(&self) -> impl Iterator<Item = (Coord, &Arc<Tile>)> + '_ {
         self.0
             .iter()

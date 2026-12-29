@@ -12,7 +12,7 @@ use wgpu::{BindGroup,BindGroupLayout,Buffer,CommandBuffer,CommandEncoder,Device,
            RenderPass,RenderPipeline,Texture,TextureFormat,TextureUsages,TextureView};
 
 const SHADER:&str=concat!(include_str!("blend.wgsl"),"\n",include_str!("composite.wgsl"),
-                          "\n",include_str!("present.wgsl"));
+                          "\n",include_str!("groups.wgsl"),"\n",include_str!("present.wgsl"));
 const RGBA:TextureFormat=TextureFormat::Rgba16Uint;
 const ATTRS:[wgpu::VertexAttribute;3]=wgpu::vertex_attr_array![
     0=>Uint32x4,1=>Uint32x4,2=>Uint32x2
@@ -37,6 +37,8 @@ struct Projection {
 
 struct Programs {
     blend:RenderPipeline,
+    grouped:RenderPipeline,
+    grouped_native:RenderPipeline,
     present:RenderPipeline,
     native:RenderPipeline,
     reduce:RenderPipeline,
@@ -148,9 +150,11 @@ impl Programs {
         };
         let blend=make("tile_vertex","tile_fragment",&sources,RGBA,true);
         let native=make("native_vertex","native_fragment",&sources,RGBA,true);
+        let grouped=make("tile_vertex","group_fragment",&sources,RGBA,true);
+        let grouped_native=make("native_vertex","group_fragment",&sources,RGBA,true);
         let reduce=make("reduce_vertex","reduce_fragment",&scratch,RGBA,true);
         let present=make("show_vertex","show_fragment",&display,format,false);
-        Self {blend,native,reduce,scratch,present,sources,display,srgb:format.is_srgb()}
+        Self {blend,grouped,grouped_native,native,reduce,scratch,present,sources,display,srgb:format.is_srgb()}
     }
 }
 
@@ -340,7 +344,7 @@ impl Frame {
             for leaf in &job.stack.leaves {
                 let s=leaf.style;
                 records.push([
-                    self.raw_cache.slot(&leaf.color),
+                    leaf.color.as_ref().map_or(u32::MAX,|t|self.raw_cache.slot(t)),
                     leaf.mask.as_ref().map_or(u32::MAX,|t|self.raw_cache.slot(t)),
                     s.mode | (u32::from(s.clipped)<<8) | (u32::from(s.opacity)<<16),
                     u32::from(s.default) | (u32::from(s.density)<<16),
@@ -362,11 +366,12 @@ impl Frame {
         let mut first=0;
         while first<jobs.len() {
             let page=address(jobs[first].slot,side)[2];
+            let grouped=jobs[first].stack.grouped;
             let mut end=first+1;
             let limit=if self.scratch.is_some() {
                 jobs.len().min(first+RAW_PER_PAGE as usize)
             } else {jobs.len()};
-            while end<limit && address(jobs[end].slot,side)[2]==page {end+=1;}
+            while end<limit && jobs[end].stack.grouped==grouped && address(jobs[end].slot,side)[2]==page {end+=1;}
             let source=self.source_bind.as_ref().expect("prepared source atlas");
             let (pipeline,binding)=if let Some((view,reduced))=&self.scratch {
                 let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -378,12 +383,12 @@ impl Frame {
                     })],
                     depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
                 });
-                pass.set_pipeline(&programs.native);
+                pass.set_pipeline(if grouped {&programs.grouped_native}else{&programs.native});
                 pass.set_bind_group(0,source,&[]);
                 pass.set_vertex_buffer(0,self.instances.slice(..));
                 pass.draw(0..4,first as u32..end as u32);
                 (&programs.reduce,reduced)
-            } else {(&programs.blend,source)};
+            } else if grouped {(&programs.grouped,source)} else {(&programs.blend,source)};
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label:Some("Composite changed RGBA16 tiles"),
                 color_attachments:&[Some(wgpu::RenderPassColorAttachment {
@@ -423,7 +428,7 @@ pub(crate) fn pages(scene:&Scene)->Option<Allocation> {
     let input=total.min(256).max(largest);
     let per_side=PAGE/(EDGE>>scene.level);
     let outputs=(scene.tiles.len() as u32).div_ceil(per_side*per_side);
-    let overview=scene.level>=3;
+    let overview=scene.level>=3 || (scene.grouped && scene.level>0);
     let available=scene.budget.checked_sub(BOOKKEEPING)?/PAGE_BYTES;
     let limit=(available.min(u64::from(MAX_PAGES*2+1)) as u32).checked_sub(u32::from(overview))?;
     let minimum=largest.div_ceil(RAW_PER_PAGE);
@@ -498,7 +503,7 @@ impl CallbackTrait for Scene {
             let (batch,rest)=pending.split_at_mut(n);
             // Keep the nearest batch first but coalesce writes to each
             // destination page within that batch.
-            batch.sort_by_key(|job|address(job.slot,side)[2]);
+            batch.sort_by_key(|job|(address(job.slot,side)[2],job.stack.grouped));
             if rest.is_empty() {
                 frame.batch(programs,queue,encoder,self,batch);
             } else {
@@ -551,7 +556,7 @@ mod tests {
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),naga::valid::Capabilities::empty(),
         ).validate(&module).unwrap();
-        assert_eq!(module.entry_points.len(),8);
+        assert_eq!(module.entry_points.len(),9);
         let size=module.types.iter().find_map(|(_,ty)| {
             if ty.name.as_deref()==Some("Projection")
                 && let naga::TypeInner::Struct {span,..}=&ty.inner {Some(*span)} else {None}

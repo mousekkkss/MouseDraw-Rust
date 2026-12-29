@@ -94,7 +94,7 @@ impl Desk {
             max_texture: 4096,
             backend: String::new(),
             gpu_enabled: false,
-            resources:crate::resources::Resources::new(android),
+            resources: crate::resources::Resources::new(android),
             raw: RawInput::default(),
             requests: Vec::new(),
             refresh: 60.,
@@ -216,9 +216,9 @@ impl Desk {
                 total_mib,
                 low,
             } => {
-                let already_low=self.memory.is_some_and(|m|m.2);
+                let already_low = self.memory.is_some_and(|m| m.2);
                 self.memory = Some((available_mib, total_mib, low));
-                if low&&!already_low {
+                if low && !already_low {
                     self.event(Event::MemoryPressure);
                 }
             }
@@ -226,8 +226,8 @@ impl Desk {
                 self.dock.release_textures();
                 self.catalogue.reset_graphics();
                 self.projection = Projection::default();
-                self.resources.pressure_until=self.now+15.;
-                self.resources.trim_gpu=true;
+                self.resources.pressure_until = self.now + 15.;
+                self.resources.trim_gpu = true;
             }
             Event::Pause | Event::Interrupted => {
                 self.interrupt();

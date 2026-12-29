@@ -130,3 +130,36 @@ fn invalid_up_falls_back_to_last_contact_and_empty_up_never_creates_a_dot() {
     run(&mut ordinary,Tool::Brush,b,&[p]);
     assert_eq!(ordinary.pixels,grid.pixels);
 }
+
+#[test]
+fn tilted_markers_and_rotated_texture_seams_match_unclipped_scalar_rows() {
+    let tex=Texture::new(8,4,(0..32).map(|i|(i*5171) as u16).collect()).unwrap();
+    let view=tex.view(1.);
+    for u in [-8.125,-0.50001,-0.125,0.,0.125,0.99999,1.,17.375] {
+        for v in [-6.75,-0.01,0.,1.5] {
+            assert_eq!(view.sample(u,v,view.repeat_mode(false)),view.sample(u,v,view.repeat_mode(true)));
+        }
+    }
+    let path=[point(-4.5,10.),point(11.625,6.5),point(67.125,40.25),point(6.25,9.5)];
+    for angle in [0.001,0.47,FRAC_PI_4,FRAC_PI_2,PI+0.5] {
+        for (ratio,textured) in [(0.015,false),(0.38,false),(0.8,true)] {
+            let b=Brush {
+                shape:TipShape::Rectangle,size:126.,ratio,angle,
+                opacity:0.71,hardness:0.91,spacing:0.1,
+                tip:textured.then(||tex.clone()),texture:textured.then(||tex.clone()),
+                texture_scale:0.51,texture_angle:PI+0.22,texture_strength:0.8,
+                ..Brush::default()
+            };
+            let mut original=Grid::blank(11);
+            for (i,pixel) in original.pixels.iter_mut().enumerate() {
+                *pixel=[(i*511) as u16,(i*17) as u16,(i*541) as u16,(i*59) as u16];
+            }
+            let mut active=original.clone();
+            run(&mut active,Tool::Brush,b.clone(),&path);
+            let mut general=Stroke::new(b,Tool::Brush,INK,17).scalar_reference();
+            for p in path {general.push(p,&mut original);}
+            general.finish(&mut original);
+            assert_eq!(original.pixels,active.pixels,"ratio {ratio}, angle {angle}");
+        }
+    }
+}

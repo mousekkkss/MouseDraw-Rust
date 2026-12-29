@@ -38,8 +38,11 @@ pub struct Stats {
 
 /// Schedule a projection. Corners are document TL, TR, BR and BL in logical
 /// egui points, transformed by the view. Rotation and reflection are allowed.
-/// Unsupported group composition and excessive resource demand return false
-/// without adding a callback so the caller can render the entire view on CPU.
+/// Full pass-through groups can be folded into the parent stack. Up to eight
+/// isolated, masked or faded group frames can be nested. A pass-through group
+/// used as the base for clipping needs a second traversal over transparency.
+/// Nested such traversals, deeper stacks and excessive resource demand return
+/// false without adding a callback, so the entire view can render on CPU.
 #[must_use]
 pub fn paint(painter:&Painter,doc:&Document,corners:[Pos2;4])->bool {
     paint_budgeted(painter,doc,corners,192*1024*1024,None)

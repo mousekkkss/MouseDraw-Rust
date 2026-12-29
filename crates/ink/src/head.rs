@@ -1,5 +1,5 @@
 use crate::dynamics::Mark;
-use crate::texture::View;
+use crate::texture::{Address,View};
 use crate::{Brush, Dab, Texture, TipShape};
 
 pub(crate) struct Head<'a> {
@@ -13,7 +13,7 @@ pub(crate) struct Head<'a> {
 }
 
 impl<'a> Head<'a> {
-    pub fn new(brush: &'a Brush, mark: Mark) -> Self {
+    pub fn new(brush: &'a Brush, mark: Mark, reference:bool) -> Self {
         let dab = mark.dab;
         let primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index));
         let secondary = brush
@@ -44,8 +44,10 @@ impl<'a> Head<'a> {
             .filter(|_| dab.texture > 0.0)
             .map(|tex| {
                 let (s, c) = brush.texture_angle.sin_cos();
+                let view=tex.view(brush.texture_scale);
                 Paper {
-                    view: tex.view(brush.texture_scale),
+                    view,
+                    address:view.repeat_mode(reference),
                     u: [
                         c / (tex.width() as f32 * brush.texture_scale),
                         s / (tex.width() as f32 * brush.texture_scale),
@@ -120,6 +122,25 @@ impl<'a> Head<'a> {
         })
     }
 
+    pub fn rectangle(&self)->Option<Rectangle> {
+        let p=&self.primary;
+        if p.shape!=TipShape::Rectangle || p.sin==0. || p.cos==0.
+            || p.x.abs()>65536. || p.y.abs()>65536. {
+            return None;
+        }
+        // The fringe width depends on which local coordinate dominates.
+        // Use the wider fringe to conservatively bound both axes.
+        let bound=1.0+0.5*p.inv_x.max(p.inv_y);
+        let band=|x:f32,y:f32,inverse:f32| {
+            if x.abs()<0.125 { (0.,f32::INFINITY) }
+            else { (-y/x, bound/(inverse*x.abs())+1.5) }
+        };
+        Some(Rectangle {
+            x:p.x, y:p.y,
+            axes:[band(p.cos,p.sin,p.inv_x),band(-p.sin,p.cos,p.inv_y)],
+        })
+    }
+
     pub fn bounds(&self, w: u32, h: u32) -> [u32; 4] {
         if let Some(contour) = &self.contour {
             return contour.bounds(w, h);
@@ -162,7 +183,7 @@ impl<'a> Head<'a> {
         if let Some(paper) = &self.paper {
             let u = x * paper.u[0] + y * paper.u[1];
             let v = x * paper.v[0] + y * paper.v[1];
-            c *= 1.0 - paper.strength * (1.0 - paper.view.sample(u, v, true));
+            c *= 1.0 - paper.strength * (1.0 - paper.view.sample(u, v, paper.address));
         }
         if self.grain > 0.0 {
             // Document coordinates keep the grain fixed across zoom and tiles.
@@ -179,9 +200,30 @@ impl<'a> Head<'a> {
 
 struct Paper<'a> {
     view: View<'a>,
+    address:Address,
     u: [f32; 2],
     v: [f32; 2],
     strength: f32,
+}
+
+/// Intersect both rotated bands at a scanline before allocating any
+/// coverage pages. Actual edge coverage is still evaluated by Footprint.
+pub(crate) struct Rectangle {
+    x:f32,
+    y:f32,
+    axes:[(f32,f32);2],
+}
+
+impl Rectangle {
+    pub fn clip(&self,y:u32,mut left:u32,mut right:u32)->(u32,u32) {
+        let dy=y as f32+0.5-self.y;
+        for (slope,half) in self.axes {
+            let center = self.x + dy*slope;
+            left=left.max((center-half).floor() as u32);
+            right=right.min((center+half).ceil() as u32);
+        }
+        (left,right)
+    }
 }
 
 /// Hoist the vertical projection and the constant central coverage out of
@@ -372,7 +414,7 @@ impl<'a> Footprint<'a> {
         let end = 1.0 + half;
         let base = self.area * ((end - d) / (end - start)).clamp(0.0, 1.0);
         match self.tip {
-            Some(view) if base > 0.0 => base * view.sample(0.5 * (u + 1.0), 0.5 * (v + 1.0), false),
+            Some(view) if base > 0.0 => base * view.sample(0.5 * (u + 1.0), 0.5 * (v + 1.0), Address::Clamp),
             _ => base,
         }
     }

@@ -9,12 +9,12 @@ use std::collections::HashMap;
 
 struct Cached {
     image: TextureHandle,
-    level: u32,
+    dirty: bool,
     used: u64,
 }
 #[derive(Default)]
 pub struct Projection {
-    tiles: HashMap<Coord, Cached>,
+    tiles: HashMap<(Coord,u32), Cached>,
     tick: u64,
 }
 fn display_color(p: Color) -> Color32 {
@@ -83,8 +83,8 @@ impl Projection {
                 for [x, y] in keys {
                     for cy in y.saturating_sub(1)..=y + 1 {
                         for cx in x.saturating_sub(1)..=x + 1 {
-                            if let Some(v) = self.tiles.get_mut(&[cx, cy]) {
-                                v.level = u32::MAX;
+                            for level in 0..=6 {
+                                if let Some(v)=self.tiles.get_mut(&([cx,cy],level)){v.dirty=true;}
                             }
                         }
                     }
@@ -92,7 +92,14 @@ impl Projection {
             }
         }
     }
-    fn draw(&mut self, ui: &Ui, doc: &Document, view: &View, gpu_budget:u64, focus:Option<Pos2>) -> bool{
+    fn draw(
+        &mut self,
+        ui: &Ui,
+        doc: &Document,
+        view: &View,
+        gpu_budget: u64,
+        focus: Option<Pos2>,
+    ) -> bool {
         let painter = ui.painter().with_clip_rect(view.rect);
         let bounds = view.corners(Pos2::ZERO, view.size.to_pos2());
         let shadow = bounds.map(|p| p + vec2(0., 3.));
@@ -106,18 +113,30 @@ impl Projection {
             .map(display_color)
             .unwrap_or(Color32::from_gray(190));
         painter.add(Shape::convex_polygon(bounds.to_vec(), paper, Stroke::NONE));
-        if gpu_budget!=0 && mousedraw_composite_gpu::paint_budgeted(&painter, doc, bounds,gpu_budget,focus) {
+        if gpu_budget != 0
+            && mousedraw_composite_gpu::paint_budgeted(&painter, doc, bounds, gpu_budget, focus)
+        {
             self.tiles.clear();
             return true;
         }
         self.tick += 1;
         let level = view_lod(view.zoom * ui.ctx().pixels_per_point());
         let n = (EDGE >> level) as f32;
-        let mut keys = doc.content_coords();
+        let visible=Rect::from_points(&[
+            view.rect.left_top(),view.rect.left_bottom(),
+            view.rect.right_top(),view.rect.right_bottom()
+        ].map(|p|view.document(p)));
+        let tile_at=|p:Pos2| [p.x as u32/EDGE,p.y as u32/EDGE];
+        let mut keys:Vec<_>=doc.content_in(tile_at(visible.min),tile_at(visible.max)).into_iter().collect();
         keys.retain(|&[x, y]| {
             let a = pos2((x * EDGE) as f32, (y * EDGE) as f32);
             let corners = view.corners(a, a + Vec2::splat(EDGE as f32));
             view.rect.intersects(Rect::from_points(&corners))
+        });
+        let tip=view.document(focus.unwrap_or_else(||view.rect.center()));
+        keys.sort_unstable_by_key(|&[x,y]| {
+            let mid=pos2(((x*EDGE)+EDGE/2)as f32,((y*EDGE)+EDGE/2)as f32);
+            mid.distance_sq(tip).to_bits()
         });
         let mut mesh = Mesh::default();
         for key in keys {
@@ -145,23 +164,36 @@ impl Projection {
             painter.add(Shape::mesh(std::mem::take(&mut mesh)));
         }
         let tick = self.tick;
-        self.tiles
-            .retain(|_, v| v.used == tick || (v.level == level && tick - v.used < 90));
+        self.tiles.retain(|_,v| v.used==tick || (!v.dirty && tick-v.used<90));
+        // Keep neighbouring mip levels across a pinch or scroll. Only entries
+        // not referenced by this frame may be evicted before submission.
+        let cap=(gpu_budget.max(16<<20)/2).min(96<<20);
+        let bytes=|lod:u32|u64::from((EDGE>>lod)+2).pow(2)*4;
+        let mut used:u64=self.tiles.keys().map(|k|bytes(k.1)).sum();
+        if used>cap{
+            let mut old:Vec<_>=self.tiles.iter().filter(|(_,v)|v.used!=tick).map(|(&key,v)|(v.used,key)).collect();
+            old.sort_unstable();
+            for (_,key) in old{
+                self.tiles.remove(&key);
+                used-=bytes(key.1);
+                if used<=cap{break;}
+            }
+        }
         false
     }
     fn ensure(&mut self, ctx: &Context, doc: &Document, key: Coord, level: u32) -> &TextureHandle {
         use std::collections::hash_map::Entry;
-        let tile = match self.tiles.entry(key) {
+        let tile = match self.tiles.entry((key,level)) {
             Entry::Vacant(e) => e.insert(Cached {
                 image: ctx.load_texture("canvas", pixels(doc, key, level), TextureOptions::LINEAR),
-                level,
+                dirty:false,
                 used: self.tick,
             }),
             Entry::Occupied(e) => {
                 let t = e.into_mut();
-                if t.level != level {
+                if t.dirty {
                     t.image.set(pixels(doc, key, level), TextureOptions::LINEAR);
-                    t.level = level;
+                    t.dirty=false;
                 }
                 t
             }
@@ -179,11 +211,17 @@ impl Desk {
         self.view.layout(bounds);
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
-        let budget=if self.gpu_enabled&&self.resources.limits.accelerated{
+        let budget = if self.gpu_enabled && self.resources.limits.accelerated {
             self.resources.active_budget(self.low_memory())
-        }else{0};
-        let used_gpu=self.projection.draw(ui,self.editor.doc(),&self.view,budget,self.input.hover);
-        if !used_gpu&&self.resources.gpu.is_some(){self.resources.trim_gpu=true;}
+        } else {
+            0
+        };
+        let used_gpu =
+            self.projection
+                .draw(ui, self.editor.doc(), &self.view, budget, self.input.hover);
+        if !used_gpu && self.resources.gpu.is_some() {
+            self.resources.trim_gpu = true;
+        }
         let painter = ui.painter().with_clip_rect(self.view.rect);
         self.paint.paint(
             &painter,

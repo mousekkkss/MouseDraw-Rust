@@ -1,7 +1,7 @@
 //! Snapshot only the visible leaves. A small viewport probes the tile map
 //! directly, whereas a full-page overview visits sparse entries instead.
 use egui::{Pos2,Rect,Vec2,pos2,vec2};
-use mousedraw_canvas::{Coord,Document,EDGE,Layer,Tile,mul};
+use mousedraw_canvas::{Blend,Coord,Document,EDGE,Layer,LayerId,Tile,mul};
 use std::{collections::BTreeMap,sync::{Arc,Weak,atomic::AtomicUsize}};
 
 pub(crate) const PAGE:u32=512;
@@ -9,6 +9,15 @@ pub(crate) const RAW_PER_PAGE:u32=(PAGE/EDGE)*(PAGE/EDGE);
 pub(crate) const MAX_PAGES:u32=64;
 pub(crate) const RAW_CAPACITY:u32=RAW_PER_PAGE*MAX_PAGES;
 const MAX_SCENE_ENTRIES:usize=256*1024;
+const MAX_GROUP_DEPTH:usize=8;
+
+// Bits 0..=7 encode the blend mode, 8 marks clipping, 16..=31
+// carry the normalized opacity. The remaining bits bracket local groups.
+const OPEN:u32=1<<9;
+const CLOSE:u32=1<<10;
+const PASS:u32=1<<11;
+const SAVE:u32=1<<12;
+const REPLAY:u32=1<<13;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(crate) struct Style {
@@ -19,27 +28,34 @@ pub(crate) struct Style {
     pub density:u16,
 }
 
+#[derive(Clone)]
 pub(crate) struct Leaf {
-    pub color:Arc<Tile>,
+    pub color:Option<Arc<Tile>>,
     pub mask:Option<Arc<Tile>>,
     pub style:Style,
 }
 
 pub(crate) struct Identity {
-    color:Weak<Tile>,
+    color:Option<Weak<Tile>>,
     mask:Option<Weak<Tile>>,
     style:Style,
 }
 
 impl Identity {
     pub fn matches(&self,leaf:&Leaf)->bool {
-        self.style==leaf.style && self.color.as_ptr()==Arc::as_ptr(&leaf.color)
+        self.style==leaf.style && self.color.as_ref().map(Weak::as_ptr)==leaf.color.as_ref().map(Arc::as_ptr)
             && self.mask.as_ref().map(Weak::as_ptr)==leaf.mask.as_ref().map(Arc::as_ptr)
     }
 }
 
 impl Leaf {
-    fn capture(layer:&Layer,coord:Coord,tile:&Arc<Tile>,opacity:u16)->Self {
+    fn marker(mode:u32)->Self {
+        Self {
+            color:None,mask:None,
+            style:Style {mode,clipped:false,opacity:u16::MAX,default:u16::MAX,density:0},
+        }
+    }
+    fn capture(layer:&Layer,coord:Coord,tile:Option<&Arc<Tile>>,opacity:u16)->Self {
         let mask=layer.mask.as_ref().filter(|_|layer.mask_enabled && layer.mask_density>0);
         let style=Style {
             mode:layer.blend as u32,clipped:layer.clip,opacity,
@@ -47,14 +63,14 @@ impl Leaf {
             density:if mask.is_some(){layer.mask_density}else{0},
         };
         Self {
-            color:tile.clone(),
+            color:tile.cloned(),
             mask:mask.and_then(|plane|plane.tile(coord)).cloned(),
             style,
         }
     }
     pub fn identity(&self)->Identity {
         Identity {
-            color:Arc::downgrade(&self.color),mask:self.mask.as_ref().map(Arc::downgrade),style:self.style,
+            color:self.color.as_ref().map(Arc::downgrade),mask:self.mask.as_ref().map(Arc::downgrade),style:self.style,
         }
     }
 }
@@ -62,6 +78,7 @@ impl Leaf {
 pub(crate) struct Stack {
     pub coord:Coord,
     pub leaves:Vec<Leaf>,
+    pub grouped:bool,
     // A missing or invisible base must break the previous clipping chain.
     base:usize,
 }
@@ -99,6 +116,7 @@ impl View {
 }
 
 pub(crate) struct Scene {
+    pub grouped:bool,
     pub budget:u64,
     pub focus:Option<Pos2>,
     pub area:Rect,
@@ -114,8 +132,20 @@ pub(crate) struct Scene {
 impl Scene {
     pub fn plan(doc:&Document,corners:[Pos2;4],clip:Rect,ppp:f32)->Result<Option<Self>,()> {
         let size=doc.dimensions();
-        if size.contains(&0) || doc.layers.iter().any(|l|l.group || l.parent.is_some())
-            || !ppp.is_finite() || ppp<=0. || corners.iter().any(|p|!p.is_finite()) {return Err(());}
+        if size.contains(&0) || !ppp.is_finite() || ppp<=0. || corners.iter().any(|p|!p.is_finite()) {
+            return Err(());
+        }
+        // Index sibling order once. The flat case needs neither a tree
+        // allocation nor repeated scans through unrelated groups.
+        let mut tree=BTreeMap::<Option<LayerId>,Vec<usize>>::new();
+        if doc.layers.iter().any(|l|l.group || l.parent.is_some()) {
+            if doc.check_tree().is_err() {return Err(());}
+            let mut ids=std::collections::BTreeSet::new();
+            for (index,layer) in doc.layers.iter().enumerate() {
+                if !ids.insert(layer.id) {return Err(());}
+                tree.entry(layer.parent).or_default().push(index);
+            }
+        }
         let grid=size.map(|n|n.div_ceil(EDGE));
         if grid.iter().any(|&n|n>PAGE) {return Err(());}
         let view=View {
@@ -141,15 +171,97 @@ impl Scene {
             (view_box.bottom().ceil() as u32).div_ceil(EDGE).min(grid[1]),
         ];
         if low[0]>=high[0] || low[1]>=high[1] {return Ok(None);}
-        let probes=(high[0]-low[0])*(high[1]-low[1]);
-        let mut area=Rect::NOTHING;
+        let mut planner=Planner {
+            doc,tree:&tree,view,visible,low,high,max_tiles,half_texel,ppp,
+            area:Rect::NOTHING,total:0,
+        };
         let mut stacks=BTreeMap::<Coord,Stack>::new();
-        let mut total=0;
+        planner.collect(None,0,false,&mut stacks)?;
+        if stacks.is_empty() {return Ok(None);}
+        let mut tiles:Vec<_>=stacks.into_values().collect();
+        if tiles.iter().any(|s|s.cost()>RAW_CAPACITY) {return Err(());}
+        tiles.sort_unstable_by_key(|s|(s.coord[1],s.coord[0]));
+        let paper=doc.paper.unwrap_or([0;4]).map(|v|f32::from(v)/65535.);
+        Ok(Some(Self {
+            area:planner.area,grouped:tiles.iter().any(|s|s.grouped),view,size,grid,paper,tiles,level,
+            budget:u64::MAX,focus:None,index:AtomicUsize::new(usize::MAX),
+        }))
+    }
+}
+
+struct Planner<'a> {
+    doc:&'a Document,
+    tree:&'a BTreeMap<Option<LayerId>,Vec<usize>>,
+    view:View,
+    visible:Rect,
+    low:Coord,
+    high:Coord,
+    max_tiles:u32,
+    half_texel:f32,
+    ppp:f32,
+    area:Rect,
+    total:usize,
+}
+
+impl Planner<'_> {
+    fn collect(
+        &mut self,parent:Option<LayerId>,depth:usize,replaying:bool,
+        stacks:&mut BTreeMap<Coord,Stack>,
+    )->Result<(),()> {
+        let doc=self.doc;
+        let low=self.low;
+        let high=self.high;
+        let probes=(high[0]-low[0])*(high[1]-low[1]);
         let mut base=0;
-        for (order,layer) in doc.layers.iter().enumerate() {
+        let tree=self.tree;
+        let children=tree.get(&parent);
+        let count=if tree.is_empty() {doc.layers.len()}else{children.map_or(0,Vec::len)};
+        for index in 0..count {
+            let order=children.map_or(index,|v|v[index]);
+            let layer=&doc.layers[order];
             if !layer.clip {base=order+1;}
             let opacity=mul(layer.opacity,layer.fill_opacity);
-            if !layer.visible || opacity==0 || layer.pixels.is_empty() {continue;}
+            if !layer.visible || opacity==0 {continue;}
+            if layer.group {
+                let pass=layer.passthrough && layer.blend==Blend::Normal;
+                let replay=pass && !layer.clip && children.and_then(|v|v.get(index+1))
+                    .is_some_and(|&i|doc.layers[i].clip);
+                let masked=layer.mask.is_some() && layer.mask_enabled && layer.mask_density!=0;
+                if pass && opacity==u16::MAX && !masked && !layer.clip && !replay {
+                    // No parent depends on this group's isolated alpha. A new
+                    // logical base still prevents its first clipped child
+                    // from using the enclosing group's clipping chain.
+                    self.collect(Some(layer.id),depth,replaying,stacks)?;
+                    continue;
+                }
+                if depth>=MAX_GROUP_DEPTH || (replaying && replay) {return Err(());}
+                let mut sub=BTreeMap::new();
+                self.collect(Some(layer.id),depth+1,replaying || replay,&mut sub)?;
+                for (coord,child) in sub {
+                    if layer.clip && stacks.get(&coord).is_none_or(|s|s.base!=base) {continue;}
+                    self.total+=2+if replay {child.leaves.len()+1}else{0};
+                    if self.total>MAX_SCENE_ENTRIES {return Err(());}
+                    if !stacks.contains_key(&coord) && stacks.len() as u32>=self.max_tiles {return Err(());}
+                    let stack=stacks.entry(coord).or_insert_with(||Stack {coord,leaves:Vec::new(),base,grouped:true});
+                    stack.base=base;
+                    stack.grouped=true;
+                    let flags=if pass {PASS}else{0};
+                    stack.leaves.push(Leaf::marker(OPEN|flags));
+                    if replay {
+                        // A pass-through group can be the base of a clip.
+                        // Its displayed colour includes the backdrop while
+                        // its clipping alpha must exclude that backdrop.
+                        stack.leaves.extend_from_slice(&child.leaves);
+                        stack.leaves.push(Leaf::marker(SAVE));
+                    }
+                    stack.leaves.extend(child.leaves);
+                    let mut close=Leaf::capture(layer,coord,None,opacity);
+                    close.style.mode|=CLOSE|flags|if replay {REPLAY}else{0};
+                    stack.leaves.push(close);
+                }
+                continue;
+            }
+            if layer.pixels.is_empty() {continue;}
             let mut visit=|coord:Coord,tile:&Arc<Tile>|->Result<(),()> {
                 if coord[0]<low[0] || coord[0]>=high[0] || coord[1]<low[1] || coord[1]>=high[1] {
                     return Ok(());
@@ -163,18 +275,18 @@ impl Scene {
                     let r=Rect::from_min_size(origin,vec2(width as f32,height as f32));
                     // The half-texel halo includes neighbouring tiles needed
                     // for fractional zoom, including rotated screen edges.
-                    let bounds=view.screen(r.expand(half_texel)).expand(1./ppp).intersect(visible);
+                    let bounds=self.view.screen(r.expand(self.half_texel)).expand(1./self.ppp).intersect(self.visible);
                     if !bounds.is_positive(){return Ok(());}
-                    if stacks.len() as u32>=max_tiles {return Err(());}
-                    area=area.union(bounds);
+                    if stacks.len() as u32>=self.max_tiles {return Err(());}
+                    self.area=self.area.union(bounds);
                 }
-                total+=1;
-                if total>MAX_SCENE_ENTRIES {return Err(());}
+                self.total+=1;
+                if self.total>MAX_SCENE_ENTRIES {return Err(());}
                 let stack=stacks.entry(coord).or_insert_with(||Stack {
-                    coord,leaves:Vec::new(),base,
+                    coord,leaves:Vec::new(),base,grouped:false,
                 });
                 stack.base=base;
-                stack.leaves.push(Leaf::capture(layer,coord,tile,opacity));
+                stack.leaves.push(Leaf::capture(layer,coord,Some(tile),opacity));
                 Ok(())
             };
             if probes<=1024 && probes as usize<=layer.pixels.len()*3 {
@@ -187,14 +299,7 @@ impl Scene {
                 for (coord,tile) in layer.pixels.iter() {visit(coord,tile)?;}
             }
         }
-        if stacks.is_empty() {return Ok(None);}
-        let mut tiles:Vec<_>=stacks.into_values().collect();
-        if tiles.iter().any(|s|s.cost()>RAW_CAPACITY) {return Err(());}
-        tiles.sort_unstable_by_key(|s|(s.coord[1],s.coord[0]));
-        let paper=doc.paper.unwrap_or([0;4]).map(|v|f32::from(v)/65535.);
-        Ok(Some(Self {
-            area,view,size,grid,paper,tiles,level,budget:u64::MAX,focus:None,index:AtomicUsize::new(usize::MAX),
-        }))
+        Ok(())
     }
 }
 
@@ -230,6 +335,65 @@ mod tests {
         let scene=plan(&d,clip).unwrap().unwrap();
         assert_eq!(scene.tiles[0].leaves.len(),1);
         d.layers[1].group=true;
+        d.layers[1].parent=Some(2);
         assert!(plan(&d,clip).is_err());
+    }
+
+    #[test]
+    fn pass_through_groups_fold_without_leaking_the_parent_clip_base() {
+        let mut d=Document::new(256,128,Depth::Sixteen).unwrap();
+        d.active_mut().pixels.row_mut(0,0,256)[0]=[65535;4];
+        let mut parent=None;
+        for id in 2..=14 {
+            let mut group=Layer::empty(id,"pass");
+            group.group=true;
+            group.passthrough=true;
+            group.parent=parent;
+            parent=Some(id);
+            d.layers.push(group);
+        }
+        let mut child=d.active_layer().clone();
+        child.id=15;
+        child.parent=parent;
+        child.clip=true;
+        d.layers.push(child);
+        let scene=plan(&d,Rect::EVERYTHING).unwrap().unwrap();
+        assert!(!scene.grouped);
+        assert_eq!(scene.tiles[0].leaves.len(),1);
+        d.layers.last_mut().unwrap().clip=false;
+        let scene=plan(&d,Rect::EVERYTHING).unwrap().unwrap();
+        assert!(!scene.grouped);
+        assert_eq!(scene.tiles[0].leaves.len(),2);
+        for layer in &mut d.layers[1..=MAX_GROUP_DEPTH] {layer.passthrough=false;}
+        let scene=plan(&d,Rect::EVERYTHING).unwrap().unwrap();
+        assert!(scene.grouped);
+        assert_eq!(scene.tiles[0].leaves.len(),2+MAX_GROUP_DEPTH*2);
+        d.layers[MAX_GROUP_DEPTH+1].passthrough=false;
+        assert!(plan(&d,Rect::EVERYTHING).is_err());
+    }
+
+    #[test]
+    fn nested_pass_through_clip_bases_fall_back_before_gpu_submission() {
+        let mut d=Document::new(256,128,Depth::Sixteen).unwrap();
+        d.active_mut().pixels.row_mut(0,0,256)[0]=[65535;4];
+        let mut outer=Layer::empty(2,"outer");
+        outer.group=true;
+        outer.passthrough=true;
+        let mut inner=outer.clone();
+        inner.id=3;
+        inner.parent=Some(2);
+        d.active_mut().parent=Some(3);
+        let mut clip=d.active_layer().clone();
+        clip.id=4;
+        clip.parent=None;
+        clip.clip=true;
+        let mut nested=clip.clone();
+        nested.id=5;
+        nested.parent=Some(2);
+        d.layers.extend([outer,inner,clip]);
+        let scene=plan(&d,Rect::EVERYTHING).unwrap().unwrap();
+        assert_eq!(scene.tiles[0].leaves.iter().filter(|l|l.style.mode==SAVE).count(),1);
+        d.layers.push(nested);
+        assert!(plan(&d,Rect::EVERYTHING).is_err());
     }
 }

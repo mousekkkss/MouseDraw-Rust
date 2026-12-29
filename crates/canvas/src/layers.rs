@@ -14,7 +14,8 @@ impl Editor {
             if d.layers.len() + copies.len() > crate::MAX_LAYERS {
                 return Err("图层数量达到上限".into());
             }
-            let ids: Vec<_> = (d.next_id()..=u64::MAX).chain(1..d.next_id())
+            let ids: Vec<_> = (d.next_id()..=u64::MAX)
+                .chain(1..d.next_id())
                 .filter(|&id| d.layer(id).is_none())
                 .take(copies.len())
                 .collect();

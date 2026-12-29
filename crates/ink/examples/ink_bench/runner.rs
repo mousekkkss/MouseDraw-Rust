@@ -29,6 +29,13 @@ impl Trial {
     fn accepted(&self, id: usize, emitted: &[Dab], probe: Option<InkPoint>) {
         let p = self.points[id];
         assert_eq!(p.time_us, id as u64 * INTERVAL_US);
+        if id == SAMPLES - 1 {
+            // These presets have no center scatter and cap the stroke at
+            // the raw contact. The filter is consumed by the release API.
+            let last = emitted.last().expect("missing release");
+            assert_eq!([last.x, last.y], [p.x, p.y], "filtered release");
+            return;
+        }
         if id == 0 {
             assert_eq!(emitted.len(), 1);
             assert_eq!([emitted[0].x, emitted[0].y], [p.x, p.y]);
@@ -53,12 +60,14 @@ impl Trial {
         let mut field = Field::new(self.size, base, true);
         let mut stroke = Stroke::new(self.brush.clone(), self.tool, COLOR, SEED).scalar_reference();
         let mut expected = Vec::new();
-        for (id, &point) in self.points.iter().enumerate() {
+        for (id, &point) in self.points[..SAMPLES - 1].iter().enumerate() {
             let dabs = stroke.push(point, &mut field);
             self.accepted(id, &dabs, stroke.predict(1));
             expected.extend(dabs);
         }
-        expected.extend(stroke.finish(&mut field));
+        let tail = stroke.finish_at(self.points[SAMPLES - 1], &mut field);
+        self.accepted(SAMPLES - 1, &tail, None);
+        expected.extend(tail);
         (field, expected)
     }
 
@@ -91,13 +100,10 @@ impl Trial {
         }
         let first = output.len();
         let start = Instant::now();
-        sampler.push_into(self.points[SAMPLES - 1], &mut output);
-        let submit = elapsed_ns(start);
-        self.accepted(SAMPLES - 1, &output[first..], sampler.predict(1));
+        sampler.finish_at_into(self.points[SAMPLES - 1], &mut output);
+        let lift = elapsed_ns(start);
+        self.accepted(SAMPLES - 1, &output[first..], None);
         count += 1;
-        let start = Instant::now();
-        sampler.finish_into(&mut output);
-        let lift = submit + elapsed_ns(start);
         data.push("preview_lift", lift);
         data.push("preview_trace", total + lift);
         assert_eq!(count, SAMPLES);
@@ -136,13 +142,10 @@ impl Trial {
         }
         let first = output.len();
         let start = Instant::now();
-        pen.push_into(self.points[SAMPLES - 1], field, &mut output);
-        let submit = elapsed_ns(start);
-        self.accepted(SAMPLES - 1, &output[first..], pen.predict(1));
+        output.extend(pen.finish_at(self.points[SAMPLES - 1], field));
+        let lift = elapsed_ns(start);
+        self.accepted(SAMPLES - 1, &output[first..], None);
         count += 1;
-        let start = Instant::now();
-        output.extend(pen.finish(field));
-        let lift = submit + elapsed_ns(start);
         data.push("raster_lift", lift);
         data.push("raster_trace", total + lift);
         assert_eq!(count, SAMPLES);

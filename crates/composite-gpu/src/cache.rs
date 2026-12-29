@@ -135,7 +135,7 @@ impl SourceCache {
         let mut unique=HashMap::new();
         for job in jobs {
             for leaf in &job.stack.leaves {
-                unique.insert(key(&leaf.color),&leaf.color);
+                if let Some(color)=&leaf.color {unique.insert(key(color),color);}
                 if let Some(mask)=&leaf.mask {unique.insert(key(mask),mask);}
             }
         }

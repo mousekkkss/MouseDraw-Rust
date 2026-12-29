@@ -128,9 +128,7 @@ impl Document {
                 return Err("图层标识冲突".into());
             }
             for plane in std::iter::once(&l.pixels).chain(l.mask.iter()) {
-                if plane.iter().any(|([x, y], _)| {
-                    x >= self.width.div_ceil(EDGE) || y >= self.height.div_ceil(EDGE)
-                }) {
+                if !plane.within(self.width.div_ceil(EDGE),self.height.div_ceil(EDGE)){
                     return Err("工程含越界图块".into());
                 }
             }
@@ -163,10 +161,14 @@ impl Document {
             .sum()
     }
     pub fn content_coords(&self) -> std::collections::BTreeSet<Coord> {
+        self.content_in([0,0],[u32::MAX;2])
+    }
+    pub fn content_in(&self,lo:Coord,hi:Coord) -> std::collections::BTreeSet<Coord> {
         self.layers
             .iter()
-            .filter(|l| l.visible)
-            .flat_map(|l| l.pixels.iter().map(|(c, _)| c))
+            .filter(|l| l.visible&&!l.group&&l.opacity!=0&&l.fill_opacity!=0&&
+                self.ancestors(l.id).all(|p|p.visible&&p.opacity!=0&&p.fill_opacity!=0))
+            .flat_map(|l| l.pixels.window(lo,hi).map(|(c, _)| c))
             .collect()
     }
     pub fn tile_size(&self, [cx, cy]: Coord) -> [u32; 2] {
