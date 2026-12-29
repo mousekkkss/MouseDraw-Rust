@@ -3,13 +3,13 @@ use egui::{TopBottomPanel, SidePanel};
 
 const TOOLS:[(u16,Icon);40]=[
     (259,Icon::Paintbrush),(260,Icon::Eraser),(261,Icon::Pipette),(269,Icon::PaintBucket),
-    (264,Icon::Move),(262,Icon::Hand),(271,Icon::SquareDashed),(272,Icon::Lasso),
+    (264,Icon::Move),(262,Icon::Hand),(271,Icon::SquircleDashed),(272,Icon::Lasso),
     (328,Icon::CircleDashed),(273,Icon::Wand),(270,Icon::Blend),(267,Icon::Type),
     (339,Icon::Minus),(274,Icon::Square),(340,Icon::Circle),(341,Icon::Star),
     (342,Icon::ArrowUpRight),(343,Icon::Shapes),(268,Icon::Crop),(276,Icon::Fingerprint),
     (344,Icon::Droplets),(345,Icon::Triangle),(275,Icon::Stamp),(346,Icon::LayoutGrid),
     (277,Icon::Sun),(278,Icon::Moon),(279,Icon::Bandage),(280,Icon::BrushCleaning),
-    (281,Icon::SquareDashed),(293,Icon::MousePointer2),(294,Icon::Pencil),(288,Icon::PenTool),
+    (281,Icon::SquircleDashed),(293,Icon::MousePointer2),(294,Icon::Pencil),(288,Icon::PenTool),
     (289,Icon::MousePointer2),(290,Icon::MousePointer),(385,Icon::History),(386,Icon::Brush),
     (283,Icon::Waves),(266,Icon::ZoomIn),(347,Icon::Scan),(263,Icon::RotateCw),
 ];

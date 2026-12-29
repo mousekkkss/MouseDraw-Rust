@@ -2,6 +2,7 @@ use super::*;
 use egui::pos2;
 use mousedraw_canvas::sample;
 use std::time::Duration;
+mod workbench;
 
 fn desk(android: bool, size: [u32; 2]) -> Desk {
     let font = std::env::var_os("MOUSEDRAW_CI_FONT").and_then(|p| std::fs::read(p).ok());
@@ -358,6 +359,7 @@ fn offscreen_draw_and_readback() {
         ("network-portrait", true, 448, 780),
         ("gallery", false, 1280, 800),
         ("gallery-portrait", true, 832, 1280),
+        ("gallery-light", true, 1024, 640),
         ("gallery-list", false, 1280, 800),
         ("gallery-grid", true, 1280, 800),
         ("materials", false, 1344, 820),
@@ -380,6 +382,7 @@ fn offscreen_draw_and_readback() {
         if name=="float"{d.choose_layout(shell::Mode::Float);}
         if name=="light-left"{d.controls.left_handed=true;d.set_theme(shell::Theme::Light);}
         if name=="graphite"{d.set_theme(shell::Theme::Graphite);}
+        if matches!(name,"gallery-light"|"gallery-grid"){d.set_theme(shell::Theme::Light);}
         d.backend = "Vulkan".into();
         assert!(gpu.composite);
         d.gpu_enabled = gpu.composite;
@@ -428,6 +431,7 @@ fn offscreen_draw_and_readback() {
         d.lan.open=name.starts_with("network");
         match name {
             "gallery"=>d.gallery.fixture(&d.context,0,0),
+            "gallery-light"=>d.gallery.fixture(&d.context,0,1),
             "gallery-portrait"=>d.gallery.fixture(&d.context,0,2),
             "gallery-grid"=>d.gallery.fixture(&d.context,1,1),
             "gallery-list"=>d.gallery.fixture(&d.context,2,0),

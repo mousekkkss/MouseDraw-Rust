@@ -117,7 +117,7 @@ impl Desk {
             x+=43.;
         }
         if r.right()-x>68.{
-            let i=touch_button(ui,cell(x,y-21.,41.,42.),"选择",Icon::SquareDashed,false,20.);
+            let i=touch_button(ui,cell(x,y-21.,41.,42.),"选择",Icon::SquircleDashed,false,20.);
             popup(ui,"pad-select",&i,|ui|self.command_menu(ui,176..=190));
             x+=47.;
         }

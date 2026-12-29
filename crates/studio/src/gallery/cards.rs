@@ -70,22 +70,25 @@ impl Gallery {
     pub(super) fn orbit(&mut self,ui:&mut Ui,desk:&Desk,r:Rect,narrow:bool) {
         let (w,h)=(ui.max_rect().width(),ui.max_rect().height());
         let short=h<=720.;
+        let tall=narrow&&h>=900.&&h>w*1.2;
+        let landscape=short&&!narrow&&w>=960.&&h>=580.;
         let n=self.page.items.len();
-        let mut caption=if short{94.}else{123.};
+        let mut caption=if landscape{103.}else if short{94.}else{123.};
         let mut pager=if n<2{0.}else if short{45.}else{67.};
         if r.height()<265.{caption=70.;pager=if n>1{30.}else{0.};}
-        let orbit_h=(r.height()-caption-pager).min(if narrow{h*0.42}else{h*0.62}).max(24.);
-        let top=r.top()+((r.height()-orbit_h-caption-pager-if narrow{h*0.07}else{0.})*0.5).max(0.);
+        let orbit_h=(r.height()-caption-pager).min(if tall{h*0.477}else if narrow{h*0.42}else{h*0.62}).max(24.);
+        let inset=if tall{0.045*h}else if narrow{0.07*h}else{0.};
+        let top=r.top()+((r.height()-orbit_h-caption-pager-inset)*0.5).max(0.);
         let orbit=cell(r.left(),top,r.width(),orbit_h);
         self.gesture.area=orbit;
         let af=pos2(orbit.center().x,top+orbit_h*0.53);
-        let width=if narrow{(r.width()*0.69).min(h*0.52)}
+        let width=if narrow{(r.width()*0.70).min(h*0.52)}
             else if short{(r.width()*0.54).min(h*0.51)}
             else if w<=1180.{(r.width()*0.59).min(h*0.57)}
             else{(r.width()*0.52).min(h*0.55)};
-        let height=(width/1.52).min(orbit_h*0.84);
+        let height=(width/if !narrow&&!short&&w>1180.{1.57}else{1.52}).min(orbit_h*0.84);
         let c=color(ui);
-        let pointer=ui.input(|i|i.pointer.hover_pos());
+        let pointer=ui.input(|i|i.pointer.interact_pos()).or(self.gesture.released.take());
         if pointer.is_some_and(|p|orbit.contains(p)){
             let delta=ui.input(|i|i.raw_scroll_delta);
             let motion=if delta.y.abs()>delta.x.abs(){delta.y}else{delta.x};
@@ -99,14 +102,19 @@ impl Gallery {
             let (s,k)=(std::f32::consts::TAU*i as f32/80.).sin_cos();
             ellipse.push(pos2(af.x+k*r.width()*0.45,top+orbit_h*(0.47+s*0.26)));
         }
-        ui.painter().add(Shape::line(ellipse,Stroke::new(1.,C::from_white_alpha(if ui.visuals().dark_mode{29}else{150}))));
+        let ring=if ui.visuals().dark_mode{C::from_rgba_premultiplied(15,15,16,32)}
+            else{C::from_white_alpha(150)};
+        ui.painter().add(Shape::line(ellipse,Stroke::new(1.,ring)));
         if n>2 {
             for i in -10..=10{
                 let (s,k)=(std::f32::consts::PI*i as f32/20.).sin_cos();
                 let x=af.x+s*0.44*r.width();
-                let y=top+(0.42-0.29*k)*orbit_h;
+                let y=top+(0.42-0.305*k)*orbit_h;
                 let width=r.width()*0.1*(1.05-0.5*k);
-                let col=if ui.visuals().dark_mode{C::from_white_alpha(13+(s.abs()*17.)as u8)}
+                let col=if ui.visuals().dark_mode{
+                    let tint=10+(s.abs()*9.)as u8;
+                    C::from_rgba_premultiplied(tint,tint,tint+1,tint*2)
+                }
                     else{C::from_black_alpha(7+(s.abs()*23.)as u8)};
                 frame(ui,Rect::from_center_size(pos2(x,y),vec2(width,width/1.65)),col);
             }
@@ -126,7 +134,7 @@ impl Gallery {
             let y=interpolated(axis,[0.,-0.08,-0.25,-0.42,-0.54,-0.62,-0.66]);
             let scale=interpolated(axis,[1.,0.74,0.5,0.35,0.26,0.20,0.16]);
             let alpha=interpolated(axis,[1.,0.84,0.62,0.44,0.36,0.26,0.20]);
-            let center=af+vec2(width*offset,height*y);
+            let center=af+vec2(width*offset*1.022,height*y);
             let rect=Rect::from_center_size(center,vec2(width,height)*scale);
             slides.push((i,rect,alpha));
         }
@@ -152,9 +160,9 @@ impl Gallery {
             }else{fallback(ui,inner,&card);}
             if front&&height>64.{
                 let mark=slide.left_top()+vec2(14.,7.);
-                diamond(ui,mark,16.,C::from_rgb(133,9,25),C::from_white_alpha(190));
-                diamond(ui,mark,13.,C::from_rgb(179,18,44),C::WHITE);
-                diamond(ui,mark,10.,C::from_rgb(183,26,45),C::from_white_alpha(105));
+                diamond(ui,mark,16.,C::from_rgb(120,12,26),C::from_rgb(219,142,153));
+                diamond(ui,mark,13.,C::from_rgb(149,17,39),C::WHITE);
+                diamond(ui,mark,10.,C::from_rgb(178,28,49),C::from_rgb(192,35,52));
                 let tag=if matches!(card.kind,Kind::Study(_)){"示例".into()}else{card.label()};
                 let badge=cell(inner.left(),inner.bottom()-25.,(tag.chars().count()*13+28) as f32,25.);
                 ui.painter().rect_filled(badge,0.,C::from_rgba_unmultiplied(32,24,33,182));
@@ -176,18 +184,21 @@ impl Gallery {
                     if delta.unsigned_abs() as usize>n/2{delta-=delta.signum()*n as i32;}
                     self.step(delta);
                 }
-            }else if hit.secondary_clicked(){self.menu(self.page.items[i].clone());}
+            }else if hit.secondary_clicked(){self.select(i);self.menu(self.page.items[i].clone());}
         }
         let detail=cell(r.left(),orbit.bottom(),r.width(),caption);
         self.caption(ui,detail,&current,info);
-        if pager>0. {self.pager(ui,cell(r.left(),detail.bottom(),r.width(),pager),n);}
+        if pager>0. {
+            let dy=if tall{(r.bottom()-detail.bottom()-pager).clamp(0.,10.)}else{0.};
+            self.pager(ui,cell(r.left(),detail.bottom()+dy,r.width(),pager),n);
+        }
     }
     fn caption(&mut self,ui:&Ui,r:Rect,item:&Arc<Card>,info:Option<model::Info>){
         let c=color(ui);
         let size=if r.height()<100.{20.}else{(ui.max_rect().width()*0.021).clamp(22.,38.)};
         let mid=r.center().x;
         let width=(item.title.chars().count() as f32*(size+1.5)+7.).min(r.width()*0.67);
-        let y=r.top()+if r.height()<80.{10.}else{size*0.9};
+        let y=r.top()+if r.height()<80.{10.}else if r.height()>110.&&size>24.{size*0.66}else{size*0.9};
         let stars=if item.virtual_row(){0.}else{31.};
         let title=cell(mid-(width+stars)/2.,y-size*0.72,width,size*1.44);
         label(ui,title,Align2::CENTER_CENTER,size,c.text,&item.title);
@@ -211,7 +222,22 @@ impl Gallery {
             details.push(date(item.time));
         }
         if r.height()>78.{
-            label(ui,cell(r.left(),y+size*0.8,r.width(),22.),Align2::CENTER_CENTER,12.,c.sub,&details.join("    ◆    "));
+            let cy=y+size*0.8+if r.height()>110.{14.}else{10.};
+            let painter=ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+            let gap=if r.width()<450.{13.}else{24.};
+            let rows:Vec<_>=details.into_iter().map(|line|painter.layout_no_wrap(line,
+                FontId::proportional(if r.width()<450.{11.}else{12.}),c.sub)).collect();
+            let total=rows.iter().map(|g|g.size().x).sum::<f32>()+gap*rows.len().saturating_sub(1) as f32;
+            let mut x=(mid-total*0.5).max(r.left());
+            for (i,galley) in rows.into_iter().enumerate(){
+                if i>0{
+                    diamond(ui,pos2(x+gap/2.,cy),1.55,c.sub,c.sub);
+                    x+=gap;
+                }
+                let width=galley.size().x;
+                painter.galley(pos2(x,cy-galley.size().y/2.),galley,c.sub);
+                x+=width;
+            }
         }
         let (symbol,action)=match item.kind{
             Kind::Study(_)=>(Icon::PanelTopOpen,"打开练习图"),Kind::Stack=>(Icon::Layers,"展开堆叠"),
@@ -351,7 +377,7 @@ impl Gallery {
             let checked=self.choose.keys.contains(&item.key);
             let highlight=index==self.choose.focus||checked;
             let bg=if highlight{c.selected}else if ui.rect_contains_pointer(rect){c.hover}
-                else if ui.visuals().dark_mode{C::from_white_alpha(8)}else{C::from_white_alpha(130)};
+                else if ui.visuals().dark_mode{C::from_rgba_premultiplied(12,12,13,32)}else{C::from_white_alpha(130)};
             ui.painter().rect(rect,4.,bg,Stroke::new(if highlight{1.5}else{0.7},
                 if highlight{c.accent}else{c.edge}),StrokeKind::Inside);
             let parts=Self::columns(ui,rect,touch);
@@ -413,6 +439,7 @@ impl Gallery {
             }
             let mut controls=false;
             if !matches!(item.kind,Kind::Study(_)){
+                self.gesture.controls.push(actions);
                 ui.push_id(("file-controls",index),|ui|{
                     let a=cell(actions.left(),actions.top(),small,small);
                     let b=a.translate(vec2(small,0.));
@@ -426,6 +453,7 @@ impl Gallery {
                     if icon(ui,b,"更多",Icon::Ellipsis,false){context=true;controls=true;}
                     if grid&&item.previewable()&&!self.choose.multi{
                         let peek=cell(artwork.right()-35.,artwork.top()+4.,31.,31.);
+                        self.gesture.controls.push(peek);
                         ui.painter().rect_filled(peek,3.,c.sheet.gamma_multiply(0.9));
                         if icon(ui,peek,"快速预览",Icon::Scan,false){
                             self.select(index);self.preview=Some(input::Look::default());controls=true;
@@ -434,25 +462,33 @@ impl Gallery {
                 });
             }
             self.gesture.hits.push((index,if grid{rect}else{parent}));
-            if let Some(drop)=self.gesture.feedback&&drop.at==index{
-                match drop.how{
-                    Place::Stack=>{ui.painter().rect_stroke(rect,3.,Stroke::new(3.,c.accent),StrokeKind::Inside);}
-                    p if grid=>{ui.painter().vline(if p==Place::Before{rect.left()+2.}else{rect.right()-2.},
-                        rect.y_range(),Stroke::new(3.,c.accent));}
-                    p=>{ui.painter().hline(rect.x_range(),if p==Place::Before{rect.top()+1.}else{rect.bottom()-1.},
-                        Stroke::new(3.,c.accent));}
-                }
-            }
             if context{self.select(index);self.menu(item);}
             else if !controls&&pressed&&self.gesture.allow(){
-                if self.choose.multi||modifier.shift||modifier.command{self.toggle(index,modifier.shift);}
+                if self.choose.multi||modifier.shift||modifier.command||modifier.ctrl{self.toggle(index,modifier.shift);}
                 else{self.select(index);self.open_card(item);}
+            }
+        }
+        self.drag_target();
+        if let Some(drop)=self.gesture.feedback
+            &&let Some((_,rect))=self.gesture.hits.iter().find(|(index,_)|*index==drop.at){
+            match drop.how{
+                Place::Stack=>{ui.painter().rect_stroke(*rect,3.,Stroke::new(3.,c.accent),StrokeKind::Inside);}
+                p if grid=>{ui.painter().vline(if p==Place::Before{rect.left()+2.}else{rect.right()-2.},
+                    rect.y_range(),Stroke::new(3.,c.accent));}
+                p=>{ui.painter().hline(rect.x_range(),if p==Place::Before{rect.top()+1.}else{rect.bottom()-1.},
+                    Stroke::new(3.,c.accent));}
             }
         }
         ui.set_clip_rect(before);
         if let Some(drop)=self.gesture.feedback{
-            let text=match drop.how{Place::Before=>"移至前方",Place::After=>"移至后方",Place::Stack=>"堆叠工程"};
-            let badge=Rect::from_center_size(drop.cursor-vec2(0.,39.),vec2(99.,31.));
+            let text=match drop.how{
+                Place::Before=>"移至前方",Place::After=>"移至后方",
+                Place::Stack if self.page.items.get(drop.at).is_some_and(|row|row.kind==Kind::Stack)=>"加入堆叠",
+                Place::Stack=>"新建堆叠"
+            };
+            let x=drop.cursor.x.clamp(body.left()+50.,(body.right()-50.).max(body.left()+50.));
+            let y=(drop.cursor.y-39.).max(body.top()+17.);
+            let badge=Rect::from_center_size(pos2(x,y),vec2(99.,31.));
             ui.painter().rect_filled(badge,4.,C::from_rgb(147,22,36));
             label(ui,badge,Align2::CENTER_CENTER,13.,C::WHITE,text);
         }

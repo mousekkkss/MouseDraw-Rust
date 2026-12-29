@@ -181,7 +181,13 @@ impl Desk {
         let start=pos2((s.center().x-size.x/2.).min(s.left()+available-commands-size.x-6.).max(s.left()+home+2.),s.top());
         let at=position(self.shell.options.header,start,s,size);
         surface(ctx,"sketch-home",s.min+vec2(if tiny{0.}else{7.},2.),vec2(home,48.),|ui,r|{
-            if touch_button(ui,r,"返回工程库",Icon::House,false,20.).clicked(){self.show_gallery();}
+            let resp=ui.interact(r,ui.id().with("home"),Sense::click());
+            let c=color(ui);
+            if resp.hovered(){ui.painter().circle_filled(r.center(),18.,c.hover);}
+            let path=[(-7.,-2.),(0.,-8.),(7.,-2.),(7.,7.),(2.,7.),(2.,0.),(-2.,0.),(-2.,7.),(-7.,7.),(-7.,-2.)]
+                .map(|(x,y)|r.center()+vec2(x,y)).to_vec();
+            ui.painter().add(Shape::line(path,Stroke::new(1.5,c.text)));
+            if resp.on_hover_text("返回工程库").clicked(){self.show_gallery();}
         });
         self.window_island(ctx,s);
         surface(ctx,"sketch-menubar",pos2(s.left()+available-commands-if tiny{1.}else{5.},s.top()+2.),vec2(commands,48.),|ui,r|{

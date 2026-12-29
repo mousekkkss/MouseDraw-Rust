@@ -1,6 +1,22 @@
 use super::*;
 use model::{Axis,Space};
 
+#[derive(Default)]
+pub(super) struct GridCache {
+    key:Option<(model::Grid,usize,bool,Model,Rgb)>,
+    values:Vec<Rgb>,
+}
+impl GridCache {
+    fn values(&mut self,grid:&model::Grid,n:usize,middle:bool,mode:Model,base:Rgb)->&[Rgb]{
+        let id=(grid.clone(),n,middle,mode,if middle{[0;3]}else{base});
+        if self.key.as_ref()!=Some(&id){
+            self.values=grid.entries(n,middle,base,mode);
+            self.key=Some(id);
+        }
+        &self.values
+    }
+}
+
 // A procedural local starter palette. No swatch files or imported artwork.
 const START:[[u8;3];24]=[
     [18,20,26],[61,64,78],[119,123,137],[177,181,184],[219,218,214],[255,255,255],[255,240,210],[229,174,139],
@@ -178,31 +194,40 @@ impl Colors{
         });
         let side=ui.available_width().min(370.);
         let n=grid.count(side);
-        let colors=grid.entries(n,middle,self.panel.lock.unwrap_or(current),self.settings.model);
-        if save_now{save(custom,&colors,desk);}
+        let colors=self.grid_cache.values(grid,n,middle,self.settings.model,self.panel.lock.unwrap_or(current));
+        if save_now{save(custom,colors,desk);}
         let (r,response)=ui.allocate_exact_size(vec2(side,side),Sense::click_and_drag());
         let step=side/n as f32;
         let indices=[0,n-1,n*(n-1),n*n-1];
         let selected=response.interact_pointer_pos().or_else(||response.hover_pos()).map(|p|item_at(r,n,p));
+        let mut mesh=Mesh::default();
+        let mut highlight=None;
         for (i,&ink) in colors.iter().enumerate(){
             let gap=if grid.lines{1.}else{0.};
             let chip=cell(r.left()+(i%n) as f32*step,r.top()+(i/n) as f32*step,step-gap,step-gap);
             if !ui.is_rect_visible(chip){continue;}
-            swatch(ui,chip,ink,Some(i)==selected,0.);
+            mesh.add_colored_rect(chip,color(ink));
+            if Some(i)==selected{highlight=Some((chip,ink));}
             if middle && indices.contains(&i){
-                ui.painter().add(egui::Shape::convex_polygon(
-                    vec![chip.min,chip.min+vec2(step*0.32,0.),chip.min+vec2(0.,step*0.32)],
-                    C::from_white_alpha(220),Stroke::NONE));
+                let start=mesh.vertices.len() as u32;
+                for p in [chip.min,chip.min+vec2(step*0.32,0.),chip.min+vec2(0.,step*0.32)]{
+                    mesh.colored_vertex(p,C::from_white_alpha(220));
+                }
+                mesh.add_triangle(start,start+1,start+2);
             }
         }
+        ui.painter().add(mesh);
+        if let Some((chip,value))=highlight{swatch(ui,chip,value,true,0.);}
+        let mut pick=None;
         if (response.clicked()||response.drag_stopped()) && let Some(i)=selected {
             if middle && let Some(corner)=indices.iter().position(|j|*j==i){
                 grid.corners.as_mut().unwrap()[corner]=current;
             }else{
-                self.set(desk,colors[i]);
+                pick=Some(colors[i]);
             }
         }
         if let Some(index)=selected{response.on_hover_text(hex(colors[index]));}
+        if let Some(ink)=pick{self.set(desk,ink);}
         if middle{
             ui.colored_label(c.sub,"点四角写入当前色，点其他色格取色。");
         }else{

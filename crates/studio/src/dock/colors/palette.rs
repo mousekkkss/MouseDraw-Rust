@@ -113,14 +113,15 @@ impl Colors{
         self.panel.visible=desk.shell.palette;
         let allowed=!desk.close && !desk.projects.modal() && !desk.lan.open
             && !desk.catalogue.studio && !desk.materials.modal() && !desk.gallery.open
-            && !desk.shell.settings && !desk.shortcuts.modal() && desk.shell.action_dialog.is_none();
+            && !desk.shell.settings && !desk.shortcuts.modal() && !desk.shell.adjust.modal()
+            && desk.shell.action_dialog.is_none();
         if self.panel.visible && allowed{
             self.overlay(ctx,desk,swatches,opening);
         }
         if !desk.shell.palette || !allowed || self.settings.page!=Page::Mix{
             self.mix.end();
-            self.panel.pipette=None;
         }
+        if !desk.shell.palette || !allowed{self.panel.pipette=None;}
         self.panel.visible=desk.shell.palette;
         let down=ctx.input(|i|i.pointer.any_down());
         let began=self.panel.seed.replace(desk.seed).is_some_and(|seed|seed!=desk.seed);
@@ -251,10 +252,11 @@ impl Colors{
             desk.input.pick_background=self.background;
             if !self.panel.pin{*close=true;}
         }
-        self.panel.pipette=None;
+        let preview=self.panel.pipette.take();
         if response.dragged() || response.drag_stopped(){
             let p=response.interact_pointer_pos().or_else(||ui.input(|i|i.pointer.latest_pos()));
-            if let Some(pos)=p && !ui.clip_rect().contains(pos) && let Some(value)=desk.sample_color(pos){
+            let actual=p.or_else(||preview.map(|(p,_)|p));
+            if let Some(pos)=actual && !ui.clip_rect().contains(pos) && desk.in_canvas(pos) && let Some(value)=desk.sample_color(pos){
                 if response.drag_stopped(){self.set(desk,value);}
                 else{self.panel.pipette=Some((pos,value));}
             }

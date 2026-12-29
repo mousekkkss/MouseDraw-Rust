@@ -214,7 +214,7 @@ impl Mixer{
         let mut contact=Contact{
             pen:Pen::new(brush,tool,[r,g,b,65535],self.serial),
             last:point,
-            coat:(options.mode==Mode::Paint&&options.pigment).then(Plane::default),
+            coat:(options.mode==Mode::Paint && options.pigment && !self.surface.original.is_empty()).then(Plane::default),
         };
         contact.push(point,&mut self.surface);
         self.contact=Some(contact);
