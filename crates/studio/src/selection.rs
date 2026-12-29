@@ -14,6 +14,8 @@ mod ui;
 mod channels;
 mod paint;
 mod lab;
+mod preferences;
+pub use preferences::Preferences;
 #[cfg(test)]
 mod tests;
 
@@ -23,9 +25,12 @@ use channels::Panel;
 use ui::{Dialog,Settings};
 const MIB:usize=1<<20;
 
-#[derive(Clone)]
+#[derive(Clone,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
+#[serde(default)]
 struct Options{
-    mode:Mode,aa:bool,feather:f32,radius:f32,tolerance:f32,contiguous:bool,diagonal:bool,
+    #[serde(skip)]
+    mode:Mode,
+    aa:bool,feather:f32,radius:f32,tolerance:f32,contiguous:bool,diagonal:bool,
     all_layers:bool,paper:bool,sample:u8,gap:u8,diameter:f32,hardness:f32,opacity:f32,spacing:f32,
     angle:f32,roundness:f32,pressure:bool,magnet:f32,contrast:f32,frequency:f32,
 }
@@ -101,6 +106,7 @@ pub struct Selections{
     return_to:Option<Previous>,last_area:Option<u16>,
     hidden:bool,quick:Option<Quick>,channels:Panel,dialog:Option<Dialog>,settings:Settings,
     lab:Option<Box<lab::Workspace>>,
+    backup:Option<Box<Preferences>>,
     overlay:overlay::Overlay,job:Option<Job>,pending:VecDeque<Request>,
 }
 impl Selections{
@@ -142,7 +148,7 @@ impl Desk {
         if self.selections.lab.take().is_some(){return true;}
         if self.selection_captured(){self.selection_interrupt();return true;}
         if self.selections.path.take().is_some(){return true;}
-        if self.selections.dialog.take().is_some(){return true;}
+        if self.selections.dialog.take().is_some(){self.selections.revert_options();return true;}
         if self.selections.busy(){
             self.selections.job=None; self.selections.pending.clear();
             self.message="已取消选区处理".into();return true;
@@ -279,11 +285,14 @@ impl Desk {
         self.end_channel_edit();
         self.selections.key=key;
         self.selections.dialog=None;self.selections.path=None;self.selections.drag=None;
+        self.selections.revert_options();
         self.selections.lab=None;
         self.selections.overlay=Default::default();
         self.selections.job=None;self.selections.pending.clear();
         let open=self.selections.channels.open;
+        let colored=self.selections.channels.colored;
         self.selections.channels=Panel::default();self.selections.channels.open=open;
+        self.selections.channels.colored=colored;
     }
     pub fn tick_selection(&mut self){
         self.check_selection_project();

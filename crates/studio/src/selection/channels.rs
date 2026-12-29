@@ -6,7 +6,7 @@ pub(super) use math::{Calculator,input_ui};
 
 pub(super) struct Panel{
     pub open:bool,pub rows:Vec<Channel>,pub edit:Option<Channel>,pub bits:u8,pub visible:u8,
-    pub shown:BTreeSet<usize>,pub colored:bool,previous:Option<Previous>,
+    pub shown:BTreeSet<usize>,pub colored:bool,pub(super) previous:Option<Previous>,
     directory:Option<Arc<str>>,error:String,hist:Option<Stats>,pending:Option<Computing>,
     channel:Component,range:[u16;2],anchor:Option<u16>,hist_failed:Option<Input>,
 }

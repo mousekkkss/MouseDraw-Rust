@@ -98,68 +98,68 @@ F096	Skia	Skia · 图层样式	斜面与浮雕	CPU 已接入·待验收
 F097	Skia	Skia · 图层样式	分轴模糊	CPU 已接入·待验收
 F098	Skia	Skia · 图层样式	扩展边缘	CPU 已接入·待验收
 F099	Skia	Skia · 图层样式	收缩边缘	CPU 已接入·待验收
-F100	Ocular	Ocular · 艺术画笔	彩色铅笔	待迁移
-F101	Ocular	Ocular · 艺术画笔	剪纸	待迁移
-F102	Ocular	Ocular · 艺术画笔	干画笔	待迁移
-F103	Ocular	Ocular · 艺术画笔	壁画	待迁移
-F104	Ocular	Ocular · 艺术画笔	绘画涂抹	待迁移
-F105	Ocular	Ocular · 艺术画笔	调色刀	待迁移
-F106	Ocular	Ocular · 艺术画笔	塑料包装	待迁移
-F107	Ocular	Ocular · 艺术画笔	海报边缘	待迁移
-F108	Ocular	Ocular · 艺术画笔	粗糙蜡笔	待迁移
-F109	Ocular	Ocular · 艺术画笔	水彩	待迁移
-F110	Ocular	Ocular · 艺术画笔	底纹效果	待迁移
-F111	Ocular	Ocular · 艺术画笔	海绵	待迁移
-F112	Ocular	Ocular · 风格化	油画	待迁移
-F113	Ocular	Ocular · 风格化	磨砂玻璃	待迁移
-F114	Ocular	Ocular · 风格化	胶片颗粒	待迁移
-F115	Ocular	Ocular · 风格化	浮雕边缘	待迁移
-F116	Ocular	Ocular · 风格化	桑原平滑	待迁移
-F117	Ocular	Ocular · 风格化	人像辉光	待迁移
-F118	Ocular	Ocular · 风格化	玻璃砖	待迁移
-F119	Ocular	Ocular · 风格化	大理石纹	待迁移
-F120	Ocular	Ocular · 风格化	风	待迁移
-F121	Ocular	Ocular · 风格化	凸出	待迁移
-F122	Ocular	Ocular · 风格化	块状像素	待迁移
-F123	Ocular	Ocular · 风格化	点彩	待迁移
-F124	Ocular	Ocular · 风格化	彩色印刷网点	待迁移
-F125	Ocular	Ocular · 风格化	碎片	待迁移
-F126	Ocular	Ocular · 风格化	晶格化	待迁移
-F127	Ocular	Ocular · 几何扭曲	挤压变形	待迁移
-F128	Ocular	Ocular · 几何扭曲	漩涡扭曲	待迁移
-F129	Ocular	Ocular · 几何扭曲	涟漪	待迁移
-F130	Ocular	Ocular · 几何扭曲	球面化	待迁移
-F131	Ocular	Ocular · 几何扭曲	极坐标	待迁移
-F132	Ocular	Ocular · 几何扭曲	多重波浪	待迁移
-F133	Ocular	Ocular · 几何扭曲	万花筒	待迁移
-F134	Ocular	Ocular · 轮廓检测	Prewitt 边缘	待迁移
-F135	Ocular	Ocular · 轮廓检测	Roberts 交叉边缘	待迁移
-F136	Ocular	Ocular · 轮廓检测	拉普拉斯边缘	待迁移
-F137	Ocular	Ocular · 轮廓检测	Canny 边缘	待迁移
-F138	Ocular	Ocular · 轮廓检测	Sobel 边缘	待迁移
-F139	Ocular	Ocular · 轮廓检测	梯度边缘	待迁移
-F140	Ocular	Ocular · 轮廓检测	自动阈值	待迁移
-F141	Ocular	Ocular · 模糊与修复	方框柔化	待迁移
-F142	Ocular	Ocular · 模糊与修复	高斯柔化	待迁移
-F143	Ocular	Ocular · 模糊与修复	指数模糊	待迁移
-F144	Ocular	Ocular · 模糊与修复	运动轨迹	待迁移
-F145	Ocular	Ocular · 模糊与修复	径向模糊	待迁移
-F146	Ocular	Ocular · 模糊与修复	缩放模糊	待迁移
-F147	Ocular	Ocular · 模糊与修复	均值模糊	待迁移
-F148	Ocular	Ocular · 模糊与修复	中值平滑	待迁移
-F149	Ocular	Ocular · 模糊与修复	表面平滑	待迁移
-F150	Ocular	Ocular · 模糊与修复	双边滤波	待迁移
-F151	Ocular	Ocular · 模糊与修复	保边平滑 BEEPS	待迁移
-F152	Ocular	Ocular · 模糊与修复	反锐化蒙版	待迁移
-F153	Ocular	Ocular · 模糊与修复	细节锐化	待迁移
-F154	Ocular	Ocular · 模糊与修复	肤质平滑	待迁移
-F155	Ocular	Ocular · 模糊与修复	去斑	待迁移
-F156	Ocular	Ocular · 模糊与修复	形态腐蚀	待迁移
-F157	Ocular	Ocular · 模糊与修复	形态膨胀	待迁移
-F158	Ocular	Ocular · 模糊与修复	最小邻域值	待迁移
-F159	Ocular	Ocular · 模糊与修复	最大邻域值	待迁移
-F160	Ocular	Ocular · 模糊与修复	高通滤波	待迁移
-F161	Ocular	Ocular · 模糊与修复	骨架提取	待迁移
+F100	Ocular	Ocular · 艺术画笔	彩色铅笔	CPU 已接入·待验收
+F101	Ocular	Ocular · 艺术画笔	剪纸	CPU 已接入·待验收
+F102	Ocular	Ocular · 艺术画笔	干画笔	CPU 已接入·待验收
+F103	Ocular	Ocular · 艺术画笔	壁画	CPU 已接入·待验收
+F104	Ocular	Ocular · 艺术画笔	绘画涂抹	CPU 已接入·待验收
+F105	Ocular	Ocular · 艺术画笔	调色刀	CPU 已接入·待验收
+F106	Ocular	Ocular · 艺术画笔	塑料包装	CPU 已接入·待验收
+F107	Ocular	Ocular · 艺术画笔	海报边缘	CPU 已接入·待验收
+F108	Ocular	Ocular · 艺术画笔	粗糙蜡笔	CPU 已接入·待验收
+F109	Ocular	Ocular · 艺术画笔	水彩	CPU 已接入·待验收
+F110	Ocular	Ocular · 艺术画笔	底纹效果	CPU 已接入·待验收
+F111	Ocular	Ocular · 艺术画笔	海绵	CPU 已接入·待验收
+F112	Ocular	Ocular · 风格化	油画	CPU 已接入·待验收
+F113	Ocular	Ocular · 风格化	磨砂玻璃	CPU 已接入·待验收
+F114	Ocular	Ocular · 风格化	胶片颗粒	CPU 已接入·待验收
+F115	Ocular	Ocular · 风格化	浮雕边缘	CPU 已接入·待验收
+F116	Ocular	Ocular · 风格化	桑原平滑	CPU 已接入·待验收
+F117	Ocular	Ocular · 风格化	人像辉光	CPU 已接入·待验收
+F118	Ocular	Ocular · 风格化	玻璃砖	CPU 已接入·待验收
+F119	Ocular	Ocular · 风格化	大理石纹	CPU 已接入·待验收
+F120	Ocular	Ocular · 风格化	风	CPU 已接入·待验收
+F121	Ocular	Ocular · 风格化	凸出	CPU 已接入·待验收
+F122	Ocular	Ocular · 风格化	块状像素	CPU 已接入·待验收
+F123	Ocular	Ocular · 风格化	点彩	CPU 已接入·待验收
+F124	Ocular	Ocular · 风格化	彩色印刷网点	CPU 已接入·待验收
+F125	Ocular	Ocular · 风格化	碎片	CPU 已接入·待验收
+F126	Ocular	Ocular · 风格化	晶格化	CPU 已接入·待验收
+F127	Ocular	Ocular · 几何扭曲	挤压变形	CPU 已接入·待验收
+F128	Ocular	Ocular · 几何扭曲	漩涡扭曲	CPU 已接入·待验收
+F129	Ocular	Ocular · 几何扭曲	涟漪	CPU 已接入·待验收
+F130	Ocular	Ocular · 几何扭曲	球面化	CPU 已接入·待验收
+F131	Ocular	Ocular · 几何扭曲	极坐标	CPU 已接入·待验收
+F132	Ocular	Ocular · 几何扭曲	多重波浪	CPU 已接入·待验收
+F133	Ocular	Ocular · 几何扭曲	万花筒	CPU 已接入·待验收
+F134	Ocular	Ocular · 轮廓检测	Prewitt 边缘	CPU 已接入·待验收
+F135	Ocular	Ocular · 轮廓检测	Roberts 交叉边缘	CPU 已接入·待验收
+F136	Ocular	Ocular · 轮廓检测	拉普拉斯边缘	CPU 已接入·待验收
+F137	Ocular	Ocular · 轮廓检测	Canny 边缘	CPU 已接入·待验收
+F138	Ocular	Ocular · 轮廓检测	Sobel 边缘	CPU 已接入·待验收
+F139	Ocular	Ocular · 轮廓检测	梯度边缘	CPU 已接入·待验收
+F140	Ocular	Ocular · 轮廓检测	自动阈值	CPU 已接入·待验收
+F141	Ocular	Ocular · 模糊与修复	方框柔化	CPU 已接入·待验收
+F142	Ocular	Ocular · 模糊与修复	高斯柔化	CPU 已接入·待验收
+F143	Ocular	Ocular · 模糊与修复	指数模糊	CPU 已接入·待验收
+F144	Ocular	Ocular · 模糊与修复	运动轨迹	CPU 已接入·待验收
+F145	Ocular	Ocular · 模糊与修复	径向模糊	CPU 已接入·待验收
+F146	Ocular	Ocular · 模糊与修复	缩放模糊	CPU 已接入·待验收
+F147	Ocular	Ocular · 模糊与修复	均值模糊	CPU 已接入·待验收
+F148	Ocular	Ocular · 模糊与修复	中值平滑	CPU 已接入·待验收
+F149	Ocular	Ocular · 模糊与修复	表面平滑	CPU 已接入·待验收
+F150	Ocular	Ocular · 模糊与修复	双边滤波	CPU 已接入·待验收
+F151	Ocular	Ocular · 模糊与修复	保边平滑 BEEPS	CPU 已接入·待验收
+F152	Ocular	Ocular · 模糊与修复	反锐化蒙版	CPU 已接入·待验收
+F153	Ocular	Ocular · 模糊与修复	细节锐化	CPU 已接入·待验收
+F154	Ocular	Ocular · 模糊与修复	肤质平滑	CPU 已接入·待验收
+F155	Ocular	Ocular · 模糊与修复	去斑	CPU 已接入·待验收
+F156	Ocular	Ocular · 模糊与修复	形态腐蚀	CPU 已接入·待验收
+F157	Ocular	Ocular · 模糊与修复	形态膨胀	CPU 已接入·待验收
+F158	Ocular	Ocular · 模糊与修复	最小邻域值	CPU 已接入·待验收
+F159	Ocular	Ocular · 模糊与修复	最大邻域值	CPU 已接入·待验收
+F160	Ocular	Ocular · 模糊与修复	高通滤波	CPU 已接入·待验收
+F161	Ocular	Ocular · 模糊与修复	骨架提取	CPU 已接入·待验收
 F162	Ocular	Ocular · 色彩调校	RGB 增益	待迁移
 F163	Ocular	Ocular · 色彩调校	HSL 调节	待迁移
 F164	Ocular	Ocular · 色彩调校	平均亮度阈值	待迁移

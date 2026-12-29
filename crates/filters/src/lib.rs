@@ -61,7 +61,7 @@ impl Job{
         if self.output.new_layer(){
             if d.layers.len()>=MAX_LAYERS{return Err("图层数量达到上限".into())}
         }else{
-            if self.visible||!d.editable(l.id)||!self.target_mask&&(l.lock_pixels||l.group||effect::adjustment(l)){
+            if self.visible||!d.editable(l.id)||!self.target_mask&&(l.lock_pixels||l.group||effect::adjustment(l)||effect::text(l)){
                 return Err(LOCKED.into())
             }
             if !self.target_mask&&self.output==Output::Replace&&effect::protected(l){
@@ -89,7 +89,12 @@ impl Job{
             if let Op::Filter(r)=&step.op&&r.code>=18{
                 spatial=true;
                 count=spatial::extra_pages(r,count,pages,scale);
-                if matches!(r.code,18|19|24|26|31|38|39|63|64|66..=68|90..=99){
+                if matches!(r.code,136|137|150|151|161){
+                    let stride=match r.code{136=>4,137=>9,150|151=>24,_=>1};
+                    let line=if matches!(r.code,150|151){u64::from(size[0].max(size[1]))*48}else{0};
+                    scratch=scratch.max((count+1)*u64::from(EDGE).pow(2)*stride+line+pages*8);
+                }
+                if matches!(r.code,18|19|24|26|31|38|39|63|64|66..=68|90..=111|113|117|141..=143|147|152|160){
                     let area=u64::from(size[0].min(1300))*u64::from(size[1].min(1300));
                     scratch=scratch.max(area*16+2*1024*1024);
                 }

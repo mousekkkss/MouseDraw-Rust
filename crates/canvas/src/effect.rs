@@ -8,6 +8,7 @@ use crate::{Color,Blend,blend_at,interpolate};
 pub const STACK:&str = "mousedraw.fx.stack.v1";
 pub const SOURCE_EDIT:&str = "mousedraw.fx.source-edit.v1";
 pub const ADJUSTMENT:&str = "mousedraw.adjustment.v1";
+pub const TEXT:&str="mousedraw.text.v1";
 pub const OLD_ROW:&str="mds1.row";
 const PREFIX:&str="mousedraw.fx.v1.";
 
@@ -22,16 +23,26 @@ struct Memo{
     old:bool,
     has_stack:bool,
     adjustment:bool,
+    text:bool,
     program:Option<Arc<Program>>,
 }
 thread_local!{
     static CACHE:RefCell<VecDeque<Memo>>=const{RefCell::new(VecDeque::new())};
 }
+fn valid_legacy_text(t:&serde_json::Value)->bool{
+    t["font"].is_string()&&t["value"].is_string()&&["x","y","size","spacing","stroke"]
+        .iter().all(|&k|t[k].as_f64().is_some_and(f64::is_finite))
+}
 fn parse(data:&Arc<str>,old:bool)->Memo{
-    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,program:None};
+    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,text:false,program:None};
     if data.len()>8<<20{
         result.has_stack=old&&data.contains("filterBase");
         result.adjustment=!old||data.contains("adjustment");
+        if old{
+            #[derive(serde::Deserialize)]
+            struct TextRow{text:serde_json::Value}
+            result.text=serde_json::from_str::<TextRow>(data).is_ok_and(|r|valid_legacy_text(&r.text));
+        }
         return result
     }
     let model=if old{
@@ -39,6 +50,7 @@ fn parse(data:&Arc<str>,old:bool)->Memo{
             result.has_stack=data.contains("filterBase");result.adjustment=data.contains("adjustment");
             return result
         };
+        result.text=valid_legacy_text(&v["text"]);
         result.has_stack=!v["filterBase"].is_null();
         result.adjustment=!v["adjustment"].is_null();
         if !result.adjustment{return result}
@@ -98,8 +110,11 @@ pub fn adjustment(l:&Layer)->bool { l.metadata.contains_key(ADJUSTMENT)||has_leg
 pub fn editing(l:&Layer)->bool {
     l.metadata.contains_key(STACK)&&l.metadata.get(SOURCE_EDIT).is_some_and(|s|s.as_ref()=="true")
 }
+pub fn text(l:&Layer)->bool{
+    l.metadata.contains_key(TEXT)||l.metadata.get(OLD_ROW).is_some_and(|v|cached(v,true).text)
+}
 pub fn protected(l:&Layer)->bool {
-    adjustment(l)||(has_stack(l)&&!editing(l))
+    text(l)||adjustment(l)||(has_stack(l)&&!editing(l))
 }
 
 pub fn duplicate(d:&mut Document,old:LayerId,new:LayerId)->Result<(),String>{
@@ -127,6 +142,21 @@ pub fn prune(d:&mut Document){
 mod tests {
     use super::*;
     use crate::{Depth,Tiles};
+    #[test]
+    fn only_valid_legacy_type_layers_block_direct_paint(){
+        let mut d=Document::new(32,32,Depth::Sixteen).unwrap();
+        let l=d.active_mut();
+        for raw in [r#"{"text":null}"#,r#"{"text":"caption"}"#,r#"{"text":{"value":"abc"}}"#,r#"{"name":"text"}"#]{
+            l.metadata.insert(OLD_ROW.into(),raw.into());
+            assert!(!protected(l))
+        }
+        l.metadata.insert(OLD_ROW.into(),r#"{"text":{"value":"abc","font":"sans","x":0,"y":8,"size":12,"stroke":0,"spacing":0}}"#.into());
+        assert!(text(l)&&protected(l));
+        l.metadata.remove(OLD_ROW);
+        assert!(!protected(l));
+        l.metadata.insert(TEXT.into(),"{}".into());
+        assert!(protected(l))
+    }
     #[test]
     fn auxiliary_pages_share_on_copy_but_do_not_dangle_on_removal(){
         let mut d=Document::new(128,128,Depth::Sixteen).unwrap();

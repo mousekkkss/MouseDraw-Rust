@@ -10,17 +10,22 @@ pub(super) struct Settings{
     amount:f32,corner:Corner,keep:bool,transform:Transform,link:bool,
     input:Input,previous:bool,save:Destination,name:String,mode:Mode,calculator:channels::Calculator,
     pub quick_color:[u8;3],pub quick_opacity:f32,pub quick_selected:bool,
-    launch:Vec<u16>,enabled:bool,below:bool,compact:bool,
+    pub(super) launch:Vec<u16>,pub(super) enabled:bool,pub(super) below:bool,pub(super) compact:bool,
+    pub(super) follow:bool,pub(super) looks:std::collections::BTreeMap<u16,preferences::Look>,
 }
-const ACTIONS:&[(u16,&str)]=&[(177,"取消选择"),(179,"反向"),(198,"扩展"),(199,"收缩"),(200,"羽化"),(203,"变换"),
+pub(super) const ACTIONS:&[(u16,&str)]=&[(177,"取消选择"),(179,"反向"),(198,"扩展"),(199,"收缩"),(200,"羽化"),(203,"变换选区"),
     (204,"快速蒙版"),(207,"存储选区"),(172,"转选区图层"),(190,"不透明像素"),(196,"边界"),(197,"平滑"),
-    (201,"扩大选取"),(202,"选取相似"),(206,"载入"),(354,"通道"),(335,"选择笔"),(336,"擦除选区"),(338,"移动")];
+    (201,"扩大选取"),(202,"选取相似"),(206,"载入"),(354,"通道"),(335,"选择笔"),(336,"擦除选区"),(338,"移动"),
+    (29,"剪切"),(30,"复制"),(31,"合并复制"),(34,"贴入选区"),(35,"贴在选区外"),(36,"清除像素"),(37,"删除选区外"),
+    (38,"填前景色"),(39,"填背景色"),(42,"填充"),(43,"描边"),(110,"新建图层"),(113,"拷贝为图层"),(114,"剪切为图层"),
+    (129,"图层蒙版"),(184,"色彩范围"),(185,"焦点区域"),(186,"主体"),(187,"天空"),(188,"对象"),(189,"选择并遮住"),
+    (192,"载入亮度"),(193,"载入红色"),(194,"载入绿色"),(195,"载入蓝色"),(273,"魔棒"),(333,"快速选择"),(334,"对象选择")];
 impl Default for Settings{
     fn default()->Self{Self{
         amount:2.,corner:Corner::Sharp,keep:false,transform:Default::default(),link:true,
         input:Input::default(),previous:false,save:Destination::New,name:String::new(),mode:Mode::Replace,calculator:Default::default(),
         quick_color:[255,0,0],quick_opacity:0.5,quick_selected:false,
-        launch:vec![177,179,198,199,200,203,204,207],enabled:true,below:true,compact:true,
+        launch:vec![30,113,203,42,198,199,179,177],enabled:true,below:true,compact:false,follow:true,looks:Default::default(),
     }}
 }
 pub(super) fn tool_name(id:u16)->&'static str{
@@ -29,6 +34,44 @@ pub(super) fn tool_name(id:u16)->&'static str{
         331=>"多边形套索",332=>"磁性套索",333=>"快速选择",334=>"对象选择",335=>"选择笔",336=>"擦除选区",
         337=>"收缩选择",338=>"移动选区",_=>"选区",
     }
+}
+fn action_icon(id:u16,style:u8)->Icon{
+    match style{
+        1=>Icon::CircleDashed,2=>Icon::Copy,3=>Icon::Brush,4=>Icon::Eraser,5=>Icon::Layers,
+        6=>Icon::Plus,7=>Icon::Minus,8=>Icon::Crosshair,9=>Icon::Pipette,10=>Icon::Sun,11=>Icon::Moon,12=>Icon::Scan,
+        _=>match id{
+            30|31=>Icon::Copy,34|35|113|114=>Icon::CopyPlus,109|110|129|172=>Icon::Layers,
+            36|37|336=>Icon::Eraser,38..=43|335=>Icon::Brush,177=>Icon::X,179=>Icon::ArrowLeftRight,
+            198=>Icon::Plus,199=>Icon::Minus,203=>Icon::Maximize,207=>Icon::Save,
+            184=>Icon::Pipette,185..=189|204|334=>Icon::Scan,354=>Icon::SlidersHorizontal,
+            190|338=>Icon::Crosshair,_=>Icon::CircleDashed
+        },
+    }
+}
+fn action_label(s:&Settings,id:u16)->&str{
+    if let Some(look)=s.looks.get(&id)&&!look.label.trim().is_empty(){return look.label.trim();}
+    ACTIONS.iter().find(|(code,_)|*code==id).map_or("",|(_,title)|*title)
+}
+fn action_cell(ui:&mut Ui,s:&Settings,id:u16,height:f32)->egui::Response{
+    let label=action_label(s,id);
+    let c=widgets::color(ui);
+    let look=s.looks.get(&id);
+    let side=height-8.;
+    let width=if s.compact{side+2.}else{side+13.*label.chars().count().min(6) as f32+3.};
+    let (rect,response)=ui.allocate_exact_size(vec2(width,side),Sense::click());
+    let mut ink=c.text;
+    if let Some([r,g,b])=look.and_then(|l|l.fill){
+        ui.painter().rect_filled(rect,4.,C::from_rgb(r,g,b));
+        ink=if 3*r as u32+6*g as u32+b as u32>=1510{C::BLACK}else{C::WHITE};
+    }
+    if response.hovered(){ui.painter().rect_filled(rect,4.,c.accent.gamma_multiply(0.2));}
+    let icon=Rect::from_min_size(rect.min,Vec2::splat(side));
+    crate::dock::chrome::glyph(ui,icon,action_icon(id,look.map_or(0,|l|l.symbol)),16.,ink);
+    if !s.compact{
+        let text: String=label.chars().take(6).collect();
+        ui.painter_at(rect).text(pos2(icon.right(),rect.center().y),egui::Align2::LEFT_CENTER,text,FontId::proportional(12.),ink);
+    }
+    response.on_hover_text(label)
 }
 pub(super) fn modes(ui:&mut Ui,value:&mut Mode,side:f32){
     let c=widgets::color(ui);
@@ -95,6 +138,7 @@ impl Desk{
         if self.selections.lab.is_some(){self.lab_window(ctx);return;}
         if !self.focus{self.channels_window(ctx);}
         if let Some(dialog)=self.selections.dialog.take(){
+            if matches!(dialog,Dialog::Options|Dialog::Launcher|Dialog::Quick){self.selections.backup_options();}
             self.selection_dialog_ui(ctx,dialog);
             return;
         }
@@ -182,8 +226,11 @@ impl Desk{
         let view=self.view.rect;
         if !view.is_positive(){return;}
         let height=if self.android{44.}else{35.};
-        let width=(s.launch.len() as f32*if s.compact{38.}else{62.}+49.).min((view.width()-16.).max(68.));
-        let anchor=self.selections.overlay.bounds().map(|[a,b,c,d]|{
+        let width=s.launch.iter().enumerate().map(|(i,&id)|{
+            if i!=0&&s.looks.get(&id).is_some_and(|l|l.group){22.}
+            else if s.compact{height-4.}else{height-3.+13.*action_label(s,id).chars().count().min(6) as f32}
+        }).sum::<f32>().mul_add(1.,height+15.).min((view.width()-16.).max(68.));
+        let anchor=self.selections.overlay.bounds().filter(|_|s.follow).map(|[a,b,c,d]|{
             let corners=self.view.corners(pos2(a as f32,b as f32),pos2(c as f32,d as f32));
             Rect::from_points(&corners).intersect(view)
         }).filter(|r|r.is_positive()).unwrap_or(view);
@@ -198,11 +245,24 @@ impl Desk{
                     ui.set_width(width-8.);
                     egui::ScrollArea::horizontal().id_salt("selection-strip").max_width(width-8.).show(ui,|ui|ui.horizontal(|ui|{
                         ui.spacing_mut().item_spacing.x=2.;
-                        for id in &s.launch{
-                            let Some(&(_,title))=ACTIONS.iter().find(|(code,_)|code==id)else{continue;};
-                            if !self.supports_command(*id){continue;}
-                            let label=if s.compact{match id{177=>"取消",204=>"蒙版",207=>"存储",172=>"图层",203=>"变换",_=>title}}else{title};
-                            if ui.add_sized([32.,height-9.],egui::Button::new(label).frame(false)).on_hover_text(title).clicked(){command=Some(*id);}
+                        let mut i=0;
+                        while i<s.launch.len(){
+                            let id=s.launch[i];i+=1;
+                            if !self.supports_command(id){continue;}
+                            if action_cell(ui,s,id,height).clicked(){command=Some(id);}
+                            let start=i;
+                            while i<s.launch.len()&&s.looks.get(&s.launch[i]).is_some_and(|v|v.group)
+                                && !s.looks.get(&s.launch[i-1]).is_some_and(|v|v.divider){i+=1;}
+                            if i!=start{
+                                ui.push_id(id,|ui|ui.menu_button("▾",|ui|{
+                                    for &entry in &s.launch[start..i]{
+                                        if self.supports_command(entry)&&ui.button(action_label(s,entry)).clicked(){
+                                            command=Some(entry);ui.close_menu();
+                                        }
+                                    }
+                                }));
+                            }
+                            if s.looks.get(&s.launch[i-1]).is_some_and(|l|l.divider){widgets::sep(ui,height-12.);}
                         }
                         if widgets::icon(ui,Icon::Ellipsis,"自定义选区启动器",false,height-8.).clicked(){command=Some(208);}
                     }));

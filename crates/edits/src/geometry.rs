@@ -5,6 +5,7 @@ use mousedraw_canvas::{MAX_SIDE,tiles};
 use serde::{Serialize,Deserialize};
 use std::collections::BTreeMap;
 mod scale;
+pub(crate) use scale::Accumulator;
 pub use scale::{Kernel,resize};
 #[cfg(test)]mod tests;
 

@@ -65,6 +65,18 @@ impl Shape{
 }
 pub(super) fn smooth(src:Input<'_>,radii:[f64;2],uniform:bool,clamp:bool,ctx:&Context)->Result<Tiles,String>{
     let kernel=radii.map(|x|Shape::make(x.clamp(0.,128.),uniform));
+    convolve(src,kernel,clamp,ctx)
+}
+/// The Ocular exponential operator uses an explicitly truncated Gaussian
+/// with sigma equal to half the support, including the outer fractional tap.
+pub(super) fn truncated(src:Input<'_>,radius:f64,ctx:&Context)->Result<Tiles,String>{
+    let mut taps:Vec<_>=(0..=radius.ceil() as usize).map(|i|(-2.*(i as f64/radius).powi(2)).exp()).collect();
+    let norm=2.*taps.iter().sum::<f64>()-1.;
+    for a in &mut taps{*a/=norm}
+    let shape=Shape::Weighted(taps);
+    convolve(src,[shape.clone(),shape],true,ctx)
+}
+fn convolve(src:Input<'_>,kernel:[Shape;2],clamp:bool,ctx:&Context)->Result<Tiles,String>{
     let halo=kernel.each_ref().map(Shape::halo);
     if halo==[0;2]{return Ok(src.tex.clone())}
     // Process at most 4x4 output pages at a time. The outer samples always

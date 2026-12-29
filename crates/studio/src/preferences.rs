@@ -18,6 +18,8 @@ use std::{
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
+    selection:crate::selection::Preferences,
+    #[serde(default)]
     shell: Option<crate::shell::Options>,
     #[serde(default)]
     dock: Option<crate::dock::Layout>,
@@ -118,6 +120,7 @@ impl Preferences {
 impl Desk {
     pub fn restore_preferences(&mut self) {
         if let Some(state) = &self.preferences.last {
+            self.selections.restore_preferences(state.selection.clone());
             if let Some(layout) = &state.dock {
                 self.dock.layout = layout.clone().validated();
             }
@@ -179,8 +182,10 @@ impl Desk {
         {
             return;
         }
+        let (tool,color,background)=self.selections.underlying_tool().unwrap_or((self.tool,self.color,self.background));
         let same = prefs.last.as_ref().is_some_and(|s| {
             s.controls == self.controls
+                && self.selections.matches_preferences(&s.selection)
                 && s.dock.as_ref() == Some(&self.dock.layout)
                 && s.shell.as_ref() == Some(&self.shell.options)
                 && s.budget.as_ref() == Some(&self.resources.limits)
@@ -192,9 +197,9 @@ impl Desk {
                 })
                 && s.prediction == self.prediction
                 && s.finger_paint == self.finger_paint
-                && s.color == self.color
-                && s.background == self.background
-                && s.tool == self.tool
+                && s.color == color
+                && s.background == background
+                && s.tool == tool
                 && s.panel == self.panel
                 && self.grid == s.grid
                 && self.rulers == s.rulers
@@ -213,6 +218,7 @@ impl Desk {
             self.catalogue.remember(t, &self.brushes[slot(t)]);
         }
         let next = State {
+            selection:self.selections.preferences(),
             shell: Some(self.shell.options.clone()),
             dock: Some(self.dock.layout.clone()),
             project: Some(ProjectPreferences {
@@ -226,9 +232,9 @@ impl Desk {
             controls: self.controls,
             prediction: self.prediction,
             finger_paint: self.finger_paint,
-            tool: self.tool,
-            color: self.color,
-            background: self.background,
+            tool,
+            color,
+            background,
             panel: self.panel,
             grid: self.grid,
             rulers: self.rulers,
@@ -259,6 +265,22 @@ impl Drop for Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temporary_quick_mask_colors_are_not_saved_as_paint_preferences(){
+        let dir=tempfile::tempdir().unwrap();
+        {
+            let mut d=Desk::new(dir.path().into(),false,None);
+            d.gallery.open=false;
+            d.color=[40,173,211];d.background=[204,180,7];d.tool=Tool::Smudge;
+            assert!(d.run_command(204));
+            assert_eq!(d.color,[0;3]);
+            d.save_preferences(true);
+        }
+        let reopened=Desk::new(dir.path().into(),false,None);
+        assert_eq!(reopened.color,[40,173,211]);
+        assert_eq!(reopened.background,[204,180,7]);
+        assert_eq!(reopened.tool,Tool::Smudge);
+    }
     #[test]
     fn persisted_independent_eraser_and_pen_pressure() {
         let dir = tempfile::tempdir().unwrap();

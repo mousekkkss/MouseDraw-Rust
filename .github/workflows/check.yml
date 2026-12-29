@@ -57,13 +57,16 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: python3 tools/check_scope.py
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: cargo_cache
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target/debug
-          key: linux-1.96-dev-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: linux-1.96-dev-
+          key: linux-1.96-deps-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            linux-1.96-deps-
+            linux-1.96-dev-
       - name: Resolve workspace
         run: |
           mkdir -m 700 "$XDG_RUNTIME_DIR"
@@ -161,3 +164,14 @@ jobs:
             export-portrait.png
           if-no-files-found: ignore
           retention-days: 1
+      - name: Keep only reusable dependencies in the Linux build cache
+        if: steps.cargo_cache.outputs.cache-hit != 'true'
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          manifest = json.loads(subprocess.check_output([
+              "cargo","metadata","--locked","--no-deps","--format-version=1"
+          ]))
+          selectors = [v for pkg in manifest["packages"] for v in ["-p",pkg["name"]]]
+          subprocess.run(["cargo","clean",*selectors],check=True)
+          PY

@@ -42,6 +42,7 @@ fn launcher(ui:&mut Ui,s:&mut Settings){
     ui.horizontal_wrapped(|ui|{
         ui.checkbox(&mut s.enabled,"显示启动器");
         ui.checkbox(&mut s.compact,"紧凑");
+        ui.checkbox(&mut s.follow,"跟随选区");
         ui.checkbox(&mut s.below,"优先放在选区下方");
     });
     ui.separator();
@@ -53,6 +54,21 @@ fn launcher(ui:&mut Ui,s:&mut Settings){
             if widgets::icon(ui,Icon::ArrowUp,"上移",false,24.).clicked()&&i>0{move_item=Some((i,Some(i-1)));}
             if widgets::icon(ui,Icon::ArrowDown,"下移",false,24.).clicked()&&i+1<s.launch.len(){move_item=Some((i,Some(i+1)));}
             ui.label(label);
+            ui.menu_button("外观",|ui|{
+                let look=s.looks.entry(*id).or_default();
+                ui.add(egui::TextEdit::singleline(&mut look.label).char_limit(32).hint_text(label).desired_width(148.));
+                ui.horizontal_wrapped(|ui|{
+                    for n in 0..=12{
+                        if widgets::icon(ui,action_icon(*id,n),if n==0{"默认图标"}else{"更换图标"},look.symbol==n,24.).clicked(){look.symbol=n;}
+                    }
+                });
+                if i>0{ui.checkbox(&mut look.group,"与上一项成组");}
+                ui.checkbox(&mut look.divider,"在后面添加分隔线");
+                let mut tint=look.fill.is_some();
+                if ui.checkbox(&mut tint,"自定义背景").changed(){look.fill=tint.then_some([82,58,68]);}
+                if let Some(color)=&mut look.fill{ui.color_edit_button_srgb(color);}
+                if ui.button("清除样式").clicked(){*look=Default::default();}
+            });
             if widgets::icon(ui,Icon::Minus,"移除",false,24.).clicked(){move_item=Some((i,None));}
         }));
     }
@@ -63,7 +79,10 @@ fn launcher(ui:&mut Ui,s:&mut Settings){
             if !s.launch.contains(&code)&&ui.button(format!("＋{label}")).clicked(){s.launch.push(code);}
         }
     });
-    if ui.button("恢复默认").clicked(){s.launch=Settings::default().launch;}
+    if ui.button("恢复默认").clicked(){
+        let defaults=Settings::default();
+        s.launch=defaults.launch;s.looks.clear();s.enabled=true;s.follow=true;s.below=true;s.compact=defaults.compact;
+    }
 }
 fn options(ui:&mut Ui,o:&mut Options){
     ui.horizontal_wrapped(|ui|{
@@ -210,8 +229,11 @@ impl Desk{
         if response.should_close(){answer=Some(false);}
         else if !ctx.wants_keyboard_input()&&ctx.input(|i|i.key_pressed(egui::Key::Enter)){answer=Some(true);}
         match answer{
-            Some(false)=>{}
-            Some(true)=>if let Err(e)=self.confirm_dialog(dialog){self.message=e;},
+            Some(false)=>self.selections.revert_options(),
+            Some(true)=>{
+                self.selections.backup=None;
+                if let Err(e)=self.confirm_dialog(dialog){self.message=e;}
+            }
             None=>self.selections.dialog=Some(dialog),
         }
     }
