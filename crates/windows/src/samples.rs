@@ -26,6 +26,27 @@ pub fn message_us(now_us: u64, now_ms: u32, message_ms: u32) -> u64 {
     now_us.saturating_sub(age_ms.max(0) as u64 * 1000)
 }
 
+/// Synchronize the coarse Windows message clock to QPC without injecting
+/// event-loop dispatch jitter into every speed/pressure sample. Re-anchor
+/// for clock discontinuities or a long idle interval, including sleep.
+#[derive(Default)]
+pub struct TickAnchor(Option<(u64, u32)>);
+
+impl TickAnchor {
+    pub fn align(&mut self, qpc_us: u64, tick_ms: u32) -> u64 {
+        let mut aligned = qpc_us;
+        if let Some((base_us, base_ms)) = self.0 {
+            let elapsed = tick_ms.wrapping_sub(base_ms);
+            let estimate = base_us.saturating_add(u64::from(elapsed) * 1000);
+            if elapsed < 60_000 && estimate.abs_diff(qpc_us) <= 20_000 {
+                aligned = estimate.min(qpc_us);
+            }
+        }
+        self.0 = Some((aligned, tick_ms));
+        aligned
+    }
+}
+
 /// Each tilt angle is measured against the upright pen in its own plane.
 /// The ray projected onto a y-down canvas determines brush orientation.
 pub fn azimuth(tilt_x: f32, tilt_y: f32) -> f32 {
@@ -72,5 +93,16 @@ mod tests {
         assert!((azimuth(0.3, 0.3) - FRAC_PI_4).abs() < 1e-6);
         assert!((azimuth(0.0, -FRAC_PI_2) + FRAC_PI_2).abs() < 1e-6);
         assert!(azimuth(-FRAC_PI_2, 0.01) > FRAC_PI_2);
+    }
+
+    #[test]
+    fn delayed_message_dispatch_does_not_change_the_device_interval() {
+        let mut anchor = TickAnchor::default();
+        let first = anchor.align(100_000, u32::MAX - 7);
+        let second = anchor.align(120_500, 8);
+        assert_eq!(second - first, 16_000);
+        assert_eq!(anchor.align(121_500, 8), second);
+        assert_eq!(anchor.align(123_000, 16), 123_000);
+        assert_eq!(anchor.align(13_000_000, 32), 13_000_000);
     }
 }

@@ -5,6 +5,8 @@ mod desk;
 #[cfg(windows)]
 mod keys;
 #[cfg(windows)]
+mod metrics;
+#[cfg(windows)]
 mod native;
 #[cfg(any(windows, test))]
 mod samples;

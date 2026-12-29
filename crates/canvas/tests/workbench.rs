@@ -94,3 +94,18 @@ fn invisible_and_locked_group_prevent_edits_to_children() {
     .unwrap();
     assert!(!e.begin(spec));
 }
+#[test]
+fn weak_identity_invalidates_and_sparse_view_is_bounded(){
+    let mut t=mousedraw_canvas::Tiles::default();
+    for [x,y] in [[1,2],[260,23],[142,156],[777,377]]{
+        t.row_mut(x,y,1024)[0]=[11,22,33,44];
+    }
+    assert_eq!(t.window([0,0],[1,1]).count(),2);
+    assert_eq!(t.window([1,3],[0,3]).count(),0);
+    assert!(t.within(7,3));
+    assert!(!t.within(6,3));
+    let token=t.token();
+    assert!(token.matches(&t));
+    t.row_mut(1,2,1024)[0]=[0;4];
+    assert!(!token.matches(&t));
+}

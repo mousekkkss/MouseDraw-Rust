@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::ClientToScreen,
     System::{
         Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
-        SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        SystemInformation::GetTickCount64,
     },
     UI::{
         Input::{
@@ -24,10 +24,14 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::samples::{azimuth, message_us, precise_axis, signed_axis, ticks_to_us};
+use crate::samples::{TickAnchor, azimuth, message_us, precise_axis, signed_axis, ticks_to_us};
+
+mod digitizer;
+use digitizer::{Axes, Batch, PenState};
 
 pub const MOUSE_ID: u64 = 0;
 const SUBCLASS_ID: usize = 0x4d44;
+const PALM_GUARD_US: u64 = 140_000;
 
 pub fn alert(message: &str) {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
@@ -41,16 +45,6 @@ pub fn alert(message: &str) {
             title.as_ptr(),
             MB_OK | MB_ICONERROR,
         );
-    }
-}
-
-pub fn under_pressure() -> bool {
-    // SAFETY: GlobalMemoryStatusEx expects a size-prefixed output record.
-    unsafe {
-        let mut info = mem::zeroed::<MEMORYSTATUSEX>();
-        info.dwLength = mem::size_of_val(&info) as u32;
-        GlobalMemoryStatusEx(&mut info) != 0
-            && (info.dwMemoryLoad >= 90 || info.ullAvailPhys < 512 * 1024 * 1024)
     }
 }
 
@@ -78,11 +72,13 @@ struct Clock {
 }
 
 impl Clock {
-    fn capture() -> Self {
+    fn capture(anchor: &mut TickAnchor) -> Self {
+        let now = now_us();
+        // SAFETY: GetTickCount64 has no preconditions.
+        let now_ms = unsafe { GetTickCount64() } as u32;
         Self {
-            now_us: now_us(),
-            // SAFETY: GetTickCount64 has no preconditions.
-            now_ms: unsafe { GetTickCount64() } as u32,
+            now_us: anchor.align(now, now_ms),
+            now_ms,
         }
     }
 
@@ -157,6 +153,9 @@ struct Input {
     pens: Vec<POINTER_PEN_INFO>,
     fingers: Vec<POINTER_TOUCH_INFO>,
     mouse: Option<MOUSEMOVEPOINT>,
+    mouse_owner: u32,
+    pen: PenState,
+    anchor: TickAnchor,
     display_changed: bool,
 }
 
@@ -247,6 +246,7 @@ impl Input {
         if !self.contacts.is_empty() && id.is_none_or(|id| self.contacts.contains_key(&id)) {
             self.contacts.clear();
             self.mouse = None;
+            self.mouse_owner = 0;
             self.pending.push(Event::Interrupted);
         }
     }
@@ -254,25 +254,24 @@ impl Input {
     fn message(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> bool {
         let id = (w & 0xffff) as u32;
         match msg {
-            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER => {
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER | WM_POINTERLEAVE => {
                 return self.pointer(hwnd, id, msg);
-            }
-            WM_POINTERLEAVE => {
-                if !self.contacts.contains_key(&u64::from(id)) {
-                    return self.pointer(hwnd, id, msg);
-                }
             }
             WM_POINTERCAPTURECHANGED => self.interrupt(Some(u64::from(id))),
             WM_DISPLAYCHANGE => self.display_changed = true,
             WM_CAPTURECHANGED => {
                 self.interrupt(Some(MOUSE_ID));
                 self.mouse = None;
+                self.mouse_owner = 0;
             }
             WM_KILLFOCUS => {
                 // Winit sends Focus(false), which finalizes the real samples.
                 // A synthetic cancellation here would discard the whole stroke.
                 self.contacts.clear();
                 self.mouse = None;
+                self.mouse_owner = 0;
+                self.pen = PenState::default();
+                self.anchor = TickAnchor::default();
             }
             WM_CANCELMODE => self.interrupt(None),
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
@@ -295,7 +294,7 @@ impl Input {
         // opaque handles. Each output pointer is valid for its stated count.
         let mut current: POINTER_INFO = unsafe { mem::zeroed() };
         if unsafe { GetPointerInfo(id, &mut current) } == 0 {
-            if msg == WM_POINTERUP {
+            if matches!(msg, WM_POINTERUP | WM_POINTERLEAVE) {
                 self.interrupt(Some(u64::from(id)));
             }
             return false;
@@ -303,149 +302,79 @@ impl Input {
         if !matches!(current.pointerType, PT_PEN | PT_TOUCH) {
             return false;
         }
-        let mapping = Mapping::new(hwnd, &current);
-        let clock = Clock::capture();
+        if current.pointerFlags & POINTER_FLAG_CANCELED == 0
+            && (msg == WM_POINTERLEAVE
+                || (msg == WM_POINTERUPDATE
+                    && current.pointerFlags & (POINTER_FLAG_INCONTACT | POINTER_FLAG_UP) == 0))
+        {
+            // A missing lift must not leave the tool drawing after hover
+            // resumes. A real CANCELED packet is handled per contact below.
+            self.interrupt(Some(u64::from(id)));
+        }
+        let batch = Batch {
+            mapping: Mapping::new(hwnd, &current),
+            clock: Clock::capture(&mut self.anchor),
+            msg,
+        };
         let count = if msg == WM_POINTERUPDATE {
             current.historyCount.max(1)
         } else {
             1
         };
-        let pending = &mut self.pending;
-        let contacts = &mut self.contacts;
-        let mut add =
-            |info: &POINTER_INFO, source, strength: Option<u32>, barrel, tx: f32, ty: f32| {
-                let flags = info.pointerFlags;
-                let contact = flags & POINTER_FLAG_INCONTACT != 0;
-                let phase = if flags & POINTER_FLAG_CANCELED != 0 {
-                    Phase::Cancel
-                } else if msg == WM_POINTERLEAVE {
-                    Phase::Leave
-                } else if msg == WM_POINTERENTER {
-                    Phase::Hover
-                } else if flags & POINTER_FLAG_DOWN != 0 || msg == WM_POINTERDOWN {
-                    Phase::Down
-                } else if flags & POINTER_FLAG_UP != 0 || msg == WM_POINTERUP {
-                    Phase::Up
-                } else if contact {
-                    Phase::Move
-                } else {
-                    Phase::Hover
-                };
-                let (x, y) = mapping.point(info);
-                let second = barrel || flags & POINTER_FLAG_SECONDBUTTON != 0;
-                let third = flags & POINTER_FLAG_THIRDBUTTON != 0;
-                let buttons =
-                    u32::from(contact) | (u32::from(second) << 1) | (u32::from(third) << 3);
-                let p = Pointer {
-                    id: u64::from(info.pointerId),
-                    phase,
-                    source,
-                    x,
-                    y,
-                    pressure: if contact {
-                        strength.unwrap_or(1024).min(1024) as f32 / 1024.0
-                    } else {
-                        0.0
-                    },
-                    tilt_x: tx,
-                    tilt_y: ty,
-                    azimuth: azimuth(tx, ty),
-                    time_us: clock.sample(info),
-                    buttons,
-                };
-                push(pending, contacts, p);
-            };
+        let mut add = |info: &POINTER_INFO, axes| {
+            self.pen
+                .record(batch, info, axes, &mut self.pending, &mut self.contacts);
+        };
         if current.pointerType == PT_PEN {
-            let rows = &mut self.pens;
-            // Reserve storage once and reuse it across packets. Win32 history
-            // includes the current sample and returns newest first.
-            if prepare(rows, count) {
-                let mut n = count;
-                // SAFETY: the array contains at least count initialized rows.
-                let ok = unsafe {
-                    if count == 1 {
-                        GetPointerPenInfo(id, rows.as_mut_ptr())
-                    } else {
-                        GetPointerPenInfoHistory(id, &mut n, rows.as_mut_ptr())
-                    }
-                };
-                if ok != 0 && n > 0 && n <= count {
-                    for pen in rows[..n as usize].iter().rev() {
-                        let source = if pen.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER) != 0 {
-                            Source::Eraser
-                        } else {
-                            Source::Pen
-                        };
-                        let tilt = |flag, angle: i32| {
-                            if pen.penMask & flag != 0 {
-                                (angle.clamp(-90, 90) as f32).to_radians()
-                            } else {
-                                0.0
-                            }
-                        };
-                        add(
-                            &pen.pointerInfo,
-                            source,
-                            (pen.penMask & PEN_MASK_PRESSURE != 0).then_some(pen.pressure),
-                            pen.penFlags & PEN_FLAG_BARREL != 0,
-                            tilt(PEN_MASK_TILT_X, pen.tiltX),
-                            tilt(PEN_MASK_TILT_Y, pen.tiltY),
-                        );
-                    }
-                    return true;
-                }
+            let rows = history_or_current(
+                &mut self.pens,
+                count,
+                // SAFETY: the slice contains the requested number of writable
+                // records and Windows reports the number of available inputs.
+                |n, rows| unsafe { GetPointerPenInfoHistory(id, n, rows.as_mut_ptr()) != 0 },
+                // SAFETY: a valid, writable single output packet.
+                |row| unsafe { GetPointerPenInfo(id, row) != 0 },
+            );
+            if rows.is_empty() {
+                add(&current, Axes::basic(Source::Pen));
             }
-            add(&current, Source::Pen, None, false, 0.0, 0.0);
+            for pen in rows.iter().rev() {
+                add(&pen.pointerInfo, Axes::pen(pen));
+            }
         } else {
-            let rows = &mut self.fingers;
-            if prepare(rows, count) {
-                let mut n = count;
-                // SAFETY: the array contains at least count initialized rows.
-                let ok = unsafe {
-                    if count == 1 {
-                        GetPointerTouchInfo(id, rows.as_mut_ptr())
-                    } else {
-                        GetPointerTouchInfoHistory(id, &mut n, rows.as_mut_ptr())
-                    }
-                };
-                if ok != 0 && n > 0 && n <= count {
-                    for touch in rows[..n as usize].iter().rev() {
-                        add(
-                            &touch.pointerInfo,
-                            Source::Finger,
-                            (touch.touchMask & TOUCH_MASK_PRESSURE != 0).then_some(touch.pressure),
-                            false,
-                            0.0,
-                            0.0,
-                        );
-                    }
-                    return true;
-                }
+            let rows = history_or_current(
+                &mut self.fingers,
+                count,
+                // SAFETY: the slice is sized for every packet Windows may write.
+                |n, rows| unsafe { GetPointerTouchInfoHistory(id, n, rows.as_mut_ptr()) != 0 },
+                // SAFETY: a valid, writable single output packet.
+                |row| unsafe { GetPointerTouchInfo(id, row) != 0 },
+            );
+            if rows.is_empty() {
+                add(&current, Axes::basic(Source::Finger));
             }
-            add(&current, Source::Finger, None, false, 0.0, 0.0);
+            for touch in rows.iter().rev() {
+                add(&touch.pointerInfo, Axes::touch(touch));
+            }
         }
         true
     }
 
     fn mouse(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
-        let old = self.contacts.get(&MOUSE_ID).map_or(0, |p| p.buttons);
         // MK_LBUTTON, MK_RBUTTON and MK_MBUTTON are 1, 2 and 16.
         let buttons = (w as u32 & 3) | ((w as u32 & 16) >> 2);
-        if msg == WM_MOUSEMOVE && old != 0 && buttons == 0 {
+        if msg == WM_MOUSEMOVE && self.mouse_owner != 0 && buttons & self.mouse_owner == 0 {
             self.interrupt(Some(MOUSE_ID));
             return;
         }
-        let phase = match msg {
-            WM_MOUSEMOVE if old == 0 => Phase::Hover,
-            WM_MOUSEMOVE => Phase::Move,
-            _ if buttons != 0 && old == 0 => Phase::Down,
-            _ if buttons != 0 => Phase::Move,
-            _ => Phase::Up,
+        let Some(phase) = mouse_step(&mut self.mouse_owner, msg, buttons) else {
+            return;
         };
+        let buttons = if phase == Phase::Up { 0 } else { buttons };
         let x = l as i16 as i32;
         let y = (l >> 16) as i16 as i32;
         let origin = client_origin(hwnd);
-        let clock = Clock::capture();
+        let clock = Clock::capture(&mut self.anchor);
         let current = MOUSEMOVEPOINT {
             x: x.saturating_add(origin.x),
             y: y.saturating_add(origin.y),
@@ -488,7 +417,11 @@ impl Input {
                     GMMP_USE_DISPLAY_POINTS,
                 )
             };
-            if (2..=64).contains(&count) {
+            if (2..=64).contains(&count)
+                && same_point(history[0], current)
+                && !promoted(history[0].dwExtraInfo)
+                && history[0].time.wrapping_sub(history[1].time) as i32 >= 0
+            {
                 for h in between(&history[1..count as usize], prev).iter().rev() {
                     let hx = signed_axis(h.x, current.x).saturating_sub(origin.x);
                     let hy = signed_axis(h.y, current.y).saturating_sub(origin.y);
@@ -505,22 +438,79 @@ impl Input {
     }
 }
 
+// Only the button that began a stroke owns it. A second held button must
+// not continue painting past the first release, and a stray button-up
+// following capture loss must never be interpreted as a new press.
+fn mouse_step(owner: &mut u32, msg: u32, buttons: u32) -> Option<Phase> {
+    let pressed = match msg {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => 1,
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => 2,
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => 4,
+        _ => 0,
+    };
+    if *owner == 0 {
+        if pressed & buttons != 0 {
+            *owner = pressed;
+            Some(Phase::Down)
+        } else {
+            (msg == WM_MOUSEMOVE && buttons == 0).then_some(Phase::Hover)
+        }
+    } else if *owner & buttons == 0 {
+        *owner = 0;
+        Some(Phase::Up)
+    } else {
+        Some(Phase::Move)
+    }
+}
+
+fn same_point(a: MOUSEMOVEPOINT, b: MOUSEMOVEPOINT) -> bool {
+    a.time == b.time && ((a.x ^ b.x) | (a.y ^ b.y)) & 0xffff == 0
+}
+
 // A button-down need not have a corresponding entry in the movement
 // history. Never replay earlier hover points from the same millisecond.
 fn between(history: &[MOUSEMOVEPOINT], previous: MOUSEMOVEPOINT) -> &[MOUSEMOVEPOINT] {
     let mut certain = 0;
     for (i, point) in history.iter().enumerate() {
         let elapsed = point.time.wrapping_sub(previous.time) as i32;
-        if elapsed < 0 || promoted(point.dwExtraInfo) {
+        if elapsed < 0
+            || promoted(point.dwExtraInfo)
+            || (i > 0 && (history[i - 1].time.wrapping_sub(point.time) as i32) < 0)
+        {
             break;
         }
         if elapsed > 0 {
             certain = i + 1;
-        } else if (previous.x ^ point.x) & 0xffff == 0 && (previous.y ^ point.y) & 0xffff == 0 {
+        } else if same_point(previous, *point) {
             return &history[..i];
         }
     }
     &history[..certain]
+}
+
+/// History includes the current point, newest first. Windows can report a
+/// larger count than fits in the array, in which case it fills the available
+/// rows with the newest packets. Bound even a broken driver's allocation.
+/// Re-fetch the actual pen/touch metadata if the history call itself failed.
+fn history_or_current<T: Packet>(
+    rows: &mut Vec<T>,
+    count: u32,
+    history: impl FnOnce(&mut u32, &mut [T]) -> bool,
+    current: impl FnOnce(&mut T) -> bool,
+) -> &[T] {
+    let count = count.clamp(1, 16_384);
+    let mut n = count;
+    if count > 1
+        && prepare(rows, count)
+        && history(&mut n, &mut rows[..count as usize])
+        && n > 0
+    {
+        &rows[..n.min(count) as usize]
+    } else if prepare(rows, 1) && current(&mut rows[0]) {
+        &rows[..1]
+    } else {
+        &[]
+    }
 }
 
 // Only the two Win32 POD packet arrays are accepted. The Windows API writes
@@ -628,5 +618,70 @@ mod tests {
         assert!(promoted(0xff51_5780));
         assert!(!promoted(0));
         assert_eq!(between(&[point(19, 0)], point(18, u32::MAX)).len(), 1);
+    }
+
+    #[test]
+    fn mouse_history_rejects_old_promotions_and_nonchronological_tails() {
+        let mut path = [MOUSEMOVEPOINT {
+            x: 5, y: -3, time: 12, dwExtraInfo: 0,
+        }; 3];
+        let mut start = path[0];
+        start.time = 8;
+        path[1].time = 10;
+        path[2].time = 11;
+        assert_eq!(between(&path, start).len(), 2);
+        path[1].dwExtraInfo = 0xff51_5700;
+        assert_eq!(between(&path, start).len(), 1);
+        let wrapped = MOUSEMOVEPOINT { y: 65533, ..start };
+        assert!(same_point(start, wrapped));
+        assert!(!same_point(wrapped, path[0]));
+    }
+
+    #[test]
+    fn chord_does_not_paint_after_the_original_button_is_released() {
+        let mut owner = 0;
+        assert_eq!(mouse_step(&mut owner, WM_LBUTTONDOWN, 1), Some(Phase::Down));
+        assert_eq!(mouse_step(&mut owner, WM_RBUTTONDOWN, 3), Some(Phase::Move));
+        assert_eq!(mouse_step(&mut owner, WM_LBUTTONUP, 2), Some(Phase::Up));
+        assert_eq!(mouse_step(&mut owner, WM_MOUSEMOVE, 2), None);
+        assert_eq!(mouse_step(&mut owner, WM_RBUTTONUP, 0), None);
+        assert_eq!(mouse_step(&mut owner, WM_MOUSEMOVE, 0), Some(Phase::Hover));
+    }
+
+    #[test]
+    fn history_failure_retries_the_pressure_and_barrel_packet() {
+        let mut packets = Vec::<POINTER_PEN_INFO>::new();
+        let rows = history_or_current(
+            &mut packets,
+            8,
+            |_, _| false,
+            |pen| {
+                pen.penMask = PEN_MASK_PRESSURE;
+                pen.pressure = 419;
+                pen.penFlags = PEN_FLAG_BARREL;
+                true
+            },
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pressure, 419);
+        assert_eq!(rows[0].penFlags, PEN_FLAG_BARREL);
+    }
+
+    #[test]
+    fn more_history_than_announced_preserves_the_newest_complete_prefix() {
+        let mut packets = Vec::<POINTER_PEN_INFO>::new();
+        let rows = history_or_current(
+            &mut packets,
+            2,
+            |n, rows| {
+                *n = 3;
+                rows[0].pressure = 600;
+                rows[1].pressure = 420;
+                true
+            },
+            |_| panic!("current entry already included"),
+        );
+        let chronological: Vec<_> = rows.iter().rev().map(|p| p.pressure).collect();
+        assert_eq!(chronological, [420, 600]);
     }
 }

@@ -7,8 +7,8 @@
 |0 旧版与架构|已核对主要模块、注册项、历史报告，[云端检查通过](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52556056156)|[功能](migration.md) · [基线](performance.md) · [格式](formats.md) · [Android](android.md) · [设计](architecture.md)|
 |1 原生绘画原型|双端云端构建通过，真机待验|[共享核心与 Vulkan 读回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52558440384) · [Windows](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52558443189/job/162619047612) · [Android 重试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52558810399)|
 |2 专业笔迹|主路径通过云端检查，继续做手感对照|[键鼠与试笔](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52565304509) · [笔迹与 GPU](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52566076609) · [合成基准](performance.md)|
-|3 分块与调度|开发中|图层、合成、多级缓存、内存和显存压力、后台优先级|
-|4 工程|待开发|MDS、历史、恢复、增量、异步保存、工程切换|
+|3 分块与调度|主路径通过云端检查，实机内存上限待验|[16 位图层与任务调度](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568408647) · [预算与大比例缩小](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568781852) · [磁盘历史](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52569391209)|
+|4 工程|开发中|MDS 1、MDS 2、历史、恢复、增量、异步保存、工程切换|
 |5 协作|待开发|权威修订、重连、重发、冲突、同步模式、辅助计算|
 |6 工作台与库|待开发|四布局、工程库、素材库、快捷键、个性化|
 |7 专业工具|待开发|命令与滤镜台账、转换、交换、专项优化|
@@ -26,3 +26,4 @@
 - `stage-1-prototype` 跑通了 27 项 Linux 主机测试和 1 项独立软件 Vulkan 离屏读回。渲染器为 llvmpipe。另有 Windows 7 项原生用例及安装程序、便携 ZIP、EXE。Android 初次运行缺少 sdkmanager 路径，显式配置后 JNI、Java 测试、ARM64 APK 的 v2 签名和 zipalign 均通过。预览签名是临时测试签名，不保证不同运行之间可覆盖。该里程碑只有内存画布，不用于保存作品。
 - 按 0.10.18 现有视觉和操作手感对齐。桌面参考颜色、属性、图层三组并列的最新侧栏。手写笔需对照压力曲线、笔距、防抖、方向和收尾，手势需对照单双指转换、触点交叉、长按、轻点、直角吸附与缩放锚点。原型画面和云端合成输入不能代替最终比对。
 - `stage-2-ink` 保存 130 项云端检查通过的代码。包含 CPU 正式笔迹、预览采样、压力和方向动态、试笔画布、离线笔刷库和 Vulkan 软件适配器的干笔、纹理、涂抹、橡皮与湿色读回。独立测试了 [Windows 和 Android 构建检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52565732409)。大笔尖和积压的临时预览有显存预算，正式计算保留原始轨迹。旧版具体笔刷和硬件手感仍待在设备上对照。
+- `stage-3-projection` 的 191 项检查覆盖 27 种图层混合、稀疏蒙版、图层组、剪贴、选区覆盖率、低倍缩放、显存不足回退、动态任务队列、冷热撤销、笔迹尾部与旧参数数值对照。图块按 128 像素页存储，GPU 根据视口和预算分批处理。启用暂存后，仅在本地归档成功时释放对应历史版本。任务内存预算和合成缓存上限分开计量，均不代表整个应用的进程占用。暂存盘不可用或超出限额时仍会按资源上限淘汰较早记录，当前画布始终保留。

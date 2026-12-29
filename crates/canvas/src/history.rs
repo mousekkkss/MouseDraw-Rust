@@ -534,6 +534,12 @@ impl Editor {
         next.validate()?;
         let old = std::mem::replace(&mut self.doc, next);
         let mut cost = old.layers.len() * size_of::<Layer>();
+        for (key,plane) in &old.planes{
+            if self.doc.planes.get(key).is_none_or(|n|!plane.same(n)){cost=cost.saturating_add(plane.len()*tiles::BYTES);}
+        }
+        for (key,asset) in &old.assets{
+            if self.doc.assets.get(key).is_none_or(|n|!std::sync::Arc::ptr_eq(asset,n)){cost=cost.saturating_add(asset.len());}
+        }
         if let Some(s) = old.selection.as_ref()
             && self.doc.selection.as_ref().is_none_or(|n| !s.same(n))
         {

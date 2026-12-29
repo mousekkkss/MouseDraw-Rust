@@ -376,17 +376,7 @@ impl Backdrop {
             _ => {
                 // Clipping, layer masks, opacity and blend modes must agree
                 // with the document projection. Tiles remain Arc snapshots.
-                let lower = Document {
-                    layers: doc.layers[..index].to_vec(),
-                    active: doc.layers[0].id,
-                    paper: None,
-                    width: doc.width,
-                    height: doc.height,
-                    dpi: doc.dpi,
-                    depth: doc.depth,
-                    edit_mask: false,
-                    selection: None,
-                };
+                let lower=doc.below(doc.active);
                 let mut pixels = Vec::with_capacity((w * h) as usize);
                 for i in 0..h {
                     let y = (origin[1] + i * step + step / 2).min(doc.height - 1);

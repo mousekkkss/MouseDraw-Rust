@@ -10,8 +10,9 @@ pub use blend::{Blend, blend, blend_at, interpolate, mul};
 pub use composite::{flatten_tile, sample};
 pub use history::{Change, Editor, HistoryId, StrokeSpec};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
-pub use selection::Selection;
+pub use selection::{Selection,SelectionToken};
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap,sync::Arc};
 pub use tiles::{CLEAR, EDGE, PIXELS, SIDE, Tile, Tiles};
 
 pub type Coord = [u32; 2];
@@ -27,6 +28,9 @@ pub enum Depth {
 
 #[derive(Clone)]
 pub struct Layer {
+    /// Namespaced JSON for editable features and unrecognized legacy settings.
+    /// Keys are data, never commands or filesystem paths.
+    pub metadata:BTreeMap<String,Arc<str>>,
     pub id: LayerId,
     pub name: String,
     pub visible: bool,
@@ -54,6 +58,7 @@ pub struct Layer {
 impl Layer {
     pub fn empty(id: LayerId, name: impl Into<String>) -> Self {
         Self {
+            metadata:Default::default(),
             id,
             name: name.into(),
             visible: true,
@@ -83,6 +88,11 @@ impl Layer {
 
 #[derive(Clone)]
 pub struct Document {
+    /// Opaque extension payloads are shared by snapshots and private to this project.
+    pub metadata:BTreeMap<String,Arc<str>>,
+    pub assets:BTreeMap<String,Arc<[u8]>>,
+    /// Extra full-size planes, e.g. a filter source, channel or protection mask.
+    pub planes:BTreeMap<String,Tiles>,
     pub width: u32,
     pub height: u32,
     pub dpi: f32,
@@ -98,6 +108,9 @@ pub struct Document {
 impl Document {
     pub fn new(width: u32, height: u32, depth: Depth) -> Result<Self, String> {
         let doc = Self {
+            metadata:Default::default(),
+            assets:Default::default(),
+            planes:Default::default(),
             width,
             height,
             dpi: 300.,
@@ -133,6 +146,9 @@ impl Document {
                 }
             }
         }
+        if self.planes.values().any(|t|!t.within(self.width.div_ceil(EDGE),self.height.div_ceil(EDGE))){
+            return Err("工程附加通道含越界图块".into());
+        }
         self.check_tree()?;
         if let Some(s) = &self.selection
             && s.size() != self.dimensions()
@@ -158,6 +174,7 @@ impl Document {
         self.layers
             .iter()
             .map(|l| l.pixels.len() + l.mask.as_ref().map_or(0, Tiles::len))
+            .chain(self.planes.values().map(Tiles::len))
             .sum()
     }
     pub fn content_coords(&self) -> std::collections::BTreeSet<Coord> {

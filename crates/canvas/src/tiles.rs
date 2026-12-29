@@ -41,6 +41,13 @@ impl Tile {
 type Band = BTreeMap<u32, Arc<Tile>>;
 #[derive(Default, Clone)]
 pub struct Tiles(Arc<BTreeMap<u32, Arc<Band>>>);
+/// A weak cache identity never pins a page or permits pointer-reuse hits.
+/// Arc::make_mut detaches outstanding weak identities even for a sole owner.
+#[derive(Clone,Debug)]
+pub struct TilesToken(std::sync::Weak<BTreeMap<u32,Arc<Band>>>);
+impl TilesToken {
+    pub fn matches(&self,tiles:&Tiles)->bool{self.0.as_ptr()==Arc::as_ptr(&tiles.0)}
+}
 
 pub fn coord(x: u32, y: u32) -> Coord {
     [x / EDGE, y / EDGE]
@@ -50,6 +57,7 @@ pub fn offset(x: u32, y: u32) -> usize {
 }
 
 impl Tiles {
+    pub fn token(&self)->TilesToken{TilesToken(Arc::downgrade(&self.0))}
     pub fn len(&self) -> usize {
         self.0.values().map(|b| b.len()).sum()
     }

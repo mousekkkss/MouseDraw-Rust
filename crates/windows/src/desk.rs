@@ -13,10 +13,11 @@ use winit::{
     dpi::{LogicalSize, PhysicalPosition},
     event::{MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop},
+    monitor::MonitorHandle,
     window::{Window, WindowId},
 };
 
-use crate::{keys, native};
+use crate::{keys, metrics, native};
 
 fn system_font() -> Option<Vec<u8>> {
     let fonts = PathBuf::from(env::var_os("SystemRoot")?).join("Fonts");
@@ -82,8 +83,11 @@ pub fn run() -> Result<(), String> {
         },
         samples: Vec::with_capacity(64),
         modifiers: egui::Modifiers::default(),
+        monitor: None,
         refresh_mhz: None,
+        memory: metrics::MemoryProbe::new(),
         visible: true,
+        redraw_pending: false,
         next_frame: None,
         next_memory_check: Instant::now(),
         restore_attempts: 0,
@@ -104,8 +108,11 @@ struct Desk {
     mouse: Pointer,
     samples: Vec<Event>,
     modifiers: egui::Modifiers,
+    monitor: Option<MonitorHandle>,
     refresh_mhz: Option<u32>,
+    memory: metrics::MemoryProbe,
     visible: bool,
+    redraw_pending: bool,
     next_frame: Option<Instant>,
     next_memory_check: Instant,
     restore_attempts: u32,
@@ -135,8 +142,9 @@ impl Desk {
         }
         self.window = Some(window);
         self.connect()?;
-        self.refresh();
+        self.refresh(true);
         self.app.event(Event::Resume);
+        self.memory_check(Instant::now());
         for path in env::args_os()
             .skip(1)
             .map(PathBuf::from)
@@ -146,8 +154,8 @@ impl Desk {
         }
         if let Some(window) = &self.window {
             window.set_visible(true);
-            window.request_redraw();
         }
+        self.request_frame();
         Ok(())
     }
 
@@ -168,38 +176,54 @@ impl Desk {
         }
     }
 
-    fn request_frame(&self) {
+    fn request_frame(&mut self) {
         if self.visible
             && self.restore_attempts == 0
+            && !self.redraw_pending
             && let Some(window) = &self.window
         {
+            self.redraw_pending = true;
             window.request_redraw();
         }
     }
 
-    fn refresh(&mut self) {
-        let rate = self
-            .window
-            .as_ref()
-            .and_then(|window| window.current_monitor())
-            .and_then(|monitor| monitor.refresh_rate_millihertz())
-            .filter(|&rate| rate > 0);
-        if let Some(rate) = rate
-            && self.refresh_mhz != Some(rate)
-        {
+    fn refresh(&mut self, force: bool) {
+        let Some(monitor) = self.window.as_ref().and_then(Window::current_monitor) else {
+            self.monitor = None;
+            return;
+        };
+        if !force && self.monitor.as_ref() == Some(&monitor) {
+            return;
+        }
+        let Some(rate) = metrics::refresh_millihertz(&monitor) else {
+            self.monitor = None;
+            return;
+        };
+        self.monitor = Some(monitor);
+        if self.refresh_mhz != Some(rate) {
             self.refresh_mhz = Some(rate);
             self.app.event(Event::RefreshHz(rate as f32 / 1000.0));
         }
     }
 
-    fn drain(&mut self) {
+    fn memory_check(&mut self, now: Instant) {
+        if now >= self.next_memory_check {
+            self.next_memory_check = now + Duration::from_secs(2);
+            if let Some(event) = self.memory.poll() {
+                self.app.event(event);
+            }
+        }
+    }
+
+    fn drain(&mut self, painting: bool) {
         if !self.native_input {
             return;
         }
-        if native::drain(&mut self.samples) {
-            self.refresh();
+        let changed = native::drain(&mut self.samples);
+        if changed {
+            self.refresh(true);
         }
-        if !self.samples.is_empty() {
+        if changed || !self.samples.is_empty() {
             for event in self.samples.drain(..) {
                 match &event {
                     Event::Pointer(p) if p.source == Source::Mouse => self.mouse = *p,
@@ -211,17 +235,23 @@ impl Desk {
                 }
                 self.app.event(event);
             }
-            self.request_frame();
+            // WM_PAINT already has the complete input batch. Requesting a
+            // second paint here would schedule a duplicate, often idle frame.
+            if !painting {
+                self.request_frame();
+            }
         }
     }
 
     fn visibility(&mut self, visible: bool) {
         if self.visible != visible {
             self.visible = visible;
+            self.redraw_pending = false;
             self.app
                 .event(if visible { Event::Resume } else { Event::Pause });
             if visible {
-                self.refresh();
+                self.next_memory_check = Instant::now();
+                self.refresh(true);
                 self.request_frame();
             }
         }
@@ -233,13 +263,7 @@ impl Desk {
         {
             return;
         }
-        let now = Instant::now();
-        if now >= self.next_memory_check {
-            self.next_memory_check = now + Duration::from_secs(2);
-            if native::under_pressure() {
-                self.app.event(Event::MemoryPressure);
-            }
-        }
+        self.memory_check(Instant::now());
         let result = if self.attached {
             Ok(())
         } else {
@@ -277,6 +301,7 @@ impl Desk {
         let Some(window) = self.window.as_ref() else {
             return;
         };
+        let mut changed = false;
         for request in self.app.take_requests() {
             match request {
                 Request::PickDirectory { title } => {
@@ -295,7 +320,7 @@ impl Desk {
                             "工程、图像和笔刷",
                             &[
                                 "mds", "png", "jpg", "jpeg", "webp", "prbr", "przp", "abr",
-                                "mdbrush", "json", "sut", "sutg", "tool", "psd",
+                                "mdbrush", "json", "zip", "sut", "sutg", "tool", "psd",
                             ],
                         )
                         .add_filter("所有文件", &["*"])
@@ -346,6 +371,9 @@ impl Desk {
                     break;
                 }
             }
+            changed = true;
+        }
+        if changed {
             self.request_frame();
         }
     }
@@ -374,6 +402,9 @@ impl Desk {
         } else {
             self.mouse.buttons &= !mask;
         }
+        if self.mouse.buttons == previous {
+            return;
+        }
         self.basic_mouse(if self.mouse.buttons == 0 {
             Phase::Up
         } else if previous == 0 {
@@ -401,6 +432,7 @@ impl ApplicationHandler for Desk {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.drain(true);
         self.visibility(false);
         self.disconnect();
     }
@@ -409,7 +441,7 @@ impl ApplicationHandler for Desk {
         if !self.window.as_ref().is_some_and(|window| id == window.id()) {
             return;
         }
-        self.drain();
+        self.drain(matches!(event, WindowEvent::RedrawRequested));
         match event {
             WindowEvent::CloseRequested => self.app.event(Event::Back),
             WindowEvent::Destroyed => {
@@ -418,6 +450,7 @@ impl ApplicationHandler for Desk {
                 return;
             }
             WindowEvent::RedrawRequested => {
+                self.redraw_pending = false;
                 self.draw();
                 return;
             }
@@ -428,12 +461,13 @@ impl ApplicationHandler for Desk {
                     self.mouse.buttons = 0;
                     self.mouse.pressure = 0.0;
                 } else {
-                    self.refresh();
+                    self.next_memory_check = Instant::now();
+                    self.refresh(true);
                 }
                 self.app.event(Event::Focus(focus));
             }
             WindowEvent::Occluded(value) => self.visibility(!value),
-            WindowEvent::Moved(_) => self.refresh(),
+            WindowEvent::Moved(_) => self.refresh(false),
             WindowEvent::Resized(size) => {
                 self.visibility(size.width != 0 && size.height != 0);
                 if self.visible
@@ -442,7 +476,7 @@ impl ApplicationHandler for Desk {
                 {
                     self.app
                         .resize(size.width, size.height, window.scale_factor() as f32);
-                    self.refresh();
+                    self.refresh(false);
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -454,7 +488,7 @@ impl ApplicationHandler for Desk {
                     self.app
                         .resize(size.width, size.height, scale_factor as f32);
                 }
-                self.refresh();
+                self.refresh(false);
             }
             WindowEvent::CursorMoved {
                 position: PhysicalPosition { x, y },
@@ -536,12 +570,15 @@ impl ApplicationHandler for Desk {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.drain();
+        self.drain(false);
         self.requests(event_loop);
         let control = match self.next_frame.filter(|_| self.visible) {
             Some(when) if when <= Instant::now() => {
                 self.next_frame = None;
-                if let Some(window) = &self.window {
+                if !self.redraw_pending
+                    && let Some(window) = &self.window
+                {
+                    self.redraw_pending = true;
                     window.request_redraw();
                 }
                 ControlFlow::Wait
