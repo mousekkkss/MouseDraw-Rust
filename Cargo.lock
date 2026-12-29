@@ -1692,6 +1692,7 @@ name = "mousedraw-canvas"
 version = "1.0.0-alpha.1"
 dependencies = [
  "mousedraw-ink",
+ "mousedraw-style",
  "mousedraw-tone",
  "serde",
  "serde_json",
@@ -1998,6 +1999,7 @@ dependencies = [
  "mousedraw-filters",
  "mousedraw-mds",
  "mousedraw-paths",
+ "mousedraw-style",
  "mousedraw-tone",
  "mousedraw-typography",
  "mousedraw-workset",
@@ -2074,6 +2076,7 @@ dependencies = [
  "mousedraw-psd",
  "mousedraw-selection",
  "mousedraw-smart",
+ "mousedraw-style",
  "mousedraw-tone",
  "mousedraw-typography",
  "mousedraw-wire",
@@ -2087,6 +2090,18 @@ dependencies = [
  "tempfile",
  "wgpu",
  "zeroize",
+]
+
+[[package]]
+name = "mousedraw-style"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "base64",
+ "mousedraw-ink",
+ "mousedraw-ramp",
+ "mousedraw-tone",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

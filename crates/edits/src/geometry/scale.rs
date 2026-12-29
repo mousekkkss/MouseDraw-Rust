@@ -188,7 +188,8 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     crate::regions::transform(&mut next,size,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
     for l in &mut next.layers{
         mousedraw_typography::transform(l,transform)?;
-        if !mousedraw_smart::is_smart(l){l.pixels=grid.pixels(&l.pixels,CLEAR,next.depth,w)?;}
+        let m=[size[0]as f64/doc.width as f64,0.,0.,0.,size[1]as f64/doc.height as f64,0.,0.,0.,1.];
+        if !mousedraw_smart::is_smart(l)&&!crate::gradient::reproject(doc,l,size,Some(m),false,w)?{l.pixels=grid.pixels(&l.pixels,CLEAR,next.depth,w)?;}
         if let Some(m)=&mut l.mask{
             *m=grid.pixels(m,alpha(l.mask_default),Depth::Sixteen,w)?;
         }
@@ -205,4 +206,29 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     next.validate()?;
     *doc=next;
     Ok(())
+}
+/// Bounded scratch document for interactive colour and material previews.
+/// Source assets and history remain owned by the original. Keep coverage,
+/// clipping and folder order intact, but never rewrite object metadata.
+pub fn proxy(doc:&Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Result<Document>{
+    if size==doc.dimensions(){return Ok(doc.clone());}
+    if size[0]>doc.width||size[1]>doc.height{return Err("预览不能放大原始工程".into());}
+    let grid=Grid::new(doc.dimensions(),size,kernel,w)?;
+    let mut next=doc.clone();
+    next.planes.clear();
+    for layer in &mut next.layers{
+        if !doc.effective_visible(layer.id)&&layer.id!=doc.active{
+            layer.pixels=Tiles::default();
+            layer.mask=None;
+            continue;
+        }
+        layer.pixels=grid.pixels(&layer.pixels,CLEAR,Depth::Sixteen,w)?;
+        if let Some(m)=&mut layer.mask{*m=grid.pixels(m,alpha(layer.mask_default),Depth::Sixteen,w)?;}
+        if let Some((tile,base))=mousedraw_canvas::vector_mask::get(doc,layer.id){
+            next.planes.insert(mousedraw_canvas::vector_mask::key(layer.id),grid.pixels(tile,alpha(base),Depth::Sixteen,w)?);
+        }
+    }
+    if let Some(s)=&doc.selection{next.selection=Some(grid.selection(s,w)?);}
+    [next.width,next.height]=size;
+    Ok(next)
 }

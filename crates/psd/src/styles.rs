@@ -1,0 +1,62 @@
+//! Shared Photoshop action dictionaries for the preset and layer formats.
+use super::*;
+use descriptor::{Field,Fields,get};
+use std::sync::Arc;
+use mousedraw_fill as fill;
+use mousedraw_style::{self as fx,Style,Step,Kind};
+pub(crate) mod tileset;
+pub(crate) mod gradient;
+pub(crate) mod options;
+pub(crate) mod effect;
+pub(crate) mod exact;
+mod material;
+mod surface;
+mod layers;
+#[cfg(test)]mod tests;
+type Blocks=std::collections::BTreeMap<[u8;4],Arc<[u8]>>;
+pub(crate) use layers::{Plan,Row,import,read_ranges};
+
+pub(crate) fn record(f:&Field)->Option<&Fields>{if let Field::Object(_,v)=f{Some(v)}else{None}}
+pub(crate) fn object<'a>(f:&'a Fields,key:&str)->Option<&'a Fields>{record(f.get(key)?)}
+fn list<'a>(f:&'a Fields,key:&str)->Option<&'a [Field]>{if let Field::List(v)=f.get(key)?{Some(v)}else{None}}
+fn flag(f:&Fields,key:&str,default:bool)->bool{if let Some(Field::Bool(v))=f.get(key){*v}else{default}}
+fn number(f:&Fields,key:&str,default:f64)->f64{descriptor::number(f,key,default).unwrap_or(default)}
+fn amount(f:&Fields,key:&str,default:f64)->f64{number(f,key,default*100.)/100.}
+fn percent(v:f64)->Field{Field::Unit(*b"#Prc",v*100.)}
+fn degrees(v:f64)->Field{Field::Unit(*b"#Ang",v)}
+fn pixels(v:f64)->Field{Field::Unit(*b"#Pxl",v)}
+fn mode(blend:Blend)->Field{Field::choice("BlnM",comps::name(blend.code()))}
+fn read_mode(f:&Fields,key:&str,default:Blend)->Blend{
+    get(f,key).and_then(comps::mode).and_then(Blend::from_code).unwrap_or(default)
+}
+fn rgb(value:[u16;3])->Field{
+    let mut f=Fields::new();
+    for (key,v) in ["Rd  ","Grn ","Bl  "].into_iter().zip(value){f.insert(key.into(),Field::Real(f64::from(v)/257.));}
+    Field::Object("RGBC".into(),f)
+}
+fn color(f:&Fields,key:&str)->Option<[u16;3]>{
+    let Field::Object(class,c)=f.get(key)? else{return None};
+    let channel=|k:&str|descriptor::number(c,k,f64::NAN).filter(|v|v.is_finite());
+    let word=|n:f64|(n.clamp(0.,1.)*65535.).round()as u16;
+    Some(match class.as_str(){
+        "Grsc"=>[word(channel("Gry ")?/100.);3],
+        "CMYC"=>{
+            let factor=(1.-channel("Blck")?/100.).clamp(0.,1.);
+            [channel("Cyn ")?,channel("Mgnt")?,channel("Ylw ")?].map(|n|word((1.-n/100.)*factor))
+        }
+        "HSBC"|"HSBl"=>{
+            let hue=channel("H   ")?.rem_euclid(360.)/60.;
+            let s=channel("Strt")?.clamp(0.,100.)/100.;
+            let v=channel("Brgh")?.clamp(0.,100.)/100.;
+            [5.,3.,1.].map(|k|word(v*(1.-s*(2.-((hue+k)%6.-2.).abs()).clamp(0.,1.))))
+        }
+        _=>[channel("Rd  ")?,channel("Grn ")?,channel("Bl  ")?].map(|n|word(n/255.)),
+    })
+}
+fn point(x:Field,y:Field)->Field{
+    Field::Object("Pnt ".into(),Fields::from([("Hrzn".into(),x),("Vrtc".into(),y)]))
+}
+fn coords(f:&Fields,key:&str)->[f64;2]{
+    object(f,key).map_or([0.;2],|p|[number(p,"Hrzn",0.),number(p,"Vrtc",0.)])
+}
+fn clean(text:&str)->String{text.trim().chars().filter(|c|!c.is_control()).take(96).collect()}

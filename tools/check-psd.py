@@ -132,3 +132,34 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert options[b"Md  "].enum == b"Mltp"
     assert abs(3 * float(options[b"Opct"]) - 100) < 1e-10
     print(f"Verified the editable filter sequence and its unfiltered source in {extension}")
+
+    design = PSDImage.open(Path(f"synthetic-appearance.{extension}"))
+    assert [layer.name for layer in design] == ["Solid", "Gradient", "Pattern"]
+    solid, gradient, pattern = design
+    color = solid.tagged_blocks.get_data(b"SoCo")[b"Clr "]
+    assert [round(float(color[key]) * 257) for key in (b"Rd  ", b"Grn ", b"Bl  ")] == [167, 3030, 62201]
+    recipe = gradient.tagged_blocks.get_data(b"GdFl")
+    assert recipe[b"Type"].enum == b"Rflc" and recipe[b"Rvrs"].value
+    nodes = recipe[b"Grad"][b"Clrs"]
+    assert int(nodes[0][b"Mdpn"]) == 78 and int(nodes[1][b"Lctn"]) == 4096
+    assert float(recipe[b"Grad"][b"Trns"][1][b"Opct"]) == 31.25
+    linked = pattern.tagged_blocks.get_data(b"PtFl")
+    assert abs(float(linked[b"Scl "]) - 200) < 1e-10
+    assert abs(float(linked[b"Angl"]) - 45) < 1e-10
+    assert float(linked[b"phase"][b"Hrzn"]) == 2
+    fx = pattern.tagged_blocks.get_data(b"lmfx")
+    shadows = fx[b"dropShadowMulti"]
+    assert len(shadows) == 2 and shadows[0][b"enab"].value and not shadows[1][b"enab"].value
+    assert float(shadows[0][b"Dstn"]) == 8.25
+    assert round(float(shadows[0][b"Clr "][b"Grn "]) * 257) == 499
+    assert float(fx[b"FrFX"][b"Sz  "]) == 3.5
+    sheet = design._record.layer_and_mask_information.tagged_blocks.get_data(b"Patt")
+    assert len(sheet) == 1
+    tile = sheet[0]
+    refs = [linked[b"Ptrn"], fx[b"patternFill"][b"Ptrn"]]
+    assert all(ref[b"Idnt"].value.rstrip("\0") == tile.pattern_id for ref in refs)
+    channels = tile.data.channels
+    assert len(channels) == 26 and channels[0].depth == 16
+    assert unpack(">3H", channels[0].get_data()) == (1, 417, 61234)
+    assert unpack(">3H", channels[25].get_data()) == (0, 5555, 65535)
+    print(f"Verified editable fills, shared 16-bit patterns and native styles in {extension}")

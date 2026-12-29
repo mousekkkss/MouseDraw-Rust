@@ -34,6 +34,17 @@ fn target(d:&Document,source:s::Source,v:&mut Value)->Result<()>{
     Ok(())
 }
 impl Desk{
+    pub(crate) fn action_bucket(&self,req:&mousedraw_edits::bucket::Request)->Option<ActionParam>{
+        self.parameter(||{
+            let req=req.clone();
+            Candidate::Deferred(Box::new(move|ctx,bytes|{
+                if req.points.len().saturating_mul(600)>bytes{return Err("填充路径超过动作预算".into());}
+                let op=json!({"kind":"bucket","request":req});
+                ctx.checkpoint()?;
+                Ok(Step::new(req.options.mode.name(),op))
+            }))
+        })
+    }
     pub(crate) fn action_source(&self,input:s::Input,how:s::Mode)->Option<ActionParam>{
         self.parameter(||{
             let doc=self.editor.doc().clone();

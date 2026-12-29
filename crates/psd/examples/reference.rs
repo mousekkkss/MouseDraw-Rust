@@ -3,6 +3,52 @@ use std::{fs,io::BufWriter};
 use mousedraw_canvas::{Depth,Document,Layer,Tiles};
 use mousedraw_psd::{CHANNELS_KEY,Format,Mode,read,write};
 use mousedraw_workset::Context;
+fn appearance_fixture(ctx:&Context)->Result<Document,String>{
+    use mousedraw_fill as fill;
+    use mousedraw_style::{Kind,Style,Band,Gate,Pattern};
+    let mut w=fill::Work::new(ctx,48<<20);
+    let mut d=Document::new(14,8,Depth::Sixteen)?;
+    d.paper=None;
+    let mut solid=Layer::empty(1,"Solid");
+    let color=fill::Spec::solid([167,3030,62201]);
+    solid.pixels=fill::draw(d.dimensions(),d.depth,&color,None,&mut w)?;
+    fill::save(&mut solid,&color)?;
+    let mut stripe=Layer::empty(2,"Gradient");
+    let mut ramp=fill::Ramp::pair([10,55878,201],[501,2487,90]);
+    ramp.opacity[1].opacity=0.3125;
+    ramp.colors[0].stop.mid=0.78;
+    let mut gradient=fill::Spec::new(d.dimensions(),ramp);
+    gradient.kind=fill::Kind::Reflected;
+    gradient.reverse=true;
+    gradient.set_line([7.,4.].into(),[10.,4.].into(),Some(1.));
+    stripe.pixels=fill::draw(d.dimensions(),d.depth,&gradient,None,&mut w)?;
+    fill::save(&mut stripe,&gradient)?;
+    let mut printed=Layer::empty(3,"Pattern");
+    let colors=[[1,300,5002,0],[417,4,5085,5555],[61234,738,104,65535]];
+    let mut texels=Tiles::default();
+    texels.row_mut(0,0,3).copy_from_slice(&colors);
+    let mut spec=fill::Spec::swatch(fill::Swatch::new("Stamp".into(),[3,1]));
+    spec.translate(2.,1.);
+    spec.scale_angle(6.,45.);
+    fill::embed(&mut d,&mut spec,&texels,&mut w)?;
+    printed.pixels=fill::draw(d.dimensions(),d.depth,&spec,Some(&texels),&mut w)?;
+    fill::save(&mut printed,&spec)?;
+    let mut appearance=Style{angle:51.,altitude:34.,channels:[true,false,true],..Style::default()};
+    appearance.blend_if.insert(Band::Blue,Gate{source:[3,24,166,195],under:[9,77,177,255]});
+    for kind in [Kind::Stroke,Kind::DropShadow,Kind::DropShadow,Kind::PatternOverlay]{
+        appearance.add(kind)?;
+    }
+    appearance.items[0].pattern=Pattern::Custom;
+    appearance.items[0].swatch=Some(std::sync::Arc::new(mousedraw_style::Swatch::new(3,1,&colors)?));
+    appearance.items[1].set_color(false,[982,499,119]);
+    appearance.items[1].distance=8.25;
+    appearance.items[2].enabled=false;
+    appearance.items[3].size=3.5;
+    mousedraw_canvas::style::write(&mut printed,&appearance)?;
+    d.layers=vec![solid,stripe,printed];
+    d.active=3;
+    Ok(d)
+}
 fn main()->Result<(),String>{
     let ctx=Context::standalone();
     let io=|e:std::io::Error|e.to_string();
@@ -151,6 +197,11 @@ fn main()->Result<(),String>{
         let path=format!("synthetic-filters.{ext}");
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
         write(BufWriter::new(file),&filters,format,48<<20,&ctx)?;
+        println!("written {path}");
+        let path=format!("synthetic-appearance.{ext}");
+        let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
+        let warnings=write(BufWriter::new(file),&appearance_fixture(&ctx)?,format,48<<20,&ctx)?;
+        assert!(warnings.is_empty(),"{warnings:?}");
         println!("written {path}");
     }
     Ok(())

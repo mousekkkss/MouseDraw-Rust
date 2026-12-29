@@ -266,3 +266,26 @@ impl Desk{
         }
     }
 }
+impl Desk{
+    pub(crate) fn action_gradient(&self,q:&mousedraw_edits::gradient::Recipe,tile:Option<&crate::fills::Pattern>)->Option<ActionParam>{
+        self.parameter(||{
+            let mut q=q.clone();
+            let doc=self.editor.doc().clone();
+            let pixels=tile.map(|v|v.pixels.clone());
+            Candidate::Deferred(Box::new(move|ctx,limit|{
+                let mut work=mousedraw_fill::Work::new(ctx,limit);
+                if matches!(q.spec.fill,Some(mousedraw_fill::Material::Pattern(_))){
+                    let raw=if pixels.is_none(){mousedraw_fill::pattern_tile(&doc,&q.spec,&mut work)?}else{pixels};
+                    let raw=raw.ok_or("缺少动作中的图案内容")?;
+                    if let Some(mousedraw_fill::Material::Pattern(p))=&mut q.spec.fill{
+                        let bytes=mousedraw_fill::preset::encode_texture(&p.tile,&raw,&mut work)?;
+                        if bytes.len()>4<<20{return Err("图案内容超过单次动作容量".into());}
+                        p.tile=serde_json::from_slice(&bytes).map_err(|_|"图案动作编码失败")?;
+                    }
+                }
+                let op=json!({"kind":"gradient","size":doc.dimensions(),"recipe":q});
+                Ok(Step::new(&q.title(),op))
+            }))
+        })
+    }
+}

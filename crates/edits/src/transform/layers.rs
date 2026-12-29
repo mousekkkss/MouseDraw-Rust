@@ -189,7 +189,7 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
             if !only_mask{
                 text(l,field)?;
                 l.forget_exterior(false);
-                if !smart{apply_plane(&mut l.pixels,size,size,CLEAR,doc.depth,field,options.kernel,w)?;}
+                if !smart&&!crate::gradient::reproject(doc,l,size,field.forward().map(|m|m.0),true,w)?{apply_plane(&mut l.pixels,size,size,CLEAR,doc.depth,field,options.kernel,w)?;}
             }
             if l.mask_linked||mask{l.forget_exterior(true);}
             if (l.mask_linked||mask)&&let Some(m)=&mut l.mask{
@@ -241,7 +241,7 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     crate::regions::transform(&mut next,size,|p|field.map_point(p))?;
     for l in &mut next.layers{
         text(l,field)?;
-        if !mousedraw_smart::is_smart(l){apply_plane(&mut l.pixels,src,size,CLEAR,doc.depth,field,k,w)?;}
+        if !mousedraw_smart::is_smart(l)&&!crate::gradient::reproject(doc,l,size,field.forward().map(|m|m.0),false,w)?{apply_plane(&mut l.pixels,src,size,CLEAR,doc.depth,field,k,w)?;}
         if let Some(m)=&mut l.mask{apply_plane(m,src,size,alpha(l.mask_default),Depth::Sixteen,field,k,w)?;}
     }
     for (key,p) in &mut next.planes{

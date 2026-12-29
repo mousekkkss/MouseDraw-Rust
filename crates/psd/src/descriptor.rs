@@ -22,6 +22,7 @@ pub(super) fn number(fields:&Fields,key:&str,default:f64)->Option<f64>{
 pub(super) struct Reader<'a>{rest:&'a [u8],items:usize}
 impl<'a> Reader<'a>{
     pub fn new(raw:&'a [u8])->Self{Self{rest:raw,items:16384}}
+    pub fn presets(raw:&'a [u8])->Self{Self{rest:raw,items:262144}}
     pub fn remaining(&self)->&'a [u8]{self.rest}
     fn take(&mut self,n:usize)->Option<&'a [u8]>{
         let (first,rest)=self.rest.split_at_checked(n)?;

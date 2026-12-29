@@ -237,6 +237,12 @@ impl Desk {
                 let doc=self.editor.doc();
                 if crate::typography::is_text(doc.active_layer()){self.rasterize_text(doc.active);}
                 else if mousedraw_canvas::effect::vector(doc.active_layer()){self.rasterize_path(doc.active);}
+                else if mousedraw_canvas::effect::gradient(doc.active_layer()){
+                    self.edit_pixels("栅格化填充图层",|doc,_|{
+                        if !doc.editable(doc.active)||doc.active_layer().lock_pixels{return Err("请先解锁并显示填充图层".into());}
+                        mousedraw_fill::detach(doc.active_mut())
+                    });
+                }
                 else{self.message="请选择可栅格化的图层".into();}
             }
             267=>{

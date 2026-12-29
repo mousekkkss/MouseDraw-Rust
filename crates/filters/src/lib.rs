@@ -22,7 +22,7 @@ mod proof;
 mod spatial;
 pub use catalog::*;
 pub use stack::*;
-pub use proof::{Proof,Preview};
+pub use proof::{Proof,Preview,preview_base};
 use mousedraw_canvas::{Document,Layer,LayerId,Tiles,EDGE,MAX_LAYERS,effect,tiles};
 use mousedraw_workset::Context;
 pub use mousedraw_tone::Automatic;

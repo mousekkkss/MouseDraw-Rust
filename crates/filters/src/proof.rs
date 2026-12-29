@@ -250,3 +250,24 @@ impl Preview{
         Ok(Proof{size:self.target,before:display_as(self.target,source,table),after:display_as(self.target,&image,table)})
     }
 }
+/// Reapply a layer stack to a freshly rendered fill at proxy resolution.
+/// Preserve RGBA16 up to the actual display conversion.
+pub fn preview_base(d:&Document,id:u64,mut pixels:Tiles,size:Coord,budget:usize,ctx:&Context)->Result<Tiles,String>{
+    let Some(stack)=crate::Stack::read(d,id)?else{return Ok(pixels);};
+    let limit=size[0].max(size[1]);
+    if size!=self::size(d.dimensions(),limit)||Job::stack(d,&stack).working_bytes(d,Quality::Preview(limit))?>budget{
+        return Err(MEMORY.into());
+    }
+    let factor=limit as f64/d.width.max(d.height)as f64;
+    for s in &stack.steps{
+        ctx.checkpoint()?;
+        if !s.active(){continue;}
+        let mut step=s.clone();
+        step.op.validate()?;
+        step.mask=step.mask.as_ref().filter(|_|s.mask_enabled).map(|v|shrink_mask(v,d.dimensions(),size,ctx)).transpose()?;
+        step.depth=step.depth.as_ref().map(|v|shrink_mask(v,d.dimensions(),size,ctx)).transpose()?;
+        let mask=if let Some(Mask::Coverage(s))=&step.mask{Some(s)}else{None};
+        pixels=render::run(&pixels,size,Depth::Sixteen,&step,factor,mask,ctx)?;
+    }
+    Ok(pixels)
+}

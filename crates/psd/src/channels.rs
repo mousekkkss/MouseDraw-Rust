@@ -39,9 +39,15 @@ fn reverse_delta(row:&mut [u8],stride:usize){
 /// planes. A layer has one independent stream for each declared channel.
 pub(super) fn decode<R:Read+Seek>(
     r:&mut Input<R>,head:Header,rect:Bounds,count:usize,b:&mut Budget<'_>,
-    mut emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
+    emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
 )->Res<()>{
     let compression=r.u16()?;
+    decode_data(r,head,rect,count,compression,b,emit)
+}
+pub(super) fn decode_data<R:Read+Seek>(
+    r:&mut Input<R>,head:Header,rect:Bounds,count:usize,compression:u16,b:&mut Budget<'_>,
+    mut emit:impl FnMut(usize,u32,&[u8],&mut Budget<'_>)->Res<()>,
+)->Res<()>{
     if rect.empty(){return Ok(());}
     let stride=head.stride();
     let width=rect.w as usize*stride;

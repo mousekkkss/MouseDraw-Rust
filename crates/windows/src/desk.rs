@@ -431,8 +431,9 @@ impl Desk {
                         .event(path.map_or(Event::OpenCancelled, Event::Open));
                 }
                 Request::OpenBatch => {
-                    let paths=FileDialog::new().set_parent(window).set_title("选择动作批处理文件")
-                        .add_filter("绘画工程与图像",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","ora","tiff","tif","gif","bmp","svg"])
+                    let paths=FileDialog::new().set_parent(window).set_title("选择要导入或处理的文件")
+                        .add_filter("绘画工程、图像与图层样式",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","ora","tiff","tif","gif","bmp","svg","mdstyle","json","asl"])
+                        .add_filter("图层样式",&["mdstyle","json","asl"])
                         .add_filter("所有文件",&["*"]).pick_files().unwrap_or_default();
                     if paths.len() > 500 {
                         self.app.event(Event::BatchFiles(Vec::new()));
@@ -458,7 +459,7 @@ impl Desk {
                                 "przp",
                                 "abr",
                                 "mdbrush",
-                                "json","atn","mdactions","grd","pat",
+                                "json","atn","mdactions","grd","pat","mdstyle","asl",
                                 "zip",
                                 "sut",
                                 "sutg",
@@ -493,6 +494,7 @@ impl Desk {
                             &["psd", "psb", "ora"],
                         )
                         .add_filter("动作",&["mdactions","atn","json"])
+                        .add_filter("图层样式",&["mdstyle","asl","json"])
                         .add_filter("液化网格",&["mdmesh","json"])
                         .add_filter("渐变和图案",&["grd","pat","json"])
                         .add_filter("颜色查找表", &["cube"])

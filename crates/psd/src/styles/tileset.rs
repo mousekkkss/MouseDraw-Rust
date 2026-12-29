@@ -1,0 +1,222 @@
+//! Bounded Photoshop pattern table shared by PSD, PSB and ASL.
+use super::*;
+use std::{io::Cursor,collections::BTreeMap};
+use sha2::{Digest,Sha256};
+use mousedraw_style::Swatch;
+const INVALID:&str="图案的通道、尺寸或标识无效";
+const BIG:&str="图案超出当前容量，已保留图层的现有像素";
+const MAX:usize=64<<20;
+const NAME:&str="MouseDraw";
+
+pub(crate) struct Tile{pub pixels:Tiles,pub size:[u32;2]}
+impl Tile{
+    pub fn sample(&self,b:&mut Budget<'_>)->Res<Arc<Swatch>>{
+        let [w,h]=self.size;
+        let ratio=(192./f64::from(w.max(h))).min(1.);
+        let [width,height]=[w,h].map(|n|(f64::from(n)*ratio).round().max(1.)as u32);
+        let mut data=Vec::with_capacity((width*height)as usize);
+        b.claim(data.capacity()*24+256)?;
+        if ratio<1.{b.warn("样式内嵌图案已缩小至 192 像素以内，保留原始平铺周期");}
+        for y in 0..height{
+            b.ctx.checkpoint()?;
+            for x in 0..width{
+                let at=|i:u32,src:u32,dst:u32|((i*2+1)*src/(dst*2)).min(src-1);
+                data.push(self.pixels.pixel(at(x,w,width),at(y,h,height)));
+            }
+        }
+        Ok(Arc::new(Swatch::new(width,height,&data)?))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Pool{
+    tiles:BTreeMap<String,Tile>,
+    names:BTreeMap<String,Option<String>>,
+    pub data:Vec<u8>,
+    known:BTreeMap<String,String>,
+    signatures:BTreeMap<String,[u8;32]>,
+}
+impl Pool{
+    pub fn by_id(&self,id:&str)->Option<&Tile>{self.tiles.get(id)}
+    pub fn signature(&self,id:&str)->Option<&[u8;32]>{self.signatures.get(id)}
+    pub fn collect(&mut self,raw:&[u8],b:&mut Budget<'_>)->Res<()>{
+        if raw.len()>MAX{return Err(BIG.into());}
+        let mut offset=0usize;
+        let mut count=0;
+        while raw.len().saturating_sub(offset)>=4{
+            count+=1;
+            if count>512||self.tiles.len()>=512{return Err(BIG.into());}
+            b.ctx.checkpoint()?;
+            let len=u32::from_be_bytes(raw[offset..offset+4].try_into().map_err(|_|INVALID)?)as usize;
+            offset+=4;
+            if len==0||len>raw.len()-offset{return Err(INVALID.into());}
+            let start=b.free;
+            let mut r=Input::new(Cursor::new(&raw[offset..offset+len]))?;
+            let parsed=decode(&mut r,b);
+            match parsed{
+                Ok((name,id,tile)) if !self.tiles.contains_key(&id)=>{
+                    b.claim(name.len()+id.len()+256)?;
+                    self.signatures.insert(id.clone(),Sha256::digest(&raw[offset..offset+len]).into());
+                    self.names.entry(name).and_modify(|v|*v=None).or_insert(Some(id.clone()));
+                    self.tiles.insert(id,tile);
+                }
+                _=>{b.ctx.checkpoint()?;b.free=start;b.warn("跳过了无法读取、过大或标识重复的图案");}
+            }
+            offset+=len;
+            if offset<raw.len(){offset+=(4-len%4)%4;}
+        }
+        if offset>raw.len()||raw[offset..].iter().any(|n|*n!=0){return Err(INVALID.into());}
+        Ok(())
+    }
+    pub fn find(&self,field:&Field)->Option<&Tile>{
+        let v=record(field)?;
+        let id=if let Some(id)=descriptor::get(v,"Idnt"){id}
+            else{self.names.get(descriptor::get(v,"Nm  ")?)?.as_deref()?};
+        self.tiles.get(id)
+    }
+    pub fn swatch(&mut self,tile:&Swatch,b:&mut Budget<'_>)->Res<Field>{
+        let pixels=tile.pixels()?;
+        self.add([tile.width,tile.height],|x,y|pixels[(y*tile.width+x)as usize],b)
+    }
+    pub fn add(&mut self,size:[u32;2],at:impl Fn(u32,u32)->Color,b:&mut Budget<'_>)->Res<Field>{
+        self.insert(size,at,None,b)
+    }
+    pub fn insert(&mut self,size:[u32;2],at:impl Fn(u32,u32)->Color,external:Option<(&str,&str)>,b:&mut Budget<'_>)->Res<Field>{
+        let [w,h]=size;
+        let cells=(w as usize).saturating_mul(h as usize);
+        let limit=if external.is_some(){512<<20}else{MAX};
+        if w==0||h==0||w.max(h)>16384||cells>16*1024*1024{return Err(BIG.into());}
+        b.charge((cells as u64)*8)?;
+        let mut hash=Sha256::new();
+        if external.is_some(){hash.update((self.known.len() as u32).to_be_bytes());}
+        hash.update(w.to_be_bytes());hash.update(h.to_be_bytes());
+        let mut alpha=false;let mut precise=false;
+        for y in 0..h{
+            b.ctx.checkpoint()?;
+            for x in 0..w{
+                let p=at(x,y);alpha|=p[3]!=65535;
+                for n in p{hash.update(n.to_be_bytes());precise|=!n.is_multiple_of(257);}
+            }
+        }
+        let key=format!("{:x}",hash.finalize());
+        if let Some(id)=self.known.get(&key){return Ok(reference(id));}
+        let bytes=if precise{2}else{1};
+        let needed=(3+usize::from(alpha))*bytes*cells+1024;
+        if needed+self.data.len()>limit||self.known.len()>=512||needed>b.free/2{return Err(BIG.into());}
+        let (name,hint)=external.unwrap_or((NAME,""));
+        let id=if hint.len()==36&&hint.bytes().enumerate().all(|(i,c)|
+                if matches!(i,8|13|18|23){c==b'-'}else{c.is_ascii_hexdigit()})
+                &&!self.known.values().any(|v|v.eq_ignore_ascii_case(hint)){hint.to_owned()}
+            else{format!("{}-{}-{}-{}-{}",&key[..8],&key[8..12],&key[12..16],&key[16..20],&key[20..32])};
+        let mut buf=Cursor::new(Vec::with_capacity(needed));
+        {
+            let mut wtr=Output::new(&mut buf)?;
+            let edges=Bounds{x:0,y:0,w,h};
+            let mut title=Vec::new();binary::unicode(&format!("{}\0",clean(name)),&mut title)?;
+            wtr.section(false,4,|r|{
+                r.u32(1)?;r.u32(3)?;r.u16(h as u16)?;r.u16(w as u16)?;
+                r.put(&title)?;r.pascal(&id,1)?;r.u32(3)?;
+                r.section(false,1,|r|{
+                    r.bounds(edges)?;r.u32(24)?;
+                    let mut scan=vec![0;w as usize*bytes];
+                    for c in 0..26{
+                        if c>2&&!(c==25&&alpha){r.u32(0)?;continue;}
+                        let channel=c.min(3);
+                        r.u32(1)?;
+                        r.section(false,1,|r|{
+                            r.u32((bytes*8)as u32)?;r.bounds(edges)?;r.u16((bytes*8)as u16)?;r.u8(0)?;
+                            for y in 0..h{
+                                b.ctx.checkpoint()?;
+                                for x in 0..w{channels::put(&mut scan,x as usize,bytes,at(x,y)[channel]);}
+                                r.put(&scan)?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })
+            })?;
+            wtr.inner.flush()?;
+        }
+        let raw=buf.into_inner();
+        let size=u32::from_be_bytes(raw[..4].try_into().map_err(|_|INVALID)?)as usize;
+        let record=raw.get(4..4+size).ok_or(INVALID)?;
+        if external.is_none(){self.signatures.insert(id.clone(),Sha256::digest(record).into());}
+        let payload=if external.is_some(){record}else{&raw[..]};
+        let target=self.data.len()+payload.len();
+        if target>self.data.capacity(){
+            let next=target.max((self.data.capacity()*2).min(limit).min(self.data.capacity()+b.free-needed));
+            b.claim(next-self.data.capacity())?;
+            self.data.try_reserve_exact(next-self.data.len()).map_err(|_|BIG)?;
+        }
+        self.data.extend_from_slice(payload);
+        self.known.insert(key,id.clone());
+        Ok(reference(&id))
+    }
+}
+fn reference(id:&str)->Field{
+    Field::Object("Ptrn".into(),Fields::from([("Idnt".into(),Field::Text(id.into())),("Nm  ".into(),Field::Text(NAME.into()))]))
+}
+pub(crate) fn decode<R:Read+Seek>(r:&mut Input<R>,b:&mut Budget<'_>)->Res<(String,String,Tile)>{
+    if r.u32()?!=1{return Err(INVALID.into());}
+    let mode=r.u32()?;
+    let count=match mode{3=>3,1=>1,_=>return Err(INVALID.into())};
+    r.skip(4)?;
+    let title=r.unicode()?;let id=r.pascal(1)?;
+    if r.u32()?!=3{return Err(INVALID.into());}
+    let n=u64::from(r.u32()?);
+    let tile=r.section(n,1,|r|{
+        let outer=r.bounds()?;
+        if outer.empty()||outer.w.max(outer.h)>16384||u64::from(outer.w)*u64::from(outer.h)>16*1024*1024{return Err(INVALID.into());}
+        let width=outer.w;let height=outer.h;
+        let required=u64::from(width.div_ceil(tiles::EDGE))*u64::from(height.div_ceil(tiles::EDGE))*(tiles::BYTES+512)as u64;
+        if required>b.free as u64/2{return Err(BIG.into());}
+        let layers=r.u32()?;
+        if layers>64{return Err(INVALID.into());}
+        let mut pixels=Tiles::default();
+        let mut color=0;let mut alpha=false;
+        for i in 0..layers+2{
+            if r.u32()?==0{continue;}
+            let length=u64::from(r.u32()?);
+            if length==0{continue;}
+            let coverage=i==layers+1||color==count;
+            let index=if coverage{3}else{color};
+            r.section(length,1,|r|{
+                if coverage&&alpha{return Ok(());}
+                let declared=r.u32()?;let mut rect=r.bounds()?;
+                rect.x=rect.x.checked_sub(outer.x).ok_or(INVALID)?;
+                rect.y=rect.y.checked_sub(outer.y).ok_or(INVALID)?;
+                if rect.x<0||rect.y<0||rect.x as u64+u64::from(rect.w)>u64::from(width)
+                    ||rect.y as u64+u64::from(rect.h)>u64::from(height){return Err(INVALID.into());}
+                let depth=r.u16()?;
+                let depth=match if depth==0{declared}else{u32::from(depth)}{
+                    8=>Depth::Eight,16=>Depth::Sixteen,_=>return Err(INVALID.into()),
+                };
+                let compression=u16::from(r.u8()?);
+                let header=Header{format:Format::Psd,width,height,depth,channels:4,grayscale:false};
+                let mut plane=channels::Plane{pixels:&mut pixels,channel:index,blank:0,rect,head:header};
+                channels::decode_data(r,header,rect,1,compression,b,|_,y,row,b|plane.apply(y,Some(row),b))?;
+                if coverage{alpha=true;}else{color+=1;}
+                Ok(())
+            })?;
+        }
+        if color!=count{return Err(INVALID.into());}
+        if !alpha||mode==1{
+            for y in 0..height{
+                if y%32==0{b.ctx.checkpoint()?;}
+                let mut x=0;
+                while x<width{
+                    if pixels.tile(tiles::coord(x,y)).is_none(){b.claim(tiles::BYTES+512)?;}
+                    let row=pixels.row_mut(x,y,width);
+                    for p in &mut *row{
+                        if !alpha{p[3]=65535;}
+                        if mode==1{p[1]=p[0];p[2]=p[0];}
+                    }
+                    x+=row.len()as u32;
+                }
+            }
+        }
+        Ok(Tile{pixels,size:[width,height]})
+    })?;
+    Ok((title,id,tile))
+}

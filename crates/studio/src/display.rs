@@ -29,6 +29,8 @@ pub struct Projection {
     lut:Option<Lut>,
     tiles: HashMap<(Coord, u32), Cached>,
     tick: u64,
+    style_padding:u32,
+    style_global:bool,
 }
 fn display_color(p: Color) -> Color32 {
     let [r, g, b, a] = rgba8(p);
@@ -93,9 +95,14 @@ impl Projection {
             Change::None => {}
             Change::All => self.tiles.clear(),
             Change::Tiles(keys) => {
+                let radius=1+self.style_padding.div_ceil(EDGE);
+                if self.style_global||radius>8||keys.len()>1024{
+                    for entry in self.tiles.values_mut(){entry.dirty=true;}
+                    return;
+                }
                 for [x, y] in keys {
-                    for cy in y.saturating_sub(1)..=y + 1 {
-                        for cx in x.saturating_sub(1)..=x + 1 {
+                    for cy in y.saturating_sub(radius)..=y.saturating_add(radius) {
+                        for cx in x.saturating_sub(radius)..=x.saturating_add(radius) {
                             for level in 0..=6 {
                                 if let Some(v) = self.tiles.get_mut(&([cx, cy], level)) {
                                     v.dirty = true;
@@ -116,6 +123,7 @@ impl Projection {
         focus: Option<Pos2>,
         lut: Option<&Lut>,
     ) -> bool {
+        (self.style_padding,self.style_global)=doc.style_reach();
         if !same_lut(self.lut.as_ref(),lut){
             self.tiles.clear();
             self.lut=lut.cloned();

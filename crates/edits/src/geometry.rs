@@ -6,7 +6,7 @@ use serde::{Serialize,Deserialize};
 use std::collections::BTreeMap;
 mod scale;
 pub(crate) use scale::Accumulator;
-pub use scale::{Kernel,resize};
+pub use scale::{Kernel,resize,proxy};
 #[cfg(test)]mod tests;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
@@ -200,7 +200,7 @@ impl Layout{
         crate::regions::transform(&mut next,self.size,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         for layer in &mut next.layers{
             mousedraw_typography::transform(layer,self.matrix())?;
-            if !mousedraw_smart::is_smart(layer){layer.pixels=self.tiles(&layer.pixels,CLEAR,w)?;}
+            if !mousedraw_smart::is_smart(layer)&&!crate::gradient::reproject(doc,layer,self.size,Some([a,c,tx,b,d,ty,0.,0.,1.]),false,w)?{layer.pixels=self.tiles(&layer.pixels,CLEAR,w)?;}
             if let Some(v)=&mut layer.mask{*v=self.tiles(v,alpha(layer.mask_default),w)?;}
         }
         for (key,plane) in &mut next.planes{

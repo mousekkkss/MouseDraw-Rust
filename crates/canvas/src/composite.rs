@@ -141,7 +141,11 @@ impl Region<'_> {
         }
     }
     fn visit(&self, out: &mut [Color], with_paper: bool) {
-        self.render(out, None, 0, &mut Coverage::new());
+        if crate::style::present(self.doc){
+            crate::style::render(self.doc,self.key,self.start,out);
+        }else{
+            self.render(out, None, 0, &mut Coverage::new());
+        }
         if with_paper && let Some(paper) = self.doc.paper {
             for dst in out {
                 *dst = blend(paper, *dst, 65535, Blend::Normal);

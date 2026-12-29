@@ -1,6 +1,8 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
 mod composite;
 pub mod effect;
+pub mod style;
+mod style_bounds;
 pub mod vector_mask;
 pub mod history;
 mod layers;
@@ -191,6 +193,7 @@ impl Document {
         self.content_in([0, 0], [u32::MAX; 2])
     }
     pub fn content_in(&self, lo: Coord, hi: Coord) -> std::collections::BTreeSet<Coord> {
+        if style::present(self){return self.styled_coords(lo,hi);}
         self.layers
             .iter()
             .filter(|l| {

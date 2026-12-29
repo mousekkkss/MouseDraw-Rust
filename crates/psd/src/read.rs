@@ -161,7 +161,7 @@ impl Record{
                 }
             }
             k if extra::editable(k)=>{
-                if matches!(k,b"tySh"|b"lfx2"|b"lrFX"|b"GdFl"|b"brst"){
+                if k==b"tySh"{
                     b.preserve(extra::ADVANCED);
                 }
                 extra::keep(r,*k,&mut self.blocks,b)?;
@@ -198,7 +198,7 @@ fn record<R:Read+Seek>(r:&mut Input<R>,head:Header,b:&mut Budget<'_>)->Res<Recor
         let n=u64::from(r.u32()?);
         r.section(n,1,|r|rec.mask(r))?;
         let n=u64::from(r.u32()?);
-        r.skip(n)?;
+        styles::read_ranges(r,n,&mut rec.layer,b)?;
         rec.layer.name=r.pascal(4)?;
         let mut count=0;
         while r.remaining()>=12{
@@ -316,6 +316,9 @@ fn layer_pixels<R:Read+Seek>(
     if let Some(raw)=rec.vector.native.take(){b.free+=raw.len()+512;}
     if let Some(raw)=rec.vector.exact.take(){b.free+=raw.len()+512;}
     adjust::restore(l,&mut rec.blocks,b)?;
+    if (!has_color||rec.rectangle.empty())&&rec.blocks.iter().any(|(k,_)|matches!(k,b"GdFl"|b"PtFl"|b"SoCo")){
+        l.metadata.insert("psd.fill.noPixels".into(),"true".into());
+    }
     extra::bind(doc,l,std::mem::take(&mut rec.blocks),b.ctx)?;
     Ok(())
 }
@@ -518,6 +521,7 @@ pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->R
     directory(&mut r,head,&mut doc,mode,&mut info,&mut b)?;
     if mode==Mode::Layers&&!doc.layers.is_empty(){
         placed::restore(&mut doc,&mut b)?;
+        let _pool=styles::import(&mut doc,&mut b)?;
         comps::import(&mut doc,&mut b)?;
     }
     else{doc.assets.remove("psd.resource.1065");}

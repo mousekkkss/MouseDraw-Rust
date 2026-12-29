@@ -8,6 +8,7 @@ use std::sync::Arc;
 mod layers;
 mod masks;
 mod imaging;
+mod gradient;
 mod ink;
 pub use masks::store_mask;
 
@@ -147,6 +148,13 @@ impl Playback{
             }
             "auto"|"tone"|"filter"|"resize"|"crop"|"trim"|"matrix"|"transform"|"depth"|"scaleContent"=>imaging::apply(&mut self.doc,op,self.colors,&self.rows,ctx,budget)?,
             "paint"=>ink::paint(&mut self.doc,op,ctx,budget)?,
+            "gradient"=>gradient::replay(&mut self.doc,op,&mut work)?,
+            "bucket"=>{
+                use serde::Deserialize;
+                let mut request=edits::bucket::Request::deserialize(&op["request"]).map_err(|_|"油漆桶参数版本不兼容")?;
+                request.retarget(self.doc.dimensions())?;
+                edits::bucket::fill(&mut self.doc,&request,&self.rows,&mut work)?;
+            }
             _=>return Err("未知动作类型".into()),
         }
         if self.doc.dimensions()!=old.as_ref().map_or(self.doc.dimensions(),Selection::size){
@@ -220,8 +228,9 @@ pub(crate) fn supports(v:&Value)->bool{
             &&v["native"]["brush"]["texture"].is_null()&&v["native"]["brush"]["dual"]["tip"].is_null()
             &&v["native"]["brush"]["sequence"]["tips"].as_array().is_none_or(|a|a.is_empty()),
         "crop"=>matches!(field(v,"mode"),"crop"|"canvas"|"straighten"|"perspective"),
+        "bucket"=>v["request"]["points"].as_array().is_some_and(|a|(1..=edits::bucket::MAX_POINTS).contains(&a.len())),
         "stop"|"choose"|"group"|"auto"|"tone"|"filter"|"selection"|"saveSelection"|"region"|"modify"|"match"|"moveSelection"|
-        "fill"|"stroke"|"resize"|"matrix"|"transform"|"trim"|"depth"|"scaleContent"=>true,
+        "fill"|"stroke"|"resize"|"matrix"|"transform"|"trim"|"depth"|"scaleContent"|"gradient"=>true,
         _=>false,
     }
 }
