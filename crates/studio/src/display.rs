@@ -172,29 +172,9 @@ impl Desk {
         self.projection.invalidate(changes);
         self.projection.draw(ui, self.editor.doc(), &self.view);
         let painter = ui.painter().with_clip_rect(self.view.rect);
-        if self.prediction
-            && self.tool == mousedraw_canvas::Tool::Brush
-            && let (Some(a), Some(b)) = (
-                self.input.last,
-                self.editor.predict((5e5 / self.refresh) as u64),
-            )
-        {
-            let start = self.view.screen(pos2(a.x, a.y));
-            let end = self.view.screen(pos2(b.x, b.y));
-            let [r, g, b] = self.color;
-            let width = (self.brush().size * self.view.zoom * a.pressure).max(0.5);
-            let opacity = self.brush().opacity * self.brush().flow;
-            if self.view.hit(end) && start.distance(end) > 0.1 {
-                painter.line_segment(
-                    [start, end],
-                    Stroke::new(
-                        width,
-                        Color32::from_rgba_unmultiplied(r, g, b, (opacity * 225.) as u8),
-                    ),
-                );
-            }
-        }
+        self.paint.paint(&painter,&self.view,self.editor.doc(),self.prediction,self.refresh);
         if let Some(p) = self.input.hover
+            && self.controls.hover
             && self.view.hit(p)
             && !self.input.pan_tool
         {

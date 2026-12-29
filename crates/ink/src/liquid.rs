@@ -1,0 +1,149 @@
+use crate::dynamics::Mark;
+use crate::{Brush, Color, Surface};
+use std::collections::HashMap;
+
+const EDGE: u32 = 32;
+
+/// A row journal for surfaces with no persistent snapshot. The editor exposes
+/// its pre-stroke immutable pages directly, so no pixels are copied there.
+#[derive(Default)]
+pub(crate) struct Originals(HashMap<(u32, u32), Box<[Color]>>);
+
+impl Originals {
+    pub fn save(&mut self, surface: &impl Surface, start: u32, end: u32, y: u32) {
+        let width = surface.size()[0];
+        let mut x = start - start % EDGE;
+        while x < end {
+            let stop = x.saturating_add(EDGE).min(width);
+            self.0.entry((x, y)).or_insert_with(|| {
+                let mut buffer = Vec::with_capacity((stop - x) as usize);
+                let mut cursor = x;
+                while cursor < stop {
+                    let row = surface.row(cursor, y);
+                    let n = row.len().min((stop - cursor) as usize);
+                    assert_ne!(n, 0, "empty journal source");
+                    buffer.extend_from_slice(&row[..n]);
+                    cursor += n as u32;
+                }
+                buffer.into_boxed_slice()
+            });
+            x = stop;
+        }
+    }
+
+    fn read(&self, surface: &impl Surface, x: u32, y: u32) -> Color {
+        if let Some(row) = surface.baseline_row(x, y) {
+            row[0]
+        } else if let Some(saved) = self.0.get(&(x - x % EDGE, y)) {
+            saved[(x % EDGE) as usize]
+        } else {
+            surface.row(x, y)[0]
+        }
+    }
+
+    pub fn restore(&mut self, surface: &mut impl Surface) {
+        for ((x, y), data) in self.0.drain() {
+            let mut i = 0;
+            while i < data.len() {
+                let target = surface.row_mut(x + i as u32, y);
+                let n = target.len().min(data.len() - i);
+                assert_ne!(n, 0, "empty journal destination");
+                target[..n].copy_from_slice(&data[i..i + n]);
+                i += n;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Liquid {
+    previous: f64,
+    supply: Option<[f64; 3]>,
+    pickup: Option<[f64; 4]>,
+}
+
+impl Brush {
+    pub(crate) fn uses_liquid(&self) -> bool {
+        self.wetness > 0.0 || self.dilution > 0.0 || self.color_pickup > 0.0
+    }
+}
+
+impl Liquid {
+    /// Update pigment once per real impression, sampling the immutable
+    /// underlying layer rather than accidentally feeding back the preview.
+    pub fn pick(
+        &mut self,
+        surface: &impl Surface,
+        originals: &Originals,
+        brush: &Brush,
+        mark: &mut Mark,
+        distance: f64,
+    ) {
+        let dab = mark.dab;
+        let diameter = dab.radius as f64 * 2.0;
+        let travel = ((distance - self.previous) / diameter.max(2.0)).clamp(0.001, 4.0);
+        self.previous = distance;
+        let radius = brush.pickup_blur as f64 * (diameter * 0.41).clamp(0.2, 138.0);
+        let mut sample = [0.0_f64; 4];
+        let [w, h] = surface.size();
+        let mut add = |dx: f64, dy: f64, weight: f64| {
+            let x = dab.x as f64 + dx;
+            let y = dab.y as f64 + dy;
+            if x >= 0.0 && y >= 0.0 && x < w as f64 && y < h as f64 {
+                let color = originals.read(surface, x as u32, y as u32);
+                let alpha = color[3] as f64 * weight / 65535.0;
+                for i in 0..3 {
+                    sample[i] += color[i] as f64 * alpha;
+                }
+                sample[3] += alpha;
+            }
+        };
+        if radius <= 0.45 {
+            add(0.0, 0.0, 1.0);
+        } else {
+            add(0.0, 0.0, 0.24);
+            let diagonal = radius * 0.707;
+            for side in [-1.0, 1.0] {
+                add(side * radius, 0.0, 0.095);
+                add(0.0, side * radius, 0.095);
+                add(side * diagonal, diagonal, 0.095);
+                add(side * diagonal, -diagonal, 0.095);
+            }
+        }
+        let alpha = sample[3].min(1.0);
+        let water = mark.dilution as f64;
+        if alpha == 0.0 && self.supply.is_none() {
+            if brush.wet_alpha {
+                mark.flow *= (1.0 - water * 0.95) as f32;
+            }
+            return;
+        }
+        let [r, g, b, _] = dab.color.map(f64::from);
+        let pigment = [r, g, b];
+        let supply = self.supply.get_or_insert(pigment);
+        for k in 0..3 {
+            sample[k] = if alpha > 0.0 { sample[k] / alpha } else { supply[k] };
+        }
+        let rate = if self.pickup.is_none() {
+            1.0
+        } else {
+            let delay = 1.7 * (brush.drag as f64).powi(2);
+            1.0 - (-travel / delay.max(0.025)).exp()
+        };
+        let carry = self.pickup.get_or_insert(sample);
+        carry[3] += rate * (alpha - carry[3]);
+        let tint = water + brush.wetness as f64 * (1.0 - water);
+        let strength = if brush.wet_alpha {
+            mark.flow *= (1.0 - water * (1.0 - carry[3]) * 0.95) as f32;
+            tint
+        } else {
+            tint * carry[3]
+        };
+        for k in 0..3 {
+            carry[k] += rate * alpha * (sample[k] - carry[k]);
+            supply[k] += brush.color_pickup as f64 * rate * alpha * (carry[k] - supply[k]);
+            let base = if brush.color_pickup > 0.0 { supply[k] } else { pigment[k] };
+            mark.dab.color[k] = (base + strength * (carry[k] - base)).round() as u16;
+        }
+    }
+}

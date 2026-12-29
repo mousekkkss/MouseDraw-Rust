@@ -1,0 +1,235 @@
+//! Synthetic behavioral probes for the 0.10.18 brush contracts. No external
+//! files, personal preset values or recorded user strokes are needed.
+use super::*;
+use crate::dynamics::Signals;
+use crate::motion::Motion;
+
+fn near(a: f32, b: f32) {
+    assert!((a - b).abs() < 1.0e-4, "{a} diverged from {b}");
+}
+
+#[test]
+fn curve_honors_normalized_knots_turns_and_flats() {
+    let response = Curve(vec![[0., 0.], [0.2, 0.7], [0.5, 0.7], [1., 0.2]]);
+    near(response.sample(0.1), 0.4375);
+    near(response.sample(0.36), 0.7);
+    near(response.sample(0.75), 0.5125);
+    near(response.sample(2.0), 0.2);
+    let mut brush = Brush::default();
+    brush.dynamics.size = Curve(vec![[1., 1.], [0., 0.], [0.3, 0.2], [0.3, 0.4]]);
+    let b = brush.normalized();
+    assert_eq!(b.dynamics.size.0.len(), 3);
+    near(b.dynamics.size.sample(0.3), 0.4);
+}
+
+#[test]
+fn eight_ms_pressure_and_velocity_follow_screen_space_response() {
+    for scale in [1.0, 4.0, 20.0] {
+        let b = Brush { stabilization: 0.5, document_per_pixel: scale, ..Brush::default() };
+        let start = InkPoint::new(10.0 * scale, 0., 0.3, 0);
+        let slow = InkPoint::new(11.0 * scale, 0., 0.9, 8000);
+        let fast = InkPoint::new(111.0 * scale, 0., 0.9, 16000);
+        let mut motion = Motion::default();
+        motion.filter(&b, Tool::Brush, None, start);
+        let at = motion.filter(&b, Tool::Brush, Some(start), slow);
+        near(at.x / scale, 10.545);
+        near(at.pressure, 0.627);
+        let accelerated = motion.filter(&b, Tool::Brush, Some(at), fast);
+        near(accelerated.x / scale, 110.79);
+        let mut smudge = Motion::default();
+        smudge.filter(&b, Tool::Smudge, None, start);
+        near(smudge.filter(&b, Tool::Smudge, Some(start), slow).pressure, 0.9);
+    }
+}
+
+#[test]
+fn old_spacing_floor_and_wide_tip_cost_limit() {
+    for (size, expected) in [(1., 0.42), (512., 6.291456)] {
+        let mut grid = Grid::blank(32);
+        let b = Brush { size, spacing: 0.005, ..Brush::default() };
+        let dabs = run(&mut grid, Tool::Brush, b, &[point(2., 10.), point(14., 10.)]);
+        near(dabs[1].x - dabs[0].x, expected);
+    }
+}
+
+#[test]
+fn pressure_tilt_speed_and_physical_profile_span() {
+    let tilt = Brush { tilt: true, size: 20.0, ..Brush::default() };
+    let mut grid = Grid::blank(16);
+    let mut p = point(25.0, 21.0);
+    p.tilt_y = 70.0_f32.to_radians();
+    let dab = run(&mut grid, Tool::Brush, tilt, &[p])[0];
+    near(dab.radius, 18.6);
+    near(dab.ratio, 0.33);
+    near(dab.angle, std::f32::consts::FRAC_PI_2);
+
+    let mut brush = Brush { size: 10.0, profile_span: 3.0, ..Brush::default() };
+    brush.dynamics.stroke_size = Curve(vec![[0., 0.], [1., 1.]]);
+    brush.dynamics.velocity_flow = Curve(vec![[0., 1.], [1., 0.]]);
+    let sample = |distance, total| {
+        let s = Signals { point: p, distance, total, speed: 0.32, direction: 0.0, spray: false };
+        brush.evaluate(s, 0, 0, INK).0.dab
+    };
+    near(sample(15., None).radius, 5.0 / 6.0);
+    near(sample(15., Some(180.)).radius, 5.0 / 6.0);
+    near(sample(90., Some(180.)).radius, 2.5);
+    near(sample(165., Some(180.)).radius, 25. / 6.);
+    near(sample(15., Some(30.)).radius, 2.5);
+    near(sample(15., None).opacity, 0.68);
+}
+
+struct Snapshot {
+    grid: Grid,
+    before: Grid,
+    resets: usize,
+}
+
+impl Surface for Snapshot {
+    fn size(&self) -> [u32; 2] { self.grid.size() }
+    fn row(&self, x: u32, y: u32) -> &[Color] { self.grid.row(x, y) }
+    fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] { self.grid.row_mut(x, y) }
+    fn has_baseline(&self) -> bool { true }
+    fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> { Some(self.before.row(x, y)) }
+    fn reset_to_baseline(&mut self) {
+        self.resets += 1;
+        self.grid = self.before.clone();
+    }
+}
+
+#[test]
+fn pressure_taper_replaces_preview_and_matches_snapshot_and_row_journal() {
+    let mut grid = Grid::blank(7);
+    let mut saved = Snapshot { grid: grid.clone(), before: grid.clone(), resets: 0 };
+    let b = Brush {
+        size: 12., taper_start: 12., taper_end: 24., taper_minimum: 0.05,
+        opacity: 0.8, hardness: 1.0, ..Brush::default()
+    };
+    let points = [point(6.5, 25.5), point(38.5, 25.5), point(70.5, 25.5)];
+    run(&mut grid, Tool::Brush, b.clone(), &points);
+    let mut stroke = Stroke::new(b, Tool::Brush, INK, 17);
+    for p in points { stroke.push(p, &mut saved); }
+    assert!(saved.grid.at(68, 29)[3] > 0);
+    stroke.finish(&mut saved);
+    assert_eq!(saved.resets, 1);
+    assert_eq!(saved.grid.at(68, 29)[3], 0);
+    assert!(saved.grid.at(37, 29)[3] > 0);
+    assert_eq!(grid.pixels, saved.grid.pixels);
+}
+
+#[test]
+fn first_impression_tracks_the_first_measured_tangent() {
+    let b = Brush {
+        size: 16., ratio: 0.25, follow_direction: true, shape: TipShape::Rectangle,
+        hardness: 1.0, ..Brush::default()
+    };
+    let mut grid = Grid::blank(5);
+    let mut stroke = Stroke::new(b, Tool::Brush, INK, 11);
+    stroke.push(point(25.5, 11.5), &mut grid);
+    assert_eq!(grid.at(31, 11), INK);
+    stroke.push(point(25.5, 31.5), &mut grid);
+    stroke.finish(&mut grid);
+    assert_eq!(grid.at(31, 11), [0; 4]);
+    assert_eq!(grid.at(25, 5), INK);
+}
+
+#[test]
+fn half_pixel_smudge_associates_alpha_only_once() {
+    let mut grid = Grid::blank(1);
+    grid.pixels[17 * W + 29] = [65535, 0, 0, 65535];
+    grid.pixels[17 * W + 30] = [0, 0, 65535, 32768];
+    let b = Brush { smudge_strength: 1.0, ..Brush::default() };
+    run(&mut grid, Tool::Smudge, b, &[point(30., 17.5), point(30.5, 17.5)]);
+    assert_eq!(grid.at(30, 17), [43690, 0, 21845, 49152]);
+}
+
+#[test]
+fn transparent_wetness_and_mixed_pigment_retain_low_words() {
+    let mut grid = Grid::blank(7);
+    let mut b = Brush {
+        dilution: 0.5, wet_alpha: true, wetness: 1.0, pickup_blur: 0.0,
+        ..Brush::default()
+    };
+    run(&mut grid, Tool::Brush, b.clone(), &[point(10.5, 14.5)]);
+    assert_eq!(grid.at(10, 14)[3], 34406);
+    let color = [133, 257, 50001, 65535];
+    grid.pixels[14 * W + 50] = color;
+    run(&mut grid, Tool::Brush, b.clone(), &[point(50.5, 14.5)]);
+    assert_eq!(grid.at(50, 14), color);
+    b.pigment_load = 0.0;
+    run(&mut grid, Tool::Brush, b, &[point(75.5, 14.5)]);
+    assert_eq!(grid.at(75, 14), [0; 4]);
+}
+
+#[test]
+fn non_square_bitmaps_store_mips_separately_and_preserve_16_bit_coverage() {
+    assert!(Texture::new(0, 2, Vec::new()).is_none());
+    assert!(Texture::new(4, 1, vec![1, 2]).is_none());
+    let tex = Texture::new(3, 1, vec![0, 17, 65535]).unwrap();
+    let encoded = serde_json::to_vec(&tex).unwrap();
+    tex.prepare();
+    assert_eq!(encoded, serde_json::to_vec(&tex).unwrap());
+    let b = Brush { tip: Some(tex), size: 3.0, ..Brush::default() };
+    let copy: Brush = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+    assert_eq!(copy, b);
+    let mut grid = Grid::blank(5);
+    run(&mut grid, Tool::Brush, copy, &[point(10.5, 10.5)]);
+    assert_eq!(grid.at(9, 10)[3], 0);
+    assert_eq!(grid.at(10, 10)[3], 17);
+    assert_eq!(grid.at(11, 10)[3], 65535);
+    assert_eq!(grid.at(11, 11)[3], 0);
+}
+
+#[test]
+fn repeating_paper_and_secondary_head_limit_only_their_own_coverage() {
+    let mut grid = Grid::blank(7);
+    let b = Brush {
+        size: 20.0, hardness: 1.0,
+        texture: Texture::new(2, 1, vec![65535, 0]), texture_strength: 1.0,
+        dual: Some(DualTip { scale: 0.5, ratio: 1.0, ..DualTip::default() }),
+        ..Brush::default()
+    };
+    run(&mut grid, Tool::Brush, b, &[point(20.5, 15.5)]);
+    assert_eq!(grid.at(20, 15), INK);
+    assert_eq!(grid.at(21, 15), [0; 4]);
+    assert_eq!(grid.at(22, 15), INK);
+    assert_eq!(grid.at(26, 15), [0; 4]);
+}
+
+#[test]
+fn seeded_scatter_replays_across_tiling_and_color_changes_do_not_move_geometry() {
+    let mut b = Brush {
+        shape: TipShape::Diamond, scatter: 0.45, size_jitter: 0.6, flow_jitter: 0.45,
+        angle_jitter: 2.0, grain: 0.3, hue_jitter: 1.2, opacity: 0.8, ..Brush::default()
+    };
+    let points = [point(3.1, 8.3), point(43.4, 30.2), point(75.8, 12.1)];
+    let mut first = Grid::blank(5);
+    let mut second = Grid::blank(32);
+    let dabs = run(&mut first, Tool::Brush, b.clone(), &points);
+    assert_eq!(dabs, run(&mut second, Tool::Brush, b.clone(), &points));
+    assert_eq!(first.pixels, second.pixels);
+    b.hue_jitter = 0.;
+    let plain = run(&mut Grid::blank(8), Tool::Brush, b, &points);
+    assert_eq!(dabs.len(), plain.len());
+    assert!(dabs.iter().any(|m| m.color != INK));
+    for (a, b) in dabs.iter().zip(plain) {
+        assert_eq!([a.x, a.y, a.radius, a.angle], [b.x, b.y, b.radius, b.angle]);
+    }
+}
+
+#[test]
+fn timed_spray_is_independent_of_frame_callback_cadence() {
+    let mut a = Grid::blank(9);
+    let mut b = Grid::blank(2);
+    let brush = Brush { airbrush_hz: 20.0, flow: 0.1, spray_flow: 0.25, ..Brush::default() };
+    let p = |t| InkPoint::new(17.5, 23.5, 1., t);
+    let dabs = run(&mut a, Tool::Brush, brush.clone(), &[p(0), p(250_000)]);
+    assert_eq!(dabs.len(), 6);
+    run(&mut b, Tool::Brush, brush, &[p(0), p(70_000), p(135_000), p(250_000)]);
+    assert_eq!(a.pixels, b.pixels);
+}
+
+#[test]
+fn bad_texture_lengths_cannot_enter_a_stroke_from_json() {
+    let invalid = r#"{"width":4,"height":7,"coverage":[1]}"#;
+    assert!(serde_json::from_str::<Texture>(invalid).is_err());
+}

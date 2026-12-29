@@ -1,3 +1,6 @@
+use crate::dynamics::Signals;
+use crate::liquid::Liquid;
+use crate::motion::Motion;
 use crate::raster::Raster;
 use crate::{Brush, Color, Dab, InkPoint, Surface, Tool, finite};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -5,7 +8,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 impl InkPoint {
     fn checked(mut self) -> Option<Self> {
         // Reject invalid device coordinates before computing segment lengths.
-        if !self.x.is_finite() || !self.y.is_finite() {
+        if !self.x.is_finite() || !self.y.is_finite() || self.x.abs() > 1e8 || self.y.abs() > 1e8 {
             return None;
         }
         self.pressure = finite(self.pressure, 1.0).clamp(0.0, 1.0);
@@ -34,19 +37,33 @@ impl InkPoint {
     }
 }
 
+#[derive(Default)]
+struct Cursor {
+    point: Option<InkPoint>,
+    last_center: Option<[f32; 2]>,
+    last_dab: Option<Dab>,
+    angle: f32,
+    initial: Option<f32>,
+    speed: f32,
+    distance: f64,
+    total: Option<f64>,
+    next: f64,
+    spray_in: f64,
+    index: u64,
+    liquid: Liquid,
+}
+
 /// The preview path can ask for a prediction without consuming a real sample.
-/// On pointer-up, submit the last actual sample and then call finish exactly
-/// once. For cancellation the document can discard the in-progress transaction.
+/// Submit the last actual sample on pointer-up and then call finish once.
+/// For cancellation the document discards the in-progress transaction.
 pub struct Stroke {
     brush: Brush,
     tool: Tool,
     color: Color,
     seed: u64,
-    previous: Option<InkPoint>,
-    latest: Option<InkPoint>,
-    filtered: Option<InkPoint>,
-    last_dab: Option<Dab>,
-    remaining: f64,
+    motion: Motion,
+    cursor: Cursor,
+    recorded: Vec<InkPoint>,
     raster: Raster,
 }
 
@@ -57,11 +74,9 @@ impl Stroke {
             tool,
             color,
             seed,
-            previous: None,
-            latest: None,
-            filtered: None,
-            last_dab: None,
-            remaining: 0.0,
+            motion: Motion::default(),
+            cursor: Cursor::default(),
+            recorded: Vec::new(),
             raster: Raster::default(),
         }
     }
@@ -76,164 +91,181 @@ impl Stroke {
         out
     }
 
-    /// Append into reusable storage when processing a batch of historical points.
+    /// Append into reusable storage for a batch of historical samples. The
+    /// authoritative output is always the surface. Returned impressions are
+    /// hints for the preview and may be revised by final-length processing.
     pub fn push_into(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
         let Some(point) = point.checked() else {
             return;
         };
-        if self.latest == Some(point) {
+        if self.motion.latest == Some(point) {
             return;
         }
-        let filtered = self.filter(point);
-        self.previous = self.latest.replace(point);
-        self.trace(filtered, surface, out);
+        let filtered = self.motion.filter(&self.brush, self.tool, self.cursor.point, point);
+        self.accept(filtered, surface, out);
     }
 
-    /// Seal the path and catch up any stabilization lag. A duplicate release
-    /// point must not apply a second impression on a tap.
+    fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+        let wait_for_tangent = self.brush.follow_direction
+            && !self.brush.follow_azimuth && self.cursor.initial.is_none();
+        let record = self.brush.needs_length() || wait_for_tangent;
+        self.raster.capture = !surface.has_baseline() && (record || self.brush.uses_liquid());
+        if wait_for_tangent && let Some(start) = self.cursor.point {
+            let dx = point.x - start.x;
+            let dy = point.y - start.y;
+            if dx.hypot(dy) > 0.001 {
+                // The first contact is visible immediately. When its initial
+                // tangent becomes known, redraw just the waiting contact(s).
+                self.replay(surface, None, Some(dy.atan2(dx)));
+                if !self.brush.needs_length() {
+                    self.recorded.clear();
+                    self.raster.capture = !surface.has_baseline() && self.brush.uses_liquid();
+                }
+            }
+        }
+        if self.brush.needs_length() || (wait_for_tangent && self.cursor.initial.is_none()) {
+            self.recorded.push(point);
+        }
+        self.trace(point, surface, out);
+    }
+
+    /// Restore only for brushes whose width or flow depends on the final
+    /// path length. Position filtering takes place once, before recording.
+    fn replay(&mut self, surface: &mut impl Surface, total: Option<f64>, initial: Option<f32>) {
+        self.raster.rewind(surface);
+        self.cursor = Cursor { total, initial, angle: initial.unwrap_or(0.0), ..Cursor::default() };
+        self.raster.capture = !surface.has_baseline()
+            && (self.brush.uses_liquid() || (total.is_none() && self.brush.needs_length()));
+        let mut scratch = Vec::new();
+        for i in 0..self.recorded.len() {
+            let point = self.recorded[i];
+            self.trace(point, surface, &mut scratch);
+            scratch.clear();
+        }
+    }
+
     pub fn finish(mut self, surface: &mut impl Surface) -> Vec<Dab> {
         let mut out = Vec::new();
-        if let Some(end) = self.latest {
-            self.trace(end, surface, &mut out);
-            if self
-                .last_dab
-                .is_none_or(|dab| dab.x != end.x || dab.y != end.y)
-            {
-                self.stamp(end, surface, &mut out);
+        let (Some(end), Some(at)) = (self.motion.latest, self.cursor.point) else {
+            return out;
+        };
+        if self.brush.needs_length() {
+            let (dx, dy) = (end.x as f64 - at.x as f64, end.y as f64 - at.y as f64);
+            let length = self.cursor.distance + dx.hypot(dy);
+            if length > 0.0 {
+                if at != end {
+                    self.recorded.push(end);
+                }
+                let angle = self.cursor.initial.or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32));
+                self.replay(surface, Some(length), angle);
             }
+        } else if at != end {
+            self.accept(end, surface, &mut out);
+        }
+        let needs_cap = self.tool == Tool::Smudge
+            || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);
+        if needs_cap && self.cursor.last_center != Some([end.x, end.y]) {
+            self.stamp(end, self.cursor.distance, false, surface, &mut out);
         }
         out
     }
 
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
-        let (a, b) = (self.previous?, self.latest?);
-        let dt = b.time_us.checked_sub(a.time_us)?;
-        if dt == 0 || dt > 80_000 || horizon_us == 0 {
-            return None;
-        }
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let distance = dx.hypot(dy);
-        if !distance.is_finite() || distance < 0.001 {
-            return None;
-        }
-        let horizon = horizon_us.min(24_000);
-        let limit = self.brush.size.clamp(12.0, 48.0);
-        let t = (horizon as f32 / dt as f32).min(limit / distance);
-        Some(InkPoint {
-            x: b.x + dx * t,
-            y: b.y + dy * t,
-            time_us: b.time_us.saturating_add(horizon),
-            ..b
-        })
-    }
-
-    fn filter(&self, point: InkPoint) -> InkPoint {
-        let (Some(prev), Some(base)) = (self.latest, self.filtered) else {
-            return point;
-        };
-        let s = self.brush.stabilization;
-        if s == 0.0 {
-            return point;
-        }
-        let dt = (point.time_us.saturating_sub(prev.time_us) as f32 * 0.001).clamp(0.25, 100.0);
-        let speed = (point.x - prev.x).hypot(point.y - prev.y) / dt;
-        let lag_ms = 55.0 * s * s / (1.0 + 2.0 * speed);
-        let weight = (dt / (dt + lag_ms)) as f64;
-        let follow = |a: f32, b: f32| (a as f64 + (b as f64 - a as f64) * weight) as f32;
-        InkPoint {
-            x: follow(base.x, point.x),
-            y: follow(base.y, point.y),
-            ..point
-        }
+        self.motion.predict(&self.brush, horizon_us)
     }
 
     fn trace(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
-        let Some(start) = self.filtered.replace(point) else {
-            self.stamp(point, surface, out);
+        let Some(start) = self.cursor.point.replace(point) else {
+            self.cursor.next = self.stamp(point, 0.0, false, surface, out);
+            if self.brush.airbrush_hz > 0.0 {
+                self.cursor.spray_in = 1000.0 / self.brush.airbrush_hz as f64;
+            }
             return;
         };
         let dx = point.x as f64 - start.x as f64;
         let dy = point.y as f64 - start.y as f64;
         let length = dx.hypot(dy);
-        if length == 0.0 {
-            // A fixed contact can still gain pressure. Never double a tap
-            // merely because the release sample has a lower pressure.
-            if point.pressure > start.pressure
-                && (self.brush.pressure_size || self.brush.pressure_opacity)
-            {
-                self.stamp(point, surface, out);
-            }
-            return;
+        let dt = (point.time_us.saturating_sub(start.time_us) as f64 * 0.001).min(500.0);
+        let elapsed = if dt == 0.0 { 8.3333 } else { dt };
+        let speed = (length / elapsed / self.brush.speed_limit as f64).min(1.0) as f32;
+        self.cursor.speed = 0.68 * self.cursor.speed + 0.32 * speed;
+        let origin = self.cursor.distance;
+        let end = origin + length;
+        if length > 0.001 {
+            self.cursor.angle = dy.atan2(dx) as f32;
+            self.cursor.initial.get_or_insert(self.cursor.angle);
         }
-        // Distances are carried across packets in document pixels. A large
-        // out-of-window jump must not generate unbounded invisible work.
-        let mut next = self.remaining;
-        let mut limit = length;
-        let [w, h] = surface.size();
-        if length > w as f64 + h as f64 + self.brush.size as f64 + 4.0 {
-            let pad = self.brush.size as f64 * 0.5 + 2.0;
-            for (pos, dir, size) in [(start.x, dx, w), (start.y, dy, h)] {
-                if dir == 0.0 {
-                    if (pos as f64) < -pad || pos as f64 > size as f64 + pad {
-                        return;
+        if length > 0.0 {
+            let mut next = self.cursor.next;
+            let mut limit = end;
+            let [w, h] = surface.size();
+            // A malformed out-of-window jump must not generate millions of
+            // invisible marks. Padding includes scatter and tilt projection.
+            if length > w as f64 + h as f64 + self.brush.size as f64 + 4.0 {
+                let pad = self.brush.size as f64 * (self.brush.scatter as f64 + 1.0) * 2.35 + 3.0;
+                for (pos, dir, size) in [(start.x, dx, w), (start.y, dy, h)] {
+                    if dir == 0.0 {
+                        if (pos as f64) < -pad || pos as f64 > size as f64 + pad {
+                            limit = origin - 1.0;
+                        }
+                        continue;
                     }
-                    continue;
+                    let a = (-pad - pos as f64) / dir * length;
+                    let b = (size as f64 + pad - pos as f64) / dir * length;
+                    next = next.max(origin + a.min(b));
+                    limit = limit.min(origin + a.max(b));
                 }
-                let a = (-pad - pos as f64) / dir * length;
-                let b = (size as f64 + pad - pos as f64) / dir * length;
-                next = next.max(a.min(b));
-                limit = limit.min(a.max(b));
             }
-        }
-        while next <= limit {
-            self.stamp(start.between(point, next / length), surface, out);
-            let after = next + self.remaining;
-            if after <= next {
-                break;
+            while next <= limit {
+                let t = ((next - origin) / length).clamp(0.0, 1.0);
+                let pitch = self.stamp(start.between(point, t), next, false, surface, out);
+                next += pitch;
             }
-            next = after;
+            self.cursor.next = if limit == end {next} else {end + 0.42};
+        } else if point.pressure > start.pressure
+            && (self.brush.pressure_size || self.brush.pressure_opacity)
+        {
+            // A stationary contact may gain pressure. Dropping pressure at
+            // release cannot add a second dot to a tap.
+            self.stamp(point, end, false, surface, out);
         }
-        if limit == length {
-            self.remaining = (next - length).max(0.0);
+        if self.brush.airbrush_hz > 0.0 && dt > 0.0 {
+            let period = 1000.0 / self.brush.airbrush_hz as f64;
+            while self.cursor.spray_in <= dt + 1e-6 {
+                let t = (self.cursor.spray_in / dt).clamp(0.0, 1.0);
+                self.stamp(start.between(point, t), origin + length*t, true, surface, out);
+                self.cursor.spray_in += period;
+            }
+            self.cursor.spray_in -= dt;
         }
+        self.cursor.distance = end;
     }
 
-    fn stamp(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+    fn stamp(&mut self, point: InkPoint, distance: f64, spray: bool, surface: &mut impl Surface, out: &mut Vec<Dab>) -> f64 {
         let brush = &self.brush;
-        let response = point.pressure.powf(brush.pressure_curve);
-        let diameter = if brush.pressure_size {
-            brush.size * (brush.minimum_size + (1.0 - brush.minimum_size) * response)
-        } else {
-            brush.size
+        let signals = Signals {
+            point,
+            distance,
+            total: self.cursor.total,
+            speed: self.cursor.speed,
+            direction: self.cursor.angle,
+            spray,
         };
-        let pressure = if brush.pressure_opacity {
-            response
-        } else {
-            1.0
-        };
-        let angle = brush.angle
-            + if brush.follow_azimuth {
-                point.azimuth
-            } else {
-                0.0
-            };
-        let flow = brush.flow * pressure;
-        let dab = Dab {
-            x: point.x,
-            y: point.y,
-            radius: diameter * 0.5,
-            ratio: brush.ratio,
-            angle,
-            opacity: brush.opacity * flow,
-            hardness: brush.hardness,
-            color: self.color,
-        };
-        self.remaining = (diameter as f64 * brush.spacing as f64).max(0.0625);
-        let prior = self.last_dab.replace(dab);
-        if dab.radius > 0.0 && dab.opacity > 0.0 {
-            self.raster
-                .draw(surface, self.tool, brush, dab, prior, flow);
-            out.push(dab);
+        let (mut mark, pitch) = brush.evaluate(signals, self.seed, self.cursor.index, self.color);
+        self.cursor.index = self.cursor.index.wrapping_add(1);
+        self.cursor.last_center = Some([point.x, point.y]);
+        if self.tool == Tool::Brush {
+            if brush.uses_liquid() {
+                self.cursor.liquid.pick(surface, &self.raster.originals, brush, &mut mark, distance);
+            }
+            mark.flow *= brush.pigment_load;
+            mark.dab.opacity = brush.opacity * mark.flow;
         }
+        let prior = self.cursor.last_dab.replace(mark.dab);
+        if mark.dab.opacity > 0.0 {
+            self.raster.draw(surface, self.tool, brush, mark, prior);
+            out.push(mark.dab);
+        }
+        pitch
     }
 }

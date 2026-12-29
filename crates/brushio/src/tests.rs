@@ -1,0 +1,253 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
+use serde_json::json;
+use std::io::{Cursor, Write};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+fn zip(items: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for &(name, body) in items {
+        output.start_file(name, options).unwrap();
+        output.write_all(body).unwrap();
+    }
+    output.finish().unwrap().into_inner()
+}
+
+fn alpha_image(values: &[u16]) -> Vec<u8> {
+    let buffer = ImageBuffer::from_fn(values.len() as u32, 1, |x, _| Rgba([0, 0, 0, values[x as usize]]));
+    let mut stream = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba16(buffer).write_to(&mut stream, ImageFormat::Png).unwrap();
+    stream.into_inner()
+}
+
+fn parameters() -> serde_json::Value {
+    json!({
+        "display-name": "合成轮廓",
+        "head-properties": { "flow": 0.7, "softness": 0.25, "spacing": 0.125, "angle": 1.1 },
+        "source-properties": {},
+        "stroke-properties": {
+            "size-maximum": 0.5, "paint-size": 25, "erase-size": 50, "erase-opacity": 0.4,
+            "blend-size": 12.5, "has-size-profile": true, "size-profile": [0,1,0.4,0,1,1]
+        },
+        "dynamics-properties": { "pressure - effects size": true, "pressure profile - size": [0,1,0.5,0.3,1,0] },
+        "blend-properties": { "flow": 0.25, "mix-in": 0.61, "mix-wet": true },
+        "jitter-properties": { "angle": 0.5 }
+    })
+}
+
+#[test]
+fn painter_tool_slots_and_screen_space_curves() {
+    let data = zip(&[("properties.json", parameters().to_string().as_bytes())]);
+    let items = import("pen.PRBR", &data).unwrap();
+    let preset = &items[0];
+    assert_eq!(preset.name, "合成轮廓");
+    assert_eq!(preset.brush.size, 128.0);
+    assert_eq!(preset.brush.hardness, 0.75);
+    assert_eq!(preset.brush.profile_span, 3.0);
+    assert!(preset.brush.pressure_size && !preset.brush.pressure_opacity);
+    assert!((preset.brush.dynamics.size.sample(0.5) - 0.7).abs() < 1e-6);
+    assert_eq!(preset.brush.dynamics.stroke_size.sample(0.4), 1.0);
+    assert_eq!(preset.brush.color_pickup, 0.61);
+    assert_eq!(preset.brush.angle_jitter, std::f32::consts::FRAC_PI_2);
+    assert_eq!(preset.for_tool(Tool::Eraser).size, 256.0);
+    assert_eq!(preset.for_tool(Tool::Eraser).opacity, 0.4);
+    assert_eq!(preset.for_tool(Tool::Smudge).flow, 0.175);
+    assert_eq!(preset.for_tool(Tool::Brush), preset.brush);
+}
+
+#[test]
+fn pack_resolves_inner_heads_and_outer_paper_with_no_loss_of_16_bit_alpha() {
+    let mut raw = parameters();
+    raw["source-properties"] = json!({ "custom-head": "tip", "custom-stroke texture": "linen.png" });
+    let primary = alpha_image(&[203, 65001, 24009]);
+    let texture = alpha_image(&[65535, 0]);
+    let inner = zip(&[("shapes/properties.json", raw.to_string().as_bytes()), ("shapes/tip.png", &primary)]);
+    let mut missing = parameters();
+    missing["source-properties"]["custom-head"] = json!("absent.png");
+    let pack = zip(&[
+        ("index.json", br#"{"title":"Synthetic"}"#),
+        ("entry.prbr", &inner),
+        ("resources/linen.png", &texture),
+        ("invalid/properties.json", missing.to_string().as_bytes()),
+    ]);
+    let presets = import("set.przp", &pack).unwrap();
+    assert_eq!(presets.len(), 1);
+    let p = &presets[0];
+    assert_eq!(p.group.as_deref(), Some("Synthetic"));
+    assert_eq!(p.brush.tip.as_ref().unwrap().coverage(), &[203, 65001, 24009]);
+    assert_eq!(p.brush.texture.as_ref().unwrap().coverage(), &[65535, 0]);
+    assert!(p.warnings.iter().any(|s| s.contains("跳过")));
+}
+
+#[test]
+fn missing_custom_head_is_not_silently_replaced() {
+    let mut raw = parameters();
+    raw["source-properties"]["custom-head"] = json!("absent");
+    let data = zip(&[("properties.json", raw.to_string().as_bytes())]);
+    assert!(import("prbr", &data).is_err());
+    assert!(import("json", raw.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn archive_rejects_traversal_oversize_and_cumulative_work() {
+    let data = zip(&[("properties.json", parameters().to_string().as_bytes()), ("part.png", b"ok")]);
+    let mut forged = data.clone();
+    let dir = data.windows(4).position(|p| p == b"PK\x01\x02").unwrap();
+    forged[dir + 24..dir + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(import("x.prbr", &forged).is_err());
+    let mut unsafe_name = data.clone();
+    for (pos, bytes) in data.windows(8).enumerate() {
+        if bytes == b"part.png" { unsafe_name[pos..pos + 8].copy_from_slice(b"../a.png"); }
+    }
+    assert!(import("x.prbr", &unsafe_name).is_err());
+    let mut tiny = Budget { expanded: 1, ..Default::default() };
+    assert!(archive::Pack::open(&data, &mut tiny).is_err());
+    let mut tiny = Budget { files: 1, ..Default::default() };
+    assert!(archive::Pack::open(&data, &mut tiny).is_err());
+}
+
+#[test]
+fn old_shelf_and_json_array_produce_equivalent_dual_tips() {
+    let source = format!("data:image/png;base64,{}", STANDARD.encode(alpha_image(&[12, 59321])));
+    let record = json!({
+        "name": "合成图章", "tip": "sample", "sample": source, "size": 33,
+        "angle": 90, "paper": "sample", "paperSample": source,
+        "advanced": { "enabled": true,
+            "shape": { "enabled": true, "angle": "stylus" },
+            "dual": { "enabled": true, "tip": "sample", "size": 0.25, "flip": true },
+            "taper": { "enabled": true, "start": 9, "end": 28, "unit": "pixels" }
+        }
+    });
+    let envelope = json!({"format":"MouseDrawBrush/1","brush":record});
+    let shelf = import("example.mdbrush", envelope.to_string().as_bytes()).unwrap();
+    let array = import("example.json", json!([record]).to_string().as_bytes()).unwrap();
+    let b = &shelf[0].brush;
+    assert_eq!(*b, array[0].brush);
+    assert_eq!(b.angle, std::f32::consts::FRAC_PI_2);
+    assert!(b.follow_azimuth);
+    assert_eq!(b.taper_end, 28.0);
+    assert_eq!(b.dual.as_ref().unwrap().tip.as_ref().unwrap().coverage(), &[59321, 12]);
+    assert_eq!(b.tip.as_ref().unwrap().coverage(), &[12, 59321]);
+    let bytes = serde_json::to_vec(&shelf[0]).unwrap();
+    assert_eq!(serde_json::from_slice::<Preset>(&bytes).unwrap().brush, *b);
+}
+
+#[test]
+fn no_external_resource_resolution_and_no_arbitrary_json() {
+    assert!(import("x.mdbrush", br#"{"name":"demo","tip":"round"}"#).is_err());
+    assert!(import("x.json", br#"[{"name":"demo","tip":"sample","sample":"https://invalid.invalid/tip.png"}]"#).is_err());
+    assert!(import("x.json", br#"{"format":"MouseDrawBrush/9","brush":{"name":"x","tip":"round"}}"#).is_err());
+    let huge = vec![json!({"name":"synthetic","tip":"round"}); MAX_PRESETS+1];
+    assert!(import("json", &serde_json::to_vec(&huge).unwrap()).is_err());
+    let nested = format!("{}0{}", "[".repeat(49), "]".repeat(49));
+    assert!(import("json", nested.as_bytes()).is_err());
+}
+
+fn word(n: u16) -> Vec<u8> { n.to_be_bytes().to_vec() }
+fn long(n: u32) -> Vec<u8> { n.to_be_bytes().to_vec() }
+
+fn block(data: &[u8], align: bool) -> Vec<u8> {
+    let mut v = long(data.len() as u32);
+    v.extend(data);
+    if align { v.resize(v.len().next_multiple_of(4), 0); }
+    v
+}
+
+fn unicode(s: &str) -> Vec<u8> {
+    let mut b = long(s.encode_utf16().count() as u32);
+    for unit in s.encode_utf16() { b.extend(word(unit)); }
+    b
+}
+
+fn bitmap() -> Vec<u8> {
+    // 3 x 1 native-range 16-bit alpha, one literal PackBits run.
+    [long(0), long(0), long(1), long(3), word(16), vec![1], word(7), vec![5],
+        word(0), word(1), word(32768)].concat()
+}
+
+#[test]
+fn abr_legacy_ellipses_samples_and_malformed_runs() {
+    let ellipse = [long(0), word(10), word(36), word(50), word(90), word(85)].concat();
+    let v1 = [word(1), word(1), word(1), block(&ellipse, false)].concat();
+    let b = import("one.ABR", &v1).unwrap().remove(0).brush;
+    assert_eq!(b.ratio, 0.5);
+    assert_eq!(b.hardness, 0.85);
+    assert!((b.angle - 1.5 * std::f32::consts::PI).abs() < 1e-5);
+    let sampled = [long(0), word(9), unicode("合成"), vec![0;9], bitmap()].concat();
+    let mut v2 = [word(2), word(1), word(2), block(&sampled, false)].concat();
+    let samples = import("abr", &v2).unwrap();
+    assert_eq!(samples[0].name, "合成");
+    assert_eq!(samples[0].brush.tip.as_ref().unwrap().coverage(), &[0,2,65535]);
+    let offset = v2.len()-7;
+    v2[offset] = 129;
+    assert!(import("abr", &v2).is_err());
+}
+
+fn keyed(key: &str) -> Vec<u8> {
+    let mut data = long(if key.len()==4 {0} else {key.len() as u32});
+    data.extend(key.as_bytes());
+    data
+}
+
+fn descriptor(class: &str, fields: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut d = [unicode(""), keyed(class), long(fields.len() as u32)].concat();
+    for (key, bytes) in fields {
+        d.extend(keyed(key));
+        d.extend(bytes);
+    }
+    d
+}
+
+fn tagged(tag:&str, data:Vec<u8>) -> Vec<u8> { [tag.as_bytes().to_vec(),data].concat() }
+fn section(name:&str, data:Vec<u8>) -> Vec<u8> { tagged("8BIM",tagged(name,block(&data,true))) }
+
+#[test]
+fn abr_modern_versions_join_descriptors_by_id_not_section_order() {
+    let shape = descriptor("sampledBrush", &[
+        ("sampledData", tagged("TEXT", unicode("mask"))),
+        ("Dmtr", tagged("UntF#Pxl", 61f64.to_be_bytes().to_vec())),
+        ("Rndn", tagged("UntF#Prc", 85f64.to_be_bytes().to_vec())),
+    ]);
+    let preset = descriptor("preset", &[
+        ("Nm  ", tagged("TEXT", unicode("交叉引用"))),
+        ("Brsh", tagged("Objc", shape)),
+        ("toolOptions", tagged("Objc", descriptor("MixB", &[("flow",tagged("long",long(25)))]))),
+    ]);
+    let desc = descriptor("null", &[("Brsh", tagged("VlLs", [long(1),tagged("Objc",preset)].concat()))]);
+    for major in [6,7,9,10] {
+        for minor in [1,2] {
+            let head = [vec![4], b"mask".to_vec(), vec![0;if minor==1 {10} else {264}], bitmap()].concat();
+            let bytes = [word(major),word(minor),section("desc",[long(16),desc.clone()].concat()),
+                section("samp",block(&head,true))].concat();
+            let p = import("x.abr", &bytes).unwrap().remove(0);
+            assert_eq!(p.name, "交叉引用");
+            assert_eq!(p.brush.flow, 0.25);
+            assert_eq!(p.brush.ratio, 0.85);
+            assert_eq!(p.brush.tip.unwrap().coverage(), &[0,2,65535]);
+        }
+    }
+}
+
+#[test]
+fn image_budget_is_charged_before_allocating_pixels() {
+    let mut small = Budget { pixels: 2, ..Default::default() };
+    let bytes = alpha_image(&[200, 0, 400]);
+    assert!(mask::decode(&bytes, mask::Use::Head, false, &mut small).is_err());
+    let mut normal = Budget::default();
+    assert!(normal.pixels(4097, 1).is_err());
+    assert!(normal.pixels(u32::MAX, u32::MAX).is_err());
+    assert!(normal.pixels(1, 0).is_err());
+}
+
+#[test]
+fn truncated_headers_and_unknown_extensions_fail_without_panicking() {
+    let bitmap = bitmap();
+    let zip = zip(&[("properties.json",parameters().to_string().as_bytes())]);
+    let image = alpha_image(&[0, 65535]);
+    for (name, data) in [("abr",bitmap),("prbr",zip),("png",image)] {
+        for n in 0..data.len().min(65) { let _ = import(name, &data[..n]); }
+    }
+    assert!(import("image.svg", b"<svg/>").is_err());
+}

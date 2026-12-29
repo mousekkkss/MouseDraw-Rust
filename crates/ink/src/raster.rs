@@ -1,4 +1,7 @@
-use crate::color::{erase, mix, mul, over, unit};
+use crate::color::{erase, mul, over, unit};
+use crate::dynamics::Mark;
+use crate::head::Head;
+use crate::liquid::Originals;
 use crate::{Brush, Color, Dab, Surface, Tool};
 use std::collections::HashMap;
 
@@ -9,36 +12,48 @@ const SIDE: usize = 32;
 #[derive(Clone, Copy, Default)]
 struct Deposit {
     original: Color,
-    coverage: u16,
+    paint: Color,
 }
 
 impl Deposit {
-    fn add(&mut self, pixel: Color, amount: u16) -> (Color, u16) {
-        if self.coverage == 0 {
+    fn add(&mut self, pixel: Color, ink: Color, amount: u16) -> (Color, Color) {
+        if self.paint[3] == 0 {
             self.original = pixel;
         }
-        self.coverage += mul(u16::MAX - self.coverage, amount);
-        (self.original, self.coverage)
+        self.paint = over(self.paint, ink, amount, false);
+        (self.original, self.paint)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Raster {
+    pub originals: Originals,
+    pub capture: bool,
     pages: HashMap<(u32, u32), Box<[Deposit]>>,
     changes: Vec<Color>,
     drag: DragRows,
 }
 
 impl Raster {
+    pub fn rewind(&mut self, surface: &mut impl Surface) {
+        if surface.has_baseline() {
+            surface.reset_to_baseline();
+        } else {
+            self.originals.restore(surface);
+        }
+        self.pages.clear();
+    }
+
     pub(crate) fn draw(
         &mut self,
         surface: &mut impl Surface,
         tool: Tool,
         brush: &Brush,
-        dab: Dab,
+        mark: Mark,
         prior: Option<Dab>,
-        flow: f32,
     ) {
+        let dab = mark.dab;
+        let flow = mark.flow;
         let locked = surface.alpha_lock();
         if tool == Tool::Eraser && locked {
             return;
@@ -52,23 +67,22 @@ impl Raster {
             return;
         }
         let [w, h] = surface.size();
-        let pad = dab.radius + 1.0;
-        let left = (dab.x - pad).floor() as u32;
-        let right = ((dab.x + pad).ceil() as u32).min(w);
-        let top = (dab.y - pad).floor() as u32;
-        let bottom = ((dab.y + pad).ceil() as u32).min(h);
+        let head = Head::new(brush, mark);
+        let [left, top, right, bottom] = head.bounds(w, h);
         if left >= right || top >= bottom {
             return;
         }
         let mut delta = [0.0, 0.0];
         if tool == Tool::Smudge {
             let Some(old) = prior else { return };
-            delta = [old.x - dab.x, old.y - dab.y];
+            let (dx, dy) = (old.x - dab.x, old.y - dab.y);
+            let reach = 2.0_f32.max(brush.size * 0.25);
+            let gain = 2.0 * brush.drag * reach / dx.hypot(dy).max(reach);
+            delta = [dx * gain, dy * gain];
             if delta == [0.0, 0.0] {
                 return;
             }
         }
-        let head = Head::new(dab);
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
             // consumed before it is overwritten, including subpixel offsets.
@@ -126,23 +140,22 @@ impl Raster {
                     if limit == 0 {
                         continue;
                     }
-                    let (base, total) = if let Some(tile) = page.as_mut() {
+                    let (base, paint) = if let Some(tile) = page.as_mut() {
                         let index = (y as usize % SIDE) * SIDE + (x as usize % SIDE) + i;
-                        tile[index].add(src, amount)
+                        tile[index].add(src, dab.color, amount)
                     } else {
-                        (src, amount)
+                        let mut paint = dab.color;
+                        paint[3] = amount;
+                        (src, paint)
                     };
-                    let weight = mul(total, limit);
+                    let weight = mul(paint[3], limit);
                     let color = match tool {
-                        Tool::Brush => over(base, dab.color, weight, locked),
+                        Tool::Brush if weight == u16::MAX && !locked => [paint[0], paint[1], paint[2], weight],
+                        Tool::Brush => over(base, paint, weight, locked),
                         Tool::Eraser => erase(base, weight),
                         Tool::Smudge => {
                             let sample = self.drag.samples[(x - left) as usize + i];
-                            if locked {
-                                over(src, sample, mul(weight, sample[3]), true)
-                            } else {
-                                mix(src, sample, weight)
-                            }
+                            sample.blend(src, weight, locked)
                         }
                     };
                     if color != src {
@@ -153,6 +166,9 @@ impl Raster {
                 }
                 // A transparent eraser, a selection hole or paint identical
                 // to its background must not allocate or dirty a tile.
+                if self.capture && first < last {
+                    self.originals.save(surface, x + first as u32, x + last as u32, y);
+                }
                 while first < last {
                     let dst = surface.row_mut(x + first as u32, y);
                     let len = dst.len().min(last - first);
@@ -166,59 +182,36 @@ impl Raster {
     }
 }
 
-struct Head {
-    dab: Dab,
-    sin: f32,
-    cos: f32,
-    inv_x: f32,
-    inv_y: f32,
-    inner_sq: f32,
-    outer_sq: f32,
-    area: f32,
+/// Bilinear weights and the final destination are kept premultiplied until
+/// the last rounding. Rounding an intermediate horizontal mix loses low bits.
+#[derive(Clone, Copy)]
+struct Pick {
+    rgb: [f64; 3],
+    alpha: f64,
 }
 
-impl Head {
-    fn new(dab: Dab) -> Self {
-        let (sin, cos) = dab.angle.sin_cos();
-        let rx = dab.radius.max(0.5);
-        let ry = (dab.radius * dab.ratio).max(0.5);
-        let fringe = 0.5 / ry;
-        Self {
-            dab,
-            sin,
-            cos,
-            inv_x: 1.0 / rx,
-            inv_y: 1.0 / ry,
-            inner_sq: (dab.hardness - fringe).max(0.0).powi(2),
-            outer_sq: (1.0 + fringe).powi(2),
-            area: (dab.radius / rx) * (dab.radius * dab.ratio / ry),
+impl Pick {
+    fn blend(&self, dst: Color, weight: u16, locked: bool) -> Color {
+        if weight == 0 || (locked && (dst[3] == 0 || self.alpha == 0.0)) {
+            return dst;
         }
-    }
-
-    #[inline]
-    fn coverage(&self, x: f32, y: f32) -> f32 {
-        let dx = x - self.dab.x;
-        let dy = y - self.dab.y;
-        let u = (dx * self.cos + dy * self.sin) * self.inv_x;
-        let v = (dy * self.cos - dx * self.sin) * self.inv_y;
-        let d2 = u * u + v * v;
-        if d2 <= self.inner_sq {
-            return self.area;
-        }
-        if d2 >= self.outer_sq {
-            return 0.0;
-        }
-        let d = d2.sqrt();
-        let half = if self.inv_x == self.inv_y {
-            0.5 * self.inv_x
+        let mut out = dst;
+        let amount = weight as f64 / 65535.0;
+        let keep = if locked {
+            65535.0 - self.alpha * amount
         } else {
-            // The projected width of one screen-independent document pixel
-            // varies across an ellipse. Use the local distance gradient.
-            0.5 * ((u * self.inv_x).powi(2) + (v * self.inv_y).powi(2)).sqrt() / d
+            dst[3] as f64 * (1.0 - amount)
         };
-        let start = (self.dab.hardness - half).max(0.0);
-        let end = 1.0 + half;
-        self.area * ((end - d) / (end - start)).clamp(0.0, 1.0)
+        let alpha = self.alpha * amount + keep;
+        if !locked {
+            out[3] = alpha.round() as u16;
+        }
+        if out[3] != 0 {
+            for i in 0..3 {
+                out[i] = ((self.rgb[i] * amount + dst[i] as f64 * keep) / alpha).round() as u16;
+            }
+        }
+        out
     }
 }
 
@@ -227,7 +220,7 @@ impl Head {
 struct DragRows {
     top: Vec<Color>,
     bottom: Vec<Color>,
-    samples: Vec<Color>,
+    samples: Vec<Pick>,
 }
 
 impl DragRows {
@@ -235,23 +228,26 @@ impl DragRows {
         let [w, h] = surface.size();
         let sx = delta[0].clamp(-(w as f32), w as f32);
         let sy = delta[1].clamp(-(h as f32), h as f32);
-        let tx = unit(sx - sx.floor());
-        let ty = unit(sy - sy.floor());
+        let tx = (sx - sx.floor()) as f64;
+        let ty = (sy - sy.floor()) as f64;
         let x0 = left as i64 + sx.floor() as i64;
         let y0 = y as i64 + sy.floor() as i64;
         let len = (right - left) as usize;
         read_span(surface, x0, y0, len + 1, &mut self.top);
-        if ty != 0 {
+        if ty != 0.0 {
             read_span(surface, x0, y0 + 1, len + 1, &mut self.bottom);
         }
         self.samples.clear();
         for k in 0..len {
-            let a = mix(self.top[k], self.top[k + 1], tx);
-            self.samples.push(if ty == 0 {
-                a
-            } else {
-                let b = mix(self.bottom[k], self.bottom[k + 1], tx);
-                mix(a, b, ty)
+            let (a, b) = (self.top[k], self.top[k + 1]);
+            let (c, d) = if ty != 0.0 { (self.bottom[k], self.bottom[k + 1]) } else { (a, b) };
+            let wa = (1.0 - tx) * (1.0 - ty) * a[3] as f64;
+            let wb = tx * (1.0 - ty) * b[3] as f64;
+            let wc = (1.0 - tx) * ty * c[3] as f64;
+            let wd = tx * ty * d[3] as f64;
+            self.samples.push(Pick {
+                rgb: std::array::from_fn(|i| wa*a[i] as f64 + wb*b[i] as f64 + wc*c[i] as f64 + wd*d[i] as f64),
+                alpha: wa + wb + wc + wd,
             });
         }
     }

@@ -3,8 +3,11 @@
 mod desk;
 mod display;
 mod gpu;
+mod gesture;
 mod input;
+mod paint;
 mod platform;
+mod timing;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -71,6 +74,9 @@ impl App {
         };
     }
     pub fn event(&mut self, event: Event) {
+        if matches!(event,Event::MemoryPressure)&&let Some(display)=self.display.as_mut(){
+            mousedraw_preview::trim(&mut display.gpu.renderer);
+        }
         self.desk.event(event);
     }
     pub fn frame(&mut self) -> Result<Option<Duration>, String> {
@@ -80,6 +86,7 @@ impl App {
         if self.desk.size.contains(&0) {
             return Ok(None);
         }
+        let start = Instant::now();
         let Some(frame) = target.acquire()? else {
             return Ok(Some(Duration::from_millis(8)));
         };
@@ -89,6 +96,7 @@ impl App {
             .gpu
             .draw(&self.desk.context, out, &view, self.desk.size);
         frame.present();
+        self.desk.timing.present(start,self.desk.editor.drawing());
         Ok(next)
     }
     pub fn take_requests(&mut self) -> Vec<Request> {

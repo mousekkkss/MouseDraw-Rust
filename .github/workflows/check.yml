@@ -84,7 +84,7 @@ jobs:
       - name: Exercise drawing and UI on a software Vulkan adapter
         env:
           MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
-        run: cargo test --locked -p mousedraw-studio offscreen_draw_and_readback -- --ignored --nocapture
+        run: cargo test --locked -p mousedraw-studio offscreen_ -- --ignored --nocapture
       - name: Inspect synthetic frames
         if: always()
         run: |

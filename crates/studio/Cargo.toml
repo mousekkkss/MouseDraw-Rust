@@ -5,6 +5,9 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-preview = { path = "../preview" }
+mousedraw-brushio = { path = "../brushio" }
+lucide-icons = "=0.576.0"
 mousedraw-ink = { path = "../ink" }
 mousedraw-canvas = { path = "../canvas" }
 egui = "=0.31.1"

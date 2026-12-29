@@ -1,6 +1,7 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
 mod composite;
 mod history;
+mod layers;
 pub mod tiles;
 pub use composite::{Blend, blend, flatten_tile, sample};
 pub use history::{Change, Editor, StrokeSpec};
@@ -28,6 +29,7 @@ pub struct Layer {
     pub alpha_lock: bool,
     pub clip: bool,
     pub opacity: u16,
+    pub fill_opacity:u16,
     pub blend: Blend,
     pub pixels: Tiles,
     pub mask: Option<Tiles>,
@@ -42,6 +44,7 @@ impl Layer {
             locked: false,
             alpha_lock: false,
             opacity: u16::MAX,
+            fill_opacity:u16::MAX,
             blend: Blend::Normal,
             pixels: Tiles::default(),
             clip: false,

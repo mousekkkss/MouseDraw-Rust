@@ -1,0 +1,515 @@
+use super::{Batch, Budget, MIB, MOBILE, Parse, Preset, ToolSettings, debit, mask, title};
+use mask::Use;
+use mousedraw_ink::{Brush, Curve, DualTip, Dynamics, Texture, TipShape};
+use serde_json::Value;
+use std::f32::consts::PI;
+
+/// Limit JSON token count separately from byte length. A large inline
+/// texture is cheap to parse, while a dense array of tiny values is not.
+pub(crate) fn json(bytes: &[u8], budget: &mut Budget) -> Parse<Value> {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let (mut quoted, mut escape, mut depth) = (false, false, 0_u32);
+    for &c in bytes {
+        if quoted {
+            if escape {
+                escape = false;
+            } else if c == b'\\' {
+                escape = true;
+            } else if c == b'"' {
+                quoted = false;
+            }
+        } else {
+            match c {
+                b'"' => quoted = true,
+                b'[' | b'{' => {
+                    depth += 1;
+                    if depth > 48 { return Err("笔刷参数嵌套过深".into()); }
+                    debit(&mut budget.metadata, 1, "笔刷参数条目过多")?;
+                }
+                b']' | b'}' => depth = depth.checked_sub(1).ok_or("笔刷参数括号不匹配")?,
+                b',' | b':' => debit(&mut budget.metadata, 1, "笔刷参数条目过多")?,
+                _ => {}
+            }
+        }
+    }
+    serde_json::from_slice(bytes).map_err(|_| "笔刷 JSON 格式错误".into())
+}
+
+pub(crate) fn text<'a>(from: &'a Value, name: &str) -> &'a str {
+    from[name].as_str().unwrap_or_default().trim()
+}
+
+fn n(from: &Value, key: &str, default: f32) -> f32 {
+    from[key].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(default)
+}
+
+fn flag(from: &Value, key: &str) -> bool {
+    from[key].as_bool().unwrap_or_else(|| n(from, key, 0.0) != 0.0)
+}
+
+fn unit(from: &Value, key: &str, default: f32) -> f32 {
+    n(from, key, default).clamp(0.0, 1.0)
+}
+
+fn tool_values(size: f32, opacity: f32, flow: f32) -> ToolSettings {
+    ToolSettings {
+        size: size.clamp(1.0, 4096.0),
+        opacity: opacity.clamp(0.0, 1.0),
+        flow: flow.clamp(0.001, 1.0),
+    }
+}
+
+fn profile(nodes: &Value) -> Option<Curve> {
+    let nodes = nodes.as_array()?;
+    if !(4..=64).contains(&nodes.len()) || nodes.len() % 2 != 0 {
+        return None;
+    }
+    let mut points = Vec::with_capacity(nodes.len() / 2);
+    let mut last = -1.0;
+    for pair in nodes.chunks_exact(2) {
+        let x = pair[0].as_f64()?.clamp(0.0, 1.0) as f32;
+        let y = 1.0 - pair[1].as_f64()?.clamp(0.0, 1.0) as f32;
+        if x < last { return None; }
+        points.push([x, y]);
+        last = x;
+    }
+    Some(Curve(points))
+}
+
+fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
+    let mut read = |property: &str, input: &str, output: &str| {
+        let source = if !painter {
+            &raw["dynamics"][property]
+        } else if input == "stroke" {
+            let s = &raw["stroke-properties"];
+            if !flag(s, &format!("has-{output}-profile")) { return Curve::default(); }
+            &s[format!("{output}-profile")]
+        } else {
+            let d = &raw["dynamics-properties"];
+            if !flag(d, &format!("{input} - effects {output}")) { return Curve::default(); }
+            &d[format!("{input} profile - {output}")]
+        };
+        if !painter && source.is_null() { return Curve::default(); }
+        profile(source).unwrap_or_else(|| {
+            preset.warn("已忽略无效的动态曲线");
+            Curve::default()
+        })
+    };
+    Dynamics {
+        size: read("size", "pressure", "size"),
+        flow: read("flow", "pressure", "flow"),
+        tilt_size: read("tiltSize", "tilt", "size"),
+        tilt_flow: read("tiltFlow", "tilt", "flow"),
+        tilt_scatter: read("tiltScatter", "tilt", "scatter"),
+        velocity_flow: read("velocityFlow", "velocity", "flow"),
+        texture: read("texture", "pressure", "texture"),
+        velocity_texture: read("velocityTexture", "velocity", "texture"),
+        tilt_texture: read("tiltTexture", "tilt", "texture"),
+        stroke_size: read("strokeSize", "stroke", "size"),
+        stroke_flow: read("strokeFlow", "stroke", "flow"),
+        velocity_size: read("velocitySize", "velocity", "size"),
+        pressure_scatter: read("pressureScatter", "pressure", "scatter"),
+        velocity_scatter: read("velocityScatter", "velocity", "scatter"),
+        dilution: read("dilution", "pressure", "dilution"),
+        tilt_dilution: read("tiltDilution", "tilt", "dilution"),
+        velocity_dilution: read("velocityDilution", "velocity", "dilution"),
+        head_depth: read("headDepth", "pressure", "head depth"),
+        tilt_head_depth: read("tiltHeadDepth", "tilt", "head depth"),
+        velocity_head_depth: read("velocityHeadDepth", "velocity", "head depth"),
+    }
+}
+
+pub(crate) fn painter(
+    raw: &Value,
+    budget: &mut Budget,
+    mut lookup: impl FnMut(&str, Use, bool, &mut Budget) -> Parse<Option<Texture>>,
+) -> Parse<Preset> {
+    let head = &raw["head-properties"];
+    let source = &raw["source-properties"];
+    let stroke = &raw["stroke-properties"];
+    let jitter = &raw["jitter-properties"];
+    let texture = &raw["texture-properties"];
+    let mix = &raw["blend-properties"];
+    if ![head, source, stroke, &raw["dynamics-properties"]].iter().all(|v| v.is_object()) {
+        return Err("PRBR 缺少必要的参数分区".into());
+    }
+
+    let scale = n(stroke, "size-maximum", 1.0).clamp(0.0001, 4.0) * 10.24;
+    let tool = |kind: &str| {
+        let size = n(stroke, &format!("{kind}-size"), 2.0).clamp(0.0, 100.0);
+        let opacity = unit(stroke, &format!("{kind}-opacity"), 1.0);
+        let flow = unit(head, "flow", 1.0) * if kind == "blend" { unit(mix, "flow", 1.0) } else { 1.0 };
+        tool_values((size * scale).round(), opacity, flow)
+    };
+    let paint = tool("paint");
+    let mut preset = Preset::new(text(raw, "display-name"), Brush::default());
+    if stroke.get("erase-size").is_some() || stroke.get("erase-opacity").is_some() {
+        preset.eraser = Some(tool("erase"));
+    }
+    if stroke.get("blend-size").is_some() || stroke.get("blend-opacity").is_some() {
+        preset.smudge = Some(tool("blend"));
+    }
+    let curves = dynamics(raw, true, &mut preset);
+    let head_name = text(source, "head");
+    let paper_name = text(source, "stroke texture");
+    let custom = text(source, "custom-head");
+    let paper = text(source, "custom-stroke texture");
+    let mut brush = Brush {
+        size: paint.size,
+        opacity: paint.opacity,
+        flow: paint.flow,
+        hardness: 1.0 - unit(head, "softness", 0.0),
+        spacing: n(head, "spacing", 0.09),
+        stabilization: unit(stroke, "lazy-stroke", 0.0),
+        minimum_size: 0.0,
+        pressure_size: !curves.size.0.is_empty(),
+        pressure_opacity: !curves.flow.0.is_empty(),
+        tilt: !curves.tilt_size.0.is_empty() || !curves.tilt_flow.0.is_empty() || !curves.tilt_scatter.0.is_empty(),
+        profile_span: if curves.stroke_flow.0.is_empty() && curves.stroke_size.0.is_empty() { 0.0 } else { 3.0 },
+        head_depth: unit(head, "depth", 0.0),
+        pickup_blur: unit(mix, "strength", 0.2),
+        dynamics: curves,
+        follow_direction: flag(head, "use-trajectory"),
+        angle: n(head, "angle", 0.0),
+        scatter: n(jitter, "scatter", 0.0),
+        size_jitter: unit(jitter, "size", 0.0),
+        angle_jitter: PI * unit(jitter, "angle", 0.0),
+        hue_jitter: PI * unit(jitter, "color-hue", 0.0),
+        saturation_jitter: unit(jitter, "color-saturation", 0.0),
+        value_jitter: unit(jitter, "color-brightness", 0.0),
+        flow_jitter: unit(jitter, "flow", 0.0),
+        wetness: if flag(mix, "mix-wet") { unit(mix, "mix-in dilution", 0.5) * 0.4 } else { 0.0 },
+        color_pickup: unit(mix, "mix-in", 0.0),
+        wet_alpha: flag(mix, "mix-wet"),
+        dilution: unit(mix, "mix-in dilution", 0.0),
+        drag: unit(mix, "smudge-amount", 0.5),
+        smudge_strength: unit(mix, "smudge-amount", 0.75),
+        texture_scale: n(texture, "scale", 1.0),
+        texture_angle: n(texture, "angle", 0.0),
+        ..Default::default()
+    };
+    brush.tip = lookup(if custom.is_empty() { head_name } else { custom }, Use::Head, false, budget)?;
+    if brush.tip.is_none() {
+        if !custom.is_empty() { return Err("缺少 PRBR 自定笔尖".into()); }
+        let symbol = head_name.rsplit('/').next().unwrap_or_default();
+        match symbol {
+            "brush_head_flat_oval" => brush.ratio = 0.38,
+            "head_copic_flat" => {
+                brush.ratio = 0.52;
+                brush.shape = TipShape::Rectangle;
+            }
+            "brush_head_proko_pencil" => {
+                brush.grain = 0.48;
+                brush.ratio = 0.58;
+            }
+            "head_charcoal_fine" | "head_charcoal_cloudy" => brush.grain = 0.55,
+            "head_ink_bleed" => brush.wetness = brush.wetness.max(0.63),
+            "brush_head_charcoal_square" => {
+                brush.shape = TipShape::Rectangle;
+                brush.grain = 0.4;
+                brush.ratio = 0.77;
+            }
+            "" => {}
+            _ => preset.warn("缺少来源内置笔尖，按圆头参数近似"),
+        }
+        if !symbol.is_empty() && preset.warnings.is_empty() {
+            preset.warn("来源内置笔尖由本机形状参数近似");
+        }
+    }
+    let paper_ref = if paper.is_empty() { paper_name } else { paper };
+    brush.texture = lookup(paper_ref, Use::Paper, flag(texture, "invert"), budget)?;
+    if brush.texture.is_some() {
+        brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
+    } else if !paper_ref.is_empty() {
+        if paper.is_empty() && matches!(paper_name, "texture_4" | "texture_10" | "texture_11"
+            | "brush_texture_rough_rock" | "brush_texture_smooth_metal") {
+            brush.grain = brush.grain.max(0.42);
+            preset.warn("来源内置纸纹由颗粒近似");
+        } else {
+            preset.warn("未找到内嵌纸纹，已停用该纹理");
+        }
+    }
+    if n(texture, "style", 0.0) != 0.0 || n(texture, "stretch", 1.0) != 1.0 {
+        preset.warn("随笔弯曲与拉伸纹理按固定纸面近似");
+    }
+    if flag(mix, "mix-wet") || n(stroke, "wet-edges", 0.0) > 0.0 {
+        preset.warn("湿边与颜料扩散以本机湿混色近似");
+    }
+    preset.brush = brush;
+    Ok(preset)
+}
+
+pub(crate) fn legacy(bytes: &[u8], require_signature: bool, budget: &mut Budget, batch: &mut Batch) -> Parse<()> {
+    if bytes.len() > if require_signature { 6_500_000 } else if MOBILE { 28 * MIB } else { 74 * MIB } {
+        return Err("笔刷配置文件过大，请拆分后导入".into());
+    }
+    let root = json(bytes, budget)?;
+    let items = if text(&root, "format") == "MouseDrawBrush/1" && root["brush"].is_object() {
+        std::slice::from_ref(&root["brush"])
+    } else if require_signature || root.get("format").is_some() {
+        return Err("仅接受 MouseDrawBrush/1 工程库笔刷".into());
+    } else if let Some(group) = root.as_array() {
+        group.as_slice()
+    } else {
+        std::slice::from_ref(&root)
+    };
+    for item in items {
+        budget.candidate()?;
+        if item.get("head-properties").is_some() {
+            batch.add(painter(item, budget, |_, _, _, _| Ok(None)))?;
+        } else {
+            batch.add(mouse(item, budget))?;
+        }
+    }
+    Ok(())
+}
+
+fn geometric(kind: &str, budget: &mut Budget) -> Parse<Texture> {
+    const EDGE: u32 = 256;
+    let count = budget.pixels(EDGE, EDGE)?;
+    let mut pixels = Vec::with_capacity(count);
+    for index in 0..count {
+        let mut covered = 0;
+        for oy in [0.25_f32, 0.75] {
+            for ox in [0.25_f32, 0.75] {
+                let x = (index as u32 % EDGE) as f32 + ox;
+                let y = (index as u32 / EDGE) as f32 + oy;
+                let (x, y) = (x / 128.0 - 1.0, y / 128.0 - 1.0);
+                let radius = x.hypot(y);
+                let inside = match kind {
+                    "ring" => (0.65..1.0).contains(&radius),
+                    "leaf" => y.abs() < 0.54 * (1.0 - x * x),
+                    _ => {
+                        let phi = (x.atan2(-y) + PI / 5.0).rem_euclid(PI * 0.4) - PI / 5.0;
+                        radius * (phi.abs() - PI * 0.4).cos() < (PI * 0.4).cos()
+                    }
+                };
+                covered += i32::from(inside);
+            }
+        }
+        pixels.push(((covered * 65535 + 2) / 4) as u16);
+    }
+    mask::texture(EDGE, EDGE, pixels)
+}
+
+fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
+    let label = title(text(raw, "name")).ok_or("缺少有效的笔刷名称")?;
+    let kind = text(raw, "tip");
+    let mut preset = Preset::new(&label, Brush::default());
+    preset.group = title(text(raw, "category"));
+    let mut b = Brush {
+        size: n(raw, "size", 15.0),
+        opacity: unit(raw, "opacity", 1.0),
+        flow: unit(raw, "flow", 1.0),
+        hardness: unit(raw, "hardness", 1.0),
+        spacing: n(raw, "spacing", 0.1),
+        ratio: n(raw, "ratio", 1.0),
+        angle: n(raw, "angle", 0.0).to_radians(),
+        follow_direction: flag(raw, "follow"),
+        pressure_size: flag(raw, "pressureSize"),
+        pressure_opacity: flag(raw, "pressureOpacity"),
+        tilt: flag(raw, "tilt"),
+        minimum_size: unit(raw, "minSize", 0.0),
+        pressure_curve: n(raw, "curve", 1.0),
+        stabilization: unit(raw, "smoothing", 0.0),
+        scatter: n(raw, "scatter", 0.0),
+        size_jitter: unit(raw, "sizeJitter", 0.0),
+        angle_jitter: n(raw, "angleJitter", 0.0).to_radians(),
+        hue_jitter: n(raw, "hueJitter", 0.0).to_radians(),
+        wetness: unit(raw, "wet", 0.0),
+        dynamics: dynamics(raw, false, &mut preset),
+        texture_scale: n(raw, "paperScale", 1.0),
+        texture_angle: n(raw, "paperAngle", 0.0).to_radians(),
+        ..Default::default()
+    };
+    match kind {
+        "sample" => {
+            b.tip = Some(mask::inline(text(raw, "sample"), false, budget)?);
+            if flag(raw, "sampleColor") { preset.warn("彩色笔尖暂使用原图透明度，颜色由前景色提供"); }
+        }
+        "round" => {}
+        "square" | "flat" => b.shape = TipShape::Rectangle,
+        "pixel" => b.shape = TipShape::Pixel,
+        "star" | "ring" | "leaf" => {
+            b.tip = Some(geometric(kind, budget)?);
+            preset.warn("几何笔尖以程序生成的覆盖图近似");
+        }
+        "grain" | "bristle" | "chalk" | "pastel" => {
+            if kind == "pastel" { b.shape = TipShape::Rectangle; }
+            b.grain = 0.52;
+            preset.warn("程序化笔头使用本机颗粒模型近似");
+        }
+        "water" => b.wetness = b.wetness.max(0.5),
+        "spray" => {
+            b.scatter = b.scatter.max(0.5);
+            b.airbrush_hz = 24.0;
+            preset.warn("喷雾采用连续散布近似");
+        }
+        _ => return Err("未知的 MouseDraw 笔尖类型".into()),
+    }
+    if raw["sequence"]["images"].as_array().is_some_and(|a| !a.is_empty()) {
+        preset.warn("序列笔尖暂使用首个取样");
+    }
+    if flag(&raw["ribbon"], "enabled") {
+        preset.warn("丝带沿笔画方向盖印，未复原连续变形");
+        b.follow_direction = true;
+    }
+    let advanced = &raw["advanced"];
+    let tex = &advanced["texture"];
+    let painter = &raw["painter"];
+    let invert = (flag(advanced, "enabled") && flag(tex, "enabled") && flag(tex, "invert"))
+        ^ (flag(painter, "enabled") && flag(painter, "invert"));
+    match text(raw, "paper") {
+        "sample" => {
+            b.texture = Some(mask::inline(text(raw, "paperSample"), invert, budget)?);
+            b.texture_strength = unit(raw, "paperStrength", 0.65);
+        }
+        "" | "none" => {}
+        _ => {
+            b.grain = b.grain.max(unit(raw, "paperStrength", 0.65));
+            preset.warn("程序化纸纹按本机颗粒模型近似");
+        }
+    }
+    if flag(painter, "enabled") {
+        b.profile_span = n(painter, "profileSpan", 0.0);
+        b.head_depth = unit(painter, "depth", 0.0);
+        b.color_pickup = unit(painter, "mix", 0.0);
+        b.wet_alpha = flag(painter, "wet");
+        b.dilution = unit(painter, "dilution", b.dilution);
+        b.drag = unit(painter, "pull", 0.5);
+        b.pickup_blur = unit(painter, "blur", 0.2);
+        b.flow_jitter = unit(painter, "flowJitter", 0.0);
+        b.saturation_jitter = unit(painter, "saturation", 0.0);
+        b.value_jitter = unit(painter, "value", 0.0);
+        let tool = |s: &Value| s.is_object().then(|| tool_values(
+            n(s, "size", b.size), unit(s, "opacity", b.opacity), unit(s, "flow", b.flow)
+        ));
+        preset.eraser = tool(&painter["tools"]["erase"]);
+        preset.smudge = tool(&painter["tools"]["blend"]);
+        if flag(painter, "fill") { preset.warn("填充笔刷仅恢复笔尖与混色参数"); }
+    }
+    let smear = &raw["smear"];
+    if smear.is_object() {
+        b.drag = unit(smear, "pull", b.drag);
+        b.pickup_blur = unit(smear, "blur", b.pickup_blur);
+        b.smudge_strength = unit(smear, "flow", b.smudge_strength);
+        if flag(smear, "lower") { preset.warn("请另行检查涂抹的下层采样选项"); }
+    }
+    if flag(advanced, "enabled") { advanced_settings(&mut b, raw, &mut preset, budget)?; }
+    preset.brush = b;
+    Ok(preset)
+}
+
+fn driver(input: &Value) -> Curve {
+    let mut curve = profile(&input["curve"]).unwrap_or_else(|| Curve(vec![[0.0, 0.0], [1.0, 1.0]]));
+    if flag(input, "invert") {
+        for point in &mut curve.0 { point[0] = 1.0 - point[0]; }
+        curve.0.reverse();
+    }
+    curve
+}
+
+fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &mut Budget) -> Parse<()> {
+    let a = &raw["advanced"];
+    let shape = &a["shape"];
+    if flag(shape, "enabled") {
+        let size = &shape["size"];
+        b.size_jitter = b.size_jitter.max(unit(size, "jitter", 0.0));
+        match text(size, "source") {
+            "pressure" => {
+                b.dynamics.size = driver(size);
+                b.minimum_size = unit(size, "minimum", b.minimum_size);
+            }
+            "tilt" => {
+                b.tilt = true;
+                b.dynamics.tilt_size = driver(size);
+            }
+            "speed" => b.dynamics.velocity_size = driver(size),
+            "progress" => b.dynamics.stroke_size = driver(size),
+            "fade" => preset.warn("尺寸淡出需在笔锋面板中核对"),
+            _ => {}
+        }
+        match text(shape, "angle") {
+            "direction" => b.follow_direction = true,
+            "stylus" => b.follow_azimuth = true,
+            "" | "base" => {}
+            _ => preset.warn("角度动态仅保留基础角度"),
+        }
+        if flag(shape, "flipX") || flag(shape, "flipY") {
+            if let Some(tip) = b.tip.take() {
+                b.tip = Some(mask::flip(&tip, flag(shape, "flipX"), flag(shape, "flipY"), budget)?);
+            }
+        }
+    }
+    if flag(&a["transfer"], "enabled") {
+        for key in ["opacity", "flow"] {
+            let control = &a["transfer"][key];
+            b.flow_jitter = b.flow_jitter.max(unit(control, "jitter", 0.0));
+            let mut curve = driver(control);
+            let low = unit(control, "minimum", 0.0);
+            for p in &mut curve.0 { p[1] = low + p[1] * (1.0 - low); }
+            match text(control, "source") {
+                "pressure" => b.dynamics.flow = curve,
+                "speed" => b.dynamics.velocity_flow = curve,
+                "tilt" => b.dynamics.tilt_flow = curve,
+                "progress" => b.dynamics.stroke_flow = curve,
+                _ => {}
+            }
+        }
+    }
+    let dual = &a["dual"];
+    if flag(dual, "enabled") {
+        let shape = match text(dual, "tip") {
+            "square" | "flat" | "pastel" => TipShape::Rectangle,
+            "pixel" => TipShape::Pixel,
+            _ => TipShape::Round,
+        };
+        let tip = if text(dual, "tip") == "sample" {
+            let data = text(raw, "dualSample");
+            let mask = if data.is_empty() {
+                b.tip.clone().ok_or("缺少第二笔尖取样")?
+            } else {
+                mask::inline(data, false, budget)?
+            };
+            Some(mask::flip(&mask, flag(dual, "flip"), flag(dual, "flipY"), budget)?)
+        } else { None };
+        b.dual = Some(DualTip {
+            shape, tip,
+            scale: n(dual, "size", 1.0),
+            ratio: n(dual, "ratio", 1.0),
+            angle: n(dual, "angle", 0.0).to_radians(),
+            strength: unit(dual, "strength", 1.0),
+            hardness: unit(dual, "hardness", 1.0),
+            ..Default::default()
+        });
+        if !matches!(text(dual, "mode"), "" | "multiply") {
+            preset.warn("双重笔尖以相乘覆盖近似");
+        }
+    }
+    let paint = &a["paint"];
+    if flag(paint, "enabled") && flag(paint, "airbrush") {
+        b.airbrush_hz = n(paint, "rate", 24.0);
+        b.spray_flow = unit(paint, "sprayFlow", 0.32);
+    }
+    let color = &a["color"];
+    if flag(color, "enabled") {
+        b.saturation_jitter = unit(color, "saturation", b.saturation_jitter);
+        b.value_jitter = unit(color, "brightness", b.value_jitter);
+    }
+    let taper = &a["taper"];
+    if flag(taper, "enabled") {
+        if text(taper, "unit") == "pixels" {
+            b.taper_start = n(taper, "start", 0.0);
+            b.taper_end = n(taper, "end", 0.0);
+        } else {
+            preset.warn("非固定长度的笔锋需要另行设置");
+        }
+        b.taper_minimum = unit(taper, "size", 0.0);
+        b.taper_flow = unit(taper, "flow", 1.0);
+        b.taper_ease = n(taper, "ease", 1.0);
+    }
+    if flag(&a["inputs"], "enabled") {
+        b.speed_limit = n(&a["inputs"], "speed", 2.7);
+    }
+    Ok(())
+}

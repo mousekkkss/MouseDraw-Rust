@@ -59,6 +59,7 @@ fn two_tap_undo_three_tap_redo_and_hidpi() {
     let p = d.view.document(pos2(512., 330.));
     d.event(pointer(0, Source::Pen, Phase::Down, 1024., 660., 1));
     d.event(pointer(0, Source::Pen, Phase::Up, 1024., 660., 2));
+    d.finish_ink();
     assert!(sample(d.editor.doc(), p.x as u32, p.y as u32, false)[3] > 0);
     for count in [2, 3] {
         for phase in [Phase::Down, Phase::Up] {
@@ -84,6 +85,75 @@ fn ui_contact_never_crosses_into_canvas() {
     d.event(pointer(4, Source::Mouse, Phase::Move, 450., 450., 600));
     d.event(pointer(4, Source::Mouse, Phase::Up, 450., 450., 700));
     assert_eq!(d.editor.doc().stored_tiles(), 0);
+}
+
+#[test]
+fn burst_queued_while_previous_stroke_seals_keeps_order() {
+    let mut d=desk(false,[1280,800]);
+    settle(&mut d);
+    for n in 0..17 {
+        d.color=[n*15,8,10];
+        let ts=u64::from(n)*30000;
+        d.event(pointer(1,Source::Pen,Phase::Down,410.,380.,ts));
+        for i in 1..=48{
+            d.event(pointer(1,Source::Pen,Phase::Move,410.+i as f32,380.,ts+i*500));
+        }
+        let phase=if n==6||n==16{Phase::Cancel}else{Phase::Up};
+        d.event(pointer(1,Source::Pen,phase,458.,380.,ts+25000));
+    }
+    d.finish_ink();
+    assert_eq!(d.editor.history().count(),15);
+    assert_eq!(d.paint.committed,15);
+    assert_eq!(d.paint.backlog(),0);
+    let p=d.view.document(pos2(440.,380.));
+    let c=sample(d.editor.doc(),p.x as u32,p.y as u32,false);
+    assert_eq!(c[0],225*257);
+    for _ in 0..15{assert!(d.editor.undo());}
+    assert_eq!(d.editor.doc().stored_tiles(),0);
+}
+
+#[test]
+#[ignore="requires Vulkan software adapter in CI"]
+fn offscreen_preview_respects_clipping_and_coverage(){
+    use mousedraw_preview::{Point,paint,paint_clipped};
+    let mut gpu=pollster::block_on(gpu::Gpu::offscreen()).unwrap();
+    let tex=gpu.device.create_texture(&wgpu::TextureDescriptor{
+        label:Some("preview check"),size:wgpu::Extent3d{width:256,height:128,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,view_formats:&[],
+    });
+    let tv=tex.create_view(&Default::default());
+    let ctx=egui::Context::default();
+    let bounds=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(256.,128.));
+    let out=ctx.run(egui::RawInput{screen_rect:Some(bounds),..Default::default()},|ctx|{
+        let painter=ctx.layer_painter(egui::LayerId::background());
+        painter.rect_filled(bounds,0.,egui::Color32::WHITE);
+        let p=|x,y|Point{x,y,radius:8.,opacity:1.};
+        paint(&painter,&[p(30.,32.),p(90.,32.),p(30.,32.)],[0,0,0,128],1.);
+        paint(&painter,&[p(190.,32.)],[255,0,0,255],1.);
+        paint(&painter,&[p(15.,62.)],[0,0,0,128],1.);
+        mousedraw_preview::paint_tail(&painter,&[p(15.,62.),p(75.,62.)],[0,0,0,128],1.,
+            [bounds.left_top(),bounds.right_top(),bounds.right_bottom(),bounds.left_bottom()]);
+        paint_clipped(&painter,&[p(10.,90.),p(240.,90.)],[0,50,255,255],1.,
+            [pos2(128.,55.),pos2(160.,90.),pos2(128.,125.),pos2(96.,90.)]);
+    });
+    gpu.draw(&ctx,out,&tv,[256,128]);
+    let buf=gpu.device.create_buffer(&wgpu::BufferDescriptor{label:None,size:256*128*4,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+    let mut enc=gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(tex.as_image_copy(),wgpu::TexelCopyBufferInfo{
+        buffer:&buf,layout:wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(1024),rows_per_image:Some(128)}
+    },tex.size());
+    gpu.queue.submit([enc.finish()]);
+    let (tx,rx)=std::sync::mpsc::channel();
+    buf.slice(..).map_async(wgpu::MapMode::Read,move|ok|{tx.send(ok).unwrap();});
+    gpu.device.poll(wgpu::Maintain::Wait);
+    rx.recv().unwrap().unwrap();
+    let bytes=buf.slice(..).get_mapped_range();
+    let at=|x:usize,y:usize|&bytes[(256*y+x)*4..(256*y+x)*4+4];
+    assert!((125..=130).contains(&at(55,32)[0]),"overdraw {:?}",at(55,32));
+    assert_eq!(at(190,32),[255,0,0,255]);
+    for x in [15,20,40,60]{assert!((125..=130).contains(&at(x,62)[0]),"join {x} {:?}",at(x,62));}
+    assert_eq!(at(128,90),[0,50,255,255]);
+    assert_eq!(at(72,90),[255;4]);
+    assert_eq!(at(190,90),[255;4]);
 }
 
 #[test]
@@ -130,6 +200,7 @@ fn offscreen_draw_and_readback() {
             };
             d.event(pointer(1, Source::Pen, phase, p.x, p.y, i * 4000));
         }
+        d.finish_ink();
         assert!(d.editor.doc().stored_tiles() > 5);
         for i in 5..8 {
             let (out, _) = d.run(Duration::from_millis(i * 16));

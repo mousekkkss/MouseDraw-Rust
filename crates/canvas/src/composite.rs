@@ -94,7 +94,7 @@ pub fn sample(doc: &Document, x: u32, y: u32, with_paper: bool) -> Color {
             continue;
         }
         let p = layer.pixels.pixel(x, y);
-        let mut alpha = layer.opacity;
+        let mut alpha = mul(layer.opacity,layer.fill_opacity);
         if layer.mask_enabled
             && let Some(mask) = &layer.mask
         {
@@ -137,7 +137,7 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
             continue;
         }
         for (i, &p) in tile.unwrap().pixels().iter().enumerate() {
-            let mut factor = layer.opacity;
+            let mut factor = mul(layer.opacity,layer.fill_opacity);
             if let Some(a) = alpha {
                 factor = mul(factor, a.pixels()[i][3]);
             }

@@ -4,9 +4,9 @@
 
 |阶段|状态|证据或下一步|
 |---|---|---|
-|0 旧版与架构|已核对主要模块、注册项、历史报告，云端检查待跑|[功能](migration.md) · [基线](performance.md) · [格式](formats.md) · [Android](android.md) · [设计](architecture.md)|
-|1 原生绘画原型|准备中|Rust、D3D12 / Vulkan、两端原生输入、真实设备验证|
-|2 专业笔迹|待开发|动态、纹理、涂抹、橡皮、预览、预测、防抖|
+|0 旧版与架构|已核对主要模块、注册项、历史报告，[云端检查通过](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52556056156)|[功能](migration.md) · [基线](performance.md) · [格式](formats.md) · [Android](android.md) · [设计](architecture.md)|
+|1 原生绘画原型|双端云端构建通过，真机待验|[共享核心与 Vulkan 读回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52558440384) · [Windows](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52558443189/job/162619047612) · [Android 重试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52558810399)|
+|2 专业笔迹|开发中|动态、纹理、涂抹、橡皮、预览、预测、防抖|
 |3 分块与调度|待开发|图层、合成、多级缓存、内存和显存压力、后台优先级|
 |4 工程|待开发|MDS、历史、恢复、增量、异步保存、工程切换|
 |5 协作|待开发|权威修订、重连、重发、冲突、同步模式、辅助计算|
@@ -19,3 +19,9 @@
 ### 验证限制
 
 本轮执行环境不使用个人电脑构建、安装依赖、回放或跑分。无法复测目标机旧版和新版的原始延迟、真实 S Pen 以及热降频。历史表有独立标记。云端不接收个人笔刷、素材、样本、原项目和凭据。
+
+## 里程碑
+
+- `stage-0-inventory` 记录旧版范围、阶段计划、历史基线和私有资源排除规则。
+- `stage-1-prototype` 跑通了 27 项 Linux 主机测试和 1 项独立软件 Vulkan 离屏读回。渲染器为 llvmpipe。另有 Windows 7 项原生用例及安装程序、便携 ZIP、EXE。Android 初次运行缺少 sdkmanager 路径，显式配置后 JNI、Java 测试、ARM64 APK 的 v2 签名和 zipalign 均通过。预览签名是临时测试签名，不保证不同运行之间可覆盖。该里程碑只有内存画布，不用于保存作品。
+- 按 0.10.18 现有视觉和操作手感对齐。桌面参考颜色、属性、图层三组并列的最新侧栏。手写笔需对照压力曲线、笔距、防抖、方向和收尾，手势需对照单双指转换、触点交叉、长按、轻点、直角吸附与缩放锚点。原型画面和云端合成输入不能代替最终比对。

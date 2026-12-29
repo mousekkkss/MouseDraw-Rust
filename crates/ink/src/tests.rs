@@ -1,5 +1,7 @@
 use crate::*;
 
+mod contracts;
+
 const W: usize = 83;
 const H: usize = 43;
 const INK: Color = [0x1234, 0x5678, 0xabcd, 65535];

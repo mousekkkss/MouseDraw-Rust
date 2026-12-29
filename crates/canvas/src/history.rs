@@ -69,6 +69,7 @@ pub struct Editor {
 }
 struct Target<'a> {
     pixels: &'a mut Tiles,
+    baseline: &'a Tiles,
     size: [u32; 2],
     lock: bool,
     change: &'a mut Change,
@@ -89,6 +90,12 @@ impl Surface for Target<'_> {
     }
     fn alpha_lock(&self) -> bool {
         self.lock
+    }
+    fn has_baseline(&self)->bool { true }
+    fn baseline_row(&self,x:u32,y:u32)->Option<&[Color]>{Some(self.baseline.row(x,y,self.size[0]))}
+    fn reset_to_baseline(&mut self) {
+        *self.pixels=self.baseline.clone();
+        for &key in self.dirty.iter() { self.change.mark(key); }
     }
 }
 impl Editor {
@@ -176,19 +183,25 @@ impl Editor {
         true
     }
     pub fn push(&mut self, point: InkPoint) -> Vec<Dab> {
+        let mut dabs=Vec::new();
+        self.push_into(point,&mut dabs);
+        dabs
+    }
+    pub fn push_into(&mut self,point:InkPoint,dabs:&mut Vec<Dab>){
         let Some(live) = self.live.as_mut() else {
-            return Vec::new();
+            return;
         };
         let size = self.doc.dimensions();
         let layer = self.doc.active_mut();
         let mut target = Target {
             pixels: &mut layer.pixels,
+            baseline: &live.before.active_layer().pixels,
             size,
             lock: layer.alpha_lock,
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
-        live.stroke.push(point, &mut target)
+        live.stroke.push_into(point, &mut target,dabs);
     }
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
         self.live.as_ref()?.stroke.predict(horizon_us)
@@ -208,6 +221,7 @@ impl Editor {
         let layer = self.doc.active_mut();
         let mut target = Target {
             pixels: &mut layer.pixels,
+            baseline: &live.before.active_layer().pixels,
             size,
             lock: layer.alpha_lock,
             change: &mut self.change,
@@ -250,6 +264,21 @@ impl Editor {
         }
         self.commit(live.before, Change::Tiles(live.dirty), cost, "笔迹".into());
         true
+    }
+    /// Install confirmed spans from the ordered raster lane. The visible paper and the
+    /// snapshot used for saving remain distinct until the last span is acknowledged.
+    pub fn raster_update(&mut self,pixels:Tiles,change:Change,finished:Option<bool>){
+        let Some(live)=&mut self.live else{return;};
+        if let Change::Tiles(keys)=&change{live.dirty.extend(keys);}
+        self.doc.active_mut().pixels=pixels;
+        self.change.merge(change);
+        if let Some(changed)=finished{
+            if changed {
+                let live=self.live.take().unwrap();
+                let cost=live.dirty.len()*tiles::BYTES;
+                self.commit(live.before,Change::Tiles(live.dirty),cost,"笔迹".into());
+            }else{self.cancel();}
+        }
     }
     fn commit(&mut self, doc: Document, change: Change, cost: usize, label: String) {
         self.redo.clear();

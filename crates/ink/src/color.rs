@@ -39,22 +39,6 @@ fn mix_rgb(a: Color, b: Color, t: u16) -> Color {
     [channel(0), channel(1), channel(2), a[3]]
 }
 
-/// Interpolation for the drag sampler. Transparent hidden colors must never
-/// tint visible paint, even at the edge of an unallocated tile.
-#[inline]
-pub(crate) fn mix(a: Color, b: Color, t: u16) -> Color {
-    if t == 0 || a == b {
-        return a;
-    }
-    if t == u16::MAX {
-        return b;
-    }
-    if a[3] == b[3] {
-        return mix_rgb(a, b, t);
-    }
-    combine(a, b, a[3] as u32 * (MAX - t as u32), b[3] as u32 * t as u32)
-}
-
 /// The source alpha is already included in the effective coverage.
 #[inline]
 pub(crate) fn over(dst: Color, src: Color, alpha: u16, locked: bool) -> Color {

@@ -1,0 +1,209 @@
+//! Offline brush import. All paths are archive-local identifiers. No file names,
+//! database queries, scripts or URLs from untrusted input are ever executed.
+#![forbid(unsafe_code)]
+
+mod abr;
+mod archive;
+mod mask;
+mod settings;
+#[cfg(test)]
+mod tests;
+
+use mousedraw_ink::{Brush, Tool};
+use serde::{Deserialize, Serialize};
+
+const MIB: usize = 1024 * 1024;
+const MOBILE: bool = cfg!(target_os = "android");
+pub const MAX_FILE_BYTES: usize = if MOBILE { 76 * MIB } else { 160 * MIB };
+pub const MAX_PRESETS: usize = 384;
+
+/// Per-tool overrides, separate from the brush shape and its dynamics.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ToolSettings {
+    pub size: f32,
+    pub opacity: f32,
+    pub flow: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub group: Option<String>,
+    pub brush: Brush,
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub eraser: Option<ToolSettings>,
+    #[serde(default)]
+    pub smudge: Option<ToolSettings>,
+}
+
+impl Preset {
+    fn new(name: &str, brush: Brush) -> Self {
+        Self {
+            name: title(name).unwrap_or_else(|| "导入笔刷".to_owned()),
+            group: None,
+            brush,
+            warnings: Vec::new(),
+            eraser: None,
+            smudge: None,
+        }
+    }
+
+    fn warn(&mut self, warning: &str) {
+        if self.warnings.len() < 20 && !self.warnings.iter().any(|s| s == warning) {
+            self.warnings.push(warning.to_owned());
+        }
+    }
+
+    pub fn for_tool(&self, tool: Tool) -> Brush {
+        let mut brush = self.brush.clone();
+        let settings = match tool {
+            Tool::Brush => None,
+            Tool::Eraser => self.eraser,
+            Tool::Smudge => self.smudge,
+        };
+        if let Some(s) = settings {
+            brush.size = s.size;
+            brush.opacity = s.opacity;
+            brush.flow = s.flow;
+        }
+        brush.normalized()
+    }
+}
+
+fn title(value: &str) -> Option<String> {
+    let clean: String = value
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(96)
+        .collect();
+    (!clean.trim().is_empty()).then(|| clean.trim().to_owned())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Problem {
+    Invalid(&'static str),
+    Limit(&'static str),
+}
+
+impl Problem {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Invalid(s) | Self::Limit(s) => s,
+        }
+    }
+}
+
+impl From<&'static str> for Problem {
+    fn from(value: &'static str) -> Self {
+        Self::Invalid(value)
+    }
+}
+
+type Parse<T> = Result<T, Problem>;
+
+/// Counts all work, including failed entries and nested archives. Never reset
+/// an import budget for a sub-brush, even if its compression ratio is small.
+struct Budget {
+    expanded: usize,
+    files: usize,
+    pixels: usize,
+    metadata: usize,
+    candidates: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            expanded: if MOBILE { 80 * MIB } else { 168 * MIB },
+            files: 3072,
+            pixels: if MOBILE { 24 * MIB } else { 80 * MIB },
+            metadata: 262_144,
+            candidates: MAX_PRESETS,
+        }
+    }
+}
+
+fn debit(left: &mut usize, n: usize, reason: &'static str) -> Parse<()> {
+    *left = left.checked_sub(n).ok_or(Problem::Limit(reason))?;
+    Ok(())
+}
+
+impl Budget {
+    fn pixels(&mut self, width: u32, height: u32) -> Parse<usize> {
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            return Err("笔尖或纹理边长须在 1 至 4096 像素之间".into());
+        }
+        let area = width as usize * height as usize;
+        debit(&mut self.pixels, area, "笔尖解码后总像素过多，请分批导入")?;
+        Ok(area)
+    }
+
+    fn candidate(&mut self) -> Parse<()> {
+        debit(&mut self.candidates, 1, "一次最多导入 384 支笔刷")
+    }
+}
+
+#[derive(Default)]
+struct Batch {
+    accepted: Vec<Preset>,
+    rejected: usize,
+    first_problem: Option<&'static str>,
+}
+
+impl Batch {
+    fn add(&mut self, item: Parse<Preset>) -> Parse<()> {
+        match item {
+            Ok(mut preset) => {
+                preset.brush = preset.brush.normalized();
+                self.accepted.push(preset);
+            }
+            Err(Problem::Invalid(reason)) => self.skip(reason),
+            Err(limit) => return Err(limit),
+        }
+        Ok(())
+    }
+
+    fn skip(&mut self, reason: &'static str) {
+        self.first_problem.get_or_insert(reason);
+        self.rejected += 1;
+    }
+
+    fn finish(mut self) -> Parse<Vec<Preset>> {
+        let first = self.accepted.first_mut().ok_or(self.first_problem.unwrap_or("没有可用笔刷"))?;
+        if let Some(reason) = self.first_problem {
+            first.warn(&format!("已跳过 {} 项，首项原因是{}", self.rejected, reason));
+        }
+        Ok(self.accepted)
+    }
+}
+
+/// Import a local file (or just its extension) without retaining the input.
+/// Run this potentially expensive call on a bounded background worker.
+pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String> {
+    let mut batch = Batch::default();
+    let mut budget = Budget::default();
+    if bytes.is_empty() || bytes.len() > MAX_FILE_BYTES {
+        return Err("笔刷文件为空或过大，请拆分后导入".to_owned());
+    }
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    let ext = leaf.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let result = match ext.as_str() {
+        "prbr" | "przp" => archive::painter(bytes, &mut budget, &mut batch),
+        "mdbrush" | "json" => settings::legacy(bytes, ext == "mdbrush", &mut budget, &mut batch),
+        "abr" => abr::read(bytes, &mut budget, &mut batch),
+        "png" | "jpg" | "jpeg" | "webp" => {
+            let name = leaf.rsplit_once('.').map_or("图像笔尖", |(stem, _)| stem);
+            mask::decode(bytes, mask::Use::Head, false, &mut budget).and_then(|tip| {
+                let size = tip.width().max(tip.height()) as f32;
+                batch.add(Ok(Preset::new(name, Brush {
+                    size,
+                    tip: Some(tip),
+                    ..Default::default()
+                })))
+            })
+        }
+        _ => Err("暂不支持这种笔刷文件".into()),
+    };
+    result.and_then(|_| batch.finish()).map_err(|p| p.message().to_owned())
+}

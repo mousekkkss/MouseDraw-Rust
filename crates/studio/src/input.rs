@@ -4,7 +4,7 @@ use crate::{
 };
 use egui::{Key, Order, PointerButton, Pos2, pos2, vec2};
 use mousedraw_canvas::{InkPoint, StrokeSpec, Tool, rgba8, sample};
-use std::collections::BTreeMap;
+use crate::gesture::{Gesture,Action,Barrel};
 
 #[derive(Default)]
 pub struct Input {
@@ -16,10 +16,9 @@ pub struct Input {
     pub space: bool,
     pub pan: Option<(u64, Pos2)>,
     pub ui: Option<(Source, u64, PointerButton)>,
-    fingers: BTreeMap<u64, Pos2>,
-    first_down: u64,
-    max_fingers: usize,
-    motion: f32,
+    pub gesture:Gesture,
+    pub recent:Option<Tool>,
+    pub sampling:Option<(Source,u64)>,
 }
 fn ui_button(p: Pointer) -> PointerButton {
     if p.buttons & 2 != 0 {
@@ -60,12 +59,12 @@ impl Desk {
             if self.close {
                 self.close = false;
             } else {
-                self.editor.cancel();
+                self.paint.cancel(&mut self.editor);
                 self.input = Input::default();
             }
             return true;
         }
-        if self.editor.drawing() || self.close {
+        if self.input.contact.is_some() || self.close {
             return false;
         }
         let command = modifiers.command || modifiers.ctrl;
@@ -74,7 +73,7 @@ impl Desk {
         }
         match (*key, command) {
             (Key::Z, true) if !modifiers.shift => {
-                self.editor.undo();
+                self.undo();
             }
             (Key::Z | Key::Y, true) => {
                 self.editor.redo();
@@ -101,14 +100,17 @@ impl Desk {
             (Key::B, false) => self.select_tool(Tool::Brush),
             (Key::E, false) => self.select_tool(Tool::Eraser),
             (Key::R, false) => self.select_tool(Tool::Smudge),
-            (Key::D, false) => self.color = [0, 0, 0],
+            (Key::D,false)=>{self.color=[0;3];self.background=[255;3];}
+            (Key::X,false)=>std::mem::swap(&mut self.color,&mut self.background),
             (Key::OpenBracket, false) => {
                 self.brush_mut().size = (self.brush().size / 1.15).max(0.5)
             }
             (Key::CloseBracket, false) => {
                 self.brush_mut().size = (self.brush().size * 1.15).min(2048.)
             }
-            (Key::Tab, false) => self.panel = !self.panel,
+            (Key::Tab,false)=>self.focus=!self.focus,
+            (Key::F5,false)=>self.brush_open=!self.brush_open,
+            (Key::F7,false)=>self.panel=!self.panel,
             _ => return false,
         }
         true
@@ -151,68 +153,13 @@ impl Desk {
             }
         }
     }
-    fn gesture(&mut self, p: Pointer, pos: Pos2) {
-        let input = &mut self.input;
-        match p.phase {
-            Phase::Down => {
-                if input.fingers.is_empty() {
-                    input.first_down = p.time_us;
-                    input.motion = 0.;
-                    input.max_fingers = 0;
-                }
-                input.fingers.insert(p.id, pos);
-                input.max_fingers = input.max_fingers.max(input.fingers.len());
-            }
-            Phase::Move => {
-                let Some(old) = input.fingers.get(&p.id).copied() else {
-                    return;
-                };
-                let other = input
-                    .fingers
-                    .iter()
-                    .find(|(id, _)| **id != p.id)
-                    .map(|(_, p)| *p);
-                input.motion += old.distance(pos);
-                if input.fingers.len() == 1 {
-                    self.view.gesture(old, pos, 1., 0.);
-                } else if let Some(q) = other
-                    && input.fingers.len() == 2
-                {
-                    let a = old - q;
-                    let b = pos - q;
-                    if a.length() > 3. && b.length() > 3. {
-                        self.view.gesture(
-                            q + a * 0.5,
-                            q + b * 0.5,
-                            b.length() / a.length(),
-                            b.angle() - a.angle(),
-                        );
-                    }
-                }
-                input.fingers.insert(p.id, pos);
-            }
-            Phase::Cancel => {
-                input.fingers.clear();
-                input.max_fingers = 0;
-            }
-            Phase::Up => {
-                if input.fingers.remove(&p.id).is_some()
-                    && input.fingers.is_empty()
-                    && input.motion < 18.
-                    && p.time_us.saturating_sub(input.first_down) < 300000
-                {
-                    match input.max_fingers {
-                        2 => {
-                            self.editor.undo();
-                        }
-                        3 => {
-                            self.editor.redo();
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
+    fn gesture(&mut self,p:Pointer,pos:Pos2){
+        match self.input.gesture.process(p,pos,&mut self.view,self.controls.hold_pick) {
+            Action::Tap(2) if self.controls.tap_undo=>self.undo(),
+            Action::Tap(3) if self.controls.tap_redo=>{self.finish_ink();self.editor.redo();}
+            Action::Tap(4) if self.controls.tap_focus=>self.focus=!self.focus,
+            Action::Pick(at)=>self.pick(at),
+            _=>{}
         }
     }
     fn point(&self, p: Pointer, pos: Pos2) -> InkPoint {
@@ -228,7 +175,7 @@ impl Desk {
         } else if p.phase == Phase::Up && p.pressure <= 0. {
             self.input.last.map_or(0., |v| v.pressure)
         } else {
-            p.pressure
+            self.controls.pressure(p.pressure)
         };
         InkPoint {
             x: at.x,
@@ -240,7 +187,7 @@ impl Desk {
             time_us: p.time_us,
         }
     }
-    fn pick(&mut self, pos: Pos2) {
+    pub fn pick(&mut self, pos: Pos2) {
         if self.view.hit(pos) {
             let p = self.view.document(pos);
             let c = rgba8(sample(self.editor.doc(), p.x as u32, p.y as u32, true));
@@ -248,6 +195,7 @@ impl Desk {
         }
     }
     pub fn pointer(&mut self, p: Pointer) {
+        let received=std::time::Instant::now();
         let pos = pos2(p.x, p.y) / self.ppp;
         if !pos.is_finite() {
             return;
@@ -255,25 +203,33 @@ impl Desk {
         let id = (p.source, p.id);
         let down = p.phase == Phase::Down;
         let release = matches!(p.phase, Phase::Up | Phase::Cancel);
+        if self.input.sampling==Some(id){
+            if p.phase!=Phase::Cancel{self.pick(pos);}
+            if release{self.input.sampling=None;}
+            return;
+        }
         if let Some(active) = self.input.contact {
             if active != id {
                 return;
             }
             if p.phase == Phase::Cancel {
-                self.editor.cancel();
+                self.timing.cancel();
+                self.paint.cancel(&mut self.editor);
                 self.input.contact = None;
                 self.input.last = None;
                 self.input.hover = None;
                 return;
             }
             if matches!(p.phase, Phase::Move | Phase::Up) {
+                if !release{self.timing.moved(received);}
                 let point = self.point(p, pos);
-                self.editor.push(point);
+                self.paint.point(&mut self.editor,point);
                 self.input.last = Some(point);
                 self.input.hover = Some(pos);
             }
             if release {
-                self.editor.end();
+                self.paint.release(&mut self.editor,received);
+                self.timing.up();
                 self.input.contact = None;
                 self.input.last = None;
             }
@@ -291,7 +247,7 @@ impl Desk {
             }
             return;
         }
-        if p.source == Source::Finger && self.input.fingers.contains_key(&p.id) {
+        if p.source == Source::Finger && self.input.gesture.contains(p.id) {
             self.gesture(p, pos);
             return;
         }
@@ -313,15 +269,25 @@ impl Desk {
             self.send_ui_pointer(p, pos);
             return;
         }
-        self.input.fingers.clear();
+        self.input.gesture=Gesture::default();
         if self.input.pan_tool || self.input.space || p.buttons & 4 != 0 {
             self.input.pan = Some((p.id, pos));
             return;
         }
-        if self.input.picker
+        let side=p.source==Source::Pen&&p.buttons&2!=0;
+        if side{
+            match self.controls.barrel{
+                Barrel::Undo=>{self.undo();return;}
+                Barrel::Ignore=>return,
+                Barrel::Recent=>{self.brush_open=true;return;}
+                _=>{}
+            }
+        }
+        if self.input.picker || (side && self.controls.barrel==Barrel::Pick)
             || self.raw.modifiers.alt
             || (p.source == Source::Mouse && p.buttons & 2 != 0)
         {
+            self.input.sampling=Some(id);
             self.pick(pos);
             return;
         }
@@ -330,24 +296,25 @@ impl Desk {
             return;
         }
         self.message.clear();
-        let tool = if p.source == Source::Eraser || p.buttons & (2 | 8) != 0 {
+        let tool = if p.source == Source::Eraser || p.buttons&8!=0 || (side && self.controls.barrel==Barrel::Erase) {
             Tool::Eraser
-        } else {
+        } else if side && self.controls.barrel==Barrel::Smudge {Tool::Smudge} else {
             self.tool
         };
         self.seed = self.seed.wrapping_add(1);
-        let brush = self.brushes[slot(tool)].clone();
+        let mut brush = self.brushes[slot(tool)].clone();
+        brush.document_per_pixel=1./(self.view.zoom*self.ppp);
         let spec = StrokeSpec {
             brush,
             tool,
             color: self.color16(),
             seed: self.seed,
         };
-        if self.editor.begin(spec) {
+        let point=self.point(p,pos);
+        if self.paint.start(&mut self.editor,spec,point) {
+            self.timing.begin(received);
             self.input.contact = Some(id);
-            let point = self.point(p, pos);
             self.input.last = Some(point);
-            self.editor.push(point);
             self.raw.events.push(egui::Event::PointerGone);
         } else {
             self.message = "当前图层隐藏、透明或已锁定".into();

@@ -33,9 +33,10 @@ impl View {
     pub fn fit(&mut self) {
         self.pan = Vec2::ZERO;
         self.radians = 0.;
-        self.zoom = ((self.rect.width() - 40.) / self.size.x)
-            .min((self.rect.height() - 40.) / self.size.y)
-            .clamp(0.001, 32.);
+        let margin=(self.rect.height()*0.095).min(68.);
+        self.zoom = ((self.rect.width()-margin)/self.size.x)
+            .min((self.rect.height()-margin)/self.size.y)
+            .clamp(0.005,64.);
         self.fitted = true;
     }
     pub fn screen(&self, p: Pos2) -> Pos2 {
@@ -64,7 +65,7 @@ impl View {
         }
         let anchor = self.document(from);
         self.fitted = false;
-        self.zoom = (self.zoom * factor).clamp(0.001, 256.);
+        self.zoom = (self.zoom * factor).clamp(0.005, 64.);
         self.radians = (self.radians + radians + std::f32::consts::PI)
             .rem_euclid(std::f32::consts::TAU)
             - std::f32::consts::PI;

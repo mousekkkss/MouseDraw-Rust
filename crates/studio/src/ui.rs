@@ -278,7 +278,7 @@ impl Desk {
             }
             ui.add_enabled_ui(self.editor.can_undo() || self.editor.drawing(), |ui| {
                 if button(ui, Icon::Undo, "撤销  Ctrl+Z", false, 31.).clicked() {
-                    self.editor.undo();
+                    self.undo();
                 }
             });
             ui.add_enabled_ui(self.editor.can_redo(), |ui| {
@@ -517,6 +517,7 @@ impl Desk {
         if let Some(id) = activate {
             self.editor.activate(id);
         }
+        if ui.button("画笔性能…").clicked(){self.timing.open=true;}
         if let Some(id) = toggle {
             let _ = self.editor.edit("图层可见性", |d| {
                 if let Some(l) = d.layers.iter_mut().find(|l| l.id == id) {
@@ -618,6 +619,7 @@ impl Desk {
         egui::CentralPanel::default()
             .frame(frame(BOARD, 0, 0))
             .show(ctx, |ui| self.canvas(ui));
+        self.timing_panel(ctx);
         if self.close {
             egui::Window::new("未保存的画布")
                 .collapsible(false)

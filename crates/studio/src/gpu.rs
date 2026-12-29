@@ -44,7 +44,8 @@ impl Gpu {
         device.set_device_lost_callback(move |_, _| {
             flag.store(true, Ordering::Release);
         });
-        let renderer = Renderer::new(&device, format, None, 1, false);
+        let mut renderer = Renderer::new(&device, format, None, 1, false);
+        mousedraw_preview::install(&mut renderer,&device,format);
         Ok(Self {
             device,
             queue,
