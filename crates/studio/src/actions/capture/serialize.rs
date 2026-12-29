@@ -9,7 +9,8 @@ pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
         if i.is_multiple_of(256){ctx.checkpoint()?;}
         let micros=p.time_us.saturating_sub(time);
         points.push(json!({"x":p.x,"y":p.y,"p":p.pressure,"tx":p.tilt_x.to_degrees(),"ty":p.tilt_y.to_degrees(),
-            "time":micros as f64/1000.,"us":micros,"azimuth":p.azimuth}));
+            "time":micros as f64/1000.,"us":micros,"azimuth":p.azimuth,
+            "tiltRad":[p.tilt_x,p.tilt_y]}));
     }
     let [r,g,b,_]=mousedraw_canvas::rgba8(s.spec.color);
     let brush=&s.spec.brush;
@@ -18,7 +19,8 @@ pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
             "hardness":brush.hardness,"spacing":brush.spacing,"ratio":brush.ratio,"angle":brush.angle.to_degrees(),
             "pressureSize":brush.pressure_size,"pressureOpacity":brush.pressure_opacity,"smoothing":brush.stabilization}});
     let mut op=json!({"kind":"paint","style":style,"native":s.spec,"width":s.size[0],"height":s.size[1],
-        "relative":relative,"erase":s.spec.tool==Tool::Eraser,"release":s.release});
+        "relative":relative,"erase":s.spec.tool==Tool::Eraser,"release":s.release,
+        "timeOriginKnown":time!=0});
     op["points"]=Value::Array(points);
     Ok(Step::new(label,op))
 }

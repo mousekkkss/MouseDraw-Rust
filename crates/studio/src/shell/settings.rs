@@ -285,6 +285,7 @@ impl Desk {
                         if ui.button("迁移本机笔刷备份…").clicked(){self.catalogue.migration_next=true;self.requests.push(crate::Request::Open);close=true;}
                         if ui.button("局域网同步…").clicked(){self.network_window();close=true;}
                         ui.separator();
+                        if let Some(note)=self.preferences.recovery_notice(){ui.colored_label(ui.visuals().warn_fg_color,note);}
                         self.preferences_import_ui(ui);
                     }
                     _=>{

@@ -160,7 +160,7 @@ struct Desk {
     error: Option<String>,
     native_input: bool,
     mouse: Pointer,
-    samples: Vec<Event>,
+    samples: Vec<native::Record>,
     modifiers: egui::Modifiers,
     monitor: Option<MonitorHandle>,
     refresh_mhz: Option<u32>,
@@ -314,16 +314,28 @@ impl Desk {
             self.refresh(true);
         }
         if changed || !self.samples.is_empty() {
-            for event in self.samples.drain(..) {
-                match &event {
-                    Event::Pointer(p) if p.source == Source::Mouse => self.mouse = *p,
-                    Event::Interrupted => {
+            let received=Instant::now();
+            let (qpc,tick)=native::receipt();
+            for record in self.samples.drain(..) {
+                match record {
+                    native::Record::Pointer(p,stamp) => {
+                        if p.source==Source::Mouse {self.mouse=p;}
+                        if matches!(p.phase,Phase::Down|Phase::Move|Phase::Up)
+                            && let Some((age,coarse))=stamp.age(qpc,tick)
+                            && let Some(at)=received.checked_sub(age)
+                        {
+                            self.app.input_delivery(age,coarse);
+                            self.app.pointer_at(p,at);
+                        }else{
+                            self.app.event(Event::Pointer(p));
+                        }
+                    }
+                    native::Record::Interrupted => {
                         self.mouse.buttons = 0;
                         self.mouse.pressure = 0.0;
+                        self.app.event(Event::Interrupted);
                     }
-                    _ => {}
                 }
-                self.app.event(event);
             }
             // WM_PAINT already has the complete input batch. Requesting a
             // second paint here would schedule a duplicate, often idle frame.

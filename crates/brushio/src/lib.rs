@@ -19,6 +19,18 @@ const MOBILE: bool = cfg!(target_os = "android");
 pub const MAX_FILE_BYTES: usize = if MOBILE { 76 * MIB } else { 160 * MIB };
 pub const MAX_PRESETS: usize = 384;
 
+/// Check the subset of a legacy brush that can be carried in an action.
+/// This does not read a file or decode any image, including embedded ones.
+pub fn parameter_only(raw: &serde_json::Value) -> bool {
+    settings::parameter_only(raw)
+}
+
+/// Decode only numeric/procedural brush settings. Legacy actions may omit
+/// the preset name. Document depth is resolved when starting the stroke.
+pub fn legacy_parameters(raw: &serde_json::Value) -> Result<Brush, String> {
+    settings::parameters(raw).map_err(|e| e.message().to_owned())
+}
+
 /// Per-tool overrides, separate from the brush shape and its dynamics.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ToolSettings {

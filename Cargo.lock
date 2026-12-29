@@ -1633,6 +1633,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "base64",
  "flate2",
+ "mousedraw-brushio",
  "mousedraw-canvas",
  "mousedraw-edits",
  "mousedraw-filters",

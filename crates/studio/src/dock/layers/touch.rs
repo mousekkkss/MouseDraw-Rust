@@ -38,12 +38,7 @@ impl LayerPanel {
                 });
             } else if hit.clicked() {
                 match i {
-                    0 => {
-                        self.search = !self.search;
-                        if !self.search {
-                            self.query.clear();
-                        }
-                    }
+                    0 => self.toggle_search(),
                     1=>desk.toggle_layer_view(),
                     2=>self.toggle_multi(desk),
                     4=>self.run(desk,Action::Group),
@@ -52,14 +47,9 @@ impl LayerPanel {
             }
         }
         let mut start = r.top() + 51.;
-        if self.search {
-            ui.put(
-                cell(r.left() + 10., start, r.width() - 20., 31.),
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("搜索图层名称")
-                    .char_limit(120),
-            );
-            start += 38.;
+        if self.search||self.filtering(){
+            self.filter_line(ui,cell(r.left()+10.,start,r.width()-20.,31.),c);
+            start+=38.;
         }
         if self.isolated.is_some(){
             if ui.put(cell(r.left()+9.,start,r.width()-18.,34.),egui::Button::new("隔离图层　×　解除隔离").fill(c.pink)).clicked(){self.isolated=None;}
@@ -116,21 +106,12 @@ impl LayerPanel {
             return;
         }
         let mut list = section(ui, "touch-rows", area);
-        let doc = desk.editor.doc();
-        let q = if self.search && !strip {
-            self.query.to_lowercase()
-        } else {
-            String::new()
-        };
-        self.selected.retain(|id| doc.layer(*id).is_some());
-        let mut rows=self.list_ids(doc);
-        if !q.is_empty(){
-            let keep=doc.layers.iter().filter(|l|l.name.to_lowercase().contains(&q)).map(|l|l.id).collect::<HashSet<_>>();
-            rows.retain(|id|keep.contains(id));
-        }
-        if self.isolated.is_none()&&paper::background(doc).is_none()&&(doc.paper.is_some()||paper::hidden(doc).is_some())
-            &&(q.is_empty()||paper::title(doc).to_lowercase().contains(&q)){
-            rows.push(PAPER);
+        let rows=self.row_ids(desk.editor.doc(),strip);
+        if !strip{
+            if self.search||self.filtering(){
+                end(ui,cell(area.right()-98.,area.top()-if self.isolated.is_some(){76.}else{38.},67.,31.),&rows.len().to_string(),12.,c.sub);
+            }
+            self.select_result(desk,&rows);
         }
         let height = if strip { area.width() + 3. } else { 74. };
         if rows.is_empty() {
@@ -199,6 +180,9 @@ impl LayerPanel {
                             ),
                             StrokeKind::Inside,
                         );
+                    }
+                    if !strip&&!paper&&let Some(color)=classify::swatch(layer.tag){
+                        ui.painter().rect_filled(cell(r.left()+2.,r.top()+10.,3.,r.height()-20.),1.,color);
                     }
                     let sz = if strip {
                         r.width().min(r.height()) - 2.

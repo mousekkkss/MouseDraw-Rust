@@ -12,10 +12,7 @@ use std::{
 pub const ROOT: &str = "mds1.root";
 pub const ROW: &str = "mds1.row";
 pub const STATE: &str = "mouseDrawRustV1";
-pub const TAGS: &[&str] = &[
-    "#d94643", "#e88130", "#ebbc3b", "#36a773", "#4288d5", "#9560bb", "#8d9296", "#27b5a2",
-    "#5755c5", "#c84389", "#ef4ec1",
-];
+pub use mousedraw_canvas::LAYER_TAGS as TAGS;
 
 pub fn plane_key(i: usize) -> String {
     format!("mds1.plane.{i}")

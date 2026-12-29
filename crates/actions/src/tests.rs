@@ -126,6 +126,103 @@ fn relative_size_and_affine_selection_are_bounded(){
     assert_eq!(mask.value(2,0),65535);
 }
 #[test]
+fn legacy_paint_scales_once_filters_moves_and_uses_the_true_release() {
+    use mousedraw_canvas::{Editor,InkPoint};
+    let raw=json!({"size":3,"tip":"round","smoothing":0.5,"spacing":0.2,
+        "flow":0.51,"hardness":0.7,"pressureSize":true,"opacity":0.79,
+        "advanced":{"enabled":true,
+            "inputs":{"enabled":true,"pressureSmooth":0.25,"low":0.1,"high":0.92},
+            "transfer":{"enabled":true,"opacity":{"source":"pressure","minimum":0.2}},
+            "color":{"enabled":true,"mix":0.6}}});
+    let op=json!({"kind":"paint","width":12,"height":6,
+        "style":{"brush":raw,"color":"#204060","bg":"#d08010","seed":-121},
+        "points":[{"x":1,"y":2,"p":0.25,"time":100},
+                  {"x":5,"y":3,"p":0.75,"time":108},{"x":8.5,"y":2.5,"p":0.375,"time":118}]});
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let source=Document::new(24,12,depth).unwrap();
+        let actual=run(source.clone(),recipe(vec![Step::new("旧动作",op.clone())]),
+            Colors::default(),BUDGET,&Context::standalone()).unwrap();
+        let mut pen=mousedraw_brushio::legacy_parameters(&raw).unwrap();
+        pen.size=6.;
+        pen.stabilization=0.;
+        pen.pressure_smoothing=0.;
+        pen.background=[208*257,128*257,16*257];
+        let mut direct=Editor::new(source);
+        assert!(direct.begin(StrokeSpec{brush:pen,tool:Tool::Brush,
+            color:[32*257,64*257,96*257,65535],seed:u64::from((-121_i32) as u32)}));
+        direct.push(InkPoint::new(2.,4.,0.25,1));
+        // Move follows 54.5% of the displacement. Pressure retains another
+        // 25% of the preceding value, while up is completely unfiltered.
+        direct.push(InkPoint::new(6.36,5.09,0.454375,8001));
+        assert!(direct.end_at(InkPoint::new(17.,5.,0.375,18001)));
+        let pixels=&actual.active_layer().pixels;
+        assert!(pixels.pixel(16,5)[3]>0);
+        for y in 0..12 {for x in 0..24 {
+            assert_eq!(pixels.pixel(x,y),direct.doc().active_layer().pixels.pixel(x,y),
+                "legacy {depth:?} at ({x},{y})");
+        }}
+    }
+}
+
+#[test]
+fn native_relative_clock_and_radians_preserve_classic_velocity_and_pose() {
+    use mousedraw_canvas::{Editor,InkPoint};
+    use mousedraw_ink::{Curve,Sampling};
+    let mut brush=Brush{size:4.,sampling:Sampling::Classic,pressure_size:false,
+        flow:0.61,tilt:true,hardness:0.72,spacing:0.18,..Brush::default()};
+    brush.dynamics.velocity_flow=Curve(vec![[0.,0.95],[1.,0.1]]);
+    let spec=StrokeSpec{brush,tool:Tool::Brush,color:[12345,23456,65432,65535],seed:43};
+    let mut pts=[InkPoint::new(1.,3.,0.5,92000),InkPoint::new(8.,4.,1.,97000),
+        InkPoint::new(11.,2.,0.25,101000)];
+    pts[1].tilt_x=0.8712594;
+    pts[2].tilt_y=-0.56342685;
+    let points:Vec<_>=pts.iter().map(|p|json!({"x":p.x,"y":p.y,"p":p.pressure,
+        "tiltRad":[p.tilt_x,p.tilt_y],"us":p.time_us-92000})).collect();
+    let mut op=json!({"kind":"paint","native":spec,"timeOriginKnown":true,"release":true,"points":points});
+    let actual=play(vec![Step::new("时钟",op.clone())]);
+    let mut direct=Editor::new(sample());
+    assert!(direct.begin(spec));
+    direct.push(pts[0]);
+    direct.push(pts[1]);
+    assert!(direct.end_at(pts[2]));
+    op.as_object_mut().unwrap().remove("timeOriginKnown");
+    let unknown=play(vec![Step::new("无时钟",op)]);
+    let mut different=false;
+    for y in 0..7 {for x in 0..13 {
+        let a=actual.active_layer().pixels.pixel(x,y);
+        assert_eq!(a,direct.doc().active_layer().pixels.pixel(x,y));
+        different|=a!=unknown.active_layer().pixels.pixel(x,y);
+    }}
+    assert!(different);
+}
+
+#[test]
+fn action_paint_rejects_hidden_planes_and_limits_stationary_spray() {
+    for v in [
+        json!({"style":{"brush":{"size":2,"tip":"round","dualSample":"hidden"}}}),
+        json!({"style":{"brush":{"size":2,"sequence":{"images":["hidden"]}}}}),
+        json!({"style":{"brush":{"size":2,"path":"synthetic.png"}}}),
+        json!({"native":{"brush":[]}}),json!({"native":{"brush":{"dual":[]}}}),
+        json!({"native":{"brush":{"sequence":{"tips":[{}]}}}}),
+        json!({"native":{"brush":{"controls":{"opacity":[{},{},{},{}]}}}}),
+    ] {
+        let mut op=v;
+        op["kind"]=json!("paint");
+        let mut step=Step::new("不可回放",op);
+        assert!(!step.available());
+        step.enabled=true;
+        assert!(run(sample(),recipe(vec![step]),Colors::default(),BUDGET,&Context::standalone()).is_err());
+    }
+    let spec=StrokeSpec{brush:Brush{size:3000.,airbrush_hz:240.,..Brush::default()},
+        tool:Tool::Brush,color:[0,0,0,65535],seed:1};
+    let op=json!({"kind":"paint","native":spec,"points":[{"x":5,"y":4,"us":0},{"x":5,"y":4,"us":500000}]});
+    let mut player=Playback::new(sample(),recipe(vec![Step::new("定时喷涂",op)]),Colors::default(),0,false).unwrap();
+    let message=player.advance(&Context::standalone(),BUDGET,false,false,true).unwrap_err();
+    assert!(message.contains("累计绘制量"),"{message}");
+    assert_eq!(player.preview().stored_tiles(),0);
+}
+
+#[test]
 fn native_samples_are_deterministic_and_have_no_embedded_resources(){
     let spec=StrokeSpec{brush:Brush{size:3.,pressure_size:false,..Brush::default()},tool:Tool::Brush,color:[400,12123,900,65535],seed:4};
     let op=json!({"kind":"paint","native":spec,"points":[{"x":2,"y":3,"p":1},{"x":10,"y":3,"p":1}]});

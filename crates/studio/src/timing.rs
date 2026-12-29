@@ -157,11 +157,11 @@ impl crate::desk::Desk {
             egui::ScrollArea::horizontal().show(ui,|ui|{
                 egui::Grid::new("timers").spacing([10.,8.]).striped(true).show(ui,|ui|{
                     for s in ["项目","样本","P50","P95","P99","最大值"]{ui.strong(s);}ui.end_row();
-                    let android = [
-                        ("采样到收包", &self.timing.delivery),
-                        ("帧时间到回调", &self.timing.frame_wake),
+                    let platform = [
+                        (if self.android{"采样到收包"}else{"系统输入到收包"}, &self.timing.delivery),
+                        (if self.android{"帧时间到回调"}else{"重绘请求到回调"}, &self.timing.frame_wake),
                     ];
-                    for (name,series) in android.into_iter().take(if self.android { 2 } else { 0 }).chain([
+                    for (name,series) in platform.into_iter().filter(|(_,s)|self.android || s.count()>0).chain([
                         ("落笔到提交",&self.timing.down),("移动到提交",&self.timing.moved),("抬笔计算",&self.timing.commit),("笔中提交间隔",&self.timing.submitted),("控件到提交",&self.timing.interface),("视图操作到提交",&self.timing.movement),("等待交换链",&self.timing.surface),("工作台与布局",&self.timing.widgets),("渲染编码与提交",&self.timing.submit),("整帧含呈现",&self.timing.frame_work)]){
                         ui.label(name);ui.monospace(series.count().to_string());
                         if let Some(data)=series.summary(){for ms in data{ui.monospace(format!("{ms:.2}"));}}
@@ -170,11 +170,18 @@ impl crate::desk::Desk {
                     }
                 });
             });
-            if self.android {
+            if self.android || self.timing.delivery.count()>0 || self.timing.frame_wake.count()>0 {
                 let ms = self.timing.coarse.iter().filter(|&&value| value).count();
                 let us = self.timing.coarse.len() - ms;
+                if self.android{
                 ui.label(format!("系统单调时钟 · 触点采样至绘画线程收包，含历史点。MotionEvent 时间戳按微秒记录 {us} 项，按毫秒记录 {ms} 项。"));
                 ui.label("帧时间取自 Choreographer，回调开始取自 System.nanoTime。");
+                }else{
+                    ui.label(format!("Windows 消息时间至工作台收包，含历史点。性能计数器 {us} 项，系统毫秒时钟 {ms} 项。毫秒时钟的实际精度随系统而变。"));
+                    if self.timing.frame_wake.count()>0 {
+                        ui.label("重绘从首次请求计到窗口收到绘制回调。合并请求沿用原起点。");
+                    }
+                }
             }
             ui.label("单位为毫秒，每项保留最近 512 个样本。落笔和移动从工作台收点计到呈现接口返回，移动取同帧最早收到的点。各项分位数不能相加。屏幕实际显示延迟需另测。");
             if ui.button("重置记录").clicked(){self.timing=Timing{open:true,..Default::default()};}

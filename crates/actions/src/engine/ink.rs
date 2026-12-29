@@ -1,98 +1,235 @@
 use super::*;
 use crate::MAX_SAMPLES;
-use mousedraw_canvas::{Brush,InkPoint,StrokeSpec,Tool,EDGE};
-use mousedraw_ink::{PaintMode,Symmetry,TipShape};
+use mousedraw_canvas::{Depth, InkPoint, StrokeSpec, Tool, EDGE};
+use mousedraw_ink::{Dab, PaintMode, Sampling, Symmetry};
+use serde::Deserialize;
 
-fn brush(v:&Value)->Result<StrokeSpec>{
-    let mut spec=if !v["native"].is_null(){
-        let brush=&v["native"]["brush"];
-        if !brush["tip"].is_null()||!brush["texture"].is_null()||!brush["dual"]["tip"].is_null()||
-            brush["sequence"]["tips"].as_array().is_some_and(|a|!a.is_empty()){
-            return Err("动作中的笔画不接受外部笔尖和纹理".into());
-        }
-        serde_json::from_value::<StrokeSpec>(v["native"].clone()).map_err(|_|"笔画设置不兼容")?
-    }else{
-        let style=&v["style"];
-        let b=&style["brush"];
-        let number=|key:&str,default:f32|b[key].as_f64().map_or(default,|x|x as f32);
-        let shape=match field(b,"tip"){
-            "square"|"flat"=>TipShape::Rectangle,"pixel"=>TipShape::Pixel,
-            "sample"=>return Err("采样笔尖需要在本机换成无图像的笔刷".into()),
-            _=>TipShape::Round
-        };
-        let symmetry=match field(style,"symmetry"){
-            "x"|"vertical"=>Symmetry::X,"y"|"horizontal"=>Symmetry::Y,"xy"|"both"=>Symmetry::XY,
-            "radial"=>Symmetry::Radial(style["spokes"].as_u64().unwrap_or(4).clamp(2,24) as u8),_=>Symmetry::None,
-        };
-        let brush=Brush{
-            size:num(b,"size",0.0625,4096.)? as f32,shape,symmetry,
-            opacity:number("opacity",1.),flow:number("flow",1.),hardness:number("hardness",1.),
-            spacing:number("spacing",0.1),ratio:number("ratio",1.),angle:number("angle",0.).to_radians(),
-            stabilization:number("smoothing",0.),pressure_curve:number("curve",1.),minimum_size:number("minSize",0.),
-            pressure_size:flag(b,"pressureSize",false),pressure_opacity:flag(b,"pressureOpacity",false),
-            scatter:number("scatter",0.),count:number("count",1.) as u32,
-            size_jitter:number("sizeJitter",0.),angle_jitter:number("angleJitter",0.).to_radians(),
-            hue_jitter:number("hueJitter",0.).to_radians(),wetness:number("wet",0.),
-            follow_direction:flag(b,"follow",false),tilt:flag(b,"tilt",false),paint_mode:PaintMode::Color(blend(style)?),
-            classic_random:b["advanced"].is_null()&&b["painter"].is_null(),..Brush::default()
-        };
-        StrokeSpec{brush,color:color(style)?,tool:if flag(v,"erase",false){Tool::Eraser}else{Tool::Brush},seed:style["seed"].as_u64().unwrap_or(1)}
-    };
-    spec.brush=spec.brush.style_only().normalized();
-    Ok(spec)
+fn curve(v: &Value) -> bool {
+    v.is_null() || v.as_array().is_some_and(|a| a.len() <= 128)
 }
 
-pub(super) fn paint(d:&mut Document,v:&Value,ctx:&Context,budget:usize)->Result<()>{
-    let list=v["points"].as_array().filter(|l|!l.is_empty()&&l.len()<=MAX_SAMPLES).ok_or("采样点数量不正确")?;
-    let [sx,sy]=if flag(v,"relative",false){
-        [d.width as f32/num(v,"width",1.,65536.)? as f32,d.height as f32/num(v,"height",1.,65536.)? as f32]
-    }else{[1.;2]};
-    let mut spec=brush(v)?;
-    spec.brush.size=(spec.brush.size*(sx*sy).sqrt()).clamp(0.0625,4096.);
-    if let Some(c)=&mut spec.brush.symmetry_center{c[0]*=sx;c[1]*=sy;}
-    let b=&spec.brush;
-    let diameter=b.size as f64;
-    let arms=b.symmetry.count()as f64*b.count as f64;
-    let mut samples:Vec<InkPoint>=Vec::with_capacity(list.len());
-    let mut path=0.;
-    let base=list[0]["time"].as_f64().unwrap_or(0.);
-    for (i,p) in list.iter().enumerate(){
-        if i.is_multiple_of(128){ctx.checkpoint()?;}
-        let tilt=|key:&str|(p[key].as_f64().unwrap_or(0.).clamp(-90.,90.)as f32).to_radians();
-        let offset=p["time"].as_f64().unwrap_or(base+i as f64*5.)-base;
-        let time_us=p["us"].as_u64().unwrap_or((offset*1000.).round()as u64);
-        let mut point=InkPoint{
-            x:num(p,"x",-131072.,131072.)? as f32*sx,y:num(p,"y",-131072.,131072.)? as f32*sy,
-            pressure:p["p"].as_f64().unwrap_or(1.).clamp(0.,1.)as f32,
-            tilt_x:tilt("tx"),tilt_y:tilt("ty"),azimuth:p["azimuth"].as_f64().unwrap_or(0.).clamp(-7.,7.)as f32,time_us,
+/// Check before serde. A JSON array can be deserialized as a positional
+/// struct and must never bypass checks on named texture fields.
+pub(super) fn supports(v: &Value) -> bool {
+    if !v["pattern"].is_null() { return false; }
+    let native = &v["native"];
+    if native.is_null() {
+        return mousedraw_brushio::parameter_only(&v["style"]["brush"]);
+    }
+    let b = &native["brush"];
+    let dual = &b["dual"];
+    let seq = &b["sequence"];
+    let inputs = &b["controls"];
+    let profiles = &b["dynamics"];
+    native.is_object() && b.is_object()
+        && b["tip"].is_null() && b["texture"].is_null()
+        && (dual.is_null() || (dual.is_object() && dual["tip"].is_null()))
+        && (seq.is_null() || (seq.is_object() && (seq["tips"].is_null()
+            || seq["tips"].as_array().is_some_and(Vec::is_empty))))
+        && (profiles.is_null() || profiles.as_object().is_some_and(|p|p.values().all(curve)))
+        && (inputs.is_null() || (inputs.is_object()
+            && ["count","scatter","background","spacing","roundness","size","flow","opacity"]
+                .iter().all(|k| inputs[*k].is_null()
+                    || inputs[*k].as_array().is_some_and(|terms| terms.len() <= 3
+                        && terms.iter().all(|t| t.is_object() && curve(&t["curve"]))))))
+}
+
+fn brush(v: &Value) -> Result<StrokeSpec> {
+    if !supports(v) {
+        return Err("笔画含有图像资源或不支持的参数".into());
+    }
+    if !v["native"].is_null() {
+        let mut spec = StrokeSpec::deserialize(&v["native"]).map_err(|_|"笔画设置不兼容")?;
+        spec.brush = spec.brush.normalized();
+        return Ok(spec);
+    }
+    let style = &v["style"];
+    num(&style["brush"],"size",0.0625,4096.)?;
+    let mut brush = mousedraw_brushio::legacy_parameters(&style["brush"])?;
+    brush.symmetry = match field(style,"symmetry") {
+        "x" | "vertical" => Symmetry::X,
+        "y" | "horizontal" => Symmetry::Y,
+        "xy" | "both" => Symmetry::XY,
+        "radial" => Symmetry::Radial(style["spokes"].as_u64().unwrap_or(4).clamp(2,24) as u8),
+        _ => Symmetry::None,
+    };
+    if !style["bg"].is_null() {
+        let [r,g,b,_] = hex(field(style,"bg"))?;
+        brush.background = [r,g,b];
+    }
+    let erase = flag(v,"erase",false) || field(style,"blend")=="destination-out";
+    if !erase {brush.paint_mode = PaintMode::Color(blend(style)?);}
+    Ok(StrokeSpec {
+        brush, color: color(style)?,
+        tool: if erase { Tool::Eraser } else { Tool::Brush },
+        seed: u64::from(style["seed"].as_i64().unwrap_or(0) as u32),
+    })
+}
+
+// Action points have already passed the old input stage. Only apply the
+// action walker's two response filters. A true up bypasses both of them.
+fn legacy_contact(p: &mut InkPoint, prior: Option<&InkPoint>, retained: f64, smooth: f64) {
+    if let Some(prev) = prior {
+        let blend = |a: f32,b: f32| (b as f64 + (a as f64-b as f64)*retained) as f32;
+        p.x = blend(prev.x,p.x);
+        p.y = blend(prev.y,p.y);
+        p.tilt_x = blend(prev.tilt_x,p.tilt_x);
+        p.tilt_y = blend(prev.tilt_y,p.tilt_y);
+        let pressure = p.pressure as f64 + (prev.pressure as f64-p.pressure as f64)*retained;
+        p.pressure = (pressure + (prev.pressure as f64-pressure)*smooth) as f32;
+    }
+    p.azimuth = p.tilt_y.atan2(p.tilt_x);
+}
+
+#[derive(Default)]
+struct Cost {
+    length: f64,
+    longest: f64,
+    spray_us: u64,
+    peak_us: u64,
+}
+
+impl Cost {
+    fn add(&mut self, a: InkPoint, b: InkPoint) -> Result<()> {
+        let distance = (b.x as f64-a.x as f64).hypot(b.y as f64-a.y as f64);
+        if distance>32768. {return Err("相邻笔迹采样点距离过大".into());}
+        self.length += distance;
+        if self.length>500_000. {return Err("单笔路径过长".into());}
+        self.longest = self.longest.max(distance);
+        let dt = b.time_us.saturating_sub(a.time_us).min(500_000);
+        self.spray_us += dt;
+        self.peak_us = self.peak_us.max(dt);
+        Ok(())
+    }
+
+    fn check(&self, d: &Document, spec: &StrokeSpec, n: usize, budget: usize) -> Result<()> {
+        let b = &spec.brush;
+        let copies = f64::from(b.symmetry.count());
+        let arms = copies*f64::from(b.count);
+        let diameter = (f64::from(b.size)*if b.tilt {2.35} else {1.}).clamp(1.,4100.);
+        let gain = 1.+0.35*f64::from(b.bleed_spread);
+        let footprint = (diameter*gain+2.).powi(2);
+        let pulses = |us: u64| (us as f64*1e-6*f64::from(b.airbrush_hz)).ceil();
+        let continuous = b.continuous(spec.tool);
+        let (stamps,work) = if continuous {
+            let contacts = n as f64 + (self.length/(f64::from(b.size)*0.4).max(2.)).ceil();
+            (contacts, contacts*footprint + self.length*diameter)
+        } else {
+            // A pressure-reduced mark has shorter pitch *and* smaller area.
+            // With dynamic spacing the only safe pitch floor is 0.42 px.
+            let timed = 2.+pulses(self.spray_us);
+            let marks = timed+(self.length/0.42).ceil();
+            let per_px = if b.controls.spacing.is_empty() {
+                (diameter*gain*gain/f64::from(b.spacing) + (4.*diameter*gain+4.)/0.42)
+                    .min(footprint/0.42)
+            } else {footprint/0.42};
+            (marks, timed*footprint+self.length*per_px)
         };
-        if point.x.abs()>131072.||point.y.abs()>131072.||point.time_us>600_000_000{return Err("笔迹坐标或持续时间超出上限".into());}
-        if let Some(prev)=samples.last(){
-            let distance=(point.x-prev.x).hypot(point.y-prev.y);
-            if distance>32768.{return Err("相邻笔迹采样点距离过大".into());}
-            path+=distance as f64;
-            point.time_us=point.time_us.max(prev.time_us);
+        if arms*work>512_000_000. || arms*stamps>2_000_000. {
+            return Err("笔画的累计绘制量过大".into());
+        }
+        let full = d.width.div_ceil(EDGE) as usize*d.height.div_ceil(EDGE) as usize;
+        let spread = diameter*(gain+2.*(f64::from(b.scatter)+0.2)+f64::from(b.tilt_offset.abs()));
+        let extent = spread/f64::from(EDGE)+2.;
+        let pages = full.min((copies*extent*(extent+self.length/f64::from(EDGE))).ceil() as usize);
+        let peak = (3.+(self.longest/0.42).ceil()+pulses(self.peak_us))*f64::from(b.count);
+        let bytes = pages.saturating_mul(3*BYTES+128)
+            .saturating_add((peak as usize).saturating_mul(2*size_of::<Dab>()))
+            .saturating_add(n.saturating_mul(3*size_of::<InkPoint>()));
+        if bytes>budget { return Err("笔画可能超出内存预算".into()); }
+        Ok(())
+    }
+}
+
+pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize) -> Result<()> {
+    let list = v["points"].as_array().filter(|l|!l.is_empty() && l.len()<=MAX_SAMPLES)
+        .ok_or("采样点数量不正确")?;
+    if list.len()>budget/(3*size_of::<InkPoint>()) {
+        return Err("采样点超过内存预算".into());
+    }
+    let legacy = v["native"].is_null();
+    let relative = legacy && (!v["width"].is_null() || !v["height"].is_null());
+    let [sx,sy] = if flag(v,"relative",relative) {
+        [d.width as f32/num(v,"width",1.,65536.)? as f32,
+         d.height as f32/num(v,"height",1.,65536.)? as f32]
+    } else {[1.;2]};
+    let mut spec = brush(v)?;
+    let size = spec.brush.size*(sx*sy).sqrt();
+    spec.brush.size = if legacy {size.clamp(1.,1200.)} else {size.clamp(0.0625,4096.)};
+    if let Some(c) = &mut spec.brush.symmetry_center { c[0]*=sx; c[1]*=sy; }
+    spec.brush = spec.brush.for_precision(d.depth==Depth::Sixteen);
+    let b = &mut spec.brush;
+    let (retained,smooth) = if legacy {
+        (0.91*f64::from(std::mem::take(&mut b.stabilization)),
+         f64::from(std::mem::take(&mut b.pressure_smoothing)))
+    } else {(0.,0.)};
+    let mut samples: Vec<InkPoint> = Vec::with_capacity(list.len());
+    let mut cost = Cost::default();
+    let mut previous = None;
+    let release = (legacy || flag(v,"release",false)) && list.len()>1;
+    let base = list[0]["time"].as_f64().unwrap_or(0.);
+    // Retain the classic walker's distinction between missing and nonzero
+    // initial timestamps without persisting a hardware clock or wall time.
+    let bias = u64::from(if legacy {base>0.} else {flag(v,"timeOriginKnown",false)});
+    for (i,p) in list.iter().enumerate() {
+        if i.is_multiple_of(128) {ctx.checkpoint()?;}
+        let tilt = |key:&str| (p[key].as_f64().unwrap_or(0.).clamp(-90.,90.) as f32).to_radians();
+        let prior = samples.last();
+        let last = prior.map_or(0,|p| p.time_us);
+        let time_us = if let Some(us) = p["us"].as_u64() {us.saturating_add(bias)}
+        else if let Some(ms) = p["time"].as_f64() {
+            (((ms-base)*1000.).round() as u64).saturating_add(bias)
+        } else if !legacy {i as u64*5000}
+        else if i==0 || b.sampling==Sampling::Classic {last}
+        else {last.saturating_add(8333)};
+        let mut point = InkPoint {
+            x: num(p,"x",-131072.,131072.)? as f32*sx, y: num(p,"y",-131072.,131072.)? as f32*sy,
+            pressure: p["p"].as_f64().unwrap_or(1.).clamp(0.,1.) as f32,
+            tilt_x: tilt("tx"), tilt_y: tilt("ty"),
+            azimuth: p["azimuth"].as_f64().unwrap_or(0.).clamp(-7.,7.) as f32,
+            time_us: time_us.max(last),
+        };
+        if !legacy && !p["tiltRad"].is_null() {
+            let [x,y] = <[f32;2]>::deserialize(&p["tiltRad"]).map_err(|_|"笔倾角格式错误")?;
+            if !x.is_finite() || !y.is_finite() { return Err("笔倾角无效".into()); }
+            point.tilt_x = x;
+            point.tilt_y = y;
+        }
+        if point.x.abs()>131072. || point.y.abs()>131072. || point.time_us>600_000_000
+            || (legacy && (point.x < -4096. || point.y < -4096.
+                || point.x>d.width as f32+4096. || point.y>d.height as f32+4096.)) {
+            return Err("笔迹坐标或持续时间超出上限".into());
+        }
+        if let Some(raw) = previous { cost.add(raw,point)?; }
+        previous = Some(point);
+        if legacy {
+            point.pressure = b.fixed_pressure.unwrap_or(point.pressure);
+            point.tilt_x = b.fixed_tilt_x.unwrap_or(point.tilt_x);
+            point.tilt_y = b.fixed_tilt_y.unwrap_or(point.tilt_y);
+            let moving = i+1<list.len();
+            legacy_contact(&mut point,prior.filter(|_|moving),retained,smooth);
+            if let Some(a) = prior {
+                cost.longest = cost.longest.max((a.x as f64-point.x as f64).hypot(a.y as f64-point.y as f64));
+            }
         }
         samples.push(point);
     }
-    let stamps=1.+path/(diameter*b.spacing as f64).max(0.2);
-    let work=if b.continuous(spec.tool){diameter*(path+diameter)}else{stamps*diameter.powi(2)};
-    if arms*work>512_000_000.||arms*stamps>2_000_000.{return Err("笔画的累计绘制量过大".into());}
-    let max_pages=budget/(BYTES+128);
-    let full=d.width.div_ceil(EDGE)as usize*d.height.div_ceil(EDGE)as usize;
-    let spread=diameter*(1.+b.scatter as f64*2.);
-    let estimate=(arms*(spread/EDGE as f64+2.)*((spread+path)/EDGE as f64+2.)).ceil() as usize;
-    if full.min(estimate)>max_pages{return Err("笔画可能超出内存预算".into());}
+    if !legacy {
+        let lag = 6.*f64::from(b.stabilization).powi(2)*f64::from(b.document_per_pixel);
+        cost.longest = cost.length.min(cost.longest+2.*lag);
+    }
+    cost.check(d,&spec,samples.len(),budget)?;
     editor(d,|edit|{
-        if !edit.begin(spec){return Err("当前图层不可绘制".into());}
-        let mut dabs=Vec::new();
-        let release=if flag(v,"release",false)&&samples.len()>1{samples.pop()}else{None};
-        for point in samples{
+        if !edit.begin(spec) {return Err("当前图层不可绘制".into());}
+        let mut dabs = Vec::new();
+        let raw = if release {samples.pop()} else {None};
+        for point in samples {
             ctx.checkpoint()?;
             dabs.clear();
             edit.push_into(point,&mut dabs);
         }
-        if let Some(raw)=release{edit.end_at(raw);}else{edit.end();}
+        ctx.checkpoint()?;
+        if let Some(point) = raw {edit.end_at(point);} else {edit.end();}
         Ok(())
     })
 }

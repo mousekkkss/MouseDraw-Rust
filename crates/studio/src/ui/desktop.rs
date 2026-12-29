@@ -542,7 +542,21 @@ impl Desk {
                             ui.painter().rect_filled(fill, 3., C::from_white_alpha(12));
                         }
                     }
-                    glyph(ui, b, symbol, 17.7, if active { C::WHITE } else { c.text });
+                    let ink=if active { C::WHITE } else { c.text };
+                    match code{
+                        270=>{
+                            let a=Rect::from_center_size(b.center(),vec2(16.,14.));
+                            let mut mesh=egui::Mesh::default();
+                            for p in [a.left_top(),a.left_bottom(),a.right_top(),a.right_bottom()]{
+                                mesh.colored_vertex(p,if p.x==a.left(){C::WHITE}else{C::from_gray(28)});
+                            }
+                            mesh.add_triangle(0,1,2);mesh.add_triangle(1,2,3);
+                            ui.painter().add(egui::Shape::mesh(mesh));
+                            ui.painter().rect_stroke(a,1.,Stroke::new(1.,ink),egui::StrokeKind::Inside);
+                        }
+                        339=>{let v=vec2(6.3,-6.3);ui.painter().line_segment([b.center()-v,b.center()+v],Stroke::new(1.7,ink));}
+                        _=>glyph(ui,b,symbol,17.7,ink),
+                    }
                     if response.clicked() {
                         self.run_command(code);
                     }

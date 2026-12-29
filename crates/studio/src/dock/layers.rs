@@ -1,3 +1,6 @@
+mod classify;
+mod properties;
+use classify::{Filter,KINDS};
 mod touch;
 mod footer;
 mod swipe;
@@ -33,6 +36,9 @@ pub(super) enum Action {
     Clear,
     Remove,
     Alpha,
+    Pixels,
+    Position,
+    Tag(u8),
     Lock,
     Clip,
     Mask,
@@ -40,30 +46,6 @@ pub(super) enum Action {
     Amount(bool, u16),
     Options,
     Rename,
-}
-
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Filter {
-    #[default]
-    All,
-    Content,
-    Visible,
-    Locked,
-    Clipped,
-    Masked,
-}
-
-impl Filter {
-    fn accepts(self, layer: &Layer) -> bool {
-        match self {
-            Self::All => true,
-            Self::Content => !layer.pixels.is_empty(),
-            Self::Visible => layer.visible,
-            Self::Locked => layer.locked,
-            Self::Clipped => layer.clip,
-            Self::Masked => layer.mask.is_some(),
-        }
-    }
 }
 
 struct Rename {
@@ -117,6 +99,10 @@ pub(super) struct LayerPanel {
     search: bool,
     query: String,
     filter: Filter,
+    categories:classify::Categories,
+    tag:Option<u8>,
+    focus_query:bool,
+    jump_first:bool,
     scrub: Option<Scrub>,
     options_open: bool,
     isolated:Option<HashSet<LayerId>>,
@@ -289,15 +275,16 @@ impl LayerPanel {
             155 => Action::Move(-1),
             156 => Action::Move(i32::MIN),
             157..=162 => {
-                let rows = d.display_order();
-                if let Some(i) = rows.iter().position(|&i| d.layers[i].id == id) {
-                    let j = match code {
-                        157 | 159 => i.saturating_sub(1),
-                        158 | 160 => (i + 1).min(rows.len() - 1),
-                        161 => 0,
-                        _ => rows.len() - 1,
-                    };
-                    let next = d.layers[rows[j]].id;
+                let rows=self.row_ids(d,false).into_iter().filter(|&i|i!=PAPER).collect::<Vec<_>>();
+                if !rows.is_empty(){
+                    let j=if let Some(i)=rows.iter().position(|&row|row==id){
+                        match code{
+                            157|159=>i.saturating_sub(1),
+                            158|160=>(i+1).min(rows.len()-1),
+                            161=>0,_=>rows.len()-1,
+                        }
+                    }else if matches!(code,158|160|161){0}else{rows.len()-1};
+                    let next=rows[j];
                     if code == 159 || code == 160 {
                         self.selected.extend([id, next]);
                     } else {
@@ -309,7 +296,11 @@ impl LayerPanel {
             }
             163 => Action::Merge,
             180 => {
-                self.selected.extend(d.layers.iter().map(|l| l.id));
+                let rows=self.row_ids(d,false);
+                self.selected=rows.iter().copied().filter(|&r|r!=PAPER).collect();
+                if !self.selected.contains(&id)&&let Some(&next)=rows.iter().find(|&&r|r!=PAPER){
+                    desk.finish_ink();desk.editor.activate(next);
+                }
                 return true;
             }
             181 => {
@@ -319,6 +310,7 @@ impl LayerPanel {
             182 => {
                 desk.panel = true;
                 self.search = true;
+                self.focus_query=true;
                 self.query.clear();
                 return true;
             }
@@ -330,7 +322,7 @@ impl LayerPanel {
     }
     fn toggle_isolation(&mut self,doc:&Document){
         if self.isolated.take().is_some(){return;}
-        self.query.clear();self.filter=Filter::All;
+        self.reset_filter();
         let selected=self.selected_layers(doc).into_iter().collect::<HashSet<_>>();
         let members=doc.layers.iter().filter(|l|selected.contains(&l.id)||doc.ancestors(l.id).any(|p|selected.contains(&p.id))).map(|l|l.id).collect();
         self.isolated=Some(members);
@@ -380,14 +372,6 @@ impl LayerPanel {
         if !ids.contains(&active.id) {
             ids.push(active.id);
         }
-        let locked = active.locked;
-        let first = desk
-            .editor
-            .doc()
-            .layers
-            .iter()
-            .find(|l| l.parent == active.parent)
-            .is_none_or(|l| l.id == active.id);
         let result = match action {
             Action::Group => desk.editor.group_layers(&ids).map(|()|{self.selected.clear();self.multi=false;}),
             Action::Ungroup => desk.editor.ungroup().map(|()|{self.selected.clear();self.multi=false;}),
@@ -451,47 +435,8 @@ impl LayerPanel {
                 });
                 return;
             }
-            Action::Alpha
-            | Action::Lock
-            | Action::Clip
-            | Action::Mask
-            | Action::Mode(_)
-            | Action::Amount(_, _) => {
-                if locked && !matches!(action, Action::Lock) {
-                    desk.message = "图层已锁定".into();
-                    return;
-                }
-                if first && matches!(action, Action::Clip) && !active.clip {
-                    desk.message = "图层下方没有可剪贴的像素图层".into();
-                    return;
-                }
-                let title = match action {
-                    Action::Alpha => "锁定透明像素",
-                    Action::Lock => "锁定图层",
-                    Action::Clip => "剪贴蒙版",
-                    Action::Mask => "切换蒙版",
-                    Action::Mode(_) => "混合模式",
-                    Action::Amount(true, _) => "填充不透明度",
-                    _ => "图层不透明度",
-                };
-                desk.editor.edit(title, |d| {
-                    let layer = d.active_mut();
-                    match action {
-                        Action::Alpha => layer.alpha_lock = !layer.alpha_lock,
-                        Action::Lock => layer.locked = !layer.locked,
-                        Action::Clip => layer.clip = !layer.clip,
-                        Action::Mask => layer.mask_enabled = !layer.mask_enabled,
-                        Action::Mode(blend) => {
-                            layer.blend = blend;
-                            layer.passthrough = false;
-                        }
-                        Action::Amount(true, value) => layer.fill_opacity = value,
-                        Action::Amount(false, value) => layer.opacity = value,
-                        _ => unreachable!(),
-                    }
-                    Ok(())
-                })
-            }
+            Action::Alpha|Action::Pixels|Action::Position|Action::Tag(_)|Action::Lock
+            |Action::Clip|Action::Mask|Action::Mode(_)|Action::Amount(_,_)=>self.patch(desk,action),
         };
         if let Err(message) = result {
             desk.message = message;
@@ -586,6 +531,8 @@ impl LayerPanel {
                 Action::Lock,
                 true,
             ),
+            (if l.lock_pixels{"解除图像像素锁定"}else{"锁定图像像素"},Action::Pixels,unlocked),
+            (if l.lock_position{"解除位置锁定"}else{"锁定位置"},Action::Position,unlocked),
             ("上移一层", Action::Move(1), unlocked && index + 1 < n),
             ("下移一层", Action::Move(-1), unlocked && index > 0),
             ("向下合并", Action::Merge, unlocked && index > 0),
@@ -593,6 +540,7 @@ impl LayerPanel {
             ("删除图层", Action::Remove, unlocked && n > 1),
 
         ];
+        self.tag_menu(ui,desk);
         for (title, actions) in [
             ("图层组与链接", sub.as_slice()),
             ("图层蒙版", masks.as_slice()),
@@ -850,7 +798,7 @@ impl LayerPanel {
         let find = cell(x, y, 82.0, 23.0);
         c.field(ui, find);
         glyph(ui, cell(x + 2.0, y, 20.0, 23.0), Icon::Search, 13.0, c.sub);
-        center(ui, find, "类型", 12.0, c.text);
+        center(ui,find,if self.search{"名称"}else{"类型"},12.,if self.search||self.filtering(){c.accent}else{c.text});
         glyph(
             ui,
             cell(find.right() - 18.0, y, 15.0, 23.0),
@@ -858,36 +806,24 @@ impl LayerPanel {
             11.0,
             c.sub,
         );
-        if ui
-            .interact(find, ui.make_persistent_id("find-layers"), Sense::click())
-            .on_hover_text("按名称搜索图层")
-            .clicked()
-        {
-            self.search = !self.search;
-            if !self.search {
-                self.query.clear();
+        let field=cell(x,y,find.width()-19.,find.height());
+        if ui.interact(field,ui.id().with("find-layers"),Sense::click()).on_hover_text("按名称、类型或标记颜色筛选").clicked(){
+            self.toggle_search();
+        }
+        let arrow=ui.interact(cell(field.right(),y,19.,find.height()),ui.id().with("by-kind"),Sense::click()).on_hover_text("更多筛选条件");
+        popup(ui,"filter-by-attribute",&arrow,|ui|self.options_filter(ui));
+        let step=(right-find.right()-4.)/KINDS.len()as f32;
+        for (i,(filter,symbol,name))in KINDS.into_iter().enumerate(){
+            let at=cell(find.right()+4.+step*i as f32,y,step,22.);
+            let active=self.filter==filter;
+            if c.icon(ui,at,name,symbol,13.0,active).clicked(){
+                self.filter=if active{Filter::All}else{filter};
             }
         }
-        let filters = [
-            (Filter::Content, Icon::Image, "含像素"),
-            (Filter::Visible, Icon::Eye, "可见图层"),
-            (Filter::Locked, Icon::Lock, "已锁定"),
-            (Filter::Clipped, Icon::CornerDownRight, "剪贴图层"),
-            (Filter::Masked, Icon::Circle, "带蒙版"),
-        ];
-        let step = (right - find.right() - 5.0) / filters.len() as f32;
-        for (i, (filter, symbol, name)) in filters.into_iter().enumerate() {
-            let at = cell(
-                find.right() + 5.0 + step * (i as f32 + 0.5) - 10.5,
-                y,
-                21.0,
-                22.0,
-            );
-            let active = self.filter == filter;
-            if c.icon(ui, at, name, symbol, 13.0, active).clicked() {
-                self.filter = if active { Filter::All } else { filter };
-            }
-        }
+        let y=if r.height()>100.{
+            self.filter_line(ui,cell(x,y+27.,right-x,24.),c);
+            y+28.
+        }else{y};
         let mode = cell(x, y + 27.0, right - x - 113.0, 32.0);
         c.field(ui, mode);
         label(
@@ -927,56 +863,7 @@ impl LayerPanel {
         );
         let ly = y + 63.0;
         label(ui, cell(x, ly, 28.0, 23.0), "锁定", 11.0, c.sub);
-        let alpha = cell(x + 26.0, ly, 21.0, 23.0);
-        if c.icon(
-            ui,
-            alpha,
-            "锁定透明像素",
-            Icon::Grid2X2,
-            13.0,
-            layer.alpha_lock,
-        )
-        .clicked()
-        {
-            self.run(desk, Action::Alpha);
-        }
-        if c.icon(
-            ui,
-            cell(x + 48.0, ly, 21.0, 23.0),
-            "锁定图层",
-            Icon::Lock,
-            13.0,
-            layer.locked,
-        )
-        .clicked()
-        {
-            self.run(desk, Action::Lock);
-        }
-        if c.icon(
-            ui,
-            cell(x + 70.0, ly, 21.0, 23.0),
-            "剪贴到下方图层",
-            Icon::CornerDownRight,
-            13.0,
-            layer.clip,
-        )
-        .clicked()
-        {
-            self.run(desk, Action::Clip);
-        }
-        if layer.mask.is_some()
-            && c.icon(
-                ui,
-                cell(x + 92.0, ly, 21.0, 23.0),
-                "启用蒙版",
-                Icon::Circle,
-                13.0,
-                layer.mask_enabled,
-            )
-            .clicked()
-        {
-            self.run(desk, Action::Mask);
-        }
+        self.locks(ui,desk,cell(x+26.,ly,right-x-115.,23.),c,&layer);
         self.percent_field(
             ui,
             desk,
@@ -985,14 +872,6 @@ impl LayerPanel {
             true,
             &layer,
         );
-        if self.search {
-            ui.put(
-                cell(x, ly + 26.0, right - x, 24.0),
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("搜索图层名称")
-                    .char_limit(120),
-            );
-        }
     }
 
     fn thumbs(
@@ -1129,6 +1008,9 @@ impl LayerPanel {
             c.sheet
         };
         ui.painter().rect_filled(r, 0.0, fill);
+        if let Some(color)=layer.as_ref().and_then(|l|classify::swatch(l.tag)){
+            ui.painter().rect_filled(cell(r.left(),r.top(),3.,r.height()),0.,color);
+        }
         ui.painter().rect_filled(
             cell(r.left(), r.bottom() - 1.0, r.width(), 1.0),
             0.0,
@@ -1314,8 +1196,10 @@ impl LayerPanel {
         let lock = cell(r.right() - 28.0, r.top(), 23.0, r.height());
         if locked {
             glyph(ui, lock, Icon::Lock, 13.0, c.sub);
-        } else if layer.as_ref().is_some_and(|l| l.alpha_lock) {
-            glyph(ui, lock, Icon::Grid2X2, 13.0, c.sub);
+        } else if let Some(l)=layer.as_ref(){
+            let icon=if l.alpha_lock{Some(Icon::Grid2X2)}else if l.lock_pixels{Some(Icon::Paintbrush)}
+                else if l.lock_position{Some(Icon::Move)}else{None};
+            if let Some(icon)=icon{glyph(ui,lock,icon,13.,c.sub);}
         }
         if body.clicked() || body.secondary_clicked() || body.drag_started() {
             if paper {
@@ -1455,7 +1339,7 @@ impl LayerPanel {
         let mut child = section(ui, "layer-body", r);
         let ui = &mut child;
         let controls = if r.height() >= 170.0 {
-            98.0 + if self.search { 28.0 } else { 0.0 }
+            98.0 + if self.search||self.filtering(){28.}else{0.}
         } else {
             0.0
         };
@@ -1474,25 +1358,13 @@ impl LayerPanel {
         );
         if ribbon>0.&&ui.put(cell(r.left()+4.,r.top()+controls,r.width()-8.,ribbon-2.),egui::Button::new("隔离图层　×　解除隔离").fill(c.pink)).clicked(){self.isolated=None;}
         let mut body = section(ui, "layer-list", list);
-        let doc = desk.editor.doc();
-        let query = self.query.to_lowercase();
-        self.selected.retain(|&id| doc.layer(id).is_some());
-        let mut rows=self.list_ids(doc);
-        if !query.is_empty()||self.filter!=Filter::All{
-            let keep=doc.layers.iter().filter(|l|self.filter.accepts(l)&&(query.is_empty()||l.name.to_lowercase().contains(&query)))
-                .map(|l|l.id).collect::<HashSet<_>>();
-            rows.retain(|id|keep.contains(id));
+        let rows=self.row_ids(desk.editor.doc(),false);
+        if controls>100.{
+            let n=desk.editor.doc().layers.len()+usize::from(rows.last()==Some(&PAPER));
+            let count=format!("{} / {n}",rows.len());
+            end(ui,cell(r.right()-96.,r.top()+33.,63.,24.),&count,11.,c.sub);
         }
-        if self.isolated.is_none()&&paper::background(doc).is_none()&&(doc.paper.is_some()||paper::hidden(doc).is_some())
-            && (query.is_empty() || paper::title(doc).to_lowercase().contains(&query))
-            && match self.filter {
-                Filter::All | Filter::Locked => true,
-                Filter::Visible => doc.paper.is_some(),
-                _ => false,
-            }
-        {
-            rows.push(PAPER);
-        }
+        self.select_result(desk,&rows);
         if rows.is_empty() {
             center(
                 ui,

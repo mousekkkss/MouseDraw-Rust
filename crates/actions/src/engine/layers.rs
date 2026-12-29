@@ -33,12 +33,12 @@ fn patch(d:&mut Document,id:u64,p:&Value)->Result<()>{
                 if !mousedraw_canvas::effect::adjustment(l){return Err("仅调整图层允许修改色调参数".into());}
                 mousedraw_canvas::effect::set_adjustment(l,&mousedraw_tone::legacy(value)?)?;
             }
-            "tag"=>l.tag=num(p,k,0.,8.)? as u8,
+            "tag"=>l.tag=value.as_u64().and_then(|n|u8::try_from(n).ok()).ok_or("图层颜色标记无效")?,
             "colorTag"=>{
                 let rgb=value.as_str().unwrap_or_default();
                 l.tag=if rgb.is_empty(){0}else{
                     let c=hex(rgb)?;
-                    crate::COLORS[1..].iter().enumerate().min_by_key(|(_,tag)|{
+                    mousedraw_canvas::LAYER_TAGS.iter().enumerate().min_by_key(|(_,tag)|{
                         let t=hex(tag).unwrap_or([0;4]);
                         (0..3).map(|i|u32::from(c[i].abs_diff(t[i]))).sum::<u32>()
                     }).map_or(0,|(n,_)|n as u8+1)

@@ -7,10 +7,10 @@ use crate::{
 };
 use mousedraw_canvas::{Brush, Tool};
 mod import;
+mod recovery;
 pub use import::{IMPORT_LIMIT,ImportPreview,preview_import};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Read,
     path::Path,
     sync::mpsc::{self, Receiver, SyncSender},
     thread::JoinHandle,
@@ -81,43 +81,36 @@ impl Drop for Sink {
 #[derive(Default)]
 pub struct Preferences {
     last: Option<State>,
+    recovered: Option<recovery::Groups>,
+    notice:Option<String>,
+    failed:bool,
     brushes: Option<[Brush; 3]>,
     sink: Option<Sink>,
     changed_at: Option<f64>,
 }
 const LIMIT: u64 = 8 << 20;
 impl Preferences {
+    pub fn recovery_notice(&self)->Option<&str>{self.notice.as_deref()}
     pub fn new(data: &Path) -> Self {
         if !data.is_absolute() {
             return Self::default();
         }
-        let path = data.join("preferences.json");
-        let mut last: Option<State> = std::fs::File::open(&path)
-            .ok()
-            .and_then(|f| serde_json::from_reader(f.take(LIMIT)).ok());
+        let recovery::Opened{state:mut last,groups:recovered,store,note:notice}=recovery::open(data.join("preferences.json"));
         if let Some(state) = &mut last
             && state.dock.is_none()
         {
-            state.dock = std::fs::File::open(data.join("desktop-dock.json"))
-                .ok()
-                .and_then(|f| serde_json::from_reader(f.take(65536)).ok());
+            state.dock = recovery::dock(&data.join("desktop-dock.json"));
         }
+        let Some(mut store)=store else{return Self{last,recovered,notice,..Default::default()};};
         let (tx, rx) = mpsc::sync_channel::<State>(1);
         let (alert, errors) = mpsc::sync_channel(1);
-        let dir = data.to_path_buf();
         let handle = std::thread::Builder::new()
             .name("local-preferences".into())
             .spawn(move || {
                 for state in rx {
-                    let result = || -> Result<(), String> {
-                        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                        let bytes = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
-                        if bytes.len() > LIMIT as usize {
-                            return Err("笔刷设置过大".into());
-                        }
-                        atomic_write(&path, &bytes)
-                    };
-                    if let Err(e) = result() {
+                    let result=serde_json::to_vec(&state).map_err(|_|"设置编码失败".to_string())
+                        .and_then(|bytes|store.save(bytes));
+                    if let Err(e) = result {
                         let _ = alert.try_send(format!("无法保存本机设置  {e}"));
                     }
                 }
@@ -128,15 +121,57 @@ impl Preferences {
             errors,
             handle: Some(handle),
         });
+        let notice=if sink.is_none(){Some("无法启动本机设置保存线程，本次更改不会写入磁盘。".into())}else{notice};
         Preferences {
             last,
             sink,
+            recovered,
+            notice,
             ..Default::default()
         }
     }
 }
 impl Desk {
+    fn preference_state(&self,tool:Tool,color:[u8;3],background:[u8;3])->State{
+        State {
+            geometry:self.geometry.settings,
+            gradient:self.gradient.settings.clone(),
+            bucket:self.bucket.settings.clone(),
+            paths:self.paths.preferences().clone(),
+            aids:self.aids.preferences().clone(),
+            history:self.history_tools.prefs.clone(),
+            measures:self.measures.preferences().clone(),
+            selection:self.selections.preferences(),
+            shell: Some(self.shell.options.clone()),
+            dock: Some(self.dock.layout.clone()),
+            project: Some(ProjectPreferences {
+                delay: self.projects.delay_ms,
+                hibernate: self.projects.dormant_after,
+                root: self.projects.root.clone(),
+                presets: self.projects.presets.clone(),
+            }),
+            budget: Some(self.resources.limits.clone()),
+            choices: self.catalogue.choices.clone(),
+            controls: self.controls,
+            prediction: self.prediction,
+            finger_paint: self.finger_paint,
+            tool,
+            color,
+            background,
+            panel: self.panel,
+            layer_strip:Some(self.shell.layer_strip),
+            grid: self.grid,
+            rulers: self.rulers,
+        }
+    }
     pub fn restore_preferences(&mut self) {
+        if let Some(note)=self.preferences.recovery_notice(){self.message=note.into();}
+        if let Some(groups)=self.preferences.recovered.take(){
+            let mut base=self.preferences.last.take()
+                .unwrap_or_else(||self.preference_state(self.tool,self.color,self.background));
+            groups.merge(&mut base);
+            self.preferences.last=Some(base);
+        }
         if let Some(state) = &self.preferences.last {
             self.selections.restore_preferences(state.selection.clone());
             self.geometry.settings=state.geometry;
@@ -201,8 +236,9 @@ impl Desk {
             return;
         };
         if let Ok(msg) = sink.errors.try_recv() {
-            self.message = msg;
-            prefs.last = None;
+            self.message = msg.clone();
+            prefs.notice=Some(msg);
+            prefs.failed=true;
         }
         if !flush && (self.input.contact.is_some() || self.context.input(|i| i.pointer.any_down()))
         {
@@ -239,7 +275,7 @@ impl Desk {
                 && self.rulers == s.rulers
                 && s.choices == self.catalogue.choices
         }) && prefs.brushes.as_ref() == Some(&self.brushes);
-        if same {
+        if same && !(flush&&prefs.failed) {
             prefs.changed_at = None;
             return;
         }
@@ -251,37 +287,9 @@ impl Desk {
         for t in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
             self.catalogue.remember(t, &self.brushes[slot(t)]);
         }
-        let next = State {
-            geometry:self.geometry.settings,
-            gradient:self.gradient.settings.clone(),
-            bucket:self.bucket.settings.clone(),
-            paths:self.paths.preferences().clone(),
-            aids:self.aids.preferences().clone(),
-            history:self.history_tools.prefs.clone(),
-            measures:self.measures.preferences().clone(),
-            selection:self.selections.preferences(),
-            shell: Some(self.shell.options.clone()),
-            dock: Some(self.dock.layout.clone()),
-            project: Some(ProjectPreferences {
-                delay: self.projects.delay_ms,
-                hibernate: self.projects.dormant_after,
-                root: self.projects.root.clone(),
-                presets: self.projects.presets.clone(),
-            }),
-            budget: Some(self.resources.limits.clone()),
-            choices: self.catalogue.choices.clone(),
-            controls: self.controls,
-            prediction: self.prediction,
-            finger_paint: self.finger_paint,
-            tool,
-            color,
-            background,
-            panel: self.panel,
-            layer_strip:Some(self.shell.layer_strip),
-            grid: self.grid,
-            rulers: self.rulers,
-        };
-        let Some(tx) = sink.send.as_ref() else {
+        let next=self.preference_state(tool,color,background);
+        let prefs=&mut self.preferences;
+        let Some(tx) = prefs.sink.as_ref().and_then(|sink|sink.send.as_ref()) else {
             return;
         };
         let sent = if flush {
@@ -290,6 +298,7 @@ impl Desk {
             tx.try_send(next.clone()).is_ok()
         };
         if sent {
+            prefs.failed=false;
             prefs.brushes = Some(self.brushes.clone());
             prefs.last = Some(next);
             prefs.changed_at = None;

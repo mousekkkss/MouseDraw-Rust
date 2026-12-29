@@ -130,7 +130,7 @@ impl PenState {
         batch: Batch,
         current: &POINTER_INFO,
         rows: &[T],
-        pending: &mut Vec<Event>,
+        pending: &mut Vec<Record>,
         contacts: &mut HashMap<u64, Pointer>,
     ) {
         let id = u64::from(current.pointerId);
@@ -208,7 +208,7 @@ impl PenState {
         batch: Batch,
         info: &POINTER_INFO,
         axes: Axes,
-        pending: &mut Vec<Event>,
+        pending: &mut Vec<Record>,
         contacts: &mut HashMap<u64, Pointer>,
     ) {
         let id = u64::from(info.pointerId);
@@ -218,6 +218,11 @@ impl PenState {
         let pen = matches!(axes.source, Source::Pen | Source::Eraser);
         let previous = contacts.get(&id).copied();
         let time_us = batch.clock.sample(info);
+        let stamp = if info.PerformanceCount!=0 {
+            Stamp::Counter(time_us)
+        } else {
+            Stamp::Tick(info.dwTime)
+        };
         if previous.is_none() && matches!(phase, Phase::Move | Phase::Up | Phase::Cancel) {
             // Capture may start outside the client area, or the contact may
             // have been rejected as a palm. Never resume from a stray move.
@@ -235,13 +240,13 @@ impl PenState {
                         return true;
                     }
                     self.last_sample.remove(&p.id);
-                    pending.push(Event::Pointer(Pointer {
+                    pending.push(Record::Pointer(Pointer {
                         phase: Phase::Cancel,
                         pressure: 0.0,
                         buttons: 0,
                         time_us: time_us.max(p.time_us.saturating_add(1)),
                         ..*p
-                    }));
+                    },stamp));
                     false
                 });
             } else if self
@@ -306,7 +311,7 @@ impl PenState {
             time_us,
             buttons: u32::from(contact) | (u32::from(barrel) << 1),
         };
-        push(pending, contacts, p);
+        push(pending, contacts, p,stamp);
     }
 }
 
@@ -350,7 +355,7 @@ mod tests {
     }
 
     fn last(input: &Input) -> Pointer {
-        let Some(Event::Pointer(p)) = input.pending.last() else {
+        let Some(Record::Pointer(p,_)) = input.pending.last() else {
             panic!("missing packet")
         };
         *p
@@ -386,6 +391,25 @@ mod tests {
     }
 
     #[test]
+    fn raw_tick_is_not_incremented_when_several_pressure_changes_share_a_timestamp() {
+        let mut input=Input::default();
+        let down=pressure(730,100);
+        let a=pressure(730,300);
+        let b=pressure(730,800);
+        let lift=pressure(731,0);
+        history(&mut input,WM_POINTERDOWN,&[down]);
+        history(&mut input,WM_POINTERUP,&[lift,b,a,down]);
+        assert_eq!(input.pending.len(),4);
+        for (i,record) in input.pending.iter().enumerate(){
+            let Record::Pointer(p,stamp)=record else{panic!("unexpected interrupt");};
+            let tick=if i==3{731}else{730};
+            assert_eq!(*stamp,Stamp::Tick(tick));
+            assert_eq!(stamp.age(751_000,751),Some((std::time::Duration::from_millis(u64::from(751-tick)),true)));
+            assert_eq!(p.time_us,[730_000,730_001,730_002,731_000][i]);
+        }
+    }
+
+    #[test]
     fn overlapping_history_keeps_same_tick_pressure_and_lift_in_order() {
         let mut input = Input::default();
         let down = pressure(20, 100);
@@ -401,7 +425,7 @@ mod tests {
             .pending
             .iter()
             .map(|e| {
-                let Event::Pointer(p) = e else {
+                let Record::Pointer(p,_) = e else {
                     panic!("unexpected interruption")
                 };
                 (p.phase, (p.pressure * 1024.) as u32, p.time_us)
@@ -439,7 +463,7 @@ mod tests {
         let mut down = a;
         down.pointerInfo.pointerFlags |= POINTER_FLAG_DOWN;
         history(&mut input, WM_POINTERUPDATE, &[b, down]);
-        assert!(matches!(input.pending.last(), Some(Event::Interrupted)));
+        assert!(matches!(input.pending.last(), Some(Record::Interrupted)));
         history(&mut input, WM_POINTERDOWN, &[down]);
         history(&mut input, WM_POINTERUP, &[down]);
         assert_eq!(last(&input).phase, Phase::Up);
@@ -501,7 +525,7 @@ mod tests {
         let mut pen = packet(4, 12);
         pen.penFlags = PEN_FLAG_INVERTED;
         record(&mut input, WM_POINTERDOWN, &pen, Source::Pen);
-        assert!(matches!(&input.pending[1], Event::Pointer(p) if p.phase == Phase::Cancel));
+        assert!(matches!(&input.pending[1], Record::Pointer(p,_) if p.phase == Phase::Cancel));
         assert_eq!(last(&input).source, Source::Eraser);
         record(&mut input, WM_POINTERUPDATE, &finger, Source::Finger);
         assert_eq!(input.pending.len(), 3);

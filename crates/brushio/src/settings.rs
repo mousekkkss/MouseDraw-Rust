@@ -369,8 +369,54 @@ fn geometric(kind: &str, budget: &mut Budget) -> Parse<Texture> {
 }
 
 pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
-    let label = title(text(raw, "name")).ok_or("缺少有效的笔刷名称")?;
+    read_mouse(raw, budget, false)
+}
+
+pub(crate) fn parameter_only(raw: &Value) -> bool {
+    let sequence = &raw["sequence"];
+    let dual = &raw["advanced"]["dual"];
+    let empty = |v: &Value| v.is_null() || v.as_str().is_some_and(str::is_empty);
+    raw.is_object()
+        && (raw["tip"].is_null() || raw["tip"].is_string())
+        && matches!(text(raw, "tip"), "" | "round" | "flat" | "square" | "pixel"
+            | "grain" | "bristle" | "chalk" | "pastel" | "water" | "spray")
+        && text(raw, "paper") != "sample"
+        && text(dual, "tip") != "sample"
+        && !flag(&raw["ribbon"], "enabled")
+        && (sequence.is_null() || sequence.is_object())
+        && (sequence["images"].is_null() || sequence["images"].as_array().is_some_and(Vec::is_empty))
+        && ["sample", "paperSample", "dualSample", "file", "path", "url", "texture"]
+            .iter().all(|key| empty(&raw[*key]))
+        && ["sample", "path", "url", "file"].iter().all(|key| empty(&dual[*key]))
+}
+
+pub(crate) fn parameters(raw: &Value) -> Parse<Brush> {
+    if !parameter_only(raw) {
+        return Err("动作需要无图像和文件引用的程序笔刷".into());
+    }
+    let mut budget = Budget {
+        expanded: 0,
+        records: 0,
+        files: 0,
+        pixels: 0,
+        ..Budget::default()
+    };
+    let brush = read_mouse(raw, &mut budget, true)?.brush;
+    if brush.tip.is_some() || brush.texture.is_some() || brush.sequence.is_some()
+        || brush.dual.as_ref().is_some_and(|dual| dual.tip.is_some()) {
+        return Err("笔画中存在图像资源".into());
+    }
+    Ok(brush.normalized())
+}
+
+fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Preset> {
+    let label = if parameters {
+        "动作笔画".to_owned()
+    } else {
+        title(text(raw, "name")).ok_or("缺少有效的笔刷名称")?
+    };
     let kind = text(raw, "tip");
+    let kind = if parameters && kind.is_empty() { "round" } else { kind };
     let mut preset = Preset::new(&label, Brush::default());
     preset.group = title(text(raw, "category"));
     let mut b = Brush {

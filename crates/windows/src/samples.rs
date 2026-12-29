@@ -1,4 +1,26 @@
 //! Pure coordinate and time conversions shared by the Win32 input paths.
+use std::time::Duration;
+
+/// Preserve the original clock separately from the monotonic ordering
+/// timestamp. Several distinct samples can share a single Windows tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stamp {
+    Counter(u64),
+    Tick(u32),
+}
+
+impl Stamp {
+    /// A gap of a minute is no longer an interactive measurement. This
+    /// also rules out ambiguous wraparound, sleep and malformed driver data.
+    /// A failed measurement never rejects or reorders the point itself.
+    pub(crate) fn age(self, perf_us:u64, tick_ms:u32)->Option<(Duration,bool)>{
+        let (age,coarse)=match self {
+            Self::Counter(t)=> (perf_us.checked_sub(t)?,false),
+            Self::Tick(t)=> (u64::from(tick_ms.wrapping_sub(t))*1000,true),
+        };
+        (age<=60_000_000).then_some((Duration::from_micros(age),coarse))
+    }
+}
 
 /// Calibrated screens can be left of the primary display. Avoid truncating
 /// negative coordinates. A mismatched driver transform must not make the tip
@@ -68,6 +90,19 @@ pub fn signed_axis(value: i32, anchor: i32) -> i32 {
 mod tests {
     use super::*;
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    #[test]
+    fn delayed_history_keeps_its_actual_age_despite_ordering_and_tick_rollover() {
+        assert_eq!(Stamp::Counter(37_481).age(60_000,60),
+                   Some((Duration::from_micros(22_519),false)));
+        assert_eq!(Stamp::Tick(u32::MAX-3).age(60_000,2),
+                   Some((Duration::from_millis(6),true)));
+        assert_eq!(Stamp::Tick(12).age(17_000,12),Some((Duration::ZERO,true)));
+        assert!(Stamp::Tick(13).age(17_000,12).is_none());
+        assert!(Stamp::Counter(17_001).age(17_000,12).is_none());
+        assert!(Stamp::Counter(1).age(75_000_000,75_000).is_none());
+        assert!(Stamp::Tick(3).age(61_000_000,61_000).is_none());
+    }
 
     #[test]
     fn retains_subpixel_offsets_on_secondary_displays() {

@@ -1,4 +1,9 @@
 use crate::{Blend, Document, Editor, Layer, LayerId, Selection, Tile, Tiles, mul, tiles};
+// Stable on-disk numbers shared by project import, filters and action replay.
+pub const LAYER_TAGS: &[&str] = &[
+    "#d94643", "#e88130", "#ebbc3b", "#36a773", "#4288d5", "#9560bb", "#8d9296", "#27b5a2",
+    "#5755c5", "#c84389", "#ef4ec1",
+];
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -56,30 +61,37 @@ impl Document {
         self.ancestors(id).any(|l| l.id == parent)
     }
     pub fn display_order(&self) -> Vec<usize> {
-        let mut result = Vec::new();
-        self.walk(None, 0, true, &mut result);
-        result
+        self.tree_order(false)
     }
-    fn walk(&self, parent: Option<u64>, depth: usize, expanded: bool, out: &mut Vec<usize>) {
-        if depth > 64 {
-            return;
+    /// Top to bottom, including hidden rows when searching. Build a flat
+    /// sibling chain once so groups do not repeatedly scan the whole stack.
+    pub fn tree_order(&self, include_folded:bool)->Vec<usize>{
+        if self.layers.iter().all(|l|l.parent.is_none()){
+            return (0..self.layers.len()).rev().collect();
         }
-        for (i, l) in self
-            .layers
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, l)| l.parent == parent)
-        {
-            out.push(i);
-            if l.group && (l.expanded || !expanded) {
-                self.walk(Some(l.id), depth + 1, expanded, out);
+        let mut head=std::collections::HashMap::new();
+        let next=self.layers.iter().enumerate().map(|(i,l)|head.insert(l.parent,i)).collect::<Vec<_>>();
+        let mut out=Vec::with_capacity(next.len());
+        let mut work=vec![(head.get(&None).copied(),0)];
+        while let Some((mut link,depth))=work.pop(){
+            if depth>64{continue;}
+            // Keep stack order by putting children on top of the remaining siblings.
+            while let Some(i)=link{
+                if out.len()>=next.len(){return Vec::new();}
+                out.push(i);
+                link=next[i];
+                let row=&self.layers[i];
+                if row.group&&(include_folded||row.expanded)&&let Some(&first)=head.get(&Some(row.id)){
+                    if link.is_some(){work.push((link,depth));}
+                    work.push((Some(first),depth+1));
+                    break;
+                }
             }
         }
+        out
     }
     pub fn canonicalize(&mut self) -> Result<(), String> {
-        let mut order = Vec::new();
-        self.walk(None, 0, false, &mut order);
+        let order=self.tree_order(true);
         if order.len() != self.layers.len() {
             return Err("图层组存在循环或脱离目录".into());
         }

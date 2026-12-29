@@ -42,6 +42,34 @@ fn parameters() -> serde_json::Value {
 }
 
 #[test]
+fn action_parameters_match_a_procedural_preset_and_never_decode_images() {
+    let raw = json!({"name":"合成动作","size":18,"tip":"square","flow":0.84,
+        "advanced":{"enabled":true,
+            "inputs":{"enabled":true,"low":0.1,"high":0.93,"pressureSmooth":0.12},
+            "transfer":{"enabled":true,"opacity":{"source":"pressure","minimum":0.12,
+                "extra":[{"source":"tilt","minimum":0.5}]}},
+            "dual":{"enabled":true,"tip":"flat","size":0.63}}});
+    let data=serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":raw})).unwrap();
+    let preset=import("synthetic.mdbrush",&data).unwrap().remove(0);
+    let mut no_label=raw.clone();
+    no_label.as_object_mut().unwrap().remove("name");
+    let brush=legacy_parameters(&no_label).unwrap();
+    assert_eq!(brush,preset.for_tool(Tool::Brush));
+    assert_eq!(brush.controls.opacity.len(),2);
+    assert!(brush.dual.as_ref().unwrap().tip.is_none());
+    for item in [
+        json!({"tip":" sample "}), json!({"paper":"sample"}), json!({"tip":"ring"}),
+        json!({"advanced":{"dual":{"enabled":false,"tip":"sample"}}}),
+        json!({"sequence":{"enabled":false,"images":["fake"]}}),
+        json!({"sample":"fake"}), json!({"dualSample":"fake"}), json!({"paperSample":"fake"}),
+        json!({"path":"synthetic.png"}), json!({"ribbon":{"enabled":true}}),
+    ] {
+        assert!(!parameter_only(&item));
+        assert!(legacy_parameters(&item).is_err());
+    }
+}
+
+#[test]
 fn old_import_selects_sampling_from_active_sections_and_preserves_it_per_tool() {
     use mousedraw_ink::Sampling;
     for (extra, source, eight, sixteen) in [

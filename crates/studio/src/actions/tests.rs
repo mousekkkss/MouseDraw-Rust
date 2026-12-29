@@ -62,7 +62,9 @@ fn recording_pressure_uses_relative_time_and_discards_texture_payloads(){
     let spec=StrokeSpec{brush,tool:mousedraw_canvas::Tool::Brush,color:[0,0,0,65535],seed:0};
     let p=InkPoint::new(5.,5.,1.,100000);
     assert!(d.paint.start(&mut d.editor,spec,p));
-    let end=InkPoint::new(9.,8.,0.25,108000);
+    let mut end=InkPoint::new(9.,8.,0.25,108000);
+    end.tilt_x=0.7914352;
+    end.tilt_y=-0.24237904;
     d.paint.release_at(&mut d.editor,end,Instant::now());
     d.paint.finish_all(&mut d.editor,&mut d.timing);
     d.tick_actions();d.actions_command(403);wait(&mut d);
@@ -71,6 +73,9 @@ fn recording_pressure_uses_relative_time_and_discards_texture_payloads(){
     assert!(steps[0].op["native"]["brush"]["tip"].is_null());
     assert_eq!(steps[0].op["points"][1]["us"],8000);
     assert_eq!(steps[0].op["points"][1]["p"],0.25);
+    assert_eq!(steps[0].op["timeOriginKnown"],true);
+    let tilt:[f32;2]=serde_json::from_value(steps[0].op["points"][1]["tiltRad"].clone()).unwrap();
+    assert_eq!(tilt,[end.tilt_x,end.tilt_y]);
 }
 #[test]
 fn three_commits_between_frames_keep_order_and_do_not_change_sharing(){

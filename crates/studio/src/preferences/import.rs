@@ -241,6 +241,7 @@ pub fn preview_import(raw:&[u8])->Result<ImportPreview>{
 impl Desk{
     pub fn apply_preferences_import(&mut self,preview:&ImportPreview,enabled:&[bool])->Result<()>{
         if enabled.len()!=preview.changes.len()||!enabled.iter().any(|v|*v){return Err("请先选择要导入的设置".into());}
+        if self.preferences.sink.is_none()&&let Some(note)=self.preferences.recovery_notice(){return Err(note.into());}
         if self.input.contact.is_some(){return Err("请先结束当前笔画".into());}
         if self.selections.underlying_tool().is_some(){return Err("请先退出快速蒙版，再应用设备设置".into());}
         for (changes,selected) in preview.changes.iter().zip(enabled){

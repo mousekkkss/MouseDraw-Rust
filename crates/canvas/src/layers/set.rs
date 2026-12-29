@@ -11,15 +11,17 @@ fn members(d:&Document,selection:&[LayerId])->Result<Ids,String>{
         return Err("所选图层已发生变化".into());
     }
     let mut all=roots;
-    // Canonical order places descendants immediately below each group.
-    for l in d.layers.iter().rev(){
+    // A valid imported tree need not have been stored in display order.
+    for i in d.tree_order(true){
+        let l=&d.layers[i];
         if l.parent.is_some_and(|id|all.contains(&id)){all.insert(l.id);}
     }
     Ok(all)
 }
 fn editable(d:&Document,ids:&Ids,moving:bool)->Result<(),String>{
     let mut locked=Ids::new();
-    for l in d.layers.iter().rev(){
+    for i in d.tree_order(true){
+        let l=&d.layers[i];
         if l.locked||moving&&l.lock_position||l.parent.is_some_and(|p|locked.contains(&p)){
             if ids.contains(&l.id){return Err("所选图层或图层组包含锁定项".into());}
             locked.insert(l.id);
@@ -99,28 +101,34 @@ impl Editor{
         self.edit("排列图层",|d|{
             let all=members(d,selection)?;
             editable(d,&all,true)?;
-            let roots:Vec<_>=d.layers.iter().filter(|l|all.contains(&l.id)&&l.parent.is_none_or(|p|!all.contains(&p))).collect();
-            let parent=roots.first().ok_or("未选择图层")?.parent;
-            if roots.iter().any(|l|l.parent!=parent){return Err("请先选择同一图层组内的图层".into());}
-            let mut rank=0usize;
-            let (mut first,mut last)=(None,0);
-            for l in d.layers.iter().filter(|l|l.parent==parent){
-                if all.contains(&l.id){first.get_or_insert(rank);last=rank;}
-                else{rank+=1;}
+            let mut targets=BTreeSet::new();
+            for l in &d.layers{
+                if all.contains(&l.id)&&l.parent.is_none_or(|p|!all.contains(&p)){targets.insert(l.parent);}
             }
-            let low=first.ok_or("未找到所选图层")?;
-            let pos=if delta<0{low}else{last};
-            let desired=(pos as i64+delta as i64).clamp(0,rank as i64) as usize;
-            if desired==pos{return Err("图层已在边界".into());}
-            let (moving,mut rest):(Vec<_>,Vec<_>)=std::mem::take(&mut d.layers).into_iter().partition(|l|all.contains(&l.id));
-            let at=if desired==rank{
-                rest.iter().rposition(|l|l.parent==parent).ok_or("图层已在边界")?+1
-            }else{
-                rest.iter().enumerate().filter(|(_,l)|l.parent==parent).nth(desired).ok_or("图层已在边界")?.0
-            };
-            rest.splice(at..at,moving);
-            if rest.iter().find(|l|l.parent==parent).is_some_and(|l|l.clip){return Err("最下层不能是剪贴层，请先释放剪贴".into());}
-            d.layers=rest;
+            let mut slots=BTreeMap::<Option<LayerId>,Vec<usize>>::new();
+            for (i,l) in d.layers.iter().enumerate(){
+                if targets.contains(&l.parent){slots.entry(l.parent).or_default().push(i);}
+            }
+            let mut changed=false;
+            for indexes in slots.values(){
+                let mut stay=Vec::new();
+                let mut moving=Vec::new();
+                let mut pos=0;
+                for &i in indexes{
+                    if all.contains(&d.layers[i].id){
+                        if moving.is_empty()||delta>0{pos=stay.len();}
+                        moving.push(i);
+                    }else{stay.push(i);}
+                }
+                let desired=(pos as i64+delta as i64).clamp(0,stay.len()as i64)as usize;
+                if desired==pos{continue;}
+                stay.splice(desired..desired,moving);
+                if d.layers[stay[0]].clip{return Err("最下层不能是剪贴层，请先释放剪贴".into());}
+                let order=stay.iter().map(|&i|d.layers[i].clone()).collect::<Vec<_>>();
+                for (&i,l) in indexes.iter().zip(order){d.layers[i]=l;}
+                changed=true;
+            }
+            if !changed{return Err("图层已在边界".into());}
             d.canonicalize()
         })
     }
@@ -162,5 +170,39 @@ mod tests{
         assert_eq!(old,e.revision());
         e.remove_layers(&copy).unwrap();
         assert_eq!(order(&e),[1,2,3,root,4,5]);
+    }
+
+    #[test]
+    fn imported_order_and_fold_state_do_not_orphan_hidden_grandchildren(){
+        let mut d=setup().doc().clone();
+        d.layers[0].group=true;
+        d.layers[0].expanded=false;
+        d.layers[1].group=true;
+        d.layers[1].parent=Some(1);
+        d.layers[2].parent=Some(2);
+        d.layers[3].parent=Some(1);
+        let ids=|list:Vec<usize>|list.iter().map(|&i|d.layers[i].id).collect::<Vec<_>>();
+        assert_eq!(ids(d.display_order()),[5,1]);
+        assert_eq!(ids(d.tree_order(true)),[5,1,4,2,3]);
+        d.layers[0].locked=true;
+        let mut e=Editor::new(d);
+        assert!(e.remove_layers(&[3]).is_err());
+        e.edit("解除锁定",|d|{d.layers[0].locked=false;Ok(())}).unwrap();
+        e.remove_layers(&[1]).unwrap();
+        assert_eq!(order(&e),[5]);
+    }
+    #[test]
+    fn selected_siblings_move_inside_each_parent_as_one_edit(){
+        let mut e=setup();
+        e.group_layers(&[2,3]).unwrap();
+        let g=e.doc().active;
+        let before=order(&e);
+        e.move_layers(&[2,4],1).unwrap();
+        assert_eq!(order(&e),[1,3,2,g,5,4]);
+        assert!(e.undo());
+        assert_eq!(order(&e),before);
+        e.edit("锁定组内图层",|d|{d.layer_mut(2).unwrap().lock_position=true;Ok(())}).unwrap();
+        assert!(e.move_layers(&[2,4],1).is_err());
+        assert_eq!(order(&e),before);
     }
 }

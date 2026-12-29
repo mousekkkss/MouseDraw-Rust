@@ -5,7 +5,7 @@
 
 use std::{cell::RefCell, collections::HashMap, mem, ptr, sync::OnceLock};
 
-use mousedraw_studio::{Event, Phase, Pointer, Source};
+use mousedraw_studio::{Phase, Pointer, Source};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::ClientToScreen,
@@ -25,12 +25,22 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::samples::{TickAnchor, azimuth, message_us, precise_axis, signed_axis, ticks_to_us};
+use crate::samples::{Stamp, TickAnchor, azimuth, message_us, precise_axis, signed_axis, ticks_to_us};
 
 mod digitizer;
 use digitizer::{Axes, Batch, PenState};
 
 pub const MOUSE_ID: u64 = 0;
+pub(crate) enum Record {
+    Pointer(Pointer,Stamp),
+    Interrupted,
+}
+
+/// One QPC/tick pair for all points removed from the same native batch.
+pub(crate) fn receipt()->(u64,u32) {
+    // SAFETY: reading this process-independent uptime has no preconditions.
+    (now_us(),unsafe { GetTickCount64() } as u32)
+}
 const SUBCLASS_ID: usize = 0x4d44;
 const PALM_GUARD_US: u64 = 140_000;
 
@@ -149,11 +159,11 @@ fn client_origin(hwnd: HWND) -> POINT {
 
 #[derive(Default)]
 struct Input {
-    pending: Vec<Event>,
+    pending: Vec<Record>,
     contacts: HashMap<u64, Pointer>,
     pens: Vec<POINTER_PEN_INFO>,
     fingers: Vec<POINTER_TOUCH_INFO>,
-    mouse: Option<MOUSEMOVEPOINT>,
+    mouse: Option<MouseAnchor>,
     mouse_owner: u32,
     pen: PenState,
     anchor: TickAnchor,
@@ -212,7 +222,7 @@ fn edge_handle(hwnd: HWND, cursor: LPARAM) -> Option<LRESULT> {
     Some(area as LRESULT)
 }
 
-pub fn drain(queue: &mut Vec<Event>) -> bool {
+pub fn drain(queue: &mut Vec<Record>) -> bool {
     INPUT.with_borrow_mut(|input| {
         queue.clear();
         mem::swap(&mut input.pending, queue);
@@ -288,7 +298,7 @@ fn promoted_mouse() -> bool {
     }
 }
 
-fn push(pending: &mut Vec<Event>, contacts: &mut HashMap<u64, Pointer>, mut p: Pointer) {
+fn push(pending: &mut Vec<Record>, contacts: &mut HashMap<u64, Pointer>, mut p: Pointer, stamp:Stamp) {
     if let Some(prev) = contacts.get(&p.id) {
         p.time_us = p.time_us.max(prev.time_us.saturating_add(1));
         // Some digitizers clear the inverted/eraser bits before reporting
@@ -306,7 +316,7 @@ fn push(pending: &mut Vec<Event>, contacts: &mut HashMap<u64, Pointer>, mut p: P
         }
         Phase::Hover => {}
     }
-    pending.push(Event::Pointer(p));
+    pending.push(Record::Pointer(p,stamp));
 }
 
 impl Input {
@@ -316,7 +326,7 @@ impl Input {
             self.pen.reset_history();
             self.mouse = None;
             self.mouse_owner = 0;
-            self.pending.push(Event::Interrupted);
+            self.pending.push(Record::Interrupted);
         }
     }
 
@@ -441,7 +451,7 @@ impl Input {
             time: unsafe { GetMessageTime() } as u32,
             dwExtraInfo: 0,
         };
-        let point = |x, y, ms| Pointer {
+        let point = |x, y, ms,phase,buttons| Pointer {
             id: MOUSE_ID,
             phase,
             source: Source::Mouse,
@@ -454,8 +464,7 @@ impl Input {
             tilt_y: 0.0,
             azimuth: 0.0,
         };
-        if phase == Phase::Move
-            && msg == WM_MOUSEMOVE
+        if (msg == WM_MOUSEMOVE && phase == Phase::Move || phase == Phase::Up)
             && let Some(prev) = self.mouse
         {
             // Recover the coalesced absolute path between dispatched points.
@@ -476,23 +485,22 @@ impl Input {
                     GMMP_USE_DISPLAY_POINTS,
                 )
             };
-            if (2..=64).contains(&count)
-                && same_point(history[0], current)
-                && !promoted(history[0].dwExtraInfo)
-                && history[0].time.wrapping_sub(history[1].time) as i32 >= 0
-            {
-                for h in between(&history[1..count as usize], prev).iter().rev() {
+            if (2..=64).contains(&count) {
+                let rows=verified(&history[..count as usize],prev,current,phase==Phase::Up);
+                for h in rows.iter().rev() {
                     let hx = signed_axis(h.x, current.x).saturating_sub(origin.x);
                     let hy = signed_axis(h.y, current.y).saturating_sub(origin.y);
-                    push(&mut self.pending, &mut self.contacts, point(hx, hy, h.time));
+                    push(&mut self.pending, &mut self.contacts,
+                         point(hx,hy,h.time,Phase::Move,prev.buttons),Stamp::Tick(h.time));
                 }
             }
         }
-        self.mouse = (buttons != 0).then_some(current);
+        self.mouse = (buttons != 0).then_some(MouseAnchor{at:current,buttons,movement:msg==WM_MOUSEMOVE});
         push(
             &mut self.pending,
             &mut self.contacts,
-            point(x, y, current.time),
+            point(x, y, current.time,phase,buttons),
+            Stamp::Tick(current.time),
         );
     }
 }
@@ -524,6 +532,43 @@ fn mouse_step(owner: &mut u32, msg: u32, buttons: u32) -> Option<Phase> {
 
 fn same_point(a: MOUSEMOVEPOINT, b: MOUSEMOVEPOINT) -> bool {
     a.time == b.time && ((a.x ^ b.x) | (a.y ^ b.y)) & 0xffff == 0
+}
+
+#[derive(Clone,Copy)]
+struct MouseAnchor {
+    at:MOUSEMOVEPOINT,
+    buttons:u32,
+    movement:bool,
+}
+
+/// The absolute movement history is system-wide. Recover only the span
+/// owned by this capture. A final button release needs both endpoints,
+/// since it may have no corresponding entry in the movement ring at all.
+fn verified(history:&[MOUSEMOVEPOINT],previous:MouseAnchor,current:MOUSEMOVEPOINT,
+            release:bool)->&[MOUSEMOVEPOINT] {
+    let [head,second,..]=history else{return &[];};
+    if !same_point(*head,current) || promoted(head.dwExtraInfo)
+        || (current.time.wrapping_sub(second.time) as i32)<0
+        || (current.time.wrapping_sub(previous.at.time) as i32)<0
+    {
+        return &[];
+    }
+    let candidates=&history[1..];
+    let rows=between(candidates,previous.at);
+    let boundary=candidates.get(rows.len());
+    if boundary.is_some_and(|p|!promoted(p.dwExtraInfo)&&same_point(*p,previous.at)){
+        return rows;
+    }
+    // Button messages are not always in the ring. Accept strictly newer
+    // positions only for the initial short span or an entirely newer ring.
+    if release || current.time.wrapping_sub(previous.at.time)>48
+        || previous.movement && !(history.len()==64 && rows.len()==63)
+        || boundary.is_some_and(|p|promoted(p.dwExtraInfo)
+            || (p.time.wrapping_sub(previous.at.time)as i32)>0)
+    {
+        return &[];
+    }
+    rows
 }
 
 // A button-down need not have a corresponding entry in the movement
@@ -641,17 +686,18 @@ mod tests {
             sample(Phase::Move, Source::Eraser),
             sample(Phase::Up, Source::Pen),
         ] {
-            push(&mut input.pending, &mut input.contacts, p);
+            push(&mut input.pending, &mut input.contacts, p,Stamp::Counter(p.time_us));
         }
         assert!(input.contacts.is_empty());
         input.interrupt(Some(7));
         assert_eq!(input.pending.len(), 3);
         for (i, e) in input.pending.iter().enumerate() {
-            let Event::Pointer(p) = e else {
+            let Record::Pointer(p, stamp) = e else {
                 panic!("unexpected interruption")
             };
             assert_eq!(p.source, Source::Eraser);
             assert_eq!(p.time_us, 900 + i as u64);
+            assert_eq!(*stamp, Stamp::Counter(900));
         }
     }
 
@@ -662,13 +708,14 @@ mod tests {
             &mut input.pending,
             &mut input.contacts,
             sample(Phase::Down, Source::Pen),
+            Stamp::Tick(1),
         );
         input.interrupt(Some(99));
         input.interrupt(Some(7));
         input.interrupt(None);
         assert!(matches!(
             input.pending.as_slice(),
-            [Event::Pointer(_), Event::Interrupted]
+            [Record::Pointer(..), Record::Interrupted]
         ));
         assert!(input.contacts.is_empty());
     }
@@ -707,6 +754,53 @@ mod tests {
         let wrapped = MOUSEMOVEPOINT { y: 65533, ..start };
         assert!(same_point(start, wrapped));
         assert!(!same_point(wrapped, path[0]));
+    }
+
+    #[test]
+    fn verified_mouse_history_requires_a_real_span_through_lift() {
+        let point=|x,time|MOUSEMOVEPOINT{x,y:100,time,dwExtraInfo:0};
+        let a=point(3,u32::MAX-1);
+        let b=point(4,u32::MAX);
+        let c=point(5,0);
+        let end=point(6,0);
+        let prev=MouseAnchor{at:a,buttons:1,movement:true};
+        let path=[end,c,b,a];
+        let rows=verified(&path,prev,end,true);
+        assert_eq!(rows.iter().rev().map(|p|p.x).collect::<Vec<_>>(),[4,5]);
+        assert!(verified(&path[..3],prev,end,true).is_empty());
+        assert!(verified(&path[..3],prev,end,false).is_empty());
+        assert!(verified(&path,prev,point(6,1),true).is_empty());
+        let first=MouseAnchor{movement:false,..prev};
+        assert_eq!(verified(&path[..3],first,end,false).len(),2);
+        assert!(verified(&path[..3],first,end,true).is_empty());
+        let untrusted=MOUSEMOVEPOINT{dwExtraInfo:0xff51_5780,..b};
+        assert!(verified(&[end,c,untrusted,a],first,end,false).is_empty());
+        assert!(verified(&[end,b,c,a],first,end,false).is_empty());
+    }
+
+    #[test]
+    fn only_fully_overwritten_fresh_mouse_history_can_replace_a_missing_move_anchor() {
+        let point=|x,time|MOUSEMOVEPOINT{x,y:9,time,dwExtraInfo:0};
+        let prev=MouseAnchor{at:point(12,90),buttons:1,movement:true};
+        let ring:[MOUSEMOVEPOINT;64]=std::array::from_fn(|i|point(400-i as i32,100-(i/8)as u32));
+        assert_eq!(verified(&ring,prev,ring[0],false).len(),63);
+        assert!(verified(&ring[..63],prev,ring[0],false).is_empty());
+        assert!(verified(&ring,prev,ring[0],true).is_empty());
+        let delayed=MouseAnchor{at:point(12,50),..prev};
+        assert!(verified(&ring,delayed,ring[0],false).is_empty());
+        let abandoned=MouseAnchor{movement:false,..delayed};
+        assert!(verified(&ring,abandoned,ring[0],false).is_empty());
+    }
+
+    #[test]
+    fn a_single_tick_mouse_roundtrip_is_kept_if_both_endpoints_are_identifiable(){
+        let a=MOUSEMOVEPOINT{x:-3,y:7,time:44,dwExtraInfo:0};
+        let b=MOUSEMOVEPOINT{x:-5,..a};
+        let end=MOUSEMOVEPOINT{x:65533,..a};
+        let prev=MouseAnchor{at:a,buttons:1,movement:true};
+        let runs=[end,b,a];
+        assert_eq!(verified(&runs,prev,end,false).len(),1);
+        assert!(verified(&runs[..2],prev,end,false).is_empty());
     }
 
     #[test]
