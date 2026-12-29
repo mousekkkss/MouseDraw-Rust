@@ -57,7 +57,7 @@ impl Desk {
         if touch_button(ui,r,"图层",Icon::Layers,on,21.).clicked(){
             self.shell.options.rail=true;
             self.panel=!self.panel;
-            if self.panel && !self.shell.options.pinned{self.brush_open=false;self.shell.palette=false;}
+            if self.panel && !self.shell.options.pinned{self.brush_open=false;if !self.dock.color_pinned(){self.shell.palette=false;}}
         }
         if on&&self.shell.active_layout==Mode::Tablet{
             ui.painter().hline(r.center().x-8.5..=r.center().x+8.5,r.bottom()+3.,Stroke::new(2.,color(ui).accent));
@@ -83,7 +83,7 @@ impl Desk {
         else if hit.clicked(){
             if active{
                 self.brush_open=!self.brush_open;
-                if self.brush_open&&!self.shell.options.pinned{self.shell.palette=false;self.panel=false;}
+                if self.brush_open&&!self.shell.options.pinned{if !self.dock.color_pinned(){self.shell.palette=false;}self.panel=false;}
             }else{
                 self.select_tool(tool);
                 self.brush_open=false;

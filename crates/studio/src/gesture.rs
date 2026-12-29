@@ -104,6 +104,7 @@ fn between(touches: &BTreeMap<u64, Touch>) -> Option<(Pos2, Vec2)> {
     Some((a + (b - a) * 0.5, b - a))
 }
 impl Gesture {
+    pub fn sampling(&self)->bool{self.sampling}
     pub fn active(&self) -> bool {
         !self.touches.is_empty()
     }

@@ -153,6 +153,11 @@ pub struct Dock {
 }
 
 impl Desk {
+    pub fn tick_colors(&mut self) {
+        let mut dock=std::mem::take(&mut self.dock);
+        dock.colors.tick_files(self,&mut dock.layout.colors);
+        self.dock=dock;
+    }
     pub fn layer_command(&mut self,code:u16)->bool {
         let mut layers=std::mem::take(&mut self.dock.layers);
         let handled=layers.invoke(self,code);
@@ -172,6 +177,11 @@ impl Desk {
 }
 
 impl Dock {
+    pub fn color_pinned(&self)->bool{self.colors.pinned()}
+    pub fn importing(&self)->bool{self.colors.importing()}
+    pub fn exporting(&self)->bool{self.colors.exporting()}
+    pub fn color_file(&mut self,path:Option<std::path::PathBuf>){self.colors.file(path);}
+    pub fn colors_busy(&self)->bool{self.colors.busy()}
     pub fn clear_layer_state(&mut self){
         self.layers=Default::default();
         self.properties=Default::default();

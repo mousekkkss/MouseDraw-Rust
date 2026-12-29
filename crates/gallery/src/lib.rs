@@ -11,7 +11,7 @@ mod tests;
 pub use catalog::{
     Bank, Card, Kind, Stamp, extension, image_file, leaf, parent, project_file, scan,
 };
-pub use files::{Change, Job, Outcome, apply, export};
+pub use files::{Change, Job, Outcome, apply, apply_with_progress,export,export_with_progress};
 pub use layout::{
     Arrangement, Metrics, Mode, Page, Place, Query, Sort, Stack, State, View, select,
 };

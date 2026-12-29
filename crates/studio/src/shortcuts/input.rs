@@ -11,17 +11,19 @@ struct ToolChoice {
     paint: Tool,
     hand: bool,
     picker: bool,
+    background:bool,
     turn: bool,
     zoom: bool,
 }
 impl ToolChoice {
     fn of(d:&Desk)->Self {
-        Self{paint:d.tool,hand:d.input.pan_tool,picker:d.input.picker,turn:d.input.turn_tool,zoom:d.input.zoom_tool}
+        Self{paint:d.tool,hand:d.input.pan_tool,picker:d.input.picker,background:d.input.pick_background,turn:d.input.turn_tool,zoom:d.input.zoom_tool}
     }
     fn restore(self,d:&mut Desk){
         d.tool=self.paint;
         d.input.pan_tool=self.hand;
         d.input.picker=self.picker;
+        d.input.pick_background=self.background;
         d.input.turn_tool=self.turn;
         d.input.zoom_tool=self.zoom;
     }

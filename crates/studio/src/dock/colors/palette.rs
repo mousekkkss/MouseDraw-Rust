@@ -86,6 +86,7 @@ fn cursor(ui:&Ui,p:Pos2,r:f32){
 }
 
 impl Colors{
+    pub fn pinned(&self)->bool{self.panel.pin}
     pub fn release_textures(&mut self){
         self.mix.release_texture();
     }
@@ -124,11 +125,16 @@ impl Colors{
         if !desk.shell.palette || !allowed{self.panel.pipette=None;}
         self.panel.visible=desk.shell.palette;
         let down=ctx.input(|i|i.pointer.any_down());
+        let previous=self.settings.history.first().copied();
         let began=self.panel.seed.replace(desk.seed).is_some_and(|seed|seed!=desk.seed);
         if let Some(delay)=self.recent.track(&mut self.settings,[desk.color,desk.background],
                 desk.now,down,(began || desk.input.contact.is_some()) && desk.tool==mousedraw_canvas::Tool::Brush && !desk.shell.transparent){
             ctx.request_repaint_after(Duration::from_secs_f64(delay));
         }
+        if let Some(ink)=self.settings.history.first().copied() && Some(ink)!=previous{
+            self.auto_color(ink);
+        }
+        self.flush_library(desk);
         self.save_when_idle(ctx,desk,down);
     }
 

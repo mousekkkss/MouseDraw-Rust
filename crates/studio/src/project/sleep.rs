@@ -61,7 +61,8 @@ impl Tab {
             self.file.io.discard = true;
         }
     }
-    fn hydrate(&mut self, pool: &Scheduler, budget: usize) -> Result<bool, String> {
+    pub(super) fn cancel_hydrate(&mut self){self.reading=None;}
+    pub(super) fn hydrate(&mut self, pool: &Scheduler, budget: usize) -> Result<bool, String> {
         self.pending = None;
         match &self.body {
             Body::Live(_) => return Ok(true),

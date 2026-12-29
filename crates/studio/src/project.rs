@@ -340,7 +340,7 @@ impl Desk {
         }
         // A failed document save takes precedence over background work. Stop
         // leaving as soon as we can report it, even on a cold library load.
-        if mode==Closing::All && (self.materials.busy() || self.gallery.busy() || self.catalogue.busy() || self.shortcuts.busy()){
+        if mode==Closing::All && (self.materials.busy() || self.gallery.busy() || self.catalogue.busy() || self.shortcuts.busy() || self.dock.colors_busy()){
             self.context.request_repaint_after(Duration::from_millis(32));
             return;
         }

@@ -21,7 +21,7 @@ fn display_color(p: Color) -> Color32 {
     let [r, g, b, a] = rgba8(p);
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
-fn view_lod(scale: f32) -> u32 {
+pub(crate) fn view_lod(scale: f32) -> u32 {
     if scale >= 1. {
         0
     } else {
@@ -29,7 +29,7 @@ fn view_lod(scale: f32) -> u32 {
     }
 }
 /// One neighbouring texel on all sides prevents seams at non-integer zoom.
-fn pixels(doc: &Document, c: Coord, level: u32) -> ColorImage {
+pub(crate) fn pixels(doc: &Document, c: Coord, level: u32) -> ColorImage {
     let tile = flatten_tile(doc, c, true);
     let block = 1i32 << level;
     let n = EDGE as i32 / block;
@@ -75,7 +75,7 @@ fn pixels(doc: &Document, c: Coord, level: u32) -> ColorImage {
     image
 }
 impl Projection {
-    fn invalidate(&mut self, changes: Change) {
+    pub(crate) fn invalidate(&mut self, changes: Change) {
         match changes {
             Change::None => {}
             Change::All => self.tiles.clear(),
@@ -94,7 +94,7 @@ impl Projection {
             }
         }
     }
-    fn draw(
+    pub(crate) fn draw(
         &mut self,
         ui: &Ui,
         doc: &Document,

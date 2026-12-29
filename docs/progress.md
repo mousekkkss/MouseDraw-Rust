@@ -10,7 +10,7 @@
 |3 分块与调度|主路径通过云端检查，实机内存上限待验|[16 位图层与任务调度](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568408647) · [预算与大比例缩小](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568781852) · [磁盘历史](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52569391209)|
 |4 工程|云端合成读写与应用联测通过，实际旧文件待验|[MDS 1](mds1.md) · [MDS 2](mds2.md) · [核心测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52571522233) · [整合](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52572630953) · [基准](performance.md)|
 |5 协作|共享画布工作台和目录联测，设备互连待验|[传输](transport.md) · [像素合并](delta.md) · [协作](collaboration.md) · [目录](exchange.md) · [云端环回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001)|
-|6 工作台与库|进行中|四布局、工程库、素材库、快捷键、个性化，纳入 0.10.19 的手感修正|
+|6 工作台与库|进行中|[工程库](gallery.md)、[素材库](materials.md)、[快捷键](shortcuts.md)、[调色](colors.md)，四布局和 0.10.19 手感修正在联调|
 |7 专业工具|待开发|命令与滤镜台账、转换、交换、专项优化|
 |8 AI|待开发|NovelAI、Rat Image、后台生成与融合，离线接口测试|
 |9 验收|待验证|全功能核对、真机性能和长期稳定性、用户本地资源兼容|
@@ -22,13 +22,17 @@
 
 ## 里程碑
 
+- [418 项检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52584989972)覆盖四布局、调色、工具浮窗、DPI 和手势。鼠标、手写笔、手指在三种触控布局均可直接拖动前景色到旋转和镜像后的画布，松开提交一次，支持失焦取消。另见[笔尖半透明叠色回归](performance.md)。
+
 - `stage-5-sync` 记录双端协作、独立文件授权和目录操作的回退点。[补充检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52578952427)覆盖迟到回执、断开保护、独立绘画与共享状态。此前[独立预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52577325691)包含配对与协作核心。新画笔混合模式改变了实时笔迹格式，协作要使用同版本的预览包。
 
 - `stage-0-inventory` 记录旧版范围、阶段计划、历史基线和私有资源排除规则。
 - `stage-1-prototype` 跑通了 27 项 Linux 主机测试和 1 项独立软件 Vulkan 离屏读回。渲染器为 llvmpipe。另有 Windows 7 项原生用例及安装程序、便携 ZIP、EXE。Android 初次运行缺少 sdkmanager 路径，显式配置后 JNI、Java 测试、ARM64 APK 的 v2 签名和 zipalign 均通过。预览签名是临时测试签名，不保证不同运行之间可覆盖。该里程碑只有内存画布，不用于保存作品。
-- 按 0.10.18 现有视觉和操作手感对齐。桌面参考颜色、属性、图层三组并列的最新侧栏。手写笔需对照压力曲线、笔距、防抖、方向和收尾，手势需对照单双指转换、触点交叉、长按、轻点、直角吸附与缩放锚点。原型画面和云端合成输入不能代替最终比对。
+- 按 0.10.19 现有视觉和操作手感对齐。桌面参考颜色、属性、图层三组并列的最新侧栏。手写笔需对照压力曲线、笔距、防抖、方向和收尾，手势需对照单双指转换、触点交叉、长按、轻点、直角吸附与缩放锚点。原型画面和云端合成输入不能代替最终比对。
 - `stage-2-ink` 保存 130 项云端检查通过的代码。包含 CPU 正式笔迹、预览采样、压力和方向动态、试笔画布、离线笔刷库和 Vulkan 软件适配器的干笔、纹理、涂抹、橡皮与湿色读回。独立测试了 [Windows 和 Android 构建检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52565732409)。大笔尖和积压的临时预览有显存预算，正式计算保留原始轨迹。旧版具体笔刷和硬件手感仍待在设备上对照。
 - `stage-3-projection` 的 191 项检查覆盖 27 种图层混合、稀疏蒙版、图层组、剪贴、选区覆盖率、低倍缩放、显存不足回退、动态任务队列、冷热撤销、笔迹尾部与旧参数数值对照。图块按 128 像素页存储，GPU 根据视口和预算分批处理。启用暂存后，仅在本地归档成功时释放对应历史版本。任务内存预算和合成缓存上限分开计量，均不代表整个应用的进程占用。暂存盘不可用或超出限额时仍会按资源上限淘汰较早记录，当前画布始终保留。
 - `stage-4-projects` 的 243 项检查覆盖旧工程迁移、增量提交、恢复、部分损坏、跨工程保存、陈旧写入保护、休眠后撤销和六张软件 Vulkan 合成画面。导入原件只读，副本另存。应用私有的恢复记录允许空闲时整理，用户工程的版本整理需要明确选择。旧版附件和老效果的限制见格式说明。
 - 工程管理原生包验证中，Windows [首次预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52572825044) 复现了打开读取句柄时整理存档被拒的问题。[修正后](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52573979493) 保留原锁与旧读者，Windows 原生测试、EXE、便携压缩包和安装程序均通过。原先同一运行的 Android 已通过。全部为独立临时预览，不使用正式密钥。
 - [306 项检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001) 包括电脑和两份平板状态加密环回、共享画布内的撤销重做、断线重连、手动同步、电脑辅助运算和八份合成画面。进入绘画与界面交互时限制后台调度，笔迹、工作队列和协作回包通过原生事件唤醒下一帧。新界面计时与真机边界见[基准](performance.md)。
+
+- [387 项云端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52583437890)验证库、快捷键、掩码与对称采样，覆盖保存冲突比后台加载优先的处理顺序。同提交的 [Windows 和 Android 编译检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52583440267)通过。调色和四布局完整工具栏在此提交后接入，需另行验证。

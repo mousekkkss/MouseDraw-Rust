@@ -4,6 +4,10 @@ use egui::{Color32 as C, Context, Mesh, Pos2, Rect, Sense, Stroke, StrokeKind, U
 use lucide_icons::Icon;
 
 mod model;
+mod library;
+mod exchange;
+mod swatch_binary;
+mod books;
 mod precision;
 mod palette;
 mod pages;
@@ -94,6 +98,9 @@ fn position(ui: &Ui, r: Rect, key: &str) -> Option<Pos2> {
 
 #[derive(Default)]
 pub(super) struct Colors {
+    library:library::Library,
+    books:books::Editor,
+    transfer:exchange::Transfer,
     settings: Settings,
     panel: palette::Panel,
     grid_cache: pages::GridCache,
@@ -344,11 +351,7 @@ impl Colors {
         label(
             ui,
             choose.shrink2(vec2(6.0, 0.0)),
-            if self.custom_only {
-                "自定义色板"
-            } else {
-                "本机色板"
-            },
+            self.active_title(),
             12.0,
             c.text,
         );
@@ -359,12 +362,8 @@ impl Colors {
             13.0,
             c.sub,
         );
-        if ui
-            .interact(choose, ui.make_persistent_id("book"), Sense::click())
-            .clicked()
-        {
-            self.custom_only = !self.custom_only;
-        }
+        let choice=ui.interact(choose, ui.make_persistent_id("book"), Sense::click());
+        self.desktop_books(ui,desk,choice);
         if c.icon(
             ui,
             cell(r.right() - 49.0, r.top(), 24.0, 24.0),
@@ -375,9 +374,7 @@ impl Colors {
         )
         .clicked()
         {
-            custom.retain(|&v| v != value);
-            custom.insert(0, value);
-            custom.truncate(512);
+            self.add_current(desk,custom);
         }
         if c.icon(
             ui,
@@ -397,7 +394,8 @@ impl Colors {
         egui::ScrollArea::vertical()
             .id_salt("palette-grid")
             .show(&mut child, |ui| {
-                let count = custom.len() + if self.custom_only { 0 } else { 72 };
+                let active=self.library.current();
+                let count=active.map_or(custom.len()+if self.custom_only{0}else{72},|b|b.colors.len());
                 if count == 0 {
                     ui.label("点 ＋ 加入当前颜色");
                     return;
@@ -409,7 +407,8 @@ impl Colors {
                     Sense::hover(),
                 );
                 for i in 0..count {
-                    let swatch = custom.get(i).copied().unwrap_or_else(|| {
+                    let named=active.and_then(|b|b.colors.get(i));
+                    let swatch = named.map(|v|v.rgb).or_else(||custom.get(i).copied()).unwrap_or_else(|| {
                         let k = i - custom.len();
                         let h = (k % 12) as f32 / 12.0;
                         if k < 12 {
@@ -437,7 +436,7 @@ impl Colors {
                     }
                     let hit = ui
                         .interact(chip, ui.make_persistent_id(("chip", i)), Sense::click())
-                        .on_hover_text(hex(swatch));
+                        .on_hover_text(named.map_or_else(||hex(swatch),library::Chip::describe));
                     ui.painter().rect_filled(chip, 2.0, color(swatch));
                     if value == swatch || hit.hovered() {
                         ui.painter().rect_stroke(
@@ -448,9 +447,9 @@ impl Colors {
                         );
                     }
                     if hit.clicked() {
-                        self.set(desk, swatch);
+                        self.choose_chip(desk,swatch,named.is_some_and(|c|c.transparent));
                     }
-                    if i < custom.len() {
+                    if named.is_some() || i < custom.len() {
                         hit.context_menu(|ui| {
                             if command(ui, "移除此色样", true) {
                                 remove = Some(i);
@@ -460,7 +459,8 @@ impl Colors {
                 }
             });
         if let Some(i) = remove {
-            custom.remove(i);
+            if let Some(chips)=self.library.colors(){chips.remove(i);}else{custom.remove(i);}
+            self.books.reset();
         }
     }
 

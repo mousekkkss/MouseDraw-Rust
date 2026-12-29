@@ -71,10 +71,15 @@ impl Colors{
             let x=r.left()+(i%8) as f32*w/8.;
             let y=r.top()+(i/8) as f32*h;
             let chip=cell(x,y,w/8.-gap,h-gap);
-            let value=custom.get(i).copied().unwrap_or_else(||starter(i-custom.len()));
-            let hit=ui.interact(chip,ui.make_persistent_id(("strip",i)),Sense::click()).on_hover_text(hex(value));
+            let active=self.library.current();
+            let named=active.and_then(|book|book.colors.get(i));
+            let value=if let Some(c)=named{c.rgb}
+                else if active.is_some(){continue;}
+                else{custom.get(i).copied().unwrap_or_else(||starter(i-custom.len()))};
+            let hit=ui.interact(chip,ui.make_persistent_id(("strip",i)),Sense::click())
+                .on_hover_text(named.map_or_else(||hex(value),library::Chip::describe));
             swatch(ui,chip,value,current==value||hit.hovered(),if rows==1{7.}else{1.});
-            if hit.clicked(){self.set(desk,value);}
+            if hit.clicked(){self.choose_chip(desk,value,named.is_some_and(|v|v.transparent));}
         }
     }
 
@@ -82,11 +87,16 @@ impl Colors{
         let current=self.get(desk);
         let mut erase=None;
         let mut replace=None;
-        ui.horizontal_wrapped(|ui|{
-            ui.spacing_mut().interact_size.y=31.;
-            if history{
+        let mut edit=None;
+        if history{
+            ui.horizontal_wrapped(|ui|{
+                ui.spacing_mut().interact_size.y=30.;
                 ui.label(format!("最近 {} 色",self.settings.history.len()));
-                if ui.button("转入色板").clicked(){save(custom,&self.settings.history,desk);}
+                if ui.button("转入自定义").clicked(){save(custom,&self.settings.history,desk);}
+                if ui.button("新建色板").clicked(){
+                    let entries=self.settings.history.clone();
+                    self.new_book("历史色",&entries,desk);
+                }
                 if !self.settings.history.is_empty(){
                     if self.panel.clear_history{
                         if ui.button("确认清空").clicked(){
@@ -96,61 +106,82 @@ impl Colors{
                         if ui.button("取消").clicked(){self.panel.clear_history=false;}
                     }else if ui.button("清空").clicked(){self.panel.clear_history=true;}
                 }
-            }else{
-                ui.selectable_value(&mut self.custom_only,false,"全部");
-                ui.selectable_value(&mut self.custom_only,true,format!("自定义 {}",custom.len()));
-                if ui.button("＋ 当前色").clicked(){save(custom,&[current],desk);}
-            }
-            if ui.selectable_label(self.panel.manage,"管理").clicked(){self.panel.manage=!self.panel.manage;}
-        });
+                if ui.selectable_label(self.panel.manage,"管理").clicked(){self.panel.manage=!self.panel.manage;}
+            });
+        }else{
+            self.book_tools(ui,desk,custom);
+        }
         let entries=if history{&self.settings.history[..]}else{&custom[..]};
-        let count=entries.len()+if !history&&!self.custom_only{72}else{0};
+        let active=if history{None}else{self.library.current()};
+        let count=active.map_or(entries.len()+if !history&&!self.custom_only{72}else{0},|v|v.colors.len());
         if count==0{
             ui.add_space(12.);
-            ui.colored_label(c.sub,if history{"落笔或调色后，最近使用的颜色会显示在这里。"}else{"点「＋ 当前色」将当前颜色加入本机色板。"});
+            ui.colored_label(c.sub,if history{"落笔或调色后，最近使用的颜色会显示在这里。"}else{"点「＋ 当前色」向色板添加颜色。"});
             return;
         }
-        if self.panel.manage{
+        let removing=if history{self.panel.manage}else{self.books.manage&&active.is_none()};
+        if removing{
             ui.colored_label(c.sub,"点按带角标的色块移除。再次点「管理」退出。");
         }
         let width=ui.available_width();
         let cols=((width/36.) as usize).clamp(3,14);
         let side=width/cols as f32;
         let (r,_)=ui.allocate_exact_size(vec2(width,side*count.div_ceil(cols) as f32),Sense::hover());
-        for i in 0..count{
+        let clip=ui.clip_rect().intersect(r);
+        let first=(((clip.top()-r.top())/side) as usize *cols).min(count);
+        let last=(((clip.bottom()-r.top())/side).ceil() as usize *cols).min(count);
+        for i in first..last{
             let chip=cell(r.left()+(i%cols) as f32*side,r.top()+(i/cols) as f32*side,side-3.,side-3.);
-            if !ui.is_rect_visible(chip){continue;}
-            let stored=i<entries.len();
-            let ink=entries.get(i).copied().unwrap_or_else(||starter(i-entries.len()));
-            let hit=ui.interact(chip,ui.make_persistent_id(("local",i)),Sense::click()).on_hover_text(hex(ink));
+            let named=active.and_then(|set|set.colors.get(i));
+            let stored=named.is_some() || i<entries.len();
+            let ink=named.map(|v|v.rgb).or_else(||entries.get(i).copied()).unwrap_or_else(||starter(i-entries.len()));
+            let hit=ui.interact(chip,ui.make_persistent_id(("local",i)),Sense::click())
+                .on_hover_text(named.map_or_else(||hex(ink),library::Chip::describe));
             swatch(ui,chip,ink,ink==current||hit.hovered(),5.);
-            if self.panel.manage && stored{
+            if removing && stored{
                 let corner=chip.right_top()+vec2(-8.,8.);
                 ui.painter().circle_filled(corner,7.,C::from_black_alpha(150));
                 glyph(ui,Rect::from_center_size(corner,vec2(14.,14.)),Icon::X,11.,C::WHITE);
+            }else if let Some(item)=named{
+                if item.kind!=library::Kind::Normal{
+                    let corner=chip.right_bottom()-vec2(6.,6.);
+                    ui.painter().circle(corner,3.5,C::WHITE,Stroke::new(1.,C::BLACK));
+                    if item.kind==library::Kind::Spot{ui.painter().circle_filled(corner,1.5,C::BLACK);}
+                }
+                if item.transparent{
+                    ui.painter().line_segment([chip.left_bottom(),chip.right_top()],Stroke::new(2.,C::RED));
+                }
             }
             if hit.clicked(){
-                if stored && self.panel.manage{erase=Some(i);}
+                if stored && removing{erase=Some(i);}
                 else if stored && !history && ui.input(|i|i.modifiers.alt){replace=Some(i);}
-                else{self.set(desk,ink);}
+                else if named.is_some() && self.books.manage{edit=Some(i);}
+                else{self.choose_chip(desk,ink,named.is_some_and(|v|v.transparent));}
             }
             hit.context_menu(|ui|{
                 if command(ui,"复制色值",true){ui.ctx().copy_text(hex(ink));}
+                if named.is_some() && command(ui,"编辑名称、分组与类型",true){edit=Some(i);}
                 if stored && !history && command(ui,"替换为当前颜色",true){replace=Some(i);}
                 if stored && command(ui,"移除此颜色",true){erase=Some(i);}
             });
         }
         if let Some(i)=erase{
-            if history{self.settings.history.remove(i);}else{custom.remove(i);}
+            if history{self.settings.history.remove(i);}
+            else if let Some(list)=self.library.colors(){list.remove(i);self.books.reset();}
+            else{custom.remove(i);}
         }else if let Some(i)=replace{
-            if let Some(dest)=custom.iter().position(|v|*v==current){
-                custom.swap(i,dest);
-            }else{custom[i]=current;}
+            if self.library.current().is_some(){self.write_current(desk,i);self.books.reset();}
+            else if let Some(dest)=custom.iter().position(|v|*v==current){custom.swap(i,dest);}
+            else{custom[i]=current;}
+        }else if let Some(i)=edit{
+            self.edit_chip(i);
+            ui.scroll_to_rect(Rect::from_min_size(r.min,vec2(20.,20.)),Some(egui::Align::Max));
         }
     }
 
     pub(super) fn relations(&mut self,ui:&mut Ui,desk:&mut Desk,custom:&mut Vec<Rgb>,c:Chrome,middle:bool){
         let mut save_now=false;
+        let mut quick=false;
         let current=self.get(desk);
         let grid=&mut self.settings.grid;
         let corners=grid.corners.get_or_insert([desk.color,desk.background,[255;3],[23,25,39]]);
@@ -191,11 +222,13 @@ impl Colors{
             });
             ui.checkbox(&mut grid.lines,"网格线");
             if ui.button("转入色板").clicked(){save_now=true;}
+            if ui.button("加入自定义").clicked(){quick=true;}
         });
         let side=ui.available_width().min(370.);
         let n=grid.count(side);
         let colors=self.grid_cache.values(grid,n,middle,self.settings.model,self.panel.lock.unwrap_or(current));
-        if save_now{save(custom,colors,desk);}
+        if quick{save(custom,colors,desk);}
+        let new_book=save_now.then(||colors.to_vec());
         let (r,response)=ui.allocate_exact_size(vec2(side,side),Sense::click_and_drag());
         let step=side/n as f32;
         let indices=[0,n-1,n*(n-1),n*n-1];
@@ -228,6 +261,7 @@ impl Colors{
         }
         if let Some(index)=selected{response.on_hover_text(hex(colors[index]));}
         if let Some(ink)=pick{self.set(desk,ink);}
+        if let Some(values)=new_book{self.new_book(if middle{"中间色"}else{"近似色"},&values,desk);}
         if middle{
             ui.colored_label(c.sub,"点四角写入当前色，点其他色格取色。");
         }else{

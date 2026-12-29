@@ -8,6 +8,8 @@ use mousedraw_canvas::{InkPoint, StrokeSpec, Tool};
 
 #[derive(Default)]
 pub struct Input {
+    pub palette_packets:Vec<Pointer>,
+    pub pick_feedback:Option<(Pos2,[u8;3],[u8;3])>,
     pub swatch:Option<crate::shell::pickup::Capture>,
     pub hovering_pen:bool,
     pub hover: Option<Pos2>,
@@ -99,6 +101,9 @@ impl Desk {
         if self.input.ui.is_some_and(|(s, i, _)| (s, i) != id) {
             return;
         }
+        if self.shell.palette && (self.input.ui.is_some()||p.phase==Phase::Down) && p.phase!=Phase::Hover {
+            self.input.palette_packets.push(p);
+        }
         if p.phase == Phase::Leave {
             self.raw.events.push(egui::Event::PointerGone);
             return;
@@ -150,6 +155,7 @@ impl Desk {
             Action::Pick(at) => self.pick(at),
             _ => {}
         }
+        if !self.input.gesture.sampling(){self.input.pick_feedback=None;}
     }
     fn point(&self, p: Pointer, pos: Pos2) -> InkPoint {
         let at = self.view.document(pos);
@@ -178,10 +184,14 @@ impl Desk {
     }
     pub fn pick(&mut self, pos: Pos2) {
         if let Some(rgb)=self.sample_color(pos) {
-            if self.input.picker && self.input.pick_background {self.background=rgb;return;}
+            let background=self.input.picker && self.input.pick_background;
+            let old=self.input.pick_feedback.map_or(if background{self.background}else{self.color},|t|t.1);
+            self.input.pick_feedback=Some((pos,old,rgb));
+            self.input.hover=None;
+            if background {self.background=rgb;return;}
             self.color=rgb;
             self.shell.transparent=false;
-        }
+        }else{self.input.pick_feedback=None;}
     }
     pub fn pointer(&mut self, p: Pointer) {
         let received = std::time::Instant::now();
@@ -260,6 +270,7 @@ impl Desk {
             }
             if release {
                 self.input.sampling = None;
+                self.input.pick_feedback=None;
             }
             return;
         }
@@ -453,7 +464,7 @@ impl Desk {
         if self.paint.start(&mut self.editor, spec, point) {
             self.shell.chooser=false;
             if !self.shell.options.pinned {
-                self.shell.palette=false;
+                if !self.dock.color_pinned(){self.shell.palette=false;}
                 self.shell.tool_window=false;
                 if self.shell.active_layout!=crate::shell::Mode::Desktop {
                     self.panel=false;

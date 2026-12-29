@@ -14,9 +14,10 @@ use egui::{Align2,Color32 as C,Context,FontId,Key,Modifiers,Pos2,Rect,Sense,Shap
     Ui,Vec2,pos2,vec2};
 use lucide_icons::Icon;
 use mousedraw_canvas::Document;
-use mousedraw_gallery::{self as model,Bank,Card,Kind,Job,Mode,Outcome,Page,Place,Query,Sort,State,View};
+use mousedraw_gallery::{self as model,Bank,Card,Kind,Job,Mode,Page,Place,Query,Sort,State,View};
 use mousedraw_workset::{Priority,Scheduler,Ticket};
 use std::{collections::BTreeSet,path::PathBuf,sync::Arc,time::{Duration,Instant}};
+use std::sync::atomic::{AtomicUsize,Ordering};
 
 type Items=Vec<Arc<Card>>;
 type Loaded=Option<Result<(State,Option<String>),String>>;
@@ -51,6 +52,25 @@ impl Scan {
 }
 type Export=(Items,bool);
 type Operation=(Job,Items);
+struct Completed {
+    count:usize,
+    error:Option<String>,
+    state:Option<Arc<State>>,
+}
+struct Progress {
+    label:&'static str,
+    total:usize,
+    done:Arc<AtomicUsize>,
+}
+impl Progress{
+    fn new(label:&'static str,total:usize)->Self{
+        Self{label,total:total.max(1),done:Arc::default()}
+    }
+    fn status(&self)->String{
+        let done=self.done.load(Ordering::Relaxed).min(self.total);
+        format!("{}　{} / {}",self.label,done,self.total)
+    }
+}
 struct Filtered{
     page:Arc<Page>,
     current:Option<(String,Option<usize>)>,
@@ -74,7 +94,7 @@ struct Jobs {
     filter:Option<Ticket<Filtered>>,
     save:Option<Ticket<()>>,
     study:Option<Ticket<Document>>,
-    operation:Option<Ticket<Outcome>>,
+    operation:Option<Ticket<Completed>>,
     exporting:Option<Ticket<()>>,
     history:Option<Ticket<Vec<mousedraw_mds::Version>>>,
     organization:Option<Ticket<Vec<organization::Incoming>>>,
@@ -83,6 +103,7 @@ struct Jobs {
 #[derive(Default)]
 struct Work {
     tasks:Jobs,
+    progress:Option<Progress>,
     recent:Vec<PathBuf>,
     load:bool,
     read_only:bool,
@@ -195,11 +216,14 @@ impl Gallery {
         self.message=text.into();
         self.status_at=Some(Instant::now());
     }
-    fn update(&mut self)->&mut State{
+    fn changed(&mut self){
         if !self.work.read_only&&!self.work.load{
             self.work.dirty=true;
             self.work.save_due=Some(Instant::now()+Duration::from_millis(140));
         }
+    }
+    fn update(&mut self)->&mut State{
+        self.changed();
         Arc::make_mut(&mut self.state)
     }
     fn filter(&mut self) {
@@ -373,7 +397,7 @@ impl Gallery {
                 }
             }
         }
-        if self.ready&&!self.work.recent.is_empty()&&!self.work.load {
+        if self.ready&&!self.work.recent.is_empty()&&!self.work.load&&!self.work.busy() {
             for path in std::mem::take(&mut self.work.recent){
                 if let Ok(rel)=path.strip_prefix(&self.root){
                     let path=rel.to_string_lossy().replace('\\',"/");
@@ -441,18 +465,18 @@ impl Gallery {
         }
         if let Some(result)=self.work.tasks.operation.as_mut().and_then(Ticket::try_take){
             self.work.tasks.operation=None;
+            self.work.progress=None;
             match result{
                 Err(e)=>self.notice(e),
                 Ok(outcome)=>{
-                    for change in &outcome.done{
-                        if let Some(from)=&change.from{
-                            self.update().remap(from,change.to.as_deref());
-                        }
+                    if let Some(state)=outcome.state{
+                        self.state=state;
+                        self.changed();
                     }
                     self.choose.keys.clear();
                     self.choose.multi=false;
                     if self.state.layout.stack(&self.query.inside).is_none(){self.query.inside.clear();}
-                    let n=outcome.done.len();
+                    let n=outcome.count;
                     self.notice(match outcome.error{
                         Some(e) if n>0=>format!("已完成 {n} 项，{e}"),
                         Some(e)=>e,None=>format!("已完成 {n} 项"),
@@ -463,6 +487,7 @@ impl Gallery {
         }
         if let Some(result)=self.work.tasks.exporting.as_mut().and_then(Ticket::try_take){
             self.work.tasks.exporting=None;
+            self.work.progress=None;
             if let Some(path)=self.pending_share.take()&&result.is_ok(){desk.requests.push(Request::Share(path));}
             self.notice(result.err().unwrap_or_else(||"已导出原件".into()));
         }
@@ -485,10 +510,24 @@ impl Gallery {
         }
         if let Some((op,items))=self.work.operation.take(){
             let root=self.root.clone();
+            let mut state=self.state.clone();
+            let label=match &op {
+                Job::Copy=>"复制",Job::Trash=>"移到回收站",Job::Restore=>"还原",
+                Job::Move(_)=>"移动",Job::Rename(_)=>"重命名",Job::Folder{..}=>"新建文件夹",
+            };
+            let progress=Progress::new(label,items.len());
+            let done=progress.done.clone();
             let open=std::iter::once(&desk.projects.current).chain(desk.projects.tabs.iter().map(|t|&t.file))
                 .flat_map(|file|file.path.iter().chain(file.source.iter())).cloned().collect::<Vec<_>>();
-            match pool.submit(Priority::Background,mem.min(8<<20),move|ctx|model::apply(&root,&items,op,&open,ctx)){
-                Ok(t)=>self.work.tasks.operation=Some(t),
+            match pool.submit(Priority::Background,mem.min(64<<20),move|ctx|{
+                let out=model::apply_with_progress(&root,&items,op,&open,ctx,|n|done.store(n,Ordering::Relaxed))?;
+                // Also reflect the successful prefix of a stopped batch. A
+                // later cancellation must not discard these durable changes.
+                let changed=out.done.iter().any(|c|c.from.is_some());
+                if changed{Arc::make_mut(&mut state).remap_batch(&out.done);}
+                Ok(Completed{count:out.done.len(),error:out.error,state:changed.then_some(state)})
+            }){
+                Ok(t)=>{self.work.progress=Some(progress);self.work.tasks.operation=Some(t);}
                 Err(e)=>self.notice(e),
             }
         }
@@ -496,9 +535,12 @@ impl Gallery {
             let root=self.root.clone();
             let share=desk.android;
             let target=path.clone();
-            match pool.submit(Priority::Background,mem.min(16<<20),
-                move|ctx|model::export(&root,&items,&target,zip,ctx)){
-                Ok(t)=>{self.work.tasks.exporting=Some(t);if share{self.pending_share=Some(path);}}
+            let progress=Progress::new("导出原件",items.len());
+            let done=progress.done.clone();
+            match pool.submit(Priority::Background,mem.min(48<<20),
+                move|ctx|model::export_with_progress(&root,&items,&target,zip,ctx,|n|done.store(n,Ordering::Relaxed))){
+                Ok(t)=>{self.work.progress=Some(progress);self.work.tasks.exporting=Some(t);
+                    if share{self.pending_share=Some(path);}}
                 Err(e)=>self.notice(e),
             }
         }

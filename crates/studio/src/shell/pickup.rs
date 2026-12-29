@@ -158,15 +158,22 @@ impl Desk {
         if self.input.swatch.is_none(){hit.on_hover_text("单击选色，直接拖到画布吸色，长按拖动工具栏");}
     }
     pub(crate) fn pickup_ring(&self,ctx:&Context){
+        if let Some((center,before,sample))=self.input.pick_feedback{
+            self.paint_pick_ring(ctx,center,before,sample);
+            return;
+        }
         let Some(t)=self.input.swatch else{return;};
         if t.intent==Intent::Move{ctx.set_cursor_icon(egui::CursorIcon::Grabbing);return;}
         if t.intent!=Intent::Pick{return;}
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         let Some(color)=t.preview else{return;};
+        self.paint_pick_ring(ctx,t.last,t.before,color);
+    }
+    fn paint_pick_ring(&self,ctx:&Context,center:Pos2,before:[u8;3],color:[u8;3]){
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         let painter=ctx.layer_painter(LayerId::new(Order::Tooltip,egui::Id::new("live-pick")));
-        let center=t.last;
         painter.circle_stroke(center,32.,Stroke::new(16.,C::from_black_alpha(146)));
-        for (offset,tint) in [(0.,rgb(t.before)),(std::f32::consts::PI,rgb(color))]{
+        for (offset,tint) in [(0.,rgb(before)),(std::f32::consts::PI,rgb(color))]{
             let pts=(0..=40).map(|i|center+egui::Vec2::angled(offset+i as f32*std::f32::consts::PI/40.)*32.).collect();
             painter.add(egui::Shape::line(pts,Stroke::new(13.,tint)));
         }

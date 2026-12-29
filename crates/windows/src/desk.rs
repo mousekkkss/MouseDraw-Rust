@@ -376,13 +376,15 @@ impl Desk {
                         .set_parent(window)
                         .set_title("打开工程或导入")
                         .add_filter(
-                            "工程、图像、素材和笔刷",
+                            "工程、图像、素材、笔刷和色板",
                             &[
                                 "mds", "mdraw", "png", "jpg", "jpeg", "webp", "prbr", "przp",
                                 "abr", "mdbrush", "json", "zip", "sut", "sutg", "tool", "layer", "psd",
                                 "mdmaterial", "mdmaterials", "mdcollection", "gif", "bmp", "tif", "tiff", "ora", "svg",
+                                "ase","aco","act","gpl","pal","hex","txt",
                             ],
                         )
+                        .add_filter("色板", &["ase","aco","act","gpl","pal","json","hex","txt"])
                         .add_filter("所有文件", &["*"])
                         .pick_file();
                     if let Some(path) = path {

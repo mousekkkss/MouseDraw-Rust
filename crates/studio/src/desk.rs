@@ -320,6 +320,9 @@ impl Desk {
             Event::Open(path) if self.lan.awaits_path() => self.lan.selected_path(path),
             Event::Open(path) if self.shortcuts.importing()=>{self.shortcut_file(Some(&path));}
             Event::SavePath(path) if self.shortcuts.exporting()=>{self.shortcut_file(path.as_deref());}
+            Event::Open(path) if self.dock.importing()=>self.dock.color_file(Some(path)),
+            Event::SavePath(path) if self.dock.exporting()=>self.dock.color_file(path),
+            Event::OpenCancelled if self.dock.importing()||self.dock.exporting()=>self.dock.color_file(None),
             Event::Open(path) if self.materials.accepts(&path)=>self.material_opened(path),
             Event::SavePath(path) if self.materials.exporting()=>self.material_destination(path),
             Event::Open(path) if self.catalogue.migration_next => self.catalogue.migrate(path),
@@ -367,6 +370,7 @@ impl Desk {
         self.poll_resources();
         self.tick_lan();
         self.tick_projects();
+        self.tick_colors();
         self.tick_gallery();
         self.poll_materials();
         let size = vec2(self.size[0] as f32, self.size[1] as f32) / self.ppp;
@@ -402,6 +406,7 @@ impl Desk {
             }
             self.save_preferences(false);
         });
+        self.input.palette_packets.clear();
         let input = ctx.wants_keyboard_input();
         if !self.android && self.shell.cursor != Some(out.platform_output.cursor_icon) {
             self.shell.cursor = Some(out.platform_output.cursor_icon);

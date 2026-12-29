@@ -222,6 +222,40 @@ fn disk_moves_guard_open_files_revisions_and_existing_targets() {
 }
 
 #[test]
+fn batch_relocation_rewrites_paths_once_and_reports_the_successful_prefix(){
+    let (dir,bank)=synthetic(&["first/a.mds","second/a.mds","third/a.mds","dest/keep.png"]);
+    let root=dir.path();
+    let ctx=Context::standalone();
+    let cards:Vec<_>=["first/a.mds","second/a.mds","third/a.mds"].into_iter()
+        .map(|name|bank.entries[name].clone()).collect();
+    let mut state=State::default();
+    state.layout.order=cards.iter().map(|c|c.key.clone()).collect();
+    state.stars.extend(state.layout.order.iter().cloned());
+    state.recent("first/a.mds");
+    let mut progress=vec![];
+    fs::write(root.join("third/a.mds"),b"replaced behind the editor").unwrap();
+    let moved=apply_with_progress(root,&cards,Job::Move("dest".into()),&[],&ctx,|n|progress.push(n)).unwrap();
+    assert!(moved.error.is_some());
+    assert_eq!(progress,vec![1,2]);
+    state.remap_batch(&moved.done);
+    assert_eq!(state.recent,["dest/a.mds"]);
+    assert!(state.stars.contains("dest/a (2).mds"));
+    assert_eq!(state.layout.order,["dest/a.mds","dest/a (2).mds","third/a.mds"]);
+    state.layout.stacks.push(Stack{id:":stack/1".into(),title:"组".into(),
+        paths:vec!["third/a.mds".into()]});
+    state.layout.order.push(":stack/1".into());
+    state.remap_batch(&[
+        Change{from:Some("dest".into()),to:Some("moved".into())},
+        Change{from:Some("dest/a.mds".into()),to:Some("override.mds".into())},
+        Change{from:Some("third".into()),to:None},
+    ]);
+    assert_eq!(state.layout.order,["override.mds","moved/a (2).mds"]);
+    assert!(state.layout.stacks.is_empty());
+    assert_eq!(state.recent,["override.mds"]);
+    assert_eq!(state.stars.len(),2);
+}
+
+#[test]
 fn restore_after_restart_and_read_a_legacy_receipt_without_overwriting() {
     let (dir, bank) = synthetic(&["original.mds", "c.png"]);
     let root = dir.path();

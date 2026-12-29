@@ -6,6 +6,7 @@ use mousedraw_canvas::{EDGE,PIXELS,Tile,Tiles};
 use std::{io::Read,path::Path,sync::{Arc,mpsc::{self,Receiver,SyncSender,TrySendError}},thread::JoinHandle,time::Duration};
 
 const PREFS:&str="color-controls.json";
+const LIBRARY:&str="color-books.json";
 const PAINT:&str="color-mixing.bin";
 const COLUMNS:u32=mixer::W/EDGE;
 const PAGES:u32=COLUMNS*(mixer::H/EDGE);
@@ -66,10 +67,13 @@ fn decode(data:&[u8])->Result<Tiles,String>{
 
 enum Job{
     LoadBoard,
+    Library(Arc<library::Catalog>),
     Write(Option<Settings>,Option<Tiles>),
 }
 enum ResultEvent{
     Read(Result<Settings,String>),
+    Library(Result<library::Catalog,String>),
+    LibraryError(String),
     Paint(Result<Tiles,String>),
     Failed(String,bool),
 }
@@ -96,9 +100,20 @@ impl Worker{
         let thread=std::thread::Builder::new().name("color-storage".into()).spawn(move||{
             let send=|event|{let _=reply.send(event);wake.notify();};
             send(ResultEvent::Read(settings(&dir)));
+            send(ResultEvent::Library(bounded(&dir.join(LIBRARY),library::BOOK_BYTES)
+                .and_then(|bytes|bytes.as_deref().map(library::Catalog::decode).transpose())
+                .map(Option::unwrap_or_default)));
             for job in jobs{
                 match job{
                     Job::LoadBoard=>send(ResultEvent::Paint(board(&dir))),
+                    Job::Library(books)=>{
+                        let result=std::fs::create_dir_all(&dir).map_err(|e|e.to_string()).and_then(|_|{
+                            let data=serde_json::to_vec(&*books).map_err(|e|e.to_string())?;
+                            library::check(data.len()<=library::BOOK_BYTES,"本机色板库文件过大")?;
+                            atomic_write(&dir.join(LIBRARY),&data)
+                        });
+                        if let Err(e)=result{send(ResultEvent::LibraryError(e));}
+                    }
                     Job::Write(s,p)=>{
                         let paint=p.is_some();
                         if let Err(e)=write(&dir,s,p){send(ResultEvent::Failed(e,paint));}
@@ -135,12 +150,26 @@ fn apply_read(s:&mut Storage,live:&mut Settings,page:Option<Page>,mut saved:Sett
     *live=saved;
 }
 impl Colors{
+    pub(super) fn flush_library(&mut self,desk:&Desk){
+        if !self.library.dirty || self.library.loading{return;}
+        let Some(worker)=&self.storage.worker else{return;};
+        let due=*self.library.due.get_or_insert(desk.now+0.55);
+        if desk.now<due{
+            desk.context.request_repaint_after(Duration::from_secs_f64(due-desk.now));
+            return;
+        }
+        match worker.tx.try_send(Job::Library(self.library.data.clone())){
+            Ok(())=>{self.library.dirty=false;self.library.due=None;}
+            Err(TrySendError::Full(_))=>desk.context.request_repaint_after(Duration::from_millis(120)),
+            Err(TrySendError::Disconnected(_))=>self.transfer.status="色板存储线程不可用".into(),
+        }
+    }
     pub(super) fn poll_storage(&mut self,desk:&mut Desk){
         if !self.storage.started{
             self.storage.started=true;
             if desk.data.is_absolute(){
                 match Worker::spawn(&desk.data,desk.wake.clone()){
-                    Ok(worker)=>self.storage.worker=Some(worker),
+                    Ok(worker)=>{self.storage.worker=Some(worker);self.library.loading=true;}
                     Err(e)=>desk.message=format!("无法启动颜色存储 · {e}"),
                 }
             }
@@ -148,6 +177,17 @@ impl Colors{
         }
         while let Some(reply)=self.storage.worker.as_ref().and_then(|w|w.rx.try_recv().ok()){
             match reply{
+                ResultEvent::Library(data)=>{
+                    self.library.loading=false;
+                    match data{
+                        Ok(books)=>self.library.data=Arc::new(books),
+                        Err(e)=>desk.message=format!("无法读取本机色板 · {e}"),
+                    }
+                }
+                ResultEvent::LibraryError(e)=>{
+                    self.transfer.status=format!("本机色板保存失败 · {e}");
+                    desk.message=self.transfer.status.clone();
+                }
                 ResultEvent::Read(data)=>{
                     self.storage.ready=true;
                     match data{
@@ -187,7 +227,7 @@ impl Colors{
         let s=&mut self.storage;
         let Some(worker)=&s.worker else{return;};
         if s.ready{self.panel.requested=None;}
-        if !s.ready || s.requested && !s.loaded{
+        if !s.ready || self.library.loading || s.requested && !s.loaded{
             if !desk.wake.active(){ctx.request_repaint_after(Duration::from_millis(90));}
             return;
         }
@@ -237,6 +277,9 @@ impl Drop for Colors{
             let opts=(self.settings!=self.storage.submitted || self.storage.retry).then(||self.settings.clone());
             let paint=(self.mix.changed || self.storage.failed_paint).then(||self.mix.snapshot());
             if opts.is_some() || paint.is_some(){let _=worker.tx.send(Job::Write(opts,paint));}
+        }
+        if self.library.dirty && !self.library.loading{
+            let _=worker.tx.send(Job::Library(self.library.data.clone()));
         }
         drop(worker.tx);
         let _=worker.thread.join();

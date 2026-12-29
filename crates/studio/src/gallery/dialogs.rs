@@ -235,8 +235,9 @@ impl Gallery {
             egui::Modal::new("gallery-working".into()).show(ctx,|ui|{
                 ui.horizontal(|ui|{
                     ui.spinner();
-                    ui.label(if self.work.tasks.study.is_some()||self.work.study.is_some(){"正在打开练习图…"}
-                        else if self.work.tasks.exporting.is_some(){"正在导出原件…"}else{"正在整理工程…"});
+                    if let Some(p)=&self.work.progress{ui.label(p.status());}
+                    else if self.work.tasks.study.is_some()||self.work.study.is_some(){ui.label("正在打开练习图…");}
+                    else{ui.label("正在整理工程…");}
                     if ui.button("取消").clicked(){self.cancel_job();}
                 });
             });

@@ -138,6 +138,30 @@ fn color_tap_opens_palette_but_hold_moves_the_whole_toolbar(){
 }
 
 #[test]
+fn pipette_feedback_uses_original_color_until_up_and_is_independent_of_outline(){
+    let mut d=touch_desktop(Mode::Tablet);
+    let color=[88,193,37];
+    let p=set_target(&mut d,color);
+    let foreground=d.color;
+    let background=d.background;
+    let rev=d.editor.revision();
+    assert!(!d.show_outline());
+    d.input.picker=true;
+    d.input.pick_background=true;
+    inject(&mut d,Source::Pen,Phase::Down,p,800);
+    assert_eq!(d.input.pick_feedback,Some((p,background,color)));
+    let q=d.view.screen(pos2(837.,525.));
+    inject(&mut d,Source::Pen,Phase::Move,q,1500);
+    cycle(&mut d);
+    assert_eq!(d.input.pick_feedback,Some((q,background,color)));
+    assert_eq!(d.background,color);
+    assert_eq!(d.color,foreground);
+    inject(&mut d,Source::Pen,Phase::Up,q,4100);
+    assert!(d.input.pick_feedback.is_none());
+    assert_eq!(d.editor.revision(),rev);
+}
+
+#[test]
 fn cursor_outline_defaults_by_platform_and_persists_over_tools(){
     for android in [false,true]{
         let dir=tempfile::tempdir().unwrap();

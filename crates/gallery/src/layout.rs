@@ -281,21 +281,38 @@ impl State {
         self.recent.truncate(100);
     }
     pub fn remap(&mut self, src: &str, dst: Option<&str>) {
-        let update = |s: &str| -> Option<String> {
-            if let Some(rest) = s.strip_prefix(src)
-                && (rest.is_empty() || rest.starts_with('/'))
-            {
-                return dst.map(|p| format!("{p}{rest}"));
+        self.remap_batch(&[crate::Change {from:Some(src.to_owned()),to:dst.map(str::to_owned)}]);
+    }
+    /// Apply successful changes from one disk operation against the same
+    /// input snapshot. Resolve the closest changed ancestor once per path.
+    pub fn remap_batch(&mut self, changes:&[crate::Change]){
+        let table:HashMap<_,_>=changes.iter().filter_map(|c|{
+            Some((c.from.as_deref()?,c.to.as_deref()))
+        }).collect();
+        if table.is_empty(){return;}
+        let update=|s:&mut String|->bool{
+            let mut candidate=s.as_str();
+            while !candidate.is_empty(){
+                if let Some(target)=table.get(candidate){
+                    let Some(to)=target else{return false;};
+                    let cut=candidate.len();
+                    s.replace_range(..cut,to);
+                    return true;
+                }
+                candidate=parent(candidate);
             }
-            Some(s.to_owned())
+            true
         };
-        self.stars = self.stars.iter().filter_map(|s| update(s)).collect();
-        self.recent = self.recent.iter().filter_map(|s| update(s)).collect();
-        self.layout.order = self.layout.order.iter().filter_map(|s| update(s)).collect();
-        for s in &mut self.layout.stacks {
-            s.paths = s.paths.iter().filter_map(|p| update(p)).collect();
-        }
-        self.layout.stacks.retain(|s| !s.paths.is_empty());
+        self.stars=std::mem::take(&mut self.stars).into_iter().filter_map(|mut s|{
+            update(&mut s).then_some(s)
+        }).collect();
+        self.recent.retain_mut(update);
+        let mut dissolved=HashSet::new();
+        self.layout.stacks.retain_mut(|stack|{
+            stack.paths.retain_mut(update);
+            if stack.paths.is_empty(){dissolved.insert(stack.id.clone());false}else{true}
+        });
+        self.layout.order.retain_mut(|s|!dissolved.contains(s)&&update(s));
     }
     fn normalize(&mut self) {
         self.layout.normalize();
