@@ -2,7 +2,7 @@ use super::*;
 use canvas::{Editor,Layer,Selection,vector_mask,tiles::CLEAR};
 use std::time::{Duration,Instant};
 const INK:canvas::Color=[173,44001,735,32222];
-fn desk()->Desk{
+pub(super) fn desk()->Desk{
     let mut d=Desk::new(Default::default(),false,None);
     d.size=[1024,780];
     let mut doc=Document::new(264,142,Depth::Sixteen).unwrap();
@@ -15,7 +15,7 @@ fn desk()->Desk{
     d.view.fitted=false;d.view.zoom=2.25;d.view.mirror=true;d.view.radians=0.23;
     d.editor=Editor::new(doc);d
 }
-fn settle(d:&mut Desk){
+pub(super) fn settle(d:&mut Desk){
     let end=Instant::now()+Duration::from_secs(10);
     while d.edits.busy()||d.geometry.begin.is_some()||d.geometry.session.as_ref().is_some_and(|s|s.committing){
         d.tick_edits();d.tick_geometry();

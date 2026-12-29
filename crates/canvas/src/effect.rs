@@ -142,7 +142,24 @@ pub fn duplicate(d:&mut Document,old:LayerId,new:LayerId)->Result<(),String>{
     d.planes.extend(copies);
     Ok(())
 }
+fn prune_smart_sources(d:&mut Document){
+    const PREFIX:&str="mousedraw.smart.source.";
+    if !d.assets.keys().any(|k|k.starts_with(PREFIX)){return;}
+    #[derive(serde::Deserialize)]
+    struct Source<'a>{id:&'a str}
+    let mut used=BTreeSet::new();
+    for l in &d.layers{
+        if let Some(v)=l.metadata.get(SMART){
+            if v.len()>4096{return;}
+            let Ok(item)=serde_json::from_str::<Source>(v)else{return;};
+            if item.id.len()!=32||!item.id.bytes().all(|c|c.is_ascii_hexdigit()){return;}
+            used.insert(item.id);
+        }
+    }
+    d.assets.retain(|k,_|k.strip_prefix(PREFIX).is_none_or(|id|used.contains(id)));
+}
 pub fn prune(d:&mut Document){
+    prune_smart_sources(d);
     if d.planes.is_empty(){return}
     let live:BTreeSet<_>=d.layers.iter().filter(|l|l.metadata.contains_key(STACK)).map(|l|l.id).collect();
     d.planes.retain(|key,_|{

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod catalog;
 mod gallery;
+pub mod icc;
 mod develop;
 mod study;
 pub use study::{Analysis,DevelopStudy};

@@ -391,6 +391,12 @@ fn offscreen_draw_and_readback() {
         ("export-workbench",false,1472,880),
         ("export-portrait",true,768,1112),
         ("type-desktop",false,1472,880),
+        ("crop",false,1472,880),
+        ("perspective-portrait",true,768,1112),
+        ("resize",false,1216,758),
+        ("canvas",true,1216,760),
+        ("proof-profile",false,1408,860),
+        ("proof-points",true,768,1112),
         ("develop",false,1472,880),
         ("develop-portrait",true,768,1112),
         ("shape-library",false,1472,880),
@@ -498,6 +504,12 @@ fn offscreen_draw_and_readback() {
             "adjustment"=>{assert!(d.run_command(79));}
             "export-workbench"|"export-portrait"=>{assert!(d.run_command(9));}
             "type-desktop"|"type-portrait"=>d.typography_example(),
+            "crop"=>d.page_example(62),
+            "perspective-portrait"=>d.page_example(63),
+            "resize"=>d.page_example(60),
+            "canvas"=>d.page_example(61),
+            "proof-profile"=>{assert!(d.run_command(397));}
+            "proof-points"=>{assert!(d.run_command(398));}
             "develop"|"develop-portrait"=>{assert!(d.run_command(287));}
             "shape-library"=>{assert!(d.run_command(106));}
             "path-panel"=>{assert!(d.run_command(413));}
@@ -559,7 +571,7 @@ fn offscreen_draw_and_readback() {
                 std::thread::sleep(Duration::from_millis(16));
             }
         }
-        let await_effect=name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
+        let await_effect=name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
         if await_effect||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;

@@ -10,6 +10,7 @@ mod controls;
 mod masks;
 mod file;
 use file::Transfer;
+pub(in crate::filters) use file::write_new;
 #[derive(Clone,Copy,PartialEq,Eq,Default)]
 enum Tool{#[default] Pan,Balance,Mask}
 #[derive(Clone,Copy,PartialEq,Eq,Default)]

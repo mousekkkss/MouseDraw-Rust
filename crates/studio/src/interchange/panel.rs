@@ -147,6 +147,18 @@ impl Form{
             tab:2,aspect:f64::from(doc.width)/f64::from(doc.height),index:0,selected,add:doc.dimensions()}
     }
     pub fn format(&self)->Format{self.recipe.formats.first().copied().unwrap_or_default()}
+    pub fn regions(d:&Desk,items:Vec<(String,[i32;4])>,prefs:&Preferences)->Result<Self>{
+        let Some((name,_))=items.first()else{return Err("请选择至少一个切片或画板".into());};
+        let mut form=Self::new(d,"export",prefs);
+        if items.len()==1{form.recipe.prefix=output::safe_name(name);}
+        form.recipe.regions=items;
+        form.plan(d.editor.doc())?;
+        let [_,_,width,height]=form.recipe.regions[0].1;
+        form.aspect=f64::from(width)/f64::from(height);
+        form.add=[width as u32,height as u32];
+        form.library=false;
+        Ok(form)
+    }
     pub fn plan(&self,doc:&Document)->Result<Plan>{
         if self.recipe.settings.format.layered()&&self.recipe.mode!=Mode::Current{return Err("请切换为整幅工程导出".into());}
         Plan::new(doc,self.recipe.clone())
@@ -186,7 +198,7 @@ impl Form{
             ui.add_space(8.);
             if widgets::icon(ui,Icon::X,"关闭",false,31.).clicked(){*decision=Decision::Close;}
             if widgets::icon(ui,Icon::SlidersHorizontal,"导出首选项",false,31.).clicked(){*decision=Decision::Defaults;}
-            if !narrow{
+            if !narrow&&self.recipe.regions.is_empty(){
                 let title=if self.batch{"导出为…"}else{"批量导出…"};
                 if ui.button(title).clicked(){self.set_batch(!self.batch);}
             }
@@ -299,6 +311,19 @@ impl Form{
         self.scales(ui);
         ui.separator();
         heading(ui,"输出列表");
+        if !self.recipe.regions.is_empty(){
+            let step=(self.recipe.sizes.len()*self.recipe.formats.len()).max(1);
+            ui.small(format!("已选择 {} 个区域",self.recipe.regions.len()));
+            ScrollArea::vertical().id_salt("region-names").max_height(360.).show_rows(ui,25.,self.recipe.regions.len(),|ui,rows|{
+                for row in rows{
+                    let (name,[x,y,w,h])=&self.recipe.regions[row];
+                    let selected=row==self.index/step;
+                    if ui.add(egui::Button::new(format!("{name} · {w} × {h}")).selected(selected).frame(false).truncate())
+                        .on_hover_text(format!("左上角 {x}, {y}")).clicked(){self.index=row*step;}
+                }
+            });
+            return;
+        }
         ui.horizontal_wrapped(|ui|{
             if ui.selectable_value(&mut self.recipe.mode,Mode::Current,"整幅作品").clicked(){self.index=0;}
             if ui.selectable_value(&mut self.recipe.mode,Mode::Layers,"图层").clicked(){self.index=0;}
@@ -310,14 +335,14 @@ impl Form{
     }
     fn settings(&mut self,ui:&mut Ui,doc:&Document,narrow:bool){
         if narrow{
-            if ui.button(if self.batch{"返回导出为"}else{"批量导出 · 角色差分"}).clicked(){self.set_batch(!self.batch);return;}
+            if self.recipe.regions.is_empty()&&ui.button(if self.batch{"返回导出为"}else{"批量导出 · 角色差分"}).clicked(){self.set_batch(!self.batch);return;}
             ui.checkbox(&mut self.library,"保存到当前工程目录");
         }
         if self.batch{self.batch_settings(ui,doc);return;}
         heading(ui,"文件设置");
         ui.add(egui::TextEdit::singleline(&mut self.recipe.prefix).hint_text("文件名").char_limit(86).desired_width(f32::INFINITY));
         let s=&mut self.recipe.settings;
-        choose_format(ui,s,self.web||self.recipe.mode==Mode::Layers||self.recipe.sizes.len()>1);
+        choose_format(ui,s,self.web||self.recipe.mode==Mode::Layers||self.recipe.sizes.len()>1||!self.recipe.regions.is_empty());
         self.recipe.formats=vec![s.format];
         options(ui,s,doc.depth);
         if s.format.layered(){
@@ -325,7 +350,13 @@ impl Form{
             return;
         }
         ui.separator();heading(ui,"图像大小");
-        let before=s.image.unwrap_or_else(||doc.dimensions());
+        if self.recipe.regions.len()>1{
+            ui.label("各区域保持原始尺寸。可在输出列表添加统一倍率。");
+            labels(ui,s);
+            return;
+        }
+        let natural=self.recipe.regions.first().map_or_else(||doc.dimensions(),|(_,a)|[a[2] as u32,a[3] as u32]);
+        let before=s.image.unwrap_or(natural);
         let mut image=before;
         let mut canvas=s.canvas.unwrap_or(before);
         ui.horizontal(|ui|{
@@ -341,11 +372,11 @@ impl Form{
         }else{self.aspect=image[0] as f64/image[1].max(1) as f64;}
         ui.horizontal(|ui|{
             ui.label("缩放");
-            egui::ComboBox::from_id_salt("resize-percent").selected_text(format!("{:.1}%",100.*image[0] as f32/doc.width as f32)).show_ui(ui,|ui|{
+            egui::ComboBox::from_id_salt("resize-percent").selected_text(format!("{:.1}%",100.*image[0] as f32/natural[0] as f32)).show_ui(ui,|ui|{
                 for p in [10,25,33,50,75,100,125,150,200,300,400,500]{
                     if ui.button(format!("{p}%")).clicked(){
-                        image=doc.dimensions().map(|n|((n*p+50)/100).clamp(1,65536));
-                        self.aspect=doc.width as f64/doc.height as f64;
+                        image=natural.map(|n|((n*p+50)/100).clamp(1,65536));
+                        self.aspect=natural[0] as f64/natural[1] as f64;
                     }
                 }
             });

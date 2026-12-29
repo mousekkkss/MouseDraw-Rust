@@ -63,7 +63,7 @@ impl Reduction{
         out
     }
 }
-fn shrink(d:&Document,j:&Job,target:Coord,ctx:&Context)->Result<Tiles,String>{
+pub(crate) fn shrink(d:&Document,j:&Job,target:Coord,ctx:&Context)->Result<Tiles,String>{
     if d.dimensions()==target{return render::source(d,j,ctx)}
     let mut reduction=Reduction::new(d.dimensions(),target);
     let mut line=[CLEAR;SIDE];

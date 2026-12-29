@@ -168,6 +168,12 @@ jobs:
             export-workbench.png
             export-portrait.png
             type-desktop.png
+            crop.png
+            perspective-portrait.png
+            resize.png
+            canvas.png
+            proof-profile.png
+            proof-points.png
             develop.png
             develop-portrait.png
             shape-library.png

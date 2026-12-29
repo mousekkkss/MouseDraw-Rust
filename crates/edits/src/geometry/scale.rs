@@ -183,7 +183,7 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     mousedraw_guides::transform(&mut next,None,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
     for l in &mut next.layers{
         mousedraw_typography::transform(l,transform)?;
-        l.pixels=grid.pixels(&l.pixels,CLEAR,next.depth,w)?;
+        if !mousedraw_smart::is_smart(l){l.pixels=grid.pixels(&l.pixels,CLEAR,next.depth,w)?;}
         if let Some(m)=&mut l.mask{
             *m=grid.pixels(m,alpha(l.mask_default),Depth::Sixteen,w)?;
         }
@@ -193,6 +193,7 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     }
     if let Some(s)=&mut next.selection{*s=grid.selection(s,w)?;}
     [next.width,next.height]=size;
+    crate::transform::replace_smart(&mut next,[size[0] as f64/doc.width as f64,0.,0.,0.,size[1] as f64/doc.height as f64,0.,0.,0.,1.],w)?;
     next.validate()?;
     *doc=next;
     Ok(())

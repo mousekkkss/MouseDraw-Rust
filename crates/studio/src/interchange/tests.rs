@@ -57,3 +57,16 @@ fn local_defaults_and_batch_state_are_independent(){
     assert!(!l.recipe.layers.is_empty());
     assert_eq!(l.plan(d.editor.doc()).unwrap().total(),l.recipe.layers.len());
 }
+
+#[test]
+fn region_export_binds_rectangles_to_the_form_and_checks_dimensions(){
+    let mut d=Desk::new(PathBuf::new(),false,None);
+    d.export_regions(vec![("one".into(),[-4,1,18,32]),("two".into(),[128,0,45,72])]);
+    let f=d.interchange.form.as_ref().unwrap();
+    let plan=f.plan(d.editor.doc()).unwrap();
+    assert_eq!(plan.total(),2);
+    assert_eq!(plan.item(d.editor.doc(),1,&Work::standalone()).unwrap().size,[45,72]);
+    assert!(d.interchange_back());
+    d.export_regions(vec![("bad".into(),[0,0,0,1])]);
+    assert!(d.interchange.problem.is_some());
+}

@@ -34,7 +34,7 @@ fn save(mut path:PathBuf,c:&Cube)->Result<PathBuf,String>{
 }
 impl Desk{
     pub fn filter_file(&mut self,event:&Event)->bool{
-        if self.raw_file(event){return true}
+        if self.raw_file(event)||self.icc_file(event){return true}
         let Some(panel)=self.filters.adjust.as_mut()else{return false};
         let f=&mut panel.transfer;
         let path=match (&f.intent,event){

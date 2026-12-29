@@ -1,0 +1,225 @@
+use super::*;
+use mousedraw_paths as paths;
+use serde_json::Value;
+
+fn children(d:&Document,ids:&[u64])->Result<(Vec<u64>,BTreeSet<u64>)>{
+    let mut roots:BTreeSet<_>=ids.iter().copied().collect();
+    if roots.is_empty(){roots.insert(d.active);}
+    for &id in &roots{d.layer(id).ok_or(MISS)?;}
+    let ordered=d.layers.iter().filter(|l|roots.contains(&l.id)&&!d.ancestors(l.id).any(|p|roots.contains(&p.id)))
+        .map(|l|l.id).collect::<Vec<_>>();
+    let first=*ordered.first().ok_or(MISS)?;
+    let parent=writable(d,first)?.parent;
+    if ordered.len()==1&&effect::adjustment(d.layer(first).ok_or(MISS)?){
+        return Err("请选择调整图层及其下方受影响的图层".into());
+    }
+    for &id in &ordered{
+        if writable(d,id)?.parent!=parent{return Err("请先选择同一图层组内的连续图层".into());}
+    }
+    let mut region=false;
+    let mut ended=false;
+    for l in d.layers.iter().filter(|l|l.parent==parent){
+        if ordered.contains(&l.id){
+            if ended{return Err("请先选择连续的图层，避免改变中间图层的叠放顺序".into());}
+            region=true;
+        }else if region{ended=true;}
+    }
+    let all=d.layers.iter().filter(|l|ordered.contains(&l.id)||d.ancestors(l.id).any(|p|ordered.contains(&p.id)))
+        .map(|l|l.id).collect();
+    Ok((ordered,all))
+}
+fn carry_outer(inner:&mut Layer,outer:&mut Layer)->Result<()>{
+    outer.visible=inner.visible;outer.clip=inner.clip;outer.lock_position=inner.lock_position;
+    outer.alpha_lock=inner.alpha_lock;outer.link=inner.link.take();outer.tag=inner.tag;
+    outer.blend=inner.blend;outer.opacity=inner.opacity;outer.fill_opacity=inner.fill_opacity;
+    inner.visible=true;inner.clip=false;inner.lock_position=false;inner.tag=0;
+    inner.blend=Blend::Normal;inner.opacity=65535;inner.fill_opacity=65535;
+    outer.mask=inner.mask.take();outer.mask_default=inner.mask_default;
+    outer.mask_enabled=inner.mask_enabled;outer.mask_density=inner.mask_density;outer.mask_linked=inner.mask_linked;
+    if let Some(base)=inner.metadata.remove(vector_mask::BASE){
+        outer.metadata.insert(vector_mask::BASE.into(),base);
+    }
+    if let Some(row)=inner.metadata.get(paths::ROW).filter(|s|s.contains("\"vectorMask\"")){
+        let mut json:Value=serde_json::from_str(row).map_err(|_|BAD)?;
+        let entries=json.as_object_mut().ok_or(BAD)?;
+        let mut mask=serde_json::Map::new();
+        for k in ["vectorMask","vectorMaskEnabled","vectorMaskLinked","vectorMaskDensity","vectorMaskFeather"]{
+            if let Some(value)=entries.remove(k){mask.insert(k.to_owned(),value);}
+        }
+        inner.metadata.insert(paths::ROW.into(),json.to_string().into());
+        outer.metadata.insert(paths::ROW.into(),Value::Object(mask).to_string().into());
+    }
+    Ok(())
+}
+fn legacy_refs(v:&Value,assets:&mut BTreeSet<String>,planes:&mut BTreeSet<String>){
+    match v{
+        Value::Object(o)=>for (key,item) in o{
+            if let Some(n)=item.as_u64(){
+                if matches!(key.as_str(),"filterBase"|"filterMask"|"depth"|"source"){
+                    planes.insert(format!("mds1.plane.{n}"));
+                }
+                if key=="attachment"{assets.insert(format!("mds1.asset.{n}"));}
+            }
+            legacy_refs(item,assets,planes);
+        }
+        Value::Array(a)=>for el in a{legacy_refs(el,assets,planes);},
+        Value::String(s) if s.starts_with("psd.")||s.starts_with("interchange.")=>{assets.insert(s.clone());}
+        _=>{}
+    }
+}
+fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64])->Result<Document>{
+    let mut out=Document::new(d.width,d.height,d.depth)?;
+    out.dpi=d.dpi;out.paper=None;
+    let mut assets=BTreeSet::from([io::ICC_KEY.to_owned()]);
+    let mut planes=BTreeSet::new();
+    for l in &mut layers{
+        if roots.contains(&l.id){l.parent=None;}
+        if l.metadata.contains_key(META){assets.insert(source::parse(l)?.key());}
+        if l.metadata.contains_key(vector_mask::BASE){planes.insert(vector_mask::key(l.id));}
+        let prefix=effect::plane_prefix(l.id);
+        for (k,_) in d.planes.range(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){planes.insert(k.clone());}
+        for (key,raw) in &l.metadata{
+            if (key==effect::OLD_ROW||key.starts_with("psd.")||key=="interchange.source")&&raw.len()<=8<<20
+                &&let Ok(v)=serde_json::from_str(raw){legacy_refs(&v,&mut assets,&mut planes);}
+        }
+    }
+    for key in assets{if let Some(raw)=d.assets.get(&key){out.assets.insert(key,raw.clone());}}
+    for key in planes{if let Some(t)=d.planes.get(&key){out.planes.insert(key,t.clone());}}
+    out.active=if layers.iter().any(|l|l.id==d.active){d.active}else{roots[0]};
+    out.layers=layers;
+    out.canonicalize()?;
+    out.validate()?;
+    Ok(out)
+}
+pub fn convert(d:&mut Document,ids:&[u64],budget:usize,ctx:&Context)->Result<u64>{
+    ctx.checkpoint()?;d.validate()?;
+    let (roots,all)=children(d,ids)?;
+    let root=d.layer(*roots.last().ok_or(MISS)?).ok_or(MISS)?;
+    let slot=d.layers.iter().position(|l|all.contains(&l.id)).ok_or(MISS)?;
+    let mut outer=Layer::empty(root.id,if roots.len()==1{root.name.clone()}else{format!("智能对象 · {} 个图层",roots.len())});
+    outer.parent=root.parent;
+    let mut layers=d.layers.iter().filter(|l|all.contains(&l.id)).cloned().collect::<Vec<_>>();
+    if roots.len()==1{carry_outer(layers.iter_mut().find(|l|l.id==root.id).ok_or(MISS)?,&mut outer)?;}
+    let scene=subset(d,layers,&roots)?;
+    let s=Source::from_document(scene,&outer.name,budget,ctx)?;
+    let item=s.item(d,Matrix::IDENTITY,false);
+    let (pixels,_)=s.composite(budget,ctx)?;
+    outer.pixels=pixels;item.store(&mut outer)?;
+    let mut next=d.clone();
+    next.layers.retain(|l|!all.contains(&l.id));
+    next.active=outer.id;next.edit_mask=false;
+    next.layers.insert(slot,outer);
+    next.assets.insert(item.key(),s.bytes);
+    prune(&mut next);
+    effect::prune(&mut next);
+    vector_mask::prune(&mut next);
+    publish(d,next,ctx)?;
+    Ok(d.active)
+}
+fn paper_layer(d:&mut Document,free:&mut usize,ctx:&Context)->Result<()>{
+    if !d.paper.is_some_and(|p|p[3]!=0){return Ok(());}
+    let mut backdrop=Document::new(d.width,d.height,d.depth)?;
+    backdrop.paper=d.paper;
+    let mut layer=Layer::empty(d.next_id(),"纸张");
+    layer.pixels=io::flatten(&backdrop,true,*free,ctx)?;
+    *free=free.checked_sub(layer.pixels.len()*PAGE).ok_or(LIMIT)?;
+    d.layers.insert(0,layer);d.paper=None;
+    Ok(())
+}
+fn project_scene(d:&mut Document,target:Coord,depth:Depth,m:Matrix,free:&mut usize,ctx:&Context)->Result<()>{
+    let old=d.dimensions();
+    if old==target&&m==Matrix::IDENTITY&&depth==d.depth{return Ok(());}
+    paths::transform(d,None,|p|m.map(p))?;
+    for l in &mut d.layers{
+        l.pixels=project::plane(&l.pixels,old,target,depth,m,[0;4],free,ctx)?;
+        if let Some(mask)=&mut l.mask{
+            *mask=project::plane(mask,old,target,Depth::Sixteen,m,[0,0,0,l.mask_default],free,ctx)?;
+        }
+        if effect::text(l){
+            mousedraw_typography::transform(l,m.affine().ok_or("透视文字无法直接展开，请先在内部转换为像素图层")?)?;
+        }
+        if l.metadata.contains_key(META){
+            let mut item=source::parse(l)?;
+            item.matrix=item.matrix.then(m);item.reset=item.reset.then(m);
+            item.store(l)?;
+        }
+    }
+    let bases=d.planes.keys().map(|k|(k.clone(),vector_mask::base_for(d,k))).collect::<Vec<_>>();
+    for (key,base) in bases{
+        let plane=d.planes.get_mut(&key).ok_or(BAD)?;
+        *plane=project::plane(plane,old,target,Depth::Sixteen,m,base,free,ctx)?;
+    }
+    [d.width,d.height]=target;d.depth=depth;
+    Ok(())
+}
+/// Expand into a real group. Preserve a hidden instance below it for any
+/// outer effect that has no equivalent group representation.
+pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,bool)>{
+    writable(d,id)?;
+    let mut next=d.clone();
+    upgrade(&mut next,id,budget,ctx)?;
+    let item=info(&next,id)?;
+    let src=source(&next,id,budget,ctx)?;
+    let mut free=budget.checked_sub(memory(&src.doc)).ok_or(LIMIT)?;
+    let mut scene=src.into_document();
+    scene.selection=None;scene.edit_mask=false;
+    paper_layer(&mut scene,&mut free,ctx)?;
+    let slot=next.layers.iter().position(|l|l.id==id).ok_or(MISS)?;
+    let mut group=next.layers[slot].clone();
+    let backup=effect::has_stack(&group)||group.clip||group.link.is_some()
+        ||scene.layers.iter().any(|l|l.metadata.contains_key(effect::OLD_ROW)||l.metadata.contains_key("psd.tagged"));
+    if next.layers.len()+scene.layers.len()+usize::from(backup)>canvas::MAX_LAYERS{
+        return Err("展开后的图层数量超过上限".into());
+    }
+    project_scene(&mut scene,next.dimensions(),next.depth,item.matrix,&mut free,ctx)?;
+    let mut ids=(next.next_id()..=u64::MAX).chain(1..next.next_id()).filter(|&k|next.layer(k).is_none());
+    let group_id=if backup{ids.next().ok_or(BAD)?}else{id};
+    let remap=scene.layers.iter().map(|l|l.id).zip(ids.take(scene.layers.len())).collect::<BTreeMap<_,_>>();
+    if remap.len()!=scene.layers.len(){return Err(BAD.into());}
+    source::detach(&mut group)?;
+    group.group=true;group.expanded=true;group.passthrough=false;group.id=group_id;
+    group.pixels=Tiles::default();group.alpha_lock=false;
+    group.metadata.remove(effect::STACK);group.metadata.remove(effect::SOURCE_EDIT);
+    if backup{
+        next.layers[slot].visible=false;
+        vector_mask::duplicate(&mut next,id,group_id);
+    }else{next.layers.remove(slot);}
+    let mut sources=BTreeMap::new();
+    for l in &mut scene.layers{
+        ctx.checkpoint()?;
+        let old=l.id;let new=remap[&old];
+        l.id=new;l.parent=Some(l.parent.and_then(|v|remap.get(&v).copied()).unwrap_or(group_id));
+        l.link=None;
+        if let Some(v)=scene.planes.remove(&vector_mask::key(old)){next.planes.insert(vector_mask::key(new),v);}
+        let prefix=effect::plane_prefix(old);
+        for (key,plane) in scene.planes.range(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){
+            let key=format!("{}{}",effect::plane_prefix(new),&key[prefix.len()..]);
+            next.planes.insert(key,plane.clone());
+        }
+        if l.metadata.contains_key(META){
+            let mut child=source::parse(l)?;
+            let data=scene.assets.get(&child.key()).ok_or(BAD)?.clone();
+            child.id=sources.entry(child.id).or_insert_with(||source::unique(&next)).clone();
+            child.linked=false;
+            next.assets.insert(child.key(),data);
+            child.store(l)?;
+        }
+        l.metadata.remove("psd.tagged");
+    }
+    for (key,raw) in scene.assets.iter().filter(|(k,_)|k.starts_with("mds1.asset.")){
+        if let Some(old)=next.assets.get(key)&&old!=raw{return Err("旧版素材附件编号冲突，请单独打开原稿并另存".into());}
+        next.assets.insert(key.clone(),raw.clone());
+    }
+    for (key,raw) in scene.planes.iter().filter(|(k,_)|k.starts_with("mds1.plane.")){
+        if next.planes.contains_key(key){return Err("旧版原稿的辅助通道编号冲突，请单独打开原稿并另存".into());}
+        next.planes.insert(key.clone(),raw.clone());
+    }
+    scene.layers.push(group);
+    let at=slot+usize::from(backup);
+    next.layers.splice(at..at,scene.layers);
+    next.active=group_id;next.edit_mask=false;
+    prune(&mut next);
+    effect::prune(&mut next);
+    publish(d,next,ctx)?;
+    Ok((group_id,backup))
+}

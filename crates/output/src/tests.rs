@@ -144,3 +144,27 @@ fn outside_artboard_padding_is_always_transparent_before_resize(){
     let bad=Settings{area:Some([0,0,-1,0]),..Default::default()};
     assert!(write(Cursor::new(vec![]),&d,&bad,CAP,&Context::standalone()).is_err());
 }
+
+#[test]
+fn slice_variants_keep_independent_areas_and_disambiguate_duplicate_names(){
+    let ctx=Context::standalone();
+    let doc=example();
+    let regions=vec![("A".into(),[-1,0,3,4]),("a".into(),[134,36,1,1])];
+    let plan=Plan::new(&doc,Batch{regions:regions.clone(),..Default::default()}).unwrap();
+    assert_eq!(plan.total(),2);
+    let first=plan.item(&doc,0,&ctx).unwrap();
+    let second=plan.item(&doc,1,&ctx).unwrap();
+    assert_eq!(first.size,[3,4]);assert_eq!(second.size,[1,1]);
+    assert_eq!(first.settings.area,Some(regions[0].1));
+    let out=output(&second.doc,&second.settings);
+    let decoded=interchange::from_bytes(&out,CAP,&ctx).unwrap();
+    assert_eq!(decoded.doc.layers[0].pixels.pixel(0,0),[17,333,61512,17361]);
+    let folder=tempfile::tempdir().unwrap();
+    let archive=folder.path().join("slices.zip");
+    let dest=Destination::Archive(archive.clone(),1<<20);
+    deliver(&dest,&doc,&plan,CAP,&ctx,|_,_,_|{}).unwrap();
+    let zip=zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+    let names=zip.file_names().map(str::to_lowercase).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names.len(),3);
+    assert!(Plan::new(&doc,Batch{regions,formats:vec![Format::Psd],..Default::default()}).is_err());
+}

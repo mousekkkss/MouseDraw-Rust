@@ -8,6 +8,7 @@ publish = false
 mousedraw-typography = { path = "../typography" }
 mousedraw-paths = { path = "../paths" }
 mousedraw-guides = { path = "../guides" }
+mousedraw-smart = { path = "../smart" }
 mousedraw-mds = { path = "../mds" }
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-workset = { path = "../workset" }

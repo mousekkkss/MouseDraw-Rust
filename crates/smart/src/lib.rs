@@ -1,0 +1,56 @@
+//! Self-contained sources and independently positioned smart instances.
+//! Stored metadata grants no authority to access a file. Only explicit paths
+//! passed by the host's current file-picker session are ever opened.
+#![forbid(unsafe_code)]
+use mousedraw_canvas::{self as canvas,Layer,Document,Depth,Coord,Tiles,Color,Blend,effect,tiles,vector_mask};
+use mousedraw_workset::Context;
+use mousedraw_interchange as io;
+use mousedraw_mds as mds;
+use serde::{Serialize,Deserialize};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},sync::Arc,path::Path};
+mod source;
+mod project;
+mod content;
+mod group;
+#[cfg(test)]
+mod tests;
+pub use source::{Source,Format,Object,info,source,export_bytes,is_smart,prune};
+pub use content::{place,replace,embed,rasterize,independent,reset,transform,transform_canvas,upgrade};
+pub use group::{convert,unpack};
+pub use project::{Fit,Matrix};
+pub type Result<T>=std::result::Result<T,String>;
+pub const MAX_DEPTH:u8=6;
+pub const MAX_SOURCE:usize=512<<20;
+const PREFIX:&str="mousedraw.smart.source.";
+const META:&str=effect::SMART;
+const LIMIT:&str="智能对象原稿或投影超出工作内存，请缩小原稿或提高内存上限";
+const BAD:&str="智能对象参数或原稿损坏，已保留当前画面";
+const MISS:&str="找不到智能对象，可能已删除或栅格化";
+const LOCK:&str="请先解锁智能对象并结束原图编辑";
+const LEVEL:&str="智能对象最多嵌套六层，请先整理内部原稿";
+const MIB:usize=1<<20;
+const PAGE:usize=tiles::BYTES+512;
+fn memory(d:&Document)->usize{
+    d.stored_tiles().saturating_mul(PAGE)
+        .saturating_add(d.assets.values().map(|v|v.len()).sum::<usize>())
+        .saturating_add(d.layers.iter().flat_map(|l|l.metadata.values()).map(|s|s.len()).sum::<usize>())
+}
+fn title(name:&str)->String{
+    let value=name.rsplit(['\\','/',':']).next().unwrap_or("").chars()
+        .filter(|c|!c.is_control()&&!"*?\"<>|".contains(*c)).take(120).collect::<String>();
+    let value=value.trim_matches([' ','.']);
+    if value.is_empty(){"智能对象".into()}else{value.into()}
+}
+fn writable(d:&Document,id:u64)->Result<&Layer>{
+    let l=d.layer(id).ok_or(MISS)?;
+    if l.locked||l.lock_pixels||d.ancestors(id).any(|p|p.locked)||effect::editing(l){return Err(LOCK.into());}
+    Ok(l)
+}
+fn publish(d:&mut Document,mut next:Document,ctx:&Context)->Result<()>{
+    next.canonicalize()?;
+    next.validate()?;
+    ctx.checkpoint()?;
+    *d=next;
+    Ok(())
+}

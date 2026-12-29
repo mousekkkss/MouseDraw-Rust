@@ -179,10 +179,11 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
             let l=next.layer_mut(id).ok_or("变换源已不存在")?;
             let mask=options.scope==Scope::Mask;
             let only_mask=mask&&!l.mask_linked;
+            let smart=mousedraw_smart::is_smart(l);
             if !only_mask{
                 text(l,field)?;
                 l.forget_exterior(false);
-                apply_plane(&mut l.pixels,size,size,CLEAR,doc.depth,field,options.kernel,w)?;
+                if !smart{apply_plane(&mut l.pixels,size,size,CLEAR,doc.depth,field,options.kernel,w)?;}
             }
             if l.mask_linked||mask{l.forget_exterior(true);}
             if (l.mask_linked||mask)&&let Some(m)=&mut l.mask{
@@ -197,6 +198,11 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
                 let prefix=effect::plane_prefix(id);
                 for (_,data) in next.planes.range_mut(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){
                     apply_plane(data,size,size,CLEAR,Depth::Sixteen,field,options.kernel,w)?;
+                }
+                if smart{
+                    let matrix=field.forward().ok_or("智能对象需要先栅格化副本才能使用网格变形")?;
+                    let charge=mousedraw_smart::transform(&mut next,id,matrix.0,w.remaining(),w.ctx)?;
+                    w.reserve(charge)?;
                 }
             }
         }
@@ -216,7 +222,7 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     mousedraw_guides::transform(&mut next,None,|p|field.map_point(p))?;
     for l in &mut next.layers{
         text(l,field)?;
-        apply_plane(&mut l.pixels,src,size,CLEAR,doc.depth,field,k,w)?;
+        if !mousedraw_smart::is_smart(l){apply_plane(&mut l.pixels,src,size,CLEAR,doc.depth,field,k,w)?;}
         if let Some(m)=&mut l.mask{apply_plane(m,src,size,alpha(l.mask_default),Depth::Sixteen,field,k,w)?;}
     }
     for (key,p) in &mut next.planes{
@@ -227,6 +233,10 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
         if v.bounds().is_none(){next.selection=None;}
     }
     [next.width,next.height]=size;
+    if next.layers.iter().any(mousedraw_smart::is_smart){
+        let matrix=field.forward().ok_or("智能对象需要先栅格化副本才能使用网格变形")?;
+        super::replace_smart(&mut next,matrix.0,w)?;
+    }
     next.validate()?;
     w.checkpoint()?;
     *doc=next;

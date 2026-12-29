@@ -240,6 +240,19 @@ fn amount(n:u64)->String{
 }
 
 impl Desk{
+    pub fn export_regions(&mut self,items:Vec<(String,[i32;4])>){
+        if self.interchange.modal()||self.gallery.open||self.edits.modal()||!self.selection_finish(){return;}
+        self.finish_ink();
+        if self.editor.drawing()||self.paint.busy(){self.message="请先完成当前笔画".into();return;}
+        if self.editor.doc().layers.iter().any(mousedraw_canvas::effect::editing){
+            self.message="请先结束原图编辑，使导出包含完整效果".into();return;
+        }
+        match panel::Form::regions(self,items,&self.interchange.prefs){
+            Ok(form)=>self.interchange.form=Some(form),
+            Err(e)=>self.interchange.problem=Some(e),
+        }
+        self.context.request_repaint();
+    }
     pub fn tick_interchange(&mut self){
         let mut state=std::mem::take(&mut self.interchange);
         state.tick(self);

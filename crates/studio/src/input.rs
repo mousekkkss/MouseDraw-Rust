@@ -298,6 +298,10 @@ impl Desk {
         if self.geometry.captured()&&self.geometry_pointer(p,pos){return;}
         if self.paths_captured()&&self.paths_pointer(p,pos){return;}
         if self.selection_captured() && self.selection_pointer(p,pos){return;}
+        if self.geometry.page_open(){
+            if !self.page_pointer(p,pos){self.send_ui_pointer(p,pos);}
+            return;
+        }
         if self.typography.modal(){
             self.typography.pointer(p,self.ppp);
             self.send_ui_pointer(p,pos);

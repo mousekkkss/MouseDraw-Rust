@@ -16,7 +16,7 @@ fn split(body:Rect,compact:bool,list:bool,parameters:bool)->(Rect,Rect){
     }
     (view,panel)
 }
-fn title(ui:&Ui,r:Rect,name:&str,en:&str,c:Chrome){
+pub(super) fn title(ui:&Ui,r:Rect,name:&str,en:&str,c:Chrome){
     let y=r.center().y;
     stroke_diamond(ui,pos2(r.left()+23.,y),8.,c.accent,c.pink);
     let width=16.*name.chars().count() as f32+12.;

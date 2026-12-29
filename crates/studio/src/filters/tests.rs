@@ -144,3 +144,17 @@ fn develop_is_an_editable_step_with_reopen_and_cancel(){
     assert_eq!(s.job(d.editor.doc()).unwrap().0.steps.len(),1);
     let current=d.editor.revision();assert!(d.cancel_filter());assert_eq!(d.editor.revision(),current)
 }
+#[test]
+fn screen_proof_toggles_are_independent_of_document_and_undo(){
+    let mut d=desk();
+    let rev=d.editor.revision();
+    let pixel=d.editor.doc().active_layer().pixels.clone();
+    let metadata=d.editor.doc().metadata.clone();
+    for code in [399,400,400,399]{
+        assert!(d.filter_command(code));
+        assert!(!d.filters.modal());
+    }
+    assert_eq!(d.editor.revision(),rev);
+    assert_eq!(d.editor.doc().metadata,metadata);
+    assert!(d.editor.doc().active_layer().pixels.same(&pixel));
+}

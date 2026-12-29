@@ -196,7 +196,7 @@ impl Layout{
         mousedraw_guides::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         for layer in &mut next.layers{
             mousedraw_typography::transform(layer,self.matrix())?;
-            layer.pixels=self.tiles(&layer.pixels,CLEAR,w)?;
+            if !mousedraw_smart::is_smart(layer){layer.pixels=self.tiles(&layer.pixels,CLEAR,w)?;}
             if let Some(v)=&mut layer.mask{*v=self.tiles(v,alpha(layer.mask_default),w)?;}
         }
         for (key,plane) in &mut next.planes{
@@ -207,6 +207,7 @@ impl Layout{
             if s.bounds().is_none(){next.selection=None;}
         }
         [next.width,next.height]=self.size;
+        crate::transform::replace_smart(&mut next, [a,c,tx,b,d,ty,0.,0.,1.],w)?;
         next.validate()?;
         *doc=next;
         Ok(())

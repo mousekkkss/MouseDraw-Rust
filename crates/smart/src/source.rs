@@ -1,0 +1,232 @@
+use super::*;
+use std::{fs::File,io::{Read,Write},sync::atomic::{AtomicU64,Ordering}};
+const LEGACY:&str="此旧版智能对象的原稿格式暂不支持，请保留原件";
+#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="lowercase")]
+pub enum Format{Mds,Psd,Psb,Png,Jpg,Tif,Gif,Webp,Bmp,Ora,Svg}
+impl Format{
+    pub fn extension(self)->&'static str{
+        match self{
+            Self::Mds=>"mds",Self::Psd=>"psd",Self::Psb=>"psb",Self::Png=>"png",Self::Jpg=>"jpg",
+            Self::Tif=>"tif",Self::Gif=>"gif",Self::Webp=>"webp",Self::Bmp=>"bmp",Self::Ora=>"ora",Self::Svg=>"svg",
+        }
+    }
+    fn detect(raw:&[u8])->Option<Self>{
+        if raw.len()<8{return None;}
+        Some(match &raw[..4]{
+            b"8BPS"=>if raw[5]==2{Self::Psb}else{Self::Psd},
+            b"\x89PNG"=>Self::Png,
+            b"GIF8"=>Self::Gif,
+            b"II*\0"|b"MM\0*"=>Self::Tif,
+            b"RIFF" if raw.get(8..12)==Some(b"WEBP")=>Self::Webp,
+            b"PK\x03\x04"=>Self::Ora,
+            _ if raw.starts_with(mds::MAGIC)||raw.starts_with(b"MDS")||raw.starts_with(b"MDRAW")=>Self::Mds,
+            _ if raw.starts_with(&[255,216,255])=>Self::Jpg,
+            _ if raw.starts_with(b"BM")=>Self::Bmp,
+            _ if raw.starts_with(&[239,187,191])||raw.iter().find(|c|!c.is_ascii_whitespace())==Some(&b'<')=>Self::Svg,
+            _=>return None,
+        })
+    }
+}
+
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Object{
+    pub id:String,
+    pub name:String,
+    pub format:Format,
+    pub dimensions:Coord,
+    pub digest:String,
+    pub linked:bool,
+    pub matrix:Matrix,
+    pub reset:Matrix,
+    pub levels:u8,
+}
+impl Object{
+    pub fn key(&self)->String{format!("{PREFIX}{}",self.id)}
+    pub fn filename(&self)->String{format!("{}.{}",title(&self.name),self.format.extension())}
+    fn validate(&self)->Result<()>{
+        if self.id.len()!=32||self.digest.len()!=64||!self.id.bytes().chain(self.digest.bytes()).all(|b|b.is_ascii_hexdigit())
+            ||self.dimensions.iter().any(|n|!(1..=canvas::MAX_SIDE).contains(n))||title(&self.name)!=self.name
+            ||!(1..=MAX_DEPTH).contains(&self.levels){return Err(BAD.into());}
+        self.matrix.check(self.dimensions)?;
+        self.reset.check(self.dimensions)?;
+        Ok(())
+    }
+    pub(super) fn store(&self,l:&mut Layer)->Result<()>{
+        self.validate()?;
+        detach(l)?;
+        let data=serde_json::to_string(self).map_err(|_|BAD)?;
+        l.metadata.insert(META.into(),data.into());
+        Ok(())
+    }
+    pub(super) fn update(&mut self,s:&Source){
+        self.format=s.format;self.dimensions=s.doc.dimensions();self.name=s.name.clone();
+        self.digest=s.digest.clone();self.levels=s.levels;
+    }
+}
+fn hash(data:&[u8],ctx:&Context)->Result<String>{
+    let mut h=Sha256::new();
+    for part in data.chunks(256<<10){ctx.checkpoint()?;h.update(part);}
+    Ok(format!("{:x}",h.finalize()))
+}
+pub(super) fn unique(d:&Document)->String{
+    static NEXT:AtomicU64=AtomicU64::new(1);
+    loop{
+        let mut h=Sha256::new();
+        h.update(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+        h.update(NEXT.fetch_add(1,Ordering::Relaxed).to_le_bytes());
+        let id=format!("{:x}",h.finalize())[..32].to_owned();
+        if !d.assets.contains_key(&format!("{PREFIX}{id}")){return id;}
+    }
+}
+pub fn is_smart(l:&Layer)->bool{!l.group&&effect::smart(l)}
+pub(super) fn parse(l:&Layer)->Result<Object>{
+    let raw=l.metadata.get(META).ok_or(MISS)?;
+    if raw.len()>4096{return Err(BAD.into());}
+    let o:Object=serde_json::from_str(raw).map_err(|_|BAD)?;
+    o.validate()?;Ok(o)
+}
+pub(super) fn detach(l:&mut Layer)->Result<()>{
+    l.metadata.remove(META);
+    if let Some(raw)=l.metadata.get(effect::OLD_ROW)&&raw.contains("\"smart\""){
+        if raw.len()>8<<20{return Err(BAD.into());}
+        let mut root:serde_json::Value=serde_json::from_str(raw).map_err(|_|BAD)?;
+        if root.as_object_mut().ok_or(BAD)?.remove("smart").is_some(){
+            l.metadata.insert(effect::OLD_ROW.into(),root.to_string().into());
+        }
+    }
+    l.metadata.remove("psd.tagged");
+    Ok(())
+}
+pub fn info(doc:&Document,id:u64)->Result<Object>{
+    let l=doc.layer(id).ok_or(MISS)?;
+    if !is_smart(l){return Err(MISS.into());}
+    if !l.metadata.contains_key(META){return Err(LEGACY.into());}
+    let item=parse(l)?;
+    let data=doc.assets.get(&item.key()).ok_or(BAD)?;
+    if data.len()>MAX_SOURCE||Format::detect(data)!=Some(item.format){return Err(BAD.into());}
+    Ok(item)
+}
+pub fn prune(d:&mut Document){
+    let mut keep=BTreeSet::new();
+    for l in &d.layers{
+        if l.metadata.contains_key(META){
+            let Ok(item)=parse(l)else{return;};
+            keep.insert(item.key());
+        }
+    }
+    d.assets.retain(|k,_|!k.starts_with(PREFIX)||keep.contains(k));
+}
+pub struct Source{
+    pub doc:Document,
+    pub name:String,
+    pub format:Format,
+    pub digest:String,
+    pub warnings:Vec<String>,
+    pub(super) bytes:Arc<[u8]>,
+    pub(super) levels:u8,
+}
+fn levels(d:&Document)->Result<u8>{
+    let mut depth=1;
+    for l in d.layers.iter().filter(|l|is_smart(l)){
+        let n=if l.metadata.contains_key(META){parse(l)?.levels}else{1};
+        depth=depth.max(n.saturating_add(1));
+    }
+    if depth>MAX_DEPTH{return Err(LEVEL.into());}
+    Ok(depth)
+}
+fn decode(data:&[u8],budget:usize,ctx:&Context)->Result<io::Imported>{
+    if data.len()<8{return Err(BAD.into());}
+    if !data.starts_with(mds::MAGIC)&&(data.starts_with(b"MDS")||data.starts_with(b"MDRAW")){
+        // The MDS 1 reader requires a seekable file. Never use a filename
+        // or relative path extracted from an imported project.
+        let mut temp=tempfile::NamedTempFile::new().map_err(|_|LEGACY)?;
+        for piece in data.chunks(256<<10){
+            ctx.checkpoint()?;
+            temp.write_all(piece).map_err(|_|LEGACY)?;
+        }
+        temp.flush().map_err(|_|LEGACY)?;
+        return io::open(temp.path(),budget,ctx);
+    }
+    io::from_bytes(data,budget,ctx)
+}
+impl Source{
+    pub fn from_document(doc:Document,name:&str,budget:usize,ctx:&Context)->Result<Self>{
+        doc.validate()?;
+        let levels=levels(&doc)?;
+        let free=budget.checked_sub(2*MIB).ok_or(LIMIT)?;
+        let bytes=mds::encode_embedded(&doc,(free/2).min(MAX_SOURCE),ctx)?;
+        let digest=hash(&bytes,ctx)?;
+        Ok(Self{doc,levels,name:title(name),format:Format::Mds,digest,bytes:bytes.into(),warnings:vec![]})
+    }
+    pub fn open(path:&Path,budget:usize,ctx:&Context)->Result<Self>{
+        ctx.checkpoint()?;
+        if !path.is_absolute(){return Err("请使用文件选择器指定原稿".into());}
+        let mut input=File::open(path).map_err(|_|"无法打开原稿，请重新定位文件")?;
+        let before=input.metadata().map_err(|_|BAD)?;
+        if !before.is_file(){return Err("请选择普通工程或图片文件".into());}
+        let mut head=[0;8];
+        input.read_exact(&mut head).map_err(|_|BAD)?;
+        let name=path.file_stem().and_then(|s|s.to_str()).map_or_else(||"智能对象".into(),title);
+        let mut s=if head==*mds::MAGIC||head.starts_with(b"MDS")||head.starts_with(b"MDRAW"){
+            // Discard obsolete append-only records and previous revisions.
+            let loaded=io::open(path,budget*2/3,ctx)?;
+            let reserve=memory(&loaded.doc);
+            let mut s=Self::from_document(loaded.doc,&name,budget.saturating_sub(reserve),ctx)?;
+            s.warnings=loaded.warnings;s
+        }else{
+            let len=usize::try_from(before.len()).map_err(|_|LIMIT)?;
+            if len>(budget/3).min(MAX_SOURCE){return Err(LIMIT.into());}
+            let mut bytes=vec![0u8;len];
+            bytes[..8].copy_from_slice(&head);
+            for part in bytes[8..].chunks_mut(256<<10){
+                ctx.checkpoint()?;
+                input.read_exact(part).map_err(|_|"原稿读取未完成")?;
+            }
+            Self::from_bytes(bytes.into(),&name,budget,ctx)?
+        };
+        let after=std::fs::metadata(path).map_err(|_|BAD)?;
+        if after.len()!=before.len()||before.modified().ok()!=after.modified().ok(){
+            return Err("读取期间源文件发生变化，请重试".into());
+        }
+        s.name=title(&s.name);
+        ctx.checkpoint()?;
+        Ok(s)
+    }
+    pub fn from_bytes(data:Arc<[u8]>,name:&str,budget:usize,ctx:&Context)->Result<Self>{
+        let format=Format::detect(&data).ok_or("请选择支持的图片或工程文件")?;
+        if data.len()>MAX_SOURCE{return Err(LIMIT.into());}
+        let free=budget.checked_sub(data.len()).ok_or(LIMIT)?;
+        let digest=hash(&data,ctx)?;
+        let loaded=decode(&data,free,ctx)?;
+        let levels=levels(&loaded.doc)?;
+        Ok(Self{doc:loaded.doc,name:title(name),format,digest,warnings:loaded.warnings,bytes:data,levels})
+    }
+    pub fn into_document(self)->Document{self.doc}
+    pub fn size(&self)->Coord{self.doc.dimensions()}
+    pub(super) fn item(&self,d:&Document,matrix:Matrix,linked:bool)->Object{
+        Object{id:unique(d),name:self.name.clone(),format:self.format,dimensions:self.size(),matrix,reset:matrix,
+            digest:self.digest.clone(),linked,levels:self.levels}
+    }
+    pub(super) fn composite(&self,budget:usize,ctx:&Context)->Result<(Tiles,usize)>{
+        let free=budget.checked_sub(memory(&self.doc).saturating_add(self.bytes.len())).ok_or(LIMIT)?;
+        if let Some(t)=io::direct(&self.doc,true){return Ok((t.clone(),free));}
+        let pixels=io::flatten(&self.doc,true,free,ctx)?;
+        let free=free.checked_sub(pixels.len()*PAGE).ok_or(LIMIT)?;
+        Ok((pixels,free))
+    }
+}
+pub fn source(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<Source>{
+    let item=info(d,id)?;
+    let data=d.assets.get(&item.key()).ok_or(BAD)?;
+    let s=Source::from_bytes(data.clone(),&item.name,budget,ctx)?;
+    if s.digest!=item.digest||s.size()!=item.dimensions||s.levels!=item.levels{return Err(BAD.into());}
+    Ok(s)
+}
+pub fn export_bytes(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<(String,Arc<[u8]>)>{
+    let item=info(d,id)?;
+    // Validate both the declared format and the complete embedded document.
+    let checked=source(d,id,budget,ctx)?;
+    Ok((item.filename(),checked.bytes))
+}

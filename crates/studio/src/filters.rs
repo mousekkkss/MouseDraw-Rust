@@ -163,6 +163,7 @@ struct Pending {
 #[derive(Default)]
 pub struct Filters{
     display:profiles::DisplayCache,
+    profiles:profiles::State,
     panel:Option<Box<Session>>,
     adjust:Option<Box<adjust::Panel>>,
     layer_job:Option<adjust::ApplyLayer>,
@@ -174,6 +175,7 @@ pub struct Filters{
 impl Filters{
     #[cfg(test)]
     pub(crate) fn preview_ready(&self)->std::result::Result<bool,String>{
+        if self.profiles.modal(){return self.profiles.ready()}
         if let Some(p)=&self.panel{
             if !p.error.is_empty(){return Err(p.error.clone())}
             return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some())
@@ -185,9 +187,10 @@ impl Filters{
         Err("未打开滤镜参数窗口".into())
     }
     pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask)}
-    pub fn modal(&self)->bool{self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
-    pub fn busy(&self)->bool{self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy())}
+    pub fn modal(&self)->bool{self.profiles.modal()||self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
+    pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy())}
     pub fn reset_graphics(&mut self){
+        self.profiles.reset_graphics();
         if let Some(p)=self.adjust.as_mut(){p.reset_graphics()}
         if let Some(p)=self.panel.as_mut(){
             p.compare=Default::default();p.invalidate();
@@ -237,6 +240,7 @@ impl Filters{
         d.message=e;
     }
     fn cancel(&mut self)->bool{
+        if self.profiles.cancel(){return true}
         if let Some(task)=self.pending.take(){task.task.cancel();return true}
         if self.layer_job.take().is_some(){return true}
         if let Some(p)=self.adjust.as_ref(){if !p.transfer.busy(){self.adjust=None}return true}
@@ -258,6 +262,7 @@ impl Filters{
             }
             78..=95|112=>self.adjust=Some(adjust::Panel::new(d,code,false)?),
             147..=150=>self.panel=Some(Box::new(Session::matte(d,code)?)),
+            395..=400=>self.profiles.command(d,code)?,
             287=>self.panel=Some(Box::new(Session::development(d)?)),
             348..=353=>{
                 let mut session=Session::new(d,Page::Browser)?;
@@ -285,7 +290,7 @@ enum Action{
     #[default] None,Cancel,Apply,ApplyTone,EditSource,Bake,UpdateSource(bool),
 }
 impl Desk{
-    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|147..=150|287|319..=321|348..=353)}
+    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|147..=150|287|319..=321|348..=353|395..=400)}
     pub fn filter_command(&mut self,code:u16)->bool{
         if !self.supports_filter_command(code)||self.gallery.open{return false}
         self.finish_ink();
@@ -297,6 +302,7 @@ impl Desk{
     pub fn filter_windows(&mut self,ctx:&Context){
         let mut f=std::mem::take(&mut self.filters);
         f.poll(self);f.poll_tone(self);
+        f.update_display(self,ctx);
         if f.panel.as_ref().is_some_and(|p|!p.origin.matches(self)&&!p.develop.transfer.busy()){
             f.panel=None;
             if let Some(pending)=f.pending.take(){pending.task.cancel()}
@@ -312,6 +318,8 @@ impl Desk{
             egui::Modal::new("applying-fx".into()).show(ctx,|ui|{
                 ui.horizontal(|ui|{ui.spinner();ui.label("正在应用滤镜");if ui.button("取消").clicked(){a=Action::Cancel}});
             });a
+        }else if f.profiles.modal(){
+            f.profiles.windows(self,ctx);Action::None
         }else if let Some(p)=f.adjust.as_mut(){
             match p.show(self,ctx){adjust::Done::Open=>Action::None,adjust::Done::Close=>Action::Cancel,adjust::Done::Apply=>Action::ApplyTone}
         }else if let Some(p)=f.panel.as_mut(){

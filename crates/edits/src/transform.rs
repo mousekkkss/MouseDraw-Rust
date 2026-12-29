@@ -11,6 +11,17 @@ mod layers;
 #[cfg(test)]mod tests;
 pub use matrix::{Matrix,convex,bilinear,add,sub,scale,mix};
 pub use layers::{Scope,Options,targets,apply,range,remap_document};
+pub(crate) fn replace_smart(doc:&mut mousedraw_canvas::Document,matrix:[f64;9],w:&mut crate::Work<'_>)->crate::Result<()>{
+    for i in 0..doc.layers.len(){
+        let l=&doc.layers[i];
+        if mousedraw_smart::is_smart(l){
+            let id=l.id;
+            let bytes=mousedraw_smart::transform_canvas(doc,id,matrix,w.remaining(),w.ctx)?;
+            w.reserve(bytes)?;
+        }
+    }
+    Ok(())
+}
 use matrix::cross;
 pub type Pt=[f64;2];
 pub type Quad=[Pt;4];

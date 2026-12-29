@@ -30,6 +30,7 @@ enum LogJob {
     Compact(Ticket<mds::Stamp>),
 }
 pub struct Writes {
+    pub embedded:bool,
     pub log_path: PathBuf,
     log_base: Option<mds::Stamp>,
     log: Option<LogJob>,
@@ -65,10 +66,12 @@ impl Writes {
             failed: None,
             summary: String::new(),
             discard: false,
+            embedded:false,
             generation_count: 0,
         }
     }
     pub fn request(&mut self, kind: Destination) {
+        if self.embedded&&matches!(kind,Destination::Library){return;}
         if matches!(kind, Destination::Library)
             && self
                 .queued
@@ -87,6 +90,7 @@ impl Writes {
         self.writing() || self.log.is_some() || (self.discard && self.log_base.is_some())
     }
     pub fn next_wake(&self, now: f64, delay: u32) -> f64 {
+        if self.embedded{return (delay as f64*0.001).clamp(0.25,2.);}
         if self.last_seen.is_none() {
             0.01
         } else if self.failed.is_some() {
@@ -398,6 +402,7 @@ impl Project {
         }
         if self.io.active.is_none() && !self.io.discard {
             let due = dirty
+                && !self.io.embedded
                 && enabled
                 && self.io.failed.is_none()
                 && (now - self.io.first >= 9.

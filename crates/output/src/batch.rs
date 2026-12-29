@@ -28,6 +28,8 @@ pub struct Batch{
     pub axes:Vec<Axis>,
     pub layers:Vec<LayerId>,
     pub compositions:Vec<Composition>,
+    /// Explicit canvas regions, in the same coordinate system as Settings::area.
+    pub regions:Vec<(String,[i32;4])>,
     pub exclude:Vec<LayerId>,
     pub settings:Settings,
     pub formats:Vec<Format>,
@@ -39,7 +41,7 @@ pub struct Batch{
 }
 impl Default for Batch{
     fn default()->Self{Self{
-        mode:Mode::Current,axes:vec![],layers:vec![],compositions:vec![],exclude:vec![],
+        mode:Mode::Current,axes:vec![],layers:vec![],compositions:vec![],regions:vec![],exclude:vec![],
         settings:Settings::default(),formats:vec![Format::Png],sizes:vec![Size::Percent(100.)],
         fit:Fit::Contain,prefix:"作品".into(),suffixes:vec![],
     }}
@@ -104,6 +106,13 @@ impl Plan{
             }
         }
         let mut count=1usize;
+        if !batch.regions.is_empty(){
+            if batch.mode!=Mode::Current||batch.formats.iter().any(|f|f.layered())||batch.regions.len()>20000
+                ||batch.regions.iter().any(|(name,[_,_,w,h])|name.len()>1024||!(1..=65536).contains(w)||!(1..=65536).contains(h)){
+                return Err("请检查导出区域尺寸并选择平面格式".into());
+            }
+            count=batch.regions.len();
+        }
         match batch.mode{
             Mode::Current=>{},
             Mode::Compositions=>{
@@ -157,6 +166,10 @@ impl Plan{
         s.format=b.formats[fi];
         let mut d=doc.clone();
         let mut variant=String::from("成图");
+        if let Some((name,area))=b.regions.get(vi){
+            variant=name.clone();
+            s.area=Some(*area);
+        }
         match b.mode{
             Mode::Current=>{},
             Mode::Layers=>{

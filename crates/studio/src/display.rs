@@ -140,7 +140,12 @@ impl Projection {
             return true;
         }
         self.tick += 1;
-        let level = view_lod(view.zoom * ui.ctx().pixels_per_point());
+        // Image-size editing can stretch the page without touching the
+        // source. Resolve visibility and tile positions in inverse spaces.
+        let ratio=view.size/vec2(doc.width as f32,doc.height as f32);
+        let to_source=|p| (view.document(p).to_vec2()/ratio).to_pos2();
+        let to_view=|p:Pos2| (p.to_vec2()*ratio).to_pos2();
+        let level = view_lod(view.zoom * ui.ctx().pixels_per_point()*ratio.x.max(ratio.y));
         let n = (EDGE >> level) as f32;
         let visible = Rect::from_points(
             &[
@@ -149,7 +154,7 @@ impl Projection {
                 view.rect.right_top(),
                 view.rect.right_bottom(),
             ]
-            .map(|p| view.document(p)),
+            .map(to_source),
         );
         let tile_at = |p: Pos2| [p.x as u32 / EDGE, p.y as u32 / EDGE];
         let mut keys: Vec<_> = doc
@@ -158,10 +163,10 @@ impl Projection {
             .collect();
         keys.retain(|&[x, y]| {
             let a = pos2((x * EDGE) as f32, (y * EDGE) as f32);
-            let corners = view.corners(a, a + Vec2::splat(EDGE as f32));
+            let corners = view.corners(to_view(a), to_view(a + Vec2::splat(EDGE as f32)));
             view.rect.intersects(Rect::from_points(&corners))
         });
-        let tip = view.document(focus.unwrap_or_else(|| view.rect.center()));
+        let tip = to_source(focus.unwrap_or_else(|| view.rect.center()));
         keys.sort_unstable_by_key(|&[x, y]| {
             let mid = pos2(
                 ((x * EDGE) + EDGE / 2) as f32,
@@ -174,7 +179,7 @@ impl Projection {
             let [x, y] = key;
             let [w, h] = doc.tile_size(key);
             let origin = pos2((x * EDGE) as f32, (y * EDGE) as f32);
-            let points = view.corners(origin, origin + vec2(w as f32, h as f32));
+            let points = view.corners(to_view(origin), to_view(origin + vec2(w as f32, h as f32)));
             let image = self.ensure(ui.ctx(), doc, key, level);
             mesh.texture_id = image.id();
             let s = 1. / (n + 2.);
@@ -251,6 +256,7 @@ impl Desk {
         self.fit_around_controls(bounds);
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
+        if self.geometry.page_open(){return;}
         let budget = if self.gpu_enabled && self.resources.limits.accelerated {
             self.resources.active_budget(self.low_memory())
         } else {
