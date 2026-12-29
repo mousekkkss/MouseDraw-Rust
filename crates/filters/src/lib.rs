@@ -4,6 +4,7 @@
 mod catalog;
 mod gallery;
 pub mod icc;
+pub mod retouch;
 mod develop;
 mod study;
 pub use study::{Analysis,DevelopStudy};

@@ -116,6 +116,11 @@ impl Desk{
         let t=Spec::at(Point::new(at[0],at[1]),self.editor.doc().width,self.color,self.background);
         self.typography.dialog=Some(Dialog::new(self,None,t));
     }
+    pub(crate) fn measure_label(&self,spec:Spec)
+        ->impl FnOnce(&mut Document,usize,&Work)->Result<Metrics>+Send+'static+use<>{
+        let fonts=self.typography.library.bundle(self,&spec);
+        move|doc,cap,ctx|fonts.use_faces(cap,ctx,|faces,budget|text::apply(doc,None,&spec,faces,budget,ctx))
+    }
     pub(crate) fn edit_text(&mut self,id:u64){
         if !self.begin_type(){return;}
         let Some(layer)=self.editor.doc().layer(id).filter(|l|is_text(l)).cloned()else{

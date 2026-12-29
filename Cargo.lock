@@ -1888,6 +1888,7 @@ dependencies = [
  "image",
  "image-webp",
  "mousedraw-canvas",
+ "mousedraw-filters",
  "mousedraw-interchange",
  "mousedraw-psd",
  "mousedraw-workset",

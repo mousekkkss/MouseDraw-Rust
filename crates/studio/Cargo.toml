@@ -11,6 +11,7 @@ mousedraw-edits = { path = "../edits" }
 mousedraw-typography = { path = "../typography" }
 mousedraw-paths = { path = "../paths" }
 mousedraw-guides = { path = "../guides" }
+mousedraw-measure = { path = "../measure" }
 mousedraw-smart = { path = "../smart" }
 mousedraw-filters = { path = "../filters" }
 mousedraw-tone = { path = "../tone" }

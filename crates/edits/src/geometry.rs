@@ -194,6 +194,7 @@ impl Layout{
         let [a,b,c,d,tx,ty]=self.matrix().map(f64::from);
         mousedraw_paths::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         mousedraw_guides::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
+        mousedraw_measure::transform(&mut next,self.source,self.size,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         for layer in &mut next.layers{
             mousedraw_typography::transform(layer,self.matrix())?;
             if !mousedraw_smart::is_smart(layer){layer.pixels=self.tiles(&layer.pixels,CLEAR,w)?;}

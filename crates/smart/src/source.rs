@@ -165,13 +165,13 @@ impl Source{
         if !path.is_absolute(){return Err("请使用文件选择器指定原稿".into());}
         let mut input=File::open(path).map_err(|_|"无法打开原稿，请重新定位文件")?;
         let before=input.metadata().map_err(|_|BAD)?;
-        if !before.is_file(){return Err("请选择普通工程或图片文件".into());}
+        if !before.is_file()||before.len()<8{return Err("请选择普通工程或图片文件".into());}
         let mut head=[0;8];
         input.read_exact(&mut head).map_err(|_|BAD)?;
         let name=path.file_stem().and_then(|s|s.to_str()).map_or_else(||"智能对象".into(),title);
         let mut s=if head==*mds::MAGIC||head.starts_with(b"MDS")||head.starts_with(b"MDRAW"){
             // Discard obsolete append-only records and previous revisions.
-            let loaded=io::open(path,budget*2/3,ctx)?;
+            let loaded=io::open(path,budget-budget/3,ctx)?;
             let reserve=memory(&loaded.doc);
             let mut s=Self::from_document(loaded.doc,&name,budget.saturating_sub(reserve),ctx)?;
             s.warnings=loaded.warnings;s

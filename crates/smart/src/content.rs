@@ -125,6 +125,10 @@ fn remap(d:&mut Document,id:u64,op:Option<Matrix>,canvas:bool,budget:usize,ctx:&
     let mut next=d.clone();upgrade(&mut next,id,budget,ctx)?;
     let mut item=info(&next,id)?;
     if let Some(after)=op{
+        // Check the incoming document-space map independently from the
+        // resulting source map. A translated object can lie entirely beyond
+        // a pole which still cuts through the destination canvas.
+        after.check(d.dimensions())?;
         item.matrix=item.matrix.then(after);
         if canvas{item.reset=item.reset.then(after);}
     }else{item.matrix=item.reset;}

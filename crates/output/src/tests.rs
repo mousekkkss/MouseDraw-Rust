@@ -168,3 +168,18 @@ fn slice_variants_keep_independent_areas_and_disambiguate_duplicate_names(){
     assert_eq!(names.len(),3);
     assert!(Plan::new(&doc,Batch{regions,formats:vec![Format::Psd],..Default::default()}).is_err());
 }
+
+#[test]
+fn embedded_default_srgb_has_a_strictly_aligned_icc_directory(){
+    use mousedraw_filters::icc::{Kind,Profile};
+    let d=example();
+    let s=Settings{embed:true,convert_srgb:true,..Default::default()};
+    let raw=render::profile(&d,&s).unwrap();
+    let read=|i:usize|u32::from_be_bytes(raw[i..i+4].try_into().unwrap()) as usize;
+    assert_eq!(read(0),raw.len());
+    assert!((1..=1024).contains(&read(128)));
+    for n in 0..read(128){assert_eq!(read(136+12*n)%4,0);}
+    let decoded=Profile::import(raw.into(),"sRGB").unwrap();
+    assert!(!decoded.kind.print());
+    assert!(!Profile::builtin(Kind::Srgb).bytes().unwrap().is_empty());
+}

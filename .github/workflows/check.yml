@@ -87,7 +87,7 @@ jobs:
         if: steps.scope.outputs.platform == 'true'
         env:
           PACKAGES: ${{ steps.scope.outputs.packages }}
-        run: cargo test --locked $PACKAGES
+        run: cargo test --locked --no-fail-fast $PACKAGES
       - name: Report lints
         if: steps.scope.outputs.ink == 'true' || steps.scope.outputs.platform == 'true'
         run: cargo clippy --locked --workspace --all-targets

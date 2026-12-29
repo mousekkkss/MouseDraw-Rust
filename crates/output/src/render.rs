@@ -136,7 +136,8 @@ pub(super) fn profile(doc:&Document,s:&Settings)->Result<Vec<u8>>{
         if raw.len()>8<<20{return Err("RGB 配置超过 8 MiB".into());}
         return Ok(raw.to_vec());
     }
-    ColorProfile::new_srgb().encode().map_err(err)
+    use mousedraw_filters::icc::{Kind,Profile};
+    Ok(Profile::builtin(Kind::Srgb).bytes()?.to_vec())
 }
 type Linear=[f64;4];
 fn horizontal(row:&[Color],axis:&Axis,out:&mut [Linear]){

@@ -65,6 +65,8 @@ fn projection_always_reads_the_source_and_supports_projective_reset(){
     let before=info(&d,id).unwrap();let p=d.active_layer().pixels.clone();
     assert!(transform(&mut d,id,[0.;9],CAP,&ctx).is_err());
     assert!(transform(&mut d,id,[1.,0.,0.,0.,1.,0.,-0.5,0.,1.],CAP,&ctx).is_err());
+    // This pole misses the 156px canvas but bisects the translated source.
+    assert!(transform(&mut d,id,[1.,0.,0.,0.,1.,0.,-1./158.,0.,1.],CAP,&ctx).is_err());
     assert!(transform(&mut d,id,translate(1.,0.),2,&ctx).is_err());
     assert_eq!(before,info(&d,id).unwrap());assert!(p.same(&d.active_layer().pixels));
 }

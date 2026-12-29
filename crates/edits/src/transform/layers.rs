@@ -220,6 +220,7 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     let mut next=doc.clone();
     mousedraw_paths::transform(&mut next,None,|p|field.map_point(p))?;
     mousedraw_guides::transform(&mut next,None,|p|field.map_point(p))?;
+    mousedraw_measure::transform(&mut next,src,size,|p|field.map_point(p))?;
     for l in &mut next.layers{
         text(l,field)?;
         if !mousedraw_smart::is_smart(l){apply_plane(&mut l.pixels,src,size,CLEAR,doc.depth,field,k,w)?;}

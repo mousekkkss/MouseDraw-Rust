@@ -1,0 +1,13 @@
+[package]
+name = "mousedraw-measure"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-paths = { path = "../paths" }
+mousedraw-workset = { path = "../workset" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["raw_value"] }
+zip = { version = "2.6", default-features = false }

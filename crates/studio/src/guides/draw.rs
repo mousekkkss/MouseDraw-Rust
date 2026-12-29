@@ -164,9 +164,12 @@ pub(super) fn badge(p:&Painter,at:Pos2,label:&str,c:C){
 }
 fn hints(p:&Painter,v:&View,hit:&Hit,c:C){
     let stroke=Stroke::new(1.3,c);
-    if let Some(pair)=hit.diagonal{p.line_segment(pair.map(|q|screen(v,q)),stroke);}
+    if let Some([a,b])=hit.diagonal&&let Some(pair)=core::clip(a,b-a,visible(v)){
+        p.line_segment(pair.map(|q|screen(v,q)),stroke);
+    }
     for h in hit.rails.iter().flatten(){
-        let path=[h.lo,h.hi].map(|u|screen(v,h.axis.vector()*h.at+h.axis.other().vector()*u));
+        let margin=(20.*pixel(v)-(h.hi-h.lo)*0.5).max(0.);
+        let path=[h.lo-margin,h.hi+margin].map(|u|screen(v,h.axis.vector()*h.at+h.axis.other().vector()*u));
         p.line_segment(path,stroke);
         let label=if let Some(n)=h.measure{format!("{}  {} px",h.kind.title(),number(n))}else{h.kind.title().into()};
         badge(p,path[0].lerp(path[1],0.5),&label,C::WHITE);
