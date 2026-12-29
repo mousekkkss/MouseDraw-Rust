@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mousedraw_studio::{App, Event, Phase, Pointer, Request, Source};
+use mousedraw_studio::{App, Event, Phase, Pointer, Request, Source, WindowOp};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 use rfd::FileDialog;
 use winit::{
@@ -15,12 +15,34 @@ use winit::{
     event::{MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop},
     monitor::MonitorHandle,
-    window::{Window, WindowId},
+    window::{Window, WindowId, CursorIcon, Fullscreen},
 };
 
 use crate::{keys, metrics, native, wake::Wake};
 
 struct WorkReady;
+
+fn frame_status(w:&Window)->Event {
+    Event::WindowState {custom:!w.is_decorated(), maximized:w.is_maximized(), fullscreen:w.fullscreen().is_some()}
+}
+fn cursor(w:&Window,icon:egui::CursorIcon) {
+    use egui::CursorIcon as E;
+    w.set_cursor_visible(icon!=E::None);
+    let native=match icon {
+        E::None=>return,
+        E::Text=>CursorIcon::Text, E::VerticalText=>CursorIcon::VerticalText,
+        E::PointingHand=>CursorIcon::Pointer, E::Crosshair=>CursorIcon::Crosshair,
+        E::ResizeHorizontal | E::ResizeEast | E::ResizeWest | E::ResizeColumn=>CursorIcon::EwResize,
+        E::ResizeVertical | E::ResizeNorth | E::ResizeSouth | E::ResizeRow=>CursorIcon::NsResize,
+        E::ResizeNeSw | E::ResizeNorthEast | E::ResizeSouthWest=>CursorIcon::NeswResize,
+        E::ResizeNwSe | E::ResizeNorthWest | E::ResizeSouthEast=>CursorIcon::NwseResize,
+        E::Grab=>CursorIcon::Grab,E::Grabbing=>CursorIcon::Grabbing,
+        E::Move=>CursorIcon::Move,E::ZoomIn=>CursorIcon::ZoomIn,E::ZoomOut=>CursorIcon::ZoomOut,
+        E::Wait=>CursorIcon::Wait,E::Progress=>CursorIcon::Progress,E::NotAllowed=>CursorIcon::NotAllowed,
+        _=>CursorIcon::Default,
+    };
+    w.set_cursor(native);
+}
 
 fn system_font() -> Option<Vec<u8>> {
     let fonts = PathBuf::from(env::var_os("SystemRoot")?).join("Fonts");
@@ -143,6 +165,7 @@ impl Desk {
         let attrs = Window::default_attributes()
             .with_title(concat!("MouseDraw  ", env!("CARGO_PKG_VERSION")))
             .with_visible(false)
+            .with_decorations(false)
             .with_maximized(true)
             .with_inner_size(LogicalSize::new(1280, 820))
             .with_min_inner_size(LogicalSize::new(480, 320));
@@ -153,10 +176,12 @@ impl Desk {
             self.native_input = native::install(handle.hwnd.get() as *mut _);
         }
         if !self.native_input {
+            window.set_decorations(true);
             self.app.event(Event::Status(
                 "Windows Ink 初始化失败，正在使用标准输入".into(),
             ));
         }
+        self.app.event(frame_status(&window));
         self.window = Some(window);
         self.connect()?;
         self.refresh(true);
@@ -324,6 +349,20 @@ impl Desk {
         let mut changed = false;
         for request in self.app.take_requests() {
             match request {
+                Request::Window(op) => {
+                    match op {
+                        WindowOp::Cursor(icon)=>{cursor(window,icon);continue;}
+                        WindowOp::StartDrag=>{let _=window.drag_window();}
+                        WindowOp::Minimize=>window.set_minimized(true),
+                        WindowOp::ToggleMaximize=>window.set_maximized(!window.is_maximized()),
+                        WindowOp::ToggleFullscreen=>{
+                            let next=window.fullscreen().is_none().then(||Fullscreen::Borderless(window.current_monitor()));
+                            native::allow_resize(next.is_none());
+                            window.set_fullscreen(next);
+                        }
+                    }
+                    self.app.event(frame_status(window));
+                }
                 Request::PickDirectory { title } => {
                     let path = FileDialog::new()
                         .set_parent(window)
@@ -337,10 +376,11 @@ impl Desk {
                         .set_parent(window)
                         .set_title("打开工程或导入")
                         .add_filter(
-                            "工程、图像和笔刷",
+                            "工程、图像、素材和笔刷",
                             &[
                                 "mds", "mdraw", "png", "jpg", "jpeg", "webp", "prbr", "przp",
                                 "abr", "mdbrush", "json", "zip", "sut", "sutg", "tool", "psd",
+                                "mdmaterial", "mdmaterials", "mdcollection", "gif", "bmp", "tif", "tiff", "ora", "svg",
                             ],
                         )
                         .add_filter("所有文件", &["*"])
@@ -472,7 +512,7 @@ impl ApplicationHandler<WorkReady> for Desk {
         }
         self.drain(matches!(event, WindowEvent::RedrawRequested));
         match event {
-            WindowEvent::CloseRequested => self.app.event(Event::Back),
+            WindowEvent::CloseRequested => self.app.event(Event::Close),
             WindowEvent::Destroyed => {
                 self.disconnect();
                 event_loop.exit();
@@ -498,6 +538,7 @@ impl ApplicationHandler<WorkReady> for Desk {
             WindowEvent::Occluded(value) => self.visibility(!value),
             WindowEvent::Moved(_) => self.refresh(false),
             WindowEvent::Resized(size) => {
+                if let Some(window)=&self.window{self.app.event(frame_status(window));}
                 self.visibility(size.width != 0 && size.height != 0);
                 if self.visible
                     && self.attached

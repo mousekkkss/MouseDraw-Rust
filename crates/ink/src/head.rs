@@ -1,4 +1,5 @@
 use crate::dynamics::Mark;
+use crate::symmetry::Arm;
 use crate::texture::{Address, View};
 use crate::{Brush, Dab, Texture, TipShape};
 
@@ -13,19 +14,20 @@ pub(crate) struct Head<'a> {
 }
 
 impl<'a> Head<'a> {
-    pub fn new(brush: &'a Brush, mark: Mark, reference: bool) -> Self {
+    pub fn new(brush: &'a Brush, mark: Mark, reference: bool, arm: Arm, size: [u32;2]) -> Self {
         let dab = mark.dab;
-        let primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index));
+        let primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index), arm, size);
         let secondary = brush
             .dual
             .as_ref()
             .filter(|v| v.strength > 0.0)
             .map(|dual| {
-                let (s, c) = dab.angle.sin_cos();
+                let (s, c) = arm.basis(dab.angle);
+                let offset_x = if arm.reflected() { -dual.offset_x } else { dual.offset_x };
                 let width = dab.radius * 2.0;
                 let second = Dab {
-                    x: dab.x + width * (dual.offset_x * c - dual.offset_y * s),
-                    y: dab.y + width * (dual.offset_x * s + dual.offset_y * c),
+                    x: dab.x + width * (offset_x * c - dual.offset_y * s),
+                    y: dab.y + width * (offset_x * s + dual.offset_y * c),
                     radius: dab.radius * dual.scale,
                     ratio: dual.ratio,
                     angle: dab.angle + dual.angle,
@@ -33,7 +35,7 @@ impl<'a> Head<'a> {
                     ..dab
                 };
                 (
-                    Footprint::new(second, dual.shape, dual.tip.as_ref()),
+                    Footprint::new(second, dual.shape, dual.tip.as_ref(), arm, size),
                     dual.strength,
                     dual.mode,
                 )
@@ -77,13 +79,34 @@ impl<'a> Head<'a> {
             && view.colored()
         {
             let (dx, dy) = (x - p.x, y - p.y);
-            let u = (dx * p.cos + dy * p.sin) * p.inv_x;
+            let u = p.orient_u((dx * p.cos + dy * p.sin) * p.inv_x);
             let v = (dy * p.cos - dx * p.sin) * p.inv_y;
             if let Some([r, g, b]) = view.color((u + 1.) * 0.5, (v + 1.) * 0.5) {
                 return [r, g, b, ink[3]];
             }
         }
         ink
+    }
+
+    /// Foreground color already includes the dynamics of this impression.
+    /// Only a colored image tip can contribute different colors on the axis.
+    /// Average exact ties so a mirrored image cannot win by draw order.
+    pub fn shared_source(&self,others:&[Self],x:f32,y:f32,peak:f32,ink:crate::Color)->crate::Color {
+        if !self.primary.tip.is_some_and(|v|v.colored()){return ink;}
+        let mut sum=[0u32;3];
+        let mut count=0;
+        for variant in std::iter::once(self).chain(others){
+            if variant.coverage(x,y)==peak{
+                let color=variant.source(x,y,ink);
+                for i in 0..3{sum[i]+=u32::from(color[i]);}
+                count+=1;
+            }
+        }
+        let mut color=ink;
+        if count>0{
+            for i in 0..3{color[i]=((sum[i]+count/2)/count) as u16;}
+        }
+        color
     }
 
     /// Specialize only exactly axis-aligned circles. Even a mathematically
@@ -98,7 +121,7 @@ impl<'a> Head<'a> {
             || p.tip.is_some()
             || p.shape != TipShape::Round
             || p.inv_x != p.inv_y
-            || p.cos != 1.0
+            || p.cos.abs() != 1.0
             || p.sin != 0.0
             || p.x.abs() > 1.0e6
             || p.y.abs() > 1.0e6
@@ -323,6 +346,7 @@ impl CircleRow<'_> {
 }
 
 struct Footprint<'a> {
+    reflected: bool,
     shape: TipShape,
     tip: Option<View<'a>>,
     x: f32,
@@ -338,7 +362,7 @@ struct Footprint<'a> {
 }
 
 impl<'a> Footprint<'a> {
-    fn new(dab: Dab, shape: TipShape, tip: Option<&'a Texture>) -> Self {
+    fn new(dab: Dab, shape: TipShape, tip: Option<&'a Texture>, arm: Arm, size:[u32;2]) -> Self {
         let mut a = dab.radius;
         let mut b = dab.radius * dab.ratio;
         let mut shape = shape;
@@ -346,10 +370,10 @@ impl<'a> Footprint<'a> {
         let (sin, cos) = if shape == TipShape::Pixel && tip.is_none() {
             a = (2.0 * a).round().max(1.0) * 0.5;
             b = (2.0 * b).round().max(1.0) * 0.5;
-            center = [(center[0] - a).round() + a, (center[1] - b).round() + b];
+            center = arm.pixel_center(center,[a,b],size);
             (0.0, 1.0)
         } else {
-            dab.angle.sin_cos()
+            arm.basis(dab.angle)
         };
         let view = tip.map(|t| {
             let span = t.width().max(t.height()) as f32;
@@ -362,6 +386,7 @@ impl<'a> Footprint<'a> {
         let ry = b.max(0.5);
         let fringe = 0.5 / rx.min(ry);
         Self {
+            reflected: arm.reflected(),
             shape,
             tip: view,
             x: center[0],
@@ -375,6 +400,11 @@ impl<'a> Footprint<'a> {
             outer_sq: (1.0 + fringe).powi(2),
             area: (a / rx) * (b / ry),
         }
+    }
+
+    #[inline]
+    fn orient_u(&self,u:f32)->f32 {
+        if self.reflected {-u} else {u}
     }
 
     #[inline]
@@ -423,7 +453,7 @@ impl<'a> Footprint<'a> {
         let base = self.area * ((end - d) / (end - start)).clamp(0.0, 1.0);
         match self.tip {
             Some(view) if base > 0.0 => {
-                base * view.sample(0.5 * (u + 1.0), 0.5 * (v + 1.0), Address::Clamp)
+                base * view.sample(0.5 * (self.orient_u(u) + 1.0), 0.5 * (v + 1.0), Address::Clamp)
             }
             _ => base,
         }

@@ -20,6 +20,15 @@ pub(crate) struct Chrome {
 }
 
 impl Chrome {
+    pub fn from_visuals(v:&egui::Visuals)->Self {
+        let mut c=Self::new(v.dark_mode);
+        if v.dark_mode && v.panel_fill==C::from_rgb(62,63,66) {
+            let gray=|n:u8|C::from_rgb(n,n+1,n+4);
+            c.sheet=gray(69);c.mist=gray(60);c.edge=gray(90);c.field=gray(46);
+            c.hover=gray(85);c.selected=gray(92);c.grip=gray(104);c.pink=C::from_rgb(95,52,64);
+        }
+        c
+    }
     pub fn new(dark: bool) -> Self {
         let rgb = C::from_rgb;
         if dark {

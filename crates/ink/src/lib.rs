@@ -34,6 +34,7 @@ mod motion;
 mod path;
 mod raster;
 mod sequence;
+mod symmetry;
 #[cfg(test)]
 mod tests;
 mod texture;
@@ -43,6 +44,7 @@ pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
 pub use sequence::{SequenceMode, TipSequence};
+pub use symmetry::Symmetry;
 use serde::{Deserialize, Serialize};
 pub use texture::Texture;
 
@@ -325,6 +327,10 @@ pub struct Brush {
     pub document_per_pixel: f32,
     pub adaptive_stabilization: bool,
     pub paint_mode: PaintMode,
+    /// Document-space symmetry captured at pointer-down. UI layouts and
+    /// view mirroring never change this transform during a stroke.
+    #[serde(default)]
+    pub symmetry: Symmetry,
 }
 
 impl Default for Brush {
@@ -418,6 +424,7 @@ impl Default for Brush {
             document_per_pixel: 1.0,
             adaptive_stabilization: true,
             paint_mode: PaintMode::default(),
+            symmetry: Symmetry::None,
         }
     }
 }
@@ -534,6 +541,7 @@ impl Brush {
     }
 
     pub fn normalized(mut self) -> Self {
+        self.symmetry = self.symmetry.normalized();
         self.size = finite(self.size, 12.0).clamp(0.0625, 4096.0);
         self.opacity = finite(self.opacity, 1.0).clamp(0.0, 1.0);
         self.flow = finite(self.flow, 1.0).clamp(0.0, 1.0);

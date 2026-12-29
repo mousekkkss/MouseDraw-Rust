@@ -2,6 +2,7 @@ use crate::dynamics::{Mark, Signals, Streams};
 use crate::liquid::Liquid;
 use crate::motion::Motion;
 use crate::raster::Raster;
+use crate::symmetry::Plan;
 use crate::{Brush, Color, Dab, InkPoint, Surface, Tool, finite};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -65,6 +66,7 @@ struct Checkpoint {
 /// For cancellation the document discards the in-progress transaction.
 pub struct Stroke {
     brush: Brush,
+    symmetry:Plan,
     tool: Tool,
     color: Color,
     seed: u64,
@@ -78,6 +80,7 @@ pub struct Stroke {
 impl Stroke {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {
         Self {
+            symmetry:Plan::new(brush.symmetry),
             brush: brush.normalized(),
             tool,
             color,
@@ -113,6 +116,8 @@ impl Stroke {
     /// Append into reusable storage for a batch of historical samples. The
     /// authoritative output is always the surface. Returned impressions are
     /// hints for the preview and may be revised by final-length processing.
+    /// They describe the primary trajectory only. Mirrored and rotated arms
+    /// are independent contours on the authoritative surface.
     pub fn push_into(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
         let Some(point) = point.checked() else {
             return;
@@ -272,6 +277,7 @@ impl Stroke {
     fn walk(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>, cap: bool) {
         let raster = &mut self.raster;
         let brush = &self.brush;
+        let symmetry=&self.symmetry;
         let tool = self.tool;
         let mut walk = Walker {
             cursor: &mut self.cursor,
@@ -290,7 +296,9 @@ impl Stroke {
                     );
                     mark.dab.opacity = brush.opacity * mark.dab.flow;
                 }
-                raster.draw(surface, tool, brush, mark, prior);
+                symmetry.visit(brush,tool,surface.size(),mark,prior,|projection|{
+                    raster.draw(surface,tool,brush,projection);
+                });
                 out.push(mark.dab);
             },
         };
@@ -304,7 +312,7 @@ impl Stroke {
 
 /// Incremental geometry-only front end for GPU preview. It never reads a
 /// surface, rasterizes, decodes a tip, or retains a list of points. Wet
-/// pigment and final-length effects are resolved by the authoritative pen.
+/// pigment, symmetry and final-length effects are resolved by the authoritative pen.
 pub struct PreviewSampler {
     brush: Brush,
     tool: Tool,
@@ -502,7 +510,12 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             // A malformed out-of-window jump must not generate millions of
             // invisible marks. Padding includes scatter and tilt projection.
             if length > w as f64 + h as f64 + self.brush.size as f64 + 4.0 {
-                let pad = self.brush.size as f64 * (self.brush.scatter as f64 + 1.75) * 2.35 + 3.0;
+                let mut pad = self.brush.size as f64 * (self.brush.scatter as f64 + 1.75) * 2.35 + 3.0;
+                if matches!(self.brush.symmetry,crate::Symmetry::Radial(_)){
+                    // A source outside a narrow canvas can rotate into it.
+                    // Clip to a box enclosing the full circumscribed circle.
+                    pad+=0.5*((w as f64).hypot(h as f64)-w.min(h) as f64);
+                }
                 for (pos, dir, size) in [(start.x, dx, w), (start.y, dy, h)] {
                     if dir == 0.0 {
                         if (pos as f64) < -pad || pos as f64 > size as f64 + pad {

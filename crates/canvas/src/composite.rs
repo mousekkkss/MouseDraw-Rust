@@ -134,6 +134,18 @@ pub fn sample(doc: &Document, x: u32, y: u32, with_paper: bool) -> Color {
     .visit(&mut out, with_paper);
     out[0]
 }
+/// Composite just the requested row. Out-of-bounds pixels stay transparent.
+pub fn sample_span(doc:&Document, mut x:u32, y:u32, with_paper:bool, mut out:&mut [Color]){
+    out.fill(CLEAR);
+    if y>=doc.height {return;}
+    while x<doc.width && !out.is_empty(){
+        let n=out.len().min((doc.width-x).min(EDGE-x%EDGE) as usize);
+        let (here,tail)=out.split_at_mut(n);
+        Region{doc,key:tiles::coord(x,y),start:tiles::offset(x,y)}.visit(here,with_paper);
+        x+=n as u32;
+        out=tail;
+    }
+}
 pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> {
     let mut out = vec![CLEAR; PIXELS];
     let [w, h] = doc.tile_size(key);

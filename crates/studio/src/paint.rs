@@ -30,6 +30,7 @@ impl DisplayInk {
         // A partially covered dab belongs to exactly one document projection.
         // Never redraw a second tip over its actual, partially transparent cap.
         let preview = (spec.tool != Tool::Brush || opaque)
+            && brush.symmetry==mousedraw_ink::Symmetry::None
             && !doc.edit_mask
             && doc.selection.is_none()
             && layer.parent.is_none()

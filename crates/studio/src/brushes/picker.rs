@@ -425,6 +425,7 @@ impl Desk {
                 .vscroll(true)
                 .max_height((area.height() - 72.).max(160.))
                 .show(ctx, |ui| {
+                    self.outline_setting(ui);
                     editor::pen(
                         ui,
                         &mut self.controls,

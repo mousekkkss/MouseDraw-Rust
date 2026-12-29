@@ -3,7 +3,7 @@ use egui::{Align2, Color32 as C, FontId, Rect, Response, Sense, Shape, Stroke, U
 use lucide_icons::Icon;
 
 pub fn color(ui: &Ui) -> Chrome {
-    Chrome::new(ui.visuals().dark_mode)
+    Chrome::from_visuals(ui.visuals())
 }
 pub fn icon(ui: &mut Ui, symbol: Icon, hint: &str, active: bool, side: f32) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(side, side), Sense::click());

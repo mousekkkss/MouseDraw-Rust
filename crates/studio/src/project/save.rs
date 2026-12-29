@@ -430,6 +430,7 @@ impl Desk {
             p.stats.record(elapsed);
         }
         if feedback.changed {
+            if let Some(path)=&p.current.path{self.gallery.recent(path.clone());}
             p.latest = p.current.io.summary.clone();
             if p.history_open {
                 p.history_open = false;
@@ -437,6 +438,7 @@ impl Desk {
         }
         for tab in &mut p.tabs {
             if let Some(m) = tab.process(pool, self.now, p.delay_ms, enabled) {
+                if m.changed {self.gallery.refresh();}
                 if let Some(s) = m.alert {
                     self.message = s;
                 }

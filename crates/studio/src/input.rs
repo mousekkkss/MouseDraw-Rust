@@ -4,10 +4,12 @@ use crate::{
     desk::{Desk, slot},
 };
 use egui::{Key, Order, PointerButton, Pos2, pos2, vec2};
-use mousedraw_canvas::{InkPoint, StrokeSpec, Tool, rgba8, sample};
+use mousedraw_canvas::{InkPoint, StrokeSpec, Tool};
 
 #[derive(Default)]
 pub struct Input {
+    pub swatch:Option<crate::shell::pickup::Capture>,
+    pub hovering_pen:bool,
     pub hover: Option<Pos2>,
     pub last_pressure: f32,
     pub contact: Option<(Source, u64)>,
@@ -48,170 +50,47 @@ fn ui_button(p: Pointer) -> PointerButton {
 }
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
-        !self.close
-            && !self.lan.open
-            && !self.projects.modal()
-            && !self.catalogue.studio
+        !self.close && !self.lan.open && !self.gallery.open && !self.shell.settings
+            && self.shell.action_dialog.is_none()
+            && !self.shortcuts.modal() && !self.materials.modal()
+            && !self.projects.modal() && !self.catalogue.studio && !self.catalogue.pen_open
             && self.view.rect.contains(p)
-            && self
-                .context
-                .layer_id_at(p)
-                .is_none_or(|l| l.order <= Order::Background)
+            && self.context.layer_id_at(p).is_none_or(|l| l.order <= Order::Background)
     }
-    pub fn shortcut(&mut self, ev: &egui::Event) -> bool {
-        let egui::Event::Key {
-            key,
-            pressed,
-            modifiers,
-            repeat,
-            ..
-        } = ev
-        else {
-            return false;
-        };
-        if *key == Key::Space && !*pressed {
-            self.input.space = false;
+    pub fn shortcut(&mut self,ev:&egui::Event)->bool{
+        let egui::Event::Key{key,pressed:true,modifiers,repeat,..}=ev else{return false;};
+        if self.context.wants_keyboard_input(){return false;}
+        if *key==Key::Escape && !*repeat{
+            if self.cancel_swatch() || self.shortcut_back(){return true;}
+            if self.lan.open{self.lan.hide();}
+            else if self.projects.new_dialog.take().is_some() || self.close{self.cancel_close();}
+            else if self.catalogue.pen_open{self.catalogue.pen_open=false;}
+            else if self.catalogue.studio{return false;}
+            else if self.brush_open{self.brush_open=false;}
+            else if self.shell.dismiss() || self.materials.back() || self.gallery_back(){self.context.request_repaint();}
+            else if self.input.contact.is_some(){
+                self.paint.cancel(&mut self.editor);self.timing.cancel();self.input=Input::default();
+            }else if self.focus{self.focus=false;}
+            else if self.shell.fullscreen{self.fullscreen();}
+            else{return false;}
+            return true;
         }
-        if self.lan.open {
-            if *pressed && *key == Key::Escape {
-                self.lan.hide();
+        if self.close || self.lan.open || self.shell.settings || self.materials.modal()
+            || self.shortcuts.modal() || self.projects.modal() || self.input.swatch.is_some() {return false;}
+        if self.gallery.open {
+            if self.gallery_key(*key,*modifiers){return true;}
+            if self.gallery.modal(){return false;}
+            if (modifiers.ctrl||modifiers.command) && !*repeat{
+                match key {
+                    Key::N=>self.new_project_dialog(),Key::O=>self.file_picker(false),_=>return false
+                }
                 return true;
             }
             return false;
         }
-        if *pressed && *key == Key::Escape && (self.projects.new_dialog.is_some() || self.close) {
-            self.projects.new_dialog = None;
-            self.cancel_close();
-            return true;
-        }
-        if self.context.wants_keyboard_input() || !*pressed || self.projects.modal() || self.close {
-            return false;
-        }
-        if *key == Key::Escape && self.catalogue.studio && !self.catalogue.pen_open {
-            return false;
-        }
-        if *key == Key::Escape {
-            if self.catalogue.pen_open {
-                self.catalogue.pen_open = false;
-            } else if self.catalogue.studio {
-                self.end_tryout();
-                self.catalogue.studio = false;
-            } else if self.brush_open {
-                self.brush_open = false;
-            } else if self.close {
-                self.close = false;
-            } else {
-                self.paint.cancel(&mut self.editor);
-                self.input = Input::default();
-            }
-            return true;
-        }
-        if self.input.contact.is_some() || self.close || self.catalogue.studio {
-            return false;
-        }
-        let command = modifiers.command || modifiers.ctrl;
-        if *repeat
-            && !matches!(
-                key,
-                Key::OpenBracket
-                    | Key::CloseBracket
-                    | Key::Period
-                    | Key::Comma
-                    | Key::Plus
-                    | Key::Equals
-                    | Key::Minus
-                    | Key::Z
-                    | Key::Y
-            )
-        {
-            return true;
-        }
-        match (*key, command) {
-            (Key::N, true) if !modifiers.shift => self.new_project_dialog(),
-            (Key::O, true) => self.file_picker(false),
-            (Key::S, true) if modifiers.shift => self.project_copy(false, true),
-            (Key::S, true) => self.save_project(),
-            (Key::W, true) => self.prompt_close(false),
-            (Key::Tab, true) => self.next_project(modifiers.shift),
-            (Key::Z, true) if !modifiers.shift => {
-                self.undo();
-            }
-            (Key::Z | Key::Y, true) => {
-                self.redo();
-            }
-            (Key::N, true) if modifiers.shift => {
-                if let Err(msg) = self.editor.add_layer() {
-                    self.message = msg;
-                }
-            }
-            (Key::Num0, true) if !modifiers.alt => self.view.fit(),
-            (Key::Num1 | Key::Num0, true) => {
-                let p = self.view.rect.center();
-                self.view.gesture(p, p, 1. / self.ppp / self.view.zoom, 0.);
-            }
-            (Key::Space, false) => self.input.space = true,
-            (Key::H, false) if modifiers.shift => self.view.mirror = !self.view.mirror,
-            (Key::R, false) if modifiers.shift => {
-                let p = self.view.rect.center();
-                self.view.gesture(p, p, 1., -self.view.radians);
-            }
-            (Key::R, true) if !modifiers.shift => self.rulers = !self.rulers,
-            (Key::Quote, true) if !modifiers.shift => self.grid = !self.grid,
-            (Key::Equals | Key::Plus | Key::Minus, _) => {
-                let p = self.view.rect.center();
-                self.view
-                    .gesture(p, p, if *key == Key::Minus { 0.8 } else { 1.25 }, 0.);
-            }
-            (Key::Period | Key::Comma, false) => {
-                self.step_brush(if *key == Key::Period { 1 } else { -1 })
-            }
-            (Key::H, false) => {
-                self.input.clear_tools();
-                self.input.pan_tool = true;
-                self.input.picker = false;
-            }
-            (Key::I, false) => {
-                self.input.clear_tools();
-                self.input.pan_tool = false;
-                self.input.picker = true;
-            }
-            (Key::B, false) => self.select_tool(Tool::Brush),
-            (Key::E, false) => self.select_tool(Tool::Eraser),
-            (Key::R, false) => {
-                self.input.clear_tools();
-                self.input.turn_tool = true;
-            }
-            (Key::Z, false) => {
-                self.input.clear_tools();
-                self.input.zoom_tool = true;
-            }
-            (Key::D, false) => {
-                self.color = [0; 3];
-                self.background = [255; 3];
-            }
-            (Key::X, false) => std::mem::swap(&mut self.color, &mut self.background),
-            (Key::OpenBracket | Key::CloseBracket, false) if modifiers.shift => {
-                let delta = if *key == Key::OpenBracket {
-                    -0.25
-                } else {
-                    0.25
-                };
-                self.brush_mut().hardness = (self.brush().hardness + delta).clamp(0., 1.);
-            }
-            (Key::OpenBracket, false) => {
-                self.brush_mut().size = (self.brush().size * 0.87).floor().max(1.)
-            }
-            (Key::CloseBracket, false) => {
-                self.brush_mut().size = (self.brush().size * 1.16).ceil().min(1200.)
-            }
-            (Key::Tab, false) if modifiers.shift => self.panel = !self.panel,
-            (Key::Tab, false) => self.focus = !self.focus,
-            (Key::F5, false) => self.catalogue.studio = true,
-            (Key::F6, false) => self.dock.toggle_color_editor(),
-            (Key::F7, false) => self.panel = !self.panel,
-            _ => return false,
-        }
-        true
+        if self.input.contact.is_some() || self.catalogue.studio || self.catalogue.pen_open{return false;}
+        if *key==Key::F8 && !*repeat{self.materials.open=true;return true;}
+        false
     }
     fn send_ui_pointer(&mut self, p: Pointer, pos: Pos2) {
         let id = (p.source, p.id);
@@ -296,10 +175,9 @@ impl Desk {
         }
     }
     pub fn pick(&mut self, pos: Pos2) {
-        if self.view.hit(pos) {
-            let p = self.view.document(pos);
-            let c = rgba8(sample(self.editor.doc(), p.x as u32, p.y as u32, true));
-            self.color = [c[0], c[1], c[2]];
+        if let Some(rgb)=self.sample_color(pos) {
+            self.color=rgb;
+            self.shell.transparent=false;
         }
     }
     pub fn pointer(&mut self, p: Pointer) {
@@ -310,6 +188,17 @@ impl Desk {
         let pos = pos2(p.x, p.y) / self.ppp;
         if !pos.is_finite() {
             return;
+        }
+        if self.swatch_pointer(p,pos) {return;}
+        if self.input.contact.is_none() || self.input.contact==Some((p.source,p.id)) {
+            self.input.hovering_pen=matches!(p.source,Source::Pen|Source::Eraser) && p.phase==Phase::Hover;
+        }
+        if self.input.contact.is_none() && self.input.ui.is_none() && !self.shortcuts.modal() && !self.shell.settings
+            && !self.projects.modal() && !self.lan.open && !self.close && self.materials.finger(p,pos) {
+            self.timing.transform();return;
+        }
+        if self.gallery.open && !self.close && !self.projects.modal() && !self.shell.settings && !self.shortcuts.modal() && !self.lan.open && !self.materials.modal() {
+            self.gallery.pointer(p,self.ppp);
         }
         if self.input.ui.is_none() && self.tryout(p, pos) {
             return;
@@ -545,6 +434,8 @@ impl Desk {
         };
         self.seed = self.seed.wrapping_add(1);
         let mut brush = self.brushes[slot(tool)].clone();
+        brush.symmetry=self.shell.options.symmetry;
+        if self.shell.transparent && tool==Tool::Brush{brush.paint_mode=mousedraw_ink::PaintMode::Clear;}
         brush.background = self.background.map(|v| u16::from(v) * 257);
         brush.document_per_pixel = 1. / (self.view.zoom * self.ppp);
         let spray = brush.airbrush_hz;

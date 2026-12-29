@@ -19,7 +19,7 @@ const SPLIT: f32 = 5.0;
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Layout {
+pub(crate) struct Layout {
     // Width of the whole panel, colour height, property and info heights.
     lengths: [Option<f32>; 4],
     hidden: [bool; 2],
@@ -57,6 +57,7 @@ impl Track {
 }
 
 impl Layout {
+    pub fn validated(mut self)->Self{ self.colors.truncate(512); for v in self.lengths.iter_mut().flatten(){*v=v.clamp(0.,1440.);} self }
     fn width(&self, screen: f32, available: f32) -> (f32, f32, f32) {
         let high = (available - 185.0).clamp(RAIL, 560.0);
         let low = 256.0_f32.min(high);
@@ -140,8 +141,8 @@ struct Resize {
 
 #[derive(Default)]
 pub struct Dock {
-    layout: Layout,
-    saved: Option<Layout>,
+    pub(crate) layout: Layout,
+    reversed:bool,
     focus: Group,
     resize: Option<Resize>,
     colors: colors::Colors,
@@ -150,6 +151,17 @@ pub struct Dock {
 }
 
 impl Desk {
+    pub fn layer_command(&mut self,code:u16)->bool {
+        let mut layers=std::mem::take(&mut self.dock.layers);
+        let handled=layers.invoke(self,code);
+        self.dock.layers=layers;
+        handled
+    }
+    pub fn layer_menu(&mut self,ui:&mut Ui) {
+        let mut layers=std::mem::take(&mut self.dock.layers);
+        layers.menu(ui,self);
+        self.dock.layers=layers;
+    }
     pub fn desktop_dock(&mut self, ctx: &Context) {
         let mut dock = std::mem::take(&mut self.dock);
         dock.show(self, ctx);
@@ -158,6 +170,11 @@ impl Desk {
 }
 
 impl Dock {
+    pub fn clear_layer_state(&mut self){
+        self.layers=Default::default();
+        self.properties=Default::default();
+    }
+    pub fn swatches(&mut self){self.layout.hidden[0]=false;self.layout.solo=false;self.layout.swatches=true;self.focus=Group::Color;}
     pub fn toggle_color_editor(&mut self) {
         self.colors.precise = !self.colors.precise;
     }
@@ -176,63 +193,31 @@ impl Dock {
     }
 
     fn show(&mut self, desk: &mut Desk, ctx: &Context) {
-        let config = desk.data.join("desktop-dock.json");
-        if self.saved.is_none() {
-            if !cfg!(test)
-                && !desk.data.as_os_str().is_empty()
-                && let Ok(file) = std::fs::File::open(&config)
-                && let Ok(mut prefs) =
-                    serde_json::from_reader::<_, Layout>(std::io::Read::take(file, 65536))
-            {
-                prefs.colors.truncate(512);
-                self.layout = prefs;
-            }
-            self.saved = Some(self.layout.clone());
-        }
+        self.reversed=desk.controls.left_handed;
         let (width, low, high) = self
             .layout
             .width(ctx.screen_rect().width(), ctx.available_rect().width());
         let expanded = desk.panel && width >= 230.0;
         let w = if expanded { width } else { RAIL };
-        let c = Chrome::new(ctx.style().visuals.dark_mode);
-        let panel = SidePanel::right("desktop-dock")
+        let c = Chrome::from_visuals(&ctx.style().visuals);
+        let panel = if self.reversed {SidePanel::left("desktop-dock")}else{SidePanel::right("desktop-dock")}
             .resizable(false)
             .show_separator_line(false)
             .exact_width(w)
             .frame(Frame::NONE.fill(c.mist))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
-                let rail = cell(r.left(), r.top(), RAIL, r.height());
+                let rail = cell(if self.reversed {r.right()-RAIL}else{r.left()}, r.top(), RAIL, r.height());
                 self.rail(ui, desk, rail, expanded, c);
                 if expanded {
-                    let body = Rect::from_min_max(pos2(rail.right(), r.top()), r.max);
+                    let body = if self.reversed {cell(r.left(),r.top(),r.width()-RAIL,r.height())}else{Rect::from_min_max(pos2(rail.right(), r.top()), r.max)};
                     self.groups(ui, desk, body, c);
-                    let vertical = cell(r.left(), r.top(), 4.0, r.height());
+                    let vertical = cell(if self.reversed{r.right()-4.}else{r.left()}, r.top(), 4.0, r.height());
                     self.divider(ui, vertical, 0, width, (low, high), c);
                 }
             });
         self.colors.editor(ctx, desk, panel.response.rect, c);
         self.layers.options(ctx, desk);
-        if self.saved.as_ref() != Some(&self.layout)
-            && self.resize.is_none()
-            && !ctx.input(|i| i.pointer.any_down())
-        {
-            // Only small layout preferences are stored, after a gesture finishes.
-            // No colour changes, brush strokes or document pixels trigger writes.
-            if !cfg!(test)
-                && !desk.data.as_os_str().is_empty()
-                && let Ok(bytes) = serde_json::to_vec(&self.layout)
-            {
-                let temp = config.with_extension("json.new");
-                if std::fs::write(&temp, bytes)
-                    .and_then(|_| std::fs::rename(&temp, &config))
-                    .is_err()
-                {
-                    desk.message = "本次右栏布局未能保存".into();
-                }
-            }
-            self.saved = Some(self.layout.clone());
-        }
     }
 
     fn rail(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, open: bool, c: Chrome) {
@@ -245,11 +230,12 @@ impl Dock {
         };
         ui.painter()
             .rect_filled(cell(r.right() - 1.0, top, 1.0, r.height()), 0.0, c.edge);
-        let (action, arrow) = if open {
+        let (action, mut arrow) = if open {
             ("收起面板", Icon::ChevronsRight)
         } else {
             ("展开面板", Icon::ChevronsLeft)
         };
+        if self.reversed {arrow=if open{Icon::ChevronsLeft}else{Icon::ChevronsRight};}
         if c.icon(ui, bar(0.0), action, arrow, 15.0, false).clicked() {
             desk.panel = !open;
             desk.history_open = false;
@@ -561,7 +547,7 @@ impl Dock {
             } else {
                 CursorIcon::ResizeVertical
             });
-        let position = |p: egui::Pos2| if vertical { -p.x } else { p.y };
+        let position = |p: egui::Pos2| if vertical { if self.reversed {p.x}else{-p.x} } else { p.y };
         if hit.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
@@ -598,7 +584,7 @@ impl Dock {
         {
             self.layout.lengths[track] = None;
         } else if hit.has_focus() {
-            let step = ui.input(|i| {
+            let step = (if vertical && self.reversed{-1.}else{1.})*ui.input(|i| {
                 let dec = if vertical {
                     Key::ArrowRight
                 } else {

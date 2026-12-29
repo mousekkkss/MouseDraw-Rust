@@ -1,0 +1,165 @@
+use super::*;
+use crate::dock::chrome::glyph;
+
+impl Shelf {
+    fn mode(&self)->Mode{if !self.open{Mode::Small}else{self.prefs.mode}}
+    pub(super) fn grid_size(&self,width:f32)->(usize,f32,f32){
+        let width=(width-10.).max(50.);
+        let min=match self.mode(){Mode::Small=>92.,Mode::Grid=>130.,Mode::Large=>196.,Mode::List=>return(1,width,72.)};
+        let cols=(((width+12.)/(min+12.)).floor() as usize).max(1);
+        let side=(width+12.)/cols as f32-12.;
+        let height=side+if self.mode()==Mode::Small{32.}else{52.};
+        (cols,side,height)
+    }
+    pub(super) fn grid(&mut self,ui:&mut Ui,quick:bool){
+        if self.results.list.is_empty(){
+            ui.vertical_centered(|ui|{
+                ui.add_space(17.);
+                ui.strong(if !self.loaded {"正在读取本机素材…"}else{"没有符合条件的素材"});
+                if self.loaded && ui.button("查看全部素材").clicked(){
+                    self.query.text.clear();self.scope(Scope::All);
+                }
+                if ui.button("导入素材").clicked(){self.target(Action::Browse(Next::Image));}
+            });
+            return;
+        }
+        let (cols,width,height)=self.grid_size(ui.available_width());
+        let gap=if self.mode()==Mode::List{5.}else{12.};
+        let total=self.results.list.len().div_ceil(cols);
+        let mut area=egui::ScrollArea::vertical().id_salt(("material-cards",quick)).auto_shrink([false,false]);
+        ui.spacing_mut().item_spacing.y=gap;
+        if self.scroll_to && !quick{
+            if let Some(index)=self.results.list.iter().position(|&i|self.cards[i].id()==self.prefs.selected){
+                let y=(index/cols) as f32*(height+gap);
+                area=area.vertical_scroll_offset((y-(ui.available_height()-height).max(0.)*0.5).max(0.));
+            }
+            self.scroll_to=false;
+        }
+        area.show_rows(ui,height,total,|ui,rows|{
+            for row in rows {
+                let (strip,_)=ui.allocate_exact_size(vec2(ui.available_width(),height),Sense::hover());
+                for col in 0..cols {
+                    let Some(&index)=self.results.list.get(row*cols+col) else{break;};
+                    let r=Rect::from_min_size(strip.min+vec2(col as f32*(width+gap),0.),vec2(width,height));
+                    if ui.is_rect_visible(r){self.card_tile(ui,index,r,quick);}
+                }
+            }
+        });
+    }
+    fn card_tile(&mut self,ui:&mut Ui,index:usize,r:Rect,quick:bool){
+        let c=color(ui);
+        let card=&self.cards[index];
+        let id=card.id().to_owned();
+        let active=self.prefs.selected==id;
+        let favorite=card.favorite;
+        let checked=self.checked.contains(&id);
+        let selected=active||checked;
+        let key=ui.id().with(&id);
+        let response=ui.interact(r,key,Sense::click());
+        let border=if selected{c.accent}else if response.hovered(){c.grip}else{c.edge};
+        ui.painter().rect(r,10.,if selected{c.pink}else{c.sheet},Stroke::new(if selected{2.}else{1.},border),StrokeKind::Inside);
+        let list=self.mode()==Mode::List;
+        let main=if list{Rect::from_min_size(r.min+Vec2::splat(6.),vec2(64.,60.))}
+            else{Rect::from_min_size(r.min+Vec2::splat(4.),Vec2::splat(r.width()-8.))};
+        let surface=if card.origin==Origin::Brush{Surface::Light}
+            else if card.meta.preview_dark && self.prefs.surface==Surface::Checks {Surface::Dark}else{self.prefs.surface};
+        viewport::backdrop(ui,main,surface);
+        if let Some(visual)=self.cache.request(card,300){
+            let inset=if response.hovered() && !self.touch{1.}else{4.};
+            Zoom::default().paint(ui.painter(),main.shrink(inset),viewport::raw(card),&visual);
+        }else if self.cache.failure(card,300).is_some(){
+            ui.painter().text(main.center(),Align2::CENTER_CENTER,"预览不可用",FontId::proportional(11.),c.sub);
+        }else{
+            glyph(ui,Rect::from_center_size(main.center(),Vec2::splat(35.)),Icon::Image,22.,c.grip);
+        }
+        let title=if list{pos2(main.right()+8.,r.top()+23.)}else{pos2(r.left()+9.,main.bottom()+18.)};
+        let label=Rect::from_min_max(pos2(title.x-1.,r.top()),pos2(r.right()-if list{41.}else{6.},r.bottom()));
+        let painter=ui.painter().with_clip_rect(label.intersect(ui.clip_rect()));
+        painter.text(title,Align2::LEFT_CENTER,&card.title,FontId::proportional(if self.mode()==Mode::Small{12.}else{13.5}),c.text);
+        if self.mode()!=Mode::Small {
+            let summary=if card.origin==Origin::Brush{card.kind.name().into()}else{format!("{} · {}×{}",card.kind.name(),card.meta.width,card.meta.height)};
+            painter.text(title+vec2(0.,18.),Align2::LEFT_CENTER,summary,FontId::proportional(11.5),c.sub);
+            if list && r.width()>460. {
+                painter.text(pos2(r.right()-48.,r.center().y),Align2::RIGHT_CENTER,
+                    card.keywords.iter().take(3).cloned().collect::<Vec<_>>().join(" · "),FontId::proportional(11.5),c.sub);
+            }
+        }
+        if self.many {
+            let box_rect=Rect::from_min_size(main.min+Vec2::splat(5.),Vec2::splat(22.));
+            ui.painter().rect(box_rect,6.,if checked{c.accent}else{c.sheet},Stroke::new(1.,c.edge),StrokeKind::Inside);
+            if checked{glyph(ui,box_rect,Icon::Check,14.,c.sheet);}
+        }
+        let star=Rect::from_center_size(pos2(r.right()-21.,if list{r.center().y}else{r.top()+21.}),Vec2::splat(31.));
+        let flag=ui.interact(star,key.with("star"),Sense::click()).on_hover_text(if favorite{"取消收藏"}else{"加入我的收藏"});
+        if favorite || flag.hovered() || response.hovered() || self.touch {
+            ui.painter().circle_filled(star.center(),14.,C::from_white_alpha(225));
+            glyph(ui,star,Icon::Star,18.,if favorite {C::from_rgb(190,121,9)}else{C::from_gray(89)});
+        }
+        if flag.clicked(){
+            self.mark(std::slice::from_ref(&id),|m|m.star=!favorite);return;
+        }
+        if response.clicked() || response.secondary_clicked() || response.double_clicked(){
+            self.choose(id.clone());
+            if response.clicked() {
+                if ui.input(|i|i.modifiers.command) {self.many=true;}
+                if self.many {
+                    if !self.checked.remove(&id){self.checked.insert(id.clone());}
+                }else if response.double_clicked() {
+                    if quick {self.apply_selected(false);}else{self.loupe=true;}
+                }
+            }
+        }
+        let card=&self.cards[index];
+        let description=format!("{} · {} × {} px",card.title,card.meta.width,card.meta.height);
+        response.clone().on_hover_text(description);
+        response.context_menu(|ui|{
+            if ui.button("查看原图    空格").clicked(){self.choose(id.clone());self.loupe=true;ui.close_menu();}
+            if ui.button("使用素材    Enter").clicked(){self.choose(id.clone());self.apply_selected(false);ui.close_menu();}
+            if ui.button("编辑名称、标签或文件夹    F2").clicked(){self.choose(id.clone());self.edit_selected();ui.close_menu();}
+            if ui.button(if favorite{"取消收藏"}else{"加入我的收藏"}).clicked(){self.choose(id.clone());self.star();ui.close_menu();}
+            if self.cards[index].origin!=Origin::Brush {
+                if ui.button("悬浮参考图").clicked(){self.choose(id.clone());self.target(Action::Pin);ui.close_menu();}
+                if ui.button("作为独立工程打开").clicked(){self.choose(id.clone());self.apply_selected(true);ui.close_menu();}
+                if ui.button("导出素材…").clicked(){self.choose(id.clone());self.target(Action::Export(Export::Material));ui.close_menu();}
+            }
+            if ui.button(if self.cards[index].hidden{"恢复显示"}else{"隐藏素材"}).clicked(){
+                self.choose(id);self.hide_selected();ui.close_menu();
+            }
+        });
+    }
+    pub(super) fn apply_selected(&mut self,new:bool){
+        let selection=self.chosen();
+        if selection.len()==1 && self.cards[selection[0]].origin==Origin::Brush{
+            self.target(Action::UseBrush(self.cards[selection[0]].id().to_owned()));
+            return;
+        }
+        if selection.is_empty() || selection.len()>64 {
+            self.fail("请选择 1 至 64 项图像素材");return;
+        }
+        if selection.iter().any(|i|self.cards[*i].origin==Origin::Brush){
+            self.fail("分层置入时请只选择图像素材");return;
+        }
+        let items=selection.into_iter().map(|i|self.cards[i].clone()).collect();
+        self.target(Action::Place{new,items});
+    }
+    pub(super) fn star(&mut self){
+        let ids=self.selected_ids();
+        let add=ids.iter().any(|id|!self.book.marks.get(id).is_some_and(|m|m.star));
+        self.mark(&ids,|m|m.star=add);
+    }
+    pub(super) fn edit_selected(&mut self){
+        let Some(n)=self.selected()else{return;};
+        let item=&self.cards[n];
+        let ids=self.selected_ids();
+        let one=ids.len()==1;
+        self.form=Some(Form::Card{
+            ids,title:item.title.clone(),keywords:if one{item.keywords.join(" ")}else{String::new()},
+            kind:item.kind,folder:if one{item.folder.clone()}else{"-".into()},replace:one,
+        });
+    }
+    pub(super) fn hide_selected(&mut self){
+        let ids=self.selected_ids();
+        if self.query.scope==Scope::Hidden {self.mark(&ids,|m|m.hidden=false);}
+        else {self.form=Some(Form::Hide(ids));}
+    }
+}

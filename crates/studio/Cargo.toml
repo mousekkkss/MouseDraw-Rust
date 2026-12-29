@@ -5,6 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-gallery = { path = "../gallery" }
+mousedraw-materials = { path = "../materials" }
 mousedraw-wire = { path = "../wire" }
 mousedraw-coop = { path = "../coop" }
 mousedraw-delta = { path = "../delta" }

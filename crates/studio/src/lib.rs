@@ -1,6 +1,10 @@
 //! Cross-platform native painting desk. The shell owns its event loop and window.
 //! A surface may disappear during rotation or device loss without destroying the desk.
 mod brushes;
+mod commands;
+mod gallery;
+mod materials;
+mod shortcuts;
 mod desk;
 mod display;
 mod dock;
@@ -14,6 +18,7 @@ mod platform;
 mod preferences;
 mod project;
 mod resources;
+mod shell;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -22,7 +27,7 @@ mod view;
 mod wake;
 mod widgets;
 use desk::Desk;
-pub use platform::{Event, Phase, Pointer, Request, Source};
+pub use platform::{Event, Phase, Pointer, Request, Source, WindowOp};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
@@ -36,6 +41,9 @@ pub struct App {
     start: Instant,
 }
 impl App {
+    pub fn shortcut_key(&mut self,key:&str,pressed:bool,repeat:bool,modifiers:egui::Modifiers)->bool{
+        self.desk.shortcut_key(key,pressed,repeat,modifiers)
+    }
     pub fn set_waker(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync + 'static>) {
         self.desk.wake.bind(wake);
     }
@@ -80,11 +88,12 @@ impl App {
             }
         }
         self.desk.size = [width, height];
-        self.desk.ppp = if scale.is_finite() {
+        self.desk.shell.native_scale = if scale.is_finite() {
             scale.clamp(0.5, 6.)
         } else {
             1.
         };
+        self.desk.apply_ui_scale();
     }
     pub fn event(&mut self, event: Event) {
         if (matches!(event, Event::MemoryPressure)

@@ -93,6 +93,46 @@ fn stamp(mut d: Document, x: u32, value: u16) -> Document {
 }
 
 #[test]
+fn mirrored_pen_remains_one_replay_across_the_wire() {
+    use mousedraw_ink::Symmetry;
+    let mut h = host(blank());
+    let mut sender = attach(&mut h, 5);
+    let mut peer = attach(&mut h, 6);
+    let mut replay = stroke(3, 24.);
+    replay.spec.brush.symmetry = Symmetry::XY;
+    assert!(replay.portable());
+    ink(&mut sender, replay);
+    let offer = wire(sender.drain().pop().unwrap());
+    assert!(matches!(&offer.body, Body::Offer(_,ops)
+        if ops.len()==1 && matches!(ops[0].action,Action::Ink(_))));
+    h.receive(5, offer.clone()).unwrap();
+    h.receive(5, offer).unwrap();
+    settle(&mut h, &mut sender);
+    settle(&mut h, &mut peer);
+    equal(&h, &sender);
+    equal(&h, &peer);
+    assert_eq!(h.revision(), 1);
+    let layer = h.doc().active_layer();
+    for x in [34, 255 - 34] {
+        for y in [24, 127 - 24] {
+            assert!(layer.pixels.pixel(x, y)[3] > 0);
+        }
+    }
+}
+
+#[test]
+fn invalid_or_over_budget_symmetry_is_never_a_remote_replay() {
+    use mousedraw_ink::Symmetry;
+    let mut replay = stroke(5, 16.);
+    replay.spec.brush.symmetry = Symmetry::Radial(255);
+    assert!(!replay.portable());
+    replay.spec.brush = Brush { size: 4096., ..Brush::default() };
+    assert!(replay.portable());
+    replay.spec.brush.symmetry = Symmetry::Radial(24);
+    assert!(!replay.portable());
+}
+
+#[test]
 fn concurrent_same_layer_replay_is_ordered_once_and_keeps_viewports_private() {
     let mut original = blank();
     original.layers.push(Layer::empty(2, "第二层"));

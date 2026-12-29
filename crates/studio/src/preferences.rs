@@ -18,6 +18,10 @@ use std::{
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
+    shell: Option<crate::shell::Options>,
+    #[serde(default)]
+    dock: Option<crate::dock::Layout>,
+    #[serde(default)]
     project: Option<ProjectPreferences>,
     #[serde(default)]
     budget: Option<crate::resources::Budget>,
@@ -68,9 +72,13 @@ impl Preferences {
             return Self::default();
         }
         let path = data.join("preferences.json");
-        let last = std::fs::File::open(&path)
+        let mut last:Option<State> = std::fs::File::open(&path)
             .ok()
             .and_then(|f| serde_json::from_reader(f.take(LIMIT)).ok());
+        if let Some(state)=&mut last && state.dock.is_none(){
+            state.dock=std::fs::File::open(data.join("desktop-dock.json")).ok()
+                .and_then(|f|serde_json::from_reader(f.take(65536)).ok());
+        }
         let (tx, rx) = mpsc::sync_channel::<State>(1);
         let (alert, errors) = mpsc::sync_channel(1);
         let dir = data.to_path_buf();
@@ -107,6 +115,10 @@ impl Preferences {
 impl Desk {
     pub fn restore_preferences(&mut self) {
         if let Some(state) = &self.preferences.last {
+            if let Some(layout)=&state.dock{self.dock.layout=layout.clone().validated();}
+            if let Some(opts)=&state.shell {
+                self.shell.options=opts.clone().validated();
+            }
             if let Some(p) = &state.project {
                 self.projects.delay_ms = p.delay.clamp(250, 3000);
                 self.projects.dormant_after = p.hibernate.min(600);
@@ -164,6 +176,8 @@ impl Desk {
         }
         let same = prefs.last.as_ref().is_some_and(|s| {
             s.controls == self.controls
+                && s.dock.as_ref()==Some(&self.dock.layout)
+                && s.shell.as_ref() == Some(&self.shell.options)
                 && s.budget.as_ref() == Some(&self.resources.limits)
                 && s.project.as_ref().is_some_and(|p| {
                     p.delay == self.projects.delay_ms
@@ -194,6 +208,8 @@ impl Desk {
             self.catalogue.remember(t, &self.brushes[slot(t)]);
         }
         let next = State {
+            shell: Some(self.shell.options.clone()),
+            dock:Some(self.dock.layout.clone()),
             project: Some(ProjectPreferences {
                 delay: self.projects.delay_ms,
                 hibernate: self.projects.dormant_after,

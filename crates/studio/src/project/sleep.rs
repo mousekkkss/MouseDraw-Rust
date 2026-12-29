@@ -158,6 +158,8 @@ impl Tab {
 impl Desk {
     pub fn choose_tab(&mut self, key: u64) {
         if key == self.projects.current.key {
+            self.gallery.open=false;
+            if let Some(path)=&self.projects.current.path{self.gallery.recent(path.clone());}
             self.projects.activate = None;
             return;
         }
@@ -192,6 +194,8 @@ impl Desk {
         self.resources.cold.pause();
         let view = view.unwrap_or_else(|| View::new(editor.doc().dimensions()));
         let previous = mem::replace(&mut self.projects.current, file);
+        self.gallery.open=false;
+        if let Some(path)=&self.projects.current.path{self.gallery.recent(path.clone());}
         let old = mem::replace(&mut self.editor, editor);
         let cold = mem::replace(&mut self.resources.cold, bank);
         let old_view = mem::replace(&mut self.view, view);
@@ -238,6 +242,8 @@ impl Desk {
         self.reset_for_project();
         if let Some(last) = self.projects.tabs.last() {
             self.choose_tab(last.file.key);
+        } else {
+            self.show_gallery();
         }
     }
     pub(super) fn tick_hibernation(&mut self, pool: &Scheduler) {

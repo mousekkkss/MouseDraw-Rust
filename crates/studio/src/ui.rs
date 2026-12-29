@@ -11,13 +11,6 @@ use egui::{
 use lucide_icons::Icon;
 use mousedraw_canvas::{Depth, PaintMode, Tool};
 
-const PANEL: C = C::from_rgb(43, 43, 46);
-const BAR: C = C::from_rgb(33, 33, 36);
-const FIELD: C = C::from_rgb(30, 30, 32);
-const BOARD: C = C::from_rgb(25, 25, 27);
-const ACCENT: C = C::from_rgb(255, 149, 161);
-const TEXT: C = C::from_rgb(241, 239, 238);
-
 fn frame(color: C, h: i8, v: i8) -> Frame {
     Frame::new()
         .fill(color)
@@ -50,30 +43,10 @@ pub fn brand(ui: &Ui, r: Rect) {
     }
 }
 impl Desk {
-    pub fn configure_ui(&self) {
-        let mut style = (*self.context.style()).clone();
-        let v = &mut style.visuals;
-        *v = egui::Visuals::dark();
-        v.panel_fill = PANEL;
-        v.window_fill = C::from_rgb(48, 49, 53);
-        v.faint_bg_color = FIELD;
-        v.extreme_bg_color = FIELD;
-        v.override_text_color = Some(TEXT);
-        v.selection.bg_fill = C::from_rgb(98, 46, 61);
-        v.selection.stroke = Stroke::new(1.2, ACCENT);
-        v.widgets.inactive.bg_fill = C::from_rgb(56, 56, 60);
-        v.widgets.inactive.weak_bg_fill = C::from_rgb(49, 49, 53);
-        v.widgets.hovered.bg_fill = C::from_rgb(76, 75, 81);
-        v.widgets.active.bg_fill = C::from_rgb(132, 35, 53);
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1., C::from_white_alpha(30));
-        style.spacing.item_spacing = vec2(6., 6.);
-        style.spacing.interact_size = vec2(32., if self.android { 31. } else { 25. });
-        style.spacing.button_padding = vec2(8., 4.);
-        self.context.set_style(style);
-    }
     fn menus(&mut self, ui: &mut Ui) {
         ui.menu_button("文件", |ui| {
             self.project_menu(ui);
+            self.command_menu(ui,[11,23,24,25]);
             if ui.button("导入笔刷…").clicked() {
                 self.catalogue.import_next = true;
                 self.requests.push(Request::Open);
@@ -215,6 +188,7 @@ impl Desk {
                     self.projects.manage = true;
                 }
                 sep(ui, 31.);
+                self.shortcut_bar(ui,false);
                 self.menus(ui);
                 let middle = ui.max_rect().center();
                 let title = Rect::from_center_size(middle, vec2(238., 32.));
@@ -304,7 +278,7 @@ impl Desk {
             ui.painter().rect(
                 r,
                 4.,
-                if pick.hovered() { c.hover } else { PANEL },
+                if pick.hovered() { c.hover } else { self.shell.panel() },
                 Stroke::new(1., c.edge),
                 StrokeKind::Inside,
             );
@@ -506,7 +480,7 @@ impl Desk {
             } else {
                 ui.add_sized(
                     [(ui.available_width() - 394.).clamp(100., 460.), 25.],
-                    egui::Label::new(RichText::new(&self.message).color(ACCENT)).truncate(),
+                    egui::Label::new(RichText::new(&self.message).color(color(ui).accent)).truncate(),
                 )
                 .on_hover_text(&self.message);
             }
@@ -557,12 +531,12 @@ impl Desk {
         let pad = self.android || ctx.screen_rect().width() < 748.;
         egui::TopBottomPanel::top("header")
             .exact_height(if pad { 55. } else { 49. })
-            .frame(frame(PANEL, 11, 4))
+            .frame(frame(self.shell.panel(), 11, 4))
             .show(ctx, |ui| self.header(ui, pad));
         if pad {
             egui::TopBottomPanel::bottom("touch")
                 .exact_height(49.)
-                .frame(frame(BAR, 7, 4))
+                .frame(frame(self.shell.bar(), 7, 4))
                 .show(ctx, |ui| {
                     ui.horizontal_centered(|ui| {
                         self.tools(ui, true);
@@ -590,16 +564,16 @@ impl Desk {
         } else {
             egui::TopBottomPanel::top("options")
                 .exact_height(46.)
-                .frame(frame(BAR, 14, 3))
+                .frame(frame(self.shell.bar(), 14, 3))
                 .show(ctx, |ui| self.options(ui));
             egui::TopBottomPanel::bottom("status")
                 .exact_height(35.)
-                .frame(frame(BAR, 12, 2))
+                .frame(frame(self.shell.bar(), 12, 2))
                 .show(ctx, |ui| self.status(ui));
             egui::SidePanel::left("tools")
                 .resizable(false)
                 .exact_width(79.)
-                .frame(frame(BAR, 4, 7))
+                .frame(frame(self.shell.bar(), 4, 7))
                 .show(ctx, |ui| self.tools(ui, false));
         }
         if !pad || self.panel {
@@ -607,11 +581,14 @@ impl Desk {
         }
     }
     pub fn ui(&mut self, ctx: &Context) {
+        self.prepare_swatch();
+        self.shell.active_layout=self.shell.layout(ctx.screen_rect().width());
+        if self.gallery.open {self.gallery_ui(ctx);} else {
         if !self.focus {
             self.bars(ctx);
         }
         egui::CentralPanel::default()
-            .frame(frame(BOARD, 0, 0))
+            .frame(frame(self.shell.board(), 0, 0))
             .show(ctx, |ui| self.canvas(ui));
         if self.focus {
             egui::Area::new("leave-focus".into())
@@ -622,6 +599,8 @@ impl Desk {
                     }
                 });
         }
+        }
+        self.materials_ui(ctx);
         self.brush_windows(ctx);
         self.timing_panel(ctx);
         self.resource_panel(ctx);
@@ -642,5 +621,8 @@ impl Desk {
         }
         self.project_windows(ctx);
         self.lan_panel(ctx);
+        self.panel_settings(ctx);
+        self.shortcut_windows(ctx);
+        self.pickup_ring(ctx);
     }
 }

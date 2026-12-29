@@ -1,0 +1,78 @@
+use super::*;
+
+fn point(id:u64,phase:Phase,x:f32,y:f32,source:Source)->Pointer{
+    Pointer{id,phase,x,y,source,pressure:1.,time_us:1000+id,buttons:1,tilt_x:0.,tilt_y:0.,azimuth:0.}
+}
+
+#[test]
+fn pinch_changes_shelf_size_without_tapping_the_card(){
+    let mut g=Gallery::default();
+    g.view(View::Grid);
+    g.gesture.area=cell(0.,0.,600.,440.);
+    g.pointer(point(5,Phase::Down,100.,80.,Source::Finger),1.);
+    g.pointer(point(6,Phase::Down,200.,80.,Source::Finger),1.);
+    g.pointer(point(6,Phase::Move,260.,80.,Source::Finger),1.);
+    assert!((g.state.zoom-1.6).abs()<0.001);
+    g.pointer(point(6,Phase::Move,530.,80.,Source::Finger),1.);
+    g.pointer(point(6,Phase::Up,530.,80.,Source::Finger),1.);
+    assert_eq!(g.state.zoom,2.);
+    assert!(!g.gesture.allow());
+    assert!(g.launch.is_none());
+}
+
+#[test]
+fn carousel_wraps_and_preview_pan_stays_bounded() {
+    let mut g=Gallery::default();
+    Arc::make_mut(&mut g.state).view=View::Gallery;
+    g.page=Arc::new(Page{items:(0..3).map(Card::study).collect(),..Default::default()});
+    g.gesture.area=cell(0.,0.,700.,440.);
+    g.pointer(point(1,Phase::Down,115.,100.,Source::Pen),1.);
+    g.pointer(point(1,Phase::Move,189.,100.,Source::Pen),1.);
+    g.pointer(point(1,Phase::Up,189.,100.,Source::Pen),1.);
+    assert_eq!(g.choose.focus,2);
+    g.preview=Some(input::Look::default());
+    let view=g.gesture.area;
+    let pose=g.preview.as_mut().unwrap();
+    pose.adjust(view,view.center(),30.,vec2(99_999.,-99_999.));
+    assert_eq!(pose.zoom,12.);
+    assert_eq!(pose.shift.x,view.width()*5.5);
+    pose.adjust(view,view.center(),0.001,Vec2::ZERO);
+    assert_eq!(pose.shift,Vec2::ZERO);
+    assert!(g.back());
+    assert!(g.preview.is_none());
+}
+
+#[test]
+fn inactive_gallery_never_blocks_shutdown_and_only_owns_its_picker() {
+    let mut g=Gallery::default();
+    g.update().zoom=1.2;
+    assert!(!g.busy());
+    assert!(!g.export_path(Some(PathBuf::from("elsewhere"))));
+    g.work.pick=Some((vec![],true));
+    assert!(g.export_path(None));
+    assert!(g.work.pick.is_none());
+    assert!(g.work.save_as.is_none());
+}
+
+#[test]
+fn gallery_layout_paints_small_large_and_portrait_without_external_files(){
+    for (w,h,android) in [(1280.,800.,false),(800.,1280.,true),(1024.,640.,true),(390.,720.,true)]{
+        let mut desk=Desk::new(PathBuf::new(),android,None);
+        let ctx=desk.context.clone();
+        let mut gallery=Gallery::default();
+        gallery.ready=true;
+        gallery.query.mode=Mode::Samples;
+        gallery.page=Arc::new(Page{items:(0..3).map(Card::study).collect(),counts:[0,0,0,0,0,3],eligible:0});
+        for view in [View::Gallery,View::Grid,View::List]{
+            gallery.view(view);
+            let raw=egui::RawInput {screen_rect:Some(cell(0.,0.,w,h)),..Default::default()};
+            let output=ctx.run(raw,|ctx|{
+                gallery.cache.begin(ctx,android,false);
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx,|ui|gallery.ui(ui,&mut desk));
+            });
+            assert!(!output.shapes.is_empty());
+            assert!(gallery.gesture.area.is_positive());
+            assert_eq!(gallery.choose.focus,0);
+        }
+    }
+}

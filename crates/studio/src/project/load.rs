@@ -114,6 +114,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
             title.push_str(" - 修复");
         }
         legacy.doc
+    } else if matches!(mode, ReadMode::Import|ReadMode::Library){
+        mousedraw_gallery::image_document(&path,limit,ctx)?
     } else {
         return Err("文件标识无效，无法读取为 MouseDraw 工程".into());
     };

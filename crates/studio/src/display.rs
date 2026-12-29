@@ -270,11 +270,24 @@ impl Desk {
                 Color32::LIGHT_RED,
             );
         }
+        if let Some(p)=self.input.hover && self.view.hit(p) {
+            use egui::CursorIcon;
+            let cursor=if self.input.pan.is_some(){CursorIcon::Grabbing}
+                else if self.input.space || self.input.pan_tool{CursorIcon::Grab}
+                else if self.input.zoom_tool{if self.raw.modifiers.alt{CursorIcon::ZoomOut}else{CursorIcon::ZoomIn}}
+                else if self.input.ink_tool() && (self.show_outline()||self.input.hovering_pen) {CursorIcon::None}
+                else{CursorIcon::Crosshair};
+            ui.ctx().set_cursor_icon(cursor);
+        }
         if let Some(p) = self.input.hover
-            && self.controls.hover
-            && self.view.hit(p)
-            && self.input.ink_tool()
-        {
+            && self.show_outline() && self.view.hit(p) && self.input.ink_tool() {
+            if self.shell.options.precise{
+                for d in [vec2(10.,0.),vec2(0.,10.)]{
+                    painter.line_segment([p-d,p+d],Stroke::new(2.5,Color32::from_black_alpha(160)));
+                    painter.line_segment([p-d,p+d],Stroke::new(1.,Color32::WHITE));
+                }
+                return;
+            }
             let radius = (self.brush().size * self.view.zoom * 0.5).max(2.);
             painter.circle_stroke(
                 p,

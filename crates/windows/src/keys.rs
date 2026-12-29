@@ -59,6 +59,14 @@ fn physical_key(key: PhysicalKey) -> Option<Key> {
 
 pub fn keyboard(app: &mut App, event: KeyEvent, modifiers: Modifiers) {
     let pressed = event.state.is_pressed();
+    // Preserve keypad identity and platform-specific keys (e.g. CapsLock).
+    // Let the workbench bind commands before converting a chord to Copy,
+    // Cut or Paste. Text editors and the IME keep the normal path below.
+    if let PhysicalKey::Code(code) = event.physical_key
+        && app.shortcut_key(&format!("{code:?}"), pressed, event.repeat, modifiers)
+    {
+        return;
+    }
     let physical_key = physical_key(event.physical_key);
     let logical = match &event.logical_key {
         WinitKey::Character(value) => Key::from_name(value.as_str()),

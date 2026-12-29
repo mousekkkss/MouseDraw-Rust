@@ -1,6 +1,7 @@
 use crate::*;
 
 mod contracts;
+mod mirrored;
 mod modes;
 mod replay;
 

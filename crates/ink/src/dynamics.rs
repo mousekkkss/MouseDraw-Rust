@@ -595,7 +595,8 @@ impl Frame {
         let pacing = self
             .input
             .factor(&brush.controls.spacing, || random.shape.next()) as f64;
-        let floor = (diameter * (self.count as f64).sqrt() * 0.000024).min(0.065);
+        let copies = f64::from(brush.symmetry.count());
+        let floor = (diameter * (self.count as f64 * copies).sqrt() * 0.000024).min(0.065);
         (diameter * (brush.spacing as f64 * pacing).max(floor)).max(0.42)
     }
 }

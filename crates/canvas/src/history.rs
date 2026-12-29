@@ -738,6 +738,45 @@ mod tests {
         assert_eq!(e.doc().stored_tiles(), 0);
     }
     #[test]
+    fn four_corners_share_one_sparse_undo_and_cancel_baseline() {
+        let mut e = editor();
+        let begin = |e: &mut Editor| {
+            assert!(e.begin(StrokeSpec {
+                brush: Brush {
+                    size: 14.,
+                    symmetry: mousedraw_ink::Symmetry::XY,
+                    ..Brush::default()
+                },
+                tool: Tool::Brush,
+                color: [17, 55012, 1317, 65535],
+                seed: 204,
+            }));
+            e.push(InkPoint::new(30.5, 37.5, 1., 1000));
+            e.push(InkPoint::new(65.5, 39.5, 0.73, 2000));
+        };
+        begin(&mut e);
+        assert_eq!(e.doc().stored_tiles(), 4);
+        assert_eq!(e.snapshot().1.stored_tiles(), 0);
+        e.cancel();
+        assert_eq!(e.doc().stored_tiles(), 0);
+        assert!(!e.can_undo());
+        begin(&mut e);
+        assert!(e.end_at(InkPoint::new(66.5, 40.5, 0., 3000)));
+        let corners = |e: &Editor| {
+            for x in [30, 16383 - 30] {
+                for y in [37, 16383 - 37] {
+                    assert_eq!(e.doc().active_layer().pixels.pixel(x, y), [17, 55012, 1317, 65535]);
+                }
+            }
+            assert_eq!(e.doc().stored_tiles(), 4);
+        };
+        corners(&e);
+        assert!(e.undo() && !e.can_undo());
+        assert_eq!(e.doc().stored_tiles(), 0);
+        assert!(e.redo() && !e.can_redo());
+        corners(&e);
+    }
+    #[test]
     fn undo_redo_and_late_save() {
         let mut e = editor();
         draw(&mut e);

@@ -79,6 +79,7 @@ fn string(env: &mut JNIEnv<'_>, text: &JString<'_>) -> Result<String, String> {
 fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(), String> {
     for request in app.take_requests() {
         let (kind, text) = match request {
+            Request::Window(_) => continue,
             Request::Open | Request::PickDirectory { .. } => (0, String::new()),
             Request::SaveAs { name } => (1, name),
             Request::Share(path) => (2, path.to_string_lossy().into_owned()),

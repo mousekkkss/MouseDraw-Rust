@@ -6,7 +6,7 @@ mod selection;
 pub mod tiles;
 mod tree;
 pub use mousedraw_ink::blend::{Blend, PaintMode, blend, blend_at, interpolate, mul};
-pub use composite::{flatten_tile, sample};
+pub use composite::{flatten_tile, sample, sample_span};
 pub use history::{Change, Editor, HistoryId, StrokeSpec, Suspended};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
 pub use selection::{Selection, SelectionToken};

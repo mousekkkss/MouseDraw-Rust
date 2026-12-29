@@ -1,5 +1,5 @@
 use crate::color::{erase, mul, over, over_span, paint_mask, unit};
-use crate::dynamics::Mark;
+use crate::symmetry::Projection;
 use crate::head::Head;
 use crate::liquid::Originals;
 use crate::{Brush, Color, Dab, Surface, Tool};
@@ -114,6 +114,7 @@ pub(crate) struct Raster {
     pub capture: bool,
     pub scalar: bool,
     settled: Option<Settled>,
+    other_settled: Vec<Option<Settled>>,
     pages: HashMap<Key, Page>,
     epochs: Vec<Epoch>,
     pub abandoned: bool,
@@ -131,6 +132,7 @@ impl Raster {
 
     pub fn restore_tail(&mut self, index: usize, surface: &mut impl Surface) {
         self.settled = None;
+        self.other_settled.clear();
         for mut epoch in self.epochs.drain(index..).rev() {
             epoch.rows.restore(surface);
             for (key, old) in epoch.pages {
@@ -146,6 +148,7 @@ impl Raster {
 
     pub fn rewind(&mut self, surface: &mut impl Surface) {
         self.settled = None;
+        self.other_settled.clear();
         self.epochs.clear();
         if surface.has_baseline() {
             surface.reset_to_baseline();
@@ -189,9 +192,9 @@ impl Raster {
         surface: &mut impl Surface,
         tool: Tool,
         brush: &Brush,
-        mark: Mark,
-        prior: Option<Dab>,
+        projection: Projection<'_>,
     ) {
+        let Projection { mark,prior,arm,index,mut overlaps,all }=projection;
         let dab = mark.dab;
         let flow = dab.flow;
         let mask_paint = surface.mask_paint();
@@ -219,17 +222,37 @@ impl Raster {
             return;
         }
         let [w, h] = surface.size();
-        let mut head = Head::new(brush, mark, self.scalar);
+        let mut head = Head::new(brush, mark, self.scalar,arm,[w,h]);
         let continuous = brush.continuous(tool);
         if continuous && let Some(from) = prior {
             head.contour = Some(crate::contour::Contour::new(from, dab));
         }
         let settled = if !self.scalar && continuous {
-            std::mem::replace(&mut self.settled, Settled::new(dab, prior))
+            let slot=if index==0{
+                &mut self.settled
+            }else{
+                if self.other_settled.len()<index {self.other_settled.resize_with(index,||None);}
+                &mut self.other_settled[index-1]
+            };
+            std::mem::replace(slot, Settled::new(dab, prior))
         } else {
             None
         };
-        let [left, top, right, bottom] = head.bounds(w, h);
+        let [mut left,mut top,mut right,mut bottom] = head.bounds(w, h);
+        // Coincident centers are rare except for deliberate axis strokes.
+        // Unite the orientations without charging the flow a second time.
+        let mut variants=Vec::with_capacity(overlaps.count_ones() as usize);
+        while overlaps!=0{
+            let i=overlaps.trailing_zeros() as usize;
+            overlaps&=overlaps-1;
+            let variant=Head::new(brush,mark,self.scalar,all[i],[w,h]);
+            let [l,t,r,b]=variant.bounds(w,h);
+            left=left.min(l);
+            top=top.min(t);
+            right=right.max(r);
+            bottom=bottom.max(b);
+            variants.push(variant);
+        }
         if left >= right || top >= bottom {
             return;
         }
@@ -251,6 +274,7 @@ impl Raster {
             }
         }
         let circle = if self.scalar
+            || !variants.is_empty()
             || custom
             || mask_paint
             || locked
@@ -261,7 +285,7 @@ impl Raster {
         } else {
             head.circle(flow)
         };
-        let rectangle = if self.scalar { None } else { head.rectangle() };
+        let rectangle = if self.scalar || !variants.is_empty() { None } else { head.rectangle() };
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
             // consumed before it is overwritten, including subpixel offsets.
@@ -360,7 +384,12 @@ impl Raster {
                     {
                         continue;
                     }
-                    let coverage = head.coverage(x as f32 + i as f32 + 0.5, y as f32 + 0.5);
+                    let px=x as f32+i as f32+0.5;
+                    let py=y as f32+0.5;
+                    let mut coverage = head.coverage(px,py);
+                    for other in &variants{
+                        coverage=coverage.max(other.coverage(px,py));
+                    }
                     let amount = unit(coverage * flow);
                     if amount == 0 {
                         continue;
@@ -370,7 +399,8 @@ impl Raster {
                         continue;
                     }
                     let ink = if tool == Tool::Brush {
-                        head.source(x as f32 + i as f32 + 0.5, y as f32 + 0.5, dab.color)
+                        if variants.is_empty(){head.source(px,py,dab.color)}
+                        else{head.shared_source(&variants,px,py,coverage,dab.color)}
                     } else {
                         dab.color
                     };

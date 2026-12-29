@@ -101,7 +101,8 @@ impl Replay {
             + 2.
             + length / pitch
             + (spray_ms as f64 * 0.001 * b.airbrush_hz as f64);
-        length < 262_144. && stamps * b.count as f64 * (size * size).max(512.) < 500_000_000.
+        let impressions = stamps * b.count as f64 * f64::from(b.symmetry.count());
+        length < 262_144. && impressions * (size * size).max(512.) < 500_000_000.
     }
 
     pub fn apply(&self, doc: &Document) -> Result<Document> {
