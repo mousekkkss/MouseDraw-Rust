@@ -9,7 +9,7 @@ use egui::{
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use lucide_icons::Icon;
-use mousedraw_canvas::{PaintMode, Depth, Tool};
+use mousedraw_canvas::{Depth, PaintMode, Tool};
 
 const PANEL: C = C::from_rgb(43, 43, 46);
 const BAR: C = C::from_rgb(33, 33, 36);
@@ -330,8 +330,8 @@ impl Desk {
             if pick.clicked() {
                 self.brush_open = !self.brush_open;
             }
-            if ui.available_width() > 920. && self.tool==Tool::Brush {
-                let mode=&mut self.brushes[i].paint_mode;
+            if ui.available_width() > 920. && self.tool == Tool::Brush {
+                let mode = &mut self.brushes[i].paint_mode;
                 egui::ComboBox::from_id_salt("brush-ink-mode")
                     .width(128.)
                     .selected_text(mode.name())

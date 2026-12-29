@@ -9,12 +9,14 @@ mod placement;
 mod stock;
 mod store;
 
-pub use catalog::{Book, Card, Folder, Kind, Mark, Meta, Origin, Query, Scope, Sort, Usage, clean, tags};
+pub use catalog::{
+    Book, Card, Folder, Kind, Mark, Meta, Origin, Query, Scope, Sort, Usage, clean, tags,
+};
 pub use codec::Material;
 pub use imaging::{Capture, Preview, Tone, brush_preview, capture, texture_image};
+pub use mousedraw_workset::Context;
 pub use placement::{Arrange, Fit, Placement, Repeat, Tint, insert, new_document};
 pub use store::{Collection, Export, Library, Report};
-pub use mousedraw_workset::Context;
 
 type Result<T> = std::result::Result<T, String>;
 const MIB: usize = 1024 * 1024;

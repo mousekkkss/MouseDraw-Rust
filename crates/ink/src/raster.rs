@@ -196,8 +196,15 @@ impl Raster {
         let flow = dab.flow;
         let mask_paint = surface.mask_paint();
         let locked = !mask_paint && surface.alpha_lock();
-        let custom = tool == Tool::Brush && !mask_paint && brush.paint_mode != crate::PaintMode::default();
-        if custom && locked && matches!(brush.paint_mode, crate::PaintMode::Clear | crate::PaintMode::Behind) {
+        let custom =
+            tool == Tool::Brush && !mask_paint && brush.paint_mode != crate::PaintMode::default();
+        if custom
+            && locked
+            && matches!(
+                brush.paint_mode,
+                crate::PaintMode::Clear | crate::PaintMode::Behind
+            )
+        {
             return;
         }
         if tool == Tool::Eraser && locked {
@@ -321,8 +328,9 @@ impl Raster {
                     continue;
                 }
                 // Non-linear ink must see the original pixel throughout a stroke.
-                let capped = custom || tool != Tool::Smudge
-                    && (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
+                let capped = custom
+                    || tool != Tool::Smudge
+                        && (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
                 if capped || continuous {
                     n = n.min(SIDE - x as usize % SIDE);
                 }
@@ -412,7 +420,11 @@ impl Raster {
                         Tool::Brush | Tool::Eraser if mask_paint => {
                             paint_mask(base, paint, weight, tool == Tool::Eraser)
                         }
-                        Tool::Brush if custom => brush.paint_mode.ink(base,paint,weight,locked,x+i as u32,y),
+                        Tool::Brush if custom => {
+                            brush
+                                .paint_mode
+                                .ink(base, paint, weight, locked, x + i as u32, y)
+                        }
                         Tool::Brush if weight == u16::MAX && !locked => {
                             [paint[0], paint[1], paint[2], weight]
                         }

@@ -337,31 +337,40 @@ fn first_mark(spec: &StrokeSpec, p: Pos2) -> mousedraw_ink::Dab {
 
 #[test]
 #[ignore = "requires the CI Vulkan adapter"]
-fn twenty_nine_ink_modes_match_the_authoritative_deposit(){
+fn twenty_nine_ink_modes_match_the_authoritative_deposit() {
     use egui::Color32;
     use mousedraw_ink::PaintMode;
     let mut gpu = pollster::block_on(TestGpu::new());
     let upper = [102, 150, 204, 255];
     let lower = [38, 81, 162, 255];
-    let doc=stack(upper,lower);
-    let all=Rect::from_min_max(Pos2::ZERO,pos2(64.,64.));
-    for mode in PaintMode::all(){
-        let stroke=spec(Brush{size:20.,paint_mode:mode,opacity:0.58,..Brush::studio_default(Tool::Brush)});
-        let mark=first_mark(&stroke,pos2(31.5,25.5));
-        let actual=gpu.draw(|p|{
-            p.rect_filled(all,0., Color32::from_rgb(upper[0],upper[1],upper[2]));
-            mousedraw_preview::paint_liquid(p,&stroke,&doc,VIEW,&[],&[mark],&[]);
+    let doc = stack(upper, lower);
+    let all = Rect::from_min_max(Pos2::ZERO, pos2(64., 64.));
+    for mode in PaintMode::all() {
+        let stroke = spec(Brush {
+            size: 20.,
+            paint_mode: mode,
+            opacity: 0.58,
+            ..Brush::studio_default(Tool::Brush)
         });
-        let mut truth=Editor::new(doc.clone());
+        let mark = first_mark(&stroke, pos2(31.5, 25.5));
+        let actual = gpu.draw(|p| {
+            p.rect_filled(all, 0., Color32::from_rgb(upper[0], upper[1], upper[2]));
+            mousedraw_preview::paint_liquid(p, &stroke, &doc, VIEW, &[], &[mark], &[]);
+        });
+        let mut truth = Editor::new(doc.clone());
         assert!(truth.begin(stroke));
-        truth.push(InkPoint::new(31.5,25.5,1.,1000));
+        truth.push(InkPoint::new(31.5, 25.5, 1., 1000));
         truth.end();
-        let expected=mousedraw_canvas::rgba8(mousedraw_canvas::sample(truth.doc(),31,25,false));
-        let pixel=actual[25*64+31];
-        for c in 0..4{
-            assert!(pixel[c].abs_diff(expected[c])<=2,"{mode:?} {pixel:?} {expected:?}");
+        let expected =
+            mousedraw_canvas::rgba8(mousedraw_canvas::sample(truth.doc(), 31, 25, false));
+        let pixel = actual[25 * 64 + 31];
+        for c in 0..4 {
+            assert!(
+                pixel[c].abs_diff(expected[c]) <= 2,
+                "{mode:?} {pixel:?} {expected:?}"
+            );
         }
-        assert_eq!(actual[2],upper);
+        assert_eq!(actual[2], upper);
     }
 }
 

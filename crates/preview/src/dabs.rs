@@ -400,7 +400,7 @@ impl Feedback {
         if continuous && !confirmed.is_empty() {
             prepare.visible = area;
             prepare.contour(&mut batch, None, confirmed, &[]);
-        } else if (cap < 1. || brush.paint_mode.index()!=0) && spec.tool != Tool::Smudge {
+        } else if (cap < 1. || brush.paint_mode.index() != 0) && spec.tool != Tool::Smudge {
             prepare.visible = area;
             for d in confirmed {
                 // Reject distant confirmed history before trigonometry or
