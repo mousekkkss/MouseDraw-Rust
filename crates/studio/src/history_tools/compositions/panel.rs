@@ -45,7 +45,7 @@ fn draw_comp(ui:&mut Ui,v:&Browser,n:usize)->(bool,bool){
     if let Some(e)=entry{
         if e.missing>0{
             let warning=Rect::from_center_size(pos2(body.right()-13.,body.center().y),vec2(20.,20.));
-            glyph(ui,warning,Icon::TriangleAlert,15.,c.accent);text.max.x-=23.;
+            glyph(ui,warning,Icon::Info,15.,c.accent);text.max.x-=23.;
         }
         let p=paint.with_clip_rect(text);
         let second=if e.draft.comment.is_empty(){summary(e.draft.flags)}
@@ -281,7 +281,7 @@ pub(super) fn show(ctx:&Context,v:&mut Browser,format:&mut Format)->(bool,Option
                 let pick=Rect::from_min_size(body.min,vec2(width,36.));
                 right.min.y+=40.;
                 ui.scope_builder(UiBuilder::new().max_rect(pick),|ui|{
-                    let title=v.selected().map_or_else(||previous_name(smart),|e|e.draft.name.as_str());
+                    let title=v.selected().map_or_else(||previous_name(smart),|e|e.draft.name.as_str()).to_owned();
                     let mut choice=None;
                     ui.horizontal(|ui|{
                         egui::ComboBox::from_id_salt("compact-comp-choice").width(width-48.).selected_text(title).show_ui(ui,|ui|{
