@@ -181,6 +181,8 @@ jobs:
             shape-library.png
             path-panel.png
             guide-panel.png
+            actions.png
+            actions-batch.png
             artboards.png
             slices-portrait.png
             frame-mask.png

@@ -823,7 +823,7 @@ impl Gallery {
 
 impl Desk {
     pub fn show_gallery(&mut self) {
-        if !self.selection_finish(){return;}
+        if !self.selection_finish()||!self.actions_finish(){return;}
         self.finish_ink();
         self.interrupt();
         self.flush_projects();

@@ -161,7 +161,7 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
 }
 impl Desk {
     pub fn read_project(&mut self, path: PathBuf, mode: ReadMode) {
-        if !self.selection_finish(){return;}
+        if !self.selection_finish()||!self.actions_finish(){return;}
         if mode == ReadMode::Library
             && let Some(id) = self.projects.contains(&path)
         {

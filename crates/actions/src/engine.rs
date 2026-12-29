@@ -127,6 +127,7 @@ impl Playback{
             "selection"|"saveSelection"|"region"|"moveSelection"|"modify"|"stroke"|"match"=>self.selection(op,ctx,budget)?,
             "fill"=>{
                 let pass=Pass{opacity:unit(op,"opacity")?,blend:blend(op)?,preserve_alpha:flag(op,"preserve",false),..Pass::solid(color(op)?)};
+                if flag(op,"layer",false){edits::insert_layer(&mut self.doc,Layer::empty(0,"填充"))?;}
                 edits::fill(&mut self.doc,pass,&mut work)?;
             }
             "auto"|"tone"|"filter"|"resize"|"crop"|"trim"|"matrix"|"transform"|"depth"=>imaging::apply(&mut self.doc,op,self.colors,&self.rows,ctx,budget)?,
@@ -197,7 +198,9 @@ pub(crate) fn supports(v:&Value)->bool{
             "cropSelection"|"flipX"|"flipY"|"left"|"right"|"half"|"copy"|"copyAll"|"cut"|"paste"|"pasteInside"|"pasteOutside"),
         "layer"|"new"=>["text","gradient","vector"].iter().all(|k|v[*k].is_null())&&v["patch"].as_object().is_some_and(|p|p.keys().all(|k|matches!(k.as_str(),
             "name"|"opacity"|"fillOpacity"|"visible"|"locked"|"positionLock"|"pixelLock"|"alphaLock"|"clip"|"maskLinked"|"maskEnabled"|"maskDensity"|"blend"|"collapsed"|"adjustment"|"colorTag"|"tag"))),
-        "paint"=>v["pattern"].is_null(),
+        "paint"=>v["pattern"].is_null()&&v["style"]["brush"]["tip"]!="sample"&&v["native"]["brush"]["tip"].is_null()
+            &&v["native"]["brush"]["texture"].is_null()&&v["native"]["brush"]["dual"]["tip"].is_null()
+            &&v["native"]["brush"]["sequence"]["tips"].as_array().is_none_or(|a|a.is_empty()),
         "crop"=>matches!(field(v,"mode"),"crop"|"canvas"|"straighten"|"perspective"),
         "stop"|"choose"|"group"|"auto"|"tone"|"filter"|"selection"|"saveSelection"|"region"|"modify"|"match"|"moveSelection"|
         "fill"|"stroke"|"resize"|"matrix"|"transform"|"trim"|"depth"=>true,

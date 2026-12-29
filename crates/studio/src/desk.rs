@@ -29,6 +29,7 @@ pub struct Desk {
     pub retouch:crate::retouch::Retouch,
     pub fills:crate::fills::Fills,
     pub history_tools:crate::history_tools::HistoryTools,
+    pub actions:crate::actions::Actions,
     pub measures:crate::measure::Measures,
     pub aids:crate::guides::Guides,
     pub edits:crate::edits::Edits,
@@ -119,6 +120,7 @@ impl Desk {
             retouch:Default::default(),
             fills:Default::default(),
             history_tools:Default::default(),
+            actions:Default::default(),
             measures:Default::default(),
             aids:Default::default(),
             edits:Default::default(),
@@ -245,7 +247,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
+        if self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
@@ -351,7 +353,9 @@ impl Desk {
                     return;
                 }
                 if self.selections.modal()&&self.selection_cancel(){return;}
+                if self.input.contact.is_none()&&self.actions_cancel(){return;}
                 if self.input.contact.is_some() {
+                    self.action_abort();
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
                     self.input = Input::default();
@@ -434,6 +438,7 @@ impl Desk {
         }
     }
     pub fn finish_ink(&mut self) {
+        if self.input.contact.is_some(){self.action_end();}
         self.paint.finish_all(&mut self.editor, &mut self.timing);
         self.input.contact = None;
         self.input.last = None;
@@ -462,6 +467,7 @@ impl Desk {
         self.tick_guides();
         self.tick_retouch();
         self.tick_history_tools();
+        self.tick_actions();
         self.tick_measure();
         self.tick_projects();
         self.tick_tabs();

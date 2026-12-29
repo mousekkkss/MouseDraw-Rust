@@ -162,6 +162,7 @@ impl Session{
     }
 }
 struct Pending {
+    capture:Option<Job>,
     origin:Origin,
     task:Ticket<(fx::Prepared,Option<mousedraw_canvas::Tiles>)>,
     last:Option<Recipe>,
@@ -206,6 +207,7 @@ impl Filters{
     }
     fn run(&mut self,d:&Desk,job:Job,last:Option<Recipe>)->Result<(),String>{
         let doc=d.editor.doc().clone();
+        let capture=d.actions.recording().then(||job.clone());
         let mut bytes=job.working_bytes(&doc,Quality::Final)?;
         let save=self.panel.as_ref().is_some_and(|p|p.page==Page::Browser&&!p.nested&&p.gallery.save_mask&&matches!(p.step.op,Op::Gallery(_)));
         if save{
@@ -220,7 +222,7 @@ impl Filters{
             }else{None};
             Ok((prepared,channel))
         })?;
-        self.pending=Some(Pending{origin:Origin::capture(d),task,last});
+        self.pending=Some(Pending{origin:Origin::capture(d),task,last,capture});
         Ok(())
     }
     fn poll(&mut self,d:&mut Desk){
@@ -237,6 +239,7 @@ impl Filters{
             if let Some(panel)=&self.panel&&panel.page==Page::Browser&&let Op::Liquify(mesh)=&panel.step.op{
                 self.last_mesh=Some(mesh.clone());
             }
+            if let Some(capture)=task.capture{d.action_filter(&capture);}
             if let Some(last)=task.last{self.last=Some((d.projects.current.key,last))}
             d.after_history();d.message=format!("已应用「{label}」");
             self.panel=None;self.adjust=None;

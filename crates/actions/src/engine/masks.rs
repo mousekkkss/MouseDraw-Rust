@@ -203,19 +203,22 @@ impl Playback{
             "stroke"=>{
                 let original=selected()?.clone();
                 let width=num(op,"width",1.,1024.)? as f32;
-                let (inner,outer)=match field(op,"side"){
-                    "inside"=>(width,0.),"outside"=>(0.,width),"center"=>((width*0.5).floor(),(width*0.5).ceil()),
+                let corner=if flag(op,"rounded",true){Corner::Round}else{Corner::Sharp};
+                let mode=match field(op,"side"){
+                    "inside"=>Modify::Contract,"outside"=>Modify::Expand,"center"=>Modify::Border,
                     _=>return Err("描边位置无效".into())
                 };
-                let a=if inner>0.{s::modify(&original,Modify::Contract,inner,false,Corner::Round,w)?}else{original.clone()};
-                let w=w.reserve(a.bytes())?;
-                let b=if outer>0.{s::modify(&original,Modify::Expand,outer,false,Corner::Round,w)?}else{original.clone()};
-                let w=w.reserve(b.bytes())?;
-                let band=s::combine(Some(&b),&a,Mode::Subtract,w)?;
+                let edge=s::modify(&original,mode,width,false,corner,w)?;
+                let band=match mode{
+                    Modify::Contract=>s::combine(Some(&original),&edge,Mode::Subtract,w.reserve(edge.bytes())?)?,
+                    Modify::Expand=>s::combine(Some(&edge),&original,Mode::Subtract,w.reserve(edge.bytes())?)?,
+                    _=>edge,
+                };
                 let remaining=w.reserve(band.bytes())?.budget;
                 if flag(op,"layer",false){edits::insert_layer(d,Layer::empty(0,"描边"))?;}
                 d.selection=Some(band);
-                edits::fill(d,Pass{opacity:unit(op,"opacity")?,..Pass::solid(color(op)?)},&mut Work::new(ctx,remaining))?;
+                edits::fill(d,Pass{opacity:unit(op,"opacity")?,blend:blend(op)?,preserve_alpha:flag(op,"preserve",false),
+                    ..Pass::solid(color(op)?)},&mut Work::new(ctx,remaining))?;
                 d.selection=Some(original);
                 return Ok(())
             }

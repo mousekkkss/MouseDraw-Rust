@@ -306,7 +306,7 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn prompt_close(&mut self, all: bool) {
-        if !self.selection_finish(){return;}
+        if !self.selection_finish()||!self.actions_finish(){return;}
         self.finish_ink();
         if all {
             if self.close_embedded_first(){return;}
@@ -344,7 +344,7 @@ impl Desk {
         } else {
             self.projects.current.io.busy()
         };
-        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy()||self.aids.busy()||self.retouch.busy()||self.history_tools.busy()||self.measures.busy(){
+        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy()||self.aids.busy()||self.retouch.busy()||self.history_tools.busy()||self.measures.busy()||self.actions.busy(){
             self.context
                 .request_repaint_after(Duration::from_millis(32));
             return;
@@ -368,6 +368,7 @@ impl Desk {
                 || self.catalogue.busy()
                 || self.shortcuts.busy()
                 || self.paths.saving()
+                || self.actions.saving()
                 || self.dock.colors_busy())
         {
             self.context

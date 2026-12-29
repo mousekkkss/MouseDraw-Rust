@@ -10,7 +10,7 @@ mod codec;
 mod stroke;
 mod raster;
 pub use stroke::{Brush,Tool,Point,Motion,MaskOp,Operation};
-pub(crate) use raster::render;
+pub(crate) use raster::{SourcePixels,render};
 #[cfg(test)] mod tests;
 
 pub const FILE_LIMIT:usize=16<<20;

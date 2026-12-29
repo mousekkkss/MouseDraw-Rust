@@ -196,6 +196,7 @@ impl Layout{
         mousedraw_paths::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         mousedraw_guides::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         mousedraw_measure::transform(&mut next,self.source,self.size,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
+        mousedraw_filters::perspective::Book::project(&mut next,(a*d-b*c).abs().sqrt(),|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         crate::regions::transform(&mut next,self.size,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
         for layer in &mut next.layers{
             mousedraw_typography::transform(layer,self.matrix())?;

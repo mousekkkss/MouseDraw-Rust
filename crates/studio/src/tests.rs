@@ -404,6 +404,8 @@ fn offscreen_draw_and_readback() {
         ("shape-library",false,1472,880),
         ("path-panel",true,768,1112),
         ("guide-panel",true,768,1112),
+        ("actions",false,1352,855),
+        ("actions-batch",true,765,1115),
         ("artboards",false,1390,867),
         ("slices-portrait",true,761,1103),
         ("frame-mask",true,1240,810),
@@ -535,6 +537,8 @@ fn offscreen_draw_and_readback() {
                 }).unwrap();
                 assert!(d.retouch_command(44));
             }
+            "actions"=>{assert!(d.run_command(401));}
+            "actions-batch"=>{assert!(d.run_command(405));}
             "artboards"=>d.zones_example(169),
             "slices-portrait"=>d.zones_example(66),
             "frame-mask"=>d.zones_example(170),

@@ -235,6 +235,9 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     if let Some(m)=field.forward()&&let Some([a,b,c,d,_,_])=mousedraw_smart::Matrix(m.0).affine(){
         mousedraw_canvas::history::comps::remap(&mut next,[a,b,c,d].map(f64::from))?;
     }
+    let ratio=field.forward().and_then(|m|mousedraw_smart::Matrix(m.0).affine())
+        .map_or(1.,|[a,b,c,d,_,_]|f64::from(a*d-b*c).abs().sqrt());
+    mousedraw_filters::perspective::Book::project(&mut next,ratio,|p|field.map_point(p))?;
     crate::regions::transform(&mut next,size,|p|field.map_point(p))?;
     for l in &mut next.layers{
         text(l,field)?;

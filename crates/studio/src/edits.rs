@@ -117,7 +117,7 @@ impl Desk{
                     if old.is_some(){self.shell.last_selection=old;}
                     self.after_history();
                 }
-                if let Some(clip)=out.clipboard{self.edits.clip=Some(clip);}
+                if let Some(clip)=out.clipboard{self.edits.clip=Some(clip);self.action_clipboard();}
                 if out.transform{self.geometry.after_paste();}
                 out.message
             }

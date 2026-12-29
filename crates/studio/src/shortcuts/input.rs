@@ -99,6 +99,7 @@ impl Desk {
             || self.aids.modal()
             || self.retouch.modal()
             || self.history_tools.modal()
+            || self.actions.modal()
             || self.measures.modal()
             || self.projects.modal()
             || self.close
@@ -189,6 +190,8 @@ impl Desk {
                 if *pressed&&!self.shortcuts.keys.composing&&self.typography.modal()&&self.typography_key(*key,*modifiers){
                     return true;
                 }
+                if *pressed&&!*repeat&&!self.shortcuts.keys.composing&&!self.shortcuts.modal()&&!self.other_shortcut_modal()
+                    &&!self.shortcut_dragging()&&self.actions_key(*key,*modifiers){return true;}
                 let name = format!("{:?}", physical_key.unwrap_or(*key));
                 if self.shortcut_key(&name, *pressed, *repeat, *modifiers) {
                     return true;

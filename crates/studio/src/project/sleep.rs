@@ -160,7 +160,7 @@ impl Tab {
 
 impl Desk {
     pub fn choose_tab(&mut self, key: u64) {
-        if !self.selection_finish(){return;}
+        if !self.selection_finish()||!self.actions_finish(){return;}
         if key == self.projects.current.key {
             self.gallery.open = false;
             if let Some(path) = &self.projects.current.path {

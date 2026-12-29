@@ -30,16 +30,17 @@ fn weights(t:f64,cubic:bool)->[f64;4]{
     let u=t*t;
     [-0.5*t*(1.-t)*(1.-t),1.+u*(1.5*t-2.5),t*(0.5+t*(2.-1.5*t)),0.5*u*(t-1.)]
 }
-struct SourcePixels<'a>{
+pub(crate) struct SourcePixels<'a>{
     input:&'a Tiles,size:Coord,edge:Edge,cubic:bool,
 }
-impl SourcePixels<'_>{
+impl<'a> SourcePixels<'a>{
+    pub(crate) fn clamped(input:&'a Tiles,size:Coord,cubic:bool)->Self{Self{input,size,cubic,edge:Edge::Clamp}}
     fn index(&self,x:i64,y:i64)->Option<Coord>{
         let [w,h]=self.size.map(i64::from);
         if x>=0&&y>=0&&x<w&&y<h{return Some([x as u32,y as u32])}
         if self.edge==Edge::Clamp{Some([x.clamp(0,w-1)as u32,y.clamp(0,h-1)as u32])}else{None}
     }
-    fn sample(&self,mut u:f64,mut v:f64)->Color{
+    pub(crate) fn sample(&self,mut u:f64,mut v:f64)->Color{
         if self.edge==Edge::Clamp{u=u.clamp(0.,(self.size[0]-1)as f64);v=v.clamp(0.,(self.size[1]-1)as f64);}
         let x=u.floor()as i64;let y=v.floor()as i64;
         let dx=u-x as f64;let dy=v-y as f64;

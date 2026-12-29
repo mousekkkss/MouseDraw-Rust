@@ -86,12 +86,13 @@ pub(super) fn paint(d:&mut Document,v:&Value,ctx:&Context,budget:usize)->Result<
     editor(d,|edit|{
         if !edit.begin(spec){return Err("当前图层不可绘制".into());}
         let mut dabs=Vec::new();
+        let release=if flag(v,"release",false)&&samples.len()>1{samples.pop()}else{None};
         for point in samples{
             ctx.checkpoint()?;
             dabs.clear();
             edit.push_into(point,&mut dabs);
         }
-        edit.end();
+        if let Some(raw)=release{edit.end_at(raw);}else{edit.end();}
         Ok(())
     })
 }

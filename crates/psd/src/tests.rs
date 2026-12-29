@@ -162,7 +162,20 @@ fn variable_coordinates_preserve_only_the_missing_margin(){
     d.layers[0]=l;
     let bytes=encode(&d,Format::Psd);
     let loaded=decode(&bytes,Mode::Layers);
-    assert_eq!(loaded.assets["psd.extra.1.0"],d.assets["psd.extra.1.0"]);
+    // MCE1 coalesces the four channel margins. Check every original byte,
+    // including transparent RGB, on both the initial and repeated roundtrip.
+    let expected=extra::Border::load(&d,d.active_layer(),0,&mut b).unwrap().unwrap();
+    let second=decode(&encode(&loaded,Format::Psb),Mode::Layers);
+    for result in [&loaded,&second]{
+        let actual=margins::Rows::load(result,result.active_layer(),false,&mut b).unwrap().unwrap();
+        assert_eq!(actual.rect,rect);
+        for y in rect.y..rect.bottom(){
+            let mut left=[0u8;4];let mut right=[0u8;4];
+            expected.write(rect,y,&mut left,1);
+            actual.write(rect,y,0,&mut right,1);
+            assert_eq!(left,right,"outside row {y}");
+        }
+    }
     assert_eq!(loaded.active_layer().pixels.pixel(0,0)[0],word(17));
 }
 
