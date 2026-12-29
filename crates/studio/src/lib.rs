@@ -1,22 +1,22 @@
 //! Cross-platform native painting desk. The shell owns its event loop and window.
 //! A surface may disappear during rotation or device loss without destroying the desk.
 mod brushes;
-mod widgets;
 mod desk;
-mod dock;
-mod preferences;
 mod display;
-mod gpu;
+mod dock;
 mod gesture;
+mod gpu;
 mod guides;
 mod input;
 mod paint;
 mod platform;
-mod timing;
+mod preferences;
 #[cfg(test)]
 mod tests;
+mod timing;
 mod ui;
 mod view;
+mod widgets;
 use desk::Desk;
 pub use platform::{Event, Phase, Pointer, Request, Source};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
@@ -80,7 +80,11 @@ impl App {
         };
     }
     pub fn event(&mut self, event: Event) {
-        if matches!(event,Event::MemoryPressure|Event::MemoryBudget{low:true,..})&&let Some(display)=self.display.as_mut(){
+        if matches!(
+            event,
+            Event::MemoryPressure | Event::MemoryBudget { low: true, .. }
+        ) && let Some(display) = self.display.as_mut()
+        {
             mousedraw_preview::trim(&mut display.gpu.renderer);
             mousedraw_composite_gpu::trim(&mut display.gpu.renderer);
         }
@@ -103,7 +107,7 @@ impl App {
             .gpu
             .draw(&self.desk.context, out, &view, self.desk.size);
         frame.present();
-        self.desk.timing.present(start,self.desk.editor.drawing());
+        self.desk.timing.present(start, self.desk.editor.drawing());
         Ok(next)
     }
     pub fn take_requests(&mut self) -> Vec<Request> {

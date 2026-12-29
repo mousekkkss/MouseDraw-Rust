@@ -1,16 +1,16 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
-mod composite;
 mod blend;
-mod selection;
-mod tree;
+mod composite;
 mod history;
 mod layers;
+mod selection;
 pub mod tiles;
+mod tree;
+pub use blend::{Blend, blend, blend_at, interpolate, mul};
 pub use composite::{flatten_tile, sample};
-pub use blend::{Blend,blend,blend_at,interpolate,mul};
-pub use selection::Selection;
 pub use history::{Change, Editor, StrokeSpec};
 pub use mousedraw_ink::{Brush, Color, InkPoint, Tool};
+pub use selection::Selection;
 use serde::{Deserialize, Serialize};
 pub use tiles::{CLEAR, EDGE, PIXELS, SIDE, Tile, Tiles};
 
@@ -31,14 +31,14 @@ pub struct Layer {
     pub name: String,
     pub visible: bool,
     pub locked: bool,
-    pub lock_position:bool,
-    pub lock_pixels:bool,
-    pub link:Option<LayerId>,
-    pub tag:u8,
-    pub parent:Option<LayerId>,
-    pub group:bool,
-    pub expanded:bool,
-    pub passthrough:bool,
+    pub lock_position: bool,
+    pub lock_pixels: bool,
+    pub link: Option<LayerId>,
+    pub tag: u8,
+    pub parent: Option<LayerId>,
+    pub group: bool,
+    pub expanded: bool,
+    pub passthrough: bool,
     pub alpha_lock: bool,
     pub clip: bool,
     pub opacity: u16,
@@ -47,9 +47,9 @@ pub struct Layer {
     pub pixels: Tiles,
     pub mask: Option<Tiles>,
     pub mask_enabled: bool,
-    pub mask_default:u16,
-    pub mask_density:u16,
-    pub mask_linked:bool,
+    pub mask_default: u16,
+    pub mask_density: u16,
+    pub mask_linked: bool,
 }
 impl Layer {
     pub fn empty(id: LayerId, name: impl Into<String>) -> Self {
@@ -58,14 +58,14 @@ impl Layer {
             name: name.into(),
             visible: true,
             locked: false,
-            lock_position:false,
-            lock_pixels:false,
-            link:None,
-            tag:0,
-            parent:None,
-            group:false,
-            expanded:true,
-            passthrough:false,
+            lock_position: false,
+            lock_pixels: false,
+            link: None,
+            tag: 0,
+            parent: None,
+            group: false,
+            expanded: true,
+            passthrough: false,
             alpha_lock: false,
             opacity: u16::MAX,
             fill_opacity: u16::MAX,
@@ -74,9 +74,9 @@ impl Layer {
             clip: false,
             mask: None,
             mask_enabled: true,
-            mask_default:0,
-            mask_density:u16::MAX,
-            mask_linked:true,
+            mask_default: 0,
+            mask_density: u16::MAX,
+            mask_linked: true,
         }
     }
 }
@@ -90,8 +90,8 @@ pub struct Document {
     /// Back to front. The bottom layer is index 0.
     pub layers: Vec<Layer>,
     pub active: LayerId,
-    pub edit_mask:bool,
-    pub selection:Option<Selection>,
+    pub edit_mask: bool,
+    pub selection: Option<Selection>,
     /// Display paper. A virtual paper never changes raw layer pixels.
     pub paper: Option<Color>,
 }
@@ -104,8 +104,8 @@ impl Document {
             depth,
             layers: vec![Layer::empty(1, "图层 1")],
             active: 1,
-            edit_mask:false,
-            selection:None,
+            edit_mask: false,
+            selection: None,
             paper: Some([65535; 4]),
         };
         doc.validate()?;
@@ -136,7 +136,11 @@ impl Document {
             }
         }
         self.check_tree()?;
-        if let Some(s)=&self.selection&&s.size()!=self.dimensions(){return Err("选区尺寸不匹配".into());}
+        if let Some(s) = &self.selection
+            && s.size() != self.dimensions()
+        {
+            return Err("选区尺寸不匹配".into());
+        }
         Ok(())
     }
     pub fn dimensions(&self) -> [u32; 2] {

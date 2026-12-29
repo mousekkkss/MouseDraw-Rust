@@ -16,29 +16,47 @@ impl<'a> Head<'a> {
     pub fn new(brush: &'a Brush, mark: Mark) -> Self {
         let dab = mark.dab;
         let primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index));
-        let secondary = brush.dual.as_ref().filter(|v| v.strength > 0.0).map(|dual| {
-            let (s, c) = dab.angle.sin_cos();
-            let width = dab.radius * 2.0;
-            let second = Dab {
-                x: dab.x + width * (dual.offset_x * c - dual.offset_y * s),
-                y: dab.y + width * (dual.offset_x * s + dual.offset_y * c),
-                radius: dab.radius * dual.scale,
-                ratio: dual.ratio,
-                angle: dab.angle + dual.angle,
-                hardness: dual.hardness,
-                ..dab
-            };
-            (Footprint::new(second, dual.shape, dual.tip.as_ref()), dual.strength, dual.mode)
-        });
-        let paper = brush.texture.as_ref().filter(|_| dab.texture > 0.0).map(|tex| {
-            let (s, c) = brush.texture_angle.sin_cos();
-            Paper {
-                view: tex.view(brush.texture_scale),
-                u: [c / (tex.width() as f32 * brush.texture_scale), s / (tex.width() as f32 * brush.texture_scale)],
-                v: [-s / (tex.height() as f32 * brush.texture_scale), c / (tex.height() as f32 * brush.texture_scale)],
-                strength: dab.texture,
-            }
-        });
+        let secondary = brush
+            .dual
+            .as_ref()
+            .filter(|v| v.strength > 0.0)
+            .map(|dual| {
+                let (s, c) = dab.angle.sin_cos();
+                let width = dab.radius * 2.0;
+                let second = Dab {
+                    x: dab.x + width * (dual.offset_x * c - dual.offset_y * s),
+                    y: dab.y + width * (dual.offset_x * s + dual.offset_y * c),
+                    radius: dab.radius * dual.scale,
+                    ratio: dual.ratio,
+                    angle: dab.angle + dual.angle,
+                    hardness: dual.hardness,
+                    ..dab
+                };
+                (
+                    Footprint::new(second, dual.shape, dual.tip.as_ref()),
+                    dual.strength,
+                    dual.mode,
+                )
+            });
+        let paper = brush
+            .texture
+            .as_ref()
+            .filter(|_| dab.texture > 0.0)
+            .map(|tex| {
+                let (s, c) = brush.texture_angle.sin_cos();
+                Paper {
+                    view: tex.view(brush.texture_scale),
+                    u: [
+                        c / (tex.width() as f32 * brush.texture_scale),
+                        s / (tex.width() as f32 * brush.texture_scale),
+                    ],
+                    v: [
+                        -s / (tex.height() as f32 * brush.texture_scale),
+                        c / (tex.height() as f32 * brush.texture_scale),
+                    ],
+                    strength: dab.texture,
+                }
+            });
         Self {
             contour: None,
             primary,
@@ -53,12 +71,14 @@ impl<'a> Head<'a> {
     #[inline]
     pub fn source(&self, x: f32, y: f32, ink: crate::Color) -> crate::Color {
         let p = &self.primary;
-        if let Some(view) = p.tip && view.colored() {
+        if let Some(view) = p.tip
+            && view.colored()
+        {
             let (dx, dy) = (x - p.x, y - p.y);
             let u = (dx * p.cos + dy * p.sin) * p.inv_x;
             let v = (dy * p.cos - dx * p.sin) * p.inv_y;
-            if let Some([r,g,b]) = view.color((u+1.)*0.5, (v+1.)*0.5) {
-                return [r,g,b,ink[3]];
+            if let Some([r, g, b]) = view.color((u + 1.) * 0.5, (v + 1.) * 0.5) {
+                return [r, g, b, ink[3]];
             }
         }
         ink
@@ -66,31 +86,54 @@ impl<'a> Head<'a> {
 
     /// Specialize only exactly axis-aligned circles. Even a mathematically
     /// equivalent rotation can change rounded edge samples in binary32.
-    pub fn circle(&self,flow:f32) -> Option<Circle> {
-        let p=&self.primary;
-        if self.contour.is_some() || self.secondary.is_some() || self.paper.is_some()
-            || self.grain!=0.0 || self.depth!=0.0 || p.tip.is_some() || p.shape!=TipShape::Round
-            || p.inv_x!=p.inv_y || p.cos!=1.0 || p.sin!=0.0 || p.x.abs()>1.0e6 || p.y.abs()>1.0e6
-        {return None;}
-        let half=0.5*p.inv_x;
-        let outer=1.0+half;
-        let inner=(p.hardness-half).max(0.0);
+    pub fn circle(&self, flow: f32) -> Option<Circle> {
+        let p = &self.primary;
+        if self.contour.is_some()
+            || self.secondary.is_some()
+            || self.paper.is_some()
+            || self.grain != 0.0
+            || self.depth != 0.0
+            || p.tip.is_some()
+            || p.shape != TipShape::Round
+            || p.inv_x != p.inv_y
+            || p.cos != 1.0
+            || p.sin != 0.0
+            || p.x.abs() > 1.0e6
+            || p.y.abs() > 1.0e6
+        {
+            return None;
+        }
+        let half = 0.5 * p.inv_x;
+        let outer = 1.0 + half;
+        let inner = (p.hardness - half).max(0.0);
         Some(Circle {
-            x:p.x, y:p.y, inv:p.inv_x, inner_sq:p.inner_sq, outer_sq:p.outer_sq,
-            outer, width:outer-inner, area:p.area, flow,
-            solid:crate::color::unit(p.area*flow),
+            x: p.x,
+            y: p.y,
+            inv: p.inv_x,
+            inner_sq: p.inner_sq,
+            outer_sq: p.outer_sq,
+            outer,
+            width: outer - inner,
+            area: p.area,
+            flow,
+            solid: crate::color::unit(p.area * flow),
         })
     }
 
     pub fn bounds(&self, w: u32, h: u32) -> [u32; 4] {
-        if let Some(contour) = &self.contour { return contour.bounds(w,h); }
+        if let Some(contour) = &self.contour {
+            return contour.bounds(w, h);
+        }
         let p = &self.primary;
         let rx = 1.0 / p.inv_x;
         let ry = 1.0 / p.inv_y;
         let (half_x, half_y) = if p.shape == TipShape::Round && p.tip.is_none() {
             (rx, rx)
         } else {
-            (rx * p.cos.abs() + ry * p.sin.abs(), ry * p.cos.abs() + rx * p.sin.abs())
+            (
+                rx * p.cos.abs() + ry * p.sin.abs(),
+                ry * p.cos.abs() + rx * p.sin.abs(),
+            )
         };
         [
             (p.x - half_x - 1.0).floor() as u32,
@@ -102,7 +145,9 @@ impl<'a> Head<'a> {
 
     #[inline]
     pub fn coverage(&self, x: f32, y: f32) -> f32 {
-        if let Some(contour) = &self.contour { return contour.coverage(x,y); }
+        if let Some(contour) = &self.contour {
+            return contour.coverage(x, y);
+        }
         let mut c = self.primary.coverage(x, y);
         if c == 0.0 {
             return 0.0;
@@ -122,7 +167,8 @@ impl<'a> Head<'a> {
         if self.grain > 0.0 {
             // Document coordinates keep the grain fixed across zoom and tiles.
             let mut bits = (x as u32).wrapping_mul(0x85eb_ca6b)
-                ^ (y as u32).wrapping_mul(0x9e37_79b9) ^ self.seed;
+                ^ (y as u32).wrapping_mul(0x9e37_79b9)
+                ^ self.seed;
             bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb_352d);
             bits = (bits ^ (bits >> 15)).wrapping_mul(0x846c_a68b);
             c *= 1.0 - self.grain * ((bits >> 8) as f32 / 16_777_216.0);
@@ -141,58 +187,88 @@ struct Paper<'a> {
 /// Hoist the vertical projection and the constant central coverage out of
 /// the loop. The fringe keeps the same operation order as Footprint.
 pub(crate) struct Circle {
-    x:f32, y:f32, inv:f32, inner_sq:f32, outer_sq:f32, outer:f32, width:f32,
-    area:f32, flow:f32, solid:u16,
+    x: f32,
+    y: f32,
+    inv: f32,
+    inner_sq: f32,
+    outer_sq: f32,
+    outer: f32,
+    width: f32,
+    area: f32,
+    flow: f32,
+    solid: u16,
 }
 
 pub(crate) struct CircleRow<'a> {
-    circle:&'a Circle,
-    vertical_sq:f32,
+    circle: &'a Circle,
+    vertical_sq: f32,
 }
 
 impl Circle {
-    pub fn row(&self, y:u32) -> CircleRow<'_> {
-        let v=(y as f32+0.5-self.y)*self.inv;
-        CircleRow {circle:self, vertical_sq:v*v}
+    pub fn row(&self, y: u32) -> CircleRow<'_> {
+        let v = (y as f32 + 0.5 - self.y) * self.inv;
+        CircleRow {
+            circle: self,
+            vertical_sq: v * v,
+        }
     }
 }
 
 impl CircleRow<'_> {
-    pub fn clip(&self,left:u32,right:u32) -> (u32,u32) {
-        let c=self.circle;
-        let rem=c.outer_sq-self.vertical_sq;
-        if rem<=0.0 {return (left,left);}
+    pub fn clip(&self, left: u32, right: u32) -> (u32, u32) {
+        let c = self.circle;
+        let rem = c.outer_sq - self.vertical_sq;
+        if rem <= 0.0 {
+            return (left, left);
+        }
         // Leave one pixel beyond the calculated edge to absorb binary32
         // error in the horizontal projection at a near-tangent row.
-        let half=rem.sqrt()/c.inv+1.0;
-        (left.max((c.x-half).floor() as u32),right.min((c.x+half).ceil() as u32))
+        let half = rem.sqrt() / c.inv + 1.0;
+        (
+            left.max((c.x - half).floor() as u32),
+            right.min((c.x + half).ceil() as u32),
+        )
     }
 
     #[inline]
-    fn amount(&self,x:f32)->u16 {
-        let c=self.circle;
-        let u=(x-c.x)*c.inv;
-        let d=u*u+self.vertical_sq;
-        if d<=c.inner_sq {return c.solid;}
-        if d>=c.outer_sq {return 0;}
-        let base=c.area*((c.outer-d.sqrt())/c.width).clamp(0.,1.);
-        crate::color::unit(base*c.flow)
+    fn amount(&self, x: f32) -> u16 {
+        let c = self.circle;
+        let u = (x - c.x) * c.inv;
+        let d = u * u + self.vertical_sq;
+        if d <= c.inner_sq {
+            return c.solid;
+        }
+        if d >= c.outer_sq {
+            return 0;
+        }
+        let base = c.area * ((c.outer - d.sqrt()) / c.width).clamp(0., 1.);
+        crate::color::unit(base * c.flow)
     }
 
     #[inline]
     pub fn apply(
-        &self, x:u32, src:&[crate::Color], out:&mut Vec<crate::Color>,
-        mut blend:impl FnMut(crate::Color,u16,usize)->crate::Color,
-    ) -> (usize,usize) {
-        out.resize(src.len(),[0;4]);
-        let (mut first,mut end)=(src.len(),0);
-        for (i,(&old,pixel)) in src.iter().zip(out).enumerate() {
-            let amount=self.amount(x as f32+i as f32+0.5);
-            let value=if amount==0 {old} else {blend(old,amount,i)};
-            *pixel=value;
-            if value!=old { first=first.min(i);end=i+1; }
+        &self,
+        x: u32,
+        src: &[crate::Color],
+        out: &mut Vec<crate::Color>,
+        mut blend: impl FnMut(crate::Color, u16, usize) -> crate::Color,
+    ) -> (usize, usize) {
+        out.resize(src.len(), [0; 4]);
+        let (mut first, mut end) = (src.len(), 0);
+        for (i, (&old, pixel)) in src.iter().zip(out).enumerate() {
+            let amount = self.amount(x as f32 + i as f32 + 0.5);
+            let value = if amount == 0 {
+                old
+            } else {
+                blend(old, amount, i)
+            };
+            *pixel = value;
+            if value != old {
+                first = first.min(i);
+                end = i + 1;
+            }
         }
-        (first,end)
+        (first, end)
     }
 }
 
@@ -258,9 +334,20 @@ impl<'a> Footprint<'a> {
         let u = (dx * self.cos + dy * self.sin) * self.inv_x;
         let v = (dy * self.cos - dx * self.sin) * self.inv_y;
         let (d, half) = match self.shape {
-            TipShape::Pixel => return if u.abs() < 1.0 && v.abs() < 1.0 { 1.0 } else { 0.0 },
+            TipShape::Pixel => {
+                return if u.abs() < 1.0 && v.abs() < 1.0 {
+                    1.0
+                } else {
+                    0.0
+                };
+            }
             TipShape::Rectangle => {
-                let half = 0.5 * if u.abs() > v.abs() { self.inv_x } else { self.inv_y };
+                let half = 0.5
+                    * if u.abs() > v.abs() {
+                        self.inv_x
+                    } else {
+                        self.inv_y
+                    };
                 (u.abs().max(v.abs()), half)
             }
             TipShape::Diamond => (u.abs() + v.abs(), 0.5 * self.inv_x.hypot(self.inv_y)),

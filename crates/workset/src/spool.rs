@@ -1,4 +1,7 @@
-use crate::{Context, codec::{Codec, Header, Key, Kind}};
+use crate::{
+    Context,
+    codec::{Codec, Header, Key, Kind},
+};
 use mousedraw_canvas::{Coord, Document, EDGE, MAX_LAYERS, MAX_SIDE, Selection, Tile, Tiles};
 use std::{
     collections::{HashMap, HashSet},
@@ -44,7 +47,7 @@ impl Disk {
 
     fn publish(&self, blocks: &[Arc<Block>]) {
         let mut index = lock(&self.blocks);
-        if self.stale.load(Ordering::Relaxed) > (index.len()/3).max(128) {
+        if self.stale.load(Ordering::Relaxed) > (index.len() / 3).max(128) {
             self.stale.store(0, Ordering::Relaxed);
             index.retain(|_, block| block.strong_count() > 0);
         }
@@ -64,7 +67,9 @@ struct Charge {
 impl Charge {
     fn reserve(&self, bytes: u64) -> Result<u64, String> {
         let mut account = lock(&self.disk.account);
-        if bytes > account.limit.saturating_sub(account.used) { return Err(FULL.into()); }
+        if bytes > account.limit.saturating_sub(account.used) {
+            return Err(FULL.into());
+        }
         account.used += bytes;
         Ok(self.size.fetch_add(bytes, Ordering::Relaxed))
     }
@@ -88,11 +93,16 @@ impl Segment {
         let file = tempfile::tempfile_in(&disk.root).map_err(|_| WRITE)?;
         Ok(Arc::new(Self {
             file: Mutex::new(file),
-            charge: Charge { disk: Arc::clone(disk), size: AtomicU64::new(0) },
+            charge: Charge {
+                disk: Arc::clone(disk),
+                size: AtomicU64::new(0),
+            },
         }))
     }
 
-    fn size(&self) -> u64 { self.charge.size.load(Ordering::Relaxed) }
+    fn size(&self) -> u64 {
+        self.charge.size.load(Ordering::Relaxed)
+    }
 
     fn append(&self, header: Header, codec: &Codec) -> Result<u64, String> {
         let pos = self.charge.reserve(header.bytes())?;
@@ -106,7 +116,9 @@ impl Segment {
     fn sync(&self) -> Result<(), String> {
         let file = lock(&self.file);
         file.sync_data().map_err(|_| WRITE)?;
-        if file.metadata().map_err(|_| WRITE)?.len() != self.size() { return Err(WRITE.into()); }
+        if file.metadata().map_err(|_| WRITE)?.len() != self.size() {
+            return Err(WRITE.into());
+        }
         Ok(())
     }
 }
@@ -121,7 +133,11 @@ struct Block {
 
 impl Drop for Block {
     fn drop(&mut self) {
-        self.segment.charge.disk.stale.fetch_add(1, Ordering::Relaxed);
+        self.segment
+            .charge
+            .disk
+            .stale
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -163,14 +179,24 @@ struct Writer<'a> {
 impl<'a> Writer<'a> {
     fn new(disk: &'a Arc<Disk>, context: &'a Context) -> Self {
         Self {
-            disk, context, codec: Codec::new(), files: Vec::new(), created: Vec::new(),
-            local: HashMap::new(), aliases: HashMap::new(), counted: HashSet::new(),
+            disk,
+            context,
+            codec: Codec::new(),
+            files: Vec::new(),
+            created: Vec::new(),
+            local: HashMap::new(),
+            aliases: HashMap::new(),
+            counted: HashSet::new(),
             directory: Directory::default(),
         }
     }
 
     fn stage(&mut self, key: Key, original: Weak<Tile>) -> Result<Arc<Block>, String> {
-        let candidate = self.local.get(&key).cloned().or_else(|| self.disk.find(key));
+        let candidate = self
+            .local
+            .get(&key)
+            .cloned()
+            .or_else(|| self.disk.find(key));
         if let Some(block) = candidate {
             // Always verify the bytes of cached pages against the live input.
             // A collision or a stale damaged page falls back to a fresh write.
@@ -179,23 +205,39 @@ impl<'a> Writer<'a> {
             }
         }
         let header = self.codec.compress(key)?;
-        if self.files.last().is_none_or(|s| s.size() + header.bytes() > SEGMENT_BYTES) {
+        if self
+            .files
+            .last()
+            .is_none_or(|s| s.size() + header.bytes() > SEGMENT_BYTES)
+        {
             self.files.push(Segment::open(self.disk)?);
         }
         let segment = Arc::clone(self.files.last().ok_or(WRITE)?);
         let offset = segment.append(header, &self.codec)?;
-        let block = Arc::new(Block { segment, offset, header, original });
+        let block = Arc::new(Block {
+            segment,
+            offset,
+            header,
+            original,
+        });
         self.local.insert(key, Arc::clone(&block));
         self.created.push(Arc::clone(&block));
         Ok(block)
     }
 
     fn page(&mut self, coord: Coord, block: &Arc<Block>) -> Result<(), String> {
-        if coord.iter().any(|&c| c >= MAX_SIDE.div_ceil(EDGE)) { return Err(BAD.into()); }
+        if coord.iter().any(|&c| c >= MAX_SIDE.div_ceil(EDGE)) {
+            return Err(BAD.into());
+        }
         let directory = &mut self.directory;
-        if directory.pages == MAX_PAGES { return Err(TOO_LARGE.into()); }
+        if directory.pages == MAX_PAGES {
+            return Err(TOO_LARGE.into());
+        }
         directory.pages += 1;
-        directory.raw_bytes = directory.raw_bytes.checked_add(block.header.key.kind.length()).ok_or(TOO_LARGE)?;
+        directory.raw_bytes = directory
+            .raw_bytes
+            .checked_add(block.header.key.kind.length())
+            .ok_or(TOO_LARGE)?;
         if self.counted.insert(Arc::as_ptr(block) as usize) {
             directory.disk_bytes += block.header.bytes();
         }
@@ -204,7 +246,9 @@ impl<'a> Writer<'a> {
 
     fn plane(&mut self, tiles: &Tiles) -> Result<(), String> {
         let n = tiles.len();
-        if n > MAX_PAGES - self.directory.pages { return Err(TOO_LARGE.into()); }
+        if n > MAX_PAGES - self.directory.pages {
+            return Err(TOO_LARGE.into());
+        }
         let mut plane = Vec::new();
         plane.try_reserve_exact(n).map_err(|_| TOO_LARGE)?;
         for (coord, tile) in tiles.iter() {
@@ -261,20 +305,33 @@ pub struct Spool {
 impl Spool {
     pub fn new(root: impl AsRef<Path>, limit_bytes: u64) -> Result<Self, String> {
         let root = root.as_ref();
-        if root.as_os_str().is_empty() { return Err("缺少暂存目录".into()); }
+        if root.as_os_str().is_empty() {
+            return Err("缺少暂存目录".into());
+        }
         fs::create_dir_all(root).map_err(|_| WRITE)?;
         let root = root.canonicalize().map_err(|_| WRITE)?;
-        if !root.is_dir() { return Err("暂存位置必须是目录".into()); }
+        if !root.is_dir() {
+            return Err("暂存位置必须是目录".into());
+        }
         Ok(Self {
             disk: Arc::new(Disk {
-                root, account: Mutex::new(Account { used: 0, limit: limit_bytes }),
-                blocks: Mutex::default(), stale: AtomicUsize::new(0),
+                root,
+                account: Mutex::new(Account {
+                    used: 0,
+                    limit: limit_bytes,
+                }),
+                blocks: Mutex::default(),
+                stale: AtomicUsize::new(0),
             }),
         })
     }
 
-    pub fn used_bytes(&self) -> u64 { lock(&self.disk.account).used }
-    pub fn limit_bytes(&self) -> u64 { lock(&self.disk.account).limit }
+    pub fn used_bytes(&self) -> u64 {
+        lock(&self.disk.account).used
+    }
+    pub fn limit_bytes(&self) -> u64 {
+        lock(&self.disk.account).limit
+    }
 
     /// Lowering the limit cannot invalidate a user-owned history entry.
     /// New writes that no longer fit return an error until space is freed.
@@ -297,13 +354,23 @@ impl Spool {
         self.pack(planes, None, context)
     }
 
-    fn pack(&self, planes: &[Tiles], selection: Option<&Selection>, context: &Context)
-        -> Result<Archive, String> {
+    fn pack(
+        &self,
+        planes: &[Tiles],
+        selection: Option<&Selection>,
+        context: &Context,
+    ) -> Result<Archive, String> {
         context.checkpoint()?;
-        if planes.len() > MAX_LAYERS * 2 { return Err("暂存图层数量超出上限".into()); }
+        if planes.len() > MAX_LAYERS * 2 {
+            return Err("暂存图层数量超出上限".into());
+        }
         let mut writer = Writer::new(&self.disk, context);
-        for tiles in planes { writer.plane(tiles)?; }
-        if let Some(alpha) = selection { writer.selection(alpha)?; }
+        for tiles in planes {
+            writer.plane(tiles)?;
+        }
+        if let Some(alpha) = selection {
+            writer.selection(alpha)?;
+        }
         writer.finish()
     }
 
@@ -316,11 +383,17 @@ impl Spool {
         let mut planes = Vec::with_capacity(metadata.layers.len() * 2);
         for layer in &mut metadata.layers {
             planes.push(std::mem::take(&mut layer.pixels));
-            if let Some(mask) = &mut layer.mask { planes.push(std::mem::take(mask)); }
+            if let Some(mask) = &mut layer.mask {
+                planes.push(std::mem::take(mask));
+            }
         }
         let selection = metadata.selection.take();
         let pages = self.pack(&planes, selection.as_ref(), context)?;
-        Ok(FrozenDocument(Arc::new(Frozen { metadata, selection: selection.map(|s| s.base()), pages })))
+        Ok(FrozenDocument(Arc::new(Frozen {
+            metadata,
+            selection: selection.map(|s| s.base()),
+            pages,
+        })))
     }
 }
 
@@ -329,20 +402,34 @@ impl Spool {
 pub struct Archive(Arc<Directory>);
 
 impl Archive {
-    pub fn plane_count(&self) -> usize { self.0.planes.len() }
-    pub fn page_count(&self) -> usize { self.0.pages }
+    pub fn plane_count(&self) -> usize {
+        self.0.planes.len()
+    }
+    pub fn page_count(&self) -> usize {
+        self.0.pages
+    }
     /// Conservative full pixel cost, counting aliases as separate pages.
-    pub fn raw_bytes(&self) -> usize { self.0.raw_bytes }
+    pub fn raw_bytes(&self) -> usize {
+        self.0.raw_bytes
+    }
     /// Unique serialized block bytes referenced by this archive. Use
     /// Spool::used_bytes to measure actual shared segments and pending writes.
-    pub fn disk_bytes(&self) -> u64 { self.0.disk_bytes }
+    pub fn disk_bytes(&self) -> u64 {
+        self.0.disk_bytes
+    }
 
     pub fn restore(&self, context: &Context) -> Result<Vec<Tiles>, String> {
         self.restore_with_limit(context, usize::MAX)
     }
 
-    pub fn restore_with_limit(&self, context: &Context, limit: usize) -> Result<Vec<Tiles>, String> {
-        if self.raw_bytes() > limit { return Err(NO_MEMORY.into()); }
+    pub fn restore_with_limit(
+        &self,
+        context: &Context,
+        limit: usize,
+    ) -> Result<Vec<Tiles>, String> {
+        if self.raw_bytes() > limit {
+            return Err(NO_MEMORY.into());
+        }
         context.checkpoint()?;
         let mut codec = Codec::new();
         let mut decoded = HashMap::<usize, Arc<Tile>>::new();
@@ -351,7 +438,9 @@ impl Archive {
             let mut tiles = Tiles::default();
             for (coord, block) in plane {
                 context.checkpoint()?;
-                if block.header.key.kind != Kind::Rgba { return Err(BAD.into()); }
+                if block.header.key.kind != Kind::Rgba {
+                    return Err(BAD.into());
+                }
                 let id = Arc::as_ptr(block) as usize;
                 let tile = if let Some(tile) = decoded.get(&id) {
                     Arc::clone(tile)
@@ -383,9 +472,15 @@ struct Frozen {
 pub struct FrozenDocument(Arc<Frozen>);
 
 impl FrozenDocument {
-    pub fn raw_bytes(&self) -> usize { self.0.pages.raw_bytes() }
-    pub fn disk_bytes(&self) -> u64 { self.0.pages.disk_bytes() }
-    pub fn page_count(&self) -> usize { self.0.pages.page_count() }
+    pub fn raw_bytes(&self) -> usize {
+        self.0.pages.raw_bytes()
+    }
+    pub fn disk_bytes(&self) -> u64 {
+        self.0.pages.disk_bytes()
+    }
+    pub fn page_count(&self) -> usize {
+        self.0.pages.page_count()
+    }
 
     pub fn thaw(&self, context: &Context) -> Result<Document, String> {
         self.thaw_with_limit(context, usize::MAX)
@@ -396,15 +491,21 @@ impl FrozenDocument {
         let mut doc = self.0.metadata.clone();
         for layer in &mut doc.layers {
             layer.pixels = planes.next().ok_or(BAD)?;
-            if let Some(mask) = &mut layer.mask { *mask = planes.next().ok_or(BAD)?; }
+            if let Some(mask) = &mut layer.mask {
+                *mask = planes.next().ok_or(BAD)?;
+            }
         }
-        if planes.next().is_some() { return Err(BAD.into()); }
+        if planes.next().is_some() {
+            return Err(BAD.into());
+        }
         if let Some(base) = self.0.selection {
             let mut selection = Selection::new(doc.dimensions(), base);
             let mut codec = Codec::new();
             for (coord, block) in &self.0.pages.0.selection {
                 context.checkpoint()?;
-                if block.header.key.kind != Kind::Selection { return Err(BAD.into()); }
+                if block.header.key.kind != Kind::Selection {
+                    return Err(BAD.into());
+                }
                 block.load(&mut codec)?;
                 selection.set_page(*coord, codec.selection()?)?;
             }

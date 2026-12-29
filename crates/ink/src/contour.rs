@@ -16,41 +16,53 @@ pub(crate) struct Contour {
 
 impl Contour {
     pub fn new(a: Dab, b: Dab) -> Self {
-        let (x, y) = (b.x-a.x, b.y-a.y);
+        let (x, y) = (b.x - a.x, b.y - a.y);
         let length = x.hypot(y);
-        if length <= (b.radius-a.radius).abs() + 1.0e-5 {
+        if length <= (b.radius - a.radius).abs() + 1.0e-5 {
             let larger = if a.radius > b.radius { a } else { b };
-            return Self { a: larger, b: larger, axis: [1.,0.], length: 0., slope: 0., tangent: 1.,
-                stationary: length < 1.0e-5, hard_edge: false };
+            return Self {
+                a: larger,
+                b: larger,
+                axis: [1., 0.],
+                length: 0.,
+                slope: 0.,
+                tangent: 1.,
+                stationary: length < 1.0e-5,
+                hard_edge: false,
+            };
         }
         let slope = (b.radius - a.radius) / length;
         Self {
-            a, b, axis: [x/length, y/length], length, slope,
-            tangent: (1.0 - slope*slope).max(0.0).sqrt(),
+            a,
+            b,
+            axis: [x / length, y / length],
+            length,
+            slope,
+            tangent: (1.0 - slope * slope).max(0.0).sqrt(),
             stationary: false,
             hard_edge: a.hardness == 1.0 && a.radius.min(b.radius) >= 0.5,
         }
     }
 
-    pub fn bounds(&self, w:u32, h:u32) -> [u32;4] {
-        let (a,b) = (self.a, self.b);
+    pub fn bounds(&self, w: u32, h: u32) -> [u32; 4] {
+        let (a, b) = (self.a, self.b);
         [
-            ((a.x-a.radius).min(b.x-b.radius)-1.).floor() as u32,
-            ((a.y-a.radius).min(b.y-b.radius)-1.).floor() as u32,
-            (((a.x+a.radius).max(b.x+b.radius)+1.).ceil() as u32).min(w),
-            (((a.y+a.radius).max(b.y+b.radius)+1.).ceil() as u32).min(h),
+            ((a.x - a.radius).min(b.x - b.radius) - 1.).floor() as u32,
+            ((a.y - a.radius).min(b.y - b.radius) - 1.).floor() as u32,
+            (((a.x + a.radius).max(b.x + b.radius) + 1.).ceil() as u32).min(w),
+            (((a.y + a.radius).max(b.y + b.radius) + 1.).ceil() as u32).min(h),
         ]
     }
 
-    pub fn row_span(&self, y:u32, left:u32, right:u32) -> (u32,u32) {
+    pub fn row_span(&self, y: u32, left: u32, right: u32) -> (u32, u32) {
         let dy = self.b.y - self.a.y;
-        if dy.abs() < 1.0 { return (left,right); }
+        if dy.abs() < 1.0 {
+            return (left, right);
+        }
         let pad = self.a.radius.max(self.b.radius) + 1.0;
         let y = y as f32 + 0.5 - self.a.y;
-        let x = |offset:f32| {
-            self.a.x + (self.b.x-self.a.x) * ((y + offset)/dy).clamp(0.,1.)
-        };
-        let (lo,hi) = (x(-pad),x(pad));
+        let x = |offset: f32| self.a.x + (self.b.x - self.a.x) * ((y + offset) / dy).clamp(0., 1.);
+        let (lo, hi) = (x(-pad), x(pad));
         (
             left.max((lo.min(hi) - pad).floor() as u32),
             right.min((lo.max(hi) + pad).ceil() as u32),
@@ -58,17 +70,17 @@ impl Contour {
     }
 
     #[inline]
-    pub fn coverage(&self, x:f32, y:f32) -> f32 {
+    pub fn coverage(&self, x: f32, y: f32) -> f32 {
         let dx = x - self.a.x;
         let dy = y - self.a.y;
         let along = dx * self.axis[0] + dy * self.axis[1];
         let across = (dx * self.axis[1] - dy * self.axis[0]).abs();
         let contact = along * self.tangent + across * self.slope;
         if contact <= 0.0 || self.length == 0.0 {
-            return disk(dx,dy,self.a,self.stationary);
+            return disk(dx, dy, self.a, self.stationary);
         }
         if contact >= self.length * self.tangent {
-            return disk(x-self.b.x, y-self.b.y, self.b, false);
+            return disk(x - self.b.x, y - self.b.y, self.b, false);
         }
         if self.hard_edge {
             let width = self.a.radius + self.slope * along;
@@ -83,19 +95,23 @@ impl Contour {
 }
 
 #[inline]
-fn disk(dx:f32, dy:f32, tip:Dab, stationary:bool) -> f32 {
-    let r2 = dx*dx + dy*dy;
-    if r2 >= (tip.radius.max(0.5) + 0.5).powi(2) { 0.0 }
-    else if tip.radius >= 0.5 && r2 <= (tip.hardness * tip.radius-0.5).max(0.0).powi(2) { 1.0 }
-    else { falloff(r2.sqrt(),tip.radius,tip.hardness,stationary) }
+fn disk(dx: f32, dy: f32, tip: Dab, stationary: bool) -> f32 {
+    let r2 = dx * dx + dy * dy;
+    if r2 >= (tip.radius.max(0.5) + 0.5).powi(2) {
+        0.0
+    } else if tip.radius >= 0.5 && r2 <= (tip.hardness * tip.radius - 0.5).max(0.0).powi(2) {
+        1.0
+    } else {
+        falloff(r2.sqrt(), tip.radius, tip.hardness, stationary)
+    }
 }
 
 #[inline]
-fn falloff(distance:f32, radius:f32, hardness:f32, stationary:bool) -> f32 {
+fn falloff(distance: f32, radius: f32, hardness: f32, stationary: bool) -> f32 {
     let r = radius.max(0.5);
     let inner = (r * hardness - 0.5).max(0.0);
     let outer = r + 0.5;
-    let thin = (radius * 2.0).clamp(0.0,1.0);
+    let thin = (radius * 2.0).clamp(0.0, 1.0);
     let area = if stationary { thin * thin } else { thin };
-    area * ((outer - distance) / (outer - inner)).clamp(0.,1.)
+    area * ((outer - distance) / (outer - inner)).clamp(0., 1.)
 }

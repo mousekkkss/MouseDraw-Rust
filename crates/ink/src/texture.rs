@@ -33,7 +33,9 @@ struct WireTexture {
 #[serde(transparent)]
 struct WireRgb(#[serde(deserialize_with = "read_texels")] Vec<[u16; 3]>);
 
-fn read_texels<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(decoder: D) -> Result<Vec<T>, D::Error> {
+fn read_texels<'de, D: de::Deserializer<'de>, T: Deserialize<'de>>(
+    decoder: D,
+) -> Result<Vec<T>, D::Error> {
     struct Plane<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Plane<T> {
         type Value = Vec<T>;
@@ -64,9 +66,12 @@ impl TryFrom<WireTexture> for Texture {
     type Error = &'static str;
 
     fn try_from(value: WireTexture) -> Result<Self, Self::Error> {
-        let mut texture = Self::new(value.width, value.height, value.coverage).ok_or("invalid brush texture dimensions")?;
+        let mut texture = Self::new(value.width, value.height, value.coverage)
+            .ok_or("invalid brush texture dimensions")?;
         if let Some(WireRgb(rgb)) = value.rgb {
-            if rgb.len() != texture.coverage.len() { return Err("invalid brush RGB length"); }
+            if rgb.len() != texture.coverage.len() {
+                return Err("invalid brush RGB length");
+            }
             texture.rgb = Some(rgb.into());
         }
         Ok(texture)
@@ -88,7 +93,7 @@ impl PartialEq for Texture {
             && self.height == other.height
             && (Arc::ptr_eq(&self.coverage, &other.coverage) || self.coverage == other.coverage)
             && match (&self.rgb, &other.rgb) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a,b) || a == b,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
                 (None, None) => true,
                 _ => false,
             }
@@ -150,13 +155,13 @@ impl Texture {
     pub fn colored(width: u32, height: u32, pixels: Vec<crate::Color>) -> Option<Self> {
         if !(1..=EDGE_LIMIT).contains(&width)
             || !(1..=EDGE_LIMIT).contains(&height)
-            || pixels.len() != (width*height) as usize
+            || pixels.len() != (width * height) as usize
         {
             return None;
         }
         let coverage = pixels.iter().map(|v| v[3]).collect();
         let mut texture = Self::new(width, height, coverage)?;
-        texture.rgb = Some(pixels.into_iter().map(|[r,g,b,_]| [r,g,b]).collect());
+        texture.rgb = Some(pixels.into_iter().map(|[r, g, b, _]| [r, g, b]).collect());
         Some(texture)
     }
 
@@ -167,7 +172,12 @@ impl Texture {
     /// Nonblocking preview lookup. Unprepared and out-of-range requests use
     /// the original pixels while an import worker builds reduction levels.
     pub fn mip(&self, level: u32) -> (u32, u32, &[u16], Option<&[[u16; 3]]>) {
-        if level > 0 && let Some(v) = self.levels.get().and_then(|all| all.get(level as usize - 1)) {
+        if level > 0
+            && let Some(v) = self
+                .levels
+                .get()
+                .and_then(|all| all.get(level as usize - 1))
+        {
             (v.width, v.height, &v.data, v.rgb.as_deref())
         } else {
             (self.width, self.height, self.coverage(), self.rgb())
@@ -185,7 +195,12 @@ impl Texture {
             loop {
                 let (width, height, data, rgb) = match levels.last() {
                     None => (self.width, self.height, self.coverage(), self.rgb()),
-                    Some(level) => (level.width, level.height, &level.data[..], level.rgb.as_deref()),
+                    Some(level) => (
+                        level.width,
+                        level.height,
+                        &level.data[..],
+                        level.rgb.as_deref(),
+                    ),
                 };
                 if width == 1 && height == 1 {
                     break;
@@ -193,14 +208,16 @@ impl Texture {
                 let (w, h) = (width.div_ceil(2), height.div_ceil(2));
                 let mut reduced = Vec::with_capacity((w * h) as usize);
                 let mut colors = rgb.map(|_| Vec::with_capacity((w * h) as usize));
-                if width == 2*w && height == 2*h && rgb.is_none() {
+                if width == 2 * w && height == 2 * h && rgb.is_none() {
                     for y in 0..h {
                         let offset = (2 * y * width) as usize;
                         for x in 0..w {
                             let i = offset + (2 * x) as usize;
                             let j = i + width as usize;
-                            let sum = data[i] as u32 + data[i+1] as u32
-                                + data[j] as u32 + data[j+1] as u32;
+                            let sum = data[i] as u32
+                                + data[i + 1] as u32
+                                + data[j] as u32
+                                + data[j + 1] as u32;
                             reduced.push(((sum + 2) / 4) as u16);
                         }
                     }
@@ -211,16 +228,21 @@ impl Texture {
                         let rows = footprint(y, height, h);
                         for col in &cols {
                             let mut sum = 0_u64;
-                            let mut channels = [0_u64;3];
+                            let mut channels = [0_u64; 3];
                             for (row, dy) in rows {
-                                if dy == 0 { break; }
+                                if dy == 0 {
+                                    break;
+                                }
                                 for &(x, dx) in col {
-                                    if dx == 0 { break; }
+                                    if dx == 0 {
+                                        break;
+                                    }
                                     let index = (row * width + x) as usize;
                                     let weight = (dx * dy) as u64 * data[index] as u64;
                                     sum += weight;
                                     if let Some(rgb) = rgb {
-                                        for (total, channel) in channels.iter_mut().zip(rgb[index]) {
+                                        for (total, channel) in channels.iter_mut().zip(rgb[index])
+                                        {
                                             *total += weight * channel as u64;
                                         }
                                     }
@@ -228,7 +250,7 @@ impl Texture {
                             }
                             reduced.push(((sum + denominator / 2) / denominator) as u16);
                             if let Some(colors) = colors.as_mut() {
-                                colors.push(channels.map(|v| ((v + sum/2) / sum.max(1)) as u16));
+                                colors.push(channels.map(|v| ((v + sum / 2) / sum.max(1)) as u16));
                             }
                         }
                     }
@@ -251,10 +273,20 @@ impl Texture {
             let index = ((-scale.log2()) as usize).min(levels.len());
             if index > 0 {
                 let level = &levels[index - 1];
-                return View { w: level.width, h: level.height, data: &level.data, rgb: level.rgb.as_deref() };
+                return View {
+                    w: level.width,
+                    h: level.height,
+                    data: &level.data,
+                    rgb: level.rgb.as_deref(),
+                };
             }
         }
-        View { w: self.width, h: self.height, data: self.coverage(), rgb: self.rgb() }
+        View {
+            w: self.width,
+            h: self.height,
+            data: self.coverage(),
+            rgb: self.rgb(),
+        }
     }
 }
 
@@ -263,7 +295,7 @@ pub(crate) struct View<'a> {
     w: u32,
     h: u32,
     data: &'a [u16],
-    rgb: Option<&'a [[u16;3]]>,
+    rgb: Option<&'a [[u16; 3]]>,
 }
 
 impl View<'_> {
@@ -274,25 +306,27 @@ impl View<'_> {
     #[inline]
     pub(crate) fn color(&self, u: f32, v: f32) -> Option<[u16; 3]> {
         let rgb = self.rgb?;
-        let x = (u * self.w as f32 - 0.5).clamp(0.0, (self.w-1) as f32);
-        let y = (v * self.h as f32 - 0.5).clamp(0.0, (self.h-1) as f32);
+        let x = (u * self.w as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
+        let y = (v * self.h as f32 - 0.5).clamp(0.0, (self.h - 1) as f32);
         let (x0, y0) = (x as u32, y as u32);
-        let (x1, y1) = ((x0+1).min(self.w-1), (y0+1).min(self.h-1));
+        let (x1, y1) = ((x0 + 1).min(self.w - 1), (y0 + 1).min(self.h - 1));
         let (tx, ty) = (x.fract() as f64, y.fract() as f64);
         let mut channels = [0.0; 3];
         let mut sum = 0.0;
         for (px, py, factor) in [
-            (x0,y0,(1.-tx)*(1.-ty)), (x1,y0,tx*(1.-ty)),
-            (x0,y1,(1.-tx)*ty), (x1,y1,tx*ty),
+            (x0, y0, (1. - tx) * (1. - ty)),
+            (x1, y0, tx * (1. - ty)),
+            (x0, y1, (1. - tx) * ty),
+            (x1, y1, tx * ty),
         ] {
-            let index = (py*self.w+px) as usize;
-            let weight = factor*self.data[index] as f64;
+            let index = (py * self.w + px) as usize;
+            let weight = factor * self.data[index] as f64;
             sum += weight;
             for (value, channel) in channels.iter_mut().zip(rgb[index]) {
                 *value += channel as f64 * weight;
             }
         }
-        (sum > 0.0).then(|| channels.map(|c| (c/sum).round() as u16))
+        (sum > 0.0).then(|| channels.map(|c| (c / sum).round() as u16))
     }
     #[inline]
     fn texel(&self, x: u32, y: u32) -> f32 {
@@ -307,7 +341,11 @@ impl View<'_> {
             let a = low as i32;
             if repeat {
                 let first = a.rem_euclid(len as i32) as u32;
-                (first, if first + 1 == len { 0 } else { first + 1 }, coord - low)
+                (
+                    first,
+                    if first + 1 == len { 0 } else { first + 1 },
+                    coord - low,
+                )
             } else {
                 let i = a.clamp(0, len as i32 - 1) as u32;
                 let j = a.saturating_add(1).clamp(0, len as i32 - 1) as u32;

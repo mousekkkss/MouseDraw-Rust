@@ -1,6 +1,6 @@
-use crate::{Brush, Color, Dab, InkPoint, InputSource, fraction};
-use crate::controls::Sensors;
 use crate::color::unit;
+use crate::controls::Sensors;
+use crate::{Brush, Color, Dab, InkPoint, InputSource, fraction};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 
@@ -62,7 +62,11 @@ impl Curve {
                 return y1 - y0;
             }
             let (a, b) = (slope(i - 1), slope(i));
-            if a * b <= 0.0 { 0.0 } else { span * 2.0 * a * b / (a + b) }
+            if a * b <= 0.0 {
+                0.0
+            } else {
+                span * 2.0 * a * b / (a + b)
+            }
         };
         let s = 1.0 - t;
         let result = s * s * ((1.0 + 2.0 * t) * y0 + t * tangent(left))
@@ -71,7 +75,11 @@ impl Curve {
     }
 
     fn factor(&self, value: f32) -> f32 {
-        if self.0.is_empty() { 1.0 } else { self.sample(value) }
+        if self.0.is_empty() {
+            1.0
+        } else {
+            self.sample(value)
+        }
     }
 }
 
@@ -166,14 +174,18 @@ impl Sequence {
         (self.0 as f64 / 4294967296.0) as f32
     }
     fn jitter(&mut self, extent: f32) -> f32 {
-        if extent == 0.0 {0.0} else {(self.next() * 2.0 - 1.0) * extent}
+        if extent == 0.0 {
+            0.0
+        } else {
+            (self.next() * 2.0 - 1.0) * extent
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Streams {
     step: u32,
-    start: [f32;4],
+    start: [f32; 4],
     stroke_color: Option<Color>,
     picker: crate::sequence::Picker,
     shape: Sequence,
@@ -188,24 +200,26 @@ impl Streams {
         let key = seed as u32;
         let stream = |mask: u32| {
             let n = key ^ mask;
-            Sequence(if n == 0 {114067} else {n})
+            Sequence(if n == 0 { 114067 } else { n })
         };
         Self {
-            step:0,
-            start:[0.;4],
-            stroke_color:None,
+            step: 0,
+            start: [0.; 4],
+            stroke_color: None,
             picker: crate::sequence::Picker::default(),
             shape: stream(0x5ac2_991d),
             scatter: stream(0x7de6_0ba9_u32.wrapping_neg()),
             color: stream(0x5443_8b03_u32.wrapping_neg()),
             flow: stream(0x65cd_87cd),
-            classic: Sequence(if key == 0 {12345} else {key}),
+            classic: Sequence(if key == 0 { 12345 } else { key }),
         }
     }
 }
 
 impl Default for Streams {
-    fn default() -> Self { Self::new(0) }
+    fn default() -> Self {
+        Self::new(0)
+    }
 }
 
 fn jitter_color(source: Color, hue: f32, saturation: f32, light: f32) -> Color {
@@ -233,11 +247,13 @@ fn jitter_color(source: Color, hue: f32, saturation: f32, light: f32) -> Color {
 
 impl Brush {
     pub(crate) fn needs_length(&self) -> bool {
-        self.dynamics.needs_length() || self.controls.needs_length() || match self.taper_unit {
-            crate::TaperUnit::Pixels => self.taper_end > 0.0,
-            crate::TaperUnit::Percent => self.taper_start > 0.0 || self.taper_end > 0.0,
-            crate::TaperUnit::Fade => false,
-        }
+        self.dynamics.needs_length()
+            || self.controls.needs_length()
+            || match self.taper_unit {
+                crate::TaperUnit::Pixels => self.taper_end > 0.0,
+                crate::TaperUnit::Percent => self.taper_start > 0.0 || self.taper_end > 0.0,
+                crate::TaperUnit::Fade => false,
+            }
     }
 
     /// A profile with a physical span keeps its two outside thirds fixed in
@@ -268,17 +284,26 @@ impl Brush {
                 _ => return 1.0,
             },
             crate::TaperUnit::Fade => {
-                if self.taper_end <= 0.0 { return 1.0; }
-                return fraction(1.0 - (s.distance / self.taper_end as f64) as f32).powf(self.taper_ease);
+                if self.taper_end <= 0.0 {
+                    return 1.0;
+                }
+                return fraction(1.0 - (s.distance / self.taper_end as f64) as f32)
+                    .powf(self.taper_ease);
             }
         };
         if self.taper_start > 0.0 {
             factor = factor.min((s.distance / (scale * self.taper_start as f64)) as f32);
         }
-        if self.taper_end > 0.0 && let Some(total) = s.total {
+        if self.taper_end > 0.0
+            && let Some(total) = s.total
+        {
             factor = factor.min(((total - s.distance) / (scale * self.taper_end as f64)) as f32);
         }
-        if factor == 1.0 {1.0} else {fraction(factor).powf(self.taper_ease)}
+        if factor == 1.0 {
+            1.0
+        } else {
+            fraction(factor).powf(self.taper_ease)
+        }
     }
 
     /// Resolve pressure, orientation and transfer once for a cluster. Particle
@@ -288,7 +313,7 @@ impl Brush {
         let d = &self.dynamics;
         if random.step == 0 {
             let key = seed as u32 ^ 0x248c_37dc_u32.wrapping_neg();
-            let mut variation = Sequence(if key == 0 {114067} else {key});
+            let mut variation = Sequence(if key == 0 { 114067 } else { key });
             random.start = [
                 variation.jitter(self.start_hue_jitter),
                 variation.jitter(self.start_saturation_jitter),
@@ -296,14 +321,25 @@ impl Brush {
                 variation.jitter(self.start_angle_jitter),
             ];
         }
-        let normalized = fraction((point.pressure-self.pressure_low)/(self.pressure_high-self.pressure_low));
-        let p = if self.pressure_curve == 1.0 {normalized} else {normalized.powf(self.pressure_curve)};
+        let normalized = fraction(
+            (point.pressure - self.pressure_low) / (self.pressure_high - self.pressure_low),
+        );
+        let p = if self.pressure_curve == 1.0 {
+            normalized
+        } else {
+            normalized.powf(self.pressure_curve)
+        };
         let inclination = point.tilt_x.hypot(point.tilt_y);
         let t = fraction(inclination / self.max_tilt);
         let input = Sensors {
-            pressure:p, tilt:t, speed:s.speed,
-            progress:s.total.filter(|length| *length>0.).map_or(1.,|length| fraction((s.distance/length) as f32)),
-            fade:fraction(1.0-random.step as f32 / self.fade_steps.max(1) as f32),
+            pressure: p,
+            tilt: t,
+            speed: s.speed,
+            progress: s
+                .total
+                .filter(|length| *length > 0.)
+                .map_or(1., |length| fraction((s.distance / length) as f32)),
+            fade: fraction(1.0 - random.step as f32 / self.fade_steps.max(1) as f32),
         };
         random.step = random.step.saturating_add(1);
         let base_size = if self.pressure_size {
@@ -312,33 +348,66 @@ impl Brush {
             1.0
         };
         let tilt_gain = if self.tilt {
-            if d.tilt_size.0.is_empty() { 1.0 + t * 0.86 } else { 1.0 + 1.35 * d.tilt_size.sample(t) }
+            if d.tilt_size.0.is_empty() {
+                1.0 + t * 0.86
+            } else {
+                1.0 + 1.35 * d.tilt_size.sample(t)
+            }
         } else {
             1.0
         };
         let taper = self.taper(s);
         let shape = self.profile(&d.stroke_size, s);
-        let size = (self.size * base_size * tilt_gain * shape * d.velocity_size.factor(s.speed)
-            * (self.taper_minimum + (1.0 - self.taper_minimum) * taper)).clamp(if self.keep_point {1.0} else {0.36}, 4100.0);
-        let response = if self.pressure_opacity { d.flow.sample(p) } else { 1.0 };
-        let flow_variation = if self.flow_jitter > 0.0 { self.flow_jitter * random.flow.next() } else { 0.0 };
-        let dry = if self.dryout == 0.0 { 1.0 } else {
-            (-self.dryout * s.distance as f32 / (2.0*self.size).max(10.0)).exp()
+        let size = (self.size
+            * base_size
+            * tilt_gain
+            * shape
+            * d.velocity_size.factor(s.speed)
+            * (self.taper_minimum + (1.0 - self.taper_minimum) * taper))
+            .clamp(if self.keep_point { 1.0 } else { 0.36 }, 4100.0);
+        let response = if self.pressure_opacity {
+            d.flow.sample(p)
+        } else {
+            1.0
         };
-        let flow = fraction(self.flow * response
-            * if t > 0.0 { d.tilt_flow.factor(t) } else { 1.0 }
-            * d.velocity_flow.factor(s.speed)
-            * self.profile(&d.stroke_flow, s)
-            * (self.taper_flow + (1.0 - self.taper_flow) * taper)
-            * if s.spray { self.spray_flow } else { 1.0 }
-            * (1.0 - flow_variation)) * dry * (1.0-self.bleed_glaze*0.75);
+        let flow_variation = if self.flow_jitter > 0.0 {
+            self.flow_jitter * random.flow.next()
+        } else {
+            0.0
+        };
+        let dry = if self.dryout == 0.0 {
+            1.0
+        } else {
+            (-self.dryout * s.distance as f32 / (2.0 * self.size).max(10.0)).exp()
+        };
+        let flow = fraction(
+            self.flow
+                * response
+                * if t > 0.0 { d.tilt_flow.factor(t) } else { 1.0 }
+                * d.velocity_flow.factor(s.speed)
+                * self.profile(&d.stroke_flow, s)
+                * (self.taper_flow + (1.0 - self.taper_flow) * taper)
+                * if s.spray { self.spray_flow } else { 1.0 }
+                * (1.0 - flow_variation),
+        ) * dry
+            * (1.0 - self.bleed_glaze * 0.75);
         let modulate = |pressure: &Curve, tilt: &Curve, speed: &Curve| {
             pressure.factor(p) * tilt.factor(t) * speed.factor(s.speed)
         };
-        let count = ((self.count as f32 * input.factor(&self.controls.count,||random.scatter.next())).round() as u32).clamp(1,12);
-        let tilt_scatter = if d.tilt_scatter.0.is_empty() { 0.0 } else { 0.2 * d.tilt_scatter.sample(t) };
-        let spread = (self.scatter + tilt_scatter) * size * input.factor(&self.controls.scatter,||random.scatter.next())
-            * d.pressure_scatter.factor(p) * d.velocity_scatter.factor(s.speed);
+        let count = ((self.count as f32
+            * input.factor(&self.controls.count, || random.scatter.next()))
+        .round() as u32)
+            .clamp(1, 12);
+        let tilt_scatter = if d.tilt_scatter.0.is_empty() {
+            0.0
+        } else {
+            0.2 * d.tilt_scatter.sample(t)
+        };
+        let spread = (self.scatter + tilt_scatter)
+            * size
+            * input.factor(&self.controls.scatter, || random.scatter.next())
+            * d.pressure_scatter.factor(p)
+            * d.velocity_scatter.factor(s.speed);
         let projected = self.tilt || self.projection;
         let rotation = if self.follow_azimuth {
             point.azimuth
@@ -347,7 +416,7 @@ impl Brush {
         } else if self.controls.force_direction {
             s.direction
         } else if self.controls.angle != InputSource::Off {
-            input.value(self.controls.angle)*self.controls.angle_range
+            input.value(self.controls.angle) * self.controls.angle_range
         } else if projected && inclination > 8.0_f32.to_radians() {
             point.tilt_y.atan2(point.tilt_x) + self.rotation * s.direction
         } else if self.rotation != 0.0 {
@@ -357,24 +426,53 @@ impl Brush {
         } else {
             0.0
         };
-        let tilt_scale = if self.tilt_offset == 0.0 || tilt_gain == 1.0 { 0.0 } else {
-            self.tilt_offset * 0.5 * size * (1.0 - 1.0/tilt_gain) / inclination.max(0.001)
+        let tilt_scale = if self.tilt_offset == 0.0 || tilt_gain == 1.0 {
+            0.0
+        } else {
+            self.tilt_offset * 0.5 * size * (1.0 - 1.0 / tilt_gain) / inclination.max(0.001)
         };
-        let center = [point.x+point.tilt_x*tilt_scale, point.y+point.tilt_y*tilt_scale];
+        let center = [
+            point.x + point.tilt_x * tilt_scale,
+            point.y + point.tilt_y * tilt_scale,
+        ];
         Frame {
-            input, count, size, spread, flow, center, distance:s.distance, direction:s.direction,
-            angle:self.fixed_angle.unwrap_or(self.angle + random.start[3] + rotation),
-            ratio:if projected { (self.ratio * (1.0 - t * 0.67)).max(0.02) } else { self.ratio },
-            texture:self.texture_strength * modulate(&d.texture, &d.tilt_texture, &d.velocity_texture),
-            depth:self.head_depth * modulate(&d.head_depth, &d.tilt_head_depth, &d.velocity_head_depth),
-            dilution:self.dilution * modulate(&d.dilution, &d.tilt_dilution, &d.velocity_dilution),
+            input,
+            count,
+            size,
+            spread,
+            flow,
+            center,
+            distance: s.distance,
+            direction: s.direction,
+            angle: self
+                .fixed_angle
+                .unwrap_or(self.angle + random.start[3] + rotation),
+            ratio: if projected {
+                (self.ratio * (1.0 - t * 0.67)).max(0.02)
+            } else {
+                self.ratio
+            },
+            texture: self.texture_strength
+                * modulate(&d.texture, &d.tilt_texture, &d.velocity_texture),
+            depth: self.head_depth
+                * modulate(&d.head_depth, &d.tilt_head_depth, &d.velocity_head_depth),
+            dilution: self.dilution * modulate(&d.dilution, &d.tilt_dilution, &d.velocity_dilution),
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn evaluate(&self, s: Signals, seed: u64, random: &mut Streams, color: Color) -> (Mark, f64) {
-        let frame = self.frame(s,seed,random);
-        (frame.mark(self,seed,random,color),frame.pitch(self,random))
+    pub(crate) fn evaluate(
+        &self,
+        s: Signals,
+        seed: u64,
+        random: &mut Streams,
+        color: Color,
+    ) -> (Mark, f64) {
+        let frame = self.frame(s, seed, random);
+        (
+            frame.mark(self, seed, random, color),
+            frame.pitch(self, random),
+        )
     }
 }
 
@@ -384,7 +482,7 @@ pub(crate) struct Frame {
     size: f32,
     spread: f32,
     flow: f32,
-    center: [f32;2],
+    center: [f32; 2],
     distance: f64,
     direction: f32,
     angle: f32,
@@ -395,61 +493,95 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn tint(&self, brush:&Brush, random:&mut Streams, mut color:Color) -> Color {
-        if let Some(saved) = random.stroke_color { return saved; }
-        let rng = if brush.classic_random { &mut random.classic } else { &mut random.color };
+    fn tint(&self, brush: &Brush, random: &mut Streams, mut color: Color) -> Color {
+        if let Some(saved) = random.stroke_color {
+            return saved;
+        }
+        let rng = if brush.classic_random {
+            &mut random.classic
+        } else {
+            &mut random.color
+        };
         if brush.background_mix > 0.0 || brush.temperature != 0.0 {
-            let mix = (brush.background_mix * self.input.factor(&brush.controls.background, ||rng.next())) as f64;
+            let mix = (brush.background_mix
+                * self.input.factor(&brush.controls.background, || rng.next()))
+                as f64;
             let shift = brush.temperature as f64 * (68.0 * 257.0);
-            for (i,delta) in [shift,0.,-shift].into_iter().enumerate() {
+            for (i, delta) in [shift, 0., -shift].into_iter().enumerate() {
                 let fg = color[i] as f64;
                 let bg = brush.background[i] as f64;
-                color[i] = (fg + (bg-fg)*mix + delta).round() as u16;
+                color[i] = (fg + (bg - fg) * mix + delta).round() as u16;
             }
         }
         let hue = brush.hue_shift + random.start[0] + rng.jitter(brush.hue_jitter);
         let saturation = brush.purity + random.start[1] + rng.jitter(brush.saturation_jitter);
         let value = random.start[2] + rng.jitter(brush.value_jitter);
         if hue != 0.0 || saturation != 0.0 || value != 0.0 {
-            color = jitter_color(color,hue,saturation,value);
+            color = jitter_color(color, hue, saturation, value);
         }
-        if !brush.color_per_tip { random.stroke_color = Some(color); }
+        if !brush.color_per_tip {
+            random.stroke_color = Some(color);
+        }
         color
     }
 
-    pub fn mark(&self, brush:&Brush, seed:u64, random:&mut Streams, color:Color) -> Mark {
+    pub fn mark(&self, brush: &Brush, seed: u64, random: &mut Streams, color: Color) -> Mark {
         let (variation, mut offset_x, mut offset_y, turn, roundness) = if brush.classic_random {
             let rng = &mut random.classic;
             // Classic contacts advance four draws, including zero jitter.
-            (rng.next(), (2.0*rng.next()-1.0)*self.spread, (2.0*rng.next()-1.0)*self.spread,
-                (2.0*rng.next()-1.0)*brush.angle_jitter, 1.0)
+            (
+                rng.next(),
+                (2.0 * rng.next() - 1.0) * self.spread,
+                (2.0 * rng.next() - 1.0) * self.spread,
+                (2.0 * rng.next() - 1.0) * brush.angle_jitter,
+                1.0,
+            )
         } else {
             let variation = random.shape.next();
-            let round = self.input.factor(&brush.controls.roundness,||random.shape.next());
-            (variation, random.scatter.jitter(self.spread),
-                if brush.scatter_both {random.scatter.jitter(self.spread)} else {0.0},
-                random.shape.jitter(brush.angle_jitter), round)
+            let round = self
+                .input
+                .factor(&brush.controls.roundness, || random.shape.next());
+            (
+                variation,
+                random.scatter.jitter(self.spread),
+                if brush.scatter_both {
+                    random.scatter.jitter(self.spread)
+                } else {
+                    0.0
+                },
+                random.shape.jitter(brush.angle_jitter),
+                round,
+            )
         };
         if !brush.scatter_both && self.spread > 0.0 {
             let radius = offset_x;
-            let (sin,cos) = self.direction.sin_cos();
+            let (sin, cos) = self.direction.sin_cos();
             offset_x = -sin * radius;
             offset_y = cos * radius;
         }
-        let color = self.tint(brush,random,color);
-        let width = self.size * (1.0 - brush.size_jitter * variation) * (1.0 + brush.bleed_spread*0.35);
+        let color = self.tint(brush, random, color);
+        let width =
+            self.size * (1.0 - brush.size_jitter * variation) * (1.0 + brush.bleed_spread * 0.35);
         let dab = Dab {
             distance: self.distance,
             flow: self.flow,
             dilution: self.dilution,
             shape: brush.shape,
-            tip_index: brush.sequence.as_ref().map_or(0, |seq| random.picker.choose(seq,seed as u32,self.input.pressure,self.input.tilt,self.input.speed)),
+            tip_index: brush.sequence.as_ref().map_or(0, |seq| {
+                random.picker.choose(
+                    seq,
+                    seed as u32,
+                    self.input.pressure,
+                    self.input.tilt,
+                    self.input.speed,
+                )
+            }),
             texture: self.texture,
             depth: self.depth,
             x: self.center[0] + offset_x,
             y: self.center[1] + offset_y,
             radius: 0.5 * width.max(0.35),
-            ratio: (self.ratio*roundness).clamp(0.01,1.),
+            ratio: (self.ratio * roundness).clamp(0.01, 1.),
             angle: self.angle + turn,
             opacity: brush.opacity * self.flow,
             hardness: brush.hardness,
@@ -458,9 +590,11 @@ impl Frame {
         Mark { dab, seed }
     }
 
-    pub fn pitch(&self, brush:&Brush, random:&mut Streams) -> f64 {
+    pub fn pitch(&self, brush: &Brush, random: &mut Streams) -> f64 {
         let diameter = self.size as f64;
-        let pacing = self.input.factor(&brush.controls.spacing,||random.shape.next()) as f64;
+        let pacing = self
+            .input
+            .factor(&brush.controls.spacing, || random.shape.next()) as f64;
         let floor = (diameter * (self.count as f64).sqrt() * 0.000024).min(0.065);
         (diameter * (brush.spacing as f64 * pacing).max(floor)).max(0.42)
     }

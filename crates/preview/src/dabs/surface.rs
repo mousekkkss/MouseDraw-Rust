@@ -384,8 +384,8 @@ impl Backdrop {
                     height: doc.height,
                     dpi: doc.dpi,
                     depth: doc.depth,
-                    edit_mask:false,
-                    selection:None,
+                    edit_mask: false,
+                    selection: None,
                 };
                 let mut pixels = Vec::with_capacity((w * h) as usize);
                 for i in 0..h {

@@ -6,7 +6,7 @@ use tempfile::tempdir;
 fn solid(n: u16) -> Tiles {
     let mut plane = Tiles::default();
     let tile = Tile::from_pixels(vec![[n, 39, 500, 65535]; PIXELS]).unwrap();
-    plane.set([0,0], Some(Arc::new(tile)));
+    plane.set([0, 0], Some(Arc::new(tile)));
     plane
 }
 
@@ -22,7 +22,7 @@ fn noise() -> Tiles {
         }));
     }
     let mut plane = Tiles::default();
-    plane.set([1,2], Some(Arc::new(Tile::from_pixels(pixels).unwrap())));
+    plane.set([1, 2], Some(Arc::new(Tile::from_pixels(pixels).unwrap())));
     plane
 }
 
@@ -32,17 +32,21 @@ fn freezing_releases_pixels_and_restores_masks_selection_and_invisible_rgb() {
     let spool = Spool::new(dir.path(), 10 << 20).unwrap();
     let ctx = Context::standalone();
     let mut doc = Document::new(200, 133, Depth::Sixteen).unwrap();
-    doc.active_mut().pixels.row_mut(0,0,200)[0] = [1,62341,300,0];
-    doc.active_mut().pixels.row_mut(198,132,200)[0] = [13,107,2208,32200];
-    let original = Arc::downgrade(doc.active_layer().pixels.tile([0,0]).unwrap());
+    doc.active_mut().pixels.row_mut(0, 0, 200)[0] = [1, 62341, 300, 0];
+    doc.active_mut().pixels.row_mut(198, 132, 200)[0] = [13, 107, 2208, 32200];
+    let original = Arc::downgrade(doc.active_layer().pixels.tile([0, 0]).unwrap());
     let mut upper = Layer::empty(2, "透明细节");
     upper.mask_default = 65535;
     upper.mask = Some(Tiles::default());
-    upper.mask.as_mut().unwrap().row_mut_with(150,120,200,[0,0,0,65535])[0] = [0,0,0,155];
+    upper
+        .mask
+        .as_mut()
+        .unwrap()
+        .row_mut_with(150, 120, 200, [0, 0, 0, 65535])[0] = [0, 0, 0, 155];
     upper.visible = false;
     doc.layers.push(upper);
     let mut selection = Selection::new(doc.dimensions(), 65535);
-    selection.row_mut(199,132)[0] = 714;
+    selection.row_mut(199, 132)[0] = 714;
     doc.selection = Some(selection);
     let frozen = spool.freeze(&doc, &ctx).unwrap();
     assert_eq!(frozen.page_count(), 4);
@@ -50,18 +54,28 @@ fn freezing_releases_pixels_and_restores_masks_selection_and_invisible_rgb() {
     assert!(frozen.disk_bytes() < (frozen.raw_bytes() / 4) as u64);
     drop(doc);
     assert!(original.upgrade().is_none());
-    assert!(frozen.thaw_with_limit(&ctx, frozen.raw_bytes()-1).is_err());
+    assert!(
+        frozen
+            .thaw_with_limit(&ctx, frozen.raw_bytes() - 1)
+            .is_err()
+    );
     let revived = frozen.thaw(&ctx).unwrap();
-    assert_eq!(revived.active_layer().pixels.pixel(0,0), [1,62341,300,0]);
-    assert_eq!(revived.active_layer().pixels.pixel(198,132), [13,107,2208,32200]);
+    assert_eq!(
+        revived.active_layer().pixels.pixel(0, 0),
+        [1, 62341, 300, 0]
+    );
+    assert_eq!(
+        revived.active_layer().pixels.pixel(198, 132),
+        [13, 107, 2208, 32200]
+    );
     let upper = &revived.layers[1];
     assert!(!upper.visible);
     assert_eq!(upper.mask_default, 65535);
-    assert_eq!(upper.mask.as_ref().unwrap().pixel(150,120), [0,0,0,155]);
+    assert_eq!(upper.mask.as_ref().unwrap().pixel(150, 120), [0, 0, 0, 155]);
     let alpha = revived.selection.unwrap();
     assert_eq!(alpha.base(), 65535);
-    assert_eq!(alpha.value(0,0), 65535);
-    assert_eq!(alpha.value(199,132), 714);
+    assert_eq!(alpha.value(0, 0), 65535);
+    assert_eq!(alpha.value(199, 132), 714);
     let keep = frozen.clone();
     drop(frozen);
     assert!(spool.used_bytes() > 0);
@@ -76,28 +90,33 @@ fn shared_revisions_are_deduplicated_but_updates_are_isolated() {
     let spool = Spool::new(dir.path(), 4 << 20).unwrap();
     let ctx = Context::standalone();
     let mut plane = solid(17);
-    let old = spool.store(&[plane.clone(),plane.clone(),Tiles::default()], &ctx).unwrap();
+    let old = spool
+        .store(&[plane.clone(), plane.clone(), Tiles::default()], &ctx)
+        .unwrap();
     let charged = spool.used_bytes();
     assert_eq!(charged, HEADER as u64 + 8);
     assert_eq!(old.plane_count(), 3);
     assert_eq!(old.page_count(), 2);
     let identical = spool.store(&[solid(17)], &ctx).unwrap();
     assert_eq!(spool.used_bytes(), charged);
-    plane.row_mut(0,0,EDGE)[0] = [9;4];
+    plane.row_mut(0, 0, EDGE)[0] = [9; 4];
     let next = spool.store(std::slice::from_ref(&plane), &ctx).unwrap();
     assert!(spool.used_bytes() > charged);
     let mut restored = old.restore(&ctx).unwrap();
-    assert!(Arc::ptr_eq(restored[0].tile([0,0]).unwrap(), restored[1].tile([0,0]).unwrap()));
-    restored[0].row_mut(0,0,EDGE)[0] = [10;4];
-    assert_eq!(restored[1].pixel(0,0)[0], 17);
-    assert_eq!(next.restore(&ctx).unwrap()[0].pixel(0,0), [9;4]);
+    assert!(Arc::ptr_eq(
+        restored[0].tile([0, 0]).unwrap(),
+        restored[1].tile([0, 0]).unwrap()
+    ));
+    restored[0].row_mut(0, 0, EDGE)[0] = [10; 4];
+    assert_eq!(restored[1].pixel(0, 0)[0], 17);
+    assert_eq!(next.restore(&ctx).unwrap()[0].pixel(0, 0), [9; 4]);
     assert!(restored[2].is_empty());
     drop(next);
     drop(old);
     assert_eq!(spool.used_bytes(), charged);
     spool.set_limit(0);
     assert_eq!(spool.limit_bytes(), 0);
-    assert_eq!(identical.restore(&ctx).unwrap()[0].pixel(0,0)[0], 17);
+    assert_eq!(identical.restore(&ctx).unwrap()[0].pixel(0, 0)[0], 17);
     drop(identical);
     spool.collect();
     assert_eq!(spool.used_bytes(), 0);
@@ -109,11 +128,11 @@ fn quota_or_io_failure_keeps_live_tiles_and_releases_partial_files() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), HEADER as u64 + 8).unwrap();
     let ctx = Context::standalone();
-    let planes = vec![solid(33),solid(88)];
+    let planes = vec![solid(33), solid(88)];
     assert!(spool.store(&planes, &ctx).is_err());
     assert_eq!(spool.used_bytes(), 0);
-    assert_eq!(planes[0].pixel(0,0)[0], 33);
-    assert_eq!(planes[1].pixel(0,0)[0], 88);
+    assert_eq!(planes[0].pixel(0, 0)[0], 33);
+    assert_eq!(planes[1].pixel(0, 0)[0], 88);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     dir.close().unwrap();
     assert!(spool.store(&planes, &ctx).is_err());
@@ -125,16 +144,16 @@ fn incompressible_data_is_bounded_and_restorable_after_the_spool_handle_drops() 
     let dir = tempdir().unwrap();
     let ctx = Context::standalone();
     let plane = noise();
-    let expected = plane.tile([1,2]).unwrap().pixels().to_vec();
+    let expected = plane.tile([1, 2]).unwrap().pixels().to_vec();
     let archive = {
         let spool = Spool::new(dir.path(), (BYTES + HEADER) as u64).unwrap();
         let archive = spool.store(&[plane], &ctx).unwrap();
         assert!(archive.disk_bytes() <= (BYTES + HEADER) as u64);
         archive
     };
-    assert!(archive.restore_with_limit(&ctx, BYTES-1).is_err());
+    assert!(archive.restore_with_limit(&ctx, BYTES - 1).is_err());
     let output = archive.restore_with_limit(&ctx, BYTES).unwrap();
-    assert_eq!(output[0].tile([1,2]).unwrap().pixels(), expected);
+    assert_eq!(output[0].tile([1, 2]).unwrap().pixels(), expected);
 }
 
 #[test]
@@ -142,21 +161,22 @@ fn neither_corrupt_blocks_nor_truncated_headers_yield_partial_snapshots() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 2 << 20).unwrap();
     let ctx = Context::standalone();
-    let input = vec![solid(7),solid(13)];
+    let input = vec![solid(7), solid(13)];
     let stored = spool.store(&input, &ctx).unwrap();
     let block = &stored.0.planes[1][0].1;
     {
         let mut file = lock(&block.segment.file);
-        file.seek(SeekFrom::Start(block.offset+HEADER as u64)).unwrap();
+        file.seek(SeekFrom::Start(block.offset + HEADER as u64))
+            .unwrap();
         file.write_all(&[0xff]).unwrap();
     }
     assert!(stored.restore(&ctx).is_err());
     // The live source remains usable. A damaged dedup candidate is replaced.
     let fresh = spool.store(&input, &ctx).unwrap();
-    assert_eq!(fresh.restore(&ctx).unwrap()[1].pixel(0,0)[0], 13);
-    lock(&block.segment.file).set_len(block.offset+2).unwrap();
+    assert_eq!(fresh.restore(&ctx).unwrap()[1].pixel(0, 0)[0], 13);
+    lock(&block.segment.file).set_len(block.offset + 2).unwrap();
     assert!(stored.restore(&ctx).is_err());
-    assert_eq!(input[1].pixel(0,0)[0], 13);
+    assert_eq!(input[1].pixel(0, 0)[0], 13);
 }
 
 #[test]
@@ -167,12 +187,15 @@ fn simultaneous_disk_writers_share_one_hard_limit() {
     let scheduler = Scheduler::new(2, 4, 4 << 20).unwrap();
     let write = |value| {
         let writer = spool.clone();
-        scheduler.submit(Priority::Interactive, 1 << 20,
-            move |ctx| writer.store(&[solid(value)], ctx)).unwrap()
+        scheduler
+            .submit(Priority::Interactive, 1 << 20, move |ctx| {
+                writer.store(&[solid(value)], ctx)
+            })
+            .unwrap()
     };
     let first = write(7);
     let second = write(13);
-    let results = [first.join(),second.join()];
+    let results = [first.join(), second.join()];
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
     assert_eq!(spool.used_bytes(), limit);
     drop(results);
@@ -184,12 +207,20 @@ fn empty_and_full_selections_need_no_disk_blocks() {
     let dir = tempdir().unwrap();
     let spool = Spool::new(dir.path(), 0).unwrap();
     let ctx = Context::standalone();
-    let mut doc = Document::new(65536,65536,Depth::Eight).unwrap();
-    doc.selection = Some(Selection::new(doc.dimensions(),65535));
-    let snapshot = spool.freeze(&doc,&ctx).unwrap();
+    let mut doc = Document::new(65536, 65536, Depth::Eight).unwrap();
+    doc.selection = Some(Selection::new(doc.dimensions(), 65535));
+    let snapshot = spool.freeze(&doc, &ctx).unwrap();
     assert_eq!(snapshot.disk_bytes(), 0);
     let thawed = snapshot.thaw(&ctx).unwrap();
-    assert_eq!(thawed.selection.unwrap().value(65535,65535),65535);
+    assert_eq!(thawed.selection.unwrap().value(65535, 65535), 65535);
     doc.selection = None;
-    assert!(spool.freeze(&doc,&ctx).unwrap().thaw(&ctx).unwrap().selection.is_none());
+    assert!(
+        spool
+            .freeze(&doc, &ctx)
+            .unwrap()
+            .thaw(&ctx)
+            .unwrap()
+            .selection
+            .is_none()
+    );
 }

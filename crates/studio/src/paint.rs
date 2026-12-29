@@ -167,7 +167,9 @@ impl Paint {
                 return false;
             }
         } else if self.trails.back().is_some_and(|t| t.released.is_none())
-            || !editor.doc().edit_mask&&editor.doc().active_layer().alpha_lock && spec.tool == Tool::Eraser
+            || !editor.doc().edit_mask
+                && editor.doc().active_layer().alpha_lock
+                && spec.tool == Tool::Eraser
         {
             return false;
         }
@@ -352,7 +354,9 @@ impl Paint {
         hz: f32,
     ) {
         let layer = doc.active_layer();
-        if doc.edit_mask||doc.selection.is_some()||layer.parent.is_some(){return;}
+        if doc.edit_mask || doc.selection.is_some() || layer.parent.is_some() {
+            return;
+        }
         if layer.mask.is_some()
             || layer.clip
             || layer.blend != mousedraw_canvas::Blend::Normal

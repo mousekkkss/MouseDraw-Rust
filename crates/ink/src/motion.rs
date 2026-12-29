@@ -12,7 +12,13 @@ pub(crate) struct Motion {
 }
 
 impl Motion {
-    pub fn filter(&mut self, brush: &Brush, tool: Tool, origin: Option<InkPoint>, point: InkPoint) -> InkPoint {
+    pub fn filter(
+        &mut self,
+        brush: &Brush,
+        tool: Tool,
+        origin: Option<InkPoint>,
+        point: InkPoint,
+    ) -> InkPoint {
         let point = InkPoint {
             pressure: brush.fixed_pressure.unwrap_or(point.pressure),
             tilt_x: brush.fixed_tilt_x.unwrap_or(point.tilt_x),
@@ -84,11 +90,14 @@ impl Motion {
             return None;
         }
         let mut confidence = 1.0;
-        if let Some(p) = self.older && p.time_us < a.time_us {
+        if let Some(p) = self.older
+            && p.time_us < a.time_us
+        {
             let (x, y) = (a.x - p.x, a.y - p.y);
             let magnitude = x.hypot(y);
             if magnitude.is_finite() && magnitude > 0.001 {
-                let similarity = (x / magnitude) * (dx / distance) + (y / magnitude) * (dy / distance);
+                let similarity =
+                    (x / magnitude) * (dx / distance) + (y / magnitude) * (dy / distance);
                 confidence = (0.5 + 0.5 * similarity).clamp(0.0, 1.0);
             }
         }

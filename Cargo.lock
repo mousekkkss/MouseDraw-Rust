@@ -1111,6 +1111,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-composite-gpu"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-wgpu",
+ "mousedraw-canvas",
+ "naga",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "mousedraw-ink"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1142,8 +1155,10 @@ dependencies = [
  "lucide-icons",
  "mousedraw-brushio",
  "mousedraw-canvas",
+ "mousedraw-composite-gpu",
  "mousedraw-ink",
  "mousedraw-preview",
+ "mousedraw-workset",
  "pollster",
  "raw-window-handle",
  "serde",
@@ -1164,6 +1179,16 @@ dependencies = [
  "rfd",
  "windows-sys 0.59.0",
  "winit",
+]
+
+[[package]]
+name = "mousedraw-workset"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "crc32fast",
+ "mousedraw-canvas",
+ "snap",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,123 +1,192 @@
 //! A sparse, copy-on-write A16 selection. A full selection and its inverse
 //! require no allocated pages. Missing pages inherit the background coverage.
-use crate::{Coord,Tiles,EDGE,SIDE,PIXELS,tiles,Layer};
-use std::{sync::Arc,collections::BTreeMap};
-type Page=Arc<[u16]>;
+use crate::{Coord, EDGE, Layer, PIXELS, SIDE, Tiles, tiles};
+use std::{collections::BTreeMap, sync::Arc};
+type Page = Arc<[u16]>;
 #[derive(Clone)]
-pub struct Selection{
-    size:Coord,base:Arc<[u16;SIDE]>,pages:Arc<BTreeMap<Coord,Page>>
+pub struct Selection {
+    size: Coord,
+    base: Arc<[u16; SIDE]>,
+    pages: Arc<BTreeMap<Coord, Page>>,
 }
-impl Selection{
-    pub fn new(size:Coord,base:u16)->Self{
-        Self{size,base:Arc::new([base;SIDE]),pages:Arc::default()}
+impl Selection {
+    pub fn new(size: Coord, base: u16) -> Self {
+        Self {
+            size,
+            base: Arc::new([base; SIDE]),
+            pages: Arc::default(),
+        }
     }
-    pub fn size(&self)->Coord{self.size}
-    pub fn base(&self)->u16{self.base[0]}
-    pub fn bytes(&self)->usize{self.pages.len()*PIXELS*2}
-    pub fn same(&self,other:&Self)->bool{
-        self.size==other.size&&self.base()==other.base()&&Arc::ptr_eq(&self.pages,&other.pages)
+    pub fn size(&self) -> Coord {
+        self.size
     }
-    pub fn row(&self,x:u32,y:u32)->&[u16]{
-        if x>=self.size[0]||y>=self.size[1]{return &[];}
-        let n=tiles::span(x,self.size[0]);
-        let i=tiles::offset(x,y);
-        self.pages.get(&tiles::coord(x,y)).map_or(&self.base[..n],|p|&p[i..i+n])
+    pub fn base(&self) -> u16 {
+        self.base[0]
     }
-    pub fn row_mut(&mut self,x:u32,y:u32)->&mut [u16]{
-        if x>=self.size[0]||y>=self.size[1]{return &mut [];}
-        let i=tiles::offset(x,y);
-        let n=tiles::span(x,self.size[0]);
-        let fill=self.base();
-        let p=Arc::make_mut(&mut self.pages).entry(tiles::coord(x,y)).or_insert_with(||vec![fill;PIXELS].into());
-        &mut Arc::make_mut(p)[i..i+n]
+    pub fn bytes(&self) -> usize {
+        self.pages.len() * PIXELS * 2
     }
-    pub fn value(&self,x:u32,y:u32)->u16{self.row(x,y).first().copied().unwrap_or(0)}
-    pub fn iter(&self)->impl Iterator<Item=(Coord,&[u16])>{self.pages.iter().map(|(k,p)|(*k,p.as_ref()))}
-    pub fn page(&self,key:Coord)->Option<&[u16]>{self.pages.get(&key).map(|t|t.as_ref())}
-    pub fn set_page(&mut self,key:Coord,values:Vec<u16>)->Result<(),String>{
-        if values.len()!=PIXELS||key[0]>=self.size[0].div_ceil(EDGE)||key[1]>=self.size[1].div_ceil(EDGE){return Err("选区图块无效".into());}
-        if values.iter().all(|&a|a==self.base()){Arc::make_mut(&mut self.pages).remove(&key);}
-        else{Arc::make_mut(&mut self.pages).insert(key,values.into());}
+    pub fn same(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.base() == other.base()
+            && Arc::ptr_eq(&self.pages, &other.pages)
+    }
+    pub fn row(&self, x: u32, y: u32) -> &[u16] {
+        if x >= self.size[0] || y >= self.size[1] {
+            return &[];
+        }
+        let n = tiles::span(x, self.size[0]);
+        let i = tiles::offset(x, y);
+        self.pages
+            .get(&tiles::coord(x, y))
+            .map_or(&self.base[..n], |p| &p[i..i + n])
+    }
+    pub fn row_mut(&mut self, x: u32, y: u32) -> &mut [u16] {
+        if x >= self.size[0] || y >= self.size[1] {
+            return &mut [];
+        }
+        let i = tiles::offset(x, y);
+        let n = tiles::span(x, self.size[0]);
+        let fill = self.base();
+        let p = Arc::make_mut(&mut self.pages)
+            .entry(tiles::coord(x, y))
+            .or_insert_with(|| vec![fill; PIXELS].into());
+        &mut Arc::make_mut(p)[i..i + n]
+    }
+    pub fn value(&self, x: u32, y: u32) -> u16 {
+        self.row(x, y).first().copied().unwrap_or(0)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (Coord, &[u16])> {
+        self.pages.iter().map(|(k, p)| (*k, p.as_ref()))
+    }
+    pub fn page(&self, key: Coord) -> Option<&[u16]> {
+        self.pages.get(&key).map(|t| t.as_ref())
+    }
+    pub fn set_page(&mut self, key: Coord, values: Vec<u16>) -> Result<(), String> {
+        if values.len() != PIXELS
+            || key[0] >= self.size[0].div_ceil(EDGE)
+            || key[1] >= self.size[1].div_ceil(EDGE)
+        {
+            return Err("选区图块无效".into());
+        }
+        if values.iter().all(|&a| a == self.base()) {
+            Arc::make_mut(&mut self.pages).remove(&key);
+        } else {
+            Arc::make_mut(&mut self.pages).insert(key, values.into());
+        }
         Ok(())
     }
-    pub fn invert(&mut self){
-        let fill=!self.base();self.base=Arc::new([fill;SIDE]);
-        for page in Arc::make_mut(&mut self.pages).values_mut(){for alpha in Arc::make_mut(page){*alpha=!*alpha;}}
+    pub fn invert(&mut self) {
+        let fill = !self.base();
+        self.base = Arc::new([fill; SIDE]);
+        for page in Arc::make_mut(&mut self.pages).values_mut() {
+            for alpha in Arc::make_mut(page) {
+                *alpha = !*alpha;
+            }
+        }
     }
-    pub fn trim(&mut self){
-        let fill=self.base();
-        Arc::make_mut(&mut self.pages).retain(|_,p|p.iter().any(|&a|a!=fill));
+    pub fn trim(&mut self) {
+        let fill = self.base();
+        Arc::make_mut(&mut self.pages).retain(|_, p| p.iter().any(|&a| a != fill));
     }
-    pub fn from_alpha(size:Coord,source:&Tiles,base:u16)->Self{
-        let mut out=Self::new(size,base);
-        for (k,t) in source.iter(){
-            let _=out.set_page(k,t.pixels().iter().map(|p|p[3]).collect());
+    pub fn from_alpha(size: Coord, source: &Tiles, base: u16) -> Self {
+        let mut out = Self::new(size, base);
+        for (k, t) in source.iter() {
+            let _ = out.set_page(k, t.pixels().iter().map(|p| p[3]).collect());
         }
         out
     }
-    pub fn rectangle(size:Coord,start:Coord,end:Coord)->Self{
-        let mut out=Self::new(size,0);
-        if start==[0,0]&&end==size{return Self::new(size,u16::MAX);}
-        let right=end[0].min(size[0]);
-        for y in start[1]..end[1].min(size[1]){
-            let mut x=start[0];
-            while x<right{
-                let n=tiles::span(x,right);
-                out.row_mut(x,y)[..n].fill(u16::MAX);
-                x+=n as u32;
+    pub fn rectangle(size: Coord, start: Coord, end: Coord) -> Self {
+        let mut out = Self::new(size, 0);
+        if start == [0, 0] && end == size {
+            return Self::new(size, u16::MAX);
+        }
+        let right = end[0].min(size[0]);
+        for y in start[1]..end[1].min(size[1]) {
+            let mut x = start[0];
+            while x < right {
+                let n = tiles::span(x, right);
+                out.row_mut(x, y)[..n].fill(u16::MAX);
+                x += n as u32;
             }
         }
         out
     }
-    pub fn bounds(&self)->Option<[u32;4]>{
-        let mut min=self.size;let mut max=[0,0];
-        if self.base()>0&&self.pages.is_empty(){return Some([0,0,self.size[0],self.size[1]]);}
-        let mut visit=|[cx,cy]:Coord,page:Option<&[u16]>|{
-            let x=cx*EDGE;let y=cy*EDGE;
-            let w=(self.size[0]-x).min(EDGE);let h=(self.size[1]-y).min(EDGE);
-            if x>=min[0]&&y>=min[1]&&x+w<=max[0]&&y+h<=max[1]{return;}
-            if let Some(values)=page{
-                for j in 0..h{
-                    let offset=j as usize*SIDE;let row=&values[offset..offset+w as usize];
-                    if let Some(l)=row.iter().position(|a|*a>0){
-                        let r=row.iter().rposition(|a|*a>0).unwrap();
-                        min[0]=min[0].min(x+l as u32);max[0]=max[0].max(x+r as u32+1);
-                        min[1]=min[1].min(y+j);max[1]=max[1].max(y+j+1);
+    pub fn bounds(&self) -> Option<[u32; 4]> {
+        let mut min = self.size;
+        let mut max = [0, 0];
+        if self.base() > 0 && self.pages.is_empty() {
+            return Some([0, 0, self.size[0], self.size[1]]);
+        }
+        let mut visit = |[cx, cy]: Coord, page: Option<&[u16]>| {
+            let x = cx * EDGE;
+            let y = cy * EDGE;
+            let w = (self.size[0] - x).min(EDGE);
+            let h = (self.size[1] - y).min(EDGE);
+            if x >= min[0] && y >= min[1] && x + w <= max[0] && y + h <= max[1] {
+                return;
+            }
+            if let Some(values) = page {
+                for j in 0..h {
+                    let offset = j as usize * SIDE;
+                    let row = &values[offset..offset + w as usize];
+                    if let Some(l) = row.iter().position(|a| *a > 0) {
+                        let r = row.iter().rposition(|a| *a > 0).unwrap();
+                        min[0] = min[0].min(x + l as u32);
+                        max[0] = max[0].max(x + r as u32 + 1);
+                        min[1] = min[1].min(y + j);
+                        max[1] = max[1].max(y + j + 1);
                     }
                 }
-            }else{
-                min[0]=min[0].min(x);max[0]=max[0].max(x+w);
-                min[1]=min[1].min(y);max[1]=max[1].max(y+h);
+            } else {
+                min[0] = min[0].min(x);
+                max[0] = max[0].max(x + w);
+                min[1] = min[1].min(y);
+                max[1] = max[1].max(y + h);
             }
         };
-        if self.base()==0{
-            for (key,page) in self.iter(){visit(key,Some(page));}
-        }else{
-            for y in 0..self.size[1].div_ceil(EDGE){for x in 0..self.size[0].div_ceil(EDGE){visit([x,y],self.page([x,y]));}}
+        if self.base() == 0 {
+            for (key, page) in self.iter() {
+                visit(key, Some(page));
+            }
+        } else {
+            for y in 0..self.size[1].div_ceil(EDGE) {
+                for x in 0..self.size[0].div_ceil(EDGE) {
+                    visit([x, y], self.page([x, y]));
+                }
+            }
         }
-        (min[0]<max[0]&&min[1]<max[1]).then_some([min[0],min[1],max[0],max[1]])
+        (min[0] < max[0] && min[1] < max[1]).then_some([min[0], min[1], max[0], max[1]])
     }
-    pub fn install_mask(&self,layer:&mut Layer){
-        let mut mask=Tiles::default();
-        for (key,alpha) in self.iter(){
-            let values=alpha.iter().map(|&a|[0,0,0,a]).collect();
-            mask.set(key,crate::Tile::from_pixels(values).map(Arc::new));
+    pub fn install_mask(&self, layer: &mut Layer) {
+        let mut mask = Tiles::default();
+        for (key, alpha) in self.iter() {
+            let values = alpha.iter().map(|&a| [0, 0, 0, a]).collect();
+            mask.set(key, crate::Tile::from_pixels(values).map(Arc::new));
         }
-        layer.mask=Some(mask);
-        layer.mask_default=self.base();
-        layer.mask_enabled=true;layer.mask_density=u16::MAX;
+        layer.mask = Some(mask);
+        layer.mask_default = self.base();
+        layer.mask_enabled = true;
+        layer.mask_density = u16::MAX;
     }
 }
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
     #[test]
-    fn inverse_and_edge_transitions_stay_sparse(){
-        let mut s=Selection::rectangle([16384;2],[127,127],[130,129]);
-        let other=s.clone();
-        assert_eq!(s.bounds(),Some([127,127,130,129]));assert_eq!(s.bytes(),4*PIXELS*2);
-        s.invert();assert_eq!(s.value(127,127),0);assert_eq!(s.value(0,0),65535);
-        assert_eq!(s.bounds(),Some([0,0,16384,16384]));assert_eq!(other.value(127,127),65535);
-        assert_eq!(Selection::rectangle([65536;2],[0,0],[65536;2]).bytes(),0);
+    fn inverse_and_edge_transitions_stay_sparse() {
+        let mut s = Selection::rectangle([16384; 2], [127, 127], [130, 129]);
+        let other = s.clone();
+        assert_eq!(s.bounds(), Some([127, 127, 130, 129]));
+        assert_eq!(s.bytes(), 4 * PIXELS * 2);
+        s.invert();
+        assert_eq!(s.value(127, 127), 0);
+        assert_eq!(s.value(0, 0), 65535);
+        assert_eq!(s.bounds(), Some([0, 0, 16384, 16384]));
+        assert_eq!(other.value(127, 127), 65535);
+        assert_eq!(
+            Selection::rectangle([65536; 2], [0, 0], [65536; 2]).bytes(),
+            0
+        );
     }
 }

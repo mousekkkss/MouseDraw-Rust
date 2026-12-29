@@ -42,9 +42,9 @@ pub struct Measurements {
     pub preview_accepted: usize,
     pub raster_accepted: usize,
     times: BTreeMap<&'static str, Vec<u64>>,
-    emitted:Vec<u64>,
-    deferred:Vec<u64>,
-    most_dabs:usize,
+    emitted: Vec<u64>,
+    deferred: Vec<u64>,
+    most_dabs: usize,
 }
 
 #[derive(Serialize)]
@@ -59,24 +59,31 @@ impl Measurements {
         self.times.entry(label).or_default().push(ns);
     }
 
-    pub fn raster_move(&mut self, ns:u64, dabs:usize) {
-        self.push("raster_move",ns);
-        self.most_dabs=self.most_dabs.max(dabs);
-        if dabs==0 { self.deferred.push(ns); } else { self.emitted.push(ns); }
+    pub fn raster_move(&mut self, ns: u64, dabs: usize) {
+        self.push("raster_move", ns);
+        self.most_dabs = self.most_dabs.max(dabs);
+        if dabs == 0 {
+            self.deferred.push(ns);
+        } else {
+            self.emitted.push(ns);
+        }
     }
 
     pub fn activity(&mut self) -> Activity {
-        assert_eq!(self.emitted.len()+self.deferred.len(),REPEATS*MOVES);
-        let summary=|v:&mut Vec<u64>| (!v.is_empty()).then(||Stats::new(std::mem::take(v)));
+        assert_eq!(self.emitted.len() + self.deferred.len(), REPEATS * MOVES);
+        let summary = |v: &mut Vec<u64>| (!v.is_empty()).then(|| Stats::new(std::mem::take(v)));
         Activity {
-            with_dabs:summary(&mut self.emitted),
-            without_dabs:summary(&mut self.deferred),
-            max_dabs_per_move:self.most_dabs,
+            with_dabs: summary(&mut self.emitted),
+            without_dabs: summary(&mut self.deferred),
+            max_dabs_per_move: self.most_dabs,
         }
     }
 
     pub fn summarize(self) -> BTreeMap<&'static str, Stats> {
-        assert_eq!(self.times.len(), if self.preview_accepted==0 {4} else {9});
+        assert_eq!(
+            self.times.len(),
+            if self.preview_accepted == 0 { 4 } else { 9 }
+        );
         self.times
             .into_iter()
             .map(|(name, values)| {
@@ -111,8 +118,8 @@ pub struct Row {
     pub page_payload_high_bytes: usize,
     pub cumulative_rss_high_bytes: Option<u64>,
     pub timing: BTreeMap<&'static str, Stats>,
-    pub raster_move_activity:Activity,
-    #[serde(skip_serializing_if="Option::is_none")]
+    pub raster_move_activity: Activity,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub paired_scalar_timing: Option<BTreeMap<&'static str, Stats>>,
 }
 

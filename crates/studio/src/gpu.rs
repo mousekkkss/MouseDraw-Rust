@@ -46,7 +46,7 @@ impl Gpu {
             flag.store(true, Ordering::Release);
         });
         let mut renderer = Renderer::new(&device, format, None, 1, false);
-        mousedraw_preview::install(&mut renderer,&device,format);
+        mousedraw_preview::install(&mut renderer, &device, format);
         let composite = mousedraw_composite_gpu::install(&mut renderer, &device, format);
         Ok(Self {
             composite,

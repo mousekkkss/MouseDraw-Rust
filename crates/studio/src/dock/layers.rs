@@ -114,8 +114,8 @@ pub(super) struct LayerPanel {
     options_open: bool,
     paper_open: bool,
     hidden_paper: Option<[u16; 4]>,
-    selected:HashSet<LayerId>,
-    solo:Option<Vec<(LayerId,bool)>>,
+    selected: HashSet<LayerId>,
+    solo: Option<Vec<(LayerId, bool)>>,
 }
 
 fn edit(desk: &mut Desk, title: &str, apply: impl FnOnce(&mut Document)) {
@@ -178,7 +178,12 @@ fn checker(ui: &Ui, area: Rect) {
 
 // Bounded preview work even on a 64K sparse layer. All accesses are
 // read-only. Transparent cells are never materialized by the thumbnail.
-fn small_image(source: &Tiles, [w, h]: [u32; 2], mask: bool, default_alpha:u16) -> egui::ColorImage {
+fn small_image(
+    source: &Tiles,
+    [w, h]: [u32; 2],
+    mask: bool,
+    default_alpha: u16,
+) -> egui::ColorImage {
     let fit = (68.0 / w as f32).min(46.0 / h as f32).min(1.0);
     let width = (w as f32 * fit).round().max(1.0) as usize;
     let height = (h as f32 * fit).round().max(1.0) as usize;
@@ -189,7 +194,16 @@ fn small_image(source: &Tiles, [w, h]: [u32; 2], mask: bool, default_alpha:u16) 
             let sx = ((2 * x + 1) as u64 * u64::from(w) / (2 * width) as u64) as u32;
             let [r, g, b, a] = rgba8(source.pixel(sx, sy));
             image.pixels[y * width + x] = if mask {
-                C::from_gray(if source.tile(mousedraw_canvas::tiles::coord(sx,sy)).is_some(){a}else{rgba8([default_alpha;4])[0]})
+                C::from_gray(
+                    if source
+                        .tile(mousedraw_canvas::tiles::coord(sx, sy))
+                        .is_some()
+                    {
+                        a
+                    } else {
+                        rgba8([default_alpha; 4])[0]
+                    },
+                )
             } else {
                 C::from_rgba_unmultiplied(r, g, b, a)
             };
@@ -206,34 +220,66 @@ impl LayerPanel {
     pub fn run(&mut self, desk: &mut Desk, action: Action) {
         desk.finish_ink();
         let active = desk.editor.doc().active_layer();
-        let mut ids:Vec<_>=self.selected.iter().copied().collect();
-        if !ids.contains(&active.id){ids.push(active.id);}
+        let mut ids: Vec<_> = self.selected.iter().copied().collect();
+        if !ids.contains(&active.id) {
+            ids.push(active.id);
+        }
         let locked = active.locked;
-        let first = desk.editor.doc().layers.iter().find(|l|l.parent==active.parent).is_none_or(|l|l.id==active.id);
+        let first = desk
+            .editor
+            .doc()
+            .layers
+            .iter()
+            .find(|l| l.parent == active.parent)
+            .is_none_or(|l| l.id == active.id);
         let result = match action {
-            Action::Group=>{self.selected.clear();desk.editor.group_layers(&ids)}
-            Action::Ungroup=>{self.selected.clear();desk.editor.ungroup()}
-            Action::Flatten=>desk.editor.flatten_group(),
-            Action::Reveal(reveal)=>desk.editor.add_mask(reveal),
-            Action::DeleteMask(apply)=>desk.editor.remove_mask(apply),
-            Action::Pass=>desk.editor.edit("切换穿透",|d|{
-                let l=d.active_mut();l.passthrough=!l.passthrough;
-                if l.passthrough{l.blend=Blend::Normal;}Ok(())
-            }),
-            Action::InvertMask=>desk.editor.edit("反相蒙版",|d|{
-                if let Some(m)=d.active_layer().mask.as_ref(){
-                    let mut s=mousedraw_canvas::Selection::from_alpha(d.dimensions(),m,d.active_layer().mask_default);
-                    let density=d.active_layer().mask_density;
-                    s.invert();s.install_mask(d.active_mut());d.active_mut().mask_density=density;
-                }Ok(())
-            }),
-            Action::LoadMask=>desk.editor.edit("载入选区",|d|{
-                let active=d.active_layer();
-                d.selection=Some(mousedraw_canvas::Selection::from_alpha(d.dimensions(),active.plane(d.edit_mask),if d.edit_mask{active.mask_default}else{0}));
+            Action::Group => {
+                self.selected.clear();
+                desk.editor.group_layers(&ids)
+            }
+            Action::Ungroup => {
+                self.selected.clear();
+                desk.editor.ungroup()
+            }
+            Action::Flatten => desk.editor.flatten_group(),
+            Action::Reveal(reveal) => desk.editor.add_mask(reveal),
+            Action::DeleteMask(apply) => desk.editor.remove_mask(apply),
+            Action::Pass => desk.editor.edit("切换穿透", |d| {
+                let l = d.active_mut();
+                l.passthrough = !l.passthrough;
+                if l.passthrough {
+                    l.blend = Blend::Normal;
+                }
                 Ok(())
             }),
-            Action::EditMask(mask)=>{desk.editor.edit_mask(mask);return;}
-            Action::Link(link)=>desk.editor.link_layers(&ids,link),
+            Action::InvertMask => desk.editor.edit("反相蒙版", |d| {
+                if let Some(m) = d.active_layer().mask.as_ref() {
+                    let mut s = mousedraw_canvas::Selection::from_alpha(
+                        d.dimensions(),
+                        m,
+                        d.active_layer().mask_default,
+                    );
+                    let density = d.active_layer().mask_density;
+                    s.invert();
+                    s.install_mask(d.active_mut());
+                    d.active_mut().mask_density = density;
+                }
+                Ok(())
+            }),
+            Action::LoadMask => desk.editor.edit("载入选区", |d| {
+                let active = d.active_layer();
+                d.selection = Some(mousedraw_canvas::Selection::from_alpha(
+                    d.dimensions(),
+                    active.plane(d.edit_mask),
+                    if d.edit_mask { active.mask_default } else { 0 },
+                ));
+                Ok(())
+            }),
+            Action::EditMask(mask) => {
+                desk.editor.edit_mask(mask);
+                return;
+            }
+            Action::Link(link) => desk.editor.link_layers(&ids, link),
             Action::Add => desk.editor.add_layer(),
             Action::Duplicate => desk.editor.duplicate_layer(),
             Action::Clear => desk.editor.clear_layer(),
@@ -286,7 +332,10 @@ impl LayerPanel {
                         Action::Lock => layer.locked = !layer.locked,
                         Action::Clip => layer.clip = !layer.clip,
                         Action::Mask => layer.mask_enabled = !layer.mask_enabled,
-                        Action::Mode(blend) => {layer.blend = blend;layer.passthrough=false;}
+                        Action::Mode(blend) => {
+                            layer.blend = blend;
+                            layer.passthrough = false;
+                        }
                         Action::Amount(true, value) => layer.fill_opacity = value,
                         Action::Amount(false, value) => layer.opacity = value,
                         _ => unreachable!(),
@@ -306,31 +355,60 @@ impl LayerPanel {
         let n = doc.layers.len();
         let l = doc.active_layer();
         let unlocked = !l.locked;
-        let mask=l.mask.is_some();let group=l.group;
-        let selected=self.selected.len();
-        let targeted=doc.edit_mask;
-        let sub=[
-            ("建立图层组",Action::Group,unlocked),
-            ("取消编组",Action::Ungroup,unlocked&&group),
-            ("合并组",Action::Flatten,unlocked&&group),
-            (if l.passthrough{"隔离组混合"}else{"穿透组混合"},Action::Pass,unlocked&&group),
-            ("链接所选图层",Action::Link(true),selected>=2),
-            ("取消链接",Action::Link(false),l.link.is_some()),
+        let mask = l.mask.is_some();
+        let group = l.group;
+        let selected = self.selected.len();
+        let targeted = doc.edit_mask;
+        let sub = [
+            ("建立图层组", Action::Group, unlocked),
+            ("取消编组", Action::Ungroup, unlocked && group),
+            ("合并组", Action::Flatten, unlocked && group),
+            (
+                if l.passthrough {
+                    "隔离组混合"
+                } else {
+                    "穿透组混合"
+                },
+                Action::Pass,
+                unlocked && group,
+            ),
+            ("链接所选图层", Action::Link(true), selected >= 2),
+            ("取消链接", Action::Link(false), l.link.is_some()),
         ];
-        let masks=[
-            ("显示选区或全部",Action::Reveal(true),unlocked&&!mask),
-            ("隐藏选区或全部",Action::Reveal(false),unlocked&&!mask),
-            (if targeted{"编辑图层内容"}else{"编辑蒙版"},Action::EditMask(!targeted),mask),
-            (if l.mask_enabled{"停用蒙版"}else{"启用蒙版"},Action::Mask,unlocked&&mask),
-            ("反相蒙版",Action::InvertMask,unlocked&&mask),
-            ("应用蒙版",Action::DeleteMask(true),unlocked&&mask&&!group),
-            ("删除蒙版",Action::DeleteMask(false),unlocked&&mask),
+        let masks = [
+            ("显示选区或全部", Action::Reveal(true), unlocked && !mask),
+            ("隐藏选区或全部", Action::Reveal(false), unlocked && !mask),
+            (
+                if targeted {
+                    "编辑图层内容"
+                } else {
+                    "编辑蒙版"
+                },
+                Action::EditMask(!targeted),
+                mask,
+            ),
+            (
+                if l.mask_enabled {
+                    "停用蒙版"
+                } else {
+                    "启用蒙版"
+                },
+                Action::Mask,
+                unlocked && mask,
+            ),
+            ("反相蒙版", Action::InvertMask, unlocked && mask),
+            (
+                "应用蒙版",
+                Action::DeleteMask(true),
+                unlocked && mask && !group,
+            ),
+            ("删除蒙版", Action::DeleteMask(false), unlocked && mask),
         ];
         let items = [
             ("新建图层", Action::Add, true),
             ("复制图层", Action::Duplicate, true),
             ("重命名", Action::Rename, true),
-            ("载入选区",Action::LoadMask,!l.group||targeted),
+            ("载入选区", Action::LoadMask, !l.group || targeted),
             ("混合选项", Action::Options, unlocked),
             (
                 if l.clip {
@@ -366,10 +444,15 @@ impl LayerPanel {
             ("删除图层", Action::Remove, unlocked && n > 1),
             ("纸张颜色", Action::Paper, true),
         ];
-        for (title,actions) in [("图层组与链接",sub.as_slice()),("图层蒙版",masks.as_slice())]{
-            ui.menu_button(title,|ui|{
-                for &(name,action,enabled) in actions{
-                    if command(ui,name,enabled){self.run(desk,action);}
+        for (title, actions) in [
+            ("图层组与链接", sub.as_slice()),
+            ("图层蒙版", masks.as_slice()),
+        ] {
+            ui.menu_button(title, |ui| {
+                for &(name, action, enabled) in actions {
+                    if command(ui, name, enabled) {
+                        self.run(desk, action);
+                    }
                 }
             });
         }
@@ -411,20 +494,39 @@ impl LayerPanel {
                             self.slider(ui, desk, layer.id, fill, stored, label);
                         }
                         let mut alpha = layer.alpha_lock;
-                        if layer.group{
-                            let mut pass=layer.passthrough;
-                            if ui.checkbox(&mut pass,"穿透组混合").changed(){self.run(desk,Action::Pass);}
+                        if layer.group {
+                            let mut pass = layer.passthrough;
+                            if ui.checkbox(&mut pass, "穿透组混合").changed() {
+                                self.run(desk, Action::Pass);
+                            }
                         }
-                        let mut pos=layer.lock_position;
-                        if ui.checkbox(&mut pos,"锁定位置").changed(){edit(desk,"锁定位置",|d|d.active_mut().lock_position=pos);}
-                        let mut pixels=layer.lock_pixels;
-                        if ui.checkbox(&mut pixels,"锁定图像像素").changed(){edit(desk,"锁定图像像素",|d|d.active_mut().lock_pixels=pixels);}
-                        if layer.mask.is_some(){
-                            let mut link=layer.mask_linked;
-                            if ui.checkbox(&mut link,"蒙版随图层移动").changed(){edit(desk,"链接蒙版",|d|d.active_mut().mask_linked=link);}
-                            let mut strength=percent(layer.mask_density);
-                            if ui.add(egui::Slider::new(&mut strength,0.0..=100.0).text("蒙版浓度").suffix("%")).changed(){
-                                edit(desk,"蒙版浓度",|d|d.active_mut().mask_density=amount(strength));
+                        let mut pos = layer.lock_position;
+                        if ui.checkbox(&mut pos, "锁定位置").changed() {
+                            edit(desk, "锁定位置", |d| d.active_mut().lock_position = pos);
+                        }
+                        let mut pixels = layer.lock_pixels;
+                        if ui.checkbox(&mut pixels, "锁定图像像素").changed() {
+                            edit(desk, "锁定图像像素", |d| {
+                                d.active_mut().lock_pixels = pixels
+                            });
+                        }
+                        if layer.mask.is_some() {
+                            let mut link = layer.mask_linked;
+                            if ui.checkbox(&mut link, "蒙版随图层移动").changed() {
+                                edit(desk, "链接蒙版", |d| d.active_mut().mask_linked = link);
+                            }
+                            let mut strength = percent(layer.mask_density);
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut strength, 0.0..=100.0)
+                                        .text("蒙版浓度")
+                                        .suffix("%"),
+                                )
+                                .changed()
+                            {
+                                edit(desk, "蒙版浓度", |d| {
+                                    d.active_mut().mask_density = amount(strength)
+                                });
                             }
                         }
                         if ui.checkbox(&mut alpha, "锁定透明像素").changed() {
@@ -763,7 +865,7 @@ impl LayerPanel {
                         && (!desk.editor.drawing() || desk.now - t.refreshed > 0.18))
             });
             if refresh {
-                let image = small_image(tiles, dimensions, is_mask,layer.mask_default);
+                let image = small_image(tiles, dimensions, is_mask, layer.mask_default);
                 if let Some(old) = self.thumbs.get_mut(&key) {
                     old.handle.set(image, egui::TextureOptions::LINEAR);
                     old.source = tiles.clone();
@@ -859,7 +961,7 @@ impl LayerPanel {
             ui.make_persistent_id(("eye", id)),
             Sense::click_and_drag(),
         );
-        let fill = if selected||self.selected.contains(&id) {
+        let fill = if selected || self.selected.contains(&id) {
             c.selected
         } else if body.hovered() {
             c.hover
@@ -881,16 +983,31 @@ impl LayerPanel {
             ui.painter()
                 .rect_filled(cell(r.right() - 2.0, r.top(), 2.0, r.height()), 0.0, c.sub);
         }
-        if eye_hit.clicked()&&ui.input(|i|i.modifiers.alt)&&!paper{
-            if let Some(values)=self.solo.take(){
-                edit(desk,"恢复图层可见性",|d|{for (id,v) in values{if let Some(l)=d.layer_mut(id){l.visible=v;}}});
-            }else{
-                let doc=desk.editor.doc();
-                self.solo=Some(doc.layers.iter().map(|l|(l.id,l.visible)).collect());
-                let show:HashSet<u64>=doc.layers.iter().filter(|l|l.id==id||doc.inside(id,l.id)||doc.inside(l.id,id)).map(|l|l.id).collect();
-                edit(desk,"单独显示图层",|d|{for l in &mut d.layers{l.visible=show.contains(&l.id);}});
+        if eye_hit.clicked() && ui.input(|i| i.modifiers.alt) && !paper {
+            if let Some(values) = self.solo.take() {
+                edit(desk, "恢复图层可见性", |d| {
+                    for (id, v) in values {
+                        if let Some(l) = d.layer_mut(id) {
+                            l.visible = v;
+                        }
+                    }
+                });
+            } else {
+                let doc = desk.editor.doc();
+                self.solo = Some(doc.layers.iter().map(|l| (l.id, l.visible)).collect());
+                let show: HashSet<u64> = doc
+                    .layers
+                    .iter()
+                    .filter(|l| l.id == id || doc.inside(id, l.id) || doc.inside(l.id, id))
+                    .map(|l| l.id)
+                    .collect();
+                edit(desk, "单独显示图层", |d| {
+                    for l in &mut d.layers {
+                        l.visible = show.contains(&l.id);
+                    }
+                });
             }
-        }else if eye_hit.clicked() || eye_hit.drag_started() {
+        } else if eye_hit.clicked() || eye_hit.drag_started() {
             self.sweep = Some(Sweep {
                 show: !visible,
                 previous: index,
@@ -916,21 +1033,66 @@ impl LayerPanel {
                 c.text,
             );
         }
-        let indent=if paper{0.}else{desk.editor.doc().ancestors(id).count().min(5)as f32*13.};
-        let thumb = cell(r.left() + 36.0+indent, r.center().y - 11.5, 34.0, 23.0);
-        let mut hit_mask=false;
-        let mut hit_folder=false;
+        let indent = if paper {
+            0.
+        } else {
+            desk.editor.doc().ancestors(id).count().min(5) as f32 * 13.
+        };
+        let thumb = cell(r.left() + 36.0 + indent, r.center().y - 11.5, 34.0, 23.0);
+        let mut hit_mask = false;
+        let mut hit_folder = false;
         let mut text_start = thumb.right() + 6.0;
         if let Some(l) = &layer {
-            if l.group{
-                glyph(ui,cell(thumb.left()-3.,thumb.top(),13.,thumb.height()),if l.expanded{Icon::ChevronDown}else{Icon::ChevronRight},13.,c.sub);
-                glyph(ui,cell(thumb.left()+11.,thumb.top(),23.,thumb.height()),if l.expanded{Icon::FolderOpen}else{Icon::Folder},18.,c.text);
-                hit_folder=body.clicked()&&body.interact_pointer_pos().is_some_and(|p|thumb.contains(p));
-            }else{self.thumbs(ui, desk, thumb, l, (false, selected&&!desk.editor.doc().edit_mask), c);}
+            if l.group {
+                glyph(
+                    ui,
+                    cell(thumb.left() - 3., thumb.top(), 13., thumb.height()),
+                    if l.expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    13.,
+                    c.sub,
+                );
+                glyph(
+                    ui,
+                    cell(thumb.left() + 11., thumb.top(), 23., thumb.height()),
+                    if l.expanded {
+                        Icon::FolderOpen
+                    } else {
+                        Icon::Folder
+                    },
+                    18.,
+                    c.text,
+                );
+                hit_folder = body.clicked()
+                    && body
+                        .interact_pointer_pos()
+                        .is_some_and(|p| thumb.contains(p));
+            } else {
+                self.thumbs(
+                    ui,
+                    desk,
+                    thumb,
+                    l,
+                    (false, selected && !desk.editor.doc().edit_mask),
+                    c,
+                );
+            }
             if l.mask.is_some() {
                 let mask = thumb.translate(vec2(40.0, 0.0));
-                hit_mask=body.interact_pointer_pos().is_some_and(|p|mask.contains(p));
-                self.thumbs(ui, desk, mask, l, (true, selected&&desk.editor.doc().edit_mask), c);
+                hit_mask = body
+                    .interact_pointer_pos()
+                    .is_some_and(|p| mask.contains(p));
+                self.thumbs(
+                    ui,
+                    desk,
+                    mask,
+                    l,
+                    (true, selected && desk.editor.doc().edit_mask),
+                    c,
+                );
                 if !l.mask_enabled {
                     ui.painter().line_segment(
                         [mask.left_top(), mask.right_bottom()],
@@ -997,24 +1159,38 @@ impl LayerPanel {
                     self.paper_open = true;
                 }
             } else {
-                let modifiers=ui.input(|input|input.modifiers);
-                if body.clicked()&&modifiers.shift{
-                    if let Some(old)=all.iter().position(|id|*id==desk.editor.doc().active){
-                        self.selected.extend(all[index.min(old)..=index.max(old)].iter().copied().filter(|&k|k!=PAPER));
+                let modifiers = ui.input(|input| input.modifiers);
+                if body.clicked() && modifiers.shift {
+                    if let Some(old) = all.iter().position(|id| *id == desk.editor.doc().active) {
+                        self.selected.extend(
+                            all[index.min(old)..=index.max(old)]
+                                .iter()
+                                .copied()
+                                .filter(|&k| k != PAPER),
+                        );
                     }
-                }else if body.clicked()&&(modifiers.ctrl||modifiers.command){
+                } else if body.clicked() && (modifiers.ctrl || modifiers.command) {
                     self.selected.insert(desk.editor.doc().active);
-                    if !self.selected.insert(id)&&selected{self.selected.remove(&id);}
-                }else if body.clicked()||!self.selected.contains(&id){self.selected.clear();}
+                    if !self.selected.insert(id) && selected {
+                        self.selected.remove(&id);
+                    }
+                } else if body.clicked() || !self.selected.contains(&id) {
+                    self.selected.clear();
+                }
                 if !selected {
                     desk.finish_ink();
                     desk.editor.activate(id);
                 }
-                if hit_folder{
-                    edit(desk,"折叠图层组",|d|{let l=d.active_mut();l.expanded=!l.expanded;});
+                if hit_folder {
+                    edit(desk, "折叠图层组", |d| {
+                        let l = d.active_mut();
+                        l.expanded = !l.expanded;
+                    });
                 }
-                if body.clicked()&&desk.editor.doc().edit_mask!=hit_mask{desk.editor.edit_mask(hit_mask);}
-                if body.double_clicked()&&!hit_mask&&!hit_folder {
+                if body.clicked() && desk.editor.doc().edit_mask != hit_mask {
+                    desk.editor.edit_mask(hit_mask);
+                }
+                if body.double_clicked() && !hit_mask && !hit_folder {
                     self.run(desk, Action::Rename);
                 }
                 if body.drag_started() && !locked {
@@ -1038,10 +1214,16 @@ impl LayerPanel {
             && r.contains(cursor)
             && ui.clip_rect().contains(cursor)
         {
-            let into=layer.as_ref().is_some_and(|l|l.group)&&(cursor.y-r.center().y).abs()<r.height()*0.32;
-            if into{
-                ui.painter().rect_stroke(r,3.,Stroke::new(1.5,c.accent),StrokeKind::Inside);
-                if ui.input(|i|i.pointer.any_released())&&let Err(msg)=desk.editor.reparent(from,Some(id)){desk.message=msg;}
+            let into = layer.as_ref().is_some_and(|l| l.group)
+                && (cursor.y - r.center().y).abs() < r.height() * 0.32;
+            if into {
+                ui.painter()
+                    .rect_stroke(r, 3., Stroke::new(1.5, c.accent), StrokeKind::Inside);
+                if ui.input(|i| i.pointer.any_released())
+                    && let Err(msg) = desk.editor.reparent(from, Some(id))
+                {
+                    desk.message = msg;
+                }
                 return;
             }
             let above = cursor.y < r.center().y;
@@ -1052,8 +1234,14 @@ impl LayerPanel {
             );
             if ui.input(|i| i.pointer.any_released()) {
                 let doc = desk.editor.doc();
-                if let Some(dest)=doc.layer(id)&&doc.layer(from).is_some_and(|source|source.parent!=dest.parent){
-                    if let Err(msg)=desk.editor.reparent(from,dest.parent){desk.message=msg;}
+                if let Some(dest) = doc.layer(id)
+                    && doc
+                        .layer(from)
+                        .is_some_and(|source| source.parent != dest.parent)
+                {
+                    if let Err(msg) = desk.editor.reparent(from, dest.parent) {
+                        desk.message = msg;
+                    }
                     return;
                 }
                 if let (Some(a), Some(b)) = (
@@ -1131,7 +1319,12 @@ impl LayerPanel {
                 editable && i > 0,
             ),
             ("混合选项", Icon::Layers, Action::Options, editable),
-            ("新建图层蒙版", Icon::Square, Action::Reveal(true), editable&&l.mask.is_none()),
+            (
+                "新建图层蒙版",
+                Icon::Square,
+                Action::Reveal(true),
+                editable && l.mask.is_none(),
+            ),
             ("编组", Icon::FolderPlus, Action::Group, editable),
             ("复制图层", Icon::Copy, Action::Duplicate, true),
             (
@@ -1182,8 +1375,11 @@ impl LayerPanel {
         let mut body = section(ui, "layer-list", list);
         let doc = desk.editor.doc();
         let query = self.query.to_lowercase();
-        self.selected.retain(|&id|doc.layer(id).is_some());
-        let mut rows: Vec<_> = doc.display_order().into_iter().map(|index|&doc.layers[index])
+        self.selected.retain(|&id| doc.layer(id).is_some());
+        let mut rows: Vec<_> = doc
+            .display_order()
+            .into_iter()
+            .map(|index| &doc.layers[index])
             .filter(|l| {
                 self.filter.accepts(l)
                     && (query.is_empty() || l.name.to_lowercase().contains(&query))
@@ -1285,7 +1481,7 @@ mod tests {
     #[test]
     fn sparse_thumbnail_has_a_fixed_pixel_budget() {
         let plane = Tiles::default();
-        let thumb = small_image(&plane, [65536, 65536], false,0);
+        let thumb = small_image(&plane, [65536, 65536], false, 0);
         assert_eq!(thumb.size, [46, 46]);
         assert!(plane.is_empty());
         assert!(thumb.pixels.iter().all(|p| *p == C::TRANSPARENT));

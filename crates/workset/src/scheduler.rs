@@ -43,12 +43,19 @@ pub struct Load {
 
 impl Load {
     fn strain(self) -> u8 {
-        let timing = self.target_ms.is_finite() && self.frame_ms.is_finite() && self.target_ms > 0.0;
-        if self.low_memory || self.thermal >= 3 || (1..192).contains(&self.available_mib)
-            || timing && self.frame_ms > self.target_ms * 1.5 {
+        let timing =
+            self.target_ms.is_finite() && self.frame_ms.is_finite() && self.target_ms > 0.0;
+        if self.low_memory
+            || self.thermal >= 3
+            || (1..192).contains(&self.available_mib)
+            || timing && self.frame_ms > self.target_ms * 1.5
+        {
             2
-        } else if self.thermal >= 2 || self.gpu_busy || (1..512).contains(&self.available_mib)
-            || timing && self.frame_ms > self.target_ms * 1.05 {
+        } else if self.thermal >= 2
+            || self.gpu_busy
+            || (1..512).contains(&self.available_mib)
+            || timing && self.frame_ms > self.target_ms * 1.05
+        {
             1
         } else {
             0
@@ -79,11 +86,17 @@ struct Flag {
 }
 
 impl Flag {
-    fn cancelled(&self) -> bool { self.cancelled.load(Ordering::Acquire) }
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
 
-    fn cancel(&self) { self.cancelled.store(true, Ordering::Release); }
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 
-    fn finish(&self) { self.finished.store(true, Ordering::Release); }
+    fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
+    }
 }
 
 type Finish = Box<dyn FnOnce() + Send>;
@@ -122,13 +135,25 @@ struct Queue {
 impl Queue {
     fn new(workers: usize, capacity: usize, hard_limit: usize) -> Self {
         Self {
-            workers, capacity, hard_limit, jobs: array::from_fn(|_| VecDeque::new()),
-            active: [0; 4], running_bytes: 0, drawing: false, cooling: None,
-            load: Load::default(), closed: false, completed: 0, cancelled: 0, rejected: 0,
+            workers,
+            capacity,
+            hard_limit,
+            jobs: array::from_fn(|_| VecDeque::new()),
+            active: [0; 4],
+            running_bytes: 0,
+            drawing: false,
+            cooling: None,
+            load: Load::default(),
+            closed: false,
+            completed: 0,
+            cancelled: 0,
+            rejected: 0,
         }
     }
 
-    fn len(&self) -> usize { self.jobs.iter().map(VecDeque::len).sum() }
+    fn len(&self) -> usize {
+        self.jobs.iter().map(VecDeque::len).sum()
+    }
 
     fn lanes(&self, now: Instant) -> Lanes {
         // Keep one worker free for a newly requested interactive restore.
@@ -138,34 +163,59 @@ impl Queue {
             1 => full.div_ceil(2),
             _ => full,
         };
-        if self.drawing { return Lanes { ordinary: 0, idle: false, retry: None }; }
+        if self.drawing {
+            return Lanes {
+                ordinary: 0,
+                idle: false,
+                retry: None,
+            };
+        }
         if let Some(at) = self.cooling {
             let elapsed = now.saturating_duration_since(at);
-            for (ms, cap) in [(80,0), (240,1), (600,steady.div_ceil(2))] {
+            for (ms, cap) in [(80, 0), (240, 1), (600, steady.div_ceil(2))] {
                 let delay = Duration::from_millis(ms);
                 if elapsed < delay {
-                    return Lanes { ordinary: steady.min(cap), idle: false, retry: Some(delay - elapsed) };
+                    return Lanes {
+                        ordinary: steady.min(cap),
+                        idle: false,
+                        retry: Some(delay - elapsed),
+                    };
                 }
             }
         }
-        Lanes { ordinary: steady, idle: self.load.thermal < 5, retry: None }
+        Lanes {
+            ordinary: steady,
+            idle: self.load.thermal < 5,
+            retry: None,
+        }
     }
 
     fn next(&mut self, lanes: Lanes) -> Option<Job> {
         let ordinary: usize = self.active[1..].iter().sum();
-        for priority in [Priority::Interactive, Priority::Save, Priority::Background, Priority::Idle] {
+        for priority in [
+            Priority::Interactive,
+            Priority::Save,
+            Priority::Background,
+            Priority::Idle,
+        ] {
             let i = priority as usize;
-            let Some(job) = self.jobs[i].front() else { continue; };
+            let Some(job) = self.jobs[i].front() else {
+                continue;
+            };
             let allowed = match priority {
                 Priority::Interactive => true,
                 Priority::Save => ordinary < lanes.ordinary.max(1),
                 Priority::Background => ordinary < lanes.ordinary,
                 Priority::Idle => lanes.idle && ordinary < lanes.ordinary,
             };
-            if !allowed { continue; }
+            if !allowed {
+                continue;
+            }
             // Do not let a stream of small jobs starve a higher priority or
             // older job waiting for another task to release working memory.
-            if job.bytes > self.hard_limit.saturating_sub(self.running_bytes) { return None; }
+            if job.bytes > self.hard_limit.saturating_sub(self.running_bytes) {
+                return None;
+            }
             self.running_bytes += job.bytes;
             self.active[i] += 1;
             return self.jobs[i].pop_front();
@@ -175,11 +225,18 @@ impl Queue {
 
     fn stats(&self) -> Stats {
         Stats {
-            workers: self.workers, queued: self.len(), running: self.active.iter().sum(),
-            running_bytes: self.running_bytes, memory_limit: self.hard_limit,
-            drawing: self.drawing, background_limit: self.lanes(Instant::now()).ordinary,
-            queued_by_priority: array::from_fn(|i| self.jobs[i].len()), active_by_priority: self.active,
-            completed: self.completed, cancelled: self.cancelled, rejected: self.rejected,
+            workers: self.workers,
+            queued: self.len(),
+            running: self.active.iter().sum(),
+            running_bytes: self.running_bytes,
+            memory_limit: self.hard_limit,
+            drawing: self.drawing,
+            background_limit: self.lanes(Instant::now()).ordinary,
+            queued_by_priority: array::from_fn(|i| self.jobs[i].len()),
+            active_by_priority: self.active,
+            completed: self.completed,
+            cancelled: self.cancelled,
+            rejected: self.rejected,
         }
     }
 }
@@ -197,11 +254,18 @@ impl Shared {
     fn poll(&self) -> Option<Job> {
         let mut state = self.lock();
         loop {
-            if state.closed { return None; }
+            if state.closed {
+                return None;
+            }
             let lanes = state.lanes(Instant::now());
-            if let Some(job) = state.next(lanes) { return Some(job); }
+            if let Some(job) = state.next(lanes) {
+                return Some(job);
+            }
             state = if let Some(delay) = lanes.retry.filter(|_| state.len() > 0) {
-                self.wake.wait_timeout(state, delay).unwrap_or_else(|e| e.into_inner()).0
+                self.wake
+                    .wait_timeout(state, delay)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
             } else {
                 self.wake.wait(state).unwrap_or_else(|e| e.into_inner())
             };
@@ -209,16 +273,28 @@ impl Shared {
     }
 
     fn work(self: Arc<Self>) {
-        while let Some(Job { flag, priority, bytes, run }) = self.poll() {
+        while let Some(Job {
+            flag,
+            priority,
+            bytes,
+            run,
+        }) = self.poll()
+        {
             let context = Context {
-                shared: Some(Arc::clone(&self)), flag: Arc::clone(&flag), priority,
+                shared: Some(Arc::clone(&self)),
+                flag: Arc::clone(&flag),
+                priority,
             };
             let send = run(&context);
             {
                 let mut state = self.lock();
                 state.active[priority as usize] -= 1;
                 state.running_bytes -= bytes;
-                if flag.cancelled() { state.cancelled += 1; } else { state.completed += 1; }
+                if flag.cancelled() {
+                    state.cancelled += 1;
+                } else {
+                    state.completed += 1;
+                }
             }
             self.wake.notify_all();
             // Never run user code or destructors with the queue mutex held.
@@ -251,7 +327,11 @@ pub struct Context {
 
 impl Context {
     pub fn standalone() -> Self {
-        Self { shared: None, flag: Arc::default(), priority: Priority::Interactive }
+        Self {
+            shared: None,
+            flag: Arc::default(),
+            priority: Priority::Interactive,
+        }
     }
 
     pub fn cancelled(&self) -> bool {
@@ -259,11 +339,19 @@ impl Context {
     }
 
     pub fn checkpoint(&self) -> Result<(), String> {
-        if self.flag.cancelled() { return Err(CANCELLED.into()); }
-        let Some(shared) = &self.shared else { return Ok(()); };
+        if self.flag.cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let Some(shared) = &self.shared else {
+            return Ok(());
+        };
         let state = shared.lock();
-        if state.closed { return Err(SHUTDOWN.into()); }
-        if self.priority == Priority::Interactive { return Ok(()); }
+        if state.closed {
+            return Err(SHUTDOWN.into());
+        }
+        if self.priority == Priority::Interactive {
+            return Ok(());
+        }
         let delay = if state.drawing || !state.jobs[0].is_empty() {
             match self.priority {
                 Priority::Save => 1,
@@ -279,11 +367,17 @@ impl Context {
             }
         };
         if delay != 0 {
-            let (state, _) = shared.wake.wait_timeout(state, Duration::from_millis(delay))
+            let (state, _) = shared
+                .wake
+                .wait_timeout(state, Duration::from_millis(delay))
                 .unwrap_or_else(|e| e.into_inner());
-            if state.closed { return Err(SHUTDOWN.into()); }
+            if state.closed {
+                return Err(SHUTDOWN.into());
+            }
         }
-        if self.flag.cancelled() { return Err(CANCELLED.into()); }
+        if self.flag.cancelled() {
+            return Err(CANCELLED.into());
+        }
         Ok(())
     }
 }
@@ -298,13 +392,19 @@ pub struct Ticket<T> {
 
 impl<T> Ticket<T> {
     pub fn cancel(&self) {
-        if self.is_finished() { return; }
+        if self.is_finished() {
+            return;
+        }
         self.flag.cancel();
-        let Some(shared) = self.shared.upgrade() else { return; };
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
         let removed = {
             let mut state = shared.lock();
             let removed = state.jobs.iter_mut().find_map(|queue| {
-                let pos = queue.iter().position(|job| Arc::ptr_eq(&job.flag, &self.flag))?;
+                let pos = queue
+                    .iter()
+                    .position(|job| Arc::ptr_eq(&job.flag, &self.flag))?;
                 queue.remove(pos)
             });
             if removed.is_some() {
@@ -322,7 +422,12 @@ impl<T> Ticket<T> {
     }
 
     fn disconnected(&self) -> String {
-        if self.flag.cancelled() { CANCELLED } else { SHUTDOWN }.into()
+        if self.flag.cancelled() {
+            CANCELLED
+        } else {
+            SHUTDOWN
+        }
+        .into()
     }
 
     pub fn try_take(&mut self) -> Option<Result<T, String>> {
@@ -342,19 +447,25 @@ impl<T> Ticket<T> {
         receiver.recv().map_err(|_| self.disconnected())?
     }
 
-    pub fn detach(mut self) { self.result = None; }
+    pub fn detach(mut self) {
+        self.result = None;
+    }
 }
 
 impl<T> Drop for Ticket<T> {
     fn drop(&mut self) {
-        if self.result.is_some() { self.cancel(); }
+        if self.result.is_some() {
+            self.cancel();
+        }
     }
 }
 
 struct Owner(Arc<Shared>);
 
 impl Drop for Owner {
-    fn drop(&mut self) { self.0.stop(); }
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 #[derive(Clone)]
@@ -369,26 +480,35 @@ impl Scheduler {
             return Err("后台线程数、队列容量或内存预算无效".into());
         }
         let state = Arc::new(Shared {
-            queue: Mutex::new(Queue::new(workers, capacity, memory_bytes)), wake: Condvar::new(),
+            queue: Mutex::new(Queue::new(workers, capacity, memory_bytes)),
+            wake: Condvar::new(),
         });
         let handle = Self(Arc::new(Owner(Arc::clone(&state))));
         for i in 0..workers {
             let shared = Arc::clone(&state);
-            thread::Builder::new().name(format!("MouseDraw-job-{i}"))
-                .spawn(move || shared.work()).map_err(|e| format!("无法启动后台线程（{e}）"))?;
+            thread::Builder::new()
+                .name(format!("MouseDraw-job-{i}"))
+                .spawn(move || shared.work())
+                .map_err(|e| format!("无法启动后台线程（{e}）"))?;
         }
         Ok(handle)
     }
 
-    fn shared(&self) -> &Arc<Shared> { &self.0.0 }
+    fn shared(&self) -> &Arc<Shared> {
+        &self.0.0
+    }
 
-    pub fn stats(&self) -> Stats { self.shared().lock().stats() }
+    pub fn stats(&self) -> Stats {
+        self.shared().lock().stats()
+    }
 
     pub fn set_drawing(&self, drawing: bool) {
         let shared = self.shared();
         {
             let mut state = shared.lock();
-            if state.drawing == drawing { return; }
+            if state.drawing == drawing {
+                return;
+            }
             state.drawing = drawing;
             state.cooling = (!drawing).then(Instant::now);
         }
@@ -399,9 +519,12 @@ impl Scheduler {
         let shared = self.shared();
         {
             let mut state = shared.lock();
-            let changed = state.load.strain() != load.strain() || state.load.thermal != load.thermal;
+            let changed =
+                state.load.strain() != load.strain() || state.load.thermal != load.thermal;
             state.load = load;
-            if !changed { return; }
+            if !changed {
+                return;
+            }
         }
         shared.wake.notify_all();
     }
@@ -417,7 +540,11 @@ impl Scheduler {
             state.hard_limit = ceiling;
             for queue in &mut state.jobs {
                 for job in std::mem::take(queue) {
-                    if job.bytes > ceiling { removed.push(job); } else { queue.push_back(job); }
+                    if job.bytes > ceiling {
+                        removed.push(job);
+                    } else {
+                        queue.push_back(job);
+                    }
                 }
             }
             state.cancelled += removed.len() as u64;
@@ -429,7 +556,12 @@ impl Scheduler {
         }
     }
 
-    pub fn submit<T, F>(&self, priority: Priority, bytes: usize, task: F) -> Result<Ticket<T>, String>
+    pub fn submit<T, F>(
+        &self,
+        priority: Priority,
+        bytes: usize,
+        task: F,
+    ) -> Result<Ticket<T>, String>
     where
         T: Send + 'static,
         F: FnOnce(&Context) -> Result<T, String> + Send + 'static,
@@ -438,16 +570,23 @@ impl Scheduler {
         let (sender, receiver) = mpsc::sync_channel(1);
         let flag = Arc::new(Flag::default());
         let ticket = Ticket {
-            result: Some(receiver), flag: Arc::clone(&flag), shared: Arc::downgrade(shared),
+            result: Some(receiver),
+            flag: Arc::clone(&flag),
+            shared: Arc::downgrade(shared),
         };
         let job = Job {
-            flag, bytes, priority,
+            flag,
+            bytes,
+            priority,
             run: Box::new(move |context| {
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     context.checkpoint()?;
                     task(context)
-                })).unwrap_or_else(|_| Err("后台任务异常退出，已保留原始数据".to_owned()));
-                Box::new(move || { let _ = sender.send(result); })
+                }))
+                .unwrap_or_else(|_| Err("后台任务异常退出，已保留原始数据".to_owned()));
+                Box::new(move || {
+                    let _ = sender.send(result);
+                })
             }),
         };
         {

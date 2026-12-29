@@ -82,7 +82,10 @@ impl Stroke {
             color,
             seed,
             motion: Motion::default(),
-            cursor: Cursor { streams: Streams::new(seed), ..Cursor::default() },
+            cursor: Cursor {
+                streams: Streams::new(seed),
+                ..Cursor::default()
+            },
             recorded: Vec::new(),
             checkpoints: Vec::new(),
             raster: Raster::default(),
@@ -116,16 +119,21 @@ impl Stroke {
         if self.motion.latest == Some(point) {
             return;
         }
-        let filtered = self.motion.filter(&self.brush, self.tool, self.cursor.point, point);
+        let filtered = self
+            .motion
+            .filter(&self.brush, self.tool, self.cursor.point, point);
         self.accept(filtered, surface, out);
     }
 
     fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
-        let orient = (self.brush.follow_direction || self.brush.follow_initial
-            || self.brush.controls.force_direction || self.brush.rotation != 0.)
-            && !self.brush.follow_azimuth && self.brush.fixed_angle.is_none();
-        let normal = !self.brush.scatter_both &&
-            (self.brush.scatter>0. || !self.brush.dynamics.tilt_scatter.0.is_empty());
+        let orient = (self.brush.follow_direction
+            || self.brush.follow_initial
+            || self.brush.controls.force_direction
+            || self.brush.rotation != 0.)
+            && !self.brush.follow_azimuth
+            && self.brush.fixed_angle.is_none();
+        let normal = !self.brush.scatter_both
+            && (self.brush.scatter > 0. || !self.brush.dynamics.tilt_scatter.0.is_empty());
         let wait_for_tangent = (orient || normal) && self.cursor.initial.is_none();
         let record = self.brush.needs_length() || wait_for_tangent;
         self.raster.capture = !surface.has_baseline() && (record || self.brush.uses_liquid());
@@ -150,8 +158,12 @@ impl Stroke {
     }
 
     fn checkpoint(&mut self) {
-        if self.brush.taper_end == 0.0 || self.brush.taper_unit != crate::TaperUnit::Pixels || self.brush.dynamics.needs_length()
-            || self.brush.controls.needs_length() || self.raster.abandoned || self.cursor.initial.is_none()
+        if self.brush.taper_end == 0.0
+            || self.brush.taper_unit != crate::TaperUnit::Pixels
+            || self.brush.dynamics.needs_length()
+            || self.brush.controls.needs_length()
+            || self.raster.abandoned
+            || self.cursor.initial.is_none()
         {
             return;
         }
@@ -177,15 +189,29 @@ impl Stroke {
     fn replay(&mut self, surface: &mut impl Surface, total: Option<f64>, initial: Option<f32>) {
         let anchor = total.filter(|_| !self.raster.abandoned).and_then(|length| {
             let safe = length - self.brush.taper_end as f64;
-            self.checkpoints.iter().copied().enumerate().rev().find(|(_, c)| c.cursor.distance <= safe)
+            self.checkpoints
+                .iter()
+                .copied()
+                .enumerate()
+                .rev()
+                .find(|(_, c)| c.cursor.distance <= safe)
         });
         let start = if let Some((index, saved)) = anchor {
             self.raster.restore_tail(index, surface);
-            self.cursor = Cursor { total, ..saved.cursor };
+            self.cursor = Cursor {
+                total,
+                ..saved.cursor
+            };
             saved.consumed
         } else {
             self.raster.rewind(surface);
-            self.cursor = Cursor { total, initial, angle: initial.unwrap_or(0.0), streams: Streams::new(self.seed), ..Cursor::default() };
+            self.cursor = Cursor {
+                total,
+                initial,
+                angle: initial.unwrap_or(0.0),
+                streams: Streams::new(self.seed),
+                ..Cursor::default()
+            };
             0
         };
         self.checkpoints.clear();
@@ -211,7 +237,10 @@ impl Stroke {
                 if at != end {
                     self.recorded.push(end);
                 }
-                let angle = self.cursor.initial.or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32));
+                let angle = self
+                    .cursor
+                    .initial
+                    .or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32));
                 self.replay(surface, Some(length), angle);
             }
         } else if at != end {
@@ -234,18 +263,31 @@ impl Stroke {
         let brush = &self.brush;
         let tool = self.tool;
         let mut walk = Walker {
-            cursor: &mut self.cursor, brush, tool, color: self.color, seed: self.seed,
+            cursor: &mut self.cursor,
+            brush,
+            tool,
+            color: self.color,
+            seed: self.seed,
             size: surface.size(),
             emit: |mut mark: Mark, prior: Option<Dab>, liquid: &mut Liquid| {
                 if tool == Tool::Brush && brush.uses_liquid() && !surface.mask_paint() {
-                    liquid.pick(brush, &mut mark.dab, |x, y| raster.originals.read(surface, x, y), surface.size());
+                    liquid.pick(
+                        brush,
+                        &mut mark.dab,
+                        |x, y| raster.originals.read(surface, x, y),
+                        surface.size(),
+                    );
                     mark.dab.opacity = brush.opacity * mark.dab.flow;
                 }
                 raster.draw(surface, tool, brush, mark, prior);
                 out.push(mark.dab);
             },
         };
-        if cap { walk.cap(point); } else { walk.trace(point); }
+        if cap {
+            walk.cap(point);
+        } else {
+            walk.trace(point);
+        }
     }
 }
 
@@ -265,17 +307,36 @@ pub struct PreviewSampler {
 impl PreviewSampler {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2]) -> Self {
         Self {
-            brush: brush.normalized(), tool, color, seed, size,
+            brush: brush.normalized(),
+            tool,
+            color,
+            seed,
+            size,
             motion: Motion::default(),
-            cursor: Cursor {streams: Streams::new(seed), ..Cursor::default()},
+            cursor: Cursor {
+                streams: Streams::new(seed),
+                ..Cursor::default()
+            },
         }
     }
 
     pub fn push_into(&mut self, point: InkPoint, out: &mut Vec<Dab>) {
         let Some(point) = point.checked() else { return };
-        if self.motion.latest == Some(point) { return; }
-        let filtered = self.motion.filter(&self.brush, self.tool, self.cursor.point, point);
-        let mut walker = preview(&self.brush, self.tool, self.color, self.seed, self.size, &mut self.cursor, out);
+        if self.motion.latest == Some(point) {
+            return;
+        }
+        let filtered = self
+            .motion
+            .filter(&self.brush, self.tool, self.cursor.point, point);
+        let mut walker = preview(
+            &self.brush,
+            self.tool,
+            self.color,
+            self.seed,
+            self.size,
+            &mut self.cursor,
+            out,
+        );
         walker.trace(filtered);
     }
 
@@ -286,11 +347,21 @@ impl PreviewSampler {
     /// Write speculative impressions to a separate transient buffer. Neither
     /// sequence selection nor the real input filter advances.
     pub fn predict_into(&self, horizon_us: u64, out: &mut Vec<Dab>) {
-        let Some(point) = self.predict(horizon_us) else { return };
+        let Some(point) = self.predict(horizon_us) else {
+            return;
+        };
         let mut cursor = self.cursor;
         let mut motion = self.motion;
         let filtered = motion.filter(&self.brush, self.tool, cursor.point, point);
-        let mut walker = preview(&self.brush, self.tool, self.color, self.seed, self.size, &mut cursor, out);
+        let mut walker = preview(
+            &self.brush,
+            self.tool,
+            self.color,
+            self.seed,
+            self.size,
+            &mut cursor,
+            out,
+        );
         walker.trace(filtered);
         walker.cap(filtered);
     }
@@ -298,8 +369,18 @@ impl PreviewSampler {
     /// Append the remaining end of the live trace. Do not send these dabs
     /// back as input, and drop the overlay when the real tiles are confirmed.
     pub fn finish_into(mut self, out: &mut Vec<Dab>) {
-        let Some(end) = self.motion.latest else { return };
-        let mut walker = preview(&self.brush, self.tool, self.color, self.seed, self.size, &mut self.cursor, out);
+        let Some(end) = self.motion.latest else {
+            return;
+        };
+        let mut walker = preview(
+            &self.brush,
+            self.tool,
+            self.color,
+            self.seed,
+            self.size,
+            &mut self.cursor,
+            out,
+        );
         if walker.cursor.point != Some(end) {
             walker.trace(end);
         }
@@ -308,11 +389,21 @@ impl PreviewSampler {
 }
 
 fn preview<'a>(
-    brush: &'a Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2],
-    cursor: &'a mut Cursor, out: &'a mut Vec<Dab>,
+    brush: &'a Brush,
+    tool: Tool,
+    color: Color,
+    seed: u64,
+    size: [u32; 2],
+    cursor: &'a mut Cursor,
+    out: &'a mut Vec<Dab>,
 ) -> Walker<'a, impl FnMut(Mark, Option<Dab>, &mut Liquid) + 'a> {
     Walker {
-        brush, tool, color, seed, size, cursor,
+        brush,
+        tool,
+        color,
+        seed,
+        size,
+        cursor,
         emit: move |mark: Mark, _: Option<Dab>, _: &mut Liquid| out.push(mark.dab),
     }
 }
@@ -331,8 +422,8 @@ struct Walker<'a, F> {
 
 impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
     fn cap(&mut self, point: InkPoint) {
-        let needs_cap = self.tool == Tool::Smudge
-            || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);
+        let needs_cap =
+            self.tool == Tool::Smudge || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);
         if needs_cap && self.cursor.last_center != Some([point.x, point.y]) {
             self.stamp(point, self.cursor.distance, false);
         }
@@ -362,15 +453,21 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         if self.brush.continuous(self.tool) {
             if length > 0.0 || point.pressure != start.pressure {
                 let b = self.brush;
-                let nonlinear = b.taper_start > 0.0 || b.taper_end > 0.0 || b.pressure_curve != 1.0
-                    || b.pressure_low > 0.0 || b.pressure_high < 1.0
-                    || !b.dynamics.size.0.is_empty() || !b.dynamics.stroke_size.0.is_empty();
+                let nonlinear = b.taper_start > 0.0
+                    || b.taper_end > 0.0
+                    || b.pressure_curve != 1.0
+                    || b.pressure_low > 0.0
+                    || b.pressure_high < 1.0
+                    || !b.dynamics.size.0.is_empty()
+                    || !b.dynamics.stroke_size.0.is_empty();
                 let steps = if nonlinear {
                     ((length / (b.size as f64 * 0.4).max(2.0)).ceil() as usize).clamp(1, 2048)
-                } else { 1 };
+                } else {
+                    1
+                };
                 for i in 1..=steps {
                     let t = i as f64 / steps as f64;
-                    self.stamp(start.between(point,t),origin+length*t,false);
+                    self.stamp(start.between(point, t), origin + length * t, false);
                 }
             }
             self.cursor.distance = end;
@@ -402,7 +499,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                 let pitch = self.stamp(start.between(point, t), next, false);
                 next += pitch;
             }
-            self.cursor.next = if limit == end {next} else {end + 0.42};
+            self.cursor.next = if limit == end { next } else { end + 0.42 };
         } else if point.pressure > start.pressure
             && (self.brush.pressure_size || self.brush.pressure_opacity)
         {
@@ -414,7 +511,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             let period = 1000.0 / self.brush.airbrush_hz as f64;
             while self.cursor.spray_in <= dt + 1e-6 {
                 let t = (self.cursor.spray_in / dt).clamp(0.0, 1.0);
-                self.stamp(start.between(point, t), origin + length*t, true);
+                self.stamp(start.between(point, t), origin + length * t, true);
                 self.cursor.spray_in += period;
             }
             self.cursor.spray_in -= dt;
@@ -433,10 +530,10 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             initial: self.cursor.initial,
             spray,
         };
-        let frame = brush.frame(signals,self.seed,&mut self.cursor.streams);
+        let frame = brush.frame(signals, self.seed, &mut self.cursor.streams);
         self.cursor.last_center = Some([point.x, point.y]);
         for _ in 0..frame.count {
-            let mut mark = frame.mark(brush,self.seed,&mut self.cursor.streams,self.color);
+            let mut mark = frame.mark(brush, self.seed, &mut self.cursor.streams, self.color);
             if self.tool == Tool::Brush {
                 mark.dab.flow *= brush.pigment_load;
                 mark.dab.opacity = brush.opacity * mark.dab.flow;
@@ -446,6 +543,6 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                 (self.emit)(mark, prior, &mut self.cursor.liquid);
             }
         }
-        frame.pitch(brush,&mut self.cursor.streams)
+        frame.pitch(brush, &mut self.cursor.streams)
     }
 }

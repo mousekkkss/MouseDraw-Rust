@@ -26,7 +26,11 @@ pub struct TipSequence {
 
 impl Default for TipSequence {
     fn default() -> Self {
-        Self { tips: Vec::new(), mode: SequenceMode::Cycle, repeat: 1 }
+        Self {
+            tips: Vec::new(),
+            mode: SequenceMode::Cycle,
+            repeat: 1,
+        }
     }
 }
 
@@ -40,7 +44,9 @@ fn read_tips<'de, D: de::Deserializer<'de>>(decoder: D) -> Result<Vec<Texture>, 
         fn visit_seq<S: de::SeqAccess<'de>>(self, mut seq: S) -> Result<Vec<Texture>, S::Error> {
             let mut tips = Vec::new();
             while let Some(tip) = seq.next_element::<Texture>()? {
-                if tips.len() == 24 { return Err(de::Error::custom("too many brush tips")); }
+                if tips.len() == 24 {
+                    return Err(de::Error::custom("too many brush tips"));
+                }
                 tips.push(tip);
             }
             Ok(tips)
@@ -65,9 +71,18 @@ fn permutation(mut bits: u32) -> u32 {
 }
 
 impl Picker {
-    pub fn choose(&mut self, seq: &TipSequence, seed: u32, pressure: f32, tilt: f32, speed: f32) -> usize {
+    pub fn choose(
+        &mut self,
+        seq: &TipSequence,
+        seed: u32,
+        pressure: f32,
+        tilt: f32,
+        speed: f32,
+    ) -> usize {
         let n = seq.tips.len().min(24) as u64;
-        if n <= 1 { return 0; }
+        if n <= 1 {
+            return 0;
+        }
         let step = self.next / seq.repeat.max(1) as u64;
         self.next = self.next.wrapping_add(1);
         let input = |v: f32| ((v * n as f32) as usize).min(n as usize - 1);
@@ -89,16 +104,25 @@ impl Picker {
                 let cycle = step / n;
                 if self.cycle != Some(cycle) {
                     self.cycle = Some(cycle);
-                    for (i, pos) in self.order.iter_mut().enumerate() { *pos = i as u8; }
-                    let base = if n == 2 { seed } else { seed.wrapping_add(cycle as u32) };
+                    for (i, pos) in self.order.iter_mut().enumerate() {
+                        *pos = i as u8;
+                    }
+                    let base = if n == 2 {
+                        seed
+                    } else {
+                        seed.wrapping_add(cycle as u32)
+                    };
                     let mut state = permutation(base);
                     for i in (1..n as usize).rev() {
                         state = permutation(state.wrapping_add(STRIDE));
                         self.order.swap(i, state as usize % (i + 1));
                     }
                     if cycle > 0 && n > 2 {
-                        let prior = permutation(permutation(base.wrapping_sub(1)).wrapping_add(STRIDE));
-                        if prior % n as u32 == self.order[0] as u32 { self.order.swap(0, 1); }
+                        let prior =
+                            permutation(permutation(base.wrapping_sub(1)).wrapping_add(STRIDE));
+                        if prior % n as u32 == self.order[0] as u32 {
+                            self.order.swap(0, 1);
+                        }
                     }
                 }
                 self.order[(step % n) as usize] as usize

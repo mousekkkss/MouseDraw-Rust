@@ -297,9 +297,15 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_signal(
                 match metrics::decode(kind, a, b, c) {
                     Some(Metric::Hz(rate)) => Event::RefreshHz(rate),
                     Some(Metric::Thermal(level)) => Event::ThermalLevel(level),
-                    Some(Metric::Memory { available_mib, total_mib, low }) => {
-                        Event::MemoryBudget { available_mib, total_mib, low }
-                    }
+                    Some(Metric::Memory {
+                        available_mib,
+                        total_mib,
+                        low,
+                    }) => Event::MemoryBudget {
+                        available_mib,
+                        total_mib,
+                        low,
+                    },
                     None => return Ok(()),
                 }
             }

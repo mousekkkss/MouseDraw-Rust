@@ -1,227 +1,463 @@
 use super::*;
-use crate::{dock::chrome::{glyph,cell,section,label},widgets::{color,icon}};
-use egui::{Align2,FontId,Rect,ScrollArea,Stroke,StrokeKind};
+use crate::{
+    dock::chrome::{cell, glyph, label, section},
+    widgets::{color, icon},
+};
+use egui::{Align2, FontId, Rect, ScrollArea, Stroke, StrokeKind};
 use lucide_icons::Icon;
 
-fn safe_name(title:&str,ext:&str)->String{
-    let stem:String=title.chars().filter(|c|c.is_alphanumeric()||matches!(c,'-'|'_'|' ')).take(64).collect();
-    let stem=stem.trim();
-    format!("{}.{}",if stem.is_empty(){"MouseDraw"}else{stem},ext)
+fn safe_name(title: &str, ext: &str) -> String {
+    let stem: String = title
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+        .take(64)
+        .collect();
+    let stem = stem.trim();
+    format!(
+        "{}.{}",
+        if stem.is_empty() { "MouseDraw" } else { stem },
+        ext
+    )
 }
-impl Catalogue{
-    pub(super) fn reset_brush(&mut self,tool:Tool,brush:&mut Brush){
-        let i=slot(tool);
-        let key=self.choices.active[i].clone();
+impl Catalogue {
+    pub(super) fn reset_brush(&mut self, tool: Tool, brush: &mut Brush) {
+        let i = slot(tool);
+        let key = self.choices.active[i].clone();
         self.choices.tuning[i].remove(&key);
-        if let Some(default)=self.restore(tool){*brush=default;}
+        if let Some(default) = self.restore(tool) {
+            *brush = default;
+        }
     }
-    pub(super) fn export(&mut self,tool:Tool,brush:&Brush,raw:bool,out:&mut Vec<Request>){
-        if self.exporting(){return;}
-        let i=slot(tool);
-        let preset=raw_preset(&self.title[i],brush.clone());
-        let dest=PathBuf::new();
-        let name=if raw&&let Some(path)=self.items.iter().find(|p|p.key==self.choices.active[i]).and_then(|p|p.original.clone()){
-            let ext=path.extension().and_then(|s|s.to_str()).unwrap_or("mdbrush");
-            let name=safe_name(&preset.name,ext);
-            self.save_next=Some(Job::Copy(path,dest));
+    pub(super) fn export(&mut self, tool: Tool, brush: &Brush, raw: bool, out: &mut Vec<Request>) {
+        if self.exporting() {
+            return;
+        }
+        let i = slot(tool);
+        let preset = raw_preset(&self.title[i], brush.clone());
+        let dest = PathBuf::new();
+        let name = if raw
+            && let Some(path) = self
+                .items
+                .iter()
+                .find(|p| p.key == self.choices.active[i])
+                .and_then(|p| p.original.clone())
+        {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("mdbrush");
+            let name = safe_name(&preset.name, ext);
+            self.save_next = Some(Job::Copy(path, dest));
             name
-        }else{
-            let name=safe_name(&preset.name,"mdbrush");
-            self.save_next=Some(Job::Export(dest,Box::new(preset)));
+        } else {
+            let name = safe_name(&preset.name, "mdbrush");
+            self.save_next = Some(Job::Export(dest, Box::new(preset)));
             name
         };
-        out.push(Request::SaveAs{name});
+        out.push(Request::SaveAs { name });
     }
-    fn categories(&self)->Vec<String>{
-        let mut groups=vec!["最近".into(),"收藏".into(),"全部".into(),"已导入".into()];
-        let mut found=BTreeSet::new();
-        for p in &self.items{
-            if let Some(group)=self.choices.groups.get(&p.key).or(p.preset.group.as_ref())&&found.insert(group.clone()){
+    fn categories(&self) -> Vec<String> {
+        let mut groups = vec!["最近".into(), "收藏".into(), "全部".into(), "已导入".into()];
+        let mut found = BTreeSet::new();
+        for p in &self.items {
+            if let Some(group) = self.choices.groups.get(&p.key).or(p.preset.group.as_ref())
+                && found.insert(group.clone())
+            {
                 groups.push(group.clone());
             }
         }
         groups.push("已隐藏".into());
         groups
     }
-    fn filtered(&self,tool:Tool,categories:&[String])->Vec<usize>{
-        let recent=&self.choices.recent[slot(tool)];
-        let needle=self.query.trim().to_lowercase();
-        let mut indices=Vec::new();
-        let category=self.category.min(categories.len()-1);
-        for (i,p) in self.items.iter().enumerate(){
-            let visible=match category{
-                0=>recent.contains(&p.key),
-                1=>self.choices.stars.contains(&p.key),
-                2=>true,3=>p.original.is_some(),
-                _ if category==categories.len()-1=>true,
-                _=>self.choices.groups.get(&p.key).or(p.preset.group.as_ref())==Some(&categories[category]),
+    fn filtered(&self, tool: Tool, categories: &[String]) -> Vec<usize> {
+        let recent = &self.choices.recent[slot(tool)];
+        let needle = self.query.trim().to_lowercase();
+        let mut indices = Vec::new();
+        let category = self.category.min(categories.len() - 1);
+        for (i, p) in self.items.iter().enumerate() {
+            let visible = match category {
+                0 => recent.contains(&p.key),
+                1 => self.choices.stars.contains(&p.key),
+                2 => true,
+                3 => p.original.is_some(),
+                _ if category == categories.len() - 1 => true,
+                _ => {
+                    self.choices.groups.get(&p.key).or(p.preset.group.as_ref())
+                        == Some(&categories[category])
+                }
             };
-            let hidden=self.choices.hidden.contains(&p.key);
-            if visible&&hidden==(category==categories.len()-1)&&
-                (needle.is_empty()||self.choices.names.get(&p.key).unwrap_or(&p.preset.name).to_lowercase().contains(&needle)){
+            let hidden = self.choices.hidden.contains(&p.key);
+            if visible
+                && hidden == (category == categories.len() - 1)
+                && (needle.is_empty()
+                    || self
+                        .choices
+                        .names
+                        .get(&p.key)
+                        .unwrap_or(&p.preset.name)
+                        .to_lowercase()
+                        .contains(&needle))
+            {
                 indices.push(i);
             }
         }
-        if category==0{indices.sort_by_key(|i|recent.iter().position(|key|*key==self.items[*i].key));}
+        if category == 0 {
+            indices.sort_by_key(|i| recent.iter().position(|key| *key == self.items[*i].key));
+        }
         indices
     }
-    fn list(&mut self,ui:&mut Ui,tool:Tool,brush:&Brush,items:&[usize])->Option<(String,bool)>{
-        let i=slot(tool);
-        let c=color(ui);
-        let mut selected=None;
-        if items.is_empty(){ui.add_space(22.);ui.centered_and_justified(|ui|ui.colored_label(c.sub,"这里还没有笔刷"));return None;}
-        ui.spacing_mut().item_spacing.y=4.;
-        ScrollArea::vertical().id_salt(("brush-items",self.category)).auto_shrink([false,false]).show_rows(ui,75.,items.len(),|ui,range|{
-            for row in range{
-                let p=&self.items[items[row]];
-                let id=&p.key;
-                let title=self.choices.names.get(id).unwrap_or(&p.preset.name);
-                let active=self.choices.active[i]==*id;
-                let fav=self.choices.stars.contains(id);
-                let (r,_)=ui.allocate_exact_size(vec2(ui.available_width(),75.),Sense::hover());
-                let mut target=r;target.max.x-=28.;
-                let res=ui.interact(target,ui.make_persistent_id(("brush",id)),Sense::click());
-                if active||res.hovered(){
-                    ui.painter().rect(r,10.,if active{c.pink}else{c.hover},Stroke::new(1.,c.edge),StrokeKind::Inside);
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        tool: Tool,
+        brush: &Brush,
+        items: &[usize],
+    ) -> Option<(String, bool)> {
+        let i = slot(tool);
+        let c = color(ui);
+        let mut selected = None;
+        if items.is_empty() {
+            ui.add_space(22.);
+            ui.centered_and_justified(|ui| ui.colored_label(c.sub, "这里还没有笔刷"));
+            return None;
+        }
+        ui.spacing_mut().item_spacing.y = 4.;
+        ScrollArea::vertical()
+            .id_salt(("brush-items", self.category))
+            .auto_shrink([false, false])
+            .show_rows(ui, 75., items.len(), |ui, range| {
+                for row in range {
+                    let p = &self.items[items[row]];
+                    let id = &p.key;
+                    let title = self.choices.names.get(id).unwrap_or(&p.preset.name);
+                    let active = self.choices.active[i] == *id;
+                    let fav = self.choices.stars.contains(id);
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 75.), Sense::hover());
+                    let mut target = r;
+                    target.max.x -= 28.;
+                    let res =
+                        ui.interact(target, ui.make_persistent_id(("brush", id)), Sense::click());
+                    if active || res.hovered() {
+                        ui.painter().rect(
+                            r,
+                            10.,
+                            if active { c.pink } else { c.hover },
+                            Stroke::new(1., c.edge),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    let preview = Rect::from_center_size(
+                        r.center() - vec2(4., 10.),
+                        vec2((r.width() - 34.).clamp(25., 190.), 42.),
+                    );
+                    let source = if active {
+                        brush.clone()
+                    } else if let Some(custom) = self.choices.tuning[i].get(id) {
+                        custom.clone().with_resources_from(&p.preset.brush)
+                    } else {
+                        p.preset.for_tool(tool)
+                    };
+                    self.preview.strip(ui, id, &source, preview);
+                    label(
+                        ui,
+                        cell(r.left() + 10., r.bottom() - 25., r.width() - 48., 22.),
+                        title,
+                        12.6,
+                        if active { c.accent } else { c.text },
+                    );
+                    let star = cell(r.right() - 28., r.bottom() - 30., 26., 27.);
+                    let button =
+                        ui.interact(star, ui.make_persistent_id(("star", id)), Sense::click());
+                    glyph(
+                        ui,
+                        star,
+                        Icon::Star,
+                        15.,
+                        if fav { c.accent } else { c.sub },
+                    );
+                    if button
+                        .on_hover_text(if fav { "移除收藏" } else { "收藏" })
+                        .clicked()
+                        && !self.choices.stars.remove(id)
+                    {
+                        self.choices.stars.insert(id.clone());
+                    }
+                    if res.clicked() {
+                        selected = Some((id.clone(), res.double_clicked()));
+                    }
+                    res.context_menu(|ui| {
+                        if ui.button("笔刷设置").clicked() {
+                            selected = Some((id.clone(), true));
+                            ui.close_menu();
+                        }
+                        let hidden = self.choices.hidden.contains(id);
+                        if ui
+                            .button(if hidden {
+                                "恢复显示"
+                            } else {
+                                "隐藏笔刷"
+                            })
+                            .clicked()
+                        {
+                            if !self.choices.hidden.remove(id) {
+                                self.choices.hidden.insert(id.clone());
+                            }
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.group_name)
+                                .hint_text("分组名称")
+                                .char_limit(64),
+                        );
+                        if ui.button("移入分组").clicked() && !self.group_name.trim().is_empty()
+                        {
+                            self.choices
+                                .groups
+                                .insert(id.clone(), self.group_name.trim().to_string());
+                            ui.close_menu();
+                        }
+                    });
                 }
-                let preview=Rect::from_center_size(r.center()-vec2(4.,10.),vec2((r.width()-34.).clamp(25.,190.),42.));
-                let source=if active{brush.clone()}else if let Some(custom)=self.choices.tuning[i].get(id){custom.clone().with_resources_from(&p.preset.brush)}else{p.preset.for_tool(tool)};
-                self.preview.strip(ui,id,&source,preview);
-                label(ui,cell(r.left()+10.,r.bottom()-25.,r.width()-48.,22.),title,12.6,if active{c.accent}else{c.text});
-                let star=cell(r.right()-28.,r.bottom()-30.,26.,27.);
-                let button=ui.interact(star,ui.make_persistent_id(("star",id)),Sense::click());
-                glyph(ui,star,Icon::Star,15.,if fav{c.accent}else{c.sub});
-                if button.on_hover_text(if fav{"移除收藏"}else{"收藏"}).clicked()&&!self.choices.stars.remove(id){self.choices.stars.insert(id.clone());}
-                if res.clicked(){selected=Some((id.clone(),res.double_clicked()));}
-                res.context_menu(|ui|{
-                    if ui.button("笔刷设置").clicked(){selected=Some((id.clone(),true));ui.close_menu();}
-                    let hidden=self.choices.hidden.contains(id);
-                    if ui.button(if hidden{"恢复显示"}else{"隐藏笔刷"}).clicked(){
-                        if !self.choices.hidden.remove(id){self.choices.hidden.insert(id.clone());}
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    ui.add(egui::TextEdit::singleline(&mut self.group_name).hint_text("分组名称").char_limit(64));
-                    if ui.button("移入分组").clicked()&&!self.group_name.trim().is_empty(){
-                        self.choices.groups.insert(id.clone(),self.group_name.trim().to_string());ui.close_menu();
-                    }
-                });
-            }
-        });
+            });
         selected
     }
-    fn shelf(&mut self,ui:&mut Ui,tool:&mut Tool,brushes:&mut [Brush;3],out:&mut Vec<Request>,android:bool)->bool{
-        let mut close=false;
-        let c=color(ui);
-        let mut i=slot(*tool);
-        ui.horizontal(|ui|{
-            for (t,s,n) in [(Tool::Brush,Icon::Brush,"画笔"),(Tool::Smudge,Icon::Fingerprint,"涂抹"),(Tool::Eraser,Icon::Eraser,"橡皮")]{
-                if icon(ui,s,n,*tool==t,34.).clicked(){*tool=t;i=slot(t);self.name=self.title[i].clone();}
+    fn shelf(
+        &mut self,
+        ui: &mut Ui,
+        tool: &mut Tool,
+        brushes: &mut [Brush; 3],
+        out: &mut Vec<Request>,
+        android: bool,
+    ) -> bool {
+        let mut close = false;
+        let c = color(ui);
+        let mut i = slot(*tool);
+        ui.horizontal(|ui| {
+            for (t, s, n) in [
+                (Tool::Brush, Icon::Brush, "画笔"),
+                (Tool::Smudge, Icon::Fingerprint, "涂抹"),
+                (Tool::Eraser, Icon::Eraser, "橡皮"),
+            ] {
+                if icon(ui, s, n, *tool == t, 34.).clicked() {
+                    *tool = t;
+                    i = slot(t);
+                    self.name = self.title[i].clone();
+                }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                ui.menu_button("＋",|ui|{
-                    if ui.button("导入笔刷或笔尖").clicked(){self.import_next=true;out.push(Request::Open);ui.close_menu();}
-                    if ui.button("从本机备份迁移…").clicked(){self.migration_next=true;out.push(Request::Open);ui.close_menu();}
-                    if !android&&ui.button("从本机目录迁移…").clicked(){self.migration_next=true;out.push(Request::PickDirectory{title:"选择旧版笔刷库或备份目录".into()});ui.close_menu();}
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button("＋", |ui| {
+                    if ui.button("导入笔刷或笔尖").clicked() {
+                        self.import_next = true;
+                        out.push(Request::Open);
+                        ui.close_menu();
+                    }
+                    if ui.button("从本机备份迁移…").clicked() {
+                        self.migration_next = true;
+                        out.push(Request::Open);
+                        ui.close_menu();
+                    }
+                    if !android && ui.button("从本机目录迁移…").clicked() {
+                        self.migration_next = true;
+                        out.push(Request::PickDirectory {
+                            title: "选择旧版笔刷库或备份目录".into(),
+                        });
+                        ui.close_menu();
+                    }
                 });
-                if icon(ui,Icon::Search,"搜索",self.search,28.).clicked(){self.search=!self.search;if !self.search{self.query.clear();}}
-                if icon(ui,Icon::Pin,"固定笔刷库",self.pinned,28.).clicked(){self.pinned=!self.pinned;}
+                if icon(ui, Icon::Search, "搜索", self.search, 28.).clicked() {
+                    self.search = !self.search;
+                    if !self.search {
+                        self.query.clear();
+                    }
+                }
+                if icon(ui, Icon::Pin, "固定笔刷库", self.pinned, 28.).clicked() {
+                    self.pinned = !self.pinned;
+                }
             });
         });
-        if self.search{ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("搜索笔刷").desired_width(f32::INFINITY));}
-        ui.separator();
-        let width=ui.available_width().max(216.);
-        let height=(ui.available_height()-if self.status.is_empty(){56.}else{82.}).max(96.);
-        let (r,_)=ui.allocate_exact_size(vec2(width,height),Sense::hover());
-        let cats=self.categories();
-        let left=Rect::from_min_size(r.min,vec2(78.,height));
-        ui.painter().rect_filled(left,3.,c.mist);
-        let mut list=section(ui,"groups",left);
-        ScrollArea::vertical().show(&mut list,|ui|{
-            for (index,name) in cats.iter().enumerate(){
-                let (r,res)=ui.allocate_exact_size(vec2(76.,44.),Sense::click());
-                let active=index==self.category;
-                if active||res.hovered(){ui.painter().rect_filled(r.shrink(2.),7.,if active{c.sheet}else{c.hover});}
-                ui.painter().with_clip_rect(ui.clip_rect().intersect(r)).text(r.center(),Align2::CENTER_CENTER,name,FontId::proportional(12.5),if active{c.accent}else{c.sub});
-                if res.clicked(){self.category=index;}
-            }
-        });
-        let mut list=section(ui,"brush-list",Rect::from_min_max(r.min+vec2(84.,0.),r.max));
-        let filtered=self.filtered(*tool,&cats);
-        if let Some((key,studio))=self.list(&mut list,*tool,&brushes[i],&filtered){
-            self.remember(*tool,&brushes[i]);
-            if let Some(b)=self.choose(&key,*tool){brushes[i]=b;}
-            self.studio=studio;
-            close=!self.pinned&&!studio;
+        if self.search {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("搜索笔刷")
+                    .desired_width(f32::INFINITY),
+            );
         }
         ui.separator();
-        ui.horizontal(|ui|{
-            if icon(ui,Icon::SlidersHorizontal,"笔刷设置",self.studio,29.).clicked(){self.name=self.title[i].clone();self.studio=true;}
-            let name=ui.add_sized([ui.available_width()-88.,30.],egui::Button::new(&self.title[i]).truncate().frame(false));
-            if name.clicked(){self.name=self.title[i].clone();self.studio=true;}
-            if icon(ui,Icon::Upload,"导入",false,28.).clicked(){self.import_next=true;out.push(Request::Open);}
-            let save=icon(ui,Icon::Download,"导出（右键可选原文件）",false,28.);
-            if save.clicked(){self.export(*tool,&brushes[i],false,out);}
-            save.context_menu(|ui|{
-                if ui.button("导出带修改的笔刷").clicked(){self.export(*tool,&brushes[i],false,out);ui.close_menu();}
-                if self.items.iter().any(|v|v.key==self.choices.active[i]&&v.original.is_some())&&ui.button("导出原始笔刷文件").clicked(){self.export(*tool,&brushes[i],true,out);ui.close_menu();}
+        let width = ui.available_width().max(216.);
+        let height =
+            (ui.available_height() - if self.status.is_empty() { 56. } else { 82. }).max(96.);
+        let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let cats = self.categories();
+        let left = Rect::from_min_size(r.min, vec2(78., height));
+        ui.painter().rect_filled(left, 3., c.mist);
+        let mut list = section(ui, "groups", left);
+        ScrollArea::vertical().show(&mut list, |ui| {
+            for (index, name) in cats.iter().enumerate() {
+                let (r, res) = ui.allocate_exact_size(vec2(76., 44.), Sense::click());
+                let active = index == self.category;
+                if active || res.hovered() {
+                    ui.painter().rect_filled(
+                        r.shrink(2.),
+                        7.,
+                        if active { c.sheet } else { c.hover },
+                    );
+                }
+                ui.painter()
+                    .with_clip_rect(ui.clip_rect().intersect(r))
+                    .text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        name,
+                        FontId::proportional(12.5),
+                        if active { c.accent } else { c.sub },
+                    );
+                if res.clicked() {
+                    self.category = index;
+                }
+            }
+        });
+        let mut list = section(
+            ui,
+            "brush-list",
+            Rect::from_min_max(r.min + vec2(84., 0.), r.max),
+        );
+        let filtered = self.filtered(*tool, &cats);
+        if let Some((key, studio)) = self.list(&mut list, *tool, &brushes[i], &filtered) {
+            self.remember(*tool, &brushes[i]);
+            if let Some(b) = self.choose(&key, *tool) {
+                brushes[i] = b;
+            }
+            self.studio = studio;
+            close = !self.pinned && !studio;
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if icon(ui, Icon::SlidersHorizontal, "笔刷设置", self.studio, 29.).clicked() {
+                self.name = self.title[i].clone();
+                self.studio = true;
+            }
+            let name = ui.add_sized(
+                [ui.available_width() - 88., 30.],
+                egui::Button::new(&self.title[i]).truncate().frame(false),
+            );
+            if name.clicked() {
+                self.name = self.title[i].clone();
+                self.studio = true;
+            }
+            if icon(ui, Icon::Upload, "导入", false, 28.).clicked() {
+                self.import_next = true;
+                out.push(Request::Open);
+            }
+            let save = icon(ui, Icon::Download, "导出（右键可选原文件）", false, 28.);
+            if save.clicked() {
+                self.export(*tool, &brushes[i], false, out);
+            }
+            save.context_menu(|ui| {
+                if ui.button("导出带修改的笔刷").clicked() {
+                    self.export(*tool, &brushes[i], false, out);
+                    ui.close_menu();
+                }
+                if self
+                    .items
+                    .iter()
+                    .any(|v| v.key == self.choices.active[i] && v.original.is_some())
+                    && ui.button("导出原始笔刷文件").clicked()
+                {
+                    self.export(*tool, &brushes[i], true, out);
+                    ui.close_menu();
+                }
             });
         });
-        if !self.status.is_empty(){ui.add(egui::Label::new(RichText::new(&self.status).size(11.).color(c.accent)).truncate()).on_hover_text(&self.status);}
+        if !self.status.is_empty() {
+            ui.add(
+                egui::Label::new(RichText::new(&self.status).size(11.).color(c.accent)).truncate(),
+            )
+            .on_hover_text(&self.status);
+        }
         close
     }
 }
-impl Desk{
-    pub(crate) fn brush_windows(&mut self,ctx:&egui::Context){
-        let area=ctx.screen_rect();
-        if self.brush_open&&!self.catalogue.studio{
-            let mut open=true;
-            let mut close=false;
-            let w=(area.width()-32.).clamp(218.,344.);
-            let h=(area.height()-134.).clamp(180.,672.);
-            let pos=pos2((area.right()-w-26.).max(0.),(area.top()+68.).min(area.height()*0.12));
-            egui::Window::new("笔刷库").default_pos(pos).default_size(vec2(w,h)).min_size(vec2(222.,208.))
-                .open(&mut open).collapsible(false).show(ctx,|ui|{
-                    ui.set_min_size(ui.available_size().min(vec2(w,h)));
-                    let old=self.tool;
-                    close=self.catalogue.shelf(ui,&mut self.tool,&mut self.brushes,&mut self.requests,self.android);
-                    if old!=self.tool||close{self.input.clear_tools();}
+impl Desk {
+    pub(crate) fn brush_windows(&mut self, ctx: &egui::Context) {
+        let area = ctx.screen_rect();
+        if self.brush_open && !self.catalogue.studio {
+            let mut open = true;
+            let mut close = false;
+            let w = (area.width() - 32.).clamp(218., 344.);
+            let h = (area.height() - 134.).clamp(180., 672.);
+            let pos = pos2(
+                (area.right() - w - 26.).max(0.),
+                (area.top() + 68.).min(area.height() * 0.12),
+            );
+            egui::Window::new("笔刷库")
+                .default_pos(pos)
+                .default_size(vec2(w, h))
+                .min_size(vec2(222., 208.))
+                .open(&mut open)
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.set_min_size(ui.available_size().min(vec2(w, h)));
+                    let old = self.tool;
+                    close = self.catalogue.shelf(
+                        ui,
+                        &mut self.tool,
+                        &mut self.brushes,
+                        &mut self.requests,
+                        self.android,
+                    );
+                    if old != self.tool || close {
+                        self.input.clear_tools();
+                    }
                 });
-            self.brush_open=open&&!close;
+            self.brush_open = open && !close;
         }
         self.studio_window(ctx);
         self.catalogue.review_backup(ctx);
-        if self.catalogue.pen_open{
-            let mut open=true;
-            egui::Window::new("笔与触摸").default_width(358.).open(&mut open).vscroll(true)
-            .max_height((area.height()-72.).max(160.)).show(ctx,|ui|{
-                editor::pen(ui,&mut self.controls,&mut self.prediction,&mut self.finger_paint,self.input.last_pressure);
-            });
-            self.catalogue.pen_open=open;
+        if self.catalogue.pen_open {
+            let mut open = true;
+            egui::Window::new("笔与触摸")
+                .default_width(358.)
+                .open(&mut open)
+                .vscroll(true)
+                .max_height((area.height() - 72.).max(160.))
+                .show(ctx, |ui| {
+                    editor::pen(
+                        ui,
+                        &mut self.controls,
+                        &mut self.prediction,
+                        &mut self.finger_paint,
+                        self.input.last_pressure,
+                    );
+                });
+            self.catalogue.pen_open = open;
         }
     }
 }
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
     #[test]
-    fn local_roundtrip_restores_independent_tool_settings(){
-        let dir=tempfile::tempdir().unwrap();
-        let mut cat=Catalogue::new(Path::new(""));
-        let a=cat.choose("base-4",Tool::Brush).unwrap();
-        let mut b=cat.choose("base-4",Tool::Smudge).unwrap();b.size=223.;b.stabilization=0.61;
-        cat.remember(Tool::Smudge,&b);
-        assert_eq!(cat.restore(Tool::Brush),Some(a));
-        assert_eq!(cat.restore(Tool::Smudge),Some(b.clone()));
-        let bytes=encode(raw_preset("合成测试",b.clone())).unwrap();
-        let p=unpack(dir.path(),"test.mdbrush",&bytes,true).unwrap();
-        assert_eq!(p[0].preset.brush,b);
-        let again=unpack(dir.path(),"duplicate.mdbrush",&bytes,true).unwrap();
-        assert_eq!(p[0].key,again[0].key);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),1);
+    fn local_roundtrip_restores_independent_tool_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cat = Catalogue::new(Path::new(""));
+        let a = cat.choose("base-4", Tool::Brush).unwrap();
+        let mut b = cat.choose("base-4", Tool::Smudge).unwrap();
+        b.size = 223.;
+        b.stabilization = 0.61;
+        cat.remember(Tool::Smudge, &b);
+        assert_eq!(cat.restore(Tool::Brush), Some(a));
+        assert_eq!(cat.restore(Tool::Smudge), Some(b.clone()));
+        let bytes = encode(raw_preset("合成测试", b.clone())).unwrap();
+        let p = unpack(dir.path(), "test.mdbrush", &bytes, true).unwrap();
+        assert_eq!(p[0].preset.brush, b);
+        let again = unpack(dir.path(), "duplicate.mdbrush", &bytes, true).unwrap();
+        assert_eq!(p[0].key, again[0].key);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
     #[test]
-    fn custom_names_do_not_become_paths(){
-        assert_eq!(safe_name("../a:/\\中!","prbr"),"a中.prbr");
+    fn custom_names_do_not_become_paths() {
+        assert_eq!(safe_name("../a:/\\中!", "prbr"), "a中.prbr");
     }
 }

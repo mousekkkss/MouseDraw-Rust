@@ -32,17 +32,17 @@ mod motion;
 mod path;
 mod raster;
 mod sequence;
-mod texture;
 #[cfg(test)]
 mod tests;
+mod texture;
 
-pub use dynamics::{Curve, Dynamics};
 pub use controls::{Controls, Driver, InputSource};
+pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
 pub use sequence::{SequenceMode, TipSequence};
-pub use texture::Texture;
 use serde::{Deserialize, Serialize};
+pub use texture::Texture;
 
 /// Unassociated sRGB channels. Display projections must never be written back.
 pub type Color = [u16; 4];
@@ -137,16 +137,30 @@ impl DualMode {
     pub fn combine(self, primary: f32, secondary: f32) -> f32 {
         let a = fraction(primary);
         let b = fraction(secondary);
-        if a == 0.0 || b == 0.0 { return 0.0; }
+        if a == 0.0 || b == 0.0 {
+            return 0.0;
+        }
         match self {
             Self::Multiply => a * b,
             Self::Minimum => a.min(b),
             Self::Burn => (a + b - 1.0).max(0.0),
             Self::Subtract => (a - b).max(0.0),
             Self::Overlay => a * (1.0 - (1.0 - b).powi(2)),
-            Self::Hard => a * if b < 0.5 { 2.0*b*b } else { 1.0 - 2.0*(1.0-b).powi(2) },
+            Self::Hard => {
+                a * if b < 0.5 {
+                    2.0 * b * b
+                } else {
+                    1.0 - 2.0 * (1.0 - b).powi(2)
+                }
+            }
             Self::Screen => a * b.sqrt(),
-            Self::Mix => if a + b >= 1.0 {a} else {0.0},
+            Self::Mix => {
+                if a + b >= 1.0 {
+                    a
+                } else {
+                    0.0
+                }
+            }
         }
     }
 }
@@ -412,23 +426,49 @@ impl Brush {
     /// Hard round strokes are continuous cones of pressure-varying discs.
     /// Keep bitmap dynamics and individual low-flow impressions separate.
     pub fn continuous(&self, tool: Tool) -> bool {
-        tool != Tool::Smudge && self.shape == TipShape::Round
-            && self.tip.is_none() && self.texture.is_none() && self.sequence.is_none()
-            && self.dual.is_none() && self.ratio == 1.0 && self.hardness >= 0.995
-            && self.flow == 1.0 && self.pigment_load == 1.0 && !self.pressure_opacity
-            && self.taper_flow == 1.0 && self.flow_jitter == 0.0 && self.head_depth == 0.0
-            && self.size_jitter == 0.0 && self.scatter == 0.0 && self.grain == 0.0
-            && self.count == 1 && !self.projection && self.background_mix == 0.0
-            && self.controls.spacing.is_empty() && self.controls.roundness.is_empty()
-            && self.temperature == 0.0 && self.purity == 0.0 && self.hue_shift == 0.0
-            && self.start_hue_jitter == 0.0 && self.start_saturation_jitter == 0.0
-            && self.start_value_jitter == 0.0 && self.dryout == 0.0
-            && self.bleed_spread == 0.0 && self.bleed_glaze == 0.0
-            && !self.tilt && self.hue_jitter == 0.0 && self.saturation_jitter == 0.0
-            && self.value_jitter == 0.0 && self.airbrush_hz == 0.0 && self.spacing <= 0.26
-            && !self.uses_liquid() && self.dynamics.flow.0.is_empty()
-            && self.dynamics.tilt_flow.0.is_empty() && self.dynamics.velocity_flow.0.is_empty()
-            && self.dynamics.stroke_flow.0.is_empty() && self.dynamics.tilt_scatter.0.is_empty()
+        tool != Tool::Smudge
+            && self.shape == TipShape::Round
+            && self.tip.is_none()
+            && self.texture.is_none()
+            && self.sequence.is_none()
+            && self.dual.is_none()
+            && self.ratio == 1.0
+            && self.hardness >= 0.995
+            && self.flow == 1.0
+            && self.pigment_load == 1.0
+            && !self.pressure_opacity
+            && self.taper_flow == 1.0
+            && self.flow_jitter == 0.0
+            && self.head_depth == 0.0
+            && self.size_jitter == 0.0
+            && self.scatter == 0.0
+            && self.grain == 0.0
+            && self.count == 1
+            && !self.projection
+            && self.background_mix == 0.0
+            && self.controls.spacing.is_empty()
+            && self.controls.roundness.is_empty()
+            && self.temperature == 0.0
+            && self.purity == 0.0
+            && self.hue_shift == 0.0
+            && self.start_hue_jitter == 0.0
+            && self.start_saturation_jitter == 0.0
+            && self.start_value_jitter == 0.0
+            && self.dryout == 0.0
+            && self.bleed_spread == 0.0
+            && self.bleed_glaze == 0.0
+            && !self.tilt
+            && self.hue_jitter == 0.0
+            && self.saturation_jitter == 0.0
+            && self.value_jitter == 0.0
+            && self.airbrush_hz == 0.0
+            && self.spacing <= 0.26
+            && !self.uses_liquid()
+            && self.dynamics.flow.0.is_empty()
+            && self.dynamics.tilt_flow.0.is_empty()
+            && self.dynamics.velocity_flow.0.is_empty()
+            && self.dynamics.stroke_flow.0.is_empty()
+            && self.dynamics.tilt_scatter.0.is_empty()
     }
 
     /// A parameter snapshot safe for preferences. It keeps the selected
@@ -437,8 +477,12 @@ impl Brush {
         let mut style = self.clone();
         style.tip = None;
         style.texture = None;
-        if let Some(dual) = &mut style.dual { dual.tip = None; }
-        if let Some(sequence) = &mut style.sequence { sequence.tips.clear(); }
+        if let Some(dual) = &mut style.dual {
+            dual.tip = None;
+        }
+        if let Some(sequence) = &mut style.sequence {
+            sequence.tips.clear();
+        }
         style
     }
 
@@ -450,14 +494,20 @@ impl Brush {
             dual.tip = source.dual.as_ref().and_then(|d| d.tip.clone());
         }
         if let Some(sequence) = &mut self.sequence {
-            sequence.tips = source.sequence.as_ref()
-                .map(|s| s.tips.iter().take(24).cloned().collect()).unwrap_or_default();
+            sequence.tips = source
+                .sequence
+                .as_ref()
+                .map(|s| s.tips.iter().take(24).cloned().collect())
+                .unwrap_or_default();
         }
         self
     }
 
     pub fn tip_at(&self, index: usize) -> Option<&Texture> {
-        self.sequence.as_ref().and_then(|s| s.tips.get(index)).or(self.tip.as_ref())
+        self.sequence
+            .as_ref()
+            .and_then(|s| s.tips.get(index))
+            .or(self.tip.as_ref())
     }
 
     /// Procedural studio tools. No private preset data is embedded. A local
@@ -468,7 +518,15 @@ impl Brush {
             Tool::Eraser => (52.0, 0.95, 0.18, 0.085, 0.32),
             Tool::Smudge => (68.0, 0.6, 0.2, 0.012, 0.0),
         };
-        Self { size, hardness, minimum_size, spacing, stabilization, smudge_strength: 0.55, ..Self::default() }
+        Self {
+            size,
+            hardness,
+            minimum_size,
+            spacing,
+            stabilization,
+            smudge_strength: 0.55,
+            ..Self::default()
+        }
     }
 
     pub fn normalized(mut self) -> Self {
@@ -481,25 +539,30 @@ impl Brush {
         self.minimum_size = finite(self.minimum_size, 0.12).clamp(0.0, 1.0);
         self.pressure_curve = finite(self.pressure_curve, 1.0).clamp(0.05, 20.0);
         self.pressure_low = finite(self.pressure_low, 0.0).clamp(0.0, 0.98);
-        self.pressure_high = finite(self.pressure_high, 1.0).clamp((self.pressure_low + 0.02).min(1.0), 1.0);
+        self.pressure_high =
+            finite(self.pressure_high, 1.0).clamp((self.pressure_low + 0.02).min(1.0), 1.0);
         self.pressure_smoothing = fraction(self.pressure_smoothing).min(0.97);
-        self.max_tilt = finite(self.max_tilt, 70.0_f32.to_radians()).clamp(10.0_f32.to_radians(), std::f32::consts::FRAC_PI_2);
+        self.max_tilt = finite(self.max_tilt, 70.0_f32.to_radians())
+            .clamp(10.0_f32.to_radians(), std::f32::consts::FRAC_PI_2);
         self.speed_damping = finite(self.speed_damping, 0.68).clamp(0.0, 0.995);
         self.fixed_pressure = self.fixed_pressure.filter(|v| v.is_finite()).map(fraction);
-        let tilt = |v:f32| v.clamp(-std::f32::consts::FRAC_PI_2,std::f32::consts::FRAC_PI_2);
+        let tilt = |v: f32| v.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
         self.fixed_tilt_x = self.fixed_tilt_x.filter(|v| v.is_finite()).map(tilt);
         self.fixed_tilt_y = self.fixed_tilt_y.filter(|v| v.is_finite()).map(tilt);
-        self.fixed_angle = self.fixed_angle.filter(|v| v.is_finite()).map(|v| v.rem_euclid(std::f32::consts::TAU));
+        self.fixed_angle = self
+            .fixed_angle
+            .filter(|v| v.is_finite())
+            .map(|v| v.rem_euclid(std::f32::consts::TAU));
         self.ratio = finite(self.ratio, 1.0).clamp(0.01, 1.0);
         self.angle = finite(self.angle, 0.0).rem_euclid(std::f32::consts::TAU);
         self.smudge_strength = finite(self.smudge_strength, 0.75).clamp(0.0, 1.0);
         self.smudge_blur = fraction(self.smudge_blur);
         self.dynamics.normalize();
         self.controls.normalize();
-        self.fade_steps = self.fade_steps.clamp(1,10000);
-        self.rotation = finite(self.rotation,0.0).clamp(-1.0,1.0);
-        self.tilt_offset = finite(self.tilt_offset,0.0).clamp(-1.0,1.0);
-        self.count = self.count.clamp(1,12);
+        self.fade_steps = self.fade_steps.clamp(1, 10000);
+        self.rotation = finite(self.rotation, 0.0).clamp(-1.0, 1.0);
+        self.tilt_offset = finite(self.tilt_offset, 0.0).clamp(-1.0, 1.0);
+        self.count = self.count.clamp(1, 12);
         if let Some(sequence) = &mut self.sequence {
             sequence.tips.truncate(24);
             sequence.repeat = sequence.repeat.clamp(1, 128);
@@ -518,14 +581,14 @@ impl Brush {
         self.saturation_jitter = fraction(self.saturation_jitter);
         self.value_jitter = fraction(self.value_jitter);
         self.background_mix = fraction(self.background_mix);
-        self.temperature = finite(self.temperature,0.0).clamp(-1.0,1.0);
-        self.purity = finite(self.purity,0.0).clamp(-1.0,1.0);
+        self.temperature = finite(self.temperature, 0.0).clamp(-1.0, 1.0);
+        self.purity = finite(self.purity, 0.0).clamp(-1.0, 1.0);
         let pi = std::f32::consts::PI;
-        self.hue_shift = finite(self.hue_shift,0.0).clamp(-pi,pi);
-        self.start_hue_jitter = finite(self.start_hue_jitter,0.0).clamp(0.0,pi);
+        self.hue_shift = finite(self.hue_shift, 0.0).clamp(-pi, pi);
+        self.start_hue_jitter = finite(self.start_hue_jitter, 0.0).clamp(0.0, pi);
         self.start_saturation_jitter = fraction(self.start_saturation_jitter);
         self.start_value_jitter = fraction(self.start_value_jitter);
-        self.start_angle_jitter = finite(self.start_angle_jitter,0.0).clamp(0.0,pi);
+        self.start_angle_jitter = finite(self.start_angle_jitter, 0.0).clamp(0.0, pi);
         self.dryout = fraction(self.dryout);
         self.bleed_spread = fraction(self.bleed_spread);
         self.bleed_glaze = fraction(self.bleed_glaze);

@@ -1,294 +1,568 @@
 //! Brush files are read on the device. No part of the catalogue has a network endpoint.
-use crate::{desk::{Desk,slot},Request};
-use mousedraw_brushio::{Preset,MAX_FILE_BYTES};
-use mousedraw_canvas::{Brush,Editor,Document,Depth,InkPoint,StrokeSpec,Tool,rgba8,sample};
-use mousedraw_ink::{Curve,DualTip,TipShape};
-use std::{collections::{BTreeMap,BTreeSet,VecDeque},fs,path::{Path,PathBuf},sync::mpsc::{self,Receiver,SyncSender}};
+use crate::{
+    Request,
+    desk::{Desk, slot},
+};
+use mousedraw_brushio::{MAX_FILE_BYTES, Preset};
+use mousedraw_canvas::{Brush, Depth, Document, Editor, InkPoint, StrokeSpec, Tool, rgba8, sample};
+use mousedraw_ink::{Curve, DualTip, TipShape};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, SyncSender},
+};
 mod editor;
+mod migration;
 mod picker;
 mod scratch;
-mod migration;
-use serde::{Deserialize,Serialize};
-use egui::{Ui,Color32,TextureHandle,vec2,pos2,Sense,RichText};
-use sha2::{Sha256,Digest};
+use egui::{Color32, RichText, Sense, TextureHandle, Ui, pos2, vec2};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-type Result<T>=std::result::Result<T,String>;
-const CUSTOM:&str="MouseDraw-native-brush-1";
-#[derive(Clone,Serialize,Deserialize)]
-struct LocalBrush{format:String,preset:Preset}
-#[derive(Clone)]
-struct Item{
-    key:String,
-    preset:Preset,
-    original:Option<PathBuf>,
+type Result<T> = std::result::Result<T, String>;
+const CUSTOM: &str = "MouseDraw-native-brush-1";
+#[derive(Clone, Serialize, Deserialize)]
+struct LocalBrush {
+    format: String,
+    preset: Preset,
 }
-enum Job{
+#[derive(Clone)]
+struct Item {
+    key: String,
+    preset: Preset,
+    original: Option<PathBuf>,
+}
+enum Job {
     Load(PathBuf),
     Import(PathBuf),
     Migration(PathBuf),
     Merge(Box<mousedraw_brushio::migration::Migration>),
     Save(Box<Preset>),
-    Export(PathBuf,Box<Preset>),
-    Copy(PathBuf,PathBuf),
+    Export(PathBuf, Box<Preset>),
+    Copy(PathBuf, PathBuf),
 }
-enum Reply{Loaded(Vec<Item>,bool),Written(PathBuf),Error(String),Preview(Box<mousedraw_brushio::migration::Migration>),Merged(Box<(Vec<Item>,Choices)>),Done}
-#[derive(Default,Clone,PartialEq,Serialize,Deserialize)]
+enum Reply {
+    Loaded(Vec<Item>, bool),
+    Written(PathBuf),
+    Error(String),
+    Preview(Box<mousedraw_brushio::migration::Migration>),
+    Merged(Box<(Vec<Item>, Choices)>),
+    Done,
+}
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Choices{
-    pub active:[String;3],
-    pub stars:BTreeSet<String>,
-    pub recent:[VecDeque<String>;3],
-    pub tuning:[BTreeMap<String,Brush>;3],
-    pub names: BTreeMap<String,String>,
-    pub groups: BTreeMap<String,String>,
+pub struct Choices {
+    pub active: [String; 3],
+    pub stars: BTreeSet<String>,
+    pub recent: [VecDeque<String>; 3],
+    pub tuning: [BTreeMap<String, Brush>; 3],
+    pub names: BTreeMap<String, String>,
+    pub groups: BTreeMap<String, String>,
     pub hidden: BTreeSet<String>,
 }
-pub struct Catalogue{
-    items:Vec<Item>,pub choices:Choices,
-    query:String,category:usize,
-    tx:SyncSender<Job>,rx:Receiver<Reply>,pending:usize,
-    pub import_next:bool,save_next:Option<Job>,
-    pub migration_next:bool,migration:Option<Box<mousedraw_brushio::migration::Migration>>,
-    pub status:String,
-    pub name:String,tab:usize,
-    preview:scratch::Preview,
-    curve_key:usize,
-    curve_drag:Option<usize>,
-    pub pen_open:bool,
-    pub studio:bool,search:bool,pinned:bool,
-    group_name:String,
-    pub title:[String;3],
+pub struct Catalogue {
+    items: Vec<Item>,
+    pub choices: Choices,
+    query: String,
+    category: usize,
+    tx: SyncSender<Job>,
+    rx: Receiver<Reply>,
+    pending: usize,
+    pub import_next: bool,
+    save_next: Option<Job>,
+    pub migration_next: bool,
+    migration: Option<Box<mousedraw_brushio::migration::Migration>>,
+    pub status: String,
+    pub name: String,
+    tab: usize,
+    preview: scratch::Preview,
+    curve_key: usize,
+    curve_drag: Option<usize>,
+    pub pen_open: bool,
+    pub studio: bool,
+    search: bool,
+    pinned: bool,
+    group_name: String,
+    pub title: [String; 3],
 }
-fn raw_preset(name:&str,brush:Brush)->Preset{
-    Preset{name:name.to_string(),group:Some("基础".into()),brush,warnings:Vec::new(),eraser:None,smudge:None}
+fn raw_preset(name: &str, brush: Brush) -> Preset {
+    Preset {
+        name: name.to_string(),
+        group: Some("基础".into()),
+        brush,
+        warnings: Vec::new(),
+        eraser: None,
+        smudge: None,
+    }
 }
-fn builtins()->Vec<Item>{
+fn builtins() -> Vec<Item> {
     // Procedural heads. Imported texture data always stays in the application directory.
-    let choices=[
-        raw_preset("G 笔",Brush::studio_default(Tool::Brush)),
-        raw_preset("软圆笔",Brush{size:72.,hardness:0.10,flow:0.36,pressure_opacity:true,..Brush::default()}),
-        raw_preset("扁头马克笔",Brush{size:126.,hardness:0.98,shape:TipShape::Rectangle,ratio:0.32,angle:0.48,spacing:0.045,pressure_size:false,opacity:0.76,..Brush::default()}),
-        raw_preset("细线笔",Brush{size:8.,hardness:0.98,stabilization:0.36,minimum_size:0.06,taper_end:24.,..Brush::default()}),
-        raw_preset("颗粒铅笔",Brush{size:16.,grain:0.52,opacity:0.90,pressure_opacity:true,tilt:true,..Brush::default()}),
-        raw_preset("喷枪",Brush{size:128.,hardness:0.,flow:0.05,airbrush_hz:36.,pressure_opacity:true,..Brush::default()}),
-        raw_preset("湿混画笔",Brush{size:64.,hardness:0.55,color_pickup:0.65,wetness:0.60,dilution:0.24,drag:0.45,..Brush::default()}),
-        raw_preset("硬橡皮",Brush::studio_default(Tool::Eraser)),
-        raw_preset("柔边涂抹",Brush::studio_default(Tool::Smudge)),
+    let choices = [
+        raw_preset("G 笔", Brush::studio_default(Tool::Brush)),
+        raw_preset(
+            "软圆笔",
+            Brush {
+                size: 72.,
+                hardness: 0.10,
+                flow: 0.36,
+                pressure_opacity: true,
+                ..Brush::default()
+            },
+        ),
+        raw_preset(
+            "扁头马克笔",
+            Brush {
+                size: 126.,
+                hardness: 0.98,
+                shape: TipShape::Rectangle,
+                ratio: 0.32,
+                angle: 0.48,
+                spacing: 0.045,
+                pressure_size: false,
+                opacity: 0.76,
+                ..Brush::default()
+            },
+        ),
+        raw_preset(
+            "细线笔",
+            Brush {
+                size: 8.,
+                hardness: 0.98,
+                stabilization: 0.36,
+                minimum_size: 0.06,
+                taper_end: 24.,
+                ..Brush::default()
+            },
+        ),
+        raw_preset(
+            "颗粒铅笔",
+            Brush {
+                size: 16.,
+                grain: 0.52,
+                opacity: 0.90,
+                pressure_opacity: true,
+                tilt: true,
+                ..Brush::default()
+            },
+        ),
+        raw_preset(
+            "喷枪",
+            Brush {
+                size: 128.,
+                hardness: 0.,
+                flow: 0.05,
+                airbrush_hz: 36.,
+                pressure_opacity: true,
+                ..Brush::default()
+            },
+        ),
+        raw_preset(
+            "湿混画笔",
+            Brush {
+                size: 64.,
+                hardness: 0.55,
+                color_pickup: 0.65,
+                wetness: 0.60,
+                dilution: 0.24,
+                drag: 0.45,
+                ..Brush::default()
+            },
+        ),
+        raw_preset("硬橡皮", Brush::studio_default(Tool::Eraser)),
+        raw_preset("柔边涂抹", Brush::studio_default(Tool::Smudge)),
     ];
-    choices.into_iter().enumerate().map(|(i,preset)|Item{key:format!("base-{i}"),preset,original:None}).collect()
+    choices
+        .into_iter()
+        .enumerate()
+        .map(|(i, preset)| Item {
+            key: format!("base-{i}"),
+            preset,
+            original: None,
+        })
+        .collect()
 }
-pub fn brush_extension(path:&Path)->bool{
-    let ext=path.extension().and_then(|x|x.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(ext.as_str(),"prbr"|"przp"|"abr"|"mdbrush"|"sut"|"sutg"|"tool"|"json")
+pub fn brush_extension(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "prbr" | "przp" | "abr" | "mdbrush" | "sut" | "sutg" | "tool" | "json"
+    )
 }
-pub(crate) fn atomic_write(path:&Path,bytes:&[u8])->Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let mut file=tempfile::NamedTempFile::new_in(path.parent().ok_or("没有目标目录")?).map_err(|e|e.to_string())?;
-    file.write_all(bytes).and_then(|_|file.as_file().sync_all()).map_err(|e|e.to_string())?;
-    file.persist(path).map_err(|e|e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("没有目标目录")?)
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
-fn read_source(path:&Path)->Result<Vec<u8>>{
-    let file=fs::File::open(path).map_err(|e|e.to_string())?;
+fn read_source(path: &Path) -> Result<Vec<u8>> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
     use std::io::Read;
-    let mut bytes=Vec::new();
-    file.take(MAX_FILE_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    if bytes.len()>MAX_FILE_BYTES{return Err("笔刷文件超过读取上限".into());}
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("笔刷文件超过读取上限".into());
+    }
     Ok(bytes)
 }
-fn unpack(dir:&Path,name:&str,bytes:&[u8],copy:bool)->Result<Vec<Item>>{
-    let ext=name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
-    if !matches!(ext.as_str(),"prbr"|"przp"|"abr"|"mdbrush"|"json"|"png"|"jpg"|"jpeg"|"webp"|"sut"|"sutg"|"tool"){
+fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>> {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "prbr"
+            | "przp"
+            | "abr"
+            | "mdbrush"
+            | "json"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "sut"
+            | "sutg"
+            | "tool"
+    ) {
         return Err("无法确定笔刷格式".into());
     }
-    let presets=if ext=="mdbrush"&&bytes.starts_with(b"{\"format\":\"MouseDraw-native-brush-1\""){
-        let mut local:LocalBrush=serde_json::from_slice(bytes).map_err(|_|"损坏的本地笔刷")?;
-        if local.format!=CUSTOM || local.preset.name.chars().count()>96{return Err("无法识别的笔刷版本".into());}
-        local.preset.brush=local.preset.brush.normalized();
+    let presets = if ext == "mdbrush"
+        && bytes.starts_with(b"{\"format\":\"MouseDraw-native-brush-1\"")
+    {
+        let mut local: LocalBrush = serde_json::from_slice(bytes).map_err(|_| "损坏的本地笔刷")?;
+        if local.format != CUSTOM || local.preset.name.chars().count() > 96 {
+            return Err("无法识别的笔刷版本".into());
+        }
+        local.preset.brush = local.preset.brush.normalized();
         vec![local.preset]
-    }else{mousedraw_brushio::import(name,bytes)?};
-    let hash=format!("{:x}",Sha256::digest(bytes));
-    let target=dir.join(format!("{hash}.{ext}"));
-    if copy&&!target.try_exists().map_err(|e|e.to_string())?{
-        fs::create_dir_all(dir).map_err(|e|e.to_string())?;
-        atomic_write(&target,bytes)?;
+    } else {
+        mousedraw_brushio::import(name, bytes)?
+    };
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let target = dir.join(format!("{hash}.{ext}"));
+    if copy && !target.try_exists().map_err(|e| e.to_string())? {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        atomic_write(&target, bytes)?;
     }
-    Ok(presets.into_iter().enumerate().map(|(index,preset)|Item{key:format!("{hash}-{index}"),preset,original:Some(target.clone())}).collect())
+    Ok(presets
+        .into_iter()
+        .enumerate()
+        .map(|(index, preset)| Item {
+            key: format!("{hash}-{index}"),
+            preset,
+            original: Some(target.clone()),
+        })
+        .collect())
 }
-fn encode(preset:Preset)->Result<Vec<u8>>{
-    let bytes=serde_json::to_vec(&LocalBrush{format:CUSTOM.into(),preset}).map_err(|e|e.to_string())?;
-    if bytes.len()>MAX_FILE_BYTES{return Err("笔刷纹理数据过大，请缩小后再保存".into());}
+fn encode(preset: Preset) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(&LocalBrush {
+        format: CUSTOM.into(),
+        preset,
+    })
+    .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("笔刷纹理数据过大，请缩小后再保存".into());
+    }
     Ok(bytes)
 }
-fn worker(data:PathBuf,job:Receiver<Job>,reply:SyncSender<Reply>){
-    let dir=data.join("brushes");
-    let process=|request:Job|->Result<Reply>{
-        match request{
-            Job::Migration(source)=>{
-                let res=if source.is_dir(){mousedraw_brushio::migration::directory(&source)}else{
+fn worker(data: PathBuf, job: Receiver<Job>, reply: SyncSender<Reply>) {
+    let dir = data.join("brushes");
+    let process = |request: Job| -> Result<Reply> {
+        match request {
+            Job::Migration(source) => {
+                let res = if source.is_dir() {
+                    mousedraw_brushio::migration::directory(&source)
+                } else {
                     mousedraw_brushio::migration::backup(&read_source(&source)?)
                 }?;
                 Ok(Reply::Preview(Box::new(res)))
             }
-            Job::Merge(m)=>Ok(Reply::Merged(Box::new(migration::merge(&dir,*m)?))),
-            Job::Load(folder)=>{
-                if folder.is_dir(){
-                    let entries=fs::read_dir(folder).map_err(|e|e.to_string())?;
-                    for entry in entries.flatten(){
-                        if !entry.file_type().is_ok_and(|t|t.is_file()){continue;}
-                        let path=entry.path();
-                        let Some(name)=path.file_name().and_then(|s|s.to_str()) else{continue;};
-                        let result=read_source(&path).and_then(|bytes|unpack(&dir,name,&bytes,false));
-                        let packet=match result{Ok(items)=>Reply::Loaded(items,false),Err(e)=>Reply::Error(e)};
-                        if reply.send(packet).is_err(){break;}
+            Job::Merge(m) => Ok(Reply::Merged(Box::new(migration::merge(&dir, *m)?))),
+            Job::Load(folder) => {
+                if folder.is_dir() {
+                    let entries = fs::read_dir(folder).map_err(|e| e.to_string())?;
+                    for entry in entries.flatten() {
+                        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                            continue;
+                        }
+                        let path = entry.path();
+                        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                            continue;
+                        };
+                        let result =
+                            read_source(&path).and_then(|bytes| unpack(&dir, name, &bytes, false));
+                        let packet = match result {
+                            Ok(items) => Reply::Loaded(items, false),
+                            Err(e) => Reply::Error(e),
+                        };
+                        if reply.send(packet).is_err() {
+                            break;
+                        }
                     }
                 }
                 Ok(Reply::Done)
             }
-            Job::Import(source)=>{
-                let name=source.file_name().and_then(|n|n.to_str()).ok_or("笔刷文件名无效")?;
-                let bytes=read_source(&source)?;
-                Ok(Reply::Loaded(unpack(&dir,name,&bytes,true)?,true))
+            Job::Import(source) => {
+                let name = source
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or("笔刷文件名无效")?;
+                let bytes = read_source(&source)?;
+                Ok(Reply::Loaded(unpack(&dir, name, &bytes, true)?, true))
             }
-            Job::Save(preset)=>{
-                let bytes=encode(*preset)?;
-                Ok(Reply::Loaded(unpack(&dir,"new.mdbrush",&bytes,true)?,true))
+            Job::Save(preset) => {
+                let bytes = encode(*preset)?;
+                Ok(Reply::Loaded(
+                    unpack(&dir, "new.mdbrush", &bytes, true)?,
+                    true,
+                ))
             }
-            Job::Export(path,preset)=>{atomic_write(&path,&encode(*preset)?)?;Ok(Reply::Written(path))}
-            Job::Copy(source,path)=>{
-                if source!=path{atomic_write(&path,&read_source(&source)?)?;}
+            Job::Export(path, preset) => {
+                atomic_write(&path, &encode(*preset)?)?;
+                Ok(Reply::Written(path))
+            }
+            Job::Copy(source, path) => {
+                if source != path {
+                    atomic_write(&path, &read_source(&source)?)?;
+                }
                 Ok(Reply::Written(path))
             }
         }
     };
-    for request in job{
-        let result=process(request);
-        if !matches!(result,Ok(Reply::Done))&&reply.send(result.unwrap_or_else(Reply::Error)).is_err(){break;}
-        if reply.send(Reply::Done).is_err(){break;}
+    for request in job {
+        let result = process(request);
+        if !matches!(result, Ok(Reply::Done))
+            && reply.send(result.unwrap_or_else(Reply::Error)).is_err()
+        {
+            break;
+        }
+        if reply.send(Reply::Done).is_err() {
+            break;
+        }
     }
 }
 impl Catalogue {
     #[cfg(test)]
-    pub(crate) fn select_tab(&mut self,tab:usize){self.tab=tab;}
-    pub(crate) fn option_strip(&mut self,ui:&Ui,brush:&Brush,r:egui::Rect){
-        self.preview.strip(ui,"toolbar",brush,r);
+    pub(crate) fn select_tab(&mut self, tab: usize) {
+        self.tab = tab;
     }
-    pub fn new(path:&Path)->Self{
-        let (tx,job)=mpsc::sync_channel(32);
-        let (reply,rx)=mpsc::sync_channel(3);
-        let dir=path.to_path_buf();
-        let ok=std::thread::Builder::new().name("brush-files".into()).spawn(move||worker(dir,job,reply)).is_ok();
-        let load=ok&&path.is_absolute()&&tx.try_send(Job::Load(path.join("brushes"))).is_ok();
-        let items=builtins();
-        Self{items,choices:Choices{active:["base-0".into(),"base-7".into(),"base-8".into()],..Default::default()},
-            query:String::new(),category:2,tx,rx,pending:load as usize,import_next:false,save_next:None,migration_next:false,migration:None,
-            status:String::new(),name:"G 笔".into(),tab:0,preview:Default::default(),curve_key:0,curve_drag:None,pen_open:false,studio:false,search:false,pinned:false,group_name:String::new(),
-            title:["G 笔".into(),"硬橡皮".into(),"柔边涂抹".into()]}
+    pub(crate) fn option_strip(&mut self, ui: &Ui, brush: &Brush, r: egui::Rect) {
+        self.preview.strip(ui, "toolbar", brush, r);
     }
-    pub fn reset_graphics(&mut self){self.preview.reset();}
-    fn post(&mut self,job:Job){
-        match self.tx.try_send(job){Ok(())=>{self.pending+=1;self.status="正在处理笔刷…".into();},Err(_)=>self.status="笔刷队列繁忙，请稍后再试".into()}
+    pub fn new(path: &Path) -> Self {
+        let (tx, job) = mpsc::sync_channel(32);
+        let (reply, rx) = mpsc::sync_channel(3);
+        let dir = path.to_path_buf();
+        let ok = std::thread::Builder::new()
+            .name("brush-files".into())
+            .spawn(move || worker(dir, job, reply))
+            .is_ok();
+        let load = ok && path.is_absolute() && tx.try_send(Job::Load(path.join("brushes"))).is_ok();
+        let items = builtins();
+        Self {
+            items,
+            choices: Choices {
+                active: ["base-0".into(), "base-7".into(), "base-8".into()],
+                ..Default::default()
+            },
+            query: String::new(),
+            category: 2,
+            tx,
+            rx,
+            pending: load as usize,
+            import_next: false,
+            save_next: None,
+            migration_next: false,
+            migration: None,
+            status: String::new(),
+            name: "G 笔".into(),
+            tab: 0,
+            preview: Default::default(),
+            curve_key: 0,
+            curve_drag: None,
+            pen_open: false,
+            studio: false,
+            search: false,
+            pinned: false,
+            group_name: String::new(),
+            title: ["G 笔".into(), "硬橡皮".into(), "柔边涂抹".into()],
+        }
     }
-    pub fn import(&mut self,path:PathBuf){self.import_next=false;self.post(Job::Import(path));}
-    pub fn exporting(&self)->bool{self.save_next.is_some()}
-    pub fn export_to(&mut self,path:Option<PathBuf>){
-        let job=self.save_next.take();
-        if let Some(to)=path{match job{
-            Some(Job::Copy(from,_))=>self.post(Job::Copy(from,to)),
-            Some(Job::Export(_,p))=>self.post(Job::Export(to,p)),
-            _=>{}
-        }}
+    pub fn reset_graphics(&mut self) {
+        self.preview.reset();
     }
-    pub(super) fn restore(&mut self,tool:Tool)->Option<Brush>{
-        let index=slot(tool);
-        let id=&self.choices.active[index];
-        let p=self.items.iter().find(|p|p.key==*id)?;
-        self.title[index]=self.choices.names.get(id).unwrap_or(&p.preset.name).clone();
-        let mut brush=p.preset.for_tool(tool);
-        if let Some(saved)=self.choices.tuning[index].get(id){
-            brush=saved.clone().with_resources_from(&brush).normalized();
+    fn post(&mut self, job: Job) {
+        match self.tx.try_send(job) {
+            Ok(()) => {
+                self.pending += 1;
+                self.status = "正在处理笔刷…".into();
+            }
+            Err(_) => self.status = "笔刷队列繁忙，请稍后再试".into(),
+        }
+    }
+    pub fn import(&mut self, path: PathBuf) {
+        self.import_next = false;
+        self.post(Job::Import(path));
+    }
+    pub fn exporting(&self) -> bool {
+        self.save_next.is_some()
+    }
+    pub fn export_to(&mut self, path: Option<PathBuf>) {
+        let job = self.save_next.take();
+        if let Some(to) = path {
+            match job {
+                Some(Job::Copy(from, _)) => self.post(Job::Copy(from, to)),
+                Some(Job::Export(_, p)) => self.post(Job::Export(to, p)),
+                _ => {}
+            }
+        }
+    }
+    pub(super) fn restore(&mut self, tool: Tool) -> Option<Brush> {
+        let index = slot(tool);
+        let id = &self.choices.active[index];
+        let p = self.items.iter().find(|p| p.key == *id)?;
+        self.title[index] = self.choices.names.get(id).unwrap_or(&p.preset.name).clone();
+        let mut brush = p.preset.for_tool(tool);
+        if let Some(saved) = self.choices.tuning[index].get(id) {
+            brush = saved.clone().with_resources_from(&brush).normalized();
         }
         Some(brush)
     }
-    pub(super) fn remember(&mut self,tool:Tool,brush:&Brush){
-        let index=slot(tool);
-        let id=&self.choices.active[index];
-        if !self.items.iter().any(|i|i.key==*id){return;}
-        self.choices.tuning[index].insert(id.clone(),brush.style_only());
+    pub(super) fn remember(&mut self, tool: Tool, brush: &Brush) {
+        let index = slot(tool);
+        let id = &self.choices.active[index];
+        if !self.items.iter().any(|i| i.key == *id) {
+            return;
+        }
+        self.choices.tuning[index].insert(id.clone(), brush.style_only());
     }
-    fn choose(&mut self,id:&str,tool:Tool)->Option<Brush>{
-        let p=self.items.iter().find(|v|v.key==id)?;
-        let index=slot(tool);
-        self.status=p.preset.warnings.join(" · ");
-        let old=std::mem::replace(&mut self.choices.active[index],id.into());
-        let recent=&mut self.choices.recent[index];
-        recent.retain(|v|*v!=old&&v!=id);
-        if old!=id{recent.push_front(old);}
-        recent.push_front(id.into());recent.truncate(24);
-        let value=self.restore(tool);
-        self.name=self.title[index].clone();
+    fn choose(&mut self, id: &str, tool: Tool) -> Option<Brush> {
+        let p = self.items.iter().find(|v| v.key == id)?;
+        let index = slot(tool);
+        self.status = p.preset.warnings.join(" · ");
+        let old = std::mem::replace(&mut self.choices.active[index], id.into());
+        let recent = &mut self.choices.recent[index];
+        recent.retain(|v| *v != old && v != id);
+        if old != id {
+            recent.push_front(old);
+        }
+        recent.push_front(id.into());
+        recent.truncate(24);
+        let value = self.restore(tool);
+        self.name = self.title[index].clone();
         value
     }
-    pub fn busy(&self)->bool{self.pending>0}
+    pub fn busy(&self) -> bool {
+        self.pending > 0
+    }
 }
 impl Desk {
-    pub fn step_brush(&mut self,step:i32){
-        let cat=&mut self.catalogue;
-        let index=slot(self.tool);
-        let active=&cat.choices.active[index];
-        let Some(start)=cat.items.iter().position(|p|p.key==*active)else{return;};
-        for n in 1..=cat.items.len(){
-            let i=(start as i32+step*n as i32).rem_euclid(cat.items.len() as i32) as usize;
-            let key=cat.items[i].key.clone();
-            if cat.choices.hidden.contains(&key){continue;}
-            cat.remember(self.tool,&self.brushes[index]);
-            if let Some(b)=cat.choose(&key,self.tool){self.brushes[index]=b;}
+    pub fn step_brush(&mut self, step: i32) {
+        let cat = &mut self.catalogue;
+        let index = slot(self.tool);
+        let active = &cat.choices.active[index];
+        let Some(start) = cat.items.iter().position(|p| p.key == *active) else {
+            return;
+        };
+        for n in 1..=cat.items.len() {
+            let i = (start as i32 + step * n as i32).rem_euclid(cat.items.len() as i32) as usize;
+            let key = cat.items[i].key.clone();
+            if cat.choices.hidden.contains(&key) {
+                continue;
+            }
+            cat.remember(self.tool, &self.brushes[index]);
+            if let Some(b) = cat.choose(&key, self.tool) {
+                self.brushes[index] = b;
+            }
             break;
         }
     }
-    pub fn last_brush(&mut self){
-        let index=slot(self.tool);
-        self.catalogue.remember(self.tool,&self.brushes[index]);
-        let key=self.catalogue.choices.recent[index].get(1).cloned();
-        if let Some(key)=key&&let Some(brush)=self.catalogue.choose(&key,self.tool){self.brushes[index]=brush;}
-        else{self.brush_open=true;self.catalogue.category=1;}
+    pub fn last_brush(&mut self) {
+        let index = slot(self.tool);
+        self.catalogue.remember(self.tool, &self.brushes[index]);
+        let key = self.catalogue.choices.recent[index].get(1).cloned();
+        if let Some(key) = key
+            && let Some(brush) = self.catalogue.choose(&key, self.tool)
+        {
+            self.brushes[index] = brush;
+        } else {
+            self.brush_open = true;
+            self.catalogue.category = 1;
+        }
     }
-    pub fn receive_brushes(&mut self){
-        let cat=&mut self.catalogue;
+    pub fn receive_brushes(&mut self) {
+        let cat = &mut self.catalogue;
         for _ in 0..8 {
-            let packet=match cat.rx.try_recv(){
-                Ok(p)=>p,Err(mpsc::TryRecvError::Disconnected)=>{cat.pending=0;break;},Err(_)=>break
-            };
-            match packet{
-                Reply::Done=>cat.pending=cat.pending.saturating_sub(1),
-                Reply::Preview(backup)=>{cat.status.clear();cat.migration=Some(backup);}
-                Reply::Merged(data)=>{
-                    let (items,choices)=*data;
-                    cat.merge_choices(items,choices,&mut self.brushes);
-                    self.brush_open=true;
+            let packet = match cat.rx.try_recv() {
+                Ok(p) => p,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    cat.pending = 0;
+                    break;
                 }
-                Reply::Error(e)=>{cat.status=e;self.message=cat.status.clone();}
-                Reply::Loaded(items,select)=>{
-                    let first=items.first().map(|i|i.key.clone());
-                    let n=items.len();
+                Err(_) => break,
+            };
+            match packet {
+                Reply::Done => cat.pending = cat.pending.saturating_sub(1),
+                Reply::Preview(backup) => {
+                    cat.status.clear();
+                    cat.migration = Some(backup);
+                }
+                Reply::Merged(data) => {
+                    let (items, choices) = *data;
+                    cat.merge_choices(items, choices, &mut self.brushes);
+                    self.brush_open = true;
+                }
+                Reply::Error(e) => {
+                    cat.status = e;
+                    self.message = cat.status.clone();
+                }
+                Reply::Loaded(items, select) => {
+                    let first = items.first().map(|i| i.key.clone());
+                    let n = items.len();
                     for item in items {
-                        if cat.items.iter().all(|v|v.key!=item.key){
-                            let key=item.key.clone();cat.items.push(item);
-                            for tool in [Tool::Brush,Tool::Eraser,Tool::Smudge]{
-                                if cat.choices.active[slot(tool)]==key&&let Some(b)=cat.restore(tool){self.brushes[slot(tool)]=b;}
+                        if cat.items.iter().all(|v| v.key != item.key) {
+                            let key = item.key.clone();
+                            cat.items.push(item);
+                            for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+                                if cat.choices.active[slot(tool)] == key
+                                    && let Some(b) = cat.restore(tool)
+                                {
+                                    self.brushes[slot(tool)] = b;
+                                }
                             }
                         }
                     }
-                    if select { cat.remember(self.tool,&self.brushes[slot(self.tool)]); }
-                    if select&&let Some(id)=first&&let Some(brush)=cat.choose(&id,self.tool){
-                        self.brushes[slot(self.tool)]=brush;
-                        cat.status=format!("已载入 {n} 支笔刷   {}",cat.status);
-                        cat.category=0;cat.query.clear();self.brush_open=true;
+                    if select {
+                        cat.remember(self.tool, &self.brushes[slot(self.tool)]);
+                    }
+                    if select
+                        && let Some(id) = first
+                        && let Some(brush) = cat.choose(&id, self.tool)
+                    {
+                        self.brushes[slot(self.tool)] = brush;
+                        cat.status = format!("已载入 {n} 支笔刷   {}", cat.status);
+                        cat.category = 0;
+                        cat.query.clear();
+                        self.brush_open = true;
                     }
                 }
-                Reply::Written(path)=>{
-                    if self.android{self.requests.push(Request::Share(path));}
-                    cat.status="已导出本机副本".into();
+                Reply::Written(path) => {
+                    if self.android {
+                        self.requests.push(Request::Share(path));
+                    }
+                    cat.status = "已导出本机副本".into();
                 }
             }
         }

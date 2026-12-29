@@ -171,21 +171,40 @@ impl Projection {
 }
 impl Desk {
     pub fn canvas(&mut self, ui: &mut Ui) {
-        let mut bounds=ui.max_rect();
-        if self.rulers{bounds.min+=vec2(20.,20.);}
+        let mut bounds = ui.max_rect();
+        if self.rulers {
+            bounds.min += vec2(20., 20.);
+        }
         self.view.layout(bounds);
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
-        self.projection.draw(ui, self.editor.doc(), &self.view, self.gpu_enabled);
+        self.projection
+            .draw(ui, self.editor.doc(), &self.view, self.gpu_enabled);
         let painter = ui.painter().with_clip_rect(self.view.rect);
-        self.paint.paint(&painter,&self.view,self.editor.doc(),self.prediction,self.refresh);
+        self.paint.paint(
+            &painter,
+            &self.view,
+            self.editor.doc(),
+            self.prediction,
+            self.refresh,
+        );
         self.guides(ui);
-        if let Some((_,at,_,_))=self.input.resize{
-            let b=self.brush();
-            let r=b.size*self.view.zoom*0.5;
-            painter.circle_filled(at,r,Color32::from_rgba_unmultiplied(213,27,67,68));
-            painter.circle_stroke(at,r*b.hardness,Stroke::new(1.,Color32::from_black_alpha(120)));
-            painter.text(at+vec2(0.,-r-10.),egui::Align2::CENTER_BOTTOM,format!("{:.0} px    硬度 {:.0}%",b.size,b.hardness*100.),egui::FontId::proportional(13.),Color32::LIGHT_RED);
+        if let Some((_, at, _, _)) = self.input.resize {
+            let b = self.brush();
+            let r = b.size * self.view.zoom * 0.5;
+            painter.circle_filled(at, r, Color32::from_rgba_unmultiplied(213, 27, 67, 68));
+            painter.circle_stroke(
+                at,
+                r * b.hardness,
+                Stroke::new(1., Color32::from_black_alpha(120)),
+            );
+            painter.text(
+                at + vec2(0., -r - 10.),
+                egui::Align2::CENTER_BOTTOM,
+                format!("{:.0} px    硬度 {:.0}%", b.size, b.hardness * 100.),
+                egui::FontId::proportional(13.),
+                Color32::LIGHT_RED,
+            );
         }
         if let Some(p) = self.input.hover
             && self.controls.hover

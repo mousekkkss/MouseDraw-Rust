@@ -78,7 +78,9 @@ impl Brush {
 pub struct PreviewLiquid(Liquid);
 
 impl PreviewLiquid {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn mix(
         &mut self,
@@ -147,7 +149,11 @@ impl Liquid {
         let pigment = [r, g, b];
         let supply = self.supply.get_or_insert(pigment);
         for k in 0..3 {
-            sample[k] = if alpha > 0.0 { sample[k] / alpha } else { supply[k] };
+            sample[k] = if alpha > 0.0 {
+                sample[k] / alpha
+            } else {
+                supply[k]
+            };
         }
         let rate = if self.pickup.is_none() {
             1.0
@@ -167,7 +173,11 @@ impl Liquid {
         for k in 0..3 {
             carry[k] += rate * alpha * (sample[k] - carry[k]);
             supply[k] += brush.color_pickup as f64 * rate * alpha * (carry[k] - supply[k]);
-            let base = if brush.color_pickup > 0.0 { supply[k] } else { pigment[k] };
+            let base = if brush.color_pickup > 0.0 {
+                supply[k]
+            } else {
+                pigment[k]
+            };
             dab.color[k] = (base + strength * (carry[k] - base)).round() as u16;
         }
     }

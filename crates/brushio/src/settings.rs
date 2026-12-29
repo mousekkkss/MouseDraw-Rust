@@ -1,8 +1,11 @@
 use super::{Batch, Budget, MIB, MOBILE, Parse, Preset, ToolSettings, debit, mask, title};
 use mask::Use;
-use mousedraw_ink::{Brush, Curve, DualMode, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence, TipShape};
+use mousedraw_ink::{
+    Brush, Curve, DualMode, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
+    TipShape,
+};
+use mousedraw_ink::{Driver, InputSource};
 use serde_json::Value;
-use mousedraw_ink::{Driver,InputSource};
 use std::f32::consts::PI;
 
 /// Limit JSON token count separately from byte length. A large inline
@@ -24,7 +27,9 @@ pub(crate) fn json(bytes: &[u8], budget: &mut Budget) -> Parse<Value> {
                 b'"' => quoted = true,
                 b'[' | b'{' => {
                     depth += 1;
-                    if depth > 48 { return Err("笔刷参数嵌套过深".into()); }
+                    if depth > 48 {
+                        return Err("笔刷参数嵌套过深".into());
+                    }
                     debit(&mut budget.metadata, 1, "笔刷参数条目过多")?;
                 }
                 b']' | b'}' => depth = depth.checked_sub(1).ok_or("笔刷参数括号不匹配")?,
@@ -41,11 +46,17 @@ pub(crate) fn text<'a>(from: &'a Value, name: &str) -> &'a str {
 }
 
 fn n(from: &Value, key: &str, default: f32) -> f32 {
-    from[key].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(default)
+    from[key]
+        .as_f64()
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite())
+        .unwrap_or(default)
 }
 
 fn flag(from: &Value, key: &str) -> bool {
-    from[key].as_bool().unwrap_or_else(|| n(from, key, 0.0) != 0.0)
+    from[key]
+        .as_bool()
+        .unwrap_or_else(|| n(from, key, 0.0) != 0.0)
 }
 
 fn unit(from: &Value, key: &str, default: f32) -> f32 {
@@ -70,7 +81,9 @@ pub(crate) fn profile(nodes: &Value) -> Option<Curve> {
     for pair in nodes.chunks_exact(2) {
         let x = pair[0].as_f64()?.clamp(0.0, 1.0) as f32;
         let y = 1.0 - pair[1].as_f64()?.clamp(0.0, 1.0) as f32;
-        if x < last { return None; }
+        if x < last {
+            return None;
+        }
         points.push([x, y]);
         last = x;
     }
@@ -83,14 +96,20 @@ fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
             &raw["dynamics"][property]
         } else if input == "stroke" {
             let s = &raw["stroke-properties"];
-            if !flag(s, &format!("has-{output}-profile")) { return Curve::default(); }
+            if !flag(s, &format!("has-{output}-profile")) {
+                return Curve::default();
+            }
             &s[format!("{output}-profile")]
         } else {
             let d = &raw["dynamics-properties"];
-            if !flag(d, &format!("{input} - effects {output}")) { return Curve::default(); }
+            if !flag(d, &format!("{input} - effects {output}")) {
+                return Curve::default();
+            }
             &d[format!("{input} profile - {output}")]
         };
-        if !painter && source.is_null() { return Curve::default(); }
+        if !painter && source.is_null() {
+            return Curve::default();
+        }
         profile(source).unwrap_or_else(|| {
             preset.warn("已忽略无效的动态曲线");
             Curve::default()
@@ -132,7 +151,10 @@ pub(crate) fn painter(
     let texture = &raw["texture-properties"];
     let mix = &raw["blend-properties"];
     let bleed = &raw["bleed-properties"];
-    if ![head, source, stroke, &raw["dynamics-properties"]].iter().all(|v| v.is_object()) {
+    if ![head, source, stroke, &raw["dynamics-properties"]]
+        .iter()
+        .all(|v| v.is_object())
+    {
         return Err("PRBR 缺少必要的参数分区".into());
     }
 
@@ -140,7 +162,12 @@ pub(crate) fn painter(
     let tool = |kind: &str| {
         let size = n(stroke, &format!("{kind}-size"), 2.0).clamp(0.0, 100.0);
         let opacity = unit(stroke, &format!("{kind}-opacity"), 1.0);
-        let flow = unit(head, "flow", 1.0) * if kind == "blend" { unit(mix, "flow", 1.0) } else { 1.0 };
+        let flow = unit(head, "flow", 1.0)
+            * if kind == "blend" {
+                unit(mix, "flow", 1.0)
+            } else {
+                1.0
+            };
         tool_values((size * scale).round(), opacity, flow)
     };
     let paint = tool("paint");
@@ -166,14 +193,20 @@ pub(crate) fn painter(
         minimum_size: 0.0,
         pressure_size: !curves.size.0.is_empty(),
         pressure_opacity: !curves.flow.0.is_empty(),
-        tilt: !curves.tilt_size.0.is_empty() || !curves.tilt_flow.0.is_empty() || !curves.tilt_scatter.0.is_empty(),
-        profile_span: if curves.stroke_flow.0.is_empty() && curves.stroke_size.0.is_empty() { 0.0 } else { 3.0 },
+        tilt: !curves.tilt_size.0.is_empty()
+            || !curves.tilt_flow.0.is_empty()
+            || !curves.tilt_scatter.0.is_empty(),
+        profile_span: if curves.stroke_flow.0.is_empty() && curves.stroke_size.0.is_empty() {
+            0.0
+        } else {
+            3.0
+        },
         head_depth: unit(head, "depth", 0.0),
         pickup_blur: unit(mix, "strength", 0.2),
         dynamics: curves,
         follow_direction: flag(head, "use-trajectory"),
         rotation: n(head, "rotation", 0.0),
-        tilt_offset: n(&raw["dynamics-properties"],"tilt - offset",0.0),
+        tilt_offset: n(&raw["dynamics-properties"], "tilt - offset", 0.0),
         angle: n(head, "angle", 0.0),
         scatter: n(jitter, "scatter", 0.0),
         size_jitter: unit(jitter, "size", 0.0),
@@ -182,14 +215,18 @@ pub(crate) fn painter(
         saturation_jitter: unit(jitter, "color-saturation", 0.0),
         value_jitter: unit(jitter, "color-brightness", 0.0),
         flow_jitter: unit(jitter, "flow", 0.0),
-        start_hue_jitter: PI * unit(jitter,"color-start hue",0.0),
-        start_saturation_jitter: unit(jitter,"color-start saturation",0.0),
-        start_value_jitter: unit(jitter,"color-start brightness",0.0),
-        start_angle_jitter: PI * unit(jitter,"start-angle",0.0),
-        dryout: unit(bleed,"bleed-dryout",0.0),
-        bleed_spread: unit(bleed,"bleed-rate",0.0),
-        bleed_glaze: unit(bleed,"bleed-glaze",0.0),
-        wetness: if flag(mix, "mix-wet") { unit(mix, "mix-in dilution", 0.5) * 0.4 } else { 0.0 },
+        start_hue_jitter: PI * unit(jitter, "color-start hue", 0.0),
+        start_saturation_jitter: unit(jitter, "color-start saturation", 0.0),
+        start_value_jitter: unit(jitter, "color-start brightness", 0.0),
+        start_angle_jitter: PI * unit(jitter, "start-angle", 0.0),
+        dryout: unit(bleed, "bleed-dryout", 0.0),
+        bleed_spread: unit(bleed, "bleed-rate", 0.0),
+        bleed_glaze: unit(bleed, "bleed-glaze", 0.0),
+        wetness: if flag(mix, "mix-wet") {
+            unit(mix, "mix-in dilution", 0.5) * 0.4
+        } else {
+            0.0
+        },
         color_pickup: unit(mix, "mix-in", 0.0),
         wet_alpha: flag(mix, "mix-wet"),
         dilution: unit(mix, "mix-in dilution", 0.0),
@@ -199,9 +236,16 @@ pub(crate) fn painter(
         texture_angle: n(texture, "angle", 0.0),
         ..Default::default()
     };
-    brush.tip = lookup(if custom.is_empty() { head_name } else { custom }, Use::Head, false, budget)?;
+    brush.tip = lookup(
+        if custom.is_empty() { head_name } else { custom },
+        Use::Head,
+        false,
+        budget,
+    )?;
     if brush.tip.is_none() {
-        if !custom.is_empty() { return Err("缺少 PRBR 自定笔尖".into()); }
+        if !custom.is_empty() {
+            return Err("缺少 PRBR 自定笔尖".into());
+        }
         let symbol = head_name.rsplit('/').next().unwrap_or_default();
         match symbol {
             "brush_head_flat_oval" => brush.ratio = 0.38,
@@ -232,8 +276,16 @@ pub(crate) fn painter(
     if brush.texture.is_some() {
         brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
     } else if !paper_ref.is_empty() {
-        if paper.is_empty() && matches!(paper_name, "texture_4" | "texture_10" | "texture_11"
-            | "brush_texture_rough_rock" | "brush_texture_smooth_metal") {
+        if paper.is_empty()
+            && matches!(
+                paper_name,
+                "texture_4"
+                    | "texture_10"
+                    | "texture_11"
+                    | "brush_texture_rough_rock"
+                    | "brush_texture_smooth_metal"
+            )
+        {
             brush.grain = brush.grain.max(0.42);
             preset.warn("来源内置纸纹由颗粒近似");
         } else {
@@ -250,8 +302,21 @@ pub(crate) fn painter(
     Ok(preset)
 }
 
-pub(crate) fn legacy(bytes: &[u8], require_signature: bool, budget: &mut Budget, batch: &mut Batch) -> Parse<()> {
-    if bytes.len() > if require_signature { 6_500_000 } else if MOBILE { 28 * MIB } else { 74 * MIB } {
+pub(crate) fn legacy(
+    bytes: &[u8],
+    require_signature: bool,
+    budget: &mut Budget,
+    batch: &mut Batch,
+) -> Parse<()> {
+    if bytes.len()
+        > if require_signature {
+            6_500_000
+        } else if MOBILE {
+            28 * MIB
+        } else {
+            74 * MIB
+        }
+    {
         return Err("笔刷配置文件过大，请拆分后导入".into());
     }
     let root = json(bytes, budget)?;
@@ -325,7 +390,7 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
         pressure_curve: n(raw, "curve", 1.0),
         stabilization: unit(raw, "smoothing", 0.0),
         scatter: n(raw, "scatter", 0.0),
-        count: n(raw, "count", 1.0).round().clamp(1.0,8.0) as u32,
+        count: n(raw, "count", 1.0).round().clamp(1.0, 8.0) as u32,
         size_jitter: unit(raw, "sizeJitter", 0.0),
         angle_jitter: n(raw, "angleJitter", 0.0).to_radians(),
         hue_jitter: n(raw, "hueJitter", 0.0).to_radians(),
@@ -337,7 +402,11 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     };
     match kind {
         "sample" => {
-            b.tip = Some(mask::tip(text(raw, "sample"), flag(raw, "sampleColor"), budget)?);
+            b.tip = Some(mask::tip(
+                text(raw, "sample"),
+                flag(raw, "sampleColor"),
+                budget,
+            )?);
         }
         "round" => {}
         "square" | "flat" => b.shape = TipShape::Rectangle,
@@ -347,7 +416,9 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
             preset.warn("几何笔尖以程序生成的覆盖图近似");
         }
         "grain" | "bristle" | "chalk" | "pastel" => {
-            if kind == "pastel" { b.shape = TipShape::Rectangle; }
+            if kind == "pastel" {
+                b.shape = TipShape::Rectangle;
+            }
             b.grain = 0.52;
             preset.warn("程序化笔头使用本机颗粒模型近似");
         }
@@ -381,15 +452,15 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     }
     if flag(painter, "enabled") {
         b.profile_span = n(painter, "profileSpan", 0.0);
-        b.rotation = n(painter,"rotation",0.0);
-        b.tilt_offset = n(painter,"tiltOffset",0.0);
-        b.start_hue_jitter = PI * unit(painter,"hueStart",0.0);
-        b.start_saturation_jitter = unit(painter,"saturationStart",0.0);
-        b.start_value_jitter = unit(painter,"valueStart",0.0);
-        b.start_angle_jitter = PI * unit(painter,"angleStart",0.0);
-        b.dryout = unit(painter,"fade",0.0);
-        b.bleed_spread = unit(painter,"spread",0.0);
-        b.bleed_glaze = unit(painter,"bleedGlaze",0.0);
+        b.rotation = n(painter, "rotation", 0.0);
+        b.tilt_offset = n(painter, "tiltOffset", 0.0);
+        b.start_hue_jitter = PI * unit(painter, "hueStart", 0.0);
+        b.start_saturation_jitter = unit(painter, "saturationStart", 0.0);
+        b.start_value_jitter = unit(painter, "valueStart", 0.0);
+        b.start_angle_jitter = PI * unit(painter, "angleStart", 0.0);
+        b.dryout = unit(painter, "fade", 0.0);
+        b.bleed_spread = unit(painter, "spread", 0.0);
+        b.bleed_glaze = unit(painter, "bleedGlaze", 0.0);
         b.head_depth = unit(painter, "depth", 0.0);
         b.color_pickup = unit(painter, "mix", 0.0);
         b.wet_alpha = flag(painter, "wet");
@@ -399,12 +470,20 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
         b.flow_jitter = unit(painter, "flowJitter", 0.0);
         b.saturation_jitter = unit(painter, "saturation", 0.0);
         b.value_jitter = unit(painter, "value", 0.0);
-        let tool = |s: &Value| s.is_object().then(|| tool_values(
-            n(s, "size", b.size), unit(s, "opacity", b.opacity), unit(s, "flow", b.flow)
-        ));
+        let tool = |s: &Value| {
+            s.is_object().then(|| {
+                tool_values(
+                    n(s, "size", b.size),
+                    unit(s, "opacity", b.opacity),
+                    unit(s, "flow", b.flow),
+                )
+            })
+        };
         preset.eraser = tool(&painter["tools"]["erase"]);
         preset.smudge = tool(&painter["tools"]["blend"]);
-        if flag(painter, "fill") { preset.warn("填充笔刷仅恢复笔尖与混色参数"); }
+        if flag(painter, "fill") {
+            preset.warn("填充笔刷仅恢复笔尖与混色参数");
+        }
     }
     let smear = &raw["smear"];
     if smear.is_object() {
@@ -413,21 +492,36 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
         b.sample_lower = flag(smear, "lower");
         b.smudge_strength = unit(smear, "flow", b.smudge_strength);
     }
-    if flag(advanced, "enabled") { advanced_settings(&mut b, raw, &mut preset, budget)?; }
-    if kind == "sample" { sequence(&mut b, raw, budget)?; }
+    if flag(advanced, "enabled") {
+        advanced_settings(&mut b, raw, &mut preset, budget)?;
+    }
+    if kind == "sample" {
+        sequence(&mut b, raw, budget)?;
+    }
     preset.brush = b;
     Ok(preset)
 }
 
 fn sequence(brush: &mut Brush, raw: &Value, budget: &mut Budget) -> Parse<()> {
     let sequence = &raw["sequence"];
-    if sequence.is_null() || sequence["enabled"] == false { return Ok(()); }
-    let frames = sequence["images"].as_array().ok_or("序列笔尖缺少图像列表")?;
-    if frames.is_empty() { return Ok(()); }
-    if frames.len() >= 24 { return Err("序列笔尖最多支持 24 张图像".into()); }
+    if sequence.is_null() || sequence["enabled"] == false {
+        return Ok(());
+    }
+    let frames = sequence["images"]
+        .as_array()
+        .ok_or("序列笔尖缺少图像列表")?;
+    if frames.is_empty() {
+        return Ok(());
+    }
+    if frames.len() >= 24 {
+        return Err("序列笔尖最多支持 24 张图像".into());
+    }
     let shape = &raw["advanced"]["shape"];
     let enabled = flag(&raw["advanced"], "enabled") && flag(shape, "enabled");
-    let (x, y) = (enabled && flag(shape, "flipX"), enabled && flag(shape, "flipY"));
+    let (x, y) = (
+        enabled && flag(shape, "flipX"),
+        enabled && flag(shape, "flipY"),
+    );
     let mut tips = vec![brush.tip.take().ok_or("缺少首个序列笔尖")?];
     for frame in frames {
         let data = frame.as_str().ok_or("序列笔尖图像格式无效")?;
@@ -451,13 +545,15 @@ fn sequence(brush: &mut Brush, raw: &Value, budget: &mut Budget) -> Parse<()> {
 fn driver(input: &Value) -> Curve {
     let mut curve = profile(&input["curve"]).unwrap_or_else(|| Curve(vec![[0.0, 0.0], [1.0, 1.0]]));
     if flag(input, "invert") {
-        for point in &mut curve.0 { point[0] = 1.0 - point[0]; }
+        for point in &mut curve.0 {
+            point[0] = 1.0 - point[0];
+        }
         curve.0.reverse();
     }
     curve
 }
 
-fn source(kind:&str) -> InputSource {
+fn source(kind: &str) -> InputSource {
     match kind {
         "pressure" => InputSource::Pressure,
         "tilt" => InputSource::Tilt,
@@ -470,36 +566,43 @@ fn source(kind:&str) -> InputSource {
 
 /// A channel may have a main source and up to two extra independent
 /// multipliers. Do not follow additional nested extras in an imported file.
-fn controls(raw:&Value,minimum:f32) -> Vec<Driver> {
-    let mut result=Vec::new();
-    let mut add = |input:&Value, default_min:f32| {
-        let source=source(text(input,"source"));
-        let jitter=unit(input,"jitter",0.0);
+fn controls(raw: &Value, minimum: f32) -> Vec<Driver> {
+    let mut result = Vec::new();
+    let mut add = |input: &Value, default_min: f32| {
+        let source = source(text(input, "source"));
+        let jitter = unit(input, "jitter", 0.0);
         if source != InputSource::Off || jitter > 0.0 {
             result.push(Driver {
                 source,
-                minimum:unit(input,"minimum",default_min),
-                invert:flag(input,"invert"),
+                minimum: unit(input, "minimum", default_min),
+                invert: flag(input, "invert"),
                 jitter,
-                curve:profile(&input["curve"]).unwrap_or_default(),
+                curve: profile(&input["curve"]).unwrap_or_default(),
             });
         }
     };
-    add(raw,minimum);
-    if let Some(extra)=raw["extra"].as_array() {
-        for item in extra.iter().take(2) { add(item,0.0); }
+    add(raw, minimum);
+    if let Some(extra) = raw["extra"].as_array() {
+        for item in extra.iter().take(2) {
+            add(item, 0.0);
+        }
     }
     result
 }
 
-fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &mut Budget) -> Parse<()> {
+fn advanced_settings(
+    b: &mut Brush,
+    raw: &Value,
+    preset: &mut Preset,
+    budget: &mut Budget,
+) -> Parse<()> {
     let a = &raw["advanced"];
     let shape = &a["shape"];
     if flag(shape, "enabled") {
-        b.projection = flag(shape,"projection");
-        b.controls.roundness = controls(&shape["roundness"],0.25);
-        b.controls.spacing = controls(&shape["spacing"],0.2);
-        b.controls.angle_range = n(shape,"range",180.0).to_radians();
+        b.projection = flag(shape, "projection");
+        b.controls.roundness = controls(&shape["roundness"], 0.25);
+        b.controls.spacing = controls(&shape["spacing"], 0.2);
+        b.controls.angle_range = n(shape, "range", 180.0).to_radians();
         let size = &shape["size"];
         b.size_jitter = b.size_jitter.max(unit(size, "jitter", 0.0));
         match text(size, "source") {
@@ -527,19 +630,30 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
             "" | "base" => {}
             _ => preset.warn("角度动态仅保留基础角度"),
         }
-        if (flag(shape, "flipX") || flag(shape, "flipY")) && let Some(tip) = b.tip.take() {
-            b.tip = Some(mask::flip(&tip, flag(shape, "flipX"), flag(shape, "flipY"), budget)?);
+        if (flag(shape, "flipX") || flag(shape, "flipY"))
+            && let Some(tip) = b.tip.take()
+        {
+            b.tip = Some(mask::flip(
+                &tip,
+                flag(shape, "flipX"),
+                flag(shape, "flipY"),
+                budget,
+            )?);
         }
     }
     let scatter = &a["scatter"];
-    if flag(scatter,"enabled") {
-        b.scatter_both = flag(scatter,"both");
-        let range = n(scatter,"range",-1.0);
-        if range >= 0.0 { b.scatter=range; }
-        let count = n(scatter,"maxCount",0.0).round().clamp(0.0,8.0) as u32;
-        if count > 0 { b.count=count; }
-        b.controls.count = controls(&scatter["amount"],0.25);
-        b.controls.scatter = controls(&scatter["spread"],0.0);
+    if flag(scatter, "enabled") {
+        b.scatter_both = flag(scatter, "both");
+        let range = n(scatter, "range", -1.0);
+        if range >= 0.0 {
+            b.scatter = range;
+        }
+        let count = n(scatter, "maxCount", 0.0).round().clamp(0.0, 8.0) as u32;
+        if count > 0 {
+            b.count = count;
+        }
+        b.controls.count = controls(&scatter["amount"], 0.25);
+        b.controls.scatter = controls(&scatter["spread"], 0.0);
     }
     if flag(&a["transfer"], "enabled") {
         for key in ["opacity", "flow"] {
@@ -547,7 +661,9 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
             b.flow_jitter = b.flow_jitter.max(unit(control, "jitter", 0.0));
             let mut curve = driver(control);
             let low = unit(control, "minimum", 0.0);
-            for p in &mut curve.0 { p[1] = low + p[1] * (1.0 - low); }
+            for p in &mut curve.0 {
+                p[1] = low + p[1] * (1.0 - low);
+            }
             match text(control, "source") {
                 "pressure" => b.dynamics.flow = curve,
                 "speed" => b.dynamics.velocity_flow = curve,
@@ -571,10 +687,18 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
             } else {
                 mask::inline(data, false, budget)?
             };
-            Some(mask::flip(&mask, flag(dual, "flip"), flag(dual, "flipY"), budget)?)
-        } else { None };
+            Some(mask::flip(
+                &mask,
+                flag(dual, "flip"),
+                flag(dual, "flipY"),
+                budget,
+            )?)
+        } else {
+            None
+        };
         b.dual = Some(DualTip {
-            shape, tip,
+            shape,
+            tip,
             mode: match text(dual, "mode") {
                 "minimum" => DualMode::Minimum,
                 "burn" => DualMode::Burn,
@@ -601,11 +725,11 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
     let color = &a["color"];
     if flag(color, "enabled") {
         b.color_per_tip = color["perTip"].as_bool().unwrap_or(true);
-        b.background_mix = unit(color,"mix",0.0);
-        b.controls.background = controls(&color["background"],0.0);
-        b.temperature = n(color,"temperature",0.0);
-        b.purity = n(color,"purity",0.0);
-        b.hue_shift = n(color,"hue",0.0).to_radians();
+        b.background_mix = unit(color, "mix", 0.0);
+        b.controls.background = controls(&color["background"], 0.0);
+        b.temperature = n(color, "temperature", 0.0);
+        b.purity = n(color, "purity", 0.0);
+        b.hue_shift = n(color, "hue", 0.0).to_radians();
         b.saturation_jitter = unit(color, "saturation", b.saturation_jitter);
         b.value_jitter = unit(color, "brightness", b.value_jitter);
     }
@@ -631,7 +755,7 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
         b.max_tilt = n(input, "maxTilt", 70.0).to_radians();
         b.speed_limit = n(input, "speed", 2.7);
         b.speed_damping = unit(input, "damping", 0.68);
-        b.fade_steps = n(input,"steps",120.0).round().clamp(1.0,10000.0) as u32;
+        b.fade_steps = n(input, "steps", 120.0).round().clamp(1.0, 10000.0) as u32;
         b.fixed_pressure = flag(input, "fixedPressure").then(|| unit(input, "pressure", 0.75));
         b.fixed_tilt_x = flag(input, "fixedX").then(|| n(input, "tiltX", 35.0).to_radians());
         b.fixed_tilt_y = flag(input, "fixedY").then(|| n(input, "tiltY", 15.0).to_radians());

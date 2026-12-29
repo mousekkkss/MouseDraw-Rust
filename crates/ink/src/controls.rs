@@ -43,8 +43,14 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
-            count:vec![], scatter:vec![], background:vec![], spacing:vec![], roundness:vec![],
-            angle: InputSource::Off, angle_range: std::f32::consts::PI, force_direction:false,
+            count: vec![],
+            scatter: vec![],
+            background: vec![],
+            spacing: vec![],
+            roundness: vec![],
+            angle: InputSource::Off,
+            angle_range: std::f32::consts::PI,
+            force_direction: false,
         }
     }
 }
@@ -52,8 +58,14 @@ impl Default for Controls {
 impl Controls {
     pub(crate) fn normalize(&mut self) {
         let range = std::f32::consts::TAU;
-        self.angle_range = finite(self.angle_range,0.0).clamp(-range,range);
-        for terms in [&mut self.count,&mut self.scatter,&mut self.background,&mut self.spacing,&mut self.roundness] {
+        self.angle_range = finite(self.angle_range, 0.0).clamp(-range, range);
+        for terms in [
+            &mut self.count,
+            &mut self.scatter,
+            &mut self.background,
+            &mut self.spacing,
+            &mut self.roundness,
+        ] {
             terms.truncate(3);
             for input in &mut *terms {
                 input.minimum = fraction(input.minimum);
@@ -65,8 +77,16 @@ impl Controls {
     }
 
     pub(crate) fn needs_length(&self) -> bool {
-        self.angle == InputSource::Progress || [&self.count,&self.scatter,&self.background,&self.spacing,&self.roundness]
-            .iter().any(|terms| terms.iter().any(|d| d.source == InputSource::Progress))
+        self.angle == InputSource::Progress
+            || [
+                &self.count,
+                &self.scatter,
+                &self.background,
+                &self.spacing,
+                &self.roundness,
+            ]
+            .iter()
+            .any(|terms| terms.iter().any(|d| d.source == InputSource::Progress))
     }
 }
 
@@ -92,15 +112,17 @@ impl Sensors {
     }
 
     #[inline]
-    pub fn factor(self, drivers:&[Driver], mut random:impl FnMut()->f32) -> f32 {
+    pub fn factor(self, drivers: &[Driver], mut random: impl FnMut() -> f32) -> f32 {
         let mut result = 1.0;
         for d in drivers {
             if d.source != InputSource::Off {
                 let v = self.value(d.source);
-                let amount = d.curve.sample(if d.invert {1.0-v} else {v});
-                result *= d.minimum + (1.0-d.minimum)*amount;
+                let amount = d.curve.sample(if d.invert { 1.0 - v } else { v });
+                result *= d.minimum + (1.0 - d.minimum) * amount;
             }
-            if d.jitter > 0.0 { result *= 1.0 - d.jitter*random(); }
+            if d.jitter > 0.0 {
+                result *= 1.0 - d.jitter * random();
+            }
         }
         result
     }

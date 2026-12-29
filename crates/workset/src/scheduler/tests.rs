@@ -8,10 +8,12 @@ fn full_queue_still_accepts_interactive_and_orders_ready_work() {
     let pool = Scheduler::new(1, 3, 32).unwrap();
     let (entered, start) = channel();
     let (release, gate) = channel();
-    let first = pool.submit(Priority::Interactive, 32, move |_| {
-        entered.send(()).unwrap();
-        gate.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
-    }).unwrap();
+    let first = pool
+        .submit(Priority::Interactive, 32, move |_| {
+            entered.send(()).unwrap();
+            gate.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
+        })
+        .unwrap();
     start.recv_timeout(LIMIT).unwrap();
     let (tx, rx) = channel();
     let work = |priority: Priority| {
@@ -27,14 +29,21 @@ fn full_queue_still_accepts_interactive_and_orders_ready_work() {
     assert!(work(Priority::Background).is_err());
     let interactive = work(Priority::Interactive).unwrap();
     assert!(work(Priority::Interactive).is_err());
-    assert_eq!(pool.stats().queued_by_priority, [1,1,1,1]);
+    assert_eq!(pool.stats().queued_by_priority, [1, 1, 1, 1]);
     assert_eq!(pool.stats().rejected, 2);
     release.send(()).unwrap();
     first.join().unwrap();
-    for expected in [Priority::Interactive, Priority::Save, Priority::Background, Priority::Idle] {
+    for expected in [
+        Priority::Interactive,
+        Priority::Save,
+        Priority::Background,
+        Priority::Idle,
+    ] {
         assert_eq!(rx.recv_timeout(LIMIT).unwrap(), expected);
     }
-    for ticket in [interactive, save, background, idle] { ticket.join().unwrap(); }
+    for ticket in [interactive, save, background, idle] {
+        ticket.join().unwrap();
+    }
     assert_eq!(pool.stats().completed, 5);
 }
 
@@ -68,10 +77,13 @@ fn concurrent_reservations_never_exceed_the_hard_budget() {
         let (open, gate) = channel();
         gates.push(open);
         let tx = tx.clone();
-        tickets.push(pool.submit(Priority::Interactive, 5, move |_| {
-            tx.send(i).unwrap();
-            gate.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
-        }).unwrap());
+        tickets.push(
+            pool.submit(Priority::Interactive, 5, move |_| {
+                tx.send(i).unwrap();
+                gate.recv_timeout(LIMIT).map_err(|_| "等待超时".into())
+            })
+            .unwrap(),
+        );
     }
     let first = rx.recv_timeout(LIMIT).unwrap();
     let second = rx.recv_timeout(LIMIT).unwrap();
@@ -82,7 +94,9 @@ fn concurrent_reservations_never_exceed_the_hard_budget() {
     let third = rx.recv_timeout(LIMIT).unwrap();
     gates[second].send(()).unwrap();
     gates[third].send(()).unwrap();
-    for ticket in tickets { ticket.join().unwrap(); }
+    for ticket in tickets {
+        ticket.join().unwrap();
+    }
     assert_eq!(pool.stats().running_bytes, 0);
 }
 
@@ -91,11 +105,13 @@ fn drawing_reserves_a_lane_and_running_work_observes_cancellation() {
     let pool = Scheduler::new(2, 4, 100).unwrap();
     let (sender, receiver) = channel();
     let (open, gate) = channel();
-    let active = pool.submit(Priority::Background, 40, move |ctx| {
-        sender.send(()).unwrap();
-        gate.recv_timeout(LIMIT).unwrap();
-        ctx.checkpoint()
-    }).unwrap();
+    let active = pool
+        .submit(Priority::Background, 40, move |ctx| {
+            sender.send(()).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
+            ctx.checkpoint()
+        })
+        .unwrap();
     receiver.recv_timeout(LIMIT).unwrap();
     pool.set_drawing(true);
     let mut waiting = pool.submit(Priority::Idle, 10, |_| Ok(())).unwrap();
@@ -115,26 +131,46 @@ fn recovery_ramps_up_without_wall_clock_sleeps() {
     let at = Instant::now();
     let mut state = Queue::new(8, 16, 4096);
     state.cooling = Some(at);
-    for (ms, ordinary, idle) in [(0,0,false),(80,1,false),(240,4,false),(600,7,true)] {
+    for (ms, ordinary, idle) in [
+        (0, 0, false),
+        (80, 1, false),
+        (240, 4, false),
+        (600, 7, true),
+    ] {
         let lanes = state.lanes(at + Duration::from_millis(ms));
-        assert_eq!((lanes.ordinary, lanes.idle), (ordinary,idle));
+        assert_eq!((lanes.ordinary, lanes.idle), (ordinary, idle));
     }
     state.cooling = None;
-    state.load = Load { gpu_busy: true, ..Default::default() };
+    state.load = Load {
+        gpu_busy: true,
+        ..Default::default()
+    };
     assert_eq!(state.lanes(at).ordinary, 4);
-    state.load = Load { thermal: 5, ..Default::default() };
+    state.load = Load {
+        thermal: 5,
+        ..Default::default()
+    };
     assert!(!state.lanes(at).idle);
     assert_eq!(state.lanes(at).ordinary, 1);
-    state.load = Load { available_mib: 150, ..Default::default() };
+    state.load = Load {
+        available_mib: 150,
+        ..Default::default()
+    };
     assert_eq!(state.lanes(at).ordinary, 1);
-    state.load = Load { target_ms: 8.3, frame_ms: 24.0, ..Default::default() };
+    state.load = Load {
+        target_ms: 8.3,
+        frame_ms: 24.0,
+        ..Default::default()
+    };
     assert_eq!(state.lanes(at).ordinary, 1);
 }
 
 #[test]
 fn a_failed_or_panicked_job_does_not_poison_the_worker() {
     let pool = Scheduler::new(1, 2, 10).unwrap();
-    let bad = pool.submit::<(),_>(Priority::Background, 10, |_| panic!("synthetic error")).unwrap();
+    let bad = pool
+        .submit::<(), _>(Priority::Background, 10, |_| panic!("synthetic error"))
+        .unwrap();
     assert!(bad.join().is_err());
     let good = pool.submit(Priority::Save, 10, |_| Ok(42)).unwrap();
     assert_eq!(good.join().unwrap(), 42);

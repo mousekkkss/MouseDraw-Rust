@@ -17,10 +17,15 @@ pub(super) enum Kind {
 
 impl Kind {
     pub(super) fn length(self) -> usize {
-        match self { Self::Rgba => BYTES, Self::Selection => PIXELS * 2 }
+        match self {
+            Self::Rgba => BYTES,
+            Self::Selection => PIXELS * 2,
+        }
     }
 
-    fn pixel(self) -> usize { self.length() / PIXELS }
+    fn pixel(self) -> usize {
+        self.length() / PIXELS
+    }
 }
 
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -46,7 +51,9 @@ pub(super) struct Header {
 }
 
 impl Header {
-    pub(super) fn bytes(self) -> u64 { (self.length + HEADER) as u64 }
+    pub(super) fn bytes(self) -> u64 {
+        (self.length + HEADER) as u64
+    }
 
     pub(super) fn wire(self) -> [u8; HEADER] {
         let mut data = [0; HEADER];
@@ -74,8 +81,11 @@ pub(super) struct Codec {
 impl Codec {
     pub(super) fn new() -> Self {
         Self {
-            encoder: Encoder::new(), decoder: Decoder::new(),
-            source: Vec::new(), packed: Vec::new(), restored: Vec::new(),
+            encoder: Encoder::new(),
+            decoder: Decoder::new(),
+            source: Vec::new(),
+            packed: Vec::new(),
+            restored: Vec::new(),
         }
     }
 
@@ -86,16 +96,24 @@ impl Codec {
                 channel.copy_from_slice(&value.to_le_bytes());
             }
         }
-        Key { kind: Kind::Rgba, checksum: crc32fast::hash(&self.source) }
+        Key {
+            kind: Kind::Rgba,
+            checksum: crc32fast::hash(&self.source),
+        }
     }
 
     pub(super) fn mask(&mut self, values: &[u16]) -> Result<Key, String> {
-        if values.len() != PIXELS { return Err("选区暂存页尺寸错误".into()); }
-        self.source.resize(PIXELS*2, 0);
+        if values.len() != PIXELS {
+            return Err("选区暂存页尺寸错误".into());
+        }
+        self.source.resize(PIXELS * 2, 0);
         for (bytes, value) in self.source.chunks_exact_mut(2).zip(values) {
             bytes.copy_from_slice(&value.to_le_bytes());
         }
-        Ok(Key { kind: Kind::Selection, checksum: crc32fast::hash(&self.source) })
+        Ok(Key {
+            kind: Kind::Selection,
+            checksum: crc32fast::hash(&self.source),
+        })
     }
 
     pub(super) fn compress(&mut self, key: Key) -> Result<Header, String> {
@@ -105,11 +123,22 @@ impl Codec {
             (Encoding::Solid, unit)
         } else {
             self.packed.resize(max_compress_len(self.source.len()), 0);
-            let n = self.encoder.compress(&self.source, &mut self.packed)
+            let n = self
+                .encoder
+                .compress(&self.source, &mut self.packed)
                 .map_err(|_| "暂存图块压缩失败")?;
-            if n < self.source.len() { (Encoding::Snappy, n) } else { (Encoding::Raw, self.source.len()) }
+            if n < self.source.len() {
+                (Encoding::Snappy, n)
+            } else {
+                (Encoding::Raw, self.source.len())
+            }
         };
-        let mut header = Header { key, encoding, length, encoded: 0 };
+        let mut header = Header {
+            key,
+            encoding,
+            length,
+            encoded: 0,
+        };
         header.encoded = crc32fast::hash(self.payload(header));
         Ok(header)
     }
@@ -125,13 +154,18 @@ impl Codec {
     pub(super) fn read(&mut self, file: &mut impl Read, expected: Header) -> Result<(), String> {
         let mut bytes = [0; HEADER];
         file.read_exact(&mut bytes).map_err(|_| TRUNCATED)?;
-        if bytes != expected.wire() { return Err(BAD.into()); }
+        if bytes != expected.wire() {
+            return Err(BAD.into());
+        }
         self.packed.resize(expected.length, 0);
-        file.read_exact(&mut self.packed).map_err(|_| TRUNCATED.to_owned())
+        file.read_exact(&mut self.packed)
+            .map_err(|_| TRUNCATED.to_owned())
     }
 
     pub(super) fn decode(&mut self, expected: Header) -> Result<(), String> {
-        if crc32fast::hash(&self.packed) != expected.encoded { return Err(BAD.into()); }
+        if crc32fast::hash(&self.packed) != expected.encoded {
+            return Err(BAD.into());
+        }
         let n = expected.key.kind.length();
         self.restored.resize(n, 0);
         match expected.encoding {
@@ -142,33 +176,52 @@ impl Codec {
                 }
             }
             Encoding::Snappy => {
-                if decompress_len(&self.packed).map_err(|_| BAD)? != n ||
-                    self.decoder.decompress(&self.packed, &mut self.restored).map_err(|_| BAD)? != n {
+                if decompress_len(&self.packed).map_err(|_| BAD)? != n
+                    || self
+                        .decoder
+                        .decompress(&self.packed, &mut self.restored)
+                        .map_err(|_| BAD)?
+                        != n
+                {
                     return Err(BAD.into());
                 }
             }
         }
-        if crc32fast::hash(&self.restored) != expected.key.checksum { return Err(BAD.into()); }
+        if crc32fast::hash(&self.restored) != expected.key.checksum {
+            return Err(BAD.into());
+        }
         Ok(())
     }
 
     /// A checksum is only a candidate index. Comparing the complete decoded
     /// bytes prevents an accidental collision from substituting another tile.
-    pub(super) fn same(&self) -> bool { self.restored == self.source }
+    pub(super) fn same(&self) -> bool {
+        self.restored == self.source
+    }
 
     pub(super) fn tile(&self) -> Result<Tile, String> {
         let mut pixels = Vec::new();
-        pixels.try_reserve_exact(PIXELS).map_err(|_| "没有足够内存恢复图块")?;
+        pixels
+            .try_reserve_exact(PIXELS)
+            .map_err(|_| "没有足够内存恢复图块")?;
         for bytes in self.restored.chunks_exact(8) {
-            pixels.push(std::array::from_fn(|i| u16::from_le_bytes([bytes[i*2], bytes[i*2+1]])));
+            pixels.push(std::array::from_fn(|i| {
+                u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]])
+            }));
         }
         Tile::from_pixels(pixels).ok_or_else(|| BAD.into())
     }
 
     pub(super) fn selection(&self) -> Result<Vec<u16>, String> {
         let mut values = Vec::new();
-        values.try_reserve_exact(PIXELS).map_err(|_| "没有足够内存恢复选区")?;
-        values.extend(self.restored.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])));
+        values
+            .try_reserve_exact(PIXELS)
+            .map_err(|_| "没有足够内存恢复选区")?;
+        values.extend(
+            self.restored
+                .chunks_exact(2)
+                .map(|p| u16::from_le_bytes([p[0], p[1]])),
+        );
         Ok(values)
     }
 }
