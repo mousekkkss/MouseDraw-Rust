@@ -179,6 +179,8 @@ jobs:
             shape-library.png
             path-panel.png
             guide-panel.png
+            clone-sources.png
+            clone-toolbar.png
             transform-desktop.png
             transform-portrait.png
             warp-grid.png

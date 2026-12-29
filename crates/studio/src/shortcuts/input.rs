@@ -97,6 +97,7 @@ impl Desk {
             || self.geometry.modal()
             || self.paths.modal()
             || self.aids.modal()
+            || self.retouch.modal()
             || self.projects.modal()
             || self.close
             || self.catalogue.studio
@@ -113,6 +114,7 @@ impl Desk {
             || self.geometry.captured()
             || self.paths_captured()
             || self.guides_captured()
+            || self.retouch_captured()
             || self.input.pan.is_some()
             || self.input.turn.is_some()
             || self.input.resize.is_some()

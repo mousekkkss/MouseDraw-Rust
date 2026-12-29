@@ -24,6 +24,8 @@ mod selection;
 mod typography;
 mod geometry;
 mod paths;
+mod retouch;
+mod fills;
 mod shell;
 mod shortcuts;
 #[cfg(test)]

@@ -451,6 +451,8 @@ impl Desk {
             self.guides_ui(ctx);
         }
         self.geometry_ui(ctx);
+        self.retouch_windows(ctx);
+        self.fill_windows(ctx);
         self.brush_windows(ctx);
         self.timing_panel(ctx);
         self.resource_panel(ctx);

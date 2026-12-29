@@ -35,6 +35,7 @@ impl Revision {
     }
 }
 enum Done {
+    Pattern(crate::fills::Pattern,String),
     Parts(Vec<parts::Part>),
     Layout(Option<Preferences>),
     Loaded(Report),
@@ -375,6 +376,14 @@ impl Desk {
                 self.materials.loupe = false;
                 self.message = format!("已置入 {} 项素材", ids.len());
             }
+            Done::Pattern(pattern,id)=>{
+                self.message=format!("已选用图案 · {}",pattern.name);
+                self.fills.set_pattern(pattern);
+                self.materials.remember(&[id]);
+                self.materials.open=false;
+                self.materials.loupe=false;
+                self.materials.choosing_pattern=false;
+            }
             Done::Texture {
                 texture,
                 paper,
@@ -591,6 +600,14 @@ impl Desk {
                 self.materials.remember(&[id]);
                 self.materials.open = false;
                 self.materials.loupe = false;
+            }
+            Action::Pattern(card)=>{
+                self.material_task("正在载入图案",false,480*MIB,move|lib,budget,ctx|{
+                    let mat=lib.load(&card,budget)?;
+                    ctx.checkpoint()?;
+                    let pattern=crate::fills::decode(&mat,card.title,budget,ctx)?;
+                    Ok(Done::Pattern(pattern,card.meta.id))
+                })?;
             }
             Action::Texture { card, paper } => {
                 let (tone, invert) = (self.materials.tone, self.materials.invert);

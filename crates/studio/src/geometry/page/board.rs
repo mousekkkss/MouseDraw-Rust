@@ -77,7 +77,7 @@ impl Page{
             }
             return true;
         }
-        if let Some(d)=&self.drag&&p.id!=d.id{
+        if let Some(d)=&self.drag&&(p.id!=d.id||p.source!=d.device){
             if p.phase==Phase::Down&&d.device==Source::Finger&&p.source==Source::Finger{
                 self.pinch=Some(Pinch{first:d.id,second:p.id,a:d.last,b:pos});
                 self.m=d.m;self.drag=None;self.tip=None;
@@ -106,6 +106,12 @@ impl Page{
         let mut snap=false;
         let threshold=if self.snap&&!mods.ctrl{6./f64::from(d.view.zoom)}else{0.};
         let enough=pos.distance(d.start)>1.;
+        if !enough&&hit!=Hit::Hand{
+            self.m=d.m;
+            self.tip=None;
+            if up{self.drag=None;}
+            return true;
+        }
         match hit{
             Hit::Hand=>{
                 self.view=d.view;self.view.gesture(d.start,pos,1.,0.);

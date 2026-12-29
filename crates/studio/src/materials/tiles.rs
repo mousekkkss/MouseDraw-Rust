@@ -399,6 +399,10 @@ impl Shelf {
         }
     }
     pub(super) fn activate_default(&mut self) {
+        if self.choosing_pattern&&let Some(i)=self.selected()&&self.cards[i].origin!=Origin::Brush{
+            self.target(Action::Pattern(Box::new(self.cards[i].clone())));
+            return;
+        }
         if self.query.scope != Scope::Surface
             && let [n] = self.chosen().as_slice()
             && self.cards[*n].kind == Kind::Tip

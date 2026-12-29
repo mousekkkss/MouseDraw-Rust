@@ -265,7 +265,7 @@ impl Desk {
         let lut=self.filters.display_lut(self.editor.doc());
         let used_gpu = self.geometry.projection(ui,&self.view,budget,self.input.hover,lut.as_ref()).unwrap_or_else(||
             self.projection
-                .draw(ui, self.editor.doc(), &self.view, budget, self.input.hover,lut.as_ref()));
+                .draw(ui, self.retouch.preview().unwrap_or_else(||self.editor.doc()), &self.view, budget, self.input.hover,lut.as_ref()));
         if !used_gpu && self.resources.gpu.is_some() {
             self.resources.trim_gpu = true;
         }
@@ -279,6 +279,7 @@ impl Desk {
             lut.as_ref(),
         );
         self.guides(ui);
+        self.retouch_overlay(ui);
         if !self.geometry.active(){self.selection_overlay(ui);self.paths_overlay(ui);}
         self.geometry_overlay(ui);
         self.render_peers(&painter);

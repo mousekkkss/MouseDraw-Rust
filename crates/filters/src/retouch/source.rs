@@ -80,11 +80,15 @@ pub struct Sampler{
     order:VecDeque<Coord>,
     matrix:[f64;6],
     smooth:bool,
+    sparse:bool,
 }
 impl Sampler{
     pub fn new(reference:Reference,map:Map,smooth:bool)->Result<Self,String>{
-        Ok(Self{reference,cache:Default::default(),order:Default::default(),matrix:map.transform()?,smooth})
+        Ok(Self{reference,cache:Default::default(),order:Default::default(),matrix:map.transform()?,smooth,sparse:map.scale.iter().any(|n|*n<0.25)})
     }
+    /// Disjoint samples (small on-screen cursors, extreme downscales) must
+    /// not flatten a 128² image for every probe.
+    pub fn sparse(mut self)->Self{self.sparse=true;self}
     fn point(&mut self,x:i64,y:i64)->Color{
         let [w,h]=self.reference.size.map(i64::from);
         let (x,y)=if self.reference.tiled{(x.rem_euclid(w),y.rem_euclid(h))}
@@ -98,6 +102,9 @@ impl Sampler{
                 [v,v,v,65535]
             }
             Source::Composite(doc)=>{
+                if self.sparse{
+                    let mut p=CLEAR;mousedraw_canvas::sample_span(doc,x,y,false,std::slice::from_mut(&mut p));return p
+                }
                 if let Some(t)=self.cache.get(&key){return t.pixels()[tiles::offset(x,y)]}
                 if self.order.len()>=24&&let Some(old)=self.order.pop_front(){self.cache.remove(&old);}
                 let tile=Tile::from_pixels(flatten_tile(doc,key,false)).expect("full composite page");

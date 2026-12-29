@@ -168,6 +168,9 @@ impl Shelf {
                 if self.task.is_some() {
                     ui.disable();
                 }
+                if !brush&&main_action(ui,"选用此图案").clicked(){
+                    self.target(Action::Pattern(Box::new(self.cards[index].clone())));
+                }
                 if self.card_tab == 2 {
                     self.info(ui, index);
                 } else if brush {

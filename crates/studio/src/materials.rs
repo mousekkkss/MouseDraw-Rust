@@ -92,6 +92,7 @@ enum Action {
     Export(Export),
     Pin,
     UseBrush(String),
+    Pattern(Box<Card>),
     Place {
         new: bool,
         items: Vec<Card>,
@@ -145,6 +146,7 @@ struct Results {
 }
 pub(crate) struct Shelf {
     pub open: bool,
+    choosing_pattern:bool,
     library: Library,
     loaded: bool,
     initialized: bool,
@@ -208,6 +210,7 @@ impl Shelf {
     pub fn new(data: &Path) -> Self {
         Self {
             open: false,
+            choosing_pattern:false,
             library: Library::new(data),
             initialized: false,
             loaded: false,
@@ -513,6 +516,7 @@ impl Desk {
     }
     pub fn materials_ui(&mut self, ctx: &Context) {
         let active = self.materials.open;
+        if !active{self.materials.choosing_pattern=false;}
         let low = self.low_memory();
         let shelf = &mut self.materials;
         shelf.touch = self.android;
@@ -566,5 +570,21 @@ impl Desk {
             ctx.request_repaint();
         }
         self.schedule_material_previews(ctx);
+    }
+}
+impl Desk{
+    pub(crate) fn open_pattern_shelf(&mut self,create:bool){
+        let panel=&mut self.materials;
+        panel.choosing_pattern=true;
+        panel.open=true;
+        panel.kind=Kind::Pattern;
+        panel.many=false;
+        panel.scope(Scope::Kind(Kind::Pattern));
+        panel.card_tab=0;
+        if create{
+            panel.title=format!("{} 图案",self.editor.doc().active_layer().name);
+            panel.trim=false;panel.form=Some(Form::Capture);
+        }
+        self.context.request_repaint();
     }
 }
