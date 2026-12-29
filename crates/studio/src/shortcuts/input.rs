@@ -94,6 +94,7 @@ impl Desk {
             || self.selections.modal()
             || self.interchange.modal()
             || self.typography.modal()
+            || self.geometry.modal()
             || self.projects.modal()
             || self.close
             || self.catalogue.studio
@@ -107,6 +108,7 @@ impl Desk {
     fn shortcut_dragging(&self) -> bool {
         self.input.contact.is_some()
             || self.selection_captured()
+            || self.geometry.captured()
             || self.input.pan.is_some()
             || self.input.turn.is_some()
             || self.input.resize.is_some()
@@ -336,6 +338,7 @@ impl Desk {
             self.input.space = true;
             return true;
         }
+        if self.transform_key(key,repeat,mods){return true;}
         if matches!(key,"Enter"|"NumpadEnter")&&!repeat&&self.selection_enter(){return true;}
         if !catalog::valid_chord(key) {
             return false;

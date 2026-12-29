@@ -226,3 +226,16 @@ fn custom_library_removes_embedded_opaque_materials_and_rekeys_collisions(){
     assert!(!std::str::from_utf8(&blob).unwrap().contains("test-only-attachment"));
     assert_eq!(Library::decode(&blob).unwrap().rows.len(),2);
 }
+#[test]
+fn variable_width_tracks_the_interior_pressure_peak(){
+    run(|w|{
+        let mut c=Curve::polyline("pressure",[p(3.,9.),p(30.,9.),p(57.,9.)],false);
+        c.width=12.;
+        c.rest.insert("mousedrawWidth".into(),json!([0.1,1.,0.1]));
+        let v=Paths{items:vec![c],ink:true,..Default::default()};
+        let out=project(&v,[60,20],w).unwrap();
+        assert_eq!(out.pixel(30,5)[3],65535);
+        assert_eq!(out.pixel(6,5)[3],0);
+        assert_eq!(out.pixel(54,5)[3],0);
+    });
+}

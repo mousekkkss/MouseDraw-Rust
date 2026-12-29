@@ -8,12 +8,13 @@ fn arc(out:&mut Vec<Point>,center:Point,ray:Point,sweep:f64){
     for i in 1..=count{out.push(center+Point::from_angle(start+sweep*i as f64/count as f64)*r);}
 }
 
-fn offset(points:&[Point],closed:bool,join:Join,side:f64)->Result<Vec<Point>>{
+fn offset(points:&[Point],closed:bool,join:Join,radius:f64,profile:&[f64])->Result<Vec<Point>>{
     let mut out=Vec::new();
     let n=points.len();
     for i in 0..n{
         if out.len()>MAX_EDGES/2{return Err(COMPLEX.into());}
         let p=points[i];
+        let side=radius*profile.get(i).copied().unwrap_or(1.);
         let u=(p-points[(i+n-1)%n]).unit();
         let v=(points[(i+1)%n]-p).unit();
         let (a,b)=(u.perp()*side,v.perp()*side);
@@ -32,13 +33,29 @@ fn offset(points:&[Point],closed:bool,join:Join,side:f64)->Result<Vec<Point>>{
     if closed{out.push(out[0]);}
     Ok(out)
 }
-fn outline(points:&[Point],closed:bool,style:&Style,r:f64,cap:Cap)->Result<Vec<Point>>{
-    let mut a=offset(points,closed,style.join,r)?;
-    let mut b=offset(points,closed,style.join,-r)?;
+fn profile(c:&Curve,points:&[Point])->Vec<f64>{
+    if c.closed||c.style.dash!=Dash::Solid||!c.style.extra.is_empty(){return vec![];}
+    let Some(nodes)=c.rest.get("mousedrawWidth").and_then(Value::as_array).filter(|v|v.len()==c.nodes.len())else{return vec![];};
+    let value=|i:usize|nodes[i].as_f64().unwrap_or(1.).clamp(0.01,8.);
+    let mut output=vec![1.;points.len()];
+    let mut cursor=0;
+    for (i,node) in c.nodes.iter().enumerate().skip(1){
+        let start=cursor;
+        while cursor<points.len()&&points[cursor]!=node.at{cursor+=1;}
+        if cursor>=points.len(){return vec![];}
+        let a=value(i-1);let b=value(i);
+        let size=(cursor-start).max(1)as f64;
+        for (j,v) in output[start..=cursor].iter_mut().enumerate(){*v=a+(b-a)*j as f64/size;}
+    }
+    output
+}
+fn outline(points:&[Point],closed:bool,style:&Style,r:f64,cap:Cap,widths:&[f64])->Result<Vec<Point>>{
+    let mut a=offset(points,closed,style.join,r,widths)?;
+    let mut b=offset(points,closed,style.join,-r,widths)?;
     let last=points.len()-1;
     if !closed&&cap==Cap::Square{
-        let start=(points[0]-points[1]).unit()*r;
-        let end=(points[last]-points[last-1]).unit()*r;
+        let start=(points[0]-points[1]).unit()*(r*widths.first().copied().unwrap_or(1.));
+        let end=(points[last]-points[last-1]).unit()*(r*widths.last().copied().unwrap_or(1.));
         for v in [&mut a,&mut b]{
             v[0]=v[0]+start;v[last]=v[last]+end;
         }
@@ -121,7 +138,8 @@ pub(super) fn stroke(c:&Curve,size:Coord,inside:Option<&Selection>,aa:bool,w:Wor
         }
         Ok(())
     };
-    dash(&src,c.closed,&c.style,c.width,|points,closed,cap|add(outline(points,closed,&c.style,r,cap)?))?;
+    let widths=profile(c,&src);
+    dash(&src,c.closed,&c.style,c.width,|points,closed,cap|add(outline(points,closed,&c.style,r,cap,&widths)?))?;
     if !c.closed&&src.len()>=2&&let Some(a)=&c.style.arrow{
         let end=src.len()-1;
         let limit=(src[end]-src[0]).norm()*if a.at==At::Both{0.5}else{1.};

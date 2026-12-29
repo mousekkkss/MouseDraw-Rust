@@ -381,3 +381,47 @@ fn lens_luma_is_alpha_weighted_at_word_precision(){
     assert_eq!(depth.value(128,1),0);
     assert_eq!(depth.tiles().pixel(127,1)[3],157)
 }
+#[test]
+fn matting_crosses_tiles_without_stealing_color_from_an_isolated_stroke(){
+    let mut d=Document::new(133,5,Depth::Sixteen).unwrap();
+    let core=[1531,9023,1102,65535];let edge=[65535,60031,63551,43002];
+    for y in 0..5{
+        d.active_mut().pixels.row_mut(0,y,133).fill(core);
+        d.active_mut().pixels.row_mut(128,y,133)[0]=edge;
+    }
+    d.active_mut().pixels.row_mut(130,2,133)[0]=edge;
+    let j=Job::single(&d,Op::Matting(Matting::new(MatteMode::Defringe)),Output::Replace,false).unwrap();
+    execute(&mut d,&j);
+    assert_eq!(d.active_layer().pixels.pixel(128,2),[1531,9023,1102,43002]);
+    assert_eq!(d.active_layer().pixels.pixel(130,2),edge)
+}
+#[test]
+fn unmatte_respects_virtual_masks_selection_and_copy_visibility(){
+    let mut d=Document::new(1,1,Depth::Sixteen).unwrap();
+    let p=[12001,8002,3001,65535];
+    d.active_mut().pixels.row_mut(0,0,1)[0]=p;
+    d.active_mut().mask=Some(Default::default());
+    d.active_mut().mask_default=32768;d.active_mut().opacity=49171;
+    d.selection=Some(Selection::new([1,1],32768));
+    let mut j=Job::single(&d,Op::Matting(Matting::new(MatteMode::Black)),Output::New,false).unwrap();
+    j.steps[0].depth=Some(Mask::Plane(Default::default(),32768));
+    execute(&mut d,&j);
+    assert_eq!(d.layers.len(),2);
+    assert!(!d.layers[0].visible&&d.active_layer().visible);
+    assert_eq!(d.layers[0].pixels.pixel(0,0),p);
+    assert_eq!(d.active_layer().mask_default,32768);
+    assert_eq!(d.active_layer().opacity,49171);
+    let result=d.active_layer().pixels.pixel(0,0);
+    assert_eq!(result[3],65535);
+    for i in 0..3{assert!(result[i].abs_diff((p[i] as f64*1.5).round() as u16)<=1)}
+}
+#[test]
+fn solid_canvas_does_not_gain_an_artificial_exterior_fringe(){
+    let mut d=Document::new(4,4,Depth::Sixteen).unwrap();
+    for y in 0..4{for x in 0..4{d.active_mut().pixels.row_mut(x,y,4)[0]=[x as u16,y as u16,38917,65535]}}
+    for mode in [MatteMode::Defringe,MatteMode::Black,MatteMode::White,MatteMode::Custom]{
+        let j=Job::single(&d,Op::Matting(Matting::new(mode)),Output::New,false).unwrap();
+        assert!(render(&d,&j,BUDGET,&Context::standalone()).is_err());
+        assert_eq!(d.layers.len(),1)
+    }
+}

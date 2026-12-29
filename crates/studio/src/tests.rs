@@ -391,6 +391,13 @@ fn offscreen_draw_and_readback() {
         ("export-workbench",false,1472,880),
         ("export-portrait",true,768,1112),
         ("type-desktop",false,1472,880),
+        ("transform-desktop",false,1536,876),
+        ("transform-portrait",true,768,1112),
+        ("warp-grid",false,1408,840),
+        ("gallery-iris",false,1280,800),
+        ("gallery-iris-portrait",true,768,1112),
+        ("gallery-lens",false,1472,880),
+        ("matte",false,1472,880),
         ("type-portrait",true,768,1112),
     ] {
         let mut d = desk(android, [w, h]);
@@ -487,6 +494,11 @@ fn offscreen_draw_and_readback() {
             "adjustment"=>{assert!(d.run_command(79));}
             "export-workbench"|"export-portrait"=>{assert!(d.run_command(9));}
             "type-desktop"|"type-portrait"=>d.typography_example(),
+            "transform-desktop"|"transform-portrait"=>d.geometry_example(45),
+            "warp-grid"=>d.geometry_example(49),
+            "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}
+            "gallery-lens"=>{assert!(d.run_command(353));}
+            "matte"=>{assert!(d.run_command(147));}
             "sketch-colors" => {
                 d.dock.color_page(373);
                 d.shell.palette = true;
@@ -529,7 +541,7 @@ fn offscreen_draw_and_readback() {
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.draw(&d.context, out, &tv, [w, h]);
             if d.brush_open || d.catalogue.studio || name.starts_with("export-") || name.starts_with("selection-")
-                || name.starts_with("filter-") || matches!(name,"adjustment"|"channels") {
+                || name.starts_with("filter-") || name.starts_with("gallery-iris") || matches!(name,"gallery-lens"|"matte") || matches!(name,"adjustment"|"channels") {
                 std::thread::sleep(Duration::from_millis(24));
             }
             if name.starts_with("dual-") {

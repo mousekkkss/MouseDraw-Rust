@@ -24,6 +24,7 @@ pub struct Desk {
     pub selections:crate::selection::Selections,
     pub interchange:crate::interchange::Interchange,
     pub typography:crate::typography::Typography,
+    pub geometry:crate::geometry::Geometry,
     pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
@@ -107,6 +108,7 @@ impl Desk {
             selections:Default::default(),
             interchange:Default::default(),
             typography:Default::default(),
+            geometry:Default::default(),
             edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
@@ -170,6 +172,7 @@ impl Desk {
         self.selections.release_textures();
         self.interchange.reset_graphics();
         self.typography.reset_graphics();
+        self.geometry.reset_graphics();
         self.materials.reset_graphics();
         self.shell.cursor = None;
         self.shell.hot = None;
@@ -190,6 +193,7 @@ impl Desk {
         &mut self.brushes[slot(self.tool)]
     }
     pub fn select_tool(&mut self, t: Tool) {
+        if !self.geometry_finish(){return;}
         if self.input.contact.is_none() {
             self.selection_tool_reset();
             self.tool = t;
@@ -197,6 +201,7 @@ impl Desk {
         }
     }
     pub fn interrupt(&mut self) {
+        self.geometry_interrupt();
         self.selection_interrupt();
         self.cancel_layer_drag();
         self.cancel_split_gesture();
@@ -302,6 +307,7 @@ impl Desk {
                 self.gallery.release_textures();
                 self.materials.reset_graphics();
                 self.typography.reset_graphics();
+                self.geometry.reset_graphics();
                 self.dock.release_textures();
                 self.catalogue.reset_graphics();
                 self.projection = Projection::default();
@@ -316,6 +322,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
+                if self.geometry_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -425,6 +432,7 @@ impl Desk {
         self.tick_interchange();
         self.tick_typography();
         self.tick_edits();
+        self.tick_geometry();
         self.tick_projects();
         self.tick_tabs();
         self.tick_colors();

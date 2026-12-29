@@ -238,9 +238,9 @@ impl Desk {
         } else {
             0
         };
-        let used_gpu =
+        let used_gpu = self.geometry.projection(ui,&self.view,budget,self.input.hover).unwrap_or_else(||
             self.projection
-                .draw(ui, self.editor.doc(), &self.view, budget, self.input.hover);
+                .draw(ui, self.editor.doc(), &self.view, budget, self.input.hover));
         if !used_gpu && self.resources.gpu.is_some() {
             self.resources.trim_gpu = true;
         }
@@ -253,7 +253,8 @@ impl Desk {
             self.refresh,
         );
         self.guides(ui);
-        self.selection_overlay(ui);
+        if !self.geometry.active(){self.selection_overlay(ui);}
+        self.geometry_overlay(ui);
         self.render_peers(&painter);
         if let Some((_, at, _, _)) = self.input.resize {
             let b = self.brush();
@@ -286,6 +287,8 @@ impl Desk {
                 } else {
                     CursorIcon::ZoomIn
                 }
+            } else if self.geometry.active()||self.input.extra==Some(264){
+                CursorIcon::Move
             } else if self.input.ink_tool() && self.selection_tool_id().is_none() && (self.show_outline() || self.input.hovering_pen) {
                 CursorIcon::None
             } else {
@@ -295,6 +298,7 @@ impl Desk {
         }
         if let Some(p) = self.input.hover
             && self.show_outline()
+            && !self.geometry.active()
             && self.view.hit(p)
             && self.input.ink_tool()
             && self.selection_tool_id().is_none()

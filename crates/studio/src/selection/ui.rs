@@ -134,7 +134,7 @@ impl Desk{
             if widgets::icon(ui,Icon::X,"取消套索",false,side).clicked(){self.selection_cancel();}
         }
         if ui.button("变换选区").clicked(){next=Some(203);}
-        if let Some(id)=next{self.selection_command(id);}
+        if let Some(id)=next{self.run_command(id);}
     }
     pub fn selection_ui(&mut self,ctx:&Context){
         if self.gallery.open||self.materials.modal()||self.projects.modal()||self.close||self.shell.settings||self.lan.open{return;}

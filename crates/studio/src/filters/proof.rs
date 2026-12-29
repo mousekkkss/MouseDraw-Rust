@@ -8,6 +8,8 @@ pub(super) struct Display{
     split:Option<f32>,
     pub before:bool,
     pub pan:bool,
+    pub background:Option<C>,
+    pub fixed:Option<f32>,
     pub click:Option<[f32;2]>,
 }
 fn upload(ctx:&Context,t:&mut Option<[TextureHandle;2]>,proof:fx::Proof){
@@ -41,15 +43,17 @@ impl Display{
         upload(ctx,&mut self.textures,proof)
     }
     pub fn fit(&mut self){self.zoom=1.;self.offset=egui::Vec2::ZERO;self.split=None;self.before=false}
-    pub fn paint(&mut self,ui:&mut Ui,r:Rect){
+    pub fn paint(&mut self,ui:&mut Ui,r:Rect){self.interactive(ui,r,false);}
+    pub fn interactive(&mut self,ui:&mut Ui,r:Rect,editing:bool)->Option<(Rect,egui::Response)>{
+        self.click=None;
         let c=Chrome::from_visuals(ui.visuals());
         ui.painter().rect_filled(r,0.,c.field);
         let Some(t)=&self.textures else{
             ui.put(Rect::from_center_size(r.center(),vec2(27.,27.)),egui::Spinner::new());
-            return
+            return None
         };
         let reply=ui.interact(r,ui.id().with("filter-proof"),Sense::click_and_drag());
-        if reply.double_clicked(){self.offset=egui::Vec2::ZERO;self.zoom=1.;self.split=None}
+        if !editing&&reply.double_clicked(){self.offset=egui::Vec2::ZERO;self.zoom=1.;self.split=None}
         if reply.hovered(){
             let delta=ui.input(|s|s.smooth_scroll_delta.y);
             if delta!=0.{
@@ -62,8 +66,9 @@ impl Display{
         if reply.dragged()||reply.is_pointer_button_down_on(){
             if self.pan||ui.input(|i|i.key_down(egui::Key::Space)){
                 self.offset+=reply.drag_delta()
-            }else if let Some(p)=reply.interact_pointer_pos(){
+            }else if !editing&&let Some(p)=reply.interact_pointer_pos(){
                 self.split=Some(p.x.clamp(r.left(),r.right()));
+                if self.fixed.is_some(){self.fixed=Some(((p.x-r.left())/r.width()).clamp(0.,1.))}
             }
         }else{self.split=None}
         let scale=(r.width()/self.extent.x).min(r.height()/self.extent.y)*self.zoom*0.93;
@@ -73,11 +78,12 @@ impl Display{
             self.click=Some([(at.x-dst.left())/dst.width(),(at.y-dst.top())/dst.height()]);
         }
         let visible=dst.intersect(r);
-        if !visible.is_positive(){return}
-        checker(ui,visible);
+        if !visible.is_positive(){return Some((dst,reply))}
+        if let Some(fill)=self.background{ui.painter().rect_filled(visible,0.,fill);}else{checker(ui,visible);}
+        let divider=self.split.or_else(||self.fixed.map(|u|r.left()+u*r.width()));
         let uv=Rect::from_min_max(pos2(0.,0.),pos2(1.,1.));
         let p=ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-        if !self.before&&let Some(x)=self.split{
+        if !editing&&!self.before&&let Some(x)=divider{
             let mut left=r;left.max.x=x;
             let mut right=r;right.min.x=x;
             p.with_clip_rect(left).image(t[0].id(),dst,uv,C::WHITE);
@@ -86,5 +92,6 @@ impl Display{
         }else{
             p.image(t[usize::from(!self.before)].id(),dst,uv,C::WHITE);
         }
+        Some((dst,reply))
     }
 }

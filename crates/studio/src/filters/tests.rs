@@ -73,3 +73,53 @@ fn curve_layer_edits_respect_existing_identity(){
     assert!(d.edit_adjustment());
     assert!(d.cancel_filter());assert_eq!(d.editor.revision(),original)
 }
+#[test]
+fn gallery_commands_retain_their_layer_target_and_close_without_history(){
+    let mut d=desk();let revision=d.editor.revision();
+    for command in 348..=353{
+        assert!(d.filter_command(command));
+        let s=d.filters.panel.as_ref().unwrap();
+        let Op::Gallery(g)=&s.step.op else{panic!("missing gallery")};
+        assert_eq!(Some(g.mode),fx::Mode::command(command));
+        assert!(s.job(d.editor.doc()).is_ok());
+        assert!(d.cancel_filter());
+    }
+    assert_eq!(d.editor.revision(),revision)
+}
+#[test]
+fn destructive_and_editable_jobs_use_the_same_draft_step(){
+    let d=desk();let mut session=Session::new(&d,Page::Browser).unwrap();
+    let mut gallery=fx::Gallery::new(fx::Mode::Lens,d.editor.doc().dimensions());
+    gallery.lens.depth=fx::LensSource::Alpha;
+    session.step.op=Op::Gallery(gallery.into());
+    session.step.depth=Some(Mask::Plane(d.editor.doc().active_layer().pixels.clone(),0));
+    session.step.blend=Blend::Screen;
+    session.step.opacity=13601;
+    for output in [Output::Replace,Output::New,Output::Stack]{
+        session.output=output;
+        let (job,at)=session.job(d.editor.doc()).unwrap();
+        assert_eq!(job.steps[at].blend,Blend::Screen);
+        assert_eq!(job.steps[at].opacity,13601);
+        assert!(job.steps[at].depth.is_some())
+    }
+}
+#[test]
+fn matting_opens_on_the_original_pixels_even_while_editing_mask(){
+    let mut d=desk();
+    d.editor.edit("样本蒙版",|doc|{
+        doc.active_mut().mask=Some(Default::default());
+        doc.active_mut().mask_default=65535;
+        doc.edit_mask=true;Ok(())
+    }).unwrap();
+    for k in 147..=150{
+        assert!(d.filter_command(k));
+        let panel=d.filters.panel.as_ref().unwrap();
+        let (job,_)=panel.job(d.editor.doc()).unwrap();
+        assert!(matches!(job.steps[0].op,Op::Matting(_)));
+        assert_eq!(job.output,Output::New);
+        assert!(!job.target_mask);
+        assert!(job.source.same(&d.editor.doc().active_layer().pixels));
+        assert!(d.cancel_filter());
+        assert!(d.editor.doc().edit_mask)
+    }
+}

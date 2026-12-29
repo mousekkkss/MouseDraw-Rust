@@ -63,6 +63,7 @@ impl Desk {
             && !self.selections.modal()
             && !self.interchange.modal()
             && !self.typography.modal()
+            && !self.geometry.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -94,6 +95,7 @@ impl Desk {
         }
         if *key == Key::Escape && !*repeat {
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
+            if self.geometry_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
@@ -131,6 +133,7 @@ impl Desk {
             || self.selections.modal()
             || self.interchange.modal()
             || self.typography.modal()
+            || self.geometry.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()
@@ -160,7 +163,7 @@ impl Desk {
         if self.input.contact.is_some() || self.catalogue.studio || self.catalogue.pen_open {
             return false;
         }
-        if *key==Key::Enter && !*repeat && self.selection_enter(){return true;}
+        if *key==Key::Enter && !*repeat && (self.transform_accept()||self.selection_enter()){return true;}
         if *key == Key::F8 && !*repeat {
             self.materials.open = true;
             return true;
@@ -290,6 +293,7 @@ impl Desk {
         if !pos.is_finite() {
             return;
         }
+        if self.geometry.captured()&&self.geometry_pointer(p,pos){return;}
         if self.selection_captured() && self.selection_pointer(p,pos){return;}
         if self.typography.modal(){
             self.typography.pointer(p,self.ppp);
@@ -485,6 +489,8 @@ impl Desk {
             return;
         }
         if p.source == Source::Finger && (!self.finger_paint || self.input.gesture.active()) {
+            if p.phase==Phase::Down&&self.geometry.active()&&!self.input.gesture.active()
+                &&self.geometry_pointer(p,pos){return;}
             self.gesture(p, pos);
             return;
         }
@@ -525,6 +531,7 @@ impl Desk {
             }
             return;
         }
+        if self.geometry_pointer(p,pos){return;}
         if self.input.extra==Some(267){
             if self.view.hit(pos){
                 let at=self.view.document(pos);

@@ -34,6 +34,7 @@ impl Target{
 }
 #[derive(Default)]
 pub(crate) struct Outcome{
+    pub transform:bool,
     pub doc:Option<Document>,
     pub clipboard:Option<Clipboard>,
     pub message:String,
@@ -116,6 +117,7 @@ impl Desk{
                     self.after_history();
                 }
                 if let Some(clip)=out.clipboard{self.edits.clip=Some(clip);}
+                if out.transform{self.geometry.after_paste();}
                 out.message
             }
         };
@@ -157,7 +159,7 @@ impl Desk{
                     let mut work=Work::new(ctx,budget);
                     let clip=edit::copy(&doc,code==31,&mut work)?;
                     if code==29{edit::fill(&mut doc,Pass::clear(false),&mut work)?;}
-                    Ok(Outcome{doc:(code==29).then_some(doc),clipboard:Some(clip),
+                    Ok(Outcome{transform:false,doc:(code==29).then_some(doc),clipboard:Some(clip),
                         message:if code==29{"已剪切"}else{"已复制"}.into()})
                 });
             }
@@ -167,7 +169,10 @@ impl Desk{
                     return true;
                 };
                 let mode=match code{34=>Paste::Inside,35=>Paste::Outside,_=>Paste::Place};
-                self.edit_pixels(title,move|doc,work|edit::paste(doc,&clip,mode,work).map(drop));
+                self.submit_edit(title,move|mut doc,budget,ctx|{
+                    edit::paste(&mut doc,&clip,mode,&mut Work::new(ctx,budget))?;
+                    Ok(Outcome{transform:code==32,..Outcome::update(doc)})
+                });
             }
             36..=41=>{
                 let pass=if code<=37{Pass::clear(code==37)}else{

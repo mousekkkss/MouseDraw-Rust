@@ -331,6 +331,7 @@ impl Desk {
         let width = bar.width();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = if width > 1400. { 13. } else { 8. };
+            if self.geometry.active()&&self.geometry_options(ui,false){return;}
             let name = self.tool_id();
             let symbol = TOOLS
                 .iter()
@@ -351,6 +352,7 @@ impl Desk {
             );
             popup(ui, "toolbar-tools", &res, |ui| self.tool_menu(ui));
             sep(ui, 22.);
+            if self.geometry_options(ui,false){return;}
             if self.selection_tool_id().is_some(){
                 self.selection_options(ui);
                 return;

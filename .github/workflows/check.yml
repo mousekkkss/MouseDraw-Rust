@@ -168,6 +168,13 @@ jobs:
             export-workbench.png
             export-portrait.png
             type-desktop.png
+            transform-desktop.png
+            transform-portrait.png
+            warp-grid.png
+            gallery-iris.png
+            gallery-iris-portrait.png
+            gallery-lens.png
+            matte.png
             type-portrait.png
           if-no-files-found: ignore
           retention-days: 1

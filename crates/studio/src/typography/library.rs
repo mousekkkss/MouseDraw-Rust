@@ -440,6 +440,8 @@ impl Library{
             if ui.add_enabled(enabled,egui::Button::new("载入样式…")).clicked(){self.pick=Some(Pick::Style);d.requests.push(Request::Open);}
         });
         if !self.styles.is_empty(){ui.separator();ui.strong("本机样式");}
+        let mut pending_style=None;
+        let mut remove=None;
         for (index,p) in self.styles.iter().enumerate(){
             ui.horizontal(|ui|{
                 let width=(ui.available_width()-84.).max(80.);
@@ -447,13 +449,15 @@ impl Library{
                 if ui.add_sized(vec2(width,45.),egui::Button::new(label).truncate()).clicked(){p.apply(t,r);}
                 ui.add_enabled_ui(enabled,|ui|{
                     if widgets::icon(ui,Icon::Download,"导出文字样式",false,29.).clicked(){
-                        self.pick=Some(Pick::Write(p.clone()));
+                        pending_style=Some(Pick::Write(p.clone()));
                         d.requests.push(Request::SaveAs{name:format!("{}.mdtype",mousedraw_output::safe_name(&p.name))});
                     }
-                    if widgets::icon(ui,Icon::Trash2,"删除本机样式",false,29.).clicked(){self.confirm=Some(Confirm::Remove(index));}
+                    if widgets::icon(ui,Icon::Trash2,"删除本机样式",false,29.).clicked(){remove=Some(Confirm::Remove(index));}
                 });
             });
         }
+        if pending_style.is_some(){self.pick=pending_style;}
+        if remove.is_some(){self.confirm=remove;}
         ui.separator();ui.strong("内置样式");
         ui.horizontal(|ui|{
             let width=(ui.available_width()-12.)*0.5;

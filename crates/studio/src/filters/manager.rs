@@ -20,6 +20,7 @@ impl Session{
     fn recipe(&mut self,doc:&Document,slot:Option<usize>,op:Op){
         self.step=slot.map_or_else(||Step::new(op,doc.selection.as_ref()),|n|self.stack.steps[n].clone());
         self.step.enabled=true;
+        self.gallery=gallery::Panel::for_step(&self.step);
         self.edit=slot;
         self.nested=true;self.page=Page::Browser;self.output=Output::Stack;
         self.pane=if slot.is_some(){Pane::Parameters}else{Pane::Catalog};
@@ -43,6 +44,16 @@ impl Session{
                     if ui.add_enabled(!self.locked&&n<fx::STEPS,egui::Button::new("＋ 添加滤镜")).clicked(){
                         self.recipe(doc,None,Op::Filter(fx::definition(1).unwrap().defaults(d.color,d.background)))
                     }
+                    ui.add_enabled_ui(!self.locked&&n<fx::STEPS,|ui|{
+                        ui.menu_button(if slim{"模糊"}else{"模糊画廊"},|ui|{
+                            for mode in fx::Mode::GROUP.into_iter().chain([fx::Mode::Lens]){
+                                if ui.button(mode.name()).clicked(){
+                                    self.recipe(doc,None,Op::Gallery(fx::Gallery::new(mode,doc.dimensions()).into()));
+                                    ui.close_menu()
+                                }
+                            }
+                        });
+                    });
                 });
             });
             ui.add_space(9.);

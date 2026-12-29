@@ -18,6 +18,8 @@ use std::{
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct State {
     #[serde(default)]
+    geometry:crate::geometry::Settings,
+    #[serde(default)]
     selection:crate::selection::Preferences,
     #[serde(default)]
     shell: Option<crate::shell::Options>,
@@ -121,6 +123,7 @@ impl Desk {
     pub fn restore_preferences(&mut self) {
         if let Some(state) = &self.preferences.last {
             self.selections.restore_preferences(state.selection.clone());
+            self.geometry.settings=state.geometry;
             if let Some(layout) = &state.dock {
                 self.dock.layout = layout.clone().validated();
             }
@@ -186,6 +189,7 @@ impl Desk {
         let same = prefs.last.as_ref().is_some_and(|s| {
             s.controls == self.controls
                 && self.selections.matches_preferences(&s.selection)
+                && self.geometry.settings==s.geometry
                 && s.dock.as_ref() == Some(&self.dock.layout)
                 && s.shell.as_ref() == Some(&self.shell.options)
                 && s.budget.as_ref() == Some(&self.resources.limits)
@@ -218,6 +222,7 @@ impl Desk {
             self.catalogue.remember(t, &self.brushes[slot(t)]);
         }
         let next = State {
+            geometry:self.geometry.settings,
             selection:self.selections.preferences(),
             shell: Some(self.shell.options.clone()),
             dock: Some(self.dock.layout.clone()),

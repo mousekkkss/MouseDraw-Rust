@@ -1,6 +1,9 @@
 //! Filter dialogs are local to one project and never edit the main document
 //! while dragging. Workers consume immutable revisions and return transactions.
 mod browser;
+mod profiles;
+mod gallery;
+mod matte;
 mod adjust;
 mod manager;
 mod proof;
@@ -56,6 +59,8 @@ struct Session{
     group:String,
     list:bool,
     pane:Pane,
+    gallery:gallery::Panel,
+    matte:matte::Panel,
     parameters:bool,
     compare:proof::Display,
     stamp:u64,
@@ -82,7 +87,7 @@ impl Session{
         let op=Op::Filter(fx::definition(1).unwrap().defaults(d.color,d.background));
         Ok(Self{origin:Origin::capture(d),page,stack,output,visible,locked,nested:false,edit:None,
             step:Step::new(op,doc.selection.as_ref()),search:String::new(),group:"全部".into(),
-            list:true,pane:Pane::Catalog,parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
+            list:true,pane:Pane::Catalog,gallery:gallery::Panel::default(),matte:matte::Panel::default(),parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
             proof:None,error:String::new(),painter:None,draft:false,confirm:false})
     }
     fn invalidate(&mut self){
@@ -105,7 +110,8 @@ impl Session{
             Ok((job,k))
         }else{
             let mut j=Job::single(d,self.step.op.clone(),self.output,self.visible)?;
-            if self.output.editable(){j.steps[0]=self.step.clone()}
+            j.steps[0]=self.step.clone();
+            j.validate(d)?;
             Ok((j,0))
         }
     }
@@ -133,9 +139,12 @@ impl Session{
             let bytes=job.working_bytes(&doc,Quality::Preview(limit))?;
             let prior=self.cache.clone().filter(|p|p.accepts(&job));
             let stamp=self.stamp;
+            let overlay=if matches!(self.step.op,Op::Gallery(_)){self.gallery.overlay()}else{None};
             d.resources.queue()?.submit(Priority::Background,bytes,move|ctx|{
                 let mut cached=match prior{Some(c)=>c,None=>fx::Preview::build(&doc,&job,limit,bytes,ctx)?};
-                let proof=cached.render(&job,index,ctx)?;
+                let proof=if let Some(depth)=overlay{
+                    cached.gallery_overlay(&job.steps[index],depth,ctx)?
+                }else{cached.render(&job,index,ctx)?};
                 Ok((stamp,cached,proof))
             })
         };
@@ -144,11 +153,12 @@ impl Session{
 }
 struct Pending {
     origin:Origin,
-    task:Ticket<fx::Prepared>,
+    task:Ticket<(fx::Prepared,Option<mousedraw_canvas::Tiles>)>,
     last:Option<Recipe>,
 }
 #[derive(Default)]
 pub struct Filters{
+    display:profiles::DisplayCache,
     panel:Option<Box<Session>>,
     adjust:Option<Box<adjust::Panel>>,
     layer_job:Option<adjust::ApplyLayer>,
@@ -170,18 +180,34 @@ impl Filters{
     }
     fn run(&mut self,d:&Desk,job:Job,last:Option<Recipe>)->Result<(),String>{
         let doc=d.editor.doc().clone();
-        let bytes=job.working_bytes(&doc,Quality::Final)?;
-        let task=d.resources.queue()?.submit(Priority::Background,bytes,move |ctx|fx::render(&doc,&job,bytes,ctx))?;
+        let mut bytes=job.working_bytes(&doc,Quality::Final)?;
+        let save=self.panel.as_ref().is_some_and(|p|p.page==Page::Browser&&!p.nested&&p.gallery.save_mask&&matches!(p.step.op,Op::Gallery(_)));
+        if save{
+            let pages=doc.width.div_ceil(128) as usize*doc.height.div_ceil(128) as usize;
+            bytes=bytes.saturating_add(pages.saturating_mul(mousedraw_canvas::tiles::BYTES));
+        }
+        let task=d.resources.queue()?.submit(Priority::Background,bytes,move |ctx|{
+            let prepared=fx::render(&doc,&job,bytes,ctx)?;
+            let channel=if save{
+                let step=job.steps.last().ok_or("未找到模糊步骤")?;
+                Some(fx::gallery_map(step,doc.dimensions(),false,ctx)?)
+            }else{None};
+            Ok((prepared,channel))
+        })?;
         self.pending=Some(Pending{origin:Origin::capture(d),task,last});
         Ok(())
     }
     fn poll(&mut self,d:&mut Desk){
         let Some(done)=self.pending.as_mut().and_then(|p|p.task.try_take())else{return};
         let task=self.pending.take().unwrap();
-        let result=done.and_then(|p|{
+        let result=done.and_then(|(p,channel)|{
             if !task.origin.matches(d){return Err("图层或选区已变化，未应用滤镜".into())}
             let label=p.label().to_owned();
-            d.editor.edit(&label,|doc|p.apply(doc))?;
+            d.editor.edit(&label,|doc|{
+                p.apply(doc)?;
+                if let Some(tiles)=channel{mousedraw_selection::add_channel(doc,mousedraw_selection::Channel::new("模糊蒙版"),tiles)?;}
+                Ok(())
+            })?;
             if let Some(last)=task.last{self.last=Some((d.projects.current.key,last))}
             d.after_history();d.message=format!("已应用「{label}」");
             self.panel=None;self.adjust=None;
@@ -214,6 +240,13 @@ impl Filters{
                 self.run(d,j,None)?
             }
             78..=95|112=>self.adjust=Some(adjust::Panel::new(d,code,false)?),
+            147..=150=>self.panel=Some(Box::new(Session::matte(d,code)?)),
+            348..=353=>{
+                let mut session=Session::new(d,Page::Browser)?;
+                let g=fx::Gallery::new(fx::Mode::command(code).unwrap(),doc.dimensions());
+                session.step.op=Op::Gallery(g.into());
+                self.panel=Some(Box::new(session));
+            }
             319..=321=>{
                 if code==320{
                     if let Some((tab,r))=&self.last&&*tab==d.projects.current.key{
@@ -234,7 +267,7 @@ enum Action{
     #[default] None,Cancel,Apply,ApplyTone,EditSource,Bake,UpdateSource(bool),
 }
 impl Desk{
-    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|319..=321)}
+    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|147..=150|319..=321|348..=353)}
     pub fn filter_command(&mut self,code:u16)->bool{
         if !self.supports_filter_command(code)||self.gallery.open{return false}
         self.finish_ink();

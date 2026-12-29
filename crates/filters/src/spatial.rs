@@ -16,6 +16,8 @@ mod restore;
 mod guide;
 mod gallery;
 mod field;
+mod matte;
+pub use matte::{Matting,MatteMode};
 pub(crate) use gallery::budget as gallery_budget;
 mod color;
 mod atmosphere;
@@ -195,4 +197,9 @@ pub fn gallery_map(step:&Step,size:Coord,depth:bool,ctx:&Context)->Result<Tiles,
         let v=word(value*MAX);
         if v==0{CLEAR}else{[65535,65535,65535,v]}
     })
+}
+pub(crate) fn run_matte(image:&Tiles,size:Coord,m:&Matting,depth:Depth,step:&Step,scale:f64,ctx:&Context)->Result<Tiles,String>{
+    let src=Input{tex:image,size};
+    let result=matte::execute(src,m,step,scale,ctx)?;
+    combine(src,result,step,depth,ctx)
 }

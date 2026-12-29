@@ -51,6 +51,7 @@ impl Session{
         if self.page==Page::Manage{
             size=size.min(vec2(640.,(315.+self.stack.steps.len() as f32*50.).min(720.)))
         }else if self.page==Page::Mask{size=size.min(vec2(998.,704.))}
+        else if matches!(self.step.op,Op::Matting(_))&&size.x>size.y{size=size.min(vec2(1010.,681.))}
         let mut action=Action::None;
         egui::Modal::new("filter-edit".into()).frame(Frame::new().fill(c.sheet).corner_radius(6.))
             .show(ctx,|ui|{
@@ -58,7 +59,11 @@ impl Session{
                 let head=cell(r.left(),r.top(),r.width(),if compact{43.}else{52.});
                 ui.painter().hline(head.left()..=head.left()+head.width()*0.24,head.top()+1.5,Stroke::new(3.,C::from_rgb(170,28,48)));
                 ui.painter().hline(head.x_range(),head.bottom(),Stroke::new(1.,c.edge));
-                let (name,en)=match self.page{Page::Browser=>("滤镜与调整","FILTERS"),Page::Manage=>("可编辑滤镜","FILTER STACK"),Page::Mask=>("滤镜蒙版","FILTER MASK")};
+                let (name,en)=match self.page{
+                    Page::Browser if matches!(self.step.op,Op::Matting(_))=>("图层修边","MATTING"),
+                    Page::Browser if matches!(&self.step.op,Op::Gallery(g) if g.mode==fx::Mode::Lens)=>("镜头模糊","LENS BLUR"),
+                    Page::Browser if matches!(self.step.op,Op::Gallery(_))=>("模糊画廊","BLUR GALLERY"),
+                    Page::Browser=>("滤镜与调整","190 EFFECTS"),Page::Manage=>("可编辑滤镜","FILTER STACK"),Page::Mask=>("滤镜蒙版","FILTER MASK")};
                 title(ui,head,name,en,c);
                 let x=cell(head.right()-44.,head.center().y-17.,34.,34.);
                 if c.icon(ui,x,"fx-close",Icon::X,16.,false).on_hover_text("取消").clicked(){action=Action::Cancel}
@@ -67,6 +72,8 @@ impl Session{
                 let body=Rect::from_min_max(pos2(r.left(),head.bottom()+1.),pos2(r.right(),footer.top()));
                 let mut bottom=section(ui,"filter-footer",footer.shrink2(vec2(12.,7.)));
                 match self.page{
+                    Page::Browser if matches!(self.step.op,Op::Matting(_))=>self.matte_ui(ui,body,d,&mut bottom,&mut action),
+                    Page::Browser if matches!(self.step.op,Op::Gallery(_))=>self.gallery_ui(ui,body,d,&mut bottom,&mut action),
                     Page::Browser=>self.browser(ui,body,d,favorites,&mut bottom,&mut action),
                     Page::Manage=>self.manage(ui,body,d,clip,&mut bottom,&mut action),
                     Page::Mask=>self.mask_controls(ui,body,d,&mut bottom,&mut action),
@@ -251,9 +258,7 @@ impl Session{
                         });
                     }
                 }else{
-                    ui.label(p.label);
-                    ui.spacing_mut().slider_width=(ui.available_width()-72.).max(24.);
-                    changed|=ui.add(egui::Slider::new(n,p.low..=p.high).step_by(p.quantum)).changed();
+                    changed|=gallery::slider(ui,p.label,n,p.low,p.high,p.quantum);
                 }
             }
             if def.uses_color(){

@@ -362,6 +362,7 @@ impl Desk {
         ui.menu_button("编辑", |ui| {
             self.command_menu(ui,26..=35);
             ui.menu_button("填充与描边",|ui|self.command_menu(ui,36..=44));
+            ui.menu_button("变换",|ui|self.command_menu(ui,45..=57));
             self.command_menu(ui,[0,116,0,303,304,305])
         });
         ui.menu_button("图层", |ui| self.layer_menu(ui));
@@ -372,7 +373,7 @@ impl Desk {
             self.command_menu(ui, [209, 210, 211, 212, 213, 214, 215, 217, 235, 238])
         });
         ui.separator();
-        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 267, 0, 313, 314]);
+        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 264, 267, 268, 0, 313, 314]);
         self.symmetry(ui);
         ui.separator();
         if ui.button("素材库").clicked() {
@@ -442,7 +443,8 @@ impl Desk {
             }
         }
         self.materials_ui(ctx);
-        self.selection_ui(ctx);
+        if !self.geometry.active(){self.selection_ui(ctx);}
+        self.geometry_ui(ctx);
         self.brush_windows(ctx);
         self.timing_panel(ctx);
         self.resource_panel(ctx);

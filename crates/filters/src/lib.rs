@@ -4,7 +4,7 @@
 mod catalog;
 mod gallery;
 pub use gallery::*;
-pub use spatial::gallery_map;
+pub use spatial::{gallery_map,Matting,MatteMode};
 mod feather;
 pub use feather::{feather,feather_bytes};
 mod point;
@@ -43,11 +43,12 @@ impl Job{
     pub fn single(d:&Document,op:Op,out:Output,visible:bool)->Result<Self,String>{
         let l=d.active_layer();
         let mut stack=if !visible&&out.editable(){Stack::read(d,l.id)?}else{None};
-        let source=if d.edit_mask{l.mask.clone().ok_or("活动图层没有蒙版")?}
+        let target_mask=d.edit_mask&&!matches!(op,Op::Matting(_));
+        let source=if target_mask{l.mask.clone().ok_or("活动图层没有蒙版")?}
             else{stack.as_ref().map_or_else(||l.pixels.clone(),|s|s.source(l))};
         let mut steps=stack.take().map(|s|s.steps).unwrap_or_default();
         steps.push(Step::new(op,d.selection.as_ref()));
-        let job=Self{layer:l.id,target_mask:d.edit_mask,visible,output:out,steps,source};
+        let job=Self{layer:l.id,target_mask,visible,output:out,steps,source};
         job.validate(d)?;
         Ok(job)
     }
@@ -56,7 +57,11 @@ impl Job{
             steps:stack.steps.clone(),source:stack.source(d.active_layer())}
     }
     pub fn validate(&self,d:&Document)->Result<(),String>{
-        if self.layer!=d.active||self.target_mask!=d.edit_mask{return Err(CHANGED.into())}
+        let matte=self.steps.len()==1&&matches!(self.steps[0].op,Op::Matting(_));
+        if self.layer!=d.active||self.target_mask!=d.edit_mask&&!(matte&&self.output==Output::New&&!self.target_mask){return Err(CHANGED.into())}
+        if matte&&(self.visible||self.target_mask||self.output.editable()||effect::adjustment(d.active_layer())||!d.editable(d.active)){
+            return Err("修边需要一个可见且未锁定的图层".into())
+        }
         let l=d.active_layer();
         if self.target_mask&&(l.mask.is_none()||self.output.editable()||self.visible){
             return Err("图层蒙版仅支持像素滤镜和输出到新图层".into())
@@ -89,6 +94,10 @@ impl Job{
         let mut spatial=false;
         let mut scratch=0;
         for step in self.steps.iter().filter(|s|s.active()){
+            if let Op::Matting(m)=&step.op{
+                spatial=true;
+                if m.mode==MatteMode::Defringe{scratch=scratch.max(7<<20)}
+            }
             if let Op::Gallery(g)=&step.op{
                 spatial=true;
                 let (used,bytes)=spatial::gallery_budget(g,size,count,pages);
@@ -125,16 +134,24 @@ impl Job{
 
 pub struct Prepared{
     layer:LayerId,target_mask:bool,output:Output,
-    visible:bool,result:Tiles,stack:Option<Stack>,label:String,
+    visible:bool,result:Tiles,stack:Option<Stack>,label:String,copy_visual:bool,prior_mask:bool,
 }
 impl Prepared{
     pub fn label(&self)->&str{&self.label}
     pub fn apply(self,d:&mut Document)->Result<(),String>{
-        if d.active!=self.layer||d.edit_mask!=self.target_mask{return Err(CHANGED.into())}
+        if d.active!=self.layer||d.edit_mask!=self.prior_mask{return Err(CHANGED.into())}
         if self.output.new_layer(){
             if d.layers.len()>=MAX_LAYERS{return Err("图层数量达到上限".into())}
             let id=d.next_id();
             let mut l=Layer::empty(id,&self.label);
+            if self.copy_visual{
+                let base=d.active_layer();
+                l.name=format!("{} · {}",base.name,self.label);
+                l.opacity=base.opacity;l.fill_opacity=base.fill_opacity;l.blend=base.blend;l.clip=base.clip;
+                l.mask=base.mask.clone();l.mask_density=base.mask_density;l.mask_default=base.mask_default;
+                l.mask_enabled=base.mask_enabled;l.mask_linked=base.mask_linked;l.tag=base.tag;
+                d.active_mut().visible=false;
+            }
             l.pixels=self.result;
             let index=if self.visible{d.layers.len()}else{
                 l.parent=d.active_layer().parent;
@@ -164,6 +181,10 @@ pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,S
         result=render::run(&result,d.dimensions(),d.depth,step,1.,d.selection.as_ref(),ctx)?;
     }
     if job.target_mask&&!job.output.new_layer(){result=render::pack_alpha(&result,d.dimensions(),ctx)?}
+    let copy_visual=job.steps.len()==1&&matches!(job.steps[0].op,Op::Matting(_));
+    if copy_visual&&result.len()==original.len()&&result.iter().all(|(key,t)|original.tile(key).is_some_and(|old|std::sync::Arc::ptr_eq(old,t)||old.pixels()==t.pixels())){
+        return Err("没有需要修复的边缘，图层保持不变".into())
+    }
     let mut stack=job.output.editable().then(||Stack{base:original,steps:job.steps.clone(),editing:false});
     if let Some(editable)=stack.as_mut(){
         for step in &mut editable.steps{
@@ -175,7 +196,7 @@ pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,S
     }
     let label=job.steps.last().map_or("移除滤镜",|s|s.op.name()).to_owned();
     ctx.checkpoint()?;
-    Ok(Prepared{layer:job.layer,target_mask:job.target_mask,output:job.output,visible:job.visible,result,stack,label})
+    Ok(Prepared{layer:job.layer,target_mask:job.target_mask,output:job.output,visible:job.visible,result,stack,label,copy_visual,prior_mask:d.edit_mask})
 }
 pub fn edit_source(d:&mut Document)->Result<(),String>{
     let l=d.active_layer();

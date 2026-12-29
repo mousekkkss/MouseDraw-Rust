@@ -48,6 +48,7 @@ impl Desk {
         Self::tabs_supports(code)
             || matches!(code,3|9|10|137|267)
             || Self::selection_supports(code)
+            || Self::geometry_supports(code)
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
             || matches!(code,
@@ -64,6 +65,8 @@ impl Desk {
         if self.gallery.open && !matches!(code,1|2|11..=14|22..=25|237..=242) {
             return false;
         }
+        if Self::geometry_supports(code)||code==203{return self.geometry_command(code);}
+        if self.geometry.active()&&!matches!(code,26..=28|209..=217|235..=238){return false;}
         if Self::selection_supports(code){return self.selection_command(code);}
         if matches!(code,29..=208|319..=321) && !self.selection_finish(){return false;}
         if self.supports_filter_command(code){return self.filter_command(code);}
