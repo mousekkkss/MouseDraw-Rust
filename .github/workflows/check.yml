@@ -86,6 +86,7 @@ jobs:
           MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
         run: |
           cargo test --locked -p mousedraw-preview --test impressions -- --ignored --nocapture
+          cargo test --locked -p mousedraw-composite-gpu -- --ignored --nocapture
           cargo test --locked -p mousedraw-studio offscreen_ -- --ignored --nocapture
       - name: Inspect synthetic frames
         if: always()

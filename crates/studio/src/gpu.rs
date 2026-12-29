@@ -15,6 +15,7 @@ pub struct Gpu {
     pub label: String,
     pub lost: Arc<AtomicBool>,
     pub max_size: u32,
+    pub composite: bool,
 }
 pub struct Display {
     pub gpu: Gpu,
@@ -46,7 +47,9 @@ impl Gpu {
         });
         let mut renderer = Renderer::new(&device, format, None, 1, false);
         mousedraw_preview::install(&mut renderer,&device,format);
+        let composite = mousedraw_composite_gpu::install(&mut renderer, &device, format);
         Ok(Self {
+            composite,
             device,
             queue,
             renderer,

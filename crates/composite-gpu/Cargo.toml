@@ -1,0 +1,16 @@
+[package]
+name = "mousedraw-composite-gpu"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+egui = "=0.31.1"
+egui-wgpu = "=0.31.1"
+wgpu = "=24.0.5"
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+naga = { version = "=24.0.0", features = ["wgsl-in"] }
+pollster = "0.4"

@@ -862,3 +862,48 @@ fn round_spans_equal_the_scalar_reference_for_thin_thick_and_reversed_drags() {
         }
     }
 }
+
+#[test]
+fn wide_continuous_pen_skips_saturated_interior_without_losing_new_edges() {
+    struct Counted {
+        grid:Grid,
+        reads:std::cell::Cell<usize>,
+    }
+    impl Surface for Counted {
+        fn size(&self)->[u32;2] {self.grid.size()}
+        fn row(&self,x:u32,y:u32)->&[Color] {
+            self.reads.set(self.reads.get()+1);
+            self.grid.row(x,y)
+        }
+        fn row_mut(&mut self,x:u32,y:u32)->&mut [Color] {self.grid.row_mut(x,y)}
+        fn mask(&self,x:u32,y:u32)->Option<&[u16]> { self.grid.mask(x,y) }
+    }
+    for (size,selected) in [(512.,false),(62.,true)] {
+        let render=|scalar:bool| {
+            let mut grid=Grid::blank(9);
+            grid.pixels.fill([1501,4552,65003,15987]);
+            if selected {
+                grid.mask=Some((0..W*H).map(|i|(i*1113) as u16).collect());
+            }
+            let mut out=Counted{grid,reads:std::cell::Cell::new(0)};
+            let b=Brush {
+                size,hardness:1.,opacity:if selected {0.67} else {1.0},..Brush::default()
+            };
+            let mut pen=Stroke::new(b,Tool::Brush,INK,17);
+            if scalar {pen=pen.scalar_reference();}
+            let mut dabs=vec![];
+            for i in 0..24 {
+                let t=i as f32 / 23.;
+                let p=InkPoint::new(5.5+t*70.,22.125+(t*9.).sin()*7.,0.8+0.2*(t*6.).cos(),i*4100);
+                pen.push_into(p,&mut out,&mut dabs);
+            }
+            pen.finish(&mut out);
+            out
+        };
+        let reference=render(true);
+        let fast=render(false);
+        assert_eq!(fast.grid.pixels,reference.grid.pixels);
+        assert!(fast.reads.get()<reference.reads.get());
+        if size==512. {assert!(fast.reads.get()*8<reference.reads.get());}
+    }
+}

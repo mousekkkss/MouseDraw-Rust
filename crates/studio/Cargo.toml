@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 mousedraw-preview = { path = "../preview" }
+mousedraw-composite-gpu = { path = "../composite-gpu" }
+mousedraw-workset = { path = "../workset" }
 mousedraw-brushio = { path = "../brushio" }
 lucide-icons = "=0.576.0"
 mousedraw-ink = { path = "../ink" }

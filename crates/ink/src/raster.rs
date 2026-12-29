@@ -18,6 +18,35 @@ struct Deposit {
 type Page = Box<[Deposit]>;
 type Key = (u32, u32);
 
+/// A continuous line uses the maximum coverage of its segments. For a
+/// constant-color hard round tip, its fully covered interior cannot change
+/// again during this stroke. Retain the last disc only, without an image.
+struct Settled {
+    x:f32,
+    y:f32,
+    radius_sq:f32,
+}
+
+impl Settled {
+    fn new(tip:Dab, prior:Option<Dab>) -> Option<Self> {
+        // Avoid assumptions about cancellation on extreme out-of-window
+        // projections. A two-pixel guard also excludes the whole AA fringe.
+        let bounded=|p:Dab| p.x.abs()<=65536. && p.y.abs()<=65536. && p.radius>=0.5;
+        if tip.radius<12.0 || tip.hardness!=1.0 || !bounded(tip)
+            || prior.is_some_and(|p| !bounded(p)) {return None;}
+        Some(Self {x:tip.x,y:tip.y,radius_sq:(tip.radius-2.0).powi(2)})
+    }
+
+    fn covered(&self,y:u32) -> Option<(u32,u32)> {
+        let d=self.radius_sq-(y as f32+0.5-self.y).powi(2);
+        if d<=0.0 {return None;}
+        let dx=d.sqrt();
+        let first=(self.x-dx).ceil() as u32;
+        let end=(self.x+dx).floor() as u32;
+        (first<end).then_some((first,end))
+    }
+}
+
 /// Only rows and per-stroke coverage pages that change after this checkpoint
 /// need undo data. Earlier pages stay owned by the editor's transaction.
 #[derive(Default)]
@@ -69,6 +98,7 @@ pub(crate) struct Raster {
     pub originals: Originals,
     pub capture: bool,
     pub scalar: bool,
+    settled:Option<Settled>,
     pages: HashMap<Key, Page>,
     epochs: Vec<Epoch>,
     pub abandoned: bool,
@@ -85,6 +115,7 @@ impl Raster {
     }
 
     pub fn restore_tail(&mut self, index: usize, surface: &mut impl Surface) {
+        self.settled=None;
         for mut epoch in self.epochs.drain(index..).rev() {
             epoch.rows.restore(surface);
             for (key, old) in epoch.pages {
@@ -99,6 +130,7 @@ impl Raster {
     }
 
     pub fn rewind(&mut self, surface: &mut impl Surface) {
+        self.settled=None;
         self.epochs.clear();
         if surface.has_baseline() {
             surface.reset_to_baseline();
@@ -163,6 +195,9 @@ impl Raster {
         if continuous && let Some(from) = prior {
             head.contour = Some(crate::contour::Contour::new(from, dab));
         }
+        let settled=if !self.scalar && continuous {
+            std::mem::replace(&mut self.settled,Settled::new(dab,prior))
+        } else {None};
         let [left, top, right, bottom] = head.bounds(w, h);
         if left >= right || top >= bottom {
             return;
@@ -201,8 +236,13 @@ impl Raster {
             if tool == Tool::Smudge {
                 self.drag.read(surface, left, right, y, delta, !self.scalar);
             }
-            let right=stop;
-            while x < right {
+            let skip=settled.as_ref().and_then(|disc|disc.covered(y));
+            while x < stop {
+                let mut right=stop;
+                if let Some((first,end))=skip {
+                    if x<first { right=right.min(first); }
+                    else if x<end { x=end; continue; }
+                }
                 let pixels = surface.row(x, y);
                 let mask = surface.mask(x, y);
                 let mut n = pixels.len().min((right - x) as usize);

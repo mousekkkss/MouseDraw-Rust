@@ -355,6 +355,8 @@ fn offscreen_draw_and_readback() {
     ] {
         let mut d = desk(android, [w, h]);
         d.backend = "Vulkan".into();
+        assert!(gpu.composite);
+        d.gpu_enabled = gpu.composite;
         let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("qa"),
             size: wgpu::Extent3d {

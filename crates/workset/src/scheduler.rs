@@ -1,0 +1,472 @@
+use std::{
+    array,
+    collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const CANCELLED: &str = "后台任务已取消";
+const SHUTDOWN: &str = "后台调度器已关闭";
+const OVER_BUDGET: &str = "单个任务超出工作内存上限";
+const FULL: &str = "后台队列已满，请稍后重试";
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(usize)]
+pub enum Priority {
+    /// Required by the next interaction, such as reopening cold undo state.
+    Interactive,
+    /// Save and recovery jobs can make progress even during a long stroke.
+    Save,
+    /// Ordinary decoding, conversion, secondary rendering.
+    Background,
+    /// Eviction, compression and thumbnail work.
+    Idle,
+}
+
+#[derive(Debug, Default, Copy, Clone, PartialEq)]
+pub struct Load {
+    /// Android thermal status, or zero if not available.
+    pub thermal: u8,
+    /// Current system availability, zero if not reported.
+    pub available_mib: u32,
+    pub low_memory: bool,
+    pub frame_ms: f32,
+    pub target_ms: f32,
+    pub gpu_busy: bool,
+}
+
+impl Load {
+    fn strain(self) -> u8 {
+        let timing = self.target_ms.is_finite() && self.frame_ms.is_finite() && self.target_ms > 0.0;
+        if self.low_memory || self.thermal >= 3 || (1..192).contains(&self.available_mib)
+            || timing && self.frame_ms > self.target_ms * 1.5 {
+            2
+        } else if self.thermal >= 2 || self.gpu_busy || (1..512).contains(&self.available_mib)
+            || timing && self.frame_ms > self.target_ms * 1.05 {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+pub struct Stats {
+    pub workers: usize,
+    pub queued: usize,
+    pub running: usize,
+    pub running_bytes: usize,
+    pub memory_limit: usize,
+    pub drawing: bool,
+    pub background_limit: usize,
+    pub queued_by_priority: [usize; 4],
+    pub active_by_priority: [usize; 4],
+    pub completed: u64,
+    pub cancelled: u64,
+    pub rejected: u64,
+}
+
+#[derive(Default)]
+struct Flag {
+    cancelled: AtomicBool,
+    finished: AtomicBool,
+}
+
+impl Flag {
+    fn cancelled(&self) -> bool { self.cancelled.load(Ordering::Acquire) }
+
+    fn cancel(&self) { self.cancelled.store(true, Ordering::Release); }
+
+    fn finish(&self) { self.finished.store(true, Ordering::Release); }
+}
+
+type Finish = Box<dyn FnOnce() + Send>;
+type Run = Box<dyn FnOnce(&Context) -> Finish + Send>;
+
+struct Job {
+    flag: Arc<Flag>,
+    bytes: usize,
+    priority: Priority,
+    run: Run,
+}
+
+#[derive(Clone, Copy)]
+struct Lanes {
+    ordinary: usize,
+    idle: bool,
+    retry: Option<Duration>,
+}
+
+struct Queue {
+    workers: usize,
+    capacity: usize,
+    hard_limit: usize,
+    jobs: [VecDeque<Job>; 4],
+    active: [usize; 4],
+    running_bytes: usize,
+    drawing: bool,
+    cooling: Option<Instant>,
+    load: Load,
+    closed: bool,
+    completed: u64,
+    cancelled: u64,
+    rejected: u64,
+}
+
+impl Queue {
+    fn new(workers: usize, capacity: usize, hard_limit: usize) -> Self {
+        Self {
+            workers, capacity, hard_limit, jobs: array::from_fn(|_| VecDeque::new()),
+            active: [0; 4], running_bytes: 0, drawing: false, cooling: None,
+            load: Load::default(), closed: false, completed: 0, cancelled: 0, rejected: 0,
+        }
+    }
+
+    fn len(&self) -> usize { self.jobs.iter().map(VecDeque::len).sum() }
+
+    fn lanes(&self, now: Instant) -> Lanes {
+        // Keep one worker free for a newly requested interactive restore.
+        let full = self.workers.saturating_sub(1).max(1);
+        let steady = match self.load.strain() {
+            2 => 1,
+            1 => full.div_ceil(2),
+            _ => full,
+        };
+        if self.drawing { return Lanes { ordinary: 0, idle: false, retry: None }; }
+        if let Some(at) = self.cooling {
+            let elapsed = now.saturating_duration_since(at);
+            for (ms, cap) in [(80,0), (240,1), (600,steady.div_ceil(2))] {
+                let delay = Duration::from_millis(ms);
+                if elapsed < delay {
+                    return Lanes { ordinary: steady.min(cap), idle: false, retry: Some(delay - elapsed) };
+                }
+            }
+        }
+        Lanes { ordinary: steady, idle: self.load.thermal < 5, retry: None }
+    }
+
+    fn next(&mut self, lanes: Lanes) -> Option<Job> {
+        let ordinary: usize = self.active[1..].iter().sum();
+        for priority in [Priority::Interactive, Priority::Save, Priority::Background, Priority::Idle] {
+            let i = priority as usize;
+            let Some(job) = self.jobs[i].front() else { continue; };
+            let allowed = match priority {
+                Priority::Interactive => true,
+                Priority::Save => ordinary < lanes.ordinary.max(1),
+                Priority::Background => ordinary < lanes.ordinary,
+                Priority::Idle => lanes.idle && ordinary < lanes.ordinary,
+            };
+            if !allowed { continue; }
+            // Do not let a stream of small jobs starve a higher priority or
+            // older job waiting for another task to release working memory.
+            if job.bytes > self.hard_limit.saturating_sub(self.running_bytes) { return None; }
+            self.running_bytes += job.bytes;
+            self.active[i] += 1;
+            return self.jobs[i].pop_front();
+        }
+        None
+    }
+
+    fn stats(&self) -> Stats {
+        Stats {
+            workers: self.workers, queued: self.len(), running: self.active.iter().sum(),
+            running_bytes: self.running_bytes, memory_limit: self.hard_limit,
+            drawing: self.drawing, background_limit: self.lanes(Instant::now()).ordinary,
+            queued_by_priority: array::from_fn(|i| self.jobs[i].len()), active_by_priority: self.active,
+            completed: self.completed, cancelled: self.cancelled, rejected: self.rejected,
+        }
+    }
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn poll(&self) -> Option<Job> {
+        let mut state = self.lock();
+        loop {
+            if state.closed { return None; }
+            let lanes = state.lanes(Instant::now());
+            if let Some(job) = state.next(lanes) { return Some(job); }
+            state = if let Some(delay) = lanes.retry.filter(|_| state.len() > 0) {
+                self.wake.wait_timeout(state, delay).unwrap_or_else(|e| e.into_inner()).0
+            } else {
+                self.wake.wait(state).unwrap_or_else(|e| e.into_inner())
+            };
+        }
+    }
+
+    fn work(self: Arc<Self>) {
+        while let Some(Job { flag, priority, bytes, run }) = self.poll() {
+            let context = Context {
+                shared: Some(Arc::clone(&self)), flag: Arc::clone(&flag), priority,
+            };
+            let send = run(&context);
+            {
+                let mut state = self.lock();
+                state.active[priority as usize] -= 1;
+                state.running_bytes -= bytes;
+                if flag.cancelled() { state.cancelled += 1; } else { state.completed += 1; }
+            }
+            self.wake.notify_all();
+            // Never run user code or destructors with the queue mutex held.
+            send();
+            flag.finish();
+        }
+    }
+
+    fn stop(&self) {
+        let abandoned = {
+            let mut state = self.lock();
+            state.closed = true;
+            std::mem::take(&mut state.jobs)
+        };
+        self.wake.notify_all();
+        for job in abandoned.into_iter().flatten() {
+            job.flag.cancel();
+            job.flag.finish();
+        }
+    }
+}
+
+/// Cooperative cancellation and throttling. Call checkpoint between bounded
+/// work units, e.g. between tile blocks. It never interrupts an in-flight write.
+pub struct Context {
+    shared: Option<Arc<Shared>>,
+    flag: Arc<Flag>,
+    priority: Priority,
+}
+
+impl Context {
+    pub fn standalone() -> Self {
+        Self { shared: None, flag: Arc::default(), priority: Priority::Interactive }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.flag.cancelled() || self.shared.as_ref().is_some_and(|s| s.lock().closed)
+    }
+
+    pub fn checkpoint(&self) -> Result<(), String> {
+        if self.flag.cancelled() { return Err(CANCELLED.into()); }
+        let Some(shared) = &self.shared else { return Ok(()); };
+        let state = shared.lock();
+        if state.closed { return Err(SHUTDOWN.into()); }
+        if self.priority == Priority::Interactive { return Ok(()); }
+        let delay = if state.drawing || !state.jobs[0].is_empty() {
+            match self.priority {
+                Priority::Save => 1,
+                Priority::Background => 4,
+                Priority::Idle => 8,
+                Priority::Interactive => 0,
+            }
+        } else {
+            match state.load.strain() {
+                2 => 3,
+                1 => 1,
+                _ => 0,
+            }
+        };
+        if delay != 0 {
+            let (state, _) = shared.wake.wait_timeout(state, Duration::from_millis(delay))
+                .unwrap_or_else(|e| e.into_inner());
+            if state.closed { return Err(SHUTDOWN.into()); }
+        }
+        if self.flag.cancelled() { return Err(CANCELLED.into()); }
+        Ok(())
+    }
+}
+
+/// A bounded, single-result channel. Dropping the ticket cancels work unless
+/// detach() was requested. poll from the UI with try_take(), never wait there.
+pub struct Ticket<T> {
+    result: Option<Receiver<Result<T, String>>>,
+    flag: Arc<Flag>,
+    shared: Weak<Shared>,
+}
+
+impl<T> Ticket<T> {
+    pub fn cancel(&self) {
+        if self.is_finished() { return; }
+        self.flag.cancel();
+        let Some(shared) = self.shared.upgrade() else { return; };
+        let removed = {
+            let mut state = shared.lock();
+            let removed = state.jobs.iter_mut().find_map(|queue| {
+                let pos = queue.iter().position(|job| Arc::ptr_eq(&job.flag, &self.flag))?;
+                queue.remove(pos)
+            });
+            if removed.is_some() {
+                state.cancelled += 1;
+                self.flag.finish();
+            }
+            removed
+        };
+        shared.wake.notify_all();
+        drop(removed);
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.result.is_none() || self.flag.finished.load(Ordering::Acquire)
+    }
+
+    fn disconnected(&self) -> String {
+        if self.flag.cancelled() { CANCELLED } else { SHUTDOWN }.into()
+    }
+
+    pub fn try_take(&mut self) -> Option<Result<T, String>> {
+        let value = match self.result.as_ref()?.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(self.disconnected()),
+        };
+        self.result = None;
+        Some(value)
+    }
+
+    /// Blocking receive for an external worker or test harness. Do not call
+    /// from another scheduled job on the same pool.
+    pub fn join(mut self) -> Result<T, String> {
+        let receiver = self.result.take().ok_or("任务结果已取走")?;
+        receiver.recv().map_err(|_| self.disconnected())?
+    }
+
+    pub fn detach(mut self) { self.result = None; }
+}
+
+impl<T> Drop for Ticket<T> {
+    fn drop(&mut self) {
+        if self.result.is_some() { self.cancel(); }
+    }
+}
+
+struct Owner(Arc<Shared>);
+
+impl Drop for Owner {
+    fn drop(&mut self) { self.0.stop(); }
+}
+
+#[derive(Clone)]
+pub struct Scheduler(Arc<Owner>);
+
+impl Scheduler {
+    /// Capacity limits waiting jobs. One additional waiting slot is reserved
+    /// exclusively for an interactive request. The byte limit bounds the sum
+    /// of active job reservations, excluding the caller-owned input snapshots.
+    pub fn new(workers: usize, capacity: usize, memory_bytes: usize) -> Result<Self, String> {
+        if !(1..=32).contains(&workers) || !(1..=4096).contains(&capacity) || memory_bytes == 0 {
+            return Err("后台线程数、队列容量或内存预算无效".into());
+        }
+        let state = Arc::new(Shared {
+            queue: Mutex::new(Queue::new(workers, capacity, memory_bytes)), wake: Condvar::new(),
+        });
+        let handle = Self(Arc::new(Owner(Arc::clone(&state))));
+        for i in 0..workers {
+            let shared = Arc::clone(&state);
+            thread::Builder::new().name(format!("MouseDraw-job-{i}"))
+                .spawn(move || shared.work()).map_err(|e| format!("无法启动后台线程（{e}）"))?;
+        }
+        Ok(handle)
+    }
+
+    fn shared(&self) -> &Arc<Shared> { &self.0.0 }
+
+    pub fn stats(&self) -> Stats { self.shared().lock().stats() }
+
+    pub fn set_drawing(&self, drawing: bool) {
+        let shared = self.shared();
+        {
+            let mut state = shared.lock();
+            if state.drawing == drawing { return; }
+            state.drawing = drawing;
+            state.cooling = (!drawing).then(Instant::now);
+        }
+        shared.wake.notify_all();
+    }
+
+    pub fn adapt(&self, load: Load) {
+        let shared = self.shared();
+        {
+            let mut state = shared.lock();
+            let changed = state.load.strain() != load.strain() || state.load.thermal != load.thermal;
+            state.load = load;
+            if !changed { return; }
+        }
+        shared.wake.notify_all();
+    }
+
+    /// Already-running tasks are never killed. Pending jobs made impossible
+    /// by a smaller ceiling are cancelled and return a visible error.
+    pub fn set_memory_limit(&self, bytes: usize) {
+        let shared = self.shared();
+        let mut removed = Vec::new();
+        {
+            let mut state = shared.lock();
+            let ceiling = bytes.max(1);
+            state.hard_limit = ceiling;
+            for queue in &mut state.jobs {
+                for job in std::mem::take(queue) {
+                    if job.bytes > ceiling { removed.push(job); } else { queue.push_back(job); }
+                }
+            }
+            state.cancelled += removed.len() as u64;
+        }
+        shared.wake.notify_all();
+        for job in removed {
+            job.flag.cancel();
+            job.flag.finish();
+        }
+    }
+
+    pub fn submit<T, F>(&self, priority: Priority, bytes: usize, task: F) -> Result<Ticket<T>, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Context) -> Result<T, String> + Send + 'static,
+    {
+        let shared = self.shared();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let flag = Arc::new(Flag::default());
+        let ticket = Ticket {
+            result: Some(receiver), flag: Arc::clone(&flag), shared: Arc::downgrade(shared),
+        };
+        let job = Job {
+            flag, bytes, priority,
+            run: Box::new(move |context| {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    context.checkpoint()?;
+                    task(context)
+                })).unwrap_or_else(|_| Err("后台任务异常退出，已保留原始数据".to_owned()));
+                Box::new(move || { let _ = sender.send(result); })
+            }),
+        };
+        {
+            let mut state = shared.lock();
+            if bytes > state.hard_limit {
+                state.rejected += 1;
+                return Err(OVER_BUDGET.into());
+            }
+            let slots = state.capacity + usize::from(priority == Priority::Interactive);
+            if state.len() >= slots {
+                state.rejected += 1;
+                return Err(FULL.into());
+            }
+            state.jobs[priority as usize].push_back(job);
+        }
+        shared.wake.notify_all();
+        Ok(ticket)
+    }
+}
+
+#[cfg(test)]
+mod tests;

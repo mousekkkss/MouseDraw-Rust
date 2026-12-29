@@ -1,0 +1,69 @@
+struct Projection {
+    origin_x:vec4f,   // physical origin and physical document x-axis
+    y_scale:vec4f,    // y-axis, physical scale and sRGB surface flag
+    shape:vec4u,      // document width, height, tile side and reduction
+    paper:vec4f,
+}
+
+@group(0) @binding(2) var merged:texture_2d_array<u32>;
+@group(0) @binding(3) var grid:texture_2d<u32>;
+@group(0) @binding(4) var<uniform> projection:Projection;
+
+@vertex
+fn show_vertex(@builtin(vertex_index) index:u32)->@builtin(position) vec4f {
+    return project(corner(index));
+}
+
+fn tap(point:vec2i)->vec4f {
+    let side=projection.shape.z;
+    let block=projection.shape.w;
+    let last=(projection.shape.xy-vec2u(1u))/vec2u(block);
+    let p=vec2u(clamp(point,vec2i(0),vec2i(last)));
+    let index=textureLoad(grid,vec2i(p/vec2u(side)),0).r;
+    if index==0u {return vec4f(0.0);}
+    let slot=address(index-1u,side);
+    let xy=vec2i(slot.xy+(p%vec2u(side)));
+    let color=vec4f(textureLoad(merged,xy,i32(slot.z),0))/ONE;
+    return vec4f(color.rgb*color.a,color.a);
+}
+
+fn sample_projection(point:vec2f)->vec4f {
+    let uv=point/f32(projection.shape.w)-vec2f(0.5);
+    let p=vec2i(floor(uv));
+    let t=fract(uv);
+    let a=tap(p);
+    if all(t==vec2f(0.0)) {return a;}
+    // Every tap independently resolves its logical neighbour. Physical
+    // atlas adjacency is irrelevant and no copied border goes stale.
+    let b=tap(p+vec2i(1,0));
+    let c=tap(p+vec2i(0,1));
+    let d=tap(p+vec2i(1,1));
+    return mix(mix(a,b,t.x),mix(c,d,t.x),t.y);
+}
+
+fn to_linear(c:vec3f)->vec3f {
+    return select(pow((c+vec3f(0.055))/1.055,vec3f(2.4)),c/12.92,c<=vec3f(0.04045));
+}
+
+@fragment
+fn show_fragment(@builtin(position) position:vec4f)->@location(0) vec4f {
+    let d=position.xy-projection.origin_x.xy;
+    let x=projection.origin_x.zw;
+    let y=projection.y_scale.xy;
+    let p=vec2f(d.x*y.y-d.y*y.x,d.y*x.x-d.x*x.y)/(x.x*y.y-y.x*x.y);
+    let border=min(p,vec2f(projection.shape.xy)-p);
+    let clip=clamp(min(border.x,border.y)*projection.y_scale.z+0.5,0.0,1.0);
+    if clip<=0.0 {return vec4f(0.0);}
+    var value=sample_projection(p);
+    if value.a<=0.0 {return vec4f(0.0);}
+    // Opaque paper is resolved in the document's gamma space. Translucent
+    // paper has already been drawn by the caller and remains a backdrop.
+    if projection.paper.a>=1.0 {
+        value=vec4f(value.rgb+projection.paper.rgb*(1.0-value.a),1.0);
+    }
+    value*=clip;
+    if projection.y_scale.w>0.5 {
+        return vec4f(to_linear(value.rgb),value.a);
+    }
+    return value;
+}

@@ -87,7 +87,7 @@ fn simple(mode:Blend,a:f64,b:f64)->f64{
         Blend::VividLight=>vivid(a,b),
         Blend::LinearLight=>(a+2.*b-1.).clamp(0.,1.),
         Blend::PinLight=>a.clamp((2.*b-1.).max(0.),(2.*b).min(1.)),
-        Blend::HardMix=>if vivid(a,b)>=0.5{1.}else{0.},
+        Blend::HardMix=>if a>0. && (a*WHITE).round()+(b*WHITE).round()>=WHITE{1.}else{0.},
         Blend::Difference=>(a-b).abs(),
         Blend::Exclusion=>a+b-2.*a*b,
         Blend::Subtract=>(a-b).max(0.),
@@ -115,8 +115,8 @@ fn set_lum(rgb:Rgb,target:f64)->Rgb{
 }
 fn intersection(mode:Blend,a:Rgb,b:Rgb)->Rgb{
     match mode{
-        Blend::DarkerColor=>if lum(b)<lum(a){b}else{a},
-        Blend::LighterColor=>if lum(b)>lum(a){b}else{a},
+        Blend::DarkerColor=>if (lum(b)*WHITE*100.).round()<(lum(a)*WHITE*100.).round(){b}else{a},
+        Blend::LighterColor=>if (lum(b)*WHITE*100.).round()>(lum(a)*WHITE*100.).round(){b}else{a},
         Blend::Hue=>set_lum(desaturate_to(b,high(a)-low(a)),lum(a)),
         Blend::Saturation=>set_lum(desaturate_to(a,high(b)-low(b)),lum(a)),
         Blend::Color=>set_lum(b,lum(a)),

@@ -1,0 +1,51 @@
+//! Non-destructive, sparse RGBA16 layer projection for the native canvas.
+//!
+//! One egui callback covers the visible part of a document. Adjacent source
+//! tiles meet through the same address table, even if the underlying GPU
+//! atlas slots live on different pages. Source and projection pages are
+//! independently reusable. CPU tiles remain authoritative for editing,
+//! undo, picking and export.
+//!
+//! Install on every new single-sample egui renderer. Call [paint] after the
+//! paper and before the live brush or cursor. Use the CPU renderer if either
+//! operation returns false. A device reset does not invalidate the document.
+#![forbid(unsafe_code)]
+
+mod cache;
+mod gpu;
+mod scene;
+
+pub use gpu::{install,stats,trim};
+
+use egui::{Painter,Pos2};
+use mousedraw_canvas::Document;
+
+/// Statistics from the most recent preparation of the first callback.
+/// Upload counters exclude uniforms, draw metadata and sparse address tables.
+#[derive(Debug,Default,Clone,Copy,PartialEq,Eq)]
+pub struct Stats {
+    pub visible_tiles:u32,
+    pub composited_tiles:u32,
+    pub reused_tiles:u32,
+    pub uploaded_tiles:u32,
+    pub upload_bytes:u64,
+    pub atlas_bytes:u64,
+    pub batches:u32,
+    pub level:u32,
+}
+
+/// Schedule a projection. Corners are document TL, TR, BR and BL in logical
+/// egui points, transformed by the view. Rotation and reflection are allowed.
+/// Unsupported group composition and excessive resource demand return false
+/// without adding a callback so the caller can render the entire view on CPU.
+#[must_use]
+pub fn paint(painter:&Painter,doc:&Document,corners:[Pos2;4])->bool {
+    match scene::Scene::plan(doc,corners,painter.clip_rect(),painter.ctx().pixels_per_point()) {
+        Ok(Some(scene))=>{
+            painter.add(egui_wgpu::Callback::new_paint_callback(scene.area,scene));
+            true
+        }
+        Ok(None)=>true,
+        Err(())=>false,
+    }
+}

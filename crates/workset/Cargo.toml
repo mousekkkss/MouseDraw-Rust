@@ -1,0 +1,11 @@
+[package]
+name = "mousedraw-workset"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+crc32fast = "1"
+snap = "1"
+tempfile = "3"

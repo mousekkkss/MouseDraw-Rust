@@ -54,6 +54,7 @@ impl App {
         // SAFETY: see contract above. No window handle is retained after detach.
         let target = unsafe { gpu::Display::attach(display, window, width, height) }?;
         self.desk.backend = target.gpu.label.clone();
+        self.desk.gpu_enabled = target.gpu.composite;
         self.desk.max_texture = target.gpu.max_size as usize;
         self.display = Some(target);
         self.desk.reset_graphics();
@@ -81,6 +82,7 @@ impl App {
     pub fn event(&mut self, event: Event) {
         if matches!(event,Event::MemoryPressure|Event::MemoryBudget{low:true,..})&&let Some(display)=self.display.as_mut(){
             mousedraw_preview::trim(&mut display.gpu.renderer);
+            mousedraw_composite_gpu::trim(&mut display.gpu.renderer);
         }
         self.desk.event(event);
     }

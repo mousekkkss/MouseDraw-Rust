@@ -92,7 +92,7 @@ impl Projection {
             }
         }
     }
-    fn draw(&mut self, ui: &Ui, doc: &Document, view: &View) {
+    fn draw(&mut self, ui: &Ui, doc: &Document, view: &View, gpu_enabled: bool) {
         let painter = ui.painter().with_clip_rect(view.rect);
         let bounds = view.corners(Pos2::ZERO, view.size.to_pos2());
         let shadow = bounds.map(|p| p + vec2(0., 3.));
@@ -106,6 +106,10 @@ impl Projection {
             .map(display_color)
             .unwrap_or(Color32::from_gray(190));
         painter.add(Shape::convex_polygon(bounds.to_vec(), paper, Stroke::NONE));
+        if gpu_enabled && mousedraw_composite_gpu::paint(&painter, doc, bounds) {
+            self.tiles.clear();
+            return;
+        }
         self.tick += 1;
         let level = view_lod(view.zoom * ui.ctx().pixels_per_point());
         let n = (EDGE >> level) as f32;
@@ -172,7 +176,7 @@ impl Desk {
         self.view.layout(bounds);
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
-        self.projection.draw(ui, self.editor.doc(), &self.view);
+        self.projection.draw(ui, self.editor.doc(), &self.view, self.gpu_enabled);
         let painter = ui.painter().with_clip_rect(self.view.rect);
         self.paint.paint(&painter,&self.view,self.editor.doc(),self.prediction,self.refresh);
         self.guides(ui);
