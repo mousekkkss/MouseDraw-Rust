@@ -48,6 +48,8 @@ impl Desk {
         Ok(())
     }
     pub fn end_sharing(&mut self){
+        self.lan.personal=false;
+        self.lan.closing=None;
         self.lan.files.clear_session();
         self.lan.session=None;
         self.paint.sharing=false;

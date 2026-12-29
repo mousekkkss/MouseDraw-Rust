@@ -269,7 +269,8 @@ impl Input {
     fn message(&mut self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> bool {
         let id = (w & 0xffff) as u32;
         match msg {
-            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER | WM_POINTERLEAVE => {
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER
+            | WM_POINTERLEAVE => {
                 return self.pointer(hwnd, id, msg);
             }
             WM_POINTERCAPTURECHANGED => self.interrupt(Some(u64::from(id))),
@@ -347,7 +348,8 @@ impl Input {
                 // SAFETY: a valid, writable single output packet.
                 |row| unsafe { GetPointerPenInfo(id, row) != 0 },
             );
-            self.pen.history(batch, &current, rows, &mut self.pending, &mut self.contacts);
+            self.pen
+                .history(batch, &current, rows, &mut self.pending, &mut self.contacts);
         } else {
             let rows = history_or_current(
                 &mut self.fingers,
@@ -357,7 +359,8 @@ impl Input {
                 // SAFETY: a valid, writable single output packet.
                 |row| unsafe { GetPointerTouchInfo(id, row) != 0 },
             );
-            self.pen.history(batch, &current, rows, &mut self.pending, &mut self.contacts);
+            self.pen
+                .history(batch, &current, rows, &mut self.pending, &mut self.contacts);
         }
         true
     }
@@ -502,11 +505,7 @@ fn history_or_current<T: Packet>(
 ) -> &[T] {
     let count = count.clamp(1, 16_384);
     let mut n = count;
-    if count > 1
-        && prepare(rows, count)
-        && history(&mut n, &mut rows[..count as usize])
-        && n > 0
-    {
+    if count > 1 && prepare(rows, count) && history(&mut n, &mut rows[..count as usize]) && n > 0 {
         &rows[..n.min(count) as usize]
     } else if prepare(rows, 1) && current(&mut rows[0]) {
         &rows[..1]
@@ -639,7 +638,10 @@ mod tests {
     #[test]
     fn mouse_history_rejects_old_promotions_and_nonchronological_tails() {
         let mut path = [MOUSEMOVEPOINT {
-            x: 5, y: -3, time: 12, dwExtraInfo: 0,
+            x: 5,
+            y: -3,
+            time: 12,
+            dwExtraInfo: 0,
         }; 3];
         let mut start = path[0];
         start.time = 8;

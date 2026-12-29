@@ -134,10 +134,16 @@ impl PenState {
         contacts: &mut HashMap<u64, Pointer>,
     ) {
         let id = u64::from(current.pointerId);
-        let Some(first) = rows.first().filter(|row| row.info().pointerId == current.pointerId)
+        let Some(first) = rows
+            .first()
+            .filter(|row| row.info().pointerId == current.pointerId)
         else {
             // Metadata lookup failed. Preserve the real position and phase.
-            let source = if current.pointerType == PT_TOUCH { Source::Finger } else { Source::Pen };
+            let source = if current.pointerType == PT_TOUCH {
+                Source::Finger
+            } else {
+                Source::Pen
+            };
             let axes = Axes::basic(source);
             self.record(batch, current, axes, pending, contacts);
             self.remember(current, axes, contacts);
@@ -159,7 +165,9 @@ impl PenState {
                 let info = row.info();
                 if info.pointerId != current.pointerId
                     || info.pointerFlags & POINTER_FLAG_INCONTACT == 0
-                    || info.pointerFlags & (POINTER_FLAG_DOWN | POINTER_FLAG_UP | POINTER_FLAG_CANCELED) != 0
+                    || info.pointerFlags
+                        & (POINTER_FLAG_DOWN | POINTER_FLAG_UP | POINTER_FLAG_CANCELED)
+                        != 0
                 {
                     break;
                 }
@@ -175,7 +183,10 @@ impl PenState {
                 return;
             }
         }
-        let movement = Batch { msg: WM_POINTERUPDATE, ..batch };
+        let movement = Batch {
+            msg: WM_POINTERUPDATE,
+            ..batch
+        };
         for row in rows[1..count].iter().rev() {
             self.record(movement, row.info(), row.axes(), pending, contacts);
         }
@@ -233,8 +244,12 @@ impl PenState {
                     }));
                     false
                 });
-            } else if self.last_pen.is_some_and(|last| time_us.saturating_sub(last) < PALM_GUARD_US)
-                || contacts.values().any(|p| matches!(p.source, Source::Pen | Source::Eraser))
+            } else if self
+                .last_pen
+                .is_some_and(|last| time_us.saturating_sub(last) < PALM_GUARD_US)
+                || contacts
+                    .values()
+                    .any(|p| matches!(p.source, Source::Pen | Source::Eraser))
             {
                 return;
             }
@@ -244,7 +259,9 @@ impl PenState {
         }
         let prev = previous.filter(|_| phase != Phase::Down);
         let tilt = |value: Option<i32>, fallback| {
-            value.map_or(fallback, |degrees| (degrees.clamp(-90, 90) as f32).to_radians())
+            value.map_or(fallback, |degrees| {
+                (degrees.clamp(-90, 90) as f32).to_radians()
+            })
         };
         let tx = tilt(axes.tx, prev.map_or(0.0, |p| p.tilt_x));
         let ty = tilt(axes.ty, prev.map_or(0.0, |p| p.tilt_y));
@@ -299,7 +316,10 @@ mod tests {
 
     fn record(input: &mut Input, msg: u32, pen: &POINTER_PEN_INFO, source: Source) {
         let batch = Batch {
-            clock: Clock { now_us: 1_000_000, now_ms: 1000 },
+            clock: Clock {
+                now_us: 1_000_000,
+                now_ms: 1000,
+            },
             mapping: Mapping {
                 origin: POINT { x: -100, y: 0 },
                 x: None,
@@ -310,7 +330,11 @@ mod tests {
         input.pen.record(
             batch,
             &pen.pointerInfo,
-            if source == Source::Finger { Axes::basic(source) } else { Axes::pen(pen) },
+            if source == Source::Finger {
+                Axes::basic(source)
+            } else {
+                Axes::pen(pen)
+            },
             &mut input.pending,
             &mut input.contacts,
         );
@@ -334,11 +358,24 @@ mod tests {
 
     fn history(input: &mut Input, msg: u32, rows: &[POINTER_PEN_INFO]) {
         let batch = Batch {
-            clock: Clock { now_us: 1_000_000, now_ms: 1000 },
-            mapping: Mapping { origin: POINT { x: 0, y: 0 }, x: None, y: None },
+            clock: Clock {
+                now_us: 1_000_000,
+                now_ms: 1000,
+            },
+            mapping: Mapping {
+                origin: POINT { x: 0, y: 0 },
+                x: None,
+                y: None,
+            },
             msg,
         };
-        input.pen.history(batch, &rows[0].pointerInfo, rows, &mut input.pending, &mut input.contacts);
+        input.pen.history(
+            batch,
+            &rows[0].pointerInfo,
+            rows,
+            &mut input.pending,
+            &mut input.contacts,
+        );
     }
 
     fn pressure(time: u32, value: u32) -> POINTER_PEN_INFO {
@@ -360,18 +397,27 @@ mod tests {
         history(&mut input, WM_POINTERUPDATE, &[b, a, down]);
         history(&mut input, WM_POINTERUPDATE, &[b, a, down]);
         history(&mut input, WM_POINTERUP, &[d, d, c, b, a]);
-        let points = input.pending.iter().map(|e| {
-            let Event::Pointer(p) = e else { panic!("unexpected interruption") };
-            (p.phase, (p.pressure * 1024.) as u32, p.time_us)
-        }).collect::<Vec<_>>();
-        assert_eq!(points, [
-            (Phase::Down, 100, 20_000),
-            (Phase::Move, 200, 21_000),
-            (Phase::Move, 300, 21_001),
-            (Phase::Move, 400, 21_002),
-            (Phase::Move, 500, 22_000),
-            (Phase::Up, 0, 22_001),
-        ]);
+        let points = input
+            .pending
+            .iter()
+            .map(|e| {
+                let Event::Pointer(p) = e else {
+                    panic!("unexpected interruption")
+                };
+                (p.phase, (p.pressure * 1024.) as u32, p.time_us)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            points,
+            [
+                (Phase::Down, 100, 20_000),
+                (Phase::Move, 200, 21_000),
+                (Phase::Move, 300, 21_001),
+                (Phase::Move, 400, 21_002),
+                (Phase::Move, 500, 22_000),
+                (Phase::Up, 0, 22_001),
+            ]
+        );
         assert!(input.contacts.is_empty());
         assert!(input.pen.last_sample.is_empty());
     }

@@ -162,6 +162,11 @@ impl Desk {
     }
     fn peers_panel(&mut self,ui:&mut Ui,status:&Status,host:bool){
         let stats=status.stats;
+        let mut personal=self.lan.personal;
+        if ui.checkbox(&mut personal,"单人跨端　允许撤销从其他设备收到的更改").changed() && self.lan.command(Cmd::Personal(personal)){
+            self.lan.personal=personal;
+        }
+        if personal{ui.weak("仅在所有设备均由你使用时开启。新收到的一批修改会作为一次可撤销操作。");}
         ui.horizontal_wrapped(|ui|{
             ui.strong(format!("在线设备  {}",status.connected));
             ui.label(format!("修订 {}    待同步 {}    撤销 {}",stats.revision,stats.pending,status.history[0]));
@@ -200,8 +205,14 @@ impl Desk {
         if self.lan.stop_confirm{
             ui.weak("将停止同步，未上传的修改保留在本机工程。当前邀请停止共享后失效。");
             ui.horizontal(|ui|{
-                if ui.button("继续协作").clicked(){self.lan.stop_confirm=false;}
-                if action(ui,"确认断开",true,true){self.end_sharing();self.lan.hint="已断开".into();}
+                if ui.button("继续协作").clicked(){self.lan.stop_confirm=false;self.lan.closing=None;}
+                let title=if self.lan.closing.is_some(){"断开并继续关闭"}else{"确认断开"};
+                if action(ui,title,true,true){
+                    let close=self.lan.closing.take();
+                    self.end_sharing();
+                    self.lan.hint="已断开".into();
+                    if let Some(all)=close{self.lan.hide();self.prompt_close(all);}
+                }
             });
         }
         ui.collapsing("同步详情",|ui|{

@@ -9,7 +9,7 @@
 |2 专业笔迹|主路径通过云端检查，继续做手感对照|[键鼠与试笔](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52565304509) · [笔迹与 GPU](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52566076609) · [合成基准](performance.md)|
 |3 分块与调度|主路径通过云端检查，实机内存上限待验|[16 位图层与任务调度](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568408647) · [预算与大比例缩小](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52568781852) · [磁盘历史](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52569391209)|
 |4 工程|云端合成读写与应用联测通过，实际旧文件待验|[MDS 1](mds1.md) · [MDS 2](mds2.md) · [核心测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52571522233) · [整合](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52572630953) · [基准](performance.md)|
-|5 协作|开发中|权威修订、重连、重发、冲突、同步模式、辅助计算|
+|5 协作|共享画布工作台和目录联测，设备互连待验|[传输](transport.md) · [像素合并](delta.md) · [协作](collaboration.md) · [目录](exchange.md) · [云端环回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001)|
 |6 工作台与库|待开发|四布局、工程库、素材库、快捷键、个性化|
 |7 专业工具|待开发|命令与滤镜台账、转换、交换、专项优化|
 |8 AI|待开发|NovelAI、Rat Image、后台生成与融合，离线接口测试|
@@ -28,3 +28,5 @@
 - `stage-2-ink` 保存 130 项云端检查通过的代码。包含 CPU 正式笔迹、预览采样、压力和方向动态、试笔画布、离线笔刷库和 Vulkan 软件适配器的干笔、纹理、涂抹、橡皮与湿色读回。独立测试了 [Windows 和 Android 构建检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52565732409)。大笔尖和积压的临时预览有显存预算，正式计算保留原始轨迹。旧版具体笔刷和硬件手感仍待在设备上对照。
 - `stage-3-projection` 的 191 项检查覆盖 27 种图层混合、稀疏蒙版、图层组、剪贴、选区覆盖率、低倍缩放、显存不足回退、动态任务队列、冷热撤销、笔迹尾部与旧参数数值对照。图块按 128 像素页存储，GPU 根据视口和预算分批处理。启用暂存后，仅在本地归档成功时释放对应历史版本。任务内存预算和合成缓存上限分开计量，均不代表整个应用的进程占用。暂存盘不可用或超出限额时仍会按资源上限淘汰较早记录，当前画布始终保留。
 - `stage-4-projects` 的 243 项检查覆盖旧工程迁移、增量提交、恢复、部分损坏、跨工程保存、陈旧写入保护、休眠后撤销和六张软件 Vulkan 合成画面。导入原件只读，副本另存。应用私有的恢复记录允许空闲时整理，用户工程的版本整理需要明确选择。旧版附件和老效果的限制见格式说明。
+- 工程管理原生包验证中，Windows [首次预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52572825044) 复现了打开读取句柄时整理存档被拒的问题。[修正后](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52573979493) 保留原锁与旧读者，Windows 原生测试、EXE、便携压缩包和安装程序均通过。原先同一运行的 Android 已通过。全部为独立临时预览，不使用正式密钥。
+- [306 项检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001) 包括电脑和两份平板状态加密环回、共享画布内的撤销重做、断线重连、手动同步、电脑辅助运算和八份合成画面。进入绘画与界面交互时限制后台调度，笔迹、工作队列和协作回包通过原生事件唤醒下一帧。新界面计时与真机边界见[基准](performance.md)。

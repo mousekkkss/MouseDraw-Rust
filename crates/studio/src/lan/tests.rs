@@ -146,3 +146,56 @@ fn small_packets_are_checked_and_once_interval_and_continuous_policies_are_disti
         assert_eq!(link.activate(then+Duration::from_secs(2)),matches!(mode,Mode::Stroke|Mode::Live|Mode::Interval));
     }
 }
+#[test]
+fn receive_then_undo_is_opt_in_and_closing_a_shared_project_requires_a_choice(){
+    let mut d=connected(1,Policy{mode:Mode::Stroke,seconds:1});
+    assert!(d[0].lan.command(Cmd::Personal(true)));
+    // Wait for a round trip through the same ordered command channel.
+    assert!(d[0].lan.command(Cmd::Permit(true)));
+    poll(&mut d,|ds|state(&ds[1]).allowed);
+    ink(&mut d[1],31.,GREEN);
+    poll(&mut d,|ds|converged(ds,1)&&state(&ds[0]).history[0]>0);
+    d[0].undo();
+    poll(&mut d,|ds|converged(ds,2));
+    assert_eq!(d[0].editor.doc().active_layer().pixels.pixel(33,31),[0;4]);
+    d[0].prompt_close(true);
+    assert_eq!(d[0].lan.closing,Some(true));
+    assert!(d[0].lan.open && d[0].lan.stop_confirm);
+    assert!(d[0].requests.is_empty());
+    d[0].lan.hide();
+    assert!(d[0].lan.active()&&d[0].lan.closing.is_none());
+}
+#[test]
+fn overlapping_nonstroke_conflict_retains_one_original_until_explicit_resolution(){
+    let mut d=connected(1,Policy{mode:Mode::Manual,seconds:1});
+    for (dev,c) in [RED,GREEN].into_iter().enumerate(){
+        d[dev].editor.edit("pixel",|doc|{doc.active_mut().pixels.row_mut(9,10,96)[0]=c;Ok(())}).unwrap();
+        d[dev].submit_lan();
+    }
+    poll(&mut d,|ds|state(&ds[0]).stats.revision==1&&state(&ds[1]).stats.pending>0);
+    assert!(d[1].lan.command(Cmd::Sync));
+    poll(&mut d,|ds|state(&ds[1]).local_conflict && state(&ds[1]).stats.revision==1);
+    assert_eq!(d[0].editor.doc().active_layer().pixels.pixel(9,10),RED);
+    assert_eq!(d[1].editor.doc().active_layer().pixels.pixel(9,10),GREEN);
+    let original=d[1].projects.current.key;
+    assert!(d[1].lan.command(Cmd::Fork));
+    poll(&mut d,|ds|ds[1].projects.current.key!=original);
+    assert_eq!(d[1].editor.doc().active_layer().pixels.pixel(9,10),GREEN);
+    assert!(d[1].editor.unsaved());
+    poll(&mut d,|ds|!state(&ds[1]).local_conflict&&state(&ds[1]).stats.pending==0);
+    assert_eq!(d[1].project_editor(original).unwrap().doc().active_layer().pixels.pixel(9,10),RED);
+}
+#[test]
+fn cadence_once_reconnects_without_a_second_copy_and_timer_begins_a_new_exchange(){
+    let mut d=connected(1,Policy{mode:Mode::Once,seconds:1});
+    ink(&mut d[0],13.,GREEN);
+    poll(&mut d,|ds|state(&ds[0]).stats.revision==1);
+    assert_eq!(d[1].editor.doc().stored_tiles(),0);
+    assert!(d[1].lan.command(Cmd::Policy(Policy{mode:Mode::Interval,seconds:1})));
+    poll(&mut d,|ds|converged(ds,1));
+    let key=d[1].projects.current.key;
+    assert!(d[1].lan.command(Cmd::Break));
+    poll(&mut d,|ds|state(&ds[1]).connected==0);
+    poll(&mut d,|ds|state(&ds[1]).connected==1);
+    assert_eq!(d[1].projects.current.key,key);
+}

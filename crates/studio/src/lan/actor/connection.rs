@@ -81,6 +81,7 @@ impl Worker {
             return Err("该设备已有连接，请先退出之前的协作连接".into());
         }
         let before=self.state.stats().generation;
+        let personal=if self.personal {self.state.doc().cloned()} else {None};
         let payload=!msg.is_control();
         let hello=msg.is_handshake();
         match &mut self.state{
@@ -102,7 +103,11 @@ impl Worker {
         l.device=Some(device);
         l.last=Instant::now();
         if first {self.failures=0;self.report=true;self.hint("已连接，正在核对工程");}
-        if self.state.stats().generation!=before {self.publish();}
+        if self.state.stats().generation!=before {
+            if let (Some(previous),Some(now))=(personal,self.state.doc())
+                && let Err(e)=self.history.record(&previous,now,self.budget) {self.hint(e);}
+            self.publish();
+        }
         Ok(())
     }
     fn note(&mut self,l:&mut Link,device:u64,note:Note)->Result<()>{

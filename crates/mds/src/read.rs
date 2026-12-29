@@ -86,7 +86,7 @@ impl<R: Read + Seek> Reader<R> {
     }
     /// Read a namespaced JSON field from the verified directory. No source
     /// tiles or attachments are decoded when listing recovery candidates.
-    pub fn metadata(&self,key:&str)->Option<&str>{
+    pub fn metadata(&self, key: &str) -> Option<&str> {
         self.body.metadata.get(key).map(AsRef::as_ref)
     }
 

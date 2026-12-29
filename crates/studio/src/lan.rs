@@ -61,6 +61,7 @@ struct Local {
 }
 enum Cmd{
     Files(files::User),
+    Personal(bool),
     Edit(Box<Local>),
     Policy(Policy),
     Point(Option<[f32;2]>),
@@ -168,6 +169,8 @@ struct Cursor{at:[f32;2],when:Instant}
 pub struct Lan {
     files:files::Library,
     pub open:bool,
+    personal:bool,
+    closing:Option<bool>,
     policy:Policy,
     session:Option<Session>,
     peers:BTreeMap<u64,Cursor>,
@@ -192,7 +195,7 @@ pub struct Lan {
 }
 impl Default for Lan {
     fn default()->Self{Self{
-        files:Default::default(),open:false,policy:Policy::default(),session:None,peers:Default::default(),
+        files:Default::default(),open:false,personal:false,closing:None,policy:Policy::default(),session:None,peers:Default::default(),
         invitation:Zeroizing::default(),address:String::new(),key:Zeroizing::default(),
         ipv6:None,route:None,local:vec![],scan:None,show_code:false,code:None,
         paste:false,camera:false,hint:String::new(),stop_confirm:false,confirm_fork:false,
@@ -211,6 +214,14 @@ impl Lan{
             .map(|s|s.status.history[usize::from(redo)]>0 || (!redo&&s.status.serial!=s.epoch))
     }
     pub fn active(&self)->bool{self.session.is_some()}
+    pub fn confirm_before_close(&mut self,key:u64,all:bool)->bool{
+        if self.active() && (all||self.sharing(key)){
+            self.closing=Some(all);
+            self.stop_confirm=true;
+            self.open=true;
+            true
+        }else{false}
+    }
     pub fn pairing(&mut self,text:Option<String>){
         self.camera=false;
         self.paste=false;
@@ -234,6 +245,7 @@ impl Lan{
         }else{Some(s)}
     }
     pub fn hide(&mut self){
+        self.closing=None;
         self.open=false;
         self.paste=false;
         self.camera=false;

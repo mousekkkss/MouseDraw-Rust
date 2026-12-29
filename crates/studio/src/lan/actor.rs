@@ -22,6 +22,7 @@ impl State {
     }
 }
 struct Worker {
+    personal:bool,
     files:files::Hub,
     id:u64,state:State,endpoint:Endpoint,links:BTreeMap<Peer,Link>,io:Channel,
     policy:Policy,history:history::History,aid:Aid,pool:Scheduler,budget:usize,
@@ -49,7 +50,7 @@ pub(super) fn run(start:Start,policy:Policy,pool:Scheduler,budget:usize,io:Chann
             (State::Guest(Box::new(replica)),link)
         }
     };
-    let mut w=Worker{files:files::Hub::new(state.host(),downloads),id,state,endpoint,links:BTreeMap::new(),io,policy:policy.sane(),
+    let mut w=Worker{personal:false,files:files::Hub::new(state.host(),downloads),id,state,endpoint,links:BTreeMap::new(),io,policy:policy.sane(),
         history:Default::default(),aid:Default::default(),pool,budget,fork:false,
         sent:0,received:0,version:0,epoch:0,retry_at:None,failures:0,ping:0,
         status:None,last_report:Instant::now(),report:true};
@@ -136,6 +137,7 @@ impl Worker {
     }
     fn handle(&mut self,cmd:Cmd)->Result<()>{
         match cmd {
+            Cmd::Personal(enabled)=>{self.personal=enabled;}
             Cmd::Files(cmd)=>{
                 if let Err(why)=self.files.command(cmd,&mut self.links){
                     self.library(files::Update::Error(why));

@@ -275,6 +275,11 @@ impl Desk {
     }
     pub fn prompt_close(&mut self, all: bool) {
         self.finish_ink();
+        if self.lan.confirm_before_close(self.projects.current.key,all){
+            self.submit_lan();
+            self.context.request_repaint();
+            return;
+        }
         let kind = if all { Closing::All } else { Closing::Tab };
         if self.editor.unsaved() || (all && self.projects.any_dirty(&self.editor)) {
             self.projects.closing = Some(kind);

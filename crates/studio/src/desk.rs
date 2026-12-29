@@ -6,7 +6,7 @@ use mousedraw_canvas::{Brush, Depth, Document, Editor, Tool, rgba16};
 use std::{path::PathBuf, time::Duration};
 
 pub struct Desk {
-    pub wake:crate::wake::Wake,
+    pub wake: crate::wake::Wake,
     pub context: Context,
     pub fonts: FontDefinitions,
     pub data: PathBuf,
@@ -84,14 +84,14 @@ impl Desk {
         }
         let doc = Document::new(1920, 1080, Depth::Sixteen).unwrap();
         let view = View::new(doc.dimensions());
-        let wake=crate::wake::Wake::default();
-        let resources=crate::resources::Resources::new(android);
-        if let Ok(pool)=resources.queue(){
-            let w=wake.clone();
-            pool.on_completion(std::sync::Arc::new(move||w.notify()));
+        let wake = crate::wake::Wake::default();
+        let resources = crate::resources::Resources::new(android);
+        if let Ok(pool) = resources.queue() {
+            let w = wake.clone();
+            pool.on_completion(std::sync::Arc::new(move || w.notify()));
         }
         let mut desk = Self {
-            wake:wake.clone(),
+            wake: wake.clone(),
             context: Context::default(),
             fonts,
             catalogue: crate::brushes::Catalogue::new(&data),
@@ -212,7 +212,9 @@ impl Desk {
                 }
             }
             Event::Paste(s) => {
-                if let Some(s)=self.lan.paste(s) && !s.is_empty(){
+                if let Some(s) = self.lan.paste(s)
+                    && !s.is_empty()
+                {
                     self.raw.events.push(egui::Event::Paste(s));
                 }
             }
@@ -278,7 +280,7 @@ impl Desk {
                 }
             }
             Event::Status(msg) => self.message = msg,
-            Event::Open(path) if self.lan.awaits_path() =>self.lan.selected_path(path),
+            Event::Open(path) if self.lan.awaits_path() => self.lan.selected_path(path),
             Event::Open(path) if self.catalogue.migration_next => self.catalogue.migrate(path),
             Event::Open(path)
                 if self.catalogue.import_next || crate::brushes::brush_extension(&path) =>
@@ -368,7 +370,10 @@ impl Desk {
             .filter(|&d| d < Duration::from_secs(3600));
         (
             out,
-            if !self.wake.active() && self.paint.busy() && (self.paint.backlog() > 0 || self.input.contact.is_none()) {
+            if !self.wake.active()
+                && self.paint.busy()
+                && (self.paint.backlog() > 0 || self.input.contact.is_none())
+            {
                 Some(Duration::ZERO)
             } else {
                 next
