@@ -580,7 +580,9 @@ impl Desk {
             self.input.last = Some(point);
             self.raw.events.push(egui::Event::PointerGone);
         } else {
-            self.message = "当前图层隐藏、透明或已锁定".into();
+            self.message = if mousedraw_canvas::effect::protected(self.editor.doc().active_layer()){
+                "当前层带有可编辑效果，请编辑原图或切换到蒙版".into()
+            }else{"当前图层隐藏、透明或已锁定".into()};
         }
     }
     pub fn spray(&mut self) -> Option<std::time::Duration> {

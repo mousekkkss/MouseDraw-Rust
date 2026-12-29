@@ -1,0 +1,12 @@
+[package]
+name = "mousedraw-filters"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-tone = { path = "../tone" }
+mousedraw-workset = { path = "../workset" }

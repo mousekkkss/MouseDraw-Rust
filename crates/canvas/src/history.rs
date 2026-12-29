@@ -390,7 +390,7 @@ impl Editor {
         let mask = self.doc.edit_mask;
         if self.drawing()
             || !self.doc.editable(layer.id)
-            || (!mask && (layer.group || layer.lock_pixels))
+            || (!mask && (layer.group || layer.lock_pixels || crate::effect::protected(layer)))
         {
             return false;
         }
@@ -576,6 +576,7 @@ impl Editor {
         }
         let mut next = self.doc.clone();
         f(&mut next)?;
+        crate::effect::prune(&mut next);
         if next.active != self.doc.active {
             next.edit_mask = false;
         }
@@ -634,6 +635,9 @@ impl Editor {
         self.edit("清除图层", |d| {
             let mask = d.edit_mask;
             let l = d.active_mut();
+            if !mask && crate::effect::protected(l){
+                return Err("请先编辑原图或栅格化可编辑效果".into());
+            }
             if l.locked || !mask && (l.alpha_lock || l.lock_pixels || l.group) {
                 return Err("图层已锁定或是图层组".into());
             }

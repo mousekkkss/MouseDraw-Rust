@@ -1,0 +1,155 @@
+//! Prepared, cancellable edits over shared RGBA16 pages. Preview buffers never
+//! participate in a document transaction. The caller owns the revision guard.
+#![forbid(unsafe_code)]
+mod catalog;
+mod point;
+mod stack;
+mod render;
+mod proof;
+pub use catalog::*;
+pub use stack::*;
+pub use proof::{Proof,Preview};
+use mousedraw_canvas::{Document,Layer,LayerId,Tiles,EDGE,MAX_LAYERS,effect,tiles};
+use mousedraw_workset::Context;
+pub use mousedraw_tone::Automatic;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Output{Replace,New,Stack,NewStack}
+impl Output{
+    pub fn new_layer(self)->bool{matches!(self,Self::New|Self::NewStack)}
+    pub fn editable(self)->bool{matches!(self,Self::Stack|Self::NewStack)}
+}
+#[derive(Clone)]
+pub struct Job {
+    pub layer:LayerId,
+    pub target_mask:bool,
+    pub visible:bool,
+    pub output:Output,
+    pub steps:Vec<Step>,
+    pub source:Tiles,
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Quality{Final,Preview(u32)}
+pub(crate) const MEMORY:&str="滤镜预计超出工作内存，请减少处理范围或提高工作内存预算";
+const CHANGED:&str="工程、图层或选区已经改变，请重新应用滤镜";
+const LOCKED:&str="请先解锁图层，或输出到新图层";
+impl Job{
+    pub fn single(d:&Document,op:Op,out:Output,visible:bool)->Result<Self,String>{
+        let l=d.active_layer();
+        let mut stack=if !visible&&out.editable(){Stack::read(d,l.id)?}else{None};
+        let source=if d.edit_mask{l.mask.clone().ok_or("活动图层没有蒙版")?}
+            else{stack.as_ref().map_or_else(||l.pixels.clone(),|s|s.source(l))};
+        let mut steps=stack.take().map(|s|s.steps).unwrap_or_default();
+        steps.push(Step::new(op,d.selection.as_ref()));
+        let job=Self{layer:l.id,target_mask:d.edit_mask,visible,output:out,steps,source};
+        job.validate(d)?;
+        Ok(job)
+    }
+    pub fn stack(d:&Document,stack:&Stack)->Self{
+        Self{layer:d.active,target_mask:false,visible:false,output:Output::Stack,
+            steps:stack.steps.clone(),source:stack.source(d.active_layer())}
+    }
+    pub fn validate(&self,d:&Document)->Result<(),String>{
+        if self.layer!=d.active||self.target_mask!=d.edit_mask{return Err(CHANGED.into())}
+        let l=d.active_layer();
+        if self.target_mask&&(l.mask.is_none()||self.output.editable()||self.visible){
+            return Err("图层蒙版仅支持像素滤镜和输出到新图层".into())
+        }
+        if self.output.new_layer(){
+            if d.layers.len()>=MAX_LAYERS{return Err("图层数量达到上限".into())}
+        }else{
+            if self.visible||!d.editable(l.id)||!self.target_mask&&(l.lock_pixels||l.group||effect::adjustment(l)){
+                return Err(LOCKED.into())
+            }
+            if !self.target_mask&&self.output==Output::Replace&&effect::protected(l){
+                return Err("请先编辑滤镜原图，或输出到新图层".into())
+            }
+        }
+        if l.group&&!self.visible&&!self.target_mask{return Err("请选择像素图层或取样可见图层".into())}
+        if self.steps.len()>STEPS{return Err("一个图层最多可应用 24 项可编辑滤镜".into())}
+        if self.steps.is_empty()&&self.output!=Output::Stack{return Err("没有滤镜步骤".into())}
+        for step in &self.steps{step.op.validate()?}
+        Ok(())
+    }
+    pub fn working_bytes(&self,d:&Document,quality:Quality)->Result<usize,String>{
+        self.validate(d)?;
+        let size=match quality{
+            Quality::Final=>d.dimensions(),
+            Quality::Preview(limit)=>proof::size(d.dimensions(),limit)
+        };
+        let pages=u64::from(size[0].div_ceil(EDGE))*u64::from(size[1].div_ceil(EDGE));
+        let mut count=if self.visible||self.target_mask||quality!=Quality::Final{pages}else{self.source.len() as u64};
+        let masks:u64=self.steps.iter().flat_map(|s|s.mask.iter().chain(s.depth.iter()))
+            .map(|m|if matches!(m,Mask::Coverage(_)){m.pages() as u64}else{0}).sum();
+        let extra=if quality!=Quality::Final{pages*5}else if self.visible||self.target_mask{pages}else{0};
+        count=count.saturating_mul(2).saturating_add(extra);
+        if self.output.editable()&&quality==Quality::Final{count=count.saturating_add(masks)}
+        usize::try_from(count.saturating_mul(tiles::BYTES as u64).saturating_add(4<<20)).map_err(|_|MEMORY.into())
+    }
+}
+
+pub struct Prepared{
+    layer:LayerId,target_mask:bool,output:Output,
+    visible:bool,result:Tiles,stack:Option<Stack>,label:String,
+}
+impl Prepared{
+    pub fn label(&self)->&str{&self.label}
+    pub fn apply(self,d:&mut Document)->Result<(),String>{
+        if d.active!=self.layer||d.edit_mask!=self.target_mask{return Err(CHANGED.into())}
+        if self.output.new_layer(){
+            if d.layers.len()>=MAX_LAYERS{return Err("图层数量达到上限".into())}
+            let id=d.next_id();
+            let mut l=Layer::empty(id,&self.label);
+            l.pixels=self.result;
+            let index=if self.visible{d.layers.len()}else{
+                l.parent=d.active_layer().parent;
+                d.active_index().ok_or(CHANGED)?+1
+            };
+            d.layers.insert(index,l);d.active=id;d.edit_mask=false;
+        }else{
+            if !d.editable(d.active)||!self.target_mask&&d.active_layer().lock_pixels{return Err(LOCKED.into())}
+            if self.target_mask{
+                d.active_mut().mask=Some(self.result);
+                d.active_mut().mask_default=0;
+            }else{
+                d.active_mut().pixels=self.result;
+            }
+        }
+        if let Some(stack)=self.stack{let id=d.active;stack.store(d,id)?}
+        d.validate()
+    }
+}
+pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,String>{
+    ctx.checkpoint()?;
+    if job.working_bytes(d,Quality::Final)?>budget{return Err(MEMORY.into())}
+    let original=render::source(d,job,ctx)?;
+    let mut result=original.clone();
+    for step in &job.steps{
+        ctx.checkpoint()?;
+        result=render::run(&result,d.dimensions(),d.depth,step,1.,d.selection.as_ref(),ctx)?;
+    }
+    if job.target_mask&&!job.output.new_layer(){result=render::pack_alpha(&result,d.dimensions(),ctx)?}
+    let stack=job.output.editable().then(||Stack{base:original,steps:job.steps.clone(),editing:false});
+    let label=job.steps.last().map_or("移除滤镜",|s|s.op.name()).to_owned();
+    ctx.checkpoint()?;
+    Ok(Prepared{layer:job.layer,target_mask:job.target_mask,output:job.output,visible:job.visible,result,stack,label})
+}
+pub fn edit_source(d:&mut Document)->Result<(),String>{
+    let l=d.active_layer();
+    if l.lock_pixels||!d.editable(l.id)||d.edit_mask{return Err(LOCKED.into())}
+    let mut stack=Stack::read(d,l.id)?.ok_or("此图层没有可编辑滤镜")?;
+    if stack.editing{return Err("正在编辑滤镜原图".into())}
+    stack.editing=true;
+    let id=l.id;
+    d.active_mut().pixels=stack.base.clone();
+    stack.store(d,id)
+}
+pub fn bake(d:&mut Document)->Result<(),String>{
+    let l=d.active_layer();
+    if !d.editable(l.id)||l.lock_pixels||d.edit_mask||effect::editing(l){return Err(LOCKED.into())}
+    if !effect::has_stack(l){return Err("此图层没有滤镜组".into())}
+    let id=l.id;
+    stack::clear(d,id)
+}
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,6 @@
 //! Authoritative straight-alpha pixels. UI previews never enter this crate.
 mod composite;
+pub mod effect;
 mod history;
 mod layers;
 mod reorder;

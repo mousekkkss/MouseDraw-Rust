@@ -170,7 +170,7 @@ impl Editor {
             },
             |d| {
                 let l = d.active_mut();
-                if l.locked || l.mask.is_none() || apply && l.group {
+                if l.locked || l.mask.is_none() || apply && (l.group || crate::effect::protected(l)) {
                     return Err("当前层无法应用此蒙版操作".into());
                 }
                 if apply {

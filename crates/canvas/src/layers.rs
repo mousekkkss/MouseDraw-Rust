@@ -21,6 +21,7 @@ impl Editor {
                 .collect();
             let remap: std::collections::BTreeMap<_, _> =
                 copies.iter().map(|p| p.id).zip(ids).collect();
+            for (&old,&new) in &remap {crate::effect::duplicate(d,old,new)?;}
             for l in &mut copies {
                 if l.id == root {
                     l.name = format!("{} 副本", l.name);

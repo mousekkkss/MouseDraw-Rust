@@ -5,6 +5,9 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-filters = { path = "../filters" }
+mousedraw-tone = { path = "../tone" }
+mousedraw-selection = { path = "../selection" }
 mousedraw-gallery = { path = "../gallery" }
 mousedraw-materials = { path = "../materials" }
 mousedraw-wire = { path = "../wire" }

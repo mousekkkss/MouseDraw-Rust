@@ -1,0 +1,204 @@
+//! Small proof images use exact area overlap with associated alpha. Each
+//! preview session owns one immutable source and one cached stack prefix.
+use crate::{Job,Mask,Step,Quality,MEMORY,render};
+use mousedraw_canvas::{Color,Coord,Depth,Document,Selection,Tiles,EDGE,SIDE,CLEAR,sample_span,rgba8};
+use mousedraw_tone::word;
+use mousedraw_workset::Context;
+
+pub struct Proof{
+    pub size:Coord,
+    pub before:Vec<[u8;4]>,
+    pub after:Vec<[u8;4]>,
+}
+pub fn size(source:Coord,limit:u32)->Coord{
+    let max=source[0].max(source[1]);
+    let n=limit.clamp(1,1536).min(max);
+    source.map(|v|((v*n+max/2)/max).max(1))
+}
+fn fragments(pos:u32,src:u32,dst:u32)->[(u32,f64);2]{
+    let start=u64::from(pos)*u64::from(dst);
+    let index=(start/src as u64) as u32;
+    let first=dst.min(src-(start%src as u64) as u32);
+    [(index,first as f64),(index+1,(dst-first) as f64)]
+}
+struct Reduction{
+    size:Coord,
+    original:Coord,
+    area:Vec<[f64;4]>,
+}
+impl Reduction{
+    fn new(original:Coord,size:Coord)->Self{
+        Self{size,original,area:vec![[0.;4];(size[0]*size[1]) as usize]}
+    }
+    fn row(&mut self,x:u32,y:u32,line:&[Color]){
+        let rows=fragments(y,self.original[1],self.size[1]);
+        for (j,&p) in line.iter().enumerate(){
+            if p[3]==0{continue}
+            let cols=fragments(x+j as u32,self.original[0],self.size[0]);
+            for (v,dy) in rows{
+                if dy==0.{break}
+                for (u,dx) in cols{
+                    if dx==0.{break}
+                    let k=&mut self.area[(v*self.size[0]+u) as usize];
+                    let weight=dx*dy*p[3] as f64;
+                    k[3]+=weight;
+                    for i in 0..3{k[i]+=weight*p[i] as f64}
+                }
+            }
+        }
+    }
+    fn finish(self)->Tiles{
+        let mut out=Tiles::default();
+        let footprint=self.original[0] as f64*self.original[1] as f64;
+        for (y,row) in self.area.chunks_exact(self.size[0] as usize).enumerate(){
+            for (col,part) in row.chunks(SIDE).enumerate(){
+                if part.iter().all(|p|p[3]==0.){continue}
+                let t=out.row_mut(col as u32*EDGE,y as u32,self.size[0]);
+                for (dest,p) in t.iter_mut().zip(part){
+                    let a=word(p[3]/footprint);
+                    if a>0{*dest=[word(p[0]/p[3]),word(p[1]/p[3]),word(p[2]/p[3]),a]}
+                }
+            }
+        }
+        out
+    }
+}
+fn shrink(d:&Document,j:&Job,target:Coord,ctx:&Context)->Result<Tiles,String>{
+    if d.dimensions()==target{return render::source(d,j,ctx)}
+    let mut reduction=Reduction::new(d.dimensions(),target);
+    let mut line=[CLEAR;SIDE];
+    let mut read=|key:Coord|->Result<(),String>{
+        ctx.checkpoint()?;
+        let [w,h]=render::valid(d.dimensions(),key);
+        let x=key[0]*EDGE;
+        for k in 0..h{
+            let y=key[1]*EDGE+k as u32;
+            if j.visible{
+                sample_span(d,x,y,false,&mut line[..w]);reduction.row(x,y,&line[..w]);
+            }else if j.target_mask {
+                let t=j.source.tile(key);
+                for (i,p) in line[..w].iter_mut().enumerate(){
+                    let v=t.map_or(d.active_layer().mask_default,|t|t.pixels()[k*SIDE+i][3]);
+                    *p=[v,v,v,65535]
+                }
+                reduction.row(x,y,&line[..w]);
+            }else{
+                reduction.row(x,y,j.source.row(x,y,d.width));
+            }
+        }
+        Ok(())
+    };
+    if j.visible{
+        for key in d.content_coords(){read(key)?}
+    }else if j.target_mask{
+        for y in 0..d.height.div_ceil(EDGE){for x in 0..d.width.div_ceil(EDGE){read([x,y])?}}
+    }else{
+        for (key,_) in j.source.iter(){read(key)?}
+    }
+    Ok(reduction.finish())
+}
+fn shrink_mask(m:&Mask,from:Coord,to:Coord,ctx:&Context)->Result<Mask,String>{
+    if from==to{return Ok(m.clone())}
+    let mut a=vec![0.;(to[0]*to[1]) as usize];
+    let base=m.base() as f64;
+    let mut page=|key:Coord,at:&dyn Fn(usize)->u16|->Result<(),String>{
+        ctx.checkpoint()?;
+        let [w,h]=render::valid(from,key);
+        for j in 0..h{
+            let ys=fragments(key[1]*EDGE+j as u32,from[1],to[1]);
+            for i in 0..w{
+                let delta=at(j*SIDE+i) as f64-base;
+                if delta==0.{continue}
+                let xs=fragments(key[0]*EDGE+i as u32,from[0],to[0]);
+                for (y,h) in ys{
+                    if h==0.{break}
+                    for (x,w) in xs{
+                        if w==0.{break}
+                        a[(y*to[0]+x) as usize]+=w*h*delta;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    match m {
+        Mask::Coverage(s)=>for (k,v) in s.iter(){page(k,&|i|v[i])?},
+        Mask::Plane(t,_)=>for (k,v) in t.iter(){page(k,&|i|v.pixels()[i][3])?}
+    }
+    let area=from[0] as f64*from[1] as f64;
+    let mut reduced=Selection::new(to,m.base());
+    for (y,line) in a.chunks_exact(to[0] as usize).enumerate(){
+        for (x,vals) in line.chunks(SIDE).enumerate(){
+            if vals.iter().all(|v|*v==0.){continue}
+            let row=reduced.row_mut(x as u32*EDGE,y as u32);
+            for (dst,&v) in row.iter_mut().zip(vals){
+                *dst=word(base+v/area)
+            }
+        }
+    }
+    Ok(Mask::Coverage(reduced))
+}
+fn display(size:Coord,t:&Tiles)->Vec<[u8;4]>{
+    let mut out=Vec::with_capacity((size[0]*size[1]) as usize);
+    for y in 0..size[1]{
+        for x in (0..size[0]).step_by(SIDE){
+            out.extend(t.row(x,y,size[0]).iter().copied().map(rgba8))
+        }
+    }
+    out
+}
+fn same_mask(a:&Option<Mask>,b:&Option<Mask>)->bool{
+    match (a,b){
+        (None,None)=>true,
+        (Some(Mask::Coverage(s)),Some(Mask::Coverage(t)))=>s.same(t),
+        (Some(Mask::Plane(x,u)),Some(Mask::Plane(y,v)))=>u==v&&x.same(y),
+        _=>false
+    }
+}
+fn same_step(a:&Step,b:&Step)->bool{
+    a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.op==b.op&&a.mask_enabled==b.mask_enabled&&same_mask(&a.mask,&b.mask)&&same_mask(&a.depth,&b.depth)
+}
+#[derive(Clone)]
+pub struct Preview{
+    extent:Coord,target:Coord,
+    layer:u64,visible:bool,mask:bool,source:Tiles,
+    original:Tiles,
+    prefix:Vec<Step>,
+    cached:Tiles,
+}
+impl Preview{
+    pub fn build(d:&Document,j:&Job,limit:u32,budget:usize,ctx:&Context)->Result<Self,String>{
+        if j.working_bytes(d,Quality::Preview(limit))?>budget{return Err(MEMORY.into())}
+        let target=size(d.dimensions(),limit);
+        let original=shrink(d,j,target,ctx)?;
+        Ok(Self{extent:d.dimensions(),target,layer:j.layer,visible:j.visible,mask:j.target_mask,
+            source:j.source.clone(),cached:original.clone(),original,prefix:vec![]})
+    }
+    /// The workbench discards this session on a tab or revision change.
+    pub fn accepts(&self,j:&Job)->bool{
+        self.layer==j.layer&&self.mask==j.target_mask&&self.visible==j.visible&&self.source.same(&j.source)
+    }
+    pub fn render(&mut self,j:&Job,edited:usize,ctx:&Context)->Result<Proof,String>{
+        ctx.checkpoint()?;
+        if !self.accepts(j)||j.steps.len()>crate::STEPS{return Err(super::CHANGED.into())}
+        let prefix=edited.min(j.steps.len());
+        let reuse=self.prefix.len()==prefix&&self.prefix.iter().zip(&j.steps).all(|(a,b)|same_step(a,b));
+        let start=if reuse{prefix}else{0};
+        let mut image=if reuse{self.cached.clone()}else{self.original.clone()};
+        let ratio=self.target[0].max(self.target[1]) as f64/self.extent[0].max(self.extent[1]) as f64;
+        for (i,s) in j.steps.iter().enumerate().skip(start){
+            if i==prefix{
+                self.prefix=j.steps[..prefix].to_vec();self.cached=image.clone();
+            }
+            let mut step=s.clone();
+            step.op.validate()?;
+            step.mask=s.mask.as_ref().filter(|_|s.mask_enabled).map(|m|shrink_mask(m,self.extent,self.target,ctx)).transpose()?;
+            step.depth=s.depth.as_ref().map(|m|shrink_mask(m,self.extent,self.target,ctx)).transpose()?;
+            let active=if let Some(Mask::Coverage(s))=&step.mask{Some(s)}else{None};
+            image=render::run(&image,self.target,Depth::Sixteen,&step,ratio,active,ctx)?;
+        }
+        if prefix==j.steps.len(){self.prefix=j.steps.clone();self.cached=image.clone();}
+        ctx.checkpoint()?;
+        Ok(Proof{size:self.target,before:display(self.target,&self.original),after:display(self.target,&image)})
+    }
+}
