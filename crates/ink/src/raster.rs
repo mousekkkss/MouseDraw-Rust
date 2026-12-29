@@ -1,4 +1,4 @@
-use crate::color::{erase, mul, over, paint_mask, unit};
+use crate::color::{erase, mul, over, over_span, paint_mask, unit};
 use crate::dynamics::Mark;
 use crate::head::Head;
 use crate::liquid::Originals;
@@ -68,6 +68,7 @@ impl Deposit {
 pub(crate) struct Raster {
     pub originals: Originals,
     pub capture: bool,
+    pub scalar: bool,
     pages: HashMap<Key, Page>,
     epochs: Vec<Epoch>,
     pub abandoned: bool,
@@ -105,6 +106,32 @@ impl Raster {
             self.originals.restore(surface);
         }
         self.pages.clear();
+    }
+
+    fn flush(&mut self, surface:&mut impl Surface, x:u32,y:u32,mut first:usize,last:usize) {
+        // A transparent eraser, a selection hole or paint identical
+        // to its background must not allocate or dirty a tile.
+        if self.capture && first < last {
+            self.originals.save(surface, x + first as u32, x + last as u32, y);
+        }
+        if let Some(epoch) = self.epochs.last_mut() {
+            if first < last {
+                epoch.rows.save(surface, x + first as u32, x + last as u32, y);
+            }
+            if epoch.full() {
+                // The input log and the original document still exist.
+                // Fall back to a full replay without reducing quality.
+                self.epochs.clear();
+                self.abandoned = true;
+            }
+        }
+        while first < last {
+            let dst = surface.row_mut(x + first as u32, y);
+            let len = dst.len().min(last - first);
+            assert!(len > 0, "empty writable surface span");
+            dst[..len].copy_from_slice(&self.changes[first..first + len]);
+            first += len;
+        }
     }
 
     pub(crate) fn draw(
@@ -155,6 +182,7 @@ impl Raster {
             self.drag.begin(brush, right - left, bottom - top);
             if mask_paint { self.drag.lower = false; }
         }
+        let circle = if self.scalar || mask_paint || locked || continuous || (tool!=Tool::Smudge && cap!=u16::MAX) {None} else {head.circle(flow)};
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
             // consumed before it is overwritten, including subpixel offsets.
@@ -163,16 +191,40 @@ impl Raster {
             } else {
                 top + row
             };
+            let arc=circle.as_ref().map(|c|c.row(y));
+            let (mut x, stop) = if let Some(row)=&arc {
+                row.clip(left,right)
+            } else {
+                head.contour.as_ref().map_or((left, right), |line| line.row_span(y,left,right))
+            };
+            if x>=stop {continue;}
             if tool == Tool::Smudge {
-                self.drag.read(surface, left, right, y, delta);
+                self.drag.read(surface, left, right, y, delta, !self.scalar);
             }
-            let (mut x, right) = head.contour.as_ref().map_or((left, right), |line| line.row_span(y,left,right));
+            let right=stop;
             while x < right {
                 let pixels = surface.row(x, y);
                 let mask = surface.mask(x, y);
                 let mut n = pixels.len().min((right - x) as usize);
                 if let Some(values) = mask {
                     n = n.min(values.len());
+                }
+                if let Some(row) = &arc && mask.is_none() {
+                    assert!(n>0,"empty round scanline");
+                    let dest=&mut self.changes;
+                    let (first,last) = match tool {
+                        Tool::Brush => row.apply(x,&pixels[..n],dest,|old,amount,_| over_span(old,dab.color,amount)),
+                        Tool::Eraser => row.apply(x,&pixels[..n],dest,|old,amount,_| erase(old,amount)),
+                        Tool::Smudge => {
+                            let drag=&self.drag;
+                            row.apply(x,&pixels[..n],dest,|old,amount,i| {
+                                drag.sample((x-left) as usize+i).blend_span(old,mul(amount,cap))
+                            })
+                        }
+                    };
+                    self.flush(surface,x,y,first,last);
+                    x+=n as u32;
+                    continue;
                 }
                 let capped = tool != Tool::Smudge &&
                     (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
@@ -239,7 +291,7 @@ impl Raster {
                     let weight = mul(paint[3], limit);
                     let color = match tool {
                         Tool::Smudge if mask_paint => {
-                            let sample = self.drag.samples[(x-left) as usize+i];
+                            let sample = self.drag.sample((x-left) as usize+i);
                             let mut result = src;
                             let alpha = src[3] as f64;
                             result[3] = (alpha + (sample.alpha-alpha) * (weight as f64 / 65535.0)).round() as u16;
@@ -250,7 +302,7 @@ impl Raster {
                         Tool::Brush => over(base, paint, weight, locked),
                         Tool::Eraser => erase(base, weight),
                         Tool::Smudge => {
-                            let sample = self.drag.samples[(x - left) as usize + i];
+                            let sample = self.drag.sample((x-left) as usize+i);
                             sample.blend(src, weight, locked)
                         }
                     };
@@ -260,29 +312,7 @@ impl Raster {
                         last = i + 1;
                     }
                 }
-                // A transparent eraser, a selection hole or paint identical
-                // to its background must not allocate or dirty a tile.
-                if self.capture && first < last {
-                    self.originals.save(surface, x + first as u32, x + last as u32, y);
-                }
-                if let Some(epoch) = self.epochs.last_mut() {
-                    if first < last {
-                        epoch.rows.save(surface, x + first as u32, x + last as u32, y);
-                    }
-                    if epoch.full() {
-                        // The input log and the original document still exist.
-                        // Fall back to a full replay without reducing quality.
-                        self.epochs.clear();
-                        self.abandoned = true;
-                    }
-                }
-                while first < last {
-                    let dst = surface.row_mut(x + first as u32, y);
-                    let len = dst.len().min(last - first);
-                    assert!(len > 0, "empty writable surface span");
-                    dst[..len].copy_from_slice(&self.changes[first..first + len]);
-                    first += len;
-                }
+                self.flush(surface,x,y,first,last);
                 x += n as u32;
             }
         }
@@ -298,6 +328,22 @@ struct Pick {
 }
 
 impl Pick {
+    /// Positive binary64 values round to nearest with ties away from zero.
+    /// Explicitly exclude values immediately below 0.5, where adding 0.5
+    /// could itself round to 1.0. Keep the three divisions in binary64.
+    #[inline]
+    fn blend_span(&self,dst:Color,weight:u16) -> Color {
+        if weight==0 {return dst;}
+        let word=|v:f64| if v<0.5 {0_u16} else {(v+0.5) as u16};
+        let amount=weight as f64 / 65535.0;
+        let keep=dst[3] as f64 * (1.0-amount);
+        let alpha=self.alpha*amount+keep;
+        let a=word(alpha);
+        if a==0 {return [dst[0],dst[1],dst[2],0];}
+        let channel=|i:usize|word((self.rgb[i]*amount+dst[i] as f64*keep)/alpha);
+        [channel(0),channel(1),channel(2),a]
+    }
+
     fn blend(&self, dst: Color, weight: u16, locked: bool) -> Color {
         if weight == 0 || (locked && (dst[3] == 0 || self.alpha == 0.0)) {
             return dst;
@@ -329,6 +375,7 @@ impl Pick {
 struct DragRows {
     rows: Vec<SourceRow>,
     samples: Vec<Pick>,
+    direct: Option<Bilinear>,
     lower: bool,
     diffusion: f64,
     span: usize,
@@ -340,7 +387,47 @@ struct SourceRow {
     pixels: Vec<Color>,
 }
 
+#[test]
+fn binary64_smudge_rounding_matches_the_general_path_around_ties() {
+    let dst=[17,213,64431,0];
+    for i in [0,1,3,7,15,255,256,1023,32767,65534] {
+        let tie=i as f64+0.5;
+        let rgb=Pick {rgb:[tie.next_down(),tie,tie.next_up()],alpha:1.};
+        assert_eq!(rgb.blend_span(dst,65535),rgb.blend(dst,65535,false));
+        for alpha in [tie.next_down(),tie,tie.next_up()] {
+            let sample=Pick {rgb:[0.,alpha*765.,alpha*65535.],alpha};
+            assert_eq!(sample.blend_span(dst,65535),sample.blend(dst,65535,false));
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Bilinear {
+    first:usize,
+    second:usize,
+    weights:[f64;4],
+}
+
 impl DragRows {
+    /// A zero-diffusion brush can read its four operands directly from the
+    /// pinned scanlines. No temporary premultiplied row is materialized.
+    #[inline]
+    fn sample(&self, i:usize)->Pick {
+        let Some(filter)=self.direct else {return self.samples[i];};
+        let top=&self.rows[filter.first].pixels;
+        let bottom=&self.rows[filter.second].pixels;
+        let (a,b,c,d)=(top[i],top[i+1],bottom[i],bottom[i+1]);
+        let [wa,wb,wc,wd]=filter.weights;
+        let wa=wa*a[3] as f64;
+        let wb=wb*b[3] as f64;
+        let wc=wc*c[3] as f64;
+        let wd=wd*d[3] as f64;
+        Pick {
+            rgb:std::array::from_fn(|k| wa*a[k] as f64 + wb*b[k] as f64 + wc*c[k] as f64 + wd*d[k] as f64),
+            alpha:wa+wb+wc+wd,
+        }
+    }
+
     fn begin(&mut self, brush: &Brush, w: u32, h: u32) {
         self.lower = brush.sample_lower;
         self.diffusion = brush.smudge_blur as f64 * 0.2;
@@ -357,7 +444,7 @@ impl DragRows {
         }
     }
 
-    fn read(&mut self, surface: &impl Surface, left: u32, right: u32, y: u32, delta: [f32; 2]) {
+    fn read(&mut self, surface: &impl Surface, left: u32, right: u32, y: u32, delta: [f32; 2], fast:bool) {
         let [w, h] = surface.size();
         let sx = delta[0].clamp(-(w as f32), w as f32);
         let sy = delta[1].clamp(-(h as f32), h as f32);
@@ -385,6 +472,13 @@ impl DragRows {
         }
         let first = pin(y0);
         let second = if ty > 0.0 { pin(y0 + 1) } else { first };
+        if fast && span==0 {
+            self.direct=Some(Bilinear { first,second,
+                weights:[(1.0-tx)*(1.0-ty),tx*(1.0-ty),(1.0-tx)*ty,tx*ty],
+            });
+            return;
+        }
+        self.direct=None;
         let middle = if ty >= 0.5 { second } else { first };
         let upper = if span > 0 { pin(center - span as i64) } else { middle };
         let lower = if span > 0 { pin(center + span as i64) } else { middle };

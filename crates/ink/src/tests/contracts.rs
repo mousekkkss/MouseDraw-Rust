@@ -811,3 +811,54 @@ fn mask_taper_restores_untouched_virtual_white_at_lift() {
     assert_eq!(grid.at(68,25)[3],65535);
     assert_eq!(grid.at(28,25)[3],0);
 }
+
+#[test]
+fn shared_integer_divisor_matches_scalar_source_over_for_every_weight() {
+    use crate::color::{over,over_span};
+    for w in 0..=u16::MAX {
+        let dst = [w.wrapping_mul(79),65535-w,65535,w.wrapping_mul(131)];
+        let src = [w.wrapping_mul(163),w,65535,65535];
+        assert_eq!(over_span(dst,src,w),over(dst,src,w,false));
+    }
+    for a in [1,2,7,255,257,32767,32768,65533,65534] {
+        for w in [1,2,3,255,256,32767,32768,65533,65534] {
+            let dst = [65535,1,65534,a];
+            let ink = [65535,65534,1,65535];
+            assert_eq!(over_span(dst,ink,w),over(dst,ink,w,false));
+        }
+    }
+}
+
+#[test]
+fn round_spans_equal_the_scalar_reference_for_thin_thick_and_reversed_drags() {
+    let mut initial=Grid::blank(11);
+    for (i,pixel) in initial.pixels.iter_mut().enumerate() {
+        let alpha=match i%7 {0=>0,1=>1,2=>65535,_=>(i*331) as u16};
+        *pixel=[(i*19) as u16, (i*37) as u16, (i*991) as u16, alpha];
+    }
+    let points=[
+        InkPoint::new(-1.25,0.125,0.29,0),
+        InkPoint::new(10.375,16.875,0.99,4100),
+        InkPoint::new(51.625,32.25,0.81,8200),
+        InkPoint::new(12.125,8.5,0.59,12300),
+        InkPoint::new(83.125,42.75,0.75,16400),
+    ];
+    for tool in [Tool::Brush,Tool::Eraser,Tool::Smudge] {
+        for (size,hardness,blur) in [(0.49,1.,0.),(1.75,0.,0.),(8.67,0.78,0.),(47.38,0.2,0.4),(512.,0.81,0.)] {
+            let brush=Brush {
+                size,hardness,smudge_blur:blur,spacing:0.22,pressure_opacity:true,
+                flow:0.74,smudge_strength:0.62,..Brush::default()
+            };
+            let mut fast=initial.clone();
+            let actual=run(&mut fast,tool,brush.clone(),&points);
+            let mut general=initial.clone();
+            general.span=5;
+            let mut pen=Stroke::new(brush,tool,INK,17).scalar_reference();
+            let mut reference=vec![];
+            for point in points { pen.push_into(point,&mut general,&mut reference); }
+            reference.extend(pen.finish(&mut general));
+            assert_eq!(actual,reference);
+            assert_eq!(fast.pixels,general.pixels,"{tool:?} size {size}");
+        }
+    }
+}

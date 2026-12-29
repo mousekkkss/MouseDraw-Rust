@@ -42,6 +42,16 @@ pub struct Measurements {
     pub preview_accepted: usize,
     pub raster_accepted: usize,
     times: BTreeMap<&'static str, Vec<u64>>,
+    emitted:Vec<u64>,
+    deferred:Vec<u64>,
+    most_dabs:usize,
+}
+
+#[derive(Serialize)]
+pub struct Activity {
+    with_dabs: Option<Stats>,
+    without_dabs: Option<Stats>,
+    max_dabs_per_move: usize,
 }
 
 impl Measurements {
@@ -49,8 +59,24 @@ impl Measurements {
         self.times.entry(label).or_default().push(ns);
     }
 
+    pub fn raster_move(&mut self, ns:u64, dabs:usize) {
+        self.push("raster_move",ns);
+        self.most_dabs=self.most_dabs.max(dabs);
+        if dabs==0 { self.deferred.push(ns); } else { self.emitted.push(ns); }
+    }
+
+    pub fn activity(&mut self) -> Activity {
+        assert_eq!(self.emitted.len()+self.deferred.len(),REPEATS*MOVES);
+        let summary=|v:&mut Vec<u64>| (!v.is_empty()).then(||Stats::new(std::mem::take(v)));
+        Activity {
+            with_dabs:summary(&mut self.emitted),
+            without_dabs:summary(&mut self.deferred),
+            max_dabs_per_move:self.most_dabs,
+        }
+    }
+
     pub fn summarize(self) -> BTreeMap<&'static str, Stats> {
-        assert_eq!(self.times.len(), 9);
+        assert_eq!(self.times.len(), if self.preview_accepted==0 {4} else {9});
         self.times
             .into_iter()
             .map(|(name, values)| {
@@ -85,6 +111,9 @@ pub struct Row {
     pub page_payload_high_bytes: usize,
     pub cumulative_rss_high_bytes: Option<u64>,
     pub timing: BTreeMap<&'static str, Stats>,
+    pub raster_move_activity:Activity,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub paired_scalar_timing: Option<BTreeMap<&'static str, Stats>>,
 }
 
 /// The Linux kernel tracks high-water RSS throughout the process. Never
@@ -140,9 +169,11 @@ pub fn save(dir: &Path, rows: &[Row], wall_ns: u64, clock: Stats) -> io::Result<
         "surface":"直通道 RGBA16 稀疏页，每页 128 × 128。文档尺寸用于边界和页索引，只有实际触及的页面写入私有副本。缩放改变轨迹和防抖比例。",
         "preview":"PreviewSampler 只生成几何和动态参数。preview_predict 单独测量短期预测，正式栅格不接收预测点。",
         "raster":"Stroke 正式路径计时包含输入滤波、采样、笔迹栅格和页读写。未单独分离像素循环。",
+        "pairs":"4K 100% 另列 paired_scalar_timing。同一进程内按轮次交替先测通用标量和优化路径，均使用标准分行、相同输入和相同计时范围。其他尺寸和缩放只做逐像素对照。",
+        "activity":"raster_move_activity 按一次移动是否触发印章拆分正式工作量。笔距未到时允许有效输入暂不生成印章。",
         "timing":"down 含笔刷复制、构造与首点。move 是每次真实移动。lift 是末点和 finish 的计时之和。trace 是各真实阶段计时之和，排除预测和校验。",
         "rank":"纳秒。最近秩为 ceil(p × N)。未减计时器成本，小样本尾部分位通常等于峰值。",
-        "validation":"逐点检查时间和压力，静止喷枪检查每个脉冲。逐印章核对预览与正式动态。将 37 像素分行参考与常规分行的实际 RGBA16 原通道逐一比较，差异触发失败。摘要只作标识。",
+        "validation":"逐点检查时间和压力，静止喷枪检查每个脉冲。逐印章核对预览与正式动态。将 37 像素分行的通用标量路径与常规分行的优化路径按 RGBA16 原通道逐一比较，差异触发失败。摘要只作标识。",
         "memory":"page_payload_high_bytes 仅含一次正式绘制动态私有页像素。RSS 是 Linux 进程启动以来累计峰值，含参考页、分配器和框架。不可用时留空。",
     });
     let mut out = BufWriter::new(File::create(dir.join("ink-bench.json"))?);

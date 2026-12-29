@@ -106,10 +106,11 @@ impl Trial {
         predicted_count
     }
 
-    fn sample_raster(&self, field: &mut Field<'_>, expected: &[Dab], data: &mut Measurements) {
+    fn sample_raster(&self, field: &mut Field<'_>, expected: &[Dab], data: &mut Measurements, scalar: bool) {
         let mut output = Vec::with_capacity(expected.len());
         let start = Instant::now();
         let mut pen = Stroke::new(self.brush.clone(), self.tool, COLOR, SEED);
+        if scalar { pen=pen.scalar_reference(); }
         pen.push_into(self.points[0], field, &mut output);
         let mut total = elapsed_ns(start);
         data.push("raster_down", total);
@@ -120,7 +121,7 @@ impl Trial {
             let start = Instant::now();
             pen.push_into(self.points[id], field, &mut output);
             let ns = elapsed_ns(start);
-            data.push("raster_move", ns);
+            data.raster_move(ns,output.len()-first);
             total += ns;
             self.accepted(id, &output[first..], pen.predict(1));
             count += 1;
@@ -145,6 +146,8 @@ impl Trial {
         let (reference, expected) = self.reference(base);
         let (changed, digest) = reference.written();
         let mut measured = Measurements::default();
+        let paired=self.size==[3840,2160] && self.zoom==100;
+        let mut scalar = Measurements::default();
         let mut page_peak = 0;
         let mut compared = 0;
         let mut mismatches = 0;
@@ -159,23 +162,26 @@ impl Trial {
             };
             let count = self.sample_preview(&expected, data);
             assert_eq!(predicted, count);
-            let mut field = Field::new(self.size, base, false);
-            self.sample_raster(&mut field, &expected, data);
-            let (pixels, different) = field.compare(&reference);
-            assert!(pixels >= changed);
-            assert_eq!(
-                different, 0,
-                "{} {:?} {}% RGBA16 mismatch",
-                self.name, self.size, self.zoom
-            );
-            if index >= WARMUPS {
-                compared += pixels;
-                mismatches += different;
+            for use_scalar in [index%2==0,index%2!=0] {
+                if use_scalar && !paired {continue;}
+                let mut field = Field::new(self.size, base, false);
+                if use_scalar && index >= WARMUPS {
+                    self.sample_raster(&mut field,&expected,&mut scalar,true);
+                } else {
+                    self.sample_raster(&mut field, &expected, data,use_scalar);
+                }
+                let (pixels,different)=field.compare(&reference);
+                assert!(pixels>=changed);
+                assert_eq!(different,0,"{} {:?} {}% RGBA16 mismatch",self.name,self.size,self.zoom);
+                if !use_scalar {
+                    if index>=WARMUPS { compared+=pixels; mismatches+=different; }
+                    page_peak=page_peak.max(field.page_high_bytes());
+                }
             }
-            page_peak = page_peak.max(field.page_high_bytes());
         }
         assert_eq!(measured.preview_accepted, REPEATS * SAMPLES);
         assert_eq!(measured.raster_accepted, REPEATS * SAMPLES);
+        if paired { assert_eq!(scalar.raster_accepted,REPEATS*SAMPLES); }
         Row {
             preset: self.name,
             width: self.size[0],
@@ -193,7 +199,9 @@ impl Trial {
             rgba16_mismatches: mismatches,
             page_payload_high_bytes: page_peak,
             cumulative_rss_high_bytes: peak_rss_bytes(),
+            raster_move_activity: measured.activity(),
             timing: measured.summarize(),
+            paired_scalar_timing: paired.then(||scalar.summarize()),
         }
     }
 }
