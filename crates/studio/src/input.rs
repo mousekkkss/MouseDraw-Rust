@@ -206,7 +206,7 @@ impl Desk {
             // touch captured by UI may drive egui's direct manipulation state.
             self.raw.events.push(touch);
         }
-        if (self.shell.palette || self.filters.paints_mask() || self.retouch.paints_planes())
+        if (self.shell.palette || self.filters.paints_mask() || self.retouch.paints_planes() || self.bucket.modal())
             && (self.input.ui.is_some() || p.phase == Phase::Down)
             && p.phase != Phase::Hover
         {

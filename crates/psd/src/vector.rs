@@ -4,6 +4,7 @@ use super::*;
 use mousedraw_paths::{self as path,Curve,Mask,Node,Op,Paths,Point};
 use sha2::{Digest,Sha256};
 pub(crate) mod shape;
+pub(crate) mod catalog;
 
 pub(super) const FALLBACK:&str="部分矢量蒙版没有可用路径，已使用兼容蒙版，请保留原件";
 const PRECISE:&str="部分高精度矢量参数已更改、损坏或超出限制，已按 PSD 标准路径恢复";

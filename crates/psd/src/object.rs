@@ -11,7 +11,7 @@ pub const CAP:usize=512<<10;
 pub const UNSUPPORTED:&str="部分编辑参数超出限制，已保留图层像素，请同时保存 MDS 工程";
 pub const STALE:&str="部分文字或矢量编辑数据已损坏、超限或与像素不匹配，已保留现有画面";
 
-fn clean(p:&mut Paths)->Result<(),String>{
+pub(super) fn clean(p:&mut Paths)->Result<(),String>{
     p.validate()?;
     p.rest.clear();
     for curve in &mut p.items{

@@ -46,7 +46,10 @@ pub(super) fn parse(data:&[u8],name:String,budget:usize,ctx:&Worker)->Result<Pac
         let loaded=mousedraw_interchange::from_bytes(data,memory,ctx)?;
         store::valid(loaded.doc.dimensions())?;
         let p=&loaded.doc;
-        list.entries.push(Pattern{width:p.width,height:p.height,pixels:p.active_layer().pixels.clone(),name});
+        // Raster import activates a fresh paint layer above the bitmap.
+        // The direct composite keeps hidden RGB and shares its sparse pages.
+        let pixels=mousedraw_interchange::flatten(p,false,memory,ctx)?;
+        list.entries.push(Pattern{width:p.width,height:p.height,pixels,name});
         list.warnings=loaded.warnings;
     }else{return Err(UNKNOWN.into())}
     if list.entries.is_empty(){return Err("没有可载入的图案".into())}

@@ -53,10 +53,13 @@ impl<R:Read+Seek> Input<R>{
         Ok(String::from_utf16_lossy(&chars).trim_end_matches('\0').into())
     }
     pub fn pascal(&mut self,align:u64)->Res<String>{
+        Ok(String::from_utf8_lossy(&self.pascal_bytes(align)?).into_owned())
+    }
+    pub fn pascal_bytes(&mut self,align:u64)->Res<Vec<u8>>{
         let n=self.u8()? as usize;
         let b=self.bytes(n)?;
         self.skip(padding(n as u64+1,align))?;
-        Ok(String::from_utf8_lossy(&b).into_owned())
+        Ok(b)
     }
     pub fn section<T>(&mut self,len:u64,align:u64,f:impl FnOnce(&mut Self)->Res<T>)->Res<T>{
         let saved=self.limit;

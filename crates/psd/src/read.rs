@@ -27,13 +27,14 @@ pub(super) fn header<R:Read+Seek>(r:&mut Input<R>)->Res<Header>{
 }
 #[derive(Default)]
 struct Info{
+    paths:vector::catalog::Directory,
     active:Option<usize>,
     selected:Option<u32>,
     names:Vec<String>,
     alpha:bool,
     matte:bool,
 }
-fn resources<R:Read+Seek>(r:&mut Input<R>,d:&mut Document,s:&mut Info,b:&mut Budget<'_>)->Res<()>{
+fn resources<R:Read+Seek>(r:&mut Input<R>,d:&mut Document,s:&mut Info,mode:Mode,b:&mut Budget<'_>)->Res<()>{
     let mut n=0;
     let mut unicode=false;
     while r.remaining()>=12{
@@ -43,7 +44,7 @@ fn resources<R:Read+Seek>(r:&mut Input<R>,d:&mut Document,s:&mut Info,b:&mut Bud
         let sign=r.array::<4>()?;
         if !matches!(&sign,b"8BIM"|b"MeSa"|b"PHUT"|b"AgHg"|b"DCSR"){return Err(BAD.into());}
         let id=r.u16()?;
-        r.pascal(2)?;
+        let name=r.pascal_bytes(2)?;
         let len=u64::from(r.u32()?);
         r.section(len,2,|r|{
             match id{
@@ -69,6 +70,9 @@ fn resources<R:Read+Seek>(r:&mut Input<R>,d:&mut Document,s:&mut Info,b:&mut Bud
                         if s.names.len()>=56{return Err(BAD.into());}
                         s.names.push(if unicode{r.unicode()?}else{r.pascal(1)?});
                     }
+                }
+                _ if vector::catalog::resource(id)=>{
+                    if mode==Mode::Layers{s.paths.collect(id,name,r,b)?;}
                 }
                 _ if extra::resource(id)&&len<=16<<20&&len*3<b.free as u64=>{
                     b.claim(len as usize+512)?;
@@ -424,6 +428,7 @@ fn directory<R:Read+Seek>(
                     b"Layr" if head.depth==Depth::Eight&&size==0=>layers=(r.pos,n),
                     b"Mt16"|b"Mtrn"=>{s.alpha=true;s.matte=true;}
                     b"lnkE"=>b.preserve("链接内容仅使用内嵌预览，未访问外部文件"),
+                    b"pths"|b"mDph" if mode==Mode::Layers=>s.paths.collect_tag(key,r,b)?,
                     k if mode==Mode::Layers&&extra::global(k)=>extra::keep(r,*k,&mut blocks,b)?,
                     _=>{}
                 }
@@ -523,8 +528,9 @@ pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->R
     let mut info=Info::default();
     let n=u64::from(r.u32()?);r.skip(n)?;
     let n=u64::from(r.u32()?);
-    r.section(n,1,|r|resources(r,&mut doc,&mut info,&mut b))?;
+    r.section(n,1,|r|resources(r,&mut doc,&mut info,mode,&mut b))?;
     directory(&mut r,head,&mut doc,mode,&mut info,&mut b)?;
+    if mode==Mode::Layers{std::mem::take(&mut info.paths).import(&mut doc,&mut b)?;}
     if mode==Mode::Layers&&!doc.layers.is_empty(){
         placed::restore(&mut doc,&mut b)?;
         let pool=styles::import(&mut doc,&mut b)?;

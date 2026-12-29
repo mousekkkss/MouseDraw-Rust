@@ -20,7 +20,7 @@ fn line(d:&Desk,q:&Spec)->(Pos2,Pos2,Vec2){
     (a,b,vec2(-n.y,n.x)*sign)
 }
 fn projection(d:&Desk,q:&Spec,cursor:Pos2)->(f64,f32){
-    let (a,b,n)=line(d,q);
+    let (a,_,n)=line(d,q);
     let offset=(cursor-a).dot(n);
     let pos=point(d.view.document(cursor-offset*n));
     let t=q.uv(pos).map_or(0.,|p|p[0]);

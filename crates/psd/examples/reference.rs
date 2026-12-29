@@ -224,6 +224,13 @@ fn main()->Result<(),String>{
     let pixels=mousedraw_paths::project(&vector,shapes.dimensions(),Work::new(&ctx,16<<20))?;
     shapes.active_mut().pixels=pixels;
     mousedraw_paths::put_layer_vector(shapes.active_mut(),Some(&vector))?;
+    let mut names=mousedraw_paths::Book::default();
+    names.add("前景",vector.clone())?;
+    let outline=Paths::single(Curve::polyline("line",[Point::new(1.,2.),Point::new(9.,17.)],false));
+    let clip_id=names.add("背景",vector.clone())?;
+    names.clip=Some(mousedraw_paths::Clip{id:clip_id,flatness:0.625,rest:Default::default()});
+    mousedraw_paths::set_book(&mut shapes,&names)?;
+    mousedraw_paths::set_work(&mut shapes,Some(&outline))?;
     for (ext,format) in [("psd",Format::Psd),("psb",Format::Psb)]{
         let path=format!("synthetic-shape.{ext}");
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;

@@ -4,7 +4,7 @@ use crate::{Desk,Pointer,Source,Phase,Event,Request,edits::Target,fills::Pattern
 use crate::dock::chrome::{Chrome,cell,glyph,label};
 use egui::{Color32 as C,Align,Align2,Context,FontId,Layout,Pos2,Rect,Response,Sense,Shape,Stroke,StrokeKind,Ui,Vec2,pos2,vec2};
 use lucide_icons::Icon;
-use mousedraw_canvas::{Blend,Depth,Document,Coord,Tiles,rgba8,effect};
+use mousedraw_canvas::{Blend,Depth,Document,Coord,rgba8,effect};
 use mousedraw_edits::gradient::{Recipe,Destination};
 use mousedraw_fill::{self as fill,Point,Spec,Kind,Spread,Material,Ramp,Method,Model,Type,Stop,Ink,Opacity,Link,Repeat,Direction,Tint,Swatch,FULL};
 use mousedraw_workset::{Ticket,Priority};

@@ -126,7 +126,18 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert float(runs["RunArray"][0]["StyleSheet"]["StyleSheetData"]["FontSize"]) == 12.0
     print(f"Verified vector mask, user mask and text in {extension}")
 
-    shape = PSDImage.open(Path(f"synthetic-shape.{extension}"))[0]
+    drawing = PSDImage.open(Path(f"synthetic-shape.{extension}"))
+    paths = drawing.image_resources
+    first = paths[Resource.PATH_INFO_0]
+    second = paths[Resource.PATH_INFO_1]
+    assert first.name != second.name and paths.get_data(Resource.CLIPPING_PATH_NAME) == second.name
+    assert len(first.data) % 26 == 0 and unpack(">HH", first.data[52:56]) == (0, 4)
+    work = paths[Resource.WORKING_PATH].data
+    assert len(work) % 26 == 0 and unpack(">HH", work[52:56]) == (3, 2)
+    names = drawing._record.layer_and_mask_information.tagged_blocks.get_data(b"pths")[b"pathList"]
+    assert [item[b"pathUnicodeName"].value.rstrip("\0") for item in names] == ["前景", "背景"]
+    print(f"Verified working, clipping and named paths in {extension}")
+    shape = drawing[0]
     assert shape.kind == "shape" and shape.has_vector_mask() and not shape.has_mask(), (
         extension, shape.kind, list(shape.tagged_blocks.keys())
     )
