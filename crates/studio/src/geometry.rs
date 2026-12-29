@@ -89,8 +89,9 @@ impl Session{
             let edge=d.max_texture.min(if d.android||d.low_memory(){1440}else{2304}) as u32;
             let doc=d.editor.doc().clone();
             let ids=self.ids.clone();let options=self.options;let rect=self.frame.rect;
+            let lut=d.filters.display_lut(&doc);
             match d.resources.queue().and_then(|pool|pool.submit(Priority::Interactive,budget.min(128<<20),move|ctx|
-                draft::prepare(doc,&ids,options,rect,edge,budget.min(128<<20),ctx))){
+                draft::prepare(doc,&ids,options,rect,edge,budget.min(128<<20),ctx,lut.as_ref()))){
                 Ok(task)=>self.preparing=Some(task),
                 Err(e)=>self.error=e,
             }
@@ -146,12 +147,12 @@ impl Geometry{
             s.draft=None;s.projection=Default::default();
         }
     }
-    pub fn projection(&mut self,ui:&Ui,view:&View,budget:u64,hover:Option<Pos2>)->Option<bool>{
+    pub fn projection(&mut self,ui:&Ui,view:&View,budget:u64,hover:Option<Pos2>,lut:Option<&mousedraw_composite_gpu::Lut>)->Option<bool>{
         let s=self.session.as_mut()?;
         if s.comparison||!s.frame.modified(){return None;}
-        if let Some(doc)=&s.result{return Some(s.projection.draw(ui,doc,view,budget,hover));}
+        if let Some(doc)=&s.result{return Some(s.projection.draw(ui,doc,view,budget,hover,lut));}
         let draft=s.draft.as_ref()?;
-        let used=s.projection.draw(ui,&draft.backdrop,view,budget,hover);
+        let used=s.projection.draw(ui,&draft.backdrop,view,budget,hover,lut);
         draft.draw(ui,view,&s.frame);
         Some(used)
     }

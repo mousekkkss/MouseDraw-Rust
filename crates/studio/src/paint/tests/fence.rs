@@ -169,6 +169,7 @@ fn offscreen_no_second_tip_on_partially_covered_pixels() {
                             editor.doc(),
                             true,
                             120.,
+                            None,
                         );
                     }
                 },

@@ -3,6 +3,7 @@
 //! always use the original document and full resolution.
 use super::*;
 use frame::{pos,unit};
+use mousedraw_composite_gpu::Lut;
 use mousedraw_canvas::{self as canvas,Color,EDGE,Selection,Tiles,tiles,rgba8,flatten_tile,mul};
 use egui::{TextureHandle,TextureOptions,Mesh,Shape,ColorImage,Color32,epaint::Vertex};
 
@@ -32,7 +33,7 @@ fn tint([r,g,b,a]:Color)->Color32{
     let [r,g,b,a]=rgba8([r,g,b,a]);
     Color32::from_rgba_unmultiplied(r,g,b,a)
 }
-fn image(doc:&Document,clip:Option<&Selection>,rect:tx::Bounds,edge:u32,budget:&mut usize,ctx:&WorkContext)->Result<ColorImage>{
+fn image(doc:&Document,clip:Option<&Selection>,rect:tx::Bounds,edge:u32,budget:&mut usize,ctx:&WorkContext,lut:Option<&Lut>)->Result<ColorImage>{
     let [l,t,r,b]=rect.map(|v|v as u32);
     let span=[r.saturating_sub(l).max(1),b.saturating_sub(t).max(1)];
     let div=span[0].max(span[1]).div_ceil(edge.max(1)).max(1);
@@ -60,13 +61,13 @@ fn image(doc:&Document,clip:Option<&Selection>,rect:tx::Bounds,edge:u32,budget:&
                 if px<x0||px>=x1{continue;}
                 let mut p=page[tiles::offset(px,py)];
                 if let Some(s)=clip{p[3]=mul(p[3],s.value(px,py));}
-                img.pixels[v*w+u]=tint(p);
+                img.pixels[v*w+u]=tint(crate::display::in_proof(p,lut));
             }
         }
     }
     Ok(img)
 }
-pub(super) fn prepare(doc:Document,ids:&[u64],options:Options,rect:tx::Bounds,edge:u32,mut budget:usize,ctx:&WorkContext)->Result<Images>{
+pub(super) fn prepare(doc:Document,ids:&[u64],options:Options,rect:tx::Bounds,edge:u32,mut budget:usize,ctx:&WorkContext,lut:Option<&Lut>)->Result<Images>{
     let selected=tx::targets(&doc,ids,options)?;
     if matches!(options.scope,Scope::Selection|Scope::Mask){
         let [l,t,r,b]=rect.map(|v|v as u32);
@@ -114,8 +115,8 @@ pub(super) fn prepare(doc:Document,ids:&[u64],options:Options,rect:tx::Bounds,ed
             subject.layers[i].clip=false;
         }
     }
-    let top=image(&subject,doc.selection.as_ref(),rect,edge,&mut budget,ctx)?;
-    let cover=if has_upper{Some(image(&front,None,tx::canvas(doc.dimensions()),edge,&mut budget,ctx)?)}else{None};
+    let top=image(&subject,doc.selection.as_ref(),rect,edge,&mut budget,ctx,lut)?;
+    let cover=if has_upper{Some(image(&front,None,tx::canvas(doc.dimensions()),edge,&mut budget,ctx,lut)?)}else{None};
     Ok(Draft{backdrop,subject:top,cover})
 }
 impl Images{

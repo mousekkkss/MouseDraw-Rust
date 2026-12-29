@@ -526,7 +526,9 @@ impl Desk {
         } else {
             return layout.main;
         };
+        let lut=self.filters.display_lut(editor.doc());
         let source = SourceView {
+            lut:lut.clone(),
             doc: editor.doc(),
             key: split.key,
             revision: editor.revision(),
@@ -545,6 +547,7 @@ impl Desk {
                 editor.doc(),
                 self.prediction,
                 self.refresh,
+                lut.as_ref(),
             );
         }
         if let Some(text) = status {

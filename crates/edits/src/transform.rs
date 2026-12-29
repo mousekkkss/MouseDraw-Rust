@@ -26,7 +26,12 @@ pub fn bbox(p:impl IntoIterator<Item=Pt>)->Bounds{
 }
 pub fn center([l,t,r,b]:Bounds)->Pt{[(l+r)*0.5,(t+b)*0.5]}
 #[inline]fn intersects(a:Bounds,b:Bounds)->bool{a[0]<=b[2]&&b[0]<=a[2]&&a[1]<=b[3]&&b[1]<=a[3]}
-#[inline]fn contains([x,y]:Pt,[l,t,r,b]:Bounds)->bool{x>=l&&x<=r&&y>=t&&y<=b}
+// Projecting a corner and inverting the homography can put an exact
+// boundary point a few ulps outside the rectangle. Keep it on the mesh.
+#[inline]fn contains([x,y]:Pt,[l,t,r,b]:Bounds)->bool{
+    const EPS:f64=1e-8;
+    x>=l-EPS&&x<=r+EPS&&y>=t-EPS&&y<=b+EPS
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Pin{pub origin:Pt,pub target:Pt}

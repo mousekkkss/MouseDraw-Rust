@@ -81,7 +81,7 @@ fn decode<R:Read+Seek>(input:&mut R,tag:[u8;8],mode:Mode,budget:usize,ctx:&Conte
     ctx.checkpoint()?;
     if budget<2<<20{return Err(LIMIT.into());}
     if tag.starts_with(psd::SIGNATURE){return psd::read(input,mode,budget,ctx);}
-    if tag.starts_with(b"PK\x03\x04"){return ora::open(input,budget,ctx);}
+    if tag.starts_with(b"PK\x03\x04"){return ora::open(input,budget,mode,ctx);}
     if tag.starts_with(b"CSFC"){return Err("请先将 CLIP 导出为分层 PSD 或透明 PNG，原文件未更改".into());}
     let size=input.seek(SeekFrom::End(0)).map_err(err)?;
     input.rewind().map_err(err)?;
@@ -114,18 +114,22 @@ fn decode<R:Read+Seek>(input:&mut R,tag:[u8;8],mode:Mode,budget:usize,ctx:&Conte
     Ok(Imported{doc,warnings})
 }
 
-/// Composite pixels, including the optional document paper. A simple
-/// unmodified single-raster object reuses COW pages, preserving RGB at A=0.
+/// A direct read preserves RGB at A=0. Never bypass an ancestor, either
+/// mask, or a live adjustment just because it has no paint of its own.
+pub fn direct(doc:&Document,paper:bool)->Option<&Tiles>{
+    use mousedraw_canvas::{Blend,effect,vector_mask};
+    if paper&&doc.paper.is_some(){return None;}
+    let mut visible=doc.layers.iter().filter(|l|l.visible&&(!l.pixels.is_empty()||l.clip||l.group||effect::adjustment(l)));
+    let l=visible.next()?;
+    (visible.next().is_none()&&l.parent.is_none()&&!l.group&&!l.clip&&l.mask.is_none()
+        &&vector_mask::for_layer(doc,l).is_none()&&!effect::adjustment(l)
+        &&l.blend==Blend::Normal&&l.opacity==65535&&l.fill_opacity==65535).then_some(&l.pixels)
+}
+/// Composite pixels, including the optional document paper.
 pub fn flatten(doc:&Document,paper:bool,budget:usize,ctx:&Context)->Result<Tiles>{
     doc.validate()?;
     ctx.checkpoint()?;
-    if !paper||doc.paper.is_none(){
-        let mut visible=doc.layers.iter().filter(|l|l.visible&&(!l.pixels.is_empty()||l.clip||l.group));
-        if let Some(l)=visible.next()&&visible.next().is_none()&&!l.group&&!l.clip&&l.mask.is_none()
-            &&l.blend==mousedraw_canvas::Blend::Normal&&l.opacity==65535&&l.fill_opacity==65535{
-            return Ok(l.pixels.clone());
-        }
-    }
+    if let Some(p)=direct(doc,paper){return Ok(p.clone());}
     let mut result=Tiles::default();
     let mut free=budget;
     let dense=paper&&doc.paper.is_some_and(|c|c[3]!=0);

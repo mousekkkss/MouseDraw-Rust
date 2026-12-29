@@ -120,10 +120,10 @@ fn six_warp_modes_match_preview_vertices_and_round_trip_control_points(){
         assert!(after.modified());
         let grid=after.mesh().unwrap();
         let field=after.field().unwrap();
-        for (&old,&next) in grid.source.iter().zip(&grid.destination).step_by(17){
+        for (&old,&next) in grid.source.iter().zip(&grid.destination){
             assert!(frame::len(tx::sub(field.map_point(old),next))<1e-6,"{mode:?}");
-            let back=field.source_at(next).unwrap();
-            assert!(frame::len(tx::sub(back,old))<1e-5);
+            let back=field.source_at(next).unwrap_or_else(||panic!("{mode:?} lost {old:?} at {next:?}"));
+            assert!(frame::len(tx::sub(back,old))<1e-5,"{mode:?} {old:?} at {next:?} returned {back:?}");
         }
     }
 }

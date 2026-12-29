@@ -170,7 +170,7 @@ fn sparse_atlas_removes_gutters_and_retains_partial_edge_tiles() {
     v.layout(Rect::from_min_size(Pos2::ZERO, vec2(800., 700.)));
     let patch = preview::Patch::plan(&v, 2, 9, 1., 16 << 20, 4096).unwrap();
     assert_eq!(patch.level, 0);
-    let image = patch.build(&doc, &Work::standalone()).unwrap();
+    let image = patch.build(&doc, &Work::standalone(),None).unwrap();
     assert_eq!(image.size, size.map(|v| v as usize));
     for i in [EDGE - 1, EDGE, EDGE + 3] {
         assert_eq!(image.pixels[(i * size[0] + i) as usize], Color32::RED);

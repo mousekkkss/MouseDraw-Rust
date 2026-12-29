@@ -156,11 +156,7 @@ fn quantize(v:Linear)->Color{
     [0,1,2,3].map(|i|if i==3{alpha}else{(v[i]/v[3]).round().clamp(0.,65535.) as u16})
 }
 fn original(doc:&Document)->Option<&Tiles>{
-    if doc.paper.is_some(){return None;}
-    let mut layers=doc.layers.iter().filter(|l|l.visible&&(!l.pixels.is_empty()||l.group||l.clip));
-    let l=layers.next()?;
-    (layers.next().is_none()&&!l.clip&&!l.group&&l.mask.is_none()&&l.opacity==65535
-        &&l.fill_opacity==65535&&l.blend==Blend::Normal).then_some(&l.pixels)
+    interchange::direct(doc,true)
 }
 fn source(doc:&Document,direct:Option<&Tiles>,x:i32,y:i32,out:&mut [Color]){
     let dx=x.saturating_neg().max(0) as usize;

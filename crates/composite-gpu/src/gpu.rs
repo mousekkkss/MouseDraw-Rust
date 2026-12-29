@@ -45,6 +45,8 @@ struct Projection {
 }
 
 struct Programs {
+    unproofed: TextureView,
+    trilinear: wgpu::Sampler,
     blend: RenderPipeline,
     grouped: RenderPipeline,
     grouped_native: RenderPipeline,
@@ -71,7 +73,9 @@ pub fn install(renderer: &mut Renderer, device: &Device, format: TextureFormat) 
     if limits.max_texture_array_layers < MAX_PAGES
         || limits.max_texture_dimension_2d < RAW_CAPACITY
         || limits.max_vertex_attributes < 3
-        || limits.max_sampled_textures_per_shader_stage < 2
+        || limits.max_sampled_textures_per_shader_stage < 3
+        || limits.max_texture_dimension_3d < crate::proof::SIDE as u32
+        || limits.max_samplers_per_shader_stage == 0
     {
         return false;
     }
@@ -133,6 +137,22 @@ impl Programs {
             entries: &[
                 texture_entry(2, D2Array),
                 texture_entry(3, D2),
+                wgpu::BindGroupLayoutEntry{
+                    binding:6,
+                    visibility:wgpu::ShaderStages::FRAGMENT,
+                    ty:wgpu::BindingType::Texture{
+                        sample_type:wgpu::TextureSampleType::Float{filterable:true},
+                        view_dimension:wgpu::TextureViewDimension::D3,
+                        multisampled:false,
+                    },
+                    count:None,
+                },
+                wgpu::BindGroupLayoutEntry{
+                    binding:7,
+                    visibility:wgpu::ShaderStages::FRAGMENT,
+                    ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count:None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -196,6 +216,13 @@ impl Programs {
         let reduce = make("reduce_vertex", "reduce_fragment", &scratch, RGBA, true);
         let present = make("show_vertex", "show_fragment", &display, format, false);
         Self {
+            unproofed:lattice(device,1).create_view(&Default::default()),
+            trilinear:device.create_sampler(&wgpu::SamplerDescriptor{
+                label:Some("Interpolate display RGB"),
+                min_filter:wgpu::FilterMode::Linear,
+                mag_filter:wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
             blend,
             grouped,
             grouped_native,
@@ -342,7 +369,20 @@ fn bind_value(binding: u32, view: &TextureView) -> wgpu::BindGroupEntry<'_> {
     }
 }
 
+const LUT_BYTES:u64 = crate::proof::CELLS as u64 * 8;
+fn lattice(device:&Device,n:u32)->Texture{
+    device.create_texture(&wgpu::TextureDescriptor{
+        label:Some("Display-only proof lattice"),
+        size:wgpu::Extent3d{width:n,height:n,depth_or_array_layers:n},
+        mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D3,
+        format:TextureFormat::Rgba16Float,
+        usage:TextureUsages::COPY_DST|TextureUsages::TEXTURE_BINDING,
+        view_formats:&[],
+    })
+}
+
 struct Frame {
+    lut:Option<(crate::Lut,TextureView)>,
     scratch: Option<(TextureView, BindGroup)>,
     sources: Atlas,
     merged: Atlas,
@@ -392,6 +432,7 @@ impl Frame {
         Self {
             sources,
             merged,
+            lut:None,
             uniform,
             instances,
             metadata,
@@ -407,6 +448,21 @@ impl Frame {
         }
     }
 
+    fn update_proof(&mut self,device:&Device,queue:&Queue,lut:Option<&crate::Lut>)->u32{
+        let Some(table)=lut else{
+            if self.lut.take().is_some(){self.display_bind=None;}
+            return 0;
+        };
+        if self.lut.as_ref().is_some_and(|(last,_)| std::sync::Arc::ptr_eq(last,table)){return 0;}
+        let n=crate::proof::SIDE as u32;
+        let data:Vec<_>=table.iter().map(|p|p.map(|v|half::f16::from_f32(f32::from(v)/65535.).to_bits())).collect();
+        let tex=lattice(device,n);
+        queue.write_texture(tex.as_image_copy(),bytemuck::cast_slice(&data),
+            wgpu::TexelCopyBufferLayout{offset:0,bytes_per_row:Some(n*8),rows_per_image:Some(n)},tex.size());
+        self.lut=Some((table.clone(),tex.create_view(&Default::default())));
+        self.display_bind=None;
+        LUT_BYTES as u32
+    }
     fn bindings(&mut self, programs: &Programs, device: &Device, overview: bool) {
         if overview && self.scratch.is_none() {
             let page = texture(
@@ -443,6 +499,8 @@ impl Frame {
                 entries: &[
                     bind_value(2, &self.merged.view),
                     bind_value(3, &grid),
+                    bind_value(6,self.lut.as_ref().map_or(&programs.unproofed,|(_,v)|v)),
+                    wgpu::BindGroupEntry{binding:7,resource:wgpu::BindingResource::Sampler(&programs.trilinear)},
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: self.uniform.as_entire_binding(),
@@ -648,7 +706,8 @@ pub(crate) fn pages(scene: &Scene) -> Option<Allocation> {
     let per_side = PAGE / (EDGE >> scene.level);
     let outputs = (scene.tiles.len() as u32).div_ceil(per_side * per_side);
     let overview = scene.level >= 3 || (scene.grouped && scene.level > 0);
-    let available = scene.budget.checked_sub(BOOKKEEPING)? / PAGE_BYTES;
+    let reserved=BOOKKEEPING + if scene.lut.is_some(){LUT_BYTES}else{0};
+    let available = scene.budget.checked_sub(reserved)? / PAGE_BYTES;
     let limit =
         (available.min(u64::from(MAX_PAGES * 2 + 1)) as u32).checked_sub(u32::from(overview))?;
     let minimum = largest.div_ceil(RAW_PER_PAGE);
@@ -717,6 +776,7 @@ impl CallbackTrait for Scene {
         if frame.merged.grow(device, queue, output) {
             frame.display_bind = None;
         }
+        let uploaded_lut_bytes=frame.update_proof(device,queue,self.lut.as_ref());
         frame.bindings(programs, device, overview);
         let side = EDGE >> self.level;
         let capacity = (PAGE / side) * (PAGE / side) * frame.merged.pages;
@@ -731,7 +791,8 @@ impl CallbackTrait for Scene {
             reused_tiles: visible - dirty,
             level: self.level,
             atlas_bytes,
-            resident_bytes: atlas_bytes + BOOKKEEPING,
+            uploaded_lut_bytes,
+            resident_bytes: atlas_bytes + BOOKKEEPING + if self.lut.is_some(){LUT_BYTES}else{0},
             first_dirty_tile: update.dirty.first().map(|j| j.stack.coord),
             ..Default::default()
         };
@@ -746,7 +807,7 @@ impl CallbackTrait for Scene {
                 y.x,
                 y.y,
                 x.length().min(y.length()),
-                if programs.srgb { 1. } else { 0. },
+                f32::from(u8::from(programs.srgb) | (u8::from(self.lut.is_some()) << 1)),
             ],
             shape: [self.size[0], self.size[1], side, 1 << self.level],
             paper: self.paper,

@@ -165,3 +165,105 @@ fn variable_coordinates_preserve_only_the_missing_margin(){
     assert_eq!(loaded.assets["psd.extra.1.0"],d.assets["psd.extra.1.0"]);
     assert_eq!(loaded.active_layer().pixels.pixel(0,0)[0],word(17));
 }
+
+fn path_fixture()->mousedraw_paths::Mask{
+    use mousedraw_paths::{Curve,Mask,Paths,Point,Op};
+    let mut a=Curve::polyline("outer",[
+        Point::new(2.25,1.5),Point::new(131.125,2.),Point::new(131.,13.),Point::new(3.,13.5)
+    ],true);
+    a.nodes[0].exit=Point::new(12.125,3.25);
+    a.nodes[1].enter=Point::new(100.,0.);
+    let mut hole=Curve::polyline("cut",[
+        Point::new(10.,5.),Point::new(36.,5.),Point::new(36.,10.),Point::new(10.,10.)
+    ],true);
+    hole.style.op=Some(Op::Subtract);
+    let mut paths=Paths::single(a);paths.push(hole).unwrap();
+    Mask{vector:paths,density:0.71415,feather:0.5,enabled:true,linked:false}
+}
+#[test]
+fn psd_and_psb_keep_independent_vector_and_painted_masks(){
+    use mousedraw_paths::{set_mask,layer_mask,Work};
+    let ctx=Context::standalone();
+    let mut d=Document::new(132,14,Depth::Sixteen).unwrap();
+    d.paper=None;
+    let m=path_fixture();
+    let layer=d.active_mut();
+    layer.mask=Some(Tiles::default());layer.mask_default=ONE;layer.mask_density=word(212);
+    layer.mask_linked=false;
+    layer.mask.as_mut().unwrap().row_mut_with(128,7,132,[0,0,0,ONE])[0][3]=1234;
+    for x in [1,6,13,40,128,131]{layer.pixels.row_mut(x,7,132)[0]=[7,5,9,ONE];}
+    set_mask(&mut d,1,Some(&m),Work::new(&ctx,CAP)).unwrap();
+    for f in [Format::Psd,Format::Psb]{
+        let mut bytes=encode(&d,f);
+        let native=bytes.windows(8).position(|s|s==b"8BIMvmsk").unwrap();
+        let out=decode(&bytes,Mode::Layers);
+        let l=out.active_layer();
+        assert_eq!(layer_mask(l).unwrap().unwrap(),m);
+        assert_eq!(l.mask_density,word(212));
+        assert_eq!(l.mask_default,ONE);
+        assert!(!l.mask_linked);
+        assert_eq!(l.mask.as_ref().unwrap().pixel(128,7)[3],1234);
+        for y in 0..14{for x in 0..132{
+            assert_eq!(mousedraw_canvas::vector_mask::weight(&d,d.active_layer(),x,y),
+                mousedraw_canvas::vector_mask::weight(&out,l,x,y));
+        }}
+        // A third-party editor may retain only standard PSD geometry.
+        let k=bytes.windows(8).position(|s|s==b"8BIMmDvm").unwrap();
+        bytes[k+4]=b'X';
+        let standard=decode(&bytes,Mode::Layers);
+        let mask=layer_mask(standard.active_layer()).unwrap().unwrap();
+        assert_eq!(mask.vector.items.len(),2);
+        assert!(!mask.linked);
+        assert_eq!(mask.vector.items[1].style.op,Some(mousedraw_paths::Op::Subtract));
+        assert!((mask.vector.items[0].nodes[0].exit.x-12.125).abs()<0.00001);
+        // A bad native selector has to leave the merged coverage intact.
+        bytes[native+12+8]=255;
+        let fallback=read(Cursor::new(&bytes),Mode::Layers,CAP,&ctx).unwrap();
+        assert!(!fallback.warnings.is_empty());
+        assert!(layer_mask(fallback.doc.active_layer()).unwrap().is_none());
+        for x in [1,6,13,40,128,131]{
+            assert_eq!(fallback.doc.active_layer().mask_weight(x,7),
+                mousedraw_canvas::vector_mask::weight(&d,d.active_layer(),x,7));
+        }
+    }
+}
+#[test]
+fn disabled_vector_mask_does_not_leave_an_extra_raster_mask(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(132,14,Depth::Eight).unwrap();
+    let mut m=path_fixture();m.enabled=false;
+    mousedraw_paths::set_mask(&mut d,1,Some(&m),mousedraw_paths::Work::new(&ctx,CAP)).unwrap();
+    let out=decode(&encode(&d,Format::Psd),Mode::Layers);
+    assert_eq!(mousedraw_paths::layer_mask(out.active_layer()).unwrap(),Some(m));
+    assert!(out.active_layer().mask.is_none());
+    assert!(mousedraw_canvas::vector_mask::get(&out,1).is_none());
+}
+#[test]
+fn typed_extensions_only_follow_the_matching_source_pixels(){
+    use mousedraw_typography as text;
+    let mut d=Document::new(4,3,Depth::Eight).unwrap();
+    let t=text::Spec{value:"A字🙂".into(),..Default::default()};
+    let l=d.active_mut();
+    l.metadata.insert(text::TEXT.into(),serde_json::to_string(&t).unwrap().into());
+    l.metadata.insert("private.test".into(),"\"never_copy_unknown_metadata\"".into());
+    l.pixels.row_mut(0,1,4)[0]=[6723,1,23,ONE];
+    let mut bytes=encode(&d,Format::Psd);
+    let k=bytes.windows(8).position(|s|s==b"8BIMmDob").unwrap();
+    assert!(!bytes.windows(27).any(|s|s==b"never_copy_unknown_metadata"));
+    let out=decode(&bytes,Mode::Layers);
+    assert_eq!(text::read(out.active_layer()).unwrap(),t);
+    let ctx=Context::standalone();
+    let mut changed=out.active_layer().clone();
+    changed.pixels.row_mut(0,1,4)[0]=[0;4];
+    let size=out.dimensions();
+    let data=object::encode(out.active_layer(),size,out.depth,CAP,&ctx).unwrap().unwrap();
+    assert!(object::restore(&mut changed,size,out.depth,&data,CAP,&ctx).is_err());
+    bytes[k+12+8]^=1;
+    let bad=read(Cursor::new(&bytes),Mode::Layers,CAP,&ctx).unwrap();
+    assert!(!bad.warnings.is_empty());
+    assert!(!text::is_text(bad.doc.active_layer()));
+    assert_eq!(bad.doc.active_layer().pixels.pixel(0,1),out.active_layer().pixels.pixel(0,1));
+    for input in ["42","[1]","null","{}","\"bad\""]{
+        assert!(object::read_mask(input.as_bytes(),CAP).is_err());
+    }
+}

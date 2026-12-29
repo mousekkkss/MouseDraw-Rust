@@ -6,6 +6,18 @@ use egui::{
 };
 use mousedraw_canvas::{Change, Color, Coord, Document, EDGE, SIDE, flatten_tile, rgba8, sample};
 use std::collections::HashMap;
+use mousedraw_composite_gpu::Lut;
+
+pub(crate) fn same_lut(a:Option<&Lut>,b:Option<&Lut>)->bool{
+    match (a,b){
+        (Some(x),Some(y))=>std::sync::Arc::ptr_eq(x,y),
+        (None,None)=>true,_=>false
+    }
+}
+#[inline]
+pub(crate) fn in_proof(p:Color,lut:Option<&Lut>)->Color{
+    if let Some(map)=lut{mousedraw_composite_gpu::proof(p,map)}else{p}
+}
 
 struct Cached {
     image: TextureHandle,
@@ -14,6 +26,7 @@ struct Cached {
 }
 #[derive(Default)]
 pub struct Projection {
+    lut:Option<Lut>,
     tiles: HashMap<(Coord, u32), Cached>,
     tick: u64,
 }
@@ -29,7 +42,7 @@ pub(crate) fn view_lod(scale: f32) -> u32 {
     }
 }
 /// One neighbouring texel on all sides prevents seams at non-integer zoom.
-pub(crate) fn pixels(doc: &Document, c: Coord, level: u32) -> ColorImage {
+pub(crate) fn pixels(doc: &Document, c: Coord, level: u32,lut:Option<&Lut>) -> ColorImage {
     let tile = flatten_tile(doc, c, true);
     let block = 1i32 << level;
     let n = EDGE as i32 / block;
@@ -52,7 +65,7 @@ pub(crate) fn pixels(doc: &Document, c: Coord, level: u32) -> ColorImage {
     for y in -1..=n {
         for x in -1..=n {
             let p = if block == 1 {
-                display_color(get(x, y))
+                display_color(in_proof(get(x, y),lut))
             } else {
                 let mut total = [0u64; 4];
                 for v in y * block..(y + 1) * block {
@@ -67,7 +80,7 @@ pub(crate) fn pixels(doc: &Document, c: Coord, level: u32) -> ColorImage {
                 let count = (block * block) as u64;
                 let a = total[3].max(1);
                 let f = |i: usize| ((total[i] + a / 2) / a) as u16;
-                display_color([f(0), f(1), f(2), ((total[3] + count / 2) / count) as u16])
+                display_color(in_proof([f(0), f(1), f(2), ((total[3] + count / 2) / count) as u16],lut))
             };
             image.pixels[(y + 1) as usize * side + (x + 1) as usize] = p;
         }
@@ -101,7 +114,12 @@ impl Projection {
         view: &View,
         gpu_budget: u64,
         focus: Option<Pos2>,
+        lut: Option<&Lut>,
     ) -> bool {
+        if !same_lut(self.lut.as_ref(),lut){
+            self.tiles.clear();
+            self.lut=lut.cloned();
+        }
         let painter = ui.painter().with_clip_rect(view.rect);
         let bounds = view.corners(Pos2::ZERO, view.size.to_pos2());
         let shadow = bounds.map(|p| p + vec2(0., 3.));
@@ -112,11 +130,11 @@ impl Projection {
         ));
         let paper = doc
             .paper
-            .map(display_color)
+            .map(|p| display_color(in_proof(p,lut)))
             .unwrap_or(Color32::from_gray(190));
         painter.add(Shape::convex_polygon(bounds.to_vec(), paper, Stroke::NONE));
         if gpu_budget != 0
-            && mousedraw_composite_gpu::paint_budgeted(&painter, doc, bounds, gpu_budget, focus)
+            && mousedraw_composite_gpu::paint_proof(&painter, doc, bounds, gpu_budget, focus,lut.cloned())
         {
             self.tiles.clear();
             return true;
@@ -206,14 +224,14 @@ impl Projection {
         use std::collections::hash_map::Entry;
         let tile = match self.tiles.entry((key, level)) {
             Entry::Vacant(e) => e.insert(Cached {
-                image: ctx.load_texture("canvas", pixels(doc, key, level), TextureOptions::LINEAR),
+                image: ctx.load_texture("canvas", pixels(doc, key, level,self.lut.as_ref()), TextureOptions::LINEAR),
                 dirty: false,
                 used: self.tick,
             }),
             Entry::Occupied(e) => {
                 let t = e.into_mut();
                 if t.dirty {
-                    t.image.set(pixels(doc, key, level), TextureOptions::LINEAR);
+                    t.image.set(pixels(doc, key, level,self.lut.as_ref()), TextureOptions::LINEAR);
                     t.dirty = false;
                 }
                 t
@@ -238,9 +256,10 @@ impl Desk {
         } else {
             0
         };
-        let used_gpu = self.geometry.projection(ui,&self.view,budget,self.input.hover).unwrap_or_else(||
+        let lut=self.filters.display_lut(self.editor.doc());
+        let used_gpu = self.geometry.projection(ui,&self.view,budget,self.input.hover,lut.as_ref()).unwrap_or_else(||
             self.projection
-                .draw(ui, self.editor.doc(), &self.view, budget, self.input.hover));
+                .draw(ui, self.editor.doc(), &self.view, budget, self.input.hover,lut.as_ref()));
         if !used_gpu && self.resources.gpu.is_some() {
             self.resources.trim_gpu = true;
         }
@@ -251,6 +270,7 @@ impl Desk {
             self.editor.doc(),
             self.prediction,
             self.refresh,
+            lut.as_ref(),
         );
         self.guides(ui);
         if !self.geometry.active(){self.selection_overlay(ui);}
@@ -334,11 +354,19 @@ mod tests {
         for y in 0..128 {
             doc.active_mut().pixels.row_mut(128, y, 256)[0] = [0, 0, 0, 65535];
         }
-        let a = pixels(&doc, [0, 0], 0);
-        let b = pixels(&doc, [1, 0], 0);
+        let a = pixels(&doc, [0, 0], 0,None);
+        let b = pixels(&doc, [1, 0], 0,None);
         assert_eq!(a[(129, 1)], b[(1, 1)]);
-        let small = pixels(&doc, [1, 0], 4);
+        let small = pixels(&doc, [1, 0], 4,None);
         assert!(small[(1, 1)].r() < 255);
         assert_eq!(small[(2, 1)], Color32::WHITE);
+        let lut:Lut=vec![[10*257,100*257,92*257,0];33*33*33].into();
+        let expected=Color32::from_rgb(10,100,92);
+        for level in [0,1,4]{
+            let page=pixels(&doc,[1,0],level,Some(&lut));
+            assert_eq!(page[(1,1)],expected);
+            assert_eq!(page[(2,1)],expected);
+        }
+        assert_eq!(small,pixels(&doc,[1,0],4,None));
     }
 }

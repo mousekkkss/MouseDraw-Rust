@@ -40,8 +40,21 @@ struct Part<'a>{
     id:u32,
     rect:Bounds,
     mask:Option<Bounds>,
+    real:Option<Bounds>,
+    coverage:Option<(&'a Tiles,u16)>,
+    vector:Option<vector::Encoded>,
+    object:Option<Vec<u8>>,
+    blank:u16,
     channels:Vec<Channel<'a>>,
     tags:Vec<String>,
+}
+impl Part<'_>{
+    fn generated(&self)->bool{self.coverage.is_some()||self.vector.is_some()}
+}
+fn user_bounds(t:&Tiles,base:u16,h:Header)->Res<Bounds>{
+    if !matches!(base,0|ONE){return Ok(h.rectangle());}
+    let r=bounds(t,h)?;
+    Ok(if r.empty(){Bounds{x:0,y:0,w:1,h:1}}else{r})
 }
 fn bounds(t:&Tiles,h:Header)->Res<Bounds>{
     let mut r=Bounds::default();
@@ -70,19 +83,38 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
     for (i,layer) in layout.into_iter().enumerate(){
         b.ctx.checkpoint()?;
         let paper=if i==0{doc.paper}else{None};
-        let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,channels:vec![],tags:vec![]};
+        let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,real:None,
+            coverage:None,vector:None,object:None,blank:0,channels:vec![],tags:vec![]};
         if let Some(l)=layer{
             if l.group{p.section=if l.expanded{1}else{2};}else{p.rect=bounds(&l.pixels,h)?;}
+            p.coverage=mousedraw_canvas::vector_mask::for_layer(doc,l);
+            p.vector=vector::plan(doc,l,b)?;
+            p.blank=l.mask_default;
             if let Some(t)=&l.mask{
-                let mut r=bounds(t,h)?;
-                // Some applications drop a zero-sized user mask.
+                let r=user_bounds(t,l.mask_default,h)?;
+                if p.vector.is_some(){p.real=Some(r);}
+                p.mask=Some(r);
+            }
+            if p.generated(){
+                let user=if l.mask.is_some()&&l.mask_enabled{l.mask_strength(l.mask_default)}else{ONE};
+                p.blank=mousedraw_canvas::mul(user,p.coverage.map_or(ONE,|(_,base)|base));
+                let mut r=p.mask.unwrap_or_default();
+                if let Some((cache,_))=p.coverage{r=r.union(bounds(cache,h)?)?;}
+                if !matches!(p.blank,0|ONE){r=h.rectangle();}
                 if r.empty(){r=Bounds{x:0,y:0,w:1,h:1};}
                 p.mask=Some(r);
             }
+            match object::encode(l,doc.dimensions(),doc.depth,b.free,b.ctx){
+                Ok(Some(data))=>{b.claim(data.len())?;p.object=Some(data);}
+                Ok(None)=>{}
+                Err(_)=>{b.ctx.checkpoint()?;b.warn(object::UNSUPPORTED);}
+            }
             if let Ok(id)=u32::try_from(l.id){p.id=id;}
             p.tags=extra::reusable(doc,l,b)?;
+            if p.generated(){p.tags.retain(|s|!matches!(extra::tag(s).as_ref(),Some(b"vmsk"|b"vsms")));}
             if l.metadata.contains_key("mds1.row")&&let Some(info)=l.metadata.get("mds1.row")
-                &&["\"adjustment\"","\"smart\"","\"text\"","\"style\"","\"vector\""].iter().any(|k|info.contains(k)){
+                &&["\"adjustment\"","\"smart\"","\"text\"","\"style\"","\"vector\""].iter().any(|k|info.contains(k))
+                &&p.object.is_none()&&p.vector.is_none(){
                 b.warn("部分旧工程对象仅按已有像素写出，编辑参数请保留在 MDS 正本中");
             }
         }else if paper.is_some(){p.rect=h.rectangle();}
@@ -91,11 +123,14 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
             while !ids.insert(next){next+=1;}
             p.id=next;next+=1;
         }
-        for id in [-1,0,1,2,-2]{
-            if id==-2&&p.mask.is_none(){continue;}
-            let extra=if let Some(l)=layer&&(!l.group||id==-2){Border::load(doc,l,id,b)?}else{None};
+        for id in [-1,0,1,2,-2,-3]{
+            if id==-2&&p.mask.is_none()||id==-3&&p.real.is_none(){continue;}
+            let extra=if let Some(l)=layer&&(!l.group||id<=-2)&&!(id==-2&&p.generated()){
+                Border::load(doc,l,if id==-3{-2}else{id},b)?
+            }else{None};
             if let Some(border)=&extra{
-                if id==-2{p.mask=Some(p.mask.ok_or(BAD)?.union(border.rect)?);}
+                if id==-3{p.real=Some(p.real.ok_or(BAD)?.union(border.rect)?);}
+                else if id==-2{p.mask=Some(p.mask.ok_or(BAD)?.union(border.rect)?);}
                 else{p.rect=p.rect.union(border.rect)?;}
             }
             p.channels.push(Channel{id,pos:0,extra});
@@ -142,21 +177,36 @@ fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],ext
     }
     Ok(())
 }
-fn layer_mask<W:Write+Seek>(w:&mut Output<W>,l:&Layer,mask:Bounds)->Res<()>{
-    let feather=l.metadata.get("psd.feather").and_then(|s|s.parse::<f64>().ok()).filter(|v|v.is_finite()&&*v>0.);
-    let density=l.mask_density!=ONE;
-    let mut flags=u8::from(l.mask_linked)|u8::from(!l.mask_enabled)<<1;
-    if density||feather.is_some(){flags|=16;}
-    w.u32(if feather.is_some(){28}else{20})?;
-    w.bounds(mask)?;
-    w.u8(if l.mask_default>=32768{255}else{0})?;
-    w.u8(flags)?;
-    if flags&16!=0{
-        w.u8(u8::from(density)|u8::from(feather.is_some())<<1)?;
-        if density{w.u8(byte(l.mask_density))?;}
-        if let Some(v)=feather{w.put(&v.to_be_bytes())?;}
-        if !density{w.u8(0)?;}
-    }else{w.u16(0)?;}
+fn layer_mask<W:Write+Seek>(w:&mut Output<W>,l:&Layer,mask:Bounds,p:&Part<'_>)->Res<()>{
+    let user=l.mask.is_some()&&(!p.generated()||p.real.is_some());
+    let feather=l.metadata.get("psd.feather").and_then(|s|s.parse::<f64>().ok()).filter(|v|user&&v.is_finite()&&*v>0.);
+    let density=user&&l.mask_density!=ONE;
+    let vector_density=p.vector.as_ref().map_or(255,|v|v.density);
+    let vector_feather=p.vector.as_ref().map_or(0.,|v|v.feather);
+    let user_flags=u8::from(l.mask_linked)|u8::from(!l.mask_enabled)<<1;
+    let mut flags=if p.generated(){8}else{user_flags};
+    let params=u8::from(density)|u8::from(feather.is_some())<<1
+        |u8::from(vector_density!=255)<<2|u8::from(vector_feather!=0.)<<3;
+    if params!=0{flags|=16;}
+    let mut data=Vec::with_capacity(60);
+    for value in mask.edges(){data.extend_from_slice(&value.to_be_bytes());}
+    data.push(if p.blank>=32768{255}else{0});
+    data.push(flags);
+    if let Some(real)=p.real{
+        data.push(user_flags|16);
+        data.push(if l.mask_default>=32768{255}else{0});
+        for value in real.edges(){data.extend_from_slice(&value.to_be_bytes());}
+    }
+    if params!=0{
+        data.push(params);
+        if density{data.push(byte(l.mask_density));}
+        if let Some(v)=feather{data.extend_from_slice(&v.to_be_bytes());}
+        if vector_density!=255{data.push(vector_density);}
+        if vector_feather!=0.{data.extend_from_slice(&vector_feather.to_be_bytes());}
+    }
+    data.resize(data.len().next_multiple_of(4),0);
+    w.u32(data.len() as u32)?;
+    w.put(&data)?;
     Ok(())
 }
 fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)->Res<()>{
@@ -181,7 +231,7 @@ fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)
     w.u8(flags)?;
     w.u8(0)?;
     w.section(false,1,|w|{
-        if let (Some(layer),Some(mask))=(l,p.mask){layer_mask(w,layer,mask)?;}else{w.u32(0)?;}
+        if let (Some(layer),Some(mask))=(l,p.mask){layer_mask(w,layer,mask,p)?;}else{w.u32(0)?;}
         w.u32(0)?;
         w.pascal(name,4)?;
         let mut text=vec![];
@@ -204,6 +254,11 @@ fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)
             if locked!=0{w.tag(b"lspf",&locked.to_be_bytes(),h.long(),2)?;}
             if l.fill_opacity!=ONE{w.tag(b"iOpa",&[byte(l.fill_opacity),0,0,0],h.long(),2)?;}
             if l.tag!=0{w.tag(b"lclr",&[0,l.tag,0,0,0,0,0,0],h.long(),2)?;}
+            if let Some(v)=&p.vector{
+                w.tag(b"vmsk",&v.native,h.long(),2)?;
+                if let Some(exact)=&v.exact{w.tag(b"mDvm",exact,h.long(),2)?;}
+            }
+            if let Some(data)=&p.object{w.tag(b"mDob",data,h.long(),2)?;}
             for label in &p.tags{
                 let k=extra::tag(label).filter(extra::editable).ok_or(BAD)?;
                 let value=doc.assets.get(label).ok_or("PSD 原生对象记录不完整")?;
@@ -220,11 +275,12 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
         for ch in &p.channels{
             let start=w.pos()?;
             let id=ch.id;
-            let target=if id==-2{p.mask.ok_or(BAD)?}else{p.rect};
+            let target=match id{-2=>p.mask.ok_or(BAD)?,-3=>p.real.ok_or(BAD)?,_=>p.rect};
             let channel=if id<0{3}else{id as usize};
             let stride=h.stride();
-            let blank=if id==-2{l.map_or(0,|l|l.mask_default)}else{0};
-            let plane=l.map(|l|l.plane(id==-2));
+            let blank=if id<=-2{l.map_or(0,|l|l.mask_default)}else{0};
+            let plane=l.map(|l|l.plane(id<=-2));
+            let combined=id==-2&&p.generated();
             channels::encode(w,h,target,b,|y,line|{
                 if let Some(color)=p.paper{
                     let v=color[channel];
@@ -242,7 +298,21 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                 while x<end{
                     let i=(i64::from(x)-i64::from(target.x)) as usize;
                     let n=tiles::span(x,end);
-                    if let Some(page)=plane.tile(tiles::coord(x,y)){
+                    if combined{
+                        let layer=l.ok_or(BAD)?;
+                        let key=tiles::coord(x,y);
+                        let first=tiles::offset(x,y);
+                        let raster=layer.mask.as_ref().filter(|_|layer.mask_enabled);
+                        let user=raster.and_then(|t|t.tile(key));
+                        let cache=p.coverage.and_then(|(t,_)|t.tile(key));
+                        let base=p.coverage.map_or(ONE,|(_,a)|a);
+                        for j in 0..n{
+                            let raw=user.map_or(blank,|t|t.pixels()[first+j][3]);
+                            let a=if raster.is_some(){layer.mask_strength(raw)}else{ONE};
+                            let v=cache.map_or(base,|t|t.pixels()[first+j][3]);
+                            channels::put(line,i+j,stride,mousedraw_canvas::mul(a,v));
+                        }
+                    }else if let Some(page)=plane.tile(tiles::coord(x,y)){
                         let first=tiles::offset(x,y);
                         for (j,pixel) in page.pixels()[first..first+n].iter().enumerate(){
                             channels::put(line,i+j,stride,pixel[channel]);

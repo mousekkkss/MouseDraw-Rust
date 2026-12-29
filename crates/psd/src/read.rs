@@ -86,6 +86,10 @@ struct Record{
     rectangle:Bounds,
     mask:Option<Bounds>,
     real:Option<Bounds>,
+    real_flags:Option<(u8,u16)>,
+    generated:bool,
+    vector:vector::Source,
+    object:Option<Vec<u8>>,
     channels:Vec<(i16,u64)>,
     flags:u32,
     section:u32,
@@ -95,18 +99,17 @@ struct Record{
 impl Record{
     fn mask<R:Read+Seek>(&mut self,r:&mut Input<R>)->Res<()>{
         if r.remaining()==0{return Ok(());}
-        let size=r.remaining();
         self.mask=Some(r.bounds()?);
         self.layer.mask_default=word(r.u8()?);
         let flags=r.u8()?;
+        self.generated=flags&8!=0;
         self.layer.mask_enabled=flags&2==0;
         self.layer.mask_linked=flags&1!=0;
-        let real=|r:&mut Input<R>|->Res<Bounds>{
-            r.skip(2)?;
-            r.bounds()
-        };
         let separate=self.channels.iter().any(|&(id,_)|id==-3);
-        if separate&&r.remaining()>=18{self.real=Some(real(r)?);}
+        if separate&&r.remaining()>=18{
+            self.real_flags=Some((r.u8()?,word(r.u8()?)));
+            self.real=Some(r.bounds()?);
+        }
         if flags&16!=0&&r.remaining()>0{
             let params=r.u8()?;
             if params&1!=0{self.layer.mask_density=word(r.u8()?);}
@@ -116,10 +119,9 @@ impl Record{
                     self.layer.metadata.insert("psd.feather".into(),value.to_string().into());
                 }
             }
-            if params&4!=0{r.skip(1)?;}
-            if params&8!=0{r.skip(8)?;}
+            if params&4!=0{self.vector.density=Some(r.u8()?);}
+            if params&8!=0{self.vector.feather=f64::from_be_bytes(r.array()?);}
         }
-        if size>20&&self.real.is_none()&&r.remaining()>=18{self.real=Some(real(r)?);}
         Ok(())
     }
     fn apply_blend(&mut self,key:[u8;4],b:&mut Budget<'_>){
@@ -144,8 +146,22 @@ impl Record{
             b"mDpp" if r.remaining()==12&&r.array::<4>()?==*b"PAP1"=>{
                 self.paper=Some([r.u16()?,r.u16()?,r.u16()?,r.u16()?]);
             }
+            b"vmsk"|b"vsms"|b"mDvm"|b"mDob"=>{
+                let len=usize::try_from(r.remaining()).map_err(|_|LIMIT)?;
+                let slot=match &k{
+                    b"vmsk"|b"vsms"=>&mut self.vector.native,
+                    b"mDvm"=>&mut self.vector.exact,
+                    _=>&mut self.object,
+                };
+                if slot.is_some()||len>object::CAP||len+512>b.free/4{
+                    b.preserve(if k==*b"mDob"{object::STALE}else{vector::FALLBACK});
+                }else{
+                    b.claim(len+512)?;
+                    *slot=Some(r.bytes(len)?);
+                }
+            }
             k if extra::editable(k)=>{
-                if matches!(k,b"TySh"|b"tySh"|b"PlLd"|b"SoLd"|b"lfx2"|b"lrFX"|b"GdFl"|b"vmsk"|b"curv"|b"levl"|b"brst"){
+                if matches!(k,b"TySh"|b"tySh"|b"PlLd"|b"SoLd"|b"lfx2"|b"lrFX"|b"GdFl"|b"curv"|b"levl"|b"brst"){
                     b.preserve(extra::ADVANCED);
                 }
                 extra::keep(r,*k,&mut self.blocks,b)?;
@@ -168,6 +184,7 @@ fn record<R:Read+Seek>(r:&mut Input<R>,head:Header,b:&mut Budget<'_>)->Res<Recor
     }
     if r.array::<4>()?!=*b"8BIM"{return Err(BAD.into());}
     let mut rec=Record{layer:Layer::empty(0,""),rectangle,mask:None,real:None,channels,
+        real_flags:None,generated:false,vector:vector::Source::default(),object:None,
         flags:0,section:0,blocks:vec![],paper:None};
     rec.apply_blend(r.array()?,b);
     rec.layer.opacity=word(r.u8()?);
@@ -209,12 +226,27 @@ fn layer_pixels<R:Read+Seek>(
     r:&mut Input<R>,rec:&mut Record,head:Header,doc:&mut Document,b:&mut Budget<'_>,
 )->Res<()>{
     let l=&mut rec.layer;
+    let vector=rec.section!=3&&rec.vector.apply(doc,l,b)?;
+    let synthesized=rec.generated||rec.real.is_some();
+    let real=rec.channels.iter().any(|&(id,n)|id==-3&&n>=2)
+        &&(vector||!rec.channels.iter().any(|&(id,n)|id==-2&&n>=2));
+    if real&&let Some((flags,base))=rec.real_flags{
+        l.mask_default=base;
+        l.mask_linked=flags&1!=0;
+        l.mask_enabled=flags&2==0;
+    }else if synthesized{
+        // The generated compatibility channel has both densities baked in.
+        l.mask_density=ONE;
+        l.metadata.remove("psd.feather");
+    }
+    let skip_composite=real||vector&&synthesized;
     let mut has_color=false;
     let mut has_alpha=false;
     let mut seen_mask=false;
     for &(id,n) in &rec.channels{
         if n==0{continue;}
-        let use_real=id==-3&&!rec.channels.iter().any(|&(key,len)|key==-2&&len>0);
+        if id==-2&&skip_composite||id==-3&&!real{r.skip(n)?;continue;}
+        let use_real=id==-3;
         let mask=id==-2||use_real;
         let rect=if use_real{rec.real.or(rec.mask)}else if mask{rec.mask}else{Some(rec.rectangle)};
         let Some(rect)=rect else{
@@ -226,8 +258,7 @@ fn layer_pixels<R:Read+Seek>(
             0..=2 if (id as usize)<head.colors()=>id as usize,
             _=>{r.skip(n)?;continue;}
         };
-        if rec.section==3||l.group&&!mask||id==-3&&!use_real{
-            if id==-3{b.preserve(extra::ADVANCED);}
+        if rec.section==3||l.group&&!mask{
             r.skip(n)?;continue;
         }
         if mask{
@@ -256,7 +287,16 @@ fn layer_pixels<R:Read+Seek>(
         }
         if let Some(m)=margin{m.store(doc,l,-1);}
     }
-    if rec.mask.is_some()&&l.mask.is_none()&&rec.mask.is_some_and(Bounds::empty){l.mask=Some(Tiles::default());}
+    if !skip_composite&&l.mask.is_none()&&rec.mask.is_some_and(Bounds::empty){l.mask=Some(Tiles::default());}
+    if let Some(data)=rec.object.take(){
+        match object::restore(l,doc.dimensions(),doc.depth,&data,b.free,b.ctx){
+            Ok(n)=>b.claim(n)?,
+            Err(_)=>{b.ctx.checkpoint()?;b.preserve(object::STALE);}
+        }
+        b.free+=data.len()+512;
+    }
+    if let Some(raw)=rec.vector.native.take(){b.free+=raw.len()+512;}
+    if let Some(raw)=rec.vector.exact.take(){b.free+=raw.len()+512;}
     extra::bind(doc,l,std::mem::take(&mut rec.blocks),b.ctx)?;
     Ok(())
 }

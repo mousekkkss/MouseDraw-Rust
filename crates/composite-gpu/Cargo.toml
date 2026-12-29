@@ -10,6 +10,7 @@ egui = "=0.31.1"
 egui-wgpu = "=0.31.1"
 wgpu = "=24.0.5"
 bytemuck = { version = "1", features = ["derive"] }
+half = "=2.7.1"
 
 [dev-dependencies]
 naga = { version = "=24.0.0", features = ["wgsl-in"] }

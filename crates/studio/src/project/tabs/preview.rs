@@ -2,7 +2,8 @@
 //! move the existing mesh immediately. Re-sample only when the visible tile
 //! range or mip changes; never consume the painting editor's change set.
 use super::*;
-use crate::display::{pixels, view_lod};
+use crate::display::{pixels, view_lod, in_proof, same_lut};
+use mousedraw_composite_gpu::Lut;
 use egui::{ColorImage, Mesh, Shape, TextureHandle, TextureOptions, epaint::Vertex};
 use mousedraw_canvas::{Document, EDGE, rgba8};
 use mousedraw_workset::{Context as Work, Priority, Scheduler, Ticket};
@@ -70,19 +71,19 @@ impl Patch {
         let [x, y, r, b] = self.bounds;
         [r - x, b - y].map(|v| v.div_ceil(1 << self.level) as usize)
     }
-    pub(super) fn build(self, doc: &Document, work: &Work) -> Result<ColorImage, String> {
+    pub(super) fn build(self, doc: &Document, work: &Work,lut:Option<&Lut>) -> Result<ColorImage, String> {
         work.checkpoint()?;
         if self.size != doc.dimensions() {
             return Err("画布尺寸已变化".into());
         }
         let [x, y, r, b] = self.bounds;
         let [width, height] = self.texels();
-        let mut atlas = ColorImage::new([width, height], paper(doc));
+        let mut atlas = ColorImage::new([width, height], paper(doc,lut));
         let lo = [x / EDGE, y / EDGE];
         let hi = [(r - 1) / EDGE, (b - 1) / EDGE];
         for key in doc.content_in(lo, hi) {
             work.checkpoint()?;
-            let image = pixels(doc, key, self.level);
+            let image = pixels(doc, key, self.level,lut);
             let [ix, iy] = key.map(|k| k * EDGE);
             let left = ((ix - x) >> self.level) as usize;
             let top = ((iy - y) >> self.level) as usize;
@@ -120,10 +121,10 @@ impl Patch {
         painter.add(mesh);
     }
 }
-fn paper(doc: &Document) -> Color32 {
+fn paper(doc: &Document,lut:Option<&Lut>) -> Color32 {
     doc.paper
         .map(|p| {
-            let [r, g, b, a] = rgba8(p);
+            let [r, g, b, a] = rgba8(in_proof(p,lut));
             Color32::from_rgba_unmultiplied(r, g, b, a)
         })
         .unwrap_or(Color32::TRANSPARENT)
@@ -131,12 +132,14 @@ fn paper(doc: &Document) -> Color32 {
 
 #[derive(Default)]
 pub(super) struct Display {
+    lut:Option<Lut>,
     ready: Option<(Patch, TextureHandle)>,
     waiting: Option<(Patch, Ticket<ColorImage>)>,
     desired: Option<(Patch, f64)>,
     error: Option<(Patch, String)>,
 }
 pub(super) struct SourceView<'a> {
+    pub lut:Option<Lut>,
     pub doc: &'a Document,
     pub key: u64,
     pub revision: u64,
@@ -174,7 +177,10 @@ impl Display {
             Color32::from_black_alpha(44),
             Stroke::NONE,
         ));
-        let base = paper(src.doc);
+        if !same_lut(src.lut.as_ref(),self.lut.as_ref()){
+            *self=Self{lut:src.lut.clone(),..Default::default()};
+        }
+        let base = paper(src.doc,src.lut.as_ref());
         painter.add(Shape::convex_polygon(
             paper_corners.to_vec(),
             if base == Color32::TRANSPARENT {
@@ -242,7 +248,7 @@ impl Display {
         let reserve = width * height * 8 + 2 * MIB;
         let doc = src.doc.clone();
         match pool.submit(Priority::Background, reserve, move |work| {
-            patch.build(&doc, work)
+            patch.build(&doc, work,src.lut.as_ref())
         }) {
             Ok(ticket) => self.waiting = Some((patch, ticket)),
             Err(e) => {

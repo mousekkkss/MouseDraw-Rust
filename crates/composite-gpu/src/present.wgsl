@@ -1,6 +1,6 @@
 struct Projection {
     origin_x:vec4f,   // physical origin and physical document x-axis
-    y_scale:vec4f,    // y-axis, physical scale and sRGB surface flag
+    y_scale:vec4f,    // y-axis, physical scale, flags (bit 0 sRGB and 1 proof)
     shape:vec4u,      // document width, height, tile side and reduction
     paper:vec4f,
 }
@@ -8,6 +8,8 @@ struct Projection {
 @group(0) @binding(2) var merged:texture_2d_array<u32>;
 @group(0) @binding(3) var grid:texture_2d<u32>;
 @group(0) @binding(4) var<uniform> projection:Projection;
+@group(0) @binding(6) var proof_lut:texture_3d<f32>;
+@group(0) @binding(7) var trilinear:sampler;
 
 @vertex
 fn show_vertex(@builtin(vertex_index) index:u32)->@builtin(position) vec4f {
@@ -61,8 +63,14 @@ fn show_fragment(@builtin(position) position:vec4f)->@location(0) vec4f {
     if projection.paper.a>=1.0 {
         value=vec4f(value.rgb+projection.paper.rgb*(1.0-value.a),1.0);
     }
+    let flags=u32(projection.y_scale.w);
+    if (flags&2u)!=0u {
+        let uvw=(clamp(value.rgb/value.a,vec3f(0.0),vec3f(1.0))*32.0+vec3f(0.5))/33.0;
+        let rgb=textureSampleLevel(proof_lut,trilinear,uvw,0.0).rgb;
+        value=vec4f(rgb*value.a,value.a);
+    }
     value*=clip;
-    if projection.y_scale.w>0.5 {
+    if (flags&1u)!=0u {
         return vec4f(to_linear(value.rgb),value.a);
     }
     return value;

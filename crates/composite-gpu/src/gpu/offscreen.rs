@@ -29,6 +29,7 @@ impl Capture {
 }
 
 struct Gpu {
+    proof:Option<crate::Lut>,
     ctx: Context,
     device: Device,
     queue: Queue,
@@ -69,6 +70,7 @@ impl Gpu {
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         );
         Self {
+            proof:None,
             ctx: Context::default(),
             device,
             queue,
@@ -97,7 +99,9 @@ impl Gpu {
             let p = ctx
                 .layer_painter(egui::LayerId::background())
                 .with_clip_rect(clip);
-            let ok = if budget == u64::MAX {
+            let ok = if self.proof.is_some(){
+                crate::paint_proof(&p,doc,corners,budget,focus,self.proof.clone())
+            }else if budget == u64::MAX {
                 paint(&p, doc, corners)
             } else {
                 crate::paint_budgeted(&p, doc, corners, budget, focus)
@@ -263,6 +267,44 @@ fn check_words(actual: &Capture, doc: &Document, mode: Blend) {
                 );
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
+fn color_proof_only_changes_the_screen_and_keeps_resident_tiles(){
+    let mut gpu=pollster::block_on(Gpu::new());
+    let mut doc=stack();
+    let lut:crate::Lut=(0..crate::proof::CELLS).map(|i|{
+        let [r,g,b]=[i%33,i/33%33,i/(33*33)].map(|n| ((n*65535+16)/32)as u16);
+        [b,65535-r,g,65535]
+    }).collect::<Vec<_>>().into();
+    for paper in [None,Some([9525,63012,904,65535])]{
+        doc.paper=paper;
+        let plain=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+        gpu.proof=Some(lut.clone());
+        let transformed=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+        assert_eq!(transformed.stats.uploaded_lut_bytes,LUT_BYTES as u32);
+        assert_eq!(transformed.stats.resident_bytes,plain.stats.resident_bytes+LUT_BYTES);
+        assert_eq!(transformed.stats.composited_tiles,0);
+        assert_eq!(transformed.words,plain.words);
+        for x in [23,64,127,128,184,221]{
+            let y=23;
+            let p=mousedraw_canvas::sample(&doc,x,y,true);
+            assert_ne!(p[3],0);
+            let [r,g,b,a]=crate::proof(p,&lut);
+            let expected=[r,g,b,65535].map(|c|(f64::from(c)*f64::from(a)/(65535.*257.)).round() as u8);
+            let actual=transformed.at(x as usize,y as usize);
+            assert!(actual.into_iter().zip(expected).all(|(a,b)|a.abs_diff(b)<=1),"{paper:?} {x} {actual:?} {expected:?}");
+        }
+        let again=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+        assert_eq!(again.stats.uploaded_lut_bytes,0);
+        assert_eq!(again.screen,transformed.screen);
+        gpu.proof=None;
+        let disabled=gpu.draw(&doc,VIEW,Rect::EVERYTHING);
+        assert_eq!(disabled.screen,plain.screen);
+        assert_eq!(disabled.stats.resident_bytes,plain.stats.resident_bytes);
+        assert_eq!(disabled.stats.uploaded_tiles,0);
     }
 }
 

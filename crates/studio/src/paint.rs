@@ -35,6 +35,7 @@ impl DisplayInk {
             && doc.selection.is_none()
             && layer.parent.is_none()
             && layer.mask.is_none()
+            && mousedraw_canvas::vector_mask::for_layer(doc,layer).is_none()
             && !layer.clip
             && layer.blend == mousedraw_canvas::Blend::Normal
             && doc
@@ -466,12 +467,14 @@ impl Paint {
         doc: &Document,
         prediction: bool,
         hz: f32,
+        lut: Option<&mousedraw_composite_gpu::Lut>,
     ) {
         let layer = doc.active_layer();
         if doc.edit_mask || doc.selection.is_some() || layer.parent.is_some() {
             return;
         }
         if layer.mask.is_some()
+            || mousedraw_canvas::vector_mask::for_layer(doc,layer).is_some()
             || layer.clip
             || layer.blend != mousedraw_canvas::Blend::Normal
             || doc
@@ -495,6 +498,9 @@ impl Paint {
                 || brush.wetness > 0.
                 || brush.dilution > 0.;
             let line = &trail.display;
+            // A color transform and wet mixing do not commute. Show the
+            // exact worker tiles for those brushes when proofing.
+            if lut.is_some() && (wet || !brush.continuous(trail.spec.tool)){continue;}
             let mut predicted = Vec::new();
             if prediction
                 && line.predict
@@ -524,7 +530,7 @@ impl Paint {
                     baseline,
                 );
             } else if brush.continuous(trail.spec.tool) {
-                let mut rgba = rgba8(trail.spec.color);
+                let mut rgba = rgba8(crate::display::in_proof(trail.spec.color,lut));
                 rgba[3] = (rgba[3] as f32
                     * brush.opacity
                     * (layer.opacity as f32 / 65535.)

@@ -6,6 +6,8 @@ mod channels;
 mod read;
 mod write;
 mod extra;
+mod vector;
+pub mod object;
 #[cfg(test)]
 mod tests;
 

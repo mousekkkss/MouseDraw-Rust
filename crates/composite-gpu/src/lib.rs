@@ -13,9 +13,11 @@
 
 mod cache;
 mod gpu;
+mod proof;
 mod scene;
 
 pub use gpu::{install, stats, trim};
+pub use proof::{Lut, proof};
 
 use egui::{Painter, Pos2};
 use mousedraw_canvas::Document;
@@ -28,6 +30,7 @@ pub struct Stats {
     pub composited_tiles: u32,
     pub reused_tiles: u32,
     pub uploaded_tiles: u32,
+    pub uploaded_lut_bytes: u32,
     pub upload_bytes: u64,
     pub atlas_bytes: u64,
     pub resident_bytes: u64,
@@ -61,6 +64,21 @@ pub fn paint_budgeted(
     budget_bytes: u64,
     focus: Option<Pos2>,
 ) -> bool {
+    paint_proof(painter, doc, corners, budget_bytes, focus, None)
+}
+
+/// Apply a cached 33³ RGB lattice only at presentation time. The atlas and
+/// all edits retain the document's original precision and color space.
+#[must_use]
+pub fn paint_proof(
+    painter: &Painter,
+    doc: &Document,
+    corners: [Pos2; 4],
+    budget_bytes: u64,
+    focus: Option<Pos2>,
+    lut: Option<Lut>,
+) -> bool {
+    if lut.as_ref().is_some_and(|v|v.len()!=proof::CELLS) {return false;}
     match scene::Scene::plan(
         doc,
         corners,
@@ -69,6 +87,7 @@ pub fn paint_budgeted(
     ) {
         Ok(Some(mut scene)) => {
             scene.budget = budget_bytes;
+            scene.lut = lut;
             scene.focus = focus
                 .filter(|v| v.is_finite())
                 .map(|v| scene.view.document(v));

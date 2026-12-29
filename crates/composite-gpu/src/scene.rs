@@ -160,6 +160,7 @@ impl View {
 pub(crate) struct Scene {
     pub grouped: bool,
     pub budget: u64,
+    pub lut: Option<crate::Lut>,
     pub focus: Option<Pos2>,
     pub area: Rect,
     pub view: View,
@@ -282,6 +283,7 @@ impl Scene {
             tiles,
             level,
             budget: u64::MAX,
+            lut: None,
             focus: None,
             index: AtomicUsize::new(usize::MAX),
         }))
