@@ -2,7 +2,7 @@
 mod composite;
 pub mod effect;
 pub mod vector_mask;
-mod history;
+pub mod history;
 mod layers;
 mod reorder;
 pub use reorder::Placement;

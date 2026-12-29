@@ -1,16 +1,18 @@
 use super::*;
+mod indices;
 
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(default)]
 pub struct Snap{
     pub enabled:bool,pub grid:bool,pub guides:bool,pub canvas:bool,pub layers:bool,pub selection:bool,
     pub centers:bool,pub angles:bool,pub sizes:bool,pub spacing:bool,pub nodes:bool,pub text:bool,pub shapes:bool,
+    pub artboards:bool,pub slices:bool,
     pub radius:f64,pub strength:f64,
 }
 impl Default for Snap{
     fn default()->Self{
         Self{enabled:true,grid:false,guides:true,canvas:true,layers:true,selection:true,centers:true,
-            angles:true,sizes:true,spacing:true,nodes:true,text:true,shapes:true,radius:8.,strength:65.}
+            angles:true,sizes:true,spacing:true,nodes:true,text:true,shapes:true,artboards:false,slices:false,radius:8.,strength:65.}
     }
 }
 impl Snap{
@@ -18,18 +20,20 @@ impl Snap{
     pub fn active(&self)->bool{self.enabled||self.grid}
 }
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
-pub enum Anchor{Canvas,Layer,Selection,Guide,Grid,Text,Shape,Node,Size,Space,Angle}
+pub enum Anchor{Canvas,Layer,Selection,Guide,Grid,Text,Baseline,Shape,Node,Size,Space,Angle,Artboard,Slice}
 impl Anchor{
     pub fn title(self)->&'static str{
         match self{
             Self::Canvas=>"画布",Self::Layer=>"图层",Self::Selection=>"选区",Self::Guide=>"参考线",Self::Grid=>"网格",
             Self::Text=>"文字",Self::Shape=>"形状",Self::Node=>"节点",Self::Size=>"等尺寸",Self::Space=>"等间距",Self::Angle=>"角度",
+            Self::Artboard=>"画板",Self::Slice=>"切片",Self::Baseline=>"文字基线",
         }
     }
     fn allowed(self,s:&Snap)->bool{
         match self{
             Self::Canvas=>s.canvas,Self::Layer=>s.layers,Self::Selection=>s.selection,Self::Guide=>s.guides,
-            Self::Grid=>s.grid,Self::Text=>s.text,Self::Shape=>s.shapes,Self::Node=>s.nodes,
+            Self::Grid=>s.grid,Self::Text|Self::Baseline=>s.text,Self::Shape=>s.shapes,Self::Node=>s.nodes,
+            Self::Artboard=>s.artboards,Self::Slice=>s.slices,
             Self::Size=>s.sizes,Self::Space=>s.spacing,Self::Angle=>s.angles,
         }
     }
@@ -92,12 +96,15 @@ impl Targets{
         t.add(Bounds::new(Point::ZERO,Point::new(size[0]as f64,size[1]as f64)),Anchor::Canvas,0);t.sort();t
     }
     pub fn collect(d:&Document,ctx:&Context)->Result<Self>{
+        ctx.checkpoint()?;
         let mut t=Self::canvas(d.dimensions());
+        t.pages(d);
         if let Some([a,b,c,e])=d.selection.as_ref().and_then(|s|s.bounds()){
             t.add(Bounds::new(Point::new(a as f64,b as f64),Point::new(c as f64,e as f64)),Anchor::Selection,0);
         }
-        for l in d.layers.iter().rev().filter(|l|!l.group&&d.effective_visible(l.id)){
+        for l in d.layers.iter().rev().filter(|l|!l.group&&l.opacity>0&&d.effective_visible(l.id)){
             ctx.checkpoint()?;
+            if mousedraw_canvas::effect::text(l)&&t.text_targets(l).is_some(){continue;}
             if let Some(bounds)=layer_bounds(d,l,ctx)?{
                 let anchor=if mousedraw_canvas::effect::text(l){Anchor::Text}
                     else if mousedraw_canvas::effect::vector(l){Anchor::Shape}else{Anchor::Layer};
@@ -140,6 +147,19 @@ impl Targets{
                     hi:other.coord(ref_box.max).max(other.coord(b.max)),kind,measure});
             };
             let mut before=None;let mut after=None;
+            if s.enabled&&s.text&&owner!=0&&!is_point&&let Some(frame)=self.items.iter().find(|v|v.owner==owner&&v.kind==Anchor::Text){
+                let movement=at-axis.coord(frame.b.min);
+                let list=&self.axes[i].stops;
+                let mut references=list.iter().filter(|s|s.item.kind==Anchor::Baseline&&s.item.owner!=owner).peekable();
+                let mut previous=None;
+                for own in list.iter().filter(|s|s.item.kind==Anchor::Baseline&&s.item.owner==owner){
+                    let from=own.at+movement;
+                    while references.peek().is_some_and(|s|s.at<from){previous=references.next();}
+                    for candidate in [previous,references.peek().copied()].into_iter().flatten(){
+                        submit(from,candidate.at,Anchor::Baseline,candidate.item.b,None);
+                    }
+                }
+            }
             if s.enabled&&(s.sizes&&origin.is_some()||s.spacing&&!is_point){
                 for item in self.items.iter().filter(|v|v.kind!=Anchor::Node&&v.kind!=Anchor::Canvas&&v.kind.allowed(s)&&(owner==0||v.owner!=owner)){
                     let a=axis.coord(item.b.min);let z=axis.coord(item.b.max);
@@ -184,7 +204,7 @@ impl Targets{
                 let first=list.partition_point(|a|a.at<v-radius);
                 for stop in list[first..].iter().take_while(|n|n.at<=v+radius){
                     let item=stop.item;
-                    if owner!=0&&item.owner==owner||!item.kind.allowed(s)||stop.center&&!s.centers{continue;}
+                    if owner!=0&&item.owner==owner||!item.kind.allowed(s)||stop.center&&!s.centers||!is_point&&item.kind==Anchor::Baseline{continue;}
                     submit(v,stop.at,item.kind,item.b,None);
                 }
             }

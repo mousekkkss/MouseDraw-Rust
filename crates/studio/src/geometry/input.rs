@@ -1,13 +1,5 @@
 use super::*;
 
-pub(super) fn motion(s:&mut Session,p:tx::Pt,mods:Modifiers,integer:bool,now:f64){
-    let Some(drag)=&s.drag else{return;};
-    let mut next=drag.base.drag(drag.handle,drag.origin,p,mods);
-    if integer&&drag.handle==Handle::Translate&&next.mode==Mode::Free{
-        next.affine.shift=next.affine.shift.map(f64::round);
-    }
-    if s.frame!=next{s.frame=next;s.changed(now);}
-}
 fn visible(doc:&Document,l:&canvas::Layer,x:u32,y:u32)->u16{
     if !l.visible{return 0;}
     let a=canvas::mul(l.opacity,l.fill_opacity);
@@ -53,12 +45,24 @@ impl Desk{
         let end=matches!(p.phase,Phase::Cancel|Phase::Leave);
         let modifiers=self.transform_modifiers();
         if let Some(b)=&mut self.geometry.begin{
-            if let Some(m)=&mut b.movement&&m.owner==owner{
+            if b.movement.is_none(){
+                b.enqueue(p,screen);
+            }else if let Some(m)=&mut b.movement&&m.owner==owner{
                 if end{self.geometry.begin=None;}
                 else if p.phase!=Phase::Hover{
                     m.current=at;
                     if p.phase==Phase::Up{m.up=true;}
                 }
+            }
+            return true;
+        }
+        if self.geometry.session.as_ref().is_some_and(|s|s.drag.is_some()&&!s.committing){
+            if end&&!self.geometry.session.as_ref().and_then(|s|s.drag.as_ref()).is_some_and(|drag|drag.owns(p)){return true;}
+            if let Some(mut session)=self.geometry.session.take(){
+                let commit=self.drag_pointer(&mut session,p,at,screen);
+                self.geometry.session=Some(session);
+                if end{self.geometry_interrupt();}else if commit{self.transform_accept();}
+                self.context.request_repaint();
             }
             return true;
         }
@@ -85,22 +89,6 @@ impl Desk{
         let radius=match p.source{
             Source::Finger=>23.,Source::Pen|Source::Eraser=>13.,Source::Mouse=>9.,
         }/self.view.zoom as f64;
-        if let Some(drag)=&s.drag{
-            if drag.owner!=owner{return true;}
-            if end{
-                self.geometry_interrupt();self.context.request_repaint();return true;
-            }
-            if matches!(p.phase,Phase::Move|Phase::Up){
-                motion(s,at,modifiers,settings.integer,self.now);
-                self.input.hover=Some(screen);
-                self.timing.transform();
-                if p.phase==Phase::Up{
-                    if let Some(d)=s.drag.take(){s.remember(d.original);}
-                    if s.move_tool{self.transform_accept();}
-                }
-            }
-            return true;
-        }
         if p.phase!=Phase::Down{return true;}
         if p.buttons&2!=0{
             if s.frame.mode==Mode::Puppet{
@@ -120,7 +108,7 @@ impl Desk{
         s.comparison=false;
         s.last_click=Some((screen,self.now));
         s.selected=match hit{Handle::Pin(i)|Handle::Node(i)|Handle::Corner(i)=>Some(i),_=>None};
-        s.drag=Some(Drag{owner,original:before,base:s.frame.clone(),handle:hit,origin:at});
+        s.drag=Some(Drag{owner,original:before,base:s.frame.clone(),handle:hit,origin:at,last:at,second:None});
         self.context.request_repaint();true
     }
     pub fn transform_key(&mut self,key:&str,repeat:bool,m:egui::Modifiers)->bool{

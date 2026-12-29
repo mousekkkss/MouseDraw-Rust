@@ -12,7 +12,11 @@ fn assigning_six_builtin_profiles_only_changes_metadata(){
     for kind in Kind::RGB{
         let mut cfg=Settings::default();cfg.assigned=Profile::builtin(kind);
         cfg.apply(&mut doc).unwrap();
-        let parsed=Profile::import(doc.assets[ASSIGNED].clone(),"fixture").unwrap();
+        let data=doc.assets[ASSIGNED].clone();
+        assert_eq!(data.len()%4,0,"{kind:?} file size");
+        assert_eq!(tag_u32(&data,0),data.len());
+        for i in 0..tag_u32(&data,128){assert_eq!(tag_u32(&data,136+12*i)%4,0,"{kind:?} tag {i}")}
+        let parsed=Profile::import(data,"fixture").unwrap_or_else(|e|panic!("{kind:?} failed: {e}"));
         assert_eq!(parsed.kind,Kind::Custom);
         let loaded=Settings::read(&doc).unwrap();assert_eq!(loaded,cfg);
         assert!(original.same(&doc.active_layer().pixels));
@@ -69,7 +73,19 @@ fn malformed_and_oversized_directory_rejected_without_loading_a_transform(){
     bytes[128..132].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(Profile::import(bytes.into(),"test").is_err());
     assert!(Profile::import(vec![1;48].into(),"test").is_err());
+    let mut malformed=Profile::builtin(Kind::Srgb).bytes().unwrap().to_vec();
+    malformed[139]|=2;
+    assert!(Profile::import(malformed.into(),"unaligned").is_err());
     let mut cfg=Settings::default();
     cfg.assigned=Profile::builtin(Kind::Coated);
     assert!(cfg.validate().is_err());
+}
+#[test]
+fn legacy_samples_use_normalized_centers_and_native_samples_use_pixel_indices(){
+    let mut d=Document::new(101,60,Depth::Sixteen).unwrap();
+    d.metadata.insert(LEGACY.into(),r#"{"extra":{"colorManagement":{"samples":[{"x":0.5,"y":0.75,"size":11},{"x":1,"y":1,"size":3},{"x":0,"y":0,"size":1}]}}}"#.into());
+    let colors=Settings::read(&d).unwrap();
+    assert_eq!(colors.samples,vec![Spot{x:50,y:45,size:11},Spot{x:100,y:59,size:3},Spot{x:0,y:0,size:1}]);
+    colors.apply(&mut d).unwrap();
+    assert_eq!(Settings::read(&d).unwrap().samples,colors.samples)
 }

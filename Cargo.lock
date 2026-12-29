@@ -1757,7 +1757,10 @@ dependencies = [
 name = "mousedraw-filters"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "base64",
+ "flate2",
  "mousedraw-canvas",
+ "mousedraw-ink",
  "mousedraw-tone",
  "mousedraw-workset",
  "moxcms",

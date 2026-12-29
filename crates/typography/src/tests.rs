@@ -200,3 +200,37 @@ fn mds1_partial_styles_can_be_moved_without_touching_unrelated_data(){
     let roundtrip=t.local(t.world(at));
     assert!((at-roundtrip).length()<0.001);
 }
+
+#[test]
+fn local_guides_follow_line_layout_clipping_affine_motion_and_rasterization(){
+    let mut d=Document::new(350,220,Depth::Sixteen).unwrap();
+    let ctx=Context::standalone();
+    let mut text=example("Ink\nReed");
+    text.character.size=30.;
+    let m=apply(&mut d,None,&text,&fonts(),CAP,&ctx).unwrap();
+    let id=d.active;
+    let a=d.active_layer().metadata[METRICS].clone();
+    let data:serde_json::Value=serde_json::from_str(&a).unwrap();
+    assert_eq!(serde_json::from_value::<Vec<[[f32;2];2]>>(data["baselines"].clone()).unwrap(),m.baselines);
+    assert_eq!(m.baselines.len(),2);
+    assert_eq!(m.baselines[0][0][1],30.*0.82);
+    assert!(m.baselines[0][0][0]<m.baselines[0][1][0]);
+    transform(d.active_mut(),[0.,1.,-1.,0.,100.,10.]).unwrap();
+    assert_eq!(d.active_layer().metadata[METRICS],a);
+    text.vertical=true;
+    let v=apply(&mut d,Some(id),&text,&fonts(),CAP,&ctx).unwrap();
+    assert_eq!(v.baselines.len(),2);
+    assert_eq!(v.baselines[0][0][0],v.baselines[0][1][0]);
+    assert!(v.baselines[0][0][1]<v.baselines[0][1][1]);
+    text.vertical=false;text.box_height=32.;text.clip_box=true;
+    let c=apply(&mut d,Some(id),&text,&fonts(),CAP,&ctx).unwrap();
+    assert_eq!(c.baselines.len(),1);
+    text.warp.style=Envelope::ArcUpper;text.warp.bend=0.7;
+    apply(&mut d,Some(id),&text,&fonts(),CAP,&ctx).unwrap();
+    assert!(!d.active_layer().metadata.contains_key(METRICS));
+    text.warp=Default::default();
+    apply(&mut d,Some(id),&text,&fonts(),CAP,&ctx).unwrap();
+    assert!(d.active_layer().metadata.contains_key(METRICS));
+    rasterize(d.active_mut()).unwrap();
+    assert!(!d.active_layer().metadata.contains_key(METRICS));
+}

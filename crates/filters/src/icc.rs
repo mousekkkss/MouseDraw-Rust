@@ -71,7 +71,7 @@ fn inspect(bytes:&[u8])->Result<Kind,String>{
     if size<132||size>bytes.len()||bytes.len()-size>3||!matches!(bytes[8],2|4)||&bytes[36..40]!=b"acsp"{
         return Err("需要完整的 ICC v2 或 v4 配置文件".into())
     }
-    if !matches!(&bytes[12..16],b"scnr"|b"mntr"|b"prtr"|b"spac")||!matches!(&bytes[20..24],b"XYZ "|b"Lab "){return Err(INVALID.into())}
+    if !matches!(&bytes[12..16],b"scnr"|b"mntr"|b"prtr"|b"spac")||!matches!(&bytes[20..24],b"XYZ "|b"Lab "){return Err("ICC 设备类型或连接空间不受支持".into())}
     let kind=match &bytes[16..20]{b"RGB "=>Kind::Custom,b"CMYK"=>Kind::Print,_=>return Err("仅支持 RGB、CMYK 工作或校样配置文件".into())};
     let count=tag_u32(bytes,128);
     if !(1..=1024).contains(&count)||132+count*12>size{return Err(INVALID.into())}
@@ -80,13 +80,36 @@ fn inspect(bytes:&[u8])->Result<Kind,String>{
     for i in 0..count{
         let at=132+12*i;
         let start=tag_u32(bytes,at+4);let len=tag_u32(bytes,at+8);
-        if start<132+count*12||start%4!=0||len<8||start>size||len>size-start{return Err(INVALID.into())}
+        if start<132+count*12||start%4!=0||len<8||start>size||len>size-start{return Err(format!("ICC 目录第 {} 项的起始位置或长度无效",i+1))}
         total=total.saturating_add(len);
         if total>MAX_BYTES*8{return Err("ICC 标签展开体积过大".into())}
         match &bytes[at..at+4]{b"A2B0"|b"A2B1"=>input=true,b"B2A0"|b"B2A1"=>output=true,_=>{}}
     }
     if kind==Kind::Print&&!(input&&output){return Err("CMYK 校样需要同时包含输入和输出变换的配置文件".into())}
     Ok(kind)
+}
+/// moxcms 0.8.2 may emit a UTF-16 description or a short transfer
+/// curve whose length is 2 mod 4, followed immediately by the next tag.
+/// Align only our own newly encoded profiles. Incoming files stay strict.
+fn align_builtin(raw:&[u8])->Result<Arc<[u8]>,String>{
+    if !(132..=MAX_BYTES).contains(&raw.len()){return Err(INVALID.into())}
+    let count=tag_u32(raw,128);
+    if !(1..=1024).contains(&count)||132+12*count>raw.len(){return Err(INVALID.into())}
+    let prefix=132+12*count;
+    let mut normalized=raw[..prefix].to_vec();
+    for n in 0..count{
+        let at=136+12*n;
+        let start=tag_u32(raw,at);let len=tag_u32(raw,at+4);
+        if start<prefix||start>raw.len()||len>raw.len()-start||normalized.len()+len>MAX_BYTES{return Err(INVALID.into())}
+        let offset=(normalized.len() as u32).to_be_bytes();
+        normalized[at..at+4].copy_from_slice(&offset);
+        normalized.extend_from_slice(&raw[start..start+len]);
+        normalized.resize((normalized.len()+3)&!3,0);
+    }
+    let size=(normalized.len() as u32).to_be_bytes();
+    normalized[..4].copy_from_slice(&size);
+    inspect(&normalized)?;
+    Ok(normalized.into())
 }
 impl Profile{
     pub fn builtin(kind:Kind)->Self{Self{kind,name:kind.name().into(),data:None}}
@@ -103,8 +126,7 @@ impl Profile{
             return Ok(data.clone())
         }
         let data=self.decode()?.encode().map_err(|e|e.to_string())?;
-        if data.len()>MAX_BYTES{return Err(INVALID.into())}
-        Ok(data.into())
+        align_builtin(&data)
     }
     fn decode(&self)->Result<ColorProfile,String>{
         use moxcms::{LocalizableString,ProfileText,Xyzd};
@@ -212,7 +234,8 @@ impl Settings{
                     for p in points.iter().take(10){
                         let (Some(x),Some(y))=(p["x"].as_f64(),p["y"].as_f64())else{continue};
                         let size=p["size"].as_u64().unwrap_or(1).min(101) as u32;
-                        cfg.samples.push(Spot{x:x as u32,y:y as u32,size:if SIZES.contains(&size){size}else{1}})
+                        let pixel=|u:f64,n:u32|((u.clamp(0.,1.)*n as f64).floor() as u32).min(n.saturating_sub(1));
+                        cfg.samples.push(Spot{x:pixel(x,doc.width),y:pixel(y,doc.height),size:if SIZES.contains(&size){size}else{1}})
                     }
                 }
             }

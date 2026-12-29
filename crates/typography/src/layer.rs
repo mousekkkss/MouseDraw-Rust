@@ -3,6 +3,12 @@ use mousedraw_canvas::effect;
 use serde_json::Value;
 
 pub use effect::TEXT;
+pub const METRICS:&str="mousedraw.text.metrics.v1";
+#[derive(Serialize)]
+struct Guides<'a>{
+    frame:[f32;4],
+    baselines:&'a [[[f32;2];2]],
+}
 pub fn is_text(layer:&Layer)->bool{!layer.group&&effect::text(layer)}
 
 fn parse(raw:&str)->Result<Value>{
@@ -41,6 +47,7 @@ fn detach(l:&mut Layer)->Result<()>{
 pub fn rasterize(layer:&mut Layer)->Result<bool>{
     if !is_text(layer){return Ok(false);}
     detach(layer)?;
+    layer.metadata.remove(METRICS);
     Ok(true)
 }
 fn encode(spec:&Spec)->Result<String>{
@@ -108,6 +115,12 @@ pub fn apply(doc:&mut Document,editing:Option<LayerId>,spec:&Spec,fonts:&[Face<'
         detach(l)?;
     }
     l.forget_exterior(false);
+    l.metadata.remove(METRICS);
+    if spec.path.is_none()&&!spec.warp.active()&&output.metrics.rows<=4096{
+        let guides=Guides{frame:output.metrics.frame,baselines:&output.metrics.baselines};
+        let raw=serde_json::to_string(&guides).map_err(error)?;
+        if raw.len()<=512<<10{l.metadata.insert(METRICS.into(),raw.into());}
+    }
     l.metadata.insert(TEXT.into(),data.into());
     l.pixels=output.pixels;
     next.validate()?;

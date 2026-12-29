@@ -69,7 +69,7 @@ struct Retrieve {
 }
 #[derive(Default)]
 pub struct ColdHistory {
-    older: HashMap<HistoryId, FrozenDocument>,
+    pub(crate) older: HashMap<HistoryId, FrozenDocument>,
     saving: Option<Spill>,
     reading: Option<Retrieve>,
     retry_at: f64,

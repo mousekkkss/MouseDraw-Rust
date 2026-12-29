@@ -13,7 +13,7 @@ mod tests;
 pub use style::*;
 pub use fonts::{Face,Family,LocalFont,inspect,decode_font,MAX_FONT};
 pub use geometry::{Point,PathMode,TextPath,Node,Pose,Warp,Envelope,Axis,Route};
-pub use layer::{TEXT,is_text,read,rasterize,apply,transform};
+pub use layer::{TEXT,METRICS,is_text,read,rasterize,apply,transform};
 pub use raster::{render,Metrics,Viewport,Rendering};
 use mousedraw_canvas::{Document,Layer,LayerId,Coord,Depth,Tiles};
 use mousedraw_workset::Context;

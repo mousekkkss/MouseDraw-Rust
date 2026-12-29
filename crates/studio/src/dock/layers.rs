@@ -1326,7 +1326,10 @@ impl LayerPanel {
                     desk.editor.edit_mask(hit_mask);
                 }
                 if body.double_clicked() && !hit_mask && !hit_folder {
-                    if crate::typography::is_text(desk.editor.doc().active_layer()){
+                    if body.interact_pointer_pos().is_some_and(|p|thumb.contains(p))
+                        &&mousedraw_smart::is_smart(desk.editor.doc().active_layer()){
+                        desk.delivery("smartEdit");
+                    }else if crate::typography::is_text(desk.editor.doc().active_layer()){
                         desk.edit_text(id);
                     }else if mousedraw_canvas::effect::adjustment(desk.editor.doc().active_layer()){
                         desk.edit_adjustment();

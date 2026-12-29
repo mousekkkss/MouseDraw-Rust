@@ -11,6 +11,7 @@ use lucide_icons::Icon;
 mod frame;
 mod draft;
 mod input;
+mod touch;
 mod ui;
 mod overlay;
 mod page;
@@ -32,6 +33,7 @@ impl Default for Settings{
 struct Begin{
     target:Target,ids:Vec<u64>,options:Options,mode:Mode,task:Ticket<tx::Bounds>,
     movement:Option<Motion>,started:f64,again:Option<Affine>,commit:bool,
+    input:Vec<(Pointer,Pos2)>,
 }
 struct Outline{
     key:(u64,u64,u64),task:Option<Ticket<tx::Bounds>>,bounds:Option<tx::Bounds>,
@@ -41,6 +43,7 @@ struct Motion{owner:(Source,u64),origin:tx::Pt,current:tx::Pt,up:bool}
 struct Drag{
     owner:(Source,u64),original:Frame,base:Frame,
     handle:Handle,origin:tx::Pt,
+    last:tx::Pt,second:Option<touch::Pair>,
 }
 struct Session{
     target:Target,ids:Vec<u64>,options:Options,frame:Frame,drag:Option<Drag>,
@@ -55,7 +58,8 @@ impl Session{
         let mut frame=Frame::new(begin.mode,bounds);
         if let Some(old)=begin.again{frame.affine=old;}
         let drag=begin.movement.map(|m|Drag{
-            owner:m.owner,base:frame.clone(),original:frame.clone(),handle:Handle::Translate,origin:m.origin
+            owner:m.owner,base:frame.clone(),original:frame.clone(),handle:Handle::Translate,origin:m.origin,
+            last:m.origin,second:None,
         });
         Self{target:begin.target,ids:begin.ids,options:begin.options,frame,drag,
             move_tool:begin.movement.is_some(),selected:None,past:vec![],future:vec![],
@@ -144,7 +148,7 @@ impl Geometry{
     pub fn modal(&self)->bool{self.options.is_some()||self.restore||self.page_open()}
     pub fn active(&self)->bool{self.begin.is_some()||self.session.is_some()}
     pub fn captured(&self)->bool{self.session.as_ref().is_some_and(|s|s.drag.is_some())
-        ||self.begin.as_ref().is_some_and(|b|b.movement.is_some_and(|m|!m.up))}
+        ||self.begin.as_ref().is_some_and(|b|!b.input.is_empty()||b.movement.is_some_and(|m|!m.up))}
     pub fn reset_graphics(&mut self){
         if let Some(s)=&mut self.session{
             s.draft=None;s.projection=Default::default();
@@ -191,7 +195,7 @@ impl Desk{
         })){
             Ok(task)=>{
                 self.geometry.begin=Some(Begin{target:Target::new(self),ids,options,mode:Mode::from_code(code),
-                    task,movement,started:self.now,again,commit:again.is_some()});
+                    task,movement,started:self.now,again,commit:again.is_some(),input:vec![]});
                 self.message.clear();
             }
             Err(e)=>self.message=e,
@@ -203,18 +207,19 @@ impl Desk{
         if std::mem::take(&mut self.geometry.after_paste)&&!self.geometry.active(){self.start_transform(45,None);}
         let mut commit=false;
         if let Some(begin)=&mut self.geometry.begin&&let Some(result)=begin.task.try_take(){
-            let Some(begin)=self.geometry.begin.take()else{return;};
+            let Some(mut begin)=self.geometry.begin.take()else{return;};
             let bounds=match result{Ok(b)=>b,Err(e)=>{self.message=e;return;}};
             if !begin.target.matches(self){self.message="图层已改变，取消本次操作".into();return;}
             let motion=begin.movement;
+            let queued=std::mem::take(&mut begin.input);
             commit=begin.commit;
             let mut session=Session::new(begin,bounds);
             if let Some(m)=motion{
-                let mods=self.transform_modifiers();
-                input::motion(&mut session,m.current,mods,self.geometry.settings.integer,self.now);
+                self.drag_transform(&mut session,m.current);
                 if m.up{session.drag=None;commit=true;}
             }
             self.geometry.session=Some(Box::new(session));
+            for (pointer,screen) in queued{if self.geometry.session.is_some(){self.geometry_pointer(pointer,screen);}}
         }
         if let Some(mut s)=self.geometry.session.take(){
             if s.committing&&!self.edits.busy(){return;}
@@ -229,6 +234,7 @@ impl Desk{
     }
     pub fn geometry_interrupt(&mut self){
         if let Some(p)=&mut self.geometry.page{p.interrupt();}
+        if let Some(b)=&mut self.geometry.begin{b.input.clear();}
         if self.geometry.begin.as_ref().is_some_and(|b|b.movement.is_some()){
             self.geometry.begin=None;
         }

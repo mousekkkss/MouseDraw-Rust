@@ -194,10 +194,21 @@ impl Dialog{
                 ui.checkbox(&mut s.text,"文字");ui.checkbox(&mut s.shapes,"形状");ui.end_row();
                 ui.checkbox(&mut s.centers,"中心");ui.checkbox(&mut s.nodes,"路径节点");ui.end_row();
                 ui.checkbox(&mut s.sizes,"等尺寸");ui.checkbox(&mut s.spacing,"等间距");ui.end_row();
+                ui.checkbox(&mut s.artboards,"画板");ui.checkbox(&mut s.slices,"切片");ui.end_row();
                 ui.checkbox(&mut s.angles,"15° 方向");ui.end_row();
             });
         });
         ui.weak("拖动布局对象时可按住 Ctrl 暂停吸附。普通笔迹只受尺规约束。");
-        if ui.button("恢复默认设置").clicked(){*s=Snap::default();p.smart=true;p.indicator=Preferences::default().indicator;}
+        ui.horizontal_wrapped(|ui|{
+            for (label,enable) in [("全部启用",true),("全部停用",false)]{
+                if ui.button(label).clicked(){
+                    let (radius,strength)=(s.radius,s.strength);
+                    *s=Snap{enabled:enable,grid:enable,guides:enable,canvas:enable,layers:enable,selection:enable,
+                        centers:enable,angles:enable,sizes:enable,spacing:enable,nodes:enable,text:enable,shapes:enable,
+                        artboards:enable,slices:enable,radius,strength};
+                }
+            }
+            if ui.button("恢复默认设置").clicked(){*s=Snap::default();p.smart=true;p.indicator=Preferences::default().indicator;}
+        });
     }
 }

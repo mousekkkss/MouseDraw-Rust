@@ -176,3 +176,76 @@ impl Desk{
         }
     }
 }
+fn finger(d:&mut Desk,id:u64,phase:Phase,x:f32,y:f32){
+    let p=d.view.screen(pos2(x,y));d.now+=0.008;
+    d.pointer(Pointer{id,phase,source:Source::Finger,x:p.x,y:p.y,pressure:1.,
+        tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:(d.now*1e6) as u64,buttons:1});
+}
+#[test]
+fn early_input_keeps_handle_and_last_position_without_confirming_free_transform(){
+    let mut d=desk();
+    assert!(d.run_command(45));
+    event(&mut d,Source::Pen,Phase::Down,125.,67.);
+    for i in 0..100{event(&mut d,Source::Pen,Phase::Move,125.+i as f32*0.2,67.);}
+    assert_eq!(d.geometry.begin.as_ref().unwrap().input.len(),2);
+    event(&mut d,Source::Pen,Phase::Up,146.,71.);
+    settle(&mut d);
+    let s=d.geometry.session.as_ref().unwrap();
+    assert_eq!(s.frame.affine.shift,[21.,4.]);
+    assert!(s.drag.is_none()&&!s.move_tool);
+    assert_eq!(s.past.len(),1);
+    assert_eq!(d.editor.revision(),0);
+    assert!(d.geometry_cancel());
+}
+#[test]
+fn pinch_tracks_both_contacts_then_the_survivor_with_one_history_entry(){
+    for early in [true,false]{
+        for release_first in [false,true]{
+            let mut d=desk();d.finger_paint=false;
+            assert!(d.run_command(45));if !early{settle(&mut d);}
+            finger(&mut d,3,Phase::Down,106.,70.);
+            finger(&mut d,5,Phase::Down,156.,70.);
+            finger(&mut d,3,Phase::Move,130.,28.);
+            finger(&mut d,5,Phase::Move,130.,108.);
+            if release_first{
+                finger(&mut d,3,Phase::Up,130.,28.);
+                finger(&mut d,5,Phase::Up,135.,110.);
+            }else{
+                finger(&mut d,5,Phase::Up,130.,108.);
+                finger(&mut d,3,Phase::Up,135.,30.);
+            }
+            settle(&mut d);
+            let s=d.geometry.session.as_ref().unwrap();
+            assert_eq!(s.past.len(),1);
+            let map=s.frame.affine.matrix(s.frame.rect);
+            for (source,target) in [([106.,70.],[135.,30.]),([156.,70.],[135.,110.])]{
+                assert!(frame::len(tx::sub(map.map(source),target))<0.01,"{:?}",map.map(source));
+            }
+            assert!(s.drag.is_none());
+            d.undo();
+            assert!(!d.geometry.session.as_ref().unwrap().frame.modified());
+            assert_eq!(d.editor.revision(),0);
+        }
+    }
+}
+#[test]
+fn cancelling_second_contact_unwinds_the_whole_gesture(){
+    let mut d=desk();assert!(d.run_command(45));settle(&mut d);
+    finger(&mut d,13,Phase::Down,112.,76.);
+    finger(&mut d,15,Phase::Down,149.,76.);
+    finger(&mut d,15,Phase::Move,177.,57.);
+    finger(&mut d,99,Phase::Cancel,0.,0.);
+    assert!(d.geometry.captured());
+    finger(&mut d,15,Phase::Cancel,177.,57.);
+    let s=d.geometry.session.as_ref().unwrap();
+    assert!(s.drag.is_none()&&!s.frame.modified()&&s.past.is_empty());
+}
+#[test]
+fn measurement_rotation_expands_canvas_and_can_be_undone(){
+    let mut d=desk();let old=d.editor.doc().active_layer().pixels.clone();
+    assert!(!d.straighten_canvas(f64::NAN));
+    assert!(d.straighten_canvas(90.));settle(&mut d);
+    assert_eq!(d.editor.doc().dimensions(),[142,264],"{}",d.message);
+    assert_eq!(d.editor.doc().active_layer().pixels.pixel(111,76),INK);
+    assert!(d.editor.undo());assert!(old.same(&d.editor.doc().active_layer().pixels));
+}

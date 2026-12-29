@@ -3,6 +3,7 @@ use egui::{DragValue,Slider,ComboBox,ScrollArea};
 mod lines;
 mod rulers;
 mod preview;
+mod history;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Tab{Edit,Camera,Symmetry,Options}
@@ -15,6 +16,7 @@ pub(super) struct Dialog{
     base:Book,layout:Layout,selected_area:bool,invalid:Option<String>,error:Option<String>,
     pub(super) grid:bool,pub(super) scales:bool,tab:Tab,kind:Kind,node:usize,cam:Camera,arms:u8,
     handle:Option<Handle>,pan:Vec2,zoom:f32,fit_nodes:bool,fixed_view:Option<View>,
+    history:history::Changes,
 }
 fn choose<T:Copy+PartialEq>(ui:&mut Ui,id:&str,value:&mut T,entries:&[(T,&str)])->bool{
     let label=entries.iter().find(|(v,_)|*v==*value).map_or("",|v|v.1);
@@ -49,6 +51,7 @@ impl Dialog{
             grid:false,scales:false,tab:Tab::Edit,kind:Kind::Perspective2,node:0,cam:Camera::default(),
             arms:if let Symmetry::Radial(n)=symmetry{n}else{6},
             handle:None,pan:Vec2::ZERO,zoom:1.,fit_nodes:true,fixed_view:None,
+            history:history::Changes::limit_for(a.root.as_ref().map_or(0,|v|v.len()).saturating_mul(4).saturating_add(256*1024)),
         };
         match code{
             226=>out.add_guide(Axis::X),
@@ -73,6 +76,7 @@ impl Dialog{
         }
     }
     fn show(&mut self,ctx:&Context)->Option<bool>{
+        self.begin_history();
         let avail=ctx.screen_rect().size()-vec2(44.,48.);
         let wide=avail.x>=665.&&self.code!=229;
         let width=avail.x.min(if self.code==229{424.}else if wide{956.}else{522.}).max(200.);
@@ -85,6 +89,7 @@ impl Dialog{
                 ui.heading(self.title());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if widgets::icon(ui,Icon::X,"取消修改",false,30.).clicked(){decision=Some(false);}
+                    self.history_controls(ui,width);
                 });
             });
             ui.separator();
@@ -120,6 +125,7 @@ impl Dialog{
                 if width>394.&&self.code!=229{ui.weak("拖动预览调整位置");}
             });
         });
+        if !ctx.input(|i|i.pointer.any_down()){self.finish_change();}
         if result.should_close(){Some(false)}else{decision}
     }
 }

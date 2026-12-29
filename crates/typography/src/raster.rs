@@ -26,6 +26,8 @@ impl Viewport{
 pub struct Metrics{
     /// Local text rectangle [left,top,width,height] before the layer matrix.
     pub frame:[f32;4],
+    /// Local line segments before the layer affine, empty for curved text.
+    pub baselines:Vec<[[f32;2];2]>,
     /// Unclipped ink bounds [left,top,width,height] in document coordinates.
     pub ink:Option<[f32;4]>,
     pub rows:usize,
@@ -334,6 +336,7 @@ pub fn render(spec:&Spec,fonts:&[Face<'_>],view:Viewport,bytes:usize,ctx:&Contex
         grid.cell(cell,&book,&mut budget)?;
     }
     let metrics=Metrics{
+        baselines:layout.baselines,
         frame:layout.frame,rows:layout.rows,overflow:layout.overflow,missing:layout.missing,
         guide:layout.route.as_ref().map(Route::guide).unwrap_or_default(),
         start:layout.route.as_ref().map(|p|p.point(0.).0),

@@ -47,6 +47,7 @@ impl Placed{
 pub(crate) struct Layout{
     pub cells:Vec<Placed>,
     pub frame:[f32;4],
+    pub baselines:Vec<[[f32;2];2]>,
     pub rows:usize,
     pub overflow:bool,
     pub route:Option<Route>,
@@ -294,7 +295,9 @@ pub(crate) fn build(t:&Spec,book:&Book<'_>,budget:&mut Budget<'_>)->Result<Layou
     let slack=across-extent;
     let offset=match t.valign{VerticalAlign::Top=>0.,VerticalAlign::Center=>slack*0.5,VerticalAlign::Bottom=>slack};
     let frame=[x,0.,w,h];
-    let mut result=Layout{frame,rows:lines.len(),cells:Vec::new(),overflow:slack< -0.001,route,missing:0};
+    let straight=route.is_none()&&!t.warp.active()&&lines.len()<=4096;
+    let clip=t.clip_box&&(t.box_width>0.||t.box_height>0.);
+    let mut result=Layout{frame,rows:lines.len(),cells:Vec::new(),baselines:Vec::new(),overflow:slack< -0.001,route,missing:0};
     let mut first_line=None;
     for row in lines{
         budget.checkpoint(128)?;
@@ -303,6 +306,7 @@ pub(crate) fn build(t:&Spec,book:&Book<'_>,budget:&mut Budget<'_>)->Result<Layou
         let justified=row.cells.len()>=2&&(row.para.justify==Justify::All||row.para.justify==Justify::ExceptLast&&!row.last);
         let gap=if justified{spare.max(0.)/(row.cells.len()-1) as f32}else{0.};
         let mut at=row.indent+if justified{0.}else{anchor(row.para.align)*spare};
+        let start=at;
         let cross=row.cross;
         let d=offset+row.across;
         let (left,top)=if v{(if rtl{-d-cross}else{d},0.)}else{(x,d)};
@@ -320,6 +324,16 @@ pub(crate) fn build(t:&Spec,book:&Book<'_>,budget:&mut Budget<'_>)->Result<Layou
             }
             placed.push(place(cell,v,left,top,cross,at,span));
             at+=span;
+        }
+        // The common line baseline precedes per-character super/subscript
+        // shifts. The center of a vertical column is its alignment axis.
+        if straight&&count!=0{
+            let visible=!clip||if v{(x..=x+w).contains(&base)}else{(0.0..=h).contains(&base)};
+            let (a,b)=if clip{(start.max(0.),at.min(along))}else{(start,at)};
+            if visible&&b>a{
+                result.baselines.push(if v{[[base,top+a],[base,top+b]]}
+                    else{[[left+a,base],[left+b,base]]});
+            }
         }
         for (k,slot) in slots{
             let mark=&t.ruby[k];
