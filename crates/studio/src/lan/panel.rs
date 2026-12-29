@@ -1,77 +1,129 @@
 use super::*;
-use crate::{Request,widgets::{icon,color,stroke_diamond},dock::chrome::{glyph,label,center}};
-use egui::{Ui,Frame,Margin,Stroke,RichText,Rect,TextEdit,Sense,Color32 as C,vec2,pos2};
+use crate::{
+    Request,
+    dock::chrome::{center, glyph, label},
+    widgets::{color, icon, stroke_diamond},
+};
+use egui::{Color32 as C, Frame, Margin, Rect, RichText, Sense, Stroke, TextEdit, Ui, pos2, vec2};
 use lucide_icons::Icon;
-const RED:C=C::from_rgb(163,22,42);
+const RED: C = C::from_rgb(163, 22, 42);
 
-fn action(ui:&mut Ui,text:&str,allowed:bool,primary:bool)->bool{
-    let mut b=egui::Button::new(text).min_size(vec2(73.,32.));
+fn action(ui: &mut Ui, text: &str, allowed: bool, primary: bool) -> bool {
+    let mut b = egui::Button::new(text).min_size(vec2(73., 32.));
     if primary {
-        b=b.fill(RED);
-        if allowed{b=egui::Button::new(RichText::new(text).color(C::WHITE)).fill(RED).min_size(vec2(78.,32.));}
+        b = b.fill(RED);
+        if allowed {
+            b = egui::Button::new(RichText::new(text).color(C::WHITE))
+                .fill(RED)
+                .min_size(vec2(78., 32.));
+        }
     }
-    ui.add_enabled(allowed,b).clicked()
+    ui.add_enabled(allowed, b).clicked()
 }
-fn qr(ui:&mut Ui,code:&qrcode::QrCode){
-    let cells=code.width();
-    let unit=((164.*ui.ctx().pixels_per_point()/(cells+8) as f32).floor().max(1.))/ui.ctx().pixels_per_point();
-    let size=unit*(cells+8)as f32;
-    let (rect,_)=ui.allocate_exact_size(vec2(size,size),Sense::hover());
-    let painter=ui.painter();
-    painter.rect_filled(rect,4.,C::WHITE);
-    for y in 0..cells{
-        let mut x=0;
-        while x<cells{
-            if code[(x,y)]!=qrcode::Color::Dark{x+=1;continue;}
-            let first=x;
-            while x<cells && code[(x,y)]==qrcode::Color::Dark{x+=1;}
-            let at=rect.min+vec2((first+4)as f32,(y+4)as f32)*unit;
-            painter.rect_filled(Rect::from_min_size(at,vec2(unit*(x-first)as f32,unit)),0.,C::BLACK);
+fn qr(ui: &mut Ui, code: &qrcode::QrCode) {
+    let cells = code.width();
+    let unit = ((164. * ui.ctx().pixels_per_point() / (cells + 8) as f32)
+        .floor()
+        .max(1.))
+        / ui.ctx().pixels_per_point();
+    let size = unit * (cells + 8) as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4., C::WHITE);
+    for y in 0..cells {
+        let mut x = 0;
+        while x < cells {
+            if code[(x, y)] != qrcode::Color::Dark {
+                x += 1;
+                continue;
+            }
+            let first = x;
+            while x < cells && code[(x, y)] == qrcode::Color::Dark {
+                x += 1;
+            }
+            let at = rect.min + vec2((first + 4) as f32, (y + 4) as f32) * unit;
+            painter.rect_filled(
+                Rect::from_min_size(at, vec2(unit * (x - first) as f32, unit)),
+                0.,
+                C::BLACK,
+            );
         }
     }
 }
-fn card(ui:&Ui)->Frame{
-    let c=color(ui);
-    Frame::new().fill(c.mist).stroke(Stroke::new(1.,c.edge)).corner_radius(6.).inner_margin(13)
+fn card(ui: &Ui) -> Frame {
+    let c = color(ui);
+    Frame::new()
+        .fill(c.mist)
+        .stroke(Stroke::new(1., c.edge))
+        .corner_radius(6.)
+        .inner_margin(13)
 }
 
 impl Desk {
-    fn policy_row(&mut self,ui:&mut Ui,enabled:bool) {
-        let old=self.lan.policy;
-        ui.horizontal(|ui|{
+    fn policy_row(&mut self, ui: &mut Ui, enabled: bool) {
+        let old = self.lan.policy;
+        ui.horizontal(|ui| {
             ui.strong("工程同步");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                if action(ui,"立即同步",enabled,true){self.lan.command(Cmd::Sync);}
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if action(ui, "立即同步", enabled, true) {
+                    self.lan.command(Cmd::Sync);
+                }
             });
         });
-        ui.horizontal_wrapped(|ui|{
-            for (mode,title) in [(Mode::Once,"连接时一次"),(Mode::Manual,"手动"),(Mode::Interval,"定时同步"),(Mode::Stroke,"每笔结束"),(Mode::Live,"实时协作")]{
-                ui.selectable_value(&mut self.lan.policy.mode,mode,title);
+        ui.horizontal_wrapped(|ui| {
+            for (mode, title) in [
+                (Mode::Once, "连接时一次"),
+                (Mode::Manual, "手动"),
+                (Mode::Interval, "定时同步"),
+                (Mode::Stroke, "每笔结束"),
+                (Mode::Live, "实时协作"),
+            ] {
+                ui.selectable_value(&mut self.lan.policy.mode, mode, title);
             }
         });
-        if self.lan.policy.mode==Mode::Interval {
-            ui.horizontal(|ui|{
-                let k=if self.lan.minutes{60}else{1};
-                let mut v=self.lan.policy.seconds/k;
+        if self.lan.policy.mode == Mode::Interval {
+            ui.horizontal(|ui| {
+                let k = if self.lan.minutes { 60 } else { 1 };
+                let mut v = self.lan.policy.seconds / k;
                 ui.label("每");
-                if ui.add(egui::DragValue::new(&mut v).range(1..=86400/k)).changed(){self.lan.policy.seconds=v*k;}
-                if ui.selectable_value(&mut self.lan.minutes,false,"秒").clicked(){self.lan.policy.seconds=v;}
-                if ui.selectable_value(&mut self.lan.minutes,true,"分钟").clicked(){self.lan.policy.seconds=(v*60).min(86400);}
+                if ui
+                    .add(egui::DragValue::new(&mut v).range(1..=86400 / k))
+                    .changed()
+                {
+                    self.lan.policy.seconds = v * k;
+                }
+                if ui
+                    .selectable_value(&mut self.lan.minutes, false, "秒")
+                    .clicked()
+                {
+                    self.lan.policy.seconds = v;
+                }
+                if ui
+                    .selectable_value(&mut self.lan.minutes, true, "分钟")
+                    .clicked()
+                {
+                    self.lan.policy.seconds = (v * 60).min(86400);
+                }
                 ui.label("核对更改");
             });
         }
-        if old!=self.lan.policy && self.lan.active() && !self.lan.command(Cmd::Policy(self.lan.policy)){
-            self.lan.policy=old;
+        if old != self.lan.policy
+            && self.lan.active()
+            && !self.lan.command(Cmd::Policy(self.lan.policy))
+        {
+            self.lan.policy = old;
         }
-        ui.weak(match self.lan.policy.mode{
-            Mode::Once=>"连接时接收工程。之后可在本机独立绘画，按需立即同步。",
-            Mode::Manual=>"首次连接后，点击立即同步以交换修改。",
-            Mode::Interval=>"定时交换已提交的修改。网络中断时可在本机继续画。",
-            Mode::Stroke=>"每次抬笔后交换完整笔迹和图层修改。",
-            Mode::Live=>"实时显示其他设备的笔尖。以电脑确认的顺序合并笔迹，不同位置的修改可以共存。",
+        ui.weak(match self.lan.policy.mode {
+            Mode::Once => "连接时接收工程。之后可在本机独立绘画，按需立即同步。",
+            Mode::Manual => "首次连接后，点击立即同步以交换修改。",
+            Mode::Interval => "定时交换已提交的修改。网络中断时可在本机继续画。",
+            Mode::Stroke => "每次抬笔后交换完整笔迹和图层修改。",
+            Mode::Live => {
+                "实时显示其他设备的笔尖。以电脑确认的顺序合并笔迹，不同位置的修改可以共存。"
+            }
         });
     }
-    fn host_card(&mut self,ui:&mut Ui,started:bool){
+    fn host_card(&mut self, ui: &mut Ui, started: bool) {
         card(ui).show(ui,|ui|{
             ui.set_width(ui.available_width());
             ui.horizontal(|ui|{
@@ -130,186 +182,343 @@ impl Desk {
             }
         });
     }
-    fn join_card(&mut self,ui:&mut Ui){
-        card(ui).show(ui,|ui|{
+    fn join_card(&mut self, ui: &mut Ui) {
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.strong("连接电脑");
             ui.weak("请与电脑连接到同一局域网，在电脑的「局域网同步」中开启共享。");
-            ui.horizontal_wrapped(|ui|{
-                if self.android && action(ui,"扫描配对码",!self.lan.camera,true){
-                    self.lan.camera=true;
+            ui.horizontal_wrapped(|ui| {
+                if self.android && action(ui, "扫描配对码", !self.lan.camera, true) {
+                    self.lan.camera = true;
                     self.requests.push(Request::ScanPairing);
                 }
-                if action(ui,"粘贴配对信息",true,false){
-                    self.lan.paste=true;
+                if action(ui, "粘贴配对信息", true, false) {
+                    self.lan.paste = true;
                     self.requests.push(Request::Paste);
                 }
             });
             ui.label("电脑地址与端口");
-            ui.add(TextEdit::singleline(&mut self.lan.address).char_limit(96).desired_width(f32::INFINITY).hint_text("192.168.1.8:46321"));
+            ui.add(
+                TextEdit::singleline(&mut self.lan.address)
+                    .char_limit(96)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("192.168.1.8:46321"),
+            );
             ui.label("配对码");
-            ui.add(TextEdit::singleline(&mut *self.lan.key).password(true).char_limit(70).desired_width(f32::INFINITY).hint_text("电脑本次生成的配对码"));
-            if self.lan.address.starts_with("[fe80:"){
-                if ui.button("选择本机 IPv6 网卡").clicked(){self.lookup_routes();}
-                for &ip in self.lan.local.iter().filter(|p|matches!(p,IpAddr::V6(v) if v.is_unicast_link_local())){
-                    ui.selectable_value(&mut self.lan.ipv6,Some(ip),ip.to_string());
+            ui.add(
+                TextEdit::singleline(&mut *self.lan.key)
+                    .password(true)
+                    .char_limit(70)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("电脑本次生成的配对码"),
+            );
+            if self.lan.address.starts_with("[fe80:") {
+                if ui.button("选择本机 IPv6 网卡").clicked() {
+                    self.lookup_routes();
+                }
+                for &ip in self
+                    .lan
+                    .local
+                    .iter()
+                    .filter(|p| matches!(p,IpAddr::V6(v) if v.is_unicast_link_local()))
+                {
+                    ui.selectable_value(&mut self.lan.ipv6, Some(ip), ip.to_string());
                 }
             }
-            if action(ui,"连接并同步",!self.lan.address.is_empty()&&!self.lan.key.is_empty(),true)
-                && let Err(e)=self.start_lan(false){self.lan.hint=e;}
+            if action(
+                ui,
+                "连接并同步",
+                !self.lan.address.is_empty() && !self.lan.key.is_empty(),
+                true,
+            ) && let Err(e) = self.start_lan(false)
+            {
+                self.lan.hint = e;
+            }
             ui.weak("首次同步会新建独立工程。断开后，已保存的本机副本仍可使用。");
         });
     }
-    fn peers_panel(&mut self,ui:&mut Ui,status:&Status,host:bool){
-        let stats=status.stats;
-        let mut personal=self.lan.personal;
-        if ui.checkbox(&mut personal,"单人跨端　允许撤销从其他设备收到的更改").changed() && self.lan.command(Cmd::Personal(personal)){
-            self.lan.personal=personal;
+    fn peers_panel(&mut self, ui: &mut Ui, status: &Status, host: bool) {
+        let stats = status.stats;
+        let mut personal = self.lan.personal;
+        if ui
+            .checkbox(&mut personal, "单人跨端　允许撤销从其他设备收到的更改")
+            .changed()
+            && self.lan.command(Cmd::Personal(personal))
+        {
+            self.lan.personal = personal;
         }
-        if personal{ui.weak("仅在所有设备均由你使用时开启。新收到的一批修改会作为一次可撤销操作。");}
-        ui.horizontal_wrapped(|ui|{
-            ui.strong(format!("在线设备  {}",status.connected));
-            ui.label(format!("修订 {}    待同步 {}    撤销 {}",stats.revision,stats.pending,status.history[0]));
-            if let Some(t)=status.latency{ui.label(format!("往返 {t} ms"));}
+        if personal {
+            ui.weak("仅在所有设备均由你使用时开启。新收到的一批修改会作为一次可撤销操作。");
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("在线设备  {}", status.connected));
+            ui.label(format!(
+                "修订 {}    待同步 {}    撤销 {}",
+                stats.revision, stats.pending, status.history[0]
+            ));
+            if let Some(t) = status.latency {
+                ui.label(format!("往返 {t} ms"));
+            }
         });
-        if status.congested{ui.weak("当前网络拥堵，待确认操作保留在队列中。");}
+        if status.congested {
+            ui.weak("当前网络拥堵，待确认操作保留在队列中。");
+        }
         if host {
             for &id in &status.devices {
-                ui.horizontal(|ui|{
+                ui.horizontal(|ui| {
                     ui.label(format!("设备 {id}    已连接"));
-                    if ui.button("断开").clicked(){self.lan.command(Cmd::Kick(id));}
+                    if ui.button("断开").clicked() {
+                        self.lan.command(Cmd::Kick(id));
+                    }
                 });
             }
         }
-        if let Some(why)=&status.conflict{
-            ui.colored_label(color(ui).accent,why);
+        if let Some(why) = &status.conflict {
+            ui.colored_label(color(ui).accent, why);
             if status.local_conflict {
-                if !host && ui.button("重新合并").clicked(){self.lan.command(Cmd::Retry);}
-                if ui.button("保留本机原稿并采用电脑版本…").clicked(){self.lan.confirm_fork=true;}
-                if self.lan.confirm_fork{
+                if !host && ui.button("重新合并").clicked() {
+                    self.lan.command(Cmd::Retry);
+                }
+                if ui.button("保留本机原稿并采用电脑版本…").clicked() {
+                    self.lan.confirm_fork = true;
+                }
+                if self.lan.confirm_fork {
                     ui.label("原稿将另存为独立工程。共享画布会切回电脑已确认的内容。");
-                    ui.horizontal(|ui|{
-                        if ui.button("取消").clicked(){self.lan.confirm_fork=false;}
-                        if ui.button("保留并切换").clicked() && self.lan.command(Cmd::Fork){self.lan.confirm_fork=false;}
+                    ui.horizontal(|ui| {
+                        if ui.button("取消").clicked() {
+                            self.lan.confirm_fork = false;
+                        }
+                        if ui.button("保留并切换").clicked() && self.lan.command(Cmd::Fork) {
+                            self.lan.confirm_fork = false;
+                        }
                     });
                 }
-            }else{ui.label("请在发生冲突的设备上处理原稿。");}
+            } else {
+                ui.label("请在发生冲突的设备上处理原稿。");
+            }
         }
-        ui.horizontal_wrapped(|ui|{
-            if !status.online && !host && ui.button("立即重连").clicked(){self.lan.command(Cmd::Reconnect);}
-            if status.connected>0 && ui.button("重新对账").clicked(){self.lan.command(Cmd::Repair);}
-            if self.lan.key().is_some_and(|key|key!=self.projects.current.key)
-                && ui.button("返回共享工程").clicked(){self.choose_tab(self.lan.key().unwrap());}
-            if ui.button(if host{"停止共享…"}else{"断开连接…"}).clicked(){self.lan.stop_confirm=true;}
+        ui.horizontal_wrapped(|ui| {
+            if !status.online && !host && ui.button("立即重连").clicked() {
+                self.lan.command(Cmd::Reconnect);
+            }
+            if status.connected > 0 && ui.button("重新对账").clicked() {
+                self.lan.command(Cmd::Repair);
+            }
+            if self
+                .lan
+                .key()
+                .is_some_and(|key| key != self.projects.current.key)
+                && ui.button("返回共享工程").clicked()
+            {
+                self.choose_tab(self.lan.key().unwrap());
+            }
+            if ui
+                .button(if host {
+                    "停止共享…"
+                } else {
+                    "断开连接…"
+                })
+                .clicked()
+            {
+                self.lan.stop_confirm = true;
+            }
         });
-        if self.lan.stop_confirm{
+        if self.lan.stop_confirm {
             ui.weak("将停止同步，未上传的修改保留在本机工程。当前邀请停止共享后失效。");
-            ui.horizontal(|ui|{
-                if ui.button("继续协作").clicked(){self.lan.stop_confirm=false;self.lan.closing=None;}
-                let title=if self.lan.closing.is_some(){"断开并继续关闭"}else{"确认断开"};
-                if action(ui,title,true,true){
-                    let close=self.lan.closing.take();
+            ui.horizontal(|ui| {
+                if ui.button("继续协作").clicked() {
+                    self.lan.stop_confirm = false;
+                    self.lan.closing = None;
+                }
+                let title = if self.lan.closing.is_some() {
+                    "断开并继续关闭"
+                } else {
+                    "确认断开"
+                };
+                if action(ui, title, true, true) {
+                    let close = self.lan.closing.take();
                     self.end_sharing();
-                    self.lan.hint="已断开".into();
-                    if let Some(all)=close{self.lan.hide();self.prompt_close(all);}
+                    self.lan.hint = "已断开".into();
+                    if let Some(all) = close {
+                        self.lan.hide();
+                        self.prompt_close(all);
+                    }
                 }
             });
         }
-        ui.collapsing("同步详情",|ui|{
-            ui.label(format!("已发 {:.2} MiB    已收 {:.2} MiB    队列 {:.2} MiB",status.sent as f64/1048576.,status.received as f64/1048576.,stats.queued_bytes as f64/1048576.));
-            ui.label(format!("去重 {}    重传与对账 {}    修复 {}    冲突 {}",stats.duplicates,stats.retries,stats.repairs,stats.conflicts));
+        ui.collapsing("同步详情", |ui| {
+            ui.label(format!(
+                "已发 {:.2} MiB    已收 {:.2} MiB    队列 {:.2} MiB",
+                status.sent as f64 / 1048576.,
+                status.received as f64 / 1048576.,
+                stats.queued_bytes as f64 / 1048576.
+            ));
+            ui.label(format!(
+                "去重 {}    重传与对账 {}    修复 {}    冲突 {}",
+                stats.duplicates, stats.retries, stats.repairs, stats.conflicts
+            ));
         });
     }
-    fn assist_panel(&mut self,ui:&mut Ui,status:&Status,host:bool){
+    fn assist_panel(&mut self, ui: &mut Ui, status: &Status, host: bool) {
         ui.separator();
         ui.strong("电脑辅助计算");
-        if host{
-            let mut on=status.allowed;
-            if ui.checkbox(&mut on,"本次允许平板请求放大和滤镜").changed(){self.lan.command(Cmd::Permit(on));}
-        }else if !status.allowed{ui.weak("可在电脑上开启本次辅助计算。");}
-        else {
-            let valid=self.lan.sharing(self.projects.current.key)&&status.online&&status.stats.pending==0&&status.task.is_none()&&self.lan.product.is_none();
-            ui.horizontal_wrapped(|ui|{
+        if host {
+            let mut on = status.allowed;
+            if ui.checkbox(&mut on, "本次允许平板请求放大和滤镜").changed() {
+                self.lan.command(Cmd::Permit(on));
+            }
+        } else if !status.allowed {
+            ui.weak("可在电脑上开启本次辅助计算。");
+        } else {
+            let valid = self.lan.sharing(self.projects.current.key)
+                && status.online
+                && status.stats.pending == 0
+                && status.task.is_none()
+                && self.lan.product.is_none();
+            ui.horizontal_wrapped(|ui| {
                 for task in Task::ALL {
-                    if action(ui,task.name(),valid,false){self.lan.command(Cmd::Compute(self.editor.doc().active,task));}
+                    if action(ui, task.name(), valid, false) {
+                        self.lan
+                            .command(Cmd::Compute(self.editor.doc().active, task));
+                    }
                 }
             });
         }
         ui.weak("只处理已同步图层的原始像素。结果单独打开，绘画仍在本机进行。");
-        if let Some(task)=&status.task{
-            ui.horizontal(|ui|{ui.spinner();ui.label(task);if ui.button("取消任务").clicked(){self.lan.command(Cmd::Cancel);}});
+        if let Some(task) = &status.task {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(task);
+                if ui.button("取消任务").clicked() {
+                    self.lan.command(Cmd::Cancel);
+                }
+            });
         }
     }
-    fn lan_form(&mut self,ui:&mut Ui){
-        let connected=self.lan.session.as_ref().is_some_and(|s|s.status.connected>0);
-        self.policy_row(ui,connected);
+    fn lan_form(&mut self, ui: &mut Ui) {
+        let connected = self
+            .lan
+            .session
+            .as_ref()
+            .is_some_and(|s| s.status.connected > 0);
+        self.policy_row(ui, connected);
         ui.separator();
-        if let Some(s)=&self.lan.session{
-            let host=s.host;
-            let state=s.status.clone();
-            if host{self.host_card(ui,true);}
-            self.peers_panel(ui,&state,host);
-            if self.lan.active(){
-                self.library_section(ui,host);
-                self.assist_panel(ui,&state,host);
+        if let Some(s) = &self.lan.session {
+            let host = s.host;
+            let state = s.status.clone();
+            if host {
+                self.host_card(ui, true);
             }
-        }else{
-            if !self.android{
-                ui.horizontal(|ui|{
-                    ui.selectable_value(&mut self.lan.client,false,"共享此工程");
-                    ui.selectable_value(&mut self.lan.client,true,"连接另一台电脑");
+            self.peers_panel(ui, &state, host);
+            if self.lan.active() {
+                self.library_section(ui, host);
+                self.assist_panel(ui, &state, host);
+            }
+        } else {
+            if !self.android {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.lan.client, false, "共享此工程");
+                    ui.selectable_value(&mut self.lan.client, true, "连接另一台电脑");
                 });
             }
-            if self.android||self.lan.client{self.join_card(ui);}else{self.host_card(ui,false);}
+            if self.android || self.lan.client {
+                self.join_card(ui);
+            } else {
+                self.host_card(ui, false);
+            }
         }
-        if self.lan.product.is_some() && action(ui,"打开辅助计算结果",!self.paint.busy(),true){
-            let (label,doc)=self.lan.product.take().unwrap();
-            self.open_generated(*doc,label);
+        if self.lan.product.is_some() && action(ui, "打开辅助计算结果", !self.paint.busy(), true)
+        {
+            let (label, doc) = self.lan.product.take().unwrap();
+            self.open_generated(*doc, label);
             self.lan.hide();
         }
-        if !self.lan.hint.is_empty(){ui.weak(&self.lan.hint);}
+        if !self.lan.hint.is_empty() {
+            ui.weak(&self.lan.hint);
+        }
     }
-    pub fn lan_panel(&mut self,ctx:&egui::Context){
-        if !self.lan.open{return;}
-        let w=(ctx.screen_rect().width()-28.).clamp(218.,610.);
-        let fill=if ctx.style().visuals.dark_mode{C::from_rgb(43,43,46)}else{C::from_rgb(248,247,245)};
-        let mut close=false;
-        egui::Modal::new("lan".into()).frame(Frame::new().fill(fill).corner_radius(7.).inner_margin(Margin::ZERO)).show(ctx,|ui|{
-            let c=color(ui);
-            ui.set_width(w);
-            ui.spacing_mut().item_spacing.y=0.;
-            let (r,_)=ui.allocate_exact_size(vec2(w,58.),Sense::hover());
-            ui.painter().hline(r.left()..=r.left()+w*0.24,r.top()+1.5,Stroke::new(3.,RED));
-            stroke_diamond(ui,pos2(r.left()+31.,r.center().y),8.,c.accent,RED);
-            label(ui,r.translate(vec2(51.,0.)),"局域网同步",17.,c.text);
-            if w>330.{label(ui,r.translate(vec2(153.,0.)),"L O C A L   N E T W O R K",9.5,c.sub);}
-            let x=Rect::from_center_size(pos2(r.right()-29.,r.center().y),vec2(31.,32.));
-            close|=ui.interact(x,ui.id().with("back"),Sense::click()).clicked();
-            glyph(ui,x,Icon::X,15.,c.sub);
-            ui.painter().hline(r.x_range(),r.bottom(),Stroke::new(1.,c.edge));
-            egui::ScrollArea::vertical().id_salt("lan-scroll").max_height((ctx.screen_rect().height()-150.).max(84.)).show(ui,|ui|{
-                let margin=if w>440.{22}else{13};
-                Frame::new().inner_margin(Margin::symmetric(margin,18)).show(ui,|ui|{
-                    ui.set_width(w-2.*f32::from(margin));
-                    ui.spacing_mut().item_spacing=vec2(7.,9.);
-                    ui.spacing_mut().interact_size.y=27.;
-                    self.lan_form(ui);
-                });
+    pub fn lan_panel(&mut self, ctx: &egui::Context) {
+        if !self.lan.open {
+            return;
+        }
+        let w = (ctx.screen_rect().width() - 28.).clamp(218., 610.);
+        let fill = if ctx.style().visuals.dark_mode {
+            C::from_rgb(43, 43, 46)
+        } else {
+            C::from_rgb(248, 247, 245)
+        };
+        let mut close = false;
+        egui::Modal::new("lan".into())
+            .frame(
+                Frame::new()
+                    .fill(fill)
+                    .corner_radius(7.)
+                    .inner_margin(Margin::ZERO),
+            )
+            .show(ctx, |ui| {
+                let c = color(ui);
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.y = 0.;
+                let (r, _) = ui.allocate_exact_size(vec2(w, 58.), Sense::hover());
+                ui.painter().hline(
+                    r.left()..=r.left() + w * 0.24,
+                    r.top() + 1.5,
+                    Stroke::new(3., RED),
+                );
+                stroke_diamond(ui, pos2(r.left() + 31., r.center().y), 8., c.accent, RED);
+                label(ui, r.translate(vec2(51., 0.)), "局域网同步", 17., c.text);
+                if w > 330. {
+                    label(
+                        ui,
+                        r.translate(vec2(153., 0.)),
+                        "L O C A L   N E T W O R K",
+                        9.5,
+                        c.sub,
+                    );
+                }
+                let x = Rect::from_center_size(pos2(r.right() - 29., r.center().y), vec2(31., 32.));
+                close |= ui
+                    .interact(x, ui.id().with("back"), Sense::click())
+                    .clicked();
+                glyph(ui, x, Icon::X, 15., c.sub);
+                ui.painter()
+                    .hline(r.x_range(), r.bottom(), Stroke::new(1., c.edge));
+                egui::ScrollArea::vertical()
+                    .id_salt("lan-scroll")
+                    .max_height((ctx.screen_rect().height() - 150.).max(84.))
+                    .show(ui, |ui| {
+                        let margin = if w > 440. { 22 } else { 13 };
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(margin, 18))
+                            .show(ui, |ui| {
+                                ui.set_width(w - 2. * f32::from(margin));
+                                ui.spacing_mut().item_spacing = vec2(7., 9.);
+                                ui.spacing_mut().interact_size.y = 27.;
+                                self.lan_form(ui);
+                            });
+                    });
+                let (foot, _) = ui.allocate_exact_size(vec2(w, 60.), Sense::hover());
+                ui.painter()
+                    .hline(foot.x_range(), foot.top(), Stroke::new(1., c.edge));
+                let text = match &self.lan.session {
+                    Some(s) if s.status.connected > 0 => "已连接",
+                    Some(s) if s.host => "等待配对",
+                    Some(_) => "连接中",
+                    None => "未连接",
+                };
+                label(ui, foot.translate(vec2(22., 0.)), text, 12., c.sub);
+                let done = Rect::from_center_size(
+                    pos2(foot.right() - 64., foot.center().y),
+                    vec2(84., 34.),
+                );
+                ui.painter().rect_filled(done, 4., RED);
+                center(ui, done, "完成", 13., C::WHITE);
+                close |= ui
+                    .interact(done, ui.id().with("done"), Sense::click())
+                    .clicked();
             });
-            let (foot,_)=ui.allocate_exact_size(vec2(w,60.),Sense::hover());
-            ui.painter().hline(foot.x_range(),foot.top(),Stroke::new(1.,c.edge));
-            let text=match &self.lan.session{
-                Some(s) if s.status.connected>0=>"已连接",
-                Some(s) if s.host=>"等待配对",
-                Some(_)=>"连接中",
-                None=>"未连接",
-            };
-            label(ui,foot.translate(vec2(22.,0.)),text,12.,c.sub);
-            let done=Rect::from_center_size(pos2(foot.right()-64.,foot.center().y),vec2(84.,34.));
-            ui.painter().rect_filled(done,4.,RED);
-            center(ui,done,"完成",13.,C::WHITE);
-            close|=ui.interact(done,ui.id().with("done"),Sense::click()).clicked();
-        });
-        if close{self.lan.hide();}
+        if close {
+            self.lan.hide();
+        }
     }
 }

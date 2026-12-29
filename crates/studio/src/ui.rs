@@ -174,17 +174,28 @@ impl Desk {
         });
     }
     fn actions(&mut self, ui: &mut Ui, w: f32) {
-        let key=self.projects.current.key;
-        ui.add_enabled_ui(self.lan.history(key,false).unwrap_or_else(||self.editor.can_undo()) || self.editor.drawing(), |ui| {
-            if icon(ui, Icon::Undo2, "撤销  Ctrl+Z", false, w).clicked() {
-                self.undo();
-            }
-        });
-        ui.add_enabled_ui(self.lan.history(key,true).unwrap_or_else(||self.editor.can_redo()), |ui| {
-            if icon(ui, Icon::Redo2, "重做  Ctrl+Shift+Z", false, w).clicked() {
-                self.redo();
-            }
-        });
+        let key = self.projects.current.key;
+        ui.add_enabled_ui(
+            self.lan
+                .history(key, false)
+                .unwrap_or_else(|| self.editor.can_undo())
+                || self.editor.drawing(),
+            |ui| {
+                if icon(ui, Icon::Undo2, "撤销  Ctrl+Z", false, w).clicked() {
+                    self.undo();
+                }
+            },
+        );
+        ui.add_enabled_ui(
+            self.lan
+                .history(key, true)
+                .unwrap_or_else(|| self.editor.can_redo()),
+            |ui| {
+                if icon(ui, Icon::Redo2, "重做  Ctrl+Shift+Z", false, w).clicked() {
+                    self.redo();
+                }
+            },
+        );
     }
     fn header(&mut self, ui: &mut Ui, small: bool) {
         ui.horizontal_centered(|ui| {
@@ -239,7 +250,17 @@ impl Desk {
                 if icon(ui, Icon::Layers, "显示或收起图层", self.panel, 32.).clicked() {
                     self.panel = !self.panel;
                 }
-                if !small && ui.available_width()>470. && icon(ui,Icon::MonitorSmartphone,"局域网同步",self.lan.active(),32.).clicked(){
+                if !small
+                    && ui.available_width() > 470.
+                    && icon(
+                        ui,
+                        Icon::MonitorSmartphone,
+                        "局域网同步",
+                        self.lan.active(),
+                        32.,
+                    )
+                    .clicked()
+                {
                     self.network_window();
                 }
                 if small {

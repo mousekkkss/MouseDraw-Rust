@@ -1,179 +1,273 @@
 use super::*;
 impl Worker {
-    fn retry(&mut self){
-        if self.state.host() || !self.links.is_empty(){return;}
-        self.failures=self.failures.saturating_add(1);
-        self.retry_at=Some(Instant::now()+Duration::from_millis(500<<self.failures.min(6)));
-    }
-    fn detach(&mut self,link:Link){
-        if let Some(device)=link.device {
-            if let State::Host(h)=&mut self.state {h.disconnect(device);}
-            self.files.disconnected(link.id,device);
-            if !self.state.host(){self.library(files::Update::Offline);}
-            let _=self.io.send.try_send(Reply::Point(device,None));
+    fn retry(&mut self) {
+        if self.state.host() || !self.links.is_empty() {
+            return;
         }
-        self.aid.gone(link.id,None);
-        if !self.state.host(){self.aid.allowed=false;}
-        self.report=true;
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = Some(Instant::now() + Duration::from_millis(500 << self.failures.min(6)));
+    }
+    fn detach(&mut self, link: Link) {
+        if let Some(device) = link.device {
+            if let State::Host(h) = &mut self.state {
+                h.disconnect(device);
+            }
+            self.files.disconnected(link.id, device);
+            if !self.state.host() {
+                self.library(files::Update::Offline);
+            }
+            let _ = self.io.send.try_send(Reply::Point(device, None));
+        }
+        self.aid.gone(link.id, None);
+        if !self.state.host() {
+            self.aid.allowed = false;
+        }
+        self.report = true;
         self.retry();
     }
-    pub(super) fn event(&mut self,event:Event){
-        match event{
-            Event::Connected{peer}=>{
-                let mut link=Link::new(peer,self.policy,self.budget);
-                if let State::Guest(r)=&mut self.state{
-                    self.retry_at=None;
-                    if let Err(e)=link.send(&r.connect(),self.budget).and_then(|_|link.signal(Note::Policy(self.policy))){
+    pub(super) fn event(&mut self, event: Event) {
+        match event {
+            Event::Connected { peer } => {
+                let mut link = Link::new(peer, self.policy, self.budget);
+                if let State::Guest(r) = &mut self.state {
+                    self.retry_at = None;
+                    if let Err(e) = link
+                        .send(&r.connect(), self.budget)
+                        .and_then(|_| link.signal(Note::Policy(self.policy)))
+                    {
                         self.endpoint.disconnect(peer);
                         self.hint(e);
                         self.retry();
                         return;
                     }
                 }
-                self.links.insert(peer,link);
-                self.report=true;
+                self.links.insert(peer, link);
+                self.report = true;
             }
-            Event::Message{peer,bytes}=>{
-                let Some(mut link)=self.links.remove(&peer) else {return;};
-                self.received+=bytes.len() as u64;
-                match self.packet(&mut link,&bytes){
-                    Ok(())=>{self.links.insert(peer,link);}
-                    Err(why)=>{
+            Event::Message { peer, bytes } => {
+                let Some(mut link) = self.links.remove(&peer) else {
+                    return;
+                };
+                self.received += bytes.len() as u64;
+                match self.packet(&mut link, &bytes) {
+                    Ok(()) => {
+                        self.links.insert(peer, link);
+                    }
+                    Err(why) => {
                         self.endpoint.disconnect(peer);
                         self.hint(why);
                         self.detach(link);
                     }
                 }
             }
-            Event::Disconnected{peer,reason}=>{
-                if let Some(link)=self.links.remove(&peer){
+            Event::Disconnected { peer, reason } => {
+                if let Some(link) = self.links.remove(&peer) {
                     self.detach(link);
-                    if !self.state.host(){self.hint(reason);}
+                    if !self.state.host() {
+                        self.hint(reason);
+                    }
                 }
             }
-            Event::Failed(why)=>{
+            Event::Failed(why) => {
                 self.hint(why);
                 self.retry();
             }
         }
     }
-    fn packet(&mut self,l:&mut Link,bytes:&[u8])->Result<()>{
-        let Some((&tag,data))=bytes.split_first() else{return Err(PROTOCOL.into());};
-        if tag==DATA {
-            if let Some(msg)=l.decoder.push(data)? {self.message(l,msg)?;}
+    fn packet(&mut self, l: &mut Link, bytes: &[u8]) -> Result<()> {
+        let Some((&tag, data)) = bytes.split_first() else {
+            return Err(PROTOCOL.into());
+        };
+        if tag == DATA {
+            if let Some(msg) = l.decoder.push(data)? {
+                self.message(l, msg)?;
+            }
             return Ok(());
         }
-        let device=l.device.ok_or(PROTOCOL)?;
+        let device = l.device.ok_or(PROTOCOL)?;
         match tag {
-            FILES=>self.files.from_peer(l.id,device,data),
-            SIGNAL=>self.note(l,device,Note::decode(data)?),
-            IMAGE if !self.state.host()=>self.aid.receive(data,&self.pool,self.budget),
-            _=>Err(PROTOCOL.into()),
+            FILES => self.files.from_peer(l.id, device, data),
+            SIGNAL => self.note(l, device, Note::decode(data)?),
+            IMAGE if !self.state.host() => self.aid.receive(data, &self.pool, self.budget),
+            _ => Err(PROTOCOL.into()),
         }
     }
-    fn message(&mut self,l:&mut Link,msg:Message)->Result<()>{
-        let device=msg.device();
-        let first=l.device.is_none();
-        if l.device.is_some_and(|id|id!=device) || device==self.id || device==0 {
+    fn message(&mut self, l: &mut Link, msg: Message) -> Result<()> {
+        let device = msg.device();
+        let first = l.device.is_none();
+        if l.device.is_some_and(|id| id != device) || device == self.id || device == 0 {
             return Err(PROTOCOL.into());
         }
-        if first && self.links.values().any(|other|other.device==Some(device)){
+        if first
+            && self
+                .links
+                .values()
+                .any(|other| other.device == Some(device))
+        {
             return Err("该设备已有连接，请先退出之前的协作连接".into());
         }
-        let before=self.state.stats().generation;
-        let personal=if self.personal {self.state.doc().cloned()} else {None};
-        let payload=!msg.is_control();
-        let hello=msg.is_handshake();
-        match &mut self.state{
-            State::Host(h)=>{
-                if first && !hello {return Err(PROTOCOL.into());}
-                h.receive(device,msg)?;
-                if hello || payload {l.forced=true;l.through=Some(h.revision());}
-                if !hello && let Some(target)=l.through
-                    && h.acknowledged(device).is_some_and(|a|a>=target){
-                    l.through=None;
+        let before = self.state.stats().generation;
+        let personal = if self.personal {
+            self.state.doc().cloned()
+        } else {
+            None
+        };
+        let payload = !msg.is_control();
+        let hello = msg.is_handshake();
+        match &mut self.state {
+            State::Host(h) => {
+                if first && !hello {
+                    return Err(PROTOCOL.into());
+                }
+                h.receive(device, msg)?;
+                if hello || payload {
+                    l.forced = true;
+                    l.through = Some(h.revision());
+                }
+                if !hello
+                    && let Some(target) = l.through
+                    && h.acknowledged(device).is_some_and(|a| a >= target)
+                {
+                    l.through = None;
                 }
             }
-            State::Guest(r)=>{
+            State::Guest(r) => {
                 r.receive(msg)?;
-                if !r.ready(){return Ok(());}
-                if first && !l.policy.continuous(){l.forced=false;}
+                if !r.ready() {
+                    return Ok(());
+                }
+                if first && !l.policy.continuous() {
+                    l.forced = false;
+                }
             }
         }
-        l.device=Some(device);
-        l.last=Instant::now();
-        if first {self.failures=0;self.report=true;self.hint("已连接，正在核对工程");}
-        if self.state.stats().generation!=before {
-            if let (Some(previous),Some(now))=(personal,self.state.doc())
-                && let Err(e)=self.history.record(&previous,now,self.budget) {self.hint(e);}
+        l.device = Some(device);
+        l.last = Instant::now();
+        if first {
+            self.failures = 0;
+            self.report = true;
+            self.hint("已连接，正在核对工程");
+        }
+        if self.state.stats().generation != before {
+            if let (Some(previous), Some(now)) = (personal, self.state.doc())
+                && let Err(e) = self.history.record(&previous, now, self.budget)
+            {
+                self.hint(e);
+            }
             self.publish();
         }
         Ok(())
     }
-    fn note(&mut self,l:&mut Link,device:u64,note:Note)->Result<()>{
+    fn note(&mut self, l: &mut Link, device: u64, note: Note) -> Result<()> {
         match note {
-            Note::Policy(policy)=>{
+            Note::Policy(policy) => {
                 l.change(policy);
-                if !self.state.host(){
-                    self.policy=l.policy;
-                    let _=self.io.send.try_send(Reply::Policy(l.policy));
+                if !self.state.host() {
+                    self.policy = l.policy;
+                    let _ = self.io.send.try_send(Reply::Policy(l.policy));
                 }
             }
-            Note::Pulse=>{l.forced=true;}
-            Note::Assist(allow) if !self.state.host()=>{self.aid.allowed=allow;self.report=true;}
-            Note::Folder(allow) if !self.state.host()=>{
+            Note::Pulse => {
+                l.forced = true;
+            }
+            Note::Assist(allow) if !self.state.host() => {
+                self.aid.allowed = allow;
+                self.report = true;
+            }
+            Note::Folder(allow) if !self.state.host() => {
                 self.files.shared(allow);
                 self.library(files::Update::Grant(allow));
             }
-            Note::Point(mut id,pt)=>{
-                if l.policy.mode!=Mode::Live {return Ok(());}
-                if self.state.host(){
-                    id=device;
-                    for link in self.links.values_mut().filter(|c|c.device.is_some()&&c.policy.mode==Mode::Live){
-                        let _=link.signal(Note::Point(id,pt));
+            Note::Point(mut id, pt) => {
+                if l.policy.mode != Mode::Live {
+                    return Ok(());
+                }
+                if self.state.host() {
+                    id = device;
+                    for link in self
+                        .links
+                        .values_mut()
+                        .filter(|c| c.device.is_some() && c.policy.mode == Mode::Live)
+                    {
+                        let _ = link.signal(Note::Point(id, pt));
                     }
                 }
-                if id!=self.id {
-                    let _=self.io.send.try_send(Reply::Point(id,pt));
+                if id != self.id {
+                    let _ = self.io.send.try_send(Reply::Point(id, pt));
                     self.io.wake.notify();
                 }
             }
-            Note::Ping(seq)=>l.signal(Note::Pong(seq))?,
-            Note::Pong(seq)=>l.pong(seq),
-            Note::Compute{nonce,revision,layer,task,limit} if self.state.host()=>{
-                let rt=Runtime{doc:self.state.doc().ok_or(PROTOCOL)?,stats:self.state.stats(),budget:self.budget,pool:&self.pool};
-                self.aid.accept(l,rt,Input{nonce,revision,layer,task,limit})?;
+            Note::Ping(seq) => l.signal(Note::Pong(seq))?,
+            Note::Pong(seq) => l.pong(seq),
+            Note::Compute {
+                nonce,
+                revision,
+                layer,
+                task,
+                limit,
+            } if self.state.host() => {
+                let rt = Runtime {
+                    doc: self.state.doc().ok_or(PROTOCOL)?,
+                    stats: self.state.stats(),
+                    budget: self.budget,
+                    pool: &self.pool,
+                };
+                self.aid.accept(
+                    l,
+                    rt,
+                    Input {
+                        nonce,
+                        revision,
+                        layer,
+                        task,
+                        limit,
+                    },
+                )?;
             }
-            Note::Reject(id) if !self.state.host()=>{
-                if self.aid.failed(id){self.hint("电脑未接受任务，请检查辅助权限、同步修订和可用内存");}
+            Note::Reject(id) if !self.state.host() => {
+                if self.aid.failed(id) {
+                    self.hint("电脑未接受任务，请检查辅助权限、同步修订和可用内存");
+                }
             }
-            Note::Cancel(id) if self.state.host()=>self.aid.gone(l.id,Some(id)),
-            _=>return Err(PROTOCOL.into()),
+            Note::Cancel(id) if self.state.host() => self.aid.gone(l.id, Some(id)),
+            _ => return Err(PROTOCOL.into()),
         }
         Ok(())
     }
-    pub(super) fn pump(&mut self){
-        let now=Instant::now();
-        if self.retry_at.is_some_and(|t|t<=now){
-            self.retry_at=None;
-            if self.endpoint.reconnect().is_err(){self.retry();}
+    pub(super) fn pump(&mut self) {
+        let now = Instant::now();
+        if self.retry_at.is_some_and(|t| t <= now) {
+            self.retry_at = None;
+            if self.endpoint.reconnect().is_err() {
+                self.retry();
+            }
         }
-        self.ping=self.ping.wrapping_add(1);
-        let mut failed=Vec::new();
-        let mut reserved=self.links.values().map(|l|l.bytes).sum::<usize>();
-        for (&peer,l) in self.links.iter_mut(){
-            let before=l.bytes;
+        self.ping = self.ping.wrapping_add(1);
+        let mut failed = Vec::new();
+        let mut reserved = self.links.values().map(|l| l.bytes).sum::<usize>();
+        for (&peer, l) in self.links.iter_mut() {
+            let before = l.bytes;
             // Keep at most one large snapshot in the application outbox.
             // Small control messages for other tablets remain independent.
-            let room=reserved<self.budget/4;
-            match Self::pump_link(&mut self.state,l,now,self.ping,&self.endpoint,self.budget,self.aid.allowed,self.files.enabled,room){
-                Ok(count)=>self.sent+=count,
-                Err(e)=>failed.push((peer,e)),
+            let room = reserved < self.budget / 4;
+            match Self::pump_link(
+                &mut self.state,
+                l,
+                now,
+                self.ping,
+                &self.endpoint,
+                self.budget,
+                self.aid.allowed,
+                self.files.enabled,
+                room,
+            ) {
+                Ok(count) => self.sent += count,
+                Err(e) => failed.push((peer, e)),
             }
-            reserved=reserved.saturating_sub(before)+l.bytes;
+            reserved = reserved.saturating_sub(before) + l.bytes;
         }
-        for (peer,reason) in failed {
-            if let Some(link)=self.links.remove(&peer){
+        for (peer, reason) in failed {
+            if let Some(link) = self.links.remove(&peer) {
                 self.endpoint.disconnect(peer);
                 self.detach(link);
                 self.hint(reason);
@@ -181,45 +275,74 @@ impl Worker {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn pump_link(state:&mut State,l:&mut Link,now:Instant,ping:u64,endpoint:&Endpoint,budget:usize,allow:bool,files:bool,room:bool)->Result<u64>{
-        let mut sent=l.flush(endpoint)?;
-        if l.bytes>0 {return Ok(sent);}
-        let Some(device)=l.device else {l.heartbeat(now,ping)?;return Ok(sent);};
-        let ready=l.activate(now) || l.through.is_some();
-        let mut outgoing=match state {
-            State::Host(h)=>{
+    fn pump_link(
+        state: &mut State,
+        l: &mut Link,
+        now: Instant,
+        ping: u64,
+        endpoint: &Endpoint,
+        budget: usize,
+        allow: bool,
+        files: bool,
+        room: bool,
+    ) -> Result<u64> {
+        let mut sent = l.flush(endpoint)?;
+        if l.bytes > 0 {
+            return Ok(sent);
+        }
+        let Some(device) = l.device else {
+            l.heartbeat(now, ping)?;
+            return Ok(sent);
+        };
+        let ready = l.activate(now) || l.through.is_some();
+        let mut outgoing = match state {
+            State::Host(h) => {
                 if ready && room {
                     if l.forced {
-                        l.through=Some(h.revision());
-                        l.forced=false;
+                        l.through = Some(h.revision());
+                        l.forced = false;
                     }
-                    let packets=h.drain(device);
-                    if h.acknowledged(device)==Some(h.revision()) {l.through=None;}
+                    let packets = h.drain(device);
+                    if h.acknowledged(device) == Some(h.revision()) {
+                        l.through = None;
+                    }
                     packets
-                }else{h.drain_control(device)}
+                } else {
+                    h.drain_control(device)
+                }
             }
-            State::Guest(r)=>{
-                let send=ready && room;
-                let mut packets=if send {r.drain()}else{r.drain_control()};
-                if send && r.pending()==0 {l.forced=false;}
-                let timeout=if r.pending()>0 {4}else{15};
-                if send && packets.is_empty() && r.conflict().is_none()
-                    && now.saturating_duration_since(l.last_reconcile)>Duration::from_secs(timeout)
-                    && now.saturating_duration_since(l.last)>Duration::from_secs(timeout){
+            State::Guest(r) => {
+                let send = ready && room;
+                let mut packets = if send { r.drain() } else { r.drain_control() };
+                if send && r.pending() == 0 {
+                    l.forced = false;
+                }
+                let timeout = if r.pending() > 0 { 4 } else { 15 };
+                if send
+                    && packets.is_empty()
+                    && r.conflict().is_none()
+                    && now.saturating_duration_since(l.last_reconcile)
+                        > Duration::from_secs(timeout)
+                    && now.saturating_duration_since(l.last) > Duration::from_secs(timeout)
+                {
                     packets.push(r.resend());
-                    l.last_reconcile=now;
+                    l.last_reconcile = now;
                 }
                 packets
             }
         };
-        for m in outgoing.drain(..){l.send(&m,budget)?;}
+        for m in outgoing.drain(..) {
+            l.send(&m, budget)?;
+        }
         if !l.announced && state.host() && room {
             l.signal(Note::Assist(allow))?;
             l.signal(Note::Folder(files))?;
-            l.announced=true;
+            l.announced = true;
         }
-        if l.announced || !state.host(){l.heartbeat(now,ping)?;}
-        sent+=l.flush(endpoint)?;
+        if l.announced || !state.host() {
+            l.heartbeat(now, ping)?;
+        }
+        sent += l.flush(endpoint)?;
         Ok(sent)
     }
 }

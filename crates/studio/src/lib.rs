@@ -36,7 +36,7 @@ pub struct App {
     start: Instant,
 }
 impl App {
-    pub fn set_waker(&mut self,wake:std::sync::Arc<dyn Fn()+Send+Sync+'static>){
+    pub fn set_waker(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync + 'static>) {
         self.desk.wake.bind(wake);
     }
     pub fn new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self {
@@ -141,7 +141,7 @@ impl App {
         frame.present();
         self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);
         self.desk.timing.present(start, self.desk.editor.drawing());
-        Ok(next.map(|d|d.saturating_sub(acquired.elapsed())))
+        Ok(next.map(|d| d.saturating_sub(acquired.elapsed())))
     }
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.desk.requests)

@@ -60,6 +60,7 @@ enum Work {
 }
 #[derive(Default)]
 struct Return {
+    answered:bool,
     peer: Option<Peer>,
     message: Option<Vec<u8>>,
     updates: Vec<Update>,
@@ -90,9 +91,7 @@ impl Disk {
     }
     fn next(&mut self, out: &mut Return, ctx: &Context) -> Result<()> {
         let id = self.id();
-        if let Some(request) = self.client.next(id, ctx)? {
-            out.message = Some(request.encode()?);
-        }
+        let message=self.client.next(id,ctx).and_then(|q|q.map(|r|r.encode()).transpose());
         let uploaded = self.client.take_uploaded();
         let progress = self.client.progress();
         let paths = self.client.take_completed();
@@ -101,16 +100,30 @@ impl Disk {
             out.updates
                 .push(Update::Answer(Box::new(ex::Reply::Entry(last.clone()))));
         }
+        match message {
+            Ok(data)=>out.message=data,
+            Err(e)=>{
+                self.client.cancel();
+                out.updates.push(Update::Error(e));
+            }
+        }
         Ok(())
     }
     fn incoming(&mut self, bytes: Vec<u8>, out: &mut Return, ctx: &Context) -> Result<()> {
         let resp = Response::decode(&bytes)?;
         if self.pending.as_ref().is_some_and(|p| p.id == resp.id) {
             self.pending = None;
-            out.updates.push(Update::Answer(Box::new(resp.result?)));
+            out.answered=true;
+            out.updates.push(match resp.result{
+                Ok(data)=>Update::Answer(Box::new(data)),
+                Err(e)=>Update::Error(e),
+            });
         } else if self.client.waiting() == Some(resp.id) {
-            self.client.accept(resp, ctx)?;
-            self.next(out, ctx)?;
+            out.answered=true;
+            match self.client.accept(resp,ctx){
+                Ok(())=>self.next(out,ctx)?,
+                Err(e)=>out.updates.push(Update::Error(e)),
+            }
         }
         Ok(())
     }
@@ -232,10 +245,6 @@ impl Hub {
         if bytes.len() > ex::MAX_FRAME || self.tasks.len() >= 16 {
             return Err(PROTOCOL.into());
         }
-        if !self.host {
-            self.timeout = None;
-            self.retries = 0;
-        }
         if self.enabled {
             self.tasks
                 .push_back(Work::From(peer, device, bytes.to_vec()));
@@ -293,6 +302,10 @@ impl Hub {
         {
             self.active = None;
             let out = res?;
+            if out.answered {
+                self.timeout=None;
+                self.retries=0;
+            }
             if let Some(allow) = out.grant {
                 self.enabled = allow;
                 for link in links.values_mut().filter(|l| l.device.is_some()) {
@@ -377,6 +390,20 @@ mod tests {
     use crate::lan::tests::{connected_at, poll};
     use mousedraw_canvas::{Depth, Document};
     use std::fs;
+
+    #[test]
+    fn an_old_receipt_does_not_stop_a_new_retry_timer(){
+        let mut disk=Disk{service:Share::default(),client:Client::new(PathBuf::new()),serial:1,pending:None};
+        let ctx=Context::standalone();
+        let mut out=Return::default();
+        disk.request(Action::TrashList{after:None},&mut out).unwrap();
+        for id in [1,2]{
+            let mut answer=Return::default();
+            disk.incoming(Response{id,result:Err("denied".into())}.encode().unwrap(),&mut answer,&ctx).unwrap();
+            assert_eq!(answer.answered,id==2);
+            assert_eq!(disk.pending.is_none(),id==2);
+        }
+    }
 
     #[test]
     fn file_access_is_separate_from_collaboration_and_roundtrips_only_authorized_projects() {

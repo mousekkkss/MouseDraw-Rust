@@ -193,14 +193,29 @@ impl Projects {
     }
 }
 impl Desk {
-    pub(crate) fn open_generated(&mut self,doc:Document,title:String) {
-        self.install_project(Opened{doc,title,origin:None,base:None,warnings:vec![]});
+    pub(crate) fn open_generated(&mut self, doc: Document, title: String) {
+        self.install_project(Opened {
+            doc,
+            title,
+            origin: None,
+            base: None,
+            warnings: vec![],
+        });
     }
-    pub(crate) fn project_editor(&mut self,key:u64)->Option<&mut Editor>{
-        if self.projects.current.key==key{return Some(&mut self.editor);}
-        self.projects.tabs.iter_mut().find(|t|t.file.key==key)?.body.editor_mut()
+    pub(crate) fn project_editor(&mut self, key: u64) -> Option<&mut Editor> {
+        if self.projects.current.key == key {
+            return Some(&mut self.editor);
+        }
+        self.projects
+            .tabs
+            .iter_mut()
+            .find(|t| t.file.key == key)?
+            .body
+            .editor_mut()
     }
-    pub(crate) fn keep_current(&mut self){self.projects.blank=false;}
+    pub(crate) fn keep_current(&mut self) {
+        self.projects.blank = false;
+    }
     pub fn new_project_dialog(&mut self) {
         self.projects.new_dialog = Some(panel::New::default());
     }
@@ -275,7 +290,10 @@ impl Desk {
     }
     pub fn prompt_close(&mut self, all: bool) {
         self.finish_ink();
-        if self.lan.confirm_before_close(self.projects.current.key,all){
+        if self
+            .lan
+            .confirm_before_close(self.projects.current.key, all)
+        {
             self.submit_lan();
             self.context.request_repaint();
             return;
@@ -360,17 +378,18 @@ impl Desk {
         {
             ctx.request_repaint_after(Duration::from_millis(32));
         } else if self.data.is_absolute() && p.any_dirty(&self.editor) {
-            let dt = std::iter::once((&p.current,self.editor.unsaved()))
-                .chain(p.tabs.iter().map(|t|(&t.file,t.dirty())))
-                .filter(|(_,dirty)| *dirty)
-                .map(|(f,_)|f.io.next_wake(self.now,p.delay_ms)).fold(2_f64,f64::min);
+            let dt = std::iter::once((&p.current, self.editor.unsaved()))
+                .chain(p.tabs.iter().map(|t| (&t.file, t.dirty())))
+                .filter(|(_, dirty)| *dirty)
+                .map(|(f, _)| f.io.next_wake(self.now, p.delay_ms))
+                .fold(2_f64, f64::min);
             ctx.request_repaint_after(Duration::from_secs_f64(dt.clamp(0.025, 2.)));
         } else if p.dormant_after > 0 && p.tabs.iter().any(Tab::resident) {
             ctx.request_repaint_after(Duration::from_secs((p.dormant_after as u64).clamp(1, 30)));
         }
     }
     fn reset_for_project(&mut self) {
-        self.paint.sharing=self.lan.sharing(self.projects.current.key);
+        self.paint.sharing = self.lan.sharing(self.projects.current.key);
         self.input = Default::default();
         self.projection = Default::default();
         self.dock.release_textures();

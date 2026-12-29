@@ -73,7 +73,10 @@ impl Desk {
             self.input.space = false;
         }
         if self.lan.open {
-            if *pressed && *key==Key::Escape{self.lan.hide();return true;}
+            if *pressed && *key == Key::Escape {
+                self.lan.hide();
+                return true;
+            }
             return false;
         }
         if *pressed && *key == Key::Escape && (self.projects.new_dialog.is_some() || self.close) {
@@ -84,7 +87,7 @@ impl Desk {
         if self.context.wants_keyboard_input() || !*pressed || self.projects.modal() || self.close {
             return false;
         }
-        if *key==Key::Escape && self.catalogue.studio && !self.catalogue.pen_open{
+        if *key == Key::Escape && self.catalogue.studio && !self.catalogue.pen_open {
             return false;
         }
         if *key == Key::Escape {
