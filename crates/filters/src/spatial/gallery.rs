@@ -5,14 +5,14 @@ use super::field::Field;
 use crate::{Gallery,Mode,Fidelity,NoiseType};
 use std::sync::OnceLock;
 type FloatPixel=[f32;4];
-pub(super) fn decode()->&'static [f32]{
+pub(crate) fn decode()->&'static [f32]{
     static TABLE:OnceLock<Vec<f32>>=OnceLock::new();
     TABLE.get_or_init(||(0..65536).map(|i|{
         let x=i as f64/MAX;
         if x<=0.04045{(x/12.92) as f32}else{((x+0.055)/1.055).powf(2.4) as f32}
     }).collect())
 }
-pub(super) fn encode(x:f64)->f64{
+pub(crate) fn encode(x:f64)->f64{
     if x<0.0031308{12.92*x}else{1.055*x.powf(1./2.4)-0.055}
 }
 struct Level{

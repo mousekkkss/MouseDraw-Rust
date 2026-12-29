@@ -43,7 +43,9 @@ for extension, version in (("psd", 1), ("psb", 2)):
             planes[int(record.id)] = unpack(">2048H", channel.get_data(64, 32, 16, version))
     assert planes[-2][0] == 0 and planes[-2][10 * 64 + 10] == 40003
     assert planes[-3][0] == 40003 and planes[-3][10 * 64 + 10] == 40003
-    assert label.kind == "type" and label.text == "Test 文"
+    assert label.kind == "type" and label.text == "Test 文", (
+        extension, label.kind, getattr(label, "text", None), list(label.tagged_blocks.keys())
+    )
     assert label.transform[4] == 6.5
     runs = label.engine_dict["StyleRun"]
     assert [int(x) for x in runs["RunLengthArray"]] == [4, 3]

@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+moxcms = "0.8"
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-tone = { path = "../tone" }
 mousedraw-workset = { path = "../workset" }

@@ -123,3 +123,24 @@ fn matting_opens_on_the_original_pixels_even_while_editing_mask(){
         assert!(d.editor.doc().edit_mask)
     }
 }
+#[test]
+fn develop_is_an_editable_step_with_reopen_and_cancel(){
+    let mut d=desk();
+    let rev=d.editor.revision();
+    let mut s=Session::development(&d).unwrap();
+    assert_eq!(s.output,Output::Stack);
+    let mut model=fx::Develop::default();model.light.shadows=32.;
+    s.step.op=Op::Develop(model.into());
+    let (j,k)=s.job(d.editor.doc()).unwrap();
+    assert_eq!(k,0);
+    let ctx=mousedraw_workset::Context::standalone();
+    let result=fx::render(d.editor.doc(),&j,64<<20,&ctx).unwrap();
+    d.editor.edit("显影",|doc|result.apply(doc)).unwrap();
+    assert!(d.editor.revision()>rev);
+    assert!(d.filter_command(287));
+    let s=d.filters.panel.as_ref().unwrap();
+    assert_eq!(s.edit,Some(0));
+    assert!(matches!(&s.step.op,Op::Develop(v) if v.light.shadows==32.));
+    assert_eq!(s.job(d.editor.doc()).unwrap().0.steps.len(),1);
+    let current=d.editor.revision();assert!(d.cancel_filter());assert_eq!(d.editor.revision(),current)
+}

@@ -496,3 +496,26 @@ fn invalid_development_strokes_and_curves_are_rejected_before_render(){
     d.masks[0].parts[0].strokes.push(LocalStroke{points:vec![[0.1,0.1,f64::NAN]].into(),..Default::default()});
     assert!(d.validate().is_err())
 }
+#[test]
+fn refreshing_locked_object_copies_is_atomic_and_keeps_the_active_layer(){
+    let mut d=doc();
+    let j=Job::single(&d,filter(11),Output::Stack,false).unwrap();
+    execute(&mut d,&j);
+    let id=d.active;
+    d.active_mut().visible=false;
+    d.active_mut().lock_pixels=true;
+    d.active_mut().metadata.insert(effect::SMART.into(),"{}".into());
+    let old=d.active_layer().pixels.clone();let source=d.planes[&effect::source_key(id)].clone();
+    let other=d.next_id();d.layers.push(Layer::empty(other,"编辑层"));d.active=other;
+    let mut next=Tiles::default();
+    next.row_mut(1,1,259)[0]=[199,3987,371,65535];
+    let ctx=Context::standalone();
+    assert!(replace_base(&mut d,id,next.clone(),1,&ctx).is_err());
+    assert!(d.planes[&effect::source_key(id)].same(&source)&&d.layer(id).unwrap().pixels.same(&old));
+    replace_base(&mut d,id,next.clone(),BUDGET,&ctx).unwrap();
+    let layer=d.layer(id).unwrap();
+    assert!(layer.lock_pixels&&!layer.visible&&effect::smart(layer));
+    assert_eq!(layer.pixels.pixel(1,1),[65336,61548,65164,65535]);
+    assert!(d.planes[&effect::source_key(id)].same(&next));
+    assert_eq!(d.active,other);
+}

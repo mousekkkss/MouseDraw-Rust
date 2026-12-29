@@ -205,8 +205,14 @@ fn record<R:Read+Seek>(r:&mut Input<R>,head:Header,b:&mut Budget<'_>)->Res<Recor
             count+=1;
             if count>1024{return Err(BAD.into());}
             let (k,n)=r.tag(head.long())?;
-            let pad=if matches!(&k,b"Txt2"|b"cinf"|b"extn"|b"CAI "|b"OCIO"){4}else{2};
+            let pad=if matches!(&k,b"Txt2"|b"cinf"|b"extn"|b"CAI "|b"OCIO"){4}else{1};
             r.section(n,pad,|r|rec.tag(r,k,b))?;
+            // Older writers may put a zero after an odd-sized payload
+            // without counting it in the length. A signature starts with 8.
+            if n%2!=0&&pad==1&&r.remaining()>0{
+                let at=r.pos;
+                if r.u8()?!=0{r.goto(at)?;}
+            }
         }
         Ok(())
     })?;

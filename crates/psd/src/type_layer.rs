@@ -141,6 +141,7 @@ pub(super) fn encode(l:&Layer,index:i32,free:usize)->Option<Vec<u8>>{
     // Common readers disagree on the scalar type of the trailing rectangle.
     // BoxBounds above holds exact dimensions. An empty rectangle is valid in both.
     data.extend_from_slice(&[0;16]);
+    if data.len()%2!=0{data.push(0);}
     (data.len()<=CAP&&data.len()*32<=free).then_some(data)
 }
 

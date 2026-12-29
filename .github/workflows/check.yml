@@ -168,6 +168,10 @@ jobs:
             export-workbench.png
             export-portrait.png
             type-desktop.png
+            develop.png
+            develop-portrait.png
+            shape-library.png
+            path-panel.png
             transform-desktop.png
             transform-portrait.png
             warp-grid.png

@@ -21,6 +21,7 @@ impl Session{
         self.step=slot.map_or_else(||Step::new(op,doc.selection.as_ref()),|n|self.stack.steps[n].clone());
         self.step.enabled=true;
         self.gallery=gallery::Panel::for_step(&self.step);
+        self.develop=develop::Panel::default();
         self.edit=slot;
         self.nested=true;self.page=Page::Browser;self.output=Output::Stack;
         self.pane=if slot.is_some(){Pane::Parameters}else{Pane::Catalog};

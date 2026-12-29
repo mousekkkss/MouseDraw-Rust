@@ -121,7 +121,12 @@ impl<W:Write+Seek> Output<W>{
     pub fn tag(&mut self,key:&[u8;4],data:&[u8],large:bool,align:u64)->Res<()>{
         self.put(b"8BIM")?;
         self.put(key)?;
-        self.size(data.len() as u64,large&&long_tag(key))?;
+        // Photoshop layer-level readers walk directly to the end of
+        // the declared block. Include the optional even-byte pad there.
+        // Global tagged sections use external four-byte alignment.
+        let n=data.len() as u64;
+        let inclusive=if align==2{n+padding(n,align)}else{n};
+        self.size(inclusive,large&&long_tag(key))?;
         self.put(data)?;
         self.pad(data.len() as u64,align)
     }

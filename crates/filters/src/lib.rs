@@ -4,6 +4,8 @@
 mod catalog;
 mod gallery;
 mod develop;
+mod study;
+pub use study::{Analysis,DevelopStudy};
 pub use develop::*;
 pub use gallery::*;
 pub use spatial::{gallery_map,Matting,MatteMode};
@@ -86,6 +88,9 @@ impl Job{
     }
     pub fn working_bytes(&self,d:&Document,quality:Quality)->Result<usize,String>{
         self.validate(d)?;
+        self.estimate(d,quality)
+    }
+    fn estimate(&self,d:&Document,quality:Quality)->Result<usize,String>{
         let size=match quality{
             Quality::Final=>d.dimensions(),
             Quality::Preview(limit)=>proof::size(d.dimensions(),limit)
@@ -201,9 +206,43 @@ pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,S
     ctx.checkpoint()?;
     Ok(Prepared{layer:job.layer,target_mask:job.target_mask,output:job.output,visible:job.visible,result,stack,label,copy_visual,prior_mask:d.edit_mask})
 }
+/// Reproject an object instance while retaining its independent effects.
+/// The caller authorizes the object update. Linked hidden and locked copies
+/// receive fresh projections without taking focus or changing their flags.
+pub fn replace_base(d:&mut Document,id:LayerId,pixels:Tiles,budget:usize,ctx:&Context)->Result<(),String>{
+    ctx.checkpoint()?;
+    let layer=d.layer(id).ok_or(CHANGED)?;
+    if layer.group||effect::adjustment(layer)||effect::editing(layer){return Err("该图层暂时不能更新关联原稿".into())}
+    let [cols,rows]=d.dimensions().map(|n|n.div_ceil(EDGE));
+    if pixels.iter().any(|([x,y],_)|x>=cols||y>=rows){return Err("关联原稿像素超出画布".into())}
+    let Some(mut stack)=Stack::read(d,id)? else{
+        d.layer_mut(id).ok_or(CHANGED)?.pixels=pixels;return Ok(())
+    };
+    if stack.editing{return Err("请先完成原图编辑".into())}
+    stack.base=pixels;
+    let job=Job{layer:id,target_mask:false,visible:false,output:Output::Stack,steps:stack.steps.clone(),source:stack.base.clone()};
+    if job.estimate(d,Quality::Final)?>budget{return Err(MEMORY.into())}
+    let mut result=stack.base.clone();
+    for step in &stack.steps{
+        ctx.checkpoint()?;
+        let area=match step.mask.as_ref().filter(|_|step.mask_enabled){Some(Mask::Coverage(v))=>Some(v),_=>None};
+        result=render::run(&result,d.dimensions(),d.depth,step,1.,area,ctx)?;
+    }
+    ctx.checkpoint()?;
+    if layer.metadata.contains_key(effect::STACK){
+        d.planes.insert(effect::source_key(id),stack.base);
+    }else{
+        let mut next=d.clone();
+        stack.store(&mut next,id)?;
+        *d=next;
+    }
+    d.layer_mut(id).ok_or(CHANGED)?.pixels=result;
+    Ok(())
+}
 pub fn edit_source(d:&mut Document)->Result<(),String>{
     let l=d.active_layer();
     if l.lock_pixels||!d.editable(l.id)||d.edit_mask{return Err(LOCKED.into())}
+    if effect::smart(l)||effect::vector(l){return Err("请使用对象的编辑内容命令修改原稿".into())}
     let mut stack=Stack::read(d,l.id)?.ok_or("此图层没有可编辑滤镜")?;
     if stack.editing{return Err("正在编辑滤镜原图".into())}
     stack.editing=true;

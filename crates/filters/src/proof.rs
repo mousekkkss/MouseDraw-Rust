@@ -165,6 +165,7 @@ pub struct Preview{
     extent:Coord,target:Coord,
     layer:u64,visible:bool,mask:bool,source:Tiles,
     original:Tiles,
+    study:Option<std::sync::Arc<crate::DevelopStudy>>,
     prefix:Vec<Step>,
     cached:Tiles,
 }
@@ -174,7 +175,7 @@ impl Preview{
         let target=size(d.dimensions(),limit);
         let original=shrink(d,j,target,ctx)?;
         Ok(Self{extent:d.dimensions(),target,layer:j.layer,visible:j.visible,mask:j.target_mask,
-            source:j.source.clone(),cached:original.clone(),original,prefix:vec![]})
+            source:j.source.clone(),cached:original.clone(),original,study:None,prefix:vec![]})
     }
     /// The workbench discards this session on a tab or revision change.
     pub fn accepts(&self,j:&Job)->bool{
@@ -195,6 +196,10 @@ impl Preview{
     }
     pub fn render(&mut self,j:&Job,edited:usize,ctx:&Context)->Result<Proof,String>{
         self.render_mask(j,edited,None,ctx)
+    }
+    pub fn study(&self)->Option<&crate::DevelopStudy>{self.study.as_deref()}
+    pub fn sample(&self,uv:[f32;2])->Option<([u8;3],[f64;2])>{
+        crate::study::sample(&self.cached,self.target,uv)
     }
     pub fn render_mask(&mut self,j:&Job,edited:usize,overlay:Option<usize>,ctx:&Context)->Result<Proof,String>{
         ctx.checkpoint()?;
@@ -217,6 +222,9 @@ impl Preview{
         }
         if prefix==j.steps.len(){self.prefix=j.steps.clone();self.cached=image.clone();}
         ctx.checkpoint()?;
+        self.study=if j.steps.get(edited).is_some_and(|s|matches!(s.op,crate::Op::Develop(_))){
+            Some(crate::study::analyze(&self.cached,&image,self.target,ctx)?)
+        }else{None};
         if let Some(i)=overlay&&let Some(s)=j.steps.get(edited)&&let crate::Op::Develop(d)=&s.op&&let Some(mask)=d.masks.get(i){
             image=crate::spatial::develop_overlay(&self.cached,&image,self.target,mask,ctx)?;
         }

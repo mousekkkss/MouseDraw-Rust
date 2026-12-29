@@ -391,6 +391,10 @@ fn offscreen_draw_and_readback() {
         ("export-workbench",false,1472,880),
         ("export-portrait",true,768,1112),
         ("type-desktop",false,1472,880),
+        ("develop",false,1472,880),
+        ("develop-portrait",true,768,1112),
+        ("shape-library",false,1472,880),
+        ("path-panel",true,768,1112),
         ("transform-desktop",false,1536,876),
         ("transform-portrait",true,768,1112),
         ("warp-grid",false,1408,840),
@@ -494,6 +498,9 @@ fn offscreen_draw_and_readback() {
             "adjustment"=>{assert!(d.run_command(79));}
             "export-workbench"|"export-portrait"=>{assert!(d.run_command(9));}
             "type-desktop"|"type-portrait"=>d.typography_example(),
+            "develop"|"develop-portrait"=>{assert!(d.run_command(287));}
+            "shape-library"=>{assert!(d.run_command(106));}
+            "path-panel"=>{assert!(d.run_command(413));}
             "transform-desktop"|"transform-portrait"=>d.geometry_example(45),
             "warp-grid"=>d.geometry_example(49),
             "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}
@@ -552,11 +559,12 @@ fn offscreen_draw_and_readback() {
                 std::thread::sleep(Duration::from_millis(16));
             }
         }
-        if matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        let await_effect=name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
+        if await_effect||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));

@@ -28,8 +28,9 @@ fn check(n:usize,free:usize)->Result<(),String>{
 pub fn mask_data(mask:&Mask,free:usize)->Result<Vec<u8>,String>{
     let mut p=mask.vector.clone();
     clean(&mut p)?;
-    let encoded=serde_json::to_vec(&json!({"vector":p,"density":mask.density,"feather":mask.feather,
+    let mut encoded=serde_json::to_vec(&json!({"vector":p,"density":mask.density,"feather":mask.feather,
         "linked":mask.linked,"enabled":mask.enabled})).map_err(|_|UNSUPPORTED)?;
+    if encoded.len()%2!=0{encoded.push(b' ');}
     check(encoded.len(),free)?;
     Ok(encoded)
 }
@@ -92,7 +93,10 @@ pub fn encode(l:&Layer,size:[u32;2],depth:Depth,free:usize,ctx:&Context)->Result
         contents["vector"]=serde_json::to_value(p).map_err(|_|UNSUPPORTED)?;
     }
     if contents==json!({}){return Ok(None);}
-    let payload=serde_json::to_vec(&contents).map_err(|_|UNSUPPORTED)?;
+    let mut payload=serde_json::to_vec(&contents).map_err(|_|UNSUPPORTED)?;
+    // Per-layer tagged blocks include the even-byte alignment in their
+    // declared length. Cover the final JSON whitespace in the checksum.
+    if payload.len()%2!=0{payload.push(b' ');}
     check(payload.len()+36,free)?;
     let mut data=b"MDO1".to_vec();
     data.extend_from_slice(&seal(l,size,depth,&payload,ctx)?);

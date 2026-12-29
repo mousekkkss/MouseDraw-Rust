@@ -180,6 +180,7 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     let mut next=doc.clone();
     let transform=[size[0] as f32/doc.width as f32,0.,0.,size[1] as f32/doc.height as f32,0.,0.];
     mousedraw_paths::transform(&mut next,None,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
+    mousedraw_guides::transform(&mut next,None,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;
     for l in &mut next.layers{
         mousedraw_typography::transform(l,transform)?;
         l.pixels=grid.pixels(&l.pixels,CLEAR,next.depth,w)?;

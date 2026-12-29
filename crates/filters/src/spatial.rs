@@ -15,6 +15,7 @@ mod threshold;
 mod restore;
 mod guide;
 mod gallery;
+pub(crate) use gallery::{encode as encode_srgb,decode as decode_srgb};
 mod field;
 mod matte;
 mod camera;

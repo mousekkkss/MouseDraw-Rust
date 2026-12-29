@@ -168,6 +168,7 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
         if options.copy{ids=copied(&mut next,&ids)?;}
         if options.scope!=Scope::Mask||next.active_layer().mask_linked{
             mousedraw_paths::transform(&mut next,Some(&ids),|p|field.map_point(p))?;
+            mousedraw_guides::transform(&mut next,Some(&ids),|p|field.map_point(p))?;
         }
         // A selection box only describes the visible extent. A linked mask
         // or a hidden filter source can have data far beyond that box.
@@ -212,6 +213,7 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     let src=doc.dimensions();
     let mut next=doc.clone();
     mousedraw_paths::transform(&mut next,None,|p|field.map_point(p))?;
+    mousedraw_guides::transform(&mut next,None,|p|field.map_point(p))?;
     for l in &mut next.layers{
         text(l,field)?;
         apply_plane(&mut l.pixels,src,size,CLEAR,doc.depth,field,k,w)?;

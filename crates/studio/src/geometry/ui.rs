@@ -110,8 +110,9 @@ fn active_bar(ui:&mut Ui,s:&mut Session,settings:&mut Settings,side:f32,now:f64)
     let before=s.frame.clone();let prior=s.options.kernel;
     let height=side.max(29.);
     let width=(ui.available_width()-side*2.-18.).max(105.);
+    let narrow=width<805.;
     ui.spacing_mut().item_spacing.x=5.;
-    egui::ScrollArea::horizontal().id_salt("transform-strip").max_width(width)
+    egui::ScrollArea::horizontal().id_salt("transform-strip").max_width(if narrow{(width-21.).max(90.)}else{width})
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui,|ui|{
             ui.horizontal_centered(|ui|{
                 ui.set_height(height);
@@ -145,6 +146,11 @@ fn active_bar(ui:&mut Ui,s:&mut Session,settings:&mut Settings,side:f32,now:f64)
                 if s.precise.is_some()||s.preparing.is_some(){ui.spinner();}
             });
         });
+    if narrow {
+        let (r,h)=ui.allocate_exact_size(vec2(16.,height),egui::Sense::hover());
+        crate::dock::chrome::glyph(ui,r,Icon::ChevronsLeftRight,15.,color(ui).sub);
+        h.on_hover_text("左右滑动以查看全部变换参数");
+    }
     if s.frame!=before||prior!=s.options.kernel{
         if prior!=s.options.kernel{settings.kernel=s.options.kernel;s.draft=None;}
         if ui.input(|i|i.pointer.any_down()){s.drag_change.get_or_insert(before);}
