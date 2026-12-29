@@ -284,6 +284,7 @@ impl Colors {
         {
             self.background = false;
             let enabled = !desk.input.picker || desk.input.pick_background;
+            desk.selection_tool_reset();
             desk.input.clear_tools();
             desk.input.picker = enabled;
         }

@@ -586,6 +586,7 @@ impl Desk {
                     .use_material_brush(key, tool)
                     .ok_or("找不到本机笔刷")?;
                 self.brushes[slot(tool)] = preset;
+                self.selection_tool_reset();
                 self.input.clear_tools();
                 self.materials.remember(&[id]);
                 self.materials.open = false;

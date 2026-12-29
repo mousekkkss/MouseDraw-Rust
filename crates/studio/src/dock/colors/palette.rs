@@ -452,6 +452,7 @@ impl Colors {
         }
         glyph(ui, pip, Icon::Pipette, 17., c.sub);
         if response.clicked() {
+            desk.selection_tool_reset();
             desk.input.clear_tools();
             desk.input.picker = true;
             desk.input.pick_background = self.background;

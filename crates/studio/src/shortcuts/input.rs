@@ -14,6 +14,7 @@ const NUMBER_WINDOW: Duration = Duration::from_millis(700);
 struct ToolChoice {
     paint: Tool,
     extra:Option<u16>,
+    selection:Option<u16>,
     hand: bool,
     picker: bool,
     background: bool,
@@ -25,6 +26,7 @@ impl ToolChoice {
         Self {
             paint: d.tool,
             extra:d.input.extra,
+            selection:d.selection_tool_id(),
             hand: d.input.pan_tool,
             picker: d.input.picker,
             background: d.input.pick_background,
@@ -35,6 +37,7 @@ impl ToolChoice {
     fn restore(self, d: &mut Desk) {
         d.tool = self.paint;
         d.input.extra=self.extra;
+        d.selection_restore_tool(self.selection);
         d.input.pan_tool = self.hand;
         d.input.picker = self.picker;
         d.input.pick_background = self.background;
@@ -88,6 +91,7 @@ impl Desk {
         self.lan.open
             || self.filters.modal()
             || self.edits.modal()
+            || self.selections.modal()
             || self.projects.modal()
             || self.close
             || self.catalogue.studio
@@ -100,6 +104,7 @@ impl Desk {
     }
     fn shortcut_dragging(&self) -> bool {
         self.input.contact.is_some()
+            || self.selection_captured()
             || self.input.pan.is_some()
             || self.input.turn.is_some()
             || self.input.resize.is_some()
@@ -326,6 +331,7 @@ impl Desk {
             self.input.space = true;
             return true;
         }
+        if matches!(key,"Enter"|"NumpadEnter")&&!repeat&&self.selection_enter(){return true;}
         if !catalog::valid_chord(key) {
             return false;
         }

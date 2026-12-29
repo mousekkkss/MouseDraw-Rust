@@ -135,7 +135,7 @@ impl Desk {
                 }
             }
             "图层" => self.layer_menu(ui),
-            "选择" => self.command_menu(ui, 176..=206),
+            "选择" => self.selection_menu(ui),
             "滤镜" => self.command_menu(ui, [319, 320, 321]),
             "视图" => {
                 self.command_menu(ui, 209..=238);
@@ -334,6 +334,10 @@ impl Desk {
             );
             popup(ui, "toolbar-tools", &res, |ui| self.tool_menu(ui));
             sep(ui, 22.);
+            if self.selection_tool_id().is_some(){
+                self.selection_options(ui);
+                return;
+            }
             if self.input.picker {
                 self.pick_options(ui);
                 ui.checkbox(&mut self.input.pick_background, "取样为背景色");

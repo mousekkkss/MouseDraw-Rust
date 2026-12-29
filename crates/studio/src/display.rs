@@ -253,6 +253,7 @@ impl Desk {
             self.refresh,
         );
         self.guides(ui);
+        self.selection_overlay(ui);
         self.render_peers(&painter);
         if let Some((_, at, _, _)) = self.input.resize {
             let b = self.brush();
@@ -285,7 +286,7 @@ impl Desk {
                 } else {
                     CursorIcon::ZoomIn
                 }
-            } else if self.input.ink_tool() && (self.show_outline() || self.input.hovering_pen) {
+            } else if self.input.ink_tool() && self.selection_tool_id().is_none() && (self.show_outline() || self.input.hovering_pen) {
                 CursorIcon::None
             } else {
                 CursorIcon::Crosshair
@@ -296,6 +297,7 @@ impl Desk {
             && self.show_outline()
             && self.view.hit(p)
             && self.input.ink_tool()
+            && self.selection_tool_id().is_none()
         {
             if self.shell.options.precise {
                 for d in [vec2(10., 0.), vec2(0., 10.)] {

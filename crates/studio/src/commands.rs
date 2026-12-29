@@ -46,6 +46,7 @@ fn command_mode(code: u16) -> Option<PaintMode> {
 impl Desk {
     pub fn supports_command(&self, code: u16) -> bool {
         Self::tabs_supports(code)
+            || Self::selection_supports(code)
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
             || matches!(code,
@@ -62,6 +63,8 @@ impl Desk {
         if self.gallery.open && !matches!(code,1|2|11..=14|22..=25|237..=242) {
             return false;
         }
+        if Self::selection_supports(code){return self.selection_command(code);}
+        if matches!(code,29..=208|319..=321) && !self.selection_finish(){return false;}
         if self.supports_filter_command(code){return self.filter_command(code);}
         if (96..=208).contains(&code) {
             self.finish_ink();
@@ -197,6 +200,7 @@ impl Desk {
             259 => self.select_tool(Tool::Brush),
             260 => self.select_tool(Tool::Eraser),
             261 | 262 | 263 | 266 => {
+                self.selection_tool_reset();
                 self.input.clear_tools();
                 self.input.picker = code == 261;
                 self.input.pan_tool = code == 262;

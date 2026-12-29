@@ -155,6 +155,7 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
 }
 impl Desk {
     pub fn read_project(&mut self, path: PathBuf, mode: ReadMode) {
+        if !self.selection_finish(){return;}
         if mode == ReadMode::Library
             && let Some(id) = self.projects.contains(&path)
         {
@@ -276,7 +277,8 @@ impl Desk {
             && !self.editor.drawing()
             && !self.close
             && p.leaving.is_none()
-            && let Some(opened) = p.ready.take()
+            && p.ready.is_some() && self.selection_finish()
+            && let Some(opened) = self.projects.ready.take()
         {
             self.install_project(opened);
         }

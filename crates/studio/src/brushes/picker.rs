@@ -410,6 +410,7 @@ impl Desk {
                         self.android,
                     );
                     if old != self.tool || close {
+                        self.selection_tool_reset();
                         self.input.clear_tools();
                     }
                 });

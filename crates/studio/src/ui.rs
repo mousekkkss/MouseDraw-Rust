@@ -324,7 +324,7 @@ impl Desk {
     }
     pub(crate) fn tool_id(&self) -> u16 {
         let input = &self.input;
-        if let Some(code)=input.extra {
+        if let Some(code)=self.selection_tool_id().or(input.extra) {
             code
         }else if input.picker {
             261
@@ -342,6 +342,20 @@ impl Desk {
             }
         }
     }
+    fn selection_menu(&mut self,ui:&mut Ui){
+        ui.menu_button("选区工具",|ui|{
+            self.command_menu(ui,[271,328,329,330,0,272,331,332,0,273,333,334,335,336,337,338]);
+        });
+        ui.menu_button("选区图层",|ui|self.command_menu(ui,171..=175));
+        self.command_menu(ui,176..=191);
+        ui.menu_button("载入通道选区",|ui|self.command_menu(ui,192..=195));
+        ui.menu_button("修改",|ui|self.command_menu(ui,196..=200));
+        self.command_menu(ui,201..=208);
+        ui.menu_button("通道与直方图",|ui|{
+            self.command_menu(ui,354..=360);
+            ui.menu_button("编辑通道",|ui|self.command_menu(ui,361..=372));
+        });
+    }
     fn tool_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(182.);
         ui.menu_button("文件", |ui| self.menu_file(ui));
@@ -353,7 +367,7 @@ impl Desk {
         ui.menu_button("图层", |ui| self.layer_menu(ui));
         ui.menu_button("图像", |ui| self.command_menu(ui, 56..=95));
         ui.menu_button("滤镜", |ui| self.command_menu(ui, 319..=321));
-        ui.menu_button("选择", |ui| self.command_menu(ui, 176..=190));
+        ui.menu_button("选择", |ui| self.selection_menu(ui));
         ui.menu_button("视图", |ui| {
             self.command_menu(ui, [209, 210, 211, 212, 213, 214, 215, 217, 235, 238])
         });
@@ -422,6 +436,7 @@ impl Desk {
             }
         }
         self.materials_ui(ctx);
+        self.selection_ui(ctx);
         self.brush_windows(ctx);
         self.timing_panel(ctx);
         self.resource_panel(ctx);

@@ -202,8 +202,9 @@ mod tests {
         for x in 127..129{d.active_mut().pixels.row_mut(x,3,130)[0]=raw;}
         let mut l=Layer::empty(2,"反相");
         crate::effect::set_adjustment(&mut l,&mousedraw_tone::Adjustment::new(83,[0;3],[255;3]).unwrap()).unwrap();
+        l.mask_default=u16::MAX;
         l.mask=Some(Tiles::default());
-        l.mask.as_mut().unwrap().row_mut(128,3,130)[0]=[0;4];
+        l.mask.as_mut().unwrap().row_mut_with(128,3,130,[0,0,0,u16::MAX])[0]=[0;4];
         d.layers.push(l);
         let inverted=[!raw[0],!raw[1],!raw[2],raw[3]];
         assert_eq!(sample(&d,127,3,false),inverted);

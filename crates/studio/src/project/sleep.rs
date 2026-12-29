@@ -160,6 +160,7 @@ impl Tab {
 
 impl Desk {
     pub fn choose_tab(&mut self, key: u64) {
+        if !self.selection_finish(){return;}
         if key == self.projects.current.key {
             self.gallery.open = false;
             if let Some(path) = &self.projects.current.path {
@@ -269,7 +270,7 @@ impl Desk {
             || self.input.contact.is_some()
             || self.editor.drawing()
             || self.close;
-        if !busy && let Some(id) = self.projects.activate {
+        if !busy && let Some(id) = self.projects.activate && self.selection_finish(){
             let Some(i) = self.projects.tabs.iter().position(|t| t.file.key == id) else {
                 self.projects.activate = None;
                 return;

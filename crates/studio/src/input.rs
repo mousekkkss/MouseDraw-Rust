@@ -60,6 +60,7 @@ impl Desk {
             && !self.lan.open
             && !self.filters.modal()
             && !self.edits.modal()
+            && !self.selections.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -91,6 +92,7 @@ impl Desk {
         }
         if *key == Key::Escape && !*repeat {
             if self.cancel_edit() || self.cancel_filter(){return true;}
+            if self.selections.modal()&&self.selection_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
             }
@@ -110,6 +112,8 @@ impl Desk {
                 self.paint.cancel(&mut self.editor);
                 self.timing.cancel();
                 self.input = Input::default();
+            } else if self.selection_cancel(){
+                self.context.request_repaint();
             } else if self.focus {
                 self.focus = false;
             } else if self.shell.fullscreen {
@@ -122,6 +126,7 @@ impl Desk {
         if self.close
             || self.filters.modal()
             || self.edits.modal()
+            || self.selections.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()
@@ -151,6 +156,7 @@ impl Desk {
         if self.input.contact.is_some() || self.catalogue.studio || self.catalogue.pen_open {
             return false;
         }
+        if *key==Key::Enter && !*repeat && self.selection_enter(){return true;}
         if *key == Key::F8 && !*repeat {
             self.materials.open = true;
             return true;
@@ -280,6 +286,7 @@ impl Desk {
         if !pos.is_finite() {
             return;
         }
+        if self.selection_captured() && self.selection_pointer(p,pos){return;}
         if self.touch_layer_pointer(p,pos){return;}
         if self.shell.adjust.dragging() {
             self.adjust_pointer(p, pos);
@@ -504,6 +511,7 @@ impl Desk {
             }
             return;
         }
+        if self.selection_pointer(p,pos){return;}
         if self.raw.modifiers.alt
             && p.buttons & 2 != 0
             && p.source == Source::Mouse

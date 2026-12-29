@@ -21,6 +21,7 @@ pub struct Desk {
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub gallery: crate::gallery::Gallery,
     pub filters: crate::filters::Filters,
+    pub selections:crate::selection::Selections,
     pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
@@ -101,6 +102,7 @@ impl Desk {
         let mut desk = Self {
             gallery,
             filters: Default::default(),
+            selections:Default::default(),
             edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
@@ -161,6 +163,7 @@ impl Desk {
         self.projects.tabs_ui.release_textures();
         self.gallery.release_textures();
         self.filters.reset_graphics();
+        self.selections.release_textures();
         self.materials.reset_graphics();
         self.shell.cursor = None;
         self.shell.hot = None;
@@ -182,11 +185,13 @@ impl Desk {
     }
     pub fn select_tool(&mut self, t: Tool) {
         if self.input.contact.is_none() {
+            self.selection_tool_reset();
             self.tool = t;
             self.input.clear_tools();
         }
     }
     pub fn interrupt(&mut self) {
+        self.selection_interrupt();
         self.cancel_layer_drag();
         self.cancel_split_gesture();
         self.cancel_adjust();
@@ -306,6 +311,7 @@ impl Desk {
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
+                if self.selections.modal()&&self.selection_cancel(){return;}
                 if self.input.contact.is_some() {
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
@@ -324,6 +330,8 @@ impl Desk {
                 } else if self.close {
                     self.cancel_close();
                 } else if self.shell.dismiss() || self.materials.back() || self.gallery_back() {
+                    self.context.request_repaint();
+                } else if self.selection_cancel(){
                     self.context.request_repaint();
                 } else if self.focus {
                     self.focus = false;
@@ -399,6 +407,7 @@ impl Desk {
         self.now = time.as_secs_f64();
         self.poll_resources();
         self.tick_lan();
+        self.tick_selection();
         self.tick_edits();
         self.tick_projects();
         self.tick_tabs();

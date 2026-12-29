@@ -19,6 +19,7 @@ mod platform;
 mod preferences;
 mod project;
 mod resources;
+mod selection;
 mod shell;
 mod shortcuts;
 #[cfg(test)]

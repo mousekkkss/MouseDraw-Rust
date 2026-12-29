@@ -119,7 +119,7 @@ impl Desk {
     }
     fn paint_tool(&mut self, ui: &Ui, r: Rect, tool: Tool, mode: Mode) {
         let c = color(ui);
-        let active = self.input.ink_tool() && self.tool == tool;
+        let active = self.input.ink_tool() && self.selection_tool_id().is_none() && self.tool == tool;
         let (symbol, tip) = match tool {
             Tool::Brush => (Icon::Brush, "画笔"),
             Tool::Smudge => (Icon::Fingerprint, "涂抹"),
@@ -230,7 +230,7 @@ impl Desk {
                 false,
                 20.,
             );
-            popup(ui, "pad-select", &i, |ui| self.command_menu(ui, 176..=190));
+            popup(ui, "pad-select", &i, |ui| self.selection_menu(ui));
             x += 47.;
         }
         if r.right() - x >= 42. {

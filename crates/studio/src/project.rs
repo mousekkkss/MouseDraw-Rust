@@ -220,6 +220,7 @@ impl Desk {
         self.projects.blank = false;
     }
     pub fn new_project_dialog(&mut self) {
+        if !self.selection_finish(){return;}
         self.projects.new_dialog = Some(panel::New::default());
     }
     pub fn file_picker(&mut self, repair: bool) {
@@ -252,6 +253,7 @@ impl Desk {
         self.read_project(path, ReadMode::Version(generation));
     }
     pub fn project_copy(&mut self, legacy: bool, change_path: bool) {
+        if !self.selection_finish(){return;}
         if self.projects.picking.is_some() {
             return;
         }
@@ -295,10 +297,12 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn save_project(&mut self) {
+        if !self.selection_finish(){return;}
         self.projects.current.io.request(Destination::Library);
         self.context.request_repaint();
     }
     pub fn prompt_close(&mut self, all: bool) {
+        if !self.selection_finish(){return;}
         self.finish_ink();
         if self
             .lan
@@ -368,11 +372,12 @@ impl Desk {
         self.projects.leaving = None;
     }
     pub fn flush_projects(&mut self) {
+        self.selection_finish();
         if !self.data.is_absolute() {
             return;
         }
         if self.editor.committed_unsaved() {
-            self.save_project();
+            self.projects.current.io.request(Destination::Library);
         }
         for tab in &mut self.projects.tabs {
             if tab.dirty() {
