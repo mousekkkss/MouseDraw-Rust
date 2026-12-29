@@ -1,0 +1,12 @@
+[package]
+name = "mousedraw-psd"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-workset = { path = "../workset" }
+flate2 = "1"
+serde_json = "1"
+sha2 = "0.10"

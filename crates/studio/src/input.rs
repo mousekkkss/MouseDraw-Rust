@@ -216,7 +216,7 @@ impl Desk {
             self.input.pick_feedback = None;
         }
     }
-    fn point(&self, p: Pointer, pos: Pos2) -> InkPoint {
+    pub(crate) fn point(&self, p: Pointer, pos: Pos2) -> InkPoint {
         let at = self.view.document(pos);
         let mut tilt = egui::emath::Rot2::from_angle(-self.view.radians) * vec2(p.tilt_x, p.tilt_y);
         let mut azimuth = p.azimuth - self.view.radians;

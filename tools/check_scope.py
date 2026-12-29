@@ -1,0 +1,84 @@
+"""Select changed Rust packages and all workspace consumers for push checks.
+
+Manual dispatch, pull requests and non-linear pushes run the complete suite.
+Only repository paths and pinned local manifests are used to choose packages.
+"""
+from pathlib import Path
+import os
+import re
+import subprocess
+import tomllib
+
+
+def paths():
+    before = os.getenv("BEFORE", "")
+    if os.getenv("GITHUB_EVENT_NAME") != "push" or not re.fullmatch("[0-9a-f]{40}", before):
+        return []
+    parent = subprocess.run(["git", "rev-parse", "--verify", "HEAD^"], capture_output=True)
+    if parent.returncode or parent.stdout.decode().strip() != before:
+        return []
+    changed = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^", "HEAD"])
+    return [p.decode() for p in changed.split(b"\0") if p]
+
+
+def select(changed):
+    scopes = {}
+    edges = {}
+    for manifest in sorted(Path("crates").glob("*/Cargo.toml")):
+        config = tomllib.loads(manifest.read_text())
+        name = config["package"]["name"]
+        if not re.fullmatch(r"mousedraw-[a-z0-9-]+", name):
+            return None
+        scopes[manifest.parent.name] = name
+        edges[name] = {
+            spec.get("package", key)
+            for group in ("dependencies", "dev-dependencies", "build-dependencies")
+            for key, spec in config.get(group, {}).items()
+            if isinstance(spec, dict) and "path" in spec
+        }
+    if not changed:
+        return None
+    selected = set()
+    for path in changed:
+        elements = path.split("/")
+        if elements[0] == "crates" and len(elements) > 2 and elements[1] in scopes:
+            selected.add(scopes[elements[1]])
+        elif path.startswith("docs/") and path.endswith(".md"):
+            continue
+        elif path in ("docs/commands.tsv", "docs/key-ids.tsv"):
+            selected.add("mousedraw-studio")
+        elif path == "docs/filters.tsv":
+            selected.add("mousedraw-filters")
+        elif path == "tools/check-psd.py":
+            selected.add("mousedraw-psd")
+        else:
+            return None
+    while True:
+        old = len(selected)
+        selected.update(name for name, deps in edges.items() if selected.intersection(deps))
+        if old == len(selected):
+            return selected
+
+
+changes = paths()
+scope = select(changes)
+all_packages = scope is None
+core = {"mousedraw-ink", "mousedraw-canvas"}
+flags = {
+    "ink": all_packages or bool(scope & core),
+    "platform": all_packages or bool(scope - core),
+    "visual": all_packages or any(
+        path.startswith(("crates/studio/", "crates/preview/", "crates/ink/", "crates/canvas/",
+                         "crates/composite-gpu/", "crates/gallery/", "crates/materials/"))
+        for path in changes
+    ),
+    "psd": all_packages or "mousedraw-psd" in scope,
+}
+with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as stream:
+    for k, v in flags.items():
+        print(f"{k}={str(v).lower()}", file=stream)
+    packages = "--workspace --exclude mousedraw-ink --exclude mousedraw-canvas" if all_packages else " ".join(
+        f"-p {p}" for p in sorted(scope - core)
+    )
+    print(f"packages={packages}", file=stream)
+print("Checks:", flags, packages)

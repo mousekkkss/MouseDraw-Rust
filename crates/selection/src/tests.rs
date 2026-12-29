@@ -1,5 +1,7 @@
 use super::*;
 fn exercise(f:impl FnOnce(Work<'_>)){let ctx=Context::standalone();f(Work::new(&ctx,16<<20));}
+mod channels_test;
+mod region_test;
 fn sum(m:&Selection)->u64{
     let [w,h]=m.size();
     (0..h).map(|y|(0..w).map(|x|u64::from(m.value(x,y))).sum::<u64>()).sum()

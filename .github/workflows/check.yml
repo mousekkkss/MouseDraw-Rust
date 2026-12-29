@@ -50,6 +50,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Select changes and workspace consumers
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 tools/check_scope.py
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -72,16 +78,30 @@ jobs:
             formatting.patch
           retention-days: 1
       - name: Input and canonical pixels
+        if: steps.scope.outputs.ink == 'true'
         run: cargo test --locked -p mousedraw-ink -p mousedraw-canvas
       - name: Cross-platform tests
-        run: cargo test --locked --workspace --exclude mousedraw-ink --exclude mousedraw-canvas
+        if: steps.scope.outputs.platform == 'true'
+        env:
+          PACKAGES: ${{ steps.scope.outputs.packages }}
+        run: cargo test --locked $PACKAGES
       - name: Report lints
+        if: steps.scope.outputs.ink == 'true' || steps.scope.outputs.platform == 'true'
         run: cargo clippy --locked --workspace --all-targets
+      - name: Verify synthetic 16-bit PSD and PSB with a second decoder
+        if: steps.scope.outputs.psd == 'true'
+        run: |
+          cargo run --locked -p mousedraw-psd --example reference
+          python3 -m venv "$RUNNER_TEMP/psd"
+          "$RUNNER_TEMP/psd/bin/pip" install --only-binary=:all: psd-tools==1.17.4
+          "$RUNNER_TEMP/psd/bin/python" tools/check-psd.py
       - name: Install CPU Vulkan driver and system font on the runner
+        if: steps.scope.outputs.visual == 'true'
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends mesa-vulkan-drivers fonts-wqy-zenhei imagemagick
       - name: Exercise drawing and UI on a software Vulkan adapter
+        if: steps.scope.outputs.visual == 'true'
         env:
           MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
         run: |
@@ -89,13 +109,13 @@ jobs:
           cargo test --locked -p mousedraw-composite-gpu -- --ignored --nocapture
           cargo test --locked -p mousedraw-studio offscreen_ -- --ignored --nocapture
       - name: Inspect synthetic frames
-        if: always()
+        if: always() && steps.scope.outputs.visual == 'true'
         run: |
           for f in crates/studio/*.ppm; do
             if [ -f "$f" ]; then convert "$f" "$(basename "$f" .ppm).png"; fi
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+        if: always() && steps.scope.outputs.visual == 'true'
         with:
           name: synthetic-frames
           path: |

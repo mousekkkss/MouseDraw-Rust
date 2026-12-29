@@ -6,6 +6,16 @@ mod shape;
 pub use shape::{Shape, Transform, rasterize, transform};
 mod morph;
 pub use morph::{Corner, Modify, modify};
+mod channel;
+mod source;
+mod math;
+pub use channel::{Channel,Display,channels,channel_tiles,add_channel,patch_channel,set_pixels,move_channel,remove_channel,restrict,paint_value};
+pub use source::{Source,Component,Input,Reader,luma,extract,Histogram,Statistics,histogram};
+pub use math::{Arithmetic,Calculation,calculate,merge,split};
+mod regions;
+mod color;
+pub use regions::connected;
+pub use color::{Match,wand,similar,color_range};
 #[cfg(test)]
 mod tests;
 
