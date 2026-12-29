@@ -1,4 +1,4 @@
-use crate::color::{erase, mul, over, unit};
+use crate::color::{erase, mul, over, paint_mask, unit};
 use crate::dynamics::Mark;
 use crate::head::Head;
 use crate::liquid::Originals;
@@ -117,7 +117,8 @@ impl Raster {
     ) {
         let dab = mark.dab;
         let flow = dab.flow;
-        let locked = surface.alpha_lock();
+        let mask_paint = surface.mask_paint();
+        let locked = !mask_paint && surface.alpha_lock();
         if tool == Tool::Eraser && locked {
             return;
         }
@@ -152,6 +153,7 @@ impl Raster {
         }
         if tool == Tool::Smudge {
             self.drag.begin(brush, right - left, bottom - top);
+            if mask_paint { self.drag.lower = false; }
         }
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
@@ -172,7 +174,8 @@ impl Raster {
                 if let Some(values) = mask {
                     n = n.min(values.len());
                 }
-                let capped = tool != Tool::Smudge && (mask.is_some() || cap != u16::MAX);
+                let capped = tool != Tool::Smudge &&
+                    (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
                 if capped || continuous {
                     n = n.min(SIDE - x as usize % SIDE);
                 }
@@ -235,6 +238,14 @@ impl Raster {
                     };
                     let weight = mul(paint[3], limit);
                     let color = match tool {
+                        Tool::Smudge if mask_paint => {
+                            let sample = self.drag.samples[(x-left) as usize+i];
+                            let mut result = src;
+                            let alpha = src[3] as f64;
+                            result[3] = (alpha + (sample.alpha-alpha) * (weight as f64 / 65535.0)).round() as u16;
+                            result
+                        }
+                        Tool::Brush | Tool::Eraser if mask_paint => paint_mask(base,paint,weight,tool == Tool::Eraser),
                         Tool::Brush if weight == u16::MAX && !locked => [paint[0], paint[1], paint[2], weight],
                         Tool::Brush => over(base, paint, weight, locked),
                         Tool::Eraser => erase(base, weight),

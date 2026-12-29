@@ -11,8 +11,9 @@ final class PointerBatch {
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3, HOVER = 4, LEAVE = 5;
     static final int PEN = 0, ERASER = 1, MOUSE = 2, FINGER = 3;
     private static final float HALF_PI = (float) (Math.PI / 2);
+    private static final long PALM_GUARD_US = 140_000;
     private static final class Contact {
-        long id;
+        long id, time;
         int source;
         float x, y, pressure, tiltX, tiltY, azimuth;
     }
@@ -26,6 +27,7 @@ final class PointerBatch {
     private ByteBuffer current;
     private long lastPen = -1_000_000;
     private float lastAzimuth;
+    private int azimuthDevice;
 
     PointerBatch(Sink sink) { this.sink = sink; }
 
@@ -36,8 +38,12 @@ final class PointerBatch {
 
     void reset() {
         // Pause is handled by the desk. A CANCEL here would erase real samples.
+        flush();
         contacts.clear();
         lastPen = -1_000_000;
+        lastAzimuth = 0;
+        hovering.time = -1;
+        hovering.pressure = 0;
     }
 
     void flush() {
@@ -72,6 +78,17 @@ final class PointerBatch {
 
     boolean active(long id) { return contact(id) != null; }
 
+    boolean contact() { return !contacts.isEmpty(); }
+
+    boolean orphan(long id, long time, boolean freshDown) {
+        for (int i = 0; i < contacts.size(); i++) {
+            Contact p = contacts.get(i);
+            if (p.source > ERASER || (p.id >> 32) != (id >> 32)) continue;
+            if (freshDown || time > p.time) return true;
+        }
+        return false;
+    }
+
     private boolean hasPen() {
         for (int i = 0; i < contacts.size(); i++) {
             if (contacts.get(i).source <= ERASER) return true;
@@ -91,22 +108,27 @@ final class PointerBatch {
 
     void sample(int phase, int source, int buttons, long id, long time,
                 float x, float y, float pressure, float tilt, float orientation) {
+        if (time < 0 || phase < DOWN || phase > LEAVE || source < PEN || source > FINGER) return;
+        boolean positioned = Float.isFinite(x) && Float.isFinite(y);
+        if (!positioned && phase != UP && phase != CANCEL && phase != LEAVE) return;
         Contact p = contact(id);
-        if (source <= ERASER) {
-            lastPen = time;
-            if (phase == DOWN) cancelFingers(time);
-        }
+        int device = (int) (id >> 32);
         if (phase == DOWN) {
-            if (source == FINGER && (hasPen() || time - lastPen < 140_000)) return;
+            if (source == FINGER && (hasPen() || time - lastPen < PALM_GUARD_US)) return;
+            if (source <= ERASER) cancelFingers(time);
             if (p != null) {
                 append(p, time, CANCEL, 0);
                 contacts.remove(p);
             }
             p = new Contact();
+            if (device == azimuthDevice) p.azimuth = lastAzimuth;
             contacts.add(p);
         } else if (phase == HOVER || phase == LEAVE) {
             if (p != null) return;
             p = hovering;
+            if (p.id == id && time < p.time) return;
+            if (p.id != id && !positioned) return;
+            p.azimuth = device == azimuthDevice ? lastAzimuth : 0;
         } else if (p == null) {
             // A finger suppressed by palm rejection cannot take over mid-move.
             return;
@@ -114,28 +136,41 @@ final class PointerBatch {
             // Some drivers report the pen end instead of the eraser at lift.
             // Keep the same tool and pointer identity for the entire transaction.
             source = p.source;
+            if (time < p.time) {
+                if (phase == MOVE) return;
+                // A delayed lift must end the transaction without rewinding a stroke.
+                time = p.time;
+                positioned = false;
+                pressure = tilt = 0;
+            }
         }
         p.id = id;
         p.source = source;
-        if (Float.isFinite(x) && Float.isFinite(y)) {
+        p.time = time;
+        if (positioned) {
             p.x = x;
             p.y = y;
-        } else if (phase == DOWN) {
-            contacts.remove(p);
-            return;
-        } else if (phase != UP && phase != CANCEL && phase != LEAVE) {
-            return;
         }
         if (source <= ERASER) {
-            if (Float.isFinite(pressure)) p.pressure = Math.min(1, Math.max(0, pressure));
-            if (!Float.isFinite(tilt)) tilt = 0;
-            if (tilt > 0.035f && Float.isFinite(orientation)) {
-                lastAzimuth = (float) Math.IEEEremainder(orientation - HALF_PI, Math.PI * 2);
+            lastPen = Math.max(time, lastPen);
+            if (phase == HOVER || phase == LEAVE || phase == CANCEL) {
+                p.pressure = 0;
+            } else if (Float.isFinite(pressure)) {
+                p.pressure = Math.min(1, Math.max(0, pressure));
+            } else if (phase == UP) {
+                p.pressure = 0;
             }
-            p.azimuth = lastAzimuth;
+            if (!Float.isFinite(tilt)) tilt = 0;
+            if (phase != LEAVE && phase != CANCEL && tilt > 0.035f && Float.isFinite(orientation)) {
+                // Android reports clockwise from display up. Native strokes use
+                // clockwise from +X. Preserve the last reliable upright direction.
+                p.azimuth = (float) Math.IEEEremainder(orientation - HALF_PI, Math.PI * 2);
+                azimuthDevice = device;
+                lastAzimuth = p.azimuth;
+            }
             double radial = Math.tan(Math.min(HALF_PI - 0.0001f, Math.max(0, tilt)));
-            p.tiltX = (float) Math.atan(radial * Math.cos(lastAzimuth));
-            p.tiltY = (float) Math.atan(radial * Math.sin(lastAzimuth));
+            p.tiltX = (float) Math.atan(radial * Math.cos(p.azimuth));
+            p.tiltY = (float) Math.atan(radial * Math.sin(p.azimuth));
         } else {
             p.pressure = 1;
             p.tiltX = p.tiltY = p.azimuth = 0;

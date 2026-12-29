@@ -13,6 +13,7 @@ struct Grid {
     span: usize,
     writes: usize,
     locked: bool,
+    mask_paint: bool,
 }
 
 impl Grid {
@@ -23,6 +24,7 @@ impl Grid {
             span,
             writes: 0,
             locked: false,
+            mask_paint: false,
         }
     }
 
@@ -58,6 +60,10 @@ impl Surface for Grid {
 
     fn alpha_lock(&self) -> bool {
         self.locked
+    }
+
+    fn mask_paint(&self) -> bool {
+        self.mask_paint
     }
 }
 

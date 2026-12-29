@@ -8,7 +8,8 @@ mod electron;
 fn shelf() -> Vec<u8> {
     serde_json::to_vec(&json!({
         "format":"MouseDrawBrush/1", "brush": {"tip":"round", "name":"合成笔尖", "size":17}
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -41,7 +42,10 @@ fn tool_history_preserves_order_and_rejects_unresolved_ids() {
 
 #[test]
 fn joins_slot_images_only_when_tokens_match() {
-    let image = format!("data:image/png;base64,{}", STANDARD.encode(alpha_image(&[33, 12001])));
+    let image = format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(alpha_image(&[33, 12001]))
+    );
     let mut export = json!({
         "brushes": [],
         "localStorage":{
@@ -55,7 +59,10 @@ fn joins_slot_images_only_when_tokens_match() {
     let out = backup(&serde_json::to_vec(&export).unwrap()).unwrap();
     assert_eq!(out.recent[0], [0]);
     assert_eq!(out.selected[0], Some(0));
-    assert_eq!(out.presets[0].brush.tip.as_ref().unwrap().coverage(), &[33, 12001]);
+    assert_eq!(
+        out.presets[0].brush.tip.as_ref().unwrap().coverage(),
+        &[33, 12001]
+    );
 }
 
 #[test]
@@ -93,7 +100,10 @@ fn archive_shelf_resolves_only_one_relative_match_and_rejects_xml_entities() {
     let data = zip(&[
         ("project/笔刷/demo.mdbrush", &shelf()),
         ("localStorage.json", &serde_json::to_vec(&settings).unwrap()),
-        ("studio.pen.xml", br#"<!DOCTYPE map [<!ENTITY alias "test">]><map/>"#),
+        (
+            "studio.pen.xml",
+            br#"<!DOCTYPE map [<!ENTITY alias "test">]><map/>"#,
+        ),
     ]);
     let out = backup(&data).unwrap();
     assert_eq!(out.favorites, [0]);
@@ -119,22 +129,35 @@ fn only_selected_brush_paths_are_read_and_existing_files_remain_intact() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        symlink(temp.path().join("outside.mdbrush"), dir.join("link.mdbrush")).unwrap();
+        symlink(
+            temp.path().join("outside.mdbrush"),
+            dir.join("link.mdbrush"),
+        )
+        .unwrap();
         symlink(temp.path(), dir.join("native-brushes")).unwrap();
     }
     let count = fs::read_dir(&dir).unwrap().count();
     assert_eq!(directory(&dir).unwrap().presets.len(), 1);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), count);
-    assert_eq!(fs::read(dir.join("笔刷").join("kept.mdbrush")).unwrap(), shelf());
+    assert_eq!(
+        fs::read(dir.join("笔刷").join("kept.mdbrush")).unwrap(),
+        shelf()
+    );
     assert!(directory(Path::new(".")).is_err());
 }
 
 #[test]
 fn migration_uses_a_single_budget_even_across_separate_archives() {
     let data = zip(&[("a.mdbrush", &shelf()), ("b.mdbrush", &shelf())]);
-    let mut budget = Budget { candidates: 1, ..Default::default() };
+    let mut budget = Budget {
+        candidates: 1,
+        ..Default::default()
+    };
     let source = Source::zip(&data, &mut budget).unwrap();
-    assert!(matches!(Builder::default().load(source, &mut budget), Err(Problem::Limit(_))));
+    assert!(matches!(
+        Builder::default().load(source, &mut budget),
+        Err(Problem::Limit(_))
+    ));
     assert!(backup(&zip(&[("unknown.json", &shelf())])).is_err());
 }
 

@@ -64,6 +64,24 @@ impl<'a> Head<'a> {
         ink
     }
 
+    /// Specialize only exactly axis-aligned circles. Even a mathematically
+    /// equivalent rotation can change rounded edge samples in binary32.
+    pub fn circle(&self,flow:f32) -> Option<Circle> {
+        let p=&self.primary;
+        if self.contour.is_some() || self.secondary.is_some() || self.paper.is_some()
+            || self.grain!=0.0 || self.depth!=0.0 || p.tip.is_some() || p.shape!=TipShape::Round
+            || p.inv_x!=p.inv_y || p.cos!=1.0 || p.sin!=0.0 || p.x.abs()>1.0e6 || p.y.abs()>1.0e6
+        {return None;}
+        let half=0.5*p.inv_x;
+        let outer=1.0+half;
+        let inner=(p.hardness-half).max(0.0);
+        Some(Circle {
+            x:p.x, y:p.y, inv:p.inv_x, inner_sq:p.inner_sq, outer_sq:p.outer_sq,
+            outer, width:outer-inner, area:p.area, flow,
+            solid:crate::color::unit(p.area*flow),
+        })
+    }
+
     pub fn bounds(&self, w: u32, h: u32) -> [u32; 4] {
         if let Some(contour) = &self.contour { return contour.bounds(w,h); }
         let p = &self.primary;
@@ -118,6 +136,64 @@ struct Paper<'a> {
     u: [f32; 2],
     v: [f32; 2],
     strength: f32,
+}
+
+/// Hoist the vertical projection and the constant central coverage out of
+/// the loop. The fringe keeps the same operation order as Footprint.
+pub(crate) struct Circle {
+    x:f32, y:f32, inv:f32, inner_sq:f32, outer_sq:f32, outer:f32, width:f32,
+    area:f32, flow:f32, solid:u16,
+}
+
+pub(crate) struct CircleRow<'a> {
+    circle:&'a Circle,
+    vertical_sq:f32,
+}
+
+impl Circle {
+    pub fn row(&self, y:u32) -> CircleRow<'_> {
+        let v=(y as f32+0.5-self.y)*self.inv;
+        CircleRow {circle:self, vertical_sq:v*v}
+    }
+}
+
+impl CircleRow<'_> {
+    pub fn clip(&self,left:u32,right:u32) -> (u32,u32) {
+        let c=self.circle;
+        let rem=c.outer_sq-self.vertical_sq;
+        if rem<=0.0 {return (left,left);}
+        // Leave one pixel beyond the calculated edge to absorb binary32
+        // error in the horizontal projection at a near-tangent row.
+        let half=rem.sqrt()/c.inv+1.0;
+        (left.max((c.x-half).floor() as u32),right.min((c.x+half).ceil() as u32))
+    }
+
+    #[inline]
+    fn amount(&self,x:f32)->u16 {
+        let c=self.circle;
+        let u=(x-c.x)*c.inv;
+        let d=u*u+self.vertical_sq;
+        if d<=c.inner_sq {return c.solid;}
+        if d>=c.outer_sq {return 0;}
+        let base=c.area*((c.outer-d.sqrt())/c.width).clamp(0.,1.);
+        crate::color::unit(base*c.flow)
+    }
+
+    #[inline]
+    pub fn apply(
+        &self, x:u32, src:&[crate::Color], out:&mut Vec<crate::Color>,
+        mut blend:impl FnMut(crate::Color,u16,usize)->crate::Color,
+    ) -> (usize,usize) {
+        out.resize(src.len(),[0;4]);
+        let (mut first,mut end)=(src.len(),0);
+        for (i,(&old,pixel)) in src.iter().zip(out).enumerate() {
+            let amount=self.amount(x as f32+i as f32+0.5);
+            let value=if amount==0 {old} else {blend(old,amount,i)};
+            *pixel=value;
+            if value!=old { first=first.min(i);end=i+1; }
+        }
+        (first,end)
+    }
 }
 
 struct Footprint<'a> {

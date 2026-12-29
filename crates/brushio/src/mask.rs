@@ -18,7 +18,12 @@ pub(crate) fn inline(data: &str, invert: bool, budget: &mut Budget) -> Parse<Tex
 }
 
 pub(crate) fn tip(data: &str, color: bool, budget: &mut Budget) -> Parse<Texture> {
-    embedded(data, if color { Use::Color } else { Use::Alpha }, false, budget)
+    embedded(
+        data,
+        if color { Use::Color } else { Use::Alpha },
+        false,
+        budget,
+    )
 }
 
 fn embedded(data: &str, mode: Use, invert: bool, budget: &mut Budget) -> Parse<Texture> {
@@ -26,10 +31,13 @@ fn embedded(data: &str, mode: Use, invert: bool, budget: &mut Budget) -> Parse<T
     if !matches!(
         header,
         "data:image/png;base64" | "data:image/jpeg;base64" | "data:image/webp;base64"
-    ) || payload.len() > 22 * MIB {
+    ) || payload.len() > 22 * MIB
+    {
         return Err("笔刷仅可使用内嵌的 PNG、JPEG 或 WebP 图像".into());
     }
-    let bytes = STANDARD.decode(payload.as_bytes()).map_err(|_| "取样图像编码损坏")?;
+    let bytes = STANDARD
+        .decode(payload.as_bytes())
+        .map_err(|_| "取样图像编码损坏")?;
     decode(&bytes, mode, invert, budget)
 }
 
@@ -38,7 +46,10 @@ pub(crate) fn decode(bytes: &[u8], mode: Use, invert: bool, budget: &mut Budget)
         return Err("单幅取样素材不能超过 16 MiB".into());
     }
     let format = image::guess_format(bytes).map_err(|_| "无法识别内嵌图像")?;
-    if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP) {
+    if !matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+    ) {
         return Err("仅支持 PNG、JPEG 和 WebP 笔刷图像".into());
     }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
@@ -51,7 +62,11 @@ pub(crate) fn decode(bytes: &[u8], mode: Use, invert: bool, budget: &mut Budget)
     let (w, h) = decoder.dimensions();
     let area = budget.pixels(w, h)?;
     if mode == Use::Color {
-        debit(&mut budget.pixels, area * 3, "彩色笔尖通道总量过大，请分批导入")?;
+        debit(
+            &mut budget.pixels,
+            area * 3,
+            "彩色笔尖通道总量过大，请分批导入",
+        )?;
     }
     if decoder.total_bytes() > (area * 8) as u64 {
         return Err("取样图像位深过高".into());
@@ -77,7 +92,9 @@ pub(crate) fn decode(bytes: &[u8], mode: Use, invert: bool, budget: &mut Budget)
 }
 
 pub(crate) fn colored(width: u32, height: u32, pixels: Vec<[u16; 4]>) -> Parse<Texture> {
-    if !pixels.iter().any(|v| v[3] != 0) { return Err("彩色笔尖没有可见内容".into()); }
+    if !pixels.iter().any(|v| v[3] != 0) {
+        return Err("彩色笔尖没有可见内容".into());
+    }
     Texture::colored(width, height, pixels).ok_or_else(|| "彩色笔尖尺寸无效".into())
 }
 
@@ -126,13 +143,19 @@ fn coverage<T: Copy + Into<u16>>(
     raw.chunks_exact(channels)
         .map(|p| {
             let value = if alpha_mask { alpha(p) } else { luminance(p) };
-            if invert ^ dark_on_light { !value } else { value }
+            if invert ^ dark_on_light {
+                !value
+            } else {
+                value
+            }
         })
         .collect()
 }
 
 pub(crate) fn flip(tip: &Texture, x: bool, y: bool, budget: &mut Budget) -> Parse<Texture> {
-    if !x && !y { return Ok(tip.clone()); }
+    if !x && !y {
+        return Ok(tip.clone());
+    }
     let (w, h) = (tip.width(), tip.height());
     let area = budget.pixels(w, h)?;
     if let Some(rgb) = tip.rgb() {
@@ -154,8 +177,11 @@ pub(crate) fn flip(tip: &Texture, x: bool, y: bool, budget: &mut Budget) -> Pars
         let source_row = if y { h - 1 - row } else { row };
         let offset = (source_row * w) as usize;
         let input = &tip.coverage()[offset..offset + w as usize];
-        if x { values.extend(input.iter().rev().copied()); }
-        else { values.extend_from_slice(input); }
+        if x {
+            values.extend(input.iter().rev().copied());
+        } else {
+            values.extend_from_slice(input);
+        }
     }
     texture(w, h, values)
 }

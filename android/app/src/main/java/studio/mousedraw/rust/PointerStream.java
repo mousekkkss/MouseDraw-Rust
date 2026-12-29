@@ -1,27 +1,40 @@
 package studio.mousedraw.rust;
 
 import android.os.Build;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 
 import static studio.mousedraw.rust.PointerBatch.*;
 
 /** Translates the MotionEvent history into one ordered native buffer per batch. */
-final class PointerStream {
+final class PointerStream implements PointerOrder.Sink<MotionEvent> {
     private final RenderLoop render;
     private final PointerBatch batch;
+    private final StylusButtons buttons = new StylusButtons();
 
     PointerStream(RenderLoop render) {
         this.render = render;
         this.batch = new PointerBatch(render::submit);
     }
 
-    void reset() { batch.reset(); }
+    boolean contact() { return batch.contact(); }
+
+    void reset() {
+        batch.reset();
+        buttons.reset();
+    }
+
+    boolean stylusKey(int code, int device, boolean down) {
+        return buttons.key(code, device, down);
+    }
 
     private static int tool(MotionEvent e, int index) {
         return switch (e.getToolType(index)) {
             case MotionEvent.TOOL_TYPE_STYLUS -> PEN;
             case MotionEvent.TOOL_TYPE_ERASER -> ERASER;
             case MotionEvent.TOOL_TYPE_MOUSE -> MOUSE;
+            case MotionEvent.TOOL_TYPE_UNKNOWN -> e.isFromSource(InputDevice.SOURCE_STYLUS)
+                    ? PEN : e.isFromSource(InputDevice.SOURCE_MOUSE) ? MOUSE : FINGER;
             default -> FINGER;
         };
     }
@@ -41,73 +54,66 @@ final class PointerStream {
         return history < 0 ? e.getAxisValue(axis, index) : e.getHistoricalAxisValue(axis, index, history);
     }
 
-    private static int buttons(MotionEvent e, int phase, int source) {
-        int pressed = e.getButtonState();
-        int bits = 0;
-        if ((phase == DOWN || phase == MOVE) && (source != MOUSE ||
-                (pressed & MotionEvent.BUTTON_PRIMARY) != 0 || pressed == 0)) bits = 1;
-        if ((pressed & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_STYLUS_PRIMARY)) != 0) bits |= 2;
-        if ((pressed & MotionEvent.BUTTON_TERTIARY) != 0) bits |= 4;
-        if ((pressed & MotionEvent.BUTTON_STYLUS_SECONDARY) != 0) bits |= 8;
-        return bits;
-    }
-
-    private void sample(MotionEvent e, int index, int history, int phase) {
+    @Override public void sample(MotionEvent e, int index, int history, int phase) {
         int source = tool(e, index);
         boolean pen = source <= ERASER;
-        batch.sample(phase, source, buttons(e, phase, source), id(e, index, source), micros(e, history),
+        int mask = buttons.bits(e.getDeviceId(), source, phase, e.getButtonState());
+        batch.sample(phase, source, mask, id(e, index, source), micros(e, history),
                 axis(e, index, history, MotionEvent.AXIS_X), axis(e, index, history, MotionEvent.AXIS_Y),
                 pen ? axis(e, index, history, MotionEvent.AXIS_PRESSURE) : 1,
                 pen ? axis(e, index, history, MotionEvent.AXIS_TILT) : 0,
                 pen ? axis(e, index, history, MotionEvent.AXIS_ORIENTATION) : 0);
+        if (pen && phase == CANCEL) buttons.reset();
+    }
+
+    private void interrupt() {
+        batch.reset();
+        render.controls(RenderLoop.INTERRUPTED);
     }
 
     boolean accept(MotionEvent e) {
-        int at = e.getActionIndex();
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> sample(e, at, -1, DOWN);
-            case MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
-                int phase = e.getActionMasked() == MotionEvent.ACTION_MOVE ? MOVE : HOVER;
-                // History is time-major, including all fingers participating in a pinch.
-                for (int h = 0; h <= e.getHistorySize(); h++) {
-                    int history = h < e.getHistorySize() ? h : -1;
-                    for (int i = 0; i < e.getPointerCount(); i++) sample(e, i, history, phase);
-                }
+        int action = e.getActionMasked(), at = e.getActionIndex(), count = e.getPointerCount();
+        if (at < 0 || at >= count) return false;
+        int source = tool(e, at);
+        boolean rejected = (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+        switch (action) {
+            case MotionEvent.ACTION_SCROLL -> {
+                render.scroll(e.getX(), e.getY(), e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 42,
+                        e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 42);
+                return true;
             }
-            case MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
-                boolean cancelled = (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
-                if (!cancelled) {
-                    for (int i = 0; i < e.getHistorySize(); i++) sample(e, at, i, MOVE);
+            case MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                // A side button is not a new position or a pressure sample.
+                // The mapper uses the held state on the next actual point.
+                if (source <= ERASER) {
+                    return buttons.action(e.getActionButton(), e.getDeviceId(),
+                            action == MotionEvent.ACTION_BUTTON_PRESS);
                 }
-                sample(e, at, -1, cancelled ? CANCEL : UP);
+                return false;
             }
             case MotionEvent.ACTION_CANCEL -> {
-                // A system interruption can end a real pen contact without
-                // a final sample. Preserve received points, never the predicted tail.
-                if ((e.getFlags() & MotionEvent.FLAG_CANCELED) == 0) {
-                    for (int i = 0; i < e.getPointerCount(); i++) {
-                        int source = tool(e, i);
-                        if (source <= ERASER && batch.active(id(e, i, source))) {
-                            batch.reset();
-                            render.controls(RenderLoop.INTERRUPTED);
+                if (!rejected) {
+                    for (int i = 0; i < count; i++) {
+                        int family = tool(e, i);
+                        if (family <= ERASER && batch.active(id(e, i, family))) {
+                            buttons.reset();
+                            interrupt();
                             return true;
                         }
                     }
                 }
-                for (int i = 0; i < e.getPointerCount(); i++) sample(e, i, -1, CANCEL);
             }
-            case MotionEvent.ACTION_HOVER_ENTER -> sample(e, at, -1, HOVER);
-            case MotionEvent.ACTION_HOVER_EXIT -> sample(e, at, -1, LEAVE);
-            case MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
-                int phase = batch.active(id(e, at, tool(e, at))) ? MOVE : HOVER;
-                sample(e, at, -1, phase);
+            case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                // Some digitizers resume hover after leaving their sensing area
+                // without an UP. Keep the last real contact, never paint a
+                // synthetic segment to the new hover or down coordinates.
+                if (source <= ERASER && batch.orphan(id(e, at, source), micros(e, -1),
+                        action == MotionEvent.ACTION_DOWN)) interrupt();
             }
-            case MotionEvent.ACTION_SCROLL -> render.scroll(e.getX(), e.getY(),
-                    e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 42,
-                    e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 42);
-            default -> { return false; }
+            default -> { }
         }
+        boolean accepted = PointerOrder.emit(e, this, action, at, count, e.getHistorySize(), rejected);
         batch.flush();
-        return true;
+        return accepted;
     }
 }

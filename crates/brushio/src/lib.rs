@@ -76,7 +76,9 @@ impl Preset {
 fn title(value: &str) -> Option<String> {
     let clean: String = value
         .chars()
-        .filter(|&c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
         .take(96)
         .collect();
     (!clean.trim().is_empty()).then(|| clean.trim().to_owned())
@@ -174,9 +176,15 @@ impl Batch {
     }
 
     fn finish(mut self) -> Parse<Vec<Preset>> {
-        let first = self.accepted.first_mut().ok_or(self.first_problem.unwrap_or("没有可用笔刷"))?;
+        let first = self
+            .accepted
+            .first_mut()
+            .ok_or(self.first_problem.unwrap_or("没有可用笔刷"))?;
         if let Some(reason) = self.first_problem {
-            first.warn(&format!("已跳过 {} 项，首项原因是{}", self.rejected, reason));
+            first.warn(&format!(
+                "已跳过 {} 项，首项原因是{}",
+                self.rejected, reason
+            ));
         }
         Ok(self.accepted)
     }
@@ -194,7 +202,11 @@ fn decode(name: &str, bytes: &[u8], budget: &mut Budget) -> Parse<Vec<Preset>> {
         return Err("笔刷文件为空或过大，请拆分后导入".into());
     }
     let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
-    let ext = leaf.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let ext = leaf
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let result = match ext.as_str() {
         "prbr" | "przp" => archive::painter(bytes, budget, &mut batch),
         "mdbrush" | "json" => settings::legacy(bytes, ext == "mdbrush", budget, &mut batch),
@@ -204,11 +216,14 @@ fn decode(name: &str, bytes: &[u8], budget: &mut Budget) -> Parse<Vec<Preset>> {
             let name = leaf.rsplit_once('.').map_or("图像笔尖", |(stem, _)| stem);
             mask::decode(bytes, mask::Use::Head, false, budget).and_then(|tip| {
                 let size = tip.width().max(tip.height()) as f32;
-                batch.add(Ok(Preset::new(name, Brush {
-                    size,
-                    tip: Some(tip),
-                    ..Default::default()
-                })))
+                batch.add(Ok(Preset::new(
+                    name,
+                    Brush {
+                        size,
+                        tip: Some(tip),
+                        ..Default::default()
+                    },
+                )))
             })
         }
         _ => Err("暂不支持这种笔刷文件".into()),

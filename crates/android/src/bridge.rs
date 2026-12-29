@@ -292,7 +292,17 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_signal(
     checked(env, |env| {
         let event = match kind {
             0 => Event::Focus(a != 0.0),
-            1 => Event::RefreshHz(a),
+            1 | 12 | 13 => {
+                use crate::metrics::{self, Metric};
+                match metrics::decode(kind, a, b, c) {
+                    Some(Metric::Hz(rate)) => Event::RefreshHz(rate),
+                    Some(Metric::Thermal(level)) => Event::ThermalLevel(level),
+                    Some(Metric::Memory { available_mib, total_mib, low }) => {
+                        Event::MemoryBudget { available_mib, total_mib, low }
+                    }
+                    None => return Ok(()),
+                }
+            }
             2 => Event::MemoryPressure,
             3 => Event::Pause,
             4 => Event::Resume,

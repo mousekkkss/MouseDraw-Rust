@@ -4,15 +4,15 @@ mod gpu;
 mod planes;
 mod surface;
 
-use std::{collections::HashMap, ops::Range, sync::atomic::AtomicUsize};
 use bytemuck::{Pod, Zeroable};
 use egui::{Painter, Pos2, Rect, Vec2, vec2};
 use mousedraw_canvas::{Document, StrokeSpec, Tool};
 use mousedraw_ink::{Brush, Dab, Texture, TipShape};
 use planes::{Material, MaterialId, Plane};
+use std::{collections::HashMap, ops::Range, sync::atomic::AtomicUsize};
 
 pub(crate) use gpu::{install, trim};
-pub use surface::{paint_liquid,paint_liquid_with_baseline};
+pub use surface::{paint_liquid, paint_liquid_with_baseline};
 
 /// Display a single dry brush stroke from the document-space values emitted
 /// by [mousedraw_ink::PreviewSampler]. Pass the visible prefix, unconfirmed
@@ -32,12 +32,22 @@ pub fn paint_dabs(
     pending: &[Dab],
     predicted: &[Dab],
 ) {
-    if pending.is_empty() && predicted.is_empty() { return; }
+    if pending.is_empty() && predicted.is_empty() {
+        return;
+    }
     let Some(stroke) = Feedback::build(
-        spec,doc,corners,painter.clip_rect(),painter.ctx().pixels_per_point(),
-        confirmed,pending,predicted,
-    ) else { return; };
-    painter.add(egui_wgpu::Callback::new_paint_callback(stroke.area,stroke));
+        spec,
+        doc,
+        corners,
+        painter.clip_rect(),
+        painter.ctx().pixels_per_point(),
+        confirmed,
+        pending,
+        predicted,
+    ) else {
+        return;
+    };
+    painter.add(egui_wgpu::Callback::new_paint_callback(stroke.area, stroke));
 }
 
 // Each participant gets a crop of the unconfirmed region. Confirmed marks
@@ -51,13 +61,13 @@ struct Feedback {
     seed: u32,
     dual: f32,
     dual_mode: u32,
-    paper: [f32;4],
+    paper: [f32; 4],
     batch: Batch,
     split: u32,
     slot: AtomicUsize,
 }
 
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy)]
 struct Mapping {
     origin: Pos2,
     x: Vec2,
@@ -67,50 +77,60 @@ struct Mapping {
 }
 
 impl Mapping {
-    fn new(corners:[Pos2;4], doc:&Document, ppp:f32) -> Option<Self> {
-        if !ppp.is_finite() || ppp<=0. || corners.iter().any(|p| !p.is_finite()) { return None; }
-        let size = vec2(doc.width as f32,doc.height as f32);
+    fn new(corners: [Pos2; 4], doc: &Document, ppp: f32) -> Option<Self> {
+        if !ppp.is_finite() || ppp <= 0. || corners.iter().any(|p| !p.is_finite()) {
+            return None;
+        }
+        let size = vec2(doc.width as f32, doc.height as f32);
         let origin = corners[0];
-        let x = (corners[1]-origin)/size.x;
-        let y = (corners[3]-origin)/size.y;
-        let scale = x.length().min(y.length())*ppp;
-        let det = x.x*y.y-x.y*y.x;
-        if !scale.is_finite() || scale<=0. || !det.is_finite() || det==0. { return None; }
-        Some(Self {origin, x, y, size, step:scale.recip().max(1.)})
+        let x = (corners[1] - origin) / size.x;
+        let y = (corners[3] - origin) / size.y;
+        let scale = x.length().min(y.length()) * ppp;
+        let det = x.x * y.y - x.y * y.x;
+        if !scale.is_finite() || scale <= 0. || !det.is_finite() || det == 0. {
+            return None;
+        }
+        Some(Self {
+            origin,
+            x,
+            y,
+            size,
+            step: scale.recip().max(1.),
+        })
     }
 
-    fn bounds(&self, head:&Head) -> Rect {
-        let [x,y,rx,ry] = head.size;
-        let [cos,sin,_,_] = head.style;
-        let u = (self.x*cos+self.y*sin)*(rx+self.step);
-        let v = (self.y*cos-self.x*sin)*(ry+self.step);
-        let r = vec2(u.x.abs()+v.x.abs(),u.y.abs()+v.y.abs());
-        let center = self.origin+self.x*x+self.y*y;
-        Rect::from_min_max(center-r,center+r)
+    fn bounds(&self, head: &Head) -> Rect {
+        let [x, y, rx, ry] = head.size;
+        let [cos, sin, _, _] = head.style;
+        let u = (self.x * cos + self.y * sin) * (rx + self.step);
+        let v = (self.y * cos - self.x * sin) * (ry + self.step);
+        let r = vec2(u.x.abs() + v.x.abs(), u.y.abs() + v.y.abs());
+        let center = self.origin + self.x * x + self.y * y;
+        Rect::from_min_max(center - r, center + r)
     }
 }
 
 #[repr(C)]
-#[derive(Clone,Copy,Pod,Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Head {
-    size: [f32;4],
-    style: [f32;4],
+    size: [f32; 4],
+    style: [f32; 4],
 }
 
 impl Head {
-    fn new(dab:&Dab, tip:Option<&Texture>, step:f32) -> (Self, f32) {
+    fn new(dab: &Dab, tip: Option<&Texture>, step: f32) -> (Self, f32) {
         let mut x = dab.x;
         let mut y = dab.y;
         let mut rx = dab.radius;
-        let mut ry = rx*dab.ratio;
-        let (mut sin,mut cos) = dab.angle.sin_cos();
-        let mut hardness = dab.hardness.clamp(0.,1.);
-        let code = if let Some(image)=tip {
+        let mut ry = rx * dab.ratio;
+        let (mut sin, mut cos) = dab.angle.sin_cos();
+        let mut hardness = dab.hardness.clamp(0., 1.);
+        let code = if let Some(image) = tip {
             let width = image.width() as f32;
             let height = image.height() as f32;
             let span = width.max(height);
-            rx *= width/span;
-            ry *= height/span;
+            rx *= width / span;
+            ry *= height / span;
             hardness = 1.;
             if image.rgb().is_some() { 5. } else { 4. }
         } else {
@@ -119,10 +139,10 @@ impl Head {
                 TipShape::Rectangle => 1.,
                 TipShape::Diamond => 2.,
                 TipShape::Pixel => {
-                    rx = (2.*rx).round().max(1.)*0.5;
-                    ry = (2.*ry).round().max(1.)*0.5;
-                    x = (x-rx).round()+rx;
-                    y = (y-ry).round()+ry;
+                    rx = (2. * rx).round().max(1.) * 0.5;
+                    ry = (2. * ry).round().max(1.) * 0.5;
+                    x = (x - rx).round() + rx;
+                    y = (y - ry).round() + ry;
                     cos = 1.;
                     sin = 0.;
                     3.
@@ -131,21 +151,27 @@ impl Head {
         };
         // A sub-pixel head needs a minimum reconstruction area. Conserve
         // its integral when that area grows at low document magnification.
-        let width = rx.max(0.5*step);
-        let height = ry.max(0.5*step);
-        let gain = (rx/width)*(ry/height);
-        (Self { size:[x,y,width,height], style:[cos,sin,hardness,gain] }, code)
+        let width = rx.max(0.5 * step);
+        let height = ry.max(0.5 * step);
+        let gain = (rx / width) * (ry / height);
+        (
+            Self {
+                size: [x, y, width, height],
+                style: [cos, sin, hardness, gain],
+            },
+            code,
+        )
     }
 }
 
 #[repr(C)]
-#[derive(Clone,Copy,Pod,Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
     main: Head,
     second: Head,
-    ink: [f32;4],
-    options: [f32;4],
-    drag: [f32;4],
+    ink: [f32; 4],
+    options: [f32; 4],
+    drag: [f32; 4],
 }
 
 struct Run {
@@ -157,23 +183,28 @@ struct Run {
 struct Batch {
     instances: Vec<Instance>,
     materials: Vec<Material>,
-    ids: HashMap<MaterialId,usize>,
+    ids: HashMap<MaterialId, usize>,
     runs: Vec<Run>,
 }
 
 impl Batch {
-    fn push(&mut self, instance:Instance, material:Material) {
+    fn push(&mut self, instance: Instance, material: Material) {
         let key = material.id();
         let i = *self.ids.entry(key).or_insert_with(|| {
             self.materials.push(material);
-            self.materials.len()-1
+            self.materials.len() - 1
         });
         let start = self.instances.len() as u32;
         self.instances.push(instance);
-        if let Some(last)=self.runs.last_mut() && last.material==i {
-            last.range.end+=1;
+        if let Some(last) = self.runs.last_mut()
+            && last.material == i
+        {
+            last.range.end += 1;
         } else {
-            self.runs.push(Run {material:i,range:start..start+1});
+            self.runs.push(Run {
+                material: i,
+                range: start..start + 1,
+            });
         }
     }
 }
@@ -188,44 +219,79 @@ struct Prepare<'a> {
 }
 
 impl Prepare<'_> {
-    fn add(&self, batch:&mut Batch, d:&Dab, fade:f32) -> Option<Rect> {
-        if ![d.x,d.y,d.radius,d.ratio,d.angle,d.hardness,d.texture,d.depth,d.opacity].iter().all(|v|v.is_finite())
-            || d.radius<=0. || d.ratio<=0. || d.opacity<=0. || self.tool==Tool::Brush && d.color[3]==0 {
+    fn add(&self, batch: &mut Batch, d: &Dab, fade: f32) -> Option<Rect> {
+        if ![
+            d.x, d.y, d.radius, d.ratio, d.angle, d.hardness, d.texture, d.depth, d.opacity,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+            || d.radius <= 0.
+            || d.ratio <= 0.
+            || d.opacity <= 0.
+            || self.tool == Tool::Brush && d.color[3] == 0
+        {
             return None;
         }
         let brush = self.brush;
         let image = brush.tip_at(d.tip_index);
-        let (main,kind) = Head::new(d,image,self.map.step);
-        let bounds = self.map.bounds(&main).expand(self.margin).intersect(self.visible);
-        if !bounds.is_positive() || !bounds.is_finite() { return None; }
+        let (main, kind) = Head::new(d, image, self.map.step);
+        let bounds = self
+            .map
+            .bounds(&main)
+            .expand(self.margin)
+            .intersect(self.visible);
+        if !bounds.is_positive() || !bounds.is_finite() {
+            return None;
+        }
 
-        let scale = |tex:&Texture,radius:f32| (2.*radius)/(tex.width().max(tex.height()) as f32*self.map.step);
-        let (second,mode,alternate) = if let Some(head)=brush.dual.as_ref().filter(|v|v.strength>0.) {
-            let (s,c)=d.angle.sin_cos();
-            let width=d.radius*2.;
-            let other=Dab {
-                shape:head.shape,
-                x:d.x+width*(head.offset_x*c-head.offset_y*s),
-                y:d.y+width*(head.offset_x*s+head.offset_y*c),
-                radius:d.radius*head.scale,
-                ratio:head.ratio,
-                angle:d.angle+head.angle,
-                hardness:head.hardness,
-                ..*d
+        let scale = |tex: &Texture, radius: f32| {
+            (2. * radius) / (tex.width().max(tex.height()) as f32 * self.map.step)
+        };
+        let (second, mode, alternate) =
+            if let Some(head) = brush.dual.as_ref().filter(|v| v.strength > 0.) {
+                let (s, c) = d.angle.sin_cos();
+                let width = d.radius * 2.;
+                let other = Dab {
+                    shape: head.shape,
+                    x: d.x + width * (head.offset_x * c - head.offset_y * s),
+                    y: d.y + width * (head.offset_x * s + head.offset_y * c),
+                    radius: d.radius * head.scale,
+                    ratio: head.ratio,
+                    angle: d.angle + head.angle,
+                    hardness: head.hardness,
+                    ..*d
+                };
+                let (second, shape) = Head::new(&other, head.tip.as_ref(), self.map.step);
+                (
+                    second,
+                    shape,
+                    head.tip
+                        .as_ref()
+                        .map(|tex| Plane::new(tex, scale(tex, other.radius))),
+                )
+            } else {
+                (main, 0., None)
             };
-            let (second,shape) = Head::new(&other,head.tip.as_ref(),self.map.step);
-            (second,shape,head.tip.as_ref().map(|tex|Plane::new(tex,scale(tex,other.radius))))
-        } else { (main,0.,None) };
-        let count=brush.sequence.as_ref().map_or(1,|seq|seq.tips.len());
-        let main_image=image.map(|tex|Plane::primary(tex,scale(tex,d.radius),count));
-        let material = Material([main_image,alternate,self.paper.clone()]);
-        let [r,g,b,_]=d.color.map(|v|f32::from(v)/65535.);
-        let flow = (d.opacity/brush.opacity).clamp(0.,1.)*fade;
-        let strength = if self.paper.is_some() {d.texture.clamp(0.,1.)} else {0.};
-        batch.push(Instance {
-            main,second,ink:[r,g,b,flow],options:[kind,mode,d.depth.clamp(0.,1.),strength],
-            drag:[0.;4],
-        },material);
+        let count = brush.sequence.as_ref().map_or(1, |seq| seq.tips.len());
+        let main_image = image.map(|tex| Plane::primary(tex, scale(tex, d.radius), count));
+        let material = Material([main_image, alternate, self.paper.clone()]);
+        let [r, g, b, _] = d.color.map(|v| f32::from(v) / 65535.);
+        let flow = (d.opacity / brush.opacity).clamp(0., 1.) * fade;
+        let strength = if self.paper.is_some() {
+            d.texture.clamp(0., 1.)
+        } else {
+            0.
+        };
+        batch.push(
+            Instance {
+                main,
+                second,
+                ink: [r, g, b, flow],
+                options: [kind, mode, d.depth.clamp(0., 1.), strength],
+                drag: [0.; 4],
+            },
+            material,
+        );
         Some(bounds)
     }
 }
@@ -233,88 +299,139 @@ impl Prepare<'_> {
 impl Feedback {
     #[allow(clippy::too_many_arguments)]
     fn build(
-        spec:&StrokeSpec,doc:&Document,corners:[Pos2;4],clip:Rect,ppp:f32,
-        confirmed:&[Dab],pending:&[Dab],predicted:&[Dab],
+        spec: &StrokeSpec,
+        doc: &Document,
+        corners: [Pos2; 4],
+        clip: Rect,
+        ppp: f32,
+        confirmed: &[Dab],
+        pending: &[Dab],
+        predicted: &[Dab],
     ) -> Option<Self> {
-        if spec.tool!=Tool::Brush {return None;}
-        Self::build_inner(spec,doc,corners,clip,ppp,confirmed,pending,predicted,false)
+        if spec.tool != Tool::Brush {
+            return None;
+        }
+        Self::build_inner(
+            spec, doc, corners, clip, ppp, confirmed, pending, predicted, false,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn build_inner(
-        spec:&StrokeSpec,doc:&Document,corners:[Pos2;4],clip:Rect,ppp:f32,
-        confirmed:&[Dab],pending:&[Dab],predicted:&[Dab],liquid:bool,
+        spec: &StrokeSpec,
+        doc: &Document,
+        corners: [Pos2; 4],
+        clip: Rect,
+        ppp: f32,
+        confirmed: &[Dab],
+        pending: &[Dab],
+        predicted: &[Dab],
+        liquid: bool,
     ) -> Option<Self> {
         let brush = &spec.brush;
         let layer = doc.active_layer();
-        let layer_gain = (f32::from(layer.opacity)/65535.) * (f32::from(layer.fill_opacity)/65535.);
-        let mut cap = brush.opacity.clamp(0.,1.);
-        if spec.tool==Tool::Brush {cap*=f32::from(spec.color[3])/65535.;}
-        if !liquid {cap*=layer_gain;}
-        if !layer.visible || cap<=0. || !cap.is_finite() || layer_gain<=0. {return None;}
-        let map = Mapping::new(corners,doc,ppp)?;
-        let margin = 1./ppp;
+        let layer_gain =
+            (f32::from(layer.opacity) / 65535.) * (f32::from(layer.fill_opacity) / 65535.);
+        let mut cap = brush.opacity.clamp(0., 1.);
+        if spec.tool == Tool::Brush {
+            cap *= f32::from(spec.color[3]) / 65535.;
+        }
+        if !liquid {
+            cap *= layer_gain;
+        }
+        if !layer.visible || cap <= 0. || !cap.is_finite() || layer_gain <= 0. {
+            return None;
+        }
+        let map = Mapping::new(corners, doc, ppp)?;
+        let margin = 1. / ppp;
         let visible = clip.intersect(Rect::from_points(&corners).expand(margin));
-        if !visible.is_positive() {return None;}
-        let source = brush.texture.as_ref().filter(|_|brush.texture_strength>0.);
-        let scale = brush.texture_scale.clamp(1./512.,256.);
-        let paper = source.map_or([0.;4], |tex| {
-            let (s,c) = brush.texture_angle.sin_cos();
-            let dx = 1./(tex.width() as f32*scale);
-            let dy = 1./(tex.height() as f32*scale);
-            [c*dx,s*dx,-s*dy,c*dy]
+        if !visible.is_positive() {
+            return None;
+        }
+        let source = brush
+            .texture
+            .as_ref()
+            .filter(|_| brush.texture_strength > 0.);
+        let scale = brush.texture_scale.clamp(1. / 512., 256.);
+        let paper = source.map_or([0.; 4], |tex| {
+            let (s, c) = brush.texture_angle.sin_cos();
+            let dx = 1. / (tex.width() as f32 * scale);
+            let dy = 1. / (tex.height() as f32 * scale);
+            [c * dx, s * dx, -s * dy, c * dy]
         });
         let mut prepare = Prepare {
-            tool:spec.tool,brush, map, paper:source.map(|tex|Plane::new(tex,scale/map.step)), visible, margin,
+            tool: spec.tool,
+            brush,
+            map,
+            paper: source.map(|tex| Plane::new(tex, scale / map.step)),
+            visible,
+            margin,
         };
-        let mut area=Rect::NOTHING;
-        let mut batch=Batch::default();
-        let continuous=spec.tool==Tool::Eraser && brush.continuous(spec.tool);
-        if spec.tool==Tool::Smudge {
-            area=prepare.smear(&mut batch,confirmed,pending,predicted)?;
+        let mut area = Rect::NOTHING;
+        let mut batch = Batch::default();
+        let continuous = spec.tool == Tool::Eraser && brush.continuous(spec.tool);
+        if spec.tool == Tool::Smudge {
+            area = prepare.smear(&mut batch, confirmed, pending, predicted)?;
         } else if continuous {
-            area=prepare.contour(&mut batch,confirmed.last(),pending,predicted);
+            area = prepare.contour(&mut batch, confirmed.last(), pending, predicted);
         } else {
             for d in pending {
-                if let Some(bounds)=prepare.add(&mut batch,d,1.) {area=area.union(bounds);}
+                if let Some(bounds) = prepare.add(&mut batch, d, 1.) {
+                    area = area.union(bounds);
+                }
             }
-            for (i,d) in predicted.iter().enumerate() {
-                if let Some(bounds)=prepare.add(&mut batch,d,fade(i,predicted.len())) {area=area.union(bounds);}
+            for (i, d) in predicted.iter().enumerate() {
+                if let Some(bounds) = prepare.add(&mut batch, d, fade(i, predicted.len())) {
+                    area = area.union(bounds);
+                }
             }
         }
         let split = batch.instances.len() as u32;
-        if split==0 {return None;}
-        let substrate=if liquid {
-            Some(surface::Backdrop::capture(doc,spec,map,area,&batch,layer_gain,continuous)?)
-        } else {None};
+        if split == 0 {
+            return None;
+        }
+        let substrate = if liquid {
+            Some(surface::Backdrop::capture(
+                doc, spec, map, area, &batch, layer_gain, continuous,
+            )?)
+        } else {
+            None
+        };
         if continuous && !confirmed.is_empty() {
-            prepare.visible=area;
-            prepare.contour(&mut batch,None,confirmed,&[]);
-        } else if cap<1. && spec.tool!=Tool::Smudge {
+            prepare.visible = area;
+            prepare.contour(&mut batch, None, confirmed, &[]);
+        } else if cap < 1. && spec.tool != Tool::Smudge {
             prepare.visible = area;
             for d in confirmed {
                 // Reject distant confirmed history before trigonometry or
                 // looking up a sequence image. Inverse mapping isn't needed.
-                let center=map.origin+map.x*d.x+map.y*d.y;
-                let extent=(2.*d.radius+4.*map.step)*(map.x.length()+map.y.length());
+                let center = map.origin + map.x * d.x + map.y * d.y;
+                let extent = (2. * d.radius + 4. * map.step) * (map.x.length() + map.y.length());
                 if area.expand(extent).contains(center) {
-                    prepare.add(&mut batch,d,1.);
+                    prepare.add(&mut batch, d, 1.);
                 }
             }
         }
         Some(Self {
-            area,map,cap,substrate,grain:brush.grain.clamp(0.,1.),
-            seed:spec.seed as u32 ^ (spec.seed>>32) as u32,
-            dual:brush.dual.as_ref().map_or(0.,|v|v.strength.clamp(0.,1.)),
-            dual_mode:brush.dual.as_ref().map_or(0,|v|v.mode as u32),
-            paper,batch,split,slot:AtomicUsize::new(usize::MAX),
+            area,
+            map,
+            cap,
+            substrate,
+            grain: brush.grain.clamp(0., 1.),
+            seed: spec.seed as u32 ^ (spec.seed >> 32) as u32,
+            dual: brush.dual.as_ref().map_or(0., |v| v.strength.clamp(0., 1.)),
+            dual_mode: brush.dual.as_ref().map_or(0, |v| v.mode as u32),
+            paper,
+            batch,
+            split,
+            slot: AtomicUsize::new(usize::MAX),
         })
     }
 }
 
-fn fade(i:usize,count:usize)->f32 {
-    let t=(i+1) as f32/count as f32;
-    1.-0.85*t*t*(3.-2.*t)
+fn fade(i: usize, count: usize) -> f32 {
+    let t = (i + 1) as f32 / count as f32;
+    1. - 0.85 * t * t * (3. - 2. * t)
 }
 
 #[cfg(test)]
@@ -324,43 +441,73 @@ mod tests {
     use mousedraw_canvas::{Depth, InkPoint};
     use mousedraw_ink::PreviewSampler;
 
-    fn fixture() -> (StrokeSpec,Document,[Pos2;4],Dab) {
-        let doc=Document::new(128,96,Depth::Sixteen).unwrap();
-        let spec=StrokeSpec {
-            brush:Brush {size:8.,opacity:0.5,..Default::default()},
-            tool:Tool::Brush, color:[65535,0,0,65535], seed:42,
+    fn fixture() -> (StrokeSpec, Document, [Pos2; 4], Dab) {
+        let doc = Document::new(128, 96, Depth::Sixteen).unwrap();
+        let spec = StrokeSpec {
+            brush: Brush {
+                size: 8.,
+                opacity: 0.5,
+                ..Default::default()
+            },
+            tool: Tool::Brush,
+            color: [65535, 0, 0, 65535],
+            seed: 42,
         };
-        let mut dabs=Vec::new();
-        PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,doc.dimensions())
-            .push_into(InkPoint::new(48.5,36.5,1.,500),&mut dabs);
-        let corners=[pos2(128.,0.),pos2(0.,0.),pos2(0.,96.),pos2(128.,96.)];
-        (spec,doc,corners,dabs[0])
+        let mut dabs = Vec::new();
+        PreviewSampler::new(
+            spec.brush.clone(),
+            spec.tool,
+            spec.color,
+            spec.seed,
+            doc.dimensions(),
+        )
+        .push_into(InkPoint::new(48.5, 36.5, 1., 500), &mut dabs);
+        let corners = [pos2(128., 0.), pos2(0., 0.), pos2(0., 96.), pos2(128., 96.)];
+        (spec, doc, corners, dabs[0])
     }
 
     #[test]
     fn crop_ignores_distant_history_and_fades_only_prediction() {
-        let (spec,doc,corners,d)=fixture();
-        let other=Dab {x:110.,..d};
-        let stroke=Feedback::build(&spec,&doc,corners,Rect::EVERYTHING,1.,&[other,d],&[d],&[d,d]).unwrap();
-        assert_eq!(stroke.batch.instances.len(),4);
-        assert_eq!(stroke.split,3);
-        assert!(stroke.area.contains(pos2(79.5,36.5)));
-        assert!(stroke.area.width()<15.);
-        assert_eq!(stroke.batch.instances[0].ink[3],1.);
-        assert!(stroke.batch.instances[1].ink[3]>stroke.batch.instances[2].ink[3]);
-        assert_eq!(stroke.batch.instances[3].ink[3],1.);
-        assert_eq!(stroke.batch.runs.len(),1);
-        assert!(Feedback::build(&spec,&doc,corners,Rect::EVERYTHING,1.,&[d],&[],&[]).is_none());
+        let (spec, doc, corners, d) = fixture();
+        let other = Dab { x: 110., ..d };
+        let stroke = Feedback::build(
+            &spec,
+            &doc,
+            corners,
+            Rect::EVERYTHING,
+            1.,
+            &[other, d],
+            &[d],
+            &[d, d],
+        )
+        .unwrap();
+        assert_eq!(stroke.batch.instances.len(), 4);
+        assert_eq!(stroke.split, 3);
+        assert!(stroke.area.contains(pos2(79.5, 36.5)));
+        assert!(stroke.area.width() < 15.);
+        assert_eq!(stroke.batch.instances[0].ink[3], 1.);
+        assert!(stroke.batch.instances[1].ink[3] > stroke.batch.instances[2].ink[3]);
+        assert_eq!(stroke.batch.instances[3].ink[3], 1.);
+        assert_eq!(stroke.batch.runs.len(), 1);
+        assert!(
+            Feedback::build(&spec, &doc, corners, Rect::EVERYTHING, 1., &[d], &[], &[]).is_none()
+        );
     }
 
     #[test]
     fn pixel_heads_snap_to_document_edges_before_view_rotation() {
-        let (_,_,_,d)=fixture();
-        let pixel=Dab {radius:2.61,ratio:0.75,shape:TipShape::Pixel,angle:1.2,..d};
-        let (head,shape)=Head::new(&pixel,None,1.);
-        assert_eq!(shape,3.);
-        let [x,y,rx,ry]=head.size;
-        assert_eq!([(x-rx).fract(),(y-ry).fract()],[0.,0.]);
-        assert_eq!(head.style[0..2],[1.,0.]);
+        let (_, _, _, d) = fixture();
+        let pixel = Dab {
+            radius: 2.61,
+            ratio: 0.75,
+            shape: TipShape::Pixel,
+            angle: 1.2,
+            ..d
+        };
+        let (head, shape) = Head::new(&pixel, None, 1.);
+        assert_eq!(shape, 3.);
+        let [x, y, rx, ry] = head.size;
+        assert_eq!([(x - rx).fract(), (y - ry).fract()], [0., 0.]);
+        assert_eq!(head.style[0..2], [1., 0.]);
     }
 }

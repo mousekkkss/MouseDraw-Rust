@@ -8,8 +8,8 @@ mod dabs;
 mod geometry;
 mod renderer;
 
+pub use dabs::{paint_dabs, paint_liquid, paint_liquid_with_baseline};
 pub use geometry::Point;
-pub use dabs::{paint_dabs,paint_liquid,paint_liquid_with_baseline};
 pub use renderer::{install, trim};
 
 use egui::{Painter, Pos2};
@@ -45,7 +45,14 @@ pub fn paint_tail(
     if points.len() < 2 {
         return;
     }
-    submit(painter, points, color, hardness, Some(corners), Some(points[0]));
+    submit(
+        painter,
+        points,
+        color,
+        hardness,
+        Some(corners),
+        Some(points[0]),
+    );
 }
 
 fn submit(
@@ -79,7 +86,12 @@ mod tests {
     #[test]
     fn a_tail_requires_at_least_one_unconfirmed_sample() {
         let ctx = egui::Context::default();
-        let p = Point { x: 20.0, y: 20.0, radius: 3.0, opacity: 0.5 };
+        let p = Point {
+            x: 20.0,
+            y: 20.0,
+            radius: 3.0,
+            opacity: 0.5,
+        };
         let q = Point { x: 60.0, ..p };
         let corners = [
             egui::pos2(0.0, 0.0),
@@ -93,6 +105,12 @@ mod tests {
                 paint_tail(&painter, points, [0, 0, 0, 128], 0.5, corners);
             }
         });
-        assert_eq!(out.shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Callback(_))).count(), 1);
+        assert_eq!(
+            out.shapes
+                .iter()
+                .filter(|s| matches!(s.shape, egui::Shape::Callback(_)))
+                .count(),
+            1
+        );
     }
 }

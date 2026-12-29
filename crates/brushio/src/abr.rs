@@ -11,19 +11,33 @@ use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
 fn num(v: &Value, key: &str, default: f32) -> f32 {
-    v[key].as_f64().map(|v| v as f32).filter(|n| n.is_finite()).unwrap_or(default)
+    v[key]
+        .as_f64()
+        .map(|v| v as f32)
+        .filter(|n| n.is_finite())
+        .unwrap_or(default)
 }
 
 fn flag(v: &Value, key: &str) -> bool {
     v[key].as_bool().unwrap_or(false)
 }
 
-fn legacy_record(mut data: Reader<'_>, version: u16, kind: u16, index: usize, budget: &mut Budget) -> Parse<Preset> {
+fn legacy_record(
+    mut data: Reader<'_>,
+    version: u16,
+    kind: u16,
+    index: usize,
+    budget: &mut Budget,
+) -> Parse<Preset> {
     data.take(4)?;
     let spacing = data.word()?;
     let mut brush = Brush {
         pressure_size: false,
-        spacing: if spacing == 0 { 0.025 } else { f32::from(spacing) / 100.0 },
+        spacing: if spacing == 0 {
+            0.025
+        } else {
+            f32::from(spacing) / 100.0
+        },
         hardness: 1.0,
         ..Default::default()
     };
@@ -36,7 +50,11 @@ fn legacy_record(mut data: Reader<'_>, version: u16, kind: u16, index: usize, bu
             brush.hardness = f32::from(data.word()?) / 100.0;
         }
         2 => {
-            if version == 2 && let Some(label) = title(&data.unicode()?) { name = label; }
+            if version == 2
+                && let Some(label) = title(&data.unicode()?)
+            {
+                name = label;
+            }
             data.take(9)?;
             let tip = raster::sample(&mut data, budget)?;
             brush.size = tip.width().max(tip.height()) as f32;
@@ -44,9 +62,13 @@ fn legacy_record(mut data: Reader<'_>, version: u16, kind: u16, index: usize, bu
         }
         _ => return Err("不支持的旧式 ABR 条目".into()),
     }
-    if brush.size <= 0.0 { return Err("ABR 直径无效".into()); }
+    if brush.size <= 0.0 {
+        return Err("ABR 直径无效".into());
+    }
     let mut preset = Preset::new(&name, brush);
-    if spacing == 0 { preset.warn("自动间距已转为密集盖印"); }
+    if spacing == 0 {
+        preset.warn("自动间距已转为密集盖印");
+    }
     Ok(preset)
 }
 
@@ -58,7 +80,13 @@ struct Resources<'a> {
 }
 
 impl Resources<'_> {
-    fn shape(&self, raw: &Value, mirror: bool, notes: &mut Preset, budget: &mut Budget) -> Parse<Brush> {
+    fn shape(
+        &self,
+        raw: &Value,
+        mirror: bool,
+        notes: &mut Preset,
+        budget: &mut Budget,
+    ) -> Parse<Brush> {
         let mut b = Brush {
             size: num(raw, "Dmtr", 28.0),
             angle: -num(raw, "Angl", 0.0).to_radians(),
@@ -76,23 +104,42 @@ impl Resources<'_> {
         match text(raw, "$class") {
             "computedBrush" => {}
             "sampledBrush" => {
-                let tip = self.heads.get(text(raw, "sampledData")).ok_or("ABR 缺少对应取样笔尖")?;
-                b.tip = Some(mask::flip(tip, flag(raw, "flipX") ^ mirror, flag(raw, "flipY"), budget)?);
+                let tip = self
+                    .heads
+                    .get(text(raw, "sampledData"))
+                    .ok_or("ABR 缺少对应取样笔尖")?;
+                b.tip = Some(mask::flip(
+                    tip,
+                    flag(raw, "flipX") ^ mirror,
+                    flag(raw, "flipY"),
+                    budget,
+                )?);
             }
             "dBrush" => {
                 b.follow_direction = flag(raw, "physics");
-                if num(raw, "Shp ", 0.0) >= 5.0 { b.ratio = 0.67; }
+                if num(raw, "Shp ", 0.0) >= 5.0 {
+                    b.ratio = 0.67;
+                }
                 b.grain = (1.0 - num(raw, "Dnst", 0.5)).clamp(0.05, 0.95);
                 notes.warn("毛束按密度与轮廓近似，未复原单根刷毛物理形变");
             }
             "dTips" => {
                 let side = raw["dtipsGridSize"].as_u64().unwrap_or(0);
-                let height = raw["dtipsErodibleTipHeightMap"].as_u64()
-                    .and_then(|id| usize::try_from(id).ok()).and_then(|id| self.blobs.get(id));
-                if let Some(bytes) = height && (1..=2048).contains(&side) && side * side == bytes.len() as u64 {
+                let height = raw["dtipsErodibleTipHeightMap"]
+                    .as_u64()
+                    .and_then(|id| usize::try_from(id).ok())
+                    .and_then(|id| self.blobs.get(id));
+                if let Some(bytes) = height
+                    && (1..=2048).contains(&side)
+                    && side * side == bytes.len() as u64
+                {
                     let n = side as u32;
                     budget.pixels(n, n)?;
-                    b.tip = Some(mask::texture(n, n, bytes.iter().map(|&v| u16::from(v) * 257).collect())?);
+                    b.tip = Some(mask::texture(
+                        n,
+                        n,
+                        bytes.iter().map(|&v| u16::from(v) * 257).collect(),
+                    )?);
                 } else {
                     b.shape = match raw["dtipsType"].as_u64() {
                         Some(1 | 3) => TipShape::Rectangle,
@@ -105,7 +152,9 @@ impl Resources<'_> {
             }
             _ => return Err("未识别的 ABR 笔尖类型".into()),
         }
-        if b.size <= 0.0 { return Err("ABR 直径无效".into()); }
+        if b.size <= 0.0 {
+            return Err("ABR 直径无效".into());
+        }
         Ok(b)
     }
 
@@ -119,7 +168,9 @@ impl Resources<'_> {
         let prop = |key: &str, default| num(tools, key, default * 100.0) / 100.0;
         b.opacity = prop("Opct", 1.0);
         b.flow = prop("flow", 1.0);
-        if flag(tools, "smoothing") { b.stabilization = prop("smoothingValue", 0.0); }
+        if flag(tools, "smoothing") {
+            b.stabilization = prop("smoothingValue", 0.0);
+        }
         if text(tools, "$class") == "MixB" {
             b.color_pickup = prop("mix", 0.0);
             b.dilution = prop("wetness", 0.0);
@@ -131,7 +182,9 @@ impl Resources<'_> {
         }
         let enabled = flag(raw, "useTipDynamics");
         let control = |key: &str, use_parent: bool| {
-            tools.get(key).or_else(|| if use_parent { raw.get(key) } else { None })
+            tools
+                .get(key)
+                .or_else(|| if use_parent { raw.get(key) } else { None })
         };
         if let Some(size) = control("szVr", enabled) {
             b.size_jitter = num(size, "jitter", 0.0);
@@ -152,7 +205,9 @@ impl Resources<'_> {
             b.follow_direction |= matches!(direction["bVTy"].as_i64(), Some(5 | 6));
             b.follow_azimuth = direction["bVTy"] == 3;
             b.angle_jitter = PI * num(direction, "jitter", 0.0);
-            if flag(raw, "brushProjection") { b.tilt = true; }
+            if flag(raw, "brushProjection") {
+                b.tilt = true;
+            }
         }
         b.pressure_size |= flag(tools, "usePressureOverridesSize");
         b.pressure_opacity = flag(tools, "usePressureOverridesOpacity");
@@ -177,30 +232,51 @@ impl Resources<'_> {
             let scatter = &raw["scatterDynamics"];
             b.scatter = num(scatter, "jitter", 0.0);
             if scatter["bVTy"] == 2 {
-                b.dynamics.pressure_scatter = Curve(vec![[0.0, num(scatter, "Mnm ", 0.0)], [1.0, 1.0]]);
+                b.dynamics.pressure_scatter =
+                    Curve(vec![[0.0, num(scatter, "Mnm ", 0.0)], [1.0, 1.0]]);
             }
-            if num(raw, "Cnt ", 1.0) > 1.0 { preset.warn("多重喷点已映射为单笔尖散布"); }
+            if num(raw, "Cnt ", 1.0) > 1.0 {
+                preset.warn("多重喷点已映射为单笔尖散布");
+            }
         }
-        if flag(raw, "Rpt ") { b.airbrush_hz = 24.0; }
-        if flag(raw, "Nose") { b.grain = b.grain.max(0.73); }
-        if flag(raw, "Wtdg") { preset.warn("湿边效果需另行核对"); }
+        if flag(raw, "Rpt ") {
+            b.airbrush_hz = 24.0;
+        }
+        if flag(raw, "Nose") {
+            b.grain = b.grain.max(0.73);
+        }
+        if flag(raw, "Wtdg") {
+            preset.warn("湿边效果需另行核对");
+        }
         if flag(raw, "useTexture") {
             if let Some(paper) = self.papers.get(text(&raw["Txtr"], "Idnt")) {
                 b.texture = Some(if flag(raw, "InvT") {
                     budget.pixels(paper.width(), paper.height())?;
-                    mask::texture(paper.width(), paper.height(), paper.coverage().iter().map(|v| !v).collect())?
-                } else { paper.clone() });
+                    mask::texture(
+                        paper.width(),
+                        paper.height(),
+                        paper.coverage().iter().map(|v| !v).collect(),
+                    )?
+                } else {
+                    paper.clone()
+                });
                 b.texture_strength = num(raw, "textureDepth", 1.0);
                 b.texture_scale = num(raw, "textureScale", 1.0);
-            } else { preset.warn("没有找到对应的 ABR 纸纹"); }
+            } else {
+                preset.warn("没有找到对应的 ABR 纸纹");
+            }
         }
         let dual = &raw["dualBrush"];
         if flag(dual, "useDualBrush") {
             match self.shape(&dual["Brsh"], flag(dual, "Flip"), &mut preset, budget) {
                 Ok(secondary) => {
                     b.dual = Some(DualTip {
-                        shape: secondary.shape, tip: secondary.tip, scale: secondary.size / b.size,
-                        ratio: secondary.ratio, angle: secondary.angle, hardness: secondary.hardness,
+                        shape: secondary.shape,
+                        tip: secondary.tip,
+                        scale: secondary.size / b.size,
+                        ratio: secondary.ratio,
+                        angle: secondary.angle,
+                        hardness: secondary.hardness,
                         ..Default::default()
                     });
                     if flag(dual, "useScatter") || num(dual, "Cnt ", 1.0) > 1.0 {
@@ -222,9 +298,16 @@ fn folders(list: &[Value]) -> Vec<Option<String>> {
     for item in list {
         match text(item, "$class") {
             "Grup" => stack.push(title(text(item, "Nm  ")).unwrap_or_default()),
-            "groupEnd" => { stack.pop(); }
+            "groupEnd" => {
+                stack.pop();
+            }
             "preset" if paths.len() < super::MAX_PRESETS => {
-                let parts = stack.iter().filter(|name| !name.is_empty()).take(8).cloned().collect::<Vec<_>>();
+                let parts = stack
+                    .iter()
+                    .filter(|name| !name.is_empty())
+                    .take(8)
+                    .cloned()
+                    .collect::<Vec<_>>();
                 paths.push(title(&parts.join(" / ")));
             }
             _ => {}
@@ -253,7 +336,11 @@ fn read_heads<'a>(
                 Ok((id, raster::sample(&mut block, budget)?))
             })()
         };
-        let catalog = if patterns { &mut resources.papers } else { &mut resources.heads };
+        let catalog = if patterns {
+            &mut resources.papers
+        } else {
+            &mut resources.heads
+        };
         match result {
             Ok((id, texture)) => {
                 if id.is_empty() || catalog.insert(id, texture).is_some() {
@@ -289,15 +376,27 @@ pub(crate) fn read(bytes: &[u8], budget: &mut Budget, batch: &mut Batch) -> Pars
     let mut paths = Vec::new();
     while !data.0.is_empty() {
         debit(&mut budget.files, 1, "ABR 区段数量超限")?;
-        if data.take(4)? != b"8BIM" { return Err("ABR 区段标识无效".into()); }
+        if data.take(4)? != b"8BIM" {
+            return Err("ABR 区段标识无效".into());
+        }
         let tag = data.fixed::<4>()?;
         let mut section = data.block(true)?;
         match &tag {
-            b"samp" | b"patt" => read_heads(&mut section, minor, &tag == b"patt", &mut resources, batch, budget)?,
+            b"samp" | b"patt" => read_heads(
+                &mut section,
+                minor,
+                &tag == b"patt",
+                &mut resources,
+                batch,
+                budget,
+            )?,
             b"desc" | b"phry" => {
                 let mut desc = match section.descriptor(budget, &mut resources.blobs) {
                     Ok(value) => value,
-                    Err(Problem::Invalid(reason)) => { batch.skip(reason); continue; }
+                    Err(Problem::Invalid(reason)) => {
+                        batch.skip(reason);
+                        continue;
+                    }
                     Err(limit) => return Err(limit),
                 };
                 if &tag == b"desc" {
@@ -324,11 +423,14 @@ pub(crate) fn read(bytes: &[u8], budget: &mut Budget, batch: &mut Batch) -> Pars
     if batch.accepted.is_empty() {
         for (i, head) in resources.heads.into_values().enumerate() {
             budget.candidate()?;
-            let mut p = Preset::new(&format!("ABR 取样 {}", i + 1), Brush {
-                size: head.width().max(head.height()) as f32,
-                tip: Some(head),
-                ..Default::default()
-            });
+            let mut p = Preset::new(
+                &format!("ABR 取样 {}", i + 1),
+                Brush {
+                    size: head.width().max(head.height()) as f32,
+                    tip: Some(head),
+                    ..Default::default()
+                },
+            );
             p.warn("缺少可读的 ABR 预设，仅提取内嵌笔尖");
             batch.add(Ok(p))?;
         }

@@ -23,7 +23,8 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     private final PointerStream input;
     private final DisplayManager displays;
     private final PowerManager power;
-    private boolean valid, editing, active, elevated, constrained;
+    private final DevicePolicy policy = new DevicePolicy();
+    private boolean valid, editing, active, elevated, watching;
     private long activeUntil;
     private int width, height;
     private final Runnable cool = new Runnable() {
@@ -43,13 +44,28 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
         getHolder().addCallback(this);
         setFocusable(true);
         setFocusableInTouchMode(true);
-        if (Build.VERSION.SDK_INT >= 34) setAutoHandwritingEnabled(false);
+        if (Build.VERSION.SDK_INT >= 33) setAutoHandwritingEnabled(false);
     }
 
     void resume() {
         if (active) return;
         active = true;
-        displays.registerDisplayListener(this, null);
+        if (displays != null) {
+            try {
+                if (Build.VERSION.SDK_INT >= 36) {
+                    long events = DisplayManager.EVENT_TYPE_DISPLAY_ADDED
+                            | DisplayManager.EVENT_TYPE_DISPLAY_CHANGED
+                            | DisplayManager.EVENT_TYPE_DISPLAY_REMOVED
+                            | DisplayManager.EVENT_TYPE_DISPLAY_REFRESH_RATE;
+                    displays.registerDisplayListener(getContext().getMainExecutor(), events, this);
+                } else {
+                    displays.registerDisplayListener(this, null);
+                }
+                watching = true;
+            } catch (RuntimeException unavailable) {
+                watching = false; // configure() still refreshes the current display.
+            }
+        }
         constraints();
         renderer.controls(RenderLoop.RESUME);
         refresh();
@@ -58,32 +74,57 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     void pause() {
         if (!active) return;
         active = false;
-        displays.unregisterDisplayListener(this);
-        removeCallbacks(cool);
-        setFast(false);
-        input.reset();
+        if (watching) {
+            try { displays.unregisterDisplayListener(this); }
+            catch (RuntimeException unavailable) { /* Service may have stopped. */ }
+            watching = false;
+        }
+        resetInput();
+        policy.reset();
         renderer.controls(RenderLoop.PAUSE);
     }
 
+    boolean active() { return active; }
+
+    void resetInput() {
+        stopBoost();
+        input.reset();
+    }
+
+    private void stopBoost() {
+        removeCallbacks(cool);
+        activeUntil = 0;
+        setFast(false);
+    }
+
     void constraints() {
-        boolean limited = power != null && (power.isPowerSaveMode() ||
-                (Build.VERSION.SDK_INT >= 29 && power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_MODERATE));
-        if (limited != constrained) {
-            constrained = limited;
-            if (limited) setFast(false);
+        if (!active || power == null) return;
+        try {
+            policy.saving(power.isPowerSaveMode());
+            if (policy.constrained()) stopBoost();
+            if (Build.VERSION.SDK_INT >= 29) thermal(power.getCurrentThermalStatus());
+        } catch (RuntimeException unavailable) {
+            // Keep the most recent valid thermal or power-save report.
+        }
+    }
+
+    void thermal(int status) {
+        if (active && policy.thermal(status)) {
+            if (policy.constrained()) stopBoost();
+            renderer.controls(RenderLoop.THERMAL, status);
         }
     }
 
     private void refresh() {
         Display display = getDisplay();
-        if (display != null) {
+        if (active && display != null) {
             float hz = display.getRefreshRate();
-            if (Float.isFinite(hz) && hz > 0) renderer.controls(RenderLoop.RATE, hz);
+            if (policy.refresh(hz)) renderer.controls(RenderLoop.RATE, hz);
         }
     }
 
     private void boost() {
-        if (!active || !valid || constrained) return;
+        if (!active || !valid || policy.constrained()) return;
         activeUntil = SystemClock.uptimeMillis() + 350;
         if (elevated) return;
         setFast(true);
@@ -102,8 +143,8 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
                     Display display = getDisplay();
                     if (display == null) return;
                     Display.Mode mode = display.getMode();
-                    hz = mode.getRefreshRate();
-                    for (float rate : mode.getAlternativeRefreshRates()) hz = Math.max(rate, hz);
+                    hz = DevicePolicy.seamless(mode.getRefreshRate(), mode.getAlternativeRefreshRates());
+                    if (hz == 0) return;
                 }
                 getHolder().getSurface().setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
                         Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
@@ -127,8 +168,8 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
         configure();
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
-        removeCallbacks(cool);
-        setFast(false);
+        if (input.contact()) renderer.controls(RenderLoop.INTERRUPTED);
+        resetInput();
         valid = false;
         width = height = 0;
         renderer.releaseWindow();
@@ -143,11 +184,12 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
             requestFocus();
-            getParent().requestDisallowInterceptTouchEvent(true);
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             requestUnbufferedDispatch(e);
         }
-        boost();
-        return input.accept(e);
+        boolean handled = input.accept(e);
+        if (handled && input.contact()) boost();
+        return handled;
     }
 
     @Override public boolean onHoverEvent(MotionEvent e) {
@@ -191,6 +233,10 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback,
     }
 
     private boolean hardwareKey(int code, KeyEvent e, boolean down) {
+        if (input.stylusKey(code, e.getDeviceId(), down && !e.isCanceled())) return true;
+        if (code == KeyEvent.KEYCODE_STYLUS_BUTTON_TERTIARY || code == KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL) {
+            return false;
+        }
         if (e.isSystem() || code == KeyEvent.KEYCODE_BACK) return false;
         int mask = modifiers(e);
         if (editing && ((mask & 10) != 0 || code == KeyEvent.KEYCODE_PASTE ||

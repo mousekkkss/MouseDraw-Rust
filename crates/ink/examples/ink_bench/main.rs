@@ -21,28 +21,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("ink_bench requires a release build".into());
     }
     let mut args = std::env::args_os().skip(1);
-    let output = args.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("target/ink-bench"));
+    let output = args
+        .next()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/ink-bench"));
     if args.next().is_some() {
         return Err("only one optional output directory is accepted".into());
     }
-    let clock = report::Stats::new((0..1024).map(|_|runner::elapsed_ns(Instant::now())).collect());
+    let clock = report::Stats::new(
+        (0..1024)
+            .map(|_| runner::elapsed_ns(Instant::now()))
+            .collect(),
+    );
     let base = surface::substrate();
     let presets = matrix::presets();
-    let total = presets.len()*DOCUMENTS.len()*ZOOM.len();
+    let total = presets.len() * DOCUMENTS.len() * ZOOM.len();
     let mut rows = Vec::with_capacity(total);
     let start = Instant::now();
     for size in DOCUMENTS {
         for &zoom in &ZOOM {
             for preset in &presets {
-                let trial = Trial::new(preset,size,zoom);
+                let trial = Trial::new(preset, size, zoom);
                 rows.push(trial.measure(&base));
             }
         }
-        println!("{} × {} verified, {}/{} cases",size[0],size[1],rows.len(),total);
+        println!(
+            "{} × {} verified, {}/{} cases",
+            size[0],
+            size[1],
+            rows.len(),
+            total
+        );
     }
-    assert_eq!(rows.len(),total);
+    assert_eq!(rows.len(), total);
     let duration = runner::elapsed_ns(start);
-    report::save(&output,&rows,duration,clock)?;
-    println!("{} synthetic CPU cases in {:.3} s. Output ink-bench.json and ink-bench.tsv",total,duration as f64/1e9);
+    report::save(&output, &rows, duration, clock)?;
+    println!(
+        "{} synthetic CPU cases in {:.3} s. Output ink-bench.json and ink-bench.tsv",
+        total,
+        duration as f64 / 1e9
+    );
     Ok(())
 }

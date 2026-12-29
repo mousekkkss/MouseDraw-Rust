@@ -38,6 +38,55 @@ fn parameters() -> serde_json::Value {
 }
 
 #[test]
+fn painter_rotation_tilt_and_stroke_start_variations_keep_their_units() {
+    let mut data=parameters();
+    data["head-properties"]["rotation"]=json!(-0.42);
+    data["dynamics-properties"]["tilt - offset"]=json!(0.65);
+    data["jitter-properties"]["color-start hue"]=json!(0.5);
+    data["jitter-properties"]["start-angle"]=json!(0.125);
+    data["bleed-properties"]=json!({"bleed-dryout":0.37,"bleed-glaze":0.22,"bleed-rate":0.48});
+    let bytes=zip(&[("properties.json",data.to_string().as_bytes())]);
+    let b=import("tip.prbr",&bytes).unwrap().remove(0).brush;
+    assert_eq!(b.rotation,-0.42);
+    assert_eq!(b.tilt_offset,0.65);
+    assert_eq!(b.start_hue_jitter,std::f32::consts::FRAC_PI_2);
+    assert_eq!(b.start_angle_jitter,std::f32::consts::FRAC_PI_8);
+    assert_eq!([b.dryout,b.bleed_glaze,b.bleed_spread],[0.37,0.22,0.48]);
+}
+
+#[test]
+fn shelf_import_maps_color_cluster_controls_and_bounded_additional_inputs() {
+    use mousedraw_ink::InputSource;
+    let data = json!({
+        "name":"合成多粒", "tip":"round", "count":2,
+        "painter":{"enabled":true,"rotation":-0.21,"tiltOffset":0.42},
+        "advanced":{"enabled":true,
+            "shape":{"enabled":true,"angle":"fade","range":90,"projection":true,
+                "roundness":{"source":"tilt"},"spacing":{"source":"pressure"}},
+            "scatter":{"enabled":true,"both":false,"maxCount":7,"range":0.8,
+                "amount":{"source":"speed","invert":true,
+                    "extra":[{"source":"pressure"},{"source":"tilt"},{"source":"fade"}]}},
+            "color":{"enabled":true,"mix":0.4,"perTip":false,"temperature":-0.3,
+                "hue":90,"purity":0.12,"background":{"source":"progress"}},
+            "inputs":{"enabled":true,"steps":85}
+        }
+    });
+    let b=import("json",&serde_json::to_vec(&data).unwrap()).unwrap().remove(0).brush;
+    assert!(b.projection && !b.scatter_both && !b.color_per_tip);
+    assert_eq!((b.count,b.scatter,b.fade_steps),(7,0.8,85));
+    assert_eq!(b.controls.count.len(),3);
+    assert_eq!(b.controls.count[0].source,InputSource::Speed);
+    assert!(b.controls.count[0].invert);
+    assert_eq!(b.controls.count[2].source,InputSource::Tilt);
+    assert_eq!(b.controls.angle,InputSource::Fade);
+    assert_eq!(b.controls.roundness[0].minimum,0.25);
+    assert_eq!(b.controls.background[0].source,InputSource::Progress);
+    assert_eq!(b.controls.spacing[0].source,InputSource::Pressure);
+    assert_eq!(b.hue_shift,std::f32::consts::FRAC_PI_2);
+    assert_eq!([b.rotation,b.tilt_offset,b.background_mix,b.temperature,b.purity],[-0.21,0.42,0.4,-0.3,0.12]);
+}
+
+#[test]
 fn painter_tool_slots_and_screen_space_curves() {
     let data = zip(&[("properties.json", parameters().to_string().as_bytes())]);
     let items = import("pen.PRBR", &data).unwrap();

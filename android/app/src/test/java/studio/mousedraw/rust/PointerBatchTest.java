@@ -125,4 +125,51 @@ public class PointerBatchTest {
         assertSame(outstanding.get(1), outstanding.get(3));
         assertEquals(0, outstanding.get(0).getLong(8));
     }
+
+    @Test public void screenOrientationUsesPositiveXAndPreservesUprightDirectionOnlyForTheSamePen() {
+        float half = (float) (Math.PI / 2);
+        batch.sample(DOWN, PEN, 1, PEN_ID, 0, 10, 10, 0.5f, 0.4f, 0);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 1, 11, 10, 0.5f, 0.4f, half);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 2, 12, 10, 0.5f, 0.4f, 2 * half);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 3, 13, 10, 0.5f, 0.4f, -half);
+        batch.sample(UP, PEN, 0, PEN_ID, 4, 14, 10, 0, 0, Float.NaN);
+        sample(DOWN, PEN, id(8, PEN, 0), 5);
+        batch.flush();
+        assertEquals(-0.4f, rows.get(0).getFloat(40), 1e-5);
+        assertEquals(0.4f, rows.get(1).getFloat(36), 1e-5);
+        assertEquals(0.4f, rows.get(2).getFloat(40), 1e-5);
+        assertEquals(-0.4f, rows.get(3).getFloat(36), 1e-5);
+        assertEquals(rows.get(3).getFloat(44), rows.get(4).getFloat(44), 0);
+        assertEquals(0, rows.get(5).getFloat(44), 0);
+    }
+
+    @Test public void duplicateHistoryCannotRewindAnAlreadyDeliveredStrokeOrLeaveAContactBehind() {
+        sample(DOWN, PEN, PEN_ID, 2000);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 4500, 13, 15, 0.6f, 0, 0);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 3300, 9, 10, 0.4f, 0, 0);
+        assertFalse(batch.orphan(PEN_ID, 3000, false));
+        assertFalse(batch.orphan(id(9, PEN, 0), 5000, false));
+        assertTrue(batch.orphan(PEN_ID, 5000, false));
+        assertTrue(batch.orphan(PEN_ID, 4500, true));
+        batch.sample(UP, PEN, 0, PEN_ID, 4400, 9, 9, 1, 0, 0);
+        batch.sample(HOVER, PEN, 0, PEN_ID, 6000, 15, 19, 1, 0, 0);
+        batch.flush();
+        assertEquals(4, rows.size());
+        assertFalse(batch.contact());
+        assertEquals(4500, rows.get(2).getLong(8));
+        assertEquals(13, rows.get(2).getFloat(24), 0);
+        assertEquals(0, rows.get(3).getFloat(32), 0);
+    }
+
+    @Test public void malformedPenDownCannotCancelAnExistingFingerOrPoisonThePalmTimer() {
+        sample(DOWN, FINGER, FINGER_ID, 0);
+        batch.sample(DOWN, PEN, 1, PEN_ID, 10, Float.NaN, 0, 0.6f, 0, 0);
+        assertTrue(batch.active(FINGER_ID));
+        assertFalse(batch.active(PEN_ID));
+        sample(UP, FINGER, FINGER_ID, 11);
+        sample(DOWN, FINGER, FINGER_ID, 12);
+        batch.flush();
+        assertEquals(3, rows.size());
+        assertEquals(FINGER << 8 | DOWN, rows.get(2).getInt(16));
+    }
 }

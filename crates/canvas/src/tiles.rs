@@ -96,12 +96,20 @@ impl Tiles {
             .map_or(&EMPTY[..n], |t| &t.pixels[i..i + n])
     }
     pub fn row_mut(&mut self, x: u32, y: u32, width: u32) -> &mut [Color] {
+        self.row_mut_with(x,y,width,CLEAR)
+    }
+    pub fn row_mut_with(&mut self, x:u32,y:u32,width:u32,blank:Color)->&mut [Color]{
         let n = span(x, width);
         let i = offset(x, y);
         let [cx, cy] = coord(x, y);
         let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
-        let tile = Arc::make_mut(band).entry(cx).or_default();
+        let tile = Arc::make_mut(band).entry(cx).or_insert_with(||Arc::new(Tile{pixels:vec![blank;PIXELS].into_boxed_slice()}));
         &mut Arc::make_mut(tile).pixels[i..i + n]
+    }
+    pub fn iter_rect(&self,lo:Coord,hi:Coord)->impl Iterator<Item=(Coord,&Arc<Tile>)>+'_{
+        let x1=lo[0].max(hi[0]);
+        let y1=lo[1].max(hi[1]);
+        self.0.range(lo[1]..y1).flat_map(move|(&y,row)|row.range(lo[0]..x1).map(move|(&x,p)|([x,y],p)))
     }
     pub fn blit(&mut self, origin: [u32; 2], size: [u32; 2], pixels: &[Color], width: u32) {
         let [x, y] = origin;

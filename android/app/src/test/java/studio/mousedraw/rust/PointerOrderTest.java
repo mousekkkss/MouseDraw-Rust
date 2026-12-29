@@ -1,0 +1,74 @@
+package studio.mousedraw.rust;
+
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import static org.junit.Assert.*;
+import static studio.mousedraw.rust.PointerBatch.*;
+
+public class PointerOrderTest {
+    private static List<String> frame(int action, int at, int count, int history, boolean rejected) {
+        List<String> result = new ArrayList<>();
+        PointerOrder.emit(result, (rows, index, slot, phase) -> rows.add(index + "/" + slot + "/" + phase),
+                action, at, count, history, rejected);
+        return result;
+    }
+
+    @Test public void timeMajorHistoryPrecedesTheLivePositionForEachPointer() {
+        assertEquals(Arrays.asList("0/0/1","1/0/1","0/1/1","1/1/1","0/-1/1","1/-1/1"),
+                frame(MotionEvent.ACTION_MOVE, 0, 2, 2, false));
+        assertEquals(Arrays.asList("0/0/4","0/1/4","0/-1/4"),
+                frame(MotionEvent.ACTION_HOVER_MOVE, 0, 1, 2, false));
+        assertEquals(Arrays.asList("0/0/1","0/1/1","0/-1/2"),
+                frame(MotionEvent.ACTION_UP, 0, 1, 2, false));
+        assertTrue(frame(MotionEvent.ACTION_UP, 1, 1, 2, false).isEmpty());
+    }
+
+    @Test public void rejectedPalmNeverReplaysItsHistoryOrRemovesPenHistory() {
+        assertEquals(Arrays.asList("0/0/1","0/1/1","1/-1/0"),
+                frame(MotionEvent.ACTION_POINTER_DOWN, 1, 2, 2, false));
+        assertEquals(Arrays.asList("0/0/1","0/1/1","1/-1/3"),
+                frame(MotionEvent.ACTION_POINTER_UP, 1, 2, 2, true));
+        assertEquals(Arrays.asList("0/-1/3","1/-1/3"),
+                frame(MotionEvent.ACTION_CANCEL, 0, 2, 2, true));
+        assertTrue(frame(MotionEvent.ACTION_BUTTON_PRESS, 0, 1, 0, false).isEmpty());
+    }
+
+    @Test public void independentKeyAndMotionReportsDoNotStickOrLeakAcrossDevices() {
+        StylusButtons state = new StylusButtons();
+        assertTrue(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY, 3, true));
+        assertTrue(state.action(MotionEvent.BUTTON_STYLUS_PRIMARY, 3, true));
+        assertEquals(3, state.bits(3, PEN, DOWN, 0));
+        assertEquals(1, state.bits(4, PEN, DOWN, 0));
+        assertEquals(1, state.bits(3, FINGER, DOWN, MotionEvent.BUTTON_STYLUS_PRIMARY));
+        assertTrue(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY, 4, false));
+        assertEquals(2, state.bits(3, PEN, HOVER, 0));
+        assertTrue(state.action(MotionEvent.BUTTON_STYLUS_PRIMARY, 3, false));
+        assertEquals(1, state.bits(3, PEN, MOVE, 0));
+        assertTrue(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY, 3, true));
+        assertEquals(9, state.bits(3, PEN, DOWN, 0));
+        assertEquals(0, state.bits(3, PEN, LEAVE, 0));
+        state.reset();
+        assertEquals(0, state.bits(3, PEN, HOVER, 0));
+        assertFalse(state.key(KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL, 3, true));
+        assertFalse(state.key(KeyEvent.KEYCODE_BACK, 3, true));
+    }
+
+    @Test public void mouseButtonsAndPenSecondaryAliasesAreDistinct() {
+        StylusButtons state = new StylusButtons();
+        assertEquals(2, state.bits(3, MOUSE, DOWN, MotionEvent.BUTTON_SECONDARY));
+        assertEquals(5, state.bits(3, MOUSE, MOVE, MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_TERTIARY));
+        assertEquals(9, state.bits(3, PEN, DOWN,
+                MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_STYLUS_SECONDARY));
+        assertEquals(11, state.bits(3, PEN, MOVE,
+                MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY));
+        assertEquals(0, state.bits(3, PEN, CANCEL, MotionEvent.BUTTON_STYLUS_PRIMARY));
+        assertEquals(1, state.bits(3, PEN, DOWN, 0));
+    }
+}

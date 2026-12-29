@@ -17,24 +17,24 @@ pub struct Desk {
     pub raw: RawInput,
     pub requests: Vec<Request>,
     pub refresh: f32,
-    pub thermal:Option<u8>,
-    pub memory:Option<(u32,u32,bool)>,
+    pub thermal: Option<u8>,
+    pub memory: Option<(u32, u32, bool)>,
     pub editor: Editor,
     pub paint: crate::paint::Paint,
     pub view: View,
     pub projection: Projection,
     pub input: Input,
     pub brushes: [Brush; 3],
-    pub catalogue:crate::brushes::Catalogue,
-    pub dock:crate::dock::Dock,
-    pub preferences:crate::preferences::Preferences,
+    pub catalogue: crate::brushes::Catalogue,
+    pub dock: crate::dock::Dock,
+    pub preferences: crate::preferences::Preferences,
     pub tool: Tool,
     pub color: [u8; 3],
-    pub background: [u8;3],
+    pub background: [u8; 3],
     pub controls: crate::gesture::Controls,
     pub focus: bool,
-    pub rulers:bool,
-    pub grid:bool,
+    pub rulers: bool,
+    pub grid: bool,
     pub brush_open: bool,
     pub history_open: bool,
     pub prediction: bool,
@@ -59,8 +59,13 @@ pub fn slot(t: Tool) -> usize {
 impl Desk {
     pub fn new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self {
         let mut fonts = FontDefinitions::default();
-        fonts.font_data.insert("lucide".into(),FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES).into());
-        fonts.families.insert(FontFamily::Name("lucide".into()),vec!["lucide".into()]);
+        fonts.font_data.insert(
+            "lucide".into(),
+            FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES).into(),
+        );
+        fonts
+            .families
+            .insert(FontFamily::Name("lucide".into()), vec!["lucide".into()]);
         if let Some(bytes) = font {
             let font = FontData::from_owned(bytes);
             fonts.font_data.insert("system-cjk".into(), font.into());
@@ -77,8 +82,8 @@ impl Desk {
         let mut desk = Self {
             context: Context::default(),
             fonts,
-            catalogue:crate::brushes::Catalogue::new(&data),
-            preferences:crate::preferences::Preferences::new(&data),
+            catalogue: crate::brushes::Catalogue::new(&data),
+            preferences: crate::preferences::Preferences::new(&data),
             dock: Default::default(),
             data,
             android,
@@ -89,23 +94,23 @@ impl Desk {
             raw: RawInput::default(),
             requests: Vec::new(),
             refresh: 60.,
-            thermal:None,
-            memory:None,
+            thermal: None,
+            memory: None,
             editor: Editor::new(doc),
             paint: Default::default(),
             view,
             projection: Projection::default(),
             input: Input::default(),
-            brushes: [Tool::Brush,Tool::Eraser,Tool::Smudge].map(Brush::studio_default),
+            brushes: [Tool::Brush, Tool::Eraser, Tool::Smudge].map(Brush::studio_default),
             tool: Tool::Brush,
-            color: [157,21,38],
-            background: [255;3],
-            controls:Default::default(),
-            focus:false,
-            rulers:false,
-            grid:false,
-            brush_open:false,
-            history_open:false,
+            color: [157, 21, 38],
+            background: [255; 3],
+            controls: Default::default(),
+            focus: false,
+            rulers: false,
+            grid: false,
+            brush_open: false,
+            history_open: false,
             prediction: true,
             finger_paint: false,
             seed: 0,
@@ -165,11 +170,12 @@ impl Desk {
             Event::Scroll { x, y, dx, dy } => {
                 let pos = egui::pos2(x / self.ppp, y / self.ppp);
                 if self.in_canvas(pos) && !self.editor.drawing() {
-                    let delta=dy.clamp(-250.,250.);
-                    if self.raw.modifiers.alt{
-                        self.view.gesture(pos,pos,1.,(-delta.signum()*5.).to_radians());
-                    }else{
-                        self.view.gesture(pos,pos,(delta*0.0016).exp(),0.);
+                    let delta = dy.clamp(-250., 250.);
+                    if self.raw.modifiers.alt {
+                        self.view
+                            .gesture(pos, pos, 1., (-delta.signum() * 5.).to_radians());
+                    } else {
+                        self.view.gesture(pos, pos, (delta * 0.0016).exp(), 0.);
                     }
                 } else {
                     self.raw.events.push(egui::Event::PointerMoved(pos));
@@ -200,10 +206,16 @@ impl Desk {
                     self.refresh = hz.clamp(24., 480.)
                 }
             }
-            Event::ThermalLevel(n)=>self.thermal=Some(n.min(6)),
-            Event::MemoryBudget{available_mib,total_mib,low}=>{
-                self.memory=Some((available_mib,total_mib,low));
-                if low{self.event(Event::MemoryPressure);}
+            Event::ThermalLevel(n) => self.thermal = Some(n.min(6)),
+            Event::MemoryBudget {
+                available_mib,
+                total_mib,
+                low,
+            } => {
+                self.memory = Some((available_mib, total_mib, low));
+                if low {
+                    self.event(Event::MemoryPressure);
+                }
             }
             Event::MemoryPressure => {
                 self.dock.release_textures();
@@ -211,7 +223,10 @@ impl Desk {
                 self.projection = Projection::default();
                 self.editor.set_history_limit(64 << 20, 32);
             }
-            Event::Pause | Event::Interrupted => {self.interrupt(); self.save_preferences(true);}
+            Event::Pause | Event::Interrupted => {
+                self.interrupt();
+                self.save_preferences(true);
+            }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.input.contact.is_some() {
@@ -219,12 +234,12 @@ impl Desk {
                     self.timing.cancel();
                     self.input = Input::default();
                 } else if self.catalogue.pen_open {
-                    self.catalogue.pen_open=false;
+                    self.catalogue.pen_open = false;
                 } else if self.catalogue.studio {
                     self.end_tryout();
-                    self.catalogue.studio=false;
+                    self.catalogue.studio = false;
                 } else if self.brush_open {
-                    self.brush_open=false;
+                    self.brush_open = false;
                 } else if self.close {
                     self.close = false;
                 } else if self.editor.unsaved() {
@@ -235,25 +250,32 @@ impl Desk {
             }
             Event::Status(msg) => self.message = msg,
             Event::Open(path) if self.catalogue.migration_next => self.catalogue.migrate(path),
-            Event::Open(path) if self.catalogue.import_next || crate::brushes::brush_extension(&path) => self.catalogue.import(path),
+            Event::Open(path)
+                if self.catalogue.import_next || crate::brushes::brush_extension(&path) =>
+            {
+                self.catalogue.import(path)
+            }
             Event::SavePath(path) if self.catalogue.exporting() => self.catalogue.export_to(path),
-            Event::Open(_) => self.message="无法识别导入的文件类型".into(),
-            Event::SavePath(_)|Event::OpenCancelled=>{self.catalogue.import_next=false;self.catalogue.migration_next=false;},
+            Event::Open(_) => self.message = "无法识别导入的文件类型".into(),
+            Event::SavePath(_) | Event::OpenCancelled => {
+                self.catalogue.import_next = false;
+                self.catalogue.migration_next = false;
+            }
         }
     }
-    pub fn finish_ink(&mut self){
-        self.paint.finish_all(&mut self.editor,&mut self.timing);
-        self.input.contact=None;
-        self.input.last=None;
+    pub fn finish_ink(&mut self) {
+        self.paint.finish_all(&mut self.editor, &mut self.timing);
+        self.input.contact = None;
+        self.input.last = None;
     }
-    pub fn undo(&mut self){
+    pub fn undo(&mut self) {
         self.finish_ink();
         self.editor.undo();
     }
     pub fn run(&mut self, time: Duration) -> (egui::FullOutput, Option<Duration>) {
-        self.paint.poll(&mut self.editor,&mut self.timing);
+        self.paint.poll(&mut self.editor, &mut self.timing);
         self.receive_brushes();
-        let spray=self.spray();
+        let spray = self.spray();
         self.frame_count += 1;
         self.now = time.as_secs_f64();
         let size = vec2(self.size[0] as f32, self.size[1] as f32) / self.ppp;
@@ -269,10 +291,16 @@ impl Desk {
         let ctx = self.context.clone();
         let raw = self.raw.take();
         let out = ctx.run(raw, |ctx| {
-            if let Some(p)=self.input.gesture.timer(ctx){self.pick(p);}
+            if let Some(p) = self.input.gesture.timer(ctx) {
+                self.pick(p);
+            }
             self.ui(ctx);
-            if self.catalogue.busy(){ctx.request_repaint_after(Duration::from_millis(16));}
-            if let Some(period)=spray{ctx.request_repaint_after(period);}
+            if self.catalogue.busy() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            if let Some(period) = spray {
+                ctx.request_repaint_after(period);
+            }
             self.save_preferences(false);
         });
         let input = ctx.wants_keyboard_input();
@@ -290,6 +318,13 @@ impl Desk {
             .get(&ViewportId::ROOT)
             .map(|o| o.repaint_delay)
             .filter(|&d| d < Duration::from_secs(3600));
-        (out, if self.paint.busy() && (self.paint.backlog()>0||self.input.contact.is_none()) {Some(Duration::ZERO)} else {next})
+        (
+            out,
+            if self.paint.busy() && (self.paint.backlog() > 0 || self.input.contact.is_none()) {
+                Some(Duration::ZERO)
+            } else {
+                next
+            },
+        )
     }
 }

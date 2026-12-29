@@ -232,6 +232,20 @@ impl Catalogue {
     pub fn busy(&self)->bool{self.pending>0}
 }
 impl Desk {
+    pub fn step_brush(&mut self,step:i32){
+        let cat=&mut self.catalogue;
+        let index=slot(self.tool);
+        let active=&cat.choices.active[index];
+        let Some(start)=cat.items.iter().position(|p|p.key==*active)else{return;};
+        for n in 1..=cat.items.len(){
+            let i=(start as i32+step*n as i32).rem_euclid(cat.items.len() as i32) as usize;
+            let key=cat.items[i].key.clone();
+            if cat.choices.hidden.contains(&key){continue;}
+            cat.remember(self.tool,&self.brushes[index]);
+            if let Some(b)=cat.choose(&key,self.tool){self.brushes[index]=b;}
+            break;
+        }
+    }
     pub fn last_brush(&mut self){
         let index=slot(self.tool);
         self.catalogue.remember(self.tool,&self.brushes[index]);

@@ -31,6 +31,7 @@ pub struct Controls {
     pub tap_focus: bool,
     pub hold_pick: bool,
     pub hover: bool,
+    pub pressure_enabled:bool,
     pub left_handed: bool,
 }
 impl Default for Controls {
@@ -45,12 +46,14 @@ impl Default for Controls {
             tap_focus: true,
             hold_pick: true,
             hover: true,
+            pressure_enabled:true,
             left_handed: false,
         }
     }
 }
 impl Controls {
     pub fn pressure(&self, value: f32) -> f32 {
+        if !self.pressure_enabled{return 1.;}
         let floor = self.floor.clamp(0., 0.4);
         let top = self.peak.clamp(floor + 0.1, 1.);
         ((value - floor) / (top - floor))

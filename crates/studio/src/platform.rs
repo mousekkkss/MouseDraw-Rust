@@ -51,7 +51,11 @@ pub enum Event {
     RefreshHz(f32),
     /// Platform thermal status, 0 normal through 6 imminent shutdown.
     ThermalLevel(u8),
-    MemoryBudget{available_mib:u32,total_mib:u32,low:bool},
+    MemoryBudget {
+        available_mib: u32,
+        total_mib: u32,
+        low: bool,
+    },
     MemoryPressure,
     Interrupted,
     Pause,
@@ -69,7 +73,9 @@ pub enum Event {
 #[derive(Debug)]
 pub enum Request {
     Open,
-    PickDirectory {title:String},
+    PickDirectory {
+        title: String,
+    },
     SaveAs {
         name: String,
     },

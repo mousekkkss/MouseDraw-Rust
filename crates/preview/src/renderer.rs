@@ -4,15 +4,16 @@ use bytemuck::{Pod, Zeroable};
 use egui::PaintCallbackInfo;
 use egui_wgpu::{CallbackResources, CallbackTrait, Renderer, ScreenDescriptor};
 use wgpu::{
-    BindGroup, BindGroupLayout, Buffer, BufferUsages, CommandBuffer, CommandEncoder, Device,
-    Queue, RenderPass, RenderPipeline, TextureFormat, TextureView,
+    BindGroup, BindGroupLayout, Buffer, BufferUsages, CommandBuffer, CommandEncoder, Device, Queue,
+    RenderPass, RenderPipeline, TextureFormat, TextureView,
 };
 
 use crate::geometry::{Path, Point, Segment};
 
 const WGSL: &str = include_str!("preview.wgsl");
 const MASK: TextureFormat = TextureFormat::R8Unorm;
-const ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -123,7 +124,11 @@ impl Pipelines {
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vertex),
-                    buffers: if vertex == "vs_sweep" { &vertex_buffers } else { &[] },
+                    buffers: if vertex == "vs_sweep" {
+                        &vertex_buffers
+                    } else {
+                        &[]
+                    },
                     compilation_options: Default::default(),
                 },
                 primitive: wgpu::PrimitiveState {
@@ -158,10 +163,20 @@ impl Pipelines {
             "fs_mask",
             &[&uniform],
             MASK,
-            wgpu::BlendState { color: max, alpha: max },
+            wgpu::BlendState {
+                color: max,
+                alpha: max,
+            },
         );
         let cover = make("vs_cover", "fs_cover", &[&uniform, &texture], format, over);
-        Self { uniform, texture, direct, mask, cover, srgb: format.is_srgb() }
+        Self {
+            uniform,
+            texture,
+            direct,
+            mask,
+            cover,
+            srgb: format.is_srgb(),
+        }
     }
 }
 
@@ -213,7 +228,10 @@ impl Mask {
 fn instances(device: &Device, bytes: u64) -> Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Unconfirmed brush segments"),
-        size: bytes.max(1024).next_power_of_two().min(device.limits().max_buffer_size),
+        size: bytes
+            .max(1024)
+            .next_power_of_two()
+            .min(device.limits().max_buffer_size),
         usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -244,7 +262,12 @@ impl Slot {
                 resource: uniform.as_entire_binding(),
             }],
         });
-        Self { uniform, bind, vertices: instances(device, bytes), mask: None }
+        Self {
+            uniform,
+            bind,
+            vertices: instances(device, bytes),
+            mask: None,
+        }
     }
 
     fn mask_pass(
@@ -292,8 +315,18 @@ pub(crate) struct Stroke {
 
 impl Stroke {
     pub fn new(path: Path, color: [u8; 4], hardness: f32, confirmed: Option<Point>) -> Self {
-        let hardness = if hardness.is_finite() { hardness.clamp(0.0, 1.0) } else { 1.0 };
-        Self { path, color, hardness, confirmed, slot: AtomicUsize::new(usize::MAX) }
+        let hardness = if hardness.is_finite() {
+            hardness.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        Self {
+            path,
+            color,
+            hardness,
+            confirmed,
+            slot: AtomicUsize::new(usize::MAX),
+        }
     }
 }
 
@@ -323,7 +356,9 @@ impl CallbackTrait for Stroke {
         let bytes = instances.len() as u64;
         let limits = device.limits();
         if size.contains(&0)
-            || size.into_iter().any(|n| n > limits.max_texture_dimension_2d)
+            || size
+                .into_iter()
+                .any(|n| n > limits.max_texture_dimension_2d)
             || bytes > limits.max_buffer_size
         {
             return Vec::new();
@@ -332,7 +367,9 @@ impl CallbackTrait for Stroke {
         state.used += 1;
         let pipelines = &state.pipelines;
         if index == state.slots.len() {
-            state.slots.push(Slot::new(device, &pipelines.uniform, bytes));
+            state
+                .slots
+                .push(Slot::new(device, &pipelines.uniform, bytes));
         }
         let slot = &mut state.slots[index];
         let params = Params {
@@ -343,10 +380,19 @@ impl CallbackTrait for Stroke {
                 size[1] as f32,
             ],
             rgba: self.color.map(|v| f32::from(v) / 255.0),
-            style: [ppp, self.hardness, if pipelines.srgb { 1.0 } else { 0.0 }, 0.0],
+            style: [
+                ppp,
+                self.hardness,
+                if pipelines.srgb { 1.0 } else { 0.0 },
+                0.0,
+            ],
             confirmed: confirmed_cap(self.confirmed, ppp),
             edges: self.path.clip.map(|[x, y, c, _]| {
-                if x == 0.0 && y == 0.0 { [0.0, 0.0, 1.0, 0.0] } else { [x, y, c * ppp, 0.0] }
+                if x == 0.0 && y == 0.0 {
+                    [0.0, 0.0, 1.0, 0.0]
+                } else {
+                    [x, y, c * ppp, 0.0]
+                }
             }),
         };
         if slot.vertices.size() < bytes {
@@ -357,7 +403,11 @@ impl CallbackTrait for Stroke {
         let count = self.path.segments.len() as u32;
         if count > 1 {
             slot.mask_pass(device, pipelines, encoder, size, count);
-        } else if slot.mask.as_ref().is_some_and(|mask| mask.size[0] * mask.size[1] > 1_048_576) {
+        } else if slot
+            .mask
+            .as_ref()
+            .is_some_and(|mask| mask.size[0] * mask.size[1] > 1_048_576)
+        {
             slot.mask = None;
         }
         self.slot.store(index, Ordering::Relaxed);
@@ -372,14 +422,21 @@ impl CallbackTrait for Stroke {
         resources: &mut CallbackResources,
     ) -> Vec<CommandBuffer> {
         // egui finishes all prepare calls before the first finish_prepare.
-        if let Some(state) = resources.get_mut::<Resources>() && state.used > 0 {
+        if let Some(state) = resources.get_mut::<Resources>()
+            && state.used > 0
+        {
             state.slots.truncate(state.used);
             state.used = 0;
         }
         Vec::new()
     }
 
-    fn paint(&self, _: PaintCallbackInfo, pass: &mut RenderPass<'static>, resources: &CallbackResources) {
+    fn paint(
+        &self,
+        _: PaintCallbackInfo,
+        pass: &mut RenderPass<'static>,
+        resources: &CallbackResources,
+    ) {
         let Some(state) = resources.get::<Resources>() else {
             return;
         };
@@ -407,10 +464,18 @@ mod tests {
 
     #[test]
     fn confirmed_cap_uses_physical_coordinates_and_keeps_fractional_opacity() {
-        let p = Point { x: 5.5, y: 4.0, radius: 3.25, opacity: 0.25 };
+        let p = Point {
+            x: 5.5,
+            y: 4.0,
+            radius: 3.25,
+            opacity: 0.25,
+        };
         assert_eq!(confirmed_cap(Some(p), 2.0), [11.0, 8.0, 6.5, 0.25]);
         assert_eq!(confirmed_cap(None, 2.0), [0.0; 4]);
-        assert_eq!(confirmed_cap(Some(Point { y: f32::NAN, ..p }), 2.0), [0.0; 4]);
+        assert_eq!(
+            confirmed_cap(Some(Point { y: f32::NAN, ..p }), 2.0),
+            [0.0; 4]
+        );
         // Reference compositing identity for soft, hard and fully opaque tips.
         for old in [0.0_f32, 0.125, 0.5, 0.97, 1.0] {
             for goal in [0.0_f32, 0.125, 0.5, 0.75, 1.0] {
@@ -434,7 +499,9 @@ mod tests {
         assert_eq!(module.entry_points.len(), 5);
         assert_eq!(size_of::<Segment>(), 32);
         let params = module.types.iter().find_map(|(_, ty)| {
-            if ty.name.as_deref() == Some("Params") && let naga::TypeInner::Struct { span, .. } = &ty.inner {
+            if ty.name.as_deref() == Some("Params")
+                && let naga::TypeInner::Struct { span, .. } = &ty.inner
+            {
                 Some(*span)
             } else {
                 None

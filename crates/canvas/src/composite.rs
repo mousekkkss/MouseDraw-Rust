@@ -1,160 +1,91 @@
-use crate::{CLEAR, Color, Coord, Document, PIXELS};
-use serde::{Deserialize, Serialize};
-const M: u64 = 65535;
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Blend {
-    #[default]
-    Normal,
-    Multiply,
-    Screen,
-    Darken,
-    Lighten,
-    Overlay,
-    Difference,
-    Add,
+//! A view of one region of a single tile. The picker and flattener traverse
+//! the same blend stack with the same absolute coordinates and mask defaults.
+use crate::{Document,Coord,Color,LayerId,Blend,blend,blend_at,mul,interpolate,tiles,CLEAR,PIXELS,EDGE};
+#[cfg(test)]
+use crate::Layer;
+struct Region<'a>{
+    doc:&'a Document,
+    key:Coord,
+    start:usize,
 }
-impl Blend {
-    pub const ALL: &'static [Blend] = &[
-        Self::Normal,
-        Self::Multiply,
-        Self::Screen,
-        Self::Darken,
-        Self::Lighten,
-        Self::Overlay,
-        Self::Difference,
-        Self::Add,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Normal => "正常",
-            Self::Multiply => "正片叠底",
-            Self::Screen => "滤色",
-            Self::Darken => "变暗",
-            Self::Lighten => "变亮",
-            Self::Overlay => "叠加",
-            Self::Difference => "差值",
-            Self::Add => "线性减淡",
-        }
-    }
-}
-#[inline]
-pub fn mul(a: u16, b: u16) -> u16 {
-    ((u32::from(a) * u32::from(b) + 32767) / 65535) as u16
-}
-#[inline]
-fn channel(b: u64, s: u64, mode: Blend) -> u64 {
-    match mode {
-        Blend::Normal => s,
-        Blend::Multiply => (b * s + M / 2) / M,
-        Blend::Screen => M - ((M - b) * (M - s) + M / 2) / M,
-        Blend::Darken => b.min(s),
-        Blend::Lighten => b.max(s),
-        Blend::Difference => b.abs_diff(s),
-        Blend::Overlay => {
-            if b * 2 <= M {
-                (2 * b * s + M / 2) / M
-            } else {
-                M - (2 * (M - b) * (M - s) + M / 2) / M
+impl Region<'_>{
+    fn render(&self,out:&mut [Color],parent:Option<LayerId>,depth:u16){
+        if depth>64{return;}
+        let layers=&self.doc.layers;
+        let mut base=if layers.iter().any(|l|l.parent==parent&&l.clip){vec![0;out.len()]}else{vec![]};
+        for l in layers.iter().filter(|l|l.parent==parent){
+            let alpha=mul(l.opacity,l.fill_opacity);
+            if alpha==0||!l.visible{
+                if !l.clip{base.fill(0);}
+                continue;
+            }
+            let pass=l.group&&l.passthrough&&l.blend==Blend::Normal;
+            let local;
+            let mut isolated_alpha=None;
+            let source=if l.group{
+                if pass&&alpha==u16::MAX&&l.mask.is_none()&&base.is_empty(){
+                    self.render(out,Some(l.id),depth+1);
+                    continue;
+                }
+                let mut buf=if pass{out.to_vec()}else{vec![CLEAR;out.len()]};
+                self.render(&mut buf,Some(l.id),depth+1);
+                if pass&&!l.clip&&!base.is_empty(){
+                    let mut coverage=vec![CLEAR;out.len()];
+                    self.render(&mut coverage,Some(l.id),depth+1);
+                    isolated_alpha=Some(coverage);
+                }
+                local=buf;
+                local.as_slice()
+            }else if let Some(tile)=l.pixels.tile(self.key){
+                &tile.pixels()[self.start..self.start+out.len()]
+            }else{
+                if !l.clip{base.fill(0);}
+                continue;
+            };
+            let mask=if l.mask_enabled&&l.mask_density>0{l.mask.as_ref()}else{None};
+            let matte=mask.and_then(|m|m.tile(self.key));
+            let constant=if mask.is_some()&&matte.is_none(){mul(alpha,l.mask_strength(l.mask_default))}else{alpha};
+            if constant==0{
+                if !l.clip{base.fill(0);}
+                continue;
+            }
+            for (i,(dst,&src)) in out.iter_mut().zip(source).enumerate(){
+                let index=self.start+i;
+                let mut factor=if let Some(m)=matte{mul(alpha,l.mask_strength(m.pixels()[index][3]))}else{constant};
+                if l.clip{factor=mul(factor,base[i]);}
+                else if !base.is_empty(){
+                    base[i]=mul(isolated_alpha.as_ref().map_or(src[3],|p|p[i][3]),factor);
+                }
+                if factor==0{continue;}
+                if pass{*dst=interpolate(*dst,src,factor);continue;}
+                if src[3]==0{continue;}
+                let x=self.key[0]*EDGE+index as u32%EDGE;
+                let y=self.key[1]*EDGE+index as u32/EDGE;
+                *dst=blend_at(*dst,src,factor,l.blend,x,y);
             }
         }
-        Blend::Add => (b + s).min(M),
     }
-}
-/// Source over backdrop with a separable blend in the intersection only.
-#[inline]
-pub fn blend(back: Color, src: Color, opacity: u16, mode: Blend) -> Color {
-    let a = mul(src[3], opacity) as u64;
-    if a == 0 {
-        return back;
-    }
-    let b = back[3] as u64;
-    if b == 0 || (mode == Blend::Normal && a == M) {
-        return [src[0], src[1], src[2], a as u16];
-    }
-    let coverage = a * M + b * (M - a);
-    let mut out = [0, 0, 0, ((coverage + M / 2) / M) as u16];
-    for i in 0..3 {
-        let (d, s) = (back[i] as u64, src[i] as u64);
-        let c = channel(d, s, mode);
-        out[i] = ((d * b * (M - a) + s * a * (M - b) + c * a * b + coverage / 2) / coverage) as u16;
-    }
-    out
-}
-pub fn sample(doc: &Document, x: u32, y: u32, with_paper: bool) -> Color {
-    if x >= doc.width || y >= doc.height {
-        return CLEAR;
-    }
-    let mut out = CLEAR;
-    let mut base_alpha = 0;
-    for layer in &doc.layers {
-        if !layer.visible {
-            if !layer.clip {
-                base_alpha = 0;
-            }
-            continue;
+    fn visit(&self,out:&mut [Color],with_paper:bool){
+        self.render(out,None,0);
+        if with_paper&&let Some(paper)=self.doc.paper{
+            for dst in out{*dst=blend(paper,*dst,65535,Blend::Normal);}
         }
-        let p = layer.pixels.pixel(x, y);
-        let mut alpha = mul(layer.opacity, layer.fill_opacity);
-        if layer.mask_enabled
-            && let Some(mask) = &layer.mask
-        {
-            alpha = mul(alpha, mask.pixel(x, y)[3]);
-        }
-        if layer.clip {
-            alpha = mul(alpha, base_alpha);
-        } else {
-            base_alpha = mul(p[3], alpha);
-        }
-        out = blend(out, p, alpha, layer.blend);
-    }
-    if with_paper && let Some(paper) = doc.paper {
-        blend(paper, out, 65535, Blend::Normal)
-    } else {
-        out
     }
 }
-pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> {
-    let mut out = vec![CLEAR; PIXELS];
-    let mut base = vec![0u16; PIXELS];
-    for layer in &doc.layers {
-        let tile = layer.pixels.tile(key);
-        if !layer.visible || tile.is_none() {
-            if !layer.clip {
-                base.fill(0);
-            }
-            continue;
-        }
-        let mask = if layer.mask_enabled {
-            layer.mask.as_ref()
-        } else {
-            None
-        };
-        let alpha = mask.and_then(|m| m.tile(key));
-        if mask.is_some() && alpha.is_none() {
-            if !layer.clip {
-                base.fill(0);
-            }
-            continue;
-        }
-        for (i, &p) in tile.unwrap().pixels().iter().enumerate() {
-            let mut factor = mul(layer.opacity, layer.fill_opacity);
-            if let Some(a) = alpha {
-                factor = mul(factor, a.pixels()[i][3]);
-            }
-            if layer.clip {
-                factor = mul(factor, base[i]);
-            } else {
-                base[i] = mul(p[3], factor);
-            }
-            if p[3] != 0 && factor != 0 {
-                out[i] = blend(out[i], p, factor, layer.blend);
-            }
-        }
-    }
-    if with_paper && let Some(paper) = doc.paper {
-        for p in &mut out {
-            *p = blend(paper, *p, 65535, Blend::Normal);
-        }
+pub fn sample(doc:&Document,x:u32,y:u32,with_paper:bool)->Color{
+    if x>=doc.width||y>=doc.height{return CLEAR;}
+    let mut out=[CLEAR];
+    Region{doc,key:tiles::coord(x,y),start:tiles::offset(x,y)}.visit(&mut out,with_paper);
+    out[0]
+}
+pub fn flatten_tile(doc:&Document,key:Coord,with_paper:bool)->Vec<Color>{
+    let mut out=vec![CLEAR;PIXELS];
+    let [w,h]=doc.tile_size(key);
+    if w==0||h==0{return out;}
+    Region{doc,key,start:0}.visit(&mut out,with_paper);
+    if h<EDGE{out[h as usize*tiles::SIDE..].fill(CLEAR);}
+    if w<EDGE{
+        for row in out.chunks_exact_mut(tiles::SIDE).take(h as usize){row[w as usize..].fill(CLEAR);}
     }
     out
 }
@@ -162,7 +93,7 @@ pub fn flatten_tile(doc: &Document, key: Coord, with_paper: bool) -> Vec<Color> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Depth, Layer, Tiles};
+    use crate::{Depth, Tiles};
     #[test]
     fn blend_endpoints_and_precision() {
         assert_eq!(
@@ -202,5 +133,40 @@ mod tests {
                 assert_eq!(pixels[1], sample(&d, 129, 128, paper));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stack_tests{
+    use super::*;
+    use crate::{Depth,Editor,Selection};
+    #[test]
+    fn pass_group_inherits_backdrop_then_fades_finished_result(){
+        let mut doc=Document::new(2,2,Depth::Sixteen).unwrap();
+        let paper=[42000,31000,1134,65535];let ink=[42000,2800,1288,65535];
+        doc.active_mut().pixels.row_mut(0,0,2)[0]=paper;
+        let mut layer=Layer::empty(2,"mix");layer.pixels.row_mut(0,0,2)[0]=ink;
+        layer.blend=Blend::Multiply;doc.layers.push(layer);doc.active=2;
+        let normal=sample(&doc,0,0,false);
+        let mut e=Editor::new(doc);e.group_layers(&[2]).unwrap();
+        assert_eq!(normal,sample(e.doc(),0,0,false));
+        e.edit("fade",|d|{d.active_mut().opacity=1234;Ok(())}).unwrap();
+        assert_eq!(sample(e.doc(),0,0,false),interpolate(paper,normal,1234));
+        e.edit("isolate",|d|{d.active_mut().passthrough=false;Ok(())}).unwrap();
+        assert_eq!(sample(e.doc(),0,0,false),blend(paper,ink,1234,Blend::Normal));
+        assert!(e.reparent(3,Some(3)).is_err());
+        e.ungroup().unwrap();assert_eq!(e.doc().layers.len(),2);
+    }
+    #[test]
+    fn mask_defaults_are_virtual_and_density_interpolates_with_white(){
+        let mut d=Document::new(256,128,Depth::Sixteen).unwrap();
+        for x in [0,128]{d.active_mut().pixels.row_mut(x,0,256)[0]=[65000;4];}
+        let mut a=Selection::new(d.dimensions(),65535);
+        a.row_mut(0,0)[0]=0;a.install_mask(d.active_mut());
+        assert_eq!(sample(&d,0,0,false),CLEAR);
+        assert_eq!(sample(&d,128,0,false),[65000;4]);
+        d.active_mut().mask_density=32767;
+        assert_eq!(sample(&d,0,0,false)[3],32500);
+        assert_eq!(flatten_tile(&d,[1,0],false)[0],[65000;4]);
     }
 }

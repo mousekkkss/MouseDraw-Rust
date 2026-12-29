@@ -67,7 +67,7 @@ fn pressure_tilt_speed_and_physical_profile_span() {
     brush.dynamics.stroke_size = Curve(vec![[0., 0.], [1., 1.]]);
     brush.dynamics.velocity_flow = Curve(vec![[0., 1.], [1., 0.]]);
     let sample = |distance, total| {
-        let s = Signals { point: p, distance, total, speed: 0.32, direction: 0.0, spray: false };
+        let s = Signals { point: p, distance, total, speed: 0.32, direction: 0.0, initial: None, spray: false };
         brush.evaluate(s, 0, &mut crate::dynamics::Streams::new(0), INK).0.dab
     };
     near(sample(15., None).radius, 5.0 / 6.0);
@@ -391,6 +391,7 @@ impl Surface for Layered {
     fn row(&self, x: u32, y: u32) -> &[Color] { self.active.row(x, y) }
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] { self.active.row_mut(x, y) }
     fn lower_row(&self, x: u32, y: u32) -> Option<&[Color]> { Some(self.lower.row(x, y)) }
+    fn mask_paint(&self) -> bool { self.active.mask_paint }
 }
 
 #[test]
@@ -535,7 +536,7 @@ fn percentage_taper_tracks_final_length_and_absolute_fade_is_incremental() {
         size: 20., minimum_size: 0., ..Brush::default()
     };
     let radius = |brush: &Brush, distance, total| {
-        let s = Signals { point: point(5.,5.), distance, total, speed: 0., direction: 0., spray: false };
+        let s = Signals { point: point(5.,5.), distance, total, speed: 0., direction: 0., initial: None, spray: false };
         brush.evaluate(s, 0, &mut crate::dynamics::Streams::new(0), INK).0.dab.radius
     };
     assert!(b.needs_length());
@@ -626,4 +627,187 @@ fn wet_preview_uses_identical_immutable_pickup_and_reservoir_state() {
         assert_eq!(predicted,*item);
     }
     assert_eq!(expected,live);
+}
+
+#[test]
+fn particle_count_and_normal_scatter_preserve_cluster_pitch() {
+    let b = Brush {
+        count:3, scatter:0.5, scatter_both:false, size:10., spacing:0.5,
+        ..Brush::default()
+    };
+    let path = [point(5.5,20.5),point(30.5,20.5)];
+    let dabs = run(&mut Grid::blank(3),Tool::Brush,b.clone(),&path);
+    assert_eq!(dabs.len(), 18);
+    for (i,chunk) in dabs.chunks_exact(3).enumerate() {
+        assert_ne!(chunk[0].y,chunk[1].y);
+        for tip in chunk {
+            near(tip.x,5.5+i as f32*5.);
+            assert!((15.5..=25.5).contains(&tip.y));
+            near(tip.distance as f32,i as f32*5.);
+        }
+    }
+    let mut sampler = PreviewSampler::new(b,Tool::Brush,INK,17,[W as u32,H as u32]);
+    let mut live=vec![];
+    for p in path { sampler.push_into(p,&mut live); }
+    sampler.finish_into(&mut live);
+    assert_eq!(dabs,live);
+}
+
+#[test]
+fn multiple_sensors_drive_count_roundness_and_spacing_once_per_cluster() {
+    let press = Driver { source:InputSource::Pressure, ..Driver::default() };
+    let tilt = Driver { source:InputSource::Tilt, ..Driver::default() };
+    let controls = Controls {
+        count:vec![press.clone(),tilt],
+        roundness:vec![press.clone()],
+        spacing:vec![press],
+        ..Controls::default()
+    };
+    let b=Brush {
+        size:10., spacing:0.5, count:8, pressure_size:false, controls,
+        ..Brush::default()
+    };
+    let at=|x| InkPoint {
+        tilt_y:35.0_f32.to_radians(),
+        ..InkPoint::new(x,8.5,0.5,0)
+    };
+    let dabs = run(&mut Grid::blank(7),Tool::Brush,b,&[at(10.5),at(20.5)]);
+    assert_eq!(dabs.len(),10);
+    for (i,dab) in dabs.iter().enumerate() {
+        near(dab.ratio,0.5);
+        near(dab.x,10.5+(i/2) as f32*2.5);
+    }
+}
+
+#[test]
+fn foreground_background_mix_and_temperature_preserve_alpha_and_low_bits() {
+    let b=Brush {
+        background:[30001,50002,60003],background_mix:0.5,temperature:0.5,
+        controls:Controls {background:vec![Driver{source:InputSource::Pressure,..Driver::default()}],..Controls::default()},
+        ..Brush::default()
+    };
+    let mut pen=Stroke::new(b,Tool::Brush,[10001,20002,40003,21233],17);
+    let dab=pen.push(InkPoint::new(4.5,7.5,0.5,0),&mut Grid::blank(1))[0];
+    assert_eq!(dab.color,[23739,27502,36265,21233]);
+}
+
+#[test]
+fn per_stroke_random_color_stays_fixed_and_repeatable() {
+    let mut b=Brush {
+        size:9., count:3, hue_jitter:1.25, color_per_tip:false,
+        start_hue_jitter:1.15, start_value_jitter:0.08,
+        start_angle_jitter:0.8,
+        ..Brush::default()
+    };
+    let path = [point(12.5,9.5),point(60.5,11.5)];
+    let a = run(&mut Grid::blank(4),Tool::Brush,b.clone(),&path);
+    let b_dabs = run(&mut Grid::blank(23),Tool::Brush,b.clone(),&path);
+    assert_eq!(a,b_dabs);
+    assert!(a.iter().all(|d|d.color==a[0].color && d.angle==a[0].angle));
+    b.color_per_tip=true;
+    let varied=run(&mut Grid::blank(4),Tool::Brush,b,&path);
+    assert!(varied.iter().any(|d| d.color!=a[0].color));
+}
+
+#[test]
+fn signed_rotation_and_projected_tilt_offset_follow_the_current_tangent() {
+    let b=Brush {
+        size:20.,tilt:true,tilt_offset:0.5,rotation:-0.5,spacing:0.25,
+        ..Brush::default()
+    };
+    let at=|y| InkPoint{tilt_x:70_f32.to_radians(),..point(10.5,y)};
+    let dabs = run(&mut Grid::blank(3),Tool::Brush,b,&[at(6.5),at(35.5)]);
+    for dab in &dabs[1..] {
+        near(dab.x,14.8);
+        near(dab.angle,-std::f32::consts::FRAC_PI_4);
+        near(dab.ratio,0.33);
+    }
+    assert!(dabs.len()>2);
+}
+
+#[test]
+fn fade_drivers_count_spacing_events_and_bleed_depends_on_travel() {
+    let b=Brush {
+        size:10., spacing:1., count:2, fade_steps:2, dryout:1., bleed_spread:1.,
+        bleed_glaze:0.5, controls:Controls { angle:InputSource::Fade, ..Controls::default() },
+        ..Brush::default()
+    };
+    let dabs=run(&mut Grid::blank(6),Tool::Brush,b,&[point(4.5,10.5),point(24.5,10.5)]);
+    assert_eq!(dabs.len(),6);
+    near(dabs[1].angle,std::f32::consts::PI);
+    near(dabs[3].angle,std::f32::consts::FRAC_PI_2);
+    near(dabs[5].angle,0.);
+    near(dabs[5].radius,6.75);
+    near(dabs[5].flow,0.625/std::f32::consts::E);
+}
+
+#[test]
+fn mask_paint_uses_straight_luminance_and_keeps_selection_and_rgb() {
+    let mut grid=Grid::blank(5);
+    grid.mask_paint=true;
+    grid.locked=true;
+    let mut selection = vec![65535; W*H];
+    selection[14*W+11]=32768;
+    selection[14*W+12]=0;
+    grid.mask=Some(selection);
+    grid.pixels.fill([11,22,33,0]);
+    grid.pixels[14*W+11][3]=50001;
+    let b=Brush { wetness:1., opacity:1., ..Brush::default() };
+    let mut brush=Stroke::new(b,Tool::Brush,[12345,21000,50001,65535],17);
+    brush.push(point(10.5,14.5),&mut grid);
+    brush.finish(&mut grid);
+    assert_eq!(grid.at(10,14),[11,22,33,21594]);
+    let expected=(50001.0_f64 + (21593.61 - 50001.) * (32768./65535.)).round() as u16;
+    assert_eq!(grid.at(11,14),[11,22,33,expected]);
+    assert_eq!(grid.at(12,14),[11,22,33,0]);
+}
+
+#[test]
+fn mask_eraser_black_and_white_restore_use_independent_stroke_ceilings() {
+    let mut grid=Grid::blank(8);
+    grid.mask_paint=true;
+    grid.pixels.fill([0,0,0,65535]);
+    let b=Brush {opacity:0.25, hardness:1., size:8., ..Brush::default()};
+    let a=point(11.5,12.5);
+    let z=point(59.5,12.5);
+    run(&mut grid,Tool::Eraser,b,&[a,z,a,z]);
+    assert_eq!(grid.at(30,12)[3],49151);
+    let mut black=Stroke::new(Brush::default(),Tool::Brush,[0,0,0,65535],5);
+    black.push(point(30.5,12.5),&mut grid);
+    black.finish(&mut grid);
+    assert_eq!(grid.at(30,12)[3],0);
+    let mut white=Stroke::new(Brush::default(),Tool::Brush,[65535;4],5);
+    white.push(point(30.5,12.5),&mut grid);
+    white.finish(&mut grid);
+    assert_eq!(grid.at(30,12)[3],65535);
+}
+
+#[test]
+fn mask_smudge_drags_only_unassociated_16_bit_values() {
+    let mut layers = Layered { active:Grid::blank(3),lower:Grid::blank(1) };
+    layers.active.mask_paint=true;
+    layers.lower.pixels.fill([65535;4]);
+    layers.active.pixels[11*W+16]=[415,221,11,7];
+    layers.active.pixels[11*W+17]=[515,411,33,50003];
+    let brush=Brush { smudge_strength:1.,sample_lower:true, ..Brush::default() };
+    let mut pen=Stroke::new(brush,Tool::Smudge,INK,95);
+    pen.push(point(17.,11.5),&mut layers);
+    pen.push(point(17.5,11.5),&mut layers);
+    pen.finish(&mut layers);
+    assert_eq!(layers.active.at(17,11),[515,411,33,25005]);
+}
+
+#[test]
+fn mask_taper_restores_untouched_virtual_white_at_lift() {
+    let mut grid=Grid::blank(4);
+    grid.mask_paint=true;
+    grid.pixels.fill([0,0,0,65535]);
+    let b=Brush {taper_end:24.,hardness:1.,stabilization:0.5,..Brush::default()};
+    let mut pen=Stroke::new(b,Tool::Brush,[0,0,0,65535],0);
+    pen.push(InkPoint::new(6.5,21.5,1.,0),&mut grid);
+    pen.push(InkPoint::new(70.5,21.5,1.,9000),&mut grid);
+    assert_eq!(grid.at(68,25)[3],0);
+    pen.finish(&mut grid);
+    assert_eq!(grid.at(68,25)[3],65535);
+    assert_eq!(grid.at(28,25)[3],0);
 }

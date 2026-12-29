@@ -28,7 +28,10 @@ use crate::{Budget, MAX_FILE_BYTES, MIB, Parse, Preset, Problem, debit, settings
 use mousedraw_ink::{Brush, Tool};
 use serde_json::Value;
 use source::{Kind, Source, leaf};
-use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const TOOLS: [Tool; 3] = [Tool::Brush, Tool::Eraser, Tool::Smudge];
 
@@ -80,19 +83,27 @@ impl Builder {
 
     fn push(&mut self, id: &str, mut preset: Preset) -> usize {
         preset.brush = preset.brush.normalized();
-        if valid_id(id) && let Some(&index) = self.ids.get(id) {
+        if valid_id(id)
+            && let Some(&index) = self.ids.get(id)
+        {
             self.output.presets[index] = preset;
             return index;
         }
         let index = self.output.presets.len();
         self.output.presets.push(preset);
-        if valid_id(id) { self.ids.insert(id.to_owned(), index); }
+        if valid_id(id) {
+            self.ids.insert(id.to_owned(), index);
+        }
         index
     }
 
     fn resolve(&self, id: &str) -> Option<usize> {
-        if !valid_id(id) { return None; }
-        if let Some(&i) = self.ids.get(id) { return Some(i); }
+        if !valid_id(id) {
+            return None;
+        }
+        if let Some(&i) = self.ids.get(id) {
+            return Some(i);
+        }
         // Shelf references carry the old library ID. Match only a unique
         // relative shelf path. Never turn the string into a filesystem path.
         let (_, path) = id.strip_prefix("shelf:")?.split_once('/')?;
@@ -109,7 +120,11 @@ impl Builder {
 
     fn references<'a>(&mut self, ids: impl Iterator<Item = &'a str>, limit: usize) -> Vec<usize> {
         let mut seen = BTreeSet::new();
-        ids.take(2048).filter_map(|id| self.lookup(id)).filter(|i| seen.insert(*i)).take(limit).collect()
+        ids.take(2048)
+            .filter_map(|id| self.lookup(id))
+            .filter(|i| seen.insert(*i))
+            .take(limit)
+            .collect()
     }
 
     fn file(&mut self, name: &str, bytes: &[u8], budget: &mut Budget) -> Parse<()> {
@@ -120,17 +135,31 @@ impl Builder {
         let builtin = stem.strip_prefix("prbr-").is_some_and(|n| {
             !n.is_empty() && n.len() <= 6 && n.bytes().all(|b| b.is_ascii_digit())
         });
-        let id = if items.len() == 1 && (native || builtin) { stem } else { "" };
+        let id = if items.len() == 1 && (native || builtin) {
+            stem
+        } else {
+            ""
+        };
         for mut preset in items {
             if native || builtin || library || preset.group.is_none() {
-                let group = if native { "自定义" } else if builtin { "PRBR" }
-                    else if library { "工程库" } else { "导入" };
+                let group = if native {
+                    "自定义"
+                } else if builtin {
+                    "PRBR"
+                } else if library {
+                    "工程库"
+                } else {
+                    "导入"
+                };
                 preset.group = Some(group.to_owned());
             }
             let index = self.push(id, preset);
             if library {
                 let shelf = name.rfind("笔刷/").map_or(name, |pos| &name[pos..]);
-                self.shelves.entry(shelf.to_owned()).and_modify(|i| *i = None).or_insert(Some(index));
+                self.shelves
+                    .entry(shelf.to_owned())
+                    .and_modify(|i| *i = None)
+                    .or_insert(Some(index));
             }
         }
         Ok(())
@@ -138,7 +167,9 @@ impl Builder {
 
     fn finish(mut self) -> Parse<Migration> {
         if self.output.presets.is_empty() {
-            return Err("没有找到可恢复的旧版笔刷，请提供笔刷文件、完整的导出记录或离线备份".into());
+            return Err(
+                "没有找到可恢复的旧版笔刷，请提供笔刷文件、完整的导出记录或离线备份".into(),
+            );
         }
         if !self.missing.is_empty() {
             self.warn("部分历史引用缺少相应的旧版原件，未按名称猜测或替换笔刷");
@@ -151,10 +182,12 @@ impl Builder {
         // bundled IDs), finally per-tool preferences and user-created copies.
         for kind in [Kind::Brush, Kind::Record, Kind::Local, Kind::Tips] {
             for name in source.names(kind) {
-                let result = source.read(&name, MAX_FILE_BYTES).and_then(|bytes| match kind {
-                    Kind::Brush => self.file(&name, &bytes, budget),
-                    _ => self.export(kind, &bytes, budget),
-                });
+                let result = source
+                    .read(&name, MAX_FILE_BYTES)
+                    .and_then(|bytes| match kind {
+                        Kind::Brush => self.file(&name, &bytes, budget),
+                        _ => self.export(kind, &bytes, budget),
+                    });
                 self.recover(result)?;
             }
         }
@@ -166,7 +199,9 @@ impl Builder {
         if settings.len() > 1 {
             self.warn("发现多个 Android 参数文件，请分别选择每份备份");
         } else if let Some(name) = settings.first() {
-            let result = source.read(name, 4 * MIB).and_then(|bytes| self.android(&bytes, budget));
+            let result = source
+                .read(name, 4 * MIB)
+                .and_then(|bytes| self.android(&bytes, budget));
             self.recover(result)?;
         }
         self.finish()

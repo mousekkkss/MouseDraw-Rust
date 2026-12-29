@@ -1,6 +1,7 @@
 package studio.mousedraw.rust;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
@@ -68,10 +69,13 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     private static final class Thermal {
         static Runnable observe(PowerManager manager, StudioSurface surface) {
-            PowerManager.OnThermalStatusChangedListener listener = status -> surface.constraints();
+            PowerManager.OnThermalStatusChangedListener listener = surface::thermal;
             try {
                 manager.addThermalStatusListener(listener);
-                return () -> manager.removeThermalStatusListener(listener);
+                return () -> {
+                    try { manager.removeThermalStatusListener(listener); }
+                    catch (RuntimeException unavailable) { /* Service may have stopped. */ }
+                };
             } catch (RuntimeException unavailable) {
                 return null;
             }
@@ -90,6 +94,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     @Override protected void onResume() {
         super.onResume();
         surface.resume();
+        memory(false);
     }
 
     @Override protected void onPause() {
@@ -99,6 +104,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (!focused && surface != null) surface.resetInput();
         if (render != null) render.controls(RenderLoop.FOCUS, focused ? 1 : 0);
     }
 
@@ -109,12 +115,34 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (render != null) render.controls(RenderLoop.MEMORY);
+        if (DevicePolicy.pressure(level)) memory(true);
     }
 
     @Override public void onLowMemory() {
         super.onLowMemory();
-        if (render != null) render.controls(RenderLoop.MEMORY);
+        memory(true);
+    }
+
+    private void memory(boolean pressure) {
+        if (render == null) return;
+        if (surface != null && surface.active()) {
+            try {
+                ActivityManager manager = getSystemService(ActivityManager.class);
+                if (manager != null) {
+                    ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+                    manager.getMemoryInfo(info);
+                    int total = DevicePolicy.mib(info.totalMem);
+                    int available = Math.min(total, DevicePolicy.mib(info.availMem));
+                    if (total > 0) {
+                        render.memoryBudget(available, total, info.lowMemory || pressure);
+                        return;
+                    }
+                }
+            } catch (RuntimeException unavailable) {
+                // The original trim signal remains useful without an estimate.
+            }
+        }
+        if (pressure) render.controls(RenderLoop.MEMORY);
     }
 
     @Override public void onBackPressed() {

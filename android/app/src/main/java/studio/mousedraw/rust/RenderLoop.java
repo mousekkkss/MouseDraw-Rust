@@ -15,7 +15,7 @@ import java.util.concurrent.CountDownLatch;
 final class RenderLoop implements Choreographer.FrameCallback {
     static final int FOCUS = 0, RATE = 1, MEMORY = 2, PAUSE = 3, RESUME = 4, BACK = 5,
             SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10,
-            OPEN_CANCELLED = 11;
+            OPEN_CANCELLED = 11, THERMAL = 12, MEMORY_BUDGET = 13;
     static final int OPEN = 0, SAVE = 1, PASTE = 2, STATUS = 3, TYPE = 4, IME_BEGIN = 5,
             IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8;
 
@@ -108,6 +108,10 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     void scroll(float x, float y, float dx, float dy) {
         execute(() -> signal(SCROLL, x, y, dx, dy));
+    }
+
+    void memoryBudget(int available, int total, boolean low) {
+        execute(() -> signal(MEMORY_BUDGET, available, total, low ? 1 : 0, 0));
     }
 
     void message(int kind, String value) { execute(() -> text(kind, value)); }

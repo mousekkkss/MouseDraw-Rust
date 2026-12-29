@@ -88,7 +88,7 @@ impl Desk {
             return false;
         }
         let command = modifiers.command || modifiers.ctrl;
-        if *repeat && !matches!(key, Key::OpenBracket | Key::CloseBracket) {
+        if *repeat && !matches!(key, Key::OpenBracket | Key::CloseBracket | Key::Period|Key::Comma|Key::Plus|Key::Equals|Key::Minus|Key::Z|Key::Y) {
             return true;
         }
         match (*key, command) {
@@ -96,6 +96,7 @@ impl Desk {
                 self.undo();
             }
             (Key::Z | Key::Y, true) => {
+                self.finish_ink();
                 self.editor.redo();
             }
             (Key::N, true) if modifiers.shift => {
@@ -103,12 +104,21 @@ impl Desk {
                     self.message = msg;
                 }
             }
-            (Key::Num0, true) => self.view.fit(),
-            (Key::Num1, true) => {
+            (Key::Num0, true) if !modifiers.alt => self.view.fit(),
+            (Key::Num1|Key::Num0, true) => {
                 let p = self.view.rect.center();
                 self.view.gesture(p, p, 1. / self.ppp / self.view.zoom, 0.);
             }
             (Key::Space, false) => self.input.space = true,
+            (Key::H,false) if modifiers.shift=>self.view.mirror=!self.view.mirror,
+            (Key::R,false) if modifiers.shift=>{let p=self.view.rect.center();self.view.gesture(p,p,1.,-self.view.radians);}
+            (Key::R,true) if !modifiers.shift=>self.rulers=!self.rulers,
+            (Key::Quote,true) if !modifiers.shift=>self.grid=!self.grid,
+            (Key::Equals|Key::Plus|Key::Minus,_)=>{
+                let p=self.view.rect.center();
+                self.view.gesture(p,p,if *key==Key::Minus{0.8}else{1.25},0.);
+            }
+            (Key::Period|Key::Comma,false)=>self.step_brush(if *key==Key::Period{1}else{-1}),
             (Key::H, false) => {
                 self.input.clear_tools();
                 self.input.pan_tool = true;
@@ -125,14 +135,19 @@ impl Desk {
             (Key::Z, false) => {self.input.clear_tools();self.input.zoom_tool=true;}
             (Key::D,false)=>{self.color=[0;3];self.background=[255;3];}
             (Key::X,false)=>std::mem::swap(&mut self.color,&mut self.background),
+            (Key::OpenBracket|Key::CloseBracket, false) if modifiers.shift=>{
+                let delta=if *key==Key::OpenBracket{-0.25}else{0.25};
+                self.brush_mut().hardness=(self.brush().hardness+delta).clamp(0.,1.);
+            }
             (Key::OpenBracket, false) => {
-                self.brush_mut().size = (self.brush().size / 1.15).max(0.5)
+                self.brush_mut().size = (self.brush().size * 0.87).floor().max(1.)
             }
             (Key::CloseBracket, false) => {
-                self.brush_mut().size = (self.brush().size * 1.15).min(2048.)
+                self.brush_mut().size = (self.brush().size * 1.16).ceil().min(1200.)
             }
+            (Key::Tab,false)if modifiers.shift=>self.panel=!self.panel,
             (Key::Tab,false)=>self.focus=!self.focus,
-            (Key::F5,false)=>self.brush_open=!self.brush_open,
+            (Key::F5,false)=>self.catalogue.studio=true,
             (Key::F6,false)=>self.dock.toggle_color_editor(),
             (Key::F7,false)=>self.panel=!self.panel,
             _ => return false,
@@ -381,6 +396,7 @@ impl Desk {
         };
         self.seed = self.seed.wrapping_add(1);
         let mut brush = self.brushes[slot(tool)].clone();
+        brush.background=self.background.map(|v|u16::from(v)*257);
         brush.document_per_pixel=1./(self.view.zoom*self.ppp);
         let spray=brush.airbrush_hz;
         let spec = StrokeSpec {

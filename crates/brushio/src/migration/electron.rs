@@ -2,7 +2,10 @@
 //! exact brush databases, store names and key types may select a value.
 //! https://chromium.googlesource.com/chromium/src/+/main/content/browser/indexed_db/docs/leveldb_coding_scheme.md
 //! https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/modules/indexeddb/idb_value_wrapping.cc
-use super::{level::{self, Bytes, Records}, *};
+use super::{
+    level::{self, Bytes, Records},
+    *,
+};
 use std::borrow::Cow;
 
 const BAD: &str = "旧版笔刷数据库标识或记录格式错误";
@@ -13,12 +16,17 @@ const LOCAL: &str = "Local Storage/leveldb/CURRENT";
 const WRAPPER: &str = "application/vnd.blink-idb-value-wrapper";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Store { Brushes, Slots }
+enum Store {
+    Brushes,
+    Slots,
+}
 
 type Stores = BTreeMap<(u64, u64), Store>;
 
 fn integer(bytes: &[u8]) -> Parse<u64> {
-    if !(1..=8).contains(&bytes.len()) { return Err(BAD.into()); }
+    if !(1..=8).contains(&bytes.len()) {
+        return Err(BAD.into());
+    }
     let mut out = [0; 8];
     out[..bytes.len()].copy_from_slice(bytes);
     Ok(u64::from_le_bytes(out))
@@ -26,7 +34,9 @@ fn integer(bytes: &[u8]) -> Parse<u64> {
 
 fn read_string(bytes: &mut Bytes<'_>) -> Parse<String> {
     let n = bytes.size()?;
-    if n > 768 { return Err(BAD.into()); }
+    if n > 768 {
+        return Err(BAD.into());
+    }
     v8::utf16(bytes.take(n * 2)?, true)
 }
 
@@ -41,7 +51,9 @@ fn dom_text(raw: &[u8]) -> Parse<String> {
 
 fn local_key(key: &[u8]) -> Option<String> {
     let suffix = key.strip_prefix(b"_mousedraw://local\0")?;
-    if suffix.len() > 80 { return None; }
+    if suffix.len() > 80 {
+        return None;
+    }
     let key = dom_text(suffix).ok()?;
     desktop::known_preference(&key).then_some(key)
 }
@@ -50,7 +62,9 @@ fn prefix(bytes: &mut Bytes<'_>) -> Parse<(u64, u64, u8)> {
     let header = bytes.byte()? as usize;
     let database = integer(bytes.take(1 + (header >> 5))?)?;
     let store = integer(bytes.take(1 + ((header >> 2) & 7))?)?;
-    if header & 3 != 0 { return Err(BAD.into()); }
+    if header & 3 != 0 {
+        return Err(BAD.into());
+    }
     Ok((database, store, bytes.byte()?))
 }
 
@@ -83,17 +97,31 @@ fn stores(records: &Records) -> Parse<Stores> {
     for (key, value) in records {
         if let Some(Metadata::Database(kind)) = metadata(key) {
             let database = integer(value)?;
-            if database == 0 || databases.insert(database, kind).is_some() { return Err(BAD.into()); }
+            if database == 0 || databases.insert(database, kind).is_some() {
+                return Err(BAD.into());
+            }
         }
     }
     let mut stores = Stores::new();
     for (key, value) in records {
-        let Some(Metadata::Name(db, store)) = metadata(key) else { continue; };
-        let Some(&kind) = databases.get(&db) else { continue; };
-        if value.len() > 32 { continue; }
-        let expected = if kind == Store::Brushes { "brushes" } else { "slots" };
+        let Some(Metadata::Name(db, store)) = metadata(key) else {
+            continue;
+        };
+        let Some(&kind) = databases.get(&db) else {
+            continue;
+        };
+        if value.len() > 32 {
+            continue;
+        }
+        let expected = if kind == Store::Brushes {
+            "brushes"
+        } else {
+            "slots"
+        };
         if v8::utf16(value, true)? == expected {
-            if stores.values().any(|v| *v == kind) { return Err(BAD.into()); }
+            if stores.values().any(|v| *v == kind) {
+                return Err(BAD.into());
+            }
             stores.insert((db, store), kind);
         }
     }
@@ -113,26 +141,49 @@ fn record(key: &[u8], targets: &Stores) -> Option<Record> {
     let (db, object, index) = prefix(&mut bytes).ok()?;
     let store = *targets.get(&(db, object))?;
     let index_offset = key.len() - bytes.0.len() - 1;
-    if !matches!(index, 1..=3) || bytes.byte().ok()? != 1 { return None; }
-    let id = read_string(&mut bytes).ok()?;
-    if !bytes.0.is_empty() || !valid_id(&id)
-        || (store == Store::Slots && !matches!(id.as_str(), "brush" | "eraser" | "smudge")) {
+    if !matches!(index, 1..=3) || bytes.byte().ok()? != 1 {
         return None;
     }
-    Some(Record { db, store, id, index, index_offset })
+    let id = read_string(&mut bytes).ok()?;
+    if !bytes.0.is_empty()
+        || !valid_id(&id)
+        || (store == Store::Slots && !matches!(id.as_str(), "brush" | "eraser" | "smudge"))
+    {
+        return None;
+    }
+    Some(Record {
+        db,
+        store,
+        id,
+        index,
+        index_offset,
+    })
 }
 
-fn wrapper(source: &mut Source<'_>, current: &str, db: u64, meta: &[u8], header: &[u8]) -> Parse<Vec<u8>> {
+fn wrapper(
+    source: &mut Source<'_>,
+    current: &str,
+    db: u64,
+    meta: &[u8],
+    header: &[u8],
+) -> Parse<Vec<u8>> {
     let mut head = Bytes(header);
     let len = head.size()?;
     // Brush records contain inline image strings. Reject lists of attachments,
     // files and file handles. Only a single Blink value-wrapper blob is valid.
-    if len > 32 * MIB || head.var()? != 0 || !head.0.is_empty() { return Err(MISSING.into()); }
+    if len > 32 * MIB || head.var()? != 0 || !head.0.is_empty() {
+        return Err(MISSING.into());
+    }
     let mut bytes = Bytes(meta);
-    if bytes.byte()? != 0 { return Err(MISSING.into()); }
+    if bytes.byte()? != 0 {
+        return Err(MISSING.into());
+    }
     let number = bytes.var()?;
-    if number == 0 || read_string(&mut bytes)? != WRAPPER
-        || bytes.size()? != len || !bytes.0.is_empty() {
+    if number == 0
+        || read_string(&mut bytes)? != WRAPPER
+        || bytes.size()? != len
+        || !bytes.0.is_empty()
+    {
         return Err(MISSING.into());
     }
     let base = current.strip_suffix(".leveldb/CURRENT").ok_or(BAD)?;
@@ -142,38 +193,61 @@ fn wrapper(source: &mut Source<'_>, current: &str, db: u64, meta: &[u8], header:
         Problem::Limit(_) => e,
         _ => Problem::Invalid(MISSING),
     })?;
-    if data.len() != len { return Err(MISSING.into()); }
+    if data.len() != len {
+        return Err(MISSING.into());
+    }
     Ok(data)
 }
 
 impl Builder {
-    fn read_local(&mut self, source: &mut Source<'_>, current: &str, budget: &mut Budget) -> Parse<()> {
+    fn read_local(
+        &mut self,
+        source: &mut Source<'_>,
+        current: &str,
+        budget: &mut Budget,
+    ) -> Parse<()> {
         let data = level::read(source, current, budget, |k| local_key(k).is_some())?;
         for (key, value) in data {
-            let Some(name) = local_key(&key) else { continue; };
-            if value.len() > 8 * MIB { return Err(BAD.into()); }
-            let result = dom_text(&value).and_then(|text| self.local(&name, Value::String(text), budget));
+            let Some(name) = local_key(&key) else {
+                continue;
+            };
+            if value.len() > 8 * MIB {
+                return Err(BAD.into());
+            }
+            let result =
+                dom_text(&value).and_then(|text| self.local(&name, Value::String(text), budget));
             self.recover(result)?;
         }
         Ok(())
     }
 
-    fn read_indexed(&mut self, source: &mut Source<'_>, current: &str, budget: &mut Budget) -> Parse<()> {
+    fn read_indexed(
+        &mut self,
+        source: &mut Source<'_>,
+        current: &str,
+        budget: &mut Budget,
+    ) -> Parse<()> {
         // Names and IDs are assigned by the old database, so inferring an
         // object-store number from creation order could expose unrelated data.
         let meta = level::read(source, current, budget, |k| metadata(k).is_some())?;
         let targets = stores(&meta)?;
-        if targets.is_empty() { return Ok(()); }
+        if targets.is_empty() {
+            return Ok(());
+        }
         let data = level::read(source, current, budget, |k| record(k, &targets).is_some())?;
         for (key, value) in &data {
-            let Some(item) = record(key, &targets).filter(|r| r.index == 1) else { continue; };
+            let Some(item) = record(key, &targets).filter(|r| r.index == 1) else {
+                continue;
+            };
             let result = (|| {
                 let mut body = Bytes(value);
                 let version = body.var()?;
                 let mut sibling = key.clone();
                 sibling[item.index_offset] = 2;
                 let entry = data.get(&sibling).ok_or(BAD)?;
-                if version == 0 || integer(entry)? != version { return Err(BAD.into()); }
+                if version == 0 || integer(entry)? != version {
+                    return Err(BAD.into());
+                }
                 let mut payload = Cow::Borrowed(body.0);
                 if let Some(header) = body.0.strip_prefix(&[0xff, 17, 1]) {
                     sibling[item.index_offset] = 3;
@@ -186,7 +260,9 @@ impl Builder {
                 let raw = v8::value(&payload, budget)?;
                 match item.store {
                     Store::Brushes => {
-                        if settings::text(&raw, "id") != item.id { return Err(BAD.into()); }
+                        if settings::text(&raw, "id") != item.id {
+                            return Err(BAD.into());
+                        }
                         self.record(&item.id, &raw, budget)?;
                     }
                     Store::Slots => self.tips(&item.id, raw),
@@ -201,8 +277,13 @@ impl Builder {
     pub(super) fn electron(&mut self, source: &mut Source<'_>, budget: &mut Budget) -> Parse<()> {
         let paths = source.names(Kind::Database);
         let candidates = |suffix: &str| {
-            paths.iter().filter(|path| path.strip_suffix(suffix)
-                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))).collect::<Vec<_>>()
+            paths
+                .iter()
+                .filter(|path| {
+                    path.strip_suffix(suffix)
+                        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))
+                })
+                .collect::<Vec<_>>()
         };
         let db = candidates(CURRENT);
         let local = candidates(LOCAL);

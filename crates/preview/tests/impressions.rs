@@ -1,326 +1,487 @@
 //! Real Vulkan/DX12 test. Inputs are analytic marks and tiny synthetic planes.
-use egui::{Context,Painter,Pos2,Rect,pos2};
-use egui_wgpu::{Renderer,ScreenDescriptor};
-use mousedraw_canvas::{Brush,Depth,Document,Editor,InkPoint,StrokeSpec,Tool};
-use mousedraw_ink::{DualMode,DualTip,Texture,TipSequence,TipShape};
-use mousedraw_preview::{install,paint_dabs,trim};
+use egui::{Context, Painter, Pos2, Rect, pos2};
+use egui_wgpu::{Renderer, ScreenDescriptor};
+use mousedraw_canvas::{Brush, Depth, Document, Editor, InkPoint, StrokeSpec, Tool};
+use mousedraw_ink::{DualMode, DualTip, Texture, TipSequence, TipShape};
+use mousedraw_preview::{install, paint_dabs, trim};
 
-const N:u32=64;
-const FORMAT:wgpu::TextureFormat=wgpu::TextureFormat::Rgba8Unorm;
-const VIEW:[Pos2;4]=[pos2(0.,0.),pos2(64.,0.),pos2(64.,64.),pos2(0.,64.)];
+const N: u32 = 64;
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const VIEW: [Pos2; 4] = [pos2(0., 0.), pos2(64., 0.), pos2(64., 64.), pos2(0., 64.)];
 
 struct TestGpu {
-    ctx:Context,
-    device:wgpu::Device,
-    queue:wgpu::Queue,
-    renderer:Renderer,
-    texture:wgpu::Texture,
+    ctx: Context,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+    texture: wgpu::Texture,
 }
 
 impl TestGpu {
-    async fn new()->Self {
-        let instance=wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12,..Default::default()
+    async fn new() -> Self {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12,
+            ..Default::default()
         });
-        let adapter=instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
             .expect("test requires a Vulkan or DX12 adapter");
-        let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor {
-            label:Some("Preview verification"),
-            required_features:wgpu::Features::empty(),
-            required_limits:wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-            memory_hints:wgpu::MemoryHints::MemoryUsage,
-        },None).await.unwrap();
-        let mut renderer=Renderer::new(&device,FORMAT,None,1,false);
-        install(&mut renderer,&device,FORMAT);
-        let texture=device.create_texture(&wgpu::TextureDescriptor {
-            label:Some("Test output"),
-            size:wgpu::Extent3d {width:N,height:N,depth_or_array_layers:1},
-            mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,
-            format:FORMAT,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::COPY_SRC,
-            view_formats:&[],
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("Preview verification"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: wgpu::Limits::downlevel_defaults()
+                        .using_resolution(adapter.limits()),
+                    memory_hints: wgpu::MemoryHints::MemoryUsage,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let mut renderer = Renderer::new(&device, FORMAT, None, 1, false);
+        install(&mut renderer, &device, FORMAT);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Test output"),
+            size: wgpu::Extent3d {
+                width: N,
+                height: N,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
         });
-        Self {ctx:Context::default(),device,queue,renderer,texture}
+        Self {
+            ctx: Context::default(),
+            device,
+            queue,
+            renderer,
+            texture,
+        }
     }
 
-    fn draw(&mut self, paint:impl Fn(&Painter)) -> Vec<[u8;4]> {
-        let raw=egui::RawInput {
-            screen_rect:Some(Rect::from_min_max(VIEW[0],VIEW[2])),..Default::default()
+    fn draw(&mut self, paint: impl Fn(&Painter)) -> Vec<[u8; 4]> {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_max(VIEW[0], VIEW[2])),
+            ..Default::default()
         };
-        let frame=self.ctx.run(raw,|ctx|paint(&ctx.layer_painter(egui::LayerId::background())));
-        let screen=ScreenDescriptor {size_in_pixels:[N,N],pixels_per_point:frame.pixels_per_point};
-        let jobs=self.ctx.tessellate(frame.shapes,frame.pixels_per_point);
-        for (id,change) in frame.textures_delta.set {
-            self.renderer.update_texture(&self.device,&self.queue,id,&change);
-        }
-        let view=self.texture.create_view(&Default::default());
-        let buffer=self.device.create_buffer(&wgpu::BufferDescriptor {
-            label:None,size:u64::from(4*N*N),usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation:false,
+        let frame = self.ctx.run(raw, |ctx| {
+            paint(&ctx.layer_painter(egui::LayerId::background()))
         });
-        let mut encoder=self.device.create_command_encoder(&Default::default());
-        let early=self.renderer.update_buffers(&self.device,&self.queue,&mut encoder,&jobs,&screen);
+        let screen = ScreenDescriptor {
+            size_in_pixels: [N, N],
+            pixels_per_point: frame.pixels_per_point,
+        };
+        let jobs = self.ctx.tessellate(frame.shapes, frame.pixels_per_point);
+        for (id, change) in frame.textures_delta.set {
+            self.renderer
+                .update_texture(&self.device, &self.queue, id, &change);
+        }
+        let view = self.texture.create_view(&Default::default());
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(4 * N * N),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let early =
+            self.renderer
+                .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
         {
-            let pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label:Some("Read preview over transparent black"),
-                color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                    view:&view,resolve_target:None,
-                    ops:wgpu::Operations {
-                        load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store,
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Read preview over transparent black"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
             });
-            self.renderer.render(&mut pass.forget_lifetime(),&jobs,&screen);
+            self.renderer
+                .render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
-        encoder.copy_texture_to_buffer(self.texture.as_image_copy(),wgpu::TexelCopyBufferInfo {
-            buffer:&buffer,
-            layout:wgpu::TexelCopyBufferLayout {offset:0,bytes_per_row:Some(4*N),rows_per_image:Some(N)},
-        },self.texture.size());
-        self.queue.submit(early.into_iter().chain([encoder.finish()]));
-        let (tx,rx)=std::sync::mpsc::channel();
-        buffer.slice(..).map_async(wgpu::MapMode::Read,move|result|tx.send(result).unwrap());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * N),
+                    rows_per_image: Some(N),
+                },
+            },
+            self.texture.size(),
+        );
+        self.queue
+            .submit(early.into_iter().chain([encoder.finish()]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
         self.device.poll(wgpu::Maintain::Wait);
         rx.recv().unwrap().unwrap();
-        let bytes=buffer.slice(..).get_mapped_range();
+        let bytes = buffer.slice(..).get_mapped_range();
         bytemuck::cast_slice(&bytes[..]).to_vec()
     }
 }
 
 fn blank() -> Document {
-    let mut doc=Document::new(N,N,Depth::Sixteen).unwrap();
-    doc.paper=None;
+    let mut doc = Document::new(N, N, Depth::Sixteen).unwrap();
+    doc.paper = None;
     doc
 }
 
-fn spec(brush:Brush) -> StrokeSpec {
+fn spec(brush: Brush) -> StrokeSpec {
     StrokeSpec {
-        brush:brush.normalized(),tool:Tool::Brush,
-        color:[65535,257*36,257*117,65535],seed:0x921a_33f0_8765_4421,
+        brush: brush.normalized(),
+        tool: Tool::Brush,
+        color: [65535, 257 * 36, 257 * 117, 65535],
+        seed: 0x921a_33f0_8765_4421,
     }
 }
 
 // Compare associated display values against the live, unquantized tile.
 // The authority uses integer 16-bit compositing; the overlay uses float16.
-fn compare(gpu:&mut TestGpu,brush:Brush) {
-    let spec=spec(brush);
-    let mut editor=Editor::new(blank());
+fn compare(gpu: &mut TestGpu, brush: Brush) {
+    let spec = spec(brush);
+    let mut editor = Editor::new(blank());
     assert!(editor.begin(spec.clone()));
-    let dabs=editor.push(InkPoint::new(31.5,34.5,0.77,1000));
-    assert_eq!(dabs.len(),1);
-    let bytes=gpu.draw(|p|paint_dabs(p,&spec,editor.doc(),VIEW,&[],&dabs,&[]));
-    let mut painted=0;
+    let dabs = editor.push(InkPoint::new(31.5, 34.5, 0.77, 1000));
+    assert_eq!(dabs.len(), 1);
+    let bytes = gpu.draw(|p| paint_dabs(p, &spec, editor.doc(), VIEW, &[], &dabs, &[]));
+    let mut painted = 0;
     for y in 0..N {
         for x in 0..N {
-            let [r,g,b,a]=editor.doc().active_layer().pixels.pixel(x,y);
-            let expected=[r,g,b,65535].map(|v| {
-                (f64::from(v)*f64::from(a)/(65535.*257.)).round() as u8
-            });
-            let actual=bytes[(y*N+x) as usize];
-            if a!=0 {painted+=1;}
+            let [r, g, b, a] = editor.doc().active_layer().pixels.pixel(x, y);
+            let expected = [r, g, b, 65535]
+                .map(|v| (f64::from(v) * f64::from(a) / (65535. * 257.)).round() as u8);
+            let actual = bytes[(y * N + x) as usize];
+            if a != 0 {
+                painted += 1;
+            }
             for i in 0..4 {
-                assert!(expected[i].abs_diff(actual[i])<=3,
-                    "{:?} at ({x},{y}) expected {expected:?}, observed {actual:?}",spec.brush.shape);
+                assert!(
+                    expected[i].abs_diff(actual[i]) <= 3,
+                    "{:?} at ({x},{y}) expected {expected:?}, observed {actual:?}",
+                    spec.brush.shape
+                );
             }
         }
     }
-    assert!(painted>8);
+    assert!(painted > 8);
 }
 
 #[test]
-#[ignore="requires a GPU or the CI Vulkan software adapter"]
+#[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn sampled_brush_heads_follow_canonical_ink_and_do_not_reapply_visible_flow() {
-    let mut gpu=pollster::block_on(TestGpu::new());
-    let base=Brush {
-        size:35.,ratio:0.62,angle:0.48,hardness:0.72,
-        pressure_opacity:true,opacity:0.72,flow:0.79,head_depth:0.24,
+    let mut gpu = pollster::block_on(TestGpu::new());
+    let base = Brush {
+        size: 35.,
+        ratio: 0.62,
+        angle: 0.48,
+        hardness: 0.72,
+        pressure_opacity: true,
+        opacity: 0.72,
+        flow: 0.79,
+        head_depth: 0.24,
         ..Default::default()
     };
-    for shape in [TipShape::Round, TipShape::Rectangle, TipShape::Diamond, TipShape::Pixel] {
-        compare(&mut gpu,Brush {shape,..base.clone()});
+    for shape in [
+        TipShape::Round,
+        TipShape::Rectangle,
+        TipShape::Diamond,
+        TipShape::Pixel,
+    ] {
+        compare(
+            &mut gpu,
+            Brush {
+                shape,
+                ..base.clone()
+            },
+        );
     }
-    let alpha=Texture::new(3,2,vec![30000,65535,6000,5000,21000,65535]).unwrap();
-    let color=Texture::colored(2,2,vec![
-        [65535,0,0,65535],[0,65535,0,0],[0,0,65535,23679],[20000;4],
-    ]).unwrap();
-    compare(&mut gpu,Brush {
-        tip:Some(alpha.clone()),texture:Some(alpha.clone()),texture_scale:1.32,
-        texture_angle:1.07,texture_strength:0.8,grain:0.45,..base.clone()
-    });
-    compare(&mut gpu,Brush {
-        tip:Some(color.clone()),
-        dual:Some(DualTip {
-            shape:TipShape::Diamond,tip:Some(alpha.clone()),angle:0.1,mode:DualMode::Hard,
-            offset_x:0.1,strength:0.68,..Default::default()
-        }),
-        ..base.clone()
-    });
+    let alpha = Texture::new(3, 2, vec![30000, 65535, 6000, 5000, 21000, 65535]).unwrap();
+    let color = Texture::colored(
+        2,
+        2,
+        vec![
+            [65535, 0, 0, 65535],
+            [0, 65535, 0, 0],
+            [0, 0, 65535, 23679],
+            [20000; 4],
+        ],
+    )
+    .unwrap();
+    compare(
+        &mut gpu,
+        Brush {
+            tip: Some(alpha.clone()),
+            texture: Some(alpha.clone()),
+            texture_scale: 1.32,
+            texture_angle: 1.07,
+            texture_strength: 0.8,
+            grain: 0.45,
+            ..base.clone()
+        },
+    );
+    compare(
+        &mut gpu,
+        Brush {
+            tip: Some(color.clone()),
+            dual: Some(DualTip {
+                shape: TipShape::Diamond,
+                tip: Some(alpha.clone()),
+                angle: 0.1,
+                mode: DualMode::Hard,
+                offset_x: 0.1,
+                strength: 0.68,
+                ..Default::default()
+            }),
+            ..base.clone()
+        },
+    );
 
     // The second callback sees one already visible impression. Replaying
     // that cap and the continuation must match drawing both at once.
-    let doc=blank();
-    let spec=spec(Brush {
-        pressure_size:false,hardness:1.,flow:0.65,opacity:0.48,
-        shape:TipShape::Rectangle,ratio:0.6,angle:0.7,
-        sequence:Some(TipSequence {tips:vec![alpha,color],..Default::default()}),
+    let doc = blank();
+    let spec = spec(Brush {
+        pressure_size: false,
+        hardness: 1.,
+        flow: 0.65,
+        opacity: 0.48,
+        shape: TipShape::Rectangle,
+        ratio: 0.6,
+        angle: 0.7,
+        sequence: Some(TipSequence {
+            tips: vec![alpha, color],
+            ..Default::default()
+        }),
         ..base
     });
-    let mut editor=Editor::new(doc.clone());
+    let mut editor = Editor::new(doc.clone());
     assert!(editor.begin(spec.clone()));
-    let first=editor.push(InkPoint::new(28.5,31.5,1.,1000))[0];
-    let next=mousedraw_ink::Dab {x:39.5,..first};
-    let one=gpu.draw(|p|paint_dabs(p,&spec,&doc,VIEW,&[],&[first,next],&[]));
-    let two=gpu.draw(|p| {
-        paint_dabs(p,&spec,&doc,VIEW,&[],&[first],&[]);
-        paint_dabs(p,&spec,&doc,VIEW,&[first],&[next],&[]);
+    let first = editor.push(InkPoint::new(28.5, 31.5, 1., 1000))[0];
+    let next = mousedraw_ink::Dab { x: 39.5, ..first };
+    let one = gpu.draw(|p| paint_dabs(p, &spec, &doc, VIEW, &[], &[first, next], &[]));
+    let two = gpu.draw(|p| {
+        paint_dabs(p, &spec, &doc, VIEW, &[], &[first], &[]);
+        paint_dabs(p, &spec, &doc, VIEW, &[first], &[next], &[]);
     });
-    assert!(one.iter().any(|p|p[3]>50));
-    assert!(one.iter().zip(&two).all(|(a,b)|(0..4).all(|c|a[c].abs_diff(b[c])<=2)));
+    assert!(one.iter().any(|p| p[3] > 50));
+    assert!(
+        one.iter()
+            .zip(&two)
+            .all(|(a, b)| (0..4).all(|c| a[c].abs_diff(b[c]) <= 2))
+    );
 
     // Reflect the paper and vary sequence, crop, flow and prediction.
     trim(&mut gpu.renderer);
-    let next=mousedraw_ink::Dab {tip_index:1,x:1.5,y:32.,..first};
-    let corners=[pos2(54.,4.),pos2(22.,4.),pos2(22.,36.),pos2(54.,36.)];
-    let reflected=gpu.draw(|p|paint_dabs(p,&spec,&doc,corners,&[],&[next],&[]));
-    let prediction=gpu.draw(|p|paint_dabs(p,&spec,&doc,corners,&[],&[],&[next]));
-    let alpha_sum=|pixels:&[[u8;4]]|pixels.iter().map(|p|u32::from(p[3])).sum::<u32>();
-    assert!(alpha_sum(&prediction)>0 && alpha_sum(&prediction)<alpha_sum(&reflected));
-    for (i,p) in reflected.iter().enumerate() {
-        if p[3]!=0 {
-            let x=i%64;
-            let y=i/64;
+    let next = mousedraw_ink::Dab {
+        tip_index: 1,
+        x: 1.5,
+        y: 32.,
+        ..first
+    };
+    let corners = [pos2(54., 4.), pos2(22., 4.), pos2(22., 36.), pos2(54., 36.)];
+    let reflected = gpu.draw(|p| paint_dabs(p, &spec, &doc, corners, &[], &[next], &[]));
+    let prediction = gpu.draw(|p| paint_dabs(p, &spec, &doc, corners, &[], &[], &[next]));
+    let alpha_sum = |pixels: &[[u8; 4]]| pixels.iter().map(|p| u32::from(p[3])).sum::<u32>();
+    assert!(alpha_sum(&prediction) > 0 && alpha_sum(&prediction) < alpha_sum(&reflected));
+    for (i, p) in reflected.iter().enumerate() {
+        if p[3] != 0 {
+            let x = i % 64;
+            let y = i / 64;
             assert!((22..54).contains(&x) && (4..36).contains(&y));
         }
     }
 }
 
-fn pigment(pixel:[u8;4])->[u16;4] {pixel.map(|v|u16::from(v)*257)}
+fn pigment(pixel: [u8; 4]) -> [u16; 4] {
+    pixel.map(|v| u16::from(v) * 257)
+}
 
-fn stack(top:[u8;4],bottom:[u8;4])->Document {
-    let mut doc=blank();
-    doc.layers.push(mousedraw_canvas::Layer::empty(2,"test"));
-    doc.active=2;
+fn stack(top: [u8; 4], bottom: [u8; 4]) -> Document {
+    let mut doc = blank();
+    doc.layers.push(mousedraw_canvas::Layer::empty(2, "test"));
+    doc.active = 2;
     for y in 0..N {
-        doc.layers[0].pixels.row_mut(0,y,N).fill(pigment(bottom));
-        doc.layers[1].pixels.row_mut(0,y,N).fill(pigment(top));
+        doc.layers[0].pixels.row_mut(0, y, N).fill(pigment(bottom));
+        doc.layers[1].pixels.row_mut(0, y, N).fill(pigment(top));
     }
     doc
 }
 
-fn first_mark(spec:&StrokeSpec,p:Pos2)->mousedraw_ink::Dab {
-    let mut dabs=Vec::new();
-    mousedraw_ink::PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,[N,N])
-        .push_into(InkPoint::new(p.x,p.y,1.,1000),&mut dabs);
+fn first_mark(spec: &StrokeSpec, p: Pos2) -> mousedraw_ink::Dab {
+    let mut dabs = Vec::new();
+    mousedraw_ink::PreviewSampler::new(
+        spec.brush.clone(),
+        spec.tool,
+        spec.color,
+        spec.seed,
+        [N, N],
+    )
+    .push_into(InkPoint::new(p.x, p.y, 1., 1000), &mut dabs);
     dabs[0]
 }
 
 #[test]
-#[ignore="requires a GPU or the CI Vulkan software adapter"]
+#[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
+    use egui::Color32;
     use mousedraw_ink::Dab;
     use mousedraw_preview::paint_liquid;
-    use egui::Color32;
-    let mut gpu=pollster::block_on(TestGpu::new());
-    let red=[255,0,0,255];
-    let green=[0,255,0,255];
-    let hidden=[255,0,255,0];
-    let all=Rect::from_min_max(VIEW[0],VIEW[2]);
-    let brush=Brush {
-        size:20.,pressure_size:false,flow:1.,pressure_opacity:false,hardness:1.,
-        drag:0.5,smudge_strength:1.,sample_lower:true,..Default::default()
+    let mut gpu = pollster::block_on(TestGpu::new());
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let hidden = [255, 0, 255, 0];
+    let all = Rect::from_min_max(VIEW[0], VIEW[2]);
+    let brush = Brush {
+        size: 20.,
+        pressure_size: false,
+        flow: 1.,
+        pressure_opacity: false,
+        hardness: 1.,
+        drag: 0.5,
+        smudge_strength: 1.,
+        sample_lower: true,
+        ..Default::default()
     };
-    let mut eraser=spec(Brush {opacity:0.5,..brush.clone()});
-    eraser.tool=Tool::Eraser;
-    eraser.color=[0;4]; // foreground colour does not control an eraser
-    assert!(eraser.brush.continuous(eraser.tool));
-    let mut doc=stack(red,green);
-    let snapshot=doc.active_layer().pixels.clone();
-    let a=first_mark(&eraser,pos2(8.5,32.5));
-    let b=Dab {x:55.5,radius:5.,..a};
-    let bytes=gpu.draw(|p| {
-        p.rect_filled(all,0.,Color32::RED);
-        paint_liquid(p,&eraser,&doc,VIEW,&[],&[a],&[]);
-        paint_liquid(p,&eraser,&doc,VIEW,&[a],&[b],&[]);
+    let mut eraser = spec(Brush {
+        opacity: 0.5,
+        ..brush.clone()
     });
-    for x in [8,15,32,44,55] {
-        let pixel=bytes[32*64+x];
-        assert!(pixel[0].abs_diff(128)<=2 && pixel[1].abs_diff(128)<=2 && pixel[2]==0,
-                "continuous overlap at {x}: {pixel:?}");
+    eraser.tool = Tool::Eraser;
+    eraser.color = [0; 4]; // foreground colour does not control an eraser
+    assert!(eraser.brush.continuous(eraser.tool));
+    let mut doc = stack(red, green);
+    let snapshot = doc.active_layer().pixels.clone();
+    let a = first_mark(&eraser, pos2(8.5, 32.5));
+    let b = Dab {
+        x: 55.5,
+        radius: 5.,
+        ..a
+    };
+    let bytes = gpu.draw(|p| {
+        p.rect_filled(all, 0., Color32::RED);
+        paint_liquid(p, &eraser, &doc, VIEW, &[], &[a], &[]);
+        paint_liquid(p, &eraser, &doc, VIEW, &[a], &[b], &[]);
+    });
+    for x in [8, 15, 32, 44, 55] {
+        let pixel = bytes[32 * 64 + x];
+        assert!(
+            pixel[0].abs_diff(128) <= 2 && pixel[1].abs_diff(128) <= 2 && pixel[2] == 0,
+            "continuous overlap at {x}: {pixel:?}"
+        );
     }
-    assert_eq!(bytes[18*64+32],red);
+    assert_eq!(bytes[18 * 64 + 32], red);
     assert!(snapshot.same(&doc.active_layer().pixels));
 
     // Mirror and rotate the paper, zoom out and clip halfway down the stroke.
-    let corners=[pos2(16.,0.),pos2(16.,32.),pos2(48.,32.),pos2(48.,0.)];
-    let bytes=gpu.draw(|p| {
-        p.rect_filled(all,0.,Color32::RED);
-        let clipped=p.with_clip_rect(Rect::from_min_max(pos2(30.,10.),pos2(35.,20.)));
-        paint_liquid(&clipped,&eraser,&doc,corners,&[],&[a,b],&[]);
+    let corners = [pos2(16., 0.), pos2(16., 32.), pos2(48., 32.), pos2(48., 0.)];
+    let bytes = gpu.draw(|p| {
+        p.rect_filled(all, 0., Color32::RED);
+        let clipped = p.with_clip_rect(Rect::from_min_max(pos2(30., 10.), pos2(35., 20.)));
+        paint_liquid(&clipped, &eraser, &doc, corners, &[], &[a, b], &[]);
     });
-    assert!(bytes[16*64+32][1].abs_diff(128)<=2);
-    assert_eq!(bytes[21*64+32],red);
-    assert_eq!(bytes[16*64+29],red);
-    doc.active_mut().alpha_lock=true;
-    let bytes=gpu.draw(|p|paint_liquid(p,&eraser,&doc,VIEW,&[],&[a,b],&[]));
-    assert!(bytes.iter().all(|p|*p==[0;4]));
+    assert!(bytes[16 * 64 + 32][1].abs_diff(128) <= 2);
+    assert_eq!(bytes[21 * 64 + 32], red);
+    assert_eq!(bytes[16 * 64 + 29], red);
+    doc.active_mut().alpha_lock = true;
+    let bytes = gpu.draw(|p| paint_liquid(p, &eraser, &doc, VIEW, &[], &[a, b], &[]));
+    assert!(bytes.iter().all(|p| *p == [0; 4]));
 
     // Partially transparent, partially filled top layer above an opaque one.
-    let mut translucent=stack([255,0,0,128],green);
-    translucent.active_mut().fill_opacity=32768;
-    eraser.brush.opacity=1.;
-    eraser.brush.hardness=0.8;
-    let mark=first_mark(&eraser,pos2(30.5,30.5));
-    let bytes=gpu.draw(|p| {
-        p.rect_filled(all,0.,Color32::from_rgb(64,191,0));
-        paint_liquid(p,&eraser,&translucent,VIEW,&[],&[mark],&[]);
+    let mut translucent = stack([255, 0, 0, 128], green);
+    translucent.active_mut().fill_opacity = 32768;
+    eraser.brush.opacity = 1.;
+    eraser.brush.hardness = 0.8;
+    let mark = first_mark(&eraser, pos2(30.5, 30.5));
+    let bytes = gpu.draw(|p| {
+        p.rect_filled(all, 0., Color32::from_rgb(64, 191, 0));
+        paint_liquid(p, &eraser, &translucent, VIEW, &[], &[mark], &[]);
     });
-    assert!(bytes[30*64+30][0]<=1 && bytes[30*64+30][1]>=254);
-    assert_eq!(bytes[20*64+20],[64,191,0,255]);
+    assert!(bytes[30 * 64 + 30][0] <= 1 && bytes[30 * 64 + 30][1] >= 254);
+    assert_eq!(bytes[20 * 64 + 20], [64, 191, 0, 255]);
 
     // A second drag must pick up the first drag's result. The hidden RGB in
     // the active layer must never become visible or tint the source.
-    let mut doc=stack(hidden,green);
-    for y in 0..N {doc.layers[0].pixels.row_mut(0,y,N)[..12].fill(pigment(red));}
-    let snapshot=doc.active_layer().pixels.clone();
-    let mut smudge=spec(brush.clone());
-    smudge.tool=Tool::Smudge;
-    let a=first_mark(&smudge,pos2(11.5,32.5));
-    let b=Dab {x:15.5,..a};
-    let c=Dab {x:19.5,..a};
-    let drag=|gpu:&mut TestGpu,smudge:&StrokeSpec,doc:&Document|gpu.draw(|p| {
-        p.rect_filled(all,0.,Color32::GREEN);
-        p.rect_filled(Rect::from_min_max(Pos2::ZERO,pos2(12.,64.)),0.,Color32::RED);
-        paint_liquid(p,smudge,doc,VIEW,&[a],&[b,c],&[]);
-    });
-    let bytes=drag(&mut gpu,&smudge,&doc);
-    assert_eq!(bytes[32*64+19],red);
-    assert_eq!(bytes[32*64+24],green);
-    assert_eq!(bytes[18*64+15],green);
-    assert!(bytes.iter().all(|p|p[2]==0));
+    let mut doc = stack(hidden, green);
+    for y in 0..N {
+        doc.layers[0].pixels.row_mut(0, y, N)[..12].fill(pigment(red));
+    }
+    let snapshot = doc.active_layer().pixels.clone();
+    let mut smudge = spec(brush.clone());
+    smudge.tool = Tool::Smudge;
+    let a = first_mark(&smudge, pos2(11.5, 32.5));
+    let b = Dab { x: 15.5, ..a };
+    let c = Dab { x: 19.5, ..a };
+    let drag = |gpu: &mut TestGpu, smudge: &StrokeSpec, doc: &Document| {
+        gpu.draw(|p| {
+            p.rect_filled(all, 0., Color32::GREEN);
+            p.rect_filled(
+                Rect::from_min_max(Pos2::ZERO, pos2(12., 64.)),
+                0.,
+                Color32::RED,
+            );
+            paint_liquid(p, smudge, doc, VIEW, &[a], &[b, c], &[]);
+        })
+    };
+    let bytes = drag(&mut gpu, &smudge, &doc);
+    assert_eq!(bytes[32 * 64 + 19], red);
+    assert_eq!(bytes[32 * 64 + 24], green);
+    assert_eq!(bytes[18 * 64 + 15], green);
+    assert!(bytes.iter().all(|p| p[2] == 0));
     assert!(snapshot.same(&doc.active_layer().pixels));
-    smudge.brush.sample_lower=false;
-    assert_eq!(drag(&mut gpu,&smudge,&doc)[32*64+15],green);
-    smudge.brush.sample_lower=true;
-    doc.active_mut().alpha_lock=true;
-    assert_eq!(drag(&mut gpu,&smudge,&doc)[32*64+15],green);
+    smudge.brush.sample_lower = false;
+    assert_eq!(drag(&mut gpu, &smudge, &doc)[32 * 64 + 15], green);
+    smudge.brush.sample_lower = true;
+    doc.active_mut().alpha_lock = true;
+    assert_eq!(drag(&mut gpu, &smudge, &doc)[32 * 64 + 15], green);
 
     // Wet pigment comes from the foreground plane only. The lower layer
     // is used for display, and an alpha lock preserves empty neighbours.
-    let mut doc=stack(hidden,green);
-    doc.active_mut().pixels.row_mut(25,25,N)[0]=pigment(red);
-    let wet=spec(Brush {wetness:1.,pickup_blur:0.,..brush});
-    let dab=first_mark(&wet,pos2(25.5,25.5));
-    let wet_pixel=|gpu:&mut TestGpu,doc:&Document|gpu.draw(|p| {
-        p.rect_filled(all,0.,Color32::GREEN);
-        paint_liquid(p,&wet,doc,VIEW,&[],&[dab],&[]);
-    })[25*64+29];
-    assert_eq!(wet_pixel(&mut gpu,&doc),red);
-    let baseline=doc.active_layer().pixels.clone();
-    doc.active_mut().pixels.row_mut(25,25,N)[0]=pigment([0,0,255,255]);
-    let anchored=gpu.draw(|p| {
-        p.rect_filled(all,0.,Color32::GREEN);
-        mousedraw_preview::paint_liquid_with_baseline(p,&wet,&doc,VIEW,&[],&[dab],&[],&baseline);
+    let mut doc = stack(hidden, green);
+    doc.active_mut().pixels.row_mut(25, 25, N)[0] = pigment(red);
+    let wet = spec(Brush {
+        wetness: 1.,
+        pickup_blur: 0.,
+        ..brush
     });
-    assert_eq!(anchored[25*64+29],red);
-    doc.active_mut().alpha_lock=true;
-    assert_eq!(wet_pixel(&mut gpu,&doc),green);
+    let dab = first_mark(&wet, pos2(25.5, 25.5));
+    let wet_pixel = |gpu: &mut TestGpu, doc: &Document| {
+        gpu.draw(|p| {
+            p.rect_filled(all, 0., Color32::GREEN);
+            paint_liquid(p, &wet, doc, VIEW, &[], &[dab], &[]);
+        })[25 * 64 + 29]
+    };
+    assert_eq!(wet_pixel(&mut gpu, &doc), red);
+    let baseline = doc.active_layer().pixels.clone();
+    doc.active_mut().pixels.row_mut(25, 25, N)[0] = pigment([0, 0, 255, 255]);
+    let anchored = gpu.draw(|p| {
+        p.rect_filled(all, 0., Color32::GREEN);
+        mousedraw_preview::paint_liquid_with_baseline(
+            p,
+            &wet,
+            &doc,
+            VIEW,
+            &[],
+            &[dab],
+            &[],
+            &baseline,
+        );
+    });
+    assert_eq!(anchored[25 * 64 + 29], red);
+    doc.active_mut().alpha_lock = true;
+    assert_eq!(wet_pixel(&mut gpu, &doc), green);
 }

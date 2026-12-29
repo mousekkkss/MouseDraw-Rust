@@ -97,7 +97,11 @@ impl Path {
             }
             // Both centre and radius change linearly, so extrema in each
             // axis can only occur at one of the two endpoints.
-            let bounds = a.bounds().union(b.bounds()).expand(margin).intersect(viewport);
+            let bounds = a
+                .bounds()
+                .union(b.bounds())
+                .expand(margin)
+                .intersect(viewport);
             if bounds.is_positive() && bounds.is_finite() {
                 area = area.union(bounds);
                 segments.push(Segment { a, b });
@@ -116,7 +120,11 @@ impl Path {
         if segments.is_empty() {
             return None;
         }
-        Some(Self { area, segments, clip })
+        Some(Self {
+            area,
+            segments,
+            clip,
+        })
     }
 }
 
@@ -125,7 +133,12 @@ mod tests {
     use super::*;
 
     fn point(x: f32, y: f32, radius: f32) -> Point {
-        Point { x, y, radius, opacity: 0.5 }
+        Point {
+            x,
+            y,
+            radius,
+            opacity: 0.5,
+        }
     }
 
     fn view() -> Rect {
@@ -171,7 +184,12 @@ mod tests {
 
     #[test]
     fn rotated_paper_clips_in_both_windings() {
-        let mut corners = [pos2(100.0, 50.0), pos2(150.0, 100.0), pos2(100.0, 150.0), pos2(50.0, 100.0)];
+        let mut corners = [
+            pos2(100.0, 50.0),
+            pos2(150.0, 100.0),
+            pos2(100.0, 150.0),
+            pos2(50.0, 100.0),
+        ];
         for _ in 0..2 {
             let planes = half_planes(corners).unwrap();
             let inside = |x, y| planes.iter().all(|v| v[0] * x + v[1] * y + v[2] > 0.0);

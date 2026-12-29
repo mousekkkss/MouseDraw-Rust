@@ -1,243 +1,442 @@
 //! Input never waits for a raster job or for a GPU readback.
 //! One writer owns the high-precision brush. All raw samples remain available
 //! until acknowledgement, so a lost worker can restart from its input.
-use std::{collections::VecDeque,sync::mpsc::{sync_channel,Receiver,SyncSender,TrySendError,TryRecvError},time::Instant};
-use mousedraw_canvas::{Document,Editor,StrokeSpec,InkPoint,Tiles,Change,Tool,rgba8};
-use mousedraw_ink::{PreviewSampler,Dab};
-struct DisplayInk{
-    sampler:Option<PreviewSampler>,
-    dabs:Vec<Dab>,
-    ends:Vec<usize>,
-    discarded:usize,
+use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, Tool, rgba8};
+use mousedraw_ink::{Dab, PreviewSampler};
+use std::{
+    collections::VecDeque,
+    sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel},
+    time::Instant,
+};
+struct DisplayInk {
+    sampler: Option<PreviewSampler>,
+    dabs: Vec<Dab>,
+    ends: Vec<usize>,
+    discarded: usize,
 }
-impl DisplayInk{
-    fn new(spec:&StrokeSpec,size:[u32;2],point:InkPoint)->Self{
-        let sampler=PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,size);
-        let mut line=Self{sampler:Some(sampler),dabs:Vec::new(),ends:Vec::new(),discarded:0};
+impl DisplayInk {
+    fn new(spec: &StrokeSpec, size: [u32; 2], point: InkPoint) -> Self {
+        let sampler =
+            PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, spec.seed, size);
+        let mut line = Self {
+            sampler: Some(sampler),
+            dabs: Vec::new(),
+            ends: Vec::new(),
+            discarded: 0,
+        };
         line.point(point);
         line
     }
-    fn point(&mut self,p:InkPoint){
-        if let Some(sampler)=&mut self.sampler{sampler.push_into(p,&mut self.dabs);}
-        self.ends.push(self.discarded+self.dabs.len());
+    fn point(&mut self, p: InkPoint) {
+        if let Some(sampler) = &mut self.sampler {
+            sampler.push_into(p, &mut self.dabs);
+        }
+        self.ends.push(self.discarded + self.dabs.len());
     }
-    fn confirmed(&self,ack:usize)->usize{
-        if ack==0{return 0;}
-        self.ends[ack-1].saturating_sub(self.discarded).min(self.dabs.len())
+    fn confirmed(&self, ack: usize) -> usize {
+        if ack == 0 {
+            return 0;
+        }
+        self.ends[ack - 1]
+            .saturating_sub(self.discarded)
+            .min(self.dabs.len())
     }
-    fn trim(&mut self,ack:usize){
-        let n=self.confirmed(ack);
-        if n>1536{
-            let drop=n-128;
+    fn trim(&mut self, ack: usize) {
+        let n = self.confirmed(ack);
+        if n > 1536 {
+            let drop = n - 128;
             self.dabs.drain(..drop);
-            self.discarded+=drop;
+            self.discarded += drop;
         }
     }
-    fn seal(&mut self){
-        if let Some(sampler)=self.sampler.take(){sampler.finish_into(&mut self.dabs);}
+    fn seal(&mut self) {
+        if let Some(sampler) = self.sampler.take() {
+            sampler.finish_into(&mut self.dabs);
+        }
     }
 }
-use crate::{View,timing::Timing};
+use crate::{View, timing::Timing};
 
 struct Batch {
-    id:u64, init:Option<Box<(Document,StrokeSpec)>>, offset:usize,
-    points:Vec<InkPoint>, end:bool,
+    id: u64,
+    init: Option<Box<(Document, StrokeSpec)>>,
+    offset: usize,
+    points: Vec<InkPoint>,
+    end: bool,
 }
 struct Packet {
-    id:u64, ack:usize, pixels:Tiles, change:Change, sealed:Option<bool>,
-    completed:Instant,
+    id: u64,
+    ack: usize,
+    pixels: Tiles,
+    change: Change,
+    sealed: Option<bool>,
+    completed: Instant,
 }
-struct Lane {tx:SyncSender<Batch>,rx:Receiver<Packet>}
-impl Lane{
-    fn spawn()->Option<Self>{
-        let (work,inbox)=sync_channel::<Batch>(2);
-        let (out,ready)=sync_channel(2);
-        std::thread::Builder::new().name("ink-raster".into()).spawn(move||{
-            let mut active:Option<(u64,Editor)>=None;
-            let mut dabs=Vec::new();
-            while let Ok(batch)=inbox.recv(){
-                if let Some(init)=batch.init {
-                    let (doc,spec)=*init;
-                    let mut editor=Editor::new(doc);
-                    editor.take_change();
-                    if !editor.begin(spec){break;}
-                    active=Some((batch.id,editor));
+struct Lane {
+    tx: SyncSender<Batch>,
+    rx: Receiver<Packet>,
+}
+impl Lane {
+    fn spawn() -> Option<Self> {
+        let (work, inbox) = sync_channel::<Batch>(2);
+        let (out, ready) = sync_channel(2);
+        std::thread::Builder::new()
+            .name("ink-raster".into())
+            .spawn(move || {
+                let mut active: Option<(u64, Editor)> = None;
+                let mut dabs = Vec::new();
+                while let Ok(batch) = inbox.recv() {
+                    if let Some(init) = batch.init {
+                        let (doc, spec) = *init;
+                        let mut editor = Editor::new(doc);
+                        editor.take_change();
+                        if !editor.begin(spec) {
+                            break;
+                        }
+                        active = Some((batch.id, editor));
+                    }
+                    let Some((id, editor)) = &mut active else {
+                        continue;
+                    };
+                    if *id != batch.id {
+                        continue;
+                    }
+                    let ack = batch.offset + batch.points.len();
+                    for point in batch.points {
+                        dabs.clear();
+                        editor.push_into(point, &mut dabs);
+                    }
+                    let sealed = batch.end.then(|| editor.end());
+                    let packet = Packet {
+                        id: *id,
+                        ack,
+                        change: editor.take_change(),
+                        pixels: editor.doc().current_plane().clone(),
+                        sealed,
+                        completed: Instant::now(),
+                    };
+                    if batch.end {
+                        active = None;
+                    }
+                    if out.send(packet).is_err() {
+                        return;
+                    }
                 }
-                let Some((id,editor))=&mut active else{continue;};
-                if *id!=batch.id {continue;}
-                let ack=batch.offset+batch.points.len();
-                for point in batch.points {
-                    dabs.clear();
-                    editor.push_into(point,&mut dabs);
-                }
-                let sealed=batch.end.then(||editor.end());
-                let packet=Packet{id:*id,ack,change:editor.take_change(),pixels:editor.doc().active_layer().pixels.clone(),sealed,completed:Instant::now()};
-                if batch.end {active=None;}
-                if out.send(packet).is_err(){return;}
-            }
-        }).ok()?;
-        Some(Self{tx:work,rx:ready})
+            })
+            .ok()?;
+        Some(Self {
+            tx: work,
+            rx: ready,
+        })
     }
 }
 struct Trail {
-    id:u64, spec:StrokeSpec, points:Vec<InkPoint>, ack:usize, sent:usize,
-    released:Option<Instant>,seal_sent:bool,
-    display:DisplayInk,
-    baseline:Option<Tiles>,
+    id: u64,
+    spec: StrokeSpec,
+    points: Vec<InkPoint>,
+    ack: usize,
+    sent: usize,
+    released: Option<Instant>,
+    seal_sent: bool,
+    display: DisplayInk,
+    baseline: Option<Tiles>,
 }
 pub struct Paint {
-    lane:Option<Lane>,
-    trails:VecDeque<Trail>,
-    serial:u64,
+    lane: Option<Lane>,
+    trails: VecDeque<Trail>,
+    serial: u64,
     /// Count of confirmed or in-flight samples, excluding prediction.
-    pub committed:u64,
-    pub peak_backlog:usize,
+    pub committed: u64,
+    pub peak_backlog: usize,
 }
-impl Default for Paint{
-    fn default()->Self{Self{lane:Lane::spawn(),trails:VecDeque::new(),serial:0,committed:0,peak_backlog:0}}
+impl Default for Paint {
+    fn default() -> Self {
+        Self {
+            lane: Lane::spawn(),
+            trails: VecDeque::new(),
+            serial: 0,
+            committed: 0,
+            peak_backlog: 0,
+        }
+    }
 }
-impl Paint{
-    pub fn start(&mut self,editor:&mut Editor,spec:StrokeSpec,point:InkPoint)->bool{
-        if self.trails.is_empty(){
-            if !editor.begin(spec.clone()){return false;}
-        }else if self.trails.back().is_some_and(|t|t.released.is_none())||
-            editor.doc().active_layer().alpha_lock&&spec.tool==Tool::Eraser {return false;}
-        self.serial+=1;
-        let display=DisplayInk::new(&spec,editor.doc().dimensions(),point);
-        let baseline=self.trails.is_empty().then(||editor.doc().active_layer().pixels.clone());
-        self.trails.push_back(Trail{id:self.serial,display,baseline,spec,points:vec![point],ack:0,sent:0,released:None,seal_sent:false});
+impl Paint {
+    pub fn start(&mut self, editor: &mut Editor, spec: StrokeSpec, point: InkPoint) -> bool {
+        if self.trails.is_empty() {
+            if !editor.begin(spec.clone()) {
+                return false;
+            }
+        } else if self.trails.back().is_some_and(|t| t.released.is_none())
+            || !editor.doc().edit_mask&&editor.doc().active_layer().alpha_lock && spec.tool == Tool::Eraser
+        {
+            return false;
+        }
+        self.serial += 1;
+        let display = DisplayInk::new(&spec, editor.doc().dimensions(), point);
+        let baseline = self
+            .trails
+            .is_empty()
+            .then(|| editor.doc().active_layer().pixels.clone());
+        self.trails.push_back(Trail {
+            id: self.serial,
+            display,
+            baseline,
+            spec,
+            points: vec![point],
+            ack: 0,
+            sent: 0,
+            released: None,
+            seal_sent: false,
+        });
         self.dispatch(editor);
         true
     }
-    pub fn point(&mut self,editor:&mut Editor,point:InkPoint){
-        let Some(t)=self.trails.back_mut() else{return;};
-        if t.released.is_some(){return;}
+    pub fn point(&mut self, editor: &mut Editor, point: InkPoint) {
+        let Some(t) = self.trails.back_mut() else {
+            return;
+        };
+        if t.released.is_some() {
+            return;
+        }
         t.points.push(point);
         t.display.point(point);
-        if t.points.len().saturating_sub(t.sent)>=16{self.dispatch(editor);}
+        if t.points.len().saturating_sub(t.sent) >= 16 {
+            self.dispatch(editor);
+        }
     }
-    pub fn release(&mut self,editor:&mut Editor,time:Instant){
-        if let Some(t)=self.trails.back_mut(){t.released.get_or_insert(time);t.display.seal();}
+    pub fn release(&mut self, editor: &mut Editor, time: Instant) {
+        if let Some(t) = self.trails.back_mut() {
+            t.released.get_or_insert(time);
+            t.display.seal();
+        }
         self.dispatch(editor);
     }
-    pub fn cancel(&mut self,editor:&mut Editor){
-        if self.trails.back().is_some_and(|t|t.released.is_none()){
+    pub fn cancel(&mut self, editor: &mut Editor) {
+        if self.trails.back().is_some_and(|t| t.released.is_none()) {
             self.trails.pop_back();
-            if self.trails.is_empty(){editor.cancel();}
+            if self.trails.is_empty() {
+                editor.cancel();
+            }
         }
     }
-    pub fn busy(&self)->bool{!self.trails.is_empty()}
-    pub fn backlog(&self)->usize{self.trails.iter().map(|t|t.points.len()-t.ack).sum()}
-    fn disconnect(&mut self){
-        self.lane=None;
-        if let Some(t)=self.trails.front_mut(){t.ack=0;t.sent=0;t.seal_sent=false;}
+    pub fn busy(&self) -> bool {
+        !self.trails.is_empty()
     }
-    fn dispatch(&mut self,editor:&Editor){
-        self.peak_backlog=self.peak_backlog.max(self.backlog());
-        let Some(lane)=&self.lane else{return;};
-        let Some(t)=self.trails.front_mut()else{return;};
-        if t.seal_sent || (t.sent==t.points.len()&&t.released.is_none()){return;}
-        let end=t.released.is_some();
-        let init=(t.sent==0).then(||Box::new((editor.snapshot().1,t.spec.clone())));
-        let batch=Batch{id:t.id,init,points:t.points[t.sent..].to_vec(),offset:t.sent,end};
-        match lane.tx.try_send(batch){
-            Ok(())=>{t.sent=t.points.len();t.seal_sent=end;}
-            Err(TrySendError::Full(_))=>{} // durable input still held by the producer
-            Err(TrySendError::Disconnected(_))=>self.disconnect(),
+    pub fn backlog(&self) -> usize {
+        self.trails.iter().map(|t| t.points.len() - t.ack).sum()
+    }
+    fn disconnect(&mut self) {
+        self.lane = None;
+        if let Some(t) = self.trails.front_mut() {
+            t.ack = 0;
+            t.sent = 0;
+            t.seal_sent = false;
         }
     }
-    fn acknowledge(&mut self,editor:&mut Editor,timing:&mut Timing,p:Packet){
-        let Some(t)=self.trails.front_mut() else{return;};
-        if t.id!=p.id || p.ack<t.ack {return;}
-        t.ack=p.ack;
+    fn dispatch(&mut self, editor: &Editor) {
+        self.peak_backlog = self.peak_backlog.max(self.backlog());
+        let Some(lane) = &self.lane else {
+            return;
+        };
+        let Some(t) = self.trails.front_mut() else {
+            return;
+        };
+        if t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
+            return;
+        }
+        let end = t.released.is_some();
+        let init = (t.sent == 0).then(|| Box::new((editor.snapshot().1, t.spec.clone())));
+        let batch = Batch {
+            id: t.id,
+            init,
+            points: t.points[t.sent..].to_vec(),
+            offset: t.sent,
+            end,
+        };
+        match lane.tx.try_send(batch) {
+            Ok(()) => {
+                t.sent = t.points.len();
+                t.seal_sent = end;
+            }
+            Err(TrySendError::Full(_)) => {} // durable input still held by the producer
+            Err(TrySendError::Disconnected(_)) => self.disconnect(),
+        }
+    }
+    fn acknowledge(&mut self, editor: &mut Editor, timing: &mut Timing, p: Packet) {
+        let Some(t) = self.trails.front_mut() else {
+            return;
+        };
+        if t.id != p.id || p.ack < t.ack {
+            return;
+        }
+        t.ack = p.ack;
         t.display.trim(p.ack);
-        editor.raster_update(p.pixels,p.change,p.sealed);
-        if p.sealed.is_some(){
-            if let Some(up)=t.released{timing.commit.record(p.completed.saturating_duration_since(up));}
-            self.committed+=1;
+        editor.raster_update(p.pixels, p.change, p.sealed);
+        if p.sealed.is_some() {
+            if let Some(up) = t.released {
+                timing
+                    .commit
+                    .record(p.completed.saturating_duration_since(up));
+            }
+            self.committed += 1;
             self.trails.pop_front();
-            if let Some(next)=self.trails.front_mut(){
-                next.baseline=Some(editor.doc().active_layer().pixels.clone());
-                let ok=editor.begin(next.spec.clone());
+            if let Some(next) = self.trails.front_mut() {
+                next.baseline = Some(editor.doc().active_layer().pixels.clone());
+                let ok = editor.begin(next.spec.clone());
                 debug_assert!(ok);
             }
         }
     }
-    pub fn poll(&mut self,editor:&mut Editor,timing:&mut Timing){
-        while let Some(lane)=&self.lane{
-            match lane.rx.try_recv(){
-                Ok(p)=>self.acknowledge(editor,timing,p),
-                Err(TryRecvError::Empty)=>break,
-                Err(TryRecvError::Disconnected)=>{self.disconnect();break;}
+    pub fn poll(&mut self, editor: &mut Editor, timing: &mut Timing) {
+        while let Some(lane) = &self.lane {
+            match lane.rx.try_recv() {
+                Ok(p) => self.acknowledge(editor, timing, p),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.disconnect();
+                    break;
+                }
             }
         }
-        if self.lane.is_none(){
+        if self.lane.is_none() {
             // A thread creation failure must not make the canvas read-only.
-            while let Some(t)=self.trails.front_mut(){
-                if t.sent==0{
+            while let Some(t) = self.trails.front_mut() {
+                if t.sent == 0 {
                     editor.cancel();
                     editor.begin(t.spec.clone());
                 }
-                for &point in &t.points[t.sent..]{editor.push(point);}
-                t.sent=t.points.len();t.ack=t.sent;t.display.trim(t.ack);
-                if let Some(up)=t.released {
-                    editor.end();timing.commit.record(up.elapsed());self.committed+=1;
+                for &point in &t.points[t.sent..] {
+                    editor.push(point);
+                }
+                t.sent = t.points.len();
+                t.ack = t.sent;
+                t.display.trim(t.ack);
+                if let Some(up) = t.released {
+                    editor.end();
+                    timing.commit.record(up.elapsed());
+                    self.committed += 1;
                     self.trails.pop_front();
-                    if let Some(next)=self.trails.front_mut(){
-                        next.baseline=Some(editor.doc().active_layer().pixels.clone());
+                    if let Some(next) = self.trails.front_mut() {
+                        next.baseline = Some(editor.doc().active_layer().pixels.clone());
                         editor.begin(next.spec.clone());
                     }
-                }else{break;}
+                } else {
+                    break;
+                }
             }
         }
         self.dispatch(editor);
     }
     /// A flush is used only for deterministic tests, explicit lifecycle boundaries
     /// or actions requiring a complete document. Never called on normal pen-up.
-    pub fn finish_all(&mut self,editor:&mut Editor,timing:&mut Timing){
-        self.release(editor,Instant::now());
-        while self.busy(){
-            self.poll(editor,timing);
-            if self.busy()&& let Some(lane)=&self.lane {
-                match lane.rx.recv(){
-                    Ok(p)=>self.acknowledge(editor,timing,p),
-                    Err(_)=>self.disconnect()
+    pub fn finish_all(&mut self, editor: &mut Editor, timing: &mut Timing) {
+        self.release(editor, Instant::now());
+        while self.busy() {
+            self.poll(editor, timing);
+            if self.busy()
+                && let Some(lane) = &self.lane
+            {
+                match lane.rx.recv() {
+                    Ok(p) => self.acknowledge(editor, timing, p),
+                    Err(_) => self.disconnect(),
                 }
             }
         }
     }
-    pub fn paint(&self,painter:&egui::Painter,view:&View,doc:&Document,prediction:bool,hz:f32){
-        let layer=doc.active_layer();
-        if layer.mask.is_some() || layer.clip || layer.blend!=mousedraw_canvas::Blend::Normal || doc.layers.iter().rev().find(|l|l.visible).is_none_or(|l|l.id!=doc.active){return;}
-        for trail in &self.trails{
-            let brush=&trail.spec.brush;
-            let wet=trail.spec.tool!=Tool::Brush||brush.color_pickup>0.||brush.wetness>0.||brush.dilution>0.;
-            if layer.alpha_lock&&!wet{continue;}
-            let line=&trail.display;
-            let mut predicted=Vec::new();
-            if prediction&&let Some(sampler)=&line.sampler{
-                sampler.predict_into((500_000./hz.clamp(30.,240.)) as u64,&mut predicted);
+    pub fn paint(
+        &self,
+        painter: &egui::Painter,
+        view: &View,
+        doc: &Document,
+        prediction: bool,
+        hz: f32,
+    ) {
+        let layer = doc.active_layer();
+        if doc.edit_mask||doc.selection.is_some()||layer.parent.is_some(){return;}
+        if layer.mask.is_some()
+            || layer.clip
+            || layer.blend != mousedraw_canvas::Blend::Normal
+            || doc
+                .layers
+                .iter()
+                .rev()
+                .find(|l| l.visible)
+                .is_none_or(|l| l.id != doc.active)
+        {
+            return;
+        }
+        for trail in &self.trails {
+            let brush = &trail.spec.brush;
+            let wet = trail.spec.tool != Tool::Brush
+                || brush.color_pickup > 0.
+                || brush.wetness > 0.
+                || brush.dilution > 0.;
+            if layer.alpha_lock && !wet {
+                continue;
             }
-            let ack=line.confirmed(trail.ack);
-            let (complete,pending)=line.dabs.split_at(ack);
-            if predicted.is_empty()&&pending.is_empty(){continue;}
-            let corners=view.corners(egui::Pos2::ZERO,view.size.to_pos2());
-            if wet{
-                let Some(baseline)=trail.baseline.as_ref()else{continue;};
-                let visible=&complete[complete.len().saturating_sub(128)..];
-                mousedraw_preview::paint_liquid_with_baseline(painter,&trail.spec,doc,corners,visible,pending,&predicted,baseline);
-            }else if brush.continuous(trail.spec.tool){
-                let mut rgba=rgba8(trail.spec.color);
-                rgba[3]=(rgba[3] as f32*brush.opacity*(layer.opacity as f32/65535.)*(layer.fill_opacity as f32/65535.)).round() as u8;
-                let points:Vec<_>=line.dabs[ack.saturating_sub(1)..].iter().chain(&predicted).map(|d|{
-                    let at=view.screen(egui::pos2(d.x,d.y));
-                    mousedraw_preview::Point{x:at.x,y:at.y,radius:d.radius*view.zoom,opacity:(d.opacity/brush.opacity.max(0.00001)).clamp(0.,1.)}
-                }).collect();
-                let draw=if ack>0{mousedraw_preview::paint_tail}else{mousedraw_preview::paint_clipped};
-                draw(painter,&points,rgba,brush.hardness,corners);
-            }else{
-                let visible=&complete[complete.len().saturating_sub(128)..];
-                mousedraw_preview::paint_dabs(painter,&trail.spec,doc,corners,visible,pending,&predicted);
+            let line = &trail.display;
+            let mut predicted = Vec::new();
+            if prediction && let Some(sampler) = &line.sampler {
+                sampler.predict_into((500_000. / hz.clamp(30., 240.)) as u64, &mut predicted);
+            }
+            let ack = line.confirmed(trail.ack);
+            let (complete, pending) = line.dabs.split_at(ack);
+            if predicted.is_empty() && pending.is_empty() {
+                continue;
+            }
+            let corners = view.corners(egui::Pos2::ZERO, view.size.to_pos2());
+            if wet {
+                let Some(baseline) = trail.baseline.as_ref() else {
+                    continue;
+                };
+                let visible = &complete[complete.len().saturating_sub(128)..];
+                mousedraw_preview::paint_liquid_with_baseline(
+                    painter,
+                    &trail.spec,
+                    doc,
+                    corners,
+                    visible,
+                    pending,
+                    &predicted,
+                    baseline,
+                );
+            } else if brush.continuous(trail.spec.tool) {
+                let mut rgba = rgba8(trail.spec.color);
+                rgba[3] = (rgba[3] as f32
+                    * brush.opacity
+                    * (layer.opacity as f32 / 65535.)
+                    * (layer.fill_opacity as f32 / 65535.))
+                    .round() as u8;
+                let points: Vec<_> = line.dabs[ack.saturating_sub(1)..]
+                    .iter()
+                    .chain(&predicted)
+                    .map(|d| {
+                        let at = view.screen(egui::pos2(d.x, d.y));
+                        mousedraw_preview::Point {
+                            x: at.x,
+                            y: at.y,
+                            radius: d.radius * view.zoom,
+                            opacity: (d.opacity / brush.opacity.max(0.00001)).clamp(0., 1.),
+                        }
+                    })
+                    .collect();
+                let draw = if ack > 0 {
+                    mousedraw_preview::paint_tail
+                } else {
+                    mousedraw_preview::paint_clipped
+                };
+                draw(painter, &points, rgba, brush.hardness, corners);
+            } else {
+                let visible = &complete[complete.len().saturating_sub(128)..];
+                mousedraw_preview::paint_dabs(
+                    painter,
+                    &trail.spec,
+                    doc,
+                    corners,
+                    visible,
+                    pending,
+                    &predicted,
+                );
             }
         }
     }

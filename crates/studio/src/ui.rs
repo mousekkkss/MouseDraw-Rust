@@ -49,7 +49,7 @@ impl Desk {
             if ui.button("重做     Ctrl+Shift+Z").clicked(){self.finish_ink();self.editor.redo();ui.close_menu();}
             if ui.button("清空图层").clicked(){if let Err(msg)=self.editor.clear_layer(){self.message=msg;}ui.close_menu();}
             ui.separator();
-            if ui.button("笔刷设置…").clicked(){self.catalogue.studio=true;ui.close_menu();}
+            if ui.button("笔刷设置…    F5").clicked(){self.catalogue.studio=true;ui.close_menu();}
             if ui.button("笔与触摸…").clicked(){self.catalogue.pen_open=true;ui.close_menu();}
         });
         ui.menu_button("图层",|ui|{
@@ -74,7 +74,7 @@ impl Desk {
             ui.checkbox(&mut self.focus,"专注模式   Tab");
         });
         ui.menu_button("窗口",|ui|{
-            ui.checkbox(&mut self.brush_open,"笔刷库   F5");
+            ui.checkbox(&mut self.brush_open,"笔刷库");
             if ui.button("颜色   F6").clicked(){self.dock.toggle_color_editor();ui.close_menu();}
             ui.checkbox(&mut self.panel,"图层   F7");
             ui.checkbox(&mut self.history_open,"历史记录");
@@ -110,7 +110,7 @@ impl Desk {
                 if icon(ui,Icon::SlidersHorizontal,"绘画性能",self.timing.open,32.).clicked(){self.timing.open=!self.timing.open;}
                 if icon(ui,Icon::Layers,"显示或收起图层",self.panel,32.).clicked(){self.panel=!self.panel;}
                 if small{ui.color_edit_button_srgb(&mut self.color);}
-                if icon(ui,Icon::Brush,"笔刷库  F5",self.brush_open,32.).clicked(){self.brush_open=!self.brush_open;}
+                if icon(ui,Icon::Brush,"笔刷库",self.brush_open,32.).clicked(){self.brush_open=!self.brush_open;}
                 sep(ui,20.);
                 ui.with_layout(Layout::left_to_right(Align::Center),|ui|{
                     ui.add_space((ui.available_width()-72.).max(0.));

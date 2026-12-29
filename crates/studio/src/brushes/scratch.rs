@@ -46,6 +46,7 @@ fn example(request:&Swatch)->ColorImage{
     let (w,h)=if *small{(190,42)}else{(512,148)};
     let mut editor=make_base(w,h,*tool,*bg,*rgb);
     let mut b=brush.clone();
+    b.background=(*bg).map(|v|u16::from(v)*257);
     let shrink=(h as f32*0.58/b.size).min(1.);
     b.size=(b.size*shrink).max(if *small{1.5}else{1.});
     if b.taper_unit==mousedraw_ink::TaperUnit::Pixels{b.taper_start*=shrink;b.taper_end*=shrink;}
@@ -195,6 +196,7 @@ impl Desk{
             if p.source==Source::Finger&&!self.finger_paint{return false;}
             let tool=if p.source==Source::Eraser{Tool::Eraser}else{self.tool};
             let mut b=self.brushes[slot(tool)].clone();
+            b.background=self.background.map(|v|u16::from(v)*257);
             b.document_per_pixel=512./r.width()/self.ppp;
             let spec=StrokeSpec{brush:b,color:rgba(self.color),seed:editor.revision()+17,tool};
             if !editor.begin(spec){return false;}

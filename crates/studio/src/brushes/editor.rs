@@ -141,10 +141,15 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
             fraction(ui,"大小抖动",&mut b.size_jitter);slider(ui,"角度抖动",&mut b.angle_jitter,0.,PI,"°",false);
             ui.checkbox(&mut b.follow_direction,"匹配路径方向");
             ui.checkbox(&mut b.follow_initial,"保持落笔方向");
+            slider(ui,"方向跟随",&mut b.rotation,-1.,1.,"%",false);
+            slider(ui,"倾斜偏移",&mut b.tilt_offset,-1.,1.,"%",false);
+            ui.checkbox(&mut b.projection,"倾斜投影");
             ui.checkbox(&mut b.tilt,"倾斜影响圆度");ui.checkbox(&mut b.follow_azimuth,"方位角");
         }
         6=>{
             slider(ui,"散布",&mut b.scatter,0.,4.,"%",false);
+            ui.add(egui::Slider::new(&mut b.count,1..=12).text("每次盖章数量"));
+            ui.checkbox(&mut b.scatter_both,"双轴散布");
             if ui.button("压力散布").clicked(){cat.tab=1;cat.curve_key=12;}
             if ui.button("速度散布").clicked(){cat.tab=1;cat.curve_key=13;}
         }
@@ -155,6 +160,11 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
             if ui.button("流量压感曲线").clicked(){cat.tab=1;cat.curve_key=1;}
         }
         8=>{
+            ui.checkbox(&mut b.color_per_tip,"每个笔印重新取色");
+            fraction(ui,"前景与背景",&mut b.background_mix);
+            slider(ui,"色温",&mut b.temperature,-1.,1.,"%",false);
+            slider(ui,"纯度",&mut b.purity,-1.,1.,"%",false);
+            slider(ui,"色相偏移",&mut b.hue_shift,-PI,PI,"°",false);
             slider(ui,"色相抖动",&mut b.hue_jitter,0.,PI,"°",false);
             fraction(ui,"饱和度抖动",&mut b.saturation_jitter);fraction(ui,"明度抖动",&mut b.value_jitter);
         }
@@ -194,6 +204,7 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
             slider(ui,"起笔",&mut b.taper_start,0.,max,unit,false);
             slider(ui,"收笔",&mut b.taper_end,0.,max,unit,false);
             ui.checkbox(&mut b.keep_point,"保持笔锋");
+            ui.add(egui::Slider::new(&mut b.fade_steps,1..=10000).logarithmic(true).text("淡出步数"));
             fraction(ui,"最细",&mut b.taper_minimum);fraction(ui,"流量",&mut b.taper_flow);
             slider(ui,"缓动",&mut b.taper_ease,0.05,20.,"",true);
         }
@@ -218,6 +229,7 @@ fn settings(ui:&mut Ui,b:&mut Brush,tool:Tool,cat:&mut Catalogue){
 
 pub(super) fn pen(ui:&mut Ui,p:&mut Controls,prediction:&mut bool,finger:&mut bool,pressure:f32){
     ui.strong("本机压感校准");
+    ui.checkbox(&mut p.pressure_enabled,"启用笔压");
     let n=p.pressure(pressure);
     ui.add(egui::ProgressBar::new(n).show_percentage());
     slider(ui,"起始压力",&mut p.floor,0.,0.4,"%",false);

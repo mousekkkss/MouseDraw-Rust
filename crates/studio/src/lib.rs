@@ -79,7 +79,7 @@ impl App {
         };
     }
     pub fn event(&mut self, event: Event) {
-        if matches!(event,Event::MemoryPressure)&&let Some(display)=self.display.as_mut(){
+        if matches!(event,Event::MemoryPressure|Event::MemoryBudget{low:true,..})&&let Some(display)=self.display.as_mut(){
             mousedraw_preview::trim(&mut display.gpu.renderer);
         }
         self.desk.event(event);

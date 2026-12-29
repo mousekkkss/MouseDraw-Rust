@@ -7,4 +7,6 @@ mod bridge;
 #[cfg(target_os = "android")]
 mod keys;
 #[cfg(any(test, target_os = "android"))]
+mod metrics;
+#[cfg(any(test, target_os = "android"))]
 mod packet;

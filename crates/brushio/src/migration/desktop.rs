@@ -14,10 +14,15 @@ pub(super) struct Preferences {
 }
 
 pub(super) fn known_preference(key: &str) -> bool {
-    if matches!(key, FAVORITES | TOOLS_KEY) { return true; }
-    ["md:tipState.", "md:recentBrushes."].into_iter().any(|prefix| {
-        key.strip_prefix(prefix).is_some_and(|slot| SLOTS.contains(&slot))
-    })
+    if matches!(key, FAVORITES | TOOLS_KEY) {
+        return true;
+    }
+    ["md:tipState.", "md:recentBrushes."]
+        .into_iter()
+        .any(|prefix| {
+            key.strip_prefix(prefix)
+                .is_some_and(|slot| SLOTS.contains(&slot))
+        })
 }
 
 fn entries(value: Value) -> impl Iterator<Item = (String, Value)> {
@@ -26,7 +31,10 @@ fn entries(value: Value) -> impl Iterator<Item = (String, Value)> {
         Value::Object(values) => items.extend(values),
         Value::Array(rows) => {
             for mut row in rows {
-                if let Some(pair) = row.as_array_mut() && pair.len() == 2 && pair[0].is_string() {
+                if let Some(pair) = row.as_array_mut()
+                    && pair.len() == 2
+                    && pair[0].is_string()
+                {
                     items.push((pair[0].as_str().unwrap_or("").to_owned(), pair[1].take()));
                 } else if let Some(key) = row.get("key").and_then(Value::as_str) {
                     let key = key.to_owned();
@@ -43,15 +51,20 @@ fn entries(value: Value) -> impl Iterator<Item = (String, Value)> {
 
 impl Builder {
     pub(super) fn local(&mut self, key: &str, value: Value, budget: &mut Budget) -> Parse<()> {
-        if !known_preference(key) { return Ok(()); }
+        if !known_preference(key) {
+            return Ok(());
+        }
         let mut decoded = match value {
             Value::String(raw) => settings::json(raw.as_bytes(), budget)?,
             _ => value,
         };
         if let Some(fields) = decoded.as_object_mut() {
             fields.retain(|name, _| {
-                if key == TOOLS_KEY { SLOTS.contains(&name.as_str()) || name == "smudgePower" }
-                else { matches!(name.as_str(), "params" | "token") }
+                if key == TOOLS_KEY {
+                    SLOTS.contains(&name.as_str()) || name == "smudgePower"
+                } else {
+                    matches!(name.as_str(), "params" | "token")
+                }
             });
         }
         self.desktop.local.insert(key.to_owned(), decoded);
@@ -59,7 +72,9 @@ impl Builder {
     }
 
     pub(super) fn tips(&mut self, key: &str, mut value: Value) {
-        if SLOTS.contains(&key) && let Some(fields) = value.as_object_mut() {
+        if SLOTS.contains(&key)
+            && let Some(fields) = value.as_object_mut()
+        {
             fields.retain(|name, _| matches!(name.as_str(), "images" | "token"));
             self.desktop.tips.insert(key.to_owned(), value);
         }
@@ -72,9 +87,13 @@ impl Builder {
             None if value["properties"]["head-properties"].is_object() => &value["properties"],
             None => value,
         };
-        if !raw.is_object() { return Err("旧版笔刷记录格式无效".into()); }
-        let key = [id, settings::text(value, "id"), settings::text(raw, "id")].into_iter()
-            .find(|key| valid_id(key)).unwrap_or_default();
+        if !raw.is_object() {
+            return Err("旧版笔刷记录格式无效".into());
+        }
+        let key = [id, settings::text(value, "id"), settings::text(raw, "id")]
+            .into_iter()
+            .find(|key| valid_id(key))
+            .unwrap_or_default();
         budget.candidate()?;
         let mut preset = if raw.get("head-properties").is_some() {
             settings::painter(raw, budget, |_, _, _, _| Ok(None))?
@@ -82,7 +101,14 @@ impl Builder {
             settings::mouse(raw, budget)?
         };
         if preset.group.is_none() {
-            preset.group = Some(if key.starts_with("prbr-") { "PRBR" } else { "导入" }.to_owned());
+            preset.group = Some(
+                if key.starts_with("prbr-") {
+                    "PRBR"
+                } else {
+                    "导入"
+                }
+                .to_owned(),
+            );
         }
         self.push(key, preset);
         Ok(())
@@ -96,14 +122,16 @@ impl Builder {
         match kind {
             Kind::Local => local = root,
             Kind::Tips => slots = root,
-            _ if root.get("brushes").is_some() || root.get("localStorage").is_some()
+            _ if root.get("brushes").is_some()
+                || root.get("localStorage").is_some()
                 || root.get("slots").is_some() =>
             {
                 records = root["brushes"].take();
                 local = root["localStorage"].take();
                 slots = root["slots"].take();
             }
-            _ if root.get("tip").is_some() || root.get("head-properties").is_some()
+            _ if root.get("tip").is_some()
+                || root.get("head-properties").is_some()
                 || root.get("format").is_some() =>
             {
                 return self.record("", &root, budget);
@@ -118,14 +146,20 @@ impl Builder {
             let result = self.local(&key, value, budget);
             self.recover(result)?;
         }
-        for (key, value) in entries(slots) { self.tips(&key, value); }
+        for (key, value) in entries(slots) {
+            self.tips(&key, value);
+        }
         Ok(())
     }
 
     fn selected(&mut self, slot: usize, raw: &Value, budget: &mut Budget) -> Parse<()> {
-        if !raw.is_object() { return Err("工具记录缺少笔刷参数".into()); }
+        if !raw.is_object() {
+            return Err("工具记录缺少笔刷参数".into());
+        }
         let key = settings::text(raw, "id");
-        if !valid_id(key) { return Err("已忽略缺少标识的工具记录".into()); }
+        if !valid_id(key) {
+            return Err("已忽略缺少标识的工具记录".into());
+        }
         budget.candidate()?;
         let mut preset = settings::mouse(raw, budget)?;
         preset.brush = preset.brush.normalized();
@@ -140,17 +174,26 @@ impl Builder {
         let Some(mut state) = self.desktop.local.remove(&format!("md:tipState.{label}")) else {
             return Ok(false);
         };
-        if state.is_null() { return Ok(false); }
+        if state.is_null() {
+            return Ok(false);
+        }
         let Some(mut stored) = self.desktop.tips.remove(label) else {
             return Err("缺少工具笔尖图像，已保留可用的普通笔刷".into());
         };
         let token = settings::text(&state, "token");
-        if token.is_empty() || token != settings::text(&stored, "token") || !state["params"].is_object() {
+        if token.is_empty()
+            || token != settings::text(&stored, "token")
+            || !state["params"].is_object()
+        {
             return Err("工具和图像记录的版本不匹配，已忽略旧图像".into());
         }
         let mut raw = state["params"].take();
-        let images = stored["images"].as_array_mut().ok_or("工具图像记录格式无效")?;
-        if !(3..=26).contains(&images.len()) { return Err("工具图像数量异常".into()); }
+        let images = stored["images"]
+            .as_array_mut()
+            .ok_or("工具图像记录格式无效")?;
+        if !(3..=26).contains(&images.len()) {
+            return Err("工具图像数量异常".into());
+        }
         let mut values = std::mem::take(images).into_iter();
         for key in ["sample", "dualSample", "paperSample"] {
             raw[key] = values.next().unwrap_or_default();
@@ -177,7 +220,8 @@ impl Builder {
         }
         if let Some(index) = self.output.selected[2]
             && let Some(power) = tools["smudgePower"].as_f64()
-            && let Some(brush) = self.output.tuning[2].get_mut(&index) {
+            && let Some(brush) = self.output.tuning[2].get_mut(&index)
+        {
             let flow = tools["smudge"]["smear"]["flow"].as_f64().unwrap_or(1.0);
             brush.smudge_strength = (power.clamp(0.0, 1.0) * flow.clamp(0.0, 1.0)) as f32;
         }
@@ -185,7 +229,11 @@ impl Builder {
         // history after loading all three slots.
         let mut refs = |key: &str, max: usize| {
             let items = self.desktop.local.remove(key).unwrap_or_default();
-            let ids = items.as_array().into_iter().flatten().filter_map(Value::as_str);
+            let ids = items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str);
             self.references(ids, max)
         };
         let favorites = refs(FAVORITES, crate::MAX_PRESETS);

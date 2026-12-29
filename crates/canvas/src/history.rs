@@ -49,6 +49,7 @@ struct Entry {
 }
 struct Live {
     before: Document,
+    mask_row:Option<Box<[Color;tiles::SIDE]>>,
     stroke: Stroke,
     dirty: BTreeSet<Coord>,
     lower: Option<Underlay>,
@@ -63,9 +64,7 @@ struct Underlay {
 }
 impl Underlay {
     fn new(current: &Document) -> Self {
-        let mut doc = current.clone();
-        doc.layers.truncate(current.active_index().unwrap());
-        doc.paper = None;
+        let doc=current.below(current.active);
         let rows = (0..doc.height.div_ceil(tiles::EDGE))
             .map(|_| Default::default())
             .collect();
@@ -115,6 +114,8 @@ pub struct Editor {
 }
 struct Target<'a> {
     pixels: &'a mut Tiles,
+    mask_row:Option<&'a [Color;tiles::SIDE]>,
+    selection:Option<&'a crate::Selection>,
     baseline: &'a Tiles,
     lower: Option<&'a Underlay>,
     size: [u32; 2],
@@ -127,14 +128,17 @@ impl Surface for Target<'_> {
         self.size
     }
     fn row(&self, x: u32, y: u32) -> &[Color] {
-        self.pixels.row(x, y, self.size[0])
+        if let Some(row)=self.mask_row&&self.pixels.tile(tiles::coord(x,y)).is_none(){return &row[..tiles::span(x,self.size[0])];}
+        self.pixels.row(x,y,self.size[0])
     }
     fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
         let key = tiles::coord(x, y);
         self.change.mark(key);
         self.dirty.insert(key);
-        self.pixels.row_mut(x, y, self.size[0])
+        self.pixels.row_mut_with(x,y,self.size[0],self.mask_row.map_or(tiles::CLEAR,|r|r[0]))
     }
+    fn mask_paint(&self)->bool{self.mask_row.is_some()}
+    fn mask(&self,x:u32,y:u32)->Option<&[u16]>{self.selection.map(|s|s.row(x,y))}
     fn alpha_lock(&self) -> bool {
         self.lock
     }
@@ -142,7 +146,8 @@ impl Surface for Target<'_> {
         true
     }
     fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> {
-        Some(self.baseline.row(x, y, self.size[0]))
+        if let Some(row)=self.mask_row&&self.baseline.tile(tiles::coord(x,y)).is_none(){return Some(&row[..tiles::span(x,self.size[0])]);}
+        Some(self.baseline.row(x,y,self.size[0]))
     }
     fn lower_row(&self, x: u32, y: u32) -> Option<&[Color]> {
         self.lower.map(|l| l.row(x, y))
@@ -221,19 +226,23 @@ impl Editor {
             return false;
         }
         self.doc.active = id;
+        self.doc.edit_mask=false;
         true
     }
+    pub(crate) fn set_target(&mut self,mask:bool){self.doc.edit_mask=mask;}
     pub fn begin(&mut self, spec: StrokeSpec) -> bool {
         let layer = self.doc.active_layer();
-        if self.drawing() || layer.locked || !layer.visible || layer.opacity == 0 {
+        let mask=self.doc.edit_mask;
+        if self.drawing()||!self.doc.editable(layer.id)||(!mask&&(layer.group||layer.lock_pixels)){
             return false;
         }
-        if layer.alpha_lock && spec.tool == Tool::Eraser {
+        if !mask&&layer.alpha_lock && spec.tool == Tool::Eraser {
             return false;
         }
         self.live = Some(Live {
             before: self.doc.clone(),
-            lower: (spec.brush.sample_lower && self.doc.active_index() != Some(0))
+            mask_row:mask.then(||Box::new([[0,0,0,layer.mask_default];tiles::SIDE])),
+            lower: (!mask&&spec.brush.sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
             stroke: Stroke::new(spec.brush, spec.tool, spec.color, spec.seed),
             dirty: BTreeSet::new(),
@@ -253,13 +262,18 @@ impl Editor {
             lower.trim();
         }
         let size = self.doc.dimensions();
+        let mask=self.doc.edit_mask;
         let layer = self.doc.active_mut();
+        let lock=!mask&&layer.alpha_lock;
+        let pixels=layer.plane_mut(mask);
         let mut target = Target {
-            pixels: &mut layer.pixels,
-            baseline: &live.before.active_layer().pixels,
+            pixels,
+            baseline:live.before.current_plane(),
+            selection:live.before.selection.as_ref(),
+            mask_row:live.mask_row.as_deref(),
             lower: live.lower.as_ref(),
             size,
-            lock: layer.alpha_lock,
+            lock,
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
@@ -280,13 +294,18 @@ impl Editor {
         };
         let size = self.doc.dimensions();
         let eight = self.doc.depth == Depth::Eight;
+        let mask=self.doc.edit_mask;
         let layer = self.doc.active_mut();
+        let lock=!mask&&layer.alpha_lock;
+        let pixels=layer.plane_mut(mask);
         let mut target = Target {
-            pixels: &mut layer.pixels,
-            baseline: &live.before.active_layer().pixels,
+            pixels,
+            baseline:live.before.current_plane(),
+            selection:live.before.selection.as_ref(),
+            mask_row:live.mask_row.as_deref(),
             lower: live.lower.as_ref(),
             size,
-            lock: layer.alpha_lock,
+            lock,
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
@@ -295,8 +314,7 @@ impl Editor {
             for &[cx, cy] in &live.dirty {
                 let width = (size[0] - cx * tiles::EDGE).min(tiles::EDGE);
                 for y in cy * tiles::EDGE..((cy + 1) * tiles::EDGE).min(size[1]) {
-                    for p in layer
-                        .pixels
+                    for p in pixels
                         .row_mut(cx * tiles::EDGE, y, size[0])
                         .iter_mut()
                         .take(width as usize)
@@ -306,14 +324,18 @@ impl Editor {
                 }
             }
         }
-        layer.pixels.prune(&live.dirty);
-        let prev = &live.before.active_layer().pixels;
+        if let Some(blank)=live.mask_row.as_deref(){
+            for &key in &live.dirty{
+                if pixels.tile(key).is_some_and(|page|page.pixels().iter().all(|p|p[3]==blank[0][3])){pixels.set(key,None);}
+            }
+        }else{pixels.prune(&live.dirty);}
+        let prev=live.before.current_plane();
         live.dirty.retain(|&key| {
             let old = prev.tile(key);
-            let now = layer.pixels.tile(key);
+            let now = pixels.tile(key);
             let changed = old.map(|p| p.pixels()) != now.map(|p| p.pixels());
             if !changed {
-                layer.pixels.set(key, old.cloned());
+                pixels.set(key, old.cloned());
             }
             changed
         });
@@ -337,7 +359,8 @@ impl Editor {
         if let Change::Tiles(keys) = &change {
             live.dirty.extend(keys);
         }
-        self.doc.active_mut().pixels = pixels;
+        let mask=self.doc.edit_mask;
+        *self.doc.active_mut().plane_mut(mask)=pixels;
         self.change.merge(change);
         if let Some(changed) = finished {
             if changed {
@@ -373,6 +396,7 @@ impl Editor {
         }
         let mut next = self.doc.clone();
         f(&mut next)?;
+        if next.active!=self.doc.active{next.edit_mask=false;}
         next.validate()?;
         let old = std::mem::replace(&mut self.doc, next);
         let mut cost = old.layers.len() * size_of::<Layer>();
@@ -395,21 +419,22 @@ impl Editor {
         self.edit("新建图层", |d| {
             let id = d.next_id();
             let index = d.active_index().unwrap();
-            d.layers.insert(
-                index + 1,
-                Layer::empty(id, format!("图层 {}", d.layers.len() + 1)),
-            );
-            d.active = id;
-            Ok(())
+            let mut layer=Layer::empty(id,format!("图层 {}",d.layers.len()+1));
+            let old=d.active_layer();
+            layer.parent=if old.group{Some(old.id)}else{old.parent};
+            let at=if old.group{index}else{index+1};
+            d.layers.insert(at,layer);
+            d.active=id;
+            d.canonicalize()
         })
     }
     pub fn clear_layer(&mut self) -> Result<(), String> {
         self.edit("清除图层", |d| {
-            let l = d.active_mut();
-            if l.locked || l.alpha_lock {
-                return Err("图层已锁定".into());
-            }
-            l.pixels = Tiles::default();
+            let mask=d.edit_mask;
+            let l=d.active_mut();
+            if l.locked||!mask&&(l.alpha_lock||l.lock_pixels||l.group){return Err("图层已锁定或是图层组".into());}
+            *l.plane_mut(mask)=Tiles::default();
+            if mask{l.mask_default=0;}
             Ok(())
         })
     }

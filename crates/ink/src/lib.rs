@@ -24,6 +24,7 @@
 
 mod color;
 mod contour;
+mod controls;
 mod dynamics;
 mod head;
 mod liquid;
@@ -36,6 +37,7 @@ mod texture;
 mod tests;
 
 pub use dynamics::{Curve, Dynamics};
+pub use controls::{Controls, Driver, InputSource};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
 pub use sequence::{SequenceMode, TipSequence};
@@ -60,6 +62,12 @@ pub trait Surface {
     }
 
     fn alpha_lock(&self) -> bool {
+        false
+    }
+
+    /// The fourth component stores A16 layer-mask values. RGB is ignored,
+    /// and mask() remains available for the document selection.
+    fn mask_paint(&self) -> bool {
         false
     }
 
@@ -234,6 +242,12 @@ pub struct Brush {
     pub follow_azimuth: bool,
     pub follow_direction: bool,
     pub follow_initial: bool,
+    /// Signed amount of tangent rotation. Zero defers to follow_direction.
+    pub rotation: f32,
+    pub tilt_offset: f32,
+    pub projection: bool,
+    pub controls: Controls,
+    pub fade_steps: u32,
     pub shape: TipShape,
     pub tip: Option<Texture>,
     pub texture: Option<Texture>,
@@ -245,6 +259,9 @@ pub struct Brush {
     pub texture_angle: f32,
     pub grain: f32,
     pub scatter: f32,
+    pub count: u32,
+    /// False scatters along the normal to the instantaneous trajectory.
+    pub scatter_both: bool,
     pub size_jitter: f32,
     pub angle_jitter: f32,
     pub flow_jitter: f32,
@@ -253,6 +270,21 @@ pub struct Brush {
     pub hue_jitter: f32,
     pub saturation_jitter: f32,
     pub value_jitter: f32,
+    pub color_per_tip: bool,
+    /// Captured at pointer-down to keep cross-device replay independent of
+    /// subsequent changes to the secondary color swatch.
+    pub background: [u16; 3],
+    pub background_mix: f32,
+    pub temperature: f32,
+    pub purity: f32,
+    pub hue_shift: f32,
+    pub start_hue_jitter: f32,
+    pub start_saturation_jitter: f32,
+    pub start_value_jitter: f32,
+    pub start_angle_jitter: f32,
+    pub dryout: f32,
+    pub bleed_spread: f32,
+    pub bleed_glaze: f32,
     pub wetness: f32,
     pub color_pickup: f32,
     pub wet_alpha: bool,
@@ -308,6 +340,11 @@ impl Default for Brush {
             follow_azimuth: false,
             follow_direction: false,
             follow_initial: false,
+            rotation: 0.0,
+            tilt_offset: 0.0,
+            projection: false,
+            controls: Controls::default(),
+            fade_steps: 120,
             shape: TipShape::Round,
             tip: None,
             texture: None,
@@ -319,6 +356,8 @@ impl Default for Brush {
             texture_angle: 0.0,
             grain: 0.0,
             scatter: 0.0,
+            count: 1,
+            scatter_both: true,
             size_jitter: 0.0,
             angle_jitter: 0.0,
             flow_jitter: 0.0,
@@ -326,6 +365,19 @@ impl Default for Brush {
             hue_jitter: 0.0,
             saturation_jitter: 0.0,
             value_jitter: 0.0,
+            color_per_tip: true,
+            background: [u16::MAX; 3],
+            background_mix: 0.0,
+            temperature: 0.0,
+            purity: 0.0,
+            hue_shift: 0.0,
+            start_hue_jitter: 0.0,
+            start_saturation_jitter: 0.0,
+            start_value_jitter: 0.0,
+            start_angle_jitter: 0.0,
+            dryout: 0.0,
+            bleed_spread: 0.0,
+            bleed_glaze: 0.0,
             wetness: 0.0,
             color_pickup: 0.0,
             wet_alpha: false,
@@ -366,6 +418,12 @@ impl Brush {
             && self.flow == 1.0 && self.pigment_load == 1.0 && !self.pressure_opacity
             && self.taper_flow == 1.0 && self.flow_jitter == 0.0 && self.head_depth == 0.0
             && self.size_jitter == 0.0 && self.scatter == 0.0 && self.grain == 0.0
+            && self.count == 1 && !self.projection && self.background_mix == 0.0
+            && self.controls.spacing.is_empty() && self.controls.roundness.is_empty()
+            && self.temperature == 0.0 && self.purity == 0.0 && self.hue_shift == 0.0
+            && self.start_hue_jitter == 0.0 && self.start_saturation_jitter == 0.0
+            && self.start_value_jitter == 0.0 && self.dryout == 0.0
+            && self.bleed_spread == 0.0 && self.bleed_glaze == 0.0
             && !self.tilt && self.hue_jitter == 0.0 && self.saturation_jitter == 0.0
             && self.value_jitter == 0.0 && self.airbrush_hz == 0.0 && self.spacing <= 0.26
             && !self.uses_liquid() && self.dynamics.flow.0.is_empty()
@@ -437,6 +495,11 @@ impl Brush {
         self.smudge_strength = finite(self.smudge_strength, 0.75).clamp(0.0, 1.0);
         self.smudge_blur = fraction(self.smudge_blur);
         self.dynamics.normalize();
+        self.controls.normalize();
+        self.fade_steps = self.fade_steps.clamp(1,10000);
+        self.rotation = finite(self.rotation,0.0).clamp(-1.0,1.0);
+        self.tilt_offset = finite(self.tilt_offset,0.0).clamp(-1.0,1.0);
+        self.count = self.count.clamp(1,12);
         if let Some(sequence) = &mut self.sequence {
             sequence.tips.truncate(24);
             sequence.repeat = sequence.repeat.clamp(1, 128);
@@ -454,6 +517,18 @@ impl Brush {
         self.hue_jitter = finite(self.hue_jitter, 0.0).clamp(0.0, std::f32::consts::PI);
         self.saturation_jitter = fraction(self.saturation_jitter);
         self.value_jitter = fraction(self.value_jitter);
+        self.background_mix = fraction(self.background_mix);
+        self.temperature = finite(self.temperature,0.0).clamp(-1.0,1.0);
+        self.purity = finite(self.purity,0.0).clamp(-1.0,1.0);
+        let pi = std::f32::consts::PI;
+        self.hue_shift = finite(self.hue_shift,0.0).clamp(-pi,pi);
+        self.start_hue_jitter = finite(self.start_hue_jitter,0.0).clamp(0.0,pi);
+        self.start_saturation_jitter = fraction(self.start_saturation_jitter);
+        self.start_value_jitter = fraction(self.start_value_jitter);
+        self.start_angle_jitter = finite(self.start_angle_jitter,0.0).clamp(0.0,pi);
+        self.dryout = fraction(self.dryout);
+        self.bleed_spread = fraction(self.bleed_spread);
+        self.bleed_glaze = fraction(self.bleed_glaze);
         self.wetness = fraction(self.wetness);
         self.color_pickup = fraction(self.color_pickup);
         self.dilution = fraction(self.dilution);
