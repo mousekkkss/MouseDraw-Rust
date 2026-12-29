@@ -278,6 +278,7 @@ impl Desk {
             self.refresh,
             lut.as_ref(),
         );
+        self.region_overlay(ui);
         self.guides(ui);
         self.retouch_overlay(ui);
         self.measure_overlay(ui);

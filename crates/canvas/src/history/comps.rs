@@ -377,6 +377,7 @@ pub fn remap(doc:&mut Document,matrix:[f64;4])->Result<()>{
 }
 
 pub const EDGE_PREFIX:&str="mousedraw.comp.edge.";
+pub mod strips;
 /// Exterior pixels are immutable, shared by ordinary layer copies. A stale
 /// rectangle must not outlive the last layer that still references it.
 pub fn prune(doc:&mut Document){

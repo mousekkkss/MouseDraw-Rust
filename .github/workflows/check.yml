@@ -181,6 +181,9 @@ jobs:
             shape-library.png
             path-panel.png
             guide-panel.png
+            artboards.png
+            slices-portrait.png
+            frame-mask.png
             clone-sources.png
             layer-comps.png
             repair-lab.png

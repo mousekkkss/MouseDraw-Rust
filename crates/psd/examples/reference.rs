@@ -28,12 +28,26 @@ fn main()->Result<(),String>{
     doc.active=9;
     doc.planes.insert("spot".into(),extra);
     doc.metadata.insert(CHANNELS_KEY.into(),r#"[{"plane":"spot","name":"保护轮廓"}]"#.into());
+    use mousedraw_canvas::history::comps::{Book,Flags,Point as Origin,set_origins};
+    let mut comps=Book::default();
+    doc.active_mut().visible=false;
+    doc.active_mut().blend=mousedraw_canvas::Blend::Multiply;
+    doc.active_mut().opacity=21845;
+    set_origins(doc.active_mut(),[Origin{x:-12.,y:7.};2])?;
+    comps.add(&mut doc,"夜间","第一方案",Flags::ALL)?;
+    doc.active_mut().visible=true;
+    doc.active_mut().blend=mousedraw_canvas::Blend::Normal;
+    doc.active_mut().opacity=65535;
+    set_origins(doc.active_mut(),[Origin::default();2])?;
+    comps.add(&mut doc,"日间","第二方案",Flags::ALL)?;
+    comps.save(&mut doc)?;
     for (ext,format) in [("psd",Format::Psd),("psb",Format::Psb)]{
         let path=format!("synthetic-rgba16.{ext}");
         let f=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
         write(BufWriter::new(f),&doc,format,32<<20,&ctx)?;
         let check=read(fs::File::open(&path).map_err(io)?,Mode::Layers,32<<20,&ctx)?;
         assert_eq!(check.doc.layers.len(),3);
+        assert_eq!(Book::load(&check.doc)?.items.len(),2);
         assert_eq!(check.doc.active_layer().pixels.pixel(16,8),doc.active_layer().pixels.pixel(16,8));
         println!("written {path}");
     }

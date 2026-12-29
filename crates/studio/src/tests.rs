@@ -404,6 +404,9 @@ fn offscreen_draw_and_readback() {
         ("shape-library",false,1472,880),
         ("path-panel",true,768,1112),
         ("guide-panel",true,768,1112),
+        ("artboards",false,1390,867),
+        ("slices-portrait",true,761,1103),
+        ("frame-mask",true,1240,810),
         ("clone-sources",true,810,1080),
         ("layer-comps",false,1350,830),
         ("repair-lab",false,1366,900),
@@ -532,6 +535,9 @@ fn offscreen_draw_and_readback() {
                 }).unwrap();
                 assert!(d.retouch_command(44));
             }
+            "artboards"=>d.zones_example(169),
+            "slices-portrait"=>d.zones_example(66),
+            "frame-mask"=>d.zones_example(170),
             "layer-comps"=>{assert!(d.run_command(407));}
             "clone-sources"=>{assert!(d.run_command(296));}
             "clone-toolbar"=>{assert!(d.run_command(275));}
@@ -597,11 +603,11 @@ fn offscreen_draw_and_readback() {
             }
         }
         let await_effect=name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
-        if await_effect||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        if await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));

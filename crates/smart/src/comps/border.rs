@@ -2,10 +2,9 @@
 //! shared by copies, rather than extending a dense surface to a distant point.
 use super::*;
 use canvas::{EDGE,SIDE,CLEAR};
-use model::EDGE_PREFIX;
+use model::{EDGE_PREFIX,strips};
 const RANGE:&str="图层移出画布的像素超过可保留范围，未修改原稿";
 const CORRUPT:&str="图层画布外的像素记录损坏，未移动图层";
-const MAX:usize=256<<20;
 
 struct Map{
     size:Coord,
@@ -31,17 +30,9 @@ impl Map{
         let x=x+first as i32;
         if x.unsigned_abs()>30_000_000||y.unsigned_abs()>30_000_000||row.len()>SIDE{return Err(RANGE.into());}
         let n=10+8*row.len();
-        if self.edge.len()+n+12>MAX{return Err(RANGE.into());}
+        if self.edge.len()+n+12>strips::MAX{return Err(RANGE.into());}
         self.reserve(3*n)?;
-        if self.edge.is_empty(){
-            self.edge.extend_from_slice(b"MCE1");
-            for v in self.size{self.edge.extend_from_slice(&v.to_le_bytes());}
-        }
-        self.edge.extend_from_slice(&x.to_le_bytes());
-        self.edge.extend_from_slice(&y.to_le_bytes());
-        self.edge.extend_from_slice(&(row.len() as u16).to_le_bytes());
-        for &p in row{for n in p{self.edge.extend_from_slice(&n.to_le_bytes());}}
-        Ok(())
+        strips::append(&mut self.edge,self.size,x,y,row)
     }
     fn emit(&mut self,x:i32,y:i32,src:&[Color])->Result<()>{
         if src.is_empty(){return Ok(());}
@@ -105,30 +96,17 @@ fn decode(d:&Document,id:u64,key:&str,size:Coord,ctx:&Context,mut emit:impl FnMu
     let digest:String=serde_json::from_str(v).map_err(|_|CORRUPT)?;
     if digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err(CORRUPT.into());}
     let src=d.assets.get(&format!("{EDGE_PREFIX}{digest}")).ok_or(CORRUPT)?;
-    if !(12..=MAX).contains(&src.len())||!src.starts_with(b"MCE1")||hash(src,ctx)?!=digest{return Err(CORRUPT.into());}
-    for (n,b) in size.into_iter().zip(src[4..12].chunks_exact(4)){
-        if n.to_le_bytes()!=b{return Err(CORRUPT.into());}
-    }
-    let mut rest=&src[12..];
+    if src.len()>strips::MAX||hash(src,ctx)?!=digest{return Err(CORRUPT.into());}
     let mut row=[CLEAR;SIDE];
     let mut check=0;
-    while !rest.is_empty(){
+    strips::visit(src,size,|span|{
         if check==0{ctx.checkpoint()?;check=256;}
         check-=1;
-        let header=rest.get(..10).ok_or(CORRUPT)?;
-        let x=i32::from_le_bytes(header[..4].try_into().map_err(|_|CORRUPT)?);
-        let y=i32::from_le_bytes(header[4..8].try_into().map_err(|_|CORRUPT)?);
-        let n=u16::from_le_bytes([header[8],header[9]]) as usize;
-        if !(1..=SIDE).contains(&n)||x.unsigned_abs()>30_000_000||y.unsigned_abs()>30_000_000||
-            (y>=0&&y<size[1] as i32&&x<size[0] as i32&&x+n as i32>0){return Err(CORRUPT.into());}
-        let body=rest.get(10..10+8*n).ok_or(CORRUPT)?;
-        for (pixel,part) in row.iter_mut().zip(body.chunks_exact(8)){
+        for (pixel,part) in row.iter_mut().zip(span.bytes.chunks_exact(8)){
             *pixel=std::array::from_fn(|j|u16::from_le_bytes([part[j*2],part[j*2+1]]));
         }
-        emit(x,y,&row[..n])?;
-        rest=&rest[10+8*n..];
-    }
-    Ok(())
+        emit(span.x,span.y,&row[..span.width()])
+    })
 }
 pub(super) struct Plane<'a>{
     pub layer:u64,pub role:&'a str,pub data:&'a Tiles,pub base:Color,

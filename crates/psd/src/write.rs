@@ -42,9 +42,12 @@ struct Part<'a>{
     mask:Option<Bounds>,
     real:Option<Bounds>,
     coverage:Option<(&'a Tiles,u16)>,
+    pixels_outside:Option<margins::Rows<'a>>,
+    mask_outside:Option<margins::Rows<'a>>,
     vector:Option<vector::Encoded>,
     object:Option<Vec<u8>>,
     text:Option<Vec<u8>>,
+    settings:Option<Vec<u8>>,
     blank:u16,
     channels:Vec<Channel<'a>>,
     tags:Vec<String>,
@@ -74,7 +77,7 @@ fn order<'a>(doc:&'a Document,parent:Option<u64>,out:&mut Vec<Option<&'a Layer>>
         out.push(Some(l));
     }
 }
-fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
+fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comps::Encoded>)->Res<Vec<Part<'a>>>{
     let mut layout=Vec::with_capacity(1+doc.layers.len()*2);
     if doc.paper.is_some(){layout.push(None);}
     order(doc,None,&mut layout);
@@ -86,14 +89,20 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
         b.ctx.checkpoint()?;
         let paper=if i==0{doc.paper}else{None};
         let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,real:None,
-            coverage:None,vector:None,object:None,text:None,blank:0,channels:vec![],tags:vec![]};
+            coverage:None,pixels_outside:None,mask_outside:None,vector:None,object:None,text:None,settings:None,blank:0,channels:vec![],tags:vec![]};
         if let Some(l)=layer{
             if l.group{p.section=if l.expanded{1}else{2};}else{p.rect=bounds(&l.pixels,h)?;}
             p.coverage=mousedraw_canvas::vector_mask::for_layer(doc,l);
+            if !l.group{
+                p.pixels_outside=margins::Rows::load(doc,l,false,b)?;
+                if let Some(rows)=&p.pixels_outside{p.rect=p.rect.union(rows.rect)?;}
+            }
             p.vector=vector::plan(doc,l,b)?;
             p.blank=l.mask_default;
             if let Some(t)=&l.mask{
-                let r=user_bounds(t,l.mask_default,h)?;
+                let mut r=user_bounds(t,l.mask_default,h)?;
+                p.mask_outside=margins::Rows::load(doc,l,true,b)?;
+                if let Some(rows)=&p.mask_outside{r=r.union(rows.rect)?;}
                 if p.vector.is_some(){p.real=Some(r);}
                 p.mask=Some(r);
             }
@@ -140,6 +149,10 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
             while !ids.insert(next){next+=1;}
             p.id=next;next+=1;
         }
+        if let Some(l)=layer&&(catalog.is_some()||doc.metadata.contains_key("psd.comps.decoded")){
+            let data=if let Some(c)=catalog.as_mut(){c.layer(l,p.id,b)?}else{None};
+            p.settings=comps::merge(doc,&mut p.tags,data.as_deref(),b)?;
+        }
         for id in [-1,0,1,2,-2,-3]{
             if id==-2&&p.mask.is_none()||id==-3&&p.real.is_none(){continue;}
             let extra=if let Some(l)=layer&&(!l.group||id<=-2)&&!(id==-2&&p.generated()){
@@ -156,7 +169,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>)->Res<Vec<Part<'a>>>{
     }
     Ok(out)
 }
-fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],extras:&[(String,&Tiles)])->Res<()>{
+fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],extras:&[(String,&Tiles)],catalog:Option<&comps::Encoded>)->Res<()>{
     let dpi=(f64::from(doc.dpi)*65536.).round().clamp(1.,u32::MAX as f64) as u32;
     let mut data=Vec::with_capacity(16);
     for _ in 0..2{
@@ -187,8 +200,10 @@ fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],ext
         w.resource(1006,&fallback)?;
         w.resource(1045,&names)?;
     }
+    if let Some(c)=catalog{w.resource(1065,&c.resource)?;}
     for (name,data) in &doc.assets{
         if let Some(id)=name.strip_prefix("psd.resource.").and_then(|s|s.parse::<u16>().ok())&&extra::resource(id){
+            if id==1065&&(catalog.is_some()||doc.metadata.contains_key("psd.comps.decoded")){continue;}
             w.resource(id,data)?;
         }
     }
@@ -277,6 +292,7 @@ fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)
             }
             if let Some(data)=&p.object{w.tag(b"mDob",data,h.long(),2)?;}
             if let Some(data)=&p.text{w.tag(b"TySh",data,h.long(),2)?;}
+            if let Some(data)=&p.settings{w.tag(b"shmd",data,h.long(),2)?;}
             for label in &p.tags{
                 let k=extra::tag(label).filter(extra::editable).ok_or(BAD)?;
                 let value=doc.assets.get(label).ok_or("PSD 原生对象记录不完整")?;
@@ -306,8 +322,12 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                     else{for pair in line.chunks_exact_mut(2){pair.copy_from_slice(&v.to_be_bytes());}}
                     return Ok(());
                 }
-                line.fill(0);
+                if blank==0||combined{line.fill(0);}
+                else if stride==1{line.fill(byte(blank));}
+                else{for v in line.chunks_exact_mut(2){v.copy_from_slice(&blank.to_be_bytes());}}
                 if let Some(margin)=ch.extra{margin.write(target,y,line,stride);}
+                let outside=if id<=-2{p.mask_outside.as_ref()}else{p.pixels_outside.as_ref()};
+                if let Some(rows)=outside&&!combined{rows.write(target,y,channel,line,stride);}
                 if y<0||y>=h.height as i32{return Ok(());}
                 let y=y as u32;
                 let Some(plane)=plane else{return Ok(());};
@@ -436,7 +456,8 @@ pub(super) fn save<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:usi
     if format==Format::Psd&&doc.width.max(doc.height)>30000{return Err(HUGE.into());}
     let extras=channels(doc)?;
     let h=Header{format,width:doc.width,height:doc.height,depth:doc.depth,channels:4+extras.len(),grayscale:false};
-    let mut parts=plan(doc,h,&mut b)?;
+    let mut catalog=comps::Encoded::plan(doc,&mut b)?;
+    let mut parts=plan(doc,h,&mut b,&mut catalog)?;
     let mut w=Output::new(output)?;
     w.put(SIGNATURE)?;
     w.u16(if h.long(){2}else{1})?;
@@ -447,7 +468,7 @@ pub(super) fn save<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:usi
     w.u16(if h.stride()==2{16}else{8})?;
     w.u16(3)?;
     w.u32(0)?;
-    w.section(false,1,|w|resources(w,doc,&parts,&extras))?;
+    w.section(false,1,|w|resources(w,doc,&parts,&extras,catalog.as_ref()))?;
     directory(&mut w,doc,&mut parts,h,&mut b)?;
     merged(&mut w,doc,h,&extras,&mut b)?;
     ctx.checkpoint()?;

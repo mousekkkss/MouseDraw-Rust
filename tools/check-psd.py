@@ -2,7 +2,7 @@
 from pathlib import Path
 from struct import unpack
 from psd_tools import PSDImage
-from psd_tools.constants import Resource
+from psd_tools.constants import Resource, Tag
 
 for extension, version in (("psd", 1), ("psb", 2)):
     psd = PSDImage.open(Path(f"synthetic-rgba16.{extension}"))
@@ -25,6 +25,24 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert title[0].rstrip("\0") == "保护轮廓"
     composite = psd._record.image_data.get_data(head)
     assert unpack(">153H", composite[4]) == tuple(n*191 for n in range(153))
+    book = psd.image_resources.get_data(Resource.LAYER_COMPS)
+    assert book and book.classID == b"CompList", (extension, book)
+    versions = list(book[b"list"])
+    assert [x[b"Nm  "].value.rstrip("\0") for x in versions] == ["夜间", "日间"]
+    assert versions[0][b"comment"].value.rstrip("\0") == "第一方案"
+    assert int(book[b"lastAppliedComp"]) == int(versions[1][b"compID"])
+    assert int(versions[0][b"capturedInfo"]) == 15
+    metadata = native.tagged_blocks.get_data(Tag.METADATA_SETTING)
+    comps = [m.data for m in metadata if m.key == b"cmls"]
+    assert len(comps) == 1 and int(comps[0][b"LyrI"]) == 9, (extension, metadata)
+    rows = comps[0][b"layerSettings"]
+    assert len(rows) == 2 and not rows[0][b"enab"].value and rows[1][b"enab"].value
+    assert int(rows[0][b"compList"][0]) == int(versions[0][b"compID"])
+    position = rows[0][b"Ofst"]
+    assert (int(position[b"Hrzn"]), int(position[b"Vrtc"])) == (-12, 7)
+    options = rows[0][b"blendOptions"]
+    assert options[b"Md  "].enum == b"Mltp"
+    assert abs(3 * float(options[b"Opct"]) - 100) < 1e-10
     print(f"Verified {extension} with a separate decoder")
 
     # Native tags and both mask planes must be meaningful without reading

@@ -245,7 +245,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
+        if self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {

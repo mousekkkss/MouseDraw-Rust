@@ -321,3 +321,106 @@ fn changed_type_descriptor_invalidates_stale_extension_and_rasterizing_drops_nat
     assert!(ty::rasterize(out.active_mut()).unwrap());
     assert!(!encode(&out,Format::Psd).windows(8).any(|s|s==b"8BIMTySh"));
 }
+
+#[test]
+fn native_comp_offsets_relative_to_the_saved_image_and_independent_masks(){
+    use mousedraw_canvas::history::comps::{self as model,Book,Flags,Point};
+    let mut d=dim();
+    let mut b=Book::default();
+    let first=b.add(&mut d,"暗部 🎨","第一版",Flags::ALL).unwrap();
+    let l=d.active_mut();
+    model::set_origins(l,[Point{x:7.25,y:-4.},Point{x:-12.,y:5.}]).unwrap();
+    l.visible=true;l.mask_enabled=true;l.mask_density=12157;l.clip=false;l.opacity=15457;
+    l.blend=Blend::LinearBurn;l.fill_opacity=349;
+    let final_id=b.add(&mut d,"亮部","第二版",Flags::ALL).unwrap();
+    b.save(&mut d).unwrap();
+    for format in [Format::Psd,Format::Psb]{
+        let raw=encode(&d,format);
+        assert!(raw.windows(8).any(|s|s==b"8BIMcmls"));
+        let mut doc=decode(&raw,Mode::Layers);
+        assert_eq!(doc.active,8);
+        let keys=model::references(&doc).unwrap();
+        let mut book=Book::load(&doc).unwrap();
+        assert_eq!(book.active,Some(final_id));
+        assert_eq!(book.find(first).unwrap().name,"暗部 🎨");
+        let old=book.find(first).unwrap().rows.iter().find(|r|keys[&r.id]==8).unwrap();
+        assert_eq!(old.at,Some(Point{x:-7.25,y:4.}));
+        assert_eq!(old.mask_at,Some(Point{x:12.,y:-5.}));
+        assert_eq!(old.visible,Some(false));
+        assert_eq!(old.look.as_ref().unwrap().blend,Blend::ColorDodge.code());
+        assert_eq!(old.look.as_ref().unwrap().mask,Some(false));
+        assert_eq!(old.look.as_ref().unwrap().clip,Some(true));
+        let now=book.find(final_id).unwrap().rows.iter().find(|r|keys[&r.id]==8).unwrap();
+        let mut layer=doc.active_layer().clone();
+        now.look.as_ref().unwrap().apply(&mut layer).unwrap();
+        assert_eq!((layer.mask_density,layer.opacity,layer.fill_opacity),(12157,15457,349));
+        assert_eq!(layer.blend,Blend::LinearBurn);
+        assert_eq!(now.at,Some(Point::default()));
+        let again=encode(&doc,format);
+        let again=decode(&again,Mode::Layers);
+        assert_eq!(Book::load(&again).unwrap().items.len(),2);
+        book.remove(first).unwrap();book.remove(final_id).unwrap();
+        book.save(&mut doc).unwrap();
+        let removed=encode(&doc,format);
+        assert!(!removed.windows(8).any(|s|s==b"8BIMcmls"));
+        assert!(Book::load(&decode(&removed,Mode::Layers)).unwrap().items.is_empty());
+    }
+}
+#[test]
+fn corrupt_native_comp_descriptors_leave_layers_intact(){
+    use mousedraw_canvas::history::comps::{Book,Flags};
+    let mut d=dim();
+    let mut b=Book::default();
+    b.add(&mut d,"A","",Flags::ALL).unwrap();b.save(&mut d).unwrap();
+    let mut raw=encode(&d,Format::Psd);
+    let i=raw.windows(8).position(|s|s==b"8BIMcmls").unwrap();
+    raw[i+16..i+20].copy_from_slice(&u32::MAX.to_be_bytes());
+    let recovered=read(Cursor::new(&raw),Mode::Layers,CAP,&Context::standalone()).unwrap();
+    assert!(recovered.warnings.iter().any(|n|n.contains("图层复合")));
+    assert!(Book::load(&recovered.doc).unwrap().items.is_empty());
+    assert_eq!(recovered.doc.active_layer().pixels.pixel(105,77),[199,14,65325,122]);
+    assert_eq!(recovered.doc.assets[ORIGINAL_KEY].as_ref(),&raw);
+}
+
+#[test]
+fn off_canvas_colors_and_masks_are_native_channels_across_multiple_reopens(){
+    use mousedraw_canvas::history::comps::{EDGE_PREFIX,strips};
+    use sha2::{Digest,Sha256};
+    let mut d=Document::new(7,5,Depth::Sixteen).unwrap();
+    d.paper=None;d.active_mut().mask=Some(Tiles::default());d.active_mut().mask_default=ONE;
+    d.active_mut().pixels.row_mut(3,2,7)[0]=[17,18,19,20];
+    for (role,items) in [
+        ("pixels",vec![(-3,2,[9,15,27,0]),(10,1,[111,222,333,444]),(3,-4,[1,2,3,65535])]),
+        ("mask",vec![(9,1,[0,0,0,1037]),(-4,0,[0,0,0,0])]),
+    ]{
+        let mut buf=Vec::new();
+        for (x,y,value) in items{strips::append(&mut buf,d.dimensions(),x,y,&[value]).unwrap();}
+        let hash=format!("{:x}",Sha256::digest(&buf));
+        d.active_mut().metadata.insert(format!("{EDGE_PREFIX}{role}"),format!("\"{hash}\"").into());
+        d.assets.insert(format!("{EDGE_PREFIX}{hash}"),buf.into());
+    }
+    for format in [Format::Psd,Format::Psb]{
+        let raw=encode(&d,format);
+        assert!(!raw.windows(4).any(|s|s==b"MCE1"));
+        d=decode(&raw,Mode::Layers);
+        let l=d.active_layer();
+        assert_eq!(l.pixels.pixel(3,2),[17,18,19,20]);
+        assert_eq!(l.mask_weight(0,0),ONE);
+        for role in ["pixels","mask"]{
+            let hash:String=serde_json::from_str(&l.metadata[&format!("{EDGE_PREFIX}{role}")]).unwrap();
+            let data=&d.assets[&format!("{EDGE_PREFIX}{hash}")];
+            let mut values=std::collections::BTreeMap::new();
+            strips::visit(data,d.dimensions(),|span|{
+                for i in 0..span.width(){values.insert((span.x+i as i32,span.y),span.color(i).unwrap());}
+                Ok(())
+            }).unwrap();
+            if role=="mask"{
+                assert_eq!(values[&(9,1)],[0,0,0,1037]);assert_eq!(values[&(-4,0)],[0;4]);
+            }else{
+                assert_eq!(values[&(-3,2)],[9,15,27,0]);
+                assert_eq!(values[&(10,1)],[111,222,333,444]);
+                assert_eq!(values[&(3,-4)],[1,2,3,65535]);
+            }
+        }
+    }
+}

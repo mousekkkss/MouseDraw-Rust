@@ -33,7 +33,7 @@ fn tint([r,g,b,a]:Color)->Color32{
     let [r,g,b,a]=rgba8([r,g,b,a]);
     Color32::from_rgba_unmultiplied(r,g,b,a)
 }
-fn image(doc:&Document,clip:Option<&Selection>,rect:tx::Bounds,edge:u32,budget:&mut usize,ctx:&WorkContext,lut:Option<&Lut>)->Result<ColorImage>{
+pub(super) fn image(doc:&Document,clip:Option<&Selection>,rect:tx::Bounds,edge:u32,budget:&mut usize,ctx:&WorkContext,lut:Option<&Lut>)->Result<ColorImage>{
     let [l,t,r,b]=rect.map(|v|v as u32);
     let span=[r.saturating_sub(l).max(1),b.saturating_sub(t).max(1)];
     let div=span[0].max(span[1]).div_ceil(edge.max(1)).max(1);

@@ -294,6 +294,7 @@ fn layer_pixels<R:Read+Seek>(
         if let Some(m)=margin{m.store(doc,l,-1);}
     }
     if !skip_composite&&l.mask.is_none()&&rec.mask.is_some_and(Bounds::empty){l.mask=Some(Tiles::default());}
+    margins::import(doc,l,head.grayscale,b)?;
     let native=rec.blocks.iter().find(|(k,_)|k==b"TySh").map(|(_,data)|data.as_slice());
     if let Some(data)=rec.object.take(){
         let restored=type_layer::unwrap(native,&data).ok_or_else(||object::STALE.to_owned())
@@ -514,6 +515,8 @@ pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->R
     let n=u64::from(r.u32()?);
     r.section(n,1,|r|resources(r,&mut doc,&mut info,&mut b))?;
     directory(&mut r,head,&mut doc,mode,&mut info,&mut b)?;
+    if mode==Mode::Layers&&!doc.layers.is_empty(){comps::import(&mut doc,&mut b)?;}
+    else{doc.assets.remove("psd.resource.1065");}
     if doc.layers.is_empty()&&mode==Mode::Layers{b.warn("PSD 中没有独立图层，已载入兼容合成图");}
     merged(&mut r,head,&mut doc,&info,&mut b)?;
     if head.grayscale{b.warn("已将灰度通道扩展为 RGB");}

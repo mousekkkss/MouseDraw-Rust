@@ -165,4 +165,5 @@ impl<'a> Border<'a>{
             offset+=1;
         }
     }
+    pub fn value(&self,i:usize)->u16{channels::value(self.data,i,self.stride)}
 }

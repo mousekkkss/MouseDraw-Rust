@@ -194,6 +194,7 @@ impl Desk{
     }
     pub fn geometry_ui(&mut self,ctx:&egui::Context){
         if self.gallery.open{return;}
+        if self.geometry.regions.open(){self.regions_ui(ctx);return;}
         if self.geometry.page_open(){self.page_ui(ctx);return;}
         let overlay=self.focus||self.shell.active_layout!=crate::shell::Mode::Desktop;
         if overlay&&(self.geometry.active()||self.input.extra==Some(264))&&!self.geometry.modal(){

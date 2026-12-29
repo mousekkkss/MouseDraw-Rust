@@ -15,6 +15,7 @@ mod touch;
 mod ui;
 mod overlay;
 mod page;
+mod zones;
 #[cfg(test)]
 mod tests;
 use frame::{Frame,Mode,Handle,Affine,Modifiers,pos,pt};
@@ -139,17 +140,19 @@ impl Session{
 pub(crate) struct Geometry{
     pub settings:Settings,
     page:Option<Box<page::Page>>,
+    regions:zones::Regions,
     begin:Option<Begin>,session:Option<Box<Session>>,last:Option<Affine>,
     options:Option<Settings>,restore:bool,after_paste:bool,
     outline:Option<Outline>,
 }
 impl Geometry{
-    pub fn page_open(&self)->bool{self.page.is_some()}
+    pub fn page_open(&self)->bool{self.page.is_some()||self.regions.open()}
     pub fn modal(&self)->bool{self.options.is_some()||self.restore||self.page_open()}
     pub fn active(&self)->bool{self.begin.is_some()||self.session.is_some()}
     pub fn captured(&self)->bool{self.session.as_ref().is_some_and(|s|s.drag.is_some())
         ||self.begin.as_ref().is_some_and(|b|!b.input.is_empty()||b.movement.is_some_and(|m|!m.up))}
     pub fn reset_graphics(&mut self){
+        self.regions.reset();
         if let Some(s)=&mut self.session{
             s.draft=None;s.projection=Default::default();
         }
@@ -178,7 +181,7 @@ fn title(s:&Session)->&'static str{
 }
 impl Desk{
     pub fn geometry_supports(code:u16)->bool{
-        matches!(code,45..=51|53..=65|67..=68|70..=73|152|264..=265|268)
+        matches!(code,45..=51|53..=73|152|168..=170|264..=265|268)
     }
     fn start_transform(&mut self,code:u16,movement:Option<Motion>){
         let again=if matches!(code,46|54){
@@ -203,6 +206,7 @@ impl Desk{
         self.context.request_repaint();
     }
     pub fn tick_geometry(&mut self){
+        self.tick_regions();
         self.tick_pick_bounds();
         if std::mem::take(&mut self.geometry.after_paste)&&!self.geometry.active(){self.start_transform(45,None);}
         let mut commit=false;
@@ -233,6 +237,7 @@ impl Desk{
         }
     }
     pub fn geometry_interrupt(&mut self){
+        self.geometry.regions.interrupt();
         if let Some(p)=&mut self.geometry.page{p.interrupt();}
         if let Some(b)=&mut self.geometry.begin{b.input.clear();}
         if self.geometry.begin.as_ref().is_some_and(|b|b.movement.is_some()){
@@ -250,12 +255,13 @@ impl Desk{
         true
     }
     pub fn geometry_cancel(&mut self)->bool{
-        let hit=self.geometry.page.take().is_some()||self.geometry.options.take().is_some()||std::mem::take(&mut self.geometry.restore)
+        let hit=self.geometry.regions.cancel()||self.geometry.page.take().is_some()||self.geometry.options.take().is_some()||std::mem::take(&mut self.geometry.restore)
             ||self.geometry.begin.take().is_some()||self.geometry.session.take().is_some();
         if hit{self.context.request_repaint();}
         hit
     }
     pub fn geometry_history(&mut self,redo:bool)->bool{
+        if self.geometry.regions.history(redo){return true;}
         if let Some(p)=&mut self.geometry.page{p.history(redo);return true;}
         if let Some(s)=&mut self.geometry.session{
             if !s.committing{s.step(redo,self.now);}
@@ -264,6 +270,7 @@ impl Desk{
         self.geometry.begin.take().is_some()
     }
     pub fn transform_accept(&mut self)->bool{
+        if self.geometry.regions.accept(){return true;}
         if let Some(p)=&mut self.geometry.page{p.confirm=true;return true;}
         if let Some(b)=&mut self.geometry.begin{b.commit=true;return true;}
         let Some(mut s)=self.geometry.session.take()else{return false;};
@@ -315,6 +322,7 @@ impl Desk{
             }
             58|59=>self.edit_pixels(title,move|d,w|metrics::change_depth(d,if code==59{Depth::Sixteen}else{Depth::Eight},w)),
             60..=65|268=>self.open_page(code),
+            66|69|168..=170=>self.open_regions(code),
             67=>self.edit_pixels(title,crop::reveal),
             68=>{
                 if crop::can_restore(self.editor.doc()){self.geometry.restore=true;}

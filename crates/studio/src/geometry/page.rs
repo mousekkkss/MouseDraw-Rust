@@ -35,6 +35,7 @@ impl Desk{
         self.message.clear();
     }
     pub(crate) fn page_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
+        if self.geometry.regions.open(){return self.regions_pointer(p,pos);}
         let Some(page)=&mut self.geometry.page else{return false;};
         if page.drag.is_none()&&page.pinch.is_none()&&(self.input.ui.is_some()||self.context.memory(|m|m.any_popup_open())){return false;}
         let captured=page.pointer(p,pos,self.raw.modifiers,self.android,self.input.space);

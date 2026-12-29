@@ -2,7 +2,7 @@
 //! editing that object and leave the original block and visible pixels intact.
 use std::collections::BTreeMap;
 pub(super) type Fields=BTreeMap<String,Field>;
-#[derive(Debug)]
+#[derive(Debug,Clone)]
 pub(super) enum Field{
     Text(String),Enum(String,String),Data(Vec<u8>),Int(i32),Real(f64),Bool(bool),
     Object(String,Fields),List(Vec<Field>),Unit([u8;4],f64),

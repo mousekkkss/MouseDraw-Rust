@@ -8,6 +8,8 @@ mod write;
 mod extra;
 mod vector;
 mod descriptor;
+mod comps;
+mod margins;
 mod engine;
 mod type_layer;
 pub mod object;

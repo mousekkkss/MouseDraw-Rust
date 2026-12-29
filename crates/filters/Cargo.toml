@@ -10,6 +10,8 @@ serde_json = "1"
 moxcms = "0.8"
 base64 = "0.22"
 flate2 = "1"
+png = "0.18"
+zip = { version = "2.6", default-features = false }
 mousedraw-ink = { path = "../ink" }
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-tone = { path = "../tone" }
