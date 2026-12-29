@@ -23,6 +23,7 @@ mod cache;
 mod forms;
 mod inspector;
 mod jobs;
+mod parts;
 mod tiles;
 mod viewport;
 #[cfg(test)]
@@ -53,12 +54,12 @@ struct Destination { mode:Export, items:Vec<Card> }
 enum Action {
     Browse(Next), ImportBrush, Reload, Export(Export), Pin, UseBrush(String),
     Place{new:bool,items:Vec<Card>}, Texture{paper:bool,card:Box<Card>},
-    Capture(Capture), Embedded, Extract(bool), Pick([u8;3]), ClearRefs,
+    Capture(Capture), Embedded, Extract(bool), Pick([u8;3]), ClearRefs, Inspect, RegisterParts,
 }
 enum Form {
     Card{ids:Vec<String>, title:String, keywords:String, kind:Kind, folder:String, replace:bool},
     Folder{id:Option<String>,name:String,parent:String},
-    RemoveFolder(String), Hide(Vec<String>), Capture, ConfirmClearRefs,
+    RemoveFolder(String), Hide(Vec<String>), Capture, ConfirmClearRefs, Parts,
 }
 #[derive(Default)]
 struct BrushSource {
@@ -81,6 +82,7 @@ pub(crate) struct Shelf {
     options:Placement, tone:Tone, invert:bool, paper_strength:f32, paper_scale:f32, nib_size:f32, spacing:f32,
     kind:Kind, title:String, trim:bool, busy_label:String, search_focus:bool, scroll_to:bool, previous_width:f32,
     has_selection:bool, has_embedded:bool, tint:[u8;3], touch:bool, card_tab:u8,
+    parts:Vec<parts::Part>, scan_failed:bool,
 }
 impl Shelf {
     pub fn new(data:&Path)->Self {
@@ -94,6 +96,7 @@ impl Shelf {
             options:Placement::default(),tone:Tone::Auto,invert:false,paper_strength:0.75,paper_scale:1.,nib_size:72.,spacing:0.12,
             kind:Kind::Image,title:"新建素材".into(),trim:true,busy_label:String::new(),search_focus:false,scroll_to:false,
             previous_width:0.,has_selection:false,has_embedded:false,tint:[0;3],touch:false,card_tab:0,
+            parts:Vec::new(),scan_failed:false,
         }
     }
     pub fn modal(&self)->bool{self.open || self.form.is_some() || self.loupe}
@@ -101,7 +104,7 @@ impl Shelf {
         self.saving.is_some() || (self.dirty && self.loaded) || self.pending.is_some() || self.task.as_ref().is_some_and(|t|t.write)
     }
     pub fn back(&mut self)->bool{
-        if self.form.take().is_some(){return true;}
+        if self.form.take().is_some(){self.parts.clear();return true;}
         if self.loupe {self.loupe=false;return true;}
         if self.open {
             if self.all_tags {self.all_tags=false;}
@@ -114,7 +117,11 @@ impl Shelf {
         if self.pick {self.pick=false;return true;}
         false
     }
-    pub fn reset_graphics(&mut self) {self.cache=Default::default();self.cancel_gesture();}
+    pub fn reset_graphics(&mut self) {
+        self.cache=Default::default();
+        for part in &mut self.parts {part.handle=None;}
+        self.cancel_gesture();
+    }
     pub fn accepts(&self,path:&Path)->bool {self.picker.is_some() || Library::recognizes(path)}
     pub fn exporting(&self)->bool {self.destination.is_some()}
     pub fn cancel_picker(&mut self){self.picker=None;}

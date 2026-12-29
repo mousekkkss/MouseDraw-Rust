@@ -356,6 +356,14 @@ fn offscreen_draw_and_readback() {
         ("new-portrait", true, 448, 780),
         ("network", false, 1344, 820),
         ("network-portrait", true, 448, 780),
+        ("gallery", false, 1280, 800),
+        ("gallery-portrait", true, 832, 1280),
+        ("gallery-list", false, 1280, 800),
+        ("gallery-grid", true, 1280, 800),
+        ("materials", false, 1344, 820),
+        ("materials-portrait", true, 768, 1104),
+        ("shortcuts", false, 1344, 820),
+        ("settings", true, 1280, 800),
     ] {
         let mut d = desk(android, [w, h]);
         d.backend = "Vulkan".into();
@@ -404,7 +412,18 @@ fn offscreen_draw_and_readback() {
             d.new_project_dialog();
         }
         d.lan.open=name.starts_with("network");
-        for i in 5..if d.brush_open || d.catalogue.studio || d.lan.open || name.starts_with("new-") {
+        match name {
+            "gallery"=>d.gallery.fixture(&d.context,0,0),
+            "gallery-portrait"=>d.gallery.fixture(&d.context,0,2),
+            "gallery-grid"=>d.gallery.fixture(&d.context,1,1),
+            "gallery-list"=>d.gallery.fixture(&d.context,2,0),
+            "materials"|"materials-portrait"=>d.materials.fixture(&d.context),
+            "settings"=>{d.shell.settings=true;d.shell.settings_tab=1;}
+            "shortcuts"=>d.shortcuts.settings(),
+            _=>{}
+        }
+        let modal=!matches!(name,"desktop"|"portrait");
+        for i in 5..if modal {
             17
         } else {
             8
@@ -449,7 +468,7 @@ fn offscreen_draw_and_readback() {
             file.write_all(&p[..3]).unwrap();
         }
         file.flush().unwrap();
-        if d.brush_open || d.catalogue.studio || d.lan.open || name.starts_with("new-") {
+        if modal {
             continue;
         }
         let idx = (centre.y.round() as usize * w as usize + centre.x.round() as usize) * 4;

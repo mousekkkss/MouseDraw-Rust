@@ -125,3 +125,18 @@ impl Cache{
         }
     }
 }
+
+#[cfg(test)]
+impl Cache {
+    pub(super) fn prefill(&mut self,ctx:&Context,item:&Arc<Card>,edge:u32){
+        let work=mousedraw_workset::Context::standalone();
+        let picture=model::thumbnail(std::path::Path::new(""),item,edge,48<<20,&work).unwrap();
+        let size=[picture.width as usize,picture.height as usize];
+        let image=ColorImage::from_rgba_unmultiplied(size,&picture.rgba);
+        let texture=ctx.load_texture("synthetic-study",image,TextureOptions::LINEAR);
+        let ready=Ready {frame:0,bytes:picture.rgba.len(),thumb:Some(Thumb{texture,info:picture.info})};
+        let key=Key(item.key.clone(),item.stamp,edge);
+        self.first.insert(key.clone(),(Instant::now()-Duration::from_secs(1),0));
+        self.textures.insert(key,ready);
+    }
+}

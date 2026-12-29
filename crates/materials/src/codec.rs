@@ -1,7 +1,7 @@
 //! MDMAT v1. Directory listing touches only descriptors; the original and
 //! its checksum are checked before import, export, placement and sampling.
 use super::{
-    Kind, LIMIT, MIB, Meta, Result, SIDE,
+    Kind, LIMIT, MIB, Meta, Result,
     catalog::{unique_tags, valid},
     clean, dimensions, guard, new_id,
 };

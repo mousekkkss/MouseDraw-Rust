@@ -379,7 +379,7 @@ impl Desk {
                             "工程、图像、素材和笔刷",
                             &[
                                 "mds", "mdraw", "png", "jpg", "jpeg", "webp", "prbr", "przp",
-                                "abr", "mdbrush", "json", "zip", "sut", "sutg", "tool", "psd",
+                                "abr", "mdbrush", "json", "zip", "sut", "sutg", "tool", "layer", "psd",
                                 "mdmaterial", "mdmaterials", "mdcollection", "gif", "bmp", "tif", "tiff", "ora", "svg",
                             ],
                         )

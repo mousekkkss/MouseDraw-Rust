@@ -38,6 +38,17 @@ pub(super) struct Cache {
     failed:BTreeMap<Key,String>, requests:Vec<Key>, used:usize, detail:Crop,
 }
 impl Cache {
+    #[cfg(test)]
+    pub(super) fn fixture(&mut self,ctx:&Context,card:&Card,preview:materials::Preview) {
+        let size=[preview.width as usize,preview.height as usize];
+        let image=Arc::new(egui::ColorImage::from_rgba_unmultiplied(size,&preview.pixels));
+        let texture=ctx.load_texture("合成素材",egui::ImageData::Color(image.clone()),egui::TextureOptions::LINEAR);
+        let visual=Visual{pixels:image,texture,palette:preview.palette};
+        for side in [300,720,960,1536,2048,2560] {
+            self.ready.insert(Key(card.id().to_owned(),side),(0,visual.clone()));
+        }
+        self.used+=visual.cost();
+    }
     pub fn begin_frame(&mut self){
         self.frame=self.frame.wrapping_add(1);
         self.requests.clear();

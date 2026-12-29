@@ -10,8 +10,10 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const INDEX: &str = "分类.mdmaterials";
@@ -22,10 +24,25 @@ const MAX_DESCRIPTORS: usize = 32 * MIB;
 const INVALID: &str = "备份结构异常，未导入";
 const IO_ERROR: &str = "无法读取素材文件，请检查文件权限";
 const DISK: &str = "无法写入素材，请检查存储空间和权限";
+const CONFLICT: &str = "其他窗口已修改分类簿。可先导出当前分类簿，再刷新后合并。";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Version {
+    #[default]
+    Unknown,
+    Empty,
+    Bytes([u8;32]),
+}
+impl Version {
+    fn of(raw:Option<&[u8]>)->Self {
+        raw.map_or(Self::Empty,|v|Self::Bytes(Sha256::digest(v).into()))
+    }
+}
 
 #[derive(Clone)]
 pub struct Library {
     root: PathBuf,
+    version: Arc<Mutex<Version>>,
 }
 pub struct Report {
     pub cards: Vec<Card>,
@@ -110,9 +127,12 @@ fn suffix(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 impl Library {
+    /// Original procedural recipes. This accessor does not query the filesystem.
+    pub fn samples(book:&Book)->Vec<Card>{stock::cards(book)}
     pub fn new(data: &Path) -> Self {
         Self {
             root: data.join("materials"),
+            version: Default::default(),
         }
     }
     pub fn presentation(&self) -> Option<serde_json::Value> {
@@ -140,12 +160,19 @@ impl Library {
         }
         Ok(())
     }
+    fn primary(&self)->Result<Option<Vec<u8>>>{
+        let index=self.root.join(INDEX);
+        if !index.try_exists().map_err(|_|IO_ERROR)? {return Ok(None);}
+        Ok(Some(read_limit(safe_file(&index)?,MAX_BOOK)?))
+    }
     pub fn scan(&self, ctx: &Context) -> Result<Report> {
         self.prepare()?;
         let mut warnings = Vec::new();
         let mut recovered = false;
-        let book = if self.root.join(INDEX).is_file() || self.root.join(BACKUP).is_file() {
-            match read_book(&self.root, INDEX) {
+        let original=self.primary()?;
+        let version=Version::of(original.as_deref());
+        let book = if original.is_some() || self.root.join(BACKUP).is_file() {
+            match Book::decode(original.as_deref().unwrap_or_default()) {
                 Ok(book) => book,
                 Err(_) => match read_book(&self.root, BACKUP) {
                     Ok(b) => {
@@ -212,6 +239,7 @@ impl Library {
             warnings.push(format!("已跳过 {skipped} 个无法读取的文件，原件仍保留"));
         }
         cards.sort_by_key(|c| std::cmp::Reverse(c.added));
+        *self.version.lock().map_err(|_|CONFLICT)?=version;
         Ok(Report {
             cards,
             book,
@@ -223,16 +251,31 @@ impl Library {
         self.prepare()?;
         let data = book.encode()?;
         let index = self.root.join(INDEX);
-        if index.try_exists().map_err(|_| IO_ERROR)? {
-            if let Ok(old) = read_book(&self.root, INDEX) {
-                atomic(&self.root.join(BACKUP), &old.encode()?, true)?;
+        // A second window may have loaded an earlier version. Only replace
+        // the exact version we observed, even when the new bytes are valid.
+        let mut expected=self.version.lock().map_err(|_|CONFLICT)?;
+        let lock_path=self.root.join(".catalog.lock");
+        if lock_path.symlink_metadata().is_ok_and(|m|!m.file_type().is_file()){return Err(DISK.into());}
+        let writer=File::options().create(true).truncate(false).read(true).write(true).open(lock_path).map_err(|_|DISK)?;
+        writer.try_lock().map_err(|_|CONFLICT)?;
+        let prior=self.primary()?;
+        let version=Version::of(prior.as_deref());
+        if prior.as_ref()==Some(&data){*expected=version;return Ok(());}
+        if *expected!=version && !(*expected==Version::Unknown && version==Version::Empty){
+            return Err(CONFLICT.into());
+        }
+        if let Some(old)=prior {
+            if Book::decode(&old).is_ok() {
+                atomic(&self.root.join(BACKUP), &old, true)?;
             } else {
                 // Preserve the broken original for offline recovery.
                 let spare = self.root.join(format!("{}.damaged", new_id()?));
-                fs::rename(&index, spare).map_err(|_| DISK)?;
+                atomic(&spare,&old,false)?;
             }
         }
-        atomic(&index, &data, true)
+        atomic(&index, &data, true)?;
+        *expected=Version::of(Some(&data));
+        Ok(())
     }
     pub fn load(&self, card: &Card, budget: usize) -> Result<Material> {
         let mut packed = match card.origin {
@@ -443,12 +486,13 @@ impl Library {
         let mut staged = BTreeMap::<String, Meta>::new();
         let mut names = BTreeSet::new();
         let mut size = 0usize;
+        let mut descriptors = 0usize;
         let mut book = None;
         for index in 0..zip.len() {
             ctx.checkpoint()?;
             let entry = zip.by_index(index).map_err(|_| INVALID)?;
             let name = entry.name().to_owned();
-            if !entry.is_file() || name.contains(['\\', '/']) || !names.insert(name.clone()) {
+            if !entry.is_file() || name.len()>110 || name.contains(['\\', '/']) || !names.insert(name.to_ascii_lowercase()) {
                 return Err(INVALID.into());
             }
             let length = usize::try_from(entry.size()).map_err(|_| INVALID)?;
@@ -456,7 +500,7 @@ impl Library {
                 return Err(INVALID.into());
             }
             size += length;
-            guard(length * 2, budget)?;
+            guard(length * 2, budget.saturating_sub(descriptors))?;
             if name == INDEX {
                 book = Some(Book::decode(&read_limit(entry, MAX_BOOK)?)?);
                 continue;
@@ -470,10 +514,12 @@ impl Library {
                 return Err(INVALID.into());
             }
             let mut item = Material::decode(data)?;
+            descriptors+=serde_json::to_vec(&item.meta).map_err(|_|INVALID)?.len()+1024;
+            guard(descriptors,MAX_DESCRIPTORS.min(budget/3))?;
             if key != item.meta.id || key.starts_with("recipe-") || key.starts_with("brush-") {
                 return Err(INVALID.into());
             }
-            validate_images(&item, budget)?;
+            validate_images(&item, budget.saturating_sub(descriptors))?;
             let path = self.path(key)?;
             let mut install = true;
             if path.try_exists().map_err(|_| IO_ERROR)? {

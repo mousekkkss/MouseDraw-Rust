@@ -107,5 +107,13 @@ jobs:
             new-portrait.png
             network.png
             network-portrait.png
+            gallery.png
+            gallery-portrait.png
+            gallery-list.png
+            gallery-grid.png
+            materials.png
+            materials-portrait.png
+            shortcuts.png
+            settings.png
           if-no-files-found: ignore
           retention-days: 1

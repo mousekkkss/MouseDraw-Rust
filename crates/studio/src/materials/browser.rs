@@ -208,8 +208,8 @@ impl Shelf {
             if icon(ui,if self.query.reverse{Icon::ArrowUp}else{Icon::ArrowDown},"反向排序",self.query.reverse,29.).clicked(){
                 self.query.reverse=!self.query.reverse;self.changed=true;self.dirty=true;
             }
-            let modes=[(Mode::Small,Icon::Grid3X3,"小缩略图"),(Mode::Grid,Icon::LayoutGrid,"中缩略图"),
-                (Mode::Large,Icon::Grid2X2,"大缩略图"),(Mode::List,Icon::List,"详细列表")];
+            let modes=[(Mode::Small,Icon::LayoutGrid,"小缩略图"),(Mode::Grid,Icon::Grid2X2,"中缩略图"),
+                (Mode::Large,Icon::Square,"大缩略图"),(Mode::List,Icon::List,"详细列表")];
             if !compact {
                 for (mode,symbol,title) in modes {
                     if icon(ui,symbol,title,self.prefs.mode==mode,30.).clicked(){

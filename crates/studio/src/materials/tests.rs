@@ -1,5 +1,58 @@
 use super::*;
 
+impl Shelf {
+    /// Only deterministic procedural recipes, immediately available to a
+    /// headless render. Never enumerate the local library or brush directory.
+    pub(crate) fn fixture(&mut self,ctx:&egui::Context) {
+        self.open=true;
+        self.was_open=true;
+        self.initialized=true;
+        self.loaded=true;
+        self.picker=None;
+        self.destination=None;
+        self.pending=None;
+        self.saving=None;
+        self.task=None;
+        self.dirty=false;
+        self.sources=Default::default();
+        self.book=Book::default();
+        self.prefs=Preferences::default();
+        self.query=Query::default();
+        self.cache=Default::default();
+        self.cards=Library::samples(&self.book);
+        let folder=self.book.folder(None,"","插画参考").unwrap();
+        self.book.folder(None,"","纸张与肌理").unwrap();
+        let job=materials::Context::standalone();
+        for (index,card) in self.cards.iter_mut().enumerate() {
+            if [1,4,7,10].contains(&index){self.book.mark(card.id()).star=true;}
+            if card.kind==Kind::Image {
+                self.book.mark(card.id()).folder=Some(folder.clone());
+                self.book.remember(card.id(),10+index as u64);
+            }
+            card.update(&self.book);
+            let preview=self.library.preview(card,960,32*MIB,&job).unwrap();
+            self.cache.fixture(ctx,card,preview);
+        }
+        let mut brush=Brush::studio_default(Tool::Brush);
+        for (index,name) in ["圆头硬笔","软边画笔","颗粒铅笔"].into_iter().enumerate(){
+            let id=format!("brush-preview-{index}");
+            let card=Card::new(Meta::brush(id.clone(),name.into()),Origin::Brush,0,&self.book);
+            brush.hardness=[1.,0.17,0.8][index];
+            brush.grain=if index==2{0.65}else{0.};
+            brush.size=[26.,62.,20.][index];
+            self.cache.fixture(ctx,&card,materials::brush_preview(brush.clone(),&job).unwrap());
+            self.sources.items.insert(id,(format!("base-{index}"),brush.clone()));
+            self.cards.insert((index+1)*4,card);
+        }
+        let id=self.cards.iter().find(|c|c.kind==Kind::Image).unwrap().id().to_owned();
+        self.choose(id);
+        self.reindex();
+        self.rebuild();
+        self.previous_width=0.;
+        self.notice("本机素材库");
+    }
+}
+
 fn example()->(tempfile::TempDir,Shelf){
     let dir=tempfile::tempdir().unwrap();
     let mut shelf=Shelf::new(dir.path());
@@ -14,6 +67,33 @@ fn example()->(tempfile::TempDir,Shelf){
 }
 fn point(id:u64,phase:Phase)->Pointer{
     Pointer{id,phase,source:Source::Finger,x:0.,y:0.,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:250_000*id,buttons:0}
+}
+#[test]
+fn original_region_covers_a_mirrored_rotated_zoom_after_panning(){
+    let mut zoom=Zoom{flipped:true,..Default::default()};
+    let stage=Rect::from_min_size(pos2(90.,33.),vec2(730.,523.));
+    let image=vec2(8192.,6144.);
+    zoom.move_view(stage,stage.center(),stage.center()+vec2(1080.,-340.),15.,0.68);
+    let [x,y,r,b]=zoom.original_region(stage,image).unwrap();
+    assert!(r-x<1700 && b-y<1700);
+    for point in [stage.left_top(),stage.right_top(),stage.left_bottom(),stage.right_bottom(),stage.center()] {
+        let uv=zoom.uv(stage,image,point).unwrap();
+        assert!((x as f32..=r as f32).contains(&(uv.x*image.x)));
+        assert!((y as f32..=b as f32).contains(&(uv.y*image.y)));
+    }
+    zoom.repeat=Repeat::Mirror;
+    assert!(zoom.original_region(stage,image).is_none());
+}
+#[test]
+fn repeated_preview_and_document_use_same_axis_parity(){
+    let zoom=Zoom{repeat:Repeat::Mirror,..Default::default()};
+    let stage=Rect::from_min_size(Pos2::ZERO,vec2(100.,100.));
+    let raw=vec2(50.,50.);
+    let left=zoom.uv(stage,raw,pos2(-25.,20.)).unwrap();
+    let right=zoom.uv(stage,raw,pos2(125.,20.)).unwrap();
+    assert!((left.x-0.25).abs()<0.0001);
+    assert!((right.x-0.75).abs()<0.0001);
+    assert!((right.y-0.2).abs()<0.0001);
 }
 #[test]
 fn filters_never_keep_hidden_items_in_a_batch(){

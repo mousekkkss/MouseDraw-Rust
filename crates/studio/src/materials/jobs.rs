@@ -20,6 +20,7 @@ impl Revision {
     }
 }
 enum Done {
+    Parts(Vec<parts::Part>),
     Layout(Option<Preferences>), Loaded(Report), Collection(Collection,Next),
     Exported(PathBuf), Applied(Box<(Revision,Document,Vec<String>,Option<String>)>),
     Texture {texture:Texture,paper:bool,id:String,active:String,tool:Tool},
@@ -42,6 +43,7 @@ impl Shelf {
         self.prefs.refs.truncate(MAX_REFERENCES);
         self.prefs.refs.retain(|r|r.valid() && self.cards.iter().any(|c|c.id()==r.id));
         self.loaded=true;
+        self.scan_failed=false;
         self.dirty|=recovered;
         self.sources.awaiting=true;
         self.sources.items.clear();
@@ -162,7 +164,7 @@ impl Desk {
                 self.message.clone_from(&error);
                 self.materials.fail(error);
                 if !self.materials.loaded {
-                    self.materials.loaded=true;
+                    self.materials.scan_failed=true;
                     self.materials.pending=None;
                 }
             }
@@ -174,6 +176,7 @@ impl Desk {
         } else if !shelf.open && shelf.was_open {
             shelf.dirty|=shelf.loaded;
             shelf.form=None;
+            shelf.parts.clear();
             shelf.loupe=false;
             shelf.many=false;
             shelf.checked.clear();
@@ -182,11 +185,11 @@ impl Desk {
             shelf.cache.close_browser();
         }
         shelf.was_open=shelf.open;
-        if !shelf.loaded && shelf.task.is_none()
+        if !shelf.loaded && !shelf.scan_failed && shelf.task.is_none()
             && (shelf.open || shelf.prefs.palette || shelf.pending.is_some() || !shelf.prefs.refs.is_empty()) {
             if let Err(e)=self.scan_materials() {
                 self.materials.pending=None;
-                self.materials.loaded=true;
+                self.materials.scan_failed=true;
                 return Err(e);
             }
             return Ok(());
@@ -201,6 +204,17 @@ impl Desk {
         }
         if shelf.loaded && shelf.task.is_none() && let Some((path,next))=shelf.pending.take() {
             let kind=if next==Next::Reference {Kind::Image}else{shelf.kind};
+            if next==Next::Image && parts::tool_file(&path){
+                return self.material_task("正在读取内嵌贴图",false,640*MIB,move |_,budget,ctx|{
+                    parts::read(&path,budget,ctx).map(Done::Parts)
+                });
+            }
+            if next==Next::Image && crate::brushes::brush_extension(&path){
+                self.catalogue.import(path);
+                self.materials.sources.importing=true;
+                self.materials.scope(Scope::Kind(Kind::Brush));
+                return Ok(());
+            }
             return self.material_task("正在校验并导入素材",true,640*MIB,move |lib,budget,ctx|{
                 lib.import(&path,kind,budget,ctx).map(|items|Done::Collection(items,next))
             });
@@ -209,6 +223,12 @@ impl Desk {
     }
     fn material_complete(&mut self,done:Done)->Result<()> {
         match done {
+            Done::Parts(parts)=>{
+                self.materials.parts=parts;
+                self.materials.open=true;
+                self.materials.form=Some(Form::Parts);
+                self.materials.error=false;
+            }
             Done::Layout(Some(layout))=>self.materials.prefs=layout,
             Done::Layout(None)=>{},
             Done::Loaded(report)=>self.materials.install(report),
@@ -264,6 +284,24 @@ impl Desk {
     }
     pub(super) fn material_action(&mut self,action:Action)->Result<()>{
         match action {
+            Action::Inspect=>{
+                let item=self.materials.sources.items.get(&self.materials.prefs.selected);
+                let brush=item.map_or_else(||self.brush().clone(),|source|source.1.clone());
+                let title=self.materials.selected().filter(|_|item.is_some())
+                    .map_or_else(||self.catalogue.title[slot(self.tool)].clone(),|i|self.materials.cards[i].title.clone());
+                self.material_task("正在生成贴图预览",false,320*MIB,move |_,budget,ctx|{
+                    parts::inspect([(title,brush)],budget,ctx).map(Done::Parts)
+                })?;
+            }
+            Action::RegisterParts=>{
+                let mut parts=std::mem::take(&mut self.materials.parts);
+                parts.retain(|p|p.marked);
+                if parts.is_empty(){return Err("请至少选择一张贴图".into());}
+                let parts:Vec<_>=parts.into_iter().map(|p|(p.title,p.image,p.paper)).collect();
+                self.material_task("正在登记选择的贴图",true,640*MIB,move |lib,budget,ctx|{
+                    parts::store(parts,&lib,budget,ctx).map(|c|Done::Collection(c,Next::Image))
+                })?;
+            }
             Action::Browse(kind)=>self.pick_material_file(kind),
             Action::ImportBrush=>{
                 self.materials.sources.importing=true;
@@ -275,7 +313,7 @@ impl Desk {
                 self.materials.notice(format!("前景色  #{:02X}{:02X}{:02X}",color[0],color[1],color[2]));
             }
             Action::Reload=>{
-                if self.materials.busy(){return Err("请等待分类保存后再刷新".into());}
+                if self.materials.loaded && self.materials.busy(){return Err("请等待分类保存后再刷新".into());}
                 self.scan_materials()?;
             }
             Action::Export(mode)=>{

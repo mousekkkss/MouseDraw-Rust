@@ -400,7 +400,7 @@ impl Gallery{
             if btn(ui,place(if compact{30.}else{96.}),"排序方式",Icon::ArrowDownWideNarrow,
                 if compact{""}else{sort},false,false).clicked(){self.dialog=Some(dialogs::Dialog::Sort);}
         }
-        if self.page.eligible>0&&btn(ui,place(if compact{30.}else{62.}),"多选工程",Icon::SquareCheck,
+        if self.page.eligible>0&&btn(ui,place(if compact{30.}else{62.}),"多选工程",Icon::Check,
             if compact{""}else{"多选"},false,false).clicked(){
             if self.state.view==View::Gallery{self.view(View::Grid);}
             self.choose.multi=true;

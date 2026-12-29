@@ -82,7 +82,7 @@ impl Gallery {
         };
         if action("完成",Icon::X,false){self.choose.keys.clear();self.choose.multi=false;}
         let all=self.choose.keys.len()==self.page.eligible;
-        if action(if all{"取消全选"}else{"全选"},Icon::SquareCheck,false){
+        if action(if all{"取消全选"}else{"全选"},Icon::Check,false){
             if all{self.choose.keys.clear();}else{self.select_all();}
         }
         let organized=self.query.organized();

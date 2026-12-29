@@ -412,7 +412,7 @@ impl Gallery {
                     let a=cell(actions.left(),actions.top(),small,small);
                     let b=a.translate(vec2(small,0.));
                     if self.choose.multi&&item.kind==Kind::Project {
-                        if icon(ui,a,"选中",if checked{Icon::SquareCheck}else{Icon::Square},checked){
+                        if icon(ui,a,"选中",if checked{Icon::Check}else{Icon::Square},checked){
                             self.toggle(index,modifier.shift);controls=true;
                         }
                     }else if !item.virtual_row()&&icon(ui,a,"星标",Icon::Star,self.state.stars.contains(&item.key)){

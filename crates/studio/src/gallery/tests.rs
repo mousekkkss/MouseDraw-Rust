@@ -54,6 +54,27 @@ fn inactive_gallery_never_blocks_shutdown_and_only_owns_its_picker() {
     assert!(g.work.save_as.is_none());
 }
 
+/// Generate only the synthetic practice shelf for CI. The caller supplies
+/// a fresh desk with no data directory. No filesystem or network access.
+impl Gallery {
+    pub(crate) fn fixture(&mut self,ctx:&Context,mode:u8,focus:usize){
+        *self=Self::default();
+        self.ready=true;
+        self.initial=false;
+        self.query.mode=Mode::Samples;
+        self.page=Arc::new(Page {
+            items:(0..3).map(Card::study).collect(),counts:[0,0,0,0,0,3],eligible:0,
+        });
+        self.choose.focus=focus.min(2);
+        Arc::make_mut(&mut self.state).view=match mode{1=>View::Grid,2=>View::List,_=>View::Gallery};
+        for (i,card) in self.page.items.iter().enumerate() {
+            self.cache.prefill(ctx,card,256);
+            self.cache.prefill(ctx,card,320);
+            if i==self.choose.focus&&mode==0{self.cache.prefill(ctx,card,1024);}
+        }
+    }
+}
+
 #[test]
 fn gallery_layout_paints_small_large_and_portrait_without_external_files(){
     for (w,h,android) in [(1280.,800.,false),(800.,1280.,true),(1024.,640.,true),(390.,720.,true)]{
