@@ -83,7 +83,7 @@ pub(crate) struct View {
 }
 
 impl View {
-    fn document(self,p:Pos2)->Pos2 {
+    pub fn document(self,p:Pos2)->Pos2 {
         let delta=p-self.origin;
         let det=self.dx.x*self.dy.y-self.dx.y*self.dy.x;
         pos2((delta.x*self.dy.y-delta.y*self.dy.x)/det,(delta.y*self.dx.x-delta.x*self.dx.y)/det)
@@ -99,6 +99,8 @@ impl View {
 }
 
 pub(crate) struct Scene {
+    pub budget:u64,
+    pub focus:Option<Pos2>,
     pub area:Rect,
     pub view:View,
     pub size:Coord,
@@ -191,7 +193,7 @@ impl Scene {
         tiles.sort_unstable_by_key(|s|(s.coord[1],s.coord[0]));
         let paper=doc.paper.unwrap_or([0;4]).map(|v|f32::from(v)/65535.);
         Ok(Some(Self {
-            area,view,size,grid,paper,tiles,level,index:AtomicUsize::new(usize::MAX),
+            area,view,size,grid,paper,tiles,level,budget:u64::MAX,focus:None,index:AtomicUsize::new(usize::MAX),
         }))
     }
 }

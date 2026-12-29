@@ -87,3 +87,51 @@ fn tile_fragment(job:Job)->@location(0) vec4u {
     if total.a==0.0 {return vec4u(0u);}
     return encode(vec4f(total.rgb/total.a,total.a/f32(block*block)));
 }
+
+// Deep minification uses a separate native-resolution page. A fragment
+// never has to evaluate 128 × 128 independent layer stacks serially.
+@group(0) @binding(5) var overview:texture_2d<u32>;
+
+@vertex
+fn native_vertex(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32,
+                 @location(0) stack:vec4u,@location(2) size:vec2u)->Job {
+    let xy=address(n,EDGE).xy;
+    let pos=vec2f(xy)+corner(i)*f32(EDGE);
+    return Job(project(pos/f32(PAGE)),stack,vec4u(xy,EDGE,1u),size);
+}
+
+@fragment
+fn native_fragment(job:Job)->@location(0) vec4u {
+    let local=vec2u(job.position.xy)-job.place.xy;
+    return flatten(job.stack,min(job.stack.xy+local,job.size-vec2u(1u)));
+}
+
+struct OverviewQuad {
+    @builtin(position) position:vec4f,
+    @location(0) @interpolate(flat) origin:vec2u,
+    @location(1) @interpolate(flat) destination:vec4u,
+}
+
+@vertex
+fn reduce_vertex(@builtin(vertex_index) i:u32,@builtin(instance_index) n:u32,
+                 @location(1) place:vec4u)->OverviewQuad {
+    let pos=vec2f(place.xy)+corner(i)*f32(place.z);
+    return OverviewQuad(project(pos/f32(PAGE)),address(n,EDGE).xy,place);
+}
+
+@fragment
+fn reduce_fragment(q:OverviewQuad)->@location(0) vec4u {
+    let block=q.destination.w;
+    let local=vec2u(q.position.xy)-q.destination.xy;
+    let origin=q.origin+local*block;
+    var sum=vec4f(0.0);
+    for(var y=0u;y<block;y+=1u) {
+        for(var x=0u;x<block;x+=1u) {
+            let xy=vec2i(origin+vec2u(x,y));
+            let c=vec4f(textureLoad(overview,xy,0))/ONE;
+            sum+=vec4f(c.rgb*c.a,c.a);
+        }
+    }
+    if sum.a==0.0 {return vec4u(0u);}
+    return encode(vec4f(sum.rgb/sum.a,sum.a/f32(block*block)));
+}

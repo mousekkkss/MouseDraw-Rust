@@ -38,6 +38,9 @@ struct Projection {
 struct Programs {
     blend:RenderPipeline,
     present:RenderPipeline,
+    native:RenderPipeline,
+    reduce:RenderPipeline,
+    scratch:BindGroupLayout,
     sources:BindGroupLayout,
     display:BindGroupLayout,
     srgb:bool,
@@ -98,6 +101,10 @@ impl Programs {
             label:Some("RGBA16 planes and stack descriptions"),
             entries:&[texture_entry(0,D2Array),texture_entry(1,D2)],
         });
+        let scratch=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label:Some("Unscaled projection input"),
+            entries:&[texture_entry(5,D2)],
+        });
         let display=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label:Some("Merged planes and tile addresses"),
             entries:&[
@@ -140,8 +147,10 @@ impl Programs {
             })
         };
         let blend=make("tile_vertex","tile_fragment",&sources,RGBA,true);
+        let native=make("native_vertex","native_fragment",&sources,RGBA,true);
+        let reduce=make("reduce_vertex","reduce_fragment",&scratch,RGBA,true);
         let present=make("show_vertex","show_fragment",&display,format,false);
-        Self {blend,present,sources,display,srgb:format.is_srgb()}
+        Self {blend,native,reduce,scratch,present,sources,display,srgb:format.is_srgb()}
     }
 }
 
@@ -221,6 +230,7 @@ fn bind_value(binding:u32,view:&TextureView)->wgpu::BindGroupEntry<'_> {
 }
 
 struct Frame {
+    scratch:Option<(TextureView,BindGroup)>,
     sources:Atlas,
     merged:Atlas,
     raw_cache:SourceCache,
@@ -254,13 +264,23 @@ impl Frame {
         let grid=texture(device,"Visible tile addresses",[PAGE,PAGE,1],
             TextureFormat::R32Uint,TextureUsages::empty());
         Self {
-            sources,merged,uniform,instances,metadata,grid,
+            sources,merged,uniform,instances,metadata,grid,scratch:None,
             raw_cache:SourceCache::default(),output_cache:OutputCache::default(),
             source_bind:None,display_bind:None,addresses:Vec::new(),grid_size:[0;2],stats:Stats::default(),
         }
     }
 
-    fn bindings(&mut self,programs:&Programs,device:&Device) {
+    fn bindings(&mut self,programs:&Programs,device:&Device,overview:bool) {
+        if overview && self.scratch.is_none() {
+            let page=texture(device,"Overview staging page",[PAGE,PAGE,1],RGBA,TextureUsages::RENDER_ATTACHMENT);
+            let view=page.create_view(&Default::default());
+            let binding=device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label:Some("Native tile reduction"),layout:&programs.scratch,
+                entries:&[bind_value(5,&view)],
+            });
+            self.scratch=Some((view,binding));
+        }
+        if !overview {self.scratch=None;}
         if self.source_bind.is_none() {
             let table=self.metadata.create_view(&Default::default());
             self.source_bind=Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -343,7 +363,27 @@ impl Frame {
         while first<jobs.len() {
             let page=address(jobs[first].slot,side)[2];
             let mut end=first+1;
-            while end<jobs.len() && address(jobs[end].slot,side)[2]==page {end+=1;}
+            let limit=if self.scratch.is_some() {
+                jobs.len().min(first+RAW_PER_PAGE as usize)
+            } else {jobs.len()};
+            while end<limit && address(jobs[end].slot,side)[2]==page {end+=1;}
+            let source=self.source_bind.as_ref().expect("prepared source atlas");
+            let (pipeline,binding)=if let Some((view,reduced))=&self.scratch {
+                let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label:Some("Parallel native-resolution composition"),
+                    color_attachments:&[Some(wgpu::RenderPassColorAttachment {
+                        view,resolve_target:None,ops:wgpu::Operations {
+                            load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
+                });
+                pass.set_pipeline(&programs.native);
+                pass.set_bind_group(0,source,&[]);
+                pass.set_vertex_buffer(0,self.instances.slice(..));
+                pass.draw(0..4,first as u32..end as u32);
+                (&programs.reduce,reduced)
+            } else {(&programs.blend,source)};
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label:Some("Composite changed RGBA16 tiles"),
                 color_attachments:&[Some(wgpu::RenderPassColorAttachment {
@@ -354,8 +394,8 @@ impl Frame {
                 })],
                 depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
             });
-            pass.set_pipeline(&programs.blend);
-            pass.set_bind_group(0,self.source_bind.as_ref().expect("prepared source atlas"),&[]);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0,binding,&[]);
             pass.set_vertex_buffer(0,self.instances.slice(..));
             pass.draw(0..4,first as u32..end as u32);
             first=end;
@@ -363,7 +403,18 @@ impl Frame {
     }
 }
 
-fn pages(scene:&Scene)->[u32;2] {
+const PAGE_BYTES:u64=PAGE as u64*PAGE as u64*8;
+const BOOKKEEPING:u64=PAGE as u64*PAGE as u64*4
+    +RAW_CAPACITY as u64*(16+size_of::<Quad>() as u64)+size_of::<Projection>() as u64;
+
+pub(crate) struct Allocation {
+    raw:u32,
+    output:u32,
+    limit:u32,
+    overview:bool,
+}
+
+pub(crate) fn pages(scene:&Scene)->Option<Allocation> {
     // Keep common views resident. Large cold views stream through a
     // bounded source cache. One stack always fits in one batch, even
     // with a separate mask for each of the 512 allowed layers.
@@ -372,7 +423,14 @@ fn pages(scene:&Scene)->[u32;2] {
     let input=total.min(256).max(largest);
     let per_side=PAGE/(EDGE>>scene.level);
     let outputs=(scene.tiles.len() as u32).div_ceil(per_side*per_side);
-    [input.div_ceil(RAW_PER_PAGE).next_power_of_two(),outputs.next_power_of_two()]
+    let overview=scene.level>=3;
+    let available=scene.budget.checked_sub(BOOKKEEPING)?/PAGE_BYTES;
+    let limit=(available.min(u64::from(MAX_PAGES*2+1)) as u32).checked_sub(u32::from(overview))?;
+    let minimum=largest.div_ceil(RAW_PER_PAGE);
+    if minimum+outputs>limit {return None;}
+    let raw=input.div_ceil(RAW_PER_PAGE).next_power_of_two().min(limit-outputs);
+    let output=outputs.next_power_of_two().min(limit-raw);
+    Some(Allocation {raw,output,limit,overview})
 }
 
 impl CallbackTrait for Scene {
@@ -382,23 +440,35 @@ impl CallbackTrait for Scene {
     )->Vec<CommandBuffer> {
         self.index.store(usize::MAX,Ordering::Relaxed);
         let Some(state)=resources.get_mut::<State>() else {return Vec::new();};
+        let Some(Allocation {raw,output,limit,overview})=pages(self) else {return Vec::new();};
         let index=state.used;
         state.used+=1;
-        let [raw,output]=pages(self);
         if index==state.frames.len() {state.frames.push(Frame::new(device,raw,output));}
         let frame=&mut state.frames[index];
         let programs=&state.programs;
+        // Drop an oversized cache on a budget change. When growth would
+        // exceed the budget during a migration, start a fresh generation.
+        let source_extra=if raw>frame.sources.pages {raw}else{0};
+        let output_extra=if output>frame.merged.pages {output}else{0};
+        let resident=frame.sources.pages+frame.merged.pages;
+        if resident+source_extra+output_extra>limit {
+            frame.sources.data.destroy();
+            frame.merged.data.destroy();
+            *frame=Frame::new(device,raw,output);
+        }
         if frame.sources.grow(device,queue,raw) {frame.source_bind=None;}
         if frame.merged.grow(device,queue,output) {frame.display_bind=None;}
-        frame.bindings(programs,device);
+        frame.bindings(programs,device,overview);
         let side=EDGE>>self.level;
         let capacity=(PAGE/side)*(PAGE/side)*frame.merged.pages;
-        let update=frame.output_cache.update(self,capacity);
+        let mut update=frame.output_cache.update(self,capacity);
         let visible=self.tiles.len() as u32;
         let dirty=update.dirty.len() as u32;
+        let atlas_bytes=u64::from(frame.sources.pages+frame.merged.pages+u32::from(overview))*PAGE_BYTES;
         frame.stats=Stats {
             visible_tiles:visible,composited_tiles:dirty,reused_tiles:visible-dirty,level:self.level,
-            atlas_bytes:u64::from(frame.sources.pages+frame.merged.pages)*u64::from(PAGE*PAGE*8),
+            atlas_bytes,resident_bytes:atlas_bytes+BOOKKEEPING,
+            first_dirty_tile:update.dirty.first().map(|j|j.stack.coord),
             ..Default::default()
         };
         frame.update_grid(queue,self.grid,update.addresses);
@@ -414,18 +484,21 @@ impl CallbackTrait for Scene {
         };
         queue.write_buffer(&frame.uniform,0,bytemuck::bytes_of(&projection));
         let max=frame.sources.pages*RAW_PER_PAGE;
-        let mut pending=&update.dirty[..];
+        let mut pending=&mut update.dirty[..];
         while !pending.is_empty() {
             let mut budget=max;
             let mut n=0;
-            for job in pending {
+            for job in pending.iter() {
                 let cost=job.stack.cost();
                 if cost>budget {break;}
                 budget-=cost;
                 n+=1;
             }
             debug_assert!(n>0);
-            let (batch,rest)=pending.split_at(n);
+            let (batch,rest)=pending.split_at_mut(n);
+            // Keep the nearest batch first but coalesce writes to each
+            // destination page within that batch.
+            batch.sort_by_key(|job|address(job.slot,side)[2]);
             if rest.is_empty() {
                 frame.batch(programs,queue,encoder,self,batch);
             } else {
@@ -478,7 +551,7 @@ mod tests {
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),naga::valid::Capabilities::empty(),
         ).validate(&module).unwrap();
-        assert_eq!(module.entry_points.len(),4);
+        assert_eq!(module.entry_points.len(),8);
         let size=module.types.iter().find_map(|(_,ty)| {
             if ty.name.as_deref()==Some("Projection")
                 && let naga::TypeInner::Struct {span,..}=&ty.inner {Some(*span)} else {None}

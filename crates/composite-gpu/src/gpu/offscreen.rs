@@ -51,12 +51,20 @@ impl Gpu {
     }
 
     fn draw(&mut self,doc:&Document,corners:[Pos2;4],clip:Rect)->Capture {
+        self.draw_budgeted(doc,corners,clip,u64::MAX,None)
+    }
+
+    fn draw_budgeted(
+        &mut self,doc:&Document,corners:[Pos2;4],clip:Rect,budget:u64,focus:Option<Pos2>,
+    )->Capture {
         let raw=egui::RawInput {
             screen_rect:Some(Rect::from_min_max(VIEW[0],VIEW[2])),..Default::default()
         };
         let frame=self.ctx.run(raw,|ctx| {
             let p=ctx.layer_painter(egui::LayerId::background()).with_clip_rect(clip);
-            assert!(paint(&p,doc,corners));
+            let ok=if budget==u64::MAX {paint(&p,doc,corners)}
+                else {crate::paint_budgeted(&p,doc,corners,budget,focus)};
+            assert!(ok);
         });
         let desc=ScreenDescriptor {
             size_in_pixels:[WIDTH,HEIGHT],pixels_per_point:frame.pixels_per_point,
@@ -276,4 +284,29 @@ fn atlas_growth_and_streamed_batches_preserve_distant_coordinates() {
     for i in 0..17 {
         assert_eq!(many.at(8*i+4,4),[(i as u8+1)*10,0,0,255]);
     }
+    // A smaller budget cannot retain the former atlas. Stream the same
+    // image through two input pages, one output page and one scratch page.
+    let limit=BOOKKEEPING+4*PAGE_BYTES;
+    let focused=gpu.draw_budgeted(&doc,view,Rect::EVERYTHING,limit,Some(pos2(131.,4.)));
+    assert!(focused.stats.resident_bytes<=limit);
+    assert_eq!(focused.stats.first_dirty_tile,Some([16,0]));
+    assert_eq!(focused.screen,many.screen);
+    let warm=gpu.draw_budgeted(&doc,view,Rect::EVERYTHING,limit,Some(pos2(35.,2.)));
+    assert_eq!(warm.stats.batches,0);
+    assert_eq!(warm.screen,many.screen);
+}
+
+#[test]
+fn insufficient_budget_falls_back_without_submitting_a_partial_canvas() {
+    let ctx=Context::default();
+    let doc=stack();
+    let small=VIEW.map(|p|pos2(p.x/8.,p.y/8.));
+    let output=ctx.run(egui::RawInput::default(),|ctx| {
+        let p=ctx.layer_painter(egui::LayerId::background());
+        assert!(!crate::paint_budgeted(&p,&doc,VIEW,0,None));
+        let budget=BOOKKEEPING+2*PAGE_BYTES;
+        assert!(!crate::paint_budgeted(&p,&doc,small,budget,None));
+        assert!(crate::paint_budgeted(&p,&doc,VIEW,budget,None));
+    });
+    assert_eq!(output.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Callback(_))).count(),1);
 }

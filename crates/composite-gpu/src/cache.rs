@@ -1,7 +1,7 @@
 //! Page residency is independent of canvas IDs and layer names. Weak links
 //! preserve allocation identity without retaining old 128 KiB CPU payloads.
 use crate::scene::{Identity,Scene,Stack};
-use mousedraw_canvas::{Coord,Tile};
+use mousedraw_canvas::{Coord,Tile,EDGE};
 use std::{collections::HashMap,hash::Hash,sync::{Arc,Weak}};
 
 struct Entry<T> {
@@ -100,7 +100,20 @@ impl OutputCache {
             };
             addresses[(coord[1]*scene.grid[0]+coord[0]) as usize]=slot+1;
         }
-        dirty.sort_unstable_by_key(|j|j.slot);
+        if let Some(at)=scene.focus {
+            // A clipped or mirrored view is already inverted by the planner.
+            // Group near-pointer work into the first resident source batch.
+            dirty.sort_by_cached_key(|job| {
+                let [x,y]=job.stack.coord.map(|n|(n*EDGE) as f32);
+                let dx=(at.x-x).abs();
+                let dy=(at.y-y).abs();
+                let nearest_x=if at.x<x {dx}else{(dx-EDGE as f32).max(0.)};
+                let nearest_y=if at.y<y {dy}else{(dy-EDGE as f32).max(0.)};
+                ((nearest_x*nearest_x+nearest_y*nearest_y).to_bits(),job.slot)
+            });
+        } else {
+            dirty.sort_unstable_by_key(|j|j.slot);
+        }
         Update {addresses,dirty}
     }
 }

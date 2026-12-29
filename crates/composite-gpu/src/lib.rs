@@ -30,6 +30,8 @@ pub struct Stats {
     pub uploaded_tiles:u32,
     pub upload_bytes:u64,
     pub atlas_bytes:u64,
+    pub resident_bytes:u64,
+    pub first_dirty_tile:Option<[u32;2]>,
     pub batches:u32,
     pub level:u32,
 }
@@ -40,8 +42,23 @@ pub struct Stats {
 /// without adding a callback so the caller can render the entire view on CPU.
 #[must_use]
 pub fn paint(painter:&Painter,doc:&Document,corners:[Pos2;4])->bool {
+    paint_budgeted(painter,doc,corners,192*1024*1024,None)
+}
+
+/// As [paint], with a per-canvas projection budget and optional pointer
+/// focus in logical screen points. Count source pages, display pages, the
+/// overview scratch page, address and metadata tables, instance and uniform
+/// buffers. Pipelining and driver-specific allocation overhead are external.
+/// If a complete frame cannot fit, no partial GPU projection is scheduled.
+#[must_use]
+pub fn paint_budgeted(
+    painter:&Painter,doc:&Document,corners:[Pos2;4],budget_bytes:u64,focus:Option<Pos2>,
+)->bool {
     match scene::Scene::plan(doc,corners,painter.clip_rect(),painter.ctx().pixels_per_point()) {
-        Ok(Some(scene))=>{
+        Ok(Some(mut scene))=>{
+            scene.budget=budget_bytes;
+            scene.focus=focus.filter(|v|v.is_finite()).map(|v|scene.view.document(v));
+            if gpu::pages(&scene).is_none() {return false;}
             painter.add(egui_wgpu::Callback::new_paint_callback(scene.area,scene));
             true
         }
