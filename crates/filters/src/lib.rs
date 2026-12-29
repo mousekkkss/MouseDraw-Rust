@@ -2,6 +2,9 @@
 //! participate in a document transaction. The caller owns the revision guard.
 #![forbid(unsafe_code)]
 mod catalog;
+mod gallery;
+pub use gallery::*;
+pub use spatial::gallery_map;
 mod feather;
 pub use feather::{feather,feather_bytes};
 mod point;
@@ -86,6 +89,11 @@ impl Job{
         let mut spatial=false;
         let mut scratch=0;
         for step in self.steps.iter().filter(|s|s.active()){
+            if let Op::Gallery(g)=&step.op{
+                spatial=true;
+                let (used,bytes)=spatial::gallery_budget(g,size,count,pages);
+                count=used;scratch=scratch.max(bytes)
+            }
             if let Op::Filter(r)=&step.op&&r.code>=18{
                 spatial=true;
                 count=spatial::extra_pages(r,count,pages,scale);
@@ -107,7 +115,7 @@ impl Job{
             }
         }
         let masks:u64=self.steps.iter().flat_map(|s|s.mask.iter().chain(s.depth.iter()))
-            .map(|m|if matches!(m,Mask::Coverage(_)){m.pages() as u64}else{0}).sum();
+            .map(|m|if matches!(m,Mask::Coverage(_)|Mask::Luma(_)){m.pages() as u64}else{0}).sum();
         let extra=if quality!=Quality::Final{pages*5}else if self.visible||self.target_mask{pages}else{0};
         count=count.saturating_mul(if spatial{3}else{2}).saturating_add(extra);
         if self.output.editable()&&quality==Quality::Final{count=count.saturating_add(masks)}
@@ -156,7 +164,15 @@ pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,S
         result=render::run(&result,d.dimensions(),d.depth,step,1.,d.selection.as_ref(),ctx)?;
     }
     if job.target_mask&&!job.output.new_layer(){result=render::pack_alpha(&result,d.dimensions(),ctx)?}
-    let stack=job.output.editable().then(||Stack{base:original,steps:job.steps.clone(),editing:false});
+    let mut stack=job.output.editable().then(||Stack{base:original,steps:job.steps.clone(),editing:false});
+    if let Some(editable)=stack.as_mut(){
+        for step in &mut editable.steps{
+            for mask in step.mask.iter_mut().chain(step.depth.iter_mut()){
+                ctx.checkpoint()?;
+                if !matches!(mask,Mask::Plane(..)){*mask=Mask::Plane(mask.tiles(),mask.base())}
+            }
+        }
+    }
     let label=job.steps.last().map_or("移除滤镜",|s|s.op.name()).to_owned();
     ctx.checkpoint()?;
     Ok(Prepared{layer:job.layer,target_mask:job.target_mask,output:job.output,visible:job.visible,result,stack,label})

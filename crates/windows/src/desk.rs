@@ -456,7 +456,7 @@ impl Desk {
                                 "psd",
                                 "psb",
                                 "cube",
-                                "ttf","otf","ttc","otc","woff","woff2","mdtype","csh",
+                                "ttf","otf","ttc","otc","woff","woff2","mdtype","csh","mdshape",
                                 "mdmaterial",
                                 "mdmaterials",
                                 "mdcollection",
@@ -482,7 +482,7 @@ impl Desk {
                         .add_filter("颜色查找表", &["cube"])
                         .add_filter("字体", &["ttf","otf","ttc","otc","woff","woff2"])
                         .add_filter("文字样式", &["mdtype","json"])
-                        .add_filter("形状", &["csh","svg","json"])
+                        .add_filter("形状", &["csh","svg","mdshape","json"])
                         .add_filter(
                             "色板",
                             &["ase", "aco", "act", "gpl", "pal", "json", "hex", "txt"],

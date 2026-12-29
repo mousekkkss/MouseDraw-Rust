@@ -38,6 +38,7 @@ fn curve(v:f64,p:[f64;3])->f64{
 impl Point{
     pub fn prepare(op:&Op,image:&Tiles,size:[u32;2],mask:Option<&Selection>,ctx:&Context)->Result<Self,String>{
         match op{
+            Op::Gallery(_)=>Err("模糊画廊需要邻域计算".into()),
             Op::Tone(a)=>Ok(Self::Adjustment(mousedraw_tone::Program::compile(a.clone())?)),
             Op::Filter(r)=>Self::filter(r,image,size,ctx),
             Op::Automatic(Automatic::Desaturate)=>Ok(Self::Desaturate),

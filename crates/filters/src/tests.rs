@@ -326,3 +326,58 @@ fn camera_effects_preserve_transparency_and_flat_retinex_is_identity(){
         if code==186{assert_eq!(c,p)}
     }
 }
+#[test]
+fn gallery_covers_six_modes_and_preserves_flat_linear_channels(){
+    for code in 348..=353{
+        let mut d=Document::new(13,5,Depth::Sixteen).unwrap();
+        let p=[39,577,49321,19322];
+        for y in 0..5{d.active_mut().pixels.row_mut(0,y,13).fill(p)}
+        let g=Gallery::new(Mode::command(code).unwrap(),d.dimensions());
+        let j=Job::single(&d,Op::Gallery(g.into()),Output::Replace,false).unwrap();
+        execute(&mut d,&j);
+        for x in 0..13{assert_eq!(d.active_layer().pixels.pixel(x,2),p,"C{code} column {x}")}
+    }
+}
+#[test]
+fn depth_snapshot_roundtrips_and_is_independent_of_the_document_selection(){
+    let mut d=doc();
+    let mut g=Gallery::new(Mode::Lens,d.dimensions());
+    g.lens.depth=LensSource::Selection;g.lens.focus=255.;
+    let mut job=Job::single(&d,Op::Gallery(g.into()),Output::Stack,false).unwrap();
+    let ctx=Context::standalone();
+    assert!(render(&d,&job,BUDGET,&ctx).is_err());
+    job.steps[0].depth=Some(Mask::Coverage(Selection::new(d.dimensions(),65535)));
+    let prior=d.active_layer().pixels.clone();
+    execute(&mut d,&job);
+    let data=Stack::read(&d,d.active).unwrap().unwrap();
+    assert_eq!(job.steps[0].op,data.steps[0].op);
+    d.selection=Some(Selection::new(d.dimensions(),0));
+    assert_eq!(data.steps[0].depth.as_ref().unwrap().value(127,1),65535);
+    assert_eq!(d.active_layer().pixels.pixel(127,1),prior.pixel(127,1));
+    let map=gallery_map(&data.steps[0],d.dimensions(),false,&ctx).unwrap();
+    assert_eq!(map.pixel(127,1)[3],0)
+}
+#[test]
+fn field_interpolation_and_independent_paths_are_bounded(){
+    let mut g=Gallery::new(Mode::Field,[259,3]);
+    g.field[0].x=0.5/259.;g.field[0].radius=0.;
+    g.field.push(Pin::at(Mode::Field,[258.5/259.,0.5]));
+    let s=Step::new(Op::Gallery(g.clone().into()),None);
+    let field=gallery_map(&s,[259,3],false,&Context::standalone()).unwrap();
+    assert_eq!(field.pixel(0,1)[3],0);
+    assert!(field.pixel(129,1)[3].abs_diff(32768)<=1);
+    assert_eq!(field.pixel(258,1)[3],65535);
+    g.path[0].points[0].bend=f64::NAN;assert!(g.validate().is_err());
+    g.path[0].points=vec![MotionNode::default();MAX_NODES+1];assert!(g.validate().is_err());
+    g.path.clear();g.field=vec![Pin::default();MAX_PINS+1];assert!(g.validate().is_err())
+}
+#[test]
+fn lens_luma_is_alpha_weighted_at_word_precision(){
+    let mut d=doc();
+    d.active_mut().pixels.row_mut(127,1,259)[0]=[65535,65535,65535,157];
+    d.active_mut().pixels.row_mut(128,1,259)[0]=[65535,65535,65535,0];
+    let depth=Mask::Luma(d.active_layer().pixels.clone());
+    assert_eq!(depth.value(127,1),157);
+    assert_eq!(depth.value(128,1),0);
+    assert_eq!(depth.tiles().pixel(127,1)[3],157)
+}

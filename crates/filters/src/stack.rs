@@ -12,22 +12,36 @@ const LIMIT:usize=8<<20;
 #[derive(Clone)]
 pub enum Mask {
     Coverage(Selection),
+    Luma(Tiles),
     Plane(Tiles,u16),
 }
 impl Mask {
     pub fn base(&self)->u16 {
-        match self{ Self::Coverage(s)=>s.base(),Self::Plane(_,base)=>*base }
+        match self{ Self::Coverage(s)=>s.base(),Self::Luma(_)=>0,Self::Plane(_,base)=>*base }
     }
     pub fn pages(&self)->usize {
-        match self{Self::Coverage(s)=>s.bytes()/(mousedraw_canvas::PIXELS*2),Self::Plane(t,_)=>t.len()}
+        match self{Self::Coverage(s)=>s.bytes()/(mousedraw_canvas::PIXELS*2),Self::Luma(t)|Self::Plane(t,_)=>t.len()}
     }
     pub fn value(&self,x:u32,y:u32)->u16 {
-        match self{ Self::Coverage(s)=>s.value(x,y),
+        match self{ Self::Coverage(s)=>s.value(x,y),Self::Luma(t)=>Self::luma(t.pixel(x,y)),
             Self::Plane(t,base)=>t.tile(tiles::coord(x,y)).map_or(*base,|p|p.pixels()[tiles::offset(x,y)][3]) }
+    }
+    pub(crate) fn luma(p:[u16;4])->u16{
+        let linear=2126.*p[0] as f64+7152.*p[1] as f64+722.*p[2] as f64;
+        mousedraw_tone::word(linear*p[3] as f64/(65535.*10000.))
     }
     pub fn tiles(&self)->Tiles {
         match self{
             Self::Plane(t,_)=>t.clone(),
+            Self::Luma(t)=>{
+                let mut result=Tiles::default();
+                for (k,page) in t.iter(){
+                    let values=page.pixels().iter().map(|&p|[0,0,0,Self::luma(p)]).collect();
+                    let tile=Tile::from_pixels(values).expect("luma page size");
+                    result.set(k,Some(Arc::new(tile)))
+                }
+                result
+            }
             Self::Coverage(s)=>{
                 let mut t=Tiles::default();
                 for (key,vals) in s.iter(){
@@ -42,6 +56,7 @@ impl Mask {
         match self {
             Self::Coverage(s) if s.size()==size=>Ok(s.clone()),
             Self::Coverage(_)=>Err(INVALID.into()),
+            Self::Luma(_)=>Self::Plane(self.tiles(),0).selection(size),
             Self::Plane(t,base)=>{
                 let mut s=Selection::new(size,*base);
                 for (key,page) in t.iter(){
@@ -53,13 +68,13 @@ impl Mask {
     }
 }
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
-pub enum Op{ Filter(Recipe), Automatic(mousedraw_tone::Automatic), Tone(Arc<mousedraw_tone::Adjustment>) }
+pub enum Op{ Gallery(Arc<crate::Gallery>), Filter(Recipe), Automatic(mousedraw_tone::Automatic), Tone(Arc<mousedraw_tone::Adjustment>) }
 impl Op{
     pub fn name(&self)->&'static str{
-        match self{Self::Tone(a)=>a.name(), Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
+        match self{Self::Gallery(g)=>g.name(),Self::Tone(a)=>a.name(), Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
     }
     pub fn validate(&self)->Result<(),String>{
-        match self{Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(()),Self::Tone(a)=>a.validate()}
+        match self{Self::Gallery(g)=>g.validate(),Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(()),Self::Tone(a)=>a.validate()}
     }
 }
 #[derive(Clone)]
@@ -147,13 +162,24 @@ fn old_stack(d:&Document,l:&Layer)->Result<Stack,String>{
     if !(1..=STEPS).contains(&list.len()){return Err(INVALID.into())}
     let mut steps=vec![];
     for f in list{
-        let def=from_key(f["id"].as_str().ok_or(INVALID)?).ok_or(UNKNOWN)?;
-        let mut r=def.defaults(color(&f["fg"],[0;3]),color(&f["bg"],[255;3]));
-        let values=f["values"].as_array().ok_or(INVALID)?;
-        for ((x,p),v) in r.values.iter_mut().zip(def.params).zip(values){
-            *x=v.as_f64().ok_or(INVALID)?.clamp(p.low,p.high)
-        }
-        let mut step=Step::new(Op::Filter(r),None);
+        let key=f["id"].as_str().ok_or(INVALID)?;
+        let op=if matches!(key,"blurGallery"|"lensBlur"){
+            let v=&f["gallery"];
+            if v["version"]!=1||!v["mode"].is_string(){return Err(UNKNOWN.into())}
+            let g:crate::Gallery=serde_json::from_value(v.clone()).map_err(|_|UNKNOWN)?;
+            if (g.mode==crate::Mode::Lens)!=(key=="lensBlur"){return Err(INVALID.into())}
+            g.validate()?;
+            Op::Gallery(Arc::new(g))
+        }else{
+            let def=from_key(key).ok_or(UNKNOWN)?;
+            let mut r=def.defaults(color(&f["fg"],[0;3]),color(&f["bg"],[255;3]));
+            let values=f["values"].as_array().ok_or(INVALID)?;
+            for ((x,p),v) in r.values.iter_mut().zip(def.params).zip(values){
+                *x=v.as_f64().ok_or(INVALID)?.clamp(p.low,p.high)
+            }
+            Op::Filter(r)
+        };
+        let mut step=Step::new(op,None);
         step.opacity=mousedraw_tone::word(f["opacity"].as_f64().unwrap_or(1.)*65535.);
         step.enabled=f["enabled"]!=false;
         step.mask_enabled=f["maskEnabled"]!=false;

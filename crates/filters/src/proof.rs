@@ -123,6 +123,7 @@ fn shrink_mask(m:&Mask,from:Coord,to:Coord,ctx:&Context)->Result<Mask,String>{
     };
     match m {
         Mask::Coverage(s)=>for (k,v) in s.iter(){page(k,&|i|v[i])?},
+        Mask::Luma(t)=>for (k,v) in t.iter(){page(k,&|i|Mask::luma(v.pixels()[i]))?},
         Mask::Plane(t,_)=>for (k,v) in t.iter(){page(k,&|i|v.pixels()[i][3])?}
     }
     let area=from[0] as f64*from[1] as f64;
@@ -151,6 +152,7 @@ fn same_mask(a:&Option<Mask>,b:&Option<Mask>)->bool{
     match (a,b){
         (None,None)=>true,
         (Some(Mask::Coverage(s)),Some(Mask::Coverage(t)))=>s.same(t),
+        (Some(Mask::Luma(x)),Some(Mask::Luma(y)))=>x.same(y),
         (Some(Mask::Plane(x,u)),Some(Mask::Plane(y,v)))=>u==v&&x.same(y),
         _=>false
     }
@@ -177,6 +179,19 @@ impl Preview{
     /// The workbench discards this session on a tab or revision change.
     pub fn accepts(&self,j:&Job)->bool{
         self.layer==j.layer&&self.mask==j.target_mask&&self.visible==j.visible&&self.source.same(&j.source)
+    }
+    pub fn gallery_overlay(&self,step:&Step,depth:bool,ctx:&Context)->Result<Proof,String>{
+        let mut reduced=step.clone();
+        reduced.depth=step.depth.as_ref().map(|m|shrink_mask(m,self.extent,self.target,ctx)).transpose()?;
+        let map=crate::gallery_map(&reduced,self.target,depth,ctx)?;
+        let mut after=Vec::with_capacity((self.target[0]*self.target[1]) as usize);
+        for y in 0..self.target[1]{
+            for x in 0..self.target[0]{
+                let v=((map.pixel(x,y)[3] as u32+128)/257) as u8;
+                after.push([v,v,v,255])
+            }
+        }
+        Ok(Proof{size:self.target,before:display(self.target,&self.original),after})
     }
     pub fn render(&mut self,j:&Job,edited:usize,ctx:&Context)->Result<Proof,String>{
         ctx.checkpoint()?;

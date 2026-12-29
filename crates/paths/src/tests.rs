@@ -130,10 +130,99 @@ fn mask_rebuild_and_transform_leave_unlinked_pixel_data_alone(){
         assert!(transform(&mut d,None,|_|[f64::NAN,1.]).is_err());
         assert_eq!(&d.active_layer().metadata[ROW],&original);
         rebuild_masks(&mut d,w.ctx,w.budget).unwrap();
-        assert_eq!(vector_mask::weight(&d,d.active_layer(),18,4),FULL);
-        assert_eq!(vector_mask::weight(&d,d.active_layer(),9,4),32767);
+        let (plane,base)=vector_mask::get(&d,id).unwrap();
+        assert_eq!(base,32767);
+        assert_eq!(plane.pixel(18,4)[3],FULL);
+        assert_eq!(plane.pixel(9,4)[3],32767);
+        assert_eq!(vector_mask::weight(&d,d.active_layer(),18,4),23647);
+        assert_eq!(vector_mask::weight(&d,d.active_layer(),9,4),mul(23647,32767));
         assert_eq!(d.active_layer().mask_default,23647);
         set_mask(&mut d,id,None,w).unwrap();
         assert!(vector_mask::get(&d,id).is_none());assert!(layer_mask(d.active_layer()).unwrap().is_none());
     });
+}
+
+#[test]
+fn unknown_records_and_hidden_handle_data_survive_transform(){
+    let mut d=Document::new(16,24,Depth::Sixteen).unwrap();
+    transform(&mut d,None,|p|p).unwrap();
+    assert!(d.metadata.is_empty());
+    let raw=r#"{"extra":{"future":7,"workPath":{"unknown":true}}}"#;
+    d.metadata.insert(ROOT.into(),raw.into());
+    transform(&mut d,None,|[x,y]|[x+5.,y]).unwrap();
+    assert_eq!(&*d.metadata[ROOT],raw);
+    let c=rect("line",p(1.,0.),p(7.,2.));
+    let mut fields=json!({"vector":Paths::single(c),"secretExtension":[1,2,3]});
+    fields["vector"]["items"][0]["nodes"][0]["enter"]["future"]=json!("extension");
+    d.active_mut().metadata.insert(ROW.into(),fields.to_string().into());
+    transform(&mut d,None,|[x,y]|[x+7.,y]).unwrap();
+    let v:Value=serde_json::from_str(&d.active_layer().metadata[ROW]).unwrap();
+    assert_eq!(v["secretExtension"],json!([1,2,3]));
+    assert_eq!(v["vector"]["items"][0]["nodes"][0]["enter"]["future"],"extension");
+    assert_eq!(v["vector"]["items"][0]["nodes"][0]["x"],8.);
+}
+
+#[test]
+fn clipping_makes_real_editable_contours_and_holes(){
+    run(|w|{
+        let a=Paths::single(rect("plate",p(2.,2.),p(12.,9.)));
+        let b=Paths::single(rect("hole",p(4.,4.),p(6.,7.)));
+        let result=merge(&[a,b],Op::Subtract,0.05,w).unwrap();
+        assert_eq!(result.items.len(),2);
+        assert!(result.items.iter().all(|c|c.closed&&c.shape.is_none()));
+        let s=coverage(&result,[16,11],true,w).unwrap();
+        assert_eq!(s.value(5,6),0);assert_eq!(s.value(9,6),FULL);
+    });
+}
+
+#[test]
+fn csh_and_svg_roundtrip_local_graphics(){
+    use presets::*;
+    let rows=builtins();
+    assert!(rows.len()>=10);
+    let csh=export(&rows,Format::Csh).unwrap();
+    let back=import("export.csh",&csh).unwrap();
+    assert_eq!(rows.len(),back.len());
+    for (a,b) in rows.iter().zip(&back){
+        assert_eq!(a.name,b.name);
+        assert_eq!(a.vector.items[0].nodes.len(),b.vector.items[0].nodes.len());
+        for (x,y) in a.vector.items[0].nodes.iter().zip(&b.vector.items[0].nodes){
+            assert!((x.exit-y.exit).norm()<1e-4);
+        }
+    }
+    let file=export(&rows[0..1],Format::Svg).unwrap();
+    let loaded=import("shape.svg",&file).unwrap();
+    assert_eq!(loaded[0].vector.items[0].nodes.len(),rows[0].vector.items[0].nodes.len());
+    let mut damaged=csh.clone();damaged[12..16].fill(255);
+    assert!(import("bad.csh",&damaged).is_err());
+    assert!(import("bad.csh",&csh[..csh.len()-9]).is_err());
+    assert!(import("bad.csh",&[0;2]).is_err());
+}
+#[test]
+fn svg_mixed_commands_inherited_transform_and_rejected_references(){
+    let shape=br##"<svg><g transform="translate(4 3) scale(2)" fill="#133357"><path d="M1 0 q2 2 3 0 h6 v5 h-9Z"/></g></svg>"##;
+    let p=presets::import("shape.svg",shape).unwrap();
+    let c=&p[0].vector.items[0];
+    assert_eq!(c.fill,"#133357");
+    assert!((p[0].width-18.).abs()<0.001);
+    assert_ne!(c.nodes[0].exit,c.nodes[0].at);
+    for item in [r#"<svg><image href="https://invalid.example/image.png"/></svg>"#,
+        r#"<svg><g onclick="bad()"><rect width="3" height="2"/></g></svg>"#,
+        r#"<svg><script>ignored</script></svg>"#,r#"<svg><path d="M 1 2L 3"/></svg>"#,
+        r#"<!DOCTYPE svg [<!ENTITY x "x">]><svg><rect width="10" height="10"/></svg>"#]{
+        assert!(presets::import("bad.svg",item.as_bytes()).is_err());
+    }
+}
+#[test]
+fn custom_library_removes_embedded_opaque_materials_and_rekeys_collisions(){
+    use presets::*;
+    let mut p=builtins().pop().unwrap();
+    p.vector.rest.insert("tips".into(),json!("test-only-attachment"));
+    p.vector.items[0].rest.insert("trace".into(),json!("test-only-attachment"));
+    let mut l=Library::default();
+    l.extend(vec![p.clone(),p]).unwrap();
+    assert_ne!(l.rows[0].id,l.rows[1].id);
+    let blob=l.encode().unwrap();
+    assert!(!std::str::from_utf8(&blob).unwrap().contains("test-only-attachment"));
+    assert_eq!(Library::decode(&blob).unwrap().rows.len(),2);
 }

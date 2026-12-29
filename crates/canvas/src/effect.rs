@@ -24,6 +24,7 @@ struct Memo{
     has_stack:bool,
     adjustment:bool,
     text:bool,
+    vector:bool,
     program:Option<Arc<Program>>,
 }
 thread_local!{
@@ -34,11 +35,12 @@ fn valid_legacy_text(t:&serde_json::Value)->bool{
         .iter().all(|&k|t[k].as_f64().is_some_and(f64::is_finite))
 }
 fn parse(data:&Arc<str>,old:bool)->Memo{
-    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,text:false,program:None};
+    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,text:false,vector:false,program:None};
     if data.len()>8<<20{
         result.has_stack=old&&data.contains("filterBase");
         result.adjustment=!old||data.contains("adjustment");
         if old{
+            result.vector=data.contains("\"vector\"");
             #[derive(serde::Deserialize)]
             struct TextRow{text:serde_json::Value}
             result.text=serde_json::from_str::<TextRow>(data).is_ok_and(|r|valid_legacy_text(&r.text));
@@ -51,6 +53,7 @@ fn parse(data:&Arc<str>,old:bool)->Memo{
             return result
         };
         result.text=valid_legacy_text(&v["text"]);
+        result.vector=v["vector"]["items"].is_array();
         result.has_stack=!v["filterBase"].is_null();
         result.adjustment=!v["adjustment"].is_null();
         if !result.adjustment{return result}
@@ -113,8 +116,11 @@ pub fn editing(l:&Layer)->bool {
 pub fn text(l:&Layer)->bool{
     l.metadata.contains_key(TEXT)||l.metadata.get(OLD_ROW).is_some_and(|v|cached(v,true).text)
 }
+pub fn vector(l:&Layer)->bool {
+    l.metadata.get(OLD_ROW).is_some_and(|v|cached(v,true).vector)
+}
 pub fn protected(l:&Layer)->bool {
-    text(l)||adjustment(l)||(has_stack(l)&&!editing(l))
+    vector(l)||text(l)||adjustment(l)||(has_stack(l)&&!editing(l))
 }
 
 pub fn duplicate(d:&mut Document,old:LayerId,new:LayerId)->Result<(),String>{
@@ -142,6 +148,14 @@ pub fn prune(d:&mut Document){
 mod tests {
     use super::*;
     use crate::{Depth,Tiles};
+    #[test]
+    fn paths_and_vector_masks_keep_separate_edit_permissions(){
+        let mut l=Layer::empty(1,"对象");
+        l.metadata.insert(OLD_ROW.into(),r#"{"vectorMask":{"items":[]}}"#.into());
+        assert!(!protected(&l));
+        l.metadata.insert(OLD_ROW.into(),r#"{"vector":{"items":[]}}"#.into());
+        assert!(protected(&l)&&vector(&l));
+    }
     #[test]
     fn only_valid_legacy_type_layers_block_direct_paint(){
         let mut d=Document::new(32,32,Depth::Sixteen).unwrap();

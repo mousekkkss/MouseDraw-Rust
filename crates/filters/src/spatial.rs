@@ -14,6 +14,9 @@ mod edge;
 mod threshold;
 mod restore;
 mod guide;
+mod gallery;
+mod field;
+pub(crate) use gallery::budget as gallery_budget;
 mod color;
 mod atmosphere;
 use crate::{Recipe,Step,render::{mix,valid,put}};
@@ -174,5 +177,22 @@ fn combine(src:Input<'_>,result:Tiles,step:&Step,depth:Depth,ctx:&Context)->Resu
         if alpha==0{return p}
         let c=mix(p,result.pixel(x,y),alpha,step.blend,x,y,src.size[0]);
         if depth==Depth::Eight{rgba16(rgba8(c))}else{c}
+    })
+}
+pub(crate) fn run_gallery(image:&Tiles,size:Coord,g:&crate::Gallery,depth:Depth,step:&Step,draft:bool,ctx:&Context)->Result<Tiles,String>{
+    let input=Input{tex:image,size};
+    let result=gallery::apply(input,g,step,draft,ctx)?;
+    combine(input,result,step,depth,ctx)
+}
+pub fn gallery_map(step:&Step,size:Coord,depth:bool,ctx:&Context)->Result<Tiles,String>{
+    let crate::Op::Gallery(g)=&step.op else{return Err("当前步骤不是模糊画廊".into())};
+    g.validate()?;
+    if !size.into_iter().all(|n|(1..=65536).contains(&n)){return Err("画廊尺寸无效".into())}
+    let model=field::Field::new(g,size,step.depth.as_ref(),ctx)?;
+    let empty=Tiles::default();
+    Input{tex:&empty,size}.map(Domain::Full,ctx,|x,y,_|{
+        let value=if depth{model.measure(x,y)}else{model.at(x,y).amount};
+        let v=word(value*MAX);
+        if v==0{CLEAR}else{[65535,65535,65535,v]}
     })
 }

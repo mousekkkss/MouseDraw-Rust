@@ -175,6 +175,31 @@ fn map_paths(v:&mut Paths,map:&impl Fn([f64;2])->[f64;2])->Result<()>{
     }
     v.validate()
 }
+fn patch_vector(value:&mut Value,map:&impl Fn([f64;2])->[f64;2])->Result<bool>{
+    if value.get("items").and_then(Value::as_array).is_none_or(Vec::is_empty){return Ok(false);}
+    let Some(mut vector)=paths(value)? else{return Ok(false);};
+    map_paths(&mut vector,map)?;
+    for (raw,c) in value["items"].as_array_mut().ok_or(INVALID)?.iter_mut().zip(&vector.items){
+        // Preserve unknown keys, including extensions on individual handles.
+        for (old,n) in raw["nodes"].as_array_mut().ok_or(INVALID)?.iter_mut().zip(&c.nodes){
+            old["x"]=json!(n.at.x);old["y"]=json!(n.at.y);
+            for (name,p) in [("enter",n.enter),("exit",n.exit)]{
+                old[name]["x"]=json!(p.x);old[name]["y"]=json!(p.y);
+            }
+        }
+        raw["width"]=json!(c.width);
+        if let Some(g)=&c.shape{raw["shape"]["matrix"]=encode(&g.matrix)?;}
+        else if raw["shape"].is_object(){raw.as_object_mut().ok_or(INVALID)?.remove("shape");}
+        if let Some(style)=raw.get_mut("style").filter(|s|s.is_object()){
+            if style.get("scale").is_some(){style["scale"]=json!(c.style.scale);}
+            if style.get("angle").is_some()||c.style.ink!=Fill::Solid{style["angle"]=json!(c.style.angle);}
+            if let Some(a)=&c.style.arrow&&a.unit==Unit::Pixel{
+                style["arrow"]["width"]=json!(a.width);style["arrow"]["length"]=json!(a.length);
+            }
+        }
+    }
+    Ok(true)
+}
 /// The editor transforms the raster planes. This transaction updates the
 /// editable metadata without touching pixel caches or unlinked layer masks.
 pub fn transform(d:&mut Document,ids:Option<&[u64]>,map:impl Fn([f64;2])->[f64;2])->Result<()>{
@@ -183,14 +208,14 @@ pub fn transform(d:&mut Document,ids:Option<&[u64]>,map:impl Fn([f64;2])->[f64;2
     if ids.is_none()&&d.metadata.contains_key(ROOT){
         let mut root=unpack(d.metadata.get(ROOT))?;
         let mut changed=false;
-        if let Some(mut p)=paths(&root["extra"]["workPath"])?{
-            map_paths(&mut p,&map)?;root["extra"]["workPath"]=encode(&p)?;changed=true;
-        }
-        if !root["extra"]["paths"].is_null(){
-            let mut b:Book=decode(&root["extra"]["paths"])?;
-            b.validate()?;
-            for row in &mut b.items{map_paths(&mut row.vector,&map)?;}
-            root["extra"]["paths"]=encode(&b)?;changed=true;
+        if let Some(extra)=root.get_mut("extra").and_then(Value::as_object_mut){
+            if let Some(work)=extra.get_mut("workPath"){changed|=patch_vector(work,&map)?;}
+            if let Some(rows)=extra.get_mut("paths").and_then(|v|v.get_mut("items")).and_then(Value::as_array_mut){
+                if rows.len()>MAX_PATHS{return Err(RANGE.into());}
+                for row in rows{
+                    if let Some(v)=row.get_mut("vector"){changed|=patch_vector(v,&map)?;}
+                }
+            }
         }
         if changed{root_patch=Some(pack(&root)?);}
     }
@@ -200,9 +225,7 @@ pub fn transform(d:&mut Document,ids:Option<&[u64]>,map:impl Fn([f64;2])->[f64;2
         let mut changed=false;
         for key in ["vector","vectorMask"]{
             if key=="vectorMask"&&ids.is_some()&&row["vectorMaskLinked"]==false{continue;}
-            if let Some(mut v)=paths(&row[key])?{
-                map_paths(&mut v,&map)?;row[key]=encode(&v)?;changed=true;
-            }
+            if let Some(v)=row.get_mut(key){changed|=patch_vector(v,&map)?;}
         }
         if changed{patches.push((i,pack(&row)?));}
     }

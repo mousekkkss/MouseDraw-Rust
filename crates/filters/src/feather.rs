@@ -29,7 +29,7 @@ pub fn feather(m:&Mask,size:Coord,r:u32,budget:usize,ctx:&Context)->Result<Mask,
             for i in x.saturating_sub(delta)..=(x+delta).min((size[0]-1)/EDGE){pages.insert([i,j]);}
         }
     };
-    match m{Mask::Plane(t,_)=>for (k,_) in t.iter(){push(k)},Mask::Coverage(s)=>for (k,_) in s.iter(){push(k)}}
+    match m{Mask::Luma(t)|Mask::Plane(t,_)=>for (k,_) in t.iter(){push(k)},Mask::Coverage(s)=>for (k,_) in s.iter(){push(k)}}
     let halo=3*r as usize;
     let n=SIDE+2*halo;
     let mut a=vec![0.;n*n];let mut b=a.clone();
