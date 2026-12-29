@@ -25,6 +25,7 @@ pub struct Desk {
     pub interchange:crate::interchange::Interchange,
     pub typography:crate::typography::Typography,
     pub geometry:crate::geometry::Geometry,
+    pub paths:crate::paths::Paths,
     pub edits:crate::edits::Edits,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
@@ -109,6 +110,7 @@ impl Desk {
             interchange:Default::default(),
             typography:Default::default(),
             geometry:Default::default(),
+            paths:Default::default(),
             edits:Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
@@ -193,7 +195,7 @@ impl Desk {
         &mut self.brushes[slot(self.tool)]
     }
     pub fn select_tool(&mut self, t: Tool) {
-        if !self.geometry_finish(){return;}
+        if !self.geometry_finish()||!self.paths_finish(){return;}
         if self.input.contact.is_none() {
             self.selection_tool_reset();
             self.tool = t;
@@ -202,6 +204,7 @@ impl Desk {
     }
     pub fn interrupt(&mut self) {
         self.geometry_interrupt();
+        self.paths_interrupt();
         self.selection_interrupt();
         self.cancel_layer_drag();
         self.cancel_split_gesture();
@@ -225,7 +228,7 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.filter_file(&event){return;}
+        if self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
@@ -322,7 +325,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
-                if self.geometry_cancel(){return;}
+                if self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
@@ -433,6 +436,7 @@ impl Desk {
         self.tick_typography();
         self.tick_edits();
         self.tick_geometry();
+        self.tick_paths();
         self.tick_projects();
         self.tick_tabs();
         self.tick_colors();

@@ -23,6 +23,7 @@ mod resources;
 mod selection;
 mod typography;
 mod geometry;
+mod paths;
 mod shell;
 mod shortcuts;
 #[cfg(test)]

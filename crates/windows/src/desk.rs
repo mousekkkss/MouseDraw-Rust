@@ -456,6 +456,7 @@ impl Desk {
                                 "psd",
                                 "psb",
                                 "cube",
+                                "icc","icm",
                                 "ttf","otf","ttc","otc","woff","woff2","mdtype","csh","mdshape",
                                 "mdmaterial",
                                 "mdmaterials",
@@ -480,6 +481,7 @@ impl Desk {
                             &["psd", "psb", "ora"],
                         )
                         .add_filter("颜色查找表", &["cube"])
+                        .add_filter("ICC 颜色配置文件", &["icc","icm"])
                         .add_filter("字体", &["ttf","otf","ttc","otc","woff","woff2"])
                         .add_filter("文字样式", &["mdtype","json"])
                         .add_filter("形状", &["csh","svg","mdshape","json"])

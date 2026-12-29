@@ -9,6 +9,7 @@ pub const STACK:&str = "mousedraw.fx.stack.v1";
 pub const SOURCE_EDIT:&str = "mousedraw.fx.source-edit.v1";
 pub const ADJUSTMENT:&str = "mousedraw.adjustment.v1";
 pub const TEXT:&str="mousedraw.text.v1";
+pub const SMART:&str="mousedraw.smart";
 pub const OLD_ROW:&str="mds1.row";
 const PREFIX:&str="mousedraw.fx.v1.";
 
@@ -25,6 +26,7 @@ struct Memo{
     adjustment:bool,
     text:bool,
     vector:bool,
+    smart:bool,
     program:Option<Arc<Program>>,
 }
 thread_local!{
@@ -35,12 +37,13 @@ fn valid_legacy_text(t:&serde_json::Value)->bool{
         .iter().all(|&k|t[k].as_f64().is_some_and(f64::is_finite))
 }
 fn parse(data:&Arc<str>,old:bool)->Memo{
-    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,text:false,vector:false,program:None};
+    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,text:false,vector:false,smart:false,program:None};
     if data.len()>8<<20{
         result.has_stack=old&&data.contains("filterBase");
         result.adjustment=!old||data.contains("adjustment");
         if old{
             result.vector=data.contains("\"vector\"");
+            result.smart=data.contains("\"smart\"");
             #[derive(serde::Deserialize)]
             struct TextRow{text:serde_json::Value}
             result.text=serde_json::from_str::<TextRow>(data).is_ok_and(|r|valid_legacy_text(&r.text));
@@ -54,6 +57,7 @@ fn parse(data:&Arc<str>,old:bool)->Memo{
         };
         result.text=valid_legacy_text(&v["text"]);
         result.vector=v["vector"]["items"].is_array();
+        result.smart=v["smart"].is_object()||v["smart"].as_bool()==Some(true);
         result.has_stack=!v["filterBase"].is_null();
         result.adjustment=!v["adjustment"].is_null();
         if !result.adjustment{return result}
@@ -119,8 +123,11 @@ pub fn text(l:&Layer)->bool{
 pub fn vector(l:&Layer)->bool {
     l.metadata.get(OLD_ROW).is_some_and(|v|cached(v,true).vector)
 }
+pub fn smart(l:&Layer)->bool{
+    l.metadata.contains_key(SMART)||l.metadata.get(OLD_ROW).is_some_and(|v|cached(v,true).smart)
+}
 pub fn protected(l:&Layer)->bool {
-    vector(l)||text(l)||adjustment(l)||(has_stack(l)&&!editing(l))
+    vector(l)||smart(l)||text(l)||adjustment(l)||(has_stack(l)&&!editing(l))
 }
 
 pub fn duplicate(d:&mut Document,old:LayerId,new:LayerId)->Result<(),String>{

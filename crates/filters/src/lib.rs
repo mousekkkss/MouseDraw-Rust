@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 mod catalog;
 mod gallery;
+mod develop;
+pub use develop::*;
 pub use gallery::*;
 pub use spatial::{gallery_map,Matting,MatteMode};
 mod feather;
@@ -94,6 +96,7 @@ impl Job{
         let mut spatial=false;
         let mut scratch=0;
         for step in self.steps.iter().filter(|s|s.active()){
+            if let Op::Develop(_)=&step.op{spatial=true;scratch=scratch.max(4<<20)}
             if let Op::Matting(m)=&step.op{
                 spatial=true;
                 if m.mode==MatteMode::Defringe{scratch=scratch.max(7<<20)}

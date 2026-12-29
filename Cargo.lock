@@ -1682,6 +1682,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "half",
  "mousedraw-canvas",
  "naga",
  "pollster",
@@ -1798,12 +1799,15 @@ dependencies = [
  "mousedraw-canvas",
  "mousedraw-legacy",
  "mousedraw-mds",
+ "mousedraw-paths",
  "mousedraw-psd",
+ "mousedraw-typography",
  "mousedraw-workset",
  "png 0.18.1",
  "resvg",
  "roxmltree",
  "serde_json",
+ "sha2 0.10.9",
  "zip",
 ]
 
@@ -1913,6 +1917,8 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "flate2",
  "mousedraw-canvas",
+ "mousedraw-paths",
+ "mousedraw-typography",
  "mousedraw-workset",
  "serde_json",
  "sha2 0.10.9",

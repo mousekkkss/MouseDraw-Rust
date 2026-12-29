@@ -443,7 +443,10 @@ impl Desk {
             }
         }
         self.materials_ui(ctx);
-        if !self.geometry.active(){self.selection_ui(ctx);}
+        if !self.geometry.active()&&!self.geometry.modal(){
+            if !self.paths.modal(){self.selection_ui(ctx);}
+            self.paths_ui(ctx);
+        }
         self.geometry_ui(ctx);
         self.brush_windows(ctx);
         self.timing_panel(ctx);

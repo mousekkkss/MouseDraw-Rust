@@ -223,6 +223,7 @@ impl Desk {
     }
     pub fn step_history(&mut self, redo: bool) {
         if self.geometry_history(redo){return;}
+        if self.paths_history(redo){return;}
         if self.selection_history(redo){return;}
         self.finish_ink();
         if self.shared_history(redo) {

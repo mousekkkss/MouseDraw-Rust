@@ -425,3 +425,74 @@ fn solid_canvas_does_not_gain_an_artificial_exterior_fringe(){
         assert_eq!(d.layers.len(),1)
     }
 }
+#[test]
+fn development_keeps_linear_low_bits_and_persists_editable_masks(){
+    let mut d=doc();
+    for x in 127..=128{d.active_mut().pixels.row_mut(x,1,259)[0]=[1,37,301,37513]}
+    let original=d.active_layer().pixels.clone();
+    let raw=Job::single(&d,Op::Develop(Develop::default().into()),Output::Replace,false).unwrap();
+    execute(&mut d,&raw);
+    assert!(d.active_layer().pixels.same(&original));
+    let mut v=Develop::default();
+    let mut mask=LocalMask::new(0,LocalShape::Linear);
+    mask.light.exposure=1.;
+    mask.parts[0].x=128.5/259.;mask.parts[0].u=129.5/259.;
+    mask.parts[0].y=0.5;mask.parts[0].v=0.5;
+    v.masks.push(mask);
+    let j=Job::single(&d,Op::Develop(v.into()),Output::Stack,false).unwrap();
+    let ctx=Context::standalone();
+    let mut preview=Preview::build(&d,&j,512,BUDGET,&ctx).unwrap();
+    let overlay=preview.render_mask(&j,0,Some(0),&ctx).unwrap();
+    let rendered=preview.render(&j,0,&ctx).unwrap();
+    assert_ne!(overlay.after,rendered.after);
+    execute(&mut d,&j);
+    for x in 127..=128{assert_eq!(d.active_layer().pixels.pixel(x,1),[2,74,602,37513])}
+    assert_eq!(d.active_layer().pixels.pixel(129,1),original.pixel(129,1));
+    let reload=Stack::read(&d,d.active).unwrap().unwrap();
+    assert_eq!(reload.steps[0].op,j.steps[0].op);
+    assert!(reload.base.same(&original))
+}
+#[test]
+fn painted_development_mask_flow_is_independent_of_event_rate(){
+    let paint=|multiple:bool|{
+        let mut d=Document::new(11,11,Depth::Sixteen).unwrap();
+        d.active_mut().pixels.row_mut(0,5,11).fill([321,107,15,34009]);
+        let mut v=Develop::default();
+        let mut mask=LocalMask::new(0,LocalShape::Brush);
+        let mid=[0.5,0.5,1.];
+        let points=if multiple{vec![mid;64]}else{vec![mid]};
+        mask.parts[0].strokes.push(LocalStroke{points:points.into(),flow:0.5,radius:0.2,..Default::default()});
+        mask.light.exposure=1.;v.masks.push(mask);
+        let j=Job::single(&d,Op::Develop(v.into()),Output::Replace,false).unwrap();
+        execute(&mut d,&j);
+        let p=d.active_layer().pixels.pixel(5,5);
+        assert_eq!(p[3],34009);
+        assert!(p[0].abs_diff(482)<=1);
+        assert_eq!(d.active_layer().pixels.pixel(0,5),[321,107,15,34009]);
+        p
+    };
+    assert_eq!(paint(false),paint(true))
+}
+#[test]
+fn detail_filters_are_alpha_weighted_across_tile_boundaries(){
+    let mut d=doc();
+    let original=[37,301,13377,33421];
+    for x in [127,128,129]{d.active_mut().pixels.row_mut(x,1,259)[0]=original}
+    d.active_mut().pixels.row_mut(126,1,259)[0]=[65535,2,3,0];
+    let mut v=Develop{sharpen:135.,noise:50.,chroma:25.,..Develop::default()};
+    v.light.clarity=98.;v.light.texture=30.;
+    let j=Job::single(&d,Op::Develop(v.into()),Output::Replace,false).unwrap();
+    execute(&mut d,&j);
+    assert_eq!(d.active_layer().pixels.pixel(126,1),[65535,2,3,0]);
+    for x in [127,128,129]{assert_eq!(d.active_layer().pixels.pixel(x,1),original)}
+}
+#[test]
+fn invalid_development_strokes_and_curves_are_rejected_before_render(){
+    let mut d=Develop::default();
+    d.curve.insert(1,[0.,0.2]);assert!(d.validate().is_err());
+    d.curve[1]=[0.3,0.1];assert!(d.validate().is_ok());
+    assert!(d.curve_samples(257).windows(2).all(|w|w[1]>=w[0]));
+    d.masks.push(LocalMask::new(0,LocalShape::Brush));
+    d.masks[0].parts[0].strokes.push(LocalStroke{points:vec![[0.1,0.1,f64::NAN]].into(),..Default::default()});
+    assert!(d.validate().is_err())
+}

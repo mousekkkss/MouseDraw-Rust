@@ -269,7 +269,7 @@ pub(super) fn open<R:Read+Seek>(input:R,budget:usize,mode:Mode,ctx:&Context)->Re
         let n=source.seek(SeekFrom::End(0)).map_err(err)?;
         if n<=128<<20&&n*2<reader.free as u64{
             source.rewind().map_err(err)?;
-            let original=read_all(source,n as usize,ctx)?;
+            let original=read_all(&mut source,n as usize,ctx)?;
             reader.doc.assets.insert(ORIGINAL_KEY.into(),original.into());
             note(&mut reader.warnings,"已在工程附件中保留原始 OpenRaster 文件");
         }

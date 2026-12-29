@@ -49,6 +49,7 @@ impl Desk {
             || matches!(code,3|9|10|137|267)
             || Self::selection_supports(code)
             || Self::geometry_supports(code)
+            || Self::paths_supports(code)
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
             || matches!(code,
@@ -67,6 +68,9 @@ impl Desk {
         }
         if Self::geometry_supports(code)||code==203{return self.geometry_command(code);}
         if self.geometry.active()&&!matches!(code,26..=28|209..=217|235..=238){return false;}
+        if Self::paths_supports(code){return self.paths_command(code);}
+        if (self.paths.busy()||self.paths.editing()||self.paths.modal())&&
+            !matches!(code,26..=28|209..=217|235..=238|262|263|266) && !self.paths_finish(){return false;}
         if Self::selection_supports(code){return self.selection_command(code);}
         if matches!(code,29..=208|319..=321) && !self.selection_finish(){return false;}
         if self.supports_filter_command(code){return self.filter_command(code);}
@@ -207,6 +211,7 @@ impl Desk {
             137=>{
                 let doc=self.editor.doc();
                 if crate::typography::is_text(doc.active_layer()){self.rasterize_text(doc.active);}
+                else if mousedraw_canvas::effect::vector(doc.active_layer()){self.rasterize_path(doc.active);}
                 else{self.message="请选择可栅格化的图层".into();}
             }
             267=>{

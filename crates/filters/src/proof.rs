@@ -194,6 +194,9 @@ impl Preview{
         Ok(Proof{size:self.target,before:display(self.target,&self.original),after})
     }
     pub fn render(&mut self,j:&Job,edited:usize,ctx:&Context)->Result<Proof,String>{
+        self.render_mask(j,edited,None,ctx)
+    }
+    pub fn render_mask(&mut self,j:&Job,edited:usize,overlay:Option<usize>,ctx:&Context)->Result<Proof,String>{
         ctx.checkpoint()?;
         if !self.accepts(j)||j.steps.len()>crate::STEPS{return Err(super::CHANGED.into())}
         let prefix=edited.min(j.steps.len());
@@ -214,6 +217,10 @@ impl Preview{
         }
         if prefix==j.steps.len(){self.prefix=j.steps.clone();self.cached=image.clone();}
         ctx.checkpoint()?;
-        Ok(Proof{size:self.target,before:display(self.target,&self.original),after:display(self.target,&image)})
+        if let Some(i)=overlay&&let Some(s)=j.steps.get(edited)&&let crate::Op::Develop(d)=&s.op&&let Some(mask)=d.masks.get(i){
+            image=crate::spatial::develop_overlay(&self.cached,&image,self.target,mask,ctx)?;
+        }
+        let source=if j.steps.get(edited).is_some_and(|s|matches!(s.op,crate::Op::Develop(_))){&self.cached}else{&self.original};
+        Ok(Proof{size:self.target,before:display(self.target,source),after:display(self.target,&image)})
     }
 }

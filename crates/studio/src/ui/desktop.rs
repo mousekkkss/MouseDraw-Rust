@@ -353,6 +353,9 @@ impl Desk {
             popup(ui, "toolbar-tools", &res, |ui| self.tool_menu(ui));
             sep(ui, 22.);
             if self.geometry_options(ui,false){return;}
+            if self.input.extra.is_some_and(Self::paths_tool){
+                self.paths_options(ui);return;
+            }
             if self.selection_tool_id().is_some(){
                 self.selection_options(ui);
                 return;

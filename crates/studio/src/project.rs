@@ -330,7 +330,7 @@ impl Desk {
         } else {
             self.projects.current.io.busy()
         };
-        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() {
+        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy(){
             self.context
                 .request_repaint_after(Duration::from_millis(32));
             return;
@@ -353,6 +353,7 @@ impl Desk {
                 || self.gallery.busy()
                 || self.catalogue.busy()
                 || self.shortcuts.busy()
+                || self.paths.saving()
                 || self.dock.colors_busy())
         {
             self.context

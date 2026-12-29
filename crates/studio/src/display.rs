@@ -273,7 +273,7 @@ impl Desk {
             lut.as_ref(),
         );
         self.guides(ui);
-        if !self.geometry.active(){self.selection_overlay(ui);}
+        if !self.geometry.active(){self.selection_overlay(ui);self.paths_overlay(ui);}
         self.geometry_overlay(ui);
         self.render_peers(&painter);
         if let Some((_, at, _, _)) = self.input.resize {

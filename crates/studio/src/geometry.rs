@@ -278,7 +278,7 @@ impl Desk{
         true
     }
     pub fn geometry_command(&mut self,code:u16)->bool{
-        if code==55{return self.transform_accept()||self.selection_enter();}
+        if code==55{return self.transform_accept()||self.paths_enter()||self.selection_enter();}
         if !Self::geometry_supports(code)&&code!=203{return false;}
         if self.geometry.active(){
             if matches!(code,45|47..=51)&&let Some(s)=&mut self.geometry.session{
