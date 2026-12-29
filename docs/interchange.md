@@ -44,6 +44,18 @@ PSD 遇到复杂文字、样式、智能对象和其他编辑器独有数据时�
 
 原生字段依据 [Adobe 文件格式规范](https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/)、[psd-tools 矢量结构](https://psd-tools.readthedocs.io/en/latest/reference/psd_tools.psd.vector.html) 与 [ag-psd 文字字段](https://github.com/Agamnentzar/ag-psd/blob/master/src/text.ts)。合成双蒙版和横排文字样例另用 psd-tools 核对锚点、两通道的像素、文字、分段和字号。
 
+### 图层复合和画布外内容
+
+PSD 与 PSB 用 1065 资源保存复合列表，层内 shmd/cmls 保存可见性、位置、不透明度、填充和混合模式。位置以导出时的图层为基准。小数偏移、独立蒙版偏移及部分样式使用补充字段，其他软件可能只读取到整数偏移或部分外观。画布外的有符号坐标、完全透明的颜色值和栅格蒙版以独立行段存储，二次导出时还原到对应通道。超预算时保留可用的通道附件并提示。
+
+### 嵌入式智能对象
+
+- 使用原生 SoLd 描述各实例的四角和图层复合编号。原稿置于文档的 liFD 内嵌记录，复制的实例共用一份原稿。普通图片与 PSD、PSB 保留原始字节。MDS 2 仅将当前内容重新编码成分层 PSB，避免复制项目历史。外链对象只使用已内嵌的快照，重新打开后按独立内嵌对象处理。
+- 读取方检查头部、尺寸、投影和负载界限。链接或别名不会触发设备访问。打开嵌入的内容时还要通过对应文件解码器的格式、尺寸和摘要校验。复杂网格变形、未支持的滤镜与缺失的原稿优先保留现有图像和原始记录。为保护共用原稿，同一来源表内不能完整转换的实例不拆开重建。
+- 新增的原稿记录总计不超过 64 MiB，最多 1024 个原稿，嵌套写出上限六层。实际值还受任务内存预算限制。超出限制或无法安全表达的对象会提示仅输出可见结果，保留 MDS 正本才能继续完整编辑。
+
+字段可对照 [psd-tools 内嵌原稿结构](https://github.com/psd-tools/psd-tools/blob/main/src/psd_tools/psd/linked_layer.py) 和 [ag-psd 图层描述](https://github.com/Agamnentzar/ag-psd/blob/master/src/additionalInfo.ts)。独立验证还会读取同一原稿的两个实例，继续解析内嵌 PSB 的图层、颜色和透明度。
+
 ## 面向其他模块的接口
 
 所有读写、裁切、缩放和编码在工作池运行，传入内存预算与可取消的 Context。原件通过签名识别，安卓系统选择器无需依赖文件后缀。

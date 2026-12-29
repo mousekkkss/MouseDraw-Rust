@@ -10,6 +10,7 @@ mod vector;
 mod descriptor;
 mod comps;
 mod margins;
+mod placed;
 mod engine;
 mod type_layer;
 pub mod object;

@@ -161,7 +161,7 @@ impl Record{
                 }
             }
             k if extra::editable(k)=>{
-                if matches!(k,b"tySh"|b"PlLd"|b"SoLd"|b"lfx2"|b"lrFX"|b"GdFl"|b"curv"|b"levl"|b"brst"){
+                if matches!(k,b"tySh"|b"lfx2"|b"lrFX"|b"GdFl"|b"curv"|b"levl"|b"brst"){
                     b.preserve(extra::ADVANCED);
                 }
                 extra::keep(r,*k,&mut self.blocks,b)?;
@@ -515,7 +515,10 @@ pub(super) fn open<R:Read+Seek>(source:R,mode:Mode,budget:usize,ctx:&Context)->R
     let n=u64::from(r.u32()?);
     r.section(n,1,|r|resources(r,&mut doc,&mut info,&mut b))?;
     directory(&mut r,head,&mut doc,mode,&mut info,&mut b)?;
-    if mode==Mode::Layers&&!doc.layers.is_empty(){comps::import(&mut doc,&mut b)?;}
+    if mode==Mode::Layers&&!doc.layers.is_empty(){
+        placed::restore(&mut doc,&mut b)?;
+        comps::import(&mut doc,&mut b)?;
+    }
     else{doc.assets.remove("psd.resource.1065");}
     if doc.layers.is_empty()&&mode==Mode::Layers{b.warn("PSD 中没有独立图层，已载入兼容合成图");}
     merged(&mut r,head,&mut doc,&info,&mut b)?;

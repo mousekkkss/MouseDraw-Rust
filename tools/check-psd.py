@@ -1,5 +1,6 @@
 """Run on the generated examples only. psd-tools parses all structures independently."""
 from pathlib import Path
+from io import BytesIO
 from struct import unpack
 from psd_tools import PSDImage
 from psd_tools.constants import Resource, Tag
@@ -70,3 +71,21 @@ for extension, version in (("psd", 1), ("psb", 2)):
     assert len(runs["RunArray"]) == 2
     assert float(runs["RunArray"][0]["StyleSheet"]["StyleSheetData"]["FontSize"]) == 12.0
     print(f"Verified vector mask, user mask and text in {extension}")
+
+    placed = PSDImage.open(Path(f"synthetic-placed.{extension}"))
+    assert len(placed) == 2
+    assert all(layer.kind == "smartobject" for layer in placed), (
+        extension, [layer.kind for layer in placed]
+    )
+    first, second = [layer.smart_object for layer in placed]
+    assert first.kind == second.kind == "data"
+    assert first.unique_id == second.unique_id == "7516d94f-ec7f-48a6-a1e8-940dc537fef3"
+    assert first.filename == second.filename == "对照.psb"
+    assert first.data == second.data and first.data[:6] == b"8BPS\x00\x02"
+    child = PSDImage.open(BytesIO(first.data))
+    assert (child.width, child.height, child.depth) == (8, 5, 16)
+    assert [layer.name for layer in child] == ["原稿", "底稿"]
+    planes = child._record.image_data.get_data(child._record.header)
+    assert unpack(">40H", planes[0])[2] == 12345
+    assert unpack(">40H", planes[3])[2] == 65535
+    print(f"Verified two placed layers and their shared PSB source in {extension}")

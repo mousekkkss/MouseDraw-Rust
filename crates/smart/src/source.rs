@@ -223,7 +223,10 @@ pub fn source(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<Source>{
     let item=info(d,id)?;
     let data=d.assets.get(&item.key()).ok_or(BAD)?;
     let s=Source::from_bytes(data.clone(),&item.name,budget,ctx)?;
-    if s.digest!=item.digest||s.size()!=item.dimensions||s.levels!=item.levels{return Err(BAD.into());}
+    // Foreign Photoshop sources need not declare the depth of their children.
+    // The decoder has checked each discovered child against MAX_DEPTH above.
+    let foreign=matches!(item.format,Format::Psd|Format::Psb);
+    if s.digest!=item.digest||s.size()!=item.dimensions||(!foreign&&s.levels!=item.levels){return Err(BAD.into());}
     Ok(s)
 }
 pub fn export_bytes(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<(String,Arc<[u8]>)>{

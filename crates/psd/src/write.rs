@@ -47,6 +47,7 @@ struct Part<'a>{
     vector:Option<vector::Encoded>,
     object:Option<Vec<u8>>,
     text:Option<Vec<u8>>,
+    placed:Option<Vec<u8>>,
     settings:Option<Vec<u8>>,
     blank:u16,
     channels:Vec<Channel<'a>>,
@@ -77,7 +78,7 @@ fn order<'a>(doc:&'a Document,parent:Option<u64>,out:&mut Vec<Option<&'a Layer>>
         out.push(Some(l));
     }
 }
-fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comps::Encoded>)->Res<Vec<Part<'a>>>{
+fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comps::Encoded>,embedded:&mut placed::Export)->Res<Vec<Part<'a>>>{
     let mut layout=Vec::with_capacity(1+doc.layers.len()*2);
     if doc.paper.is_some(){layout.push(None);}
     order(doc,None,&mut layout);
@@ -89,7 +90,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
         b.ctx.checkpoint()?;
         let paper=if i==0{doc.paper}else{None};
         let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,real:None,
-            coverage:None,pixels_outside:None,mask_outside:None,vector:None,object:None,text:None,settings:None,blank:0,channels:vec![],tags:vec![]};
+            coverage:None,pixels_outside:None,mask_outside:None,vector:None,object:None,text:None,placed:None,settings:None,blank:0,channels:vec![],tags:vec![]};
         if let Some(l)=layer{
             if l.group{p.section=if l.expanded{1}else{2};}else{p.rect=bounds(&l.pixels,h)?;}
             p.coverage=mousedraw_canvas::vector_mask::for_layer(doc,l);
@@ -122,6 +123,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
             }
             if let Ok(id)=u32::try_from(l.id){p.id=id;}
             p.tags=extra::reusable(doc,l,b)?;
+            p.placed=embedded.layer(doc,l,&mut p.tags,b)?;
             if p.generated(){p.tags.retain(|s|!matches!(extra::tag(s).as_ref(),Some(b"vmsk"|b"vsms")));}
             let original=p.tags.iter().find(|s|extra::tag(s)==Some(*b"TySh"))
                 .and_then(|s|doc.assets.get(s)).map(|s|s.as_ref());
@@ -140,7 +142,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
             }
             if l.metadata.contains_key("mds1.row")&&let Some(info)=l.metadata.get("mds1.row")
                 &&["\"adjustment\"","\"smart\"","\"text\"","\"style\"","\"vector\""].iter().any(|k|info.contains(k))
-                &&p.object.is_none()&&p.vector.is_none(){
+                &&p.object.is_none()&&p.vector.is_none()&&p.placed.is_none(){
                 b.warn("部分旧工程对象仅按已有像素写出，编辑参数请保留在 MDS 正本中");
             }
         }else if paper.is_some(){p.rect=h.rectangle();}
@@ -292,6 +294,7 @@ fn record<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,p:&mut Part<'_>)
             }
             if let Some(data)=&p.object{w.tag(b"mDob",data,h.long(),2)?;}
             if let Some(data)=&p.text{w.tag(b"TySh",data,h.long(),2)?;}
+            if let Some(data)=&p.placed{w.tag(b"SoLd",data,h.long(),2)?;}
             if let Some(data)=&p.settings{w.tag(b"shmd",data,h.long(),2)?;}
             for label in &p.tags{
                 let k=extra::tag(label).filter(extra::editable).ok_or(BAD)?;
@@ -368,7 +371,7 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
     }
     Ok(())
 }
-fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],h:Header,b:&mut Budget<'_>)->Res<()>{
+fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],h:Header,b:&mut Budget<'_>,embedded:&placed::Export)->Res<()>{
     w.section(h.long(),1,|w|{
         let deep=h.depth==Depth::Sixteen;
         if deep{
@@ -387,8 +390,12 @@ fn directory<W:Write+Seek>(w:&mut Output<W>,doc:&Document,parts:&mut [Part<'_>],
         })?;
         if !deep{w.u32(0)?;}
         w.tag(if deep{b"Mt16"}else{b"Mtrn"},&[],h.long(),4)?;
+        embedded.write(w,h,b)?;
+        let original_links=parts.iter().flat_map(|p|&p.tags).any(|k|
+            matches!(extra::tag(k).as_ref(),Some(b"SoLd"|b"PlLd"|b"plLd"|b"SoLE")));
         for label in extra::keys(doc.metadata.get(extra::TAGS)){
             let tag=extra::tag(&label).filter(extra::global).ok_or(BAD)?;
+            if matches!(&tag,b"lnkD"|b"lnk2"|b"lnk3")&&!original_links{continue;}
             if tag==*b"Txt2"&&parts.iter().any(|p|p.text.is_some()){continue;}
             w.tag(&tag,doc.assets.get(&label).ok_or(BAD)?,h.long(),4)?;
         }
@@ -451,13 +458,17 @@ fn merged<W:Write+Seek>(w:&mut Output<W>,doc:&Document,h:Header,extras:&[(String
 }
 
 pub(super) fn save<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:usize,ctx:&Context)->Res<Vec<String>>{
+    save_at(output,doc,format,budget,ctx,0)
+}
+pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:usize,ctx:&Context,depth:u8)->Res<Vec<String>>{
     doc.validate()?;
     let mut b=Budget::new(budget,ctx)?;
     if format==Format::Psd&&doc.width.max(doc.height)>30000{return Err(HUGE.into());}
     let extras=channels(doc)?;
     let h=Header{format,width:doc.width,height:doc.height,depth:doc.depth,channels:4+extras.len(),grayscale:false};
     let mut catalog=comps::Encoded::plan(doc,&mut b)?;
-    let mut parts=plan(doc,h,&mut b,&mut catalog)?;
+    let mut embedded=placed::Export::new(doc,depth);
+    let mut parts=plan(doc,h,&mut b,&mut catalog,&mut embedded)?;
     let mut w=Output::new(output)?;
     w.put(SIGNATURE)?;
     w.u16(if h.long(){2}else{1})?;
@@ -469,7 +480,7 @@ pub(super) fn save<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:usi
     w.u16(3)?;
     w.u32(0)?;
     w.section(false,1,|w|resources(w,doc,&parts,&extras,catalog.as_ref()))?;
-    directory(&mut w,doc,&mut parts,h,&mut b)?;
+    directory(&mut w,doc,&mut parts,h,&mut b,&embedded)?;
     merged(&mut w,doc,h,&extras,&mut b)?;
     ctx.checkpoint()?;
     w.inner.flush()?;

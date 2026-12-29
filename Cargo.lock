@@ -1750,6 +1750,7 @@ dependencies = [
  "mousedraw-mds",
  "mousedraw-measure",
  "mousedraw-paths",
+ "mousedraw-selection",
  "mousedraw-smart",
  "mousedraw-typography",
  "mousedraw-workset",

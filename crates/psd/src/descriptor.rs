@@ -22,6 +22,7 @@ pub(super) fn number(fields:&Fields,key:&str,default:f64)->Option<f64>{
 pub(super) struct Reader<'a>{rest:&'a [u8],items:usize}
 impl<'a> Reader<'a>{
     pub fn new(raw:&'a [u8])->Self{Self{rest:raw,items:16384}}
+    pub fn remaining(&self)->&'a [u8]{self.rest}
     fn take(&mut self,n:usize)->Option<&'a [u8]>{
         let (first,rest)=self.rest.split_at_checked(n)?;
         self.rest=rest;Some(first)
@@ -59,6 +60,26 @@ impl<'a> Reader<'a>{
             b"doub"=>Field::Real(self.float()?),
             b"bool"=>Field::Bool(self.take(1)?[0]!=0),
             b"UntF"=>Field::Unit(self.exact()?,self.float()?),
+            b"ObAr"=>{
+                // Placed image envelopes use arrays of unit-bearing numbers.
+                self.word()?;
+                self.unicode()?;
+                let class=self.name()?;
+                let n=self.word()? as usize;
+                if n>16{return None;}
+                let mut axes=Fields::new();
+                for _ in 0..n{
+                    let name=self.name()?;
+                    if self.exact::<4>()?!=*b"UnFl"{return None;}
+                    let units=self.exact()?;
+                    let count=self.word()? as usize;
+                    self.items=self.items.checked_sub(count)?;
+                    let mut values=Vec::with_capacity(count);
+                    for _ in 0..count{values.push(Field::Unit(units,self.float()?));}
+                    if axes.insert(name,Field::List(values)).is_some(){return None;}
+                }
+                Field::Object(class,axes)
+            }
             b"Objc"|b"GlbO"=>{
                 let (class,data)=self.object(depth+1)?;
                 Field::Object(class,data)

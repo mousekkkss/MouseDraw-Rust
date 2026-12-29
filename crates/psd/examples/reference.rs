@@ -76,10 +76,36 @@ fn main()->Result<(),String>{
     title.metadata.insert(ty::TEXT.to_owned(),serde_json::to_string(&t).map_err(|e|e.to_string())?.into());
     title.pixels.row_mut(7,4,64)[0]=[65535;4];
     other.layers.push(title);
+    let mut source=Document::new(8,5,Depth::Sixteen)?;
+    source.paper=None;
+    source.active_mut().name="原稿".into();
+    source.active_mut().pixels.row_mut(2,0,8)[0]=[12345,2,3,65535];
+    source.layers.push(Layer::empty(6,"底稿"));
+    let payload=mousedraw_mds::encode_embedded(&source,8<<20,&ctx)?;
+    use sha2::{Digest,Sha256};
+    let sha=format!("{:x}",Sha256::digest(&payload));
+    let id="7516d94fec7f48a6a1e8940dc537fef3";
+    let mut objects=Document::new(40,16,Depth::Sixteen)?;
+    objects.paper=None;
+    objects.assets.insert(format!("mousedraw.smart.source.{id}"),payload.into());
+    objects.layers.push(Layer::empty(2,"副本"));
+    for (layer,x) in objects.layers.iter_mut().zip([3u32,20]){
+        let matrix=[1.,0.,x as f64,0.,1.,0.,0.,0.,1.];
+        layer.metadata.insert(mousedraw_canvas::effect::SMART.into(),serde_json::json!({
+            "name":"对照","format":"mds","digest":sha,"levels":1,
+            "id":id,"matrix":matrix,"reset":matrix,"linked":false,"dimensions":[8,5]
+        }).to_string().into());
+        layer.pixels.row_mut(x+2,0,40)[0]=[12345,2,3,65535];
+    }
     for (ext,format) in [("psd",Format::Psd),("psb",Format::Psb)]{
         let path=format!("synthetic-vector.{ext}");
         let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
         write(BufWriter::new(file),&other,format,32<<20,&ctx)?;
+        println!("written {path}");
+        let path=format!("synthetic-placed.{ext}");
+        let file=fs::File::options().write(true).create_new(true).open(&path).map_err(io)?;
+        let notes=write(BufWriter::new(file),&objects,format,32<<20,&ctx)?;
+        assert!(notes.is_empty(),"{notes:?}");
         println!("written {path}");
     }
     Ok(())

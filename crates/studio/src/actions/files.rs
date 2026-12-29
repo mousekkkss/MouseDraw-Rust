@@ -5,7 +5,7 @@ use super::jobs::Done;
 pub(super) enum Picker{Import,Library,Set,Atn,Inputs,Zip}
 #[derive(Default)]
 pub(super) struct Library{
-    initialized:bool,blocked:bool,reader:Option<Ticket<Option<Book>>>,writer:Option<Ticket<()>>,
+    initialized:bool,pub(super) blocked:bool,reader:Option<Ticket<Option<Book>>>,writer:Option<Ticket<()>>,
     pub(super) then:Option<u16>,at:Option<f64>,
 }
 impl Library{

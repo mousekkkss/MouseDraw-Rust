@@ -6,7 +6,9 @@ publish = false
 
 [dependencies]
 mousedraw-canvas = { path = "../canvas" }
+mousedraw-filters = { path = "../filters" }
 mousedraw-mds = { path = "../mds" }
+mousedraw-tone = { path = "../tone" }
 mousedraw-paths = { path = "../paths" }
 mousedraw-typography = { path = "../typography" }
 mousedraw-workset = { path = "../workset" }
