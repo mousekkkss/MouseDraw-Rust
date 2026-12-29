@@ -1,4 +1,5 @@
 use super::*;
+use mousedraw_edits::FULL;
 use mousedraw_canvas::{Depth,Editor,Selection,tiles::CLEAR};
 use std::time::{Duration,Instant};
 

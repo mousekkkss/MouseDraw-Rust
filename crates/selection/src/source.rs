@@ -90,7 +90,7 @@ impl<'a> Reader<'a>{
                 |v|v.iter().map(|&a|[0,0,0,a]).collect()),
         }
     }
-    pub(crate) fn keys(self,work:Work<'_>)->Result<BTreeSet<Coord>>{
+    pub fn keys(self,work:Work<'_>)->Result<BTreeSet<Coord>>{
         let mut keys=BTreeSet::new();
         let mut add=|key|->Result<()>{
             keys.insert(key);

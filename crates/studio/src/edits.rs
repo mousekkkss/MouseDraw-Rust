@@ -3,7 +3,7 @@
 use crate::desk::Desk;
 use mousedraw_canvas::{Blend,Document,Layer,SelectionToken,rgba16};
 use mousedraw_workset::{Context,Priority,Ticket};
-use mousedraw_edits::{self as edit,Clipboard,FULL,Merge,Pass,Paste,Work};
+use mousedraw_edits::{self as edit,Clipboard,Merge,Pass,Paste,Work};
 use egui::Ui;
 mod fill;
 #[cfg(test)]mod tests;

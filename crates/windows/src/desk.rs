@@ -456,6 +456,7 @@ impl Desk {
                                 "psd",
                                 "psb",
                                 "cube",
+                                "ttf","otf","ttc","otc","woff","woff2",
                                 "mdmaterial",
                                 "mdmaterials",
                                 "mdcollection",
@@ -479,6 +480,7 @@ impl Desk {
                             &["psd", "psb", "ora"],
                         )
                         .add_filter("颜色查找表", &["cube"])
+                        .add_filter("字体", &["ttf","otf","ttc","otc","woff","woff2"])
                         .add_filter(
                             "色板",
                             &["ase", "aco", "act", "gpl", "pal", "json", "hex", "txt"],
