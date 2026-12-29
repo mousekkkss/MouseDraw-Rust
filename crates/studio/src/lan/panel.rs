@@ -238,7 +238,10 @@ impl Desk {
             let state=s.status.clone();
             if host{self.host_card(ui,true);}
             self.peers_panel(ui,&state,host);
-            if self.lan.active(){self.assist_panel(ui,&state,host);}
+            if self.lan.active(){
+                self.library_section(ui,host);
+                self.assist_panel(ui,&state,host);
+            }
         }else{
             if !self.android{
                 ui.horizontal(|ui|{

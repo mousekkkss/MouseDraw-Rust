@@ -45,27 +45,49 @@ pub(crate) fn fresh(dir:&Dir,parent:&str,name:&str)->Result<Entry> {
     entry(&dir.object(name,Access::Read)?,parent,name)
 }
 
-fn folder_safe(dir:&Dir,relative:&str,left:&mut usize,ctx:&Context)->Result<()> {
+struct TreeGuard {
+    left:usize,
+    projects:Vec<(Dir,Object,Hash)>,
+}
+
+impl TreeGuard {
+fn verify(&self)->Result<()> {
+    for (_,file,version) in &self.projects {
+        if file.version("")?!=*version {return Err(CONFLICT.into());}
+    }
+    Ok(())
+}
+fn inspect(&mut self,dir:&Dir,relative:&str,budget:usize,ctx:&Context)->Result<()> {
     for item in dir.list()? {
-        *left=left.checked_sub(1).ok_or("文件夹过大，请分批移动")?;
+        self.left=self.left.checked_sub(1).ok_or("文件夹过大，请分批移动")?;
         ctx.checkpoint()?;
         let name=item.map_err(io)?.file_name().into_string().map_err(|_|DENIED)?;
         let path=names::join(relative,&name)?;
         let mut child=dir.object(&name,Access::Read)?;
         if child.folder {
-            folder_safe(&dir.directory(&child,&name)?,&path,left,ctx)?;
-        } else {content::inspect(&mut child,&name,true,ctx)?;}
+            self.inspect(&dir.directory(&child,&name)?,&path,budget,ctx)?;
+        } else {
+            let before=child.version("")?;
+            content::inspect(&mut child,&name,true,budget,ctx)?;
+            if child.version("")?!=before {return Err(CONFLICT.into());}
+            if names::extension(&name)?=="mds" {
+                // Preserve the shared lock until the parent directory has
+                // moved. Dir pins the descriptor backing the relative path.
+                self.projects.push((dir.clone(),child,before));
+            }
+        }
     }
     Ok(())
 }
+}
 
-fn ensure_movable(dir:&Dir,obj:&mut Object,physical:&str,logical:&str,ctx:&Context)->Result<()> {
+fn ensure_movable(dir:&Dir,obj:&mut Object,physical:&str,logical:&str,budget:usize,ctx:&Context)->Result<TreeGuard> {
     let (_,name)=names::split(logical)?;
+    let mut guard=TreeGuard {left:4096,projects:Vec::new()};
     if obj.folder {
-        let mut left=4096;
-        folder_safe(&dir.directory(obj,physical)?,logical,&mut left,ctx)?;
-    } else {content::inspect(obj,name,true,ctx)?;}
-    Ok(())
+        guard.inspect(&dir.directory(obj,physical)?,logical,budget,ctx)?;
+    } else {content::inspect(obj,name,true,budget,ctx)?;}
+    Ok(guard)
 }
 
 impl Host {
@@ -77,7 +99,7 @@ impl Host {
         for (i,name) in names_after(&dir,after,false,ctx)?.into_iter().enumerate() {
             if i.is_multiple_of(32) {ctx.checkpoint()?;}
             let Ok(mut obj)=dir.object(&name,Access::Read) else {continue;};
-            if !obj.folder && content::inspect(&mut obj,&name,false,ctx).is_err() {continue;}
+            if !obj.folder && content::inspect(&mut obj,&name,false,self.budget,ctx).is_err() {continue;}
             let Ok(record)=entry(&obj,folder,&name) else {continue;};
             if items.len()==PAGE {
                 next=items.last().map(|e:&Entry|e.name.clone());
@@ -126,10 +148,12 @@ impl Host {
         let mut obj=dir.object(name,Access::Move)?;
         if obj.version(path)?!=version {return Err(CONFLICT.into());}
         if !obj.folder && names::extension(name)?!=names::extension(new)? {return Err(DENIED.into());}
-        ensure_movable(&dir,&mut obj,name,&logical,ctx)?;
+        let held=ensure_movable(&dir,&mut obj,name,&logical,self.budget,ctx)?;
         ctx.checkpoint()?;
+        held.verify()?;
         if obj.version(path)?!=version {return Err(CONFLICT.into());}
         dir.move_here(&obj,new)?;
+        drop(held);
         drop(obj);
         fresh(&dir,parent,new)
     }
@@ -140,7 +164,7 @@ impl Host {
         let mut obj=dir.object(name,Access::Move)?;
         let original=entry(&obj,parent,name)?;
         if original.version!=version {return Err(CONFLICT.into());}
-        ensure_movable(&dir,&mut obj,name,path,ctx)?;
+        let held=ensure_movable(&dir,&mut obj,name,path,self.budget,ctx)?;
         let mut random=[0u8;16];
         getrandom::fill(&mut random).map_err(|_|IO)?;
         let token=format!("{:032x}",u128::from_le_bytes(random));
@@ -154,7 +178,12 @@ impl Host {
         ctx.checkpoint()?;
         if obj.version(path)?!=version {return Err(CONFLICT.into());}
         self.trash.put_state(&receipt,&bytes)?;
-        if let Err(e)=self.trash.move_here(&obj,&target) {
+        let publish=||{
+            held.verify()?;
+            if obj.version(path)?!=version {return Err(CONFLICT.into());}
+            self.trash.move_here(&obj,&target)
+        };
+        if let Err(e)=publish() {
             if self.trash.exists(&target)==Ok(false) {let _=self.trash.remove_state(&receipt);}
             return Err(e);
         }
@@ -198,10 +227,12 @@ impl Host {
         let item=format!("{token}.item");
         let mut obj=self.trash.object(&item,Access::Move)?;
         if obj.folder!=saved.item.entry.folder || obj.signature()?!=saved.signature {return Err(CONFLICT.into());}
-        ensure_movable(&self.trash,&mut obj,&item,path,ctx)?;
+        let held=ensure_movable(&self.trash,&mut obj,&item,path,self.budget,ctx)?;
         ctx.checkpoint()?;
+        held.verify()?;
         if obj.signature()?!=saved.signature {return Err(CONFLICT.into());}
         dest.move_here(&obj,name)?;
+        drop(held);
         drop(obj);
         let _=self.trash.remove_state(&format!("{token}.meta"));
         fresh(&dest,parent,name)

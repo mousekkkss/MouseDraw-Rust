@@ -39,9 +39,16 @@ impl Reader<File> {
 }
 
 impl<R: Read + Seek> Reader<R> {
-    pub fn new(mut input: R) -> Result<Self> {
+    pub fn new(input: R) -> Result<Self> {
+        Self::new_with_limit(input, LIMIT)
+    }
+
+    /// Check the manifest's expanded cost before allocating its payload.
+    /// Pass the same budget to document() and previous_with_limit() when
+    /// reading untrusted or externally supplied projects.
+    pub fn new_with_limit(mut input: R, budget: usize) -> Result<Self> {
         let head = Head::read(&mut input)?;
-        Self::at(input, head, LIMIT)
+        Self::at(input, head, budget.min(LIMIT))
     }
 
     pub(crate) fn at(mut input: R, head: Head, budget: usize) -> Result<Self> {
@@ -91,7 +98,9 @@ impl<R: Read + Seek> Reader<R> {
         self.previous_with_limit(LIMIT)
     }
 
-    pub(crate) fn previous_with_limit(&mut self, budget: usize) -> Result<bool> {
+    /// Reject oversized history before decoding it. On failure the current
+    /// revision remains selected and can still be read or retried.
+    pub fn previous_with_limit(&mut self, budget: usize) -> Result<bool> {
         let Some(root) = self.body.previous else {
             return Ok(false);
         };

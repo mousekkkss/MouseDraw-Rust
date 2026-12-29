@@ -10,7 +10,7 @@ fn scene(android:bool)->Desk{
     d.lan.open=true;
     d
 }
-fn poll(desks:&mut [Desk],done:impl Fn(&[Desk])->bool){
+pub(super) fn poll(desks:&mut [Desk],done:impl Fn(&[Desk])->bool){
     let start=Instant::now();
     loop{
         for d in desks.iter_mut(){d.tick_lan();}
@@ -29,7 +29,8 @@ fn poll(desks:&mut [Desk],done:impl Fn(&[Desk])->bool){
     }
 }
 fn state(d:&Desk)->&Status{&d.lan.session.as_ref().unwrap().status}
-fn connected(n:usize,policy:Policy)->Vec<Desk>{
+fn connected(n:usize,policy:Policy)->Vec<Desk>{connected_at(n,policy,None)}
+pub(super) fn connected_at(n:usize,policy:Policy,folder:Option<&std::path::Path>)->Vec<Desk>{
     let mut desks:Vec<_>=(0..=n).map(|i|scene(i!=0)).collect();
     desks[0].lan.route=Some(IpAddr::from([127,0,0,1]));
     desks[0].lan.policy=policy;
@@ -37,6 +38,7 @@ fn connected(n:usize,policy:Policy)->Vec<Desk>{
     poll(&mut desks,|d|!d[0].lan.invitation.is_empty());
     let pass=desks[0].lan.invitation.clone();
     for d in &mut desks[1..]{
+        if let Some(dir)=folder {d.data=dir.to_path_buf();}
         d.lan.policy=policy;
         d.lan.pairing(Some(pass.to_string()));
         d.start_lan(false).unwrap();

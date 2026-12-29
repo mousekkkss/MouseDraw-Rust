@@ -48,6 +48,7 @@ struct Receipt {
 
 struct Host {
     root:Dir,
+    budget:usize,
     trash:Dir,
     pending:Dir,
     _session:Object,
@@ -68,8 +69,18 @@ impl Share {
         let trash=control.private("trash")?;
         let pending=control.private("pending")?;
         Ok(Self {host:Some(Host {
-            root,trash,pending,_session:session,checked:HashMap::new(),receipts:VecDeque::new(),
+            root,trash,pending,budget:content::MAX_BUDGET,_session:session,checked:HashMap::new(),receipts:VecDeque::new(),
         })})
+    }
+    /// Per-operation decode cap supplied by the owning background job.
+    pub fn set_budget(&mut self,bytes:usize) {
+        if let Some(host)=&mut self.host {
+            let budget=bytes.min(content::MAX_BUDGET);
+            if host.budget!=budget {
+                host.budget=budget;
+                host.checked.clear();
+            }
+        }
     }
     pub fn enabled(&self)->bool {self.host.is_some()}
     pub fn revoke(&mut self) {self.host=None;}
@@ -149,7 +160,7 @@ impl Host {
         let (_,name)=names::split(path)?;
         names::extension(name)?;
         if let Some(&known)=self.checked.get(&expected) {return Ok(known);}
-        content::inspect(obj,name,true,ctx)?;
+        content::inspect(obj,name,true,self.budget,ctx)?;
         let digest=content::checksum(obj,ctx)?;
         if obj.version(path)?!=expected {return Err(CONFLICT.into());}
         if self.checked.len()>=1024 {self.checked.clear();}

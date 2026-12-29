@@ -251,6 +251,29 @@ fn compact_preserves_recent_history_and_current_cow_tokens() {
 }
 
 #[test]
+fn reader_checks_manifest_budget_before_loading_or_advancing() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("bounded.mds");
+    let ctx = Context::standalone();
+    let mut d = scene();
+    let first = checkpoint(&path, &d, None, 1, &ctx).unwrap().stamp;
+    d.active_mut().pixels.row_mut(0, 0, 257)[0] = [99; 4];
+    checkpoint(&path, &d, Some(&first), 2, &ctx).unwrap();
+    let bytes = fs::read(path).unwrap();
+    assert!(Reader::new_with_limit(Cursor::new(&bytes), 128).is_err());
+    let cap = 32 << 20;
+    let mut reader = Reader::new_with_limit(Cursor::new(&bytes), cap).unwrap();
+    assert_eq!(reader.summary().version.revision, 2);
+    assert!(reader.previous_with_limit(0).is_err());
+    assert_eq!(reader.summary().version.revision, 2);
+    assert_same(&d, &reader.document(cap, &ctx).unwrap());
+    assert!(reader.previous_with_limit(cap).unwrap());
+    assert_eq!(reader.summary().version.revision, 1);
+    assert_same(&scene(), &reader.document(cap, &ctx).unwrap());
+    assert!(!reader.previous_with_limit(0).unwrap());
+}
+
+#[test]
 fn damaged_shared_block_is_reported_at_each_reference_without_harming_source() {
     let ctx = Context::standalone();
     let tmp = tempdir().unwrap();

@@ -8,6 +8,8 @@ impl Worker {
     fn detach(&mut self,link:Link){
         if let Some(device)=link.device {
             if let State::Host(h)=&mut self.state {h.disconnect(device);}
+            self.files.disconnected(link.id,device);
+            if !self.state.host(){self.library(files::Update::Offline);}
             let _=self.io.send.try_send(Reply::Point(device,None));
         }
         self.aid.gone(link.id,None);
@@ -63,6 +65,7 @@ impl Worker {
         }
         let device=l.device.ok_or(PROTOCOL)?;
         match tag {
+            FILES=>self.files.from_peer(l.id,device,data),
             SIGNAL=>self.note(l,device,Note::decode(data)?),
             IMAGE if !self.state.host()=>self.aid.receive(data,&self.pool,self.budget),
             _=>Err(PROTOCOL.into()),
@@ -113,6 +116,10 @@ impl Worker {
             }
             Note::Pulse=>{l.forced=true;}
             Note::Assist(allow) if !self.state.host()=>{self.aid.allowed=allow;self.report=true;}
+            Note::Folder(allow) if !self.state.host()=>{
+                self.files.shared(allow);
+                self.library(files::Update::Grant(allow));
+            }
             Note::Point(mut id,pt)=>{
                 if l.policy.mode!=Mode::Live {return Ok(());}
                 if self.state.host(){
@@ -154,7 +161,7 @@ impl Worker {
             // Keep at most one large snapshot in the application outbox.
             // Small control messages for other tablets remain independent.
             let room=reserved<self.budget/4;
-            match Self::pump_link(&mut self.state,l,now,self.ping,&self.endpoint,self.budget,self.aid.allowed,room){
+            match Self::pump_link(&mut self.state,l,now,self.ping,&self.endpoint,self.budget,self.aid.allowed,self.files.enabled,room){
                 Ok(count)=>self.sent+=count,
                 Err(e)=>failed.push((peer,e)),
             }
@@ -169,7 +176,7 @@ impl Worker {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn pump_link(state:&mut State,l:&mut Link,now:Instant,ping:u64,endpoint:&Endpoint,budget:usize,allow:bool,room:bool)->Result<u64>{
+    fn pump_link(state:&mut State,l:&mut Link,now:Instant,ping:u64,endpoint:&Endpoint,budget:usize,allow:bool,files:bool,room:bool)->Result<u64>{
         let mut sent=l.flush(endpoint)?;
         if l.bytes>0 {return Ok(sent);}
         let Some(device)=l.device else {l.heartbeat(now,ping)?;return Ok(sent);};
@@ -203,6 +210,7 @@ impl Worker {
         for m in outgoing.drain(..){l.send(&m,budget)?;}
         if !l.announced && state.host() && room {
             l.signal(Note::Assist(allow))?;
+            l.signal(Note::Folder(files))?;
             l.announced=true;
         }
         if l.announced || !state.host(){l.heartbeat(now,ping)?;}

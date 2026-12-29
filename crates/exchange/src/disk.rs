@@ -197,6 +197,11 @@ impl Object {
             if access==Access::Move {opts.access_mode(0x80000000|0x00010000);}
         }
         let file=opts.open(path).map_err(io)?;
+        // The document writer takes the exclusive counterpart. Keep this
+        // nonblocking and retain the lock until the last read or move.
+        if !directory && matches!(access,Access::Read|Access::Move) {
+            file.try_lock_shared().map_err(|_|"文件正在保存或被占用，请稍后再试")?;
+        }
         let obj=Self {path:path.to_owned(),file,folder:directory};
         obj.verify()?;
         Ok(obj)
@@ -231,6 +236,24 @@ impl Object {
     pub fn version(&self,path:&str)->Result<Hash> {
         let mut bytes=self.signature()?.to_vec();
         bytes.extend_from_slice(path.as_bytes());
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileInformationByHandleEx,FileBasicInfo,FILE_BASIC_INFO,
+            };
+            let mut info=std::mem::MaybeUninit::<FILE_BASIC_INFO>::uninit();
+            // SAFETY: the handle is live and the buffer has the exact size
+            // and alignment of the information class requested.
+            let info=unsafe {
+                if GetFileInformationByHandleEx(self.file.as_raw_handle(),FileBasicInfo,
+                    info.as_mut_ptr().cast(),std::mem::size_of::<FILE_BASIC_INFO>() as u32)==0 {
+                    return Err(crate::IO.into());
+                }
+                info.assume_init()
+            };
+            bytes.extend(info.ChangeTime.to_le_bytes());
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;

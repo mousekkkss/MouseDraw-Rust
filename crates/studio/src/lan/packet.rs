@@ -17,6 +17,7 @@ pub(super) enum Note {
     Policy(Policy),
     Pulse,
     Assist(bool),
+    Folder(bool),
     Point(u64,Option<[f32;2]>),
     Ping(u64),
     Pong(u64),

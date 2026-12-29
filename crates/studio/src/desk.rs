@@ -278,6 +278,7 @@ impl Desk {
                 }
             }
             Event::Status(msg) => self.message = msg,
+            Event::Open(path) if self.lan.awaits_path() =>self.lan.selected_path(path),
             Event::Open(path) if self.catalogue.migration_next => self.catalogue.migrate(path),
             Event::Open(path)
                 if self.catalogue.import_next || crate::brushes::brush_extension(&path) =>
@@ -288,6 +289,7 @@ impl Desk {
             Event::Open(path) => self.file_opened(path),
             Event::SavePath(path) => self.project_destination(path),
             Event::OpenCancelled => {
+                self.lan.cancel_picker();
                 self.projects.select_root = false;
                 self.projects.launch = None;
                 self.catalogue.import_next = false;

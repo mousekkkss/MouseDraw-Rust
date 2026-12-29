@@ -22,13 +22,14 @@ impl State {
     }
 }
 struct Worker {
+    files:files::Hub,
     id:u64,state:State,endpoint:Endpoint,links:BTreeMap<Peer,Link>,io:Channel,
     policy:Policy,history:history::History,aid:Aid,pool:Scheduler,budget:usize,
     fork:bool, sent:u64,received:u64,version:u64,epoch:u64,
     retry_at:Option<Instant>,failures:u32,ping:u64,
     status:Option<Status>,last_report:Instant, report:bool,
 }
-pub(super) fn run(start:Start,policy:Policy,pool:Scheduler,budget:usize,io:Channel)->Result<()>{
+pub(super) fn run(start:Start,policy:Policy,pool:Scheduler,budget:usize,io:Channel,downloads:std::path::PathBuf)->Result<()>{
     let id=serial()?;
     let (state,endpoint)=match start{
         Start::Host{address,doc}=>{
@@ -48,7 +49,7 @@ pub(super) fn run(start:Start,policy:Policy,pool:Scheduler,budget:usize,io:Chann
             (State::Guest(Box::new(replica)),link)
         }
     };
-    let mut w=Worker{id,state,endpoint,links:BTreeMap::new(),io,policy:policy.sane(),
+    let mut w=Worker{files:files::Hub::new(state.host(),downloads),id,state,endpoint,links:BTreeMap::new(),io,policy:policy.sane(),
         history:Default::default(),aid:Default::default(),pool,budget,fork:false,
         sent:0,received:0,version:0,epoch:0,retry_at:None,failures:0,ping:0,
         status:None,last_report:Instant::now(),report:true};
@@ -74,6 +75,10 @@ impl Worker {
                 self.event(event);
             }
             self.pump();
+            match self.files.poll(&mut self.links,&self.pool,self.budget) {
+                Ok(updates)=>for update in updates{self.library(update);},
+                Err(e)=>self.library(files::Update::Error(e)),
+            }
             match self.aid.poll(&mut self.links) {
                 Ok(Some((task,doc)))=>self.product(task.name(),doc),
                 Err(e)=>self.hint(e),
@@ -95,6 +100,9 @@ impl Worker {
     fn hint(&self,msg:impl Into<String>){
         let _=self.io.send.try_send(Reply::Hint(msg.into()));
         self.io.wake.notify();
+    }
+    fn library(&self,update:files::Update){
+        if self.io.send.send(Reply::Files(update)).is_ok(){self.io.wake.notify();}
     }
     fn product(&self,label:&str,doc:Document){
         // Preserve this result even when the UI is briefly occluded. The UI
@@ -128,6 +136,11 @@ impl Worker {
     }
     fn handle(&mut self,cmd:Cmd)->Result<()>{
         match cmd {
+            Cmd::Files(cmd)=>{
+                if let Err(why)=self.files.command(cmd,&mut self.links){
+                    self.library(files::Update::Error(why));
+                }
+            }
             Cmd::Edit(change)=>self.edit(*change)?,
             Cmd::Step(redo)=>self.step(redo)?,
             Cmd::Fork=>self.resolve()?,

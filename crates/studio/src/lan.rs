@@ -3,6 +3,7 @@
 //! waits, brush replay, digesting nor encoding occur in pen event handlers.
 mod actor;
 mod compute;
+mod files;
 mod history;
 mod packet;
 mod panel;
@@ -59,6 +60,7 @@ struct Local {
     observed:u64,
 }
 enum Cmd{
+    Files(files::User),
     Edit(Box<Local>),
     Policy(Policy),
     Point(Option<[f32;2]>),
@@ -90,6 +92,7 @@ struct Visible {
 }
 type Inbox=Arc<Mutex<Option<Visible>>>;
 enum Reply{
+    Files(files::Update),
     Policy(Policy),
     Invite(Zeroizing<String>),
     Status(Status),
@@ -121,7 +124,7 @@ impl Session {
             TrySendError::Full(_)=>FULL.to_string(),TrySendError::Disconnected(_)=>OFFLINE.to_string(),
         })
     }
-    fn start(first:Start,policy:Policy,pool:Scheduler,budget:usize,wake:crate::wake::Wake)->Result<Self>{
+    fn start(first:Start,policy:Policy,pool:Scheduler,budget:usize,wake:crate::wake::Wake,downloads:std::path::PathBuf)->Result<Self>{
         let (tx,rx)=mpsc::sync_channel(12);
         let (send,recv)=mpsc::sync_channel(24);
         let inbox=Inbox::default();
@@ -129,7 +132,7 @@ impl Session {
         let channel=actor::Channel {rx,send:send.clone(),inbox:inbox.clone(),stop:stop.clone(),wake:wake.clone()};
         let host=matches!(first,Start::Host{..});
         std::thread::Builder::new().name("project-sync".into()).spawn(move||{
-            if let Err(why)=actor::run(first,policy,pool,budget,channel){
+            if let Err(why)=actor::run(first,policy,pool,budget,channel,downloads){
                 let _=send.send(Reply::Fault(why));
                 wake.notify();
             }
@@ -154,7 +157,7 @@ impl Session {
     fn flush(&mut self){
         if let Some(edit)=self.waiting.take()
             && let Err(e)=self.cmd.try_send(Cmd::Edit(edit))
-            && let (TrySendError::Full(Cmd::Edit(edit))|TrySendError::Disconnected(Cmd::Edit(edit)))=e{self.waiting=Some(edit);}
+            && let TrySendError::Full(Cmd::Edit(edit))|TrySendError::Disconnected(Cmd::Edit(edit))=e{self.waiting=Some(edit);}
     }
 }
 impl Drop for Session{
@@ -163,6 +166,7 @@ impl Drop for Session{
 
 struct Cursor{at:[f32;2],when:Instant}
 pub struct Lan {
+    files:files::Library,
     pub open:bool,
     policy:Policy,
     session:Option<Session>,
@@ -188,7 +192,7 @@ pub struct Lan {
 }
 impl Default for Lan {
     fn default()->Self{Self{
-        open:false,policy:Policy::default(),session:None,peers:Default::default(),
+        files:Default::default(),open:false,policy:Policy::default(),session:None,peers:Default::default(),
         invitation:Zeroizing::default(),address:String::new(),key:Zeroizing::default(),
         ipv6:None,route:None,local:vec![],scan:None,show_code:false,code:None,
         paste:false,camera:false,hint:String::new(),stop_confirm:false,confirm_fork:false,

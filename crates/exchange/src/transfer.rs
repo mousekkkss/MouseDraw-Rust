@@ -130,7 +130,7 @@ impl Host {
         if obj.folder || obj.len()?!=spec.len {return Err("传输尚未完成".into());}
         let before=obj.signature()?;
         if content::checksum(&mut obj,ctx)?!=spec.hash {return Err("完整文件摘要不一致".into());}
-        content::inspect(&mut obj,&spec.name,true,ctx)?;
+        content::inspect(&mut obj,&spec.name,true,self.budget,ctx)?;
         ctx.checkpoint()?;
         if obj.signature()?!=before {return Err(CONFLICT.into());}
         destination.move_here(&obj,&spec.name)?;

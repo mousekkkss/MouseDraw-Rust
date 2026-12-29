@@ -32,7 +32,7 @@ impl Desk {
             Start::Join(invitation,self.lan.ipv6)
         };
         let cap=(self.resources.limits.bytes()/2).clamp(32<<20,512<<20);
-        let mut session=Session::start(start,self.lan.policy,self.resources.queue()?,cap,self.wake.clone())?;
+        let mut session=Session::start(start,self.lan.policy,self.resources.queue()?,cap,self.wake.clone(),self.data.join("Incoming"))?;
         if host {
             session.key=Some(self.projects.current.key);
             session.baseline=Some((state,doc));
@@ -48,6 +48,7 @@ impl Desk {
         Ok(())
     }
     pub fn end_sharing(&mut self){
+        self.lan.files.clear_session();
         self.lan.session=None;
         self.paint.sharing=false;
         self.paint.recorded.clear();
@@ -125,6 +126,7 @@ impl Desk {
                 Err(mpsc::TryRecvError::Disconnected)=>return Err(OFFLINE.into()),
             };
             match item {
+                Reply::Files(event)=>self.lan.files.receive(event),
                 Reply::Invite(code)=>{
                     self.lan.invitation=code;
                     self.lan.hint="共享已开启，等待配对".into();

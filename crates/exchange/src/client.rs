@@ -23,6 +23,7 @@ pub struct Progress {
 
 pub struct Client {
     downloads:PathBuf,
+    budget:usize,
     queue:VecDeque<Job>,
     active:Option<Active>,
     pending:Option<Request>,
@@ -46,11 +47,13 @@ fn filename(path:&Path)->Result<&str> {
 impl Client {
     pub fn new(downloads:PathBuf)->Self {
         Self {
-            downloads,queue:VecDeque::new(),active:None,pending:None,recent:VecDeque::new(),
+            downloads,budget:content::MAX_BUDGET,queue:VecDeque::new(),active:None,pending:None,recent:VecDeque::new(),
             progress:Progress::default(),completed:Vec::new(),uploaded:Vec::new(),
         }
     }
     pub fn busy(&self)->bool {self.progress.busy}
+    /// Decode cap for local upload checks and final download publication.
+    pub fn set_budget(&mut self,bytes:usize) {self.budget=bytes.min(content::MAX_BUDGET);}
     pub fn waiting(&self)->Option<u64> {self.pending.as_ref().map(|p|p.id)}
     pub fn progress(&self)->Progress {self.progress.clone()}
     pub fn take_completed(&mut self)->Vec<PathBuf> {std::mem::take(&mut self.completed)}
@@ -128,7 +131,7 @@ impl Client {
         if self.active.is_none() {
             self.active=Some(match self.queue.pop_front().ok_or(INVALID)? {
                 Job::Download(entry)=>Active::Down(Download::new(&self.downloads,entry)?),
-                Job::Upload(path,folder)=>Active::Up(Upload::new(path,folder,ctx)?),
+                Job::Upload(path,folder)=>Active::Up(Upload::new(path,folder,self.budget,ctx)?),
             });
         }
         let (name,offset,len,action)=match self.active.as_ref().ok_or(INVALID)? {
@@ -154,7 +157,7 @@ impl Client {
         let reply=result?;
         let done=match self.active.as_mut().ok_or(INVALID)? {
             Active::Down(d)=>{
-                let path=d.accept(action,reply,ctx)?;
+                let path=d.accept(action,reply,self.budget,ctx)?;
                 self.progress.offset=d.offset;
                 path.map(Done::Local)
             }
@@ -214,7 +217,7 @@ impl Download {
         if self.offset==self.entry.len {Action::Check {path,version}}
         else {Action::Read {path,version,offset:self.offset}}
     }
-    fn accept(&mut self,action:Action,reply:Reply,ctx:&Context)->Result<Option<PathBuf>> {
+    fn accept(&mut self,action:Action,reply:Reply,budget:usize,ctx:&Context)->Result<Option<PathBuf>> {
         match (action,reply) {
             (Action::Read{..},Reply::Chunk {offset,total,data,hash:digest})=>{
                 if total!=self.entry.len || offset!=self.offset || offset>=total ||
@@ -242,7 +245,7 @@ impl Download {
                     self.parts.remove_state(&self.part)?;
                     return Err("下载文件摘要不一致，请重新下载".into());
                 }
-                content::inspect(&mut obj,&self.entry.name,true,ctx)?;
+                content::inspect(&mut obj,&self.entry.name,true,budget,ctx)?;
                 ctx.checkpoint()?;
                 if obj.signature()?!=before {return Err(CONFLICT.into());}
                 self.root.move_here(&obj,&self.entry.name)?;
@@ -268,7 +271,7 @@ struct Upload {
 }
 
 impl Upload {
-    fn new(path:PathBuf,folder:String,ctx:&Context)->Result<Self> {
+    fn new(path:PathBuf,folder:String,budget:usize,ctx:&Context)->Result<Self> {
         let name=filename(&path)?.to_owned();
         let source=Dir::authorize(path.parent().ok_or(DENIED)?)?;
         let mut obj=source.object(&name,Access::Read)?;
@@ -276,7 +279,7 @@ impl Upload {
         let len=obj.len()?;
         content::size(&name,len)?;
         let version=obj.version(&name)?;
-        content::inspect(&mut obj,&name,true,ctx)?;
+        content::inspect(&mut obj,&name,true,budget,ctx)?;
         let digest=content::checksum(&mut obj,ctx)?;
         if obj.version(&name)?!=version {return Err(CONFLICT.into());}
         Ok(Self {name,folder,source,version,digest,len,offset:0,transfer:None,probe:None})

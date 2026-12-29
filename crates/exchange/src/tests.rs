@@ -296,3 +296,81 @@ fn client_rejects_path_injection_modified_source_and_corrupt_data_before_publish
     assert!(client.accept(reply,&ctx).is_err());
     assert_eq!(fs::read(target).unwrap(),b"someone else");
 }
+
+#[test]
+fn read_caps_cover_image_and_current_or_historical_project_without_rewriting_old_files() {
+    let shared=tempdir().unwrap();
+    let ctx=Context::standalone();
+    let mut host=Share::authorize(shared.path()).unwrap();
+    let legacy=shared.path().join("legacy.mds");
+    let current=shared.path().join("current.mds");
+    let mut doc=Document::new(32,32,Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(2,2,32)[0]=[13,255,65001,65535];
+    mousedraw_legacy::write(&legacy,&doc,&[],&ctx).unwrap();
+    let one=mousedraw_mds::save(&current,&doc,None,1,&ctx).unwrap();
+    doc.active_mut().pixels.row_mut(2,2,32)[0]=[0,13,255,65001];
+    mousedraw_mds::checkpoint(&current,&doc,Some(&one.stamp),2,&ctx).unwrap();
+    let picture=shared.path().join("image.png");
+    fs::write(&picture,png(true)).unwrap();
+    let items=list(&mut host,"");
+    assert_eq!(items.len(),3);
+    for entry in &items {
+        let check=Action::Check {path:entry.path.clone(),version:entry.version};
+        let expected=Reply::Checked(hash(&fs::read(shared.path().join(&entry.name)).unwrap()));
+        assert_eq!(request(&mut host,8,check.clone()).unwrap(),expected);
+        host.set_budget(1024);
+        assert!(request(&mut host,8,check.clone()).is_err());
+        host.set_budget(32<<20);
+        assert_eq!(request(&mut host,8,check).unwrap(),expected);
+    }
+    let local=tempdir().unwrap();
+    let mut client=Client::new(local.path().to_owned());
+    client.set_budget(1024);
+    client.start_upload(vec![picture],String::new()).unwrap();
+    assert!(client.next(52,&ctx).is_err());
+    assert!(!client.busy());
+    client.start_download(vec![items[0].clone()]).unwrap();
+    for _ in 0..8 {
+        let (_,response)=flight(&mut host,&mut client);
+        if client.accept(response,&ctx).is_err() {break;}
+    }
+    assert!(!client.busy());
+    assert!(!local.path().join(&items[0].name).exists());
+    assert!(client.take_completed().is_empty());
+    let mut padded=fs::read(current).unwrap();
+    padded[4096+512]=1;
+    fs::write(shared.path().join("padding.mds"),padded).unwrap();
+    let bad=list(&mut host,"").into_iter().find(|e|e.name=="padding.mds").unwrap();
+    assert!(request(&mut host,8,Action::Read {path:bad.path,version:bad.version,offset:0}).is_err());
+}
+
+#[test]
+fn busy_project_prevents_cached_reads_and_parent_recycling() {
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("work");
+    fs::create_dir(&path).unwrap();
+    let file=path.join("active.mds");
+    let ctx=Context::standalone();
+    let doc=Document::new(4,4,Depth::Sixteen).unwrap();
+    let saved=mousedraw_mds::checkpoint(&file,&doc,None,1,&ctx).unwrap();
+    let mut host=Share::authorize(dir.path()).unwrap();
+    let folder=list(&mut host,"").remove(0);
+    let entry=list(&mut host,"work").remove(0);
+    let check=Action::Check {path:entry.path.clone(),version:entry.version};
+    let move_file=Action::Rename {path:entry.path.clone(),version:entry.version,name:"renamed.mds".into()};
+    let recycle=Action::Trash {path:folder.path,version:folder.version};
+    request(&mut host,1,check.clone()).unwrap();
+    let writer=fs::OpenOptions::new().read(true).write(true).open(&file).unwrap();
+    writer.try_lock().unwrap();
+    assert!(request(&mut host,1,check.clone()).is_err());
+    assert!(request(&mut host,1,move_file.clone()).is_err());
+    assert!(request(&mut host,1,recycle).is_err());
+    assert!(file.is_file());
+    drop(writer);
+    mousedraw_mds::checkpoint(&file,&doc,Some(&saved.stamp),2,&ctx).unwrap();
+    assert!(request(&mut host,1,check).is_err());
+    assert!(request(&mut host,1,move_file).is_err());
+    let new=list(&mut host,"work").remove(0);
+    assert_ne!(entry.version,new.version);
+    request(&mut host,1,Action::Check {path:new.path,version:new.version}).unwrap();
+}
