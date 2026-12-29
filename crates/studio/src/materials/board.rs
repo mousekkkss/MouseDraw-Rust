@@ -133,7 +133,7 @@ impl Shelf {
                             for (n,pin) in self.prefs.refs.iter().enumerate(){
                                 let Some(&i)=self.results.by_id.get(&pin.id) else{continue;};
                                 let (rect,response)=ui.allocate_exact_size(vec2(50.,44.),Sense::click());
-                                if let Some(visual)=self.cache.request(&self.cards[i],300){
+                                if let Some(visual)=self.cache.request(&self.cards[i],128){
                                     Zoom::default().paint(ui.painter(),rect.shrink(3.),viewport::raw(&self.cards[i]),&visual);
                                 }
                                 if n==self.current_ref {
@@ -149,11 +149,12 @@ impl Shelf {
         self.board_control=Some(tools.response.rect);
     }
     fn draw_reference(&mut self,ctx:&Context,canvas:Rect,index:usize){
+        let side=self.cache.reference_size(index==self.current_ref,self.prefs.refs.len());
         let pin=&mut self.prefs.refs[index];
         let rect=pin.rect(canvas);
         let Some(&item)=self.results.by_id.get(&pin.id) else{return;};
         let raw=viewport::raw(&self.cards[item]);
-        let visual=self.cache.request(&self.cards[item],960);
+        let visual=self.cache.request(&self.cards[item],side);
         let selected=index==self.current_ref;
         let key=Id::new(("material-reference",&pin.id));
         let mut zoom=pin.zoom.clone();
@@ -189,7 +190,7 @@ impl Shelf {
             }else{
                 ui.painter().rect_filled(actual,4.,c.sheet.gamma_multiply(0.9));
                 ui.painter().text(actual.center(),Align2::CENTER_CENTER,
-                    self.cache.failure(&self.cards[item],960).unwrap_or("载入参考图…"),FontId::proportional(12.),c.sub);
+                    self.cache.failure(&self.cards[item],side).unwrap_or("载入参考图…"),FontId::proportional(12.),c.sub);
             }
             let rim=if selected && self.board_tools {c.accent}else{C::BLACK.gamma_multiply(0.4)};
             ui.painter().rect_stroke(actual,1.,Stroke::new(1.,rim),StrokeKind::Inside);

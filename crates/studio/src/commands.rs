@@ -20,7 +20,7 @@ impl Desk {
         matches!(code,
             1|2|6..=8|11..=14|22..=28|96|97|109..=111|115..=118|120..=130|132|133|135|153..=163
             |176..=182|190|209..=215|217|235..=242|259..=263|266|276|298|303..=309|311..=317
-            |322..=327|375|381|441..=469)
+            |322..=327|373..=379|381|441..=469)
     }
     pub(crate) fn run_command(&mut self,code:u16)->bool{
         if !self.supports_command(code) || self.input.contact.is_some() && !matches!(code,26..=28){
@@ -160,7 +160,16 @@ impl Desk {
                     }){self.message=e;}
                 }
             }
-            375=>{self.panel=true;self.dock.swatches();}
+            373..=379=>{
+                if code==375&&self.shell.active_layout==Mode::Desktop&&!self.shell.palette{
+                    self.panel=true;
+                    self.shell.options.rail=true;
+                    self.dock.swatches();
+                }else{
+                    self.dock.color_page(code);
+                    self.shell.palette=true;
+                }
+            }
             381=>{
                 self.finish_ink();
                 self.open_generated(self.editor.snapshot().1,format!("{} - 当前状态",self.projects.current.title));

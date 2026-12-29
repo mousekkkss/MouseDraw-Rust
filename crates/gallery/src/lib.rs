@@ -15,7 +15,7 @@ pub use files::{Change, Job, Outcome, apply, export};
 pub use layout::{
     Arrangement, Metrics, Mode, Page, Place, Query, Sort, Stack, State, View, select,
 };
-pub use preview::{Info, Picture, image_document, thumbnail};
+pub use preview::{Info, Picture, history, image_document, thumbnail};
 pub use studies::{STUDIES, study_document};
 
 type Result<T> = std::result::Result<T, String>;

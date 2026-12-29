@@ -62,6 +62,7 @@ impl Shelf {
         let width=ui.available_width().max(60.);
         let count=self.results.tally.iter().find(|(v,_)|v==&s).map_or(0,|(_,n)|*n);
         let (r,resp)=ui.allocate_exact_size(vec2(width,if self.touch{39.}else{34.}),Sense::click());
+        self.dragging.zone(r.intersect(ui.clip_rect()),&s,title);
         if selected || resp.hovered(){ui.painter().rect_filled(r,6.,if selected {c.pink}else{c.hover});}
         let fill=if selected {c.accent}else{c.text};
         let x=r.left()+17.+10.*depth.min(4) as f32;
@@ -107,7 +108,7 @@ impl Shelf {
             ui.separator();
             egui::CollapsingHeader::new(RichText::new("素材类型").color(c.sub).strong())
                 .default_open(true).show(ui,|ui|{
-                    for kind in [Kind::Brush,Kind::Tip,Kind::Texture,Kind::Pattern,Kind::Paper,Kind::Frame,Kind::Image]{
+                    for kind in [Kind::Brush,Kind::Tip,Kind::Texture,Kind::Pattern,Kind::Paper,Kind::Image]{
                         self.navigation_row(ui,Scope::Kind(kind),kind_icon(kind),kind.name(),0);
                     }
                 });
@@ -275,7 +276,7 @@ impl Shelf {
         if ctx.input(|i|i.key_pressed(Key::Space)){self.loupe=!self.loupe;}
         if ctx.input(|i|i.key_pressed(Key::F2)){self.edit_selected();}
         if ctx.input(|i|i.key_pressed(Key::F)){self.star();}
-        if ctx.input(|i|i.key_pressed(Key::Enter)){self.apply_selected(false);}
+        if ctx.input(|i|i.key_pressed(Key::Enter)){self.activate_default();}
     }
     pub(super) fn advance(&mut self,step:i64){
         if self.results.list.is_empty(){return;}
@@ -308,7 +309,7 @@ impl Shelf {
                         .color(if self.error {c.accent}else{c.sub}).size(12.)).truncate()).on_hover_text(&self.message);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                    if primary(ui,"使用素材",90.).clicked(){self.apply_selected(false);}
+                    if primary(ui,"使用素材",90.).clicked(){self.activate_default();}
                     if ui.button("查看原图").clicked(){self.loupe=true;}
                 });
             }
@@ -318,8 +319,11 @@ impl Shelf {
         let screen=ctx.screen_rect().size();
         let width=(screen.x-if screen.x>800.{44.}else{8.}).clamp(260.,1640.);
         let height=(screen.y-if screen.y>580.{42.}else{8.}).max(240.);
-        if self.previous_width==0. {
+        // Preserve manual choices until the device crosses a size class.
+        if self.previous_width==0. || (self.previous_width>=1110.)!=(width>=1110.) {
             self.side=width>=1110.;
+        }
+        if self.previous_width==0. || (self.previous_width>=925.)!=(width>=925.) {
             self.detail=width>=925.;
         }
         self.previous_width=width;
@@ -354,13 +358,13 @@ impl Shelf {
                     let (columns,_,_)=self.grid_size(grid.width());
                     self.shortcuts(ctx,columns);
                 }
-                if self.side {
+                if self.side && nav_width>0. {
                     let area=if overlay{body}else{Rect::from_min_size(body.min,vec2(nav_width,body.height()))};
                     ui.painter().rect_filled(area,0.,c.sheet);
                     ui.painter().vline(area.right(),area.y_range(),Stroke::new(1.,c.edge));
                     self.navigation(&mut section(ui,"nav",area.shrink(8.)));
                 }
-                if self.detail {
+                if self.detail && info_width>0. {
                     let area=if overlay{body}else{Rect::from_min_max(pos2(body.right()-info_width,body.top()),body.max)};
                     ui.painter().rect_filled(area,0.,c.sheet);
                     ui.painter().vline(area.left(),area.y_range(),Stroke::new(1.,c.edge));
@@ -386,7 +390,7 @@ impl Shelf {
                     }
                 });
                 if self.selected().is_some(){ui.horizontal(|ui|{
-                    if ui.button("使用").clicked(){self.apply_selected(false);}
+                    if ui.button("使用").clicked(){self.activate_default();}
                     if ui.button("参考").clicked(){self.target(Action::Pin);}
                     if ui.button("原图").clicked(){self.loupe=true;}
                 });}

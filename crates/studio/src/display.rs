@@ -230,6 +230,7 @@ impl Desk {
             bounds.min += vec2(20., 20.);
         }
         self.view.layout(bounds);
+        self.fit_around_controls(bounds);
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
         let budget = if self.gpu_enabled && self.resources.limits.accelerated {

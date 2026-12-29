@@ -4,7 +4,7 @@ use super::browser::primary;
 fn kind_picker(ui:&mut Ui,kind:&mut Kind){
     ui.horizontal_wrapped(|ui|{
         for k in Kind::ALL {
-            if k!=Kind::Brush{ui.selectable_value(kind,k,k.name());}
+            if k!=Kind::Brush && (k!=Kind::Frame || *kind==Kind::Frame){ui.selectable_value(kind,k,k.name());}
         }
     });
 }
@@ -67,6 +67,11 @@ impl Shelf {
                 self.mark(ids,|m|m.hidden=true);
                 self.notice("可从「隐藏的素材」恢复显示");
             }
+            Form::Reset(ids)=>{
+                for id in ids{self.book.marks.remove(id);}
+                self.updated(ids);
+                self.notice("已恢复原属性，使用记录仍保留");
+            }
             Form::ConfirmClearRefs=>self.target(Action::ClearRefs),
             Form::Parts=>{
                 if !self.parts.iter().any(|v|v.marked){return Err("请至少选择一张贴图".into());}
@@ -124,6 +129,10 @@ impl Shelf {
                         ui.heading(format!("隐藏 {} 项素材？",ids.len()));
                         ui.label("原始文件会保留，可从左侧的「隐藏的素材」恢复。");
                     }
+                    Form::Reset(ids)=>{
+                        ui.heading(format!("重置 {} 项素材的属性？",ids.len()));
+                        ui.label("恢复原名称、分类和标签，取消文件夹分配、收藏与隐藏。原图及使用记录会保留。");
+                    }
                     Form::ConfirmClearRefs=>{
                         ui.heading("收起所有参考图？");
                         ui.label("素材仍然保存在本机。");
@@ -153,7 +162,7 @@ impl Shelf {
                         });
                         ui.separator();
                         if ui.button("从文件导入此类素材…").clicked(){self.target(Action::Browse(Next::Image));dismiss=true;}
-                        ui.small("支持 PNG、JPEG、WebP、BMP、GIF 首帧、素材文件、分类簿、素材备份和 TOOL、SUT、LAYER 普通贴图。");
+                        ui.small("支持 PNG、JPEG、WebP、BMP、GIF 首帧、素材文件、分类簿、素材备份和 TOOL、SUT、SUTG、LAYER 普通贴图。");
                     }
                 }
                 if self.error {ui.colored_label(color(ui).accent,&self.message);}

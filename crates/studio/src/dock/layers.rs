@@ -1,3 +1,4 @@
+mod touch;
 use super::chrome::*;
 use crate::desk::Desk;
 use egui::{
@@ -115,6 +116,7 @@ pub(super) struct LayerPanel {
     paper_open: bool,
     hidden_paper: Option<[u16; 4]>,
     selected: HashSet<LayerId>,
+    multi: bool,
     solo: Option<Vec<(LayerId, bool)>>,
 }
 

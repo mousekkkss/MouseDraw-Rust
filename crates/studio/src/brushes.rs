@@ -88,7 +88,7 @@ pub struct Catalogue {
     pub pen_open: bool,
     pub studio: bool,
     search: bool,
-    pinned: bool,
+    pub pinned: bool,
     group_name: String,
     pub title: [String; 3],
 }

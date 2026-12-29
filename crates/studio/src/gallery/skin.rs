@@ -25,12 +25,31 @@ pub(super) fn diamond(ui:&Ui,p:Pos2,r:f32,fill:C,stroke:C){
 }
 fn emblem(ui:&Ui,p:Pos2,r:f32){
     let accent=color(ui).accent;
-    diamond(ui,p,r,accent,accent);
-    diamond(ui,p,r-2.4,accent,C::WHITE);
+    let dark=ui.visuals().dark_mode;
+    let rim=if dark{C::from_rgb(139,80,91)}else{accent};
+    let gap=if dark{C::from_rgb(44,38,45)}else{C::WHITE};
+    diamond(ui,p,r,gap,rim);
+    diamond(ui,p,r-2.4,accent,accent);
     let m=|x:f32,y:f32|p+vec2(x*r,y*r);
-    ui.painter().add(Shape::line(vec![m(-0.50,0.1),m(-0.24,-0.20),m(0.,0.27),m(0.24,-0.20),m(0.5,0.12)],
-        Stroke::new(1.5,C::WHITE)));
-    for d in [vec2(0.,-1.),vec2(0.,1.),vec2(1.,0.),vec2(-1.,0.)]{ui.painter().circle_filled(p+d*r,1.4,accent);}
+    ui.painter().add(Shape::line(vec![m(-0.47,0.11),m(-0.38,0.11),m(-0.19,-0.17),
+        m(-0.03,0.05),m(0.20,-0.23),m(0.40,0.09),m(0.48,0.09)],
+        Stroke::new((r*0.108).clamp(1.1,1.75),C::WHITE)));
+    for d in [vec2(0.,-1.),vec2(0.,1.),vec2(1.,0.),vec2(-1.,0.)]{
+        ui.painter().circle_filled(p+d*r*1.05,1.18,accent);
+    }
+}
+fn wordmark(ui:&Ui,pos:Pos2,size:f32){
+    let c=color(ui);
+    let mut x=pos.x;
+    for (text,tint) in [("Mouse",c.text),("Draw",c.accent)]{
+        let galley=ui.painter().layout_no_wrap(text.to_owned(),FontId::proportional(size),tint);
+        let p=pos2(x,pos.y-galley.size().y/2.);
+        x+=galley.size().x-0.5;
+        // Use the same face as the UI. A second narrow pass keeps the
+        // logotype legible on both low- and high-density displays.
+        ui.painter().galley(p,galley.clone(),tint);
+        ui.painter().galley(p+vec2(0.7,0.),galley,tint);
+    }
 }
 fn hit(ui:&Ui,r:Rect,key:&str)->egui::Response{
     ui.interact(r,ui.id().with(key),Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -43,7 +62,7 @@ pub(super) fn btn(ui:&Ui,r:Rect,key:&str,icon:Icon,title:&str,primary:bool,activ
         let (a,b)=if hot{(C::from_rgb(157,15,33),C::from_rgb(216,59,70))}
             else{(C::from_rgb(119,9,25),C::from_rgb(190,31,47))};
         gradient(ui,r,a,b);
-        ui.painter().rect_stroke(r,2.,Stroke::new(1.,C::from_white_alpha(44)),StrokeKind::Inside);
+        ui.painter().rect_stroke(r,2.,Stroke::new(1.,C::from_rgb(180,49,63)),StrokeKind::Inside);
     }else if active||hot{
         ui.painter().rect_filled(r,4.,if active{c.sheet}else{c.hover});
     }
@@ -91,32 +110,44 @@ fn backdrop(ui:&Ui,area:Rect){
         }
     }
     p.add(mesh);
-    let faint=|a:u8|C::from_white_alpha(if dark{a/15}else{a});
+    // Explicit premultiplied intensities keep very thin marks from
+    // turning into bright white streaks after gamma-space blending.
+    let faint=|a:u8|{
+        if !dark{return C::from_white_alpha(a);}
+        let alpha=a/11;
+        let tint=(alpha*3+4)/8;
+        C::from_rgba_premultiplied(tint,tint,tint,alpha)
+    };
     let w=area.width();
     let h=area.height();
     for i in 0..=((w/322.) as usize+1){
-        let x=i as f32*322.+32.;
-        for (offset,thickness,alpha) in [(0.,3.,147),(2.,13.,28),(52.,2.,85),(108.,1.,98),(126.,5.,23),(266.,4.,110)] {
+        let x=i as f32*322.+if dark{16.}else{32.};
+        let marks:&[(f32,f32,u8)]=if dark{
+            &[(0.,11.,25),(0.,6.,42),(0.,2.,105),(58.,1.,55)]
+        }else{
+            &[(0.,3.,147),(2.,13.,28),(52.,2.,85),(108.,1.,98),(126.,5.,23),(266.,4.,110)]
+        };
+        for &(offset,thickness,alpha) in marks{
             p.vline(area.left()+x+offset,area.y_range(),Stroke::new(thickness,faint(alpha)));
         }
     }
-    for (offset,slope) in [(0.32,-0.14),(0.402,-0.14),(0.61,0.10),(0.79,-0.14),(0.92,0.1)]{
+    for (offset,slope) in [(0.382,-0.14),(0.466,-0.14),(0.584,0.10),(0.797,-0.14),(0.699,0.1)]{
         let a=area.left_top()+vec2(0.,h*offset);
         let b=a+vec2(w,w*slope);
         for (s,alpha) in [(22.,9),(14.,16),(7.,27),(2.,47),(0.9,183)]{
             p.line_segment([a,b],Stroke::new(s,faint(alpha)));
         }
     }
-    for j in 0..41 {
+    for j in 0..32 {
         let x=(j as f32*0.618+0.12).fract();
         let y=(j as f32*0.437+0.68).fract();
         let center=area.min+vec2(x*w,y*h);
-        let r=6.+((j*173)%29) as f32*0.55;
+        let r=5.+((j*173)%29) as f32*0.46;
         let a=j as f32*0.93;
         let u=Vec2::angled(a)*r;
         let v=vec2(-u.y,u.x);
         p.add(Shape::convex_polygon(vec![center-u-v,center+u-v,center+u+v,center-u+v],
-            faint(46),Stroke::new(0.8,faint(151))));
+            faint(if dark{62}else{46}),Stroke::new(0.8,faint(if dark{92}else{151}))));
     }
     if w>760.{
         for j in 0..44 {
@@ -157,16 +188,14 @@ fn header(ui:&mut Ui,desk:&mut Desk,r:Rect)->bool{
     if btn(ui,sync,"连接电脑",Icon::MonitorSmartphone,
         if compact{""}else if desk.lan.active(){"已连接"}else{"连接电脑"},false,desk.lan.active()).clicked(){desk.lan.open=true;}
     let brand=right-l>353.;
-    emblem(ui,pos2(l+15.,mid),if compact{13.}else{16.});
+    emblem(ui,pos2(l+16.,mid),if compact{12.}else if w<=900.{14.}else{17.});
     if brand{
-        let size=if w>900.{22.}else{19.};
-        let pos=pos2(l+43.,mid);
-        let mouse=ui.painter().text(pos,Align2::LEFT_CENTER,"Mouse",FontId::proportional(size),c.text);
-        ui.painter().text(mouse.right_center(),Align2::LEFT_CENTER,"Draw",FontId::proportional(size),c.accent);
+        let size=if w>900.{22.}else{20.};
+        wordmark(ui,pos2(l+if w>900.{44.}else{38.},mid),size);
     }
-    let start=l+if brand{if w>900.{(0.175*w).clamp(191.,287.)}else{146.}}else{34.};
+    let start=l+if brand{(0.20*w).clamp(147.,220.)}else{34.};
     let compact_tabs=right-start<182.;
-    let tab=if compact_tabs{34.}else if w>900.{84.}else{78.};
+    let tab=if compact_tabs{34.}else if w>900.{84.}else{64.};
     let here=cell(start,r.top(),tab,r.height()-1.);
     let draw=cell(here.right()+if compact_tabs{5.}else{13.},r.top(),if compact_tabs{34.}else{108.},r.height()-1.);
     let show=|rect:Rect,icon:Icon,title:&str,col:C| {
@@ -188,8 +217,9 @@ impl Gallery{
         let (w,h)=(screen.width(),screen.height());
         let portrait=w<756.||w<h&&w<=1100.;
         let compact=h<=720.;
+        let landscape=compact&&!portrait&&w>=960.&&h>=580.;
         let top=if w<=700.||compact{50.}else{56.};
-        let foot=if compact{36.}else if w<1180.{41.}else{46.};
+        let foot=if compact&&!landscape{36.}else if compact||w<1180.{41.}else{46.};
         let body=cell(screen.left(),screen.top()+top,w,(h-top-foot).max(1.));
         backdrop(ui,screen);
         if header(ui,desk,cell(screen.left(),screen.top(),w,top)){self.open=false;}
@@ -197,9 +227,9 @@ impl Gallery{
         let left=if portrait{if w>=700.{21.}else{12.}}else if w<980.{184.}
             else{(w*0.22).clamp(213.,345.)};
         let pad=if portrait{left}else if w<980.{18.}else if w<=1180.{w*0.036}else{(w*0.047).clamp(24.,106.)};
-        let margin=if portrait{if w>=700.{12.}else{9.}}else if compact{(h*0.034).max(14.)}else{(h*0.041).clamp(16.,56.)};
+        let margin=if portrait{if w>=700.{12.}else{9.}}else if compact&&!landscape{(h*0.034).max(14.)}else{(h*0.041).clamp(16.,56.)};
         let mut y=body.top()+margin;
-        let bottom=body.bottom()-if portrait{9.}else if compact{h*0.015}else{(h*0.03).clamp(12.,34.)};
+        let bottom=body.bottom()-if portrait{9.}else if landscape{h*0.035}else if compact{h*0.015}else{(h*0.03).clamp(12.,34.)};
         let x=if portrait{
             let height=if w>=700.{43.}else{36.};
             self.tabs(ui,cell(screen.left()+left,y,w-left-pad,height));
@@ -212,7 +242,7 @@ impl Gallery{
         let width=(screen.right()-x-pad).max(1.);
         let bar=if portrait&&w<700.{35.}else{42.};
         self.toolbar(ui,desk,cell(x,y,width,bar));
-        y+=bar+if portrait{9.}else if compact{9.}else{15.};
+        y+=bar+if portrait||compact{9.}else{15.};
         ui.painter().hline(x..=x+width,y,Stroke::new(1.,color(ui).edge));
         let crumb=if compact{41.}else{48.};
         self.crumb(ui,cell(x,y,width,crumb));
@@ -233,17 +263,25 @@ impl Gallery{
     }
 
     fn tabs(&mut self,ui:&Ui,r:Rect){
-        let width=r.width()/6.;
+        let extra=if self.query.search.is_empty()&&r.width()>560.{0.15}else{0.};
+        let width=r.width()/(6.+extra);
+        let mut x=r.left();
         for (i,mode) in Mode::ALL.into_iter().enumerate(){
             let key=mode.label();
-            let area=cell(r.left()+i as f32*width,r.top(),width-1.,r.height());
             let active=self.query.search.is_empty()&&self.query.mode==mode;
+            let slot=width*if active{1.+extra}else{1.};
+            let area=cell(x,r.top(),slot-1.,r.height());
+            x+=slot;
             let response=hit(ui,area,key);
             let c=color(ui);
             if active{gradient(ui,area,C::from_rgb(96,13,22),C::from_rgb(195,32,44));}
             else if response.hovered(){ui.painter().rect_filled(area,2.,c.hover);}
             let narrow=width<61.;
-            label(ui,area,Align2::CENTER_CENTER,if width<78.{11.}else{14.},
+            let title=if active&&width>92.{
+                diamond(ui,area.center()-vec2(31.,0.),7.,C::from_rgb(202,73,87),C::from_rgb(241,132,145));
+                area.translate(vec2(8.,0.))
+            }else{area};
+            label(ui,title,Align2::CENTER_CENTER,if width<78.{11.}else{14.},
                 if active{C::WHITE}else{c.text},
                 if narrow{["全部","最近","收藏","文件夹","素材","示例"][i]}else{key});
             if response.clicked(){self.switch(mode);}
@@ -261,7 +299,7 @@ impl Gallery{
             label(ui,cell(x,y+15.,r.right()-x,53.),Align2::LEFT_CENTER,
                 if compact{29.}else{(w*0.0302).clamp(29.,53.)},c.text,"工 程 库");
         }
-        let gap=if compact{4.}else{(h*0.0105).clamp(5.,14.)};
+        let gap=if compact&&h<580.{4.}else{(h*0.0105).clamp(5.,14.)};
         let height=if compact{(h*0.062).clamp(29.,44.)}else{(h*0.0555).clamp(37.,65.)}
             .min(((r.height()-if h>460.{120.}else{40.}-gap*5.)/6.).max(17.));
         let start=r.center().y-(height*6.+gap*5.)*0.5+if compact{0.}else{7.};
@@ -283,7 +321,7 @@ impl Gallery{
                 for k in 0..21 {
                     let a=stripe.right()-k as f32*4.;
                     ui.painter().line_segment([pos2(a,stripe.top()),pos2(a-19.,stripe.bottom())],
-                        Stroke::new(1.,C::from_white_alpha(14)));
+                        Stroke::new(1.,C::from_rgba_premultiplied(14,7,8,14)));
                 }
                 for (o,tint) in [(-12.,C::from_rgb(80,12,23)),(-8.,C::from_rgb(217,78,84)),(-5.,C::from_rgb(100,12,24))]{
                     diamond(ui,center+vec2(o,0.),15.,tint,tint);
@@ -291,7 +329,7 @@ impl Gallery{
                 diamond(ui,center,15.,C::from_rgb(176,30,45),C::from_white_alpha(215));
                 C::WHITE
             }else{
-                if response.hovered(){ui.painter().rect_filled(row,3.,C::from_white_alpha(22));}
+                if response.hovered(){ui.painter().rect_filled(row,3.,c.hover);}
                 diamond(ui,center-vec2(5.,0.),10.,c.edge,c.edge);
                 diamond(ui,center,11.,if response.hovered(){c.accent}else{c.sub.gamma_multiply(0.82)},c.edge);
                 c.text
@@ -330,25 +368,28 @@ impl Gallery{
     }
 
     fn toolbar(&mut self,ui:&mut Ui,desk:&mut Desk,r:Rect) {
-        let narrow=r.width()<595.;
+        let screen=ui.max_rect().width();
+        let narrow=r.width()<595.||screen<=920.;
         let tiny=r.width()<420.;
         let c=color(ui);
         let gap=if narrow{4.}else{8.};
-        let size=if tiny{28.}else if narrow{35.}else{41.};
+        let size=if tiny{28.}else if r.width()<595.{35.}else{41.};
         let mut x=r.left();
         let mut next=|w:f32|{
             let out=cell(x,r.top(),w,r.height());
             x+=w+gap;
             out
         };
-        let new=next(if tiny{35.}else if narrow{96.}else{119.});
+        let new=next(if tiny{35.}else if narrow{98.}else if screen<=1180.{112.}else{127.});
         if btn(ui,new,"新建工程",Icon::Plus,if tiny{""}else{"新建工程"},true,false).clicked(){desk.new_project_dialog();}
-        let import=next(if narrow{size}else{80.});
-        ui.painter().rect_stroke(import,3.,Stroke::new(1.,c.edge),StrokeKind::Inside);
+        let import=next(if narrow{size}else if screen<=1180.{80.}else{87.});
+        let field=if ui.visuals().dark_mode{c.sheet}else{C::from_white_alpha(154)};
+        ui.painter().rect(import,3.,field,Stroke::new(1.,c.edge),StrokeKind::Inside);
         if btn(ui,import,"导入",Icon::Upload,if narrow{""}else{"导入"},false,false).clicked(){desk.file_picker(false);}
-        if !tiny {
-            let full=r.width()>766.;
+        if r.width()>=302. {
+            let full=screen>=980.&&!narrow;
             let folder=next(if full{91.}else{size});
+            if full{ui.painter().rect(folder,3.,field,Stroke::new(1.,c.edge),StrokeKind::Inside);}
             if btn(ui,folder,"素材库",Icon::Images,if full{"素材库"}else{""},false,false).clicked(){
                 desk.materials.open=true;
             }
@@ -361,7 +402,7 @@ impl Gallery{
             let rect=cell(divider+(size+2.)*i as f32,r.top(),size,r.height());
             if icon(ui,rect,hint,symbol,self.state.view==v){self.view(v);}
         }
-        let width=(divider-x-gap*2.).max(16.).min(if narrow{260.}else{(ui.max_rect().width()*0.17).clamp(178.,290.)});
+        let width=(divider-x-gap*2.).max(16.).min(if narrow{344.}else{(screen*0.17).clamp(212.,290.)});
         let search=cell(divider-width-2.*gap,r.top(),width,r.height());
         ui.painter().rect(search,4.,if ui.visuals().dark_mode{c.field}else{C::from_white_alpha(157)},
             Stroke::new(1.,c.edge),StrokeKind::Inside);
@@ -372,6 +413,10 @@ impl Gallery{
             .id_salt("gallery-search").frame(false).hint_text(if width<165.{"搜索"}else{"搜索工程和素材"})
             .font(FontId::proportional(13.)).desired_width(text.width()).char_limit(512));
         if std::mem::take(&mut self.search_focus){edit.request_focus();}
+        if !has_text&&width>237.&&!edit.has_focus()&&!desk.android{
+            label(ui,cell(search.right()-53.,search.top(),43.,search.height()),
+                Align2::RIGHT_CENTER,11.,c.sub,"Ctrl F");
+        }
         let clear=has_text&&icon(ui,cell(search.right()-25.,search.center().y-11.,22.,22.),"清空搜索",Icon::X,false);
         if edit.changed()||clear{
             if clear{self.query.search.clear();}
@@ -493,14 +538,35 @@ impl Gallery{
         }
         right-=84.;
         if !desk.projects.recovery.is_empty(){
-            if btn(ui,cell(right-86.,y-15.,86.,30.),"恢复副本",Icon::History,"恢复副本",false,false).clicked(){
+            let compact=right-root.right()<175.;
+            let width=if compact{33.}else{86.};
+            if btn(ui,cell(right-width,y-15.,width,30.),"恢复副本",Icon::History,
+                if compact{""}else{"恢复副本"},false,false).clicked(){
                 desk.projects.restore_open=true;
             }
-            right-=90.;
+            right-=width+4.;
+        }
+        if !self.projects.is_empty()||desk.android{
+            let compact=right-root.right()<155.;
+            let width=if compact{33.}else{83.};
+            if btn(ui,cell(right-width,y-15.,width,30.),"浏览本机历史版本",Icon::History,
+                if compact{""}else{"历史版本"},false,false).clicked(){
+                self.versions_dialog(self.current());
+            }
+            right-=width+4.;
+        }
+        let desktop=!desk.android&&desk.shell.options.layout==crate::shell::Mode::Desktop;
+        if desktop&&r.width()>=960.{
+            if text_button(ui,cell(right-62.,y-15.,62.,30.),"快捷键","快捷键",false){
+                desk.shortcuts.settings();
+            }
+            right-=65.;
         }
         let note=if self.status_at.is_some_and(|t|t.elapsed()<Duration::from_secs(7)){
             self.message.as_str()
         }else if self.work.tasks.scan.is_some(){"正在刷新工程库…"}
+        else if self.work.read_only{"布局只读 · 刷新以重试"}
+        else if self.state.view==View::Gallery&&desktop{"←  →  浏览　Enter 打开"}
         else if self.state.view==View::Gallery{"左右滑动浏览 · 轻点封面打开"}
         else if self.query.organized(){"长按多选 · 拖动排序与堆叠 · 空格预览"}
         else{"空格快速预览"};

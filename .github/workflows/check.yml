@@ -115,5 +115,15 @@ jobs:
             materials-portrait.png
             shortcuts.png
             settings.png
+            tablet.png
+            tablet-layers.png
+            float.png
+            sketch.png
+            sketch-portrait.png
+            sketch-colors.png
+            tablet-compact.png
+            light-left.png
+            graphite.png
+            floating-dock.png
           if-no-files-found: ignore
           retention-days: 1

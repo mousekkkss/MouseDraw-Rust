@@ -134,25 +134,37 @@ impl Zoom {
 }
 
 pub(super) fn backdrop(ui:&Ui,rect:Rect,style:Surface){
+    paint_backdrop(ui,rect,style,false);
+}
+pub(super) fn material_backdrop(ui:&Ui,rect:Rect,style:Surface,card:&Card){
+    let style=if style==Surface::Checks && card.origin==Origin::Brush{Surface::Light}else{style};
+    paint_backdrop(ui,rect,style,card.meta.preview_dark);
+}
+fn paint_backdrop(ui:&Ui,rect:Rect,style:Surface,bright_ink:bool){
+    // A dark workbench still needs a light ground under transparent ink.
+    // Bright, translucent source pixels carry their own preview hint.
     let shade=match style {
-        Surface::Checks=>if ui.visuals().dark_mode{72}else{232},
+        Surface::Checks if bright_ink=>80,
+        Surface::Checks=>if ui.visuals().dark_mode{195}else{233},
         Surface::Light=>248,Surface::Gray=>140,Surface::Dark=>54,
     };
     let p=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     p.rect_filled(rect,4.,C::from_gray(shade));
     if style!=Surface::Checks || !rect.is_positive(){return;}
     let size=10f32.max(rect.width().max(rect.height())/52.);
+    let mut mesh=Mesh::default();
     for row in 0..(rect.height()/size).ceil() as i32 {
         for col in (row%2..(rect.width()/size).ceil() as i32).step_by(2){
             let at=rect.min+vec2(col as f32,row as f32)*size;
-            p.rect_filled(Rect::from_min_size(at,Vec2::splat(size)),0.,C::from_gray(shade-17));
+            mesh.add_colored_rect(Rect::from_min_size(at,Vec2::splat(size)),C::from_gray(shade-17));
         }
     }
+    p.add(mesh);
 }
 pub(super) fn raw(card:&Card)->Vec2{vec2(card.meta.width as f32,card.meta.height as f32)}
 
 impl Shelf {
-    pub fn cancel_gesture(&mut self){self.gesture=Gesture::default();}
+    pub fn cancel_gesture(&mut self){self.gesture=Gesture::default();self.dragging.cancel();}
     fn zoom_at(&mut self,target:Target)->Option<&mut Zoom>{
         match target {
             Target::Panel|Target::Loupe=>Some(&mut self.zoom),
@@ -163,7 +175,8 @@ impl Shelf {
         let (n,zoom,size)=match target {
             Target::Reference(i)=>{
                 let pin=self.prefs.refs.get(i)?;
-                (*self.results.by_id.get(&pin.id)?,pin.zoom.clone(),960)
+                let side=self.cache.reference_size(i==self.current_ref,self.prefs.refs.len());
+                (*self.results.by_id.get(&pin.id)?,pin.zoom.clone(),side)
             }
             _=>(self.selected()?,self.zoom.clone(),if target==Target::Panel{960}else{2560}),
         };
@@ -233,7 +246,7 @@ impl Shelf {
         let size=if target==Target::Loupe{2560}else{960};
         let visual=self.cache.request(card,size);
         let response=ui.interact(rect,ui.id().with("image-stage"),Sense::click_and_drag());
-        backdrop(ui,rect,self.prefs.surface);
+        material_backdrop(ui,rect,self.prefs.surface,card);
         if self.form.is_none() && (!self.loupe || target==Target::Loupe){self.viewports.push((target,rect));}
         if response.hovered() && let Some(pos)=response.hover_pos() {
             let wheel=ui.input(|i|i.raw_scroll_delta.y);

@@ -138,6 +138,55 @@ fn layout_migration_preserves_offline_members_and_isolates_roots() {
 }
 
 #[test]
+fn damaged_layout_preserves_bytes_and_recovers_only_its_own_library(){
+    let dir=tempdir().unwrap();
+    let data=dir.path();
+    let root=data.join("workspace");
+    let ctx=Context::standalone();
+    let mut state=State::default();
+    state.recent("journey.mds");
+    state.stars.insert("journey.mds".into());
+    state.store(data,&root,&ctx).unwrap();
+    let private=data.join("Gallery");
+    let all=||fs::read_dir(&private).unwrap()
+        .map(|entry|entry.unwrap().path()).collect::<Vec<_>>();
+    let primary=all().into_iter().find(|p|!p.to_string_lossy().contains(".recovery.")).unwrap();
+    let mirror=primary.with_extension("recovery.json");
+    let broken=br#"{"partial":"#;
+    fs::write(&primary,broken).unwrap();
+    assert!(State::load(data,&root).is_err());
+    let (again,note)=State::recover(data,&root,&ctx).unwrap();
+    assert_eq!(again,state);
+    assert!(note.is_some());
+    assert_eq!(State::load(data,&root).unwrap(),state);
+    assert!(all().iter().any(|p|fs::read(p).unwrap().as_slice()==broken));
+    assert_eq!(all().len(),3);
+    fs::write(&primary,broken).unwrap();
+    fs::write(&mirror,b"invalid mirror").unwrap();
+    let (fallback,note)=State::recover(data,&root,&ctx).unwrap();
+    assert_eq!(fallback,State::default());
+    assert!(note.is_some());
+    assert_eq!(all().len(),4);
+    assert_eq!(fs::read(&primary).unwrap().as_slice(),broken);
+    assert_eq!(State::recover(data,&data.join("elsewhere"),&ctx).unwrap(),(State::default(),None));
+    assert_eq!(all().len(),4);
+}
+
+#[cfg(unix)]
+#[test]
+fn unsafe_layout_path_keeps_external_record_untouched(){
+    let private=tempdir().unwrap();
+    let external=tempdir().unwrap();
+    let data=private.path();
+    let root=data.join("workspace");
+    let ctx=Context::standalone();
+    std::os::unix::fs::symlink(external.path(),data.join("Gallery")).unwrap();
+    assert!(State::default().store(data,&root,&ctx).is_err());
+    assert!(State::recover(data,&root,&ctx).is_err());
+    assert_eq!(fs::read_dir(external.path()).unwrap().count(),0);
+}
+
+#[test]
 fn disk_moves_guard_open_files_revisions_and_existing_targets() {
     let (dir, bank) = synthetic(&["a.mds", "b.mds", "work/a.mds"]);
     let ctx = Context::standalone();
@@ -233,6 +282,26 @@ fn export_zip_uses_distinct_basenames_and_no_extension_assumptions() {
         .unwrap();
     assert_eq!(text, "work/a.mds");
     assert!(export(root, &cards, &out, true, &Context::standalone()).is_err());
+}
+
+#[test]
+fn history_checks_revision_and_rejects_a_replaced_project(){
+    let dir=tempdir().unwrap();
+    let root=dir.path();
+    let file=root.join("scene.mds");
+    let ctx=Context::standalone();
+    let mut doc=Document::new(128,128,Depth::Sixteen).unwrap();
+    let saved=mousedraw_mds::save(&file,&doc,None,7,&ctx).unwrap();
+    let bank=scan(root,false,&ctx).unwrap();
+    let card=&bank.entries["scene.mds"];
+    assert!(history(root,card,64,&ctx).is_err());
+    assert_eq!(history(root,card,16<<20,&ctx).unwrap()[0].revision,7);
+    doc.active_mut().pixels.row_mut(0,0,1)[0]=[123,456,789,65535];
+    mousedraw_mds::save(&file,&doc,Some(&saved.stamp),13,&ctx).unwrap();
+    assert!(history(root,card,16<<20,&ctx).is_err());
+    let updated=scan(root,false,&ctx).unwrap();
+    let records=history(root,&updated.entries["scene.mds"],16<<20,&ctx).unwrap();
+    assert_eq!(records.iter().map(|r|r.revision).collect::<Vec<_>>(),vec![13,7]);
 }
 
 #[test]

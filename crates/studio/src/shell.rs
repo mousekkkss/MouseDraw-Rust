@@ -72,6 +72,7 @@ impl Options {
     }
 }
 pub struct Shell {
+    pub adjust:crate::ui::adjust::Adjust,
     pub options:Options,
     pub native_scale:f32,
     pub settings:bool,
@@ -97,7 +98,7 @@ impl Shell {
     pub fn new(android:bool)->Self{
         let layout=if android {Mode::Tablet}else{Mode::Desktop};
         Self{
-            options:Options{layout,..Options::default()}, native_scale:1., settings:false,settings_tab:0,
+            options:Options{layout,..Options::default()}, native_scale:1., settings:false,settings_tab:0,adjust:Default::default(),
             custom_window:!android,maximized:false,fullscreen:false,cursor:None,
             tool_window:false, foreground:None,hot:None,layer_strip:true, chooser:false,palette:false,
             compact_bar:false,active_layout:layout,last_selection:None,transparent:false,
@@ -128,7 +129,7 @@ impl Shell {
         }
     }
     pub fn dismiss(&mut self)->bool{
-        if self.action_dialog.take().is_some() || self.foreground.take().is_some(){return true;}
+        if self.action_dialog.take().is_some() || self.adjust.close() || self.foreground.take().is_some(){return true;}
         for flag in [&mut self.chooser,&mut self.palette,&mut self.tool_window,&mut self.settings]{
             if std::mem::take(flag) {return true;}
         }

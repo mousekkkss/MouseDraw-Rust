@@ -26,6 +26,8 @@ impl Shelf {
         let (cols,width,height)=self.grid_size(ui.available_width());
         let gap=if self.mode()==Mode::List{5.}else{12.};
         let total=self.results.list.len().div_ceil(cols);
+        let visible_rows=(ui.available_height()/(height+gap)).ceil() as usize;
+        self.cache.visible_grid(self.results.list.len().min(cols*visible_rows.saturating_add(2)));
         let mut area=egui::ScrollArea::vertical().id_salt(("material-cards",quick)).auto_shrink([false,false]);
         ui.spacing_mut().item_spacing.y=gap;
         if self.scroll_to && !quick{
@@ -55,15 +57,14 @@ impl Shelf {
         let checked=self.checked.contains(&id);
         let selected=active||checked;
         let key=ui.id().with(&id);
-        let response=ui.interact(r,key,Sense::click());
+        let sense=if self.touch{Sense::click()}else{Sense::click_and_drag()};
+        let response=ui.interact(r,key,sense);
         let border=if selected{c.accent}else if response.hovered(){c.grip}else{c.edge};
         ui.painter().rect(r,10.,if selected{c.pink}else{c.sheet},Stroke::new(if selected{2.}else{1.},border),StrokeKind::Inside);
         let list=self.mode()==Mode::List;
         let main=if list{Rect::from_min_size(r.min+Vec2::splat(6.),vec2(64.,60.))}
             else{Rect::from_min_size(r.min+Vec2::splat(4.),Vec2::splat(r.width()-8.))};
-        let surface=if card.origin==Origin::Brush{Surface::Light}
-            else if card.meta.preview_dark && self.prefs.surface==Surface::Checks {Surface::Dark}else{self.prefs.surface};
-        viewport::backdrop(ui,main,surface);
+        viewport::material_backdrop(ui,main,self.prefs.surface,card);
         if let Some(visual)=self.cache.request(card,300){
             let inset=if response.hovered() && !self.touch{1.}else{4.};
             Zoom::default().paint(ui.painter(),main.shrink(inset),viewport::raw(card),&visual);
@@ -98,14 +99,26 @@ impl Shelf {
         if flag.clicked(){
             self.mark(std::slice::from_ref(&id),|m|m.star=!favorite);return;
         }
+        if self.task.is_none() && !self.loupe && self.form.is_none() && response.is_pointer_button_down_on()
+            && let Some((pos,time))=ui.input(|i|i.pointer.primary_pressed().then_some((i.pointer.press_origin()?,i.time)))
+            && !star.contains(pos) {
+            self.dragging.begin(&id,pos,time,self.touch);
+        }
         if response.clicked() || response.secondary_clicked() || response.double_clicked(){
+            let range=response.clicked() && ui.input(|i|i.modifiers.shift);
+            if range {self.select_range(index);}
+            if response.secondary_clicked() && !checked {self.checked.clear();}
             self.choose(id.clone());
-            if response.clicked() {
+            if response.clicked() && !range {
                 if ui.input(|i|i.modifiers.command) {self.many=true;}
                 if self.many {
                     if !self.checked.remove(&id){self.checked.insert(id.clone());}
                 }else if response.double_clicked() {
-                    if quick {self.apply_selected(false);}else{self.loupe=true;}
+                    if quick {self.activate_default();}else{self.loupe=true;}
+                }else if !quick{
+                    self.detail=true;
+                    if self.previous_width<1110.{self.side=false;}
+                    ui.ctx().request_repaint();
                 }
             }
         }
@@ -114,18 +127,45 @@ impl Shelf {
         response.clone().on_hover_text(description);
         response.context_menu(|ui|{
             if ui.button("查看原图    空格").clicked(){self.choose(id.clone());self.loupe=true;ui.close_menu();}
-            if ui.button("使用素材    Enter").clicked(){self.choose(id.clone());self.apply_selected(false);ui.close_menu();}
+            if ui.button("使用素材    Enter").clicked(){self.choose(id.clone());self.activate_default();ui.close_menu();}
             if ui.button("编辑名称、标签或文件夹    F2").clicked(){self.choose(id.clone());self.edit_selected();ui.close_menu();}
             if ui.button(if favorite{"取消收藏"}else{"加入我的收藏"}).clicked(){self.choose(id.clone());self.star();ui.close_menu();}
             if self.cards[index].origin!=Origin::Brush {
+                if ui.button("置入为新图层").clicked(){self.choose(id.clone());self.apply_selected(false);ui.close_menu();}
                 if ui.button("悬浮参考图").clicked(){self.choose(id.clone());self.target(Action::Pin);ui.close_menu();}
                 if ui.button("作为独立工程打开").clicked(){self.choose(id.clone());self.apply_selected(true);ui.close_menu();}
+                if ui.button("保存原图 PNG…").clicked(){self.choose(id.clone());self.target(Action::Export(Export::Png));ui.close_menu();}
                 if ui.button("导出素材…").clicked(){self.choose(id.clone());self.target(Action::Export(Export::Material));ui.close_menu();}
+            }
+            if self.book.marks.contains_key(&id) && ui.button("重置属性…").clicked(){
+                self.choose(id.clone());self.reset_selected();ui.close_menu();
             }
             if ui.button(if self.cards[index].hidden{"恢复显示"}else{"隐藏素材"}).clicked(){
                 self.choose(id);self.hide_selected();ui.close_menu();
             }
         });
+    }
+    pub(super) fn select_range(&mut self,index:usize){
+        let list=&self.results.list;
+        let Some(end)=list.iter().position(|i|*i==index) else{return;};
+        let start=self.selected().and_then(|n|list.iter().position(|i|*i==n)).unwrap_or(end);
+        self.many=true;
+        for &n in &list[start.min(end)..=start.max(end)]{
+            self.checked.insert(self.cards[n].id().to_owned());
+        }
+    }
+    pub(super) fn reset_selected(&mut self){
+        let ids=self.selected_ids();
+        if !ids.is_empty(){self.form=Some(Form::Reset(ids));}
+    }
+    pub(super) fn activate_default(&mut self){
+        if self.query.scope!=Scope::Surface
+            && let [n]=self.chosen().as_slice()
+            && self.cards[*n].kind==Kind::Tip{
+            self.target(Action::Texture{paper:false,card:Box::new(self.cards[*n].clone())});
+            return;
+        }
+        self.apply_selected(false);
     }
     pub(super) fn apply_selected(&mut self,new:bool){
         let selection=self.chosen();
@@ -140,7 +180,7 @@ impl Shelf {
             self.fail("分层置入时请只选择图像素材");return;
         }
         let items=selection.into_iter().map(|i|self.cards[i].clone()).collect();
-        self.target(Action::Place{new,items});
+        self.target(Action::Place{new,items,at:None});
     }
     pub(super) fn star(&mut self){
         let ids=self.selected_ids();
@@ -148,7 +188,7 @@ impl Shelf {
         self.mark(&ids,|m|m.star=add);
     }
     pub(super) fn edit_selected(&mut self){
-        let Some(n)=self.selected()else{return;};
+        let Some(n)=self.chosen().first().copied()else{return;};
         let item=&self.cards[n];
         let ids=self.selected_ids();
         let one=ids.len()==1;

@@ -113,10 +113,7 @@ impl Shelf {
                 ui.end_row();
             }
         });
-        if let Some(frame)=&m.geometry {
-            let count=frame.get("frames").and_then(|v|v.as_array()).map_or(0,Vec::len);
-            ui.small(format!("{count} 个分格 · 保留原始分格描述"));
-        }
+        if m.geometry.is_some(){ui.small("保留原有版式描述，按图像置入");}
         let hidden=card.hidden;
         let brush=card.origin==Origin::Brush;
         let keywords=card.keywords.clone();
@@ -129,6 +126,9 @@ impl Shelf {
             if same_size(ui,"编辑与移动").clicked(){self.edit_selected();}
             if ui.button(if hidden{"恢复显示"}else{"隐藏素材"}).clicked(){self.hide_selected();}
         });
+        if self.book.marks.contains_key(self.cards[index].id()) && ui.button("重置属性…").clicked(){
+            self.reset_selected();
+        }
         if !brush {
             ui.horizontal(|ui|{
                 if same_size(ui,"原图 PNG").clicked(){self.target(Action::Export(Export::Png));}

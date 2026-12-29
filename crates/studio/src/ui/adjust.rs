@@ -1,0 +1,297 @@
+//! Native touch controls. Track each physical packet independently of the
+//! presentation rate. An overrun beyond either end cannot consume the reverse
+//! movement, even if many packets arrive before the next frame.
+use super::*;
+use crate::{Phase, Source, Pointer};
+use egui::{LayerId,Pos2,Order,Id,Key};
+use std::f32::consts::{FRAC_PI_2,TAU};
+
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub(super) enum Param { Size,Power,Flow,Smooth }
+use Param::*;
+impl Param {
+    fn bounds(self)->(f32,f32){match self{Size=>(1.,1200.),Flow=>(0.1,100.),_=>(0.,100.)}}
+    fn label(self,t:Tool)->&'static str{match self{Size=>"笔尖大小", Power if t==Tool::Smudge=>"涂抹强度",Power=>"不透明度",Flow=>"流量",Smooth=>"防抖"}}
+    fn unit(self)->&'static str{if self==Size{"px"}else{"%"}}
+    fn ratio(self,value:f32,rail:bool)->f32{
+        let (a,b)=self.bounds();
+        let u=((value-a)/(b-a)).clamp(0.,1.);
+        if self!=Size{u}else if rail{u.powf(1./2.6)}else{u.cbrt()}
+    }
+    fn value(self,fraction:f32,rail:bool)->f32{
+        let (a,b)=self.bounds();
+        let v=fraction.clamp(0.,1.);
+        a+(b-a)*if self!=Size{v}else if rail{v.powf(2.6)}else{v*v*v}
+    }
+    fn get(self,d:&Desk)->f32{
+        let b=d.brush();
+        match self{Size=>b.size,Power if d.tool==Tool::Smudge=>b.smudge_strength*100.,Power=>b.opacity*100.,Flow=>b.flow*100.,Smooth=>b.stabilization*100.}
+    }
+    fn set(self,d:&mut Desk,value:f32){
+        let smudge=d.tool==Tool::Smudge;
+        let b=d.brush_mut();
+        match self{Size=>b.size=value,Power if smudge=>b.smudge_strength=value*0.01,Power=>b.opacity=value*0.01,Flow=>b.flow=value*0.01,Smooth=>b.stabilization=value*0.01}
+    }
+}
+#[derive(Clone,Copy)]
+struct Target { area:Rect,layer:LayerId,kind:Param,rail:bool,whole:bool }
+#[derive(Clone,Copy)]
+struct Drag {
+    owner:(Source,u64),at:Pos2,target:Target,
+    origin:f32,value:f32,travel:f32,horizontal:Option<bool>,fine:bool,
+}
+impl Drag {
+    fn update(&mut self,pt:Pos2,shift:bool)->Option<f32>{
+        let t=self.target;
+        if t.rail{
+            let r=t.area;
+            self.value=t.kind.value((r.bottom()-13.-pt.y)/(r.height()-26.).max(1.),true);
+            return Some(self.value.round());
+        }
+        let delta=pt-self.at;
+        if self.horizontal.is_none(){
+            if delta.x.abs().max(delta.y.abs())<if self.owner.0==Source::Finger{7.}else{4.}{return None;}
+            self.horizontal=Some(delta.x.abs()>delta.y.abs());
+        }
+        let (along,across)=if self.horizontal==Some(true){(delta.x,delta.y.abs())}else{(-delta.y,delta.x.abs())};
+        let step=along-self.travel;
+        self.travel=along;
+        self.fine=shift || across>=if self.fine{52.}else{68.};
+        let (a,b)=t.kind.bounds();
+        self.value=if self.fine{
+            (self.value+step*if t.whole {0.2}else{0.05}).clamp(a,b)
+        }else{
+            t.kind.value(t.kind.ratio(self.value,false)+step/270.,false)
+        };
+        let m=if self.fine && !t.whole{10.}else{1.};
+        Some(((self.value*m).round()/m).clamp(a,b))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Adjust {
+    hits:[Option<Target>;2],
+    active:Option<Drag>,
+    edit:Option<Param>,
+    number:Option<String>,
+    fresh:bool
+}
+impl Adjust {
+    pub fn begin(&mut self){self.hits=[None;2];}
+    pub fn dragging(&self)->bool{self.active.is_some()}
+    pub fn modal(&self)->bool{self.edit.is_some()}
+    pub fn close(&mut self)->bool{
+        self.number=None;
+        self.edit.take().is_some()
+    }
+}
+
+impl Desk {
+    pub fn cancel_adjust(&mut self)->bool{
+        let Some(d)=self.shell.adjust.active.take()else{return false;};
+        d.target.kind.set(self,d.origin);
+        self.context.request_repaint();true
+    }
+    pub fn adjust_pointer(&mut self,p:Pointer,pt:Pos2)->bool{
+        let owner=(p.source,p.id);
+        if self.shell.adjust.active.is_none(){
+            if p.phase!=Phase::Down || p.buttons&6!=0 || self.input.ui.is_some()||self.input.contact.is_some()
+                || self.input.gesture.active() || self.input.sampling.is_some() || self.input.pan.is_some()
+                || self.focus || self.gallery.open || self.projects.modal() || self.shell.settings
+                || self.shell.adjust.modal() || self.shortcuts.modal() || self.lan.open || self.close
+                || self.shell.action_dialog.is_some() || self.catalogue.studio || self.catalogue.pen_open || self.materials.modal(){return false;}
+            let Some(&t)=self.shell.adjust.hits.iter().flatten().find(|t|t.area.contains(pt))else{return false;};
+            if self.context.layer_id_at(pt).is_some_and(|l|l!=t.layer && l.order>Order::Background){return false;}
+            let initial=t.kind.get(self);
+            self.shell.adjust.active=Some(Drag{owner,at:pt,target:t,origin:initial,value:initial,travel:0.,horizontal:None,fine:false});
+            self.input.hover=None;
+            self.raw.events.push(egui::Event::PointerGone);
+        }
+        let Some(mut drag)=self.shell.adjust.active else{return false;};
+        if drag.owner!=owner{return true;}
+        if matches!(p.phase,Phase::Cancel|Phase::Leave){self.cancel_adjust();return true;}
+        if p.phase==Phase::Hover{return true;}
+        self.timing.control();
+        let kind=drag.target.kind;
+        if let Some(v)=drag.update(pt,self.raw.modifiers.shift){kind.set(self,v);}
+        else if p.phase==Phase::Up{self.shell.adjust.edit=Some(kind);}
+        self.shell.adjust.active=(p.phase!=Phase::Up).then_some(drag);
+        self.context.request_repaint();
+        true
+    }
+    pub(super) fn slider_touch(&mut self,ui:&Ui,r:Rect,kind:Param,rail:bool){
+        let c=color(ui);
+        let whole=kind==Size&&self.shell.active_layout==Mode::Sketch;
+        self.shell.adjust.hits[usize::from(kind!=Size)]=Some(Target{kind,area:r,rail,whole,layer:ui.layer_id()});
+        let value=kind.get(self);
+        let ratio=kind.ratio(value,rail);
+        let active=self.shell.adjust.active.is_some_and(|a|a.target.kind==kind);
+        let h=ui.interact(r,ui.id().with(("instrument",kind as u8)),Sense::hover());
+        let text=kind.label(self.tool);
+        if rail{
+            let x=r.center().x;
+            let h0=r.height()-26.;
+            let bottom=r.bottom()-13.;
+            let y=bottom-h0*ratio;
+            ui.painter().rect_filled(cell(x-2.5,r.top()+13.,5.,h0),3.,c.edge);
+            ui.painter().rect_filled(cell(x-2.5,y,5.,bottom-y),3.,c.accent.gamma_multiply(0.84));
+            let thumb=cell(x-15.,y-9.,30.,18.);
+            ui.painter().rect(thumb,5.,if active{c.pink}else{c.sheet},Stroke::new(1.,if active{c.accent}else{c.grip}),StrokeKind::Inside);
+            ui.painter().hline(x-7.5..=x+7.5,y,Stroke::new(1.,c.sub));
+        }else{
+            let radius=(r.width().min(r.height())/2.-3.8).clamp(8.,18.5);
+            if active||h.hovered(){ui.painter().circle_filled(r.center(),radius+2.,c.hover);}
+            ui.painter().circle_stroke(r.center(),radius,Stroke::new(2.6,c.edge));
+            if ratio>0.{
+                let count=(ratio*48.).ceil().max(2.) as usize;
+                let points=(0..=count).map(|i|r.center()+Vec2::angled(-FRAC_PI_2+ratio*TAU*i as f32/count as f32)*radius).collect();
+                ui.painter().add(Shape::line(points,Stroke::new(2.4,if self.shell.active_layout==Mode::Sketch{c.sub}else{c.accent})));
+            }
+            let digits=if (value-value.round()).abs()>0.01{format!("{value:.1}")}else{format!("{value:.0}")};
+            let suffix=if kind==Size{""}else{"%"};
+            center(ui,r,&format!("{digits}{suffix}"),(2.*radius/(digits.len()+suffix.len()) as f32*1.52).clamp(8.,11.),c.text);
+        }
+        if !active&&h.hovered(){
+            let scroll=ui.input(|i|i.raw_scroll_delta.y);
+            if scroll.abs()>0.01{
+                let (a,b)=kind.bounds();
+                kind.set(self,(value+scroll.signum()*(value*0.04).round().max(1.)).clamp(a,b));
+            }
+            h.on_hover_text(if rail{text.to_owned()}else{format!("{text} · 横拖或竖拖调整，偏离拖动轴或按 Shift 精调")});
+        }
+    }
+    pub(super) fn slider_value(&mut self,ui:&Ui,r:Rect,kind:Param){
+        let c=color(ui);
+        let hit=ui.interact(r,ui.id().with(("count",kind as u8)),Sense::click());
+        if hit.hovered(){ui.painter().rect_filled(r,4.,c.hover);}
+        let units=if kind==Size{""}else{"%"};
+        center(ui,r,&format!("{:.0}{}",kind.get(self),units),12.,c.sub);
+        if hit.clicked(){
+            self.shell.adjust.edit=Some(kind);
+            self.shell.adjust.number=Some(decimal(kind.get(self)));
+            self.shell.adjust.fresh=true;
+        }
+    }
+    pub fn adjust_panel(&mut self,ctx:&Context) {
+        if let Some(drag)=self.shell.adjust.active && (drag.target.rail||drag.horizontal.is_some()){
+            let a=drag.target;
+            let c=Chrome::from_visuals(&ctx.style().visuals);
+            let painter=ctx.layer_painter(LayerId::new(Order::Tooltip,Id::new("tip-size-readout")));
+            let screen=ctx.screen_rect();
+            let size=vec2(150.,136.);
+            let x=if a.area.center().x>screen.center().x{a.area.left()-size.x-15.}else{a.area.right()+15.};
+            let p=crate::shell::position(None,pos2(x,a.area.center().y-68.),screen.shrink(4.),size);
+            let box_=Rect::from_min_size(p,size);
+            painter.rect(box_,11.,c.mist,Stroke::new(1.,c.edge),StrokeKind::Inside);
+            let [r,g,b]=self.color;
+            let center=p+vec2(75.,54.);
+            let radius=(self.brush().size*self.view.zoom/2.).clamp(1.,42.);
+            let a8=(Power.get(self)*2.55).round() as u8;
+            painter.circle_filled(center,radius,C::from_rgba_unmultiplied(r,g,b,a8));
+            painter.circle_stroke(center,radius,Stroke::new(0.7,c.sub));
+            let prefix=if drag.fine{"精调 · "}else{""};
+            let msg=format!("{prefix}{}　{} {}",a.kind.label(self.tool),decimal(a.kind.get(self)),a.kind.unit());
+            painter.text(p+vec2(75.,114.),egui::Align2::CENTER_CENTER,msg,egui::FontId::proportional(12.),c.text);
+        }
+        let Some(kind)=self.shell.adjust.edit else{return;};
+        let mut done=false;
+        let response=egui::Modal::new("pen-dials".into()).show(ctx,|ui|{
+            let c=color(ui);
+            let w=(ctx.screen_rect().width()-52.).clamp(175.,328.);
+            ui.set_width(w);
+            ui.horizontal(|ui|{
+                ui.label(RichText::new(&self.catalogue.title[slot(self.tool)]).size(15.).color(c.text));
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                    if icon(ui,Icon::X,"关闭",false,30.).clicked(){done=true;}
+                });
+            });
+            egui::ScrollArea::vertical().id_salt("dial-content").max_height((ctx.screen_rect().height()-113.).max(80.)).show(ui,|ui|{
+                if let Some(mut text)=self.shell.adjust.number.take(){
+                    let (a,b)=kind.bounds();
+                    ui.horizontal(|ui|{
+                        ui.label(kind.label(self.tool));
+                        if ui.add(egui::TextEdit::singleline(&mut text).desired_width(w-130.).char_limit(8)).changed(){self.shell.adjust.fresh=false;}
+                        ui.label(kind.unit());
+                    });
+                    let valid=text.replace(',',".").parse::<f32>().ok().filter(|v|v.is_finite()&&*v>=a&&*v<=b);
+                    ui.colored_label(if valid.is_some(){c.sub}else{c.accent},format!("范围  {a} – {b} {}",kind.unit()));
+                    let mut back=false;
+                    let mut apply=ui.input(|i|i.key_pressed(Key::Enter));
+                    for row in [["7","8","9","退格"],["4","5","6","清空"],["1","2","3","取消"],["0",".","确定",""]]{
+                        ui.horizontal(|ui|{
+                            let side=(w-18.)*0.25;
+                            for key in row{
+                                if key.is_empty(){continue;}
+                                let width=if key=="确定"{side*2.+6.}else{side};
+                                let btn=egui::Button::new(key).min_size(vec2(width,40.)).selected(key=="确定");
+                                if ui.add_enabled(key!="确定"||valid.is_some(),btn).clicked(){
+                                    match key{
+                                        "确定"=>apply=true,
+                                        "取消"=>back=true,
+                                        "退格"=>{text.pop();}
+                                        "清空"=>text.clear(),
+                                        _=>{
+                                            if self.shell.adjust.fresh{text.clear();}
+                                            if key=="."&&text.is_empty(){text.push('0');}
+                                            if text.len()<8&&(key!="."||!text.contains('.')){text.push_str(key);}
+                                        }
+                                    }
+                                    self.shell.adjust.fresh=false;
+                                }
+                            }
+                        });
+                    }
+                    if apply&&let Some(v)=valid {kind.set(self,v);done=true;}
+                    if !back{self.shell.adjust.number=Some(text);}
+                }else{
+                    for k in [Size,Power,Flow,Smooth]{
+                        let (a,b)=k.bounds();
+                        let mut value=k.get(self);
+                        let (r,_)=ui.allocate_exact_size(vec2(w,42.),Sense::hover());
+                        if k==kind{ui.painter().rect_filled(r,6.,c.pink);}
+                        let fx=if k==Size{1.}else{100.};value/=fx;
+                        if control(ui,cell(r.left()+4.,r.top(),w-46.,r.height()),k.label(self.tool),&mut value,(a/fx,b/fx),k.unit(),k==Size).changed(){
+                            k.set(self,value*fx);
+                        }
+                        if c.icon(ui,cell(r.right()-37.,r.top()+3.,34.,34.),k.label(self.tool),Icon::Calculator,16.,false).clicked(){
+                            self.shell.adjust.edit=Some(k);self.shell.adjust.number=Some(decimal(k.get(self)));self.shell.adjust.fresh=true;
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("笔刷设置").clicked(){self.run_command(313);done=true;}
+                        ui.checkbox(&mut self.controls.pressure_enabled,"启用笔压");
+                        self.symmetry(ui);
+                    });
+                }
+            });
+        });
+        if done||response.should_close(){self.shell.adjust.close();}
+    }
+}
+fn decimal(n:f32)->String{
+    format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rail_curve_and_rotary_mapping_round_trip(){
+        for n in [1.,3.,17.,27.,50.,126.,255.,512.,800.,1200.]{
+            for rail in [true,false]{assert!((Size.value(Size.ratio(n,rail),rail)-n).abs()<0.001);}
+        }
+        assert!((Size.ratio(27.,true)-0.229).abs()<0.002);
+        assert!((Power.value(0.79,true)-79.).abs()<1e-4);
+    }
+    #[test]
+    fn dial_chooses_one_axis_and_reverses_after_overshoot(){
+        let t=Target{area:Rect::NOTHING,kind:Power,rail:false,whole:false,layer:LayerId::background()};
+        let mut d=Drag{owner:(Source::Finger,42),at:Pos2::ZERO,target:t,origin:40.,value:40.,travel:0.,horizontal:None,fine:false};
+        assert_eq!(d.update(pos2(5.,4.),false),None);
+        assert_eq!(d.update(pos2(0.,-270.),false),Some(100.));
+        assert_eq!(d.update(pos2(0.,-243.),false),Some(90.));
+        assert_eq!(d.update(pos2(80.,-253.),false),Some(90.5));
+        assert_eq!(d.update(pos2(60.,-263.),false),Some(91.));
+        assert_eq!(d.update(pos2(40.,-236.),false),Some(81.));
+    }
+}

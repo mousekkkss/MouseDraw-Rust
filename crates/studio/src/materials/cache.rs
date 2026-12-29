@@ -36,6 +36,7 @@ impl Visual {
 pub(super) struct Cache {
     frame:u64, limit:u32, ready:BTreeMap<Key,(u64,Visual)>, waiting:BTreeMap<Key,Ticket<Decoded>>,
     failed:BTreeMap<Key,String>, requests:Vec<Key>, used:usize, detail:Crop,
+    thumbs:u32,
 }
 impl Cache {
     #[cfg(test)]
@@ -49,10 +50,26 @@ impl Cache {
         }
         self.used+=visual.cost();
     }
-    pub fn begin_frame(&mut self){
+    pub fn begin_frame(&mut self,low:bool,android:bool,max_texture:usize){
         self.frame=self.frame.wrapping_add(1);
         self.requests.clear();
         self.detail.used=false;
+        self.limit=(max_texture as u32).min(if low{720}else if android{1536}else{2560});
+        self.thumbs=300;
+    }
+    pub fn visible_grid(&mut self,count:usize){
+        // Each RGBA preview lives on the CPU for color picking and on the GPU
+        // for display. Reserve the other half for detail and reference views.
+        let mib=if self.limit<=720{6}else if self.limit<=1536{24}else{48};
+        let area=mib*MIB/count.max(1)/8;
+        self.thumbs=[300,240,192,144,112,88].into_iter().find(|&n|(n*n) as usize<=area).unwrap_or(72);
+    }
+    pub fn reference_size(&self,active:bool,count:usize)->u32{
+        if self.limit<=720 {
+            if active || count==1{640}else{300}
+        }else if active || count<=4 {960}
+        else if self.limit<=1536 {512}
+        else {768}
     }
     pub fn invalidate_brushes(&mut self){
         self.waiting.retain(|key,_|!key.0.starts_with("brush-"));
@@ -69,7 +86,8 @@ impl Cache {
     }
     fn key(&self,card:&Card,requested:u32)->Key{
         let max=if self.limit==0 {2048}else{self.limit};
-        let target=if card.origin==Origin::Brush{300}else{requested.min(max)};
+        let desired=if requested<=300 && self.thumbs>0 {requested.min(self.thumbs)}else{requested};
+        let target=if card.origin==Origin::Brush{300}else{desired.min(max)};
         Key(card.id().to_owned(),target)
     }
     pub fn request(&mut self,card:&Card,side:u32)->Option<Visual>{
@@ -78,7 +96,7 @@ impl Cache {
             *frame=self.frame;
             return Some(value.clone());
         }
-        if !self.failed.contains_key(&key) && !self.waiting.contains_key(&key) && !self.requests.contains(&key) {
+        if !self.failed.contains_key(&key) && !self.requests.contains(&key) {
             self.requests.push(key.clone());
         }
         if side<=300 {return None;}
@@ -193,13 +211,16 @@ impl Desk {
         let shelf=&mut self.materials;
         if shelf.dirty && shelf.saving.is_none() && shelf.loaded {ctx.request_repaint();}
         let cache=&mut shelf.cache;
-        cache.limit=(self.max_texture as u32).min(if low{720}else if self.android{1536}else{2560});
+        // Dropping a ticket cancels its work. Entries scrolled out of view
+        // should not monopolize all the decode slots during a fling.
+        cache.waiting.retain(|key,_|cache.requests.contains(key));
         cache.trim(limit.saturating_sub(cache.detail.ready.as_ref().map_or(0,Visual::cost)));
         if cache.requests.is_empty() || self.paint.busy() || cache.waiting.len()>=max_jobs {return;}
         let Ok(pool)=self.resources.queue() else{return;};
         cache.requests.sort_by_key(|k|std::cmp::Reverse(k.1));
         for key in cache.requests.drain(..){
             if cache.waiting.len()>=max_jobs{break;}
+            if cache.waiting.contains_key(&key){continue;}
             let Some(&i)=shelf.results.by_id.get(&key.0) else{continue;};
             let source=shelf.cards[i].clone();
             let brush=shelf.sources.items.get(&key.0).map(|q|q.1.clone());

@@ -364,8 +364,22 @@ fn offscreen_draw_and_readback() {
         ("materials-portrait", true, 768, 1104),
         ("shortcuts", false, 1344, 820),
         ("settings", true, 1280, 800),
+        ("tablet", true, 1280, 800),
+        ("tablet-layers", true, 1280, 800),
+        ("float", true, 1280, 800),
+        ("sketch", true, 1280, 800),
+        ("sketch-portrait", true, 832, 1180),
+        ("sketch-colors", true, 1280, 800),
+        ("tablet-compact", true, 384, 720),
+        ("light-left", false, 1280, 800),
+        ("graphite", false, 1024, 680),
+        ("floating-dock", false, 1536, 890),
     ] {
         let mut d = desk(android, [w, h]);
+        if name.starts_with("sketch"){d.choose_layout(shell::Mode::Sketch);}
+        if name=="float"{d.choose_layout(shell::Mode::Float);}
+        if name=="light-left"{d.controls.left_handed=true;d.set_theme(shell::Theme::Light);}
+        if name=="graphite"{d.set_theme(shell::Theme::Graphite);}
         d.backend = "Vulkan".into();
         assert!(gpu.composite);
         d.gpu_enabled = gpu.composite;
@@ -420,9 +434,13 @@ fn offscreen_draw_and_readback() {
             "materials"|"materials-portrait"=>d.materials.fixture(&d.context),
             "settings"=>{d.shell.settings=true;d.shell.settings_tab=1;}
             "shortcuts"=>d.shortcuts.settings(),
+            "sketch-colors"=>{d.dock.color_page(373);d.shell.palette=true;}
+            "tablet-layers"=>{d.editor.add_layer().unwrap();d.panel=true;}
+            "floating-dock"=>d.shell.options.overlay=true,
             _=>{}
         }
-        let modal=!matches!(name,"desktop"|"portrait");
+        d.event(pointer(1,Source::Pen,Phase::Leave,0.,0.,345000));
+        let modal=!matches!(name,"desktop"|"portrait"|"tablet"|"float"|"sketch"|"sketch-portrait"|"tablet-compact"|"light-left"|"graphite");
         for i in 5..if modal {
             17
         } else {

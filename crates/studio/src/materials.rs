@@ -20,6 +20,7 @@ use std::{
 mod board;
 mod browser;
 mod cache;
+mod dragging;
 mod forms;
 mod inspector;
 mod jobs;
@@ -53,13 +54,13 @@ struct Destination { mode:Export, items:Vec<Card> }
 #[derive(Clone)]
 enum Action {
     Browse(Next), ImportBrush, Reload, Export(Export), Pin, UseBrush(String),
-    Place{new:bool,items:Vec<Card>}, Texture{paper:bool,card:Box<Card>},
+    Place{new:bool,items:Vec<Card>,at:Option<[f32;2]>}, Texture{paper:bool,card:Box<Card>},
     Capture(Capture), Embedded, Extract(bool), Pick([u8;3]), ClearRefs, Inspect, RegisterParts,
 }
 enum Form {
     Card{ids:Vec<String>, title:String, keywords:String, kind:Kind, folder:String, replace:bool},
     Folder{id:Option<String>,name:String,parent:String},
-    RemoveFolder(String), Hide(Vec<String>), Capture, ConfirmClearRefs, Parts,
+    RemoveFolder(String), Hide(Vec<String>), Reset(Vec<String>), Capture, ConfirmClearRefs, Parts,
 }
 #[derive(Default)]
 struct BrushSource {
@@ -83,6 +84,7 @@ pub(crate) struct Shelf {
     kind:Kind, title:String, trim:bool, busy_label:String, search_focus:bool, scroll_to:bool, previous_width:f32,
     has_selection:bool, has_embedded:bool, tint:[u8;3], touch:bool, card_tab:u8,
     parts:Vec<parts::Part>, scan_failed:bool,
+    dragging:dragging::Dragging,
 }
 impl Shelf {
     pub fn new(data:&Path)->Self {
@@ -97,13 +99,15 @@ impl Shelf {
             kind:Kind::Image,title:"新建素材".into(),trim:true,busy_label:String::new(),search_focus:false,scroll_to:false,
             previous_width:0.,has_selection:false,has_embedded:false,tint:[0;3],touch:false,card_tab:0,
             parts:Vec::new(),scan_failed:false,
+            dragging:Default::default(),
         }
     }
-    pub fn modal(&self)->bool{self.open || self.form.is_some() || self.loupe}
+    pub fn modal(&self)->bool{self.open || self.form.is_some() || self.loupe || self.dragging.live()}
     pub fn busy(&self)->bool{
         self.saving.is_some() || (self.dirty && self.loaded) || self.pending.is_some() || self.task.as_ref().is_some_and(|t|t.write)
     }
     pub fn back(&mut self)->bool{
+        if self.dragging.cancel(){return true;}
         if self.form.take().is_some(){self.parts.clear();return true;}
         if self.loupe {self.loupe=false;return true;}
         if self.open {
@@ -134,6 +138,13 @@ impl Shelf {
         if self.prefs.selected!=id {
             self.prefs.selected=id;
             self.zoom=Zoom::default();
+            self.options.repeat=Repeat::None;
+            if self.query.scope!=Scope::Surface && let Some(i)=self.selected()
+                && matches!(self.cards[i].kind,Kind::Pattern|Kind::Texture) {
+                self.options.repeat=Repeat::Tile;
+                self.zoom.repeat=Repeat::Tile;
+                self.zoom.factor=0.45;
+            }
             self.pick=false;
         }
     }
@@ -234,24 +245,28 @@ impl Desk {
     }
     pub fn materials_ui(&mut self,ctx:&Context){
         let active=self.materials.open;
+        let low=self.low_memory();
         let shelf=&mut self.materials;
         shelf.touch=self.android;
         shelf.viewports.clear();
         shelf.board_control=None;
-        shelf.cache.begin_frame();
+        shelf.cache.begin_frame(low,self.android,self.max_texture);
         shelf.has_selection=self.editor.doc().selection.is_some();
         shelf.has_embedded=Material::has_embedded(self.editor.doc());
         shelf.tint=self.color;
         if shelf.changed && shelf.loaded {shelf.rebuild();}
-        if !active && !shelf.prefs.refs.is_empty() && !self.projects.modal() && !self.catalogue.studio {
-            shelf.reference_board(ctx,self.view.rect);
+        let free=!self.projects.modal() && !self.catalogue.studio;
+        if !free || shelf.loupe || shelf.form.is_some() {shelf.dragging.cancel();}
+        if !shelf.handle_drag(ctx,&self.view){
+            shelf.dragging.clear_zones();
+            if !active && !shelf.prefs.refs.is_empty() && free {
+                shelf.reference_board(ctx,self.view.rect);
+            }
+            if !active && shelf.prefs.palette && free {shelf.quick_palette(ctx);}
+            if active {shelf.browser(ctx);}
+            if shelf.loupe {shelf.loupe_ui(ctx);}
+            if shelf.form.is_some(){shelf.form_ui(ctx);}
         }
-        if !active && shelf.prefs.palette && !self.projects.modal() && !self.catalogue.studio {
-            shelf.quick_palette(ctx);
-        }
-        if active {shelf.browser(ctx);}
-        if shelf.loupe {shelf.loupe_ui(ctx);}
-        if shelf.form.is_some(){shelf.form_ui(ctx);}
         if !shelf.gesture.active() && shelf.reference_changed && !ctx.input(|i|i.pointer.any_down()) {
             shelf.reference_changed=false;
             shelf.dirty=true;

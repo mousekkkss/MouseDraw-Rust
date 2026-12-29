@@ -111,7 +111,7 @@ fn descriptor(data: &[u8], bytes: usize) -> Result<Meta> {
         && (g.get("width").and_then(|v| v.as_u64()) != Some(u64::from(m.width))
             || g.get("height").and_then(|v| v.as_u64()) != Some(u64::from(m.height)))
     {
-        return Err("分格模板与素材尺寸不一致".into());
+        return Err("版式描述与素材尺寸不一致".into());
     }
     Ok(m)
 }

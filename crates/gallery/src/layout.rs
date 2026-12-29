@@ -350,12 +350,15 @@ impl State {
         let id = Sha256::digest(root.as_os_str().as_encoded_bytes());
         data.join("Gallery").join(format!("{id:x}.json"))
     }
-    pub fn load(data: &Path, root: &Path) -> Result<Self> {
-        let path = Self::path(data, root);
-        if !path.try_exists().map_err(io)? {
-            return Ok(Self::default());
-        }
-        let meta = fs::symlink_metadata(&path).map_err(io)?;
+    fn local_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+        let parent=path.parent().ok_or(INVALID)?;
+        if !parent.try_exists().map_err(io)? {return Ok(None);}
+        catalog::check_root(parent)?;
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m)=>m,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(io(e)),
+        };
         if !meta.is_file() || catalog::linked(&meta) || meta.len() > DATA_LIMIT {
             return Err(INVALID.into());
         }
@@ -368,9 +371,72 @@ impl State {
         if bytes.len() as u64 > DATA_LIMIT {
             return Err(INVALID.into());
         }
-        let mut s: Self = serde_json::from_slice(&bytes).map_err(|_| "本机工程库布局无法读取")?;
+        Ok(Some(bytes))
+    }
+    fn parse(bytes: &[u8])->Result<Self>{
+        let mut s: Self = serde_json::from_slice(bytes).map_err(|_| "本机工程库布局无法读取")?;
         s.normalize();
         Ok(s)
+    }
+    pub fn load(data: &Path, root: &Path) -> Result<Self> {
+        if !data.is_absolute()||!root.is_absolute(){return Err(INVALID.into());}
+        let path = Self::path(data, root);
+        Self::local_bytes(&path)?.as_deref().map(Self::parse).transpose()
+            .map(Option::unwrap_or_default)
+    }
+    fn write_local(path:&Path,bytes:&[u8],exclusive:bool,ctx:&Context)->Result<()>{
+        ctx.checkpoint()?;
+        let folder=path.parent().ok_or(INVALID)?;
+        catalog::check_root(folder)?;
+        if let Ok(meta)=fs::symlink_metadata(path)
+            &&(!meta.is_file()||catalog::linked(&meta)||meta.len()>DATA_LIMIT){
+            return Err(INVALID.into());
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(io)?;
+        tmp.write_all(bytes).map_err(io)?;
+        tmp.as_file().sync_all().map_err(io)?;
+        ctx.checkpoint()?;
+        if exclusive{
+            tmp.persist_noclobber(path).map_err(|e|io(e.error))?;
+        }else{
+            tmp.persist(path).map_err(|e|io(e.error))?;
+        }
+        Ok(())
+    }
+    fn preserve(path:&Path,bytes:&[u8],ctx:&Context)->Result<()>{
+        let hash=Sha256::digest(bytes);
+        let target=path.with_extension(format!("damaged-{hash:x}.json"));
+        if let Some(original)=Self::local_bytes(&target)?{
+            if original==bytes{return Ok(());}
+            return Err("无法安全保留原来的整理记录".into());
+        }
+        Self::write_local(&target,bytes,true,ctx)
+    }
+    /// Read the main record first. Keep malformed files byte-for-byte in the
+    /// app's private folder before using the last complete recovery copy.
+    /// A failed backup keeps the library usable with read-only preferences.
+    pub fn recover(data:&Path,root:&Path,ctx:&Context)->Result<(Self,Option<String>)>{
+        if !data.is_absolute()||!root.is_absolute(){return Err(INVALID.into());}
+        ctx.checkpoint()?;
+        let path=Self::path(data,root);
+        let mirror=path.with_extension("recovery.json");
+        let mut damaged=false;
+        if let Some(bytes)=Self::local_bytes(&path)?{
+            if let Ok(state)=Self::parse(&bytes){return Ok((state,None));}
+            Self::preserve(&path,&bytes,ctx)?;
+            damaged=true;
+        }
+        ctx.checkpoint()?;
+        if let Some(bytes)=Self::local_bytes(&mirror)?{
+            if let Ok(state)=Self::parse(&bytes){
+                Self::write_local(&path,&bytes,false,ctx)?;
+                return Ok((state,Some("已从本机备份恢复工程库布局".into())));
+            }
+            Self::preserve(&mirror,&bytes,ctx)?;
+            damaged=true;
+        }
+        let note=damaged.then(||"已保留损坏的整理记录，暂用默认布局".into());
+        Ok((Self::default(),note))
     }
     pub fn store(&self, data: &Path, root: &Path, ctx: &Context) -> Result<()> {
         if !data.is_absolute() || !root.is_absolute() {
@@ -378,18 +444,17 @@ impl State {
         }
         let path = Self::path(data, root);
         let folder = path.parent().ok_or(INVALID)?;
+        fs::create_dir_all(data).map_err(io)?;
+        catalog::check_root(data)?;
         fs::create_dir_all(folder).map_err(io)?;
         catalog::check_root(folder)?;
         let bytes = serde_json::to_vec(self).map_err(|_| INVALID)?;
         if bytes.len() as u64 > DATA_LIMIT {
             return Err(INVALID.into());
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(io)?;
-        tmp.write_all(&bytes).map_err(io)?;
-        tmp.as_file().sync_all().map_err(io)?;
-        ctx.checkpoint()?;
-        tmp.persist(path).map_err(|e| io(e.error))?;
-        Ok(())
+        Self::write_local(&path,&bytes,false,ctx)?;
+        Self::write_local(&path.with_extension("recovery.json"),&bytes,false,ctx)
+            .map_err(|e|format!("已保存布局，备份未更新，{e}"))
     }
 }
 

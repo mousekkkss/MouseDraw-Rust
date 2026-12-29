@@ -88,6 +88,7 @@ impl Desk {
             if p.phase!=Phase::Down || p.buttons&6!=0 || self.input.ui.is_some()
                 || self.input.contact.is_some() || self.input.pan.is_some() || self.input.sampling.is_some()
                 || self.input.gesture.active() || self.close || self.lan.open || self.projects.modal()
+                || self.shell.adjust.modal() || self.shell.action_dialog.is_some() || self.catalogue.pen_open
                 || self.catalogue.studio || self.shell.settings || self.shortcuts.modal() || self.materials.modal()
                 || self.gallery.open || self.focus {return false;}
             let Some(target)=self.shell.hot.filter(|t|t.button.contains(pos)) else{return false;};

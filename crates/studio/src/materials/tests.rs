@@ -116,6 +116,41 @@ fn filters_never_keep_hidden_items_in_a_batch(){
     assert!(shelf.results.list.is_empty());
 }
 #[test]
+fn range_selection_uses_visible_order_in_both_directions(){
+    let (_tmp,mut shelf)=example();
+    shelf.query.reverse=true;
+    shelf.changed=true;
+    shelf.rebuild();
+    let order=shelf.results.list.clone();
+    shelf.choose(shelf.cards[order[5]].id().into());
+    shelf.select_range(order[3]);
+    assert_eq!(shelf.chosen(),order[3..=5]);
+    shelf.select_range(order[7]);
+    assert_eq!(shelf.chosen(),order[3..=7]);
+    shelf.checked.clear();
+    shelf.select_range(order[5]);
+    assert_eq!(shelf.chosen(),[order[5]]);
+}
+#[test]
+fn default_tip_action_and_explicit_placement_are_distinct(){
+    let (_tmp,mut shelf)=example();
+    let find=|kind|shelf.cards.iter().find(|c|c.kind==kind).unwrap().id().to_owned();
+    let pattern=find(Kind::Pattern);
+    let tip=find(Kind::Tip);
+    shelf.choose(pattern);
+    assert_eq!(shelf.options.repeat,Repeat::Tile);
+    shelf.choose(tip);
+    assert_eq!(shelf.options.repeat,Repeat::None);
+    shelf.activate_default();
+    assert!(matches!(shelf.action.take(),Some(Action::Texture{paper:false,..})));
+    shelf.apply_selected(false);
+    assert!(matches!(shelf.action.take(),Some(Action::Place{new:false,at:None,..})));
+    shelf.scope(Scope::Surface);
+    shelf.rebuild();
+    shelf.activate_default();
+    assert!(matches!(shelf.action.take(),Some(Action::Place{new:false,at:None,..})));
+}
+#[test]
 fn pinning_has_a_budget_and_never_duplicates_sources(){
     let (_tmp,mut shelf)=example();
     let ids:Vec<_>=shelf.cards.iter().map(|c|c.id().to_owned()).collect();
@@ -200,8 +235,7 @@ fn compact_and_desktop_layouts_build_without_an_android_or_gpu_surface(){
     fonts.font_data.insert("lucide".into(),egui::FontData::from_static(lucide_icons::LUCIDE_FONT_BYTES).into());
     fonts.families.insert(egui::FontFamily::Name("lucide".into()),vec!["lucide".into()]);
     ctx.set_fonts(fonts);
-    for size in [vec2(1340.,850.),vec2(810.,520.),vec2(380.,690.)] {
-        shelf.previous_width=0.;
+    for size in [vec2(1340.,850.),vec2(810.,520.),vec2(380.,690.),vec2(1280.,730.)] {
         for _ in 0..2 {
             let frame=egui::RawInput {
                 screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)),..Default::default()

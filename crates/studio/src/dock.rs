@@ -4,6 +4,7 @@ pub(crate) mod chrome;
 mod colors;
 mod inspector;
 mod layers;
+mod overlay;
 
 use crate::desk::Desk;
 use chrome::*;
@@ -141,6 +142,7 @@ struct Resize {
 
 #[derive(Default)]
 pub struct Dock {
+    panel_rect: Option<Rect>,
     pub(crate) layout: Layout,
     reversed:bool,
     focus: Group,
@@ -178,6 +180,7 @@ impl Dock {
     pub fn toggle_color_editor(&mut self) {
         self.colors.precise = !self.colors.precise;
     }
+    pub fn color_page(&mut self,id:u16){self.colors.page(id);}
 
     pub fn reset_layout(&mut self) {
         self.layout = Layout {
@@ -190,6 +193,7 @@ impl Dock {
 
     pub fn release_textures(&mut self) {
         self.layers.clear_thumbnails();
+        self.colors.release_textures();
     }
 
     fn show(&mut self, desk: &mut Desk, ctx: &Context) {
@@ -197,7 +201,7 @@ impl Dock {
         let (width, low, high) = self
             .layout
             .width(ctx.screen_rect().width(), ctx.available_rect().width());
-        let expanded = desk.panel && width >= 230.0;
+        let expanded = desk.panel && !desk.shell.options.overlay && width >= 230.0;
         let w = if expanded { width } else { RAIL };
         let c = Chrome::from_visuals(&ctx.style().visuals);
         let panel = if self.reversed {SidePanel::left("desktop-dock")}else{SidePanel::right("desktop-dock")}
@@ -208,7 +212,7 @@ impl Dock {
             .show(ctx, |ui| {
                 let r = ui.max_rect();
                 let rail = cell(if self.reversed {r.right()-RAIL}else{r.left()}, r.top(), RAIL, r.height());
-                self.rail(ui, desk, rail, expanded, c);
+                self.rail(ui, desk, rail, desk.panel, c);
                 if expanded {
                     let body = if self.reversed {cell(r.left(),r.top(),r.width()-RAIL,r.height())}else{Rect::from_min_max(pos2(rail.right(), r.top()), r.max)};
                     self.groups(ui, desk, body, c);
@@ -216,8 +220,7 @@ impl Dock {
                     self.divider(ui, vertical, 0, width, (low, high), c);
                 }
             });
-        self.colors.editor(ctx, desk, panel.response.rect, c);
-        self.layers.options(ctx, desk);
+        self.panel_rect=Some(panel.response.rect);
     }
 
     fn rail(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, open: bool, c: Chrome) {
@@ -269,6 +272,7 @@ impl Dock {
             self.colors.precise = false;
             desk.brush_open = false;
         }
+        if c.icon(ui,bar(65.+offset),"快捷操作",Icon::Wrench,16.,false).clicked(){desk.shortcuts.search();}
         rule(101.0 + offset);
         if c.icon(
             ui,
@@ -294,7 +298,7 @@ impl Dock {
         )
         .clicked()
         {
-            desk.brush_open = true;
+            desk.run_command(313);
             desk.history_open = false;
             self.colors.precise = false;
         }
@@ -313,6 +317,8 @@ impl Dock {
             self.toggle_color_editor();
         }
         rule(205.0 + offset);
+        if c.icon(ui,bar(211.+offset),"素材库",Icon::Library,17.,desk.materials.open).clicked(){desk.materials.open=true;}
+        if c.icon(ui,bar(242.+offset),"悬浮参考图",Icon::ImagePlus,17.,false).clicked(){desk.reference_from_file();}
     }
 
     fn groups(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome) {
@@ -483,11 +489,14 @@ impl Dock {
             r.right() - x - if group == Group::Layers { 51.0 } else { 27.0 },
             HEADER,
         );
-        if ui
-            .interact(free, ui.make_persistent_id("free"), Sense::click())
-            .double_clicked()
-        {
-            self.toggle(group, open);
+        let grip=ui.interact(free,ui.make_persistent_id("free"),Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
+        if grip.double_clicked(){self.toggle(group,open);}
+        if grip.drag_started()&&!desk.shell.options.overlay&&let Some(at)=grip.interact_pointer_pos(){
+            let screen=ui.ctx().screen_rect();
+            let size=vec2(r.width().clamp(245.,565.),(screen.height()-165.).clamp(230.,720.));
+            desk.shell.options.overlay=true;
+            desk.shell.options.dock_size=size.into();
+            desk.shell.options.dock=Some(crate::shell::anchor(at-vec2(size.x/2.,16.),screen,size));
         }
         let resp = c.icon(
             ui,
@@ -520,7 +529,9 @@ impl Dock {
             ) {
                 self.layout.solo = !self.layout.solo;
             }
+            if command(ui,if desk.shell.options.overlay{"停靠面板"}else{"浮动面板"},true){desk.shell.options.overlay=!desk.shell.options.overlay;}
             if command(ui, "还原右栏布局", true) {
+                desk.shell.options.overlay=false;
                 self.reset_layout();
             }
         });

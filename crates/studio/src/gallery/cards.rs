@@ -146,7 +146,7 @@ impl Gallery {
             }
             frame(ui,slide,c.sheet.gamma_multiply(alpha));
             let inner=slide.shrink((3.8*alpha).min(height*0.09));
-            if let Some(thumb)=self.cache.get(ui,&card,if front{1024}else{0}){
+            if let Some(thumb)=self.cache.get(ui,&card,if front&&self.preview.is_none(){1024}else{0}){
                 image(ui,inner,&thumb,true,alpha);
                 if front{info=Some(thumb.info);}
             }else{fallback(ui,inner,&card);}
@@ -216,13 +216,13 @@ impl Gallery {
         let (symbol,action)=match item.kind{
             Kind::Study(_)=>(Icon::PanelTopOpen,"打开练习图"),Kind::Stack=>(Icon::Layers,"展开堆叠"),
             Kind::Folder=>(Icon::FolderOpen,"进入文件夹"),Kind::Picture=>(Icon::ImagePlus,"新建为工程"),
-            Kind::Other=>(Icon::Info,"查看文件"),Kind::Project=>(Icon::PanelTopOpen,"打开工程"),
+            Kind::Other=>(Icon::Images,"打开素材库"),Kind::Project=>(Icon::PanelTopOpen,"打开工程"),
         };
         let more=!matches!(item.kind,Kind::Study(_));
         let h=if r.height()<100.{34.}else{43.};
         let main=cell(mid-71.-if more{20.}else{0.},r.bottom()-h,143.,h);
         if btn(ui,main,"打开所选",symbol,action,true,false).clicked(){
-            if item.kind==Kind::Other{self.menu(item.clone());}else{self.open_card(item.clone());}
+            self.open_card(item.clone());
         }
         if more&&icon(ui,cell(main.right()+6.,main.top(),h,h),"工程操作",Icon::Ellipsis,false){self.menu(item.clone());}
     }
@@ -329,7 +329,12 @@ impl Gallery {
         let before=ui.clip_rect();
         ui.set_clip_rect(before.intersect(body));
         let modifier=ui.input(|i|i.modifiers);
-        for index in m.visible(n,self.scroll,body.height()){
+        let range=m.visible(n,self.scroll,body.height());
+        let images=if grid{
+            self.page.items[range.clone()].iter().map(|item|item.members.len().clamp(1,3)).sum()
+        }else{range.len()};
+        let high=self.cache.shelf(images,grid)&&self.preview.is_none();
+        for index in range{
             let item=self.page.items[index].clone();
             let x=body.left()+(index%m.columns) as f32*(m.width+m.gap);
             let y=body.top()+(index/m.columns) as f32*m.pitch()-self.scroll;
@@ -377,7 +382,7 @@ impl Gallery {
             let collage=grid&&item.members.len()>1;
             if collage{cover.max.x=cover.left()+artwork.width()*0.69;}
             ui.painter().rect_filled(artwork,1.,c.field);
-            let info=if let Some(thumb)=self.cache.get(ui,&item,if grid&&cover.width()*ui.ctx().pixels_per_point()>480.{768}else{0}){
+            let info=if let Some(thumb)=self.cache.get(ui,&item,if high&&grid&&cover.width()*ui.ctx().pixels_per_point()>480.{768}else{0}){
                 image(ui,cover,&thumb,false,1.);
                 Some(thumb.info)
             }else{fallback(ui,cover,&item);None};

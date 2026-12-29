@@ -3,6 +3,16 @@ use crate::desk::Desk;
 use egui::{Color32 as C, Context, Mesh, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use lucide_icons::Icon;
 
+mod model;
+mod precision;
+mod palette;
+mod pages;
+mod mixer;
+mod storage;
+#[cfg(test)]
+mod checks;
+use model::{Page, Model, Settings, Recent};
+
 type Rgb = [u8; 3];
 
 fn color([r, g, b]: Rgb) -> C {
@@ -13,8 +23,9 @@ fn hex([r, g, b]: Rgb) -> String {
 }
 
 fn parse_hex(text: &str) -> Option<Rgb> {
-    let raw = text.trim().trim_start_matches('#');
-    if raw.len() != 6 || !raw.is_ascii() {
+    let raw = text.trim();
+    let raw = raw.strip_prefix('#').unwrap_or(raw);
+    if raw.len() != 6 || !raw.as_bytes().iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let n = u32::from_str_radix(raw, 16).ok()?;
@@ -83,6 +94,11 @@ fn position(ui: &Ui, r: Rect, key: &str) -> Option<Pos2> {
 
 #[derive(Default)]
 pub(super) struct Colors {
+    settings: Settings,
+    panel: palette::Panel,
+    recent: Recent,
+    mix: mixer::Mixer,
+    storage: storage::Storage,
     background: bool,
     pub precise: bool,
     remembered: [[f32; 3]; 2],
@@ -105,18 +121,32 @@ impl Colors {
             desk.background = value;
         } else {
             desk.color = value;
+            desk.shell.transparent = false;
         }
     }
     fn bind(&mut self, desk: &Desk) -> [f32; 3] {
         let i = usize::from(self.background);
         let value = self.get(desk);
         if self.last[i] != Some(value) {
-            self.remembered[i] = hsv(value, self.remembered[i]);
+            self.remembered[i] = self.settings.model.read(value, self.remembered[i]);
             self.last[i] = Some(value);
         }
         self.remembered[i]
     }
 
+    fn apply_coords(&mut self, desk: &mut Desk, value: [f32; 3]) {
+        let i = usize::from(self.background);
+        self.remembered[i] = value;
+        let new = self.settings.model.color(value);
+        self.last[i] = Some(new);
+        self.set(desk, new);
+    }
+    fn swap(&mut self,desk:&mut Desk){
+        std::mem::swap(&mut desk.color, &mut desk.background);
+        self.remembered.swap(0,1);
+        self.last.swap(0,1);
+        desk.shell.transparent=false;
+    }
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -205,9 +235,7 @@ impl Colors {
         )
         .clicked()
         {
-            std::mem::swap(&mut desk.color, &mut desk.background);
-            self.remembered.swap(0, 1);
-            self.last.swap(0, 1);
+            self.swap(desk);
         }
         let reset = ui
             .interact(
@@ -234,6 +262,7 @@ impl Colors {
         if reset.clicked() {
             desk.color = [0; 3];
             desk.background = [255; 3];
+            desk.shell.transparent = false;
         }
         if c.icon(
             ui,
@@ -246,12 +275,14 @@ impl Colors {
         .clicked()
         {
             self.background = false;
-            desk.input.picker = !desk.input.picker;
-            desk.input.pan_tool = false;
+            let enabled=!desk.input.picker || desk.input.pick_background;
+            desk.input.clear_tools();
+            desk.input.picker=enabled;
         }
     }
 
     fn picker(&mut self, ui: &mut Ui, desk: &mut Desk, field: Rect, hue: Rect) {
+        if !field.is_positive() || hue.height()<4.0 || hue.width()<=0.0{return;}
         let mut value = self.bind(desk);
         if let Some(p) = position(ui, hue, "hue") {
             value[0] = (1.0 - (p.y - hue.top()) / hue.height()).clamp(0.0, 1.0);
@@ -262,19 +293,10 @@ impl Colors {
         }
         let i = usize::from(self.background);
         if value != self.remembered[i] {
-            self.remembered[i] = value;
-            let new = rgb(value);
-            self.last[i] = Some(new);
-            self.set(desk, new);
+            self.apply_coords(desk,value);
         }
         let [h, s, v] = value;
-        let tint = color(rgb([h, 1.0, 1.0]));
-        gradient(ui, field, [C::WHITE, tint, tint, C::WHITE]);
-        gradient(
-            ui,
-            field,
-            [C::TRANSPARENT, C::TRANSPARENT, C::BLACK, C::BLACK],
-        );
+        palette::shade_field(ui,field,h,self.settings.model);
         for j in 0..6 {
             let f = j as f32 / 6.0;
             let g = (j + 1) as f32 / 6.0;
@@ -459,7 +481,7 @@ impl Colors {
                     ui.selectable_value(&mut self.background, false, "前景色");
                     ui.selectable_value(&mut self.background, true, "背景色");
                     if ui.button("对调").clicked() {
-                        std::mem::swap(&mut desk.color, &mut desk.background);
+                        self.swap(desk);
                     }
                 });
                 let (r, _) = ui.allocate_exact_size(vec2(275.0, 165.0), Sense::hover());
@@ -469,39 +491,15 @@ impl Colors {
                     cell(r.left(), r.top(), 244.0, 165.0),
                     cell(r.right() - 20.0, r.top(), 17.0, 165.0),
                 );
-                let mut value = self.get(desk);
-                ui.horizontal(|ui| {
-                    for (channel, letter) in value.iter_mut().zip(["R", "G", "B"]) {
-                        ui.label(letter);
-                        ui.add(egui::DragValue::new(channel).range(0..=255).speed(1.0));
-                    }
-                });
-                if self.hex_source != Some(value) {
-                    self.hex_source = Some(value);
-                    self.hex_text = hex(value);
-                }
+                self.sliders(ui,desk);
                 ui.horizontal(|ui| {
                     let (sample, _) = ui.allocate_exact_size(vec2(40.0, 23.0), Sense::hover());
-                    ui.painter().rect_filled(sample, 2.0, color(value));
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.hex_text)
-                            .desired_width(100.0)
-                            .char_limit(7),
-                    );
-                    if edit.changed()
-                        && let Some(rgb) = parse_hex(&self.hex_text)
-                    {
-                        value = rgb;
-                        self.hex_source = Some(rgb);
-                    }
-                    if edit.lost_focus() {
-                        self.hex_text = hex(value);
-                    }
+                    ui.painter().rect_filled(sample, 2.0, color(self.get(desk)));
+                    self.hex_edit(ui,desk,100.);
                     if ui.button("复制色值").clicked() {
-                        ctx.copy_text(hex(value));
+                        ctx.copy_text(hex(self.get(desk)));
                     }
                 });
-                self.set(desk, value);
             });
         self.precise = open;
     }

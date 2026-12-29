@@ -72,7 +72,7 @@ impl Kind {
             Self::Texture => "纸张纹理",
             Self::Pattern => "平铺图案",
             Self::Paper => "纸张底色",
-            Self::Frame => "分格模板",
+            Self::Frame => "版式图像",
             Self::Brush => "本机笔刷",
         }
     }
@@ -460,6 +460,7 @@ impl Scope {
             Self::Recent => item.used > 0,
             Self::Local => item.origin == Origin::Local,
             Self::Surface => item.origin != Origin::Brush,
+            Self::Kind(Kind::Image) => matches!(item.kind, Kind::Image | Kind::Frame),
             Self::Kind(k) => *k == item.kind,
             Self::Unfiled => item.folder.is_empty(),
             Self::Folder(k) => item.lineage.contains(k),

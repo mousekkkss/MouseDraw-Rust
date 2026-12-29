@@ -43,6 +43,31 @@ fn carousel_wraps_and_preview_pan_stays_bounded() {
 }
 
 #[test]
+fn inaccessible_layout_keeps_scan_results_and_avoids_overwriting_settings(){
+    let mut g=Gallery::default();
+    let mut bank=Bank::default();
+    for (title,kind) in [("page.mds",Kind::Project),("scenes",Kind::Folder)]{
+        let card=Card{key:title.into(),path:title.into(),title:title.into(),kind,
+            stamp:Default::default(),time:0,bytes:0,members:vec![]};
+        bank.entries.insert(card.key.clone(),Arc::new(card));
+    }
+    let ctx=mousedraw_workset::Context::standalone();
+    g.bank_ready(Scan::new(bank,Some(Err("配置不可写".into())),&ctx).unwrap());
+    assert_eq!(g.query.mode,Mode::Projects);
+    assert!(g.work.read_only);
+    assert_eq!(g.folders.len(),1);
+    assert_eq!(g.bank.entries.len(),2);
+    g.view(View::List);
+    assert!(!g.work.dirty);
+    g.refresh();
+    assert!(g.work.load);
+    g.bank_ready(Scan::new(Bank::default(),Some(Ok((State::default(),None))),&ctx).unwrap());
+    assert!(!g.work.read_only);
+    g.view(View::List);
+    assert!(g.work.dirty);
+}
+
+#[test]
 fn inactive_gallery_never_blocks_shutdown_and_only_owns_its_picker() {
     let mut g=Gallery::default();
     g.update().zoom=1.2;
@@ -68,6 +93,7 @@ impl Gallery {
         self.choose.focus=focus.min(2);
         Arc::make_mut(&mut self.state).view=match mode{1=>View::Grid,2=>View::List,_=>View::Gallery};
         for (i,card) in self.page.items.iter().enumerate() {
+            self.cache.prefill(ctx,card,160);
             self.cache.prefill(ctx,card,256);
             self.cache.prefill(ctx,card,320);
             if i==self.choose.focus&&mode==0{self.cache.prefill(ctx,card,1024);}

@@ -19,7 +19,36 @@ use mousedraw_workset::{Priority,Scheduler,Ticket};
 use std::{collections::BTreeSet,path::PathBuf,sync::Arc,time::{Duration,Instant}};
 
 type Items=Vec<Arc<Card>>;
-type Scan=(Arc<Bank>,Option<State>);
+type Loaded=Option<Result<(State,Option<String>),String>>;
+struct Scan {
+    bank:Arc<Bank>,
+    folders:Items,
+    projects:Items,
+    state:Loaded,
+    initial_mode:Mode,
+}
+impl Scan {
+    fn new(bank:Bank,state:Loaded,ctx:&mousedraw_workset::Context)->Result<Self,String>{
+        let mut folders=vec![];
+        let mut projects=vec![];
+        let mut initial_mode=if bank.entries.is_empty(){Mode::Samples}else{Mode::Folder};
+        for (i,row) in bank.entries.values().enumerate(){
+            if i%512==0{ctx.checkpoint()?;}
+            match row.kind{
+                Kind::Folder=>folders.push(row.clone()),
+                Kind::Project=>{
+                    initial_mode=Mode::Projects;
+                    if row.path.rsplit_once('.').is_some_and(|(_,suffix)|suffix.eq_ignore_ascii_case("mds")){
+                        projects.push(row.clone());
+                    }
+                }
+                _=>{}
+            }
+        }
+        projects.sort_by_key(|row|std::cmp::Reverse(row.time));
+        Ok(Self{bank:Arc::new(bank),folders,projects,state,initial_mode})
+    }
+}
 type Export=(Items,bool);
 type Operation=(Job,Items);
 enum Resume {File(PathBuf),Study(Document,String)}
@@ -40,6 +69,7 @@ struct Work {
     tasks:Jobs,
     recent:Vec<PathBuf>,
     load:bool,
+    read_only:bool,
     refresh:bool,
     filter:bool,
     dirty:bool,
@@ -48,7 +78,7 @@ struct Work {
     pick:Option<Export>,
     save_as:Option<(PathBuf,Export)>,
     study:Option<u8>,
-    history:Option<PathBuf>,
+    history:Option<Arc<Card>>,
     choose_organization:bool,
     organization:Option<PathBuf>,
 }
@@ -73,6 +103,8 @@ pub struct Gallery {
     pub open:bool,
     root:PathBuf,
     bank:Arc<Bank>,
+    folders:Items,
+    projects:Items,
     page:Arc<Page>,
     state:Arc<State>,
     query:Query,
@@ -97,16 +129,17 @@ pub struct Gallery {
     study_title:String,
     transitioning:Option<(i32,Instant)>,
     versions:Vec<mousedraw_mds::Version>,
+    history_issue:String,
 }
 impl Default for Gallery {
     fn default()->Self{
         Self {
-            open:true,root:PathBuf::new(),bank:Arc::default(),page:Arc::default(),state:Arc::default(),
+            open:true,root:PathBuf::new(),bank:Arc::default(),folders:vec![],projects:vec![],page:Arc::default(),state:Arc::default(),
             query:Query::default(),work:Work::default(),ready:false,initial:true,was_open:false,
             choose:Selection::default(),search_focus:false,cache:cache::Cache::default(),
             gesture:input::Gestures::default(),dialog:None,preview:None,launch:None,export:None,pending_share:None,
             message:String::new(),status_at:None,scroll:0.,metrics:None,wheel:None,
-            study_title:String::new(),transitioning:None,versions:vec![],
+            study_title:String::new(),transitioning:None,versions:vec![],history_issue:String::new(),
         }
     }
 }
@@ -117,7 +150,11 @@ impl Gallery {
         self.work.recent.push(path);
         self.refresh();
     }
-    pub fn refresh(&mut self){self.work.refresh=true;}
+    pub fn refresh(&mut self){
+        self.cache.clear_failures();
+        self.work.load|=self.work.read_only;
+        self.work.refresh=true;
+    }
     pub fn choosing_organization(&self)->bool{self.work.choose_organization}
     pub fn organization_path(&mut self,path:Option<PathBuf>)->bool{
         if !std::mem::take(&mut self.work.choose_organization){return false;}
@@ -140,8 +177,10 @@ impl Gallery {
         self.status_at=Some(Instant::now());
     }
     fn update(&mut self)->&mut State{
-        self.work.dirty=true;
-        self.work.save_due=Some(Instant::now()+Duration::from_millis(140));
+        if !self.work.read_only&&!self.work.load{
+            self.work.dirty=true;
+            self.work.save_due=Some(Instant::now()+Duration::from_millis(140));
+        }
         Arc::make_mut(&mut self.state)
     }
     fn filter(&mut self) {
@@ -239,13 +278,26 @@ impl Gallery {
             Err(_)=>desk.context.request_repaint_after(Duration::from_millis(75)),
         }
     }
-    fn bank_ready(&mut self,bank:Arc<Bank>,state:Option<State>){
+    fn bank_ready(&mut self,scan:Scan){
+        let Scan{bank,state,folders,projects,initial_mode}=scan;
         self.ready=true;
         self.work.load=false;
-        if let Some(state)=state{self.state=Arc::new(state);}
+        self.folders=folders;
+        self.projects=projects;
+        match state{
+            Some(Ok((state,note)))=>{
+                self.work.read_only=false;
+                self.state=Arc::new(state);
+                if let Some(message)=note{self.notice(message);}
+            }
+            Some(Err(e))=>{
+                self.work.read_only=true;
+                self.notice(format!("无法写入工程库布局，{e}"));
+            }
+            None=>{}
+        }
         if self.initial {
-            self.query.mode=if bank.entries.values().any(|c|c.kind==Kind::Project){Mode::Projects}
-                else if !bank.entries.is_empty(){Mode::Folder}else{Mode::Samples};
+            self.query.mode=initial_mode;
             self.initial=false;
         }
         if !self.query.folder.is_empty()&&!bank.entries.contains_key(&self.query.folder) {
@@ -260,7 +312,7 @@ impl Gallery {
         if let Some(result)=self.work.tasks.scan.as_mut().and_then(Ticket::try_take){
             self.work.tasks.scan=None;
             match result {
-                Ok((bank,state))=>self.bank_ready(bank,state),
+                Ok(scan)=>self.bank_ready(scan),
                 Err(e)=>{
                     self.notice(e);
                     if !self.ready {
@@ -297,9 +349,12 @@ impl Gallery {
             let (root,data,load)=(self.root.clone(),desk.data.clone(),self.work.load);
             let create=root==data.join("Projects");
             let job=pool.submit(Priority::Background,mem.min(64<<20),move|ctx|{
-                let bank=Arc::new(model::scan(&root,create,ctx)?);
-                let state=if load{Some(State::load(&data,&root)?)}else{None};
-                Ok((bank,state))
+                if create&&data.is_absolute(){
+                    std::fs::create_dir_all(&data).map_err(|e|format!("无法创建应用存储目录，{e}"))?;
+                }
+                let bank=model::scan(&root,create,ctx)?;
+                let state=load.then(||State::recover(&data,&root,ctx));
+                Scan::new(bank,state,ctx)
             });
             match job {
                 Ok(ticket)=>{self.work.tasks.scan=Some(ticket);self.work.refresh=false;}
@@ -361,7 +416,7 @@ impl Gallery {
         }
         if let Some(result)=self.work.tasks.history.as_mut().and_then(Ticket::try_take){
             self.work.tasks.history=None;
-            match result {Ok(rows)=>self.versions=rows,Err(e)=>self.notice(e)}
+            match result {Ok(rows)=>self.versions=rows,Err(e)=>self.history_issue=e}
         }
         if let Some(result)=self.work.tasks.study.as_mut().and_then(Ticket::try_take){
             self.work.tasks.study=None;
@@ -395,10 +450,12 @@ impl Gallery {
                 Err(e)=>self.notice(e),
             }
         }
-        if let Some(path)=self.work.history.take(){
+        if let Some(card)=self.work.history.take(){
             self.versions.clear();
-            match pool.submit(Priority::Background,mem.min(16<<20),move|ctx|mousedraw_mds::history(&path,ctx)){
-                Ok(ticket)=>self.work.tasks.history=Some(ticket),Err(e)=>self.notice(e),
+            let root=self.root.clone();
+            let budget=mem.min(48<<20);
+            match pool.submit(Priority::Background,budget,move|ctx|model::history(&root,&card,budget,ctx)){
+                Ok(ticket)=>self.work.tasks.history=Some(ticket),Err(e)=>self.history_issue=e,
             }
         }
         if let Some(index)=self.work.study.take(){
@@ -419,6 +476,10 @@ impl Desk {
         self.focus=false;
         self.brush_open=false;
         self.history_open=false;
+        if self.gallery.query.mode==Mode::Samples&&self.gallery.bank.entries.is_empty()
+            &&self.gallery.query.search.is_empty(){
+            self.gallery.initial=true;
+        }
         self.gallery.open=true;
         self.gallery.refresh();
         self.context.request_repaint();

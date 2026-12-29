@@ -16,6 +16,7 @@ pub struct Input {
     pub last: Option<InkPoint>,
     pub pan_tool: bool,
     pub picker: bool,
+    pub pick_background:bool,
     pub zoom_tool: bool,
     pub turn_tool: bool,
     pub resize: Option<(u64, Pos2, f32, f32)>,
@@ -33,6 +34,7 @@ impl Input {
         self.zoom_tool = false;
         self.pan_tool = false;
         self.picker = false;
+        self.pick_background=false;
         self.turn_tool = false;
     }
     pub fn ink_tool(&self) -> bool {
@@ -51,7 +53,7 @@ fn ui_button(p: Pointer) -> PointerButton {
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
         !self.close && !self.lan.open && !self.gallery.open && !self.shell.settings
-            && self.shell.action_dialog.is_none()
+            && self.shell.action_dialog.is_none() && !self.shell.adjust.modal()
             && !self.shortcuts.modal() && !self.materials.modal()
             && !self.projects.modal() && !self.catalogue.studio && !self.catalogue.pen_open
             && self.view.rect.contains(p)
@@ -61,7 +63,7 @@ impl Desk {
         let egui::Event::Key{key,pressed:true,modifiers,repeat,..}=ev else{return false;};
         if self.context.wants_keyboard_input(){return false;}
         if *key==Key::Escape && !*repeat{
-            if self.cancel_swatch() || self.shortcut_back(){return true;}
+            if self.cancel_adjust() || self.cancel_swatch() || self.shortcut_back(){return true;}
             if self.lan.open{self.lan.hide();}
             else if self.projects.new_dialog.take().is_some() || self.close{self.cancel_close();}
             else if self.catalogue.pen_open{self.catalogue.pen_open=false;}
@@ -176,6 +178,7 @@ impl Desk {
     }
     pub fn pick(&mut self, pos: Pos2) {
         if let Some(rgb)=self.sample_color(pos) {
+            if self.input.picker && self.input.pick_background {self.background=rgb;return;}
             self.color=rgb;
             self.shell.transparent=false;
         }
@@ -189,7 +192,8 @@ impl Desk {
         if !pos.is_finite() {
             return;
         }
-        if self.swatch_pointer(p,pos) {return;}
+        if self.shell.adjust.dragging(){self.adjust_pointer(p,pos);return;}
+        if self.swatch_pointer(p,pos) || self.adjust_pointer(p,pos) {return;}
         if self.input.contact.is_none() || self.input.contact==Some((p.source,p.id)) {
             self.input.hovering_pen=matches!(p.source,Source::Pen|Source::Eraser) && p.phase==Phase::Hover;
         }
@@ -447,6 +451,15 @@ impl Desk {
         };
         let point = self.point(p, pos);
         if self.paint.start(&mut self.editor, spec, point) {
+            self.shell.chooser=false;
+            if !self.shell.options.pinned {
+                self.shell.palette=false;
+                self.shell.tool_window=false;
+                if self.shell.active_layout!=crate::shell::Mode::Desktop {
+                    self.panel=false;
+                    if !self.catalogue.pinned {self.brush_open=false;}
+                }
+            }
             self.timing.begin(received);
             self.input.contact = Some(id);
             self.input.finger_origin = (p.source == Source::Finger).then_some((p, pos));

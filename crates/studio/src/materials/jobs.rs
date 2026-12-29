@@ -331,11 +331,17 @@ impl Desk {
                 self.materials.destination=Some(Destination{mode,items});
                 self.requests.push(Request::SaveAs{name});
             }
-            Action::Place{new,items}=>{
+            Action::Place{new,items,at}=>{
                 if self.paint.busy() || self.input.contact.is_some(){return Err("请先完成当前笔画".into());}
                 if items.is_empty() || items.len()>64 {return Err("请选择 1 至 64 项".into());}
                 let mut options=self.materials.options.clone();
                 options.color=self.color;
+                if let Some(offset)=at {
+                    options.offset=offset;
+                    options.origin=false;
+                    options.selection=false;
+                    options.margin=0.;
+                }
                 let stamp=Revision::capture(self);
                 let current=(!new).then(||self.editor.doc().clone());
                 self.material_task("正在置入原图",false,640*MIB,move |lib,budget,ctx|{

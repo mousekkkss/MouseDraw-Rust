@@ -65,12 +65,12 @@ impl Desk {
     pub(super) fn other_shortcut_modal(&self)->bool{
         self.lan.open || self.projects.modal() || self.close || self.catalogue.studio || self.catalogue.pen_open
             || (self.gallery.open && !self.shortcuts.modal()) || self.materials.modal()
-            || self.shell.settings || self.shell.action_dialog.is_some()
+            || self.shell.settings || self.shell.action_dialog.is_some() || self.shell.adjust.modal()
     }
     fn shortcut_dragging(&self)->bool{
         self.input.contact.is_some() || self.input.pan.is_some() || self.input.turn.is_some()
             || self.input.resize.is_some() || self.input.sampling.is_some() || self.input.gesture.active()
-            || self.input.swatch.is_some()
+            || self.input.swatch.is_some() || self.shell.adjust.dragging()
     }
     pub(super) fn settle_temporary_tool(&mut self) {
         if self.shortcuts.keys.held.as_ref().is_some_and(|h|h.released)

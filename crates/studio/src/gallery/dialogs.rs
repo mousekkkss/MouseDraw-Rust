@@ -11,6 +11,7 @@ pub(super) enum Dialog {
     Sort,
     Confirm {title:String,question:String,job:Job,items:Items},
     Bin,
+    Projects,
     Versions(Arc<Card>),
     Organization {options:Vec<organization::Incoming>,index:usize},
 }
@@ -38,6 +39,17 @@ fn name_dialog(title:&'static str,edit:String,action:Name)->Dialog{
 }
 
 impl Gallery {
+    pub(super) fn versions_dialog(&mut self,card:Option<Arc<Card>>){
+        self.history_issue.clear();
+        self.versions.clear();
+        self.work.tasks.history=None;
+        self.work.history=None;
+        self.dialog=Some(if let Some(card)=card
+            &&card.kind==Kind::Project&&model::extension(&card.path)=="mds" {
+            self.work.history=Some(card.clone());
+            Dialog::Versions(card)
+        }else{Dialog::Projects});
+    }
     pub(super) fn folder_dialog(&mut self){
         self.dialog=Some(name_dialog("新建文件夹","新建文件夹".into(),Name::Folder));
     }
@@ -117,9 +129,7 @@ impl Gallery {
             self.folder(model::parent(&c.path).into());done=true;
         }
         if c.kind==Kind::Project&&model::extension(&c.path)=="mds"&&menu_row(ui,Icon::History,"历史版本…"){
-            self.work.history=Some(self.root.join(&c.path));
-            self.versions.clear();
-            self.dialog=Some(Dialog::Versions(c.clone()));
+            self.versions_dialog(Some(c.clone()));
             done=true;
         }
         if !self.query.inside.is_empty()&&menu_row(ui,Icon::FolderMinus,"移出堆叠"){
@@ -181,7 +191,21 @@ impl Gallery {
             let base=cards::fitted(surface,&t.texture);
             let area=Rect::from_center_size(base.center()+pose.shift,base.size()*pose.zoom);
             cards::image(ui,area,t,false,1.);
-        }else{label(ui,surface,Align2::CENTER_CENTER,14.,C::LIGHT_GRAY,"正在读取预览…");}
+        }
+        if let Some(reason)=self.cache.failure(&card,1920){
+            let height=surface.height().min(52.);
+            let y=if thumb.is_some(){surface.bottom()-height}else{surface.center().y-height*0.5};
+            let row=cell(surface.left(),y,surface.width(),height);
+            ui.painter().rect_filled(row,0.,C::from_black_alpha(168));
+            let button=cell(row.right()-81.,row.center().y-16.,73.,32.);
+            let message=if thumb.is_some(){format!("正在显示封面　{reason}")}else{reason.to_owned()};
+            label(ui,cell(row.left()+8.,row.top(),row.width()-96.,height),Align2::CENTER_CENTER,14.,C::LIGHT_GRAY,&message);
+            if card.previewable()&&skin::text_button(ui,button,"重新读取预览","重试",true){
+                self.refresh();
+            }
+        }else if thumb.is_none(){
+            label(ui,surface,Align2::CENTER_CENTER,14.,C::LIGHT_GRAY,"正在读取预览…");
+        }
         ui.set_clip_rect(old);
         let y=controls.center().y;
         let side=if w<380.{30.}else{36.};
@@ -222,7 +246,7 @@ impl Gallery {
             });
         }else if let Some(mut dialog)=self.dialog.take(){
             let mut close=false;
-            let wide=matches!(&dialog,Dialog::Move(_)|Dialog::Versions(_)|Dialog::Bin|Dialog::Info(_));
+            let wide=matches!(&dialog,Dialog::Move(_)|Dialog::Versions(_)|Dialog::Projects|Dialog::Bin|Dialog::Info(_));
             let response=egui::Modal::new("gallery-action".into()).show(ctx,|ui|{
                 ui.set_width((size.x-48.).clamp(185.,if wide{482.}else{334.}));
                 ui.spacing_mut().item_spacing.y=4.;
@@ -353,16 +377,14 @@ impl Gallery {
             }
             Dialog::Move(items)=>{
                 done=heading(ui,"移动到");
-                let dirs=std::iter::once(String::new()).chain(self.bank.entries.values()
-                    .filter(|v|v.kind==Kind::Folder).map(|v|v.path.clone())).collect::<Vec<_>>();
-                egui::ScrollArea::vertical().max_height(335.).show_rows(ui,34.,dirs.len(),|ui,range|{
+                egui::ScrollArea::vertical().max_height(335.).show_rows(ui,34.,self.folders.len()+1,|ui,range|{
                     for i in range{
-                        let path=&dirs[i];
-                        let title=if path.is_empty(){"根目录"}else{path.as_str()};
+                        let path=if i==0{""}else{self.folders[i-1].path.as_str()};
+                        let title=if path.is_empty(){"根目录"}else{path};
                         if menu_row(ui,Icon::Folder,title){
                             self.dialog=Some(Dialog::Confirm{title:"移动".into(),
                                 question:format!("将 {} 项移至「{title}」？重名文件将自动编号。",items.len()),
-                                items:items.clone(),job:Job::Move(path.clone())});
+                                items:items.clone(),job:Job::Move(path.to_owned())});
                             done=true;
                         }
                     }
@@ -385,10 +407,28 @@ impl Gallery {
                     }
                 });
             }
+            Dialog::Projects=>{
+                done=heading(ui,"历史版本");
+                if self.projects.is_empty(){ui.label("保存在工程库中的 MDS 文件会显示在这里。");}
+                egui::ScrollArea::vertical().max_height(340.).show_rows(ui,34.,self.projects.len(),|ui,range|{
+                    for i in range{
+                        let entry=self.projects[i].clone();
+                        if menu_row(ui,Icon::History,&entry.path){
+                            self.versions_dialog(Some(entry));
+                            done=true;
+                        }
+                    }
+                });
+            }
             Dialog::Versions(card)=>{
                 done=heading(ui,"历史版本");
+                if menu_row(ui,Icon::ArrowLeft,"返回工程列表"){
+                    self.versions_dialog(None);
+                    return true;
+                }
                 ui.label(&card.title);
                 if self.work.tasks.history.is_some()||self.work.history.is_some(){ui.spinner();}
+                else if !self.history_issue.is_empty(){ui.label(&self.history_issue);}
                 else if self.versions.is_empty(){ui.label("没有可用的 MDS 2 历史版本");}
                 egui::ScrollArea::vertical().max_height(320.).show_rows(ui,34.,self.versions.len(),|ui,range|{
                     for i in range{

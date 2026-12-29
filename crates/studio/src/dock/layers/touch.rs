@@ -1,0 +1,156 @@
+use super::*;
+use egui::{Area,Vec2,ScrollArea};
+
+impl LayerPanel {
+    pub(in crate::dock) fn tablet(&mut self,ui:&mut Ui,desk:&mut Desk,r:Rect,c:Chrome) {
+        let mut tools=section(ui,"touch-layer-actions",cell(r.left(),r.top(),r.width(),51.));
+        let bar=&mut tools;
+        let commands=[("搜索图层",Icon::Search),("多选图层",Icon::Check),("混合选项",Icon::Blend),
+            ("建立图层组",Icon::FolderPlus),("图层操作",Icon::Ellipsis),("新建图层",Icon::Plus)];
+        let unit=(r.width()-8.)/6.;
+        for (i,(tip,symbol)) in commands.into_iter().enumerate(){
+            let b=cell(r.left()+5.+unit*i as f32,r.top()+6.,unit-5.,38.);
+            let active=matches!(i,0) && self.search||i==1&&self.multi||i==5;
+            let hit=c.icon(bar,b,tip,symbol,if i==5{20.}else{18.},active);
+            if i==4{
+                popup(bar,"layer-operations",&hit,|ui|{
+                    ScrollArea::vertical().max_height((ui.ctx().screen_rect().height()-190.).max(100.)).show(ui,|ui|self.menu(ui,desk));
+                });
+            }else if hit.clicked(){
+                match i{
+                    0=>{self.search=!self.search;if !self.search{self.query.clear();}}
+                    1=>{self.multi=!self.multi;self.selected.clear();if self.multi{self.selected.insert(desk.editor.doc().active);}}
+                    2=>self.run(desk,Action::Options),
+                    3=>self.run(desk,Action::Group),
+                    _=>self.run(desk,Action::Add)
+                }
+            }
+        }
+        let mut start=r.top()+51.;
+        if self.search{
+            ui.put(cell(r.left()+10.,start,r.width()-20.,31.),egui::TextEdit::singleline(&mut self.query).hint_text("搜索图层名称").char_limit(120));
+            start+=38.;
+        }
+        let rows=cell(r.left()+7.,start,r.width()-14.,r.bottom()-start);
+        self.touch_list(ui,desk,rows,c,false);
+    }
+    pub(in crate::dock) fn strip(&mut self,ctx:&Context,desk:&mut Desk,c:Chrome) {
+        let s=ctx.screen_rect();
+        let w=if s.width()<580.{54.}else{69.};
+        let h=(55.+(desk.editor.doc().layers.len()+1) as f32*(w-3.)).min((s.height()-65.).max(42.));
+        let x=if desk.controls.left_handed{s.left()}else{s.right()-w};
+        let p=pos2(x,s.top()+54.);
+        let size=vec2(w,h);
+        Area::new("sketch-layer-strip".into()).fixed_pos(p).movable(false).fade_in(false)
+            .default_size(size).constrain(false).show(ctx,|ui|{
+            let r=Rect::from_min_size(ui.min_rect().min,size);
+            ui.set_min_size(size);
+            ui.painter().rect_filled(r,8.,c.mist);
+            if c.icon(ui,cell(x+2.,r.top()+1.,w-4.,39.),"新建图层",Icon::Plus,20.,false).clicked(){self.run(desk,Action::Add);}
+            self.touch_list(ui,desk,cell(r.left()+3.,r.top()+42.,w-6.,h-45.),c,true);
+        });
+    }
+    fn touch_list(&mut self,ui:&mut Ui,desk:&mut Desk,area:Rect,c:Chrome,strip:bool) {
+        if area.width()<18.||area.height()<12.{return;}
+        let mut list=section(ui,"touch-rows",area);
+        let doc=desk.editor.doc();
+        let q=if self.search&&!strip{self.query.to_lowercase()}else{String::new()};
+        self.selected.retain(|id|doc.layer(*id).is_some());
+        let mut rows=doc.display_order().into_iter().filter(|i|q.is_empty()||doc.layers[*i].name.to_lowercase().contains(&q))
+            .map(|i|doc.layers[i].id).collect::<Vec<_>>();
+        if q.is_empty()||"纸张".contains(&q){rows.push(PAPER);}
+        let height=if strip{area.width()+3.}else{74.};
+        if rows.is_empty(){center(ui,cell(area.left(),area.top(),area.width(),36.),"没有匹配的图层",13.,c.sub);}
+        ScrollArea::vertical().auto_shrink([false,false]).id_salt("tablet-layers")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show_rows(&mut list,height,rows.len(),|ui,range|{
+            for i in range{
+                let id=rows[i];
+                let paper=id==PAPER;
+                let (area,_)=ui.allocate_exact_size(vec2(ui.available_width(),height),Sense::hover());
+                let r=area.shrink2(vec2(0.,1.8));
+                let doc=desk.editor.doc();
+                let Some(layer)=doc.layer(id).or_else(||paper.then(||doc.active_layer()))else{continue;};
+                let visible=if paper{doc.paper.is_some()}else{layer.visible};
+                let name=if paper{"纸张"}else{layer.name.as_str()};
+                let on=doc.active==id||self.selected.contains(&id);
+                let eye=if strip{cell(r.right()-21.,r.top(),21.,19.)}else{cell(r.right()-41.,r.top()+6.,38.,r.height()-12.)};
+                let main=if strip{r}else{cell(r.left(),r.top(),r.width()-43.,r.height())};
+                let response=ui.interact(main,ui.id().with(("pick",id)),Sense::click());
+                if !strip{
+                    ui.painter().rect(r,13.,if on{c.pink}else if response.hovered(){c.hover}else{c.field},
+                        Stroke::new(1.,if on{c.accent.gamma_multiply(0.36)}else{C::TRANSPARENT}),StrokeKind::Inside);
+                }
+                let sz=if strip{r.width().min(r.height())-2.}else{48.};
+                let thumb=if strip{Rect::from_center_size(r.center(),Vec2::splat(sz))}else{cell(r.left()+8.,r.center().y-sz/2.,sz,sz)};
+                let mut tx=thumb.right()+11.;
+                let mut is_mask=false;
+                if paper{
+                    let [r,g,b,a]=rgba8(doc.paper.or(self.hidden_paper).unwrap_or([65535;4]));
+                    let tint=C::from_rgba_unmultiplied(r,g,b,a);
+                    ui.painter().circle(thumb.center(),(sz*0.4).min(19.),tint,Stroke::new(1.,c.edge));
+                }else if layer.group{
+                    glyph(ui,thumb,if layer.expanded{Icon::FolderOpen}else{Icon::Folder},23.,c.sub);
+                }else{
+                    self.thumbs(ui,desk,thumb,layer,(false,!strip&&on&&!doc.edit_mask),c);
+                    if !strip&&r.width()>249.&&layer.mask.is_some(){
+                        let mask=thumb.translate(vec2(55.,0.));
+                        self.thumbs(ui,desk,mask,layer,(true,doc.edit_mask&&on),c);
+                        tx=mask.right()+11.;
+                        is_mask=response.interact_pointer_pos().is_some_and(|p|mask.contains(p));
+                    }
+                }
+                if !visible{ui.painter().rect_filled(thumb,1.,C::from_black_alpha(138));}
+                let tint=if on{c.accent}else if visible{c.text}else{c.grip};
+                if strip{
+                    if on{ui.painter().rect_stroke(r,3.,Stroke::new(2.,c.accent),StrokeKind::Inside);}
+                    ui.painter().rect_filled(eye.shrink(2.),5.,C::from_black_alpha(90));
+                }else{
+                    let blend=cell(eye.left()-50.,r.center().y-18.,50.,36.);
+                    let title=cell(tx,r.center().y-22.,blend.left()-tx,24.);
+                    if self.edit.as_ref().is_some_and(|a|a.id==id){self.rename(ui,desk,title);}
+                    else{
+                        label(ui,title,name,13.5,tint);
+                        let info=if paper{"背景".to_owned()}else if !visible{"隐藏".into()}else{
+                            format!("{}{:.0}%",if layer.clip{"剪贴 · "}else{""},percent(layer.opacity))
+                        };
+                        label(ui,title.translate(vec2(0.,22.)),&info,11.5,c.sub);
+                        if paper||layer.locked{glyph(ui,blend,Icon::Lock,14.,c.sub);}
+                        else{center(ui,blend,if layer.blend==Blend::Normal{"N"}else{layer.blend.name()},12.,tint);}
+                    }
+                }
+                let eye_hit=ui.interact(eye,ui.id().with(("show",id)),Sense::click());
+                glyph(ui,eye,if visible{Icon::Eye}else{Icon::EyeOff},if strip{12.}else{17.},if strip{C::WHITE}else{tint});
+                if eye_hit.clicked(){
+                    edit(desk,"切换图层显示",|doc|set_visible(doc,&Sweep{show:!visible,previous:i,ids:HashSet::from([id])},&mut self.hidden_paper));
+                    continue;
+                }
+                if response.clicked()||response.secondary_clicked(){
+                    let pt=response.interact_pointer_pos();
+                    if paper{self.paper_open=true;}
+                    else if self.multi&&!strip {
+                        if !self.selected.insert(id){self.selected.remove(&id);}
+                    }else{
+                        desk.finish_ink();
+                        let old=desk.editor.doc().active;
+                        let folder=desk.editor.doc().layer(id).is_some_and(|l|l.group);
+                        self.selected.clear();
+                        desk.editor.activate(id);
+                        desk.editor.edit_mask(is_mask);
+                        if folder&&pt.is_some_and(|p|thumb.contains(p)){
+                            edit(desk,"折叠图层组",|doc|doc.active_mut().expanded=!doc.active_layer().expanded);
+                        }else if strip && old==id{
+                            desk.panel=true;
+                        }else if !strip&&pt.is_some_and(|p|p.x>=eye.left()-50.){
+                            self.run(desk,Action::Options);
+                        }else if response.double_clicked()&&!strip{
+                            self.run(desk,Action::Rename);
+                        }
+                    }
+                }
+                if !paper{response.context_menu(|ui|self.menu(ui,desk));}
+            }
+        });
+        self.thumbs.retain(|_,t|t.used==desk.frame_count);
+    }
+}
