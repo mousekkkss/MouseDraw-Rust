@@ -28,7 +28,7 @@ pub(super) struct Panel{
 fn dock_position(s:Rect,button:Option<Rect>,anchor:Option<Pos2>,size:Vec2)->Pos2{
     let mut p=anchor.unwrap_or_else(||match button{
         Some(b)=>{
-            let y=if b.bottom()+size.y+7.<=s.bottom(){b.bottom()+7.}
+            let y=if b.bottom()+size.y+9.<=s.bottom(){b.bottom()+9.}
                 else if b.top()-size.y-7.>=s.top(){b.top()-size.y-7.}
                 else{(s.bottom()-size.y-6.).max(s.top())};
             pos2(b.center().x-size.x*0.5,y)
@@ -166,10 +166,10 @@ impl Colors{
             .constrain(false).show(ctx,|ui|{
                 let (bounds,_)=ui.allocate_exact_size(size,Sense::hover());
                 let radius=if sketch{10.}else{16.};
-                for i in (1..=6).rev(){
+                for i in (1..=12).rev(){
                     let v=i as f32;
-                    ui.painter().rect_filled(bounds.translate(vec2(0.,4.)).expand(v*1.9),
-                        radius+v,C::from_black_alpha(if sketch{9}else{5}));
+                    ui.painter().rect_filled(bounds.translate(vec2(0.,4.)).expand(v*0.95),
+                        radius+v*0.65,C::from_black_alpha(if sketch{4}else{3}));
                 }
                 ui.painter().rect(bounds,radius,c.sheet,Stroke::new(1.,c.edge),StrokeKind::Inside);
                 let mut sheet=section(ui,"studio-color-sheet",bounds);
@@ -269,9 +269,10 @@ impl Colors{
         }
         let width=(pip.left()-r.left()-3.*pitch-5.).min(81.);
         if width>40.{
-            let mut slot=section(ui,"bar-hex",cell(r.left()+pitch*3.+3.,top+3.,width,pitch-6.));
-            slot.spacing_mut().interact_size.y=(pitch-7.).max(18.);
-            self.hex_edit(&mut slot,desk,width-6.);
+            let field=cell(r.left()+pitch*3.+4.,top+1.,width,pitch-2.);
+            ui.painter().rect(field,8.,c.field,Stroke::new(1.,c.edge),StrokeKind::Inside);
+            let mut slot=section(ui,"bar-hex",field);
+            self.hex_edit(&mut slot,desk,width);
         }
     }
 
@@ -311,6 +312,7 @@ impl Colors{
                 self.picker(ui,desk,Rect::from_min_max(field.min,field.max-vec2(32.,0.)),
                     cell(field.right()-21.,field.top(),19.,field.height()));
             }
+            ui.add_space(3.);
             self.readout(ui,desk,c);
             let rows=if sketch || self.panel.expanded{3}else{1};
             self.strip(ui,desk,custom,c,rows);

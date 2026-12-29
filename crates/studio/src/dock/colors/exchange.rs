@@ -5,6 +5,10 @@ use crate::Request;
 use serde::{Deserialize,Serialize};
 use std::{io::{Read,Write},path::{Path,PathBuf},sync::mpsc,thread,time::Duration};
 
+#[cfg(test)]
+#[path="exchange_checks.rs"]
+mod checks;
+
 const LIMIT:usize=4_000_000;
 const INVALID:&str="无法识别色板内容";
 #[derive(Default,Debug,Clone,Copy,Eq,PartialEq)]

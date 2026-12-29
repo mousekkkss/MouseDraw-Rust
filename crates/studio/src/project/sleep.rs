@@ -176,6 +176,10 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn next_project(&mut self, reverse: bool) {
+        if let Some(key)=self.projects.tabs_ui.adjacent(self.projects.current.key, reverse) {
+            self.choose_tab(key);
+            return;
+        }
         if let Some(tab) = if reverse {
             self.projects.tabs.last()
         } else {
@@ -306,8 +310,10 @@ impl Desk {
         {
             return;
         }
+        let paired=p.tabs_ui.visible_key();
         let Some(tab) = p.tabs.iter_mut().find(|t| {
             t.resident()
+                && paired!=Some(t.file.key)
                 && !self.lan.sharing(t.file.key)
                 && !t.dirty()
                 && !t.file.io.busy()

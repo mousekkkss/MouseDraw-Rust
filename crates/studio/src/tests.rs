@@ -376,10 +376,13 @@ fn offscreen_draw_and_readback() {
         ("light-left", false, 1280, 800),
         ("graphite", false, 1024, 680),
         ("floating-dock", false, 1536, 890),
+        ("dual-view", false, 1664, 940),
+        ("dual-tablet", true, 1280, 800),
+        ("dual-float",true,1280,800),
     ] {
         let mut d = desk(android, [w, h]);
         if name.starts_with("sketch"){d.choose_layout(shell::Mode::Sketch);}
-        if name=="float"{d.choose_layout(shell::Mode::Float);}
+        if matches!(name,"float"|"dual-float"){d.choose_layout(shell::Mode::Float);}
         if name=="light-left"{d.controls.left_handed=true;d.set_theme(shell::Theme::Light);}
         if name=="graphite"{d.set_theme(shell::Theme::Graphite);}
         if matches!(name,"gallery-light"|"gallery-grid"){d.set_theme(shell::Theme::Light);}
@@ -441,6 +444,14 @@ fn offscreen_draw_and_readback() {
             "sketch-colors"=>{d.dock.color_page(373);d.shell.palette=true;}
             "tablet-layers"=>{d.editor.add_layer().unwrap();d.panel=true;}
             "floating-dock"=>d.shell.options.overlay=true,
+            "dual-view"|"dual-tablet"|"dual-float"=>{
+                d.keep_current();
+                let copy=d.editor.doc().clone();
+                d.open_generated(copy,"局部观察".into());
+                d.tick_tabs();
+                assert!(d.run_command(if name=="dual-view"{20}else if name=="dual-float"{18}else{17}));
+                assert!(d.projects.tabs_ui.visible_key().is_some());
+            }
             _=>{}
         }
         d.event(pointer(1,Source::Pen,Phase::Leave,0.,0.,345000));
@@ -454,6 +465,13 @@ fn offscreen_draw_and_readback() {
             gpu.draw(&d.context, out, &tv, [w, h]);
             if d.brush_open || d.catalogue.studio {
                 std::thread::sleep(Duration::from_millis(24));
+            }
+            if name.starts_with("dual-"){
+                if i==6{
+                    let anchor=d.view.rect.center();
+                    d.view.gesture(anchor,anchor,2.,0.12);
+                }
+                std::thread::sleep(Duration::from_millis(16));
             }
         }
         let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {

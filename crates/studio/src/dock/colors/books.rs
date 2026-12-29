@@ -6,7 +6,7 @@ enum Edit{
     Add(Book),
     Rename(usize,String),
     Remove(usize),
-    Chip{book:usize,at:usize,value:Chip,path:String},
+    Chip{book:usize,at:usize,destination:usize,value:Chip,path:String},
 }
 #[derive(Default)]
 pub(super) struct Editor{
@@ -15,6 +15,7 @@ pub(super) struct Editor{
 }
 impl Editor{
     pub fn reset(&mut self){*self=Self::default();}
+    pub fn editing(&self)->bool{self.edit.is_some()}
 }
 
 impl Colors{
@@ -30,6 +31,7 @@ impl Colors{
         self.library.current().map_or(if self.custom_only{"自定义色板"}else{"本机色板"},|b|b.name.as_str())
     }
     pub(super) fn add_current(&mut self,desk:&mut Desk,custom:&mut Vec<Rgb>){
+        if self.books.editing(){desk.message="请先保存或取消色板编辑".into();return;}
         let value=self.get(desk);
         if self.library.current().is_some(){
             if let Err(e)=self.library.mutable().push(value,false){desk.message=e.clone();self.transfer.status=e;}
@@ -91,6 +93,11 @@ impl Colors{
     }
 
     pub(super) fn book_tools(&mut self,ui:&mut Ui,desk:&mut Desk,custom:&mut Vec<Rgb>){
+        if let Some(mut edit)=self.books.edit.take(){
+            if !self.transfer.status.is_empty(){ui.small(&self.transfer.status);}
+            if !self.edit_book(&mut edit,ui){self.books.edit=Some(edit);}
+            return;
+        }
         let count=self.library.current().map_or(custom.len(),|b|b.colors.len());
         let active=self.library.data.active;
         ui.horizontal_wrapped(|ui|{
@@ -152,16 +159,12 @@ impl Colors{
             ui.small(format!("{} / 48 本 · {} / 8192 色 · 点按色块编辑",self.library.data.sets.len(),self.library.data.total()));
         }
         if !self.transfer.status.is_empty(){ui.small(&self.transfer.status);}
-        if let Some(mut edit)=self.books.edit.take() && !self.edit_book(&mut edit,ui){
-            self.books.edit=Some(edit);
-        }
     }
 
     fn edit_book(&mut self,edit:&mut Edit,ui:&mut Ui)->bool{
         let mut accept=false;
         let mut cancel=false;
         let mut remove=None;
-        let mut move_to=None;
         ui.separator();
         match edit{
             Edit::Add(book)=>{
@@ -175,7 +178,7 @@ impl Colors{
                 let Some(book)=self.library.data.sets.get(*i)else{return true;};
                 ui.label(format!("删除「{}」和其中的 {} 个颜色？",book.name,book.colors.len()));
             }
-            Edit::Chip{book,at,value,path}=>{
+            Edit::Chip{book,at,destination,value,path}=>{
                 let Some(source)=self.library.data.sets.get(*book)else{return true;};
                 if *at>=source.colors.len(){return true;}
                 let n=source.colors.len();
@@ -191,14 +194,11 @@ impl Colors{
                 ui.add(egui::TextEdit::singleline(path).char_limit(284).hint_text("分组路径，如 风景 / 远山"));
                 ui.horizontal_wrapped(|ui|{
                     ui.checkbox(&mut value.transparent,"透明索引");
-                    if ui.add_enabled(*at>0,egui::Button::new("前移")).clicked(){move_to=Some(at.saturating_sub(1));}
-                    if ui.add_enabled(*at+1<n,egui::Button::new("后移")).clicked(){move_to=Some(*at+1);}
+                    if ui.add_enabled(*destination>0,egui::Button::new("前移")).clicked(){*destination-=1;}
+                    if ui.add_enabled(*destination+1<n,egui::Button::new("后移")).clicked(){*destination+=1;}
+                    ui.label(format!("{} / {n}",*destination+1));
                     if ui.button("移除").clicked(){remove=Some(*at);}
                 });
-                if let Some(dest)=move_to{
-                    self.library.mutable().sets[*book].colors.swap(*at,dest);
-                    *at=dest;
-                }
             }
         }
         ui.horizontal_wrapped(|ui|{
@@ -229,11 +229,15 @@ impl Colors{
                 data.active=if data.sets.is_empty(){None}else{Some((*i).min(data.sets.len()-1))};
                 Ok(())
             }
-            Edit::Chip{book,at,value,path}=>{
+            Edit::Chip{book,at,destination,value,path}=>{
                 if *path!=value.groups.join(" / "){
                     value.groups=path.split(" / ").map(str::trim).filter(|v|!v.is_empty()).map(str::to_owned).collect();
                 }
-                value.validate().map(|()|{self.library.mutable().sets[*book].colors[*at]=value.clone();})
+                value.validate().map(|()|{
+                    let chips=&mut self.library.mutable().sets[*book].colors;
+                    chips.remove(*at);
+                    chips.insert(*destination,value.clone());
+                })
             }
         };
         match result{
@@ -243,10 +247,11 @@ impl Colors{
     }
     pub(super) fn edit_chip(&mut self,i:usize){
         if let Some(book)=self.library.data.active && let Some(value)=self.library.data.sets[book].colors.get(i){
-            self.books.edit=Some(Edit::Chip{book,at:i,value:value.clone(),path:value.groups.join(" / ")});
+            self.books.edit=Some(Edit::Chip{book,at:i,destination:i,value:value.clone(),path:value.groups.join(" / ")});
         }
     }
     pub(super) fn auto_color(&mut self,color:Rgb){
+        if self.books.editing(){return;}
         if self.library.data.automatic && let Some(set)=self.library.current()
             && !set.colors.iter().any(|c|c.rgb==color){
             if let Err(e)=self.library.mutable().push(color,true){self.transfer.status=e;}

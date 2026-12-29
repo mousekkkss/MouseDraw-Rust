@@ -154,6 +154,7 @@ impl Desk {
         desk
     }
     pub fn reset_graphics(&mut self) {
+        self.projects.tabs_ui.release_textures();
         self.gallery.release_textures();
         self.materials.reset_graphics();
         self.shell.cursor=None;
@@ -181,6 +182,7 @@ impl Desk {
         }
     }
     pub fn interrupt(&mut self) {
+        self.cancel_split_gesture();
         self.cancel_adjust();
         self.cancel_swatch();
         self.gallery.cancel_gesture();
@@ -272,6 +274,7 @@ impl Desk {
                 }
             }
             Event::MemoryPressure => {
+                self.projects.tabs_ui.release_textures();
                 self.gallery.release_textures();
                 self.materials.reset_graphics();
                 self.dock.release_textures();
@@ -370,6 +373,7 @@ impl Desk {
         self.poll_resources();
         self.tick_lan();
         self.tick_projects();
+        self.tick_tabs();
         self.tick_colors();
         self.tick_gallery();
         self.poll_materials();

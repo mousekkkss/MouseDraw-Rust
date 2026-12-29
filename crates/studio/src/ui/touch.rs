@@ -66,7 +66,7 @@ impl Desk {
     fn paint_tool(&mut self,ui:&Ui,r:Rect,tool:Tool,mode:Mode){
         let c=color(ui);
         let active=self.input.ink_tool()&&self.tool==tool;
-        let (symbol,tip)=match tool{Tool::Brush=>(Icon::Paintbrush,"画笔"),Tool::Smudge=>(Icon::Fingerprint,"涂抹"),Tool::Eraser=>(Icon::Eraser,"橡皮擦")};
+        let (symbol,tip)=match tool{Tool::Brush=>(Icon::Brush,"画笔"),Tool::Smudge=>(Icon::Fingerprint,"涂抹"),Tool::Eraser=>(Icon::Eraser,"橡皮擦")};
         let hit=ui.interact(r,ui.id().with(("quick-brush",tip)),Sense::click());
         let sketch=mode==Mode::Sketch;
         let on=active&&(!sketch||self.brush_open);
@@ -78,7 +78,7 @@ impl Desk {
             ui.painter().hline(r.center().x-8.5..=r.center().x+8.5,r.bottom()+3.,Stroke::new(2.,c.accent));
         }
         let fg=if active{if sketch{c.text}else{c.accent}}else if sketch && !hit.hovered(){c.grip}else{c.text};
-        glyph(ui,r,symbol,21_f32.min(0.59*r.width()),fg);
+        glyph(ui,r,symbol,(if sketch{19_f32}else{21.}).min(0.59*r.width()),fg);
         if hit.secondary_clicked(){self.select_tool(tool);self.run_command(313);}
         else if hit.clicked(){
             if active{

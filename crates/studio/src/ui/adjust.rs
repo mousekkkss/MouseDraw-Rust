@@ -139,8 +139,9 @@ impl Desk {
             ui.painter().rect(thumb,5.,if active{c.pink}else{c.sheet},Stroke::new(1.,if active{c.accent}else{c.grip}),StrokeKind::Inside);
             ui.painter().hline(x-7.5..=x+7.5,y,Stroke::new(1.,c.sub));
         }else{
-            let radius=(r.width().min(r.height())/2.-3.8).clamp(8.,18.5);
-            if active||h.hovered(){ui.painter().circle_filled(r.center(),radius+2.,c.hover);}
+            let sketch=self.shell.active_layout==Mode::Sketch;
+            let radius=(r.width().min(r.height())/2.-3.8).clamp(8.,if sketch{14.6}else{18.5});
+            if sketch||active||h.hovered(){ui.painter().circle_filled(r.center(),radius+if active||h.hovered(){2.}else{0.},if active||h.hovered(){c.hover}else{c.sheet});}
             ui.painter().circle_stroke(r.center(),radius,Stroke::new(2.6,c.edge));
             if ratio>0.{
                 let count=(ratio*48.).ceil().max(2.) as usize;
@@ -149,7 +150,7 @@ impl Desk {
             }
             let digits=if (value-value.round()).abs()>0.01{format!("{value:.1}")}else{format!("{value:.0}")};
             let suffix=if kind==Size{""}else{"%"};
-            center(ui,r,&format!("{digits}{suffix}"),(2.*radius/(digits.len()+suffix.len()) as f32*1.52).clamp(8.,11.),c.text);
+            center(ui,r,&format!("{digits}{suffix}"),(2.*radius/(digits.len()+suffix.len()) as f32*1.52).clamp(8.,if sketch{10.}else{11.}),c.text);
         }
         if !active&&h.hovered(){
             let scroll=ui.input(|i|i.raw_scroll_delta.y);

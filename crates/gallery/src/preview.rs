@@ -1,4 +1,5 @@
 use crate::{BUDGET, Card, Kind, Result, io, studies};
+mod png_rows;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use mousedraw_canvas::{Depth, Document, EDGE, Layer, rgba8};
 use mousedraw_workset::Context;
@@ -280,15 +281,13 @@ pub fn thumbnail(
     }
     let mut file = c.read(root)?;
     let result = if c.kind == Kind::Picture {
-        let img = image(BufReader::new(&file), available, false, ctx)?;
-        picture(
-            img,
-            edge,
-            Info {
-                layers: 1,
-                ..Default::default()
-            },
-        )
+        if let Some(picture)=png_rows::thumbnail(&mut file,edge,available,ctx)?{
+            picture
+        }else{
+            file.rewind().map_err(io)?;
+            let img = image(BufReader::new(&file), available, false, ctx)?;
+            picture(img,edge,Info {layers:1,..Default::default()})
+        }
     } else {
         let mut head = [0u8; 48];
         file.read_exact(&mut head).map_err(io)?;
@@ -326,14 +325,17 @@ pub fn thumbnail(
                 layers: details.layers.len(),
                 dpi: details.dpi,
             };
-            if (edge > 384 || !details.has_preview) && details.required_bytes <= available {
-                let doc = reader.document(available, ctx)?;
-                drop(reader);
-                render(doc, edge, ctx)?
-            } else if details.has_preview {
+            if edge<=384&&details.has_preview{
                 cover(reader.preview()?, info, edge, available, ctx)?
             } else {
-                return Err(BUDGET.into());
+                match reader.preview_pixels(edge,budget,ctx){
+                    Ok(([width,height],rgba))=>Picture{width,height,info,rgba},
+                    Err(_) if details.has_preview=>{
+                        ctx.checkpoint()?;
+                        cover(reader.preview()?, info, edge, available, ctx)?
+                    }
+                    Err(e)=>return Err(e),
+                }
             }
         }
     };

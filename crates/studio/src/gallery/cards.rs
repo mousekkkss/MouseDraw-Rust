@@ -103,7 +103,7 @@ impl Gallery {
             ellipse.push(pos2(af.x+k*r.width()*0.45,top+orbit_h*(0.47+s*0.26)));
         }
         let ring=if ui.visuals().dark_mode{C::from_rgba_premultiplied(15,15,16,32)}
-            else{C::from_white_alpha(150)};
+            else{skin::white(150)};
         ui.painter().add(Shape::line(ellipse,Stroke::new(1.,ring)));
         if n>2 {
             for i in -10..=10{
@@ -377,7 +377,7 @@ impl Gallery {
             let checked=self.choose.keys.contains(&item.key);
             let highlight=index==self.choose.focus||checked;
             let bg=if highlight{c.selected}else if ui.rect_contains_pointer(rect){c.hover}
-                else if ui.visuals().dark_mode{C::from_rgba_premultiplied(12,12,13,32)}else{C::from_white_alpha(130)};
+                else if ui.visuals().dark_mode{C::from_rgba_premultiplied(12,12,13,32)}else{skin::white(130)};
             ui.painter().rect(rect,4.,bg,Stroke::new(if highlight{1.5}else{0.7},
                 if highlight{c.accent}else{c.edge}),StrokeKind::Inside);
             let parts=Self::columns(ui,rect,touch);

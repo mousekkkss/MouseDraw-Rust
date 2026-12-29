@@ -1,6 +1,7 @@
 //! Local scratch surface. It has no document ID, layer selection, sync route
 //! or reference to a live project. A completed save contains only paint.
 use super::*;
+use crate::{Source,Phase,Pointer};
 use egui::{TextureHandle,TextureOptions,Vec2};
 use mousedraw_canvas::{Brush,Color,EDGE,InkPoint,Tiles,Tool,rgba8};
 use mousedraw_ink::{Stroke as Pen,Surface,Symmetry};
@@ -119,6 +120,7 @@ struct Contact{
     pen:Pen,
     last:InkPoint,
     coat:Option<Plane>,
+    dabs:Vec<mousedraw_ink::Dab>,
 }
 impl Contact{
     fn compose(plane:&mut Plane,coat:&mut Plane){
@@ -147,12 +149,8 @@ impl Contact{
     }
     fn push(&mut self,point:InkPoint,plane:&mut Plane){
         self.last=point;
-        if let Some(coat)=self.coat.as_mut(){
-            self.pen.push_into(point,coat,&mut Vec::new());
-            Self::compose(plane,coat);
-        }else{
-            self.pen.push_into(point,plane,&mut Vec::new());
-        }
+        self.dabs.clear();
+        self.pen.push_into(point,self.coat.as_mut().unwrap_or(plane),&mut self.dabs);
     }
     fn finish(self,plane:&mut Plane){
         if let Some(mut coat)=self.coat{
@@ -170,7 +168,9 @@ pub(super) struct Mixer{
     undo:VecDeque<(Tiles,u32)>,
     redo:Vec<(Tiles,u32)>,
     serial:u64,
-    contact:Option<Contact>,
+    contact:Option<Box<Contact>>,
+    owner:Option<(Source,u64)>,
+    packet_frame:Option<(u64,bool)>,
     texture:Option<TextureHandle>,
     zoom:f32,
     pan:Vec2,
@@ -214,10 +214,11 @@ impl Mixer{
         let mut contact=Contact{
             pen:Pen::new(brush,tool,[r,g,b,65535],self.serial),
             last:point,
+            dabs:Vec::new(),
             coat:(options.mode==Mode::Paint && options.pigment && !self.surface.original.is_empty()).then(Plane::default),
         };
         contact.push(point,&mut self.surface);
-        self.contact=Some(contact);
+        self.contact=Some(Box::new(contact));
     }
     fn commit(&mut self){
         let changed=std::mem::take(&mut self.surface.changed);
@@ -232,10 +233,71 @@ impl Mixer{
         self.changed=true;
     }
     pub fn end(&mut self){
+        self.owner=None;
         if let Some(contact)=self.contact.take(){
-            contact.finish(&mut self.surface);
+            (*contact).finish(&mut self.surface);
             self.commit();
         }
+    }
+    fn cancel(&mut self){
+        self.owner=None;
+        if self.contact.take().is_some(){
+            self.surface.pixels=std::mem::take(&mut self.surface.original);
+            self.surface.upload|=std::mem::take(&mut self.surface.changed);
+        }
+    }
+
+    fn sample_point(&self,desk:&Desk,o:&Options,p:Pointer,area:Rect)->InkPoint{
+        let pos=pos2(p.x,p.y)/desk.ppp.max(0.01);
+        let at=(pos-area.min)*(W as f32/area.width());
+        let pressure=if !o.pressure || matches!(p.source,Source::Finger|Source::Mouse){1.}
+            else if p.pressure.is_finite()&&p.pressure>0.{desk.controls.pressure(p.pressure)}
+            else if p.phase==Phase::Up{0.}
+            else{self.contact.as_ref().map_or(0.005,|c|c.last.pressure)};
+        InkPoint{x:at.x,y:at.y,pressure,time_us:p.time_us,
+            tilt_x:p.tilt_x,tilt_y:p.tilt_y,azimuth:p.azimuth}
+    }
+
+    /// Pointer history is populated by the platform bridge in physical pixels.
+    /// The surface is independent of the zoom and rotation of the main document.
+    fn packets(&mut self,desk:&Desk,o:&Options,foreground:Rgb,visible:Rect,area:Rect,layer:Option<egui::LayerId>)->bool{
+        if matches!(o.mode,Mode::Move|Mode::Pick) || desk.input.palette_packets.is_empty(){
+            return false;
+        }
+        // egui may run a second layout pass over the same native frame.
+        if let Some((frame,handled))=self.packet_frame && frame==desk.frame_count{return handled;}
+        let mut handled=false;
+        for &p in &desk.input.palette_packets{
+            let id=(p.source,p.id);
+            if p.phase==Phase::Down{
+                let pos=pos2(p.x,p.y)/desk.ppp.max(0.01);
+                if self.owner.is_some() || p.buttons&6!=0 || !visible.contains(pos)
+                    || layer.is_some_and(|l|desk.context.layer_id_at(pos).is_some_and(|current|current!=l)){
+                    continue;
+                }
+                let point=self.sample_point(desk,o,p,area);
+                let mut options=o.clone();
+                if p.source==Source::Eraser{options.mode=Mode::Erase;}
+                self.start(&options,&desk.brushes[0],foreground,desk.background,W as f32/area.width(),point);
+                self.owner=Some(id);
+                handled=true;
+                continue;
+            }
+            if self.owner!=Some(id){continue;}
+            handled=true;
+            if matches!(p.phase,Phase::Cancel|Phase::Leave){self.cancel();continue;}
+            let point=self.sample_point(desk,o,p,area);
+            if let Some(contact)=self.contact.as_mut(){
+                if p.phase==Phase::Up{
+                    contact.last=point;
+                    self.end();
+                }else if p.phase==Phase::Move{
+                    contact.push(point,&mut self.surface);
+                }
+            }
+        }
+        self.packet_frame=Some((desk.frame_count,handled));
+        handled
     }
     fn history(&mut self,forward:bool){
         self.end();
@@ -314,11 +376,12 @@ impl Mixer{
         let mut result=None;
         let dragged=hit.dragged() || hit.is_pointer_button_down_on();
         let up=hit.drag_stopped() || hit.clicked();
-        if (dragged||up) && let Some(pos)=hit.interact_pointer_pos(){
+        let raw=self.packets(desk,o,value,board.intersect(ui.clip_rect()),area,Some(ui.layer_id()));
+        if !raw && (dragged||up) && let Some(pos)=hit.interact_pointer_pos(){
             let delta=(pos-area.min)*scale;
             let pressure=if up && self.contact.is_some(){0.}
             else if o.pressure && desk.input.last_pressure>0. && matches!(desk.input.ui,Some((crate::Source::Pen,_,_))){
-                desk.input.last_pressure
+                desk.controls.pressure(desk.input.last_pressure)
             }else{1.};
             let point=InkPoint::new(delta.x,delta.y,pressure,(desk.now*1e6) as u64);
             match o.mode{
@@ -335,7 +398,10 @@ impl Mixer{
                 }
             }
         }
-        if up || !ui.input(|i|i.pointer.primary_down()){self.end();}
+        if !raw && (up || !ui.input(|i|i.pointer.primary_down())){self.end();}
+        if let Some(coat)=self.contact.as_mut().and_then(|c|c.coat.as_mut()){
+            Contact::compose(&mut self.surface,coat);
+        }
         self.draw(ui,board,area,OPTIONS[o.back].1);
         ui.painter().rect_stroke(board,0.,Stroke::new(1.,c.edge),StrokeKind::Inside);
         ui.horizontal_wrapped(|ui|{
@@ -374,6 +440,65 @@ impl Mixer{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    fn sample(id:u64,phase:Phase,x:f32,y:f32,pressure:f32,time_us:u64)->Pointer{
+        Pointer{
+            id,source:Source::Pen,phase,x:x*2.,y:y*2.,pressure,time_us,
+            tilt_x:0.2,tilt_y:-0.3,azimuth:0.7,buttons:if phase==Phase::Down||phase==Phase::Move{1}else{0},
+        }
+    }
+
+    #[test]
+    fn native_packet_batch_replays_pressure_tilt_and_lift_exactly_once(){
+        let mut desk=Desk::new(Default::default(),false,None);
+        desk.ppp=2.;
+        desk.brushes[0]=Brush{
+            size:23.,shape:mousedraw_ink::TipShape::Rectangle,ratio:0.46,follow_azimuth:true,
+            tilt:true,taper_end:8.,pressure_opacity:true,stabilization:0.2,
+            ..Brush::default()
+        };
+        let mut mix=Mixer::default();
+        let opts=Options{mode:Mode::Current,..Options::default()};
+        let r=cell(10.,20.,384.,256.);
+        desk.input.palette_packets=vec![
+            sample(41,Phase::Down,100.,51.,0.32,1000),
+            sample(41,Phase::Move,115.,45.,0.89,12000),
+            sample(76,Phase::Up,98.,210.,0.,13000),
+            sample(41,Phase::Move,143.,61.,0.34,23000),
+            sample(41,Phase::Up,160.,75.,0.,27500)
+        ];
+        assert!(mix.packets(&desk,&opts,desk.color,r,r,None));
+        assert!(mix.packets(&desk,&opts,desk.color,r,r,None));
+        assert_eq!(mix.undo.len(),1);
+        assert!(mix.contact.is_none());
+        let mut brush=desk.brushes[0].clone();
+        brush.document_per_pixel=2.;
+        brush.background=desk.background.map(|v|u16::from(v)*257);
+        let mut pen=Pen::new(brush,Tool::Brush,desk.color16(),1);
+        let mut reference=Plane::default();
+        let packet=|x,y,pressure,time_us|InkPoint{
+            x,y,pressure,tilt_x:0.2,tilt_y:-0.3,azimuth:0.7,time_us,
+        };
+        for (x,y,p,t) in [(180.,62.,0.32,1000),(210.,50.,0.89,12000),(266.,82.,0.34,23000)]{
+            pen.push_into(packet(x,y,desk.controls.pressure(p),t),&mut reference,&mut Vec::new());
+        }
+        pen.finish_at(packet(300.,110.,0.,27500),&mut reference);
+        assert!(!reference.pixels.is_empty());
+        let actual=mix.snapshot();
+        assert_eq!(actual.len(),reference.pixels.len());
+        for (key,tile) in reference.pixels.iter(){
+            assert_eq!(actual.tile(key).unwrap().pixels(),tile.pixels());
+        }
+        desk.frame_count+=1;
+        desk.input.palette_packets=vec![
+            sample(41,Phase::Down,132.,104.,0.75,30000),
+            sample(41,Phase::Cancel,136.,114.,0.,34000),
+        ];
+        mix.packets(&desk,&opts,desk.color,r,r,None);
+        assert!(mix.snapshot().same(&actual));
+        assert_eq!(mix.undo.len(),1);
+        assert!(!desk.editor.unsaved());
+    }
 
     #[test]
     fn pigment_primary_mixtures_preserve_white_and_neutral_tints(){

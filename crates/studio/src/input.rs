@@ -211,6 +211,7 @@ impl Desk {
             && !self.projects.modal() && !self.lan.open && !self.close && self.materials.finger(p,pos) {
             self.timing.transform();return;
         }
+        if self.split_pointer(p,pos){return;}
         if self.gallery.open && !self.close && !self.projects.modal() && !self.shell.settings && !self.shortcuts.modal() && !self.lan.open && !self.materials.modal() {
             self.gallery.pointer(p,self.ppp);
         }

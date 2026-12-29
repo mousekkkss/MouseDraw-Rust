@@ -147,10 +147,18 @@ impl Desk {
         self.shell.hot=Some(target);
         let hit=ui.interact(button,ui.id().with("ink-color"),Sense::hover());
         let value=self.input.swatch.and_then(|t|t.preview).unwrap_or(self.color);
-        let r=(button.height().min(button.width())*0.42).min(17.);
+        let sketch=mode==Mode::Sketch;
+        let r=(button.height().min(button.width())*0.42).min(if sketch{12.5}else{17.});
         let edge=if hit.hovered(){ui.visuals().selection.stroke.color}else{ui.visuals().widgets.noninteractive.bg_stroke.color};
-        ui.painter().circle(button.center(),r,C::from_black_alpha(51),Stroke::new(1.,edge));
-        ui.painter().circle_filled(button.center(),r-2.4,rgb(value));
+        if sketch {
+            if hit.hovered()||self.shell.palette{
+                ui.painter().circle_filled(button.center(),button.width()*0.49,ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            ui.painter().circle(button.center(),r,rgb(value),Stroke::new(0.7,edge));
+        } else {
+            ui.painter().circle(button.center(),r,C::from_black_alpha(51),Stroke::new(1.,edge));
+            ui.painter().circle_filled(button.center(),r-2.4,rgb(value));
+        }
         if self.shell.transparent {
             let a=vec2(r*0.68,-r*0.68);
             ui.painter().line_segment([button.center()-a,button.center()+a],Stroke::new(2.,C::WHITE));

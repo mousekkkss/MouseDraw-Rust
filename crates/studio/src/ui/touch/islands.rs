@@ -90,9 +90,10 @@ impl Desk {
             let actions=r.height()>332.;
             let n=if actions{9.}else{7.};
             let unit=(r.height()-if actions{67.}else{55.})/n;
-            let row=|i:f32|cell(r.left()+4.,r.top()+26.+unit*i,r.width()-8.,unit.min(46.));
+            let row=|i:f32|cell(r.left()+4.,r.top()+28.+unit*i+if i>=4.{4.}else{0.},r.width()-8.,unit.min(46.));
             self.color_disc(ui,row(0.),r,s,Mode::Float);
             for (i,t) in [Tool::Brush,Tool::Smudge,Tool::Eraser].into_iter().enumerate(){self.paint_tool(ui,row(1.+i as f32),t,Mode::Float);}
+            ui.painter().hline(r.left()+12.0..=r.right()-12.,row(4.).top()-3.,Stroke::new(1.,c.edge));
             self.slider_touch(ui,row(4.),Size,false);
             self.slider_touch(ui,row(5.),Power,false);
             if touch_button(ui,row(6.),"吸管",Icon::Pipette,self.input.picker,19.).clicked(){
@@ -126,7 +127,7 @@ impl Desk {
             if hit.clicked(){self.brush_open=!self.brush_open;}
             if hit.dragged(){self.shell.options.bottom=Some(anchor(r.min+hit.drag_delta(),s,r.size()));}
             if hit.hovered(){ui.painter().rect_filled(brush,9.,c.hover);}
-            glyph(ui,cell(x,mid-16.,31.,32.),match self.tool{Tool::Brush=>Icon::Paintbrush,Tool::Eraser=>Icon::Eraser,Tool::Smudge=>Icon::Fingerprint},15.,c.text);
+            glyph(ui,cell(x,mid-16.,31.,32.),match self.tool{Tool::Brush=>Icon::Brush,Tool::Eraser=>Icon::Eraser,Tool::Smudge=>Icon::Fingerprint},15.,c.text);
             if title_w>40.{label(ui,cell(x+34.,mid-16.,title_w-35.,32.),&self.catalogue.title[slot(self.tool)],12.,c.text);}
             x=brush.right()+6.;
             separator(ui,x,mid);x+=7.;
@@ -199,7 +200,7 @@ impl Desk {
                     self.symmetry(ui);
                     ui.checkbox(&mut self.finger_paint,"允许手指绘画");
                 });
-                let edit=touch_button(ui,entry(1),"编辑工具",Icon::Pencil,false,20.);
+                let edit=touch_button(ui,entry(1),"编辑工具",Icon::SquarePen,false,19.);
                 popup(ui,"edit",&edit,|ui|{
                     self.command_menu(ui,[26,27,0,109,110,115,116,118,117,0,176,177,178,179,180,181,182,0,209,210,213]);
                 });
@@ -209,6 +210,7 @@ impl Desk {
             popup(ui,"more",&more,|ui|{
                 egui::ScrollArea::vertical().max_height((s.height()-96.).max(85.)).show(ui,|ui|{
                     self.command_menu(ui,[1,2,6,7,9,11,0,316,317,0,209,213,235]);
+                    ui.menu_button("多工程与视图",|ui|self.command_menu(ui,13..=21));
                     ui.checkbox(&mut self.shell.layer_strip,"显示图层缩略图");
                     if ui.button("界面布局").clicked(){self.shell.chooser=true;ui.memory_mut(|m|m.close_popup());}
                     if ui.button("素材库").clicked(){self.materials.open=true;ui.memory_mut(|m|m.close_popup());}

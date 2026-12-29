@@ -375,6 +375,39 @@ fn quick_cover_then_high_resolution_and_low_image_bits() {
 }
 
 #[test]
+fn png_thumbnail_streams_below_frame_size_without_transparent_color_bleed(){
+    let dir=tempdir().unwrap();
+    let root=dir.path();
+    let ctx=Context::standalone();
+    let file=root.join("mixed.png");
+    {
+        let samples=[255,0,0,255,0,0,255,0].repeat(1024*1024);
+        PngEncoder::new(fs::File::create(&file).unwrap())
+            .write_image(&samples,2048,1024,ExtendedColorType::Rgba8).unwrap();
+    }
+    let bank=scan(root,false,&ctx).unwrap();
+    assert!(image_document(&file,2<<20,&ctx).is_err());
+    let p=thumbnail(root,&bank.entries["mixed.png"],128,2<<20,&ctx).unwrap();
+    assert_eq!((p.width,p.height),(128,64));
+    assert_eq!((p.info.width,p.info.height),(2048,1024));
+    assert!(p.rgba.chunks_exact(4).all(|pixel|pixel==[255,0,0,128]));
+}
+
+#[test]
+fn png_gray_alpha_preserves_full_precision_until_the_final_byte(){
+    let dir=tempdir().unwrap();
+    let root=dir.path();
+    let ctx=Context::standalone();
+    let samples=[257u16*85+128,257*142+129,257*10+129,65535];
+    let data:Vec<_>=samples.into_iter().flat_map(u16::to_ne_bytes).collect();
+    PngEncoder::new(fs::File::create(root.join("gray.png")).unwrap())
+        .write_image(&data,2,1,ExtendedColorType::La16).unwrap();
+    let bank=scan(root,false,&ctx).unwrap();
+    let p=thumbnail(root,&bank.entries["gray.png"],192,2<<20,&ctx).unwrap();
+    assert_eq!(p.rgba,[85,85,85,143,11,11,11,255]);
+}
+
+#[test]
 fn hundred_thousand_rows_still_have_a_small_visible_window() {
     let m = Metrics::new(911., 1280., true, false, 1.);
     let n = 100_000;

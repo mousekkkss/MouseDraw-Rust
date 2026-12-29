@@ -2,7 +2,7 @@ use super::*;
 use egui::{TopBottomPanel, SidePanel};
 
 const TOOLS:[(u16,Icon);40]=[
-    (259,Icon::Paintbrush),(260,Icon::Eraser),(261,Icon::Pipette),(269,Icon::PaintBucket),
+    (259,Icon::Brush),(260,Icon::Eraser),(261,Icon::Pipette),(269,Icon::PaintBucket),
     (264,Icon::Move),(262,Icon::Hand),(271,Icon::SquircleDashed),(272,Icon::Lasso),
     (328,Icon::CircleDashed),(273,Icon::Wand),(270,Icon::Blend),(267,Icon::Type),
     (339,Icon::Minus),(274,Icon::Square),(340,Icon::Circle),(341,Icon::Star),
@@ -10,7 +10,7 @@ const TOOLS:[(u16,Icon);40]=[
     (344,Icon::Droplets),(345,Icon::Triangle),(275,Icon::Stamp),(346,Icon::LayoutGrid),
     (277,Icon::Sun),(278,Icon::Moon),(279,Icon::Bandage),(280,Icon::BrushCleaning),
     (281,Icon::SquircleDashed),(293,Icon::MousePointer2),(294,Icon::Pencil),(288,Icon::PenTool),
-    (289,Icon::MousePointer2),(290,Icon::MousePointer),(385,Icon::History),(386,Icon::Brush),
+    (289,Icon::MousePointer2),(290,Icon::MousePointer),(385,Icon::History),(386,Icon::Paintbrush),
     (283,Icon::Waves),(266,Icon::ZoomIn),(347,Icon::Scan),(263,Icon::RotateCw),
 ];
 
@@ -21,9 +21,10 @@ fn line(ui:&Ui,r:Rect){
     ui.painter().hline(r.x_range(),r.bottom()-0.5,Stroke::new(1.,color(ui).edge));
 }
 impl Desk {
-    fn menu_file(&mut self,ui:&mut Ui){
+    pub(super) fn menu_file(&mut self,ui:&mut Ui){
         self.project_menu(ui);
         self.command_menu(ui,[3,4,5,9,10,11]);
+        ui.menu_button("多工程与视图",|ui|self.command_menu(ui,13..=21));
         ui.menu_button("导入",|ui|{
             if ui.button("笔刷…").clicked(){self.catalogue.import_next=true;self.requests.push(Request::Open);ui.close_menu();}
             if ui.button("迁移本机笔刷备份…").clicked(){self.catalogue.migration_next=true;self.requests.push(Request::Open);ui.close_menu();}
@@ -171,7 +172,7 @@ impl Desk {
             ui.spacing_mut().item_spacing.x=if width>1400.{13.}else{8.};
             let name=self.tool_id();
             let symbol=TOOLS.iter().find(|(key,_)|*key==name).map(|(_,v)|*v).unwrap_or(Icon::Paintbrush);
-            let (r,res)=ui.allocate_exact_size(vec2(53.,32.),Sense::click());
+            let (r,res)=ui.allocate_exact_size(vec2(if width>1400.{46.}else{53.},32.),Sense::click());
             glyph(ui,cell(r.left(),r.top(),20.,32.),symbol,16.,c.accent);
             label(ui,cell(r.left()+25.,r.top(),50.,32.),self.shortcuts.title(name),13.,c.accent);
             popup(ui,"toolbar-tools",&res,|ui|self.tool_menu(ui));
@@ -200,7 +201,7 @@ impl Desk {
             let spacing=ui.spacing().item_spacing.x;
             let budget=ui.available_width()-trailing;
             let count=((budget/(154.+spacing)).floor() as usize).clamp(1,if smudge{5}else{4});
-            let size=(budget/count as f32-spacing).clamp(137.,222.);
+            let size=(budget/count as f32-spacing).clamp(137.,224.);
             let b=self.brush_mut();
             let mut left=count;
             for (title,value,limits,unit) in [
@@ -286,6 +287,7 @@ impl Desk {
     pub(super) fn desktop_bars(&mut self,ctx:&Context){
         TopBottomPanel::top("header").exact_height(49.).frame(frame(self.shell.panel(),0,0)).show(ctx,|ui|self.desktop_title(ui));
         TopBottomPanel::top("options").exact_height(46.).frame(frame(self.shell.bar(),14,3)).show(ctx,|ui|self.desktop_options(ui));
+        self.tab_bar(ctx);
         if self.shell.options.footer{
             TopBottomPanel::bottom("status").exact_height(35.).frame(frame(self.shell.bar(),12,2)).show(ctx,|ui|self.status(ui));
         }

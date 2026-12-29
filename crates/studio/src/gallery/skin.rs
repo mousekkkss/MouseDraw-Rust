@@ -19,6 +19,7 @@ pub(super) fn gradient(ui:&Ui,r:Rect,top:C,bottom:C){
     mesh.indices.extend([0,1,2,2,1,3]);
     ui.painter().add(mesh);
 }
+pub(super) fn white(a:u8)->C{C::from_rgba_premultiplied(a,a,a,a)}
 pub(super) fn diamond(ui:&Ui,p:Pos2,r:f32,fill:C,stroke:C){
     ui.painter().add(Shape::convex_polygon(vec![
         p-vec2(0.,r),p+vec2(r,0.),p+vec2(0.,r),p-vec2(r,0.)],fill,Stroke::new(1.,stroke)));
@@ -113,7 +114,7 @@ fn backdrop(ui:&Ui,area:Rect){
     // Explicit premultiplied intensities keep very thin marks from
     // turning into bright white streaks after gamma-space blending.
     let faint=|a:u8|{
-        if !dark{return C::from_white_alpha(a);}
+        if !dark{return white(a);}
         let alpha=a/11;
         let tint=(alpha*3+4)/8;
         C::from_rgba_premultiplied(tint,tint,tint,alpha)
@@ -327,7 +328,7 @@ impl Gallery{
                 for (o,tint) in [(-12.,C::from_rgb(80,12,23)),(-8.,C::from_rgb(217,78,84)),(-5.,C::from_rgb(100,12,24))]{
                     diamond(ui,center+vec2(o,0.),15.,tint,tint);
                 }
-                diamond(ui,center,15.,C::from_rgb(176,30,45),C::from_white_alpha(215));
+                diamond(ui,center,15.,C::from_rgb(176,30,45),white(215));
                 C::WHITE
             }else{
                 if response.hovered(){ui.painter().rect_filled(row,3.,c.hover);}
@@ -384,7 +385,7 @@ impl Gallery{
         let new=next(if tiny{35.}else if narrow{98.}else if screen<=1180.{112.}else{127.});
         if btn(ui,new,"新建工程",Icon::Plus,if tiny{""}else{"新建工程"},true,false).clicked(){desk.new_project_dialog();}
         let import=next(if narrow{size}else if screen<=1180.{80.}else{87.});
-        let field=if ui.visuals().dark_mode{c.sheet}else{C::from_white_alpha(154)};
+        let field=if ui.visuals().dark_mode{c.sheet}else{white(154)};
         ui.painter().rect(import,3.,field,Stroke::new(1.,c.edge),StrokeKind::Inside);
         if btn(ui,import,"导入",Icon::Upload,if narrow{""}else{"导入"},false,false).clicked(){desk.file_picker(false);}
         if r.width()>=302. {
@@ -405,7 +406,7 @@ impl Gallery{
         }
         let width=(divider-x-gap*2.).max(16.).min(if narrow{344.}else{(screen*0.17).clamp(212.,290.)});
         let search=cell(divider-width-2.*gap,r.top(),width,r.height());
-        ui.painter().rect(search,4.,if ui.visuals().dark_mode{c.field}else{C::from_white_alpha(157)},
+        ui.painter().rect(search,4.,if ui.visuals().dark_mode{c.field}else{white(157)},
             Stroke::new(1.,c.edge),StrokeKind::Inside);
         glyph(ui,cell(search.left()+5.,search.center().y-9.,18.,18.),Icon::Search,16.,c.sub);
         let has_text=!self.query.search.is_empty();

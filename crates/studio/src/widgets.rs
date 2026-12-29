@@ -89,7 +89,9 @@ pub fn control(
     } else {
         0
     };
-    let readout = if narrow {
+    let readout = if bar {
+        if unit=="px"{59.}else{55.}
+    } else if narrow {
         if unit == "px" { 49. } else { 42. }
     } else {
         67.
@@ -136,7 +138,7 @@ pub fn control(
             Align2::LEFT_CENTER,
             title,
             FontId::proportional(size),
-            c.sub,
+            if bar{c.text}else{c.sub},
         );
     ui.painter().hline(x0..=x1, y, Stroke::new(2.4, c.edge));
     ui.painter().hline(x0..=x, y, Stroke::new(2.4, c.accent));
@@ -149,9 +151,10 @@ pub fn control(
     );
     let mut n = *value * factor;
     let units=if bar {if percent{12.}else{16.}}else{0.};
-    let read = cell(rect.right() - readout, y - 12., readout-units+if bar{5.}else{0.}, 24.);
+    let read = cell(rect.right() - readout, y - 13., readout-units-if bar{3.}else{0.}, 26.);
     if bar{
-        crate::dock::chrome::label(ui,cell(read.right()+3.,y-11.,units+4.,22.),unit,11.,c.sub);
+        crate::dock::chrome::label(ui,cell(read.right()+3.,y-11.,units+2.,22.),unit,11.,c.text);
+        ui.painter().rect_stroke(read.expand(1.),3.,Stroke::new(1.,c.edge),egui::StrokeKind::Inside);
     }
     let changed = ui.put(
         read,

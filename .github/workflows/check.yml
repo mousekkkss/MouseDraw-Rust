@@ -126,5 +126,8 @@ jobs:
             light-left.png
             graphite.png
             floating-dock.png
+            dual-view.png
+            dual-tablet.png
+            dual-float.png
           if-no-files-found: ignore
           retention-days: 1

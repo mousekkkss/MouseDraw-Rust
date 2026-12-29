@@ -17,7 +17,7 @@ fn command_mode(code:u16)->Option<PaintMode>{
 
 impl Desk {
     pub fn supports_command(&self,code:u16)->bool {
-        matches!(code,
+        Self::tabs_supports(code)||matches!(code,
             1|2|6..=8|11..=14|22..=28|96|97|109..=111|115..=118|120..=130|132|133|135|153..=163
             |176..=182|190|209..=215|217|235..=242|259..=263|266|276|298|303..=309|311..=317
             |322..=327|373..=379|381|441..=469)
@@ -38,6 +38,7 @@ impl Desk {
             11=>self.show_gallery(),
             12=>self.prompt_close(false),
             13|14=>self.next_project(code==14),
+            15..=21=>return self.tabs_command(code),
             22=>self.network_window(),
             23=>self.shell.settings=true,
             24=>self.shortcuts.settings(),

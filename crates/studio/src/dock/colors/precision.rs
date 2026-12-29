@@ -65,9 +65,15 @@ impl Colors{
             self.hex_source=Some(value);
             self.hex_text=hex(value);
         }
-        let edit=ui.add(egui::TextEdit::singleline(&mut self.hex_text)
+        let compact=width<99.;
+        let mut input=egui::TextEdit::singleline(&mut self.hex_text)
             .font(egui::FontId::monospace(if width<79.{11.}else{13.}))
-            .desired_width(width).char_limit(7));
+            .desired_width(width).char_limit(7);
+        if compact{
+            let pad=((ui.available_height()-15.)*0.5).clamp(2.,10.) as i8;
+            input=input.frame(false).margin(egui::Margin::symmetric(6,pad));
+        }
+        let edit=ui.add(input);
         let confirm=edit.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
         if edit.changed() || confirm{
             let candidate=parse_hex(&self.hex_text).or_else(||if confirm{shorthand(&self.hex_text)}else{None});

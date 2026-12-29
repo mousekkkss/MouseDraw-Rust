@@ -4,6 +4,7 @@ mod load;
 mod panel;
 mod save;
 mod sleep;
+mod tabs;
 #[cfg(test)]
 mod tests;
 use crate::{Request, View, desk::Desk, resources::ColdHistory};
@@ -104,6 +105,7 @@ pub struct Projects {
     pub presets: Vec<(String, u32, u32, u32)>,
     pub current: Project,
     pub tabs: Vec<Tab>,
+    pub tabs_ui: tabs::Tabs,
     pub root: PathBuf,
     pub store: PathBuf,
     pub delay_ms: u32,
@@ -144,6 +146,7 @@ impl Projects {
             root,
             store,
             tabs: Vec::new(),
+            tabs_ui: Default::default(),
             delay_ms: 650,
             dormant_after: 90,
             select_root: false,

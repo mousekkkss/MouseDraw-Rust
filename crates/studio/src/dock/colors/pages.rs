@@ -110,6 +110,7 @@ impl Colors{
             });
         }else{
             self.book_tools(ui,desk,custom);
+            if self.books.editing(){return;}
         }
         let entries=if history{&self.settings.history[..]}else{&custom[..]};
         let active=if history{None}else{self.library.current()};

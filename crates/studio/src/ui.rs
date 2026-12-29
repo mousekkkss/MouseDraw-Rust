@@ -205,7 +205,7 @@ impl Desk {
     }
     fn tool_menu(&mut self,ui:&mut Ui) {
         ui.set_min_width(182.);
-        ui.menu_button("文件",|ui|self.project_menu(ui));
+        ui.menu_button("文件",|ui|self.menu_file(ui));
         ui.menu_button("编辑",|ui|self.command_menu(ui,[26,27,0,116,0,303,304,305]));
         ui.menu_button("图层",|ui|self.layer_menu(ui));
         ui.menu_button("选择",|ui|self.command_menu(ui,176..=190));
@@ -227,13 +227,22 @@ impl Desk {
             if !self.focus{
                 match mode{
                     Mode::Desktop=>self.desktop_bars(ctx),
-                    Mode::Tablet=>self.tablet_bar(ctx),
-                    _=>{}
+                    Mode::Tablet=>{self.tablet_bar(ctx);self.tab_bar(ctx);}
+                    Mode::Float|Mode::Sketch=>self.tab_bar(ctx)
                 }
             }
             egui::CentralPanel::default()
                 .frame(frame(self.shell.board(),0,0))
-                .show(ctx,|ui| self.canvas(ui));
+                .show(ctx,|ui|{
+                    if !self.focus && self.projects.tabs_ui.visible_key().is_some() {
+                        let rect=self.split_ui(ui);
+                        let mut active=ui.new_child(egui::UiBuilder::new().id_salt("active-view").max_rect(rect));
+                        active.set_clip_rect(ui.clip_rect().intersect(rect));
+                        self.canvas(&mut active);
+                    } else {
+                        self.canvas(ui);
+                    }
+                });
             if self.focus{
                 egui::Area::new("leave-focus".into()).fixed_pos(pos2(8.,8.)).movable(false)
                     .show(ctx,|ui|{if icon(ui,Icon::Minimize2,"退出专注模式  Tab",true,34.).clicked(){self.focus=false;}});
