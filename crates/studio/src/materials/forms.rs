@@ -68,6 +68,10 @@ impl Shelf {
                 self.notice("可从「隐藏的素材」恢复显示");
             }
             Form::ConfirmClearRefs=>self.target(Action::ClearRefs),
+            Form::Parts=>{
+                if !self.parts.iter().any(|v|v.marked){return Err("请至少选择一张贴图".into());}
+                self.target(Action::RegisterParts);
+            }
             Form::Capture=>{}
         }
         Ok(())
@@ -83,6 +87,14 @@ impl Shelf {
             egui::ScrollArea::vertical().max_height(h).show(ui,|ui|{
                 ui.spacing_mut().item_spacing.y=9.;
                 match &mut form{
+                    Form::Parts=>{
+                        ui.heading("选择要登记的贴图");
+                        ui.horizontal(|ui|{
+                            if ui.button("全选").clicked(){for p in &mut self.parts {p.marked=true;}}
+                            if ui.button("取消全选").clicked(){for p in &mut self.parts {p.marked=false;}}
+                        });
+                        for (i,part) in self.parts.iter_mut().enumerate(){ui.push_id(i,|ui|part.show(ui));}
+                    }
                     Form::Card{ids,title,keywords,kind,folder,replace}=>{
                         if ids.len()==1 {
                             ui.heading("编辑素材");
@@ -141,7 +153,7 @@ impl Shelf {
                         });
                         ui.separator();
                         if ui.button("从文件导入此类素材…").clicked(){self.target(Action::Browse(Next::Image));dismiss=true;}
-                        ui.small("支持 PNG、JPEG、WebP、BMP、GIF 首帧，以及素材、分类簿和素材备份。");
+                        ui.small("支持 PNG、JPEG、WebP、BMP、GIF 首帧、素材文件、分类簿、素材备份和 TOOL、SUT、LAYER 普通贴图。");
                     }
                 }
                 if self.error {ui.colored_label(color(ui).accent,&self.message);}
@@ -158,6 +170,6 @@ impl Shelf {
                 Err(error)=>self.fail(error)
             }
         }
-        if !dismiss {self.form=Some(form);}
+        if !dismiss {self.form=Some(form);}else if !save {self.parts.clear();}
     }
 }

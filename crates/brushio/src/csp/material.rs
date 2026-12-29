@@ -303,7 +303,8 @@ fn layer(
         _ => return Err("无法读取该笔尖图层的像素类型".into()),
     };
     let area = budget.pixels(width as u32, height as u32)?;
-    let native_color = role == Use::Head && !invert && matches!(raw_size, 327680 | 131072 | 16384);
+    let native_color = matches!(role, Use::Head | Use::Color)
+        && !invert && matches!(raw_size, 327680 | 131072 | 16384);
     if native_color {
         debit(&mut budget.pixels, area * 3, "彩色素材图层超出像素预算")?;
     }
@@ -402,7 +403,7 @@ fn layer(
         }
     }
     if native_color {
-        if tinted || highlights * 100 > visible {
+        if role == Use::Color || tinted || highlights * 100 > visible {
             return mask::colored(width as u32, height as u32, rgba).map(Some);
         }
         coverage = rgba.into_iter().map(|v| v[3]).collect();

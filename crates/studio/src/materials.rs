@@ -122,7 +122,10 @@ impl Shelf {
         for part in &mut self.parts {part.handle=None;}
         self.cancel_gesture();
     }
-    pub fn accepts(&self,path:&Path)->bool {self.picker.is_some() || Library::recognizes(path)}
+    pub fn accepts(&self,path:&Path)->bool {
+        self.picker.is_some() || Library::recognizes(path)
+            || path.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("layer"))
+    }
     pub fn exporting(&self)->bool {self.destination.is_some()}
     pub fn cancel_picker(&mut self){self.picker=None;}
     fn notice(&mut self,text:impl Into<String>){self.message=text.into();self.error=false;}
@@ -213,6 +216,7 @@ impl Desk {
         }
     }
     pub fn material_opened(&mut self,path:PathBuf){
+        self.materials.scan_failed=false;
         let next=self.materials.picker.take().unwrap_or(Next::Image);
         if next==Next::Image{self.materials.open=true;}
         if self.materials.pending.is_some() {

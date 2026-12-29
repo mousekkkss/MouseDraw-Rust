@@ -142,12 +142,14 @@ impl Shelf {
         let Some((_,brush))=self.sources.items.get(card.id()) else{ui.small("正在读取本机笔刷");return;};
         let has_tip=brush.tip.is_some() || brush.sequence.is_some();
         let has_paper=brush.texture.is_some();
+        let has_dual=brush.dual.is_some();
         let name=card.title.clone();
         ui.label(format!("笔径 {:.1} px    间距 {:.1}%",brush.size,brush.spacing*100.));
         ui.small(format!("不透明度 {:.0}%    流量 {:.0}%",brush.opacity*100.,brush.flow*100.));
         if let Some(seq)=&brush.sequence {ui.small(format!("序列笔尖 · {} 张",seq.tips.len()));}
         if main_action(ui,"使用此笔刷").clicked(){self.apply_selected(false);}
         ui.label("预览由本机绘画引擎试画。使用后可在笔刷设置中继续调整。");
+        if (has_tip || has_paper || has_dual) && ui.button("选择内嵌贴图…").clicked(){self.target(Action::Inspect);}
         if has_tip && ui.button("将笔尖登记为素材").clicked(){
             self.title=format!("{name} · 笔尖");self.target(Action::Extract(false));
         }

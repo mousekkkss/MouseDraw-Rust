@@ -196,6 +196,15 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String> {
     decode(name, bytes, &mut Budget::default()).map_err(|p| p.message().to_owned())
 }
 
+/// An explicitly selected, single-plane CSP image. Reuses the bounded plain
+/// layer reader without interpreting tool settings or reducing RGB to a mask.
+pub fn layer_image(data: &[u8]) -> Result<mousedraw_ink::Texture, String> {
+    if data.is_empty() || data.len() > 64 * MIB {
+        return Err("图层素材为空或超过 64 MiB".into());
+    }
+    csp::layer_image(data, &mut Budget::default()).map_err(|p|p.message().to_owned())
+}
+
 fn decode(name: &str, bytes: &[u8], budget: &mut Budget) -> Parse<Vec<Preset>> {
     let mut batch = Batch::default();
     if bytes.is_empty() || bytes.len() > MAX_FILE_BYTES {

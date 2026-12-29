@@ -17,6 +17,15 @@ use std::f32::consts::PI;
 
 type Data = (Table, Vec<Row>, Table, Vec<Row>, Vec<Asset>);
 
+pub(super) fn layer_image(bytes: &[u8], budget: &mut Budget) -> Parse<Texture> {
+    if !bytes.starts_with(b"\x89C2F\r\n\x1a\n") {
+        return Err("无法识别普通图层素材".into());
+    }
+    Asset::read("image.layer", bytes)
+        .ok_or("无法读取图层素材")?
+        .mask(Use::Color, false, budget)
+}
+
 fn tables(data: &[u8], budget: &mut Budget) -> Parse<Data> {
     let db = Db::sut(data)?;
     let schema = db.rows(1, 512, budget)?;
