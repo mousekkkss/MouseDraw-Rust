@@ -47,9 +47,7 @@ impl Desk{
             let major=scale_for(unit.abs()*68.).max(1.);
             let step=major/5.;
             let end=origin+span*unit;
-            let mut count=0;
-            for n in (origin.min(end)/step).ceil() as i64..=(origin.max(end)/step).floor() as i64{
-                if count>=4096{break;}count+=1;
+            for n in ((origin.min(end)/step).ceil() as i64..=(origin.max(end)/step).floor() as i64).take(4096){
                 let value=n as f32*step;
                 let p=r.min+a*((value-origin)/unit);
                 let long=n.rem_euclid(5)==0;

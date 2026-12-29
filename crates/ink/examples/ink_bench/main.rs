@@ -5,6 +5,7 @@
 //! A case is published only if every real sample and RGBA16 check succeeds.
 
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 mod matrix;
 mod report;

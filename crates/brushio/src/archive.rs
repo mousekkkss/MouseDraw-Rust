@@ -33,8 +33,42 @@ fn u32_at(bytes: &[u8], pos: usize) -> Parse<usize> {
     Ok(u32::from_le_bytes([v[0], v[1], v[2], v[3]]) as usize)
 }
 
+fn u64_at(bytes: &[u8], pos: usize) -> Parse<usize> {
+    let v = bytes.get(pos..pos+8).ok_or(BAD)?;
+    usize::try_from(u64::from_le_bytes(v.try_into().map_err(|_| BAD)?)).map_err(|_| BAD.into())
+}
+
+/// Some small PRBR files carry a ZIP64 end record despite having only small
+/// entries. Support that trailer without admitting split or giant archives.
+fn central(bytes: &[u8], end: usize) -> Parse<(usize, usize, usize)> {
+    if u32_at(bytes, end+4)? != 0 { return Err(BAD.into()); }
+    let disk_count = u16_at(bytes, end+8)?;
+    let count = u16_at(bytes, end+10)?;
+    let len = u32_at(bytes, end+12)?;
+    let base = u32_at(bytes, end+16)?;
+    if base.checked_add(len) == Some(end) && disk_count == count {
+        return Ok((count, base, end));
+    }
+    let start = end.checked_sub(76).ok_or(BAD)?;
+    let tail = &bytes[start..end];
+    if !tail.starts_with(b"PK\x06\x06") || u64_at(tail, 4)? != 44 || u64_at(tail, 16)? != 0
+        || !tail[56..].starts_with(b"PK\x06\x07") || u32_at(tail, 60)? != 0
+        || u64_at(tail, 64)? != start || u32_at(tail, 72)? != 1 {
+        return Err(BAD.into());
+    }
+    let total = u64_at(tail, 32)?;
+    let size = u64_at(tail, 40)?;
+    let pos = u64_at(tail, 48)?;
+    if total != u64_at(tail, 24)? || pos.checked_add(size) != Some(start)
+        || [disk_count, count].into_iter().any(|v| v != total && v != u16::MAX as usize)
+        || (len != size && len != u32::MAX as usize) || (base != pos && base != u32::MAX as usize) {
+        return Err(BAD.into());
+    }
+    Ok((total, pos, start))
+}
+
 /// Bound the complete central directory before constructing the ZIP reader.
-/// Restrict this interchange format to one disk, 32-bit lengths, distinct
+/// Restrict this interchange format to one disk, 32-bit entry lengths, distinct
 /// canonical paths and disjoint payloads. No entries are extracted to disk.
 fn directory(bytes: &[u8], budget: &mut Budget) -> Parse<Vec<String>> {
     if !bytes.starts_with(b"PK\x03\x04") || bytes.len() < 22 {
@@ -44,12 +78,9 @@ fn directory(bytes: &[u8], budget: &mut Budget) -> Parse<Vec<String>> {
         .find(|&pos| bytes[pos..].starts_with(b"PK\x05\x06")
             && u16_at(bytes, pos + 20).ok() == Some(bytes.len() - pos - 22))
         .ok_or(BAD)?;
-    let count = u16_at(bytes, end + 10)?;
+    let (count, base, end) = central(bytes, end)?;
     debit(&mut budget.files, count, "笔刷包内文件总数过多")?;
-    let base = u32_at(bytes, end + 16)?;
-    if u32_at(bytes, end + 4)? != 0 || u16_at(bytes, end + 8)? != count
-        || base.checked_add(u32_at(bytes, end + 12)?) != Some(end)
-        || end.saturating_sub(base) > 4 * MIB {
+    if end.saturating_sub(base) > 4 * MIB {
         return Err(BAD.into());
     }
     let mut cursor = base;

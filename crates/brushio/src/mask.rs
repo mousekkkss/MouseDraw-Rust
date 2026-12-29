@@ -76,7 +76,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Use, invert: bool, budget: &mut Budget)
     texture(w, h, values)
 }
 
-fn colored(width: u32, height: u32, pixels: Vec<[u16; 4]>) -> Parse<Texture> {
+pub(crate) fn colored(width: u32, height: u32, pixels: Vec<[u16; 4]>) -> Parse<Texture> {
     if !pixels.iter().any(|v| v[3] != 0) { return Err("彩色笔尖没有可见内容".into()); }
     Texture::colored(width, height, pixels).ok_or_else(|| "彩色笔尖尺寸无效".into())
 }

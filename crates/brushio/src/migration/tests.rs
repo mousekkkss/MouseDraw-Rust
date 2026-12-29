@@ -137,3 +137,22 @@ fn migration_uses_a_single_budget_even_across_separate_archives() {
     assert!(matches!(Builder::default().load(source, &mut budget), Err(Problem::Limit(_))));
     assert!(backup(&zip(&[("unknown.json", &shelf())])).is_err());
 }
+
+#[test]
+fn explicit_wrapped_properties_and_old_smudge_strength_are_joined_by_id() {
+    let payload = json!({
+        "brushes":[{"id":"prbr-07","properties":{
+            "display-name":"合成", "head-properties":{}, "source-properties":{},
+            "dynamics-properties":{}, "stroke-properties":{"paint-size":25}
+        }}],
+        "localStorage":{"md:tools":{
+            "smudge":{"id":"prbr-07","tip":"round","name":"活动参数","smear":{"flow":0.5}},
+            "smudgePower":0.4
+        }}
+    });
+    let out = backup(&serde_json::to_vec(&payload).unwrap()).unwrap();
+    assert_eq!(out.presets.len(), 1);
+    assert_eq!(out.presets[0].group.as_deref(), Some("PRBR"));
+    assert_eq!(out.presets[0].brush.size, 256.0);
+    assert_eq!(out.tuning[2][&0].smudge_strength, 0.2);
+}

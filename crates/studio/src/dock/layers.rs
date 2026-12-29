@@ -662,8 +662,7 @@ impl LayerPanel {
         desk: &Desk,
         r: Rect,
         layer: &Layer,
-        is_mask: bool,
-        selected: bool,
+        (is_mask,selected):(bool,bool),
         c: Chrome,
     ) {
         checker(ui, r);
@@ -742,9 +741,9 @@ impl LayerPanel {
         r: Rect,
         c: Chrome,
         index: usize,
-        id: LayerId,
         all: &[LayerId],
     ) {
+        let id=all[index];
         let paper = id == PAPER;
         let layer = desk
             .editor
@@ -830,10 +829,10 @@ impl LayerPanel {
         let thumb = cell(r.left() + 36.0, r.center().y - 11.5, 34.0, 23.0);
         let mut text_start = thumb.right() + 6.0;
         if let Some(l) = &layer {
-            self.thumbs(ui, desk, thumb, l, false, selected, c);
+            self.thumbs(ui, desk, thumb, l, (false,selected), c);
             if l.mask.is_some() {
                 let mask = thumb.translate(vec2(40.0, 0.0));
-                self.thumbs(ui, desk, mask, l, true, false, c);
+                self.thumbs(ui, desk, mask, l, (true,false), c);
                 if !l.mask_enabled {
                     ui.painter().line_segment(
                         [mask.left_top(), mask.right_bottom()],
@@ -1096,7 +1095,7 @@ impl LayerPanel {
                     for i in range {
                         let (r, _) =
                             ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                        self.row(ui, desk, r, c, i, rows[i], &rows);
+                        self.row(ui, desk, r, c, i, &rows);
                     }
                 });
         }

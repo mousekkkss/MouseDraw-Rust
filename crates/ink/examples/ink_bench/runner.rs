@@ -145,16 +145,24 @@ impl Trial {
         let (changed,digest) = reference.written();
         let mut measured = Measurements::default();
         let mut page_peak = 0;
-        let mut predicted = None;
-        // The reference is warm-up 1. Warm-up 2 exercises both paths.
+        let mut compared = 0;
+        let mut mismatches = 0;
+        // Warm up each path twice. Keep the first raster as the reference.
+        let predicted = self.sample_preview(&expected, &mut Measurements::default());
         for index in 1..WARMUPS+REPEATS {
             let mut scratch = Measurements::default();
             let data = if index < WARMUPS { &mut scratch } else { &mut measured };
             let count = self.sample_preview(&expected, data);
-            assert_eq!(*predicted.get_or_insert(count),count);
+            assert_eq!(predicted,count);
             let mut field = Field::new(self.size, base, false);
             self.sample_raster(&mut field, &expected, data);
-            field.verify(&reference);
+            let (pixels,different) = field.compare(&reference);
+            assert!(pixels >= changed);
+            assert_eq!(different,0,"{} {:?} {}% RGBA16 mismatch",self.name,self.size,self.zoom);
+            if index >= WARMUPS {
+                compared += pixels;
+                mismatches += different;
+            }
             page_peak = page_peak.max(field.page_high_bytes());
         }
         assert_eq!(measured.preview_accepted,REPEATS*SAMPLES);
@@ -167,9 +175,10 @@ impl Trial {
             preview_received:measured.preview_accepted,
             raster_received:measured.raster_accepted,
             real_dabs_per_trace:expected.len(),
-            predictive_dabs_per_trace:predicted.unwrap(),
+            predictive_dabs_per_trace:predicted,
             pixels_changed:changed, rgba16_digest:digest,
-            rgba16_mismatches:0,
+            rgba16_page_pixels_compared:compared,
+            rgba16_mismatches:mismatches,
             page_payload_high_bytes:page_peak,
             cumulative_rss_high_bytes:peak_rss_bytes(),
             timing:measured.summarize(),

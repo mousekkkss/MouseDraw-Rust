@@ -7,6 +7,9 @@ struct Params {
     pattern: vec4f,     // Document-space texture coordinate transform
     flags: vec4u,       // Grain seed, dual mode, sRGB, has confirmed deposit
     mask: vec4f,        // Active target dimensions and physical scale
+    crop: vec4f,        // Confirmed crop origin in the document, extent in texels
+    base: vec4f,        // Paper RGB and active layer gain
+    effect: vec4u,      // Tool, substrate flags, crop stride, reserved
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(1) @binding(0) var primary_map: texture_2d<u32>;
@@ -24,6 +27,7 @@ struct Impression {
     @location(4) @interpolate(flat) d: vec4f,
     @location(5) @interpolate(flat) ink: vec4f,
     @location(6) @interpolate(flat) options: vec4f,
+    @location(7) @interpolate(flat) drag: vec4f,
 }
 
 fn corner(i:u32) -> vec2f {
@@ -38,11 +42,24 @@ fn clip_position(uv:vec2f) -> vec4f {
 fn vs_dab(@builtin(vertex_index) i:u32,
           @location(0) a:vec4f, @location(1) b:vec4f,
           @location(2) c:vec4f, @location(3) d:vec4f,
-          @location(4) ink:vec4f, @location(5) options:vec4f) -> Impression {
+          @location(4) ink:vec4f, @location(5) options:vec4f,
+          @location(6) drag:vec4f) -> Impression {
     let xy = (corner(i)*2.0-vec2f(1.0)) * (a.zw+vec2f(params.style.x));
-    let p = a.xy + b.xy*xy.x + vec2f(-b.y,b.x)*xy.y;
+    var p = a.xy + b.xy*xy.x + vec2f(-b.y,b.x)*xy.y;
+    if options.x==6.0 {
+        let padding=params.style.x;
+        let high=max(a.z,c.z)+padding;
+        let lo=vec2f(min(-a.z,drag.z-c.z)-padding,-high);
+        let hi=vec2f(max(a.z,drag.z+c.z)+padding,high);
+        let uv=mix(lo,hi,corner(i));
+        p=a.xy+drag.xy*uv.x+vec2f(-drag.y,drag.x)*uv.y;
+    }
     let pixel = params.document.xy + params.basis.xy*p.x + params.basis.zw*p.y;
-    return Impression(clip_position(pixel/params.viewport.zw),p,a,b,c,d,ink,options);
+    var uv=pixel/params.viewport.zw;
+    if params.effect.x==2u {
+        uv=(p-params.crop.xy)/(params.crop.zw*f32(params.effect.z));
+    }
+    return Impression(clip_position(uv),p,a,b,c,d,ink,options,drag);
 }
 
 // Input planes are integer UNORM16. Filtering RGB after alpha weighting
@@ -117,8 +134,7 @@ fn grain(p:vec2f) -> f32 {
     return f32(bits>>8u)/16777216.0;
 }
 
-@fragment
-fn fs_dab(input:Impression) -> @location(0) vec4f {
+fn paint_amount(input:Impression) -> vec4f {
     var p = input.doc;
     if input.options.x==3.0 { p=floor(p)+vec2f(0.5); }
     let first = footprint(p,input.options.x,input.a,input.b,primary_map);
@@ -137,6 +153,12 @@ fn fs_dab(input:Impression) -> @location(0) vec4f {
     if params.style.w>0.0 { a*=1.0-params.style.w*grain(p); }
     a*=input.ink.a;
     return vec4f(ink*a,a);
+}
+
+@fragment
+fn fs_dab(input:Impression) -> @location(0) vec4f {
+    if input.options.x==6.0 {return vec4f(contour(input));}
+    return paint_amount(input);
 }
 
 @vertex

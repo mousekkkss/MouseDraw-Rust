@@ -2,6 +2,7 @@
 //! immutable here, including for paper grain, pressure curves and prediction.
 mod gpu;
 mod planes;
+mod surface;
 
 use std::{collections::HashMap, ops::Range, sync::atomic::AtomicUsize};
 use bytemuck::{Pod, Zeroable};
@@ -11,6 +12,7 @@ use mousedraw_ink::{Brush, Dab, Texture, TipShape};
 use planes::{Material, MaterialId, Plane};
 
 pub(crate) use gpu::{install, trim};
+pub use surface::{paint_liquid,paint_liquid_with_baseline};
 
 /// Display a single dry brush stroke from the document-space values emitted
 /// by [mousedraw_ink::PreviewSampler]. Pass the visible prefix, unconfirmed
@@ -41,6 +43,7 @@ pub fn paint_dabs(
 // Each participant gets a crop of the unconfirmed region. Confirmed marks
 // cannot enlarge the target, even if the stroke crossed the whole canvas.
 struct Feedback {
+    substrate: Option<surface::Backdrop>,
     area: Rect,
     map: Mapping,
     cap: f32,
@@ -142,6 +145,7 @@ struct Instance {
     second: Head,
     ink: [f32;4],
     options: [f32;4],
+    drag: [f32;4],
 }
 
 struct Run {
@@ -175,6 +179,7 @@ impl Batch {
 }
 
 struct Prepare<'a> {
+    tool: Tool,
     brush: &'a Brush,
     map: Mapping,
     paper: Option<Plane>,
@@ -185,7 +190,7 @@ struct Prepare<'a> {
 impl Prepare<'_> {
     fn add(&self, batch:&mut Batch, d:&Dab, fade:f32) -> Option<Rect> {
         if ![d.x,d.y,d.radius,d.ratio,d.angle,d.hardness,d.texture,d.depth,d.opacity].iter().all(|v|v.is_finite())
-            || d.radius<=0. || d.ratio<=0. || d.opacity<=0. || d.color[3]==0 {
+            || d.radius<=0. || d.ratio<=0. || d.opacity<=0. || self.tool==Tool::Brush && d.color[3]==0 {
             return None;
         }
         let brush = self.brush;
@@ -219,6 +224,7 @@ impl Prepare<'_> {
         let strength = if self.paper.is_some() {d.texture.clamp(0.,1.)} else {0.};
         batch.push(Instance {
             main,second,ink:[r,g,b,flow],options:[kind,mode,d.depth.clamp(0.,1.),strength],
+            drag:[0.;4],
         },material);
         Some(bounds)
     }
@@ -230,11 +236,22 @@ impl Feedback {
         spec:&StrokeSpec,doc:&Document,corners:[Pos2;4],clip:Rect,ppp:f32,
         confirmed:&[Dab],pending:&[Dab],predicted:&[Dab],
     ) -> Option<Self> {
+        if spec.tool!=Tool::Brush {return None;}
+        Self::build_inner(spec,doc,corners,clip,ppp,confirmed,pending,predicted,false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_inner(
+        spec:&StrokeSpec,doc:&Document,corners:[Pos2;4],clip:Rect,ppp:f32,
+        confirmed:&[Dab],pending:&[Dab],predicted:&[Dab],liquid:bool,
+    ) -> Option<Self> {
         let brush = &spec.brush;
         let layer = doc.active_layer();
-        let cap = brush.opacity.clamp(0.,1.) * (f32::from(spec.color[3])/65535.)
-            * (f32::from(layer.opacity)/65535.) * (f32::from(layer.fill_opacity)/65535.);
-        if spec.tool!=Tool::Brush || !layer.visible || cap<=0. || !cap.is_finite() {return None;}
+        let layer_gain = (f32::from(layer.opacity)/65535.) * (f32::from(layer.fill_opacity)/65535.);
+        let mut cap = brush.opacity.clamp(0.,1.);
+        if spec.tool==Tool::Brush {cap*=f32::from(spec.color[3])/65535.;}
+        if !liquid {cap*=layer_gain;}
+        if !layer.visible || cap<=0. || !cap.is_finite() || layer_gain<=0. {return None;}
         let map = Mapping::new(corners,doc,ppp)?;
         let margin = 1./ppp;
         let visible = clip.intersect(Rect::from_points(&corners).expand(margin));
@@ -248,21 +265,32 @@ impl Feedback {
             [c*dx,s*dx,-s*dy,c*dy]
         });
         let mut prepare = Prepare {
-            brush, map, paper:source.map(|tex|Plane::new(tex,scale/map.step)), visible, margin,
+            tool:spec.tool,brush, map, paper:source.map(|tex|Plane::new(tex,scale/map.step)), visible, margin,
         };
         let mut area=Rect::NOTHING;
         let mut batch=Batch::default();
-        for d in pending {
-            if let Some(bounds)=prepare.add(&mut batch,d,1.) {area=area.union(bounds);}
-        }
-        for (i,d) in predicted.iter().enumerate() {
-            let t = (i+1) as f32 / predicted.len() as f32;
-            let fade = 1.-0.85*t*t*(3.-2.*t);
-            if let Some(bounds)=prepare.add(&mut batch,d,fade) {area=area.union(bounds);}
+        let continuous=spec.tool==Tool::Eraser && brush.continuous(spec.tool);
+        if spec.tool==Tool::Smudge {
+            area=prepare.smear(&mut batch,confirmed,pending,predicted)?;
+        } else if continuous {
+            area=prepare.contour(&mut batch,confirmed.last(),pending,predicted);
+        } else {
+            for d in pending {
+                if let Some(bounds)=prepare.add(&mut batch,d,1.) {area=area.union(bounds);}
+            }
+            for (i,d) in predicted.iter().enumerate() {
+                if let Some(bounds)=prepare.add(&mut batch,d,fade(i,predicted.len())) {area=area.union(bounds);}
+            }
         }
         let split = batch.instances.len() as u32;
         if split==0 {return None;}
-        if cap<1. {
+        let substrate=if liquid {
+            Some(surface::Backdrop::capture(doc,spec,map,area,&batch,layer_gain,continuous)?)
+        } else {None};
+        if continuous && !confirmed.is_empty() {
+            prepare.visible=area;
+            prepare.contour(&mut batch,None,confirmed,&[]);
+        } else if cap<1. && spec.tool!=Tool::Smudge {
             prepare.visible = area;
             for d in confirmed {
                 // Reject distant confirmed history before trigonometry or
@@ -275,13 +303,18 @@ impl Feedback {
             }
         }
         Some(Self {
-            area,map,cap,grain:brush.grain.clamp(0.,1.),
+            area,map,cap,substrate,grain:brush.grain.clamp(0.,1.),
             seed:spec.seed as u32 ^ (spec.seed>>32) as u32,
             dual:brush.dual.as_ref().map_or(0.,|v|v.strength.clamp(0.,1.)),
             dual_mode:brush.dual.as_ref().map_or(0,|v|v.mode as u32),
             paper,batch,split,slot:AtomicUsize::new(usize::MAX),
         })
     }
+}
+
+fn fade(i:usize,count:usize)->f32 {
+    let t=(i+1) as f32/count as f32;
+    1.-0.85*t*t*(3.-2.*t)
 }
 
 #[cfg(test)]

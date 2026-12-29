@@ -83,6 +83,7 @@ struct Trail {
     id:u64, spec:StrokeSpec, points:Vec<InkPoint>, ack:usize, sent:usize,
     released:Option<Instant>,seal_sent:bool,
     display:DisplayInk,
+    baseline:Option<Tiles>,
 }
 pub struct Paint {
     lane:Option<Lane>,
@@ -103,7 +104,8 @@ impl Paint{
             editor.doc().active_layer().alpha_lock&&spec.tool==Tool::Eraser {return false;}
         self.serial+=1;
         let display=DisplayInk::new(&spec,editor.doc().dimensions(),point);
-        self.trails.push_back(Trail{id:self.serial,display,spec,points:vec![point],ack:0,sent:0,released:None,seal_sent:false});
+        let baseline=self.trails.is_empty().then(||editor.doc().active_layer().pixels.clone());
+        self.trails.push_back(Trail{id:self.serial,display,baseline,spec,points:vec![point],ack:0,sent:0,released:None,seal_sent:false});
         self.dispatch(editor);
         true
     }
@@ -154,7 +156,8 @@ impl Paint{
             if let Some(up)=t.released{timing.commit.record(p.completed.saturating_duration_since(up));}
             self.committed+=1;
             self.trails.pop_front();
-            if let Some(next)=self.trails.front(){
+            if let Some(next)=self.trails.front_mut(){
+                next.baseline=Some(editor.doc().active_layer().pixels.clone());
                 let ok=editor.begin(next.spec.clone());
                 debug_assert!(ok);
             }
@@ -180,7 +183,10 @@ impl Paint{
                 if let Some(up)=t.released {
                     editor.end();timing.commit.record(up.elapsed());self.committed+=1;
                     self.trails.pop_front();
-                    if let Some(next)=self.trails.front(){editor.begin(next.spec.clone());}
+                    if let Some(next)=self.trails.front_mut(){
+                        next.baseline=Some(editor.doc().active_layer().pixels.clone());
+                        editor.begin(next.spec.clone());
+                    }
                 }else{break;}
             }
         }
@@ -202,10 +208,11 @@ impl Paint{
     }
     pub fn paint(&self,painter:&egui::Painter,view:&View,doc:&Document,prediction:bool,hz:f32){
         let layer=doc.active_layer();
-        if layer.alpha_lock || layer.mask.is_some() || layer.clip || layer.blend!=mousedraw_canvas::Blend::Normal || doc.layers.iter().rev().find(|l|l.visible).is_none_or(|l|l.id!=doc.active){return;}
+        if layer.mask.is_some() || layer.clip || layer.blend!=mousedraw_canvas::Blend::Normal || doc.layers.iter().rev().find(|l|l.visible).is_none_or(|l|l.id!=doc.active){return;}
         for trail in &self.trails{
             let brush=&trail.spec.brush;
-            if trail.spec.tool!=Tool::Brush||brush.color_pickup>0.||brush.wetness>0.||brush.dilution>0.{continue;}
+            let wet=trail.spec.tool!=Tool::Brush||brush.color_pickup>0.||brush.wetness>0.||brush.dilution>0.;
+            if layer.alpha_lock&&!wet{continue;}
             let line=&trail.display;
             let mut predicted=Vec::new();
             if prediction&&let Some(sampler)=&line.sampler{
@@ -215,7 +222,11 @@ impl Paint{
             let (complete,pending)=line.dabs.split_at(ack);
             if predicted.is_empty()&&pending.is_empty(){continue;}
             let corners=view.corners(egui::Pos2::ZERO,view.size.to_pos2());
-            if brush.continuous(trail.spec.tool){
+            if wet{
+                let Some(baseline)=trail.baseline.as_ref()else{continue;};
+                let visible=&complete[complete.len().saturating_sub(128)..];
+                mousedraw_preview::paint_liquid_with_baseline(painter,&trail.spec,doc,corners,visible,pending,&predicted,baseline);
+            }else if brush.continuous(trail.spec.tool){
                 let mut rgba=rgba8(trail.spec.color);
                 rgba[3]=(rgba[3] as f32*brush.opacity*(layer.opacity as f32/65535.)*(layer.fill_opacity as f32/65535.)).round() as u8;
                 let points:Vec<_>=line.dabs[ack.saturating_sub(1)..].iter().chain(&predicted).map(|d|{

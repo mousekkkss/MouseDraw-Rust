@@ -208,7 +208,7 @@ impl Dock {
                     let body = Rect::from_min_max(pos2(rail.right(), r.top()), r.max);
                     self.groups(ui, desk, body, c);
                     let vertical = cell(r.left(), r.top(), 4.0, r.height());
-                    self.divider(ui, vertical, 0, width, low, high, c);
+                    self.divider(ui, vertical, 0, width, (low,high), c);
                 }
             });
         self.colors.editor(ctx, desk, panel.response.rect, c);
@@ -368,7 +368,7 @@ impl Dock {
                     } else {
                         2
                     };
-                    self.divider(ui, separator, key, track.height, track.low, track.high, c);
+                    self.divider(ui, separator, key, track.height, (track.low,track.high), c);
                     y += SPLIT;
                 }
             }
@@ -546,8 +546,7 @@ impl Dock {
         rect: Rect,
         track: usize,
         value: f32,
-        min: f32,
-        max: f32,
+        (min,max):(f32,f32),
         c: Chrome,
     ) {
         let vertical = track == 0;

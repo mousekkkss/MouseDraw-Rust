@@ -1,0 +1,343 @@
+//! Transient substrate for tools which can remove or transport opacity.
+use super::{Batch,Feedback,Head,Instance,Mapping,Material,Prepare,fade};
+use egui::{Painter,Pos2,Rect,pos2,vec2};
+use mousedraw_canvas::{Blend,Color,Document,StrokeSpec,Tiles,Tool,sample};
+use mousedraw_ink::{Dab,PreviewLiquid};
+
+const MAX_PIXELS:u32=65_536;
+const MAX_SIDE:u32=512;
+const MAX_LAYER_LOOKUPS:u32=196_608;
+const MAX_DRAGS:usize=32;
+
+pub(super) const ERASE:u32=1;
+pub(super) const DRAG:u32=2;
+pub(super) const WET:u32=3;
+pub(super) const CONTINUOUS:u32=4;
+
+/// Preview erasing, smudging or wet pigment using only the last authoritative
+/// document snapshot. Use the same disjoint slices and corners as paint_dabs.
+/// Supply the most recent confirmed impression even for an opaque smudge.
+/// Only the oldest in-flight stroke can use the confirmed substrate.
+///
+/// This preview assumes a topmost normal active layer. The document remains
+/// read-only. Unsupported layer arrangements wait for the real tile update.
+pub fn paint_liquid(
+    painter:&Painter,spec:&StrokeSpec,doc:&Document,corners:[Pos2;4],
+    confirmed:&[Dab],pending:&[Dab],predicted:&[Dab],
+) {
+    paint_liquid_with_baseline(painter,spec,doc,corners,confirmed,pending,predicted,
+        &doc.active_layer().pixels);
+}
+
+/// As [paint_liquid], with a pre-stroke copy-on-write snapshot of the active
+/// layer for wet pigment pickup. For queued strokes use the layer state after
+/// the previous stroke seals. Smudge and erase always use the confirmed view.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_liquid_with_baseline(
+    painter:&Painter,spec:&StrokeSpec,doc:&Document,corners:[Pos2;4],
+    confirmed:&[Dab],pending:&[Dab],predicted:&[Dab],baseline:&Tiles,
+) {
+    if pending.is_empty() && predicted.is_empty() {return;}
+    let layer=doc.active_layer();
+    if layer.locked || !layer.visible || layer.blend!=Blend::Normal || layer.clip
+        || (layer.mask_enabled && layer.mask.is_some())
+        || doc.layers.iter().rev().find(|l|l.visible).is_none_or(|l|l.id!=layer.id)
+        || spec.tool==Tool::Eraser && (layer.alpha_lock || layer.pixels.is_empty())
+        || spec.tool==Tool::Smudge && !spec.brush.sample_lower && layer.pixels.is_empty() {
+        return;
+    }
+    let clip=painter.clip_rect();
+    let ppp=painter.ctx().pixels_per_point();
+    let stroke=if spec.tool==Tool::Brush {
+        // The pen updates its reservoir once per impression. Previews seed
+        // a private copy from the current confirmed prefix. A predicted dab
+        // can never feed pigment back to the pen or real input filter.
+        let mut liquid=PreviewLiquid::new();
+        let mut tint=|d:&Dab| {
+            liquid.mix(&spec.brush,*d,|x,y|baseline.pixel(x,y),doc.dimensions())
+        };
+        let history:Vec<_>=confirmed.iter().map(&mut tint).collect();
+        let next:Vec<_>=pending.iter().map(&mut tint).collect();
+        let guess:Vec<_>=predicted.iter().map(tint).collect();
+        Feedback::build_inner(spec,doc,corners,clip,ppp,&history,&next,&guess,true)
+    } else {
+        Feedback::build_inner(spec,doc,corners,clip,ppp,confirmed,pending,predicted,true)
+    };
+    if let Some(stroke)=stroke {
+        painter.add(egui_wgpu::Callback::new_paint_callback(stroke.area,stroke));
+    }
+}
+
+impl Mapping {
+    fn document(self,p:Pos2)->Pos2 {
+        let d=p-self.origin;
+        let det=self.x.x*self.y.y-self.x.y*self.y.x;
+        pos2((d.x*self.y.y-d.y*self.y.x)/det,(d.y*self.x.x-d.x*self.x.y)/det)
+    }
+}
+
+impl Head {
+    fn extent(self,padding:f32)->Rect {
+        let [x,y,a,b]=self.size;
+        let c=self.style[0].abs();
+        let s=self.style[1].abs();
+        let half=vec2(c*(a+padding)+s*(b+padding),s*(a+padding)+c*(b+padding));
+        let center=pos2(x,y);
+        Rect::from_min_max(center-half,center+half)
+    }
+}
+
+impl Prepare<'_> {
+    pub(super) fn contour(
+        &self,batch:&mut Batch,start:Option<&Dab>,pending:&[Dab],predicted:&[Dab],
+    )->Rect {
+        let mut area=Rect::NOTHING;
+        let mut previous=start.copied();
+        let mut previous_gain=1.;
+        for (i,&d) in pending.iter().chain(predicted).enumerate() {
+            if !d.x.is_finite() || !d.y.is_finite() || !d.radius.is_finite() || d.radius<=0. {
+                previous=None;
+                continue;
+            }
+            let a=previous.replace(d).unwrap_or(d);
+            let last=previous_gain;
+            let gain=if i<pending.len(){1.}else{fade(i-pending.len(),predicted.len())};
+            previous_gain=gain;
+            let head=|v:Dab|Head {
+                size:[v.x,v.y,v.radius,v.radius],style:[1.,0.,v.hardness,1.],
+            };
+            let main=head(a);
+            let second=head(d);
+            let bounds=self.map.bounds(&main).union(self.map.bounds(&second))
+                .expand(self.margin).intersect(self.visible);
+            if !bounds.is_positive() || !bounds.is_finite(){continue;}
+            let dist=vec2(d.x-a.x,d.y-a.y);
+            let len=dist.length();
+            let unit=if len>1.0e-5 {dist/len}else{vec2(1.,0.)};
+            let dr=d.radius-a.radius;
+            let slope=dr/(len*len-dr*dr).max(1.0e-10).sqrt();
+            batch.push(Instance {
+                main,second,ink:[last,gain,0.,1.],
+                options:[6.,0.,0.,0.],drag:[unit.x,unit.y,len,slope],
+            },Material([None,None,None]));
+            area=area.union(bounds);
+        }
+        area
+    }
+
+    pub(super) fn smear(
+        &self,batch:&mut Batch,confirmed:&[Dab],pending:&[Dab],predicted:&[Dab],
+    )->Option<Rect> {
+        let brush=self.brush;
+        if brush.smudge_strength<=0. || brush.drag<=0. {return None;}
+        let mut previous=confirmed.last().copied();
+        let mut area=Rect::NOTHING;
+        let reach=(brush.size*0.25).max(2.);
+        // The formal ink worker processes every dab. If that worker is far
+        // behind, bound the render passes while preserving the last contact
+        // and the total motion between retained contacts.
+        let stride=(pending.len()+predicted.len()).div_ceil(MAX_DRAGS-1).max(1);
+        for (marks,guess) in [(pending,false),(predicted,true)] {
+            let mut endpoint=0;
+            for chunk in marks.chunks(stride) {
+                let d=*chunk.last()?;
+                endpoint+=chunk.len();
+                let Some(a)=previous.replace(d) else {continue;};
+                let offset=vec2(a.x-d.x,a.y-d.y);
+                if !offset.is_finite() || offset.length_sq()==0. {continue;}
+                let delta=offset*(2.*brush.drag*reach/offset.length().max(reach));
+                let gain=if guess {fade(endpoint-1,marks.len())} else {1.};
+                let Some(bounds)=self.add(batch,&d,gain) else {continue;};
+                let inst=batch.instances.last_mut()?;
+                let extent=inst.main.extent(1.);
+                let blur=brush.smudge_blur.clamp(0.,1.);
+                let span=if blur>0. {
+                    (extent.width().min(extent.height())*0.045*blur).round().clamp(1.,6.)
+                } else {0.};
+                inst.drag=[delta.x,delta.y,span,blur*0.2];
+                inst.ink[3]*=brush.opacity*brush.smudge_strength;
+                area=area.union(bounds);
+            }
+        }
+        area.is_positive().then_some(area)
+    }
+}
+
+pub(super) struct Backdrop {
+    pub mode:u32,
+    pub bits:u32,
+    pub crop:[u32;4],
+    pub stride:u32,
+    pub base:[f32;4],
+    pub active:Vec<Color>,
+    pub below:Vec<Color>,
+}
+
+fn read_rows(origin:[u32;2],size:[u32;2],step:u32,doc:&Document,tiles:&Tiles)->Vec<Color> {
+    let [w,h]=size;
+    let mut pixels=Vec::with_capacity((w*h) as usize);
+    if tiles.is_empty(){return vec![[0;4];(w*h) as usize];}
+    for row in 0..h {
+        let y=(origin[1]+row*step+step/2).min(doc.height-1);
+        if step==1 {
+            let end=origin[0]+w;
+            let mut x=origin[0];
+            while x<end {
+                let span=tiles.row(x,y,end);
+                pixels.extend_from_slice(span);
+                x+=span.len() as u32;
+            }
+        } else {
+            for column in 0..w {
+                let x=(origin[0]+column*step+step/2).min(doc.width-1);
+                pixels.push(tiles.pixel(x,y));
+            }
+        }
+    }
+    pixels
+}
+
+impl Backdrop {
+    pub fn capture(
+        doc:&Document,spec:&StrokeSpec,map:Mapping,area:Rect,batch:&Batch,gain:f32,continuous:bool,
+    )->Option<Self> {
+        let mode=match spec.tool {
+            Tool::Eraser if continuous=>CONTINUOUS,
+            Tool::Eraser=>ERASE,
+            Tool::Smudge=>DRAG,
+            Tool::Brush=>WET,
+        };
+        let visible=Rect::from_points(&[
+            area.left_top(),area.right_top(),area.right_bottom(),area.left_bottom(),
+        ].map(|p|map.document(p)));
+        let mut dirty=Rect::NOTHING;
+        for mark in &batch.instances {
+            let mut bounds=mark.main.extent(map.step);
+            if continuous {bounds=bounds.union(mark.second.extent(map.step));}
+            let bounds=bounds.intersect(visible);
+            if !bounds.is_positive(){continue;}
+            dirty=dirty.union(bounds);
+            if mode==DRAG {
+                let [dx,dy,blur,_]=mark.drag;
+                dirty=dirty.union(bounds.translate(vec2(dx,dy)).expand(blur+1.));
+            }
+        }
+        dirty=dirty.expand(2.).intersect(Rect::from_min_size(Pos2::ZERO,map.size));
+        if !dirty.is_positive() || !dirty.is_finite() {return None;}
+        let index=doc.active_index()?;
+        let layer=&doc.layers[index];
+        let budget=MAX_PIXELS.min(MAX_LAYER_LOOKUPS/(index as u32).max(1));
+        let mut step=1;
+        let (origin,size)=loop {
+            // Pin the sample grid in document space to avoid phase jumps
+            // as the pending crop follows the pointer across tile seams.
+            let x=(dirty.left().floor() as u32)/step*step;
+            let y=(dirty.top().floor() as u32)/step*step;
+            let w=(dirty.right().ceil() as u32-x).div_ceil(step);
+            let h=(dirty.bottom().ceil() as u32-y).div_ceil(step);
+            if w.max(h)<=MAX_SIDE && w*h<=budget {break ([x,y],[w,h]);}
+            step*=2;
+        };
+        let [w,h]=size;
+        if w==0 || h==0 {return None;}
+        let active=read_rows(origin,size,step,doc,&layer.pixels);
+        let below=match &doc.layers[..index] {
+            []=>Vec::new(),
+            [under] if !under.visible || under.clip || under.pixels.is_empty()=>Vec::new(),
+            [under] if under.opacity==u16::MAX && under.fill_opacity==u16::MAX
+                && (!under.mask_enabled || under.mask.is_none()) => {
+                read_rows(origin,size,step,doc,&under.pixels)
+            }
+            _=>{
+                // Clipping, layer masks, opacity and blend modes must agree
+                // with the document projection. Tiles remain Arc snapshots.
+                let lower=Document {
+                    layers:doc.layers[..index].to_vec(),active:doc.layers[0].id,paper:None,
+                    width:doc.width,height:doc.height,dpi:doc.dpi,depth:doc.depth,
+                };
+                let mut pixels=Vec::with_capacity((w*h) as usize);
+                for i in 0..h {
+                    let y=(origin[1]+i*step+step/2).min(doc.height-1);
+                    for j in 0..w {
+                        let x=(origin[0]+j*step+step/2).min(doc.width-1);
+                        pixels.push(sample(&lower,x,y,false));
+                    }
+                }
+                pixels
+            }
+        };
+        let bits=u32::from(layer.alpha_lock)
+            | (u32::from(spec.brush.sample_lower)<<1)
+            | (u32::from(!below.is_empty())<<2);
+        let fallback=190./255.;
+        let [r,g,b,a]=doc.paper.unwrap_or([0;4]).map(|v|f32::from(v)/65535.);
+        let rgb=[r,g,b].map(|v|v*a+fallback*(1.-a));
+        Some(Self {
+            mode,bits,crop:[origin[0],origin[1],w,h],stride:step,
+            base:[rgb[0],rgb[1],rgb[2],gain],active,below,
+        })
+    }
+
+    pub fn copy_rect(&self,mark:&Instance,step:f32)->[u32;4] {
+        let [x,y,w,h]=self.crop;
+        let r=mark.main.extent(step);
+        let offset=|value:f32,origin:u32| (value-origin as f32)/self.stride as f32;
+        let left=(offset(r.left(),x).floor() as u32).min(w);
+        let top=(offset(r.top(),y).floor() as u32).min(h);
+        let right=(offset(r.right(),x).ceil() as u32).min(w);
+        let bottom=(offset(r.bottom(),y).ceil() as u32).min(h);
+        [left,top,right.saturating_sub(left),bottom.saturating_sub(top)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousedraw_canvas::{Brush,Depth,InkPoint,Layer};
+    use mousedraw_ink::PreviewSampler;
+
+    #[test]
+    fn substrate_rows_are_exact_across_tile_boundaries() {
+        let mut doc=Document::new(65536,65536,Depth::Sixteen).unwrap();
+        for x in 125..133 {
+            doc.active_mut().pixels.row_mut(x,127,65536)[0]=[x as u16,0,0,65535];
+        }
+        let got=read_rows([125,127],[8,2],1,&doc,&doc.active_layer().pixels);
+        assert_eq!(got.len(),16);
+        assert_eq!(got[2],[127,0,0,65535]);
+        assert_eq!(got[3],[128,0,0,65535]);
+        assert!(got[8..].iter().all(|p|*p==[0;4]));
+        assert_eq!(doc.stored_tiles(),2);
+    }
+
+    #[test]
+    fn wide_eraser_and_dense_drag_have_independent_cost_limits() {
+        let mut doc=Document::new(65536,65536,Depth::Sixteen).unwrap();
+        doc.layers.push(Layer::empty(2,"active"));
+        doc.active=2;
+        let corners=[pos2(0.,0.),pos2(1024.,0.),pos2(1024.,1024.),pos2(0.,1024.)];
+        let mut spec=StrokeSpec {
+            brush:Brush {size:4096.,hardness:1.,sample_lower:true,..Default::default()},
+            tool:Tool::Eraser,color:[0;4],seed:7,
+        };
+        let mut marks=Vec::new();
+        PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,doc.dimensions())
+            .push_into(InkPoint::new(500.,500.,1.,1000),&mut marks);
+        let a=marks[0];
+        let b=Dab {x:65000.,y:65000.,..a};
+        let feedback=Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,&[],&[a,b],&[],true).unwrap();
+        let src=feedback.substrate.unwrap();
+        assert!(src.active.len()<=MAX_PIXELS as usize);
+        assert!(src.stride>1);
+        assert!(src.crop[2]<=MAX_SIDE && src.crop[3]<=MAX_SIDE);
+        assert_eq!(src.mode,CONTINUOUS);
+        spec.tool=Tool::Smudge;
+        let dabs:Vec<_>=(1..=4000).map(|i|Dab {x:500.+i as f32,..a}).collect();
+        let stroke=Feedback::build_inner(
+            &spec,&doc,corners,Rect::EVERYTHING,1.,&[a],&dabs,&[b],true,
+        ).unwrap();
+        assert!(stroke.batch.instances.len()<=MAX_DRAGS);
+        assert_eq!(stroke.batch.instances.last().unwrap().main.size[0],b.x);
+        assert_eq!(doc.stored_tiles(),0);
+    }
+}

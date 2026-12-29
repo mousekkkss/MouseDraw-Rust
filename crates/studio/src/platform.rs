@@ -49,6 +49,9 @@ pub enum Event {
     Modifiers(egui::Modifiers),
     Focus(bool),
     RefreshHz(f32),
+    /// Platform thermal status, 0 normal through 6 imminent shutdown.
+    ThermalLevel(u8),
+    MemoryBudget{available_mib:u32,total_mib:u32,low:bool},
     MemoryPressure,
     Interrupted,
     Pause,

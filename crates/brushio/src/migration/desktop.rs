@@ -50,7 +50,7 @@ impl Builder {
         };
         if let Some(fields) = decoded.as_object_mut() {
             fields.retain(|name, _| {
-                if key == TOOLS_KEY { SLOTS.contains(&name.as_str()) }
+                if key == TOOLS_KEY { SLOTS.contains(&name.as_str()) || name == "smudgePower" }
                 else { matches!(name.as_str(), "params" | "token") }
             });
         }
@@ -69,10 +69,12 @@ impl Builder {
         let raw = match value.get("format").and_then(Value::as_str) {
             Some("MouseDrawBrush/1") => &value["brush"],
             Some(_) => return Err("未知的旧版笔刷格式".into()),
+            None if value["properties"]["head-properties"].is_object() => &value["properties"],
             None => value,
         };
         if !raw.is_object() { return Err("旧版笔刷记录格式无效".into()); }
-        let key = if valid_id(id) { id } else { settings::text(raw, "id") };
+        let key = [id, settings::text(value, "id"), settings::text(raw, "id")].into_iter()
+            .find(|key| valid_id(key)).unwrap_or_default();
         budget.candidate()?;
         let mut preset = if raw.get("head-properties").is_some() {
             settings::painter(raw, budget, |_, _, _, _| Ok(None))?
@@ -172,6 +174,12 @@ impl Builder {
                 let result = self.selected(i, &tools[*label], budget);
                 self.recover(result)?;
             }
+        }
+        if let Some(index) = self.output.selected[2]
+            && let Some(power) = tools["smudgePower"].as_f64()
+            && let Some(brush) = self.output.tuning[2].get_mut(&index) {
+            let flow = tools["smudge"]["smear"]["flow"].as_f64().unwrap_or(1.0);
+            brush.smudge_strength = (power.clamp(0.0, 1.0) * flow.clamp(0.0, 1.0)) as f32;
         }
         // A slot might be the only surviving copy of a brush, so resolve
         // history after loading all three slots.

@@ -17,6 +17,8 @@ pub struct Desk {
     pub raw: RawInput,
     pub requests: Vec<Request>,
     pub refresh: f32,
+    pub thermal:Option<u8>,
+    pub memory:Option<(u32,u32,bool)>,
     pub editor: Editor,
     pub paint: crate::paint::Paint,
     pub view: View,
@@ -87,6 +89,8 @@ impl Desk {
             raw: RawInput::default(),
             requests: Vec::new(),
             refresh: 60.,
+            thermal:None,
+            memory:None,
             editor: Editor::new(doc),
             paint: Default::default(),
             view,
@@ -195,6 +199,11 @@ impl Desk {
                 if hz.is_finite() {
                     self.refresh = hz.clamp(24., 480.)
                 }
+            }
+            Event::ThermalLevel(n)=>self.thermal=Some(n.min(6)),
+            Event::MemoryBudget{available_mib,total_mib,low}=>{
+                self.memory=Some((available_mib,total_mib,low));
+                if low{self.event(Event::MemoryPressure);}
             }
             Event::MemoryPressure => {
                 self.dock.release_textures();

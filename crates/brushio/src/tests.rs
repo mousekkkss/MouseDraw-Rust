@@ -306,3 +306,29 @@ fn advanced_inputs_keep_their_units_and_only_enabled_overrides() {
     assert_eq!(brush.fixed_angle, Some(90_f32.to_radians()));
     assert_eq!(brush.dual.unwrap().mode, mousedraw_ink::DualMode::Hard);
 }
+
+#[test]
+fn painter_accepts_small_zip64_end_records_but_rejects_spoofed_counts() {
+    let mut data = zip(&[("properties.json", parameters().to_string().as_bytes())]);
+    let mut end = data.split_off(data.len() - 22);
+    let offset = data.len() as u64;
+    data.extend(b"PK\x06\x06");
+    data.extend(44_u64.to_le_bytes());
+    data.extend([45,0,45,0]);
+    data.extend([0;8]);
+    data.extend(1_u64.to_le_bytes());
+    data.extend(1_u64.to_le_bytes());
+    for start in [12,16] {
+        let value = u32::from_le_bytes(end[start..start+4].try_into().unwrap());
+        data.extend(u64::from(value).to_le_bytes());
+    }
+    data.extend(b"PK\x06\x07");
+    data.extend(0_u32.to_le_bytes());
+    data.extend(offset.to_le_bytes());
+    data.extend(1_u32.to_le_bytes());
+    end[8..20].fill(255);
+    data.extend(end);
+    assert_eq!(import("zip64.prbr", &data).unwrap().len(), 1);
+    data[offset as usize + 24] = 2;
+    assert!(import("zip64.prbr", &data).is_err());
+}

@@ -67,6 +67,7 @@ pub struct Row {
     pub predictive_dabs_per_trace: usize,
     pub pixels_changed: usize,
     pub rgba16_digest: String,
+    pub rgba16_page_pixels_compared: usize,
     pub rgba16_mismatches: usize,
     pub page_payload_high_bytes: usize,
     pub cumulative_rss_high_bytes: Option<u64>,
@@ -135,7 +136,7 @@ pub fn save(dir:&Path, rows:&[Row], wall_ns:u64, clock:Stats) -> io::Result<()> 
     writeln!(tsv,concat!(
         "preset\twidth\theight\tzoom_percent\tbrush_px\tmetric\tn\tp50_ns\tp95_ns\tp99_ns\tmax_ns\ttotal_ns",
         "\tmeasured_inputs_per_path\tpreview_received\traster_received\treal_dabs_per_trace\tpredictive_dabs_per_trace",
-        "\tpixels_changed\trgba16_digest\trgba16_mismatches\tpage_payload_high_bytes\tcumulative_rss_high_bytes"
+        "\tpixels_changed\trgba16_digest\trgba16_page_pixels_compared\trgba16_mismatches\tpage_payload_high_bytes\tcumulative_rss_high_bytes"
     ))?;
     for row in rows {
         let peak = row.cumulative_rss_high_bytes.map(|n|n.to_string()).unwrap_or_default();
@@ -147,8 +148,9 @@ pub fn save(dir:&Path, rows:&[Row], wall_ns:u64, clock:Stats) -> io::Result<()> 
             write!(tsv,"\t{}\t{}\t{}\t{}\t{}",
                 row.measured_inputs_per_path,row.preview_received,row.raster_received,
                 row.real_dabs_per_trace,row.predictive_dabs_per_trace)?;
-            writeln!(tsv,"\t{}\t{}\t{}\t{}\t{}",
-                row.pixels_changed,row.rgba16_digest,row.rgba16_mismatches,row.page_payload_high_bytes,peak)?;
+            writeln!(tsv,"\t{}\t{}\t{}\t{}\t{}\t{}",
+                row.pixels_changed,row.rgba16_digest,row.rgba16_page_pixels_compared,
+                row.rgba16_mismatches,row.page_payload_high_bytes,peak)?;
         }
     }
     tsv.flush()

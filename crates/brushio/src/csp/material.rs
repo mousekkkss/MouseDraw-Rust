@@ -201,7 +201,11 @@ fn layer(header: &[u8], mut data: &[u8], role: Use, invert: bool, budget: &mut B
         _ => return Err("无法读取该笔尖图层的像素类型".into()),
     };
     let area = budget.pixels(width as u32, height as u32)?;
-    let mut coverage = vec![0_u16; area];
+    let native_color = role == Use::Head && !invert && matches!(raw_size, 327680 | 131072 | 16384);
+    if native_color { debit(&mut budget.pixels, area * 3, "彩色素材图层超出像素预算")?; }
+    let mut coverage = vec![0_u16; if native_color { 0 } else { area }];
+    let mut rgba = vec![[0_u16; 4]; if native_color { area } else { 0 }];
+    let (mut tinted, mut visible, mut highlights) = (false, 0_usize, 0_usize);
     let mut visited = BTreeSet::new();
     for _ in 0..cols*rows {
         let n = be(data,0)?;
@@ -227,6 +231,24 @@ fn layer(header: &[u8], mut data: &[u8], role: Use, invert: bool, budget: &mut B
                 let i = dy * 256 + dx;
                 let bit = 128 >> (i & 7);
                 let alpha = if raw_size <= 16384 { if pixels[i>>3] & bit == 0 {0} else {255} } else {pixels[i]};
+                let position = (y+dy)*width+x+dx;
+                if native_color {
+                    let [r,g,b] = match raw_size {
+                        327680 => {
+                            let c = &pixels[65536+4*i..];
+                            [c[2],c[1],c[0]]
+                        }
+                        131072 => [pixels[65536+i];3],
+                        _ => [if pixels[8192+(i>>3)] & bit == 0 { 0 } else { 255 };3],
+                    };
+                    if alpha > 10 {
+                        visible += 1;
+                        tinted |= r.max(g).max(b) - r.min(g).min(b) > 20;
+                        highlights += usize::from(u16::from(r) + u16::from(g) + u16::from(b) > 384);
+                    }
+                    rgba[position] = [r,g,b,alpha].map(|v| u16::from(v)*257);
+                    continue;
+                }
                 let light = if role != Use::Paper { 255 } else {
                     match raw_size {
                         327680 => {
@@ -239,9 +261,15 @@ fn layer(header: &[u8], mut data: &[u8], role: Use, invert: bool, budget: &mut B
                     }
                 };
                 let value = ((u32::from(alpha)*u32::from(light)*257+127)/255) as u16;
-                coverage[(y+dy)*width+x+dx] = if invert { !value } else { value };
+                coverage[position] = if invert { !value } else { value };
             }
         }
+    }
+    if native_color {
+        if tinted || highlights * 100 > visible {
+            return mask::colored(width as u32, height as u32, rgba).map(Some);
+        }
+        coverage = rgba.into_iter().map(|v| v[3]).collect();
     }
     if !coverage.iter().any(|v| *v != 0) { return Ok(None); }
     mask::texture(width as u32,height as u32,coverage).map(Some)

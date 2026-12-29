@@ -192,3 +192,135 @@ fn sampled_brush_heads_follow_canonical_ink_and_do_not_reapply_visible_flow() {
         }
     }
 }
+
+fn pigment(pixel:[u8;4])->[u16;4] {pixel.map(|v|u16::from(v)*257)}
+
+fn stack(top:[u8;4],bottom:[u8;4])->Document {
+    let mut doc=blank();
+    doc.layers.push(mousedraw_canvas::Layer::empty(2,"test"));
+    doc.active=2;
+    for y in 0..N {
+        doc.layers[0].pixels.row_mut(0,y,N).fill(pigment(bottom));
+        doc.layers[1].pixels.row_mut(0,y,N).fill(pigment(top));
+    }
+    doc
+}
+
+fn first_mark(spec:&StrokeSpec,p:Pos2)->mousedraw_ink::Dab {
+    let mut dabs=Vec::new();
+    mousedraw_ink::PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,[N,N])
+        .push_into(InkPoint::new(p.x,p.y,1.,1000),&mut dabs);
+    dabs[0]
+}
+
+#[test]
+#[ignore="requires a GPU or the CI Vulkan software adapter"]
+fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
+    use mousedraw_ink::Dab;
+    use mousedraw_preview::paint_liquid;
+    use egui::Color32;
+    let mut gpu=pollster::block_on(TestGpu::new());
+    let red=[255,0,0,255];
+    let green=[0,255,0,255];
+    let hidden=[255,0,255,0];
+    let all=Rect::from_min_max(VIEW[0],VIEW[2]);
+    let brush=Brush {
+        size:20.,pressure_size:false,flow:1.,pressure_opacity:false,hardness:1.,
+        drag:0.5,smudge_strength:1.,sample_lower:true,..Default::default()
+    };
+    let mut eraser=spec(Brush {opacity:0.5,..brush.clone()});
+    eraser.tool=Tool::Eraser;
+    eraser.color=[0;4]; // foreground colour does not control an eraser
+    assert!(eraser.brush.continuous(eraser.tool));
+    let mut doc=stack(red,green);
+    let snapshot=doc.active_layer().pixels.clone();
+    let a=first_mark(&eraser,pos2(8.5,32.5));
+    let b=Dab {x:55.5,radius:5.,..a};
+    let bytes=gpu.draw(|p| {
+        p.rect_filled(all,0.,Color32::RED);
+        paint_liquid(p,&eraser,&doc,VIEW,&[],&[a],&[]);
+        paint_liquid(p,&eraser,&doc,VIEW,&[a],&[b],&[]);
+    });
+    for x in [8,15,32,44,55] {
+        let pixel=bytes[32*64+x];
+        assert!(pixel[0].abs_diff(128)<=2 && pixel[1].abs_diff(128)<=2 && pixel[2]==0,
+                "continuous overlap at {x}: {pixel:?}");
+    }
+    assert_eq!(bytes[18*64+32],red);
+    assert!(snapshot.same(&doc.active_layer().pixels));
+
+    // Mirror and rotate the paper, zoom out and clip halfway down the stroke.
+    let corners=[pos2(16.,0.),pos2(16.,32.),pos2(48.,32.),pos2(48.,0.)];
+    let bytes=gpu.draw(|p| {
+        p.rect_filled(all,0.,Color32::RED);
+        let clipped=p.with_clip_rect(Rect::from_min_max(pos2(30.,10.),pos2(35.,20.)));
+        paint_liquid(&clipped,&eraser,&doc,corners,&[],&[a,b],&[]);
+    });
+    assert!(bytes[16*64+32][1].abs_diff(128)<=2);
+    assert_eq!(bytes[21*64+32],red);
+    assert_eq!(bytes[16*64+29],red);
+    doc.active_mut().alpha_lock=true;
+    let bytes=gpu.draw(|p|paint_liquid(p,&eraser,&doc,VIEW,&[],&[a,b],&[]));
+    assert!(bytes.iter().all(|p|*p==[0;4]));
+
+    // Partially transparent, partially filled top layer above an opaque one.
+    let mut translucent=stack([255,0,0,128],green);
+    translucent.active_mut().fill_opacity=32768;
+    eraser.brush.opacity=1.;
+    eraser.brush.hardness=0.8;
+    let mark=first_mark(&eraser,pos2(30.5,30.5));
+    let bytes=gpu.draw(|p| {
+        p.rect_filled(all,0.,Color32::from_rgb(64,191,0));
+        paint_liquid(p,&eraser,&translucent,VIEW,&[],&[mark],&[]);
+    });
+    assert!(bytes[30*64+30][0]<=1 && bytes[30*64+30][1]>=254);
+    assert_eq!(bytes[20*64+20],[64,191,0,255]);
+
+    // A second drag must pick up the first drag's result. The hidden RGB in
+    // the active layer must never become visible or tint the source.
+    let mut doc=stack(hidden,green);
+    for y in 0..N {doc.layers[0].pixels.row_mut(0,y,N)[..12].fill(pigment(red));}
+    let snapshot=doc.active_layer().pixels.clone();
+    let mut smudge=spec(brush.clone());
+    smudge.tool=Tool::Smudge;
+    let a=first_mark(&smudge,pos2(11.5,32.5));
+    let b=Dab {x:15.5,..a};
+    let c=Dab {x:19.5,..a};
+    let drag=|gpu:&mut TestGpu,smudge:&StrokeSpec,doc:&Document|gpu.draw(|p| {
+        p.rect_filled(all,0.,Color32::GREEN);
+        p.rect_filled(Rect::from_min_max(Pos2::ZERO,pos2(12.,64.)),0.,Color32::RED);
+        paint_liquid(p,smudge,doc,VIEW,&[a],&[b,c],&[]);
+    });
+    let bytes=drag(&mut gpu,&smudge,&doc);
+    assert_eq!(bytes[32*64+19],red);
+    assert_eq!(bytes[32*64+24],green);
+    assert_eq!(bytes[18*64+15],green);
+    assert!(bytes.iter().all(|p|p[2]==0));
+    assert!(snapshot.same(&doc.active_layer().pixels));
+    smudge.brush.sample_lower=false;
+    assert_eq!(drag(&mut gpu,&smudge,&doc)[32*64+15],green);
+    smudge.brush.sample_lower=true;
+    doc.active_mut().alpha_lock=true;
+    assert_eq!(drag(&mut gpu,&smudge,&doc)[32*64+15],green);
+
+    // Wet pigment comes from the foreground plane only. The lower layer
+    // is used for display, and an alpha lock preserves empty neighbours.
+    let mut doc=stack(hidden,green);
+    doc.active_mut().pixels.row_mut(25,25,N)[0]=pigment(red);
+    let wet=spec(Brush {wetness:1.,pickup_blur:0.,..brush});
+    let dab=first_mark(&wet,pos2(25.5,25.5));
+    let wet_pixel=|gpu:&mut TestGpu,doc:&Document|gpu.draw(|p| {
+        p.rect_filled(all,0.,Color32::GREEN);
+        paint_liquid(p,&wet,doc,VIEW,&[],&[dab],&[]);
+    })[25*64+29];
+    assert_eq!(wet_pixel(&mut gpu,&doc),red);
+    let baseline=doc.active_layer().pixels.clone();
+    doc.active_mut().pixels.row_mut(25,25,N)[0]=pigment([0,0,255,255]);
+    let anchored=gpu.draw(|p| {
+        p.rect_filled(all,0.,Color32::GREEN);
+        mousedraw_preview::paint_liquid_with_baseline(p,&wet,&doc,VIEW,&[],&[dab],&[],&baseline);
+    });
+    assert_eq!(anchored[25*64+29],red);
+    doc.active_mut().alpha_lock=true;
+    assert_eq!(wet_pixel(&mut gpu,&doc),green);
+}

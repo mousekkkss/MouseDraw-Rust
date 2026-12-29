@@ -1,4 +1,5 @@
 use super::{Feedback, Instance, Run, planes::Cache};
+use super::surface::{Backdrop,CONTINUOUS,DRAG};
 use bytemuck::{Pod, Zeroable};
 use egui::PaintCallbackInfo;
 use egui_wgpu::{CallbackResources, CallbackTrait, Renderer, ScreenDescriptor};
@@ -9,11 +10,11 @@ use wgpu::{
     Device, Queue, RenderPass, RenderPipeline, TextureFormat, TextureView,
 };
 
-const SHADER:&str=include_str!("impressions.wgsl");
+const SHADER:&str=concat!(include_str!("impressions.wgsl"),"\n",include_str!("liquid.wgsl"));
 const DEPOSIT:TextureFormat=TextureFormat::Rgba16Float;
-const ATTRIBUTES:[wgpu::VertexAttribute;6]=wgpu::vertex_attr_array![
+const ATTRIBUTES:[wgpu::VertexAttribute;7]=wgpu::vertex_attr_array![
     0=>Float32x4, 1=>Float32x4, 2=>Float32x4,
-    3=>Float32x4, 4=>Float32x4, 5=>Float32x4
+    3=>Float32x4, 4=>Float32x4, 5=>Float32x4, 6=>Float32x4
 ];
 
 #[repr(C)]
@@ -26,13 +27,20 @@ struct Params {
     pattern:[f32;4],
     flags:[u32;4],
     mask:[f32;4],
+    crop:[f32;4],
+    base:[f32;4],
+    effect:[u32;4],
 }
 
 struct Programs {
     uniform:BindGroupLayout,
     material:BindGroupLayout,
     samples:BindGroupLayout,
+    backdrop:BindGroupLayout,
     deposit:RenderPipeline,
+    envelope:RenderPipeline,
+    drag:RenderPipeline,
+    liquid:RenderPipeline,
     present:RenderPipeline,
     srgb:bool,
 }
@@ -76,11 +84,13 @@ impl Programs {
                 count:None,
             }],
         });
-        let textures=|bindings:Range<u32>,sample_type| {
+        let textures=|bindings:Range<u32>,floats:u32| {
             let entries:Vec<_>=bindings.map(|binding|wgpu::BindGroupLayoutEntry {
                 binding,visibility:wgpu::ShaderStages::FRAGMENT,
                 ty:wgpu::BindingType::Texture {
-                    sample_type,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false,
+                    sample_type:if binding<floats {wgpu::TextureSampleType::Uint}
+                        else {wgpu::TextureSampleType::Float {filterable:false}},
+                    view_dimension:wgpu::TextureViewDimension::D2,multisampled:false,
                 },
                 count:None,
             }).collect();
@@ -88,15 +98,16 @@ impl Programs {
                 label:Some("Brush image inputs"),entries:&entries,
             })
         };
-        let material=textures(0..3,wgpu::TextureSampleType::Uint);
-        let samples=textures(3..5,wgpu::TextureSampleType::Float {filterable:false});
+        let material=textures(0..3,3);
+        let samples=textures(3..5,3);
+        let backdrop=textures(0..3,2);
         let attributes=[wgpu::VertexBufferLayout {
             array_stride:size_of::<Instance>() as u64,
             step_mode:wgpu::VertexStepMode::Instance,attributes:&ATTRIBUTES,
         }];
-        let pipeline=|vertex:&str,fragment:&str,texture_layout:&BindGroupLayout,output,instances| {
+        let pipeline=|vertex:&str,fragment:&str,layouts:&[&BindGroupLayout],output,instances,blend| {
             let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label:Some(fragment),bind_group_layouts:&[&uniform,texture_layout],push_constant_ranges:&[],
+                label:Some(fragment),bind_group_layouts:layouts,push_constant_ranges:&[],
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label:Some(fragment),layout:Some(&layout),
@@ -108,7 +119,7 @@ impl Programs {
                     module:&shader,entry_point:Some(fragment),compilation_options:Default::default(),
                     targets:&[Some(wgpu::ColorTargetState {
                         format:output,
-                        blend:Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        blend,
                         write_mask:wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -118,9 +129,18 @@ impl Programs {
                 depth_stencil:None,multisample:Default::default(),multiview:None,cache:None,
             })
         };
-        let deposit=pipeline("vs_dab","fs_dab",&material,DEPOSIT,true);
-        let present=pipeline("vs_present","fs_present",&samples,format,false);
-        Self {uniform,material,samples,deposit,present,srgb:format.is_srgb()}
+        let over=Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let maximum=wgpu::BlendComponent {
+            src_factor:wgpu::BlendFactor::One,dst_factor:wgpu::BlendFactor::One,
+            operation:wgpu::BlendOperation::Max,
+        };
+        let union=Some(wgpu::BlendState {color:maximum,alpha:maximum});
+        let deposit=pipeline("vs_dab","fs_dab",&[&uniform,&material],DEPOSIT,true,over);
+        let envelope=pipeline("vs_dab","fs_dab",&[&uniform,&material],DEPOSIT,true,union);
+        let present=pipeline("vs_present","fs_present",&[&uniform,&samples],format,false,over);
+        let drag=pipeline("vs_dab","fs_drag",&[&uniform,&material,&backdrop],DEPOSIT,true,None);
+        let liquid=pipeline("vs_present","fs_liquid",&[&uniform,&samples,&backdrop],format,false,over);
+        Self {uniform,material,samples,backdrop,deposit,present,envelope,drag,liquid,srgb:format.is_srgb()}
     }
 }
 
@@ -134,6 +154,7 @@ fn extent([w,h]:[u32;2]) -> [u32;2] {
 
 struct Deposit {
     allocated:[u32;2],
+    texture:wgpu::Texture,
     pending:TextureView,
     confirmed:Option<TextureView>,
     bind:BindGroup,
@@ -151,11 +172,13 @@ impl Deposit {
             mip_level_count:1,sample_count:1,
             dimension:wgpu::TextureDimension::D2,
             format:DEPOSIT,
-            usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,
+            usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING
+                |wgpu::TextureUsages::COPY_SRC,
             view_formats:&[],
-        }).create_view(&Default::default());
-        let pending=create();
-        let confirmed=history.then(create);
+        });
+        let texture=create();
+        let pending=texture.create_view(&Default::default());
+        let confirmed=history.then(||create().create_view(&Default::default()));
         let bind=device.create_bind_group(&wgpu::BindGroupDescriptor {
             label:Some("Visible and pending deposits"),layout,
             entries:&[
@@ -167,12 +190,65 @@ impl Deposit {
                 },
             ],
         });
-        Self { allocated,pending,confirmed,bind }
+        Self { allocated,texture,pending,confirmed,bind }
     }
 
     fn fits(&self,[w,h]:[u32;2],history:bool) -> bool {
         let [a,b]=self.allocated;
         w<=a && h<=b && (a*b)<=(w*h*4).max(16384) && (!history || self.confirmed.is_some())
+    }
+}
+
+struct Source {
+    allocated:[u32;2],
+    active:wgpu::Texture,
+    lower:wgpu::Texture,
+    previous:wgpu::Texture,
+    previous_view:TextureView,
+    bind:BindGroup,
+}
+
+impl Source {
+    fn new(device:&Device,layout:&BindGroupLayout,s:&Backdrop)->Self {
+        let allocated=[s.crop[2],s.crop[3]].map(|n|n.next_multiple_of(32));
+        let create=|format,attachment|device.create_texture(&wgpu::TextureDescriptor {
+            label:Some("Read-only ink crop"),
+            size:wgpu::Extent3d {width:allocated[0],height:allocated[1],depth_or_array_layers:1},
+            mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
+            usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST|attachment,
+            view_formats:&[],
+        });
+        let active=create(TextureFormat::Rgba16Uint,wgpu::TextureUsages::empty());
+        let lower=create(TextureFormat::Rgba16Uint,wgpu::TextureUsages::empty());
+        let previous=create(DEPOSIT,wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let active_view=active.create_view(&Default::default());
+        let lower_view=lower.create_view(&Default::default());
+        let previous_view=previous.create_view(&Default::default());
+        let bind=device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label:Some("Active, lower and previous drag"),layout,
+            entries:&[
+                wgpu::BindGroupEntry {binding:0,resource:wgpu::BindingResource::TextureView(&active_view)},
+                wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&lower_view)},
+                wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&previous_view)},
+            ],
+        });
+        Self {allocated,active,lower,previous,previous_view,bind}
+    }
+
+    fn fits(&self,s:&Backdrop)->bool {
+        let [_,_,w,h]=s.crop;
+        let [a,b]=self.allocated;
+        a>=w && b>=h && (a*b)<=(4*w*h).max(16384)
+    }
+
+    fn upload(&self,queue:&Queue,s:&Backdrop) {
+        let [_,_,width,height]=s.crop;
+        for (texture,data) in [(&self.active,&s.active),(&self.lower,&s.below)] {
+            if data.is_empty(){continue;}
+            queue.write_texture(texture.as_image_copy(),bytemuck::cast_slice(data),
+                wgpu::TexelCopyBufferLayout {offset:0,bytes_per_row:Some(width*8),rows_per_image:Some(height)},
+                wgpu::Extent3d {width,height,depth_or_array_layers:1});
+        }
     }
 }
 
@@ -189,6 +265,7 @@ struct Slot {
     bind:BindGroup,
     vertices:Buffer,
     paint:Deposit,
+    source:Option<Source>,
 }
 
 impl Slot {
@@ -203,11 +280,11 @@ impl Slot {
             entries:&[wgpu::BindGroupEntry {binding:0,resource:uniform.as_entire_binding()}],
         });
         let paint=Deposit::new(device,&programs.samples,size,history);
-        Self {uniform,bind,vertices:instances(device,bytes),paint}
+        Self {uniform,bind,vertices:instances(device,bytes),paint,source:None}
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render(&self,encoder:&mut CommandEncoder,programs:&Programs,target:&TextureView,size:[u32;2],
+    fn render(&self,encoder:&mut CommandEncoder,program:&RenderPipeline,target:&TextureView,size:[u32;2],
               groups:&[BindGroup],runs:&[Run],range:Range<u32>) {
         let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label:Some("Accumulate impression flow"),
@@ -222,7 +299,7 @@ impl Slot {
         });
         pass.set_viewport(0.,0.,size[0] as f32,size[1] as f32,0.,1.);
         pass.set_scissor_rect(0,0,size[0],size[1]);
-        pass.set_pipeline(&programs.deposit);
+        pass.set_pipeline(program);
         pass.set_bind_group(0,&self.bind,&[]);
         pass.set_vertex_buffer(0,self.vertices.slice(..));
         for run in runs {
@@ -231,6 +308,63 @@ impl Slot {
             if start>=end {continue;}
             pass.set_bind_group(1,&groups[run.material],&[]);
             pass.draw(0..4,start..end);
+        }
+    }
+}
+
+impl Slot {
+    fn drag(
+        &self,encoder:&mut CommandEncoder,program:&RenderPipeline,groups:&[BindGroup],
+        feedback:&Feedback,s:&Backdrop,
+    ) {
+        let Some(source)=&self.source else {return;};
+        let [_,_,w,h]=s.crop;
+        // Both buffers are signed changes, so their initial value is zero.
+        // Use render-pass clears rather than requiring CLEAR_TEXTURE.
+        for view in [&source.previous_view,&self.paint.pending] {
+            let _clear=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label:Some("Reset smudge delta"),
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment {
+                    view,resolve_target:None,ops:wgpu::Operations {
+                        load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store:wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None,
+            });
+        }
+        for run in &feedback.batch.runs {
+            for index in run.range.clone() {
+                let mark=&feedback.batch.instances[index as usize];
+                let [x,y,width,height]=s.copy_rect(mark,feedback.map.step);
+                if width==0 || height==0 {continue;}
+                {
+                    let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label:Some("Transport active pigment"),
+                        color_attachments:&[Some(wgpu::RenderPassColorAttachment {
+                            view:&self.paint.pending,resolve_target:None,
+                            ops:wgpu::Operations {load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store},
+                        })],
+                        depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None,
+                    });
+                    pass.set_viewport(0.,0.,w as f32,h as f32,0.,1.);
+                    pass.set_scissor_rect(x,y,width,height);
+                    pass.set_pipeline(program);
+                    pass.set_bind_group(0,&self.bind,&[]);
+                    pass.set_bind_group(1,&groups[run.material],&[]);
+                    pass.set_bind_group(2,&source.bind,&[]);
+                    pass.set_vertex_buffer(0,self.vertices.slice(..));
+                    pass.draw(0..4,index..index+1);
+                }
+                if index+1<feedback.split {
+                    let origin=wgpu::Origin3d {x,y,z:0};
+                    let mut src=self.paint.texture.as_image_copy();
+                    let mut dst=source.previous.as_image_copy();
+                    src.origin=origin;
+                    dst.origin=origin;
+                    encoder.copy_texture_to_texture(src,dst,wgpu::Extent3d {width,height,depth_or_array_layers:1});
+                }
+            }
         }
     }
 }
@@ -256,7 +390,11 @@ impl CallbackTrait for Feedback {
             || dimensions.iter().any(|&v|v>limits.max_texture_dimension_2d) {
             return Vec::new();
         }
-        let size=extent(dimensions);
+        let substrate=self.substrate.as_ref();
+        let size=match substrate {
+            Some(s) if s.mode==DRAG=>[s.crop[2],s.crop[3]],
+            _=>extent(dimensions),
+        };
         let programs=&state.programs;
         let index=state.used;
         if index==0 {state.cache.begin_frame();}
@@ -281,15 +419,31 @@ impl CallbackTrait for Feedback {
             pattern:self.paper,
             flags:[self.seed,self.dual_mode,u32::from(programs.srgb),u32::from(history)],
             mask:[size[0] as f32,size[1] as f32,x.length().min(y.length()),0.],
+            crop:substrate.map_or([0.;4],|s|s.crop.map(|v|v as f32)),
+            base:substrate.map_or([0.;4],|s|s.base),
+            effect:substrate.map_or([0;4],|s|[s.mode,s.bits,s.stride,0]),
         };
         queue.write_buffer(&slot.uniform,0,bytemuck::bytes_of(&params));
         queue.write_buffer(&slot.vertices,0,bytes);
         let groups:Vec<_>=self.batch.materials.iter().map(|material| {
             state.cache.bind(device,queue,&programs.material,material)
         }).collect();
-        slot.render(encoder,programs,&slot.paint.pending,size,&groups,&self.batch.runs,0..self.split);
-        if history && let Some(view)=&slot.paint.confirmed {
-            slot.render(encoder,programs,view,size,&groups,&self.batch.runs,self.split..count);
+        if let Some(s)=substrate {
+            if slot.source.as_ref().is_none_or(|gpu|!gpu.fits(s)) {
+                slot.source=Some(Source::new(device,&programs.backdrop,s));
+            }
+            if let Some(source)=&slot.source {source.upload(queue,s);}
+        }
+        if let Some(s)=substrate.filter(|s|s.mode==DRAG) {
+            slot.drag(encoder,&programs.drag,&groups,self,s);
+        } else {
+            let program=if substrate.is_some_and(|s|s.mode==CONTINUOUS) {
+                &programs.envelope
+            } else {&programs.deposit};
+            slot.render(encoder,program,&slot.paint.pending,size,&groups,&self.batch.runs,0..self.split);
+            if history && let Some(view)=&slot.paint.confirmed {
+                slot.render(encoder,program,view,size,&groups,&self.batch.runs,self.split..count);
+            }
         }
         self.slot.store(index,Ordering::Relaxed);
         Vec::new()
@@ -309,7 +463,13 @@ impl CallbackTrait for Feedback {
     fn paint(&self,_:PaintCallbackInfo,pass:&mut RenderPass<'static>,resources:&CallbackResources) {
         let Some(state)=resources.get::<State>() else {return;};
         let Some(slot)=state.slots.get(self.slot.load(Ordering::Relaxed)) else {return;};
-        pass.set_pipeline(&state.programs.present);
+        if self.substrate.is_some() {
+            let Some(source)=&slot.source else {return;};
+            pass.set_pipeline(&state.programs.liquid);
+            pass.set_bind_group(2,&source.bind,&[]);
+        } else {
+            pass.set_pipeline(&state.programs.present);
+        }
         pass.set_bind_group(0,&slot.bind,&[]);
         pass.set_bind_group(1,&slot.paint.bind,&[]);
         pass.draw(0..4,0..1);
@@ -334,8 +494,8 @@ mod tests {
             } else {None}
         });
         assert_eq!(span,Some(size_of::<Params>() as u32));
-        assert_eq!(size_of::<Instance>(),96);
-        assert_eq!(module.entry_points.len(),4);
+        assert_eq!(size_of::<Instance>(),112);
+        assert_eq!(module.entry_points.len(),6);
     }
 
     #[test]

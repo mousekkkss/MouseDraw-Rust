@@ -177,38 +177,62 @@ fn tool_keeps_only_declared_plain_records_and_checks_chunk_integrity() {
     assert!(crate::import("archive.tool",&file).is_err());
 }
 
-#[test]
-fn embedded_layer_tiles_keep_source_alpha_and_reject_wrong_lengths() {
+fn generated_layer(plane: &[u8], layout: [usize;3]) -> (Vec<u8>, Vec<u8>) {
     use std::io::Write;
-    let mut plane = vec![0;65536];
-    plane[..3].copy_from_slice(&[17,0,255]);
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::fast());
-    encoder.write_all(&plane).unwrap();
+    encoder.write_all(plane).unwrap();
     let bytes = encoder.finish().unwrap();
     let length = 112 + bytes.len();
     let mut tile = vec![0;length];
     put(&mut tile,0,length);
     named(&mut tile,4,"BlockDataBeginChunk");
     named(&mut tile,length-38,"BlockDataEndChunk");
-    for (offset,value) in [(50,65536),(54,256),(58,256),(62,1),(66,bytes.len()+4)] {
+    for (offset,value) in [(50,plane.len()),(54,256),(58,256),(62,1),(66,bytes.len()+4)] {
         put(&mut tile,offset,value);
     }
     tile[70..74].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
     tile[74..74+bytes.len()].copy_from_slice(&bytes);
     let mut attrs = vec![0;198];
     for (offset,value) in [
-        (0,16),(4,102),(8,42),(12,38),(38,3),(42,1),(46,1),(50,1),(54,1),(66,1),(186,1),(194,length)
+        (0,16),(4,102),(8,42),(12,38),(38,3),(42,1),(46,1),(50,1),
+        (54,layout[0]),(62,layout[1]),(66,layout[2]),(186,1),(194,length)
     ] { put(&mut attrs,offset,value); }
     named(&mut attrs,16,"Parameter");
     named(&mut attrs,118,"InitColor");
     named(&mut attrs,160,"BlockSize");
-    let read = |bytes:&[u8]| {
-        let mut plain = vec![0;7168];
-        leaf(&mut plain[3072..],0,&[entry(1,vec![number(0),number(0),number(0),number(1),blob(&attrs),blob(bytes)])]);
-        let source = Asset::read("test",&envelope(&plain)).unwrap();
-        source.mask(Use::Head,false,&mut Budget::default())
-    };
-    assert_eq!(read(&tile).unwrap().coverage(), &[4369,0,65535]);
+    (attrs,tile)
+}
+
+fn decoded_layer(attrs: &[u8], bytes: &[u8]) -> Parse<Texture> {
+    let mut plain = vec![0;7168];
+    leaf(&mut plain[3072..],0,&[entry(1,vec![number(0),number(0),number(0),number(1),blob(attrs),blob(bytes)])]);
+    let source = Asset::read("test",&envelope(&plain)).unwrap();
+    source.mask(Use::Head,false,&mut Budget::default())
+}
+
+#[test]
+fn embedded_layer_tiles_keep_source_alpha_and_reject_wrong_lengths() {
+    let mut plane = vec![0;65536];
+    plane[..3].copy_from_slice(&[17,0,255]);
+    let (attrs,mut tile) = generated_layer(&plane,[1,0,1]);
+    assert_eq!(decoded_layer(&attrs,&tile).unwrap().coverage(), &[4369,0,65535]);
     put(&mut tile,50,65535);
-    assert!(read(&tile).is_err());
+    assert!(decoded_layer(&attrs,&tile).is_err());
+}
+
+#[test]
+fn embedded_csp_tip_keeps_chroma_or_black_and_white_detail() {
+    let mut plane = vec![0;327680];
+    plane[..3].copy_from_slice(&[200,0,255]);
+    plane[65536..65540].copy_from_slice(&[3,2,199,0]);
+    let (attrs,tile) = generated_layer(&plane,[33,4,5]);
+    let texture = decoded_layer(&attrs,&tile).unwrap();
+    assert_eq!(texture.coverage(), [200*257,0,65535]);
+    assert_eq!(texture.rgb().unwrap()[0], [199*257,2*257,3*257]);
+    let mut mono = vec![0;16384];
+    mono[0] = 0xe0;
+    mono[8192] = 0x40;
+    let (attrs,tile) = generated_layer(&mono,[17,1,1]);
+    let texture = decoded_layer(&attrs,&tile).unwrap();
+    assert_eq!(texture.rgb().unwrap(), [[0;3],[65535;3],[0;3]]);
 }

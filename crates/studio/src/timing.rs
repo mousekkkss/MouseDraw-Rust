@@ -87,6 +87,12 @@ impl crate::desk::Desk {
         let mut open = true;
         egui::Window::new("画笔性能").open(&mut open).default_width(430.).resizable(true).show(ctx,|ui|{
             ui.label(&self.backend);
+            if let Some((available,total,low))=self.memory{
+                ui.label(format!("可用内存 {available} / {total} MiB   {}",if low{"内存压力高"}else{"正常"}));
+            }
+            if let Some(level)=self.thermal{
+                ui.label(format!("系统温控状态  {}",["正常","轻度","中度","严重","临界","紧急","即将关机"][level.min(6) as usize]));
+            }
             ui.label(format!("刷新率 {:.1} Hz    帧预算 {:.2} ms",self.refresh,1000./self.refresh));
             ui.label(format!("{} 次落笔    {} 个采样    {} 次取消",self.timing.contacts,self.timing.points,self.timing.cancelled));
             ui.label(format!("{} 笔已确认   {} 点待计算   峰值 {} 点",self.paint.committed,self.paint.backlog(),self.paint.peak_backlog));

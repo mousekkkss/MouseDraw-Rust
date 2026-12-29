@@ -51,20 +51,30 @@ impl<'a> Field<'a> {
 
     /// Exact, full-channel comparison. A page absent on both sides is the
     /// same immutable substrate by construction. The digest is informational.
-    pub fn verify(&self, reference:&Self) {
+    pub fn compare(&self, reference:&Self) -> (usize,usize) {
         assert_eq!(self.size, reference.size);
         assert!(std::ptr::eq(self.base, reference.base));
+        let mut compared = 0;
+        let mut mismatches = 0;
         for (page,(actual,expected)) in self.pages.iter().zip(&reference.pages).enumerate() {
             if actual.is_none() && expected.is_none() { continue; }
             let a = actual.as_deref().unwrap_or(self.base);
             let b = expected.as_deref().unwrap_or(reference.base);
+            compared += a.len();
             if a != b {
-                let i = a.iter().zip(b).position(|(l,r)| l!=r).unwrap();
-                let x = page%self.columns*EDGE+i%EDGE;
-                let y = page/self.columns*EDGE+i/EDGE;
-                panic!("RGBA16 mismatch at ({x},{y}): {:?} != {:?}", a[i], b[i]);
+                for (i,(l,r)) in a.iter().zip(b).enumerate() {
+                    if l != r {
+                        if mismatches == 0 {
+                            let x = page%self.columns*EDGE+i%EDGE;
+                            let y = page/self.columns*EDGE+i/EDGE;
+                            eprintln!("first RGBA16 mismatch at ({x},{y}) {l:?} vs {r:?}");
+                        }
+                        mismatches += 1;
+                    }
+                }
             }
         }
+        (compared,mismatches)
     }
 
     pub fn written(&self) -> (usize, String) {

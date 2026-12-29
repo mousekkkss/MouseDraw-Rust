@@ -9,7 +9,7 @@ mod geometry;
 mod renderer;
 
 pub use geometry::Point;
-pub use dabs::paint_dabs;
+pub use dabs::{paint_dabs,paint_liquid,paint_liquid_with_baseline};
 pub use renderer::{install, trim};
 
 use egui::{Painter, Pos2};
