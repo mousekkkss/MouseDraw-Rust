@@ -95,7 +95,7 @@ impl Plane<'_> {
 pub struct Plan<'a> {
     pub root: Value,
     pub planes: Vec<Plane<'a>>,
-    pub parts: Vec<Vec<usize>>,
+    pub parts: Vec<(&'a [u8],Vec<usize>)>,
 }
 
 struct Builder<'a> {
@@ -245,14 +245,12 @@ fn part_sizes(doc: &Document) -> Result<Vec<Vec<usize>>> {
         return Err(MISSING.into());
     }
     let mut refs = 0usize;
-    let mut total = 0usize;
     for (i, parts) in lengths.iter().enumerate() {
         let bytes = doc.assets.get(&assets::key(i)).ok_or(MISSING)?;
         refs += parts.len();
-        total = total.checked_add(bytes.len()).ok_or(RANGE)?;
         if parts.is_empty()
-            || refs > MAX_REFS
-            || total > ASSET_LIMIT
+            || refs > MAX_REFS*4
+            || bytes.len() > ASSET_LIMIT
             || parts.iter().any(|n| !(2..=MAX_BLOCK).contains(n))
             || parts.iter().map(|&v| v as u64).sum::<u64>() != bytes.len() as u64
         {
@@ -262,13 +260,13 @@ fn part_sizes(doc: &Document) -> Result<Vec<Vec<usize>>> {
     Ok(lengths)
 }
 
-pub fn plan(doc: &Document) -> Result<Plan<'_>> {
+pub fn plan<'a>(doc: &'a Document,ctx:&mousedraw_workset::Context) -> Result<Plan<'a>> {
     doc.validate()?;
     dims(doc.width as usize, doc.height as usize)?;
     if doc.layers.len() + usize::from(doc.paper.is_some()) > 512
         || doc.layers.iter().all(|l| l.group)
         || doc.layers.iter().any(|l| doc.ancestors(l.id).count() > 32)
-        || doc.metadata.keys().any(|s| s != ROOT && s != assets::PARTS)
+        || doc.metadata.keys().any(|s| s != ROOT && s != assets::PARTS && s!=mousedraw_fill::archive::INDEX)
         || doc
             .layers
             .iter()
@@ -278,7 +276,9 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>> {
     }
     let mut budget = Budget(256 << 20);
     let mut root = object(doc.metadata.get(ROOT).map(AsRef::as_ref), &mut budget)?;
-    if (!doc.planes.is_empty() || !doc.assets.is_empty())
+    // Standalone pattern, profile and image attachments are independent
+    // of the canvas grid. A new project has no prior MDS 1 geometry.
+    if (!doc.planes.is_empty() || nonnull(&root,"margins").is_some()||nonnull(&root,"cropSource").is_some())
         && (root["width"] != doc.width
             || root["height"] != doc.height
             || (root["depth"] == 16) != (doc.depth == Depth::Sixteen))
@@ -378,10 +378,10 @@ pub fn plan(doc: &Document) -> Result<Plan<'_>> {
         remove(&mut root, key);
     }
     assets::move_margins(&mut root, &builder.remap)?;
-    let parts = part_sizes(doc)?;
+    let parts = assets::project(&mut root,doc,part_sizes(doc)?,ctx)?;
     let physical = builder.planes.len() * if doc.depth == Depth::Sixteen { 2 } else { 1 };
     if grid(doc.width as usize, doc.height as usize) * physical
-        + parts.iter().map(Vec::len).sum::<usize>()
+        + parts.iter().map(|(_,v)|v.len()).sum::<usize>()
         > MAX_REFS
     {
         return Err(RANGE.into());

@@ -28,6 +28,7 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
     let mut dir = directory::open(&mut file, original.len(), repair, &mut budget)?;
     let labels = manifest::inspect(&mut dir)?;
     let kinds = assets::uses(&dir)?;
+    assets::check_work(&kinds,budget.0)?;
     ctx.checkpoint()?;
     let mut images = vec![false; dir.logical()];
     for layer in manifest::list(&dir.root, "layers")? {
@@ -67,7 +68,7 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
         return Err("读取期间原工程发生变化，请重新打开".into());
     }
     ctx.checkpoint()?;
-    let result = manifest::build(
+    let mut result = manifest::build(
         dir,
         planes,
         attachments.unwrap_or_default(),
@@ -75,6 +76,16 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
         raster_only,
         &mut reader.budget,
     )?;
+    if !raster_only{
+        let records:mousedraw_fill::archive::Index=kinds.iter().enumerate().filter_map(|(id,kind)|{
+            if let Kind::Pattern(size)=kind{Some((id,*size))}else{None}
+        }).collect();
+        if !records.is_empty(){
+            let value=serde_json::to_string(&records).map_err(|_|INVALID)?;
+            reader.budget.spend(value.len())?;
+            result.doc.metadata.insert(mousedraw_fill::archive::INDEX.into(),value.into());
+        }
+    }
     ctx.checkpoint()?;
     Ok(result)
 }

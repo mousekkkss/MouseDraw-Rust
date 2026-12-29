@@ -10,6 +10,7 @@ use std::{fs, io::Cursor, path::Path};
 use tempfile::tempdir;
 
 const LIMIT: usize = 64 << 20;
+mod patterns;
 
 fn fixture(meta: Value, streams: &[&[u32]], chunks: &[Vec<u8>], cover: &[u8]) -> Vec<u8> {
     let text = serde_json::to_vec(&meta).unwrap();

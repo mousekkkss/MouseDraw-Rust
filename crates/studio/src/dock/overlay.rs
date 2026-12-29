@@ -28,7 +28,7 @@ impl Desk {
         dock.colors.palette(ctx, self, &mut dock.layout.colors);
         dock.colors.editor(ctx, self, panel, c);
         dock.layers.options(ctx, self);
-        self.dock = dock;
+        self.finish_dock(dock);
     }
 }
 impl Dock {

@@ -21,9 +21,12 @@ pub(super)struct Files{
 }
 fn read(path:&Path,limit:usize)->Result<Vec<u8>>{
     let f=std::fs::File::open(path).map_err(|_|"无法打开预设文件")?;
+    let n=f.metadata().map_err(|_|"无法读取预设文件大小")?.len();
+    if n>limit as u64{return Err("预设文件超出读取上限".into());}
     let mut data=Vec::new();
-    f.take(limit as u64+1).read_to_end(&mut data).map_err(|_|"无法读取预设文件")?;
-    if data.len()>limit{return Err("预设文件超出读取上限".into());}
+    data.try_reserve_exact(n as usize+1).map_err(|_|"无法为预设文件分配内存")?;
+    f.take(n+1).read_to_end(&mut data).map_err(|_|"无法读取预设文件")?;
+    if data.len()!=n as usize{return Err("预设文件在读取时发生变化".into());}
     Ok(data)
 }
 fn load_library(path:&Path)->Result<Vec<Ramp>>{
@@ -41,7 +44,7 @@ fn process(path:PathBuf,pick:Save,budget:usize,ctx:&mousedraw_workset::Context)-
             return Ok(Loaded::Imported(v));
         }
         Save::Open{pattern:true}=>{
-            let bytes=read(&path,(budget/2).min(90*MIB))?;
+            let bytes=read(&path,(budget/2).min(fill::archive::MAX_JSON))?;
             w.reserve(bytes.len())?;
             let (v,warnings)=if bytes.starts_with(b"8BPT")||bytes.get(20..24)==Some(b"GPAT"){pat::decode_with_warnings(&bytes,&mut w)?}else{(vec![preset::decode_texture(&bytes,&mut w)?],Vec::new())};
             return Ok(Loaded::Patterns(v.into_iter().map(|(t,pixels)|Pattern{name:t.name,width:t.width,height:t.height,pixels}).collect(),warnings));
@@ -128,7 +131,7 @@ impl Files{
         let action=self.picker.take();
         if let (Some(path),Some(action))=(path,action){
             let pattern=matches!(action,Save::Open{pattern:true}|Save::Pattern{..});
-            let budget=if pattern{(d.resources.limits.bytes()/3).min(320*MIB)}else{48*MIB};
+            let budget=if pattern{(d.resources.limits.bytes()/2).min(768*MIB)}else{48*MIB};
             match d.resources.queue().and_then(|pool|pool.submit(Priority::Background,budget,move|ctx|process(path,action,budget,ctx))){
                 Ok(t)=>{self.task=Some(t);self.importing=reading;}
                 Err(e)=>self.status=e,

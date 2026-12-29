@@ -304,6 +304,15 @@ enum Action{
     #[default] None,Cancel,Apply,ApplyTone,EditSource,Bake,UpdateSource(bool),
 }
 impl Desk{
+    pub(crate) fn new_tone_layer(&mut self,code:u16){
+        if !matches!(code,78..=95)||self.filters.modal()||self.gallery.open||self.editor.doc().edit_mask{return;}
+        self.finish_ink();
+        match adjust::Panel::new_layer(self,code){
+            Ok(model)=>self.filters.adjust=Some(model),
+            Err(e)=>self.message=e,
+        }
+        self.context.request_repaint();
+    }
     pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=95|112|147..=150|284|287|319..=321|348..=353|395..=400)}
     pub fn filter_command(&mut self,code:u16)->bool{
         if !self.supports_filter_command(code)||self.gallery.open{return false}

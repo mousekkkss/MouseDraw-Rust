@@ -2,7 +2,7 @@
 //! Each accessor subsequently verifies just the data it consumes.
 use crate::{
     AssetState, Axis, BUDGET, Cache, Context, DAMAGED, Document, INVALID, LIMIT, PlaneState,
-    Result, Version, block::*, directory::*, io, thumbnail, tick,
+    Result, Version, block::*, directory::*, fields, io, thumbnail, tick,
 };
 use mousedraw_canvas::{Coord, Depth, Layer, Selection, Tile, Tiles};
 use std::{
@@ -84,10 +84,25 @@ impl<R: Read + Seek> Reader<R> {
             required_bytes: self.body.required(self.head.root),
         }
     }
-    /// Read a namespaced JSON field from the verified directory. No source
-    /// tiles or attachments are decoded when listing recovery candidates.
+    /// Read an inline document field, e.g. a short recovery title. Use
+    /// read_metadata for arbitrary fields, including out-of-line values.
     pub fn metadata(&self, key: &str) -> Option<&str> {
         self.body.metadata.get(key).map(AsRef::as_ref)
+    }
+
+    /// Read a single checked UTF-8 value without opening pixels, other
+    /// fields or attachments. None as owner selects document metadata.
+    pub fn read_metadata(&mut self,layer:Option<u64>,key:&str,budget:usize,ctx:&Context)->Result<Option<Arc<str>>>{
+        ctx.checkpoint()?;
+        let map=if let Some(id)=layer{&self.info(id)?.metadata}else{&self.body.metadata};
+        if let Some(text)=map.get(key){
+            if text.len()>budget{return Err(BUDGET.into());}
+            return Ok(Some(text.clone()));
+        }
+        let Some(field)=self.body.fields.iter().find(|r|r.layer==layer&&r.key==key)else{return Ok(None);};
+        if fields::cost(field.data.len())>budget{return Err(BUDGET.into());}
+        let mut loader=Loader::new(&mut self.input,self.body.grid(),false,ctx);
+        loader.field(field).map(Some)
     }
 
     pub fn preview(&mut self) -> Result<Vec<u8>> {
@@ -118,6 +133,11 @@ impl<R: Read + Seek> Reader<R> {
             .and_then(|n| n.checked_sub(512 << 10))
             .ok_or(BUDGET)?;
         let mut doc = self.body.shell();
+        if !self.body.fields.is_empty(){
+            free=free.checked_sub(fields::required(&self.body.fields,None)).ok_or(BUDGET)?;
+            let mut loader=Loader::new(&mut self.input,self.body.grid(),false,ctx);
+            loader.restore_fields(&self.body.fields,&mut doc)?;
+        }
         let [w, h] = doc.dimensions();
         let [nx, ny] = self.body.grid();
         let groups = doc.layers.iter().filter(|l| l.group && l.visible).count();
@@ -387,11 +407,16 @@ impl<R: Read + Seek> Reader<R> {
     pub fn read_layer(&mut self, id: u64, budget: usize, ctx: &Context) -> Result<Layer> {
         let info = self.info(id)?.clone();
         let count = info.pixels.count() + info.mask.unwrap_or_default().count();
-        if count.saturating_mul(mousedraw_canvas::tiles::BYTES + 512) > budget {
+        let required=fields::required(&self.body.fields,Some(id));
+        if count.saturating_mul(mousedraw_canvas::tiles::BYTES + 512).saturating_add(required) > budget {
             return Err(BUDGET.into());
         }
         let mut loader = Loader::new(&mut self.input, self.body.grid(), false, ctx);
-        loader.layer(&info)
+        let mut layer=loader.layer(&info)?;
+        for field in self.body.fields.iter().filter(|r|r.layer==Some(id)){
+            layer.metadata.insert(field.key.clone(),loader.field(field)?);
+        }
+        Ok(layer)
     }
 
     pub fn read_asset(&mut self, key: &str, budget: usize, ctx: &Context) -> Result<Arc<[u8]>> {
@@ -430,6 +455,7 @@ impl<R: Read + Seek> Reader<R> {
         for (layer, info) in doc.layers.iter_mut().zip(&self.body.layers) {
             *layer = loader.layer(info)?;
         }
+        loader.restore_fields(&self.body.fields,&mut doc)?;
         for (name, &plane) in &self.body.planes {
             let key = Axis::Extra(name.clone());
             let tiles = loader.tiles(key, plane, || format!("扩展面“{name}”"))?;
@@ -487,6 +513,7 @@ struct Loader<'a, R> {
     repair: bool,
     ctx: &'a Context,
     seen: HashMap<Block, Arc<Tile>>,
+    texts: HashMap<Vec<Block>,(Arc<str>,usize)>,
     cache: Cache,
     warnings: Vec<String>,
     visited: usize,
@@ -500,6 +527,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             repair,
             ctx,
             seen: HashMap::new(),
+            texts: HashMap::new(),
             cache: Cache::default(),
             warnings: Vec::new(),
             visited: 0,
@@ -544,6 +572,46 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         let tile = Arc::new(decode_tile(&self.block(block)?)?);
         self.seen.insert(block, tile.clone());
         Ok(tile)
+    }
+    fn field(&mut self,field:&fields::Field)->Result<Arc<str>>{
+        self.pulse()?;
+        let key=&field.data.parts;
+        let (text,quoted_len)=if let Some(shared)=self.texts.get(key){shared.clone()}else{
+            let mut bytes=Vec::new();
+            bytes.try_reserve_exact(field.data.len()).map_err(|_|BUDGET)?;
+            for &part in key{
+                self.ctx.checkpoint()?;
+                bytes.extend(self.block(part)?);
+            }
+            // A UTF-8 sequence may straddle a chunk boundary.
+            let s=std::str::from_utf8(&bytes).map_err(|_|DAMAGED)?;
+            let item=(Arc::<str>::from(s),fields::quoted(s));
+            self.texts.insert(key.clone(),item.clone());
+            item
+        };
+        self.cache.fields.insert((field.layer,field.key.clone()),Arc::new(fields::State{
+            token:Arc::downgrade(&text),data:field.data.clone(),quoted_len,
+        }));
+        Ok(text)
+    }
+    fn restore_fields(&mut self,fields:&[fields::Field],doc:&mut Document)->Result<()>{
+        if fields.is_empty(){return Ok(());}
+        let layers:BTreeMap<_,_>=doc.layers.iter().enumerate().map(|(i,l)|(l.id,i)).collect();
+        for record in fields{
+            let dest=if let Some(id)=record.layer{
+                &mut doc.layers[*layers.get(&id).ok_or(INVALID)?].metadata
+            }else{&mut doc.metadata};
+            match self.field(record){
+                Ok(text)=>{dest.insert(record.key.clone(),text);}
+                Err(e) if e==BUDGET=>return Err(e),
+                Err(e)=>{
+                    let owner=record.layer.map_or_else(||"工程".to_owned(),|n|format!("图层 {n}"));
+                    let key:String=record.key.chars().take(96).collect();
+                    self.warn(format!("{owner}的扩展字段“{key}”未能恢复，已保留可读像素。{e}"))?;
+                }
+            }
+        }
+        Ok(())
     }
     fn entries(
         &mut self,

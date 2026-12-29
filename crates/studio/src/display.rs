@@ -4,8 +4,8 @@ use egui::{
     Color32, ColorImage, Context, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions,
     Ui, Vec2, pos2, vec2,
 };
-use mousedraw_canvas::{Change, Color, Coord, Document, EDGE, SIDE, flatten_tile, rgba8, sample};
-use std::collections::HashMap;
+use mousedraw_canvas::{Change, Color, Coord, Document, EDGE, SIDE, flatten_tile, rgba8, sample_span};
+use std::{collections::HashMap, time::Duration};
 use mousedraw_composite_gpu::Lut;
 
 pub(crate) fn same_lut(a:Option<&Lut>,b:Option<&Lut>)->bool{
@@ -25,7 +25,32 @@ struct Cached {
     used: u64,
 }
 #[derive(Default)]
+struct Navigation {
+    pose: Option<(Vec2, f32, f32)>,
+    expires: Option<f64>,
+    atlas: mousedraw_composite_gpu::Navigation,
+}
+impl Navigation {
+    // A tap or a stationary second finger must never trigger a new LOD.
+    // Restore normal sampling on release, or on the first idle frame after
+    // the last actual transform when the fingers rest on the display.
+    fn update(&mut self, view: &View, dragging: bool, now: f64) -> Option<Duration> {
+        let pose = (view.pan, view.zoom, view.radians);
+        let changed = self.pose.replace(pose).is_some_and(|p| p != pose);
+        if dragging {
+            if changed { self.expires = Some(now + 0.085); }
+            if let Some(end) = self.expires && now < end {
+                return Some(Duration::from_secs_f64(end - now));
+            }
+        }
+        self.expires = None;
+        self.atlas = Default::default();
+        None
+    }
+}
+#[derive(Default)]
 pub struct Projection {
+    navigation: Navigation,
     lut:Option<Lut>,
     tiles: HashMap<(Coord, u32), Cached>,
     tick: u64,
@@ -46,45 +71,66 @@ pub(crate) fn view_lod(scale: f32) -> u32 {
 /// One neighbouring texel on all sides prevents seams at non-integer zoom.
 pub(crate) fn pixels(doc: &Document, c: Coord, level: u32,lut:Option<&Lut>) -> ColorImage {
     let tile = flatten_tile(doc, c, true);
-    let block = 1i32 << level;
-    let n = EDGE as i32 / block;
-    let side = (n + 2) as usize;
+    let block = 1usize << level.min(7);
+    let side = SIDE / block + 2;
     let mut image = ColorImage::new([side, side], Color32::TRANSPARENT);
-    let [ox, oy] = c.map(|v| (v * EDGE) as i32);
-    let get = |x: i32, y: i32| {
-        if (0..EDGE as i32).contains(&x)
-            && (0..EDGE as i32).contains(&y)
-            && ox + x < doc.width as i32
-            && oy + y < doc.height as i32
-        {
-            tile[y as usize * SIDE + x as usize]
-        } else {
-            let px = (x + ox).clamp(0, doc.width as i32 - 1);
-            let py = (y + oy).clamp(0, doc.height as i32 - 1);
-            sample(doc, px as u32, py as u32, true)
-        }
-    };
-    for y in -1..=n {
-        for x in -1..=n {
-            let p = if block == 1 {
-                display_color(in_proof(get(x, y),lut))
-            } else {
-                let mut total = [0u64; 4];
-                for v in y * block..(y + 1) * block {
-                    for u in x * block..(x + 1) * block {
-                        let c = get(u, v);
-                        for j in 0..3 {
-                            total[j] += u64::from(c[j]) * u64::from(c[3]);
-                        }
-                        total[3] += u64::from(c[3]);
-                    }
+    let [ox,oy] = c.map(|v|v.saturating_mul(EDGE));
+    let x0 = ox.saturating_sub(block as u32).min(doc.width-1);
+    let x1 = ox.saturating_add(EDGE + block as u32).min(doc.width);
+    let left = block.saturating_sub(ox as usize);
+    let right = left + (x1-x0) as usize;
+    let inner = doc.width.saturating_sub(ox).min(EDGE) as usize;
+    // One texel of padding at 1:64 covers 49152 source pixels. Compose
+    // neighbouring spans once per row instead of walking the full layer
+    // tree for each pixel. Repeated clamped rows reuse the same scanline.
+    let mut scratch = [[0_u16;4];SIDE*3];
+    let line = &mut scratch[..side*block];
+    let mut sums = [[0_u64;4];SIDE/2+2];
+    let mut prior = None;
+    for (y, output) in image.pixels.chunks_exact_mut(side).enumerate() {
+        for dy in 0..block {
+            let py = oy.saturating_add((y*block+dy) as u32)
+                .saturating_sub(block as u32).min(doc.height-1);
+            if prior != Some(py) {
+                let valid = &mut line[left..right];
+                if py>=oy && py-oy<EDGE && inner!=0 {
+                    let (before, remaining)=valid.split_at_mut((ox-x0) as usize);
+                    let (center,after)=remaining.split_at_mut(inner);
+                    let at=(py-oy) as usize*SIDE;
+                    center.copy_from_slice(&tile[at..at+inner]);
+                    if !before.is_empty() { sample_span(doc,x0,py,true,before); }
+                    if !after.is_empty() { sample_span(doc,ox+inner as u32,py,true,after); }
+                } else {
+                    sample_span(doc,x0,py,true,valid);
                 }
-                let count = (block * block) as u64;
-                let a = total[3].max(1);
-                let f = |i: usize| ((total[i] + a / 2) / a) as u16;
-                display_color(in_proof([f(0), f(1), f(2), ((total[3] + count / 2) / count) as u16],lut))
-            };
-            image.pixels[(y + 1) as usize * side + (x + 1) as usize] = p;
+                let (first,last)=(line[left],line[right-1]);
+                line[..left].fill(first);
+                line[right..].fill(last);
+                prior=Some(py);
+            }
+            if block==1 {
+                for (dst,&p) in output.iter_mut().zip(line.iter()) {
+                    *dst=display_color(in_proof(p,lut));
+                }
+                continue;
+            }
+            for (total,group) in sums.iter_mut().zip(line.chunks_exact(block)) {
+                for c in group {
+                    let a=u64::from(c[3]);
+                    for j in 0..3 { total[j]+=u64::from(c[j])*a; }
+                    total[3]+=a;
+                }
+            }
+        }
+        if block>1 {
+            let count=(block*block) as u64;
+            for (dst,total) in output.iter_mut().zip(sums.iter_mut()) {
+                let a=total[3].max(1);
+                let f=|j:usize| ((total[j]+a/2)/a) as u16;
+                let p=[f(0),f(1),f(2),((total[3]+count/2)/count) as u16];
+                *dst=display_color(in_proof(p,lut));
+                *total=[0;4];
+            }
         }
     }
     image
@@ -93,7 +139,10 @@ impl Projection {
     pub(crate) fn invalidate(&mut self, changes: Change) {
         match changes {
             Change::None => {}
-            Change::All => self.tiles.clear(),
+            Change::All => {
+                self.tiles.clear();
+                self.navigation = Navigation::default();
+            }
             Change::Tiles(keys) => {
                 let radius=1+self.style_padding.div_ceil(EDGE);
                 if self.style_global||radius>8||keys.len()>1024{
@@ -141,11 +190,20 @@ impl Projection {
             .map(|p| display_color(in_proof(p,lut)))
             .unwrap_or(Color32::from_gray(190));
         painter.add(Shape::convex_polygon(bounds.to_vec(), paper, Stroke::NONE));
-        if gpu_budget != 0
-            && mousedraw_composite_gpu::paint_proof(&painter, doc, bounds, gpu_budget, focus,lut.cloned())
-        {
-            self.tiles.clear();
-            return true;
+        let moving = self.navigation.expires.is_some();
+        // A warm CPU view already owns display textures. Keep that path
+        // through this gesture instead of transiently allocating a second
+        // atlas, then reconsider the normal backend on release.
+        if gpu_budget != 0 && (!moving || self.tiles.is_empty()) {
+            let scheduled = if moving {
+                self.navigation.atlas.paint(&painter,doc,bounds,gpu_budget,focus,lut.cloned())
+            } else {
+                mousedraw_composite_gpu::paint_proof(&painter,doc,bounds,gpu_budget,focus,lut.cloned())
+            };
+            if scheduled {
+                self.tiles.clear();
+                return true;
+            }
         }
         self.tick += 1;
         // Image-size editing can stretch the page without touching the
@@ -154,7 +212,6 @@ impl Projection {
         let to_source=|p| (view.document(p).to_vec2()/ratio).to_pos2();
         let to_view=|p:Pos2| (p.to_vec2()*ratio).to_pos2();
         let level = view_lod(view.zoom * ui.ctx().pixels_per_point()*ratio.x.max(ratio.y));
-        let n = (EDGE >> level) as f32;
         let visible = Rect::from_points(
             &[
                 view.rect.left_top(),
@@ -188,7 +245,9 @@ impl Projection {
             let [w, h] = doc.tile_size(key);
             let origin = pos2((x * EDGE) as f32, (y * EDGE) as f32);
             let points = view.corners(to_view(origin), to_view(origin + vec2(w as f32, h as f32)));
-            let image = self.ensure(ui.ctx(), doc, key, level);
+            let draw_level = self.draw_level(key,level);
+            let n = (EDGE >> draw_level) as f32;
+            let image = self.ensure(ui.ctx(), doc, key, draw_level);
             mesh.texture_id = image.id();
             let s = 1. / (n + 2.);
             let u = (1. + w as f32 / EDGE as f32 * n) * s;
@@ -233,6 +292,21 @@ impl Projection {
         }
         false
     }
+    fn draw_level(&self, key: Coord, requested: u32) -> u32 {
+        if self.navigation.expires.is_none() || self.tiles.contains_key(&(key,requested)) {
+            return requested;
+        }
+        // Never borrow a stale image across an edit. If every nearby LOD
+        // is missing, compute the requested tile rather than leave a hole.
+        for distance in 1..=2 {
+            for lod in [requested.checked_sub(distance), Some(requested + distance)].into_iter().flatten(){
+                if lod<=6 && self.tiles.get(&(key,lod)).is_some_and(|tile|!tile.dirty) {
+                    return lod;
+                }
+            }
+        }
+        requested
+    }
     fn ensure(&mut self, ctx: &Context, doc: &Document, key: Coord, level: u32) -> &TextureHandle {
         use std::collections::hash_map::Entry;
         let tile = match self.tiles.entry((key, level)) {
@@ -265,6 +339,11 @@ impl Desk {
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
         if self.geometry.page_open(){return;}
+        let dragging = (self.input.gesture.navigating() || self.input.pan.is_some() || self.input.turn.is_some())
+            && self.input.contact.is_none() && !self.paint.busy() && !self.geometry.active();
+        if let Some(delay)=self.projection.navigation.update(&self.view,dragging,self.now){
+            ui.ctx().request_repaint_after(delay);
+        }
         let budget = if self.gpu_enabled && self.resources.limits.accelerated {
             self.resources.active_budget(self.low_memory())
         } else {
@@ -367,6 +446,101 @@ impl Desk {
 mod tests {
     use super::*;
     use mousedraw_canvas::Depth;
+
+    #[test]
+    fn navigation_requires_motion_and_never_extends_an_idle_deadline() {
+        let mut view=View::new([4096,4096]);
+        view.layout(Rect::from_min_size(Pos2::ZERO,vec2(1100.,700.)));
+        let mut nav=Navigation::default();
+        assert_eq!(nav.update(&view,false,0.),None);
+        assert_eq!(nav.update(&view,true,0.1),None);
+        view.zoom=0.51;
+        assert_eq!(nav.update(&view,true,0.2),Some(Duration::from_millis(85)));
+        assert_eq!(nav.update(&view,true,0.22),Some(Duration::from_millis(65)));
+        view.pan.x+=3.;
+        assert_eq!(nav.update(&view,true,0.24),Some(Duration::from_millis(85)));
+        assert_eq!(nav.update(&view,true,0.33),None);
+        assert_eq!(nav.update(&view,true,3.),None);
+        view.radians=0.17;
+        assert!(nav.update(&view,true,3.01).is_some());
+        assert_eq!(nav.update(&view,false,3.011),None);
+        assert!(nav.expires.is_none());
+    }
+
+    #[test]
+    fn cpu_navigation_reuses_only_clean_adjacent_levels_and_releases_full_precision() {
+        let mut projection=Projection::default();
+        let mut doc=Document::new(260,200,Depth::Sixteen).unwrap();
+        doc.active_mut().pixels.row_mut(0,0,260)[0]=[244,17,65500,52761];
+        let mut view=View::new(doc.dimensions());
+        let context=Context::default();
+        let key=[0,0];
+        projection.ensure(&context,&doc,key,2);
+        assert!(projection.navigation.update(&view,false,0.).is_none());
+        assert_eq!(projection.draw_level(key,1),1);
+        view.zoom=0.41;
+        assert!(projection.navigation.update(&view,true,1.).is_some());
+        assert_eq!(projection.draw_level(key,1),2);
+        assert_eq!(projection.draw_level(key,3),2);
+        assert_eq!(projection.draw_level(key,5),5);
+        assert_eq!(projection.draw_level([1,0],1),1);
+        assert!(projection.navigation.update(&view,false,1.01).is_none());
+        assert_eq!(projection.draw_level(key,1),1);
+        view.zoom=0.49;
+        assert!(projection.navigation.update(&view,true,1.02).is_some());
+        assert_eq!(projection.draw_level(key,1),2);
+        projection.invalidate(Change::Tiles([[1,0]].into()));
+        assert_eq!(projection.draw_level(key,1),1);
+        projection.invalidate(Change::All);
+        assert!(projection.tiles.is_empty()&&projection.navigation.expires.is_none());
+    }
+
+    #[test]
+    fn row_composition_matches_individual_rgba16_samples_even_at_partial_edges() {
+        let mut doc=Document::new(139,133,Depth::Sixteen).unwrap();
+        for y in 0..doc.height {
+            for start in [0,EDGE] {
+                let width=doc.width;
+                let row=doc.active_mut().pixels.row_mut(start,y,width);
+                for (dx,p) in row.iter_mut().enumerate(){
+                    let x=start+dx as u32;
+                    let v=(x*3173+y*1477) as u16;
+                    let a=if (x+y).is_multiple_of(5){0}else{v.rotate_left(7)};
+                    *p=[v,v.rotate_left(3),u16::MAX-v,a];
+                }
+            }
+        }
+        for (paper,key) in [(None,[0,0]),(None,[1,1]),(Some([429,1911,48000,u16::MAX]),[1,0])]{
+            doc.paper=paper;
+            for level in [0,1,3,6]{
+                let actual=pixels(&doc,key,level,None);
+                let side=1_i32<<level;
+                for (index,&pixel) in actual.pixels.iter().enumerate(){
+                    let col=(index%actual.size[0])as i32-1;
+                    let row=(index/actual.size[0])as i32-1;
+                    let origin_x=(key[0]*EDGE) as i32+col*side;
+                    let origin_y=(key[1]*EDGE) as i32+row*side;
+                    let mut sum=[0u64;4];
+                    for y in origin_y..origin_y+side{
+                        for x in origin_x..origin_x+side{
+                            let p=mousedraw_canvas::sample(&doc,x.clamp(0,doc.width as i32-1)as u32,
+                                y.clamp(0,doc.height as i32-1)as u32,true);
+                            for i in 0..3{sum[i]+=u64::from(p[i])*u64::from(p[3]);}
+                            sum[3]+=u64::from(p[3]);
+                        }
+                    }
+                    let count=(side*side)as u64;
+                    let a=sum[3].max(1);
+                    let expected=display_color([
+                        ((sum[0]+a/2)/a) as u16, ((sum[1]+a/2)/a) as u16,
+                        ((sum[2]+a/2)/a) as u16, ((sum[3]+count/2)/count) as u16,
+                    ]);
+                    assert_eq!(pixel,expected,"tile {key:?}, level {level}, ({col},{row})");
+                }
+            }
+        }
+    }
+
     #[test]
     fn display_copies_neighbour_and_retains_thin_line() {
         let mut doc = Document::new(256, 256, Depth::Sixteen).unwrap();

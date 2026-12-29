@@ -514,7 +514,7 @@ impl Desk {
             self.materials.fail(e);
         }
     }
-    pub fn materials_ui(&mut self, ctx: &Context) {
+    pub(crate) fn begin_materials_frame(&mut self) {
         let active = self.materials.open;
         if !active{self.materials.choosing_pattern=false;}
         let low = self.low_memory();
@@ -529,6 +529,10 @@ impl Desk {
         if shelf.changed && shelf.loaded {
             shelf.rebuild();
         }
+    }
+    pub fn materials_ui(&mut self, ctx: &Context) {
+        let active = self.materials.open;
+        let shelf = &mut self.materials;
         let free = !self.projects.modal() && !self.catalogue.studio;
         if !free || shelf.loupe || shelf.form.is_some() {
             shelf.dragging.cancel();

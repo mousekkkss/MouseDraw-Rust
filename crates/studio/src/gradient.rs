@@ -21,6 +21,7 @@ mod bar;
 mod controls;
 mod stops;
 mod strips;
+mod dock;
 #[cfg(test)]mod tests;
 use handles::{Drag,Handles};
 use panel::{Panel,Page};

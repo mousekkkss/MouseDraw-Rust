@@ -1,5 +1,7 @@
 use super::*;
 mod cards;
+mod dock;
+pub(super) use dock::Quick;
 mod controls;
 mod form;
 #[cfg(test)]mod tests;
@@ -61,11 +63,14 @@ impl Cache{
         }
     }
     fn draw(&mut self,ui:&Ui,r:Rect,c:Chrome,item:&Entry){
+        self.draw_tile(ui,r,c,item.key,&item.p)
+    }
+    fn draw_tile(&mut self,ui:&Ui,r:Rect,c:Chrome,key:u64,p:&Pattern){
         if !ui.is_rect_visible(r){return}
         dialog::checker(ui,r,c);
-        if let Some(t)=self.images.get(&item.key){ui.painter().image(t.id(),r,dialog::unit(),C::WHITE);}
-        else if self.error.is_empty()&&self.want.len()<16&&!self.working.contains(&item.key)&&!self.want.contains_key(&item.key){
-            self.want.insert(item.key,item.p.clone());ui.ctx().request_repaint();
+        if let Some(t)=self.images.get(&key){ui.painter().image(t.id(),r,dialog::unit(),C::WHITE);}
+        else if self.error.is_empty()&&self.want.len()<16&&!self.working.contains(&key)&&!self.want.contains_key(&key){
+            self.want.insert(key,p.clone());ui.ctx().request_repaint();
         }
     }
 }

@@ -76,7 +76,7 @@ impl Patterns{
                 return None
             }
             Act::Choose(id,p,mode)=>{
-                let list=matches!(&self.panel,Some(Panel::Browser(b))if b.list);
+                let list=match &self.panel{Some(Panel::Browser(b))=>b.list,_=>self.store.index.list};
                 if self.read_only||id==0||id==self.store.index.selected&&list==self.store.index.list{
                     self.stop();return Some((p,mode))
                 }

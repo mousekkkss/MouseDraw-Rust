@@ -171,11 +171,14 @@ impl Controls{
                 opacity(ui,"不透明度",&mut a,(ui.available_size_before_wrap().x-220.).clamp(171.,287.));
                 if original!=a{r.opacity[node.i].opacity=a as f64/65535.;}
             }
-            dock_end(ui,211.);
+            if ui.available_size_before_wrap().x>215.{dock_end(ui,211.);}
+            ui.allocate_ui_with_layout(vec2(207.,30.),Layout::left_to_right(Align::Center),|ui|{
+            ui.spacing_mut().item_spacing.x=4.;
             let mut x=node.stop(r).at;
             if number(ui,"位置",&mut x,0.0..=100.0){self.current.mid=false;self.current.move_to(r,x);}
             ui.add_enabled_ui(self.current.next(r).is_some(),|ui|{
                 number(ui,"中点",&mut self.current.stop_mut(r).mid,1.0..=99.0);
+            });
             });
         });
     }

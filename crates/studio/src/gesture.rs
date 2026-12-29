@@ -145,6 +145,9 @@ impl Gesture {
     pub fn active(&self) -> bool {
         !self.touches.is_empty()
     }
+    pub(crate) fn navigating(&self) -> bool {
+        self.dragging || (self.moved && self.pair.is_some())
+    }
     pub fn contains(&self, id: u64) -> bool {
         self.touches.contains_key(&id)
     }
@@ -313,8 +316,11 @@ mod tests {
         let mut g = Gesture::default();
         g.process(event(1, Phase::Down, 1), pos2(160., 180.), &mut view, true);
         g.process(event(2, Phase::Down, 2), pos2(500., 180.), &mut view, true);
+        assert!(!g.navigating());
         g.process(event(2, Phase::Move, 3), pos2(650., 190.), &mut view, true);
+        assert!(g.navigating());
         g.process(event(2, Phase::Up, 4), pos2(650., 190.), &mut view, true);
+        assert!(!g.navigating());
         let after = (view.pan, view.zoom, view.radians);
         g.process(event(1, Phase::Move, 5), pos2(200., 205.), &mut view, true);
         assert_eq!((view.pan, view.zoom, view.radians), after);

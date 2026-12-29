@@ -1,4 +1,4 @@
-use super::surface::{Backdrop, CONTINUOUS, DRAG};
+use super::surface::{Backdrop, CONTINUOUS, DRAG, MAX_DISCS};
 use super::{Feedback, Instance, Run, planes::Cache};
 use bytemuck::{Pod, Zeroable};
 use egui::PaintCallbackInfo;
@@ -118,7 +118,7 @@ impl Programs {
         };
         let material = textures(0..3, 3);
         let samples = textures(3..5, 3);
-        let backdrop = textures(0..3, 2);
+        let backdrop = textures(0..4, 2);
         let attributes = [wgpu::VertexBufferLayout {
             array_stride: size_of::<Instance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -310,6 +310,7 @@ struct Source {
     lower: wgpu::Texture,
     previous: wgpu::Texture,
     previous_view: TextureView,
+    discs: wgpu::Texture,
     bind: BindGroup,
 }
 
@@ -340,6 +341,21 @@ impl Source {
         let active_view = active.create_view(&Default::default());
         let lower_view = lower.create_view(&Default::default());
         let previous_view = previous.create_view(&Default::default());
+        // Unfiltered float texels work even on adapters without storage
+        // buffers in the fragment stage. At most 16 KiB per active preview.
+        let discs = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Soft smudge contacts"),
+            size: wgpu::Extent3d {
+                width: MAX_DISCS as u32, height: 1, depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let disc_view = discs.create_view(&Default::default());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Active, lower and previous drag"),
             layout,
@@ -356,6 +372,10 @@ impl Source {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&previous_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&disc_view),
+                },
             ],
         });
         Self {
@@ -364,6 +384,7 @@ impl Source {
             lower,
             previous,
             previous_view,
+            discs,
             bind,
         }
     }
@@ -374,7 +395,17 @@ impl Source {
         a >= w && b >= h && (a * b) <= (4 * w * h).max(16384)
     }
 
-    fn upload(&self, queue: &Queue, s: &Backdrop) {
+    fn upload(&self, queue: &Queue, s: &Backdrop, discs: &[[f32; 4]]) {
+        if !discs.is_empty() {
+            queue.write_texture(
+                self.discs.as_image_copy(),
+                bytemuck::cast_slice(discs),
+                wgpu::TexelCopyBufferLayout::default(),
+                wgpu::Extent3d {
+                    width: discs.len() as u32, height: 1, depth_or_array_layers: 1,
+                },
+            );
+        }
         let [_, _, width, height] = s.crop;
         for (texture, data) in [(&self.active, &s.active), (&self.lower, &s.below)] {
             if data.is_empty() {
@@ -681,7 +712,7 @@ impl CallbackTrait for Feedback {
                 slot.source = Some(Source::new(device, &programs.backdrop, s));
             }
             if let Some(source) = &slot.source {
-                source.upload(queue, s);
+                source.upload(queue, s, &self.batch.discs);
             }
         }
         if let Some(s) = substrate.filter(|s| s.mode == DRAG) {

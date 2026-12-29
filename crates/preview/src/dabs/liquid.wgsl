@@ -3,6 +3,7 @@
 @group(2) @binding(0) var active_plane: texture_2d<u32>;
 @group(2) @binding(1) var below_plane: texture_2d<u32>;
 @group(2) @binding(2) var previous_delta: texture_2d<f32>;
+@group(2) @binding(3) var soft_contacts: texture_2d<f32>;
 
 fn contour(s:Impression) -> f32 {
     let delta=s.doc-s.a.xy;
@@ -76,11 +77,36 @@ fn pick(q:vec2f,drag:vec4f) -> vec4f {
     return value;
 }
 
-// One ordered drag pass per retained impression. Read only the previous
-// deposit, then copy the changed rectangle for the following impression.
+// Round into a word after each contact. Only the combined mask moves the
+// underlying pigment, so dense marks do not perform repeated resampling.
+fn soft_mask(s:Impression) -> f32 {
+    let first=i32(s.options.y);
+    let end=first+i32(s.options.z);
+    var mask=0.0;
+    for(var i=first; i<end; i+=1) {
+        let head=textureLoad(soft_contacts,vec2i(i,0),0);
+        let local=(s.doc-head.xy)/head.z;
+        let d2=dot(local,local);
+        if d2>=1.0 {continue;}
+        if d2<=head.w*head.w {return s.ink.a;}
+        let t=(sqrt(d2)-head.w)/(1.0-head.w);
+        let w=select((1.0-t)*(131.0/(255.0*0.52)),1.0-t*(124.0/(255.0*0.48)),t<0.48);
+        mask=floor(mask+(65535.0-mask)*w+0.5);
+        if mask>=65535.0 {break;}
+    }
+    return s.ink.a*(mask/65535.0);
+}
+
+// One ordered drag pass per retained pickup. Read only the previous
+// deposit, then copy the changed rectangle for the following pickup.
 @fragment
 fn fs_drag(s:Impression) -> @location(0) vec4f {
-    let amount=paint_amount(s).a;
+    var amount=0.0;
+    if s.options.x==7.0 {
+        amount=soft_mask(s);
+    } else {
+        amount=paint_amount(s).a;
+    }
     if amount<=0.0 {discard;}
     let q=vec2i(s.position.xy);
     let first=substrate(active_plane,q);

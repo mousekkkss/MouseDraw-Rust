@@ -50,6 +50,7 @@ enum Act{
 enum Panel{Define(Box<Define>),Browser(Box<Browser>)}
 #[derive(Default)]
 pub(crate) struct Patterns{
+    quick:browser::Quick,
     store:Store,loading:Option<Ticket<Store>>,loaded:bool,read_only:bool,
     panel:Option<Panel>,task:Option<Ticket<Reply>>,writing:bool,
     intent:Option<Intent>,notice:String,warning:String,
@@ -64,6 +65,7 @@ impl Patterns{
         }
     }
     pub fn reset_graphics(&mut self){
+        self.quick.reset();
         match &mut self.panel{
             Some(Panel::Define(d))=>d.reset_graphics(),Some(Panel::Browser(b))=>b.reset_graphics(),None=>{}
         }
@@ -77,6 +79,8 @@ impl Patterns{
             None=>Err("尚未打开图案面板".into()),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn quick_ready(&self)->Result<bool,String>{self.quick.ready()}
     fn stop(&mut self){
         if let Some(t)=self.task.take(){t.cancel()}
         match self.panel.take(){

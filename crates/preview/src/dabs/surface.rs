@@ -8,6 +8,7 @@ const MAX_PIXELS: u32 = 65_536;
 const MAX_SIDE: u32 = 512;
 const MAX_LAYER_LOOKUPS: u32 = 196_608;
 const MAX_DRAGS: usize = 32;
+pub(super) const MAX_DISCS: usize = 1024;
 
 pub(super) const ERASE: u32 = 1;
 pub(super) const DRAG: u32 = 2;
@@ -218,6 +219,9 @@ impl Prepare<'_> {
         if brush.smudge_strength <= 0. || brush.drag <= 0. {
             return None;
         }
+        if pending.iter().chain(predicted).any(|d| d.pickup.is_some()) {
+            return self.grouped_smear(batch, pending, predicted);
+        }
         let mut previous = confirmed.last().copied();
         let mut area = Rect::NOTHING;
         let reach = (brush.size * 0.25).max(2.);
@@ -260,6 +264,70 @@ impl Prepare<'_> {
                 };
                 inst.drag = [delta.x, delta.y, span, blur * 0.2];
                 inst.ink[3] *= brush.smudge_gain() as f32;
+                area = area.union(bounds);
+            }
+        }
+        area.is_positive().then_some(area)
+    }
+
+    /// Each group is sampled once, including the down mask if required.
+    /// Keep a complete prefix when the worker falls behind. Splitting or
+    /// silently skipping a group would change every subsequent pickup.
+    fn grouped_smear(&self, batch: &mut Batch, pending: &[Dab], predicted: &[Dab]) -> Option<Rect> {
+        let mut area = Rect::NOTHING;
+        let doc = Rect::from_min_size(Pos2::ZERO, self.map.size);
+        let blur = self.brush.smudge_blur.clamp(0., 1.);
+        'packets: for (marks, guess) in [(pending, false), (predicted, true)] {
+            for (i, d) in marks.iter().enumerate() {
+                let Some(pickup) = d.pickup else { continue };
+                let count = pickup.count as usize;
+                if count == 0 || count > i + 1 || !pickup.source.iter().all(|x| x.is_finite()) {
+                    return None;
+                }
+                let [dx, dy] = pickup.source;
+                if dx == 0. && dy == 0. {
+                    continue;
+                }
+                let start = batch.discs.len();
+                if batch.instances.len() >= MAX_DRAGS || count > MAX_DISCS - start {
+                    break 'packets;
+                }
+                let group = &marks[i + 1 - count..=i];
+                let mut rect = Rect::NOTHING;
+                for m in group {
+                    if ![m.x, m.y, m.radius, m.hardness].into_iter().all(f32::is_finite)
+                        || m.radius <= 0. {
+                        return None;
+                    }
+                    let size = egui::Vec2::splat(m.radius * 2.);
+                    rect = rect.union(Rect::from_center_size(pos2(m.x, m.y), size));
+                }
+                let main = Head {
+                    size: [rect.center().x, rect.center().y, 0.5 * rect.width(), 0.5 * rect.height()],
+                    style: [1., 0., 1., 1.],
+                };
+                let bounds = self.map.bounds(&main).expand(self.margin).intersect(self.visible);
+                if !bounds.is_positive() || !bounds.is_finite() {
+                    continue;
+                }
+                let zone = rect.expand(2.).intersect(doc);
+                let width = zone.max.x.ceil() - zone.min.x.floor();
+                let height = zone.max.y.ceil() - zone.min.y.floor();
+                let span = if blur > 0. {
+                    (width.min(height) * 0.045 * blur).round().clamp(1., 6.)
+                } else { 0. };
+                let gain = if guess { fade(i, marks.len()) } else { 1. };
+                batch.discs.extend(group.iter().map(|m| [m.x, m.y, m.radius, m.hardness.min(0.98)]));
+                batch.push(
+                    Instance {
+                        main,
+                        second: main,
+                        ink: [0., 0., 0., self.brush.smudge_gain() as f32 * gain],
+                        options: [7., start as f32, count as f32, 0.],
+                        drag: [dx, dy, span, blur * 0.2],
+                    },
+                    Material([None, None, None]),
+                );
                 area = area.union(bounds);
             }
         }
@@ -447,6 +515,46 @@ mod tests {
     use super::*;
     use mousedraw_canvas::{Brush, Depth, InkPoint, Layer};
     use mousedraw_ink::PreviewSampler;
+
+    #[test]
+    fn dense_smudges_retain_a_complete_prefix_of_pickups() {
+        let doc = Document::new(128, 96, Depth::Sixteen).unwrap();
+        let spec = StrokeSpec {
+            tool: Tool::Smudge,
+            brush: Brush {
+                size: 32.,
+                spacing: 1. / 32.,
+                pressure_size: false,
+                ..Brush::studio_default(Tool::Smudge)
+            },
+            color: [0; 4],
+            seed: 1,
+        };
+        let mut line = PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, 1, doc.dimensions());
+        let mut dabs = Vec::new();
+        for i in 0..100 {
+            let x = if i % 2 == 0 { 32.5 } else { 35.5 };
+            line.push_into(InkPoint::new(x, 36.5, 1., 8000 * i), &mut dabs);
+        }
+        let feedback = Feedback::build_inner(
+            &spec,
+            &doc,
+            [pos2(0., 0.), pos2(128., 0.), pos2(128., 96.), pos2(0., 96.)],
+            Rect::EVERYTHING,
+            1.,
+            &dabs[..1],
+            &dabs[1..],
+            &[],
+            true,
+        ).unwrap();
+        assert_eq!(feedback.batch.instances.len(), MAX_DRAGS);
+        assert_eq!(feedback.batch.discs.len(), 1 + 3 * MAX_DRAGS);
+        assert_eq!(feedback.batch.instances[0].options, [7., 0., 4., 0.]);
+        assert_eq!(feedback.batch.instances[0].drag[0], -3.);
+        assert_eq!(feedback.batch.instances[1].options, [7., 4., 3., 0.]);
+        assert_eq!(feedback.batch.instances[1].drag[0], 3.);
+        assert_eq!(doc.stored_tiles(), 0);
+    }
 
     #[test]
     fn substrate_rows_are_exact_across_tile_boundaries() {

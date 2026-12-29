@@ -367,6 +367,7 @@ impl Desk {
         self.shell.adjust.begin();
         let mode = self.shell.layout(ctx.screen_rect().width());
         self.shell.active_layout = mode;
+        self.begin_materials_frame();
         if self.gallery.open {
             self.gallery_ui(ctx);
         } else {

@@ -182,6 +182,9 @@ struct Run {
 #[derive(Default)]
 struct Batch {
     instances: Vec<Instance>,
+    /// Center, radius and hardness for grouped soft smudges. The document
+    /// worker and this transient overlay share the same pickup boundaries.
+    discs: Vec<[f32; 4]>,
     materials: Vec<Material>,
     ids: HashMap<MaterialId, usize>,
     runs: Vec<Run>,

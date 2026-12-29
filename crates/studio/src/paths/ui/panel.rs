@@ -108,6 +108,13 @@ impl Desk{
             self.panel_body(ui,(height*0.38).max(96.));
         }
     }
+    pub(crate) fn docked_paths(&mut self,ui:&mut Ui,r:egui::Rect){
+        let mut sheet=crate::dock::chrome::section(ui,"paths-docked",r.shrink2(vec2(6.,4.)));
+        sheet.spacing_mut().item_spacing=vec2(3.,3.);
+        egui::ScrollArea::vertical().id_salt("path-actions").auto_shrink([false,false]).show(&mut sheet,|ui|{
+            self.panel_body(ui,(r.height()-128.).max(72.));
+        });
+    }
     fn panel_body(&mut self,ui:&mut Ui,height:f32){
         if let Some((_,e))=&self.paths.error{ui.colored_label(widgets::color(ui).accent,e);}
         let Some(index)=self.paths.index.as_ref()else{

@@ -75,7 +75,7 @@ impl Desk{
     }
     pub(super) fn read_paths_if_needed(&mut self){
         let p=&self.paths;
-        if !(p.visible||p.panel||p.modal()||p.editing()||self.input.extra.is_some_and(Self::paths_tool)){
+        if !(p.visible||p.panel||self.dock_paths_selected()||p.modal()||p.editing()||self.input.extra.is_some_and(Self::paths_tool)){
             self.paths.reading=None;
             if self.low_memory(){self.paths.index=None;self.paths.rendering=Default::default();}
             return;

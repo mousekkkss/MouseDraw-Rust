@@ -130,7 +130,7 @@ impl Shelf {
         }
         Ok(())
     }
-    fn refresh_brushes(&mut self, catalogue: &crate::brushes::Catalogue) {
+    fn refresh_brushes(&mut self, catalogue: &crate::brushes::Catalogue,docked:bool) {
         if catalogue.busy() || catalogue.import_next {
             self.sources.importing = true;
             return;
@@ -139,7 +139,7 @@ impl Shelf {
             self.sources.importing = false;
             self.sources.awaiting = true;
         }
-        if !(self.open || self.prefs.palette)
+        if !(self.open || self.prefs.palette || docked)
             || !self.loaded
             || !self.sources.awaiting
             || catalogue.busy()
@@ -232,6 +232,7 @@ impl Desk {
         }
     }
     fn material_updates(&mut self) -> Result<()> {
+        let docked=self.dock_library_selected();
         if !self.materials.initialized {
             self.materials.initialized = true;
             if !self.materials.open && self.materials.pending.is_none() {
@@ -282,6 +283,7 @@ impl Desk {
             && shelf.task.is_none()
             && (shelf.open
                 || shelf.prefs.palette
+                || docked
                 || shelf.pending.is_some()
                 || !shelf.prefs.refs.is_empty())
         {
@@ -292,7 +294,7 @@ impl Desk {
             }
             return Ok(());
         }
-        shelf.refresh_brushes(&self.catalogue);
+        shelf.refresh_brushes(&self.catalogue,docked);
         shelf.cache.poll(&self.context);
         if shelf.loaded && (shelf.saving.is_some() || shelf.dirty) {
             match self.resources.queue() {

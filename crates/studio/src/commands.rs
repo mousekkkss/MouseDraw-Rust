@@ -297,7 +297,7 @@ impl Desk {
             315 => self.shell.palette = !self.shell.palette,
             316 => {
                 self.shell.options.rail = true;
-                self.panel = !self.panel;
+                self.panel = self.shell.active_layout==Mode::Desktop&&self.dock.show_layers()||!self.panel;
             }
             317 => self.history_open = !self.history_open,
             322 => self.finger_paint = !self.finger_paint,

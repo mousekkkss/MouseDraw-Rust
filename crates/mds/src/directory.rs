@@ -75,7 +75,7 @@ impl Asset {
     pub fn len(&self) -> usize {
         self.parts.iter().map(|b| b.raw as usize).sum()
     }
-    fn check(&self, upper: u64) -> Result<()> {
+    pub(crate) fn check(&self, upper: u64) -> Result<()> {
         if self.parts.len() > 4096 {
             return Err(INVALID.into());
         }
@@ -122,7 +122,7 @@ pub(crate) struct LayerInfo {
     mask_default: u16,
     mask_density: u16,
     mask_linked: bool,
-    metadata: Metadata,
+    pub metadata: Metadata,
 }
 
 impl LayerInfo {
@@ -201,6 +201,10 @@ pub(crate) struct Manifest {
     pub metadata: Metadata,
     pub planes: BTreeMap<String, Plane>,
     pub assets: BTreeMap<String, Asset>,
+    // Omitted for ordinary MDS 2 files. Pre-extension readers strictly
+    // reject this field on large projects rather than discard it.
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub fields: Vec<crate::fields::Field>,
 }
 
 impl Manifest {
@@ -246,6 +250,7 @@ impl Manifest {
         if let Some(cover) = self.preview {
             cover.check(THUMB, upper)?;
         }
+        crate::fields::check(self,upper)?;
         self.shell().validate()?;
         let grid = self.grid();
         for info in &self.layers {
@@ -269,7 +274,7 @@ impl Manifest {
     /// Charge the worst-case unshared expansion before allocating pages.
     /// A small, highly compressible index cannot bypass the load budget.
     pub fn required(&self, root: Block) -> usize {
-        let mut bytes = manifest_memory(root);
+        let mut bytes = manifest_memory(root).saturating_add(crate::fields::required(&self.fields,None));
         let mut charge = |plane: Plane, per_page: usize| {
             bytes = bytes.saturating_add(plane.count().saturating_mul(per_page + 512));
         };

@@ -1,6 +1,6 @@
 use super::{
     chrome::*,
-    layers::{Action, LayerPanel},
+    Jump,
 };
 use crate::desk::Desk;
 use egui::{Rect, Sense, Ui, vec2};
@@ -54,7 +54,7 @@ impl Properties {
         r: Rect,
         c: Chrome,
         info: bool,
-        layers: &mut LayerPanel,
+        pending: &mut Option<Jump>,
     ) {
         let mut body = section(ui, "inspector", r);
         egui::ScrollArea::vertical()
@@ -131,7 +131,9 @@ impl Properties {
                     return;
                 }
                 let layer = doc.active_layer().clone();
-                let below = doc.active_index().is_some_and(|i| i > 0);
+                let editable=doc.editable(layer.id);
+                let has_mask=layer.mask.is_some();
+                let paint=!layer.group&&!mousedraw_canvas::effect::adjustment(&layer);
                 let h = if r.height() < 215. { 28. } else { 32. };
                 let switch = cell(x + width - 59., y, 53., h);
                 glyph(ui, cell(x + 7., y, 20., h), Icon::Image, 14., c.sub);
@@ -169,29 +171,20 @@ impl Properties {
                 }
                 y += h + 4.;
                 if self.document {
-                    detail(ui, row(y, 24.), c, "尺寸", &size);
-                    detail(ui, row(y + 25., 24.), c, "分辨率", &density);
+                    for (i,(key,icon,code))in [("图像大小",Icon::Image,60),("画布大小",Icon::Scan,61),("裁剪",Icon::Crop,62),("显示全部像素",Icon::Square,67)].into_iter().enumerate(){
+                        let w=(width-22.)/2.;
+                        if c.action(ui,cell(x+9.+(i%2)as f32*(w+4.),y+(i/2)as f32*29.,w,25.),key,icon,true){*pending=Some(Jump::Command(code));}
+                    }
                 } else {
                     let w = (width - 22.) / 2.;
-                    for (i, (key, icon, action, allowed)) in [
-                        ("复制图层", Icon::Copy, Action::Duplicate, true),
-                        ("混合选项", Icon::Layers, Action::Options, !layer.locked),
-                        (
-                            "向下合并",
-                            Icon::Merge,
-                            Action::Merge,
-                            below && !layer.locked,
-                        ),
-                        (
-                            if layer.clip {
-                                "释放剪贴蒙版"
-                            } else {
-                                "剪贴蒙版"
-                            },
-                            Icon::CornerDownRight,
-                            Action::Clip,
-                            below && !layer.locked,
-                        ),
+                    for (i,(key,icon,action,allowed)) in [
+                        ("自由变换",Icon::Scan,45,editable&&!layer.lock_position),
+                        ("混合选项",Icon::Layers,135,editable),
+                        if has_mask{("编辑蒙版",Icon::Square,130,editable)}
+                        else if mousedraw_canvas::effect::gradient(&layer){("编辑填充",Icon::PaintBucket,0,editable)}
+                        else{("智能滤镜",Icon::SlidersHorizontal,321,paint&&editable)},
+                        if layer.group{("新建调整图层",Icon::Sun,112,true)}
+                        else{("载入选区",Icon::CircleDashed,190,paint)},
                     ]
                     .into_iter()
                     .enumerate()
@@ -203,7 +196,7 @@ impl Properties {
                             25.,
                         );
                         if c.action(ui, button, key, icon, allowed) {
-                            layers.run(desk, action);
+                            *pending=Some(if action==0{Jump::EditFill}else{Jump::Command(action)});
                         }
                     }
                 }
@@ -239,31 +232,17 @@ impl Properties {
                 }
                 y += 26.;
                 if !self.folded {
-                    if c.icon(
-                        ui,
-                        cell(x + 9., y + 4., 26., 25.),
-                        "显示标尺",
-                        Icon::Ruler,
-                        15.,
-                        desk.rulers,
-                    )
-                    .clicked()
-                    {
-                        desk.rulers = !desk.rulers;
+                    let guides=desk.aids.preferences();
+                    for (i,(tip,symbol,code,on))in [
+                        ("显示标尺",Icon::Ruler,217,desk.rulers),
+                        ("显示网格",Icon::Grid2X2,215,desk.grid),
+                        ("显示参考线",Icon::Grid2X2,218,guides.show),
+                        ("智能参考线",Icon::Scan,221,guides.smart),
+                        ("锁定参考线",Icon::Lock,219,guides.locked),
+                    ].into_iter().enumerate(){
+                        if c.icon(ui,cell(x+9.+30.*i as f32,y+4.,26.,25.),tip,symbol,15.,on).clicked(){*pending=Some(Jump::Command(code));}
                     }
-                    if c.icon(
-                        ui,
-                        cell(x + 39., y + 4., 26., 25.),
-                        "显示网格",
-                        Icon::Grid2X2,
-                        15.,
-                        desk.grid,
-                    )
-                    .clicked()
-                    {
-                        desk.grid = !desk.grid;
-                    }
-                    y += 34.;
+                    y+=34.;
                 }
                 ui.set_min_height(y - origin.y);
             });

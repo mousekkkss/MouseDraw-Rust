@@ -5,6 +5,8 @@ pub(crate) mod colors;
 mod inspector;
 mod layers;
 mod overlay;
+mod tabs;
+use tabs::{Tab,Tabs,Jump};
 
 use crate::desk::Desk;
 use chrome::*;
@@ -24,8 +26,12 @@ pub(crate) struct Layout {
     // Width of the whole panel, colour height, property and info heights.
     lengths: [Option<f32>; 4],
     hidden: [bool; 2],
+    // Read early previews without forcing future settings back to old tabs.
+    #[serde(skip_serializing)]
     swatches: bool,
+    #[serde(skip_serializing)]
     info: bool,
+    tabs: Tabs,
     solo: bool,
     colors: Vec<[u8; 3]>,
 }
@@ -60,6 +66,8 @@ impl Track {
 impl Layout {
     pub fn validated(mut self) -> Self {
         self.colors.truncate(512);
+        if std::mem::take(&mut self.swatches){self.tabs.select(Tab::Swatches);}
+        if std::mem::take(&mut self.info){self.tabs.select(Tab::Info);}
         for v in self.lengths.iter_mut().flatten() {
             *v = v.clamp(0., 1440.);
         }
@@ -100,7 +108,7 @@ impl Layout {
         let layers = (h * 0.38).round().clamp(209.0, 354.0);
         let budget = (h - 2.0 * SPLIT - layers).max(low_a + low_b);
         let a = self.lengths[1].unwrap_or_else(|| (h * 0.215).round().clamp(128.0, 256.0));
-        let b = if self.info {
+        let b = if self.tabs.current(Group::Properties)==Tab::Info {
             self.lengths[3].unwrap_or_else(|| (h * 0.19).round().clamp(169.0, 174.0))
         } else {
             self.lengths[2].unwrap_or_else(|| (h * 0.30).round().clamp(135.0, 336.0))
@@ -156,6 +164,7 @@ pub struct Dock {
     colors: colors::Colors,
     properties: inspector::Properties,
     layers: layers::LayerPanel,
+    pending: Option<Jump>,
 }
 
 impl Desk {
@@ -184,7 +193,7 @@ impl Desk {
     pub fn desktop_dock(&mut self, ctx: &Context) {
         let mut dock = std::mem::take(&mut self.dock);
         dock.show(self, ctx);
-        self.dock = dock;
+        self.finish_dock(dock);
     }
 }
 
@@ -211,7 +220,7 @@ impl Dock {
     pub fn swatches(&mut self) {
         self.layout.hidden[0] = false;
         self.layout.solo = false;
-        self.layout.swatches = true;
+        self.layout.tabs.select(Tab::Swatches);
         self.focus = Group::Color;
     }
     pub fn toggle_color_editor(&mut self) {
@@ -320,14 +329,13 @@ impl Dock {
         let offset = if open {
             0.0
         } else {
-            if c.icon(ui, bar(34.0), "图层  F7", Icon::Layers, 17.0, false)
-                .clicked()
-            {
-                desk.panel = true;
-                self.focus = Group::Layers;
+            for (i,(page,symbol,name)) in [(Tab::Layers,Icon::Layers,"图层  F7"),(Tab::Channels,Icon::Blend,"通道"),(Tab::Paths,Icon::PenTool,"路径")].into_iter().enumerate(){
+                if c.icon(ui,bar(34.+31.*i as f32),name,symbol,17.,false).clicked(){
+                    desk.panel=true;self.choose(page);
+                }
             }
-            rule(70.0);
-            42.0
+            rule(132.);
+            104.
         };
         if c.icon(
             ui,
@@ -343,10 +351,8 @@ impl Dock {
             self.colors.precise = false;
             desk.brush_open = false;
         }
-        if c.icon(ui, bar(65. + offset), "快捷操作", Icon::Wrench, 16., false)
-            .clicked()
-        {
-            desk.shortcuts.search();
+        if c.icon(ui, bar(65. + offset), "动作面板  F9", Icon::Play, 16., false).clicked(){
+            self.pending=Some(Jump::Command(401));
         }
         rule(101.0 + offset);
         if c.icon(
@@ -433,26 +439,14 @@ impl Dock {
                 self.header(ui, desk, block, group, track.open, c);
                 let body = Rect::from_min_max(pos2(block.left(), y + HEADER), block.max);
                 if track.open && body.is_positive() {
-                    if i == 0 {
-                        self.colors.show(
-                            ui,
-                            desk,
-                            body,
-                            c,
-                            self.layout.swatches,
-                            &mut self.layout.colors,
-                        );
-                    } else {
-                        self.properties
-                            .show(ui, desk, body, c, self.layout.info, &mut self.layers);
-                    }
+                    self.upper_pane(ui,desk,body,c,group);
                 }
                 y += track.height;
                 if track.open && r.height() >= 380.0 {
                     let separator = cell(r.left(), y, r.width(), SPLIT);
                     let key = if i == 0 {
                         1
-                    } else if self.layout.info {
+                    } else if self.layout.tabs.current(Group::Properties)==Tab::Info {
                         3
                     } else {
                         2
@@ -467,7 +461,7 @@ impl Dock {
         self.header(ui, desk, lower, Group::Layers, open, c);
         if open {
             let body = Rect::from_min_max(pos2(lower.left(), y + HEADER), lower.max);
-            self.layers.show(ui, desk, body, c);
+            self.lower_pane(ui, desk, body, c);
         }
     }
 
@@ -541,49 +535,12 @@ impl Dock {
                 self.toggle(group, open);
             }
         }
-        let tabs: &[(&str, bool)] = match group {
-            Group::Color => &[
-                ("颜色", !self.layout.swatches),
-                ("色板", self.layout.swatches),
-            ],
-            Group::Properties => &[("信息", self.layout.info), ("属性", !self.layout.info)],
-            Group::Layers => &[("图层", true)],
-        };
-        for &(name, active) in tabs {
-            let tab = cell(x, y, 44.0, HEADER);
-            let hit = ui.interact(tab, ui.make_persistent_id(name), Sense::click());
-            if active && open {
-                ui.painter().rect_filled(tab, 0.0, c.edge);
-                ui.painter()
-                    .rect_filled(cell(x + 1.0, y + 1.0, 42.0, HEADER - 1.0), 0.0, c.sheet);
-                ui.painter()
-                    .rect_filled(cell(x + 1.0, y, 42.0, 2.0), 0.0, c.accent);
-            } else if hit.hovered() {
-                ui.painter().rect_filled(tab, 0.0, c.hover);
-            }
-            center(ui, tab, name, 12.0, if active { c.text } else { c.sub });
-            if hit.double_clicked() {
-                self.toggle(group, open);
-            } else if hit.clicked() {
-                self.focus = group;
-                match group {
-                    Group::Color => {
-                        self.layout.hidden[0] = false;
-                        self.layout.swatches = name == "色板";
-                    }
-                    Group::Properties => {
-                        self.layout.hidden[1] = false;
-                        self.layout.info = name == "信息";
-                    }
-                    Group::Layers => {}
-                }
-            }
-            x += 44.0;
-        }
+        let reserve=if group==Group::Layers{51.}else{27.};
+        x=self.tab_header(ui,cell(x,y,(r.right()-x-reserve).max(1.),HEADER),group,open,c);
         let free = cell(
             x,
             y,
-            r.right() - x - if group == Group::Layers { 51.0 } else { 27.0 },
+            (r.right() - x - reserve).max(0.),
             HEADER,
         );
         let grip = ui
@@ -619,9 +576,26 @@ impl Dock {
         );
         popup(ui, "menu", &resp, |ui| {
             if group == Group::Layers {
-                self.layers.menu(ui, desk);
+                match self.layout.tabs.current(group){
+                    Tab::Paths=>{for (name,id) in [("路径工作区…",413),("路径设置…",295),("从选区建立工作路径…",415),("从路径建立选区…",416)]{
+                        if command(ui,name,true){self.pending=Some(Jump::Command(id));}
+                    }}
+                    Tab::Channels=>{for (name,id) in [("通道与直方图…",354),("新建通道…",355),("应用图像…",357),("计算…",358)]{
+                        if command(ui,name,true){self.pending=Some(Jump::Command(id));}
+                    }}
+                    _=>self.layers.menu(ui, desk),
+                }
                 ui.separator();
             } else {
+                if group==Group::Color{
+                    let commands:&[(&str,u16)]=match self.layout.tabs.current(group){
+                        Tab::Gradients=>&[("渐变编辑器…",105),("新建渐变填充图层…",104)],
+                        Tab::Patterns=>&[("图案预设…",103),("定义图案…",102),("新建图案填充图层…",101)],
+                        _=>&[],
+                    };
+                    for &(name,id) in commands{if command(ui,name,true){self.pending=Some(Jump::Command(id));}}
+                }
+                if group==Group::Properties&&command(ui,"新建调整图层…",true){self.pending=Some(Jump::Command(112));}
                 if group == Group::Color && command(ui, "精确调色    F6", true) {
                     self.toggle_color_editor();
                 }

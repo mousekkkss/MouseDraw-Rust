@@ -155,11 +155,14 @@ fn directory_bytes(
     Ok(out)
 }
 
-fn check_header(doc: &Document, bytes: &[u8], size: u64, ctx: &Context) -> Result<()> {
+fn check_header(parts:&[(&[u8],Vec<usize>)], bytes: &[u8], size: u64, ctx: &Context) -> Result<()> {
     let mut dir = directory::open(&mut Cursor::new(bytes), size, false, &mut Budget(256 << 20))?;
     manifest::inspect(&mut dir)?;
-    for (i, kind) in assets::uses(&dir)?.into_iter().enumerate() {
-        let content = doc.assets.get(&assets::key(i)).ok_or(MISSING)?;
+    let kinds=assets::uses(&dir)?;
+    assets::check_work(&kinds,256<<20)?;
+    if kinds.len()!=parts.len(){return Err(MISSING.into());}
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let content = parts[i].0;
         assets::nested(kind, content, 256 << 20, ctx)?;
         if let assets::Kind::Margin(w, h) = kind {
             let mut pos = 0;
@@ -188,7 +191,7 @@ pub fn write(path: &Path, doc: &Document, cover: &[u8], ctx: &Context) -> Result
     if path.try_exists().map_err(io)? {
         return Err("兼容导出只写入新文件，请选择尚不存在的文件名".into());
     }
-    let mut plan = export::plan(doc)?;
+    let mut plan = export::plan(doc,ctx)?;
     let cover = cover::make(doc, cover, ctx)?;
     let mut store = Store::new(path)?;
     let mut high = Vec::new();
@@ -220,8 +223,7 @@ pub fn write(path: &Path, doc: &Document, cover: &[u8], ctx: &Context) -> Result
     }
     high.extend(low);
     let mut assets = Vec::with_capacity(plan.parts.len());
-    for (i, sizes) in plan.parts.iter().enumerate() {
-        let bytes = doc.assets.get(&assets::key(i)).ok_or(MISSING)?;
+    for (bytes, sizes) in &plan.parts {
         let mut pos = 0;
         let mut parts = Vec::with_capacity(sizes.len());
         for &size in sizes {
@@ -236,6 +238,6 @@ pub fn write(path: &Path, doc: &Document, cover: &[u8], ctx: &Context) -> Result
         plan.root["assets"] = Value::Array(assets);
     }
     let header = directory_bytes(doc, &plan.root, &high, &store.unique, &cover)?;
-    check_header(doc, &header, header.len() as u64 + store.size, ctx)?;
+    check_header(&plan.parts, &header, header.len() as u64 + store.size, ctx)?;
     store.commit(path, &header, ctx)
 }

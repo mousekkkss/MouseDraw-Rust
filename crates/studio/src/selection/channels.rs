@@ -295,8 +295,7 @@ impl Desk{
         Ok(())
     }
     pub(super) fn channels_window(&mut self,ctx:&Context){
-        let panel=&mut self.selections.channels;
-        if !panel.open{return;}
+        if !self.selections.channels.open{return;}
         let screen=ctx.screen_rect();
         let mut open=true;
         let mut action=None;
@@ -306,14 +305,29 @@ impl Desk{
             .open(&mut open).default_pos(pos2(screen.right()-width-30.,108.))
             .default_width(width).min_width(210.).max_width((screen.width()-24.).max(212.))
             .resizable(true).show(ctx,|ui|{
+            action=self.channel_list(ui,(screen.height()-391.).clamp(108.,365.),side,true);
+        });
+        self.selections.channels.open=open;
+        if let Some(a)=action&&let Err(e)=self.channel_action(a){self.message=e;}
+    }
+    pub(crate) fn docked_channels(&mut self,ui:&mut Ui,r:Rect){
+        let mut sheet=crate::dock::chrome::section(ui,"channels-docked",r.shrink2(vec2(5.,4.)));
+        if self.selections.channels.refresh(self.editor.doc()){self.selections.overlay.invalidate();}
+        let action=egui::ScrollArea::vertical().id_salt("channel-tools").auto_shrink([false,false]).show(&mut sheet,|ui|{
+            self.channel_list(ui,(r.height()-58.).max(72.),27.,false)
+        }).inner;
+        if let Some(a)=action&&let Err(e)=self.channel_action(a){self.message=e;}
+    }
+    fn channel_list(&mut self,ui:&mut Ui,height:f32,side:f32,graph:bool)->Option<Action>{
+        let mut action=None;
+        let panel=&mut self.selections.channels;
             ui.spacing_mut().item_spacing=vec2(3.,3.);
-            panel.chart(ui);
-            ui.separator();
+            if graph{panel.chart(ui);ui.separator();}
             if !panel.error.is_empty(){ui.colored_label(widgets::color(ui).accent,&panel.error);}
-            let m=ctx.input(|i|i.modifiers);
+            let m=ui.input(|i|i.modifiers);
             let mode=pointer::operation(Mode::Replace,0,true,m.shift,m.alt);
             let c=widgets::color(ui);
-            egui::ScrollArea::vertical().id_salt("channels-list").max_height((screen.height()-391.).clamp(108.,365.))
+            egui::ScrollArea::vertical().id_salt("channels-list").max_height(height)
                 .show(ui,|ui|{
                 for (i,(bits,name,tint)) in [
                     (7,"RGB",c.sub),(1,"红",C::from_rgb(211,97,99)),
@@ -380,14 +394,13 @@ impl Desk{
                     if widgets::icon(ui,symbol,hint,false,side).clicked(){action=Some(Action::Command(id));}
                 }
                 ui.menu_button("更多",|ui|{
+                    if !graph&&ui.button("通道与直方图…").clicked(){action=Some(Action::Command(354));ui.close_menu();}
                     for (label,id) in [("新建专色通道…",356),("分离为附加通道",359),("合并通道…",360),("应用图像…",357)]{
                         if ui.button(label).clicked(){action=Some(Action::Command(id));ui.close_menu();}
                     }
                     if ui.checkbox(&mut panel.colored,"原色显示单通道").changed(){self.selections.overlay.invalidate();}
                 });
             });
-        });
-        panel.open=open;
-        if let Some(a)=action&&let Err(e)=self.channel_action(a){self.message=e;}
+        action
     }
 }

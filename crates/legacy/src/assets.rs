@@ -3,7 +3,11 @@
 
 use crate::{directory::Directory, *};
 use mousedraw_canvas::Depth;
+use mousedraw_fill::{Work, archive};
 use std::{collections::HashMap, io::Cursor};
+#[path="project_assets.rs"]
+mod project;
+pub(crate) use project::project;
 
 pub const PARTS: &str = "mds1.parts";
 pub fn key(index: usize) -> String {
@@ -14,6 +18,7 @@ pub fn key(index: usize) -> String {
 pub enum Kind {
     Blob,
     Object,
+    Pattern(archive::Size),
     Crop(usize, usize),
     Margin(usize, usize),
 }
@@ -39,7 +44,8 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
             return Err(RANGE.into());
         }
         if let Some(other) = previous {
-            if *other != kind {
+            if *other != kind && !matches!((*other,kind),
+                (Kind::Pattern(a),Kind::Pattern(b)) if a.bytes()==b.bytes()){
                 return Err("同一附件被用作不同类型的数据".into());
             }
         } else {
@@ -68,8 +74,16 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
                 mark(attachment, kind, ASSET_LIMIT)?;
             }
         }
-        if let Some(v) = layer.pointer("/gradient/fill/tile/attachment") {
-            mark(v, Kind::Blob, (64 << 20) + 65536)?;
+        if let Some(tile)=layer.pointer("/gradient/fill/tile")
+            && let Some(index)=nonnull(tile,"attachment"){
+            if tile["version"]!=1||nonnull(tile,"data").is_some(){return Err(INVALID.into());}
+            let size=archive::Size{
+                width:u32::try_from(count(&tile["width"])?).map_err(|_|INVALID)?,
+                height:u32::try_from(count(&tile["height"])?).map_err(|_|INVALID)?,
+                depth:if tile["depth"].is_null(){8}else if tile["depth"]==16{16}else{return Err(INVALID.into());},
+            };
+            size.check()?;
+            mark(index, Kind::Pattern(size), size.limit())?;
         }
     }
     for path in [
@@ -165,6 +179,15 @@ pub fn uses(dir: &Directory) -> Result<Vec<Kind>> {
         .collect()
 }
 
+/// Limit aggregate decompression work independently of the peak row buffer.
+pub(crate) fn check_work(kinds:&[Kind],budget:usize)->Result<()>{
+    let mut remaining=(budget as u64).saturating_mul(16).min(4u64<<30);
+    for kind in kinds{
+        if let Kind::Pattern(shape)=kind{remaining=remaining.checked_sub(shape.bytes()as u64).ok_or(BUDGET)?;}
+    }
+    Ok(())
+}
+
 /// Verify the first embedded directory and the exact child payload hashes.
 /// Do not recursively expand layers or follow any child links.
 pub fn nested(
@@ -173,6 +196,13 @@ pub fn nested(
     budget: usize,
     ctx: &mousedraw_workset::Context,
 ) -> Result<()> {
+    if let Kind::Pattern(size)=kind{
+        if budget<256*1024+size.width as usize*(size.depth as usize/2){return Err(BUDGET.into());}
+        if size.verify(bytes,&mut Work::new(ctx,budget)).is_err(){
+            ctx.checkpoint()?;return Err(PAYLOAD.into());
+        }
+        return Ok(());
+    }
     if !matches!(kind, Kind::Object | Kind::Crop(..)) {
         return Ok(());
     }

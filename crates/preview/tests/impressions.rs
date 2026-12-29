@@ -376,6 +376,56 @@ fn twenty_nine_ink_modes_match_the_authoritative_deposit() {
 
 #[test]
 #[ignore = "requires a GPU or the CI Vulkan software adapter"]
+fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
+    use egui::Color32;
+    use mousedraw_ink::PreviewSampler;
+    let mut gpu = pollster::block_on(TestGpu::new());
+    let mut doc = stack([0, 255, 0, 255], [0, 255, 0, 255]);
+    for y in 0..N {
+        doc.active_mut().pixels.row_mut(0, y, N)[..32].fill(pigment([255, 0, 0, 255]));
+    }
+    let mut spec = spec(Brush {
+        size: 32.,
+        hardness: 0.5,
+        spacing: 1. / 32.,
+        pressure_size: false,
+        ..Brush::studio_default(Tool::Smudge)
+    });
+    spec.tool = Tool::Smudge;
+    let mut line = PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, spec.seed, [N, N]);
+    let mut truth = Editor::new(doc.clone());
+    assert!(truth.begin(spec.clone()));
+    let mut contacts = Vec::new();
+    for p in [
+        InkPoint::new(31.5, 32.5, 1., 1000),
+        InkPoint::new(34.5, 32.5, 1., 9000),
+    ] {
+        truth.push(p);
+        line.push_into(p, &mut contacts);
+    }
+    let up = InkPoint::new(35.75, 31.25, 1., 13000);
+    truth.end_at(up);
+    line.finish_at_into(up, &mut contacts);
+    assert_eq!(contacts.iter().filter(|d| d.pickup.is_some()).count(), 2);
+    let bytes = gpu.draw(|p| {
+        p.rect_filled(Rect::from_min_max(VIEW[0], VIEW[2]), 0., Color32::GREEN);
+        p.rect_filled(Rect::from_min_max(Pos2::ZERO, pos2(32., 64.)), 0., Color32::RED);
+        mousedraw_preview::paint_liquid(p, &spec, &doc, VIEW, &contacts[..1], &contacts[1..], &[]);
+    });
+    for y in 9..55 {
+        for x in 10..56 {
+            let drawn = bytes[(y * N + x) as usize];
+            let expected = mousedraw_canvas::rgba8(truth.doc().active_layer().pixels.pixel(x, y));
+            for k in 0..4 {
+                assert!(drawn[k].abs_diff(expected[k]) <= 2,
+                    "at {x},{y} preview {drawn:?} vs words {expected:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
     use egui::Color32;
     use mousedraw_ink::Dab;

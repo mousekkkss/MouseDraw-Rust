@@ -3,7 +3,7 @@
 //! publication, so cancelling a job can never publish a dangling address.
 use crate::{
     AssetState, Axis, Cache, Context, Document, PlaneState, Result, Stats, Version, block::*,
-    directory::*, io, store::space, thumbnail, tick,
+    directory::*, fields, io, store::space, thumbnail, tick,
 };
 use mousedraw_canvas::{Selection, Tiles};
 use std::{
@@ -88,6 +88,70 @@ impl<W: Write> Writer<'_, W> {
     fn pulse(&mut self) -> Result<()> {
         self.visited += 1;
         tick(self.ctx, self.visited)
+    }
+
+    fn previous_field(&self,owner:&fields::Id,value:&Arc<str>)->Option<Arc<fields::State>>{
+        let state=self.prior?.fields.get(owner)?;
+        std::ptr::eq(state.token.as_ptr(),Arc::as_ptr(value)).then(||state.clone())
+    }
+
+    // Count a lower bound. A fresh file may still exceed the cap after JSON
+    // escaping, in which case the bounded writer below triggers a retry.
+    fn inline_minimum(&self,m:&Manifest)->usize{
+        let mut bytes=0usize;
+        for (layer,map) in std::iter::once((None,&m.metadata))
+            .chain(m.layers.iter().map(|l|(Some(l.id),&l.metadata))){
+            for (key,value) in map{
+                let mut size=value.len()+2;
+                if value.len()>=fields::THRESHOLD&&self.prior.is_some_and(|c|!c.fields.is_empty())
+                    &&let Some(old)=self.previous_field(&(layer,key.clone()),value){
+                    size=old.quoted_len;
+                }
+                bytes+=size+key.len()+3;
+            }
+        }
+        bytes
+    }
+
+    fn spill(&mut self,layer:Option<u64>,values:&mut Metadata,refs:&mut Vec<fields::Field>)->Result<()>{
+        for (key,value) in std::mem::take(values){
+            if value.len()<fields::THRESHOLD{values.insert(key,value);continue;}
+            self.ctx.checkpoint()?;
+            if refs.len()>=fields::MAX_REFS{return Err(fields::DIRECTORY_FULL.into());}
+            let id=(layer,key.clone());
+            let state=if let Some(old)=self.previous_field(&id,&value){
+                self.stats.shared_fields+=1;
+                self.stats.reused_blocks+=old.data.parts.len()as u64;
+                old
+            }else{
+                let mut parts=Vec::with_capacity(value.len().div_ceil(PART));
+                for bytes in value.as_bytes().chunks(PART){
+                    self.ctx.checkpoint()?;
+                    parts.push(self.put(BLOB,bytes)?);
+                }
+                Arc::new(fields::State{
+                    token:Arc::downgrade(&value),
+                    data:Asset{parts},
+                    quoted_len:fields::quoted(&value),
+                })
+            };
+            refs.push(fields::Field{layer,key,data:state.data.clone()});
+            self.cache.fields.insert(id,state);
+        }
+        Ok(())
+    }
+
+    fn directory(&mut self,mut body:Manifest)->Result<Vec<u8>>{
+        body.check(self.next)?;
+        if self.inline_minimum(&body)<=MAX_ROOT&&let Some(bytes)=fields::encode(&body)?{
+            return Ok(bytes);
+        }
+        self.spill(None,&mut body.metadata,&mut body.fields)?;
+        for layer in &mut body.layers{
+            self.spill(Some(layer.id),&mut layer.metadata,&mut body.fields)?;
+        }
+        body.check(self.next)?;
+        fields::encode(&body)?.ok_or_else(||fields::DIRECTORY_FULL.into())
     }
 
     fn put(&mut self, kind: u8, bytes: &[u8]) -> Result<Block> {
@@ -284,6 +348,7 @@ pub(crate) fn stage(
 ) -> Result<Staged> {
     ctx.checkpoint()?;
     doc.validate()?;
+    fields::preflight(doc)?;
     let Capture {
         version,
         previous,
@@ -352,12 +417,9 @@ pub(crate) fn stage(
         planes,
         assets,
         metadata: doc.metadata.clone(),
+        fields: Vec::new(),
     };
-    manifest.check(w.next)?;
-    let bytes = serde_json::to_vec(&manifest).map_err(|_| "无法编码工程目录")?;
-    if bytes.len() > MAX_ROOT {
-        return Err("工程目录超过 16 MiB，请减少扩展描述或附件数量".into());
-    }
+    let bytes = w.directory(manifest)?;
     let root = w.put(ROOT, &bytes)?;
     let head = Head {
         root,
@@ -530,7 +592,7 @@ impl Repack {
         if let Some(s) = &mut body.selection {
             writer.move_plane(source, &mut s.plane, grid, ALPHA, &mut self.mapped)?;
         }
-        for asset in body.assets.values_mut() {
+        for asset in body.assets.values_mut().chain(body.fields.iter_mut().map(|v|&mut v.data)) {
             for block in &mut asset.parts {
                 *block = writer.relocate(source, *block, &mut self.mapped)?;
             }
@@ -540,10 +602,7 @@ impl Repack {
         }
         body.previous = self.head.map(|h| h.root);
         body.check(writer.next)?;
-        let bytes = serde_json::to_vec(&body).map_err(|_| "无法整理工程目录")?;
-        if bytes.len() > MAX_ROOT {
-            return Err("整理后的目录超过格式上限".into());
-        }
+        let bytes = fields::encode(&body)?.ok_or(fields::DIRECTORY_FULL)?;
         let root = writer.put(ROOT, &bytes)?;
         let head = Head {
             root,
@@ -608,6 +667,13 @@ impl Repack {
                     parts: Asset { parts },
                 }),
             );
+        }
+        for (id,old) in &source.fields{
+            let mut parts=Vec::with_capacity(old.data.parts.len());
+            for block in &old.data.parts{parts.push(translate(block)?);}
+            self.cache.fields.insert(id.clone(),Arc::new(fields::State{
+                token:old.token.clone(),data:Asset{parts},quoted_len:old.quoted_len,
+            }));
         }
         if let Some((token, p)) = &source.selection {
             self.cache.selection = Some((token.clone(), plane(*p)?));

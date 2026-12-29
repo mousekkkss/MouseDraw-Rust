@@ -69,6 +69,11 @@ impl Panel{
             analysis:None,study:None,full_histogram:false,source:None,transfer:Transfer::default()};
         p.reset_controls();Ok(Box::new(p))
     }
+    pub(super) fn new_layer(d:&Desk,code:u16)->Result<Box<Self>,String>{
+        let mut panel=Self::new(d,code,false)?;
+        panel.direct=false;
+        Ok(panel)
+    }
     fn reset_controls(&mut self){
         self.channel=if self.model.command==81{1}else{0};
         self.point=0;self.band=0;self.current_stop=0;self.draw=false;self.clip_view=Clip::Off;

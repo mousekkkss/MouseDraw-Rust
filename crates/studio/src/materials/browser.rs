@@ -750,6 +750,27 @@ impl Shelf {
             .min_width(205.)
             .resizable(true)
             .show(ctx, |ui| {
+                self.compact_palette(ui);
+            });
+        if !visible {
+            self.prefs.palette = false;
+            self.dirty = true;
+        }
+    }
+
+    pub(crate) fn docked(&mut self,ui:&mut Ui,r:Rect){
+        let mut shelf=section(ui,"library-tab",r.shrink2(vec2(6.,4.)));
+        shelf.spacing_mut().item_spacing=vec2(2.,3.);
+        if self.open||self.dragging.live(){
+            if self.open&&shelf.button("返回停靠面板").clicked(){self.open=false;}
+            if self.dragging.live(){shelf.label("拖到画布放置素材");}
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt("library-actions").auto_shrink([false,false]).show(&mut shelf,|ui|{
+            self.compact_palette(ui);
+        });
+    }
+    fn compact_palette(&mut self,ui:&mut Ui){
                 ui.horizontal(|ui| {
                     let width = (ui.available_width() - 104.).max(90.);
                     self.search(ui, width);
@@ -760,9 +781,10 @@ impl Shelf {
                         self.target(Action::Browse(Next::Image));
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let side=((ui.available_width()+2.)/CATEGORIES.len()as f32-2.).clamp(21.,30.);
                     for (scope, title, icon_id) in CATEGORIES {
-                        if icon(ui, icon_id, title, self.query.scope == scope, 30.).clicked() {
+                        if icon(ui, icon_id, title, self.query.scope == scope, side).clicked() {
                             self.scope(scope);
                         }
                     }
@@ -781,10 +803,5 @@ impl Shelf {
                     });
                 }
                 self.grid(ui, true);
-            });
-        if !visible {
-            self.prefs.palette = false;
-            self.dirty = true;
-        }
     }
 }

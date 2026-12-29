@@ -11,6 +11,7 @@
 
 mod block;
 mod directory;
+mod fields;
 mod read;
 mod store;
 mod thumbnail;
@@ -67,6 +68,8 @@ pub struct Stats {
     pub encoded_tiles: u64,
     pub shared_planes: u64,
     pub shared_assets: u64,
+    /// Out-of-line metadata values reused by unchanged COW identity.
+    pub shared_fields: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +171,7 @@ struct Cache {
     ledger: Ledger,
     planes: BTreeMap<Axis, Arc<PlaneState>>,
     assets: BTreeMap<String, Arc<AssetState>>,
+    fields: BTreeMap<fields::Id, Arc<fields::State>>,
     selection: Option<(mousedraw_canvas::SelectionToken, Plane)>,
 }
 
