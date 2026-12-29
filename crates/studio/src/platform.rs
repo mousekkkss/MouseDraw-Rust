@@ -89,9 +89,11 @@ pub enum Request {
     /// Only emitted once the close policy is satisfied.
     Exit,
 }
-impl std::fmt::Debug for Request{
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
-        f.debug_tuple("Request").field(&std::mem::discriminant(self)).finish()
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Request")
+            .field(&std::mem::discriminant(self))
+            .finish()
     }
 }
 

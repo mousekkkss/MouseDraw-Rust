@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod protocol;
+pub mod client;
 mod names;
 mod disk;
 mod content;

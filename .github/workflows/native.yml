@@ -47,9 +47,9 @@ jobs:
       - name: Test Win32 input, native shell, project locks and file recovery
         run: |
           if ("${{ inputs.mode }}" -eq "preview") {
-            cargo test --locked --release -p mousedraw-windows -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio
+            cargo test --locked --release -p mousedraw-windows -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
           } else {
-            cargo test --locked -p mousedraw-windows -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio
+            cargo test --locked -p mousedraw-windows -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
           }
       - name: Release-mode executable
         if: inputs.mode == 'preview'

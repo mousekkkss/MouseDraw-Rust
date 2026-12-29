@@ -339,8 +339,8 @@ impl Desk {
                         .add_filter(
                             "工程、图像和笔刷",
                             &[
-                                "mds", "mdraw", "png", "jpg", "jpeg", "webp", "prbr", "przp", "abr",
-                                "mdbrush", "json", "zip", "sut", "sutg", "tool", "psd",
+                                "mds", "mdraw", "png", "jpg", "jpeg", "webp", "prbr", "przp",
+                                "abr", "mdbrush", "json", "zip", "sut", "sutg", "tool", "psd",
                             ],
                         )
                         .add_filter("所有文件", &["*"])

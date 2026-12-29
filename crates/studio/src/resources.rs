@@ -223,7 +223,9 @@ impl Desk {
     }
     pub fn step_history(&mut self, redo: bool) {
         self.finish_ink();
-        if self.shared_history(redo){return;}
+        if self.shared_history(redo) {
+            return;
+        }
         if let Some(pending) = &self.resources.cold.reading {
             if pending.redo == redo {
                 self.resources.cold.repetitions = (self.resources.cold.repetitions + 1).min(64);

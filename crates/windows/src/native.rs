@@ -15,6 +15,7 @@ use windows_sys::Win32::{
     },
     UI::{
         Input::{
+            GetCurrentInputMessageSource, IMDT_PEN, IMDT_TOUCH, INPUT_MESSAGE_SOURCE,
             KeyboardAndMouse::{GMMP_USE_DISPLAY_POINTS, GetMouseMovePointsEx, MOUSEMOVEPOINT},
             Pointer::*,
             Touch::UnregisterTouchWindow,
@@ -220,6 +221,19 @@ fn promoted(extra: usize) -> bool {
     extra & 0xffff_ff00 == 0xff51_5700
 }
 
+fn promoted_mouse() -> bool {
+    // SAFETY: query the source of the current message on its dispatch
+    // thread. The output is a Win32 record containing two integer enums.
+    unsafe {
+        if promoted(GetMessageExtraInfo() as usize) {
+            return true;
+        }
+        let mut source: INPUT_MESSAGE_SOURCE = mem::zeroed();
+        GetCurrentInputMessageSource(&mut source) != 0
+            && matches!(source.deviceType, IMDT_PEN | IMDT_TOUCH)
+    }
+}
+
 fn push(pending: &mut Vec<Event>, contacts: &mut HashMap<u64, Pointer>, mut p: Pointer) {
     if let Some(prev) = contacts.get(&p.id) {
         p.time_us = p.time_us.max(prev.time_us.saturating_add(1));
@@ -245,6 +259,7 @@ impl Input {
     fn interrupt(&mut self, id: Option<u64>) {
         if !self.contacts.is_empty() && id.is_none_or(|id| self.contacts.contains_key(&id)) {
             self.contacts.clear();
+            self.pen.reset_history();
             self.mouse = None;
             self.mouse_owner = 0;
             self.pending.push(Event::Interrupted);
@@ -277,8 +292,7 @@ impl Input {
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
             | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK
             | WM_MBUTTONDBLCLK => {
-                // SAFETY: reads metadata from this thread's current message.
-                if promoted(unsafe { GetMessageExtraInfo() } as usize) {
+                if promoted_mouse() {
                     return true;
                 }
                 self.mouse(hwnd, msg, w, l);
@@ -316,14 +330,12 @@ impl Input {
             clock: Clock::capture(&mut self.anchor),
             msg,
         };
-        let count = if msg == WM_POINTERUPDATE {
+        let count = if matches!(msg, WM_POINTERUPDATE | WM_POINTERUP)
+            && self.contacts.contains_key(&u64::from(id))
+        {
             current.historyCount.max(1)
         } else {
             1
-        };
-        let mut add = |info: &POINTER_INFO, axes| {
-            self.pen
-                .record(batch, info, axes, &mut self.pending, &mut self.contacts);
         };
         if current.pointerType == PT_PEN {
             let rows = history_or_current(
@@ -335,12 +347,7 @@ impl Input {
                 // SAFETY: a valid, writable single output packet.
                 |row| unsafe { GetPointerPenInfo(id, row) != 0 },
             );
-            if rows.is_empty() {
-                add(&current, Axes::basic(Source::Pen));
-            }
-            for pen in rows.iter().rev() {
-                add(&pen.pointerInfo, Axes::pen(pen));
-            }
+            self.pen.history(batch, &current, rows, &mut self.pending, &mut self.contacts);
         } else {
             let rows = history_or_current(
                 &mut self.fingers,
@@ -350,12 +357,7 @@ impl Input {
                 // SAFETY: a valid, writable single output packet.
                 |row| unsafe { GetPointerTouchInfo(id, row) != 0 },
             );
-            if rows.is_empty() {
-                add(&current, Axes::basic(Source::Finger));
-            }
-            for touch in rows.iter().rev() {
-                add(&touch.pointerInfo, Axes::touch(touch));
-            }
+            self.pen.history(batch, &current, rows, &mut self.pending, &mut self.contacts);
         }
         true
     }
@@ -528,9 +530,17 @@ fn prepare<T: Packet>(rows: &mut Vec<T>, count: u32) -> bool {
 
 trait Packet {
     fn empty() -> Self;
+    fn info(&self) -> &POINTER_INFO;
+    fn axes(&self) -> Axes;
 }
 
 impl Packet for POINTER_PEN_INFO {
+    fn info(&self) -> &POINTER_INFO {
+        &self.pointerInfo
+    }
+    fn axes(&self) -> Axes {
+        Axes::pen(self)
+    }
     fn empty() -> Self {
         // SAFETY: only scalar fields and nullable handles.
         unsafe { mem::zeroed() }
@@ -538,6 +548,12 @@ impl Packet for POINTER_PEN_INFO {
 }
 
 impl Packet for POINTER_TOUCH_INFO {
+    fn info(&self) -> &POINTER_INFO {
+        &self.pointerInfo
+    }
+    fn axes(&self) -> Axes {
+        Axes::touch(self)
+    }
     fn empty() -> Self {
         // SAFETY: only scalar fields and nullable handles.
         unsafe { mem::zeroed() }

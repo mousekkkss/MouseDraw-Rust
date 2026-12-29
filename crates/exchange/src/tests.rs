@@ -176,3 +176,123 @@ fn reject_symlinks_hardlinks_and_directory_moves_containing_disallowed_files() {
     assert!(request(&mut host,1,Action::Trash {path:item.path,version:item.version}).is_err());
     assert!(dir.path().join("mixed/unrecognized.txt").is_file());
 }
+
+use crate::client::Client;
+
+fn flight(host:&mut Share,client:&mut Client)->(Request,Response) {
+    static NEXT:AtomicU64=AtomicU64::new(10000);
+    let ctx=Context::standalone();
+    let id=NEXT.fetch_add(1,Ordering::Relaxed);
+    let req=client.next(id,&ctx).unwrap().unwrap();
+    assert_eq!(client.waiting(),Some(req.id));
+    assert_eq!(client.next(id+1,&ctx).unwrap().unwrap(),req);
+    let encoded=req.encode().unwrap();
+    let reply=host.handle(8,&encoded,&ctx).unwrap();
+    (req,Response::decode(&reply).unwrap())
+}
+fn advance(host:&mut Share,client:&mut Client)->Action {
+    let (req,reply)=flight(host,client);
+    let ctx=Context::standalone();
+    client.accept(reply.clone(),&ctx).unwrap();
+    client.accept(reply,&ctx).unwrap();
+    req.action
+}
+
+#[test]
+fn upload_download_queue_resumes_after_restart_and_reconciles_lost_commit_ack() {
+    let shared=tempdir().unwrap();
+    let local=tempdir().unwrap();
+    let mut host=Share::authorize(shared.path()).unwrap();
+    let downloads=local.path().join("inbox");
+    let mut client=Client::new(downloads.clone());
+    let paths=vec![local.path().join("large.png"),local.path().join("small.png")];
+    let large=png(true);
+    let small=png(false);
+    fs::write(&paths[0],&large).unwrap();
+    fs::write(&paths[1],&small).unwrap();
+    request(&mut host,1,Action::Folder {folder:String::new(),name:"art".into()}).unwrap();
+    client.start_upload(paths.clone(),"art".into()).unwrap();
+    advance(&mut host,&mut client);
+    advance(&mut host,&mut client);
+    assert_eq!(client.progress().offset,CHUNK as u64);
+    client.cancel();
+    assert!(!client.busy());
+    client.start_upload(paths,"art".into()).unwrap();
+    advance(&mut host,&mut client);
+    assert_eq!(client.progress().offset,CHUNK as u64);
+    advance(&mut host,&mut client);
+    let (commit,response)=flight(&mut host,&mut client);
+    assert!(matches!(commit.action,Action::Commit{..}));
+    assert!(response.result.is_ok());
+    drop(host);
+    let mut host=Share::authorize(shared.path()).unwrap();
+    client.reconnect();
+    assert!(matches!(advance(&mut host,&mut client),Action::List {..}));
+    assert!(matches!(advance(&mut host,&mut client),Action::Check {..}));
+    assert_eq!(client.progress().completed,1);
+    for _ in 0..3 {advance(&mut host,&mut client);}
+    assert!(!client.busy());
+    let entries=client.take_uploaded();
+    assert_eq!(entries,list(&mut host,"art"));
+    client.start_download(entries.clone()).unwrap();
+    advance(&mut host,&mut client);
+    assert_eq!(client.progress().offset,CHUNK as u64);
+    assert!(!downloads.join("large.png").exists());
+    drop(client);
+    let mut client=Client::new(downloads.clone());
+    client.start_download(entries.clone()).unwrap();
+    let action=advance(&mut host,&mut client);
+    assert!(matches!(action,Action::Read{offset,..} if offset==CHUNK as u64));
+    for _ in 0..3 {advance(&mut host,&mut client);}
+    assert_eq!(client.progress().completed,2);
+    assert!(!client.busy());
+    assert_eq!(client.take_completed(),vec![downloads.join("large.png"),downloads.join("small.png")]);
+    client.start_download(entries).unwrap();
+    assert!(client.next(1,&Context::standalone()).is_err());
+    assert_eq!(fs::read(downloads.join("large.png")).unwrap(),large);
+    assert_eq!(fs::read(downloads.join("small.png")).unwrap(),small);
+}
+
+#[test]
+fn client_rejects_path_injection_modified_source_and_corrupt_data_before_publish() {
+    let shared=tempdir().unwrap();
+    let local=tempdir().unwrap();
+    let mut host=Share::authorize(shared.path()).unwrap();
+    let ctx=Context::standalone();
+    let mut client=Client::new(local.path().join("inbox"));
+    let src=local.path().join("source.png");
+    let bytes=png(false);
+    fs::write(&src,&bytes).unwrap();
+    client.start_upload(vec![src.clone()],String::new()).unwrap();
+    advance(&mut host,&mut client);
+    fs::write(&src,b"changed content").unwrap();
+    assert!(client.next(2,&ctx).is_err());
+    assert!(!client.busy());
+    assert!(list(&mut host,"").is_empty());
+    fs::write(shared.path().join("ok.png"),&bytes).unwrap();
+    let entry=list(&mut host,"").remove(0);
+    let mut forged=entry.clone();
+    forged.name="../leak.png".into();
+    assert!(client.start_download(vec![forged]).is_err());
+    for bad_chunk in [true,false] {
+        client.start_download(vec![entry.clone()]).unwrap();
+        if !bad_chunk {advance(&mut host,&mut client);}
+        let (_,mut response)=flight(&mut host,&mut client);
+        match response.result.as_mut().unwrap() {
+            Reply::Chunk {data,..} if bad_chunk=>data[0]^=1,
+            Reply::Checked(digest) if !bad_chunk=>digest[0]^=1,
+            _=>panic!(),
+        }
+        assert!(client.accept(response,&ctx).is_err());
+        assert!(!client.busy());
+        assert!(client.take_completed().is_empty());
+        assert!(!local.path().join("inbox/ok.png").exists());
+    }
+    client.start_download(vec![entry]).unwrap();
+    advance(&mut host,&mut client);
+    let target=local.path().join("inbox/ok.png");
+    fs::write(&target,b"someone else").unwrap();
+    let (_,reply)=flight(&mut host,&mut client);
+    assert!(client.accept(reply,&ctx).is_err());
+    assert_eq!(fs::read(target).unwrap(),b"someone else");
+}

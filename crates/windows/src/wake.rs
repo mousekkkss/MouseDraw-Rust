@@ -16,12 +16,14 @@ impl Wake {
     /// responsible for posting a winit event. Once a frame is requested,
     /// later packets join that frame even if dispatch has already happened.
     pub fn notify(&self) -> bool {
-        self.state.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-            Some(match state {
-                0 => POSTED | DIRTY,
-                other => other | DIRTY,
+        self.state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                Some(match state {
+                    0 => POSTED | DIRTY,
+                    other => other | DIRTY,
+                })
             })
-        }) == Ok(0)
+            == Ok(0)
     }
 
     /// Input or WM_PAINT can beat a queued notification. A stale event must

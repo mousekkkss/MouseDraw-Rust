@@ -8,6 +8,9 @@ pub(super) struct PenState {
     /// The handle is used only for equality here, never dereferenced or saved.
     direction: Option<(usize, f32)>,
     last_pen: Option<u64>,
+    // Only the last unmodified device sample for each live contact. The
+    // studio's strictly increasing timestamps cannot identify an overlap.
+    last_sample: HashMap<u64, Sample>,
 }
 
 #[derive(Clone, Copy)]
@@ -17,12 +20,53 @@ pub(super) struct Batch {
     pub msg: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Axes {
     source: Source,
     pressure: Option<u32>,
     barrel: bool,
     tx: Option<i32>,
     ty: Option<i32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sample {
+    frame: u32,
+    ticks: u64,
+    ms: u32,
+    raw: [i32; 4],
+    secondary: bool,
+    axes: Axes,
+}
+
+impl Sample {
+    fn new(info: &POINTER_INFO, axes: Axes) -> Self {
+        Self {
+            frame: info.frameId,
+            ticks: info.PerformanceCount,
+            ms: info.dwTime,
+            raw: [
+                info.ptPixelLocationRaw.x,
+                info.ptPixelLocationRaw.y,
+                info.ptHimetricLocationRaw.x,
+                info.ptHimetricLocationRaw.y,
+            ],
+            secondary: info.pointerFlags & POINTER_FLAG_SECONDBUTTON != 0,
+            axes,
+        }
+    }
+
+    fn already_seen(self, row: &impl Packet) -> bool {
+        let info = row.info();
+        let older = if info.PerformanceCount != 0 && self.ticks != 0 {
+            info.PerformanceCount < self.ticks
+        } else {
+            (info.dwTime.wrapping_sub(self.ms) as i32) < 0
+        };
+        // Several legitimate samples can share a millisecond. A change
+        // only in pressure, tilt, or subpixel position still matters.
+        older || self == Self::new(info, row.axes())
+    }
 }
 
 impl Axes {
@@ -77,6 +121,77 @@ fn phase(msg: u32, flags: u32) -> Phase {
 }
 
 impl PenState {
+    pub fn reset_history(&mut self) {
+        self.last_sample.clear();
+    }
+
+    pub fn history<T: Packet>(
+        &mut self,
+        batch: Batch,
+        current: &POINTER_INFO,
+        rows: &[T],
+        pending: &mut Vec<Event>,
+        contacts: &mut HashMap<u64, Pointer>,
+    ) {
+        let id = u64::from(current.pointerId);
+        let Some(first) = rows.first().filter(|row| row.info().pointerId == current.pointerId)
+        else {
+            // Metadata lookup failed. Preserve the real position and phase.
+            let source = if current.pointerType == PT_TOUCH { Source::Finger } else { Source::Pen };
+            let axes = Axes::basic(source);
+            self.record(batch, current, axes, pending, contacts);
+            self.remember(current, axes, contacts);
+            return;
+        };
+        let mut count = 1;
+        if matches!(batch.msg, WM_POINTERUPDATE | WM_POINTERUP)
+            && let Some(last) = self.last_sample.get(&id).copied()
+        {
+            let terminal = batch.msg == WM_POINTERUP
+                || first.info().pointerFlags & (POINTER_FLAG_UP | POINTER_FLAG_CANCELED) != 0;
+            // The head owns the message transition. A lift may have exactly
+            // the same coordinates and timestamp as the previous move.
+            if !terminal && first.info().pointerFlags & POINTER_FLAG_DOWN != 0 {
+                return;
+            }
+            let mut returns_to_previous = false;
+            for row in &rows[1..] {
+                let info = row.info();
+                if info.pointerId != current.pointerId
+                    || info.pointerFlags & POINTER_FLAG_INCONTACT == 0
+                    || info.pointerFlags & (POINTER_FLAG_DOWN | POINTER_FLAG_UP | POINTER_FLAG_CANCELED) != 0
+                {
+                    break;
+                }
+                if last.already_seen(row) {
+                    returns_to_previous = count > 1 && last == Sample::new(info, row.axes());
+                    break;
+                }
+                count += 1;
+            }
+            // A high-rate path may return to the previous point in the same
+            // coarse tick. Keep both ends when real samples were between them.
+            if !terminal && !returns_to_previous && last.already_seen(first) {
+                return;
+            }
+        }
+        let movement = Batch { msg: WM_POINTERUPDATE, ..batch };
+        for row in rows[1..count].iter().rev() {
+            self.record(movement, row.info(), row.axes(), pending, contacts);
+        }
+        self.record(batch, first.info(), first.axes(), pending, contacts);
+        self.remember(first.info(), first.axes(), contacts);
+    }
+
+    fn remember(&mut self, info: &POINTER_INFO, axes: Axes, contacts: &HashMap<u64, Pointer>) {
+        let id = u64::from(info.pointerId);
+        if contacts.contains_key(&id) {
+            self.last_sample.insert(id, Sample::new(info, axes));
+        } else {
+            self.last_sample.remove(&id);
+        }
+    }
+
     pub fn record(
         &mut self,
         batch: Batch,
@@ -108,6 +223,7 @@ impl PenState {
                     if p.source != Source::Finger {
                         return true;
                     }
+                    self.last_sample.remove(&p.id);
                     pending.push(Event::Pointer(Pointer {
                         phase: Phase::Cancel,
                         pressure: 0.0,
@@ -214,6 +330,90 @@ mod tests {
             panic!("missing packet")
         };
         *p
+    }
+
+    fn history(input: &mut Input, msg: u32, rows: &[POINTER_PEN_INFO]) {
+        let batch = Batch {
+            clock: Clock { now_us: 1_000_000, now_ms: 1000 },
+            mapping: Mapping { origin: POINT { x: 0, y: 0 }, x: None, y: None },
+            msg,
+        };
+        input.pen.history(batch, &rows[0].pointerInfo, rows, &mut input.pending, &mut input.contacts);
+    }
+
+    fn pressure(time: u32, value: u32) -> POINTER_PEN_INFO {
+        let mut row = packet(7, time);
+        row.penMask = PEN_MASK_PRESSURE;
+        row.pressure = value;
+        row
+    }
+
+    #[test]
+    fn overlapping_history_keeps_same_tick_pressure_and_lift_in_order() {
+        let mut input = Input::default();
+        let down = pressure(20, 100);
+        let a = pressure(21, 200);
+        let b = pressure(21, 300);
+        let c = pressure(21, 400);
+        let d = pressure(22, 500);
+        history(&mut input, WM_POINTERDOWN, &[down]);
+        history(&mut input, WM_POINTERUPDATE, &[b, a, down]);
+        history(&mut input, WM_POINTERUPDATE, &[b, a, down]);
+        history(&mut input, WM_POINTERUP, &[d, d, c, b, a]);
+        let points = input.pending.iter().map(|e| {
+            let Event::Pointer(p) = e else { panic!("unexpected interruption") };
+            (p.phase, (p.pressure * 1024.) as u32, p.time_us)
+        }).collect::<Vec<_>>();
+        assert_eq!(points, [
+            (Phase::Down, 100, 20_000),
+            (Phase::Move, 200, 21_000),
+            (Phase::Move, 300, 21_001),
+            (Phase::Move, 400, 21_002),
+            (Phase::Move, 500, 22_000),
+            (Phase::Up, 0, 22_001),
+        ]);
+        assert!(input.contacts.is_empty());
+        assert!(input.pen.last_sample.is_empty());
+    }
+
+    #[test]
+    fn stale_history_cannot_resume_after_capture_loss_or_rewind_a_contact() {
+        let mut input = Input::default();
+        let a = pressure(101, 400);
+        let mut b = pressure(101, 450);
+        b.pointerInfo.PerformanceCount = 300;
+        let mut old = pressure(101, 600);
+        old.pointerInfo.PerformanceCount = 250;
+        history(&mut input, WM_POINTERDOWN, &[a]);
+        history(&mut input, WM_POINTERUPDATE, &[b]);
+        history(&mut input, WM_POINTERUPDATE, &[old]);
+        assert_eq!(input.pending.len(), 2);
+        input.interrupt(Some(7));
+        assert!(input.pen.last_sample.is_empty());
+        let mut down = a;
+        down.pointerInfo.pointerFlags |= POINTER_FLAG_DOWN;
+        history(&mut input, WM_POINTERUPDATE, &[b, down]);
+        assert!(matches!(input.pending.last(), Some(Event::Interrupted)));
+        history(&mut input, WM_POINTERDOWN, &[down]);
+        history(&mut input, WM_POINTERUP, &[down]);
+        assert_eq!(last(&input).phase, Phase::Up);
+    }
+
+    #[test]
+    fn incoming_loop_and_distinct_subpixels_survive_coarse_timestamps() {
+        let mut input = Input::default();
+        let a = pressure(30, 400);
+        let mut b = a;
+        b.pointerInfo.ptHimetricLocationRaw.y = 2;
+        history(&mut input, WM_POINTERDOWN, &[a]);
+        history(&mut input, WM_POINTERUPDATE, &[a, b, a]);
+        assert_eq!(input.pending.len(), 3);
+        history(&mut input, WM_POINTERUPDATE, &[a]);
+        assert_eq!(input.pending.len(), 3);
+        let mut c = a;
+        c.pointerInfo.frameId = 1;
+        history(&mut input, WM_POINTERUPDATE, &[c]);
+        assert_eq!(input.pending.len(), 4);
     }
 
     #[test]
