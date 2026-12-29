@@ -68,13 +68,13 @@ impl Mask {
     }
 }
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
-pub enum Op{ Develop(Arc<crate::Develop>), Matting(crate::Matting), Gallery(Arc<crate::Gallery>), Filter(Recipe), Automatic(mousedraw_tone::Automatic), Tone(Arc<mousedraw_tone::Adjustment>) }
+pub enum Op{ Liquify(Arc<crate::liquify::Liquify>), Develop(Arc<crate::Develop>), Matting(crate::Matting), Gallery(Arc<crate::Gallery>), Filter(Recipe), Automatic(mousedraw_tone::Automatic), Tone(Arc<mousedraw_tone::Adjustment>) }
 impl Op{
     pub fn name(&self)->&'static str{
-        match self{Self::Develop(_)=>"Camera Raw 显影",Self::Matting(m)=>m.mode.name(),Self::Gallery(g)=>g.name(),Self::Tone(a)=>a.name(), Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
+        match self{Self::Liquify(_)=>"液化",Self::Develop(_)=>"Camera Raw 显影",Self::Matting(m)=>m.mode.name(),Self::Gallery(g)=>g.name(),Self::Tone(a)=>a.name(), Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
     }
     pub fn validate(&self)->Result<(),String>{
-        match self{Self::Develop(d)=>d.validate(),Self::Matting(m)=>m.validate(),Self::Gallery(g)=>g.validate(),Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(()),Self::Tone(a)=>a.validate()}
+        match self{Self::Liquify(m)=>m.validate(),Self::Develop(d)=>d.validate(),Self::Matting(m)=>m.validate(),Self::Gallery(g)=>g.validate(),Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(()),Self::Tone(a)=>a.validate()}
     }
 }
 #[derive(Clone)]
@@ -163,7 +163,11 @@ fn old_stack(d:&Document,l:&Layer)->Result<Stack,String>{
     let mut steps=vec![];
     for f in list{
         let key=f["id"].as_str().ok_or(INVALID)?;
-        let op=if matches!(key,"blurGallery"|"lensBlur"){
+        let op=if key=="liquify"{
+            let model:crate::liquify::Liquify=serde_json::from_value(f["liquify"].clone()).map_err(|_|INVALID)?;
+            model.validate()?;
+            Op::Liquify(Arc::new(model))
+        }else if matches!(key,"blurGallery"|"lensBlur"){
             let v=&f["gallery"];
             if v["version"]!=1||!v["mode"].is_string(){return Err(UNKNOWN.into())}
             let g:crate::Gallery=serde_json::from_value(v.clone()).map_err(|_|UNKNOWN)?;

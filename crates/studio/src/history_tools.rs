@@ -2,6 +2,7 @@
 //! Only the result of a local history brush is ever part of the document.
 mod catalog;
 mod panel;
+mod compositions;
 #[cfg(test)]mod tests;
 
 use crate::{desk::Desk,edits::Target,widgets};
@@ -47,6 +48,7 @@ enum Dialog{
     Confirm(String,String,Action),
 }
 enum Action{
+    Comp(compositions::Command),
     Choose(bool),Fill(bool),Options,Apply(Preferences,u32),
     New(Origin,bool),Rename(u64),Title(u64,String),NewProject(Origin),
     Delete(u64),Erase(u64),Purge(bool),Clear(bool),Remove(u64),Forget(u64),
@@ -54,6 +56,8 @@ enum Action{
 }
 enum Read{Select(bool),Capture(String,Kind),Restore,Duplicate(String)}
 enum Done{
+    Comps(Box<compositions::Response>),
+    Exported(String,Option<std::path::PathBuf>),
     Jump(u64,HistoryId,Document,Option<u64>),
     Snapshot(Snapshot),
     Project(Document,String),
@@ -65,6 +69,7 @@ struct Automatic{key:u64,first:bool,task:Ticket<Snapshot>}
 #[derive(Default)]
 pub(crate) struct HistoryTools{
     pub prefs:Preferences,
+    comps:compositions::Workspace,
     current:u64,
     books:BTreeMap<u64,Book>,
     dialog:Option<Dialog>,problem:Option<String>,
@@ -73,8 +78,9 @@ pub(crate) struct HistoryTools{
 impl HistoryTools{
     pub fn hot_limit(&self,pad:bool)->usize{self.prefs.hot(pad) as usize*MIB}
     pub fn busy(&self)->bool{self.pending.is_some()}
-    pub fn modal(&self)->bool{self.dialog.is_some()||self.problem.is_some()||self.busy()}
+    pub fn modal(&self)->bool{self.dialog.is_some()||self.problem.is_some()||self.busy()||self.comps.open()}
     pub fn reset_graphics(&mut self){
+        self.comps.reset_graphics();
         for book in self.books.values_mut(){for item in &mut book.items{item.texture=None;}}
     }
     fn book(&mut self)->&mut Book{self.books.entry(self.current).or_default()}
@@ -85,6 +91,7 @@ impl HistoryTools{
         if self.current!=key{
             self.current=key;
             self.dialog=None;self.problem=None;
+            self.comps.reset();
         }
         let live=|k:u64|k==key||d.projects.tabs.iter().any(|t|t.file.key==k);
         self.books.retain(|&k,_|live(k));
@@ -138,8 +145,15 @@ impl HistoryTools{
             d.context.request_repaint_after(Duration::from_millis(24));return Ok(());
         };
         let task=self.pending.take().ok_or(STALE)?;
+        self.comps.progress=None;
         if !task.target.matches(d){return Err(STALE.into());}
         match result?{
+            Done::Comps(response)=>self.install_comps(d,*response)?,
+            Done::Exported(message,share)=>{
+                d.message=message;
+                if let Some(path)=share{d.requests.push(crate::Request::Share(path));}
+                self.comps.reset();
+            }
             Done::Snapshot(s)=>{
                 self.book().add(s,max,false)?;
                 d.message="已建立本次会话的快照".into();
@@ -217,6 +231,7 @@ impl HistoryTools{
             return Err("请先完成当前笔迹".into());
         }
         match action{
+            Action::Comp(cmd)=>self.comp_command(d,cmd)?,
             Action::Choose(art)=>{
                 d.select_tool(Tool::Brush);
                 if d.tool!=Tool::Brush||!d.input.ink_tool(){return Err("请先结束当前工具操作".into());}
@@ -321,6 +336,7 @@ impl Desk{
             384=>Some(Action::Purge(false)),
             385|386=>Some(Action::Choose(code==386)),
             387|388=>Some(Action::Fill(code==388)),
+            406..=412=>Some(Action::Comp(compositions::Command::from_code(code))),
             _=>None,
         };
         if let Some(a)=action&&let Err(e)=h.action(self,a){h.problem=Some(e);}
@@ -331,6 +347,7 @@ impl Desk{
         let h=&mut self.history_tools;
         if h.problem.take().is_some()||h.dialog.take().is_some(){return true;}
         if let Some(job)=&h.pending{job.task.cancel();return true;}
+        if h.comps.back(){return true;}
         false
     }
     pub fn start_history_ink(&mut self,spec:StrokeSpec,point:InkPoint)->bool{

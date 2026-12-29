@@ -54,7 +54,7 @@ impl Desk {
             || Self::retouch_supports(code)
             || Self::measure_supports(code)
             || Self::fill_supports(code)
-            || matches!(code,380|382..=388)
+            || matches!(code,380|382..=388|406..=412)
             || matches!(code,29..=43|113|114|119|164..=167)
             || self.supports_filter_command(code)
             || matches!(code,
@@ -334,7 +334,7 @@ impl Desk {
                     self.shell.palette = true;
                 }
             }
-            380|382..=388 => self.history_command(code),
+            380|382..=388|406..=412 => self.history_command(code),
             381 => {
                 self.finish_ink();
                 self.open_generated(

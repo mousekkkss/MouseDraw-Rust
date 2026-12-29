@@ -5,6 +5,7 @@ mod catalog;
 mod gallery;
 pub mod icc;
 pub mod retouch;
+pub mod liquify;
 mod develop;
 mod study;
 pub use study::{Analysis,DevelopStudy};
@@ -103,6 +104,11 @@ impl Job{
         let mut spatial=false;
         let mut scratch=0;
         for step in self.steps.iter().filter(|s|s.active()){
+            if let Op::Liquify(model)=&step.op{
+                spatial=true;
+                let (changed,bytes)=model.resources(size,pages);
+                count=(count+changed).min(pages);scratch=scratch.max(bytes);
+            }
             if let Op::Develop(_)=&step.op{spatial=true;scratch=scratch.max(4<<20)}
             if let Op::Matting(m)=&step.op{
                 spatial=true;
@@ -186,8 +192,12 @@ pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,S
     if job.working_bytes(d,Quality::Final)?>budget{return Err(MEMORY.into())}
     let original=render::source(d,job,ctx)?;
     let mut result=original.clone();
-    for step in &job.steps{
+    let mut steps=job.steps.clone();
+    for step in &mut steps{
         ctx.checkpoint()?;
+        if job.output.editable()&&let Op::Liquify(model)=&step.op&&model.grid().is_some(){
+            step.op=Op::Liquify(model.seal()?.into());
+        }
         result=render::run(&result,d.dimensions(),d.depth,step,1.,d.selection.as_ref(),ctx)?;
     }
     if job.target_mask&&!job.output.new_layer(){result=render::pack_alpha(&result,d.dimensions(),ctx)?}
@@ -195,7 +205,7 @@ pub fn render(d:&Document,job:&Job,budget:usize,ctx:&Context)->Result<Prepared,S
     if copy_visual&&result.len()==original.len()&&result.iter().all(|(key,t)|original.tile(key).is_some_and(|old|std::sync::Arc::ptr_eq(old,t)||old.pixels()==t.pixels())){
         return Err("没有需要修复的边缘，图层保持不变".into())
     }
-    let mut stack=job.output.editable().then(||Stack{base:original,steps:job.steps.clone(),editing:false});
+    let mut stack=job.output.editable().then(||Stack{base:original,steps,editing:false});
     if let Some(editable)=stack.as_mut(){
         for step in &mut editable.steps{
             for mask in step.mask.iter_mut().chain(step.depth.iter_mut()){

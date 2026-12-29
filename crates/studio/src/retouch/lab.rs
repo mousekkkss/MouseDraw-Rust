@@ -181,7 +181,7 @@ impl Desk{
             if !lab.closed{self.retouch.lab=Some(lab);}
         }
     }
-    pub(super) fn lab_window(&mut self,ctx:&Context){
+    pub(super) fn repair_lab_window(&mut self,ctx:&Context){
         if let Some(mut lab)=self.retouch.lab.take(){
             lab.window(self,ctx);
             if !lab.closed{self.retouch.lab=Some(lab);}

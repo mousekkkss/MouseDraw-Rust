@@ -60,9 +60,14 @@ impl Desk{
         let offset=if matches!(self.shell.active_layout,crate::shell::Mode::Sketch|crate::shell::Mode::Float){
             if self.projects.tabs.is_empty(){59.}else{104.}
         }else{7.};
-        let width=(r.width()-32.).min(854.);
+        let full=match self.input.extra{
+            Some(275|346|279|280|281)=>1010.,
+            Some(277|278)=>770.,
+            _=>690.,
+        };
+        let width=(r.width()-32.).min(full);
         egui::Area::new("retouch-options".into()).movable(false).order(egui::Order::Middle)
-            .fixed_pos(egui::pos2(r.center().x-width*0.5,r.top()+offset)).show(ctx,|ui|{
+            .fixed_pos(egui::pos2(r.center().x-width*0.5-6.,r.top()+offset)).show(ctx,|ui|{
                 egui::Frame::popup(ui.style()).inner_margin(5).corner_radius(8.).show(ui,|ui|{
                     ui.set_width(width);
                     egui::ScrollArea::horizontal().max_width(width).show(ui,|ui|ui.horizontal(|ui|{

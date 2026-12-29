@@ -73,6 +73,9 @@ pub(crate) fn mix(before:Color,after:Color,t:u16,mode:Blend,x:u32,y:u32,w:u32)->
 }
 pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selection:Option<&Selection>,ctx:&Context)->Result<Tiles,String>{
     if !step.active(){return Ok(image.clone())}
+    if let super::Op::Liquify(model)=&step.op{
+        return super::liquify::render(image,size,depth,step,model,None,ctx)
+    }
     if let super::Op::Develop(d)=&step.op{
         return super::spatial::run_develop(image,size,d,depth,step,scale,ctx)
     }

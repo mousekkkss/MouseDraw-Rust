@@ -364,6 +364,10 @@ impl Desk{
         true
     }
     pub fn interchange_save(&mut self,path:Option<PathBuf>)->bool{
+        if self.history_tools.picking_comps(){
+            self.resolve_comp_export(path);
+            return true;
+        }
         if self.interchange.smart.saving(){
             let mut state=std::mem::take(&mut self.interchange);
             if let Err(e)=state.smart.save(self,path){state.problem=Some(e);}

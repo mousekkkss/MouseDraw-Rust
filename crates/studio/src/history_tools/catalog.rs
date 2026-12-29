@@ -42,6 +42,7 @@ pub(super) struct Source{
 }
 #[derive(Default)]
 pub(super) struct Book{
+    pub previous:Option<Arc<history::comps::Comp>>,
     pub items:Vec<Snapshot>,
     pub source:Option<Source>,
     pub collapsed:bool,

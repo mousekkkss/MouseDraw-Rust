@@ -297,7 +297,7 @@ impl Desk{
             let mut close=false;
             let response=egui::Modal::new("history-alert".into()).show(ctx,|ui|{
                 ui.set_width((ctx.screen_rect().width()-54.).clamp(174.,384.));
-                section(ui,"历史记录");ui.label(text);
+                section(ui,if h.comps.open(){"图层复合"}else{"历史记录"});ui.label(text);
                 if ui.button("知道了").clicked(){close=true;}
             });
             if close||response.should_close(){h.problem=None;}
@@ -305,6 +305,9 @@ impl Desk{
             egui::Modal::new("history-wait".into()).show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
                     ui.spinner();ui.label(work.label);
+                    if let Some((n,total))=&h.comps.progress{
+                        ui.label(format!("{} / {total}",n.load(std::sync::atomic::Ordering::Relaxed)));
+                    }
                     if ui.button("取消").clicked(){work.task.cancel();}
                 });
             });
@@ -312,6 +315,8 @@ impl Desk{
             let (keep,next)=dialog(ctx,&mut pop,self.android);
             if keep{h.dialog=Some(pop);}
             action=next;
+        }else if h.comps.open(){
+            if let Err(e)=h.comp_ui(self,ctx){h.problem=Some(e);}
         }else if self.history_open{
             let mut open=true;
             let title=if h.prefs.nonlinear{"非线性历史"}else{"历史记录"};

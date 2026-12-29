@@ -158,9 +158,10 @@ fn same_mask(a:&Option<Mask>,b:&Option<Mask>)->bool{
         _=>false
     }
 }
-fn same_step(a:&Step,b:&Step)->bool{
-    a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.op==b.op&&a.mask_enabled==b.mask_enabled&&same_mask(&a.mask,&b.mask)&&same_mask(&a.depth,&b.depth)
+fn same_effect(a:&Step,b:&Step)->bool{
+    a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.mask_enabled==b.mask_enabled&&same_mask(&a.mask,&b.mask)&&same_mask(&a.depth,&b.depth)
 }
+fn same_step(a:&Step,b:&Step)->bool{same_effect(a,b)&&a.op==b.op}
 #[derive(Clone)]
 pub struct Preview{
     extent:Coord,target:Coord,
@@ -169,6 +170,7 @@ pub struct Preview{
     study:Option<std::sync::Arc<crate::DevelopStudy>>,
     prefix:Vec<Step>,
     cached:Tiles,
+    deformation:Option<(Step,Tiles)>,
 }
 impl Preview{
     pub fn build(d:&Document,j:&Job,limit:u32,budget:usize,ctx:&Context)->Result<Self,String>{
@@ -176,7 +178,7 @@ impl Preview{
         let target=size(d.dimensions(),limit);
         let original=shrink(d,j,target,ctx)?;
         Ok(Self{extent:d.dimensions(),target,layer:j.layer,visible:j.visible,mask:j.target_mask,
-            source:j.source.clone(),cached:original.clone(),original,study:None,prefix:vec![]})
+            source:j.source.clone(),cached:original.clone(),original,study:None,prefix:vec![],deformation:None})
     }
     /// The workbench discards this session on a tab or revision change.
     pub fn accepts(&self,j:&Job)->bool{
@@ -210,6 +212,7 @@ impl Preview{
         if !self.accepts(j)||j.steps.len()>crate::STEPS{return Err(super::CHANGED.into())}
         let prefix=edited.min(j.steps.len());
         let reuse=self.prefix.len()==prefix&&self.prefix.iter().zip(&j.steps).all(|(a,b)|same_step(a,b));
+        if !reuse||j.steps.get(prefix).is_none_or(|s|!matches!(s.op,crate::Op::Liquify(_))){self.deformation=None;}
         let start=if reuse{prefix}else{0};
         let mut image=if reuse{self.cached.clone()}else{self.original.clone()};
         let ratio=self.target[0].max(self.target[1]) as f64/self.extent[0].max(self.extent[1]) as f64;
@@ -222,7 +225,18 @@ impl Preview{
             step.mask=s.mask.as_ref().filter(|_|s.mask_enabled).map(|m|shrink_mask(m,self.extent,self.target,ctx)).transpose()?;
             step.depth=s.depth.as_ref().map(|m|shrink_mask(m,self.extent,self.target,ctx)).transpose()?;
             let active=if let Some(Mask::Coverage(s))=&step.mask{Some(s)}else{None};
-            image=render::run(&image,self.target,Depth::Sixteen,&step,ratio,active,ctx)?;
+            if i==prefix&&let crate::Op::Liquify(model)=&step.op{
+                let prior=self.deformation.as_ref().and_then(|(old,tiles)|{
+                    let crate::Op::Liquify(p)=&old.op else{return None};
+                    if p.edge==model.edge&&p.quality==model.quality&&same_effect(s,old){
+                        p.grid().map(|g|(g,tiles))
+                    }else{None}
+                });
+                image=crate::liquify::render(&image,self.target,Depth::Sixteen,&step,model,prior,ctx)?;
+                self.deformation=Some((s.clone(),image.clone()));
+            }else{
+                image=render::run(&image,self.target,Depth::Sixteen,&step,ratio,active,ctx)?;
+            }
         }
         if prefix==j.steps.len(){self.prefix=j.steps.clone();self.cached=image.clone();}
         ctx.checkpoint()?;
@@ -232,7 +246,7 @@ impl Preview{
         if let Some(i)=overlay&&let Some(s)=j.steps.get(edited)&&let crate::Op::Develop(d)=&s.op&&let Some(mask)=d.masks.get(i){
             image=crate::spatial::develop_overlay(&self.cached,&image,self.target,mask,ctx)?;
         }
-        let source=if j.steps.get(edited).is_some_and(|s|matches!(s.op,crate::Op::Develop(_))){&self.cached}else{&self.original};
+        let source=if j.steps.get(edited).is_some_and(|s|matches!(s.op,crate::Op::Develop(_)|crate::Op::Liquify(_))){&self.cached}else{&self.original};
         Ok(Proof{size:self.target,before:display_as(self.target,source,table),after:display_as(self.target,&image,table)})
     }
 }
