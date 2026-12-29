@@ -153,14 +153,53 @@ pub(crate) struct Mark {
     pub seed: u64,
 }
 
-/// A separate counter coordinate per effect makes jitter independent of the
-/// number of raster tiles, worker scheduling and unrelated enabled controls.
-fn random(seed: u64, sequence: u64, lane: u64) -> f32 {
-    let mut n = seed ^ sequence.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        ^ lane.wrapping_mul(0xd1b5_4a32_d192_ed03);
-    n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    ((n ^ (n >> 31)) >> 40) as f32 / 16_777_216.0
+/// The archived brushes use the 13/17/5 xorshift32 recurrence. Preserve its
+/// unsigned 32-bit wrap and one saved state per dynamic channel group.
+#[derive(Clone, Copy)]
+struct Sequence(u32);
+
+impl Sequence {
+    #[inline]
+    fn next(&mut self) -> f32 {
+        let mut v = self.0;
+        v ^= v.wrapping_shl(13);
+        v ^= v.wrapping_shr(17);
+        self.0 = v ^ v.wrapping_shl(5);
+        (self.0 as f64 / 4294967296.0) as f32
+    }
+    fn jitter(&mut self, extent: f32) -> f32 {
+        if extent == 0.0 {0.0} else {(self.next() * 2.0 - 1.0) * extent}
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Streams {
+    shape: Sequence,
+    scatter: Sequence,
+    color: Sequence,
+    flow: Sequence,
+    classic: Sequence,
+}
+
+impl Streams {
+    pub(crate) fn new(seed: u64) -> Self {
+        let key = seed as u32;
+        let stream = |mask: u32| {
+            let n = key ^ mask;
+            Sequence(if n == 0 {114067} else {n})
+        };
+        Self {
+            shape: stream(0x5ac2_991d),
+            scatter: stream(0x7de6_0ba9_u32.wrapping_neg()),
+            color: stream(0x5443_8b03_u32.wrapping_neg()),
+            flow: stream(0x65cd_87cd),
+            classic: Sequence(if key == 0 {12345} else {key}),
+        }
+    }
+}
+
+impl Default for Streams {
+    fn default() -> Self { Self::new(0) }
 }
 
 fn jitter_color(source: Color, hue: f32, saturation: f32, light: f32) -> Color {
@@ -221,11 +260,7 @@ impl Brush {
         fraction(factor).powf(self.taper_ease)
     }
 
-    pub(crate) fn evaluate(&self, s: Signals, seed: u64, index: u64, color: Color) -> (Mark, f64) {
-        let rnd = |lane| random(seed, index, lane);
-        let wiggle = |amount: f32, lane| {
-            if amount == 0.0 { 0.0 } else { amount * (2.0 * rnd(lane) - 1.0) }
-        };
+    pub(crate) fn evaluate(&self, s: Signals, seed: u64, random: &mut Streams, color: Color) -> (Mark, f64) {
         let point = s.point;
         let d = &self.dynamics;
         let p = if self.pressure_curve == 1.0 {point.pressure} else {point.pressure.powf(self.pressure_curve)};
@@ -245,13 +280,14 @@ impl Brush {
         let size = (self.size * base_size * tilt_gain * shape * d.velocity_size.factor(s.speed)
             * (self.taper_minimum + (1.0 - self.taper_minimum) * taper)).clamp(0.36, 4100.0);
         let response = if self.pressure_opacity { d.flow.sample(p) } else { 1.0 };
+        let flow_variation = if self.flow_jitter > 0.0 { self.flow_jitter * random.flow.next() } else { 0.0 };
         let flow = fraction(self.flow * response
             * if t > 0.0 { d.tilt_flow.factor(t) } else { 1.0 }
             * d.velocity_flow.factor(s.speed)
             * self.profile(&d.stroke_flow, s)
             * (self.taper_flow + (1.0 - self.taper_flow) * taper)
             * if s.spray { self.spray_flow } else { 1.0 }
-            * (1.0 - self.flow_jitter * rnd(1)));
+            * (1.0 - flow_variation));
         let modulate = |pressure: &Curve, tilt: &Curve, speed: &Curve| {
             pressure.factor(p) * tilt.factor(t) * speed.factor(s.speed)
         };
@@ -267,17 +303,27 @@ impl Brush {
         } else {
             0.0
         };
+        let (variation, offset_x, offset_y, turn) = if self.classic_random {
+            let rng = &mut random.classic;
+            // A classic dab advances four draws even for zero jitter.
+            (rng.next(), (2.0*rng.next()-1.0)*spread, (2.0*rng.next()-1.0)*spread,
+                (2.0*rng.next()-1.0)*self.angle_jitter)
+        } else {
+            (random.shape.next(), random.scatter.jitter(spread), random.scatter.jitter(spread),
+                random.shape.jitter(self.angle_jitter))
+        };
         let color = if self.hue_jitter + self.saturation_jitter + self.value_jitter > 0.0 {
-            jitter_color(color, wiggle(self.hue_jitter, 5), wiggle(self.saturation_jitter, 6), wiggle(self.value_jitter, 7))
+            let rng = if self.classic_random { &mut random.classic } else { &mut random.color };
+            jitter_color(color, rng.jitter(self.hue_jitter), rng.jitter(self.saturation_jitter), rng.jitter(self.value_jitter))
         } else {
             color
         };
         let dab = Dab {
-            x: point.x + wiggle(spread, 2),
-            y: point.y + wiggle(spread, 3),
-            radius: 0.5 * (size * (1.0 - self.size_jitter * rnd(4))).max(0.35),
+            x: point.x + offset_x,
+            y: point.y + offset_y,
+            radius: 0.5 * (size * (1.0 - self.size_jitter * variation)).max(0.35),
             ratio: if self.tilt { (self.ratio * (1.0 - t * 0.67)).max(0.02) } else { self.ratio },
-            angle: self.angle + rotation + wiggle(self.angle_jitter, 8),
+            angle: self.angle + rotation + turn,
             opacity: self.opacity * flow,
             hardness: self.hardness,
             color,

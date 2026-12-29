@@ -68,7 +68,7 @@ fn pressure_tilt_speed_and_physical_profile_span() {
     brush.dynamics.velocity_flow = Curve(vec![[0., 1.], [1., 0.]]);
     let sample = |distance, total| {
         let s = Signals { point: p, distance, total, speed: 0.32, direction: 0.0, spray: false };
-        brush.evaluate(s, 0, 0, INK).0.dab
+        brush.evaluate(s, 0, &mut crate::dynamics::Streams::new(0), INK).0.dab
     };
     near(sample(15., None).radius, 5.0 / 6.0);
     near(sample(15., Some(180.)).radius, 5.0 / 6.0);
@@ -180,6 +180,15 @@ fn non_square_bitmaps_store_mips_separately_and_preserve_16_bit_coverage() {
 }
 
 #[test]
+fn shrinking_odd_coverage_planes_does_not_brighten_the_last_column() {
+    let tex = Texture::new(3, 1, vec![0, 0, 65535]).unwrap();
+    let average = tex.view(0.25).sample(0.5, 0.5, false);
+    near(average, 1.0 / 3.0);
+    let even = Texture::new(2, 2, vec![0, 0, 65535, 65535]).unwrap();
+    near(even.view(0.5).sample(0.5, 0.5, false), 32768.0 / 65535.0);
+}
+
+#[test]
 fn repeating_paper_and_secondary_head_limit_only_their_own_coverage() {
     let mut grid = Grid::blank(7);
     let b = Brush {
@@ -232,4 +241,88 @@ fn timed_spray_is_independent_of_frame_callback_cadence() {
 fn bad_texture_lengths_cannot_enter_a_stroke_from_json() {
     let invalid = r#"{"width":4,"height":7,"coverage":[1]}"#;
     assert!(serde_json::from_str::<Texture>(invalid).is_err());
+}
+
+#[test]
+fn classic_random_uses_the_historical_four_draws_in_order() {
+    let b = Brush {
+        size: 10., angle_jitter: 1., scatter: 0.5,
+        size_jitter: 0.4, classic_random: true,
+        ..Brush::default()
+    };
+    let mut grid = Grid::blank(16);
+    let mut pen = Stroke::new(b, Tool::Brush, INK, 1);
+    let first = pen.push(point(31.5, 20.5), &mut grid)[0];
+    let roll = |n: u32| (n as f64 / 4294967296.0) as f32;
+    near(first.radius, 5.0 * (1.0 - 0.4 * roll(270369)));
+    near(first.x, 31.5 + 5.0 * (2.0 * roll(67634689) - 1.0));
+    near(first.y, 20.5 + 5.0 * (2.0 * roll(2647435461) - 1.0));
+    near(first.angle, 2.0 * roll(307599695) - 1.0);
+}
+
+struct Layered {
+    active: Grid,
+    lower: Grid,
+}
+
+impl Surface for Layered {
+    fn size(&self) -> [u32; 2] { self.active.size() }
+    fn row(&self, x: u32, y: u32) -> &[Color] { self.active.row(x, y) }
+    fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] { self.active.row_mut(x, y) }
+    fn lower_row(&self, x: u32, y: u32) -> Option<&[Color]> { Some(self.lower.row(x, y)) }
+}
+
+#[test]
+fn substrate_is_composited_for_pickup_only() {
+    let mut layers = Layered { active: Grid::blank(11), lower: Grid::blank(3) };
+    layers.lower.pixels[21 * W + 10] = [65535, 0, 0, 65535];
+    layers.active.pixels[21 * W + 10] = [0, 0, 65535, 32768];
+    let background = layers.lower.pixels.clone();
+    let b = Brush { spacing: 0.25, sample_lower: true, smudge_strength: 1., ..Brush::default() };
+    let mut pen = Stroke::new(b, Tool::Smudge, INK, 17);
+    pen.push(point(10.5, 21.5), &mut layers);
+    pen.push(point(12.5, 21.5), &mut layers);
+    pen.finish(&mut layers);
+    assert_eq!(layers.active.at(12, 21), [32767, 0, 32768, 65535]);
+    assert_eq!(layers.lower.pixels, background);
+}
+
+#[test]
+fn diffusion_samples_an_immutable_cross_in_both_directions() {
+    let b = Brush { smudge_strength: 1., smudge_blur: 1., spacing: 0.5, ..Brush::default() };
+    for offset in [-1., 1.] {
+        let mut grid = Grid::blank(2);
+        grid.pixels.fill([0, 0, 0, 65535]);
+        let x = (25. + offset) as usize;
+        grid.pixels[20 * W + x] = [65535, 50000, 20, 65535];
+        run(&mut grid, Tool::Smudge, b.clone(), &[point(25.5 + offset, 21.5), point(25.5, 21.5)]);
+        assert_eq!(grid.at(25, 21), [13107, 10000, 4, 65535]);
+    }
+}
+
+#[test]
+fn rolling_tail_equals_full_replay_including_color_and_random_state() {
+    for count in [7, 8, 11, 12] {
+        let mut grid = Grid::blank(7);
+        grid.pixels.fill([124, 871, 1975, 32000]);
+        let mut local = Snapshot { grid: grid.clone(), before: grid.clone(), resets: 0 };
+        let mut b = Brush {
+            opacity: 0.61, flow: 0.77, taper_end: 31., size: 13.,
+            scatter: 0.35, size_jitter: 0.16, angle_jitter: 0.41, hue_jitter: 0.7,
+            color_pickup: 0.6, wetness: 0.3, follow_direction: true,
+            ..Brush::default()
+        };
+        let mut local_pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
+        let points: Vec<_> = (0..=count).map(|i| {
+            InkPoint::new(if i % 2 == 0 { 8.5 } else { 72.5 }, 20.5, 0.85, i * 15000)
+        }).collect();
+        for p in &points { local_pen.push(*p, &mut local); }
+        let before = local.resets;
+        local_pen.finish(&mut local);
+        assert_eq!(local.resets, before, "full document reset on a short tail");
+        // A constant full-length opacity curve forces the slow reference.
+        b.dynamics.stroke_flow = Curve(vec![[0., 1.], [1., 1.]]);
+        run(&mut grid, Tool::Brush, b, &points);
+        assert_eq!(local.grid.pixels, grid.pixels);
+    }
 }

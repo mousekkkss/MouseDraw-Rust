@@ -51,6 +51,40 @@ struct Live {
     before: Document,
     stroke: Stroke,
     dirty: BTreeSet<Coord>,
+    lower: Option<Underlay>,
+}
+/// Lazily flattened *lower* layers at pointer-down. Only rows touched by
+/// pickup allocate page slots. Reset between samples to bound cache memory.
+type CellRow = Vec<std::cell::OnceCell<Vec<Color>>>;
+struct Underlay{
+    doc:Document,
+    rows:Vec<std::cell::OnceCell<CellRow>>,
+    pages:std::cell::Cell<usize>,
+}
+impl Underlay{
+    fn new(current:&Document)->Self{
+        let mut doc=current.clone();
+        doc.layers.truncate(current.active_index().unwrap());
+        doc.paper=None;
+        let rows=(0..doc.height.div_ceil(tiles::EDGE)).map(|_|Default::default()).collect();
+        Self{doc,rows,pages:std::cell::Cell::new(0)}
+    }
+    fn row(&self,x:u32,y:u32)->&[Color]{
+        let [cx,cy]=tiles::coord(x,y);
+        let band=self.rows[cy as usize].get_or_init(||(0..self.doc.width.div_ceil(tiles::EDGE)).map(|_|Default::default()).collect());
+        let tile=band[cx as usize].get_or_init(||{
+            self.pages.set(self.pages.get()+1);
+            crate::flatten_tile(&self.doc,[cx,cy],false)
+        });
+        let i=tiles::offset(x,y);
+        &tile[i..i+tiles::span(x,self.doc.width)]
+    }
+    fn trim(&mut self){
+        if self.pages.get()>=128{
+            for band in &mut self.rows{band.take();}
+            self.pages.set(0);
+        }
+    }
 }
 
 /// A mutable session has a single owner. Published snapshots share immutable tiles.
@@ -70,6 +104,7 @@ pub struct Editor {
 struct Target<'a> {
     pixels: &'a mut Tiles,
     baseline: &'a Tiles,
+    lower: Option<&'a Underlay>,
     size: [u32; 2],
     lock: bool,
     change: &'a mut Change,
@@ -93,6 +128,7 @@ impl Surface for Target<'_> {
     }
     fn has_baseline(&self)->bool { true }
     fn baseline_row(&self,x:u32,y:u32)->Option<&[Color]>{Some(self.baseline.row(x,y,self.size[0]))}
+    fn lower_row(&self,x:u32,y:u32)->Option<&[Color]>{self.lower.map(|l|l.row(x,y))}
     fn reset_to_baseline(&mut self) {
         *self.pixels=self.baseline.clone();
         for &key in self.dirty.iter() { self.change.mark(key); }
@@ -177,6 +213,7 @@ impl Editor {
         }
         self.live = Some(Live {
             before: self.doc.clone(),
+            lower: (spec.brush.sample_lower&&self.doc.active_index()!=Some(0)).then(||Underlay::new(&self.doc)),
             stroke: Stroke::new(spec.brush, spec.tool, spec.color, spec.seed),
             dirty: BTreeSet::new(),
         });
@@ -191,11 +228,13 @@ impl Editor {
         let Some(live) = self.live.as_mut() else {
             return;
         };
+        if let Some(lower)=&mut live.lower{lower.trim();}
         let size = self.doc.dimensions();
         let layer = self.doc.active_mut();
         let mut target = Target {
             pixels: &mut layer.pixels,
             baseline: &live.before.active_layer().pixels,
+            lower:live.lower.as_ref(),
             size,
             lock: layer.alpha_lock,
             change: &mut self.change,
@@ -222,6 +261,7 @@ impl Editor {
         let mut target = Target {
             pixels: &mut layer.pixels,
             baseline: &live.before.active_layer().pixels,
+            lower:live.lower.as_ref(),
             size,
             lock: layer.alpha_lock,
             change: &mut self.change,

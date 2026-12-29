@@ -2,6 +2,23 @@
 //!
 //! One stroke owns its spacing, input filter and raster scratch buffers.
 //! Document ownership and undo transactions remain with the caller.
+//!
+//! ## 与 0.10.18 画笔手感的对照
+//!
+//! - 旧版以屏幕像素估算原始速度，新版在落笔时固定文档像素比例。
+//!   8 ms 采样、50% 防抖、慢速移动 1 屏幕像素，滤波后前进 0.545 像素。
+//!   快速横移时跟随距离上限收紧至 0.21 像素。压力和倾角单独滤波。
+//! - 曲线按响应值向上插值。文件导入器须先处理纵坐标方向。笔距跨输入包
+//!   保留，最小 0.42 文档像素。触点时间决定喷枪累积，预测不参与落墨。
+//! - 固定长度收笔可利用最近两段的局部快照，按整笔进度变化的曲线仍需
+//!   重放实际轨迹。压力、角度、颜料、随机流和间距余量随检查点恢复。
+//! - 涂抹从当前印章写入前的邻域插值，可读取可见下层。湿笔从落笔前
+//!   的不可变像素拾色。合成对照检查 16 位低字节、半透明和图块边界。
+//!
+//! 历史版本中的连续矢量轮廓、特定设备上的圆笔胶囊扫描、独立第二笔距
+//! 与旧笔头的程序生成纹理尚未逐像素对齐。当前普通盖章补最终接触点，
+//! 对稀疏散布或超宽笔距保留原间距。合成用例见 src/tests/contracts.rs。
+//! 仍需在旧版与新版使用相同实体输入、画布、笔刷及缩放进行离线对比。
 
 #![forbid(unsafe_code)]
 
@@ -50,6 +67,12 @@ pub trait Surface {
 
     /// Optional access to immutable pre-stroke color for wet pigment pickup.
     fn baseline_row(&self, _x: u32, _y: u32) -> Option<&[Color]> {
+        None
+    }
+
+    /// Visible substrate for smudge pickup only, excluding paper and the
+    /// active layer. A missing span is transparent. Never written by ink.
+    fn lower_row(&self, _x: u32, _y: u32) -> Option<&[Color]> {
         None
     }
 
@@ -149,6 +172,8 @@ pub struct Brush {
     pub ratio: f32,
     pub angle: f32,
     pub smudge_strength: f32,
+    pub smudge_blur: f32,
+    pub sample_lower: bool,
     pub pressure_size: bool,
     pub pressure_opacity: bool,
     pub follow_azimuth: bool,
@@ -166,6 +191,8 @@ pub struct Brush {
     pub size_jitter: f32,
     pub angle_jitter: f32,
     pub flow_jitter: f32,
+    /// Select the early, single-stream tool format for imported classic ink.
+    pub classic_random: bool,
     pub hue_jitter: f32,
     pub saturation_jitter: f32,
     pub value_jitter: f32,
@@ -206,6 +233,8 @@ impl Default for Brush {
             ratio: 1.0,
             angle: 0.0,
             smudge_strength: 0.75,
+            smudge_blur: 0.0,
+            sample_lower: false,
             pressure_size: true,
             pressure_opacity: false,
             follow_azimuth: false,
@@ -223,6 +252,7 @@ impl Default for Brush {
             size_jitter: 0.0,
             angle_jitter: 0.0,
             flow_jitter: 0.0,
+            classic_random: false,
             hue_jitter: 0.0,
             saturation_jitter: 0.0,
             value_jitter: 0.0,
@@ -267,6 +297,7 @@ impl Brush {
         self.ratio = finite(self.ratio, 1.0).clamp(0.01, 1.0);
         self.angle = finite(self.angle, 0.0).rem_euclid(std::f32::consts::TAU);
         self.smudge_strength = finite(self.smudge_strength, 0.75).clamp(0.0, 1.0);
+        self.smudge_blur = fraction(self.smudge_blur);
         self.dynamics.normalize();
         self.pressure_size |= !self.dynamics.size.0.is_empty();
         self.pressure_opacity |= !self.dynamics.flow.0.is_empty();

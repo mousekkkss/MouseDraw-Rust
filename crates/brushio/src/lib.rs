@@ -4,6 +4,7 @@
 
 mod abr;
 mod archive;
+mod csp;
 mod mask;
 mod settings;
 #[cfg(test)]
@@ -106,6 +107,7 @@ type Parse<T> = Result<T, Problem>;
 /// an import budget for a sub-brush, even if its compression ratio is small.
 struct Budget {
     expanded: usize,
+    records: usize,
     files: usize,
     pixels: usize,
     metadata: usize,
@@ -116,6 +118,7 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             expanded: if MOBILE { 80 * MIB } else { 168 * MIB },
+            records: if MOBILE { 112 * MIB } else { 256 * MIB },
             files: 3072,
             pixels: if MOBILE { 24 * MIB } else { 80 * MIB },
             metadata: 262_144,
@@ -192,6 +195,7 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Preset>, String> {
         "prbr" | "przp" => archive::painter(bytes, &mut budget, &mut batch),
         "mdbrush" | "json" => settings::legacy(bytes, ext == "mdbrush", &mut budget, &mut batch),
         "abr" => abr::read(bytes, &mut budget, &mut batch),
+        "sut" | "sutg" | "tool" => csp::import(&ext, bytes, &mut budget, &mut batch),
         "png" | "jpg" | "jpeg" | "webp" => {
             let name = leaf.rsplit_once('.').map_or("图像笔尖", |(stem, _)| stem);
             mask::decode(bytes, mask::Use::Head, false, &mut budget).and_then(|tip| {

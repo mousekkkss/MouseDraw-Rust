@@ -1,4 +1,4 @@
-use crate::dynamics::Signals;
+use crate::dynamics::{Signals, Streams};
 use crate::liquid::Liquid;
 use crate::motion::Motion;
 use crate::raster::Raster;
@@ -37,7 +37,7 @@ impl InkPoint {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Cursor {
     point: Option<InkPoint>,
     last_center: Option<[f32; 2]>,
@@ -49,8 +49,14 @@ struct Cursor {
     total: Option<f64>,
     next: f64,
     spray_in: f64,
-    index: u64,
+    streams: Streams,
     liquid: Liquid,
+}
+
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    cursor: Cursor,
+    consumed: usize,
 }
 
 /// The preview path can ask for a prediction without consuming a real sample.
@@ -64,6 +70,7 @@ pub struct Stroke {
     motion: Motion,
     cursor: Cursor,
     recorded: Vec<InkPoint>,
+    checkpoints: Vec<Checkpoint>,
     raster: Raster,
 }
 
@@ -75,8 +82,9 @@ impl Stroke {
             color,
             seed,
             motion: Motion::default(),
-            cursor: Cursor::default(),
+            cursor: Cursor { streams: Streams::new(seed), ..Cursor::default() },
             recorded: Vec::new(),
+            checkpoints: Vec::new(),
             raster: Raster::default(),
         }
     }
@@ -127,17 +135,53 @@ impl Stroke {
             self.recorded.push(point);
         }
         self.trace(point, surface, out);
+        self.checkpoint();
+    }
+
+    fn checkpoint(&mut self) {
+        if self.brush.taper_end == 0.0 || self.brush.dynamics.needs_length()
+            || self.raster.abandoned || self.cursor.initial.is_none()
+        {
+            return;
+        }
+        let pitch = 128.0_f64
+            .max(self.brush.taper_end as f64)
+            .max(self.brush.size as f64 * 0.75);
+        let last = self.checkpoints.last().map_or(0.0, |c| c.cursor.distance);
+        if self.cursor.distance - last < pitch {
+            return;
+        }
+        if self.checkpoints.len() == 2 {
+            self.checkpoints.remove(0);
+        }
+        self.checkpoints.push(Checkpoint {
+            cursor: self.cursor,
+            consumed: self.recorded.len(),
+        });
+        self.raster.checkpoint();
     }
 
     /// Restore only for brushes whose width or flow depends on the final
     /// path length. Position filtering takes place once, before recording.
     fn replay(&mut self, surface: &mut impl Surface, total: Option<f64>, initial: Option<f32>) {
-        self.raster.rewind(surface);
-        self.cursor = Cursor { total, initial, angle: initial.unwrap_or(0.0), ..Cursor::default() };
+        let anchor = total.filter(|_| !self.raster.abandoned).and_then(|length| {
+            let safe = length - self.brush.taper_end as f64;
+            self.checkpoints.iter().copied().enumerate().rev().find(|(_, c)| c.cursor.distance <= safe)
+        });
+        let start = if let Some((index, saved)) = anchor {
+            self.raster.restore_tail(index, surface);
+            self.cursor = Cursor { total, ..saved.cursor };
+            saved.consumed
+        } else {
+            self.raster.rewind(surface);
+            self.cursor = Cursor { total, initial, angle: initial.unwrap_or(0.0), streams: Streams::new(self.seed), ..Cursor::default() };
+            0
+        };
+        self.checkpoints.clear();
         self.raster.capture = !surface.has_baseline()
             && (self.brush.uses_liquid() || (total.is_none() && self.brush.needs_length()));
         let mut scratch = Vec::new();
-        for i in 0..self.recorded.len() {
+        for i in start..self.recorded.len() {
             let point = self.recorded[i];
             self.trace(point, surface, &mut scratch);
             scratch.clear();
@@ -251,8 +295,7 @@ impl Stroke {
             direction: self.cursor.angle,
             spray,
         };
-        let (mut mark, pitch) = brush.evaluate(signals, self.seed, self.cursor.index, self.color);
-        self.cursor.index = self.cursor.index.wrapping_add(1);
+        let (mut mark, pitch) = brush.evaluate(signals, self.seed, &mut self.cursor.streams, self.color);
         self.cursor.last_center = Some([point.x, point.y]);
         if self.tool == Tool::Brush {
             if brush.uses_liquid() {

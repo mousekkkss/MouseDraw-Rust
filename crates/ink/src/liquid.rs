@@ -10,6 +10,10 @@ const EDGE: u32 = 32;
 pub(crate) struct Originals(HashMap<(u32, u32), Box<[Color]>>);
 
 impl Originals {
+    pub fn estimated_bytes(&self) -> usize {
+        self.0.len() * (EDGE as usize * std::mem::size_of::<Color>() + 48)
+    }
+
     pub fn save(&mut self, surface: &impl Surface, start: u32, end: u32, y: u32) {
         let width = surface.size()[0];
         let mut x = start - start % EDGE;

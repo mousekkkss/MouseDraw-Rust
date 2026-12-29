@@ -5,7 +5,7 @@ use serde_json::json;
 use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
-fn zip(items: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn zip(items: &[(&str, &[u8])]) -> Vec<u8> {
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for &(name, body) in items {
@@ -15,7 +15,7 @@ fn zip(items: &[(&str, &[u8])]) -> Vec<u8> {
     output.finish().unwrap().into_inner()
 }
 
-fn alpha_image(values: &[u16]) -> Vec<u8> {
+pub(super) fn alpha_image(values: &[u16]) -> Vec<u8> {
     let buffer = ImageBuffer::from_fn(values.len() as u32, 1, |x, _| Rgba([0, 0, 0, values[x as usize]]));
     let mut stream = Cursor::new(Vec::new());
     DynamicImage::ImageRgba16(buffer).write_to(&mut stream, ImageFormat::Png).unwrap();

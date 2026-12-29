@@ -83,6 +83,21 @@ struct Level {
     data: Box<[u16]>,
 }
 
+/// A twofold reduction of an odd-sized axis straddles at most three texels.
+/// Weights are exact integer intersections in a common denominator. An odd
+/// right or bottom texel must not receive the weight of a full pair.
+fn footprint(i: u32, source: u32, target: u32) -> [(u32, u32); 3] {
+    let start = i * source;
+    let end = start + source;
+    let first = start / target;
+    std::array::from_fn(|offset| {
+        let index = first + offset as u32;
+        let low = index * target;
+        let high = low + target;
+        (index, end.min(high).saturating_sub(start.max(low)))
+    })
+}
+
 impl Texture {
     pub fn new(width: u32, height: u32, coverage: Vec<u16>) -> Option<Self> {
         if !(1..=EDGE_LIMIT).contains(&width)
@@ -129,17 +144,33 @@ impl Texture {
                 }
                 let (w, h) = (width.div_ceil(2), height.div_ceil(2));
                 let mut reduced = Vec::with_capacity((w * h) as usize);
-                for y in 0..h {
-                    for x in 0..w {
-                        let mut sum = 0_u32;
-                        let mut count = 0;
-                        for row in (2 * y)..(2 * y + 2).min(height) {
-                            for col in (2 * x)..(2 * x + 2).min(width) {
-                                sum += data[(row * width + col) as usize] as u32;
-                                count += 1;
-                            }
+                if width == 2*w && height == 2*h {
+                    for y in 0..h {
+                        let offset = (2 * y * width) as usize;
+                        for x in 0..w {
+                            let i = offset + (2 * x) as usize;
+                            let j = i + width as usize;
+                            let sum = data[i] as u32 + data[i+1] as u32
+                                + data[j] as u32 + data[j+1] as u32;
+                            reduced.push(((sum + 2) / 4) as u16);
                         }
-                        reduced.push(((sum + count / 2) / count) as u16);
+                    }
+                } else {
+                    let cols: Vec<_> = (0..w).map(|x| footprint(x, width, w)).collect();
+                    let denominator = (width * height) as u64;
+                    for y in 0..h {
+                        let rows = footprint(y, height, h);
+                        for col in &cols {
+                            let mut sum = 0_u64;
+                            for (row, dy) in rows {
+                                if dy == 0 { break; }
+                                for &(x, dx) in col {
+                                    if dx == 0 { break; }
+                                    sum += (dx * dy) as u64 * data[(row * width + x) as usize] as u64;
+                                }
+                            }
+                            reduced.push(((sum + denominator / 2) / denominator) as u16);
+                        }
                     }
                 }
                 levels.push(Level {

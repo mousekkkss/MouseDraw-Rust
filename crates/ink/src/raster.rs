@@ -15,12 +15,42 @@ struct Deposit {
     paint: Color,
 }
 
+type Page = Box<[Deposit]>;
+type Key = (u32, u32);
+
+/// Only rows and per-stroke coverage pages that change after this checkpoint
+/// need undo data. Earlier pages stay owned by the editor's transaction.
+#[derive(Default)]
+struct Epoch {
+    rows: Originals,
+    pages: HashMap<Key, Option<Page>>,
+    copied: usize,
+}
+
+impl Epoch {
+    fn save_coverage(&mut self, pages: &HashMap<Key, Page>, key: Key) {
+        self.pages.entry(key).or_insert_with(|| {
+            let page = pages.get(&key)?;
+            self.copied += std::mem::size_of_val(&page[..]);
+            Some(page.clone())
+        });
+    }
+
+    fn full(&self) -> bool {
+        self.copied + self.pages.len() * 48 + self.rows.estimated_bytes() >= 12 * 1024 * 1024
+    }
+}
+
 impl Deposit {
     fn add(&mut self, pixel: Color, ink: Color, amount: u16) -> (Color, Color) {
         if self.paint[3] == 0 {
             self.original = pixel;
         }
-        self.paint = over(self.paint, ink, amount, false);
+        if self.paint[..3] == ink[..3] {
+            self.paint[3] += mul(u16::MAX - self.paint[3], amount);
+        } else {
+            self.paint = over(self.paint, ink, amount, false);
+        }
         (self.original, self.paint)
     }
 }
@@ -29,13 +59,37 @@ impl Deposit {
 pub(crate) struct Raster {
     pub originals: Originals,
     pub capture: bool,
-    pages: HashMap<(u32, u32), Box<[Deposit]>>,
+    pages: HashMap<Key, Page>,
+    epochs: Vec<Epoch>,
+    pub abandoned: bool,
     changes: Vec<Color>,
     drag: DragRows,
 }
 
 impl Raster {
+    pub fn checkpoint(&mut self) {
+        if self.epochs.len() == 2 {
+            self.epochs.remove(0);
+        }
+        self.epochs.push(Epoch::default());
+    }
+
+    pub fn restore_tail(&mut self, index: usize, surface: &mut impl Surface) {
+        for mut epoch in self.epochs.drain(index..).rev() {
+            epoch.rows.restore(surface);
+            for (key, old) in epoch.pages {
+                if let Some(page) = old {
+                    self.pages.insert(key, page);
+                } else {
+                    self.pages.remove(&key);
+                }
+            }
+        }
+        self.epochs.clear();
+    }
+
     pub fn rewind(&mut self, surface: &mut impl Surface) {
+        self.epochs.clear();
         if surface.has_baseline() {
             surface.reset_to_baseline();
         } else {
@@ -83,6 +137,9 @@ impl Raster {
                 return;
             }
         }
+        if tool == Tool::Smudge {
+            self.drag.begin(brush, right - left, bottom - top);
+        }
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
             // consumed before it is overwritten, including subpixel offsets.
@@ -111,6 +168,9 @@ impl Raster {
                     if mask.is_some_and(|values| values[..n].iter().all(|v| *v == 0)) {
                         x += n as u32;
                         continue;
+                    }
+                    if let Some(epoch) = self.epochs.last_mut() {
+                        epoch.save_coverage(&self.pages, (x / SIDE as u32, y / SIDE as u32));
                     }
                     Some(
                         self.pages
@@ -169,6 +229,17 @@ impl Raster {
                 if self.capture && first < last {
                     self.originals.save(surface, x + first as u32, x + last as u32, y);
                 }
+                if let Some(epoch) = self.epochs.last_mut() {
+                    if first < last {
+                        epoch.rows.save(surface, x + first as u32, x + last as u32, y);
+                    }
+                    if epoch.full() {
+                        // The input log and the original document still exist.
+                        // Fall back to a full replay without reducing quality.
+                        self.epochs.clear();
+                        self.abandoned = true;
+                    }
+                }
                 while first < last {
                     let dst = surface.row_mut(x + first as u32, y);
                     let len = dst.len().min(last - first);
@@ -215,59 +286,140 @@ impl Pick {
     }
 }
 
-/// Two fetched rows and one result row, independent of the canvas area.
+/// The blur footprint can reach into a row that a previous scanline of
+/// the same dab just modified. Pin the moving read window, at most 16 rows.
+/// The next impression deliberately observes the previous one's result.
 #[derive(Default)]
 struct DragRows {
-    top: Vec<Color>,
-    bottom: Vec<Color>,
+    rows: Vec<SourceRow>,
     samples: Vec<Pick>,
+    lower: bool,
+    diffusion: f64,
+    span: usize,
+}
+
+#[derive(Default)]
+struct SourceRow {
+    y: Option<u32>,
+    pixels: Vec<Color>,
 }
 
 impl DragRows {
+    fn begin(&mut self, brush: &Brush, w: u32, h: u32) {
+        self.lower = brush.sample_lower;
+        self.diffusion = brush.smudge_blur as f64 * 0.2;
+        self.span = if self.diffusion > 0.0 {
+            ((w.min(h) as f32 * 0.045 * brush.smudge_blur).round() as usize).clamp(1, 6)
+        } else {
+            0
+        };
+        if self.rows.len() < 4 + self.span * 2 {
+            self.rows.resize_with(4 + self.span * 2, SourceRow::default);
+        }
+        for row in &mut self.rows {
+            row.y = None;
+        }
+    }
+
     fn read(&mut self, surface: &impl Surface, left: u32, right: u32, y: u32, delta: [f32; 2]) {
         let [w, h] = surface.size();
         let sx = delta[0].clamp(-(w as f32), w as f32);
         let sy = delta[1].clamp(-(h as f32), h as f32);
         let tx = (sx - sx.floor()) as f64;
         let ty = (sy - sy.floor()) as f64;
-        let x0 = left as i64 + sx.floor() as i64;
+        let span = self.span;
+        let x0 = left as i64 + sx.floor() as i64 - span as i64;
         let y0 = y as i64 + sy.floor() as i64;
+        let center = y0 + (ty >= 0.5) as i64;
         let len = (right - left) as usize;
-        read_span(surface, x0, y0, len + 1, &mut self.top);
-        if ty != 0.0 {
-            read_span(surface, x0, y0 + 1, len + 1, &mut self.bottom);
+        let capacity = self.rows.len();
+        let mut pin = |source_y: i64| {
+            let y = source_y.clamp(0, h as i64 - 1) as u32;
+            let slot = y as usize % capacity;
+            let row = &mut self.rows[slot];
+            if row.y != Some(y) {
+                read_span(surface, x0, y, len + 1 + 2 * span, self.lower, &mut row.pixels);
+                row.y = Some(y);
+            }
+            slot
+        };
+        if (center - y as i64).unsigned_abs() < span as u64 {
+            // This row will become part of a future diffusion neighborhood.
+            pin(y as i64);
         }
+        let first = pin(y0);
+        let second = if ty > 0.0 { pin(y0 + 1) } else { first };
+        let middle = if ty >= 0.5 { second } else { first };
+        let upper = if span > 0 { pin(center - span as i64) } else { middle };
+        let lower = if span > 0 { pin(center + span as i64) } else { middle };
+        let top = &self.rows[first].pixels;
+        let bottom = &self.rows[second].pixels;
+        let center_row = &self.rows[middle].pixels;
         self.samples.clear();
-        for k in 0..len {
-            let (a, b) = (self.top[k], self.top[k + 1]);
-            let (c, d) = if ty != 0.0 { (self.bottom[k], self.bottom[k + 1]) } else { (a, b) };
+        for k in span..len + span {
+            let (a, b) = (top[k], top[k + 1]);
+            let (c, d) = (bottom[k], bottom[k + 1]);
             let wa = (1.0 - tx) * (1.0 - ty) * a[3] as f64;
             let wb = tx * (1.0 - ty) * b[3] as f64;
             let wc = (1.0 - tx) * ty * c[3] as f64;
             let wd = tx * ty * d[3] as f64;
-            self.samples.push(Pick {
+            let mut sample = Pick {
                 rgb: std::array::from_fn(|i| wa*a[i] as f64 + wb*b[i] as f64 + wc*c[i] as f64 + wd*d[i] as f64),
                 alpha: wa + wb + wc + wd,
-            });
+            };
+            if span > 0 {
+                let j = k + (tx >= 0.5) as usize;
+                let base_weight = 1.0 - 4.0 * self.diffusion;
+                sample.alpha *= base_weight;
+                for v in &mut sample.rgb {
+                    *v *= base_weight;
+                }
+                for pixel in [
+                    center_row[j - span], center_row[j + span],
+                    self.rows[upper].pixels[j], self.rows[lower].pixels[j],
+                ] {
+                    let strength = pixel[3] as f64 * self.diffusion;
+                    sample.alpha += strength;
+                    for (value, channel) in sample.rgb.iter_mut().zip(pixel) {
+                        *value += strength * channel as f64;
+                    }
+                }
+            }
+            self.samples.push(sample);
         }
     }
 }
 
-fn read_span(surface: &impl Surface, left: i64, y: i64, len: usize, out: &mut Vec<Color>) {
-    let [w, h] = surface.size();
-    let y = y.clamp(0, h as i64 - 1) as u32;
+fn read_span(surface: &impl Surface, left: i64, y: u32, len: usize, lower: bool, out: &mut Vec<Color>) {
+    let w = surface.size()[0];
+    let edge = |x: u32| {
+        let active = surface.row(x, y)[0];
+        if lower && active[3] != u16::MAX && let Some(below) = surface.lower_row(x, y) {
+            over(below[0], active, active[3], false)
+        } else {
+            active
+        }
+    };
     out.clear();
     if left < 0 {
-        out.resize(len.min((-left) as usize), surface.row(0, y)[0]);
+        out.resize(len.min((-left) as usize), edge(0));
     }
     while out.len() < len {
         let x = left + out.len() as i64;
         if x >= w as i64 {
-            out.resize(len, surface.row(w - 1, y)[0]);
+            out.resize(len, edge(w - 1));
             break;
         }
         let row = surface.row(x as u32, y);
-        assert!(!row.is_empty(), "empty smudge source span");
-        out.extend_from_slice(&row[..row.len().min(len - out.len())]);
+        let n = row.len().min(len - out.len());
+        assert!(n > 0, "empty smudge source span");
+        if lower && row[..n].iter().any(|p| p[3] != u16::MAX)
+            && let Some(back) = surface.lower_row(x as u32, y)
+        {
+            assert!(!back.is_empty(), "empty substrate span");
+            out.extend(row[..n].iter().zip(back).map(|(&a, &b)| over(b, a, a[3], false)));
+        } else {
+            out.extend_from_slice(&row[..n]);
+        }
     }
 }

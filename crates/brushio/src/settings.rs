@@ -308,6 +308,7 @@ fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
         follow_direction: flag(raw, "follow"),
         pressure_size: flag(raw, "pressureSize"),
         pressure_opacity: flag(raw, "pressureOpacity"),
+        classic_random: !flag(&raw["advanced"], "enabled") && !flag(&raw["painter"], "enabled"),
         tilt: flag(raw, "tilt"),
         minimum_size: unit(raw, "minSize", 0.0),
         pressure_curve: n(raw, "curve", 1.0),
@@ -391,9 +392,9 @@ fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     let smear = &raw["smear"];
     if smear.is_object() {
         b.drag = unit(smear, "pull", b.drag);
-        b.pickup_blur = unit(smear, "blur", b.pickup_blur);
+        b.smudge_blur = unit(smear, "blur", 0.0);
+        b.sample_lower = flag(smear, "lower");
         b.smudge_strength = unit(smear, "flow", b.smudge_strength);
-        if flag(smear, "lower") { preset.warn("请另行检查涂抹的下层采样选项"); }
     }
     if flag(advanced, "enabled") { advanced_settings(&mut b, raw, &mut preset, budget)?; }
     preset.brush = b;
@@ -435,10 +436,8 @@ fn advanced_settings(b: &mut Brush, raw: &Value, preset: &mut Preset, budget: &m
             "" | "base" => {}
             _ => preset.warn("角度动态仅保留基础角度"),
         }
-        if flag(shape, "flipX") || flag(shape, "flipY") {
-            if let Some(tip) = b.tip.take() {
-                b.tip = Some(mask::flip(&tip, flag(shape, "flipX"), flag(shape, "flipY"), budget)?);
-            }
+        if (flag(shape, "flipX") || flag(shape, "flipY")) && let Some(tip) = b.tip.take() {
+            b.tip = Some(mask::flip(&tip, flag(shape, "flipX"), flag(shape, "flipY"), budget)?);
         }
     }
     if flag(&a["transfer"], "enabled") {
