@@ -322,9 +322,11 @@ impl Desk {
                 .on_hover_text("旋转对称轴数");
         }
     }
-    fn tool_id(&self) -> u16 {
+    pub(crate) fn tool_id(&self) -> u16 {
         let input = &self.input;
-        if input.picker {
+        if let Some(code)=input.extra {
+            code
+        }else if input.picker {
             261
         } else if input.pan_tool {
             262
@@ -347,6 +349,8 @@ impl Desk {
             self.command_menu(ui, [26, 27, 0, 116, 0, 303, 304, 305])
         });
         ui.menu_button("图层", |ui| self.layer_menu(ui));
+        ui.menu_button("图像", |ui| self.command_menu(ui, 56..=95));
+        ui.menu_button("滤镜", |ui| self.command_menu(ui, 319..=321));
         ui.menu_button("选择", |ui| self.command_menu(ui, 176..=190));
         ui.menu_button("视图", |ui| {
             self.command_menu(ui, [209, 210, 211, 212, 213, 214, 215, 217, 235, 238])
@@ -438,6 +442,7 @@ impl Desk {
         self.lan_panel(ctx);
         self.panel_settings(ctx);
         self.shortcut_windows(ctx);
+        self.filter_windows(ctx);
         self.pickup_ring(ctx);
     }
 }

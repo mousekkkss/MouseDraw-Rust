@@ -20,6 +20,7 @@ pub struct Desk {
     pub shell: crate::shell::Shell,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub gallery: crate::gallery::Gallery,
+    pub filters: crate::filters::Filters,
     pub materials: crate::materials::Shelf,
     pub projects: crate::project::Projects,
     pub lan: crate::lan::Lan,
@@ -98,6 +99,7 @@ impl Desk {
         gallery.open = data.is_absolute();
         let mut desk = Self {
             gallery,
+            filters: Default::default(),
             shortcuts: crate::shortcuts::Shortcuts::new(&data),
             materials: crate::materials::Shelf::new(&data),
             wake: wake.clone(),
@@ -156,6 +158,7 @@ impl Desk {
     pub fn reset_graphics(&mut self) {
         self.projects.tabs_ui.release_textures();
         self.gallery.release_textures();
+        self.filters.reset_graphics();
         self.materials.reset_graphics();
         self.shell.cursor = None;
         self.shell.hot = None;
@@ -297,6 +300,7 @@ impl Desk {
             }
             Event::Resume => self.raw.focused = true,
             Event::Back => {
+                if self.cancel_filter(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }

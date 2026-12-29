@@ -1,0 +1,285 @@
+//! Filter dialogs are local to one project and never edit the main document
+//! while dragging. Workers consume immutable revisions and return transactions.
+mod browser;
+mod manager;
+mod proof;
+mod mask;
+use crate::{desk::Desk,dock::chrome::Chrome};
+use egui::{Color32 as C,Context,Rect,Ui,vec2,pos2,Stroke,Sense,Frame,ScrollArea,RichText,TextureHandle};
+use mousedraw_canvas::{effect,tiles::TilesToken,Blend,Document,SelectionToken};
+use mousedraw_filters as fx;
+use fx::{Job,Mask,Op,Output,Recipe,Stack,Step,Quality};
+use mousedraw_workset::{Priority,Ticket};
+use std::{collections::BTreeSet,time::Duration};
+
+struct Origin{
+    project:u64,
+    revision:u64,
+    layer:u64,
+    pixels:TilesToken,
+    selected:Option<SelectionToken>,
+    target_mask:bool,
+    mask:Option<TilesToken>
+}
+impl Origin{
+    fn capture(d:&Desk)->Self{
+        let doc=d.editor.doc();
+        let l=doc.active_layer();
+        Self{project:d.projects.current.key,revision:d.editor.revision(),layer:l.id,pixels:l.pixels.token(),
+            selected:doc.selection.as_ref().map(|s|s.token()),target_mask:doc.edit_mask,mask:l.mask.as_ref().map(|m|m.token())}
+    }
+    fn matches(&self,d:&Desk)->bool{
+        let doc=d.editor.doc();
+        let l=doc.active_layer();
+        !d.gallery.open&&!d.editor.drawing()&&self.project==d.projects.current.key&&self.revision==d.editor.revision()
+            &&self.layer==doc.active&&self.target_mask==doc.edit_mask&&self.pixels.matches(&l.pixels)
+            &&match (&self.selected,&doc.selection){(None,None)=>true,(Some(a),Some(b))=>a.matches(b),_=>false}
+            &&match (&self.mask,&l.mask){(None,None)=>true,(Some(a),Some(b))=>a.matches(b),_=>false}
+    }
+}
+#[derive(PartialEq,Eq,Clone,Copy)]
+enum Page{Browser,Manage,Mask}
+struct Session{
+    origin:Origin,
+    page:Page,
+    stack:Stack,
+    locked:bool,
+    output:Output,
+    visible:bool,
+    edit:Option<usize>,
+    nested:bool,
+    step:Step,
+    search:String,
+    group:String,
+    list:bool,
+    parameters:bool,
+    compare:proof::Display,
+    stamp:u64,
+    changed:bool,
+    proof:Option<Ticket<(u64,fx::Preview,fx::Proof)>>,
+    cache:Option<fx::Preview>,
+    error:String,
+    painter:Option<Box<mask::Painter>>,
+    draft:bool,
+    confirm:bool,
+}
+impl Session{
+    fn new(d:&Desk,page:Page)->Result<Self,String>{
+        let doc=d.editor.doc();let l=doc.active_layer();
+        if doc.edit_mask&&page==Page::Manage{return Err("请先选中图层缩略图".into())}
+        if page==Page::Manage&&(l.group||effect::adjustment(l)){return Err("请选择普通图层".into())}
+        let locked=!doc.editable(l.id)||!doc.edit_mask&&(l.lock_pixels||l.group||effect::adjustment(l));
+        let stack=if doc.edit_mask{None}else{Stack::read(doc,l.id)?}.unwrap_or_else(||
+            Stack{base:l.pixels.clone(),steps:vec![],editing:false});
+        let visible=!doc.edit_mask&&stack.steps.is_empty()&&(l.group||effect::adjustment(l)||l.pixels.is_empty()&&doc.layers.len()>1);
+        let output=if doc.edit_mask{
+            if locked{Output::New}else{Output::Replace}
+        }else if locked||visible{Output::NewStack}else{Output::Stack};
+        let op=Op::Filter(fx::definition(1).unwrap().defaults(d.color,d.background));
+        Ok(Self{origin:Origin::capture(d),page,stack,output,visible,locked,nested:false,edit:None,
+            step:Step::new(op,doc.selection.as_ref()),search:String::new(),group:"全部".into(),
+            list:true,parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
+            proof:None,error:String::new(),painter:None,draft:false,confirm:false})
+    }
+    fn invalidate(&mut self){
+        self.stamp=self.stamp.wrapping_add(1);
+        self.changed=true;
+        self.error.clear();
+        if let Some(t)=self.proof.take(){t.cancel()}
+    }
+    fn job(&self,d:&Document)->Result<(Job,usize),String>{
+        if self.page!=Page::Browser{
+            return Ok((Job::stack(d,&self.stack),self.stack.steps.len()))
+        }
+        if self.output.editable()&&!self.visible{
+            let mut stack=self.stack.clone();
+            let k=self.edit.unwrap_or(stack.steps.len());
+            if let Some(s)=stack.steps.get_mut(k){*s=self.step.clone()}else{stack.steps.push(self.step.clone())}
+            let mut job=Job::stack(d,&stack);
+            job.output=self.output;
+            job.validate(d)?;
+            Ok((job,k))
+        }else{
+            let mut j=Job::single(d,self.step.op.clone(),self.output,self.visible)?;
+            if self.output.editable(){j.steps[0]=self.step.clone()}
+            Ok((j,0))
+        }
+    }
+    fn refresh(&mut self,d:&Desk,ctx:&Context){
+        if self.page!=Page::Browser{self.changed=false;return}
+        let ready=self.proof.as_mut().and_then(Ticket::try_take);
+        if let Some(result)=ready{
+            self.proof=None;
+            match result{
+                Ok((stamp,cache,p)) if stamp==self.stamp=>{
+                    self.cache=Some(cache);
+                    self.compare.show_proof(ctx,p);
+                    self.error.clear()
+                }
+                Ok(_)=>{}
+                Err(e)=>self.error=e,
+            }
+        }
+        if !self.changed{return}
+        self.changed=false;
+        let submit=||->Result<_,String>{
+            let doc=d.editor.doc().clone();
+            let (job,index)=self.job(&doc)?;
+            let limit=if d.android{540}else{780};
+            let bytes=job.working_bytes(&doc,Quality::Preview(limit))?;
+            let prior=self.cache.clone().filter(|p|p.accepts(&job));
+            let stamp=self.stamp;
+            d.resources.queue()?.submit(Priority::Background,bytes,move|ctx|{
+                let mut cached=match prior{Some(c)=>c,None=>fx::Preview::build(&doc,&job,limit,bytes,ctx)?};
+                let proof=cached.render(&job,index,ctx)?;
+                Ok((stamp,cached,proof))
+            })
+        };
+        match submit(){Ok(t)=>self.proof=Some(t),Err(e)=>self.error=e}
+    }
+}
+struct Pending {
+    origin:Origin,
+    task:Ticket<fx::Prepared>,
+    last:Option<Recipe>,
+}
+#[derive(Default)]
+pub struct Filters{
+    panel:Option<Box<Session>>,
+    pending:Option<Pending>,
+    last:Option<(u64,Recipe)>,
+    favorites:BTreeSet<u16>,
+    clipboard:Option<([u32;2],Vec<Step>)>,
+}
+impl Filters{
+    pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask)}
+    pub fn modal(&self)->bool{self.panel.is_some()||self.pending.is_some()}
+    pub fn busy(&self)->bool{self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some())}
+    pub fn reset_graphics(&mut self){
+        if let Some(p)=self.panel.as_mut(){
+            p.compare=Default::default();p.invalidate();
+            if let Some(m)=p.painter.as_mut(){m.reset()}
+        }
+    }
+    fn run(&mut self,d:&Desk,job:Job,last:Option<Recipe>)->Result<(),String>{
+        let doc=d.editor.doc().clone();
+        let bytes=job.working_bytes(&doc,Quality::Final)?;
+        let task=d.resources.queue()?.submit(Priority::Background,bytes,move |ctx|fx::render(&doc,&job,bytes,ctx))?;
+        self.pending=Some(Pending{origin:Origin::capture(d),task,last});
+        Ok(())
+    }
+    fn poll(&mut self,d:&mut Desk){
+        let Some(done)=self.pending.as_mut().and_then(|p|p.task.try_take())else{return};
+        let task=self.pending.take().unwrap();
+        let result=done.and_then(|p|{
+            if !task.origin.matches(d){return Err("图层或选区已变化，未应用滤镜".into())}
+            let label=p.label().to_owned();
+            d.editor.edit(&label,|doc|p.apply(doc))?;
+            if let Some(last)=task.last{self.last=Some((d.projects.current.key,last))}
+            d.after_history();d.message=format!("已应用「{label}」");
+            self.panel=None;
+            Ok(())
+        });
+        if let Err(e)=result{self.error(d,e)}
+    }
+    fn error(&mut self,d:&mut Desk,e:String){
+        if let Some(p)=self.panel.as_mut(){p.error=e.clone()}
+        d.message=e;
+    }
+    fn cancel(&mut self)->bool{
+        if let Some(task)=self.pending.take(){task.task.cancel();return true}
+        let Some(p)=self.panel.as_mut()else{return false};
+        if p.page==Page::Mask||p.nested{
+            p.painter=None;p.edit=None;p.nested=false;p.page=Page::Manage;p.invalidate()
+        }else{self.panel=None}
+        true
+    }
+    fn command(&mut self,d:&mut Desk,code:u16)->Result<(),String>{
+        if self.modal(){return Ok(())}
+        let doc=d.editor.doc();
+        match code{
+            74..=77=>{
+                let op=[fx::Automatic::Tone,fx::Automatic::Contrast,fx::Automatic::Color,fx::Automatic::Desaturate][(code-74) as usize];
+                let j=Job::single(doc,Op::Automatic(op),Output::Replace,false)?;
+                self.run(d,j,None)?
+            }
+            319..=321=>{
+                if code==320{
+                    if let Some((tab,r))=&self.last&&*tab==d.projects.current.key{
+                        let job=Job::single(doc,Op::Filter(r.clone()),Output::Replace,false)?;
+                        return self.run(d,job,None)
+                    }
+                }
+                let page=if code==321{Page::Manage}else{Page::Browser};
+                self.panel=Some(Box::new(Session::new(d,page)?));
+            }
+            _=>return Err("该调整尚未支持".into())
+        }
+        Ok(())
+    }
+}
+#[derive(Default)]
+enum Action{
+    #[default] None,Cancel,Apply,EditSource,Bake,UpdateSource(bool),
+}
+impl Desk{
+    pub fn supports_filter_command(&self,code:u16)->bool{matches!(code,74..=77|319..=321)}
+    pub fn filter_command(&mut self,code:u16)->bool{
+        if !self.supports_filter_command(code)||self.gallery.open{return false}
+        self.finish_ink();
+        let mut f=std::mem::take(&mut self.filters);
+        if let Err(e)=f.command(self,code){f.error(self,e)}
+        self.filters=f;true
+    }
+    pub fn cancel_filter(&mut self)->bool{self.filters.cancel()}
+    pub fn filter_windows(&mut self,ctx:&Context){
+        let mut f=std::mem::take(&mut self.filters);
+        f.poll(self);
+        if f.panel.as_ref().is_some_and(|p|!p.origin.matches(self)){
+            f.panel=None;
+            if let Some(pending)=f.pending.take(){pending.task.cancel()}
+            self.message="图层或选区已变化，已关闭滤镜预览".into();
+        }
+        let action=if f.pending.is_some(){
+            let mut a=Action::None;
+            egui::Modal::new("applying-fx".into()).show(ctx,|ui|{
+                ui.horizontal(|ui|{ui.spinner();ui.label("正在应用滤镜");if ui.button("取消").clicked(){a=Action::Cancel}});
+            });a
+        }else if let Some(p)=f.panel.as_mut(){
+            p.refresh(self,ctx);
+            p.window(self,ctx,&mut f.favorites,&mut f.clipboard)
+        }else if !self.gallery.open&&effect::editing(self.editor.doc().active_layer()){
+            manager::source_bar(ctx)
+        }else{Action::None};
+        let result=(||->Result<(),String>{
+            match action{
+                Action::None=>{}
+                Action::Cancel=>{f.cancel();}
+                Action::Apply=>{
+                    let Some(p)=f.panel.as_ref()else{return Ok(())};
+                    let (j,_)=p.job(self.editor.doc())?;
+                    let last=match &p.step.op{Op::Filter(r) if p.page==Page::Browser=>Some(r.clone()),_=>None};
+                    f.run(self,j,last)?
+                }
+                Action::EditSource|Action::Bake=>{
+                    if matches!(action,Action::EditSource){self.editor.edit("编辑滤镜原图",fx::edit_source)?}
+                    else{self.editor.edit("栅格化滤镜",fx::bake)?}
+                    f.panel=None;self.after_history();
+                }
+                Action::UpdateSource(revert)=>{
+                    self.finish_ink();
+                    let doc=self.editor.doc();
+                    let mut stack=Stack::read(doc,doc.active)?.ok_or("没有原图编辑记录")?;
+                    if revert{stack.editing=false}
+                    f.run(self,Job::stack(doc,&stack),None)?
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e)=result{f.error(self,e)}
+        if f.busy(){ctx.request_repaint_after(Duration::from_millis(40))}
+        self.filters=f;
+    }
+}
+#[cfg(test)]
+mod tests;

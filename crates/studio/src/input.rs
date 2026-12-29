@@ -18,6 +18,7 @@ pub struct Input {
     pub last: Option<InkPoint>,
     pub pan_tool: bool,
     pub picker: bool,
+    pub extra: Option<u16>,
     pub pick_background: bool,
     pub zoom_tool: bool,
     pub turn_tool: bool,
@@ -33,6 +34,7 @@ pub struct Input {
 }
 impl Input {
     pub fn clear_tools(&mut self) {
+        self.extra=None;
         self.zoom_tool = false;
         self.pan_tool = false;
         self.picker = false;
@@ -40,7 +42,7 @@ impl Input {
         self.turn_tool = false;
     }
     pub fn ink_tool(&self) -> bool {
-        !self.pan_tool && !self.zoom_tool && !self.turn_tool && !self.picker
+        !self.pan_tool && !self.zoom_tool && !self.turn_tool && !self.picker && self.extra.is_none()
     }
 }
 fn ui_button(p: Pointer) -> PointerButton {
@@ -56,6 +58,7 @@ impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
         !self.close
             && !self.lan.open
+            && !self.filters.modal()
             && !self.gallery.open
             && !self.shell.settings
             && self.shell.action_dialog.is_none()
@@ -86,6 +89,7 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape && !*repeat {
+            if self.cancel_filter(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
             }
@@ -115,6 +119,7 @@ impl Desk {
             return true;
         }
         if self.close
+            || self.filters.modal()
             || self.lan.open
             || self.shell.settings
             || self.materials.modal()
@@ -155,7 +160,7 @@ impl Desk {
         if self.input.ui.is_some_and(|(s, i, _)| (s, i) != id) {
             return;
         }
-        if self.shell.palette
+        if (self.shell.palette || self.filters.paints_mask())
             && (self.input.ui.is_some() || p.phase == Phase::Down)
             && p.phase != Phase::Hover
         {
@@ -197,7 +202,7 @@ impl Desk {
             }
         }
     }
-    fn gesture(&mut self, p: Pointer, pos: Pos2) {
+    pub(crate) fn gesture(&mut self, p: Pointer, pos: Pos2) {
         self.timing.transform();
         match self
             .input

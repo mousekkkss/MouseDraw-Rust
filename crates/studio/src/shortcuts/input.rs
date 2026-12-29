@@ -13,6 +13,7 @@ const NUMBER_WINDOW: Duration = Duration::from_millis(700);
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ToolChoice {
     paint: Tool,
+    extra:Option<u16>,
     hand: bool,
     picker: bool,
     background: bool,
@@ -23,6 +24,7 @@ impl ToolChoice {
     fn of(d: &Desk) -> Self {
         Self {
             paint: d.tool,
+            extra:d.input.extra,
             hand: d.input.pan_tool,
             picker: d.input.picker,
             background: d.input.pick_background,
@@ -32,6 +34,7 @@ impl ToolChoice {
     }
     fn restore(self, d: &mut Desk) {
         d.tool = self.paint;
+        d.input.extra=self.extra;
         d.input.pan_tool = self.hand;
         d.input.picker = self.picker;
         d.input.pick_background = self.background;
@@ -83,6 +86,7 @@ fn decimal(key: &str) -> Option<u8> {
 impl Desk {
     pub(super) fn other_shortcut_modal(&self) -> bool {
         self.lan.open
+            || self.filters.modal()
             || self.projects.modal()
             || self.close
             || self.catalogue.studio

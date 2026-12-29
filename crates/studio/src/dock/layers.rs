@@ -565,6 +565,9 @@ impl LayerPanel {
                 self.run(desk, action);
             }
         }
+        if mousedraw_canvas::effect::has_stack(desk.editor.doc().active_layer()){
+            desk.command_menu(ui,[321]);
+        }
     }
 
     pub fn options(&mut self, ctx: &Context, desk: &mut Desk) {

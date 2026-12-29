@@ -2,6 +2,8 @@
 //! participate in a document transaction. The caller owns the revision guard.
 #![forbid(unsafe_code)]
 mod catalog;
+mod feather;
+pub use feather::{feather,feather_bytes};
 mod point;
 mod stack;
 mod render;

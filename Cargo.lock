@@ -1539,7 +1539,9 @@ name = "mousedraw-canvas"
 version = "1.0.0-alpha.1"
 dependencies = [
  "mousedraw-ink",
+ "mousedraw-tone",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1585,6 +1587,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-edits"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mousedraw-exchange"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1602,6 +1614,17 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "mousedraw-filters"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-tone",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1699,6 +1722,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-psd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "flate2",
+ "mousedraw-canvas",
+ "mousedraw-workset",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "mousedraw-selection"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-workset",
+ "serde_json",
+]
+
+[[package]]
 name = "mousedraw-studio"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1713,13 +1756,17 @@ dependencies = [
  "mousedraw-composite-gpu",
  "mousedraw-coop",
  "mousedraw-delta",
+ "mousedraw-edits",
  "mousedraw-exchange",
+ "mousedraw-filters",
  "mousedraw-gallery",
  "mousedraw-ink",
  "mousedraw-legacy",
  "mousedraw-materials",
  "mousedraw-mds",
  "mousedraw-preview",
+ "mousedraw-selection",
+ "mousedraw-tone",
  "mousedraw-wire",
  "mousedraw-workset",
  "pollster",
@@ -1731,6 +1778,14 @@ dependencies = [
  "tempfile",
  "wgpu",
  "zeroize",
+]
+
+[[package]]
+name = "mousedraw-tone"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
