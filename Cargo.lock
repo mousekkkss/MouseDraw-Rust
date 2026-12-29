@@ -1156,6 +1156,7 @@ dependencies = [
  "image",
  "lz4_flex",
  "mousedraw-canvas",
+ "mousedraw-mds",
  "mousedraw-workset",
  "serde_json",
  "sha2",

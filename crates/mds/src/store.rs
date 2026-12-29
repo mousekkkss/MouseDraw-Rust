@@ -459,6 +459,21 @@ pub fn compact(path: impl AsRef<Path>, base: &Stamp, keep: usize, ctx: &Context)
     ctx.checkpoint()?;
     let guard = locked(path, base)?;
     fs::set_permissions(temp.path(), guard.metadata().map_err(io)?.permissions()).map_err(io)?;
+    // On Windows the destination is intentionally still open for the lock.
+    // std::fs::rename can use FileRenameInfoEx for an open destination,
+    // whereas tempfile's MoveFileExW alone returns ERROR_ACCESS_DENIED.
+    // Keep the lock throughout publication. Never remove the old file first.
+    #[cfg(windows)]
+    {
+        let (staged, name) = temp.keep().map_err(|e| io(e.error))?;
+        if let Err(error) = fs::rename(&name, path) {
+            drop(staged);
+            let _ = fs::remove_file(name);
+            return Err(io(error));
+        }
+        drop(staged);
+    }
+    #[cfg(not(windows))]
     drop(temp.persist(path).map_err(|e| io(e.error))?);
     drop(guard);
     sync_parent(dir)?;

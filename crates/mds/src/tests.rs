@@ -220,7 +220,13 @@ fn compact_preserves_recent_history_and_current_cow_tokens() {
     }
     assert!(preview(&path).is_err());
     let before = token.unwrap();
+    let mut already_open = fs::File::open(&path).unwrap();
     let packed = compact(&path, &before, 2, &ctx).unwrap();
+    // A background reader keeps its old file identity; a new open sees the
+    // compacted version. Neither can observe an empty or partly written path.
+    assert_eq!(already_open.metadata().unwrap().len(), before.len());
+    assert_eq!(Head::read(&mut already_open).unwrap(), before.head);
+    drop(already_open);
     assert_eq!(packed.stamp.generation, 5);
     assert!(packed.stamp.len() < before.len());
     assert_eq!(history(&path, &ctx).unwrap().len(), 2);
