@@ -242,7 +242,9 @@ impl Desk{
         match dialog{
             Dialog::Modify(kind)=>{
                 let (amount,keep,corner)=(s.amount,s.keep,s.corner);
-                self.select_job(Dialog::Modify(kind).title(),move|d,_,w|{
+                let title=Dialog::Modify(kind).title();
+                let action=self.action_morph(title,kind,amount,keep,corner);
+                self.select_recorded(title,action,move|d,_,w|{
                     let old=d.selection.as_ref().ok_or("请先建立选区")?;
                     let new=mask::modify(old,kind,amount,keep,corner,w)?;
                     Ok(Answer::Selection(new.bounds().is_some().then_some(new)))
@@ -250,7 +252,8 @@ impl Desk{
             }
             Dialog::Transform=>{
                 let mut t=s.transform;
-                self.select_job("变换选区",move|d,_,w|{
+                let action=self.action_move_selection(t,true);
+                self.select_recorded("变换选区",action,move|d,_,w|{
                     let m=d.selection.as_ref().ok_or("请先建立选区")?;
                     let [a,b,c,e]=m.bounds().ok_or("选区为空")?;
                     t.center=[(a+c) as f32*0.5,(b+e) as f32*0.5];
@@ -273,7 +276,11 @@ impl Desk{
                 let dest=s.save.clone();
                 let name=s.name.trim().to_owned();
                 let mode=s.mode;
-                self.select_job("存储选区",move|d,_,w|{
+                let target=match dest{
+                    Destination::New=>None,Destination::Extra(index)=>Some(Source::Channel(index)),Destination::Layer(id)=>Some(Source::Mask(id)),
+                };
+                let action=self.action_save_selection(target,&name,mode);
+                self.select_recorded("存储选区",action,move|d,_,w|{
                     let active=d.selection.as_ref().ok_or("请先建立选区")?;
                     let mut next=d.clone();
                     match dest{

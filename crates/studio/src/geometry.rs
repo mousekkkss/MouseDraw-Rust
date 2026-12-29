@@ -8,13 +8,13 @@ use mousedraw_workset::{Ticket,Context as WorkContext,Priority};
 use serde::{Serialize,Deserialize};
 use lucide_icons::Icon;
 
-mod frame;
+pub(crate) mod frame;
 mod draft;
 mod input;
 mod touch;
 mod ui;
 mod overlay;
-mod page;
+pub(crate) mod page;
 mod zones;
 #[cfg(test)]
 mod tests;
@@ -282,14 +282,15 @@ impl Desk{
             Ok(v)=>v,Err(e)=>{s.error=e;self.geometry.session=Some(s);return true;}
         };
         if s.frame.mode==Mode::Free{self.geometry.last=Some(s.frame.affine);}
+        let action=self.action_transform(name,&s.frame,s.options);
         if let Some(doc)=s.result.take(){
             if let Err(e)=self.editor.edit(name,move|d|{*d=doc;Ok(())}){self.message=e;}
-            else{self.after_history();}
+            else{self.action_committed(action);self.after_history();}
             return true;
         }
         s.precise=None;
         let ids=s.ids.clone();let opt=s.options;
-        self.edit_pixels(name,move|doc,w|tx::apply(doc,&ids,&field,opt,w));
+        self.edit_recorded(name,action,move|doc,w|tx::apply(doc,&ids,&field,opt,w));
         if self.edits.busy(){
             s.committing=true;
             self.geometry.session=Some(s);

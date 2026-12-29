@@ -184,3 +184,91 @@ fn failed_batch_leaves_no_partial_archive_or_staging_files(){
     assert!(!path.exists());
     assert_eq!(folder.path().read_dir().unwrap().count(),0);
 }
+
+#[test]
+fn selection_parameters_and_layer_mask_save_preserve_fractional_edges(){
+    let ctx=Context::standalone();
+    let steps=vec![
+        Step::new("矩形",json!({"kind":"region","mode":"replace","shape":"rect","radius":2.5,"antialias":true,
+            "points":[{"x":1.25,"y":0.25},{"x":11.75,"y":6.75}]})),
+        Step::new("变换",json!({"kind":"moveSelection","centered":true,"x":0,"y":0,"sx":0.72,"sy":1.0,"angle":10})),
+        Step::new("存储",json!({"kind":"saveSelection","layerMask":true,"mode":"replace"})),
+    ];
+    let doc=play(steps);
+    let selected=doc.selection.as_ref().unwrap();
+    assert!(selected.value(6,3)>53000&&selected.value(0,0)==0);
+    assert!((0..7).any(|y|(0..13).any(|x|selected.value(x,y)%257!=0)));
+    let mut other=doc.clone();
+    other.selection=None;
+    let load=Step::new("载入",json!({"kind":"selection","source":"mask","mode":"replace","associated":true,"component":3}));
+    let got=run(other,recipe(vec![load]),Colors::default(),BUDGET,&ctx).unwrap().selection.unwrap();
+    for y in 0..7{for x in 0..13{assert_eq!(selected.value(x,y),got.value(x,y));}}
+    let absent=Step::new("存储",json!({"kind":"saveSelection","name":"无此通道","replace":true,"unique":true}));
+    assert!(run(doc,recipe(vec![absent]),Colors::default(),BUDGET,&ctx).is_err());
+}
+
+#[test]
+fn editable_adjustment_updates_preserve_existing_mask_and_require_the_right_layer(){
+    let ctx=Context::standalone();
+    let model=mousedraw_tone::Adjustment::new(78,[0;3],[255;3]).unwrap();
+    let mut value=json!({"kind":"tone","output":"adjustment","native":model,"selection":true,"opacity":0.75,"name":"测试色阶"});
+    let mut doc=sample();
+    doc.selection=Some(Selection::rectangle(doc.dimensions(),[1,1],[9,6]));
+    let created=run(doc,recipe(vec![Step::new("新建",value.clone())]),Colors::default(),BUDGET,&ctx).unwrap();
+    let old=created.active_layer().mask.clone().unwrap();
+    value["edit"]=true.into();
+    value["opacity"]=json!(0.5);
+    value["native"]["values"][1]=json!(1.25);
+    let op=Step::new("修改",value);
+    assert!(run(sample(),recipe(vec![op.clone()]),Colors::default(),BUDGET,&ctx).is_err());
+    let changed=run(created,recipe(vec![op]),Colors::default(),BUDGET,&ctx).unwrap();
+    assert_eq!(changed.layers.len(),2);
+    assert_eq!(changed.active_layer().opacity,32768);
+    assert!(changed.active_layer().mask.as_ref().unwrap().same(&old));
+}
+
+#[test]
+fn relative_warp_rejects_damaged_mesh_and_wrong_plane(){
+    let ctx=Context::standalone();
+    let valid=json!({"kind":"matrix","method":"pixel","bounds":[0,0,26,14],
+        "mesh":{"columns":1,"rows":1,"points":[[2,0],[28,0],[2,14],[28,14]]},"targetMask":false});
+    let doc=play(vec![fill(),Step::new("网格",valid.clone())]);
+    assert_eq!(doc.active_layer().pixels.pixel(0,3)[3],0);
+    assert_eq!(doc.active_layer().pixels.pixel(1,3),[1001,12345,65432,65535]);
+    for index in 0..3{
+        let mut bad=valid.clone();
+        match index{
+            0=>bad["mesh"]["columns"]=129.into(),
+            1=>bad["mesh"]["points"]=json!([[2,0],[28,0],[2,14]]),
+            _=>bad["targetMask"]=true.into(),
+        }
+        assert!(run(doc.clone(),recipe(vec![Step::new("错误网格",bad)]),Colors::default(),BUDGET,&ctx).is_err());
+    }
+}
+
+#[test]
+fn content_scale_replays_relative_to_each_source_and_checks_channel_and_marks(){
+    use mousedraw_edits::{seams,Work};
+    let doc=play(vec![fill()]);
+    let ctx=Context::standalone();
+    let setup=seams::inspect(&doc,&Work::new(&ctx,BUDGET)).unwrap();
+    let mut q=setup.start();
+    q.amount=0.;
+    q.kernel=mousedraw_edits::geometry::Kernel::Nearest;
+    q.target.w=8.;
+    q.guard.add(seams::Mark{pen:seams::Pen::Protect,size:3.,opacity:0.8,
+        points:vec![seams::Dot{point:[4.,3.],pressure:0.65}]}).unwrap();
+    let step=|q:&seams::State|Step::new("缩放",json!({"kind":"scaleContent","settings":q,"targetMask":false}));
+    let res=run(doc.clone(),recipe(vec![step(&q)]),Colors::default(),BUDGET,&ctx).unwrap();
+    assert_eq!(res.active_layer().pixels.pixel(2,3),[1001,12345,65432,65535]);
+    assert_eq!(res.active_layer().pixels.pixel(10,3)[3],0);
+    assert_eq!(doc.active_layer().pixels.pixel(10,3)[3],65535);
+    let larger=run(Document::new(26,14,Depth::Sixteen).unwrap(),recipe(vec![fill(),step(&q)]),Colors::default(),BUDGET,&ctx).unwrap();
+    assert_eq!(larger.active_layer().pixels.pixel(14,3)[3],65535);
+    assert_eq!(larger.active_layer().pixels.pixel(17,3)[3],0);
+    q.guard.source=seams::Guard::Channel(0);
+    assert!(run(doc.clone(),recipe(vec![step(&q)]),Colors::default(),BUDGET,&ctx).is_err());
+    q.guard.source=seams::Guard::None;
+    Arc::make_mut(&mut q.guard.marks[0]).points[0].pressure=1.2;
+    assert!(run(doc,recipe(vec![step(&q)]),Colors::default(),BUDGET,&ctx).is_err());
+}

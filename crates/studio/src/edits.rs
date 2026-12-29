@@ -43,7 +43,7 @@ pub(crate) struct Outcome{
 impl Outcome{
     pub fn update(doc:Document)->Self{Self{doc:Some(doc),..Default::default()}}
 }
-struct Pending{label:String,target:Target,task:Ticket<Outcome>,start:f64}
+struct Pending{label:String,target:Target,task:Ticket<Outcome>,start:f64,action:Option<crate::actions::ActionParam>}
 #[derive(Default)]
 pub(crate) struct Edits{
     pending:Option<Pending>,
@@ -61,6 +61,10 @@ impl Edits{
 impl Desk{
     pub(crate) fn submit_edit<F>(&mut self,label:impl Into<String>,op:F)
     where F:FnOnce(Document,usize,&Context)->Result<Outcome>+Send+'static{
+        self.submit_recorded(label,None,op);
+    }
+    pub(crate) fn submit_recorded<F>(&mut self,label:impl Into<String>,action:Option<crate::actions::ActionParam>,op:F)
+    where F:FnOnce(Document,usize,&Context)->Result<Outcome>+Send+'static{
         if self.edits.modal()||self.gallery.open{return;}
         self.finish_ink();
         let label=label.into();
@@ -76,14 +80,18 @@ impl Desk{
             Err(e)=>self.message=e,
             Ok(task)=>{
                 self.message.clear();
-                self.edits.pending=Some(Pending{label,target,task,start:self.now});
+                self.edits.pending=Some(Pending{label,target,task,start:self.now,action});
             }
         }
         self.context.request_repaint();
     }
     pub(crate) fn edit_pixels<F>(&mut self,label:impl Into<String>,f:F)
     where F:FnOnce(&mut Document,&mut Work<'_>)->Result<()>+Send+'static{
-        self.submit_edit(label,move|mut doc,budget,ctx|{
+        self.edit_recorded(label,None,f);
+    }
+    pub(crate) fn edit_recorded<F>(&mut self,label:impl Into<String>,action:Option<crate::actions::ActionParam>,f:F)
+    where F:FnOnce(&mut Document,&mut Work<'_>)->Result<()>+Send+'static{
+        self.submit_recorded(label,action,move|mut doc,budget,ctx|{
             f(&mut doc,&mut Work::new(ctx,budget))?;
             Ok(Outcome::update(doc))
         });
@@ -117,6 +125,7 @@ impl Desk{
                         return;
                     }
                     if old.is_some(){self.shell.last_selection=old;}
+                    self.action_committed(job.action);
                     self.after_history();
                 }
                 if let Some(clip)=out.clipboard{self.edits.clip=Some(clip);self.action_clipboard();}

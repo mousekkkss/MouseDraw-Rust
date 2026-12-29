@@ -28,18 +28,46 @@ fn entry(mut raw:&[u8])->Option<(String,Embedded<'_>)>{
     format(payload)?;
     Some((token,Embedded{name:title(stem),payload}))
 }
-fn links<'a>(mut raw:&'a[u8],all:&mut BTreeMap<String,Embedded<'a>>)->Option<()>{
+fn each<'a>(mut raw:&'a[u8],mut visit:impl FnMut(&'a[u8],&'a[u8])->Option<()>)->Option<()>{
     let mut count=0;
     while raw.len()>=8{
         count+=1;
         if count>1024{return None;}
+        let start=raw;
         let n=length(&mut raw)?;
         let item=take(&mut raw,n)?;
         let padding=(4-n%4)%4;
         if !raw.is_empty(){take(&mut raw,padding)?;}
-        if let Some((key,image))=entry(item)&&all.insert(key,image).is_some(){return None;}
+        visit(item,&start[..start.len()-raw.len()])?;
     }
     raw.iter().all(|b|*b==0).then_some(())
+}
+fn links<'a>(raw:&'a[u8],all:&mut BTreeMap<String,Embedded<'a>>)->Option<()>{
+    each(raw,|item,_|{
+        if let Some((key,image))=entry(item)&&(all.len()>=1024||all.insert(key,image).is_some()){return None;}
+        Some(())
+    })
+}
+fn token(data:&[u8])->Option<String>{
+    let count=usize::from(*data.get(8)?);
+    let text=std::str::from_utf8(data.get(9..9+count)?).ok()?.trim_end_matches('\0');
+    (!text.is_empty()).then(||normalize(text))
+}
+// Preserve just the opaque records referenced by unconverted instances.
+// Editing a valid sibling must not leave a second, older copy of its source.
+fn unresolved(raw:&[u8],skip:&BTreeSet<String>,free:usize)->Option<Arc<[u8]>>{
+    let mut segments=Vec::new();let mut size=0usize;
+    each(raw,|item,segment|{
+        if item.starts_with(b"liFD")&&token(item).is_some_and(|key|skip.contains(&key)){
+            size=size.checked_add(segment.len())?;
+            segments.push(segment);
+        }
+        Some(())
+    })?;
+    if size>free/2{return None;}
+    let mut data=Vec::with_capacity(size);
+    for part in segments{data.extend_from_slice(part);}
+    Some(data.into())
 }
 fn metadata(l:&Layer)->Option<Vec<String>>{
     let v=l.metadata.get(extra::TAGS)?;
@@ -65,7 +93,7 @@ fn normalize(id:&str)->String{
     format!("{:x}",Sha256::digest(id.as_bytes()))[..32].to_owned()
 }
 struct Prepared{token:String,digest:String,bytes:Arc<[u8]>,keep:bool}
-struct LayerData{info:Option<Arc<str>>,stack:Option<filters::Recovered>}
+struct LayerData{id:String,info:Option<Arc<str>>,stack:Option<filters::Recovered>}
 struct Current<'a>{doc:&'a Document,layer:&'a Layer,exact:Option<&'a [u8]>}
 fn placed(data:&[u8],links:&BTreeMap<String,Embedded<'_>>,b:&mut Budget<'_>,cache:&mut BTreeMap<String,Prepared>,current:Current<'_>)->Option<LayerData>{
     if data.len().saturating_mul(12)>b.free{return None;}
@@ -102,11 +130,11 @@ fn placed(data:&[u8],links:&BTreeMap<String,Embedded<'_>>,b:&mut Budget<'_>,cach
         if current.exact.is_some(){b.preserve(filters::STALE);}
         None
     };
-    if stack.as_ref().is_some_and(|f|f.plain){return Some(LayerData{info:None,stack});}
+    if stack.as_ref().is_some_and(|f|f.plain){return Some(LayerData{id,info:None,stack});}
     ready.keep=true;
     let value=json!({"id":id,"name":src.name,"format":format,"dimensions":dimensions,"digest":ready.digest,
         "linked":false,"matrix":matrix,"reset":reset,"levels":levels,"variant":variant});
-    Some(LayerData{info:Some(value.to_string().into()),stack})
+    Some(LayerData{id,info:Some(value.to_string().into()),stack})
 }
 fn rewrite(layer:&Layer,keys:Vec<String>,b:&mut Budget<'_>)->Res<Option<Arc<str>>>{
     if keys.is_empty(){return Ok(None);}
@@ -168,46 +196,74 @@ pub(crate) fn restore(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
         if links(data,&mut sources).is_none(){b.preserve(FALLBACK);return Ok(());}
     }
     let mut ready=BTreeMap::new();
-    let mut partial=false;
+    let mut blocked=BTreeSet::new();
+    let mut unknown=false;
     let start=b.free;
     let mut changes=vec![];
-    let mut planes=doc.planes.len();
     let mut obsolete=Vec::new();
     for (index,layer) in doc.layers.iter().enumerate(){
         let Some(mut keys)=metadata(layer)else{continue;};
         let Some(key)=keys.iter().find(|v|extra::tag(v)==Some(*b"SoLd"))else{
-            partial|=keys.iter().any(|s|matches!(extra::tag(s).as_ref(),Some(b"PlLd"|b"plLd"|b"SoLE")));
+            for k in &keys{
+                match extra::tag(k).as_ref(){
+                    Some(b"PlLd"|b"plLd")=>{
+                        if let Some(id)=doc.assets.get(k).and_then(|raw|token(raw)){blocked.insert(id);}
+                        else{unknown=true;}
+                    }
+                    Some(b"SoLE")=>b.preserve(FALLBACK),
+                    _=>{}
+                }
+            }
             continue;
         };
         b.ctx.checkpoint()?;
         let raw=doc.assets.get(key).ok_or(BAD)?;
-        if layer.group||effect::text(layer)||effect::adjustment(layer){partial=true;continue;}
         let exact=keys.iter().find(|key|extra::tag(key)==Some(filters::TAG)).and_then(|key|doc.assets.get(key)).map(AsRef::as_ref);
         let current=Current{doc,layer,exact};
-        let Some(data)=placed(raw,&sources,b,&mut ready,current)else{partial=true;continue;};
-        if let Some(record)=&data.stack{planes+=record.planes();}
+        let candidate=if layer.group||effect::text(layer)||effect::adjustment(layer){None}
+            else{placed(raw,&sources,b,&mut ready,current)};
+        let Some(data)=candidate else{
+            if raw.len().saturating_mul(12)<=b.free&&let Some(f)=block(raw)
+                &&let Some(name)=descriptor::get(&f,"Idnt"){blocked.insert(normalize(name));}
+            else{unknown=true;}
+            continue;
+        };
         b.claim(data.info.as_ref().map_or(0,|info|info.len())+128)?;
+        let mut retired=Vec::new();
         keys.retain(|k|{
             if matches!(extra::tag(k).as_ref(),Some(b"SoLd"|b"PlLd"|b"plLd"|b"mDfx")){
-                obsolete.push(k.clone());false
+                retired.push(k.clone());false
             }else{true}
         });
         let tags=rewrite(layer,keys,b)?;
-        changes.push((index,data,tags));
+        changes.push((index,data,tags,retired));
     }
     drop(sources);
     b.ctx.checkpoint()?;
     // One payload may back several instances. Avoid forking the shared
     // original if one of those instances uses an unsupported warp or filter.
-    if partial||changes.is_empty()||planes>4096{
+    changes.retain(|(_,data,_,_)|!blocked.contains(&data.id));
+    let planes=doc.planes.len()+changes.iter().filter_map(|(_,d,_,_)|d.stack.as_ref()).map(|s|s.planes()).sum::<usize>();
+    if unknown||changes.is_empty()||planes>4096{
         b.free=start;b.preserve(FALLBACK);
         return Ok(());
     }
-    let keys=labels.iter().filter(|k|!native.contains(*k)).collect::<Vec<_>>();
+    let mut opaque=BTreeMap::new();
+    if !blocked.is_empty(){
+        b.preserve(FALLBACK);
+        for &k in &native{
+            let Some(data)=unresolved(doc.assets.get(k).ok_or(BAD)?,&blocked,b.free)else{
+                b.free=start;return Ok(());
+            };
+            if !data.is_empty(){b.claim(data.len())?;opaque.insert(k.clone(),data);}
+        }
+    }
+    let keys=labels.iter().filter(|k|!native.contains(*k)||opaque.contains_key(*k)).collect::<Vec<_>>();
     if keys.is_empty(){doc.metadata.remove(extra::TAGS);}
     else{doc.metadata.insert(extra::TAGS.into(),json!(keys).to_string().into());}
     obsolete.extend(native.into_iter().cloned());
-    for (index,data,tags) in changes{
+    for (index,data,tags,retired) in changes{
+        obsolete.extend(retired);
         let layer=&mut doc.layers[index];
         if let Some(info)=data.info{layer.metadata.insert(effect::SMART.into(),info);}
         assign(layer,tags);
@@ -217,8 +273,9 @@ pub(crate) fn restore(doc:&mut Document,b:&mut Budget<'_>)->Res<()>{
     for key in obsolete{
         if let Some(data)=doc.assets.remove(&key){b.free=b.free.saturating_add(data.len());}
     }
+    doc.assets.extend(opaque);
     for (id,link) in ready{
-        if link.keep{doc.assets.insert(format!("{PREFIX}{id}"),link.bytes);}
+        if link.keep&&!blocked.contains(&id){doc.assets.insert(format!("{PREFIX}{id}"),link.bytes);}
     }
     Ok(())
 }

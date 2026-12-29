@@ -5,6 +5,7 @@ use super::{Color,Coord,Document,Result,Selection,Work,Layer,Tiles,Depth,EDGE,PI
     BYTES,mul,rgba8,quantize,store,alpha,geometry::{self,Kernel}};
 use mousedraw_canvas::{Blend,effect,vector_mask,tiles};
 use mousedraw_selection as sel;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 mod energy;
 mod protection;
@@ -19,19 +20,19 @@ const CHANGED:&str="图层或选区已变化，请重新打开内容识别缩放
 const MAX_MARKS:usize=1024;
 const MAX_POINTS:usize=131072;
 
-#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Default,Serialize,Deserialize)]
 pub enum Scope{#[default] Contents,Canvas,Selection}
-#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Default,Serialize,Deserialize)]
 pub enum Quality{Quick,#[default] Normal,Fine}
-#[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Default,Serialize,Deserialize)]
 pub enum Guard{#[default] None,Selection,Mask,Opacity,Channel(usize)}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub enum Pen{Protect,Reduce,Erase}
-#[derive(Clone,Copy,Debug,PartialEq)]
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Dot{pub point:Point,pub pressure:f32}
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Mark{pub pen:Pen,pub size:f32,pub opacity:f32,pub points:Vec<Dot>}
-#[derive(Clone,Debug,PartialEq,Default)]
+#[derive(Clone,Debug,PartialEq,Default,Serialize,Deserialize)]
 pub struct Protection{pub source:Guard,pub inverted:bool,pub skin:bool,pub marks:Vec<Arc<Mark>>}
 impl Protection{
     pub fn active(&self)->bool{self.source!=Guard::None||self.skin||!self.marks.is_empty()}
@@ -53,7 +54,7 @@ impl Mark{
     }
 }
 
-#[derive(Clone,Copy,Debug,Default,PartialEq)]
+#[derive(Clone,Copy,Debug,Default,PartialEq,Serialize,Deserialize)]
 pub struct Rect{pub x:f64,pub y:f64,pub w:f64,pub h:f64}
 impl Rect{
     fn bounds([x,y,u,v]:[u32;4])->Self{Self{x:x as f64,y:y as f64,w:(u-x)as f64,h:(v-y)as f64}}
@@ -114,7 +115,7 @@ pub fn inspect(d:&Document,w:&Work<'_>)->Result<Setup>{
     Ok(Setup{size,layer:l.id,mask,contents,selection,copy_required,linked,choices})
 }
 
-#[derive(Clone,Debug,PartialEq)]
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct State{
     pub scope:Scope,pub source:Rect,pub target:Rect,pub anchor:u8,pub relative:bool,pub linked:bool,
     pub amount:f32,pub quality:Quality,pub guard:Protection,pub kernel:Kernel,

@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-fill = { path = "../fill" }
 mousedraw-actions = { path = "../actions" }
 mousedraw-output = { path = "../output" }
 mousedraw-interchange = { path = "../interchange" }

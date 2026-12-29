@@ -132,3 +132,107 @@ fn compact_and_desktop_action_dialogs_do_not_edit_documents(){
     }
     assert_eq!(d.editor.revision(),old);
 }
+
+fn wait_edits(d:&mut Desk){
+    let end=Instant::now()+Duration::from_secs(15);
+    while d.edits.busy(){
+        assert!(Instant::now()<end,"{}",d.message);
+        d.tick_edits();d.tick_actions();std::thread::sleep(Duration::from_millis(1));
+    }
+}
+#[test]
+fn recorder_does_not_evaluate_parameters_when_off_or_publish_failed_jobs(){
+    let mut d=desk();
+    assert!(d.action_parameter("空闲",||panic!("录制未开启")).is_none());
+    capture(&mut d);
+    let param=|d:&Desk|d.action_parameter("填充",||json!({"kind":"fill","rgba16":[765,4321,9876,65535]}));
+    d.edit_recorded("填充",param(&d),|_,_|Err("模拟失败".into()));
+    wait_edits(&mut d);
+    d.edit_recorded("填充",param(&d),|_,_|Ok(()));
+    assert!(d.cancel_edit());
+    d.edit_recorded("填充",param(&d),|_,_|Ok(()));
+    d.editor.add_layer().unwrap();
+    wait_edits(&mut d);
+    d.actions_command(403);wait(&mut d);
+    let steps=&d.actions.book.selected().unwrap().steps;
+    assert_eq!(steps.len(),1);
+    assert_eq!(steps[0].op["kind"],"new");
+    assert_eq!(d.editor.doc().layers.len(),2);
+}
+#[test]
+fn committed_filter_records_the_suffix_or_replacement_with_16_bit_maps(){
+    use mousedraw_canvas::Selection;
+    use mousedraw_filters as fx;
+    let mut d=desk();
+    let mut doc=d.editor.doc().clone();
+    let mut alpha=Selection::new(doc.dimensions(),0);
+    alpha.row_mut(3,4)[0]=21543;
+    let id=doc.active;
+    let op=fx::Op::Automatic(fx::Automatic::Contrast);
+    let mut first=fx::Step::new(op.clone(),Some(&alpha));
+    first.depth=Some(fx::Mask::Coverage(alpha.clone()));
+    let base=fx::Stack{base:Default::default(),steps:vec![first],editing:false};
+    base.store(&mut doc,id).unwrap();
+    d.editor=Editor::new(doc);
+    capture(&mut d);
+    let mut stack=fx::Stack::read(d.editor.doc(),id).unwrap().unwrap();
+    stack.steps.push(fx::Step::new(op.clone(),None));
+    stack.steps.push(fx::Step::new(op,None));
+    let job=fx::Job::stack(d.editor.doc(),&stack);
+    d.editor.edit("追加",|d|stack.store(d,id)).unwrap();
+    d.action_filter(&job);
+    let mut updated=fx::Stack::read(d.editor.doc(),id).unwrap().unwrap();
+    updated.steps[0].opacity=14321;updated.steps[1].enabled=false;
+    let job=fx::Job::stack(d.editor.doc(),&updated);
+    d.editor.edit("修改",|d|updated.store(d,id)).unwrap();
+    d.action_filter(&job);
+    d.actions_command(403);wait(&mut d);
+    let recorded=&d.actions.book.selected().unwrap().steps;
+    assert_eq!(recorded.len(),2,"{}",d.message);
+    let append=&recorded[0].op;
+    assert_eq!(append["output"],"stack");
+    assert_eq!(append["chain"].as_array().unwrap().len(),2);
+    let replace=&recorded[1].op;
+    assert_eq!(replace["output"],"replace");
+    assert_eq!(replace["chain"].as_array().unwrap().len(),3);
+    assert_eq!(replace["chain"][0]["mask"]["depth"],16);
+    assert_eq!(replace["chain"][0]["depthMap"]["depth"],16);
+    assert_eq!(replace["chain"][1]["enabled"],false);
+    assert!((replace["chain"][0]["opacity"].as_f64().unwrap()*65535.-14321.).abs()<1e-6);
+}
+#[test]
+fn affine_crop_and_selection_parameters_require_their_own_session(){
+    use crate::geometry::{frame::{Frame,Mode},page::model::{Model,Kind}};
+    use mousedraw_selection::{Mode as Combine,Shape};
+    let mut d=desk();capture(&mut d);
+    let abandoned=d.action_parameter("旧录制",||json!({"kind":"fill"}));
+    d.actions_command(403);wait(&mut d);capture(&mut d);
+    let mut f=Frame::new(Mode::Free,[0.,0.,23.,19.]);
+    f.affine.turn=15.;f.affine.pivot=[0.1,0.9];f.affine.size=[-1.,0.8];
+    let action=d.action_transform("自由变换",&f,Default::default());
+    d.editor.edit("自由变换",|doc|{doc.active_mut().opacity=30000;Ok(())}).unwrap();
+    d.action_committed(abandoned);
+    d.action_committed(action);
+    let mut model=Model::new(Kind::Canvas,d.editor.doc());
+    model.relative=true;model.rect=[0.,0.,41.,20.];model.anchor=Some([1.,0.]);
+    model.normalize();
+    let plan=model.plan(d.color,d.background);
+    let action=d.action_frame(model,plan);
+    d.edit_recorded("画布大小",action,move|d,w|plan.apply(d,w));
+    wait_edits(&mut d);
+    let shape=Shape::Rect{a:[1.,1.],b:[12.,9.],radius:3.};
+    let action=d.action_region("选区",&shape,Combine::Add,false,1.5);
+    d.editor.edit("选区",|doc|{doc.selection=Some(mousedraw_canvas::Selection::new(doc.dimensions(),65535));Ok(())}).unwrap();
+    d.action_committed(action);
+    d.actions_command(403);wait(&mut d);
+    let steps=&d.actions.book.selected().unwrap().steps;
+    assert_eq!(steps.len(),3,"{}",d.message);
+    assert_eq!(steps[0].op["params"]["sx"],-1.);
+    assert_eq!(steps[0].op["params"]["pivotY"],0.9);
+    assert_eq!(steps[1].op["anchor"],2);
+    assert_eq!(steps[1].op["rect"]["w"],10.);
+    assert_eq!(steps[1].op["erase"],false);
+    assert_eq!(steps[2].op["radius"],3.);
+    assert_eq!(steps[2].op["mode"],"add");
+    assert_eq!(steps[2].op["antialias"],false);
+}

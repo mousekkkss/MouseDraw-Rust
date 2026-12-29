@@ -88,16 +88,16 @@ impl Dialog{
         let pass=Pass{preserve_alpha:!o.new_layer&&o.keep,opacity:((u32::from(o.opacity)*65535+50)/100) as u16,
             blend:o.mode,..Pass::solid(rgba16([r,g,b,255]))};
         let title=if self.stroke{"选区描边"}else{"填充"};
-        if d.actions.recording(){
+        let action=d.action_parameter(title,||{
             let side=match o.side{Side::Inside=>"inside",Side::Outside=>"outside",Side::Center=>"center"};
-            d.action_parameter(title,serde_json::json!({
+            serde_json::json!({
                 "kind":if self.stroke{"stroke"}else{"fill"},
                 "color":format!("#{r:02x}{g:02x}{b:02x}"),"opacity":f64::from(o.opacity)/100.,
                 "blend":o.mode.code(),"preserve":!o.new_layer&&o.keep,"layer":o.new_layer,
                 "side":side,"width":o.width,"rounded":o.rounded
-            }));
-        }
-        d.submit_edit(title,move|mut doc,budget,ctx|{
+            })
+        });
+        d.submit_recorded(title,action,move|mut doc,budget,ctx|{
             let selection=doc.selection.clone();
             let mut work=Work::new(ctx,budget);
             if self.stroke{

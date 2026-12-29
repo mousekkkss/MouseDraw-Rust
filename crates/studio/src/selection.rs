@@ -275,7 +275,9 @@ impl Desk {
             201|202=>{
                 let mut opts=self.selections.options.matching(self.editor.doc());
                 opts.contiguous=code==201;
-                self.select_job(if code==201{"扩大选取"}else{"选取相似"},move|d,_,w|{
+                let title=if code==201{"扩大选取"}else{"选取相似"};
+                let action=self.action_match(title,opts);
+                self.select_recorded(title,action,move|d,_,w|{
                     Ok(Answer::Selection(Some(mask::similar(d,opts,w)?)))
                 });
             }

@@ -71,16 +71,31 @@ impl Playback{
         if let Some(s)=&self.doc.selection&&self.source.selection.as_ref().is_none_or(|o|!o.same(s)){
             bytes=bytes.saturating_add(s.bytes());
         }
-        let mut charge=|cur:&Tiles,old:Option<&Tiles>|{
+        for (key,value) in &self.doc.assets{
+            if self.source.assets.get(key).is_none_or(|old|!Arc::ptr_eq(old,value)){
+                bytes=bytes.saturating_add(value.len());
+            }
+        }
+        for (key,value) in &self.doc.metadata{
+            if self.source.metadata.get(key).is_none_or(|old|!Arc::ptr_eq(old,value)){
+                bytes=bytes.saturating_add(value.len());
+            }
+        }
+        let charge=|cur:&Tiles,old:Option<&Tiles>|{
             let count=cur.iter().filter(|(key,t)|!old.and_then(|o|o.tile(*key)).is_some_and(|p|Arc::ptr_eq(p,t))).count();
-            bytes=bytes.saturating_add(count.saturating_mul(BYTES+96));
+            count.saturating_mul(BYTES+96)
         };
         for l in &self.doc.layers{
             let old=self.source.layer(l.id);
-            charge(&l.pixels,old.map(|o|&o.pixels));
-            if let Some(t)=&l.mask{charge(t,old.and_then(|o|o.mask.as_ref()));}
+            for (key,value) in &l.metadata{
+                if old.and_then(|o|o.metadata.get(key)).is_none_or(|prior|!Arc::ptr_eq(prior,value)){
+                    bytes=bytes.saturating_add(value.len());
+                }
+            }
+            bytes=bytes.saturating_add(charge(&l.pixels,old.map(|o|&o.pixels)));
+            if let Some(t)=&l.mask{bytes=bytes.saturating_add(charge(t,old.and_then(|o|o.mask.as_ref())));}
         }
-        for (key,t) in &self.doc.planes{charge(t,self.source.planes.get(key));}
+        for (key,t) in &self.doc.planes{bytes=bytes.saturating_add(charge(t,self.source.planes.get(key)));}
         bytes
     }
     /// A prompt never holds a worker. Resume with confirm=true only for the
@@ -130,7 +145,7 @@ impl Playback{
                 if flag(op,"layer",false){edits::insert_layer(&mut self.doc,Layer::empty(0,"填充"))?;}
                 edits::fill(&mut self.doc,pass,&mut work)?;
             }
-            "auto"|"tone"|"filter"|"resize"|"crop"|"trim"|"matrix"|"transform"|"depth"=>imaging::apply(&mut self.doc,op,self.colors,&self.rows,ctx,budget)?,
+            "auto"|"tone"|"filter"|"resize"|"crop"|"trim"|"matrix"|"transform"|"depth"|"scaleContent"=>imaging::apply(&mut self.doc,op,self.colors,&self.rows,ctx,budget)?,
             "paint"=>ink::paint(&mut self.doc,op,ctx,budget)?,
             _=>return Err("未知动作类型".into()),
         }
@@ -181,7 +196,10 @@ fn blend(v:&Value)->Result<Blend>{
 fn target(d:&Document,t:&Value)->Result<u64>{
     if !field(t,"name").is_empty(){
         let name=field(t,"name");
-        return d.layers.iter().rev().find(|l|l.name==name&&l.group==flag(t,"group",false)).map(|l|l.id).ok_or_else(||"未找到指定名称的图层".into());
+        let mut matches=d.layers.iter().rev().filter(|l|l.name==name&&l.group==flag(t,"group",false));
+        let id=matches.next().ok_or("未找到指定名称的图层")?.id;
+        if flag(t,"unique",false)&&matches.next().is_some(){return Err("存在同名图层，请先重命名".into());}
+        return Ok(id);
     }
     let offset=t["offset"].as_i64().unwrap_or(0);
     let i=d.active_index().ok_or("活动图层无效")?;
@@ -203,7 +221,7 @@ pub(crate) fn supports(v:&Value)->bool{
             &&v["native"]["brush"]["sequence"]["tips"].as_array().is_none_or(|a|a.is_empty()),
         "crop"=>matches!(field(v,"mode"),"crop"|"canvas"|"straighten"|"perspective"),
         "stop"|"choose"|"group"|"auto"|"tone"|"filter"|"selection"|"saveSelection"|"region"|"modify"|"match"|"moveSelection"|
-        "fill"|"stroke"|"resize"|"matrix"|"transform"|"trim"|"depth"=>true,
+        "fill"|"stroke"|"resize"|"matrix"|"transform"|"trim"|"depth"|"scaleContent"=>true,
         _=>false,
     }
 }

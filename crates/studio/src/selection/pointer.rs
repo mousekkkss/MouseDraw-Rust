@@ -244,7 +244,9 @@ impl Desk{
     }
     fn select_shape(&mut self,mut shape:mask::Shape,mode:Mode,code:u16){
         let opts=self.selections.options.clone();
-        self.select_job(super::ui::tool_name(code),move|d,_,w|{
+        let title=super::ui::tool_name(code);
+        let action=if code==332{None}else{self.action_region(title,&shape,mode,opts.aa,opts.feather)};
+        self.select_recorded(title,action,move|d,_,w|{
             if code==332&&let mask::Shape::Polygon(points)=&mut shape{
                 magnet(d,points,&opts,w)?;
             }
@@ -253,7 +255,8 @@ impl Desk{
         });
     }
     pub(super) fn transform_selection(&mut self,t:Transform){
-        self.select_job("变换选区",move|d,_,w|{
+        let action=self.action_move_selection(t,false);
+        self.select_recorded("变换选区",action,move|d,_,w|{
             let data=d.selection.as_ref().ok_or("请先建立选区")?;
             Ok(Answer::Selection(Some(mask::transform(data,t,w)?)))
         });

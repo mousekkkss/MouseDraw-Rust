@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-fill = { path = "../fill" }
 flate2 = "1"
 base64 = "0.22"
 sha2 = "0.10"
@@ -18,5 +19,5 @@ mousedraw-smart = { path = "../smart" }
 mousedraw-mds = { path = "../mds" }
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-workset = { path = "../workset" }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

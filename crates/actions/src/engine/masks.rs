@@ -121,27 +121,38 @@ fn shape(v:&Value,size:Coord,w:s::Work<'_>)->Result<Selection>{
     }
     let (a,b)=(points[0],points[1]);
     let shape=match field(v,"shape"){
-        "rect"=>Shape::rect(a,b),"ellipse"=>Shape::Ellipse{a,b},"polygon" if points.len()>=3=>Shape::Polygon(points),
+        "rect"=>Shape::Rect{a,b,radius:v["radius"].as_f64().unwrap_or(0.).clamp(0.,65536.) as f32},
+        "ellipse"=>Shape::Ellipse{a,b},"polygon" if points.len()>=3=>Shape::Polygon(points),
         _=>return Err("选区图形无效".into())
     };
     let mask=s::rasterize(size,&shape,flag(v,"antialias",true),w)?;
     if v["feather"].as_f64().unwrap_or(0.)>0.{
-        s::modify(&mask,Modify::Feather,num(v,"feather",0.,512.)? as f32,false,Corner::Round,w.reserve(mask.bytes())?)
+        s::modify(&mask,Modify::Feather,num(v,"feather",0.,2048.)? as f32,false,Corner::Sharp,w.reserve(mask.bytes())?)
     }else{Ok(mask)}
+}
+fn named_channel(d:&Document,v:&Value)->Result<Option<Channel>>{
+    let name=field(v,"name");
+    let mut matching=s::channels(d)?.into_iter().filter(|c|c.name==name);
+    let channel=matching.next();
+    if flag(v,"unique",false)&&(channel.is_none()||matching.next().is_some()){
+        return Err("请检查所需通道是否存在且名称唯一".into());
+    }
+    Ok(channel)
 }
 fn from_source(d:&Document,v:&Value,w:s::Work<'_>)->Result<Selection>{
     let mut input=match field(v,"source"){
         "layer"=>Input::new(Source::Layer(target(d,&v["target"])?),Component::Alpha),
         "mask"=>Input::new(Source::Mask(target(d,&v["target"])?),Component::Alpha),
-        "component"=>Input::new(Source::Merged,match v["component"].as_i64(){
+        "component"=>Input::new(if flag(v,"visible",false){Source::Visible}else{Source::Merged},match v["component"].as_i64(){
             Some(0)=>Component::Red,Some(1)=>Component::Green,Some(2)=>Component::Blue,
             Some(3)=>Component::Alpha,_=>Component::Luma,
         }),
         "stored"=>{
-            let ch=s::channels(d)?.into_iter().find(|c|c.name==field(v,"name")).ok_or("未找到存储的选区")?;
+            let ch=named_channel(d,v)?.ok_or("未找到存储的选区")?;
             Input::new(Source::Channel(ch.plane),Component::Alpha)
         }
         "alpha"=>return decode(&v["area"],d.dimensions(),w),
+        "current"=>Input::new(Source::Selection,Component::Alpha),
         "group"=>{
             let id=target(d,&v["target"])?;
             if !d.layer(id).is_some_and(|l|l.group){return Err("请选择图层组".into());}
@@ -156,7 +167,13 @@ fn from_source(d:&Document,v:&Value,w:s::Work<'_>)->Result<Selection>{
         _=>return Err("选区来源无效".into())
     };
     input.invert=flag(v,"inverse",false);
-    s::extract(d,input,false,w)
+    if flag(v,"associated",false){
+        input.component=match v["component"].as_i64(){
+            Some(0)=>Component::Red,Some(1)=>Component::Green,Some(2)=>Component::Blue,
+            Some(3)=>Component::Alpha,_=>Component::Luma,
+        };
+    }
+    s::extract(d,input,flag(v,"associated",false),w)
 }
 
 impl Playback{
@@ -174,7 +191,17 @@ impl Playback{
             "saveSelection"=>{
                 let mask=selected()?;
                 let name=crate::clean(field(op,"name"),"选区",120);
-                if flag(op,"replace",false)&&let Some(ch)=s::channels(d)?.into_iter().find(|c|c.name==name){
+                if flag(op,"layerMask",false){
+                    let id=target(d,&op["target"])?;
+                    if !d.editable(id){return Err("请先解除图层锁定".into());}
+                    let how=mode(op)?;
+                    let result=if how!=Mode::Replace&&d.layer(id).is_some_and(|l|l.mask.is_some()){
+                        let old=s::extract(d,Input::new(Source::Mask(id),Component::Alpha),false,w)?;
+                        s::combine(Some(&old),mask,how,w.reserve(old.bytes())?)?
+                    }else{mask.clone()};
+                    w.reserve(result.bytes().saturating_mul(5))?;
+                    result.install_mask(d.layer_mut(id).ok_or("未找到目标图层")?);
+                }else if flag(op,"replace",false)&&let Some(ch)=named_channel(d,op)?{
                     let old=s::extract(d,Input::new(Source::Channel(ch.plane),Component::Alpha),false,w)?;
                     let out=s::combine(Some(&old),mask,mode(op)?,w.reserve(old.bytes())?)?;
                     let pixels=s::channel_tiles(&out,w.reserve(old.bytes()+out.bytes())?)?;
@@ -185,9 +212,22 @@ impl Playback{
                 }
                 return Ok(())
             }
-            "moveSelection"=>s::transform(selected()?,s::Transform{
-                offset:[num(op,"x",-65536.,65536.)? as f32,num(op,"y",-65536.,65536.)? as f32],..Default::default()
-            },w)?,
+            "moveSelection"=>{
+                let mask=selected()?;
+                let center=if flag(op,"centered",false){
+                    let [l,t,r,b]=mask.bounds().ok_or("选区为空")?;
+                    [(l+r) as f32*0.5,(t+b) as f32*0.5]
+                }else if op["center"].is_null(){[0.;2]}else{
+                    serde_json::from_value(op["center"].clone()).map_err(|_|"选区中心无效")?
+                };
+                let scale=|key:&str|->Result<f32>{
+                    if op[key].is_null(){Ok(1.)}else{Ok(num(op,key,-320.,320.)? as f32)}
+                };
+                s::transform(mask,s::Transform{
+                    center,scale:[scale("sx")?,scale("sy")?],radians:op["angle"].as_f64().unwrap_or(0.).to_radians() as f32,
+                    offset:[num(op,"x",-65536.,65536.)? as f32,num(op,"y",-65536.,65536.)? as f32],
+                },w)?
+            }
             "modify"=>{
                 let how=match field(op,"mode"){
                     "expand"=>Modify::Expand,"contract"=>Modify::Contract,"border"=>Modify::Border,
@@ -197,8 +237,11 @@ impl Playback{
                 s::modify(selected()?,how,num(op,"amount",0.,2048.)? as f32,flag(op,"keep",false),corner,w)?
             }
             "match"=>s::similar(d,s::Match{
-                source:if flag(op,"all",false){Source::Merged}else{Source::Layer(d.active)},
-                tolerance:num(op,"tolerance",0.,255.)? as f32,contiguous:flag(op,"connected",true),..Default::default()
+                source:if flag(op,"visible",false){Source::Visible}else if flag(op,"all",false){Source::Merged}else{Source::Layer(d.active)},
+                tolerance:num(op,"tolerance",0.,255.)? as f32,contiguous:flag(op,"connected",true),
+                diagonal:flag(op,"diagonal",false),antialias:flag(op,"antialias",true),
+                sample_radius:op["sampleRadius"].as_f64().unwrap_or(0.).clamp(0.,50.).round() as u8,
+                gap:op["gap"].as_f64().unwrap_or(0.).clamp(0.,32.).round() as u8,
             },w)?,
             "stroke"=>{
                 let original=selected()?.clone();
@@ -224,7 +267,8 @@ impl Playback{
             }
             _=>return Err("选区操作无效".into()),
         };
-        d.selection=Some(mask);
+        let clear_empty=field(op,"kind")=="modify"||field(op,"kind")=="region"&&mode(op)?==Mode::Replace;
+        d.selection=if clear_empty&&mask.bounds().is_none(){None}else{Some(mask)};
         Ok(())
     }
 }

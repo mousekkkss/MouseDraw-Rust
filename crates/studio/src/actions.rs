@@ -15,6 +15,7 @@ mod ui;
 #[cfg(test)]
 mod tests;
 use capture::Capture;
+pub(crate) use capture::ActionParam;
 use files::{Picker,Library};
 use jobs::{Player,Task};
 use ui::{Dialog,Settings};

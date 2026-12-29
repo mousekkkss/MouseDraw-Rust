@@ -8,7 +8,7 @@ use frame::{pt,pos};
 use widgets::{icon,color,sep};
 use tx::{Pt,Quad,add,sub,mix,center,rectangle};
 use std::time::Duration;
-mod model;
+pub(crate) mod model;
 mod board;
 mod controls;
 #[cfg(test)]mod tests;
@@ -179,7 +179,8 @@ impl Page{
         if std::mem::take(&mut self.confirm)&&self.allowed(){
             let plan=self.m.plan(d.color,d.background);
             let label=self.m.kind.label();
-            d.edit_pixels(label,move|doc,w|plan.apply(doc,w));
+            let action=d.action_frame(self.m,plan);
+            d.edit_recorded(label,action,move|doc,w|plan.apply(doc,w));
             if !d.edits.busy(){self.error=d.message.clone();return true;}
             return false;
         }

@@ -3,10 +3,12 @@ use super::*;
 type Task=Box<dyn FnOnce(&Document,Option<&Selection>,Work<'_>)->Result<Answer,String>+Send>;
 pub(super) struct Request{
     pub(super) title:&'static str,
+    action:Option<crate::actions::ActionParam>,
     task:Task,
 }
 pub(super) struct Job{
     pub(super) title:&'static str,
+    action:Option<crate::actions::ActionParam>,
     stamp:Stamp,
     ticket:Ticket<Answer>,
 }
@@ -40,10 +42,14 @@ impl Stamp{
 impl Desk{
     pub(super) fn select_job(&mut self,title:&'static str,
         f:impl FnOnce(&Document,Option<&Selection>,Work<'_>)->Result<Answer,String>+Send+'static){
+        self.select_recorded(title,None,f);
+    }
+    pub(super) fn select_recorded(&mut self,title:&'static str,action:Option<crate::actions::ActionParam>,
+        f:impl FnOnce(&Document,Option<&Selection>,Work<'_>)->Result<Answer,String>+Send+'static){
         if self.selections.pending.len()>=16{
             self.message="当前选区操作较多，请稍候再试".into();return;
         }
-        let req=Request{title,task:Box::new(f)};
+        let req=Request{title,action,task:Box::new(f)};
         if self.selections.job.is_some(){self.selections.pending.push_back(req);}
         else if let Err(e)=self.start_selection_job(req){self.message=e;}
     }
@@ -58,7 +64,7 @@ impl Desk{
             (request.task)(&doc,quick.as_ref(),Work::new(ctx,budget))
         })?;
         self.message.clear();
-        self.selections.job=Some(Job{title:request.title,ticket,stamp});
+        self.selections.job=Some(Job{title:request.title,ticket,stamp,action:request.action});
         Ok(())
     }
     pub(super) fn poll_selection_jobs(&mut self){
@@ -67,7 +73,9 @@ impl Desk{
         let completed=self.selections.job.take().unwrap();
         let result=result.and_then(|value|{
             if !completed.stamp.current(self){return Err("画布已变化，本次选区计算已取消".into());}
-            self.apply_selection_answer(completed.title,value)
+            self.apply_selection_answer(completed.title,value)?;
+            if self.editor.revision()!=completed.stamp.revision{self.action_committed(completed.action);}
+            Ok(())
         }).and_then(|()|{
             if let Some(req)=self.selections.pending.pop_front(){self.start_selection_job(req)?;}
             Ok(())
@@ -110,7 +118,8 @@ impl Desk{
     }
     pub(super) fn load_source(&mut self,input:Input,mode:Mode){
         self.end_channel_edit();
-        self.select_job("载入选区",move|d,_,w|{
+        let action=self.action_source(input,mode);
+        self.select_recorded("载入选区",action,move|d,_,w|{
             let loaded=mask::extract(d,input,true,w)?;
             let out=mask::combine(d.selection.as_ref(),&loaded,mode,w.reserve(loaded.bytes())?)?;
             Ok(Answer::Selection(Some(out)))

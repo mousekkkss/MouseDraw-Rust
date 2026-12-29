@@ -101,6 +101,29 @@ fn corrupt_digest_never_injects_modified_data(){
     assert_eq!(restored.doc.layers[0].pixels.pixel(1,3),[51000,1122,303,45000]);
 }
 #[test]
+fn unsupported_transform_keeps_its_peers_together_and_leaves_other_sources_editable(){
+    let mut document=pair();
+    let id="0b15e5c46f1a43d281cde2551d6fbfc2";
+    document.assets.insert(format!("{PREFIX}{id}"),document.assets[KEY].clone());
+    let mut separate=document.active_layer().clone();
+    separate.id=3;
+    let meta=separate.metadata[effect::SMART].replace(ID,id);
+    separate.metadata.insert(effect::SMART.into(),meta.into());
+    document.layers.push(separate);
+    let mut bytes=encode(&document,Format::Psd).0;
+    let at=bytes.windows(8).position(|p|p==b"warpNone").unwrap();
+    bytes[at..at+8].copy_from_slice(b"warpFlag");
+    for _ in 0..2{
+        let imported=open(&bytes);
+        assert!(imported.warnings.iter().any(|s|s==FALLBACK));
+        assert!(!effect::smart(&imported.doc.layers[0]));
+        assert!(!effect::smart(&imported.doc.layers[1]));
+        assert!(effect::smart(&imported.doc.layers[2]));
+        bytes=encode(&imported.doc,Format::Psb).0;
+        assert_eq!(bytes.windows(4).filter(|s|*s==b"liFD").count(),2);
+    }
+}
+#[test]
 fn projective_pole_and_quilt_are_never_guessed(){
     let mut m=ORIGIN;m[6]=-0.25;
     assert!(geometry::corners([7,5],m).is_none());

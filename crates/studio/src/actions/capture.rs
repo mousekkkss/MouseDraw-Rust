@@ -4,11 +4,19 @@ use mousedraw_workset::Context as Work;
 use std::collections::VecDeque;
 mod infer;
 mod serialize;
+mod parameters;
 
 use crate::paint::ActionInk;
+type Prepare=Box<dyn FnOnce(&Work,usize)->Result<Step>+Send>;
+pub(crate) struct ActionParam{
+    session:Arc<()>,
+    candidate:Box<Candidate>,
+}
 enum Candidate{
     Command(u16),
     Exact(Step),
+    Deferred(Prepare),
+    Adjustment{edit:bool,selection:bool},
     Filter(fx::Job),
 }
 enum Captured{
@@ -19,6 +27,7 @@ enum Captured{
 struct Entry{revision:Option<u64>,out:Captured}
 struct Undo{revision:u64,id:String}
 pub(super) struct Capture{
+    session:Arc<()>,
     project:u64,revision:u64,before:Document,rows:Vec<u64>,candidate:Option<Candidate>,
     events:VecDeque<Entry>,
     recorded:Vec<Undo>,undone:Vec<(u64,Captured)>,count:usize,skipped:usize,samples:usize,
@@ -26,7 +35,7 @@ pub(super) struct Capture{
 }
 impl Capture{
     fn new(d:&Desk)->Self{
-        Self{project:d.projects.current.key,revision:d.editor.revision(),before:d.editor.doc().clone(),rows:d.selected_layers(),
+        Self{session:Arc::new(()),project:d.projects.current.key,revision:d.editor.revision(),before:d.editor.doc().clone(),rows:d.selected_layers(),
             candidate:None,events:VecDeque::new(),recorded:vec![],undone:vec![],samples:0,
             count:0,skipped:0,closing:false,seen:d.now}
     }
@@ -102,8 +111,23 @@ impl Capture{
         self.undone.clear();
         let label=d.editor.history().next_back().unwrap_or("动作步骤").to_owned();
         let result=match candidate{
-            Some(Candidate::Filter(job))=>self.prepare(d,move|ctx,bytes|serialize::filter(job,&label,ctx,bytes)),
+            Some(Candidate::Filter(job))=>{
+                let before=self.before.clone();
+                self.prepare(d,move|ctx,bytes|serialize::filter(job,&label,&before,ctx,bytes))
+            }
             Some(Candidate::Exact(step))=>{self.ready(Some(rev),step);Ok(())}
+            Some(Candidate::Deferred(task))=>self.prepare(d,task),
+            Some(Candidate::Adjustment{edit,selection}) if doc.active_layer().metadata.contains_key(mousedraw_canvas::effect::ADJUSTMENT)=>{
+                let l=doc.active_layer();
+                let text=l.metadata[mousedraw_canvas::effect::ADJUSTMENT].clone();
+                let mut op=json!({"kind":"tone","output":"adjustment","edit":edit,"clip":l.clip,"selection":selection,
+                    "name":l.name,"opacity":f64::from(l.opacity)/65535.});
+                self.prepare(d,move|_,bytes|{
+                    if text.len()>act::MAX_FILE.min(bytes/8){return Err("调整层参数过大，已跳过本步".into());}
+                    op["native"]=serde_json::from_str(&text).map_err(|_|"无法解析调整层参数")?;
+                    Ok(Step::new(&label,op))
+                })
+            }
             other=>{
                 let code=if let Some(Candidate::Command(c))=other{c}else{0};
                 if let Some(step)=infer::step(d,code,&self.before,&label){
@@ -208,15 +232,32 @@ impl Desk{
             }
         });
     }
-    pub(crate) fn action_parameter(&mut self,label:&str,op:Value){
-        if let Some(c)=&mut self.actions.recording&&!c.closing{
-            c.candidate=Some(Candidate::Exact(Step::new(label,op)));c.seen=self.now;
+    fn parameter(&self,build:impl FnOnce()->Candidate)->Option<ActionParam>{
+        let c=self.actions.recording.as_ref()?;
+        if c.closing||c.project!=self.projects.current.key{return None;}
+        Some(ActionParam{session:c.session.clone(),candidate:Box::new(build())})
+    }
+    pub(crate) fn action_parameter(&self,label:&str,op:impl FnOnce()->Value)->Option<ActionParam>{
+        self.parameter(||Candidate::Exact(Step::new(label,op())))
+    }
+    // The token travels with the work item and is consumed once, only after
+    // its target check and history commit. A rejected or cancelled job drops it.
+    pub(crate) fn action_committed(&mut self,param:Option<ActionParam>){
+        if let Some(p)=param&&self.actions.recording.as_ref().is_some_and(|c|Arc::ptr_eq(&c.session,&p.session)){
+            self.record_committed(*p.candidate);
         }
     }
-    pub(crate) fn action_filter(&mut self,job:&fx::Job){
-        if let Some(c)=&mut self.actions.recording&&c.project==self.projects.current.key{
-            c.candidate=Some(Candidate::Filter(job.clone()));c.seen=self.now;
+    fn record_committed(&mut self,candidate:Candidate){
+        if let Some(c)=&mut self.actions.recording&&c.project==self.projects.current.key&&c.revision!=self.editor.revision(){
+            c.candidate=Some(candidate);
+            self.with_actions(Actions::poll_capture);
         }
+    }
+    pub(crate) fn action_adjustment(&mut self,edit:bool,selection:bool){
+        if self.actions.recording(){self.record_committed(Candidate::Adjustment{edit,selection});}
+    }
+    pub(crate) fn action_filter(&mut self,job:&fx::Job){
+        if self.actions.recording(){self.record_committed(Candidate::Filter(job.clone()));}
     }
     pub(crate) fn action_clipboard(&mut self){
         if let Some(c)=&mut self.actions.recording&&let Some(Candidate::Command(code @ (30|31)))=c.candidate{

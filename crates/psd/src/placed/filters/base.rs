@@ -53,9 +53,11 @@ fn open(bytes:&[u8],size:Coord,budget:usize,ctx:&Context)->Res<Plane>{
     reader.limits(limits);
     let mut decoder=reader.into_decoder().map_err(|_|INVALID)?;
     let (w,h)=decoder.dimensions();
+    let color=decoder.color_type();
+    if !matches!(color.bits_per_pixel()/u16::from(color.channel_count()),8|16){return Err(INVALID.into());}
     let pixels=u64::from(w)*u64::from(h);
     if pixels!=u64::from(size[0])*u64::from(size[1])
-        ||pixels.saturating_mul(8).saturating_add(2*decoder.total_bytes())>budget as u64{return Err(LIMIT.into());}
+        ||pixels.saturating_mul(8).saturating_add(decoder.total_bytes().saturating_mul(2))>budget as u64{return Err(LIMIT.into());}
     let orientation=decoder.orientation().unwrap_or(Orientation::NoTransforms);
     ctx.checkpoint()?;
     let mut image=DynamicImage::from_decoder(decoder).map_err(|_|INVALID)?;
@@ -67,8 +69,8 @@ fn open(bytes:&[u8],size:Coord,budget:usize,ctx:&Context)->Res<Plane>{
 pub(super) fn project(doc:&Document,payload:&[u8],size:Coord,matrix:geometry::Matrix,b:&mut Budget<'_>)->Res<Tiles>{
     let cap=b.free/2;
     if cap<2<<20{return Err(LIMIT.into());}
-    let mut source=open(payload,size,cap,b.ctx)?;
     b.charge(8*u64::from(size[0])*u64::from(size[1]))?;
+    let mut source=open(payload,size,cap,b.ctx)?;
     if let Plane::Tiled(t)=&mut source&&matrix==IDENTITY&&doc.dimensions()==size&&doc.depth==Depth::Sixteen{
         b.claim(t.len()*PAGE)?;
         return Ok(std::mem::take(t));
@@ -91,17 +93,26 @@ pub(super) fn project(doc:&Document,payload:&[u8],size:Coord,matrix:geometry::Ma
         ba*cb-bb*ca,ab*ca-aa*cb,aa*bb-ab*ba,
     ];
     let mut t=Tiles::default();
+    let mut scan=[[0;4];tiles::SIDE];
     for y in lo[1]..hi[1]{
         if y%8==0{b.ctx.checkpoint()?;}
-        for x in lo[0]..hi[0]{
-            let u=x as f64+0.5;let v=y as f64+0.5;
-            let apply=|k:usize|inverse[k]*u+inverse[k+1]*v+inverse[k+2];
-            let denominator=apply(6);
-            let mut p=source.sample([apply(0)/denominator,apply(3)/denominator],size);
-            if doc.depth==Depth::Eight{p=p.map(|v|word(byte(v)));}
-            if p==[0;4]{continue;}
-            if t.tile(tiles::coord(x,y)).is_none()&&t.len()>=cap/PAGE{return Err(LIMIT.into());}
-            t.row_mut(x,y,doc.width)[0]=p;
+        let mut x=lo[0];
+        while x<hi[0]{
+            let n=tiles::span(x,hi[0]);
+            let mut visible=false;
+            for (index,pixel) in scan[..n].iter_mut().enumerate(){
+                let u=x as f64+index as f64+0.5;let v=y as f64+0.5;
+                let apply=|k:usize|inverse[k]*u+inverse[k+1]*v+inverse[k+2];
+                let denominator=apply(6);
+                let p=source.sample([apply(0)/denominator,apply(3)/denominator],size);
+                *pixel=if doc.depth==Depth::Eight{p.map(|v|word(byte(v)))}else{p};
+                visible|=*pixel!=[0;4];
+            }
+            if visible{
+                if t.len()>=cap/PAGE&&t.tile(tiles::coord(x,y)).is_none(){return Err(LIMIT.into());}
+                t.row_mut(x,y,hi[0]).copy_from_slice(&scan[..n]);
+            }
+            x+=n as u32;
         }
     }
     b.claim(t.len()*PAGE)?;

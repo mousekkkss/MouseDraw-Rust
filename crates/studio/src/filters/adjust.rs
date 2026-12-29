@@ -263,7 +263,7 @@ impl Panel{
     }
 }
 pub(super) struct ApplyLayer{
-    origin:Origin,task:Ticket<Layer>,edit:bool,
+    origin:Origin,task:Ticket<Layer>,edit:bool,include:bool,
 }
 impl Filters{
     pub(super) fn apply_tone(&mut self,d:&Desk)->Result<(),String>{
@@ -289,7 +289,7 @@ impl Filters{
             }
             ctx.checkpoint()?;Ok(layer)
         })?;
-        self.layer_job=Some(ApplyLayer{origin:Origin::capture(d),task,edit});Ok(())
+        self.layer_job=Some(ApplyLayer{origin:Origin::capture(d),task,edit,include:p.include});Ok(())
     }
     pub(super) fn poll_tone(&mut self,d:&mut Desk){
         let Some(done)=self.layer_job.as_mut().and_then(|pending|pending.task.try_take())else{return};
@@ -306,6 +306,7 @@ impl Filters{
                 }
                 Ok(())
             })?;
+            d.action_adjustment(pending.edit,pending.include);
             d.after_history();self.adjust=None;Ok(())
         });
         if let Err(e)=result{self.error(d,e)}

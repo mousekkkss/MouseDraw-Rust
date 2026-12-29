@@ -164,6 +164,8 @@ fn blend(ui:&mut Ui,v:&mut Value){
 }
 fn filter_controls(ui:&mut Ui,step:&mut Value){
     use mousedraw_filters as fx;
+    let mut enabled=step["enabled"].as_bool().unwrap_or(true);
+    if ui.checkbox(&mut enabled,"启用此滤镜").changed(){step["enabled"]=enabled.into();}
     if !step["native"].is_null(){ui.weak("保留录制的专业滤镜参数");}
     else{
         let current=fx::from_key(existing_name(&step["id"]));
@@ -187,7 +189,12 @@ fn filter_controls(ui:&mut Ui,step:&mut Value){
     if step["mask"].is_null()||step["mask"]=="selection"{
         let mut with_mask=step["mask"]=="selection";
         if ui.checkbox(&mut with_mask,"使用当前选区").changed(){step["mask"]=if with_mask{"selection".into()}else{Value::Null};}
+    }else{ui.weak("使用录制的 16 位蒙版");}
+    if !step["mask"].is_null(){
+        let mut on=step["maskEnabled"].as_bool().unwrap_or(true);
+        if ui.checkbox(&mut on,"启用蒙版").changed(){step["maskEnabled"]=on.into();}
     }
+    if !step["depthMap"].is_null(){ui.weak("已保留深度图");}
 }
 
 fn layer_patch(ui:&mut Ui,p:&mut Value){
@@ -295,9 +302,9 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
             check(ui,v,"copy","复制并变换");
         }
         "filter"=>{
-            if v["output"]!="newStack"{
-                choose(ui,v,"output",&[("pixels","应用到像素"),("layer","新建图层"),("stack","添加到滤镜组"),("replace","替换滤镜组")]);
-            }
+            choose(ui,v,"output",&[("pixels","应用到像素"),("layer","新建图层"),("stack","添加到滤镜组"),("replace","替换滤镜组"),
+                ("newStack","复制并添加滤镜"),("newStackReplace","复制并替换滤镜组")]);
+            check(ui,v,"visible","使用可见图层合成结果");
             if let Some(steps)=v["chain"].as_array_mut(){
                 for (i,step) in steps.iter_mut().take(mousedraw_filters::STEPS).enumerate().filter(|(_,v)|v.is_object()){
                     ui.push_id(i,|ui|{ui.separator();filter_controls(ui,step);});
@@ -305,7 +312,15 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
             }
         }
         "auto"=>choose(ui,v,"id",&[("tone","自动色调"),("color","自动颜色"),("contrast","自动对比度"),("desaturate","去色")]),
-        "tone"=>{opacity(ui,v,"opacity","强度");check(ui,v,"selection","限制在选区内");}
+        "tone"=>{
+            opacity(ui,v,"opacity","强度");
+            if v["output"]=="adjustment"{
+                check(ui,v,"clip","剪贴至下方图层");
+                if v["edit"]==true{ui.weak("更新当前调整图层，保留蒙版");}
+                else{text(ui,v,"name","调整层名称");}
+            }
+            if v["edit"]!=true{check(ui,v,"selection","限制在选区内");}
+        }
         "paint"=>{ui.weak(summary(v));check(ui,v,"relative","随画布缩放笔迹");}
         _=>{ui.label(summary(v));}
     }

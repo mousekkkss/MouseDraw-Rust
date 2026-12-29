@@ -24,20 +24,42 @@ pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
 }
 
 fn mask(v:&fx::Mask,size:[u32;2],ctx:&Work,bytes:usize)->Result<Value>{
-    if v.pages().saturating_mul(mousedraw_canvas::tiles::BYTES)>bytes{
+    let temp=v.pages().saturating_mul(mousedraw_canvas::tiles::BYTES).saturating_mul(2);
+    if temp>bytes{
         return Err("滤镜蒙版过大，未录入此步骤".into());
     }
-    act::store_mask(&v.selection(size)?,bytes,ctx)
+    act::store_mask(&v.selection(size)?,bytes-temp,ctx)
 }
-pub(super) fn filter(job:fx::Job,label:&str,ctx:&Work,bytes:usize)->Result<Step>{
-    let output=match job.output{
+fn same_mask(a:&Option<fx::Mask>,b:&Option<fx::Mask>)->bool{
+    use fx::Mask::*;
+    match (a,b){
+        (None,None)=>true,
+        (Some(Coverage(a)),Some(Coverage(b)))=>a.same(b),
+        (Some(Luma(a)),Some(Luma(b)))=>a.same(b),
+        (Some(Plane(a,x)),Some(Plane(b,y)))=>x==y&&a.same(b),
+        _=>false,
+    }
+}
+fn same_step(a:&fx::Step,b:&fx::Step)->bool{
+    a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.mask_enabled==b.mask_enabled&&
+        same_mask(&a.mask,&b.mask)&&same_mask(&a.depth,&b.depth)&&a.op==b.op
+}
+pub(super) fn filter(job:fx::Job,label:&str,before:&Document,ctx:&Work,bytes:usize)->Result<Step>{
+    let mut output=match job.output{
         fx::Output::Replace=>"pixels",fx::Output::New=>"layer",fx::Output::NewStack=>"newStack",fx::Output::Stack=>"stack"
     };
-    // A normal stack submission already includes all previous filters. Record
-    // only the suffix that was added to avoid applying existing filters twice.
+    // Only a strict prefix proves this is an append. Editing, rearranging or
+    // deleting any existing step requires replacing the whole stack on replay.
     let mut chain=vec![];
     let mut steps=job.steps;
-    if job.output.editable()&&steps.len()>1{steps.drain(..steps.len()-1);}
+    if job.output.editable()&&!job.visible&&let Some(previous)=fx::Stack::read(before,job.layer)?{
+        if steps.len()>previous.steps.len()&&steps.iter().zip(&previous.steps).all(|(a,b)|same_step(a,b)){
+            steps.drain(..previous.steps.len());
+        }else{
+            output=if job.output==fx::Output::Stack{"replace"}else{"newStackReplace"};
+        }
+    }
+    let mut remaining=bytes.min(act::MAX_FILE);
     for step in steps{
         ctx.checkpoint()?;
         let mut data=match &step.op{
@@ -54,17 +76,19 @@ pub(super) fn filter(job:fx::Job,label:&str,ctx:&Work,bytes:usize)->Result<Step>
         data["maskEnabled"]=step.mask_enabled.into();
         if let Some(ref coverage)=step.mask{
             data["mask"]=match coverage{
-                fx::Mask::Coverage(_)=>"selection".into(),
-                _=>return Err("滤镜使用了独立蒙版，请通过滤镜组保留".into()),
+                fx::Mask::Coverage(s) if before.selection.as_ref().is_some_and(|old|old.same(s))=>"selection".into(),
+                _=>mask(coverage,before.dimensions(),ctx,bytes-(bytes.min(act::MAX_FILE)-remaining))?,
             };
         }
         if let Some(ref coverage)=step.depth{
-            if let fx::Mask::Coverage(m)=coverage{
-                data["depthMap"]=mask(coverage,m.size(),ctx,bytes)?;
-            }else{return Err("暂不录制外部深度图".into());}
+            data["depthMap"]=mask(coverage,before.dimensions(),ctx,bytes-(bytes.min(act::MAX_FILE)-remaining))?;
         }
+        let len=serde_json::to_vec(&data).map_err(|_|"无法记录滤镜参数")?.len();
+        remaining=remaining.checked_sub(len).ok_or("滤镜参数和蒙版过大，已跳过本步")?;
         chain.push(data);
     }
-    if chain.is_empty(){return Err("没有滤镜步骤".into());}
-    Ok(Step::new(label,json!({"kind":"filter","chain":chain,"output":output,"visible":job.visible})))
+    if chain.is_empty()&&output!="replace"{return Err("没有滤镜步骤".into());}
+    let mut op=json!({"kind":"filter","output":output,"visible":job.visible,"targetMask":job.target_mask});
+    op["chain"]=Value::Array(chain);
+    Ok(Step::new(label,op))
 }
