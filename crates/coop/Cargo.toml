@@ -1,0 +1,18 @@
+[package]
+name = "mousedraw-coop"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-delta = { path = "../delta" }
+mousedraw-mds = { path = "../mds" }
+mousedraw-workset = { path = "../workset" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_bytes = "0.11"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+crc32fast = "1"
+
+[dev-dependencies]
+mousedraw-ink = { path = "../ink" }

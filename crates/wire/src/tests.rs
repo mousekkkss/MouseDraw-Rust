@@ -17,7 +17,9 @@ fn host() -> (Endpoint, Zeroizing<String>) {
 fn next(endpoint: &Endpoint) -> Event {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(event) = endpoint.try_recv() { return event; }
+        if let Some(event) = endpoint.try_recv() {
+            return event;
+        }
         assert!(Instant::now() < until, "timed out awaiting loopback event");
         thread::sleep(Duration::from_millis(3));
     }
@@ -71,9 +73,15 @@ fn two_clients_keep_independent_bidirectional_queues_and_fifo_order() {
     let mut from_a = vec![];
     let mut from_b = vec![];
     for _ in 0..3 {
-        let Event::Message { peer, bytes } = next(&server) else { panic!() };
-        if peer == a { from_a.push(bytes); }
-        else { assert_eq!(peer, b); from_b.push(bytes); }
+        let Event::Message { peer, bytes } = next(&server) else {
+            panic!()
+        };
+        if peer == a {
+            from_a.push(bytes);
+        } else {
+            assert_eq!(peer, b);
+            from_b.push(bytes);
+        }
     }
     assert_eq!(from_a, [b"first".to_vec(), b"second".to_vec()]);
     assert_eq!(from_b, [b"other".to_vec()]);
@@ -100,9 +108,13 @@ fn large_binary_frames_reassemble_in_both_directions_before_the_next_message() {
 #[test]
 fn wrong_credential_never_announces_a_peer_or_exposes_the_invitation() {
     let (server, code) = host();
-    let other = Access::fresh(server.local_addr().unwrap()).unwrap().invitation();
+    let other = Access::fresh(server.local_addr().unwrap())
+        .unwrap()
+        .invitation();
     let rejected = Endpoint::connect(&other).unwrap();
-    let Event::Failed(reason) = next(&rejected) else { panic!("invalid pairing accepted") };
+    let Event::Failed(reason) = next(&rejected) else {
+        panic!("invalid pairing accepted")
+    };
     assert!(!reason.contains(code.as_str()) && !reason.contains(other.as_str()));
     assert!(server.try_recv().is_none());
     let valid = Endpoint::connect(&code).unwrap();
@@ -121,7 +133,10 @@ fn interrupted_connections_get_new_ids_and_only_explicit_reconnect() {
     server.disconnect(old_client);
     offline(&server, old_client);
     offline(&tablet, old_server);
-    assert!(matches!(tablet.send(old_server, vec![1]), Err(SendError::Offline(_))));
+    assert!(matches!(
+        tablet.send(old_server, vec![1]),
+        Err(SendError::Offline(_))
+    ));
     assert!(server.try_recv().is_none());
     tablet.reconnect().unwrap();
     let server_id = connected(&tablet);
@@ -146,7 +161,10 @@ fn stalled_handshake_does_not_block_a_second_peer_or_shutdown() {
     server.stop();
     server.stop();
     assert!(started.elapsed() < Duration::from_secs(3));
-    assert!(matches!(server.send(a, vec![7]), Err(SendError::Offline(_))));
+    assert!(matches!(
+        server.send(a, vec![7]),
+        Err(SendError::Offline(_))
+    ));
     offline(&tablet, b);
     drop(silent);
     tablet.stop();
@@ -174,16 +192,21 @@ fn backpressure_returns_the_owned_buffer_without_losing_the_next_valid_message()
     let tablet = Endpoint::connect(&code).unwrap();
     let a = connected(&server);
     let b = connected(&tablet);
-    let saturation = lock(&server.shared.routes)[&a].quota.try_acquire(quota::PER_PEER).unwrap();
+    let saturation = lock(&server.shared.routes)[&a]
+        .quota
+        .try_acquire(quota::PER_PEER)
+        .unwrap();
     let body = vec![20, 21, 22];
     let address = body.as_ptr();
-    let Err(SendError::Busy(returned)) = server.send(a, body) else { panic!() };
+    let Err(SendError::Busy(returned)) = server.send(a, body) else {
+        panic!()
+    };
     assert_eq!(address, returned.as_ptr());
     drop(saturation);
     let huge = vec![0; MAX_MESSAGE + 1];
-    assert!(matches!(server.send(a,huge),Err(SendError::Oversize(_))));
+    assert!(matches!(server.send(a, huge), Err(SendError::Oversize(_))));
     server.send(a, returned).unwrap();
-    message(&tablet,b,&[20,21,22]);
+    message(&tablet, b, &[20, 21, 22]);
 }
 
 #[test]
@@ -193,6 +216,6 @@ fn ipv6_loopback_round_trip() {
     let tablet = Endpoint::connect(&code).unwrap();
     let peer = connected(&server);
     let host = connected(&tablet);
-    tablet.send(host,vec![1,2,3]).unwrap();
-    message(&server,peer,&[1,2,3]);
+    tablet.send(host, vec![1, 2, 3]).unwrap();
+    message(&server, peer, &[1, 2, 3]);
 }

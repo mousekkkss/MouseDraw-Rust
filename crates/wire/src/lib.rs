@@ -36,9 +36,17 @@ pub const MAX_PEERS: usize = 8;
 pub type Peer = u64;
 
 pub enum Event {
-    Connected { peer: Peer },
-    Message { peer: Peer, bytes: Vec<u8> },
-    Disconnected { peer: Peer, reason: String },
+    Connected {
+        peer: Peer,
+    },
+    Message {
+        peer: Peer,
+        bytes: Vec<u8>,
+    },
+    Disconnected {
+        peer: Peer,
+        reason: String,
+    },
     /// A dial failed before authentication, or the endpoint itself stopped.
     Failed(String),
 }
@@ -86,7 +94,7 @@ const STOPPED: &str = "局域网协作已关闭";
 const INITIALIZE: &str = "无法启动局域网协作后台任务";
 const EVENTS: usize = MAX_PEERS * (quota::SLOTS + 4) + 32;
 
-fn lock<T>(mu: &Mutex<T>) -> MutexGuard<'_,T> {
+fn lock<T>(mu: &Mutex<T>) -> MutexGuard<'_, T> {
     mu.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -153,15 +161,26 @@ impl Endpoint {
         Self::launch(Mode::Dial(rx), access, Some(tx))
     }
 
-    fn launch(mode: Mode, access: Access, reconnect: Option<mpsc::Sender<()>>) -> Result<Self, String> {
+    fn launch(
+        mode: Mode,
+        access: Access,
+        reconnect: Option<mpsc::Sender<()>>,
+    ) -> Result<Self, String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_io().enable_time().build().map_err(|_| INITIALIZE)?;
+            .enable_io()
+            .enable_time()
+            .build()
+            .map_err(|_| INITIALIZE)?;
         let client = reconnect.is_some();
         let local = (!client).then_some(access.target);
         let invitation = (!client).then(|| access.invitation());
         let (events, incoming) = mpsc::channel(EVENTS);
         let (shutdown, halt) = oneshot::channel();
-        let bytes = if client { quota::PER_PEER } else { quota::GLOBAL };
+        let bytes = if client {
+            quota::PER_PEER
+        } else {
+            quota::GLOBAL
+        };
         let shared = Arc::new(Shared {
             routes: Mutex::new(HashMap::new()),
             events,
@@ -173,20 +192,23 @@ impl Endpoint {
             busy: AtomicBool::new(client),
         });
         let state = shared.clone();
-        let thread = thread::Builder::new().name("MouseDraw LAN".into()).spawn(move || {
-            runtime.block_on(async {
-                let result = tokio::select! {
-                    biased;
-                    _ = halt => Ok(()),
-                    result = worker::run(mode, access, state.clone()) => result,
-                };
-                if let Err(e) = result {
-                    let _ = state.events.try_send(Event::Failed(e.into()).into());
-                }
-            });
-            state.stopped.store(true, Ordering::Release);
-            lock(&state.routes).clear();
-        }).map_err(|_| INITIALIZE)?;
+        let thread = thread::Builder::new()
+            .name("MouseDraw LAN".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    let result = tokio::select! {
+                        biased;
+                        _ = halt => Ok(()),
+                        result = worker::run(mode, access, state.clone()) => result,
+                    };
+                    if let Err(e) = result {
+                        let _ = state.events.try_send(Event::Failed(e.into()).into());
+                    }
+                });
+                state.stopped.store(true, Ordering::Release);
+                lock(&state.routes).clear();
+            })
+            .map_err(|_| INITIALIZE)?;
         Ok(Self {
             local,
             invitation: Mutex::new(invitation),
@@ -207,12 +229,19 @@ impl Endpoint {
     /// Transfer the host's one copy of the invitation text to the UI.
     /// Treat the result as a password. Never log, serialize or persist it.
     pub fn take_invitation(&mut self) -> Option<String> {
-        if self.shared.stopped.load(Ordering::Acquire) { return None; }
-        lock(&self.invitation).take().map(|mut text| std::mem::take(&mut *text))
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        lock(&self.invitation)
+            .take()
+            .map(|mut text| std::mem::take(&mut *text))
     }
 
     pub fn try_recv(&self) -> Option<Event> {
-        lock(&self.events).try_recv().ok().map(|queued| queued.event)
+        lock(&self.events)
+            .try_recv()
+            .ok()
+            .map(|queued| queued.event)
     }
 
     /// Nonblocking FIFO acceptance, not a delivery receipt. Errors return
@@ -222,8 +251,12 @@ impl Endpoint {
             return Err(SendError::Oversize(bytes));
         }
         let routes = lock(&self.shared.routes);
-        let Some(route) = routes.get(&peer) else { return Err(SendError::Offline(bytes)); };
-        if self.shared.stopped.load(Ordering::Acquire) { return Err(SendError::Offline(bytes)); }
+        let Some(route) = routes.get(&peer) else {
+            return Err(SendError::Offline(bytes));
+        };
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(SendError::Offline(bytes));
+        }
         let Some(hold) = route.quota.try_acquire(bytes.capacity()) else {
             return Err(SendError::Busy(bytes));
         };
@@ -243,9 +276,16 @@ impl Endpoint {
     /// Start exactly one new connection using the same in-memory invitation.
     /// Every successful attempt receives a fresh, non-reused Peer.
     pub fn reconnect(&self) -> Result<(), String> {
-        if self.shared.stopped.load(Ordering::Acquire) { return Err(STOPPED.into()); }
-        let request = self.reconnect.as_ref().ok_or("只有加入分享的一端可以重连")?;
-        self.shared.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(STOPPED.into());
+        }
+        let request = self
+            .reconnect
+            .as_ref()
+            .ok_or("只有加入分享的一端可以重连")?;
+        self.shared
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "当前已连接或正在连接")?;
         if request.try_send(()).is_err() {
             self.shared.busy.store(false, Ordering::Release);
@@ -259,9 +299,13 @@ impl Endpoint {
     pub fn stop(&self) {
         self.shared.stopped.store(true, Ordering::Release);
         lock(&self.invitation).take();
-        if let Some(tx) = lock(&self.shutdown).take() { let _ = tx.send(()); }
+        if let Some(tx) = lock(&self.shutdown).take() {
+            let _ = tx.send(());
+        }
         let mut thread = lock(&self.thread);
-        if let Some(worker) = thread.take() { let _ = worker.join(); }
+        if let Some(worker) = thread.take() {
+            let _ = worker.join();
+        }
         lock(&self.shared.routes).clear();
         let mut rx = lock(&self.events);
         rx.close();
@@ -270,5 +314,7 @@ impl Endpoint {
 }
 
 impl Drop for Endpoint {
-    fn drop(&mut self) { self.stop(); }
+    fn drop(&mut self) {
+        self.stop();
+    }
 }

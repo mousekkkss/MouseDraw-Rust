@@ -2,10 +2,15 @@
 //! accept loop never waits for a client's first packet or UI queue space.
 
 use crate::{
-    Access, Event, MAX_PEERS, Mode, Quota, Route, Shared, WireResult, address,
-    framing, lock, quota, session::{self, Session},
+    Access, Event, MAX_PEERS, Mode, Quota, Route, Shared, WireResult, address, framing, lock,
+    quota,
+    session::{self, Session},
 };
-use std::{io::ErrorKind, sync::{Arc, atomic::Ordering}, time::Duration};
+use std::{
+    io::ErrorKind,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, mpsc, oneshot},
@@ -24,20 +29,25 @@ pub async fn run(mode: Mode, access: Access, state: Arc<Shared>) -> WireResult<(
             let listener = TcpListener::from_std(socket).map_err(|_| "无法启动局域网监听")?;
             listen(listener, Arc::new(access), state).await
         }
-        Mode::Dial(mut retry) => {
-            loop {
-                if let Err(e) = dial(&access, &state).await {
-                    state.busy.store(false, Ordering::Release);
-                    state.events.send(Event::Failed(e.into()).into()).await.map_err(|_| LOST)?;
-                }
-                if retry.recv().await.is_none() { return Ok(()); }
+        Mode::Dial(mut retry) => loop {
+            if let Err(e) = dial(&access, &state).await {
+                state.busy.store(false, Ordering::Release);
+                state
+                    .events
+                    .send(Event::Failed(e.into()).into())
+                    .await
+                    .map_err(|_| LOST)?;
             }
-        }
+            if retry.recv().await.is_none() {
+                return Ok(());
+            }
+        },
     }
 }
 
 async fn dial(access: &Access, state: &Shared) -> WireResult<()> {
-    let mut socket = timeout(CONNECT, TcpStream::connect(access.target)).await
+    let mut socket = timeout(CONNECT, TcpStream::connect(access.target))
+        .await
         .map_err(|_| "连接超时，请检查两端所在的局域网")?
         .map_err(|_| "无法连接分享端，请确认分享仍在开启且网络可达")?;
     if !address::allowed(socket.local_addr().map_err(|_| LOST)?.ip())
@@ -45,8 +55,12 @@ async fn dial(access: &Access, state: &Shared) -> WireResult<()> {
     {
         return Err("连接未使用允许的局域网地址");
     }
-    let session = timeout(HANDSHAKE, session::authenticate(&mut socket, access, true, state.seats.clone()))
-        .await.map_err(|_| "连接校验超时")??;
+    let session = timeout(
+        HANDSHAKE,
+        session::authenticate(&mut socket, access, true, state.seats.clone()),
+    )
+    .await
+    .map_err(|_| "连接校验超时")??;
     serve(socket, session, state, true).await
 }
 
@@ -95,16 +109,27 @@ async fn listen(listener: TcpListener, access: Arc<Access>, state: Arc<Shared>) 
     }
 }
 
-async fn serve(mut stream: TcpStream, session: Session, state: &Shared, client: bool) -> WireResult<()> {
+async fn serve(
+    mut stream: TcpStream,
+    session: Session,
+    state: &Shared,
+    client: bool,
+) -> WireResult<()> {
     // Reserve both lifecycle slots before exposing the peer. A slow
     // application can fill its data budget without hiding disconnection.
     let online = state.events.clone().try_reserve_owned().map_err(|_| BUSY)?;
     let offline = state.events.clone().try_reserve_owned().map_err(|_| BUSY)?;
-    let peer = state.next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+    let peer = state
+        .next
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| "连接编号已用尽，请重新开启分享")?;
     let (queue, outgoing) = mpsc::channel(quota::SLOTS);
     let (cancel, closing) = oneshot::channel();
-    let route = Route { queue, cancel, quota: Quota::new(&state.sending) };
+    let route = Route {
+        queue,
+        cancel,
+        quota: Quota::new(&state.sending),
+    };
     lock(&state.routes).insert(peer, route);
     let _ = online.send(Event::Connected { peer }.into());
 
@@ -117,7 +142,15 @@ async fn serve(mut stream: TcpStream, session: Session, state: &Shared, client: 
         result = framing::write(&session, writer, outgoing) => result.err().unwrap_or(LOST),
     };
     lock(&state.routes).remove(&peer);
-    if client { state.busy.store(false, Ordering::Release); }
-    let _ = offline.send(Event::Disconnected { peer, reason: reason.into() }.into());
+    if client {
+        state.busy.store(false, Ordering::Release);
+    }
+    let _ = offline.send(
+        Event::Disconnected {
+            peer,
+            reason: reason.into(),
+        }
+        .into(),
+    );
     Ok(())
 }

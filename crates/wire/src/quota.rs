@@ -43,9 +43,24 @@ impl Quota {
     pub async fn acquire(&self, size: usize) -> WireResult<Hold> {
         let n = u32::try_from(size.max(1)).map_err(|_| "消息长度超限")?;
         Ok(Hold {
-            _slot: self.slots.clone().acquire_owned().await.map_err(|_| "接收已停止")?,
-            _peer: self.peer.clone().acquire_many_owned(n).await.map_err(|_| "接收已停止")?,
-            _global: self.global.clone().acquire_many_owned(n).await.map_err(|_| "接收已停止")?,
+            _slot: self
+                .slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| "接收已停止")?,
+            _peer: self
+                .peer
+                .clone()
+                .acquire_many_owned(n)
+                .await
+                .map_err(|_| "接收已停止")?,
+            _global: self
+                .global
+                .clone()
+                .acquire_many_owned(n)
+                .await
+                .map_err(|_| "接收已停止")?,
         })
     }
 }
@@ -79,7 +94,7 @@ mod tests {
         assert_eq!(global.available_permits(), GLOBAL - MAX_MESSAGE);
         let second = b.try_acquire(MAX_MESSAGE).unwrap();
         assert_eq!(global.available_permits(), MAX_MESSAGE);
-        drop((first,second));
+        drop((first, second));
         assert_eq!(global.available_permits(), GLOBAL);
         let pending: Vec<_> = (0..SLOTS).map(|_| a.try_acquire(0).unwrap()).collect();
         assert!(a.try_acquire(0).is_none());

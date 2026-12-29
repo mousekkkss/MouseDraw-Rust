@@ -1,0 +1,358 @@
+use super::*;
+use crate::operation::Action;
+use crate::protocol::Body;
+use mousedraw_canvas::{Brush,Depth,InkPoint,Layer,Selection,StrokeSpec,Tool};
+use mousedraw_ink::Texture;
+
+fn blank()->Document{Document::new(256,128,Depth::Sixteen).unwrap()}
+fn host(doc:Document)->Authority{Authority::new(715,1,doc,DEFAULT_BUDGET).unwrap()}
+fn wire(m:Message)->Message{
+    let frames=m.frames(DEFAULT_BUDGET).unwrap();
+    let mut decoder=Decoder::new(DEFAULT_BUDGET);
+    let mut result=None;
+    for f in frames{
+        assert!(result.is_none() && f.len()<=MAX_FRAME);
+        result=decoder.push(&f).unwrap();
+    }
+    result.unwrap()
+}
+fn settle(h:&mut Authority,c:&mut Replica){
+    for _ in 0..128{
+        let mut progress=false;
+        for m in c.drain(){
+            progress=true;
+            h.receive(c.device(),wire(m)).unwrap();
+        }
+        for m in h.drain(c.device()){
+            progress=true;
+            c.receive(wire(m)).unwrap();
+        }
+        if !progress{return;}
+    }
+    panic!("acknowledgment loop");
+}
+fn attach(h:&mut Authority,id:Device)->Replica{
+    let mut c=Replica::new(id,DEFAULT_BUDGET).unwrap();
+    let hello=c.connect();
+    assert!(hello.is_handshake());
+    h.receive(id,wire(hello)).unwrap();
+    settle(h,&mut c);
+    assert!(c.ready());
+    assert_eq!(c.revision(),h.revision());
+    assert_eq!(h.acknowledged(id),Some(h.revision()));
+    c
+}
+fn fingerprint(d:&Document)->Digest{delta::digest(&canonical(d)).unwrap()}
+fn equal(h:&Authority,c:&Replica){
+    assert!(c.conflict().is_none(),"{:?}",c.conflict());
+    assert_eq!(h.revision(),c.revision());
+    assert_eq!(c.pending(),0);
+    assert_eq!(fingerprint(h.doc()),fingerprint(c.doc().unwrap()));
+}
+fn stroke(seed:u64,y:f32)->Replay{
+    Replay{
+        layer:1,mask:false,spec:StrokeSpec{
+            tool:Tool::Brush,
+            brush:Brush{size:17.,opacity:0.7,pressure_smoothing:0.58,stabilization:0.43,
+                size_jitter:0.18,angle_jitter:0.5,..Brush::studio_default(Tool::Brush)},
+            seed,color:[seed as u16*71+201,1337,30567,65535],
+        },
+        points:vec![InkPoint::new(34.25,y,0.13,3000),InkPoint::new(98.35,y+4.,0.78,10000)],
+        up:Some(InkPoint::new(141.13,y,0.17,15000)),
+    }
+}
+fn ink(c:&mut Replica,s:Replay){
+    let after=s.apply(c.doc().unwrap()).unwrap();
+    c.mark_local(after,Some(s)).unwrap();
+}
+fn stamp(mut d:Document,x:u32,value:u16)->Document{
+    let w=d.width;
+    d.active_mut().pixels.row_mut(x,10,w)[0]=[value,71,321,65535];
+    d
+}
+
+#[test]
+fn concurrent_same_layer_replay_is_ordered_once_and_keeps_viewports_private(){
+    let mut original=blank();
+    original.layers.push(Layer::empty(2,"第二层"));
+    let mut h=host(original.clone());
+    let mut a=attach(&mut h,2);
+    let mut b=attach(&mut h,3);
+    let mut focus=a.doc().unwrap().clone();
+    focus.active=2;
+    a.mark_local(focus,None).unwrap();
+    assert_eq!(a.pending(),0);
+    let one=stroke(12,36.);
+    let two=stroke(27,35.);
+    let three=stroke(33,33.);
+    ink(&mut a,one.clone());
+    ink(&mut b,two.clone());
+    let a_offer=a.drain().pop().unwrap();
+    let b_offer=b.drain().pop().unwrap();
+    assert!(matches!(&a_offer.body,Body::Offer(_,ops) if matches!(ops[0].action,Action::Ink(_))));
+    let local=three.apply(&original).unwrap();
+    h.mark_local(local.clone(),Some(three)).unwrap();
+    h.receive(3,wire(b_offer.clone())).unwrap();
+    h.receive(3,wire(b_offer)).unwrap();
+    assert_eq!(h.revision(),2);
+    for msg in h.drain(2){a.receive(wire(msg)).unwrap();}
+    assert_eq!(a.pending(),1);
+    let expected=one.apply(&two.apply(&local).unwrap()).unwrap();
+    assert_eq!(fingerprint(a.doc().unwrap()),fingerprint(&expected));
+    let visible=a.generation();
+    h.receive(2,wire(a_offer)).unwrap();
+    settle(&mut h,&mut a);
+    settle(&mut h,&mut b);
+    equal(&h,&a);
+    equal(&h,&b);
+    assert_eq!(a.generation(),visible);
+    assert_eq!(a.doc().unwrap().active,2);
+    assert_eq!(h.doc().active,1);
+    assert_eq!(h.revision(),3);
+    assert_eq!(h.stats().duplicates,1);
+    assert_eq!(fingerprint(h.doc()),fingerprint(&expected));
+}
+
+#[test]
+fn mask_target_is_explicit_even_when_host_edits_another_layer(){
+    let mut d=blank();
+    let mut extra=Layer::empty(7,"蒙版");
+    extra.mask=Some(Default::default());
+    extra.mask_default=0;
+    d.layers.push(extra);
+    let mut h=host(d);
+    let mut c=attach(&mut h,2);
+    let mut s=stroke(41,24.);
+    s.layer=7;s.mask=true;
+    s.spec.color=[65535;4];
+    let mut local=s.apply(c.doc().unwrap()).unwrap();
+    local.active=7;local.edit_mask=true;
+    c.mark_local(local,Some(s)).unwrap();
+    settle(&mut h,&mut c);
+    equal(&h,&c);
+    assert_eq!(Focus::of(h.doc()).0,1);
+    assert!(!h.doc().edit_mask);
+    assert!(c.doc().unwrap().edit_mask);
+    let layer=h.doc().layer(7).unwrap();
+    assert_eq!(layer.pixels.len(),0);
+    assert!(layer.mask.as_ref().unwrap().pixel(98,28)[3]>0);
+}
+
+#[test]
+fn reordered_offers_wait_for_the_missing_id_and_reconnect_survives_lost_ack(){
+    let mut h=host(blank());
+    let mut c=attach(&mut h,4);
+    ink(&mut c,stroke(10,26.));
+    ink(&mut c,stroke(18,56.));
+    let mut gap=c.drain().pop().unwrap();
+    if let Body::Offer(_,batch)=&mut gap.body{
+        assert_eq!(batch.len(),2);
+        batch.remove(0);
+    }else{panic!("expected one coalesced batch");}
+    h.receive(4,wire(gap)).unwrap();
+    assert_eq!(h.revision(),0);
+    h.receive(4,wire(c.resend())).unwrap();
+    assert_eq!(h.revision(),2);
+    let delayed=h.drain(4).pop().unwrap();
+    h.disconnect(4);
+    ink(&mut c,stroke(8,87.));
+    let reconnect=c.connect();
+    h.receive(4,wire(reconnect)).unwrap();
+    settle(&mut h,&mut c);
+    assert_eq!(h.revision(),3);
+    let prev=c.generation();
+    c.receive(wire(delayed)).unwrap();
+    assert_eq!(prev,c.generation());
+    equal(&h,&c);
+}
+
+#[test]
+fn conflicting_pixels_remain_local_and_discarded_ids_cannot_arrive_late(){
+    let mut h=host(blank());
+    let mut c=attach(&mut h,2);
+    let local=stamp(c.doc().unwrap().clone(),18,131);
+    c.mark_local(local.clone(),None).unwrap();
+    let late=c.drain().pop().unwrap();
+    h.mark_local(stamp(h.doc().clone(),18,132),None).unwrap();
+    h.receive(2,wire(late.clone())).unwrap();
+    settle(&mut h,&mut c);
+    assert!(c.conflict().is_some() && c.retry().is_err());
+    assert_eq!(fingerprint(c.doc().unwrap()),fingerprint(&local));
+    assert_eq!(fingerprint(&c.accept_authority().unwrap()),fingerprint(&local));
+    settle(&mut h,&mut c);
+    h.receive(2,wire(late)).unwrap();
+    settle(&mut h,&mut c);
+    assert_eq!(h.doc().current_plane().pixel(18,10)[0],132);
+    assert_eq!(h.revision(),1);
+    equal(&h,&c);
+    ink(&mut c,stroke(4,42.));
+    settle(&mut h,&mut c);
+    equal(&h,&c);
+    assert_eq!(h.revision(),2);
+}
+
+#[test]
+fn ordinary_patches_merge_disjoint_pixels_in_one_rgba16_page(){
+    let mut h=host(stamp(blank(),10,120));
+    let mut c=attach(&mut h,3);
+    c.mark_local(stamp(c.doc().unwrap().clone(),11,121),None).unwrap();
+    h.mark_local(stamp(h.doc().clone(),12,122),None).unwrap();
+    settle(&mut h,&mut c);
+    equal(&h,&c);
+    for x in 10..=12 {assert_eq!(h.doc().current_plane().pixel(x,10)[0],110+x as u16);}
+}
+
+#[test]
+fn newly_selected_pixels_and_changed_metadata_guard_pending_strokes(){
+    for kind in 0..2 {
+        let mut h=host(blank());
+        let mut c=attach(&mut h,6);
+        ink(&mut c,stroke(4,52.));
+        let pending=fingerprint(c.doc().unwrap());
+        let mut doc=h.doc().clone();
+        if kind==0{doc.selection=Some(Selection::rectangle(doc.dimensions(),[7,7],[64,88]));}
+        else{doc.metadata.insert("test:config".into(),Arc::from("updated"));}
+        h.mark_local(doc,None).unwrap();
+        settle(&mut h,&mut c);
+        assert_eq!(h.revision(),1);
+        assert!(c.conflict().is_some());
+        assert_eq!(pending,fingerprint(c.doc().unwrap()));
+        assert_eq!(h.doc().active_layer().pixels.len(),0);
+    }
+}
+
+#[test]
+fn stale_ui_snapshots_replay_concurrent_ink_and_preserve_failed_host_edits(){
+    let mut h=host(blank());
+    let ui=h.doc().clone();
+    let a=stroke(3,41.);
+    let b=stroke(5,43.);
+    let first=a.apply(&ui).unwrap();
+    let expected=b.apply(&first).unwrap();
+    h.mark_local(first,Some(a)).unwrap();
+    h.mark_from(&ui,b.apply(&ui).unwrap(),Some(b)).unwrap();
+    assert_eq!(fingerprint(h.doc()),fingerprint(&expected));
+    let old=h.doc().clone();
+    let local=stamp(old.clone(),12,13);
+    h.mark_local(stamp(old.clone(),12,14),None).unwrap();
+    assert!(h.mark_from(&old,local.clone(),None).is_err());
+    assert_eq!(h.revision(),3);
+    assert_eq!(h.doc().current_plane().pixel(12,10)[0],14);
+    assert_eq!(fingerprint(&h.take_conflict().unwrap()),fingerprint(&local));
+    assert!(h.conflict().is_none());
+}
+
+#[test]
+fn picture_resources_and_inexact_replays_only_send_result_tiles(){
+    let mut h=host(blank());
+    let mut c=attach(&mut h,7);
+    let mut s=stroke(2,69.);
+    s.spec.brush.tip=Texture::new(2,2,vec![7,100,59999,65535]);
+    assert!(!s.portable());
+    let mut engine=mousedraw_canvas::Editor::new(c.doc().unwrap().clone());
+    engine.begin(s.spec.clone());
+    for p in &s.points {engine.push(*p);}
+    engine.end_at(s.up.unwrap());
+    let original=engine.doc().clone();
+    c.mark_local(original.clone(),Some(s)).unwrap();
+    c.mark_local(stamp(original,13,4321),Some(stroke(6,13.))).unwrap();
+    let batch=c.drain().pop().unwrap();
+    assert!(matches!(&batch.body,Body::Offer(_,ops) if ops.len()==2 && ops.iter().all(|op|matches!(op.action,Action::Tiles(_)))));
+    h.receive(7,wire(batch)).unwrap();
+    settle(&mut h,&mut c);
+    equal(&h,&c);
+    assert_eq!(h.doc().current_plane().pixel(13,10)[0],4321);
+}
+
+#[test]
+fn queue_backpressure_retains_a_diffable_suffix_and_control_only_does_not_start_upload(){
+    let mut h=host(blank());
+    let mut c=attach(&mut h,8);
+    for n in 0..MAX_PENDING+3 {
+        let mut next=c.doc().unwrap().clone();
+        next.metadata.insert("test:note".into(),Arc::from(n.to_string()));
+        let r=c.mark_local(next,None);
+        if n<MAX_PENDING {r.unwrap();}else{assert!(r.is_err());}
+    }
+    assert_eq!(c.pending(),MAX_PENDING+1);
+    assert!(c.drain_control().is_empty());
+    assert!(c.stats().queued_bytes<DEFAULT_BUDGET);
+    let latest=fingerprint(c.doc().unwrap());
+    settle(&mut h,&mut c);
+    assert_eq!(h.revision(),(MAX_PENDING+1) as u64);
+    assert_eq!(latest,fingerprint(h.doc()));
+    equal(&h,&c);
+}
+
+#[test]
+fn journal_eviction_triggers_summary_repair_and_a_delayed_snapshot_cannot_rewind(){
+    let mut h=host(blank());
+    let mut c=Replica::new(9,DEFAULT_BUDGET).unwrap();
+    h.receive(9,wire(c.connect())).unwrap();
+    assert!(h.drain_control(9).is_empty());
+    let old=h.drain(9).pop().unwrap();
+    assert!(old.is_snapshot());
+    c.receive(wire(old.clone())).unwrap();
+    settle(&mut h,&mut c);
+    for n in 0..MAX_PENDING+1{
+        let mut next=h.doc().clone();
+        next.metadata.insert("test:revision".into(),Arc::from(n.to_string()));
+        h.mark_local(next,None).unwrap();
+    }
+    let control=h.drain(9).pop().unwrap();
+    assert!(matches!(control.body,Body::NeedSummary(_)));
+    c.receive(wire(control)).unwrap();
+    settle(&mut h,&mut c);
+    equal(&h,&c);
+    assert_eq!(h.stats().repairs,1);
+    assert_eq!(c.stats().repairs,1);
+    let observed=c.generation();
+    c.receive(wire(old)).unwrap();
+    assert_eq!(observed,c.generation());
+    equal(&h,&c);
+}
+
+#[test]
+fn disconnected_device_watermark_is_preserved_on_cold_reentry(){
+    let mut h=host(blank());
+    let mut c=attach(&mut h,7);
+    ink(&mut c,stroke(12,22.));
+    settle(&mut h,&mut c);
+    let old=c.doc().unwrap().clone();
+    h.disconnect(7);
+    let mut fresh=attach(&mut h,7);
+    let second=stroke(22,24.);
+    let expected=second.apply(&old).unwrap();
+    ink(&mut fresh,second);
+    settle(&mut h,&mut fresh);
+    equal(&h,&fresh);
+    assert_eq!(fingerprint(h.doc()),fingerprint(&expected));
+    assert_eq!(h.revision(),2);
+}
+
+#[test]
+fn device_binding_budget_and_frame_boundaries_are_checked_before_install(){
+    let mut h=host(blank());
+    let mut c=Replica::new(12,DEFAULT_BUDGET).unwrap();
+    let hello=c.connect();
+    assert!(h.receive(13,hello.clone()).is_err());
+    let mut data=hello.encode(DEFAULT_BUDGET).unwrap();
+    data.push(91);
+    assert!(Message::decode(&data,DEFAULT_BUDGET).is_err());
+    h.receive(12,hello).unwrap();
+    let msg=h.drain(12).pop().unwrap();
+    let mut corrupted=msg.frames(DEFAULT_BUDGET).unwrap().pop().unwrap();
+    *corrupted.last_mut().unwrap()^=1;
+    assert!(Decoder::new(DEFAULT_BUDGET).push(&corrupted).is_err());
+    assert!(msg.encode(512).is_err());
+    let oversized=Message{body:Body::Snapshot(Checkpoint{revision:0,hash:fingerprint(h.doc())},0,vec![137;MAX_FRAME+202].into()),..msg};
+    let frames=oversized.frames(DEFAULT_BUDGET).unwrap();
+    assert_eq!(frames.len(),2);
+    let mut d=Decoder::new(DEFAULT_BUDGET);
+    assert!(d.push(&frames[1]).is_err());
+    assert!(d.push(&frames[0]).unwrap().is_none());
+    assert!(d.push(&frames[1]).unwrap().unwrap().is_snapshot());
+    assert!(Decoder::new(1<<20).push(&frames[0]).is_err());
+    assert!(c.receive(oversized).is_err());
+    assert!(!c.ready());
+}

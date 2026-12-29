@@ -164,7 +164,10 @@ mod tests {
         t.present(Instant::now(), false);
         t.prepared(Duration::from_millis(8), 120., true);
         assert_eq!((t.interactive, t.over_budget), (2, 1));
-        assert_eq!((t.movement.count(), t.interface.count(), t.down.count()), (1, 1, 0));
+        assert_eq!(
+            (t.movement.count(), t.interface.count(), t.down.count()),
+            (1, 1, 0)
+        );
         assert!(!t.interacting());
     }
     #[test]

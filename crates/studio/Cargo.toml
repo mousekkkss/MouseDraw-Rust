@@ -5,6 +5,13 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-wire = { path = "../wire" }
+mousedraw-coop = { path = "../coop" }
+mousedraw-delta = { path = "../delta" }
+mousedraw-assist = { path = "../assist" }
+zeroize = "1"
+getrandom = "0.4"
+qrcode = { version = "0.14", default-features = false }
 mousedraw-preview = { path = "../preview" }
 mousedraw-composite-gpu = { path = "../composite-gpu" }
 mousedraw-workset = { path = "../workset" }

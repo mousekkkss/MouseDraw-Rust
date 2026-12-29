@@ -104,10 +104,16 @@ impl App {
             return Ok(Some(Duration::from_millis(8)));
         };
         let acquired = Instant::now();
-        self.desk.timing.surface.record(acquired.duration_since(start));
+        self.desk
+            .timing
+            .surface
+            .record(acquired.duration_since(start));
         let (out, next) = self.desk.run(self.start.elapsed());
         let rendered = Instant::now();
-        self.desk.timing.widgets.record(rendered.duration_since(acquired));
+        self.desk
+            .timing
+            .widgets
+            .record(rendered.duration_since(acquired));
         if std::mem::take(&mut self.desk.resources.trim_gpu) {
             mousedraw_composite_gpu::trim(&mut target.gpu.renderer);
         }
@@ -116,12 +122,17 @@ impl App {
             .gpu
             .draw(&self.desk.context, out, &view, self.desk.size);
         let submitted = Instant::now();
-        self.desk.timing.submit.record(submitted.duration_since(rendered));
+        self.desk
+            .timing
+            .submit
+            .record(submitted.duration_since(rendered));
         // Waiting for the previous flip is not CPU saturation. In particular
         // don't throttle all work on a perfectly paced high-refresh surface.
         let work = submitted.duration_since(acquired);
         self.desk.resources.frame_ms = work.as_secs_f32() * 1000.;
-        self.desk.timing.prepared(work,self.desk.refresh,self.desk.paint.busy());
+        self.desk
+            .timing
+            .prepared(work, self.desk.refresh, self.desk.paint.busy());
         frame.present();
         self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);
         self.desk.timing.present(start, self.desk.editor.drawing());

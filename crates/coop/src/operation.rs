@@ -1,0 +1,154 @@
+use super::*;
+use delta::Delta;
+use mousedraw_canvas::{Editor,InkPoint,StrokeSpec,MAX_SIDE};
+
+/// Down followed by real movement samples. Keep the raw lift separate so
+/// every participant runs exactly the same end_at path as the sender.
+#[derive(Clone,Serialize,Deserialize)]
+pub struct Replay {
+    pub layer:u64,
+    pub mask:bool,
+    pub spec:StrokeSpec,
+    pub points:Vec<InkPoint>,
+    pub up:Option<InkPoint>,
+}
+
+impl Replay {
+    // A local bitmap never becomes a serialized brush resource. Excessive
+    // work, unsupported resources and non-reproducible edits fall back to a
+    // lossless patch of the resulting document.
+    pub fn portable(&self)->bool{
+        let b=&self.spec.brush;
+        if self.layer==0 || self.points.is_empty() || self.points.len()>65536 ||
+            b.tip.is_some() || b.texture.is_some() || b.sequence.as_ref().is_some_and(|s|!s.tips.is_empty())
+            || b.dual.as_ref().is_some_and(|d|d.tip.is_some()){
+            return false;
+        }
+        if !b.size.is_finite() || !b.spacing.is_finite() || !(0.0625..=4096.).contains(&b.size)
+            || !(0.005..=5.).contains(&b.spacing) || !(1..=12).contains(&b.count) {return false;}
+        let mut prev=self.points[0];
+        let mut length=0_f64;
+        let mut spray_ms=0u64;
+        for p in self.points.iter().chain(self.up.iter()){
+            if ![p.x,p.y,p.pressure,p.tilt_x,p.tilt_y,p.azimuth].into_iter().all(f32::is_finite)
+                || p.x.abs().max(p.y.abs())>MAX_SIDE as f32*4. || p.time_us<prev.time_us{return false;}
+            length+=(p.x as f64-prev.x as f64).hypot(p.y as f64-prev.y as f64);
+            spray_ms+=((p.time_us-prev.time_us)/1000).min(500);
+            prev=*p;
+        }
+        let size=b.size as f64;
+        let stamps=2.+length/(size*b.spacing as f64*0.15).max(0.1)
+            + (spray_ms as f64*0.001*b.airbrush_hz as f64);
+        length<1_000_000. && stamps*b.count as f64*(size*size).max(256.) < 1_000_000_000.
+    }
+
+    pub fn apply(&self,doc:&Document)->Result<Document>{
+        doc.validate()?;
+        if !self.portable(){return Err("笔迹需要使用结果图块同步".into());}
+        let target=doc.layer(self.layer).ok_or(CONTEXT)?;
+        if self.mask && target.mask.is_none(){return Err(CONTEXT.into());}
+        let focus=Focus::of(doc);
+        let mut input=doc.clone();
+        input.active=self.layer;
+        input.edit_mask=self.mask;
+        let mut editor=Editor::new(input);
+        editor.set_history_limit(0,1);
+        if !editor.begin(self.spec.clone()){return Err(CONTEXT.into());}
+        let mut dabs=Vec::new();
+        for p in &self.points {
+            dabs.clear();
+            editor.push_into(*p,&mut dabs);
+        }
+        if let Some(p)=self.up {editor.end_at(p);}else{editor.end();}
+        let mut out=editor.doc().clone();
+        focus.apply(&mut out);
+        Ok(out)
+    }
+}
+
+#[derive(Clone,Serialize,Deserialize)]
+pub(crate) enum Action {
+    Ink(Arc<Replay>),
+    Tiles(Arc<Delta>),
+}
+#[derive(Clone,Serialize,Deserialize)]
+pub(crate) struct Proposal {
+    pub device:Device,
+    pub seq:u64,
+    pub base:Digest,
+    pub target:Digest,
+    pub context:Digest,
+    pub action:Action,
+}
+#[derive(Clone,Serialize,Deserialize)]
+pub(crate) struct Commit {
+    pub revision:Revision,
+    pub proposal:Arc<Proposal>,
+}
+
+impl Proposal {
+    pub fn valid(&self)->bool{
+        self.device!=0 && self.seq!=0 && match &self.action{
+            Action::Ink(s)=>s.portable(),
+            Action::Tiles(t)=>t.base==self.base && t.target==self.target,
+        }
+    }
+
+    /// Prove a replay against the actual local result. This also catches
+    /// assists, selections, layer edits or an omitted part of a stroke.
+    pub fn prepare(device:Device,seq:u64,from:&Document,to:&Document,stroke:Option<Replay>,budget:usize)
+        ->Result<Option<Self>>{
+        from.validate()?;
+        to.validate()?;
+        let before=canonical(from);
+        let after=canonical(to);
+        let base=delta::digest(&before)?;
+        let target=delta::digest(&after)?;
+        if base==target{return Ok(None);}
+        let action=if let Some(s)=stroke && s.portable()
+            && let Ok(verified)=s.apply(&before) && delta::digest(&verified)?==target {
+            Action::Ink(Arc::new(s))
+        }else{
+            Action::Tiles(Arc::new(delta::diff(&before,&after,payload_budget(budget))?))
+        };
+        let op=Self{device,seq,base,target,context:delta::context(&before)?,action};
+        if size(&op)?>payload_budget(budget){return Err(LARGE.into());}
+        Ok(Some(op))
+    }
+
+    /// The authority and the speculative replica both rebase an operation
+    /// against current pixels. A committed journal entry always uses strict.
+    pub fn apply(&self,current:&Document,strict:bool,budget:usize)->Result<Document>{
+        if !self.valid(){return Err(INVALID.into());}
+        let active=canonical(current);
+        let hash=delta::digest(&active)?;
+        let exact=hash==self.base;
+        if strict && !exact{return Err("修订起点不符，需重新对账".into());}
+        if self.context!=delta::context(&active)?{return Err(CONTEXT.into());}
+        let result=match &self.action {
+            Action::Ink(s)=>s.apply(&active)?,
+            Action::Tiles(t) if exact=>delta::strict(&active,t,payload_budget(budget))?,
+            Action::Tiles(t)=>{
+                let merged=delta::merge(&active,t,payload_budget(budget))?;
+                // A stale structural operation must not remove intervening
+                // painting even if its changed directory keys are disjoint.
+                if delta::context(&merged)?!=self.context{return Err(CONTEXT.into());}
+                merged
+            }
+        };
+        let result=canonical(&result);
+        if exact && delta::digest(&result)?!=self.target{return Err("重放结果校验失败".into());}
+        Ok(result)
+    }
+    pub fn rebased(&self,current:&Document,result:&Document,budget:usize)->Result<Self>{
+        let current=canonical(current);
+        let base=delta::digest(&current)?;
+        let target=delta::digest(result)?;
+        if self.base==base && self.target==target{return Ok(self.clone());}
+        let action=match &self.action {
+            Action::Ink(r)=>Action::Ink(r.clone()),
+            Action::Tiles(_)=>Action::Tiles(Arc::new(delta::diff(&current,result,payload_budget(budget))?))
+        };
+        Ok(Self{base,target,action,context:delta::context(&current)?,device:self.device,seq:self.seq})
+    }
+}
