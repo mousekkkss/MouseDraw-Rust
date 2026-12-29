@@ -1,0 +1,18 @@
+[package]
+name = "mousedraw-wire"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.4"
+if-addrs = "=0.14.0"
+snow = { version = "0.10", default-features = false, features = [
+    "std", "default-resolver", "use-blake2", "use-chacha20poly1305",
+    "use-curve25519", "use-getrandom",
+] }
+tokio = { version = "1", default-features = false, features = [
+    "rt", "macros", "net", "io-util", "sync", "time",
+] }
+zeroize = "1"
