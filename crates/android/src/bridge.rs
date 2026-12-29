@@ -1,0 +1,367 @@
+use crate::{keys, packet};
+use jni::JNIEnv;
+use jni::objects::{JByteBuffer, JObject, JString, JValue};
+use jni::sys::{jfloat, jint, jlong, jobject};
+use mousedraw_studio::{App, Event, Phase, Pointer, Request, Source};
+use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::ptr::NonNull;
+
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ANativeWindow_fromSurface(env: *mut jni::sys::JNIEnv, surface: jobject) -> *mut c_void;
+    fn ANativeWindow_release(window: *mut c_void);
+}
+
+/// Owns exactly one NDK reference, including on attach failure or unwinding.
+struct Window(NonNull<c_void>);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: the only constructor adopts a reference from fromSurface.
+        unsafe { ANativeWindow_release(self.0.as_ptr()) }
+    }
+}
+
+struct Session {
+    // The desk and any associated GPU surfaces must drop before the NDK reference.
+    app: App,
+    window: Option<Window>,
+}
+
+impl Session {
+    fn detach(&mut self) {
+        if self.window.is_some() {
+            self.app.detach();
+            self.window = None;
+        }
+    }
+}
+
+thread_local! {
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+fn on_desk<T>(callback: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
+    SESSION.with(|slot| {
+        let mut active = slot.try_borrow_mut().map_err(|_| "重复进入绘画线程")?;
+        callback(active.as_mut().ok_or("绘画线程尚未就绪")?)
+    })
+}
+
+fn checked<T: Default>(
+    mut env: JNIEnv<'_>,
+    body: impl FnOnce(&mut JNIEnv<'_>) -> Result<T, String>,
+) -> T {
+    let result = catch_unwind(AssertUnwindSafe(|| body(&mut env)));
+    let message = match result {
+        Ok(Ok(value)) => return value,
+        Ok(Err(message)) => message,
+        Err(_) => "工作台发生异常，请保留恢复副本".to_owned(),
+    };
+    if !env.exception_check().unwrap_or(true) {
+        let _ = env.throw_new("java/lang/IllegalStateException", message);
+    }
+    T::default()
+}
+
+fn string(env: &mut JNIEnv<'_>, text: &JString<'_>) -> Result<String, String> {
+    env.get_string(text)
+        .map(Into::into)
+        .map_err(|_| "无法读取平台文字".to_owned())
+}
+
+fn dispatch(
+    env: &mut JNIEnv<'_>,
+    host: &JObject<'_>,
+    app: &mut App,
+) -> Result<(), String> {
+    for request in app.take_requests() {
+        let (kind, text) = match request {
+            Request::Open => (0, String::new()),
+            Request::SaveAs { name } => (1, name),
+            Request::Share(path) => (2, path.to_string_lossy().into_owned()),
+            Request::Copy(text) => (3, text),
+            Request::Paste => (4, String::new()),
+            Request::Exit => (5, String::new()),
+            Request::Keyboard(true) => (6, String::new()),
+            Request::Keyboard(false) => (7, String::new()),
+        };
+        let arg = env.new_string(text).map_err(|_| "平台请求过大")?;
+        env.call_method(
+            host,
+            "request",
+            "(ILjava/lang/String;)V",
+            &[JValue::Int(kind), JValue::Object(arg.as_ref())],
+        )
+        .map_err(|_| "无法发送平台请求")?;
+        env.delete_local_ref(arg).map_err(|_| "无法释放平台请求")?;
+    }
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_create(
+    env: JNIEnv<'_>,
+    _host: JObject<'_>,
+    directory: JString<'_>,
+) {
+    checked(env, |env| {
+        let root = PathBuf::from(string(env, &directory)?);
+        let font = [
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/system/fonts/NotoSansSC-Regular.otf",
+            "/system/fonts/NotoSansCJKsc-Regular.otf",
+            "/system/fonts/DroidSansFallback.ttf",
+        ]
+        .iter()
+        .find_map(|path| std::fs::read(path).ok());
+        let app = App::new(root, true, font);
+        SESSION.with(|slot| slot.replace(Some(Session { app, window: None })));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_attach(
+    env: JNIEnv<'_>,
+    _host: JObject<'_>,
+    surface: JObject<'_>,
+    width: jint,
+    height: jint,
+    scale: jfloat,
+) {
+    checked(env, |env| {
+        on_desk(|session| {
+            session.detach();
+            // SAFETY: SurfaceHolder.Callback keeps this Android Surface alive
+            // until the rendering looper acknowledges the detach barrier.
+            let raw = unsafe { ANativeWindow_fromSurface(env.get_raw(), surface.as_raw()) };
+            let window = Window(NonNull::new(raw).ok_or("画布窗口不可用")?);
+            let display = AndroidDisplayHandle::new();
+            let handle = AndroidNdkWindowHandle::new(window.0);
+            session.window = Some(window);
+            // SAFETY: the retained window outlives the wgpu surface.
+            let attached = unsafe {
+                session.app.attach(
+                    display.into(),
+                    handle.into(),
+                    width.max(1) as u32,
+                    height.max(1) as u32,
+                    scale.max(0.5),
+                )
+            };
+            if attached.is_err() {
+                session.detach();
+            }
+            attached
+        })
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_resize(
+    env: JNIEnv<'_>,
+    _host: JObject<'_>,
+    width: jint,
+    height: jint,
+    scale: jfloat,
+) {
+    checked(env, |_| {
+        on_desk(|session| {
+            session.app.resize(
+                width.max(1) as u32,
+                height.max(1) as u32,
+                scale.max(0.5),
+            );
+            Ok(())
+        })
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_detach(
+    env: JNIEnv<'_>,
+    _host: JObject<'_>,
+) {
+    checked(env, |_| {
+        SESSION.with(|slot| {
+            if let Some(session) = slot.borrow_mut().as_mut() {
+                session.detach();
+            }
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_destroy(
+    env: JNIEnv<'_>,
+    _host: JObject<'_>,
+) {
+    checked(env, |_| {
+        SESSION.with(|slot| {
+            if let Some(mut session) = slot.take() {
+                session.detach();
+            }
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_frame(
+    env: JNIEnv<'_>,
+    host: JObject<'_>,
+) -> jlong {
+    checked(env, |env| {
+        on_desk(|session| {
+            let delay = session.app.frame()?;
+            dispatch(env, &host, &mut session.app)?;
+            Ok(delay.map_or(-1_i64, |d| d.as_millis().min(i32::MAX as u128) as i64))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
+    env: JNIEnv<'_>,
+    host: JObject<'_>,
+    buffer: JByteBuffer<'_>,
+    length: jint,
+) {
+    checked(env, |env| {
+        let capacity = env.get_direct_buffer_capacity(&buffer).map_err(|_| "笔迹缓冲区无效")?;
+        let used = length as usize;
+        if used > capacity || !used.is_multiple_of(packet::STRIDE) {
+            return Err("笔迹缓冲区长度无效".to_owned());
+        }
+        let start = env.get_direct_buffer_address(&buffer).map_err(|_| "笔迹缓冲区不可用")?;
+        // SAFETY: the direct buffer is a local JNI reference for the entire
+        // call. PointerStream recycles it only when this invocation returns.
+        let bytes = unsafe { std::slice::from_raw_parts(start, used) };
+        on_desk(|session| {
+            for row in bytes.chunks_exact(packet::STRIDE) {
+                let Some(point) = packet::decode(row) else { continue };
+                let phase = match point.phase {
+                    0 => Phase::Down,
+                    1 => Phase::Move,
+                    2 => Phase::Up,
+                    3 => Phase::Cancel,
+                    4 => Phase::Hover,
+                    _ => Phase::Leave,
+                };
+                let source = match point.source {
+                    0 => Source::Pen,
+                    1 => Source::Eraser,
+                    2 => Source::Mouse,
+                    _ => Source::Finger,
+                };
+                session.app.event(Event::Pointer(Pointer {
+                    id: point.id,
+                    phase,
+                    source,
+                    x: point.x,
+                    y: point.y,
+                    pressure: point.pressure,
+                    tilt_x: point.tilt_x,
+                    tilt_y: point.tilt_y,
+                    azimuth: point.azimuth,
+                    time_us: point.time_us,
+                    buttons: point.buttons,
+                }));
+            }
+            dispatch(env, &host, &mut session.app)
+        })
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_signal(
+    env: JNIEnv<'_>,
+    host: JObject<'_>,
+    kind: jint,
+    a: jfloat,
+    b: jfloat,
+    c: jfloat,
+    d: jfloat,
+) {
+    checked(env, |env| {
+        let event = match kind {
+            0 => Event::Focus(a != 0.0),
+            1 => Event::RefreshHz(a),
+            2 => Event::MemoryPressure,
+            3 => Event::Pause,
+            4 => Event::Resume,
+            5 => Event::Back,
+            6 => Event::Scroll { x: a, y: b, dx: c, dy: d },
+            7 => Event::Ui(egui::Event::Copy),
+            8 => Event::Ui(egui::Event::Cut),
+            9 => Event::SavePath(None),
+            10 => Event::Interrupted,
+            _ => return Err("未知平台事件".to_owned()),
+        };
+        on_desk(|session| {
+            session.app.event(event);
+            dispatch(env, &host, &mut session.app)
+        })
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_text(
+    env: JNIEnv<'_>,
+    host: JObject<'_>,
+    kind: jint,
+    value: JString<'_>,
+) {
+    use egui::{Event as Ui, ImeEvent};
+    checked(env, |env| {
+        let value = string(env, &value)?;
+        let event = match kind {
+            0 => Event::Open(value.into()),
+            1 => Event::SavePath(Some(value.into())),
+            2 => Event::Paste(value),
+            3 => Event::Status(value),
+            4 => Event::Ui(Ui::Text(value)),
+            5 => Event::Ui(Ui::Ime(ImeEvent::Enabled)),
+            6 => Event::Ui(Ui::Ime(ImeEvent::Preedit(value))),
+            7 => Event::Ui(Ui::Ime(ImeEvent::Commit(value))),
+            8 => Event::Ui(Ui::Ime(ImeEvent::Disabled)),
+            _ => return Err("未知文本事件".to_owned()),
+        };
+        on_desk(|session| {
+            session.app.event(event);
+            dispatch(env, &host, &mut session.app)
+        })
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_key(
+    env: JNIEnv<'_>,
+    host: JObject<'_>,
+    code: jint,
+    flags: jint,
+    state: jint,
+) {
+    checked(env, |env| {
+        let modifiers = keys::modifiers(flags);
+        on_desk(|session| {
+            session.app.event(Event::Modifiers(modifiers));
+            if let Some(key) = keys::key(code) {
+                session.app.event(Event::Ui(egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: state != 0,
+                    repeat: state > 1,
+                    modifiers,
+                }));
+            }
+            dispatch(env, &host, &mut session.app)
+        })
+    });
+}

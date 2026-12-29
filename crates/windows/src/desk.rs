@@ -1,0 +1,467 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use mousedraw_studio::{App, Event, Phase, Pointer, Request, Source};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
+use rfd::FileDialog;
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalSize, PhysicalPosition},
+    event::{MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop},
+    window::{Window, WindowId},
+};
+
+use crate::{keys, native};
+
+fn system_font() -> Option<Vec<u8>> {
+    let fonts = PathBuf::from(env::var_os("SystemRoot")?).join("Fonts");
+    ["msyh.ttc", "msyh.ttf", "Deng.ttf", "simsun.ttc", "msjh.ttc", "meiryo.ttc"]
+        .into_iter()
+        .find_map(|file| fs::read(fonts.join(file)).ok())
+}
+
+fn data_dir() -> Result<PathBuf, String> {
+    let root = env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("无法找到当前用户的本地应用数据目录")?;
+    let path = root.join("MouseDraw-Rust");
+    fs::create_dir_all(&path).map_err(|e| format!("无法创建工作目录，{e}"))?;
+    Ok(path)
+}
+
+fn attach(app: &mut App, window: &Window) -> Result<(), String> {
+    let display = window.display_handle().map_err(|e| e.to_string())?;
+    let handle = window.window_handle().map_err(|e| e.to_string())?;
+    let size = window.inner_size();
+    // SAFETY: Desk owns the window on the rendering thread, and detaches the
+    // surface in exiting/Drop before allowing Window to be destroyed.
+    unsafe {
+        app.attach(
+            display.as_raw(),
+            handle.as_raw(),
+            size.width,
+            size.height,
+            window.scale_factor() as f32,
+        )
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut desk = Desk {
+        app: App::new(data_dir()?, false, system_font()),
+        window: None,
+        attached: false,
+        error: None,
+        native_input: false,
+        mouse: Pointer {
+            id: native::MOUSE_ID,
+            source: Source::Mouse,
+            phase: Phase::Hover,
+            x: 0.0,
+            y: 0.0,
+            pressure: 0.0,
+            time_us: 0,
+            buttons: 0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            azimuth: 0.0,
+        },
+        samples: Vec::with_capacity(64),
+        modifiers: egui::Modifiers::default(),
+        refresh_mhz: None,
+        visible: true,
+        next_frame: None,
+        next_memory_check: Instant::now(),
+        restore_attempts: 0,
+    };
+    event_loop.run_app(&mut desk).map_err(|e| e.to_string())?;
+    match desk.error.take() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+struct Desk {
+    app: App,
+    window: Option<Window>,
+    attached: bool,
+    error: Option<String>,
+    native_input: bool,
+    mouse: Pointer,
+    samples: Vec<Event>,
+    modifiers: egui::Modifiers,
+    refresh_mhz: Option<u32>,
+    visible: bool,
+    next_frame: Option<Instant>,
+    next_memory_check: Instant,
+    restore_attempts: u32,
+}
+
+impl Desk {
+    fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        // The absolute high-frequency mouse history is captured at WM_MOUSEMOVE.
+        // Do not also splice unaccelerated device deltas into document coordinates.
+        event_loop.listen_device_events(DeviceEvents::Never);
+        let attrs = Window::default_attributes()
+            .with_title(concat!("MouseDraw  ", env!("CARGO_PKG_VERSION")))
+            .with_visible(false)
+            .with_maximized(true)
+            .with_inner_size(LogicalSize::new(1280, 820))
+            .with_min_inner_size(LogicalSize::new(480, 320));
+        let window = event_loop.create_window(attrs).map_err(|e| e.to_string())?;
+        if let RawWindowHandle::Win32(handle) = window.window_handle().map_err(|e| e.to_string())?.as_raw() {
+            self.native_input = native::install(handle.hwnd.get() as *mut _);
+        }
+        if !self.native_input {
+            self.app.event(Event::Status("Windows Ink 初始化失败，正在使用标准输入".into()));
+        }
+        self.window = Some(window);
+        self.connect()?;
+        self.refresh();
+        self.app.event(Event::Resume);
+        for path in env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()) {
+            self.app.event(Event::Open(path));
+        }
+        if let Some(window) = &self.window {
+            window.set_visible(true);
+            window.request_redraw();
+        }
+        Ok(())
+    }
+
+    fn connect(&mut self) -> Result<(), String> {
+        let window = self.window.as_ref().ok_or("缺少绘画窗口")?;
+        let result = attach(&mut self.app, window);
+        self.attached = result.is_ok();
+        if !self.attached {
+            self.app.detach();
+        }
+        result
+    }
+
+    fn disconnect(&mut self) {
+        if self.attached {
+            self.app.detach();
+            self.attached = false;
+        }
+    }
+
+    fn request_frame(&self) {
+        if self.visible && self.restore_attempts == 0 && let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn refresh(&mut self) {
+        let rate = self.window.as_ref()
+            .and_then(|window| window.current_monitor())
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .filter(|&rate| rate > 0);
+        if let Some(rate) = rate && self.refresh_mhz != Some(rate) {
+            self.refresh_mhz = Some(rate);
+            self.app.event(Event::RefreshHz(rate as f32 / 1000.0));
+        }
+    }
+
+    fn drain(&mut self) {
+        if !self.native_input {
+            return;
+        }
+        if native::drain(&mut self.samples) {
+            self.refresh();
+        }
+        if !self.samples.is_empty() {
+            for event in self.samples.drain(..) {
+                match &event {
+                    Event::Pointer(p) if p.source == Source::Mouse => self.mouse = *p,
+                    Event::Interrupted => {
+                        self.mouse.buttons = 0;
+                        self.mouse.pressure = 0.0;
+                    }
+                    _ => {}
+                }
+                self.app.event(event);
+            }
+            self.request_frame();
+        }
+    }
+
+    fn visibility(&mut self, visible: bool) {
+        if self.visible != visible {
+            self.visible = visible;
+            self.app.event(if visible { Event::Resume } else { Event::Pause });
+            if visible {
+                self.refresh();
+                self.request_frame();
+            }
+        }
+    }
+
+    fn draw(&mut self) {
+        if !self.visible || (self.restore_attempts > 0 && self.next_frame.is_some_and(|t| t > Instant::now())) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= self.next_memory_check {
+            self.next_memory_check = now + Duration::from_secs(2);
+            if native::under_pressure() {
+                self.app.event(Event::MemoryPressure);
+            }
+        }
+        let result = if self.attached { Ok(()) } else { self.connect() }
+            .and_then(|()| self.app.frame());
+        match result {
+            Ok(delay) => {
+                self.restore_attempts = 0;
+                self.next_frame = delay.and_then(|d| Instant::now().checked_add(d));
+            }
+            Err(error) => {
+                self.disconnect();
+                self.restore_attempts = self.restore_attempts.saturating_add(1);
+                self.app.event(Event::Status(format!("正在恢复绘画窗口，{error}")));
+                if self.restore_attempts == 3 {
+                    native::alert(&format!("暂时无法恢复绘画窗口。工程仍保留在内存中，程序将继续尝试恢复。\n{error}"));
+                }
+                self.next_frame = Some(Instant::now() + match self.restore_attempts {
+                    1 => Duration::ZERO,
+                    2 => Duration::from_millis(250),
+                    _ => Duration::from_secs(2),
+                });
+            }
+        }
+    }
+
+    fn requests(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        for request in self.app.take_requests() {
+            match request {
+                Request::Open => {
+                    let path = FileDialog::new()
+                        .set_parent(window)
+                        .set_title("打开工程或导入")
+                        .add_filter("工程、图像和笔刷", &["mds", "png", "jpg", "jpeg", "prbr", "psd"])
+                        .add_filter("所有文件", &["*"])
+                        .pick_file();
+                    if let Some(path) = path {
+                        self.app.event(Event::Open(path));
+                    }
+                }
+                Request::SaveAs { name } => {
+                    let ext = Path::new(&name).extension().and_then(|s| s.to_str()).unwrap_or("mds");
+                    let mut dest = FileDialog::new()
+                        .set_parent(window)
+                        .set_title("另存为")
+                        .set_file_name(&name)
+                        .add_filter(ext.to_uppercase(), &[ext])
+                        .save_file();
+                    if let Some(path) = &mut dest && path.extension().is_none() {
+                        path.set_extension(ext);
+                    }
+                    self.app.event(Event::SavePath(dest));
+                }
+                Request::Share(path) => {
+                    let opened = env::var_os("SystemRoot")
+                        .map(|root| PathBuf::from(root).join("explorer.exe"))
+                        .zip(path.parent())
+                        .filter(|(_, dir)| dir.is_absolute())
+                        .is_some_and(|(exe, dir)| Command::new(exe).arg(dir).spawn().is_ok());
+                    if !opened {
+                        self.app.event(Event::Status("无法打开已导出文件的目录".into()));
+                    }
+                }
+                Request::Copy(text) => keys::copy(&mut self.app, text),
+                Request::Paste => keys::paste(&mut self.app),
+                Request::Keyboard(active) => {
+                    window.set_ime_allowed(active);
+                    continue;
+                }
+                Request::Exit => {
+                    event_loop.exit();
+                    break;
+                }
+            }
+            self.request_frame();
+        }
+    }
+
+    fn basic_mouse(&mut self, phase: Phase) {
+        self.mouse.phase = phase;
+        self.mouse.time_us = native::now_us();
+        self.mouse.pressure = if self.mouse.buttons & 1 != 0 { 1.0 } else { 0.0 };
+        self.app.event(Event::Pointer(self.mouse));
+    }
+
+    fn basic_button(&mut self, button: MouseButton, pressed: bool) {
+        let mask = match button {
+            MouseButton::Left => 1,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 4,
+            _ => return,
+        };
+        let previous = self.mouse.buttons;
+        if pressed {
+            self.mouse.buttons |= mask;
+        } else {
+            self.mouse.buttons &= !mask;
+        }
+        self.basic_mouse(if self.mouse.buttons == 0 {
+            Phase::Up
+        } else if previous == 0 {
+            Phase::Down
+        } else {
+            Phase::Move
+        });
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.disconnect();
+    }
+}
+
+impl ApplicationHandler for Desk {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            self.visibility(true);
+        } else if let Err(error) = self.start(event_loop) {
+            self.error = Some(error);
+            event_loop.exit();
+        }
+    }
+
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.visibility(false);
+        self.disconnect();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if !self.window.as_ref().is_some_and(|window| id == window.id()) {
+            return;
+        }
+        self.drain();
+        match event {
+            WindowEvent::CloseRequested => self.app.event(Event::Back),
+            WindowEvent::Destroyed => {
+                self.disconnect();
+                event_loop.exit();
+                return;
+            }
+            WindowEvent::RedrawRequested => {
+                self.draw();
+                return;
+            }
+            WindowEvent::Focused(focus) => {
+                if !focus {
+                    self.modifiers = egui::Modifiers::default();
+                    self.app.event(Event::Modifiers(self.modifiers));
+                    self.mouse.buttons = 0;
+                    self.mouse.pressure = 0.0;
+                } else {
+                    self.refresh();
+                }
+                self.app.event(Event::Focus(focus));
+            }
+            WindowEvent::Occluded(value) => self.visibility(!value),
+            WindowEvent::Moved(_) => self.refresh(),
+            WindowEvent::Resized(size) => {
+                self.visibility(size.width != 0 && size.height != 0);
+                if self.visible && self.attached && let Some(window) = &self.window {
+                    self.app.resize(size.width, size.height, window.scale_factor() as f32);
+                    self.refresh();
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if self.visible && self.attached && let Some(window) = &self.window {
+                    let size = window.inner_size();
+                    self.app.resize(size.width, size.height, scale_factor as f32);
+                }
+                self.refresh();
+            }
+            WindowEvent::CursorMoved { position: PhysicalPosition { x, y }, .. } if !self.native_input => {
+                self.mouse.x = x as f32;
+                self.mouse.y = y as f32;
+                self.basic_mouse(if self.mouse.buttons != 0 { Phase::Move } else { Phase::Hover });
+            }
+            WindowEvent::MouseInput { button, state, .. } if !self.native_input => {
+                self.basic_button(button, state.is_pressed());
+            }
+            WindowEvent::CursorLeft { .. } if self.mouse.buttons == 0 => self.basic_mouse(Phase::Leave),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(dx, dy) => (dx * 36.0, dy * 36.0),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let dpi = self.window.as_ref().map_or(1.0, Window::scale_factor);
+                        ((p.x / dpi) as f32, (p.y / dpi) as f32)
+                    }
+                };
+                self.app.event(Event::Scroll { x: self.mouse.x, y: self.mouse.y, dx, dy });
+            }
+            WindowEvent::Touch(touch) => {
+                let phase = match touch.phase {
+                    TouchPhase::Started => Phase::Down,
+                    TouchPhase::Moved => Phase::Move,
+                    TouchPhase::Ended => Phase::Up,
+                    TouchPhase::Cancelled => Phase::Cancel,
+                };
+                let contact = matches!(phase, Phase::Down | Phase::Move);
+                self.app.event(Event::Pointer(Pointer {
+                    id: touch.id | (1 << 63),
+                    phase,
+                    source: Source::Finger,
+                    x: touch.location.x as f32,
+                    y: touch.location.y as f32,
+                    pressure: if contact { touch.force.map_or(1.0, |force| force.normalized() as f32) } else { 0.0 },
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    azimuth: 0.0,
+                    time_us: native::now_us(),
+                    buttons: u32::from(contact),
+                }));
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = keys::modifiers(m.state());
+                self.app.event(Event::Modifiers(self.modifiers));
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                if !is_synthetic || !event.state.is_pressed() {
+                    keys::keyboard(&mut self.app, event, self.modifiers);
+                }
+            }
+            WindowEvent::Ime(event) => self.app.event(Event::Ui(keys::ime(event))),
+            WindowEvent::DroppedFile(path) => self.app.event(Event::Open(path)),
+            _ => return,
+        }
+        self.request_frame();
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.drain();
+        self.requests(event_loop);
+        let control = match self.next_frame.filter(|_| self.visible) {
+            Some(when) if when <= Instant::now() => {
+                self.next_frame = None;
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+                ControlFlow::Wait
+            }
+            Some(when) => ControlFlow::WaitUntil(when),
+            None => ControlFlow::Wait,
+        };
+        event_loop.set_control_flow(control);
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.disconnect();
+    }
+}

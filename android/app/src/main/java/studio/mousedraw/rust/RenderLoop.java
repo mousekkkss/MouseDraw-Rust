@@ -1,0 +1,259 @@
+package studio.mousedraw.rust;
+
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.Process;
+import android.os.SystemClock;
+import android.view.Choreographer;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.util.concurrent.CountDownLatch;
+
+/** Single owner of the Rust desk and its NDK window, independent of the input thread. */
+final class RenderLoop implements Choreographer.FrameCallback {
+    static final int FOCUS = 0, RATE = 1, MEMORY = 2, PAUSE = 3, RESUME = 4, BACK = 5,
+            SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10;
+    static final int OPEN = 0, SAVE = 1, PASTE = 2, STATUS = 3, TYPE = 4, IME_BEGIN = 5,
+            IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8;
+
+    interface Host {
+        void request(int kind, String argument);
+        void displayError(String message, boolean canRetry);
+    }
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final HandlerThread thread = new HandlerThread("MouseDraw render", Process.THREAD_PRIORITY_DISPLAY);
+    private final Handler worker;
+    private final Host host;
+    private final PointerPipe pipe = new PointerPipe(this::enqueue, buffer -> points(buffer, buffer.position()));
+    private volatile boolean closed;
+
+    // Owned by the rendering looper below this point.
+    private Choreographer clock;
+    private boolean ready, attached, resumed, framePosted;
+    private long wakeAt = Long.MAX_VALUE;
+    private Surface target;
+    private int width, height, attempts;
+    private float scale;
+    private final Runnable wake = () -> {
+        wakeAt = Long.MAX_VALUE;
+        schedule(0);
+    };
+    private final Runnable retry = this::openWindow;
+
+    RenderLoop(String directory, Host host) {
+        this.host = host;
+        thread.start();
+        worker = new Handler(thread.getLooper());
+        worker.post(() -> {
+            try {
+                System.loadLibrary("mousedraw_android");
+                clock = Choreographer.getInstance();
+                create(directory);
+                ready = true;
+            } catch (RuntimeException | LinkageError e) {
+                report("无法启动本机绘画引擎。请检查安装包和设备架构。", false);
+            }
+        });
+    }
+
+    // Called by JNI on the rendering thread. Never invoke Activity methods from JNI directly.
+    @SuppressWarnings("unused")
+    private void request(int kind, String value) {
+        ui.post(() -> {
+            if (!closed) host.request(kind, value);
+        });
+    }
+
+    private void report(String message, boolean canRetry) {
+        ui.post(() -> {
+            if (!closed) host.displayError(message, canRetry);
+        });
+    }
+
+    private void execute(Runnable operation) {
+        pipe.barrier();
+        enqueue(operation);
+    }
+
+    private void enqueue(Runnable operation) {
+        if (closed) return;
+        worker.post(() -> {
+            if (!ready) return;
+            try {
+                operation.run();
+                schedule(0);
+            } catch (IllegalStateException error) {
+                report(error.getMessage(), attached || target != null);
+            }
+        });
+    }
+
+    void controls(int code) { controls(code, 0); }
+
+    void controls(int code, float value) {
+        execute(() -> {
+            if (code == PAUSE) {
+                resumed = false;
+                unschedule();
+            } else if (code == RESUME) {
+                resumed = true;
+            }
+            signal(code, value, 0, 0, 0);
+        });
+    }
+
+    void scroll(float x, float y, float dx, float dy) {
+        execute(() -> signal(SCROLL, x, y, dx, dy));
+    }
+
+    void message(int kind, String value) { execute(() -> text(kind, value)); }
+
+    void keyboard(int code, int modifiers, int state) {
+        execute(() -> key(code, modifiers, state));
+    }
+
+    void submit(ByteBuffer buffer, PointerBatch owner) {
+        pipe.submit(buffer, owner);
+    }
+
+    void viewport(Surface surface, int width, int height, float scale) {
+        if (width < 1 || height < 1) return;
+        execute(() -> {
+            this.width = width;
+            this.height = height;
+            this.scale = scale;
+            if (target == surface && attached) {
+                resize(width, height, scale);
+                return;
+            }
+            target = surface;
+            attempts = 0;
+            openWindow();
+        });
+    }
+
+    void retryDisplay() {
+        execute(() -> {
+            attempts = 0;
+            openWindow();
+        });
+    }
+
+    private void openWindow() {
+        worker.removeCallbacks(retry);
+        if (closed || target == null || !target.isValid()) return;
+        try {
+            attach(target, width, height, scale);
+            attached = true;
+            schedule(0);
+        } catch (IllegalStateException e) {
+            attached = false;
+            recoverWindow(e.getMessage());
+        }
+    }
+
+    private void recoverWindow(String message) {
+        unschedule();
+        if (attached) {
+            detach();
+            attached = false;
+        }
+        if (++attempts <= 2) {
+            worker.postDelayed(retry, 150L * attempts);
+        } else {
+            report(message, true);
+        }
+    }
+
+    /** Coalesce frame requests only. Input records keep their original order and timestamps. */
+    private void schedule(long delay) {
+        if (!resumed || !attached || framePosted || closed || delay < 0) return;
+        long now = SystemClock.uptimeMillis();
+        if (delay <= 1) {
+            if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
+            wakeAt = Long.MAX_VALUE;
+            framePosted = true;
+            clock.postFrameCallback(this);
+        } else if (now + delay < wakeAt) {
+            if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
+            wakeAt = now + delay;
+            worker.postAtTime(wake, wakeAt);
+        }
+    }
+
+    private void unschedule() {
+        worker.removeCallbacks(wake);
+        wakeAt = Long.MAX_VALUE;
+        if (framePosted) clock.removeFrameCallback(this);
+        framePosted = false;
+    }
+
+    @Override public void doFrame(long frameTimeNanos) {
+        framePosted = false;
+        if (closed || !attached || !resumed) return;
+        try {
+            long next = frame();
+            attempts = 0;
+            schedule(next);
+        } catch (IllegalStateException error) {
+            recoverWindow(error.getMessage());
+        }
+    }
+
+    /** SurfaceHolder requires all other threads to finish using the surface before return. */
+    void releaseWindow() {
+        if (closed) return;
+        pipe.barrier();
+        CountDownLatch finished = new CountDownLatch(1);
+        boolean queued = worker.post(() -> {
+            try {
+                worker.removeCallbacks(retry);
+                unschedule();
+                target = null;
+                if (ready && attached) detach();
+                attached = false;
+            } finally {
+                finished.countDown();
+            }
+        });
+        if (!queued) return;
+        boolean interrupted = false;
+        while (true) {
+            try {
+                finished.await();
+                break;
+            } catch (InterruptedException ignored) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    void close() {
+        if (closed) return;
+        releaseWindow();
+        closed = true;
+        worker.post(() -> {
+            try {
+                if (ready) destroy();
+                ready = false;
+            } finally {
+                thread.quitSafely();
+            }
+        });
+    }
+
+    private native void create(String directory);
+    private native void attach(Surface window, int width, int height, float scale);
+    private native void resize(int width, int height, float scale);
+    private native void detach();
+    private native void destroy();
+    private native long frame();
+    private native void points(ByteBuffer packet, int length);
+    private native void signal(int kind, float a, float b, float c, float d);
+    private native void text(int kind, String value);
+    private native void key(int code, int modifiers, int state);
+}

@@ -58,10 +58,14 @@ jobs:
         run: |
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           cargo metadata --format-version=1 > /dev/null
+          cargo fmt --all
+          git diff -- crates > formatting.patch
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cargo-lock
-          path: Cargo.lock
+          path: |
+            Cargo.lock
+            formatting.patch
           retention-days: 1
       - name: Input and canonical pixels
         run: cargo test --locked -p mousedraw-ink -p mousedraw-canvas
@@ -69,3 +73,26 @@ jobs:
         run: cargo test --locked --workspace --exclude mousedraw-ink --exclude mousedraw-canvas
       - name: Report lints
         run: cargo clippy --locked --workspace --all-targets
+      - name: Install CPU Vulkan driver and system font on the runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers fonts-wqy-zenhei imagemagick
+      - name: Exercise drawing and UI on a software Vulkan adapter
+        env:
+          MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+        run: cargo test --locked -p mousedraw-studio offscreen_draw_and_readback -- --ignored --nocapture
+      - name: Inspect synthetic frames
+        if: always()
+        run: |
+          for f in crates/studio/*.ppm; do
+            if [ -f "$f" ]; then convert "$f" "$(basename "$f" .ppm).png"; fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: synthetic-frames
+          path: |
+            desktop.png
+            portrait.png
+          if-no-files-found: ignore
+          retention-days: 1

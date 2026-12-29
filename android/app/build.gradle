@@ -1,0 +1,67 @@
+plugins {
+    id "com.android.application"
+}
+
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+}
+
+def workspace = rootProject.projectDir.parentFile
+def packageMetadata = new File(workspace, "Cargo.toml").getText("UTF-8")
+def metadata = (packageMetadata =~ /(?ms)^\[workspace\.package\]\s*\n(.*?)(?=^\[|\z)/)
+if (!metadata.find()) throw new GradleException("Missing Cargo workspace.package")
+def versionField = (metadata.group(1) =~ /(?m)^version\s*=\s*"([^"]+)"/)
+if (!versionField.find()) throw new GradleException("Missing Cargo workspace.package.version")
+def releaseName = versionField.group(1)
+def buildNumber = providers.gradleProperty("versionCode").getOrElse("100").toInteger()
+def target = new File(providers.environmentVariable("CARGO_TARGET_DIR").getOrElse("target"))
+if (!target.isAbsolute()) target = new File(workspace, target.path)
+def library = new File(target, "aarch64-linux-android/release/libmousedraw_android.so")
+def nativeDir = layout.buildDirectory.dir("generated/native")
+
+// Stage only the shared library produced by the cloud cross-build.
+def stageRenderer = tasks.register("stageRenderer", Sync) {
+    inputs.file(library)
+    from(library) { into("arm64-v8a") }
+    into(nativeDir)
+}
+
+android {
+    namespace = "studio.mousedraw.rust"
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
+    ndkVersion = "28.2.13676358"
+
+    defaultConfig {
+        applicationId = "studio.mousedraw.rust.preview"
+        minSdk = 26
+        targetSdk = 36
+        versionName = releaseName
+        versionCode = buildNumber
+        ndk { abiFilters "arm64-v8a" }
+    }
+
+    // No production application ID or production signing is available here.
+    flavorDimensions += "channel"
+    productFlavors {
+        preview {
+            dimension = "channel"
+            signingConfig = signingConfigs.debug
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix = ".dev" }
+        release {
+            minifyEnabled = false
+            debuggable = false
+        }
+    }
+    sourceSets.main.jniLibs.srcDir(nativeDir)
+    packaging.jniLibs.useLegacyPackaging = false
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn(stageRenderer) }

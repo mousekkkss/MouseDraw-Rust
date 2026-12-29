@@ -1,0 +1,120 @@
+use egui_wgpu::{Renderer,ScreenDescriptor};
+use raw_window_handle::{RawDisplayHandle,RawWindowHandle};
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+use wgpu::{Backends,Device,Instance,Queue,Surface,SurfaceConfiguration,TextureFormat,TextureView};
+
+pub struct Gpu {
+    pub device:Device,
+    pub queue:Queue,
+    pub renderer:Renderer,
+    pub label:String,
+    pub lost:Arc<AtomicBool>,
+    pub max_size:u32,
+}
+pub struct Display {
+    pub gpu:Gpu,
+    surface:Surface<'static>,
+    config:SurfaceConfiguration,
+}
+
+impl Gpu {
+    async fn new(adapter:&wgpu::Adapter,format:TextureFormat)->Result<Self,String>{
+        let info=adapter.get_info();
+        let limits=wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
+        let max_size=limits.max_texture_dimension_2d;
+        let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor{
+            label:Some("MouseDraw"),
+            required_features:wgpu::Features::empty(),
+            required_limits:limits,
+            memory_hints:wgpu::MemoryHints::MemoryUsage,
+        },None).await.map_err(|e|e.to_string())?;
+        let lost=Arc::new(AtomicBool::new(false));
+        let flag=lost.clone();
+        device.set_device_lost_callback(move |_,_|{flag.store(true,Ordering::Release);});
+        let renderer=Renderer::new(&device,format,None,1,false);
+        Ok(Self{device,queue,renderer,max_size,lost,label:format!("{:?} · {}",info.backend,info.name)})
+    }
+    pub fn draw(&mut self,ctx:&egui::Context,frame:egui::FullOutput,view:&TextureView,size:[u32;2]){
+        let desc=ScreenDescriptor{size_in_pixels:size,pixels_per_point:frame.pixels_per_point};
+        for (id,delta) in &frame.textures_delta.set {
+            self.renderer.update_texture(&self.device,&self.queue,*id,delta);
+        }
+        let jobs=ctx.tessellate(frame.shapes,frame.pixels_per_point);
+        let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("frame")});
+        let before=self.renderer.update_buffers(&self.device,&self.queue,&mut encoder,&jobs,&desc);
+        {
+            let pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{
+                label:Some("desk"),
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment{
+                    view,resolve_target:None,
+                    ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color{r:0.09,g:0.09,b:0.1,a:1.}),store:wgpu::StoreOp::Store}
+                })],
+                depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None,
+            });
+            self.renderer.render(&mut pass.forget_lifetime(),&jobs,&desc);
+        }
+        self.queue.submit(before.into_iter().chain(std::iter::once(encoder.finish())));
+        for id in frame.textures_delta.free {self.renderer.free_texture(&id);}
+    }
+    #[cfg(test)]
+    pub async fn offscreen()->Result<Self,String>{
+        let instance=Instance::new(&wgpu::InstanceDescriptor{backends:Backends::VULKAN|Backends::DX12,..Default::default()});
+        let adapter=instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.ok_or("no offscreen adapter")?;
+        Self::new(&adapter,TextureFormat::Rgba8Unorm).await
+    }
+}
+
+impl Display {
+    /// Safety: the host must keep both handles alive through detach, on their owner thread.
+    pub unsafe fn attach(display:RawDisplayHandle,window:RawWindowHandle,width:u32,height:u32)->Result<Self,String>{
+        let mut errors=Vec::new();
+        let options=if cfg!(windows){[Backends::DX12,Backends::VULKAN,Backends::GL]}
+                    else{[Backends::VULKAN,Backends::GL,Backends::empty()]};
+        for backends in options {
+            if backends.is_empty(){continue;}
+            let instance=Instance::new(&wgpu::InstanceDescriptor{backends,..Default::default()});
+            let target=wgpu::SurfaceTargetUnsafe::RawHandle{raw_display_handle:display,raw_window_handle:window};
+            // SAFETY: shell serializes resize, attach and detach with frame rendering.
+            let surface=match unsafe{instance.create_surface_unsafe(target)}{
+                Ok(s)=>s,Err(e)=>{errors.push(e.to_string());continue;}
+            };
+            let Some(adapter)=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions{
+                power_preference:wgpu::PowerPreference::HighPerformance,
+                compatible_surface:Some(&surface),force_fallback_adapter:false,
+            }))else{errors.push(format!("{backends:?} unavailable"));continue;};
+            let Some(mut config)=surface.get_default_config(&adapter,width.max(1),height.max(1))else{continue;};
+            let caps=surface.get_capabilities(&adapter);
+            if let Some(format)=caps.formats.iter().copied().find(|f|matches!(f,TextureFormat::Bgra8Unorm|TextureFormat::Rgba8Unorm)) {
+                config.format=format;
+            }
+            config.present_mode=if caps.present_modes.contains(&wgpu::PresentMode::Mailbox){wgpu::PresentMode::Mailbox}else{wgpu::PresentMode::Fifo};
+            config.desired_maximum_frame_latency=1;
+            match pollster::block_on(Gpu::new(&adapter,config.format)) {
+                Ok(gpu)=>{
+                    if config.width>gpu.max_size || config.height>gpu.max_size{errors.push("窗口超过图形设备上限".into());continue;}
+                    surface.configure(&gpu.device,&config);
+                    return Ok(Self{gpu,surface,config});
+                }
+                Err(e)=>errors.push(e),
+            }
+        }
+        Err(format!("无法创建原生绘画表面 · {}",errors.join(" / ")))
+    }
+    pub fn resize(&mut self,width:u32,height:u32){
+        if width==0||height==0||self.gpu.lost.load(Ordering::Acquire){return;}
+        self.config.width=width.min(self.gpu.max_size);
+        self.config.height=height.min(self.gpu.max_size);
+        self.surface.configure(&self.gpu.device,&self.config);
+    }
+    pub fn acquire(&mut self)->Result<Option<wgpu::SurfaceTexture>,String>{
+        if self.gpu.lost.load(Ordering::Acquire){return Err("device lost".into());}
+        match self.surface.get_current_texture(){
+            Ok(frame)=>Ok(Some(frame)),
+            Err(wgpu::SurfaceError::Timeout)=>Ok(None),
+            Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{
+                self.surface.configure(&self.gpu.device,&self.config);Ok(None)
+            }
+            Err(e)=>Err(e.to_string()),
+        }
+    }
+}

@@ -105,7 +105,7 @@ mod tests {
         top.mask=Some(mask);
         d.layers.push(top);
         for mode in Blend::ALL {
-            d.layers[1].blend=*mode;
+            d.layers[1].blend = *mode;
             for paper in [false,true]{
                 let pixels=flatten_tile(&d,[1,1],paper);
                 assert_eq!(pixels[0],sample(&d,128,128,paper));

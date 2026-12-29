@@ -33,6 +33,7 @@ pub enum Event {
     Focus(bool),
     RefreshHz(f32),
     MemoryPressure,
+    Interrupted,
     Pause,
     Resume,
     Back,

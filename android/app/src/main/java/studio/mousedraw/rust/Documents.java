@@ -1,0 +1,206 @@
+package studio.mousedraw.rust;
+
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.StatFs;
+import android.provider.OpenableColumns;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.util.ArrayDeque;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Read user-selected originals once. Only an explicit Create Document can write outside the app. */
+final class Documents {
+    private static final int IMPORT = 481, EXPORT = 482;
+    private static final long RESERVED = 64L << 20;
+    private static final String PENDING = "pending-document";
+    private final Activity activity;
+    private final ContentResolver resolver;
+    private final RenderLoop renderer;
+    private final ExecutorService io = Executors.newSingleThreadExecutor(task ->
+            new Thread(() -> {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                task.run();
+            }, "MouseDraw files"));
+    private final ArrayDeque<String> queue = new ArrayDeque<>();
+    private final File privateRoot, cacheRoot;
+    private String current;
+
+    Documents(Activity activity, RenderLoop renderer, Bundle state) {
+        this.activity = activity;
+        this.renderer = renderer;
+        resolver = activity.getContentResolver();
+        privateRoot = activity.getFilesDir();
+        cacheRoot = activity.getCacheDir();
+        if (state != null) current = state.getString(PENDING);
+    }
+
+    void saveState(Bundle state) { if (current != null) state.putString(PENDING, current); }
+    void close() { io.shutdown(); }
+    void open() { queue.add(""); next(); }
+    void export(String path) {
+        if (path.isEmpty()) {
+            renderer.message(RenderLoop.STATUS, "未找到导出文件");
+            return;
+        }
+        queue.add(path);
+        next();
+    }
+
+    static String name(String candidate) {
+        String safe = candidate == null ? "" : candidate.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+        if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) return "MouseDraw.mds";
+        int length = safe.codePointCount(0, safe.length());
+        return length <= 60 ? safe : safe.substring(safe.offsetByCodePoints(0, length - 60));
+    }
+
+    private static String mediaType(String title) {
+        int dot = title.lastIndexOf('.');
+        if (dot < 0) return "application/octet-stream";
+        String ext = title.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return switch (ext) {
+            case "png" -> "image/png";
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "webp" -> "image/webp";
+            case "psd" -> "image/vnd.adobe.photoshop";
+            case "tif", "tiff" -> "image/tiff";
+            case "zip" -> "application/zip";
+            default -> "application/octet-stream";
+        };
+    }
+
+    private void next() {
+        if (current != null || queue.isEmpty() || activity.isFinishing() || activity.isDestroyed()) return;
+        current = queue.remove();
+        boolean importing = current.isEmpty();
+        Intent request = new Intent(importing ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
+        request.addCategory(Intent.CATEGORY_OPENABLE);
+        if (importing) {
+            request.setType("*/*");
+        } else {
+            String title = name(new File(current).getName());
+            request.setType(mediaType(title));
+            request.putExtra(Intent.EXTRA_TITLE, title);
+        }
+        try {
+            activity.startActivityForResult(request, importing ? IMPORT : EXPORT);
+        } catch (RuntimeException unavailable) {
+            current = null;
+            renderer.message(RenderLoop.STATUS, "系统文件选择器不可用");
+            next();
+        }
+    }
+
+    /** A Rust Save As request allocates a private destination. Share follows a completed save. */
+    void saveAs(String title) {
+        io.execute(() -> {
+            try {
+                File exports = new File(privateRoot, "exports");
+                Files.createDirectories(exports.toPath());
+                File area = Files.createTempDirectory(exports.toPath(), "save-").toFile();
+                renderer.message(RenderLoop.SAVE, new File(area, name(title)).getAbsolutePath());
+            } catch (IOException | RuntimeException failure) {
+                renderer.controls(RenderLoop.SAVE_CANCELLED);
+                renderer.message(RenderLoop.STATUS, "无法创建本机保存位置，请检查剩余空间");
+            }
+        });
+    }
+
+    boolean result(int request, int status, Intent data) {
+        if (request != IMPORT && request != EXPORT) return false;
+        String source = current;
+        current = null;
+        Uri uri = data == null ? null : data.getData();
+        if (status == Activity.RESULT_OK && source != null && uri != null &&
+                ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
+            if (request == IMPORT && source.isEmpty()) io.execute(() -> importCopy(uri));
+            if (request == EXPORT && !source.isEmpty()) io.execute(() -> writeCopy(source, uri));
+        } else if (request == EXPORT) {
+            renderer.message(RenderLoop.STATUS, "已取消导出，本机副本仍保留");
+        }
+        next();
+        return true;
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) return name(cursor.getString(0));
+        } catch (RuntimeException unavailable) {
+            // Some providers offer only a stream and a MIME type.
+        }
+        return switch (String.valueOf(resolver.getType(uri))) {
+            case "image/png" -> "MouseDraw.png";
+            case "image/jpeg" -> "MouseDraw.jpg";
+            case "image/webp" -> "MouseDraw.webp";
+            case "image/vnd.adobe.photoshop" -> "MouseDraw.psd";
+            case "image/tiff" -> "MouseDraw.tiff";
+            default -> "MouseDraw.mds";
+        };
+    }
+
+    private void importCopy(Uri uri) {
+        File directory = null, copy = null;
+        try {
+            directory = Files.createTempDirectory(cacheRoot.toPath(), "import-").toFile();
+            copy = new File(directory, displayName(uri));
+            long free = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
+            try (InputStream in = resolver.openInputStream(uri);
+                    FileOutputStream out = new FileOutputStream(copy)) {
+                if (in == null || transfer(in, out, Math.max(0, free - RESERVED)) == 0) {
+                    throw new IOException("Empty import");
+                }
+                out.getFD().sync();
+            }
+            renderer.message(RenderLoop.OPEN, copy.getAbsolutePath());
+        } catch (IOException | RuntimeException failed) {
+            if (copy != null) copy.delete();
+            if (directory != null) directory.delete();
+            renderer.message(RenderLoop.STATUS, "导入失败，请检查文件和剩余空间。原件未修改");
+        }
+    }
+
+    private void writeCopy(String path, Uri target) {
+        try {
+            File source = new File(path).getCanonicalFile();
+            if ((!source.toPath().startsWith(privateRoot.getCanonicalFile().toPath()) &&
+                    !source.toPath().startsWith(cacheRoot.getCanonicalFile().toPath())) || !source.isFile()) {
+                throw new IOException("Invalid export location");
+            }
+            try (FileInputStream in = new FileInputStream(source);
+                    OutputStream out = resolver.openOutputStream(target, "w")) {
+                long expected = in.getChannel().size();
+                if (out == null || expected == 0 || transfer(in, out, expected) != expected) {
+                    throw new IOException("Incomplete export");
+                }
+                out.flush();
+            }
+            renderer.message(RenderLoop.STATUS, "已将副本导出至所选位置");
+        } catch (IOException | RuntimeException failed) {
+            renderer.message(RenderLoop.STATUS, "导出未完成，请检查目标位置。本机副本仍保留");
+        }
+    }
+
+    static long transfer(InputStream source, OutputStream dest, long limit) throws IOException {
+        byte[] block = new byte[256 * 1024];
+        long written = 0;
+        int count;
+        while ((count = source.read(block)) != -1) {
+            if (count <= 0 || count > limit - written) throw new IOException("Invalid stream or insufficient storage");
+            dest.write(block, 0, count);
+            written += count;
+        }
+        return written;
+    }
+}
