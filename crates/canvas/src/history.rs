@@ -3,6 +3,11 @@ use mousedraw_ink::{Brush, Dab, InkPoint, Stroke, Surface, Tool};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 
+mod timeline;
+pub use timeline::{HistoryPoint, HistoryValue};
+mod restore;
+pub use restore::{ArtStyle,HistoryInk,restore_area};
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StrokeSpec {
     pub brush: Brush,
@@ -65,6 +70,7 @@ struct Live {
     stroke: Stroke,
     dirty: BTreeSet<Coord>,
     lower: Option<Underlay>,
+    restore:Option<Box<restore::BrushMask>>,
 }
 /// Lazily flattened *lower* layers at pointer-down. Only rows touched by
 /// pickup allocate page slots. Reset between samples to bound cache memory.
@@ -123,6 +129,8 @@ pub struct Editor {
     budget: usize,
     steps: usize,
     used: usize,
+    first_label: String,
+    nonlinear: bool,
 }
 /// History and saved-revision identity preserved while a document is on disk.
 /// This value can be created only from a quiescent editor with parked entries.
@@ -212,6 +220,8 @@ impl Editor {
             budget: 384 * 1024 * 1024,
             steps: 128,
             used: 0,
+            first_label: "打开时的状态".into(),
+            nonlinear: false,
         }
     }
     pub fn doc(&self) -> &Document {
@@ -272,6 +282,8 @@ impl Editor {
         fresh.saved = self.saved;
         fresh.budget = self.budget;
         fresh.steps = self.steps;
+        fresh.nonlinear = self.nonlinear;
+        fresh.first_label = "同步后的状态".into();
         Ok(std::mem::replace(self, fresh))
     }
     pub fn can_undo(&self) -> bool {
@@ -297,7 +309,9 @@ impl Editor {
         {
             // Evict from the far end, never leave a hole in a traversable chain.
             let oldest = if self.undo.len() >= self.redo.len() {
-                self.undo.pop_front()
+                let removed=self.undo.pop_front();
+                if let Some(step)=&removed{self.first_label.clone_from(&step.label);}
+                removed
             } else {
                 self.redo.pop_front()
             };
@@ -404,6 +418,7 @@ impl Editor {
                 .then(|| Underlay::new(&self.doc)),
             stroke: Stroke::new(spec.brush, spec.tool, spec.color, spec.seed),
             dirty: BTreeSet::new(),
+            restore:None,
         });
         true
     }
@@ -435,7 +450,11 @@ impl Editor {
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
-        live.stroke.push_into(point, &mut target, dabs);
+        if let Some(restore)=&mut live.restore{
+            restore.push(&mut live.stroke,point,dabs,&mut target);
+        }else{
+            live.stroke.push_into(point, &mut target, dabs);
+        }
     }
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
         self.live.as_ref()?.stroke.predict(horizon_us)
@@ -473,7 +492,10 @@ impl Editor {
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
-        if let Some(raw) = raw {
+        let label=restore::label(live.restore.as_deref());
+        if let Some(restore)=&mut live.restore{
+            restore.end(live.stroke,raw,&mut target);
+        }else if let Some(raw) = raw {
             live.stroke.finish_at(raw, &mut target);
         } else {
             live.stroke.finish(&mut target);
@@ -522,7 +544,7 @@ impl Editor {
         if eight {
             self.change.merge(Change::Tiles(live.dirty.clone()));
         }
-        self.commit(live.before, Change::Tiles(live.dirty), cost, "笔迹".into());
+        self.commit(live.before, Change::Tiles(live.dirty), cost, label.into());
         true
     }
     /// Install confirmed spans from the ordered raster lane. The visible paper and the
@@ -541,13 +563,18 @@ impl Editor {
             if changed {
                 let live = self.live.take().unwrap();
                 let cost = live.dirty.len() * tiles::BYTES;
-                self.commit(live.before, Change::Tiles(live.dirty), cost, "笔迹".into());
+                let label=restore::label(live.restore.as_deref());
+                self.commit(live.before, Change::Tiles(live.dirty), cost, label.into());
             } else {
                 self.cancel();
             }
         }
     }
     fn commit(&mut self, doc: Document, change: Change, cost: usize, label: String) {
+        if self.nonlinear&&!self.redo.is_empty(){
+            self.branch_commit(doc,cost,label);
+            return;
+        }
         for discarded in self.redo.drain(..) {
             if discarded.doc.is_some() {
                 self.used = self.used.saturating_sub(discarded.cost);
@@ -565,6 +592,28 @@ impl Editor {
         self.trim();
         self.sequence += 1;
         self.state = self.sequence;
+    }
+    /// A local painting tool has already applied the selection and alpha lock.
+    /// Publish only the listed COW pages. An unchanged exterior from a crop
+    /// still belongs to this layer and is deliberately retained.
+    pub fn edit_plane(&mut self,label:&str,pixels:Tiles,dirty:BTreeSet<Coord>)->Result<(),String>{
+        if self.drawing(){return Err("请先完成当前笔迹".into());}
+        let layer=self.doc.active_layer();
+        let mask=self.doc.edit_mask;
+        if !self.doc.editable(layer.id)||if mask{layer.mask.is_none()}else{
+            layer.group||layer.lock_pixels||crate::effect::protected(layer)
+        }{return Err("图层当前不允许绘制，请先解锁或编辑原图".into());}
+        let [cols,rows]=self.doc.dimensions().map(|n|n.div_ceil(tiles::EDGE));
+        if dirty.iter().any(|&[x,y]|x>=cols||y>=rows){return Err("笔迹图块超出当前画布".into());}
+        if dirty.is_empty(){return Ok(());}
+        let old=self.doc.clone();
+        let target=self.doc.active_mut().plane_mut(mask);
+        for &key in &dirty{target.set(key,pixels.tile(key).cloned());}
+        let cost=dirty.len()*tiles::BYTES;
+        let change=Change::Tiles(dirty);
+        self.change.merge(change.clone());
+        self.commit(old,change,cost,label.into());
+        Ok(())
     }
     /// Atomic metadata or tool edit. A failed edit leaves document and history unchanged.
     pub fn edit<F>(&mut self, label: &str, f: F) -> Result<(), String>

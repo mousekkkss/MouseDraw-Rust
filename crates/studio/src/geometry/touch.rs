@@ -95,7 +95,10 @@ impl Desk{
                 if offset!=Vec2::ZERO{next.translate([offset.x as f64,offset.y as f64]);}
             }
             if next.mode==Mode::Free&&self.geometry.settings.integer{
-                next.affine.shift=next.affine.shift.map(f64::round);
+                // A preceding pinch may have left the pivot on a fractional
+                // coordinate. Quantize only the new one-finger displacement.
+                let base=drag.base.affine.shift;
+                next.affine.shift=add(base,sub(next.affine.shift,base).map(f64::round));
             }
         }
         if s.frame!=next{s.frame=next;s.changed(self.now);}

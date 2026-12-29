@@ -10,6 +10,7 @@ mod merge;
 pub mod geometry;
 pub mod transform;
 pub mod crop;
+pub mod regions;
 pub use pixels::{Clipboard,Paint,Pass,Paste,copy,paste,fill,extract};
 pub use merge::{Merge,combine};
 #[cfg(test)]mod tests;

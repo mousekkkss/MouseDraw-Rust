@@ -2,12 +2,14 @@
 //! One writer owns the high-precision brush. All raw samples remain available
 //! until acknowledgement, so a lost worker can restart from its input.
 use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, Tool, rgba8};
+use mousedraw_canvas::history::HistoryInk;
 use mousedraw_ink::{Dab, PreviewSampler};
 use std::{
     collections::VecDeque,
     sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel},
     time::Instant,
 };
+#[derive(Default)]
 struct DisplayInk {
     preview: bool,
     predict: bool,
@@ -110,9 +112,12 @@ fn commit(editor: &mut Editor, up: Option<InkPoint>) -> bool {
     }
 }
 
+fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
+    match history{None=>editor.begin(spec),Some(source)=>editor.begin_history(spec,source)}
+}
 struct Batch {
     id: u64,
-    init: Option<Box<(Document, StrokeSpec)>>,
+    init: Option<Box<(Document, StrokeSpec,Option<HistoryInk>)>>,
     offset: usize,
     points: Vec<InkPoint>,
     end: bool,
@@ -148,10 +153,10 @@ impl Lane {
                 let mut dabs = Vec::new();
                 while let Ok(batch) = inbox.recv() {
                     if let Some(init) = batch.init {
-                        let (doc, spec) = *init;
+                        let (doc, spec, history) = *init;
                         let mut editor = Editor::new(doc);
                         editor.take_change();
-                        if !editor.begin(spec) {
+                        if !begin(&mut editor,spec,history) {
                             break;
                         }
                         active = Some((batch.id, editor));
@@ -195,6 +200,7 @@ impl Lane {
 struct Trail {
     id: u64,
     spec: StrokeSpec,
+    history:Option<HistoryInk>,
     points: Vec<InkPoint>,
     ack: usize,
     sent: usize,
@@ -238,8 +244,15 @@ impl Paint {
 }
 impl Paint {
     pub fn start(&mut self, editor: &mut Editor, spec: StrokeSpec, point: InkPoint) -> bool {
+        self.start_inner(editor,spec,point,None)
+    }
+    pub fn start_history(&mut self,editor:&mut Editor,spec:StrokeSpec,point:InkPoint,source:HistoryInk)->bool{
+        if source.check(editor.doc()).is_err(){return false;}
+        self.start_inner(editor,spec,point,Some(source))
+    }
+    fn start_inner(&mut self,editor:&mut Editor,spec:StrokeSpec,point:InkPoint,history:Option<HistoryInk>)->bool{
         if self.trails.is_empty() {
-            if !editor.begin(spec.clone()) {
+            if !begin(editor,spec.clone(),history.clone()) {
                 return false;
             }
         } else if self.trails.back().is_some_and(|t| t.released.is_none())
@@ -250,7 +263,7 @@ impl Paint {
             return false;
         }
         self.serial += 1;
-        let display = DisplayInk::new(&spec, editor.doc(), point);
+        let display = if history.is_some(){DisplayInk::default()}else{DisplayInk::new(&spec,editor.doc(),point)};
         let baseline = self
             .trails
             .is_empty()
@@ -260,6 +273,7 @@ impl Paint {
             display,
             baseline,
             spec,
+            history,
             points: vec![point],
             ack: 0,
             sent: 0,
@@ -343,7 +357,7 @@ impl Paint {
             return;
         }
         let end = t.released.is_some();
-        let init = (t.sent == 0).then(|| Box::new((editor.snapshot().1, t.spec.clone())));
+        let init = (t.sent == 0).then(|| Box::new((editor.snapshot().1,t.spec.clone(),t.history.clone())));
         let batch = Batch {
             id: t.id,
             init,
@@ -383,7 +397,7 @@ impl Paint {
             self.complete(editor, p.sealed == Some(true));
             if let Some(next) = self.trails.front_mut() {
                 next.baseline = Some(editor.doc().active_layer().pixels.clone());
-                let ok = editor.begin(next.spec.clone());
+                let ok = begin(editor,next.spec.clone(),next.history.clone());
                 debug_assert!(ok);
             }
         }
@@ -392,7 +406,9 @@ impl Paint {
         let Some(trail) = self.trails.pop_front() else {
             return;
         };
-        if self.sharing && changed {
+        // A history brush reads a private, session-only source. Peers get
+        // the resulting tile delta, never the source or a regular pen replay.
+        if self.sharing && changed && trail.history.is_none() {
             let (revision, doc) = editor.snapshot();
             let replay = mousedraw_coop::Replay {
                 layer: doc.active,
@@ -420,7 +436,7 @@ impl Paint {
             while let Some(t) = self.trails.front_mut() {
                 if t.sent == 0 {
                     editor.cancel();
-                    editor.begin(t.spec.clone());
+                    begin(editor,t.spec.clone(),t.history.clone());
                 }
                 for &point in &t.points[t.sent..] {
                     editor.push(point);
@@ -435,7 +451,7 @@ impl Paint {
                     self.complete(editor, changed);
                     if let Some(next) = self.trails.front_mut() {
                         next.baseline = Some(editor.doc().active_layer().pixels.clone());
-                        editor.begin(next.spec.clone());
+                        begin(editor,next.spec.clone(),next.history.clone());
                     }
                 } else {
                     break;
@@ -577,6 +593,28 @@ mod tests {
     use mousedraw_canvas::Depth;
     use mousedraw_ink::Brush;
     mod fence;
+
+    #[test]
+    fn restored_pixels_survive_restart_and_are_never_sent_as_a_pen_replay(){
+        let mut editor=Editor::new(Document::new(175,36,Depth::Sixteen).unwrap());
+        let mut source=Tiles::default();
+        source.row_mut(127,13,175)[0]=[60123,411,17,65535];
+        let src=HistoryInk::plain(source,[175,36]);
+        let mut paint=Paint::default();
+        let mut clock=Timing::default();
+        paint.sharing=true;
+        let brush=Brush{pressure_size:false,size:18.,opacity:1.,hardness:1.,flow:1.,..Brush::default()};
+        let spec=StrokeSpec{tool:Tool::Brush,brush,color:[0;4],seed:7};
+        assert!(paint.start_history(&mut editor,spec,InkPoint::new(127.5,13.5,1.,0),src));
+        assert!(!paint.trails[0].display.preview);
+        paint.disconnect();
+        paint.finish_all(&mut editor,&mut clock);
+        assert_eq!(editor.doc().current_plane().pixel(127,13),[60123,411,17,65535]);
+        assert!(paint.recorded.is_empty());
+        assert_eq!(editor.history().next_back(),Some("历史记录画笔"));
+        assert!(editor.undo());
+        assert_eq!(editor.doc().current_plane().pixel(127,13),[0;4]);
+    }
 
     #[test]
     fn queued_and_restarted_contacts_preserve_the_real_lift_exactly_once() {

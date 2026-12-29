@@ -1725,6 +1725,7 @@ dependencies = [
  "mousedraw-canvas",
  "mousedraw-guides",
  "mousedraw-mds",
+ "mousedraw-measure",
  "mousedraw-paths",
  "mousedraw-smart",
  "mousedraw-typography",
@@ -1880,6 +1881,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-measure"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-paths",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "mousedraw-output"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1994,6 +2007,7 @@ dependencies = [
  "mousedraw-legacy",
  "mousedraw-materials",
  "mousedraw-mds",
+ "mousedraw-measure",
  "mousedraw-output",
  "mousedraw-paths",
  "mousedraw-preview",
