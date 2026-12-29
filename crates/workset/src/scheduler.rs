@@ -242,6 +242,7 @@ impl Queue {
 }
 
 struct Shared {
+    completion: std::sync::OnceLock<Arc<dyn Fn()+Send+Sync>>,
     queue: Mutex<Queue>,
     wake: Condvar,
 }
@@ -480,6 +481,7 @@ impl Scheduler {
             return Err("后台线程数、队列容量或内存预算无效".into());
         }
         let state = Arc::new(Shared {
+            completion: Default::default(),
             queue: Mutex::new(Queue::new(workers, capacity, memory_bytes)),
             wake: Condvar::new(),
         });
@@ -500,6 +502,11 @@ impl Scheduler {
 
     pub fn stats(&self) -> Stats {
         self.shared().lock().stats()
+    }
+    /// Bind once to the owning event loop. Called after the result becomes
+    /// visible, outside the scheduler lock, only for live result receivers.
+    pub fn on_completion(&self, wake:Arc<dyn Fn()+Send+Sync>){
+        let _=self.shared().completion.set(wake);
     }
 
     pub fn set_drawing(&self, drawing: bool) {
@@ -568,6 +575,7 @@ impl Scheduler {
     {
         let shared = self.shared();
         let (sender, receiver) = mpsc::sync_channel(1);
+        let callback=shared.completion.get().cloned();
         let flag = Arc::new(Flag::default());
         let ticket = Ticket {
             result: Some(receiver),
@@ -585,7 +593,9 @@ impl Scheduler {
                 }))
                 .unwrap_or_else(|_| Err("后台任务异常退出，已保留原始数据".to_owned()));
                 Box::new(move || {
-                    let _ = sender.send(result);
+                    if sender.send(result).is_ok() && let Some(wake)=callback {
+                        let _=catch_unwind(AssertUnwindSafe(||wake()));
+                    }
                 })
             }),
         };

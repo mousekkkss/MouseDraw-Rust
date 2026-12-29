@@ -1,0 +1,27 @@
+[package]
+name = "mousedraw-exchange"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-mds = { path = "../mds" }
+mousedraw-legacy = { path = "../legacy" }
+mousedraw-workset = { path = "../workset" }
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }
+fs2 = "0.4"
+getrandom = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.59.0", features = ["Win32_Foundation","Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"

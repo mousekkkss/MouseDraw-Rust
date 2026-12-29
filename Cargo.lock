@@ -379,6 +379,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -757,6 +766,18 @@ checksum = "9e4cadcff7a5353ba72b7fea76bf2122b5ebdbc68e8155aa56dfdea90083fe1b"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "epaint"
@@ -1438,6 +1459,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-assist"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-workset",
+ "serde",
+]
+
+[[package]]
 name = "mousedraw-brushio"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -1475,6 +1505,35 @@ dependencies = [
  "naga",
  "pollster",
  "wgpu",
+]
+
+[[package]]
+name = "mousedraw-coop"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "crc32fast",
+ "mousedraw-canvas",
+ "mousedraw-delta",
+ "mousedraw-ink",
+ "mousedraw-mds",
+ "mousedraw-workset",
+ "postcard",
+ "serde",
+ "serde_bytes",
+]
+
+[[package]]
+name = "mousedraw-delta"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "bytemuck",
+ "crc32fast",
+ "mousedraw-canvas",
+ "postcard",
+ "serde",
+ "serde_bytes",
+ "sha2 0.10.9",
+ "snap",
 ]
 
 [[package]]
@@ -1539,22 +1598,29 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "getrandom 0.4.4",
  "lucide-icons",
+ "mousedraw-assist",
  "mousedraw-brushio",
  "mousedraw-canvas",
  "mousedraw-composite-gpu",
+ "mousedraw-coop",
+ "mousedraw-delta",
  "mousedraw-ink",
  "mousedraw-legacy",
  "mousedraw-mds",
  "mousedraw-preview",
+ "mousedraw-wire",
  "mousedraw-workset",
  "pollster",
+ "qrcode",
  "raw-window-handle",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "wgpu",
+ "zeroize",
 ]
 
 [[package]]
@@ -2153,6 +2219,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
+]
+
+[[package]]
 name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2214,6 +2292,12 @@ name = "pxfm"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"
@@ -2424,6 +2508,16 @@ checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
+]
+
+[[package]]
+name = "serde_bytes"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

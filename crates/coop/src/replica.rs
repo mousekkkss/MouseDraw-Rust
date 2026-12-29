@@ -375,7 +375,7 @@ impl Replica {
     /// Call on transport timeout and periodically while idle. An empty
     /// queue sends a verified checkpoint instead of a duplicate snapshot.
     pub fn resend(&mut self)->Message{
-        self.counters.retries+=1;
+        if self.inflight!=0 || self.retire_sent || (self.waiting && self.ticket!=0) {self.counters.retries+=1;}
         if self.ticket==0{return self.connect();}
         if self.waiting || !self.ready(){return self.hello();}
         if self.base.as_ref().and_then(|d|delta::digest(d).ok())!=Some(self.head.hash){

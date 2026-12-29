@@ -1,6 +1,34 @@
 use super::*;
 use delta::Delta;
 use mousedraw_canvas::{Editor,InkPoint,StrokeSpec,MAX_SIDE};
+const MAX_POINTS:usize=65536;
+const MAX_SPEC:usize=64<<10;
+
+fn read_points<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Vec<InkPoint>,D::Error>{
+    crate::protocol::bounded::<D,InkPoint,MAX_POINTS>(d)
+}
+fn valid_spec(spec:&StrokeSpec)->bool {
+    let b=&spec.brush;
+    // Send no image slot, including empty sequence descriptors. Require
+    // canonical finite values all the way into dual tips, curves and drivers.
+    b.tip.is_none() && b.texture.is_none() && b.sequence.is_none()
+        && b.dual.as_ref().is_none_or(|d|d.tip.is_none())
+        && b.clone().normalized()==*b
+}
+// A small independent envelope caps nested controls/texture allocation
+// before the general brush deserializer sees any peer-supplied parameters.
+fn encode_spec<S:serde::Serializer>(spec:&StrokeSpec,s:S)->std::result::Result<S::Ok,S::Error>{
+    if !valid_spec(spec){return Err(serde::ser::Error::custom(INVALID));}
+    let data=postcard::to_allocvec(spec).map_err(serde::ser::Error::custom)?;
+    if data.len()>MAX_SPEC{return Err(serde::ser::Error::custom(LARGE));}
+    s.serialize_bytes(&data)
+}
+fn decode_spec<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<StrokeSpec,D::Error>{
+    let data=crate::protocol::bounded::<D,u8,MAX_SPEC>(d)?;
+    let (spec,extra)=postcard::take_from_bytes::<StrokeSpec>(&data).map_err(serde::de::Error::custom)?;
+    if !extra.is_empty() || !valid_spec(&spec){return Err(serde::de::Error::custom(INVALID));}
+    Ok(spec)
+}
 
 /// Down followed by real movement samples. Keep the raw lift separate so
 /// every participant runs exactly the same end_at path as the sender.
@@ -8,7 +36,9 @@ use mousedraw_canvas::{Editor,InkPoint,StrokeSpec,MAX_SIDE};
 pub struct Replay {
     pub layer:u64,
     pub mask:bool,
+    #[serde(serialize_with="encode_spec",deserialize_with="decode_spec")]
     pub spec:StrokeSpec,
+    #[serde(deserialize_with="read_points")]
     pub points:Vec<InkPoint>,
     pub up:Option<InkPoint>,
 }
@@ -19,27 +49,24 @@ impl Replay {
     // lossless patch of the resulting document.
     pub fn portable(&self)->bool{
         let b=&self.spec.brush;
-        if self.layer==0 || self.points.is_empty() || self.points.len()>65536 ||
-            b.tip.is_some() || b.texture.is_some() || b.sequence.as_ref().is_some_and(|s|!s.tips.is_empty())
-            || b.dual.as_ref().is_some_and(|d|d.tip.is_some()){
-            return false;
-        }
-        if !b.size.is_finite() || !b.spacing.is_finite() || !(0.0625..=4096.).contains(&b.size)
-            || !(0.005..=5.).contains(&b.spacing) || !(1..=12).contains(&b.count) {return false;}
+        if self.layer==0 || self.points.is_empty() || self.points.len()>MAX_POINTS || !valid_spec(&self.spec){return false;}
         let mut prev=self.points[0];
         let mut length=0_f64;
         let mut spray_ms=0u64;
         for p in self.points.iter().chain(self.up.iter()){
             if ![p.x,p.y,p.pressure,p.tilt_x,p.tilt_y,p.azimuth].into_iter().all(f32::is_finite)
+                || !(0.0..=1.0).contains(&p.pressure) || p.tilt_x.abs().max(p.tilt_y.abs())>std::f32::consts::FRAC_PI_2+0.0001
+                || p.azimuth.abs()>64.
                 || p.x.abs().max(p.y.abs())>MAX_SIDE as f32*4. || p.time_us<prev.time_us{return false;}
             length+=(p.x as f64-prev.x as f64).hypot(p.y as f64-prev.y as f64);
             spray_ms+=((p.time_us-prev.time_us)/1000).min(500);
             prev=*p;
         }
-        let size=b.size as f64;
-        let stamps=2.+length/(size*b.spacing as f64*0.15).max(0.1)
+        let size=b.size as f64*if b.tilt{2.35}else{1.};
+        let pitch=if b.controls.spacing.is_empty(){(size*b.spacing as f64*0.15).max(0.42)}else{0.42};
+        let stamps=self.points.len() as f64+2.+length/pitch
             + (spray_ms as f64*0.001*b.airbrush_hz as f64);
-        length<1_000_000. && stamps*b.count as f64*(size*size).max(256.) < 1_000_000_000.
+        length<262_144. && stamps*b.count as f64*(size*size).max(512.) < 500_000_000.
     }
 
     pub fn apply(&self,doc:&Document)->Result<Document>{

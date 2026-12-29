@@ -18,18 +18,43 @@ pub struct Message {
 #[derive(Clone,Serialize,Deserialize)]
 pub(crate) enum Body {
     Hello(Option<Checkpoint>),
-    Offer(Checkpoint,Vec<Arc<Proposal>>),
+    Offer(Checkpoint,#[serde(deserialize_with="batch")] Vec<Arc<Proposal>>),
     Seen(Checkpoint,bool),
     Audit(Checkpoint,Arc<Summary>),
     Full,
     Retire(Checkpoint,u64),
     NeedSummary(Checkpoint),
     Receipt(Checkpoint,u64),
-    Updates(Vec<Arc<Commit>>),
+    Updates(#[serde(deserialize_with="batch")] Vec<Arc<Commit>>),
     Repair(Checkpoint,u64,Arc<Delta>),
     Snapshot(Checkpoint,u64,#[serde(with="binary")] Arc<[u8]>),
     Rejected(u64,String),
     Unavailable(String),
+}
+fn batch<'de,D:serde::Deserializer<'de>,T:Deserialize<'de>>(d:D)->std::result::Result<Vec<T>,D::Error>{
+    bounded::<D,T,MAX_BATCH>(d)
+}
+// Check announced counts before allocating or decoding the first element.
+pub(crate) fn bounded<'de,D:serde::Deserializer<'de>,T:Deserialize<'de>,const MAX:usize>(d:D)
+    ->std::result::Result<Vec<T>,D::Error>{
+    struct List<T,const LIMIT:usize>(std::marker::PhantomData<T>);
+    impl<'de,T:Deserialize<'de>,const LIMIT:usize> serde::de::Visitor<'de> for List<T,LIMIT>{
+        type Value=Vec<T>;
+        fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+            write!(f,"at most {LIMIT} elements")
+        }
+        fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut values:A)->std::result::Result<Vec<T>,A::Error>{
+            let hint=values.size_hint().unwrap_or(0);
+            if hint>LIMIT{return Err(serde::de::Error::custom(LARGE));}
+            let mut out=Vec::with_capacity(hint.min(1024));
+            while let Some(v)=values.next_element()?{
+                if out.len()==LIMIT{return Err(serde::de::Error::custom(LARGE));}
+                out.push(v);
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_seq(List::<T,MAX>(std::marker::PhantomData))
 }
 mod binary {
     use super::*;
@@ -75,6 +100,7 @@ impl Message {
     }
     pub fn encode(&self,budget:usize)->Result<Vec<u8>>{
         check_budget(budget)?;
+        if matches!(&self.body,Body::Snapshot(_,_,data) if data.len()>budget){return Err(LARGE.into());}
         self.validate()?;
         let data=postcard::to_allocvec(self).map_err(|_|INVALID)?;
         if data.len()>budget{return Err(LARGE.into());}
@@ -95,7 +121,8 @@ impl Message {
 fn split(data:&[u8])->Vec<Vec<u8>>{
     let crc=crc32fast::hash(data);
     data.chunks(CHUNK).enumerate().map(|(i,chunk)|{
-        let mut frame=Vec::with_capacity(HEADER+chunk.len());
+        // The application prepends a single multiplexing byte.
+        let mut frame=Vec::with_capacity(HEADER+chunk.len()+1);
         frame.extend_from_slice(&MAGIC);
         frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
         frame.extend_from_slice(&((i*CHUNK) as u32).to_le_bytes());
@@ -140,7 +167,9 @@ impl Decoder {
             if crc32fast::hash(bytes)!=crc{return Err(INVALID.into());}
             return Message::decode(bytes,self.budget).map(Some);
         }
-        self.buffer.try_reserve(bytes.len()).map_err(|_|LARGE)?;
+        let growth=self.buffer.capacity().saturating_mul(2).min(target);
+        let needed=growth.max(at+bytes.len())-at;
+        self.buffer.try_reserve_exact(needed).map_err(|_|LARGE)?;
         self.buffer.extend_from_slice(bytes);
         if self.buffer.len()!=target{return Ok(None);}
         if crc32fast::hash(&self.buffer)!=self.crc{return Err(INVALID.into());}

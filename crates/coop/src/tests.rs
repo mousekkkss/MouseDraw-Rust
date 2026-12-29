@@ -348,6 +348,7 @@ fn device_binding_budget_and_frame_boundaries_are_checked_before_install(){
     let oversized=Message{body:Body::Snapshot(Checkpoint{revision:0,hash:fingerprint(h.doc())},0,vec![137;MAX_FRAME+202].into()),..msg};
     let frames=oversized.frames(DEFAULT_BUDGET).unwrap();
     assert_eq!(frames.len(),2);
+    assert!(frames.iter().all(|f|f.capacity()>f.len() && f.len()<=MAX_FRAME));
     let mut d=Decoder::new(DEFAULT_BUDGET);
     assert!(d.push(&frames[1]).is_err());
     assert!(d.push(&frames[0]).unwrap().is_none());
@@ -355,4 +356,55 @@ fn device_binding_budget_and_frame_boundaries_are_checked_before_install(){
     assert!(Decoder::new(1<<20).push(&frames[0]).is_err());
     assert!(c.receive(oversized).is_err());
     assert!(!c.ready());
+}
+
+#[test]
+fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay(){
+    use mousedraw_ink::{Driver,DualTip,InputSource,TipSequence};
+    for slot in 0..9 {
+        let mut s=stroke(1,12.);
+        let texture=Texture::new(2,1,vec![11,65431]).unwrap();
+        let b=&mut s.spec.brush;
+        match slot {
+            0=>b.tip=Some(texture),
+            1=>b.texture=Some(texture),
+            2=>b.dual=Some(DualTip{tip:Some(texture),..DualTip::default()}),
+            3=>b.sequence=Some(TipSequence{tips:vec![texture],..TipSequence::default()}),
+            4=>b.opacity=f32::NAN,
+            5=>b.dual=Some(DualTip{offset_x:f32::INFINITY,..DualTip::default()}),
+            6=>b.controls.spacing.push(Driver{source:InputSource::Speed,jitter:f32::NAN,..Driver::default()}),
+            7=>b.dynamics.size.0=vec![[0.,0.],[1.,f32::NAN]],
+            _=>b.fixed_pressure=Some(f32::NEG_INFINITY),
+        }
+        assert!(!s.portable());
+        assert!(postcard::to_allocvec(&s).is_err());
+        // Send an envelope constructed without invoking Replay::serialize.
+        let inner=postcard::to_allocvec(&s.spec).unwrap();
+        let raw=postcard::to_allocvec(&(s.layer,s.mask,inner,s.points,s.up)).unwrap();
+        assert!(postcard::from_bytes::<Replay>(&raw).is_err());
+    }
+}
+
+#[test]
+fn excessive_batch_sizes_invalid_contacts_and_oversized_envelopes_are_rejected(){
+    let mut h=host(blank());
+    let mut c=attach(&mut h,5);
+    ink(&mut c,stroke(7,42.));
+    let mut msg=c.drain().pop().unwrap();
+    let Body::Offer(_,batch)=&mut msg.body else{panic!("expected a stroke");};
+    let valid=batch[0].clone();
+    batch.resize(MAX_BATCH+1,valid.clone());
+    let raw=postcard::to_allocvec(&msg).unwrap();
+    assert!(Message::decode(&raw,DEFAULT_BUDGET).is_err());
+    let mut op=(*valid).clone();
+    let Action::Ink(stroke)=&mut op.action else{panic!("expected a replay");};
+    Arc::make_mut(stroke).up.as_mut().unwrap().pressure=f32::NAN;
+    let Body::Offer(_,batch)=&mut msg.body else{unreachable!()};
+    *batch=vec![Arc::new(op)];
+    let raw=postcard::to_allocvec(&msg).unwrap();
+    assert!(Message::decode(&raw,DEFAULT_BUDGET).is_err());
+    assert!(h.receive(5,msg).is_err());
+    assert_eq!(h.revision(),0);
+    let raw=postcard::to_allocvec(&(1u64,false,vec![0u8;65537],vec![InkPoint::default()],None::<InkPoint>)).unwrap();
+    assert!(postcard::from_bytes::<Replay>(&raw).is_err());
 }

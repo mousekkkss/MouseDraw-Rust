@@ -1,247 +1,272 @@
 use super::*;
-use mousedraw_canvas::{Blend,Depth,Layer,Selection,Tiles,tiles};
+use mousedraw_canvas::{Blend, Depth, Layer, Selection, Tiles, tiles};
 use std::sync::Arc;
 
-const B:usize=16<<20;
-const RED:[u16;4]=[65001,7,21,62397];
-const BLUE:[u16;4]=[19,512,61333,65535];
+const B: usize = 16 << 20;
+const RED: [u16; 4] = [65001, 7, 21, 62397];
+const BLUE: [u16; 4] = [19, 512, 61333, 65535];
 
-fn empty()->Document {Document::new(513,259,Depth::Sixteen).unwrap()}
-
-fn paint(d:&mut Document,x:u32,y:u32,c:[u16;4]) {
-    let w=d.width;
-    d.active_mut().pixels.row_mut(x,y,w)[0]=c;
+fn empty() -> Document {
+    Document::new(513, 259, Depth::Sixteen).unwrap()
 }
 
-fn full()->Document {
-    let mut d=empty();
-    d.dpi=319.15234;
-    d.paper=Some([4333,577,31223,60997]);
-    paint(&mut d,10,11,[11,387,13,0]);
-    paint(&mut d,512,258,BLUE);
-    let mut g=Layer::empty(2,"Group");
-    g.group=true;
-    g.passthrough=true;
-    g.expanded=false;
-    g.mask=Some(Tiles::default());
-    let l=d.active_mut();
-    l.name="hidden".to_owned();
-    l.parent=Some(2);
-    l.visible=false;
-    l.locked=true;
-    l.lock_position=true;
-    l.lock_pixels=true;
-    l.link=Some(2);
-    l.alpha_lock=true;
-    l.tag=3;
-    l.clip=true;
-    l.opacity=21811;
-    l.fill_opacity=11291;
-    l.blend=Blend::SoftLight;
-    l.mask_enabled=false;
-    l.mask_default=33991;
-    l.mask_density=53301;
-    l.mask_linked=false;
-    l.mask=Some(Tiles::default());
-    l.mask.as_mut().unwrap().row_mut(5,7,513)[0]=RED;
-    l.metadata.insert("future.text".into(),Arc::from(r#"{"z":"画"}"#));
-    let plane=l.pixels.clone();
+fn paint(d: &mut Document, x: u32, y: u32, c: [u16; 4]) {
+    let w = d.width;
+    d.active_mut().pixels.row_mut(x, y, w)[0] = c;
+}
+
+fn full() -> Document {
+    let mut d = empty();
+    d.dpi = 319.15234;
+    d.paper = Some([4333, 577, 31223, 60997]);
+    paint(&mut d, 10, 11, [11, 387, 13, 0]);
+    paint(&mut d, 512, 258, BLUE);
+    let mut g = Layer::empty(2, "Group");
+    g.group = true;
+    g.passthrough = true;
+    g.expanded = false;
+    g.mask = Some(Tiles::default());
+    let l = d.active_mut();
+    l.name = "hidden".to_owned();
+    l.parent = Some(2);
+    l.visible = false;
+    l.locked = true;
+    l.lock_position = true;
+    l.lock_pixels = true;
+    l.link = Some(2);
+    l.alpha_lock = true;
+    l.tag = 3;
+    l.clip = true;
+    l.opacity = 21811;
+    l.fill_opacity = 11291;
+    l.blend = Blend::SoftLight;
+    l.mask_enabled = false;
+    l.mask_default = 33991;
+    l.mask_density = 53301;
+    l.mask_linked = false;
+    l.mask = Some(Tiles::default());
+    l.mask.as_mut().unwrap().row_mut(5, 7, 513)[0] = RED;
+    l.metadata
+        .insert("future.text".into(), Arc::from(r#"{"z":"画"}"#));
+    let plane = l.pixels.clone();
     d.layers.push(g);
-    d.edit_mask=true;
-    d.metadata.insert("future".into(),Arc::from(r#" { "a" : 0.0100 } "#));
-    d.assets.insert("embedded".into(),Arc::from(vec![91u8;cells::PART*3+1]));
-    d.assets.insert("zero".into(),Arc::from([]));
-    d.planes.insert("extra".into(),plane);
-    d.planes.insert("empty".into(),Tiles::default());
-    let mut selection=Selection::new(d.dimensions(),2399);
-    selection.row_mut(131,259-1)[0]=64117;
-    selection.row_mut(0,0)[0]=2399;
-    d.selection=Some(selection);
+    d.edit_mask = true;
+    d.metadata
+        .insert("future".into(), Arc::from(r#" { "a" : 0.0100 } "#));
+    d.assets.insert(
+        "embedded".into(),
+        Arc::from(vec![91u8; cells::PART * 3 + 1]),
+    );
+    d.assets.insert("zero".into(), Arc::from([]));
+    d.planes.insert("extra".into(), plane);
+    d.planes.insert("empty".into(), Tiles::default());
+    let mut selection = Selection::new(d.dimensions(), 2399);
+    selection.row_mut(131, 259 - 1)[0] = 64117;
+    selection.row_mut(0, 0)[0] = 2399;
+    d.selection = Some(selection);
     d
 }
 
-fn roundtrip(a:&Document,b:&Document)->Document {
-    let delta=diff(a,b,B).unwrap();
-    assert_eq!(delta.base,digest(a).unwrap());
-    assert_eq!(delta.target,digest(b).unwrap());
-    let encoded=delta.encode(B).unwrap();
-    let received=Delta::decode(&encoded,B).unwrap();
-    assert_eq!(received,delta);
-    let result=strict(a,&received,B).unwrap();
-    assert_eq!(digest(&result).unwrap(),delta.target);
+fn roundtrip(a: &Document, b: &Document) -> Document {
+    let delta = diff(a, b, B).unwrap();
+    assert_eq!(delta.base, digest(a).unwrap());
+    assert_eq!(delta.target, digest(b).unwrap());
+    let encoded = delta.encode(B).unwrap();
+    let received = Delta::decode(&encoded, B).unwrap();
+    assert_eq!(received, delta);
+    let result = strict(a, &received, B).unwrap();
+    assert_eq!(digest(&result).unwrap(), delta.target);
     result
 }
 
 #[test]
 fn all_fields_extensions_masks_selection_precision_and_deletion() {
-    let a=Document::new(3,2,Depth::Eight).unwrap();
-    let b=full();
-    let result=roundtrip(&a,&b);
-    assert_eq!(result.metadata,b.metadata);
-    assert_eq!(result.assets,b.assets);
-    assert_eq!(result.layers[0].metadata,b.layers[0].metadata);
-    assert_eq!(result.layers[0].pixels.pixel(10,11),[11,387,13,0]);
-    assert_eq!(result.layers[0].mask.as_ref().unwrap().pixel(5,7),RED);
+    let a = Document::new(3, 2, Depth::Eight).unwrap();
+    let b = full();
+    let result = roundtrip(&a, &b);
+    assert_eq!(result.metadata, b.metadata);
+    assert_eq!(result.assets, b.assets);
+    assert_eq!(result.layers[0].metadata, b.layers[0].metadata);
+    assert_eq!(result.layers[0].pixels.pixel(10, 11), [11, 387, 13, 0]);
+    assert_eq!(result.layers[0].mask.as_ref().unwrap().pixel(5, 7), RED);
     assert!(result.layers[1].mask.as_ref().unwrap().is_empty());
     assert!(result.edit_mask && result.layers[0].locked && result.layers[1].passthrough);
-    assert_eq!(result.selection.as_ref().unwrap().value(131,258),64117);
-    assert!(result.selection.as_ref().unwrap().page([0,0]).is_some());
-    let back=roundtrip(&result,&a);
-    assert_eq!(back.dimensions(),[3,2]);
+    assert_eq!(result.selection.as_ref().unwrap().value(131, 258), 64117);
+    assert!(result.selection.as_ref().unwrap().page([0, 0]).is_some());
+    let back = roundtrip(&result, &a);
+    assert_eq!(back.dimensions(), [3, 2]);
     assert!(back.assets.is_empty() && back.planes.is_empty() && back.selection.is_none());
 }
 
 #[test]
 fn sparse_changes_reuse_unrelated_pages_and_skip_unchanged_planes() {
-    let a=full();
-    let original=digest(&a).unwrap();
-    let copy=a.clone();
-    assert!(Arc::ptr_eq(&cache::plane(&a.layers[0].pixels),&cache::plane(&copy.layers[0].pixels)));
-    let mut b=copy;
-    paint(&mut b,10,11,[11,387,14,0]);
-    let patch=diff(&a,&b,B).unwrap();
-    assert_eq!(patch.len(),1);
-    assert_eq!(patch.changed_pages(),1);
-    assert!(patch.encode(B).unwrap().len()<tiles::BYTES/16);
-    let c=strict(&a,&patch,B).unwrap();
-    assert_eq!(c.layers[0].pixels.pixel(10,11),[11,387,14,0]);
-    assert!(Arc::ptr_eq(a.layers[0].pixels.tile([4,2]).unwrap(),c.layers[0].pixels.tile([4,2]).unwrap()));
+    let a = full();
+    let original = digest(&a).unwrap();
+    let copy = a.clone();
+    assert!(Arc::ptr_eq(
+        &cache::plane(&a.layers[0].pixels),
+        &cache::plane(&copy.layers[0].pixels)
+    ));
+    let mut b = copy;
+    paint(&mut b, 10, 11, [11, 387, 14, 0]);
+    let patch = diff(&a, &b, B).unwrap();
+    assert_eq!(patch.len(), 1);
+    assert_eq!(patch.changed_pages(), 1);
+    assert!(patch.encode(B).unwrap().len() < tiles::BYTES / 16);
+    let c = strict(&a, &patch, B).unwrap();
+    assert_eq!(c.layers[0].pixels.pixel(10, 11), [11, 387, 14, 0]);
+    assert!(Arc::ptr_eq(
+        a.layers[0].pixels.tile([4, 2]).unwrap(),
+        c.layers[0].pixels.tile([4, 2]).unwrap()
+    ));
     assert!(a.planes["extra"].same(&c.planes["extra"]));
-    assert!(Arc::ptr_eq(&a.assets["embedded"],&c.assets["embedded"]));
-    assert_eq!(original,digest(&a).unwrap());
-    let unchanged=diff(&a,&a,B).unwrap();
+    assert!(Arc::ptr_eq(&a.assets["embedded"], &c.assets["embedded"]));
+    assert_eq!(original, digest(&a).unwrap());
+    let unchanged = diff(&a, &a, B).unwrap();
     assert!(unchanged.is_empty());
-    assert_eq!(digest(&strict(&a,&unchanged,B).unwrap()).unwrap(),original);
+    assert_eq!(
+        digest(&strict(&a, &unchanged, B).unwrap()).unwrap(),
+        original
+    );
 }
 
 #[test]
 fn additive_merge_into_same_absent_page_and_selective_undo_keep_neighbours() {
-    let base=empty();
-    let mut a=base.clone();
-    paint(&mut a,51,66,BLUE);
-    let mut b=base.clone();
-    paint(&mut b,52,66,RED);
-    let forward=diff(&base,&a,B).unwrap();
-    assert!(strict(&b,&forward,B).is_err());
-    let both=merge(&b,&forward,B).unwrap();
-    assert_eq!(both.active_layer().pixels.pixel(51,66),BLUE);
-    assert_eq!(both.active_layer().pixels.pixel(52,66),RED);
-    let reverse=diff(&a,&base,B).unwrap();
-    let undo=merge(&both,&reverse,B).unwrap();
-    assert_eq!(digest(&undo).unwrap(),digest(&b).unwrap());
-    let repeated=merge(&undo,&reverse,B).unwrap();
-    assert_eq!(digest(&repeated).unwrap(),digest(&b).unwrap());
+    let base = empty();
+    let mut a = base.clone();
+    paint(&mut a, 51, 66, BLUE);
+    let mut b = base.clone();
+    paint(&mut b, 52, 66, RED);
+    let forward = diff(&base, &a, B).unwrap();
+    assert!(strict(&b, &forward, B).is_err());
+    let both = merge(&b, &forward, B).unwrap();
+    assert_eq!(both.active_layer().pixels.pixel(51, 66), BLUE);
+    assert_eq!(both.active_layer().pixels.pixel(52, 66), RED);
+    let reverse = diff(&a, &base, B).unwrap();
+    let undo = merge(&both, &reverse, B).unwrap();
+    assert_eq!(digest(&undo).unwrap(), digest(&b).unwrap());
+    let repeated = merge(&undo, &reverse, B).unwrap();
+    assert_eq!(digest(&repeated).unwrap(), digest(&b).unwrap());
 }
 
 #[test]
 fn conflicts_are_whole_pixels_and_never_apply_other_changes_in_packet() {
-    let mut base=empty();
-    paint(&mut base,91,74,BLUE);
-    let mut a=base.clone();
-    paint(&mut a,91,74,[25,512,61333,65535]);
-    paint(&mut a,501,200,RED);
-    let mut b=base.clone();
-    paint(&mut b,91,74,[19,900,61333,65535]);
-    let before=digest(&b).unwrap();
-    let delta=diff(&base,&a,B).unwrap();
-    assert!(merge(&b,&delta,B).is_err());
-    assert!(conflicts(&b,&delta,B).unwrap()[0].contains("(91,74)"));
-    assert_eq!(digest(&b).unwrap(),before);
-    assert_eq!(b.active_layer().pixels.pixel(501,200),[0;4]);
-    let mut far=base.clone();
-    paint(&mut far,93,74,RED);
-    paint(&mut far,290,205,BLUE);
-    let merged=merge(&far,&delta,B).unwrap();
-    assert_eq!(merged.active_layer().pixels.pixel(93,74),RED);
-    assert_eq!(merged.active_layer().pixels.pixel(290,205),BLUE);
-    assert_eq!(merged.active_layer().pixels.pixel(501,200),RED);
-    assert_eq!(merged.active_layer().pixels.pixel(91,74),[25,512,61333,65535]);
+    let mut base = empty();
+    paint(&mut base, 91, 74, BLUE);
+    let mut a = base.clone();
+    paint(&mut a, 91, 74, [25, 512, 61333, 65535]);
+    paint(&mut a, 501, 200, RED);
+    let mut b = base.clone();
+    paint(&mut b, 91, 74, [19, 900, 61333, 65535]);
+    let before = digest(&b).unwrap();
+    let delta = diff(&base, &a, B).unwrap();
+    assert!(merge(&b, &delta, B).is_err());
+    assert!(conflicts(&b, &delta, B).unwrap()[0].contains("(91,74)"));
+    assert_eq!(digest(&b).unwrap(), before);
+    assert_eq!(b.active_layer().pixels.pixel(501, 200), [0; 4]);
+    let mut far = base.clone();
+    paint(&mut far, 93, 74, RED);
+    paint(&mut far, 290, 205, BLUE);
+    let merged = merge(&far, &delta, B).unwrap();
+    assert_eq!(merged.active_layer().pixels.pixel(93, 74), RED);
+    assert_eq!(merged.active_layer().pixels.pixel(290, 205), BLUE);
+    assert_eq!(merged.active_layer().pixels.pixel(501, 200), RED);
+    assert_eq!(
+        merged.active_layer().pixels.pixel(91, 74),
+        [25, 512, 61333, 65535]
+    );
 }
 
 #[test]
 fn selection_and_mask_pages_merge_over_implicit_coverage() {
-    let mut a=empty();
-    a.selection=Some(Selection::new(a.dimensions(),12121));
-    a.active_mut().mask_default=64001;
-    a.active_mut().mask=Some(Tiles::default());
-    let draw=|doc:&mut Document,x:u32,amount:u16|{
-        doc.selection.as_mut().unwrap().row_mut(x,0)[0]=amount;
-        doc.active_mut().mask.as_mut().unwrap().row_mut_with(x,0,513,[0,0,0,64001])[0][3]=amount;
+    let mut a = empty();
+    a.selection = Some(Selection::new(a.dimensions(), 12121));
+    a.active_mut().mask_default = 64001;
+    a.active_mut().mask = Some(Tiles::default());
+    let draw = |doc: &mut Document, x: u32, amount: u16| {
+        doc.selection.as_mut().unwrap().row_mut(x, 0)[0] = amount;
+        doc.active_mut()
+            .mask
+            .as_mut()
+            .unwrap()
+            .row_mut_with(x, 0, 513, [0, 0, 0, 64001])[0][3] = amount;
     };
-    let mut x=a.clone();
-    draw(&mut x,20,71);
-    let mut y=a.clone();
-    draw(&mut y,23,88);
-    let both=merge(&y,&diff(&a,&x,B).unwrap(),B).unwrap();
-    let mut expected=x.clone();
-    draw(&mut expected,23,88);
-    assert_eq!(digest(&both).unwrap(),digest(&expected).unwrap());
-    let back=merge(&both,&diff(&x,&a,B).unwrap(),B).unwrap();
-    assert_eq!(digest(&back).unwrap(),digest(&y).unwrap());
+    let mut x = a.clone();
+    draw(&mut x, 20, 71);
+    let mut y = a.clone();
+    draw(&mut y, 23, 88);
+    let both = merge(&y, &diff(&a, &x, B).unwrap(), B).unwrap();
+    let mut expected = x.clone();
+    draw(&mut expected, 23, 88);
+    assert_eq!(digest(&both).unwrap(), digest(&expected).unwrap());
+    let back = merge(&both, &diff(&x, &a, B).unwrap(), B).unwrap();
+    assert_eq!(digest(&back).unwrap(), digest(&y).unwrap());
 }
 
 #[test]
 fn context_ignores_only_local_focus_and_ordinary_color_pages() {
-    let a=full();
-    let mut b=a.clone();
-    b.active=2;
-    b.edit_mask=false;
-    paint(&mut b,44,45,RED);
-    assert_ne!(digest(&a).unwrap(),digest(&b).unwrap());
-    assert_eq!(context(&a).unwrap(),context(&b).unwrap());
-    b.active_mut().mask.as_mut().unwrap().row_mut(43,40,513)[0]=BLUE;
-    assert_ne!(context(&a).unwrap(),context(&b).unwrap());
-    let mut locked=a.clone();
-    locked.active_mut().locked=false;
-    let mut painted=a.clone();
-    paint(&mut painted,9,2,RED);
-    assert!(merge(&locked,&diff(&a,&painted,B).unwrap(),B).is_err());
+    let a = full();
+    let mut b = a.clone();
+    b.active = 2;
+    b.edit_mask = false;
+    paint(&mut b, 44, 45, RED);
+    assert_ne!(digest(&a).unwrap(), digest(&b).unwrap());
+    assert_eq!(context(&a).unwrap(), context(&b).unwrap());
+    b.active_mut().mask.as_mut().unwrap().row_mut(43, 40, 513)[0] = BLUE;
+    assert_ne!(context(&a).unwrap(), context(&b).unwrap());
+    let mut locked = a.clone();
+    locked.active_mut().locked = false;
+    let mut painted = a.clone();
+    paint(&mut painted, 9, 2, RED);
+    assert!(merge(&locked, &diff(&a, &painted, B).unwrap(), B).is_err());
 }
 
 #[test]
 fn reconciliation_transmits_only_changed_pages_and_rejects_stale_repair() {
-    let authority=full();
-    let mut client=authority.clone();
-    client.active_mut().pixels.set([0,0],None);
-    paint(&mut client,333,188,BLUE);
-    let marks=summary(&client,B).unwrap();
-    let received=Summary::decode(&marks.encode(B).unwrap(),B).unwrap();
-    assert_eq!(received,marks);
-    let patch=repair(&authority,&received,B).unwrap();
-    assert_eq!(patch.changed_pages(),2);
-    let restored=strict(&client,&patch,B).unwrap();
-    assert_eq!(digest(&restored).unwrap(),digest(&authority).unwrap());
-    paint(&mut client,39,19,RED);
-    assert!(strict(&client,&patch,B).is_err());
-    assert!(merge(&client,&patch,B).is_err());
+    let authority = full();
+    let mut client = authority.clone();
+    client.active_mut().pixels.set([0, 0], None);
+    paint(&mut client, 333, 188, BLUE);
+    let marks = summary(&client, B).unwrap();
+    let received = Summary::decode(&marks.encode(B).unwrap(), B).unwrap();
+    assert_eq!(received, marks);
+    let patch = repair(&authority, &received, B).unwrap();
+    assert_eq!(patch.changed_pages(), 2);
+    let restored = strict(&client, &patch, B).unwrap();
+    assert_eq!(digest(&restored).unwrap(), digest(&authority).unwrap());
+    paint(&mut client, 39, 19, RED);
+    assert!(strict(&client, &patch, B).is_err());
+    assert!(merge(&client, &patch, B).is_err());
 }
 
 #[test]
 fn invalid_roots_proofs_and_decompression_budgets_are_rejected() {
-    let a=empty();
-    let mut b=a.clone();
-    paint(&mut b,0,0,RED);
-    let good=diff(&a,&b,B).unwrap();
-    let bytes=good.encode(B).unwrap();
-    assert!(Delta::decode(&bytes,tiles::BYTES-1).is_err());
-    assert!(diff(&a,&b,64).is_err());
-    assert!(summary(&a,2).is_err());
-    assert!(Delta::decode(&bytes[..bytes.len()-1],B).is_err());
-    let mut trailing=bytes.clone();
+    let a = empty();
+    let mut b = a.clone();
+    paint(&mut b, 0, 0, RED);
+    let good = diff(&a, &b, B).unwrap();
+    let bytes = good.encode(B).unwrap();
+    assert!(Delta::decode(&bytes, tiles::BYTES - 1).is_err());
+    assert!(diff(&a, &b, 64).is_err());
+    assert!(summary(&a, 2).is_err());
+    assert!(Delta::decode(&bytes[..bytes.len() - 1], B).is_err());
+    let mut trailing = bytes.clone();
     trailing.push(1);
-    assert!(Delta::decode(&trailing,B).is_err());
+    assert!(Delta::decode(&trailing, B).is_err());
     for i in 0..4 {
-        let mut bad=good.clone();
+        let mut bad = good.clone();
         match i {
-            0=>bad.base[0]^=1,
-            1=>bad.target[0]^=1,
-            2=>{bad.proof.pop();},
-            _=>bad.edits.push(bad.edits[0].clone()),
+            0 => bad.base[0] ^= 1,
+            1 => bad.target[0] ^= 1,
+            2 => {
+                bad.proof.pop();
+            }
+            _ => bad.edits.push(bad.edits[0].clone()),
         }
-        assert!(strict(&a,&bad,B).is_err());
-        assert!(merge(&b,&bad,B).is_err());
+        assert!(strict(&a, &bad, B).is_err());
+        assert!(merge(&b, &bad, B).is_err());
     }
-    let mut s=summary(&a,B).unwrap();
-    s.marks[0].hash[5]^=1;
-    assert!(repair(&b,&s,B).is_err());
+    let mut s = summary(&a, B).unwrap();
+    s.marks[0].hash[5] ^= 1;
+    assert!(repair(&b, &s, B).is_err());
 }
