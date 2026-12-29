@@ -60,7 +60,8 @@ struct Checkpoint {
 }
 
 /// The preview path can ask for a prediction without consuming a real sample.
-/// Submit the last actual sample on pointer-up and then call finish once.
+/// Use finish_at for a real up packet, or finish for a contact that ends
+/// without an additional device sample.
 /// For cancellation the document discards the in-progress transaction.
 pub struct Stroke {
     brush: Brush,
@@ -225,6 +226,16 @@ impl Stroke {
         }
     }
 
+    /// Consume a real pointer-up exactly once. The final sample bypasses
+    /// the moving-point filters but respects fixed sensor overrides.
+    /// Do not also submit this sample via push or push_into.
+    pub fn finish_at(mut self, raw:InkPoint, surface:&mut impl Surface) -> Vec<Dab> {
+        if let Some(up)=raw.checked() {
+            self.motion.latest=Some(Motion::sensors(&self.brush,up));
+        }
+        self.finish(surface)
+    }
+
     pub fn finish(mut self, surface: &mut impl Surface) -> Vec<Dab> {
         let mut out = Vec::new();
         let (Some(end), Some(at)) = (self.motion.latest, self.cursor.point) else {
@@ -364,6 +375,15 @@ impl PreviewSampler {
         );
         walker.trace(filtered);
         walker.cap(filtered);
+    }
+
+    /// The geometry-only counterpart of Stroke::finish_at.
+    pub fn finish_at_into(mut self, raw:InkPoint,out:&mut Vec<Dab>) {
+        if self.cursor.point.is_none() {return;}
+        if let Some(up)=raw.checked() {
+            self.motion.latest=Some(Motion::sensors(&self.brush,up));
+        }
+        self.finish_into(out);
     }
 
     /// Append the remaining end of the live trace. Do not send these dabs

@@ -40,8 +40,20 @@ impl Change {
         }
     }
 }
+/// Identifies exactly one immutable history entry, even across branches,
+/// document switches and the same numeric revision in a different editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HistoryId(u64);
+impl HistoryId {
+    fn fresh() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1,Ordering::Relaxed))
+    }
+}
 struct Entry {
-    doc: Document,
+    key: HistoryId,
+    doc: Option<Document>,
     state: u64,
     change: Change,
     cost: usize,
@@ -103,7 +115,7 @@ pub struct Editor {
     doc: Document,
     live: Option<Live>,
     undo: VecDeque<Entry>,
-    redo: Vec<Entry>,
+    redo: VecDeque<Entry>,
     state: u64,
     sequence: u64,
     saved: Option<u64>,
@@ -182,7 +194,7 @@ impl Editor {
             doc,
             live: None,
             undo: VecDeque::new(),
-            redo: Vec::new(),
+            redo: VecDeque::new(),
             change: Change::All,
             sequence: 0,
             state: 0,
@@ -232,11 +244,48 @@ impl Editor {
         self.trim();
     }
     fn trim(&mut self) {
-        while self.undo.len() > 1 && (self.used > self.budget || self.undo.len() > self.steps) {
-            self.used = self
-                .used
-                .saturating_sub(self.undo.pop_front().unwrap().cost);
+        while self.undo.len()+self.redo.len()>1
+            && (self.used > self.budget || self.undo.len()+self.redo.len() > self.steps) {
+            // Evict from the far end, never leave a hole in a traversable chain.
+            let oldest=if self.undo.len()>=self.redo.len(){self.undo.pop_front()}else{self.redo.pop_front()};
+            if let Some(entry)=oldest && entry.doc.is_some() {
+                self.used=self.used.saturating_sub(entry.cost);
+            }
         }
+    }
+    /// Take an immutable COW snapshot, without discarding the resident copy.
+    /// The caller must obtain durable scratch storage before calling park.
+    pub fn cold_candidate(&self,keep:usize)->Option<(HistoryId,Document)> {
+        let (a,b)=if self.undo.len()>=self.redo.len(){(&self.undo,&self.redo)}else{(&self.redo,&self.undo)};
+        [a,b].into_iter().find_map(|q|q.iter().take(q.len().saturating_sub(keep))
+            .find_map(|e|e.doc.as_ref().map(|d|(e.key,d.clone()))))
+    }
+    /// Only the exact entry offered above may be released. An in-flight
+    /// snapshot of an exchanged or discarded entry is harmless.
+    pub fn park(&mut self,key:HistoryId)->bool {
+        if let Some(e)=self.undo.iter_mut().chain(self.redo.iter_mut()).find(|e|e.key==key)
+            && e.doc.take().is_some() {
+            self.used=self.used.saturating_sub(e.cost);
+            return true;
+        }
+        false
+    }
+    pub fn parked(&self)->impl Iterator<Item=HistoryId>+'_ {
+        self.undo.iter().chain(&self.redo).filter(|e|e.doc.is_none()).map(|e|e.key)
+    }
+    pub fn waiting_for(&self,redo:bool)->Option<HistoryId>{
+        let e=if redo{self.redo.back()}else{self.undo.back()}?;
+        e.doc.is_none().then_some(e.key)
+    }
+    /// A delayed disk read must never replace newer painting or a different
+    /// branch. Perform the swap only after validating the requested document.
+    pub fn resume_history(&mut self,redo:bool,key:HistoryId,doc:Document)->Result<bool,String>{
+        if self.drawing() || self.waiting_for(redo)!=Some(key){return Ok(false);}
+        doc.validate()?;
+        let e=if redo{self.redo.back_mut()}else{self.undo.back_mut()}.unwrap();
+        e.doc=Some(doc);
+        self.used=self.used.saturating_add(e.cost);
+        Ok(if redo { self.redo() } else { self.undo() })
     }
     pub fn activate(&mut self, id: LayerId) -> bool {
         if self.drawing() || !self.doc.layers.iter().any(|l| l.id == id) {
@@ -311,6 +360,12 @@ impl Editor {
         }
     }
     pub fn end(&mut self) -> bool {
+        self.end_inner(None)
+    }
+    pub fn end_at(&mut self,raw:InkPoint)->bool{
+        self.end_inner(Some(raw))
+    }
+    fn end_inner(&mut self,raw:Option<InkPoint>)->bool{
         let Some(mut live) = self.live.take() else {
             return false;
         };
@@ -331,7 +386,11 @@ impl Editor {
             change: &mut self.change,
             dirty: &mut live.dirty,
         };
-        live.stroke.finish(&mut target);
+        if let Some(raw)=raw{
+            live.stroke.finish_at(raw,&mut target);
+        }else{
+            live.stroke.finish(&mut target);
+        }
         if eight {
             for &[cx, cy] in &live.dirty {
                 let width = (size[0] - cx * tiles::EDGE).min(tiles::EDGE);
@@ -402,15 +461,18 @@ impl Editor {
         }
     }
     fn commit(&mut self, doc: Document, change: Change, cost: usize, label: String) {
-        self.redo.clear();
+        for discarded in self.redo.drain(..) {
+            if discarded.doc.is_some(){self.used=self.used.saturating_sub(discarded.cost);}
+        }
         self.undo.push_back(Entry {
-            doc,
+            key: HistoryId::fresh(),
+            doc:Some(doc),
             state: self.state,
             change,
             cost,
             label,
         });
-        self.used += cost;
+        self.used = self.used.saturating_add(cost);
         self.trim();
         self.sequence += 1;
         self.state = self.sequence;
@@ -431,6 +493,9 @@ impl Editor {
         next.validate()?;
         let old = std::mem::replace(&mut self.doc, next);
         let mut cost = old.layers.len() * size_of::<Layer>();
+        if let Some(s)=old.selection.as_ref() && self.doc.selection.as_ref().is_none_or(|n|!s.same(n)){
+            cost=cost.saturating_add(s.bytes());
+        }
         for l in &old.layers {
             let n = self.doc.layers.iter().find(|n| n.id == l.id);
             if n.is_none_or(|n| !l.pixels.same(&n.pixels)) {
@@ -474,7 +539,8 @@ impl Editor {
         })
     }
     fn exchange(&mut self, mut entry: Entry) -> Entry {
-        std::mem::swap(&mut self.doc, &mut entry.doc);
+        std::mem::swap(&mut self.doc,entry.doc.as_mut().expect("resident history entry"));
+        entry.key=HistoryId::fresh();
         std::mem::swap(&mut self.state, &mut entry.state);
         self.change.merge(entry.change.clone());
         entry
@@ -484,22 +550,23 @@ impl Editor {
             self.cancel();
             return true;
         }
+        if self.waiting_for(false).is_some(){return false;}
         let Some(entry) = self.undo.pop_back() else {
             return false;
         };
-        self.used = self.used.saturating_sub(entry.cost);
         let redo = self.exchange(entry);
-        self.redo.push(redo);
+        self.redo.push_back(redo);
+        self.trim();
         true
     }
     pub fn redo(&mut self) -> bool {
         if self.drawing() {
             return false;
         }
-        let Some(entry) = self.redo.pop() else {
+        if self.waiting_for(true).is_some(){return false;}
+        let Some(entry) = self.redo.pop_back() else {
             return false;
         };
-        self.used += entry.cost;
         let undo = self.exchange(entry);
         self.undo.push_back(undo);
         self.trim();
@@ -557,6 +624,34 @@ mod tests {
         e.clear_layer().unwrap();
         assert!(!e.can_redo());
         assert!(e.revision() > saved + 1);
+    }
+    #[test]
+    fn packed_history_is_guarded_across_undo_redo_and_branching(){
+        let mut e=editor();
+        e.add_layer().unwrap();
+        e.add_layer().unwrap();
+        let (a,original)=e.cold_candidate(1).unwrap();
+        assert!(e.park(a));
+        assert!(e.undo());
+        assert_eq!(e.waiting_for(false),Some(a));
+        assert!(!e.undo());
+        let mut bad=original.clone();bad.layers.clear();
+        assert!(e.resume_history(false,a,bad).is_err());
+        assert_eq!(e.doc().layers.len(),2);
+        assert!(e.redo());
+        assert!(!e.resume_history(false,a,original.clone()).unwrap());
+        assert!(e.undo());
+        assert!(e.resume_history(false,a,original).unwrap());
+        assert_eq!(e.doc().layers.len(),1);
+        let (b,redo)=e.cold_candidate(1).unwrap();
+        assert!(e.park(b));
+        assert!(e.redo() && !e.redo());
+        e.add_layer().unwrap();
+        assert!(!e.resume_history(true,b,redo).unwrap());
+        assert_eq!(e.parked().count(),0);
+        let (c,_)=e.cold_candidate(0).unwrap();
+        while e.undo(){}
+        assert!(!e.park(c));
     }
     #[test]
     fn invalid_edit_is_atomic() {

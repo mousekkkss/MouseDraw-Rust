@@ -1,0 +1,238 @@
+//! Rendering never waits for a storage operation. Park a history entry only after
+//! a successful write. Unsuccessful and stale restores leave the editor intact.
+use crate::{desk::Desk,View};
+use mousedraw_canvas::{Document,Editor,HistoryId,tiles};
+use mousedraw_workset::{FrozenDocument,Load,Priority,Scheduler,Spool,Ticket};
+use serde::{Serialize,Deserialize};
+use std::{collections::{HashMap,HashSet},path::{Path,PathBuf},time::Duration};
+
+const MIB:usize=1<<20;
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub struct Budget {
+    pub ram:u32,
+    pub vram:u32,
+    pub steps:u32,
+    pub scratch:u32,
+    pub path:String,
+    pub accelerated:bool,
+}
+impl Budget{
+    pub fn default_for(android:bool)->Self{
+        Self{ram:if android{512}else{1536},vram:if android{96}else{256},
+            steps:128,scratch:if android{1024}else{4096},path:String::new(),accelerated:true}
+    }
+    pub fn validated(mut self,android:bool)->Self{
+        self.ram=self.ram.clamp(128,32768);
+        self.vram=self.vram.clamp(16,4096);
+        self.steps=self.steps.clamp(1,2048);
+        self.scratch=self.scratch.min(262144);
+        if android || !Path::new(&self.path).is_absolute(){self.path.clear();}
+        self
+    }
+    fn root(&self,data:&Path)->Result<PathBuf,String>{
+        let dir=if self.path.is_empty(){data}else{Path::new(&self.path)};
+        if !dir.is_absolute(){return Err("未设置可用的本机暂存目录".into());}
+        Ok(dir.join("MouseDraw-Scratch"))
+    }
+    pub fn bytes(&self)->usize{self.ram as usize*MIB}
+}
+struct Spill {
+    id:HistoryId,
+    root:PathBuf,
+    task:Ticket<(Spool,FrozenDocument)>,
+}
+struct Retrieve{
+    id:HistoryId,
+    redo:bool,
+    origin:u64,
+    task:Ticket<Document>,
+}
+#[derive(Default)]
+pub struct ColdHistory{
+    older:HashMap<HistoryId,FrozenDocument>,
+    saving:Option<Spill>,
+    reading:Option<Retrieve>,
+    retry_at:f64,
+    repetitions:usize,
+}
+impl ColdHistory{
+    pub fn busy(&self)->bool{self.reading.is_some()||self.saving.is_some()}
+    fn prune(&mut self,editor:&Editor,pool:&Scheduler) {
+        if self.older.is_empty(){return;}
+        let active:HashSet<_>=editor.parked().collect();
+        if active.len()==self.older.len() && self.older.keys().all(|k|active.contains(k)){return;}
+        let stale:Vec<_>=self.older.keys().copied().filter(|k|!active.contains(k)).collect();
+        let expired:Vec<_>=stale.into_iter().filter_map(|k|self.older.remove(&k)).collect();
+        // Last references may close and remove several scratch files.
+        if !expired.is_empty() && let Ok(t)=pool.submit(Priority::Background,1,move |_|{drop(expired);Ok(())}){t.detach();}
+    }
+}
+pub struct Resources {
+    pub limits:Budget,
+    pub pool:Result<Scheduler,String>,
+    pub spool:Option<(PathBuf,Spool)>,
+    pub cold:ColdHistory,
+    pub settings:bool,
+    draft:Option<Budget>,
+    pub frame_ms:f32,
+    pub gpu:Option<mousedraw_composite_gpu::Stats>,
+    pub trim_gpu:bool,
+    pub pressure_until:f64,
+    pub warning:String,
+}
+impl Resources{
+    pub fn new(android:bool)->Self{
+        let limits=Budget::default_for(android);
+        let n=std::thread::available_parallelism().map_or(2,usize::from);
+        let pool=Scheduler::new(n.saturating_sub(1).clamp(1,if android{3}else{6}),48,limits.bytes());
+        Self{pool,limits,spool:None,cold:Default::default(),settings:false,draft:None,frame_ms:0.,
+            trim_gpu:false,gpu:None,pressure_until:0.,warning:String::new()}
+    }
+    pub fn configure(&mut self,limits:Budget) {
+        if let Ok(pool)=&self.pool{pool.set_memory_limit(limits.bytes());}
+        if self.limits.path!=limits.path { self.spool=None; }
+        if let Some((_,spool))=&self.spool{spool.set_limit(u64::from(limits.scratch)<<20);}
+        self.trim_gpu|=self.limits.vram>limits.vram||!limits.accelerated;
+        self.limits=limits;
+        self.cold.retry_at=0.;
+        self.warning.clear();
+    }
+    pub fn queue(&self)->Result<Scheduler,String>{self.pool.clone()}
+    pub fn active_budget(&self,low:bool)->u64{
+        let mib=if low{self.limits.vram.min(24)}else{self.limits.vram};
+        u64::from(mib)<<20
+    }
+    fn begin_spill(&mut self,editor:&Editor,data:&Path,urgent:bool)->Result<(),String>{
+        let root=self.limits.root(data)?;
+        let Some((id,snapshot))=editor.cold_candidate(if urgent{1}else{4}) else{return Ok(())};
+        let limit=u64::from(self.limits.scratch)<<20;
+        let spool=self.spool.as_ref().filter(|(p,_)|*p==root).map(|(_,s)|s.clone());
+        let path=root.clone();
+        let priority=if urgent{Priority::Background}else{Priority::Idle};
+        let task=self.queue()?.submit(priority,2*MIB,move |ctx|{
+            let disk=match spool{Some(s)=>s,None=>Spool::new(path,limit)?};
+            let frozen=disk.freeze(&snapshot,ctx)?;
+            Ok((disk,frozen))
+        })?;
+        self.cold.saving=Some(Spill{id,root,task});
+        Ok(())
+    }
+}
+
+impl Desk{
+    pub fn low_memory(&self)->bool{
+        self.memory.is_some_and(|(_,_,low)|low)||self.resources.pressure_until>self.now
+    }
+    pub fn after_history(&mut self){
+        let size=self.editor.doc().dimensions();
+        if self.view.size!=egui::vec2(size[0] as f32,size[1] as f32){
+            self.view=View::new(size);
+            self.projection=Default::default();
+        }
+    }
+    pub fn step_history(&mut self,redo:bool){
+        self.finish_ink();
+        if let Some(pending)=&self.resources.cold.reading{
+            if pending.redo==redo{
+                self.resources.cold.repetitions=(self.resources.cold.repetitions+1).min(64);
+            }else{
+                self.resources.cold.reading=None;
+                self.resources.cold.repetitions=0;
+                self.message.clear();
+            }
+            return;
+        }
+        let Some(id)=self.editor.waiting_for(redo) else{
+            if if redo{self.editor.redo()}else{self.editor.undo()}{self.after_history();}
+            else{self.resources.cold.repetitions=0;}
+            return;
+        };
+        let schedule=||->Result<Retrieve,String>{
+            let archive=self.resources.cold.older.get(&id).cloned().ok_or("找不到本次撤销的本地暂存数据")?;
+            let bytes=archive.raw_bytes().saturating_add(MIB);
+            let cap=self.resources.limits.bytes();
+            if bytes>cap{return Err("撤销所需工作内存超出设置，请调高内存上限后重试".into());}
+            if let Some((free,_,true))=self.memory && bytes>free as usize*MIB/2{
+                return Err("系统可用内存过低，暂时无法恢复较早的历史记录".into());
+            }
+            let task=self.resources.queue()?.submit(Priority::Interactive,bytes,move|ctx|archive.thaw_with_limit(ctx,cap))?;
+            Ok(Retrieve{id,redo,task,origin:self.editor.revision()})
+        };
+        match schedule(){
+            Ok(work)=>{
+                self.resources.cold.reading=Some(work);
+                self.message="正在读取本地历史记录…".into();
+                self.context.request_repaint();
+            }
+            Err(e)=>{self.resources.cold.repetitions=0;self.message=e;}
+        }
+    }
+    fn poll_retrieve(&mut self){
+        let Some(req)=&mut self.resources.cold.reading else{return;};
+        if req.origin!=self.editor.revision()||self.editor.drawing()||self.editor.waiting_for(req.redo)!=Some(req.id){
+            self.resources.cold.reading=None;self.resources.cold.repetitions=0;
+            self.message="已保留新的编辑操作".into();
+            return;
+        }
+        let Some(result)=req.task.try_take() else{return;};
+        let req=self.resources.cold.reading.take().unwrap();
+        match result.and_then(|doc|self.editor.resume_history(req.redo,req.id,doc)){
+            Ok(true)=>{
+                self.after_history();self.message.clear();
+                while self.resources.cold.repetitions>0 && self.resources.cold.reading.is_none(){
+                    self.resources.cold.repetitions-=1;
+                    self.step_history(req.redo);
+                }
+            }
+            Ok(false)=>{self.resources.cold.repetitions=0;self.message.clear();}
+            Err(e)=>{self.resources.cold.repetitions=0;self.message=format!("无法恢复历史记录  {e}");}
+        }
+    }
+    pub fn poll_resources(&mut self){
+        let low=self.low_memory();
+        let drawing=self.input.contact.is_some()||self.paint.busy()||self.editor.drawing();
+        let Ok(pool)=self.resources.queue() else{return;};
+        pool.set_drawing(drawing);
+        let budget=1000./self.refresh;
+        pool.adapt(Load{thermal:self.thermal.unwrap_or_default(),available_mib:self.memory.map_or(0,|m|m.0),
+            low_memory:low,frame_ms:self.resources.frame_ms,target_ms:budget,
+            gpu_busy:self.resources.frame_ms>budget||self.paint.backlog()>32});
+        self.poll_retrieve();
+        let r=&mut self.resources;
+        let limit=r.limits.bytes();
+        // Protect active painting. The historical byte count estimates changed
+        // planes; shared current pixels and other process allocations are separate.
+        let hot=if low{(limit/4).min(64*MIB)}else{limit/2};
+        let hard=if r.limits.scratch==0{hot}else{limit};
+        self.editor.set_history_limit(hard,r.limits.steps as usize);
+        if let Some(req)=&mut r.cold.saving && let Some(result)=req.task.try_take(){
+            let req=r.cold.saving.take().unwrap();
+            match result{
+                Ok((spool,snapshot))=>{
+                    if r.limits.root(&self.data).as_ref().ok()==Some(&req.root){
+                        spool.set_limit(u64::from(r.limits.scratch)<<20);
+                        r.spool=Some((req.root,spool));
+                    }
+                    if self.editor.park(req.id){r.cold.older.insert(req.id,snapshot);}
+                    r.warning.clear();
+                }
+                Err(e)=>{r.warning=e;r.cold.retry_at=self.now+20.;}
+            }
+        }
+        if !drawing {
+            r.cold.prune(&self.editor,&pool);
+            if self.editor.history_bytes()>hot && r.limits.scratch>0
+                && !r.cold.busy() && self.now>=r.cold.retry_at
+                && let Err(e)=r.begin_spill(&self.editor,&self.data,low||self.editor.history_bytes()>limit*3/4){
+                r.warning=e;r.cold.retry_at=self.now+20.;
+            }
+        }
+    }
+    pub fn resource_wake(&self,ctx:&egui::Context){
+        if self.resources.cold.busy(){
+            ctx.request_repaint_after(Duration::from_millis(if self.resources.cold.reading.is_some(){8}else{65}));
+        }
+    }
+}
+mod panel;
+#[cfg(test)]mod tests;

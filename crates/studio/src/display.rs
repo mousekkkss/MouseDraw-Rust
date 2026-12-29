@@ -92,7 +92,7 @@ impl Projection {
             }
         }
     }
-    fn draw(&mut self, ui: &Ui, doc: &Document, view: &View, gpu_enabled: bool) {
+    fn draw(&mut self, ui: &Ui, doc: &Document, view: &View, gpu_budget:u64, focus:Option<Pos2>) -> bool{
         let painter = ui.painter().with_clip_rect(view.rect);
         let bounds = view.corners(Pos2::ZERO, view.size.to_pos2());
         let shadow = bounds.map(|p| p + vec2(0., 3.));
@@ -106,9 +106,9 @@ impl Projection {
             .map(display_color)
             .unwrap_or(Color32::from_gray(190));
         painter.add(Shape::convex_polygon(bounds.to_vec(), paper, Stroke::NONE));
-        if gpu_enabled && mousedraw_composite_gpu::paint(&painter, doc, bounds) {
+        if gpu_budget!=0 && mousedraw_composite_gpu::paint_budgeted(&painter, doc, bounds,gpu_budget,focus) {
             self.tiles.clear();
-            return;
+            return true;
         }
         self.tick += 1;
         let level = view_lod(view.zoom * ui.ctx().pixels_per_point());
@@ -147,6 +147,7 @@ impl Projection {
         let tick = self.tick;
         self.tiles
             .retain(|_, v| v.used == tick || (v.level == level && tick - v.used < 90));
+        false
     }
     fn ensure(&mut self, ctx: &Context, doc: &Document, key: Coord, level: u32) -> &TextureHandle {
         use std::collections::hash_map::Entry;
@@ -178,8 +179,11 @@ impl Desk {
         self.view.layout(bounds);
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
-        self.projection
-            .draw(ui, self.editor.doc(), &self.view, self.gpu_enabled);
+        let budget=if self.gpu_enabled&&self.resources.limits.accelerated{
+            self.resources.active_budget(self.low_memory())
+        }else{0};
+        let used_gpu=self.projection.draw(ui,self.editor.doc(),&self.view,budget,self.input.hover);
+        if !used_gpu&&self.resources.gpu.is_some(){self.resources.trim_gpu=true;}
         let painter = ui.painter().with_clip_rect(self.view.rect);
         self.paint.paint(
             &painter,

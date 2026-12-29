@@ -11,6 +11,7 @@ mod input;
 mod paint;
 mod platform;
 mod preferences;
+mod resources;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -80,10 +81,9 @@ impl App {
         };
     }
     pub fn event(&mut self, event: Event) {
-        if matches!(
-            event,
-            Event::MemoryPressure | Event::MemoryBudget { low: true, .. }
-        ) && let Some(display) = self.display.as_mut()
+        if (matches!(event,Event::MemoryPressure)
+            || matches!(event,Event::MemoryBudget {low:true,..})
+               && !self.desk.memory.is_some_and(|m|m.2)) && let Some(display) = self.display.as_mut()
         {
             mousedraw_preview::trim(&mut display.gpu.renderer);
             mousedraw_composite_gpu::trim(&mut display.gpu.renderer);
@@ -102,11 +102,16 @@ impl App {
             return Ok(Some(Duration::from_millis(8)));
         };
         let (out, next) = self.desk.run(self.start.elapsed());
+        if std::mem::take(&mut self.desk.resources.trim_gpu) {
+            mousedraw_composite_gpu::trim(&mut target.gpu.renderer);
+        }
         let view = frame.texture.create_view(&Default::default());
         target
             .gpu
             .draw(&self.desk.context, out, &view, self.desk.size);
         frame.present();
+        self.desk.resources.frame_ms=start.elapsed().as_secs_f32()*1000.;
+        self.desk.resources.gpu=mousedraw_composite_gpu::stats(&target.gpu.renderer);
         self.desk.timing.present(start, self.desk.editor.drawing());
         Ok(next)
     }

@@ -15,6 +15,7 @@ pub struct Desk {
     pub max_texture: usize,
     pub backend: String,
     pub gpu_enabled: bool,
+    pub resources: crate::resources::Resources,
     pub raw: RawInput,
     pub requests: Vec<Request>,
     pub refresh: f32,
@@ -93,6 +94,7 @@ impl Desk {
             max_texture: 4096,
             backend: String::new(),
             gpu_enabled: false,
+            resources:crate::resources::Resources::new(android),
             raw: RawInput::default(),
             requests: Vec::new(),
             refresh: 60.,
@@ -214,8 +216,9 @@ impl Desk {
                 total_mib,
                 low,
             } => {
+                let already_low=self.memory.is_some_and(|m|m.2);
                 self.memory = Some((available_mib, total_mib, low));
-                if low {
+                if low&&!already_low {
                     self.event(Event::MemoryPressure);
                 }
             }
@@ -223,7 +226,8 @@ impl Desk {
                 self.dock.release_textures();
                 self.catalogue.reset_graphics();
                 self.projection = Projection::default();
-                self.editor.set_history_limit(64 << 20, 32);
+                self.resources.pressure_until=self.now+15.;
+                self.resources.trim_gpu=true;
             }
             Event::Pause | Event::Interrupted => {
                 self.interrupt();
@@ -271,8 +275,10 @@ impl Desk {
         self.input.last = None;
     }
     pub fn undo(&mut self) {
-        self.finish_ink();
-        self.editor.undo();
+        self.step_history(false);
+    }
+    pub fn redo(&mut self) {
+        self.step_history(true);
     }
     pub fn run(&mut self, time: Duration) -> (egui::FullOutput, Option<Duration>) {
         self.paint.poll(&mut self.editor, &mut self.timing);
@@ -280,6 +286,7 @@ impl Desk {
         let spray = self.spray();
         self.frame_count += 1;
         self.now = time.as_secs_f64();
+        self.poll_resources();
         let size = vec2(self.size[0] as f32, self.size[1] as f32) / self.ppp;
         self.raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
         self.raw.max_texture_side = Some(self.max_texture);
@@ -297,6 +304,7 @@ impl Desk {
                 self.pick(p);
             }
             self.ui(ctx);
+            self.resource_wake(ctx);
             if self.catalogue.busy() {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }

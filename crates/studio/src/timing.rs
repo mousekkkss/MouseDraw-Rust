@@ -87,6 +87,7 @@ impl crate::desk::Desk {
         let mut open = true;
         egui::Window::new("画笔性能").open(&mut open).default_width(430.).resizable(true).show(ctx,|ui|{
             ui.label(&self.backend);
+            if ui.button("性能设置…").clicked(){self.resources.settings=true;}
             if let Some((available,total,low))=self.memory{
                 ui.label(format!("可用内存 {available} / {total} MiB   {}",if low{"内存压力高"}else{"正常"}));
             }

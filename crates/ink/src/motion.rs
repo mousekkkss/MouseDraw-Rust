@@ -9,9 +9,21 @@ pub(crate) struct Motion {
     previous: Option<InkPoint>,
     older: Option<InkPoint>,
     velocity: [f64; 2],
+    /// The stage's pressure history precedes any brush-specific smoothing.
+    /// Feeding the second filter back into the first adds extra lag.
+    stage_pressure: f32,
 }
 
 impl Motion {
+    pub fn sensors(brush:&Brush, point:InkPoint)->InkPoint {
+        InkPoint {
+            pressure: brush.fixed_pressure.unwrap_or(point.pressure),
+            tilt_x: brush.fixed_tilt_x.unwrap_or(point.tilt_x),
+            tilt_y: brush.fixed_tilt_y.unwrap_or(point.tilt_y),
+            ..point
+        }
+    }
+
     pub fn filter(
         &mut self,
         brush: &Brush,
@@ -19,12 +31,8 @@ impl Motion {
         origin: Option<InkPoint>,
         point: InkPoint,
     ) -> InkPoint {
-        let point = InkPoint {
-            pressure: brush.fixed_pressure.unwrap_or(point.pressure),
-            tilt_x: brush.fixed_tilt_x.unwrap_or(point.tilt_x),
-            tilt_y: brush.fixed_tilt_y.unwrap_or(point.tilt_y),
-            ..point
-        };
+        let point = Self::sensors(brush,point);
+        let prior_pressure = std::mem::replace(&mut self.stage_pressure,point.pressure);
         self.older = self.previous;
         self.previous = self.latest.replace(point);
         let (Some(last), Some(at)) = (self.previous, origin) else {
@@ -68,7 +76,8 @@ impl Motion {
             let smooth = |now: f32, before: f32| {
                 (now as f64 + (before as f64 - now as f64) * retained) as f32
             };
-            filtered.pressure = smooth(point.pressure, at.pressure);
+            self.stage_pressure = smooth(point.pressure, prior_pressure);
+            filtered.pressure = self.stage_pressure;
             filtered.tilt_x = smooth(point.tilt_x, at.tilt_x);
             filtered.tilt_y = smooth(point.tilt_y, at.tilt_y);
         }

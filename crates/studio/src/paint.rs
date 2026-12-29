@@ -49,13 +49,24 @@ impl DisplayInk {
             self.discarded += drop;
         }
     }
-    fn seal(&mut self) {
+    fn seal(&mut self, up: Option<InkPoint>) {
         if let Some(sampler) = self.sampler.take() {
-            sampler.finish_into(&mut self.dabs);
+            if let Some(raw) = up {
+                sampler.finish_at_into(raw,&mut self.dabs);
+            } else {
+                sampler.finish_into(&mut self.dabs);
+            }
         }
     }
 }
 use crate::{View, timing::Timing};
+
+fn commit(editor: &mut Editor, up: Option<InkPoint>) -> bool {
+    match up {
+        Some(raw) => editor.end_at(raw),
+        None => editor.end(),
+    }
+}
 
 struct Batch {
     id: u64,
@@ -63,6 +74,7 @@ struct Batch {
     offset: usize,
     points: Vec<InkPoint>,
     end: bool,
+    up: Option<InkPoint>,
 }
 struct Packet {
     id: u64,
@@ -106,7 +118,7 @@ impl Lane {
                         dabs.clear();
                         editor.push_into(point, &mut dabs);
                     }
-                    let sealed = batch.end.then(|| editor.end());
+                    let sealed = batch.end.then(|| commit(editor,batch.up));
                     let packet = Packet {
                         id: *id,
                         ack,
@@ -137,6 +149,9 @@ struct Trail {
     ack: usize,
     sent: usize,
     released: Option<Instant>,
+    /// Retain the real lift separately from moves until this stroke is
+    /// committed. A disconnected worker can then replay the same boundary.
+    up: Option<InkPoint>,
     seal_sent: bool,
     display: DisplayInk,
     baseline: Option<Tiles>,
@@ -188,6 +203,7 @@ impl Paint {
             ack: 0,
             sent: 0,
             released: None,
+            up: None,
             seal_sent: false,
         });
         self.dispatch(editor);
@@ -207,9 +223,16 @@ impl Paint {
         }
     }
     pub fn release(&mut self, editor: &mut Editor, time: Instant) {
-        if let Some(t) = self.trails.back_mut() {
-            t.released.get_or_insert(time);
-            t.display.seal();
+        self.seal(editor,None,time);
+    }
+    pub fn release_at(&mut self, editor: &mut Editor, raw:InkPoint, time: Instant) {
+        self.seal(editor,Some(raw),time);
+    }
+    fn seal(&mut self, editor:&mut Editor, up:Option<InkPoint>,time:Instant) {
+        if let Some(t) = self.trails.back_mut() && t.released.is_none() {
+            t.released=Some(time);
+            t.up=up;
+            t.display.seal(up);
         }
         self.dispatch(editor);
     }
@@ -225,7 +248,7 @@ impl Paint {
         !self.trails.is_empty()
     }
     pub fn backlog(&self) -> usize {
-        self.trails.iter().map(|t| t.points.len() - t.ack).sum()
+        self.trails.iter().map(|t| t.points.len() - t.ack + usize::from(t.up.is_some())).sum()
     }
     fn disconnect(&mut self) {
         self.lane = None;
@@ -254,6 +277,7 @@ impl Paint {
             points: t.points[t.sent..].to_vec(),
             offset: t.sent,
             end,
+            up:t.up,
         };
         match lane.tx.try_send(batch) {
             Ok(()) => {
@@ -314,7 +338,7 @@ impl Paint {
                 t.ack = t.sent;
                 t.display.trim(t.ack);
                 if let Some(up) = t.released {
-                    editor.end();
+                    commit(editor,t.up);
                     timing.commit.record(up.elapsed());
                     self.committed += 1;
                     self.trails.pop_front();
@@ -441,6 +465,68 @@ impl Paint {
                     pending,
                     &predicted,
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousedraw_canvas::Depth;
+    use mousedraw_ink::Brush;
+
+    #[test]
+    fn queued_and_restarted_contacts_preserve_the_real_lift_exactly_once() {
+        for mode in 0..3 {
+            let doc=Document::new(160,96,Depth::Sixteen).unwrap();
+            let mut direct=Editor::new(doc.clone());
+            let mut editor=Editor::new(doc);
+            let mut paint=Paint::default();
+            let mut clock=Timing::default();
+            if mode==1 {paint.disconnect();}
+            for index in 0..2 {
+                let spec=StrokeSpec {
+                    brush:Brush {
+                        size:18.,hardness:1.,minimum_size:0.07,
+                        stabilization:0.83,pressure_smoothing:0.58,
+                        ..Brush::default()
+                    },
+                    color:[93,147,39001,65535],tool:Tool::Brush,seed:index,
+                };
+                let y=21.5+index as f32*35.;
+                let down=InkPoint::new(9.5,y,0.96,0);
+                let motion=InkPoint::new(46.5,y+8.,0.89,8000);
+                let lift=InkPoint::new(135.5,y,0.14,16000);
+                assert!(direct.begin(spec.clone()));
+                direct.push(down);
+                direct.push(motion);
+                assert!(direct.end_at(lift));
+                assert!(paint.start(&mut editor,spec,down));
+                paint.point(&mut editor,motion);
+                paint.release_at(&mut editor,lift,Instant::now());
+                // A second boundary from focus loss cannot replace the lift.
+                paint.release(&mut editor,Instant::now());
+                let trail = paint.trails.back().unwrap();
+                assert_eq!(trail.points.len(),2);
+                assert_eq!(trail.up,Some(lift));
+                assert_eq!(trail.display.dabs.len(),3);
+                assert_eq!(trail.display.dabs.last().unwrap().x,lift.x);
+            }
+            if mode==2 {paint.disconnect();}
+            paint.finish_all(&mut editor,&mut clock);
+            assert_eq!(paint.committed,2);
+            assert_eq!(clock.commit.count(),2);
+            assert_eq!(paint.backlog(),0);
+            assert_eq!(editor.history().count(),2);
+            for y in 0..96 {
+                for x in 0..160 {
+                    assert_eq!(
+                        editor.doc().current_plane().pixel(x,y),
+                        direct.doc().current_plane().pixel(x,y),
+                        "worker mode {mode} at ({x},{y})"
+                    );
+                }
             }
         }
     }

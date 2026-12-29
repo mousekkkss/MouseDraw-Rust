@@ -17,6 +17,8 @@ use std::{
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct State {
+    #[serde(default)]
+    budget:Option<crate::resources::Budget>,
     choices: Choices,
     color: [u8; 3],
     background: [u8; 3],
@@ -96,6 +98,9 @@ impl Preferences {
 impl Desk {
     pub fn restore_preferences(&mut self) {
         if let Some(state) = &self.preferences.last {
+            if let Some(budget)=&state.budget{
+                self.resources.configure(budget.clone().validated(self.android));
+            }
             self.catalogue.choices = state.choices.clone();
             self.controls = state.controls;
             self.color = state.color;
@@ -128,6 +133,7 @@ impl Desk {
         }
         let same = prefs.last.as_ref().is_some_and(|s| {
             s.controls == self.controls
+                && s.budget.as_ref()==Some(&self.resources.limits)
                 && s.prediction == self.prediction
                 && s.finger_paint == self.finger_paint
                 && s.color == self.color
@@ -151,6 +157,7 @@ impl Desk {
             self.catalogue.remember(t, &self.brushes[slot(t)]);
         }
         let next = State {
+            budget:Some(self.resources.limits.clone()),
             choices: self.catalogue.choices.clone(),
             controls: self.controls,
             prediction: self.prediction,

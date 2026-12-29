@@ -114,8 +114,7 @@ impl Desk {
                 self.undo();
             }
             (Key::Z | Key::Y, true) => {
-                self.finish_ink();
-                self.editor.redo();
+                self.redo();
             }
             (Key::N, true) if modifiers.shift => {
                 if let Err(msg) = self.editor.add_layer() {
@@ -237,8 +236,7 @@ impl Desk {
         {
             Action::Tap(2) if self.controls.tap_undo => self.undo(),
             Action::Tap(3) if self.controls.tap_redo => {
-                self.finish_ink();
-                self.editor.redo();
+                self.redo();
             }
             Action::Tap(4) if self.controls.tap_focus => self.focus = !self.focus,
             Action::Pick(at) => self.pick(at),
@@ -392,12 +390,15 @@ impl Desk {
                 if let Some((last, _)) = &mut self.input.spray {
                     *last = received;
                 }
-                self.paint.point(&mut self.editor, point);
-                self.input.last = Some(point);
+                if release {
+                    self.paint.release_at(&mut self.editor, point, received);
+                } else {
+                    self.paint.point(&mut self.editor, point);
+                    self.input.last = Some(point);
+                }
                 self.input.hover = Some(pos);
             }
             if release {
-                self.paint.release(&mut self.editor, received);
                 self.timing.up();
                 self.input.contact = None;
                 self.input.last = None;

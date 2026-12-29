@@ -95,8 +95,7 @@ impl Desk {
                 ui.close_menu();
             }
             if ui.button("重做     Ctrl+Shift+Z").clicked() {
-                self.finish_ink();
-                self.editor.redo();
+                self.redo();
                 ui.close_menu();
             }
             if ui.button("清空图层").clicked() {
@@ -165,6 +164,7 @@ impl Desk {
             ui.checkbox(&mut self.panel, "图层   F7");
             ui.checkbox(&mut self.history_open, "历史记录");
             ui.checkbox(&mut self.timing.open, "绘画性能");
+            ui.checkbox(&mut self.resources.settings,"性能设置");
             if ui.button("复位右侧面板").clicked() {
                 self.dock.reset_layout();
                 self.panel = true;
@@ -180,8 +180,7 @@ impl Desk {
         });
         ui.add_enabled_ui(self.editor.can_redo(), |ui| {
             if icon(ui, Icon::Redo2, "重做  Ctrl+Shift+Z", false, w).clicked() {
-                self.finish_ink();
-                self.editor.redo();
+                self.redo();
             }
         });
     }
@@ -593,6 +592,7 @@ impl Desk {
         }
         self.brush_windows(ctx);
         self.timing_panel(ctx);
+        self.resource_panel(ctx);
         if self.history_open {
             let mut open = true;
             egui::Window::new("历史记录")
