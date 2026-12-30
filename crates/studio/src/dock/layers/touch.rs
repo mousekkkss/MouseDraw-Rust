@@ -250,14 +250,16 @@ impl LayerPanel {
                             (false, !strip && on && !doc.edit_mask),
                             c,
                         );
-                        if !strip && !quick && r.width() > 249. && layer.mask.is_some() {
-                            let mask = thumb.translate(vec2(55., 0.));
-                            self.thumbs(ui, desk, mask, layer, (true, doc.edit_mask && on), c);
-                            tx = mask.right() + 11.;
-                            is_mask = response
-                                .interact_pointer_pos()
-                                .is_some_and(|p| mask.contains(p));
+                    }
+                    if !paper && !strip && !quick && r.width() > 249. && layer.mask.is_some() {
+                        let mask = thumb.translate(vec2(55., 0.));
+                        self.thumbs(ui, desk, mask, layer, (true, doc.edit_mask && on), c);
+                        if !layer.mask_enabled {
+                            ui.painter().line_segment([mask.left_top(),mask.right_bottom()],
+                                Stroke::new(1.5,c.accent));
                         }
+                        tx = mask.right() + 11.;
+                        is_mask = response.interact_pointer_pos().is_some_and(|p| mask.contains(p));
                     }
                     if !visible {
                         ui.painter()
@@ -329,12 +331,19 @@ impl LayerPanel {
                         if strip&&!desk.creative_active() { 12. } else { 17. },
                         if strip { C::WHITE } else { tint },
                     );
+                    if !paper && (eye_hit.secondary_clicked() || (eye_hit.clicked()
+                        && (!self.multi||strip) && release_keys(ui,eye).alt)){
+                        self.touch.range=None;
+                        self.solo_layer(desk,id);
+                        continue;
+                    }
                     if eye_hit.clicked() {
                         self.touch.range=None;
                         if self.multi&&!strip&&!paper{
                             self.toggle_member(desk,id);
                             continue;
                         }
+                        self.solo=None;
                         edit(desk, "切换图层显示", |doc| {
                             set_visible(
                                 doc,
@@ -349,17 +358,19 @@ impl LayerPanel {
                     }
                     if response.clicked() || response.secondary_clicked() {
                         let pt = response.interact_pointer_pos();
-                        // A physical key can be released before this UI frame
-                        // even though it was down when the click was delivered.
-                        let keys=ui.input(|i|i.events.iter().rev().find_map(|e|match e{
-                            egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
-                                pressed:false,modifiers} if main.contains(*pos)=>Some(*modifiers),
-                            _=>None,
-                        }).unwrap_or(i.modifiers));
+                        let keys=release_keys(ui,main);
                         let primary=response.clicked() && !paper;
                         if primary && (keys.ctrl || keys.command) {
                             self.touch.quick=None;
                             desk.load_layer_alpha(id,is_mask,keys);
+                            continue;
+                        }
+                        if primary && is_mask{
+                            self.touch.range=None;
+                            self.selected.clear();
+                            desk.activate_panel_layer(id,true);
+                            desk.editor.edit_mask(true);
+                            if keys.shift{self.run(desk,Action::Mask);}
                             continue;
                         }
                         if primary && !is_mask && keys.shift {

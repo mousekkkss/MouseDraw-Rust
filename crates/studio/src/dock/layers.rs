@@ -131,7 +131,65 @@ pub(super) struct LayerPanel {
     isolated:Option<HashSet<LayerId>>,
     selected: HashSet<LayerId>,
     multi: bool,
-    solo: Option<Vec<(LayerId, bool)>>,
+    solo: Option<Solo>,
+}
+
+struct Solo {
+    project:u64,
+    target:LayerId,
+    // (visibility before the first solo, visibility after the last solo).
+    layers:HashMap<LayerId,(bool,bool)>,
+}
+
+fn release_keys(ui:&Ui,r:Rect)->egui::Modifiers{
+    // Physical keys can be up by the time egui draws this frame.
+    ui.input(|i|i.events.iter().rev().find_map(|e|match e{
+        egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+            pressed:false,modifiers} if r.contains(*pos)=>Some(*modifiers),
+        _=>None,
+    }).unwrap_or(i.modifiers))
+}
+
+impl LayerPanel{
+    fn solo_layer(&mut self,desk:&mut Desk,id:LayerId){
+        desk.finish_ink();
+        let d=desk.editor.doc();
+        let Some(target)=d.layer(id) else{return;};
+        let project=desk.projects.current.key;
+        let prior=self.solo.as_ref().filter(|saved|saved.project==project
+            && d.layer(saved.target).is_some() && d.layers.iter().all(|l|
+                saved.layers.get(&l.id).is_none_or(|&(_,shown)|l.visible==shown)));
+        let restore=prior.is_some_and(|saved|saved.target==id);
+        let mut path=HashSet::from([id]);
+        path.extend(d.ancestors(id).map(|l|l.id));
+        let mut inside=HashSet::new();
+        if target.group && !restore{
+            inside.insert(id);
+            for index in d.tree_order(true){
+                let l=&d.layers[index];
+                if l.parent.is_some_and(|p|inside.contains(&p)){inside.insert(l.id);}
+            }
+        }
+        // A different eye switches the target without overwriting the
+        // original visible set. Hidden children stay hidden inside a group.
+        let layers=d.layers.iter().map(|l|{
+            let before=prior.and_then(|s|s.layers.get(&l.id)).map_or(l.visible,|&(v,_)|v);
+            let after=if restore{before}else{
+                path.contains(&l.id) || before && (l.group || inside.contains(&l.id))
+            };
+            (l.id,(before,after))
+        }).collect::<HashMap<_,_>>();
+        let label=if restore{"恢复图层可见性"}else{"单独显示图层"};
+        match desk.editor.edit(label,|doc|{
+            for l in &mut doc.layers{
+                if let Some(&(_,shown))=layers.get(&l.id){l.visible=shown;}
+            }
+            Ok(())
+        }){
+            Ok(())=>self.solo=(!restore).then_some(Solo{project,target:id,layers}),
+            Err(message)=>desk.message=message,
+        }
+    }
 }
 
 fn edit(desk: &mut Desk, title: &str, apply: impl FnOnce(&mut Document)) {
@@ -265,28 +323,7 @@ impl LayerPanel {
             }
             126 => Action::Alpha,
             128 => {
-                if let Some(prior) = self.solo.take() {
-                    edit(desk, "恢复图层可见性", |doc| {
-                        for (key, shown) in prior {
-                            if let Some(layer) = doc.layer_mut(key) {
-                                layer.visible = shown;
-                            }
-                        }
-                    });
-                } else {
-                    self.solo = Some(d.layers.iter().map(|l| (l.id, l.visible)).collect());
-                    let keep: HashSet<_> = d
-                        .layers
-                        .iter()
-                        .filter(|l| l.id == id || d.inside(id, l.id) || d.inside(l.id, id))
-                        .map(|l| l.id)
-                        .collect();
-                    edit(desk, "单独显示活动图层", |doc| {
-                        for l in &mut doc.layers {
-                            l.visible = keep.contains(&l.id);
-                        }
-                    });
-                }
+                self.solo_layer(desk,id);
                 return true;
             }
             129 => Action::Reveal(true),
@@ -1093,30 +1130,8 @@ impl LayerPanel {
             ui.painter()
                 .rect_filled(cell(r.right() - 2.0, r.top(), 2.0, r.height()), 0.0, c.sub);
         }
-        if eye_hit.clicked() && ui.input(|i| i.modifiers.alt) && !paper {
-            if let Some(values) = self.solo.take() {
-                edit(desk, "恢复图层可见性", |d| {
-                    for (id, v) in values {
-                        if let Some(l) = d.layer_mut(id) {
-                            l.visible = v;
-                        }
-                    }
-                });
-            } else {
-                let doc = desk.editor.doc();
-                self.solo = Some(doc.layers.iter().map(|l| (l.id, l.visible)).collect());
-                let show: HashSet<u64> = doc
-                    .layers
-                    .iter()
-                    .filter(|l| l.id == id || doc.inside(id, l.id) || doc.inside(l.id, id))
-                    .map(|l| l.id)
-                    .collect();
-                edit(desk, "单独显示图层", |d| {
-                    for l in &mut d.layers {
-                        l.visible = show.contains(&l.id);
-                    }
-                });
-            }
+        if eye_hit.clicked() && release_keys(ui,eye).alt && !paper {
+            self.solo_layer(desk,id);
         } else if eye_hit.clicked() || eye_hit.drag_started() {
             self.sweep = Some(Sweep {
                 show: !visible,
@@ -1466,6 +1481,7 @@ impl LayerPanel {
             if let Some(sweep) = self.sweep.take()
                 && !cancel
             {
+                self.solo=None;
                 edit(desk, "显示或隐藏图层", |d| {
                     set_visible(d, &sweep)
                 });
@@ -1506,6 +1522,31 @@ mod tests {
         assert_ne!(rev,committed);
         p.finish_scrub(&mut d,false);
         assert_eq!(d.editor.revision(),committed);
+    }
+
+    #[test]
+    fn group_solo_restores_a_hidden_parent_and_never_enables_its_hidden_children(){
+        let mut d=Desk::new(Default::default(),true,None);
+        let mut panel=LayerPanel::default();
+        d.editor.add_layer().unwrap();
+        d.editor.add_layer().unwrap();
+        d.editor.group_layers(&[2,3]).unwrap();
+        let group=d.editor.doc().active;
+        d.editor.edit("合成图层组",|doc|{
+            doc.active_mut().visible=false;
+            doc.layer_mut(2).unwrap().visible=false;
+            Ok(())
+        }).unwrap();
+        let visible=|d:&Desk|[1,group,2,3].map(|id|d.editor.doc().layer(id).unwrap().visible);
+        let original=visible(&d);
+        assert!(panel.invoke(&mut d,128));
+        assert_eq!(visible(&d),[false,true,false,true]);
+        panel.solo_layer(&mut d,2);
+        assert_eq!(visible(&d),[false,true,true,false]);
+        panel.solo_layer(&mut d,group);
+        assert_eq!(visible(&d),[false,true,false,true]);
+        panel.solo_layer(&mut d,group);
+        assert_eq!(visible(&d),original);
     }
 
     #[test]

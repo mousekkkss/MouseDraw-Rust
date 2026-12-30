@@ -476,6 +476,60 @@ mod tests{
         }
     }
     #[test]
+    fn alt_eye_switches_without_selecting_and_repeating_the_target_restores_original_visibility(){
+        let mut d=desk(false);
+        let initial=d.editor.doc().active;
+        let a=row(&d,1);
+        let b=row(&d,2);
+        let hidden=row(&d,3);
+        d.editor.edit("合成隐藏层",|doc|{
+            doc.layer_mut(hidden.id).unwrap().visible=false;
+            Ok(())
+        }).unwrap();
+        let visible=|d:&Desk|d.editor.doc().layers.iter()
+            .filter(|l|l.visible).map(|l|l.id).collect::<Vec<_>>();
+        let before=visible(&d);
+        modified_click(&mut d,a.eye.center(),false,false,true);
+        assert_eq!(visible(&d),[a.id]);
+        modified_click(&mut d,b.eye.center(),false,false,true);
+        assert_eq!(visible(&d),[b.id]);
+        modified_click(&mut d,b.eye.center(),false,false,true);
+        assert_eq!(visible(&d),before);
+        assert_eq!(d.editor.doc().active,initial);
+        assert!(d.dock.layers.solo.is_none());
+        modified_click(&mut d,b.eye.center(),false,false,true);
+        modified_click(&mut d,a.eye.center(),false,false,false);
+        assert!(d.dock.layers.solo.is_none());
+        assert_eq!(visible(&d).len(),2);
+        assert!(d.editor.undo());
+        assert_eq!(visible(&d),[b.id]);
+    }
+    #[test]
+    fn shift_mask_targets_the_mask_without_range_selection_or_falling_through_to_source_edit(){
+        let mut d=desk(false);
+        let a=row(&d,1);
+        d.editor.edit("合成带蒙版的图层",|doc|{
+            let layer=doc.layer_mut(a.id).unwrap();
+            layer.mask=Some(mousedraw_canvas::Tiles::default());
+            layer.mask_enabled=true;
+            Ok(())
+        }).unwrap();
+        let _=d.run(Duration::from_millis(140));
+        let at=a.thumb.center()+vec2(55.,0.);
+        modified_click(&mut d,at,false,true,false);
+        assert_eq!(d.editor.doc().active,a.id);
+        assert!(d.editor.doc().edit_mask && !d.editor.doc().active_layer().mask_enabled);
+        modified_click(&mut d,at,false,true,false);
+        assert!(d.editor.doc().active_layer().mask_enabled);
+        assert!(d.dock.layers.selected.is_empty() && d.dock.layers.edit.is_none());
+        assert!(!d.dock.layers.options_open);
+        assert!(d.editor.undo());
+        assert!(!d.editor.doc().active_layer().mask_enabled);
+        d.editor.edit("锁定",|doc|{doc.active_mut().locked=true;Ok(())}).unwrap();
+        modified_click(&mut d,at,false,true,false);
+        assert!(!d.editor.doc().active_layer().mask_enabled);
+    }
+    #[test]
     fn modified_row_click_loads_exact_layer_or_mask_alpha_without_retargeting_the_brush(){
         let mut d=desk(false);
         let active=d.editor.doc().active;
