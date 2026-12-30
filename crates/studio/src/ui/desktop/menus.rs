@@ -167,3 +167,28 @@ impl Desk {
             });
     }
 }
+
+#[cfg(test)]
+impl Desk {
+    pub(super) fn note_menu(&self, name: &'static str, rect: Rect) {
+        self.context.data_mut(|m| m.insert_temp(egui::Id::new(("menu-test", name)), (self.frame_count,rect)));
+    }
+    pub(crate) fn desktop_menu_example(&mut self, name: &'static str, frame: u64) {
+        use crate::{Event, Phase, Pointer, Source};
+        let phase = match frame {
+            6 => Phase::Hover,
+            7 => Phase::Down,
+            8 => Phase::Up,
+            _ => return,
+        };
+        let (_,rect) = self.context.data(|m| m.get_temp::<(u64,Rect)>(egui::Id::new(("menu-test",name))))
+            .expect("missing menu trigger");
+        let pos = rect.center();
+        assert!(self.context.screen_rect().contains(pos));
+        self.event(Event::Pointer(Pointer {
+            id: 93, source: Source::Mouse, phase, x: pos.x*self.ppp, y: pos.y*self.ppp,
+            pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0.,
+            time_us: 400000 + frame * 16000, buttons: u32::from(phase == Phase::Down),
+        }));
+    }
+}

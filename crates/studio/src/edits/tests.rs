@@ -273,3 +273,9 @@ fn desktop_edit_menu_pastes_once_without_reading_during_hover() {
     assert!(d.editor.undo());
     assert_eq!(d.editor.revision(), 0);
 }
+
+impl Desk {
+    pub(crate) fn show_image_clipboard_fixture(&mut self) {
+        self.edits.system = Some(std::sync::Arc::new(SimulatedImages::default()));
+    }
+}

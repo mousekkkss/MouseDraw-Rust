@@ -412,6 +412,11 @@ fn offscreen_draw_and_readback() {
     let mut folded=0;
     for (name, android, w, h) in [
         ("desktop", false, 1664, 940),
+        ("dock-edit-menu",false,1024,720),
+        ("dock-image-menu",false,1340,940),
+        ("dock-window-menu",false,1152,648),
+        ("dock-compact-menu",false,812,601),
+        ("dock-narrow-menu",false,430,760),
         ("workspace-portrait",false,800,1200),
         ("workspace-wide",false,1024,1366),
         ("workspace-short",false,816,512),
@@ -604,8 +609,13 @@ fn offscreen_draw_and_readback() {
         ("matte",false,1472,880),
         ("type-portrait",true,768,1112),
     ] {
+        if matches!(std::env::var("MOUSEDRAW_FRAME_SET").as_deref(), Ok("menus"))
+            && !(name.starts_with("dock-") && name.ends_with("-menu")) && name!="desktop" {
+            continue;
+        }
         let session = tempfile::tempdir().unwrap();
         let mut d = desk(android, [w, h]);
+        if name=="dock-edit-menu" { d.show_image_clipboard_fixture(); }
         d.materials = crate::materials::Shelf::new(session.path());
         if name.starts_with("pattern-")||name.starts_with("layer-style")||name.starts_with("gradient-"){
             d.data=session.path().to_path_buf();
@@ -940,6 +950,13 @@ fn offscreen_draw_and_readback() {
         for i in 5..end {
             if name=="dock-measure-menu"{d.strip_example(261,i);}
             if name=="dock-select-menu"{d.strip_example(272,i);}
+            match name {
+                "dock-edit-menu" => d.desktop_menu_example("编辑", i),
+                "dock-image-menu" => d.desktop_menu_example("图像", i),
+                "dock-window-menu" => d.desktop_menu_example("窗口", i),
+                "dock-compact-menu" | "dock-narrow-menu" => d.desktop_menu_example("工作台菜单", i),
+                _=>{}
+            }
             gpu.refine.register(&gpu.device,&mut gpu.renderer,&mut d);
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.refine.stage(&d);

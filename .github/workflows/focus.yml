@@ -6,7 +6,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [images, storage, brushes, editing, creative, inputs, cooperation]
+        options: [images, storage, brushes, editing, creative, inputs, cooperation, menus]
 permissions:
   contents: read
 concurrency:
@@ -46,6 +46,28 @@ jobs:
             editing) cargo test --locked -p mousedraw-studio --lib -- filters:: edits:: interchange:: actions:: geometry:: ;;
             creative) cargo test --locked -p mousedraw-studio --lib -- drafting:: creative:: selection:: paths:: ;;
             inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ui:: shell::pickup:: ;;
+            menus)
+              bash tools/runner-packages.sh frames &
+              setup=$!
+              cargo test --locked -p mousedraw-studio --lib --no-run
+              wait "$setup"
+              export MOUSEDRAW_FRAME_SET=menus MOUSEDRAW_SETTLE=compact
+              export MOUSEDRAW_CI_FONT=/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+              cargo test --locked -p mousedraw-studio --lib offscreen_draw_and_readback -- --ignored --nocapture
+              mkdir -p target/menus
+              for frame in crates/studio/desktop.ppm crates/studio/dock-*-menu.ppm; do
+                convert "$frame" "target/menus/$(basename "$frame" .ppm).png"
+              done
+              test -s target/menus/dock-edit-menu.png
+              test -s target/menus/dock-narrow-menu.png
+              ;;
             cooperation) cargo test --locked -p mousedraw-coop -p mousedraw-exchange -p mousedraw-wire --lib --no-fail-fast ;;
             *) exit 2 ;;
           esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.group == 'menus'
+        with:
+          name: synthetic-frames
+          retention-days: 3
+          if-no-files-found: error
+          path: target/menus/*.png

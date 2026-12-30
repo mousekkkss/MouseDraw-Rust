@@ -72,53 +72,48 @@ impl Desk {
         let w = r.width();
         let y = r.center().y;
         let space=w-self.shell.window_width();
-        let compact=space<610.;
-        let home=if compact{50.}else{97.};
-        let offset=if compact{6.}else{12.};
+        let expanded = w >= 990.;
+        let home = if w > 1290. { 97. } else { 50. };
+        let offset = if w > 1280. { 12. } else { 6. };
         self.back_to_library(ui, cell(r.left()+offset,y-17.,home,34.),false);
-        let rule_x=r.left()+offset+home+3.;
+        let rule_x = r.left()+offset+home+3.;
         rule(ui,rule_x,r,32.);
-        let menus = [
-            "文件", "编辑", "图像", "图层", "选择", "滤镜", "视图", "窗口",
-        ];
-        let mut x = rule_x+if compact{5.}else{13.};
-        let width = if w < 937. { 41. } else { 48. };
-        let mut menu_ui = section(
-            ui,
-            "main-menu",
-            cell(x, y - 16., width * menus.len() as f32 + 15., 32.),
-        );
-        let menu_count = if space<395.{0}else if compact{2}else if w < 815. {
-            4
-        } else if w < 930. {
-            6
-        } else {
-            8
-        };
+        let mut x = rule_x + if expanded { 10. } else { 5. };
+        let pad = if w <= 1120. { 6. } else if w <= 1280. { 7. }
+            else { (w * 0.0064).clamp(7., 13.) };
+        let menu_width = if expanded { (27. + pad * 2.) * 8. + 7. }
+            else if w >= 760. { 120. } else { 41. };
+        let mut menu_ui = section(ui, "main-menu", cell(x, y - 16., menu_width, 32.));
         egui::menu::bar(&mut menu_ui, |ui| {
             ui.set_min_height(32.);
-            ui.spacing_mut().item_spacing.x = 0.;
-            ui.spacing_mut().button_padding = vec2((width - 26.) * 0.5, 5.);
+            ui.spacing_mut().item_spacing.x = 1.;
+            ui.spacing_mut().button_padding = vec2(pad, 5.);
             ui.spacing_mut().interact_size.y = 32.;
-            for name in &menus[..menu_count] {
-                if *name == "滤镜" && !self.supports_command(319) {
-                    continue;
-                }
-                let resp = ui.menu_button(RichText::new(*name).size(13.).color(c.text), |ui| {
-                    self.menu_body(ui, name)
-                });
-                x = resp.response.rect.right();
-            }
-            if menu_count < menus.len() {
-                let more = ui.menu_button("•••", |ui| {
-                    for name in &menus[menu_count..] {
-                        if *name == "滤镜" && !self.supports_command(319) {
-                            continue;
-                        }
-                        ui.menu_button(*name, |ui| self.menu_body(ui, name));
+            if !expanded {
+                let more = ui.menu_button("    ", |ui| {
+                    ui.set_min_width(172.);
+                    for name in menus::MENUS {
+                        ui.menu_button(name, |ui| self.menu_body(ui, name));
                     }
                 });
-                x = more.response.rect.right();
+                let rect = more.response.rect;
+                glyph(ui, rect, Icon::Menu, 17., c.text);
+                more.response.on_hover_text("工作台菜单");
+                #[cfg(test)] self.note_menu("工作台菜单", rect);
+                x = rect.right();
+            }
+            for name in menus::MENUS {
+                if !expanded && !(w >= 760. && name == "滤镜") {continue;}
+                let item = if expanded {name} else {"滤镜      "};
+                let resp = ui.menu_button(RichText::new(item).size(13.).color(c.text), |ui| {
+                    self.menu_body(ui, name)
+                });
+                if !expanded {
+                    let b=resp.response.rect;
+                    glyph(ui,cell(b.right()-22.,b.center().y-8.,17.,16.),Icon::ChevronDown,12.,c.sub);
+                }
+                #[cfg(test)] self.note_menu(name, resp.response.rect);
+                x = resp.response.rect.right();
             }
         });
         let edge = r.right() - self.shell.window_width();
@@ -135,29 +130,34 @@ impl Desk {
                 "局域网同步",
                 Icon::MonitorSmartphone,
                 self.lan.active(),
-                w > 893.,
+                space >= 520.,
             ),
-            ("素材库", Icon::Library, self.materials.open, w > 890.),
+            ("生成", Icon::Sparkles, self.ai.visible(), space >= 480.),
+            ("素材库", Icon::Library, self.materials.open, w >= 1080. || (750.0..990.0).contains(&w)),
             (
                 "导出作品",
                 Icon::Download,
                 false,
-                w > 906. && self.supports_command(9),
+                space >= 410. && self.supports_command(9),
             ),
             ("保存工程", Icon::Save, self.editor.unsaved(), space>270.),
         ] {
             if !enabled {
                 continue;
             }
-            if title=="素材库"&&w>1060.&&end-x>355.{
-                end-=99.;
-                let b=cell(end,y-16.,93.,32.);
+            if title=="生成" {
+                let full=w>=695. && end-x>318.;
+                let width=if full {93.} else {54.};
+                if end-x<width+155.{continue;}
+                end-=width+6.;
+                let b=cell(end,y-16.,width,32.);
                 let mut panel=section(ui,"image-generation",b);
                 let active=self.ai.visible();
                 if active{panel.painter().rect_filled(b,4,C::from_rgb(162,30,51));}
                 crate::dock::chrome::glyph(&panel,cell(b.left()+4.,y-12.,24.,24.),Icon::Sparkles,16.,if active{C::WHITE}else{c.sub});
-                panel.painter().text(pos2(b.left()+30.,y),egui::Align2::LEFT_CENTER,"NovelAI",egui::FontId::proportional(13.),if active{C::WHITE}else{c.text});
+                panel.painter().text(pos2(b.left()+30.,y),egui::Align2::LEFT_CENTER,if full{"NovelAI"}else{"AI"},egui::FontId::proportional(13.),if active{C::WHITE}else{c.text});
                 if panel.allocate_rect(b,egui::Sense::click()).on_hover_text("NovelAI 与 Rat Image AI").clicked(){self.run_command(318);}
+                continue;
             }
             end -= 35.;
             let b = cell(end, y - 16., 32., 32.);
