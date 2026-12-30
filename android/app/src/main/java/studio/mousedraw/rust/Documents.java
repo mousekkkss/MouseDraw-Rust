@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 final class Documents {
     private static final int IMPORT = 481, EXPORT = 482;
     private static final String BATCH = "mousedraw:batch";
+    private static final String LEGACY = "mousedraw:legacy";
     private static final long RESERVED = 64L << 20;
     private static final String PENDING = "pending-document";
     private final Activity activity;
@@ -55,6 +56,7 @@ final class Documents {
     void close() { io.shutdown(); }
     void open() { queue.add(""); next(); }
     void openBatch() { queue.add(BATCH); next(); }
+    void openLegacy() { queue.add(LEGACY); next(); }
     void export(String path) {
         if (path.isEmpty()) {
             renderer.message(RenderLoop.STATUS, "未找到导出文件");
@@ -90,7 +92,8 @@ final class Documents {
         if (current != null || queue.isEmpty() || activity.isFinishing() || activity.isDestroyed()) return;
         current = queue.remove();
         boolean batch = BATCH.equals(current);
-        boolean importing = current.isEmpty() || batch;
+        boolean legacy = LEGACY.equals(current);
+        boolean importing = current.isEmpty() || batch || legacy;
         Intent request = new Intent(importing ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
         request.addCategory(Intent.CATEGORY_OPENABLE);
         if (importing) {
@@ -106,7 +109,7 @@ final class Documents {
         } catch (RuntimeException unavailable) {
             current = null;
             if (batch) renderer.message(RenderLoop.BATCH_FILES, "");
-            else if (importing) renderer.controls(RenderLoop.OPEN_CANCELLED);
+            else if (importing && !legacy) renderer.controls(RenderLoop.OPEN_CANCELLED);
             renderer.message(RenderLoop.STATUS, "系统文件选择器不可用");
             next();
         }
@@ -138,6 +141,18 @@ final class Documents {
             return true;
         }
         Uri uri = data == null ? null : data.getData();
+        if (request == IMPORT && LEGACY.equals(source)) {
+            if (status == Activity.RESULT_OK && uri != null
+                    && ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
+                io.execute(() -> {
+                    File copy = stage(uri, true);
+                    if (copy == null) renderer.message(RenderLoop.STATUS, "请选择已导出的 MDS，并检查剩余空间");
+                    else renderer.message(RenderLoop.ANDROID_COPY, copy.getAbsolutePath());
+                });
+            } else renderer.message(RenderLoop.STATUS, "已取消导入");
+            next();
+            return true;
+        }
         if (status == Activity.RESULT_OK && source != null && uri != null &&
                 ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
             if (request == IMPORT && source.isEmpty()) io.execute(() -> importCopy(uri));
@@ -204,14 +219,25 @@ final class Documents {
     }
 
     private File stage(Uri uri) {
+        return stage(uri, false);
+    }
+
+    private File stage(Uri uri, boolean legacy) {
         File directory = null, copy = null;
         try {
+            String title = displayName(uri);
+            if (legacy) {
+                if (!title.toLowerCase(Locale.ROOT).endsWith(".mds")) return null;
+                title = title.substring(0, title.length() - 4) + ".mds";
+            }
             directory = Files.createTempDirectory(cacheRoot.toPath(), "import-").toFile();
-            copy = new File(directory, displayName(uri));
+            copy = new File(directory, title);
             long free = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
+            long limit = Math.max(0, free - RESERVED);
+            if (legacy) limit = Math.min(limit, 1792L << 20);
             try (InputStream in = resolver.openInputStream(uri);
                     FileOutputStream out = new FileOutputStream(copy)) {
-                if (in == null || transfer(in, out, Math.max(0, free - RESERVED)) == 0) {
+                if (in == null || transfer(in, out, limit) == 0) {
                     throw new IOException("Empty import");
                 }
                 out.getFD().sync();

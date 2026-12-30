@@ -240,7 +240,10 @@ fn synthetic_stroke_handoff(){
 fn long_crossing(pair:&mut Pair,depth:Depth,pen:Pen)->Value{
     let mut spec=pen.spec(100);
     spec.brush.pressure_size=false;
-    assert!(spec.brush.continuous(spec.tool));
+    // The normal sweep separately exercises the default 95% soft eraser.
+    // This return to a pruned edge requires the hard, swept-cone path.
+    spec.brush.hardness=1.;
+    assert!(spec.brush.continuous(spec.tool),"{pen:?}");
     let mut showing=Editor::new(board(depth,pen));
     let mut truth=Editor::new(showing.doc().clone());
     let mut paint=Paint::default();
@@ -333,7 +336,8 @@ fn offscreen_real_inputs_survive_projection_and_bounded_feedback() {
     }
     for depth in [Depth::Eight,Depth::Sixteen] {
         smudge_overflow(&mut pair,depth);
-        transfer_overflow(&mut pair,depth);
+        transfer_overflow(&mut pair,depth,Pen::Transfer);
+        transfer_overflow(&mut pair,depth,Pen::Erase);
     }
 }
 
@@ -388,11 +392,11 @@ fn smudge_overflow(pair:&mut Pair,depth:Depth) {
 // The prefix-dependent transfer path must never treat an arbitrary suffix
 // as a fresh pressure ceiling. Continue painting onto untouched pixels after
 // the cache fills, then reverse over the oldest region.
-fn transfer_overflow(pair:&mut Pair,depth:Depth) {
+fn transfer_overflow(pair:&mut Pair,depth:Depth,pen:Pen) {
     use mousedraw_ink::PreviewSampler;
-    let pen=Pen::Transfer;
     let mut spec=pen.spec(100);
     spec.brush.size=16.;
+    spec.brush.pressure_size=false;
     spec.brush.spacing=1./16.;
     spec.brush=spec.brush.for_precision(depth==Depth::Sixteen);
     let mut shown=Editor::new(board(depth,pen));

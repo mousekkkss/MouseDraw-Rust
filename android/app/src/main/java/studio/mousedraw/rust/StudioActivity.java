@@ -277,6 +277,18 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         }
     }
 
+    private void restoreAndroid() {
+        new AlertDialog.Builder(this)
+                .setTitle("从旧版导入工程")
+                .setMessage("请先在旧版原生画室和完整工作台分别导出需要的 MDS。"
+                        + "在系统文件选择器中授权读取一个副本。旧应用的私有数据不会被访问。"
+                        + "核对图层和最近笔迹前请保留原应用与备份。")
+                .setPositiveButton("选择已导出的 MDS", (dialog, which) -> documents.openLegacy())
+                .setNegativeButton("取消", (dialog, which) -> render.message(RenderLoop.STATUS, "已取消导入"))
+                .setOnCancelListener(dialog -> render.message(RenderLoop.STATUS, "已取消导入"))
+                .show();
+    }
+
     @Override public void request(int kind, String argument) {
         if (isFinishing() || isDestroyed()) return;
         switch (kind) {
@@ -307,6 +319,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 7 -> editSession(0, false);
             case 8 -> scanPairing();
             case 9 -> documents.openBatch();
+            case 11 -> restoreAndroid();
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }
     }
