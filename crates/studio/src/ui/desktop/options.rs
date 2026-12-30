@@ -164,8 +164,14 @@ impl Desk {
               else if width <= 1280. { 155. }
               else { (width * 0.135).clamp(132., 215.) };
             let b = self.brush_mut();
+            let (diameter, _) = ui.allocate_exact_size(vec2(size, 30.), Sense::hover());
+            control(ui, diameter, "大小", &mut b.size, (1., 1000.), "px", false);
+            number |= ui.rect_contains_pointer(cell(diameter.right() - 59., diameter.center().y - 13., 40., 26.));
+            if smudge {
+                let (_, bounds) = ui.allocate_space(vec2(31., 31.));
+                mix::button(ui, bounds, b);
+            }
             for (title, value, limits, unit) in [
-                ("大小", &mut b.size, (1., 1000.), "px"),
                 ("涂抹强度", &mut b.smudge_strength, (0., 1.), "%"),
                 ("不透明度", &mut b.opacity, (0., 1.), "%"),
                 ("防抖", &mut b.stabilization, (0., 1.), "%"),
@@ -179,7 +185,7 @@ impl Desk {
                 } else { size };
                 let (r, _) = ui.allocate_exact_size(vec2(w, 30.), Sense::hover());
                 control(ui, r, title, value, limits, unit, false);
-                let field = cell(r.right() - if unit == "px" { 59. } else { 55. },
+                let field = cell(r.right() - 55.,
                                  r.center().y - 13., 40., 26.);
                 number |= ui.rect_contains_pointer(field);
             }

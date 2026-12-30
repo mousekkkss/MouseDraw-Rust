@@ -413,6 +413,8 @@ fn offscreen_draw_and_readback() {
     for (name, android, w, h) in [
         ("desktop", false, 1664, 940),
         ("dock-edit-menu",false,1024,720),
+        ("dock-smudge-menu",false,1366,768),
+        ("dock-smudge-tablet-menu",true,1280,800),
         ("dock-image-menu",false,1340,940),
         ("dock-window-menu",false,1152,648),
         ("dock-compact-menu",false,812,601),
@@ -730,6 +732,15 @@ fn offscreen_draw_and_readback() {
             "dock-float-tools"=>d.menu_example(7),
             "dock-small"=>{},
             "dock-narrow"=>{},
+            "dock-smudge-menu"|"dock-smudge-tablet-menu"=>{
+                if android { d.choose_layout(shell::Mode::Tablet); }
+                d.select_tool(mousedraw_canvas::Tool::Smudge);
+                let b = d.brush_mut();
+                b.smudge_blur = 0.17;
+                b.drag = 0.72;
+                b.set_smudge_flow(0.86);
+                b.sample_lower = true;
+            }
             "dock-measure-menu"=>{},
             "dock-select-menu"=>{},
             "dock-full-strip"=>{},
@@ -951,6 +962,7 @@ fn offscreen_draw_and_readback() {
             if name=="dock-measure-menu"{d.strip_example(261,i);}
             if name=="dock-select-menu"{d.strip_example(272,i);}
             match name {
+                "dock-smudge-menu" | "dock-smudge-tablet-menu" => d.desktop_menu_example("涂抹混合", i),
                 "dock-edit-menu" => d.desktop_menu_example("编辑", i),
                 "dock-image-menu" => d.desktop_menu_example("图像", i),
                 "dock-window-menu" => d.desktop_menu_example("窗口", i),

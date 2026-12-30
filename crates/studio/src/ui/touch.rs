@@ -109,10 +109,9 @@ impl Desk {
             self.materials.open=true;
         }
     }
-    fn smudge_settings(&mut self,ui:&Ui,r:Rect){
-        if touch_button(ui,r,"涂抹设置",Icon::Settings2,self.catalogue.studio,20.).clicked(){
+    fn smudge_settings(&mut self, ui: &mut Ui, r: Rect) {
+        if mix::button(ui, r, self.brush_mut()) {
             self.shell.tray.close();
-            self.run_command(313);
         }
     }
     fn layer_trigger(&mut self, ui: &Ui, r: Rect) {

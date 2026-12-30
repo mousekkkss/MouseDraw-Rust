@@ -1,6 +1,7 @@
 //! Shared native workbench. Only the occupied bounds of an overlay receive input.
 pub(crate) mod adjust;
 mod desktop;
+mod mix;
 pub(crate) mod tray;
 mod touch;
 pub(crate) use touch::BrushButtons;

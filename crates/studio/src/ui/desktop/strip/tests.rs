@@ -262,3 +262,43 @@ fn options_wheel_reaches_the_last_action_without_zoom_and_each_tool_keeps_its_pl
         assert!(d.catalogue.pen_open, "width={width}");
     }
 }
+
+#[test]
+fn the_smudge_popover_only_changes_the_four_transport_parameters() {
+    let key = |text| egui::Id::new(("smudge-mixture", text));
+    for mode in [Mode::Desktop, Mode::Tablet, Mode::Float] {
+        let mut d = desk([1280, 800]);
+        d.choose_layout(mode);
+        let pen = d.brush().clone();
+        d.select_tool(Tool::Smudge);
+        let revision = d.editor.revision();
+        let b = d.brush_mut();
+        b.smudge_blur = 0.75;
+        b.drag = 0.27;
+        b.set_smudge_flow(0.38);
+        b.smudge_strength = 0.55;
+        b.flow = 0.87;
+        b.sample_lower = false;
+        for _ in 0..4 { frame(&mut d); }
+        for title in ["涂抹混合", "采样可见下层", "重置混合", "关闭混合"] {
+            let r = response(&d, key(title));
+            assert!(!d.in_canvas(r.center()), "unprotected {mode:?} {title}");
+            click(&mut d, r.center(), 1);
+            let b = d.brush();
+            if title == "采样可见下层" {
+                assert!(b.sample_lower);
+                assert_eq!(b.smudge_flow(), 0.38);
+            }
+            if title == "重置混合" || title == "关闭混合" {
+                assert_eq!((b.smudge_blur, b.drag, b.smudge_flow(), b.sample_lower), (0., 0.5, 1., false));
+            }
+            assert_eq!((b.smudge_strength,b.flow), (0.55, 0.87));
+        }
+        assert!(!d.context.memory(|m| m.any_popup_open()));
+        assert_eq!(d.tool, Tool::Smudge);
+        d.select_tool(Tool::Brush);
+        assert_eq!(d.brush(), &pen);
+        assert_eq!(d.editor.revision(), revision);
+        assert!(!d.editor.drawing());
+    }
+}
