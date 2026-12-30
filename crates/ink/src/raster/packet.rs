@@ -98,10 +98,11 @@ impl Raster {
                 || u64::from(width) * u64::from(height) > visits * 2
             {
                 for &dab in group {
-                    self.draw(surface, Tool::Brush, b, Projection {
+                    // can_batch rejects tilt-dependent controls and paper.
+                    self.draw_at(surface, Tool::Brush, b, Projection {
                         mark: make(dab), prior: None, arm: Arm::Original, index: 0,
                         overlaps: 0, all: &[], crop: None,
-                    });
+                    }, [0.; 2]);
                 }
                 continue;
             }
