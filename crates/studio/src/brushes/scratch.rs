@@ -174,6 +174,7 @@ fn sample_line(w: f32, h: f32, size: f32, opt: Trial) -> impl Iterator<Item = In
 /// A recorded example already has its actual release. Feed the same
 /// bounded packets used by the canvas worker. The original event loop is
 /// still used on each unsupported brush or short packet.
+#[cfg(test)]
 fn finish_trace(editor: &mut Editor, moves: &[InkPoint], up: InkPoint,
     output: &mut Vec<mousedraw_ink::Dab>)
 {
@@ -201,7 +202,13 @@ fn finish_if_current(editor: &mut Editor, moves: &[InkPoint], up: InkPoint,
     if current() { editor.end_at(up); }
 }
 
+#[cfg(test)]
 fn example(request: &Swatch) -> ColorImage {
+    example_if_current(request, || true).unwrap()
+}
+
+fn example_if_current(request: &Swatch, current: impl Fn() -> bool) -> Option<ColorImage> {
+    if !current() { return None; }
     let opt = request.options;
     let (w, h) = if request.small { (190, 42) } else { (820, 235) };
     let mut editor = make_base(w, h, request.tool, opt.bg, opt.rgb);
@@ -209,6 +216,7 @@ fn example(request: &Swatch) -> ColorImage {
     // The example is already on a worker. Prepare the actual brush at
     // its native size before rendering the small version used by the UI.
     if !request.small && (brush.has_procedural() || brush.has_head_profile()) {
+        if !current() { return None; }
         brush.clone().prepare_procedural();
     }
     let size = brush.size.clamp(
@@ -230,6 +238,7 @@ fn example(request: &Swatch) -> ColorImage {
         let margin = (size * 0.68).min(w as f32 * 0.23).max(12.);
         let mut offset = 0;
         for (i, hold) in [0, 105, 256, 480].into_iter().enumerate() {
+            if !current() { return None; }
             let mut p = InkPoint::new(
                 margin + (w as f32 - 2. * margin) * i as f32 / 3.,
                 h as f32 * 0.5,
@@ -240,6 +249,7 @@ fn example(request: &Swatch) -> ColorImage {
             spec.seed = opt.seed.wrapping_add(offset);
             editor.begin(spec.clone());
             editor.push(p);
+            if !current() { return None; }
             p.time_us += hold * 1000;
             editor.end_at(p);
             offset += if hold == 0 { 1 } else { 2 };
@@ -248,10 +258,10 @@ fn example(request: &Swatch) -> ColorImage {
         editor.begin(spec);
         let mut points: Vec<_> = sample_line(w as f32, h as f32, size, opt).collect();
         if let Some(up) = points.pop() {
-            finish_trace(&mut editor, &points, up, &mut Vec::new());
+            finish_if_current(&mut editor, &points, up, &mut Vec::new(), &current);
         }
     }
-    read(&editor, [0, 0, w, h])
+    current().then(|| read(&editor, [0, 0, w, h]))
 }
 
 // The view owns the only strong request until the worker starts. A slider
@@ -288,7 +298,11 @@ impl Renderer {
 
     fn render(job: Job, out: &SyncSender<Ready>) -> bool {
         let Some(request) = job.sample.upgrade() else { return true; };
-        let image = example(&request);
+        // We own one strong reference. Losing the other one means the
+        // view no longer wants this sample, even before a full image exists.
+        let Some(image) = example_if_current(&request, || job.sample.strong_count() > 1) else {
+            return true;
+        };
         drop(request);
         if job.sample.strong_count() == 0 { return true; }
         if out.send(Ready { key: job.key, sample: job.sample, image }).is_err() { return false; }
@@ -889,6 +903,7 @@ impl Preview {
                     .clicked()
                 {
                     sheet.replay(self.trial, brush.clone());
+                    ui.ctx().request_repaint();
                 }
             });
         });
@@ -1011,6 +1026,33 @@ mod tests {
             tool: Tool::Brush,
             options: Trial::default(),
             small: true,
+        }
+    }
+
+    #[test]
+    fn edited_swatches_stop_in_progress_on_strokes_and_held_sprays() {
+        use std::cell::Cell;
+        for variant in [0, 3] {
+            let mut request = swatch(7.);
+            request.small = false;
+            request.options.variant = variant;
+            if variant == 3 { request.brush.airbrush_hz = 36.; }
+            let checks = Cell::new(0);
+            let aborted = example_if_current(&request, || {
+                checks.set(checks.get() + 1);
+                checks.get() < 4
+            });
+            assert!(aborted.is_none());
+            // No more than the final pre-upload guard may run after
+            // cancellation. The remaining dabs must not be evaluated.
+            assert!((4..=5).contains(&checks.get()));
+            checks.set(0);
+            let complete = example_if_current(&request, || {
+                checks.set(checks.get() + 1);
+                true
+            }).unwrap();
+            assert!(checks.get() >= 5);
+            assert!(complete.pixels.iter().any(|c| c.a() > 0));
         }
     }
 

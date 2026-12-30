@@ -68,6 +68,8 @@ jobs:
           cargo test --locked --release -p mousedraw-studio --lib paired_tryout_dispatch -- --ignored --nocapture --test-threads=1 | tee tryout.log
           grep -o 'measurement tryout_dispatch .*' tryout.log > tryout.txt
           test -s tryout.txt
+          grep -o 'measurement tryout_delivery .*' tryout.log > delivery.txt
+          test "$(wc -l < delivery.txt)" -eq 8
       - name: Alternate three worker paths on the same CPU and compare every channel
         if: inputs.suite == 'paired'
         run: |
@@ -107,6 +109,7 @@ jobs:
             environment.txt
             crates/studio/ui-report.json
             tryout.txt
+            delivery.txt
             crates/studio/acceptance-report.json
             crates/studio/acceptance-groups.jsonl
             crates/studio/projection-report.json

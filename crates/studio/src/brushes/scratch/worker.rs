@@ -1,6 +1,7 @@
 //! Trial strokes have their own small canvas and their own input history.
 //! Keep one packet in flight. All later hardware points remain in the
-//! ordered UI log until the worker can accept a bounded slice.
+//! ordered UI log. Once lifted, a contact is immutable and the worker
+//! can drain the unprocessed tail without waiting for each UI frame.
 use super::*;
 
 pub(super) struct Pending {
@@ -27,6 +28,7 @@ struct Packet {
     ticket: Weak<()>,
     initial: Option<(Document, StrokeSpec)>,
     samples: Arc<Vec<InkPoint>>,
+    start: usize,
     finish: bool,
     replay: bool,
     wake: Option<crate::wake::Wake>,
@@ -63,11 +65,12 @@ impl Target {
         }
         let editor = self.editor.as_mut()?;
         self.output.clear();
+        let points = packet.samples.get(packet.start..)?;
         if packet.finish {
-            let (&up, moves) = packet.samples.split_last()?;
+            let (&up, moves) = points.split_last()?;
             finish_if_current(editor, moves, up, &mut self.output, &current);
-        } else if !editor.try_push_batch_into(&packet.samples, &mut self.output) {
-            for &p in packet.samples.iter() {
+        } else if !editor.try_push_batch_into(points, &mut self.output) {
+            for &p in points {
                 if !current() { return None; }
                 self.output.clear();
                 editor.push_into(p, &mut self.output);
@@ -181,15 +184,16 @@ impl Sheet {
             self.unavailable();
             return;
         };
-        // Replay uses the already immutable history vector, never a
-        // synchronous copy of the whole stylus path. A live packet contains
-        // at most 16 points, preserving a chance to display intermediate ink.
-        let stop = if pending.replay { path.len() } else { path.len().min(pending.sent + 16) };
-        let finish = pending.released && stop == path.len();
-        let samples = if pending.replay {
-            path.clone()
+        // Never send a suffix until its predecessor was acknowledged.
+        // The whole immutable tail travels by reference once the user
+        // lifts. Live contacts copy only a short slice so the UI retains
+        // unique ownership of the mutable log and never copies its prefix.
+        let finish = pending.released;
+        let (samples, start, stop) = if finish {
+            (path.clone(), pending.sent, path.len())
         } else {
-            Arc::new(path[pending.sent..stop].to_vec())
+            let stop = path.len().min(pending.sent + 16);
+            (Arc::new(path[pending.sent..stop].to_vec()), 0, stop)
         };
         let initial = (pending.sent == 0).then(|| {
             let base = self.cursor - usize::from(pending.replay);
@@ -197,7 +201,7 @@ impl Sheet {
         });
         let packet = Packet {
             ticket: Arc::downgrade(&pending.ticket),
-            initial, samples, finish, replay: pending.replay, wake: self.wake.clone(),
+            initial, samples, start, finish, replay: pending.replay, wake: self.wake.clone(),
         };
         match lane.tx.try_send(Command::Draw(Box::new(packet))) {
             Ok(()) => {

@@ -33,7 +33,7 @@ impl Harness {
             sheet.pump();
             if !sheet.needs_poll() { break; }
             let packet = self.next();
-            assert!(packet.replay || packet.samples.len() <= 16);
+            assert!(packet.finish || packet.samples.len() <= 16);
             let reply = self.target.apply(packet);
             self.post(sheet, reply);
         }
@@ -108,7 +108,18 @@ fn a_stalled_worker_keeps_every_contact_and_only_one_packet_in_flight() {
     assert!(worker.inbox.try_recv().is_err());
     let reply = worker.target.apply(first);
     worker.post(&mut sheet, reply);
-    worker.drain(&mut sheet);
+    for (i, raw) in paths.iter().enumerate() {
+        let tail = worker.next();
+        assert!(tail.finish && !tail.replay);
+        assert_eq!(tail.start, usize::from(i == 0));
+        assert_eq!(tail.initial.is_some(), i > 0);
+        assert!(Arc::ptr_eq(&tail.samples, &sheet.queue[0].trace.samples));
+        assert_eq!(tail.samples.as_slice(), raw.as_slice());
+        let reply = worker.target.apply(tail);
+        worker.post(&mut sheet, reply);
+        assert_eq!(sheet.cursor, i + 1);
+    }
+    assert!(!sheet.needs_poll());
     assert_eq!(sheet.cursor, 3);
     assert!(sheet.queue.is_empty());
     for (i, path) in paths.iter().enumerate() {
@@ -199,10 +210,7 @@ fn channel_loss_retries_from_the_committed_base_and_cancel_only_drops_the_live_c
     identical(sheet.editor.doc(), expected.doc());
 }
 
-#[test]
-#[ignore = "synthetic foreground dispatch vs synchronous rendering, release only"]
-fn paired_tryout_dispatch() {
-    let trial = Trial::default();
+fn wide_image() -> Brush {
     let mut brush = Brush {
         size: 360., opacity: 0.79, spacing: 0.14,
         ..Brush::studio_default(Tool::Brush)
@@ -211,6 +219,15 @@ fn paired_tryout_dispatch() {
         let a = (i as u16).wrapping_mul(2119);
         [!a, a.rotate_left(1), a, a]
     }).collect());
+    assert!(brush.tip.is_some());
+    brush
+}
+
+#[test]
+#[ignore = "synthetic foreground dispatch vs synchronous rendering, release only"]
+fn paired_tryout_dispatch() {
+    let trial = Trial::default();
+    let brush = wide_image();
     let raw = path(0, 512);
     let mut times = [Vec::new(), Vec::new(), Vec::new()];
     for cycle in 0..13 {
@@ -237,4 +254,110 @@ fn paired_tryout_dispatch() {
     for series in &mut times { series.sort_unstable(); }
     println!("measurement tryout_dispatch samples={} repetitions=11 sync_render_p50_ns={} queued_input_p50_ns={} replay_request_p50_ns={} sync_render_p95_ns={} queued_input_p95_ns={} replay_request_p95_ns={}",
         raw.len(), times[0][5], times[1][5], times[2][5], times[0][10], times[1][10], times[2][10]);
+}
+
+fn observe(sheet: &Sheet, lifts: &[Instant], accepted: &mut Vec<u128>) {
+    assert!(!sheet.failed);
+    if sheet.cursor == accepted.len() { return; }
+    // pump() consumes at most one reply. This records the first instant
+    // that history exposes this contact, even during the next pen-down.
+    assert_eq!(sheet.cursor, accepted.len() + 1);
+    accepted.push(lifts[accepted.len()].elapsed().as_nanos());
+}
+
+fn burst(
+    trial: Trial, brush: &Brush, paths: &[Vec<InkPoint>], expected: &[Document],
+    worker: &mut Option<Worker>,
+) -> Vec<u128> {
+    let mut sheet = Sheet::new(Tool::Brush, trial);
+    sheet.lane = worker.take();
+    let mut lifts = Vec::with_capacity(paths.len());
+    let mut accepted = Vec::with_capacity(paths.len());
+    for raw in paths {
+        assert!(sheet.begin(trial, brush.clone(), Tool::Brush, 0.73));
+        let (&up, moves) = raw.split_last().unwrap();
+        for &p in moves {
+            sheet.push(p, false);
+            observe(&sheet, &lifts, &mut accepted);
+        }
+        lifts.push(Instant::now());
+        sheet.push(up, true);
+        observe(&sheet, &lifts, &mut accepted);
+    }
+    // The benchmark emulates immediate wake handling. Include all
+    // queueing, worker draws and history updates but no display refresh.
+    while sheet.needs_poll() {
+        sheet.pump();
+        observe(&sheet, &lifts, &mut accepted);
+        if let Some(w) = &sheet.lane && w.in_flight {
+            let reply = w.rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            sheet.accept(reply);
+            observe(&sheet, &lifts, &mut accepted);
+        }
+    }
+    assert_eq!(accepted.len(), paths.len());
+    assert_eq!(sheet.history.len(), paths.len() + 1);
+    for (i, log) in sheet.history.iter().skip(1).enumerate() {
+        let t = log.trace.as_ref().unwrap();
+        assert_eq!(t.seed, trial.seed + i as u64 + 1);
+        assert_eq!(t.samples.as_slice(), paths[i].as_slice());
+        identical(&log.document, &expected[i]);
+    }
+    *worker = sheet.lane.take();
+    accepted
+}
+
+fn reference_burst(trial: Trial, brush: &Brush, paths: &[Vec<InkPoint>]) -> Vec<Document> {
+    let mut serial_sheet = make_base(W, H, Tool::Brush, trial.bg, trial.rgb);
+    paths.iter().enumerate().map(|(i, raw)| {
+        serial(&mut serial_sheet, trial, brush, trial.seed + i as u64 + 1, raw);
+        serial_sheet.doc().clone()
+    }).collect()
+}
+
+fn burst_paths(count: u64) -> Vec<Vec<InkPoint>> {
+    (0..8).map(|i| {
+        let mut raw = path(i, count);
+        for p in &mut raw {
+            if i >= 4 { p.y -= 93.625; }
+            if i % 2 != 0 { p.x = W as f32 - p.x; }
+        }
+        raw
+    }).collect()
+}
+
+#[test]
+fn eight_contacts_retain_each_actual_release_and_exact_history_snapshot() {
+    let paths = burst_paths(96);
+    let trial = Trial::default();
+    let brush = Brush {
+        size: 23., opacity: 0.79, pressure_smoothing: 0.54, stabilization: 0.71,
+        size_jitter: 0.17, spacing: 0.27,
+        ..Brush::studio_default(Tool::Brush)
+    };
+    let expected = reference_burst(trial, &brush, &paths);
+    let mut worker = Some(Worker::start().unwrap());
+    assert_eq!(burst(trial, &brush, &paths, &expected, &mut worker).len(), 8);
+}
+
+#[test]
+#[ignore = "synthetic lift to scratch history with real worker, release only"]
+fn paired_tryout_dispatch_delivery() {
+    let paths = burst_paths(512);
+    let brush = wide_image();
+    let trial = Trial::default();
+    let expected = reference_burst(trial, &brush, &paths);
+    let mut worker = Some(Worker::start().unwrap());
+    let mut per_contact = vec![Vec::new(); paths.len()];
+    for cycle in 0..13 {
+        let times = burst(trial, &brush, &paths, &expected, &mut worker);
+        if cycle >= 2 {
+            for (series, ns) in per_contact.iter_mut().zip(times) { series.push(ns); }
+        }
+    }
+    for (i, series) in per_contact.iter_mut().enumerate() {
+        series.sort_unstable();
+        println!("measurement tryout_delivery contact={} burst=8 samples={} repetitions={} up_to_accept_p50_ns={} up_to_accept_p95_ns={}",
+            i + 1, paths[i].len(), series.len(), series[5], series[10]);
+    }
 }
