@@ -1,0 +1,62 @@
+use super::*;
+use mousedraw_canvas::Depth;
+use mousedraw_workset::Load;
+
+#[test]
+fn thermal_suspension_quiets_idle_tabs_but_keeps_force_pressure_and_cooldown() {
+    for trigger in ["force", "pressure", "cooldown"] {
+        let root = tempfile::tempdir().unwrap();
+        let mut desk = Desk::new(root.path().to_owned(), true, None);
+        let pool = Scheduler::new(1, 8, 128 << 20).unwrap();
+        desk.resources.pool = Ok(pool.clone());
+        desk.projects.recovering_scanned = true;
+        let project = Project::blank(&desk.projects.root, &desk.projects.store);
+        let mut doc = Document::new(80, 32, Depth::Sixteen).unwrap();
+        doc.active_mut().pixels.row_mut(0, 0, 80)[3] = [15227, 0, 0, 65535];
+        desk.projects.tabs.push(Tab::background(project, Editor::new(doc), 0.));
+        desk.now = desk.projects.dormant_after as f64 + 3.;
+        // Hold the worker lane without making the editor itself busy.
+        pool.set_drawing(true);
+        desk.tick_hibernation(&pool);
+        assert_eq!(pool.stats().queued_by_priority[Priority::Idle as usize], 1);
+
+        desk.thermal = Some(5);
+        pool.adapt(Load { thermal: 5, ..Default::default() });
+        for _ in 0..4 {
+            desk.tick_hibernation(&pool);
+            assert_eq!(pool.stats().queued, 0);
+            let tab = &desk.projects.tabs[0];
+            assert!(tab.resident() && !tab.busy());
+        }
+        let ctx = egui::Context::default();
+        let mut delay = Duration::ZERO;
+        for _ in 0..5 {
+            let out = ctx.run(egui::RawInput::default(), |ctx| desk.project_wake(ctx));
+            delay = out.viewport_output.get(&egui::ViewportId::ROOT).unwrap().repaint_delay;
+        }
+        assert!(delay > Duration::from_secs(300), "timer remained active: {delay:?}");
+
+        match trigger {
+            "force" => desk.projects.tabs[0].force = true,
+            "pressure" => desk.memory = Some((28, 512, true)),
+            _ => {
+                desk.thermal = Some(0);
+                pool.adapt(Load::default());
+            }
+        }
+        desk.tick_hibernation(&pool);
+        let lane = if trigger == "cooldown" { Priority::Idle } else { Priority::Background };
+        assert_eq!(pool.stats().queued_by_priority[lane as usize], 1);
+        pool.set_drawing(false);
+        pool.submit(lane, 1, |_| Ok(())).unwrap().join().unwrap();
+        desk.tick_hibernation(&pool);
+        let tab = &mut desk.projects.tabs[0];
+        assert!(!tab.resident() && !tab.busy());
+        assert!(!tab.hydrate(&pool, 128 << 20).unwrap());
+        pool.submit(Priority::Interactive, 1, |_| Ok(())).unwrap().join().unwrap();
+        assert!(tab.hydrate(&pool, 128 << 20).unwrap());
+        let editor = tab.body.editor_mut().unwrap();
+        assert_eq!(editor.doc().current_plane().pixel(3, 0)[0], 15227);
+        assert!(!editor.unsaved());
+    }
+}

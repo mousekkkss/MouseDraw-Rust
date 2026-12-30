@@ -4,6 +4,8 @@ use super::*;
 use mousedraw_canvas::{HistoryId, Suspended};
 use mousedraw_workset::{FrozenDocument, Spool};
 use std::mem;
+#[cfg(test)]
+mod thermal;
 
 pub(super) enum Body {
     Live(Box<Editor>),
@@ -22,6 +24,7 @@ struct Freeze {
     id: Option<HistoryId>,
     root: PathBuf,
     task: Ticket<(Spool, FrozenDocument)>,
+    idle: bool,
 }
 pub struct Tab {
     pub file: Project,
@@ -141,7 +144,7 @@ impl Tab {
                 Ok((spool, snap))
             },
         )?;
-        self.pending = Some(Freeze { id, root, task });
+        self.pending = Some(Freeze { id, root, task, idle: !urgent });
         Ok(())
     }
     fn accept(&mut self) -> Result<Option<(PathBuf, Spool)>, String> {
@@ -282,6 +285,7 @@ impl Desk {
     }
     pub(super) fn tick_hibernation(&mut self, pool: &Scheduler) {
         let low = self.low_memory();
+        let idle_paused = self.thermal.unwrap_or(0) >= 5;
         let busy = self.paint.busy()
             || self.input.contact.is_some()
             || self.editor.drawing()
@@ -336,6 +340,16 @@ impl Desk {
                     }
                     _ => {}
                 }
+                // At critical temperatures the scheduler suspends Idle
+                // indefinitely. Do not hold a stale document snapshot there
+                // or let it block an explicit / low-memory request. Only the
+                // verified result in accept() can replace the live editor.
+                if (idle_paused || low || tab.force)
+                    && tab.pending.as_ref().is_some_and(|job| job.idle)
+                {
+                    tab.pending = None;
+                    continue;
+                }
                 return;
             }
         }
@@ -359,7 +373,8 @@ impl Desk {
                 && self.now >= t.retry
                 && (t.force
                     || low
-                    || p.dormant_after > 0 && self.now - t.parked_at >= p.dormant_after as f64)
+                    || !idle_paused && p.dormant_after > 0
+                        && self.now - t.parked_at >= p.dormant_after as f64)
         }) else {
             return;
         };

@@ -35,6 +35,10 @@ impl Session{
             "max_pending_observations_per_contact":WAITERS,
             "max_pending_progress_per_contact":WAITERS,
             "point_progress":"receipt_to_first_covering_batch_completed_and_adopted",
+            "point_dispatch":"receipt_to_first_covering_packet_send_attempt_that_succeeded",
+            "point_start":"receipt_to_first_covering_worker_start",
+            "batch_timing":"queue_send_to_start_compute_to_result_delivery_to_owner_before_adoption",
+            "batch_seal_compute":"includes_pending_points_in_the_final_packet",
             "point_batch_classification":"counts_of_down_move_inputs_by_first_batch_change",
             "individual_point_ink_verified":false,
             "aggregate":&self.stats,
@@ -131,8 +135,8 @@ impl Monitor{
                         q.moves,q.lifts,q.cancelled,q.changes,q.unchanged));
                     ui.label(format!("预览覆盖 {} 个输入，图块覆盖 {} 个输入，含预测印记 {} 个",
                         q.drawn_by_preview,q.drawn_by_raster,q.prediction_dabs));
-                    ui.label(format!("计算 {} 个轨迹点，{} 批，合并输入 {} 个，未关联帧 {} 个",
-                        q.worker_points,q.worker_batches,q.raw_merged,q.raw_no_frame));
+                    ui.label(format!("计算 {} 个轨迹点，{} 批，每批最多 {} 点，合并输入 {} 个，未关联帧 {} 个",
+                        q.worker_points,q.worker_batches,q.batch_points_max,q.raw_merged,q.raw_no_frame));
                     ui.label(format!("首个覆盖批次有变化 {} 点，无变化 {} 点。单笔最多等待 {} 点，未计入进度 {} 点",
                         q.point_dirty_batch,q.point_clean_batch,q.point_progress_peak,q.point_progress_dropped));
                     ui.small("逐点从工作台收到落笔或移动事件计时，到首次覆盖该点的整批任务算完、由主线程采纳。批次有变化不代表每个点都落墨。同步回退时只在收笔时确认。");
@@ -142,11 +146,15 @@ impl Monitor{
                     rows(ui,SOURCES[i],&[
                         ("落笔收点到反馈",&q.down),("移动收点到反馈",&q.motion),
                         ("设备落笔到反馈",&q.device_down),("设备移动到反馈",&q.device_motion),
+                        ("逐点收点到发出",&q.point_dispatch),("逐点收点到开始计算",&q.point_start),
                         ("逐点收点到批次算完",&q.point_worker),("逐点收点到主线程采纳",&q.point_adoption),
-                        ("收笔到算完",&q.lift_worker),("算完到主线程采纳",&q.worker_adoption),
+                        ("每批等待后台接收",&q.batch_queue),("每批计算",&q.batch_compute),
+                        ("每批算完到主线程接收",&q.batch_delivery),("收笔批次计算",&q.batch_seal_compute),
+                        ("收笔到算完",&q.lift_worker),("收笔算完到主线程采纳",&q.worker_adoption),
                         ("收笔到采纳",&q.lift_adoption),("收笔到正式帧",&q.lift_projection),
                         ("设备抬笔到正式帧",&q.device_lift_projection),
                     ]);
+                    ui.small("逐点统计从应用收到输入开始。收笔批次可能同时包含移动点。各阶段独立计算分位数，无法直接相减得到另一个阶段的分位数。");
                 });
             }
             ui.collapsing("帧、图层与保存",|ui:&mut Ui|{
