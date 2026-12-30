@@ -28,21 +28,39 @@ struct Dependencies {
 impl Dependencies {
     fn new(raw: &Tiles, low: Coord, high: Coord) -> Self {
         let mut cells = Vec::new();
-        for (key,tile) in raw.window(low,high) {
+        for (key, tile) in raw.window(low, high) {
             if cells.len() == 16 {
-                return Self { root: raw.token(), low, high, cells: None };
+                return Self {
+                    root: raw.token(),
+                    low,
+                    high,
+                    cells: None,
+                };
             }
             cells.push((key, Arc::downgrade(tile)));
         }
-        Self { root: raw.token(), low, high, cells: Some(cells.into_boxed_slice()) }
+        Self {
+            root: raw.token(),
+            low,
+            high,
+            cells: Some(cells.into_boxed_slice()),
+        }
     }
     fn matches(&self, raw: &Tiles) -> bool {
-        if self.root.matches(raw) { return true; }
-        let Some(cells) = &self.cells else { return false };
+        if self.root.matches(raw) {
+            return true;
+        }
+        let Some(cells) = &self.cells else {
+            return false;
+        };
         let mut nearby = raw.window(self.low, self.high);
         for (key, page) in cells {
-            let Some((coord, current)) = nearby.next() else { return false };
-            if *key != coord || page.as_ptr() != Arc::as_ptr(current) { return false; }
+            let Some((coord, current)) = nearby.next() else {
+                return false;
+            };
+            if *key != coord || page.as_ptr() != Arc::as_ptr(current) {
+                return false;
+            }
         }
         nearby.next().is_none()
     }
@@ -51,11 +69,20 @@ impl Dependencies {
 impl Source {
     pub fn capture(layer: &Layer, size: Coord) -> Option<Arc<Self>> {
         let raw = layer.mask.as_ref()?;
-        if !layer.mask_enabled || layer.mask_density == 0 || size.contains(&0) { return None; }
+        if !layer.mask_enabled || layer.mask_density == 0 || size.contains(&0) {
+            return None;
+        }
         let radius = layer.mask_feather();
-        if radius == 0. { return None; }
+        if radius == 0. {
+            return None;
+        }
         Some(Arc::new(Self {
-            raw: raw.clone(), spec: Spec { radius, base: layer.mask_default, size },
+            raw: raw.clone(),
+            spec: Spec {
+                radius,
+                base: layer.mask_default,
+                size,
+            },
             reach: layer.mask_halo().div_ceil(EDGE),
         }))
     }
@@ -67,9 +94,14 @@ impl Source {
     pub fn stamp(&self, key: Coord) -> Box<Stamp> {
         let low = key.map(|n| n.saturating_sub(self.reach));
         let high = std::array::from_fn(|i| {
-            key[i].saturating_add(self.reach).min((self.spec.size[i]-1)/EDGE)
+            key[i]
+                .saturating_add(self.reach)
+                .min((self.spec.size[i] - 1) / EDGE)
         });
-        Box::new(Stamp { spec: self.spec, dependencies: Dependencies::new(&self.raw,low,high) })
+        Box::new(Stamp {
+            spec: self.spec,
+            dependencies: Dependencies::new(&self.raw, low, high),
+        })
     }
 }
 
@@ -85,7 +117,9 @@ impl Stamp {
 pub(super) struct Block(Arc<Dependencies>);
 impl Block {
     pub(super) fn new(raw: &Tiles, low: Coord, high: Coord) -> Self {
-        Self(Arc::new(Dependencies::new(raw,low,high)))
+        Self(Arc::new(Dependencies::new(raw, low, high)))
     }
-    pub(super) fn matches(&self, raw: &Tiles) -> bool { self.0.matches(raw) }
+    pub(super) fn matches(&self, raw: &Tiles) -> bool {
+        self.0.matches(raw)
+    }
 }
