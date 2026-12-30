@@ -55,6 +55,23 @@ fn ribbon_replays_from_local_frames_and_rejects_an_ambiguous_sequence() {
     assert_replays(b);
 }
 
+#[test]
+fn stroke_paper_coordinates_survive_local_recipe_replay() {
+    let mut b = pictured();
+    b.paper=Some(Default::default());
+    b.controls.paper_motion=Some(mousedraw_ink::PaperMotion{
+        mapping:mousedraw_ink::PaperMapping::Warp,relative:true,phase:0.33,
+        scale:0.05,offset:0.7,angle:0.14,
+    });
+    assert!(b.moving_paper());
+    for invalid in [json!([]),json!({"mapping":"unknown"}),json!({"scale":-0.4}),json!({"relative":1})] {
+        let (_,mut op)=recorded(&b);
+        op["native"]["brush"]["controls"]["paper_motion"]=invalid;
+        assert!(!Step::new("无效纸纹",op).available());
+    }
+    assert_replays(b);
+}
+
 fn assert_replays(b: Brush) {
     let (spec, op) = recorded(&b);
     let ids = &op["localImages"];

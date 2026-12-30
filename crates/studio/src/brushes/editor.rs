@@ -643,6 +643,29 @@ fn curve_graph(ui: &mut Ui, curve: &mut Curve, drag: &mut Option<usize>) {
     ui.small("点按增加节点，拖动或输入百分比调整。方向键微调，按住 Shift 放大步长。");
 }
 
+fn paper_controls(ui: &mut Ui, b: &mut Brush) {
+    use mousedraw_ink::{PaperMapping,PaperMotion};
+    let mut motion = b.controls.paper_motion.unwrap_or_default();
+    ui.label("铺设方式");
+    let fixed = b.controls.closed_fill || b.has_ribbon();
+    ui.add_enabled_ui(!fixed,|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut motion.mapping,PaperMapping::Fixed,"固定纸面");
+            ui.selectable_value(&mut motion.mapping,PaperMapping::Rotate,"随笔画转动");
+            ui.selectable_value(&mut motion.mapping,PaperMapping::Warp,"弯曲");
+        });
+        ui.checkbox(&mut motion.relative,"随笔尖缩放");
+        fraction(ui,"起点随机",&mut motion.phase);
+        fraction(ui,"纹理位置",&mut motion.offset);
+        fraction(ui,"纹理大小",&mut motion.scale);
+        fraction(ui,"纹理角度变化",&mut motion.angle);
+    });
+    if fixed {
+        ui.small("闭合涂色和连续图案使用固定纸面，恢复普通笔尖后沿用这些设置。");
+    }
+    b.controls.paper_motion = (motion != PaperMotion::default()).then_some(motion);
+}
+
 fn ribbon_switch(ui: &mut Ui, b: &mut Brush) -> bool {
     if !b.tip_at(0).is_some_and(|t| !t.is_generated()) {
         return false;
@@ -835,12 +858,13 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "纹理深度", &mut b.texture_strength);
             if b.texture.is_some() {
                 let mut sheet=b.paper.is_some();
-                if ui.checkbox(&mut sheet,"按固定纸纹限制单笔浓度").changed() {
+                if ui.checkbox(&mut sheet,"按纸纹限制单笔浓度").changed() {
                     b.paper=sheet.then(mousedraw_ink::Paper::default);
                 }
                 if let Some(material)=&mut b.paper {
                     fraction(ui,"纸纹深度",&mut material.depth);
                     slider(ui,"纸纹横向拉伸",&mut material.stretch,0.1,24.,"%",true);
+                    paper_controls(ui,b);
                 }
             }
             fraction(ui, "颗粒", &mut b.grain);
@@ -2082,6 +2106,29 @@ impl Desk {
 
 #[cfg(test)]
 impl Desk {
+    pub(crate) fn ink_material_example(&mut self, tab:usize) {
+        use mousedraw_ink::{Paper,PaperMapping,PaperMotion,Ribbon,Texture};
+        let b = &mut self.brushes[slot(self.tool)];
+        b.size=68.;
+        b.opacity=0.79;
+        b.flow=0.65;
+        let small = Texture::new(16,16,(0..256).map(|i|((i*1301+4093)%65536)as u16).collect()).unwrap();
+        if tab==2 {
+            b.controls.closed_fill=true;
+        } else if tab==10 {
+            b.texture=Some(small);
+            b.texture_strength=0.72;
+            b.paper=Some(Paper::default());
+            b.controls.paper_motion=Some(PaperMotion{mapping:PaperMapping::Warp,relative:true,
+                phase:0.13,offset:0.27,angle:0.06,scale:0.11});
+        } else {
+            b.tip=Some(small);
+            b.controls.ribbon=Some(Ribbon{scale:1.27,flip_x:true,..Default::default()});
+        }
+        self.catalogue.studio=true;
+        self.catalogue.tab=tab;
+    }
+
     pub(crate) fn bundle_example(&mut self, profile: bool) {
         let b = &mut self.brushes[slot(self.tool)];
         b.tip = None;

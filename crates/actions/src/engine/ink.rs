@@ -29,6 +29,13 @@ pub(super) fn supports(v: &Value) -> bool {
     let inputs = &b["controls"];
     let profiles = &b["dynamics"];
     if !inputs["closed_fill"].is_null() && !inputs["closed_fill"].is_boolean() { return false; }
+    let motion = &inputs["paper_motion"];
+    if !motion.is_null() && (!motion.is_object()
+        || ["phase","offset","angle","scale"].iter().any(|k|
+            !motion[*k].is_null() && !motion[*k].as_f64().is_some_and(|v|(0. ..=1.).contains(&v)))
+        || !motion["relative"].is_null() && !motion["relative"].is_boolean()
+        || !motion["mapping"].is_null() && !matches!(motion["mapping"].as_str(),Some("Fixed"|"Rotate"|"Warp")))
+    { return false; }
     let ribbon = &inputs["ribbon"];
     if !ribbon.is_null() {
         let aspect = &ribbon["aspect"];
