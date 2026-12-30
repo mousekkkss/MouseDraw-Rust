@@ -7,6 +7,53 @@ fn near(value: f32, expected: f32) {
 }
 
 #[test]
+fn dense_legacy_marker_preserves_classic_spacing_and_native_work_limit() {
+    let preset = Brush {
+        size: 512.,
+        spacing: 1. / 128.,
+        flow: 0.5,
+        hardness: 1.,
+        pressure_size: false,
+        sampling: Sampling::Legacy,
+        contact: Contact::Legacy,
+        ..Brush::default()
+    };
+    // In 8-bit legacy mode the authored step is 4 px. Low flow in 16-bit
+    // selects the advanced path, whose floor here is 512² × 0.000024.
+    for (high, expected, pitch, count, alpha) in [
+        (false, Sampling::Classic, 4., 7, 65024),
+        (true, Sampling::Native, 6.291456, 4, 61440),
+    ] {
+        let brush = preset.clone().for_precision(high);
+        assert_eq!(brush.sampling, expected);
+        for split in [false, true] {
+            let mut grid = Grid::blank(if split {3} else {W});
+            let mut pen = Stroke::new(brush.clone(), Tool::Brush, INK, 17);
+            let mut live = PreviewSampler::new(brush.clone(), Tool::Brush, INK, 17, grid.size());
+            let (mut dabs,mut shown) = (Vec::new(), Vec::new());
+            let xs: &[f32] = if split { &[8.5, 12., 13., 20., 22., 28.] } else { &[8.5] };
+            for &x in xs {
+                let p = InkPoint::new(x, 20.5, 1., (1000. * x) as u64);
+                pen.push_into(p, &mut grid, &mut dabs);
+                live.push_into(p, &mut shown);
+            }
+            let up = InkPoint::new(32.5, 20.5, 1., 32500);
+            pen.finish_at_into(up, &mut grid, &mut dabs);
+            live.finish_at_into(up, &mut shown);
+            assert_eq!(dabs, shown);
+            assert_eq!(dabs.len(), count);
+            for (i,d) in dabs.iter().enumerate() {
+                near(d.x, 8.5 + pitch * i as f32);
+                near(d.radius, 256.);
+            }
+            // Working surface is RGBA16 at either target depth. The 8-bit
+            // conversion happens later in the document's commit operation.
+            assert_eq!(grid.at(20,20), [INK[0], INK[1], INK[2], alpha]);
+        }
+    }
+}
+
+#[test]
 fn ordinary_presets_resolve_per_document_without_rewriting_the_original() {
     for (tool, high) in [
         (Tool::Brush, Sampling::Classic),

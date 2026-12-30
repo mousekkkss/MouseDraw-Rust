@@ -657,6 +657,13 @@ impl Frame {
         let pacing = self
             .input
             .factor(&brush.controls.spacing, || random.shape.next()) as f64;
+        // Classic spacing is defined solely by the authored size and gap.
+        // The additional surface-work limit belongs to the advanced walker.
+        // Applying it to the classic walker silently thins broad low-flow
+        // strokes and shifts every subsequent random impression.
+        if brush.classic() {
+            return (diameter * brush.spacing as f64 * pacing).max(0.42);
+        }
         let copies = f64::from(brush.symmetry.count());
         let floor = (diameter * (self.count as f64 * copies).sqrt() * 0.000024).min(0.065);
         (diameter * (brush.spacing as f64 * pacing).max(floor)).max(0.42)
