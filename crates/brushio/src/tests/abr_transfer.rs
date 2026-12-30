@@ -273,3 +273,54 @@ fn mixer_wetness_and_smudge_strength_do_not_duplicate_opacity_or_reduce_charge()
     assert_eq!(unsupported.brush.controls.opacity[0].source,InputSource::Off);
     assert_eq!(unsupported.brush.controls.opacity[0].jitter,0.1);
 }
+
+#[test]
+fn smudge_defaults_follow_tool_switches_without_replacing_authored_zeroes() {
+    for kind in ["PbTl","MixB","SmTl"] {
+        let mut preset = load(&[("toolOptions",object(kind,&[
+            ("flow",percent(0.)), ("Opct",int(80)), ("Prs ",percent(0.)),
+            ("mix",int(0)), ("dryness",percent(0.)), ("wetness",percent(0.)),
+        ]))],Vec::new());
+        preset.brush.drag = 0.;
+        let back: Preset = serde_json::from_slice(&serde_json::to_vec(&preset).unwrap()).unwrap();
+        let paint = back.for_tool(Tool::Brush);
+        let smear = back.for_tool(Tool::Smudge);
+        assert_eq!((paint.drag,paint.flow,paint.color_pickup,paint.dryout,paint.dilution),
+            (0.,0.,0.,0.,0.));
+        assert_eq!((smear.drag,smear.smudge_strength,smear.smudge_flow()),(0.5,0.55,1.));
+        if kind == "SmTl" {
+            assert_eq!(smear.opacity,0.);
+            assert_eq!(smear.smudge_gain(),0.);
+        } else {
+            assert_eq!(smear.opacity,0.8);
+            assert!((smear.smudge_gain() - 0.3652).abs() < 1e-7);
+        }
+    }
+    let ellipse = [long(0),word(10),word(36),word(50),word(90),word(85)].concat();
+    let old = [word(1),word(1),word(1),block(&ellipse,false)].concat();
+    let old = import("ellipse.abr",&old).unwrap().remove(0);
+    assert_eq!((old.brush.smudge_strength,old.smudge_drag),(0.55,Some(0.5)));
+}
+
+#[test]
+fn mixer_fixed_paper_uses_material_depth_while_a_tip_keeps_its_own_texture() {
+    for per_tip in [false,true] {
+        let b = load(&[
+            ("toolOptions",object("MixB",&[("mix",int(0)), ("wetness",percent(0.))])),
+            ("useTexture",on()), ("Txtr",object("pattern",&[("Idnt",tagged("TEXT",unicode("x")))])),
+            ("textureDepth",percent(80.)), ("textureBlendMode",mode("Ovrl")),
+            ("TxtC",tagged("bool",vec![u8::from(per_tip)])),
+        ],pattern()).brush;
+        let recipe = b.controls.paper_recipe.as_ref().unwrap();
+        assert_eq!((recipe.after_stroke,recipe.per_tip),(false,per_tip));
+        assert_eq!((b.paper_enabled(),b.tip_grain()),(!per_tip,per_tip));
+        assert_eq!(b.texture.as_ref().unwrap().coverage(), &[123,54321]);
+        for sixteen in [false,true] {
+            let mut field = Field([[[0;4];48];9]);
+            let mut stroke = Stroke::new(b.clone().for_precision(sixteen),Tool::Brush,[65535;4],17);
+            let d = stroke.push(InkPoint::new(24.5,4.5,0.5,0),&mut field)[0];
+            let expected = if per_tip { 0.8 } else { 0.8 * (0.08 + 0.56 * 0.5) };
+            assert!((d.texture - expected).abs()<1e-6);
+        }
+    }
+}

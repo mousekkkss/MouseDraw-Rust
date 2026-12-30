@@ -22,6 +22,15 @@ fn flag(v: &Value, key: &str) -> bool {
     v[key].as_bool().unwrap_or(false)
 }
 
+fn imported(mut preset: Preset) -> Preset {
+    // An ABR smudge strength, including a deliberate zero, has already
+    // entered opacity. These are the independent tool defaults used when
+    // any imported preset is picked up by MouseDraw's smudge tool.
+    preset.brush.smudge_strength = super::settings::SMUDGE_POWER as f32;
+    preset.smudge_drag = Some(0.5);
+    preset
+}
+
 fn legacy_record(
     mut data: Reader<'_>,
     version: u16,
@@ -69,7 +78,7 @@ fn legacy_record(
     if spacing == 0 {
         preset.warn("自动间距已转为密集盖印");
     }
-    Ok(preset)
+    Ok(imported(preset))
 }
 
 #[derive(Default)]
@@ -215,7 +224,7 @@ impl Resources<'_> {
         }
         dynamics::apply(raw, &mut b, &mut preset);
         preset.brush = b;
-        Ok(preset)
+        Ok(imported(preset))
     }
 }
 
@@ -359,7 +368,7 @@ pub(crate) fn read(bytes: &[u8], budget: &mut Budget, batch: &mut Batch) -> Pars
                 },
             );
             p.warn("缺少可读的 ABR 预设，仅提取内嵌笔尖");
-            batch.add(Ok(p))?;
+            batch.add(Ok(imported(p)))?;
         }
     }
     Ok(())

@@ -2,7 +2,7 @@
 //! fractions, while tool settings use the 0..100 scale even with #Prc.
 use super::{Brush, Preset, Value, flag, num, text};
 use mousedraw_ink::{
-    Contact, Driver, DualMode, InputSource, PaperBlend, PaperKind, PaperRecipe, Sampling, WetEdges,
+    Contact, Driver, DualMode, InputSource, Paper, PaperBlend, PaperKind, PaperRecipe, Sampling, WetEdges,
 };
 use std::f32::consts::PI;
 
@@ -131,6 +131,10 @@ impl Inputs<'_> {
             let depth = self.drive(&raw["textureDepthDynamics"],
                 Some(num(raw, "minimumDepth", 0.)), false);
             let per_tip = flag(raw, "TxtC") || !depth.is_empty();
+            let material = !per_tip && text(&raw["toolOptions"], "$class") == "MixB";
+            if material {
+                b.paper = Some(Paper::default());
+            }
             let mode = match text(raw, "textureBlendMode") {
                 "linearBurn" => PaperBlend::Height,
                 "blendSubtraction" | "Sbtr" => PaperBlend::Subtract,
@@ -144,7 +148,7 @@ impl Inputs<'_> {
                 }
             };
             b.controls.paper_recipe = Some(PaperRecipe {
-                mode, noise, depth, per_tip, after_stroke: !per_tip,
+                mode, noise, depth, per_tip, after_stroke: !per_tip && !material,
                 flip_x: per_tip && flag(&raw["Brsh"], "flipX"),
                 flip_y: per_tip && flag(&raw["Brsh"], "flipY"),
                 invert: flag(raw, "InvT"),
@@ -156,6 +160,8 @@ impl Inputs<'_> {
             b.texture_strength = 1.;
             b.controls.paper_recipe = Some(PaperRecipe {
                 source: Some(PaperKind::TipNoise), noise, per_tip: true,
+                flip_x: flag(&raw["Brsh"], "flipX"),
+                flip_y: flag(&raw["Brsh"], "flipY"),
                 ..Default::default()
             });
         }
@@ -197,7 +203,6 @@ fn tool_settings(settings: &Value, b: &mut Brush, notes: &mut Preset) {
         }
         "SmTl" => {
             b.opacity = num(settings, "Prs ", num(settings, "Opct", 100.)) / 100.;
-            b.smudge_strength = 0.55;
             b.sample_lower = flag(settings, "SmdS");
             notes.warn("涂抹工具强度已作为笔刷不透明度");
             if flag(settings, "SmdF") {
