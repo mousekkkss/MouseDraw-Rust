@@ -22,16 +22,25 @@ impl Desk {
             .id_salt(("option-strip", key))
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
-                self.desktop_options(ui);
+                let number = self.desktop_options(ui);
                 // A numeric input or nested pop-up gets first use of the wheel.
                 // Keep horizontal trackpad movement on its native axis.
                 if hover && !ui.memory(|m| m.any_popup_open()) {
-                    ui.input_mut(|i| {
-                        let delta = &mut i.smooth_scroll_delta;
-                        if delta.y.abs() > delta.x.abs() {
-                            *delta = vec2(delta.y, 0.);
+                    let (motion, cursor, time) = ui.input(|i|
+                        (i.smooth_scroll_delta, i.pointer.hover_pos(), i.time));
+                    if motion.y.abs() > motion.x.abs() && let Some(cursor) = cursor {
+                        let anchor = ui.make_persistent_id(("wheel", key));
+                        // A moving readout can slide underneath a stationary
+                        // pointer. Keep the gesture with its original target.
+                        let carrying = ui.data(|d| d.get_temp::<(egui::Pos2, f64)>(anchor))
+                            .is_some_and(|(p, t)| cursor.distance(p) < 3. && time - t <= 0.65);
+                        if !number || carrying {
+                            ui.input_mut(|i| i.smooth_scroll_delta = vec2(motion.y, 0.));
+                            ui.data_mut(|d| d.insert_temp(anchor, (cursor, time)));
+                        } else {
+                            ui.input_mut(|i| i.smooth_scroll_delta.y = 0.);
                         }
-                    });
+                    }
                 }
             });
     }
@@ -78,7 +87,8 @@ impl Desk {
             self.brush_open = !self.brush_open;
         }
     }
-    fn desktop_options(&mut self, ui: &mut Ui) {
+    fn desktop_options(&mut self, ui: &mut Ui) -> bool {
+        let mut number = false;
         let c = color(ui);
         let width = ui.ctx().screen_rect().width();
         let wrap = ui.max_rect().height() >= 72.;
@@ -171,9 +181,7 @@ impl Desk {
                 control(ui, r, title, value, limits, unit, false);
                 let field = cell(r.right() - if unit == "px" { 59. } else { 55. },
                                  r.center().y - 13., 40., 26.);
-                if ui.rect_contains_pointer(field) {
-                    ui.input_mut(|i| i.smooth_scroll_delta.y = 0.);
-                }
+                number |= ui.rect_contains_pointer(field);
             }
             if icon(
                 ui,
@@ -234,5 +242,6 @@ impl Desk {
                     }
         };
         if wrap{ui.horizontal_wrapped(options);}else{ui.horizontal_centered(options);}
+        number
     }
 }

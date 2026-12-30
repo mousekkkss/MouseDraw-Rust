@@ -245,6 +245,8 @@ fn options_wheel_reaches_the_last_action_without_zoom_and_each_tool_keeps_its_pl
         if initial.right() > width as f32 {
             for _ in 0..3 { scroll(&mut d, -535.); }
         }
+        let after = d.context.read_response(key).unwrap();
+        assert!(after.interact_rect.is_positive(), "width={width} initial={initial:?} after={:?}", after.rect);
         let reached = response(&d, key);
         assert!(reached.width() > 78., "{width} {reached:?}");
         assert_eq!(d.view.zoom, zoom);
