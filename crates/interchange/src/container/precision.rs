@@ -15,6 +15,30 @@ const WRONG:&str="TIFF 灰度与内嵌颜色配置不匹配。已保留通道值
 const MIB:usize=1<<20;
 type Transform=Arc<moxcms::Transform16BitExecutor>;
 
+/// A collection of small IFDs can point back to the same large strip or
+/// describe large padded tiles. Charge work for the entire import, not just
+/// for the current page or for the visible samples that survive clipping.
+pub(super) struct Scope{
+    len:u64,
+    packed:u64,
+    expanded:u64,
+    chunks:usize,
+}
+impl Scope{
+    pub(super) fn new(len:u64)->Self{
+        Self{len,packed:len.saturating_mul(4).min(8u64<<30),expanded:8u64<<30,chunks:1<<20}
+    }
+    fn debit(&mut self,packed:u64,expanded:u64,chunks:usize)->Result<()>{
+        let packed=self.packed.checked_sub(packed).ok_or(LIMIT)?;
+        let expanded=self.expanded.checked_sub(expanded).ok_or(LIMIT)?;
+        let chunks=self.chunks.checked_sub(chunks).ok_or(LIMIT)?;
+        self.packed=packed;
+        self.expanded=expanded;
+        self.chunks=chunks;
+        Ok(())
+    }
+}
+
 struct Plan{
     size:[u32;2],photo:u32,bits:usize,samples:usize,planes:usize,little:bool,orientation:u32,
     predictor:u32,compression:u32,alpha:Option<usize>,associated:bool,floating:bool,
@@ -37,7 +61,8 @@ fn charge(free:&mut usize,n:usize)->Result<()>{
 fn gray_transform(bytes:&[u8])->Option<Transform>{
     use moxcms::{ColorProfile,DataColorSpace,RenderingIntent,Layout,TransformOptions};
     if bytes.len()<132||&bytes[16..20]!=b"GRAY"||&bytes[36..40]!=b"acsp"
-        ||!matches!(bytes[8],2|4)||!matches!(&bytes[20..24],b"XYZ "|b"Lab "){return None;}
+        ||!matches!(bytes[8],2|4)||!matches!(&bytes[20..24],b"XYZ "|b"Lab ")
+        ||!matches!(&bytes[12..16],b"scnr"|b"mntr"|b"prtr"|b"spac"){return None;}
     let n=|i:usize|u32::from_be_bytes([bytes[i],bytes[i+1],bytes[i+2],bytes[i+3]])as usize;
     let size=n(0);
     let tags=n(128);
@@ -184,13 +209,13 @@ fn warning(notes:&mut Vec<String>,message:&str){
     if !notes.iter().any(|n|n==message){notes.push(message.into());}
 }
 pub(super) fn decode<R:std::io::BufRead+Seek>(
-    mut src:R,layer:&mut Layer,page:Page,len:u64,free:&mut usize,
+    mut src:R,layer:&mut Layer,page:Page,scope:&mut Scope,free:&mut usize,
     ctx:&Context,notes:&mut Vec<String>,
 )->Result<bitmap::Stats>{
     let tag=signature(&mut src)?;
     let dpi=bitmap::density(&mut src,tag);
     let original=*free;
-    let plan=directory::layout(&mut src,tag,len,free,ctx)?;
+    let plan=directory::layout(&mut src,tag,scope,free,ctx)?;
     let raw=if let Some((at,n))=page.inks.profile&&n*2<=*free{
         src.seek(SeekFrom::Start(at)).map_err(err)?;
         let mut raw=claim(n)?;

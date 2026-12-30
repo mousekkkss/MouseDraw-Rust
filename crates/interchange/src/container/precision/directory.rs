@@ -80,8 +80,9 @@ impl<'a,R:Read+Seek> Directory<'a,R>{
 }
 
 pub(super) fn layout(
-    source:&mut (impl Read+Seek),tag:[u8;8],len:u64,free:&mut usize,ctx:&Context
+    source:&mut (impl Read+Seek),tag:[u8;8],scope:&mut Scope,free:&mut usize,ctx:&Context
 )->Result<Plan>{
+    let len=scope.len;
     let mut d=Directory::open(source,tag,len,ctx)?;
     let size=[d.scalar(256,0)?,d.scalar(257,0)?];
     safe_size(size)?;
@@ -134,7 +135,7 @@ pub(super) fn layout(
     let pieces=(across as usize).checked_mul(down as usize).ok_or(LIMIT)?;
     let planes=if layout==2{samples}else{1};
     let count=pieces.checked_mul(planes).ok_or(LIMIT)?;
-    if count>1_048_576{return Err(LIMIT.into());}
+    if count>scope.chunks{return Err(LIMIT.into());}
     let padded=u64::from(tw)*u64::from(th)*pieces as u64;
     let area=u64::from(w)*u64::from(h);
     if padded>(area*4).max(1<<22){return Err(LIMIT.into());}
@@ -155,7 +156,7 @@ pub(super) fn layout(
         total=total.checked_add(expanded).ok_or(LIMIT)?;
         total_packed+=u64::from(bytes);
     }
-    if total>(8u64<<30)||total_packed>(len.saturating_mul(4)).min(8u64<<30){return Err(LIMIT.into());}
+    scope.debit(total_packed,total,count)?;
     Ok(Plan{size,photo,bits,samples,planes,little:d.little,orientation,predictor,
         compression,alpha,associated,floating,ignored,reverse:fill==2,palette,block,
         tiled,across,pieces,pitch,offsets,lengths})

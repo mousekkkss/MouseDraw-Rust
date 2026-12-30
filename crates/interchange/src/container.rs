@@ -268,6 +268,7 @@ pub(super) fn open(
     let mut source_profile=None;
     let mut stored=std::collections::BTreeMap::<[u8;32],String>::new();
     let mut different=false;
+    let mut scope=precision::Scope::new(size);
     for (i,&page) in list.iter().take(n).enumerate(){
         ctx.checkpoint()?;
         input.rewind().map_err(err)?;
@@ -277,7 +278,7 @@ pub(super) fn open(
         let info=if page.inks.active(){
             separated::decode(BufReader::new(view),&mut layer,page,&mut free,ctx)?
         }else if page.first.is_some()&&page.inks.raster(){
-            precision::decode(BufReader::new(view),&mut layer,page,size,&mut free,ctx,&mut warnings)?
+            precision::decode(BufReader::new(view),&mut layer,page,&mut scope,&mut free,ctx,&mut warnings)?
         }else{
             bitmap::decode(BufReader::new(view),&mut layer,[0,0],None,&mut free,ctx,page.skip_icc)?
         };
@@ -325,7 +326,7 @@ pub(super) fn open(
             format!("多页 TIFF 共 {} 页，合成图模式仅导入第一页",list.len())
         }else{format!("TIFF 已导入 {n} 页。仅第一页可见，可在图层面板切换页面。")});
         if different{warnings.push("页面大小不同，已按左上角对齐并采用最大宽度和高度。".into());}
-        if profiles{warnings.push("各页 ICC 配置不同，已保留通道原值。工作空间以第一页为准。".into());}
+        if profiles{warnings.push("各页 ICC 配置不同，工作空间以第一页为准。请核对其他页面的颜色。".into());}
     }
     if animation{warnings.push("已导入动画的静态画面，未导入动画时间轴。".into());}
     if original{preserve(&mut input,size,free,&mut doc,&mut warnings,ctx)?;}

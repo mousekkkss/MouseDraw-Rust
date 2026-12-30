@@ -21,6 +21,9 @@ impl Tiff{
     fn short(&self,n:u16)->[u8;2]{if self.big{n.to_be_bytes()}else{n.to_le_bytes()}}
     fn long(&self,n:u32)->[u8;4]{if self.big{n.to_be_bytes()}else{n.to_le_bytes()}}
     fn bytes(&self,chunks:&[Vec<u8>])->Vec<u8>{
+        self.bytes_at(chunks,0)
+    }
+    fn bytes_at(&self,chunks:&[Vec<u8>],base:u32)->Vec<u8>{
         let encoded=chunks.iter().map(|v|{
             if self.codec==8{
                 let mut z=ZlibEncoder::new(Vec::new(),Compression::fast());
@@ -69,7 +72,7 @@ impl Tiff{
                 pos+8
             }else{
                 let loc=bytes.len();
-                bytes[pos+8..pos+12].copy_from_slice(&self.long(loc as u32));
+                bytes[pos+8..pos+12].copy_from_slice(&self.long(base+loc as u32));
                 bytes.extend(values);
                 if bytes.len()%2==1{bytes.push(0);}
                 loc
@@ -77,7 +80,7 @@ impl Tiff{
             if tag==offset{slots=data;}
         }
         for chunk in encoded{
-            let n=bytes.len()as u32;
+            let n=base+bytes.len()as u32;
             bytes[slots..slots+4].copy_from_slice(&self.long(n));
             slots+=4;
             bytes.extend(chunk);
@@ -243,4 +246,149 @@ fn malformed_prediction_and_unbounded_expansion_do_not_produce_an_import(){
     assert!(read(&source).is_err());
     let t=Tiff{tile:Some([65536,65536]),codec:8,..Default::default()};
     assert!(read(&t.bytes(&[vec![0;16]])).is_err());
+}
+
+#[test]
+fn mixed_page_precision_profiles_and_unassociated_alpha_survive_document_save(){
+    for big in [false,true]{
+        let profile=Profile::builtin(Kind::Srgb).bytes().unwrap();
+        let base=Tiff{photo:2,bits:8,samples:3,big,icc:profile.to_vec(),..Default::default()};
+        let mut source=base.bytes(&[vec![7,0,99,34,12,23,0,255,3]]);
+        if source.len()%2==1{source.push(0);}
+        let at=source.len() as u32;
+        let count=[source[8],source[9]];
+        let fields=if big{u16::from_be_bytes(count)}else{u16::from_le_bytes(count)};
+        let next=10+12*fields as usize;
+        source[next..next+4].copy_from_slice(&base.long(at+8));
+        let second=Tiff{photo:2,samples:4,alpha:2,big,bits:32,float:true,orientation:8,
+            codec:8,icc:profile.to_vec(),..Default::default()};
+        let pixels=[0.125f32,0.,1.,0., 0.,0.,0.,1., 1.,0.5,0.,0.375];
+        let raw=pixels.into_iter().flat_map(|f|second.long(f.to_bits())).collect();
+        source.extend(second.bytes_at(&[raw],at));
+        let import=read(&source).unwrap();
+        let d=import.doc;
+        assert_eq!(d.assets.len(),2);
+        assert_eq!(d.assets[ICC_KEY],profile);
+        assert_eq!(d.assets[ORIGINAL_KEY].as_ref(),source.as_slice());
+        assert_eq!(d.depth,Depth::Sixteen);
+        assert_eq!(d.dimensions(),[3,3]);
+        assert_eq!(d.dpi,300.5);
+        assert!(d.layers[0].visible&&!d.layers[1].visible);
+        assert_eq!(d.layers[0].pixels.pixel(0,0),[7*257,0,99*257,65535]);
+        assert_eq!(d.layers[1].pixels.pixel(0,0),[65535,32768,0,24576]);
+        assert_eq!(d.layers[1].pixels.pixel(0,2),[8192,0,65535,0]);
+        let ctx=Context::standalone();
+        let saved=mousedraw_mds::encode(&d,1,&ctx).unwrap();
+        let reopened=mousedraw_mds::decode_with_limit(&saved,CAP,&ctx).unwrap();
+        assert_eq!(reopened.layers[1].metadata,d.layers[1].metadata);
+        assert_eq!(reopened.layers[1].pixels.pixel(0,2),[8192,0,65535,0]);
+        assert_eq!(reopened.assets,d.assets);
+    }
+}
+
+#[test]
+fn planar_prediction_never_crosses_tiles_rows_or_transpose_bands(){
+    let [w,h]=[259u32,135];
+    let [tw,th]=[128u32,96];
+    let t=Tiff{wh:[w,h],tile:Some([tw,th]),bits:16,photo:2,samples:4,alpha:2,
+        orientation:7,predictor:2,planar:true,codec:8,..Default::default()};
+    let sample=|x:u32,y:u32|[
+        (x*3001+y*127) as u16,(x+y*5)as u16,(x*79+y*3)as u16,
+        if x.is_multiple_of(17){0}else{(x+y*569)as u16}
+    ];
+    let mut pieces=vec![];
+    for p in 0..4{
+        for ty in 0..h.div_ceil(th){
+            for tx in 0..w.div_ceil(tw){
+                let mut raw=Vec::new();
+                for y in 0..th{
+                    let mut prev=0u16;
+                    for x in 0..tw{
+                        let v=sample(tx*tw+x,ty*th+y)[p];
+                        raw.extend(t.short(v.wrapping_sub(prev)));
+                        prev=v;
+                    }
+                }
+                pieces.push(raw);
+            }
+        }
+    }
+    let d=read(&t.bytes(&pieces)).unwrap().doc;
+    assert_eq!(d.dimensions(),[h,w]);
+    let result=&d.layers[0].pixels;
+    for y in 0..h{
+        for x in 0..w{
+            assert_eq!(result.pixel(h-1-y,w-1-x),sample(x,y),"x={x} y={y}");
+        }
+    }
+}
+
+/// A synthetic monitor with a single linear tone curve. No embedded
+/// description, calibration data or external profile file is needed.
+fn gray_profile()->Vec<u8>{
+    let mut bytes=Profile::builtin(Kind::Srgb).bytes().unwrap()[..128].to_vec();
+    bytes[12..24].copy_from_slice(b"mntrGRAYXYZ ");
+    bytes[84..100].fill(0);
+    bytes.extend(2u32.to_be_bytes());
+    for (tag,offset,size) in [(b"wtpt",156u32,20u32),(b"kTRC",176,14)]{
+        bytes.extend(tag);
+        bytes.extend(offset.to_be_bytes());
+        bytes.extend(size.to_be_bytes());
+    }
+    bytes.extend(b"XYZ \0\0\0\0");
+    for v in [63190u32,65536,54061]{bytes.extend(v.to_be_bytes());}
+    bytes.extend(b"curv\0\0\0\0");
+    bytes.extend(1u32.to_be_bytes());
+    bytes.extend(256u16.to_be_bytes());
+    bytes.extend([0,0]);
+    let n=bytes.len()as u32;
+    bytes[0..4].copy_from_slice(&n.to_be_bytes());
+    bytes
+}
+
+#[test]
+fn monochrome_transfer_applies_to_colour_and_never_to_coverage(){
+    let mut t=Tiff{samples:2,alpha:2,icc:gray_profile(),..Default::default()};
+    let raw=[0u16,0,16384,12345,65535,65535].into_iter().flat_map(|n|t.short(n)).collect();
+    let d=read(&t.bytes(std::slice::from_ref(&raw))).unwrap();
+    assert!(d.warnings.iter().any(|m|m==GRAY),"{:?}",d.warnings);
+    assert!(!d.doc.assets.contains_key(ICC_KEY));
+    assert_eq!(d.doc.assets["interchange.profile.1"].as_ref(),t.icc.as_slice());
+    let p=&d.doc.layers[0].pixels;
+    let [r,g,b,a]=p.pixel(1,0);
+    assert_eq!(r,g);
+    assert_eq!(g,b);
+    assert!(r.abs_diff(word(encode_srgb(16384./65535.)))<=8,"gray transfer produced {r}");
+    assert_eq!(a,12345);
+    // An invalid tag extent is passive data. It cannot select a colour
+    // transform, and the original samples remain editable.
+    t.icc[148..152].copy_from_slice(&u32::MAX.to_be_bytes());
+    let invalid=read(&t.bytes(&[raw])).unwrap();
+    assert!(invalid.warnings.iter().all(|m|m!=GRAY));
+    assert!(!invalid.doc.assets.contains_key(ICC_KEY));
+    assert_eq!(invalid.doc.layers[0].pixels.pixel(1,0),[16384,16384,16384,12345]);
+}
+
+#[test]
+fn repeat_references_charge_the_whole_file_even_when_padded_samples_are_discarded(){
+    let ctx=Context::standalone();
+    let t=Tiff{wh:[1,1],tile:Some([64,64]),codec:8,..Default::default()};
+    let source=t.bytes(&[vec![0;64*64*2]]);
+    let mut input=Cursor::new(&source);
+    let tag=signature(&mut input).unwrap();
+    for limit in 0..3{
+        let mut scope=Scope::new(source.len()as u64);
+        match limit{
+            0=>scope.expanded=64*64*2,
+            1=>scope.chunks=1,
+            _=>scope.packed=source.len()as u64,
+        }
+        let mut free=CAP;
+        let plan=directory::layout(&mut input,tag,&mut scope,&mut free,&ctx).unwrap();
+        assert_eq!(plan.size,[1,1]);
+        assert_eq!(plan.block,[64,64]);
+        if limit==2{scope.packed=u64::from(plan.lengths[0])-1;}
+        let error=directory::layout(&mut input,tag,&mut scope,&mut free,&ctx);
+        assert!(matches!(error,Err(ref m)if m==LIMIT));
+    }
 }
