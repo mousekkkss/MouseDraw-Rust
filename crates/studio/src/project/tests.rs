@@ -633,8 +633,17 @@ fn a_text_draft_on_an_unmodified_canvas_survives_close_tab_close_and_manual_save
     assert_draft_visible(&d, key);
     assert!(d.typography_back());
     if d.typography.modal() { assert!(d.typography_back()); }
+    assert!(!d.typography.modal());
     d.prompt_close(true);
-    assert!(d.requests.iter().any(|r| matches!(r, Request::Exit)));
+    // An isolated data root still starts the brush and material libraries.
+    // Drive the real frame loop so those async guards can finish normally.
+    let start = Instant::now();
+    while d.projects.leaving.is_some() && start.elapsed() < Duration::from_secs(8) {
+        let _ = d.run(start.elapsed());
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert_eq!(d.requests.iter().filter(|r| matches!(r, Request::Exit)).count(), 1,
+        "close waiting: {} / {} / {} / {}", d.message, d.catalogue.busy(), d.materials.busy(), d.typography.busy());
 }
 
 #[test]
