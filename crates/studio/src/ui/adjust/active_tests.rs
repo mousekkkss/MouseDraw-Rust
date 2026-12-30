@@ -26,6 +26,62 @@ fn send(d: &mut Desk, at: Pos2, phase: Phase) {
 
 fn power(d: &Desk) -> f32 { Binding::for_desk(d, Power).unwrap().get(d) }
 
+#[test]
+fn opening_shared_controls_preserves_wide_values_but_edits_still_obey_each_range() {
+    let ctx = Context::default();
+    let rows = [
+        (cell(32., 32., 320., 42.), "大小", (1., 1200.), "px", true),
+        (cell(32., 91., 320., 42.), "流量", (0.001, 1.), "%", false),
+        (cell(32., 150., 320., 30.), "笔径", (1., 1000.), "px", false),
+    ];
+    let frame = |values: &mut [f32; 3], events| {
+        let raw = egui::RawInput {
+            screen_rect: Some(cell(0., 0., 520., 320.)), events, ..Default::default()
+        };
+        let mut changed = [false; 3];
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for (i, (r, name, bounds, unit, curve)) in rows.into_iter().enumerate() {
+                    changed[i] |= control(ui, r, name, &mut values[i], bounds, unit, curve).changed();
+                }
+            });
+        });
+        changed
+    };
+    let press = |p, pressed| vec![
+        egui::Event::PointerMoved(p), egui::Event::PointerButton {
+            pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let prior = [1729., 0., 5036.];
+    let mut values = prior;
+    for _ in 0..3 {
+        assert_eq!(frame(&mut values, vec![]), [false; 3]);
+        assert_eq!(values, prior);
+    }
+    // A completely unrelated control still must not truncate the other rows.
+    let low = rows[1].0.left_center() + vec2(83., 0.);
+    let _ = frame(&mut values, press(low, true));
+    let _ = frame(&mut values, press(low, false));
+    assert_eq!(values, [1729., 0.001, 5036.]);
+    let high = rows[0].0.right_center() - vec2(76., 0.);
+    let _ = frame(&mut values, press(high, true));
+    let _ = frame(&mut values, press(high, false));
+    assert_eq!(values, [1200., 0.001, 5036.]);
+    // The compact rail accepts a wider typed diameter than its track.
+    let field = rows[2].0.right_center() - vec2(39., 0.);
+    let _ = frame(&mut values, press(field, true));
+    let _ = frame(&mut values, press(field, false));
+    let _ = frame(&mut values, vec![]);
+    assert!(ctx.wants_keyboard_input());
+    let _ = frame(&mut values, vec![egui::Event::Text("99999".into()), egui::Event::Key {
+        key: Key::Enter, physical_key: Some(Key::Enter), pressed: true, repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    let _ = frame(&mut values, vec![]);
+    assert_eq!(values, [1200., 0.001, 4096.]);
+}
+
 fn tap(d: &mut Desk, p: Pos2) {
     send(d, p, Phase::Down);
     let _ = d.run(Duration::from_secs_f64(d.now + 0.016));

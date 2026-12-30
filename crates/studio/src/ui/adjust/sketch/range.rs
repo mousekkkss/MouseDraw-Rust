@@ -130,7 +130,8 @@ impl Range {
             .clamp_existing_to_range(false)
             .speed(self.step).max_decimals(usize::from(self.step < 1.)).suffix(self.unit)).changed()
         {
-            write = true;
+            write = displayed.is_finite();
+            displayed = if write { displayed.clamp(self.min, self.max) } else { current };
         }
         if calculator && c.icon(ui, cell(end + 2., r.top(), 31., 26.),
             "精确数值", Icon::Calculator, 15., false).clicked()

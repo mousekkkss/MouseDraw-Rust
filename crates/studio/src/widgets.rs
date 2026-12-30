@@ -184,22 +184,20 @@ pub fn control(
     }
     let mut input=ui.new_child(egui::UiBuilder::new().id_salt(("numeric",title)).max_rect(read));
     input.spacing_mut().button_padding.x=3.;
+    let numeric_max = if bar && unit == "px" { 4096. } else { max };
     let changed = input.put(
         read,
         egui::DragValue::new(&mut n)
             .max_decimals(digits)
             .suffix(if bar { "" } else { unit })
-            .range(
-                min * factor..=if bar && unit == "px" {
-                    4096.
-                } else {
-                    max * factor
-                },
-            )
+            // The range describes this editor, not the validity of a
+            // preset loaded through another, wider control.
+            .range(min * factor..=numeric_max * factor)
+            .clamp_existing_to_range(false)
             .speed(if digits == 2 { 0.01 } else { 0.5 }),
     );
-    if changed.changed() {
-        *value = n / factor;
+    if changed.changed() && n.is_finite() {
+        *value = (n / factor).clamp(min, numeric_max);
         a.mark_changed();
     }
     a
