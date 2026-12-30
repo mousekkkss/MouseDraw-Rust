@@ -171,6 +171,8 @@ pub(crate) struct Raster {
     pub round_reference: bool,
     #[cfg(test)]
     pub uncached_texture: bool,
+    #[cfg(test)]
+    pub previous_pull: bool,
 }
 
 impl Raster {
@@ -647,6 +649,8 @@ impl Pick {
 /// The next impression deliberately observes the previous one's result.
 #[derive(Default)]
 struct DragRows {
+    #[cfg(test)]
+    previous: bool,
     rows: Vec<SourceRow>,
     samples: Vec<Pick>,
     direct: Option<Bilinear>,
@@ -715,6 +719,49 @@ impl DragRows {
         }
     }
 
+    #[inline]
+    fn blend_pickup(&self, start: usize, src: &[Color], masks: &[u16], gain: f64,
+        output: &mut Vec<Color>) -> (usize, usize) {
+        let mut bounds=(src.len(),0);
+        output.clear();
+        output.extend_from_slice(src);
+        let mut store=|i:usize,p:&mut Color,mask:u16,sample:Pick|{
+            let amount=f64::from(mask)/65535.*gain;
+            let result=sample.blend_span(*p,amount);
+            if result!=*p{
+                *p=result;
+                bounds.0=bounds.0.min(i);
+                bounds.1=i+1;
+            }
+        };
+        if let Some(op)=self.direct{
+            let top=&self.rows[op.first].pixels[start..=start+src.len()];
+            let lower=&self.rows[op.second].pixels[start..=start+src.len()];
+            let [wa,wb,wc,wd]=op.weights;
+            for (i,((dst,&mask),(a,b))) in output.iter_mut().zip(masks)
+                .zip(top.windows(2).zip(lower.windows(2))).enumerate() {
+                if mask==0 {continue;}
+                let (p,q,r,s)=(a[0],a[1],b[0],b[1]);
+                let u=wa*f64::from(p[3]);
+                let v=wb*f64::from(q[3]);
+                let w=wc*f64::from(r[3]);
+                let z=wd*f64::from(s[3]);
+                let read=Pick{
+                    rgb:std::array::from_fn(|i| u*f64::from(p[i])+v*f64::from(q[i])
+                        +w*f64::from(r[i])+z*f64::from(s[i])),
+                    alpha:u+v+w+z,
+                };
+                store(i,dst,mask,read);
+            }
+        }else{
+            let inputs=&self.samples[start..start+src.len()];
+            for (i,((p,&mask),&sample)) in output.iter_mut().zip(masks).zip(inputs).enumerate(){
+                if mask!=0{store(i,p,mask,sample);}
+            }
+        }
+        bounds
+    }
+
     fn begin(&mut self, brush: &Brush, w: u32, h: u32) {
         self.lower = brush.sample_lower;
         self.diffusion = brush.smudge_blur as f64 * 0.2;
@@ -751,6 +798,9 @@ impl DragRows {
         let center = y0 + (ty >= 0.5) as i64;
         let len = (right - left) as usize;
         let capacity = self.rows.len();
+        let composite = fast;
+        #[cfg(test)]
+        let composite = composite && !self.previous;
         let mut pin = |source_y: i64| {
             let y = source_y.clamp(0, h as i64 - 1) as u32;
             let slot = y as usize % capacity;
@@ -762,6 +812,7 @@ impl DragRows {
                     y,
                     len + 1 + 2 * span,
                     self.lower,
+                    composite,
                     &mut row.pixels,
                 );
                 row.y = Some(y);
@@ -847,6 +898,7 @@ fn read_span(
     y: u32,
     len: usize,
     lower: bool,
+    fast: bool,
     out: &mut Vec<Color>,
 ) {
     let w = surface.size()[0];
@@ -879,12 +931,17 @@ fn read_span(
             && let Some(back) = surface.lower_row(x as u32, y)
         {
             assert!(!back.is_empty(), "empty substrate span");
-            out.extend(
-                row[..n]
-                    .iter()
-                    .zip(back)
-                    .map(|(&a, &b)| over(b, a, a[3], false)),
-            );
+            let m=n.min(back.len());
+            if fast && back[..m].iter().all(|p|p[3]==u16::MAX) {
+                out.extend(row[..m].iter().zip(&back[..m])
+                    .map(|(&a,&b)|crate::color::mix_rgb(b,a,a[3])));
+            } else if fast {
+                out.extend(row[..m].iter().zip(&back[..m])
+                    .map(|(&a,&b)|over_span(b,a,a[3])));
+            } else {
+                out.extend(row[..m].iter().zip(&back[..m])
+                    .map(|(&a,&b)|over(b,a,a[3],false)));
+            }
         } else {
             out.extend_from_slice(&row[..n]);
         }

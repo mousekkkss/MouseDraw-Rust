@@ -103,19 +103,26 @@ fn manual_save_capture_and_source_removal_never_change_project_pixels(){
 }
 #[test]
 fn panel_and_options_render_across_small_and_large_displays(){
+    for docked in [false,true]{
     let mut d=desk();
+    d.shell.options.overlay=!docked;
     d.history_open=true;
+    assert_eq!(d.side_docked(),docked);
     let ctx=d.context.clone();
     for wh in [vec2(360.,685.),vec2(1280.,845.)]{
         for command in [0u16,380,382,384]{
             if command>0{d.history_command(command);}
             let output=ctx.run(egui::RawInput{
                 screen_rect:Some(Rect::from_min_size(Pos2::ZERO,wh)),..Default::default()
-            },|ctx|d.history_ui(ctx));
-            assert!(!output.shapes.is_empty());
+            },|ctx|{
+                if docked && command==0{d.dock_windows(ctx,d.shell.active_layout);}
+                d.history_ui(ctx);
+            });
+            assert!(!output.shapes.is_empty(),"docked={docked} screen={wh:?} command={command}");
             if command>0{assert!(d.history_back());}
         }
     }
     assert!(!d.history_tools.modal());
     assert!(!d.editor.unsaved());
+    }
 }

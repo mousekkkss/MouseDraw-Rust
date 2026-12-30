@@ -9,6 +9,7 @@ use crate::{Brush, Dab, Surface};
 pub(super) struct Rows {
     discs: Vec<Disc>,
     weights: Vec<u16>,
+    bands: Vec<Band>,
 }
 
 struct Disc {
@@ -136,12 +137,21 @@ impl Raster {
         let gain = brush.smudge_gain();
         self.drag.begin(brush, right - left, bottom - top);
         self.drag.lower &= !mask_paint;
+        let fast = !self.scalar;
+        #[cfg(test)]
+        let fast = fast && !self.previous_pull;
+        #[cfg(test)]
+        { self.drag.previous = self.previous_pull; }
         self.pull.weights.resize((right - left) as usize, 0);
         for row in 0..bottom - top {
             let y = if delta[1] < 0. { bottom - row - 1 } else { top + row };
             self.pull.weights.fill(0);
-            for disc in &self.pull.discs {
-                disc.row(left, y, &mut self.pull.weights, self.scalar);
+            if fast {
+                self.pull.cover(left, y);
+            } else {
+                for disc in &self.pull.discs {
+                    disc.row(left, y, &mut self.pull.weights, self.scalar);
+                }
             }
             let Some(begin) = self.pull.weights.iter().position(|v| *v != 0) else {
                 continue;
@@ -158,6 +168,13 @@ impl Raster {
                     n = n.min(values.len());
                 }
                 assert!(n > 0, "empty smudge destination span");
+                if fast && !locked && !mask_paint && selection.is_none() {
+                    let (first,last)=self.drag.blend_pickup(
+                        i, &pixels[..n], &self.pull.weights[i..i+n], gain, &mut self.changes);
+                    self.flush(surface,x,y,first,last);
+                    i+=n;
+                    continue;
+                }
                 let mut first = n;
                 let mut last = 0;
                 self.changes.clear();
@@ -185,6 +202,77 @@ impl Raster {
                 }
                 self.flush(surface, x, y, first, last);
                 i += n;
+            }
+        }
+    }
+}
+
+/// Guaranteed solid intervals commute with every other mask because
+/// reaching 65535 is absorbing. A later solid contact makes evaluating
+/// all earlier soft contacts underneath it redundant. Disconnected
+/// intervals are never bridged, even after a fast turn.
+struct Band {
+    index: usize,
+    start: usize,
+    end: usize,
+    vertical: f64,
+}
+
+impl Rows {
+    fn cover(&mut self, left: u32, y: u32) {
+        let mut low = 0;
+        let mut high = 0;
+        let size=self.weights.len();
+        self.bands.clear();
+        for (index,d) in self.discs.iter().enumerate() {
+            let v=(f64::from(y)+0.5-d.y)*d.inv;
+            let vertical=v*v;
+            if vertical>=1. {continue;}
+            let center=d.x-0.5-f64::from(left);
+            let edge=(1.-vertical).sqrt()*d.radius;
+            let start=((center-edge).floor() as usize).min(size);
+            let end=(((center+edge).ceil()+1.) as usize).min(size);
+            if start>=end {continue;}
+            self.bands.push(Band{index,start,end,vertical});
+            let remain=d.hardness*d.hardness-vertical;
+            if remain<=0. {continue;}
+            let core=remain.sqrt()*d.radius;
+            // Leave both boundaries for the exact coverage calculation.
+            let a=(((center-core).ceil()+1.) as usize).clamp(start,end);
+            let b=((center+core).floor() as usize).clamp(a,end);
+            if a==b {continue;}
+            if a<=high && b>=low {
+                low=low.min(a);
+                high=high.max(b);
+            } else if b-a>high-low {
+                low=a;
+                high=b;
+            }
+        }
+        self.weights[low..high].fill(u16::MAX);
+        for b in &self.bands {
+            let d=&self.discs[b.index];
+            for range in [b.start..b.end.min(low), b.start.max(high)..b.end] {
+                if range.is_empty(){continue;}
+                let x0=left+range.start as u32;
+                for (i,dst) in self.weights[range].iter_mut().enumerate() {
+                    if *dst==u16::MAX {continue;}
+                    let dx=(f64::from(x0+i as u32)+0.5-d.x)*d.inv;
+                    let r2=dx*dx+b.vertical;
+                    if r2>=1. {continue;}
+                    if r2<=d.hardness*d.hardness {*dst=u16::MAX;continue;}
+                    let t=(r2.sqrt()-d.hardness)/(1.-d.hardness);
+                    let weight=if t<0.48 {
+                        1.-t*(124./(255.*0.48))
+                    } else {
+                        (1.-t)*(131./(255.*0.52))
+                    };
+                    let old=f64::from(*dst);
+                    let value=old+(65535.-old)*weight;
+                    // Positive nearest, with the same tie rule as f64::round.
+                    // Do not add one half to values just below the first tie.
+                    *dst=if value<0.5 {0} else {(value+0.5) as u16};
+                }
             }
         }
     }

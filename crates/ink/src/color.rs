@@ -33,7 +33,7 @@ fn combine(a: Color, b: Color, wa: u32, wb: u32) -> Color {
 }
 
 #[inline]
-fn mix_rgb(a: Color, b: Color, t: u16) -> Color {
+pub(crate) fn mix_rgb(a: Color, b: Color, t: u16) -> Color {
     let t = t as u32;
     let channel = |i: usize| ((a[i] as u32 * (MAX - t) + b[i] as u32 * t + MAX / 2) / MAX) as u16;
     [channel(0), channel(1), channel(2), a[3]]

@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, projection]
+        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, projection]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -89,7 +89,7 @@ jobs:
           if-no-files-found: error
           retention-days: 5
   ink:
-    if: inputs.suite == 'ink' || inputs.suite == 'round'
+    if: contains(fromJSON('["ink","round","smudge"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -117,6 +117,15 @@ jobs:
           echo 'size_px texture path repetitions p50_ns max_ns writable_spans dabs compared_pixels' > target/ink-bench/paired.txt
           grep '^round ' paired.log | cut -d' ' -f2- >> target/ink-bench/paired.txt
           test "$(wc -l < target/ink-bench/paired.txt)" -eq 11
+          cp environment.txt target/ink-bench/
+      - name: Compare soft-head and lower-layer smudge on byte-identical input
+        if: inputs.suite == 'smudge'
+        run: |
+          mkdir -p target/ink-bench
+          cargo test --locked --release -p mousedraw-ink --lib paired_smudge_benchmark -- --ignored --nocapture | tee paired.log
+          echo 'size_px lower blur opaque_under path repetitions p50_ns max_ns dabs compared_pixels' > target/ink-bench/paired.txt
+          grep '^smudge ' paired.log | cut -d' ' -f2- >> target/ink-bench/paired.txt
+          test "$(wc -l < target/ink-bench/paired.txt)" -eq 13
           cp environment.txt target/ink-bench/
       - name: Run the synthetic brush matrix
         if: inputs.suite == 'ink'

@@ -127,6 +127,12 @@ impl Stroke {
     }
 
     #[cfg(test)]
+    pub(crate) fn previous_pull(mut self) -> Self {
+        self.raster.previous_pull = true;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn round_strategy(mut self, original: bool, uncached: bool) -> Self {
         self.raster.round_reference = original;
         self.raster.uncached_texture = uncached;
