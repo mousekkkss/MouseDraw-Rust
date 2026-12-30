@@ -30,7 +30,7 @@ impl Space{
         let mut rule=Ruler::new(kind,size);
         rule.rays=if kind==Kind::Fisheye{8}else{18};
         rule.spacing=(f64::from(size[0].min(size[1]))/13.).clamp(2.,4096.);
-        if kind==Kind::Isometric{rule.planes=[true,true,true]}
+        if matches!(kind,Kind::Isometric|Kind::Perspective3){rule.planes=[true,true,true]}
         // Visibility is always true in the constraint solver. Grid display
         // and projection of the stylus path are independently switchable.
         let rules=Rulers{active:rule.id.clone(),items:vec![rule],..Default::default()};
@@ -69,6 +69,7 @@ impl Space{
         Ok(())
     }
     pub fn locate(&mut self,v:&mut View){
+        if v.locked{return}
         if let Some(before)=self.restore.take(){
             let area=v.rect;
             *v=before;

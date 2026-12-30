@@ -2010,6 +2010,7 @@ dependencies = [
  "half",
  "mousedraw-canvas",
  "mousedraw-fusion",
+ "mousedraw-selection",
  "mousedraw-workset",
  "naga",
  "pollster",

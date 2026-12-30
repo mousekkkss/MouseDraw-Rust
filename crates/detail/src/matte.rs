@@ -71,6 +71,39 @@ pub struct References<'a>{
     pub subject:Option<&'a Plane>,
 }
 
+/// For manually chosen mask images only. A meaningful alpha channel is
+/// preserved even if it contains a single partially transparent pixel.
+/// A completely opaque image is interpreted as a luminance mask.
+pub fn coverage(image:&Plane,budget:usize,ctx:&Context)->Result<Plane>{
+    ctx.checkpoint()?;
+    let [width,height]=input(image)?;
+    for y in 0..height{
+        pulse(ctx,y as usize)?;
+        let mut x=0;
+        while x<width{
+            let row=image.pixels.row(x,y,width);
+            if row.iter().any(|p|p[3]!=65535){return Ok(image.clone());}
+            x+=row.len()as u32;
+        }
+    }
+    left(budget,plane_bytes([width,height]))?;
+    let mut result=image.clone();
+    for y in 0..height{
+        pulse(ctx,y as usize)?;
+        let mut x=0;
+        while x<width{
+            let row=result.pixels.row_mut(x,y,width);
+            for p in row.iter_mut(){
+                let [r,g,b,_]=p.map(u32::from);
+                p[3]=((r*13933+g*46871+b*4732+32768)>>16)as u16;
+            }
+            x+=row.len()as u32;
+        }
+    }
+    ctx.checkpoint()?;
+    Ok(result)
+}
+
 pub fn render(
     original:&Plane,result:&Plane,refs:References<'_>,settings:&Options,depth:Depth,budget:usize,ctx:&Context,
 )->Result<Plane>{

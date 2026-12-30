@@ -57,8 +57,9 @@ impl Desk {
         self.reconcile_tabs();
         let c = Chrome::from_visuals(&ctx.style().visuals);
         let mode = self.shell.active_layout;
+        let creative=self.creative_active();
         let tablet = mode == Mode::Tablet;
-        let floating = matches!(mode, Mode::Float | Mode::Sketch);
+        let floating = creative||matches!(mode, Mode::Float | Mode::Sketch);
         let height = if tablet { 37. } else { 32. };
         let screen = ctx.screen_rect();
         let cap = if tablet {
@@ -313,7 +314,7 @@ impl Desk {
         };
         let frame = Frame::new().fill(c.mist).inner_margin(egui::Margin::ZERO);
         if floating {
-            let at = pos2(screen.center().x - floating_width * 0.5, screen.top() + 61.);
+            let at = pos2(screen.center().x - floating_width * 0.5, screen.top() + if creative{74.}else{61.});
             egui::Area::new("md-floating-project-strip".into())
                 .order(egui::Order::Middle)
                 .movable(false)

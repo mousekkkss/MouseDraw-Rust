@@ -161,7 +161,7 @@ fn grid_controls(ui:&mut Ui,d:&mut Desk){
         if changed{space.set_spacing(pitch);}
         optics(u,space,size);
     });
-    let (locate,reset)=pair(ui,if space.restore.is_some(){"恢复视野"}else{"查看控制点"},"复位");
+    let (locate,reset)=pair(ui,if space.restore.is_some(){"恢复视野"}else if d.view.locked{"相机已锁定"}else{"查看控制点"},"复位");
     if locate{space.locate(&mut d.view);}
     if reset{
         if space.restore.is_some(){space.locate(&mut d.view);}
@@ -183,6 +183,7 @@ impl Desk{
         match kind{
             Aux::Symmetry=>symmetry_controls(ui,self),
             Aux::Space=>grid_controls(ui,self),
+            Aux::Clone=>{if self.clone_parameters(ui){self.creative.pane=None;return}}
             _=>axis_controls(ui,self,kind),
         }
         ui.separator();

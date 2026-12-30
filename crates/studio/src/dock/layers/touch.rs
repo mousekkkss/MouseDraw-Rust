@@ -148,7 +148,10 @@ impl LayerPanel {
                     };
                     let name = if paper { paper::title(doc) } else { layer.name.as_str() };
                     let on = doc.active == id || self.selected.contains(&id);
-                    let eye = if strip {
+                    let eye = if strip&&desk.creative_active(){
+                        let side=(r.width()*0.53).clamp(23.,32.);
+                        cell(r.right()-side,r.top(),side,side)
+                    }else if strip {
                         cell(r.right() - 21., r.top(), 21., 19.)
                     } else {
                         cell(r.right() - 41., r.top() + 6., 38., r.height() - 12.)
@@ -308,7 +311,7 @@ impl LayerPanel {
                         if self.multi&&!strip&&!paper {
                             if on{Icon::Check}else{Icon::Square}
                         }else if visible { Icon::Eye } else { Icon::EyeOff },
-                        if strip { 12. } else { 17. },
+                        if strip&&!desk.creative_active() { 12. } else { 17. },
                         if strip { C::WHITE } else { tint },
                     );
                     if eye_hit.clicked() {
@@ -346,7 +349,8 @@ impl LayerPanel {
                                     doc.active_mut().expanded = !doc.active_layer().expanded
                                 });
                             } else if strip && old == id {
-                                desk.panel = true;
+                                if desk.creative_active(){self.run(desk,Action::Options);}
+                                else{desk.panel = true;}
                             } else if !strip && pt.is_some_and(|p| p.x >= eye.left() - 50.) {
                                 self.run(desk, Action::Options);
                             } else if crate::widgets::double(&response) && !strip {

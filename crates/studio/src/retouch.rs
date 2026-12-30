@@ -8,6 +8,7 @@ use mousedraw_filters::retouch::{self as core,Recipe,Session,Kind,Map,Reference,
 use mousedraw_workset::{Ticket,Priority};
 use std::{collections::VecDeque};
 mod queue;
+mod creative;
 mod ui;
 mod overlay;
 mod healing;
@@ -105,6 +106,7 @@ struct Pattern{scale:f64,angle:f64,smooth:bool,aligned:bool,impression:bool}
 impl Default for Pattern{fn default()->Self{Self{scale:100.,angle:0.,smooth:true,aligned:true,impression:false}}}
 
 pub struct Retouch{
+    sample_drag:Option<creative::Sample>,
     project:Option<u64>,tips:[Tip;6],healing:healing::Healing,sources:Sources,pattern:Pattern,blend:Blend,
     patch:patch::Patch,lab:Option<Box<lab::Lab>>,plane:Option<Box<perspective::Panel>>,
     painting:queue::Pipeline,source_dialog:Option<Sources>,overlay:overlay::Preview,
@@ -114,7 +116,7 @@ impl Default for Retouch{
         let clone=Tip{diameter:44.,hardness:80.,..Default::default()};
         let tone=Tip{diameter:48.,hardness:52.,amount:50.,..Default::default()};
         let push=Tip{diameter:98.,hardness:48.,amount:72.,..Default::default()};
-        Self{project:None,tips:[clone.clone(),tone.clone(),tone,push,clone,Tip::default()],healing:Default::default(),sources:Default::default(),pattern:Default::default(),blend:Blend::Normal,
+        Self{sample_drag:None,project:None,tips:[clone.clone(),tone.clone(),tone,push,clone,Tip::default()],healing:Default::default(),sources:Default::default(),pattern:Default::default(),blend:Blend::Normal,
             patch:Default::default(),lab:None,plane:None,painting:Default::default(),source_dialog:None,overlay:Default::default()}
     }
 }
@@ -122,14 +124,14 @@ fn tip_index(code:u16)->usize{match code{275=>0,277|278=>1,344|345=>2,283=>3,279
 impl Retouch{
     pub fn modal(&self)->bool{self.source_dialog.is_some()||self.patch.modal()||self.lab.is_some()||self.plane.is_some()}
     pub fn busy(&self)->bool{self.painting.busy()||self.overlay.busy()||self.patch.busy()||self.lab.as_deref().is_some_and(lab::Lab::busy)||self.plane.as_deref().is_some_and(perspective::Panel::busy)}
-    pub fn editing(&self)->bool{self.painting.editing()||self.patch.editing()}
+    pub fn editing(&self)->bool{self.sample_drag.is_some()||self.painting.editing()||self.patch.editing()}
     pub fn preview(&self)->Option<&Document>{self.painting.preview.as_ref()}
     pub fn reset_graphics(&mut self){self.overlay=Default::default();self.patch.reset_image();if let Some(v)=&mut self.lab{v.reset();}if let Some(v)=&mut self.plane{v.reset();}}
 }
 impl Desk{
     pub fn retouch_tool(code:u16)->bool{code==281||Kind::command(code).is_some()}
     pub fn retouch_supports(code:u16)->bool{Self::retouch_tool(code)||matches!(code,44|282|286|296|297)}
-    pub fn retouch_captured(&self)->bool{self.retouch.painting.captured()||self.retouch.patch.captured()}
+    pub fn retouch_captured(&self)->bool{self.retouch.sample_drag.is_some()||self.retouch.painting.captured()||self.retouch.patch.captured()}
     fn ensure_retouch(&mut self){
         let project=self.projects.current.key;
         if self.retouch.project!=Some(project){
@@ -172,12 +174,14 @@ impl Desk{
         !self.retouch.modal()
     }
     pub fn retouch_interrupt(&mut self){
+        self.retouch.sample_drag=None;
         if self.retouch_captured(){self.input.last=None}
         self.retouch.patch.cancel();
         let change=self.retouch.painting.abort();
         self.projection.invalidate(change);self.retouch.overlay=Default::default()
     }
     pub fn retouch_cancel(&mut self)->bool{
+        if self.retouch.sample_drag.take().is_some(){self.context.request_repaint();return true}
         if let Some(p)=&mut self.retouch.plane{p.escape();if p.closed{self.retouch.plane=None}return true}
         if let Some(mut lab)=self.retouch.lab.take(){lab.cancel();return true}
         if self.retouch.source_dialog.take().is_some(){return true}

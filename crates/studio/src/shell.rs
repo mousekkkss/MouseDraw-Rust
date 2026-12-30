@@ -61,6 +61,7 @@ pub struct Options {
     pub tools: bool,
     pub creative: bool,
     pub creative_rows: [u8;6],
+    pub creative_anchor:Option<[f32;2]>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -88,6 +89,7 @@ impl Default for Options {
             tools: true,
             creative:false,
             creative_rows:[0;6],
+            creative_anchor:None,
             pinned: false,
         }
     }
@@ -96,6 +98,8 @@ impl Options {
     pub fn validated(mut self) -> Self {
         self.scale = self.scale.clamp(0.75, 1.75);
         self.symmetry=self.symmetry.normalized();
+        self.creative_anchor=self.creative_anchor.filter(|a|a.iter().all(|v|v.is_finite()))
+            .map(|a|a.map(|v|v.clamp(0.,1.)));
         self.dock_size = [
             self.dock_size[0].clamp(230., 620.),
             self.dock_size[1].clamp(185., 1320.),
@@ -276,6 +280,7 @@ impl Desk {
         opts.dock = None;
         opts.bottom = None;
         opts.tablet_cluster = None;
+        opts.creative_anchor=None;
         opts.dock_size = Options::default().dock_size;
         opts.overlay = false;
         opts.compact = false;

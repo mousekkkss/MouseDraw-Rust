@@ -332,6 +332,7 @@ impl Desk {
             self.input.last_pressure = p.pressure;
         }
         let pos = pos2(p.x, p.y) / self.ppp;
+        if self.drafting.captured(){self.drafting_move(p,pos);return;}
         if !pos.is_finite() {
             if self.input.ruler_drag==Some((p.source,p.id))&&matches!(p.phase,Phase::Cancel|Phase::Up){
                 self.cancel_ruler_drag();
@@ -499,6 +500,7 @@ impl Desk {
             if p.phase == Phase::Cancel {
                 self.timing.cancel();
                 self.paint.cancel(&mut self.editor);
+                self.drafting_interrupt();
                 self.input.trace=None;
                 self.input.spray=None;
                 self.input.contact = None;
@@ -510,7 +512,7 @@ impl Desk {
                 if !release {
                     self.timing.moved(received);
                 }
-                let point = self.guided_ink(p, pos);
+                let point = self.drafting_point(p, pos);
                 if let Some((last, _)) = &mut self.input.spray {
                     *last = received;
                 }
@@ -556,7 +558,9 @@ impl Desk {
             return;
         }
         if p.source == Source::Finger && (!self.finger_paint || self.input.gesture.active()
-            || self.ruler_finger_navigation()) {
+            || self.ruler_finger_navigation() || self.drafting.shape().is_some()&&self.input.ink_tool()) {
+            if p.phase==Phase::Down&&!self.input.gesture.active()&&self.drafting.shape().is_some()
+                &&self.drafting_begin(p,pos){return;}
             if p.phase==Phase::Down&&self.geometry.active()&&!self.input.gesture.active()
                 &&self.geometry_pointer(p,pos){return;}
             self.gesture(p, pos);
@@ -650,6 +654,7 @@ impl Desk {
             self.pick(pos);
             return;
         }
+        if self.drafting.shape().is_some()&&self.drafting_begin(p,pos){return;}
         if self.tracing.active()&&self.grab_ruler(p,pos){return;}
         if !self.view.hit(pos) {
             self.input.pan = Some((p.id, pos));
@@ -675,6 +680,10 @@ impl Desk {
         }
         brush.background = self.background.map(|v| u16::from(v) * 257);
         brush.document_per_pixel = 1. / (self.view.zoom * self.ppp);
+        if self.drafting.pen_locked(){
+            brush.stabilization=0.;
+            brush.adaptive_stabilization=false;
+        }
         let spray = brush.airbrush_hz;
         let spec = StrokeSpec {
             brush,
@@ -682,7 +691,7 @@ impl Desk {
             color: self.color16(),
             seed: self.seed,
         };
-        let point = self.guided_ink(p, pos);
+        let point = self.drafting_point(p, pos);
         if self.start_history_ink(spec, point) {
             self.start_ruler_trace(point);
             self.shell.chooser = false;
@@ -705,6 +714,7 @@ impl Desk {
             self.input.last = Some(point);
             self.raw.events.push(egui::Event::PointerGone);
         } else {
+            self.drafting_interrupt();
             if !self.message.is_empty(){return;}
             self.message = if mousedraw_canvas::effect::protected(self.editor.doc().active_layer()){
                 "当前层带有可编辑效果，请编辑原图或切换到蒙版".into()

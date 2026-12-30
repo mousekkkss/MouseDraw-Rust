@@ -20,6 +20,7 @@ enum Intent {
 }
 #[derive(Clone, Copy)]
 pub struct Capture {
+    creative:bool,
     owner: (Source, u64),
     started: u64,
     initial: Pos2,
@@ -93,7 +94,8 @@ impl Desk {
         }
         self.sample_color(p)
     }
-    fn cluster_anchor(&mut self, mode: Mode) -> &mut Option<[f32; 2]> {
+    fn cluster_anchor(&mut self, mode: Mode,creative:bool) -> &mut Option<[f32; 2]> {
+        if creative{return &mut self.shell.options.creative_anchor;}
         let prefs = &mut self.shell.options;
         match mode {
             Mode::Sketch => &mut prefs.header,
@@ -106,7 +108,7 @@ impl Desk {
             return false;
         };
         if t.intent == Intent::Move {
-            *self.cluster_anchor(t.target.mode) = t.original;
+            *self.cluster_anchor(t.target.mode,t.creative) = t.original;
         }
         self.context.request_repaint();
         true
@@ -145,14 +147,16 @@ impl Desk {
             {
                 return false;
             }
+            let creative=self.creative_active();
             self.input.swatch = Some(Capture {
+                creative,
                 owner: id,
                 started: p.time_us,
                 initial: pos,
                 last: pos,
                 intent: Intent::Tap,
                 target,
-                original: *self.cluster_anchor(target.mode),
+                original: *self.cluster_anchor(target.mode,creative),
                 before: self.color,
                 preview: None,
                 pending: false,
@@ -168,7 +172,7 @@ impl Desk {
         if tracker.owner != id {
             return true;
         }
-        if matches!(p.phase, Phase::Cancel | Phase::Leave) {
+        if matches!(p.phase, Phase::Cancel | Phase::Leave)||self.creative_active()!=tracker.creative {
             self.cancel_swatch();
             return true;
         }
@@ -190,6 +194,11 @@ impl Desk {
         let done = p.phase == Phase::Up;
         match tracker.intent {
             Intent::Tap if done => {
+                if self.creative_active()&&!self.shell.palette{
+                    self.dock.color_page(373);
+                    self.shell.foreground=Some(true);
+                    self.creative_cancel();
+                }
                 self.shell.palette = !self.shell.palette;
             }
             Intent::Pick if done => {
@@ -200,7 +209,7 @@ impl Desk {
             }
             Intent::Pick => tracker.pending = true,
             Intent::Move => {
-                *self.cluster_anchor(t.mode) =
+                *self.cluster_anchor(t.mode,tracker.creative) =
                     Some(anchor(t.toolbar.min + delta, t.screen, t.toolbar.size()));
             }
             _ => {}

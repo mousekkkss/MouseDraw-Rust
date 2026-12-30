@@ -146,6 +146,7 @@ impl Desk{
         }else{self.retouch_interrupt();}
     }
     pub fn retouch_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
+        if self.retouch.sample_drag.is_some(){return self.clone_anchor_pointer(p,pos)}
         if self.retouch.patch.captured()||self.input.extra==Some(281)&&!self.retouch.painting.captured(){return self.patch_pointer(p,pos)}
         if let Some(t)=self.retouch.painting.queue.back().filter(|t|t.up.is_none()){
             let (first,start)=(t.first,t.origin);

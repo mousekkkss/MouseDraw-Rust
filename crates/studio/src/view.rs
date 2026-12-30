@@ -11,6 +11,9 @@ pub struct View {
     pub mirror: bool,
     pub size: Vec2,
     pub fitted: bool,
+    /// The optional camera lock blocks interactive transforms only. Opening
+    /// or resizing a fitted project must still establish a valid viewport.
+    pub(crate) locked:bool,
 }
 impl View {
     pub fn new(size: [u32; 2]) -> Self {
@@ -22,6 +25,7 @@ impl View {
             mirror: false,
             size: vec2(size[0] as f32, size[1] as f32),
             fitted: true,
+            locked:false,
         }
     }
     pub fn layout(&mut self, rect: Rect) {
@@ -55,6 +59,7 @@ impl View {
         (self.size * 0.5 + delta).to_pos2()
     }
     pub fn gesture(&mut self, from: Pos2, to: Pos2, factor: f32, radians: f32) {
+        if self.locked{return}
         if !from.is_finite()
             || !to.is_finite()
             || !radians.is_finite()
@@ -75,6 +80,7 @@ impl View {
     /// reach, including a very narrow, rotated strip near a viewport corner.
     /// Programmatic poses and tool projections are intentionally unrestricted.
     pub(crate) fn constrain_touch(&mut self) -> bool {
+        if self.locked{return false}
         if !self.rect.is_positive() || !self.rect.size().is_finite() || !self.pan.is_finite() {
             return false;
         }

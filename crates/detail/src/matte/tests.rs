@@ -25,6 +25,28 @@ fn masked(p:&Plane,m:&Plane,o:Options)->Plane{
 }
 
 #[test]
+fn opaque_luminance_masks_use_full_precision_and_partial_masks_stay_shared(){
+    let ctx=Context::standalone();
+    let mut p=image([EDGE+5,7],|x,_|{
+        if x==0{return RED;}
+        let level=if x==1{65535}else{x as u16*27};
+        [level,level,level,65535]
+    });
+    p.area[0]=21;p.area[1]=48;
+    let c=coverage(&p,CAP,&ctx).unwrap();
+    assert_eq!(c.area,p.area);
+    assert_eq!(c.pixels.pixel(0,0)[3],13933);
+    assert_eq!(c.pixels.pixel(1,0)[3],65535);
+    assert_eq!(c.pixels.pixel(EDGE+1,4)[3],(EDGE+1)as u16*27);
+    assert_eq!(p.pixels.pixel(0,0),RED);
+    assert!(coverage(&p,0,&ctx).is_err());
+    p.pixels.row_mut(EDGE+4,6,EDGE+5)[0][3]=65534;
+    let same=coverage(&p,0,&ctx).unwrap();
+    assert!(p.pixels.token().matches(&same.pixels));
+    assert_eq!(same.pixels.pixel(0,0),RED);
+}
+
+#[test]
 fn a_user_mask_multiplies_intrinsic_alpha_only_once_even_at_one_code(){
     let p=image([7,5],|_,_|[111,113,119,32768]);
     let m=image([7,5],|x,_|[0,0,0,match x{0=>1,1=>32768,_=>65535}]);

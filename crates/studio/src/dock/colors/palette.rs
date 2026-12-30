@@ -191,7 +191,7 @@ impl Colors {
         if screen.width() < 105. || screen.height() < 100. {
             return;
         }
-        let sketch = desk.shell.active_layout == Mode::Sketch;
+        let sketch = desk.shell.active_layout == Mode::Sketch||desk.creative_active();
         let tiny = screen.height() < 375.;
         let title = if tiny {
             32.
@@ -214,7 +214,7 @@ impl Colors {
             normal
         };
         let size = desired.min(screen.size() - vec2(8., 8.));
-        let button = desk.shell.hot.map(|target| target.button);
+        let button = desk.shell.hot.map(|target| target.button).or_else(||desk.creative_color_button());
         let safe = screen.shrink(4.);
         let pos = if self.panel.expanded {
             safe.center() - size * 0.5

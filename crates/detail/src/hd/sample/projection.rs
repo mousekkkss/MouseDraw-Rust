@@ -31,6 +31,10 @@ impl Projection{
         let mut alpha=buffer(area.count(),0.)?;
         for (v,p) in alpha.iter_mut().zip(base.iter()){*v=p[3];}
         let amount=filter::erode(&alpha,width,2,ctx)?;
+        // The colour residual already carries coverage. Normalize its
+        // local mean by the same coverage field before reweighting at
+        // the centre, otherwise uniform translucent areas retain a tint.
+        let mass=if correct{Some(filter::blur(&amount,width,3.4,ctx)?)}else{None};
         let mut delta=alpha;
         for channel in 0..3{
             for (j,row) in delta.chunks_exact_mut(width).enumerate(){
@@ -50,8 +54,11 @@ impl Projection{
             let drift=if correct{Some(filter::blur(&delta,width,3.4,ctx)?)}else{None};
             for (i,p) in base.iter_mut().enumerate(){
                 if amount[i]<=0.{continue;}
-                let offset=drift.as_ref().map_or(0.,|low|low[i]*amount[i]);
-                p[channel]=unit(p[channel]+delta[i]-offset);
+                let offset=match (&drift,&mass){
+                    (Some(low),Some(weight)) if weight[i]>0.=>low[i]*(amount[i]/weight[i]),
+                    _=>0.,
+                };
+                p[channel]=unit(p[channel]+(delta[i]-offset));
             }
         }
         Ok(())

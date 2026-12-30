@@ -22,23 +22,25 @@ impl Row{
 }
 #[derive(Clone,Copy)]
 enum Item{
-    Command(u16),Aid(Aux),Shape(Draft),Mirror(u8),Space(Kind),Lens(u8),Navigator,Reference,
+    Command(u16),Aid(Aux),Shape(Draft),Mirror(u8),Space(Kind),Lock,Navigator,Reference,
 }
-use Item::{Aid,Command,Lens,Mirror,Navigator,Reference,Shape,Space};
+use Item::{Aid,Command,Lock,Mirror,Navigator,Reference,Shape,Space};
 
 const MENU:[(&str,&[(&str,Item)]);6]=[
     ("工具",&[
-        ("排线",Aid(Aux::Hatch)),("懒人笔",Aid(Aux::Lazy)),("导航器",Navigator),("吸管",Command(261)),
-        ("油漆桶",Command(269)),("渐变",Command(270)),("文字",Command(267)),("裁剪",Command(268)),
+        ("填充",Command(269)),("渐层",Command(270)),("图案",Command(101)),("文字",Command(267)),
+        ("克隆",Aid(Aux::Clone)),("吸管",Command(261)),("裁剪",Command(268)),
         ("标尺测量",Command(244)),("套索",Command(272)),("魔棒",Command(273)),("移动",Command(264))
     ]),
     ("参考线",&[
-        ("直尺",Aid(Aux::Line)),("椭圆尺",Aid(Aux::Ellipse)),("参考线",Command(225)),("参考图",Reference),
+        ("直线",Aid(Aux::Line)),("椭圆",Aid(Aux::Ellipse)),("单向排线",Aid(Aux::Hatch)),("Lazy橡筋",Aid(Aux::Lazy)),
+        ("钢笔",Shape(Draft::Pen)),("弧形",Shape(Draft::Arc)),("参考线",Command(225)),("参考图",Reference),
         ("网格",Command(215)),("尺规",Command(230)),("智能参考线",Command(221)),("吸附设置",Command(229))
     ]),
     ("形状",&[
-        ("钢笔",Shape(Draft::Pen)),("矩形",Shape(Draft::Rectangle)),("弧形",Shape(Draft::Arc)),("椭圆",Command(340)),
-        ("直线",Command(339)),("多边形",Command(341)),("箭头",Command(342)),("自定形状",Command(343)),
+        ("线段",Shape(Draft::Line)),("矩形",Shape(Draft::Rectangle)),("圆形",Shape(Draft::Circle)),("路径",Shape(Draft::Path)),
+        ("椭圆",Command(340)),("直线",Command(339)),
+        ("多边形",Command(341)),("箭头",Command(342)),("自定形状",Command(343)),
         ("矢量钢笔",Command(285)),("矢量矩形",Command(274)),("路径选择",Command(289))
     ]),
     ("对称",&[
@@ -49,8 +51,8 @@ const MENU:[(&str,&[(&str,Item)]);6]=[
         ("曲线",Space(Kind::Fisheye)),("等距",Space(Kind::Isometric)),("方格",Space(Kind::Grid)),
     ]),
     ("相机",&[
-        ("广角",Lens(0)),("标准",Lens(1)),("长焦",Lens(2)),("鱼眼",Lens(3)),("俯视",Lens(4)),("仰视",Lens(5)),
-        ("移轴",Lens(6)),("显影",Command(287))
+        ("适应屏幕",Command(209)),("翻转",Command(213)),("锁定",Lock),("导航器",Navigator),
+        ("放大",Command(211)),("缩小",Command(212)),("实际像素",Command(210)),("还原角度",Command(214))
     ]),
 ];
 
@@ -58,35 +60,25 @@ pub(super) fn symbol(a:Aux)->Icon{
     match a{
         Aux::Line=>Icon::Ruler,Aux::Ellipse=>Icon::Circle,Aux::Hatch=>Icon::AlignJustify,
         Aux::Lazy=>Icon::Spline,Aux::Symmetry=>Icon::FlipHorizontal2,Aux::Space=>Icon::Box,
+        Aux::Clone=>Icon::Stamp,
     }
 }
 fn icon_for(item:Item)->Icon{
     match item{
         Command(code)=>match code{
-            261=>Icon::Pipette,269=>Icon::PaintBucket,270=>Icon::Blend,267=>Icon::Type,268=>Icon::Crop,
+            261=>Icon::Pipette,269=>Icon::PaintBucket,270=>Icon::Blend,267=>Icon::Type,268=>Icon::Crop,101=>Icon::Grid2X2,
+            209=>Icon::Maximize,213=>Icon::FlipHorizontal2,211=>Icon::ZoomIn,212=>Icon::ZoomOut,
+            210=>Icon::Square,214=>Icon::RotateCcw,
             244=>Icon::Ruler,272=>Icon::Lasso,273=>Icon::Wand,264=>Icon::Move,
             225=>Icon::Plus,215=>Icon::Grid2X2,230=>Icon::DraftingCompass,221=>Icon::Magnet,229=>Icon::Settings2,
             340=>Icon::Circle,339=>Icon::Minus,341=>Icon::Hexagon,342=>Icon::ArrowUpRight,343=>Icon::Star,
             274=>Icon::Square,285=>Icon::PenTool,289=>Icon::MousePointer2,_=>Icon::SlidersHorizontal,
         }
         Shape(Draft::Pen)=>Icon::PenTool,Shape(Draft::Rectangle)=>Icon::Square,Shape(Draft::Arc)=>Icon::Spline,
+        Shape(Draft::Line)=>Icon::Minus,Shape(Draft::Circle)=>Icon::Circle,Shape(Draft::Path)=>Icon::PenTool,
         Aid(a)=>symbol(a),Navigator=>Icon::Map,Reference=>Icon::Image,Mirror(_)=>Icon::FlipHorizontal2,
-        Space(_)=>Icon::Box,Lens(n)=>match n{
-            0=>Icon::ZoomOut,1=>Icon::Camera,2=>Icon::ZoomIn,3=>Icon::Aperture,
-            4=>Icon::ArrowDown,5=>Icon::ArrowUp,_=>Icon::Move,
-        },
+        Space(_)=>Icon::Box,Lock=>Icon::Lock,
     }
-}
-fn camera(which:u8)->(Kind,guides::Camera){
-    let mut cam=guides::Camera{fov:65.,yaw:32.,pitch:15.,..Default::default()};
-    let mut kind=Kind::Perspective3;
-    match which{
-        0=>cam.fov=106.,1=>cam.fov=55.,2=>cam.fov=25.,
-        3=>{kind=Kind::Fisheye;cam.fov=192.;}
-        4=>cam.pitch=55.,5=>cam.pitch=-55.,
-        _=>{kind=Kind::Perspective2;cam.shift_y=-29.;cam.pitch=0.;}
-    }
-    (kind,cam)
 }
 fn mirror(which:u8)->Symmetry{
     match which{
@@ -98,6 +90,8 @@ fn selected(d:&Desk,item:Item)->bool{
     match item{
         Aid(a)=>d.creative_enabled(a),
         Navigator=>d.creative.navigator.open,
+        Lock=>d.creative_camera_locked(),
+        Command(213)=>d.view.mirror,
         Reference=>false,
         Command(215)=>d.grid,
         Command(221)=>d.aids.preferences().smart,
@@ -109,10 +103,6 @@ fn selected(d:&Desk,item:Item)->bool{
             else{sym.base()==mirror(n)}
         }
         Space(k)=>d.creative.space.as_ref().is_some_and(|s|s.kind()==k),
-        Lens(n)=>d.creative.space.as_ref().is_some_and(|s|{
-            let (kind,cam)=camera(n);
-            s.kind()==kind&&s.rule().camera.as_ref()==Some(&cam)
-        }),
     }
 }
 fn stencil(p:&Painter,center:Pos2,item:Item,color:C){
@@ -198,12 +188,7 @@ impl Desk{
             }
             Mirror(n)=>self.choose_symmetry(mirror(n)),
             Space(k)=>self.choose_space(k),
-            Lens(n)=>{
-                let (kind,cam)=camera(n);
-                self.choose_space(kind);
-                let dimensions=self.editor.doc().dimensions();
-                if let Some(space)=&mut self.creative.space&&let Err(error)=space.camera(cam,dimensions){self.message=error;}
-            }
+            Lock=>self.set_camera_lock(!self.creative_camera_locked()),
         }
         self.context.request_repaint();
     }
@@ -262,13 +247,14 @@ impl Desk{
                         let cell=Rect::from_min_size(pos2(left,band.min.y),vec2(stride,band.height()));
                         if !cell.intersects(band){continue}
                         let active=selected(self,item);
-                        let color=if active{FOCUS}else{TEXT};
+                        let locked=self.creative_camera_locked()&&matches!(item,Command(209..=214));
+                        let color=if locked{C::from_gray(134)}else if active{FOCUS}else{TEXT};
                         let c=cell.center();
                         if active{painter.rect_filled(cell.shrink2(vec2(3.,2.)),12.,C::from_rgb(54,76,96));}
                         stencil(&painter,c-vec2(0.,11.),item,color);
                         let font=(stride*0.92/title.chars().count()as f32).clamp(10.5,13.);
                         painter.text(c+vec2(0.,18.),Align2::CENTER_CENTER,title,FontId::proportional(font),color);
-                        if hit.clicked()&&hit.interact_pointer_pos().is_some_and(|pos|cell.contains(pos)){
+                        if !locked&&hit.clicked()&&hit.interact_pointer_pos().is_some_and(|pos|cell.contains(pos)){
                             pick=Some(item);
                         }
                     }

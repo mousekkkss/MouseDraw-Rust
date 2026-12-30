@@ -30,13 +30,13 @@ const BLUE:C=C::from_rgb(62,160,250);
 const RED:C=C::from_rgb(238,65,58);
 
 #[derive(Clone,Copy,PartialEq,Eq,Hash,Debug)]
-enum Aux{Line,Ellipse,Hatch,Lazy,Symmetry,Space}
+enum Aux{Line,Ellipse,Hatch,Lazy,Symmetry,Space,Clone}
 impl Aux{
-    const ALL:[Self;6]=[Self::Space,Self::Symmetry,Self::Line,Self::Ellipse,Self::Hatch,Self::Lazy];
+    const ALL:[Self;7]=[Self::Clone,Self::Space,Self::Symmetry,Self::Line,Self::Ellipse,Self::Hatch,Self::Lazy];
     fn title(self)->&'static str{
         match self{
             Self::Line=>"直尺",Self::Ellipse=>"椭圆尺",Self::Hatch=>"排线",
-            Self::Lazy=>"懒人笔",Self::Symmetry=>"对称",Self::Space=>"透视",
+            Self::Lazy=>"Lazy橡筋",Self::Symmetry=>"对称",Self::Space=>"透视",Self::Clone=>"克隆",
         }
     }
 }
@@ -50,10 +50,12 @@ pub struct Creative{
     previous:BTreeMap<u64,([u32;2],Space)>,
     space:Option<Space>,
     axis_lock:bool,
+    camera_lock:bool,
     drag:Option<Drag>,
     handles:Vec<Grip>,
     navigator:Navigator,
     bounds:Vec<Rect>,
+    picker:Option<Rect>,
     rows:[catalog::Row;6],
     slide:Option<(usize,f32)>,
     suspended:bool,
@@ -63,6 +65,7 @@ impl Creative{
         self.navigator.reset_graphics();
         if let Some(space)=&mut self.space{space.release();}
         self.bounds.clear();
+        self.picker=None;
         self.handles.clear();
     }
     fn switch(&mut self,key:u64,size:[u32;2]){
@@ -85,9 +88,11 @@ impl Desk{
         self.shell.options.creative&&matches!(self.shell.active_layout,Mode::Tablet|Mode::Sketch)
     }
     pub(crate) fn creative_detach(&mut self){
+        self.set_camera_lock(false);
         self.creative_abort_drag();
         self.creative.pane=None;
         self.creative.bounds.clear();
+        self.creative.picker=None;
         self.creative.handles.clear();
         if self.drafting.shape().is_some(){self.drafting_select(None);}
         if self.tracing.active(){self.tracing.suspend(true);self.creative.suspended=true;}
@@ -123,6 +128,17 @@ impl Desk{
         self.creative_active()&&!self.focus&&!self.gallery.open&&(self.creative.pane.is_some()
             ||self.creative.bounds.iter().any(|r|r.contains(pos)))
     }
+    pub(crate) fn creative_color_button(&self)->Option<Rect>{
+        self.creative.picker.filter(|_|self.creative_active()&&!self.focus)
+    }
+    pub(crate) fn creative_camera_locked(&self)->bool{
+        self.creative_active()&&self.creative.camera_lock
+    }
+    fn set_camera_lock(&mut self,on:bool){
+        self.creative.camera_lock=on;
+        self.view.locked=on;
+        self.context.request_repaint();
+    }
     pub(crate) fn creative_space(&self)->Option<&Rulers>{
         if !self.creative_active()||self.creative.owner!=Some((self.projects.current.key,self.editor.doc().dimensions())){return None}
         Some(&self.creative.space.as_ref()?.rules)
@@ -146,6 +162,7 @@ impl Desk{
             Aux::Hatch=>state.hatching.enabled,
             Aux::Symmetry=>self.shell.options.symmetry!=Symmetry::None,
             Aux::Space=>self.creative.space.is_some(),
+            Aux::Clone=>self.input.extra==Some(275),
         }
     }
     fn current_aux(&self)->Option<Aux>{
@@ -161,6 +178,7 @@ impl Desk{
             Aux::Hatch=>{self.tracing.set_hatching(mousedraw_rulers::Hatching{enabled:false,..state.hatching});}
             Aux::Symmetry=>self.shell.options.symmetry=Symmetry::None,
             Aux::Space=>self.creative.space=None,
+            Aux::Clone=>{self.run_command(259);}
         }
         if self.current_aux().is_none(){self.creative.pane=None;}
         self.context.request_repaint();
@@ -171,6 +189,16 @@ impl Desk{
         let state=self.tracing.settings();
         self.tracing.suspend(false);
         match kind{
+            Aux::Clone=>{
+                if self.drafting.shape().is_some(){self.drafting_select(None);}
+                if self.run_command(275)&&self.input.extra==Some(275){
+                    self.tracing.select(Axis::Off);
+                    self.creative.space=None;
+                    self.creative.active=Some(kind);
+                    self.creative_panel(Pane::Parameters);
+                }
+                return
+            }
             Aux::Line|Aux::Ellipse=>{
                 if self.drafting.shape().is_some(){self.drafting_select(None);}
                 self.creative.space=None;

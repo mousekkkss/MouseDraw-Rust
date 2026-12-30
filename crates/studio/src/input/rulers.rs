@@ -9,9 +9,10 @@ impl Desk{
     }
     pub(super) fn start_ruler_trace(&mut self,down:InkPoint){
         self.input.trace=None;
+        if self.drafting.following(){self.paint.constrain_preview();}
         if !self.tracing.active(){return;}
         let pixel=1./self.view.zoom;
-        self.input.trace=if self.guide_locked(){
+        self.input.trace=if self.guide_locked()||self.drafting.following(){
             self.tracing.begin_auxiliary(down,pixel)
         }else{
             self.tracing.begin_ink(down,pixel)

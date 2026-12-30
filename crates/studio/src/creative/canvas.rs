@@ -59,6 +59,7 @@ fn symmetry(p:&Painter,v:&View,sym:Symmetry,prefs:&crate::guides::Preferences,in
 }
 impl Desk{
     pub(crate) fn creative_overlay(&mut self,ui:&Ui){
+        self.view.locked=self.creative_camera_locked();
         let v=self.view;
         if !v.rect.is_positive()||self.geometry.active(){return}
         let creative=self.creative_active();
@@ -69,6 +70,7 @@ impl Desk{
             self.creative.handles.clear();
             if let Some(space)=&mut self.creative.space{space.draw(&p,&v);}
             self.trajectory(&p);
+            self.draw_clone_anchor(&p);
             let busy=self.input.contact.is_some();
             symmetry(&p,&v,self.shell.options.symmetry,self.aids.preferences(),busy);
             if !busy&&!self.focus&&!self.aids.modal()&&self.creative.pane.is_none(){

@@ -37,6 +37,10 @@ impl Desk{
                 self.view.radians=0.23;
                 self.navigator_fixture();
             }
+            7=>self.creative_select(Aux::Clone),
+            8=>{self.creative_panel(Pane::Size);}
+            9=>{self.run_command(373);}
+            10=>{self.run_command(135);}
             _=>{}
         }
     }
@@ -160,6 +164,24 @@ fn cropped_navigator_uses_canvas_transform_with_mirroring(){
         }
     }
 }
+#[test]
+fn camera_lock_preserves_tool_pose_and_explicit_layout_reflow(){
+    let mut d=scene();
+    let view=d.view;
+    d.set_camera_lock(true);
+    d.view.gesture(pos2(402.,404.),pos2(213.,280.),1.85,0.52);
+    assert_eq!(d.view.pan,view.pan);
+    assert_eq!(d.view.zoom,view.zoom);
+    assert_eq!(d.view.radians,view.radians);
+    d.view.layout(Rect::from_min_size(Pos2::ZERO,vec2(800.,1280.)));
+    assert!(d.view.fitted);
+    assert_ne!(d.view.zoom,view.zoom);
+    d.creative_toggle();
+    assert!(!d.view.locked);
+    d.view.gesture(d.view.rect.center(),d.view.rect.center(),1.5,0.);
+    assert!(!d.view.fitted);
+}
+
 #[test]
 fn modal_catalog_captures_the_first_outside_press_and_back_dismisses_it(){
     let mut d=scene();

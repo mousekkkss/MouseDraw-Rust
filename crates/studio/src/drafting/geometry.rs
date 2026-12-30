@@ -10,9 +10,11 @@ pub(super) struct Knot{
     pub at:Pos2,
     pub smooth:bool,
     pub handle:Option<Vec2>,
+    /// A path shape can bow a single span without moving either node.
+    pub rise:f32,
 }
 impl Knot{
-    pub fn new(at:Pos2)->Self{Self{at,smooth:false,handle:None}}
+    pub fn new(at:Pos2)->Self{Self{at,smooth:false,handle:None,rise:0.}}
 }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
@@ -66,15 +68,15 @@ impl Bow{
             _=>Self{rise:(self.rise+delta.dot(self.normal())).clamp(-131072.,131072.),..self},
         }
     }
-    fn flatten(self,tol:f32)->Vec<Pos2>{
+    fn flatten(self,tol:f32,budget:usize)->Vec<Pos2>{
         let half=f64::from(self.a.distance(self.b))*0.5;
         let h=f64::from(self.rise);
-        if half<1e-5||h.abs()<f64::from(tol)*0.2{return vec![self.a,self.b];}
+        if budget<2||half<1e-5||h.abs()<f64::from(tol)*0.2{return vec![self.a,self.b];}
         let c=(h*h-half*half)/(2.*h);
         let radius=c.hypot(half);
         let arc=-4.*(h/half).atan();
         let segments=((arc.abs()*(radius/(8.*f64::from(tol))).sqrt()).ceil()as usize)
-            .clamp(2,MAX_STEPS-2).next_multiple_of(2);
+            .clamp(2,budget.min(MAX_STEPS-2)&!1usize).next_multiple_of(2);
         let mut out=Vec::with_capacity(segments+1);
         let o=self.a.lerp(self.b,0.5);
         let axis=(self.b-self.a).normalized();
@@ -95,6 +97,27 @@ impl Bow{
     }
 }
 
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub(super) struct Ring{pub center:Pos2,pub rim:Pos2}
+impl Ring{
+    pub fn drag(self,i:usize,delta:Vec2)->Self{
+        Self{center:if i==0{self.center+delta}else{self.center},rim:self.rim+delta}
+    }
+    fn flatten(self,tol:f32)->Vec<Pos2>{
+        let axis=self.rim-self.center;
+        let steps=((std::f32::consts::PI*(axis.length()/(2.*tol)).sqrt()).ceil()as usize)
+            .clamp(12,MAX_STEPS-4).next_multiple_of(4);
+        let mut result=Vec::with_capacity(steps+1);
+        result.push(self.rim);
+        for i in 1..steps{
+            let r=std::f32::consts::TAU*i as f32/steps as f32;
+            result.push(self.center+egui::emath::Rot2::from_angle(r)*axis);
+        }
+        result.push(self.rim);
+        result
+    }
+}
+
 #[derive(Clone,Debug,Default,PartialEq)]
 pub(super) struct Draft{
     pub nodes:Vec<Knot>,
@@ -102,12 +125,20 @@ pub(super) struct Draft{
     pub locked:bool,
     pub block:Option<Block>,
     pub bow:Option<Bow>,
-    pub press:Option<[InkPoint;2]>,
+    pub ring:Option<Ring>,
+    pub sensors:Vec<InkPoint>,
 }
 impl Draft{
     pub fn anchor(&self)->Option<Pos2>{
         self.nodes.first().map(|p|p.at).or_else(||self.block.map(|r|r.handle(0,1.)))
-            .or_else(||self.bow.map(|b|b.a))
+            .or_else(||self.bow.map(|b|b.a)).or_else(||self.ring.map(|c|c.rim))
+    }
+    pub fn span(&self,i:usize)->Bow{
+        Bow{a:self.nodes[i].at,b:self.nodes[(i+1)%self.nodes.len()].at,rise:self.nodes[i].rise}
+    }
+    pub fn same_outline(&self,other:&Self)->bool{
+        self.nodes==other.nodes&&self.closed==other.closed&&self.block==other.block&&
+            self.ring==other.ring&&self.bow==other.bow
     }
     pub fn tangent(&self,i:usize)->Vec2{
         let n=self.nodes.len();
@@ -123,7 +154,8 @@ impl Draft{
     pub fn points(&self,tol:f32)->Vec<Pos2>{
         let tol=tol.clamp(0.002,2.);
         if let Some(r)=self.block{return [0,2,4,6,0].map(|i|r.handle(i,1.)).to_vec();}
-        if let Some(b)=self.bow{return b.flatten(tol);}
+        if let Some(b)=self.bow{return b.flatten(tol,MAX_STEPS-1);}
+        if let Some(c)=self.ring{return c.flatten(tol);}
         let n=self.nodes.len();
         if n==0{return vec![];}
         let mut out=vec![self.nodes[0].at];
@@ -137,7 +169,12 @@ impl Draft{
             let c=a+self.tangent(i);
             let d=b-self.tangent(j);
             let budget=MAX_STEPS-(steps-i);
-            flatten([a,c,d,b],tol*tol,budget,0,&mut out);
+            if self.nodes[i].rise.abs()>0.0001{
+                let spare=budget.saturating_sub(out.len());
+                out.extend(self.span(i).flatten(tol,spare).into_iter().skip(1));
+            }else{
+                flatten([a,c,d,b],tol*tol,budget,0,&mut out);
+            }
         }
         out
     }

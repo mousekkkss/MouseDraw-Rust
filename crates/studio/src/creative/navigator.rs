@@ -141,8 +141,8 @@ impl Desk{
             }
             let hit=ui.interact(well,ui.id().with("navigate"),Sense::click_and_drag());
             if hit.clicked()&&nav.error.take().is_some(){nav.state=None;}
-            else if hit.double_clicked(){view.fit();}
-            else if (hit.is_pointer_button_down_on()||hit.clicked())&&let Some(p)=hit.interact_pointer_pos(){
+            else if !view.locked&&hit.double_clicked(){view.fit();}
+            else if !view.locked&&(hit.is_pointer_button_down_on()||hit.clicked())&&let Some(p)=hit.interact_pointer_pos(){
                 let coord=((image.clamp(p)-image.min)*(view.size.x/image.width())).to_pos2();
                 view.gesture(view.screen(coord),view.rect.center(),1.,0.);
                 view.constrain_touch();
@@ -152,7 +152,9 @@ impl Desk{
             let width=(r.width()-14.)/4.;
             for (i,(ic,name,scale)) in [(Icon::Minus,"缩小",0.8),(Icon::Maximize,"适应画布",0.),(Icon::RotateCcw,"还原角度",-1.),(Icon::Plus,"放大",1.25)].into_iter().enumerate(){
                 let button=Rect::from_min_size(r.left_bottom()+vec2(7.+i as f32*width,-39.),vec2(width,36.));
-                if bar::icon(ui,button,ic,name,false,17.).clicked(){
+                if view.locked{
+                    crate::dock::chrome::glyph(ui,button,ic,17.,C::from_gray(123));
+                }else if bar::icon(ui,button,ic,name,false,17.).clicked(){
                     let m=view.rect.center();
                     if scale==0.{view.fit();}
                     else if scale<0.{view.gesture(m,m,1.,-view.radians);}

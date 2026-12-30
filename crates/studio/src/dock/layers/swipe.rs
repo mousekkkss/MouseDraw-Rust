@@ -180,7 +180,7 @@ impl LayerPanel{
                 if group&&row.thumb.contains(t.start) {
                     edit(d,"折叠图层组",|doc|doc.active_mut().expanded=!doc.active_layer().expanded);
                 }else if active{
-                    if strip{d.panel=true;}
+                    if strip&&!d.creative_active(){d.panel=true;}
                     else{self.run(d,Action::Options);}
                 }
             }

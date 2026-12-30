@@ -420,6 +420,10 @@ fn offscreen_draw_and_readback() {
         ("creative-navigator",true,1280,800),
         ("creative-portrait",true,800,1280),
         ("creative-compact",true,384,720),
+        ("creative-clone",true,1280,800),
+        ("creative-width",true,1280,800),
+        ("creative-colour",true,1280,800),
+        ("creative-layers",true,1280,800),
         ("tablet", true, 1280, 800),
         ("tablet-layers", true, 1280, 800),
         ("float", true, 1280, 800),
@@ -584,6 +588,10 @@ fn offscreen_draw_and_readback() {
             "creative-kaleidoscope"=>d.creative_example(5),
             "creative-navigator"=>d.creative_example(6),
             "creative-portrait"|"creative-compact"=>d.creative_example(1),
+            "creative-clone"=>d.creative_example(7),
+            "creative-width"=>d.creative_example(8),
+            "creative-colour"=>d.creative_example(9),
+            "creative-layers"=>d.creative_example(10),
             "settings" => {
                 d.shell.settings = true;
                 d.shell.settings_tab = 1;

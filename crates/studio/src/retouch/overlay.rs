@@ -68,6 +68,7 @@ impl Desk{
     pub fn retouch_overlay(&mut self,ui:&Ui){
         self.retouch.overlay.poll(ui.ctx());
         let Some(code)=self.input.extra.filter(|c|Self::retouch_tool(*c))else{return};
+        if self.retouch.sample_drag.is_some(){return}
         if code==281{self.patch_overlay(ui);return}
         if self.retouch.modal()||self.input.space||self.input.pan.is_some()||self.input.picker{return}
         let painter=ui.painter().with_clip_rect(self.view.rect);

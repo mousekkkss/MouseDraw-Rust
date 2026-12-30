@@ -112,6 +112,7 @@ impl Desk{
     }
     pub fn guides_pointer(&mut self,p:Pointer,position:Pos2)->bool{
         if self.creative_dragging()&&self.creative_pointer(p,position){return true;}
+        if self.input.extra==Some(275)&&self.creative_active()&&self.clone_anchor_pointer(p,position){return true;}
         if let Some(mut drag)=self.aids.drag.take(){
             if (drag.first.id,drag.first.source)!=(p.id,p.source){
                 if drag.first.source==Source::Finger&&p.phase==Phase::Down{

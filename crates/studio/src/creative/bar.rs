@@ -39,7 +39,7 @@ pub(super) fn center_bar(screen:Rect,reserve:f32,tabs:bool)->Rect{
     let x=screen.center().x-width*0.5;
     let single=right-width>=screen.left()+120.;
     let x=if single{x.min(right-width)}else{x};
-    let y=if single{8.}else if tabs{105.}else{62.};
+    let y=if single{8.}else if tabs{119.}else{62.};
     Rect::from_min_size(pos2(x,screen.top()+y),vec2(width,61.))
 }
 pub(super) fn sub(ui:&mut Ui,r:Rect,key:&str)->Ui{
@@ -54,7 +54,7 @@ fn close_icon(ui:&Ui,r:Rect){
         ui.painter().line_segment([c-d,c+d],Stroke::new(1.3,TEXT));
     }
 }
-enum Badge{Close(Aux),Magnet,Grid}
+enum Badge{Close(Aux),Magnet,Grid,Sample}
 impl Desk{
     pub(crate) fn creative_ui(&mut self,ctx:&Context){
         if self.creative.suspended{self.tracing.suspend(false);self.creative.suspended=false;}
@@ -64,12 +64,24 @@ impl Desk{
         let pane=self.creative.pane;
         let reserve=self.shell.window_width();
         let tabs=!self.projects.tabs.is_empty();
-        let center=center_bar(screen,reserve,tabs);
+        let base=center_bar(screen,reserve,tabs);
+        let mut center=base;
         let gear=self.current_aux().is_some();
         let home=Rect::from_min_size(screen.min+vec2(8.,8.),Vec2::splat(46.));
         let cog=home.translate(vec2(53.,0.));
         let right=screen.right()-9.-reserve;
         let strip=Rect::from_min_max(pos2((right-200.).max(if gear{cog.right()+5.}else{home.right()+5.}),home.top()),pos2(right,home.bottom()));
+        if self.shell.options.creative_anchor.is_some(){
+            let mut pos=crate::shell::position(self.shell.options.creative_anchor,base.min,screen,base.size());
+            let shifted=Rect::from_min_size(pos,base.size());
+            if shifted.intersects(strip)||shifted.intersects(home)||(gear&&shifted.intersects(cog)){
+                pos.y=base.top().max(home.bottom()+6.);
+            }
+            center=Rect::from_min_size(pos,base.size());
+            if tabs&&center.bottom()>screen.top()+72.&&center.top()<screen.top()+115.{
+                center=base;
+            }
+        }
         self.creative.bounds.extend([home,strip,center]);
         island(ctx,"creative-home",home,false,|ui,r|{
             let button=ui.interact(r,ui.id().with("home"),Sense::click()).on_hover_text("主页");
@@ -102,7 +114,7 @@ impl Desk{
                 }
             }
         });
-        let y=(center.bottom()+8.).max(screen.top()+if tabs{104.}else{66.});
+        let y=(base.bottom()+8.).max(screen.top()+if tabs{119.}else{66.});
         self.badges(ctx,screen,y);
         self.navigator_ui(ctx,screen);
         let Some(current)=self.creative.pane else{return};
@@ -110,10 +122,13 @@ impl Desk{
             Pane::Catalog=>catalog_rect(screen),
             Pane::Parameters|Pane::Size|Pane::Power=>{
                 let simple=current!=Pane::Parameters;
-                let top=if simple{center.bottom()+8.}else{home.bottom()+9.};
+                let top=if simple{
+                    if center.bottom()+148.>screen.bottom(){(center.top()-140.).max(screen.top()+8.)}
+                    else{center.bottom()+8.}
+                }else{home.bottom()+9.};
                 let w=(screen.width()-18.).clamp(1.,306.);
                 let h=(screen.bottom()-top-8.).clamp(1.,if simple{132.}else{472.});
-                let x=if simple{center.center().x-w*0.5}else{screen.left()+9.};
+                let x=if simple{(center.center().x-w*0.5).min(screen.right()-w-9.).max(screen.left()+9.)}else{screen.left()+9.};
                 Rect::from_min_size(pos2(x,top),vec2(w,h))
             }
             Pane::Edit|Pane::More=>{
@@ -164,6 +179,10 @@ impl Desk{
     fn creative_commands(&mut self,ui:&mut Ui,pane:Pane){
         if pane==Pane::More{
             if ui.button("工作台设置…").clicked(){self.creative.pane=None;self.shell.settings=true;}
+            if self.shell.options.creative_anchor.is_some()&&ui.button("浮条归位").clicked(){
+                self.shell.options.creative_anchor=None;
+                self.creative.pane=None;
+            }
             if ui.button("返回常规布局").clicked(){self.creative_toggle();return}
             ui.separator();
             self.tool_menu(ui);
@@ -186,6 +205,14 @@ impl Desk{
         let edge=screen.left()+9.+if left{reserve}else{0.};
         let mut x=right-46.;
         let mut index=0;
+        if self.creative_camera_locked(){
+            let rect=Rect::from_min_size(pos2(x,y),Vec2::splat(46.));
+            self.creative.bounds.push(rect);
+            island(ctx,"creative-locked",rect,false,|ui,r|{
+                if icon(ui,r,Icon::Lock,"解除相机锁定",true,20.).clicked(){self.set_camera_lock(false);}
+            });
+            x-=53.;
+        }
         if let Some(shape)=self.drafting.shape(){
             let cell=Rect::from_min_size(pos2(x,y),Vec2::splat(46.));
             self.creative.bounds.push(cell);
@@ -194,6 +221,9 @@ impl Desk{
                     crate::drafting::Shape::Pen=>Icon::PenTool,
                     crate::drafting::Shape::Rectangle=>Icon::Square,
                     crate::drafting::Shape::Arc=>Icon::Spline,
+                    crate::drafting::Shape::Line=>Icon::Minus,
+                    crate::drafting::Shape::Circle=>Icon::Circle,
+                    crate::drafting::Shape::Path=>Icon::PenTool,
                 };
                 let exit=icon(ui,r,symbol,"结束形状工具",false,21.).clicked();
                 close_icon(ui,r);
@@ -203,7 +233,9 @@ impl Desk{
         }
         for aux in Aux::ALL{
             if !self.creative_enabled(aux){continue}
-            for badge in [Badge::Close(aux),Badge::Magnet,Badge::Grid].into_iter().take(if aux==Aux::Space{3}else{1}){
+            let secondary=if aux==Aux::Clone{Badge::Sample}else{Badge::Magnet};
+            let n=match aux{Aux::Space=>3,Aux::Clone=>2,_=>1};
+            for badge in [Badge::Close(aux),secondary,Badge::Grid].into_iter().take(n){
                 if x<edge{x=right-46.;y+=53.;}
                 let cell=Rect::from_min_size(pos2(x,y),Vec2::splat(46.));
                 self.creative.bounds.push(cell);
@@ -220,6 +252,10 @@ impl Desk{
                             &&icon(ui,r,Icon::Magnet,"透视吸附",s.rules.snap,20.).clicked(){s.rules.snap=!s.rules.snap;},
                         Badge::Grid=>if let Some(s)=&mut self.creative.space
                             &&icon(ui,r,Icon::Grid2X2,"显示透视网格",s.grid,20.).clicked(){s.grid=!s.grid;},
+                        Badge::Sample=>if icon(ui,r,Icon::Pipette,"选取克隆源",self.clone_pending(),20.).clicked(){
+                            self.clone_pick();
+                            self.creative.pane=None;
+                        },
                     }
                 });
                 x-=53.;index+=1;
@@ -241,17 +277,8 @@ impl Desk{
                 }
             }
             let picker=slot(4);
-            let [r,g,b]=self.color;
-            let c=picker.center();
-            ui.painter().circle_filled(c,16.,C::from_rgb(r,g,b));
-            ui.painter().circle_stroke(c,16.,Stroke::new(1.8,TEXT));
-            if self.shell.transparent{
-                ui.painter().line_segment([c-vec2(11.,-11.),c+vec2(11.,-11.)],Stroke::new(2.,RED));
-            }
-            if ui.interact(picker,ui.id().with("ink-color"),Sense::click()).on_hover_text("颜色").clicked(){
-                self.creative.pane=None;
-                self.run_command(315);
-            }
+            self.creative.picker=Some(picker);
+            self.color_disc(ui,picker,r,ctx.screen_rect(),Mode::Tablet);
             for i in [3,5]{
                 let size=i==3;
                 let v=self.ink_value(size);
@@ -280,11 +307,13 @@ impl Desk{
         });
     }
     fn ink_value(&self,size:bool)->f32{
+        if self.input.extra==Some(275){return self.clone_value(size)}
         if size{self.brush().size}
         else if self.tool==mousedraw_ink::Tool::Smudge{self.brush().smudge_strength}
         else{self.brush().opacity}
     }
     fn set_ink_value(&mut self,size:bool,value:f32){
+        if self.input.extra==Some(275){self.set_clone_value(size,value);return}
         if size{self.brush_mut().size=value;}
         else if self.tool==mousedraw_ink::Tool::Smudge{self.brush_mut().smudge_strength=value;}
         else{self.brush_mut().opacity=value;}
@@ -293,7 +322,8 @@ impl Desk{
         let size=pane==Pane::Size;
         let mut v=self.ink_value(size)*if size{1.}else{100.};
         if size{
-            if ui.add(egui::Slider::new(&mut v,0.1..=4096.).logarithmic(true).suffix(" px")).changed(){self.set_ink_value(true,v);}
+            let range=if self.input.extra==Some(275){1.0..=1200.}else{0.1..=4096.};
+            if ui.add(egui::Slider::new(&mut v,range).logarithmic(true).suffix(" px")).changed(){self.set_ink_value(true,v);}
         }else if ui.add(egui::Slider::new(&mut v,0.0..=100.).suffix("%")).changed(){self.set_ink_value(false,v*0.01);}
         ui.label("在浮条上向上或向右拖动可增大数值");
     }

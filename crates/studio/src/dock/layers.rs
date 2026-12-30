@@ -83,6 +83,9 @@ struct Thumbnail {
 }
 
 struct Scrub {
+    project:u64,
+    revision:u64,
+    selected:HashSet<LayerId>,
     id: LayerId,
     fill: bool,
     value: f32,
@@ -610,13 +613,43 @@ impl LayerPanel {
     pub fn options(&mut self, ctx: &Context, desk: &mut Desk) {
         if self.options_open {
             let mut open = true;
-            egui::Window::new("混合选项")
+            let creative=desk.creative_active();
+            let mut dialog=egui::Window::new("混合选项");
+            if creative{
+                let screen=ctx.screen_rect();
+                let width=(screen.width()-100.).clamp(204.,275.);
+                let x=if desk.controls.left_handed{screen.left()+79.}else{screen.right()-width-95.};
+                dialog=dialog.id(egui::Id::new("creative-layer-options"))
+                    .default_pos(pos2(x,screen.top()+113.))
+                    .default_width(width)
+                    .max_width(width)
+                    .max_height((screen.height()-145.).max(160.))
+                    .vscroll(true);
+            }
+            dialog
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
+                    if creative{
+                        ui.spacing_mut().interact_size.y=36.;
+                        ui.spacing_mut().item_spacing=vec2(7.,6.);
+                        ui.spacing_mut().slider_width=(ui.available_width()-125.).clamp(78.,150.);
+                        ui.spacing_mut().combo_width=(ui.available_width()-88.).clamp(109.,176.);
+                    }
                     let layer = desk.editor.doc().active_layer().clone();
-                    ui.label(&layer.name);
+                    if creative{
+                        ui.horizontal(|row|{
+                            let symbol=if layer.visible{Icon::Eye}else{Icon::EyeOff};
+                            let r=row.allocate_exact_size(vec2(38.,37.),Sense::click());
+                            glyph(row,r.0,symbol,19.,row.visuals().text_color());
+                            if r.1.on_hover_text("切换图层显示").clicked(){
+                                edit(desk,"切换图层显示",|d|d.active_mut().visible=!layer.visible);
+                            }
+                            row.add(egui::Label::new(&layer.name).truncate());
+                        });
+                        ui.separator();
+                    }else{ui.label(&layer.name);}
                     ui.add_enabled_ui(!layer.locked, |ui| {
                         egui::ComboBox::from_label("混合模式")
                             .selected_text(layer.blend.name())
@@ -685,6 +718,17 @@ impl LayerPanel {
                     });
                 });
             self.options_open = open;
+            let cancel=!open||ctx.input(|i|!i.focused||i.key_pressed(Key::Escape));
+            if cancel||!ctx.input(|i|i.pointer.any_down()){self.finish_scrub(desk,cancel);}
+        }
+    }
+
+    fn finish_scrub(&mut self,desk:&mut Desk,cancel:bool){
+        if let Some(s)=self.scrub.take()&&!cancel&&s.value!=s.start
+            &&s.project==desk.projects.current.key&&s.revision==desk.editor.revision()
+            &&self.selected==s.selected
+            &&desk.editor.doc().active==s.id{
+            self.run(desk,Action::Amount(s.fill,amount(s.value)));
         }
     }
 
@@ -698,21 +742,28 @@ impl LayerPanel {
     fn slider(
         &mut self,
         ui: &mut Ui,
-        _desk: &mut Desk,
+        desk: &mut Desk,
         id: LayerId,
         fill: bool,
         stored: u16,
         label: &str,
     ) {
         let mut value = self.displayed(id, fill, stored);
-        let hit = ui.add(
+        let hit = ui.push_id((desk.projects.current.key,id,fill),|ui|ui.add(
             egui::Slider::new(&mut value, 0.0..=100.0)
                 .text(label)
                 .suffix("%")
                 .integer(),
-        );
+        )).inner;
         if hit.changed() {
+            if let Some(s)=&mut self.scrub&&s.id==id&&s.fill==fill{
+                s.value=value;
+                return;
+            }
             self.scrub = Some(Scrub {
+                project:desk.projects.current.key,
+                revision:desk.editor.revision(),
+                selected:self.selected.clone(),
                 id,
                 fill,
                 value,
@@ -759,6 +810,9 @@ impl LayerPanel {
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         if hit.drag_started() {
             self.scrub = Some(Scrub {
+                project:desk.projects.current.key,
+                revision:desk.editor.revision(),
+                selected:self.selected.clone(),
                 id,
                 fill,
                 start: value,
@@ -1403,13 +1457,7 @@ impl LayerPanel {
                     set_visible(d, &sweep)
                 });
             }
-            if let Some(s) = self.scrub.take()
-                && !cancel
-                && desk.editor.doc().active == s.id
-                && s.value != s.start
-            {
-                self.run(desk, Action::Amount(s.fill, amount(s.value)));
-            }
+            self.finish_scrub(desk,cancel);
         }
         self.thumbs
             .retain(|_, thumb| thumb.used == desk.frame_count);
@@ -1420,6 +1468,32 @@ impl LayerPanel {
 mod tests {
     use super::*;
     use mousedraw_canvas::{Depth, Editor};
+
+    #[test]
+    fn a_layer_popup_scrub_is_applied_once_only_to_the_original_target(){
+        let mut d=Desk::new(Default::default(),true,None);
+        let mut p=LayerPanel::default();
+        let id=d.editor.doc().active;
+        let make=|d:&Desk|Scrub{project:d.projects.current.key,revision:d.editor.revision(),
+            selected:HashSet::new(),id,fill:false,value:39.,start:100.};
+        let rev=d.editor.revision();
+        p.scrub=Some(make(&d));
+        p.finish_scrub(&mut d,true);
+        p.scrub=Some(Scrub{project:d.projects.current.key.wrapping_add(1),..make(&d)});
+        p.finish_scrub(&mut d,false);
+        p.scrub=Some(make(&d));
+        p.selected.insert(id);
+        p.finish_scrub(&mut d,false);
+        p.selected.clear();
+        assert_eq!(d.editor.revision(),rev);
+        p.scrub=Some(make(&d));
+        p.finish_scrub(&mut d,false);
+        assert_eq!(d.editor.doc().active_layer().opacity,amount(39.));
+        let committed=d.editor.revision();
+        assert_ne!(rev,committed);
+        p.finish_scrub(&mut d,false);
+        assert_eq!(d.editor.revision(),committed);
+    }
 
     #[test]
     fn unchecking_the_active_layer_makes_another_selected_layer_active(){

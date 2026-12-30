@@ -114,6 +114,7 @@ impl Pair {
 }
 #[derive(Default)]
 pub struct Gesture {
+    locked:bool,
     touches: BTreeMap<u64, Touch>,
     pair: Option<Pair>,
     started: u64,
@@ -146,7 +147,7 @@ impl Gesture {
         !self.touches.is_empty()
     }
     pub(crate) fn navigating(&self) -> bool {
-        self.dragging || (self.moved && self.pair.is_some())
+        !self.locked&&(self.dragging || (self.moved && self.pair.is_some()))
     }
     pub fn contains(&self, id: u64) -> bool {
         self.touches.contains_key(&id)
@@ -172,6 +173,7 @@ impl Gesture {
                     *self = Self::default();
                     self.started = p.time_us;
                 }
+                self.locked|=view.locked;
                 self.touches.insert(
                     p.id,
                     Touch {
@@ -185,6 +187,7 @@ impl Gesture {
                 self.rebase(*view);
             }
             Phase::Move | Phase::Up => {
+                self.locked|=view.locked;
                 let n = self.touches.len();
                 let Some(t) = self.touches.get_mut(&p.id) else {
                     return Action::None;
@@ -200,7 +203,7 @@ impl Gesture {
                 // The finger left behind by a pinch often slides just before
                 // lift. A new down may start a new pair, but the tail alone
                 // must never pull the page away from its last pinch anchor.
-                if n == 1 && self.count == 1 && !pick && (self.dragging || distance > TAP) {
+                if !self.locked&&n == 1 && self.count == 1 && !pick && (self.dragging || distance > TAP) {
                     // Direct translation avoids two inverse transforms (and
                     // their accumulated roundoff) on every historical point.
                     view.fitted = false;
@@ -227,7 +230,7 @@ impl Gesture {
                     {
                         self.moved = true;
                     }
-                    if self.moved {
+                    if self.moved&&!self.locked {
                         let base = pair.rotation.to_degrees();
                         let mut angle = if pair.crossing {
                             view.radians.to_degrees()
@@ -334,6 +337,30 @@ mod tests {
         g.process(event(1, Phase::Down, 9), pos2(130., 120.), &mut view, true);
         g.process(event(1, Phase::Move, 10), pos2(150., 120.), &mut view, true);
         assert_ne!(view.pan, settled);
+    }
+    #[test]
+    fn camera_lock_does_not_convert_pinches_to_taps_or_move_the_camera(){
+        let mut v=View::new([1920,1080]);
+        v.layout(Rect::from_min_size(Pos2::ZERO,vec2(1000.,700.)));
+        let mut g=Gesture::default();
+        v.locked=true;
+        let old=(v.pan,v.zoom,v.radians,v.fitted);
+        let a=pos2(220.,260.);
+        let b=pos2(650.,260.);
+        let c=pos2(725.,316.);
+        for (id,phase,pos) in [(1,Phase::Down,a),(1,Phase::Move,b),(2,Phase::Down,a),(1,Phase::Move,c),(2,Phase::Up,a),(1,Phase::Up,c)]{
+            assert!(matches!(g.process(event(id,phase,123),pos,&mut v,false),Action::None));
+            assert!(!g.navigating());
+        }
+        assert_eq!((v.pan,v.zoom,v.radians,v.fitted),old);
+        g.process(event(1,Phase::Down,130),a,&mut v,false);
+        g.process(event(2,Phase::Down,132),b,&mut v,false);
+        g.process(event(1,Phase::Up,135),a,&mut v,false);
+        assert!(matches!(g.process(event(2,Phase::Up,143),b,&mut v,false),Action::Tap(2)));
+        v.locked=false;
+        g.process(event(1,Phase::Down,150),a,&mut v,false);
+        g.process(event(1,Phase::Move,170),b,&mut v,false);
+        assert_ne!(v.pan,old.0);
     }
     #[test]
     fn ui_reports_touch_phase_and_identity_without_fabricated_pressure() {
