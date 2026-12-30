@@ -315,6 +315,7 @@ impl Desk {
             323 => self.shell.options.footer = !self.shell.options.footer,
             324 => self.controls.pressure_enabled = !self.controls.pressure_enabled,
             325 => self.shell.options.precise = !self.shell.options.precise,
+            326 | 327 | 441..=469 if self.retouch_blend_command(code, command_mode(code)) => {}
             326 | 327 | 441..=469 => {
                 let pen = self.input.ink_tool() && self.tool == Tool::Brush;
                 let current = if pen {
