@@ -261,6 +261,10 @@ function Test-PreviewHistory {
     [NativeCanvasProbe]::Send($handle,0x0200,0,10,41)
     $again = Wait-Sheet 'Redo restored the stroke' $true
     if ($again.Painted -ne $restored.Painted) { throw 'Redo coverage mismatch' }
+    # A stable file may still be the previous revision. Click the native
+    # Save control and keep the pointer away from the confirmation dialog.
+    Invoke-PreviewClick ([int](($rightEdge + 30) * $scale)) $y
+    [NativeCanvasProbe]::Send($handle,0x0200,0,10,41)
 }
 
 function Wait-PreviewSave {
@@ -342,9 +346,15 @@ try {
         Test-PreviewHistory
         $project = Wait-PreviewSave
         $originalId = $client.Id
-        if (!$client.CloseMainWindow() -or !$client.WaitForExit(20000) -or $client.ExitCode -ne 0) {
-            throw 'Clean close after autosave failed'
+        Write-Host 'Saved one project. Closing the preview window'
+        if (!$client.CloseMainWindow()) { throw 'Close request rejected' }
+        if (!$client.WaitForExit(20000)) {
+            $client.Refresh()
+            if (!$client.MainWindowHandle) { throw 'Window closed but process stalled during teardown' }
+            $probe = Read-SheetPixels $client.MainWindowHandle $false $false
+            throw "Window stayed open after save. Responding=$($client.Responding) sheet=$($probe | ConvertTo-Json -Compress)"
         }
+        if ($client.ExitCode -ne 0) { throw "Unexpected exit $($client.ExitCode)" }
         $info.ArgumentList.Clear()
         $info.ArgumentList.Add($project)
         $old = $client
