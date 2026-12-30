@@ -131,12 +131,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
             title.push_str(" - 修复");
         }
         let mut imported=legacy.doc;
-        let budget=imported.assets.values().fold(limit,|n,b|n.saturating_sub(b.len()));
-        let remaining=budget.saturating_sub(mds::tile_charge(&imported,budget,ctx)?);
-        if let Err(error)=mousedraw_paths::rebuild_masks(&mut imported,ctx,remaining){
-            ctx.checkpoint()?;
-            warnings.push(format!("保留了原矢量数据，但未重新生成部分矢量蒙版。{error}"));
-        }
+        let remaining=limit.saturating_sub(mds::document_charge(&imported,limit,ctx)?);
+        warnings.extend(mousedraw_legacy::complete_masks(&mut imported,mode==ReadMode::Repair,remaining,ctx)?);
         imported
     } else if matches!(mode, ReadMode::Import | ReadMode::Library) {
         let imported = mousedraw_interchange::open(&path, limit, ctx)?;
@@ -150,6 +146,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
             let budget=doc.assets.values().fold(limit,|n,b|n.saturating_sub(b.len()));
             let rest=budget.saturating_sub(mds::tile_charge(&doc,budget,ctx)?);
             warnings.extend(mousedraw_refine::repair_with_limit(&mut doc,rest,ctx)?);
+            let remaining=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
+            warnings.extend(mousedraw_legacy::complete_masks(&mut doc,true,remaining,ctx)?);
         }else{
             warnings.extend(mousedraw_interchange::guard_native(&mut doc,limit,ctx)?);
         }

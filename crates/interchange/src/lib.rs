@@ -54,9 +54,18 @@ fn signature<R:Read+Seek>(input:&mut R)->Result<[u8;8]>{
 /// Treat refinement data as passive image data on every entry path, including
 /// embedded documents and tab recovery. Keep credentials out of undo snapshots.
 pub fn guard_native(doc:&mut Document,budget:usize,ctx:&Context)->Result<Vec<String>>{
-    let remaining=doc.assets.values().fold(budget,|n,b|n.saturating_sub(b.len()));
-    let rest=remaining.saturating_sub(mousedraw_mds::tile_charge(doc,remaining,ctx)?);
-    mousedraw_refine::sanitize_with_limit(doc,rest,ctx)
+    let mut rest=budget.saturating_sub(mousedraw_mds::document_charge(doc,budget,ctx)?);
+    let mut notes=mousedraw_refine::sanitize_with_limit(doc,rest,ctx)?;
+    if !notes.is_empty(){
+        rest=budget.saturating_sub(mousedraw_mds::document_charge(doc,budget,ctx)?);
+    }
+    notes.extend(mousedraw_legacy::complete_masks(doc,false,rest,ctx)?);
+    Ok(notes)
+}
+fn legacy(mut old:mousedraw_legacy::Imported,budget:usize,ctx:&Context)->Result<Imported>{
+    let rest=budget.saturating_sub(mousedraw_mds::document_charge(&old.doc,budget,ctx)?);
+    old.warnings.extend(mousedraw_legacy::complete_masks(&mut old.doc,false,rest,ctx)?);
+    Ok(Imported{doc:old.doc,warnings:old.warnings})
 }
 fn guarded(mut doc:Document,budget:usize,ctx:&Context)->Result<Imported>{
     let warnings=guard_native(&mut doc,budget,ctx)?;
@@ -74,8 +83,7 @@ fn file(path:&Path,mode:Mode,budget:usize,ctx:&Context)->Result<Imported>{
         let (doc,_)=mousedraw_mds::load_with_limit(path,budget,ctx)?;
         guarded(doc,budget,ctx)?
     }else if &tag==mousedraw_legacy::MAGIC||&tag==mousedraw_legacy::MDRAW{
-        let result=mousedraw_legacy::read(path,false,budget,ctx)?;
-        Imported{doc:result.doc,warnings:result.warnings}
+        legacy(mousedraw_legacy::read(path,false,budget,ctx)?,budget,ctx)?
     }else if path.extension().and_then(|e|e.to_str()).is_some_and(camera::extension){
         camera::open(&mut f,budget,ctx)?
     }else{
@@ -94,8 +102,7 @@ pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
         return guarded(mousedraw_mds::decode_with_limit(data,budget,ctx)?,budget,ctx);
     }
     if &tag==mousedraw_legacy::MAGIC||&tag==mousedraw_legacy::MDRAW{
-        let result=mousedraw_legacy::from_bytes(data,budget,ctx)?;
-        return Ok(Imported{doc:result.doc,warnings:result.warnings});
+        return legacy(mousedraw_legacy::from_bytes(data,budget,ctx)?,budget,ctx);
     }
     decode(&mut input,tag,Mode::Layers,budget,ctx)
 }

@@ -1,5 +1,38 @@
 use super::*;
 const CAP:usize=32<<20;
+
+#[test]
+fn native_import_restores_missing_vector_coverage_before_any_flatten_or_paste(){
+    use mousedraw_canvas::vector_mask;
+    use mousedraw_paths::{Kind,Mask,Paths,Point,Primitive,Work};
+    let ctx=Context::standalone();
+    let mut d=Document::new(40,28,Depth::Sixteen).unwrap();
+    d.paper=None;
+    let inside=[1,129,523,65_535];
+    let outside=[65_535,123,2587,65_535];
+    d.active_mut().pixels.row_mut(17,12,40)[0]=inside;
+    d.active_mut().pixels.row_mut(4,9,40)[0]=outside;
+    let path=Primitive::new(Kind::Rect,Point::new(10.,3.),Point::new(30.,24.)).build("clip").unwrap();
+    let mask=Mask::new(Paths::single(path));
+    mousedraw_paths::set_mask(&mut d,1,Some(&mask),Work::new(&ctx,CAP)).unwrap();
+    // A previously placed MDS 1 copy can contain the editable path but
+    // lack both the native cache and its default coverage.
+    vector_mask::set(&mut d,1,None).unwrap();
+    let bytes=mousedraw_mds::encode_embedded(&d,CAP,&ctx).unwrap();
+    let mut loaded=from_bytes(&bytes,CAP,&ctx).unwrap().doc;
+    assert_eq!(loaded.active_layer().pixels.pixel(4,9),outside);
+    assert!(direct(&loaded,false).is_none());
+    let flat=flatten(&loaded,false,CAP,&ctx).unwrap();
+    assert_eq!(flat.pixel(4,9)[3],0);
+    assert_eq!(flat.pixel(17,12),inside);
+    let cache=loaded.planes[&vector_mask::key(1)].clone();
+    guard_native(&mut loaded,CAP,&ctx).unwrap();
+    assert!(cache.same(&loaded.planes[&vector_mask::key(1)]));
+    let bytes=mousedraw_mds::encode_embedded(&loaded,CAP,&ctx).unwrap();
+    let again=from_bytes(&bytes,CAP,&ctx).unwrap().doc;
+    assert_eq!(vector_mask::weight(&again,again.active_layer(),4,9),0);
+    assert_eq!(again.active_layer().pixels.pixel(4,9),outside);
+}
 #[test]
 fn image_import_preserves_full_precision_and_hidden_chroma(){
     let mut png=vec![];

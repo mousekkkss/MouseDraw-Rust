@@ -1,6 +1,7 @@
 use super::*;
 use mousedraw_canvas::vector_mask;
 use mousedraw_paths::{Kind,Mask,Paths,Point,Primitive,Work};
+use std::sync::Arc;
 
 fn make(ctx:&Context)->Document{
     let mut d=Document::new(271,59,Depth::Sixteen).unwrap();
@@ -15,6 +16,56 @@ fn make(ctx:&Context)->Document{
     mask.linked=false;
     mousedraw_paths::set_mask(&mut d,1,Some(&mask),Work::new(ctx,LIMIT)).unwrap();
     d
+}
+
+#[test]
+fn two_stage_mask_import_is_atomic_and_repair_hides_only_unreadable_layers(){
+    let ctx=Context::standalone();
+    let original=make(&ctx);
+    let mut d=original.clone();
+    vector_mask::set(&mut d,1,None).unwrap();
+    let mut bad=Layer::empty(2,"opaque");
+    bad.pixels.row_mut(9,10,271)[0]=[11,223,59,65535];
+    let raw:Arc<str>=r#"{"vectorMask":true,"future":1}"#.into();
+    bad.metadata.insert(manifest::ROW.into(),raw.clone());
+    d.layers.push(bad);
+    let stop=Context::from_stop(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    assert!(complete_masks(&mut d,true,LIMIT,&stop).is_err());
+    assert!(d.planes.is_empty()&&d.layers[1].visible);
+    assert!(complete_masks(&mut d,false,LIMIT,&ctx).is_err());
+    assert!(d.planes.is_empty()&&d.layers[1].visible);
+    assert_eq!(d.layers[0].mask_weight(127,18),16231);
+    let notes=complete_masks(&mut d,true,LIMIT,&ctx).unwrap();
+    assert_eq!(notes.len(),1);
+    assert!(!d.layers[1].visible);
+    assert!(d.layers[0].visible);
+    assert_eq!(d.layers[1].metadata[manifest::ROW],raw);
+    assert_eq!(d.layers[1].pixels.pixel(9,10),[11,223,59,65535]);
+    for x in 0..d.width{
+        assert_eq!(vector_mask::weight(&d,&d.layers[0],x,18),
+            vector_mask::weight(&original,&original.layers[0],x,18));
+    }
+}
+
+#[test]
+fn rebuild_missing_cache_never_replaces_healthy_coverage_or_enables_a_disabled_path(){
+    let ctx=Context::standalone();
+    let mut d=make(&ctx);
+    let name=vector_mask::key(1);
+    let saved=d.planes[&name].clone();
+    assert!(complete_masks(&mut d,false,1,&ctx).unwrap().is_empty());
+    assert!(d.planes[&name].same(&saved));
+    d.planes.remove(&name);
+    assert!(complete_masks(&mut d,false,1,&ctx).is_err());
+    assert!(d.planes.is_empty());
+    complete_masks(&mut d,false,LIMIT,&ctx).unwrap();
+    assert_eq!(d.planes[&name].pixel(127,18),saved.pixel(127,18));
+    let mut mask=mousedraw_paths::layer_mask(d.active_layer()).unwrap().unwrap();
+    mask.enabled=false;
+    mousedraw_paths::set_mask(&mut d,1,Some(&mask),Work::new(&ctx,LIMIT)).unwrap();
+    complete_masks(&mut d,false,LIMIT,&ctx).unwrap();
+    assert!(vector_mask::get(&d,1).is_none());
+    assert_eq!(vector_mask::weight(&d,d.active_layer(),127,18),16231);
 }
 
 #[test]

@@ -139,7 +139,7 @@ fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Cont
             transfer::check(None,&result.doc,reader.budget.0,ctx)?;
         }
         if matches!(intent,Intent::Embedded|Intent::Crop(_)){
-            mousedraw_paths::rebuild_masks(&mut result.doc,ctx,reader.budget.0)?;
+            complete_masks(&mut result.doc,false,reader.budget.0,ctx)?;
             result.doc.validate()?;
         }
     }

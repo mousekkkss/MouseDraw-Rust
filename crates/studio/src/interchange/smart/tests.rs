@@ -203,6 +203,50 @@ fn embedded_content_picker_rejects_suffix_changes_and_stale_documents(){
 }
 
 #[test]
+fn legacy_vector_and_paint_masks_match_open_place_and_saved_embedded_content(){
+    use mousedraw_canvas::{Selection,vector_mask};
+    use mousedraw_paths::{Kind,Mask,Paths,Point,Primitive};
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("masked.mds");
+    let ctx=Work::standalone();
+    let mut d=scene(29_731);
+    d.active_mut().pixels.row_mut(10,5,18)[0]=[615,7033,1709,65535];
+    let mut raster=Selection::new(d.dimensions(),65535);
+    raster.row_mut(10,5)[0]=33331;
+    raster.install_mask(d.active_mut());
+    let rectangle=Primitive::new(Kind::Rect,Point::new(6.,0.),Point::new(16.,12.)).build("window").unwrap();
+    let mask=Mask::new(Paths::single(rectangle));
+    mousedraw_paths::set_mask(&mut d,1,Some(&mask),mousedraw_paths::Work::new(&ctx,CAP)).unwrap();
+    mousedraw_legacy::write(&path,&d,&[],&ctx).unwrap();
+    let bytes=std::fs::read(&path).unwrap();
+    let check=|doc:&Document|{
+        let layer=doc.active_layer();
+        assert_eq!(layer.pixels.pixel(2,1),[29_731,5432,1,65535]);
+        assert!(mousedraw_paths::layer_mask(layer).unwrap().unwrap().enabled);
+        assert_eq!(vector_mask::weight(doc,layer,2,1),0);
+        assert_eq!(vector_mask::weight(doc,layer,10,5),33331);
+        assert_eq!(mousedraw_canvas::sample(doc,2,1,true)[3],0);
+    };
+    check(&mousedraw_interchange::from_bytes(&bytes,CAP,&ctx).unwrap().doc);
+    check(&mousedraw_interchange::open(&path,CAP,&ctx).unwrap().doc);
+    let source=smart::Source::open(&path,CAP,&ctx).unwrap();
+    check(&source.doc);
+    let mut host=scene(0);
+    host.active_mut().pixels=Default::default();
+    let id=smart::place(&mut host,source,smart::Fit::Actual,false,CAP,&ctx).unwrap();
+    assert_eq!(host.active_layer().pixels.pixel(2,1)[3],0);
+    assert_eq!(host.active_layer().pixels.pixel(10,5)[3],33331);
+    let payload=smart::extract_content(&host,id,CAP,&ctx).unwrap();
+    check(&mousedraw_mds::decode_with_limit(&payload.data,CAP,&ctx).unwrap());
+    let mut app=Desk::new(PathBuf::new(),false,None);
+    app.gallery.open=false;
+    app.open_gallery_file(path.clone());
+    until(&mut app,|d|d.projects.current.source.as_ref()==Some(&path));
+    check(app.editor.doc());
+    assert_eq!(std::fs::read(path).unwrap(),bytes);
+}
+
+#[test]
 fn command_142_still_recovers_each_old_original_after_a_group_id_collision(){
     let dir=tempfile::tempdir().unwrap();
     let (mut d,_)=desk(PathBuf::new());

@@ -17,6 +17,7 @@ mod profiles;
 mod reader;
 mod text;
 pub mod transfer;
+mod vector;
 mod writer;
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests;
 
 pub use cover::preview;
 pub use reader::{read,from_bytes,read_for_transfer};
+pub use vector::complete_masks;
 pub use writer::{write,write_reservation,write_with_limit};
 
 /// Cheap save-completion hint. Never decode a profile on the UI thread.
