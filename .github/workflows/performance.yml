@@ -62,6 +62,8 @@ jobs:
           cargo test --release --locked -p mousedraw-canvas --lib synthetic_descriptors -- --ignored --nocapture | tee descriptor.log
           grep -o 'measurement descriptors .*' descriptor.log > descriptors.txt
           test "$(wc -l < descriptors.txt)" -eq 6
+          grep -o 'measurement worker_snapshot .*' descriptor.log > worker-snapshot.txt
+          test "$(wc -l < worker-snapshot.txt)" -eq 3
       - name: Build the shared release test binary while installing test dependencies
         if: inputs.suite != 'feather' && inputs.suite != 'descriptors'
         run: |
@@ -132,6 +134,7 @@ jobs:
             tryout.txt
             mask.txt
             descriptors.txt
+            worker-snapshot.txt
             delivery.txt
             canvas-delivery.txt
             crates/studio/acceptance-report.json

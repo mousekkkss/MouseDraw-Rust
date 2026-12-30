@@ -622,6 +622,9 @@ impl Paint {
         }
     }
     fn dispatch(&mut self, editor: &Editor) {
+        self.dispatch_inner(editor, false);
+    }
+    fn dispatch_inner(&mut self, editor: &Editor, flush: bool) {
         self.peak_backlog = self.peak_backlog.max(self.backlog());
         let Some(lane) = &mut self.lane else {
             return;
@@ -633,7 +636,7 @@ impl Paint {
             return;
         }
         let end = t.released.is_some();
-        let init = (t.sent == 0).then(|| Box::new((editor.snapshot().1,t.spec.clone(),t.history.clone())));
+        let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
         let batch = Batch {
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
@@ -645,7 +648,15 @@ impl Paint {
             end,
             up: t.up,
         };
-        match lane.tx.try_send(batch) {
+        // During a lifecycle flush only, cancelled batches can occupy
+        // every slot without a reply to wait on. Their mailbox has been
+        // dropped by abandon(). Never wait with a live reply outstanding.
+        let sent = if flush && t.in_flight == 0 {
+            lane.tx.send(batch).map_err(|err| TrySendError::Disconnected(err.0))
+        } else {
+            lane.tx.try_send(batch)
+        };
+        match sent {
             Ok(()) => {
                 t.in_flight += 1;
                 t.sent = t.points.len();
@@ -838,7 +849,7 @@ impl Paint {
                 // A full queue can still be draining cancelled input. No
                 // response is possible until the live packet is submitted.
                 if self.trails.front().is_some_and(|t| t.in_flight == 0) {
-                    std::thread::yield_now();
+                    self.dispatch_inner(editor, true);
                     continue;
                 }
                 match lane.rx.recv() {

@@ -131,3 +131,53 @@ fn native_packet_boundary_dispatches_the_whole_smudge_group_once_and_keeps_hatch
     p.cancel(&mut e);
     assert!(!p.busy()&&!e.drawing());
 }
+#[test]
+fn flush_after_cancel_waits_for_the_new_mailbox_and_keeps_one_undo() {
+    let (tx, work) = sync_channel(2);
+    let (_old, rx) = sync_channel(2);
+    let mut paint = Paint::with_lane(Some(Lane { tx, rx, redirect: None }));
+    let mut editor = Editor::new(Document::new(128, 24, Depth::Sixteen).unwrap());
+    editor.add_layer().unwrap();
+    let before = editor.revision();
+    assert!(paint.start(&mut editor, spec(), sample(0)));
+    paint.cancel(&mut editor);
+    // The cancelled press and idle-writer wake fill the entire channel.
+    // The next contact and even a release must return without waiting.
+    assert!(paint.start(&mut editor, spec(), sample(7)));
+    paint.point(&mut editor, sample(8));
+    paint.release_at(&mut editor, sample(9), Instant::now());
+    assert_eq!(paint.trails[0].in_flight, 0);
+    assert!(paint.lane.as_ref().unwrap().redirect.is_some());
+    let worker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            assert_eq!(work.recv().unwrap().ticket.strong_count(), 0);
+        }
+        let live = work.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (source, brush, _) = *live.init.unwrap();
+        assert_eq!(source.layers.len(), 1);
+        assert_eq!(live.points, [sample(7), sample(8)]);
+        assert!(live.end);
+        let mut worker = Editor::new(source);
+        worker.take_change();
+        assert!(worker.begin(brush));
+        for point in live.points { worker.push(point); }
+        assert!(worker.end_at(live.up.unwrap()));
+        assert!(live.redirect.unwrap().send(Packet {
+            id: live.id,
+            ack: 2,
+            pixels: worker.doc().current_plane().clone(),
+            change: worker.take_change(),
+            sealed: Some(true),
+            completed: Instant::now(),
+        }).is_ok());
+    });
+    paint.finish_all(&mut editor, &mut Timing::default());
+    worker.join().unwrap();
+    assert_eq!(paint.committed, 1);
+    assert_eq!(editor.doc().layers.len(), 2);
+    assert_eq!(editor.doc().current_plane().pixel(8, 12)[3], 0);
+    assert_ne!(editor.doc().current_plane().pixel(68, 12)[3], 0);
+    assert!(editor.undo());
+    assert_eq!(editor.revision(), before);
+    assert!(editor.doc().current_plane().is_empty());
+}

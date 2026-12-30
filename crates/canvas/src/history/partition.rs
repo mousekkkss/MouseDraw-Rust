@@ -4,6 +4,36 @@
 use super::*;
 
 impl Editor {
+    /// Initial input for the ordered stroke writer, never a file snapshot.
+    /// begin() already validated the real layer tree. A local stroke reads
+    /// the pre-stroke plane and selection, and returns only the edited plane.
+    /// Keep the complete stack when lower layers or a history source are used.
+    pub fn raster_source(&self) -> Document {
+        let Some(live) = &self.live else { return self.doc.clone(); };
+        let d = &live.before;
+        if live.lower.is_some() || live.restore.is_some() {
+            return d.clone();
+        }
+        let mut layer = d.active_layer().clone();
+        layer.parent = None;
+        layer.link = None;
+        layer.clip = false;
+        Document {
+            metadata: Default::default(),
+            assets: Default::default(),
+            planes: Default::default(),
+            width: d.width,
+            height: d.height,
+            dpi: d.dpi,
+            depth: d.depth,
+            layers: vec![layer],
+            active: d.active,
+            edit_mask: d.edit_mask,
+            selection: d.selection.clone(),
+            paper: d.paper,
+        }
+    }
+
     pub fn bitmap_workers(doc: &Document, spec: &StrokeSpec) -> Option<(Editor, Editor)> {
         let l = doc.active_layer();
         if doc.edit_mask || l.alpha_lock || l.locked || doc.selection.is_some()
@@ -30,6 +60,8 @@ impl Editor {
 mod tests {
     use super::*;
     use mousedraw_ink::Texture;
+
+    mod source;
 
     fn wide() -> StrokeSpec {
         let mut brush = Brush::studio_default(Tool::Brush);
