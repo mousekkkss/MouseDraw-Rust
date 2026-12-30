@@ -329,6 +329,6 @@ fn image_turn_records_only_completed_requests_with_replayable_ids() {
     assert_eq!(steps.len(), 2);
     for (step, name) in steps.iter().zip(["flipY", "half"]) {
         assert!(step.available());
-        assert_eq!(step.op, json!({"kind":"command","id":name}));
+        assert_eq!(*step.op, json!({"kind":"command","id":name}));
     }
 }

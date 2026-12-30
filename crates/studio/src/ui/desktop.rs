@@ -1,6 +1,7 @@
 use super::*;
 use crate::dock::workspace::Edge;
 pub(super) mod strip;
+pub(super) mod menus;
 use egui::{SidePanel, TopBottomPanel};
 
 fn rule(ui: &Ui, x: f32, r: Rect, h: f32) {
@@ -18,112 +19,6 @@ fn line(ui: &Ui, r: Rect) {
     );
 }
 impl Desk {
-    pub(super) fn menu_file(&mut self, ui: &mut Ui) {
-        self.project_menu(ui);
-        self.command_menu(ui, [3, 4, 5, 9, 10, 11]);
-        ui.menu_button("导出",|ui|{
-            if ui.button(format!("快速导出为 {}",self.interchange.quick_name())).clicked(){
-                self.delivery("quick");ui.close_menu();
-            }
-            if self.has_embedded_source() && ui.button("另存内嵌原件…").clicked() {
-                self.delivery("sourceOriginal");
-                ui.close_menu();
-            }
-            for (label,id) in [("导出为…","export"),("存储为 Web 所用格式…","exportWeb"),
-                ("导出图层…","exportLayers"),("批量导出…","batchExport"),("导出设置…","exportSettings")]{
-                if ui.button(label).clicked(){self.delivery(id);ui.close_menu();}
-            }
-        });
-        ui.menu_button("多工程与视图", |ui| self.command_menu(ui, 13..=21));
-        ui.menu_button("导入", |ui| {
-            if ui.button("笔刷…").clicked() {
-                self.catalogue.import_next = true;
-                self.requests.push(Request::Open);
-                ui.close_menu();
-            }
-            if self.android && ui.button("从旧版恢复工程副本…").clicked(){
-                self.browse_legacy_android();
-                ui.close_menu();
-            }
-            if ui.button("迁移本机笔刷备份…").clicked() {
-                self.catalogue.migration_next = true;
-                self.requests.push(Request::Open);
-                ui.close_menu();
-            }
-            if ui.button("添加到素材库…").clicked() {
-                self.import_material();
-                ui.close_menu();
-            }
-            if ui.button("悬浮参考图…").clicked() {
-                self.reference_from_file();
-                ui.close_menu();
-            }
-        });
-        if ui.button("退出").clicked() {
-            self.prompt_close(true);
-            ui.close_menu();
-        }
-    }
-    fn workspace_menu(&mut self, ui: &mut Ui) {
-        self.command_menu(ui, [313, 314, 315, 316, 317, 0, 318, 347]);
-        if ui.button("素材库    F8").clicked() {
-            self.materials.open = true;
-            ui.close_menu();
-        }
-        if ui.button("悬浮参考图…").clicked() {
-            self.reference_from_file();
-            ui.close_menu();
-        }
-        ui.separator();
-        ui.checkbox(&mut self.shell.options.tools, "显示工具栏");
-        ui.checkbox(&mut self.shell.options.rail, "显示面板");
-        ui.checkbox(&mut self.shell.options.footer, "显示状态栏");
-        ui.checkbox(&mut self.shell.options.overlay, "浮动面板");
-        if ui.button("还原面板位置").clicked() {
-            self.reset_panels();
-            ui.close_menu();
-        }
-        ui.separator();
-        ui.checkbox(&mut self.timing.open, "绘画性能");
-        ui.checkbox(&mut self.resources.settings, "内存与暂存盘");
-        if ui.button("笔与触摸…").clicked() {
-            self.catalogue.pen_open = true;
-            ui.close_menu();
-        }
-        self.command_menu(ui, [22, 23, 24, 25]);
-    }
-    fn menu_body(&mut self, ui: &mut Ui, name: &str) {
-        ui.set_min_width(183.);
-        ui.spacing_mut().item_spacing = vec2(5., 3.);
-        match name {
-            "文件" => self.menu_file(ui),
-            "编辑" => {
-                self.edit_menu(ui);
-                ui.separator();
-                self.command_menu(ui, [116, 0, 303, 304, 305, 0, 313, 24, 23]);
-            }
-            "图像" => {
-                self.command_menu(ui, 56..=73);
-                ui.menu_button("调整",|ui|self.command_menu(ui,78..=95));
-                self.command_menu(ui,74..=77);
-                self.command_menu(ui, [97, 381, 287]);
-                if ui.button("工程设置…").clicked() {
-                    self.projects.preferences_open = true;
-                    ui.close_menu();
-                }
-            }
-            "图层" => self.layer_menu(ui),
-            "选择" => self.selection_menu(ui),
-            "滤镜" => self.command_menu(ui, [319, 320, 321, 0, 287, 284, 286]),
-            "视图" => {
-                self.command_menu(ui, 209..=238);
-                ui.separator();
-                self.command_menu(ui, 239..=242);
-            }
-            "窗口" => self.workspace_menu(ui),
-            _ => {}
-        }
-    }
     pub(super) fn small_desktop_status(&mut self,ui:&mut Ui){
         let r=ui.max_rect();
         let c=color(ui);

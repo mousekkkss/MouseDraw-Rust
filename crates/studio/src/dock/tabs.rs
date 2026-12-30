@@ -139,6 +139,30 @@ impl Dock{
 
 pub(super) enum Jump{Command(u16),Tone(u16),EditFill,EditStyle}
 impl Desk{
+    pub(crate) fn dock_tab_menu(&mut self, ui: &mut Ui) {
+        for (i, tabs) in [
+            [Layers, Channels, Paths].as_slice(),
+            &[Color, Swatches, Gradients, Patterns],
+            &[Properties, Adjust, Info, Library],
+        ].into_iter().enumerate() {
+            if i != 0 { ui.separator(); }
+            for &tab in tabs {
+                let group = tab.group();
+                let current = self.panel && self.shell.options.rail
+                    && self.dock.layout.tabs.current(group) == tab
+                    && (group == Group::Layers || (!self.dock.layout.solo
+                        && !self.dock.layout.hidden[group.index()]));
+                let title = if tab == Library { "素材面板" } else { tab.title() };
+                if ui.selectable_label(current, title).clicked() {
+                    self.shell.options.rail = true;
+                    self.panel = true;
+                    self.dock.choose(tab);
+                    ui.close_menu();
+                    self.context.request_repaint();
+                }
+            }
+        }
+    }
     pub(crate) fn dock_paths_selected(&self)->bool{
         self.panel&&self.shell.active_layout==Mode::Desktop&&!self.focus
             &&self.dock.layout.tabs.current(Group::Layers)==Paths
