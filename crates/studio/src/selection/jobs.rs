@@ -122,6 +122,26 @@ impl Desk{
         self.selections.overlay.invalidate();
         Ok(())
     }
+    /// Read the layer under a modified thumbnail or label click. Activating
+    /// the source first would redirect the next brush stroke to that layer.
+    pub(crate) fn load_layer_alpha(&mut self,id:u64,mask:bool,modifiers:egui::Modifiers){
+        if self.selection_captured() || self.creative_selecting(){return;}
+        self.finish_ink();
+        self.check_selection_project();
+        if !self.selection_finish(){return;}
+        if !mask && self.editor.doc().layer(id).is_some_and(|l|l.group){
+            self.message="请点按组内的像素图层或组蒙版".into();
+            return;
+        }
+        let how=match (modifiers.shift,modifiers.alt){
+            (true,true)=>Mode::Intersect,(true,false)=>Mode::Add,
+            (false,true)=>Mode::Subtract,(false,false)=>Mode::Replace,
+        };
+        if modifiers.alt && self.editor.doc().selection.is_none(){return;}
+        let source=if mask{Source::Mask(id)}else{Source::Layer(id)};
+        self.selections.hidden=false;
+        self.load_source(Input::new(source,Component::Alpha),how);
+    }
     pub(super) fn load_source(&mut self,input:Input,mode:Mode){
         self.end_channel_edit();
         let action=self.action_source(input,mode);

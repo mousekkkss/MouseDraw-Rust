@@ -77,6 +77,7 @@ pub(super) struct Gestures{
     pub quick:Option<LayerId>,
     pub offset:f32,
     pub max_offset:f32,
+    pub range:Option<(u64,LayerId,LayerId)>,
     pending_scroll:f32,
 }
 impl Gestures{
@@ -133,6 +134,7 @@ impl Desk{
         panel.drag=None;
         panel.sweep=None;
         let quick=panel.touch.quick.take().is_some();
+        panel.touch.range=None;
         dragging||quick
     }
     pub fn touch_layer_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
@@ -204,8 +206,9 @@ impl LayerPanel{
                 if self.touch.quick.take().is_some(){return;}
                 let Some(row)=self.touch.row_at(t.at.y) else{return;};
                 if row.id!=id||!row.body.contains(t.at){return;}
+                self.touch.range=None;
                 if self.multi&&!strip{
-                    if !self.selected.insert(id){self.selected.remove(&id);}
+                    self.toggle_member(d,id);
                     return;
                 }
                 let active=d.activate_panel_layer(id,true)==(id,false);
@@ -228,9 +231,9 @@ impl LayerPanel{
                 }else if dx<0.{
                     self.touch.quick=(self.touch.quick!=Some(id)).then_some(id);
                 }else if self.touch.quick.take().is_none(){
-                    if !self.multi{self.selected.insert(d.editor.doc().active);}
+                    self.touch.range=None;
                     self.multi=true;
-                    if !self.selected.insert(id){self.selected.remove(&id);}
+                    self.toggle_member(d,id);
                 }
             }
             Intent::Sort=>{
@@ -294,6 +297,101 @@ mod tests{
             x:p.x*d.ppp,y:p.y*d.ppp,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,buttons:1,time_us}));
     }
     fn order(d:&Desk)->Vec<u64>{d.editor.doc().layers.iter().map(|l|l.id).collect()}
+    fn modified_click(d:&mut Desk,point:Pos2,ctrl:bool,shift:bool,alt:bool){
+        d.event(Event::Modifiers(egui::Modifiers{ctrl,command:ctrl,shift,alt,..Default::default()}));
+        for (phase,add) in [(Phase::Down,0),(Phase::Up,15_000)]{
+            d.event(Event::Pointer(Pointer{id:8,source:Source::Mouse,phase,
+                x:point.x*d.ppp,y:point.y*d.ppp,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,
+                buttons:1,time_us:(d.now*1e6) as u64+add}));
+        }
+        // The key is already up by the time the renderer draws the panel.
+        d.event(Event::Modifiers(egui::Modifiers::NONE));
+        let _=d.run(Duration::from_secs_f64(d.now+0.08));
+        let start=Instant::now();
+        while d.selections.busy(){
+            d.tick_selection();
+            assert!(start.elapsed()<Duration::from_secs(10),"{}",d.message);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[test]
+    fn modified_row_click_loads_exact_layer_or_mask_alpha_without_retargeting_the_brush(){
+        let mut d=desk(false);
+        let active=d.editor.doc().active;
+        let source=row(&d,1);
+        let second=row(&d,2);
+        d.editor.edit("合成图层与蒙版",|doc|{
+            let width=doc.width;
+            let a=doc.layers.iter_mut().find(|l|l.id==source.id).unwrap();
+            a.pixels.row_mut(20,22,width)[0]=[65535;4];
+            a.pixels.row_mut(21,22,width)[0]=[0,0,0,21845];
+            a.mask_default=0;
+            let mut mask=mousedraw_canvas::Tiles::default();
+            mask.row_mut(24,22,width)[0]=[0,0,0,30011];
+            a.mask=Some(mask);
+            let b=doc.layers.iter_mut().find(|l|l.id==second.id).unwrap();
+            b.pixels.row_mut(22,22,width)[0]=[65535;4];
+            Ok(())
+        }).unwrap();
+        let _=d.run(Duration::from_millis(140));
+        let label=source.body.right_center()-vec2(64.,0.);
+        let b=second.thumb.center();
+        let read=|d:&Desk|{
+            let m=d.editor.doc().selection.as_ref().unwrap();
+            [20,21,22,24].map(|x|m.value(x,22))
+        };
+        modified_click(&mut d,label,true,false,true);
+        assert!(d.editor.doc().selection.is_none());
+        modified_click(&mut d,label,true,false,false);
+        assert_eq!(read(&d),[65535,21845,0,0]);
+        modified_click(&mut d,b,true,true,false);
+        assert_eq!(read(&d),[65535,21845,65535,0]);
+        modified_click(&mut d,b,true,false,true);
+        assert_eq!(read(&d),[65535,21845,0,0]);
+        modified_click(&mut d,b,true,true,true);
+        assert!(d.editor.doc().selection.as_ref().is_none_or(|s|s.bounds().is_none()));
+        modified_click(&mut d,source.thumb.center()+vec2(55.,0.),true,false,false);
+        assert_eq!(read(&d),[0,0,0,30011]);
+        assert_eq!(d.editor.doc().active,active);
+        assert!(!d.editor.doc().edit_mask && !d.dock.layers.options_open);
+    }
+    #[test]
+    fn modified_ranges_shrink_from_the_original_anchor_and_alt_removes_the_active_row(){
+        let mut d=desk(false);
+        let anchor=row(&d,0);
+        let near=row(&d,1);
+        let far=row(&d,3);
+        assert_eq!(d.editor.doc().active,anchor.id);
+        modified_click(&mut d,far.thumb.center(),false,true,false);
+        assert_eq!(d.dock.layers.selected.len(),4);
+        modified_click(&mut d,near.thumb.center(),false,true,false);
+        assert_eq!(d.editor.doc().active,near.id);
+        assert_eq!(d.dock.layers.selected.len(),2);
+        assert!(d.dock.layers.selected.contains(&anchor.id));
+        modified_click(&mut d,near.thumb.center(),false,false,true);
+        assert_eq!(d.dock.layers.selected_layers(d.editor.doc()),[anchor.id]);
+    }
+    #[test]
+    fn unchecking_the_active_swiped_layer_excludes_it_from_batch_actions(){
+        let mut d=desk(false);
+        let anchor=d.editor.doc().active;
+        let other=row(&d,1);
+        let pos=other.thumb.center();
+        at(&mut d,pos,Phase::Down,1_000_000);
+        at(&mut d,pos+vec2(55.,0.),Phase::Up,1_030_000);
+        assert!(d.dock.layers.multi);
+        assert_eq!(d.editor.doc().active,other.id);
+        at(&mut d,pos,Phase::Down,1_160_000);
+        at(&mut d,pos,Phase::Up,1_210_000);
+        assert_eq!(d.editor.doc().active,anchor);
+        assert_eq!(d.dock.layers.selected_layers(d.editor.doc()),[anchor]);
+        let before=order(&d);
+        let mut panel=std::mem::take(&mut d.dock.layers);
+        panel.run(&mut d,Action::Duplicate);
+        assert_eq!(order(&d).len(),before.len()+1);
+        assert!(d.editor.undo());
+        assert_eq!(order(&d),before);
+    }
     #[test]
     fn after_idle_short_taps_still_select_then_open_the_layer(){
         for strip in [false,true]{

@@ -2,6 +2,20 @@ use super::*;
 use egui::{Area, ScrollArea, Vec2};
 
 impl LayerPanel {
+    fn touch_range(&mut self,desk:&mut Desk,rows:&[LayerId],id:LayerId){
+        let active=desk.editor.doc().active;
+        let project=desk.projects.current.key;
+        let anchor=self.touch.range
+            .filter(|&(key,from,last)| key==project && active==last && self.selected.contains(&from))
+            .map_or(active,|(_,from,_)|from);
+        let Some(to)=rows.iter().position(|&key|key==id) else{return;};
+        let from=rows.iter().position(|&key|key==anchor).unwrap_or(to);
+        self.selected.clear();
+        self.selected.extend(rows[from.min(to)..=from.max(to)].iter().copied().filter(|&key|key!=PAPER));
+        self.touch.range=Some((project,rows[from],id));
+        desk.activate_panel_layer(id,true);
+    }
+
     pub(in crate::dock) fn tablet(&mut self, ui: &mut Ui, desk: &mut Desk, r: Rect, c: Chrome,pending:&mut Option<crate::dock::Jump>) {
         let mut tools = section(
             ui,
@@ -316,6 +330,7 @@ impl LayerPanel {
                         if strip { C::WHITE } else { tint },
                     );
                     if eye_hit.clicked() {
+                        self.touch.range=None;
                         if self.multi&&!strip&&!paper{
                             self.toggle_member(desk,id);
                             continue;
@@ -334,9 +349,27 @@ impl LayerPanel {
                     }
                     if response.clicked() || response.secondary_clicked() {
                         let pt = response.interact_pointer_pos();
+                        // A physical key can be released before this UI frame
+                        // even though it was down when the click was delivered.
+                        let keys=ui.input(|i|i.events.iter().rev().find_map(|e|match e{
+                            egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+                                pressed:false,modifiers} if main.contains(*pos)=>Some(*modifiers),
+                            _=>None,
+                        }).unwrap_or(i.modifiers));
+                        let primary=response.clicked() && !paper;
+                        if primary && (keys.ctrl || keys.command) {
+                            self.touch.quick=None;
+                            desk.load_layer_alpha(id,is_mask,keys);
+                            continue;
+                        }
+                        if primary && !is_mask && keys.shift {
+                            self.touch_range(desk,&rows,id);
+                            continue;
+                        }
+                        self.touch.range=None;
                         if paper {
                             desk.paper_dialog(if paper::has_paper(desk.editor.doc()){97}else{96},false);
-                        } else if self.multi && !strip {
+                        } else if self.multi && !strip || primary && keys.alt && !is_mask {
                             self.toggle_member(desk,id);
                         } else {
                             let (old,_) = desk.activate_panel_layer(id,true);
