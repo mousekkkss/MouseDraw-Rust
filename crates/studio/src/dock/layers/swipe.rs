@@ -9,6 +9,7 @@ use std::time::{Duration,Instant};
 const DELAY:u64=345_000;
 const SLOP:f32=8.;
 const SWIPE:f32=29.;
+const DOUBLE:Duration=Duration::from_millis(275);
 #[derive(Clone,Copy)]
 pub(super) struct Row{
     pub id:LayerId,
@@ -19,6 +20,44 @@ pub(super) struct Row{
 }
 #[derive(Clone,Copy,PartialEq,Debug)]
 enum Intent {Pending,Sort,Scroll,Swipe}
+#[derive(Clone,Copy)]
+enum EditorKind {Smart,Text,Gradient,Adjustment,Vector}
+impl EditorKind {
+    fn of(layer:&mousedraw_canvas::Layer)->Option<Self>{
+        use mousedraw_canvas::effect;
+        if mousedraw_smart::is_smart(layer){Some(Self::Smart)}
+        else if crate::typography::is_text(layer){Some(Self::Text)}
+        else if effect::gradient(layer){Some(Self::Gradient)}
+        else if effect::adjustment(layer){Some(Self::Adjustment)}
+        else if effect::vector(layer){Some(Self::Vector)}
+        else{None}
+    }
+    fn open(self,d:&mut Desk,id:LayerId){
+        match self{
+            Self::Smart=>d.delivery("smartEdit"),
+            Self::Text=>d.edit_text(id),
+            Self::Gradient=>{d.gradient_command(0);}
+            Self::Adjustment=>{d.edit_adjustment();}
+            Self::Vector=>d.edit_path_layer(id),
+        }
+    }
+}
+#[derive(Clone,Copy)]
+struct FirstTap {
+    track:Track,
+    released:u64,
+    when:Instant,
+    options:bool,
+}
+impl FirstTap {
+    fn matches(self,d:&Desk,id:LayerId,p:Pointer,pos:Pos2)->bool{
+        let radius=if p.source==Source::Finger{22.}else{12.};
+        self.track.layer==id && self.track.owner.0==p.source
+            && d.editor.doc().active==id && !d.editor.doc().edit_mask
+            && p.time_us.checked_sub(self.released).is_some_and(|us|Duration::from_micros(us)<DOUBLE)
+            && self.track.at.distance_sq(pos)<=radius*radius && self.track.current(d)
+    }
+}
 #[derive(Clone,Copy)]
 struct Track {
     owner:(Source,u64),
@@ -32,6 +71,7 @@ struct Track {
     time:u64,
     received:Instant,
     highlighted:bool,
+    second:bool,
 }
 impl Track{
     fn current(&self,d:&Desk)->bool{
@@ -73,6 +113,7 @@ pub(super) struct Gestures{
     strip:bool,
     panel:Option<(egui::LayerId,Rect)>,
     tracking:Option<Track>,
+    waiting:Option<FirstTap>,
     pub rows:Vec<Row>,
     pub quick:Option<LayerId>,
     pub offset:f32,
@@ -91,6 +132,7 @@ impl Gestures{
         if self.strip!=strip || self.frame+1<d.frame_count
             || self.tracking.is_some_and(|t|self.panel!=Some(panel)||!t.current(d)){
             self.tracking=None;
+            self.waiting=None;
             self.quick=None;
             self.pending_scroll=0.;
         }
@@ -135,9 +177,11 @@ impl Desk{
         panel.sweep=None;
         let quick=panel.touch.quick.take().is_some();
         panel.touch.range=None;
-        dragging||quick
+        let waiting=panel.touch.waiting.take().is_some();
+        dragging||quick||waiting
     }
     pub fn touch_layer_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
+        let previous=if p.phase==Phase::Down{self.dock.layers.touch.waiting.take()}else{None};
         let mut track=self.dock.layers.touch.tracking;
         if track.is_none() {
             if p.phase!=Phase::Down || p.buttons&14!=0 || self.input.ui.is_some() || self.input.contact.is_some()
@@ -157,12 +201,16 @@ impl Desk{
             track=Some(Track{owner:(p.source,p.id),layer:row.id,allow_sort:thumb&&row.can_sort,
                 project:self.projects.current.key,revision:self.editor.revision(),
                 start:pos,at:pos,intent:Intent::Pending,time:p.time_us,
-                received:Instant::now(),highlighted:false});
+                received:Instant::now(),highlighted:false,
+                second:thumb && previous.is_some_and(|first|first.matches(self,row.id,p,pos))});
             self.input.hover=None;
             self.raw.events.push(egui::Event::PointerGone);
         }
         let Some(mut t)=track else{return false;};
-        if t.owner!=(p.source,p.id){return true;}
+        if t.owner!=(p.source,p.id){
+            if p.phase==Phase::Down && t.second{self.cancel_layer_drag();}
+            return true;
+        }
         if matches!(p.phase,Phase::Cancel|Phase::Leave) || !t.current(self) {
             self.cancel_layer_drag();self.context.request_repaint();return true;
         }
@@ -187,14 +235,41 @@ impl Desk{
                 return true;
             }
             let mut layers=std::mem::take(&mut self.dock.layers);
-            layers.release_touch(self,t);
+            layers.release_touch(self,t,p.time_us);
             self.dock.layers=layers;
         }
         true
     }
 }
 impl LayerPanel{
-    fn release_touch(&mut self,d:&mut Desk,t:Track){
+    // Keep only editable thumbnails on screen for a second tap. Neither a
+    // flexing layout nor a slow scroll may turn a stale tap into a dialog.
+    pub(super) fn finish_thumbnail(&mut self,d:&Desk,ui:&Ui){
+        let Some(first)=self.touch.waiting else{return;};
+        let t=first.track;
+        let visible=self.touch.panel.is_some_and(|(layer,clip)|
+            clip.contains(t.at) && ui.ctx().layer_id_at(t.at)==Some(layer))
+            && self.touch.row_at(t.at.y).is_some_and(|r|r.id==t.layer && r.thumb.contains(t.at));
+        if self.touch.strip || !visible || self.multi || self.options_open || self.edit.is_some()
+            || d.editor.doc().active!=t.layer || d.editor.doc().edit_mask || !t.current(d)
+            || d.input.contact.is_some() || d.input.ui.is_some() || d.input.gesture.active()
+            || ui.input(|i|i.raw_scroll_delta!=Vec2::ZERO || i.pointer.any_down())
+        {
+            self.touch.waiting=None;
+            return;
+        }
+        let remaining=DOUBLE.saturating_sub(first.when.elapsed());
+        if !remaining.is_zero(){
+            ui.ctx().request_repaint_after(remaining);
+        }else{
+            self.touch.waiting=None;
+            if first.options{
+                self.options_open=true;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    fn release_touch(&mut self,d:&mut Desk,t:Track,released:u64){
         let id=t.layer;
         let Some(layer)=d.editor.doc().layer(id) else{return;};
         let strip=self.touch.strip;
@@ -211,11 +286,20 @@ impl LayerPanel{
                     self.toggle_member(d,id);
                     return;
                 }
+                let editor=if !strip && !group && row.thumb.contains(t.start) && row.thumb.contains(t.at){
+                    EditorKind::of(layer)
+                }else{None};
                 let active=d.activate_panel_layer(id,true)==(id,false);
                 self.selected.clear();
                 d.editor.edit_mask(false);
                 if group&&row.thumb.contains(t.start) {
                     edit(d,"折叠图层组",|doc|doc.active_mut().expanded=!doc.active_layer().expanded);
+                }else if let Some(kind)=editor{
+                    if t.second && active{
+                        kind.open(d,id);
+                    }else{
+                        self.touch.waiting=Some(FirstTap{track:t,released,when:Instant::now(),options:active});
+                    }
                 }else if active{
                     if strip&&!d.creative_active(){d.panel=true;}
                     else{self.run(d,Action::Options);}
@@ -297,6 +381,83 @@ mod tests{
             x:p.x*d.ppp,y:p.y*d.ppp,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,buttons:1,time_us}));
     }
     fn order(d:&Desk)->Vec<u64>{d.editor.doc().layers.iter().map(|l|l.id).collect()}
+    fn text_desk(index:usize)->(Desk,Row){
+        let mut d=desk(false);
+        let item=row(&d,index);
+        let mut text=mousedraw_typography::Spec::at(mousedraw_typography::Point::new(21.,30.),
+            d.editor.doc().width,[140,23,59],[255;3]);
+        text.value="合成文字".into();
+        let data=serde_json::to_string(&text).unwrap();
+        d.editor.edit("合成文字图层",|doc|{
+            let layer=doc.layers.iter_mut().find(|l|l.id==item.id).unwrap();
+            layer.metadata.insert(mousedraw_canvas::effect::TEXT.into(),data.into());
+            Ok(())
+        }).unwrap();
+        assert!(mousedraw_typography::read(d.editor.doc().layer(item.id).unwrap()).is_ok());
+        (d,item)
+    }
+    fn tap(d:&mut Desk,pos:Pos2,source:Source,id:u64,time:u64){
+        for (phase,add) in [(Phase::Down,0),(Phase::Up,25_000)]{
+            d.event(Event::Pointer(Pointer{id,source,phase,x:pos.x*d.ppp,y:pos.y*d.ppp,
+                pressure:0.7,tilt_x:0.,tilt_y:0.,azimuth:0.,buttons:1,time_us:time+add}));
+        }
+    }
+    #[test]
+    fn double_tap_edits_text_on_the_selected_thumbnail_even_if_the_pointer_number_changes(){
+        for source in [Source::Pen,Source::Finger,Source::Mouse]{
+            let (mut d,item)=text_desk(1);
+            let before=d.editor.revision();
+            let pos=item.thumb.center();
+            tap(&mut d,pos,source,7,30_000);
+            assert_eq!(d.editor.doc().active,item.id);
+            assert!(!d.dock.layers.touch.waiting.unwrap().options);
+            assert!(!d.typography.modal() && !d.dock.layers.options_open);
+            tap(&mut d,pos+vec2(-2.,3.),source,8,215_000);
+            assert!(d.typography.modal(),"{}",d.message);
+            assert!(d.dock.layers.touch.waiting.is_none() && !d.dock.layers.options_open);
+            assert_eq!(d.editor.revision(),before);
+        }
+    }
+    #[test]
+    fn only_an_active_editable_single_tap_opens_delayed_options(){
+        for index in [0,1]{
+            let (mut d,item)=text_desk(index);
+            tap(&mut d,item.thumb.center(),Source::Pen,7,1_000_000);
+            assert!(!d.dock.layers.options_open);
+            d.dock.layers.touch.waiting.as_mut().unwrap().when-=DOUBLE;
+            let _=d.run(Duration::from_millis(1360));
+            assert_eq!(d.dock.layers.options_open,index==0);
+            assert!(!d.typography.modal() && d.dock.layers.touch.waiting.is_none());
+        }
+    }
+    #[test]
+    fn second_contact_that_scrolls_cancels_or_switches_row_cannot_open_an_editor(){
+        for case in 0..4{
+            let (mut d,item)=text_desk(0);
+            let pos=item.thumb.center();
+            let below=row(&d,2).thumb.center();
+            let before=order(&d);
+            tap(&mut d,pos,Source::Finger,7,100_000);
+            assert!(d.dock.layers.touch.waiting.is_some());
+            match case{
+                0=>{
+                    at(&mut d,pos,Phase::Down,181_000);
+                    at(&mut d,below,Phase::Move,208_000);
+                    at(&mut d,below,Phase::Up,252_000);
+                }
+                1=>{
+                    at(&mut d,pos,Phase::Down,161_000);
+                    at(&mut d,pos,Phase::Cancel,164_000);
+                }
+                2=>tap(&mut d,below,Source::Finger,8,159_000),
+                _=>d.event(Event::Focus(false)),
+            }
+            let _=d.run(Duration::from_secs(2));
+            assert!(d.dock.layers.touch.waiting.is_none());
+            assert!(!d.typography.modal() && !d.dock.layers.options_open);
+            assert_eq!(order(&d),before);
+        }
+    }
     fn modified_click(d:&mut Desk,point:Pos2,ctrl:bool,shift:bool,alt:bool){
         d.event(Event::Modifiers(egui::Modifiers{ctrl,command:ctrl,shift,alt,..Default::default()}));
         for (phase,add) in [(Phase::Down,0),(Phase::Up,15_000)]{

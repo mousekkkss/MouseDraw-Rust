@@ -173,6 +173,14 @@ impl Desk{
         if code==343{self.ensure_presets();}
     }
     pub fn paths_command(&mut self,code:u16)->bool{
+        self.path_action(code,None)
+    }
+    pub(crate) fn edit_path_layer(&mut self,id:u64){
+        if self.editor.doc().active==id{
+            self.path_action(290,Some(id));
+        }
+    }
+    fn path_action(&mut self,code:u16,target:Option<u64>)->bool{
         if !Self::paths_supports(code){return false;}
         if self.paths.key!=self.projects.current.key{self.paths.reset(self.projects.current.key);}
         if code==414{
@@ -209,7 +217,10 @@ impl Desk{
             415=>self.paths.show_dialog(Dialog::Trace(self.paths.prefs.tolerance,32768)),
             416=>self.paths.show_dialog(Dialog::Select(Mode::Replace,0.,true)),
             417..=420=>self.paths.show_dialog(Dialog::paint(code,self)),
-            id if Self::paths_tool(id)=>self.switch_path_tool(id),
+            id if Self::paths_tool(id)=>{
+                self.switch_path_tool(id);
+                if let Some(layer)=target{self.paths.focus(Target::Layer(layer));}
+            }
             _=>return false,
         }
         true

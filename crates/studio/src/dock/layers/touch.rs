@@ -403,6 +403,7 @@ impl LayerPanel {
             });
         self.touch.offset=scrolled.state.offset.y;
         self.touch.max_offset=(scrolled.content_size.y-scrolled.inner_rect.height()).max(0.);
+        self.finish_thumbnail(desk,ui);
         self.thumbs.retain(|_, t| t.used == desk.frame_count);
     }
 }
