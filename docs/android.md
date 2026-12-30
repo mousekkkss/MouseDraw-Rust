@@ -132,6 +132,8 @@ CPU 按行读取图块四周的相邻像素，先在 16 位通道上按透明度
 
 进入前台或首次创建绘画窗口时，符合温控和省电条件的设备先请求 900 毫秒交互刷新率。接触、悬停和滚动时续期 350 毫秒。应用只请求系统兼容的刷新率，调度继续依据实际报告值。工作台的下次重绘期限落在一帧内时直接申请下一次同步回调，避免定时器之后再等一帧。空闲时保留事件唤醒。
 
+Android 12 起，绘画窗口可向系统提交[原生 Surface 刷新率请求](https://developer.android.com/reference/android/view/Surface#setFrameRate%28float,int,int%29)，只允许无缝切换。Android 15 起同时保留 [View 的高刷新偏好](https://developer.android.com/reference/android/view/View#setRequestedFrameRate%28float%29)。原生画布可以独立于 View 的重绘提交，系统报告可用的无缝频率高于 60 Hz 时会直接向该画布请求。频率只在显示配置变化时查询。到期、节电或升温、失焦、切换分屏与销毁窗口时分别撤回两项请求。设备、驱动与系统策略仍决定最终刷新率。
+
 期限超过一帧且在 200 毫秒内时，用 [Choreographer 帧时间](https://developer.android.com/reference/android/view/Choreographer.FrameCallback) 和刷新周期估算目标刷新之前的一拍，过这一拍后再注册帧请求。计时器留出毫秒时钟误差，不重复扣除渲染开销。时钟异常、帧时间过旧或长时等待均沿用原期限。24 至 480 Hz 的合成用例只验证调度边界，真实到屏时间仍须实测。
 
 ### 笔画交接和预测失效

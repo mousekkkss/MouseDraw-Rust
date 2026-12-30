@@ -5,12 +5,20 @@ import android.os.PowerManager;
 
 /** Event-driven policy. Never poll system services from a pointer or frame callback. */
 final class DevicePolicy {
+    interface RateTarget {
+        void viewBoost(boolean enabled);
+        void surfaceRate(float hz);
+    }
+
     private float reported;
+    private float compatibleHz, requestedSurfaceHz;
+    private boolean viewHigh;
     private int thermal = -1;
     private boolean saving;
 
     void reset() {
         reported = 0;
+        compatibleHz = 0;
         thermal = -1;
         saving = false;
     }
@@ -22,11 +30,56 @@ final class DevicePolicy {
     }
 
     static float seamless(float current, float[] compatible) {
-        float result = Float.isFinite(current) && current > 0 && current <= 1000 ? current : 0;
+        float result = Float.isFinite(current) && current >= 24 && current <= 480 ? current : 0;
+        if (compatible == null) return result;
         for (float hz : compatible) {
-            if (Float.isFinite(hz) && hz > result && hz <= 1000) result = hz;
+            if (Float.isFinite(hz) && hz >= 24 && hz > result && hz <= 480) result = hz;
         }
         return result;
+    }
+
+    boolean mode(float current, float[] alternatives) {
+        float next = seamless(current, alternatives);
+        // A display may report a fractional 119.88 Hz for the advertised
+        // 120 Hz mode. Do not bounce between request and release.
+        boolean incompatible = next + 0.5f < requestedSurfaceHz;
+        compatibleHz = next;
+        return incompatible;
+    }
+
+    boolean elevated() { return viewHigh || requestedSurfaceHz > 0; }
+
+    // The compositor can present a native buffer without invalidating the
+    // parent View. Keep the API 35 category vote, and independently vote on
+    // that producer only when the display advertises a fast seamless mode.
+    // Neither preference changes the measured refresh rate.
+    void boost(int api, RateTarget target) {
+        if (api < 31 || constrained() || elevated()) return;
+        if (api >= 35) {
+            try {
+                target.viewBoost(true);
+                viewHigh = true;
+            } catch (RuntimeException unsupported) { /* Surface may still work. */ }
+        }
+        if (compatibleHz > (api >= 35 ? 60 : 0)) {
+            try {
+                target.surfaceRate(compatibleHz);
+                requestedSurfaceHz = compatibleHz;
+            } catch (RuntimeException unavailable) { /* Keep any successful View vote. */ }
+        }
+    }
+
+    void release(RateTarget target) {
+        if (requestedSurfaceHz > 0) {
+            requestedSurfaceHz = 0;
+            try { target.surfaceRate(0); }
+            catch (RuntimeException retired) { /* The Surface may already be gone. */ }
+        }
+        if (viewHigh) {
+            viewHigh = false;
+            try { target.viewBoost(false); }
+            catch (RuntimeException retired) { /* The View may already be detached. */ }
+        }
     }
 
     boolean thermal(int status) {

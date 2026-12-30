@@ -153,6 +153,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         super.onMultiWindowModeChanged(multiWindow, next);
         applyWindowMode(multiWindow, false);
         if (surface != null) {
+            surface.stopBoost();
             surface.requestApplyInsets();
             surface.configure();
         }
