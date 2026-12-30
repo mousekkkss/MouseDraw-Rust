@@ -145,7 +145,7 @@ fn heading(ui: &mut Ui, b: &mut Brush) {
     }
 }
 fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option<usize>) {
-    let inherit = matches!(label, "大小控制" | "流量控制");
+    let inherit = matches!(label, "大小控制" | "流量控制" | "副笔尖大小");
     let sources = [
         (InputSource::Off, "关闭"),
         (InputSource::Pressure, "压力"),
@@ -159,9 +159,9 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
         for i in 0..drivers.len().max(1) {
             let mut driver = drivers.get(i).cloned().unwrap_or_else(|| Driver {
                 minimum: match label {
-                    "圆度" | "数量控制" => 0.25,
+                    "圆度" | "数量控制" | "副笔尖数量" => 0.25,
                     "印章间距" => 0.20,
-                    "大小控制" | "不透明度控制" => 0.08,
+                    "大小控制" | "不透明度控制" | "副笔尖大小" => 0.08,
                     "流量控制" => 0.10,
                     _ => 0.,
                 },
@@ -853,11 +853,11 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                     slider(ui, "散布", &mut second.scatter, 0., 5., "%", false);
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut second.both, "双轴散布");
-                        ui.checkbox(&mut second.press, "压感");
+                        ui.checkbox(&mut second.press, "压感控制大小");
                         ui.checkbox(&mut second.follow, "随方向旋转");
                     });
                     signal(ui, "副笔尖大小", &mut second.diameter, &mut cat.curve_drag);
-                    signal(ui, "副笔尖流量", &mut second.amount, &mut cat.curve_drag);
+                    signal(ui, "副笔尖数量", &mut second.amount, &mut cat.curve_drag);
                     signal(ui, "副笔尖散布", &mut second.spread, &mut cat.curve_drag);
                 }
             }
