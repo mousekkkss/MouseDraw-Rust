@@ -29,7 +29,7 @@ fn project_to_edge(q:Pos2,frame:Rect)->Pos2{
     frame.center()+v*x.min(y)
 }
 impl Creative{
-    pub fn handle(&mut self,kind:Target,anchor:Pos2,bounds:Rect){
+    pub(super) fn handle(&mut self,kind:Target,anchor:Pos2,bounds:Rect){
         if !bounds.is_positive()||!anchor.is_finite(){return}
         let target=project_to_edge(anchor,bounds);
         let mut at=target;

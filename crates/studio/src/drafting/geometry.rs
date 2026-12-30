@@ -123,9 +123,9 @@ pub(crate) struct Draft{
     pub nodes:Vec<Knot>,
     pub closed:bool,
     pub locked:bool,
-    pub block:Option<Block>,
+    pub(super) block:Option<Block>,
     pub bow:Option<Bow>,
-    pub ring:Option<Ring>,
+    pub(super) ring:Option<Ring>,
     pub sensors:Vec<InkPoint>,
 }
 impl Draft{

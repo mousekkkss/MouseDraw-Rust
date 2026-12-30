@@ -160,7 +160,7 @@ impl Desk{
                 let cell=Rect::from_min_size(r.min+vec2(i as f32*w,0.),vec2(w,r.height()));
                 if floating_icon(self,ui,cell,ic,label,selected).clicked(){
                     match i{
-                        0=>self.creative_panel(Pane::Catalog),1=>self.creative_panel(Pane::Edit),
+                        0=>self.creative_menu(),1=>self.creative_panel(Pane::Edit),
                         2=>{self.creative.pane=None;self.run_command(316);}
                         _=>self.creative_panel(Pane::More),
                     }

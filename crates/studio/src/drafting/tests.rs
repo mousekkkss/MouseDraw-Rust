@@ -54,10 +54,15 @@ fn native_pen_edits_are_private_reversible_and_recovered_after_switching(){
     assert!(d.drafting.sheet.draft.nodes[0].smooth);
     drag(&mut d,a,a+vec2(-5.,9.),41000);
     assert_eq!(d.drafting.sheet.draft.nodes[0].at,a+vec2(-5.,9.));
+    tap(&mut d,Control::Undo,51000);
+    assert_eq!(d.drafting.sheet.draft.nodes[0].at,a);
+    tap(&mut d,Control::Redo,61000);
+    assert_eq!(d.drafting.sheet.draft.nodes[0].at,a+vec2(-5.,9.));
+    assert_eq!(d.editor.revision(),revision);
     assert!(d.drafting_step(false));
     assert_eq!(d.drafting.sheet.draft.nodes[0].at,a);
-    tap(&mut d,Control::Close,51000);
-    tap(&mut d,Control::Lock,61000);
+    tap(&mut d,Control::Close,71000);
+    tap(&mut d,Control::Lock,81000);
     assert!(d.drafting.pen_locked());
     let saved=d.drafting.sheet.draft.clone();
     d.drafting_select(Some(Shape::Arc));
@@ -65,7 +70,7 @@ fn native_pen_edits_are_private_reversible_and_recovered_after_switching(){
     d.drafting_select(None);
     d.drafting_select(Some(Shape::Pen));
     assert_eq!(d.drafting.sheet.draft,saved);
-    tap(&mut d,Control::Done,71000);
+    tap(&mut d,Control::Done,91000);
     assert!(d.drafting.sheet.draft.anchor().is_none());
     assert!(d.drafting_step(false));
     assert_eq!(d.drafting.sheet.draft,saved);

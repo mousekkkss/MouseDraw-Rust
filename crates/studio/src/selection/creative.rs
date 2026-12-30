@@ -85,10 +85,6 @@ impl Desk{
         o.mode=if subtract{Mode::Subtract}else{Mode::Add};
         self.context.request_repaint();
     }
-    pub(crate) fn creative_selection(&mut self){
-        if self.creative_selecting(){self.creative_selection_close(true);}
-        else{self.creative_selection_tool(0);}
-    }
     /// Menu slots: lasso, rectangle, wand, brush, polygon, curve, ellipse,
     /// global colour. The lower toolbar can group the same tools differently.
     pub(crate) fn creative_selection_tool(&mut self,tool:u8){

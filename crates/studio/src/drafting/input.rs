@@ -148,7 +148,7 @@ impl Desk{
                 n.handle=None;
             }
             Control::Curve(i) if !grab.dragged=>sheet.draft.nodes[i].rise=0.,
-            Control::Undo|Control::Redo=>{sheet.step(grab.kind==Control::Redo);return;}
+            Control::Undo|Control::Redo=>{self.drafting_step(grab.kind==Control::Redo);return;}
             Control::Stamp|Control::Done=>{
                 if mode==Shape::Pen||sheet.draft.nodes.len()==1{
                     sheet.replace(Draft::default());
