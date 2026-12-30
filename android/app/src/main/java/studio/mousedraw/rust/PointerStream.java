@@ -151,6 +151,14 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         };
     }
 
+    private boolean repeatedDown(MotionEvent e, int at, int source) {
+        int offset = samples.offset(at, -1);
+        long time = offset < 0 ? javaMicros(e, -1) : samples.data.getLong(offset);
+        return batch.repeatedPenDown(penId, source, e.getDownTime(), time,
+                buttons.peekPenDown(device, buttonState), e.getX(at), e.getY(at),
+                e.getPressure(at), e.getAxisValue(MotionEvent.AXIS_TILT, at), e.getOrientation(at));
+    }
+
     boolean accept(MotionEvent e) {
         int action = e.getActionMasked(), at = e.getActionIndex(), count = e.getPointerCount();
         if (at < 0 || at >= count) return false;
@@ -165,6 +173,9 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
             // and family cancellation. Equal/unknown times remain valid.
             if (penIndex >= 0 && batch.contact()
                     && oldContact(batch, action, device, e.getDownTime())) return true;
+            // Never deduplicate movement or drop another pointer's history.
+            if (action == MotionEvent.ACTION_DOWN && source <= ERASER && count == 1
+                    && history == 0 && batch.active(penId) && repeatedDown(e, at, source)) return true;
         }
         switch (action) {
             case MotionEvent.ACTION_SCROLL -> {

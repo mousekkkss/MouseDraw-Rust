@@ -19,10 +19,11 @@ final class PointerBatch {
     private boolean guard = true;
     private static final long LOST_PEN_US = 2_500_000;
     private static final class Contact {
-        long id, time, streamMillis;
-        int source;
+        long id, time, streamMillis, initialMicros;
+        int source, initialButtons;
         boolean coarse;
         float x, y, pressure, tiltX, tiltY, azimuth;
+        float initialX, initialY, initialPressure, initialTilt, initialOrientation;
     }
 
     interface Sink { void submit(ByteBuffer buffer, PointerBatch owner); }
@@ -151,6 +152,18 @@ final class PointerBatch {
         return false;
     }
 
+    // Only called for a second single-pointer ACTION_DOWN while the first
+    // is still open. The same millisecond can contain many distinct samples.
+    boolean repeatedPenDown(long id, int source, long streamMillis, long time, int buttons,
+                            float x, float y, float pressure, float tilt, float orientation) {
+        if (streamMillis <= 0 || time <= 0 || source > ERASER) return false;
+        Contact c = contact(id);
+        return c != null && c.source == source && c.streamMillis == streamMillis
+                && c.initialMicros == time && c.initialButtons == buttons
+                && c.initialX == x && c.initialY == y && c.initialPressure == pressure
+                && c.initialTilt == tilt && c.initialOrientation == orientation;
+    }
+
     boolean contact() { return !contacts.isEmpty(); }
 
     boolean hasFinger(int device) {
@@ -257,6 +270,15 @@ final class PointerBatch {
                 contacts.remove(p);
             }
             p = new Contact();
+            if (source <= ERASER) {
+                p.initialMicros = time;
+                p.initialButtons = buttons;
+                p.initialX = x;
+                p.initialY = y;
+                p.initialPressure = pressure;
+                p.initialTilt = tilt;
+                p.initialOrientation = orientation;
+            }
             if (device == azimuthDevice) p.azimuth = lastAzimuth;
             contacts.add(p);
         } else if (phase == HOVER || phase == LEAVE) {

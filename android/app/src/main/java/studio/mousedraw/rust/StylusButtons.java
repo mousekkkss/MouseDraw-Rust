@@ -106,6 +106,15 @@ final class StylusButtons {
         return mask;
     }
 
+    // Inspect an apparent duplicate DOWN without confirming or releasing a
+    // key-only barrel button. A changed button is a distinct contact sample.
+    int peekPenDown(int device, int state) {
+        int snapshot = penBits(state);
+        Latch entry = find(device);
+        int held = entry == null ? 0 : entry.held() & ~entry.confirmed;
+        return 1 | snapshot | held;
+    }
+
     int bits(int device, int source, int phase, int state) {
         if (phase == CANCEL || phase == LEAVE) {
             if (source <= ERASER) {

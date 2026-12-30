@@ -61,6 +61,31 @@ public class PointerBatchTest {
         assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_UP, 7, 40));
     }
 
+    @Test public void repeatedDownNeedsTheSameStreamToolTimeButtonsAndEveryOriginalAxis() {
+        batch.sample(DOWN, PEN, 1, PEN_ID, 90_000, 4, 5, .25f, .4f, .2f, true);
+        batch.markPenStream(PEN_ID, 90);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 90_000, 4.25f, 5, .25f, .4f, .2f, true);
+        batch.sample(MOVE, PEN, 1, PEN_ID, 90_000, 4.25f, 5, .7f, .4f, .2f, true);
+        assertTrue(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4, 5, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 0, 90_000, 1, 4, 5, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 91, 90_000, 1, 4, 5, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_001, 1, 4, 5, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, ERASER, 90, 90_000, 1, 4, 5, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 3, 4, 5, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4.25f, 5, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4, 5.1f, .25f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4, 5, .7f, .4f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4, 5, .25f, .5f, .2f));
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4, 5, .25f, .4f, .3f));
+        sample(UP, PEN, PEN_ID, 90_000);
+        batch.flush();
+        assertEquals(4, rows.size());
+        assertEquals(4.25f, rows.get(1).getFloat(24), 0);
+        assertEquals(.25f, rows.get(1).getFloat(32), 0);
+        assertEquals(.7f, rows.get(2).getFloat(32), 0);
+        assertFalse(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4, 5, .25f, .4f, .2f));
+    }
+
     @Test public void perDeviceStreamTimeDoesNotFilterHoverButtonOrMatchingMillisecondEvents() {
         sample(DOWN, PEN, PEN_ID, 90_551);
         batch.markPenStream(PEN_ID, 90);

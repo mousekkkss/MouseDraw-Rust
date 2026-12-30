@@ -30,6 +30,20 @@ public class PointerOrderTest {
         assertTrue(frame(MotionEvent.ACTION_UP, 1, 1, 2, false).isEmpty());
     }
 
+    @Test public void duplicateInspectionMatchesTheNextDownWithoutChangingTheBarrelLatch() {
+        StylusButtons buttons = new StylusButtons();
+        int primary = MotionEvent.BUTTON_STYLUS_PRIMARY;
+        assertTrue(buttons.key(KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY, 3, true));
+        assertEquals(3, buttons.peekPenDown(3, primary));
+        assertEquals(3, buttons.bits(3, PEN, DOWN, 0));
+        assertEquals(3, buttons.bits(3, PEN, MOVE, primary));
+        assertEquals(1, buttons.peekPenDown(3, 0));
+        // A rejected preview must not remove the actual held key.
+        assertEquals(3, buttons.bits(3, PEN, MOVE, primary));
+        assertEquals(1, buttons.bits(3, PEN, DOWN, 0));
+        assertEquals(9, buttons.peekPenDown(3, MotionEvent.BUTTON_STYLUS_SECONDARY));
+    }
+
     @Test public void staleButtonSnapshotCannotConfirmOrReleaseAnExplicitPress() {
         PointerBatch batch = new PointerBatch((bytes, owner) -> owner.recycle(bytes));
         StylusButtons state = new StylusButtons();
