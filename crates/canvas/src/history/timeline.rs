@@ -169,6 +169,12 @@ mod tests{
         assert_eq!(e.doc().current_plane().pixel(128,1)[3],52);
         assert_eq!(e.doc().active_layer().mask_default,65535);
         assert_eq!(e.doc().active_layer().pixels.pixel(128,1),[0;4]);
+        assert!(e.undo());
+        assert!(e.doc().edit_mask && e.doc().active_layer().lock_pixels);
+        assert_eq!(e.doc().active_layer().mask_default,65535);
+        assert!(e.doc().current_plane().is_empty());
+        assert!(e.redo());
+        assert_eq!(e.doc().current_plane().pixel(128,1)[3],52);
     }
     #[test]
     fn jump_crosses_cold_entries_and_preserves_their_durable_identity(){

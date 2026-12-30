@@ -24,6 +24,10 @@ impl Plane {
     }
 }
 
+fn same_target(a: &Document, b: &Document) -> bool {
+    a.active == b.active && a.edit_mask == b.edit_mask
+}
+
 fn target(doc: &mut Document) -> &mut Tiles {
     let mask = doc.edit_mask;
     doc.active_mut().plane_mut(mask)
@@ -63,9 +67,9 @@ impl Editor {
     /// selection, directory, session or any arbitrary edit invalidates it.
     /// The editor never owns a directory after the last resident is parked.
     pub(super) fn capture_plane(&mut self) -> Plane {
-        let base = if let Some(base) = self.plane_base.upgrade() {
-            debug_assert_eq!(base.active, self.doc.active);
-            debug_assert_eq!(base.edit_mask, self.doc.edit_mask);
+        let base = if let Some(base) = self.plane_base.upgrade()
+            && same_target(&base, &self.doc)
+        {
             base
         } else {
             let mut empty = self.doc.clone();
@@ -83,7 +87,9 @@ impl Editor {
                 std::mem::swap(&mut self.doc, d.as_mut());
                 self.plane_base = Weak::new();
             }
-            Resident::Plane(p) if self.plane_base.as_ptr() == Arc::as_ptr(&p.base) => {
+            Resident::Plane(p)
+                if self.plane_base.as_ptr() == Arc::as_ptr(&p.base)
+                    && same_target(&p.base, &self.doc) => {
                 std::mem::swap(target(&mut self.doc), &mut p.pixels);
             }
             Resident::Plane(p) => {
