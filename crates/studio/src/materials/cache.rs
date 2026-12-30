@@ -328,10 +328,26 @@ impl Cache {
         let large = key.1 > 300;
         let pending = self.waiting.contains_key(&key);
         let eligible = pending || self.failed.get(&key).is_none_or(|f| f.allows(ctx));
-        // A change of grid density should not blank an already visible item.
-        // Do not substitute an original for a tailored grid thumbnail.
-        let available = self.ready.iter_mut().rev()
-            .find(|(k, _)| k.0 == key.0 && (large || k.1 <= 300))
+        // A wide brush strip at a larger grid size often fits below the
+        // square allocation of the current, denser grid. Keep its texture
+        // and avoid another PNG decode or synthetic stroke. A full view
+        // must never substitute for a purpose-made thumbnail.
+        if !large && !pending && key.1 < 300 {
+            let per_card = key.1 as usize * key.1 as usize * 8;
+            if let Some((_, (frame, image))) = self.ready
+                .range_mut(key.clone()..=Key(key.0.clone(), 300))
+                .find(|(_, (_, v))| v.cost() <= per_card)
+            {
+                *frame = self.frame;
+                self.failed.remove(&key);
+                return Some(image.clone());
+            }
+        }
+        // Only inspect the predecessor in this card's range. Scanning all
+        // cached images for each new card costs most on a cold fast scroll.
+        let upper = Key(key.0.clone(), if large { u32::MAX } else { 300 });
+        let available = self.ready.range_mut(..=upper).next_back()
+            .filter(|(k, _)| k.0 == key.0)
             .map(|(_, (frame, image))| {
                 *frame = self.frame;
                 image.clone()
@@ -548,7 +564,7 @@ impl Desk {
         if !self.paint.busy() { cache.read_ahead(ctx, &shelf.cards); }
         // Dropping a ticket cancels its work. Entries scrolled out of view
         // should not monopolize all the decode slots during a fling.
-        cache.waiting.retain(|key, _| cache.requests.contains(key));
+        cache.retain_pending(&shelf.cards, max_jobs);
         cache.trim(limit.saturating_sub(cache.detail.ready.as_ref().map_or(0, Visual::cost)));
         if cache.requests.is_empty() || self.paint.busy() || cache.waiting.len() >= max_jobs {
             return;
@@ -642,6 +658,8 @@ impl Desk {
 
 #[cfg(test)]
 mod recovery;
+#[cfg(test)]
+mod scroll;
 
 #[cfg(test)]
 mod tests {

@@ -56,6 +56,26 @@ impl Cache {
         }
         self.ahead.indices = nearby;
     }
+
+    // A completed read-ahead ticket can be waiting for next frame's
+    // texture upload when a new row becomes visible. Preserve only those
+    // tickets that still predict the next rows, in spare worker slots.
+    // New visible cards always reclaim their slots first.
+    pub(super) fn retain_pending(&mut self, cards: &[Card], max_jobs: usize) {
+        let mut spare = max_jobs.saturating_sub(self.requests.len());
+        if spare > 0 && !self.waiting.is_empty() && !self.low && !self.uploads.painting {
+            for &index in &self.ahead.indices {
+                let Some(card) = cards.get(index) else { continue };
+                let key = self.key(card, 300);
+                if self.waiting.contains_key(&key) && !self.requests.contains(&key) {
+                    self.requests.push(key);
+                    spare -= 1;
+                    if spare == 0 { break; }
+                }
+            }
+        }
+        self.waiting.retain(|key, _| self.requests.contains(key));
+    }
 }
 
 #[cfg(test)]
