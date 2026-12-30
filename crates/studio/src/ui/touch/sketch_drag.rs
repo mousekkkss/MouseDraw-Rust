@@ -15,6 +15,27 @@ pub(super) struct SketchGeometry {
 }
 
 impl SketchGeometry {
+    pub(super) fn popup_bounds(&self) -> Rect {
+        let [_, _, quick, rail, tabs, panel] = self.obstacles;
+        let mut bounds = self.screen;
+        // Prioritise the document margins, visible layer rail and detached
+        // tools. Keep room for the short controls even in split screen.
+        for (zone, minimum) in [(panel, 258.), (rail, 246.), (quick, 364.)] {
+            if !zone.is_positive() || !bounds.intersects(zone) { continue; }
+            if zone.center().x < self.screen.center().x {
+                if bounds.right() - zone.right() >= minimum {
+                    bounds.min.x = bounds.left().max(zone.right() + 2.);
+                }
+            } else if zone.left() - bounds.left() >= minimum {
+                bounds.max.x = bounds.right().min(zone.left() - 2.);
+            }
+        }
+        if tabs.is_positive() && bounds.bottom() - tabs.bottom() > 232. {
+            bounds.min.y = tabs.bottom();
+        }
+        bounds
+    }
+
     fn clear(&self, p: Pos2) -> bool {
         let bar = Rect::from_min_size(p, self.size).expand(1.);
         self.obstacles.iter().all(|zone| !bar.intersects(*zone))
@@ -71,6 +92,10 @@ impl SketchGeometry {
 }
 
 impl Desk {
+    pub(in crate::ui) fn sketch_menu_space(&self, s: Rect) -> Rect {
+        self.sketch_geometry(s).popup_bounds()
+    }
+
     pub(super) fn sketch_geometry(&self, s: Rect) -> SketchGeometry {
         let win = self.shell.window_width();
         let size = sketch_size(s, win);
@@ -165,6 +190,20 @@ mod tests {
         d.panel = false;
         d.ppp = 2.;
         d
+    }
+
+    #[test]
+    fn popup_space_reserves_project_tabs_and_an_open_side_panel() {
+        let d = tablet();
+        let s = cell(0., 0., 1280., 800.);
+        let mut g = d.sketch_geometry(s);
+        g.obstacles[4] = cell(360., 61., 550., 34.);
+        for dock in [cell(0., 0., 350., 800.), cell(930., 0., 350., 800.)] {
+            g.obstacles[5] = dock;
+            let r = g.popup_bounds();
+            assert!(!r.intersects(dock));
+            assert!(r.top() >= 95. && r.width() >= 344. && s.contains_rect(r));
+        }
     }
 
     #[test]

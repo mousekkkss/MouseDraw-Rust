@@ -20,13 +20,14 @@ impl Flyout {
         let right = (screen.right() - width - 26.).max(left);
         let x = (ring.center().x - width * 0.5 - 10.).clamp(left, right);
         let above = ring.top() - gap - screen.top();
-        let below = screen.bottom() - gap - ring.bottom();
+        let start = ring.bottom().max(screen.top());
+        let below = screen.bottom() - gap - start;
         let (pivot, y, available) = if above.max(below) < 148. {
             (egui::Align2::LEFT_TOP, screen.top() + 5., screen.height() - 5.)
         } else if above > below {
             (egui::Align2::LEFT_BOTTOM, ring.top() - gap, above)
         } else {
-            (egui::Align2::LEFT_TOP, ring.bottom() + gap, below)
+            (egui::Align2::LEFT_TOP, start + gap, below)
         };
         Self { at: pos2(x, y), pivot, width, height: (available - 31.).max(55.) }
     }
@@ -49,7 +50,7 @@ impl Desk {
             return;
         };
         let ring = target.area;
-        let fly = Flyout::new(ctx.screen_rect(), ring);
+        let fly = Flyout::new(self.sketch_menu_space(ctx.screen_rect()), ring);
         let brush = matches!(selected.code, 259 | 260 | 276);
         let size = selected.is_size();
         let id = Id::new(("sketch-adjust-popover", selected.code, size));

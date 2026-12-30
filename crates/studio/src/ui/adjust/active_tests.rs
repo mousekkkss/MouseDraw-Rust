@@ -139,6 +139,31 @@ fn sketch_dials_follow_the_strip_and_expose_distinct_live_controls() {
 }
 
 #[test]
+fn sketch_smudge_dial_keeps_both_layer_rail_positions_clear() {
+    for left in [false, true] {
+        let mut d = tablet(Mode::Sketch);
+        d.shell.layer_strip = true;
+        d.shell.options.rail = true;
+        d.controls.left_handed = left;
+        d.panel = false;
+        d.select_tool(Tool::Smudge);
+        d.size = [1120, 1784];
+        let _ = sketch_panel(&mut d, 1, false);
+        for width in [560, 465, 384, 340, 320, 752, 768, 860] {
+            d.size = [width * 2, 1784];
+            settle(&mut d);
+            assert!(d.shell.adjust.modal());
+            let r = d.context.data_mut(|m| m.get_temp::<Rect>(Id::new("sketch-dial-window"))).unwrap();
+            let rail = if width < 580 { 54. } else { 69. };
+            assert!(if left { r.left() >= rail + 3. } else { r.right() + rail + 3. <= width as f32 },
+                "smudge controls {r:?} obstructed the layer strip at {width} points, left={left}");
+            let sample = d.context.read_response(Id::new(("smudge-mixture", "采样可见下层"))).unwrap();
+            assert!(r.contains_rect(sample.interact_rect) && sample.interact_rect.height() >= 36.);
+        }
+    }
+}
+
+#[test]
 fn sketch_tracks_lock_the_first_axis_and_cancel_a_finger_adjustment() {
     let mut d = tablet(Mode::Sketch);
     d.brush_mut().size = 22.;

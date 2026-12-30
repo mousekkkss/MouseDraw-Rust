@@ -6,39 +6,38 @@ use crate::{Pointer, Source};
 const GAP: f32 = 7.;
 const TITLE: f32 = 41.;
 
-fn shelf_rect(screen: Rect, bar: Rect, anchor: Pos2, top: f32, dock: Option<Rect>, quick: Rect) -> Rect {
-    let mut safe = screen.shrink2(vec2(GAP.min(screen.width() * 0.1), GAP.min(screen.height() * 0.1)));
-    if let Some(side) = dock.filter(|r| r.intersects(safe)) {
-        if side.center().x < safe.center().x && safe.right() - side.right() >= 256. {
-            safe.min.x = side.right() + GAP;
-        } else if side.center().x >= safe.center().x && side.left() - safe.left() >= 256. {
-            safe.max.x = side.left() - GAP;
-        }
-    }
+fn shelf_rect(screen: Rect, bar: Rect, anchor: Pos2, top: f32, desired: f32) -> Rect {
+    let safe = screen.shrink2(vec2(GAP.min(screen.width() * 0.1), GAP.min(screen.height() * 0.1)));
     let width = 344_f32.min(safe.width());
-    let mut x_min = safe.left();
-    let mut x_max = (safe.right() - width).max(x_min);
-    if quick.center().x < safe.center().x && quick.right() + GAP <= x_max {
-        x_min = x_min.max(quick.right() + GAP);
-    } else if quick.center().x >= safe.center().x && quick.left() - GAP - width >= x_min {
-        x_max = x_max.min(quick.left() - GAP - width);
-    }
-    let left = (anchor.x - width * 0.5).clamp(x_min, x_max);
+    let left = (anchor.x - width * 0.5).clamp(safe.left(), (safe.right() - width).max(safe.left()));
     let first = if safe.bottom() - top >= 220. { top.max(safe.top()) } else { safe.top() };
     let y0 = (bar.bottom() + GAP).max(first);
     let y1 = (bar.top() - GAP).min(safe.bottom());
     let below = safe.bottom() - y0;
     let above = y1 - first;
-    let up = below < 616. && above > below;
+    let up = below < desired && above > below;
     let room = if up { above } else { below };
     // If neither side fits, keep the heading and scrollable body available
     // even in a very short split-screen window.
-    let height = if room < 220. { safe.bottom() - first } else { room }.min(616.);
+    let height = if room < 220. { safe.bottom() - first } else { room }.min(desired);
     let y = if up { y1 - height } else { y0 }.clamp(first, (safe.bottom() - height).max(first));
     Rect::from_min_size(pos2(left, y), vec2(width, height))
 }
 
 impl Desk {
+    fn sketch_popup(&self, s: Rect, anchor: Pos2, height: f32) -> Option<Rect> {
+        let hot = self.shell.hot.filter(|hot| hot.mode == Mode::Sketch)?;
+        let space = self.sketch_menu_space(s);
+        Some(shelf_rect(space, hot.toolbar, anchor, s.top() + 57., height))
+    }
+
+    pub(crate) fn sketch_color_rect(&self, s: Rect) -> Option<Rect> {
+        if self.shell.active_layout != Mode::Sketch || self.creative_active()
+            || self.focus || self.shell.options.pinned
+        { return None; }
+        self.sketch_popup(s, self.shell.hot?.button.center(), 554.)
+    }
+
     pub(crate) fn dismiss_sketch_panel(&mut self, p: Pointer, pos: Pos2) -> bool {
         if self.shell.active_layout != Mode::Sketch || self.shell.options.pinned
             || self.focus || self.creative_active() || self.input.ui.is_some()
@@ -72,12 +71,8 @@ impl Desk {
         }
         let Some(button) = self.input.brush_buttons.sketch_anchor(self.tool, self.frame_count)
             else { return false; };
-        let Some(hot) = self.shell.hot.filter(|hot| hot.mode == Mode::Sketch)
+        let Some(bounds) = self.sketch_popup(ctx.screen_rect(), button.center(), 616.)
             else { return false; };
-        let s = ctx.screen_rect();
-        let top = s.top() + if self.projects.tabs.is_empty() { 57. } else { 102. };
-        let bounds = shelf_rect(s, hot.toolbar, button.center(), top, self.ai.dock_bounds(),
-            self.sketch_geometry(s).quick);
         let mut close = false;
         let _shown = Area::new("sketch-brush-library".into())
             .fixed_pos(bounds.min)

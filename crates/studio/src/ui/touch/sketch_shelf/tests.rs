@@ -130,15 +130,25 @@ fn colour_replaces_only_transient_brush_shelves() {
 }
 
 #[test]
-fn shelf_leaves_the_detached_panel_and_project_tabs_reachable() {
-    let s = cell(0., 0., 1280., 800.);
-    for dock in [cell(0., 0., 350., 800.), cell(930., 0., 350., 800.)] {
-        let button = pos2(dock.center().x, 24.);
-        let r = shelf_rect(s, cell(494., 0., 292., 51.), button, 102., Some(dock), Rect::NOTHING);
-        assert!(!r.intersects(dock));
-        assert!(r.top() >= 102. && r.height() == 616. && s.contains_rect(r));
+fn the_palette_tracks_the_same_strip_even_in_short_landscape_windows() {
+    let mut d = desk();
+    let swatch = d.shell.hot.unwrap().button.center();
+    tap(&mut d, swatch);
+    for edge in [0., 1.] {
+        d.shell.options.header = Some([0.5, edge]);
+        for (w, h) in [(1280, 800), (800, 500), (384, 740), (740, 384), (320, 450)] {
+            d.size = [w * 2, h * 2];
+            settle(&mut d);
+            assert!(d.shell.palette);
+            let r = d.context.data_mut(|m|
+                m.get_temp::<Rect>(egui::Id::new("sketch-color-frame"))).unwrap();
+            let bar = d.shell.hot.unwrap().toolbar;
+            assert!(d.context.screen_rect().contains_rect(r) && r.height() <= 555.);
+            assert!(if edge == 0. { r.top() > bar.bottom() } else { r.bottom() < bar.top() },
+                "palette {r:?} covered the toolbar {bar:?} at {w}×{h}");
+        }
     }
     let r = shelf_rect(cell(0., 0., 280., 196.), cell(0., 80., 262., 45.),
-        pos2(24., 100.), 102., None, Rect::NOTHING);
+        pos2(24., 100.), 102., 554.);
     assert!(r.is_positive() && cell(0., 0., 280., 196.).contains_rect(r));
 }

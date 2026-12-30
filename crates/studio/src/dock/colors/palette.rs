@@ -220,10 +220,14 @@ impl Colors {
         let size = desired.min(screen.size() - vec2(8., 8.));
         let button = desk.shell.hot.map(|target| target.button).or_else(||desk.creative_color_button());
         let safe = screen.shrink(4.);
-        let pos = if self.panel.expanded {
-            safe.center() - size * 0.5
+        let (pos, size) = if self.panel.expanded {
+            (safe.center() - size * 0.5, size)
+        } else if !self.panel.pin && self.panel.anchor.is_none()
+            && let Some(bounds) = desk.sketch_color_rect(screen)
+        {
+            (bounds.min, bounds.size())
         } else {
-            dock_position(safe, button, self.panel.anchor, size)
+            (dock_position(safe, button, self.panel.anchor, size), size)
         };
         let mut c = Chrome::from_visuals(&ctx.style().visuals);
         if sketch && desk.shell.options.theme == Theme::Dark {
@@ -361,6 +365,8 @@ impl Colors {
         if opening {
             ctx.move_to_top(area.response.layer_id);
         }
+        #[cfg(test)]
+        ctx.data_mut(|m| m.insert_temp(Id::new("sketch-color-frame"), area.response.rect));
         // Floating popups belong to this panel even outside its rectangle.
         let outside = ctx.input(|i| {
             i.pointer
