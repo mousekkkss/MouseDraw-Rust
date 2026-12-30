@@ -267,6 +267,7 @@ impl Desk {
 
     pub(crate) fn adjust_special_amount(&mut self, amount: u8, shift: bool) -> bool {
         if !Binding::custom(self) { return false; }
+        if self.tool_id() == 270 { self.prepare_gradient_shortcut(); }
         let kind = if shift && matches!(self.tool_id(), 275 | 346) { Flow } else { Power };
         if let Some(binding) = Binding::for_desk(self, kind) {
             binding.set(self, f32::from(amount));

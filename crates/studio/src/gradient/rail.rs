@@ -27,6 +27,24 @@ impl Gradient {
 }
 
 impl Desk {
+    /// An undo or layer switch and the next digit may share an input batch.
+    /// Rebind just that key event, without parsing fills on pointer moves.
+    pub(crate) fn prepare_gradient_shortcut(&mut self) {
+        let g = &self.gradient;
+        if g.modal() || g.captured() || self.creative_filling() || self.edits.modal()
+            || self.editor.drawing() || self.paint.busy() || self.gallery.open
+            || !g.active_layer(self)
+            || g.handles.as_ref().is_some_and(|h| h.target.matches(self))
+            || g.bypass.as_ref().is_some_and(|t| t.matches(self))
+        {
+            return;
+        }
+        let handles = Handles::load(self);
+        self.gradient.bypass = handles.is_none().then(|| Target::new(self));
+        self.gradient.handles = handles;
+        self.gradient.focus = None;
+    }
+
     pub(crate) fn gradient_rail_target(&self) -> Option<(u64, u64)> {
         let g = &self.gradient;
         let h = g.handles.as_ref()?;
@@ -39,6 +57,14 @@ impl Desk {
             || self.gradient.captured() || self.edits.modal() || self.creative_filling()
         { return; }
         if target.is_none() {
+            // A stale release on an unresolved gradient is never a change
+            // to the user's default for future fills.
+            if self.gradient.active_layer(self)
+                && !self.gradient.bypass.as_ref().is_some_and(|t| t.matches(self))
+            {
+                self.context.request_repaint();
+                return;
+            }
             self.gradient.settings.opacity = value;
             return;
         }

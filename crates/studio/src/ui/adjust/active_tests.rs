@@ -304,6 +304,45 @@ fn shape_width_arms_the_outline_only_on_release_and_bucket_keeps_its_own_alpha()
 }
 
 #[test]
+fn gradient_digits_after_undo_or_layer_change_do_not_leak_to_new_fills() {
+    use mousedraw_canvas::{Document, Editor, Depth, Layer};
+    use mousedraw_fill as fill;
+    let mut d = tablet(Mode::Tablet);
+    let mut doc = Document::new(96, 64, Depth::Sixteen).unwrap();
+    let first = doc.active;
+    let second = doc.next_id();
+    let spec = fill::Spec::new(doc.dimensions(), fill::Ramp::default());
+    fill::save(doc.active_mut(), &spec).unwrap();
+    doc.active_mut().opacity = 42119;
+    let mut next = Layer::empty(second, "渐变 B");
+    fill::save(&mut next, &spec).unwrap();
+    next.opacity = 12003;
+    doc.layers.push(next);
+    d.editor = Editor::new(doc);
+    d.gradient.settings.layer = true;
+    d.gradient.settings.opacity = 51767;
+    assert!(d.run_command(270));
+    // No intervening presentation, tick or handle rebuild in this batch.
+    assert!(d.adjust_special_amount(20, false));
+    assert_eq!(d.editor.doc().active_layer().opacity, 13107);
+    assert!(d.editor.undo());
+    assert_eq!(d.editor.doc().active_layer().opacity, 42119);
+    assert!(d.adjust_special_amount(60, false));
+    assert_eq!(d.editor.doc().active_layer().opacity, 39321);
+    let prior = Binding::for_desk(&d, Power).unwrap();
+    assert!(d.editor.activate(second));
+    prior.set(&mut d, 80.);
+    assert_eq!(d.editor.doc().active_layer().opacity, 12003);
+    let stale = Binding::for_desk(&d, Power).unwrap();
+    stale.set(&mut d, 80.);
+    assert!(d.adjust_special_amount(40, false));
+    assert_eq!(d.editor.doc().active_layer().opacity, 26214);
+    assert_eq!(d.gradient.settings.opacity, 51767);
+    assert!(d.editor.activate(first));
+    assert_eq!(d.editor.doc().active_layer().opacity, 39321);
+}
+
+#[test]
 fn a_gradient_layer_uses_a_provisional_opacity_and_one_history_entry() {
     use mousedraw_canvas::{Document, Editor, Depth};
     use mousedraw_fill as fill;
