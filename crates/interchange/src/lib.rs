@@ -12,6 +12,7 @@ mod svg;
 mod tests;
 pub use mousedraw_psd::{CHANNELS_KEY,ICC_KEY,Imported};
 pub use mousedraw_psd as photoshop;
+pub use mousedraw_legacy::originals as legacy_originals;
 pub use ora::write_ora;
 pub use svg::write_svg;
 use mousedraw_canvas::{Depth,Document,Layer,Tiles,EDGE,tiles};

@@ -24,7 +24,8 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
     if !original.is_file() {
         return Err("请选择一个工程文件".into());
     }
-    let result=decode(&mut file,original.len(),repair,budget,ctx)?;
+    let intent=if repair{Intent::Repair}else{Intent::Open};
+    let result=decode(&mut file,original.len(),intent,budget,ctx)?;
     let current=file.metadata().map_err(io)?;
     if current.len()!=original.len() || current.modified().ok()!=original.modified().ok() {
         return Err("读取期间原工程发生变化，请重新打开".into());
@@ -35,13 +36,24 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
 /// Strictly decode the supplied bytes in place. The enclosing project owns
 /// the input slice. No intermediate file or path from its metadata is used.
 pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
-    decode(Cursor::new(data),data.len() as u64,false,budget,ctx)
+    decode(Cursor::new(data),data.len() as u64,Intent::Open,budget,ctx)
 }
 
-fn decode(mut file:impl Read+Seek,total:u64,repair:bool,budget:usize,ctx:&Context)->Result<Imported>{
+enum Intent{Open,Repair,Crop([usize;2])}
+
+pub(crate) fn cropped(data:&[u8],size:[usize;2],budget:usize,ctx:&Context)->Result<Document>{
+    Ok(decode(Cursor::new(data),data.len() as u64,Intent::Crop(size),budget,ctx)?.doc)
+}
+
+fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Context)->Result<Imported>{
     ctx.checkpoint()?;
+    let repair=matches!(intent,Intent::Repair);
     let mut budget = Budget(budget);
     let mut dir = directory::open(&mut file, total, repair, &mut budget)?;
+    if let Intent::Crop(size)=intent
+        && (dir.mdraw||size!=[dir.width,dir.height]||nonnull(&dir.root,"cropSource").is_some()){
+        return Err("裁剪原稿的尺寸或嵌套关系与记录不符".into());
+    }
     let labels = manifest::inspect(&mut dir)?;
     let kinds = assets::uses(&dir)?;
     assets::check_work(&kinds,budget.0)?;
@@ -98,7 +110,16 @@ fn decode(mut file:impl Read+Seek,total:u64,repair:bool,budget:usize,ctx:&Contex
             result.doc.metadata.insert(mousedraw_fill::archive::INDEX.into(),value.into());
         }
         let notes=mousedraw_refine::sanitize_with_limit(&mut result.doc,reader.budget.0,ctx)?;
+        // An original must be returned byte-for-byte. Never hand the
+        // unsanitized payload to the save dialog after cleaning its copy.
+        if matches!(intent,Intent::Crop(_))&&!notes.is_empty(){
+            return Err("旧裁剪原稿含需清理的敏感内容，已保留当前工程，未导出或替换".into());
+        }
         result.warnings.extend(notes);
+        if matches!(intent,Intent::Crop(_)){
+            mousedraw_paths::rebuild_masks(&mut result.doc,ctx,reader.budget.0)?;
+            result.doc.validate()?;
+        }
     }
     ctx.checkpoint()?;
     Ok(result)

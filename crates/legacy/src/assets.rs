@@ -8,6 +8,7 @@ use std::{collections::HashMap, io::Cursor};
 #[path="project_assets.rs"]
 mod project;
 pub(crate) use project::project;
+pub(crate) use project::references as check_remaining;
 
 pub const PARTS: &str = "mds1.parts";
 pub fn key(index: usize) -> String {

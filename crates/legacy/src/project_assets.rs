@@ -6,7 +6,7 @@ use mousedraw_workset::Context;
 
 /// Enumerate attachment slots by schema. Image planes and identifiers with
 /// unrelated meanings must never be renumbered by a generic JSON traversal.
-fn references(root:&mut Value,mut apply:impl FnMut(&mut Value)->Result<()>)->Result<()>{
+pub(crate) fn references(root:&mut Value,mut apply:impl FnMut(&mut Value)->Result<()>)->Result<()>{
     let mut slot=|row:&mut Value,path:&str|->Result<()>{
         if let Some(value)=row.pointer_mut(path).filter(|v|!v.is_null()){apply(value)?;}
         Ok(())
