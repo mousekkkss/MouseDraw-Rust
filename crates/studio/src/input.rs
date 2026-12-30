@@ -353,6 +353,30 @@ impl Desk {
             time_us: p.time_us,
         }
     }
+    // Retire only the owner. A hover exit is not a contact release: some
+    // drivers deliver it while the pen is already pressing on the tablet.
+    fn finish_missing_position(&mut self, cancel: bool, received: std::time::Instant) {
+        if cancel {
+            self.timing.cancel();
+            self.paint.cancel(&mut self.editor);
+            self.drafting_interrupt();
+        } else {
+            // End on the last measured point. No NaN, fabricated point or
+            // synchronous drain of the paint queue on this input thread.
+            self.paint.release(&mut self.editor, received);
+            self.timing.up();
+        }
+        if self.guide_locked() { self.guides_interrupt(); }
+        self.input.trace=None;
+        self.input.spray=None;
+        self.input.contact=None;
+        self.input.last=None;
+        self.input.hover=None;
+        self.input.finger_origin=None;
+        self.input.nib=None;
+        self.input.hovering_pen=false;
+        self.context.request_repaint();
+    }
     pub fn pointer(&mut self, p: Pointer) {
         let received = std::time::Instant::now();
         if matches!(p.source, Source::Pen | Source::Eraser) {
@@ -384,11 +408,30 @@ impl Desk {
         if self.drafting.captured(){self.drafting_move(p,pos);return;}
         if !pos.is_finite() {
             if matches!(p.phase, Phase::Up | Phase::Cancel | Phase::Leave) {
+                self.cancel_invalid_layer_release(p);
+                if self.input.ui.is_some_and(|(s,id,_)| (s,id)==(p.source,p.id)) {
+                    // Finish only the owning widget. A rejected location
+                    // cannot stand in for a click at the last valid point.
+                    let off = pos2(-2000., -2000.);
+                    self.send_ui_pointer(Pointer {
+                        phase: Phase::Cancel, x: off.x*self.ppp, y: off.y*self.ppp, ..p
+                    }, off);
+                    return;
+                }
                 self.abandon_invalid_finger(p);
+                if self.input.contact == Some((p.source,p.id))
+                    && matches!(p.phase, Phase::Up|Phase::Cancel)
+                {
+                    self.finish_missing_position(p.phase==Phase::Cancel, received);
+                    return;
+                }
                 if self.input.sampling == Some((p.source,p.id))
                     || p.source == Source::Finger && self.input.gesture.contains(p.id)
                 {
                     self.cancel_pick();
+                    if p.source == Source::Finger && self.input.gesture.contains(p.id) {
+                        self.input.gesture = Gesture::default();
+                    }
                 }
             }
             if self.input.ruler_drag==Some((p.source,p.id))&&matches!(p.phase,Phase::Cancel|Phase::Up){
@@ -505,15 +548,7 @@ impl Desk {
                 return;
             }
             if p.phase == Phase::Cancel {
-                self.timing.cancel();
-                self.paint.cancel(&mut self.editor);
-                self.drafting_interrupt();
-                self.input.trace=None;
-                self.input.spray=None;
-                self.input.contact = None;
-                self.input.last = None;
-                self.input.hover = None;
-                self.input.finger_origin = None;
+                self.finish_missing_position(true, received);
                 return;
             }
             if matches!(p.phase, Phase::Move | Phase::Up) {

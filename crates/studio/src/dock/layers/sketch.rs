@@ -52,6 +52,10 @@ pub(super) struct Sketch {
 }
 
 impl Sketch {
+    pub(super) fn add_owner(&self) -> Option<(Source, u64)> {
+        self.add.map(|t|t.owner)
+    }
+
     #[cfg(test)]
     pub(super) fn card_for(&self, id: LayerId) -> bool {
         self.card.is_some_and(|card| card.target == id)
@@ -150,6 +154,12 @@ impl Desk {
     }
 
     pub(super) fn sketch_layer_pointer(&mut self, p: Pointer, pos: Pos2) -> bool {
+        if p.phase == Phase::Down && self.dock.layers.sketch.add_owner().is_some_and(|owner|
+            owner == (p.source,p.id)
+                || owner.0 == Source::Finger && matches!(p.source,Source::Pen|Source::Eraser))
+        {
+            self.dock.layers.sketch.add = None;
+        }
         if let Some(mut add) = self.dock.layers.sketch.add.take() {
             if add.owner != (p.source, p.id) {
                 if p.phase == Phase::Down { add.canceled = true; }

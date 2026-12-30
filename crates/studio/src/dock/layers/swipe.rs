@@ -184,6 +184,15 @@ impl Gestures{
     }
 }
 impl Desk{
+    pub(crate) fn cancel_invalid_layer_release(&mut self,p:Pointer){
+        let owner=(p.source,p.id);
+        let layers=&self.dock.layers;
+        if layers.touch.tracking.is_some_and(|t|t.owner==owner) || layers.sketch.add_owner()==Some(owner) {
+            self.cancel_layer_drag();
+            self.context.request_repaint();
+        }
+    }
+
     pub fn cancel_layer_drag(&mut self)->bool{
         let panel=&mut self.dock.layers;
         let dragging=panel.touch.tracking.take().is_some();
@@ -197,7 +206,7 @@ impl Desk{
         dragging||quick||waiting||sketch
     }
     pub fn touch_layer_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
-        if self.sketch_layer_pointer(p,pos){return true;}
+        if self.dock.layers.touch.tracking.is_none() && self.sketch_layer_pointer(p,pos){return true;}
         let previous=if p.phase==Phase::Down{self.dock.layers.touch.waiting.take()}else{None};
         let mut track=self.dock.layers.touch.tracking;
         if track.is_none() {

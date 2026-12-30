@@ -117,6 +117,60 @@ fn dialog_release_and_cancel_keep_their_own_touch_and_button_pairs() {
 }
 
 #[test]
+fn a_malformed_widget_lift_cancels_only_its_owner_and_never_blocks_the_next_tap() {
+    let mut d=desk();
+    d.shell.settings=true;
+    d.shell.palette=true;
+    for source in [Source::Finger,Source::Pen,Source::Mouse] {
+        d.raw.events.clear();
+        packet(&mut d,source,Phase::Down,1,50);
+        let mut lost=Pointer {
+            id:6,source,phase:Phase::Up,x:f32::NAN,y:12.,pressure:0.,
+            buttons:0,tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:55,
+        };
+        d.event(Event::Pointer(lost));
+        assert!(d.input.ui.is_some());
+        lost.id=7;
+        d.event(Event::Pointer(lost));
+        assert!(d.input.ui.is_none());
+        let end=d.input.palette_packets.last().unwrap();
+        assert!(end.phase==Phase::Cancel&&end.x.is_finite()&&end.y.is_finite());
+        assert!(d.raw.events.iter().any(|e|matches!(e,
+            egui::Event::PointerButton{pressed:false,pos,..} if pos.x<0.&&pos.y<0.)));
+        packet(&mut d,source,Phase::Down,1,56);
+        packet(&mut d,source,Phase::Up,0,57);
+        assert!(d.input.ui.is_none());
+        assert!(d.input.palette_packets.last().unwrap().phase==Phase::Up);
+    }
+}
+
+#[test]
+fn a_broken_up_stops_an_airbrush_at_its_real_samples_but_cancel_discards_them() {
+    for phase in [Phase::Up,Phase::Cancel] {
+        let mut d=desk();
+        d.brush_mut().airbrush_hz=30.;
+        packet(&mut d, Source::Pen, Phase::Down, 1, 100);
+        packet(&mut d, Source::Pen, Phase::Move, 1, 2100);
+        let lost=Pointer {
+            id:7,source:Source::Pen,phase,x:f32::NAN,y:12.,pressure:0.,
+            buttons:0,tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:3100,
+        };
+        d.event(Event::Pointer(Pointer {id:6,..lost}));
+        d.event(Event::Pointer(Pointer {phase:Phase::Leave,..lost}));
+        assert!(d.input.contact.is_some()&&d.input.spray.is_some());
+        d.event(Event::Pointer(lost));
+        assert!(d.input.contact.is_none()&&d.input.spray.is_none()&&d.input.hover.is_none());
+        d.finish_ink();
+        assert_eq!(d.editor.can_undo(),phase==Phase::Up);
+        assert_eq!(d.editor.doc().stored_tiles()>0,phase==Phase::Up);
+        packet(&mut d, Source::Pen, Phase::Down, 1, 4100);
+        packet(&mut d, Source::Pen, Phase::Up, 0, 5100);
+        d.finish_ink();
+        assert!(d.editor.can_undo());
+    }
+}
+
+#[test]
 fn preview_keeps_raw_samples_but_hover_cannot_move_the_button_release() {
     use egui::Event as Ui;
     let mut d = desk();

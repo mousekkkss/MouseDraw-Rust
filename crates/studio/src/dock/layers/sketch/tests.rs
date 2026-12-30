@@ -89,6 +89,33 @@ fn add_is_one_release_only_and_a_real_hold_shows_a_hint_instead() {
 }
 
 #[test]
+fn a_second_finger_cannot_steal_a_thumbnail_or_leave_a_stuck_add_button() {
+    let mut d=desk();
+    let n=d.editor.doc().layers.len();
+    let add=d.dock.layers.sketch.hit.unwrap().bounds.center();
+    let row=d.dock.layers.touch.rows.iter().find(|r|r.id!=PAPER && r.id!=d.editor.doc().active).copied().unwrap();
+    let second=|d:&mut Desk, phase,t| d.event(Event::Pointer(Pointer{
+        id:99,source:Source::Finger,phase,time_us:t,x:add.x*d.ppp,y:add.y*d.ppp,
+        buttons:1,tilt_x:0.,tilt_y:0.,azimuth:0.,pressure:1.,
+    }));
+    send(&mut d,Source::Finger,row.thumb.center(),Phase::Down,1);
+    second(&mut d,Phase::Down,2);
+    assert!(d.dock.layers.sketch.add.is_none());
+    send(&mut d,Source::Finger,row.thumb.center(),Phase::Up,3);
+    second(&mut d,Phase::Up,4);
+    assert_eq!(d.editor.doc().active,row.id);
+    assert_eq!(d.editor.doc().layers.len(),n);
+    settle(&mut d);
+    send(&mut d,Source::Finger,add,Phase::Down,10);
+    assert!(d.dock.layers.sketch.add.is_some());
+    send(&mut d,Source::Finger,pos2(f32::NAN,1.),Phase::Up,20);
+    assert!(d.dock.layers.sketch.add.is_none());
+    send(&mut d,Source::Finger,add,Phase::Down,30);
+    send(&mut d,Source::Finger,add,Phase::Up,40);
+    assert_eq!(d.editor.doc().layers.len(),n+1);
+}
+
+#[test]
 fn nine_actions_survive_rotation_and_lock_out_destructive_changes() {
     let mut d=desk();
     open(&mut d);
