@@ -21,7 +21,7 @@ fn paper_recipe(v: &Value, image: &Value) -> bool {
     if v["source"].is_null() == image.is_null() { return false; }
     fields.iter().all(|(k,x)| match k.as_str() {
         "source" => x.is_null() || matches!(x.as_str(),
-            Some("Paper" | "Rock" | "Fibre" | "Graphite" | "Metal")),
+            Some("Paper" | "Rock" | "Fibre" | "Graphite" | "Metal" | "TipNoise")),
         "profile" => x.as_array().is_some_and(|pairs| pairs.len() <= 128 &&
             pairs.iter().all(|p| p.as_array().is_some_and(|a| a.len()==2 &&
                 a.iter().all(|s| s.as_f64().is_some_and(|n| (0. ..=1.).contains(&n)))))),
@@ -30,7 +30,8 @@ fn paper_recipe(v: &Value, image: &Value) -> bool {
         "brightness" | "contrast" => x.as_f64().is_some_and(|n| (-1. ..=1.).contains(&n)),
         "noise" => x.as_f64().is_some_and(|n| (0. ..=1.).contains(&n)),
         "stretch" => x.as_f64().is_some_and(|n| (0.1f32..=24.).contains(&(n as f32))),
-        "invert" => x.is_boolean(),
+        "invert" | "per_tip" | "flip_x" | "flip_y" => x.is_boolean(),
+        "depth" => channels(v,&["depth"]),
         _ => false,
     })
 }
@@ -272,11 +273,18 @@ impl Cost {
         if total_work>512_000_000. || total_marks>2_000_000. {
             return Err("笔画的累计绘制量过大".into());
         }
+        let halo = if b.has_wet_edges(spec.tool) {
+            // Two temporary maps of affected 32-pixel pages and one
+            // reusable 68-square deposit halo, independent of count.
+            aux += 4096;
+            96 * 1024
+        } else { 0 };
         let full = d.width.div_ceil(EDGE) as usize*d.height.div_ceil(EDGE) as usize;
         let extent = spread/f64::from(EDGE)+2.;
         let pages = full.min((copies*extent*(extent*(1.+self.gaps as f64)+self.length/f64::from(EDGE))).ceil() as usize);
         let peak = (3.+(self.longest/0.42).ceil()+pulses(self.peak_us))*f64::from(b.count);
         let bytes = pages.saturating_mul(3*BYTES+128+aux)
+            .saturating_add(halo)
             .saturating_add(b.procedural_bytes())
             .saturating_add(crate::images::mip_bytes(b))
             .saturating_add((peak as usize).saturating_mul(2*size_of::<Dab>()))

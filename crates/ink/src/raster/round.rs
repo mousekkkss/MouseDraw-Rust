@@ -84,6 +84,7 @@ impl Raster {
         cache: bool,
         fine: bool,
     ) -> (usize, usize) {
+        let cache = cache && texture.is_none_or(Paper::stationary);
         let row = span.row;
         if fine {
             self.contacts::<_, false>(span, texture, cache, 1., |px, factor| row.density(px, factor))
@@ -159,7 +160,7 @@ impl Raster {
                     let py = y as f32 + 0.5;
                     block.blend(|i| {
                         let px = x as f32 + (start + i) as f32 + 0.5;
-                        amount(px, paper.modulate(paper.sample(px, py)))
+                        amount(px, paper.factor(px, py))
                     })
                 }
             } else {

@@ -324,6 +324,11 @@ impl Brush {
                 for t in seq.tips.iter().take(24) { bytes = bytes.saturating_add(mapped(t)); }
             }
         }
+        if self.prepared_paper_required() {
+            // Covers the largest (512 square) floating relief, A16
+            // result and reduction levels, or both passes on a sheet.
+            bytes = bytes.saturating_add(8 * 512 * 512 + 256 * 1024);
+        }
         bytes
     }
 

@@ -554,6 +554,10 @@ mod tests {
         });
         spec.brush.texture_strength = 0.67;
         assert!(draw(&spec).is_none());
+        spec.brush.controls.paper_recipe = Some(mousedraw_ink::PaperRecipe {
+            source: Some(mousedraw_ink::PaperKind::TipNoise), noise: 0.8, ..Default::default()
+        });
+        assert!(spec.brush.tip_grain() && draw(&spec).is_none());
         spec.brush.controls.paper_recipe = None;
         spec.brush.tilt = true;
         spec.brush.paper = Some(Default::default());

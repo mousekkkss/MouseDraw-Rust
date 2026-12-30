@@ -683,12 +683,17 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     let tex_on = flag(advanced, "enabled") && flag(tex, "enabled");
     let tex_invert = tex_on && flag(tex,"invert");
     let painter_invert = flag(painter,"enabled") && flag(painter,"invert");
-    let per_tip = tex_on && (flag(tex,"perTip") || controls(&tex["depth"],0.).iter()
-        .any(|v|v.source!=InputSource::Off||v.jitter>0.));
+    let depth = if tex_on { controls(&tex["depth"],0.08) } else { Vec::new() };
+    let per_tip = tex_on && (flag(tex,"perTip") ||
+        depth.iter().any(|v|v.source!=InputSource::Off||v.jitter>0.));
     let material = flag(painter, "enabled") && !flag(painter,"fill") && !per_tip;
     let name = text(raw,"paper");
     let mut recipe = PaperRecipe { source: paper_kind(name), ..Default::default() };
-    if recipe.source.is_some() || name == "sample" {
+    let tip_noise = tex_on && matches!(name,""|"none") && unit(tex,"noise",0.) > 0.;
+    if tip_noise {
+        recipe.source = Some(PaperKind::TipNoise);
+        recipe.noise = unit(tex,"noise",0.);
+    } else if recipe.source.is_some() || name == "sample" {
         recipe.profile = paper_profile(&raw["profile"], &mut preset);
         if !material { recipe.stretch = n(raw,"paperStretch",1.).clamp(0.1,24.); }
         if tex_on {
@@ -701,9 +706,16 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             recipe.contrast = n(tex,"contrast",0.).clamp(-1.,1.);
         }
     }
+    if (per_tip || tip_noise) && (recipe.source.is_some() || name=="sample") {
+        let shape = &advanced["shape"];
+        recipe.per_tip = true;
+        recipe.flip_x = flag(shape,"enabled") && flag(shape,"flipX");
+        recipe.flip_y = flag(shape,"enabled") && flag(shape,"flipY");
+        recipe.depth = depth;
+    }
     let deferred = recipe != PaperRecipe::default();
     if deferred {
-        recipe.invert = tex_invert ^ (!material && painter_invert);
+        recipe.invert = !tip_noise && (tex_invert ^ (!material && painter_invert));
         b.controls.paper_recipe = Some(recipe);
     }
     match text(raw, "paper") {
@@ -712,6 +724,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             b.texture = Some(mask::inline(text(raw, "paperSample"), baked, budget)?);
             b.texture_strength = unit(raw, "paperStrength", 0.65);
         }
+        "" | "none" if tip_noise => { b.texture_strength = 1.; }
         "" | "none" => {}
         _ if deferred => {
             b.texture_strength = unit(raw, "paperStrength", 0.66);
@@ -726,7 +739,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         b.controls.deposition = deposition(painter, "glaze");
         b.controls.wet_edges = wet_edges(unit(painter, "wetEdges", 0.), 0.12);
         b.flat_deposit=text(painter,"deposit")=="flat";
-        if b.has_paper_source() && material {
+        if b.has_paper_source() && material && !tip_noise {
             b.paper=Some(Paper{depth:unit(raw,"textureDepth",0.5),stretch:n(raw,"paperStretch",1.)});
             let motion = PaperMotion {
                 mapping: match text(painter, "mapping") {
@@ -979,14 +992,6 @@ fn advanced_settings(
         let transfer = &a["transfer"];
         b.controls.flow = controls(&transfer["flow"], 0.1);
         b.controls.opacity = controls(&transfer["opacity"], 0.08);
-    }
-    let texture=&a["texture"];
-    if flag(texture,"enabled") && matches!(text(raw,"paper"), "" | "none") {
-        let noise=unit(texture,"noise",0.);
-        if noise>0. {
-            b.grain=b.grain.max(noise);
-            preset.warn("纹理噪点采用固定画布颗粒近似，未随笔尖移动");
-        }
     }
     if flag(dual, "enabled") {
         let kind = text(dual, "tip");

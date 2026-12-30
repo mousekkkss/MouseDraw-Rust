@@ -711,7 +711,10 @@ mod tests {
         let mut d = open(&mut cat);
         let recipe = Some(PaperRecipe {
             source:Some(PaperKind::Fibre), mode:PaperBlend::Burn, brightness: 0.13,
-            profile:Curve(vec![[0.,0.17],[0.5,0.65],[1.,1.]]), ..Default::default()
+            profile:Curve(vec![[0.,0.17],[0.5,0.65],[1.,1.]]), per_tip: true,
+            depth: vec![mousedraw_ink::Driver { source: mousedraw_ink::InputSource::Fade,
+                minimum: 0.32, ..Default::default() }],
+            ..Default::default()
         });
         let old = d.value.clone();
         d.value.switch(10,true);
@@ -730,6 +733,7 @@ mod tests {
         restored.value.switch(10,true);
         let b = restored.value.effective();
         assert_eq!(b.controls.paper_recipe,recipe);
+        assert!(b.tip_grain());
         assert_eq!(b.texture,old.brush.texture);
     }
 

@@ -592,7 +592,7 @@ impl Brush {
             ratio: self.projected_ratio(inclination, t),
             texture: {
                 let t=modulate(&d.texture, &d.tilt_texture, &d.velocity_texture);
-                if let Some(paper)=self.paper {
+                if let Some(paper)=self.paper && !self.tip_grain() {
                     fraction(self.texture_strength*(0.08+0.85*(1.-t)+0.56*paper.depth))
                 } else {
                     self.texture_strength*t
@@ -725,7 +725,11 @@ impl Frame {
                     self.input.speed,
                 )
             }),
-            texture: self.texture,
+            texture: if let Some(recipe) = &brush.controls.paper_recipe
+                && !recipe.depth.is_empty() && brush.tip_grain()
+            {
+                self.texture * self.input.factor(&recipe.depth, || random.material.next())
+            } else { self.texture },
             depth: self.depth,
             x: self.center[0] + offset_x,
             y: self.center[1] + offset_y,

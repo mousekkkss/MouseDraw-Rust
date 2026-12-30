@@ -318,6 +318,7 @@ pub struct Brush {
     pub shape: TipShape,
     #[serde(serialize_with = "program::serialize_tip")]
     pub tip: Option<Texture>,
+    #[serde(serialize_with = "program::serialize_tip")]
     pub texture: Option<Texture>,
     pub dual: Option<DualTip>,
     pub sequence: Option<TipSequence>,

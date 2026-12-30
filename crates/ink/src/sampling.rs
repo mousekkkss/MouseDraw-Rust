@@ -210,7 +210,7 @@ impl Brush {
 
     #[inline]
     pub fn paper_enabled(&self)->bool {
-        self.paper.is_some() && self.has_paper_source() && self.texture_strength>0.
+        self.paper.is_some() && self.has_paper_source() && self.texture_strength>0. && !self.tip_grain()
     }
 
     /// One mapping for CPU tile sampling and GPU feedback. A legacy material

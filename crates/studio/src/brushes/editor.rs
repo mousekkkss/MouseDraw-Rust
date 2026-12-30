@@ -234,7 +234,7 @@ fn signal(ui: &mut Ui, label: &str, drivers: &mut Vec<Driver>, drag: &mut Option
                 minimum: match label {
                     "圆度" | "数量控制" | "副笔尖数量" => 0.25,
                     "印章间距" => 0.20,
-                    "大小控制" | "不透明度控制" | "副笔尖大小" => 0.08,
+                    "大小控制" | "不透明度控制" | "副笔尖大小" | "纹理深度控制" => 0.08,
                     "流量控制" => 0.10,
                     _ => 0.,
                 },
@@ -666,7 +666,7 @@ fn paper_recipe(ui: &mut Ui, b: &mut Brush, cat: &mut Catalogue) {
         (None, if b.texture.is_some() { "取样纹理" } else { "无纸张" }),
         (Some(Kind::Paper), "素描纸"), (Some(Kind::Graphite), "石墨"),
         (Some(Kind::Rock), "粗颗粒"), (Some(Kind::Metal), "细密"),
-        (Some(Kind::Fibre), "纤维"),
+        (Some(Kind::Fibre), "纤维"), (Some(Kind::TipNoise), "笔尖噪点"),
     ];
     egui::ComboBox::from_id_salt("paper-recipe")
         .width(ui.available_width())
@@ -674,12 +674,28 @@ fn paper_recipe(ui: &mut Ui, b: &mut Brush, cat: &mut Catalogue) {
         .show_ui(ui,|ui| {
             for (kind,label) in kinds { ui.selectable_value(&mut recipe.source, kind, label); }
         });
-    if recipe.source != previous.source && recipe.source.is_some() && b.texture_strength == 0. {
-        b.texture_strength = 0.66;
+    let relief = recipe.source == Some(Kind::TipNoise);
+    if recipe.source != previous.source && recipe.source.is_some() {
+        if b.texture_strength == 0. { b.texture_strength = if relief { 1. } else { 0.66 }; }
+        if relief && recipe.noise == 0. { recipe.noise = 0.73; }
     }
     if recipe.source.is_none() && b.texture.is_none() {
         if previous.source.is_some() { b.controls.paper_recipe = None; }
         return;
+    }
+    if relief {
+        fraction(ui,"笔尖噪点",&mut recipe.noise);
+    } else {
+        ui.checkbox(&mut recipe.per_tip, "纹理随笔尖移动");
+    }
+    if recipe.attached() {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut recipe.flip_x, "水平翻转纹理");
+            ui.checkbox(&mut recipe.flip_y, "垂直翻转纹理");
+        });
+        ui.collapsing("笔尖纹理动态", |ui| {
+            signal(ui,"纹理深度控制",&mut recipe.depth,&mut cat.curve_drag);
+        });
     }
     ui.collapsing("纸面明暗与混合", |ui| {
         let modes = [
@@ -695,8 +711,8 @@ fn paper_recipe(ui: &mut Ui, b: &mut Brush, cat: &mut Catalogue) {
             });
         slider(ui, "亮度", &mut recipe.brightness, -1., 1., "%", false);
         slider(ui, "对比度", &mut recipe.contrast, -1., 1., "%", false);
-        fraction(ui, "纸面噪点", &mut recipe.noise);
-        if b.paper.is_none() {
+        if !relief { fraction(ui, "纸面噪点", &mut recipe.noise); }
+        if !relief && (b.paper.is_none() || recipe.attached()) {
             slider(ui, "横向拉伸", &mut recipe.stretch, 0.1, 24., "%", true);
         }
         ui.checkbox(&mut recipe.invert, "反相后混合");
@@ -935,7 +951,7 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             }
             paper_recipe(ui,b,cat);
             fraction(ui, "纹理深度", &mut b.texture_strength);
-            if b.has_paper_source() {
+            if b.has_paper_source() && !b.tip_grain() {
                 let mut sheet=b.paper.is_some();
                 if ui.checkbox(&mut sheet,"按纸纹限制单笔浓度").changed() {
                     b.paper=sheet.then(mousedraw_ink::Paper::default);
@@ -947,16 +963,11 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                 }
             }
             fraction(ui, "颗粒", &mut b.grain);
-            slider(
-                ui,
-                "纹理缩放",
-                &mut b.texture_scale,
-                1. / 512.,
-                256.,
-                "%",
-                true,
-            );
-            angle(ui, "纹理旋转", &mut b.texture_angle);
+            if !b.controls.paper_recipe.as_ref().is_some_and(|p|
+                p.source == Some(mousedraw_ink::PaperKind::TipNoise)) {
+                slider(ui,"纹理缩放",&mut b.texture_scale,1. / 512.,256.,"%",true);
+                angle(ui, "纹理旋转", &mut b.texture_angle);
+            }
             if ui.button("纹理压感曲线").clicked() {
                 cat.tab = 1;
                 cat.curve_key = 6;

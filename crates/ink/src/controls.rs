@@ -203,6 +203,8 @@ impl Controls {
 
     pub(crate) fn needs_length(&self) -> bool {
         self.angle == InputSource::Progress
+            || self.paper_recipe.as_ref().is_some_and(|p| p.attached()
+                && p.depth.iter().any(|driver| driver.source == InputSource::Progress))
             || [
                 &self.count,
                 &self.scatter,

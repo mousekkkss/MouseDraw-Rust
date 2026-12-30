@@ -319,6 +319,35 @@ fn dormant_painter_uses_classic_8_and_professional_16_for_basic_deposits() {
 }
 
 #[test]
+fn an_active_depth_driver_anchors_texture_and_does_not_replace_the_head() {
+    use mousedraw_ink::{InputSource,PaperKind};
+    for explicit in [true,false] {
+        let raw = json!({
+            "tip":"square","paper":"graphite","paperStrength":0.72,"paperStretch":1.6,
+            "painter":{"enabled":true,"mapping":"rotate","profile":[0,0.8,1,0.3]},
+            "advanced":{"enabled":true,
+                "shape":{"enabled":true,"flipX":true},
+                "texture":{"enabled":true,"perTip":explicit,"depth":{
+                    "source":"pressure", "extra":[{"source":"tilt","invert":true},
+                    {"source":"speed","minimum":0.27},{"source":"progress"}]
+                }}
+            }
+        });
+        let b = legacy_parameters(&raw).unwrap();
+        assert!(b.tip_grain() && b.has_head_profile() && !b.paper_enabled() && !b.moving_paper());
+        assert_eq!(b.texture_strength,0.72);
+        let r = b.controls.paper_recipe.unwrap();
+        assert_eq!(r.source,Some(PaperKind::Graphite));
+        assert!(r.per_tip && r.flip_x && !r.flip_y);
+        assert_eq!(r.stretch,1.6);
+        assert_eq!(r.depth.len(),3);
+        assert_eq!((r.depth[0].source,r.depth[0].minimum),(InputSource::Pressure,0.08));
+        assert!(r.depth[1].invert && r.depth[1].source==InputSource::Tilt);
+        assert_eq!((r.depth[2].source,r.depth[2].minimum),(InputSource::Speed,0.27));
+    }
+}
+
+#[test]
 fn noise_requires_an_active_texture_section_and_reduces_the_real_contact() {
     use mousedraw_ink::{Color,InkPoint,Sampling,Stroke,Surface};
     struct Sheet([[Color;7];7]);
@@ -335,7 +364,10 @@ fn noise_requires_an_active_texture_section_and_reduces_the_real_contact() {
                     "advanced":{"enabled":outer,"texture":{"enabled":enabled,"noise":0.8}}})).unwrap()
                     .for_precision(high);
                 let noisy=outer&&enabled;
-                assert_eq!(b.grain,if noisy {0.8} else {0.});
+                assert_eq!(b.grain,0.);
+                assert_eq!(b.tip_grain(),noisy);
+                assert_eq!(b.controls.paper_recipe.as_ref().map(|p|(p.source,p.noise)),
+                    noisy.then_some((Some(mousedraw_ink::PaperKind::TipNoise),0.8)));
                 assert_eq!(b.sampling,if noisy||high {Sampling::Native} else {Sampling::Classic});
                 let mut sheet=Sheet([[[0;4];7];7]);
                 let mut stroke=Stroke::new(b,Tool::Brush,[101,1234,60000,65535],61);
@@ -1285,6 +1317,7 @@ fn abr_modern_versions_join_descriptors_by_id_not_section_order() {
             ("Nm  ", tagged("TEXT", unicode("交叉引用"))),
             ("Brsh", tagged("Objc", shape)),
             ("Wtdg", tagged("bool", vec![1])),
+            ("Nose", tagged("bool", vec![1])),
             (
                 "toolOptions",
                 tagged(
@@ -1319,6 +1352,8 @@ fn abr_modern_versions_join_descriptors_by_id_not_section_order() {
             .concat();
             let p = import("x.abr", &bytes).unwrap().remove(0);
             assert_eq!(p.name, "交叉引用");
+            assert!(p.brush.tip_grain());
+            assert_eq!(p.brush.controls.paper_recipe.as_ref().unwrap().noise, 0.73);
             assert_eq!(p.brush.controls.wet_edges, Some(mousedraw_ink::WetEdges {
                 strength: 0.72, width: 0.12,
             }));

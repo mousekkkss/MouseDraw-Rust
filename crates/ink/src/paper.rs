@@ -73,6 +73,7 @@ impl Brush {
     /// Called only on the rasterizer's private stroke copy. Replay reuses
     /// this plane. Editing, serialization and action IDs use the untouched source.
     pub(crate) fn prepare_surface(&mut self) {
+        if self.tip_grain() { return; }
         let Some(surface) = self.controls.paper_surface else { return; };
         if !surface.filters() || !self.prepared_paper_required() { return; }
         let (Some(paper), Some(source)) = (self.paper, &self.texture) else { return; };
@@ -135,7 +136,9 @@ impl Treatment {
             let adjusted = contrast(enhanced, self.depth, self.invert);
             words.push((adjusted * 65535.).round_ties_even() as u16);
         }
-        Texture::new(SIDE as u32, SIDE as u32, words).expect("bounded material")
+        let mut result = Texture::new(SIDE as u32, SIDE as u32, words).expect("bounded material");
+        result.generated = true;
+        result
     }
 }
 

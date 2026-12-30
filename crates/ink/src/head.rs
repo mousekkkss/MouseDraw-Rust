@@ -72,7 +72,11 @@ impl<'a> Head<'a> {
             .as_ref()
             .filter(|_| dab.texture > 0.0)
             .map(|tex| {
-                let ([u0,u1,v0,v1],scale,anchor) = if let Some(motion) = brush.controls.paper_motion
+                let local = brush.tip_grain();
+                let ([u0,u1,v0,v1],scale,anchor) = if local {
+                    let plane = primary.relief(brush, tex);
+                    (plane.basis, plane.level, Some(plane.anchor))
+                } else if let Some(motion) = brush.controls.paper_motion
                     && brush.moving_paper()
                 {
                     let plane = motion.project(brush, tex, mark, arm, size);
@@ -84,7 +88,9 @@ impl<'a> Head<'a> {
                 let view = tex.view(scale);
                 Paper {
                     view,
-                    address: view.repeat_mode(reference),
+                    address: if local && brush.controls.paper_recipe.as_ref()
+                        .is_some_and(|p|p.source == Some(crate::PaperKind::TipNoise))
+                    { Address::Clamp } else { view.repeat_mode(reference) },
                     u:[u0,u1],v:[v0,v1],
                     anchor,
                     strength: dab.texture,
@@ -420,6 +426,7 @@ enum Transfer {
 
 impl Transfer {
     fn for_brush(brush: &Brush) -> Self {
+        if brush.tip_grain() { return Self::PerTip; }
         let Some(sheet) = brush.paper else { return Self::PerTip; };
         if let Some(style) = brush.controls.paper_surface && brush.prepared_paper_required() {
             if style.filters() {
@@ -688,6 +695,35 @@ struct Footprint<'a> {
 }
 
 impl<'a> Footprint<'a> {
+    /// Map the actual long and short tip axes into stamp coordinates.
+    /// A noise stamp spans the head once. A paper pattern repeats about
+    /// its centre with a pitch set in nominal brush units, so the relief
+    /// scales with pressure without drifting along the path.
+    fn relief(&self, brush: &Brush, tex: &Texture) -> crate::paper::Plane {
+        let recipe = brush.controls.paper_recipe.as_ref().expect("tip texture");
+        let x = (if self.reflected ^ recipe.flip_x { -0.5 } else { 0.5 }) * self.inv_x;
+        let y = (if recipe.flip_y { -0.5 } else { 0.5 }) * self.inv_y;
+        let (xx,xy) = (x * self.cos, x * self.sin);
+        let (yx,yy) = (-y * self.sin, y * self.cos);
+        let (origin, basis) = if recipe.source == Some(crate::PaperKind::TipNoise) {
+            (0.5, [xx,xy,yx,yy])
+        } else {
+            let (s,c) = brush.texture_angle.sin_cos();
+            let v = brush.size.max(1.) / (256. * (brush.texture_scale * 2.).clamp(0.6, 8.));
+            let u = v / recipe.stretch;
+            (0., [
+                (c * xx + s * yx) * u, (c * xy + s * yy) * u,
+                (c * yx - s * xx) * v, (c * yy - s * xy) * v,
+            ])
+        };
+        let dx = basis[0].hypot(basis[1]) * tex.width() as f32;
+        let dy = basis[2].hypot(basis[3]) * tex.height() as f32;
+        crate::paper::Plane {
+            anchor: [self.x, self.y, origin, origin], basis,
+            level: dx.max(dy).max(1e-8).recip(),
+        }
+    }
+
     fn new(dab: Dab, tip: Option<&'a Texture>, arm: Arm, size: [u32; 2]) -> Self {
         let mut a = dab.radius;
         let mut b = dab.radius * dab.ratio;

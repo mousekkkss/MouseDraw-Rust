@@ -261,7 +261,7 @@ impl Plan {
         // basis on both sides of a clipped seam to avoid one-bit fringes.
         let circular=!self.1.is_empty()&&mark.dab.shape==DabShape::Round&&mark.dab.ratio==1.
             &&brush.tip_at(mark.dab.tip_index).is_none()&&brush.dual.is_none()
-            &&!brush.tilted_paper();
+            &&!brush.tilted_paper()&&!brush.tip_grain();
         let mut drawn = 0u32;
         for (i, &arm) in self.0.iter().enumerate() {
             if drawn & (1 << i) != 0 {
@@ -288,6 +288,7 @@ impl Plan {
                     && brush.tip_at(dab.tip_index).is_none()
                     && brush.dual.is_none()
                     && !brush.tilted_paper()
+                    && !brush.tip_grain()
                 {
                     overlaps = 0;
                 }

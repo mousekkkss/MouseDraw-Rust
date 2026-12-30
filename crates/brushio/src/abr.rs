@@ -257,9 +257,6 @@ impl Resources<'_> {
         if flag(raw, "Rpt ") {
             b.airbrush_hz = 24.0;
         }
-        if flag(raw, "Nose") {
-            b.grain = b.grain.max(0.73);
-        }
         if flag(raw, "Wtdg") {
             b.controls.wet_edges = Some(mousedraw_ink::WetEdges {
                 strength: 0.72, ..Default::default()
@@ -282,6 +279,14 @@ impl Resources<'_> {
             } else {
                 preset.warn("没有找到对应的 ABR 纸纹");
             }
+        }
+        if flag(raw,"Nose") {
+            let attached = b.texture.is_none();
+            if attached { b.texture_strength = 1.; }
+            b.controls.paper_recipe = Some(mousedraw_ink::PaperRecipe {
+                source: attached.then_some(mousedraw_ink::PaperKind::TipNoise),
+                per_tip: attached, noise: 0.73, ..Default::default()
+            });
         }
         let dual = &raw["dualBrush"];
         if flag(dual, "useDualBrush") {

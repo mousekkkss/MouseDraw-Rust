@@ -94,6 +94,9 @@ fn a_paper_recipe_uses_only_the_selected_local_source() {
     b.controls.paper_recipe = Some(PaperRecipe {
         source: Some(PaperKind::Metal), mode: PaperBlend::Light, noise: 0.1,
         profile: Curve(vec![[0.,0.2],[0.45,0.57],[1.,0.95]]),
+        per_tip: true, flip_y: true,
+        depth: vec![mousedraw_ink::Driver { source: mousedraw_ink::InputSource::Pressure,
+            minimum: 0.11, ..Default::default() }],
         ..Default::default()
     });
     let (_, op) = recorded(&b);
@@ -105,7 +108,10 @@ fn a_paper_recipe_uses_only_the_selected_local_source() {
     assert!(references(&only,&Context::standalone()).unwrap().is_none());
     for value in [json!([]), json!({"source":"unknown"}), json!({"source":"Rock","noise":3.}),
         json!({"source":"Fibre","profile":vec![[0.,1.];129]}),json!({"mode":"Light"}),
-        json!({"source":"Fibre","file":"bad"}), json!({"source":"Rock","profile":[[-1,1]]})]
+        json!({"source":"Fibre","file":"bad"}), json!({"source":"Rock","profile":[[-1,1]]}),
+        json!({"source":"TipNoise","depth":[{},{},{},{}]}),
+        json!({"source":"TipNoise","depth":[{"curve":vec![[0.,1.];129]}]}),
+        json!({"source":"Paper","per_tip":"yes"})]
     {
         let mut invalid = op.clone();
         invalid["native"]["brush"]["controls"]["paper_recipe"] = value;
