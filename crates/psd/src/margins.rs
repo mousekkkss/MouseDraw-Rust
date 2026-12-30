@@ -72,7 +72,13 @@ pub(super) fn import(doc:&mut Document,l:&mut Layer,gray:bool,b:&mut Budget<'_>)
 pub(super) struct Rows<'a>{pub rect:Bounds,spans:Vec<Span<'a>>}
 impl<'a> Rows<'a>{
     pub fn load(doc:&'a Document,l:&Layer,mask:bool,b:&mut Budget<'_>)->Res<Option<Self>>{
-        let Some(label)=l.metadata.get(&role(mask))else{return Ok(None);};
+        Self::named(doc,l,&role(mask),b)
+    }
+    pub fn vector(doc:&'a Document,l:&Layer,b:&mut Budget<'_>)->Res<Option<Self>>{
+        Self::named(doc,l,&format!("{EDGE_PREFIX}vector"),b)
+    }
+    fn named(doc:&'a Document,l:&Layer,key:&str,b:&mut Budget<'_>)->Res<Option<Self>>{
+        let Some(label)=l.metadata.get(key)else{return Ok(None);};
         if label.len()!=66{return Err(BAD.into());}
         let digest:String=serde_json::from_str(label).map_err(|_|BAD)?;
         let raw=doc.assets.get(&format!("{EDGE_PREFIX}{digest}")).ok_or(BAD)?;
@@ -92,15 +98,56 @@ impl<'a> Rows<'a>{
         }
         Ok(Some(Self{rect,spans}))
     }
-    pub fn write(&self,into:Bounds,y:i32,channel:usize,line:&mut [u8],stride:usize){
+    fn row(&self,y:i32)->&[Span<'a>]{
         let i=self.spans.partition_point(|s|s.y<y);
-        for span in self.spans[i..].iter().take_while(|s|s.y==y){
-            let x=(span.x-into.x)as usize;
+        let rest=&self.spans[i..];
+        &rest[..rest.partition_point(|s|s.y==y)]
+    }
+    fn visit(&self,y:i32,channel:usize,mut emit:impl FnMut(i32,u16)){
+        for span in self.row(y){
             let offset=channel*2;
             for (j,p) in span.bytes.chunks_exact(8).enumerate(){
                 let v=u16::from_le_bytes([p[offset],p[offset+1]]);
-                channels::put(line,x+j,stride,v);
+                emit(span.x+j as i32,v);
             }
         }
+    }
+    pub fn write(&self,into:Bounds,y:i32,channel:usize,line:&mut [u8],stride:usize){
+        self.visit(y,channel,|x,v|channels::put(line,(x-into.x)as usize,stride,v));
+    }
+}
+
+/// The standard -2 fallback may be the only mask a second editor can read.
+/// Compose exterior spans at full precision before quantizing once. A
+/// monotone cursor merges the two sparse rows without a canvas-sized mask.
+pub(super) struct Coverage<'a>{
+    pub layer:&'a Layer,
+    pub raster:Option<&'a Rows<'a>>,
+    pub vector:Option<&'a Rows<'a>>,
+    pub legacy:Option<Border<'a>>,
+    pub base:u16,
+}
+impl Coverage<'_>{
+    pub fn write(&self,into:Bounds,y:i32,line:&mut [u8],stride:usize){
+        let user=self.layer.mask.is_some()&&self.layer.mask_enabled;
+        let mut emit=|x:i32,r:u16,v:u16|{
+            let a=if user{self.layer.mask_strength(r)}else{ONE};
+            channels::put(line,(x-into.x)as usize,stride,mousedraw_canvas::mul(a,v));
+        };
+        if user{
+            if let Some(border)=self.legacy{border.visit(y,|x,r|emit(x,r,self.base));}
+            if let Some(rows)=self.raster{rows.visit(y,3,|x,r|emit(x,r,self.base));}
+        }
+        let Some(vector)=self.vector else{return;};
+        let mut spans:&[Span<'_>]=self.raster.map_or(&[],|r|r.row(y));
+        vector.visit(y,3,|x,v|{
+            while let Some(first)=spans.first(){
+                if x<first.x+first.width()as i32{break;}
+                spans=&spans[1..];
+            }
+            let raw=spans.first().filter(|s|s.x<=x).and_then(|s|s.color((x-s.x)as usize))
+                .map(|c|c[3]).or_else(||self.legacy.and_then(|b|b.at(x,y))).unwrap_or(self.layer.mask_default);
+            emit(x,raw,v);
+        });
     }
 }

@@ -156,17 +156,33 @@ impl<'a> Border<'a>{
         if n!=data.len() as u64{return Err(BAD.into());}
         Ok(Some(Self{rect,inside,stride,data}))
     }
-    pub fn write(&self,into:Bounds,y:i32,line:&mut [u8],step:usize){
+    fn row_offset(&self,y:i32)->usize{
+        let skipped=if self.inside.empty(){0}else{
+            y.saturating_sub(self.inside.y).clamp(0,self.inside.h as i32)as usize*self.inside.w as usize
+        };
+        (y-self.rect.y)as usize*self.rect.w as usize-skipped
+    }
+    pub fn at(&self,x:i32,y:i32)->Option<u16>{
+        if x<self.rect.x||x>=self.rect.right()||y<self.rect.y||y>=self.rect.bottom(){return None;}
+        let mut offset=self.row_offset(y)+(x-self.rect.x)as usize;
+        if !self.inside.empty()&&(self.inside.y..self.inside.bottom()).contains(&y){
+            if (self.inside.x..self.inside.right()).contains(&x){return None;}
+            if x>=self.inside.right(){offset-=self.inside.w as usize;}
+        }
+        Some(self.value(offset))
+    }
+    pub fn visit(&self,y:i32,mut emit:impl FnMut(i32,u16)){
         if y<self.rect.y||y>=self.rect.bottom(){return;}
-        let skipped=if self.inside.empty(){0}else{y.saturating_sub(self.inside.y).clamp(0,self.inside.h as i32) as usize*self.inside.w as usize};
-        let mut offset=(y-self.rect.y) as usize*self.rect.w as usize-skipped;
-        let left=(self.rect.x-into.x) as usize;
+        let mut offset=self.row_offset(y);
         let overlap=!self.inside.empty()&&y>=self.inside.y&&y<self.inside.bottom();
-        for x in 0..self.rect.w as usize{
-            if overlap&&(self.inside.x..self.inside.right()).contains(&(self.rect.x+x as i32)){continue;}
-            channels::put(line,left+x,step,channels::value(self.data,offset,self.stride));
+        for x in self.rect.x..self.rect.right(){
+            if overlap&&(self.inside.x..self.inside.right()).contains(&x){continue;}
+            emit(x,self.value(offset));
             offset+=1;
         }
+    }
+    pub fn write(&self,into:Bounds,y:i32,line:&mut [u8],step:usize){
+        self.visit(y,|x,v|channels::put(line,(x-into.x)as usize,step,v));
     }
     pub fn value(&self,i:usize)->u16{channels::value(self.data,i,self.stride)}
 }

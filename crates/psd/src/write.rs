@@ -20,6 +20,7 @@ struct Part<'a>{
     coverage:Option<(&'a Tiles,u16)>,
     pixels_outside:Option<margins::Rows<'a>>,
     mask_outside:Option<margins::Rows<'a>>,
+    vector_outside:Option<margins::Rows<'a>>,
     vector:Option<vector::Encoded>,
     shape:bool,
     object:Option<Vec<u8>>,
@@ -69,7 +70,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
         b.ctx.checkpoint()?;
         let paper=if i==0{doc.paper}else{None};
         let mut p=Part{layer,section:0,paper,id:0,rect:Bounds::default(),mask:None,real:None,
-            coverage:None,pixels_outside:None,mask_outside:None,vector:None,shape:false,object:None,text:None,placed:placed::Placement::default(),
+            coverage:None,pixels_outside:None,mask_outside:None,vector_outside:None,vector:None,shape:false,object:None,text:None,placed:placed::Placement::default(),
             adjustments:vec![],style:styles::Row::default(),settings:None,blank:0,channels:vec![],tags:vec![]};
         if let Some(l)=layer{
             if l.group{p.section=if l.expanded{1}else{2};}else{p.rect=bounds(&l.pixels,h)?;}
@@ -84,6 +85,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
                 let mut r=user_bounds(t,l.mask_default,h)?;
                 p.mask_outside=margins::Rows::load(doc,l,true,b)?;
                 if let Some(rows)=&p.mask_outside{r=r.union(rows.rect)?;}
+                if !matches!(l.mask_default,0|ONE){r=r.union(p.rect)?;}
                 if p.vector.is_some(){p.real=Some(r);}
                 p.mask=Some(r);
             }
@@ -91,8 +93,24 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
                 let user=if l.mask.is_some()&&l.mask_enabled{l.mask_strength(l.mask_default)}else{ONE};
                 p.blank=mousedraw_canvas::mul(user,p.coverage.map_or(ONE,|(_,base)|base));
                 let mut r=p.mask.unwrap_or_default();
-                if let Some((cache,_))=p.coverage{r=r.union(bounds(cache,h)?)?;}
-                if !matches!(p.blank,0|ONE){r=h.rectangle();}
+                let halo=l.mask_halo()as i32;
+                let inside=r.intersect(h.rectangle());
+                if halo>0&&!inside.empty(){
+                    r=r.union(Bounds::from_edges([
+                        (inside.y-halo).max(0),(inside.x-halo).max(0),
+                        (inside.bottom()+halo).min(h.height as i32),
+                        (inside.right()+halo).min(h.width as i32),
+                    ])?)?;
+                }
+                if let Some((cache,_))=p.coverage{
+                    r=r.union(bounds(cache,h)?)?;
+                    p.vector_outside=margins::Rows::vector(doc,l,b)?;
+                    if let Some(rows)=&p.vector_outside{r=r.union(rows.rect)?;}
+                }
+                // PSD stores only black or white outside a mask rectangle.
+                // A fractional base must be explicit, including displaced
+                // paint and existing strips outside the document rectangle.
+                if !matches!(p.blank,0|ONE){r=r.union(h.rectangle())?.union(p.rect)?;}
                 if r.empty(){r=Bounds{x:0,y:0,w:1,h:1};}
                 p.mask=Some(r);
             }
@@ -152,7 +170,7 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
         }
         for id in [-1,0,1,2,-2,-3]{
             if id==-2&&p.mask.is_none()||id==-3&&p.real.is_none(){continue;}
-            let extra=if let Some(l)=layer&&(!l.group||id<=-2)&&!(id==-2&&p.generated()){
+            let extra=if let Some(l)=layer&&(!l.group||id<=-2)&&(id>-2||l.mask.is_some()){
                 Border::load(doc,l,if id==-3{-2}else{id},b)?
             }else{None};
             if let Some(border)=&extra{
@@ -161,6 +179,14 @@ fn plan<'a>(doc:&'a Document,h:Header,b:&mut Budget<'_>,catalog:&mut Option<comp
                 else{p.rect=p.rect.union(border.rect)?;}
             }
             p.channels.push(Channel{id,pos:0,extra});
+        }
+        // Packed legacy margins are discovered only while enumerating the
+        // channels. Their pixels also need an explicit fractional mask base.
+        if !matches!(p.blank,0|ONE)&&let Some(mask)=&mut p.mask{
+            *mask=mask.union(p.rect)?;
+        }
+        if let Some(l)=layer&&!matches!(l.mask_default,0|ONE)&&let Some(real)=&mut p.real{
+            *real=real.union(p.rect)?;
         }
         out.push(p);
     }
@@ -313,6 +339,7 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
             let blank=if id<=-2{l.map_or(0,|l|l.mask_default)}else{0};
             let plane=l.map(|l|l.plane(id<=-2));
             let combined=id==-2&&p.generated();
+            let feather=combined&&l.is_some_and(|layer|layer.mask_halo()!=0);
             let outside=if id<=-2{p.mask_outside.as_ref()}else{p.pixels_outside.as_ref()};
             let simple=if let Some(color)=p.paper{Some(channels::rle::Backing::Paper(color[channel]))}
                 else if ch.extra.is_none()&&outside.is_none()&&!combined{
@@ -323,6 +350,17 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                 w.patch(ch.pos,n,h.long())?;
                 continue;
             }
+            // A ZIP scanline revisits the same feathered pages up to 128
+            // times. Keep at most one horizontal band when it fits, so a
+            // wide mask doesn't churn the renderer's shared page cache.
+            let first_column=target.x.max(0)as usize/tiles::SIDE;
+            let end=target.right().clamp(0,h.width as i32)as usize;
+            let columns=end.div_ceil(tiles::SIDE).saturating_sub(first_column);
+            let available=b.free.saturating_sub(target.w as usize*stride);
+            let retain=feather&&columns.saturating_mul(tiles::BYTES+64)<=available/2;
+            let mut band=Vec::with_capacity(if retain{columns}else{0});
+            let mut tile_y=None;
+            let ctx=b.ctx;
             channels::encode(w,h,target,b,|y,line|{
                 if let Some(color)=p.paper{
                     let v=color[channel];
@@ -330,11 +368,20 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                     else{for pair in line.chunks_exact_mut(2){pair.copy_from_slice(&v.to_be_bytes());}}
                     return Ok(());
                 }
-                if blank==0||combined{line.fill(0);}
-                else if stride==1{line.fill(byte(blank));}
-                else{for v in line.chunks_exact_mut(2){v.copy_from_slice(&blank.to_be_bytes());}}
-                if let Some(margin)=ch.extra{margin.write(target,y,line,stride);}
-                if let Some(rows)=outside&&!combined{rows.write(target,y,channel,line,stride);}
+                let background=if combined{p.blank}else{blank};
+                if background==0{line.fill(0);}
+                else if stride==1{line.fill(byte(background));}
+                else{for v in line.chunks_exact_mut(2){v.copy_from_slice(&background.to_be_bytes());}}
+                if combined{
+                    let mix=margins::Coverage{
+                        layer:l.ok_or(BAD)?,raster:outside,vector:p.vector_outside.as_ref(),
+                        legacy:ch.extra,base:p.coverage.map_or(ONE,|(_,a)|a),
+                    };
+                    mix.write(target,y,line,stride);
+                }else{
+                    if let Some(margin)=ch.extra{margin.write(target,y,line,stride);}
+                    if let Some(rows)=outside{rows.write(target,y,channel,line,stride);}
+                }
                 if y<0||y>=h.height as i32{return Ok(());}
                 let y=y as u32;
                 let Some(plane)=plane else{return Ok(());};
@@ -348,7 +395,25 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                         let key=tiles::coord(x,y);
                         let first=tiles::offset(x,y);
                         let raster=layer.mask.as_ref().filter(|_|layer.mask_enabled);
-                        let user=raster.and_then(|t|t.tile(key)).map(|page|page.span(first,n));
+                        let projected;
+                        let page=if !feather{raster.and_then(|t|t.tile(key))}
+                        else if retain{
+                            if tile_y!=Some(key[1]){
+                                band.clear();
+                                tile_y=Some(key[1]);
+                            }
+                            let col=key[0]as usize-first_column;
+                            if col==band.len(){
+                                ctx.checkpoint()?;
+                                band.push(layer.mask_tile([h.width,h.height],key));
+                            }
+                            band[col].as_ref()
+                        }else{
+                            ctx.checkpoint()?;
+                            projected=layer.mask_tile([h.width,h.height],key);
+                            projected.as_ref()
+                        };
+                        let user=page.map(|page|page.span(first,n));
                         let cache=p.coverage.and_then(|(t,_)|t.tile(key)).map(|page|page.span(first,n));
                         let base=p.coverage.map_or(ONE,|(_,a)|a);
                         for j in 0..n{

@@ -3,6 +3,7 @@ use std::io::Cursor;
 
 const CAP:usize=24<<20;
 mod shape;
+mod coverage;
 mod paths;
 mod sparse;
 mod spot_channels;
