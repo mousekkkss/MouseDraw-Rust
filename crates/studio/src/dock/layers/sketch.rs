@@ -49,6 +49,9 @@ pub(super) struct Sketch {
     hit: Option<Hit>,
     add: Option<Add>,
     card: Option<Card>,
+    amount: Option<Box<crate::ui::adjust::Adjust>>,
+    press: Option<(u64,Rect)>,
+    scroll: Option<f32>,
 }
 
 impl Sketch {
@@ -79,6 +82,9 @@ impl Hit {
 impl LayerPanel {
     fn drop_card(&mut self) -> bool {
         if self.sketch.card.take().is_none() { return false; }
+        self.sketch.amount=None;
+        self.sketch.press=None;
+        self.sketch.scroll=None;
         self.scrub = None;
         self.mask_edit = None;
         self.edit = None;

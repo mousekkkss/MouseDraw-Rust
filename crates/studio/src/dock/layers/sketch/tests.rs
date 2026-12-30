@@ -1,6 +1,6 @@
 use super::*;
 use crate::Event;
-use egui::Id;
+use egui::{Id,Vec2};
 
 fn frame(d: &mut Desk) {
     let _ = d.run(Duration::from_secs_f64(d.now + 0.016));
@@ -51,8 +51,138 @@ fn bounds(d:&Desk) -> Rect {
     d.context.data_mut(|m|m.get_temp(Id::new("sketch-layer-card-frame"))).unwrap()
 }
 
+fn amount_row(d:&Desk,name:&str) -> Rect {
+    d.context.data_mut(|m|m.get_temp(Id::new(("sketch-adjust",name)))).unwrap()
+}
+
+fn scroll(d:&Desk) -> (Rect,f32,f32) {
+    d.context.data_mut(|m|m.get_temp(Id::new("sketch-layer-scroll"))).unwrap()
+}
+
+fn detail(d:&Desk,name:&str) -> Rect {
+    d.context.data_mut(|m|m.get_temp::<(Rect,bool)>(Id::new(("sketch-detail-cell",name)))).unwrap().0
+}
+
+#[test]
+fn all_extended_rows_fit_on_a_tablet_and_short_screens_can_page_both_ways() {
+    let mut d=desk();
+    d.sketch_layer_example(true);
+    for (w,h) in [(1280,800),(800,1280),(412,915),(720,384)] {
+        d.size=[w*2,h*2];
+        settle(&mut d);
+        let top=amount_row(&d,"不透明度");
+        let fill=amount_row(&d,"填充不透明度");
+        let first=detail(&d,"快速导出");
+        let last=detail(&d,"删除图层");
+        let (body,max,_)=scroll(&d);
+        assert!(top.bottom()+2.<=fill.top()&&fill.bottom()+2.<=first.top(),
+            "sliders intersected: {top:?}, {fill:?}, {first:?}");
+        assert!(body.bottom()<bounds(&d).bottom()-46.);
+        if h>=800 {
+            assert!(max<=1.&&body.contains_rect(last)&&body.contains_rect(top),
+                "clipped detail {last:?} in {body:?} by {max} points at {w}x{h}");
+            continue;
+        }
+        assert!(max>0.);
+        let page=|d:&mut Desk,label:&str|{
+            let r=d.context.data_mut(|m|m.get_temp::<Rect>(Id::new(("sketch-layer-scroll",label)))).unwrap();
+            assert!(r.top()>scroll(d).0.bottom() && bounds(d).contains_rect(r));
+            tap(d,r.center());
+        };
+        let revision=d.editor.revision();
+        for _ in 0..4 {
+            let (_,extent,offset)=scroll(&d);
+            if offset>=extent-1.{break;}
+            page(&mut d,"下一页");
+            assert!(scroll(&d).2>offset);
+        }
+        assert!(scroll(&d).0.contains_rect(detail(&d,"删除图层")));
+        let before=scroll(&d).2;
+        page(&mut d,"上一页");
+        assert!(scroll(&d).2<before);
+        assert_eq!(d.editor.revision(),revision);
+    }
+}
+
+#[test]
+fn layer_sliders_scroll_or_cancel_without_change_and_commit_only_one_undo() {
+    for (name,fill) in [("不透明度",false),("填充不透明度",true)] {
+        let mut d=desk();
+        d.editor.edit("高精度原值",|doc|{
+            doc.active_mut().opacity=60_111;
+            doc.active_mut().fill_opacity=57_109;
+            Ok(())
+        }).unwrap();
+        d.sketch_layer_example(fill);
+        settle(&mut d);
+        let row=amount_row(&d,name);
+        let at=pos2(row.center().x,row.bottom()-16.);
+        let revision=d.editor.revision();
+        let values=|d:&Desk| {
+            let l=d.editor.doc().active_layer();
+            (l.opacity,l.fill_opacity)
+        };
+        let drag=|d:&mut Desk,delta:Vec2,end:Phase| {
+            let t=(d.now*1e6) as u64;
+            send(d,Source::Finger,at,Phase::Down,t);
+            frame(d);
+            send(d,Source::Finger,at+delta,Phase::Move,t+11_000);
+            frame(d);
+            assert_eq!(d.editor.revision(),revision);
+            send(d,Source::Finger,at+delta,end,t+31_000);
+            settle(d);
+        };
+        drag(&mut d,vec2(-2.,-16.),Phase::Up);
+        assert_eq!(d.editor.revision(),revision);
+        drag(&mut d,vec2(-32.,1.),Phase::Cancel);
+        assert_eq!(values(&d),(60_111,57_109));
+        assert!(d.dock.layers.scrub.is_none());
+        d.sketch_layer_example(fill);
+        settle(&mut d);
+        drag(&mut d,vec2(-32.,1.),Phase::Up);
+        let (opacity,fill_opacity)=values(&d);
+        if fill {
+            assert_eq!(opacity,60_111);
+            assert!(fill_opacity<32_768);
+        } else {
+            assert_eq!(fill_opacity,57_109);
+            assert!(opacity<32_768);
+        }
+        d.undo();
+        assert_eq!(values(&d),(60_111,57_109));
+    }
+}
+
 fn button(d:&Desk,n:usize) -> (Rect,bool) {
     d.context.data_mut(|m|m.get_temp(Id::new(("sketch-layer-cell",n)))).unwrap()
+}
+
+#[test]
+fn opacity_cannot_cross_a_revision_or_changed_panel_position() {
+    for new_revision in [false,true] {
+        let mut d=desk();
+        open(&mut d);
+        let row=amount_row(&d,"不透明度");
+        let at=pos2(row.center().x,row.bottom()-16.);
+        let to=at-vec2(40.,1.);
+        send(&mut d,Source::Finger,at,Phase::Down,1);
+        frame(&mut d);
+        send(&mut d,Source::Finger,to,Phase::Move,10_001);
+        frame(&mut d);
+        assert!(d.dock.layers.sketch.press.is_some());
+        if new_revision {
+            d.editor.edit("异步编辑",|doc|{doc.active_mut().opacity=53_217; Ok(())}).unwrap();
+        } else {
+            d.controls.left_handed=!d.controls.left_handed;
+        }
+        let revision=d.editor.revision();
+        settle(&mut d);
+        send(&mut d,Source::Finger,to,Phase::Up,40_000);
+        settle(&mut d);
+        assert!(d.dock.layers.sketch.card.is_none());
+        assert_eq!(d.editor.revision(),revision);
+        assert_eq!(d.editor.doc().active_layer().opacity,if new_revision{53_217}else{65535});
+    }
 }
 
 #[test]

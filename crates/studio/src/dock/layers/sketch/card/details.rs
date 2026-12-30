@@ -6,9 +6,13 @@ use super::Choice;
 use super::super::super::swipe::EditorKind;
 use mousedraw_canvas::effect;
 
-pub(super) fn actions(ui:&mut Ui,panel:&LayerPanel,d:&Desk,locked:bool,parent:bool) -> Option<Choice> {
+pub(super) type Entry=(&'static str,Icon,bool,bool,Choice);
+
+pub(super) fn cells(panel:&LayerPanel,d:&Desk) -> Vec<Entry> {
     let doc=d.editor.doc();
     let l=doc.active_layer();
+    let parent=doc.ancestors(l.id).any(|p|p.locked);
+    let locked=l.locked||parent;
     let adjustment=effect::adjustment(l);
     let source=EditorKind::of(l);
     let stacked=effect::has_stack(l);
@@ -18,7 +22,7 @@ pub(super) fn actions(ui:&mut Ui,panel:&LayerPanel,d:&Desk,locked:bool,parent:bo
     let below = doc.layers.iter().take_while(|p|p.id!=l.id).filter(|p|p.parent==l.parent).last();
     let merge= !locked && !l.group && below.is_some_and(|p| !p.locked && !p.group);
     let solo=panel.solo.as_ref().is_some_and(|s|s.project==d.projects.current.key && s.target==l.id);
-    let mut grid:Vec<(&str,Icon,bool,bool,Choice)>=Vec::with_capacity(24);
+    let mut grid:Vec<Entry>=Vec::with_capacity(24);
     grid.push(("快速导出",Icon::Image,!adjustment,false,Choice::Export));
     grid.push(("载入选区",Icon::Scan,true,false,Choice::Selection(false)));
     grid.push(("图层样式",Icon::Blend,!locked && !adjustment,false,Choice::Style));
@@ -60,8 +64,11 @@ pub(super) fn actions(ui:&mut Ui,panel:&LayerPanel,d:&Desk,locked:bool,parent:bo
     grid.push(("图层复合",Icon::Layers,true,false,Choice::Command(406)));
     grid.push(("删除图层",Icon::Trash2,!locked && doc.layers.len()>1,false,
         Choice::Page(Page::Delete(d.editor.revision()))));
+    grid
+}
+
+pub(super) fn actions(ui:&mut Ui,grid:Vec<Entry>,row:f32) -> Option<Choice>{
     let c=Chrome::from_visuals(ui.visuals());
-    let row=62.;
     let gap=4.;
     let w=(ui.available_width()-gap*2.)/3.;
     let count=grid.len().div_ceil(3);
@@ -78,8 +85,8 @@ pub(super) fn actions(ui:&mut Ui,panel:&LayerPanel,d:&Desk,locked:bool,parent:bo
         }
         let ink=if !enabled {c.sub.gamma_multiply(0.46)}
             else if active || label=="删除图层"&& hit.hovered(){c.accent}else{c.text};
-        glyph(ui,cell(b.left(),b.top()+5.,b.width(),30.),icon,19.,ink);
-        center(ui,cell(b.left(),b.bottom()-26.,b.width(),22.),label,12.,ink);
+        glyph(ui,cell(b.left(),b.top()+3.,b.width(),row-26.),icon,19.,ink);
+        center(ui,cell(b.left(),b.bottom()-24.,b.width(),21.),label,12.,ink);
         if enabled && hit.clicked(){ return Some(action); }
     }
     None

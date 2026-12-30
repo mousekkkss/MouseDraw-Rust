@@ -4,6 +4,15 @@ use super::*;
 pub(super) mod range;
 use range::Range;
 
+impl Adjust {
+    // Layer cards get their own state so opening one cannot commit or
+    // otherwise interfere with a brush control that had keyboard focus.
+    pub(crate) fn layer_amount(&mut self,ui:&mut Ui,fill:bool,current:f32)->Option<f32>{
+        let name=if fill {"填充不透明度"}else{"不透明度"};
+        Range::new(name,"%",0.,100.,1.).show(ui,self,current,false,true)
+    }
+}
+
 struct Flyout {
     at: Pos2,
     pivot: egui::Align2,
