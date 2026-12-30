@@ -375,7 +375,7 @@ impl Desk {
             if !self.supports_command(code) {
                 continue;
             }
-            let label = self.shortcuts.title(code);
+            let label = if code == 36 { "清除" } else { self.shortcuts.title(code) };
             let key = self.shortcuts.label(code);
             if ui
                 .add(egui::Button::new(label).shortcut_text(key))

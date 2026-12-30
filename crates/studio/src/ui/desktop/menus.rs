@@ -139,6 +139,8 @@ impl Desk {
         let width = (size.x - 28.).clamp(120., 281.);
         let height = (size.y - 72.).max(64.);
         ui.set_width(width);
+        ui.set_max_height(height);
+        ui.style_mut().spacing.scroll.floating = false;
         ui.spacing_mut().item_spacing = vec2(4., 1.);
         ui.spacing_mut().button_padding = vec2(9., 4.);
         ui.spacing_mut().interact_size.y = if self.android { 36. } else { 28. };
@@ -190,5 +192,62 @@ impl Desk {
             pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0.,
             time_us: 400000 + frame * 16000, buttons: u32::from(phase == Phase::Down),
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn inspect(s: &Shape, expected: &str) -> Option<egui::Pos2> {
+        match s {
+            Shape::Text(t) if t.galley.text() == expected => Some(t.pos + t.galley.size() * 0.5),
+            Shape::Vec(shapes) => shapes.iter().find_map(|s| inspect(s, expected)),
+            _ => None,
+        }
+    }
+    fn visible(out: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        out.shapes.iter().find_map(|s| inspect(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+    }
+    fn frame(d: &mut Desk) -> egui::FullOutput {
+        d.run(Duration::from_secs_f64(d.now + 0.017)).0
+    }
+    fn open(d: &mut Desk, menu: &'static str) -> egui::FullOutput {
+        for n in 0..13 {
+            d.desktop_menu_example(menu,n);
+            frame(d);
+        }
+        frame(d)
+    }
+    #[test]
+    fn scroll_to_last_image_action_while_canvas_stays_still() {
+        let mut d=Desk::new(Default::default(),false,None);
+        d.size=[1024,480];
+        d.choose_layout(Mode::Desktop);
+        let start=open(&mut d,"图像");
+        let p=visible(&start,"自动颜色").expect("top of Image popup");
+        assert!(visible(&start,"垂直翻转图像").is_none());
+        let zoom=d.view.zoom;
+        for _ in 0..8 {
+            d.event(crate::Event::Scroll{x:p.x,y:p.y,dx:0.,dy:-105.});
+            frame(&mut d);
+        }
+        for _ in 0..18{frame(&mut d);}
+        assert_eq!(d.view.zoom,zoom);
+        assert!(visible(&frame(&mut d),"垂直翻转图像").is_some());
+        assert!(!d.editor.can_undo());
+    }
+    #[test]
+    fn overflow_exposes_all_sections_in_split_screen_and_direct_filter_at_tablet_width() {
+        for w in [430,759,760,989] {
+            let mut d=Desk::new(Default::default(),false,None);
+            d.size=[w,655];
+            d.choose_layout(Mode::Desktop);
+            let out=open(&mut d,"工作台菜单");
+            for section in MENUS {assert!(visible(&out,section).is_some(),"{w} {section}");}
+            let filter = d.context.data(|m|m.get_temp::<(u64,Rect)>(egui::Id::new(("menu-test","滤镜"))));
+            assert_eq!(filter.is_some(),w>=760);
+        }
     }
 }
