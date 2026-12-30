@@ -70,11 +70,36 @@ impl Raster {
             }
             return changed;
         }
+        // The surface tile can be wider than a deposit page. Preserve
+        // the exact original local float origin for each density block,
+        // including unaligned leading and trailing fragments.
+        let mut start = 0;
+        let mut changed = (pixels.len(), 0);
+        while start < pixels.len() {
+            let at = x + start as u32;
+            let n = (SIDE - at as usize % SIDE).min(pixels.len() - start);
+            if let Some((first, end)) = self.image_block::<PEAK>(
+                row, at, y, start, n, dab, cap, fine, cache,
+            ) {
+                changed.0 = changed.0.min(start + first);
+                changed.1 = start + end;
+            }
+            start += n;
+        }
+        changed
+    }
+
+    #[inline]
+    fn image_block<const PEAK: bool>(
+        &mut self, row: &ImageRow<'_>, x: u32, y: u32, start: usize, n: usize,
+        dab: &Dab, cap: u16, fine: bool, cache: bool,
+    ) -> Option<(usize, usize)> {
+        let px = |i: usize| x as f32 + i as f32 + 0.5;
         let key = (x / SIDE as u32, y / SIDE as u32);
         let ix = x as usize % SIDE;
         let paper = row.paper();
         let samples = if cache && x < 1 << 22 && let Some(sheet) = paper && sheet.stationary() {
-            Some(&self.paper.row(sheet, key, y)[ix..ix + pixels.len()])
+            Some(&self.paper.row(sheet, key, y)[ix..ix + n])
         } else { None };
         // A per-tip texture attenuates contact density. A material instead
         // attenuates the running local opacity ceiling. Never apply both.
@@ -92,13 +117,13 @@ impl Raster {
             unit(dab.ceiling * factor)
         };
         let block = Block {
-            pixels: &mut self.changes,
+            pixels: &mut self.changes[start..start + n],
             ink: dab.color, cap, key,
             offset: (y as usize % SIDE) * SIDE + ix,
             pages: &mut self.pages,
             epoch: self.epochs.last_mut(),
         };
-        let changed = if fine {
+        if fine {
             block.blend_with::<_, PEAK>(|i| {
                 let (_, coverage, ink) = sample(i);
                 Stamp { amount: f64::from(coverage) * f64::from(dab.flow), ink }
@@ -108,7 +133,6 @@ impl Raster {
                 let (amount, _, ink) = sample(i);
                 Stamp { amount, ink }
             }, ceiling)
-        };
-        changed.unwrap_or((pixels.len(), 0))
+        }
     }
 }

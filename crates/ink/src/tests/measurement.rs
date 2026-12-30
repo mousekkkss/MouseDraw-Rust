@@ -14,6 +14,7 @@ enum Kernel {
     OriginalMaterial,
     OriginalImage,
     UncachedDirectImage,
+    SplitImageSpans,
 }
 
 thread_local! {
@@ -38,6 +39,10 @@ pub(crate) fn original_material() -> bool {
 
 pub(crate) fn original_image() -> bool {
     PREVIOUS.get() == Kernel::OriginalImage
+}
+
+pub(crate) fn split_image_spans() -> bool {
+    PREVIOUS.get() == Kernel::SplitImageSpans
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
@@ -844,6 +849,111 @@ fn paired_image_material() {
                     let clock = Instant::now();
                     let dabs = paint_sheet(g, &b, &points, 0);
                     (dabs, clock.elapsed().as_nanos())
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn layered_image_uses_one_tile_write_across_distinct_coverage_pages() {
+    const X: usize = 279;
+    const Y: usize = 103;
+    #[derive(Clone)]
+    struct Meter {
+        pixels: Vec<Color>,
+        reads: Cell<usize>,
+        written: usize,
+    }
+    impl Meter {
+        fn range(x: u32, y: u32) -> std::ops::Range<usize> {
+            let (x, row) = (x as usize, y as usize * X);
+            row + x..row + ((x / 128 + 1) * 128).min(X)
+        }
+    }
+    impl Surface for Meter {
+        fn size(&self) -> [u32; 2] { [X as u32, Y as u32] }
+        fn row(&self, x: u32, y: u32) -> &[Color] {
+            self.reads.set(self.reads.get() + 1);
+            &self.pixels[Self::range(x,y)]
+        }
+        fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
+            self.written += 1;
+            &mut self.pixels[Self::range(x,y)]
+        }
+    }
+    let blank = Meter {
+        pixels: (0..X * Y).map(|i| {
+            let mut color = pigment(i);
+            if i % 11 == 0 { color[3] = 0; }
+            color
+        }).collect(),
+        reads: Cell::new(0),
+        written: 0,
+    };
+    let points = [
+        InkPoint::new(118.73, 33.17, 0.93, 1000),
+        InkPoint::new(252.5, 11.3, 0.74, 5180),
+        InkPoint::new(278.5, 103.1, 0.13, 9340),
+        InkPoint::new(279.5, 63.3, 0.31, 25132),
+        InkPoint::new(94.991, 89.7, 0.86, 29811),
+        InkPoint::new(-4.72, 39.75, 0., 34100),
+    ];
+    for (high, color, pose) in [
+        (false, false, "texture"), (true, true, "texture"),
+        (false, true, "fixed"), (true, false, "fixed"),
+        (false, false, "warp"), (true, true, "warp"),
+    ] {
+        let mut b = layered_image(213.11, &picture(145, 119, color), pose);
+        b.document_per_pixel = 1.;
+        b.opacity = 0.79;
+        b.flow = if high { 0.0041 } else { 0.38 };
+        b.hue_jitter = 0.27;
+        b.grain = 0.21;
+        b.pressure_opacity = true;
+        let b = b.for_precision(high);
+        let make = || Stroke::new(b.clone(), Tool::Brush, INK, 17);
+        let (mut before, mut after) = (make(), make());
+        let (mut old, mut now) = (blank.clone(), blank.clone());
+        let (&up, moves) = points.split_last().unwrap();
+        for (index, &point) in moves.iter().enumerate() {
+            if index == 3 {
+                before.start_segment();
+                after.start_segment();
+            }
+            let dabs = with_kernel(Kernel::SplitImageSpans, || before.push(point, &mut old));
+            assert_eq!(after.push(point, &mut now), dabs);
+            assert!(old.pixels == now.pixels, "point={index} high={high} pose={pose}");
+        }
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        let previous = with_kernel(Kernel::SplitImageSpans, ||
+            before.finish_at_into(up, &mut old, &mut a));
+        assert_eq!(after.finish_at_into(up, &mut now, &mut b), previous);
+        assert_eq!(a, b);
+        assert!(old.pixels == now.pixels);
+        assert!(now.reads.get() < old.reads.get());
+        assert!(now.written > 0 && now.written < old.written,
+            "high={high} pose={pose} {} vs {}", now.written, old.written);
+    }
+}
+
+#[test]
+#[ignore = "paired 32-pixel image flushes and whole tile rows, release only"]
+fn paired_layered_image_spans() {
+    let points = packet_fixture();
+    let base: Vec<_> = (0..WIDTH * HEIGHT).map(pigment).collect();
+    for color in [false, true] {
+        let tip = picture(701, 509, color);
+        tip.prepare();
+        for high in [false, true] {
+            for (size, pose) in [(256., "texture"), (512., "fixed"), (640., "warp")] {
+                let b = layered_image(size, &tip, pose).for_precision(high);
+                let label = format!("layered_image_spans size={size} high={high} color={color} pose={pose}");
+                pair(&label, [Kernel::SplitImageSpans, Kernel::Current], &base, |g| {
+                    let clock = Instant::now();
+                    let marks = paint_sheet(g, &b, &points, 0);
+                    (marks, clock.elapsed().as_nanos())
                 });
             }
         }

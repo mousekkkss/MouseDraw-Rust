@@ -474,7 +474,13 @@ impl Raster {
                     n = n.min(values.len());
                 }
                 if let Some(row) = &stamp && mask.is_none() {
-                    if dynamic || fine || cap != u16::MAX {
+                    // Preserve the exact capture and rollback spans. Ordinary
+                    // image stamps may borrow a whole destination tile row
+                    // while retaining independent 32-pixel density blocks.
+                    let split = self.capture || !self.epochs.is_empty() || wet;
+                    #[cfg(test)]
+                    let split = split || crate::tests::measurement::split_image_spans();
+                    if split && (dynamic || fine || cap != u16::MAX) {
                         n = n.min(SIDE - x as usize % SIDE);
                     }
                     assert!(n > 0, "empty image scanline");
