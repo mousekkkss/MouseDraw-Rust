@@ -402,6 +402,68 @@ fn corrupt_native_comp_descriptors_leave_layers_intact(){
 }
 
 #[test]
+fn an_unedited_legacy_document_exports_its_own_outer_pixels_without_mutating_the_source(){
+    use mousedraw_canvas::history::comps::{EDGE_PREFIX,strips};
+    use serde_json::json;
+    let ctx=Context::standalone();
+    for depth in [Depth::Eight,Depth::Sixteen]{
+        let deep=depth==Depth::Sixteen;
+        let mut d=Document::new(7,5,depth).unwrap();
+        d.paper=None;
+        let l=d.active_mut();
+        l.mask=Some(Tiles::default());l.mask_default=ONE;
+        l.pixels.row_mut(2,2,7)[0]=[257,514,771,ONE];
+        l.metadata.insert("mds1.row".into(),json!({"image":4,"mask":8,"note":9}).to_string().into());
+        d.metadata.insert("mds1.root".into(),json!({
+            "width":7,"height":5,"depth":if deep{16}else{8},
+            "margins":{
+                "4":[{"x":-2,"y":2,"w":1,"h":1,"attachment":0}],
+                "8":[{"x":9,"y":3,"w":1,"h":1,"attachment":1}]
+            }
+        }).to_string().into());
+        let lengths=if deep{vec![5,5]}else{vec![5]};
+        d.metadata.insert("mds1.parts".into(),json!([lengths,lengths]).to_string().into());
+        for (slot,(top,bottom)) in [([0,3,8,11,0],[0,9,2,1,0]),([0,0,0,0,33],[0,0,0,0,2])].into_iter().enumerate(){
+            let mut data=top.to_vec();
+            if deep{data.extend(bottom);}
+            d.assets.insert(format!("mds1.asset.{slot}"),data.into());
+        }
+        let original=d.clone();
+        for format in [Format::Psd,Format::Psb]{
+            let data=encode(&d,format);
+            assert!(!data.windows(4).any(|w|w==b"MCE1"));
+            let loaded=decode(&data,Mode::Layers);
+            assert_eq!(loaded.active_layer().pixels.pixel(2,2),[257,514,771,ONE]);
+            assert_eq!(loaded.active_layer().mask_weight(0,0),ONE);
+            for (role,at,v) in [
+                ("pixels",[-2,2],if deep{[0x0309,0x0802,0x0b01,0]}else{[word(3),word(8),word(11),0]}),
+                ("mask",[9,3],[0,0,0,if deep{0x2102}else{word(33)}]),
+            ]{
+                let key=format!("{EDGE_PREFIX}{role}");
+                let label:String=serde_json::from_str(&loaded.active_layer().metadata[&key]).unwrap();
+                let bytes=&loaded.assets[&format!("{EDGE_PREFIX}{label}")];
+                let mut found=None;
+                strips::visit(bytes,loaded.dimensions(),|span|{
+                    if span.y==at[1]&&span.x<=at[0]&&at[0]<span.x+span.width()as i32{
+                        found=span.color((at[0]-span.x)as usize);
+                    }
+                    Ok(())
+                }).unwrap();
+                assert_eq!(found,Some(v));
+            }
+        }
+        assert_eq!(d.assets,original.assets);
+        assert_eq!(d.metadata,original.metadata);
+        assert_eq!(d.active_layer().metadata,original.active_layer().metadata);
+        assert!(d.active_layer().pixels.same(&original.active_layer().pixels));
+        d.assets.insert("mds1.asset.1".into(),vec![255;if deep{10}else{5}].into());
+        let mut untouched=Cursor::new(vec![7u8,8,9]);
+        assert!(write(&mut untouched,&d,Format::Psd,CAP,&ctx).is_err());
+        assert_eq!(untouched.into_inner(),[7,8,9]);
+    }
+}
+
+#[test]
 fn off_canvas_colors_and_masks_are_native_channels_across_multiple_reopens(){
     use mousedraw_canvas::history::comps::{EDGE_PREFIX,strips};
     use sha2::{Digest,Sha256};

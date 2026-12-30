@@ -418,6 +418,9 @@ pub(super) fn save_at<W:Write+Seek>(output:W,doc:&Document,format:Format,budget:
     doc.validate()?;
     let mut b=Budget::new(budget,ctx)?;
     if format==Format::Psd&&doc.width.max(doc.height)>30000{return Err(HUGE.into());}
+    let (prepared,retained)=mousedraw_legacy::originals::Margins::for_export(doc,b.free,ctx)?;
+    b.claim(retained)?;
+    let doc=prepared.as_ref();
     let extras=spot::Catalog::load(doc,&mut b)?;
     let available=b.free;
     let h=Header{format,width:doc.width,height:doc.height,depth:doc.depth,channels:4+extras.planes.len(),grayscale:false};

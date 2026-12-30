@@ -4,6 +4,7 @@
 //! already revealed strip over later edits.
 use super::*;
 use mousedraw_canvas::{Layer,Coord,effect,history::comps::{EDGE_PREFIX,strips}};
+use std::borrow::Cow;
 
 const COLLISION:&str="旧版条带与已有画布外像素不一致，请保留原件，未执行变换";
 const KEYS:[&str;2]=["image","mask"];
@@ -21,6 +22,29 @@ impl Margins{
     /// affirmative hint is never sufficient to accept an attachment.
     pub fn possible(d:&Document)->bool{
         d.metadata.get(manifest::ROOT).is_some_and(|v|v.len()>HEAD_LIMIT||v.contains("\"margins\"")||v.contains("\\u"))
+    }
+
+    /// Layered exporters can inspect visible and exterior pixels together
+    /// without altering the original document, even for nested exports.
+    /// Tile directories, selections and attachment bodies are COW.
+    pub fn for_export<'a>(d:&'a Document,cap:usize,ctx:&Context)->Result<(Cow<'a,Document>,usize)>{
+        ctx.checkpoint()?;
+        if !Self::possible(d){return Ok((Cow::Borrowed(d),0));}
+        let mut room=Budget(cap);
+        room.spend(size_of::<Document>()+d.layers.len()*size_of::<Layer>())?;
+        for key in d.metadata.keys().chain(d.assets.keys()).chain(d.planes.keys()){
+            room.spend(key.len()+224)?;
+        }
+        for layer in &d.layers{
+            ctx.checkpoint()?;
+            room.spend(layer.name.len()+128)?;
+            for key in layer.metadata.keys(){room.spend(key.len()+192)?;}
+        }
+        let mut candidate=d.clone();
+        let cost=Self::prepare_edges(&mut candidate,room.0,ctx,|_|Ok([true;2]))?;
+        if cost==0{return Ok((Cow::Borrowed(d),0));}
+        room.spend(cost)?;
+        Ok((Cow::Owned(candidate),cap-room.0))
     }
 
     /// Select image / mask separately. The caller owns the surrounding
