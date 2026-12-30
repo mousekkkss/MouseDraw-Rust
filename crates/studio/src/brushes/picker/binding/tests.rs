@@ -123,6 +123,33 @@ fn sampled_copy_reopens_with_both_previews_without_donors_or_source_edits() {
 }
 
 #[test]
+fn only_explicit_binding_and_unchanged_bound_samples_retain_relevant_notices() {
+    let dir=tempfile::tempdir().unwrap();
+    let (mut c,b)=source(dir.path());
+    let id=c.binding.source.clone();
+    let p=&mut c.items.iter_mut().find(|p|p.key==id).unwrap().preset;
+    p.warnings.push("笔尖覆盖曲线无效，保留原始覆盖率".into());
+    p.warnings.push("合成非公开内容".into());
+    assert!(c.copy_as("普通副本",b.clone(),&id,Tool::Brush).warnings.is_empty());
+    let head=donor(&mut c,1,[13,23,1000,58319]);
+    c.binding.head=Some(head);
+    let bound=c.bound_copy(&b).unwrap();
+    assert!(bound.warnings.iter().any(|m|m==WET));
+    assert!(bound.warnings.iter().any(|m|m==MANUAL_HEAD));
+    assert!(!bound.warnings.iter().any(|m|m.contains("非公开内容")));
+    let mut changed=bound.brush.clone();
+    changed.tip=Texture::new(2,2,vec![13,23,1000,58318]);
+    let mut plain=raw_preset("替换为另一张图",changed);
+    inherit_tool_metadata(&mut plain,&bound);
+    assert!(plain.warnings.is_empty());
+    let mut same=raw_preset("保留同一张图",bound.brush.clone());
+    same.brush.wet_alpha=false;
+    inherit_tool_metadata(&mut same,&bound);
+    assert!(same.warnings.iter().any(|m|m==MANUAL_HEAD));
+    assert!(!same.warnings.iter().any(|m|m==WET));
+}
+
+#[test]
 fn binding_requires_the_exact_available_slot_and_source_even_for_legacy_backups() {
     let dir = tempfile::tempdir().unwrap();
     let (mut c,b) = source(dir.path());

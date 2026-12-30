@@ -94,11 +94,29 @@ pub(in crate::brushes) fn inherit_tool_metadata(copy: &mut Preset, source: &Pres
     if !bindable(source) { return; }
     copy.eraser = source.eraser;
     copy.smudge = source.smudge;
+    // Ordinary copies start with a clean import report, even when the
+    // source has a recognised PRBR diagnostic. Forward a binding notice
+    // only while the copy still uses that exact loaded sample.
+    if source.warnings.iter().take(20).any(|notice| match notice.as_str() {
+        MANUAL_HEAD => shared_plane(source,copy,Plane::Tip),
+        MANUAL_PAPER => shared_plane(source,copy,Plane::Paper),
+        _ => false,
+    }) {
+        binding_notices(copy,source);
+    }
+}
+
+fn shared_plane(source: &Preset, copy: &Preset, plane: Plane) -> bool {
+    plane.image(&source.brush).zip(plane.image(&copy.brush))
+        .is_some_and(|(a,b)| std::ptr::eq(a.coverage(),b.coverage()))
+}
+
+fn binding_notices(copy: &mut Preset, source: &Preset) {
     for notice in source.warnings.iter().take(20) {
         let keep = match notice.as_str() {
             WET => copy.brush.wet_alpha,
-            MANUAL_HEAD => copy.brush.tip.is_some(),
-            MANUAL_PAPER => copy.brush.texture.is_some(),
+            MANUAL_HEAD => shared_plane(source,copy,Plane::Tip),
+            MANUAL_PAPER => shared_plane(source,copy,Plane::Paper),
             "来源内置笔尖由本机形状参数近似" | "缺少来源内置笔尖，按圆头参数近似" =>
                 copy.brush.tip.is_none(),
             "未找到内嵌纸纹，已停用该纹理" => !copy.brush.has_paper_source(),
@@ -156,6 +174,7 @@ impl Catalogue {
         let mut copy = self.copy_as(b.name.trim(), live.clone(), &b.source, Tool::Brush);
         copy.group = Some("我的笔刷".into());
         copy.inactive_pressure = original.inactive_pressure.clone();
+        binding_notices(&mut copy, original);
         if let Some(choice) = &b.head {
             if copy.brush.sequence.is_some() {
                 return Err("当前是多笔尖序列，请先在笔刷设置中确认使用单笔尖".into());
