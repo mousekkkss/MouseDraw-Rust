@@ -6,7 +6,7 @@ mod surface;
 
 use bytemuck::{Pod, Zeroable};
 use egui::{Painter, Pos2, Rect, Vec2, vec2};
-use mousedraw_canvas::{Document, StrokeSpec, Tool};
+use mousedraw_canvas::{Document, StrokeSpec, Tiles, Tool};
 use mousedraw_ink::{Brush, Dab, Texture, TipShape};
 use planes::{Material, MaterialId, Plane};
 use std::{collections::HashMap, ops::Range, sync::atomic::AtomicUsize};
@@ -52,6 +52,13 @@ pub fn paint_dabs(
 
 // Each participant gets a crop of the unconfirmed region. Confirmed marks
 // cannot enlarge the target, even if the stroke crossed the whole canvas.
+#[derive(Clone, Copy)]
+enum Grid<'a> {
+    Screen,
+    Layer,
+    Stroke(&'a Tiles),
+}
+
 struct Feedback {
     #[cfg(feature="diagnostics")]
     evidence:Option<crate::diagnostics::Mark>,
@@ -325,7 +332,7 @@ impl Feedback {
             return None;
         }
         Self::build_inner(
-            spec, doc, corners, clip, ppp, confirmed, pending, predicted, false,
+            spec, doc, corners, clip, ppp, confirmed, pending, predicted, Grid::Screen,
         )
     }
 
@@ -339,8 +346,9 @@ impl Feedback {
         confirmed: &[Dab],
         pending: &[Dab],
         predicted: &[Dab],
-        liquid: bool,
+        grid: Grid<'_>,
     ) -> Option<Self> {
+        let liquid = !matches!(grid, Grid::Screen);
         let brush = &spec.brush;
         let layer = doc.active_layer();
         let layer_gain =
@@ -414,14 +422,25 @@ impl Feedback {
         if split == 0 {
             return None;
         }
+        // A swept pen increases coverage monotonically relative to the
+        // pre-stroke layer. This works even if it crosses a much older part
+        // of the same stroke after the sampler has pruned its point cache.
+        let anchored = continuous && matches!(grid, Grid::Stroke(_))
+            && (spec.tool == Tool::Eraser || brush.paint_mode == Default::default());
         let substrate = if liquid {
-            Some(surface::Backdrop::capture(
+            let mut source=surface::Backdrop::capture(
                 doc, spec, map, area, &batch, layer_gain, continuous,
-            )?)
+            )?;
+            if anchored && let Grid::Stroke(origin)=grid {
+                source.anchor(doc,origin);
+            }
+            Some(source)
         } else {
             None
         };
-        if continuous && !confirmed.is_empty() {
+        if anchored {
+            // Only the immediately preceding point was needed for the join.
+        } else if continuous && !confirmed.is_empty() {
             prepare.visible = area;
             prepare.contour(&mut batch, None, confirmed, &[]);
         } else if (dynamic || cap < 1. || brush.paint_mode.index() != 0) && spec.tool != Tool::Smudge {

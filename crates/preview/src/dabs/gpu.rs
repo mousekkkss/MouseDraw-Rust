@@ -121,7 +121,7 @@ impl Programs {
         };
         let material = textures(0..3, 3);
         let samples = textures(3..7, 3);
-        let backdrop = textures(0..4, 2);
+        let backdrop = textures(0..5, 3);
         let attributes = [wgpu::VertexBufferLayout {
             array_stride: size_of::<Instance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -335,6 +335,7 @@ struct Source {
     allocated: [u32; 2],
     active: wgpu::Texture,
     lower: wgpu::Texture,
+    origin: Option<wgpu::Texture>,
     previous: wgpu::Texture,
     previous_view: TextureView,
     discs: wgpu::Texture,
@@ -364,6 +365,8 @@ impl Source {
         };
         let active = create(TextureFormat::Rgba16Uint, wgpu::TextureUsages::empty());
         let lower = create(TextureFormat::Rgba16Uint, wgpu::TextureUsages::empty());
+        let origin=(!s.origin.is_empty()).then(||create(TextureFormat::Rgba16Uint,wgpu::TextureUsages::empty()));
+        let origin_view=origin.as_ref().map(|tex|tex.create_view(&Default::default()));
         let previous = create(DEPOSIT, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let active_view = active.create_view(&Default::default());
         let lower_view = lower.create_view(&Default::default());
@@ -397,10 +400,14 @@ impl Source {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&previous_view),
+                    resource: wgpu::BindingResource::TextureView(origin_view.as_ref().unwrap_or(&active_view)),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&previous_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
                     resource: wgpu::BindingResource::TextureView(&disc_view),
                 },
             ],
@@ -409,6 +416,7 @@ impl Source {
             allocated,
             active,
             lower,
+            origin,
             previous,
             previous_view,
             discs,
@@ -420,6 +428,7 @@ impl Source {
         let [_, _, w, h] = s.crop;
         let [a, b] = self.allocated;
         a >= w && b >= h && (a * b) <= (4 * w * h).max(16384)
+            && (s.origin.is_empty() || self.origin.is_some())
     }
 
     fn upload(&self, queue: &Queue, s: &Backdrop, discs: &[[f32; 4]]) {
@@ -434,7 +443,8 @@ impl Source {
             );
         }
         let [_, _, width, height] = s.crop;
-        for (texture, data) in [(&self.active, &s.active), (&self.lower, &s.below)] {
+        for (texture, data) in [(&self.active, &s.active), (&self.lower, &s.below)]
+            .into_iter().chain(self.origin.as_ref().map(|tex|(tex,&s.origin))) {
             if data.is_empty() {
                 continue;
             }

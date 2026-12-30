@@ -2,8 +2,9 @@
 // D is a temporary signed difference from A after earlier drag impressions.
 @group(2) @binding(0) var active_plane: texture_2d<u32>;
 @group(2) @binding(1) var below_plane: texture_2d<u32>;
-@group(2) @binding(2) var previous_delta: texture_2d<f32>;
-@group(2) @binding(3) var soft_contacts: texture_2d<f32>;
+@group(2) @binding(2) var stroke_start: texture_2d<u32>;
+@group(2) @binding(3) var previous_delta: texture_2d<f32>;
+@group(2) @binding(4) var soft_contacts: texture_2d<f32>;
 
 fn contour(s:Impression) -> f32 {
     let delta=s.doc-s.a.xy;
@@ -178,6 +179,24 @@ fn contact_at(point:vec2i)->Contact {
         let fresh=textureLoad(fresh_map,q,0);
         if fresh.a<=0.0 {return unchanged;}
         let cap=params.style.y;
+        if (params.effect.y & 8u)!=0u {
+            // A constant-colour continuous stroke moves premultiplied RGBA
+            // along one segment. Select its farthest point independently of
+            // when the overlapping coverage was first committed.
+            var original=paint;
+            if (params.effect.y & 16u)!=0u {
+                original=vec4f(0.0);
+            } else if (params.effect.y & 32u)==0u {
+                original=substrate(stroke_start,q);
+            }
+            let locked=(params.effect.y & 1u)!=0u;
+            let brush=(params.effect.y>>8u)==1u;
+            let end_alpha=select(1.0,original.a,locked);
+            let end=select(vec4f(0.0),vec4f(fresh.rgb/fresh.a,1.0)*end_alpha,brush);
+            let candidate=mix(original,end,cap*fresh.a);
+            let next=select(min(paint,candidate),max(paint,candidate),end>=original);
+            return Contact(unchanged.before,visible(next,back)-unchanged.before);
+        }
         let change=accumulate_ink(q,fresh,cap);
         let old=change.previous;
         var goal=change.goal;

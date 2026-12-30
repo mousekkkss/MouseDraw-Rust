@@ -48,7 +48,7 @@ impl DisplayInk {
             && layer.fill_opacity == u16::MAX
             && !layer.alpha_lock
             && brush.stable_transfer();
-        let full_prefix = transfer || (spec.tool == Tool::Eraser
+        let full_prefix = transfer || (spec.tool == Tool::Eraser && !brush.continuous(spec.tool)
             && (brush.opacity < 1. || brush.dynamic_ceiling()));
         // The ordinary partially transparent pen stays on worker pixels.
         // Advanced transfer uses only the increment over the visible prefix.
@@ -412,7 +412,8 @@ impl Paint {
         // Wake the writer immediately for ink that must come from real pixels.
         // Further coalesced samples stay in the contiguous input log until a
         // channel slot is known to be free, even under GPU or disk pressure.
-        let early = !t.display.preview || t.display.full_prefix;
+        let early = !t.display.preview || t.display.full_prefix
+            || (t.spec.tool == Tool::Eraser && t.spec.brush.opacity < 1.);
         if (early && t.in_flight == 0)
             || t.points.len().saturating_sub(t.sent) >= if early { 4 } else { 16 }
         {

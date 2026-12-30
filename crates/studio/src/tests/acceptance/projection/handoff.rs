@@ -199,7 +199,10 @@ fn sweep(pair:&mut Pair,depth:Depth,pen:Pen,zoom:u32,turned:bool)->Value{
     assert!(!display.drawing());
     assert!(drive::compare(direct.doc(),display.doc())>0);
     assert!(diff.changed_in_document>0,"invisible test stroke {pen:?}, {zoom}%");
-    if pen==Pen::Opaque&&zoom==100&&!turned{assert!(diff.frames_with_feedback>0);}
+    if !pen.real_only(){
+        assert!(diff.frames_with_feedback>0,"feedback missing for {pen:?} at {zoom}% {depth:?}");
+        assert!(diff.max_error<=2,"{pen:?} at {zoom}% {depth:?} peak error {}",diff.max_error);
+    }
     json!({"pen":pen,"depth":depth,"zoom":zoom,"turned":turned,"mirror":view.mirror,
         "tool_is_brush":spec.tool==Tool::Brush,"real_only":pen.real_only(),"retained_pages":reused,"diff":diff})
 }
@@ -219,8 +222,86 @@ fn synthetic_stroke_handoff(){
             }
         }
     }
-    let data=json!({"schema":1,"surface":FRAME,"sheet":SHEET,
+    let mut crossings=Vec::new();
+    for depth in [Depth::Eight,Depth::Sixteen]{
+        for pen in [Pen::Opaque,Pen::Erase]{
+            crossings.push(long_crossing(&mut pair,depth,pen));
+        }
+    }
+    let data=json!({"schema":2,"surface":FRAME,"sheet":SHEET,"crossings":crossings,
         "scope":"Synthetic RGBA8 software adapter readbacks before and after adopting a real raster worker response. No display or stylus timing.",
         "scenes":scenes});
     serde_json::to_writer_pretty(std::fs::File::create_new("handoff-report.json").unwrap(),&data).unwrap();
+}
+
+// Spend more than the full 1,536-contact cache away from the first
+// contour. Return to the original antialiased edge in the *same* stroke,
+// traverse it exactly, and then extend it onto untouched paper.
+fn long_crossing(pair:&mut Pair,depth:Depth,pen:Pen)->Value{
+    let mut spec=pen.spec(100);
+    spec.brush.pressure_size=false;
+    assert!(spec.brush.continuous(spec.tool));
+    let mut showing=Editor::new(board(depth,pen));
+    let mut truth=Editor::new(showing.doc().clone());
+    let mut paint=Paint::default();
+    let mut timing=Timing::default();
+    let pt=|x:f32,y:f32,i:u64|InkPoint::new(x,y,0.82,4167*i);
+    let anchor=pt(91.25,104.55,0);
+    assert!(paint.start(&mut showing,spec.clone(),anchor));
+    assert!(truth.begin(spec));
+    truth.push(anchor);
+    let flush=|p:&mut Paint,e:&mut Editor,t:&mut Timing|{
+        let deadline=Instant::now()+Duration::from_secs(15);
+        while p.backlog()>0{
+            p.poll(e,t);
+            assert!(Instant::now()<deadline);
+            std::thread::yield_now();
+        }
+    };
+    for i in 1..=2080{
+        let p=if i<=32{
+            pt(91.25+i as f32*5.,104.55,i)
+        }else{
+            let triangle=((i%120)as f32-60.).abs();
+            pt(101.25+triangle*2.,211.375,i)
+        };
+        if i==33{
+            truth.start_segment();
+            paint.resume_segment(&mut showing,p);
+        }else{paint.point(&mut showing,p);}
+        truth.push(p);
+        if i%128==0{flush(&mut paint,&mut showing,&mut timing);}
+    }
+    flush(&mut paint,&mut showing,&mut timing);
+    let mut diff=Differences::default();
+    for (n,x) in [91.25,151.25,231.25,321.25].into_iter().enumerate(){
+        let p=pt(x,104.55,2081+n as u64);
+        if n==0{
+            truth.start_segment();
+            paint.resume_segment(&mut showing,p);
+        }else{paint.point(&mut showing,p);}
+        truth.push(p);
+        for zoom in [100,200,15,5]{
+            let mut v=pose(0,false,false);
+            v.radians=if zoom==100{0.}else{0.371};
+            v.mirror=depth==Depth::Eight;
+            v.zoom=zoom as f32 / 100.;
+            let (a,_)=pair.draw(showing.doc(),&v,false,true);
+            let (b,_)=pair.render(showing.doc(),&v,false,false,Some((&paint,false)));
+            let (c,_)=pair.draw(truth.doc(),&v,false,true);
+            if n==3 && zoom==100{assert!(a!=b,"long {pen:?} feedback dropped");}
+            diff.add(&a,&b,&c);
+            assert!(diff.max_error<=2,"{depth:?} {pen:?} {zoom}% crossing {n}: {}",diff.max_error);
+        }
+        flush(&mut paint,&mut showing,&mut timing);
+        let v=pose(0,false,false);
+        let (after,_)=pair.render(showing.doc(),&v,false,false,Some((&paint,false)));
+        let (expected,_)=pair.draw(truth.doc(),&v,false,true);
+        check_frame(&after,&expected,pen,100,n,"late crossing");
+    }
+    paint.finish_all(&mut showing,&mut timing);
+    assert!(truth.end());
+    assert_eq!(paint.committed,1);
+    assert!(drive::compare(truth.doc(),showing.doc())>0);
+    json!({"pen":pen,"depth":depth,"samples":2085,"diff":diff})
 }

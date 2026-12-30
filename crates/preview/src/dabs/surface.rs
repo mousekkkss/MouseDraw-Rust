@@ -1,5 +1,5 @@
 //! Transient substrate for tools which can remove or transport opacity.
-use super::{Batch, Feedback, Head, Instance, Mapping, Material, Prepare, fade};
+use super::{Batch, Feedback, Grid, Head, Instance, Mapping, Material, Prepare, fade};
 use egui::{Painter, Pos2, Rect, pos2, vec2};
 use mousedraw_canvas::{Blend, Color, Document, StrokeSpec, Tiles, Tool, sample, sample_span};
 use mousedraw_ink::{Dab, PreviewLiquid};
@@ -31,21 +31,13 @@ pub fn paint_liquid(
     pending: &[Dab],
     predicted: &[Dab],
 ) {
-    paint_liquid_with_baseline(
-        painter,
-        spec,
-        doc,
-        corners,
-        confirmed,
-        pending,
-        predicted,
-        &doc.active_layer().pixels,
-    );
+    paint_surface(painter,spec,doc,corners,confirmed,pending,predicted,None);
 }
 
 /// As [paint_liquid], with a pre-stroke copy-on-write snapshot of the active
 /// layer for wet pigment pickup. For queued strokes use the layer state after
-/// the previous stroke seals. Smudge and erase always use the confirmed view.
+/// the previous stroke seals. A continuous pen or eraser also uses this
+/// snapshot to resolve already-covered edges during a self-intersection.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_liquid_with_baseline(
     painter: &Painter,
@@ -57,6 +49,16 @@ pub fn paint_liquid_with_baseline(
     predicted: &[Dab],
     baseline: &Tiles,
 ) {
+    paint_surface(painter,spec,doc,corners,confirmed,pending,predicted,Some(baseline));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_surface(
+    painter:&Painter, spec:&StrokeSpec, doc:&Document, corners:[Pos2;4],
+    confirmed:&[Dab], pending:&[Dab], predicted:&[Dab], origin:Option<&Tiles>,
+) {
+    let grid=origin.map_or(Grid::Layer,Grid::Stroke);
+    let baseline=origin.unwrap_or_else(||&doc.active_layer().pixels);
     if pending.is_empty() && predicted.is_empty() {
         return;
     }
@@ -95,10 +97,10 @@ pub fn paint_liquid_with_baseline(
         let history: Vec<_> = confirmed.iter().map(&mut tint).collect();
         let next: Vec<_> = pending.iter().map(&mut tint).collect();
         let guess: Vec<_> = predicted.iter().map(tint).collect();
-        Feedback::build_inner(spec, doc, corners, clip, ppp, &history, &next, &guess, true)
+        Feedback::build_inner(spec, doc, corners, clip, ppp, &history, &next, &guess, grid)
     } else {
         Feedback::build_inner(
-            spec, doc, corners, clip, ppp, confirmed, pending, predicted, true,
+            spec, doc, corners, clip, ppp, confirmed, pending, predicted, grid,
         )
     };
     if let Some(mut stroke) = stroke {
@@ -348,6 +350,7 @@ pub(super) struct Backdrop {
     pub stride: u32,
     pub base: [f32; 4],
     pub active: Vec<Color>,
+    pub origin: Vec<Color>,
     pub below: Vec<Color>,
 }
 
@@ -504,10 +507,24 @@ impl Backdrop {
             stride: step,
             base: [rgb[0], rgb[1], rgb[2], gain],
             active,
+            origin:Vec::new(),
             below,
         })
     }
 
+    fn anchor(&mut self, doc:&Document, origin:&Tiles) {
+        // An empty pre-stroke plane is implicit. An unchanged plane can
+        // share the existing GPU binding with the confirmed pixels.
+        self.bits |= 8;
+        if origin.is_empty() {
+            self.bits |= 16;
+        } else if origin.same(&doc.active_layer().pixels) {
+            self.bits |= 32;
+        } else {
+            let [x,y,w,h]=self.crop;
+            self.origin=read_rows([x,y],[w,h],self.stride,doc,origin);
+        }
+    }
     pub fn copy_rect(&self, mark: &Instance, step: f32) -> [u32; 4] {
         let [x, y, w, h] = self.crop;
         let r = mark.main.extent(step);
@@ -543,12 +560,12 @@ mod tests {
         preview.start_segment();
         preview.push_into(InkPoint::new(130.,40.,1.,4000),&mut marks);
         let stroke=Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,
-            &marks[..1],&marks[1..],&[],true).unwrap();
+            &marks[..1],&marks[1..],&[],Grid::Layer).unwrap();
         assert_eq!(stroke.batch.instances.len(),1);
         assert_eq!(stroke.batch.instances[0].drag[2],0.);
         spec.tool=Tool::Smudge;
         assert!(Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,
-            &marks[..1],&marks[1..],&[],true).is_none());
+            &marks[..1],&marks[1..],&[],Grid::Layer).is_none());
     }
 
     #[test]
@@ -580,7 +597,7 @@ mod tests {
             &dabs[..1],
             &dabs[1..],
             &[],
-            true,
+            Grid::Layer,
         ).unwrap();
         assert_eq!(feedback.batch.instances.len(), MAX_DRAGS);
         assert_eq!(feedback.batch.discs.len(), 1 + 3 * MAX_DRAGS);
@@ -605,7 +622,7 @@ mod tests {
             [pos2(0.,0.),pos2(200.,0.),pos2(200.,200.),pos2(0.,200.)],
             [pos2(0.,0.),pos2(0.,200.),pos2(200.,200.),pos2(200.,0.)]
         ] {
-            let f=Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,&[],&dabs,&[],true).unwrap();
+            let f=Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,&[],&dabs,&[],Grid::Layer).unwrap();
             assert_eq!(f.map.block,16);
             assert_eq!(f.batch.instances[0].main.size, [127.25,128.75,1.5,1.5]);
             let src=f.substrate.unwrap();
@@ -677,7 +694,7 @@ mod tests {
             &[],
             &[a, b],
             &[],
-            true,
+            Grid::Layer,
         )
         .unwrap();
         let src = feedback.substrate.unwrap();
@@ -701,7 +718,7 @@ mod tests {
             &[a],
             &dabs,
             &[b],
-            true,
+            Grid::Layer,
         )
         .unwrap();
         assert!(stroke.batch.instances.len() <= MAX_DRAGS);
