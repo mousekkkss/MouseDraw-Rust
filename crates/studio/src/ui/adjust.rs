@@ -8,6 +8,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 mod tools;
 mod sketch;
+mod number;
 #[cfg(test)]
 mod active_tests;
 use tools::Binding;
@@ -454,17 +455,20 @@ impl Desk {
                 .show(ui, |ui| {
                     if let Some(mut text) = self.shell.adjust.number.take() {
                         let (a, b) = kind.bounds();
+                        let mut apply = ui.input(|i| i.key_pressed(Key::Enter));
                         ui.horizontal(|ui| {
                             ui.label(kind.label());
-                            if ui
+                            let field = ui
                                 .add(
                                     egui::TextEdit::singleline(&mut text)
                                         .desired_width(w - 130.)
                                         .char_limit(8),
-                                )
-                                .changed()
-                            {
+                                );
+                            if field.changed() {
                                 self.shell.adjust.fresh = false;
+                            }
+                            if !field.has_focus() && !field.lost_focus() && !self.ime.active() {
+                                number::physical(ui, &mut text, &mut self.shell.adjust.fresh);
                             }
                             ui.label(kind.unit());
                         });
@@ -478,7 +482,6 @@ impl Desk {
                             format!("范围  {a} – {b} {}", kind.unit()),
                         );
                         let mut back = false;
-                        let mut apply = ui.input(|i| i.key_pressed(Key::Enter));
                         for row in [
                             ["7", "8", "9", "退格"],
                             ["4", "5", "6", "清空"],
@@ -506,25 +509,8 @@ impl Desk {
                                         match key {
                                             "确定" => apply = true,
                                             "取消" => back = true,
-                                            "退格" => {
-                                                text.pop();
-                                            }
-                                            "清空" => text.clear(),
-                                            _ => {
-                                                if self.shell.adjust.fresh {
-                                                    text.clear();
-                                                }
-                                                if key == "." && text.is_empty() {
-                                                    text.push('0');
-                                                }
-                                                if text.len() < 8
-                                                    && (key != "." || !text.contains('.'))
-                                                {
-                                                    text.push_str(key);
-                                                }
-                                            }
+                                            _ => number::press(&mut text, &mut self.shell.adjust.fresh, key),
                                         }
-                                        self.shell.adjust.fresh = false;
                                     }
                                 }
                             });

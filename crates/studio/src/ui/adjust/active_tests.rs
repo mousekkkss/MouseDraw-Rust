@@ -101,6 +101,44 @@ fn sketch_smudge_mixes_only_the_smudge_slot_and_outside_tap_does_not_draw() {
 }
 
 #[test]
+fn a_hardware_keypad_can_replace_the_number_without_a_second_tap_or_duplicate_text() {
+    let key = |d: &mut Desk, key: Key, text: &str| {
+        for pressed in [true, false] {
+            d.event(crate::Event::Ui(egui::Event::Key {
+                key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+            }));
+            if pressed && !text.is_empty() {
+                d.event(crate::Event::Ui(egui::Event::Text(text.to_owned())));
+            }
+        }
+    };
+    let mut d = tablet(Mode::Tablet);
+    assert!(d.run_command(274));
+    let brushes = d.brushes.clone();
+    let initial = d.paths.shape_rail(true);
+    d.shell.adjust.edit = Binding::for_desk(&d, Size);
+    d.shell.adjust.number = Some(decimal(initial));
+    d.shell.adjust.fresh = true;
+    settle(&mut d);
+    assert!(!d.ime.active());
+    key(&mut d, Key::Num1, "1");
+    key(&mut d, Key::Num7, "7");
+    key(&mut d, Key::Comma, ",");
+    key(&mut d, Key::Num6, "6");
+    settle(&mut d);
+    assert_eq!(d.shell.adjust.number.as_deref(), Some("17.6"));
+    assert_eq!(d.paths.shape_rail(true), initial);
+    key(&mut d, Key::Backspace, "");
+    key(&mut d, Key::Num4, "4");
+    key(&mut d, Key::Enter, "");
+    settle(&mut d);
+    assert!(!d.shell.adjust.modal());
+    assert_eq!(d.paths.shape_rail(true), 17.4);
+    assert_eq!(d.brushes, brushes);
+    assert!(!d.editor.drawing() && !d.editor.can_undo());
+}
+
+#[test]
 fn the_smallest_outline_is_visible_and_drags_by_tenths_without_shift() {
     for layout in [Mode::Float, Mode::Sketch] {
         let mut d = tablet(layout);
