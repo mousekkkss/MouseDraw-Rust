@@ -19,6 +19,7 @@ pub struct Input {
     pub pick_feedback: Option<(Pos2, [u8; 3], [u8; 3])>,
     pub(crate) pick: Option<pick::Preview>,
     pub swatch: Option<crate::shell::pickup::Capture>,
+    pub(crate) brush_buttons: crate::ui::BrushButtons,
     pub hovering_pen: bool,
     pub(crate) nib: Option<(Pointer, Tool)>,
     pub hover: Option<Pos2>,
@@ -46,6 +47,7 @@ pub struct Input {
 }
 impl Input {
     pub fn clear_tools(&mut self) {
+        self.brush_buttons.cancel();
         if let Some(t) = &mut self.pick { t.invalid = true; }
         self.nib = self.nib.filter(|(p, _)| p.phase == Phase::Hover);
         self.cancel_finger_hold();
@@ -71,9 +73,8 @@ fn ui_button(p: Pointer) -> PointerButton {
     }
 }
 impl Desk {
-    pub fn in_canvas(&self, p: Pos2) -> bool {
+    pub(crate) fn workbench_available(&self, p: Pos2) -> bool {
         !self.close
-            && !self.shell.tray.open()
             && !self.ai.blocks(p)
             && !self.creative_blocked(p)
             && !self.lan.open
@@ -103,6 +104,10 @@ impl Desk {
             && !self.projects.modal()
             && !self.catalogue.studio
             && !self.catalogue.pen_open
+    }
+    pub fn in_canvas(&self, p: Pos2) -> bool {
+        !self.shell.tray.open()
+            && self.workbench_available(p)
             && self.view.rect.contains(p)
             && self
                 .context
@@ -354,6 +359,9 @@ impl Desk {
             }
         }
         let pos = pos2(p.x, p.y) / self.ppp;
+        if self.input.brush_buttons.captured() && self.track_brush_button(p, pos) {
+            return;
+        }
         if self.input.swatch.is_some() && self.swatch_pointer(p, pos) { return; }
         if self.input.edge.is_some() && self.input.contact == Some((p.source, p.id))
             && (p.phase != Phase::Move || !pos.is_finite())
@@ -416,6 +424,9 @@ impl Desk {
             return;
         }
         if self.swatch_pointer(p, pos) || self.adjust_pointer(p, pos) {
+            return;
+        }
+        if p.phase == Phase::Down && self.start_brush_button(p, pos) {
             return;
         }
         self.track_nib(p);

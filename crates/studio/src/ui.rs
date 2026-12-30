@@ -3,6 +3,7 @@ pub(crate) mod adjust;
 mod desktop;
 pub(crate) mod tray;
 mod touch;
+pub(crate) use touch::BrushButtons;
 use crate::{
     Request,
     desk::{Desk, slot},

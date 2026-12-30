@@ -300,6 +300,7 @@ impl Desk {
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
+                self.input.brush_buttons.cancel();
                 let pos = egui::pos2(x / self.ppp, y / self.ppp);
                 if self.ai_scroll(pos,dy){return;}
                 if self.in_canvas(pos) && !self.editor.drawing() {
@@ -579,6 +580,7 @@ impl Desk {
                 self.pick(p);
             }
             self.ui(ctx);
+            self.tick_brush_button(ctx);
             self.ime.draw(ctx);
             if !self.raw.events.is_empty() {
                 ctx.request_repaint();

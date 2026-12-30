@@ -4,6 +4,8 @@ use super::*;
 use super::tray::Page;
 use crate::shell::{anchor, position};
 use egui::{Area, CornerRadius, Pos2, TopBottomPanel};
+mod brush_hold;
+pub(crate) use brush_hold::BrushButtons;
 mod islands;
 use islands::*;
 
@@ -143,9 +145,10 @@ impl Desk {
             Tool::Eraser => (Icon::Eraser, "橡皮擦"),
         };
         let hit = ui.interact(r, ui.id().with(("quick-brush", tip)), Sense::click());
+        self.register_brush_button(ui, r, tool, mode);
         let sketch = mode == Mode::Sketch;
         let on = active && (!sketch || self.brush_open);
-        if on || hit.hovered() {
+        if on || hit.hovered() || self.input.brush_buttons.pressed(tool) {
             let bg = if sketch {
                 c.hover
             } else if on {
@@ -177,25 +180,21 @@ impl Desk {
             (if sketch { 19_f32 } else { 21. }).min(0.59 * r.width()),
             fg,
         );
-        if hit.secondary_clicked()||hit.clicked(){self.shell.tray.close();}
         if hit.secondary_clicked() {
+            self.shell.tray.close();
             self.select_tool(tool);
-            self.run_command(313);
-        } else if hit.clicked() {
-            if active {
-                self.brush_open = !self.brush_open;
-                if self.brush_open && !self.shell.options.pinned {
-                    if !self.dock.color_pinned() {
-                        self.shell.palette = false;
-                    }
-                    self.panel = false;
-                }
-            } else {
-                self.select_tool(tool);
-                self.brush_open = false;
+            if self.tool == tool && self.input.ink_tool() {
+                self.run_command(313);
             }
+        } else if hit.clicked() {
+            // Keyboard activation and platform-synthesized clicks.
+            self.tap_brush_button(tool, active);
         }
-        hit.on_hover_text(format!("{tip} · 再次轻点打开笔刷库"));
+        hit.on_hover_text(if active {
+            format!("{tip} · 轻点打开笔刷库，长按编辑，横划切换最近笔刷")
+        } else {
+            format!("{tip} · 长按沿用当前笔刷")
+        });
     }
     fn touch_left(&mut self,ui:&mut Ui,r:Rect){
         let w=r.width();

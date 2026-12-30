@@ -617,7 +617,75 @@ impl Catalogue {
         }
         self.choose(key, tool)
     }
+
+    /// Copy a working brush into a different slot. Textures are immutable,
+    /// but both live controls and disabled editor settings belong to the slot.
+    pub(crate) fn copy_to_tool(&mut self, from: Tool, to: Tool, brushes: &mut [Brush; 3]) -> bool {
+        let (source, target) = (slot(from), slot(to));
+        let key = self.choices.active[source].clone();
+        if source == target {
+            return true;
+        }
+        if self.choices.hidden.contains(&key) || !self.items.iter().any(|item| item.key == key) {
+            return false;
+        }
+        self.remember(from, &brushes[source]);
+        self.remember(to, &brushes[target]);
+        if self.choose(&key, to).is_none() {
+            return false;
+        }
+        brushes[target] = brushes[source].clone();
+        self.title[target] = self.title[source].clone();
+        self.name = self.title[target].clone();
+        if self.temporary[source].as_ref() == Some(&key) {
+            // "Use once" must not become a permanent edit in the other slot.
+            self.temporary[target] = Some(key);
+            self.temporary_settings[target] = self.temporary_settings[source].clone();
+        } else {
+            if let Some(saved) = self.choices.suspended[source].get(&key).cloned() {
+                self.choices.suspended[target].insert(key, saved);
+            } else {
+                self.choices.suspended[target].remove(&key);
+            }
+            self.remember(to, &brushes[target]);
+        }
+        true
+    }
 }
+#[test]
+fn copying_a_trial_preserves_prior_tuning_and_only_temporarily_shares_the_name() {
+    let mut cat = Catalogue::new(Path::new(""));
+    let (source, target) = (Tool::Brush, Tool::Eraser);
+    let (a, b) = (slot(source), slot(target));
+    let mut brushes = [source, target, Tool::Smudge].map(|tool| cat.restore(tool).unwrap());
+    let key = cat.choices.active[a].clone();
+    brushes[b] = cat.choose(&key, target).unwrap();
+    brushes[b].size = 71.;
+    cat.remember(target, &brushes[b]);
+    let original = cat.title[a].clone();
+    cat.studio = true;
+    let mut draft = cat.begin_draft(source, &brushes[a]);
+    draft.value.name = "临时试用".to_owned();
+    draft.value.brush.size = 156.;
+    draft.value.brush.pressure_size = false;
+    draft.value.brush.dynamics.size = Curve(vec![[0., 0.22], [1., 0.94]]);
+    brushes[a] = cat.apply_draft(&draft, true).unwrap();
+    cat.studio = false;
+    assert!(cat.copy_to_tool(source, target, &mut brushes));
+    assert_eq!(cat.title[b], "临时试用");
+    assert_eq!(brushes[b].size, 156.);
+    assert!(cat.temporary_settings[b].is_some());
+    brushes[b].size = 99.;
+    cat.remember(target, &brushes[b]);
+    assert_eq!(cat.choices.tuning[b][&key].size, 71.);
+    cat.choose("base-1", target).unwrap();
+    assert_eq!(cat.choose(&key, target).unwrap().size, 71.);
+    assert_eq!(cat.title[b], original);
+    assert!(cat.temporary_settings[b].is_none());
+    assert_eq!(cat.title[a], "临时试用");
+    assert_eq!(brushes[a].size, 156.);
+}
+
 impl Desk {
     pub fn step_brush(&mut self, step: i32) {
         let cat = &mut self.catalogue;
@@ -642,7 +710,12 @@ impl Desk {
     pub fn last_brush(&mut self) {
         let index = slot(self.tool);
         self.catalogue.remember(self.tool, &self.brushes[index]);
-        let key = self.catalogue.choices.recent[index].get(1).cloned();
+        let cat = &self.catalogue;
+        let key = cat.choices.recent[index].iter().find(|id| {
+            **id != cat.choices.active[index]
+                && !cat.choices.hidden.contains(*id)
+                && cat.items.iter().any(|item| item.key == **id)
+        }).cloned();
         if let Some(key) = key
             && let Some(brush) = self.catalogue.choose(&key, self.tool)
         {
