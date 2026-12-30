@@ -76,6 +76,13 @@ pub(super) struct Lane{
     pub worker_points:u64,
     pub worker_replays:u64,
     pub worker_batches:u64,
+    /// Wall-clock intervals per accepted native worker packet. A seal can
+    /// carry zero moves when all input was already published.
+    pub batch_queue:Series,
+    pub batch_compute:Series,
+    pub batch_delivery:Series,
+    pub batch_seal_compute:Series,
+    pub batch_points_max:usize,
     pub pending_high:usize,
     /// Accepted Down/Move observations, once per input that advanced the
     /// point log. Times start at application receipt, not the device clock.

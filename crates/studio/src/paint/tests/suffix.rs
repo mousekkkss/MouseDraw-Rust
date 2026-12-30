@@ -34,6 +34,7 @@ fn execute(worker: &mut Editor, batch: &Batch) -> Packet {
     }
     let sealed = batch.end.then(|| worker.end_at(batch.up.unwrap()));
     Packet {
+        work: None,
         id: batch.id, ack: batch.offset + batch.points.len(), sealed,
         pixels: worker.doc().current_plane().clone(), change: worker.take_change(),
         completed: Instant::now(),

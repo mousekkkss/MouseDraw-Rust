@@ -266,6 +266,16 @@ impl Monitor{
     pub(super) fn restart(&mut self){
         if let Some(s)=self.session(){s.stats.operations.worker_resets+=1;}
     }
+    pub(super) fn work(&mut self, id:u64, work:super::pacing::Work, done:Instant, count:usize, seal:bool) {
+        if let Some(s)=self.session()&&let Some(t)=s.tracks.iter().find(|t|t.serial==id){
+            let row=&mut s.stats.lanes[t.lane];
+            row.batch_queue.measure(work.submitted, work.started);
+            row.batch_compute.measure(work.started, done);
+            row.batch_delivery.measure(done, Instant::now());
+            row.batch_points_max = row.batch_points_max.max(count);
+            if seal {row.batch_seal_compute.measure(work.started, done);}
+        }
+    }
     pub(super) fn ack(&mut self,id:u64,n:usize,revision:u64,done:Option<bool>,dirty:bool,computed:Instant){
         if let Some(s)=self.session()&&let Some(t)=s.tracks.iter_mut().find(|t|t.serial==id){
             t.adopt(&mut s.stats.lanes[t.lane],n,revision,done,dirty,computed,Instant::now());

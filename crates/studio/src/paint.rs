@@ -3,6 +3,7 @@
 //! until acknowledgement, so a lost worker can restart from its input.
 #[cfg(feature="diagnostics")]
 pub(crate) mod diagnostics;
+mod pacing;
 use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, Tool, rgba8};
 use mousedraw_canvas::history::HistoryInk;
 use mousedraw_ink::{Dab, PreviewSampler};
@@ -244,6 +245,7 @@ fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
     match history{None=>editor.begin(spec),Some(source)=>editor.begin_history(spec,source)}
 }
 struct Batch {
+    submitted: Instant,
     id: u64,
     ticket: std::sync::Weak<()>,
     redirect: Option<SyncSender<Packet>>,
@@ -255,6 +257,7 @@ struct Batch {
     up: Option<InkPoint>,
 }
 struct Packet {
+    work: Option<pacing::Work>,
     id: u64,
     ack: usize,
     pixels: Tiles,
@@ -278,6 +281,7 @@ impl Lane {
         // Wake an idle writer. A full inbox already holds expired batches.
         // Both cases cause the same reset before the next live contact.
         let _ = self.tx.try_send(Batch {
+            submitted: Instant::now(),
             id: 0, ticket: std::sync::Weak::new(), redirect: None,
             init: None, offset: 0, points: vec![], gaps: vec![], end: false, up: None,
         });
@@ -313,6 +317,7 @@ impl Lane {
                         wake.notify();
                         continue;
                     }
+                    let work = Some(pacing::Work { submitted: batch.submitted, started: Instant::now() });
                     if let Some(next) = batch.redirect { out = next; }
                     if let Some(init) = batch.init {
                         let (doc, spec, history) = *init;
@@ -346,6 +351,7 @@ impl Lane {
                             break;
                         };
                         let packet = Packet {
+                            work,
                             id: batch.id, ack: batch.offset + count,
                             pixels: joined.image, change: joined.change, sealed: joined.sealed,
                             completed: Instant::now(),
@@ -390,6 +396,7 @@ impl Lane {
                     }
                     let sealed = sealed.or_else(|| batch.end.then(|| commit(editor, batch.up)));
                     let packet = Packet {
+                        work,
                         id: *id,
                         ack,
                         change: editor.take_change(),
@@ -432,6 +439,7 @@ struct Trail {
     up: Option<InkPoint>,
     seal_sent: bool,
     submitted: Option<Instant>,
+    pacing: pacing::Pacing,
     display: DisplayInk,
     baseline: Option<Tiles>,
 }
@@ -465,6 +473,8 @@ pub(crate) struct ActionResults {
     samples: usize,
 }
 pub struct Paint {
+    #[cfg(test)]
+    legacy_dispatch: bool,
     #[cfg(test)]
     pub(crate) overlap_frames: bool,
     #[cfg(feature="diagnostics")]
@@ -509,6 +519,8 @@ impl Paint {
     pub(crate) fn worker_available(&self) -> bool { self.lane.is_some() }
     fn with_lane(lane:Option<Lane>) -> Self {
         Self {
+            #[cfg(test)]
+            legacy_dispatch: false,
             #[cfg(feature="diagnostics")]
             diagnostics:Default::default(),
             #[cfg(test)]
@@ -570,6 +582,7 @@ impl Paint {
             up: None,
             seal_sent: false,
             submitted: None,
+            pacing: Default::default(),
         });
         self.dispatch(editor);
         true
@@ -709,19 +722,29 @@ impl Paint {
         if t.in_flight >= 2 || t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
             return;
         }
-        let end = t.released.is_some();
+        let bounded = !flush && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
+        #[cfg(test)]
+        let bounded = bounded && !self.legacy_dispatch;
+        let pending = t.points.len() - t.sent;
+        let count = if bounded { t.pacing.chunk(pending) } else { pending };
+        let through = t.sent + count;
+        let more = through < t.points.len();
+        let end = !more && t.released.is_some();
         let init = (t.sent == 0).then(|| Box::new((editor.raster_source(),t.spec.clone(),t.history.clone())));
+        let gaps = t.gaps.partition_point(|&i| i < t.sent)..t.gaps.partition_point(|&i| i < through);
         let batch = Batch {
             id: t.id,
             ticket: std::sync::Arc::downgrade(&t.ticket),
             redirect: lane.redirect.take(),
             init,
-            points: t.points[t.sent..].to_vec(),
-            gaps:t.gaps[t.gaps.partition_point(|&i|i<t.sent)..].to_vec(),
+            points: t.points[t.sent..through].to_vec(),
+            gaps: t.gaps[gaps].to_vec(),
             offset: t.sent,
             end,
-            up: t.up,
+            up: if end { t.up } else { None },
+            submitted: Instant::now(),
         };
+        let submitted = batch.submitted;
         // During a lifecycle flush only, cancelled batches can occupy
         // every slot without a reply to wait on. Their mailbox has been
         // dropped by abandon(). Never wait with a live reply outstanding.
@@ -733,9 +756,14 @@ impl Paint {
         match sent {
             Ok(()) => {
                 t.in_flight += 1;
-                t.sent = t.points.len();
+                t.sent = through;
                 t.seal_sent = end;
-                t.submitted=Some(Instant::now());
+                t.submitted = Some(submitted);
+                // Only a split suffix can take this second slot. Never wait
+                // for the next display frame to feed an otherwise idle writer.
+                if more && t.in_flight == 1 {
+                    self.dispatch_inner(editor, false);
+                }
             }
             Err(TrySendError::Full(batch)) => lane.redirect = batch.redirect,
             Err(TrySendError::Disconnected(_)) => self.disconnect(),
@@ -747,6 +775,13 @@ impl Paint {
         };
         if t.id != p.id || p.ack < t.ack {
             return;
+        }
+        if let Some(work) = p.work {
+            if p.sealed.is_none() && t.ack != 0 && work.started >= work.submitted {
+                t.pacing.observe(p.ack - t.ack, p.completed.saturating_duration_since(work.started));
+            }
+            #[cfg(feature="diagnostics")]
+            self.diagnostics.work(p.id, work, p.completed, p.ack - t.ack, p.sealed.is_some());
         }
         t.ack = p.ack;
         t.in_flight = t.in_flight.saturating_sub(1);
@@ -1060,6 +1095,7 @@ mod tests {
     mod segments;
     mod overlap;
     mod suffix;
+    mod pacing;
 
     #[test]
     fn active_pigment_uses_authoritative_frames_instead_of_a_normal_colour_prediction() {
