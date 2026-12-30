@@ -133,6 +133,9 @@ jobs:
           echo 'size_px texture path repetitions p50_ns max_ns writable_spans dabs compared_pixels' > target/ink-bench/paired.txt
           grep '^round ' paired.log | cut -d' ' -f2- >> target/ink-bench/paired.txt
           test "$(wc -l < target/ink-bench/paired.txt)" -eq 11
+          cargo test --locked --release -p mousedraw-ink --lib paired_packet_raster_benchmark -- --ignored --nocapture | tee packet.log
+          grep '^packet ' packet.log > target/ink-bench/packet.txt
+          test "$(wc -l < target/ink-bench/packet.txt)" -eq 4
           cp environment.txt target/ink-bench/
       - name: Compare soft-head and lower-layer smudge on byte-identical input
         if: inputs.suite == 'smudge'
