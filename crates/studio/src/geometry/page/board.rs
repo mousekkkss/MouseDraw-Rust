@@ -163,6 +163,8 @@ impl Page{
                         next.quad[j]=next.bound(add(quad[j],by));
                     }
                     if !tx::convex(next.quad){next=self.m;}
+                }else if self.sketch.is_some()&&next.kind==Kind::Crop{
+                    next.crop_handle(i,by,mods.shift,mods.alt);
                 }else{
                     next.resize_handle(i,by,mods.shift,mods.alt);
                     if next.kind==Kind::Resize{

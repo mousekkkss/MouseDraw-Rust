@@ -121,3 +121,52 @@ fn a_changed_target_cannot_receive_a_pending_tile(){
     assert_eq!(d.editor.doc().active_layer().pixels.pixel(7,3),INK);
     assert!(d.editor.undo());assert!(!d.editor.undo());
 }
+#[test]
+fn release_outside_the_view_after_a_long_opening_queue_is_never_lost(){
+    let mut d=desk();
+    d.repeat_command(1);
+    packet(&mut d,Source::Pen,Phase::Down,pos2(13.,17.));
+    for i in 0..2560{
+        packet(&mut d,Source::Pen,Phase::Move,pos2(13.+i as f32*0.035,17.));
+    }
+    packet(&mut d,Source::Pen,Phase::Up,pos2(422.,34.));
+    settle(&mut d,false);
+    assert!(!d.repeat.captured());
+    assert_eq!(d.repeat.session.as_ref().unwrap().spec.path.last(),Some(&[422.,34.]));
+    assert!(d.repeat_cancel());
+}
+#[test]
+fn second_finger_transfers_a_pending_drag_to_navigation(){
+    let mut d=desk();
+    d.finger_paint=true;
+    d.repeat_command(1);
+    settle(&mut d,false);
+    packet(&mut d,Source::Finger,Phase::Down,pos2(13.,17.));
+    packet(&mut d,Source::Finger,Phase::Move,pos2(37.,44.));
+    let second=|d:&mut Desk,phase,q|{
+        let pt=d.view.screen(q);
+        let event=Pointer{id:2,phase,source:Source::Finger,x:pt.x,y:pt.y,
+            pressure:0.5,tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:100,buttons:1};
+        assert!(d.repeat_pointer(event,pt));
+    };
+    second(&mut d,Phase::Down,pos2(57.,44.));
+    second(&mut d,Phase::Move,pos2(77.,44.));
+    assert_eq!(d.view.zoom,8.);
+    second(&mut d,Phase::Up,pos2(77.,44.));
+    packet(&mut d,Source::Finger,Phase::Up,pos2(37.,44.));
+    assert!(!d.repeat.captured());
+    assert!(d.repeat.session.as_ref().unwrap().spec.path.is_empty());
+    assert!(d.repeat_cancel());
+}
+#[test]
+fn reduced_motif_keeps_one_pixel_strokes_across_sparse_pages(){
+    let mut doc=Document::new(537,268,Depth::Sixteen).unwrap();
+    for x in 0..537{
+        doc.active_mut().pixels.row_mut(x,0,537)[0]=[417,57,7123,65535];
+    }
+    doc.active_mut().pixels.row_mut(530,267,537)[0]=INK;
+    let ctx=Worker::standalone();
+    let src=repeat::Source::read(&doc,&ctx).unwrap();
+    let image=preview::motif(&doc,&src,32,1<<20,&ctx,None).unwrap();
+    assert!(image.pixels[..image.size[0]].iter().all(|p|p.a()>0&&p.a()<32));
+}

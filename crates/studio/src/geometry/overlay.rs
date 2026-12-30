@@ -66,7 +66,8 @@ impl Desk{
         if s.comparison||s.committing{return;}
         let f=&s.frame;
         let q=f.quad().map(screen);
-        let r=if self.android{5.2}else{4.};
+        let compact=self.creative_active()&&creative::supported(f.mode,s.options.scope)&&!s.move_tool;
+        let r=if compact{(8.*creative::scale(view.rect)).clamp(6.,13.)}else if self.android{5.2}else{4.};
         if !matches!(f.mode,Mode::Grid|Mode::Planes|Mode::Puppet){
             for i in 0..4{guide(&p,[q[i],q[(i+1)%4]],true);}
         }
@@ -76,10 +77,11 @@ impl Desk{
                 let draw=|uv|screen(m.map(local(uv,f.rect)));
                 if !s.move_tool{
                     for (i,uv) in HANDLES.into_iter().enumerate(){
+                        if compact&&i%2==1{continue;}
                         if i%2==1&&q[i/2].distance(q[(i/2+1)%4])<(6.*r+3.){continue;}
-                        node(&p,draw(uv),r,s.drag.as_ref().is_some_and(|d|d.handle==Handle::Scale(i)),false);
+                        node(&p,draw(uv),r,s.drag.as_ref().is_some_and(|d|d.handle==Handle::Scale(i)),compact);
                     }
-                    if self.geometry.settings.pivot{
+                    if self.geometry.settings.pivot&&!compact{
                         let center=draw(f.affine.pivot);
                         node(&p,center,r+2.,false,true);
                         for v in [vec2(9.,0.),vec2(0.,9.)]{p.line_segment([center-v,center+v],Stroke::new(1.2,INK));}
@@ -95,7 +97,13 @@ impl Desk{
                         guide(&p,[at(0,i),at(32,i)],false);
                     }
                 }
-                for (i,point) in q.into_iter().enumerate(){node(&p,point,r+1.,s.selected==Some(i),false);}
+                for (i,point) in q.into_iter().enumerate(){
+                    if compact{
+                        let middle=point.lerp(q[(i+1)%4],0.5);
+                        node(&p,middle,r*0.83,s.drag.as_ref().is_some_and(|d|d.handle==Handle::Edge(i)),true);
+                    }
+                    node(&p,point,r+1.,s.selected==Some(i),compact);
+                }
             }
             Mode::Grid|Mode::Planes|Mode::Puppet=>{
                 if let Ok(mesh)=f.mesh(){

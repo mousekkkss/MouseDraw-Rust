@@ -152,7 +152,10 @@ impl Patterns{
             d.context.request_repaint();
             match result.and_then(|v|self.complete(d,v)){
                 Ok(Some(choice))=>return Some(choice),
-                Err(e)=>self.set_error(e),
+                Err(e)=>{
+                    if self.panel.is_none(){d.message=e.clone();}
+                    self.set_error(e);
+                }
                 _=>{}
             }
         }

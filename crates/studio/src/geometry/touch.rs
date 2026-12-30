@@ -56,7 +56,11 @@ impl Pair{
             }
             Mode::Corner|Mode::Distort=>out.corners=out.corners.map(map),
             Mode::Planes|Mode::Grid=>for p in &mut out.grid.destination{*p=map(*p);},
-            Mode::Puppet=>for p in &mut out.pins{p.target=map(p.target);},
+            Mode::Puppet=>{
+                let affine=tx::Matrix::translation(scale(initial,-1.)).then(tx::Matrix::scale([speed;2]))
+                    .then(tx::Matrix::rotation(radians)).then(tx::Matrix::translation(target));
+                out.puppet_map(affine);
+            }
         }
         out
     }
@@ -66,6 +70,7 @@ fn handle_point(base:&Frame,h:Handle)->Option<Pt>{
         Handle::Pivot=>base.affine.matrix(base.rect).map(local(base.affine.pivot,base.rect)),
         Handle::Scale(i)=>base.affine.matrix(base.rect).map(local(*frame::HANDLES.get(i)?,base.rect)),
         Handle::Corner(i)=>*base.corners.get(i)?,
+        Handle::Edge(i)=>mix(base.corners[i],base.corners[(i+1)%4],0.5),
         Handle::Node(i)=>*base.grid.destination.get(i)?,
         Handle::Pin(i)=>base.pins.get(i)?.target,
         _=>return None,
@@ -75,7 +80,7 @@ impl Desk{
     pub(super) fn drag_transform(&mut self,s:&mut Session,at:Pt){
         let Some(drag)=s.drag.as_mut()else{return;};
         drag.last=at;
-        let mods=self.transform_modifiers();
+        let mods=s.strip.modifiers(self.creative_active(),s.frame.mode,s.options.scope,self.transform_modifiers());
         let displacement=sub(at,drag.origin);
         let mut pointer=at;
         let moved=len(displacement)*f64::from(self.view.zoom)>0.25;

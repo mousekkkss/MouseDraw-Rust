@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Handle{Center,Turn,Draw,Start,End,Move,Rect,Corner(usize),Step(usize)}
 pub(super) struct Drag{
-    pub old:Spec,owner:(Source,u64),kind:Handle,start:Point,
+    pub old:Spec,owner:(Source,u64),kind:Handle,start:Point,last:Pos2,
 }
 fn doc(p:Pos2)->Point{[p.x as f64,p.y as f64]}
 fn pos(p:Point)->Pos2{pos2(p[0]as f32,p[1]as f32)}
@@ -52,15 +52,27 @@ impl Session{
     fn pointer(&mut self,d:&mut Desk,p:Pointer,pt:Pos2)->bool{
         let owner=(p.source,p.id);
         let up=matches!(p.phase,Phase::Up|Phase::Cancel);
-        if let Some(drag)=&self.drag&&drag.owner==owner{
+        if p.source==Source::Finger&&p.phase==Phase::Down
+            &&self.drag.as_ref().is_some_and(|drag|drag.owner.0==Source::Finger&&drag.owner!=owner)
+            &&let Some(first)=self.drag.take(){
+            self.spec=first.old;
+            self.fingers=vec![(first.owner.1,first.last),(p.id,pt)];
+            self.changed(d.now);d.context.request_repaint();return true;
+        }
+        if let Some(drag)=&mut self.drag&&drag.owner==owner{
             if p.phase==Phase::Cancel{
                 self.spec=drag.old.clone();self.drag=None;self.changed(d.now);
             }else if matches!(p.phase,Phase::Move|Phase::Up){
+                drag.last=pt;
                 let to=doc(d.view.document(pt)).map(|x|x.clamp(-131072.,131072.));
                 let offset=[to[0]-drag.start[0],to[1]-drag.start[1]];
+                let tiny=pos(drag.start).distance(pos(to))*d.view.zoom<1.5;
                 match drag.kind{
                     Handle::Center=>self.spec.center=to,
                     Handle::Turn=>self.spec.direction=(to[1]-self.spec.center[1]).atan2(to[0]-self.spec.center[0]),
+                    Handle::Draw if up&&tiny&&self.spec.path.len()<=1=>{
+                        self.spec.path=drag.old.path.clone();
+                    }
                     Handle::Draw=>{
                         if self.spec.path.last().is_none_or(|&a|pos(a).distance(pos(to))*d.view.zoom>=1.2||up&&a!=to){
                             if self.spec.path.len()==8192{
@@ -77,9 +89,11 @@ impl Session{
                             *q=shift(old,offset.map(|v|v*f));
                         }
                     }
+                    Handle::Rect if tiny=>self.spec.rectangle=drag.old.rectangle,
                     Handle::Rect=>self.spec.rectangle=Some(rectangle(drag.start,to,self.source.size)),
                     Handle::Corner(i)=>if let Some(r)=drag.old.rectangle{
-                        self.spec.rectangle=Some(rectangle(corners(r)[(i+2)%4],to,self.source.size));
+                        let point=shift(corners(r)[i],offset.map(f64::round));
+                        self.spec.rectangle=Some(rectangle(corners(r)[(i+2)%4],point,self.source.size));
                     }
                     Handle::Move=>if let Some([l,t,r,b])=drag.old.rectangle{
                         let x=(offset[0].round()as i32).clamp(-l,self.source.size[0]as i32-r);
@@ -135,10 +149,9 @@ impl Session{
         let kind=hit.unwrap_or(match self.spec.kind{
             Kind::Symmetry=>Handle::Center,Kind::Path=>Handle::Draw,_=>Handle::Rect,
         });
-        self.drag=Some(Drag{owner,kind,start,old:self.spec.clone()});
+        self.drag=Some(Drag{owner,kind,start,old:self.spec.clone(),last:pt});
         match kind{
             Handle::Draw=>{self.spec.path.clear();self.spec.path.push(start);}
-            Handle::Rect=>self.spec.rectangle=Some(rectangle(start,start,self.source.size)),
             Handle::Center=>self.spec.center=start,
             _=>{}
         }
@@ -150,12 +163,24 @@ impl Session{
 impl Desk{
     pub(crate) fn repeat_pointer(&mut self,p:Pointer,pt:Pos2)->bool{
         if let Some(s)=&mut self.repeat.opening{
-            if self.view.rect.contains(pt)&&s.events.len()<512&&
-                (p.phase==Phase::Down||!s.events.is_empty()){
+            if self.input.ui.is_some(){return false;}
+            if !matches!(p.phase,Phase::Hover|Phase::Leave)&&
+                (!s.events.is_empty()||p.phase==Phase::Down&&self.view.rect.contains(pt)){
+                // A high-rate stylus can finish a complete gesture before
+                // a large layer has been scanned. Preserve every phase
+                // transition, even a release beyond the viewport.
+                if s.events.len()>=2048{
+                    let mut keep=false;
+                    s.events.retain(|(e,_)|{
+                        if e.phase==Phase::Move{keep=!keep;keep}else{true}
+                    });
+                    if s.events.len()>=2048{s.events.clear();}
+                }
                 s.events.push((p,pt));
             }
             return true;
         }
+        if !self.repeat.captured()&&self.input.ui.is_some(){return false;}
         let Some(mut s)=self.repeat.session.take()else{return false;};
         let handled=s.pointer(self,p,pt);
         self.repeat.session=Some(s);

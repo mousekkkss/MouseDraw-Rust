@@ -65,32 +65,36 @@ impl Mode{
 pub struct Frame{
     pub mode:Mode,pub rect:Bounds,pub affine:Affine,pub corners:Quad,
     pub grid:Mesh,pub pins:Vec<Pin>,pub stiffness:f64,pub smooth:bool,
+    // Coordinates before applying the moving least-squares displacement.
+    // The similarity solver itself cannot represent a reflection.
+    pub basis:Matrix,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Handle{Translate,Scale(usize),Rotate,Pivot,Corner(usize),Node(usize),Pin(usize)}
+pub enum Handle{Translate,Scale(usize),Rotate,Pivot,Corner(usize),Edge(usize),Node(usize),Pin(usize)}
 #[derive(Clone,Copy,Default)]
 pub struct Modifiers{
     pub lock:bool,pub center:bool,pub constrain:bool,pub skew:bool,pub show_pivot:bool,
+    pub compact:bool,
 }
 impl Frame{
     pub fn new(mode:Mode,rect:Bounds)->Self{
         let steps=if mode==Mode::Planes{2}else{3};
         Self{mode,rect,affine:Default::default(),corners:rectangle(rect),
-            grid:Mesh::uniform(rect,steps,steps).expect("valid grid"),pins:vec![],stiffness:0.5,smooth:true}
+            grid:Mesh::uniform(rect,steps,steps).expect("valid grid"),pins:vec![],stiffness:0.5,smooth:true,basis:Matrix::IDENTITY}
     }
     pub fn modified(&self)->bool{
         match self.mode{
             Mode::Free=>self.quad().into_iter().zip(rectangle(self.rect)).any(|(a,b)|len(sub(a,b))>1e-7),
             Mode::Corner|Mode::Distort=>self.corners!=rectangle(self.rect),
             Mode::Grid|Mode::Planes=>self.grid.destination!=self.grid.source,
-            Mode::Puppet=>self.pins.iter().any(|v|v.target!=v.origin),
+            Mode::Puppet=>self.basis!=Matrix::IDENTITY||self.pins.iter().any(|v|v.target!=v.origin),
         }
     }
     pub fn quad(&self)->Quad{
         match self.mode{
             Mode::Free=>rectangle(self.rect).map(|p|self.affine.matrix(self.rect).map(p)),
             Mode::Corner|Mode::Distort=>self.corners,
-            Mode::Puppet=>rectangle(self.rect).map(|p|tx::deform(p,&self.pins,self.stiffness)),
+            Mode::Puppet=>rectangle(self.rect).map(|p|tx::deform(self.basis.map(p),&self.pins,self.stiffness)),
             Mode::Grid|Mode::Planes=>{
                 let g=&self.grid;let n=g.source.len()-1;[0,g.columns,n,n-g.columns].map(|i|g.destination[i])
             }
@@ -118,9 +122,9 @@ impl Frame{
             let steps=if mode==Mode::Planes{2}else{3};
             if let Ok(g)=Mesh::distort(self.rect,q,steps){self.grid=g;}
         }else if mode==Mode::Puppet{
-            self.pins=if q==rectangle(self.rect){vec![]}else{
-                rectangle(self.rect).into_iter().zip(q).map(|(origin,target)|Pin{origin,target}).collect()
-            };
+            self.basis=if q==rectangle(self.rect){Matrix::IDENTITY}
+                else{Matrix::projection(rectangle(self.rect),q).unwrap_or_default()};
+            self.pins.clear();
         }
     }
     /// Interpolate a coarse draggable control lattice with cubic Hermite
@@ -163,6 +167,11 @@ impl Frame{
                 Ok(g)
             }
             Mode::Distort=>Mesh::distort(self.rect,q,32),
+            Mode::Puppet if self.basis!=Matrix::IDENTITY=>{
+                let mut g=Mesh::uniform(self.rect,32,32)?;
+                for p in &mut g.destination{*p=tx::deform(self.basis.map(*p),&self.pins,self.stiffness);}
+                Ok(g)
+            }
             Mode::Puppet if self.pins.is_empty()=>Mesh::uniform(self.rect,1,1),
             Mode::Puppet=>Mesh::puppetry(self.rect,&self.pins,32,self.stiffness),
             Mode::Grid|Mode::Planes=>{
@@ -207,7 +216,9 @@ impl Frame{
             Mode::Free=>{
                 let b=self.rect;let m=self.affine.matrix(b);
                 if mods.show_pivot&&len(sub(p,m.map(local(self.affine.pivot,b))))<=radius{return Handle::Pivot;}
-                if let Some(i)=nearest(HANDLES.map(|uv|m.map(local(uv,b))),p,radius){return Handle::Scale(i);}
+                if mods.compact{
+                    if let Some(i)=nearest(self.quad(),p,radius){return Handle::Scale(2*i);}
+                }else if let Some(i)=nearest(HANDLES.map(|uv|m.map(local(uv,b))),p,radius){return Handle::Scale(i);}
                 if let Ok(inv)=m.inverse(){
                     let [x,y]=unit(inv.map(p),b);
                     if (0.0..=1.0).contains(&x)&&(0.0..=1.0).contains(&y){return Handle::Translate;}
@@ -216,12 +227,19 @@ impl Frame{
             }
             Mode::Puppet=>{
                 if let Some(i)=nearest(self.pins.iter().map(|v|v.target),p,radius){return Handle::Pin(i);}
-                if self.pins.len()>=256{return Handle::Translate;}
-                let q=self.field().ok().and_then(|f|f.source_at(p)).unwrap_or(p);
+                if self.pins.len()>=256||mods.compact&&mods.lock{return Handle::Translate;}
+                let q=self.field().ok().and_then(|f|f.source_at(p)).map_or(p,|at|self.basis.map(at));
                 self.pins.push(Pin{origin:q,target:p});
                 Handle::Pin(self.pins.len()-1)
             }
             Mode::Grid|Mode::Planes=>nearest(self.grid.destination.iter().copied(),p,radius).map_or(Handle::Translate,Handle::Node),
+            Mode::Distort if mods.compact=>{
+                let q=self.corners;
+                let points=HANDLES.map(|uv|tx::bilinear(q,uv));
+                nearest(points,p,radius).map_or(Handle::Translate,|i|{
+                    if i%2==0{Handle::Corner(i/2)}else{Handle::Edge(i/2)}
+                })
+            }
             _=>nearest(self.corners,p,radius).map_or(Handle::Translate,Handle::Corner),
         }
     }
@@ -229,7 +247,10 @@ impl Frame{
         match self.mode{
             Mode::Free=>self.affine.shift=add(self.affine.shift,offset),
             Mode::Puppet=>{
-                if self.pins.is_empty(){self.pins.push(Pin{origin:center(self.rect),target:center(self.rect)});}
+                if self.pins.is_empty(){
+                    self.basis=self.basis.then(Matrix::translation(offset));
+                    return;
+                }
                 for p in &mut self.pins{p.target=add(p.target,offset);}
             }
             Mode::Grid|Mode::Planes=>for p in &mut self.grid.destination{*p=add(*p,offset);},
@@ -298,6 +319,13 @@ impl Frame{
             Handle::Corner(i)=>{
                 next.corners[i]=add(self.corners[i],delta);
                 if mods.center{next.corners[(i+2)%4]=sub(self.corners[(i+2)%4],delta);}
+                if !tx::convex(next.corners){return self.clone();}
+            }
+            Handle::Edge(i)=>{
+                for k in [i,(i+1)%4]{
+                    next.corners[k]=add(self.corners[k],delta);
+                    if mods.center{next.corners[(k+2)%4]=sub(self.corners[(k+2)%4],delta);}
+                }
                 if !tx::convex(next.corners){return self.clone();}
             }
             Handle::Node(i)=>{

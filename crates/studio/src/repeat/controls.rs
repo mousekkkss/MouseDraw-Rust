@@ -29,15 +29,14 @@ fn button(ui:&mut Ui,r:Rect,key:u8,label:&str,icon:Option<Icon>,on:bool)->bool{
     }
     response.clicked()
 }
-fn number(ui:&mut Ui,r:Rect,name:&str,value:&mut i32,range:[i32;2],id:u8,field:&mut Option<u8>){
+fn number(ui:&mut Ui,r:Rect,name:&str,value:&mut i32,range:[i32;2]){
     let edit=Rect::from_center_size(r.center()-vec2(0.,10.),vec2((r.width()-10.).max(22.),34.));
-    let resp=ui.scope(|ui|{
+    ui.scope(|ui|{
         ui.style_mut().override_font_id=Some(FontId::proportional(20.));
         ui.visuals_mut().override_text_color=Some(BRIGHT);
         ui.visuals_mut().widgets.inactive.weak_bg_fill=C::from_rgb(39,40,44);
         ui.put(edit,egui::DragValue::new(value).speed(0.45).range(range[0]..=range[1]))
-    }).inner;
-    if resp.dragged()||resp.has_focus(){*field=Some(id);}
+    });
     ui.painter().text(pos2(r.center().x,r.bottom()-16.),Align2::CENTER_CENTER,name,FontId::proportional(13.),DIM);
     let t=(*value-range[0])as f32/(range[1]-range[0])as f32;
     let a=pos2(r.left()+7.,edit.bottom()+4.);
@@ -58,8 +57,8 @@ impl Session{
         let w=width.min((screen.width()-12.).max(160.));
         let pos=pos2(screen.center().x-w*0.5,screen.top()+28.);
         let mut action=Action::default();
-        let old=self.spec.clone();
-        self.field=None;
+        let controls=|s:&Spec|(s.planes,s.sector,s.reflect,s.copies,s.size,s.angle,s.mirror,s.skew);
+        let old=controls(&self.spec);
         egui::Area::new(egui::Id::new("repeat-toolbar")).order(egui::Order::Foreground)
             .fixed_pos(pos).movable(false).show(ctx,|ui|{
                 let (r,_)=ui.allocate_exact_size(vec2(w,height),Sense::hover());
@@ -77,16 +76,16 @@ impl Session{
                     Kind::Symmetry=>{
                         let mut n=i32::from(s.planes);
                         let mut sector=i32::from(s.sector);
-                        number(ui,cell(0),"平面",&mut n,[1,128],1,&mut self.field);
-                        number(ui,cell(1),"扇形",&mut sector,[1,100],2,&mut self.field);
+                        number(ui,cell(0),"平面",&mut n,[1,128]);
+                        number(ui,cell(1),"扇形",&mut sector,[1,100]);
                         s.planes=n as u16;s.sector=sector as u16;
                         if button(ui,cell(2),3,"反映",Some(Icon::FlipHorizontal2),s.reflect){s.reflect=!s.reflect;}
                     }
                     Kind::Path=>{
                         let mut n=i32::from(s.copies);let mut size=i32::from(s.size);let mut angle=i32::from(s.angle);
-                        number(ui,cell(0),"副本",&mut n,[1,256],1,&mut self.field);
-                        number(ui,cell(1),"尺寸",&mut size,[-100,300],2,&mut self.field);
-                        number(ui,cell(2),"角度",&mut angle,[-360,360],3,&mut self.field);
+                        number(ui,cell(0),"副本",&mut n,[1,256]);
+                        number(ui,cell(1),"尺寸",&mut size,[-100,300]);
+                        number(ui,cell(2),"角度",&mut angle,[-360,360]);
                         s.copies=n as u16;s.size=size as i16;s.angle=angle as i16;
                     }
                     Kind::Stitch|Kind::Tile=>{
@@ -108,7 +107,7 @@ impl Session{
                     ui.painter().galley(banner.min+vec2(8.,4.),text,BRIGHT);
                 }
             });
-        if old!=self.spec{self.changed(d.now);}
+        if old!=controls(&self.spec){self.changed(d.now);}
         action
     }
 }

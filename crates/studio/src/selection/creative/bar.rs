@@ -77,6 +77,12 @@ fn list(ctx:&Context,frame:Rect,top:Pos2,scale:f32,n:usize,mut draw:impl FnMut(&
             });
     });
 }
+// Reserve two 41-unit end caps, the wider sampling control group and
+// a five-unit gutter on each side, even below the usual tablet width.
+fn upper_scale(r:Rect,scale:f32)->f32{
+    (r.width()/(2.*(41.+(123.-35.)+5.))).min(scale)
+}
+
 pub(super) fn panel(view:Rect)->(Rect,f32){
     let scale=(view.width()/768.).min(view.height()/480.).clamp(0.85,1.6);
     let inset=if view.width()<350.{8.}else{scale*25.};
@@ -95,7 +101,7 @@ fn tablet_selection_reference_slot_geometry_and_narrow_scroll_reserve(){
     assert_eq!(r.center().x-18.+66.,432.);
     for width in [200.,238.,320.,440.,680.]{
         let (r,s)=panel(Rect::from_min_size(Pos2::ZERO,vec2(width,440.)));
-        let upper=(r.width()/253.).min(s);
+        let upper=upper_scale(r,s);
         let tools=r.center().x-35.*upper;
         assert!(tools-46.*upper>r.left()+41.*upper);
         assert!(tools+123.*upper<r.right()-41.*upper);
@@ -120,7 +126,7 @@ impl Desk{
         let mut wants_settings=false;
         let choices=sampling||tool==3;
         let y=bar.top()+24.*s;
-        let upper=(bar.width()/253.).min(s);
+        let upper=upper_scale(bar,s);
         let cx=bar.center().x-if sampling{35.*upper}else{18.*upper};
         let selector=pos2(cx,y);
         let square=Vec2::splat(38.*upper);

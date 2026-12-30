@@ -129,8 +129,8 @@ impl Desk{
         false
     }
     pub(crate) fn creative_blocked(&self,pos:Pos2)->bool{
-        self.creative_active()&&!self.focus&&!self.gallery.open&&(self.creative.pane.is_some()
-            ||self.creative.bounds.iter().any(|r|r.contains(pos)))
+        self.creative_active()&&!self.gallery.open&&(self.transform_dropdown_open()||
+            !self.focus&&(self.creative.pane.is_some()||self.creative.bounds.iter().any(|r|r.contains(pos))))
     }
     pub(crate) fn creative_color_button(&self)->Option<Rect>{
         self.creative.picker.filter(|_|self.creative_active()&&!self.focus)

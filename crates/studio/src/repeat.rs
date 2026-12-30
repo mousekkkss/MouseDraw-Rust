@@ -26,7 +26,7 @@ pub(crate) struct Repeat{
 struct Session{
     target:Target,source:repeat::Source,spec:Spec,
     drag:Option<Drag>,fingers:Vec<(u64,Pos2)>,pan:Option<(Source,u64,Pos2)>,
-    bar:Rect,field:Option<u8>,warning:String,
+    bar:Rect,warning:String,
     draft:Draft,serial:u64,coarse:Option<(u64,Ticket<egui::ColorImage>)>,
     precise:Option<Ticket<(Document,bool)>>,result:Option<(Document,bool)>,projection:Projection,
     due:f64,save:Option<Ticket<repeat::Patch>>,
@@ -36,7 +36,7 @@ impl Session{
         let spec=Spec::new(start.kind,&source);
         Self{
             target:start.target,source,spec,
-            drag:None,fingers:Vec::new(),pan:None,bar:Rect::NOTHING,field:None,warning:String::new(),
+            drag:None,fingers:Vec::new(),pan:None,bar:Rect::NOTHING,warning:String::new(),
             draft:Draft::new(image,&d.context),serial:1,coarse:None,
             precise:None,result:None,projection:Default::default(),due:d.now+0.1,save:None,
         }

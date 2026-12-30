@@ -14,6 +14,7 @@ mod input;
 mod touch;
 mod ui;
 mod overlay;
+mod creative;
 pub(crate) mod page;
 mod zones;
 #[cfg(test)]
@@ -48,7 +49,8 @@ struct Drag{
 }
 struct Session{
     target:Target,ids:Vec<u64>,options:Options,frame:Frame,drag:Option<Drag>,
-    move_tool:bool,selected:Option<usize>,past:Vec<Frame>,future:Vec<Frame>,
+    move_tool:bool,selected:Option<usize>,past:Vec<(Frame,bool)>,future:Vec<(Frame,bool)>,
+    strip:creative::Strip,
     preparing:Option<Ticket<draft::Images>>,draft:Option<draft::Textures>,
     precise:Option<Ticket<Document>>,result:Option<Document>,projection:Projection,
     due:Option<f64>,error:String,relative:bool,comparison:bool,drag_change:Option<Frame>,
@@ -66,7 +68,7 @@ impl Session{
             move_tool:begin.movement.is_some(),selected:None,past:vec![],future:vec![],
             preparing:None,draft:None,precise:None,result:None,projection:Default::default(),
             due:None,error:String::new(),relative:false,comparison:false,drag_change:None,
-            last_click:None,committing:false}
+            last_click:None,committing:false,strip:Default::default()}
     }
     fn changed(&mut self,now:f64){
         if self.result.take().is_some(){self.projection=Default::default();}
@@ -76,16 +78,25 @@ impl Session{
         self.error.clear();
     }
     fn remember(&mut self,before:Frame){
-        if before!=self.frame{
+        self.remember_with_copy(before,self.options.copy);
+    }
+    fn remember_with_copy(&mut self,before:Frame,copy:bool){
+        if before!=self.frame||copy!=self.options.copy{
             if self.past.len()>=100{self.past.remove(0);}
-            self.past.push(before);self.future.clear();
+            self.past.push((before,copy));self.future.clear();
         }
     }
     fn step(&mut self,redo:bool,now:f64){
         if let Some(d)=self.drag.take(){self.frame=d.original;self.changed(now);return;}
         let (from,to)=if redo{(&mut self.future,&mut self.past)}else{(&mut self.past,&mut self.future)};
-        if let Some(other)=from.pop(){
-            to.push(std::mem::replace(&mut self.frame,other));self.selected=None;
+        if let Some((other,copy))=from.pop(){
+            to.push((std::mem::replace(&mut self.frame,other),self.options.copy));self.selected=None;
+            if self.options.copy!=copy{
+                self.options.copy=copy;
+                self.draft=None;
+                self.preparing=None;
+                self.projection=Default::default();
+            }
             self.changed(now);
         }
     }
@@ -256,6 +267,10 @@ impl Desk{
         true
     }
     pub fn geometry_cancel(&mut self)->bool{
+        if self.geometry.session.as_mut().is_some_and(|s|s.strip.dismiss()){
+            self.context.request_repaint();
+            return true
+        }
         let hit=self.geometry.regions.cancel()||self.geometry.page.take().is_some()||self.geometry.options.take().is_some()||std::mem::take(&mut self.geometry.restore)
             ||self.geometry.begin.take().is_some()||self.geometry.session.take().is_some();
         if hit{self.context.request_repaint();}

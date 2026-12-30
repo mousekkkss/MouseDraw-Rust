@@ -37,7 +37,7 @@ impl Desk{
     pub(super) fn transform_modifiers(&self)->Modifiers{
         let mods=self.raw.modifiers;
         Modifiers{center:mods.alt,constrain:mods.shift,skew:mods.ctrl||mods.command,
-            lock:self.geometry.settings.linked,show_pivot:self.geometry.settings.pivot}
+            lock:self.geometry.settings.linked,show_pivot:self.geometry.settings.pivot,compact:false}
     }
     pub fn geometry_pointer(&mut self,p:Pointer,screen:Pos2)->bool{
         let owner=(p.source,p.id);
@@ -67,6 +67,7 @@ impl Desk{
             return true;
         }
         let settings=self.geometry.settings;
+        let compact=self.creative_active();
         let Some(s)=self.geometry.session.as_mut()else{
             if self.input.extra!=Some(264)||p.phase!=Phase::Down{return false;}
             if !self.selection_finish(){return true;}
@@ -92,6 +93,7 @@ impl Desk{
         if p.phase!=Phase::Down{return true;}
         if p.buttons&2!=0{
             if s.frame.mode==Mode::Puppet{
+                if compact&&s.strip.pin_lock(){return true;}
                 if let Some(i)=frame::nearest(s.frame.pins.iter().map(|v|v.target),at,radius){
                     let previous=s.frame.clone();
                     s.frame.pins.remove(i);s.selected=None;s.remember(previous);s.changed(self.now);
@@ -100,7 +102,7 @@ impl Desk{
             return true;
         }
         let before=s.frame.clone();
-        let hit=s.frame.hit(at,radius,modifiers);
+        let hit=s.frame.hit(at,radius,s.strip.modifiers(compact,s.frame.mode,s.options.scope,modifiers));
         if s.last_click.take().is_some_and(|(q,t)|q.distance(screen)<6.&&self.now-t<0.34)
             &&hit==Handle::Translate{
             self.transform_accept();return true;
@@ -113,11 +115,13 @@ impl Desk{
     }
     pub fn transform_key(&mut self,key:&str,repeat:bool,m:egui::Modifiers)->bool{
         if matches!(key,"Enter"|"NumpadEnter")&&!repeat&&self.geometry.active(){return self.transform_accept();}
+        let compact=self.creative_active();
         let Some(s)=&mut self.geometry.session else{return false;};
         if s.committing||s.drag.is_some(){return false;}
         let before=s.frame.clone();
         match key{
             "Backspace"|"Delete" if s.frame.mode==Mode::Puppet=>{
+                if compact&&s.strip.pin_lock(){return true;}
                 if let Some(i)=s.selected.take().filter(|&i|i<s.frame.pins.len()){s.frame.pins.remove(i);}
                 else{s.frame.pins.pop();}
             }

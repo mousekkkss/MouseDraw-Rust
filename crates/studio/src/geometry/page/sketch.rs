@@ -22,6 +22,41 @@ impl Sketch{
     }
 }
 impl Model{
+    /// Clamp the moving side before changing the crop. Clamping the size
+    /// and then recentring would drag the opposite side across the image
+    /// as soon as the pointer left the canvas.
+    pub(super) fn crop_handle(&mut self,index:usize,delta:Pt,shift:bool,alt:bool){
+        let uv=frame::HANDLES[index];
+        let pivot=if alt{[0.5,0.5]}else{uv.map(|v|1.-v)};
+        let fixed=frame::local(pivot,self.rect);
+        let old=dimensions(self.rect);
+        let mut size=old;
+        let mut bound=self.size;
+        for i in 0..2{
+            if uv[i]!=0.5{size[i]=(old[i]+delta[i]/(uv[i]-pivot[i])).max(1.);}
+            if pivot[i]>0.{bound[i]=bound[i].min(fixed[i]/pivot[i]);}
+            if pivot[i]<1.{bound[i]=bound[i].min((self.size[i]-fixed[i])/(1.-pivot[i]));}
+        }
+        let linked=(self.ratio!=0)^shift;
+        if linked{
+            let ratio=if self.ratio==0{old[0]/old[1]}else{self.ratio_value()};
+            if uv[1]==0.5||uv[0]!=0.5&&(size[0]-old[0]).abs()>(size[1]-old[1]).abs()*ratio{
+                size[1]=size[0]/ratio;
+            }else{size[0]=size[1]*ratio;}
+            let k=(bound[0]/size[0]).min(bound[1]/size[1]).min(1.);
+            size=size.map(|x|x*k);
+        }
+        let [w,h]=[0,1].map(|i|{
+            if pivot[i]==0.5{
+                let min=if old[i]%2.==0.{2.}else{1.};
+                (old[i]+2.*((size[i]-old[i])*0.5).round()).clamp(min,bound[i].max(min))
+            }else{size[i].round().clamp(1.,bound[i].max(1.))}
+        });
+        let x=(fixed[0]-w*pivot[0]).round();
+        let y=(fixed[1]-h*pivot[1]).round();
+        self.rect=[x,y,x+w,y+h];
+        self.normalize();
+    }
     /// The inverse crop angle is stored in document space. Reset the
     /// original extent before fitting each new angle. Returning to zero
     /// restores the entire document even after several separate drags.
@@ -128,7 +163,7 @@ fn dimension(ui:&mut Ui,r:Rect,index:usize,m:&mut Model,locked:bool){
         visuals.widgets.inactive.bg_fill=C::TRANSPARENT;
         visuals.widgets.inactive.bg_stroke=Stroke::NONE;
         if locked{ui.disable();}
-        ui.put(r,egui::DragValue::new(&mut value).speed((max as f64/760.).clamp(0.4,15.)).range(1..=max))
+        ui.put(r,egui::DragValue::new(&mut value).speed((m.size[index]/760.).clamp(0.4,12.)).range(1..=max))
             .on_hover_text(if locked{"画框尺寸已锁定"}else if index==0{"宽度（像素）"}else{"高度（像素）"}).changed()
     }).inner;
     if changed&&!locked{m.set_size_locked_axis(index,value);}
@@ -280,6 +315,23 @@ mod tests{
         page.m.toggle_ratio();
         page.m.set_size_locked_axis(1,48);
         assert_eq!(page.m.result(),[132,48]);
+    }
+    #[test]
+    fn dragging_outside_the_image_does_not_move_the_fixed_edge(){
+        let mut m=creative(268).m;
+        m.rect=[23.,21.,155.,117.];
+        m.crop_handle(4,[410.,900.],false,false);
+        assert_eq!(m.rect,[23.,21.,264.,142.]);
+        m.rect=[23.,21.,155.,117.];
+        m.toggle_ratio();
+        m.crop_handle(0,[-910.,-240.],false,false);
+        assert_eq!(m.rect[2..],[155.,117.]);
+        assert_eq!(m.rect[0],0.);
+        assert!(m.rect[1]>=0.);
+        m.rect=[32.,28.,164.,124.];
+        m.crop_handle(7,[-200.,0.],false,true);
+        assert_eq!(center(m.rect),[98.,76.]);
+        assert_eq!(m.rect[3],142.);
     }
     #[test]
     fn locked_resize_keeps_the_frame_and_still_allows_navigation(){

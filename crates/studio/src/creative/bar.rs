@@ -61,9 +61,10 @@ impl Desk{
         self.creative.switch(self.projects.current.key,self.editor.doc().dimensions());
         self.creative.bounds.clear();
         let selecting=self.creative_selecting();
-        if selecting&&!self.creative_selection_brush(){
+        if self.geometry.active()||selecting&&!self.creative_selection_brush(){
             self.creative.pane=None;
             self.creative.picker=None;
+            self.creative.handles.clear();
             return
         }
         let screen=ctx.screen_rect();

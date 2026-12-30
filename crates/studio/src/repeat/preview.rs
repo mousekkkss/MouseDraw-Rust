@@ -1,6 +1,6 @@
 use super::*;
 use egui::{ColorImage,Mesh,epaint::Vertex};
-use mousedraw_canvas::{rgba8,Color,Blend,mul};
+use mousedraw_canvas::{rgba8,Color,Blend,mul,EDGE,tiles};
 use mousedraw_composite_gpu::Lut;
 
 pub(super) fn fast(doc:&Document)->bool{
@@ -18,11 +18,50 @@ pub(super) fn motif(
     let [x,y,r,b]=src.bounds.map(|v|v as u32);
     let layer=doc.active_layer();
     let (w,h)=(r-x,b-y);
-    let step=w.max(h).div_ceil(edge.max(1)).max(1);
+    let edge=edge.max(1).min(((budget/40)as f64).sqrt()as u32);
+    if edge==0{return Err("重复预览超出内存额度".into());}
+    let step=w.max(h).div_ceil(edge).max(1);
     let [cols,rows]=[w,h].map(|d|d.div_ceil(step)as usize);
     if cols*rows*8>budget{return Err("重复预览超出内存额度".into());}
     let amount=mul(layer.opacity,layer.fill_opacity);
     let mut image=ColorImage::new([cols,rows],C::TRANSPARENT);
+    if step>1{
+        // Accumulate occupied source pages. Nearest-centre sampling can
+        // miss every pixel of a one-pixel line on a large empty canvas.
+        let mut sums=vec![[0u64;4];cols*rows];
+        let index=|k:u32,n:usize,span:u32|(u64::from(k)*n as u64/u64::from(span))as usize;
+        for ([cx,cy],tile) in layer.pixels.iter(){
+            ctx.checkpoint()?;
+            let first=(cx*EDGE).max(x);
+            let end=((cx+1)*EDGE).min(r);
+            if first>=end{continue;}
+            for sy in (cy*EDGE).max(y)..((cy+1)*EDGE).min(b){
+                let row=index(sy-y,rows,h)*cols;
+                let start=tiles::offset(first,sy);
+                for (k,v) in tile.pixels()[start..start+(end-first)as usize].iter().enumerate(){
+                    if v[3]==0{continue;}
+                    let cell=&mut sums[row+index(first+k as u32-x,cols,w)];
+                    let alpha=u64::from(v[3]);
+                    for c in 0..3{cell[c]+=u64::from(v[c])*alpha;}
+                    cell[3]+=alpha;
+                }
+            }
+        }
+        let span=|i:usize,n:usize,w:u32|{
+            let start=|t:usize|(t as u64*u64::from(w)).div_ceil(n as u64);
+            start(i+1)-start(i)
+        };
+        for (i,(p,sum)) in image.pixels.iter_mut().zip(sums).enumerate(){
+            if i%8192==0{ctx.checkpoint()?;}
+            let mass=sum[3];
+            if mass==0{continue;}
+            let count=span(i%cols,cols,w)*span(i/cols,rows,h);
+            let mut v=sum.map(|s|((s+mass/2)/mass)as u16);
+            v[3]=mul(((mass+count/2)/count)as u16,amount);
+            *p=colour(v,lut);
+        }
+        return Ok(image);
+    }
     for j in 0..rows{
         if j%16==0{ctx.checkpoint()?;}
         let py=y+(((2*j+1)as u64*u64::from(h))/(rows*2)as u64)as u32;
@@ -137,7 +176,7 @@ impl Session{
         }
         if !self.spec.ready(){self.draft.overlay=None;return;}
         if self.result.is_some()||self.precise.is_some(){return;}
-        if self.drag.is_none()&&self.field.is_none()&&d.now>=self.due{
+        if self.drag.is_none()&&d.now>=self.due{
             if self.due.is_infinite(){return;}
             self.due=f64::INFINITY;
             let budget=d.resources.limits.bytes()/if d.low_memory(){6}else{3};
