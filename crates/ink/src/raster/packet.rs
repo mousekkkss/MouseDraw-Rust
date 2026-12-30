@@ -31,16 +31,19 @@ impl Brush {
     /// verified again on the normalized stroke with its real replay state.
     pub fn supports_round_packets(&self, ink: Color) -> bool {
         let b = self;
-        let displaced = b.count != 1 || b.scatter != 0.;
+        // Multi-dab clusters share the original walker's random streams.
+        // Only bidirectional scatter is independent of the first tangent.
+        // Wide, sparse contacts are better left to individual raster calls.
+        let stationary = b.scatter == 0. || (b.scatter_both && b.scatter <= 0.75);
         #[cfg(test)]
-        let displaced = displaced && !(crate::tests::measurement::trial_scatter()
-            && (b.scatter == 0. || (b.scatter_both && b.scatter <= 0.75)));
+        let stationary = stationary && (!crate::tests::measurement::serial_scatter()
+            || (b.count == 1 && b.scatter == 0.));
         if !(128.0..=960.).contains(&b.size) || b.spacing > 0.35
             || b.shape != TipShape::Round || b.ratio != 1. || b.angle != 0.
             || b.symmetry != Symmetry::None || b.paint_mode != Default::default()
             || b.tip.is_some() || b.dual.is_some() || b.sequence.is_some() || b.paper.is_some()
             || b.grain != 0. || b.head_depth != 0. || b.uses_liquid() || b.sample_lower
-            || displaced || b.airbrush_hz != 0.
+            || !stationary || b.airbrush_hz != 0.
             || b.tilt || b.projection || b.follow_direction || b.follow_initial || b.follow_azimuth
             || b.rotation != 0. || b.fixed_angle.is_some() || b.start_angle_jitter != 0.
             || b.angle_jitter != 0. || b.background_mix != 0. || b.temperature != 0.

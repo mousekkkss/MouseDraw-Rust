@@ -31,7 +31,7 @@ fn exercise(surface: &mut impl Surface, b: &Brush, seed: u64, batch: bool,
     outgoing: &mut Vec<Dab>, points: &[InkPoint], mut check: impl FnMut(&[Dab], Vec<Color>),
 ) -> Option<InkPoint> {
     let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, seed);
-    assert_eq!(pen.can_batch(), batch);
+    if batch { assert!(pen.can_batch()); }
     let mut start = 0;
     for stop in [1, 6, 20, 23, 24, 32] {
         if start == 20 { pen.start_segment(); }
@@ -95,7 +95,7 @@ fn scatter_packet_preserves_streams_masked_overlap_gaps_and_partial_packets() {
             b.spacing = 0.14;
             if classic { b.flow = 0.0039; }
             for seed in [17, 20270107] {
-                check_packets(&mut blank(11), &mut blank(29), &b, seed, Kernel::TrialScatter);
+                check_packets(&mut blank(11), &mut blank(29), &b, seed, Kernel::Current);
             }
         }
     }
@@ -103,8 +103,8 @@ fn scatter_packet_preserves_streams_masked_overlap_gaps_and_partial_packets() {
 
 #[test]
 fn scatter_packet_rejects_tangent_and_pigment_dependencies() {
-    with_kernel(Kernel::TrialScatter, || {
-        for case in 0..6 {
+    with_kernel(Kernel::Current, || {
+        for case in 0..10 {
             let mut b = scattered(true, 512., true, 4, 0.4);
             match case {
                 0 => b.scatter_both = false,
@@ -112,6 +112,10 @@ fn scatter_packet_rejects_tangent_and_pigment_dependencies() {
                 2 => b.airbrush_hz = 17.,
                 3 => b.wetness = 0.001,
                 4 => b.follow_direction = true,
+                5 => b.dual = Some(DualTip::default()),
+                6 => b.color_pickup = 0.27,
+                7 => b.sample_lower = true,
+                8 => b.follow_initial = true,
                 _ => b.hue_jitter = 0.03,
             }
             assert!(!Stroke::new(b, Tool::Brush, INK, 2).can_batch());
@@ -146,7 +150,7 @@ fn paired_scatter_packet() {
             let b = scattered(high, size, paper, count, scatter);
             for packet in [7, 49] {
                 let name = format!("scatter_packet size={size} paper={paper} count={count} scatter={scatter} high={high} packet={packet}");
-                pair(&name, [Kernel::Current, Kernel::TrialScatter], &base, |g| {
+                pair(&name, [Kernel::SerialScatter, Kernel::Current], &base, |g| {
                     paint_batches(g, &b, &pts, packet)
                 });
             }

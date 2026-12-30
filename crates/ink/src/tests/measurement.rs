@@ -18,7 +18,7 @@ enum Kernel {
     UncachedDirectImage,
     SplitImageSpans,
     ScalarPacketCore,
-    TrialScatter,
+    SerialScatter,
     TrialWet,
 }
 
@@ -54,8 +54,8 @@ pub(crate) fn scalar_packet_core() -> bool {
     PREVIOUS.get() == Kernel::ScalarPacketCore
 }
 
-pub(crate) fn trial_scatter() -> bool {
-    PREVIOUS.get() == Kernel::TrialScatter
+pub(crate) fn serial_scatter() -> bool {
+    PREVIOUS.get() == Kernel::SerialScatter
 }
 
 pub(crate) fn trial_wet() -> bool {

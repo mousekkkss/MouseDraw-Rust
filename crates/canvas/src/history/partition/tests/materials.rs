@@ -142,3 +142,63 @@ fn special_transfers_replay_and_derived_planes_keep_the_single_worker() {
         assert!(Editor::bitmap_workers(&doc, &spec).is_none(), "case {case}");
     }
 }
+
+#[test]
+fn scatter_packet_owns_exact_tiles_at_each_prefix_and_leaves_restores_serial() {
+    let pts: Vec<_> = (0..23).map(|i| {
+        let t = i as f32 * 0.31;
+        InkPoint::new(201.7 + 177.2*t.cos(), 119.23 + 82.5*(t*2.).sin(),
+            0.13 + 0.84*t.sin().abs(), 4167*i)
+    }).collect();
+    let up = InkPoint::new(101.5, 207.01, 0., 106123);
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut doc = Document::new(399, 257, depth).unwrap();
+        for y in 3..211 {
+            doc.active_mut().pixels.row_mut(128, y, 399)
+                .fill([417, y as u16 * 95, 29913, 53019]);
+        }
+        let spec = StrokeSpec {
+            brush: Brush {
+                size: 231.5, hardness: 0.51, opacity: 0.79, count: 3,
+                scatter: 0.25, scatter_both: true, pressure_opacity: true,
+                spacing: 0.19, flow: 0.38, size_jitter: 0.21, flow_jitter: 0.22,
+                ..Brush::studio_default(Tool::Brush)
+            },
+            tool: Tool::Brush, color: [2895, 60463, 42111, 62984], seed: 587,
+        };
+        let mut serial = Editor::new(doc.clone());
+        let history = HistoryInk::plain(doc.current_plane().clone(), doc.dimensions());
+        assert!(serial.begin_history(spec.clone(), history));
+        assert!(!serial.try_push_batch_into(&pts, &mut Vec::new()));
+        assert_eq!(serial.try_end_batch_at(&pts, up, &mut Vec::new()), None);
+        serial.cancel();
+        assert!(serial.begin(spec.clone()));
+        let (a, b) = Editor::bitmap_workers(&doc, &spec).unwrap();
+        let mut split = [a, b];
+        let mut offset = 0;
+        for stop in [5, 13, 17] {
+            if offset == 13 {
+                serial.start_segment();
+                for e in &mut split { e.start_segment(); }
+            }
+            let group = &pts[offset..stop];
+            let mut gold = Vec::new();
+            for &p in group { serial.push_into(p, &mut gold); }
+            for e in &mut split {
+                let mut actual = Vec::new();
+                assert!(e.try_push_batch_into(group, &mut actual));
+                assert_eq!(actual, gold);
+            }
+            compare(&doc, &split, &serial);
+            offset = stop;
+        }
+        for &point in &pts[offset..] { serial.push(point); }
+        assert!(serial.end_at(up));
+        for e in &mut split {
+            assert!(e.try_end_batch_at(&pts[offset..], up, &mut Vec::new()).is_some());
+        }
+        compare(&doc, &split, &serial);
+        assert!(serial.undo() && !serial.can_undo() && serial.redo());
+        compare(&doc, &split, &serial);
+    }
+}
