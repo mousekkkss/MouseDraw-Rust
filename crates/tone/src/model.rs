@@ -98,6 +98,8 @@ pub struct Adjustment{
     pub command:u16,
     pub values:Vec<f64>,
     pub curves:[Vec<Knot>;4],
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub alpha_curve:Vec<Knot>,
     pub fg:Rgb,pub bg:Rgb,
     pub bands:[Band;6],pub colorize:bool,pub toning:[f64;3],
     pub gray:[f64;4],pub monochrome:bool,pub preserve:bool,pub tint:bool,pub relative:bool,
@@ -117,7 +119,7 @@ impl Adjustment{
         }
         let fg=if command==87{[236,138,36]}else{front}.map(|v|v as u16*257);
         let bg=back.map(|v|v as u16*257);
-        Ok(Self{command,values,fg,bg,curves:std::array::from_fn(|_|vec![Knot{input:0,output:0},Knot{input:65535,output:65535}]),
+        Ok(Self{command,values,fg,bg,alpha_curve:vec![],curves:std::array::from_fn(|_|vec![Knot{input:0,output:0},Knot{input:65535,output:65535}]),
             bands:std::array::from_fn(Band::new),colorize:false,toning:[30.,25.,0.],
             gray:[40.,40.,20.,0.],monochrome:false,preserve:false,tint:false,relative:false,
             stops:vec![Stop::new(0,fg),Stop::new(65535,bg)],reverse:false,dither:false,
@@ -129,7 +131,9 @@ impl Adjustment{
         let finite=|v:&f64|v.is_finite()&&v.abs()<=MAX;
         if self.values.len()!=d.controls.len()*d.groups.len().max(1)
             ||self.values.iter().zip(d.controls.iter().cycle()).any(|(v,c)|!finite(v)||*v<c.low-1e-8||*v>c.high+1e-8)
-            ||self.curves.iter().any(|c|!(2..=256).contains(&c.len())||c.windows(2).any(|p|p[0].input>=p[1].input))
+            ||self.command!=79&&!self.alpha_curve.is_empty()
+            ||self.curves.iter().chain(std::iter::once(&self.alpha_curve).filter(|v|!v.is_empty()))
+                .any(|c|!(2..=256).contains(&c.len())||c.windows(2).any(|p|p[0].input>=p[1].input))
             ||self.samples.len()>32||!(2..=256).contains(&self.stops.len())
             ||self.stops.windows(2).any(|p|p[0].at>p[1].at)
             ||self.bands.iter().any(|b|!b.angles.iter().chain(&b.shift).all(finite))

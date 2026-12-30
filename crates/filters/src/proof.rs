@@ -159,7 +159,7 @@ fn same_mask(a:&Option<Mask>,b:&Option<Mask>)->bool{
     }
 }
 fn same_effect(a:&Step,b:&Step)->bool{
-    a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.mask_enabled==b.mask_enabled&&same_mask(&a.mask,&b.mask)&&same_mask(&a.depth,&b.depth)
+    a.focus==b.focus&&a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.mask_enabled==b.mask_enabled&&same_mask(&a.mask,&b.mask)&&same_mask(&a.depth,&b.depth)
 }
 fn same_step(a:&Step,b:&Step)->bool{same_effect(a,b)&&a.op==b.op}
 #[derive(Clone)]
@@ -221,7 +221,7 @@ impl Preview{
                 self.prefix=j.steps[..prefix].to_vec();self.cached=image.clone();
             }
             let mut step=s.clone();
-            step.op.validate()?;
+            step.validate()?;
             step.mask=s.mask.as_ref().filter(|_|s.mask_enabled).map(|m|shrink_mask(m,self.extent,self.target,ctx)).transpose()?;
             step.depth=s.depth.as_ref().map(|m|shrink_mask(m,self.extent,self.target,ctx)).transpose()?;
             let active=if let Some(Mask::Coverage(s))=&step.mask{Some(s)}else{None};
@@ -263,7 +263,7 @@ pub fn preview_base(d:&Document,id:u64,mut pixels:Tiles,size:Coord,budget:usize,
         ctx.checkpoint()?;
         if !s.active(){continue;}
         let mut step=s.clone();
-        step.op.validate()?;
+        step.validate()?;
         step.mask=step.mask.as_ref().filter(|_|s.mask_enabled).map(|v|shrink_mask(v,d.dimensions(),size,ctx)).transpose()?;
         step.depth=step.depth.as_ref().map(|v|shrink_mask(v,d.dimensions(),size,ctx)).transpose()?;
         let mask=if let Some(Mask::Coverage(s))=&step.mask{Some(s)}else{None};

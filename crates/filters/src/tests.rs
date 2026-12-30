@@ -519,3 +519,39 @@ fn refreshing_locked_object_copies_is_atomic_and_keeps_the_active_layer(){
     assert!(d.planes[&effect::source_key(id)].same(&next));
     assert_eq!(d.active,other);
 }
+
+#[test]
+fn focus_falloff_intersects_coverage_and_survives_editable_replay(){
+    for code in [11,18]{
+        let mut d=Document::new(67,41,Depth::Sixteen).unwrap();
+        for y in 0..41{
+            let span=d.active_mut().pixels.row_mut(0,y,67);
+            for (x,p)in span.iter_mut().enumerate(){
+                *p=if (x+y as usize)%2==0{[131,32001,1919,65535]}else{[42136,78,45021,65535]};
+            }
+        }
+        let original=d.active_layer().pixels.clone();
+        d.selection=Some(Selection::new([67,41],30100));
+        let mut job=Job::single(&d,filter(code),Output::Stack,false).unwrap();
+        let mut plain=d.clone();execute(&mut plain,&job);
+        let focus=Focus{inner:0.20,outer:0.4,..Default::default()};
+        job.steps[0].focus=Some(focus);
+        execute(&mut d,&job);
+        let origin=original.pixel(33,20);
+        let result=d.active_layer().pixels.clone();
+        assert_eq!(result.pixel(33,20),origin);
+        assert_eq!(result.pixel(65,20),plain.active_layer().pixels.pixel(65,20));
+        assert_ne!(result.pixel(65,20),original.pixel(65,20));
+        assert_ne!(result.pixel(45,20),original.pixel(45,20));
+        assert_ne!(result.pixel(45,20),plain.active_layer().pixels.pixel(45,20));
+        let stack=Stack::read(&d,d.active).unwrap().unwrap();
+        assert_eq!(stack.steps[0].focus,Some(focus));
+        let replay=Job::stack(&d,&stack);
+        execute(&mut d,&replay);
+        for y in 0..41{for x in 0..67{
+            assert_eq!(result.pixel(x,y),d.active_layer().pixels.pixel(x,y));
+        }}
+        job.steps[0].focus=Some(Focus{inner:7.,outer:1.,..focus});
+        assert!(job.validate(&d).is_err());
+    }
+}

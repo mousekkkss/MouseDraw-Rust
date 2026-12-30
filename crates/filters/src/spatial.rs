@@ -175,11 +175,13 @@ pub(crate) fn run(image:&Tiles,size:Coord,r:&Recipe,depth:Depth,step:&Step,scale
 }
 fn combine(src:Input<'_>,result:Tiles,step:&Step,depth:Depth,ctx:&Context)->Result<Tiles,String>{
     let mask=step.mask.as_ref().filter(|_|step.mask_enabled);
-    if step.opacity==65535&&mask.is_none()&&step.blend==Blend::Normal&&depth==Depth::Sixteen{return Ok(result)}
+    let focus=step.focus.map(|f|f.field(src.size));
+    if step.opacity==65535&&mask.is_none()&&focus.is_none()&&step.blend==Blend::Normal&&depth==Depth::Sixteen{return Ok(result)}
     let mut pages=src.pages(Domain::Image);
     pages.extend(result.iter().map(|(k,_)|k));
     src.map_set(pages,ctx,|x,y,p|{
         let alpha=mask.map_or(step.opacity,|m|mul(step.opacity,m.value(x,y)));
+        let alpha=focus.map_or(alpha,|f|f.apply(x,y,alpha));
         if alpha==0{return p}
         let c=mix(p,result.pixel(x,y),alpha,step.blend,x,y,src.size[0]);
         if depth==Depth::Eight{rgba16(rgba8(c))}else{c}

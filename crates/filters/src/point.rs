@@ -4,6 +4,7 @@ use mousedraw_canvas::{Color,Tiles,Selection,EDGE,SIDE};
 use mousedraw_workset::Context;
 
 pub(crate) enum Point {
+    Grade(crate::grade::Shader),
     Adjustment(mousedraw_tone::Program),
     Levels(Levels),
     Desaturate,
@@ -39,6 +40,7 @@ impl Point{
     pub fn prepare(op:&Op,image:&Tiles,size:[u32;2],mask:Option<&Selection>,ctx:&Context)->Result<Self,String>{
         match op{
             Op::Liquify(_)|Op::Develop(_)|Op::Gallery(_)|Op::Matting(_)=>Err("此效果需要邻域计算".into()),
+            Op::Grade(g)=>Ok(Self::Grade(crate::grade::Shader::new(g))),
             Op::Tone(a)=>Ok(Self::Adjustment(mousedraw_tone::Program::compile(a.clone())?)),
             Op::Filter(r)=>Self::filter(r,image,size,ctx),
             Op::Automatic(Automatic::Desaturate)=>Ok(Self::Desaturate),
@@ -97,6 +99,7 @@ impl Point{
     pub fn apply(&self,mut p:Color,x:u32,y:u32)->Color{
         if p[3]==0{return p}
         match self{
+            Self::Grade(shader)=>shader.apply(p),
             Self::Adjustment(program)=>program.apply(p,x,y),
             Self::Desaturate=>mousedraw_tone::desaturate(p),
             Self::Levels(l)=>l.apply(p),

@@ -35,7 +35,7 @@ fn from_tone(a:&mousedraw_tone::Adjustment)->Option<Recipe>{
         83=>(11,vec![]),
         84=>(1,a.values.clone()),
         78 if a.values[5..].chunks_exact(5).all(|c|c==[0.,1.,255.,0.,255.])=>(3,a.values[..5].to_vec()),
-        79 if a.curves[1..].iter().all(|c|c.len()==2&&c[0].input==0&&c[1].input==65535
+        79 if a.alpha_curve.is_empty()&&a.curves[1..].iter().all(|c|c.len()==2&&c[0].input==0&&c[1].input==65535
             &&c[0].output==0&&c[1].output==65535)=>{
             let v=&a.curves[0];
             if v.len()!=5||v[0].output!=0||v[4].output!=65535
@@ -93,7 +93,7 @@ fn arguments(r:&Recipe,[w,h]:Coord)->Option<Fields>{
     })
 }
 fn encode_step(step:&Step,size:Coord)->Option<Field>{
-    if step.mask.is_some()||step.depth.is_some(){return None;}
+    if step.focus.is_some()||step.mask.is_some()||step.depth.is_some(){return None;}
     let from;
     let r=match &step.op{Op::Filter(r)=>r,Op::Tone(a)=>{from=from_tone(a)?;&from},_=>return None};
     r.validate().ok()?;

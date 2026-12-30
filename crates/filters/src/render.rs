@@ -91,6 +91,7 @@ pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selec
     let shader=Point::prepare(&step.op,image,size,selection,ctx)?;
     let mut out=image.clone();
     let mask=step.mask.as_ref().filter(|_|step.mask_enabled);
+    let focus=step.focus.map(|f|f.field(size));
     for (key,page) in image.iter(){
         ctx.checkpoint()?;
         let [w,h]=valid(size,key);
@@ -104,6 +105,7 @@ pub(crate) fn run(image:&Tiles,size:Coord,depth:Depth,step:&Step,scale:f64,selec
                 if p[3]==0{continue}
                 let x=key[0]*EDGE+i as u32;
                 let strength=mask.map_or(step.opacity,|m|mul(step.opacity,m.value(x,y)));
+                let strength=focus.map_or(strength,|f|f.apply(x,y,strength));
                 if strength==0{continue}
                 let mut c=mix(p,shader.apply(p,x,y),strength,step.blend,x,y,size[0]);
                 if depth==Depth::Eight{c=rgba16(rgba8(c))}

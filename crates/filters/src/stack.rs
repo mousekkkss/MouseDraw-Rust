@@ -1,4 +1,4 @@
-use crate::{Recipe,from_key};
+use crate::{Focus,Recipe,from_key};
 use mousedraw_canvas::{Blend,Document,Layer,LayerId,Selection,Tile,Tiles,effect,tiles};
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
@@ -68,29 +68,40 @@ impl Mask {
     }
 }
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
-pub enum Op{ Liquify(Arc<crate::liquify::Liquify>), Develop(Arc<crate::Develop>), Matting(crate::Matting), Gallery(Arc<crate::Gallery>), Filter(Recipe), Automatic(mousedraw_tone::Automatic), Tone(Arc<mousedraw_tone::Adjustment>) }
+pub enum Op{ Grade(crate::Grade), Liquify(Arc<crate::liquify::Liquify>), Develop(Arc<crate::Develop>), Matting(crate::Matting), Gallery(Arc<crate::Gallery>), Filter(Recipe), Automatic(mousedraw_tone::Automatic), Tone(Arc<mousedraw_tone::Adjustment>) }
 impl Op{
     pub fn name(&self)->&'static str{
-        match self{Self::Liquify(_)=>"液化",Self::Develop(_)=>"Camera Raw 显影",Self::Matting(m)=>m.mode.name(),Self::Gallery(g)=>g.name(),Self::Tone(a)=>a.name(), Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
+        match self{Self::Grade(_)=>"调色",Self::Liquify(_)=>"液化",Self::Develop(_)=>"Camera Raw 显影",Self::Matting(m)=>m.mode.name(),Self::Gallery(g)=>g.name(),Self::Tone(a)=>a.name(), Self::Automatic(mode)=>match mode {mousedraw_tone::Automatic::Tone=>"自动色调",mousedraw_tone::Automatic::Contrast=>"自动对比度",mousedraw_tone::Automatic::Color=>"自动颜色",mousedraw_tone::Automatic::Desaturate=>"去色"},Self::Filter(r)=>crate::definition(r.code).map_or("未知滤镜",|d|d.name) }
     }
     pub fn validate(&self)->Result<(),String>{
-        match self{Self::Liquify(m)=>m.validate(),Self::Develop(d)=>d.validate(),Self::Matting(m)=>m.validate(),Self::Gallery(g)=>g.validate(),Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(()),Self::Tone(a)=>a.validate()}
+        match self{Self::Grade(g)=>g.validate(),Self::Liquify(m)=>m.validate(),Self::Develop(d)=>d.validate(),Self::Matting(m)=>m.validate(),Self::Gallery(g)=>g.validate(),Self::Filter(r)=>r.validate(),Self::Automatic(_)=>Ok(()),Self::Tone(a)=>a.validate()}
     }
 }
 #[derive(Clone)]
 pub struct Step{
     pub op:Op,pub enabled:bool,pub opacity:u16,pub blend:Blend,
+    pub focus:Option<Focus>,
     pub mask:Option<Mask>,pub mask_enabled:bool,pub depth:Option<Mask>,
 }
 impl Step{
     pub fn new(op:Op,selection:Option<&Selection>)->Self{
-        Self{op,enabled:true,opacity:65535,blend:Blend::Normal,mask:selection.cloned().map(Mask::Coverage),
+        Self{op,focus:None,enabled:true,opacity:65535,blend:Blend::Normal,mask:selection.cloned().map(Mask::Coverage),
             mask_enabled:true,depth:None}
+    }
+    pub fn validate(&self)->Result<(),String>{
+        self.op.validate()?;
+        if let Some(f)=self.focus{
+            f.validate()?;
+            if matches!(self.op,Op::Liquify(_)){return Err("液化请使用冻结蒙版".into());}
+        }
+        Ok(())
     }
     pub fn active(&self)->bool{self.enabled&&self.opacity>0}
 }
 #[derive(Serialize,Deserialize)]
 struct Record {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    focus:Option<Focus>,
     op:Op,enabled:bool,opacity:u16,blend:Blend,mask:Option<u16>,mask_enabled:bool,depth:Option<u16>
 }
 
@@ -107,10 +118,11 @@ impl Stack{
             let base=load(&effect::source_key(id))?;
             let mut steps=Vec::with_capacity(records.len());
             for (i,r) in records.into_iter().enumerate(){
-                r.op.validate()?;
                 let mask=if let Some(v)=r.mask{Some(Mask::Plane(load(&effect::mask_key(id,i))?,v))}else{None};
                 let depth=if let Some(v)=r.depth{Some(Mask::Plane(load(&effect::depth_key(id,i))?,v))}else{None};
-                steps.push(Step{op:r.op,enabled:r.enabled,opacity:r.opacity,blend:r.blend,mask,depth,mask_enabled:r.mask_enabled});
+                let step=Step{op:r.op,focus:r.focus,enabled:r.enabled,opacity:r.opacity,blend:r.blend,mask,depth,mask_enabled:r.mask_enabled};
+                step.validate()?;
+                steps.push(step);
             }
             return Ok(Some(Self{base,steps,editing:effect::editing(l)}))
         }
@@ -122,8 +134,8 @@ impl Stack{
         if self.steps.len()>STEPS{return Err("一个图层最多可应用 24 项可编辑滤镜".into())}
         let mut records=Vec::with_capacity(self.steps.len());
         for s in &self.steps{
-            s.op.validate()?;
-            records.push(Record{op:s.op.clone(),enabled:s.enabled,opacity:s.opacity,blend:s.blend,
+            s.validate()?;
+            records.push(Record{op:s.op.clone(),focus:s.focus,enabled:s.enabled,opacity:s.opacity,blend:s.blend,
                 mask:s.mask.as_ref().map(Mask::base),depth:s.depth.as_ref().map(Mask::base),mask_enabled:s.mask_enabled});
         }
         let text=serde_json::to_string(&records).map_err(|e|e.to_string())?;

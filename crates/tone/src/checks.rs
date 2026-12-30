@@ -60,3 +60,18 @@ fn malformed_adjustments_fail_closed(){
     let old=serde_json::json!({"id":"invert","values":[]});
     assert_eq!(program(legacy(&old).unwrap()).apply([0,1,2,7],0,0),[65535,65534,65533,7]);
 }
+
+#[test]
+fn alpha_curve_targets_existing_coverage_without_creating_hidden_pixels(){
+    let mut a=make(79);
+    let old=serde_json::to_value(&a).unwrap();
+    assert!(old.get("alpha_curve").is_none());
+    a=serde_json::from_value(old).unwrap();
+    a.alpha_curve=vec![Knot{input:0,output:0},Knot{input:24801,output:15801},Knot{input:65535,output:47001}];
+    let p=program(a.clone());
+    assert_eq!(p.apply([189,1,65534,24801],0,0),[189,1,65534,15801]);
+    assert_eq!(p.apply([42,65535,64,65535],0,0),[42,65535,64,47001]);
+    assert_eq!(p.apply([1,15,40,0],0,0),[1,15,40,0]);
+    a.alpha_curve[1].input=0;
+    assert!(a.validate().is_err());
+}

@@ -17,6 +17,10 @@ mod feather;
 pub use feather::{feather,feather_bytes};
 mod point;
 mod stack;
+mod grade;
+pub use grade::Grade;
+mod focus;
+pub use focus::Focus;
 mod render;
 mod proof;
 mod spatial;
@@ -87,7 +91,7 @@ impl Job{
         if l.group&&!self.visible&&!self.target_mask{return Err("请选择像素图层或取样可见图层".into())}
         if self.steps.len()>STEPS{return Err("一个图层最多可应用 24 项可编辑滤镜".into())}
         if self.steps.is_empty()&&self.output!=Output::Stack{return Err("没有滤镜步骤".into())}
-        for step in &self.steps{step.op.validate()?}
+        for step in &self.steps{step.validate()?}
         Ok(())
     }
     pub fn working_bytes(&self,d:&Document,quality:Quality)->Result<usize,String>{

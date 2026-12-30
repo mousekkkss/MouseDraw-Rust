@@ -227,6 +227,9 @@ fn filters(d:&mut Document,v:&Value,colors:Colors,ctx:&Context,budget:usize)->Re
         item.blend=blend(step)?;
         item.opacity=unit(step,"opacity")?;
         item.mask_enabled=flag(step,"maskEnabled",true);
+        if !step["focus"].is_null(){
+            item.focus=Some(serde_json::from_value(step["focus"].clone()).map_err(|_|"动作中的焦点范围无效")?);
+        }
         for (key,dst) in [("mask",&mut item.mask),("depthMap",&mut item.depth)]{
             if step[key]=="selection"{*dst=d.selection.clone().map(f::Mask::Coverage);}
             else if !step[key].is_null(){

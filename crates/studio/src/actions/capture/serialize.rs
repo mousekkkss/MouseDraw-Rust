@@ -47,7 +47,7 @@ fn same_mask(a:&Option<fx::Mask>,b:&Option<fx::Mask>)->bool{
     }
 }
 fn same_step(a:&fx::Step,b:&fx::Step)->bool{
-    a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.mask_enabled==b.mask_enabled&&
+    a.focus==b.focus&&a.enabled==b.enabled&&a.opacity==b.opacity&&a.blend==b.blend&&a.mask_enabled==b.mask_enabled&&
         same_mask(&a.mask,&b.mask)&&same_mask(&a.depth,&b.depth)&&a.op==b.op
 }
 pub(super) fn filter(job:fx::Job,label:&str,before:&Document,ctx:&Work,bytes:usize)->Result<Step>{
@@ -80,6 +80,7 @@ pub(super) fn filter(job:fx::Job,label:&str,before:&Document,ctx:&Work,bytes:usi
         data["blend"]=step.blend.code().into();
         data["enabled"]=step.enabled.into();
         data["maskEnabled"]=step.mask_enabled.into();
+        if let Some(f)=step.focus{data["focus"]=json!(f);}
         if let Some(ref coverage)=step.mask{
             data["mask"]=match coverage{
                 fx::Mask::Coverage(s) if before.selection.as_ref().is_some_and(|old|old.same(s))=>"selection".into(),

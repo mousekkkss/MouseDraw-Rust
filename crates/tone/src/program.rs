@@ -73,6 +73,9 @@ impl Program{
                     (0..=255).map(|i|self.evaluate_curve(start+i)).collect::<Vec<_>>().into_boxed_slice());
                 *n=page[(*n&255) as usize][k];
             }
+            if !self.settings.alpha_curve.is_empty(){
+                out[3]=word(curve(&self.settings.alpha_curve,p[3]as f64));
+            }
             return out
         }
         let a=&self.settings;let v=&a.values;
