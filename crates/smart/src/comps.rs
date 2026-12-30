@@ -2,6 +2,7 @@
 use super::*;
 use canvas::{history::comps as model,CLEAR};
 use model::{Book,Comp,Point,Look};
+use io::legacy_originals::Margins;
 use border::Plane;
 mod border;
 const NOT_FOUND:&str="原稿中的图层复合已删除，请重新选择一个版本";
@@ -153,6 +154,18 @@ fn project_into(d:&mut Document,state:&Comp,depth:u8,free:&mut usize,ctx:&Contex
     if d.layers.iter().any(effect::editing){return Err(EDITING.into());}
     let refs=model::references(d)?;
     let f=state.capture;
+    if f.position&&Margins::possible(d){
+        let targets=state.rows.iter().filter_map(|row|refs.get(&row.id).map(|&id|(id,row)))
+            .collect::<BTreeMap<_,_>>();
+        let room=free.checked_sub(targets.len()*128).ok_or(OVER)?;
+        let charge=Margins::prepare_edges(d,room,ctx,|l|{
+            let Some(row)=targets.get(&l.id)else{return Ok([false;2]);};
+            let [pixels,mask]=model::origins(l)?;
+            Ok([row.at.is_some_and(|p|offset(pixels,p)!=[0,0]),
+                row.mask_at.is_some_and(|p|offset(mask,p)!=[0,0])])
+        })?;
+        *free=free.checked_sub(charge).ok_or(OVER)?;
+    }
     for row in &state.rows{
         ctx.checkpoint()?;
         let Some(&id)=refs.get(&row.id)else{continue;};
@@ -181,6 +194,19 @@ pub fn project(d:&mut Document,comp:&Comp,budget:usize,ctx:&Context)->Result<usi
     publish(d,next,ctx)?;
     Ok(n)
 }
+
+/// Select only the actual transform targets. A free-standing mask retains
+/// its original coordinates when its owning image is moved independently.
+pub fn prepare_layers(d:&mut Document,ids:&[u64],mask:bool,budget:usize,ctx:&Context)->Result<usize>{
+    if ids.is_empty()||!Margins::possible(d){return Ok(0);}
+    let room=budget.checked_sub(ids.len().saturating_mul(96)).ok_or(OVER)?;
+    let selected=ids.iter().copied().collect::<BTreeSet<_>>();
+    Margins::prepare_edges(d,room,ctx,|l|{
+        if !selected.contains(&l.id){return Ok([false;2]);}
+        Ok([!mask||l.mask_linked,mask||l.mask_linked])
+    })
+}
+
 /// Called by the transaction that already mapped guides and curve geometry.
 /// Only integral translations replace its usual resampler.
 pub fn move_for_transform(d:&mut Document,id:u64,matrix:[f64;9],mask:bool,budget:usize,ctx:&Context)->Result<Option<usize>>{

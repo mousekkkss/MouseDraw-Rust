@@ -5,6 +5,7 @@ use super::*;
 use mousedraw_canvas::{Color,Depth,Tiles,MAX_SIDE,tiles};
 use std::collections::BTreeMap;
 mod transfer;
+mod edges;
 pub(super) use transfer::Rebase;
 
 const MISALIGNED:&str="旧版画布外像素与当前尺寸或位深不符。请先取回未修改的旧工程";
@@ -163,6 +164,13 @@ impl Expanded{
     }
 
     fn add(&mut self,rect:Area,blocks:&Blocks,b:&mut Budget,ctx:&Context)->Result<()>{
+        visit(rect,blocks,ctx,|x,y,row|self.emit(x,y,row,b))
+    }
+}
+
+// Both old cache expansion and a geometry edit read the same independent
+// blocks. A wide exterior never requires allocating its entire rectangle.
+fn visit(rect:Area,blocks:&Blocks,ctx:&Context,mut emit:impl FnMut(i32,i32,&[Color])->Result<()>)->Result<()>{
         let cells=grid(rect.w,rect.h);
         let deep=blocks.offsets.len()==2*cells+1;
         let columns=rect.w.div_ceil(SIDE);
@@ -182,11 +190,10 @@ impl Expanded{
                     let z=low.at(j*w+i);
                     *p=std::array::from_fn(|c|u16::from_be_bytes([a[c],z[c]]));
                 }
-                self.emit(rect.x+x as i32,rect.y+(y+j)as i32,&line[..w],b)?;
+                emit(rect.x+x as i32,rect.y+(y+j)as i32,&line[..w])?;
             }
         }
         Ok(())
-    }
 }
 
 fn interior(src:&Tiles,size:[u32;2],ctx:&Context,mut emit:impl FnMut(i32,i32,&[Color])->Result<()>)->Result<()>{

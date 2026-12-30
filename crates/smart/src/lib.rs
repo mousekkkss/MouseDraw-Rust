@@ -23,7 +23,7 @@ mod camera_fixture;
 pub use source::{Source,Format,Object,info,source,export_bytes,is_smart,prune};
 pub use original::{Attachment,Payload,PayloadKind,has_original,edit_source,extract_content,extract_original};
 pub use original::{CROP_SOURCE,crop_record,has_legacy_crop,recover_crop,original_choices};
-pub use content::{place,replace,replace_counted,Replacement,embed,rasterize,independent,reset,transform,transform_canvas,upgrade,prepare_canvas,transform_objects};
+pub use content::{place,replace,replace_counted,Replacement,embed,rasterize,independent,reset,transform,transform_canvas,upgrade,prepare_canvas,transform_objects,needs_canvas};
 pub use group::{convert,unpack,isolate_layer,isolate_layer_with_limit,restore_layer};
 pub use project::{Fit,Matrix};
 pub type Result<T>=std::result::Result<T,String>;

@@ -459,13 +459,20 @@ pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
     Ok(())
 }
 
+/// A false result means an increase to 16 bits can keep the short path.
+pub fn needs_canvas(d:&Document)->bool{
+    io::legacy_originals::Margins::possible(d)||d.layers.iter().any(is_smart)
+}
+
 /// Resolve legacy placement against the old canvas, before changing any
 /// source planes, dimensions or precision. Linked peers are converted once.
 /// Depth changes leave file-backed and raw development recipes untouched.
 pub fn prepare_canvas(d:&mut Document,depth_only:bool,budget:usize,ctx:&Context)->Result<usize>{
     ctx.checkpoint()?;
     let old=|l:&Layer|!l.metadata.contains_key(META)&&is_smart(l);
-    if !d.layers.iter().any(old){return Ok(0);}
+    if !d.layers.iter().any(old){
+        return io::legacy_originals::Margins::prepare_edges(d,budget,ctx,|_|Ok([true;2]));
+    }
     let mut next=d.clone();
     let mut free=budget;
     for i in 0..next.layers.len(){
@@ -480,6 +487,8 @@ pub fn prepare_canvas(d:&mut Document,depth_only:bool,budget:usize,ctx:&Context)
         let charge=upgrade_record(&mut next,id,free,ctx)?;
         free=free.checked_sub(charge).ok_or(LIMIT)?;
     }
+    let edges=io::legacy_originals::Margins::prepare_edges(&mut next,free,ctx,|_|Ok([true;2]))?;
+    free=free.checked_sub(edges).ok_or(LIMIT)?;
     ctx.checkpoint()?;
     *d=next;
     Ok(budget-free)

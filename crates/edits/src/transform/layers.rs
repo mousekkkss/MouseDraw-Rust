@@ -175,6 +175,10 @@ pub fn apply(doc:&mut Document,selected:&[LayerId],field:&Field,options:Options,
         let extended=field.forward().filter(|m|m.0[6].abs()<1e-12&&m.0[7].abs()<1e-12)
             .and_then(|m|Field::mapped(canvas(size),m).ok());
         let field=extended.as_ref().unwrap_or(field);
+        if field.forward().is_some(){
+            let added=mousedraw_smart::comps::prepare_layers(&mut next,&ids,options.scope==Scope::Mask,w.remaining(),w.ctx)?;
+            w.reserve(added)?;
+        }
         let copied=options.copy.then(||next.clone());
         for id in ids{
             if let Some(matrix)=field.forward()
@@ -230,6 +234,10 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     let src=doc.dimensions();
     let mut next=doc.clone();
     super::prepare_smart(&mut next,false,w)?;
+    if field.forward().is_none()&&next.layers.iter().any(|l|l.metadata.keys()
+        .any(|k|k.starts_with(mousedraw_canvas::history::comps::EDGE_PREFIX))){
+        return Err("无法用网格变形同步画布外像素，已保留原画布".into());
+    }
     mousedraw_paths::transform(&mut next,None,|p|field.map_point(p))?;
     mousedraw_guides::transform(&mut next,None,|p|field.map_point(p))?;
     mousedraw_measure::transform(&mut next,src,size,|p|field.map_point(p))?;

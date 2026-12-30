@@ -5,6 +5,7 @@ use crate::transform as tx;
 use mousedraw_canvas::effect;
 use mousedraw_smart as object;
 use serde_json::json;
+mod edges;
 
 const CAP:usize=64<<20;
 const INK:Color=[0xba14,0xff02,301,65535];

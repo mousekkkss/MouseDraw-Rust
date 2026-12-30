@@ -225,7 +225,7 @@ impl Layout{
 /// selections, masks and embedded files remain lossless.
 pub fn change_depth(doc:&mut Document,depth:Depth,w:&mut Work<'_>)->Result<()>{
     if doc.depth==depth{return Err("当前已是所选通道位深".into());}
-    if depth==Depth::Sixteen&&!doc.layers.iter().any(mousedraw_smart::is_smart){
+    if depth==Depth::Sixteen&&!mousedraw_smart::needs_canvas(doc){
         w.checkpoint()?;
         doc.depth=depth;
         return Ok(());
