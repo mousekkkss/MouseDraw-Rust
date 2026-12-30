@@ -75,6 +75,14 @@ pub struct Controls {
     /// The saved head and the material source remain unchanged.
     #[serde(skip_serializing_if = "no_mirror", serialize_with = "write_extra")]
     pub mirror_jitter: [bool; 2],
+    /// A second, independent saturation and value roll, in that order.
+    /// Each channel follows its matching primary roll at the same contact.
+    #[serde(skip_serializing_if = "no_pigment", serialize_with = "write_extra")]
+    pub pigment_jitter: [f32; 2],
+}
+
+fn no_pigment(scales: &[f32; 2]) -> bool {
+    *scales == [0.; 2]
 }
 
 fn no_mirror(flags: &[bool; 2]) -> bool {
@@ -116,6 +124,7 @@ impl<'de> Deserialize<'de> for Controls {
                 paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
                 wet_edges: None, paper_recipe: None, smudge_flow: None,
                 mirror_jitter: [false; 2],
+                pigment_jitter: [0.; 2],
             });
         }
         #[derive(Default, Deserialize)]
@@ -143,6 +152,7 @@ impl<'de> Deserialize<'de> for Controls {
             paper_recipe: Option<crate::PaperRecipe>,
             smudge_flow: Option<f32>,
             mirror_jitter: [bool; 2],
+            pigment_jitter: [f32; 2],
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -158,6 +168,7 @@ impl<'de> Deserialize<'de> for Controls {
             paper_recipe: c.paper_recipe,
             smudge_flow: c.smudge_flow,
             mirror_jitter: c.mirror_jitter,
+            pigment_jitter: c.pigment_jitter,
         })
     }
 }
@@ -180,6 +191,7 @@ impl Default for Controls {
             paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
             wet_edges: None, paper_recipe: None, smudge_flow: None,
             mirror_jitter: [false; 2],
+            pigment_jitter: [0.; 2],
         }
     }
 }
@@ -207,6 +219,7 @@ impl Controls {
         self.wet_edges = self.wet_edges.and_then(crate::WetEdges::normalized);
         self.paper_recipe = self.paper_recipe.take().and_then(crate::PaperRecipe::normalized);
         self.smudge_flow = self.smudge_flow.map(|v| finite(v, 1.).clamp(0., 1.)).filter(|v| *v < 1.);
+        self.pigment_jitter = self.pigment_jitter.map(fraction);
         self.head_profile.normalize();
         if self.head_profile.0.as_slice() == [[0., 0.], [1., 1.]] {
             self.head_profile.0.clear();

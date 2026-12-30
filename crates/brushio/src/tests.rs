@@ -8,6 +8,41 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 mod abr_transfer;
 
+#[test]
+fn desktop_colour_controls_keep_painter_rolls_even_with_explicit_zeroes() {
+    let mut raw = json!({
+        "name":"Colour rolls","tip":"round","pressureSize":false,
+        "painter":{"enabled":true,"version":1,"saturation":0.16,"value":0.31},
+        "advanced":{"enabled":true,"color":{"enabled":true,"perTip":false,
+            "saturation":0.17,"brightness":0.09}}
+    });
+    let pair = |b:&Brush| [b.saturation_jitter,b.value_jitter];
+    let b = legacy_parameters(&raw).unwrap();
+    assert_eq!(pair(&b),[0.17,0.09]);
+    assert_eq!(b.controls.pigment_jitter,[0.16,0.31]);
+    assert!(!b.color_per_tip);
+    assert!(!b.classic_random);
+    assert!(!b.supports_ink6());
+    let stored = serde_json::to_vec(&b).unwrap();
+    assert_eq!(serde_json::from_slice::<Brush>(&stored).unwrap(),b);
+    raw["advanced"]["color"]["saturation"] = json!(0);
+    raw["advanced"]["color"].as_object_mut().unwrap().remove("brightness");
+    let zero = legacy_parameters(&raw).unwrap();
+    assert_eq!(pair(&zero),[0.;2]);
+    assert_eq!(zero.controls.pigment_jitter,[0.16,0.31]);
+    raw["advanced"]["color"]["enabled"] = json!(false);
+    let solo = legacy_parameters(&raw).unwrap();
+    assert_eq!(pair(&solo),[0.16,0.31]);
+    assert_eq!(solo.controls.pigment_jitter,[0.;2]);
+    raw["painter"]["enabled"] = json!(false);
+    raw["advanced"]["color"]["enabled"] = json!(true);
+    raw["advanced"]["color"]["brightness"] = json!(0.25);
+    let advanced = legacy_parameters(&raw).unwrap();
+    assert_eq!(pair(&advanced),[0.,0.25]);
+    assert_eq!(advanced.controls.pigment_jitter,[0.;2]);
+    assert!(advanced.supports_ink6());
+}
+
 pub(super) fn zip(items: &[(&str, &[u8])]) -> Vec<u8> {
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);

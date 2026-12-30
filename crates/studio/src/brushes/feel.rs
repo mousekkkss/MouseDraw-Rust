@@ -53,6 +53,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
         controls.angle,
         controls.angle_range,
         controls.force_direction,
+        controls.mirror_jitter,
         follow_initial,
         follow_azimuth,
         projection,
@@ -77,6 +78,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
     channel!(
         8,
         controls.background,
+        controls.pigment_jitter,
         color_per_tip,
         background_mix,
         temperature,
@@ -844,6 +846,40 @@ mod tests {
         let mut next = open(&mut cat);
         next.value.switch(9, true);
         assert_eq!(next.value.effective().normalized(), active);
+    }
+
+    #[test]
+    fn independent_mirror_and_colour_rolls_follow_their_section_switches() {
+        let mut cat = Catalogue::new(Path::new(""));
+        let mut d = open(&mut cat);
+        let old = d.value.clone();
+        d.value.brush.controls.mirror_jitter = [true,false];
+        d.value.brush.controls.pigment_jitter = [0.17,0.42];
+        d.value.switch(5,true);
+        d.value.switch(8,true);
+        let live = d.value.effective().normalized();
+        d.record(old,Group::Single, 0.5);
+        d.step(false);
+        assert_eq!(d.value.effective().controls.pigment_jitter, [0.;2]);
+        d.step(true);
+        assert_eq!(d.value.effective().normalized(),live);
+        d.value.switch(5,false);
+        assert_eq!(d.value.effective().controls.mirror_jitter,[false;2]);
+        assert_eq!(d.value.effective().controls.pigment_jitter,[0.17,0.42]);
+        d.value.switch(8,false);
+        let muted = cat.apply_draft(&d,false).unwrap();
+        assert_eq!(muted.controls.pigment_jitter,[0.;2]);
+        assert_eq!(muted.controls.mirror_jitter,[false;2]);
+        let data = serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices = serde_json::from_slice(&data).unwrap();
+        let mut restored = open(&mut cat);
+        restored.value.switch(8,true);
+        assert_eq!(restored.value.effective().controls.mirror_jitter,[false;2]);
+        restored.value.switch(5,true);
+        assert_eq!(restored.value.effective().normalized(),live);
+        restored.value.bypass = true;
+        assert_eq!(restored.value.effective().controls.mirror_jitter,[false;2]);
+        assert_eq!(restored.value.effective().controls.pigment_jitter,[0.;2]);
     }
 
     #[test]

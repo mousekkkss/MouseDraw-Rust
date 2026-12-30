@@ -1086,8 +1086,11 @@ fn advanced_settings(
         b.temperature = n(color, "temperature", 0.0);
         b.purity = n(color, "purity", 0.0);
         b.hue_shift = n(color, "hue", 0.0).to_radians();
-        b.saturation_jitter = unit(color, "saturation", b.saturation_jitter);
-        b.value_jitter = unit(color, "brightness", b.value_jitter);
+        // Desktop takes an independent painter roll after each advanced
+        // channel. Keep both, even when one section explicitly stores zero.
+        b.controls.pigment_jitter = [b.saturation_jitter, b.value_jitter];
+        b.saturation_jitter = unit(color, "saturation", 0.);
+        b.value_jitter = unit(color, "brightness", 0.);
     }
     let taper = &a["taper"];
     if flag(taper, "enabled") {

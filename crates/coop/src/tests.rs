@@ -921,6 +921,44 @@ fn calibrated_thresholds_travel_as_exact_tiles_once_and_survive_mds() {
 }
 
 #[test]
+fn layered_colour_randomness_falls_back_only_for_changed_contacts() {
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut h = host(Document::new(256,128,depth).unwrap());
+        let mut sender = attach(&mut h,5);
+        let mut peer = attach(&mut h,6);
+        for i in 0..4 {
+            let mut spec = stroke(6,16.+(i as f32)*30.);
+            let b = &mut spec.spec.brush;
+            b.classic_random = false;
+            b.saturation_jitter = 0.11;
+            b.value_jitter = 0.17;
+            b.controls.pigment_jitter = if i == 0 { [0.45,0.12] } else { [0.;2] };
+            if i == 1 || i == 2 {
+                b.controls.background.push(mousedraw_ink::Driver { jitter:0.7, ..Default::default() });
+            }
+            if i == 2 { b.background_mix = 0.3; }
+            let portable = i >= 2;
+            assert_eq!(spec.portable(),portable);
+            assert_eq!(postcard::to_allocvec(&spec).is_ok(),portable);
+            ink(&mut sender,spec);
+            let expected = fingerprint(sender.doc().unwrap());
+            let packet = wire(sender.drain().pop().unwrap());
+            assert!(matches!(&packet.body, Body::Offer(_,ops) if ops.len()==1 &&
+                if portable { matches!(ops[0].action,Action::Ink(_)) }
+                else { matches!(ops[0].action,Action::Tiles(_)) }));
+            h.receive(5,packet.clone()).unwrap();
+            h.receive(5,packet).unwrap();
+            settle(&mut h,&mut sender);
+            settle(&mut h,&mut peer);
+            equal(&h,&sender);
+            equal(&h,&peer);
+            assert_eq!(h.revision(),i as u64+1);
+            assert_eq!(fingerprint(h.doc()),expected);
+        }
+    }
+}
+
+#[test]
 fn local_tip_mirror_uses_tiles_and_disabling_it_restores_ink6() {
     for depth in [Depth::Eight,Depth::Sixteen] {
         let mut h = host(Document::new(256,128,depth).unwrap());
@@ -969,6 +1007,9 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
         assert!(postcard::to_allocvec(c).is_err());
     }
     c.mirror_jitter = [false; 2];
+    c.pigment_jitter = [0.,0.13];
+    assert!(postcard::to_allocvec(c).is_err());
+    c.pigment_jitter = [0.; 2];
     assert_eq!(postcard::to_allocvec(&(&*c, 0x9AD5u16)).unwrap(), frozen);
     c.paper_motion = Some(mousedraw_ink::PaperMotion { phase:0.6,..Default::default() });
     assert!(postcard::to_allocvec(c).is_err());

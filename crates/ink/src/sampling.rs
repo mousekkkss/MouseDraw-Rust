@@ -59,6 +59,8 @@ impl Brush {
             || self.controls.paper_gradation.is_some() || self.controls.wet_edges.is_some()
             || self.controls.paper_recipe.is_some() || self.controls.smudge_flow.is_some()
             || self.controls.mirror_jitter != [false; 2]
+            || self.controls.pigment_jitter != [0.; 2]
+            || self.rolls_unmixed_background()
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
@@ -142,6 +144,7 @@ impl Brush {
             || !self.dynamics.pressure_scatter.0.is_empty()
             || !self.dynamics.velocity_scatter.0.is_empty()
             || self.saturation_jitter != 0. || self.value_jitter != 0.
+            || self.controls.pigment_jitter != [0.; 2]
             || self.start_hue_jitter != 0. || self.start_saturation_jitter != 0.
             || self.start_value_jitter != 0.
     }

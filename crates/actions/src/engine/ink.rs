@@ -55,6 +55,12 @@ pub(super) fn supports(v: &Value) -> bool {
     {
         return false;
     }
+    if let Some(scales) = inputs.get("pigment_jitter")
+        && !scales.as_array().is_some_and(|v| v.len() == 2
+            && v.iter().all(|k| k.as_f64().is_some_and(|t| (0.0..=1.0).contains(&t))))
+    {
+        return false;
+    }
     if !inputs["smudge_flow"].is_null()
         && !inputs["smudge_flow"].as_f64().is_some_and(|v| (0. ..=1.).contains(&v)) {
         return false;

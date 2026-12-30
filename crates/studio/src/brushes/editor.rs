@@ -1065,6 +1065,10 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             slider(ui, "色相抖动", &mut b.hue_jitter, 0., PI, "°", false);
             fraction(ui, "饱和度抖动", &mut b.saturation_jitter);
             fraction(ui, "明度抖动", &mut b.value_jitter);
+            ui.strong("颜料随机变化");
+            fraction(ui, "颜料饱和度", &mut b.controls.pigment_jitter[0]);
+            fraction(ui, "颜料明度", &mut b.controls.pigment_jitter[1]);
+            ui.small("颜料和颜色分别取随机值，强度为零时跳过该项。");
             ui.strong("落笔时随机变化");
             slider(ui, "落笔色相", &mut b.start_hue_jitter, 0., PI, "°", false);
             fraction(ui, "落笔饱和度", &mut b.start_saturation_jitter);

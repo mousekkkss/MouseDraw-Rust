@@ -166,7 +166,7 @@ fn compare_spec(gpu: &mut TestGpu, spec: StrokeSpec, depth: Depth, mirror: [bool
     let dabs = editor.push(p);
     assert_eq!(dabs.len(), 1);
     assert_eq!(dabs[0].mirror,mirror);
-    if mirror != [false;2] {
+    if mirror != [false;2] || spec.brush.controls.pigment_jitter != [0.; 2] {
         assert!(editor.doc().stored_tiles() > 0);
         editor.cancel();
         assert_eq!(editor.doc().stored_tiles(),0);
@@ -240,6 +240,17 @@ fn sampled_brush_heads_follow_canonical_ink_and_do_not_reapply_visible_flow() {
     // Seed 0x5ac2991f starts the shape stream at 2. Both axis
     // rolls after the size draw are below half on the first impression.
     for depth in [Depth::Eight, Depth::Sixteen] {
+        for per_tip in [false, true] {
+            let mut b = Brush {
+                color_per_tip: per_tip, saturation_jitter: 0.17, value_jitter: 0.09,
+                tip: Some(alpha.clone()), ..base.clone()
+            };
+            b.controls.pigment_jitter = [0.12,0.23];
+            let mut s = spec(b);
+            s.color = [32768,16384,16384,65535];
+            s.seed = u64::from(0x5443_8b03_u32.wrapping_neg() ^ 1);
+            compare_spec(&mut gpu,s,depth,[false;2]);
+        }
         for axes in [[true,false],[false,true],[true,true]] {
             for tip in [alpha.clone(),color.clone()] {
                 let mut b = Brush {

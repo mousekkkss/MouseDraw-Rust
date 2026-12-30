@@ -546,6 +546,7 @@ impl Brush {
             && self.hue_jitter == 0.
             && self.saturation_jitter == 0.
             && self.value_jitter == 0.
+            && self.controls.pigment_jitter == [0.; 2]
     }
 
     /// Hard round strokes are continuous cones of pressure-varying discs.
@@ -594,6 +595,7 @@ impl Brush {
             && self.hue_jitter == 0.0
             && self.saturation_jitter == 0.0
             && self.value_jitter == 0.0
+            && self.controls.pigment_jitter == [0.; 2]
             && self.airbrush_hz == 0.0
             && self.spacing <= 0.26
             && !self.uses_liquid()

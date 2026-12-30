@@ -37,6 +37,27 @@ fn local_ink_reopens_without_embedded_images_and_renders_identically_at_both_dep
 }
 
 #[test]
+fn stored_colour_rolls_replay_with_and_without_each_channel() {
+    let mut b = pictured();
+    b.saturation_jitter = 0.18;
+    b.value_jitter = 0.08;
+    let (_, old) = recorded(&b);
+    assert!(old["native"]["brush"]["controls"].get("pigment_jitter").is_none());
+    for scales in [[0.35,0.22],[0.,0.22],[0.35,0.]] {
+        b.controls.pigment_jitter = scales;
+        let (_, current) = recorded(&b);
+        assert_eq!(old["localImages"],current["localImages"]);
+        assert_replays(b.clone());
+    }
+    for bad in [json!(null),json!([0]),json!([0,0,0]),json!([0,true]),
+        json!([-0.1,0.5]),json!([1.1,0.5]),json!("x")] {
+        let mut op = old.clone();
+        op["native"]["brush"]["controls"]["pigment_jitter"] = bad;
+        assert!(!Step::new("颜色抖动参数损坏",op).available());
+    }
+}
+
+#[test]
 fn local_ink_restores_per_contact_mirrors_without_changing_source_references() {
     let mut b = pictured();
     let (_, old) = recorded(&b);

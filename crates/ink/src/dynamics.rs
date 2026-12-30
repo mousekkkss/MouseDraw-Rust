@@ -279,6 +279,19 @@ fn jitter_color(source: Color, hue: f32, saturation: f32, light: f32) -> Color {
 }
 
 impl Brush {
+    /// A desktop colour driver can advance the separate colour stream even
+    /// when its mix multiplier is zero. This only matters when a later
+    /// contact-colour draw observes that stream. Keep classic ink unchanged.
+    pub(crate) fn rolls_unmixed_background(&self) -> bool {
+        !self.controls.background.is_empty()
+            && !self.classic_random
+            && self.background_mix == 0.
+            && self.temperature == 0.
+            && (self.hue_jitter != 0. || self.saturation_jitter != 0.
+                || self.value_jitter != 0. || self.controls.pigment_jitter != [0.; 2])
+            && self.controls.background.iter().any(|d| d.jitter > 0.)
+    }
+
     pub(crate) fn needs_length(&self) -> bool {
         self.dynamics.needs_length()
             || self.controls.needs_length()
@@ -664,10 +677,18 @@ impl Frame {
                 let bg = brush.background[i] as f64;
                 color[i] = (fg + (bg - fg) * mix + delta).round() as u16;
             }
+        } else if brush.rolls_unmixed_background() {
+            for d in &brush.controls.background {
+                if d.jitter > 0. {
+                    rng.next();
+                }
+            }
         }
         let hue = brush.hue_shift + random.start[0] + rng.jitter(brush.hue_jitter);
-        let saturation = brush.purity + random.start[1] + rng.jitter(brush.saturation_jitter);
-        let value = random.start[2] + rng.jitter(brush.value_jitter);
+        let [sat, val] = brush.controls.pigment_jitter;
+        let saturation = brush.purity + random.start[1] + rng.jitter(brush.saturation_jitter)
+            + rng.jitter(sat);
+        let value = random.start[2] + rng.jitter(brush.value_jitter) + rng.jitter(val);
         if hue != 0.0 || saturation != 0.0 || value != 0.0 {
             color = jitter_color(color, hue, saturation, value);
         }
