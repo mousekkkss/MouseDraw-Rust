@@ -1,7 +1,7 @@
 use super::{Batch, Budget, MIB, MOBILE, Parse, Preset, ToolSettings, debit, mask, title};
 use mask::Use;
 use mousedraw_ink::{
-    Brush, Curve, DualMode, DualStroke, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
+    Bristles, Brush, BundleShape, Curve, DualMode, DualStroke, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
     TipShape,
 };
 use mousedraw_ink::{Contact, Driver, InputSource, Paper, Program, Sampling};
@@ -402,7 +402,33 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     read_mouse(raw, budget, false)
 }
 
+fn bundle_shape(v: &Value) -> Option<BundleShape> {
+    use BundleShape::*;
+    Some(match text(v, "shape") {
+        "round point" => RoundPoint,
+        "round blunt" => RoundBlunt,
+        "round curve" => RoundCurve,
+        "round angle" => RoundAngle,
+        "round fan" => RoundFan,
+        "flat point" => FlatPoint,
+        "flat blunt" => FlatBlunt,
+        "flat curve" => FlatCurve,
+        "flat angle" => FlatAngle,
+        "flat fan" => FlatFan,
+        _ => return None,
+    })
+}
+
+const FIBERS: [&str; 5] = ["density", "length", "clumping", "thickness", "stiffness"];
+
 fn program(raw: &Value, kind: &str) -> Option<Program> {
+    let fibers = &raw["fibers"];
+    if kind == "bristle" && fibers.is_object() {
+        let shape = bundle_shape(fibers).unwrap_or_default();
+        let defaults = Bristles::default().values();
+        let values = std::array::from_fn(|i| unit(fibers, FIBERS[i], defaults[i]));
+        return Some(Program::Bundle(Bristles::new(shape, values)));
+    }
     let painter = &raw["painter"];
     if flag(painter, "enabled") {
         // Old editable shelves retain the original source identifier even
@@ -440,6 +466,9 @@ pub(crate) fn parameter_only(raw: &Value) -> bool {
     let sequence = &raw["sequence"];
     let dual = &raw["advanced"]["dual"];
     let shape = &raw["painter"]["profile"];
+    let fibers = &raw["fibers"];
+    let custom = text(raw, "tip") == "bristle"
+        || (flag(&raw["advanced"], "enabled") && flag(dual, "enabled") && text(dual, "tip") == "bristle");
     let empty = |v: &Value| v.is_null() || v.as_str().is_some_and(str::is_empty);
     let known = |v: &Value| {
         let kind = text(v, "tip");
@@ -448,6 +477,9 @@ pub(crate) fn parameter_only(raw: &Value) -> bool {
     };
     raw.is_object()
         && known(raw) && known(dual)
+        && (!custom || fibers.is_null() || (fibers.is_object()
+            && (fibers["shape"].is_null() || bundle_shape(fibers).is_some())
+            && FIBERS.iter().all(|k| fibers[*k].is_null() || fibers[*k].is_number())))
         && text(raw, "paper") != "sample"
         && !flag(&raw["ribbon"], "enabled")
         && (!flag(&raw["painter"], "enabled") || shape.is_null()
@@ -536,8 +568,9 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
                 return Err("未知的 MouseDraw 笔尖类型".into());
             };
             b.shape = head.shape();
-            if head == Program::Bristle && raw["fibers"].is_object() {
-                preset.warn("自定义毛束暂采用标准鬃毛笔尖");
+            if matches!(head, Program::Bundle(_)) && !raw["fibers"]["shape"].is_null()
+                && bundle_shape(&raw["fibers"]).is_none() {
+                preset.warn("未识别的毛束形状按扁钝毛束处理");
             }
             // Water is a footprint, not an implicit pigment reservoir.
             // Likewise discrete spray droplets never enable a timed gun.

@@ -6,8 +6,10 @@ use crate::{Brush, Curve, Texture, TipShape, dynamics::Sequence, finite};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::VecDeque;
 use std::sync::Mutex;
+mod bundle;
 mod motifs;
 mod painter;
+pub use bundle::{Bristles, BundleShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Program {
@@ -29,6 +31,7 @@ pub enum Program {
     Star,
     Ring,
     Leaf,
+    Bundle(Bristles),
 }
 
 impl Program {
@@ -135,6 +138,7 @@ impl Spec {
         let mut noise = Sequence(942);
         match kind {
             Program::Star | Program::Ring | Program::Leaf => motifs::render(words, n, kind),
+            Program::Bundle(b) => b.render(words, n),
             Program::Pencil | Program::FinePencil | Program::Charcoal | Program::CloudCharcoal
             | Program::SquareCharcoal | Program::InkWash | Program::Marker | Program::StreakMarker => {
                 painter::render(words, n, kind, hardness);

@@ -972,6 +972,67 @@ fn section(name: &str, data: Vec<u8>) -> Vec<u8> {
 }
 
 #[test]
+fn custom_bristles_match_on_legacy_import_action_and_dynamic_abr_with_both_heads() {
+    use mousedraw_ink::{Bristles, BundleShape, Program, TipShape};
+    let percent = |n: f64| tagged("UntF#Prc", n.to_be_bytes().to_vec());
+    let labels = [
+        "round point", "round blunt", "round curve", "round angle", "round fan",
+        "flat point", "flat blunt", "flat curve", "flat angle", "flat fan",
+    ];
+    for (i, name) in labels.into_iter().enumerate() {
+        let shape = BundleShape::ALL[i];
+        let bundle = Bristles::new(shape, [0.7, 0.4, 0.3, 0.2, 0.8]);
+        let kind = Program::Bundle(bundle);
+        let expected = TipShape::Procedural { kind, flip_x: true, flip_y: false };
+        let other = TipShape::Procedural { kind, flip_x: false, flip_y: true };
+        let raw = json!({"name":"合成毛束","tip":"bristle","size":43,
+            "fibers":{"shape":name, "density":0.7, "length":0.4, "clumping":0.3,
+                "thickness":0.2, "stiffness":0.8},
+            "advanced":{"enabled":true, "shape":{"enabled":true, "flipX":true},
+                "dual":{"enabled":true, "tip":"bristle", "flipY":true}}});
+        let shelf = import("test.json", &serde_json::to_vec(&json!([raw])).unwrap()).unwrap();
+        let mut action = legacy_parameters(&raw).unwrap();
+        assert_eq!(action, shelf[0].brush);
+        assert_eq!(action.shape, expected);
+        assert_eq!(action.dual.as_ref().unwrap().shape, other);
+        assert!(!action.supports_ink6());
+
+        let brush = |mirror_y| descriptor("dBrush", &[
+            ("Dmtr", tagged("UntF#Pxl", 43_f64.to_be_bytes().to_vec())),
+            ("Shp ", tagged("long", long(i as u32))),
+            ("Dnst", percent(70.)), ("Lngt", percent(40.)), ("clumping", percent(30.)),
+            ("thickness", percent(20.)), ("stiffness", percent(80.)),
+            ("flipX", tagged("bool", vec![1])), ("flipY", tagged("bool", vec![u8::from(mirror_y)])),
+            ("physics", tagged("bool", vec![1])),
+        ]);
+        let dual = descriptor("dual", &[
+            ("useDualBrush", tagged("bool", vec![1])), ("Flip", tagged("bool", vec![1])),
+            ("Brsh", tagged("Objc", brush(true))),
+        ]);
+        let preset = descriptor("preset", &[
+            ("Nm  ", tagged("TEXT", unicode("合成毛束"))),
+            ("Brsh", tagged("Objc", brush(false))), ("dualBrush", tagged("Objc", dual)),
+        ]);
+        let desc = descriptor("null", &[("Brsh",
+            tagged("VlLs", [long(1), tagged("Objc", preset)].concat()))]);
+        let data = [word(10), word(2), section("desc", [long(16), desc].concat())].concat();
+        let mut abr = import("bundle.abr", &data).unwrap().remove(0).brush;
+        assert_eq!(abr.shape, expected);
+        assert_eq!(abr.dual.as_ref().unwrap().shape, other);
+        assert_eq!(abr.ratio, if i >= 5 { 0.67 } else { 1. });
+        assert!(abr.follow_direction && abr.projection && abr.grain == 0.);
+        abr.prepare_procedural();
+        action.prepare_procedural();
+        assert_eq!(abr.tip, action.tip);
+    }
+    let b = legacy_parameters(&json!({"tip":"bristle"})).unwrap();
+    assert_eq!(b.shape, Program::Bristle.shape());
+    let b = legacy_parameters(&json!({"tip":"bristle","fibers":{}})).unwrap();
+    assert_eq!(b.shape, Program::Bundle(Bristles::default()).shape());
+    assert!(legacy_parameters(&json!({"tip":"bristle","fibers":{"shape":"unknown"}})).is_err());
+}
+
+#[test]
 fn abr_modern_versions_join_descriptors_by_id_not_section_order() {
     let shape = descriptor(
         "sampledBrush",

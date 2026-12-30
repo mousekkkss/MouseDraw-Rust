@@ -6,6 +6,62 @@ fn pen(kind: Program, size: f32) -> Brush {
 }
 
 #[test]
+fn bundle_cache_keys_are_canonical_finite_and_round_trip_named_settings() {
+    let defaults = Bristles::default();
+    assert_eq!(defaults.values(), [0.6, 0.55, 0.24, 0.26, 0.62]);
+    assert_eq!(serde_json::from_str::<Bristles>("{}").unwrap(), defaults);
+    let malformed = Bristles::new(BundleShape::RoundPoint, [
+        -0., f32::NAN, -3., 4., f32::INFINITY,
+    ]);
+    let safe = Bristles::new(BundleShape::RoundPoint, [0., 0.55, 0., 1., 0.62]);
+    assert_eq!(malformed, safe);
+    let encoded = serde_json::to_value(safe).unwrap();
+    assert!(encoded.get("words").is_none());
+    assert_eq!(encoded["density"], 0.);
+    assert_eq!(encoded["shape"], "RoundPoint");
+    assert_eq!(serde_json::from_value::<Bristles>(encoded).unwrap(), safe);
+    let mut values = defaults.values();
+    values[1] = f32::from_bits(values[1].to_bits() + 1);
+    let precise = Bristles::new(defaults.shape, values);
+    assert_ne!(precise, defaults);
+    assert_eq!(precise.values(), values);
+}
+
+#[test]
+fn all_ten_envelopes_and_five_sliders_affect_the_generated_contact_only() {
+    let make = |bundle| {
+        let mut b = pen(Program::Bundle(bundle), 48.);
+        assert!(!b.supports_ink6());
+        assert_eq!(b.procedural_bytes(), 6 * 96 * 96 + 32768);
+        b.prepare_procedural();
+        let texture = b.tip.as_ref().unwrap();
+        assert!(texture.is_generated());
+        let saved = serde_json::to_vec(&b).unwrap();
+        let mut reopened: Brush = serde_json::from_slice(&saved).unwrap();
+        assert!(reopened.tip.is_none());
+        reopened.prepare_procedural();
+        assert_eq!(texture, reopened.tip.as_ref().unwrap());
+        texture.clone()
+    };
+    let mut heads = Vec::new();
+    let defaults = Bristles::default();
+    for shape in BundleShape::ALL {
+        let head = make(Bristles::new(shape, defaults.values()));
+        assert!(!heads.contains(&head), "{shape:?}");
+        assert!(head.coverage().iter().any(|&v| v > 0 && v < 65535));
+        heads.push(head);
+    }
+    for k in 0..5 {
+        let mut settings = defaults.values();
+        settings[k] = 0.;
+        let low = make(Bristles::new(defaults.shape, settings));
+        settings[k] = 1.;
+        let high = make(Bristles::new(defaults.shape, settings));
+        assert_ne!(low, high, "{k}");
+    }
+}
+
+#[test]
 fn geometric_heads_match_integrated_areas_and_landmark_sections() {
     // Areas are derived independently by integrating y dx on each curved
     // boundary, or using the annulus and sector formulas. Source area = 4.
@@ -107,7 +163,7 @@ fn pencil_and_chalk_preserve_the_source_draw_order_and_the_full_range_of_byte_al
 #[test]
 fn generated_masks_translate_with_the_tip_and_are_independent_of_stroke_seed() {
     for kind in [Program::Grain,Program::Chalk,Program::Flat,Program::Pastel,
-        Program::Water,Program::Spray,Program::Bristle]
+        Program::Water,Program::Spray,Program::Bristle,Program::Bundle(Bristles::default())]
     {
         for high in [false,true] {
             let mut b = pen(kind,16.).for_precision(high);

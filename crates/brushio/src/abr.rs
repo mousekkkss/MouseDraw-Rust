@@ -5,7 +5,7 @@ mod raster;
 
 use self::descriptor::Reader;
 use super::{Batch, Budget, Parse, Preset, Problem, debit, mask, settings::text, title};
-use mousedraw_ink::{Brush, Curve, DualTip, Texture, TipShape};
+use mousedraw_ink::{Bristles, Brush, BundleShape, Curve, DualTip, Program, Texture, TipShape};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
@@ -117,11 +117,26 @@ impl Resources<'_> {
             }
             "dBrush" => {
                 b.follow_direction = flag(raw, "physics");
-                if num(raw, "Shp ", 0.0) >= 5.0 {
-                    b.ratio = 0.67;
+                b.projection = b.follow_direction;
+                let key = num(raw, "Shp ", -1.);
+                let shape = if (0.0..10.0).contains(&key) && key.fract() == 0. {
+                    BundleShape::ALL[key as usize]
+                } else {
+                    notes.warn("未识别的 ABR 毛束形状按扁钝毛束处理");
+                    BundleShape::default()
+                };
+                b.ratio = if shape.flat() { 0.67 } else { 1. };
+                let fields = ["Dnst", "Lngt", "clumping", "thickness", "stiffness"];
+                let defaults = Bristles::default().values();
+                let values = std::array::from_fn(|i| num(raw, fields[i], defaults[i]));
+                b.shape = TipShape::Procedural {
+                    kind: Program::Bundle(Bristles::new(shape, values)),
+                    flip_x: flag(raw, "flipX") ^ mirror,
+                    flip_y: flag(raw, "flipY"),
+                };
+                if b.follow_direction {
+                    notes.warn("毛束按姿态投影，未模拟单根刷毛受力形变");
                 }
-                b.grain = (1.0 - num(raw, "Dnst", 0.5)).clamp(0.05, 0.95);
-                notes.warn("毛束按密度与轮廓近似，未复原单根刷毛物理形变");
             }
             "dTips" => {
                 let side = raw["dtipsGridSize"].as_u64().unwrap_or(0);

@@ -49,7 +49,7 @@ pub use dual::DualStroke;
 pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
-pub use program::Program;
+pub use program::{Bristles, BundleShape, Program};
 pub use pull::Pickup;
 pub use sampling::{Contact,Paper,Sampling};
 pub use sequence::{SequenceMode, TipSequence};
