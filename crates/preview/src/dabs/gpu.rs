@@ -37,6 +37,7 @@ struct Params {
     crop: [f32; 4],
     base: [f32; 4],
     effect: [u32; 4],
+    reduction: [u32; 4],
 }
 
 struct Programs {
@@ -670,7 +671,7 @@ impl CallbackTrait for Feedback {
         }
         let substrate = self.substrate.as_ref();
         let size = match substrate {
-            Some(s) if s.mode == DRAG => [s.crop[2], s.crop[3]],
+            Some(s) => [s.crop[2], s.crop[3]],
             _ => extent(dimensions),
         };
         let programs = &state.programs;
@@ -704,7 +705,7 @@ impl CallbackTrait for Feedback {
                 self.map.size.x,
                 self.map.size.y,
             ],
-            style: [self.map.step, self.cap, self.dual, self.grain],
+            style: [substrate.map_or(self.map.step, |s| s.stride as f32), self.cap, self.dual, self.grain],
             pattern: self.paper,
             flags: [
                 self.seed,
@@ -722,6 +723,7 @@ impl CallbackTrait for Feedback {
             base: substrate.map_or([0.; 4], |s| s.base),
             effect: substrate.map_or([0,0,0,self.contact_flags],
                 |s| [s.mode, s.bits, s.stride,self.contact_flags]),
+            reduction: [self.map.block, 0, 0, 0],
         };
         queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&slot.vertices, 0, bytes);

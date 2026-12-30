@@ -10,7 +10,7 @@ use mousedraw_canvas::{InkPoint,StrokeSpec,Tool};
 #[serde(rename_all="snake_case")]
 enum Pen {
     Thin35,Thin79,Thin99,LowFlow,Soft,Textured,UnderMask,
-    Pressure,FlatDeposit,Opaque,Erase,Smudge,
+    Pressure,FlatDeposit,Transfer,Opaque,Erase,Smudge,
 }
 
 impl Pen {
@@ -35,6 +35,14 @@ impl Pen {
         match self{
             Self::LowFlow=>b.flow=0.041,
             Self::Soft=>{b.hardness=0.43;b.size=52.;}
+            Self::Transfer=>{
+                use mousedraw_ink::{Driver,InputSource};
+                b.spacing=0.0625;
+                b.flow=0.5;
+                b.pressure_size=false;
+                b.controls.opacity.push(Driver{source:InputSource::Pressure,..Driver::default()});
+                b.controls.flow.push(Driver{source:InputSource::Speed,minimum:0.625,..Driver::default()});
+            }
             Self::Pressure|Self::FlatDeposit=>{
                 b.pressure_size=false;
                 b.pressure_opacity=true;
@@ -49,7 +57,7 @@ impl Pen {
         StrokeSpec{tool,brush:b,color:[1234,7812,18871,65535],seed:83}
     }
     fn real_only(self)->bool{
-        matches!(self,Self::Thin35|Self::Thin79|Self::Thin99|Self::LowFlow|Self::Soft|Self::Textured|Self::UnderMask)
+        matches!(self,Self::Thin35|Self::Thin79|Self::Thin99|Self::LowFlow|Self::Soft|Self::Textured|Self::UnderMask|Self::Pressure)
     }
 }
 
@@ -202,7 +210,7 @@ fn synthetic_stroke_handoff(){
     let mut pair=Pair::new();
     let mut scenes=Vec::new();
     for pen in [Pen::Thin35,Pen::Thin79,Pen::Thin99,Pen::LowFlow,Pen::Soft,Pen::Textured,Pen::UnderMask,
-        Pen::Pressure,Pen::FlatDeposit,Pen::Opaque,Pen::Erase,Pen::Smudge]{
+        Pen::Pressure,Pen::FlatDeposit,Pen::Transfer,Pen::Opaque,Pen::Erase,Pen::Smudge]{
         for depth in [Depth::Eight,Depth::Sixteen]{
             for (zoom,turned) in [(100,false),(100,true),(200,true),(50,true),(25,true),(15,true),(10,true),(5,true)]{
                 let row=sweep(&mut pair,depth,pen,zoom,turned);

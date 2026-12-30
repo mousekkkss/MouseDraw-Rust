@@ -1,7 +1,7 @@
 //! Transient substrate for tools which can remove or transport opacity.
 use super::{Batch, Feedback, Head, Instance, Mapping, Material, Prepare, fade};
 use egui::{Painter, Pos2, Rect, pos2, vec2};
-use mousedraw_canvas::{Blend, Color, Document, StrokeSpec, Tiles, Tool, sample};
+use mousedraw_canvas::{Blend, Color, Document, StrokeSpec, Tiles, Tool, sample, sample_span};
 use mousedraw_ink::{Dab, PreviewLiquid};
 
 const MAX_PIXELS: u32 = 65_536;
@@ -79,7 +79,7 @@ pub fn paint_liquid_with_baseline(
     }
     let clip = painter.clip_rect();
     let ppp = painter.ctx().pixels_per_point();
-    let stroke = if spec.tool == Tool::Brush {
+    let stroke = if spec.tool == Tool::Brush && spec.brush.uses_liquid() {
         // The pen updates its reservoir once per impression. Previews seed
         // a private copy from the current confirmed prefix. A predicted dab
         // can never feed pigment back to the pen or real input filter.
@@ -424,8 +424,10 @@ impl Backdrop {
                 dirty = dirty.union(bounds.translate(vec2(dx, dy)).expand(blur + 1.));
             }
         }
+        // Include a complete neighbour cell on both axes. A partial cell
+        // at the document edge repeats its last texel just like the atlas.
         dirty = dirty
-            .expand(2.)
+            .expand(2. + map.block as f32)
             .intersect(Rect::from_min_size(Pos2::ZERO, map.size));
         if !dirty.is_positive() || !dirty.is_finite() {
             return None;
@@ -433,7 +435,8 @@ impl Backdrop {
         let index = doc.active_index()?;
         let layer = &doc.layers[index];
         let budget = MAX_PIXELS.min(MAX_LAYER_LOOKUPS / (index as u32).max(1));
-        let mut step = 1;
+        // Bound the number of taps per projected cell even at extreme zoom.
+        let mut step = (map.block / 16).max(1);
         let (origin, size) = loop {
             // Pin the sample grid in document space to avoid phase jumps
             // as the pending crop follows the pointer across tile seams.
@@ -441,7 +444,7 @@ impl Backdrop {
             let y = (dirty.top().floor() as u32) / step * step;
             let w = (dirty.right().ceil() as u32 - x).div_ceil(step);
             let h = (dirty.bottom().ceil() as u32 - y).div_ceil(step);
-            if w.max(h) <= MAX_SIDE && w * h <= budget {
+            if w.max(h) <= MAX_SIDE && w.saturating_mul(h) <= budget {
                 break ([x, y], [w, h]);
             }
             step *= 2;
@@ -468,9 +471,15 @@ impl Backdrop {
                 let mut pixels = Vec::with_capacity((w * h) as usize);
                 for i in 0..h {
                     let y = (origin[1] + i * step + step / 2).min(doc.height - 1);
-                    for j in 0..w {
-                        let x = (origin[0] + j * step + step / 2).min(doc.width - 1);
-                        pixels.push(sample(&lower, x, y, false));
+                    if step == 1 {
+                        let start = pixels.len();
+                        pixels.resize(start + w as usize, [0; 4]);
+                        sample_span(&lower, origin[0], y, false, &mut pixels[start..]);
+                    } else {
+                        for j in 0..w {
+                            let x = (origin[0] + j * step + step / 2).min(doc.width - 1);
+                            pixels.push(sample(&lower, x, y, false));
+                        }
                     }
                 }
                 pixels
@@ -580,6 +589,32 @@ mod tests {
         assert_eq!(feedback.batch.instances[1].options, [7., 4., 3., 0.]);
         assert_eq!(feedback.batch.instances[1].drag[0], 3.);
         assert_eq!(doc.stored_tiles(), 0);
+    }
+
+    #[test]
+    fn deposits_keep_document_centres_and_a_projection_halo_at_five_percent() {
+        let doc = Document::new(4000, 4000, Depth::Sixteen).unwrap();
+        let spec = StrokeSpec {
+            tool:Tool::Brush, color:[65535;4], seed:2,
+            brush: Brush { size: 3., pressure_size:false, ..Brush::studio_default(Tool::Brush) },
+        };
+        let mut dabs=Vec::new();
+        PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,2,doc.dimensions())
+            .push_into(InkPoint::new(127.25,128.75,1.,0),&mut dabs);
+        for corners in [
+            [pos2(0.,0.),pos2(200.,0.),pos2(200.,200.),pos2(0.,200.)],
+            [pos2(0.,0.),pos2(0.,200.),pos2(200.,200.),pos2(200.,0.)]
+        ] {
+            let f=Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,&[],&dabs,&[],true).unwrap();
+            assert_eq!(f.map.block,16);
+            assert_eq!(f.batch.instances[0].main.size, [127.25,128.75,1.5,1.5]);
+            let src=f.substrate.unwrap();
+            let [x,y,w,h]=src.crop;
+            assert_eq!(src.stride,1);
+            assert!(x<=96 && y<=96 && x+w>=160 && y+h>=160);
+            assert!(src.active.len()<=MAX_PIXELS as usize);
+        }
+        assert_eq!(doc.stored_tiles(),0);
     }
 
     #[test]

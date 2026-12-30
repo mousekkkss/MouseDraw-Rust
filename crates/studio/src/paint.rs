@@ -768,7 +768,10 @@ impl Paint {
             #[cfg(feature="diagnostics")]
             let _capture=self.diagnostics.preview(trail.id,line,pending.len(),predicted.len());
             let corners = view.corners(egui::Pos2::ZERO, view.size.to_pos2());
-            if wet {
+            // Reconstruct the small affected rectangle on the document
+            // grid before projecting it. Subsequent queued dry strokes do
+            // not own a substrate yet, and proofed colours need the LUT.
+            if wet || (lut.is_none() && trail.baseline.is_some()) {
                 let Some(baseline) = trail.baseline.as_ref() else {
                     continue;
                 };

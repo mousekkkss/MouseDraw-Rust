@@ -10,6 +10,7 @@ struct Params {
     crop: vec4f,        // Confirmed crop origin in the document, extent in texels
     base: vec4f,        // Paper RGB and active layer gain
     effect: vec4u,      // Tool, substrate flags, crop stride, contact flags
+    reduction: vec4u,   // Projection cell side in document pixels
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(1) @binding(0) var primary_map: texture_2d<u32>;
@@ -58,7 +59,7 @@ fn vs_dab(@builtin(vertex_index) i:u32,
     }
     let pixel = params.document.xy + params.basis.xy*p.x + params.basis.zw*p.y;
     var uv=pixel/params.viewport.zw;
-    if params.effect.x==2u {
+    if params.effect.x!=0u {
         uv=(p-params.crop.xy)/(params.crop.zw*f32(params.effect.z));
     }
     return Impression(clip_position(uv),p,a,b,c,d,ink,options,drag);

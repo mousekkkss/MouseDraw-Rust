@@ -120,37 +120,6 @@ fn fs_drag(s:Impression) -> @location(0) vec4f {
     return mix(before,picked,amount)-first;
 }
 
-struct Layers {
-    paint:vec4f,
-    below:vec4f,
-    delta:vec4f,
-}
-
-fn layers_at(q:vec2i) -> Layers {
-    let j=crop_address(q);
-    var delta=vec4f(0.0);
-    if params.effect.x==2u {delta=textureLoad(fresh_map,j,0);}
-    return Layers(substrate(active_plane,j),lower_at(j),delta);
-}
-
-fn interpolate(a:Layers,b:Layers,f:f32) -> Layers {
-    return Layers(mix(a.paint,b.paint,f),mix(a.below,b.below,f),mix(a.delta,b.delta,f));
-}
-
-fn layers_at_doc(doc:vec2f) -> Layers {
-    let p=(doc-params.crop.xy)/f32(params.effect.z)-vec2f(0.5);
-    let q=vec2i(floor(p));
-    let f=fract(p);
-    let top=interpolate(layers_at(q),layers_at(q+vec2i(1,0)),f.x);
-    let bottom=interpolate(layers_at(q+vec2i(0,1)),layers_at(q+vec2i(1,1)),f.x);
-    return interpolate(top,bottom,f.y);
-}
-
-fn visible_color(a:vec4f,background:vec3f) -> vec3f {
-    let rgb=a.rgb*params.base.a+background*(1.0-a.a*params.base.a);
-    return surface_color(clamp(rgb,vec3f(0.0),vec3f(1.0)));
-}
-
 // Smallest legal premultiplied overlay that takes the visible substrate
 // from the last confirmed colour to the new one. Identical pixels emit
 // zero, including empty space inside a large rotated update rectangle.
@@ -181,23 +150,33 @@ fn mounted_ink(base:vec4f,deposit:vec4f,mode:u32,doc:vec2f)->vec4f {
     return vec4f(vec3f(output.rgb)*(alpha/ONE),alpha);
 }
 
-@fragment
-fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
-    let local=pixel.xy-params.viewport.xy;
-    let delta=local-params.document.xy;
-    let m=params.basis;
-    let doc=vec2f(delta.x*m.w-delta.y*m.z,delta.y*m.x-delta.x*m.y)/(m.x*m.w-m.y*m.z);
-    let edge=min(doc,params.document.zw-doc);
-    let clip=clamp(min(edge.x,edge.y)*params.mask.z+0.5,0.0,1.0);
-    if clip<=0.0 {return vec4f(0.0);}
-    let layers=layers_at_doc(doc);
-    var a=layers.paint;
-    var difference=layers.delta;
+// Resolve the active layer and its backdrop at the same texel *before*
+// doing any downsampling. The underlying colour can vary across the
+// filtered pen edge, so filtering the two masks independently is unsafe.
+struct Contact {
+    before: vec3f,
+    delta: vec3f,
+}
+
+fn visible(a:vec4f,background:vec3f)->vec3f {
+    return a.rgb*params.base.a+background*(1.0-a.a*params.base.a);
+}
+
+fn contact_at(point:vec2i)->Contact {
+    let stride=i32(params.effect.z);
+    let q=(point-vec2i(params.crop.xy))/stride;
+    let doc=vec2f(point)+vec2f(0.5);
+    let paint=substrate(active_plane,q);
+    let lower=lower_at(q);
+    let back=lower.rgb+params.base.rgb*(1.0-lower.a);
+    let unchanged=Contact(visible(paint,back),vec3f(0.0));
+    var drag=vec4f(0.0);
+    if params.effect.x==2u {drag=textureLoad(fresh_map,q,0);}
+    var a=paint;
+    var difference=drag;
     if params.effect.x!=2u {
-        let uv=local/params.viewport.zw;
-        let q=vec2i(clamp(uv*params.mask.xy,vec2f(0.0),params.mask.xy-vec2f(1.0)));
         let fresh=textureLoad(fresh_map,q,0);
-        if fresh.a<=0.0 {return vec4f(0.0);}
+        if fresh.a<=0.0 {return unchanged;}
         let cap=params.style.y;
         let change=accumulate_ink(q,fresh,cap);
         let old=change.previous;
@@ -206,8 +185,8 @@ fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
         let weight=clamp((goal.a-old.a)/max(1.0-old.a,1.0e-7),0.0,1.0);
         let ink=params.effect.y>>8u;
         if ink>1u {
-            a=mounted_ink(layers.paint,old,ink-1u,doc);
-            difference=mounted_ink(layers.paint,goal,ink-1u,doc)-a;
+            a=mounted_ink(paint,old,ink-1u,doc);
+            difference=mounted_ink(paint,goal,ink-1u,doc)-a;
         } else if ink==1u {
             let added=goal.rgb-old.rgb*(1.0-weight);
             if (params.effect.y & 1u)!=0u {
@@ -219,7 +198,63 @@ fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
             difference=-a*weight;
         }
     }
-    if all(abs(difference)<vec4f(1.0e-7)) {return vec4f(0.0);}
-    let back=layers.below.rgb+params.base.rgb*(1.0-layers.below.a);
-    return correction(visible_color(a,back),visible_color(a+difference,back))*clip;
+    let first=visible(a,back);
+    return Contact(first,visible(a+difference,back)-first);
+}
+
+fn project_cell(index:vec2i,block:i32)->Contact {
+    let stride=i32(params.effect.z);
+    let last=vec2i(params.document.zw)-vec2i(1);
+    let origin=clamp(index,vec2i(0),last/block)*block;
+    let low=vec2i(params.crop.xy);
+    let high=low+vec2i(params.crop.zw)*stride-vec2i(1);
+    // Outside the crop the overlay is identically zero. Repeat the outer
+    // unchanged colour in that halo, never an edge of the live deposit.
+    let start=clamp(origin,low,high);
+    let stop=min(last,high);
+    if block<=stride {return contact_at(min(start,stop));}
+    var base=vec3f(0.0);
+    var change=vec3f(0.0);
+    for(var y=0;y<block;y+=stride) {
+        for(var x=0;x<block;x+=stride) {
+            let tap=contact_at(clamp(origin+vec2i(x,y),low,stop));
+            base+=tap.before;
+            change+=tap.delta;
+        }
+    }
+    let weight=f32(stride*stride)/f32(block*block);
+    return Contact(base*weight,change*weight);
+}
+
+fn between(a:Contact,b:Contact,t:f32)->Contact {
+    return Contact(mix(a.before,b.before,t),mix(a.delta,b.delta,t));
+}
+
+fn project_contact(doc:vec2f)->Contact {
+    let block=i32(max(params.reduction.x,params.effect.z));
+    let uv=doc/f32(block)-vec2f(0.5);
+    let p=vec2i(floor(uv));
+    let t=fract(uv);
+    let a=project_cell(p,block);
+    if all(t==vec2f(0.0)){return a;}
+    let b=project_cell(p+vec2i(1,0),block);
+    let c=project_cell(p+vec2i(0,1),block);
+    let d=project_cell(p+vec2i(1,1),block);
+    return between(between(a,b,t.x),between(c,d,t.x),t.y);
+}
+
+@fragment
+fn fs_liquid(@builtin(position) pixel:vec4f) -> @location(0) vec4f {
+    let local=pixel.xy-params.viewport.xy;
+    let delta=local-params.document.xy;
+    let m=params.basis;
+    let doc=vec2f(delta.x*m.w-delta.y*m.z,delta.y*m.x-delta.x*m.y)/(m.x*m.w-m.y*m.z);
+    let edge=min(doc,params.document.zw-doc);
+    let clip=clamp(min(edge.x,edge.y)*params.mask.z+0.5,0.0,1.0);
+    if clip<=0.0 {return vec4f(0.0);}
+    let pair=project_contact(doc);
+    if all(abs(pair.delta)<vec3f(1.0e-7)) {return vec4f(0.0);}
+    let before=surface_color(clamp(pair.before,vec3f(0.0),vec3f(1.0)));
+    let after=surface_color(clamp(pair.before+pair.delta,vec3f(0.0),vec3f(1.0)));
+    return correction(before,after)*clip;
 }

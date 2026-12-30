@@ -66,7 +66,8 @@ pub(crate) struct Liquid {
 }
 
 impl Brush {
-    pub(crate) fn uses_liquid(&self) -> bool {
+    /// Whether this pen needs a pigment reservoir for each stroke.
+    pub fn uses_liquid(&self) -> bool {
         self.wetness > 0.0 || self.dilution > 0.0 || self.color_pickup > 0.0
     }
 }

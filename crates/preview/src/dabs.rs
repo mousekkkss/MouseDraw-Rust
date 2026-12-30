@@ -78,6 +78,8 @@ struct Mapping {
     y: Vec2,
     size: Vec2,
     step: f32,
+    // Document pixels per cell in the actual projection, before bilinear filtering.
+    block: u32,
 }
 
 impl Mapping {
@@ -89,7 +91,7 @@ impl Mapping {
         let origin = corners[0];
         let x = (corners[1] - origin) / size.x;
         let y = (corners[3] - origin) / size.y;
-        let scale = x.length().min(y.length()) * ppp;
+        let scale = x.length().max(y.length()) * ppp;
         let det = x.x * y.y - x.y * y.x;
         if !scale.is_finite() || scale <= 0. || !det.is_finite() || det == 0. {
             return None;
@@ -100,6 +102,7 @@ impl Mapping {
             y,
             size,
             step: scale.recip().max(1.),
+            block: 1 << (-scale.log2()).floor().clamp(0., 7.) as u32,
         })
     }
 
@@ -223,6 +226,7 @@ struct Prepare<'a> {
     paper: Option<Plane>,
     visible: Rect,
     margin: f32,
+    sample_step: f32,
 }
 
 impl Prepare<'_> {
@@ -241,7 +245,7 @@ impl Prepare<'_> {
         }
         let brush = self.brush;
         let image = brush.tip_at(d.tip_index);
-        let (main, kind) = Head::new(d, image, self.map.step);
+        let (main, kind) = Head::new(d, image, self.sample_step);
         let bounds = self
             .map
             .bounds(&main)
@@ -268,7 +272,7 @@ impl Prepare<'_> {
                     hardness: head.hardness,
                     ..*d
                 };
-                let (second, shape) = Head::new(&other, head.tip.as_ref(), self.map.step);
+                let (second, shape) = Head::new(&other, head.tip.as_ref(), self.sample_step);
                 (
                     second,
                     shape,
@@ -352,7 +356,11 @@ impl Feedback {
             return None;
         }
         let map = Mapping::new(corners, doc, ppp)?;
-        let margin = 1. / ppp;
+        // A changed texel contributes to both neighbours, also for a
+        // fractional pose at 200% or a rotated, reduced projection.
+        let margin = 1. / ppp + if liquid {
+            0.5 * map.block as f32 * (map.x.length() + map.y.length())
+        } else { 0. };
         let visible = clip.intersect(Rect::from_points(&corners).expand(margin));
         if !visible.is_positive() {
             return None;
@@ -380,6 +388,7 @@ impl Feedback {
             paper: source.map(|tex| Plane::new(tex, scale / map.step)),
             visible,
             margin,
+            sample_step: if liquid { 1. } else { map.step },
         };
         let mut area = Rect::NOTHING;
         let mut batch = Batch::default();
