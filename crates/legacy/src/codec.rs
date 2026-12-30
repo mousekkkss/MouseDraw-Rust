@@ -11,7 +11,7 @@ pub enum Bytes {
 }
 
 impl Bytes {
-    fn at(&self, index: usize) -> [u8; 4] {
+    pub(crate) fn at(&self, index: usize) -> [u8; 4] {
         match self {
             Self::Solid(c) => *c,
             Self::Pixels(data) => data[4 * index..4 * index + 4].try_into().unwrap(),

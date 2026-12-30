@@ -9,6 +9,8 @@ mod hints;
 mod pages;
 pub use layers::{layer_sources,restore_sources,LayerSources};
 pub use pages::planes_equal;
+mod margins;
+pub use margins::{Margins,Expanded,expand_plane};
 mod colors;
 pub use colors::snapshot_colors;
 use mousedraw_workset::Context;

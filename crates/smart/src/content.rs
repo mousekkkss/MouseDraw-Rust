@@ -291,6 +291,7 @@ fn legacy_peers(
     let mut peers=vec![data.peer(id)];
     let Some(identity)=data.id.as_deref().filter(|v|!v.is_empty()&&v.len()<256)else{return Ok(peers)};
     let mut checked=BTreeSet::from([data.slot()?]);
+    let mut margins=None;
     let mut work=budget.saturating_mul(4).min(1<<30);
     for l in &d.layers{
         ctx.checkpoint()?;
@@ -311,6 +312,12 @@ fn legacy_peers(
                     work=work.checked_sub(d.metadata.get(key).map_or(0,|s|s.len())).ok_or(LIMIT)?;
                 }
                 io::legacy_originals::object_slot(d,index,budget,ctx)?;
+            }else{
+                if margins.is_none(){
+                    margins=Some(io::legacy_originals::Margins::read(d,budget/2,ctx)?);
+                }
+                let book=margins.as_ref().ok_or(BAD)?;
+                if !book.same(data.slot()?,book,index,&mut work,ctx)?{return Err(CONFLICT.into());}
             }
             same_source(d,data,&v,&mut work,ctx)?;
         }
@@ -395,20 +402,28 @@ pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
         }
     }
     drop(data);
-    let src=if attachment.is_some(){
+    let (src,origin)=if attachment.is_some(){
         let bytes=d.assets.get(&format!("mds1.asset.{slot}")).ok_or(BAD)?;
-        Source::from_bytes(bytes.clone(),&l.name,budget,ctx)?
+        (Source::from_bytes(bytes.clone(),&l.name,budget,ctx)?,None)
     }else{
-        let pixels=d.planes.get(&format!("mds1.plane.{slot}")).ok_or(BAD)?;
-        let mut scene=Document::new(d.width,d.height,d.depth)?;
-        scene.paper=None;scene.active_mut().pixels=pixels.clone();
-        Source::from_document(scene,&l.name,budget,ctx)?
+        let cache=io::legacy_originals::expand_plane(d,slot,budget,ctx)?;
+        let mut scene=Document::new(cache.size[0],cache.size[1],d.depth)?;
+        scene.paper=None;
+        scene.dpi=72.;
+        scene.active_mut().name=l.name.clone();
+        scene.active_mut().pixels=cache.pixels;
+        let free=budget.checked_sub(cache.retained).ok_or(LIMIT)?;
+        (Source::from_document(scene,&l.name,free,ctx)?,Some(cache.origin))
     };
     let mut next=d.clone();
     let mut item=src.item(d,Matrix::IDENTITY,linked);
     for peer in peers{
         ctx.checkpoint()?;
-        let initial=if let (Some(_),Some(map))=(attachment,peer.placement){
+        let initial=if let Some([x,y])=origin{
+            // The source canvas was expanded before applying the saved
+            // matrix. Its local (0, 0) is the old cache's top left.
+            Matrix([1.,0.,x as f64,0.,1.,y as f64,0.,0.,1.])
+        }else if let Some(map)=peer.placement{
             Matrix::rescale(src.size(),[1,1]).then(matrix(map))
         }else{Matrix::rescale(src.size(),d.dimensions())};
         item.reset=initial;

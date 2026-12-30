@@ -350,9 +350,11 @@ fn legacy(d:&Document,l:&Layer,budget:usize,ctx:&Context)->Result<Payload>{
     if developed&&(!object["attachment"].is_null()||!object["linked"].is_null()){return Err(DAMAGED.into());}
     let record=if developed{&object["develop"]}else{object};
     if !developed&&record["attachment"].is_null(){
-        let n=object["source"].as_u64().ok_or(BAD)?;
-        let plane=d.planes.get(&format!("mds1.plane.{n}")).ok_or(BAD)?;
-        let raw=clipboard::encode(PixelFormat::Png,d.dimensions(),d.depth,plane,budget/2,ctx)?;
+        let n=object["source"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or(BAD)?;
+        drop(root);
+        let cache=io::legacy_originals::expand_plane(d,n,budget,ctx)?;
+        let free=budget.checked_sub(cache.retained).ok_or(LIMIT)?;
+        let raw=clipboard::encode(PixelFormat::Png,cache.size,d.depth,&cache.pixels,free/2,ctx)?;
         return Ok(Payload{name:filename(&l.name,"png"),data:raw.into(),kind:PayloadKind::Pixels});
     }
     let index=record["attachment"].as_u64().ok_or(DAMAGED)?;

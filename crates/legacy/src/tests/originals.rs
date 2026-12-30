@@ -2,6 +2,63 @@ use super::*;
 use crate::originals as recover;
 use std::sync::Arc;
 
+#[test]
+fn a_cached_source_restores_each_high_and_low_margin_grid_before_repositioning(){
+    let ctx=Context::standalone();
+    let base=json!({
+        "width":1,"height":1,"dpi":72,"depth":16,"active":"one",
+        "layers":[{"id":"one","name":"Example","image":0,"smart":{"source":1,"matrix":[1,0,0,1,2,1]}}],
+        "margins":{"1":[{"x":-1,"y":-1,"w":258,"h":1,"attachment":0}]},
+        "assets":[{"size":20,"parts":[3,4,5,6]}]
+    });
+    let data=fixture(base,&[&[0],&[1],&[0],&[2]],&[
+        vec![0,0,0,0,0],vec![0,1,2,3,255],vec![0,4,5,6,255],
+        vec![0,18,52,86,0],vec![0,86,18,52,0],
+        vec![0,9,10,11,0],vec![0,41,42,43,0],
+    ],&[]);
+    let doc=from_bytes(&data,LIMIT,&ctx).unwrap().doc;
+    let cached=recover::expand_plane(&doc,1,LIMIT,&ctx).unwrap();
+    assert_eq!(cached.size,[258,2]);
+    assert_eq!(cached.origin,[-1,-1]);
+    assert_eq!(cached.pixels.pixel(1,1),[0x104,0x205,0x306,65535]);
+    assert_eq!(cached.pixels.pixel(0,1),[0;4]);
+    assert_eq!(cached.pixels.pixel(255,0),[0x1209,0x340a,0x560b,0]);
+    assert_eq!(cached.pixels.pixel(256,0),[0x5629,0x122a,0x342b,0]);
+    assert_eq!(cached.pixels.pixel(257,0),cached.pixels.pixel(256,0));
+    assert!(recover::expand_plane(&doc,1,cached.retained,&ctx).is_err());
+    let mut altered=doc.clone();
+    altered.metadata.insert("mds1.parts".into(),"[[5,5,4,6]]".into());
+    assert!(recover::expand_plane(&altered,1,LIMIT,&ctx).is_err());
+    for (key,v) in [("width",json!(2)),("depth",json!(8)),
+            ("referenceBoard",json!({"photos":[{"data":0}]})),
+            ("margins",json!({"1":[{"x":0,"y":0,"w":258,"h":1,"attachment":0}]}))]{
+        let mut copy=doc.clone();
+        let mut root=serde_json::from_str::<Value>(&copy.metadata["mds1.root"]).unwrap();
+        root[key]=v;
+        copy.metadata.insert("mds1.root".into(),root.to_string().into());
+        assert!(recover::expand_plane(&copy,1,LIMIT,&ctx).is_err());
+    }
+}
+
+#[test]
+fn a_far_legacy_margin_is_local_to_its_content_and_does_not_allocate_the_gap(){
+    let ctx=Context::standalone();
+    let root=json!({
+        "width":1,"height":1,"dpi":72,"active":"one",
+        "layers":[{"id":"one","name":"Example","image":0,"smart":{"source":1,"matrix":[1,0,0,1,0,0]}}],
+        "margins":{"1":[{"x":70000,"y":8,"w":1,"h":1,"attachment":0}]},
+        "assets":[{"size":5,"parts":[1]}]
+    });
+    let data=fixture(root,&[&[0],&[0]],&[vec![0;5],vec![0,7,8,9,10]],&[]);
+    let mut doc=from_bytes(&data,LIMIT,&ctx).unwrap().doc;
+    let cached=recover::expand_plane(&doc,1,LIMIT,&ctx).unwrap();
+    assert_eq!(cached.origin,[70000,8]);
+    assert_eq!(cached.size,[1,1]);
+    assert_eq!(cached.pixels.pixel(0,0),rgba16([7,8,9,10]));
+    doc.planes.get_mut("mds1.plane.1").unwrap().row_mut(0,0,1)[0]=[257,0,0,0];
+    assert!(recover::expand_plane(&doc,1,LIMIT,&ctx).is_err());
+}
+
 fn child(mut meta:Value)->Vec<u8>{
     meta["depth"]=json!(16);
     meta["width"]=json!(257);

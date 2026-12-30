@@ -334,6 +334,69 @@ fn identical_old_attachments_allow_independent_maps_but_not_mixed_roles_or_links
 }
 
 #[test]
+fn a_canvas_cached_object_recovers_its_hidden_strip_at_the_old_transform(){
+    use io::clipboard;
+    let ctx=Context::standalone();
+    let mut d=host();
+    let mut cache=Tiles::default();
+    cache.row_mut(7,3,156)[0]=[123,4,5,0];
+    d.planes.insert("mds1.plane.3".into(),cache);
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),serde_json::json!({
+        "smart":{"source":3,"id":"saved","matrix":[1,0,0,1,11,2]}
+    }).to_string().into());
+    d.metadata.insert("mds1.root".into(),serde_json::json!({
+        "width":156,"height":22,"depth":16,
+        "margins":{"3":[{"x":-4,"y":2,"w":2,"h":1,"attachment":0}]}
+    }).to_string().into());
+    d.metadata.insert("mds1.parts".into(),"[[5,5]]".into());
+    d.assets.insert("mds1.asset.0".into(),vec![0,0,91,1,255,0,52,4,13,255].into());
+    let expected=[52,0x5b04,0x10d,65535];
+    let exported=extract_content(&d,1,CAP,&ctx).unwrap();
+    let bitmap=clipboard::decode(clipboard::Format::Png,&exported.data,CAP,&ctx).unwrap();
+    assert_eq!(bitmap.size,[12,2]);
+    assert_eq!(bitmap.depth,Depth::Sixteen);
+    assert_eq!(bitmap.pixels.pixel(0,0),expected);
+    assert_eq!(bitmap.pixels.pixel(11,1),[123,4,5,0]);
+    upgrade(&mut d,1,CAP,&ctx).unwrap();
+    let item=info(&d,1).unwrap();
+    assert_eq!(item.dimensions,[12,2]);
+    assert_eq!(item.reset.0,translate(-4.,2.));
+    assert_eq!(item.matrix.0,translate(7.,4.));
+    let (_,mut child)=edit_source(&d,1,CAP,&ctx).unwrap();
+    assert_eq!(child.active_layer().pixels.pixel(11,1),[123,4,5,0]);
+    child.active_mut().pixels.row_mut(11,1,12)[0]=[22,33,44,65535];
+    replace(&mut d,1,make(child),None,false,CAP,&ctx).unwrap();
+    assert_eq!(d.active_layer().pixels.pixel(7,4),expected);
+    assert_eq!(d.active_layer().pixels.pixel(18,5),[22,33,44,65535]);
+}
+
+#[test]
+fn a_shared_cached_source_must_agree_on_off_canvas_content_too(){
+    let ctx=Context::standalone();
+    let mut d=old_pair();
+    for (i,l) in d.layers.iter_mut().enumerate(){
+        l.metadata.insert(effect::OLD_ROW.into(),serde_json::json!({
+            "smart":{"id":"same","source":i+1,"matrix":[1,0,0,1,0,0]}
+        }).to_string().into());
+        d.planes.insert(format!("mds1.plane.{}",i+1),Tiles::default());
+    }
+    d.metadata.insert("mds1.root".into(),serde_json::json!({
+        "width":156,"height":22,"depth":16,
+        "margins":{"1":[{"x":-1,"y":0,"w":1,"h":1,"attachment":0}],
+                   "2":[{"x":-1,"y":0,"w":1,"h":1,"attachment":1}]}
+    }).to_string().into());
+    d.metadata.insert("mds1.parts".into(),"[[5,5],[5,5]]".into());
+    d.assets.insert("mds1.asset.0".into(),vec![0,1,2,3,0,0,4,5,6,0].into());
+    d.assets.insert("mds1.asset.1".into(),vec![0,1,2,3,0,0,4,5,7,0].into());
+    assert!(upgrade(&mut d,1,CAP,&ctx).unwrap_err().contains("不同原稿"));
+    assert!(!d.active_layer().metadata.contains_key(META));
+    assert_ne!(extract_content(&d,1,CAP,&ctx).unwrap().data,extract_content(&d,2,CAP,&ctx).unwrap().data);
+    d.assets.insert("mds1.asset.1".into(),d.assets["mds1.asset.0"].to_vec().into());
+    upgrade(&mut d,2,CAP,&ctx).unwrap();
+    assert_eq!(info(&d,1).unwrap().id,info(&d,2).unwrap().id);
+}
+
+#[test]
 fn legacy_plane_collision_compares_hidden_16_bit_colour_before_joining(){
     let ctx=Context::standalone();
     let mut d=old_pair();
