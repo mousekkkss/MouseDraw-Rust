@@ -53,7 +53,7 @@ impl Brush {
     /// a normalized stroke. No wire fields are added. A false result asks
     /// the caller to exchange the exact committed tiles instead.
     pub fn supports_ink6(&self) -> bool {
-        if self.dual.as_ref().is_some_and(|d| d.independent.is_some())
+        if self.has_procedural() || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
         }
@@ -184,7 +184,7 @@ impl Brush {
                     || self.pressure_opacity
                     || !self.dynamics.flow.0.is_empty()
                     || self.hardness < 0.995
-                    || self.tip.is_some()
+                    || self.tip.as_ref().is_some_and(|t| !t.generated)
                     || self.texture_strength > 0.)));
             self.sampling = if advanced || fine { Sampling::Native } else { Sampling::Classic };
         }

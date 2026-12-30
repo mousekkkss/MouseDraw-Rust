@@ -51,18 +51,27 @@ const CURVES: [&str; 20] = [
 ];
 
 fn shape(ui: &mut Ui, tip: &mut TipShape) {
+    use mousedraw_ink::Program;
     let options = [
         (TipShape::Round, "圆形"),
         (TipShape::Rectangle, "矩形"),
         (TipShape::Diamond, "菱形"),
         (TipShape::Pixel, "像素"),
+        (Program::Grain.shape(), "颗粒"),
+        (Program::Chalk.shape(), "粉笔"),
+        (Program::Pastel.shape(), "粉彩"),
+        (Program::Flat.shape(), "扁头"),
+        (Program::Bristle.shape(), "鬃毛"),
+        (Program::Spray.shape(), "喷溅"),
+        (Program::Water.shape(), "水彩"),
     ];
     egui::ComboBox::from_id_salt("tip-shape")
         .selected_text(
             options
                 .iter()
-                .find(|(v, _)| v == tip)
-                .map_or("圆形", |p| p.1),
+                .find(|(v, _)| v == tip || matches!((*v, *tip),
+                    (TipShape::Procedural { kind: a, .. }, TipShape::Procedural { kind: b, .. }) if a == b))
+                .map_or("预设笔尖", |p| p.1),
         )
         .width(ui.available_width())
         .show_ui(ui, |ui| {
@@ -70,6 +79,12 @@ fn shape(ui: &mut Ui, tip: &mut TipShape) {
                 ui.selectable_value(tip, v, title);
             }
         });
+    if let TipShape::Procedural { flip_x, flip_y, .. } = tip {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(flip_x, "水平翻转");
+            ui.checkbox(flip_y, "垂直翻转");
+        });
+    }
 }
 fn heading(ui: &mut Ui, b: &mut Brush) {
     #[derive(Clone, Copy, PartialEq)]

@@ -4,7 +4,7 @@ use mousedraw_ink::{
     Brush, Curve, DualMode, DualStroke, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
     TipShape,
 };
-use mousedraw_ink::{Contact, Driver, InputSource, Paper, Sampling};
+use mousedraw_ink::{Contact, Driver, InputSource, Paper, Program, Sampling};
 use serde_json::Value;
 use std::f32::consts::PI;
 
@@ -404,6 +404,19 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     read_mouse(raw, budget, false)
 }
 
+fn program(kind: &str) -> Option<Program> {
+    Some(match kind {
+        "grain" => Program::Grain,
+        "chalk" => Program::Chalk,
+        "flat" => Program::Flat,
+        "pastel" => Program::Pastel,
+        "bristle" => Program::Bristle,
+        "water" => Program::Water,
+        "spray" => Program::Spray,
+        _ => return None,
+    })
+}
+
 pub(crate) fn parameter_only(raw: &Value) -> bool {
     let sequence = &raw["sequence"];
     let dual = &raw["advanced"]["dual"];
@@ -492,30 +505,23 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             )?);
         }
         "round" => {}
-        "square" | "flat" => b.shape = TipShape::Rectangle,
+        "square" => b.shape = TipShape::Rectangle,
         "pixel" => b.shape = TipShape::Pixel,
         "star" | "ring" | "leaf" => {
             b.tip = Some(geometric(kind, budget)?);
             preset.warn("几何笔尖以程序生成的覆盖图近似");
         }
-        "grain" | "bristle" | "chalk" | "pastel" => {
-            if kind == "pastel" {
-                b.shape = TipShape::Rectangle;
+        _ => {
+            let Some(head) = program(kind) else {
+                return Err("未知的 MouseDraw 笔尖类型".into());
+            };
+            b.shape = head.shape();
+            if head == Program::Bristle && raw["fibers"].is_object() {
+                preset.warn("自定义毛束暂采用标准鬃毛笔尖");
             }
-            b.grain = 0.52;
-            preset.warn("程序化笔头使用本机颗粒模型近似");
+            // Water is a footprint, not an implicit pigment reservoir.
+            // Likewise discrete spray droplets never enable a timed gun.
         }
-        "water" => {
-            if raw.get("wet").is_none() {
-                b.wetness = 0.5;
-            }
-        }
-        "spray" => {
-            b.scatter = b.scatter.max(0.5);
-            b.airbrush_hz = 24.0;
-            preset.warn("喷雾采用连续散布近似");
-        }
-        _ => return Err("未知的 MouseDraw 笔尖类型".into()),
     }
     if flag(&raw["ribbon"], "enabled") {
         preset.warn("丝带沿笔画方向盖印，未复原连续变形");
@@ -732,6 +738,10 @@ fn advanced_settings(
         b.tip.clone()
     } else { None };
     if flag(shape, "enabled") {
+        if let TipShape::Procedural { flip_x, flip_y, .. } = &mut b.shape {
+            *flip_x = flag(shape, "flipX");
+            *flip_y = flag(shape, "flipY");
+        }
         b.projection = flag(shape, "projection");
         b.controls.roundness = controls(&shape["roundness"], 0.25);
         b.controls.spacing = controls(&shape["spacing"], 0.2);
@@ -789,9 +799,14 @@ fn advanced_settings(
     if flag(dual, "enabled") {
         let kind = text(dual, "tip");
         let shape = match kind {
-            "square" | "flat" | "pastel" => TipShape::Rectangle,
+            "square" => TipShape::Rectangle,
             "pixel" => TipShape::Pixel,
-            _ => TipShape::Round,
+            "round" | "sample" | "star" | "ring" | "leaf" => TipShape::Round,
+            _ => TipShape::Procedural {
+                kind: program(kind).unwrap_or(Program::Chalk),
+                flip_x: flag(dual, "flip"),
+                flip_y: flag(dual, "flipY"),
+            },
         };
         let tip = if matches!(kind, "sample" | "star" | "ring" | "leaf") {
             let mask = match kind {
@@ -815,8 +830,10 @@ fn advanced_settings(
                 budget,
             )?)
         } else {
-            if !matches!(kind, "round" | "square" | "flat" | "pixel") {
-                preset.warn("程序化副笔尖采用基础轮廓近似，独立笔距与散布保留");
+            if !kind.is_empty() && !matches!(kind, "round" | "square" | "pixel")
+                && program(kind).is_none()
+            {
+                preset.warn("未知副笔尖按旧版默认粉笔处理");
             }
             None
         };

@@ -152,6 +152,9 @@ impl Head {
                 TipShape::Round => 0.,
                 TipShape::Rectangle => 1.,
                 TipShape::Diamond => 2.,
+                // Procedural heads use the image branch above. The caller
+                // rejects cache misses before a draw batch is built.
+                TipShape::Procedural { .. } => 4.,
                 TipShape::Pixel => {
                     rx = (2. * rx).round().max(1.) * 0.5;
                     ry = (2. * ry).round().max(1.) * 0.5;
@@ -252,6 +255,9 @@ impl Prepare<'_> {
         }
         let brush = self.brush;
         let image = brush.tip_at(d.tip_index);
+        if matches!(d.shape, TipShape::Procedural { .. }) && image.is_none() {
+            return None;
+        }
         let (main, kind) = Head::new(d, image, self.sample_step);
         let bounds = self
             .map
@@ -353,6 +359,18 @@ impl Feedback {
         if brush.independent_dual() {
             return None;
         }
+        // A cold program belongs to the worker. Do not substitute a round
+        // impression or generate a texture on the foreground thread.
+        let mut cached;
+        let brush = if brush.has_procedural() {
+            cached = brush.clone();
+            if !cached.attach_prepared() {
+                return None;
+            }
+            &cached
+        } else {
+            brush
+        };
         let layer = doc.active_layer();
         let layer_gain =
             (f32::from(layer.opacity) / 65535.) * (f32::from(layer.fill_opacity) / 65535.);

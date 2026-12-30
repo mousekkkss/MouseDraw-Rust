@@ -73,15 +73,21 @@ impl DisplayInk {
                 .is_some_and(|l| l.id == doc.active);
         let predict =
             preview && opaque && !layer.alpha_lock && brush.paint_mode == Default::default();
-        let sampler = preview.then(|| {
-            PreviewSampler::new(
-                brush.clone(),
+        let sampler = if preview {
+            let mut local = brush.clone();
+            if local.has_procedural() && !local.attach_prepared() {
+                return Self::default();
+            }
+            Some(PreviewSampler::new(
+                local,
                 spec.tool,
                 spec.color,
                 spec.seed,
                 doc.dimensions(),
-            )
-        });
+            ))
+        } else {
+            None
+        };
         let mut line = Self {
             preview,
             predict,

@@ -1,0 +1,124 @@
+use super::*;
+
+fn pen(kind: Program, size: f32) -> Brush {
+    Brush { size, hardness: 1., shape: kind.shape(), contact: Contact::Legacy,
+        pressure_size: false, ..Default::default() }
+}
+
+#[test]
+fn pencil_and_chalk_preserve_the_source_draw_order_and_the_full_range_of_byte_alpha() {
+    // Separate integer reference including rejected specks and the four
+    // transparent corners. Compare only the fully covered central square,
+    // independent of the platform's circular antialiasing at the edge.
+    for (kind, power) in [(Program::Grain, 3), (Program::Chalk, 1),
+        (Program::Pastel, 2), (Program::Flat, 1), (Program::Water, 1)]
+    {
+        let mut b = pen(kind, 32.);
+        b.prepare_procedural();
+        let tip = b.tip.unwrap();
+        assert_eq!((tip.width(), tip.height()), (64,64));
+        let mut state = 942_u64;
+        let mut random = || {
+            state ^= (state << 13) & 0xffff_ffff;
+            state ^= state >> 17;
+            state ^= (state << 5) & 0xffff_ffff;
+            state as f64 * (1. / 4294967296.)
+        };
+        for (i, &word) in tip.coverage().iter().enumerate() {
+            let v = random();
+            let gain = match kind {
+                Program::Chalk => if v <= 0.37 { 0. } else { random() },
+                Program::Flat => 0.77 + 0.23*v,
+                Program::Water => 0.48 + 0.52*v,
+                _ => v.powi(power),
+            };
+            let (x,y) = (i%64, i/64);
+            if (15..49).contains(&x) && (15..49).contains(&y) {
+                let byte = (255.*gain).round_ties_even() as u16;
+                assert_eq!(word, byte*257, "{kind:?} at ({x},{y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_masks_translate_with_the_tip_and_are_independent_of_stroke_seed() {
+    for kind in [Program::Grain,Program::Chalk,Program::Flat,Program::Pastel,
+        Program::Water,Program::Spray,Program::Bristle]
+    {
+        for high in [false,true] {
+            let mut b = pen(kind,16.).for_precision(high);
+            b.spacing=2.5;
+            let mut a=Grid::blank(5);
+            let mut c=Grid::blank(13);
+            let mut stroke=Stroke::new(b.clone(), Tool::Brush, INK, 51);
+            stroke.push(point(16.5,20.5),&mut a);
+            stroke.finish_at(point(56.5,20.5),&mut a);
+            let mut other=Stroke::new(b, Tool::Brush, INK, 0x7394_abcd);
+            other.push(point(16.5,20.5),&mut c);
+            let mut partial=false;
+            for y in 12..=28 { for x in 8..=24 {
+                assert_eq!(a.at(x,y), a.at(x+40,y), "{kind:?} at ({x},{y})");
+                assert_eq!(a.at(x,y), c.at(x,y), "{kind:?} at ({x},{y})");
+                let alpha=a.at(x,y)[3];
+                partial |= alpha>0 && alpha<65535 && alpha%257!=0;
+            }}
+            assert!(partial, "{kind:?} must retain sub-byte interpolated coverage");
+        }
+    }
+}
+
+#[test]
+fn odd_dimension_flips_and_rebuilding_an_edited_temporary_mask_preserve_the_recipe() {
+    let mut original=pen(Program::Chalk,32.5);
+    original.prepare_procedural();
+    let mut flipped=original.clone();
+    flipped.shape=TipShape::Procedural{kind:Program::Chalk,flip_x:true,flip_y:true};
+    flipped.prepare_procedural();
+    let a=original.tip.as_ref().unwrap();
+    let b=flipped.tip.as_ref().unwrap();
+    assert_eq!((a.width(),b.width()),(65,65));
+    assert!(a.coverage().iter().rev().eq(b.coverage()));
+    flipped.size=60.;
+    flipped.hardness=0.3;
+    flipped.prepare_procedural();
+    assert_eq!(flipped.tip.as_ref().unwrap().width(),120);
+    assert!(!flipped.supports_ink6());
+    let mut plain=Brush::default();
+    assert!(plain.attach_prepared());
+    assert_eq!(plain.procedural_bytes(),0);
+    assert!(plain.supports_ink6());
+    let mut authored=pen(Program::Flat,72.);
+    authored.tip=Texture::new(1,1,vec![23177]);
+    authored.prepare_procedural();
+    assert_eq!(authored.tip.as_ref().unwrap().coverage(), &[23177]);
+    let v=serde_json::to_value(&authored).unwrap();
+    assert_eq!(v["tip"]["coverage"][0],23177);
+}
+
+#[test]
+fn primary_and_secondary_programs_are_individually_interpolated_before_multiplication() {
+    for high in [false,true] {
+        let a=pen(Program::Flat,20.).for_precision(high);
+        let b=pen(Program::Chalk,15.).for_precision(high);
+        let dual=Brush { dual:Some(DualTip {
+            shape:b.shape, scale:0.75, ratio:1., hardness:b.hardness,
+            independent:Some(DualStroke { press:false, scatter:0., ..Default::default() }),
+            ..Default::default()
+        }), ..a.clone() };
+        let mut primary=Grid::blank(8);
+        let mut secondary=Grid::blank(13);
+        let mut both=Grid::blank(3);
+        let path=[point(32.5,20.5)];
+        run(&mut primary,Tool::Brush,a,&path);
+        run(&mut secondary,Tool::Brush,b,&path);
+        run(&mut both,Tool::Brush,dual,&path);
+        assert!(both.writes>0);
+        for i in 0..W*H {
+            let a=u32::from(primary.pixels[i][3]);
+            let b=u32::from(secondary.pixels[i][3]);
+            let exact=((a*b+32767)/65535) as u16;
+            assert!(both.pixels[i][3].abs_diff(exact)<=1,"{i} {a} {b}");
+        }
+    }
+}

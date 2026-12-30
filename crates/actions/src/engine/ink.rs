@@ -164,6 +164,7 @@ impl Cost {
         let pages = full.min((copies*extent*(extent*(1.+self.gaps as f64)+self.length/f64::from(EDGE))).ceil() as usize);
         let peak = (3.+(self.longest/0.42).ceil()+pulses(self.peak_us))*f64::from(b.count);
         let bytes = pages.saturating_mul(3*BYTES+128+aux)
+            .saturating_add(b.procedural_bytes())
             .saturating_add((peak as usize).saturating_mul(2*size_of::<Dab>()))
             .saturating_add(n.saturating_mul(3*size_of::<InkPoint>()))
             .saturating_add(self.gaps.saturating_mul(2*size_of::<usize>()));

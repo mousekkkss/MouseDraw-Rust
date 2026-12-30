@@ -537,6 +537,9 @@ impl<'a> Footprint<'a> {
         let u = (dx * self.cos + dy * self.sin) * self.inv_x;
         let v = (dy * self.cos - dx * self.sin) * self.inv_y;
         let (d, half) = match self.shape {
+            // The worker resolves a recipe to a texture before this path.
+            // It must never silently paint an ordinary solid substitute.
+            TipShape::Procedural { .. } => return 0.,
             TipShape::Pixel => {
                 return if u.abs() < 1.0 && v.abs() < 1.0 {
                     1.0

@@ -107,6 +107,21 @@ fn bleed_and_dilution_mix_once_across_opaque_transparent_and_new_pigment() {
     })).unwrap();
     for template in [origin.for_tool(Tool::Brush), old] {
         assert_eq!((template.size, template.wetness, template.dilution), (8., 0.5, 0.25));
+        let coverage = if template.has_procedural() {
+            // The wet pickup still has full chroma. At the centre of an
+            // eight-pixel water head its byte source reduces to four
+            // neighbours of level 3 before the final pigment composite.
+            let mut ready = template.clone();
+            ready.prepare_procedural();
+            let (w,h,mask,_)=ready.tip.as_ref().unwrap().mip(3);
+            assert_eq!((w,h),(8,8));
+            let sample = |i: usize| f32::from(mask[i]) * (1. / 65535.);
+            let top = sample(27) + (sample(28) - sample(27)) * 0.5;
+            let bottom = sample(35) + (sample(36) - sample(35)) * 0.5;
+            let amount = ((top + (bottom - top) * 0.5) * 65535. + 0.5) as u16;
+            assert!((31000..64000).contains(&amount));
+            amount
+        } else { u16::MAX };
         for high in [false, true] {
             let brush = template.clone().for_precision(high);
             let ink = [25700, 2570, 53970, 65535];
@@ -141,8 +156,17 @@ fn bleed_and_dilution_mix_once_across_opaque_transparent_and_new_pigment() {
                     };
                     expected[channel] = (base + (color - base) * (0.625 * alpha)).round() as u16;
                 }
-                assert_eq!(field.0[4][x], expected);
                 assert_eq!(shown.color, expected);
+                if before[x][3] == 0 {
+                    expected[3] = coverage;
+                } else {
+                    for (dst, original) in expected[..3].iter_mut().zip(before[x]) {
+                        let mix = u32::from(*dst) * u32::from(coverage)
+                            + u32::from(original) * u32::from(65535 - coverage);
+                        *dst = ((mix + 32767) / 65535) as u16;
+                    }
+                }
+                assert_eq!(field.0[4][x], expected);
             }
             let up = InkPoint::new(24.5, 4.5, 1., 24001);
             assert!(pen.finish_at(up, &mut field).is_empty());
@@ -271,7 +295,8 @@ fn dormant_painter_uses_classic_8_and_professional_16_for_basic_deposits() {
                     "painter":{"version":1,"enabled":true,"deposit":"build"}});
                 let brush=legacy_parameters(&raw).unwrap();
                 assert_eq!(brush.sampling,Sampling::LegacyPainter);
-                assert_eq!(brush.grain>0.,grain);
+                assert_eq!(brush.shape==mousedraw_ink::Program::Grain.shape(),grain);
+                assert_eq!(brush.grain, 0., "head grain must not be applied as a paper grain");
                 let bytes=serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":raw})).unwrap();
                 let preset=import("idle.mdbrush",&bytes).unwrap().remove(0);
                 assert_eq!(preset.for_tool(Tool::Brush),brush);
@@ -322,6 +347,40 @@ fn noise_requires_an_active_texture_section_and_reduces_the_real_contact() {
             }
         }
     }
+}
+
+#[test]
+fn seven_programmatic_heads_have_independent_controls_and_no_implicit_spray_or_wetness() {
+    use mousedraw_ink::{Program, TipShape};
+    for (kind, model) in [
+        ("grain",Program::Grain), ("chalk",Program::Chalk), ("pastel",Program::Pastel),
+        ("flat",Program::Flat), ("spray",Program::Spray), ("bristle",Program::Bristle),
+        ("water",Program::Water),
+    ] {
+        let raw = json!({"name":"合成笔头","tip":kind,"size":48,"hardness":0.69,
+            "advanced":{"enabled":true,"shape":{"enabled":true,"flipX":true},
+            "dual":{"enabled":true,"tip":kind,"size":0.5,"flipY":true}}});
+        let b = legacy_parameters(&raw).unwrap();
+        assert!(b.has_procedural() && b.independent_dual());
+        assert_eq!((b.scatter,b.grain,b.airbrush_hz,b.wetness),(0.,0.,0.,0.));
+        assert_eq!(b.shape,TipShape::Procedural { kind:model, flip_x:true, flip_y:false });
+        let second = b.dual.as_ref().unwrap();
+        assert_eq!(second.shape,TipShape::Procedural { kind:model, flip_x:false, flip_y:true });
+        assert!(second.tip.is_none() && b.tip.is_none());
+        let shelf=import("procedural.json",&serde_json::to_vec(&json!([raw])).unwrap()).unwrap();
+        assert_eq!(shelf[0].brush,b);
+        let mut temp=b.clone();
+        temp.prepare_procedural();
+        assert_eq!(temp.tip.as_ref().unwrap().width(),96);
+        assert_eq!(temp.dual.as_ref().unwrap().tip.as_ref().unwrap().width(),64);
+        assert_eq!(temp.style_only(),b);
+        let named=serde_json::to_value(&temp).unwrap();
+        assert!(named["tip"].is_null() && named["dual"]["tip"].is_null());
+        assert_eq!(serde_json::from_value::<Brush>(named).unwrap(),b);
+    }
+    let fallback = legacy_parameters(&json!({"tip":"round","advanced":{"enabled":true,
+        "dual":{"enabled":true}}})).unwrap();
+    assert_eq!(fallback.dual.unwrap().shape,Program::Chalk.shape());
 }
 
 #[test]

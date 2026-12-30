@@ -4,6 +4,7 @@ mod contracts;
 mod contact;
 mod drivers;
 mod second;
+mod recipes;
 mod mirrored;
 mod sector;
 mod gaps;

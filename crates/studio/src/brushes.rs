@@ -148,7 +148,7 @@ fn builtins() -> Vec<Item> {
             "颗粒铅笔",
             Brush {
                 size: 16.,
-                grain: 0.52,
+                shape: mousedraw_ink::Program::Grain.shape(),
                 opacity: 0.90,
                 pressure_opacity: true,
                 tilt: true,

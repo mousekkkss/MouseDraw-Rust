@@ -17,6 +17,10 @@ pub struct Texture {
     rgb: Option<Arc<[[u16; 3]]>>,
     #[serde(skip)]
     levels: Arc<OnceLock<Vec<Level>>>,
+    /// Generated heads are temporary raster resources. Their descriptor,
+    /// including flips, is stored in the brush shape instead of its pixels.
+    #[serde(skip)]
+    pub(crate) generated: bool,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +140,7 @@ impl Texture {
             coverage: coverage.into(),
             rgb: None,
             levels: Arc::default(),
+            generated: false,
         })
     }
 

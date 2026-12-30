@@ -362,6 +362,43 @@ fn independent_mask_cannot_bypass_action_limits_with_a_small_primary_or_nested_a
         assert!(!Step::new("无效副笔尖",bad).available());
     }
 }
+
+#[test]
+fn native_programs_record_only_the_recipe_and_match_both_heads_of_an_imported_action() {
+    let raw=json!({"tip":"chalk","size":9,"flow":0.55,"spacing":0.4,"smoothing":0.,
+        "pressureSize":false,"advanced":{"enabled":true,
+        "shape":{"enabled":true,"flipY":true},
+        "dual":{"enabled":true,"tip":"pastel","size":1.25,"spacing":0.25,
+            "count":2,"scatter":0.25,"flip":true,"flow":0.6}}});
+    let points=json!([{"x":2.5,"y":3.5,"us":0},{"x":10.5,"y":3.5,"us":6000}]);
+    let legacy=json!({"kind":"paint","style":{"brush":raw,"color":"#204060","seed":117},
+        "points":points});
+    let mut b=mousedraw_brushio::legacy_parameters(&raw).unwrap();
+    assert!(b.has_procedural() && b.procedural_bytes()>0);
+    b.prepare_procedural();
+    let spec=StrokeSpec{brush:b,tool:Tool::Brush,color:[32*257,64*257,96*257,65535],seed:117};
+    let op=json!({"kind":"paint","native":spec,"release":true,"points":points});
+    let brush=&op["native"]["brush"];
+    assert!(brush["tip"].is_null() && brush["dual"]["tip"].is_null());
+    assert!(!op.to_string().contains("coverage"));
+    let mut book=Book::default();
+    book.selected_mut().unwrap().steps=vec![Step::new("粉笔与粉彩",op)];
+    let saved=Book::read(&book.encode().unwrap(),false).unwrap();
+    let item=saved.selected().unwrap().steps[0].clone();
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let run_step=|step| run(Document::new(13,7,depth).unwrap(),recipe(vec![step]),
+            Colors::default(),BUDGET,&Context::standalone()).unwrap();
+        let a=run_step(Step::new("旧格式",legacy.clone()));
+        let b=run_step(item.clone());
+        let mut positive=0;
+        for y in 0..7 { for x in 0..13 {
+            let pixel=a.active_layer().pixels.pixel(x,y);
+            if pixel[3]>0 { positive+=1; }
+            assert_eq!(pixel,b.active_layer().pixels.pixel(x,y),"{depth:?} at ({x},{y})");
+        }}
+        assert!(positive>12);
+    }
+}
 #[test]
 fn atn_roundtrip_rejects_truncation_and_unsupported_exports(){
     let mut set=Set::new("示例 🎨");

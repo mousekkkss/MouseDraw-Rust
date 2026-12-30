@@ -170,16 +170,20 @@ pub(crate) struct Mark {
 /// The archived brushes use the 13/17/5 xorshift32 recurrence. Preserve its
 /// unsigned 32-bit wrap and one saved state per dynamic channel group.
 #[derive(Clone, Copy)]
-struct Sequence(u32);
+pub(crate) struct Sequence(pub(crate) u32);
 
 impl Sequence {
     #[inline]
-    fn next(&mut self) -> f32 {
+    pub(crate) fn unit64(&mut self) -> f64 {
         let mut v = self.0;
         v ^= v.wrapping_shl(13);
         v ^= v.wrapping_shr(17);
         self.0 = v ^ v.wrapping_shl(5);
-        (self.0 as f64 / 4294967296.0) as f32
+        f64::from(self.0) / 4294967296.0
+    }
+    #[inline]
+    fn next(&mut self) -> f32 {
+        self.unit64() as f32
     }
     fn jitter(&mut self, extent: f32) -> f32 {
         if extent == 0.0 {

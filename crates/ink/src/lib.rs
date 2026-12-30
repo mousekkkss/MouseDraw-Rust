@@ -34,6 +34,7 @@ mod head;
 mod liquid;
 mod motion;
 mod path;
+mod program;
 mod raster;
 mod pull;
 mod sampling;
@@ -48,6 +49,7 @@ pub use dual::DualStroke;
 pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
+pub use program::Program;
 pub use pull::Pickup;
 pub use sampling::{Contact,Paper,Sampling};
 pub use sequence::{SequenceMode, TipSequence};
@@ -120,6 +122,8 @@ pub enum TipShape {
     Rectangle,
     Diamond,
     Pixel,
+    /// Stored as a compact recipe, resolved on the raster worker at down.
+    Procedural { kind: Program, flip_x: bool, flip_y: bool },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +186,7 @@ impl DualMode {
 pub struct DualTip {
     pub mode: DualMode,
     pub shape: TipShape,
+    #[serde(serialize_with = "program::serialize_tip")]
     pub tip: Option<Texture>,
     pub scale: f32,
     pub ratio: f32,
@@ -276,6 +281,7 @@ pub struct Brush {
     pub controls: Controls,
     pub fade_steps: u32,
     pub shape: TipShape,
+    #[serde(serialize_with = "program::serialize_tip")]
     pub tip: Option<Texture>,
     pub texture: Option<Texture>,
     pub dual: Option<DualTip>,
