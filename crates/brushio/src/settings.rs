@@ -247,17 +247,18 @@ pub(crate) fn painter(
         return Err("PRBR 缺少必要的参数分区".into());
     }
 
-    let tool = |kind: &str| prbr::tool(raw, kind);
-    let paint = tool("paint");
+    let [paint, erase, blend] = ["paint", "erase", "blend"].map(|kind| prbr::tool(raw, kind));
+    let (opacity, flow) = prbr::paint(raw);
     let mut preset = Preset::new(text(raw, "display-name"), Brush::default());
+    preset.prbr_tools = Some(Box::new([paint.into(), erase.into(), blend.into()]));
     // A PRBR blend-property controls wet paint pickup. The independent
     // smudge tool starts with its own 50% pull setting and global gain.
     preset.smudge_drag = Some(0.5);
     if stroke.get("erase-size").is_some() || stroke.get("erase-opacity").is_some() {
-        preset.eraser = Some(tool("erase"));
+        preset.eraser = Some(erase);
     }
     if stroke.get("blend-size").is_some() || stroke.get("blend-opacity").is_some() {
-        preset.smudge = Some(tool("blend"));
+        preset.smudge = Some(blend);
     }
     let curves = dynamics(raw, true, &mut preset);
     let head_name = text(source, "head");
@@ -266,8 +267,8 @@ pub(crate) fn painter(
     let paper = text(source, "custom-stroke texture");
     let mut brush = Brush {
         size: paint.size,
-        opacity: paint.opacity,
-        flow: paint.flow,
+        opacity,
+        flow,
         flat_deposit:n(head,"style",0.)==1.,
         contact:Contact::Legacy,
         hardness: prbr::hardness(head),
@@ -737,6 +738,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             preset.warn("程序化纸纹按本机颗粒模型近似");
         }
     }
+    preset.prbr_tools = prbr::saved(painter);
     if flag(painter, "enabled") {
         b.controls.head_profile = head_profile(&painter["profile"], &mut preset);
         let mode = text(painter,"pigment");

@@ -39,6 +39,42 @@ pub struct ToolSettings {
     pub flow: f32,
 }
 
+/// Original controls for an explicit editor action. Some saved desktop
+/// tools specify a diameter and opacity only. Loading one of those keeps
+/// the edited flow, including zero.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OriginalTool {
+    pub size: f32,
+    pub opacity: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<f32>,
+}
+
+impl OriginalTool {
+    pub fn normalized(self) -> Self {
+        Self {
+            size: if self.size.is_finite() { self.size.clamp(1., 1200.) } else { 20. },
+            opacity: if self.opacity.is_finite() { self.opacity.clamp(0., 1.) } else { 1. },
+            flow: self.flow.filter(|v| v.is_finite()).map(|v| v.clamp(0.001, 1.)),
+        }
+    }
+
+    pub fn apply(self, brush: &mut Brush) {
+        let original = self.normalized();
+        brush.size = original.size;
+        brush.opacity = original.opacity;
+        if let Some(flow) = original.flow {
+            brush.flow = flow;
+        }
+    }
+}
+
+impl From<ToolSettings> for OriginalTool {
+    fn from(tool: ToolSettings) -> Self {
+        Self { size: tool.size, opacity: tool.opacity, flow: Some(tool.flow) }.normalized()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preset {
     pub name: String,
@@ -49,6 +85,10 @@ pub struct Preset {
     pub eraser: Option<ToolSettings>,
     #[serde(default)]
     pub smudge: Option<ToolSettings>,
+    /// Paint, erase and blend in that order. Kept out of brush dynamics,
+    /// tool selection and remote strokes. A fixed tuple bounds old files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prbr_tools: Option<Box<[OriginalTool; 3]>>,
     /// A legacy smudge tool can have a different pull distance from the
     /// delay used by a wet paint brush. Native presets formerly shared it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +124,7 @@ impl Preset {
             warnings: Vec::new(),
             eraser: None,
             smudge: None,
+            prbr_tools: None,
             smudge_drag: None,
             inactive_pressure: None,
         }

@@ -285,6 +285,21 @@ pub(super) struct Draft {
     last: Option<(Group, f64)>,
 }
 impl Draft {
+    pub(super) fn original_tools(&self, cat: &Catalogue) -> Option<[mousedraw_brushio::OriginalTool; 3]> {
+        cat.items.iter().find(|p| p.key == self.key)?.preset.prbr_tools.as_deref().copied()
+    }
+
+    pub(super) fn load_tool(&mut self, cat: &Catalogue, index: usize) {
+        if self.saving || !self.valid(self.tool, cat) {
+            return;
+        }
+        if let Some(tools) = self.original_tools(cat)
+            && let Some(tool) = tools.get(index)
+        {
+            tool.apply(&mut self.value.brush);
+        }
+    }
+
     pub(super) fn record(&mut self, before: Style, group: Group, now: f64) {
         if before == self.value {
             return;
@@ -538,6 +553,59 @@ mod tests {
         let b = cat.restore(tool).unwrap();
         cat.studio = true;
         cat.begin_draft(tool, &b)
+    }
+
+    #[test]
+    fn original_tool_buttons_are_single_draft_edits_and_keep_the_current_tool() {
+        use mousedraw_brushio::OriginalTool;
+        let mut cat = Catalogue::new(Path::new(""));
+        let key = cat.choices.active[0].clone();
+        let tools = [
+            OriginalTool { size: 31., opacity: 0.51324, flow: Some(0.001) },
+            OriginalTool { size: 96., opacity: 0., flow: None },
+            OriginalTool { size: 59., opacity: 0.65, flow: Some(0.23147) },
+        ];
+        let source = &mut cat.items.iter_mut().find(|p| p.key == key).unwrap().preset;
+        source.prbr_tools = Some(Box::new(tools));
+        source.brush.set_smudge_flow(0.45);
+        let mut live = cat.restore(Tool::Brush).unwrap();
+        live.size = 28.25;
+        live.opacity = 0.123456;
+        live.flow = 0.73;
+        cat.remember(Tool::Brush, &live);
+        let mut d = open(&mut cat);
+        assert_eq!(d.value.brush, live);
+        for (i, raw) in tools.iter().enumerate() {
+            let before = d.value.clone();
+            d.load_tool(&cat, i);
+            d.record(before.clone(), Group::Single, 0.01 * i as f64);
+            let mut expected = before.brush.clone();
+            expected.size = raw.size;
+            expected.opacity = raw.opacity;
+            expected.flow = raw.flow.unwrap_or(expected.flow);
+            assert_eq!(d.value.brush, expected);
+            assert_eq!(d.value.effective().smudge_flow(), 0.45);
+            assert_eq!(d.tool, Tool::Brush);
+            d.step(false);
+            assert!(d.value == before);
+            d.step(true);
+            assert_eq!(d.value.brush, expected);
+        }
+        assert_eq!(d.undo.len(), 3);
+        drop(d);
+        assert_eq!(cat.restore(Tool::Brush).unwrap(), live);
+        let mut d = open(&mut cat);
+        d.load_tool(&cat, 2);
+        let saved = cat.apply_draft(&d, false).unwrap();
+        assert_eq!((saved.size, saved.opacity, saved.flow), (59., 0.65, 0.23147));
+        cat.choose("base-1", d.tool).unwrap();
+        assert_eq!(cat.choose(&key, d.tool).unwrap(), saved);
+        let copy = cat.copy_as("合成副本", saved.clone(), &key, d.tool);
+        let bytes = encode(copy.clone()).unwrap();
+        assert!(encode_with_limit(copy, bytes.len() - 1).is_err());
+        let loaded = unpack(Path::new(""), "generated.mdbrush", &bytes, false).unwrap().remove(0);
+        assert_eq!(loaded.preset.prbr_tools.as_deref(), Some(&tools));
+        assert_eq!(loaded.preset.for_tool(d.tool), saved);
     }
 
     #[test]

@@ -102,6 +102,7 @@ fn raw_preset(name: &str, brush: Brush) -> Preset {
         warnings: Vec::new(),
         eraser: None,
         smudge: None,
+        prbr_tools: None,
         smudge_drag: None,
         inactive_pressure: None,
     }
@@ -309,6 +310,11 @@ fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>>
             return Err("无法识别的笔刷版本".into());
         }
         local.preset.brush = local.preset.brush.normalized();
+        if let Some(tools) = &mut local.preset.prbr_tools {
+            for tool in tools.iter_mut() {
+                *tool = tool.normalized();
+            }
+        }
         local.preset.smudge_drag=local.preset.smudge_drag.map(|n|n.clamp(0.,1.));
         local.preset.inactive_pressure=local.preset.inactive_pressure.map(|p|p.normalized());
         vec![local.preset]
@@ -524,6 +530,7 @@ impl Catalogue {
         let mut result=raw_preset(title,brush);
         if let Some(source)=self.items.iter().find(|p|p.key==key) {
             result.inherit_drag(&source.preset,tool);
+            result.prbr_tools = source.preset.prbr_tools.clone();
             if tool==Tool::Smudge {
                 if let Some(saved)=self.choices.tuning[slot(Tool::Brush)].get(key) {
                     result.smudge_drag.get_or_insert(result.brush.drag);

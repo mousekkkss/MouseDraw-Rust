@@ -15,6 +15,75 @@ fn open(raw: &serde_json::Value) -> Preset {
 }
 
 #[test]
+fn prbr_opening_a_preset_and_explicitly_loading_a_tool_have_different_flow_floors() {
+    let mut raw = simple();
+    raw["stroke-properties"] = json!({
+        "size-maximum": 0.5, "paint-size":12.5, "paint-opacity":0.79162,
+        "erase-size":50, "erase-opacity":0, "blend-size":25, "blend-opacity":0.27213
+    });
+    raw["blend-properties"] = json!({"flow":0.25});
+    for (input, initial, manual, blend) in [
+        (0., 0.005, 0.001, 0.001),
+        (0.00231, 0.005, 0.00231, 0.001),
+        (0.57832, 0.578, 0.57832, 0.14458),
+        (0.99976, 1., 0.99976, 0.24994),
+    ] {
+        raw["head-properties"]["flow"] = json!(input);
+        let p = open(&raw);
+        let brush = p.for_tool(Tool::Brush);
+        assert_eq!((brush.size, brush.opacity, brush.flow), (64., 0.792, initial));
+        let saved: Preset = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+        let slots = saved.prbr_tools.as_deref().unwrap();
+        for (i, (size, opacity, flow)) in [
+            (64., 0.79162, manual), (256., 0., manual), (128., 0.27213, blend),
+        ].into_iter().enumerate() {
+            let mut actual = brush.clone();
+            slots[i].apply(&mut actual);
+            assert_eq!(actual, Brush { size, opacity, flow, ..brush.clone() });
+        }
+        assert_eq!(saved.for_tool(Tool::Brush), brush);
+        assert_eq!(saved.for_tool(Tool::Eraser).flow, manual);
+        assert_eq!(saved.for_tool(Tool::Smudge).flow, blend);
+    }
+    let implicit = open(&simple());
+    let tools = implicit.prbr_tools.as_deref().unwrap();
+    assert_eq!((tools[1].size, tools[2].size), (20., 20.));
+    assert!(implicit.eraser.is_none() && implicit.smudge.is_none());
+    assert_eq!(implicit.for_tool(Tool::Smudge).size, 128.);
+}
+
+#[test]
+fn saved_original_slots_are_bounded_and_never_override_the_active_tool() {
+    let raw = json!({"format":"MouseDrawBrush/1","brush":{
+        "name":"合成旧参数","tip":"round","size":57,"opacity":0.89123,"flow":0.00981,
+        "painter":{"enabled":false, "tools":{
+            "paint":{"size":64,"opacity":0.345678},
+            "erase":{"size":9999,"opacity":-1,"flow":0},
+            "blend":{"size":2,"opacity":0.37,"flow":0.73723}
+        }}
+    }});
+    let p = import("legacy.mdbrush",&serde_json::to_vec(&raw).unwrap()).unwrap().remove(0);
+    let mut b = p.for_tool(Tool::Brush);
+    assert_eq!((b.size,b.opacity,b.flow),(57.,0.89123,0.00981));
+    let tools = p.prbr_tools.as_deref().unwrap();
+    tools[0].apply(&mut b);
+    assert_eq!((b.size,b.opacity,b.flow),(64.,0.345678,0.00981));
+    tools[1].apply(&mut b);
+    assert_eq!((b.size,b.opacity,b.flow),(1200.,0.,0.001));
+    tools[2].apply(&mut b);
+    assert_eq!((b.size,b.opacity,b.flow),(2.,0.37,0.73723));
+    let mut saved=serde_json::to_value(&p).unwrap();
+    saved.as_object_mut().unwrap().remove("prbr_tools");
+    let old:Preset=serde_json::from_value(saved.clone()).unwrap();
+    assert!(old.prbr_tools.is_none());
+    assert_eq!(old.for_tool(Tool::Brush),p.for_tool(Tool::Brush));
+    for n in [0, 2, 4, 100] {
+        saved["prbr_tools"]=json!(vec![tools[0];n]);
+        assert!(serde_json::from_value::<Preset>(saved.clone()).is_err());
+    }
+}
+
+#[test]
 fn prbr_spacing_is_rounded_before_the_first_step_at_both_depths() {
     let p = open(&simple());
     assert_eq!((p.brush.size, p.brush.spacing), (128., 0.005));

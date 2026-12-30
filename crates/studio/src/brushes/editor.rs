@@ -1544,6 +1544,7 @@ enum Command {
     Undo,
     Redo,
     Original,
+    OriginalTool(usize),
     Default,
     Apply,
     Save,
@@ -1748,6 +1749,27 @@ fn settings_panel(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, action: &mut 
     let tab = cat.tab;
     ui.spacing_mut().item_spacing.y = 9.5;
     ui.spacing_mut().interact_size.y = 27.;
+    if tab == 2 && let Some(tools) = d.original_tools(cat) {
+        ui.strong("载入 PRBR 原始工具参数");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            let width = ((ui.available_width() - 11.) / 3.).max(60.);
+            let (height, separator) = if width < 102. { (62., "\n") } else { (46., " · ") };
+            for (i, name) in ["画笔", "橡皮擦", "涂抹"].into_iter().enumerate() {
+                let t = tools[i];
+                let small = format!("{:.0} px{separator}{:.0}%", t.size, t.opacity * 100.);
+                let mut button = egui::Button::new(RichText::new(format!("{name}\n{small}")).size(12.));
+                if i == slot(d.tool) {
+                    button = button.fill(ui.visuals().selection.bg_fill);
+                }
+                let hint = t.flow.map_or_else(|| "保留当前流量".to_owned(), |f| format!("流量 {:.3}%", f * 100.));
+                if ui.add_sized([width, height], button).on_hover_text(hint).clicked() {
+                    *action = Command::OriginalTool(i);
+                }
+            }
+        });
+        ui.small("载入直径、不透明度和流量。保留当前工具，保存后生效。");
+    }
     settings(ui, &mut d.value, d.tool, cat);
     if tab == 4
         && ui
@@ -2223,6 +2245,7 @@ impl Desk {
         };
         match event {
             Command::Original => d.value = d.original.clone(),
+            Command::OriginalTool(index) => d.load_tool(cat, index),
             Command::Default => {
                 if let Some(stock) = d.original_preset(cat) {
                     d.value = stock;
