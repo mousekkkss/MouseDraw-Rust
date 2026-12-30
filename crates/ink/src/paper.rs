@@ -5,7 +5,15 @@ use crate::dynamics::{Mark, Sequence};
 use crate::symmetry::Arm;
 use crate::{Brush, Texture, fraction};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, sync::Weak};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    sync::{Arc, Mutex, Weak},
+};
+
+#[cfg(test)]
+#[path = "tests/sheets.rs"]
+mod tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaperMapping {
@@ -52,24 +60,23 @@ impl Brush {
             && self.paper_enabled() && !self.controls.closed_fill && !self.has_ribbon()
     }
 
-    /// Called only on the raster worker's private stroke copy. Replay reuses
+    /// Called only on the rasterizer's private stroke copy. Replay reuses
     /// this plane. Editing, serialization and action IDs use the untouched source.
     pub(crate) fn prepare_surface(&mut self) {
         let Some(surface) = self.controls.paper_surface else { return; };
         if !surface.filters() || !self.prepared_paper_required() { return; }
         let (Some(paper), Some(source)) = (self.paper, &self.texture) else { return; };
+        let key = Treatment::new(surface, paper.depth);
         let owner = source.preview_owner();
         let result = LAST.with(|cache| {
             if let Some(item) = cache.borrow().as_ref()
-                && item.surface == surface && item.depth == paper.depth
+                && item.key == key
                 && item.owner.ptr_eq(&owner)
             {
                 return item.map.clone();
             }
-            let map = surface.build(source, paper.depth);
-            *cache.borrow_mut() = Some(Cached {
-                owner, surface, depth: paper.depth, map: map.clone(),
-            });
+            let map = SHEETS.prepare(source, key);
+            *cache.borrow_mut() = Some(Cached { owner, key, map: map.clone() });
             map
         });
         self.texture = Some(result);
@@ -80,8 +87,7 @@ impl Brush {
 // owner is a weak witness to a small allocation, never to the pixel slice.
 struct Cached {
     owner: Weak<dyn Send + Sync>,
-    surface: PaperSurface,
-    depth: f32,
+    key: Treatment,
     map: Texture,
 }
 
@@ -90,6 +96,94 @@ thread_local! {
 }
 
 const SIDE: usize = 256;
+
+/// Only values used when preparing a physical sheet participate in this
+/// key. Pose, zoom and strength are applied later, per impression. The
+/// continuous softness slider selects one of five actual filter radii.
+#[derive(Clone, Copy, PartialEq)]
+struct Treatment {
+    radius: usize,
+    structure: f32,
+    invert: bool,
+    depth: f32,
+}
+
+impl Treatment {
+    fn new(surface: PaperSurface, depth: f32) -> Self {
+        let radius = if surface.softness > 0. {
+            (5. * surface.softness).round().clamp(1., 5.) as usize
+        } else { 0 };
+        Self { radius, structure: surface.structure, invert: surface.invert, depth }
+    }
+
+    fn render(self, base: &[f32]) -> Texture {
+        let mut words = Vec::with_capacity(base.len());
+        for (i, &sample) in base.iter().enumerate() {
+            let previous = i / SIDE * SIDE + (i + SIDE - 1) % SIDE;
+            let below = (i + SIDE) % base.len();
+            let enhanced = sample + self.structure * (base[previous] - base[below]);
+            let adjusted = contrast(enhanced, self.depth, self.invert);
+            words.push((adjusted * 65535.).round_ties_even() as u16);
+        }
+        Texture::new(SIDE as u32, SIDE as u32, words).expect("bounded material")
+    }
+}
+
+/// Two recently edited materials can be shared between the example,
+/// scratch sheet and painting threads. Limit each entry to the original
+/// 256-square float samples, one blur radius and the current A16 result.
+/// No source pixels or stroke state are retained.
+#[derive(Clone)]
+struct Sheet {
+    owner: Weak<dyn Send + Sync>,
+    base: Arc<Vec<f32>>,
+    blur: Option<(usize, Arc<Vec<f32>>)>,
+    key: Treatment,
+    map: Texture,
+}
+
+#[derive(Default)]
+struct Sheets(Mutex<VecDeque<Sheet>>);
+static SHEETS: Sheets = Sheets(Mutex::new(VecDeque::new()));
+
+impl Sheets {
+    fn prepare(&self, source: &Texture, key: Treatment) -> Texture {
+        let owner = source.preview_owner();
+        let prior = {
+            let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            let found = entries.iter().position(|e| e.owner.ptr_eq(&owner));
+            found.map(|i| {
+                let last = entries.remove(i).unwrap();
+                entries.push_back(last.clone());
+                last
+            })
+        };
+        // Never wait for another thread's resampling or convolution. Two
+        // simultaneous misses can compute independently. Only immutable
+        // results are shared, and each caller returns its own requested key.
+        let (base, mut blur) = match prior {
+            Some(old) if old.key == key => return old.map,
+            Some(old) => (old.base, old.blur),
+            None => (Arc::new(resample(source)), None),
+        };
+        let samples = if key.radius == 0 {
+            &base
+        } else {
+            if blur.as_ref().is_none_or(|(r, _)| *r != key.radius) {
+                let mut next = base.to_vec();
+                smooth(&mut next, key.radius);
+                blur = Some((key.radius, Arc::new(next)));
+            }
+            &blur.as_ref().unwrap().1
+        };
+        let map = key.render(samples);
+        let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|e| e.owner.strong_count() != 0 && !e.owner.ptr_eq(&owner));
+        if entries.len() >= 2 { entries.pop_front(); }
+        entries.push_back(Sheet { owner, base, blur, key, map: map.clone() });
+        map
+    }
+}
 
 impl PaperSurface {
     pub(crate) fn normalized(mut self) -> Option<Self> {
@@ -102,20 +196,13 @@ impl PaperSurface {
         self.softness > 0. || self.structure > 0.
     }
 
+    #[cfg(test)]
     fn build(self, source: &Texture, depth: f32) -> Texture {
         let mut base = resample(source);
         if self.softness > 0. {
             smooth(&mut base, (5. * self.softness).round().clamp(1., 5.) as usize);
         }
-        let mut words = Vec::with_capacity(base.len());
-        for (i, &sample) in base.iter().enumerate() {
-            let previous = i / SIDE * SIDE + (i + SIDE - 1) % SIDE;
-            let below = (i + SIDE) % base.len();
-            let enhanced = sample + self.structure * (base[previous] - base[below]);
-            let adjusted = contrast(enhanced, depth, self.invert);
-            words.push((adjusted * 65535.).round_ties_even() as u16);
-        }
-        Texture::new(SIDE as u32, SIDE as u32, words).expect("bounded material")
+        Treatment::new(self, depth).render(&base)
     }
 }
 
