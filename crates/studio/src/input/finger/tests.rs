@@ -96,6 +96,59 @@ fn second_finger_before_first_mark_enters_navigation_without_a_dot() {
 }
 
 #[test]
+fn a_pinch_starts_where_the_finger_is_without_replaying_its_previous_stroke() {
+    for profile in [Profile::Auto,Profile::Workbench,Profile::Studio] {
+        let mut d=desk(profile);
+        touch(&mut d,1,Phase::Down,-20.,0);
+        touch(&mut d,1,Phase::Up,-20.,1);
+        d.finish_ink();
+        let saved=d.editor.revision();
+        assert!(d.editor.can_undo());
+
+        for (furthest,end) in [(90.,90.),(80.,1.),(3.,3.)] {
+            if furthest==3. && profile!=Profile::Workbench {continue;}
+            let pose=(d.view.pan,d.view.zoom,d.view.radians);
+            touch(&mut d,1,Phase::Down,0.,1100);
+            touch(&mut d,1,Phase::Move,furthest,1500);
+            touch(&mut d,1,Phase::Move,end,1600);
+            assert!(d.editor.drawing());
+            touch(&mut d,2,Phase::Down,-100.,1700);
+            assert!(!d.editor.drawing());
+            assert_eq!(pose,(d.view.pan,d.view.zoom,d.view.radians));
+            touch(&mut d,2,Phase::Up,-100.,1800);
+            touch(&mut d,1,Phase::Up,end,1900);
+            assert_eq!(pose,(d.view.pan,d.view.zoom,d.view.radians));
+            assert_eq!(d.editor.revision(),saved);
+            assert!(d.editor.can_undo());
+        }
+        // A real stationary two-finger tap still invokes Undo.
+        touch(&mut d,1,Phase::Down,-60.,3100);
+        touch(&mut d,2,Phase::Down,60.,3200);
+        touch(&mut d,2,Phase::Up,60.,3300);
+        touch(&mut d,1,Phase::Up,-60.,3400);
+        assert!(!d.editor.can_undo());
+    }
+}
+
+#[test]
+fn a_second_contact_over_a_control_does_not_end_an_owned_finger_stroke() {
+    for profile in [Profile::Auto,Profile::Workbench,Profile::Studio] {
+        let mut d=desk(profile);
+        let pan=d.view.pan;
+        touch(&mut d,1,Phase::Down,0.,1);
+        touch(&mut d,1,Phase::Move,50.,2);
+        touch(&mut d,2,Phase::Down,1500.,3);
+        touch(&mut d,2,Phase::Up,1500.,4);
+        assert_eq!(d.input.contact,Some((Source::Finger,1)));
+        assert!(d.input.ui.is_none() && !d.input.gesture.active());
+        touch(&mut d,1,Phase::Up,80.,5);
+        d.finish_ink();
+        assert_eq!(d.view.pan,pan);
+        assert!(d.editor.can_undo());
+    }
+}
+
+#[test]
 fn cancel_back_rotation_and_tool_change_do_not_replay_waiting_points() {
     let mut d = desk(Profile::Workbench);
     for step in 0..4 {

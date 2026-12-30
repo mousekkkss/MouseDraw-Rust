@@ -37,6 +37,7 @@ pub struct Input {
     pub(crate) edge: Option<edge::Edge>,
     pub spray: Option<(std::time::Instant, f32)>,
     pub finger_origin: Option<(Pointer, Pos2)>,
+    pub(crate) finger_moved: bool,
     pub sampling: Option<(Source, u64)>,
 }
 impl Input {
@@ -521,29 +522,25 @@ impl Desk {
                     && active.0 == Source::Finger
                     && matches!(p.source, Source::Finger | Source::Pen | Source::Eraser)
                 {
+                    // Never let a contact on a tool strip cancel the
+                    // owner's stroke or originate a pinch under the UI.
+                    if p.source == Source::Finger && !self.in_canvas(pos) { return; }
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
                     self.input.trace=None;
                     self.input.contact = None;
                     self.input.last = None;
                     self.input.spray = None;
+                    if self.guide_locked() { self.guides_interrupt(); }
                     if p.source == Source::Finger {
                         if let Some((start, at)) = self.input.finger_origin.take() {
-                            self.gesture(start, at);
-                            if let Some(hover) = self.input.hover
-                                && hover != at
-                            {
-                                self.gesture(
-                                    Pointer {
-                                        phase: Phase::Move,
-                                        ..start
-                                    },
-                                    hover,
-                                );
-                            }
+                            let current=self.input.hover.unwrap_or(at);
+                            let moved=self.input.finger_moved;
+                            self.join_pinch(start,current,moved);
                         }
                         self.gesture(p, pos);
                     } else {
+                        self.input.finger_origin = None;
                         self.pointer(p);
                     }
                 }
@@ -558,11 +555,15 @@ impl Desk {
                 self.input.contact = None;
                 self.input.last = None;
                 self.input.hover = None;
+                self.input.finger_origin = None;
                 return;
             }
             if matches!(p.phase, Phase::Move | Phase::Up) {
                 if !release {
                     self.timing.moved(received);
+                    if p.source==Source::Finger && !self.input.finger_moved {
+                        self.note_finger_motion(pos);
+                    }
                 }
                 let point = self.drafting_point(p, pos);
                 if let Some((last, _)) = &mut self.input.spray {
@@ -587,6 +588,7 @@ impl Desk {
                 self.timing.up();
                 self.input.contact = None;
                 self.input.last = None;
+                self.input.finger_origin = None;
             }
             return;
         }
@@ -779,6 +781,7 @@ impl Desk {
             self.paint.observe_input(p,received,self.projects.current.key);
             self.input.contact = Some(id);
             self.input.finger_origin = (p.source == Source::Finger).then_some((p, pos));
+            self.input.finger_moved = false;
             self.input.spray = (spray > 0.).then_some((received, spray));
             self.input.last = Some(point);
             self.raw.events.push(egui::Event::PointerGone);

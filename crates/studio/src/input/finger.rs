@@ -15,6 +15,7 @@ enum Stage {
 pub(crate) struct Hold {
     first: Pointer,
     start: Pos2,
+    current: Pos2,
     born: Instant,
     project: u64,
     layer: u64,
@@ -47,6 +48,26 @@ impl Input {
 }
 
 impl Desk {
+    pub(super) fn note_finger_motion(&mut self, pos:Pos2) {
+        let Some((_,start)) = self.input.finger_origin else {return;};
+        let sq=(pos-start).length_sq();
+        // Once a stroke moved, returning to its start does not turn it
+        // back into a tap. A stationary second finger may still undo.
+        self.input.finger_moved = match self.controls.profile {
+            Profile::Auto => sq>25.,
+            Profile::Workbench => sq>=2.5*2.5,
+            Profile::Studio => sq>49.,
+        };
+    }
+
+    pub(super) fn join_pinch(&mut self,first:Pointer,current:Pos2,block_tap:bool) {
+        // Preserve the first DOWN clock, but anchor the new gesture at
+        // the actual location where the second finger joined it.
+        self.gesture(first,current);
+        if block_tap {self.input.gesture.disallow_tap();}
+        self.input.hover=None;
+    }
+
     pub(super) fn touch_can_sample(&self) -> bool {
         !self.tracing.active()
             && self.drafting.shape().is_none()
@@ -83,7 +104,7 @@ impl Desk {
             return false;
         }
         let hold = Hold {
-            first: p, start: pos, born: received, profile, tool,
+            first: p, start: pos, current:pos, born: received, profile, tool,
             project: self.projects.current.key,
             layer: self.editor.doc().active,
             delay: self.controls.hold_pick.then(|| profile.pick_delay()),
@@ -190,12 +211,12 @@ impl Desk {
             if p.source == Source::Finger && !self.in_canvas(pos) { return true; }
             self.input.cancel_finger_hold();
             if h.stage == Stage::Drawing {
-                // Existing active-stroke transfer handles cancellation and
-                // replays the first finger's actual movement for the pinch.
+                // Active-stroke transfer owns rollback and the current
+                // location of a finger that has started to paint.
                 return false;
             }
             if p.source == Source::Finger {
-                self.gesture(h.first, h.start);
+                self.join_pinch(h.first,h.current,h.stage==Stage::Sampling);
                 self.gesture(p, pos);
                 return true;
             }
@@ -210,6 +231,7 @@ impl Desk {
             Phase::Move | Phase::Up => {}
         }
         let distance = h.start.distance(pos);
+        h.current=pos;
         if distance > h.slop() || !self.controls.hold_pick { h.delay = None; }
         // A whole touch, including its UP, may arrive in a single native
         // batch before the next frame. The sample clock still sees the hold.
@@ -218,6 +240,7 @@ impl Desk {
         }) {
             self.pick_from_hold(h);
             h.stage = Stage::Sampling;
+            h.delay = None;
         }
         if h.stage == Stage::Sampling {
             // Keep the last in-canvas sample when a drag ends over a
@@ -226,10 +249,14 @@ impl Desk {
                 self.pick(pos);
             }
             if p.phase == Phase::Up { self.input.cancel_finger_hold(); }
+            else { self.input.finger_hold=Some(h); }
             return true;
         }
         if h.stage == Stage::Pending {
-            if p.phase == Phase::Move && distance < 2.5 { return true; }
+            if p.phase == Phase::Move && distance < 2.5 {
+                self.input.finger_hold=Some(h);
+                return true;
+            }
             self.input.finger_hold = None;
             self.start_canvas_stroke(h.first, h.start, h.tool, h.born);
             if self.input.contact != Some(h.id()) { return true; }

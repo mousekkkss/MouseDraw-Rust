@@ -176,6 +176,7 @@ pub struct Gesture {
     started: u64,
     hold: Option<Instant>,
     count: usize,
+    tap_blocked: bool,
     moved: bool,
     dragging: bool,
     sampling: bool,
@@ -218,6 +219,12 @@ impl Gesture {
     }
     pub fn contains(&self, id: u64) -> bool {
         self.touches.contains_key(&id)
+    }
+    /// A previous finger already drew or sampled. Its movement belongs
+    /// to that operation, not to the pinch starting at the current pose.
+    pub(crate) fn disallow_tap(&mut self) {
+        self.tap_blocked = true;
+        self.hold = None;
     }
     fn rebase(&mut self, view: View) {
         self.pair = between(&self.touches).map(|(origin, v)| Pair::new(view, origin, v));
@@ -355,6 +362,7 @@ impl Gesture {
                     }
                     if self.touches.is_empty()
                         && !self.moved
+                        && !self.tap_blocked
                         && self.count > 1
                         && p.time_us.saturating_sub(self.started) < self.profile.tap_us()
                     {
