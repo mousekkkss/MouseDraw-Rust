@@ -250,21 +250,8 @@ pub fn history(
         return Err("旧版 MDS 没有内嵌修订。打开并保存为 MDS 2 后可在此查看历史。".into());
     }
     input.rewind().map_err(io)?;
-    let limit = budget / 3;
-    let mut reader = mousedraw_mds::Reader::new_with_limit(input, limit)?;
-    let mut list = Vec::new();
-    loop {
-        ctx.checkpoint()?;
-        if list.len() >= 65536
-            || list.len() >= limit / (2 * std::mem::size_of::<mousedraw_mds::Version>())
-        {
-            return Err("版本目录过大，请先整理工程历史".into());
-        }
-        list.push(reader.summary().version);
-        if !reader.previous_with_limit(limit)? {
-            break;
-        }
-    }
+    let free=budget.saturating_sub(input.capacity());
+    let list=mousedraw_mds::history_from(input,free,ctx)?;
     card.matches(&file.metadata().map_err(io)?)?;
     card.matches(&std::fs::symlink_metadata(root.join(&card.path)).map_err(io)?)?;
     Ok(list)

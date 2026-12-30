@@ -23,6 +23,7 @@ pub use store::journal::JournalCache;
 pub use store::{
     checkpoint, checkpoint_log, compact, compact_with_limit, history, load, load_version, load_version_with_limit, load_with_limit,
     preview, recover, recover_with_limit, save, save_with_limit, stamp,
+    HISTORY_RESERVATION, history_from, history_with_limit, stamp_with_limit,
 };
 pub use write::{encode,encode_embedded,encode_embedded_with_limit,embedded_reservation,
     compact_reservation,log_reservation,save_reservation,snapshot_reservation,write_snapshot};

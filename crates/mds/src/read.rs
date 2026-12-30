@@ -479,22 +479,36 @@ impl<R: Read + Seek> Reader<R> {
         let Some(root) = self.body.previous else {
             return Ok(false);
         };
-        if manifest_memory(root) > budget {
-            return Err(BUDGET.into());
-        }
-        let body = Manifest::read(&mut self.input, root)?;
-        if body.version.generation.checked_add(1) != Some(self.head.version.generation) {
+        // Drop the optional tile lookup first. The current manifest has to
+        // survive a failed read, so both directories count against this cap.
+        self.last_index = None;
+        let free=budget.saturating_sub(manifest_memory(self.head.root));
+        let (head,body)=Self::prior(&mut self.input,self.head,root,free)?;
+        self.head = head;
+        self.body = body;
+        Ok(true)
+    }
+
+    fn prior(input:&mut R,current:Head,root:Block,free:usize)->Result<(Head,Manifest)>{
+        if manifest_memory(root)>free{return Err(BUDGET.into());}
+        let body=Manifest::read(input,root)?;
+        if body.version.generation.checked_add(1)!=Some(current.version.generation){
             return Err("工程历史目录不连续".into());
         }
-        self.head = Head {
-            version: body.version,
-            root,
-            preview: body.preview,
-            slot: 1 - self.head.slot,
-        };
-        self.body = body;
-        self.last_index = None;
-        Ok(true)
+        let head=Head{version:body.version,root,preview:body.preview,slot:1-current.slot};
+        Ok((head,body))
+    }
+
+    /// A one-way scan does not need to retain the old revision on error.
+    /// Drop both caches before allocating the next root. Large adjacent
+    /// revisions then cost only the largest directory, not their sum.
+    pub(crate) fn into_previous(self,budget:usize)->Result<Option<Self>>{
+        let Self{mut input,head,body,last_index}=self;
+        let Some(root)=body.previous else{return Ok(None);};
+        drop(last_index);
+        drop(body);
+        let (head,body)=Self::prior(&mut input,head,root,budget)?;
+        Ok(Some(Self{input,head,body,last_index:None}))
     }
 
     fn info(&self, id: u64) -> Result<&LayerInfo> {
@@ -531,6 +545,7 @@ impl<R: Read + Seek> Reader<R> {
         // Pan requests usually stay on one layer. Hold just this index,
         // and never depend on another file or a process-global tile cache.
         if self.last_index.as_ref().is_none_or(|(old, _)| *old != key) {
+            self.last_index = None;
             self.last_index = Some((key, plane.entries(&mut self.input, grid, RGBA)?));
         }
         let entries = &self.last_index.as_ref().ok_or(INVALID)?.1;
@@ -545,6 +560,7 @@ impl<R: Read + Seek> Reader<R> {
 
     pub fn read_layer(&mut self, id: u64, budget: usize, ctx: &Context) -> Result<Layer> {
         ctx.checkpoint()?;
+        self.last_index = None;
         let info = self.info(id)?.clone();
         let count = info.pixels.count() + info.mask.unwrap_or_default().count();
         let required=fields::required(&self.body.fields,Some(id));
@@ -561,6 +577,8 @@ impl<R: Read + Seek> Reader<R> {
     }
 
     pub fn read_asset(&mut self, key: &str, budget: usize, ctx: &Context) -> Result<Arc<[u8]>> {
+        ctx.checkpoint()?;
+        self.last_index = None;
         let asset = self.body.assets.get(key).ok_or("工程中没有这个附件")?;
         if asset.len().saturating_mul(2) > budget {
             return Err(BUDGET.into());
@@ -580,6 +598,7 @@ impl<R: Read + Seek> Reader<R> {
         ctx: &Context,
     ) -> Result<(Document, Cache, Vec<String>)> {
         ctx.checkpoint()?;
+        self.last_index = None;
         let estimate=self.body.required(self.head.root);
         let mut loader = Loader::new(&mut self.input, self.body.grid(), repair, ctx);
         if estimate>budget {

@@ -167,11 +167,11 @@ impl Desk {
         {
             let source = path.clone();
             let expected = stamp.clone();
-            let reservation = self.resources.limits.bytes().min(64 << 20);
+            let reservation=self.resources.limits.bytes().min(expected.directory_reservation());
             let result = self.resources.queue().and_then(|pool| {
                 pool.submit(Priority::Background, reservation, move |work| {
                     work.checkpoint()?;
-                    if mousedraw_mds::stamp(&source)? != expected {
+                    if mousedraw_mds::stamp_with_limit(&source,reservation)? != expected {
                         return Err("工程文件已变化".into());
                     }
                     Ok(())

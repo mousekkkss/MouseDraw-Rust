@@ -9,6 +9,7 @@ use std::{
 };
 use tempfile::tempdir;
 mod extended;
+mod listing;
 mod protection;
 mod reservation;
 mod shared;

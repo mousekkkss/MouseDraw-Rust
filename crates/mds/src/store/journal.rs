@@ -60,11 +60,13 @@ impl JournalCache{
             return Err("恢复文件名不属于应用会话，已保留".into());
         }
         if !path.try_exists().map_err(io)?{return Ok(false);}
-        // Metadata is authenticated again by the locked directory match.
-        if Reader::open(path)?.metadata("mousedraw.recovery.title").is_none(){
+        // Inspect only the locked commit, never a larger unrelated file
+        // swapped in after the caller reserved this stamp's directory.
+        let mut held=locked(path,expected)?;
+        if Reader::at(&mut held,expected.head,expected.directory_reservation())?
+            .metadata("mousedraw.recovery.title").is_none(){
             return Err("无法确认恢复文件来源，已保留".into());
         }
-        let mut held=locked(path,expected)?;
         let dir=directory(path);
         if reuse&&eligible(dir,expected){
             let name=cache_name(path,expected);
@@ -135,13 +137,22 @@ impl JournalCache{
     /// name with a matching session stem, directory digest and private title.
     /// Active .mds names and non-matching files are never removed by a scan.
     pub fn sweep(path:&Path){
+        Self::sweep_with_limit(path,LIMIT);
+    }
+
+    /// A startup scan never removes an entry whose directory cannot be
+    /// validated inside its allowance. A future scan may try again.
+    pub fn sweep_with_limit(path:&Path,budget:usize){
         if path.extension().and_then(|n|n.to_str())!=Some(EXT)
             || !fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&m.len()<=MAX_BYTES){return;}
         let live=path.with_extension("").with_extension("mds");
         if !private_name(&live){return;}
-        let Ok(expected)=stamp(path)else{return;};
+        let Ok(mut input)=File::open(path)else{return;};
+        let Ok(before)=info(&input)else{return;};
+        let Ok(head)=Head::read(&mut input)else{return;};
+        let expected=Stamp::from_head(head,before,None);
         if cache_name(&live,&expected)!=path{return;}
-        let Ok(reader)=Reader::open(path)else{return;};
+        let Ok(reader)=Reader::at(input,head,budget)else{return;};
         if reader.metadata("mousedraw.recovery.title").is_none(){return;}
         drop(reader);
         let Ok(held)=locked(path,&expected)else{return;};
@@ -255,6 +266,9 @@ mod tests{
         let base=checkpoint_log(&pending,&doc,None,3,&ctx).unwrap().stamp;
         let stale=cache_name(&pending,&base);
         fs::hard_link(&pending,&stale).unwrap();
+        JournalCache::sweep_with_limit(&stale,base.directory_reservation()-1);
+        assert!(stale.exists());
+        assert_eq!(stamp(&pending).unwrap(),base);
         JournalCache::sweep(&pending);
         JournalCache::sweep(&stale);
         assert!(!stale.exists());

@@ -27,7 +27,7 @@ pub struct RestorePoint {
     pub age: Duration,
     pub len: u64,
 }
-fn scan(store: PathBuf, ctx: &Context) -> Result<Vec<RestorePoint>, String> {
+fn scan(store: PathBuf, mut budget:usize,ctx: &Context) -> Result<Vec<RestorePoint>, String> {
     if !store.is_absolute() || !store.try_exists().map_err(|e| e.to_string())? {
         return Ok(Vec::new());
     }
@@ -39,7 +39,7 @@ fn scan(store: PathBuf, ctx: &Context) -> Result<Vec<RestorePoint>, String> {
         }
         let path = file.path();
         if path.extension().and_then(|p|p.to_str())==Some("mdcache"){
-            mds::JournalCache::sweep(&path);
+            mds::JournalCache::sweep_with_limit(&path,budget);
             continue;
         }
         if path.extension().and_then(|p| p.to_str()) != Some("mds") {
@@ -53,10 +53,15 @@ fn scan(store: PathBuf, ctx: &Context) -> Result<Vec<RestorePoint>, String> {
             .ok()
             .and_then(|m| m.elapsed().ok())
             .unwrap_or_default();
-        let title = mds::Reader::open(&path)
-            .ok()
+        // Keep a recoverable file in the list even if its directory is
+        // damaged or too large for this scan. Opening it gets a new budget.
+        let charge=path.as_os_str().len().saturating_mul(2).saturating_add(1024);
+        budget=budget.checked_sub(charge).ok_or("恢复目录过大，请整理已保存的恢复副本")?;
+        let title = fs::File::open(&path).ok()
+            .and_then(|file|mds::Reader::new_with_limit(file,budget.saturating_sub(8192)).ok())
             .and_then(|reader| {
                 let label = reader.metadata("mousedraw.recovery.title")?;
+                if label.len()>4096{return None;}
                 serde_json::from_str::<String>(label)
                     .ok()
                     .map(|t| safe_name(&t))
@@ -217,7 +222,8 @@ impl Desk {
         if self.projects.rescan.is_some() {
             return;
         }
-        let scan = pool.submit(Priority::Background, 1 << 20, move |ctx| scan(store, ctx));
+        let budget=pool.stats().memory_limit.min(mds::HISTORY_RESERVATION);
+        let scan = pool.submit(Priority::Background,budget, move |ctx| scan(store,budget, ctx));
         match scan {
             Ok(t) => self.projects.rescan = Some(t),
             Err(e) => self.message = e,
@@ -231,8 +237,9 @@ impl Desk {
         let key = self.projects.current.key;
         self.projects.versions.clear();
         match self.resources.queue().and_then(|p| {
-            p.submit(Priority::Background, 4 << 20, move |ctx| {
-                mds::history(path, ctx)
+            let budget=p.stats().memory_limit.min(mds::HISTORY_RESERVATION);
+            p.submit(Priority::Background,budget, move |ctx| {
+                mds::history_with_limit(path,budget, ctx)
             })
         }) {
             Ok(t) => {
@@ -365,6 +372,24 @@ mod import_safety {
     use super::*;
     use mousedraw_canvas::{Depth,Layer};
     use mousedraw_psd::Format;
+
+    #[test]
+    fn a_small_scan_keeps_large_recovery_documents_available_without_decoding_their_titles(){
+        let dir=tempfile::tempdir().unwrap();
+        let ctx=Context::standalone();
+        let file=dir.path().join("abc-12-34.mds");
+        let mut d=Document::new(4,3,Depth::Sixteen).unwrap();
+        d.metadata.insert("mousedraw.recovery.title".into(),"\"蓝色练习\"".into());
+        d.metadata.insert("synthetic".into(),format!("\"{}\"","x".repeat(96<<10)).into());
+        let base=mds::checkpoint(&file,&d,None,8,&ctx).unwrap().stamp;
+        let small=scan(dir.path().into(),64<<10,&ctx).unwrap();
+        assert_eq!(small.len(),1);
+        assert_eq!(small[0].path,file);
+        assert!(small[0].title.starts_with("恢复副本"));
+        let normal=scan(dir.path().into(),2<<20,&ctx).unwrap();
+        assert_eq!(normal[0].title,"蓝色练习");
+        assert_eq!(mds::stamp(&file).unwrap(),base);
+    }
 
     #[test]
     fn native_open_and_recovery_remove_active_fields_before_publishing_any_snapshot(){

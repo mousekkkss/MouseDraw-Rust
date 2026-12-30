@@ -115,10 +115,15 @@ fn after(path: &Path, head: Head, cache: Cache, stats: Stats) -> Result<Saved> {
 
 /// Inspect the current commit and manifest without reading pixel blocks.
 pub fn stamp(path: impl AsRef<Path>) -> Result<Stamp> {
+    stamp_with_limit(path,LIMIT)
+}
+
+/// Validate the current commit under a worker's directory allowance.
+pub fn stamp_with_limit(path:impl AsRef<Path>,budget:usize)->Result<Stamp>{
     let path = path.as_ref();
     let file = File::open(path).map_err(io)?;
     let before = info(&file)?;
-    let reader = Reader::new(file)?;
+    let reader = Reader::new_with_limit(file,budget)?;
     check_path(path, &reader.input)?;
     if info(&reader.input)? != before {
         return Err(CONFLICT.into());
@@ -204,19 +209,52 @@ pub fn recover_with_limit(
 
 /// The current generation is first. Undo state numbers need not increase.
 pub fn history(path: impl AsRef<Path>, ctx: &Context) -> Result<Vec<Version>> {
+    history_with_limit(path,LIMIT,ctx)
+}
+
+/// Largest directory and temporary growth of the version listing.
+/// This is a scheduler reservation, not a request to allocate that much.
+pub const HISTORY_RESERVATION:usize=MAX_ROOT*5+(64<<10)+2*HISTORY_LIMIT*std::mem::size_of::<Version>();
+
+/// Inspect a caller-owned file or bounded stream, one revision at a time.
+/// The caller remains responsible for checking its file identity.
+pub fn history_from(input:impl Read+Seek,budget:usize,ctx:&Context)->Result<Vec<Version>>{
     ctx.checkpoint()?;
-    let mut reader = Reader::open(path)?;
-    let mut versions = Vec::new();
+    let mut reader=Reader::new_with_limit(input,budget)?;
+    let mut versions=Vec::<Version>::new();
+    const ITEM:usize=std::mem::size_of::<Version>();
     loop {
-        tick(ctx, versions.len())?;
-        versions.push(reader.head.version);
-        if !reader.previous()? {
-            return Ok(versions);
+        ctx.checkpoint()?;
+        if versions.len()==versions.capacity(){
+            let grow=versions.capacity().max(4);
+            let peak=(versions.capacity()*2+grow)*ITEM;
+            if crate::directory::manifest_memory(reader.head.root)>budget.saturating_sub(peak){
+                return Err(BUDGET.into());
+            }
+            versions.try_reserve_exact(grow).map_err(|_|BUDGET)?;
         }
-        if versions.len() >= HISTORY_LIMIT {
+        versions.push(reader.head.version);
+        if reader.body.previous.is_none(){return Ok(versions);}
+        if versions.len()>=HISTORY_LIMIT{
             return Err("版本过多，请先在空闲时整理工程".into());
         }
+        let free=budget.saturating_sub(versions.capacity()*ITEM);
+        reader=reader.into_previous(free)?.ok_or(INVALID)?;
     }
+}
+
+pub fn history_with_limit(path:impl AsRef<Path>,budget:usize,ctx:&Context)->Result<Vec<Version>>{
+    ctx.checkpoint()?;
+    let path=path.as_ref();
+    let mut file=File::open(path).map_err(io)?;
+    let before=info(&file)?;
+    let head=Head::read(&mut file)?;
+    let versions=history_from(&mut file,budget,ctx)?;
+    check_path(path,&file)?;
+    if versions.first()!=Some(&head.version)||info(&file)?!=before||Head::read(&mut file)?!=head{
+        return Err(CONFLICT.into());
+    }
+    Ok(versions)
 }
 
 pub fn load_version(path: impl AsRef<Path>, generation: u64, ctx: &Context) -> Result<Document> {
@@ -230,17 +268,23 @@ pub fn load_version_with_limit(
     ctx: &Context,
 ) -> Result<Document> {
     ctx.checkpoint()?;
+    let path=path.as_ref();
     let mut input = File::open(path).map_err(io)?;
+    let before=info(&input)?;
     let head = Head::read(&mut input)?;
-    let mut reader = Reader::at(input, head, budget)?;
-    for i in 0..HISTORY_LIMIT {
-        tick(ctx, i)?;
+    let mut reader = Reader::at(&mut input, head, budget)?;
+    for _ in 0..HISTORY_LIMIT {
+        ctx.checkpoint()?;
         if reader.head.version.generation == generation {
-            return reader.document(budget, ctx);
+            let doc=reader.document(budget,ctx)?;
+            drop(reader);
+            check_path(path,&input)?;
+            if info(&input)?!=before||Head::read(&mut input)?!=head{return Err(CONFLICT.into());}
+            return Ok(doc);
         }
-        if reader.head.version.generation < generation || !reader.previous_with_limit(budget)? {
-            break;
-        }
+        if reader.head.version.generation < generation { break; }
+        let Some(prior)=reader.into_previous(budget)? else{break;};
+        reader=prior;
     }
     Err("该工程没有此历史版本".into())
 }
@@ -476,12 +520,9 @@ pub fn compact_with_limit(
     {
         let mut reader = Reader::at(&mut source, base.head, budget).map_err(room)?;
         while heads.len() < keep {
-            tick(ctx, heads.len())?;
-            // The current directory is still alive while decoding the previous one.
-            let free=budget.saturating_sub(crate::directory::manifest_memory(reader.head.root));
-            if !reader.previous_with_limit(free).map_err(room)? {
-                break;
-            }
+            ctx.checkpoint()?;
+            let Some(prior)=reader.into_previous(budget).map_err(room)? else{break;};
+            reader=prior;
             heads.push(reader.head);
         }
     }
