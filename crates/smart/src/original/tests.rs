@@ -152,3 +152,52 @@ fn paths_windows_devices_and_direction_overrides_do_not_enter_suggested_names(){
     assert_eq!(filename("foo:report\u{202e}\u{200e}.jpg","png"),"report.png");
     assert_eq!(filename("a/b\\c.clip","clip"),"c.clip");
 }
+
+#[test]
+fn unpacked_camera_never_binds_a_child_sensor_to_the_outer_original(){
+    let ctx=Context::standalone();
+    let outside:Arc<[u8]>=crate::camera_fixture::dng(1).into();
+    let inside:Arc<[u8]>=crate::camera_fixture::dng(6).into();
+    let mut parent=io::from_bytes(&outside,CAP,&ctx).unwrap().doc;
+    let id=place(&mut parent,Source::from_bytes(inside.clone(),"inner",CAP,&ctx).unwrap(),Fit::Contain,false,CAP,&ctx).unwrap();
+    let (group,backup)=unpack(&mut parent,id,CAP,&ctx).unwrap();
+    assert!(backup);
+    assert!(!parent.layer(id).unwrap().visible);
+    let extracted=parent.layers.iter().find(|l|l.parent==Some(group)).unwrap();
+    assert!(!extracted.pixels.is_empty());
+    assert!(camera::report(extracted).is_none());
+    assert!(camera::Source::for_layer(&parent,extracted).is_none());
+    assert!(!extracted.metadata.contains_key("interchange.source"));
+    let bytes=mds::encode(&parent,12,&ctx).unwrap();
+    let reopened=mds::decode_with_limit(&bytes,CAP,&ctx).unwrap();
+    let root=extract_original(&reopened,Attachment::Document,"outer",CAP,&ctx).unwrap();
+    let child=extract_content(&reopened,id,CAP,&ctx).unwrap();
+    assert_eq!(root.data,outside);
+    assert_eq!(child.data,inside);
+    assert_ne!(root.data,child.data);
+}
+
+#[test]
+fn arbitrary_legacy_strings_are_not_attachments_and_a_wrong_origin_stops_recovery(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let source=image(output::Format::Png);
+    d.assets.insert(io::ORIGINAL_KEY.into(),source.clone());
+    d.assets.insert("interchange.profile.9".into(),b"profile".as_slice().into());
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),
+        r#"{"extra":{"title":"interchange.original","text":"interchange.profile.9"}}"#.into());
+    let layer=isolate_layer(&d,d.active).unwrap();
+    assert!(!has_original(&layer));
+    assert!(!layer.assets.contains_key("interchange.profile.9"));
+    d.active_mut().metadata.insert("interchange.source".into(),r#""interchange.original""#.into());
+    d.active_mut().metadata.insert("interchange.profile".into(),r#""interchange.profile.9""#.into());
+    let layer=isolate_layer(&d,d.active).unwrap();
+    assert_eq!(layer.assets["interchange.profile.9"],d.assets["interchange.profile.9"]);
+    assert!(Arc::ptr_eq(&source,&layer.assets[io::ORIGINAL_KEY]));
+    d.active_mut().metadata.insert("interchange.tiff.samples.v1".into(),"{}".into());
+    assert!(extract_original(&d,Attachment::Document,"wrong",CAP,&ctx).is_err());
+    d.active_mut().metadata.remove("interchange.tiff.samples.v1");
+    d.metadata.insert(io::clip::REPORT.into(),r#"{"sourceEmbedded":true}"#.into());
+    assert!(extract_original(&d,Attachment::Document,"wrong",CAP,&ctx).is_err());
+    assert_eq!(d.assets[io::ORIGINAL_KEY],source);
+}

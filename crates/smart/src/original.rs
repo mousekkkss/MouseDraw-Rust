@@ -80,13 +80,31 @@ fn validate(bytes:&[u8],budget:usize,ctx:&Context)->Result<()>{
     drop(source::decode(bytes,budget,ctx)?);
     ctx.checkpoint()
 }
-fn camera_digest(d:&Document,data:&[u8],ctx:&Context)->Result<()>{
+fn roles(d:&Document,data:&[u8],format:Format,ctx:&Context)->Result<()>{
+    const CONFLICT:&str="工程记录的原件与实际附件不一致，无法确认来源，未另存文件。";
+    if let Some(report)=d.metadata.get(io::clip::REPORT){
+        #[derive(Deserialize)]
+        struct Clip{#[serde(rename="sourceEmbedded")]embedded:bool}
+        if report.len()>MIB||!serde_json::from_str::<Clip>(report).is_ok_and(|c|c.embedded&&format==Format::Clip){
+            return Err(CONFLICT.into());
+        }
+    }
     let mut hash=None;
     for layer in &d.layers{
-        let Some(info)=camera::report(layer).filter(|r|r.embedded)else{continue;};
+        ctx.checkpoint()?;
+        let points_to_source=layer.metadata.get("interchange.source").is_some_and(|key|
+            key.len()<=128&&serde_json::from_str::<String>(key).is_ok_and(|k|k==io::ORIGINAL_KEY));
+        if points_to_source&&format!=Format::Tif
+            &&(layer.metadata.contains_key("interchange.tiff.samples.v1")||layer.metadata.contains_key("interchange.tiff.page")){
+            return Err(CONFLICT.into());
+        }
+        if !layer.metadata.contains_key("interchange.camera.v1"){continue;}
+        let Some(info)=camera::report(layer)else{return Err(CONFLICT.into());};
+        if !info.embedded{continue;}
+        if format!=Format::Raw{return Err(CONFLICT.into());}
         if hash.is_none(){hash=Some(source::hash(data,ctx)?);}
         let raw=serde_json::to_value(info).map_err(|_|DAMAGED)?;
-        if raw["digest"].as_str()!=hash.as_deref(){return Err(DAMAGED.into());}
+        if raw["digest"].as_str()!=hash.as_deref(){return Err(CONFLICT.into());}
     }
     Ok(())
 }
@@ -98,7 +116,7 @@ pub fn extract_original(d:&Document,slot:Attachment,name:&str,budget:usize,ctx:&
     if !slot.present(d){return Err(EMPTY.into());}
     let bytes=d.assets.get(slot.key()).ok_or(EMPTY)?;
     let format=Format::detect(bytes).filter(|f|slot.accepts(*f)).ok_or(DAMAGED)?;
-    if slot==Attachment::Document{camera_digest(d,bytes,ctx)?;}
+    if slot==Attachment::Document{roles(d,bytes,format,ctx)?;}
     validate(bytes,budget,ctx)?;
     let ext=extension(format,bytes)?;
     let display=filename(name,ext);

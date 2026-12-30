@@ -251,7 +251,7 @@ impl Hub{
             }),
             "smartUnpack"=>self.launch(d,"智能对象转换为图层",move|mut doc,cap,ctx|{
                 let (_,backup)=smart::unpack(&mut doc,layer,cap,ctx)?;
-                let note=if backup{"已展开原稿。隐藏的原对象保留在组下方，请核对外观"}else{"已展开为图层组"};
+                let note=if backup{"已展开原稿，请核对外观。要取回源文件，请选中组下方的隐藏对象并使用“导出内容”。"}else{"已展开为图层组"};
                 Ok(Done::Change(doc,note.into(),None))
             }),
             "smartEmbed"=>self.launch(d,"嵌入链接的智能对象",move|mut doc,cap,ctx|{

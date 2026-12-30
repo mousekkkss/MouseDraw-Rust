@@ -72,7 +72,7 @@ fn legacy_refs(v:&Value,assets:&mut BTreeSet<String>,planes:&mut BTreeSet<String
             legacy_refs(item,assets,planes);
         }
         Value::Array(a)=>for el in a{legacy_refs(el,assets,planes);},
-        Value::String(s) if s.starts_with("psd.")||s.starts_with("interchange.")=>{assets.insert(s.clone());}
+        Value::String(s) if s.starts_with("psd.")=>{assets.insert(s.clone());}
         _=>{}
     }
 }
@@ -91,7 +91,16 @@ fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64])->Result<Document>{
             if key.starts_with(canvas::history::comps::EDGE_PREFIX)&&raw.len()==66&&let Ok(hash)=serde_json::from_str::<String>(raw){
                 assets.insert(format!("{}{hash}",canvas::history::comps::EDGE_PREFIX));
             }
-            if (key==effect::OLD_ROW||key.starts_with("psd.")||key=="interchange.source")&&raw.len()<=8<<20
+            // A title or extra metadata string is not an attachment
+            // capability. Include importer slots only via their typed roles.
+            if matches!(key.as_str(),"interchange.source"|"interchange.profile")
+                &&raw.len()<=128&&let Ok(slot)=serde_json::from_str::<String>(raw){
+                let source=key=="interchange.source"&&matches!(slot.as_str(),io::ORIGINAL_KEY|"interchange.svg");
+                let profile=key=="interchange.profile"&&slot.strip_prefix("interchange.profile.")
+                    .is_some_and(|n|n=="ora"||n.parse::<u16>().is_ok_and(|i|(1..=128).contains(&i)));
+                if source||profile{assets.insert(slot);}
+            }
+            if (key==effect::OLD_ROW||key.starts_with("psd."))&&raw.len()<=8<<20
                 &&let Ok(v)=serde_json::from_str(raw){legacy_refs(&v,&mut assets,&mut planes);}
         }
     }
@@ -193,8 +202,14 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     paper_layer(&mut scene,&mut free,ctx)?;
     let slot=next.layers.iter().position(|l|l.id==id).ok_or(MISS)?;
     let mut group=next.layers[slot].clone();
+    // An expanded image is not a replacement for the original container.
+    // Keep a single hidden instance instead of moving its global attachment
+    // names into the parent, which can already own another original.
+    const LOCAL:[&str;3]=["interchange.source","interchange.profile","interchange.camera.v1"];
     let backup=effect::has_stack(&group)||group.clip||group.link.is_some()
-        ||scene.layers.iter().any(|l|l.metadata.contains_key(effect::OLD_ROW)||l.metadata.contains_key("psd.tagged"));
+        ||item.format!=Format::Mds||has_original(&scene)
+        ||scene.layers.iter().any(|l|l.metadata.contains_key(effect::OLD_ROW)||l.metadata.contains_key("psd.tagged")
+            ||LOCAL.iter().any(|k|l.metadata.contains_key(*k)));
     if next.layers.len()+scene.layers.len()+usize::from(backup)>canvas::MAX_LAYERS{
         return Err("展开后的图层数量超过上限".into());
     }
@@ -232,6 +247,10 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
             child.store(l)?;
         }
         l.metadata.remove("psd.tagged");
+        // The extracted plane has been projected into the parent's
+        // coordinates. Its former sensor/profile references are local to
+        // the hidden source and must not resolve against the parent.
+        for role in LOCAL{l.metadata.remove(role);}
     }
     for (key,raw) in scene.assets.iter().filter(|(k,_)|k.starts_with("mds1.asset.")||k.starts_with(canvas::history::comps::EDGE_PREFIX)){
         if let Some(old)=next.assets.get(key)&&old!=raw{return Err("旧版素材附件编号冲突，请单独打开原稿并另存".into());}
