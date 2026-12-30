@@ -49,7 +49,7 @@ fn number<T:std::str::FromStr>(s:Option<&str>,default:T)->Result<T>{
 fn flag(n:Node<'_,'_>,key:&str)->bool{n.attribute((NS,key))==Some("1")}
 fn raw_mask(l:&Layer,x:u32,y:u32)->u16{
     l.mask.as_ref().and_then(|m|m.tile(tiles::coord(x,y)))
-        .map_or(l.mask_default,|p|p.pixels()[tiles::offset(x,y)][3])
+        .map_or(l.mask_default,|p|p.span(tiles::offset(x,y),1)[0][3])
 }
 impl<R:Read+Seek> Reader<'_,R>{
     fn plane(&mut self,src:&str,l:&mut Layer,at:[i32;2],mask:bool,hash:Option<&str>)->Result<()>{
@@ -361,7 +361,7 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
             Source::Mask(l,base,merge)=>for x in 0..w{
                 let value=if merge{
                     let v=cache.map_or(65535,|(tiles,base)|tiles.tile(tiles::coord(x,y))
-                        .map_or(base,|t|t.pixels()[tiles::offset(x,y)][3]));
+                        .map_or(base,|t|t.span(tiles::offset(x,y),1)[0][3]));
                     mul(l.mask_weight_at(doc.dimensions(),x,y),v)
                 }else{raw_mask(l,x,y)};
                 pixels[x as usize]=[0,0,0,value^base];
@@ -375,9 +375,10 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
                     if bake{
                         let tile=cache.and_then(|(p,_)|p.tile(tiles::coord(x,y)));
                         let at=tiles::offset(x,y);
+                        let weights=tile.map(|p|p.span(at,part.len()));
                         let base=cache.map_or(65535,|(_,a)|a);
                         for (i,c) in part.iter_mut().enumerate(){
-                            let v=tile.map_or(base,|p|p.pixels()[at+i][3]);
+                            let v=weights.map_or(base,|p|p[i][3]);
                             c[3]=mul(c[3],mul(l.mask_weight_at(doc.dimensions(),x+i as u32,y),v));
                         }
                     }

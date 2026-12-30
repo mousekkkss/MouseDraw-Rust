@@ -66,7 +66,8 @@ pub(super) fn seal(l:&Layer,size:[u32;2],depth:Depth,payload:&[u8],ctx:&Context)
         let y=cy*tiles::EDGE;
         let w=size[0].saturating_sub(x).min(tiles::EDGE) as usize;
         let h=size[1].saturating_sub(y).min(tiles::EDGE) as usize;
-        for (j,row) in page.pixels().chunks_exact(tiles::SIDE).take(h).enumerate(){
+        for j in 0..h{
+            let row=page.row(j);
             let mut any=false;
             for (part,&pixel) in bytes.chunks_exact_mut(8).zip(&row[..w]){
                 let pixel=if depth==Depth::Eight{pixel.map(|c|word(byte(c)))}else{pixel};

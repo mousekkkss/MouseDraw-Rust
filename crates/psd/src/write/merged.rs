@@ -144,7 +144,7 @@ fn extra<W:Write+Seek>(w:&mut Output<W>,h:Header,table:&mut Table,line:&mut Line
             for &([cx,_],page) in &pages{
                 let x=cx*EDGE;
                 let n=tiles::span(x,h.width);
-                for (i,p) in page.pixels()[start..start+n].iter().enumerate(){
+                for (i,p) in page.span(start,n).iter().enumerate(){
                     channels::put(&mut line.raw,x as usize+i,line.stride,p[3]);
                 }
             }

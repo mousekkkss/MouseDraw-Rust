@@ -51,7 +51,7 @@ impl Samples{
         if self.inside(x,y){
             let Some(image)=&self.image else{return self.base;};
             let [x,y]=[x,y].map(|v|v as u32);
-            return image.tile(tiles::coord(x,y)).map_or(self.base,|p|p.pixels()[tiles::offset(x,y)]);
+            return image.tile(tiles::coord(x,y)).map_or(self.base,|p|p.span(tiles::offset(x,y),1)[0]);
         }
         let Some((&(row,left),span))=self.spans.range(..=(y,x)).next_back()else{return self.base;};
         if row!=y{return self.base;}

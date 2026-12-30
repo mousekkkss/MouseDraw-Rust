@@ -73,7 +73,7 @@ impl Plane<'_> {
                     Self::Raster(tiles, blank) => {
                         if let Some(page) = tiles.tile(tiles::coord(u, v)) {
                             let at = tiles::offset(u, v);
-                            for &c in &page.pixels()[at..at + n] {
+                            for &c in page.span(at,n) {
                                 append(c)?;
                             }
                         } else {

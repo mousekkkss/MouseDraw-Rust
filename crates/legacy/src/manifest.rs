@@ -341,7 +341,7 @@ fn restore_selection(
     // otherwise drop any hidden RGB.
     if source
         .iter()
-        .any(|(_, p)| p.pixels().iter().any(|c| c[..3] != [0, 0, 0]))
+        .any(|(_, p)| (0..mousedraw_canvas::SIDE).any(|y|p.row(y).iter().any(|c| c[..3] != [0, 0, 0])))
     {
         return Ok(());
     }
@@ -353,13 +353,13 @@ fn restore_selection(
         for x in 0..doc.width.div_ceil(edge) {
             let key = [x, y];
             let page = mask.tile(key);
-            if page.map_or(base == 0, |page| page.pixels().iter().all(|p| p[3] == base)) {
+            if page.map_or(base == 0, |page| (0..mousedraw_canvas::SIDE).all(|y|page.row(y).iter().all(|p| p[3] == base))) {
                 continue;
             }
             budget.spend(mousedraw_canvas::PIXELS * 2 + 128)?;
             let values = match page {
                 None => vec![0; mousedraw_canvas::PIXELS],
-                Some(page) => page.pixels().iter().map(|p| p[3]).collect(),
+                Some(page) => (0..mousedraw_canvas::SIDE).flat_map(|y|page.row(y)).map(|p|p[3]).collect(),
             };
             selection.set_page(key, values)?;
         }
@@ -387,7 +387,7 @@ pub(crate) fn restore_default(
     mask:&mut Tiles,[width,height]:[u32;2],base:u16,
     zero:&mut Option<Arc<mousedraw_canvas::Tile>>,budget:&mut Budget
 )->Result<()>{
-        use mousedraw_canvas::{EDGE, SIDE as PAGE, Tile, tiles};
+        use mousedraw_canvas::{EDGE, Tile, tiles};
         if base==0 {return Ok(());}
         let default = [0, 0, 0, base];
         for y in 0..height.div_ceil(EDGE) {
@@ -404,11 +404,7 @@ pub(crate) fn restore_default(
                 };
                 let w = (width - x * EDGE).min(EDGE) as usize;
                 let h = (height - y * EDGE).min(EDGE) as usize;
-                if page
-                    .pixels()
-                    .chunks_exact(PAGE)
-                    .take(h)
-                    .all(|row| row[..w].iter().all(|&p| p == default))
+                if (0..h).all(|y|page.row(y)[..w].iter().all(|&p|p==default))
                 {
                     mask.set(key, None);
                 }

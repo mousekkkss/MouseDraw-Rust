@@ -21,7 +21,7 @@ pub fn planes_equal(a:&Tiles,b:&Tiles,remaining:&mut usize,ctx:&Context)->Result
         let pair=(Arc::as_ptr(p),Arc::as_ptr(q));
         if checked.insert(pair){
             *remaining=remaining.checked_sub(tiles::BYTES).ok_or(BUDGET)?;
-            if p.pixels()!=q.pixels(){return Ok(false);}
+            if (0..tiles::SIDE).any(|row|p.row(row)!=q.row(row)){return Ok(false);}
         }
     }
     ctx.checkpoint()?;
@@ -39,6 +39,33 @@ mod tests{
         let page=plane.tile([0,0]).unwrap().clone();
         for i in 1..16384{plane.set([i%128,i/128],Some(page.clone()));}
         plane
+    }
+
+    #[test]
+    fn comparison_and_legacy_export_leave_an_invisible_layer_compressed(){
+        use mousedraw_canvas::{Depth,Layer};
+        let ctx=Context::standalone();
+        let mut d=Document::new(210,17,Depth::Sixteen).unwrap();
+        let mut hidden=Layer::empty(2,"Stored");
+        hidden.visible=false;
+        hidden.pixels.row_mut(2,3,210)[0]=[245,16,571,0];
+        hidden.pixels.row_mut(5,8,210)[0]=[1,2,3,65535];
+        let raw=hidden.pixels.clone();
+        let compact=Arc::new(raw.tile([0,0]).unwrap().compact_rows().unwrap());
+        let cold=compact.buffer_bytes();
+        assert!(cold<tiles::BYTES);
+        hidden.pixels.set([0,0],Some(compact.clone()));
+        assert!(planes_equal(&raw,&hidden.pixels,&mut (1<<20),&ctx).unwrap());
+        assert_eq!(compact.buffer_bytes(),cold);
+        d.layers.push(hidden);
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("hidden.mds");
+        crate::write(&file,&d,&[],&ctx).unwrap();
+        assert_eq!(compact.buffer_bytes(),cold);
+        let reopened=crate::read(&file,false,64<<20,&ctx).unwrap().doc;
+        let restored=reopened.layers.iter().find(|l|l.name=="Stored").unwrap();
+        assert!(!restored.visible);
+        assert_eq!(restored.pixels.pixel(2,3),[245,16,571,0]);
     }
 
     #[test]

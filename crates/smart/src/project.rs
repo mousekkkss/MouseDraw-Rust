@@ -94,7 +94,7 @@ fn sample(source:&Tiles,[w,h]:Coord,base:Color,[px,py]:[f64;2])->Color{
     let x=(px-0.5).clamp(0.,(w-1) as f64);
     let y=(py-0.5).clamp(0.,(h-1) as f64);
     let x0=x as u32;let y0=y as u32;let x1=(x0+1).min(w-1);let y1=(y0+1).min(h-1);
-    let at=|x,y|source.tile(tiles::coord(x,y)).map_or(base,|t|t.pixels()[tiles::offset(x,y)]);
+    let at=|x,y|source.tile(tiles::coord(x,y)).map_or(base,|t|t.span(tiles::offset(x,y),1)[0]);
     let u=x-x0 as f64;let v=y-y0 as f64;
     if u<1e-10&&v<1e-10{return at(x0,y0);}
     let weights=[(1.-u)*(1.-v),u*(1.-v),(1.-u)*v,u*v];

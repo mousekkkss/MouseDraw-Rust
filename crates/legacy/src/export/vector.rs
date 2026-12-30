@@ -22,7 +22,7 @@ pub(super) fn check(doc:&Document,l:&Layer,bytes:usize,ctx:&Context)->Result<usi
         ctx.checkpoint()?;
         if coverage.iter().all(|&a|a==base){continue;}
         let page=cache.tile(key).ok_or(STALE)?;
-        if !page.pixels().iter().zip(coverage).all(|(&p,&a)|p==[0,0,0,a]){
+        if !(0..mousedraw_canvas::SIDE).flat_map(|y|page.row(y)).zip(coverage).all(|(&p,&a)|p==[0,0,0,a]){
             return Err(STALE.into());
         }
         pages+=1;

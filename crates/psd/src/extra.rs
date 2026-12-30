@@ -56,7 +56,8 @@ pub(super) fn fingerprint(layer:&Layer,ctx:&Context)->Res<String>{
     for (key,page) in layer.pixels.iter(){
         ctx.checkpoint()?;
         for n in key{digest.update(n.to_le_bytes());}
-        for span in page.pixels().chunks(128){
+        for y in 0..mousedraw_canvas::SIDE{
+            let span=page.row(y);
             let mut bytes=[0;1024];
             for (i,p) in span.iter().enumerate(){
                 for (k,c) in p.iter().enumerate(){bytes[8*i+k*2..8*i+k*2+2].copy_from_slice(&c.to_le_bytes());}

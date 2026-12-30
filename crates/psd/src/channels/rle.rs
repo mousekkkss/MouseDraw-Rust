@@ -126,7 +126,7 @@ pub(crate) fn encode<W:Write+Seek>(w:&mut Output<W>,h:Header,rect:Bounds,source:
                     repeat(&mut packet,(start-at)as usize*stride,v);
                     let len=(end-start)as usize;
                     let a=tiles::offset(start,y);
-                    for (i,p) in page.pixels()[a..a+len].iter().enumerate(){put(&mut line,i,stride,p[channel]);}
+                    for (i,p) in page.span(a,len).iter().enumerate(){put(&mut line,i,stride,p[channel]);}
                     pack(&line[..len*stride],&mut encoded);
                     packet.extend_from_slice(&encoded);
                     at=end;

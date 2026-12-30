@@ -348,18 +348,18 @@ fn layer_data<W:Write+Seek>(w:&mut Output<W>,parts:&mut [Part<'_>],h:Header,b:&m
                         let key=tiles::coord(x,y);
                         let first=tiles::offset(x,y);
                         let raster=layer.mask.as_ref().filter(|_|layer.mask_enabled);
-                        let user=raster.and_then(|t|t.tile(key));
-                        let cache=p.coverage.and_then(|(t,_)|t.tile(key));
+                        let user=raster.and_then(|t|t.tile(key)).map(|page|page.span(first,n));
+                        let cache=p.coverage.and_then(|(t,_)|t.tile(key)).map(|page|page.span(first,n));
                         let base=p.coverage.map_or(ONE,|(_,a)|a);
                         for j in 0..n{
-                            let raw=user.map_or(blank,|t|t.pixels()[first+j][3]);
+                            let raw=user.map_or(blank,|t|t[j][3]);
                             let a=if raster.is_some(){layer.mask_strength(raw)}else{ONE};
-                            let v=cache.map_or(base,|t|t.pixels()[first+j][3]);
+                            let v=cache.map_or(base,|t|t[j][3]);
                             channels::put(line,i+j,stride,mousedraw_canvas::mul(a,v));
                         }
                     }else if let Some(page)=plane.tile(tiles::coord(x,y)){
                         let first=tiles::offset(x,y);
-                        for (j,pixel) in page.pixels()[first..first+n].iter().enumerate(){
+                        for (j,pixel) in page.span(first,n).iter().enumerate(){
                             channels::put(line,i+j,stride,pixel[channel]);
                         }
                     }else if blank!=0{

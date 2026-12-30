@@ -16,6 +16,38 @@ fn host()->Document{
 fn translate(x:f64,y:f64)->[f64;9]{[1.,0.,x,0.,1.,y,0.,0.,1.]}
 
 #[test]
+fn layered_exchange_and_projected_samples_do_not_expand_hidden_rows(){
+    use mousedraw_output::{self as output,Format as FileFormat,Settings};
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let mut layer=Layer::empty(2,"Hidden");
+    layer.visible=false;
+    layer.pixels.row_mut(3,6,156)[0]=[0,0,0,65535];
+    layer.pixels.row_mut(7,6,156)[0]=[0,0,0,32125];
+    let compact=Arc::new(layer.pixels.tile([0,0]).unwrap().compact_rows().unwrap());
+    let cold=compact.buffer_bytes();
+    assert!(cold<tiles::BYTES);
+    layer.pixels.set([0,0],Some(compact.clone()));
+    layer.mask=Some(layer.pixels.clone());
+    d.layers.push(layer);
+    for format in [FileFormat::Psd,FileFormat::Psb,FileFormat::Ora]{
+        let mut writer=std::io::Cursor::new(Vec::<u8>::new());
+        output::write(&mut writer,&d,&Settings{format,..Default::default()},CAP,&ctx).unwrap();
+        assert_eq!(compact.buffer_bytes(),cold,"{format:?}");
+        let reopened=io::from_bytes(&writer.into_inner(),CAP,&ctx).unwrap().doc;
+        let hidden=reopened.layers.iter().find(|l|l.name=="Hidden").unwrap();
+        assert!(!hidden.visible);
+        assert_eq!(hidden.pixels.pixel(3,6)[3],65535);
+        assert_eq!(hidden.mask.as_ref().unwrap().pixel(3,6)[3],65535);
+    }
+    let mut free=CAP;
+    let out=project::instance(&d.layers[1].pixels,d.dimensions(),d.dimensions(),d.depth,
+        Matrix(translate(1.,0.)),&mut free,&ctx).unwrap();
+    assert_eq!(out.pixel(4,6)[3],65535);
+    assert_eq!(compact.buffer_bytes(),cold);
+}
+
+#[test]
 fn linked_copies_share_the_original_but_keep_location_visibility_and_masks(){
     let ctx=Context::standalone();
     let mut d=host();

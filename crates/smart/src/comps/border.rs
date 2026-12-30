@@ -68,7 +68,7 @@ impl Map{
             if width==0||rows==0{return Err(CORRUPT.into());}
             for j in 0..rows{
                 let pos=j as usize*SIDE;
-                self.emit(x as i32+dx,(y+j) as i32+dy,&page.pixels()[pos..pos+width])?;
+                self.emit(x as i32+dx,(y+j) as i32+dy,page.span(pos,width))?;
             }
         }
         Ok(())
