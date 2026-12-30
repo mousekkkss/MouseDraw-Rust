@@ -154,7 +154,7 @@ impl Shelf {
             return;
         }
         self.sources.awaiting = false;
-        self.sources.items.clear();
+        let previous = std::mem::take(&mut self.sources.items);
         self.cards.retain(|v| v.origin != Origin::Brush);
         for (key, title, brush) in catalogue.material_brushes() {
             let id = format!("brush-{:x}", Sha256::digest(key.as_bytes()));
@@ -166,7 +166,11 @@ impl Shelf {
             ));
             self.sources.items.insert(id, (key, brush));
         }
-        self.cache.invalidate_brushes();
+        // Opening the browser rebuilds the list even when the actual
+        // presets and their texture handles have not changed.
+        if previous != self.sources.items {
+            self.cache.invalidate_brushes();
+        }
         self.reindex();
     }
     fn save_if_needed(&mut self, pool: &Scheduler) -> Result<()> {

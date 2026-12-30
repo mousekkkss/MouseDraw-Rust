@@ -23,6 +23,11 @@ impl Cache {
             ahead.backwards = first > visible.start;
         }
         let rows = list.len().div_ceil(cols);
+        if visible.start == 0 {
+            ahead.backwards = false;
+        } else if visible.end == rows {
+            ahead.backwards = true;
+        }
         for step in 1..=2 {
             let row = if ahead.backwards {
                 visible.start.checked_sub(step)
@@ -67,9 +72,11 @@ mod tests {
         cache.follow_scroll(20..24, 4, &list);
         assert_eq!(cache.ahead.indices, list[96..100]);
         cache.follow_scroll(19..23, 4, &list);
-        assert_eq!(cache.ahead.indices, [31, 30, 29, 28, 27, 26, 25, 24]);
+        assert_eq!(cache.ahead.indices, [27, 26, 25, 24, 31, 30, 29, 28]);
         cache.follow_scroll(1..4, 4, &list);
         assert_eq!(cache.ahead.indices, list[..4]);
+        cache.follow_scroll(0..2, 4, &list);
+        assert_eq!(cache.ahead.indices, list[8..16]);
         cache.follow_scroll(2..3, 20, &list);
         assert_eq!(cache.ahead.indices.len(), 24);
         cache.begin_frame(true, true, 2048, 1, false);
