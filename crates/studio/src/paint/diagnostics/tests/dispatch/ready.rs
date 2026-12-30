@@ -67,9 +67,12 @@ fn coalesced_wake_sends_a_waiting_hardware_lift_once_without_a_mid_callback_comm
     let mut timing = Timing::default();
     let mut spec = stroke();
     spec.brush.shape = mousedraw_ink::Program::Pencil.shape();
-    assert!(paint.start(&mut editor, spec, point(0)));
-    for i in 1..7 { paint.point(&mut editor, point(i)); }
-    paint.release_at(&mut editor, point(7), Instant::now());
+    // Compare the actual sensor words sent. Recomputing sin/cos at a
+    // constant index can differ by one ULP from runtime Windows libm.
+    let input: [InkPoint; 8] = std::array::from_fn(point);
+    assert!(paint.start(&mut editor, spec, input[0]));
+    for &sample in &input[1..7] { paint.point(&mut editor, sample); }
+    paint.release_at(&mut editor, input[7], Instant::now());
     let first = inbox.try_recv().unwrap();
     let moves = inbox.try_recv().unwrap();
     assert_eq!((first.points.len(), moves.points.len()), (1, 4));
@@ -88,8 +91,8 @@ fn coalesced_wake_sends_a_waiting_hardware_lift_once_without_a_mid_callback_comm
     assert!(notifications.receiver.try_recv().is_err());
     notifications.ready(&mut paint, &mut editor, &mut timing);
     let final_batch = inbox.try_recv().unwrap();
-    assert_eq!(final_batch.points, [point(5), point(6)]);
-    assert_eq!(final_batch.up, Some(point(7)));
+    assert_eq!(final_batch.points, [input[5], input[6]]);
+    assert_eq!(final_batch.up, Some(input[7]));
     assert!(final_batch.end);
     reply(5, None);
     reply(7, Some(false));
@@ -111,16 +114,17 @@ fn history_candidate_preserves_23_moves_and_uses_the_second_slot_for_the_real_li
     assert!(!n.hold_packet(2) && !n.hold_packet(7) && !n.hold_packet(65));
     let mut editor = Editor::new(Document::new(640, 384, Depth::Sixteen).unwrap());
     paint.defer_history = n.hold_packet(24);
-    assert!(paint.start(&mut editor, stroke(), point(0)));
-    assert_eq!(inbox.try_recv().unwrap().points, [point(0)]);
-    for i in 1..24 { paint.point(&mut editor, point(i)); }
+    let input: [InkPoint; 25] = std::array::from_fn(point);
+    assert!(paint.start(&mut editor, stroke(), input[0]));
+    assert_eq!(inbox.try_recv().unwrap().points, [input[0]]);
+    for &sample in &input[1..24] { paint.point(&mut editor, sample); }
     assert!(inbox.try_recv().is_err());
     // The down is still unacknowledged. Do not wait for its reply.
-    paint.release_at(&mut editor, point(24), Instant::now());
+    paint.release_at(&mut editor, input[24], Instant::now());
     let batch = inbox.try_recv().unwrap();
     assert_eq!(batch.offset, 1);
-    assert!(batch.points.iter().copied().eq((1..24).map(point)));
-    assert_eq!(batch.up, Some(point(24)));
+    assert_eq!(batch.points.as_slice(), &input[1..24]);
+    assert_eq!(batch.up, Some(input[24]));
     assert!(batch.end && inbox.try_recv().is_err());
 }
 
