@@ -26,7 +26,7 @@ PORT = "5578"
 SAVE_CHECKS = (
     "started", "gallery", "canvas", "ink", "portrait", "landscape",
     "background", "foreground", "baseline", "redraw", "save", "suspend",
-    "checkpoint", "alive",
+    "checkpoint", "settings", "alive",
 )
 READ_CHECKS = ("started", "gallery", "reopen", "latest", "alive")
 OUT = Path("out/emulator-smoke")

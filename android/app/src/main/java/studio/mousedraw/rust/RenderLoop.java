@@ -66,7 +66,8 @@ final class RenderLoop implements Choreographer.FrameCallback {
                 System.loadLibrary("mousedraw_android");
                 PenSamples.install();
                 clock = Choreographer.getInstance();
-                int reader = create(directory, DeviceVault.directory(application), new DeviceVault());
+                String files = PrivateRoot.files(directory, application.getPackageName());
+                int reader = create(files, DeviceVault.directory(application), new DeviceVault());
                 try {
                     // Duplicate the borrowed Rust fd. No Java reference or
                     // attachment to the VM is needed on a background worker.

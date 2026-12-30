@@ -77,8 +77,8 @@ public final class PreviewSmoke extends Instrumentation {
         try {
             check(APP.equals(getTargetContext().getPackageName()));
             check("save".equals(phase) || "read".equals(phase));
-            // Only the single default document produced inside this clean,
-            // disposable AVD. Do not enumerate, open or read any file here.
+            // Only the default document and the settings pair produced in
+            // this clean AVD. Never enumerate, open or read files here.
             File root = getTargetContext().getFilesDir().getCanonicalFile();
             project = new File(root, "Projects/未命名工程.mds");
             check(project.getCanonicalFile().equals(project));
@@ -87,6 +87,17 @@ public final class PreviewSmoke extends Instrumentation {
             int pid = Process.myPid();
             progress("started", pid);
             runScenario();
+            if ("save".equals(phase)) {
+                // Check before another process can create a fresh pair. A
+                // failed lock could otherwise silently lose every change.
+                stage = "settings";
+                for (String name : new String[] {"preferences.json", "preferences.previous.json"}) {
+                    File file = new File(root, name);
+                    check(file.getCanonicalFile().equals(file) && file.isFile()
+                            && file.length() > 0 && file.length() <= 8L * 1024 * 1024);
+                }
+                progress(stage, 1);
+            }
             check(pid == Process.myPid());
             progress("alive", pid);
             result.putString("mdSmokeResult", "passed");
