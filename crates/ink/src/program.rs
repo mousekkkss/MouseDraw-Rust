@@ -6,6 +6,7 @@ use crate::{Brush, Curve, Texture, TipShape, dynamics::Sequence, finite};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::VecDeque;
 use std::sync::Mutex;
+mod motifs;
 mod painter;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +26,9 @@ pub enum Program {
     InkWash,
     Marker,
     StreakMarker,
+    Star,
+    Ring,
+    Leaf,
 }
 
 impl Program {
@@ -130,6 +134,7 @@ impl Spec {
     fn generate(kind: Program, words: &mut [u16], n: usize, hardness: f64) {
         let mut noise = Sequence(942);
         match kind {
+            Program::Star | Program::Ring | Program::Leaf => motifs::render(words, n, kind),
             Program::Pencil | Program::FinePencil | Program::Charcoal | Program::CloudCharcoal
             | Program::SquareCharcoal | Program::InkWash | Program::Marker | Program::StreakMarker => {
                 painter::render(words, n, kind, hardness);

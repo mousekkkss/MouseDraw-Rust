@@ -72,6 +72,9 @@ fn shape(ui: &mut Ui, tip: &mut TipShape) {
         (Program::InkWash.shape(), "水墨"),
         (Program::Marker.shape(), "马克笔"),
         (Program::StreakMarker.shape(), "条纹马克笔"),
+        (Program::Star.shape(), "星形"),
+        (Program::Ring.shape(), "圆环"),
+        (Program::Leaf.shape(), "树叶"),
     ];
     egui::ComboBox::from_id_salt("tip-shape")
         .selected_text(

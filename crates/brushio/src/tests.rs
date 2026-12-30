@@ -272,7 +272,10 @@ fn action_parameters_match_a_procedural_preset_and_never_decode_images() {
     assert_eq!(brush.controls.opacity.len(),2);
     assert!(brush.dual.as_ref().unwrap().tip.is_none());
     for item in [
-        json!({"tip":" sample "}), json!({"paper":"sample"}), json!({"tip":"ring"}),
+        json!({"tip":" sample "}), json!({"paper":"sample"}), json!({"tip":"unsupported"}),
+        json!({"tip":"ring","sample":"unresolved"}),
+        json!({"tip":"leaf","advanced":{"enabled":true,"dual":{"enabled":true,"tip":"invalid"}}}),
+        json!({"tip":"star","advanced":{"dual":{"tip":"leaf","url":"external"}}}),
         json!({"advanced":{"dual":{"enabled":false,"tip":"sample"}}}),
         json!({"sequence":{"enabled":false,"images":["fake"]}}),
         json!({"sample":"fake"}), json!({"dualSample":"fake"}), json!({"paperSample":"fake"}),
@@ -350,12 +353,13 @@ fn noise_requires_an_active_texture_section_and_reduces_the_real_contact() {
 }
 
 #[test]
-fn seven_programmatic_heads_have_independent_controls_and_no_implicit_spray_or_wetness() {
+fn procedural_heads_have_independent_controls_and_no_implicit_spray_or_wetness() {
     use mousedraw_ink::{Program, TipShape};
     for (kind, model) in [
         ("grain",Program::Grain), ("chalk",Program::Chalk), ("pastel",Program::Pastel),
         ("flat",Program::Flat), ("spray",Program::Spray), ("bristle",Program::Bristle),
-        ("water",Program::Water),
+        ("water",Program::Water), ("leaf",Program::Leaf),
+        ("ring",Program::Ring), ("star",Program::Star),
     ] {
         let raw = json!({"name":"合成笔头","tip":kind,"size":48,"hardness":0.69,
             "advanced":{"enabled":true,"shape":{"enabled":true,"flipX":true},

@@ -6,6 +6,69 @@ fn pen(kind: Program, size: f32) -> Brush {
 }
 
 #[test]
+fn geometric_heads_match_integrated_areas_and_landmark_sections() {
+    // Areas are derived independently by integrating y dx on each curved
+    // boundary, or using the annulus and sector formulas. Source area = 4.
+    let ring = std::f64::consts::PI * 1.86 * 0.058 + 0.285 * (0.78 * 0.78 - 0.64 * 0.64);
+    for (kind, area) in [(Program::Star, 61. / 75.), (Program::Leaf, 1.0280933333),
+        (Program::Ring, ring)] {
+        for size in [14., 32.5, 100., 256.] {
+            let mut b = pen(kind, size);
+            b.prepare_procedural();
+            let head = b.tip.unwrap();
+            let n = head.width() as usize;
+            let sum: u64 = head.coverage().iter().map(|&v| u64::from(v)).sum();
+            let actual = 4. * sum as f64 / (65535. * (n * n) as f64);
+            assert!((actual - area).abs() < 0.0015, "{kind:?} {n} {actual} {area}");
+            assert!(head.coverage().iter().any(|&a| a != 0 && a != 65535));
+            if n != 200 { continue; }
+            let at = |x: usize, y: usize| head.coverage()[n*y+x];
+            match kind {
+                Program::Star => {
+                    assert_eq!([at(99, 10), at(170, 100), at(100, 188)], [65535; 3]);
+                    assert_eq!([at(99, 99), at(149, 149)], [65535, 0]);
+                }
+                Program::Leaf => {
+                    assert_eq!([at(40, 120), at(160, 70)], [65535; 2]);
+                    assert_eq!([at(40, 70), at(160, 120)], [0; 2]);
+                }
+                Program::Ring => {
+                    assert_eq!([at(100, 7), at(49, 49)], [65535; 2]);
+                    assert_eq!([at(100, 100), at(100, 24), at(150, 49), at(49, 150)], [0; 4]);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn asymmetric_geometric_heads_reflect_with_the_stroke_at_either_precision() {
+    for kind in [Program::Star, Program::Leaf, Program::Ring] {
+        for high in [false, true] {
+            let b = pen(kind, 25.).for_precision(high);
+            let mut flipped = b.clone();
+            flipped.shape = TipShape::Procedural { kind, flip_x: true, flip_y: true };
+            let mut left = Grid::blank(7);
+            let mut right = Grid::blank(17);
+            run(&mut left, Tool::Brush, b, &[point(40.5, 20.5)]);
+            run(&mut right, Tool::Brush, flipped, &[point(40.5, 20.5)]);
+            let mut differs = false;
+            for y in 6..=34 {
+                for x in 26..=54 {
+                    differs |= left.at(x,y) != right.at(x,y);
+                    // Opposite interpolation directions can move the final
+                    // 16-bit rounding by a single least significant bit.
+                    assert!(left.at(x,y)[3].abs_diff(right.at(80-x,40-y)[3]) <= 1);
+                }
+            }
+            assert_eq!(differs, kind != Program::Star);
+            assert!(left.writes > 0 && right.writes > 0);
+        }
+    }
+}
+
+#[test]
 fn pencil_and_chalk_preserve_the_source_draw_order_and_the_full_range_of_byte_alpha() {
     // Separate integer reference including rejected specks and the four
     // transparent corners. Compare only the fully covered central square,

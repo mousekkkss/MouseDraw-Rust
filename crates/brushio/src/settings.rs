@@ -398,34 +398,6 @@ pub(crate) fn legacy(
     Ok(())
 }
 
-fn geometric(kind: &str, budget: &mut Budget) -> Parse<Texture> {
-    const EDGE: u32 = 256;
-    let count = budget.pixels(EDGE, EDGE)?;
-    let mut pixels = Vec::with_capacity(count);
-    for index in 0..count {
-        let mut covered = 0;
-        for oy in [0.25_f32, 0.75] {
-            for ox in [0.25_f32, 0.75] {
-                let x = (index as u32 % EDGE) as f32 + ox;
-                let y = (index as u32 / EDGE) as f32 + oy;
-                let (x, y) = (x / 128.0 - 1.0, y / 128.0 - 1.0);
-                let radius = x.hypot(y);
-                let inside = match kind {
-                    "ring" => (0.65..1.0).contains(&radius),
-                    "leaf" => y.abs() < 0.54 * (1.0 - x * x),
-                    _ => {
-                        let phi = (x.atan2(-y) + PI / 5.0).rem_euclid(PI * 0.4) - PI / 5.0;
-                        radius * (phi.abs() - PI * 0.4).cos() < (PI * 0.4).cos()
-                    }
-                };
-                covered += i32::from(inside);
-            }
-        }
-        pixels.push(((covered * 65535 + 2) / 4) as u16);
-    }
-    mask::texture(EDGE, EDGE, pixels)
-}
-
 pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     read_mouse(raw, budget, false)
 }
@@ -456,6 +428,9 @@ fn program(raw: &Value, kind: &str) -> Option<Program> {
         "pastel" => Program::Pastel,
         "bristle" => Program::Bristle,
         "water" => Program::Water,
+        "star" => Program::Star,
+        "ring" => Program::Ring,
+        "leaf" => Program::Leaf,
         "spray" => Program::Spray,
         _ => return None,
     })
@@ -466,12 +441,14 @@ pub(crate) fn parameter_only(raw: &Value) -> bool {
     let dual = &raw["advanced"]["dual"];
     let shape = &raw["painter"]["profile"];
     let empty = |v: &Value| v.is_null() || v.as_str().is_some_and(str::is_empty);
+    let known = |v: &Value| {
+        let kind = text(v, "tip");
+        (v["tip"].is_null() || v["tip"].is_string())
+            && (matches!(kind, "" | "round" | "square" | "pixel") || program(raw, kind).is_some())
+    };
     raw.is_object()
-        && (raw["tip"].is_null() || raw["tip"].is_string())
-        && matches!(text(raw, "tip"), "" | "round" | "flat" | "square" | "pixel"
-            | "grain" | "bristle" | "chalk" | "pastel" | "water" | "spray")
+        && known(raw) && known(dual)
         && text(raw, "paper") != "sample"
-        && !matches!(text(dual, "tip"), "sample" | "star" | "ring" | "leaf")
         && !flag(&raw["ribbon"], "enabled")
         && (!flag(&raw["painter"], "enabled") || shape.is_null()
             || shape.as_array().is_some_and(Vec::is_empty) || profile(shape).is_some())
@@ -554,10 +531,6 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         "round" => {}
         "square" => b.shape = TipShape::Rectangle,
         "pixel" => b.shape = TipShape::Pixel,
-        "star" | "ring" | "leaf" => {
-            b.tip = Some(geometric(kind, budget)?);
-            preset.warn("几何笔尖以程序生成的覆盖图近似");
-        }
         _ => {
             let Some(head) = program(raw, kind) else {
                 return Err("未知的 MouseDraw 笔尖类型".into());
@@ -848,27 +821,19 @@ fn advanced_settings(
         let shape = match kind {
             "square" => TipShape::Rectangle,
             "pixel" => TipShape::Pixel,
-            "round" | "sample" | "star" | "ring" | "leaf" => TipShape::Round,
+            "round" | "sample" => TipShape::Round,
             _ => TipShape::Procedural {
                 kind: program(raw, if kind.is_empty() { "chalk" } else { kind }).unwrap_or(Program::Chalk),
                 flip_x: flag(dual, "flip"),
                 flip_y: flag(dual, "flipY"),
             },
         };
-        let tip = if matches!(kind, "sample" | "star" | "ring" | "leaf") {
-            let mask = match kind {
-                "sample" => {
-                    let data = text(raw, "dualSample");
-                    if data.is_empty() {
-                        original.ok_or("缺少第二笔尖取样")?
-                    } else {
-                        mask::inline(data, false, budget)?
-                    }
-                }
-                _ => {
-                    preset.warn("几何副笔尖以程序生成的覆盖图近似");
-                    geometric(kind, budget)?
-                }
+        let tip = if kind == "sample" {
+            let data = text(raw, "dualSample");
+            let mask = if data.is_empty() {
+                original.ok_or("缺少第二笔尖取样")?
+            } else {
+                mask::inline(data, false, budget)?
             };
             Some(mask::flip(
                 &mask,
