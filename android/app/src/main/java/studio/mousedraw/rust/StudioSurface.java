@@ -95,6 +95,11 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         editBack.reset();
         stopBoost();
         input.reset();
+        releaseInterception();
+    }
+
+    private void releaseInterception() {
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
     }
 
     private void stopBoost() {
@@ -124,10 +129,23 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
 
     private void refresh() {
         Display display = getDisplay();
-        if (active && display != null) {
-            float hz = display.getRefreshRate();
-            if (policy.refresh(hz)) renderer.controls(RenderLoop.RATE, hz);
+        if (display == null) return;
+        int id, turns;
+        float hz;
+        try {
+            id = display.getDisplayId();
+            turns = display.getRotation();
+            hz = active ? display.getRefreshRate() : 0;
+        } catch (RuntimeException unavailable) {
+            // A display can disappear between notification and lookup.
+            // Keep the last valid rate until the next display callback.
+            return;
         }
+        if (viewport.displayChanged(id, turns)) {
+            endCoordinates();
+            stopBoost();
+        }
+        if (active && policy.refresh(hz)) renderer.controls(RenderLoop.RATE, hz);
     }
 
     private void boost(int duration) {
@@ -190,6 +208,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         // Flush real points first. A separate ordered signal survives even
         // if two rapid resizes later collapse into the original dimensions.
         input.reset();
+        releaseInterception();
         if (activeContact) renderer.controls(RenderLoop.INTERRUPTED);
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
@@ -216,6 +235,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        if (!viewport.acceptsInput(active, valid)) return false;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             requestFocus();
@@ -229,18 +249,20 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         }
         boolean handled = input.accept(e);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+            releaseInterception();
         }
         if (handled && input.contact()) boost(350);
         return handled;
     }
 
     @Override public boolean onHoverEvent(MotionEvent e) {
+        if (!viewport.acceptsInput(active, valid)) return false;
         if (e.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT) boost(350);
         return input.accept(e) || super.onHoverEvent(e);
     }
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (!viewport.acceptsInput(active, valid)) return false;
         if (e.getActionMasked() == MotionEvent.ACTION_SCROLL) boost(350);
         return input.accept(e) || super.onGenericMotionEvent(e);
     }

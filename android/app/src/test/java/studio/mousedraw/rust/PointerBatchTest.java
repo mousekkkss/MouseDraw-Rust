@@ -30,6 +30,29 @@ public class PointerBatchTest {
         batch.sample(phase, source, phase == UP ? 0 : 1, id, time, 4, 5, 0.25f, 0, 0);
     }
 
+    @Test public void halfTurnFlushesRealPointsAndRejectsTheTailInNewCoordinates() {
+        ViewportChange viewport = new ViewportChange();
+        viewport.update(1440, 960, 2);
+        assertFalse(viewport.displayChanged(0, 1));
+        sample(DOWN, PEN, PEN_ID, 500);
+        batch.sample(MOVE, PEN, 3, PEN_ID, 760, 5.25f, 10, 0.65f, 0.4f, 0);
+        assertFalse(viewport.displayChanged(0, 1));
+        assertTrue(batch.contact());
+        assertTrue(viewport.displayChanged(0, 3));
+        batch.reset();
+        assertEquals(2, rows.size());
+        assertEquals(5.25f, rows.get(1).getFloat(24), 0);
+        assertEquals(0.65f, rows.get(1).getFloat(32), 0);
+        assertFalse(batch.contact());
+        batch.sample(MOVE, PEN, 1, PEN_ID, 820, 1435, 950, 0.6f, 0, 0);
+        sample(UP, PEN, PEN_ID, 840);
+        sample(DOWN, PEN, PEN_ID, 1000);
+        batch.flush();
+        assertEquals(3, rows.size());
+        assertEquals(DOWN, rows.get(2).getInt(16));
+        assertEquals(0, rows.get(2).getFloat(44), 0);
+    }
+
     @Test public void sustainedInputPreservesSubpixelsAndEqualTimestampsAcrossBuffers() {
         long start = 1L << 44;
         sample(DOWN, PEN, PEN_ID, start);

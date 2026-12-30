@@ -4,6 +4,42 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public final class ViewportChangeTest {
+    @Test public void halfTurnOrSameSizeDisplayMoveEndsContactButRateOnlyChangeDoesNot() {
+        ViewportChange viewport = new ViewportChange();
+        DevicePolicy policy = new DevicePolicy();
+        assertFalse(viewport.update(2560, 1600, 2.125f));
+        assertFalse(viewport.displayChanged(0, 1));
+        assertTrue(policy.refresh(60));
+        assertTrue(policy.refresh(120));
+        assertFalse(viewport.displayChanged(0, 1));
+        assertTrue(viewport.displayChanged(0, 3));
+        assertFalse(viewport.update(2560, 1600, 2.125f));
+        assertFalse(viewport.displayChanged(0, 3));
+        assertTrue(viewport.displayChanged(4, 3));
+        assertFalse(viewport.displayChanged(4, 3));
+        assertFalse(viewport.displayChanged(-1, 0));
+        assertFalse(viewport.displayChanged(4, 8));
+        assertTrue(viewport.displayChanged(4, 0));
+        viewport.reset();
+        assertFalse(viewport.update(2560, 1600, 2.125f));
+        assertFalse(viewport.displayChanged(0, 1));
+    }
+
+    @Test public void inputCannotBeginWhilePausedOrBetweenSurfaceLifetimes() {
+        ViewportChange viewport = new ViewportChange();
+        assertFalse(viewport.acceptsInput(true, true));
+        viewport.update(720, 1280, 1.75f);
+        assertTrue(viewport.acceptsInput(true, true));
+        assertFalse(viewport.acceptsInput(false, true));
+        assertFalse(viewport.acceptsInput(true, false));
+        viewport.update(720, 0, 1.75f);
+        assertFalse(viewport.acceptsInput(true, true));
+        viewport.update(1280, 720, 1.75f);
+        assertTrue(viewport.acceptsInput(true, true));
+        viewport.reset();
+        assertFalse(viewport.acceptsInput(true, true));
+    }
+
     @Test public void densityChangeEndsOldCoordinatesOnceWithoutNewPixelDimensions() {
         ViewportChange viewport = new ViewportChange();
         assertFalse(viewport.drawable());
