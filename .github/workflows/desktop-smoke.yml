@@ -2,6 +2,10 @@ name: Windows preview interaction
 on:
   workflow_dispatch:
     inputs:
+      image_exchange:
+        description: Verify explicit PNG paste from the Windows Edit menu in the current layout
+        type: boolean
+        default: false
       build:
         description: Successful native preview run on main
         type: string
@@ -15,6 +19,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 7
     env:
+      TEST_IMAGE_EXCHANGE: ${{ inputs.image_exchange }}
       PREVIEW_BUILD: ${{ inputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -71,6 +71,39 @@ public static class NativeCanvasProbe {
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window, int x, int y, int w, int h, bool paint);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern uint RegisterClipboardFormatW([MarshalAs(UnmanagedType.LPWStr)] string name);
+    [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern bool EmptyClipboard();
+    [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint kind, IntPtr data);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr length);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr handle);
+
+    // Only on a disposable hosted desktop. Never read clipboard contents.
+    public static void PlacePng(IntPtr window, byte[] png) {
+        uint format = RegisterClipboardFormatW("PNG");
+        if (format == 0 || window == IntPtr.Zero) throw new Exception("No PNG clipboard support");
+        IntPtr data = GlobalAlloc(0x42, (UIntPtr)png.Length);
+        if (data == IntPtr.Zero) throw new OutOfMemoryException();
+        try {
+            IntPtr address = GlobalLock(data);
+            if (address == IntPtr.Zero) throw new Exception("No clipboard allocation");
+            try { Marshal.Copy(png, 0, address, png.Length); }
+            finally { GlobalUnlock(data); }
+            for (int i = 0; !OpenClipboard(window); i++) {
+                if (i >= 25) throw new Exception("Clipboard busy");
+                System.Threading.Thread.Sleep(40);
+            }
+            try {
+                if (!EmptyClipboard() || SetClipboardData(format, data) == IntPtr.Zero)
+                    throw new Exception("Could not publish synthetic PNG");
+                data = IntPtr.Zero;
+            } finally { CloseClipboard(); }
+        } finally { if (data != IntPtr.Zero) GlobalFree(data); }
+    }
     [DllImport("user32.dll", EntryPoint="PostMessageW")]
     public static extern bool PostMessage(IntPtr window, uint msg, UIntPtr key, IntPtr at);
     public static void Send(IntPtr window, uint msg, uint buttons, int x, int y) {
@@ -120,7 +153,8 @@ function Get-DrawingHandle {
     return $window
 }
 
-function Read-SheetPixels([IntPtr]$Window,[bool]$FromDesktop) {
+function Read-SheetPixels([IntPtr]$Window,[bool]$FromDesktop,[bool]$Pasted) {
+    $baseColor = if ($Pasted) { @(197,50,228) } else { @(43,213,141) }
     $rect = [NativeCanvasProbe+Bounds]::new()
     if (![NativeCanvasProbe]::GetClientRect($Window,[ref]$rect)) { return }
     if ($rect.right -lt 320 -or $rect.bottom -lt 240) { return }
@@ -145,8 +179,8 @@ function Read-SheetPixels([IntPtr]$Window,[bool]$FromDesktop) {
         for ($y=8; $y -lt $rect.bottom; $y+=9) {
             for ($x=8; $x -lt $rect.right; $x+=9) {
                 $v = $frame.GetPixel($x,$y)
-                if ($v.R -ge 26 -and $v.R -le 60 -and $v.G -ge 196 -and $v.G -le 230 -and
-                    $v.B -ge 124 -and $v.B -le 158) {
+                if ([math]::Abs($v.R-$baseColor[0]) -le 17 -and
+                    [math]::Abs($v.G-$baseColor[1]) -le 17 -and [math]::Abs($v.B-$baseColor[2]) -le 17) {
                     if ($x -lt $lo) { $lo = $x }
                     if ($x -gt $hi) { $hi = $x }
                     if ($y -lt $top) { $top = $y }
@@ -162,7 +196,7 @@ function Read-SheetPixels([IntPtr]$Window,[bool]$FromDesktop) {
         $changed = 0
         for ($x=$start; $x -lt $end; $x++) {
             $v = $frame.GetPixel($x,$mid)
-            if ([math]::Abs($v.R-43) + [math]::Abs($v.G-213) + [math]::Abs($v.B-141) -gt 80) {
+            if ([math]::Abs($v.R-$baseColor[0]) + [math]::Abs($v.G-$baseColor[1]) + [math]::Abs($v.B-$baseColor[2]) -gt 80) {
                 $changed++
             }
         }
@@ -171,7 +205,7 @@ function Read-SheetPixels([IntPtr]$Window,[bool]$FromDesktop) {
     } finally { $surface.Dispose(); $frame.Dispose() }
 }
 
-function Wait-Sheet([string]$Stage,[bool]$Ink) {
+function Wait-Sheet([string]$Stage,[bool]$Ink,[bool]$Pasted=$false) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $detail = 'no canvas'
     while ($timer.Elapsed.TotalSeconds -lt 35) {
@@ -180,7 +214,7 @@ function Wait-Sheet([string]$Stage,[bool]$Ink) {
         if (!$hwnd) { continue }
         foreach ($mode in @($false, $true)) {
             try {
-                $stats = Read-SheetPixels $hwnd $mode
+                $stats = Read-SheetPixels $hwnd $mode $Pasted
             } catch {
                 $detail = $_.Exception.GetType().Name
                 continue
@@ -196,6 +230,40 @@ function Wait-Sheet([string]$Stage,[bool]$Ink) {
         }
     }
     throw "Did not confirm $Stage after 35 seconds ($detail)"
+}
+
+function Invoke-PreviewClick([int]$X,[int]$Y) {
+    $hwnd = Get-DrawingHandle
+    if (!$hwnd -or $hwnd -ne $handle) { throw 'Test window changed' }
+    [NativeCanvasProbe]::Send($hwnd,0x0200,0,$X,$Y)
+    Start-Sleep -Milliseconds 220
+    [NativeCanvasProbe]::Send($hwnd,0x0201,1,$X,$Y)
+    Start-Sleep -Milliseconds 130
+    [NativeCanvasProbe]::Send($hwnd,0x0202,0,$X,$Y)
+    Start-Sleep -Milliseconds 320
+}
+
+function Test-ImagePaste {
+    $scale = [NativeCanvasProbe]::GetDpiForWindow($handle) / 96.0
+    if ($scale -le 0 -or $restored.Width/$scale -lt 990) { throw 'Expected desktop menubar' }
+    $bitmap = [Drawing.Bitmap]::new(768,432)
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    $png = [System.IO.MemoryStream]::new()
+    try {
+        $graphics.Clear([Drawing.Color]::FromArgb(197,50,228))
+        $bitmap.Save($png,[Drawing.Imaging.ImageFormat]::Png)
+        [NativeCanvasProbe]::PlacePng($handle,$png.ToArray())
+    } finally { $graphics.Dispose(); $bitmap.Dispose(); $png.Dispose() }
+
+    # Main menu coordinates in logical pixels are covered independently by
+    # the 1024x720 offscreen layout test with a simulated clipboard backend.
+    $edit = if ($restored.Width/$scale -gt 1290) { 185 } else { 126 }
+    $paste = if ($restored.Height/$scale -gt 690) { 303 } else { 300 }
+    Invoke-PreviewClick ($edit*$scale) (23*$scale)
+    Invoke-PreviewClick (($edit+65)*$scale) ($paste*$scale)
+    [NativeCanvasProbe]::Send($handle,0x0200,0,10,41)
+    $result = Wait-Sheet 'Edit menu pasted PNG onto a new layer' $false $true
+    if ($result.GreenSamples -lt $blank.GreenSamples*0.94) { throw 'Incomplete pasted plane' }
 }
 
 $script:noticed = $false
@@ -223,6 +291,7 @@ try {
     if (![NativeCanvasProbe]::IsIconic($handle)) { throw 'Could not minimize the app window' }
     $null = [NativeCanvasProbe]::ShowWindowAsync($handle,9)
     $restored = Wait-Sheet 'Minimized then restored' $true
+    if ($env:TEST_IMAGE_EXCHANGE -eq 'true') { Test-ImagePaste }
     if ((Get-FileHash -LiteralPath $source).Hash -cne $before) { throw 'The imported image changed' }
     if (!$client.Responding) { throw 'Application stopped processing events' }
     'Portable preview passed isolated window, import, input and restore checks.'
