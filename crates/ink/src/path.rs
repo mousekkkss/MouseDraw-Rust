@@ -303,21 +303,8 @@ impl Stroke {
                 self.brush.prepare_surface();
             }
         }
-        let orient = ((!self.brush.classic() && self.brush.follow_direction)
-            || self.brush.follow_initial
-            || self.brush.controls.force_direction
-            || self.brush.rotation != 0.)
-            && !self.brush.follow_azimuth
-            && self.brush.fixed_angle.is_none();
-        let normal = !self.brush.scatter_both
-            && (self.brush.scatter > 0. || !self.brush.dynamics.tilt_scatter.0.is_empty());
-        let second = self.brush.second().is_some_and(|(_, s)| s.follow || (!s.both && s.scatter > 0.));
-        // A material can follow the trajectory even with a fixed tip angle.
-        let paper = self.brush.controls.paper_motion.is_some_and(|m| {
-            m.mapping != crate::PaperMapping::Fixed && self.brush.moving_paper()
-        });
-        let wait_for_tangent = (orient || normal || second || paper)
-            && self.cursor.initial.is_none() && !self.isolated_down;
+        let wait_for_tangent = self.cursor.initial.is_none() && !self.isolated_down
+            && self.brush.orients_on_move();
         let record = self.brush.needs_length() || wait_for_tangent;
         self.raster.capture = !surface.has_baseline() && (record || self.brush.uses_liquid());
         if wait_for_tangent && let Some(start) = self.cursor.point {
@@ -635,6 +622,18 @@ impl Stroke {
 const PROFILE_MIN_DISTANCE:f64 = 0.001;
 
 impl Brush {
+    // Keep the opening correction identical in the ink and display walkers.
+    // Scatter and paper can follow the path even with a fixed tip angle.
+    fn orients_on_move(&self)->bool {
+        ((!self.classic() && self.follow_direction) || self.follow_initial
+            || self.controls.force_direction || self.rotation!=0.)
+            && !self.follow_azimuth && self.fixed_angle.is_none()
+            || !self.scatter_both && (self.scatter>0. || !self.dynamics.tilt_scatter.0.is_empty())
+            || self.second().is_some_and(|(_,s)|s.follow || (!s.both && s.scatter>0.))
+            || self.controls.paper_motion.is_some_and(|m|
+                m.mapping!=crate::PaperMapping::Fixed && self.moving_paper())
+    }
+
     /// Older INK6 receivers leave a held profile at its provisional
     /// full-length value. Check just the affected measured trajectories.
     /// A return to the down coordinate is not sufficient to call it a tap.
@@ -675,6 +674,55 @@ pub struct PreviewSampler {
 }
 
 impl PreviewSampler {
+    /// Continuous circles are invariant under this correction. An individual
+    /// eraser stamp can instead expose an entirely different part of a layer.
+    pub fn needs_opening_direction(&self)->bool {
+        self.tool==Tool::Eraser && !self.brush.continuous(self.tool)
+            && self.brush.orients_on_move()
+    }
+
+    /// Call before appending the input or sealing a directional eraser.
+    /// Supply only its complete opening group. Some(true) means the group
+    /// now has its final orientation, Some(false) requests another sample.
+    /// None means the overlay must yield to the real surface. Never replay
+    /// an unbounded stationary spray history on the input thread.
+    pub fn orient_opening(
+        &mut self, first:InkPoint, raw:InkPoint, release:bool, out:&mut Vec<Dab>,
+    )->Option<bool> {
+        let at=self.cursor.point?;
+        let Some(raw)=raw.checked() else {return Some(false);};
+        let filtered=if release {
+            Motion::sensors(&self.brush,raw)
+        } else {
+            if self.motion.duplicate(&self.brush,raw) {return Some(false);}
+            // The normal push advances the actual filter exactly once.
+            let mut copy=self.motion;
+            copy.filter(&self.brush,self.tool,Some(at),raw)
+        };
+        let dx=filtered.x-at.x;
+        let dy=filtered.y-at.y;
+        if dx.hypot(dy)<=0.001 {return Some(false);}
+        let first=Motion::sensors(&self.brush,first.checked()?);
+        if !self.needs_opening_direction() || self.brush.independent_dual()
+            || self.cursor.break_before || self.cursor.distance!=0. || self.cursor.initial.is_some()
+            || self.brush.airbrush_hz>0. && first.time_us!=at.time_us
+            || release && self.brush.needs_length() || out.len()>self.brush.count as usize {
+            return None;
+        }
+        // The opening is one group (at most twelve marks). Any intervening
+        // stationary sensor reports changed neither spacing nor randomness.
+        // Keep their final pressure, pose and timestamp as the next origin.
+        let angle=dy.atan2(dx);
+        self.cursor=Cursor {
+            streams:Streams::new(self.seed),angle,initial:Some(angle),..Default::default()
+        };
+        out.clear();
+        preview(&self.brush,self.tool,self.color,self.seed,self.size,&mut self.cursor,out)
+            .trace(first);
+        self.cursor.point=Some(at);
+        Some(true)
+    }
+
     /// Same pen-up discontinuity as Stroke::start_segment.
     pub fn start_segment(&mut self){
         if self.cursor.point.is_none(){return;}

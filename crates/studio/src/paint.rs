@@ -30,6 +30,10 @@ struct DisplayInk {
     full_prefix: bool,
     budget: usize,
     frozen: bool,
+    // The worker revises a directional eraser's down group when a tangent
+    // becomes known. Never blend the revised prefix over its provisional one.
+    opening: Option<InkPoint>,
+    turn_ack: usize,
     expires: Option<Instant>,
     sampler: Option<PreviewSampler>,
     dabs: Vec<Dab>,
@@ -106,6 +110,9 @@ impl DisplayInk {
                 else if preview && !brush.continuous(spec.tool) {STAMP_LIMIT}
                 else {0},
             frozen:false,
+            opening:sampler.as_ref().is_some_and(PreviewSampler::needs_opening_direction)
+                .then_some(point),
+            turn_ack:0,
             expires: None,
             sampler,
             dabs: Vec::new(),
@@ -115,9 +122,29 @@ impl DisplayInk {
         line.point(point);
         line
     }
+    fn orient(&mut self,p:InkPoint,release:bool) {
+        let (Some(first),Some(sampler))=(self.opening,&mut self.sampler) else{return;};
+        match sampler.orient_opening(first,p,release,&mut self.dabs) {
+            Some(false)=>{}
+            Some(true) if self.ends.first().copied()==Some(self.dabs.len())=>{
+                self.turn_ack=self.ends.len()+1;
+                self.opening=None;
+            }
+            // Timed spray histories and length-dependent releases may
+            // need more than a single group. Leave them to the worker.
+            _=>*self=Self::default(),
+        }
+    }
+    fn ready(&self,ack:usize)->bool {
+        self.preview && (ack==0 || ack>=self.turn_ack)
+    }
     fn point(&mut self, p: InkPoint) {
         if !self.preview || self.frozen {
             return;
+        }
+        if self.opening.is_some() && !self.ends.is_empty() {
+            self.orient(p,false);
+            if !self.preview {return;}
         }
         if let Some(sampler) = &mut self.sampler {
             if self.budget==0 {
@@ -150,6 +177,7 @@ impl DisplayInk {
             .min(self.dabs.len())
     }
     fn trim(&mut self, ack: usize) {
+        if ack>=self.turn_ack {self.turn_ack=0;}
         let n = self.confirmed(ack);
         if self.frozen && n==self.dabs.len() {
             *self=Self::default();
@@ -175,6 +203,7 @@ impl DisplayInk {
             self.sampler=None;
             self.frozen=true;
             self.predict=false;
+            self.opening=None;
             self.expires=None;
         }
     }
@@ -187,6 +216,8 @@ impl DisplayInk {
     }
     fn seal(&mut self, up: Option<InkPoint>) {
         self.expires = None;
+        if self.opening.is_some() && let Some(up)=up {self.orient(up,true);}
+        self.opening=None;
         if let Some(sampler) = self.sampler.take() {
             if self.budget!=0 {
                 if !sampler.try_finish_into(up,&mut self.dabs,self.budget) {
@@ -549,6 +580,7 @@ impl Paint {
     pub(crate) fn resume_segment(&mut self,editor:&mut Editor,point:InkPoint){
         let Some(t)=self.trails.back_mut().filter(|t|t.released.is_none())else{return;};
         t.gaps.push(t.points.len());
+        t.display.opening=None;
         if let Some(sampler)=&mut t.display.sampler{sampler.start_segment();}
         self.point(editor,point);
     }
@@ -580,7 +612,7 @@ impl Paint {
         // channel slot is known to be free, even under GPU or disk pressure.
         let early = !t.display.preview || t.display.full_prefix || t.display.frozen
             || (t.spec.tool == Tool::Eraser && t.spec.brush.opacity < 1.);
-        if (early && t.in_flight == 0)
+        if (t.display.turn_ack>t.sent && t.in_flight<2) || (early && t.in_flight == 0)
             || t.points.len().saturating_sub(t.sent) >= if early { 4 } else { 16 }
         {
             self.dispatch(editor);
@@ -655,7 +687,7 @@ impl Paint {
         self.diagnostics.restart();
         self.lane = None;
         if let Some(t) = self.trails.front_mut() {
-            if t.ack > 0 && (t.display.full_prefix || t.display.frozen) {
+            if t.ack > 0 && (t.display.full_prefix || t.display.frozen || t.display.turn_ack!=0) {
                 // Old confirmed pixels remain on screen until poll replays
                 // the point log. Their old prefix cannot be painted again.
                 t.display = DisplayInk::default();
@@ -931,7 +963,7 @@ impl Paint {
             return;
         }
         for trail in &self.trails {
-            if !trail.display.preview {
+            if !trail.display.ready(trail.ack) {
                 continue;
             }
             let brush = &trail.spec.brush;

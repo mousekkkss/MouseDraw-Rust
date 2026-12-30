@@ -14,6 +14,69 @@ fn close(value: f32, expected: f32) {
 }
 
 #[test]
+fn quarter_millisecond_turns_keep_pressure_tilt_and_flow_even_with_shared_device_ticks() {
+    // A 4 px report every 250 us reaches a 16 px/ms speed ceiling.
+    // At x=14.5, a pressure-only update and a move share the prior tick.
+    // Classic retains the measured velocity. The advanced path applies
+    // two damping steps with the 8.3333 ms fallback before the return.
+    let pose=|x,p,t,degrees:f32|InkPoint{
+        tilt_y:degrees.to_radians(),..InkPoint::new(x,18.5,p,t)
+    };
+    let points=[
+        pose(10.5,0.875,1000,0.),pose(14.5,0.625,1250,32.),
+        pose(14.5,0.25,1250,-16.),pose(18.5,0.625,1250,-32.),
+        pose(18.5,0.5,1500,16.),
+    ];
+    let up=pose(14.5,0.125,1750,64.);
+    for sampling in [Sampling::Classic,Sampling::Native] {
+        let classic=sampling==Sampling::Classic;
+        let angles:[f32;7]=if classic {[0.,32.,32.,-32.,-32.,64.,64.]}
+            else {[0.,16.,32.,-24.,-32.,40.,64.]};
+        let speeds=if classic {[0.,0.5,0.5,0.5,0.5,0.625,0.625]}
+            else {[0.,0.5,0.5,0.14000006,0.14000006,0.535,0.535]};
+        for high in [false,true] {
+            let mut b=Brush {
+                size:8.,ratio:0.8,flow:0.8,opacity:0.79,pressure_size:false,
+                pressure_opacity:true,spacing:0.25,speed_limit:16.,speed_damping:0.5,
+                tilt:true,max_tilt:64_f32.to_radians(),sampling,contact:Contact::Legacy,
+                ..Default::default()
+            };
+            b.dynamics.tilt_size=Curve(vec![[0.,0.],[1.,0.]]);
+            b.dynamics.tilt_flow=Curve(vec![[0.,1.],[1.,0.5]]);
+            b.dynamics.velocity_flow=b.dynamics.tilt_flow.clone();
+            let b=b.at_contact(Tool::Brush,high);
+            let mut grid=Grid::blank(3);
+            let mut pen=Stroke::new(b.clone(),Tool::Brush,INK,23);
+            let mut preview=PreviewSampler::new(b,Tool::Brush,INK,23,grid.size());
+            let (mut a,mut p)=(Vec::new(),Vec::new());
+            for point in points {
+                pen.push_into(point,&mut grid,&mut a);
+                assert!(preview.try_push_into(point,&mut p,32));
+                // A repeated physical report must not damp the velocity again.
+                pen.push_into(point,&mut grid,&mut a);
+                assert!(preview.try_push_into(point,&mut p,32));
+            }
+            pen.finish_at_into(up,&mut grid,&mut a);
+            assert!(preview.try_finish_into(Some(up),&mut p,32));
+            assert_eq!(a,p);
+            assert_eq!(a.len(),7);
+            for (i,dab) in a.iter().enumerate() {
+                let pressure=[0.875,0.75,0.625,0.4375,0.625,0.3125,0.125][i];
+                let degrees=angles[i];
+                let tilt=degrees.abs()/64.;
+                let flow=0.8*pressure*(1.-tilt*0.5)*(1.-speeds[i]*0.5);
+                close(dab.flow,flow);
+                close(dab.opacity,flow*0.79);
+                close(dab.x,[10.5,12.5,14.5,16.5,18.5,16.5,14.5][i]);
+                close(dab.radius,4.);
+                close(dab.angle,if i==0 {0.}else{degrees.signum()*FRAC_PI_2});
+                close(dab.ratio,0.8*(1.-if classic {degrees.abs()/130.}else{0.67*tilt}));
+            }
+        }
+    }
+}
+
+#[test]
 fn stage_and_brush_pressure_keep_distinct_history_at_every_zoom() {
     // At 50% stabilization the 8 ms stage pressure retains 0.455. A second
     // 50% brush filter then operates on 0.636, 0.50738 and 0.7213579.

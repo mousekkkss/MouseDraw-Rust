@@ -578,6 +578,87 @@ fn dynamic_opacity_accumulates_only_the_peak_across_an_acknowledgement() {
 
 #[test]
 #[ignore = "requires a GPU or the CI Vulkan software adapter"]
+fn directional_eraser_corrects_the_first_footprint_and_hands_off_79_percent_once() {
+    use egui::{Color32,ColorImage,TextureOptions};
+    use mousedraw_ink::{Contact,Dab,PreviewSampler};
+    use mousedraw_preview::paint_liquid_with_baseline;
+    let mut gpu=pollster::block_on(TestGpu::new());
+    let viewport=Rect::from_min_max(VIEW[0],VIEW[2]);
+    let down=InkPoint::new(20.5,15.5,0.91,1000);
+    let turn=InkPoint::new(20.5,35.5,0.72,1250);
+    let back=InkPoint::new(20.5,15.5,0.19,1500);
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut base=stack([255,0,0,255],[0,255,0,255]);
+        base.depth=depth;
+        let mut stroke=spec(Brush {
+            size:20.,ratio:0.2,spacing:1.,pressure_size:false,hardness:1.,
+            opacity:0.79,follow_direction:true,contact:Contact::Legacy,..Default::default()
+        }.at_contact(Tool::Eraser,depth==Depth::Sixteen));
+        stroke.tool=Tool::Eraser;
+        let display=|gpu:&mut TestGpu,doc:&Document,expected:&Document,
+            done:&[Dab],pending:&[Dab],phase:&str| {
+            let rgb=|source:&Document,x,y|mousedraw_canvas::rgba8(
+                mousedraw_canvas::sample(source,x,y,false));
+            let mut image=ColorImage::new([N as usize;2],Color32::BLACK);
+            for y in 0..N {
+                for x in 0..N {
+                    let [r,g,b,_]=rgb(doc,x,y);
+                    image[(x as usize,y as usize)]=Color32::from_rgb(r,g,b);
+                }
+            }
+            let texture=gpu.ctx.load_texture("directional eraser",image,TextureOptions::NEAREST);
+            let frame=gpu.draw(|p| {
+                p.image(texture.id(),viewport,Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),Color32::WHITE);
+                paint_liquid_with_baseline(p,&stroke,doc,VIEW,done,pending,&[],
+                    &base.active_layer().pixels);
+            });
+            let limit=if pending.is_empty(){0}else{2};
+            for y in 0..N {
+                for x in 0..N {
+                    let pixels=frame[(y*N+x) as usize];
+                    let wanted=rgb(expected,x,y);
+                    for k in 0..4 {
+                        assert!(pixels[k].abs_diff(wanted[k])<=limit,
+                            "79% {depth:?} {phase} at {x},{y}: {pixels:?} vs {wanted:?}");
+                    }
+                }
+            }
+        };
+        for lift_only in [false,true] {
+            let mut truth=Editor::new(base.clone());
+            assert!(truth.begin(stroke.clone()));
+            let mut sampler=PreviewSampler::new(stroke.brush.clone(),stroke.tool,stroke.color,stroke.seed,[N,N]);
+            let mut marks=Vec::new();
+            truth.push(down);
+            sampler.push_into(down,&mut marks);
+            display(&mut gpu,&base,truth.doc(),&[],&marks,"down");
+            assert_eq!(sampler.orient_opening(down,turn,lift_only,&mut marks),Some(true));
+            if lift_only {
+                assert!(truth.end_at(turn));
+                assert!(sampler.try_finish_into(Some(turn),&mut marks,1536));
+                display(&mut gpu,&base,truth.doc(),&[],&marks,"turn on release");
+            } else {
+                truth.push(turn);
+                assert!(sampler.try_push_into(turn,&mut marks,1536));
+                display(&mut gpu,&base,truth.doc(),&[],&marks,"turn");
+                let ack=truth.doc().clone();
+                let split=marks.len();
+                assert_eq!(split,2);
+                assert!(truth.end_at(back));
+                assert!(sampler.try_finish_into(Some(back),&mut marks,1536));
+                assert_eq!(marks.len(),3);
+                display(&mut gpu,&ack,truth.doc(),&marks[..split],&marks[split..],"return");
+            }
+            let plane=truth.doc().current_plane();
+            assert_eq!(plane.pixel(28,15),pigment([255,0,0,255]));
+            assert_eq!(mousedraw_canvas::rgba8(plane.pixel(20,8))[3],54);
+            display(&mut gpu,truth.doc(),truth.doc(),&marks,&[],"committed");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
     use egui::Color32;
     use mousedraw_ink::PreviewSampler;

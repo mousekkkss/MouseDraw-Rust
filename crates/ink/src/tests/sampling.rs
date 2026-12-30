@@ -595,6 +595,87 @@ fn classic_first_contact_has_base_heading_and_professional_uses_initial_tangent(
 }
 
 #[test]
+fn directional_eraser_revises_only_its_first_stamp_and_preserves_the_next_pressures() {
+    for high in [false,true] {
+        for lift in [false,true] {
+            let b=Brush {
+                size:20.,hardness:1.,ratio:0.2,spacing:1.,pressure_size:false,
+                opacity:0.79,follow_direction:true,sampling:Sampling::Native,
+                contact:Contact::Legacy,..Default::default()
+            }.at_contact(Tool::Eraser,high);
+            let mut sheet=Grid::blank(5);
+            sheet.pixels.fill(INK);
+            let mut pen=Stroke::new(b.clone(),Tool::Eraser,INK,81);
+            let mut sampler=PreviewSampler::new(b,Tool::Eraser,INK,81,sheet.size());
+            let down=InkPoint::new(20.5,10.5,0.9,1000);
+            let p=InkPoint::new(20.5,10.5,0.3,1250);
+            let end=InkPoint::new(20.5,30.5,0.7,1750);
+            let mut shown=Vec::new();
+            assert!(sampler.needs_opening_direction());
+            sampler.push_into(down,&mut shown);
+            assert_eq!(pen.push(down,&mut sheet),shown);
+            assert!(sheet.at(28,10)[3]<65535);
+            assert_eq!(sheet.at(20,3),INK);
+            assert_eq!(sampler.orient_opening(down,p,false,&mut shown),Some(false));
+            sampler.push_into(p,&mut shown);
+            assert!(pen.push(p,&mut sheet).is_empty());
+            assert_eq!(sampler.orient_opening(down,end,lift,&mut shown),Some(true));
+            assert_eq!(shown.len(),1);
+            near(shown[0].angle,std::f32::consts::FRAC_PI_2);
+            let new=if lift {
+                assert!(sampler.try_finish_into(Some(end),&mut shown,16));
+                pen.finish_at(end,&mut sheet)
+            } else {
+                assert!(sampler.try_push_into(end,&mut shown,16));
+                pen.push(end,&mut sheet)
+            };
+            assert_eq!(new.len(),1);
+            assert_eq!(&shown[1..],new.as_slice());
+            assert_eq!(sheet.at(28,10),INK);
+            assert!(sheet.at(20,3)[3]<65535);
+        }
+    }
+}
+
+#[test]
+fn opening_correction_keeps_seed_tilt_pressure_and_high_rate_samples_in_step() {
+    for high in [false,true] {
+        let b=Brush {
+            size:12.,ratio:0.51,spacing:0.17,stabilization:0.53,pressure_smoothing:0.31,
+            count:5,flow:0.67,opacity:0.79,pressure_size:true,pressure_opacity:true,
+            size_jitter:0.3,angle_jitter:0.6,scatter:0.45,scatter_both:false,
+            follow_initial:true,tilt:true,contact:Contact::Legacy,
+            tip:Texture::new(3,2,vec![1717,49120,0,2371,59143,314]),..Default::default()
+        }.at_contact(Tool::Eraser,high);
+        let mut grid=Grid::blank(8);
+        grid.pixels.fill(INK);
+        let mut pen=Stroke::new(b.clone(),Tool::Eraser,INK,7);
+        let mut sampler=PreviewSampler::new(b,Tool::Eraser,INK,7,grid.size());
+        let mut shown=Vec::new();
+        let pose=|x,y,p,time_us|InkPoint {tilt_x:0.4*p,tilt_y:-0.38*p,
+            ..InkPoint::new(x,y,p,time_us)};
+        let first=pose(12.,10.,0.65,1000);
+        pen.push(first,&mut grid);
+        sampler.push_into(first,&mut shown);
+        for p in [pose(12.,10.,0.77,1125),pose(12.,10.,0.92,1125)] {
+            assert_eq!(sampler.orient_opening(first,p,false,&mut shown),Some(false));
+            sampler.push_into(p,&mut shown);
+            pen.push(p,&mut grid);
+        }
+        let turn=pose(26.,21.,0.71,1375);
+        assert_eq!(sampler.orient_opening(first,turn,false,&mut shown),Some(true));
+        assert_eq!(shown.len(),5);
+        for p in [turn,pose(31.,16.,0.37,1500),pose(54.,32.,0.8,1500)] {
+            let start=shown.len();
+            assert!(sampler.try_push_into(p,&mut shown,4096));
+            let actual=pen.push(p,&mut grid);
+            assert!(!actual.is_empty());
+            assert_eq!(&shown[start..],actual.as_slice());
+        }
+    }
+}
+
+#[test]
 fn sequence_switch_alone_changes_neither_tip_floor_nor_shape_driver() {
     for (sampling, radius) in [(Sampling::Native, 0.18), (Sampling::Classic, 0.19)] {
         for classic_random in [true, false] {

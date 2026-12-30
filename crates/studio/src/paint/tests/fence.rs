@@ -124,6 +124,79 @@ fn semi_transparent_worker_and_fallback_keep_thin_edges_and_lift() {
     }
 }
 
+fn turning_eraser()->StrokeSpec {
+    StrokeSpec {
+        tool:Tool::Eraser,
+        brush:Brush{
+            size:20., ratio:0.2, spacing:1., hardness:1., opacity:0.79,
+            pressure_size:false, follow_direction:true,..Default::default()
+        },
+        ..pen(0.79)
+    }
+}
+
+#[test]
+fn eraser_orientation_changes_once_and_never_overlays_the_uncorrected_worker_tap() {
+    use mousedraw_ink::Sampling;
+    let doc=Document::new(128,32,Depth::Sixteen).unwrap();
+    let down=InkPoint::new(21.5,8.5,0.7,1000);
+    let pressure=InkPoint::new(21.5,8.5,0.8,1500);
+    let turn=InkPoint::new(21.5,28.5,1.,2000);
+    for lift in [false,true] {
+        let mut line=DisplayInk::new(&turning_eraser(),&doc,down);
+        assert!(line.ready(0) && line.opening.is_some());
+        assert_eq!(line.dabs[0].angle,0.);
+        line.point(pressure);
+        assert_eq!(line.dabs.len(),1);
+        assert!(line.ready(1));
+        if lift {line.seal(Some(turn));}else{line.point(turn);}
+        assert_eq!(line.turn_ack,3);
+        assert!(line.opening.is_none() && line.ready(0));
+        assert!(line.dabs.len()==2 && line.dabs.iter().all(|d|d.angle.sin()>0.999));
+        line.trim(1);
+        assert!(!line.ready(1) && !line.ready(2));
+        line.trim(3);
+        assert!(line.ready(3));
+        assert_eq!(line.turn_ack,0);
+    }
+    for (kind,angle) in [(Sampling::Classic,None),(Sampling::Native,Some(0.3))] {
+        let mut preset=turning_eraser();
+        preset.brush.sampling=kind;
+        preset.brush.fixed_angle=angle;
+        let mut line=DisplayInk::new(&preset,&doc,down);
+        assert!(line.preview && line.opening.is_none());
+        let initial=line.dabs[0];
+        line.point(turn);
+        assert_eq!(line.dabs[0],initial);
+        assert!(line.ready(1));
+    }
+    let mut timed=turning_eraser();
+    timed.brush.airbrush_hz=20.;
+    let mut line=DisplayInk::new(&timed,&doc,down);
+    line.point(InkPoint{time_us:101000,..pressure});
+    assert!(line.preview && line.dabs.len()==3);
+    line.point(InkPoint{time_us:105000,..turn});
+    assert!(!line.preview && line.dabs.is_empty());
+}
+
+#[test]
+fn disconnected_eraser_never_reorients_an_isolated_down_group() {
+    let mut editor=Editor::new(Document::new(128,32,Depth::Eight).unwrap());
+    let mut paint=Paint::default();
+    paint.disconnect();
+    let down=InkPoint::new(21.5,8.5,1.,1000);
+    assert!(paint.start(&mut editor,turning_eraser(),down));
+    paint.resume_segment(&mut editor,InkPoint::new(88.5,8.5,1.,2400));
+    paint.point(&mut editor,InkPoint::new(88.5,28.5,1.,3700));
+    let line=&paint.trails[0].display;
+    assert!(line.preview && line.ready(1) && line.opening.is_none());
+    assert_eq!(line.dabs.len(),2);
+    assert_eq!(line.dabs[0].angle,0.);
+    assert!(line.dabs[1].break_before && line.dabs[1].angle.sin()>0.999);
+    paint.cancel(&mut editor);
+    assert!(!paint.busy());
+}
+
 fn particle_eraser(opacity:f32) -> StrokeSpec {
     StrokeSpec {
         brush: Brush {
