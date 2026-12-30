@@ -106,7 +106,6 @@ pub trait Surface {
 
     /// True only if all in-bounds coordinates, including missing tiles, have
     /// a pre-stroke baseline_row independent of any writes in this packet.
-    #[cfg(test)]
     fn immutable_pickup(&self) -> bool {
         false
     }

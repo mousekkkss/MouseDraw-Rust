@@ -202,3 +202,69 @@ fn scatter_packet_owns_exact_tiles_at_each_prefix_and_leaves_restores_serial() {
         compare(&doc, &split, &serial);
     }
 }
+
+#[test]
+fn wet_packet_reads_empty_baseline_tiles_cancels_and_restores_one_transaction() {
+    let pts: Vec<_> = (0..30).map(|i| {
+        let t = i as f32 * 0.24;
+        InkPoint::new(129.15 - 126.5*t.cos(), 53.47 + 28.9*(t*2.).sin(),
+            0.16 + 0.76*t.cos().abs(), i*4167)
+    }).collect();
+    let up = InkPoint::new(117.53, 36.11, 0., 131077);
+    let mut brush = Brush {
+        size: 62.7, hardness: 0.62, spacing: 0.17, opacity: 0.79,
+        pressure_opacity: true, flow: 0.54, dilution: 0.13,
+        wetness: 0.66, color_pickup: 0.39, pickup_blur: 0.43, hue_jitter: 0.07,
+        ..Brush::studio_default(Tool::Brush)
+    };
+    brush.controls.wet_edges = Some(WetEdges { strength: 0.83, width: 0.19 });
+    brush.controls.deposition = Some(Deposition { adhesion: 0.071, glaze: 0.34 });
+    let spec = StrokeSpec { brush, tool: Tool::Brush, color: [43411, 8977, 22579, 61713], seed: 39983 };
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut base = Document::new(259, 109, depth).unwrap();
+        for y in 3..102 {
+            base.active_mut().pixels.row_mut(128, y, 259)
+                .fill([2345, (y * 615) as u16, 49383, (y * 501) as u16]);
+        }
+        assert_eq!(base.stored_tiles(), 1);
+        let check = |expected: &Document, actual: &Document| {
+            for x in 0..3 {
+                let key = [x, 0];
+                let a = expected.current_plane().tile(key).map(|t| t.pixels());
+                let b = actual.current_plane().tile(key).map(|t| t.pixels());
+                assert!(a == b, "wet tile {key:?}");
+            }
+        };
+        assert!(Editor::bitmap_workers(&base, &spec).is_none());
+        let mut serial = Editor::new(base.clone());
+        let mut batch = Editor::new(base.clone());
+        let mut dabs = Vec::new();
+        assert!(batch.begin(spec.clone()));
+        assert!(batch.try_push_batch_into(&pts[..20], &mut dabs));
+        assert!(!dabs.is_empty());
+        assert!(batch.doc().stored_tiles() > 1);
+        check(&base, &batch.snapshot().1);
+        batch.cancel();
+        check(&base, batch.doc());
+        assert!(!batch.can_undo());
+        assert!(batch.begin(spec.clone()) && serial.begin(spec.clone()));
+        for part in [&pts[..7], &pts[7..24]] {
+            dabs.clear();
+            let mut marks = Vec::new();
+            for &point in part { serial.push_into(point, &mut marks); }
+            assert!(batch.try_push_batch_into(part, &mut dabs));
+            assert_eq!(dabs, marks);
+            check(serial.doc(), batch.doc());
+            serial.start_segment();
+            batch.start_segment();
+        }
+        for &point in &pts[24..] { serial.push(point); }
+        assert!(serial.end_at(up));
+        assert_eq!(batch.try_end_batch_at(&pts[24..], up, &mut dabs), Some(true));
+        check(serial.doc(), batch.doc());
+        assert!(batch.undo() && !batch.can_undo());
+        check(&base, batch.doc());
+        assert!(batch.redo());
+        check(serial.doc(), batch.doc());
+    }
+}

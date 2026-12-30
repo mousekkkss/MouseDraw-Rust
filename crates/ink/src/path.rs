@@ -206,16 +206,15 @@ impl Stroke {
     /// Whether the worker can combine writes for several measured contacts.
     /// The live surface can still force a per-point fallback.
     pub fn can_batch(&self) -> bool {
-        #[cfg(test)]
         if self.wet_packet() { return true; }
         self.tool == Tool::Brush && self.raster.can_batch(&self.brush, self.color)
     }
 
-    #[cfg(test)]
     fn wet_packet(&self) -> bool {
         let b = &self.brush;
-        crate::tests::measurement::trial_wet()
-            && self.tool == Tool::Brush && b.has_wet_edges(self.tool)
+        #[cfg(test)]
+        if crate::tests::measurement::serial_wet() { return false; }
+        self.tool == Tool::Brush && b.has_wet_edges(self.tool)
             && !self.raster.scalar && self.raster.partition.is_none()
             && self.closed.is_none() && self.ribbon.is_none() && self.pull.is_none()
             && b.dual.is_none() && !b.sample_lower && !b.needs_length()
@@ -223,8 +222,8 @@ impl Stroke {
     }
 
     /// Accept a consecutive packet with no lifted gap. Every sensor event
-    /// passes through the same filter and walker as push_into. Only the
-    /// presentation of a dry, fixed-colour contact can be deferred.
+    /// passes through the same filter and walker as push_into. Only a
+    /// dry fixed-colour projection or a final wet boundary can be deferred.
     pub fn push_batch_into(
         &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) {
@@ -232,9 +231,8 @@ impl Stroke {
             for &point in points { self.push_into(point, surface, out); }
             return;
         }
-        #[cfg(test)]
         if self.wet_packet() {
-            if self.brush.uses_liquid() && !(surface.has_baseline() && surface.immutable_pickup()) {
+            if !surface.has_baseline() || !surface.immutable_pickup() {
                 for &point in points { self.push_into(point, surface, out); }
                 return;
             }
@@ -260,7 +258,6 @@ impl Stroke {
     pub fn finish_batch_at_into(
         mut self, points: &[InkPoint], raw: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) -> Option<InkPoint> {
-        #[cfg(test)]
         if self.wet_packet() {
             self.push_batch_into(points, surface, out);
             return self.finish_at_into(raw, surface, out);

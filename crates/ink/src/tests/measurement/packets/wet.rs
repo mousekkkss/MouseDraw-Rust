@@ -60,7 +60,7 @@ fn wet_packet_preserves_baseline_pickup_glaze_and_masks_through_reversal() {
             check_packets(
                 &mut Snapshot { image: &mut a, before: &original, complete },
                 &mut Snapshot { image: &mut b, before: &original, complete },
-                &tool, 5705, Kernel::TrialWet,
+                &tool, 5705, Kernel::Current,
             );
             assert!(a.writes > 0 && b.writes > 0);
             if complete {
@@ -73,8 +73,33 @@ fn wet_packet_preserves_baseline_pickup_glaze_and_masks_through_reversal() {
 }
 
 #[test]
+fn wet_packet_early_flush_at_one_page_keeps_gaps_and_lift_exact() {
+    for high in [false, true] {
+        let mut a = blank(13);
+        let mut b = a.clone();
+        let mut tool = wet_brush(high, 46.7, true, true);
+        tool.document_per_pixel = 1.;
+        tool.stabilization = 0.;
+        tool.spacing = 0.24;
+        let original = a.pixels.clone();
+        check_packets(
+            &mut Snapshot { image: &mut a, before: &original, complete: true },
+            &mut Snapshot { image: &mut b, before: &original, complete: true },
+            &tool, 517, Kernel::TinyWetBudget,
+        );
+        assert_eq!(a.writes, b.writes);
+        assert!(a.writes > 0);
+        // No snapshot at all: the row journal must observe every write.
+        let mut a = blank(9);
+        let mut b = a.clone();
+        check_packets(&mut a, &mut b, &tool, 584, Kernel::Current);
+        assert_eq!(a.writes, b.writes);
+    }
+}
+
+#[test]
 fn wet_packet_keeps_nonlocal_replays_and_active_pickup_sources_serial() {
-    with_kernel(Kernel::TrialWet, || {
+    with_kernel(Kernel::Current, || {
         for case in 0..8 {
             let mut b = wet_brush(true, 92., false, true);
             let mut tool = Tool::Brush;
@@ -108,7 +133,7 @@ fn paired_wet_packet() {
             let b = wet_brush(high, size, paper, mix);
             for packet in [6, 49] {
                 let label = format!("wet_packet size={size} high={high} paper={paper} mix={mix} packet={packet}");
-                pair(&label, [Kernel::Current, Kernel::TrialWet], &base, |g| {
+                pair(&label, [Kernel::SerialWet, Kernel::Current], &base, |g| {
                     let mut snapshot = Snapshot { image: g, before: &base, complete: true };
                     paint_batches(&mut snapshot, &b, &pts, packet)
                 });

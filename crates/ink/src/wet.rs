@@ -105,6 +105,15 @@ pub(crate) trait Source {
 }
 
 impl Pending {
+    /// Do not carry a wide dirty set across multiple reports. Check after
+    /// each input so a single very long segment retains its usual cost.
+    pub(crate) fn can_defer(&self) -> bool {
+        let limit = 256;
+        #[cfg(test)]
+        let limit = if crate::tests::measurement::tiny_wet_budget() { 1 } else { limit };
+        self.touches.len() < limit
+    }
+
     /// A writer calls this once per changed span, not once per sample.
     pub(crate) fn touch(&mut self, x: u32, y: u32, n: usize) {
         debug_assert!(n > 0 && x as usize % SIDE + n <= SIDE);

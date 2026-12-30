@@ -194,6 +194,11 @@ impl Surface for Target<'_> {
     fn has_baseline(&self) -> bool {
         true
     }
+    fn immutable_pickup(&self) -> bool {
+        // The baseline shares pre-stroke tiles, and Tiles::row supplies an
+        // immutable transparent span for every absent page.
+        true
+    }
     fn baseline_row(&self, x: u32, y: u32) -> Option<&[Color]> {
         if let Some(row) = self.mask_row
             && self.baseline.tile(tiles::coord(x, y)).is_none()

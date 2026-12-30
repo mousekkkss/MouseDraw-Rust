@@ -19,7 +19,8 @@ enum Kernel {
     SplitImageSpans,
     ScalarPacketCore,
     SerialScatter,
-    TrialWet,
+    SerialWet,
+    TinyWetBudget,
 }
 
 thread_local! {
@@ -58,8 +59,12 @@ pub(crate) fn serial_scatter() -> bool {
     PREVIOUS.get() == Kernel::SerialScatter
 }
 
-pub(crate) fn trial_wet() -> bool {
-    PREVIOUS.get() == Kernel::TrialWet
+pub(crate) fn serial_wet() -> bool {
+    PREVIOUS.get() == Kernel::SerialWet
+}
+
+pub(crate) fn tiny_wet_budget() -> bool {
+    PREVIOUS.get() == Kernel::TinyWetBudget
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
