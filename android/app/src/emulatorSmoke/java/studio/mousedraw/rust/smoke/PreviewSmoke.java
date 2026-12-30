@@ -34,6 +34,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
+import studio.mousedraw.rust.ImportSmoke;
+
 /**
  * Platform instrumentation, built into the separate emulator test APK only.
  * Coordinates are relative to the application SurfaceView, excluding system
@@ -159,6 +161,16 @@ public final class PreviewSmoke extends Instrumentation {
                 progress(stage, loaded.added);
                 verifySwatch(verifyFullscreen(loaded));
                 ensureSettled();
+                stage = "cache_identity";
+                ImportSmoke inputs = new ImportSmoke(getTargetContext().getCacheDir().toPath());
+                inputs.verifyIdentity();
+                progress(stage, 1);
+                stage = "cache_release";
+                inputs.verifyRelease();
+                progress(stage, 1);
+                stage = "cache_preserve";
+                inputs.verifyPreservation();
+                progress(stage, 1);
             }
             return;
         }
