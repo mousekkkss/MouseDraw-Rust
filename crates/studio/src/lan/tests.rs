@@ -1,6 +1,7 @@
 //! Host CI only. No device discovery and no connection outside loopback.
 //! UI frames use neither these sessions nor their ephemeral keys.
 use super::*;
+mod simultaneous;
 use mousedraw_canvas::{Brush, Depth, Editor, InkPoint, StrokeSpec, Tool};
 use std::{path::PathBuf, thread};
 
@@ -53,7 +54,12 @@ pub(super) fn connected_at(
     policy: Policy,
     folder: Option<&std::path::Path>,
 ) -> Vec<Desk> {
+    connected_with(n,policy,folder,None)
+}
+
+fn connected_with(n:usize, policy:Policy, folder:Option<&std::path::Path>, host:Option<Document>)->Vec<Desk>{
     let mut desks: Vec<_> = (0..=n).map(|i| scene(i != 0)).collect();
+    if let Some(doc)=host{desks[0].editor=Editor::new(doc);}
     desks[0].lan.route = Some(IpAddr::from([127, 0, 0, 1]));
     desks[0].lan.policy = policy;
     desks[0].start_lan(true).unwrap();

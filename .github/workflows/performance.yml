@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, projection]
+        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, relay, projection]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","dense","pacing","projection"]'), inputs.suite)
+    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","dense","pacing","relay","projection"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -70,8 +70,13 @@ jobs:
         run: |
           cargo test --release --locked -p mousedraw-studio --lib synthetic_prefix_pacing -- --ignored --nocapture
           python3 -m json.tool crates/studio/pacing-report.json >/dev/null
+      - name: Reconcile simultaneous overlapping strokes over TCP loopback
+        if: inputs.suite == 'relay'
+        run: |
+          cargo test --release --locked -p mousedraw-studio --lib synthetic_three_way_raster_relay -- --ignored --nocapture
+          python3 -m json.tool crates/studio/relay-report.json >/dev/null
       - name: Replay document input, snapshots, editing and deferred jobs
-        if: inputs.suite != 'ui' && inputs.suite != 'projection' && inputs.suite != 'pacing'
+        if: contains(fromJSON('["smoke","matrix","mixed","soak","sheets","dense"]'), inputs.suite)
         run: |
           cargo test --release --locked -p mousedraw-studio --lib synthetic_document_acceptance -- --ignored --nocapture
           test -s crates/studio/acceptance-groups.jsonl
@@ -93,6 +98,7 @@ jobs:
             crates/studio/projection-report.json
             crates/studio/dense-*.png
             crates/studio/pacing-report.json
+            crates/studio/relay-report.json
           if-no-files-found: error
           retention-days: 5
   ink:
