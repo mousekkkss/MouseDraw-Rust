@@ -120,7 +120,7 @@ impl Layer {
             return self.mask_weight(x, y);
         }
         let page = self.mask_tile(size, tiles::coord(x, y));
-        self.mask_strength(page.map_or(self.mask_default, |p| p.pixels()[tiles::offset(x, y)][3]))
+        self.mask_strength(page.map_or(self.mask_default, |p| p.span(tiles::offset(x, y), 1)[0][3]))
     }
     pub fn mask_halo(&self) -> u32 {
         if !self.mask_enabled || self.mask_density == 0 || self.mask.is_none() {
@@ -279,7 +279,7 @@ fn compute(mask: &Tiles, spec: Spec, key: Coord) -> Vec<Page> {
             let p = tiles::offset(a as u32, yy);
             for (v, c) in line[a - left..b - left]
                 .iter_mut()
-                .zip(&page.pixels()[p..p + b - a])
+                .zip(page.span(p, b - a))
             {
                 *v = f64::from(c[3]);
             }

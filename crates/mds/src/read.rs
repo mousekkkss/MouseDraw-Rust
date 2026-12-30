@@ -605,7 +605,7 @@ impl<R: Read + Seek> Reader<R> {
         for (name, &plane) in &self.body.planes {
             let key = Axis::Extra(name.clone());
             let before=loader.faults;
-            let tiles = loader.tiles(key, plane, || format!("扩展面“{name:.96}”"))?;
+            let tiles = loader.tiles(key, plane, false, || format!("扩展面“{name:.96}”"))?;
             if loader.faults!=before{damaged_extras.insert(name.as_str());}
             doc.planes.insert(name.clone(), tiles);
         }
@@ -744,7 +744,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         self.remember(block);
         Ok(data)
     }
-    fn page(&mut self, block: Block) -> Result<Arc<Tile>> {
+    fn page(&mut self, block: Block, cold: bool) -> Result<Arc<Tile>> {
         if let Some(tile) = self.seen.get(&block) {
             return Ok(tile.clone());
         }
@@ -753,7 +753,9 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         let bytes=self.block(block).inspect_err(|error|{
             if self.repair && error==DAMAGED {self.damaged.insert(block);}
         })?;
-        let tile = Arc::new(decode_tile(&bytes)?);
+        let decoded = decode_tile(&bytes)?;
+        let page = if cold { decoded.compact_rows().unwrap_or(decoded) } else { decoded };
+        let tile = Arc::new(page);
         self.seen.insert(block, tile.clone());
         Ok(tile)
     }
@@ -822,7 +824,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             }
         }
     }
-    fn tiles(&mut self, key: Axis, plane: Plane, label: impl Fn() -> String) -> Result<Tiles> {
+    fn tiles(&mut self, key: Axis, plane: Plane, cold: bool, label: impl Fn() -> String) -> Result<Tiles> {
         if let Some(index)=plane.index
             && let Some((tiles,state,incomplete))=self.planes.get(&index)
         {
@@ -840,7 +842,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         let mut tiles = Tiles::default();
         for ([x, y], block) in entries {
             self.pulse()?;
-            match self.page(block) {
+            match self.page(block, cold) {
                 Ok(tile) => {
                     pages.insert([x, y], (Arc::downgrade(&tile), block));
                     tiles.set([x, y], Some(tile));
@@ -869,12 +871,12 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     }
     fn layer(&mut self, info: &LayerInfo) -> Result<Layer> {
         let mut layer = info.layer();
-        layer.pixels = self.tiles(Axis::Pixels(info.id), info.pixels, || {
+        layer.pixels = self.tiles(Axis::Pixels(info.id), info.pixels, !layer.visible, || {
             format!("图层“{:.96}”", info.name)
         })?;
         if let Some(mask) = info.mask {
             let before=self.faults;
-            layer.mask = Some(self.tiles(Axis::Mask(info.id), mask, || {
+            layer.mask = Some(self.tiles(Axis::Mask(info.id), mask, !layer.visible || !layer.mask_enabled, || {
                 format!("图层“{:.96}”的蒙版", info.name)
             })?);
             if layer.mask_enabled && layer.mask_density!=0 && self.faults!=before {

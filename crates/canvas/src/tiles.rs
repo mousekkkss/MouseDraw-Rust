@@ -13,27 +13,23 @@ pub const BYTES: usize = PIXELS * size_of::<Color>();
 pub const CLEAR: Color = [0; 4];
 static EMPTY: [Color; SIDE] = [CLEAR; SIDE];
 
-#[derive(Clone)]
+mod rows;
+use rows::Storage;
+
 pub struct Tile {
-    pixels: Box<[Color]>,
+    storage: Storage,
 }
 impl Default for Tile {
     fn default() -> Self {
         Self {
-            pixels: vec![CLEAR; PIXELS].into_boxed_slice(),
+            storage: Storage::Raw(vec![CLEAR; PIXELS].into_boxed_slice()),
         }
     }
 }
 impl Tile {
-    pub fn pixels(&self) -> &[Color] {
-        &self.pixels
-    }
-    pub fn is_empty(&self) -> bool {
-        self.pixels.iter().all(|c| *c == CLEAR)
-    }
     pub fn from_pixels(pixels: Vec<Color>) -> Option<Self> {
         (pixels.len() == PIXELS).then(|| Self {
-            pixels: pixels.into_boxed_slice(),
+            storage: Storage::Raw(pixels.into_boxed_slice()),
         })
     }
 }
@@ -119,13 +115,13 @@ impl Tiles {
     }
     pub fn pixel(&self, x: u32, y: u32) -> Color {
         self.tile(coord(x, y))
-            .map_or(CLEAR, |t| t.pixels[offset(x, y)])
+            .map_or(CLEAR, |t| t.span(offset(x, y), 1)[0])
     }
     pub fn row(&self, x: u32, y: u32, width: u32) -> &[Color] {
         let n = span(x, width);
         let i = offset(x, y);
         self.tile(coord(x, y))
-            .map_or(&EMPTY[..n], |t| &t.pixels[i..i + n])
+            .map_or(&EMPTY[..n], |t| t.span(i, n))
     }
     pub fn row_mut(&mut self, x: u32, y: u32, width: u32) -> &mut [Color] {
         self.row_mut_with(x, y, width, CLEAR)
@@ -137,10 +133,10 @@ impl Tiles {
         let band = Arc::make_mut(&mut self.0).entry(cy).or_default();
         let tile = Arc::make_mut(band).entry(cx).or_insert_with(|| {
             Arc::new(Tile {
-                pixels: vec![blank; PIXELS].into_boxed_slice(),
+                storage: Storage::Raw(vec![blank; PIXELS].into_boxed_slice()),
             })
         });
-        &mut Arc::make_mut(tile).pixels[i..i + n]
+        &mut Arc::make_mut(tile).writable()[i..i + n]
     }
     pub fn iter_rect(
         &self,

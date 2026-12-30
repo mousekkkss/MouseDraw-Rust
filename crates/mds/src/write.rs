@@ -296,11 +296,11 @@ impl<W: Write> Writer<'_, W> {
                 self.stats.deduplicated_blocks+=1;
                 block
             } else {
+                let view = tile.read_pixels();
                 #[cfg(target_endian = "little")]
-                let bytes = bytemuck::cast_slice(tile.pixels());
+                let bytes = bytemuck::cast_slice(view.as_ref());
                 #[cfg(target_endian = "big")]
-                let bytes = &tile
-                    .pixels()
+                let bytes = &view
                     .iter()
                     .flatten()
                     .flat_map(|v| v.to_le_bytes())

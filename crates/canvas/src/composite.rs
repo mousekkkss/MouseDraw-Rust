@@ -88,7 +88,7 @@ impl Region<'_> {
                 local = buf;
                 local.as_slice()
             } else if let Some(tile) = l.pixels.tile(self.key) {
-                &tile.pixels()[self.start..self.start + out.len()]
+                tile.span(self.start, out.len())
             } else {
                 if !l.clip {
                     base.fill(0);

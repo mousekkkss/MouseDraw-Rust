@@ -565,7 +565,7 @@ impl Frame {
                 address(slot, EDGE),
                 [EDGE, EDGE],
                 EDGE * 8,
-                bytemuck::cast_slice(tile.pixels()),
+                bytemuck::cast_slice(tile.read_pixels().as_ref()),
             );
             uploads += 1;
         });

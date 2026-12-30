@@ -812,3 +812,23 @@ fn cancellation_during_encoding_never_publishes_an_uncommitted_block_address() {
     assert_eq!(retry.stats.encoded_tiles, 1);
     assert_same(&d, &load(&path, &ctx).unwrap().0);
 }
+
+#[test]
+fn hidden_and_disabled_pages_can_be_resaved_without_pinning_an_expansion() {
+    let ctx = Context::standalone();
+    let mut d = scene();
+    d.layers[0].visible = false;
+    d.layers[1].mask_enabled = false;
+    d.layers[1].mask.as_mut().unwrap().row_mut(45, 3, 257)[0] = [0,0,0,32368];
+    let doc = decode(&encode(&d, 3, &ctx).unwrap(), &ctx).unwrap();
+    let cold = doc.layers[0].pixels.tile([0,0]).unwrap();
+    let mask = doc.layers[1].mask.as_ref().unwrap().tile([0,0]).unwrap();
+    let sizes = [cold.buffer_bytes(), mask.buffer_bytes()];
+    assert!(sizes.iter().all(|&b| b < 4*1024));
+    assert_eq!(doc.layers[0].pixels.pixel(0,0), [123,411,1,0]);
+    assert!(Arc::ptr_eq(cold, doc.planes["channel"].tile([0,0]).unwrap()));
+    let bytes = encode(&doc, 4, &ctx).unwrap();
+    let another = decode(&bytes, &ctx).unwrap();
+    assert_eq!(sizes, [cold.buffer_bytes(), mask.buffer_bytes()]);
+    assert_same(&d, &another);
+}
