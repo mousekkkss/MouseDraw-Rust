@@ -1,8 +1,40 @@
 //! Manual viewport and brush controls own their pointer through release,
 //! even if it crosses a panel. A second touch can join a finger pan.
-use super::{Desk, Gesture, Phase, Pointer, Pos2, Source};
+use super::{Desk, Gesture, Phase, Pointer, Pos2, Source, Tool, slot};
+
+/// Keep Alt+right-drag out of autosaved brush settings until button-up.
+pub(crate) struct BrushResize {
+    owner: (Source, u64),
+    project: u64,
+    tool: Tool,
+    preset: String,
+    initial: (f32, f32),
+    pub(crate) at: Pos2,
+    pub(crate) size: f32,
+    pub(crate) hardness: f32,
+}
+
+impl BrushResize {
+    fn valid_for(&self, d: &Desk) -> bool {
+        self.project == d.projects.current.key && self.tool == d.tool
+            && self.preset == d.catalogue.choices.active[slot(d.tool)]
+            && self.initial == (d.brush().size, d.brush().hardness)
+    }
+}
 
 impl Desk {
+    pub(super) fn begin_resize(&mut self, p: Pointer, at: Pos2) {
+        let (size, hardness) = (self.brush().size, self.brush().hardness);
+        self.input.resize = Some(BrushResize {
+            owner: (p.source, p.id),
+            project: self.projects.current.key,
+            tool: self.tool,
+            preset: self.catalogue.choices.active[slot(self.tool)].clone(),
+            initial: (size, hardness),
+            at, size, hardness,
+        });
+    }
+
     pub(super) fn begin_pan(&mut self, first: Pointer, at: Pos2) {
         self.input.pan = Some((first, at));
         self.input.finger_moved = false;
@@ -10,7 +42,7 @@ impl Desk {
 
     pub(super) fn navigation_pointer(&mut self, p: Pointer, pos: Pos2) -> bool {
         let owner = self.input.pan.map(|(first, _)| (first.source, first.id))
-            .or_else(|| self.input.resize.map(|d| d.0))
+            .or_else(|| self.input.resize.as_ref().map(|d| d.owner))
             .or_else(|| self.input.turn.map(|d| d.0));
         if owner != Some((p.source, p.id)) {
             if let Some((first, at)) = self.input.pan
@@ -48,14 +80,24 @@ impl Desk {
                     self.view.constrain_touch();
                 }
             }
-        } else if let Some((_, anchor, initial, hardness)) = self.input.resize {
+        } else if let Some(mut drag) = self.input.resize.take() {
             self.timing.control();
-            let adjust = pos - anchor;
-            let diameter = (initial + adjust.x * 2. / self.view.zoom)
-                .round().clamp(1., 1200.);
-            let b = self.brush_mut();
-            b.size = diameter;
-            b.hardness = (hardness + adjust.y / 150.).clamp(0., 1.);
+            if p.phase == Phase::Move {
+                let adjust = pos - drag.at;
+                drag.size = if adjust.x == 0. {
+                    drag.initial.0
+                } else {
+                    (drag.initial.0 + adjust.x * 2. / self.view.zoom).round().clamp(1., 1200.)
+                };
+                drag.hardness = (drag.initial.1 + adjust.y / 150.).clamp(0., 1.);
+                self.input.resize = Some(drag);
+            } else if drag.valid_for(self) {
+                // Commit exactly the preview. Some devices release with a
+                // different position after the cursor leaves the window.
+                let brush = self.brush_mut();
+                brush.size = drag.size;
+                brush.hardness = drag.hardness;
+            }
         } else if let Some((_, centre, start, base)) = self.input.turn {
             self.timing.transform();
             let mut target = base + (pos - centre).angle() - start;
@@ -84,13 +126,11 @@ impl Desk {
     /// leaving the project. Keep the last pan/zoom. A cancelled adjustment
     /// restores the same values that a platform pointer cancellation would.
     pub(crate) fn cancel_navigation(&mut self) -> bool {
-        if let Some((_, _, size, hardness)) = self.input.resize {
-            let brush = self.brush_mut();
-            brush.size = size;
-            brush.hardness = hardness;
-        } else if let Some((_, centre, _, base)) = self.input.turn {
+        if let Some((_, centre, _, base)) = self.input.turn {
             self.view.gesture(centre, centre, 1., base - self.view.radians);
-        } else if self.input.pan.is_none() && !self.input.gesture.active() {
+        } else if self.input.pan.is_none() && self.input.resize.is_none()
+            && !self.input.gesture.active()
+        {
             return false;
         }
         self.input.gesture = Gesture::default();

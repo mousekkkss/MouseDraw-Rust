@@ -260,11 +260,13 @@ fn brush_size_pan_and_rotation_ignore_another_device_using_the_same_id() {
     let base = (d.brush().size, d.brush().hardness);
     mouse(&mut d, Phase::Down, 2, 0., 0.);
     mouse(&mut d, Phase::Move, 2, 40., -20.);
-    let preview = (d.brush().size, d.brush().hardness);
+    let drag = d.input.resize.as_ref().unwrap();
+    let preview = (drag.size, drag.hardness);
     assert_ne!(base, preview);
     touch(&mut d, 3, Phase::Up, 100., 4);
-    assert!(d.input.resize.is_some());
-    assert_eq!(preview, (d.brush().size, d.brush().hardness));
+    let drag = d.input.resize.as_ref().unwrap();
+    assert_eq!(preview, (drag.size, drag.hardness));
+    assert_eq!(base, (d.brush().size, d.brush().hardness));
     d.event(Event::Back);
     assert_eq!(base, (d.brush().size, d.brush().hardness));
     assert!(d.input.resize.is_none());
@@ -278,6 +280,60 @@ fn brush_size_pan_and_rotation_ignore_another_device_using_the_same_id() {
     escape(&mut d);
     assert!(d.input.turn.is_none() && d.view.radians.abs() < 0.0001);
     assert!(d.input.turn_tool && !d.editor.can_undo());
+}
+
+#[test]
+fn diameter_drag_commits_only_the_visible_preview_on_a_matching_release() {
+    let mut d = desk(Profile::Auto);
+    let at = d.view.rect.center();
+    let mouse = |d: &mut Desk, phase, dx, dy| {
+        let p = (at + egui::vec2(dx, dy)) * d.ppp;
+        d.event(Event::Pointer(Pointer {
+            id: 9, source: Source::Mouse, phase, time_us: 10,
+            buttons: if matches!(phase,Phase::Down|Phase::Move) { 2 } else { 0 },
+            x: p.x, y: p.y, pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0.,
+        }));
+    };
+    let base = (15.25, 0.46);
+    d.brush_mut().size = base.0;
+    d.brush_mut().hardness = base.1;
+    d.raw.modifiers.alt = true;
+    mouse(&mut d, Phase::Down, 0., 0.);
+    mouse(&mut d, Phase::Up, 0., 0.);
+    assert_eq!(base, (d.brush().size, d.brush().hardness));
+    for cause in 0..6 {
+        d.raw.modifiers.alt = true;
+        mouse(&mut d, Phase::Down, 0., 0.);
+        mouse(&mut d, Phase::Move, 24., 18.);
+        let preview = d.input.resize.as_ref().unwrap();
+        assert_ne!(base, (preview.size, preview.hardness));
+        assert_eq!(base, (d.brush().size, d.brush().hardness));
+        match cause {
+            0 => mouse(&mut d, Phase::Cancel, 0., 0.),
+            1 => escape(&mut d),
+            2 => d.event(Event::Interrupted),
+            3 => {
+                d.event(Event::Focus(false));
+                d.event(Event::Focus(true));
+            }
+            4 => {
+                d.select_tool(Tool::Eraser);
+                d.select_tool(Tool::Brush);
+            }
+            _ => d.catalogue.choices.active[crate::desk::slot(d.tool)] = "synthetic".into(),
+        }
+        mouse(&mut d, Phase::Up, 24., 18.);
+        assert!(d.input.resize.is_none());
+        assert_eq!(base, (d.brush().size, d.brush().hardness));
+    }
+    d.raw.modifiers.alt = true;
+    mouse(&mut d, Phase::Down, 0., 0.);
+    mouse(&mut d, Phase::Move, 24., 18.);
+    let preview = d.input.resize.as_ref().unwrap();
+    let accepted = (preview.size, preview.hardness);
+    mouse(&mut d, Phase::Up, 1800., 18.);
+    assert_eq!(accepted, (d.brush().size, d.brush().hardness));
+    assert!(!d.editor.can_undo() && d.input.resize.is_none());
 }
 
 #[test]

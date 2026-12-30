@@ -452,8 +452,8 @@ impl Desk {
         self.geometry_overlay(ui);
         self.repeat_overlay(ui);
         self.render_peers(&painter);
-        if let Some((_, at, _, _)) = self.input.resize {
-            let b = self.brush();
+        if let Some(b) = &self.input.resize {
+            let at = b.at;
             let r = b.size * self.view.zoom * 0.5;
             painter.circle_filled(at, r, Color32::from_rgba_unmultiplied(213, 27, 67, 68));
             painter.circle_stroke(

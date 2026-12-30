@@ -35,7 +35,7 @@ pub struct Input {
     pub pick_background: bool,
     pub zoom_tool: bool,
     pub turn_tool: bool,
-    pub resize: Option<ControlDrag>,
+    pub(crate) resize: Option<navigation::BrushResize>,
     pub turn: Option<ControlDrag>,
     pub space: bool,
     pub pan: Option<(Pointer, Pos2)>,
@@ -51,6 +51,7 @@ pub struct Input {
 impl Input {
     pub fn clear_tools(&mut self) {
         self.brush_buttons.cancel();
+        self.resize = None;
         if let Some(t) = &mut self.pick { t.invalid = true; }
         self.nib = self.nib.filter(|(p, _)| p.phase == Phase::Hover);
         self.cancel_finger_hold();
@@ -639,7 +640,7 @@ impl Desk {
             && p.source == Source::Mouse
             && self.input.ink_tool()
         {
-            self.input.resize = Some((id, pos, self.brush().size, self.brush().hardness));
+            self.begin_resize(p, pos);
             return;
         }
         if side {
