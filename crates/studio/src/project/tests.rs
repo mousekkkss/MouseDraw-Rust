@@ -107,6 +107,38 @@ fn recovery_journal_shares_large_extensions_and_keeps_the_list_title_inline(){
 }
 
 #[test]
+fn size_limited_save_keeps_ink_and_journal_until_the_worker_can_retry(){
+    let dir=tempfile::tempdir().unwrap();
+    let mut d=desk(&dir);
+    let pool=d.resources.queue().unwrap();
+    pool.set_memory_limit(16<<20);
+    ink(&mut d,54321);
+    let large:std::sync::Arc<str>=format!("\"{}\"","x".repeat(3<<20)).into();
+    d.editor.edit("附加说明",|doc|{
+        doc.metadata.insert("example.extra".into(),large.clone());
+        Ok(())
+    }).unwrap();
+    d.save_project();
+    settle(&mut d);
+    assert!(d.editor.unsaved());
+    assert!(d.projects.current.path.is_none());
+    assert!(d.projects.current.io.warning().is_some_and(|e|e.contains("内存额度")));
+    let path=d.projects.current.io.log_path.clone();
+    let journal=read(&path);
+    assert_eq!(journal.metadata["example.extra"],large);
+    assert_eq!(pixel(&journal),54321);
+    pool.set_memory_limit(24<<20);
+    d.save_project();
+    settle(&mut d);
+    assert!(!d.editor.unsaved());
+    assert!(!path.exists());
+    let saved=read(d.projects.current.path.as_ref().unwrap());
+    assert_eq!(saved.metadata["example.extra"],large);
+    assert_eq!(pixel(&saved),54321);
+    assert!(!saved.metadata.contains_key("mousedraw.recovery.title"));
+}
+
+#[test]
 fn checkpoint_survives_unexpected_shutdown_and_opens_only_as_copy() {
     let dir = tempfile::tempdir().unwrap();
     let journal = {

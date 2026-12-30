@@ -10,6 +10,7 @@ use std::{
 use tempfile::tempdir;
 mod extended;
 mod protection;
+mod reservation;
 mod styled;
 
 fn scene() -> Document {
@@ -144,6 +145,12 @@ fn streaming_snapshot_checks_reservation_and_never_replaces_existing_content(){
     assert!(sink.get_ref().is_empty());
     write_snapshot(&mut sink,&d,45,needed,&ctx).unwrap();
     let original=sink.get_ref().clone();
+    for slot in [0,STRIDE as usize]{
+        assert_eq!(&original[slot..slot+8],MAGIC);
+        let mut single=original.clone();
+        single[slot+24]^=0x80;
+        assert_same(&d,&decode_with_limit(&single,32<<20,&ctx).unwrap());
+    }
     let mut reader=Reader::new(Cursor::new(&original)).unwrap();
     assert_eq!(reader.summary().version.revision,45);
     assert!(reader.preview().unwrap().starts_with(b"\x89PNG"));

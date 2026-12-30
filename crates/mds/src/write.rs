@@ -45,13 +45,21 @@ impl Staged {
     }
 
     pub fn publish(&mut self) {
+        let pages=self.cache.planes.values().map(|p|p.pages.len())
+            .chain(self.cache.assets.values().map(|a|a.parts.parts.len()))
+            .chain(self.cache.fields.values().map(|f|f.data.parts.len()))
+            .chain(self.cache.selection.iter().map(|(_,p)|p.count()))
+            .fold(0usize,usize::saturating_add);
+        let capacity=pages.saturating_mul(2).clamp(8192,crate::LEDGER_LIMIT);
         let mut ledger = self.cache.ledger.lock().unwrap_or_else(|e| e.into_inner());
-        // A long-running session should not retain every historical edit
-        // in RAM. Eviction costs only a potential extra encode.
-        if ledger.len().saturating_add(self.fresh.len()) > 1_048_576 {
-            ledger.clear();
+        // Drop the buckets too when a formerly large project shrinks.
+        // Re-encoding a block is safe; COW page identities are separate.
+        if ledger.len().saturating_add(self.fresh.len()) > capacity
+            || ledger.capacity()>capacity.saturating_mul(3) {
+            *ledger=HashMap::new();
         }
-        ledger.extend(self.fresh.drain().filter(|(_, b)| b.kind != ROOT));
+        let free=capacity-ledger.len();
+        ledger.extend(self.fresh.drain().filter(|(_, b)| b.kind != ROOT).take(free));
     }
 }
 
@@ -63,37 +71,9 @@ pub(crate) enum Cover {
 
 const LOG_INLINE:usize=512<<10;
 
-/// Scheduling estimate for an app-private checkpoint. Count descriptor
-/// lengths without scanning the JSON or hashing pixels on the UI thread.
-pub fn log_reservation(doc:&Document,base:Option<&crate::Stamp>)->usize{
-    let mut root=4096usize;
-    let mut eligible=0usize;
-    let mut descriptors=0usize;
-    let mut parts=0usize;
-    for map in std::iter::once(&doc.metadata).chain(doc.layers.iter().map(|l|&l.metadata)){
-        for (key,value) in map{
-            root=root.saturating_add(key.len().saturating_mul(6)+16);
-            if value.len()>=fields::THRESHOLD{
-                eligible=eligible.saturating_add(value.len());
-                let n=value.len().div_ceil(PART);
-                parts=parts.saturating_add(n);
-                descriptors=descriptors.saturating_add(96+n*256);
-            }else{root=root.saturating_add(value.len()*6);}
-        }
-    }
-    root=root.saturating_add(if eligible>LOG_INLINE{descriptors}else{eligible*6});
-    for l in &doc.layers{root=root.saturating_add(l.name.len().saturating_mul(6)+1100);}
-    for key in doc.planes.keys(){root=root.saturating_add(key.len().saturating_mul(6)+320);}
-    for (key,value) in &doc.assets{
-        let n=value.len().div_ceil(PART);
-        parts=parts.saturating_add(n);
-        root=root.saturating_add(key.len().saturating_mul(6)+32+n*256);
-    }
-    let old=base.map_or(0,|stamp|stamp.head.root.raw as usize);
-    let directory=(root.min(MAX_ROOT)*3).max(old*2);
-    let sparse=doc.stored_tiles().saturating_add(parts).saturating_mul(320);
-    (8usize<<20).max((4usize<<20).saturating_add(directory).saturating_add(sparse))
-}
+mod reservation;
+pub use reservation::{compact_reservation,log_reservation,save_reservation};
+pub(crate) use reservation::{check_save,rebind_cost,COMPACT_LIMIT};
 
 pub(crate) struct Capture<'a> {
     pub version: Version,
@@ -536,9 +516,11 @@ pub fn write_snapshot<W:Write+Seek>(
     },ctx)?;
     sink.flush().map_err(io)?;
     ctx.checkpoint()?;
-    // Until this final write there is no valid commit pointer. A cancelled
-    // job or a truncated body cannot be mistaken for a finished snapshot.
+    // No valid pointer before the complete body and final cancellation
+    // boundary. An error on either slot still requires discarding the
+    // entire temporary file. Flush does not guarantee durable publication.
     staged.head.write(&mut sink)?;
+    Head{slot:1,..staged.head}.write(&mut sink)?;
     sink.flush().map_err(io)?;
     sink.seek(SeekFrom::End(0)).map_err(io)?;
     Ok(())

@@ -256,6 +256,16 @@ pub fn save(
     submit(path.as_ref(), doc, base, revision, Cover::Generate, ctx)
 }
 
+/// Bound transient capture work. Caller-owned COW pages and already
+/// resident attachments are shared and are not charged a second time.
+pub fn save_with_limit(
+    path:impl AsRef<Path>,doc:&Document,base:Option<&Stamp>,revision:u64,
+    budget:usize,ctx:&Context,
+)->Result<Saved>{
+    write::check_save(doc,base,budget,ctx)?;
+    save(path,doc,base,revision,ctx)
+}
+
 /// Durable recovery checkpoint. This writes no preview and does not copy
 /// a prior preview that would inaccurately depict the new revision.
 pub fn checkpoint(
@@ -443,20 +453,32 @@ fn sync_parent(dir: &Path) -> Result<()> {
 /// (always including the current one). Named archival copies have independent
 /// paths and are never touched by this function.
 pub fn compact(path: impl AsRef<Path>, base: &Stamp, keep: usize, ctx: &Context) -> Result<Saved> {
+    compact_with_limit(path,base,keep,LIMIT,ctx)
+}
+
+pub fn compact_with_limit(
+    path:impl AsRef<Path>,base:&Stamp,keep:usize,budget:usize,ctx:&Context,
+)->Result<Saved>{
     ctx.checkpoint()?;
     let path = path.as_ref();
     let dir = directory(path);
     if keep > HISTORY_LIMIT {
         return Err("保留的历史版本过多".into());
     }
+    let heads_bytes=keep.clamp(1,HISTORY_LIMIT).min(base.generation.min(HISTORY_LIMIT as u64)as usize)*512;
+    let budget=budget.min(LIMIT).checked_sub(heads_bytes).ok_or(write::COMPACT_LIMIT)?;
+    if budget<base.directory_reservation().max(4<<20){return Err(write::COMPACT_LIMIT.into());}
+    let room=|error:String|if error==BUDGET{write::COMPACT_LIMIT.to_owned()}else{error};
     let mut source = File::open(path).map_err(io)?;
     current(path, &mut source, base)?;
     let mut heads = vec![base.head];
     {
-        let mut reader = Reader::at(&mut source, base.head, LIMIT)?;
+        let mut reader = Reader::at(&mut source, base.head, budget).map_err(room)?;
         while heads.len() < keep {
             tick(ctx, heads.len())?;
-            if !reader.previous()? {
+            // The current directory is still alive while decoding the previous one.
+            let free=budget.saturating_sub(crate::directory::manifest_memory(reader.head.root));
+            if !reader.previous_with_limit(free).map_err(room)? {
                 break;
             }
             heads.push(reader.head);
@@ -467,11 +489,13 @@ pub fn compact(path: impl AsRef<Path>, base: &Stamp, keep: usize, ctx: &Context)
     let mut pack = write::Repack::default();
     for head in heads.into_iter().rev() {
         ctx.checkpoint()?;
-        let reader = Reader::at(&mut source, head, LIMIT)?;
+        let reader = Reader::at(&mut source, head, pack.remaining(budget)?).map_err(room)?;
+        pack.check_room(head,&reader.body,budget)?;
         pack.push(reader.input, reader.body, temp.as_file_mut(), dir, ctx)?;
     }
     drop(source);
     if let Some(cache) = base.cache.as_deref() {
+        if pack.remaining(budget)?<write::rebind_cost(cache){return Err(write::COMPACT_LIMIT.into());}
         pack.rebind(cache)?;
     }
     let head = pack.head.ok_or(INVALID)?;

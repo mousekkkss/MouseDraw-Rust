@@ -190,9 +190,10 @@ impl Writes {
         }
         let base = base.clone();
         let path = self.log_path.clone();
-        let reservation=(48usize<<20).max(base.directory_reservation()).max(mds::log_reservation(editor.doc(),Some(&base)));
+        let reservation=mds::compact_reservation(editor.doc(),&base,3)
+            .min(pool.stats().memory_limit);
         match pool.submit(Priority::Idle, reservation, move |ctx| {
-            Ok(mds::compact(path, &base, 3, ctx)?.stamp)
+            Ok(mds::compact_with_limit(path,&base,3,reservation,ctx)?.stamp)
         }) {
             Ok(task) => self.log = Some(LogJob::Compact(task)),
             Err(_) => self.tidy_after = now + 60.,
@@ -307,9 +308,13 @@ impl Project {
         let dir = self.directory.clone();
         let title = self.title.clone();
         let kind = dest.clone();
-        let reservation=if matches!(&dest,Destination::Named(_,SaveKind::Legacy)){
-            mousedraw_legacy::write_reservation(&doc).min(pool.stats().memory_limit)
-        }else{16<<20};
+        let reservation=match &dest{
+            Destination::Named(_,SaveKind::Legacy)=>mousedraw_legacy::write_reservation(&doc),
+            Destination::Compact(keep)=>mds::compact_reservation(
+                &doc,base.as_ref().ok_or("当前工程缺少版本信息")?,*keep),
+            Destination::Library=>mds::save_reservation(&doc,base.as_ref()),
+            Destination::Named(..)=>mds::save_reservation(&doc,None),
+        }.min(pool.stats().memory_limit);
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
             ctx.checkpoint()?;
             let (target, previous) = match dest {
@@ -337,7 +342,7 @@ impl Project {
                 Destination::Compact(keep) => {
                     let p = path.ok_or("请先保存工程")?;
                     let saved =
-                        mds::compact(&p, base.as_ref().ok_or("当前工程缺少版本信息")?, keep, ctx)?;
+                        mds::compact_with_limit(&p,base.as_ref().ok_or("当前工程缺少版本信息")?,keep,reservation,ctx)?;
                     return Ok(Commit {
                         path: p,
                         compatibility: None,
@@ -345,7 +350,7 @@ impl Project {
                     });
                 }
             };
-            let saved = mds::save(&target, &doc, previous.as_ref(), revision, ctx)?;
+            let saved = mds::save_with_limit(&target,&doc,previous.as_ref(),revision,reservation,ctx)?;
             Ok(Commit {
                 path: target,
                 compatibility: None,

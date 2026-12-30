@@ -577,11 +577,10 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         tick(self.ctx, self.visited)
     }
     fn remember(&mut self, block: Block) {
-        self.cache
-            .ledger
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(block.digest, block);
+        let mut ledger=self.cache.ledger.lock().unwrap_or_else(|e|e.into_inner());
+        if ledger.len()<crate::LEDGER_LIMIT{
+            ledger.insert(block.digest,block);
+        }
     }
     fn block(&mut self, block: Block) -> Result<Vec<u8>> {
         let data = block.read(self.input)?;

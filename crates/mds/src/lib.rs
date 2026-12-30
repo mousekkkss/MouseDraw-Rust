@@ -21,10 +21,10 @@ pub use block::MAGIC;
 pub use read::{Reader, Summary, decode, decode_with_limit};
 pub use store::journal::JournalCache;
 pub use store::{
-    checkpoint, checkpoint_log, compact, history, load, load_version, load_version_with_limit, load_with_limit,
-    preview, recover, recover_with_limit, save, stamp,
+    checkpoint, checkpoint_log, compact, compact_with_limit, history, load, load_version, load_version_with_limit, load_with_limit,
+    preview, recover, recover_with_limit, save, save_with_limit, stamp,
 };
-pub use write::{encode,encode_embedded,log_reservation,snapshot_reservation,write_snapshot};
+pub use write::{encode,encode_embedded,compact_reservation,log_reservation,save_reservation,snapshot_reservation,write_snapshot};
 
 use block::{Block, Hash, Head};
 use directory::{Asset, Plane};
@@ -170,6 +170,9 @@ struct AssetState {
 // Sharing these maps never retains a previous document's pixel or asset
 // payloads. Never publish an entry into the shared ledger before commit.
 type Ledger = Arc<Mutex<HashMap<Hash, Block>>>;
+// This history accelerator is optional. Time spent editing a small file
+// must not grow the resident hash table without reference to its size.
+const LEDGER_LIMIT:usize=131_072;
 
 #[derive(Default)]
 struct Cache {
