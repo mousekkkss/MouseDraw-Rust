@@ -368,12 +368,12 @@ impl Colors {
         #[cfg(test)]
         ctx.data_mut(|m| m.insert_temp(Id::new("sketch-color-frame"), area.response.rect));
         // Floating popups belong to this panel even outside its rectangle.
-        let outside = ctx.input(|i| {
-            i.pointer
-                .any_pressed()
-                .then(|| i.pointer.interact_pos())
-                .flatten()
-        });
+        // A batched move can already be on the paper when the press is
+        // processed. Use the press coordinate, not the last hover position.
+        let outside = ctx.input(|i| i.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
+            _ => None,
+        }));
         if !opening
             && !self.panel.pin
             && !ctx.memory(|m| m.any_popup_open())
@@ -450,6 +450,8 @@ impl Colors {
             self.panel.expanded = !self.panel.expanded;
         }
         let pip = expand.translate(vec2(-pitch, 0.));
+        #[cfg(test)]
+        ui.data_mut(|m| m.insert_temp(Id::new("palette-pipette"), pip));
         let response = ui
             .interact(
                 pip,
@@ -470,14 +472,23 @@ impl Colors {
                 *close = true;
             }
         }
-        let preview = self.panel.pipette.take();
+        self.panel.pipette = None;
         if response.dragged() || response.drag_stopped() {
-            let p = response
-                .interact_pointer_pos()
-                .or_else(|| ui.input(|i| i.pointer.latest_pos()));
-            let actual = p.or_else(|| preview.map(|(p, _)| p));
+            // A pen can lift and hover elsewhere before this frame. Only
+            // the contact's actual primary release may commit a colour.
+            // Cancel/focus-loss releases are deliberately outside the canvas.
+            let actual = if response.drag_stopped() {
+                ui.input(|i| i.events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos, pressed: false, button: egui::PointerButton::Primary, ..
+                    } => Some(*pos),
+                    _ => None,
+                }))
+            } else {
+                response.interact_pointer_pos()
+            };
             if let Some(pos) = actual
-                && !ui.clip_rect().contains(pos)
+                && pos.is_finite() && !ui.clip_rect().contains(pos)
                 && desk.in_canvas(pos)
                 && let Some(value) = desk.sample_color(pos)
             {

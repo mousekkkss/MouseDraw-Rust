@@ -130,6 +130,44 @@ fn colour_replaces_only_transient_brush_shelves() {
 }
 
 #[test]
+fn palette_pipette_uses_the_release_even_when_hover_and_lift_share_a_frame() {
+    let mut d = desk();
+    d.shell.options.sample_all = true;
+    d.shell.options.sample_side = 1;
+    d.editor.edit("合成纸色", |doc| {
+        doc.paper = Some(mousedraw_canvas::rgba16([88, 116, 143, 255]));
+        Ok(())
+    }).unwrap();
+    let initial = [20, 222, 46];
+    d.color = initial;
+    let revision = d.editor.revision();
+    let swatch = d.shell.hot.unwrap().button.center();
+    tap(&mut d, swatch);
+    let pip = d.context.data_mut(|m| m.get_temp::<Rect>(egui::Id::new("palette-pipette")))
+        .unwrap().center();
+    let paper = (1..10).map(|i| d.view.rect.center() - vec2(i as f32 * 36., 0.))
+        .find(|p| d.in_canvas(*p) && d.view.hit(*p)).unwrap();
+    let want = d.sample_color(paper).unwrap();
+    assert_ne!(initial, want);
+    for (release, hover, phase) in [
+        (paper, paper, Phase::Cancel), (pip, paper, Phase::Up), (paper, pip, Phase::Up)
+    ] {
+        send(&mut d, Source::Pen, Phase::Down, pip);
+        settle(&mut d);
+        send(&mut d, Source::Pen, Phase::Move, paper);
+        settle(&mut d);
+        assert!(d.shell.palette && d.input.ui.is_some());
+        assert_eq!(d.color, initial);
+        send(&mut d, Source::Pen, phase, release);
+        send(&mut d, Source::Pen, Phase::Hover, hover);
+        settle(&mut d);
+        assert_eq!(d.color, if release == paper && phase == Phase::Up { want } else { initial });
+        assert!(!d.input.picker && d.input.ui.is_none());
+    }
+    assert_eq!(d.editor.revision(), revision);
+}
+
+#[test]
 fn the_palette_tracks_the_same_strip_even_in_short_landscape_windows() {
     let mut d = desk();
     let swatch = d.shell.hot.unwrap().button.center();
