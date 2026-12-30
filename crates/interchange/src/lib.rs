@@ -2,6 +2,7 @@
 //! Call on a bounded workset job. No path embedded in a file is ever followed.
 #![forbid(unsafe_code)]
 mod bitmap;
+pub mod camera;
 pub mod clipboard;
 pub mod clip;
 mod container;
@@ -74,6 +75,8 @@ fn file(path:&Path,mode:Mode,budget:usize,ctx:&Context)->Result<Imported>{
     }else if &tag==mousedraw_legacy::MAGIC||&tag==mousedraw_legacy::MDRAW{
         let result=mousedraw_legacy::read(path,false,budget,ctx)?;
         Imported{doc:result.doc,warnings:result.warnings}
+    }else if path.extension().and_then(|e|e.to_str()).is_some_and(camera::extension){
+        camera::open(&mut f,budget,ctx)?
     }else{
         decode(&mut f,tag,mode,budget,ctx)?
     };
@@ -104,6 +107,7 @@ fn decode<R:Read+Seek>(input:&mut R,tag:[u8;8],mode:Mode,budget:usize,ctx:&Conte
         if size>max as u64{return Err(LIMIT.into());}
         return svg::open(read_all(input,max,ctx)?,budget,ctx);
     }
+    if camera::sniff(input,tag)?{return camera::open(input,budget,ctx);}
     container::open(input,tag,size,mode,budget,ctx)
 }
 

@@ -29,7 +29,7 @@ pub fn project_file(path: &str) -> bool {
     matches!(
         extension(path).as_str(),
         "mds" | "mdraw" | "mdbook" | "psd" | "psb" | "clip" | "ora" | "svg"
-    )
+    ) || mousedraw_interchange::camera::extension(&extension(path))
 }
 pub(crate) fn classify(path: &str, folder: bool) -> Option<Kind> {
     if folder {

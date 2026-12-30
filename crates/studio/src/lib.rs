@@ -53,6 +53,7 @@ mod widgets;
 use desk::Desk;
 pub use platform::{Event, Phase, Pointer, Request, Source, WindowOp};
 pub use edits::system::{ImageClipboard, ImageFormat, Prepared as PreparedImage};
+pub use mousedraw_interchange::camera::EXTENSIONS as CAMERA_EXTENSIONS;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::{
     path::PathBuf,
