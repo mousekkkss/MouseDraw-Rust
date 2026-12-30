@@ -79,6 +79,21 @@ fn disc_immediately_samples_without_switching_tools_or_drawing() {
 }
 
 #[test]
+fn sketch_smudge_slot_still_opens_settings_on_tap() {
+    let mut d = touch_desktop(Mode::Sketch);
+    d.select_tool(Tool::Smudge);
+    cycle(&mut d);
+    let at = d.shell.hot.unwrap().button.center();
+    let before = d.color;
+    inject(&mut d, Source::Finger, Phase::Down, at, 100);
+    inject(&mut d, Source::Finger, Phase::Up, at, 35_100);
+    assert!(d.catalogue.studio && !d.shell.palette);
+    assert_eq!(d.color, before);
+    assert_eq!(d.tool, Tool::Smudge);
+    assert_eq!(d.editor.revision(), 0);
+}
+
+#[test]
 fn disc_release_requires_valid_color_and_pointer_ownership() {
     for mode in [Mode::Tablet, Mode::Float, Mode::Sketch] {
         let mut d = touch_desktop(mode);

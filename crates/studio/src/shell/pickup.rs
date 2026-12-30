@@ -11,6 +11,7 @@ pub struct Target {
     pub layer: LayerId,
     pub screen: Rect,
     pub mode: Mode,
+    settings_on_tap: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Intent {
@@ -193,6 +194,10 @@ impl Desk {
         let t = tracker.target;
         let done = p.phase == Phase::Up;
         match tracker.intent {
+            Intent::Tap if done && t.settings_on_tap => {
+                self.shell.tray.close();
+                self.run_command(313);
+            }
             Intent::Tap if done => {
                 if self.creative_active()&&!self.shell.palette{
                     self.dock.color_page(373);
@@ -229,6 +234,14 @@ impl Desk {
         }
         self.shell.hot = None;
     }
+    pub(crate) fn register_swatch(
+        &mut self, ui: &Ui, button: Rect, toolbar: Rect, screen: Rect, mode: Mode,
+        settings_on_tap: bool,
+    ) {
+        self.shell.hot = Some(Target {
+            button, toolbar, screen, mode, settings_on_tap, layer: ui.layer_id(),
+        });
+    }
     pub(crate) fn color_disc(
         &mut self,
         ui: &Ui,
@@ -237,14 +250,7 @@ impl Desk {
         screen: Rect,
         mode: Mode,
     ) {
-        let target = Target {
-            button,
-            toolbar,
-            screen,
-            mode,
-            layer: ui.layer_id(),
-        };
-        self.shell.hot = Some(target);
+        self.register_swatch(ui, button, toolbar, screen, mode, false);
         let hit = ui.interact(button, ui.id().with("ink-color"), Sense::hover());
         let value = self
             .input

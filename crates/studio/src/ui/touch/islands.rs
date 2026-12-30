@@ -562,8 +562,18 @@ impl Desk {
                     self.paint_tool(ui, at(i), t, Mode::Sketch);
                 }
                 self.slider_touch(ui, at(3), Size, false);
-                if self.tool_id()==276{self.smudge_settings(ui,at(4));}
-                else{self.color_disc(ui, at(4), r, s, Mode::Sketch);}
+                if self.tool_id() == 276 {
+                    // In Sketch the settings glyph occupies the colour slot. Keep both drag gestures.
+                    self.register_swatch(ui, at(4), r, s, Mode::Sketch, true);
+                    let hit = ui.interact(at(4), ui.id().with("smudge-settings"), Sense::hover());
+                    if hit.hovered() {
+                        ui.painter().rect_filled(at(4).shrink(2.), 9., c.hover);
+                    }
+                    glyph(ui, at(4), Icon::Settings2, 20., c.text);
+                    hit.on_hover_text("轻点涂抹设置，直接拖到画布吸色，长按拖动工具栏");
+                } else {
+                    self.color_disc(ui, at(4), r, s, Mode::Sketch);
+                }
                 self.slider_touch(ui, at(5), Power, false);
             });
         }
