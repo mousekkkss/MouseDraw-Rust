@@ -378,6 +378,92 @@ impl Brush {
         self.size_driver(input, || 0.)
     }
 
+    #[inline]
+    fn tilt_gain(&self, t: f32) -> f32 {
+        if !self.tilt { return 1.; }
+        if self.dynamics.tilt_size.0.is_empty() {
+            1.0 + t * 0.86
+        } else {
+            1.0 + 1.35 * self.dynamics.tilt_size.sample(t)
+        }
+    }
+
+    #[inline]
+    fn projected_ratio(&self, inclination: f32, t: f32) -> f32 {
+        let projected = self.tilt || self.projection;
+        if self.classic() && projected {
+            if inclination > 8_f32.to_radians() {
+                (self.ratio * (1. - inclination.to_degrees() / 130.)).max(0.12)
+            } else {
+                self.ratio
+            }
+        } else if projected {
+            (self.ratio * (1.0 - t * 0.67)).max(0.02)
+        } else {
+            self.ratio
+        }
+    }
+
+    #[inline]
+    fn tip_rotation(&self, point: InkPoint, input: Sensors, inclination: f32,
+                    direction: f32, initial: Option<f32>) -> f32 {
+        if self.follow_azimuth {
+            point.azimuth
+        } else if self.follow_initial {
+            initial.unwrap_or(direction)
+        } else if self.controls.force_direction {
+            direction
+        } else if self.controls.angle != InputSource::Off {
+            input.value(self.controls.angle) * self.controls.angle_range
+        } else if (self.tilt || self.projection) && inclination > 8.0_f32.to_radians() {
+            point.tilt_y.atan2(point.tilt_x) + self.rotation * direction
+        } else if self.rotation != 0.0 {
+            direction * self.rotation
+        } else if self.follow_direction {
+            direction
+        } else {
+            0.0
+        }
+    }
+
+    /// Nominal primary tip radii in document pixels, clockwise rotation, and
+    /// boundary type at hover. No path, pressure history or random streams are
+    /// consumed. Use full pressure and a resting pen unless overridden by the
+    /// brush. A custom stamp shows its rectangular bounds, never its contents.
+    pub fn tip_outline(&self, point: InkPoint) -> ([f32; 2], f32, crate::DabShape) {
+        use crate::DabShape;
+        let point = crate::motion::Motion::sensors(self, InkPoint { pressure: 1., ..point });
+        let inclination = point.tilt_x.hypot(point.tilt_y);
+        let t = fraction(inclination / self.max_tilt);
+        let input = Sensors {
+            pressure: self.calibrated_pressure(point.pressure),
+            tilt: t, speed: 0., progress: 1., fade: 1.,
+        };
+        let rotation = self.tip_rotation(point, input, inclination, 0., None);
+        let mut angle = self.fixed_angle.unwrap_or(self.angle + rotation);
+        let size = (self.size * self.size_driver(input, || 0.) * self.tilt_gain(t))
+            .clamp(if self.keep_point { 1. } else if self.classic() { 0.38 } else { 0.36 }, 4100.);
+        let ratio = self.projected_ratio(inclination, t);
+        let round = input.factor(&self.controls.roundness, || 0.);
+        let ratio = (ratio * round).clamp(if ratio < 0.02 { 0.01 } else { 0.02 }, 1.);
+        let mut rx = 0.5 * (size * (1. + self.bleed_spread * 0.35)).max(0.35);
+        let mut ry = rx * ratio;
+        let mut shape = self.shape.contact_shape();
+        let tip = self.tip_at(0);
+        if shape == DabShape::Pixel && tip.is_none_or(crate::Texture::is_generated) {
+            rx = (2. * rx).round().max(1.) * 0.5;
+            ry = (2. * ry).round().max(1.) * 0.5;
+            angle = 0.;
+        }
+        if let Some(image) = tip {
+            let span = image.width().max(image.height()) as f32;
+            rx *= image.width() as f32 / span;
+            ry *= image.height() as f32 / span;
+            shape = DabShape::Rectangle;
+        }
+        ([rx.max(0.5), ry.max(0.5)], angle, shape)
+    }
+
     /// Resolve pressure, orientation and transfer once for a cluster. Particle
     /// variations consume their own streams independently below.
     pub(crate) fn frame(&self, s: Signals, seed: u64, random: &mut Streams) -> Frame {
@@ -415,15 +501,7 @@ impl Brush {
             fade: fraction(1.0 - fade_position / self.fade_steps.max(1) as f32),
         };
         random.step = random.step.saturating_add(1);
-        let tilt_gain = if self.tilt {
-            if d.tilt_size.0.is_empty() {
-                1.0 + t * 0.86
-            } else {
-                1.0 + 1.35 * d.tilt_size.sample(t)
-            }
-        } else {
-            1.0
-        };
+        let tilt_gain = self.tilt_gain(t);
         let taper = self.taper(s);
         let shape = self.profile(&d.stroke_size, s);
         let size_driver = self.size_driver(input, || random.shape.next());
@@ -485,24 +563,7 @@ impl Brush {
             * input.factor(&self.controls.scatter, || random.scatter.next())
             * d.pressure_scatter.factor(p)
             * d.velocity_scatter.factor(s.speed);
-        let projected = self.tilt || self.projection;
-        let rotation = if self.follow_azimuth {
-            point.azimuth
-        } else if self.follow_initial {
-            s.initial.unwrap_or(s.direction)
-        } else if self.controls.force_direction {
-            s.direction
-        } else if self.controls.angle != InputSource::Off {
-            input.value(self.controls.angle) * self.controls.angle_range
-        } else if projected && inclination > 8.0_f32.to_radians() {
-            point.tilt_y.atan2(point.tilt_x) + self.rotation * s.direction
-        } else if self.rotation != 0.0 {
-            s.direction * self.rotation
-        } else if self.follow_direction {
-            s.direction
-        } else {
-            0.0
-        };
+        let rotation = self.tip_rotation(point, input, inclination, s.direction, s.initial);
         let tilt_scale = if self.tilt_offset == 0.0 || tilt_gain == 1.0 {
             0.0
         } else {
@@ -528,17 +589,7 @@ impl Brush {
             angle: self
                 .fixed_angle
                 .unwrap_or(self.angle + random.start[3] + rotation),
-            ratio: if self.classic() && projected {
-                if inclination > 8_f32.to_radians() {
-                    (self.ratio * (1. - inclination.to_degrees() / 130.)).max(0.12)
-                } else {
-                    self.ratio
-                }
-            } else if projected {
-                (self.ratio * (1.0 - t * 0.67)).max(0.02)
-            } else {
-                self.ratio
-            },
+            ratio: self.projected_ratio(inclination, t),
             texture: {
                 let t=modulate(&d.texture, &d.tilt_texture, &d.velocity_texture);
                 if let Some(paper)=self.paper {
@@ -766,5 +817,56 @@ impl Brush {
         let width = f64::from(width);
         let floor = (width * n.sqrt() * 0.000024).min(0.065);
         (width * f64::from(second.spacing).max(floor)).max(0.42)
+    }
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+    use crate::{DabShape, Texture, TipShape};
+
+    #[test]
+    fn hover_uses_the_resting_dab_axes_without_advancing_the_stroke() {
+        for mode in 0..5 {
+            let brush = Brush {
+                size: 52., ratio: 0.43, angle: 0.8,
+                tilt: mode < 4, projection: mode == 4, follow_azimuth: mode == 1,
+                fixed_angle: (mode == 2).then_some(0.3),
+                fixed_tilt_x: (mode == 3).then_some(-0.2),
+                ..Default::default()
+            }.normalized();
+            let point = InkPoint {
+                tilt_x: 0.32, tilt_y: -0.47, azimuth: 1.1, ..InkPoint::new(20., 30., 0., 12)
+            };
+            let signals = Signals {
+                point: crate::motion::Motion::sensors(&brush, InkPoint { pressure: 1., ..point }),
+                continuous: false, distance: 0., total: None, speed: 0.,
+                direction: 0., initial: None, spray: false,
+            };
+            let mut stream = Streams::new(71);
+            let mut reference = stream;
+            let (radii, angle, shape) = brush.tip_outline(point);
+            let dab = brush.evaluate(signals, 71, &mut stream, [65535; 4]).0.dab;
+            assert_eq!(radii, [dab.radius, dab.radius * dab.ratio]);
+            assert_eq!(angle, dab.angle);
+            assert_eq!(shape, dab.shape);
+            for _ in 0..100 { let _ = brush.tip_outline(point); }
+            assert_eq!(dab, brush.evaluate(signals, 71, &mut reference, [65535; 4]).0.dab);
+        }
+    }
+
+    #[test]
+    fn pixel_tip_stays_axis_aligned_and_imported_image_keeps_real_proportions() {
+        let point = InkPoint::new(12., 6., 0., 7);
+        let pixel = Brush {
+            size: 11.7, ratio: 0.5, angle: 1., shape: TipShape::Pixel,
+            pressure_size: false, ..Default::default()
+        };
+        assert_eq!(pixel.tip_outline(point), ([6., 3.], 0., DabShape::Pixel));
+        let image = Brush {
+            size: 40., ratio: 0.5, angle: 1., pressure_size: false,
+            tip: Texture::new(3, 8, vec![65535; 24]), ..Default::default()
+        };
+        assert_eq!(image.tip_outline(point), ([7.5, 10.], 1., DabShape::Rectangle));
     }
 }
