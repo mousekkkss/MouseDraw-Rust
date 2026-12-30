@@ -14,10 +14,12 @@ def paths():
     before = os.getenv("BEFORE", "")
     if os.getenv("GITHUB_EVENT_NAME") != "push" or not re.fullmatch("[0-9a-f]{40}", before):
         return []
-    parent = subprocess.run(["git", "rev-parse", "--verify", "HEAD^"], capture_output=True)
-    if parent.returncode or parent.stdout.decode().strip() != before:
+    # Include every commit in a fast-forward batch. If the base has
+    # fallen outside this shallow checkout, select the complete suite.
+    parent = subprocess.run(["git", "merge-base", "--is-ancestor", before, "HEAD"], capture_output=True)
+    if parent.returncode:
         return []
-    changed = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^", "HEAD"])
+    changed = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", before, "HEAD"])
     return [p.decode() for p in changed.split(b"\0") if p]
 
 
@@ -41,6 +43,10 @@ def select(changed):
     selected = set()
     for path in changed:
         if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml", ".github/workflows/performance.yml"):
+            continue
+        if path in (".github/workflows/update-checks.yml", ".github/workflows/release.yml",
+                    "tools/production.iss", ".github/workflows/native.yml", "tools/preview.iss",
+                    "tools/package-windows.ps1") or re.fullmatch(r"tools/[\w-]*(?:update|release)[\w-]*\.(?:ps1|py)", path):
             continue
         elements = path.split("/")
         if elements[0] == "crates" and len(elements) > 2 and elements[1] in scopes:
@@ -67,6 +73,7 @@ def select(changed):
 assert select([".github/workflows/performance.yml"]) == set()
 assert "mousedraw-studio" in select([".github/workflows/performance.yml","crates/studio/src/tests/acceptance/dense.rs"])
 assert "mousedraw-studio" in select(["crates/ink/src/path.rs"])
+assert select(["tools/test-update.ps1", "tools/update-mousedraw.ps1", ".github/workflows/update-checks.yml"]) == set()
 assert select(["Cargo.lock"]) is None
 assert select([]) is None
 changes = paths()

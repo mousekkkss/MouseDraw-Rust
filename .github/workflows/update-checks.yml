@@ -1,0 +1,36 @@
+name: Update safeguards
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-checks.yml'
+      - '.github/workflows/release.yml'
+      - 'tools/*update*.ps1'
+      - 'tools/*release*.ps1'
+      - 'tools/*release*.py'
+      - 'tools/production.iss'
+  pull_request:
+    paths:
+      - '.github/workflows/update-checks.yml'
+      - '.github/workflows/release.yml'
+      - 'tools/*update*.ps1'
+      - 'tools/*release*.ps1'
+      - 'tools/*release*.py'
+      - 'tools/production.iss'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect the public tree
+        run: python tools/public_tree.py
+      - name: Check manifest verification, staged updates and rollback on synthetic files
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File ./tools/test-update.ps1
