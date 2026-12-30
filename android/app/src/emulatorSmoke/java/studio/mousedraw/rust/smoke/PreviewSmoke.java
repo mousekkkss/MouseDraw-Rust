@@ -16,6 +16,7 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.SurfaceView;
@@ -24,6 +25,7 @@ import android.view.ViewGroup;
 import android.view.inspector.WindowInspector;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -38,12 +40,15 @@ public final class PreviewSmoke extends Instrumentation {
     private static final String APP = "studio.mousedraw.rust.preview";
     private static final String ACTIVITY = "studio.mousedraw.rust.StudioActivity";
     private Activity activity;
+    private String phase;
+    private File project;
     private String stage = "startup";
     private volatile int pauses, resumes;
     private volatile int surfaceStatus, width, height;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        phase = args.getString("mdPhase", "");
         start();
     }
 
@@ -71,6 +76,14 @@ public final class PreviewSmoke extends Instrumentation {
         Bundle result = new Bundle();
         try {
             check(APP.equals(getTargetContext().getPackageName()));
+            check("save".equals(phase) || "read".equals(phase));
+            // Only the single default document produced inside this clean,
+            // disposable AVD. Do not enumerate, open or read any file here.
+            File root = getTargetContext().getFilesDir().getCanonicalFile();
+            project = new File(root, "Projects/未命名工程.mds");
+            check(project.getCanonicalFile().equals(project));
+            if ("save".equals(phase)) check(!project.exists());
+            else check(project.isFile() && project.length() > 0);
             int pid = Process.myPid();
             progress("started", pid);
             runScenario();
@@ -114,6 +127,10 @@ public final class PreviewSmoke extends Instrumentation {
         requestOrientation(true);
         Frame gallery = await(true, f -> f.width >= 1000 && f.height >= 520);
         progress(stage, gallery.levels);
+        if ("read".equals(phase)) {
+            verifyReopened(gallery);
+            return;
+        }
         // The pinned 160 dpi AVD uses the landscape gallery header.
         float tabX = Math.min(65, gallery.width * .035f) + 220 + 84 + 13 + 54;
         tap(gallery.left + tabX, gallery.top + 25);
@@ -158,6 +175,9 @@ public final class PreviewSmoke extends Instrumentation {
         Frame resumed = await(true, f -> resumes > beforeResume && f.red >= 70 && f.bands >= 4);
         progress(stage, resumed.red);
 
+        stage = "baseline";
+        long previous = awaitNewGeneration(0);
+        progress(stage, 1);
         // A stale last frame is insufficient. Require a new stroke in a
         // separate band after the GPU surface has been handed back.
         stage = "redraw";
@@ -165,6 +185,67 @@ public final class PreviewSmoke extends Instrumentation {
         Frame finalFrame = await(true, f -> f.red > resumed.red + 110
                 && f.lower > resumed.lower + 90 && f.bands >= 6);
         progress(stage, finalFrame.lower - resumed.lower);
+        check(finalFrame.upper < 100);
+
+        // Ask to save the two existing strokes. Start a third at once and
+        // switch away while the tip is still down. The previous write can
+        // still own a ticket when focus loss commits the last real points.
+        stage = "save";
+        long keyTime = SystemClock.uptimeMillis();
+        for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) {
+            sendKeySync(new KeyEvent(keyTime, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_S,
+                    0, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON));
+        }
+        progress(stage, 1);
+        SystemClock.sleep(24);
+        stage = "suspend";
+        int paused = pauses;
+        stroke(finalFrame, .38f, false);
+        runOnMainSync(() -> activity.moveTaskToBack(true));
+        long deadline = SystemClock.uptimeMillis() + 8000;
+        while (pauses == paused && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+        check(pauses > paused);
+        progress(stage, pauses);
+        stage = "checkpoint";
+        long grown = awaitNewGeneration(previous);
+        // Allow any matching recovery journal retirement to finish too.
+        SystemClock.sleep(1200);
+        check(project.length() >= grown);
+        progress(stage, 1);
+    }
+
+    // File length is a readiness hint only. The second process must load
+    // the actual MDS through the gallery and prove the newest ink visually.
+    private long awaitNewGeneration(long previous) {
+        long deadline = SystemClock.uptimeMillis() + 6000;
+        long last = previous;
+        int stable = 0;
+        while (SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(100);
+            long length = project.length();
+            if (length > previous && length == last) {
+                if (++stable >= 4) return length;
+            } else {
+                stable = 0;
+            }
+            last = length;
+        }
+        throw new AssertionError();
+    }
+
+    private void verifyReopened(Frame gallery) throws Exception {
+        // On a clean restart the native gallery selects the first (and only)
+        // project. This uses its ordinary hardware keyboard path, without
+        // a file injection, project decoder shortcut or saved bitmap.
+        stage = "reopen";
+        SystemClock.sleep(1300);
+        sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+        Frame loaded = await(true, f -> f.differsFrom(gallery) && f.paper > 65
+                && f.middle >= 150 && f.lower >= 150 && f.bands >= 6);
+        progress(stage, loaded.middle + loaded.lower);
+        stage = "latest";
+        check(loaded.upper >= 150 && loaded.upperBands >= 6);
+        progress(stage, loaded.upper);
     }
 
     private void requestOrientation(boolean landscape) {
@@ -323,7 +404,7 @@ public final class PreviewSmoke extends Instrumentation {
         final Bitmap bitmap;
         final int left, top, width, height;
         final int[] grid = new int[20 * 12];
-        int levels, paper, red, lower, bands;
+        int levels, paper, red, lower, middle, upper, bands, upperBands;
 
         Frame(Bitmap image, int x, int y) {
             bitmap = image;
@@ -350,7 +431,7 @@ public final class PreviewSmoke extends Instrumentation {
                 grid[i] = Color.green(bitmap.getPixel((2 * (i % 20) + 1) * width / 40,
                         (2 * (i / 20) + 1) * height / 24));
             }
-            int total = 0, covered = 0;
+            int total = 0, covered = 0, newest = 0;
             for (int y = 0; y < height; y++) {
                 bitmap.getPixels(row, 0, width, 0, y, width, 1);
                 for (int x = 0; x < width; x++) {
@@ -362,8 +443,14 @@ public final class PreviewSmoke extends Instrumentation {
                     if (Math.min(Math.min(r, b), g) > 175) paper++;
                     if (r > g + 32 && r > b + 25) {
                         red++;
+                        int stripe = 1 << (x * 25 / width);
                         if (y > height * .55f) lower++;
-                        covered |= 1 << (x * 25 / width);
+                        else if (y >= height * .43f) middle++;
+                        else {
+                            upper++;
+                            newest |= stripe;
+                        }
+                        covered |= stripe;
                     }
                 }
             }
@@ -371,6 +458,7 @@ public final class PreviewSmoke extends Instrumentation {
             for (boolean present : grey) if (present) levels++;
             paper = paper * 100 / Math.max(total, 1);
             bands = Integer.bitCount(covered);
+            upperBands = Integer.bitCount(newest);
         }
     }
 
@@ -382,6 +470,10 @@ public final class PreviewSmoke extends Instrumentation {
     }
 
     private void draw(Frame f, float yRatio) {
+        stroke(f, yRatio, true);
+    }
+
+    private void stroke(Frame f, float yRatio, boolean lift) {
         long down = SystemClock.uptimeMillis();
         float y = f.top + f.height * yRatio;
         float start = f.left + f.width * .34f;
@@ -392,9 +484,11 @@ public final class PreviewSmoke extends Instrumentation {
             float pressure = .5f + .48f * (1 - Math.abs(i - 9) / 9f);
             point(down, MotionEvent.ACTION_MOVE, true, start + step * i, y, pressure);
         }
-        SystemClock.sleep(10);
-        point(down, MotionEvent.ACTION_UP, true, start + step * 18, y, 0);
-        SystemClock.sleep(400);
+        if (lift) {
+            SystemClock.sleep(10);
+            point(down, MotionEvent.ACTION_UP, true, start + step * 18, y, 0);
+            SystemClock.sleep(400);
+        }
     }
 
     private void point(long down, int action, boolean pen, float x, float y, float pressure) {

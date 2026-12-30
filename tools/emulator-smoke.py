@@ -23,10 +23,12 @@ RUNNER = f"{APP}.smoke/studio.mousedraw.rust.smoke.PreviewSmoke"
 IMAGE = "system-images;android-35;default;x86_64"
 AVD = "md_clean_preview"
 PORT = "5578"
-EXPECTED = (
+SAVE_CHECKS = (
     "started", "gallery", "canvas", "ink", "portrait", "landscape",
-    "background", "foreground", "redraw", "alive",
+    "background", "foreground", "baseline", "redraw", "save", "suspend",
+    "checkpoint", "alive",
 )
+READ_CHECKS = ("started", "gallery", "reopen", "latest", "alive")
 OUT = Path("out/emulator-smoke")
 SUMMARY: list[str] = []
 METRICS = {
@@ -149,33 +151,40 @@ class Emulator:
         if f"ANR in {APP}" in system:
             raise Failed("Application not responding")
 
-    def exercise(self, app: Path, tests: Path) -> None:
-        for apk in (app, tests):
-            if "Success" not in self.command("install", "-t", "--no-streaming", apk, timeout=70):
-                raise Failed("Preview installation failed")
+    def instrument(self, phase: str) -> str:
+        expected = SAVE_CHECKS if phase == "save" else READ_CHECKS
+        report("Creating a synthetic document" if phase == "save"
+               else "Reopening the synthetic document in a different process")
         output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",
-                              RUNNER, timeout=200, required=False)
+                              "-e", "mdPhase", phase, RUNNER, timeout=210, required=False)
         checks = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmoke=([a-z_]{1,36})\.(\d{1,9})\s*$", output)
         for label, value in checks:
-            if label in EXPECTED and label not in ("started", "alive"):
+            if label in expected and label not in ("started", "alive"):
                 report(f"{label} checkpoint {value}")
             elif label == "last_surface":
                 report(f"Surface {value} — {SURFACES.get(value, 'unknown')}")
             elif label in METRICS:
                 report(f"{label} {value}")
-            elif label.startswith("failed_") and label[7:] in (*EXPECTED, "startup"):
+            elif label.startswith("failed_") and label[7:] in (*expected, "startup"):
                 report(f"Failure in {label[7:]} at instrumentation line {value}")
         if any(label.startswith("failed_") for label, _ in checks):
             failure_frame(output)
         if checks and checks[0][0] == "started":
             self.app_errors(checks[0][1])
-        if (tuple(label for label, _ in checks) != EXPECTED
+        if (tuple(label for label, _ in checks) != expected
                 or checks[0][1] != checks[-1][1]
                 or "INSTRUMENTATION_RESULT: mdSmokeResult=passed" not in output
                 or "INSTRUMENTATION_CODE: -1" not in output
                 or "INSTRUMENTATION_FAILED" in output):
             raise Failed("Missing or unsuccessful native checkpoints")
-        report("The same preview process completed every interaction")
+        return checks[0][1]
+
+    def exercise(self, app: Path, tests: Path) -> None:
+        for apk in (app, tests):
+            if "Success" not in self.command("install", "-t", "--no-streaming", apk, timeout=70):
+                raise Failed("Preview installation failed")
+        writer = self.instrument("save")
+        report("The same preview process completed all drawing and pause checkpoints")
 
         # Android may terminate a process when instrumentation finishes.
         # Confirm an independent ordinary launcher start remains alive too.
@@ -185,10 +194,18 @@ class Emulator:
             raise Failed("Uninstrumented launch failed")
         initial = self.command("shell", "pidof", APP)
         time.sleep(4)
-        if initial != self.command("shell", "pidof", APP):
+        if initial == writer or initial != self.command("shell", "pidof", APP):
             raise Failed("Uninstrumented preview restarted")
         self.app_errors(initial)
         report("Uninstrumented launch stayed alive without app crash or ANR markers")
+
+        # Do not reinstall or clear the app. The next instrumented process
+        # must choose its one fresh project from disk through the real gallery.
+        self.command("shell", "am", "force-stop", APP)
+        reader = self.instrument("read")
+        if reader in (writer, initial):
+            raise Failed("The saved document check did not use a new process")
+        report("All three synthetic strokes survived the process restart")
 
 
 def main() -> None:
