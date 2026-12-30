@@ -66,10 +66,8 @@ impl DisplayInk {
             && brush.symmetry == mousedraw_ink::Symmetry::None
             && !doc.edit_mask
             && doc.selection.is_none()
-            && layer.parent.is_none()
             && layer.mask.is_none()
-            && !mousedraw_canvas::style::active(layer)
-            && mousedraw_canvas::vector_mask::for_layer(doc,layer).is_none()
+            && mousedraw_preview::supports_backdrop(doc)
             && !layer.clip
             && layer.blend == mousedraw_canvas::Blend::Normal
             && doc

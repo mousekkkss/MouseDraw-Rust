@@ -51,6 +51,41 @@ fn lead_requires_an_opaque_unmasked_hard_pen() {
     assert!(!permits(&pen(1.), &doc));
 }
 #[test]
+fn styled_or_feathered_backdrops_do_not_trigger_foreground_composition() {
+    use mousedraw_canvas::{Layer,Selection,style,vector_mask};
+    use mousedraw_style::{Kind,Style};
+    let mut doc=Document::new(128,32,Depth::Sixteen).unwrap();
+    doc.layers.push(Layer::empty(2,"top"));
+    doc.active=2;
+    let mut s=pen(1.);
+    s.tool=Tool::Eraser;
+    let shows=|d:&Document| DisplayInk::new(&s,d,sample(0)).preview;
+    let shape=Selection::rectangle(doc.dimensions(),[32,0],[90,30]);
+    assert!(shows(&doc));
+    vector_mask::set(&mut doc,1,Some(&shape)).unwrap();
+    assert!(shows(&doc));
+    vector_mask::set(&mut doc,2,Some(&shape)).unwrap();
+    assert!(!shows(&doc));
+    vector_mask::set(&mut doc,2,None).unwrap();
+    let mut appearance=Style::default();
+    appearance.add(Kind::Stroke).unwrap();
+    style::write(&mut doc.layers[0],&appearance).unwrap();
+    doc.layers[0].fill_opacity=0;
+    assert!(!shows(&doc));
+    doc.layers[0].visible=false;
+    assert!(shows(&doc));
+    doc.layers[0].visible=true;
+    doc.layers[0].fill_opacity=u16::MAX;
+    style::set(&mut doc.layers[0],None).unwrap();
+    doc.layers[0].mask=Some(Tiles::default());
+    assert!(shows(&doc));
+    doc.layers[0].set_mask_feather(9.).unwrap();
+    assert!(!shows(&doc));
+    doc.layers[0].mask_enabled=false;
+    assert!(shows(&doc));
+}
+
+#[test]
 fn semi_transparent_worker_and_fallback_keep_thin_edges_and_lift() {
     for depth in [Depth::Eight, Depth::Sixteen] {
         for opacity in [0.35, 0.79, 0.99, 1.] {

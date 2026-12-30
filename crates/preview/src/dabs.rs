@@ -12,7 +12,7 @@ use planes::{Material, MaterialId, Plane};
 use std::{collections::HashMap, ops::Range, sync::atomic::AtomicUsize};
 
 pub(crate) use gpu::{install, trim};
-pub use surface::{paint_liquid, paint_liquid_with_baseline};
+pub use surface::{paint_liquid, paint_liquid_with_baseline, supports_backdrop};
 
 /// Display a single dry brush stroke from the document-space values emitted
 /// by [mousedraw_ink::PreviewSampler]. Pass the visible prefix, unconfirmed

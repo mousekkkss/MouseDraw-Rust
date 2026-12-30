@@ -749,6 +749,31 @@ fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
     assert_eq!(bytes[18 * 64 + 32], red);
     assert!(snapshot.same(&doc.active_layer().pixels));
 
+    // A full-opacity lower layer is still subject to its vector mask.
+    // A half erasure should reveal blue paper on the left and green
+    // pigment on the right, with no green flash before the worker seals.
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut masked=doc.clone();
+        masked.depth=depth;
+        masked.paper=Some(pigment([0,0,255,255]));
+        let shape=mousedraw_canvas::Selection::rectangle(masked.dimensions(),[32,0],[N,N]);
+        mousedraw_canvas::vector_mask::set(&mut masked,1,Some(&shape)).unwrap();
+        let mut truth=Editor::new(masked.clone());
+        assert!(truth.begin(eraser.clone()));
+        truth.push(InkPoint::new(8.5,32.5,1.,1000));
+        truth.push(InkPoint::new(55.5,32.5,1.,10000));
+        let bytes=gpu.draw(|p| {
+            p.rect_filled(all,0.,Color32::RED);
+            paint_liquid(p,&eraser,&masked,VIEW,&[],&[a,b],&[]);
+        });
+        for x in [16,31,32,44,51] {
+            let expected=mousedraw_canvas::rgba8(mousedraw_canvas::sample(truth.doc(),x,32,true));
+            let shown=bytes[(32*N+x) as usize];
+            assert!(shown.iter().zip(expected).all(|(a,b)|a.abs_diff(b)<=2),
+                "masked backdrop {depth:?} x {x}: {shown:?} vs {expected:?}");
+        }
+    }
+
     // Mirror and rotate the paper, zoom out and clip halfway down the stroke.
     let corners = [pos2(16., 0.), pos2(16., 32.), pos2(48., 32.), pos2(48., 0.)];
     let bytes = gpu.draw(|p| {

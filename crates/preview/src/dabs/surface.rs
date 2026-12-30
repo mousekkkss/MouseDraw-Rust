@@ -15,6 +15,19 @@ pub(super) const DRAG: u32 = 2;
 pub(super) const WET: u32 = 3;
 pub(super) const CONTINUOUS: u32 = 4;
 
+/// Decide before collecting a preview whether its substrate can be read
+/// cheaply. A single tap must not expand a layer style, search for global
+/// bounds or convolve a large feather mask on the render thread.
+pub fn supports_backdrop(doc: &Document) -> bool {
+    use mousedraw_canvas::{style,vector_mask};
+    let Some(index)=doc.active_index() else { return false; };
+    let active=&doc.layers[index];
+    active.parent.is_none() && !active.group && !style::active(active)
+        && vector_mask::for_layer(doc,active).is_none()
+        && !doc.layers[..index].iter().any(|l|
+            l.visible && l.opacity!=0 && (style::active(l) || l.mask_halo()!=0))
+}
+
 /// Preview erasing, smudging or wet pigment using only the last authoritative
 /// document snapshot. Use the same disjoint slices and corners as paint_dabs.
 /// Supply the most recent confirmed impression even for an opaque smudge.
@@ -65,6 +78,7 @@ fn paint_surface(
     let layer = doc.active_layer();
     if doc.edit_mask
         || doc.selection.is_some()
+        || !supports_backdrop(doc)
         || layer.locked
         || !layer.visible
         || layer.blend != Blend::Normal
@@ -465,6 +479,10 @@ impl Backdrop {
             [under]
                 if under.opacity == u16::MAX
                     && under.fill_opacity == u16::MAX
+                    && !under.group && under.parent.is_none()
+                    && under.blend == Blend::Normal
+                    && mousedraw_canvas::vector_mask::for_layer(doc,under).is_none()
+                    && !mousedraw_canvas::effect::adjustment(under)
                     && (!under.mask_enabled || under.mask.is_none()) =>
             {
                 read_rows(origin, size, step, doc, &under.pixels)
@@ -586,6 +604,48 @@ mod tests {
         assert_eq!(count(&doc),0);
         doc.edit_mask=false;
         assert_eq!(count(&doc),3);
+    }
+
+    #[test]
+    fn a_single_lower_layer_keeps_vector_coverage_and_dissolve_at_each_texel() {
+        use mousedraw_canvas::{Selection,vector_mask};
+        for depth in [Depth::Eight,Depth::Sixteen] {
+            let mut doc=Document::new(145,39,depth).unwrap();
+            for y in 0..39 {
+                for x in 0..145 {
+                    doc.active_mut().pixels.row_mut(x,y,145)[0]=[371,57003,8201,33349];
+                }
+            }
+            doc.layers.push(Layer::empty(2,"top"));
+            doc.active=2;
+            let spec=StrokeSpec{
+                brush:Brush{size:30.,hardness:1.,pressure_size:false,..Default::default()},
+                color:[0;4],seed:3,tool:Tool::Eraser,
+            };
+            let mut marks=vec![];
+            PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,3,doc.dimensions())
+                .push_into(InkPoint::new(127.5,20.5,1.,10),&mut marks);
+            let corners=[pos2(0.,0.),pos2(145.,0.),pos2(145.,39.),pos2(0.,39.)];
+            for blend in [Blend::Normal,Blend::Dissolve] {
+                doc.layers[0].blend=blend;
+                let mut vector=Selection::rectangle(doc.dimensions(),[128,0],[145,39]);
+                vector.row_mut(127,20)[0]=20193;
+                vector_mask::set(&mut doc,1,(blend==Blend::Normal).then_some(&vector)).unwrap();
+                assert!(supports_backdrop(&doc));
+                let feedback=Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,
+                    1.,&[],&marks,&[],Grid::Layer).unwrap();
+                let source=feedback.substrate.unwrap();
+                let lower=doc.below(doc.active);
+                let [left,top,w,h]=source.crop;
+                assert!(left<127 && left+w>128);
+                assert_eq!(source.stride,1);
+                assert_eq!(source.below.len(),(w*h) as usize);
+                for y in 0..h {for x in 0..w {
+                    let actual=source.below[(y*w+x) as usize];
+                    assert_eq!(actual,sample(&lower,left+x,top+y,false));
+                }}
+            }
+        }
     }
 
     #[test]
