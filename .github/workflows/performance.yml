@@ -138,6 +138,9 @@ jobs:
           cargo test --locked --release -p mousedraw-ink --lib paired_sheet_controls -- --ignored --nocapture --test-threads=1 | tee sheets.log
           grep -o 'measurement sheet_controls .*' sheets.log > target/ink-bench/controls.txt
           test "$(wc -l < target/ink-bench/controls.txt)" -eq 4
+          cargo test --locked --release -p mousedraw-ink --lib paired_profile_reuse -- --ignored --nocapture --test-threads=1 | tee profiles.log
+          grep -o 'measurement profile_reuse .*' profiles.log > target/ink-bench/profiles.txt
+          test "$(wc -l < target/ink-bench/profiles.txt)" -eq 4
           cp environment.txt target/ink-bench/
       - name: Measure isolated paper and smudge paths with the reference pixels retained
         if: inputs.suite == 'measurement'
