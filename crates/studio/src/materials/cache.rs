@@ -5,6 +5,7 @@ struct Key(String, u32);
 struct Decoded {
     image: Arc<egui::ColorImage>,
     palette: Vec<[u8; 3]>,
+    light_ink: bool,
 }
 
 // Decoding is asynchronous, but creating an egui texture still schedules a
@@ -70,8 +71,21 @@ pub(super) struct Visual {
     pub pixels: Arc<egui::ColorImage>,
     pub texture: egui::TextureHandle,
     pub palette: Vec<[u8; 3]>,
+    pub light_ink: bool,
+    pub thumbnail: bool,
 }
 impl Visual {
+    pub fn pixel_size(&self) -> Vec2 {
+        let [w, h] = self.pixels.size;
+        vec2(w as f32, h as f32)
+    }
+    pub fn display_size(&self, card: &Card) -> Vec2 {
+        if self.thumbnail || card.origin == Origin::Brush {
+            self.pixel_size()
+        } else {
+            viewport::raw(card)
+        }
+    }
     fn cost(&self) -> usize {
         self.pixels.pixels.len() * 8
     }
@@ -115,6 +129,8 @@ impl Cache {
         let visual = Visual {
             pixels: image,
             texture,
+            light_ink: preview.needs_dark_background(),
+            thumbnail: true,
             palette: preview.palette,
         };
         for side in [300, 720, 960, 1536, 2048, 2560] {
@@ -186,7 +202,7 @@ impl Cache {
             requested
         };
         let target = if card.origin == Origin::Brush {
-            300
+            desired.min(max).min(1024)
         } else {
             desired.min(max)
         };
@@ -209,7 +225,13 @@ impl Cache {
                         egui::ImageData::Color(data.image.clone()),
                         egui::TextureOptions::LINEAR,
                     );
-                    let visual = Visual { pixels: data.image, palette: data.palette, texture };
+                    let visual = Visual {
+                        pixels: data.image,
+                        palette: data.palette,
+                        texture,
+                        light_ink: data.light_ink,
+                        thumbnail: key.1 <= 300,
+                    };
                     self.used += visual.cost();
                     if let Some((_, old)) = self.ready.insert(key.clone(), (self.frame, visual)) {
                         self.used = self.used.saturating_sub(old.cost());
@@ -279,6 +301,8 @@ impl Cache {
                     pixels: data.image,
                     texture,
                     palette: Vec::new(),
+                    light_ink: false,
+                    thumbnail: false,
                 });
             } else {
                 self.detail.failed = true;
@@ -382,6 +406,7 @@ impl Desk {
             Ok(Decoded {
                 image: Arc::new(image),
                 palette: Vec::new(),
+                light_ink: false,
             })
         });
         match task {
@@ -435,16 +460,14 @@ impl Desk {
                 continue;
             };
             let source = shelf.cards[i].clone();
-            let brush = shelf.sources.items.get(&key.0).map(|q| q.1.clone());
+            let brush = shelf.sources.items.get(&key.0).cloned();
             let requested = key.1;
             let big = requested > 300;
-            let bytes = if !big {
+            let bytes = if brush.is_some() {
+                18 * MIB
+            } else if !big {
                 let area = source.meta.preview_width as usize * source.meta.preview_height as usize;
-                if brush.is_some() {
-                    18 * MIB
-                } else {
-                    (area * 10 + 2 * MIB).max(12 * MIB)
-                }
+                (area * 10 + 2 * MIB).max(12 * MIB)
             } else {
                 (source.meta.width as usize * source.meta.height as usize * 12
                     + source.meta.bytes
@@ -466,8 +489,8 @@ impl Desk {
                 },
                 bytes,
                 move |ctx| {
-                    let preview = if let Some(b) = brush {
-                        materials::brush_preview(b, ctx)?
+                    let preview = if let Some((id, b)) = brush {
+                        lib.brush_preview(&id, b, requested, bytes, ctx)?
                     } else {
                         lib.preview(&source, requested, bytes, ctx)?
                     };
@@ -476,6 +499,7 @@ impl Desk {
                     let image = egui::ColorImage::from_rgba_unmultiplied(size, &preview.pixels);
                     Ok(Decoded {
                         image: Arc::new(image),
+                        light_ink: source.origin == Origin::Brush && preview.needs_dark_background(),
                         palette: preview.palette,
                     })
                 },
@@ -500,12 +524,39 @@ mod tests {
     fn decoded(pool: &Scheduler, red: u8) -> Ticket<Decoded> {
         let task = pool.submit(Priority::Interactive, 64, move |_| {
             let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[red, 24, 42, 255]);
-            Ok(Decoded { image: Arc::new(image), palette: vec![] })
+            Ok(Decoded { image: Arc::new(image), palette: vec![], light_ink: false })
         }).unwrap();
         // One worker, same FIFO priority. No sleeps or timing assumptions.
         pool.submit(Priority::Interactive, 1, |_| Ok(())).unwrap().join().unwrap();
         assert!(task.is_finished());
         task
+    }
+
+    #[test]
+    fn brush_thumbs_obey_visible_budget_and_reimport_invalidates_every_resolution() {
+        let ctx = Context::default();
+        let mut cache = Cache::default();
+        let card = Card::new(
+            Meta::brush("brush-synthetic".into(), "内置测试".into()),
+            Origin::Brush, 0, &Book::default(),
+        );
+        cache.begin_frame(true, true, 4096, 1, false);
+        cache.visible_grid(72);
+        let side = cache.key(&card, 300).1 as usize;
+        assert!(side * side * 8 * 72 <= 6 * MIB);
+        assert_eq!(cache.key(&card, 960).1, 720);
+        cache.fixture(&ctx, &card, materials::Preview {
+            width: 1, height: 2,
+            pixels: vec![255,255,255,255, 255,255,255,0],
+            palette: vec![],
+        });
+        let v = cache.show(&ctx, &card, 960).unwrap();
+        assert!(v.light_ink);
+        assert_eq!(v.display_size(&card), vec2(1., 2.));
+        assert_eq!(viewport::raw(&card), vec2(300., 108.));
+        cache.invalidate_brushes();
+        assert!(cache.show(&ctx, &card, 960).is_none());
+        assert_eq!(cache.used, 0);
     }
 
     #[test]

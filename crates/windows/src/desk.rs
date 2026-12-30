@@ -652,6 +652,7 @@ impl Desk {
                                 "mdmaterial",
                                 "mdmaterials",
                                 "mdcollection",
+                                "mdassets",
                                 "mdmesh",
                                 "gif",
                                 "bmp",

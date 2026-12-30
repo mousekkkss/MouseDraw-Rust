@@ -434,3 +434,55 @@ fn compact_and_desktop_layouts_build_without_an_android_or_gpu_surface() {
         assert_eq!(shelf.detail, size.x > 970.);
     }
 }
+
+#[test]
+fn trash_respects_checked_items_hidden_flags_and_cancel() {
+    let (_dir, mut shelf) = example();
+    let ids: Vec<_> = shelf.results.list.iter().take(3)
+        .map(|i| shelf.cards[*i].id().to_owned()).collect();
+    assert_eq!(ids.len(), 3);
+    shelf.many = true;
+    shelf.trash_action();
+    assert!(shelf.form.is_none());
+    shelf.checked.extend(ids[..2].iter().cloned());
+    shelf.trash_action();
+    assert!(matches!(shelf.form, Some(Form::Delete(ref x)) if x.len() == 2));
+    assert!(shelf.back());
+    assert!(shelf.cards.iter().all(|c| !c.deleted));
+    shelf.mark(&ids[..1], |m| { m.hidden = true; m.star = true; });
+    shelf.move_trash(&ids[..2], true).unwrap();
+    shelf.rebuild();
+    assert!(!shelf.many && shelf.checked.is_empty());
+    for scope in [Scope::Star, Scope::Hidden, Scope::All, Scope::Recent] {
+        shelf.scope(scope);
+        shelf.rebuild();
+        assert!(shelf.results.list.iter().all(|i| !ids[..2].contains(&shelf.cards[*i].id().to_string())));
+    }
+    shelf.scope(Scope::Trash);
+    shelf.rebuild();
+    assert_eq!(shelf.results.list.len(), 2);
+    assert!(!shelf.can_purge());
+    shelf.move_trash(&ids[..2], false).unwrap();
+    shelf.rebuild();
+    assert!(shelf.results.list.is_empty());
+    shelf.scope(Scope::Hidden);
+    shelf.rebuild();
+    assert_eq!(shelf.prefs.selected, ids[0]);
+    assert!(shelf.cards[shelf.selected().unwrap()].favorite);
+}
+
+#[test]
+fn trash_persists_and_foreign_catalogue_cannot_delete() {
+    let (_dir, mut shelf) = example();
+    let id = shelf.prefs.selected.clone();
+    shelf.move_trash(std::slice::from_ref(&id), true).unwrap();
+    shelf.library.save_book(&shelf.book).unwrap();
+    let report = shelf.library.scan(&materials::Context::standalone()).unwrap();
+    assert!(report.cards.iter().any(|card| card.id() == id && card.deleted));
+    let mut other = Book::default();
+    other.merge(report.book).unwrap();
+    assert!(!other.mark(&id).deleted);
+    assert!(shelf.prepare_purge(&id).is_err());
+    assert!(!shelf.accepts(Path::new("project.zip")));
+    assert!(shelf.accepts(Path::new("library.MDASSETS")));
+}

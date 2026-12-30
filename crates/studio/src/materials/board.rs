@@ -312,7 +312,7 @@ impl Shelf {
                                                 Zoom::default().paint(
                                                     ui.painter(),
                                                     rect.shrink(3.),
-                                                    viewport::raw(&self.cards[i]),
+                                                    visual.display_size(&self.cards[i]),
                                                     &visual,
                                                 );
                                             }
@@ -347,7 +347,6 @@ impl Shelf {
         let Some(&item) = self.results.by_id.get(&pin.id) else {
             return;
         };
-        let raw = viewport::raw(&self.cards[item]);
         let visual = self.cache.show(ctx, &self.cards[item], side);
         let selected = index == self.current_ref;
         let key = Id::new(("material-reference", &pin.id));
@@ -392,6 +391,7 @@ impl Shelf {
                     }
                 }
                 if let Some(visual) = &visual {
+                    let raw = visual.display_size(&self.cards[item]);
                     let mut shown = zoom.clone();
                     if delta != Vec2::ZERO {
                         shown.alpha = 0.43;

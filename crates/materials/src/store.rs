@@ -16,6 +16,8 @@ use std::{
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+mod trash;
+
 const INDEX: &str = "分类.mdmaterials";
 const BACKUP: &str = "分类.previous";
 const MAX_ARCHIVE: usize = 512 * MIB;
@@ -317,6 +319,31 @@ impl Library {
             packed.meta.category = card.kind.name().into();
         }
         Ok(packed)
+    }
+    /// Resolve a local catalogue image in a worker. Missing, damaged or stale
+    /// thumbnails must not prevent a real stroke from being previewed.
+    pub fn brush_preview(
+        &self,
+        key: &str,
+        brush: mousedraw_canvas::Brush,
+        max: u32,
+        budget: usize,
+        ctx: &Context,
+    ) -> Result<Preview> {
+        if self.root.parent().is_some_and(|p| !p.as_os_str().is_empty())
+            && let Ok(Some(preview)) = super::source_preview::read(&self.root, key, max, budget, ctx)
+        {
+            return Ok(preview);
+        }
+        ctx.checkpoint()?;
+        guard(18 * MIB, budget)?;
+        let preview = super::brush_preview(brush, ctx)?;
+        if max >= preview.width.max(preview.height) {
+            return Ok(preview);
+        }
+        let image = image::RgbaImage::from_raw(preview.width, preview.height, preview.pixels)
+            .ok_or("笔刷预览图尺寸错误")?;
+        Ok(Preview::render(image::DynamicImage::ImageRgba8(image), max))
     }
     pub fn preview(&self, card: &Card, max: u32, budget: usize, ctx: &Context) -> Result<Preview> {
         ctx.checkpoint()?;

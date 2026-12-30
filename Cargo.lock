@@ -2318,6 +2318,8 @@ dependencies = [
  "mousedraw-canvas",
  "mousedraw-ink",
  "mousedraw-workset",
+ "png 0.18.1",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.10.9",

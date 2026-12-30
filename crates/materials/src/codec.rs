@@ -166,16 +166,7 @@ impl Material {
             image.to_rgba8()
         };
         let size = preview.dimensions();
-        let mut light = 0_u64;
-        let mut dark = 0_u64;
-        let mut clear = false;
-        for p in preview.pixels() {
-            let [r, g, b, a] = p.0;
-            let y = (u64::from(r) * 54 + u64::from(g) * 183 + u64::from(b) * 19) / 256;
-            light += (255 - y) * u64::from(a);
-            dark += y.abs_diff(62) * u64::from(a);
-            clear |= a < 235;
-        }
+        let preview_dark = super::source_preview::light_ink(preview.as_raw());
         let thumb = png(&DynamicImage::ImageRgba8(preview))?;
         let original = match source {
             Some(v) => v,
@@ -192,7 +183,7 @@ impl Material {
             height: h,
             preview_width: size.0,
             preview_height: size.1,
-            preview_dark: clear && dark * 100 > light * 103,
+            preview_dark,
             format: "rgba".into(),
             sha256: digest(&original),
             bytes: original.len(),

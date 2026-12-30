@@ -124,9 +124,13 @@ impl Shelf {
                 self.mark(ids, |m| m.hidden = true);
                 self.notice("可从「隐藏的素材」恢复显示");
             }
+            Form::Delete(ids) => self.move_trash(ids, true)?,
+            Form::Purge(id) => self.prepare_purge(id)?,
             Form::Reset(ids) => {
                 for id in ids {
-                    self.book.marks.remove(id);
+                    if !self.book.marks.get(id).is_some_and(|m| m.deleted) {
+                        self.book.marks.remove(id);
+                    }
                 }
                 self.updated(ids);
                 self.notice("已恢复原属性，使用记录仍保留");
@@ -192,6 +196,23 @@ impl Shelf {
                         ui.heading(format!("隐藏 {} 项素材？",ids.len()));
                         ui.label("原始文件会保留，可从左侧的「隐藏的素材」恢复。");
                     }
+                    Form::Delete(ids)=>{
+                        ui.heading(format!("将 {} 项素材移到回收站？",ids.len()));
+                        for id in ids.iter().take(3) {
+                            if let Some(&i)=self.results.by_id.get(id) {
+                                ui.add(egui::Label::new(&self.cards[i].title).truncate());
+                            }
+                        }
+                        if ids.len()>3 {ui.small(format!("另有 {} 项",ids.len()-3));}
+                        ui.label("可从素材库的回收站恢复。对应的悬浮参考图会收起，画稿、笔刷库和来源文件会保留。");
+                    }
+                    Form::Purge(id)=>{
+                        ui.heading("永久删除这项素材？");
+                        if let Some(&i)=self.results.by_id.get(id) {
+                            ui.strong(&self.cards[i].title);
+                        }
+                        ui.label("将删除本机素材库里的原图副本、预览和分类记录，无法撤销。外部原文件和已置入画稿的内容会保留。");
+                    }
                     Form::Reset(ids)=>{
                         ui.heading(format!("重置 {} 项素材的属性？",ids.len()));
                         ui.label("恢复原名称、分类和标签，取消文件夹分配、收藏与隐藏。原图及使用记录会保留。");
@@ -225,14 +246,15 @@ impl Shelf {
                         });
                         ui.separator();
                         if ui.button("从文件导入此类素材…").clicked(){self.target(Action::Browse(Next::Image));dismiss=true;}
-                        ui.small("支持 PNG、JPEG、WebP、BMP、GIF 首帧、素材文件、分类簿、素材备份和 TOOL、SUT、SUTG、LAYER 普通贴图。");
+                        ui.small("支持旧版素材包（MDASSETS 或 ZIP）、PNG、JPEG、WebP、BMP、GIF 首帧、素材文件、分类簿、素材备份和 TOOL、SUT、SUTG、LAYER 普通贴图。");
                     }
                 }
                 if self.error {ui.colored_label(color(ui).accent,&self.message);}
                 ui.separator();
                 ui.horizontal(|ui|{
                     if ui.button("取消").clicked(){dismiss=true;}
-                    if !matches!(form,Form::Capture) && primary(ui,"确定",84.).clicked(){save=true;}
+                    let label=match form{Form::Delete(_)=>"移到回收站",Form::Purge(_)=>"永久删除",_=>"确定"};
+                    if !matches!(form,Form::Capture) && primary(ui,label,101.).clicked(){save=true;}
                 });
             });
         });

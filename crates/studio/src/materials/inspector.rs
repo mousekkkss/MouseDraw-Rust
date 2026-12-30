@@ -125,6 +125,7 @@ impl Shelf {
                         egui::Label::new(label).truncate(),
                     )
                     .on_hover_text(&item.title);
+                    if item.deleted { return; }
                     if icon(ui, Icon::Star, "加入收藏  F", item.favorite, 28.).clicked() {
                         self.star();
                     }
@@ -136,6 +137,17 @@ impl Shelf {
                     ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
                 self.image_stage(ui, stage, index, Target::Panel);
                 self.preview_controls(ui);
+                if self.cards[index].deleted {
+                    ui.separator();
+                    ui.label("已移到回收站");
+                    ui.small(if self.cards[index].origin == Origin::Local {
+                        "恢复后可继续使用。永久删除会移除素材库副本。"
+                    } else {
+                        "只从素材库移除。内置资源和笔刷库中的原件会保留。"
+                    });
+                    ui.horizontal_wrapped(|ui| self.trash_buttons(ui));
+                    return;
+                }
                 if !brush {
                     let meta = &self.cards[index].meta;
                     ui.horizontal(|ui| {

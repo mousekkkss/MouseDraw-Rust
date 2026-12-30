@@ -71,5 +71,4 @@ tempfile = "3"
 
 mousedraw-psd = { path = "../psd" }
 
-[dev-dependencies]
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }

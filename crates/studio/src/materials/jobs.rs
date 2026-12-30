@@ -39,6 +39,8 @@ enum Done {
     Parts(Vec<parts::Part>),
     Layout(Option<Preferences>),
     Loaded(Report),
+    Legacy(legacy::Imported),
+    Purged(String),
     Collection(Collection, Next),
     Exported(PathBuf),
     Applied(Box<(Revision, Document, Vec<String>, Option<String>)>),
@@ -74,7 +76,7 @@ impl Shelf {
         self.prefs.refs.truncate(MAX_REFERENCES);
         self.prefs
             .refs
-            .retain(|r| r.valid() && self.cards.iter().any(|c| c.id() == r.id));
+            .retain(|r| r.valid() && self.cards.iter().any(|c| !c.deleted && c.id() == r.id));
         self.loaded = true;
         self.scan_failed = false;
         self.dirty |= recovered;
@@ -99,6 +101,10 @@ impl Shelf {
         }
         let ids: Vec<_> = cards.iter().map(|c| c.id().to_owned()).collect();
         for mut card in cards {
+            // A direct re-import of a local image makes that card visible again.
+            if card.origin == Origin::Local && let Some(mark) = self.book.marks.get_mut(card.id()) {
+                mark.deleted = false;
+            }
             card.update(&self.book);
             if let Some(&index) = self.results.by_id.get(card.id()) {
                 self.cards[index] = card;
@@ -167,7 +173,7 @@ impl Shelf {
             self.saving = None;
             reply?;
         }
-        if self.loaded && self.dirty && self.saving.is_none() {
+        if self.loaded && self.dirty && self.saving.is_none() && !self.purging {
             let lib = self.library.clone();
             self.prefs.scope = self.query.scope.clone();
             self.prefs.sort = self.query.sort;
@@ -181,7 +187,7 @@ impl Shelf {
         Ok(())
     }
     pub(super) fn stop_work(&mut self) {
-        if let Some(job) = &self.task {
+        if !self.purging && let Some(job) = &self.task {
             job.ticket.cancel();
         }
     }
@@ -251,6 +257,11 @@ impl Desk {
             .and_then(|t| t.ticket.try_take())
         {
             self.materials.task = None;
+            self.materials.purging = false;
+            if let Some(path) = self.materials.android_copy.take() {
+                self.requests.push(Request::ReleaseAndroidCopy(path));
+            }
+            self.context.request_repaint();
             self.materials.busy_label.clear();
             let result = done.and_then(|done| self.material_complete(done));
             if let Err(error) = result {
@@ -294,6 +305,30 @@ impl Desk {
             }
             return Ok(());
         }
+        if !self.catalogue.busy() && !self.catalogue.import_next
+            && (shelf.active_pack.is_some() || !shelf.packs.is_empty())
+        {
+            if let Some(pack) = shelf.active_pack.take()
+                && !self.catalogue.has_material_pack(&pack.hash)
+            {
+                shelf.pack_failures += 1;
+            }
+            while let Some(pack) = shelf.packs.pop() {
+                if self.catalogue.has_material_pack(&pack.hash) {
+                    continue;
+                }
+                self.catalogue.import(pack.path.to_path_buf());
+                shelf.active_pack = Some(pack);
+                break;
+            }
+            if shelf.active_pack.is_none() {
+                shelf.sources.awaiting = true;
+                if shelf.pack_failures > 0 {
+                    shelf.fail(format!("{} 个笔刷包未能载入，请单独导入重试", shelf.pack_failures));
+                }
+            }
+            self.context.request_repaint();
+        }
         shelf.refresh_brushes(&self.catalogue,docked);
         if shelf.loaded && (shelf.saving.is_some() || shelf.dirty) {
             match self.resources.queue() {
@@ -305,7 +340,7 @@ impl Desk {
             }
         }
         if shelf.loaded
-            && shelf.task.is_none()
+            && shelf.task.is_none() && shelf.packs.is_empty() && shelf.active_pack.is_none()
             && let Some((path, next)) = shelf.pending.take()
         {
             let kind = if next == Next::Reference {
@@ -326,6 +361,23 @@ impl Desk {
                 self.materials.sources.importing = true;
                 self.materials.scope(Scope::Kind(Kind::Brush));
                 return Ok(());
+            }
+            if next == Next::Image && path.extension().and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("mdassets") || s.eq_ignore_ascii_case("zip"))
+            {
+                let data = self.data.clone();
+                let copy = self.android.then(|| path.clone());
+                let result = self.material_task(
+                    "正在导入旧版素材与预览",
+                    true, 640 * MIB,
+                    move |lib, budget, ctx| legacy::import(&lib, &data, &path, budget, ctx).map(Done::Legacy),
+                );
+                if result.is_ok() {
+                    self.materials.android_copy = copy;
+                } else if let Some(path) = copy {
+                    self.requests.push(Request::ReleaseAndroidCopy(path));
+                }
+                return result;
             }
             return self.material_task(
                 "正在校验并导入素材",
@@ -350,6 +402,22 @@ impl Desk {
             Done::Layout(Some(layout)) => self.materials.prefs = layout,
             Done::Layout(None) => {}
             Done::Loaded(report) => self.materials.install(report),
+            Done::Purged(id) => self.materials.purged(&id),
+            Done::Legacy(mut imported) => {
+                let count = imported.collection.cards.len();
+                let shelf = &mut self.materials;
+                shelf.merge(imported.collection, Next::Image)?;
+                shelf.reset_graphics();
+                shelf.sources.awaiting = true;
+                imported.packs.reverse();
+                shelf.packs = imported.packs;
+                shelf.pack_failures = 0;
+                if count == 0 {
+                    shelf.scope(Scope::Kind(Kind::Brush));
+                }
+                shelf.notice(format!("导入 {} 项素材、{} 张笔刷预览，跳过 {} 项", count, imported.previews, imported.skipped));
+                self.context.request_repaint();
+            }
             Done::Collection(new, kind) => self.materials.merge(new, kind)?,
             Done::Exported(path) => {
                 if self.android {
@@ -482,6 +550,18 @@ impl Desk {
                             .map(|c| Done::Collection(c, Next::Image))
                     },
                 )?;
+            }
+            Action::Purge(card) => {
+                if self.materials.busy() || !self.materials.can_purge()
+                    || self.materials.prefs.selected != card.id()
+                {
+                    return Err("素材状态已变化，请稍后重试".into());
+                }
+                self.material_task("正在删除素材副本", true, 640 * MIB, move |lib, budget, ctx| {
+                    lib.purge(&card, budget, ctx)?;
+                    Ok(Done::Purged(card.meta.id))
+                })?;
+                self.materials.purging = true;
             }
             Action::Browse(kind) => self.pick_material_file(kind),
             Action::ImportBrush => {

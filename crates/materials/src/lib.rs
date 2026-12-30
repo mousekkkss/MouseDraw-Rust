@@ -6,6 +6,7 @@ mod catalog;
 mod codec;
 mod imaging;
 mod placement;
+mod source_preview;
 mod stock;
 mod store;
 
@@ -16,6 +17,7 @@ pub use codec::Material;
 pub use imaging::{Capture, Preview, Tone, brush_preview, capture, texture_image};
 pub use mousedraw_workset::Context;
 pub use placement::{Arrange, Fit, Placement, Repeat, Tint, insert, new_document};
+pub use source_preview::{PreparedPreview, save_legacy_preview};
 pub use store::{Collection, Export, Library, Report};
 
 type Result<T> = std::result::Result<T, String>;

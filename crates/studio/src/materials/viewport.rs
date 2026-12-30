@@ -251,43 +251,39 @@ impl Zoom {
 pub(super) fn backdrop(ui: &Ui, rect: Rect, style: Surface) {
     paint_backdrop(ui, rect, style, false);
 }
-pub(super) fn material_backdrop(ui: &Ui, rect: Rect, style: Surface, card: &Card) {
-    let style = if style == Surface::Checks && card.origin == Origin::Brush {
-        Surface::Light
+pub(super) fn material_backdrop(
+    ui: &Ui, rect: Rect, style: Surface, card: &Card, preview: Option<&cache::Visual>,
+) {
+    let bright = if card.origin == Origin::Brush {
+        preview.is_some_and(|v| v.light_ink)
     } else {
-        style
+        card.meta.preview_dark
     };
-    paint_backdrop(ui, rect, style, card.meta.preview_dark);
+    paint_backdrop(ui, rect, style, bright);
 }
 fn paint_backdrop(ui: &Ui, rect: Rect, style: Surface, bright_ink: bool) {
     // A dark workbench still needs a light ground under transparent ink.
     // Bright, translucent source pixels carry their own preview hint.
     let shade = match style {
-        Surface::Checks if bright_ink => 80,
-        Surface::Checks => {
-            if ui.visuals().dark_mode {
-                195
-            } else {
-                233
-            }
-        }
-        Surface::Light => 248,
-        Surface::Gray => 140,
-        Surface::Dark => 54,
+        Surface::Checks if bright_ink => C::from_rgb(102, 97, 107),
+        Surface::Checks => C::from_rgb(242, 241, 239),
+        Surface::Light => C::WHITE,
+        Surface::Gray => C::from_rgb(166, 168, 173),
+        Surface::Dark => C::from_rgb(56, 58, 64),
     };
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    p.rect_filled(rect, 4., C::from_gray(shade));
-    if style != Surface::Checks || !rect.is_positive() {
+    p.rect_filled(rect, 4., shade);
+    if style != Surface::Checks || bright_ink || !rect.is_positive() {
         return;
     }
-    let size = 10f32.max(rect.width().max(rect.height()) / 52.);
+    let size = 8f32.max(rect.width().max(rect.height()) / 52.);
     let mut mesh = Mesh::default();
     for row in 0..(rect.height() / size).ceil() as i32 {
         for col in (row % 2..(rect.width() / size).ceil() as i32).step_by(2) {
             let at = rect.min + vec2(col as f32, row as f32) * size;
             mesh.add_colored_rect(
                 Rect::from_min_size(at, Vec2::splat(size)),
-                C::from_gray(shade - 17),
+                C::from_rgb(231, 230, 228),
             );
         }
     }
@@ -324,13 +320,14 @@ impl Shelf {
             ),
         };
         let source = &self.cards[n];
-        let uv = zoom.uv(rect, raw(source), at)?;
+        let visual = self.cache.request(None, source, size)?;
+        let uv = zoom.uv(rect, visual.display_size(source), at)?;
         if target == Target::Loupe
             && let Some(color) = self.cache.pick(source, uv)
         {
             return Some(color);
         }
-        self.cache.request(None, source, size)?.color(uv)
+        visual.color(uv)
     }
     pub fn finger(&mut self, p: Pointer, pos: Pos2) -> bool {
         if p.source != Source::Finger || !pos.is_finite() {
@@ -461,11 +458,10 @@ impl Shelf {
     }
     pub(super) fn image_stage(&mut self, ui: &mut Ui, rect: Rect, index: usize, target: Target) {
         let card = &self.cards[index];
-        let raw = raw(card);
         let size = if target == Target::Loupe { 2560 } else { 960 };
         let visual = self.cache.show(ui.ctx(), card, size);
         let response = ui.interact(rect, ui.id().with("image-stage"), Sense::click_and_drag());
-        material_backdrop(ui, rect, self.prefs.surface, card);
+        material_backdrop(ui, rect, self.prefs.surface, card, visual.as_ref());
         if self.form.is_none() && (!self.loupe || target == Target::Loupe) {
             self.viewports.push((target, rect));
         }
@@ -492,9 +488,12 @@ impl Shelf {
             self.zoom.recenter();
         }
         if let Some(v) = visual {
+            let raw = v.display_size(card);
             let [w, h] = v.pixels.size;
             let draw = self.zoom.draw_size(rect, raw) * ui.ctx().pixels_per_point();
             if target == Target::Loupe
+                && !v.thumbnail
+                && card.origin != Origin::Brush
                 && (draw.x > w as f32 * 1.08 || draw.y > h as f32 * 1.08)
                 && ((w as f32) < raw.x || (h as f32) < raw.y)
                 && let Some(window) = self.zoom.original_region(rect, raw)

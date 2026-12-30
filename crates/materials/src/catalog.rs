@@ -135,6 +135,7 @@ pub struct Card {
     pub folder: String,
     pub favorite: bool,
     pub hidden: bool,
+    pub deleted: bool,
     pub used: u64,
     pub count: u64,
     search: String,
@@ -153,6 +154,7 @@ impl Card {
             folder: String::new(),
             favorite: false,
             hidden: false,
+            deleted: false,
             used: 0,
             count: 0,
             search: String::new(),
@@ -184,6 +186,7 @@ impl Card {
         self.folder = mark.and_then(|q| q.folder.clone()).unwrap_or_default();
         self.favorite = mark.is_some_and(|q| q.star);
         self.hidden = mark.is_some_and(|q| q.hidden);
+        self.deleted = mark.is_some_and(|q| q.deleted);
         let usage = book.usage.get(&m.id).copied().unwrap_or_default();
         self.used = usage.time;
         self.count = usage.count;
@@ -241,6 +244,7 @@ pub struct Mark {
     pub kind: Option<Kind>,
     pub star: bool,
     pub hidden: bool,
+    pub deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,7 +426,9 @@ impl Book {
                 working.folders.push(f);
             }
         }
-        for (id, m) in other.marks {
+        for (id, mut m) in other.marks {
+            // An imported catalogue is never a deletion request.
+            m.deleted = false;
             working.marks.entry(id).or_insert(m);
         }
         for (id, v) in other.usage {
@@ -445,17 +451,19 @@ pub enum Scope {
     Surface,
     Unfiled,
     Hidden,
+    Trash,
     Kind(Kind),
     Folder(String),
 }
 impl Scope {
     pub fn includes(&self, item: &Card) -> bool {
+        if item.deleted { return self == &Self::Trash; }
         if item.hidden {
             return self == &Self::Hidden;
         }
         match self {
             Self::All => true,
-            Self::Hidden => false,
+            Self::Hidden | Self::Trash => false,
             Self::Star => item.favorite,
             Self::Recent => item.used > 0,
             Self::Local => item.origin == Origin::Local,

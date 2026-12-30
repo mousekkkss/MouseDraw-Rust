@@ -31,6 +31,8 @@ mod dragging;
 mod forms;
 mod inspector;
 mod jobs;
+mod legacy;
+mod trash;
 mod parts;
 #[cfg(test)]
 mod tests;
@@ -88,6 +90,7 @@ struct Destination {
 enum Action {
     Browse(Next),
     ImportBrush,
+    Purge(Box<Card>),
     Reload,
     Export(Export),
     Pin,
@@ -126,6 +129,8 @@ enum Form {
     },
     RemoveFolder(String),
     Hide(Vec<String>),
+    Delete(Vec<String>),
+    Purge(String),
     Reset(Vec<String>),
     Capture,
     ConfirmClearRefs,
@@ -204,6 +209,11 @@ pub(crate) struct Shelf {
     card_tab: u8,
     parts: Vec<parts::Part>,
     scan_failed: bool,
+    purging: bool,
+    android_copy: Option<PathBuf>,
+    packs: Vec<legacy::Pack>,
+    active_pack: Option<legacy::Pack>,
+    pack_failures: usize,
     dragging: dragging::Dragging,
 }
 impl Shelf {
@@ -268,6 +278,11 @@ impl Shelf {
             card_tab: 0,
             parts: Vec::new(),
             scan_failed: false,
+            purging: false,
+            android_copy: None,
+            packs: Vec::new(),
+            active_pack: None,
+            pack_failures: 0,
             dragging: Default::default(),
         }
     }
@@ -276,6 +291,7 @@ impl Shelf {
     }
     pub fn busy(&self) -> bool {
         self.saving.is_some()
+            || !self.packs.is_empty() || self.active_pack.is_some()
             || (self.dirty && self.loaded)
             || self.pending.is_some()
             || self.task.as_ref().is_some_and(|t| t.write)
@@ -326,7 +342,7 @@ impl Shelf {
             || path
                 .extension()
                 .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("layer"))
+                .is_some_and(|e| e.eq_ignore_ascii_case("layer") || e.eq_ignore_ascii_case("mdassets"))
     }
     pub fn exporting(&self) -> bool {
         self.destination.is_some()

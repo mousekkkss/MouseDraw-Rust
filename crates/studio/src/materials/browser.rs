@@ -52,6 +52,7 @@ impl Shelf {
         let mut counts: Vec<(Scope, usize)> =
             CATEGORIES.into_iter().map(|(s, _, _)| (s, 0)).collect();
         counts.push((Scope::Hidden, 0));
+        counts.push((Scope::Trash, 0));
         counts.push((Scope::Unfiled, 0));
         counts.extend(Kind::ALL.into_iter().map(|k| (Scope::Kind(k), 0)));
         let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
@@ -59,7 +60,7 @@ impl Shelf {
             for (s, n) in &mut counts {
                 *n += usize::from(s.includes(card));
             }
-            if !card.hidden && !card.folder.is_empty() {
+            if !card.hidden && !card.deleted && !card.folder.is_empty() {
                 *folders.entry(&card.folder).or_default() += 1;
             }
         }
@@ -90,6 +91,7 @@ impl Shelf {
                 .join(" / "),
             Scope::Kind(k) => k.name().into(),
             Scope::Hidden => "隐藏的素材".into(),
+            Scope::Trash => "回收站".into(),
             Scope::Unfiled => "未分组".into(),
             scope => CATEGORIES
                 .into_iter()
@@ -248,6 +250,7 @@ impl Shelf {
                 self.tree(ui, "", 0);
                 self.navigation_row(ui, Scope::Unfiled, Icon::Folder, "未分组", 0);
                 self.navigation_row(ui, Scope::Hidden, Icon::EyeOff, "隐藏的素材", 0);
+                self.navigation_row(ui, Scope::Trash, Icon::Trash2, "回收站", 0);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.colored_label(C::from_rgb(94, 163, 123), "●");
@@ -331,7 +334,7 @@ impl Shelf {
                 } else {
                     primary(ui, "导入素材", 90.)
                 };
-                if import.clicked() {
+                if import.on_hover_text("导入图片、素材、旧版素材包（MDASSETS 或 ZIP）").clicked() {
                     self.target(Action::Browse(Next::Image));
                 }
                 let add = if narrow {
@@ -537,6 +540,12 @@ impl Shelf {
         if self.results.list.is_empty() {
             return;
         }
+        if !self.loupe && self.query.scope != Scope::Trash
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+        {
+            self.trash_action();
+            return;
+        }
         let count = self.results.list.len();
         let delta = ctx.input(|i| {
             [
@@ -559,6 +568,7 @@ impl Shelf {
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             self.loupe = !self.loupe;
         }
+        if self.query.scope == Scope::Trash { return; }
         if ctx.input(|i| i.key_pressed(Key::F2)) {
             self.edit_selected();
         }
@@ -589,7 +599,7 @@ impl Shelf {
             if self.task.is_some() {
                 ui.spinner();
                 ui.label(&self.busy_label);
-                if ui.button("取消").clicked() {
+                if !self.purging && ui.button("取消").clicked() {
                     self.stop_work();
                 }
                 return;
@@ -599,13 +609,14 @@ impl Shelf {
                 if ui.button("全选").clicked() {
                     self.select_all();
                 }
-                if ui.button("整理").clicked() {
+                self.trash_buttons(ui);
+                if self.query.scope != Scope::Trash && ui.available_width() > 141. && ui.button("整理").clicked() {
                     self.edit_selected();
                 }
-                if ui.button("备份").clicked() {
+                if ui.available_width() > 134. && ui.button("备份").clicked() {
                     self.target(Action::Export(Export::Collection));
                 }
-                if ui.available_width() > 125. && ui.button("分层置入").clicked() {
+                if self.query.scope != Scope::Trash && ui.available_width() > 150. && ui.button("分层置入").clicked() {
                     self.apply_selected(false);
                 }
                 if ui.button("完成").clicked() {
@@ -615,9 +626,9 @@ impl Shelf {
             } else {
                 ui.small(format!("{} 项", self.results.list.len()));
                 let available = ui.available_width();
-                if available > 260. {
+                if available > 335. {
                     ui.add_sized(
-                        [available - 215., 32.],
+                        [available - 285., 32.],
                         egui::Label::new(
                             RichText::new(&self.message)
                                 .color(if self.error { c.accent } else { c.sub })
@@ -628,10 +639,15 @@ impl Shelf {
                     .on_hover_text(&self.message);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if self.query.scope == Scope::Trash {
+                        self.trash_buttons(ui);
+                        return;
+                    }
                     if primary(ui, "使用素材", 90.).clicked() {
                         self.activate_default();
                     }
-                    if ui.button("查看原图").clicked() {
+                    self.trash_buttons(ui);
+                    if ui.available_width() > 82. && ui.button("查看原图").clicked() {
                         self.loupe = true;
                     }
                 });

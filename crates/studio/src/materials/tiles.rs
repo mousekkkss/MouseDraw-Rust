@@ -1,6 +1,35 @@
 use super::*;
 use crate::dock::chrome::glyph;
 
+// The catalogue artwork can have a different aspect ratio from the full
+// image or the generated brush sample. Crop UVs only for paper textures.
+fn thumbnail_rect(frame: Rect, pixels: Vec2, cover: bool) -> (Rect, Rect) {
+    let fit = frame.size() / pixels;
+    if cover {
+        let visible = fit / fit.x.max(fit.y);
+        (frame, Rect::from_center_size(pos2(0.5, 0.5), visible))
+    } else {
+        let size = pixels * (0.8 * fit.x.min(fit.y));
+        (
+            Rect::from_center_size(frame.center(), size),
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+        )
+    }
+}
+
+#[test]
+fn card_fits_the_actual_thumb_and_only_texture_cards_crop() {
+    let frame = Rect::from_min_size(pos2(13., 35.), vec2(100., 100.));
+    let (fit, all) = thumbnail_rect(frame, vec2(20., 40.), false);
+    assert_eq!(fit.size(), vec2(40., 80.));
+    assert_eq!(fit.center(), frame.center());
+    assert_eq!(all.size(), Vec2::splat(1.));
+    let (fill, crop) = thumbnail_rect(frame, vec2(40., 20.), true);
+    assert_eq!(fill, frame);
+    assert_eq!(crop.min, pos2(0.25, 0.));
+    assert_eq!(crop.max, pos2(0.75, 1.));
+}
+
 impl Shelf {
     fn mode(&self) -> Mode {
         if !self.open {
@@ -123,19 +152,16 @@ impl Shelf {
         } else {
             Rect::from_min_size(r.min + Vec2::splat(4.), Vec2::splat(r.width() - 8.))
         };
-        viewport::material_backdrop(ui, main, self.prefs.surface, card);
-        if let Some(visual) = self.cache.show(ui.ctx(), card, 300) {
-            let inset = if response.hovered() && !self.touch {
-                1.
-            } else {
-                4.
-            };
-            Zoom::default().paint(
-                ui.painter(),
-                main.shrink(inset),
-                viewport::raw(card),
-                &visual,
-            );
+        let visual = self.cache.show(ui.ctx(), card, 300);
+        let cover = card.kind == Kind::Texture;
+        if cover && self.prefs.surface == Surface::Checks && !card.meta.preview_dark {
+            ui.painter().rect_filled(main, 4., C::from_gray(250));
+        } else {
+            viewport::material_backdrop(ui, main, self.prefs.surface, card, visual.as_ref());
+        }
+        if let Some(visual) = visual {
+            let (paint, uv) = thumbnail_rect(main, visual.pixel_size(), cover);
+            ui.painter().image(visual.texture.id(), paint, uv, C::WHITE);
         } else if self.cache.failure(card, 300).is_some() {
             ui.painter().text(
                 main.center(),
@@ -256,6 +282,7 @@ impl Shelf {
         if self.task.is_none()
             && !self.loupe
             && self.form.is_none()
+            && !self.cards[index].deleted
             && response.is_pointer_button_down_on()
             && let Some((pos, time)) = ui.input(|i| {
                 i.pointer
@@ -305,6 +332,27 @@ impl Shelf {
         );
         response.clone().on_hover_text(description);
         response.context_menu(|ui| {
+            if self.cards[index].deleted {
+                if ui.button("恢复素材").clicked() {
+                    self.choose(id.clone());
+                    self.context_trash(&id);
+                    ui.close_menu();
+                }
+                if self.cards[index].origin == Origin::Local && !self.many
+                    && ui.button("永久删除…").clicked()
+                {
+                    self.choose(id.clone());
+                    self.confirm_purge();
+                    ui.close_menu();
+                }
+                return;
+            }
+            if ui.button("删除素材…    Delete").clicked() {
+                self.choose(id.clone());
+                self.context_trash(&id);
+                ui.close_menu();
+            }
+            ui.separator();
             if ui.button("查看原图    空格").clicked() {
                 self.choose(id.clone());
                 self.loupe = true;
@@ -378,6 +426,13 @@ impl Shelf {
             }
         });
     }
+    fn context_trash(&mut self, id: &str) {
+        if self.many && !self.checked.contains(id) {
+            self.checked.clear();
+            self.checked.insert(id.to_owned());
+        }
+        self.trash_action();
+    }
     pub(super) fn select_range(&mut self, index: usize) {
         let list = &self.results.list;
         let Some(end) = list.iter().position(|i| *i == index) else {
@@ -399,6 +454,7 @@ impl Shelf {
         }
     }
     pub(super) fn activate_default(&mut self) {
+        if self.query.scope == Scope::Trash { self.loupe = true; return; }
         if self.choosing_pattern&&let Some(i)=self.selected()&&self.cards[i].origin!=Origin::Brush{
             self.target(Action::Pattern(Box::new(self.cards[i].clone())));
             return;

@@ -607,6 +607,9 @@ impl Catalogue {
         }
         images
     }
+    pub(crate) fn has_material_pack(&self, hash: &str) -> bool {
+        self.items.iter().any(|v| v.key.split_once('-').is_some_and(|(key, _)| key == hash))
+    }
     pub(crate) fn material_brushes(&self) -> Vec<(String, String, Brush)> {
         self.items
             .iter()
