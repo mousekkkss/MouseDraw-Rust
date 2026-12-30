@@ -1545,6 +1545,7 @@ enum Command {
     Redo,
     Original,
     OriginalTool(usize),
+    OriginalCurve(usize),
     Default,
     Apply,
     Save,
@@ -1771,6 +1772,12 @@ fn settings_panel(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, action: &mut 
         ui.small("载入直径、不透明度和流量。保留当前工具，保存后生效。");
     }
     settings(ui, &mut d.value, d.tool, cat);
+    if tab == 1 && let Some(curve) = d.material_curve(cat, cat.curve_key) {
+        ui.small("这条原始曲线在导入时未启用。载入只替换当前曲线。");
+        if ui.button(format!("载入原始曲线 · {} 点", curve.0.len())).clicked() {
+            *action = Command::OriginalCurve(cat.curve_key);
+        }
+    }
     if tab == 4
         && ui
             .add_enabled(!cat.exporting(), egui::Button::new("导出当前笔刷"))
@@ -2246,6 +2253,10 @@ impl Desk {
         match event {
             Command::Original => d.value = d.original.clone(),
             Command::OriginalTool(index) => d.load_tool(cat, index),
+            Command::OriginalCurve(key) => {
+                cat.curve_drag = None;
+                d.load_material_curve(cat, key);
+            }
             Command::Default => {
                 if let Some(stock) = d.original_preset(cat) {
                     d.value = stock;

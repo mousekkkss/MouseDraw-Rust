@@ -820,6 +820,11 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     if flag(advanced, "enabled") {
         advanced_settings(&mut b, raw, &mut preset, budget)?;
     }
+    // The desktop width and scatter multipliers require a live painter,
+    // even if an unrelated section selects its advanced renderer.
+    if !flag(painter, "enabled") {
+        preset.inactive_material = crate::InactiveMaterial::take(&mut b.dynamics);
+    }
     if kind == "sample" {
         sequence(&mut b, raw, budget)?;
     }
@@ -1095,7 +1100,7 @@ fn advanced_settings(
     let paint_edge = if flag(paint, "enabled") { unit(paint, "wetEdges", 0.) } else { 0. };
     b.controls.wet_edges = wet_edges(painter_edge.max(paint_edge), n(paint, "edgeWidth", 0.12));
     if flag(paint, "enabled") && flag(paint, "airbrush") {
-        b.airbrush_hz = n(paint, "rate", 24.0);
+        b.airbrush_hz = n(paint, "rate", 24.0).clamp(1., 120.);
         b.spray_flow = unit(paint, "sprayFlow", 0.32);
     }
     let color = &a["color"];
@@ -1138,7 +1143,8 @@ fn advanced_settings(
         b.fixed_pressure = flag(input, "fixedPressure").then(|| unit(input, "pressure", 0.75));
         b.fixed_tilt_x = flag(input, "fixedX").then(|| n(input, "tiltX", 35.0).to_radians());
         b.fixed_tilt_y = flag(input, "fixedY").then(|| n(input, "tiltY", 15.0).to_radians());
-        b.fixed_angle = flag(input, "fixedAngle").then(|| n(input, "angle", 0.0).to_radians());
+        b.fixed_angle = flag(input, "fixedAngle")
+            .then(|| n(input, "angle", 0.0).clamp(-180., 180.).to_radians());
     }
     Ok(())
 }

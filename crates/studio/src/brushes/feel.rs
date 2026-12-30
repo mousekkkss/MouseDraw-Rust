@@ -285,6 +285,33 @@ pub(super) struct Draft {
     last: Option<(Group, f64)>,
 }
 impl Draft {
+    pub(super) fn material_curve<'a>(&self, cat: &'a Catalogue, key: usize) -> Option<&'a Curve> {
+        if !(11..=13).contains(&key) { return None; }
+        let item = &cat.items.iter().find(|p| p.key == self.key)?.preset;
+        let saved = item.inactive_material.as_deref()?;
+        let (source, current) = match key {
+            11 => (&saved.velocity_size, &self.value.brush.dynamics.velocity_size),
+            12 => (&saved.pressure_scatter, &self.value.brush.dynamics.pressure_scatter),
+            _ => (&saved.velocity_scatter, &self.value.brush.dynamics.velocity_scatter),
+        };
+        (!source.0.is_empty() && source != current).then_some(source)
+    }
+
+    pub(super) fn load_material_curve(&mut self, cat: &Catalogue, key: usize) {
+        if self.saving || !self.valid(self.tool, cat) { return; }
+        let Some(source) = self.material_curve(cat, key) else { return; };
+        let dst = &mut self.value.brush.dynamics;
+        match key {
+            11 => dst.velocity_size = source.clone(),
+            12 => dst.pressure_scatter = source.clone(),
+            13 => dst.velocity_scatter = source.clone(),
+            _ => return,
+        }
+        // Bringing back one scatter curve must not defeat a deliberate
+        // bypass or turn on its pressure/velocity sibling.
+        if key != 11 { self.value.configured |= 1 << 6; }
+    }
+
     pub(super) fn original_tools(&self, cat: &Catalogue) -> Option<[mousedraw_brushio::OriginalTool; 3]> {
         cat.items.iter().find(|p| p.key == self.key)?.preset.prbr_tools.as_deref().copied()
     }
@@ -606,6 +633,46 @@ mod tests {
         let loaded = unpack(Path::new(""), "generated.mdbrush", &bytes, false).unwrap().remove(0);
         assert_eq!(loaded.preset.prbr_tools.as_deref(), Some(&tools));
         assert_eq!(loaded.preset.for_tool(d.tool), saved);
+    }
+
+    #[test]
+    fn dormant_material_curves_are_loaded_individually_and_can_be_restored_after_save() {
+        let mut cat = Catalogue::new(Path::new(""));
+        let key = cat.choices.active[0].clone();
+        let preset = &mut cat.items.iter_mut().find(|p| p.key == key).unwrap().preset;
+        preset.brush.pressure_size = false;
+        let saved = mousedraw_brushio::InactiveMaterial {
+            velocity_size: Curve(vec![[0.,0.25],[1.,0.25]]),
+            pressure_scatter: Curve(vec![[0.,0.],[0.5,0.2],[0.5,0.9],[1.,1.]]),
+            velocity_scatter: Curve(vec![[0.,1.],[1.,0.5]]),
+        };
+        preset.inactive_material = Some(Box::new(saved.clone()));
+        let mut d = open(&mut cat);
+        let prior = d.value.clone();
+        d.load_material_curve(&cat,12);
+        d.record(prior.clone(), Group::Single, 1.);
+        assert_eq!(d.value.effective().dynamics.pressure_scatter, saved.pressure_scatter);
+        assert!(d.value.effective().dynamics.velocity_scatter.0.is_empty());
+        assert!(d.value.effective().dynamics.velocity_size.0.is_empty());
+        assert!(!d.value.brush.pressure_size && !d.value.brush.pressure_opacity);
+        d.step(false);
+        assert!(d.value == prior);
+        d.step(true);
+        assert!(d.material_curve(&cat,12).is_none());
+        let live = cat.apply_draft(&d,false).unwrap();
+        cat.choose("base-1", d.tool).unwrap();
+        assert_eq!(cat.choose(&key, d.tool).unwrap(), live);
+        let mut d = open(&mut cat);
+        assert!(d.material_curve(&cat,11).is_some());
+        assert!(d.material_curve(&cat,12).is_none());
+        d.value.switch(6,false);
+        d.load_material_curve(&cat,13);
+        assert!(!d.value.active(6));
+        assert!(d.value.effective().dynamics.velocity_scatter.0.is_empty());
+        d.value.switch(6,true);
+        assert_eq!(d.value.effective().dynamics.velocity_scatter, saved.velocity_scatter);
+        let copy = cat.copy_as("合成曲线副本", live, &key, d.tool);
+        assert_eq!(copy.inactive_material.as_deref(), Some(&saved));
     }
 
     #[test]

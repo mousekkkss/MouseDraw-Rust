@@ -7,6 +7,7 @@ use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 mod abr_transfer;
+mod inactive;
 mod prbr;
 
 #[test]

@@ -5,6 +5,7 @@
 mod abr;
 mod archive;
 mod csp;
+mod inactive;
 mod mask;
 pub mod migration;
 mod settings;
@@ -12,6 +13,7 @@ mod settings;
 mod tests;
 
 use mousedraw_ink::{Brush, Tool};
+pub use inactive::InactiveMaterial;
 use serde::{Deserialize, Serialize};
 
 const MIB: usize = 1024 * 1024;
@@ -97,6 +99,10 @@ pub struct Preset {
     /// editing data and never included in a drawing or network StrokeSpec.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub inactive_pressure: Option<InactivePressure>,
+    /// Original curves disabled by the source's material switch. These
+    /// never affect sampling until the user loads an individual curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_material: Option<Box<InactiveMaterial>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -127,6 +133,7 @@ impl Preset {
             prbr_tools: None,
             smudge_drag: None,
             inactive_pressure: None,
+            inactive_material: None,
         }
     }
 

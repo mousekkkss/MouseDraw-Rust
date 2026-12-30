@@ -180,6 +180,42 @@ fn a_sparse_legacy_action_matches_an_explicit_g_pen_at_either_depth() {
 }
 
 #[test]
+fn legacy_action_keeps_inactive_material_curves_out_of_both_depths() {
+    let op = json!({
+        "kind":"paint", "style":{"color":"#503c21","seed":47,
+            "brush":{"tip":"round","size":24,"spacing":0.25,"hardness":0.62,
+                "pressureSize":false,"smoothing":0,
+                "painter":{"version":1,"enabled":false},
+                "dynamics":{"velocitySize":[0,0.75,1,0.75],"pressureScatter":[0,1,1,0]}
+            }},
+        "points":[{"x":16.5,"y":20.5,"p":0.25,"time":100},
+            {"x":22.5,"y":20.5,"p":0.75,"time":112},
+            {"x":28.5,"y":20.5,"p":0.5,"time":118}]
+    });
+    let mut enabled = op.clone();
+    enabled["style"]["brush"]["painter"]["enabled"] = json!(true);
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let draw = |value| run(Document::new(48,40,depth).unwrap(),
+            recipe(vec![Step::new("合成曲线",value)]), Colors::default(),BUDGET,&Context::standalone()).unwrap();
+        let active = draw(enabled.clone());
+        for present in [true,false] {
+            let mut saved = op.clone();
+            if !present {
+                saved["style"]["brush"].as_object_mut().unwrap().remove("painter");
+            }
+            let actual = draw(saved.clone());
+            saved["style"]["brush"].as_object_mut().unwrap().remove("dynamics");
+            let expected = draw(saved);
+            assert!(actual.active_layer().pixels.pixel(16,26)[3] > 0);
+            assert_eq!(active.active_layer().pixels.pixel(16,26)[3], 0);
+            for y in 0..40 { for x in 0..48 {
+                assert_eq!(actual.active_layer().pixels.pixel(x,y), expected.active_layer().pixels.pixel(x,y));
+            }}
+        }
+    }
+}
+
+#[test]
 fn legacy_paint_scales_once_filters_moves_and_uses_the_true_release() {
     use mousedraw_canvas::{Editor,InkPoint};
     let raw=json!({"size":3,"tip":"round","smoothing":0.5,"spacing":0.2,
