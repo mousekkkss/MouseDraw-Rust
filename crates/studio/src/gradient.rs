@@ -14,6 +14,7 @@ use std::sync::{Arc,OnceLock};
 type Result<T>=std::result::Result<T,String>;
 const MIB:usize=1<<20;
 mod preview;
+mod rail;
 mod handles;
 mod panel;
 mod files;
@@ -81,6 +82,7 @@ pub struct Gradient{
     panel:Option<Box<Panel>>,
     drag:Option<Box<Drag>>,
     adjustment:Option<Handles>,bypass:Option<Target>,
+    rail:Option<u16>,
     handles:Option<Handles>,
     focus:Option<Node>,
     overlay:preview::Overlay,
@@ -94,6 +96,7 @@ impl Gradient{
     pub fn reset_graphics(&mut self){
         if let Some(s)=self.creative.as_mut(){s.reset();}
         self.overlay=Default::default();self.strips=Default::default();
+        self.rail=None;
         self.handles=None;self.drag=None;self.adjustment=None;self.bypass=None;
         if let Some(panel)=&mut self.panel{panel.reset_graphics();}
     }
@@ -155,7 +158,7 @@ impl Desk{
         if code==270{
             self.selection_tool_reset();self.input.clear_tools();self.input.extra=Some(code);
             self.shell.chooser=false;self.message.clear();
-            self.gradient.handles=None;
+            self.gradient.handles=if self.gradient.active_layer(self){Handles::load(self)}else{None};
             self.context.request_repaint();return true;
         }
         if self.selected_layers().len()!=1&&code!=105{self.message="请只选择一个图层".into();return true;}
@@ -167,7 +170,7 @@ impl Desk{
     pub fn gradient_interrupt(&mut self){
         if let Some(s)=self.gradient.creative.as_mut(){s.interrupt();}
         if let Some(panel)=&mut self.gradient.panel{panel.cancel_pattern_gesture();}
-        self.gradient.drag=None;self.gradient.overlay.clear();
+        self.gradient.drag=None;self.gradient.rail=None;self.gradient.overlay.clear();
         self.gradient.handles=None;self.gradient.adjustment=None;self.gradient.bypass=None;
     }
     pub fn gradient_touch(&mut self,p:Pointer,pos:Pos2)->bool{
@@ -194,8 +197,10 @@ impl Desk{
     }
     pub fn tick_gradient(&mut self){
         if self.gradient.creative.is_none()&&self.input.extra!=Some(270)&&!self.gradient.modal()&&!self.gradient.busy()&&!self.gradient.captured()
-            &&self.gradient.handles.is_none()&&self.gradient.adjustment.is_none()&&!self.gradient.overlay.hold{return;}
+            &&self.gradient.handles.is_none()&&self.gradient.adjustment.is_none()&&self.gradient.rail.is_none()&&!self.gradient.overlay.hold{return;}
+        let rail=self.shell.adjust.gradient_preview(self);
         let mut g=std::mem::take(&mut self.gradient);
+        g.rail_preview(self,rail);
         g.files.tick(self,&mut g.panel);
         if g.creative_tick(self){self.gradient=g;return;}
         if let Some(p)=&mut g.panel{

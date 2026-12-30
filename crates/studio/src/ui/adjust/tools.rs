@@ -1,7 +1,7 @@
 //! A pen rail, a number pad and a shortcut must address the same setting.
 //! Bind to the document and tool on press. Never redirect an old release to
 //! the next tool or to the ink brush that remains selected in the background.
-use super::{Desk, Param, Param::*, Tool};
+use super::{Desk, Param, Param::*, Tool, to_word};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Binding {
@@ -9,53 +9,74 @@ pub(super) struct Binding {
     pub(super) code: u16,
     project: u64,
     brush: Tool,
+    shape: bool,
+    pub(super) gradient_layer: Option<(u64, u64)>,
 }
 
 impl Binding {
     #[cfg(test)]
     pub(super) fn ordinary(kind: Param) -> Self {
-        Self { kind, code: 259, project: 0, brush: Tool::Brush }
+        Self { kind, code: 259, project: 0, brush: Tool::Brush, shape: false, gradient_layer: None }
     }
 
     pub(super) fn current(self, d: &Desk) -> bool {
         self.project == d.projects.current.key && self.code == d.tool_id() && self.brush == d.tool
+            && (self.code != 270 || self.gradient_layer == d.gradient_rail_target())
+            && (self.code != 288 || self.shape == d.paths.shape_parameters(self.code))
     }
 
-    fn custom(code: u16) -> bool {
-        Desk::retouch_tool(code) || matches!(code, 333 | 335 | 336)
+    fn custom(d: &Desk) -> bool {
+        let code = d.tool_id();
+        Desk::retouch_tool(code) || matches!(code, 269 | 270 | 333 | 335 | 336) || d.paths.shape_parameters(code)
     }
 
-    pub(super) fn special(self) -> bool { Self::custom(self.code) }
+    pub(super) fn special(self) -> bool {
+        Desk::retouch_tool(self.code) || matches!(self.code, 269 | 270 | 333 | 335 | 336) || self.shape
+    }
+
+    pub(super) fn quantize(self, value: f32) -> f32 {
+        let (min, max) = self.bounds();
+        let n = if self.shape && self.kind == Size { 10. } else { 1. };
+        ((value * n).round() / n).clamp(min, max)
+    }
 
     pub(super) fn for_desk(d: &Desk, kind: Param) -> Option<Self> {
         let code = d.tool_id();
+        let shape = d.paths.shape_parameters(code);
         let enabled = match code {
-            281 => kind == Power,
+            270 | 281 => kind == Power,
+            c if c == 269 || shape => matches!(kind, Size | Power),
             333 => kind == Size,
             335 | 336 => matches!(kind, Size | Power | Hardness),
             275 | 346 => matches!(kind, Size | Power | Flow | Hardness),
             c if Desk::retouch_tool(c) => matches!(kind, Size | Power | Hardness),
             _ => true,
         };
-        enabled.then_some(Self { kind, code, project: d.projects.current.key, brush: d.tool })
+        let gradient_layer = if code == 270 { d.gradient_rail_target() } else { None };
+        enabled.then_some(Self { kind, code, project: d.projects.current.key, brush: d.tool,
+                                 shape, gradient_layer })
     }
 
     pub(super) fn bounds(self) -> (f32, f32) {
         match self.kind {
+            Size if self.shape => (0.1, 2400.),
             Size => (1., 1200.),
             Flow if !self.special() => (0.1, 100.),
             Flow => (1., 100.),
-            Power if matches!(self.code, 275 | 279..=281 | 346) => (1., 100.),
+            Power if matches!(self.code, 275 | 279 | 280 | 346) => (1., 100.),
             _ => (0., 100.),
         }
     }
 
     pub(super) fn title(self, d: &Desk) -> &str {
         match self.code {
+            269 => "填充",
+            270 => "渐变",
             281 => "修补",
             333 => "快速选择",
             335 => "选择笔",
             336 => "擦除选区",
+            code if self.shape => d.paths.shape_rail_title(code),
             code => mousedraw_filters::retouch::Kind::command(code)
                 .map_or(d.catalogue.title[crate::desk::slot(d.tool)].as_str(), |kind| kind.label()),
         }
@@ -63,8 +84,13 @@ impl Binding {
 
     pub(super) fn label(self) -> &'static str {
         match self.kind {
+            Size if self.shape => "描边宽度",
+            Size if self.code == 269 => "补漏笔直径",
             Size => "笔尖大小",
+            Power if self.shape => "形状不透明度",
             Power => match self.code {
+                269 => "填充不透明度",
+                270 => "渐变不透明度",
                 276 => "涂抹强度",
                 277 | 278 => "曝光度",
                 279 | 280 => "修复不透明度",
@@ -81,17 +107,39 @@ impl Binding {
     pub(super) fn unit(self) -> &'static str { if self.kind == Size { "px" } else { "%" } }
 
     pub(super) fn ratio(self, value: f32, rail: bool) -> f32 {
+        // A percent track is always linear from zero. A nonzero minimum
+        // limits the endpoint without shifting the rest of the scale.
+        if self.kind != Size { return (value * 0.01).clamp(0., 1.); }
         let (a, b) = self.bounds();
         let u = ((value - a) / (b - a)).clamp(0., 1.);
-        if self.kind != Size { u } else if rail { u.powf(1. / 2.6) } else { u.cbrt() }
+        if rail { u.powf(1. / 2.6) } else { u.cbrt() }
     }
     pub(super) fn value(self, fraction: f32, rail: bool) -> f32 {
         let (a, b) = self.bounds();
         let v = fraction.clamp(0., 1.);
-        a + (b - a) * if self.kind != Size { v } else if rail { v.powf(2.6) } else { v * v * v }
+        if self.kind != Size { return (v * 100.).clamp(a, b); }
+        a + (b - a) * if rail { v.powf(2.6) } else { v * v * v }
     }
 
     pub(super) fn get(self, d: &Desk) -> f32 {
+        if let Some(drag) = d.shell.adjust.active
+            && drag.target.kind == self && let Some(value) = drag.preview
+        {
+            return value;
+        }
+        if self.shape {
+            return d.paths.shape_rail(self.kind == Size);
+        }
+        if self.code == 269 {
+            let options = &d.bucket.settings.options;
+            return if self.kind == Size { f32::from(options.diameter) }
+                   else { f32::from(options.opacity) * 100. / 65535. };
+        }
+        if self.code == 270 {
+            let alpha = if self.gradient_layer.is_some() { d.editor.doc().active_layer().opacity }
+                        else { d.gradient.settings.opacity };
+            return f32::from(alpha) * 100. / 65535.;
+        }
         if Desk::retouch_tool(self.code) {
             return d.retouch_value(self.code, self.kind);
         }
@@ -113,7 +161,15 @@ impl Binding {
         if self.special() {
             let (lo, hi) = self.bounds();
             let value = value.clamp(lo, hi);
-            if Desk::retouch_tool(self.code) {
+            if self.shape {
+                d.paths.set_shape_rail(self.kind == Size, value);
+            } else if self.code == 269 {
+                let options = &mut d.bucket.settings.options;
+                if self.kind == Size { options.diameter = value.round() as u16; }
+                else { options.opacity = to_word(value); }
+            } else if self.code == 270 {
+                d.set_gradient_rail(to_word(value), self.gradient_layer);
+            } else if Desk::retouch_tool(self.code) {
                 d.set_retouch_value(self.code, self.kind, value);
             } else {
                 d.selections.set_pen_value(self.kind, value);
@@ -137,7 +193,7 @@ impl Desk {
     /// A tool with no diameter (e.g. patch) still consumes the shortcut;
     /// otherwise a hidden ordinary brush could be modified.
     pub(crate) fn adjust_special_tip(&mut self, code: u16) -> bool {
-        if !Binding::custom(self.tool_id()) { return false; }
+        if !Binding::custom(self) { return false; }
         let kind = if code <= 307 { Size } else { Hardness };
         if let Some(binding) = Binding::for_desk(self, kind) {
             let v = binding.get(self);
@@ -154,7 +210,7 @@ impl Desk {
     }
 
     pub(crate) fn adjust_special_wheel(&mut self, delta: f32) -> bool {
-        if !Binding::custom(self.tool_id()) { return false; }
+        if !Binding::custom(self) { return false; }
         if let Some(binding) = Binding::for_desk(self, Size) {
             let value = binding.get(self) * (delta * 0.004).exp();
             binding.set(self, value);
@@ -163,7 +219,7 @@ impl Desk {
     }
 
     pub(crate) fn adjust_special_amount(&mut self, amount: u8, shift: bool) -> bool {
-        if !Binding::custom(self.tool_id()) { return false; }
+        if !Binding::custom(self) { return false; }
         let kind = if shift && matches!(self.tool_id(), 275 | 346) { Flow } else { Power };
         if let Some(binding) = Binding::for_desk(self, kind) {
             binding.set(self, f32::from(amount));

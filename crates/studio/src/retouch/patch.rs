@@ -134,6 +134,9 @@ impl Patch{
         let destination=s.motion()||self.destination&&s!=Style::Pattern;
         let mut options=d.retouch.healing.settings;
         options.opacity=(self.opacity.unwrap_or(100.)*655.35).round()as u16;
+        // A move can repair the source at full strength before blending
+        // the destination. A transparent placement must do neither.
+        if options.opacity==0{self.clear_image();return Ok(())}
         options.texture_only=self.transparent&&s==Style::Normal;
         options.output=Output::Current;
         options.map=p.mapping(destination);

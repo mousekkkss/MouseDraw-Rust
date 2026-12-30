@@ -39,6 +39,9 @@ struct Drag {
     travel: f32,
     horizontal: Option<bool>,
     fine: bool,
+    // Keep a tool adjustment provisional until release. Some setters
+    // enable an outline or edit a live layer in a single undo step.
+    preview: Option<f32>,
 }
 impl Drag {
     fn update(&mut self, pt: Pos2, shift: bool) -> Option<f32> {
@@ -48,7 +51,7 @@ impl Drag {
             self.value = t
                 .kind
                 .value((r.bottom() - 13. - pt.y) / (r.height() - 26.).max(1.), true);
-            return Some(self.value.round());
+            return Some(t.kind.quantize(self.value));
         }
         let delta = pt - self.at;
         if self.horizontal.is_none() {
@@ -92,6 +95,12 @@ pub(crate) struct Adjust {
     fresh: bool,
 }
 impl Adjust {
+    pub(crate) fn gradient_preview(&self, desk: &Desk) -> Option<u16> {
+        let drag = self.active?;
+        let binding = drag.target.kind;
+        if binding.gradient_layer.is_none() || !binding.current(desk) { return None; }
+        Some(to_word(drag.preview?))
+    }
     #[cfg(test)]
     pub fn size_center(&self) -> Option<Pos2> {
         self.hits[0].map(|t| t.area.center())
@@ -119,7 +128,7 @@ impl Desk {
         let Some(d) = self.shell.adjust.active.take() else {
             return false;
         };
-        d.target.kind.set(self, d.origin);
+        if !d.target.kind.special() { d.target.kind.set(self, d.origin); }
         self.context.request_repaint();
         true
     }
@@ -176,6 +185,7 @@ impl Desk {
                 travel: 0.,
                 horizontal: None,
                 fine: false,
+                preview: None,
             });
             self.input.hover = None;
             self.raw.events.push(egui::Event::PointerGone);
@@ -200,8 +210,16 @@ impl Desk {
         self.timing.control();
         let kind = drag.target.kind;
         if let Some(v) = drag.update(pt, self.raw.modifiers.shift) {
-            kind.set(self, v);
+            if kind.special() && p.phase != Phase::Up {
+                drag.preview = Some(v);
+            } else {
+                kind.set(self, v);
+            }
         } else if p.phase == Phase::Up {
+            if kind.gradient_layer.is_some() {
+                self.shell.adjust.number = Some(decimal(kind.get(self)));
+                self.shell.adjust.fresh = true;
+            }
             self.shell.adjust.edit = Some(kind);
         }
         self.shell.adjust.active = (p.phase != Phase::Up).then_some(drag);
@@ -504,6 +522,8 @@ impl Desk {
                         }
                         if !back {
                             self.shell.adjust.number = Some(text);
+                        } else if kind.gradient_layer.is_some() {
+                            done = true;
                         }
                     } else {
                         for k in [Size, Power, Flow, Smooth] {
@@ -567,6 +587,10 @@ fn decimal(n: f32) -> String {
         .to_string()
 }
 
+fn to_word(percent: f32) -> u16 {
+    (f64::from(percent.clamp(0., 100.)) * 65535. / 100.).round() as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,6 +623,7 @@ mod tests {
             travel: 0.,
             horizontal: None,
             fine: false,
+            preview: None,
         };
         assert_eq!(d.update(pos2(5., 4.), false), None);
         assert_eq!(d.update(pos2(0., -270.), false), Some(100.));

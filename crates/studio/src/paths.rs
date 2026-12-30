@@ -83,6 +83,23 @@ pub struct Paths{
     rendering:overlay::Cache,
 }
 impl Paths{
+    pub(crate) fn shape_parameters(&self, code:u16)->bool{
+        shape_kind(code).is_some() || code==288 && self.prefs.pen_shape
+    }
+    pub(crate) fn shape_rail(&self, size:bool)->f32{
+        if size{self.prefs.width as f32}else{(100.*self.prefs.opacity)as f32}
+    }
+    pub(crate) fn set_shape_rail(&mut self, size:bool, value:f32){
+        if size{
+            self.prefs.width=(f64::from(value)*10.).round().clamp(1.,24000.)/10.;
+            self.prefs.stroke=true;
+        }else{
+            self.prefs.opacity=(f64::from(value)/100.).clamp(0.,1.);
+        }
+    }
+    pub(crate) fn shape_rail_title(&self, code:u16)->&'static str{
+        SHAPES.iter().find(|v|v.0==code).map_or("钢笔形状",|v|v.1)
+    }
     pub fn editing(&self)->bool{self.drag.is_some()||self.draft.is_some()}
     pub fn modal(&self)->bool{self.dialog.is_some()}
     pub fn busy(&self)->bool{self.job.is_some()}

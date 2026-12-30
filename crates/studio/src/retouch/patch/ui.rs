@@ -29,7 +29,7 @@ impl Desk{
             }
             settings(ui,h,p.style!=Style::Content,p.style==Style::Pattern);
             range(ui,&mut h.settings.range);
-            number(ui,"不透明度",p.opacity.get_or_insert(100.),1.,100.,"%");
+            number(ui,"不透明度",p.opacity.get_or_insert(100.),0.,100.,"%");
             if ui.button("内容识别填充").clicked(){next=Some(44);}
         });
         if open{self.pick_pattern();}
