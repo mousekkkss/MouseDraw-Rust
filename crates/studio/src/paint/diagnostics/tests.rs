@@ -5,6 +5,7 @@ use crate::timing::Timing;
 use mousedraw_canvas::{Document,Editor,Depth,StrokeSpec,Tool,InkPoint};
 use std::path::PathBuf;
 mod point_progress;
+mod dispatch;
 
 fn event(phase:Phase,n:u64)->Pointer{
     Pointer{phase,source:Source::Pen,id:182,time_us:7_000+n*1000,x:432.+n as f32*18.,y:322.,

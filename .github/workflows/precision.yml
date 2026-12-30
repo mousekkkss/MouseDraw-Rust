@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image]
+        options: [image, lanes, dispatch]
         default: image
 permissions:
   contents: read
@@ -38,10 +38,13 @@ jobs:
       - name: Compare identical synthetic inputs in one process
         run: |
           set -euo pipefail
+          features=()
           case "$CASE" in
             image) package=ink; test=paired_layered_image_spans ;;
+            lanes) package=studio; test=paired_material_worker_delivery ;;
+            dispatch) package=studio; test=real_worker_slow_16bit_dispatch_ab; features=(--features diagnostics) ;;
             *) exit 1 ;;
           esac
-          cargo test --locked --release --lib -p "mousedraw-$package" --no-run
-          /usr/bin/time -v cargo test --locked --release --lib -p "mousedraw-$package" "$test" -- --ignored --nocapture --test-threads=1 2>&1 | tee paired.log
+          cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" --no-run
+          /usr/bin/time -v cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" "$test" -- --ignored --nocapture --test-threads=1 2>&1 | tee paired.log
           grep -q 'test result: ok. 1 passed' paired.log
