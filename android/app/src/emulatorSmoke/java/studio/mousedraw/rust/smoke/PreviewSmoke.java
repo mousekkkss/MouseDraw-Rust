@@ -157,7 +157,7 @@ public final class PreviewSmoke extends Instrumentation {
                 stage = "allfour";
                 check(loaded.fourStrokes());
                 progress(stage, loaded.added);
-                verifyFullscreen(loaded);
+                verifySwatch(verifyFullscreen(loaded));
                 ensureSettled();
             }
             return;
@@ -295,7 +295,7 @@ public final class PreviewSmoke extends Instrumentation {
         return loaded;
     }
 
-    private void verifyFullscreen(Frame original) throws Exception {
+    private Frame verifyFullscreen(Frame original) throws Exception {
         // The AVD starts with visible bars. Hiding just the app's toolbar
         // does not change SurfaceView bounds and must fail this check.
         stage = "fullscreen";
@@ -308,6 +308,52 @@ public final class PreviewSmoke extends Instrumentation {
         Frame back = await(true, f -> f.width == original.width && f.height == original.height
                 && f.fourStrokes());
         progress(stage, back.height);
+        return back;
+    }
+
+    private void verifySwatch(Frame restored) throws Exception {
+        stage = "pick_preview";
+        // The clean, density-pinned AVD has the tablet colour disc in the
+        // rightmost toolbar cell. Verify the actual surface before pressing.
+        check(restored.discRed >= 110 && restored.probePaper >= 100 && restored.ringRed < 10);
+        int sx = restored.left + restored.discX();
+        int sy = restored.top + restored.discY();
+        int px = restored.left + restored.width / 2;
+        int py = restored.top + restored.probeY();
+        long start = SystemClock.uptimeMillis();
+        point(start, MotionEvent.ACTION_DOWN, false, sx, sy, 1);
+        try {
+            SystemClock.sleep(16);
+            point(start, MotionEvent.ACTION_MOVE, false, px, py, 1);
+            // A changed toolbar alone could mean the wrong control moved.
+            // The previous ink also has to appear in the lower half-ring.
+            Frame preview = await(true, f -> f.discPaper >= 110 && f.ringRed >= 40);
+            progress(stage, preview.ringRed);
+        } finally {
+            point(start, MotionEvent.ACTION_UP, false, sx, sy, 0);
+        }
+        stage = "pick_return";
+        Frame returned = await(true, f -> f.discRed >= 110 && f.ringRed < 10 && f.fourStrokes());
+        progress(stage, returned.discRed);
+
+        // No intervening MOVE. The last actual stylus position must supply
+        // the colour, independently of the preview frame and pointer kind.
+        stage = "pick_paper";
+        penPick(sx, sy, px, py);
+        Frame blank = await(true, f -> f.discPaper >= 110 && f.ringRed < 10 && f.fourStrokes());
+        progress(stage, blank.discPaper);
+        stage = "pick_ink";
+        check(blank.inkContrast >= 65);
+        penPick(sx, sy, blank.left + blank.inkX, blank.top + blank.inkY);
+        Frame painted = await(true, f -> f.discRed >= 110 && f.fourStrokes());
+        progress(stage, painted.discRed);
+    }
+
+    private void penPick(int sx, int sy, int x, int y) {
+        long start = SystemClock.uptimeMillis();
+        point(start, MotionEvent.ACTION_DOWN, true, sx, sy, .55f);
+        SystemClock.sleep(28);
+        point(start, MotionEvent.ACTION_UP, true, x, y, 0);
     }
 
     private void continueDrawing(Frame loaded) throws Exception {
@@ -465,6 +511,10 @@ public final class PreviewSmoke extends Instrumentation {
             progress("last_lower", last.lower);
             progress("last_added", last.added);
             progress("last_lines", last.lines);
+            progress("last_disc_red", last.discRed);
+            progress("last_disc_paper", last.discPaper);
+            progress("last_ring_red", last.ringRed);
+            progress("last_probe_paper", last.probePaper);
         }
         throw new AssertionError();
     }
@@ -528,6 +578,12 @@ public final class PreviewSmoke extends Instrumentation {
         int levels, paper, red, lower, middle, upper, bands, upperBands;
         int openX, openY;
         int added, addedBands, lines;
+        int discRed, discPaper, probePaper, ringRed;
+        int inkX, inkY, inkContrast;
+
+        int discX() { return width - 35; }
+        int discY() { return height <= 680 ? 24 : 28; }
+        int probeY() { return Math.round(height * .27f); }
 
         boolean fourStrokes() {
             return paper > 75 && upper >= 150 && middle - added >= 150 && lower >= 150
@@ -569,6 +625,23 @@ public final class PreviewSmoke extends Instrumentation {
             int extra = 0, previousInk = -100;
             for (int y = 0; y < height; y++) {
                 bitmap.getPixels(row, 0, width, 0, y, width, 1);
+                if (width >= 1000 && height >= 500) {
+                    if (Math.abs(y - discY()) <= 7) {
+                        for (int x = discX() - 7; x <= discX() + 7; x++) {
+                            int r = Color.red(row[x]), g = Color.green(row[x]), b = Color.blue(row[x]);
+                            if (r > g + 32 && r > b + 25) discRed++;
+                            if (Math.min(r, Math.min(g, b)) > 215) discPaper++;
+                        }
+                    }
+                    int delta = y - probeY();
+                    if (Math.abs(delta) <= 6 || Math.abs(delta - 32) <= 4) {
+                        for (int x = width / 2 - 6; x <= width / 2 + 6; x++) {
+                            int r = Color.red(row[x]), g = Color.green(row[x]), b = Color.blue(row[x]);
+                            if (delta < 10 && Math.min(r, Math.min(g, b)) > 215) probePaper++;
+                            if (delta > 10 && r > g + 32 && r > b + 25) ringRed++;
+                        }
+                    }
+                }
                 // Only the lower center, where the gallery puts Open below
                 // the title and project metadata. Exclude the footer.
                 boolean seekButton = y > height * .82f && y < height * .93f;
@@ -587,6 +660,12 @@ public final class PreviewSmoke extends Instrumentation {
                     total++;
                     if (Math.min(Math.min(r, b), g) > 175) paper++;
                     if (r > g + 32 && r > b + 25) {
+                        int contrast = r - Math.max(g, b);
+                        if (contrast > inkContrast && Math.abs(x - width / 2) < width / 20) {
+                            inkX = x;
+                            inkY = y;
+                            inkContrast = contrast;
+                        }
                         red++;
                         line++;
                         int stripe = 1 << (x * 25 / width);

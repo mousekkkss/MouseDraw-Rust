@@ -30,13 +30,17 @@ SAVE_CHECKS = (
 )
 READ_CHECKS = ("started", "gallery", "reopen", "latest", "alive")
 CONTINUE_CHECKS = (*READ_CHECKS[:-1], "fourth", "library", "settled", "alive")
-VERIFY_CHECKS = (*READ_CHECKS[:-1], "allfour", "fullscreen", "windowed", "settled", "alive")
+VERIFY_CHECKS = (
+    *READ_CHECKS[:-1], "allfour", "fullscreen", "windowed",
+    "pick_preview", "pick_return", "pick_paper", "pick_ink", "settled", "alive",
+)
 OUT = Path("out/emulator-smoke")
 SUMMARY: list[str] = []
 METRICS = {
     "last_levels", "last_paper", "last_red", "last_bands", "last_width", "last_height",
     "last_pauses", "last_resumes", "last_instances", "last_surface", "last_capture",
     "last_upper", "last_middle", "last_lower", "last_added", "last_lines",
+    "last_disc_red", "last_disc_paper", "last_ring_red", "last_probe_paper",
 }
 SURFACES = {
     "0": "no callback", "1": "no view", "2": "focus elsewhere", "3": "hidden",
