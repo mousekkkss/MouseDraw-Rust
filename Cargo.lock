@@ -2180,6 +2180,7 @@ dependencies = [
  "image",
  "mousedraw-canvas",
  "mousedraw-fill",
+ "mousedraw-filters",
  "mousedraw-legacy",
  "mousedraw-mds",
  "mousedraw-paths",

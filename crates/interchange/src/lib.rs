@@ -2,6 +2,7 @@
 //! Call on a bounded workset job. No path embedded in a file is ever followed.
 #![forbid(unsafe_code)]
 mod bitmap;
+mod container;
 mod ora;
 mod svg;
 #[cfg(test)]
@@ -101,28 +102,7 @@ fn decode<R:Read+Seek>(input:&mut R,tag:[u8;8],mode:Mode,budget:usize,ctx:&Conte
         if size>max as u64{return Err(LIMIT.into());}
         return svg::open(read_all(input,max,ctx)?,budget,ctx);
     }
-    let mut doc=Document::new(1,1,Depth::Eight)?;
-    doc.paper=None;
-    doc.dpi=72.;
-    let mut layer=Layer::empty(1,"原图");
-    let mut warnings=vec![];
-    let mut free=budget;
-    let stats=bitmap::decode(BufReader::new(&mut *input),&mut layer,[0,0],None,&mut free,ctx)?;
-    doc.width=stats.size[0];doc.height=stats.size[1];
-    doc.depth=stats.depth;
-    if let Some(dpi)=stats.dpi{doc.dpi=dpi;}
-    if let Some(icc)=stats.icc{doc.assets.insert(ICC_KEY.into(),icc.into());}
-    if stats.animated{warnings.push("已取静态画面，未导入动画时间轴".into());}
-    if stats.native&&size<=128<<20&&size*2<free as u64{
-        input.rewind().map_err(err)?;
-        let data=read_all(input,size as usize,ctx)?;
-        doc.assets.insert(ORIGINAL_KEY.into(),data.into());
-        layer.metadata.insert("interchange.source".into(),serde_json::json!(ORIGINAL_KEY).to_string().into());
-    }else if stats.native{warnings.push("大图原件未内嵌，请保留源文件".into());}
-    doc.layers=vec![layer,Layer::empty(2,"图层 1")];
-    doc.active=2;
-    doc.validate()?;
-    Ok(Imported{doc,warnings})
+    container::open(input,tag,size,mode,budget,ctx)
 }
 
 /// A direct read preserves RGB at A=0. Never bypass an ancestor, either

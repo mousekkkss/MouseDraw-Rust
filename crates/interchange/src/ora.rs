@@ -62,12 +62,20 @@ impl<R:Read+Seek> Reader<'_,R>{
         if mask&&[w,h]!=self.doc.dimensions(){return Err(BAD_EXT.into());}
         self.total=self.total.checked_sub(u64::from(w)*u64::from(h)*4).ok_or(LIMIT)?;
         self.free-=data.len();
-        let stats=bitmap::decode(Cursor::new(&data),l,at,Some(self.doc.dimensions()),&mut self.free,self.ctx)?;
+        let stats=bitmap::decode(Cursor::new(&data),l,at,Some(self.doc.dimensions()),&mut self.free,self.ctx,false)?;
         self.free+=data.len();
+        if stats.animated{note(&mut self.warnings,"OpenRaster 中含动画 PNG，仅导入静态画面，请保留原件。");}
+        if let Some(message)=stats.profile_note{note(&mut self.warnings,message);}
         if !mask&&stats.depth==Depth::Sixteen{self.doc.depth=Depth::Sixteen;}
         if let Some(profile)=stats.icc{
-            if !mask&&!self.doc.assets.contains_key(ICC_KEY){
-                self.doc.assets.insert(ICC_KEY.into(),profile.into());
+            if !mask&&stats.profile_note.is_none()&&!self.doc.assets.contains_key(ICC_KEY)
+                &&!self.doc.assets.contains_key("interchange.profile.ora"){
+                self.doc.assets.insert(ICC_KEY.into(),profile);
+            }else{
+                if !mask&&self.doc.assets.get(ICC_KEY).is_some_and(|v|v.as_ref()!=profile.as_ref()){
+                    note(&mut self.warnings,"OpenRaster 中的图层颜色配置不同，已保留原通道值，请核对颜色。");
+                }
+                self.free+=profile.len();
             }
         }
         if (at[0]<0||at[1]<0||i64::from(at[0])+i64::from(w)>i64::from(self.doc.width)
@@ -257,8 +265,12 @@ pub(super) fn open<R:Read+Seek>(input:R,budget:usize,mode:Mode,ctx:&Context)->Re
     if let Some(key)=root.attribute((NS,"profile")){
         match bytes(&mut reader.zip,key,(reader.free/4).min(8<<20),ctx){
             Ok(data) if !data.is_empty()&&confirm(&data,root.attribute((NS,"profile-hash"))).is_ok()=>{
-                reader.free-=data.len();
-                reader.doc.assets.insert(ICC_KEY.into(),data.into());
+                let (profile,message)=bitmap::profile(Some(&data),&mut reader.free,false);
+                if let Some(w)=message{note(&mut reader.warnings,w);}
+                if let Some(profile)=profile{
+                    let target=if message.is_none(){ICC_KEY}else{"interchange.profile.ora"};
+                    reader.doc.assets.insert(target.into(),profile);
+                }
             }
             _=>{ctx.checkpoint()?;note(&mut reader.warnings,"无法校验 OpenRaster 颜色配置，已保留通道原值");}
         }

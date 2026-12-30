@@ -1,14 +1,37 @@
 use super::*;
 use image::{DynamicImage,ImageDecoder,ImageFormat,ImageReader,metadata::Orientation};
 use std::io::BufRead;
+use std::sync::Arc;
 
 pub(super) struct Stats{
     pub size:[u32;2],
     pub depth:Depth,
     pub dpi:Option<f32>,
-    pub icc:Option<Vec<u8>>,
+    pub icc:Option<Arc<[u8]>>,
+    pub profile_note:Option<&'static str>,
     pub native:bool,
     pub animated:bool,
+}
+const LARGE:&str="ICC 超过 8 MiB 或标签类型异常，未设为工作空间。请保留原件。";
+const NO_ROOM:&str="本次内存额度不足以安全载入 ICC，未设为工作空间。请保留原件。";
+const OTHER:&str="源 ICC 不是可用的 RGB 工作空间。已保留解码后的通道值，请核对颜色并保留原件。";
+type ProfileData=(Option<Arc<[u8]>>,Option<&'static str>);
+
+pub(super) fn profile(raw:Option<&[u8]>,free:&mut usize,skip:bool)->ProfileData{
+    use mousedraw_filters::icc::{MAX_BYTES,Profile};
+    // Inspect the borrowed length and colour model before cloning or
+    // parsing. A decoder may already have converted CMYK/gray samples to RGB.
+    if skip{return (None,Some(LARGE));}
+    let Some(bytes)=raw else{return (None,None);};
+    if bytes.len()>MAX_BYTES{return (None,Some(LARGE));}
+    if bytes.len()*2>*free{return (None,Some(NO_ROOM));}
+    let data:Arc<[u8]>=Arc::from(bytes);
+    *free-=data.len();
+    let notice=if bytes.get(16..20)!=Some(b"RGB "){Some(OTHER)}
+        else if bytes.len()*12+(512<<10)>*free{Some(NO_ROOM)}
+        else if Profile::import(data.clone(),"").is_err(){Some(OTHER)}
+        else{None};
+    (Some(data),notice)
 }
 fn claim(free:&mut usize,bytes:usize)->Result<()>{
     *free=free.checked_sub(bytes).ok_or(LIMIT)?;
@@ -38,7 +61,7 @@ pub(super) fn row(
     Ok(())
 }
 fn png_rows<R:BufRead+Seek>(
-    source:&mut R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context
+    source:&mut R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context,animated:&mut bool
 )->Result<Option<Stats>>{
     let reserve=(*free/3).min(12<<20);
     let mut limits=png::Limits::default();
@@ -49,17 +72,16 @@ fn png_rows<R:BufRead+Seek>(
     let info=d.read_header_info().map_err(err)?;
     let size=[info.width,info.height];
     safe_size(size)?;
-    if info.interlaced{return Ok(None);}
     let mut reader=d.read_info().map_err(err)?;
     let info=reader.info();
     let orientation=info.exif_metadata.as_deref().and_then(Orientation::from_exif_chunk);
-    if info.animation_control.is_some()||!matches!(orientation,None|Some(Orientation::NoTransforms)){
+    *animated=info.animation_control.is_some();
+    if info.interlaced||*animated||!matches!(orientation,None|Some(Orientation::NoTransforms)){
         return Ok(None);
     }
     claim(free,reserve)?;
     let dpi=info.pixel_dims.filter(|p|p.unit==png::Unit::Meter&&p.xppu>0).map(|p|p.xppu as f32*0.0254);
-    let icc=info.icc_profile.as_deref().filter(|v|v.len()<=8<<20).map(Vec::from);
-    if let Some(bytes)=&icc{claim(free,2*bytes.len())?;}
+    let (icc,profile_note)=profile(info.icc_profile.as_deref(),free,false);
     let (format,depth)=reader.output_color_type();
     let components:usize=match format{
         png::ColorType::Grayscale=>1,png::ColorType::GrayscaleAlpha=>2,
@@ -85,7 +107,7 @@ fn png_rows<R:BufRead+Seek>(
     }
     reader.finish().map_err(err)?;
     *free+=reserve;
-    Ok(Some(Stats{size,depth:if wide{Depth::Sixteen}else{Depth::Eight},dpi,icc,native:wide,animated:false}))
+    Ok(Some(Stats{size,depth:if wide{Depth::Sixteen}else{Depth::Eight},dpi,icc,profile_note,native:wide,animated:false}))
 }
 fn density<R:BufRead+Seek>(src:&mut R,tag:[u8;8])->Option<f32>{
     let ppm=if tag.starts_with(&[255,216,255,224]){
@@ -118,12 +140,13 @@ fn density<R:BufRead+Seek>(src:&mut R,tag:[u8;8])->Option<f32>{
     (ppm.is_finite()&&ppm>0.).then_some(ppm)
 }
 pub(super) fn decode<R:BufRead+Seek>(
-    mut input:R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context
+    mut input:R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context,skip_icc:bool
 )->Result<Stats>{
     ctx.checkpoint()?;
+    let mut animated=false;
     let tag=signature(&mut input)?;
     if tag==*b"\x89PNG\r\n\x1a\n"{
-        if let Some(stats)=png_rows(&mut input,l,at,canvas,free,ctx)?{return Ok(stats);}
+        if let Some(stats)=png_rows(&mut input,l,at,canvas,free,ctx,&mut animated)?{return Ok(stats);}
     }
     let dpi=density(&mut input,tag);
     input.rewind().map_err(err)?;
@@ -145,8 +168,10 @@ pub(super) fn decode<R:BufRead+Seek>(
     let body=(u64::from(w)*u64::from(h)*if wide{8}else{4}).try_into().map_err(|_|LIMIT)?;
     if d.total_bytes().saturating_add(body as u64)>*free as u64{return Err(LIMIT.into());}
     claim(free,body)?;
-    let icc=d.icc_profile().map_err(err)?.filter(|p|p.len()<=8<<20);
-    if let Some(bytes)=&icc{claim(free,2*bytes.len())?;}
+    let raw=if skip_icc{None}else{d.icc_profile().map_err(err)?};
+    let (icc,profile_note)=profile(raw.as_deref(),free,skip_icc);
+    drop(raw);
+    if d.total_bytes()>*free as u64{return Err(LIMIT.into());}
     let orientation=d.orientation().unwrap_or(Orientation::NoTransforms);
     let mut img=DynamicImage::from_decoder(d).map_err(err)?;
     ctx.checkpoint()?;
@@ -162,6 +187,6 @@ pub(super) fn decode<R:BufRead+Seek>(
             |x|std::array::from_fn(|k|sample((i+x)*4+k)))?;
     }
     *free+=body;
-    Ok(Stats{size,dpi,icc,depth:if wide{Depth::Sixteen}else{Depth::Eight},
-        native:wide||format==ImageFormat::Tiff,animated:format==ImageFormat::Gif})
+    Ok(Stats{size,dpi,icc,profile_note,depth:if wide{Depth::Sixteen}else{Depth::Eight},
+        native:wide||format==ImageFormat::Tiff,animated})
 }
