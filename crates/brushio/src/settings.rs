@@ -109,7 +109,9 @@ pub(crate) fn profile(nodes: &Value) -> Option<Curve> {
     let mut last = -1.0;
     for pair in nodes.chunks_exact(2) {
         let x = pair[0].as_f64()?.clamp(0.0, 1.0) as f32;
-        let y = 1.0 - pair[1].as_f64()?.clamp(0.0, 1.0) as f32;
+        // Subtract in source precision. Rounding the screen coordinate
+        // first can put a faint pressure response below half an A16 unit.
+        let y = (1.0 - pair[1].as_f64()?.clamp(0.0, 1.0)) as f32;
         if x < last {
             return None;
         }

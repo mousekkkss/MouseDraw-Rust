@@ -15,6 +15,36 @@ fn open(raw: &serde_json::Value) -> Preset {
 }
 
 #[test]
+fn imported_screen_curves_retain_the_first_word_of_pressure_ink() {
+    // Both values collapse to the same f32 in screen coordinates. Their
+    // responses straddle the 0.5 / 65535 contact threshold.
+    assert_eq!(0.999_992_371_f32, 0.999_992_370_f32);
+    for (screen, alpha) in [(0.999_992_371_f64, 0_u16), (0.999_992_370, 1)] {
+        let profile = json!([0, screen, 1, screen]);
+        let mut raw = simple();
+        raw["head-properties"]["flow"] = json!(1.);
+        raw["dynamics-properties"] = json!({
+            "pressure - effects flow":true, "pressure profile - flow":profile
+        });
+        let desktop = json!({
+            "tip":"round", "size":12, "hardness":0.8, "opacity":1., "flow":1.,
+            "pressureSize":false, "pressureOpacity":true, "dynamics":{"flow":profile}
+        });
+        for brush in [open(&raw).for_tool(Tool::Brush), legacy_parameters(&desktop).unwrap()] {
+            let expected = (1. - screen) as f32;
+            assert_eq!(brush.dynamics.flow.sample(0.5), expected);
+            let saved: Brush = serde_json::from_slice(&serde_json::to_vec(&brush).unwrap()).unwrap();
+            assert_eq!(saved, brush);
+            let mut field = Field([[[0;4];48];9]);
+            let mut stroke = Stroke::new(saved.for_precision(true), Tool::Brush, [65535;4], 19);
+            let marks = stroke.push(InkPoint::new(20.5,4.5,0.5,100), &mut field);
+            assert_eq!(marks[0].flow, expected);
+            assert_eq!(field.0[4][20][3], alpha);
+        }
+    }
+}
+
+#[test]
 fn random_import_follows_the_actual_sampler_including_tool_overrides() {
     use mousedraw_ink::Sampling;
     let mut raw = simple();
