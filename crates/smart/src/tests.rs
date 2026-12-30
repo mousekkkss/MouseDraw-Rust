@@ -212,6 +212,40 @@ fn old_pair()->Document{
 }
 
 #[test]
+fn placing_a_shared_source_preserves_hidden_colour_and_charges_its_selection(){
+    let temp=tempfile::tempdir().unwrap();
+    let file=temp.path().join("tiles.mds");
+    let ctx=Context::standalone();
+    let mut d=Document::new(16_384,512,Depth::Sixteen).unwrap();
+    d.paper=None;
+    let rgb=[55_003,701,3,0];
+    let tiles=&mut d.active_mut().pixels;
+    tiles.row_mut(0,0,16_384)[0]=rgb;
+    let page=tiles.tile([0,0]).unwrap().clone();
+    for i in 1..256{tiles.set([i%128,i/128],Some(page.clone()));}
+    let cap=24*MIB;
+    assert!(d.stored_tiles()*PAGE>cap);
+    let base=memory(&d,cap,&ctx).unwrap();
+    assert!(base<MIB);
+    d.metadata.insert("retain".into(),format!("\"{}\"","s".repeat(65_536)).into());
+    let mut selection=canvas::Selection::new(d.dimensions(),421);
+    selection.row_mut(0,0)[0]=1227;
+    d.selection=Some(selection);
+    assert!(memory(&d,cap,&ctx).unwrap()>=base+65_536+canvas::PIXELS*2);
+    mds::checkpoint(&file,&d,None,1,&ctx).unwrap();
+    let source=Source::open(&file,cap,&ctx).unwrap();
+    assert!(source.resident(cap,&ctx).unwrap()<MIB);
+    let mut target=Document::new(d.width,d.height,d.depth).unwrap();
+    let id=place(&mut target,source,Fit::Actual,false,cap,&ctx).unwrap();
+    assert_eq!(target.layer(id).unwrap().pixels.pixel(127*128,128),rgb);
+    let copy=extract_content(&target,id,cap,&ctx).unwrap();
+    let again=mds::decode_with_limit(&copy.data,cap,&ctx).unwrap();
+    assert_eq!(again.metadata,d.metadata);
+    assert_eq!(again.selection.as_ref().unwrap().row(0,0)[0],1227);
+    assert_eq!(again.active_layer().pixels.pixel(0,0),rgb);
+}
+
+#[test]
 fn colliding_old_object_ids_refuse_group_replacement_but_allow_individual_extraction(){
     let ctx=Context::standalone();
     let mut d=old_pair();

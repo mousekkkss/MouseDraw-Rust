@@ -20,7 +20,7 @@ pub fn variants(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<(Option<i3
 pub(super) fn image(s:&Source,variant:Option<i32>,budget:usize,depth:u8,ctx:&Context)->Result<(Tiles,usize)>{
     let Some(variant)=variant else{return s.composite(budget,ctx);};
     if depth>MAX_DEPTH{return Err(LEVEL.into());}
-    let free=budget.checked_sub(s.resident()).ok_or(OVER)?;
+    let free=budget.checked_sub(s.resident(budget,ctx)?).ok_or(OVER)?;
     let book=Book::load(&s.doc)?;
     let state=book.find(variant).map_err(|_|NOT_FOUND)?;
     let mut child=s.doc.clone();

@@ -38,10 +38,21 @@ const LOCK:&str="请先解锁智能对象并结束原图编辑";
 const LEVEL:&str="智能对象最多嵌套六层，请先整理内部原稿";
 const MIB:usize=1<<20;
 const PAGE:usize=tiles::BYTES+512;
-fn memory(d:&Document)->usize{
-    d.stored_tiles().saturating_mul(PAGE)
-        .saturating_add(d.assets.values().map(|v|v.len()).sum::<usize>())
-        .saturating_add(d.layers.iter().flat_map(|l|l.metadata.values()).map(|s|s.len()).sum::<usize>())
+fn memory(d:&Document,budget:usize,ctx:&Context)->Result<usize>{
+    ctx.checkpoint()?;
+    let mut fixed=std::mem::size_of::<Document>();
+    for (name,asset) in &d.assets{
+        fixed=fixed.saturating_add(name.len()+256).saturating_add(asset.len());
+    }
+    for name in d.planes.keys(){fixed=fixed.saturating_add(name.len()+192);}
+    for layer in &d.layers{fixed=fixed.saturating_add(layer.name.len()+std::mem::size_of::<Layer>());}
+    for fields in std::iter::once(&d.metadata).chain(d.layers.iter().map(|l|&l.metadata)){
+        for (key,value) in fields{
+            fixed=fixed.saturating_add(key.len()+192).saturating_add(value.len());
+        }
+    }
+    let pages=mds::tile_charge(d,budget.saturating_sub(fixed),ctx)?;
+    Ok(fixed.saturating_add(pages))
 }
 fn title(name:&str)->String{
     let value=name.rsplit(['\\','/',':']).next().unwrap_or("").chars()

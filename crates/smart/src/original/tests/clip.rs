@@ -137,8 +137,8 @@ fn selecting_an_embedded_comp_counts_the_same_large_source_only_once(){
     let mut book=Book::default();
     let version=book.add(&mut s.doc,"检查共享数据","",Flags::ALL).unwrap();
     book.save(&mut s.doc).unwrap();
-    let cost=memory(&s.doc);
-    assert_eq!(s.resident(),cost);
+    let cost=memory(&s.doc,CAP,&ctx).unwrap();
+    assert_eq!(s.resident(CAP,&ctx).unwrap(),cost);
     let (plain,_)=s.composite(cost+MIB,&ctx).unwrap();
     let (variant,_)=comps::image(&s,Some(version),cost+MIB,1,&ctx).unwrap();
     assert_eq!(plain.pixel(1,2),variant.pixel(1,2));

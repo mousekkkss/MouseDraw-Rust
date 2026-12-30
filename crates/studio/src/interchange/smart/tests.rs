@@ -203,6 +203,41 @@ fn embedded_content_picker_rejects_suffix_changes_and_stale_documents(){
 }
 
 #[test]
+fn command_142_still_recovers_each_old_original_after_a_group_id_collision(){
+    let dir=tempfile::tempdir().unwrap();
+    let (mut d,_)=desk(PathBuf::new());
+    let ctx=Work::standalone();
+    let mut old=scene(1);
+    old.layers.push(Layer::empty(2,"Second"));
+    for (slot,l) in old.layers.iter_mut().enumerate(){
+        l.metadata.insert(mousedraw_canvas::effect::OLD_ROW.into(),serde_json::json!({
+            "smart":{"id":"collision","name":"copy.mds","format":"mds","source":slot+3,
+                "attachment":slot,"matrix":[1,0,0,1,0,0]}
+        }).to_string().into());
+        let bytes=mousedraw_mds::encode_embedded(&scene(7700+slot as u16),CAP,&ctx).unwrap();
+        old.assets.insert(format!("mds1.asset.{slot}"),bytes.into());
+    }
+    assert!(smart::upgrade(&mut old,1,CAP,&ctx).is_err());
+    for slot in 0..2{
+        old.active=slot+1;
+        d.editor=Editor::new(old.clone());
+        let revision=d.editor.revision();
+        assert!(d.run_command(142));
+        until(&mut d,|d|d.interchange.smart.prompt.is_some());
+        assert!(!d.requests.iter().any(|r|matches!(r,Request::SaveAs{..})));
+        assert!(approve_copy(&mut d).ends_with(".mds"));
+        let dest=dir.path().join(format!("recovered-{slot}.mds"));
+        assert!(d.interchange_save(Some(dest.clone())));
+        until(&mut d,|d|!d.interchange.busy());
+        let bytes=std::fs::read(dest).unwrap();
+        assert_eq!(bytes.as_slice(),old.assets[&format!("mds1.asset.{slot}")].as_ref());
+        assert_eq!(d.editor.revision(),revision);
+        assert_eq!(d.editor.doc().active,slot+1);
+        assert!(!d.requests.iter().any(|r|matches!(r,Request::Share(_))));
+    }
+}
+
+#[test]
 fn opening_an_old_crop_can_return_the_exact_snapshot_and_restore_as_one_undoable_edit(){
     use mousedraw_edits::crop;
     let dir=tempfile::tempdir().unwrap();

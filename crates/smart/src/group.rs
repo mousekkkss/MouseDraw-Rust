@@ -191,12 +191,12 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     upgrade(&mut next,id,budget,ctx)?;
     let item=info(&next,id)?;
     let src=source(&next,id,budget,ctx)?;
-    let mut free=budget.checked_sub(memory(&src.doc)).ok_or(LIMIT)?;
+    let mut free=budget.checked_sub(memory(&src.doc,budget,ctx)?).ok_or(LIMIT)?;
     let mut scene=src.into_document();
     if let Some(id)=item.variant{
         let catalog=canvas::history::comps::Book::load(&scene)?;
         comps::project(&mut scene,catalog.find(id)?,free/2,ctx)?;
-        free=free.checked_sub(scene.stored_tiles().saturating_mul(PAGE)).ok_or(LIMIT)?;
+        free=free.checked_sub(mds::tile_charge(&scene,free,ctx)?).ok_or(LIMIT)?;
     }
     scene.selection=None;scene.edit_mask=false;
     paper_layer(&mut scene,&mut free,ctx)?;
