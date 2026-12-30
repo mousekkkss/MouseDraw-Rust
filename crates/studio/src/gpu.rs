@@ -9,12 +9,15 @@ use wgpu::{
     Backends, Device, Instance, Queue, Surface, SurfaceConfiguration, TextureFormat, TextureView,
 };
 
+mod startup;
+
 pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     pub renderer: Renderer,
     pub refine:crate::ai::stage::Device,
     pub label: String,
+    pub(super) startup_notice: Option<String>,
     pub lost: Arc<AtomicBool>,
     pub max_size: u32,
     pub composite: bool,
@@ -129,11 +132,13 @@ impl Gpu {
         device.set_device_lost_callback(move |_, _| {
             flag.store(true, Ordering::Release);
         });
-        let mut renderer = Renderer::new(&device, format, None, 1, false);
-        mousedraw_preview::install(&mut renderer, &device, format);
-        let composite = mousedraw_composite_gpu::install(&mut renderer, &device, format);
+        let (renderer, composite, startup_notice) = startup::install(&device, format)?;
+        if lost.load(Ordering::Acquire) {
+            return Err(format!("图形设备在初始化时断开 · {}", startup_notice.unwrap_or(info.name)));
+        }
         Ok(Self {
             composite,
+            startup_notice,
             submissions: 0,
             refine:Default::default(),
             device,
@@ -141,7 +146,8 @@ impl Gpu {
             renderer,
             max_size,
             lost,
-            label: format!("{:?} · {}", info.backend, info.name),
+            label: format!("{:?} · {}{}", info.backend, info.name,
+                if composite { "" } else { " · CPU 图层合成" }),
         })
     }
     pub fn draw(
@@ -222,6 +228,7 @@ impl Display {
         height: u32,
     ) -> Result<Self, String> {
         let mut errors = Vec::new();
+        let mut startup_failures = Vec::new();
         let options = if cfg!(windows) {
             [Backends::DX12, Backends::VULKAN, Backends::GL]
         } else {
@@ -278,7 +285,12 @@ impl Display {
             };
             config.desired_maximum_frame_latency = 1;
             match pollster::block_on(Gpu::new(&adapter, config.format)) {
-                Ok(gpu) => {
+                Ok(mut gpu) => {
+                    if !startup_failures.is_empty() {
+                        let reason = startup_failures.join(" / ");
+                        let current = gpu.startup_notice.take().map_or(String::new(), |s| format!(" · {s}"));
+                        gpu.startup_notice = Some(format!("已改用 {backends:?}{current} · {reason}"));
+                    }
                     // restore_viewport() configures the first valid extent.
                     // An oversized maximized window can be resized without
                     // destroying the device or entering a device-loss loop.
@@ -290,7 +302,11 @@ impl Display {
                         retry: AcquireRetry::default(),
                     });
                 }
-                Err(e) => errors.push(e),
+                Err(e) => {
+                    let reason = format!("{backends:?} · {e}");
+                    startup_failures.push(reason.clone());
+                    errors.push(reason);
+                }
             }
         }
         Err(format!("无法创建原生绘画表面 · {}", errors.join(" / ")))

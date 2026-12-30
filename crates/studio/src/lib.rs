@@ -132,12 +132,16 @@ impl App {
     ) -> Result<(), String> {
         self.prepare_attach([width, height], scale);
         // SAFETY: see contract above. No window handle is retained after detach.
-        let target = unsafe { gpu::Display::attach(display, window, width, height) }?;
+        let mut target = unsafe { gpu::Display::attach(display, window, width, height) }?;
+        let startup_notice = target.gpu.startup_notice.take();
         self.desk.backend = target.gpu.label.clone();
         self.desk.gpu_enabled = target.gpu.composite;
         self.desk.max_texture = target.gpu.max_size as usize;
         self.display = Some(target);
         self.restore_viewport(width, height, scale);
+        if let Some(notice) = startup_notice {
+            self.desk.event(Event::Status(notice));
+        }
         Ok(())
     }
     fn restore_viewport(&mut self, width: u32, height: u32, scale: f32) {
