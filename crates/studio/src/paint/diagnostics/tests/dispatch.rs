@@ -65,6 +65,9 @@ fn scheduled(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usi
         let prior = next;
         let available = 2 * tick;
         if next == 0 || available >= next + packet - 1 || available >= MOVES {
+            let records = (available.min(MOVES) + 1).saturating_sub(next);
+            worker.defer_history = notifications.as_deref_mut()
+                .is_some_and(|n| n.hold_packet(records));
             while next <= available.min(MOVES) {
                 let p = point(next);
                 let received = Instant::now();
@@ -85,6 +88,7 @@ fn scheduled(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usi
                 worker.observe_input(event(phase, next as u64), received, 1);
                 next += 1;
             }
+            worker.defer_history = false;
         }
         if next != prior {
             worker.packet_complete(&mut editor, &mut timing, Instant::now());

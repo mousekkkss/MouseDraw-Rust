@@ -1,6 +1,7 @@
-//! The two arms have identical packet splitting, wake coalescing and input
-//! cadence. Only the handling of a worker notification differs. The host
-//! harness waits instead of the Android Looper. Its callback never waits.
+//! Factorial comparison. Independently toggle resubmission on a worker
+//! wake and deferral of intermediate dispatches in a known history packet.
+//! The host harness waits instead of the Android Looper. Its callback
+//! never waits. The packet has already arrived; no timer groups samples.
 use super::*;
 use crate::paint::{Lane as WorkerLane, Packet};
 use crate::wake::Wake;
@@ -11,6 +12,8 @@ pub(super) struct Notifications {
     pub(super) wake: Wake,
     receiver: Receiver<()>,
     replenish: bool,
+    grouped: bool,
+    groups: usize,
     events: usize,
     forwarded: usize,
     callback_us: Vec<u128>,
@@ -23,7 +26,13 @@ impl Notifications {
         // Drop the initial bind notification, not a worker reply.
         receiver.try_recv().unwrap();
         wake.begin();
-        Self { wake, receiver, replenish, events: 0, forwarded: 0, callback_us: Vec::new() }
+        Self { wake, receiver, replenish, grouped: false, groups: 0,
+            events: 0, forwarded: 0, callback_us: Vec::new() }
+    }
+    pub(super) fn hold_packet(&mut self, records: usize) -> bool {
+        let hold = self.grouped && (8..=64).contains(&records);
+        self.groups += usize::from(hold);
+        hold
     }
     fn ready(&mut self, worker: &mut Paint, editor: &mut Editor, timing: &mut Timing) {
         let start = Instant::now();
@@ -93,23 +102,55 @@ fn coalesced_wake_sends_a_waiting_hardware_lift_once_without_a_mid_callback_comm
 }
 
 #[test]
+fn history_candidate_preserves_23_moves_and_uses_the_second_slot_for_the_real_lift() {
+    let (tx, inbox) = sync_channel(2);
+    let (_out, rx) = sync_channel(2);
+    let mut paint = Paint::with_lane(Some(WorkerLane { tx, rx, redirect: None }));
+    let mut n = Notifications::new(true);
+    n.grouped = true;
+    assert!(!n.hold_packet(2) && !n.hold_packet(7) && !n.hold_packet(65));
+    let mut editor = Editor::new(Document::new(640, 384, Depth::Sixteen).unwrap());
+    paint.defer_history = n.hold_packet(24);
+    assert!(paint.start(&mut editor, stroke(), point(0)));
+    assert_eq!(inbox.try_recv().unwrap().points, [point(0)]);
+    for i in 1..24 { paint.point(&mut editor, point(i)); }
+    assert!(inbox.try_recv().is_err());
+    // The down is still unacknowledged. Do not wait for its reply.
+    paint.release_at(&mut editor, point(24), Instant::now());
+    let batch = inbox.try_recv().unwrap();
+    assert_eq!(batch.offset, 1);
+    assert!(batch.points.iter().copied().eq((1..24).map(point)));
+    assert_eq!(batch.up, Some(point(24)));
+    assert!(batch.end && inbox.try_recv().is_err());
+}
+
+#[test]
 #[ignore = "separate release A/B for a simulated Android notification loop, real host worker"]
 fn real_worker_wake_16bit_ab() {
     let doc = Document::new(640, 384, Depth::Sixteen).unwrap();
     let reference = expected(&doc);
     for packet in [2, 24] {
-        let mut arms = [false, true].map(|replenish| {
+        let variants = [(false, false), (true, false), (false, true), (true, true)];
+        // Two-point traffic has no history group to defer.
+        let count = if packet < 8 { 2 } else { 4 };
+        let mut arms = variants[..count].iter().map(|&(replenish, grouped)| {
             let mut n = Notifications::new(replenish);
+            n.grouped = grouped;
             let mut worker = Paint::with_wake(n.wake.clone());
             scheduled(&mut worker, &doc, &reference, packet, Some(&mut n));
+            n.groups = 0;
             n.events = 0;
             n.forwarded = 0;
             n.callback_us.clear();
             worker.diagnostics.begin();
             (worker, n)
-        });
+        }).collect::<Vec<_>>();
         for round in 0..TRIALS {
-            for arm in [round % 2, 1 - round % 2] {
+            for step in 0..count {
+                // Reverse each pair and rotate the leader. Every large-packet
+                // arm occupies each position the same number of times.
+                let offset = if round % 2 == 0 { step } else { count - 1 - step };
+                let arm = (round / 2 + offset) % count;
                 let (worker, n) = &mut arms[arm];
                 scheduled(worker, &doc, &reference, packet, Some(n));
             }
@@ -118,14 +159,18 @@ fn real_worker_wake_16bit_ab() {
             let run = worker.diagnostics.session().unwrap();
             run.stop();
             let row = &run.stats.lanes[0];
+            assert_eq!(n.groups > 0, n.grouped);
             assert_eq!(row.point_worker.n, (MOVES * TRIALS) as u64);
+            assert_eq!(row.point_dispatch.n, row.point_worker.n);
+            assert_eq!(row.point_start.n, row.point_worker.n);
             assert_eq!(row.point_adoption.n, row.point_worker.n);
+            assert_eq!(row.point_progress_dropped, 0);
             assert_eq!(row.batch_seal_compute.n, TRIALS as u64);
             assert_eq!(row.changes, TRIALS as u64);
             n.callback_us.sort_unstable();
             let p99 = n.callback_us.get((99 * n.events).div_ceil(100).saturating_sub(1));
-            println!("wake_ab replenish={} packet={packet} events={} refills={} callback_p99_us={p99:?} host_clock=true simulated_android_loop=true gpu=false exact_pixels=true {}",
-                n.replenish, n.events, n.forwarded, serde_json::to_string(row).unwrap());
+            println!("wake_ab replenish={} packet={packet} coalesced={} groups={} events={} refills={} callback_p99_us={p99:?} host_clock=true simulated_android_loop=true gpu=false exact_pixels=true {}",
+                n.replenish, n.grouped, n.groups, n.events, n.forwarded, serde_json::to_string(row).unwrap());
         }
     }
 }

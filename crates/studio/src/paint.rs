@@ -475,6 +475,8 @@ pub(crate) struct ActionResults {
 pub struct Paint {
     #[cfg(test)]
     legacy_dispatch: bool,
+    #[cfg(all(test, feature="diagnostics"))]
+    defer_history: bool,
     #[cfg(test)]
     pub(crate) overlap_frames: bool,
     #[cfg(feature="diagnostics")]
@@ -521,6 +523,8 @@ impl Paint {
         Self {
             #[cfg(test)]
             legacy_dispatch: false,
+            #[cfg(all(test, feature="diagnostics"))]
+            defer_history: false,
             #[cfg(feature="diagnostics")]
             diagnostics:Default::default(),
             #[cfg(test)]
@@ -617,6 +621,13 @@ impl Paint {
         let point=t.spray_time(point);
         t.points.push(point);
         t.display.point(point);
+        // Experimental host arm only. A bounded native packet is already
+        // resident on this thread. Retain every move in order, leaving the
+        // two outgoing slots available until packet end or a real lift.
+        #[cfg(all(test, feature="diagnostics"))]
+        if self.defer_history && editor.doc().depth == mousedraw_canvas::Depth::Sixteen {
+            return;
+        }
         // Wake the writer immediately for ink that must come from real pixels.
         // Further coalesced samples stay in the contiguous input log until a
         // channel slot is known to be free, even under GPU or disk pressure.
