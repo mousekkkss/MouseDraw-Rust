@@ -35,6 +35,7 @@ struct Press {
     origin: Pos2,
     down: u64,
     started: Instant,
+    can_lift: bool,
     intent: Intent,
     active: bool,
     shift: bool,
@@ -47,6 +48,15 @@ struct Press {
 }
 
 impl BrushButtons {
+    pub(super) fn sketch_button_hint(&self) -> Option<(Instant, &'static str)> {
+        let hold = self.press.as_ref()?;
+        if !hold.can_lift || hold.intent != Intent::Tap { return None; }
+        let name = match hold.target.tool {
+            Tool::Brush => "画笔", Tool::Eraser => "橡皮擦", Tool::Smudge => "涂抹",
+        };
+        Some((hold.started, name))
+    }
+
     pub(crate) fn captured(&self) -> bool {
         self.press.is_some()
     }
@@ -135,6 +145,7 @@ impl Desk {
             origin: pos,
             down: p.time_us,
             started: Instant::now(),
+            can_lift: target.mode == Mode::Sketch,
             intent: Intent::Tap,
             active: self.input.ink_tool() && self.selection_tool_id().is_none() && self.tool == target.tool,
             shift: self.raw.modifiers.shift,
@@ -167,6 +178,17 @@ impl Desk {
             return true;
         }
         let us = p.time_us.saturating_sub(hold.down);
+        if hold.can_lift && hold.intent == Intent::Tap {
+            let delta = pos - hold.origin;
+            let threshold = if p.source == Source::Finger { 7. } else { 4. };
+            if us < 400_000 {
+                if delta.x.abs().max(delta.y.abs()) >= threshold { hold.can_lift = false; }
+            } else if hold.valid(self)
+                && self.take_sketch_drag(p, pos, hold.origin, us, hold.target.layer)
+            {
+                return true;
+            }
+        }
         hold.motion(pos, us);
         if p.phase == Phase::Move {
             self.input.brush_buttons.press = Some(hold);

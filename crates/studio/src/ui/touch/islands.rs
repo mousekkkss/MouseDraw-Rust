@@ -588,6 +588,7 @@ impl Desk {
                     self.color_disc(ui, at(4), r, s, Mode::Sketch);
                 }
                 self.slider_touch(ui, at(5), Power, false);
+                self.sketch_lift_feedback(ctx, r, s);
             });
         }
         let show = self.shell.tool_window;

@@ -5,6 +5,7 @@ use super::tray::Page;
 use crate::shell::{anchor, position};
 use egui::{Area, CornerRadius, Pos2, TopBottomPanel};
 mod brush_hold;
+mod sketch_drag;
 pub(crate) use brush_hold::BrushButtons;
 mod islands;
 use islands::*;

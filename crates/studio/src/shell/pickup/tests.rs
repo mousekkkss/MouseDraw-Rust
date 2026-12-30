@@ -21,6 +21,73 @@ fn packet(d: &mut Desk, source: Source, phase: Phase, p: Pos2, time_us: u64) {
     }));
 }
 
+fn sketch_slot(d: &Desk, index: usize) -> Pos2 {
+    let bar = d.shell.hot.unwrap().toolbar;
+    let unit = (bar.width() - 10.) / 6.;
+    Pos2::new(bar.left() + 5. + (index as f32 + 0.5) * unit, bar.center().y)
+}
+
+#[test]
+fn every_sketch_slot_can_lift_the_bar_without_editing_the_tool_or_page() {
+    let mut d = tablet(PathBuf::new(), Mode::Sketch);
+    let origin = d.shell.hot.unwrap().toolbar;
+    let before = d.brushes.clone();
+    let color = d.color;
+    let revision = d.editor.revision();
+    let zoom = d.view.zoom;
+    let pan = d.view.pan;
+    for index in 0..6 {
+        let source = [Source::Finger, Source::Mouse, Source::Pen][index % 3];
+        let p = sketch_slot(&d, index);
+        let stop = p + vec2(21., 167.);
+        let t = 1_000_000 * (index + 1) as u64;
+        packet(&mut d, source, Phase::Down, p, t);
+        packet(&mut d, source, Phase::Move, p + vec2(1., 2.), t + 399_999);
+        packet(&mut d, source, Phase::Move, stop, t + 400_000);
+        assert!(d.input.swatch.is_some_and(|c| c.moving_header()), "slot {index}");
+        assert!(!d.shell.adjust.dragging() && !d.input.brush_buttons.captured());
+        let _ = d.run(Duration::from_micros(t + 410_000));
+        let moved = d.shell.hot.unwrap().toolbar;
+        assert!((moved.min - origin.min - vec2(21., 167.)).length() < 1.);
+        assert_eq!((d.view.zoom, d.view.pan), (zoom, pan));
+        packet(&mut d, source, Phase::Cancel, stop, t + 480_000);
+        let _ = d.run(Duration::from_micros(t + 490_000));
+        assert!(d.input.swatch.is_none() && d.shell.options.header.is_none());
+        assert_eq!(d.shell.hot.unwrap().toolbar, origin);
+        assert_eq!(d.brushes, before);
+        assert_eq!(d.color, color);
+        assert!(!d.shell.palette && !d.catalogue.studio && !d.brush_open && !d.shell.adjust.modal());
+        assert_eq!(d.tool, mousedraw_canvas::Tool::Brush);
+        assert_eq!(d.editor.revision(), revision);
+        assert!(!d.editor.drawing());
+    }
+    let p = sketch_slot(&d, 2);
+    let at = p + vec2(-55., 153.);
+    packet(&mut d, Source::Pen, Phase::Down, p, 8_000_000);
+    packet(&mut d, Source::Pen, Phase::Up, at, 8_510_000);
+    assert!(d.shell.options.header.is_some() && d.input.swatch.is_none());
+    assert_eq!(d.tool, mousedraw_canvas::Tool::Brush);
+    assert_eq!(d.brushes, before);
+}
+
+#[test]
+fn a_quick_dial_drag_owns_its_contact_even_after_a_long_pause() {
+    for source in [Source::Pen, Source::Finger, Source::Mouse] {
+        let mut d = tablet(PathBuf::new(), Mode::Sketch);
+        let start = sketch_slot(&d, 3);
+        let size = d.brush().size;
+        let threshold = if source == Source::Finger { 7. } else { 4. };
+        packet(&mut d, source, Phase::Down, start, 0);
+        packet(&mut d, source, Phase::Move, start + vec2(threshold, 0.), 399_999);
+        packet(&mut d, source, Phase::Move, start + vec2(64., 0.), 800_000);
+        assert!(d.shell.adjust.dragging() && d.input.swatch.is_none());
+        packet(&mut d, source, Phase::Up, start + vec2(55., 0.), 860_000);
+        assert!(d.brush().size > size);
+        assert!(d.shell.options.header.is_none() && !d.shell.adjust.dragging());
+        assert!(!d.editor.drawing() && !d.editor.can_undo());
+    }
+}
+
 #[test]
 fn workbench_hold_outside_sketch_still_picks_and_returning_to_the_button_discards() {
     for mode in [Mode::Tablet, Mode::Float] {

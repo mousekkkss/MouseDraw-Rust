@@ -5,6 +5,7 @@ use super::*;
 use crate::{Phase, Pointer, Source};
 use egui::{Id, Key, LayerId, Order, Pos2};
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::time::Instant;
 
 mod tools;
 mod sketch;
@@ -33,6 +34,7 @@ struct Target {
 #[derive(Clone, Copy)]
 struct Drag {
     owner: (Source, u64),
+    sketch: Option<(u64, Instant)>,
     at: Pos2,
     target: Target,
     origin: f32,
@@ -96,6 +98,12 @@ pub(crate) struct Adjust {
     fresh: bool,
 }
 impl Adjust {
+    pub(crate) fn sketch_dial_hint(&self) -> Option<(Instant, &'static str)> {
+        let drag = self.active.as_ref()?;
+        let (_, since) = drag.sketch?;
+        (!drag.retired && drag.horizontal.is_none()).then_some((since, drag.target.kind.label()))
+    }
+
     pub(crate) fn gradient_preview(&self, desk: &Desk) -> Option<u16> {
         let drag = self.active?;
         let binding = drag.target.kind;
@@ -183,6 +191,8 @@ impl Desk {
             let initial = t.kind.get(self);
             self.shell.adjust.active = Some(Drag {
                 owner,
+                sketch: (self.shell.active_layout == Mode::Sketch && !t.rail)
+                    .then(|| (p.time_us, Instant::now())),
                 at: pt,
                 target: t,
                 origin: initial,
@@ -215,6 +225,13 @@ impl Desk {
             return true;
         }
         if p.phase == Phase::Hover {
+            return true;
+        }
+        if let Some((down, _)) = drag.sketch
+            && drag.horizontal.is_none()
+            && self.take_sketch_drag(p, pt, drag.at, p.time_us.saturating_sub(down), drag.target.layer)
+        {
+            self.shell.adjust.active = None;
             return true;
         }
         self.timing.control();
@@ -614,6 +631,7 @@ mod tests {
         };
         let mut d = Drag {
             owner: (Source::Finger, 42),
+            sketch: None,
             at: Pos2::ZERO,
             target: t,
             origin: 40.,

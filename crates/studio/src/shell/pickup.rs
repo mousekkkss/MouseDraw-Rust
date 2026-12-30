@@ -4,6 +4,7 @@ use super::{Mode, anchor};
 use crate::{Phase, Pointer, Source, desk::Desk, gesture::Profile};
 use egui::{Color32 as C, Context, LayerId, Order, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use mousedraw_canvas::{sample_span, tiles};
+use std::time::Instant;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +35,7 @@ pub struct Capture {
     view: crate::View,
     owner: (Source, u64),
     started: u64,
+    feedback: Instant,
     initial: Pos2,
     last: Pos2,
     intent: Intent,
@@ -58,6 +60,17 @@ fn cluster_anchor(prefs: &mut super::Options, mode: Mode, creative: bool) -> &mu
 }
 
 impl Capture {
+    pub(crate) fn sketch_hint(&self) -> Option<(Instant, &'static str)> {
+        if self.creative || self.target.mode != Mode::Sketch || self.intent != Intent::Tap {
+            return None;
+        }
+        Some((self.feedback, if self.target.settings_on_tap { "涂抹设置" } else { "前景色" }))
+    }
+
+    pub(crate) fn moving_header(&self) -> bool {
+        self.intent == Intent::Move && self.target.mode == Mode::Sketch && !self.creative
+    }
+
     pub(crate) fn rollback_anchor(&self, prefs: &mut super::Options) {
         if self.intent == Intent::Move {
             *cluster_anchor(prefs, self.target.mode, self.creative) = self.original;
@@ -162,6 +175,56 @@ impl Desk {
         self.context.request_repaint();
         true
     }
+    fn capture_cluster(&mut self, p: Pointer, pos: Pos2, target: Target, intent: Intent) {
+        let creative = self.creative_active();
+        self.shell.tray.close();
+        self.input.swatch = Some(Capture {
+            creative,
+            project: self.projects.current.key,
+            tool: self.tool_id(),
+            layout: self.shell.active_layout,
+            requested: self.shell.options.layout,
+            profile: self.controls.profile,
+            scale: self.ppp,
+            view: self.view,
+            owner: (p.source, p.id),
+            started: p.time_us,
+            feedback: Instant::now(),
+            initial: pos,
+            last: pos,
+            intent,
+            target,
+            original: *cluster_anchor(&mut self.shell.options, target.mode, creative),
+            before: self.color,
+            preview: None,
+            pending: false,
+        });
+        self.input.hover = None;
+    }
+
+    /// Transfer a held brush button or dial to the same drag owner as the
+    /// colour button. The caller must reject a previous swipe or adjustment.
+    pub(crate) fn take_sketch_drag(
+        &mut self, p: Pointer, pos: Pos2, origin: Pos2, elapsed_us: u64, layer: LayerId,
+    ) -> bool {
+        let delta = pos - origin;
+        if elapsed_us < 400_000 || delta.x.abs().max(delta.y.abs()) < 3.
+            || !matches!(p.phase, Phase::Move | Phase::Up) || !pos.is_finite()
+            || self.shell.active_layout != Mode::Sketch || self.creative_active()
+            || self.input.swatch.is_some() || self.focus || !self.workbench_available(origin)
+        {
+            return false;
+        }
+        let Some(target) = self.shell.hot.filter(|target|
+            target.mode == Mode::Sketch && target.layer == layer && target.toolbar.contains(origin)
+        ) else { return false; };
+        if self.context.layer_id_at(origin).is_some_and(|l| l != layer && l.order > Order::Background) {
+            return false;
+        }
+        self.capture_cluster(p, origin, target, Intent::Move);
+        self.swatch_pointer(p, pos)
+    }
+
     pub(crate) fn swatch_pointer(&mut self, p: Pointer, pos: Pos2) -> bool {
         let id = (p.source, p.id);
         if self.input.swatch.is_none() {
@@ -196,29 +259,7 @@ impl Desk {
             {
                 return false;
             }
-            let creative=self.creative_active();
-            self.shell.tray.close();
-            self.input.swatch = Some(Capture {
-                creative,
-                project: self.projects.current.key,
-                tool: self.tool_id(),
-                layout: self.shell.active_layout,
-                requested: self.shell.options.layout,
-                profile: self.controls.profile,
-                scale: self.ppp,
-                view: self.view,
-                owner: id,
-                started: p.time_us,
-                initial: pos,
-                last: pos,
-                intent: Intent::Tap,
-                target,
-                original: *cluster_anchor(&mut self.shell.options, target.mode, creative),
-                before: self.color,
-                preview: None,
-                pending: false,
-            });
-            self.input.hover = None;
+            self.capture_cluster(p, pos, target, Intent::Tap);
             self.timing.control();
             self.raw.events.push(egui::Event::PointerGone);
             return true;
