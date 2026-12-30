@@ -44,7 +44,7 @@ fn prepare(d:&mut Desk,hz:u32){
     std::hint::black_box(d.context.tessellate(out.shapes,out.pixels_per_point));
 }
 
-fn replay(depth:Depth,hz:u32,lines:&[Stroke],expected:&Document,overlap:bool,batched:bool)->Value{
+fn replay(depth:Depth,hz:u32,lines:&[Stroke],expected:&Document,overlap:bool,batched:bool,packet:bool)->Value{
     let mut d=crate::tests::desk(batched,if batched{[2560,1600]}else{[1600,940]});
     if batched{d.ppp=2.;}
     d.gallery.open=false;
@@ -102,11 +102,17 @@ fn replay(depth:Depth,hz:u32,lines:&[Stroke],expected:&Document,overlap:bool,bat
             }else{
                 d.paint.point(&mut d.editor,p);
             }
+            if packet&&!batched{
+                d.paint.packet_complete(&mut d.editor,&mut d.timing,Instant::now());
+            }
             timers.since("submit_input",now);
             next+=1;
         }
         wait(deadline);
         let intake=Instant::now();
+        if packet&&batched&&next!=before{
+            d.paint.packet_complete(&mut d.editor,&mut d.timing,intake);
+        }
         timers.time("frame_schedule_lateness",intake.saturating_duration_since(deadline));
         d.paint.before_acquire(&mut d.editor,&mut d.timing);
         let wait_begin=Instant::now();
@@ -154,7 +160,7 @@ fn replay(depth:Depth,hz:u32,lines:&[Stroke],expected:&Document,overlap:bool,bat
         "tool":tool,"zoom":zoom,"opacity":lines[i].spec.brush.opacity,
         "duration_ns":modes[i].report()
     })).collect::<Vec<_>>();
-    json!({"depth":depth,"hz":hz,"events":count,"batched":batched,"overlap":overlap,
+    json!({"depth":depth,"hz":hz,"events":count,"batched":batched,"overlap":overlap,"packet":packet,
         "verified_pages":pages,"duration_ns":timers.report(),"frames":frames,"slow_cpu":slow,
         "missed_intervals":skipped,"all_clear":no_wait,"sum_pending":behind,"peak_pending":peak,
         "with_input":busy,"clear_with_input":fresh,"sum_pending_with_input":pending_preprojection,
@@ -165,22 +171,25 @@ fn replay(depth:Depth,hz:u32,lines:&[Stroke],expected:&Document,overlap:bool,bat
 #[ignore="manual release comparison with synthetic frame clocks"]
 fn synthetic_prefix_pacing(){
     let mut results=Vec::new();
+    let compare_packets=std::env::var("MOUSEDRAW_CASE").as_deref()==Ok("packet");
     for depth in [Depth::Eight,Depth::Sixteen]{
         let lines=plan(depth);
         let expected=reference(depth,&lines);
         for (i,hz) in HZ.into_iter().enumerate(){
             for batched in [false,true]{
                 let first=(i%2==0)^batched^(depth==Depth::Sixteen);
-                for overlap in [first,!first]{
-                    let data=replay(depth,hz,&lines,&expected,overlap,batched);
-                    println!("verified {depth:?} {hz}Hz batch={batched} overlap={overlap} clear {}/{}",
+                for optimized in [first,!first]{
+                    let overlap=compare_packets||optimized;
+                    let packet=compare_packets&&optimized;
+                    let data=replay(depth,hz,&lines,&expected,overlap,batched,packet);
+                    println!("verified {depth:?} {hz}Hz batch={batched} overlap={overlap} packet={packet} clear {}/{}",
                         data["clear_with_input"],data["with_input"]);
                     results.push(data);
                 }
             }
         }
     }
-    let info=json!({"schema":1,"results":results,"sample_interval_us":STEP,"stroke_period_us":PERIOD,
+    let info=json!({"schema":1,"results":results,"compare_packets":compare_packets,"sample_interval_us":STEP,"stroke_period_us":PERIOD,
         "scope":"host input submission through end of first tessellated frame with worker prefix adopted",
         "unbatched":"desktop, independent sample times, no simulated acquisition delay",
         "batched":"sketch, samples grouped at frame time, simulated acquisition sleep 800 us",

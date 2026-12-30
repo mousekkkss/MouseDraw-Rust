@@ -99,3 +99,35 @@ fn a_dead_worker_never_runs_the_fallback_inside_the_late_frame_check(){
     assert_eq!(p.committed,1);
     assert!(!editor.doc().current_plane().is_empty());
 }
+#[test]
+fn native_packet_boundary_dispatches_the_whole_smudge_group_once_and_keeps_hatch_gaps(){
+    let mut e=Editor::new(Document::new(128,24,Depth::Sixteen).unwrap());
+    let mut timing=Timing::default();
+    let (tx,work)=sync_channel(2);
+    let (_response,rx)=sync_channel(2);
+    let mut p=Paint::default();
+    p.lane=Some(Lane{tx,rx});
+    let mut s=spec();
+    s.tool=Tool::Smudge;
+    s.brush=Brush::studio_default(Tool::Smudge);
+    assert!(p.start(&mut e,s,sample(0)));
+    let initial=work.try_recv().unwrap();
+    assert_eq!(initial.points,[sample(0)]);
+    let start=p.trails[0].submitted.unwrap();
+    p.point(&mut e,sample(1));
+    p.packet_complete(&mut e,&mut timing,start+Duration::from_micros(446));
+    assert!(work.try_recv().is_err());
+    p.point(&mut e,sample(2));
+    p.resume_segment(&mut e,sample(3));
+    p.point(&mut e,sample(4));
+    p.packet_complete(&mut e,&mut timing,start+Duration::from_micros(4167));
+    let next=work.try_recv().unwrap();
+    assert_eq!(next.id,initial.id);
+    assert_eq!(next.points,[sample(1),sample(2),sample(3),sample(4)]);
+    assert_eq!(next.gaps,[3]);
+    assert_eq!(next.offset,1);
+    p.packet_complete(&mut e,&mut timing,start+Duration::from_micros(8400));
+    assert!(work.try_recv().is_err());
+    p.cancel(&mut e);
+    assert!(!p.busy()&&!e.drawing());
+}

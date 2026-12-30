@@ -399,6 +399,7 @@ impl Desk {
                     }
                 }
             }
+            if !painting{self.app.end_pointer_batch();}
             // WM_PAINT already has the complete input batch. Requesting a
             // second paint here would schedule a duplicate, often idle frame.
             if !painting {
@@ -679,6 +680,7 @@ impl Desk {
             0.0
         };
         self.app.event(Event::Pointer(self.mouse));
+        self.app.end_pointer_batch();
     }
 
     fn basic_button(&mut self, button: MouseButton, pressed: bool) {
@@ -899,6 +901,7 @@ impl ApplicationHandler<WorkReady> for Desk {
                     time_us: native::now_us(),
                     buttons: u32::from(contact),
                 }));
+                self.app.end_pointer_batch();
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.modifiers = keys::modifiers(m.state());

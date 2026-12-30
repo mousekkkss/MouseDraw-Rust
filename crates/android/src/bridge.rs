@@ -342,6 +342,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_points(
                 }
                 session.app.event(Event::Pointer(pointer));
             }
+            session.app.end_pointer_batch();
             dispatch(env, &host, &mut session.app)
         })
     });

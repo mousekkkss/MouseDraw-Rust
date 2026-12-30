@@ -275,6 +275,7 @@ struct Trail {
     /// committed. A disconnected worker can then replay the same boundary.
     up: Option<InkPoint>,
     seal_sent: bool,
+    submitted: Option<Instant>,
     display: DisplayInk,
     baseline: Option<Tiles>,
 }
@@ -380,6 +381,7 @@ impl Paint {
             released: None,
             up: None,
             seal_sent: false,
+            submitted: None,
         });
         self.dispatch(editor);
         true
@@ -521,6 +523,7 @@ impl Paint {
                 t.in_flight += 1;
                 t.sent = t.points.len();
                 t.seal_sent = end;
+                t.submitted=Some(Instant::now());
             }
             Err(TrySendError::Full(_)) => {} // durable input still held by the producer
             Err(TrySendError::Disconnected(_)) => self.disconnect(),
@@ -605,6 +608,22 @@ impl Paint {
             self.recorded.push_back((revision, doc, replay));
         }
     }
+    /// Dispatch the tail of a native packet while the display is still
+    /// waiting. Do not copy an active tile for every coalesced sub-sample.
+    /// A burst of packets faster than 1 kHz stays in the input log until
+    /// the next opportunity. The ordinary frame path has no time gate.
+    pub(crate) fn packet_complete(&mut self,editor:&mut Editor,timing:&mut Timing,now:Instant){
+        if self.lane.is_none()||self.trails.len()!=1{return;}
+        let t=&self.trails[0];
+        if t.seal_sent||t.points.len()==t.sent&&t.released.is_none(){return;}
+        if t.released.is_none()&&t.submitted.is_some_and(|at|
+            now.saturating_duration_since(at)<Duration::from_millis(1)){return;}
+        // Without a queued seal only partial packets can be adopted. A
+        // previous cancelled trail may have sent a late reply with its own id.
+        if t.in_flight!=0{self.take_ready(editor,timing);}
+        if self.lane.is_some(){self.dispatch(editor);}
+    }
+
     /// Start pending pigment work before a swap-chain wait, then take a
     /// second look immediately before resolving the canvas. Both calls
     /// are strictly non-blocking. In particular a worker failure must not

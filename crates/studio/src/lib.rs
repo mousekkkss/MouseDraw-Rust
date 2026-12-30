@@ -190,6 +190,13 @@ impl App {
         }
         self.desk.event(event);
     }
+    /// Call once after a native pointer batch, including historical points.
+    /// No new render request or synthetic pointer is created here.
+    pub fn end_pointer_batch(&mut self) {
+        if self.desk.paint.busy(){
+            self.desk.paint.packet_complete(&mut self.desk.editor,&mut self.desk.timing,Instant::now());
+        }
+    }
     pub fn frame(&mut self) -> Result<Option<Duration>, String> {
         let Some(target) = self.display.as_mut() else {
             return Ok(None);

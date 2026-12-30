@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- [桌面停靠与涂抹](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52681889663)通过 1,497 次检查，产出 170 张合成画面。[密集图层](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52682764752)和[帧调度](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52683743427)对照通过，详见[第九阶段记录](acceptance.md)。[画笔和界面联测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52683741889)覆盖两种位深的分批接收、失去绘画线程后的重放及可选诊断。
+
 - [stage-8b-tablet 双端预览](stage8.md)已通过原生构建。后续[性能对照](acceptance.md)包括软笔、纹理和涂抹，另有 64,000 点测量矩阵、定时采样和 18 层六种尺寸的稀疏工程核对。完整高分辨率画稿测试继续进行。
 
 - [第八阶段](stage8.md)已接入 NovelAI 面板和精修框。当前[命令台账](commands.tsv)有 443 项已接入、26 项按范围排除。接入表示入口能进入相应的操作流程。独立验收仍覆盖交互细节、像素、旧文件与设备。

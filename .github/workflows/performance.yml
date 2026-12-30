@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, relay, projection]
+        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, packet, relay, projection]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","dense","pacing","relay","projection"]'), inputs.suite)
+    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","dense","pacing","packet","relay","projection"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -66,7 +66,7 @@ jobs:
           test -s crates/studio/ui-report.json
           python3 -m json.tool crates/studio/ui-report.json >/dev/null
       - name: Compare frame intake schedules and authoritative pixels
-        if: inputs.suite == 'pacing'
+        if: inputs.suite == 'pacing' || inputs.suite == 'packet'
         run: |
           cargo test --release --locked -p mousedraw-studio --lib synthetic_prefix_pacing -- --ignored --nocapture
           python3 -m json.tool crates/studio/pacing-report.json >/dev/null
