@@ -388,6 +388,38 @@ fn procedural_heads_have_independent_controls_and_no_implicit_spray_or_wetness()
 }
 
 #[test]
+fn deposition_is_bound_to_the_source_switch_and_separate_from_bleed_glaze() {
+    use mousedraw_ink::Deposition;
+    let mut raw = parameters();
+    raw["stroke-properties"]["adhesion"] = json!(0.375);
+    raw["stroke-properties"]["glaze-strokes"] = json!(0.625);
+    raw["bleed-properties"] = json!({"bleed-glaze":0.25});
+    let bytes = zip(&[("properties.json",raw.to_string().as_bytes())]);
+    let preset = import("contact.prbr", &bytes).unwrap().remove(0);
+    let expected = Some(Deposition { adhesion: 0.375, glaze: 0.625 });
+    for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+        let b = preset.for_tool(tool);
+        assert_eq!(b.controls.deposition, expected);
+        assert_eq!(b.bleed_glaze, 0.25);
+        assert_eq!(b.has_deposition(tool), tool != Tool::Smudge);
+    }
+    for enabled in [false, true] {
+        let b = legacy_parameters(&json!({"tip":"round","painter":{
+            "version":1, "enabled":enabled, "adhesion":0.375, "glaze":0.625, "bleedGlaze":0.25
+        }})).unwrap();
+        assert_eq!(b.controls.deposition, if enabled { expected } else { None });
+        assert_eq!(b.bleed_glaze, if enabled { 0.25 } else { 0. });
+        let bytes = serde_json::to_vec(&b).unwrap();
+        let stored = serde_json::from_slice::<Brush>(&bytes).unwrap().normalized();
+        assert_eq!(stored.controls.deposition, b.controls.deposition);
+    }
+    let b = legacy_parameters(&json!({"tip":"round","painter":{
+        "enabled":true,"adhesion":-0.1,"glaze":7.5
+    }})).unwrap();
+    assert_eq!(b.controls.deposition, Some(Deposition { adhesion: 0., glaze: 1. }));
+}
+
+#[test]
 fn active_painter_effects_and_tool_dependent_flat_deposits_pick_the_correct_walker() {
     use mousedraw_ink::Sampling;
     for (extra,expected) in [

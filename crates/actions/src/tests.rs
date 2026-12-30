@@ -267,12 +267,39 @@ fn native_hatches_are_disconnected_and_bad_segment_markers_do_not_play(){
 }
 
 #[test]
+fn native_and_legacy_actions_preserve_glaze_over_prior_strokes() {
+    let mut brush = Brush {size:4., hardness:1., pressure_size:false, opacity:0.5, ..Default::default()};
+    brush.controls.deposition = Some(mousedraw_ink::Deposition { adhesion:0.5, glaze:1. });
+    let spec = StrokeSpec {brush, tool:Tool::Brush, color:[255*257,0,0,65535], seed:17};
+    let native = json!({"kind":"paint","native":spec,"release":true,
+        "points":[{"x":5.5,"y":3.5,"p":1.},{"x":5.5,"y":3.5,"p":0.}]});
+    let legacy = json!({"kind":"paint","style":{"color":"#00ff00","brush":{
+        "tip":"round","size":4,"opacity":0.5,"pressureSize":false,"smoothing":0,
+        "painter":{"version":1,"enabled":true,"adhesion":0.5,"glaze":1.}
+    }},"points":[{"x":5.5,"y":3.5,"p":1.},{"x":5.5,"y":3.5,"p":0.}]});
+    for (first, second, color) in [
+        (native.clone(), legacy.clone(), [65535,0,0,32768]),
+        (legacy, native, [0,65535,0,32768])
+    ] {
+        let mut book=Book::default();
+        book.selected_mut().unwrap().steps=vec![Step::new("底色",first),Step::new("薄涂",second)];
+        let saved=Book::read(&book.encode().unwrap(),false).unwrap();
+        let result=play(saved.selected().unwrap().steps.clone());
+        assert_eq!(result.current_plane().pixel(5,3), color);
+    }
+}
+
+#[test]
 fn action_paint_rejects_hidden_planes_and_limits_stationary_spray() {
     for v in [
         json!({"style":{"brush":{"size":2,"tip":"round","dualSample":"hidden"}}}),
         json!({"style":{"brush":{"size":2,"sequence":{"images":["hidden"]}}}}),
         json!({"style":{"brush":{"size":2,"path":"synthetic.png"}}}),
         json!({"native":{"brush":{"controls":{"closed_fill":"true"}}}}),
+        json!({"native":{"brush":{"controls":{"deposition":{"glaze":1.1}}}}}),
+        json!({"native":{"brush":{"controls":{"deposition":{"adhesion":-0.1}}}}}),
+        json!({"native":{"brush":{"controls":{"deposition":[0,0.5]}}}}),
+        json!({"native":{"brush":{"controls":{"deposition":{"glaze":[]}}}}}),
         json!({"native":{"brush":[]}}),json!({"native":{"brush":{"dual":[]}}}),
         json!({"native":{"brush":{"sequence":{"tips":[{}]}}}}),
         json!({"native":{"brush":{"controls":{"opacity":[{},{},{},{}]}}}}),

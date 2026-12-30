@@ -934,6 +934,17 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "流量抖动", &mut b.flow_jitter);
             ui.checkbox(&mut b.flat_deposit,"限制单笔浓度");
             fraction(ui, "不透明度", &mut b.opacity);
+            if tool != Tool::Smudge && !b.controls.closed_fill {
+                let mut deposition = b.controls.deposition.unwrap_or_default();
+                fraction(ui, "附着阈值", &mut deposition.adhesion);
+                if tool == Tool::Brush {
+                    fraction(ui, "薄涂", &mut deposition.glaze);
+                }
+                b.controls.deposition = (deposition != Default::default()).then_some(deposition);
+                if deposition.glaze > 0. && tool == Tool::Brush {
+                    ui.small("薄涂限制半透明底色反复叠加。调低不透明度可在试笔区查看。");
+                }
+            }
             signal(ui, "流量控制", &mut b.controls.flow, &mut cat.curve_drag);
             signal(ui, "不透明度控制", &mut b.controls.opacity, &mut cat.curve_drag);
             ui.small("流量逐次累积，同一笔的不透明度取此处经过的最高值。");
@@ -2121,6 +2132,8 @@ impl Desk {
         let small = Texture::new(16,16,(0..256).map(|i|((i*1301+4093)%65536)as u16).collect()).unwrap();
         if tab==2 {
             b.controls.closed_fill=true;
+        } else if tab==7 {
+            b.controls.deposition=Some(mousedraw_ink::Deposition{adhesion:0.26,glaze:0.68});
         } else if tab==10 {
             b.texture=Some(small);
             b.texture_strength=0.72;

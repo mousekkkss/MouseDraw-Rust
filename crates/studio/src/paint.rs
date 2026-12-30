@@ -55,6 +55,7 @@ impl DisplayInk {
         // A primary-only preview would paint an extra coat in the holes
         // left by a separately spaced second tip. Stream actual worker tiles.
         let preview = !brush.independent_dual()
+            && !brush.has_deposition(spec.tool)
             && !brush.path_geometry(spec.tool)
             && !brush.moving_paper()
             && !brush.prepared_paper_required()
@@ -880,6 +881,19 @@ mod tests {
     mod fence;
     mod segments;
     mod overlap;
+
+    #[test]
+    fn deposition_requires_the_true_layer_even_when_the_pen_is_opaque() {
+        let doc = Document::new(128, 32, Depth::Sixteen).unwrap();
+        let p = InkPoint::new(25., 18., 0.6, 13000);
+        for tool in [Tool::Brush, Tool::Eraser] {
+            let mut brush = Brush::studio_default(tool);
+            brush.controls.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.41, glaze: 1. });
+            let spec = StrokeSpec { brush, tool, color: [65535; 4], seed: 21 };
+            let line = DisplayInk::new(&spec, &doc, p);
+            assert!(!line.preview && !line.predict && line.sampler.is_none());
+        }
+    }
 
     #[test]
     fn independent_masks_do_not_receive_an_unmasked_prediction_or_eraser() {

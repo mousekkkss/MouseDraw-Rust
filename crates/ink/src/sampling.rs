@@ -55,7 +55,7 @@ impl Brush {
     pub fn supports_ink6(&self) -> bool {
         if self.has_procedural() || self.has_head_profile() || self.controls.ribbon.is_some()
             || self.controls.closed_fill || self.controls.paper_motion.is_some()
-            || self.controls.paper_surface.is_some()
+            || self.controls.paper_surface.is_some() || self.controls.deposition.is_some()
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
@@ -126,7 +126,7 @@ impl Brush {
     /// 8-bit target. Basic opacity, flow, scattering and grain do not.
     /// Flat flow is checked separately after applying per-tool overrides.
     pub fn painter_effects(&self) -> bool {
-        self.tilt || self.texture.is_some() || self.has_head_profile()
+        self.tilt || self.texture.is_some() || self.has_head_profile() || self.controls.deposition.is_some()
             || self.dilution != 0. || self.color_pickup != 0.
             || self.dryout != 0. || self.bleed_spread != 0. || self.bleed_glaze != 0.
             || self.head_depth != 0.

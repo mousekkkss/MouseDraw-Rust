@@ -559,6 +559,7 @@ impl Sheet {
     {
         let mask = dst.mask_paint();
         let locked = !mask && dst.alpha_lock();
+        let deposition = b.deposition(pen.tool, mask);
         if locked && pen.tool == Tool::Eraser { return; }
         let cap = if pen.tool == Tool::Eraser { unit(b.opacity) } else { mul(unit(b.opacity), pen.color[3]) };
         if cap == 0 { return; }
@@ -621,7 +622,11 @@ impl Sheet {
                 if let Some(tip) = b.dual.as_ref().filter(|d| d.strength > 0.) {
                     amount = tip.density(amount, page.mask.as_ref().map_or(0, |m| m[k]));
                 }
-                let weight = mul(amount, mul(bound, peak));
+                let weight = if let Some(effect) = deposition {
+                    mul(effect.coverage(amount, peak, original[3]), bound)
+                } else {
+                    mul(amount, mul(bound, peak))
+                };
                 let result = if weight == 0 { original }
                 else if mask { paint_mask(original, paint, weight, pen.tool == Tool::Eraser) }
                 else if pen.tool == Tool::Eraser { erase(original, weight) }

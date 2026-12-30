@@ -134,6 +134,35 @@ fn a_stalled_worker_keeps_every_contact_and_only_one_packet_in_flight() {
 }
 
 #[test]
+fn trial_glaze_uses_the_last_completed_contact_and_replay_can_remove_it() {
+    for sixteen in [false, true] {
+        let red = Trial { sixteen, rgb: [255,0,0], ..Trial::default() };
+        let green = Trial { rgb: [0,255,0], ..red };
+        let mut brush = Brush { size: 8., hardness: 1., opacity: 0.5, pressure_size: false,
+            ..Brush::studio_default(Tool::Brush) };
+        brush.controls.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.4, glaze: 1. });
+        let points = [InkPoint::new(7.5,9.5,1.,1),InkPoint::new(7.5,9.5,0.,9000)];
+        let mut sheet = Sheet::new(Tool::Brush, red);
+        let mut worker = Harness::pause(&mut sheet);
+        enqueue(&mut sheet, red, &brush, &points);
+        enqueue(&mut sheet, green, &brush, &points);
+        worker.drain(&mut sheet);
+        let pixel = |s: &Sheet| s.editor.doc().current_plane().pixel(7,9);
+        assert_eq!(pixel(&sheet), [65535,0,0,32768]);
+        brush.controls.deposition = None;
+        sheet.replay(green, brush);
+        worker.drain(&mut sheet);
+        let mixed = pixel(&sheet);
+        assert_eq!(mixed[3],49152);
+        assert!(mixed[0] > 0 && mixed[1] > mixed[0]);
+        sheet.step(false);
+        assert_eq!(pixel(&sheet), [65535,0,0,32768]);
+        sheet.step(true);
+        assert_eq!(pixel(&sheet), mixed);
+    }
+}
+
+#[test]
 fn stale_replay_is_discarded_after_edit_or_pen_down_and_never_replaces_history() {
     let trial = Trial::default();
     let brush = Brush::studio_default(Tool::Brush);

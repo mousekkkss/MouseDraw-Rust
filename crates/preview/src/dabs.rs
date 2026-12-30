@@ -358,7 +358,8 @@ impl Feedback {
     ) -> Option<Self> {
         let liquid = !matches!(grid, Grid::Screen);
         let brush = &spec.brush;
-        if brush.path_geometry(spec.tool) || brush.moving_paper() || brush.prepared_paper_required() || brush.independent_dual() {
+        if brush.path_geometry(spec.tool) || brush.moving_paper() || brush.prepared_paper_required()
+            || brush.independent_dual() || brush.has_deposition(spec.tool) {
             return None;
         }
         // A cold program belongs to the worker. Do not substitute a round
@@ -534,6 +535,15 @@ mod tests {
         .push_into(InkPoint::new(48.5, 36.5, 1., 500), &mut dabs);
         let corners = [pos2(128., 0.), pos2(0., 0.), pos2(0., 96.), pos2(128., 96.)];
         (spec, doc, corners, dabs[0])
+    }
+
+    #[test]
+    fn deposition_cannot_be_approximated_with_a_plain_preview_prefix() {
+        let (mut spec, doc, corners, dab) = fixture();
+        let draw = |s: &StrokeSpec| Feedback::build(s, &doc, corners, Rect::EVERYTHING, 1., &[], &[dab], &[]);
+        assert!(draw(&spec).is_some());
+        spec.brush.controls.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.57, glaze: 1. });
+        assert!(draw(&spec).is_none());
     }
 
     #[test]

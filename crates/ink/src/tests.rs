@@ -2,6 +2,7 @@ use crate::*;
 
 mod contracts;
 mod contact;
+mod deposition;
 mod drivers;
 mod second;
 mod recipes;

@@ -73,7 +73,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
         dynamics.tilt_scatter,
         dynamics.velocity_scatter
     );
-    channel!(7, controls.flow, controls.opacity, flat_deposit, flow_jitter, dynamics.tilt_flow, dynamics.velocity_flow);
+    channel!(7, controls.flow, controls.opacity, controls.deposition, flat_deposit, flow_jitter, dynamics.tilt_flow, dynamics.velocity_flow);
     channel!(
         8,
         controls.background,
@@ -702,6 +702,32 @@ mod tests {
     }
 
     #[test]
+    fn deposition_draft_undo_redo_and_reopen_keep_bleeding_independent() {
+        let mut cat = Catalogue::new(Path::new(""));
+        let mut draft = open(&mut cat);
+        let before = draft.value.clone();
+        let controls = Some(mousedraw_ink::Deposition { adhesion: 0.2, glaze: 0.75 });
+        draft.value.switch(7,true);
+        draft.value.switch(11,true);
+        draft.value.brush.controls.deposition = controls;
+        draft.value.brush.bleed_glaze = 0.31;
+        draft.record(before.clone(), Group::Single, 1.);
+        draft.step(false);
+        assert!(draft.value == before);
+        draft.step(true);
+        assert_eq!(draft.value.effective().controls.deposition, controls);
+        draft.value.switch(11,false);
+        let applied = cat.apply_draft(&draft,false).unwrap();
+        assert_eq!(applied.controls.deposition, controls);
+        assert_eq!(applied.bleed_glaze, 0.);
+        cat.choices = serde_json::from_slice(&serde_json::to_vec(&cat.choices).unwrap()).unwrap();
+        let mut reopened = open(&mut cat);
+        assert_eq!(reopened.value.effective().controls.deposition, controls);
+        reopened.value.switch(11,true);
+        assert_eq!(reopened.value.effective().bleed_glaze, 0.31);
+    }
+
+    #[test]
     fn suspended_transfer_survives_reopen_without_disabling_basic_pressure_or_shape() {
         use mousedraw_ink::{Driver, InputSource};
         let mut cat = Catalogue::new(Path::new(""));
@@ -717,6 +743,7 @@ mod tests {
         b.pressure_opacity = true;
         b.controls.flow = vec![Driver::default(), signal(InputSource::Speed)];
         b.controls.opacity = vec![signal(InputSource::Pressure), signal(InputSource::Progress)];
+        b.controls.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.42, glaze: 0.79 });
         b.controls.size = vec![signal(InputSource::Tilt)];
         let fields = b.controls.clone();
         d.value.switch(5, true);
@@ -725,6 +752,7 @@ mod tests {
         assert_eq!(applied.controls.size, fields.size);
         assert!(applied.pressure_opacity);
         assert!(applied.controls.flow.is_empty() && applied.controls.opacity.is_empty());
+        assert!(applied.controls.deposition.is_none());
         let store = serde_json::to_vec(&cat.choices).unwrap();
         cat.choices = serde_json::from_slice(&store).unwrap();
         let mut reopened = open(&mut cat);
@@ -736,6 +764,7 @@ mod tests {
         assert!(effective.controls.size.is_empty());
         assert_eq!(effective.controls.flow, fields.flow);
         assert_eq!(effective.controls.opacity, fields.opacity);
+        assert_eq!(effective.controls.deposition, fields.deposition);
     }
 
     #[test]

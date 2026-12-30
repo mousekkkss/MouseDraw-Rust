@@ -63,6 +63,12 @@ fn unit(from: &Value, key: &str, default: f32) -> f32 {
     n(from, key, default).clamp(0.0, 1.0)
 }
 
+fn deposition(from: &Value, glaze: &str) -> Option<mousedraw_ink::Deposition> {
+    let adhesion = unit(from, "adhesion", 0.);
+    let glaze = unit(from, glaze, 0.);
+    (adhesion > 0. || glaze > 0.).then_some(mousedraw_ink::Deposition { adhesion, glaze })
+}
+
 pub(super) const SMUDGE_POWER: f64 = 0.55;
 
 pub(super) fn smudge_strength(raw: &Value, power: f64) -> f32 {
@@ -371,6 +377,7 @@ pub(crate) fn painter(
         preset.warn("湿边与颜料扩散以本机湿混色近似");
     }
     brush.controls.head_profile = head_profile(&source["head - profile"], &mut preset);
+    brush.controls.deposition = deposition(stroke, "glaze-strokes");
     let source_effect = procedural_paper
         || (brush.rotation != 0. && (brush.grain > 0. || head_name.ends_with("head_ink_bleed")))
         || ["adhesion","glaze-strokes","wet-edges"].iter().any(|key|unit(stroke,key,0.)>0.)
@@ -635,6 +642,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     }
     if flag(painter, "enabled") {
         b.controls.head_profile = head_profile(&painter["profile"], &mut preset);
+        b.controls.deposition = deposition(painter, "glaze");
         b.flat_deposit=text(painter,"deposit")=="flat";
         let per_tip=flag(advanced,"enabled") && flag(tex,"enabled")
             && (flag(tex,"perTip") || controls(&tex["depth"],0.).iter()

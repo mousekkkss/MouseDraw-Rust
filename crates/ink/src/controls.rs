@@ -57,6 +57,8 @@ pub struct Controls {
     pub paper_motion: Option<crate::PaperMotion>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
     pub paper_surface: Option<crate::PaperSurface>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
+    pub deposition: Option<crate::Deposition>,
 }
 
 fn off(flag: &bool) -> bool {
@@ -91,7 +93,7 @@ impl<'de> Deserialize<'de> for Controls {
             return Ok(Self {
                 count, scatter, background, spacing, roundness, angle, angle_range,
                 force_direction, size, flow, opacity, head_profile: Curve::default(), ribbon: None, closed_fill: false,
-                paper_motion: None, paper_surface: None,
+                paper_motion: None, paper_surface: None, deposition: None,
             });
         }
         #[derive(Default, Deserialize)]
@@ -113,6 +115,7 @@ impl<'de> Deserialize<'de> for Controls {
             closed_fill: bool,
             paper_motion: Option<crate::PaperMotion>,
             paper_surface: Option<crate::PaperSurface>,
+            deposition: Option<crate::Deposition>,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -122,6 +125,7 @@ impl<'de> Deserialize<'de> for Controls {
             force_direction: c.force_direction, size: c.size, flow: c.flow,
             opacity: c.opacity, head_profile: c.head_profile, ribbon: c.ribbon, closed_fill: c.closed_fill,
             paper_motion: c.paper_motion, paper_surface: c.paper_surface,
+            deposition: c.deposition,
         })
     }
 }
@@ -141,7 +145,7 @@ impl Default for Controls {
             flow: vec![],
             opacity: vec![],
             head_profile: Curve::default(), ribbon: None, closed_fill: false,
-            paper_motion: None, paper_surface: None,
+            paper_motion: None, paper_surface: None, deposition: None,
         }
     }
 }
@@ -159,6 +163,7 @@ impl Controls {
         if let Some(surface) = self.paper_surface {
             self.paper_surface = surface.normalized();
         }
+        self.deposition = self.deposition.and_then(crate::Deposition::normalized);
         self.head_profile.normalize();
         if self.head_profile.0.as_slice() == [[0., 0.], [1., 1.]] {
             self.head_profile.0.clear();

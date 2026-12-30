@@ -232,6 +232,7 @@ impl Raster {
         start: u32, y: u32, source_x: u32,
     ) {
         let a = masks.a.as_ref().unwrap();
+        let deposition = paint.brush.deposition(paint.tool, paint.mask);
         let row = y as usize % SIDE;
         let bits = masks.rows[row];
         let mut col = bits.trailing_zeros() as usize;
@@ -253,9 +254,13 @@ impl Raster {
                 if ink[3] == 0 || (paint.locked && original[3] == 0) { continue; }
                 let second = masks.b.as_ref().map_or(0, |b| b[k]);
                 let density = paint.tip.density(ink[3], second);
-                let mut cap = selection.map_or(paint.cap, |m| mul(paint.cap, m[i]));
-                if let Some(peaks) = a.peaks.as_ref() { cap = mul(cap, peaks[k]); }
-                let weight = mul(density, cap);
+                let cap = selection.map_or(paint.cap, |m| mul(paint.cap, m[i]));
+                let peak = a.peaks.as_ref().map_or(u16::MAX, |peaks| peaks[k]);
+                let weight = if let Some(effect) = deposition {
+                    mul(effect.coverage(density, peak, original[3]), cap)
+                } else {
+                    mul(density, mul(cap, peak))
+                };
                 // Subtraction can remove an earlier deposit. Smudge masks
                 // are single-use: an empty overlap must not undo the work
                 // of another arm which already transported this pixel.

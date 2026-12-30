@@ -263,6 +263,7 @@ impl Raster {
         let dab = mark.dab;
         let flow = dab.flow;
         let mask_paint = surface.mask_paint();
+        let deposition = brush.deposition(tool, mask_paint);
         let locked = !mask_paint && surface.alpha_lock();
         let custom =
             tool == Tool::Brush && !mask_paint && brush.paint_mode != crate::PaintMode::default();
@@ -391,6 +392,7 @@ impl Raster {
         #[cfg(test)]
         let capped_round = capped_round && !self.round_reference;
         let circle = if self.scalar
+            || deposition.is_some()
             || !variants.is_empty()
             || (dynamic && !material_round)
             || (fine && !capped_round)
@@ -417,6 +419,7 @@ impl Raster {
             oval.or_else(|| head.rectangle())
         };
         let image = tool == Tool::Brush && circle.is_none() && !self.scalar
+            && deposition.is_none()
             && !locked && !mask_paint && !custom && !continuous && variants.is_empty()
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
@@ -517,7 +520,7 @@ impl Raster {
                     continue;
                 }
                 // Non-linear ink must see the original pixel throughout a stroke.
-                let capped = custom || dynamic || fine
+                let capped = custom || dynamic || fine || deposition.is_some()
                     || tool != Tool::Smudge
                         && (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
                 if capped || continuous {
@@ -575,6 +578,7 @@ impl Raster {
                     } else {
                         dab.color
                     };
+                    let mut peak = u16::MAX;
                     let (base, paint) = if capped || (continuous && amount < u16::MAX) {
                         let tile = page.get_or_insert_with(|| {
                             let pages = pending.take().expect("uninitialized coverage span");
@@ -599,7 +603,8 @@ impl Raster {
                                 let high = &mut peaks[index];
                                 raised = local_cap > *high;
                                 *high = (*high).max(local_cap);
-                                limit = mul(limit, *high);
+                                if deposition.is_some() { peak = *high; }
+                                else { limit = mul(limit, *high); }
                             }
                             // Even a saturated constant-color pixel may
                             // become more opaque if the pen presses harder.
@@ -620,7 +625,10 @@ impl Raster {
                         paint[3] = amount;
                         (src, paint)
                     };
-                    let weight = mul(paint[3], limit);
+                    let density = deposition.map_or(paint[3], |effect| {
+                        effect.coverage(paint[3], peak, base[3])
+                    });
+                    let weight = mul(density, limit);
                     let color = match tool {
                         Tool::Smudge if mask_paint => {
                             let sample = self.drag.sample((x - left) as usize + i);
