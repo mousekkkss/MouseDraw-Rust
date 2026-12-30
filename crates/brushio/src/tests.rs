@@ -744,7 +744,7 @@ fn embedded_material_motion_matches_prbr_and_legacy_json_on_all_three_tools() {
         let bytes = zip(&[("properties.json", raw.to_string().as_bytes()), ("paper.png", &paper)]);
         let prbr = import("synthetic.prbr", &bytes).unwrap().remove(0);
         let brush = json!({
-            "tip":"round", "size":43, "paper":"sample", "paperSample":source,
+            "name":"合成动态纸面", "tip":"round", "size":43, "paper":"sample", "paperSample":source,
             "painter":{"version":1, "enabled":true, "mapping":name, "relative":true,
                 "phase":0.31, "textureScale":0.13, "textureAngle":0.67, "textureOffset":0.81}
         });
@@ -779,7 +779,7 @@ fn paper_treatment_preserves_once_inverted_source_bytes_and_merges_with_motion()
     let bytes = zip(&[("properties.json", raw.to_string().as_bytes()), ("paper.png", &paper)]);
     let prbr = import("sample.prbr", &bytes).unwrap().remove(0);
     let old = json!([{
-        "size":43,"tip":"round","paper":"sample","paperSample":source,
+        "name":"合成反相纸面","size":43,"tip":"round","paper":"sample","paperSample":source,
         "painter":{"version":1, "enabled":true, "mapping":"warp", "invert":true,
             "softness":0.4, "structure":0.63, "gradation":0.3}
     }]);
@@ -804,7 +804,7 @@ fn inactive_material_controls_do_not_change_tip_texture_or_closed_fill() {
         (true, false, false, true),
     ] {
         let raw = json!([{
-            "tip":"round", "size":32, "paper":"sample", "paperSample":source,
+            "name":"合成固定纸面", "tip":"round", "size":32, "paper":"sample", "paperSample":source,
             "painter":{"version":1,"enabled":enabled,"fill":fill,"mapping":"warp"},
             "advanced":{"enabled":true,"texture":{"enabled":true,"perTip":tip}}
         }]);

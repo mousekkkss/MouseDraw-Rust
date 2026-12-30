@@ -254,14 +254,23 @@ public final class PreviewSmoke extends Instrumentation {
     }
 
     private void verifyReopened(Frame gallery) throws Exception {
-        // On a clean restart the native gallery selects the first (and only)
-        // project. This uses its ordinary hardware keyboard path, without
-        // a file injection, project decoder shortcut or saved bitmap.
+        // Wait for the real cover and the Open button rather than sending a
+        // keyboard event to an asynchronous, possibly still empty gallery.
         stage = "reopen";
-        SystemClock.sleep(1300);
-        sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
-        Frame loaded = await(true, f -> f.differsFrom(gallery) && f.paper > 65
-                && f.middle >= 150 && f.lower >= 150 && f.bands >= 6);
+        Frame card = gallery.projectCard() ? gallery : await(true, Frame::projectCard);
+        tap(card.openX, card.openY);
+        long retryAt = SystemClock.uptimeMillis() + 2500;
+        boolean[] retried = {false};
+        Frame loaded = await(true, f -> {
+            if (f.differsFrom(card) && !f.projectCard() && f.paper > 75
+                    && f.middle >= 150 && f.lower >= 150 && f.bands >= 6) return true;
+            if (!retried[0] && SystemClock.uptimeMillis() >= retryAt
+                    && f.projectCard() && !f.differsFrom(card)) {
+                retried[0] = true;
+                tap(f.openX, f.openY);
+            }
+            return false;
+        });
         progress(stage, loaded.middle + loaded.lower);
         stage = "latest";
         check(loaded.upper >= 150 && loaded.upperBands >= 6);
@@ -430,6 +439,12 @@ public final class PreviewSmoke extends Instrumentation {
         final int left, top, width, height;
         final int[] grid = new int[20 * 12];
         int levels, paper, red, lower, middle, upper, bands, upperBands;
+        int openX, openY;
+
+        boolean projectCard() {
+            return openX != 0 && openY != 0 && paper >= 25 && paper < 70
+                    && upper >= 30 && middle >= 30 && lower >= 30 && bands >= 3;
+        }
 
         Frame(Bitmap image, int x, int y) {
             bitmap = image;
@@ -457,11 +472,22 @@ public final class PreviewSmoke extends Instrumentation {
                         (2 * (i / 20) + 1) * height / 24));
             }
             int total = 0, covered = 0, newest = 0;
+            int buttonRows = 0, centerX = 0, centerY = 0;
             for (int y = 0; y < height; y++) {
                 bitmap.getPixels(row, 0, width, 0, y, width, 1);
+                // Only the lower center, where the gallery puts Open below
+                // the title and project metadata. Exclude the footer.
+                boolean seekButton = y > height * .82f && y < height * .93f;
+                int first = width, last = -1, solid = 0;
                 for (int x = 0; x < width; x++) {
                     int r = Color.red(row[x]), g = Color.green(row[x]), b = Color.blue(row[x]);
                     grey[(r + 2 * g + b) / 4] = true;
+                    if (seekButton && x > width * .46f && x < width * .70f
+                            && r > 85 && r > g + 50 && r > b + 35) {
+                        first = Math.min(first, x);
+                        last = x;
+                        solid++;
+                    }
                     if (x < width * .30f || x > width * .70f
                             || y < height * .33f || y > height * .67f) continue;
                     total++;
@@ -478,6 +504,15 @@ public final class PreviewSmoke extends Instrumentation {
                         covered |= stripe;
                     }
                 }
+                if (solid > width * .052f && last - first < width * .17f) {
+                    centerX += (first + last) / 2;
+                    centerY += y;
+                    buttonRows++;
+                }
+            }
+            if (buttonRows > height * .02f) {
+                openX = left + centerX / buttonRows;
+                openY = top + centerY / buttonRows;
             }
             bitmap.recycle();
             for (boolean present : grey) if (present) levels++;
