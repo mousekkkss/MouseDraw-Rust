@@ -1,7 +1,7 @@
 //! A short-lived tool sample. The latest desired state replaces earlier
 //! states. Only one scheduled trial may hold resources for this view.
 use crate::{brushes::{FLASH_MEMORY, flash_sample}, desk::{Desk, slot}};
-use egui::{Align2, Color32, ColorImage, FontId, Painter, Pos2, Rect, TextureHandle,
+use egui::{Color32, ColorImage, FontId, Painter, Pos2, Rect, TextureHandle,
     TextureOptions, Ui, Vec2, vec2};
 use mousedraw_canvas::{Depth, Tool};
 use mousedraw_workset::{Priority, Ticket};
@@ -70,6 +70,7 @@ struct Trial {
 
 #[derive(Default)]
 pub(super) struct Flash {
+    visible_frame: Option<u64>,
     owner: Option<(u64, Tool, String)>,
     prior: Option<Values>,
     stroke: u64,
@@ -144,7 +145,8 @@ impl Flash {
         let blocked = !d.raw.focused || d.input.contact.is_some() || d.editor.drawing()
             || d.paint.busy() || d.input.gesture.active() || d.input.pan.is_some()
             || d.input.turn.is_some() || d.input.sampling.is_some() || d.input.swatch.is_some()
-            || !d.input.ink_tool() || d.selection_tool_id().is_some() || d.repeat.active()
+            || d.shell.adjust.numeric_readout() || !d.input.ink_tool()
+            || d.selection_tool_id().is_some() || d.repeat.active()
             || d.geometry.active() || d.creative_active() || !d.workbench_available(d.view.rect.center());
         let colors = [d.color, d.background];
         let ended = self.trial.as_ref().is_some_and(|t| d.now >= t.until
@@ -229,12 +231,21 @@ fn draw(painter: &Painter, rect: Rect, trial: &Trial) {
     let mut body = rect;
     if trial.image.is_none() { body.set_height(28. * scale); }
     painter.rect_filled(body, 7., Color32::from_rgba_unmultiplied(37, 39, 44, 243));
-    let label = |x: f32, align, text: &str, shade| {
-        painter.text(rect.min + vec2(x, 14.) * scale, align, text,
-            FontId::proportional(12. * scale), shade);
+    let title = Color32::from_gray(216);
+    let labels = |points| {
+        let font = FontId::proportional(points);
+        (painter.layout_no_wrap(trial.title.clone(), font.clone(), title),
+         painter.layout_no_wrap(trial.value.clone(), font, Color32::WHITE))
     };
-    label(8., Align2::LEFT_CENTER, &trial.title, Color32::from_gray(216));
-    label(190., Align2::RIGHT_CENTER, &trial.value, Color32::WHITE);
+    let (mut left, mut right) = labels(12. * scale);
+    let width = left.size().x + right.size().x;
+    if width > 176. * scale {
+        (left, right) = labels(12. * scale * (174. * scale / width));
+    }
+    let middle = rect.top() + 14. * scale;
+    painter.galley(egui::pos2(rect.left() + 8.*scale, middle - left.size().y/2.), left, title);
+    painter.galley(egui::pos2(rect.right() - 8.*scale - right.size().x, middle - right.size().y/2.),
+        right, Color32::WHITE);
     if let Some(image) = &trial.image {
         let sample = Rect::from_min_size(rect.min + vec2(8., 29.) * scale, vec2(182., 62.) * scale);
         let [r,g,b] = trial.colors[0].map(u32::from);
@@ -251,8 +262,40 @@ pub(super) fn show(d: &mut Desk, ui: &Ui) -> bool {
     }
     let mut flash = d.projection.flash.take().unwrap_or_default();
     let visible = flash.frame(d, ui);
+    flash.visible_frame = visible.then_some(d.frame_count);
     d.projection.flash = Some(flash);
     visible
+}
+
+impl super::Projection {
+    pub(crate) fn shows_brush_trial(&self, frame: u64) -> bool {
+        self.flash.as_ref().is_some_and(|f| f.visible_frame == Some(frame))
+    }
+}
+
+/// The numerical fallback remains legible even when the actual tip is
+/// larger than the viewport. It never reduces the brush diameter itself.
+fn caption_position(area: Rect, size: Vec2, at: Pos2, radius: f32) -> Pos2 {
+    let above = at.y - radius - size.y - 10.;
+    let below = at.y + radius + 10.;
+    let y = if above >= area.top() { above }
+        else if below + size.y <= area.bottom() { below }
+        else if at.y < area.center().y { at.y + 18. }
+        else { at.y - 18. - size.y };
+    egui::pos2(at.x - 0.5 * size.x, y).min(area.max - size).max(area.min)
+}
+
+pub(super) fn caption(painter: &Painter, at: Pos2, r: f32, size: f32, hardness: f32) {
+    let area = painter.clip_rect().shrink(5.);
+    if !area.is_positive() { return; }
+    let message = format!("{} px    硬度 {}%", decimal(size), decimal(hardness*100.));
+    let layout = painter.layout(message, FontId::proportional(13.), Color32::WHITE,
+        (area.width()-14.).max(1.));
+    let pad = vec2(7., 4.);
+    let size = layout.size() + pad*2.;
+    let origin = caption_position(area, size, at, r);
+    painter.rect_filled(Rect::from_min_size(origin, size), 4., Color32::from_black_alpha(190));
+    painter.galley(origin + pad, layout, Color32::WHITE);
 }
 
 #[cfg(test)]

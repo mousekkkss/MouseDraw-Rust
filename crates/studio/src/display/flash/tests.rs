@@ -24,6 +24,44 @@ fn the_readout_fits_each_corner_and_keeps_its_side_at_the_midline() {
 }
 
 #[test]
+fn the_numerical_fallback_stays_in_the_active_pane_when_the_tip_is_larger() {
+    let pane = Rect::from_min_size(pos2(303., 64.), vec2(288., 480.));
+    let label = vec2(178., 24.);
+    for tip in [pane.left_top(), pane.right_top(), pane.center(),
+                pane.left_bottom(), pane.right_bottom()] {
+        for radius in [1., 48., 38_400.] {
+            let origin = caption_position(pane, label, tip, radius);
+            assert!(pane.contains_rect(Rect::from_min_size(origin, label)));
+        }
+    }
+}
+
+#[test]
+fn a_finished_old_job_cannot_supply_the_new_previews_pixels() {
+    let pool = mousedraw_workset::Scheduler::new(1, 8, 64 << 20).unwrap();
+    let task = pool.submit(Priority::Background, 4096, |_| {
+        Ok(ColorImage::new([2, 2], Color32::RED))
+    }).unwrap();
+    // A FIFO barrier in the same lane makes the old result available
+    // before cancel(), covering the completion/cancellation race.
+    pool.submit(Priority::Background, 4096, |_| Ok(())).unwrap().join().unwrap();
+    assert!(task.is_finished());
+    let mut flash = Flash {
+        worker: Some(Pending { task, cancelled: false }),
+        ..Default::default()
+    };
+    flash.stop();
+    flash.trial = Some(Trial {
+        title: "画笔".into(), value: "15 px".into(), colors: [[0;3],[255;3]],
+        zoom: 1., until: 1., pending: true, image: None,
+    });
+    flash.receive(&egui::Context::default());
+    assert!(flash.worker.is_none());
+    assert!(flash.trial.as_ref().unwrap().image.is_none());
+    assert!(flash.trial.as_ref().unwrap().pending);
+}
+
+#[test]
 fn the_tiny_sheet_has_its_own_brush_eraser_and_smudge_pixels() {
     let colors = [[166, 33, 61], [15, 68, 216]];
     for sixteen in [true, false] {

@@ -464,13 +464,7 @@ impl Desk {
                 r * b.hardness,
                 Stroke::new(1., Color32::from_black_alpha(120)),
             );
-            painter.text(
-                at + vec2(0., -r - 10.),
-                egui::Align2::CENTER_BOTTOM,
-                format!("{:.0} px    硬度 {:.0}%", b.size, b.hardness * 100.),
-                egui::FontId::proportional(13.),
-                Color32::LIGHT_RED,
-            );
+            flash::caption(&painter, at, r, b.size, b.hardness);
         }
         if let Some(p) = self.input.hover
             && self.view.hit(p)

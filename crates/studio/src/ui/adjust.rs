@@ -160,6 +160,9 @@ impl Adjust {
     pub fn dragging(&self) -> bool {
         self.active.is_some()
     }
+    pub(crate) fn numeric_readout(&self) -> bool {
+        self.active.is_some_and(|drag| drag.fine || drag.target.kind == Smooth)
+    }
     pub fn modal(&self) -> bool {
         self.edit.is_some()
     }
@@ -391,6 +394,7 @@ impl Desk {
     pub fn adjust_panel(&mut self, ctx: &Context) {
         if let Some(drag) = self.shell.adjust.active
             && (drag.target.rail || drag.horizontal.is_some())
+            && !self.projection.shows_brush_trial(self.frame_count)
         {
             let a = drag.target;
             let c = Chrome::from_visuals(&ctx.style().visuals);
