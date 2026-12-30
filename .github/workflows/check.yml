@@ -9,6 +9,12 @@ on:
       - 'crates/canvas/lab/**'
       - 'tools/package-windows.ps1'
       - 'tools/preview.iss'
+      - 'tools/*update*.ps1'
+      - 'tools/*release*.ps1'
+      - 'tools/*release*.py'
+      - 'tools/production.iss'
+      - '.github/workflows/update-checks.yml'
+      - '.github/workflows/release.yml'
   pull_request:
   workflow_dispatch:
 permissions:
