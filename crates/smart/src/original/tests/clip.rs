@@ -128,3 +128,19 @@ fn reopen_checkpoints_share_the_attachment_across_edits_and_preserve_exact_non_p
     assert!(io::from_bytes(corrupt,CAP,&ctx).is_ok());
     assert!(extract_content(&tampered,id,CAP,&ctx).is_err());
 }
+
+#[test]
+fn selecting_an_embedded_comp_counts_the_same_large_source_only_once(){
+    use canvas::history::comps::{Book,Flags};
+    let ctx=Context::standalone();
+    let mut s=Source::from_bytes(archive(),"sample",CAP,&ctx).unwrap();
+    let mut book=Book::default();
+    let version=book.add(&mut s.doc,"检查共享数据","",Flags::ALL).unwrap();
+    book.save(&mut s.doc).unwrap();
+    let cost=memory(&s.doc);
+    assert_eq!(s.resident(),cost);
+    let (plain,_)=s.composite(cost+MIB,&ctx).unwrap();
+    let (variant,_)=comps::image(&s,Some(version),cost+MIB,1,&ctx).unwrap();
+    assert_eq!(plain.pixel(1,2),variant.pixel(1,2));
+    assert!(comps::image(&s,Some(version),cost-1,1,&ctx).is_err());
+}

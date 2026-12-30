@@ -59,6 +59,7 @@ pub fn replace(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,budge
     let variants=if copies.iter().any(|(_,o)|o.variant.is_some()){
         Some(canvas::history::comps::Book::load(&s.doc)?)
     }else{None};
+    let resident=if variants.is_some(){s.resident()}else{0};
     let scale=Matrix::rescale(s.size(),root.dimensions);
     for (key,mut item) in copies.iter().cloned(){
         ctx.checkpoint()?;
@@ -73,7 +74,7 @@ pub fn replace(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,budge
         }
         item.variant=item.variant.filter(|v|variants.as_ref().is_some_and(|b|b.find(*v).is_ok()));
         if item.variant.is_some(){
-            let allowance=free.saturating_add(memory(&s.doc)).saturating_add(s.bytes.len());
+            let allowance=free.saturating_add(resident);
             let (pixels,mut cap)=comps::image(&s,item.variant,allowance,1,ctx)?;
             let prior=cap;
             refresh(&mut next,key,&item,&pixels,&mut cap,ctx)?;

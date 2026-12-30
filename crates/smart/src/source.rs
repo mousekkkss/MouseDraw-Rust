@@ -260,9 +260,12 @@ impl Source{
         Object{id:unique(d),name:self.name.clone(),format:self.format,dimensions:self.size(),matrix,reset:matrix,
             digest:self.digest.clone(),linked,levels:self.levels,variant:None}
     }
-    pub(super) fn composite(&self,budget:usize,ctx:&Context)->Result<(Tiles,usize)>{
+    pub(super) fn resident(&self)->usize{
         let own=if self.doc.assets.values().any(|v|Arc::ptr_eq(v,&self.bytes)){0}else{self.bytes.len()};
-        let free=budget.checked_sub(memory(&self.doc).saturating_add(own)).ok_or(LIMIT)?;
+        memory(&self.doc).saturating_add(own)
+    }
+    pub(super) fn composite(&self,budget:usize,ctx:&Context)->Result<(Tiles,usize)>{
+        let free=budget.checked_sub(self.resident()).ok_or(LIMIT)?;
         if let Some(t)=io::direct(&self.doc,true){return Ok((t.clone(),free));}
         let pixels=io::flatten(&self.doc,true,free,ctx)?;
         let free=free.checked_sub(pixels.len()*PAGE).ok_or(LIMIT)?;
