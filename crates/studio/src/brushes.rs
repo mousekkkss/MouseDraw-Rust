@@ -531,6 +531,7 @@ impl Catalogue {
             } else if let Some(saved)=self.choices.tuning[slot(Tool::Smudge)].get(key) {
                 result.smudge_drag=Some(saved.drag);
                 result.brush.smudge_strength=saved.smudge_strength;
+                result.brush.set_smudge_flow(saved.smudge_flow());
                 result.brush.smudge_blur=saved.smudge_blur;
                 result.brush.sample_lower=saved.sample_lower;
             }

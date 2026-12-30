@@ -221,7 +221,7 @@ impl Prepare<'_> {
         predicted: &[Dab],
     ) -> Option<Rect> {
         let brush = self.brush;
-        if brush.smudge_strength <= 0. || brush.drag <= 0. {
+        if brush.smudge_gain() <= 0. || brush.drag <= 0. {
             return None;
         }
         if pending.iter().chain(predicted).any(|d| d.pickup.is_some()) {

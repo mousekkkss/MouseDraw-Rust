@@ -76,11 +76,6 @@ fn wet_edges(strength: f32, width: f32) -> Option<mousedraw_ink::WetEdges> {
 
 pub(super) const SMUDGE_POWER: f64 = 0.55;
 
-pub(super) fn smudge_strength(raw: &Value, power: f64) -> f32 {
-    let flow = raw["smear"]["flow"].as_f64().unwrap_or(1.0);
-    (power.clamp(0.0, 1.0) * flow.clamp(0.0, 1.0)) as f32
-}
-
 fn tool_values(size: f32, opacity: f32, flow: f32) -> ToolSettings {
     ToolSettings {
         size: size.clamp(1.0, 4096.0),
@@ -798,7 +793,8 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     }
     let smear = &raw["smear"];
     preset.smudge_drag = Some(unit(smear, "pull", 0.5));
-    b.smudge_strength = smudge_strength(raw, SMUDGE_POWER);
+    b.smudge_strength = SMUDGE_POWER as f32;
+    b.set_smudge_flow(unit(smear, "flow", 1.));
     if smear.is_object() {
         b.smudge_blur = unit(smear, "blur", 0.0);
         b.sample_lower = flag(smear, "lower");

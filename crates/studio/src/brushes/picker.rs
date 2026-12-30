@@ -487,6 +487,7 @@ mod tests {
         paint.drag=0.15;
         drag.drag=0.83;
         drag.smudge_strength=0.71;
+        drag.set_smudge_flow(0.43);
         drag.smudge_blur=0.26;
         drag.sample_lower=true;
         cat.remember(Tool::Brush,&paint);
@@ -506,6 +507,7 @@ mod tests {
                 assert_eq!(preset.for_tool(Tool::Brush).drag,0.15);
                 assert_eq!((other.drag,other.smudge_strength,other.smudge_blur,other.sample_lower),
                     (0.83,0.71,0.26,true));
+                assert_eq!(other.smudge_flow(),0.43);
             }
         }
         cat.items.iter_mut().find(|v|v.key=="base-4").unwrap().preset.smudge_drag=None;

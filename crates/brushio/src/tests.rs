@@ -199,7 +199,8 @@ fn painter_pull_and_smear_controls_survive_edits_copies_and_native_round_trip() 
     let smear = source.for_tool(Tool::Smudge);
     assert_eq!(legacy_parameters(&raw).unwrap(), paint);
     assert_eq!((paint.drag, paint.pickup_blur), (0.875, 0.125));
-    assert_eq!((smear.drag, smear.smudge_strength, smear.smudge_blur), (0.25, 0.275, 0.75));
+    assert_eq!((smear.drag, smear.smudge_strength, smear.smudge_blur), (0.25, 0.55, 0.75));
+    assert_eq!((smear.smudge_flow(),smear.smudge_strength * smear.smudge_flow()),(0.5,0.275));
     assert!(smear.sample_lower);
     for (tool, drag, wet, pull) in [
         (Tool::Brush, 0.375, 0.375, 0.25),
@@ -213,7 +214,9 @@ fn painter_pull_and_smear_controls_survive_edits_copies_and_native_round_trip() 
         let restored: Preset = serde_json::from_slice(&saved).unwrap();
         assert_eq!(restored.for_tool(Tool::Brush).drag, wet);
         assert_eq!(restored.for_tool(Tool::Smudge).drag, pull);
-        assert_eq!(restored.for_tool(Tool::Smudge).smudge_strength, 0.275);
+        let restored = restored.for_tool(Tool::Smudge);
+        assert_eq!((restored.smudge_strength, restored.smudge_flow()), (0.55, 0.5));
+        assert_eq!(restored.smudge_strength * restored.smudge_flow(), 0.275);
     }
     let native = Preset::new("原生", paint);
     let old = serde_json::to_value(&native).unwrap();

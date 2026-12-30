@@ -198,6 +198,11 @@ fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc5() {
     let mut drag = stroke(2, 45.);
     drag.spec.tool = Tool::Smudge;
     drag.spec.brush = Brush::studio_default(Tool::Smudge);
+    drag.spec.brush.set_smudge_flow(0.5);
+    assert!(!drag.portable());
+    assert!(postcard::to_allocvec(&drag).is_err());
+    drag.spec.brush.set_smudge_flow(1.);
+    assert!(drag.portable());
     for op in [draw, drag] {
         assert!(op.portable());
         let before = fingerprint(h.doc());

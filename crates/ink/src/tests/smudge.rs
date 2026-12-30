@@ -22,6 +22,61 @@ fn split(span: usize) -> Grid {
 }
 
 #[test]
+fn separate_smear_flow_changes_gain_only_and_never_reapplies_an_old_multiplier() {
+    for high in [false, true] {
+        for round in [false, true] {
+            let mut b = Brush {
+                size: 32., pressure_size: false, spacing: 1. / 32.,
+                hardness: if round { 0.6 } else { 1. },
+                shape: if round { TipShape::Round } else { TipShape::Rectangle },
+                smudge_strength: 0.5, ..Brush::studio_default(Tool::Smudge)
+            };
+            let old = Brush { smudge_strength: 0.25, ..b.clone() };
+            let saved = serde_json::to_value(&old).unwrap();
+            assert!(saved["controls"].get("smudge_flow").is_none());
+            let old = serde_json::from_value::<Brush>(saved).unwrap().for_precision(high);
+            assert_eq!(old.smudge_flow(), 1.);
+            b.set_smudge_flow(0.5);
+            assert!(!b.supports_ink6());
+            let bytes = serde_json::to_vec(&b).unwrap();
+            let mut b = serde_json::from_slice::<Brush>(&bytes).unwrap().normalized().for_precision(high);
+            assert_eq!((b.smudge_strength, b.smudge_flow()), (0.5,0.5));
+            assert_eq!((b.sampling,b.contact),(old.sampling,old.contact));
+            assert_eq!(b.requires_smudge_tiles(),!round);
+            assert_eq!(b.smudge_gain(),old.smudge_gain());
+            let paint = |brush: Brush| {
+                let mut g = split(5);
+                let mut pen = Stroke::new(brush, Tool::Smudge, INK, 71);
+                pen.push(point(31.5,20.5), &mut g);
+                pen.finish_at(point(34.5,20.5), &mut g);
+                g
+            };
+            let field = paint(b.clone());
+            assert_eq!(field.at(34,20)[0],39725);
+            assert_eq!(field.pixels,paint(old).pixels);
+            b.set_smudge_flow(0.);
+            assert_eq!(paint(b.clone()).writes,0);
+            b.set_smudge_flow(1.);
+            assert!(b.controls.smudge_flow.is_none());
+            assert!(b.supports_ink6());
+            assert_eq!(paint(b).at(34,20)[0],29350);
+        }
+    }
+}
+
+#[test]
+fn smudge_flow_is_canonical_under_repeated_normalization() {
+    for (raw,expected) in [(f32::NAN,1.),(f32::INFINITY,1.),(-1.,0.),(0.,0.),(0.23,0.23),(4.,1.)] {
+        let mut b = Brush::studio_default(Tool::Smudge);
+        b.controls.smudge_flow = Some(raw);
+        let b = b.normalized();
+        assert_eq!(b.smudge_flow(),expected);
+        assert_eq!(b.controls.smudge_flow.is_none(),expected == 1.);
+        assert_eq!(b,b.clone().normalized());
+    }
+}
+
+#[test]
 fn scattered_contacts_cannot_move_colour_without_a_physical_drag() {
     assert!(!Brush::studio_default(Tool::Smudge).requires_smudge_tiles());
     for high in [false, true] {

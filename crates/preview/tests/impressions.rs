@@ -509,6 +509,8 @@ fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
         ..Brush::studio_default(Tool::Smudge)
     });
     spec.tool = Tool::Smudge;
+    for flow in [1., 0.375, 0.] {
+    spec.brush.set_smudge_flow(flow);
     let mut line = PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, spec.seed, [N, N]);
     let mut truth = Editor::new(doc.clone());
     assert!(truth.begin(spec.clone()));
@@ -523,7 +525,7 @@ fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
     let up = InkPoint::new(35.75, 31.25, 1., 13000);
     truth.end_at(up);
     line.finish_at_into(up, &mut contacts);
-    assert_eq!(contacts.iter().filter(|d| d.pickup.is_some()).count(), 2);
+    assert_eq!(contacts.iter().filter(|d| d.pickup.is_some()).count(), if flow == 0. {0} else {2});
     let bytes = gpu.draw(|p| {
         p.rect_filled(Rect::from_min_max(VIEW[0], VIEW[2]), 0., Color32::GREEN);
         p.rect_filled(Rect::from_min_max(Pos2::ZERO, pos2(32., 64.)), 0., Color32::RED);
@@ -535,9 +537,10 @@ fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
             let expected = mousedraw_canvas::rgba8(truth.doc().active_layer().pixels.pixel(x, y));
             for k in 0..4 {
                 assert!(drawn[k].abs_diff(expected[k]) <= 2,
-                    "at {x},{y} preview {drawn:?} vs words {expected:?}");
+                    "flow {flow} at {x},{y} preview {drawn:?} vs words {expected:?}");
             }
         }
+    }
     }
 }
 

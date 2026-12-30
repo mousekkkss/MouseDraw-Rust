@@ -37,6 +37,46 @@ fn local_ink_reopens_without_embedded_images_and_renders_identically_at_both_dep
 }
 
 #[test]
+fn smudge_action_preserves_independent_flow_and_old_effective_strength() {
+    let operation = |strength, flow| {
+        let mut brush = Brush {
+            size: 32., pressure_size: false, spacing: 1. / 32., smudge_strength: strength,
+            ..Brush::studio_default(Tool::Smudge)
+        };
+        brush.set_smudge_flow(flow);
+        let spec = StrokeSpec { brush, tool: Tool::Smudge, color: [65535;4], seed: 41 };
+        json!({"kind":"paint","native":spec,"release":true,
+            "points":[{"x":5.5,"y":3.5,"p":1.,"us":0},{"x":8.5,"y":3.5,"p":1.,"us":4200}]})
+    };
+    let current = operation(0.5,0.5);
+    let old = operation(0.25,1.);
+    assert!(old["native"]["brush"]["controls"].get("smudge_flow").is_none());
+    for bad in [json!(-0.1),json!(1.1),json!([]),json!(true),json!("0.5")] {
+        let mut changed = current.clone();
+        changed["native"]["brush"]["controls"]["smudge_flow"] = bad;
+        assert!(!Step::new("无效涂抹流量",changed).available());
+    }
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut doc = Document::new(13,7,depth).unwrap();
+        for y in 0..7 {
+            let row = doc.active_mut().pixels.row_mut(0,y,13);
+            row[..6].fill([65535,0,0,65535]);
+            row[6..13].fill([0,65535,0,65535]);
+        }
+        let play = |op| {
+            let action = recipe(vec![Step::new("涂抹",op)]);
+            engine::run(doc.clone(),action,Colors::default(),BUDGET,&Context::standalone()).unwrap()
+        };
+        let a = play(current.clone());
+        let b = play(old.clone());
+        assert!(a.current_plane().pixel(8,3)[0]>0);
+        for y in 0..7 { for x in 0..13 {
+            assert_eq!(a.current_plane().pixel(x,y),b.current_plane().pixel(x,y));
+        }}
+    }
+}
+
+#[test]
 fn ribbon_replays_from_local_frames_and_rejects_an_ambiguous_sequence() {
     let mut b = pictured();
     b.controls.ribbon = Some(mousedraw_ink::Ribbon {

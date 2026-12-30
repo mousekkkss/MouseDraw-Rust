@@ -46,7 +46,8 @@ impl<'a> Android<'a> {
         b.scatter = self.number("scatter", b.scatter);
         b.size_jitter = self.number("jitter", b.size_jitter);
         b.angle_jitter = self.number("aj", b.angle_jitter.to_degrees()).to_radians();
-        b.smudge_strength = self.number("mix", b.smudge_strength) * self.number("deposit", 1.0);
+        b.smudge_strength = self.number("mix", b.smudge_strength);
+        b.set_smudge_flow(self.number("deposit", b.smudge_flow()));
         b.smudge_blur = self.number("blur", b.smudge_blur);
         b.wetness = self.number("wet", b.wetness);
         if b.wetness > 0.0 {

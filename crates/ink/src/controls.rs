@@ -67,6 +67,10 @@ pub struct Controls {
     pub wet_edges: Option<crate::WetEdges>,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
     pub paper_recipe: Option<crate::PaperRecipe>,
+    /// Independent transport amount. The absent legacy field means 100%:
+    /// previously saved strengths already contain any imported multiplier.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
+    pub smudge_flow: Option<f32>,
 }
 
 fn off(flag: &bool) -> bool {
@@ -102,7 +106,7 @@ impl<'de> Deserialize<'de> for Controls {
                 count, scatter, background, spacing, roundness, angle, angle_range,
                 force_direction, size, flow, opacity, head_profile: Curve::default(), ribbon: None, closed_fill: false,
                 paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
-                wet_edges: None, paper_recipe: None,
+                wet_edges: None, paper_recipe: None, smudge_flow: None,
             });
         }
         #[derive(Default, Deserialize)]
@@ -128,6 +132,7 @@ impl<'de> Deserialize<'de> for Controls {
             paper_gradation: Option<f32>,
             wet_edges: Option<crate::WetEdges>,
             paper_recipe: Option<crate::PaperRecipe>,
+            smudge_flow: Option<f32>,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -141,6 +146,7 @@ impl<'de> Deserialize<'de> for Controls {
             paper_gradation: c.paper_gradation,
             wet_edges: c.wet_edges,
             paper_recipe: c.paper_recipe,
+            smudge_flow: c.smudge_flow,
         })
     }
 }
@@ -161,12 +167,17 @@ impl Default for Controls {
             opacity: vec![],
             head_profile: Curve::default(), ribbon: None, closed_fill: false,
             paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
-            wet_edges: None, paper_recipe: None,
+            wet_edges: None, paper_recipe: None, smudge_flow: None,
         }
     }
 }
 
 impl Controls {
+    /// A gain-only adjustment cannot change the active stamp walker.
+    pub(crate) fn plain(&self) -> bool {
+        *self == Self { smudge_flow: self.smudge_flow, ..Self::default() }
+    }
+
     pub(crate) fn normalize(&mut self) {
         let range = std::f32::consts::TAU;
         self.angle_range = finite(self.angle_range, 0.0).clamp(-range, range);
@@ -183,6 +194,7 @@ impl Controls {
         self.paper_gradation = self.paper_gradation.map(fraction).filter(|v| *v > 0.);
         self.wet_edges = self.wet_edges.and_then(crate::WetEdges::normalized);
         self.paper_recipe = self.paper_recipe.take().and_then(crate::PaperRecipe::normalized);
+        self.smudge_flow = self.smudge_flow.map(|v| finite(v, 1.).clamp(0., 1.)).filter(|v| *v < 1.);
         self.head_profile.normalize();
         if self.head_profile.0.as_slice() == [[0., 0.], [1., 1.]] {
             self.head_profile.0.clear();

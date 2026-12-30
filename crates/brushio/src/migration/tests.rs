@@ -91,7 +91,9 @@ fn android_xml_copies_and_three_tool_slots_are_independent() {
     assert_eq!(out.tuning[0][&1].dynamics.size.0, [[0.0, 0.0], [1.0, 1.0]]);
     assert_eq!(out.tuning[1][&1].size, 81.0);
     assert!(out.tuning[2][&0].sample_lower);
-    assert_eq!(out.tuning[2][&0].smudge_strength, 0.2);
+    let active = &out.tuning[2][&0];
+    assert_eq!((active.smudge_strength, active.smudge_flow()), (0.8, 0.25));
+    assert_eq!(active.smudge_strength * active.smudge_flow(), 0.2);
 }
 
 #[test]
@@ -177,7 +179,9 @@ fn explicit_wrapped_properties_and_old_smudge_strength_are_joined_by_id() {
     assert_eq!(out.presets.len(), 1);
     assert_eq!(out.presets[0].group.as_deref(), Some("PRBR"));
     assert_eq!(out.presets[0].brush.size, 256.0);
-    assert_eq!(out.tuning[2][&0].smudge_strength, 0.2);
+    let active = &out.tuning[2][&0];
+    assert_eq!((active.smudge_strength, active.smudge_flow()), (0.4, 0.5));
+    assert_eq!(active.smudge_strength * active.smudge_flow(), 0.2);
 }
 
 #[test]
@@ -196,17 +200,21 @@ fn matched_tip_state_owns_smear_flow_and_drag_even_with_a_stale_tools_record() {
         },
         "slots":{"smudge":{"token":"fresh", "images":[null,null,null]}}
     });
-    for (power, expected) in [(json!(0.8), 0.1), (json!(0.), 0.), (Value::Null, 0.06875)] {
+    for (power, strength, expected) in [
+        (json!(0.8),0.8,0.1), (json!(0.),0.,0.), (Value::Null,0.55,0.06875),
+    ] {
         data["localStorage"]["md:tools"]["smudgePower"] = power;
         let out = backup(&serde_json::to_vec(&data).unwrap()).unwrap();
         assert_eq!(out.presets[0].brush.drag, 0.95);
         let active = &out.tuning[2][&0];
-        assert_eq!((active.drag, active.smudge_strength), (0.25, expected));
+        assert_eq!((active.drag, active.smudge_strength, active.smudge_flow()), (0.25, strength, 0.125));
+        assert_eq!(active.smudge_strength * active.smudge_flow(), expected);
         assert_eq!((active.size, active.flow), (52., 0.35));
     }
     data["slots"]["smudge"]["token"] = json!("stale");
     data["localStorage"]["md:tools"]["smudgePower"] = json!(0.8);
     let out = backup(&serde_json::to_vec(&data).unwrap()).unwrap();
     let fallback = &out.tuning[2][&0];
-    assert_eq!((fallback.drag, fallback.smudge_strength), (0.7, 0.6));
+    assert_eq!((fallback.drag, fallback.smudge_strength, fallback.smudge_flow()), (0.7, 0.8, 0.75));
+    assert_eq!(fallback.smudge_strength * fallback.smudge_flow(), 0.6);
 }

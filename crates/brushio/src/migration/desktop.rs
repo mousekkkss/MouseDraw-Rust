@@ -168,7 +168,9 @@ impl Builder {
             // The active slot already contains the chosen diameter and
             // flow. Do not reapply the original PRBR tool defaults here.
             current.drag = preset.smudge_drag.unwrap_or(current.drag);
-            current.smudge_strength = settings::smudge_strength(raw, power);
+            // The preset already owns this slot's smear.flow. Keep it
+            // editable independently of the desktop's tool power.
+            current.smudge_strength = power.clamp(0., 1.) as f32;
         }
         let index = self.resolve(key).unwrap_or_else(|| self.push(key, preset));
         self.output.tuning[slot].insert(index, current);

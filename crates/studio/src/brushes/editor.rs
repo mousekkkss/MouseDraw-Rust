@@ -784,6 +784,9 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
     let tab = cat.tab.min(SECTIONS.len() - 1);
     if tool == Tool::Smudge && matches!(tab, 0 | 2) {
         fraction(ui, "涂抹强度", &mut b.smudge_strength);
+        let mut transfer = b.smudge_flow();
+        fraction(ui, "涂抹流量", &mut transfer);
+        b.set_smudge_flow(transfer);
         fraction(ui, "涂抹模糊", &mut b.smudge_blur);
         ui.checkbox(&mut b.sample_lower, "采样可见下层");
     }

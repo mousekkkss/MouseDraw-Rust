@@ -12,10 +12,21 @@ impl Brush {
         Pull::for_tool(self, Tool::Smudge).is_none()
     }
 
-    /// The strength slider scales the amount of transported pigment. At
-    /// maximum pressure a single pickup keeps 17% of the destination.
+    #[inline]
+    pub fn smudge_flow(&self) -> f32 {
+        self.controls.smudge_flow.unwrap_or(1.)
+    }
+
+    pub fn set_smudge_flow(&mut self, value: f32) {
+        let flow = crate::finite(value, 1.).clamp(0., 1.);
+        self.controls.smudge_flow = (flow < 1.).then_some(flow);
+    }
+
+    /// The tool strength and preset transport flow are independent. Even
+    /// at maximum values a single pickup keeps 17% of the destination.
+    #[inline]
     pub fn smudge_gain(&self) -> f64 {
-        f64::from(self.opacity) * f64::from(self.smudge_strength) * 0.83
+        f64::from(self.opacity) * f64::from(self.smudge_strength) * f64::from(self.smudge_flow()) * 0.83
     }
 }
 
@@ -81,7 +92,7 @@ impl Pull {
             && brush.taper_start == 0.
             && brush.taper_end == 0.
             && brush.airbrush_hz == 0.
-            && brush.controls == Default::default()
+            && brush.controls.plain()
             && brush.dynamics == Dynamics::default())
         .then(Self::default)
     }
@@ -102,7 +113,7 @@ impl Pull {
         let x = f64::from(point.x) - f64::from(prev.x);
         let y = f64::from(point.y) - f64::from(prev.y);
         let travel = x.hypot(y);
-        if travel < 0.001 || brush.drag == 0. || brush.smudge_strength == 0. {
+        if travel < 0.001 || brush.drag == 0. || brush.smudge_gain() == 0. {
             return;
         }
         if let Some(contact) = self.down.take() {
