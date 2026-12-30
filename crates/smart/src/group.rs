@@ -217,6 +217,7 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
             free=free.checked_sub(scene.assets.get(&source.key()).ok_or(BAD)?.len()).ok_or(LIMIT)?;
         }
     }
+    content::incoming_identities(&next,&mut scene,free,ctx)?;
     let plan=io::legacy_originals::layer_sources(&scene,&scene.layers,&next,project,free,ctx)?;
     let keep_child=extras::prepare(&mut scene)?;
     for (i,row) in plan.rows{scene.layers[i].metadata.insert(effect::OLD_ROW.into(),row);}

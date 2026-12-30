@@ -214,6 +214,9 @@ impl App {
                 self.layout_input.discard();
             }
             Event::Back if self.layout_input.cancel_press()=>return,
+            Event::Ui(egui::Event::Key {
+                key: egui::Key::Escape, pressed: true, repeat: false, ..
+            }) if self.cancel_layout_gesture() => return,
             _=>{}
         }
         if (matches!(event, Event::MemoryPressure)

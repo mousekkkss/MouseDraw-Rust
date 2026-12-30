@@ -113,7 +113,7 @@ pub fn restore_layer(point:Document,mut host:Document,cap:usize,ctx:&Context)->R
         if host.layers.len()>=canvas::MAX_LAYERS{return Err("图层数量已达上限".into());}
         layer.clip=false;layer.link=None;layer.parent=None;
     }
-    let plan=io::legacy_originals::layer_sources(&point,&point.layers,&host,false,cap,ctx)?;
+    let plan=io::legacy_originals::restore_sources(&point,&host,cap,ctx)?;
     for (_,row) in plan.rows{layer.metadata.insert(effect::OLD_ROW.into(),row);}
     host.metadata.extend(plan.metadata);
     host.assets.extend(plan.assets);
@@ -129,6 +129,7 @@ pub fn restore_layer(point:Document,mut host:Document,cap:usize,ctx:&Context)->R
     }
     if let Some(dest)=host.layer_mut(id){*dest=layer;}else{host.layers.push(layer);}
     host.active=id;host.edit_mask=false;
+    content::restored_identity(&mut host,id,cap,ctx)?;
     host.canonicalize()?;
     host.validate()?;
     ctx.checkpoint()?;

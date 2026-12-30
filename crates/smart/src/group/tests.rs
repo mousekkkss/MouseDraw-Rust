@@ -275,3 +275,57 @@ fn duplicate_psd_labels_keep_distinct_bytes_and_cannot_overwrite_document_origin
     assert!(restore_layer(point,d.clone(),CAP,&ctx).is_err());
     assert_eq!(&*d.assets[io::ORIGINAL_KEY],&[4,5,6]);
 }
+
+fn old_instances(n:u16)->Document{
+    let mut d=sheet();
+    d.planes.insert("mds1.plane.3".into(),plane(n));
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),
+        r#"{"smart":{"source":3,"id":"same","matrix":[1,0,0,1,0,0]},"opaque":[3,4,5]}"#.into());
+    let mut copy=d.active_layer().clone();
+    copy.id=2;d.layers.push(copy);
+    d
+}
+
+#[test]
+fn restoring_an_old_shared_source_only_splits_its_id_after_the_files_diverge(){
+    let ctx=Context::standalone();
+    let start=old_instances(303);
+    let point=reopen(&isolate_layer(&start,1).unwrap(),&ctx);
+    let restored=restore_layer(point.clone(),start,CAP,&ctx).unwrap();
+    assert_eq!(row(restored.layer(1).unwrap())["smart"]["id"],"same");
+    let mut changed=restore_layer(point.clone(),old_instances(307),CAP,&ctx).unwrap();
+    let first=row(changed.layer(1).unwrap());
+    assert_ne!(first["smart"]["id"],"same");
+    assert_eq!(first["opaque"],json!([3,4,5]));
+    assert_eq!(row(changed.layer(2).unwrap())["smart"]["id"],"same");
+    let count=changed.planes.len();
+    changed=restore_layer(point,changed,CAP,&ctx).unwrap();
+    assert_eq!(changed.planes.len(),count);
+    upgrade(&mut changed,1,CAP,&ctx).unwrap();
+    assert!(!changed.layer(2).unwrap().metadata.contains_key(META));
+    upgrade(&mut changed,2,CAP,&ctx).unwrap();
+    for (layer,n) in [(1,303),(2,307)]{
+        let child=source(&changed,layer,CAP,&ctx).unwrap().into_document();
+        assert_eq!(child.active_layer().pixels.pixel(2,4)[0],n);
+    }
+}
+
+#[test]
+fn embedded_legacy_identifiers_cannot_join_the_outer_document(){
+    let ctx=Context::standalone();
+    let mut parent=old_instances(17);
+    let id=put(&mut parent,old_instances(19),&ctx);
+    let (group,kept)=unpack(&mut parent,id,CAP,&ctx).unwrap();
+    assert!(kept);
+    let inside=parent.layers.iter().filter(|l|l.parent==Some(group)).map(|l|l.id).collect::<Vec<_>>();
+    assert_eq!(inside.len(),2);
+    let first=row(parent.layer(inside[0]).unwrap());
+    let second=row(parent.layer(inside[1]).unwrap());
+    assert_ne!(first["smart"]["id"],"same");
+    assert_eq!(first["smart"]["id"],second["smart"]["id"]);
+    upgrade(&mut parent,inside[0],CAP,&ctx).unwrap();
+    for id in [1,2]{assert!(!parent.layer(id).unwrap().metadata.contains_key(META));}
+    assert_eq!(info(&parent,inside[0]).unwrap().id,info(&parent,inside[1]).unwrap().id);
+    assert_eq!(source(&parent,inside[0],CAP,&ctx).unwrap().into_document()
+        .active_layer().pixels.pixel(2,4)[0],19);
+}

@@ -39,10 +39,34 @@ impl Pending {
     }
 
     pub(super) fn cancel_press(&mut self)->bool {
+        if self.cancel_unfinished() { return true; }
         let down=self.packets.iter().any(|packet|matches!(&packet.item,
             Item::Pointer(p,_) if p.phase==Phase::Down));
         self.discard();
         down
+    }
+
+    /// A tap, a second contact and Escape may arrive before the first
+    /// presentation at the new DPI. Preserve the completed tap, but never
+    /// replay part of a still-active pinch as a fresh one-finger stroke.
+    fn cancel_unfinished(&mut self) -> bool {
+        let mut owners = std::collections::BTreeSet::new();
+        let mut start = 0;
+        for (i, packet) in self.packets.iter().enumerate() {
+            let Item::Pointer(p, _) = &packet.item else { continue; };
+            let key = (p.source as u8, p.id);
+            match p.phase {
+                Phase::Down => {
+                    if owners.is_empty() { start = i; }
+                    owners.insert(key);
+                }
+                Phase::Up | Phase::Cancel => { owners.remove(&key); }
+                _ => {}
+            }
+        }
+        if owners.is_empty() { return false; }
+        if start == 0 { self.discard(); } else { self.packets.truncate(start); }
+        true
     }
 
     fn enqueue(&mut self,project:u64,modifiers:egui::Modifiers,item:Item) {
@@ -74,6 +98,14 @@ impl Pending {
 }
 
 impl App {
+    pub(super) fn cancel_layout_gesture(&mut self) -> bool {
+        self.layout_input.wait_for.is_some()
+            && !self.desk.ime.active()
+            && !self.desk.shortcuts.modal()
+            && !self.desk.context.wants_keyboard_input()
+            && self.layout_input.cancel_unfinished()
+    }
+
     fn wait_for_layout(&mut self)->bool {
         let Some(start)=self.layout_input.wait_for else{return false;};
         if start==self.desk.frame_count {return true;}

@@ -101,17 +101,6 @@ fn sample(data:&[u8])->(usize,[u8;32]){
     key[16..16+n].copy_from_slice(&data[data.len()-n..]);
     (data.len(),key)
 }
-fn same_plane(a:&Tiles,b:&Tiles,work:&mut Budget,ctx:&Context)->Result<bool>{
-    if a.same(b){return Ok(true);}
-    if a.len()!=b.len(){return Ok(false);}
-    for ((x,p),(y,q)) in a.iter().zip(b.iter()){
-        ctx.checkpoint()?;
-        work.spend(mousedraw_canvas::tiles::BYTES)?;
-        if x!=y||p.pixels()!=q.pixels(){return Ok(false);}
-    }
-    Ok(true)
-}
-
 struct Import<'a>{
     source:&'a Document,
     target:&'a Document,
@@ -119,6 +108,7 @@ struct Import<'a>{
     free:Budget,
     ctx:&'a Context,
     plan:LayerSources,
+    hints:hints::Hints,
 }
 impl Import<'_>{
     fn copy_assets(&mut self,needs:BTreeMap<usize,Role>)->Result<BTreeMap<usize,usize>>{
@@ -165,6 +155,13 @@ impl Import<'_>{
                 map.insert(id,id);
                 continue;
             }
+            if let Some(&slot)=self.hints.assets.get(&id)
+                &&slot<parts.len()&&!occupied.contains(&slot)&&patterns.get(&slot)==size
+                &&let Some(prior)=self.target.assets.get(&assets::key(slot))
+                &&same_bytes(prior,data,&mut self.work,self.ctx)?{
+                map.insert(id,slot);
+                continue;
+            }
             // A detached snapshot has a dense table. The original may have
             // the exact same pattern at a different index, including after
             // a previous restore. Reuse it without changing either owner.
@@ -209,8 +206,14 @@ impl Import<'_>{
             self.ctx.checkpoint()?;
             let key=manifest::plane_key(id);
             let plane=self.source.planes.get(&key).ok_or(MISSING)?;
+            if !project&&let Some(&slot)=self.hints.planes.get(&id)
+                &&let Some(prior)=self.target.planes.get(&manifest::plane_key(slot))
+                &&planes_equal(prior,plane,&mut self.work.0,self.ctx)?{
+                map.insert(id,slot);
+                continue;
+            }
             let to=if let Some(prior)=self.target.planes.get(&key){
-                if !project&&same_plane(prior,plane,&mut self.work,self.ctx)?{
+                if !project&&planes_equal(prior,plane,&mut self.work.0,self.ctx)?{
                     map.insert(id,id);
                     continue;
                 }
@@ -228,8 +231,21 @@ impl Import<'_>{
 /// The caller commits the complete plan and the layers in one transaction.
 pub fn layer_sources(source:&Document,layers:&[Layer],target:&Document,project:bool,
     cap:usize,ctx:&Context)->Result<LayerSources>{
+    prepare(source,layers,target,project,hints::Hints::default(),cap,ctx)
+}
+
+/// As layer_sources, with validated reuse of the previous restore's slots.
+pub fn restore_sources(source:&Document,target:&Document,cap:usize,ctx:&Context)->Result<LayerSources>{
+    if source.layers.len()!=1||source.layers[0].id!=source.active{return Err(DAMAGED.into());}
+    let hints=hints::Hints::snapshot(&source.layers[0],target,cap,ctx)?;
+    prepare(source,&source.layers,target,false,hints,cap,ctx)
+}
+
+fn prepare(source:&Document,layers:&[Layer],target:&Document,project:bool,hints:hints::Hints,
+    cap:usize,ctx:&Context)->Result<LayerSources>{
     ctx.checkpoint()?;
-    let mut job=Import{source,target,work:Budget(cap.saturating_mul(4)),free:Budget(cap),ctx,plan:LayerSources::default()};
+    let free=cap.checked_sub(128*(hints.assets.len()+hints.planes.len())).ok_or(BUDGET)?;
+    let mut job=Import{source,target,work:Budget(cap.saturating_mul(4)),free:Budget(free),ctx,hints,plan:LayerSources::default()};
     let mut objects=BTreeMap::new();
     let mut planes=BTreeSet::new();
     let mut used=Vec::new();

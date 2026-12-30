@@ -229,18 +229,7 @@ fn same_source(
     }else{
         let plane=|n|d.planes.get(&format!("mds1.plane.{n}")).ok_or(BAD);
         let (left,right)=(plane(a)?,plane(b)?);
-        if left.same(right){return Ok(());}
-        if left.len()!=right.len(){return Err(CONFLICT.into());}
-        // Include hidden RGB. Pointer equality is only a fast positive.
-        for ((x,p),(y,q)) in left.iter().zip(right.iter()){
-            ctx.checkpoint()?;
-            *work=work.checked_sub(512).ok_or(LIMIT)?;
-            if x!=y{return Err(CONFLICT.into());}
-            if !Arc::ptr_eq(p,q){
-                *work=work.checked_sub(tiles::BYTES).ok_or(LIMIT)?;
-                if p.pixels()!=q.pixels(){return Err(CONFLICT.into());}
-            }
-        }
+        if !io::legacy_originals::planes_equal(left,right,work,ctx)?{return Err(CONFLICT.into());}
     }
     Ok(())
 }
@@ -280,6 +269,60 @@ fn legacy_peers(
         peers.push(v.peer(l.id));
     }
     Ok(peers)
+}
+
+fn rename_legacy(layer:&mut Layer,id:&str,budget:usize)->Result<()>{
+    let mut row:serde_json::Value=serde_json::from_str(legacy_row(layer,budget)?).map_err(|_|BAD)?;
+    row["smart"].as_object_mut().ok_or(BAD)?.insert("id".into(),id.into());
+    let packed=row.to_string();
+    if packed.len()>8*MIB{return Err(LIMIT.into());}
+    layer.metadata.insert(effect::OLD_ROW.into(),packed.into());
+    Ok(())
+}
+
+/// An older snapshot and a later live instance can refer to different
+/// originals under the same legacy identifier. Detach only the restored
+/// instance when there is positive evidence they no longer match.
+pub(super) fn restored_identity(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
+    let layer=d.layer(id).ok_or(MISS)?;
+    if !is_smart(layer)||layer.metadata.contains_key(META){return Ok(());}
+    let data=serde_json::from_str::<Row<Legacy>>(legacy_row(layer,budget)?).map_err(|_|BAD)?.smart;
+    match legacy_peers(d,id,&data,budget,ctx){
+        Ok(_)=>Ok(()),
+        Err(e) if e==CONFLICT=>{
+            let next=unique(d);
+            rename_legacy(d.layer_mut(id).ok_or(MISS)?,&next,budget)
+        }
+        Err(e)=>Err(e),
+    }
+}
+
+/// Identifiers in a nested MDS 1 file belong to its own namespace.
+/// Preserve internal relationships across expansion, never join them to
+/// an identically named source that happens to be in the parent file.
+pub(super) fn incoming_identities(parent:&Document,scene:&mut Document,budget:usize,ctx:&Context)->Result<()>{
+    let old=|l:&Layer|is_smart(l)&&!l.metadata.contains_key(META);
+    if !scene.layers.iter().any(old)||!parent.layers.iter().any(old){return Ok(());}
+    let mut free=budget;
+    let mut identity=|l:&Layer|->Result<Option<String>>{
+        ctx.checkpoint()?;
+        let raw=legacy_row(l,budget)?;
+        free=free.checked_sub(raw.len()+128).ok_or(LIMIT)?;
+        Ok(serde_json::from_str::<Row<Identity>>(raw).map_err(|_|BAD)?.smart.id
+            .filter(|s|!s.is_empty()&&s.len()<256))
+    };
+    let mut taken=BTreeSet::new();
+    for l in &parent.layers{
+        if old(l)&&let Some(id)=identity(l)?{taken.insert(id);}
+    }
+    let mut names=BTreeMap::new();
+    for l in &mut scene.layers{
+        if old(l)&&let Some(id)=identity(l)?&&taken.contains(&id){
+            let fresh=names.entry(id).or_insert_with(||unique(parent));
+            rename_legacy(l,fresh,budget)?;
+        }
+    }
+    Ok(())
 }
 
 /// Import old cached source planes and supported attachments lazily. Neither
