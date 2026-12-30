@@ -49,6 +49,12 @@ fn generated_dng_opens_from_signature_survives_mds_and_can_be_developed_again(){
     let encoded=serde_json::to_string(&info).unwrap();
     assert!(!encoded.contains("serial")&&!encoded.contains("gps"));
     let source=Source::for_layer(&d,d.active_layer()).unwrap();
+    let hist=source.histogram(BUDGET_BYTES,&ctx).unwrap();
+    assert_eq!(hist.total,128*80);
+    assert!(hist.channels);
+    assert_eq!(hist.clipped,[0,0]);
+    assert_eq!(hist.counts.map(|b|b.into_iter().sum::<u32>()),[2560,5120,2560,10240]);
+    assert_eq!(hist.counts[3].iter().take(64).sum::<u32>(),5120);
     let replay=source.decode(info.recipe,BUDGET_BYTES,&ctx).unwrap();
     for y in 0..128{
         for x in 0..80{

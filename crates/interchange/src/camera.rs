@@ -316,3 +316,58 @@ pub(super) fn open(input:&mut (impl Read+Seek),budget:usize,ctx:&Context)->Resul
 }
 
 pub(super) fn sniff(input:&mut(impl Read+Seek),tag:[u8;8])->Result<bool>{probe::has_sensor(input,tag)}
+
+
+/// Counts of black/white-normalized sensor sites, before demosaicing,
+/// white balance, gamut conversion, exposure and the display transfer curve.
+pub struct Histogram{
+    pub counts:[[u32;256];4],
+    pub total:u64,
+    pub clipped:[u64;2],
+    pub channels:bool,
+}
+impl Source{
+    pub fn histogram(&self,budget:usize,ctx:&Context)->Result<Histogram>{
+        ctx.checkpoint()?;
+        if digest(&self.bytes,ctx)?!=self.info.digest{return Err(SOURCE.into());}
+        let limits=limits(budget)?;
+        let file=FlashRaw::open_with(self.bytes.as_ref(),limits).map_err(|e|reason(e,ctx))?;
+        let mut opts=DecodeOptions::new(OutputFormat::NormalizedF32);
+        opts.backend=Backend::Cpu;
+        opts.limits=limits;
+        opts.preview_fallback=false;
+        opts.corruption_policy=CorruptionPolicy::Strict;
+        opts.cancel=Some(CancelToken::from_flag(ctx.cancel_signal()));
+        opts.crop=true;
+        let f=file.decode(opts).map_err(|e|reason(e,ctx))?;
+        let n=dimensions([f.width,f.height])?;
+        let data=f.as_f32().ok_or(BAD)?;
+        if !matches!(f.source,FrameSource::Sensor)||!matches!(f.output,OutputFormat::NormalizedF32)
+            ||!matches!(f.cpp,1|3)||n*u64::from(f.cpp)!=data.len() as u64{
+            return Err("此原稿不能单独读取传感器直方图".into());
+        }
+        let mut hist=Histogram{counts:[[0;256];4],total:0,clipped:[0,0],channels:false};
+        let cpp=f.cpp as usize;
+        for (y,row) in data.chunks_exact(f.width as usize*cpp).enumerate(){
+            if y%32==0{ctx.checkpoint()?;}
+            for (i,v) in row.iter().copied().enumerate(){
+                if !v.is_finite(){return Err(BAD.into());}
+                let bin=((v*256.) as usize).min(255);
+                hist.counts[3][bin]+=1;
+                hist.clipped[0]+=u64::from(v<=0.);
+                hist.clipped[1]+=u64::from(v>=1.);
+                hist.total+=1;
+                let channel=if cpp==3{i%3}else{
+                    match f.cfa.as_ref().map(|c|c.color_at(i,y)){
+                        Some(flashraw::CfaColor::Red)=>0, Some(flashraw::CfaColor::Green)=>1,
+                        Some(flashraw::CfaColor::Blue)=>2,_=>continue,
+                    }
+                };
+                hist.channels=true;
+                hist.counts[channel][bin]+=1;
+            }
+        }
+        ctx.checkpoint()?;
+        Ok(hist)
+    }
+}
