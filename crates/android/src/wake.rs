@@ -68,10 +68,21 @@ impl Wake {
         Ok(())
     }
 
+    /// Render Looper only. A frame may already have consumed this fd event.
+    /// Free the latch before refilling so a simultaneous completion can
+    /// publish another wake. Never drain the callback's own follow-up here.
+    pub(crate) fn consume_ready(&self, refill: impl FnOnce()) -> io::Result<bool> {
+        if !self.consume()? {
+            return Ok(false);
+        }
+        refill();
+        Ok(true)
+    }
+
     /// Clear the latch *after* the read and *before* the scheduled frame.
     /// Signals up to here are covered by that frame. Later ones get a new
     /// byte, even if sent from a worker while render() is still in progress.
-    pub(crate) fn consume(&self) -> io::Result<bool> {
+    fn consume(&self) -> io::Result<bool> {
         loop {
             match self.incoming.recv(&mut [0]) {
                 Ok(_) => {
@@ -89,6 +100,41 @@ impl Wake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_looper_readiness_after_a_frame_cannot_refill_the_same_packet() {
+        let wake = Wake::new().unwrap();
+        let signal = wake.callback();
+        let mut count = 0;
+        assert!(!wake.consume_ready(|| count += 1).unwrap());
+        signal();
+        wake.begin_frame().unwrap();
+        assert!(!wake.consume_ready(|| count += 1).unwrap());
+        assert_eq!(count, 0);
+        for _ in 0..128 {
+            signal();
+        }
+        assert!(wake.consume_ready(|| count += 1).unwrap());
+        assert!(!wake.consume_ready(|| count += 1).unwrap());
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn completion_inside_refill_stays_readable_for_the_next_callback() {
+        let wake = Wake::new().unwrap();
+        let signal = wake.callback();
+        let mut count = 0;
+        signal();
+        let first = wake.consume_ready(|| {
+            count += 1;
+            signal();
+            signal();
+        }).unwrap();
+        assert!(first && count == 1);
+        assert!(wake.consume_ready(|| count += 1).unwrap());
+        assert!(!wake.consume_ready(|| count += 1).unwrap());
+        assert_eq!(count, 2);
+    }
 
     #[test]
     fn idle_read_never_blocks_and_notifications_coalesce_while_hidden() {

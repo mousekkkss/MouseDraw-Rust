@@ -164,9 +164,15 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_consumeWake(
 ) -> jint {
     checked(env, |_| {
         on_desk(|session| {
-            session
-                .wake
-                .consume()
+            let Session { app, window, wake } = session;
+            wake.consume_ready(|| {
+                // Same owner as frame(). Refill the two bounded ink slots
+                // before vsync, without creating a sample, polling other
+                // jobs, accepting a sealed stroke or acquiring a surface.
+                if window.is_some() {
+                    app.end_pointer_batch();
+                }
+            })
                 .map(i32::from)
                 .map_err(|_| "无法接收后台更新".to_owned())
         })
