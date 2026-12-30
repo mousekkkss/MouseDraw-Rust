@@ -210,8 +210,8 @@ impl Hub{
         }
         self.launch(d,"打开智能对象原稿",move|mut doc,cap,ctx|{
             smart::upgrade(&mut doc,id,cap,ctx)?;
-            let source=smart::source(&doc,id,cap,ctx)?;
-            Ok(Done::Child(id,source.name,source.doc))
+            let (name,child)=smart::edit_source(&doc,id,cap,ctx)?;
+            Ok(Done::Child(id,name,child))
         })
     }
     pub(super) fn command(&mut self,d:&mut Desk,id:&str)->Result<()>{
@@ -292,7 +292,11 @@ impl Hub{
                     d.after_history();
                     d.message=message;
                 }
-                Done::Child(layer,name,doc)=>self.sessions.open(d,layer,name,doc)?,
+                Done::Child(layer,name,doc)=>{
+                    let original=smart::Attachment::Placed.present(&doc);
+                    self.sessions.open(d,layer,name,doc)?;
+                    if original{d.message="正在编辑智能对象 · 原件随原稿保留，可用「另存内嵌原件」取回。分享前请检查原文件信息。".into();}
+                }
                 Done::Originals(choices)=>self.ask(d,Dialog::Originals(choices)),
                 Done::Export(data)=>self.ask(d,Dialog::Confirm(data)),
                 Done::Saved(file,kind)=>{

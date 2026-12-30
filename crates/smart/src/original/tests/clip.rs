@@ -130,6 +130,28 @@ fn reopen_checkpoints_share_the_attachment_across_edits_and_preserve_exact_non_p
 }
 
 #[test]
+fn child_edit_reuses_the_placed_file_when_clip_cannot_afford_an_import_copy(){
+    let ctx=Context::standalone();
+    let data=archive();
+    let mut host=scene();
+    let input=Source::from_bytes(data.clone(),"test",CAP,&ctx).unwrap();
+    let id=place(&mut host,input,Fit::Actual,false,CAP,&ctx).unwrap();
+    // The spare budget fits the SQLite image and preview, but not the
+    // additional CLIP source Vec and Arc that a normal file import uses.
+    let tight=9*MIB;
+    let (_,mut child)=edit_source(&host,id,tight,&ctx).unwrap();
+    assert!(!child.assets.contains_key(io::ORIGINAL_KEY));
+    assert!(Arc::ptr_eq(&child.assets[PLACED],&data));
+    assert_eq!(extract_original(&child,Attachment::Placed,"old",CAP,&ctx).unwrap().name,"old - 原件.clip");
+    let changed=Arc::make_mut(child.assets.get_mut(PLACED).unwrap());
+    changed[512]^=0x80;
+    assert!(io::from_bytes(changed,CAP,&ctx).is_ok());
+    assert!(extract_original(&child,Attachment::Placed,"old",CAP,&ctx).is_err());
+    assert_eq!(extract_content(&host,id,CAP,&ctx).unwrap().data,data);
+    assert!(edit_source(&host,id,data.len()-1,&ctx).is_err());
+}
+
+#[test]
 fn selecting_an_embedded_comp_counts_the_same_large_source_only_once(){
     use canvas::history::comps::{Book,Flags};
     let ctx=Context::standalone();

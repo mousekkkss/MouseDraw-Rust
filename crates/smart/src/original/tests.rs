@@ -73,6 +73,58 @@ fn image(format:output::Format)->Arc<[u8]>{
 }
 
 #[test]
+fn placed_png_and_jpeg_retain_the_exact_file_after_several_child_commits(){
+    let ctx=Context::standalone();
+    for (format,ext) in [(output::Format::Jpeg,"jpg"),(output::Format::Png,"png")]{
+        let mut out=Cursor::new(Vec::new());
+        let settings=output::Settings{format,paper:false,depth:Some(Depth::Eight),..Default::default()};
+        output::write(&mut out,&scene(),&settings,CAP,&ctx).unwrap();
+        let data:Arc<[u8]>=out.into_inner().into();
+        let input=Source::from_bytes(data.clone(),"placed",CAP,&ctx).unwrap();
+        assert!(!has_original(&input.doc));
+        let mut host=scene();
+        let id=place(&mut host,input,Fit::Actual,false,CAP,&ctx).unwrap();
+        for iteration in 0..3{
+            let (name,mut doc)=edit_source(&host,id,CAP,&ctx).unwrap();
+            assert_eq!(doc.assets.values().filter(|v|v.as_ref()==data.as_ref()).count(),1);
+            let options=original_choices(&doc,CAP,&ctx).unwrap();
+            assert_eq!(options.len(),1);
+            assert_eq!(options[0].0,Attachment::Placed);
+            let copy=extract_original(&doc,Attachment::Placed,"file.mds",CAP,&ctx).unwrap();
+            if iteration==0{assert!(Arc::ptr_eq(&copy.data,&data));}
+            assert_eq!(copy.data,data);
+            assert_eq!(copy.name,format!("file - 原件.{ext}"));
+            if iteration==2{break;}
+            doc.active_mut().pixels.row_mut(2,1,5)[0]=[65535,0,0,65535];
+            let next=Source::from_document(doc,&name,CAP,&ctx).unwrap();
+            assert_eq!(replace(&mut host,id,next,None,false,CAP,&ctx).unwrap(),1);
+            host=mds::decode_with_limit(&mds::encode(&host,iteration+2,&ctx).unwrap(),CAP,&ctx).unwrap();
+            assert_eq!(info(&host,id).unwrap().format,Format::Mds);
+        }
+    }
+}
+
+#[test]
+fn the_child_editor_never_wraps_native_history_or_duplicates_a_valid_attachment(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let native=Source::from_document(scene(),"native",CAP,&ctx).unwrap();
+    let id=place(&mut d,native,Fit::Actual,false,CAP,&ctx).unwrap();
+    let (_,editor)=edit_source(&d,id,CAP,&ctx).unwrap();
+    assert!(!has_original(&editor));
+    assert!(editor.assets.is_empty());
+    let tiff=image(output::Format::Tiff);
+    let s=Source::from_bytes(tiff.clone(),"placed",CAP,&ctx).unwrap();
+    let id=place(&mut d,s,Fit::Actual,false,CAP,&ctx).unwrap();
+    let (_,editor)=edit_source(&d,id,CAP,&ctx).unwrap();
+    assert!(Arc::ptr_eq(&editor.assets[io::ORIGINAL_KEY],&tiff));
+    assert!(!Attachment::Placed.present(&editor));
+    let mut changed=source(&d,id,CAP,&ctx).unwrap();
+    changed.doc.assets.insert(io::ORIGINAL_KEY.into(),image(output::Format::Jpeg));
+    assert!(into_editor(changed,CAP,&ctx).is_err());
+}
+
+#[test]
 fn plain_import_preserves_file_bytes_across_edits_tab_saves_and_projection(){
     let ctx=Context::standalone();
     let tiff=image(output::Format::Tiff);

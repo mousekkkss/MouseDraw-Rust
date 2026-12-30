@@ -285,6 +285,44 @@ fn approve_copy(d:&mut Desk)->String{
 }
 
 #[test]
+fn original_picker_after_editing_a_placed_jpeg_returns_the_unchanged_file(){
+    let dir=tempfile::tempdir().unwrap();
+    let (mut d,_)=desk(dir.path().to_owned());
+    let mut out=std::io::Cursor::new(Vec::new());
+    let settings=output::Settings{format:output::Format::Jpeg,depth:Some(Depth::Eight),..Default::default()};
+    let ctx=Work::standalone();
+    output::write(&mut out,&scene(1522),&settings,CAP,&ctx).unwrap();
+    let data:Arc<[u8]>=out.into_inner().into();
+    let item=smart::Source::from_bytes(data.clone(),"Sketch",CAP,&ctx).unwrap();
+    let mut doc=scene(91);
+    smart::place(&mut doc,item,smart::Fit::Actual,false,CAP,&ctx).unwrap();
+    d.editor=Editor::new(doc);
+    let parent=d.projects.current.key;
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    assert!(d.has_embedded_source());
+    d.editor.edit("添加画笔",|doc|{
+        doc.active_mut().pixels.row_mut(2,1,18)[0]=[65535,257,514,65535];
+        Ok(())
+    }).unwrap();
+    assert!(d.smart_back());
+    until(&mut d,|d|d.projects.current.key==parent&&!d.interchange.busy());
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    assert_eq!(red(d.editor.doc()),65535);
+    assert!(d.has_embedded_source());
+    d.delivery("sourceOriginal");
+    until(&mut d,|d|d.interchange.smart.prompt.is_some());
+    assert!(!d.requests.iter().any(|r|matches!(r,Request::SaveAs{..})));
+    let filename=approve_copy(&mut d);
+    assert!(filename.ends_with(".jpg"));
+    let dest=dir.path().join(filename);
+    assert!(d.interchange_save(Some(dest.clone())));
+    until(&mut d,|d|!d.interchange.busy());
+    assert_eq!(std::fs::read(dest).unwrap().as_slice(),data.as_ref());
+}
+
+#[test]
 fn recovery_requires_confirmation_before_picking_and_never_changes_the_canvas(){
     let dir=tempfile::tempdir().unwrap();
     let (mut d,_)=desk(PathBuf::new());

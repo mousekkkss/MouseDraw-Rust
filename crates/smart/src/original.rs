@@ -9,16 +9,29 @@ const EMPTY:&str="工程内没有可取回的源文件。可导出当前图像�
 const DAMAGED:&str="无法确认内嵌原件的格式或完整性。已保留工程数据，未写出文件。";
 const MAX_ARCHIVE:usize=128*MIB;
 const SVG:&str="interchange.svg";
+// A user-placed, non-native file is already part of the parent. When an
+// importer returned pixels only, editing the object would otherwise replace
+// that one file with a new MDS containing just the edited pixels.
+const PLACED:&str="mousedraw.smart.placed-original.v1";
+
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlacedFile{
+    format:Format,
+    size:u64,
+    digest:String,
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Attachment{Document,Photoshop,Svg,NativeCrop,LegacyCrop,Reference(u8)}
+pub enum Attachment{Document,Photoshop,Svg,NativeCrop,LegacyCrop,Reference(u8),Placed}
 impl Attachment{
     /// Fixed slots. Legacy records have document-specific ordinals.
-    pub const ALL:[Self;4]=[Self::Document,Self::Photoshop,Self::Svg,Self::NativeCrop];
+    pub const ALL:[Self;5]=[Self::Document,Self::Photoshop,Self::Svg,Self::NativeCrop,Self::Placed];
     fn key(self)->Option<&'static str>{
         match self{
             Self::Document=>Some(io::ORIGINAL_KEY),Self::Photoshop=>Some(io::photoshop::ORIGINAL_KEY),
             Self::Svg=>Some(SVG),Self::NativeCrop=>Some(CROP_SOURCE),
+            Self::Placed=>Some(PLACED),
             Self::LegacyCrop|Self::Reference(_)=>None,
         }
     }
@@ -27,6 +40,8 @@ impl Attachment{
             Self::NativeCrop=>d.assets.contains_key(CROP_SOURCE)&&d.metadata.contains_key(CROP_SOURCE),
             Self::LegacyCrop=>has_legacy_crop(d),
             Self::Reference(i)=>i<64&&io::legacy_originals::hint(d).board,
+            Self::Placed=>d.metadata.get(PLACED).is_some_and(|r|r.len()<=512)
+                &&d.assets.get(PLACED).is_some_and(|v|(8..=MAX_SOURCE).contains(&v.len())),
             _=>self.key().and_then(|k|d.assets.get(k)).is_some_and(|v|(8..=MAX_ARCHIVE).contains(&v.len())),
         }
     }
@@ -36,10 +51,42 @@ impl Attachment{
                 |Format::Gif|Format::Webp|Format::Bmp|Format::Ora),
             Self::Photoshop=>matches!(format,Format::Psd|Format::Psb),
             Self::Svg=>format==Format::Svg,
+            Self::Placed=>!matches!(format,Format::Mds|Format::Mdraw),
             Self::LegacyCrop|Self::NativeCrop=>false,
             Self::Reference(_)=>matches!(format,Format::Png|Format::Jpg|Format::Gif|Format::Webp|Format::Bmp),
         }
     }
+}
+
+/// Decode a placed file for editing. A normal projection or thumbnail never
+/// creates a new attachment. Native sources keep only their checked current
+/// revision: never embed the input archive or its previous revisions here.
+pub fn edit_source(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<(String,Document)>{
+    let checked=source(d,id,budget,ctx)?;
+    into_editor(checked,budget,ctx)
+}
+
+fn into_editor(s:Source,budget:usize,ctx:&Context)->Result<(String,Document)>{
+    ctx.checkpoint()?;
+    if matches!(s.format,Format::Mds|Format::Mdraw){return Ok((s.name,s.doc));}
+    let key=match s.format{
+        Format::Psd|Format::Psb=>io::photoshop::ORIGINAL_KEY,
+        Format::Svg=>SVG,
+        _=>io::ORIGINAL_KEY,
+    };
+    if let Some(existing)=s.doc.assets.get(key){
+        // The decoder verified the bytes and interned this exact Arc.
+        if !Arc::ptr_eq(existing,&s.bytes){return Err(DAMAGED.into());}
+        return Ok((s.name,s.doc));
+    }
+    let mut doc=s.doc;
+    if doc.assets.contains_key(PLACED)||doc.metadata.contains_key(PLACED){return Err(DAMAGED.into());}
+    let record=PlacedFile{format:s.format,size:s.bytes.len()as u64,digest:s.digest};
+    doc.metadata.insert(PLACED.into(),serde_json::to_string(&record).map_err(|_|DAMAGED)?.into());
+    doc.assets.insert(PLACED.into(),s.bytes);
+    memory(&doc,budget,ctx)?;
+    ctx.checkpoint()?;
+    Ok((s.name,doc))
 }
 /// Only a presence check. Decoding, hashing and name selection run on a worker.
 pub fn has_original(d:&Document)->bool{
@@ -142,6 +189,7 @@ pub fn original_choices(d:&Document,budget:usize,ctx:&Context)->Result<Vec<(Atta
         (Attachment::Document,"原始图像或绘画文件"),
         (Attachment::Photoshop,"原始 Photoshop 文档"),
         (Attachment::Svg,"原始 SVG 轮廓"),
+        (Attachment::Placed,"编辑智能对象前置入的原始文件"),
         (Attachment::NativeCrop,"当前工程裁剪或变形前的 MDS 2 快照")
     ]{
         if slot.present(d){out.push((slot,label.into()));}
@@ -269,6 +317,12 @@ pub fn extract_original(d:&Document,slot:Attachment,name:&str,budget:usize,ctx:&
     }
     let bytes=d.assets.get(slot.key().ok_or(EMPTY)?).ok_or(EMPTY)?;
     let format=Format::detect(bytes).filter(|f|slot.accepts(*f)).ok_or(DAMAGED)?;
+    if slot==Attachment::Placed{
+        let record:PlacedFile=serde_json::from_str(d.metadata.get(PLACED).ok_or(DAMAGED)?).map_err(|_|DAMAGED)?;
+        if record.format!=format||record.size!=bytes.len()as u64||record.digest!=source::hash(bytes,ctx)?{
+            return Err(DAMAGED.into());
+        }
+    }
     if slot==Attachment::Document{roles(d,bytes,format,ctx)?;}
     validate(bytes,budget,ctx)?;
     let ext=extension(format,bytes)?;
