@@ -37,8 +37,8 @@ pub(super) fn primary(ui:&mut Ui,name:&str,on:bool)->Response{
 pub(super) fn inset(ui:&mut Ui,h:f32,body:impl FnOnce(&mut Ui)){
     let w=ui.available_width().min(1800.).max(1.);
     ui.allocate_ui_with_layout(vec2(w,h),egui::Layout::left_to_right(egui::Align::Center),|ui|{
+        ui.set_max_width(w);
         ui.add_space(9.);
-        ui.set_max_width((w-18.).max(2.));
         body(ui);
     });
 }
@@ -55,7 +55,7 @@ pub(super) fn small(ui:&mut Ui,text:impl Into<String>){
 }
 pub(super) fn nav(ui:&mut Ui,active:bool,label:&str,w:f32)->bool{
     let text=RichText::new(label).size(13.).color(if active{PINK}else{Color32::from_gray(227)});
-    ui.add_sized([w.max(26.),28.],egui::Button::new(text).fill(if active{HIGHLIGHT}else{Color32::TRANSPARENT}).corner_radius(4.)).clicked()
+    ui.add_sized([w.max(26.),28.],egui::Button::new(text).fill(if active{HIGHLIGHT}else{Color32::TRANSPARENT}).corner_radius(4.).truncate()).clicked()
 }
 
 impl Room{

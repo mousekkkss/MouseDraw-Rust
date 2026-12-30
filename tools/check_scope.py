@@ -74,6 +74,10 @@ flags = {
                          "crates/composite-gpu/", "crates/fusion/", "crates/detail/", "crates/gallery/", "crates/materials/"))
         for path in changes
     ),
+    "diagnostics": all_packages or any(
+        "diagnostics" in path or path.startswith(("crates/studio/src/paint", "crates/studio/src/timing", "crates/preview/src/"))
+        for path in changes
+    ),
     "psd": all_packages or "mousedraw-psd" in scope,
 }
 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as stream:

@@ -7,6 +7,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+diagnostics = ["mousedraw-studio/diagnostics"]
+
 [target.'cfg(target_os = "android")'.dependencies]
 mousedraw-vault = { path = "../vault" }
 mousedraw-studio = { path = "../studio" }

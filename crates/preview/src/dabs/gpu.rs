@@ -825,6 +825,8 @@ impl CallbackTrait for Feedback {
         pass.set_bind_group(0, &slot.bind, &[]);
         pass.set_bind_group(1, &slot.paint.bind, &[]);
         pass.draw(0..4, 0..1);
+        #[cfg(feature="diagnostics")]
+        if let Some(mark)=&self.evidence{mark.encoded();}
     }
 }
 

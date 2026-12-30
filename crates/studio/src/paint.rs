@@ -1,6 +1,8 @@
 //! Input never waits for a raster job or for a GPU readback.
 //! One writer owns the high-precision brush. All raw samples remain available
 //! until acknowledgement, so a lost worker can restart from its input.
+#[cfg(feature="diagnostics")]
+pub(crate) mod diagnostics;
 use mousedraw_canvas::{Change, Document, Editor, InkPoint, StrokeSpec, Tiles, Tool, rgba8};
 use mousedraw_canvas::history::HistoryInk;
 use mousedraw_ink::{Dab, PreviewSampler};
@@ -293,6 +295,8 @@ pub(crate) struct ActionResults {
     samples: usize,
 }
 pub struct Paint {
+    #[cfg(feature="diagnostics")]
+    pub(crate) diagnostics:diagnostics::Monitor,
     lane: Option<Lane>,
     trails: VecDeque<Trail>,
     // Only the visible frame can arm this one-shot deadline. A stationary
@@ -315,6 +319,8 @@ impl Default for Paint {
 impl Paint {
     pub fn with_wake(wake: crate::wake::Wake) -> Self {
         Self {
+            #[cfg(feature="diagnostics")]
+            diagnostics:Default::default(),
             lane: Lane::spawn(wake),
             trails: VecDeque::new(),
             retract: Cell::new(None),
@@ -451,6 +457,8 @@ impl Paint {
     }
     pub fn cancel(&mut self, editor: &mut Editor) {
         if self.trails.back().is_some_and(|t| t.released.is_none()) {
+            #[cfg(feature="diagnostics")]
+            if let Some(t)=self.trails.back(){self.diagnostics.cancel(t.id);}
             self.trails.pop_back();
             if self.trails.is_empty() {
                 editor.cancel();
@@ -467,6 +475,8 @@ impl Paint {
             .sum()
     }
     fn disconnect(&mut self) {
+        #[cfg(feature="diagnostics")]
+        self.diagnostics.restart();
         self.lane = None;
         if let Some(t) = self.trails.front_mut() {
             if t.ack > 0 && t.display.full_prefix {
@@ -522,7 +532,11 @@ impl Paint {
         t.ack = p.ack;
         t.in_flight = t.in_flight.saturating_sub(1);
         t.display.trim(p.ack);
+        #[cfg(feature="diagnostics")]
+        let dirty=match &p.change{Change::None=>false,Change::Tiles(keys)=>!keys.is_empty(),Change::All=>true};
         editor.raster_update(p.pixels, p.change, p.sealed);
+        #[cfg(feature="diagnostics")]
+        self.diagnostics.ack(p.id,p.ack,editor.revision(),p.sealed,dirty,p.completed);
         if p.sealed.is_some() {
             if let Some(up) = t.released {
                 timing
@@ -618,6 +632,10 @@ impl Paint {
                 t.display.trim(t.ack);
                 if let Some(up) = t.released {
                     let changed = commit(editor, t.up);
+                    #[cfg(feature="diagnostics")]
+                    if self.diagnostics.active(){
+                        self.diagnostics.ack(t.id,t.ack,editor.revision(),Some(changed),changed,Instant::now());
+                    }
                     timing.commit.record(up.elapsed());
                     self.committed += 1;
                     self.complete(editor, changed);
@@ -698,6 +716,8 @@ impl Paint {
             if predicted.is_empty() && pending.is_empty() {
                 continue;
             }
+            #[cfg(feature="diagnostics")]
+            let _capture=self.diagnostics.preview(trail.id,line,pending.len(),predicted.len());
             let corners = view.corners(egui::Pos2::ZERO, view.size.to_pos2());
             if wet {
                 let Some(baseline) = trail.baseline.as_ref() else {

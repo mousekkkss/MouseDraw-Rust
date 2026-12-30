@@ -53,6 +53,8 @@ pub fn paint_dabs(
 // Each participant gets a crop of the unconfirmed region. Confirmed marks
 // cannot enlarge the target, even if the stroke crossed the whole canvas.
 struct Feedback {
+    #[cfg(feature="diagnostics")]
+    evidence:Option<crate::diagnostics::Mark>,
     substrate: Option<surface::Backdrop>,
     area: Rect,
     map: Mapping,
@@ -439,6 +441,8 @@ impl Feedback {
             contact_flags,
             batch,
             split,
+            #[cfg(feature="diagnostics")]
+            evidence:crate::diagnostics::capture(),
             slot: AtomicUsize::new(usize::MAX),
         })
     }

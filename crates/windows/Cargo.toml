@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+diagnostics = ["mousedraw-studio/diagnostics"]
+
 [[bin]]
 name = "MouseDraw-Rust"
 path = "src/main.rs"

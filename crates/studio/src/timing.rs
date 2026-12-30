@@ -153,6 +153,8 @@ impl crate::desk::Desk {
             ui.label(format!("输入期间 CPU 准备超出预算   {} / {} 帧",self.timing.over_budget,self.timing.interactive));
             ui.label(format!("{} 次落笔    {} 个采样    {} 次取消",self.timing.contacts,self.timing.points,self.timing.cancelled));
             ui.label(format!("{} 笔已确认   {} 点待计算   峰值 {} 点",self.paint.committed,self.paint.backlog(),self.paint.peak_backlog));
+            #[cfg(feature="diagnostics")]
+            self.paint.diagnostics.panel(ui);
             ui.separator();
             egui::ScrollArea::horizontal().show(ui,|ui|{
                 egui::Grid::new("timers").spacing([10.,8.]).striped(true).show(ui,|ui|{

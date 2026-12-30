@@ -306,6 +306,8 @@ impl Slot {
 }
 
 pub(crate) struct Stroke {
+    #[cfg(feature="diagnostics")]
+    evidence:Option<crate::diagnostics::Mark>,
     path: Path,
     color: [u8; 4],
     hardness: f32,
@@ -322,6 +324,8 @@ impl Stroke {
         };
         Self {
             path,
+            #[cfg(feature="diagnostics")]
+            evidence:crate::diagnostics::capture(),
             color,
             hardness,
             confirmed,
@@ -455,6 +459,8 @@ impl CallbackTrait for Stroke {
             return;
         }
         pass.draw(0..4, 0..1);
+        #[cfg(feature="diagnostics")]
+        if let Some(mark)=&self.evidence{mark.encoded();}
     }
 }
 

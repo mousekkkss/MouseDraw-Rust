@@ -7,6 +7,8 @@
 mod dabs;
 mod geometry;
 mod renderer;
+#[cfg(feature="diagnostics")]
+pub mod diagnostics;
 
 pub use dabs::{paint_dabs, paint_liquid, paint_liquid_with_baseline};
 pub use geometry::Point;

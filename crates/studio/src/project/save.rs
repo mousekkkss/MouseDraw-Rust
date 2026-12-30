@@ -247,6 +247,10 @@ fn available(dir: &Path, title: &str) -> Result<PathBuf, String> {
 }
 #[derive(Default)]
 struct Feedback {
+    #[cfg(feature="diagnostics")]
+    automatic:bool,
+    #[cfg(feature="diagnostics")]
+    schedule_error:bool,
     alert: Option<String>,
     share: Option<PathBuf>,
     launch: Option<Duration>,
@@ -418,6 +422,8 @@ impl Project {
             } else {
                 None
             };
+            #[cfg(feature="diagnostics")]
+            {out.automatic=request.is_none();}
             if let Some(kind) = request.or_else(|| due.then_some(Destination::Library)) {
                 match self.schedule(editor, pool, kind) {
                     Ok(job) => {
@@ -425,6 +431,8 @@ impl Project {
                         self.io.first = now;
                     }
                     Err(e) => {
+                        #[cfg(feature="diagnostics")]
+                        {out.schedule_error=true;}
                         self.io.failed = Some(e.clone());
                         out.alert = Some(e);
                     }
@@ -458,6 +466,8 @@ impl Desk {
         }
         if let Some(elapsed) = feedback.launch {
             p.stats.record(elapsed);
+            #[cfg(feature="diagnostics")]
+            self.paint.diagnostics.save(elapsed,feedback.automatic,feedback.schedule_error);
         }
         if feedback.changed {
             if let Some(path) = &p.current.path {
@@ -483,6 +493,8 @@ impl Desk {
                 }
                 if let Some(elapsed) = m.launch {
                     p.stats.record(elapsed);
+                    #[cfg(feature="diagnostics")]
+                    self.paint.diagnostics.save(elapsed,m.automatic,m.schedule_error);
                 }
             }
         }

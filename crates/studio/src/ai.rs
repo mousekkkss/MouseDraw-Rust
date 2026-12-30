@@ -80,9 +80,6 @@ impl Workspace{
     pub fn visible(&self)->bool{self.room.as_ref().is_some_and(|s|s.open)}
     pub fn modal(&self)->bool{self.room.as_ref().is_some_and(|s|s.open&&(s.full||s.blocked()))}
     pub fn blocks(&self,p:Pos2)->bool{self.modal()||self.room.as_ref().is_some_and(|r|r.open&&r.bounds.is_some_and(|a|a.contains(p)))}
-    pub fn drawing_box(&self)->bool{
-        self.room.as_ref().is_some_and(|s|s.open&&!s.full&&!s.blocked()&&s.page==Page::Boxes&&s.regions.edit)
-    }
     pub fn reset_graphics(&mut self){
         if let Some(r)=self.room.as_deref_mut(){
             r.images.clear();r.scene.release();r.mixer.reset_graphics();

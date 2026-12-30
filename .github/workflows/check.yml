@@ -121,6 +121,11 @@ jobs:
           cargo test --locked -p mousedraw-fusion --test vulkan -- --ignored --nocapture
           cargo test --locked -p mousedraw-detail synthetic_gpu_dense_skip_and_resize_match_the_analytic_solution -- --ignored --nocapture
           cargo test --locked -p mousedraw-studio offscreen_ -- --ignored --nocapture
+      - name: Verify optional local frame diagnostics on software Vulkan
+        if: steps.scope.outputs.diagnostics == 'true'
+        run: |
+          cargo test --locked -p mousedraw-studio -p mousedraw-preview --features diagnostics --lib diagnostics
+          cargo test --locked -p mousedraw-studio --features diagnostics --lib offscreen_feedback_is_acknowledged -- --ignored --nocapture
       - name: Inspect synthetic frames
         if: always() && steps.scope.outputs.visual == 'true'
         run: |

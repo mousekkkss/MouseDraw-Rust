@@ -98,13 +98,6 @@ pub(super) struct Product{
     pub elapsed:u64,pub entries:Vec<Entry>,pub issue:String,
 }
 impl Product{
-    pub fn place(&mut self,d:&Desk)->Result<()>{
-        if d.editor.doc().dimensions()!=self.plan.canvas{
-            if self.plan.area.is_some(){return Err("目标画布尺寸不符，需先适配或从历史打开".into());}
-            self.plan.canvas=d.editor.doc().dimensions();
-        }
-        Ok(())
-    }
     fn record(&mut self,store:&Library,ctx:&Work){
         for img in &self.images{
             match store.save(&self.plan,img,self.coverage.as_ref(),self.elapsed,ctx){
@@ -288,7 +281,7 @@ impl Jobs{
         self.running=Some(Running{task,label,progress,fraction,start:Instant::now()});
         Ok(())
     }
-    pub fn tick(&mut self,d:&mut Desk,svc:&mut Services)->Result<()>{
+    pub fn tick(&mut self,d:&Desk,svc:&mut Services)->Result<()>{
         if let Some(pool)=&self.pool{
             pool.set_drawing(d.editor.drawing()||d.paint.busy()||d.input.contact.is_some());
             pool.adapt(mousedraw_workset::Load{

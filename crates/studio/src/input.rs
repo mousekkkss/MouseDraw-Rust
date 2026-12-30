@@ -539,6 +539,8 @@ impl Desk {
                     self.paint.point(&mut self.editor, point);
                     self.input.last = Some(point);
                 }
+                #[cfg(feature="diagnostics")]
+                self.paint.observe_input(p,received,self.projects.current.key);
                 self.input.hover = Some(pos);
             }
             if release {
@@ -724,6 +726,8 @@ impl Desk {
                 }
             }
             self.timing.begin(received);
+            #[cfg(feature="diagnostics")]
+            self.paint.observe_input(p,received,self.projects.current.key);
             self.input.contact = Some(id);
             self.input.finger_origin = (p.source == Source::Finger).then_some((p, pos));
             self.input.spray = (spray > 0.).then_some((received, spray));

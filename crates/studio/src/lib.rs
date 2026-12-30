@@ -167,7 +167,11 @@ impl App {
     /// Native platforms with a comparable monotonic sample clock can
     /// backdate the preview without changing any recorded point or pressure.
     pub fn pointer_at(&mut self, p: Pointer, sampled: Instant) {
+        #[cfg(feature="diagnostics")]
+        self.desk.paint.diagnostics.clock(Some(sampled));
         self.event(Event::Pointer(p));
+        #[cfg(feature="diagnostics")]
+        self.desk.paint.diagnostics.clock(None);
         if matches!(p.phase, Phase::Down | Phase::Move)
             && self.desk.input.contact == Some((p.source, p.id))
         {
@@ -198,6 +202,8 @@ impl App {
             return Ok(Some(Duration::from_millis(8)));
         };
         let acquired = Instant::now();
+        #[cfg(feature="diagnostics")]
+        self.desk.paint.diagnostics.before_frame();
         self.desk
             .timing
             .surface
@@ -230,6 +236,13 @@ impl App {
             .timing
             .prepared(work, self.desk.refresh, self.desk.paint.busy());
         frame.present();
+        #[cfg(feature="diagnostics")]
+        if self.desk.paint.diagnostics.active(){
+            let active=self.desk.paint.busy()||self.desk.timing.interacting();
+            self.desk.paint.diagnostics.present(paint::diagnostics::Frame{
+                start,acquired,rendered,submitted,returned:Instant::now(),active,refresh:self.desk.refresh,
+            });
+        }
         self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);
         self.desk.timing.present(start, self.desk.editor.drawing());
         let now = Instant::now();

@@ -412,6 +412,10 @@ impl Desk {
             self.resources.trim_gpu = true;
         }
         let painter = ui.painter().with_clip_rect(self.view.rect);
+        #[cfg(feature="diagnostics")]
+        if self.paint.diagnostics.active()&&!self.geometry.active()&&!self.repeat.active()&&self.retouch.preview().is_none(){
+            self.paint.diagnostics.canvas(self.projects.current.key,self.editor.revision());
+        }
         self.paint.paint(
             &painter,
             &self.view,

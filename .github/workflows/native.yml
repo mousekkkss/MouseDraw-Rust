@@ -12,6 +12,10 @@ on:
         type: choice
         options: [preview, check]
         default: preview
+      diagnostics:
+        description: Include the optional local instrument panel, disabled at launch
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       platform:
@@ -20,10 +24,14 @@ on:
       mode:
         type: string
         default: preview
+      diagnostics:
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
   CARGO_TERM_COLOR: never
+  DIAGNOSTIC_FLAGS: ${{ inputs.diagnostics && '--features diagnostics' || '' }}
   CARGO_INCREMENTAL: "0"
 jobs:
   windows:
@@ -47,13 +55,13 @@ jobs:
       - name: Test Win32 input, native shell, project locks and file recovery
         run: |
           if ("${{ inputs.mode }}" -eq "preview") {
-            cargo test --locked --release -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
+            cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
           } else {
-            cargo test --locked -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
+            cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
           }
       - name: Release-mode executable
         if: inputs.mode == 'preview'
-        run: cargo build --locked --release -p mousedraw-windows
+        run: cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows
       - name: Portable archive and per-user installer
         if: inputs.mode == 'preview'
         run: ./tools/package-windows.ps1
@@ -115,9 +123,9 @@ jobs:
       - name: Cross-compile Rust and JNI
         run: |
           if [ "${{ inputs.mode }}" = preview ]; then
-            cargo build --locked --release --target aarch64-linux-android -p mousedraw-android
+            cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release --target aarch64-linux-android -p mousedraw-android
           else
-            cargo check --locked --target aarch64-linux-android -p mousedraw-android
+            cargo check --locked ${{ env.DIAGNOSTIC_FLAGS }} --target aarch64-linux-android -p mousedraw-android
           fi
       - name: Test the Android input queue, pressure history and native handoff
         if: inputs.mode == 'check'

@@ -170,8 +170,14 @@ impl Room{
                 if icon(ui,Icon::Settings,"服务设置",false,24.).clicked(){self.services.dialog=true;}
             });
         });
-        let stage=if b.project.board.is_none(){0}else if b.frames(true).is_empty(){1}else if b.frame(true).is_some_and(|f|f.current().is_some()){4}
-            else if b.board_params.prompt.is_empty()&&b.frame(true).is_none_or(|f|f.prompt.is_empty()){2}else{3};
+        let stage=match self.page{
+            Page::Export if b.project.board.is_none()=>0,
+            Page::Export=>4,
+            Page::Generate if self.subpage==2=>2,
+            Page::Boxes if b.project.board.is_none()=>0,
+            Page::Boxes if self.regions.create||b.frame(true).is_none()=>1,
+            _=>3,
+        };
         ui.separator();
         ui.horizontal(|ui|{
             let w=(ui.available_width()-20.)/5.;
@@ -180,6 +186,12 @@ impl Room{
                 if nav(ui,stage==i,label,w){
                     self.page=match i{0|4=>Page::Export,2=>Page::Generate,_=>Page::Boxes};
                     self.subpage=if i==2{2}else{0};
+                    self.regions.cancel(Some(b));
+                    self.regions.edit=i==1;
+                    if i==1{self.regions.create=true;self.regions.hidden=false;}
+                    if i==0&&b.project.board.is_some(){
+                        let r=self.files.open(d,b,true,In::Base);self.tell(r);
+                    }
                 }
             }
         });
@@ -196,9 +208,11 @@ impl Room{
         self.tell(r);
     }
     fn strip(&mut self,d:&Desk,b:&mut Book,ui:&mut Ui){
-        ui.horizontal_wrapped(|ui|{
+        ui.horizontal(|ui|{
             let mut all=self.all_candidates;
-            let width=(ui.available_width()-5.)*0.5;
+            ui.spacing_mut().item_spacing.x=2.;
+            ui.spacing_mut().button_padding.x=2.;
+            let width=((ui.available_width()-3.)*0.5).floor();
             if nav(ui,!all,"当前框",width){all=false;}
             if nav(ui,all,"全部框",width){all=true;}
             self.all_candidates=all;
