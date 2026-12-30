@@ -75,6 +75,98 @@ fn nested_edits_only_clean_after_the_containing_file_is_saved(){
         .filter(|f|f.path().extension().is_some_and(|x|x=="mds")).count(),1);
 }
 #[test]
+fn a_stroke_during_application_exit_keeps_the_child_and_gets_its_own_recovery_log(){
+    let root=tempfile::tempdir().unwrap();
+    let (mut d,_)=desk(root.path().to_owned());
+    let parent=d.projects.current.key;
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    let child=d.projects.current.key;
+    let log=d.projects.current.io.log_path.clone();
+    d.prompt_close(true);
+    d.tick_tabs();
+    assert!(d.interchange.busy());
+    // Simulate a completed edit arriving between a close request and the
+    // following journal tick. The parent has not been modified yet.
+    ink(&mut d,9273);
+    d.tick_projects();
+    assert!(d.editor.committed_unsaved());
+    let mut state=std::mem::take(&mut d.interchange);
+    assert!(state.smart.sessions.tick(&mut d,false).is_err());
+    d.interchange=state;
+    assert_eq!(d.projects.current.key,child);
+    d.tick_tabs();
+    assert!(!d.requests.iter().any(|r|matches!(r,Request::Exit)));
+    assert_eq!(red(d.project_editor(parent).unwrap().doc()),901);
+    until(&mut d,|d|!d.projects.current.io.busy()&&log.exists());
+    assert_eq!(red(&mousedraw_mds::load(&log,&Work::standalone()).unwrap().0),9273);
+    assert!(d.editor.committed_unsaved());
+    assert!(d.smart_back());
+    until(&mut d,|d|!d.interchange.busy()&&d.projects.current.key==parent);
+    assert_eq!(red(d.editor.doc()),9273);
+    assert!(!log.exists());
+}
+
+#[test]
+fn switching_away_during_discard_preserves_the_child_and_the_last_applied_parent(){
+    let root=tempfile::tempdir().unwrap();
+    let (mut d,_)=desk(root.path().to_owned());
+    let parent=d.projects.current.key;
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    let child=d.projects.current.key;
+    let log=d.projects.current.io.log_path.clone();
+    ink(&mut d,701);
+    assert!(d.smart_save());
+    until(&mut d,|d|!d.interchange.busy()&&!d.editor.unsaved()&&!d.projects.current.io.busy());
+    ink(&mut d,22777);
+    until(&mut d,|d|!d.projects.current.io.busy()&&log.exists());
+    let mut state=std::mem::take(&mut d.interchange);
+    state.smart.sessions.request(&mut d,Intent::Discard).unwrap();
+    d.interchange=state;
+    assert_eq!(red(d.project_editor(parent).unwrap().doc()),701);
+    d.tick_projects();
+    d.choose_tab(parent);
+    let mut state=std::mem::take(&mut d.interchange);
+    assert!(state.smart.sessions.tick(&mut d,false).is_err());
+    d.interchange=state;
+    until(&mut d,|d|d.projects.current.key==parent);
+    assert_eq!(red(d.editor.doc()),701);
+    assert!(d.project_editor(child).unwrap().committed_unsaved());
+    d.choose_tab(child);
+    until(&mut d,|d|d.projects.current.key==child&&!d.projects.current.io.busy()&&log.exists());
+    assert_eq!(red(&mousedraw_mds::load(&log,&Work::standalone()).unwrap().0),22777);
+    ink(&mut d,55441);
+    until(&mut d,|d|!d.projects.current.io.busy());
+    assert_eq!(red(&mousedraw_mds::load(&log,&Work::standalone()).unwrap().0),55441);
+    assert!(d.editor.unsaved());
+}
+
+#[test]
+fn refusing_to_close_an_ancestor_never_rolls_back_its_applied_contents(){
+    let (mut d,_)=desk(PathBuf::new());
+    let parent=d.projects.current.key;
+    d.delivery("smartEdit");
+    until(&mut d,|d|d.interchange.smart_child(d.projects.current.key));
+    let child=d.projects.current.key;
+    ink(&mut d,4211);
+    assert!(d.smart_save());
+    until(&mut d,|d|!d.interchange.busy()&&!d.editor.unsaved());
+    let mut state=std::mem::take(&mut d.interchange);
+    state.smart.sessions.open(&mut d,1,"nested".into(),scene(221)).unwrap();
+    d.interchange=state;
+    let grandchild=d.projects.current.key;
+    d.choose_tab(child);
+    until(&mut d,|d|d.projects.current.key==child);
+    let mut state=std::mem::take(&mut d.interchange);
+    let message=state.smart.sessions.request(&mut d,Intent::Discard).unwrap_err();
+    d.interchange=state;
+    assert!(message.contains("更深"));
+    assert_eq!(red(d.project_editor(parent).unwrap().doc()),4211);
+    assert_eq!(red(d.project_editor(grandchild).unwrap().doc()),221);
+}
+
+#[test]
 fn a_changed_parent_cannot_be_overwritten_by_the_child_or_by_a_late_job(){
     let (mut d,_)=desk(PathBuf::new());
     let parent=d.projects.current.key;

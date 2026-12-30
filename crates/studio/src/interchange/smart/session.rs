@@ -31,6 +31,9 @@ struct Exit{
 }
 fn in_flight(d:&Desk)->bool{
     d.editor.drawing()||d.paint.busy()||d.input.contact.is_some()||d.edits.modal()||d.filters.busy()
+        ||d.typography.busy()||d.paths.busy()||d.aids.busy()||d.retouch.busy()||d.history_tools.busy()
+        ||d.scaling.busy()||d.patterns.busy()||d.gradient.busy()||d.styles.busy()||d.bucket.busy()
+        ||d.measures.busy()||d.actions.busy()
 }
 #[derive(Default)]
 pub(super) struct Sessions{
@@ -239,7 +242,11 @@ impl Sessions{
     fn poll(&mut self,d:&mut Desk)->Result<()>{
         if let Some(result)=self.pending.as_mut().and_then(|p|p.task.try_take()){
             let job=self.pending.take().ok_or(CHANGED)?;
-            if job.intent==Intent::Auto&&d.project_editor(job.key).is_none_or(|e|e.drawing()||e.revision()!=job.revision){return Ok(());}
+            if job.intent==Intent::Auto&&((d.projects.current.key==job.key&&in_flight(d))
+                ||d.project_editor(job.key).is_none_or(|e|e.drawing()||e.revision()!=job.revision)){
+                if let Some(row)=self.rows.get_mut(&job.key){row.blocked=false;row.idle=d.now;}
+                return Ok(());
+            }
             let key=job.key;
             if let Err(e)=result.and_then(|steps|self.apply(d,job,steps)){
                 if let Some(row)=self.rows.get_mut(&key){row.blocked=true;}
@@ -282,8 +289,7 @@ impl Sessions{
         let Some(row)=self.rows.get_mut(&key)else{return Ok(());};
         let revision=d.editor.revision();
         if row.seen!=revision{row.idle=d.now;row.seen=revision;row.blocked=false;}
-        if row.blocked||d.editor.drawing()||d.paint.busy()||d.edits.modal()||d.filters.busy()
-            ||d.gallery.open||!d.editor.unsaved(){return Ok(());}
+        if row.blocked||d.gallery.open||!d.editor.unsaved()||in_flight(d){return Ok(());}
         let delay=(d.projects.delay_ms as f64*0.001).clamp(0.55,4.);
         let wait=row.idle+delay-d.now;
         if wait>0.{d.context.request_repaint_after(Duration::from_secs_f64(wait.min(4.)));return Ok(());}
