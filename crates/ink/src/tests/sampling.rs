@@ -7,6 +7,64 @@ fn near(value: f32, expected: f32) {
 }
 
 #[test]
+fn automatic_random_streams_freeze_at_contact_and_manual_choices_stay_explicit() {
+    let mut preset = Brush {
+        sampling: Sampling::Legacy, contact: Contact::Legacy,
+        size: 10., pressure_size: false, count: 2, spacing: 0.25,
+        opacity: 0.79, flow: 0.17, hardness: 0.65, ratio: 0.67,
+        angle_jitter: 1., scatter: 0.5, size_jitter: 0.4, hue_jitter: 0.8,
+        ..Default::default()
+    };
+    preset.controls.match_sampler_random = true;
+    assert!(!preset.supports_ink6());
+    let stored = serde_json::to_vec(&preset).unwrap();
+    let restored: Brush = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(restored, preset);
+    let draw = |b: Brush| {
+        let mut grid = Grid::blank(3);
+        let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 1);
+        let mut preview = PreviewSampler::new(b, Tool::Brush, INK, 1, grid.size());
+        let (mut marks, mut shown) = (Vec::new(), Vec::new());
+        for sample in [point(31.5,20.5), point(39.5,21.5), point(42.5,24.5)] {
+            pen.push_into(sample,&mut grid,&mut marks);
+            preview.push_into(sample,&mut shown);
+        }
+        let up = point(45.5,21.5);
+        pen.finish_at_into(up,&mut grid,&mut marks);
+        preview.finish_at_into(up,&mut shown);
+        assert_eq!(marks,shown);
+        (marks,grid.pixels)
+    };
+    for high in [false,true] {
+        let resolved = restored.clone().for_precision(high);
+        assert_eq!(resolved.sampling, if high {Sampling::Native} else {Sampling::Classic});
+        assert_eq!(resolved.classic_random, !high);
+        assert!(!resolved.controls.match_sampler_random && resolved.supports_ink6());
+        assert_eq!(resolved.clone().for_precision(!high),resolved);
+        let expected = draw(resolved);
+        if !high {
+            let first = expected.0[0];
+            let roll = |n: u32| (n as f64 / 4294967296.0) as f32;
+            near(first.radius, 5. * (1. - 0.4 * roll(270369)));
+            near(first.x, 31.5 + 5. * (2. * roll(67634689) - 1.));
+            near(first.y, 20.5 + 5. * (2. * roll(2647435461) - 1.));
+            near(first.angle, 2. * roll(307599695) - 1.);
+        }
+        for choice in [false,true] {
+            let mut manual = restored.clone();
+            manual.set_classic_random(choice);
+            let value = serde_json::to_value(&manual).unwrap();
+            assert!(value["controls"].get("match_sampler_random").is_none());
+            let saved = serde_json::from_value::<Brush>(value).unwrap().for_precision(high);
+            assert_eq!(saved.classic_random,choice);
+            let actual = draw(saved);
+            assert_eq!(actual.0 == expected.0, choice != high);
+            assert_eq!(actual.1 == expected.1, choice != high);
+        }
+    }
+}
+
+#[test]
 fn ink6_checks_actual_pitch_and_aspect_bounds_without_disabling_common_tools(){
     for tool in [Tool::Brush,Tool::Eraser,Tool::Smudge] {
         for high in [false,true] {

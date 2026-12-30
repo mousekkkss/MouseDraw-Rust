@@ -85,6 +85,10 @@ pub struct Controls {
     pub contact_wash: bool,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
     pub pigment: Option<crate::Pigment>,
+    /// Resolve the source's random streams together with its segment
+    /// sampler. The working stroke retains only Brush::classic_random.
+    #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
+    pub match_sampler_random: bool,
 }
 
 fn no_pigment(scales: &[f32; 2]) -> bool {
@@ -133,6 +137,7 @@ impl<'de> Deserialize<'de> for Controls {
                 pigment_jitter: [0.; 2],
                 contact_wash: false,
                 pigment: None,
+                match_sampler_random: false,
             });
         }
         #[derive(Default, Deserialize)]
@@ -163,6 +168,7 @@ impl<'de> Deserialize<'de> for Controls {
             pigment_jitter: [f32; 2],
             contact_wash: bool,
             pigment: Option<crate::Pigment>,
+            match_sampler_random: bool,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -181,6 +187,7 @@ impl<'de> Deserialize<'de> for Controls {
             pigment_jitter: c.pigment_jitter,
             contact_wash: c.contact_wash,
             pigment: c.pigment,
+            match_sampler_random: c.match_sampler_random,
         })
     }
 }
@@ -206,6 +213,7 @@ impl Default for Controls {
             pigment_jitter: [0.; 2],
             contact_wash: false,
             pigment: None,
+            match_sampler_random: false,
         }
     }
 }

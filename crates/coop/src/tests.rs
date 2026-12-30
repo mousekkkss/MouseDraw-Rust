@@ -1160,6 +1160,42 @@ fn local_tip_mirror_uses_tiles_and_disabling_it_restores_ink6() {
 }
 
 #[test]
+fn automatic_jitter_sends_only_the_frozen_ink6_choice_after_depth_resolution() {
+    let mut raw = stroke(421, 54.);
+    raw.spec.brush = Brush {
+        size: 12., hardness: 0.7, flow: 0.49, scatter: 0.29, angle_jitter: 0.42,
+        size_jitter: 0.39, hue_jitter: 0.25, stabilization: 0.,
+        ..Brush::studio_default(Tool::Brush)
+    };
+    raw.spec.brush.controls.match_sampler_random = true;
+    assert!(!raw.portable());
+    assert!(postcard::to_allocvec(&raw).is_err());
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut resolved = raw.clone();
+        resolved.spec.brush = raw.spec.brush.clone().for_precision(depth == Depth::Sixteen);
+        assert!(resolved.portable());
+        let bytes = postcard::to_allocvec(&resolved).unwrap();
+        let copy: Replay = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(copy.spec.brush.classic_random,depth==Depth::Eight);
+        assert!(!copy.spec.brush.controls.match_sampler_random);
+        let doc = Document::new(256,128,depth).unwrap();
+        assert_eq!(fingerprint(&raw.apply(&doc).unwrap()),fingerprint(&copy.apply(&doc).unwrap()));
+        let mut h = host(doc);
+        let mut sender = attach(&mut h,5);
+        let mut peer = attach(&mut h,6);
+        ink(&mut sender,resolved);
+        let message = wire(sender.drain().pop().unwrap());
+        assert!(matches!(&message.body, Body::Offer(_,ops)
+            if ops.len()==1 && matches!(ops[0].action,Action::Ink(_))));
+        h.receive(5,message).unwrap();
+        settle(&mut h,&mut sender);
+        settle(&mut h,&mut peer);
+        equal(&h,&sender);
+        equal(&h,&peer);
+    }
+}
+
+#[test]
 fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_tiles() {
     use mousedraw_ink::{Controls, Curve, InputSource};
     let mut draw = stroke(6, 24.);
@@ -1184,6 +1220,9 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     c.contact_wash = true;
     assert!(postcard::to_allocvec(c).is_err());
     c.contact_wash = false;
+    c.match_sampler_random = true;
+    assert!(postcard::to_allocvec(c).is_err());
+    c.match_sampler_random = false;
     c.pigment = Some(mousedraw_ink::Pigment {
         mode:mousedraw_ink::blend::Blend::Multiply, ..Default::default()
     });

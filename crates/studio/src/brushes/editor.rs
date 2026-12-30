@@ -983,7 +983,6 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                 ui.selectable_value(&mut b.sampling, Sampling::Native, "专业插值")
                     .on_hover_text("按笔尖位置插值倾角和压力");
             });
-            ui.checkbox(&mut b.classic_random, "使用经典版随机序列");
             let mut legacy=b.contact!=mousedraw_ink::Contact::Standard;
             if ui.checkbox(&mut legacy,"16 位精细笔印").on_hover_text(
                 "按 16 位笔印计算柔边与低流量累积。经典分段保留原有边缘。"
@@ -993,6 +992,7 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             }
             ui.checkbox(&mut b.tilt, "倾斜投影");
             heading(ui, b);
+            random_streams(ui, style, cat.preview.trial.sixteen);
         }
         4 | 10 => {
             if tab == 4 {
@@ -1286,6 +1286,30 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             }
         }
     }
+}
+
+fn random_streams(ui: &mut Ui, style: &mut Style, sixteen: bool) {
+    let mut follow = style.brush.controls.match_sampler_random;
+    let mut classic = style.trial_classic_random(sixteen);
+    ui.horizontal_wrapped(|ui| {
+        if ui.checkbox(&mut follow, "随机序列随采样方式")
+            .on_hover_text("经典分段共用随机序列，专业插值分别计算形状、散布和颜色。")
+            .changed()
+        {
+            if follow {
+                style.brush.controls.match_sampler_random = true;
+                classic = style.trial_classic_random(sixteen);
+            } else {
+                style.brush.set_classic_random(classic);
+            }
+        }
+        if ui.checkbox(&mut classic, "使用经典版随机序列")
+            .on_hover_text("手动切换后，跨画布位深沿用此选择。")
+            .changed()
+        {
+            style.brush.set_classic_random(classic);
+        }
+    });
 }
 
 pub(super) fn pen(

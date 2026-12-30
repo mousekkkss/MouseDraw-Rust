@@ -200,6 +200,15 @@ fn compare_spec(gpu: &mut TestGpu, spec: StrokeSpec, depth: Depth, mirror: [bool
 #[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn sampled_brush_heads_follow_canonical_ink_and_do_not_reapply_visible_flow() {
     let mut gpu = pollster::block_on(TestGpu::new());
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut authored = Brush { size: 28., opacity: 0.79, hardness: 0.68, flow: 0.58,
+            pressure_size: false, size_jitter: 0.19, scatter: 0.2, ratio: 0.67,
+            angle_jitter: 0.42, hue_jitter: 0.38, ..Brush::studio_default(Tool::Brush) };
+        authored.controls.match_sampler_random = true;
+        let brush = authored.for_precision(depth == Depth::Sixteen);
+        assert_eq!(brush.classic_random, depth == Depth::Eight);
+        compare_spec(&mut gpu, spec(brush), depth, [false; 2]);
+    }
     let base = Brush {
         size: 35.,
         ratio: 0.62,

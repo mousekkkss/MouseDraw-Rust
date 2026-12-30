@@ -425,7 +425,12 @@ fn dormant_painter_uses_classic_8_and_professional_16_for_basic_deposits() {
                     for (high,sampling,contact) in [(false,Sampling::Classic,Contact::Standard),
                                                     (true,Sampling::Native,Contact::Fine)] {
                         let mut b:Brush=serde_json::from_slice(&serde_json::to_vec(&brush).unwrap()).unwrap();
-                        b.classic_random=classic_random;
+                        assert_eq!(b.controls.match_sampler_random, grain);
+                        if grain {
+                            assert_eq!(b.clone().for_precision(high).classic_random, !high);
+                        }
+                        b.set_classic_random(classic_random);
+                        assert!(!b.controls.match_sampler_random);
                         let b=b.for_precision(high);
                         assert_eq!((b.sampling,b.contact,b.classic_random),(sampling,contact,classic_random));
                         assert_eq!(b.clone().for_precision(!high),b);

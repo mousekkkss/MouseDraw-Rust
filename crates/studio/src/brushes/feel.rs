@@ -177,6 +177,14 @@ impl Style {
     pub(super) fn active(&self, tab: usize) -> bool {
         !self.bypass && (self.configured & !self.muted & (1 << tab)) != 0
     }
+
+    pub(super) fn trial_classic_random(&self, sixteen: bool) -> bool {
+        if self.brush.controls.match_sampler_random {
+            self.effective().for_precision(sixteen).classic_random
+        } else {
+            self.brush.classic_random
+        }
+    }
     /// Keep unlinked controls alongside the preset, outside the live brush.
     /// Linking the dabs again restores the legacy wire representation.
     pub(super) fn set_independent(&mut self, on: bool) {
@@ -580,6 +588,34 @@ mod tests {
         let b = cat.restore(tool).unwrap();
         cat.studio = true;
         cat.begin_draft(tool, &b)
+    }
+
+    #[test]
+    fn trial_streams_follow_active_sampling_until_the_manual_choice_is_saved() {
+        let mut cat = Catalogue::new(Path::new(""));
+        let key = cat.choices.active[0].clone();
+        let brush = &mut cat.items.iter_mut().find(|p|p.key==key).unwrap().preset.brush;
+        brush.flow = 0.5;
+        brush.size_jitter = 0.125;
+        brush.controls.match_sampler_random = true;
+        let mut d = open(&mut cat);
+        assert!(d.value.trial_classic_random(false));
+        assert!(!d.value.trial_classic_random(true));
+        let before = d.value.clone();
+        d.value.brush.set_classic_random(true);
+        d.record(before, Group::Single, 1.);
+        assert!(d.value.trial_classic_random(true));
+        d.step(false);
+        assert!(!d.value.trial_classic_random(true));
+        assert!(d.value.brush.controls.match_sampler_random);
+        d.step(true);
+        cat.apply_draft(&d,false).unwrap();
+        cat.choose("base-1", d.tool).unwrap();
+        let saved = cat.choose(&key,d.tool).unwrap();
+        assert!(!saved.controls.match_sampler_random);
+        for high in [false,true] {
+            assert!(saved.clone().for_precision(high).classic_random);
+        }
     }
 
     #[test]

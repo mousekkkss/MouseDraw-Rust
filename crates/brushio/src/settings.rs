@@ -217,6 +217,15 @@ fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
     }
 }
 
+fn import_streams(brush: &mut Brush) {
+    // No change to native archives or explicitly selected samplers. Only
+    // retain an automatic choice when there is a roll that can be seen.
+    brush.controls.match_sampler_random =
+        matches!(brush.sampling, Sampling::Legacy | Sampling::LegacyPainter)
+        && (brush.size_jitter > 0. || brush.angle_jitter > 0. || brush.hue_jitter > 0.
+            || brush.scatter > 0. || !brush.dynamics.tilt_scatter.0.is_empty());
+}
+
 fn painter_sampling(brush: &Brush, source_effect: bool) -> Sampling {
     if source_effect || brush.painter_effects() {
         Sampling::Native
@@ -431,6 +440,7 @@ pub(crate) fn painter(
         || ["adhesion","glaze-strokes","wet-edges"].iter().any(|key|unit(stroke,key,0.)>0.)
         || unit(bleed,"bleed-mix",0.)>0.;
     brush.sampling = painter_sampling(&brush,source_effect);
+    import_streams(&mut brush);
     preset.brush = brush;
     Ok(preset)
 }
@@ -852,6 +862,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         Sampling::Legacy
     };
     b.classic_random = matches!(b.sampling, Sampling::Classic | Sampling::Legacy);
+    import_streams(&mut b);
     // Older advanced tips without the painter model transported colour
     // at the scattered contact, not the centre of the particle group.
     b.controls.contact_wash = b.sampling == Sampling::Native

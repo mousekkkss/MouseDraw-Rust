@@ -15,6 +15,44 @@ fn open(raw: &serde_json::Value) -> Preset {
 }
 
 #[test]
+fn random_import_follows_the_actual_sampler_including_tool_overrides() {
+    use mousedraw_ink::Sampling;
+    let mut raw = simple();
+    assert!(!open(&raw).brush.controls.match_sampler_random);
+    raw["jitter-properties"] = json!({"angle":0.25,"size":0.25,"scatter":0.05,"color-hue":0.25});
+    let p = open(&raw);
+    let desktop = json!({
+        "tip":"round", "size":128, "pressureSize":false, "flow":0.5, "hardness":0.8,
+        "angleJitter":45,"sizeJitter":0.25,"scatter":0.05,"hueJitter":45
+    });
+    for b in [p.for_tool(Tool::Brush),legacy_parameters(&desktop).unwrap()] {
+        assert!(b.controls.match_sampler_random);
+        for high in [false,true] {
+            let resolved = b.clone().for_precision(high);
+            assert_eq!(resolved.classic_random, !high);
+            assert_eq!(resolved.sampling, if high {Sampling::Native} else {Sampling::Classic});
+            assert!(!resolved.controls.match_sampler_random);
+        }
+    }
+    let mut full = desktop;
+    full["flow"] = json!(1.);
+    full["hardness"] = json!(1.);
+    let resolved = legacy_parameters(&full).unwrap().for_precision(true);
+    assert_eq!(resolved.sampling, Sampling::Classic);
+    assert!(resolved.classic_random);
+    full["painter"] = json!({"version":1,"enabled":true,"deposit":"flat",
+        "tools":{"erase":{"flow":0.31}}});
+    full["name"] = json!("合成分组");
+    let p = import("legacy.json", &serde_json::to_vec(&full).unwrap()).unwrap().remove(0);
+    assert!(p.for_tool(Tool::Brush).for_precision(false).classic_random);
+    assert!(!p.for_tool(Tool::Eraser).for_precision(false).classic_random);
+    full["painter"]["enabled"] = json!(false);
+    let explicit = legacy_parameters(&full).unwrap();
+    assert_eq!(explicit.sampling,Sampling::Classic);
+    assert!(explicit.classic_random && !explicit.controls.match_sampler_random);
+}
+
+#[test]
 fn prbr_opening_a_preset_and_explicitly_loading_a_tool_have_different_flow_floors() {
     let mut raw = simple();
     raw["stroke-properties"] = json!({

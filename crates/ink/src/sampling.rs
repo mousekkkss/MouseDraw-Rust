@@ -63,6 +63,7 @@ impl Brush {
             || self.rolls_unmixed_background()
             || self.controls.contact_wash
             || self.controls.pigment.is_some()
+            || self.controls.match_sampler_random
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
@@ -151,10 +152,21 @@ impl Brush {
             || self.start_value_jitter != 0.
     }
 
+    /// Override automatic selection with a deliberate user choice, even
+    /// when that choice happens to match the current document's result.
+    pub fn set_classic_random(&mut self, enabled: bool) {
+        self.controls.match_sampler_random = false;
+        self.classic_random = enabled;
+    }
+
     /// Resolve a temporary stroke copy. The original preset retains its source
     /// semantics, including when switching from a 16-bit to an 8-bit document.
     /// Repeating this on an already resolved copy is a no-op.
     pub fn for_precision(mut self, sixteen: bool) -> Self {
+        // The automatic switch is not a dynamic effect. Remove it before
+        // inspecting the remaining controls, then freeze the chosen streams
+        // when the sampler is known. INK6 transmits just the existing bool.
+        let match_sampler = std::mem::take(&mut self.controls.match_sampler_random);
         // Keep unconfirmed suggestions, zero gain and overridden choices in
         // the editable preset. A transient stroke can omit these unused fields.
         if self.controls.pigment.is_some() && self.ink_mode() == self.paint_mode {
@@ -213,6 +225,9 @@ impl Brush {
                     || self.tip.as_ref().is_some_and(|t| !t.generated)
                     || self.texture_strength > 0.)));
             self.sampling = if advanced || fine { Sampling::Native } else { Sampling::Classic };
+        }
+        if match_sampler {
+            self.classic_random = self.classic();
         }
         if self.contact==Contact::Legacy {
             self.contact=if sixteen && self.sampling!=Sampling::Classic {
