@@ -39,11 +39,11 @@ import java.util.function.Predicate;
 public final class PreviewSmoke extends Instrumentation {
     private static final String APP = "studio.mousedraw.rust.preview";
     private static final String ACTIVITY = "studio.mousedraw.rust.StudioActivity";
-    private Activity activity;
+    private volatile Activity activity;
     private String phase;
     private File project;
     private String stage = "startup";
-    private volatile int pauses, resumes;
+    private volatile int pauses, resumes, instances;
     private volatile int surfaceStatus, width, height;
 
     @Override public void onCreate(Bundle args) {
@@ -59,7 +59,14 @@ public final class PreviewSmoke extends Instrumentation {
 
     @Override public void callActivityOnResume(Activity target) {
         super.callActivityOnResume(target);
-        if (ACTIVITY.equals(target.getClass().getName())) resumes++;
+        if (ACTIVITY.equals(target.getClass().getName()) && APP.equals(target.getPackageName())) {
+            // A cold emulator can finish applying its configuration during
+            // launch. The activity returned by startActivitySync can then
+            // already be retired. Follow the actual resumed app window.
+            if (target != activity) instances++;
+            activity = target;
+            resumes++;
+        }
     }
 
     private static void check(boolean value) {
@@ -117,6 +124,7 @@ public final class PreviewSmoke extends Instrumentation {
             progress("last_height", height);
             progress("last_pauses", pauses);
             progress("last_resumes", resumes);
+            progress("last_instances", instances);
             try { reportWindow(); }
             catch (Exception unavailable) { progress("last_capture", 0); }
             result.putString("mdSmokeResult", "failed");
@@ -131,8 +139,8 @@ public final class PreviewSmoke extends Instrumentation {
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .setClassName(APP, ACTIVITY)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        activity = startActivitySync(launch);
-        check(activity != null);
+        Activity launched = startActivitySync(launch);
+        check(launched != null && activity != null);
 
         stage = "gallery";
         requestOrientation(true);
@@ -279,7 +287,7 @@ public final class PreviewSmoke extends Instrumentation {
             View decor = activity.getWindow().getDecorView();
             for (View root : WindowInspector.getGlobalWindowViews()) {
                 if (root == decor || !root.hasWindowFocus() || !root.isShown()
-                        || !APP.equals(root.getContext().getPackageName())) continue;
+                        || !APP.equals(root.getContext().getPackageName()) || surface(root) != null) continue;
                 int w = root.getWidth(), h = root.getHeight();
                 if (w <= 0 || h <= 0 || (long) w * h > 4_000_000) continue;
                 Bitmap dialog = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -371,7 +379,8 @@ public final class PreviewSmoke extends Instrumentation {
         CountDownLatch done = new CountDownLatch(1);
         Frame[] answer = new Frame[1];
         runOnMainSync(() -> {
-            SurfaceView board = surface(activity.getWindow().getDecorView());
+            Activity owner = activity;
+            SurfaceView board = surface(owner.getWindow().getDecorView());
             if (board == null) {
                 surfaceStatus = 1;
                 done.countDown();
@@ -380,9 +389,9 @@ public final class PreviewSmoke extends Instrumentation {
             int w = board.getWidth(), h = board.getHeight();
             width = w;
             height = h;
-            if (!activity.hasWindowFocus() || !board.isShown()
+            if (!owner.hasWindowFocus() || !board.isShown()
                     || !board.getHolder().getSurface().isValid()) {
-                surfaceStatus = !activity.hasWindowFocus() ? 2 : !board.isShown() ? 3 : 4;
+                surfaceStatus = !owner.hasWindowFocus() ? 2 : !board.isShown() ? 3 : 4;
                 done.countDown();
                 return;
             }
@@ -397,7 +406,8 @@ public final class PreviewSmoke extends Instrumentation {
             try {
                 PixelCopy.request(board, bitmap, status -> {
                     surfaceStatus = 10 + status;
-                    if (status == PixelCopy.SUCCESS && board.getWidth() == w && board.getHeight() == h) {
+                    if (status == PixelCopy.SUCCESS && owner == activity && owner.hasWindowFocus()
+                            && board.isShown() && board.getWidth() == w && board.getHeight() == h) {
                         answer[0] = new Frame(bitmap, xy[0], xy[1]);
                     } else {
                         bitmap.recycle();

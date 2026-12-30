@@ -33,7 +33,7 @@ OUT = Path("out/emulator-smoke")
 SUMMARY: list[str] = []
 METRICS = {
     "last_levels", "last_paper", "last_red", "last_bands", "last_width", "last_height",
-    "last_pauses", "last_resumes", "last_surface", "last_capture",
+    "last_pauses", "last_resumes", "last_instances", "last_surface", "last_capture",
     "last_upper", "last_middle", "last_lower",
 }
 SURFACES = {
