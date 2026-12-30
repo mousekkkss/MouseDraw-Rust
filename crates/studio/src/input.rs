@@ -11,6 +11,7 @@ mod edge;
 mod pick;
 mod hover;
 mod navigation;
+mod spray;
 
 type ControlDrag = ((Source, u64), Pos2, f32, f32);
 
@@ -541,6 +542,7 @@ impl Desk {
             }
             if release {
                 self.timing.up();
+                self.input.spray = None;
                 self.input.contact = None;
                 self.input.last = None;
                 self.input.finger_origin = None;
@@ -733,25 +735,6 @@ impl Desk {
             self.message = if mousedraw_canvas::effect::protected(self.editor.doc().active_layer()){
                 "当前层带有可编辑效果，请编辑原图或切换到蒙版".into()
             }else{"当前图层隐藏、透明或已锁定".into()};
-        }
-    }
-    pub fn spray(&mut self) -> Option<std::time::Duration> {
-        self.input.contact?;
-        if self.input.trace.as_ref().is_some_and(|trace|trace.paused()){return None;}
-        let (last, hz) = self.input.spray?;
-        let period = std::time::Duration::from_secs_f32(1. / hz.clamp(0.1, 240.));
-        let delta = last.elapsed();
-        if delta >= period {
-            let mut point = self.input.last?;
-            point.time_us = point
-                .time_us
-                .saturating_add(delta.as_micros().min(1000000) as u64);
-            self.paint.point(&mut self.editor, point);
-            self.input.last = Some(point);
-            self.input.spray = Some((std::time::Instant::now(), hz));
-            Some(period)
-        } else {
-            Some(period - delta)
         }
     }
 }

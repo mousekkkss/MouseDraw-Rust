@@ -382,6 +382,18 @@ struct Trail {
     display: DisplayInk,
     baseline: Option<Tiles>,
 }
+impl Trail {
+    /// A real sample or a guide's intermediate point can be delivered
+    /// after a synthetic hold with a newer clock. Keep its full payload
+    /// at the same instant, without adding an artificial spray interval.
+    #[inline]
+    fn spray_time(&self,mut p:InkPoint)->InkPoint {
+        if self.spec.brush.airbrush_hz>0. && let Some(last)=self.points.last() {
+            p.time_us=p.time_us.max(last.time_us);
+        }
+        p
+    }
+}
 /// A committed stroke for a user-started action recording. Shared texture
 /// handles live only until the recording worker resolves their identifiers.
 /// No layer snapshot is queued.
@@ -523,6 +535,11 @@ impl Paint {
             t.display.predict=false;
         }
     }
+    pub(crate) fn spray_point(&self)->Option<InkPoint> {
+        let t=self.trails.back()?;
+        if t.released.is_some() || t.spec.brush.airbrush_hz<=0. {return None;}
+        t.points.last().copied()
+    }
     pub fn point(&mut self, editor: &mut Editor, point: InkPoint) {
         let Some(t) = self.trails.back_mut() else {
             return;
@@ -530,6 +547,7 @@ impl Paint {
         if t.released.is_some() {
             return;
         }
+        let point=t.spray_time(point);
         t.points.push(point);
         t.display.point(point);
         // Wake the writer immediately for ink that must come from real pixels.
@@ -580,6 +598,7 @@ impl Paint {
             && t.released.is_none()
         {
             t.released = Some(time);
+            let up=up.map(|p|t.spray_time(p));
             t.up = up;
             t.display.seal(up);
         }
