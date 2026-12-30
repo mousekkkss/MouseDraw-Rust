@@ -16,7 +16,7 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.CountDownLatch;
 
 /** Single owner of the Rust desk and its NDK window, independent of the input thread. */
-final class RenderLoop implements Choreographer.FrameCallback {
+final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver {
     static final int FOCUS = 0, RATE = 1, MEMORY = 2, PAUSE = 3, RESUME = 4, BACK = 5,
             SCROLL = 6, COPY = 7, CUT = 8, SAVE_CANCELLED = 9, INTERRUPTED = 10,
             OPEN_CANCELLED = 11, THERMAL = 12, MEMORY_BUDGET = 13, FULLSCREEN = 14;
@@ -37,12 +37,13 @@ final class RenderLoop implements Choreographer.FrameCallback {
     private final Host host;
     private final PointerPipe pipe = new PointerPipe(this::enqueue, this::deliver);
     private final FrameGate gate = new FrameGate();
+    private final FramePulse pulse = new FramePulse(this);
     private volatile boolean closed;
 
     // Owned by the rendering looper below this point.
     private Choreographer clock;
     private ParcelFileDescriptor updates;
-    private boolean ready, attached, resumed, framePosted, watching;
+    private boolean ready, attached, resumed, draining, watching;
     private long wakeAt = Long.MAX_VALUE;
     private long redrawThrough;
     private Surface target;
@@ -246,7 +247,13 @@ final class RenderLoop implements Choreographer.FrameCallback {
 
     private void openWindow() {
         worker.removeCallbacks(retry);
-        if (closed || !gate.live() || target == null || !target.isValid()) return;
+        if (closed || !gate.live() || target == null) return;
+        if (!target.isValid()) {
+            // Some window hand-offs expose the Java Surface before its
+            // producer can be acquired. No new resize is guaranteed.
+            retryWindow("画布窗口暂时不可用，请重试显示。");
+            return;
+        }
         try {
             attach(target, width, height, scale);
             attached = true;
@@ -267,6 +274,10 @@ final class RenderLoop implements Choreographer.FrameCallback {
             report(error.getMessage(), true);
             return;
         }
+        retryWindow(message);
+    }
+
+    private void retryWindow(String message) {
         if (++attempts <= 2) {
             worker.postDelayed(retry, 150L * attempts);
         } else {
@@ -303,7 +314,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
                     OnFileDescriptorEventListener.EVENT_INPUT, this::updated);
             watching = true;
         }
-        if (framePosted || delay < 0) return;
+        if (draining || pulse.pending() || delay < 0) return;
         long sleep = delay == 0 ? 0 : gate.wakeDelay(delay, frameTimeNanos, System.nanoTime());
         long now = SystemClock.uptimeMillis();
         // A timer followed by a second vsync wait can miss one whole refresh.
@@ -311,8 +322,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
         if (sleep == 0) {
             if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
             wakeAt = Long.MAX_VALUE;
-            framePosted = true;
-            clock.postFrameCallback(this);
+            pulse.request(gate.intervalMillis());
         } else if (now + sleep < wakeAt) {
             if (wakeAt != Long.MAX_VALUE) worker.removeCallbacks(wake);
             wakeAt = now + sleep;
@@ -327,21 +337,24 @@ final class RenderLoop implements Choreographer.FrameCallback {
         }
         worker.removeCallbacks(wake);
         wakeAt = Long.MAX_VALUE;
-        if (framePosted) clock.removeFrameCallback(this);
-        framePosted = false;
+        pulse.reset();
     }
 
-    @Override public void doFrame(long frameTimeNanos) {
-        long wakeDelay = System.nanoTime() - frameTimeNanos;
-        if (closed || !attached || !resumed || !gate.live()) {
-            framePosted = false;
-            return;
-        }
+    @Override public long nowMillis() { return SystemClock.uptimeMillis(); }
+    @Override public void vsync() { clock.postFrameCallback(this); }
+    @Override public void cancelVsync() { clock.removeFrameCallback(this); }
+    @Override public void timer(Runnable task, long at) { worker.postAtTime(task, at); }
+    @Override public void cancelTimer(Runnable task) { worker.removeCallbacks(task); }
+    @Override public void doFrame(long frameTimeNanos) { pulse.onVsync(frameTimeNanos); }
+
+    @Override public void draw(long frameTimeNanos) {
+        if (closed || !attached || !resumed || !gate.live()) return;
+        long wakeDelay = frameTimeNanos == 0 ? -1 : System.nanoTime() - frameTimeNanos;
         try {
-            // Keep framePosted set while accepting points. They are covered by
-            // this pass, so a late Handler callback must not request another.
-            pipe.beforeFrame();
-            framePosted = false;
+            // Points borrowed from the Handler queue belong to this pass.
+            draining = true;
+            try { pipe.beforeFrame(); }
+            finally { draining = false; }
             if (!gate.live() || closed) return;
             long reply = frame(wakeDelay);
             if (gate.pauseIfUnconfigured(reply)) {

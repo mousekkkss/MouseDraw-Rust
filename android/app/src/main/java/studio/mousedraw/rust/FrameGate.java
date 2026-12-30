@@ -72,6 +72,8 @@ final class FrameGate {
         if (Float.isFinite(hz) && hz >= 24 && hz <= 480) intervalMs = 1000f / hz;
     }
 
+    int intervalMillis() { return Math.round(intervalMs); }
+
     boolean nextVsync(long delayMs) {
         return delayMs >= 0 && delayMs <= intervalMs;
     }
