@@ -5,7 +5,7 @@ use crate::{
     AssetState, Axis, Cache, Context, Document, PlaneState, Result, Stats, Version, block::*,
     directory::*, fields, io, store::space, thumbnail, tick,
 };
-use mousedraw_canvas::{Selection, Tiles};
+use mousedraw_canvas::{Selection, Tile, Tiles};
 use std::{
     collections::{BTreeMap, HashMap},
     io::{Cursor, Read, Seek, SeekFrom, Write},
@@ -97,6 +97,16 @@ struct Writer<'a, W> {
     encoder: snap::raw::Encoder,
     packed: Vec<u8>,
     visited: usize,
+}
+
+// Scoped to a single immutable Document in stage(). The source holds every
+// tile alive until this table is dropped. Never put addresses in the stamp
+// or consult them during a different save. The first page of a plane is
+// only a lookup hint; reuse of the entire index requires a matching token.
+#[derive(Default)]
+struct CapturePages {
+    pages: HashMap<*const Tile,Block>,
+    first: HashMap<*const Tile,Arc<PlaneState>>,
 }
 
 impl<W: Write> Writer<'_, W> {
@@ -245,7 +255,8 @@ impl<W: Write> Writer<'_, W> {
         })
     }
 
-    fn tiles(&mut self, key: Axis, tiles: &Tiles) -> Result<Plane> {
+    fn tiles(&mut self, key: Axis, tiles: &Tiles, shared:&mut CapturePages) -> Result<Plane> {
+        let first=tiles.iter().next().map(|(_,page)|Arc::as_ptr(page));
         let prior = self.prior.and_then(|c| c.planes.get(&key)).cloned();
         if let Some(state) = &prior
             && state.token.matches(tiles)
@@ -254,7 +265,18 @@ impl<W: Write> Writer<'_, W> {
             self.stats.shared_tiles += state.pages.len() as u64;
             self.stats.reused_blocks +=
                 state.pages.len() as u64 + u64::from(state.plane.index.is_some());
+            if let Some(first)=first {shared.first.insert(first,state.clone());}
             self.cache.planes.insert(key, state.clone());
+            return Ok(state.plane);
+        }
+        if let Some(first)=first
+            && let Some(state)=shared.first.get(&first)
+            && state.token.matches(tiles)
+        {
+            self.stats.shared_planes+=1;
+            self.stats.shared_tiles+=state.pages.len() as u64;
+            self.stats.deduplicated_blocks+=state.pages.len() as u64+1;
+            self.cache.planes.insert(key,state.clone());
             return Ok(state.plane);
         }
         let mut index = Vec::with_capacity(tiles.len() * ENTRY);
@@ -262,12 +284,17 @@ impl<W: Write> Writer<'_, W> {
         for (coord, tile) in tiles.iter() {
             self.pulse()?;
             let old = prior.as_ref().and_then(|p| p.pages.get(&coord));
+            let address=Arc::as_ptr(tile);
             let block = if let Some((token, block)) = old
-                && token.as_ptr() == Arc::as_ptr(tile)
+                && token.as_ptr() == address
             {
                 self.stats.shared_tiles += 1;
                 self.stats.reused_blocks += 1;
                 *block
+            } else if let Some(&block)=shared.pages.get(&address) {
+                self.stats.shared_tiles+=1;
+                self.stats.deduplicated_blocks+=1;
+                block
             } else {
                 #[cfg(target_endian = "little")]
                 let bytes = bytemuck::cast_slice(tile.pixels());
@@ -278,20 +305,17 @@ impl<W: Write> Writer<'_, W> {
                     .flatten()
                     .flat_map(|v| v.to_le_bytes())
                     .collect::<Vec<_>>();
-                self.put(RGBA, bytes)?
+                let block=self.put(RGBA,bytes)?;
+                shared.pages.insert(address,block);
+                block
             };
             record(&mut index, coord, block);
             pages.insert(coord, (Arc::downgrade(tile), block));
         }
         let plane = self.index(&index)?;
-        self.cache.planes.insert(
-            key,
-            Arc::new(PlaneState {
-                token: tiles.token(),
-                plane,
-                pages,
-            }),
-        );
+        let state=Arc::new(PlaneState{token:tiles.token(),plane,pages});
+        if let Some(first)=first {shared.first.insert(first,state.clone());}
+        self.cache.planes.insert(key,state);
         Ok(plane)
     }
 
@@ -392,21 +416,24 @@ pub(crate) fn stage(
         packed: Vec::new(),
         visited: 0,
     };
+    let mut shared=CapturePages::default();
     let mut layers = Vec::with_capacity(doc.layers.len());
     for l in &doc.layers {
         w.pulse()?;
-        let pixels = w.tiles(Axis::Pixels(l.id), &l.pixels)?;
+        let pixels = w.tiles(Axis::Pixels(l.id), &l.pixels,&mut shared)?;
         let mask = l
             .mask
             .as_ref()
-            .map(|m| w.tiles(Axis::Mask(l.id), m))
+            .map(|m| w.tiles(Axis::Mask(l.id), m,&mut shared))
             .transpose()?;
         layers.push(LayerInfo::capture(l, pixels, mask));
     }
     let mut planes = BTreeMap::new();
     for (key, tiles) in &doc.planes {
-        planes.insert(key.clone(), w.tiles(Axis::Extra(key.clone()), tiles)?);
+        w.pulse()?;
+        planes.insert(key.clone(), w.tiles(Axis::Extra(key.clone()), tiles,&mut shared)?);
     }
+    drop(shared);
     let selection = doc.selection.as_ref().map(|s| w.selection(s)).transpose()?;
     let mut assets = BTreeMap::new();
     for (key, data) in &doc.assets {

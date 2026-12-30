@@ -13,6 +13,8 @@ use std::{
     sync::Arc,
 };
 mod styled;
+mod sharing;
+pub use sharing::tile_charge;
 #[derive(Clone,Copy,PartialEq)]
 enum Channel{Paint,Mask,Vector}
 type Part=(u32,usize,Channel,Block);
@@ -26,6 +28,8 @@ pub struct Summary {
     pub depth: Depth,
     pub layers: Vec<(u64, String)>,
     pub has_preview: bool,
+    /// Conservative unshared estimate. Full and per-layer reads can prove
+    /// a smaller working set by checking the referenced indexes on demand.
     pub required_bytes: usize,
 }
 
@@ -504,13 +508,15 @@ impl<R: Read + Seek> Reader<R> {
     }
 
     pub fn read_layer(&mut self, id: u64, budget: usize, ctx: &Context) -> Result<Layer> {
+        ctx.checkpoint()?;
         let info = self.info(id)?.clone();
         let count = info.pixels.count() + info.mask.unwrap_or_default().count();
         let required=fields::required(&self.body.fields,Some(id));
-        if count.saturating_mul(mousedraw_canvas::tiles::BYTES + 512).saturating_add(required) > budget {
-            return Err(BUDGET.into());
-        }
+        let estimate=count.saturating_mul(mousedraw_canvas::tiles::BYTES + 512).saturating_add(required);
         let mut loader = Loader::new(&mut self.input, self.body.grid(), false, ctx);
+        if estimate>budget {
+            loader.admit_shared(estimate,budget,std::iter::once(info.pixels).chain(info.mask))?;
+        }
         let mut layer=loader.layer(&info)?;
         for field in self.body.fields.iter().filter(|r|r.layer==Some(id)){
             layer.metadata.insert(field.key.clone(),loader.field(field)?);
@@ -538,11 +544,15 @@ impl<R: Read + Seek> Reader<R> {
         ctx: &Context,
     ) -> Result<(Document, Cache, Vec<String>)> {
         ctx.checkpoint()?;
-        if self.body.required(self.head.root) > budget {
-            return Err(BUDGET.into());
+        let estimate=self.body.required(self.head.root);
+        let mut loader = Loader::new(&mut self.input, self.body.grid(), repair, ctx);
+        if estimate>budget {
+            let planes=self.body.layers.iter()
+                .flat_map(|layer|std::iter::once(layer.pixels).chain(layer.mask))
+                .chain(self.body.planes.values().copied());
+            loader.admit_shared(estimate,budget,planes)?;
         }
         let mut doc = self.body.shell();
-        let mut loader = Loader::new(&mut self.input, self.body.grid(), repair, ctx);
         if let Some(thumb) = self.body.preview {
             let checked = loader
                 .block(thumb)
@@ -612,6 +622,8 @@ struct Loader<'a, R> {
     repair: bool,
     ctx: &'a Context,
     seen: HashMap<Block, Arc<Tile>>,
+    planes: HashMap<Block, (Tiles, Arc<PlaneState>)>,
+    pages_left: usize,
     damaged: HashSet<Block>,
     texts: HashMap<Vec<Block>,(Arc<str>,usize)>,
     cache: Cache,
@@ -628,6 +640,8 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             repair,
             ctx,
             seen: HashMap::new(),
+            planes: HashMap::new(),
+            pages_left: usize::MAX,
             damaged: HashSet::new(),
             texts: HashMap::new(),
             cache: Cache::default(),
@@ -679,6 +693,7 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             return Ok(tile.clone());
         }
         if self.damaged.contains(&block){return Err(DAMAGED.into());}
+        self.pages_left=self.pages_left.checked_sub(1).ok_or(BUDGET)?;
         let bytes=self.block(block).inspect_err(|error|{
             if self.repair && error==DAMAGED {self.damaged.insert(block);}
         })?;
@@ -747,6 +762,14 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         }
     }
     fn tiles(&mut self, key: Axis, plane: Plane, label: impl Fn() -> String) -> Result<Tiles> {
+        if let Some(index)=plane.index
+            && let Some((tiles,state))=self.planes.get(&index)
+        {
+            self.ctx.checkpoint()?;
+            self.cache.planes.insert(key,state.clone());
+            return Ok(tiles.clone());
+        }
+        let before=self.warning_bytes;
         let entries = self.entries(plane, RGBA, &label)?;
         let mut pages = BTreeMap::new();
         let mut tiles = Tiles::default();
@@ -757,20 +780,20 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
                     pages.insert([x, y], (Arc::downgrade(&tile), block));
                     tiles.set([x, y], Some(tile));
                 }
+                Err(e) if e==BUDGET=>return Err(e),
                 Err(e) => self.warn(format!(
                     "{}的图块 ({x},{y}) 损坏，已使用默认值。{e}",
                     label()
                 ))?,
             }
         }
-        self.cache.planes.insert(
-            key,
-            Arc::new(PlaneState {
-                token: tiles.token(),
-                plane,
-                pages,
-            }),
-        );
+        let state=Arc::new(PlaneState{token:tiles.token(),plane,pages});
+        // Keep individual diagnostics for every damaged reference until
+        // the report is full. Only this load owns the strong plane handle.
+        if let Some(index)=plane.index && self.warning_bytes==before {
+            self.planes.insert(index,(tiles.clone(),state.clone()));
+        }
+        self.cache.planes.insert(key,state);
         Ok(tiles)
     }
     fn layer(&mut self, info: &LayerInfo) -> Result<Layer> {

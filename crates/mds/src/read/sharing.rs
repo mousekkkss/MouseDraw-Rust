@@ -1,0 +1,91 @@
+//! Admission for sparse documents whose logical pages would exceed a
+//! worker's reservation. No global content cache, cross-file hints or
+//! unchecked digest-only comparisons are used here.
+use super::{BUDGET, Context, Document, HashSet, Loader, Plane, RGBA, Read, Result, Seek, THUMB_LIMIT, tick};
+use mousedraw_canvas::{PIXELS, tiles::BYTES};
+use std::sync::Arc;
+
+// Charge every logical reference, even when two entire planes coincide.
+// This includes room for index inflation, a live index, two COW trees,
+// the page ledger, the saved stamp, and bounded preflight hash tables.
+const PER_REFERENCE:usize=768;
+const MAX_REFERENCES:usize=2<<20;
+
+impl<R:Read+Seek> Loader<'_,R>{
+    pub(super) fn admit_shared(
+        &mut self,estimate:usize,budget:usize,planes:impl Iterator<Item=Plane>+Clone,
+    )->Result<()>{
+        self.ctx.checkpoint()?;
+        let references=planes.clone().try_fold(0usize,|n,p|n.checked_add(p.count())).ok_or(BUDGET)?;
+        if references==0 || references>MAX_REFERENCES || estimate==usize::MAX {
+            return Err(BUDGET.into());
+        }
+        // Strip only the pixel bodies. A16 pages, assets, extended fields
+        // and every 512-byte logical-page charge stay in the original sum.
+        let fixed=estimate.checked_sub(references.checked_mul(BYTES).ok_or(BUDGET)?)
+            .ok_or(BUDGET)?
+            .saturating_add(references*(PER_REFERENCE-512))
+            .saturating_add(THUMB_LIMIT*2);
+        let available=budget.saturating_sub(fixed)/BYTES;
+        if available==0 {return Err(BUDGET.into());}
+        let mut indexes=HashSet::new();
+        let mut pages=HashSet::new();
+        let mut visited=0usize;
+        for plane in planes {
+            self.ctx.checkpoint()?;
+            let Some(index)=plane.index else{continue};
+            if !indexes.insert(index) {continue;}
+            // Like the actual loader, compare the entire checked location,
+            // type, lengths, codec and digest. An equal digest at another
+            // offset is not permission to skip that copy or its validation.
+            let entries=match plane.entries(self.input,self.grid,RGBA){
+                Ok(v)=>v,
+                Err(_) if self.repair=>continue,
+                Err(e)=>return Err(e),
+            };
+            for (_,block) in entries{
+                visited+=1;
+                tick(self.ctx,visited)?;
+                pages.insert(block);
+                if pages.len()>available {return Err(BUDGET.into());}
+            }
+        }
+        // Enforce the cap again at actual allocation, even on recovery
+        // and on a caller-supplied Read + Seek that changes between reads.
+        self.pages_left=available;
+        self.ctx.checkpoint()
+    }
+}
+
+/// Conservative resident page charge for follow-up import tasks. Include
+/// selection storage, omit other data such as assets (charge it separately).
+/// Only inspect page identities on a worker when the simple estimate would
+/// use the entire allowance. A charge above budget leaves no spare room.
+pub fn tile_charge(doc:&Document,budget:usize,ctx:&Context)->Result<usize>{
+    ctx.checkpoint()?;
+    let references=doc.stored_tiles();
+    let selection=doc.selection.as_ref().map_or(0,|s|{
+        let bytes=s.bytes();
+        bytes.saturating_add(bytes/(PIXELS*2)*512)
+    });
+    let estimate=selection.saturating_add(references.saturating_mul(BYTES+512));
+    if estimate<budget || references>MAX_REFERENCES {return Ok(estimate);}
+    let mut cost=selection.saturating_add(references.saturating_mul(PER_REFERENCE));
+    if cost>=budget {return Ok(estimate);}
+    let mut seen=HashSet::new();
+    let mut visited=0usize;
+    for tiles in doc.layers.iter().flat_map(|l|std::iter::once(&l.pixels).chain(&l.mask))
+        .chain(doc.planes.values())
+    {
+        for (_,tile) in tiles.iter(){
+            visited+=1;
+            tick(ctx,visited)?;
+            if seen.insert(Arc::as_ptr(tile)) {
+                cost=cost.saturating_add(BYTES);
+                if cost>=budget {return Ok(estimate);}
+            }
+        }
+    }
+    ctx.checkpoint()?;
+    Ok(cost)
+}

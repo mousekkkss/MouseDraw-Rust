@@ -11,6 +11,7 @@ use tempfile::tempdir;
 mod extended;
 mod protection;
 mod reservation;
+mod shared;
 mod styled;
 
 fn scene() -> Document {

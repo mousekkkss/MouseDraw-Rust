@@ -54,8 +54,8 @@ fn signature<R:Read+Seek>(input:&mut R)->Result<[u8;8]>{
 /// Treat refinement data as passive image data on every entry path, including
 /// embedded documents and tab recovery. Keep credentials out of undo snapshots.
 pub fn guard_native(doc:&mut Document,budget:usize,ctx:&Context)->Result<Vec<String>>{
-    let used=doc.stored_tiles().saturating_mul(tiles::BYTES+512);
-    let rest=doc.assets.values().fold(budget.saturating_sub(used),|n,b|n.saturating_sub(b.len()));
+    let remaining=doc.assets.values().fold(budget,|n,b|n.saturating_sub(b.len()));
+    let rest=remaining.saturating_sub(mousedraw_mds::tile_charge(doc,remaining,ctx)?);
     mousedraw_refine::sanitize_with_limit(doc,rest,ctx)
 }
 fn guarded(mut doc:Document,budget:usize,ctx:&Context)->Result<Imported>{

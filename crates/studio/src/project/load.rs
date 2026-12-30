@@ -131,7 +131,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
             title.push_str(" - 修复");
         }
         let mut imported=legacy.doc;
-        let remaining=limit.saturating_sub(imported.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES));
+        let budget=imported.assets.values().fold(limit,|n,b|n.saturating_sub(b.len()));
+        let remaining=budget.saturating_sub(mds::tile_charge(&imported,budget,ctx)?);
         if let Err(error)=mousedraw_paths::rebuild_masks(&mut imported,ctx,remaining){
             ctx.checkpoint()?;
             warnings.push(format!("保留了原矢量数据，但未重新生成部分矢量蒙版。{error}"));
@@ -146,8 +147,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     };
     if &prefix==mds::MAGIC{
         if mode==ReadMode::Repair{
-            let used=doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES+512);
-            let rest=doc.assets.values().fold(limit.saturating_sub(used),|n,b|n.saturating_sub(b.len()));
+            let budget=doc.assets.values().fold(limit,|n,b|n.saturating_sub(b.len()));
+            let rest=budget.saturating_sub(mds::tile_charge(&doc,budget,ctx)?);
             warnings.extend(mousedraw_refine::repair_with_limit(&mut doc,rest,ctx)?);
         }else{
             warnings.extend(mousedraw_interchange::guard_native(&mut doc,limit,ctx)?);
@@ -156,8 +157,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     if &prefix==mds::MAGIC&&doc.metadata.contains_key(mousedraw_psd::CHANNELS_KEY){
         // Older native projects can carry a raw Photoshop channel directory.
         // Promote the in-memory copy only, retaining the current on-disk stamp.
-        let pages=doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES+512);
-        let available=doc.assets.values().fold(limit.saturating_sub(pages),|n,value|n.saturating_sub(value.len()));
+        let budget=doc.assets.values().fold(limit,|n,value|n.saturating_sub(value.len()));
+        let available=budget.saturating_sub(mds::tile_charge(&doc,budget,ctx)?);
         match mousedraw_psd::upgrade_channels(&mut doc,available,ctx){
             Ok(notes)=>warnings.extend(notes),
             Err(e)=>{
