@@ -8,6 +8,8 @@ publish = false
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-fill = { path = "../fill" }
 mousedraw-filters = { path = "../filters" }
+moxcms = "0.8"
+tiff = { version = "=0.11.3", default-features = false }
 mousedraw-style = { path = "../style" }
 mousedraw-paths = { path = "../paths" }
 mousedraw-typography = { path = "../typography" }

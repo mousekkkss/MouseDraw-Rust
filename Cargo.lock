@@ -2189,11 +2189,13 @@ dependencies = [
  "mousedraw-style",
  "mousedraw-typography",
  "mousedraw-workset",
+ "moxcms",
  "png 0.18.1",
  "resvg",
  "roxmltree",
  "serde_json",
  "sha2 0.10.9",
+ "tiff",
  "zip",
 ]
 
