@@ -17,6 +17,7 @@ mod feel;
 mod migration;
 mod picker;
 mod scratch;
+pub(crate) use scratch::{FLASH_MEMORY, flash_sample};
 use egui::{Color32, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

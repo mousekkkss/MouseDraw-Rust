@@ -1,6 +1,7 @@
 //! Visible display cache. The authoritative layer store never depends on a GPU texture.
 mod isolated;
 mod channels;
+mod flash;
 use crate::{View, desk::Desk};
 use egui::{
     Color32, ColorImage, Context, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions,
@@ -52,6 +53,7 @@ impl Navigation {
 }
 #[derive(Default)]
 pub struct Projection {
+    flash: Option<Box<flash::Flash>>,
     navigation: Navigation,
     channels: channels::Tables,
     independent: Option<Box<isolated::Proof>>,
@@ -452,7 +454,8 @@ impl Desk {
         self.geometry_overlay(ui);
         self.repeat_overlay(ui);
         self.render_peers(&painter);
-        if let Some(b) = &self.input.resize {
+        let showing_sample = flash::show(self, ui);
+        if !showing_sample && let Some(b) = &self.input.resize {
             let at = b.at;
             let r = b.size * self.view.zoom * 0.5;
             painter.circle_filled(at, r, Color32::from_rgba_unmultiplied(213, 27, 67, 68));
@@ -494,6 +497,7 @@ impl Desk {
         }
         if let Some(p) = self.input.hover
             && self.show_outline()
+            && !showing_sample
             && !self.input.gesture.active() && self.input.pan.is_none()
             && !self.input.space && self.input.resize.is_none()
             && !self.repeat.active() && !self.geometry.active()

@@ -1,0 +1,259 @@
+//! A short-lived tool sample. The latest desired state replaces earlier
+//! states. Only one scheduled trial may hold resources for this view.
+use crate::{brushes::{FLASH_MEMORY, flash_sample}, desk::{Desk, slot}};
+use egui::{Align2, Color32, ColorImage, FontId, Painter, Pos2, Rect, TextureHandle,
+    TextureOptions, Ui, Vec2, vec2};
+use mousedraw_canvas::{Depth, Tool};
+use mousedraw_workset::{Priority, Ticket};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Values {
+    size: f32,
+    hardness: f32,
+    flow: f32,
+    opacity: f32,
+    power: f32,
+    dragging: bool,
+}
+
+impl Values {
+    fn of(d: &Desk) -> Self {
+        let b = d.brush();
+        let drag = d.input.resize.as_ref();
+        Self {
+            size: drag.map_or(b.size, |p| p.size),
+            hardness: drag.map_or(b.hardness, |p| p.hardness),
+            flow: b.flow, opacity: b.opacity,
+            power: if d.tool == Tool::Smudge { b.smudge_strength } else { 0. },
+            dragging: drag.is_some(),
+        }
+    }
+
+    fn change(self, prior: Self) -> Option<(&'static str, String)> {
+        if self.dragging {
+            let title = "直径 / 硬度";
+            return Some((title, format!("{} px  {}%", decimal(self.size), decimal(100. * self.hardness))));
+        }
+        if self.size != prior.size { return Some(("大小", format!("{} px", decimal(self.size)))); }
+        for (name, now, was) in [
+            ("硬度", self.hardness, prior.hardness),
+            ("不透明度", self.opacity, prior.opacity),
+            ("强度", self.power, prior.power),
+            ("流量", self.flow, prior.flow),
+        ] {
+            if now != was { return Some((name, format!("{}%", decimal(100. * now)))); }
+        }
+        None
+    }
+}
+
+fn decimal(value: f32) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+struct Pending {
+    task: Ticket<ColorImage>,
+    cancelled: bool,
+}
+
+struct Trial {
+    title: String,
+    value: String,
+    colors: [[u8; 3]; 2],
+    zoom: f32,
+    until: f64,
+    pending: bool,
+    image: Option<TextureHandle>,
+}
+
+#[derive(Default)]
+pub(super) struct Flash {
+    owner: Option<(u64, Tool, String)>,
+    prior: Option<Values>,
+    stroke: u64,
+    tip: Option<Pos2>,
+    trial: Option<Trial>,
+    worker: Option<Pending>,
+    next_submit: f64,
+    side: Option<(bool, bool)>,
+}
+
+impl Flash {
+    fn stop(&mut self) {
+        self.trial = None;
+        if let Some(job) = &mut self.worker && !job.cancelled {
+            job.cancelled = true;
+            job.task.cancel();
+        }
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &mut self.worker && let Some(done) = job.task.try_take() {
+            if !job.cancelled && let Some(active) = &mut self.trial && let Ok(image) = done {
+                active.image = Some(ctx.load_texture("transient tip", image, TextureOptions::LINEAR));
+            }
+            self.worker = None;
+        }
+    }
+
+    fn schedule(&mut self, d: &Desk, values: Values, ctx: &egui::Context) {
+        let Some(trial) = &mut self.trial else { return; };
+        if !trial.pending || self.worker.is_some() { return; }
+        if self.next_submit > d.now {
+            ctx.request_repaint_after(Duration::from_secs_f64(self.next_submit - d.now));
+            return;
+        }
+        // At most one brush clone per 32 ms. A rejected background job
+        // leaves the value visible without retrying on idle frames.
+        trial.pending = false;
+        self.next_submit = d.now + 0.032;
+        let Ok(pool) = d.resources.queue() else { return; };
+        let mut brush = d.brush().clone();
+        brush.size = values.size;
+        brush.hardness = values.hardness;
+        let (tool, colors, zoom) = (d.tool, trial.colors, trial.zoom);
+        let sixteen = d.editor.doc().depth == Depth::Sixteen;
+        if let Ok(task) = pool.submit(Priority::Background, FLASH_MEMORY, move |ctx| {
+            flash_sample(brush, tool, colors, zoom, sixteen, ctx)
+        }) {
+            self.worker = Some(Pending { task, cancelled: false });
+        }
+    }
+
+    fn frame(&mut self, d: &Desk, ui: &Ui) -> bool {
+        let ctx = ui.ctx();
+        let b = Values::of(d);
+        let tip = d.input.resize.as_ref().map(|drag| drag.at).or(d.input.hover);
+        let key = &d.catalogue.choices.active[slot(d.tool)];
+        let project = d.projects.current.key;
+        let switched = self.owner.as_ref().is_none_or(|(p,t,k)|
+            *p != project || *t != d.tool || k != key);
+        if switched {
+            self.owner = Some((project, d.tool, key.clone()));
+            self.tip = None;
+        }
+        if let Some(p) = tip.filter(|p| d.view.rect.contains(*p)) {
+            self.tip = Some(p);
+        }
+        let prior = self.prior.replace(b);
+        let drew = std::mem::replace(&mut self.stroke, d.seed) != d.seed;
+        let mut changed = prior != Some(b) && (!switched || b.dragging);
+        if !changed && self.trial.is_none() && self.worker.is_none() { return false; }
+        let blocked = !d.raw.focused || d.input.contact.is_some() || d.editor.drawing()
+            || d.paint.busy() || d.input.gesture.active() || d.input.pan.is_some()
+            || d.input.turn.is_some() || d.input.sampling.is_some() || d.input.swatch.is_some()
+            || !d.input.ink_tool() || d.selection_tool_id().is_some() || d.repeat.active()
+            || d.geometry.active() || d.creative_active() || !d.workbench_available(d.view.rect.center());
+        let colors = [d.color, d.background];
+        let ended = self.trial.as_ref().is_some_and(|t| d.now >= t.until
+            || t.colors != colors || t.zoom != d.view.zoom);
+        if blocked || drew || ended || switched {
+            self.stop();
+            self.side = None;
+        }
+        if blocked || drew {
+            self.receive(ctx);
+            return false;
+        }
+        // Keep one accepted label and its matching preview together for
+        // up to 32 ms. Otherwise a 120 Hz scrub could cancel every task
+        // before a single rendered example ever reaches the screen.
+        if changed && self.trial.is_some() && d.now < self.next_submit
+            && prior.is_some_and(|old| old.dragging == b.dragging)
+        {
+            self.prior = prior;
+            changed = false;
+            ctx.request_repaint_after(Duration::from_secs_f64(self.next_submit - d.now));
+        }
+        if changed && let Some(old) = prior {
+            // Cancelling a diameter drag restores its old values. Do not
+            // advertise this as a second user adjustment.
+            if old.dragging && !b.dragging && (old.size, old.hardness) != (b.size, b.hardness) {
+                self.stop();
+            } else if let Some((label, value)) = b.change(old) {
+                self.stop();
+                let tool = match d.tool {
+                    Tool::Brush => "画笔",
+                    Tool::Eraser => "橡皮擦",
+                    Tool::Smudge => "涂抹",
+                };
+                self.trial = Some(Trial {
+                    title: format!("{tool} · {label}"), value, colors, zoom: d.view.zoom,
+                    until: d.now + 1., pending: true, image: None,
+                });
+            }
+        }
+        self.receive(ctx);
+        let allow = !d.low_memory() && d.thermal.unwrap_or(0) < 3;
+        if !allow {
+            self.stop();
+            return false;
+        }
+        self.schedule(d, b, ctx);
+        let Some(trial) = &self.trial else { return false; };
+        ctx.request_repaint_after(Duration::from_secs_f64((trial.until - d.now).max(0.)));
+        let area = d.view.rect.intersect(ui.clip_rect()).shrink(6.);
+        let at = self.tip.filter(|p| area.contains(*p)).unwrap_or_else(|| area.center());
+        let Some((panel, side)) = place(area, at, b.size * trial.zoom * 0.5, self.side)
+            else { return false; };
+        self.side = Some(side);
+        draw(&ui.painter().with_clip_rect(panel), panel, trial);
+        true
+    }
+}
+
+fn place(area: Rect, at: Pos2, radius: f32, previous: Option<(bool, bool)>)
+    -> Option<(Rect, (bool, bool))>
+{
+    if !area.is_positive() || !area.is_finite() { return None; }
+    let scale = (area.width()/198.).min(area.height()/99.).min(1.);
+    if scale < 0.66 { return None; }
+    let size = vec2(198., 99.) * scale;
+    let delta = at - area.center();
+    let (left, below) = previous.unwrap_or((delta.x < 0., delta.y > 0.));
+    let gap = (radius + 14.).clamp(24., 124.);
+    let left = at.x + gap + size.x > area.right()
+        || (at.x - gap - size.x >= area.left() && delta.x < if left { 36. } else { -36. });
+    let below = at.y - 18. - size.y < area.top()
+        || (at.y + 22. + size.y <= area.bottom() && delta.y > if below { -26. } else { 26. });
+    let origin = at + vec2(if left { -size.x - gap } else { gap },
+                           if below { 22. } else { -18. - size.y });
+    let position = origin.min(area.max - size).max(area.min);
+    Some((Rect::from_min_size(position, size), (left, below)))
+}
+
+fn draw(painter: &Painter, rect: Rect, trial: &Trial) {
+    let scale = rect.width() / 198.;
+    let mut body = rect;
+    if trial.image.is_none() { body.set_height(28. * scale); }
+    painter.rect_filled(body, 7., Color32::from_rgba_unmultiplied(37, 39, 44, 243));
+    let label = |x: f32, align, text: &str, shade| {
+        painter.text(rect.min + vec2(x, 14.) * scale, align, text,
+            FontId::proportional(12. * scale), shade);
+    };
+    label(8., Align2::LEFT_CENTER, &trial.title, Color32::from_gray(216));
+    label(190., Align2::RIGHT_CENTER, &trial.value, Color32::WHITE);
+    if let Some(image) = &trial.image {
+        let sample = Rect::from_min_size(rect.min + vec2(8., 29.) * scale, vec2(182., 62.) * scale);
+        let [r,g,b] = trial.colors[0].map(u32::from);
+        let dark = r * 3 + g * 6 + b > 1560;
+        painter.rect_filled(sample, 3., Color32::from_gray(if dark { 62 } else { 235 }));
+        painter.image(image.id(), sample, Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.)), Color32::WHITE);
+    }
+}
+
+pub(super) fn show(d: &mut Desk, ui: &Ui) -> bool {
+    if !d.shell.options.brush_flash {
+        d.projection.flash = None;
+        return false;
+    }
+    let mut flash = d.projection.flash.take().unwrap_or_default();
+    let visible = flash.frame(d, ui);
+    d.projection.flash = Some(flash);
+    visible
+}
+
+#[cfg(test)]
+mod tests;

@@ -22,6 +22,7 @@ struct Input{
     #[serde(alias="md:floatPos")] float_pos:Option<Position>,
     #[serde(alias="md:padFooter")] pad_footer:Option<bool>,
     #[serde(alias="md:padLayerStrip")] pad_layer_strip:Option<bool>,
+    #[serde(alias="md:brushFlash")] brush_flash:Option<bool>,
     #[serde(alias="md:desktopDockCollapsed")] desktop_dock_collapsed:Option<bool>,
     #[serde(alias="md:pinned")] pinned:Option<bool>,
     #[serde(alias="md:reduced")] reduced:Option<bool>,
@@ -57,7 +58,7 @@ struct Tools{fg:Option<String>,bg:Option<String>,pen_only:Option<bool>}
 #[derive(Clone)]
 enum Change{
     Layout(Mode),Theme(Theme),Slider(bool),Pos([f32;2]),Footer(bool),Strip(bool),Panel(bool),
-    Pin(bool),Reduced(bool),Undo(bool),Redo(bool),Pick(bool),Focus(bool),
+    Pin(bool),Reduced(bool),Flash(bool),Undo(bool),Redo(bool),Pick(bool),Focus(bool),
     Pressure(f32,f32,f32,Barrel),Cursor(bool),Hover(bool),Predict(bool),Palm(bool),EdgePan(bool),
     Color([u8;3]),Background([u8;3]),Finger(bool),Delay(u32),Presets(Vec<Preset>),
 }
@@ -79,6 +80,7 @@ impl Change{
             Self::Panel(v)=>d.panel=v,
             Self::Pin(v)=>d.shell.options.pinned=v,
             Self::Reduced(v)=>d.shell.options.reduced=v,
+            Self::Flash(v)=>d.shell.options.brush_flash=v,
             Self::Undo(v)=>d.controls.tap_undo=v,
             Self::Redo(v)=>d.controls.tap_redo=v,
             Self::Pick(v)=>d.controls.hold_pick=v,
@@ -154,6 +156,7 @@ fn layout(p:&Input)->Result<Section>{
     }
     s.flag(p.pad_footer,Change::Footer,"底栏");
     s.flag(p.pad_layer_strip,Change::Strip,"图层缩略条");
+    s.flag(p.brush_flash,Change::Flash,"画笔实时预览");
     s.flag(p.desktop_dock_collapsed.map(|b|!b),Change::Panel,"右栏");
     s.flag(p.pinned,Change::Pin,"固定面板");
     s.flag(p.reduced,Change::Reduced,"减少动效");

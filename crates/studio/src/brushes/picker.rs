@@ -6,6 +6,12 @@ use crate::{
 use egui::{Align2, FontId, Rect, ScrollArea, Stroke, StrokeKind};
 use lucide_icons::Icon;
 
+struct ShelfMode<'a> {
+    android: bool,
+    side_pin: Option<bool>,
+    flash: &'a mut bool,
+}
+
 fn safe_name(title: &str, ext: &str) -> String {
     let stem: String = title
         .chars()
@@ -232,9 +238,9 @@ impl Catalogue {
         tool: &mut Tool,
         brushes: &mut [Brush; 3],
         out: &mut Vec<Request>,
-        android: bool,
-        side_pin: Option<bool>,
+        mode: ShelfMode<'_>,
     ) -> bool {
+        let ShelfMode { android, side_pin, flash } = mode;
         let mut close = false;
         let c = color(ui);
         let mut i = slot(*tool);
@@ -251,7 +257,13 @@ impl Catalogue {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let direct = !self.search
+                    && ui.available_width() >= if side_pin.is_some() { 119. } else { 156. };
                 ui.menu_button("＋", |ui| {
+                    if !direct {
+                        ui.checkbox(flash, "画笔实时预览");
+                        ui.separator();
+                    }
                     if ui.button("导入笔刷或笔尖").clicked() {
                         self.import_next = true;
                         out.push(Request::Open);
@@ -278,6 +290,9 @@ impl Catalogue {
                 }
                 if side_pin.is_none() && icon(ui, Icon::Pin, "固定笔刷库", self.pinned, 28.).clicked() {
                     self.pinned = !self.pinned;
+                }
+                if direct && icon(ui, Icon::Eye, "画笔实时预览", *flash, 28.).clicked() {
+                    *flash = !*flash;
                 }
             });
         });
@@ -387,7 +402,9 @@ impl Desk {
     pub(crate) fn brush_palette(&mut self, ui: &mut Ui, pinned: bool) {
         let old = self.tool;
         let close = self.catalogue.shelf(
-            ui, &mut self.tool, &mut self.brushes, &mut self.requests, self.android, Some(pinned)
+            ui, &mut self.tool, &mut self.brushes, &mut self.requests,
+            ShelfMode { android: self.android, side_pin: Some(pinned),
+                flash: &mut self.shell.options.brush_flash },
         );
         if old != self.tool || close {
             self.selection_tool_reset();
@@ -420,8 +437,8 @@ impl Desk {
                         &mut self.tool,
                         &mut self.brushes,
                         &mut self.requests,
-                        self.android,
-                        None,
+                        ShelfMode { android: self.android, side_pin: None,
+                            flash: &mut self.shell.options.brush_flash },
                     );
                     if old != self.tool || close {
                         self.selection_tool_reset();

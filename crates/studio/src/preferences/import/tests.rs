@@ -8,6 +8,25 @@ fn example()->ImportPreview{
 }
 
 #[test]
+fn brush_trial_toggle_is_independent_of_the_cursor_and_pressure_calibration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let view = preview_import(br#"{"md:brushFlash":false}"#).unwrap();
+    let mut d = Desk::new(tmp.path().to_owned(), true, None);
+    assert!(d.shell.options.brush_flash);
+    d.shell.options.brush_outline = Some(true);
+    d.controls.exponent = 0.75;
+    d.apply_preferences_import(&view, &vec![true; view.groups.len()]).unwrap();
+    assert!(!d.shell.options.brush_flash);
+    d.save_preferences(true);
+    drop(d);
+    let d = Desk::new(tmp.path().to_owned(), true, None);
+    assert!(!d.shell.options.brush_flash);
+    assert_eq!(d.shell.options.brush_outline, Some(true));
+    assert_eq!(d.controls.exponent, 0.75);
+    assert!(preview_import(br#"{"brushFlash":"false"}"#).is_err());
+}
+
+#[test]
 fn tablet_layer_width_migrates_and_persists_independently_of_sketch_visibility(){
     let tmp=tempfile::tempdir().unwrap();
     let view=preview_import(br#"{"md:padLayerStrip":true}"#).unwrap();

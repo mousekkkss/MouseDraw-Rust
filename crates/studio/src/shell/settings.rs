@@ -292,6 +292,8 @@ impl Desk {
                     1=>{
                         self.outline_setting(ui);
                         ui.checkbox(&mut self.controls.hover,"悬停显示笔尖");
+                        ui.checkbox(&mut self.shell.options.brush_flash,"画笔实时预览")
+                            .on_hover_text("调整笔径、硬度、流量、不透明度或涂抹强度时在笔尖旁试画");
                         ui.checkbox(&mut self.shell.options.precise,"精确十字光标");
                         ui.checkbox(&mut self.controls.pressure_enabled,"启用笔压");
                         ui.checkbox(&mut self.prediction,"笔迹预测");

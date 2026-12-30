@@ -264,6 +264,61 @@ fn example_if_current(request: &Swatch, current: impl Fn() -> bool) -> Option<Co
     current().then(|| read(&editor, [0, 0, w, h]))
 }
 
+pub(crate) const FLASH_MEMORY: usize = 24 << 20;
+
+/// A bounded, isolated trial for the transient tip display. The caller
+/// reserves FLASH_MEMORY on the shared scheduler. No texture decoding,
+/// mip construction or procedural rasterization runs on the UI thread.
+pub(crate) fn flash_sample(
+    mut brush: Brush, tool: Tool, [rgb, bg]: [[u8; 3]; 2], zoom: f32, sixteen: bool,
+    ctx: &mousedraw_workset::Context,
+) -> Result<ColorImage> {
+    ctx.checkpoint()?;
+    const WIDTH: u32 = 182;
+    const HEIGHT: u32 = 62;
+    let scaled = (brush.size * zoom).max(1.);
+    let size = if scaled <= 22. { scaled } else { 22. + 18. * (scaled - 22.) / (scaled + 26.) };
+    if brush.taper_unit == mousedraw_ink::TaperUnit::Pixels {
+        let factor = size / brush.size.max(0.1);
+        brush.taper_start *= factor;
+        brush.taper_end *= factor;
+    }
+    brush.size = size;
+    brush.symmetry = Default::default();
+    brush.symmetry_center = None;
+    // Charge shared masks conservatively, including possible reduction
+    // levels. Oversized artwork retains its numerical UI and full ink.
+    let mut bytes = (4usize << 20).saturating_add(brush.procedural_bytes());
+    for image in brush.tip.iter().chain(brush.texture.iter())
+        .chain(brush.dual.iter().filter_map(|d| d.tip.as_ref()))
+        .chain(brush.sequence.iter().flat_map(|s| s.tips.iter()))
+    {
+        let cost = if image.rgb().is_some() { 12 } else { 4 };
+        bytes = bytes.saturating_add(image.coverage().len().saturating_mul(cost));
+    }
+    if bytes > FLASH_MEMORY { return Err("画笔试画超出预览预算".into()); }
+    let trial = Trial { rgb, bg, sixteen, seed: 4343, speed: 0.7,
+        tilt: 15_f32.to_radians(), ..Default::default() };
+    let mut editor = make_base(WIDTH, HEIGHT, tool, bg, rgb);
+    ctx.checkpoint()?;
+    if !editor.begin(trial.spec(brush, tool, trial.seed, 1.)) {
+        return Err("无法生成画笔试画".into());
+    }
+    let mut scratch = Vec::new();
+    let mut line = sample_line(WIDTH as f32, HEIGHT as f32, size, trial).peekable();
+    while let Some(point) = line.next() {
+        ctx.checkpoint()?;
+        if line.peek().is_none() {
+            editor.end_at(point);
+        } else {
+            scratch.clear();
+            editor.push_into(point, &mut scratch);
+        }
+    }
+    ctx.checkpoint()?;
+    Ok(read(&editor, [0, 0, WIDTH, HEIGHT]))
+}
+
 // The view owns the only strong request until the worker starts. A slider
 // change or a closed editor invalidates queued work without scanning the
 // channel. A second identity check covers races with completed work.
