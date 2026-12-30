@@ -11,18 +11,20 @@ const MAX_ARCHIVE:usize=128*MIB;
 const SVG:&str="interchange.svg";
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Attachment{Document,Photoshop,Svg,LegacyCrop,Reference(u8)}
+pub enum Attachment{Document,Photoshop,Svg,NativeCrop,LegacyCrop,Reference(u8)}
 impl Attachment{
-    /// The fixed import slots. Legacy records have document-specific ordinals.
-    pub const ALL:[Self;3]=[Self::Document,Self::Photoshop,Self::Svg];
+    /// Fixed slots. Legacy records have document-specific ordinals.
+    pub const ALL:[Self;4]=[Self::Document,Self::Photoshop,Self::Svg,Self::NativeCrop];
     fn key(self)->Option<&'static str>{
         match self{
             Self::Document=>Some(io::ORIGINAL_KEY),Self::Photoshop=>Some(io::photoshop::ORIGINAL_KEY),
-            Self::Svg=>Some(SVG),Self::LegacyCrop|Self::Reference(_)=>None,
+            Self::Svg=>Some(SVG),Self::NativeCrop=>Some(CROP_SOURCE),
+            Self::LegacyCrop|Self::Reference(_)=>None,
         }
     }
     pub fn present(self,d:&Document)->bool{
         match self{
+            Self::NativeCrop=>d.assets.contains_key(CROP_SOURCE)&&d.metadata.contains_key(CROP_SOURCE),
             Self::LegacyCrop=>has_legacy_crop(d),
             Self::Reference(i)=>i<64&&io::legacy_originals::hint(d).board,
             _=>self.key().and_then(|k|d.assets.get(k)).is_some_and(|v|(8..=MAX_ARCHIVE).contains(&v.len())),
@@ -34,7 +36,7 @@ impl Attachment{
                 |Format::Gif|Format::Webp|Format::Bmp|Format::Ora),
             Self::Photoshop=>matches!(format,Format::Psd|Format::Psb),
             Self::Svg=>format==Format::Svg,
-            Self::LegacyCrop=>false,
+            Self::LegacyCrop|Self::NativeCrop=>false,
             Self::Reference(_)=>matches!(format,Format::Png|Format::Jpg|Format::Gif|Format::Webp|Format::Bmp),
         }
     }
@@ -48,14 +50,78 @@ pub fn has_original(d:&Document)->bool{
 pub const CROP_SOURCE:&str="mousedraw.crop.original.v1";
 pub fn has_legacy_crop(d:&Document)->bool{io::legacy_originals::hint(d).crop}
 
+#[derive(Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+struct CropRecord{
+    offset:Option<[i32;2]>,
+    // Native snapshots saved before this field used only the offset.
+    checksum:Option<String>,
+}
+
+fn crop_checksum(bytes:&[u8],offset:Option<[i32;2]>,ctx:&Context)->Result<String>{
+    let mut h=Sha256::new();
+    h.update(b"mousedraw.crop.original.v1");
+    h.update([u8::from(offset.is_some())]);
+    for n in offset.into_iter().flatten(){h.update(n.to_le_bytes());}
+    for part in bytes.chunks(256<<10){ctx.checkpoint()?;h.update(part);}
+    ctx.checkpoint()?;
+    Ok(format!("{:x}",h.finalize()))
+}
+
+/// Bind a just-encoded native crop to its integer placement before replacing
+/// any state on the canvas. This detects swapped attachments, not authorship.
+pub fn crop_record(bytes:&[u8],offset:Option<[i32;2]>,ctx:&Context)->Result<Arc<str>>{
+    if !bytes.starts_with(mds::MAGIC){return Err(DAMAGED.into());}
+    let checksum=Some(crop_checksum(bytes,offset,ctx)?);
+    serde_json::to_string(&CropRecord{offset,checksum}).map(Arc::from).map_err(|_|DAMAGED.into())
+}
+
+fn native_crop<'a>(d:&'a Document,budget:usize,ctx:&Context)->Result<&'a Arc<[u8]>>{
+    ctx.checkpoint()?;
+    let raw=d.metadata.get(CROP_SOURCE).filter(|s|s.len()<=512).ok_or(DAMAGED)?;
+    let record:CropRecord=serde_json::from_str(raw).map_err(|_|DAMAGED)?;
+    let bytes=d.assets.get(CROP_SOURCE).ok_or(DAMAGED)?;
+    if bytes.len()>budget{return Err(LIMIT.into());}
+    if !bytes.starts_with(mds::MAGIC)||!raw.contains("\"offset\"")||
+        record.offset.is_some_and(|a|a.iter().any(|v|v.unsigned_abs()>2*canvas::MAX_SIDE)){
+        return Err(DAMAGED.into());
+    }
+    if let Some(checksum)=record.checksum
+        && checksum!=crop_checksum(bytes,record.offset,ctx)?{
+        return Err("裁剪前快照与当前工程记录不一致，已保留画布和附件。".into());
+    }
+    Ok(bytes)
+}
+
+fn decode_crop(data:&[u8],budget:usize,export:bool,ctx:&Context)->Result<Document>{
+    if export{
+        // Reject append history, uncommitted data and sensitive nested
+        // fields before returning any byte-identical archive to the caller.
+        io::legacy_originals::embedded(data,budget,ctx)?;
+    }
+    let mut reader=mds::Reader::new_with_limit(std::io::Cursor::new(data),budget)?;
+    if export{
+        let header=reader.summary();
+        if header.has_preview||header.version.revision!=0{return Err(DAMAGED.into());}
+    }
+    let mut doc=reader.document(budget,ctx)?;
+    drop(reader);
+    if doc.assets.contains_key(CROP_SOURCE)||doc.metadata.contains_key(CROP_SOURCE){
+        return Err("裁剪原稿含循环嵌套，已保留当前工程".into());
+    }
+    let warnings=io::guard_native(&mut doc,budget,ctx)?;
+    if export&&!warnings.is_empty(){
+        return Err("此快照含需要清理的记录，请先恢复到独立副本并另存。".into());
+    }
+    ctx.checkpoint()?;
+    Ok(doc)
+}
+
 /// The newest native archive takes precedence. Never silently fall back to
 /// an older revision if the native data is present but cannot be verified.
 pub fn recover_crop(d:&Document,budget:usize,ctx:&Context)->Result<Document>{
-    if let Some(data)=d.assets.get(CROP_SOURCE){
-        let mut doc=mds::decode_with_limit(data,budget,ctx)?;
-        if doc.assets.contains_key(CROP_SOURCE){return Err("裁剪原稿含循环嵌套，已保留当前工程".into());}
-        io::guard_native(&mut doc,budget,ctx)?;
-        return Ok(doc);
+    if d.assets.contains_key(CROP_SOURCE){
+        return decode_crop(native_crop(d,budget,ctx)?,budget,false,ctx);
     }
     if d.metadata.contains_key(CROP_SOURCE){return Err("当前裁剪记录的原稿缺失，未替换为较早的旧版工程".into());}
     io::legacy_originals::crop(d,budget,ctx).map(|item|item.0)
@@ -75,7 +141,8 @@ pub fn original_choices(d:&Document,budget:usize,ctx:&Context)->Result<Vec<(Atta
     for (slot,label) in [
         (Attachment::Document,"原始图像或绘画文件"),
         (Attachment::Photoshop,"原始 Photoshop 文档"),
-        (Attachment::Svg,"原始 SVG 轮廓")
+        (Attachment::Svg,"原始 SVG 轮廓"),
+        (Attachment::NativeCrop,"当前工程裁剪或变形前的 MDS 2 快照")
     ]{
         if slot.present(d){out.push((slot,label.into()));}
     }
@@ -102,6 +169,8 @@ pub enum PayloadKind{
     Project,
     /// A legacy object with a cached source plane and no file.
     Pixels,
+    /// A checked, single-revision native archive predating the crop.
+    NativeCrop,
     /// An intact legacy crop archive, before later edits.
     LegacyCrop,
     /// Full image saved by the old reference board.
@@ -178,6 +247,13 @@ fn roles(d:&Document,data:&[u8],format:Format,ctx:&Context)->Result<()>{
 pub fn extract_original(d:&Document,slot:Attachment,name:&str,budget:usize,ctx:&Context)->Result<Payload>{
     ctx.checkpoint()?;
     if !slot.present(d){return Err(EMPTY.into());}
+    if slot==Attachment::NativeCrop{
+        let data=native_crop(d,budget,ctx)?;
+        drop(decode_crop(data,budget,true,ctx)?);
+        let display=filename(name,"mds");
+        let base=display.strip_suffix(".mds").ok_or(DAMAGED)?;
+        return Ok(Payload{name:format!("{base} - 裁剪前快照.mds"),data:data.clone(),kind:PayloadKind::NativeCrop});
+    }
     if slot==Attachment::LegacyCrop{
         let (_,data)=io::legacy_originals::crop(d,budget,ctx)?;
         let display=filename(name,"mds");

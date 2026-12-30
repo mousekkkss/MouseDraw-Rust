@@ -101,6 +101,66 @@ fn plain_import_preserves_file_bytes_across_edits_tab_saves_and_projection(){
 }
 
 #[test]
+fn archived_crop_is_available_for_export_without_touching_the_current_layer(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let bytes:Arc<[u8]>=mds::encode_embedded(&d,CAP,&ctx).unwrap().into();
+    d.assets.insert(CROP_SOURCE.into(),bytes.clone());
+    assert!(!has_original(&d));
+    d.metadata.insert(CROP_SOURCE.into(),r#"{"offset":[2,1]}"#.into());
+    d.active_mut().pixels=Tiles::default();
+    assert!(has_original(&d));
+    let choices=original_choices(&d,CAP,&ctx).unwrap();
+    assert_eq!(choices.len(),1);
+    assert_eq!(choices[0].0,Attachment::NativeCrop);
+    for offset in [None,Some([2,1])]{
+        // Read pre-checksum projects and current bound records.
+        let copy=extract_original(&d,Attachment::NativeCrop,"drawing.mds",CAP,&ctx).unwrap();
+        assert_eq!(copy.name,"drawing - 裁剪前快照.mds");
+        assert_eq!(copy.kind,PayloadKind::NativeCrop);
+        assert!(Arc::ptr_eq(&copy.data,&bytes));
+        let before=mds::decode_with_limit(&copy.data,CAP,&ctx).unwrap();
+        assert_eq!(before.active_layer().pixels.pixel(2,2),[1,5,13,0]);
+        assert!(d.active_layer().pixels.is_empty());
+        d.metadata.insert(CROP_SOURCE.into(),crop_record(&bytes,offset,&ctx).unwrap());
+    }
+    let mut name:serde_json::Value=serde_json::from_str(&d.metadata[CROP_SOURCE]).unwrap();
+    name["offset"]=serde_json::json!([2,0]);
+    d.metadata.insert(CROP_SOURCE.into(),name.to_string().into());
+    assert!(extract_original(&d,Attachment::NativeCrop,"x",CAP,&ctx).is_err());
+    assert!(recover_crop(&d,CAP,&ctx).is_err());
+    d.metadata.insert(CROP_SOURCE.into(),crop_record(&bytes,None,&ctx).unwrap());
+    let mut other=scene();
+    other.active_mut().pixels.row_mut(1,2,5)[0][0]=9;
+    d.assets.insert(CROP_SOURCE.into(),mds::encode_embedded(&other,CAP,&ctx).unwrap().into());
+    assert!(extract_original(&d,Attachment::NativeCrop,"x",CAP,&ctx).is_err());
+    assert!(recover_crop(&d,CAP,&ctx).is_err());
+    assert!(d.active_layer().pixels.is_empty());
+}
+
+#[test]
+fn native_crop_rejects_appended_data_nested_sources_and_protected_settings(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let original=mds::encode_embedded(&scene(),CAP,&ctx).unwrap();
+    let mut nested=scene();
+    nested.assets.insert(CROP_SOURCE.into(),original.clone().into());
+    nested.metadata.insert(CROP_SOURCE.into(),crop_record(&original,None,&ctx).unwrap());
+    let mut private=scene();
+    private.metadata.insert("mds1.root".into(),
+        r#"{"extra":{"nai":{"service":{"apiKey":"synthetic"}}}}"#.into());
+    let mut trailing=original;
+    trailing.extend_from_slice(b"unfinished");
+    for data in [trailing,mds::encode_embedded(&nested,CAP,&ctx).unwrap(),
+        mds::encode_embedded(&private,CAP,&ctx).unwrap(),mds::encode(&scene(),24,&ctx).unwrap()]{
+        d.metadata.insert(CROP_SOURCE.into(),crop_record(&data,None,&ctx).unwrap());
+        d.assets.insert(CROP_SOURCE.into(),data.into());
+        assert!(extract_original(&d,Attachment::NativeCrop,"x",CAP,&ctx).is_err());
+        assert_eq!(d.active_layer().pixels.pixel(2,2),[1,5,13,0]);
+    }
+}
+
+#[test]
 fn only_an_explicit_approved_slot_and_valid_source_can_supply_an_export(){
     let ctx=Context::standalone();
     let mut d=scene();

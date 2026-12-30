@@ -4,7 +4,7 @@
 use super::*;
 use super::geometry::Layout;
 use mousedraw_mds as mds;
-use serde::{Serialize,Deserialize};
+use serde::Deserialize;
 #[cfg(test)]mod tests;
 mod frame;
 pub use frame::Frame;
@@ -12,7 +12,7 @@ pub use mousedraw_smart::CROP_SOURCE as SOURCE;
 const PIX:&str="mousedraw.crop.pixels";
 const MASK:&str="mousedraw.crop.mask";
 const INVALID:&str="原稿数据不完整，工程保持不变";
-#[derive(Serialize,Deserialize,Clone,Copy)]
+#[derive(Deserialize,Clone,Copy)]
 struct Entry{
     /// Top left of the current image in the coordinate system of the archive.
     offset:Option<[i32;2]>,
@@ -27,14 +27,16 @@ pub fn forget(d:&mut Document){
     d.assets.remove(SOURCE);d.metadata.remove(SOURCE);
     for l in &mut d.layers{l.forget_exterior(false);l.forget_exterior(true);}
 }
-fn snapshot(doc:&Document,work:&mut Work<'_>)->Result<Arc<[u8]>>{
+struct Archive{bytes:Arc<[u8]>,record:Arc<str>}
+fn snapshot(doc:&Document,offset:Option<[i32;2]>,work:&mut Work<'_>)->Result<Archive>{
     let budget=work.remaining();
     if mds::document_charge(doc,budget,work.ctx)?>budget{
         return Err("当前内存不足以安全保留完整原稿，请先另存或提高内存预算".into());
     }
     let bytes=mds::encode_embedded_with_limit(doc,budget/2,budget,work.ctx)?;
-    work.reserve(bytes.len())?;
-    Ok(bytes.into())
+    let record=mousedraw_smart::crop_record(&bytes,offset,work.ctx)?;
+    work.reserve(bytes.len()+record.len())?;
+    Ok(Archive{bytes:bytes.into(),record})
 }
 fn open(doc:&Document,work:&mut Work<'_>)->Result<Document>{
     if !can_restore(doc){return Err("当前没有保留的裁剪原稿".into());}
@@ -116,18 +118,19 @@ fn complete(doc:&Document,work:&mut Work<'_>)->Result<(Document,[i32;2])>{
 pub fn reveal(doc:&mut Document,work:&mut Work<'_>)->Result<()>{
     *doc=complete(doc,work)?.0;Ok(())
 }
-fn record(doc:&mut Document,data:Arc<[u8]>,offset:Option<[i32;2]>)->Result<()>{
-    doc.assets.insert(SOURCE.into(),data);
-    doc.metadata.insert(SOURCE.into(),serde_json::to_string(&Entry{offset}).map_err(|e|e.to_string())?.into());
-    Ok(())
+fn record(doc:&mut Document,archive:Archive){
+    doc.assets.insert(SOURCE.into(),archive.bytes);
+    doc.metadata.insert(SOURCE.into(),archive.record);
 }
 /// Non-integer transforms may be reverted to their intact embedded source,
 /// but no longer have a pixel-aligned border that can safely be stitched.
 pub fn preserve_for_warp(doc:&mut Document,work:&mut Work<'_>)->Result<()>{
     if native(doc)&&!can_reveal(doc){return Ok(());}
-    let bytes=if can_reveal(doc){snapshot(&complete(doc,work)?.0,work)?}else{snapshot(doc,work)?};
+    let archive=if can_reveal(doc){snapshot(&complete(doc,work)?.0,None,work)?}else{snapshot(doc,None,work)?};
+    work.checkpoint()?;
     forget(doc);
-    record(doc,bytes,None)
+    record(doc,archive);
+    Ok(())
 }
 pub fn reframe(doc:&mut Document,size:Coord,offset:[i32;2],preserve:bool,work:&mut Work<'_>)->Result<()>{
     if doc.dimensions()==size&&offset==[0;2]{return Err("裁剪框与画布相同".into());}
@@ -146,12 +149,12 @@ pub fn reframe(doc:&mut Document,size:Coord,offset:[i32;2],preserve:bool,work:&m
     // Legacy crop snapshots have independent layer identities. Preserve the
     // edited state in its own native archive before any subsequent crop.
     else if lost&&!native(&next){
-        let original=snapshot(&next,work)?;
+        let original=snapshot(&next,Some(at.map(|v|-v)),work)?;
         for l in &mut next.layers{
             l.metadata.insert(PIX.into(),l.id.to_string().into());
             if l.mask.is_some(){l.metadata.insert(MASK.into(),l.id.to_string().into());}
         }
-        record(&mut next,original,Some(at.map(|v|-v)))?;
+        record(&mut next,original);
     }
     if initial!=size||at!=[0;2]{plan.apply(&mut next,work)?;}
     *doc=next;

@@ -238,6 +238,42 @@ fn command_142_still_recovers_each_old_original_after_a_group_id_collision(){
 }
 
 #[test]
+fn native_crop_copy_survives_reopening_and_does_not_replace_the_live_undo_point(){
+    use mousedraw_edits::{Work as Edit,crop};
+    let ctx=Work::standalone();
+    let dir=tempfile::tempdir().unwrap();
+    let mut original=scene(1079);
+    original.active_mut().pixels.row_mut(17,12,18)[0]=[113,63,50789,0];
+    crop::reframe(&mut original,[8,6],[-1,-1],true,&mut Edit::new(&ctx,CAP)).unwrap();
+    let bytes=original.assets[crop::SOURCE].clone();
+    let copy=mousedraw_mds::encode_embedded(&original,CAP,&ctx).unwrap();
+    let (mut d,_)=desk(PathBuf::new());
+    d.editor=Editor::new(mousedraw_mds::decode_with_limit(&copy,CAP,&ctx).unwrap());
+    let initial=red(d.editor.doc());
+    ink(&mut d,61_201);
+    let revision=d.editor.revision();
+    assert!(d.has_embedded_source());
+    d.delivery("sourceOriginal");
+    until(&mut d,|d|d.interchange.smart.prompt.is_some());
+    assert!(matches!(&d.interchange.smart.prompt,Some(Prompt{dialog:Dialog::Confirm(item),..})
+        if item.kind==smart::PayloadKind::NativeCrop));
+    assert!(!d.requests.iter().any(|r|matches!(r,Request::SaveAs{..})));
+    let path=dir.path().join(approve_copy(&mut d));
+    assert!(d.interchange_save(Some(path.clone())));
+    until(&mut d,|d|!d.interchange.busy());
+    assert_eq!(std::fs::read(&path).unwrap().as_slice(),bytes.as_ref());
+    let (source,_)=mousedraw_mds::load_with_limit(path,CAP,&ctx).unwrap();
+    assert_eq!(source.dimensions(),[18,13]);
+    assert_eq!(red(&source),1079);
+    assert_eq!(source.active_layer().pixels.pixel(17,12),[113,63,50789,0]);
+    assert_eq!(d.editor.revision(),revision);
+    assert_eq!(red(d.editor.doc()),61_201);
+    assert!(d.editor.undo());
+    assert_eq!(red(d.editor.doc()),initial);
+    assert_eq!(d.editor.doc().dimensions(),[8,6]);
+}
+
+#[test]
 fn opening_an_old_crop_can_return_the_exact_snapshot_and_restore_as_one_undoable_edit(){
     use mousedraw_edits::crop;
     let dir=tempfile::tempdir().unwrap();
@@ -268,6 +304,15 @@ fn opening_an_old_crop_can_return_the_exact_snapshot_and_restore_as_one_undoable
     d.projects.report_open=false;
     assert!(crop::can_restore(d.editor.doc()));
     assert!(!crop::can_reveal(d.editor.doc()));
+    let mut both=d.editor.doc().clone();
+    crop::reframe(&mut both,[3,2],[-1,0],true,&mut mousedraw_edits::Work::new(&ctx,CAP)).unwrap();
+    let list=smart::original_choices(&both,CAP,&ctx).unwrap();
+    assert_eq!(list.iter().map(|(k,_)|*k).collect::<Vec<_>>(),
+        [smart::Attachment::NativeCrop,smart::Attachment::LegacyCrop]);
+    let current=smart::extract_original(&both,list[0].0,"x",CAP,&ctx).unwrap();
+    assert_eq!(current.data,both.assets[crop::SOURCE]);
+    let earlier=smart::extract_original(&both,list[1].0,"x",CAP,&ctx).unwrap();
+    assert_eq!(earlier.data.as_ref(),source.as_slice());
     d.delivery("sourceOriginal");
     until(&mut d,|d|d.interchange.smart.prompt.is_some());
     assert!(matches!(&d.interchange.smart.prompt,Some(Prompt{dialog:Dialog::Confirm(item),..})

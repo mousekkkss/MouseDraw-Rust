@@ -302,6 +302,7 @@ impl Hub{
                         smart::PayloadKind::Project=>"已另存内嵌 MDS 快照",
                         smart::PayloadKind::Pixels=>"已将缓存图层像素另存为 PNG",
                         smart::PayloadKind::Object=>"已另存智能对象原稿",
+                        smart::PayloadKind::NativeCrop=>"已另存裁剪或变形前的 MDS 2 快照",
                         smart::PayloadKind::LegacyCrop=>"已另存旧版裁剪前工程",
                         smart::PayloadKind::Reference=>"已另存旧版参考图",
                     }.into();
