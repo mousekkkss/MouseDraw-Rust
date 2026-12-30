@@ -158,7 +158,8 @@ impl<R:Read+Seek> Reader<'_,R>{
         Ok(None)
     }
     fn contents(&mut self,n:Node<'_,'_>,l:&mut Layer,at:[i32;2])->Result<()>{
-        if !["mask","source","vector","object","mask-hash","vector-hash","appearance","appearance-hash","baked-style"].iter().any(|&k|n.attribute((NS,k)).is_some()){
+        if !["mask","source","vector","object","mask-hash","vector-hash","appearance","appearance-hash","baked-style",
+            "outer-pixels","outer-mask","outer-pixels-hash","outer-mask-hash"].iter().any(|&k|n.attribute((NS,k)).is_some()){
             if !l.group{self.plane(n.attribute("src").ok_or(ORA)?,l,at,false,None)?;}
             return Ok(());
         }
@@ -167,6 +168,7 @@ impl<R:Read+Seek> Reader<'_,R>{
         let depth=self.doc.depth;
         let profile=self.doc.assets.get(ICC_KEY).cloned();
         let expanded=self.expand(n,&mut staged,at).and_then(|cache|{
+            self.outer(n,&mut staged,at)?;
             self.appearance(n,&mut staged,at)?;
             Ok(cache)
         });
@@ -320,7 +322,7 @@ fn start<W:Write+Seek>(zip:&mut ZipWriter<W>,name:&str)->Result<()>{
 }
 #[derive(Clone,Copy)]
 enum Source<'a>{
-    Plane(&'a Layer,bool),Mask(&'a Layer,u16,bool),Paper(Color),Merged,Preview,
+    Plane(&'a Layer,bool),Shifted(&'a Layer,&'a edges::Surface<'a>),Mask(&'a Layer,u16,bool),Paper(Color),Merged,Preview,
 }
 struct Tagged<'a,W>{sink:&'a mut W,hash:Sha256}
 impl<W:Write> Write for Tagged<'_,W>{
@@ -334,7 +336,7 @@ impl<W:Write> Write for Tagged<'_,W>{
 fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Document,ctx:&Context)->Result<String>{
     start(zip,key)?;
     let preview=matches!(src,Source::Preview);
-    let [w,h]=if preview{
+    let [w,h]=if let Source::Shifted(_,surface)=src{surface.size}else if preview{
         let long=doc.width.max(doc.height);
         doc.dimensions().map(|n|((n*256.min(long)+long/2)/long).max(1))
     }else{doc.dimensions()};
@@ -360,6 +362,7 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
         match src{
             Source::Merged=>mousedraw_canvas::sample_span(doc,0,y,true,&mut pixels),
             Source::Paper(c)=>pixels.fill(c),
+            Source::Shifted(l,surface)=>surface.fill(doc,l,y,&mut pixels)?,
             Source::Preview=>{
                 let uy=(2*y+1)*doc.height/(h*2);
                 for x in 0..w{pixels[x as usize]=mousedraw_canvas::sample(doc,(2*x+1)*doc.width/(w*2),uy,true);}
@@ -418,12 +421,17 @@ fn stack<W:Write+Seek>(
             ("collapsed",!l.expanded),("clip",l.clip),("alpha-lock",l.alpha_lock),
             ("pixel-lock",l.lock_pixels),("position-lock",l.lock_position),
         ]{if yes{text.push_str(&format!(" md:{key}=\"1\""));}}
+        let budget=free;
+        let outer=edges::Plan::read(doc,l,free,ctx)?;
+        let free=outer.free;
         let appearance=match appearance::Prepared::prepare(doc,l,free,ctx,notes){
             Ok(data)=>data,Err(_)=>{ctx.checkpoint()?;note(notes,appearance::FALLBACK);None}
         };
+        let mut editable=false;
         if mousedraw_typography::is_text(l)||l.metadata.contains_key(paths::ROW){
             match object::encode(l,doc.dimensions(),doc.depth,free,ctx){
                 Ok(Some(bytes))=>{
+                    editable=true;
                     let key=format!("data/{}-edit.mdo",l.id);
                     start(zip,&key)?;
                     zip.write_all(&bytes).map_err(err)?;
@@ -446,6 +454,7 @@ fn stack<W:Write+Seek>(
             zip.write_all(&data).map_err(err)?;
             text.push_str(&format!(r#" md:vector="{key}" md:vector-hash="{}""#,digest(&data)));
         }else if merge||has_vector{note(notes,MASK_ONLY);}
+        let mut mask_hash=String::new();
         if l.mask.is_some()||merge{
             let src=format!("data/{}-mask.png",l.id);
             let base=if merge{
@@ -455,20 +464,30 @@ fn stack<W:Write+Seek>(
             let check=image(zip,&src,Source::Mask(l,base,merge),doc,ctx)?;
             text.push_str(&format!(r#" md:mask="{src}" md:mask-hash="{check}" md:mask-codec="xor16" md:mask-default="{base}" md:mask-density="{}" md:mask-disabled="{}" md:mask-unlinked="{}""#,
                 if merge{65535}else{l.mask_density},u8::from(!merge&&!l.mask_enabled),u8::from(!l.mask_linked)));
+            mask_hash=check;
             if !merge && l.mask_feather()>0. {
                 text.push_str(&format!(r#" md:mask-feather="{}""#,l.mask_feather()));
             }
         }
         if l.group{
+            let proof=(!merge).then_some(edges::Proof{visible:"",source:"",mask:&mask_hash,default:l.mask_default});
+            outer.write(zip,l,text,proof,ctx,notes)?;
+            drop(outer);
             if let Some(data)=appearance{data.write(zip,l,text,"","",ctx)?;}
             text.push_str(if l.passthrough{" isolation=\"auto\">"}else{" isolation=\"isolate\">"});
-            stack(zip,doc,Some(l.id),text,ctx,free,notes)?;
+            stack(zip,doc,Some(l.id),text,ctx,budget,notes)?;
             text.push_str("</stack>");
         }else{
             let src=format!("data/{}.png",l.id);
             let styled=mousedraw_canvas::style::active(l);
             let bake=styled||l.mask.is_some()&&l.mask_enabled||coverage.is_some();
-            let check=if styled{
+            let plain=if !bake&&!editable&&!has_vector&&l.mask.is_none()&&appearance.is_none(){
+                outer.plain(doc)
+            }else{None};
+            let [x,y]=plain.map_or([0,0],|surface|surface.at);
+            let check=if let Some(surface)=plain{
+                image(zip,&src,Source::Shifted(l,surface),doc,ctx)?
+            }else if styled{
                 text.push_str(" md:baked-style=\"1\"");
                 let scene=appearance::isolated(doc,l);
                 image(zip,&src,Source::Merged,&scene,ctx)?
@@ -479,11 +498,16 @@ fn stack<W:Write+Seek>(
                 text.push_str(&format!(r#" md:source="{original}" md:source-hash="{raw}""#));
                 raw
             }else{check.clone()};
-            if appearance.is_some()||bake{
+            if appearance.is_some()||bake||plain.is_none()&&outer.present(){
                 text.push_str(&format!(r#" md:visible-hash="{check}""#));
             }
+            if plain.is_none(){
+                let proof=(!merge&&(!styled||appearance.is_some())).then_some(edges::Proof{
+                    visible:&check,source:&raw,mask:&mask_hash,default:if l.mask.is_some(){l.mask_default}else{0}});
+                outer.write(zip,l,text,proof,ctx,notes)?;
+            }
             if let Some(data)=appearance{data.write(zip,l,text,&check,&raw,ctx)?;}
-            text.push_str(&format!(" x=\"0\" y=\"0\" src=\"{src}\"/>"));
+            text.push_str(&format!(" x=\"{x}\" y=\"{y}\" src=\"{src}\"/>"));
         }
         if text.len()>2<<20{return Err("OpenRaster 目录过大".into());}
     }
@@ -492,14 +516,17 @@ fn stack<W:Write+Seek>(
 pub fn write_ora<W:Write+Seek>(sink:W,doc:&Document,budget:usize,ctx:&Context)->Result<Vec<String>>{
     doc.validate()?;
     ctx.checkpoint()?;
-    if budget<doc.width as usize*24+(3<<20){return Err(LIMIT.into());}
+    let base=doc.width as usize*24+(3<<20);
+    let room=budget.checked_sub(base).ok_or(LIMIT)?;
+    let (prepared,cost)=mousedraw_legacy::originals::Margins::for_export(doc,room,ctx)?;
+    let free=room.checked_sub(cost).ok_or(LIMIT)?;
+    let doc=prepared.as_ref();
     let mut zip=ZipWriter::new(sink);
     start(&mut zip,"mimetype")?;
     zip.write_all(MIME).map_err(err)?;
     let mut text=format!(r#"<?xml version="1.0" encoding="UTF-8"?><image xmlns:md="{NS}" version="0.0.3" w="{}" h="{}" xres="{}" yres="{}""#,
         doc.width,doc.height,doc.dpi,doc.dpi);
     let mut notes=vec![];
-    let free=budget-(doc.width as usize*24+(3<<20));
     if let Some(profile)=doc.assets.get(ICC_KEY).filter(|p|!p.is_empty()){
         if profile.len()>(free/4).min(8<<20){return Err("嵌入的颜色配置过大，请提高内存上限或转换色彩".into());}
         start(&mut zip,"data/color.icc")?;

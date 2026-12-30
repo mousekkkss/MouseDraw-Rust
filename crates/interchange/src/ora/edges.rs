@@ -3,6 +3,8 @@
 use super::*;
 use mousedraw_canvas::{Coord,history::comps::{EDGE_PREFIX,strips}};
 use std::{collections::BTreeMap,sync::Arc};
+mod store;
+pub(super) use store::{Surface,Plan,Proof};
 
 #[derive(Default)]
 pub(super) struct Pending(BTreeMap<String,Arc<[u8]>>);

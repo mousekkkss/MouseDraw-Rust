@@ -83,3 +83,102 @@ fn a_distant_external_layer_uses_only_its_nonempty_spans(){
     assert_eq!(outside[&[1_000_003,0]],PAINT);
     assert!(d.assets.values().next().unwrap().len()<4096);
 }
+
+fn save(d:&Document)->(Vec<u8>,Vec<String>){
+    let mut out=Cursor::new(Vec::new());
+    let warnings=write_ora(&mut out,d,CAP,&Context::standalone()).unwrap();
+    (out.into_inner(),warnings)
+}
+fn view(file:&[u8])->BTreeMap<String,Vec<u8>>{
+    let mut zip=ZipArchive::new(Cursor::new(file)).unwrap();
+    let mut files=BTreeMap::new();
+    for i in 0..zip.len(){
+        let mut entry=zip.by_index(i).unwrap();
+        let mut raw=vec![];
+        entry.read_to_end(&mut raw).unwrap();
+        files.insert(entry.name().to_string(),raw);
+    }
+    files
+}
+fn edit(file:&[u8],name:&str,change:impl FnOnce(&mut Vec<u8>))->Vec<u8>{
+    let mut files=view(file);
+    change(files.get_mut(name).unwrap());
+    let refs=files.iter().map(|(k,v)|(k.as_str(),v.as_slice())).collect::<Vec<_>>();
+    zip(&refs)
+}
+
+#[test]
+fn a_nearby_layer_or_a_completely_detached_one_uses_only_standard_png_coordinates(){
+    let ctx=Context::standalone();
+    for x in [-2,1_000_000]{
+        let src=from_bytes(&offset(x),CAP,&ctx).unwrap().doc;
+        let (encoded,notes)=save(&src);
+        assert!(notes.is_empty(),"{notes:?}");
+        let members=view(&encoded);
+        assert!(!members.keys().any(|k|k.ends_with(".mce")));
+        let xml=std::str::from_utf8(&members["stack.xml"]).unwrap();
+        let tree=roxmltree::Document::parse(xml).unwrap();
+        let row=tree.descendants().find(|n|n.has_tag_name("layer")).unwrap();
+        assert_eq!(row.attribute("x").unwrap().parse::<i32>().unwrap(),x+1);
+        assert_eq!(row.attribute("y"),Some("-1"));
+        let png=&members[row.attribute("src").unwrap()];
+        assert_eq!(&png[16..24],[0,0,0,131,0,0,0,3]);
+        let restored=from_bytes(&encoded,CAP,&ctx).unwrap();
+        assert!(restored.warnings.is_empty(),"{:?}",restored.warnings);
+        assert_eq!(samples(&restored.doc,"pixels"),samples(&src,"pixels"));
+        for x in 0..2{
+            assert_eq!(src.active_layer().pixels.pixel(x,0),restored.doc.active_layer().pixels.pixel(x,0));
+        }
+    }
+}
+
+#[test]
+fn a_wide_gap_keeps_a_small_standard_image_and_rejects_an_external_replacement(){
+    let ctx=Context::standalone();
+    let mut d=from_bytes(&offset(1_000_000),CAP,&ctx).unwrap().doc;
+    d.active_mut().pixels.row_mut(0,0,2)[0]=PAINT;
+    let (file,notes)=save(&d);
+    assert!(!notes.is_empty());
+    assert!(file.len()<32<<10);
+    let files=view(&file);
+    assert!(files.contains_key("data/2-outer-pixels.mce"));
+    assert_eq!(&files["data/2.png"][16..24],[0,0,0,2,0,0,0,1]);
+    let loaded=from_bytes(&file,CAP,&ctx).unwrap();
+    assert!(loaded.warnings.is_empty(),"{:?}",loaded.warnings);
+    assert_eq!(samples(&loaded.doc,"pixels"),samples(&d,"pixels"));
+    assert_eq!(loaded.doc.active_layer().pixels.pixel(0,0),PAINT);
+    let revised=edit(&file,"data/2.png",|pixels|*pixels=png_bytes([2,1],&[(0,0,HIDDEN)]));
+    let fallback=from_bytes(&revised,CAP,&ctx).unwrap();
+    assert!(!fallback.warnings.is_empty());
+    assert_eq!(fallback.doc.active_layer().pixels.pixel(0,0),HIDDEN);
+    assert!(!fallback.doc.assets.keys().any(|n|n.starts_with(EDGE_PREFIX)));
+}
+
+#[test]
+fn a_mask_and_its_exterior_are_accepted_together_or_fall_back_to_the_safe_visible_layer(){
+    let ctx=Context::standalone();
+    let mut d=from_bytes(&offset(-2),CAP,&ctx).unwrap().doc;
+    let mut mask=Vec::new();
+    strips::append(&mut mask,[2,1],-1,0,&[[0,0,0,12345]]).unwrap();
+    let id=digest(&mask);
+    d.assets.insert(format!("{EDGE_PREFIX}{id}"),mask.into());
+    let active=d.active_mut();
+    active.mask=Some(Tiles::default());active.mask_default=0;
+    active.metadata.insert(format!("{EDGE_PREFIX}mask"),format!("\"{id}\"").into());
+    let (file,notes)=save(&d);
+    assert!(!notes.is_empty());
+    let restored=from_bytes(&file,CAP,&ctx).unwrap();
+    assert!(restored.warnings.is_empty(),"{:?}",restored.warnings);
+    assert_eq!(restored.doc.active_layer().pixels.pixel(1,0),PAINT);
+    assert_eq!(restored.doc.active_layer().mask_weight(1,0),0);
+    for role in ["mask","pixels"]{assert_eq!(samples(&restored.doc,role),samples(&d,role));}
+    for key in ["data/2-outer-mask.mce","data/2-outer-pixels.mce","data/2-mask.png","data/2-raw.png"]{
+        let damaged=edit(&file,key,|block|*block.last_mut().unwrap()^=37);
+        let fallback=from_bytes(&damaged,CAP,&ctx).unwrap();
+        assert!(!fallback.warnings.is_empty());
+        assert_eq!(fallback.doc.assets[ORIGINAL_KEY].as_ref(),damaged.as_slice());
+        assert!(!fallback.doc.assets.keys().any(|n|n.starts_with(EDGE_PREFIX)));
+        assert!(fallback.doc.active_layer().mask.is_none());
+        assert_eq!(fallback.doc.active_layer().pixels.pixel(1,0)[3],0);
+    }
+}
