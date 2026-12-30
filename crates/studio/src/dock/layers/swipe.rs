@@ -114,7 +114,7 @@ impl Desk{
     pub fn touch_layer_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
         let mut track=self.dock.layers.touch.tracking;
         if track.is_none() {
-            if p.phase!=Phase::Down || p.buttons&6!=0 || self.input.ui.is_some() || self.input.contact.is_some()
+            if p.phase!=Phase::Down || p.buttons&6!=0 || self.input.ui.is_some() || self.input.contact.is_some() || self.creative_blocked(pos)
                 || self.input.swatch.is_some()||self.input.gesture.active()||self.input.pan.is_some()||self.input.sampling.is_some()
                 || self.shell.adjust.dragging()||self.shell.adjust.modal()||self.shell.settings||self.shell.action_dialog.is_some()
                 || self.close||self.focus||self.gallery.open||self.lan.open||self.projects.modal()||self.materials.modal()

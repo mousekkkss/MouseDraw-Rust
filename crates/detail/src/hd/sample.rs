@@ -2,6 +2,8 @@
 //! phase of a reconstruction filter or the amount of ink in a reduction.
 use super::*;
 use stripe::Offsets;
+mod projection;
+pub(super) use projection::Projection;
 
 #[derive(Clone,Copy)]
 struct Tap{index:u16,weight:f32}

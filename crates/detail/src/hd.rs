@@ -3,11 +3,16 @@
 //! output tile plus enough border to reproduce a full-frame operation.
 use super::*;
 mod filter;
+mod model;
+mod local;
+mod neural;
 mod sample;
 mod settings;
 mod stripe;
 #[cfg(test)]mod tests;
 pub use settings::*;
+pub use local::Local;
+pub use model::MAX_MODEL_BYTES;
 
 #[derive(Clone,Debug)]
 pub struct Output{
@@ -26,12 +31,43 @@ pub fn render(
 }
 pub fn render_progress(
     source:&Plane,settings:&Settings,tablet:bool,depth:Depth,budget:usize,ctx:&Context,
-    mut report:impl FnMut(f32),
+    report:impl FnMut(f32),
 )->Result<Output>{
+    render_with(source,settings,tablet,depth,budget,ctx,None,report)
+}
+/// Run in a worker. Include the supplied session in the memory cap. A
+/// failed neural tile causes a clean restart from the immutable source.
+pub fn render_with(
+    source:&Plane,settings:&Settings,tablet:bool,depth:Depth,budget:usize,ctx:&Context,
+    local:Option<&Local>,mut report:impl FnMut(f32),
+)->Result<Output>{
+    ctx.checkpoint()?;
     let s=settings.normalized();
-    let fallback=if s.model==Model::Anime{Some("未启用本机插画模型，已使用边缘引导放大".into())}else{None};
+    let budget=left(budget,local.map_or(0,Local::bytes))?;
+    let mut fallback=if s.model==Model::Anime{Some("未启用本机插画模型，已使用边缘引导放大".into())}else{None};
     let job=Job{source,s,planned:plan(input(source)?,&s,tablet)?,depth,budget,ctx};
-    job.software(None,fallback,&mut report)
+    let mut progress=0f32;
+    if let Some(local)=local.filter(|_|matches!(s.model,Model::Anime|Model::Bold)){
+        let mut run=|precision|{
+            job.neural(local,precision,tablet,&mut|t|{
+                progress=progress.max(t.min(0.995));
+                report(progress);
+            })
+        };
+        let result=match run(s.precision){
+            Err(_) if s.precision==Precision::Fast=>{
+                ctx.checkpoint()?;
+                run(Precision::Exact)
+            },
+            other=>other,
+        };
+        ctx.checkpoint()?;
+        match result{
+            Ok(out)=>{report(1.);return Ok(out);}
+            Err(reason)=>fallback=Some(format!("{reason}，已重新使用本机图像算法")),
+        }
+    }
+    job.software(None,fallback,&mut|p|report(progress+(1.-progress)*p))
 }
 
 struct Job<'a>{
@@ -95,6 +131,18 @@ impl Job<'_>{
     }
 }
 fn offset_tables(source:&Plane,dst:[u32;2])->usize{sample::Sampler::tables(source.size(),dst)}
+/// Bounded local analysis input. The selection engine reads the straight
+/// colour plane and supplies its own confidence; no detail filters apply.
+pub(crate) fn analysis_image(
+    source:&Plane,size:[u32;2],budget:usize,ctx:&Context,
+)->Result<Plane>{
+    if source.size()==size{return Ok(source.clone());}
+    let scale=size[0].max(size[1])as f64/source.size()[0].max(source.size()[1])as f64;
+    let planned=Plan{size,scale,limited:true};
+    let s=Settings{model:Model::None,aa:0,sharpen:0,..Default::default()};
+    let job=Job{source,s,planned,depth:Depth::Sixteen,budget,ctx};
+    Ok(job.software(None,None,&mut|_|{})?.image)
+}
 fn commit(
     out:&mut Tiles,core:Rect,region:Rect,pixels:&[Rgba],width:u32,depth:Depth,ctx:&Context,
 )->Result<()>{

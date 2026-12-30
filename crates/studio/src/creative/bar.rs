@@ -72,7 +72,12 @@ impl Desk{
         let strip=Rect::from_min_max(pos2((right-200.).max(if gear{cog.right()+5.}else{home.right()+5.}),home.top()),pos2(right,home.bottom()));
         self.creative.bounds.extend([home,strip,center]);
         island(ctx,"creative-home",home,false,|ui,r|{
-            if icon(ui,r,Icon::House,"主页",false,23.).clicked(){self.creative.pane=None;self.show_gallery();}
+            let button=ui.interact(r,ui.id().with("home"),Sense::click()).on_hover_text("主页");
+            let center=r.center();
+            let path=[(-10.,-1.),(0.,-10.),(10.,-1.),(8.,-2.),(8.,8.),(3.,8.),(3.,2.),(-3.,2.),(-3.,8.),(-8.,8.),(-8.,-2.),(-10.,-1.)];
+            let points=path.map(|(x,y)|center+vec2(x,y));
+            ui.painter().add(egui::Shape::line(points.to_vec(),Stroke::new(1.5,if button.hovered(){FOCUS}else{TEXT})));
+            if button.clicked(){self.creative.pane=None;self.show_gallery();}
         });
         if gear{
             self.creative.bounds.push(cog);

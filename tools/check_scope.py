@@ -71,7 +71,7 @@ flags = {
     "platform": all_packages or bool(scope - core),
     "visual": all_packages or any(
         not path.startswith("crates/canvas/lab/") and path.startswith(("crates/studio/", "crates/preview/", "crates/ink/", "crates/canvas/",
-                         "crates/composite-gpu/", "crates/fusion/", "crates/gallery/", "crates/materials/"))
+                         "crates/composite-gpu/", "crates/fusion/", "crates/detail/", "crates/gallery/", "crates/materials/"))
         for path in changes
     ),
     "psd": all_packages or "mousedraw-psd" in scope,

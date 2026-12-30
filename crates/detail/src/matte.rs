@@ -5,6 +5,8 @@ use super::*;
 mod field;
 mod grid;
 mod trace;
+mod subject;
+pub use subject::subject;
 #[cfg(test)]mod tests;
 use grid::Inputs;
 use field::Field;
@@ -60,8 +62,8 @@ impl Options{
     }
 }
 
-/// Alpha masks and subject selections are explicit, local inputs. A cutout
-/// supplies its own straight edge colour as well as its own coverage.
+/// Explicit masks take priority over the optional local subject analysis.
+/// An existing cutout includes its own edge colour as well as coverage.
 #[derive(Default,Debug,Clone,Copy)]
 pub struct References<'a>{
     pub mask:Option<&'a Plane>,
@@ -86,9 +88,15 @@ pub fn render_progress(
     if !config.enabled||config.colour_only&&!config.decontaminate{
         report(1.);ctx.checkpoint()?;return Ok(result.clone());
     }
+    let generated=if config.source==Source::Subject&&refs.subject.is_none(){
+        Some(subject(original,budget,ctx)?)
+    }else{None};
+    let portion=if generated.is_some(){0.27}else{0.};
+    let budget=left(budget,generated.as_ref().map_or(0,|m|plane_bytes(m.size())))?;
+    let refs=References{subject:refs.subject.or(generated.as_ref()),..refs};
     let mut job=Inputs::new(original,result,refs,config,budget,ctx)?;
     if job.no_change(){report(1.);ctx.checkpoint()?;return Ok(result.clone());}
-    job.run(depth,None,&mut report)
+    job.run(depth,None,&mut |p|report(portion+(1.-portion)*p))
 }
 pub fn apply_mask(
     original:&Plane,mask:&Plane,options:&Options,depth:Depth,budget:usize,ctx:&Context,

@@ -78,7 +78,7 @@ fn the_result_outline_can_follow_a_connected_strand_without_picking_up_specks(){
     assert_eq!(draw(Outline::Result,false).pixels.pixel(21,10),EMPTY);
 }
 #[test]
-fn subject_masks_are_explicit_and_alpha_is_resampled_in_pixel_centre_coordinates(){
+fn painted_subject_masks_take_priority_and_sample_pixel_centres(){
     let p=image([4,1],|_,_|RED);
     let small=image([2,1],|x,_|if x==0{WHITE}else{EMPTY});
     let options=Options{source:Source::Subject,outline:Outline::Source,decontaminate:false,..Default::default()};
@@ -88,6 +88,26 @@ fn subject_masks_are_explicit_and_alpha_is_resampled_in_pixel_centre_coordinates
     let output=render(&p,&p,refs,&options,Depth::Sixteen,CAP,&ctx).unwrap();
     assert_eq!([0,1,2,3].map(|x|output.pixels.pixel(x,0)[3]),[65535,49151,16384,0]);
     assert!(render(&p,&p,refs,&options,Depth::Sixteen,100,&ctx).is_err());
+}
+#[test]
+fn requested_subject_uses_local_selection_and_a_uniform_frame_never_goes_silently_blank(){
+    let p=image([76,57],|x,y|if (17..61).contains(&x)&&(10..47).contains(&y){
+        [52200,5123,450,33971]
+    }else{WHITE});
+    let ctx=Context::standalone();
+    let options=Options{source:Source::Subject,outline:Outline::Source,decontaminate:false,..Default::default()};
+    let token=p.pixels.token();
+    let mut progress=Vec::new();
+    let output=render_progress(&p,&p,References::default(),&options,Depth::Sixteen,CAP,&ctx,
+        |v|progress.push(v)).unwrap();
+    assert!(progress.windows(2).all(|pair|pair[0]<=pair[1]));
+    assert_eq!(progress.last(),Some(&1.));
+    assert!(token.matches(&p.pixels));
+    assert_eq!(output.pixels.pixel(37,21),[52200,5123,450,33971]);
+    assert_eq!(output.pixels.pixel(1,2)[3],0);
+    let blank=image([32,32],|_,_|WHITE);
+    assert!(subject(&blank,CAP,&ctx).is_err());
+    assert!(subject(&p,900,&ctx).is_err());
 }
 #[test]
 fn recovery_field_and_contour_search_have_no_tile_seams(){

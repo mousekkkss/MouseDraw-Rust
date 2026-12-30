@@ -32,7 +32,7 @@ impl Engine{
             Self::Cubic=>"本机双三次",
             Self::Lanczos=>"本机 Lanczos 3",
             Self::Contour=>"本机轮廓重构",
-            Self::RealEsrgan=>"本机 Real-ESRGAN 4×",
+            Self::RealEsrgan=>"本机 Real-ESRGAN 4× · GPU",
         }
     }
 }
