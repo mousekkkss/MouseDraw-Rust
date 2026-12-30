@@ -16,7 +16,7 @@ fn partial_work_can_land_while_the_surface_or_ui_is_prepared_without_a_mid_layou
         let (tx,work)=sync_channel(2);
         let (reply,rx)=sync_channel(2);
         let mut p=Paint::default();
-        p.lane=Some(Lane{tx,rx});
+        p.lane=Some(Lane{tx,rx,redirect:None});
         p.sharing=true;
         assert!(p.start(&mut editor,spec(),sample(0)));
         let first=work.try_recv().unwrap();
@@ -84,7 +84,7 @@ fn a_dead_worker_never_runs_the_fallback_inside_the_late_frame_check(){
     let mut p=Paint::default();
     let (tx,_work)=sync_channel(2);
     let (reply,rx)=sync_channel(2);
-    p.lane=Some(Lane{tx,rx});
+    p.lane=Some(Lane{tx,rx,redirect:None});
     let mut t=Timing::default();
     assert!(p.start(&mut editor,spec(),sample(0)));
     p.point(&mut editor,sample(1));
@@ -106,7 +106,7 @@ fn native_packet_boundary_dispatches_the_whole_smudge_group_once_and_keeps_hatch
     let (tx,work)=sync_channel(2);
     let (_response,rx)=sync_channel(2);
     let mut p=Paint::default();
-    p.lane=Some(Lane{tx,rx});
+    p.lane=Some(Lane{tx,rx,redirect:None});
     let mut s=spec();
     s.tool=Tool::Smudge;
     s.brush=Brush::studio_default(Tool::Smudge);

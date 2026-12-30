@@ -132,3 +132,48 @@ fn paired_tryout_dispatch_canvas() {
         }
     }
 }
+
+#[test]
+fn cancel_drops_all_idle_project_references_without_a_following_frame() {
+    for arm in [2, 3] {
+        let mut paint = Paint::paired_worker(arm);
+        let mut timing = Timing::default();
+        let mut doc = Document::new(620, 486, Depth::Sixteen).unwrap();
+        let sentry: Arc<str> = Arc::from("session");
+        let retained = Arc::downgrade(&sentry);
+        doc.metadata.insert("test".into(), sentry);
+        doc.active_mut().pixels.row_mut(0, 485, 620)[0] = [90,123,654,65535];
+        let baseline = Arc::downgrade(doc.current_plane().tile([0,3]).unwrap());
+        let mut editor = Editor::new(doc);
+        let points = path(64);
+        assert!(paint.start(&mut editor, example(), points[0]));
+        let clock = Instant::now();
+        while paint.backlog() > 0 {
+            paint.poll(&mut editor, &mut timing);
+            assert!(clock.elapsed().as_secs() < 10);
+            std::thread::yield_now();
+        }
+        // The worker is holding an acknowledged, unsealed document.
+        for &p in &points[1..] { paint.point(&mut editor, p); }
+        paint.cancel(&mut editor);
+        assert!(!editor.can_undo() && !editor.drawing() && !paint.busy());
+        drop(editor);
+        // No poll, extra submission or replacement worker may be required.
+        while retained.strong_count() > 0 || baseline.strong_count() > 0 {
+            assert!(clock.elapsed().as_secs() < 10, "idle worker retained the cancelled project");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(paint.worker_available());
+        let mut editor = Editor::new(Document::new(556,319,Depth::Sixteen).unwrap());
+        for _ in 0..30 {
+            assert!(paint.start(&mut editor, example(), points[0]));
+            paint.cancel(&mut editor);
+        }
+        assert!(paint.start(&mut editor, example(), points[32]));
+        paint.release_at(&mut editor,points[33],Instant::now());
+        paint.finish_all(&mut editor, &mut timing);
+        assert_eq!(paint.committed,1);
+        assert!(paint.worker_available() && editor.undo() && !editor.can_undo());
+        assert!(editor.doc().current_plane().is_empty());
+    }
+}

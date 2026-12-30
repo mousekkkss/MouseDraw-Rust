@@ -209,6 +209,7 @@ fn actual_footer_routes_dimensions_and_channel_exit_at_different_widths() {
 fn save_failure_is_retryable_in_the_footer_even_with_a_separate_message() {
     let temp = tempfile::tempdir().unwrap();
     let mut d = Desk::new(temp.path().into(), false, None);
+    d.gallery.open = false;
     d.size = [1200, 740];
     d.choose_layout(Mode::Desktop);
     for _ in 0..4 { frame(&mut d); }

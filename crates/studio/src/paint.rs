@@ -187,6 +187,8 @@ fn begin(editor:&mut Editor,spec:StrokeSpec,history:Option<HistoryInk>)->bool{
 }
 struct Batch {
     id: u64,
+    ticket: std::sync::Weak<()>,
+    redirect: Option<SyncSender<Packet>>,
     init: Option<Box<(Document, StrokeSpec,Option<HistoryInk>)>>,
     offset: usize,
     points: Vec<InkPoint>,
@@ -205,15 +207,31 @@ struct Packet {
 struct Lane {
     tx: SyncSender<Batch>,
     rx: Receiver<Packet>,
+    redirect: Option<SyncSender<Packet>>,
 }
 impl Lane {
+    /// An interrupted pen must not pin the active project, the second editor
+    /// or an unconsumed tile packet while the window stays idle. Detach only
+    /// the mailbox, keeping both workers for the next stroke.
+    fn abandon(&mut self) {
+        let (tx, rx) = sync_channel(2);
+        self.rx = rx;
+        self.redirect = Some(tx);
+        // Wake an idle writer. A full inbox already holds expired batches.
+        // Both cases cause the same reset before the next live contact.
+        let _ = self.tx.try_send(Batch {
+            id: 0, ticket: std::sync::Weak::new(), redirect: None,
+            init: None, offset: 0, points: vec![], gaps: vec![], end: false, up: None,
+        });
+    }
+
     fn spawn<const GROUP:bool, const TERMINAL:bool>(wake: crate::wake::Wake) -> Option<Self> {
         Self::run::<GROUP,TERMINAL>(wake, None)
     }
 
     fn run<const GROUP:bool, const TERMINAL:bool>(wake: crate::wake::Wake, _split: Option<bool>) -> Option<Self> {
         let (work, inbox) = sync_channel::<Batch>(2);
-        let (out, ready) = sync_channel(2);
+        let (mut out, ready) = sync_channel(2);
         std::thread::Builder::new()
             .name("ink-raster".into())
             .spawn(move || {
@@ -230,7 +248,14 @@ impl Lane {
                 if let Some(force) = _split { split.switch(force); }
                 let mut split_id = 0;
                 let mut dabs = Vec::new();
-                while let Ok(batch) = inbox.recv() {
+                'receive: while let Ok(batch) = inbox.recv() {
+                    if batch.ticket.strong_count() == 0 {
+                        active = None;
+                        split.reset();
+                        wake.notify();
+                        continue;
+                    }
+                    if let Some(next) = batch.redirect { out = next; }
                     if let Some(init) = batch.init {
                         let (doc, spec, history) = *init;
                         split.reset();
@@ -252,8 +277,12 @@ impl Lane {
                         let Some(joined) = split.render(crate::dry::Input {
                             samples: std::sync::Arc::new(batch.points), start: 0,
                             count, offset: batch.offset, gaps: batch.gaps,
-                            end: batch.end.then_some(batch.up), ticket: None,
+                            end: batch.end.then_some(batch.up), ticket: Some(batch.ticket.clone()),
                         }) else {
+                            if batch.ticket.strong_count() == 0 {
+                                wake.notify();
+                                continue;
+                            }
                             // A failed peer must never publish a half stroke.
                             // The producer owns every point for serial replay.
                             break;
@@ -263,7 +292,7 @@ impl Lane {
                             pixels: joined.image, change: joined.change, sealed: joined.sealed,
                             completed: Instant::now(),
                         };
-                        if out.send(packet).is_err() { return; }
+                        if out.send(packet).is_err() && batch.ticket.strong_count() != 0 { return; }
                         wake.notify();
                         continue;
                     }
@@ -277,6 +306,11 @@ impl Lane {
                     let mut sealed = None;
                     let mut gaps=batch.gaps.into_iter().peekable();
                     for (index, points) in batch.points.chunks(64).enumerate() {
+                        if batch.ticket.strong_count() == 0 {
+                            active = None;
+                            wake.notify();
+                            continue 'receive;
+                        }
                         dabs.clear();
                         if GROUP && gaps.peek().is_none() {
                             if TERMINAL && batch.end && (index + 1) * 64 >= batch.points.len()
@@ -311,7 +345,7 @@ impl Lane {
                     if batch.end {
                         active = None;
                     }
-                    if out.send(packet).is_err() {
+                    if out.send(packet).is_err() && batch.ticket.strong_count() != 0 {
                         return;
                     }
                     wake.notify();
@@ -321,11 +355,13 @@ impl Lane {
         Some(Self {
             tx: work,
             rx: ready,
+            redirect: None,
         })
     }
 }
 struct Trail {
     id: u64,
+    ticket: std::sync::Arc<()>,
     spec: StrokeSpec,
     history:Option<HistoryInk>,
     points: Vec<InkPoint>,
@@ -453,6 +489,7 @@ impl Paint {
             .then(|| editor.doc().active_layer().pixels.clone());
         self.trails.push_back(Trail {
             id: self.serial,
+            ticket: std::sync::Arc::new(()),
             display,
             baseline,
             spec,
@@ -550,8 +587,10 @@ impl Paint {
         if self.trails.back().is_some_and(|t| t.released.is_none()) {
             #[cfg(feature="diagnostics")]
             if let Some(t)=self.trails.back(){self.diagnostics.cancel(t.id);}
-            self.trails.pop_back();
+            let sent = self.trails.pop_back().is_some_and(|t| t.sent > 0);
+            self.retract.set(None);
             if self.trails.is_empty() {
+                if sent && let Some(lane) = &mut self.lane { lane.abandon(); }
                 editor.cancel();
             }
         }
@@ -583,7 +622,7 @@ impl Paint {
     }
     fn dispatch(&mut self, editor: &Editor) {
         self.peak_backlog = self.peak_backlog.max(self.backlog());
-        let Some(lane) = &self.lane else {
+        let Some(lane) = &mut self.lane else {
             return;
         };
         let Some(t) = self.trails.front_mut() else {
@@ -596,6 +635,8 @@ impl Paint {
         let init = (t.sent == 0).then(|| Box::new((editor.snapshot().1,t.spec.clone(),t.history.clone())));
         let batch = Batch {
             id: t.id,
+            ticket: std::sync::Arc::downgrade(&t.ticket),
+            redirect: lane.redirect.take(),
             init,
             points: t.points[t.sent..].to_vec(),
             gaps:t.gaps[t.gaps.partition_point(|&i|i<t.sent)..].to_vec(),
@@ -610,7 +651,7 @@ impl Paint {
                 t.seal_sent = end;
                 t.submitted=Some(Instant::now());
             }
-            Err(TrySendError::Full(_)) => {} // durable input still held by the producer
+            Err(TrySendError::Full(batch)) => lane.redirect = batch.redirect,
             Err(TrySendError::Disconnected(_)) => self.disconnect(),
         }
     }
@@ -793,6 +834,12 @@ impl Paint {
             if self.busy()
                 && let Some(lane) = &self.lane
             {
+                // A full queue can still be draining cancelled input. No
+                // response is possible until the live packet is submitted.
+                if self.trails.front().is_some_and(|t| t.in_flight == 0) {
+                    std::thread::yield_now();
+                    continue;
+                }
                 match lane.rx.recv() {
                     Ok(p) => self.acknowledge(editor, timing, p),
                     Err(_) => self.disconnect(),
