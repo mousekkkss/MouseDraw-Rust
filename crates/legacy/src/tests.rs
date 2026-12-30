@@ -111,6 +111,31 @@ fn md_raw(mut root: Value, body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn borrowed_streams_match_file_import_without_repair_or_path_resolution(){
+    let ctx=Context::standalone();
+    let mut root=base();
+    root["depth"]=json!(16);
+    let layers=fixture(root,&[&[0],&[1]],&[vec![0,8,27,91,0],vec![0,1,3,5,0]],&[]);
+    let mut root=base();
+    root["width"]=json!(2);
+    let old=md_raw(root,&png());
+    for mut bytes in [layers,old]{
+        let before=hash(&bytes);
+        let expected=open(&bytes,false).unwrap().doc;
+        let d=from_bytes(&bytes,LIMIT,&ctx).unwrap().doc;
+        assert_eq!(d.dimensions(),expected.dimensions());
+        assert_eq!(d.depth,expected.depth);
+        assert_eq!(d.active_layer().pixels.pixel(0,0),expected.active_layer().pixels.pixel(0,0));
+        assert_eq!(d.active_layer().pixels.pixel(0,0)[3],0);
+        assert!(from_bytes(&bytes,64,&ctx).is_err());
+        assert!(from_bytes(&bytes[..bytes.len()-1],LIMIT,&ctx).is_err());
+        assert_eq!(hash(&bytes),before);
+        *bytes.last_mut().unwrap()^=1;
+        assert!(from_bytes(&bytes,LIMIT,&ctx).is_err());
+    }
+}
+
+#[test]
 fn md_raw_checks_each_png_keeps_hidden_rgb_and_migrates_to_a_new_path() {
     let image = png();
     let mut root = base();

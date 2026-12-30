@@ -24,8 +24,24 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
     if !original.is_file() {
         return Err("请选择一个工程文件".into());
     }
+    let result=decode(&mut file,original.len(),repair,budget,ctx)?;
+    let current=file.metadata().map_err(io)?;
+    if current.len()!=original.len() || current.modified().ok()!=original.modified().ok() {
+        return Err("读取期间原工程发生变化，请重新打开".into());
+    }
+    Ok(result)
+}
+
+/// Strictly decode the supplied bytes in place. The enclosing project owns
+/// the input slice. No intermediate file or path from its metadata is used.
+pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
+    decode(Cursor::new(data),data.len() as u64,false,budget,ctx)
+}
+
+fn decode(mut file:impl Read+Seek,total:u64,repair:bool,budget:usize,ctx:&Context)->Result<Imported>{
+    ctx.checkpoint()?;
     let mut budget = Budget(budget);
-    let mut dir = directory::open(&mut file, original.len(), repair, &mut budget)?;
+    let mut dir = directory::open(&mut file, total, repair, &mut budget)?;
     let labels = manifest::inspect(&mut dir)?;
     let kinds = assets::uses(&dir)?;
     assets::check_work(&kinds,budget.0)?;
@@ -63,10 +79,6 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
             reader.losses
         ));
     }
-    let current = reader.file.metadata().map_err(io)?;
-    if current.len() != original.len() || current.modified().ok() != original.modified().ok() {
-        return Err("读取期间原工程发生变化，请重新打开".into());
-    }
     ctx.checkpoint()?;
     let mut result = manifest::build(
         dir,
@@ -92,9 +104,9 @@ pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<I
     Ok(result)
 }
 
-struct Reader<'a> {
+struct Reader<'a, F> {
     images: Vec<bool>,
-    file: File,
+    file: F,
     budget: Budget,
     ctx: &'a Context,
     repair: bool,
@@ -103,7 +115,7 @@ struct Reader<'a> {
     intact: usize,
 }
 
-fn raw(file: &mut File, block: &Block) -> Result<Vec<u8>> {
+fn raw(file: &mut (impl Read+Seek), block: &Block) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(block.offset)).map_err(io)?;
     let mut bytes = vec![0; block.size];
     file.read_exact(&mut bytes).map_err(|e| {
@@ -128,7 +140,7 @@ enum Loss {
 type Cached = (Pages, Option<Loss>);
 type AssetBytes = Vec<Arc<[u8]>>;
 
-impl Reader<'_> {
+impl<F:Read+Seek> Reader<'_,F> {
     fn damage(&mut self, message: String) {
         self.losses += 1;
         if self.losses <= 64 {

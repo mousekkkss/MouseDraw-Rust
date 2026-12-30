@@ -92,6 +92,10 @@ pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
     if &tag==mousedraw_mds::MAGIC{
         return guarded(mousedraw_mds::decode_with_limit(data,budget,ctx)?,budget,ctx);
     }
+    if &tag==mousedraw_legacy::MAGIC||&tag==mousedraw_legacy::MDRAW{
+        let result=mousedraw_legacy::from_bytes(data,budget,ctx)?;
+        return Ok(Imported{doc:result.doc,warnings:result.warnings});
+    }
     decode(&mut input,tag,Mode::Layers,budget,ctx)
 }
 fn decode<R:Read+Seek>(input:&mut R,tag:[u8;8],mode:Mode,budget:usize,ctx:&Context)->Result<Imported>{

@@ -21,7 +21,7 @@ mod writer;
 mod tests;
 
 pub use cover::preview;
-pub use reader::read;
+pub use reader::{read,from_bytes};
 pub use writer::{write,write_reservation,write_with_limit};
 
 /// Cheap save-completion hint. Never decode a profile on the UI thread.

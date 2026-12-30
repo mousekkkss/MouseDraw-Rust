@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs::File,io::{Read,Write},sync::atomic::{AtomicU64,Ordering}};
+use std::{fs::File,io::Read,sync::atomic::{AtomicU64,Ordering}};
 const LEGACY:&str="此旧版智能对象的原稿格式暂不支持，请保留原件";
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="lowercase")]
@@ -157,17 +157,6 @@ fn levels(d:&Document)->Result<u8>{
 }
 pub(super) fn decode(data:&[u8],budget:usize,ctx:&Context)->Result<io::Imported>{
     if data.len()<8{return Err(BAD.into());}
-    if !data.starts_with(mds::MAGIC)&&(data.starts_with(b"MDS")||data.starts_with(b"MDRAW")){
-        // The MDS 1 reader requires a seekable file. Never use a filename
-        // or relative path extracted from an imported project.
-        let mut temp=tempfile::NamedTempFile::new().map_err(|_|LEGACY)?;
-        for piece in data.chunks(256<<10){
-            ctx.checkpoint()?;
-            temp.write_all(piece).map_err(|_|LEGACY)?;
-        }
-        temp.flush().map_err(|_|LEGACY)?;
-        return io::open(temp.path(),budget,ctx);
-    }
     io::from_bytes(data,budget,ctx)
 }
 impl Source{
