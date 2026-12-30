@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, mds, gallery, ui, psd, smoke, matrix, mixed, soak, projection]
+        options: [ink, round, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, projection]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","projection"]'), inputs.suite)
+    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","projection"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

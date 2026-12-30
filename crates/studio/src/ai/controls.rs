@@ -24,7 +24,8 @@ pub(super) fn option<T:PartialEq+Copy>(ui:&mut Ui,label:&str,value:&mut T,all:&[
 pub(super) fn slider<T:egui::emath::Numeric>(ui:&mut Ui,name:&str,val:&mut T,span:std::ops::RangeInclusive<T>){
     ui.label(RichText::new(name).size(12.5).strong());
     ui.spacing_mut().slider_width=(ui.available_width()-68.).max(52.);
-    ui.add(egui::Slider::new(val,span).max_decimals(3));
+    let decimals = if T::INTEGRAL { 0 } else { 3 };
+    ui.add(egui::Slider::new(val,span).max_decimals(decimals));
 }
 pub(super) fn line(ui:&mut Ui,hint:&str,v:&mut String,limit:usize){
     ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(f32::INFINITY).char_limit(limit));

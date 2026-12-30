@@ -12,6 +12,7 @@ mod fixture;
 mod measure;
 mod mixed;
 mod pressure;
+mod sheets;
 mod projection;
 
 use fixture::{ALL,COUNT,Case,Medium,PERIOD,SAMPLES,SIZE,STEP};
@@ -30,7 +31,7 @@ struct Config{
 impl Config{
     fn read()->Self{
         let suite=std::env::var("MOUSEDRAW_CASE").unwrap_or_else(|_|"smoke".into());
-        assert!(matches!(suite.as_str(),"smoke"|"matrix"|"mixed"|"soak"));
+        assert!(matches!(suite.as_str(),"smoke"|"matrix"|"mixed"|"soak"|"sheets"));
         let rounds=if suite=="soak"{
             let n=std::env::var("MOUSEDRAW_ROUNDS").unwrap_or_else(|_|"6".into())
                 .parse::<usize>().expect("expected a positive soak round count");
@@ -46,13 +47,22 @@ impl Config{
                 let items=[(Medium::Pen,50),(Medium::Texture,10),(Medium::Marker,100),
                     (Medium::Smudge,25),(Medium::Paper640,5)];
                 sessions.push(items.into_iter().enumerate().map(|(epoch,(tool,zoom))|
-                    Case{tool,zoom,depth:Depth::Sixteen,mixed:epoch==3,epoch}).collect());
+                    Case{sheet:None,tool,zoom,depth:Depth::Sixteen,mixed:epoch==3,epoch}).collect());
             }
+            "sheets"=>for size in sheets::SIZES {
+                for depth in [Depth::Eight, Depth::Sixteen] {
+                    let cases = ALL.into_iter().enumerate().map(|(epoch, tool)| Case {
+                        tool, zoom: ZOOM[epoch % ZOOM.len()], epoch, depth, mixed: false,
+                        sheet: Some(size),
+                    }).collect();
+                    sessions.push(cases);
+                }
+            },
             "matrix"=>for depth in [Depth::Eight,Depth::Sixteen]{
                 let mut cases=Vec::new();
                 for zoom in ZOOM{
                     for tool in ALL{
-                        cases.push(Case{tool,zoom,depth,epoch:cases.len(),mixed:false});
+                        cases.push(Case{sheet:None,tool,zoom,depth,epoch:cases.len(),mixed:false});
                     }
                 }
                 sessions.push(cases);
@@ -62,14 +72,14 @@ impl Config{
                 // sessions, reverse order between depths to expose warming.
                 for mixed in [depth==Depth::Sixteen,depth!=Depth::Sixteen]{
                     sessions.push(ALL.into_iter().enumerate().map(|(epoch,tool)|
-                        Case{tool,zoom:ZOOM[epoch%ZOOM.len()],depth,mixed,epoch}).collect());
+                        Case{sheet:None,tool,zoom:ZOOM[epoch%ZOOM.len()],depth,mixed,epoch}).collect());
                 }
             },
             "soak"=>{
                 let mut cases=Vec::new();
                 for round in 0..self.rounds{
                     for (i,tool) in ALL.into_iter().enumerate(){
-                        cases.push(Case{tool,zoom:ZOOM[(round+i)%ZOOM.len()],depth:Depth::Sixteen,
+                        cases.push(Case{sheet:None,tool,zoom:ZOOM[(round+i)%ZOOM.len()],depth:Depth::Sixteen,
                             epoch:cases.len(),mixed:true});
                     }
                 }
@@ -86,11 +96,12 @@ impl Config{
 fn synthetic_document_acceptance(){
     let config=Config::read();
     let mut report=Report::new();
-    report.note(json!({"event":"configuration","case":config,"logical_size":SIZE}));
+    report.note(json!({"event":"configuration","case":config}));
     for (i,cases) in config.sessions().into_iter().enumerate(){
         let depth=cases[0].depth;
-        let mut session=drive::Session::start(depth);
-        report.note(json!({"event":"session","index":i,"depth":depth,"groups":cases.len()}));
+        let mut session=drive::Session::start(cases[0]);
+        report.note(json!({"event":"session","index":i,"depth":depth,
+            "logical_size":cases[0].sheet.unwrap_or(SIZE),"groups":cases.len()}));
         for case in cases{session.group(case,&config,&mut report);}
     }
     let mut pressure=Vec::new();

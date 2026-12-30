@@ -12,8 +12,8 @@
 |5 协作|共享画布工作台和目录联测，设备互连待验|[传输](transport.md) · [像素合并](delta.md) · [协作](collaboration.md) · [目录](exchange.md) · [云端环回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52576930001)|
 |6 工作台与库|云端工作台与库检查通过，实机手感和后续专业面板待验|[工程库](gallery.md)、[素材库](materials.md)、[快捷键](shortcuts.md)、[调色](colors.md)、[多工程](tabs.md)、[界面耗时](performance.md)|
 |7 专业工具|四批回退点已验证，功能逐项核对与实机表现待验|[阶段记录](stage7.md) · [命令](commands.tsv) · [滤镜](filters.tsv)|
-|8 AI|进行中|[设备凭据](vault.md)、[Rat Image](rat.md)、精修文件与候选融合已做独立测试，正在接入原生工作台。真实服务和账户未调用|
-|9 验收|待验证|全功能核对、真机性能和长期稳定性、用户本地资源兼容|
+|8 AI 与精修|双端已接入，离线模拟与云端编译通过，外部服务未验|[阶段检查](stage8.md)、[生成](generation.md)、[设备凭据](vault.md)、[Rat Image](rat.md)、[平板工具](creative.md)|
+|9 验收|已开始合成回归。真机和本地资源待验|[合成验收](acceptance.md)、[本机诊断](diagnostics.md)、全功能核对、真机性能和长期稳定性|
 |10 发布|未放行|统一版本、正式签名与发布，另行授权后覆盖安装|
 
 ### 验证限制
@@ -21,6 +21,8 @@
 本轮执行环境不使用个人电脑构建、安装依赖、回放或跑分。无法复测目标机旧版和新版的原始延迟、真实 S Pen 以及热降频。历史表有独立标记。云端不接收个人笔刷、素材、样本、原项目和凭据。
 
 ## 里程碑
+
+- [第八阶段](stage8.md)已接入 NovelAI 面板和精修框。当前[命令台账](commands.tsv)有 443 项已接入、26 项按范围排除。接入表示入口能进入相应的操作流程。独立验收仍覆盖交互细节、像素、旧文件与设备。
 
 - [合成服务和精修文件](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52662648023)检查断线查询、取消与预览缓存。[候选混合与合成](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52661987112)覆盖 8 / 16 位、蒙版、工作区和导入恢复。[双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52660928431)覆盖系统密钥接口与工程数据分离。
 
@@ -32,7 +34,7 @@
 
 - [1,088 项合成检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52626160087)通过。验证经典笔采样、压力、角度和对称绘制，检查快速切换不同控件时不会把选择预设误判为双击。通过[设备偏好](preferences.md)面板按组迁入设置，读取、预览、应用相互独立。旧版没有通用设备偏好导出文件，暂不自动读取个人目录或用户浏览器数据。
 
-- 后续批次记录见[专业工具联测](stage7.md)。[云端输入、涂抹与缩放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52622969454)、[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52621116791)分别通过。详见 [CPU 实测](cpu.md)与[分层文件读写](performance.md)。当前命令台账中 441 项已接入，2 项 AI 待接入，另 26 项动画和漫画专用编辑按范围排除。接入数量仅表示分发可用，具体行为与手感另验。
+- 后续批次记录见[专业工具联测](stage7.md)。[云端输入、涂抹与缩放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52622969454)、[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52621116791)分别通过。详见 [CPU 实测](cpu.md)与[分层文件读写](performance.md)。当次命令台账中 441 项已接入，2 项 AI 待接入，另 26 项动画和漫画专用编辑按范围排除。接入数量仅表示分发可用，具体行为与手感另验。
 
 - [847 项云端测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52609568851)通过，涵盖区域编辑、动作录制、批处理和带嵌入原稿的 PSD。独立解码器读取合成数据、图层复合和智能对象，使用全新生成的测试图像。
 

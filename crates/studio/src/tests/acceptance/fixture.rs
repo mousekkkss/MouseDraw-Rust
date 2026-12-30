@@ -19,8 +19,7 @@ pub(super) fn word(depth:Depth,v:u32)->u16 {
         Depth::Sixteen=>v,
     }
 }
-pub(super) fn scene(depth:Depth)->Document{
-    let [w,h]=SIZE;
+pub(super) fn scene(depth:Depth, [w,h]:[u32;2])->Document{
     let mut d=Document::new(w,h,depth).unwrap();
     d.layers.push(Layer::empty(2,"Pigment"));
     d.active=2;
@@ -102,6 +101,7 @@ impl Medium{
 
 #[derive(Clone,Copy,Serialize)]
 pub(super) struct Case{
+    pub sheet:Option<[u32;2]>,
     pub tool:Medium,
     pub zoom:u32,
     pub depth:Depth,
@@ -113,7 +113,7 @@ pub(super) struct Stroke{
     pub samples:[InkPoint;SAMPLES],
 }
 pub(super) fn strokes(case:Case,start_us:u64)->[Stroke;COUNT]{
-    let mut view=crate::View::new(SIZE);
+    let mut view=crate::View::new(case.sheet.unwrap_or(SIZE));
     view.layout(Rect::from_min_size(pos2(0.,0.),Vec2::new(1280.,800.)));
     view.zoom=case.zoom as f32/100.;
     view.radians=0.087;
@@ -130,7 +130,7 @@ pub(super) fn strokes(case:Case,start_us:u64)->[Stroke;COUNT]{
             let time=(k-k.saturating_sub(19).min(hold)) as f32/(SAMPLES-1-hold) as f32;
             let t=if i%2==1{1.-time}else{time};
             let y=2.7*(i as f32-3.5)+2.9*(TAU*t).sin()+0.63*(TAU*2.*t).cos();
-            let q=view.document(center+Vec2::new(43.*(t-0.5),y));
+            let q=view.document(center+Vec2::new(43.*(t-0.5),y))+sheets::offset(case);
             InkPoint{x:q.x,y:q.y,pressure:0.12+0.76*(0.5*TAU*time).sin(),
                 tilt_x:0.37*(t*TAU).sin(),tilt_y:0.43*(t*TAU).cos(),azimuth:t*TAU,
                 time_us:start_us+PERIOD*i as u64+STEP*k as u64}

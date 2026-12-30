@@ -132,12 +132,22 @@ impl Room{
         }
         if self.page==Page::Generate{
             let labels=if self.full{["顶部","来源","提示词","参数","尺寸","回贴"]}else{["顶部","底图","提示词","参数","尺寸","回贴"]};
-            ui.horizontal(|ui|{
-                ui.spacing_mut().item_spacing.x=1.;
-                for (i,label) in labels.into_iter().enumerate(){
-                    if nav(ui,self.subpage==i as u8,label,(width-6.)/6.){self.subpage=i as u8;}
-                }
-            });
+            // Reserve an extra ideograph for the prompt tab. On a
+            // narrow dock, use two complete rows so no target is clipped.
+            let columns = if width < 245. { 3 } else { 6 };
+            for (row, group) in labels.chunks(columns).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.;
+                    ui.spacing_mut().button_padding.x = 2.;
+                    let extra = if group.contains(&"提示词") { 14. } else { 0. };
+                    let cell = (width - columns as f32 - extra) / columns as f32;
+                    for (j, &label) in group.iter().enumerate() {
+                        let i = (row * columns + j) as u8;
+                        let w = if label == "提示词" { cell + extra } else { cell };
+                        if nav(ui, self.subpage == i, label, w) { self.subpage = i; }
+                    }
+                });
+            }
         }
         if !b.failure.is_empty()&&ui.button(RichText::new("保存遇到冲突 · 查看草稿").color(ERROR)).clicked(){self.restore=true;}
     }

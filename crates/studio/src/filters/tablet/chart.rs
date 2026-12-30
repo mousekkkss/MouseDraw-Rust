@@ -81,7 +81,7 @@ impl Graph{
         let faint=C::from_black_alpha(45);
         let white=C::from_white_alpha(202);
         let scale=l.scale;
-        painter.rect(r,0.,C::from_white_alpha(30),Stroke::new(2.5*scale,white),StrokeKind::Middle);
+        painter.rect(r,0.,C::from_black_alpha(16),Stroke::new(2.5*scale,white),StrokeKind::Middle);
         painter.rect_stroke(r,0.,Stroke::new(scale,ink),StrokeKind::Middle);
         for i in 1..3{
             let t=i as f32/3.;

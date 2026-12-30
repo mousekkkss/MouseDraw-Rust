@@ -6,6 +6,7 @@
 
 - [进度与实际验证](docs/progress.md) 按里程碑记录已落地的内容、证据和阻塞项。
 - [新旧功能对照](docs/migration.md) 可按工作流程查找，还有 [469 项命令](docs/commands.tsv) 及 [190 项滤镜](docs/filters.tsv) 的逐项台账。
+- [生成和精修工作台](docs/generation.md)、[平板辅助工具](docs/creative.md) 与[本机性能诊断](docs/diagnostics.md) 说明常用操作和限制。
 - [性能基线](docs/performance.md) 区分历史回放、云端模拟、设备提交和屏幕显示。
 - [工程格式](docs/formats.md) 与 [Android 迁移](docs/android.md) 约定如何保留旧作品、草稿、附加数据和签名。
 - [设计与验证](docs/architecture.md) 说明输入、显示与持久化的边界。

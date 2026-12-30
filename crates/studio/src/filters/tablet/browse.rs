@@ -101,13 +101,26 @@ impl Shelf{
         for (code,result) in batch.result{
             let Ok(v)=result else{self.missing.insert(code);continue;};
             if self.before.is_none(){self.before=Some(preview(ctx,v.size,v.before));}
-            while self.order.len()>=MAX{
-                if let Some(removed)=self.order.pop_front(){self.tiles.remove(&removed);}
-            }
             self.tiles.insert(code,preview(ctx,v.size,v.after));
             self.order.push_back(code);
         }
         ctx.request_repaint();
+    }
+    fn keep_visible(&mut self, visible: BTreeSet<u16>) {
+        // Retain all visible thumbnails, even on a tall, high-density
+        // monitor. The catalogue bounds the maximum working set. Evict
+        // oldest offscreen entries first to avoid a redraw/eviction loop.
+        let excess = self.tiles.len().saturating_sub(MAX.max(visible.len()));
+        if excess > 0 {
+            let mut left = excess;
+            self.order.retain(|code| {
+                if left > 0 && !visible.contains(code) {
+                    self.tiles.remove(code);
+                    left -= 1;
+                    false
+                } else { true }
+            });
+        }
     }
     fn request(&mut self,d:&Desk,visible:bool,items:Vec<u16>)->Result<(),String>{
         self.waiting=!items.is_empty();
@@ -172,10 +185,11 @@ impl Panel{
         let body=Rect::from_min_max(screen.min+vec2(margin,h),screen.max-vec2(margin,0.));
         let mut scroll=section(ui,"quick-effect-list",body);
         let mut needed=Vec::new();
+        let mut visible=BTreeSet::new();
         let mut pick=None;
         ScrollArea::vertical().id_salt("quick-effect-scroll").auto_shrink([false,false]).show(&mut scroll,|ui|{
             ui.spacing_mut().item_spacing.y=0.;
-            let cols=((ui.available_width()/(114.*scale)).round()as usize).clamp(2,10);
+            let cols=((ui.available_width()/(125.*scale)).round()as usize).clamp(2,10);
             let w=ui.available_width()/cols as f32;
             for (title,codes)in groups(){
                 let (name,_)=ui.allocate_exact_size(vec2(ui.available_width(),45.*scale),Sense::hover());
@@ -190,6 +204,7 @@ impl Panel{
                         let hit=ui.interact(rect,ui.id().with(("filter-thumbnail",code)),Sense::click());
                         let p=ui.painter_at(rect);
                         p.rect_filled(tile,1.,if hit.hovered(){C::from_gray(86)}else{PANEL});
+                        visible.insert(code);
                         if !shelf.tiles.contains_key(&code)&&!shelf.missing.contains(&code){needed.push(code);}
                         if let Some(t)=if shelf.compare{shelf.before.as_ref()}else{shelf.tiles.get(&code)}{
                             p.image(t.id(),fit(tile,t),Rect::from_min_max(Pos2::ZERO,pos2(1.,1.)),C::WHITE);
@@ -205,6 +220,7 @@ impl Panel{
                 }
             }
         });
+        shelf.keep_visible(visible);
         if let Some(code)=pick{
             let op=operation(code,[d.color,d.background]);
             self.shelf.job=None;

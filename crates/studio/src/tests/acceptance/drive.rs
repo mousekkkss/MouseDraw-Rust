@@ -24,9 +24,12 @@ pub(super) struct Session{
     scratch:tempfile::TempDir,
     main:u64,
     spare:u64,
+    size:[u32;2],
 }
 impl Session{
-    pub fn start(depth:Depth)->Self{
+    pub fn start(case:Case)->Self{
+        let depth=case.depth;
+        let size=case.sheet.unwrap_or(SIZE);
         let scratch=tempfile::tempdir().unwrap();
         let mut desk=Desk::new(scratch.path().to_path_buf(),false,None);
         desk.size=[1280,800];desk.gallery.open=false;
@@ -41,16 +44,20 @@ impl Session{
         desk.open_generated(Document::new(512,256,depth).unwrap(),"Spare".into());
         drive_until(&mut desk,"create spare",ready);
         let spare=desk.projects.current.key;
-        desk.open_generated(fixture::scene(depth),"Synthetic".into());
+        let scene=match case.sheet {
+            Some(size)=>sheets::scene(depth,size),
+            None=>fixture::scene(depth,SIZE),
+        };
+        desk.open_generated(scene,"Synthetic".into());
         drive_until(&mut desk,"create document",ready);
         let main=desk.projects.current.key;
         desk.projects.reset_timing();
         assert_eq!(desk.projects.tabs.len(),1);
-        Self{desk,scratch,main,spare}
+        Self{desk,scratch,main,spare,size}
     }
     fn switch(&mut self,t:&mut Timers){
         let d=&mut self.desk;
-        for (id,w) in [(self.spare,512),(self.main,SIZE[0])]{
+        for (id,w) in [(self.spare,512),(self.main,self.size[0])]{
             let start=Instant::now();
             d.choose_tab(id);
             drive_until(d,"switch live project",|d|d.projects.current.key==id);
@@ -73,6 +80,8 @@ impl Session{
         self.switch(&mut t);
         let d=&mut self.desk;
         assert_eq!(d.editor.doc().depth,case.depth);
+        assert_eq!(d.editor.doc().dimensions(),case.sheet.unwrap_or(SIZE));
+        assert_eq!(d.editor.doc().layers.len(),if case.sheet.is_some(){sheets::LAYERS}else{2});
         assert_eq!(d.editor.doc().active,2);
         let before=d.editor.doc().clone();
         let seen=d.paint.committed;
@@ -122,10 +131,13 @@ impl Session{
         gauge.sample(d);
         let extra=background.finish([burst_start,burst_end],&mut t);
         let late=Instant::now();
+        let boundary=sheets::boundary(case,d.editor.doc());
         let verified=verify(d,before,&strokes,&mut t);
         t.since("verification_including_serial_replay",late);
         gauge.sample(d);
-        report.record(case,&t,&gauge,d,json!({"document":verified,"background":extra,
+        report.record(case,&t,&gauge,d,json!({"document":verified,"background":extra,"size":self.size,
+            "layers":d.editor.doc().layers.len(),"region":sheets::region(case),
+            "boundary_painted_pixels_min":boundary,
             "journal_bytes":log_len,"commits":d.paint.committed-seen}));
     }
 }
