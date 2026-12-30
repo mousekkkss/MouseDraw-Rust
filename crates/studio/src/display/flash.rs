@@ -14,7 +14,7 @@ struct Values {
     flow: f32,
     opacity: f32,
     power: f32,
-    dragging: bool,
+    drag_origin: Option<(f32, f32)>,
 }
 
 impl Values {
@@ -26,12 +26,15 @@ impl Values {
             hardness: drag.map_or(b.hardness, |p| p.hardness),
             flow: b.flow, opacity: b.opacity,
             power: if d.tool == Tool::Smudge { b.smudge_strength } else { 0. },
-            dragging: drag.is_some(),
+            // The real brush remains unchanged until navigation commits.
+            drag_origin: drag.map(|_| (b.size, b.hardness)),
         }
     }
 
     fn change(self, prior: Self) -> Option<(&'static str, String)> {
-        if self.dragging {
+        if self.drag_origin.is_some()
+            || prior.drag_origin.is_some() && (self.size, self.hardness) != (prior.size, prior.hardness)
+        {
             let title = "直径 / 硬度";
             return Some((title, format!("{} px  {}%", decimal(self.size), decimal(100. * self.hardness))));
         }
@@ -140,7 +143,7 @@ impl Flash {
         }
         let prior = self.prior.replace(b);
         let drew = std::mem::replace(&mut self.stroke, d.seed) != d.seed;
-        let mut changed = prior != Some(b) && (!switched || b.dragging);
+        let mut changed = prior != Some(b) && (!switched || b.drag_origin.is_some());
         if !changed && self.trial.is_none() && self.worker.is_none() { return false; }
         let blocked = !d.raw.focused || d.input.contact.is_some() || d.editor.drawing()
             || d.paint.busy() || d.input.gesture.active() || d.input.pan.is_some()
@@ -163,16 +166,16 @@ impl Flash {
         // up to 32 ms. Otherwise a 120 Hz scrub could cancel every task
         // before a single rendered example ever reaches the screen.
         if changed && self.trial.is_some() && d.now < self.next_submit
-            && prior.is_some_and(|old| old.dragging == b.dragging)
+            && prior.is_some_and(|old| old.drag_origin == b.drag_origin)
         {
             self.prior = prior;
             changed = false;
             ctx.request_repaint_after(Duration::from_secs_f64(self.next_submit - d.now));
         }
         if changed && let Some(old) = prior {
-            // Cancelling a diameter drag restores its old values. Do not
-            // advertise this as a second user adjustment.
-            if old.dragging && !b.dragging && (old.size, old.hardness) != (b.size, b.hardness) {
+            // The most recent move may have been coalesced. Compare with
+            // the unmodified brush, not the last value shown on screen.
+            if b.drag_origin.is_none() && old.drag_origin == Some((b.size, b.hardness)) {
                 self.stop();
             } else if let Some((label, value)) = b.change(old) {
                 self.stop();

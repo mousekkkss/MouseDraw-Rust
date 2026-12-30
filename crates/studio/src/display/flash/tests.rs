@@ -59,6 +59,24 @@ fn a_finished_old_job_cannot_supply_the_new_previews_pixels() {
     assert!(flash.worker.is_none());
     assert!(flash.trial.as_ref().unwrap().image.is_none());
     assert!(flash.trial.as_ref().unwrap().pending);
+
+    // The new brush has a wholly transparent synthetic mask. It must not
+    // borrow the old red pixels or fall back to a default round tip.
+    let task = pool.submit(Priority::Background, FLASH_MEMORY, |ctx| {
+        let brush = Brush {
+            tip: Texture::new(8, 8, vec![0; 64]), size: 15., ..Default::default()
+        };
+        let image = flash_sample(brush, Tool::Brush, [[0;3],[255;3]], 1., true, ctx)?;
+        assert!(image.pixels.iter().all(|p| p.a() == 0));
+        Ok(image)
+    }).unwrap();
+    pool.submit(Priority::Background, 4096, |_| Ok(())).unwrap().join().unwrap();
+    flash.trial.as_mut().unwrap().pending = false;
+    flash.worker = Some(Pending { task, cancelled: false });
+    let ctx = egui::Context::default();
+    flash.receive(&ctx);
+    assert!(flash.worker.is_none());
+    assert_eq!(flash.trial.as_ref().unwrap().image.as_ref().unwrap().size(), [182, 62]);
 }
 
 #[test]
@@ -106,6 +124,49 @@ fn frame(d: &mut Desk, ms: u64) {
 
 fn trial(d: &Desk) -> Option<&Trial> {
     d.projection.flash.as_ref()?.trial.as_ref()
+}
+
+#[test]
+fn a_release_inside_the_scrub_interval_distinguishes_commit_from_cancel() {
+    use crate::{Phase, Pointer, Source};
+    for end in [Phase::Cancel, Phase::Up] {
+        let mut d = Desk::new(Default::default(), false, None);
+        d.size = [1280, 800];
+        d.brush_mut().size = 12.;
+        d.brush_mut().hardness = 0.5;
+        for i in 1..=3 { frame(&mut d, i * 16); }
+        let at = d.view.rect.center();
+        let ppp = d.ppp;
+        let point = |phase: Phase, ms: u64, offset: f32| Pointer {
+            phase, id: 7, source: Source::Mouse, time_us: ms * 1000,
+            x: (at.x + offset) * ppp, y: (at.y + offset) * ppp,
+            pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0.,
+            buttons: if matches!(phase, Phase::Down | Phase::Move) { 2 } else { 0 },
+        };
+        d.raw.modifiers.alt = true;
+        d.pointer(point(Phase::Down, 90, 0.));
+        d.pointer(point(Phase::Move, 96, 15.));
+        frame(&mut d, 100);
+        assert!(trial(&d).unwrap().value.ends_with("60%"));
+        d.pointer(point(Phase::Move, 102, 30.));
+        frame(&mut d, 105);
+        assert!(trial(&d).unwrap().value.ends_with("60%"));
+        assert_eq!(d.brush().hardness, 0.5);
+        d.pointer(point(end, 107, 30.));
+        frame(&mut d, 110);
+        if end == Phase::Cancel {
+            assert!(trial(&d).is_none());
+            assert_eq!((d.brush().size, d.brush().hardness), (12., 0.5));
+        } else {
+            let expected = format!("{} px  70%", decimal(d.brush().size));
+            assert_eq!(trial(&d).unwrap().value, expected);
+            assert!(d.brush().size > 12.);
+            assert_eq!(d.brush().hardness, 0.7);
+            frame(&mut d, 145);
+            assert_eq!(trial(&d).unwrap().value, expected);
+        }
+        assert!(!d.editor.can_undo());
+    }
 }
 
 #[test]
