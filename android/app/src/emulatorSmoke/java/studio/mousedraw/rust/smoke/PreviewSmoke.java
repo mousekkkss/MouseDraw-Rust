@@ -27,9 +27,11 @@ import android.view.inspector.WindowInspector;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -45,6 +47,7 @@ public final class PreviewSmoke extends Instrumentation {
     private String previewPackage;
     private static final String ACTIVITY = "studio.mousedraw.rust.StudioActivity";
     private volatile Activity activity;
+    private volatile Activity destroyed;
     private String phase;
     private File project;
     private String stage = "startup";
@@ -62,6 +65,11 @@ public final class PreviewSmoke extends Instrumentation {
     @Override public void callActivityOnPause(Activity target) {
         super.callActivityOnPause(target);
         if (ACTIVITY.equals(target.getClass().getName())) pauses++;
+    }
+
+    @Override public void callActivityOnDestroy(Activity target) {
+        super.callActivityOnDestroy(target);
+        if (target == activity) destroyed = target;
     }
 
     @Override public void callActivityOnResume(Activity target) {
@@ -155,7 +163,7 @@ public final class PreviewSmoke extends Instrumentation {
         Frame gallery = await(true, f -> f.width >= 1000 && f.height >= 520);
         progress(stage, gallery.levels);
         if (!"save".equals(phase)) {
-            Frame loaded = verifyReopened(gallery);
+            Frame loaded = verifyReopened("verify".equals(phase) ? warmStart(launch, gallery) : gallery);
             if ("continue".equals(phase)) continueDrawing(loaded);
             if ("verify".equals(phase)) {
                 stage = "allfour";
@@ -258,6 +266,36 @@ public final class PreviewSmoke extends Instrumentation {
         SystemClock.sleep(5300);
         long size = project.length();
         progress(stage, size > previous ? 1 : size == previous ? 2 : 3);
+    }
+
+    // Hosted disposable emulator only. Exercise Back -> finish -> new
+    // Activity, not just moveTaskToBack / resume of an existing renderer.
+    private Frame warmStart(Intent launch, Frame gallery) throws Exception {
+        stage = "warm";
+        if (!gallery.projectCard()) await(true, Frame::projectCard);
+        Activity previous = activity;
+        int before = instances, pid = Process.myPid();
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        long end = SystemClock.uptimeMillis() + 10_000;
+        while (destroyed != previous && SystemClock.uptimeMillis() < end) SystemClock.sleep(40);
+        check(destroyed == previous);
+        // Exceed both the three-reply buffer and the per-frame drain.
+        // Create only synthetic, tiny per-file brushes on this fresh AVD.
+        Path dir = getTargetContext().getFilesDir().getCanonicalFile().toPath().resolve("brushes");
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(dir);
+        check(Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS));
+        for (int i = 0; i < 121; i++) {
+            String json = "{\"format\":\"MouseDrawBrush/1\",\"brush\":{\"name\":\"Test "
+                    + i + "\",\"tip\":\"round\",\"flow\":1}}";
+            Files.write(dir.resolve("warm-" + i + ".mdbrush"),
+                    json.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW);
+        }
+        check(startActivitySync(new Intent(launch)) != null);
+        check(instances > before && activity != previous && pid == Process.myPid());
+        requestOrientation(true);
+        Frame fresh = await(true, Frame::projectCard);
+        progress(stage, fresh.levels);
+        return fresh;
     }
 
     // File length is a readiness hint only. The second process must load
