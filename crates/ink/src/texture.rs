@@ -492,15 +492,36 @@ pub(crate) enum Address {
     Clamp,
     Repeat,
     RepeatPowerOfTwo,
+    RepeatBy([u32; 2]),
+}
+
+/// Rounded 31-bit reciprocal of the positive axis length. The quotient
+/// error is at most 1/2 for the full signed 32-bit input domain.
+#[inline]
+fn reciprocal(len: u32) -> u32 {
+    ((1_u32 << 31) + len / 2) / len
+}
+
+/// Bias down by 1/2 before taking the floor. The quotient is then exact
+/// or one low, so at most one subtraction gives the Euclidean remainder.
+/// Keep the calculation signed and wide for i32::MIN and one-texel axes.
+#[inline]
+fn wrap(index: i32, len: u32, multiplier: u32) -> u32 {
+    let x = i64::from(index);
+    let lower = (x * i64::from(multiplier) - (1_i64 << 30)) >> 31;
+    let r = (x - lower * i64::from(len)) as u32;
+    if r >= len { r - len } else { r }
 }
 
 impl View<'_> {
     pub(crate) fn repeat_mode(&self, reference: bool) -> Address {
-        if !reference && self.w.is_power_of_two() && self.h.is_power_of_two() {
-            Address::RepeatPowerOfTwo
-        } else {
-            Address::Repeat
+        if reference { return Address::Repeat; }
+        if self.w.is_power_of_two() && self.h.is_power_of_two() {
+            return Address::RepeatPowerOfTwo;
         }
+        #[cfg(test)]
+        if crate::tests::measurement::original_repeat() { return Address::Repeat; }
+        Address::RepeatBy([reciprocal(self.w), reciprocal(self.h)])
     }
     pub(crate) fn colored(self) -> bool {
         self.rgb.is_some()
@@ -538,7 +559,7 @@ impl View<'_> {
 
     #[inline]
     pub(crate) fn sample(&self, u: f32, v: f32, address: Address) -> f32 {
-        let axis = |p: f32, len: u32| {
+        let axis = |p: f32, len: u32, which: usize| {
             let coord = p * len as f32 - 0.5;
             let low = coord.floor();
             let a = low as i32;
@@ -548,8 +569,12 @@ impl View<'_> {
                 let mask = len - 1;
                 let first = (a as u32) & mask;
                 (first, (first + 1) & mask, coord - low)
-            } else if matches!(address, Address::Repeat) {
-                let first = a.rem_euclid(len as i32) as u32;
+            } else if !matches!(address, Address::Clamp) {
+                let first = if let Address::RepeatBy(m) = address {
+                    wrap(a, len, m[which])
+                } else {
+                    a.rem_euclid(len as i32) as u32
+                };
                 (
                     first,
                     if first + 1 == len { 0 } else { first + 1 },
@@ -561,13 +586,34 @@ impl View<'_> {
                 (i, j, coord - low)
             }
         };
-        let (x0, x1, tx) = axis(u, self.w);
-        let (y0, y1, ty) = axis(v, self.h);
+        let (x0, x1, tx) = axis(u, self.w, 0);
+        let (y0, y1, ty) = axis(v, self.h, 1);
         let a = self.texel(x0, y0);
         let b = self.texel(x0, y1);
         let top = a + (self.texel(x1, y0) - a) * tx;
         let bottom = b + (self.texel(x1, y1) - b) * tx;
         top + (bottom - top) * ty
+    }
+}
+
+#[test]
+fn reciprocal_handles_every_supported_axis_at_signed_extrema_and_seams() {
+    for len in 1..=EDGE_LIMIT {
+        let multiplier = reciprocal(len);
+        let n = len as i32;
+        let compare = |x: i32| {
+            assert_eq!(wrap(x, len, multiplier), x.rem_euclid(n) as u32,
+                "index={x} len={len}");
+        };
+        for x in [i32::MIN, i32::MIN+1, -65537, 65537, i32::MAX-1, i32::MAX] {
+            compare(x);
+        }
+        for k in [i32::MIN/n, -3796, -2, -1, 0, 1, 2, 3796, i32::MAX/n] {
+            let center = i64::from(k) * i64::from(n);
+            for delta in -2..=2 {
+                if let Ok(x) = i32::try_from(center + delta) { compare(x); }
+            }
+        }
     }
 }
 

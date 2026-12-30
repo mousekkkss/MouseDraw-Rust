@@ -9,6 +9,7 @@ use std::time::Instant;
 enum Kernel {
     Current,
     FillTail,
+    OriginalRepeat,
 }
 
 thread_local! {
@@ -17,6 +18,10 @@ thread_local! {
 
 pub(crate) fn fill_terminal_cache() -> bool {
     PREVIOUS.get() == Kernel::FillTail
+}
+
+pub(crate) fn original_repeat() -> bool {
+    matches!(PREVIOUS.get(), Kernel::FillTail | Kernel::OriginalRepeat)
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
@@ -44,7 +49,12 @@ fn pair(label: &str, previous: Kernel, base: &[Color],
         for index in [cycle%2, 1-cycle%2] {
             output.pixels.copy_from_slice(base);
             output.writes = 0;
-            let mode = [previous, Kernel::Current][index];
+            // Each earlier comparison stays on its original sampler.
+            let after = match previous {
+                Kernel::FillTail => Kernel::OriginalRepeat,
+                _ => Kernel::Current,
+            };
+            let mode = [previous, after][index];
             let (dabs, elapsed) = with_kernel(mode, || sample(&mut output));
             assert_eq!(dabs, gold, "{label} cycle={cycle}");
             if let Some((i,(a,b))) = output.pixels.iter().zip(&expected.pixels)
@@ -99,6 +109,78 @@ fn paired_paper_tail() {
         for prefix in [1, 18, 31] {
             let name = format!("paper_tail size=640 high={high} prefix={prefix}");
             pair(&name, Kernel::FillTail, &base, |g| {
+                let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
+                let mut dabs = Vec::new();
+                assert!(pen.can_batch());
+                pen.push_batch_into(&points[..prefix], g, &mut dabs);
+                let clock = Instant::now();
+                pen.finish_batch_at_into(&points[prefix..], up, g, &mut dabs);
+                (dabs, clock.elapsed().as_nanos())
+            });
+        }
+    }
+}
+
+#[test]
+fn fractional_paper_samples_are_bit_identical_through_wrap_and_reduction() {
+    for (w,h) in [(1, 19), (23, 1), (43, 61), (7, 128), (128, 128), (4095, 3)] {
+        let plane = Texture::new(w, h, (0..w*h).map(|i| {
+            i.wrapping_mul(314213).wrapping_add(7821) as u16
+        }).collect()).unwrap();
+        for scale in [1., 0.49, 0.12] {
+            let view = plane.view(scale);
+            let fast = view.repeat_mode(false);
+            let previous = view.repeat_mode(true);
+            for x in [-1e10, -191.25, -1., -0.5, -0.0001, 0., 0.6875, 1., 19673.32, 1e10] {
+                for y in [-2.73, -1., -0.03125, 0., 0.2, 1., 49.63] {
+                    assert_eq!(view.sample(x, y, fast).to_bits(), view.sample(x, y, previous).to_bits(),
+                        "size={w}x{h}, scale={scale}, coordinate=({x},{y})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn odd_repeat_matches_the_original_divisions_on_a_clipped_reversal() {
+    let path: Vec<_> = (0..26).map(|i| {
+        let t = i as f32 * 0.24;
+        InkPoint::new(41. + 48. * t.sin(), 21. + 20. * t.cos(), 0.6 + 0.31*t.sin(), i*4167)
+    }).collect();
+    for high in [false, true] {
+        for mode in [None, Some(PaperMapping::Warp)] {
+            let mut b = brush(97., true).for_precision(high);
+            b.texture_angle = 2.089;
+            b.texture_scale = 0.7;
+            if let Some(mapping) = mode {
+                b.paper = Some(Paper { depth: 0.58, stretch: 1.37 });
+                b.controls.paper_motion = Some(PaperMotion {
+                    mapping, relative: true, angle: 0.78, offset: 0.44, ..Default::default()
+                });
+            }
+            let paint = |span| {
+                let mut g = Grid::blank(span);
+                g.pixels = (0..W*H).map(pigment).collect();
+                let trace = run(&mut g, Tool::Brush, b.clone(), &path);
+                (g.pixels, trace)
+            };
+            let prior = with_kernel(Kernel::OriginalRepeat, || paint(13));
+            assert_eq!(prior, paint(31));
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired paper address timing on the same trajectory, release only"]
+fn paired_repeat_axis() {
+    let pts = packet_fixture();
+    let (&up, points) = pts.split_last().unwrap();
+    let base: Vec<_> = (0..WIDTH * HEIGHT).map(pigment).collect();
+    for high in [false, true] {
+        for prefix in [0, 18] {
+            let b = brush(640., true).for_precision(high);
+            let name = format!("repeat_axis size=640 high={high} prefix={prefix}");
+            pair(&name, Kernel::OriginalRepeat, &base, |g| {
                 let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
                 let mut dabs = Vec::new();
                 assert!(pen.can_batch());
