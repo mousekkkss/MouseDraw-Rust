@@ -221,3 +221,60 @@ fn a_pure_affine_roundtrip_stays_editable_and_a_collapsed_grid_is_rejected(){
     assert!(f.switch_creative(Mode::Free).is_err());
     assert_eq!(old,f);
 }
+
+fn touch(d:&mut Desk,source:Source,id:u64,phase:Phase,x:f32){
+    let screen=d.view.screen(pos2(x,70.));
+    d.now+=0.012;
+    let p=Pointer{id,source,phase,x:screen.x,y:screen.y,pressure:0.8,time_us:(d.now*1e6)as u64,
+        buttons:1,tilt_x:0.,tilt_y:0.,azimuth:0.};
+    assert!(d.geometry_pointer(p,screen));
+}
+#[test]
+fn cross_tool_taps_drag_restarts_and_cancel_never_count_as_a_double_click(){
+    let mut d=desk();d.creative_example(0);
+    assert!(d.geometry_command(45));settle(&mut d);
+    let rev=d.editor.revision();
+    for source in [Source::Pen,Source::Finger]{
+        touch(&mut d,source,1,Phase::Down,123.);
+        touch(&mut d,source,1,Phase::Up,123.);
+        assert!(d.geometry.active());
+    }
+    touch(&mut d,Source::Finger,1,Phase::Down,123.);
+    assert!(d.geometry.captured());
+    touch(&mut d,Source::Finger,1,Phase::Up,138.);
+    touch(&mut d,Source::Finger,1,Phase::Down,123.);
+    touch(&mut d,Source::Finger,1,Phase::Up,123.);
+    assert!(d.geometry.active());
+    touch(&mut d,Source::Finger,1,Phase::Down,123.);
+    touch(&mut d,Source::Finger,1,Phase::Cancel,123.);
+    assert!(d.geometry.active());
+    for _ in 0..2{
+        touch(&mut d,Source::Finger,1,Phase::Down,123.);
+        assert!(d.geometry.captured());
+        assert_eq!(d.editor.revision(),rev);
+        touch(&mut d,Source::Finger,1,Phase::Up,123.);
+    }
+    settle(&mut d);
+    assert!(!d.geometry.active(),"{}",d.message);
+    assert_ne!(d.editor.revision(),rev);
+}
+#[test]
+fn pinch_drops_only_the_new_provisional_anchor_and_keeps_a_dragged_one(){
+    for moved in [false,true]{
+        let mut d=desk();d.creative_example(0);
+        assert!(d.geometry_command(50));settle(&mut d);
+        touch(&mut d,Source::Finger,1,Phase::Down,110.);
+        let x=if moved{116.}else{110.};
+        touch(&mut d,Source::Finger,1,Phase::Move,x);
+        touch(&mut d,Source::Finger,2,Phase::Down,155.);
+        touch(&mut d,Source::Finger,2,Phase::Up,165.);
+        touch(&mut d,Source::Finger,1,Phase::Up,x);
+        let s=d.geometry.session.as_ref().unwrap();
+        assert!(s.drag.is_none());
+        assert_eq!(s.frame.pins.len(),usize::from(moved));
+        assert_eq!(s.past.len(),1);
+        assert!(d.geometry_history(false));
+        let s=d.geometry.session.as_ref().unwrap();
+        assert!(s.frame.pins.is_empty()&&!s.frame.modified());
+    }
+}

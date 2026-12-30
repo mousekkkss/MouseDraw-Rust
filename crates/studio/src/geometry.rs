@@ -46,6 +46,7 @@ struct Drag{
     owner:(Source,u64),original:Frame,base:Frame,
     handle:Handle,origin:tx::Pt,
     last:tx::Pt,second:Option<touch::Pair>,
+    press:Option<(Pos2,u64)>,
 }
 struct Session{
     target:Target,ids:Vec<u64>,options:Options,frame:Frame,drag:Option<Drag>,
@@ -58,7 +59,7 @@ struct Session{
     preparing:Option<Ticket<draft::Images>>,draft:Option<draft::Textures>,
     precise:Option<Ticket<Document>>,result:Option<Document>,projection:Projection,
     due:Option<f64>,error:String,relative:bool,comparison:bool,drag_change:Option<Frame>,
-    last_click:Option<(Pos2,f64)>,committing:bool,
+    last_click:Option<(Source,Pos2,u64)>,committing:bool,
 }
 impl Session{
     fn new(begin:Begin,bounds:tx::Bounds)->Self{
@@ -66,7 +67,7 @@ impl Session{
         if let Some(old)=begin.again{frame.affine=old;}
         let drag=begin.movement.map(|m|Drag{
             owner:m.owner,base:frame.clone(),original:frame.clone(),handle:Handle::Translate,origin:m.origin,
-            last:m.origin,second:None,
+            last:m.origin,second:None,press:None,
         });
         Self{target:begin.target,ids:begin.ids,options:begin.options,frame,drag,
             move_tool:begin.movement.is_some(),selected:None,past:vec![],future:vec![],
@@ -87,6 +88,7 @@ impl Session{
         self.last_click=None;
     }
     fn changed(&mut self,now:f64){
+        self.last_click=None;
         self.lattice.take();
         self.controls.take();
         if self.result.take().is_some(){self.projection=Default::default();}

@@ -266,6 +266,7 @@ impl Room{
             });
             if !self.show_strip||d.context.screen_rect().width()<742.{
                 self.candidates(d,b,ui,147.);
+                if b.frame(true).is_none_or(|f|f.id!=before.id){return;}
             }
             self.masks(d,b,ui);
             if let Some(c)=b.frame(true).and_then(Frame::remembered).cloned(){
@@ -292,7 +293,9 @@ impl Room{
         if before!=v{
             let invalid=before.enabled!=v.enabled||before.area!=v.area;
             b.remember_batch(100+at as u64,d.now);
-            install(b.frame_mut(full).unwrap(),v);
+            if let Some(active)=b.frame_mut(full).filter(|item|item.id==before.id){
+                install(active,v);
+            }else{return;}
             b.touch(d.now);
             if invalid{b.invalidate();}
             else if full&&let Err(e)=self.scene.live(d,b){self.error=e;}

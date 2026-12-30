@@ -147,3 +147,83 @@ fn independent_mixed_result_survives_board_save_without_overwriting_later_stroke
     assert_eq!(d.editor.doc().layers[0].pixels.pixel(5,4),[257,514,771,65535]);
     b.step(false,0.4);assert_eq!(b.frame(true).unwrap().feather,28);
 }
+
+fn wait_for_review(d:&Desk,r:&mut Room){
+    let timeout=std::time::Instant::now()+Duration::from_secs(12);
+    while r.jobs.preparing(){
+        r.jobs.tick(d,&mut r.services).unwrap();
+        assert!(std::time::Instant::now()<timeout);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!r.jobs.running()&&r.jobs.review.is_some());
+}
+#[test]
+fn reviewing_a_draft_is_local_and_rejects_stale_service_or_balance(){
+    let d=desk();let mut r=Room::default();let mut b=session(&d);
+    // A simulated provider flag is sufficient for local review. There is no
+    // device vault, token, network endpoint or running transport in this test.
+    r.services.present=true;
+    b.params.prompt="desert".into();b.params.seed="184".into();
+    r.jobs.enqueue(&d,&b,&r.services,false,false,&[],None).unwrap();
+    r.jobs.inspect(&d,&r.services,0).unwrap();wait_for_review(&d,&mut r);
+    let review=r.jobs.review.as_ref().unwrap();
+    assert!(review.source_preview.is_none()&&review.input.mask.is_none());
+    assert_eq!(review.row.plan.seed,184);
+    r.jobs.dismiss();
+    assert_eq!(r.jobs.rows.len(),1);
+    assert!(!r.jobs.busy());
+    r.jobs.inspect(&d,&r.services,0).unwrap();wait_for_review(&d,&mut r);
+    r.services.version+=1;
+    assert!(r.jobs.confirm(&d,&r.services).is_err());
+    r.jobs.dismiss();
+    assert_eq!(r.jobs.rows.len(),1);
+    r.services.account=Some(generation::novel::Account{balance:0,opus:false,v5:false});
+    r.jobs.inspect(&d,&r.services,0).unwrap();wait_for_review(&d,&mut r);
+    assert!(!r.jobs.review.as_ref().unwrap().enough);
+    assert!(r.jobs.confirm(&d,&r.services).is_err());
+    r.jobs.dismiss();
+    assert_eq!(r.jobs.rows.len(),1);assert!(!r.jobs.running());
+}
+#[test]
+fn tab_switch_does_not_carry_an_overwrite_or_a_save_into_the_new_project(){
+    let mut d=desk();let b=session(&d);let mut r=Room{open:true,last_key:b.key,..Default::default()};
+    r.files.overwrite=Some((Board::new([250,210]),"local".into()));
+    r.book=Some(Box::new(b));r.save_after=true;r.pending_reload=true;
+    r.check_quit=true;r.closing=Some(true);r.restore=true;
+    let key=d.projects.current.key;
+    d.projects.current.key=key.wrapping_add(3);
+    r.background(&mut d).unwrap();
+    assert!(!r.open&&!r.blocked()&&!r.save_after&&!r.pending_reload&&r.closing.is_none());
+    assert!(r.book.is_none()&&r.files.overwrite.is_none());
+    r.files.overwrite=Some((Board::new([220,190]),"hidden".into()));
+    d.ai.room=Some(Box::new(r));
+    assert!(!d.ai.modal()&&!d.ai_back());
+}
+#[test]
+fn completion_during_a_new_edit_only_retries_placement_and_keeps_ink_visible(){
+    let mut d=desk();let mut b=session(&d);let mut r=Room::default();
+    b.params.prompt="blue lake".into();b.params.seed="51".into();
+    r.jobs.enqueue(&d,&b,&r.services,false,false,&[],None).unwrap();
+    let row=r.jobs.rows.pop_front().unwrap();
+    let drawing=d.editor.doc().active;
+    let n=d.editor.doc().layers.len();
+    r.jobs.product=Some(jobs::Product{
+        target:row.target,plan:row.plan,images:vec![image(67,34,0.)],
+        coverage:None,elapsed:2,entries:vec![],issue:String::new(),
+    });
+    r.jobs.begin_layer(&d,false,false).unwrap();
+    d.editor.edit("second edit",|doc|{
+        doc.layer_mut(drawing).unwrap().pixels.row_mut(16,24,17)[0]=[257,514,771,65535];Ok(())
+    }).unwrap();
+    let limit=std::time::Instant::now()+Duration::from_secs(15);
+    while !r.jobs.finish_layer(&mut d).unwrap(){
+        assert!(std::time::Instant::now()<limit&&!r.jobs.running());
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let doc=d.editor.doc();
+    assert_eq!(doc.layers.len(),n+1);
+    assert_eq!(doc.active,drawing);
+    assert_eq!(doc.active_layer().pixels.pixel(16,24),[257,514,771,65535]);
+    assert!(!doc.layers.last().unwrap().visible);
+    assert!(r.jobs.product.is_none()&&!r.jobs.busy());
+}

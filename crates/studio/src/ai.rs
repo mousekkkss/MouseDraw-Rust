@@ -78,11 +78,7 @@ struct Room{
 impl Workspace{
     pub fn full(&self)->bool{self.room.as_ref().is_some_and(|s|s.open&&s.full)}
     pub fn visible(&self)->bool{self.room.as_ref().is_some_and(|s|s.open)}
-    pub fn modal(&self)->bool{self.room.as_ref().is_some_and(|s|s.blocked()||s.full&&s.open)}
-    pub fn busy(&self)->bool{
-        self.room.as_ref().is_some_and(|s|s.jobs.running()||s.jobs.placing.is_some()||s.files.busy()||
-            s.book.as_ref().is_some_and(|b|!b.clean())||s.services.busy()||s.mixer.busy())
-    }
+    pub fn modal(&self)->bool{self.room.as_ref().is_some_and(|s|s.open&&(s.full||s.blocked()))}
     pub fn blocks(&self,p:Pos2)->bool{self.modal()||self.room.as_ref().is_some_and(|r|r.open&&r.bounds.is_some_and(|a|a.contains(p)))}
     pub fn drawing_box(&self)->bool{
         self.room.as_ref().is_some_and(|s|s.open&&!s.full&&!s.blocked()&&s.page==Page::Boxes&&s.regions.edit)
@@ -117,6 +113,7 @@ impl Room{
         self.services.dismiss();self.catalog.close();self.regions.cancel(self.book.as_deref_mut());
         self.preview=None;self.scene.release();self.images.clear();
         self.jobs.dismiss();self.close_after_save=false;
+        self.confirm_remove=None;self.drop_frame=None;
     }
     fn board_mode(&mut self,full:bool){
         if self.full==full{return;}
@@ -159,6 +156,8 @@ impl Room{
         if let Some(b)=self.book.as_ref(){
             if b.matches(d)||b.front(d)&&!b.clean(){return Ok(());}
         }
+        self.regions.cancel(self.book.as_deref_mut());
+        self.scene.release();
         if let Some(b)=self.book.take()&&!b.clean(){self.parked.insert(b.key,b);}
         if let Some(b)=self.parked.remove(&key){
             self.book=Some(b);
@@ -180,7 +179,11 @@ impl Room{
         self.services.tick(d);
         if self.last_key!=d.projects.current.key{
             self.quality=Default::default();self.gallery=Default::default();
-            self.files.subject=None;
+            // Modal decisions and deferred save/close intents always belong
+            // to the initiating project. A later tab must never inherit them.
+            self.files.subject=None;self.files.cancel();self.files.show_board=false;
+            self.check_quit=false;self.wait_quit=false;self.restore=false;
+            self.closing=None;self.pending_reload=false;self.save_after=false;
             if self.last_key!=0{
                 self.hide();self.refs.clear();self.ref_index=0;self.last_action=None;
                 if let Some(b)=self.book.take()&&!b.clean(){self.parked.insert(b.key,b);}
@@ -194,7 +197,7 @@ impl Room{
             self.opening=None;
             if allow{
                 match result{
-                    Ok(b)=>{self.book=Some(Box::new(b));}
+                    Ok(b)=>{self.scene.release();self.book=Some(Box::new(b));}
                     Err(e)=>{if self.book.is_none(){self.hide();}else{self.restore=true;}return Err(e);}
                 }
             }
@@ -202,7 +205,7 @@ impl Room{
         if let Some(b)=&mut self.book&&self.opening.is_none()&&!self.pending_reload&&!self.restore{
             match b.tick(d,self.close_after_save||self.save_after||self.closing.is_some()){
                 Ok(false)=>{
-                    self.scene.release();self.book=None;
+                    self.regions.cancel(Some(b));self.scene.release();self.book=None;
                     if self.open{self.load(d)?;}
                 }
                 Err(e)=>{b.failure=e;self.open=true;self.close_after_save=false;self.save_after=false;self.closing=None;}
@@ -224,10 +227,18 @@ impl Room{
     }
     fn work(&mut self,d:&mut Desk,b:&mut Book)->Result<()>{
         self.files.tick(d,b,&mut self.refs,&mut self.info)?;
-        if std::mem::take(&mut self.files.show_board){self.board_mode(true);}
+        if std::mem::take(&mut self.files.show_board)&&self.open{
+            self.regions.cancel(Some(b));self.board_mode(true);
+        }
         self.quality.tick(d,b,&mut self.info)?;
         self.mixer.tick(d,b)?;
-        if self.pending_reload{self.pending_reload=false;self.opening=Some((b.key,book::read(d)?));return Ok(());}
+        if std::mem::take(&mut self.pending_reload){
+            match book::read(d){
+                Ok(task)=>{self.opening=Some((b.key,task));self.regions.cancel(Some(b));}
+                Err(e)=>{self.restore=true;return Err(e);}
+            }
+            return Ok(());
+        }
         if self.open&&self.full&&!self.mixer.open(){self.scene.tick(d,b)?;}
 
         if !self.jobs.recently_done||self.jobs.placing.is_some()||self.jobs.product.as_ref().is_some_and(|p|!p.issue.is_empty())||d.editor.drawing()||d.paint.busy()||d.input.contact.is_some()||
@@ -272,7 +283,7 @@ impl Desk{
         self.ai.room=Some(room);handled
     }
     pub(crate) fn ai_back(&mut self)->bool{
-        if self.lan.open||self.close||self.projects.modal()||self.shell.settings||self.gallery.open||self.geometry.active(){return false;}
+        if !self.ai.visible()||self.lan.open||self.close||self.projects.modal()||self.shell.settings||self.gallery.open||self.geometry.active(){return false;}
         let Some(mut room)=self.ai.room.take()else{return false;};
         let used=room.dismiss(self);
         self.ai.room=Some(room);

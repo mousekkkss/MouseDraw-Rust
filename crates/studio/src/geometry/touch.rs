@@ -114,9 +114,16 @@ impl Desk{
         if !main&&drag.owner.0==Source::Finger&&p.source==Source::Finger&&p.phase==Phase::Down
             &&drag.second.is_none()&&len(sub(drag.last,at))*f64::from(self.view.zoom)>3.{
             let first=[drag.last,at];
+            // A near-simultaneous two-finger pinch must not leave a new
+            // anchor at the first contact. Keep existing or dragged pins.
+            let provisional=matches!(drag.handle,Handle::Pin(_))&&drag.base.pins.len()>drag.original.pins.len()
+                &&drag.press.is_some_and(|(_,start)|p.time_us.saturating_sub(start)<=250_000);
+            if provisional{s.frame=drag.original.clone();s.selected=None;}
+            drag.press=None;
             drag.base=s.frame.clone();
             drag.second=Some(Pair{id:p.id,first,now:first});
             s.last_click=None;
+            if provisional{s.changed(self.now);}
             return false;
         }
         if !matches!(p.phase,Phase::Move|Phase::Up){return false;}
@@ -137,11 +144,25 @@ impl Desk{
             return false;
         }
         if !main{return false;}
+        if drag.press.is_some_and(|(down,start)|down.distance(screen)>=6.||p.time_us.saturating_sub(start)>340_000){
+            drag.press=None;
+        }
         self.drag_transform(s,at);
         self.input.hover=Some(screen);
         self.timing.transform();
         if p.phase==Phase::Up{
-            if let Some(d)=s.drag.take(){s.remember(d.original);}
+            if let Some(d)=s.drag.take(){
+                // Confirm only on the second release. Its press might be
+                // the start of a drag, a pinch, or a cancelled touch.
+                if let Some((down,start))=d.press&&d.handle==Handle::Translate&&s.frame==d.original&&!s.move_tool{
+                    let previous=s.last_click.replace((p.source,screen,p.time_us));
+                    if previous.is_some_and(|(source,at,end)|source==p.source&&at.distance(down)<6.
+                        &&start.checked_sub(end).is_some_and(|delay|delay<340_000)){
+                        return true;
+                    }
+                }else{s.last_click=None;}
+                s.remember(d.original);
+            }
             return s.move_tool;
         }
         false

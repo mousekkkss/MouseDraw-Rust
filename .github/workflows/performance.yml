@@ -5,8 +5,12 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, mds, gallery, ui, psd]
+        options: [ink, mds, gallery, ui, psd, smoke, matrix, mixed, soak, projection]
         default: ink
+      rounds:
+        description: Soak rounds (1 through 12)
+        type: number
+        default: 6
 permissions:
   contents: read
 concurrency:
@@ -14,10 +18,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: inputs.suite == 'ui'
+    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","projection"]'), inputs.suite)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
+      XDG_RUNTIME_DIR: /tmp/mousedraw-perf
+      MOUSEDRAW_CASE: ${{ inputs.suite }}
+      MOUSEDRAW_ROUNDS: ${{ inputs.rounds }}
       CARGO_INCREMENTAL: "0"
       CARGO_TERM_COLOR: never
       MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
@@ -28,11 +35,18 @@ jobs:
       - name: Record runner and install a consistent CJK test font
         run: |
           python3 tools/public_tree.py
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends fonts-wqy-zenhei
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          packages=(fonts-wqy-zenhei)
+          if [[ "$MOUSEDRAW_CASE" == 'projection' || "$MOUSEDRAW_CASE" == 'smoke' ]]; then
+            packages+=(mesa-vulkan-drivers)
+          fi
+          if ! sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends "${packages[@]}"; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${packages[@]}"
+          fi
           test -s "$MOUSEDRAW_CI_FONT"
           {
-            echo "Unpaced synthetic interaction on a shared Linux runner. GPU and display excluded."
+            echo "Synthetic $MOUSEDRAW_CASE on a shared Linux runner. No pen hardware or display. Projection uses software Vulkan."
             git rev-parse HEAD
             rustc -Vv
             lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
@@ -46,16 +60,32 @@ jobs:
           key: ui-1.96-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: ui-1.96-
       - name: Replay native interaction and measure event, layout and tessellation costs
+        if: inputs.suite == 'ui'
         run: |
           cargo test --release --locked -p mousedraw-studio --lib synthetic_workbench_latency -- --ignored --nocapture
           test -s crates/studio/ui-report.json
           python3 -m json.tool crates/studio/ui-report.json >/dev/null
+      - name: Replay document input, snapshots, editing and deferred jobs
+        if: inputs.suite != 'ui' && inputs.suite != 'projection'
+        run: |
+          cargo test --release --locked -p mousedraw-studio --lib synthetic_document_acceptance -- --ignored --nocapture
+          test -s crates/studio/acceptance-groups.jsonl
+          python3 -m json.tool crates/studio/acceptance-report.json >/dev/null
+      - name: Compare retained and fresh projections on software Vulkan
+        if: ${{ !cancelled() && (inputs.suite == 'projection' || inputs.suite == 'smoke') }}
+        run: |
+          cargo test --release --locked -p mousedraw-studio --lib synthetic_projection_acceptance -- --ignored --nocapture
+          python3 -m json.tool crates/studio/projection-report.json >/dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
-          name: synthetic-ui
+          name: synthetic-${{ inputs.suite }}
           path: |
             environment.txt
             crates/studio/ui-report.json
+            crates/studio/acceptance-report.json
+            crates/studio/acceptance-groups.jsonl
+            crates/studio/projection-report.json
           if-no-files-found: error
           retention-days: 5
   ink:

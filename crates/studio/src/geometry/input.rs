@@ -92,6 +92,7 @@ impl Desk{
         }/self.view.zoom as f64;
         if p.phase!=Phase::Down{return true;}
         if p.buttons&2!=0{
+            s.last_click=None;
             if s.frame.mode==Mode::Puppet{
                 if compact&&s.strip.pin_lock(){return true;}
                 if let Some(i)=frame::nearest(s.frame.pins.iter().map(|v|v.target),at,radius){
@@ -107,14 +108,11 @@ impl Desk{
         // Adding an anchor changes the solver even if the pen is lifted at
         // the same position as where it landed.
         if before!=s.frame{s.changed(self.now);}
-        if s.last_click.take().is_some_and(|(q,t)|q.distance(screen)<6.&&self.now-t<0.34)
-            &&hit==Handle::Translate{
-            self.transform_accept();return true;
-        }
+        if hit!=Handle::Translate{s.last_click=None;}
         s.comparison=false;
-        s.last_click=Some((screen,self.now));
         s.selected=match hit{Handle::Pin(i)|Handle::Node(i)|Handle::Corner(i)=>Some(i),_=>None};
-        s.drag=Some(Drag{owner,original:before,base:s.frame.clone(),handle:hit,origin:at,last:at,second:None});
+        s.drag=Some(Drag{owner,original:before,base:s.frame.clone(),handle:hit,origin:at,last:at,second:None,
+            press:Some((screen,p.time_us))});
         self.context.request_repaint();true
     }
     pub fn transform_key(&mut self,key:&str,repeat:bool,m:egui::Modifiers)->bool{
