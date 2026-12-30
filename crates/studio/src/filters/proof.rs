@@ -37,6 +37,9 @@ pub(super) fn checker(ui:&Ui,area:Rect){
     }
 }
 impl Display{
+    pub(super) fn texture(&self,before:bool)->Option<egui::TextureId>{
+        Some(self.textures.as_ref()?[usize::from(!before)].id())
+    }
     pub fn show_proof(&mut self,ctx:&Context,proof:fx::Proof){
         self.extent=vec2(proof.size[0] as f32,proof.size[1] as f32);
         if self.textures.is_none(){self.zoom=1.;self.offset=egui::Vec2::ZERO}

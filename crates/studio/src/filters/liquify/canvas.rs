@@ -4,6 +4,11 @@ pub(super) struct Capture{
     id:(Source,u64),tool:Tool,brush:Brush,scope:Option<Mask>,
     last:Point,time:u64,tick:f64,
 }
+impl Capture{
+    pub(super) fn pressure(&self)->f32{self.last.pressure}
+    #[cfg(test)]
+    pub(super) fn sample(&self)->Point{self.last}
+}
 impl Panel{
     pub(super) fn packet(&mut self,d:&Desk,at:Pos2,p:crate::Pointer,area:Rect,alt:bool,model:&mut Liquify)->Result<(),String>{
         let id=(p.source,p.id);
@@ -24,14 +29,15 @@ impl Panel{
         }
         let Some(c)=&mut self.capture else{return Ok(())};
         if matches!(p.phase,Phase::Cancel|Phase::Leave){
-            self.dirty|=self.queue.abort(model);self.capture=None;return Ok(())
+            self.dirty|=self.queue.abort_stroke(model);self.capture=None;return Ok(())
         }
         if !matches!(p.phase,Phase::Down|Phase::Move|Phase::Up){return Ok(())}
         let seconds=if down{1./60.}else{(p.time_us.saturating_sub(c.time)as f32*1e-6).clamp(0.,0.1)};
         let motion=Motion{from:c.last,to,seconds,reverse:alt};
         c.last=to;c.time=p.time_us;c.tick=d.now;
         if let Err(e)=self.queue.motion(c.tool,c.brush,c.scope.clone(),motion,down,up){
-            self.dirty|=self.queue.abort(model);self.capture=None;return Err(e)
+            if !down{self.dirty|=self.queue.abort_stroke(model);}
+            self.capture=None;return Err(e)
         }
         if up{self.capture=None;}
         Ok(())
@@ -82,11 +88,18 @@ impl Panel{
                 else if !start&&down&&ui.input(|i|i.pointer.delta()!=egui::Vec2::ZERO){self.packet(d,at,raw(Phase::Move),area,alt,model)?;}
             }
         }
+        self.sustain(d,ui,model,alt)
+    }
+    pub(super) fn sustain(&mut self,d:&Desk,ui:&Ui,model:&mut Liquify,alt:bool)->Result<(),String>{
         if let Some(c)=&mut self.capture&&c.tool.steady(){
             let elapsed=(d.now-c.tick).max(0.);
             if elapsed>=0.014&&self.queue.commands_len()<4{
                 let motion=Motion{from:c.last,to:c.last,seconds:elapsed.min(0.085)as f32,reverse:alt};
-                self.queue.motion(c.tool,c.brush,c.scope.clone(),motion,false,false)?;
+                if let Err(e)=self.queue.motion(c.tool,c.brush,c.scope.clone(),motion,false,false){
+                    self.capture=None;
+                    self.dirty|=self.queue.abort_stroke(model);
+                    return Err(e)
+                }
                 c.time=c.time.saturating_add((elapsed*1e6)as u64);c.tick=d.now;
             }
             ui.ctx().request_repaint_after(Duration::from_millis(16));

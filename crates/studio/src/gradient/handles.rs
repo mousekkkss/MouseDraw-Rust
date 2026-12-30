@@ -146,6 +146,7 @@ impl Drag{
 }
 impl Desk{
     pub fn gradient_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
+        if self.creative_filling(){return self.creative_fill_pointer(p,pos);}
         if let Some(mut drag)=self.gradient.drag.take(){
             if p.source!=drag.first.source||p.id!=drag.first.id{
                 if drag.first.source==Source::Finger&&p.phase==Phase::Down{
@@ -210,6 +211,7 @@ impl Desk{
         if self.input.extra!=Some(270)||self.gradient.modal(){return;}
         let g=&self.gradient;
         g.overlay.paint(self,ui);
+        if let Some(sheet)=&g.creative{sheet.draw(self,ui);return;}
         if !g.settings.handles{return;}
         let model=if let Some(drag)=&g.drag{
             if drag.mode==Hit::New&&!drag.changed{return;}

@@ -621,9 +621,9 @@ impl LayerPanel {
                 let x=if desk.controls.left_handed{screen.left()+79.}else{screen.right()-width-95.};
                 dialog=dialog.id(egui::Id::new("creative-layer-options"))
                     .default_pos(pos2(x,screen.top()+113.))
-                    .default_width(width)
+                    .default_size(vec2(width,304.))
                     .max_width(width)
-                    .max_height((screen.height()-145.).max(160.))
+                    .max_height((screen.height()-167.).clamp(120.,382.))
                     .vscroll(true);
             }
             dialog

@@ -93,6 +93,31 @@ fn scrolling_a_single_row_clamps_and_does_not_change_any_other_offset(){
     assert_eq!(row,[0;6]);
 }
 #[test]
+fn brush_bar_clears_the_live_layer_strip_on_either_side_of_narrow_screens(){
+    let mut d=scene();
+    for width in [320.,355.,384.,540.,768.,1280.]{
+        let screen=Rect::from_min_size(pos2(12.,31.),vec2(width,720.));
+        let reserve=d.creative_rail_width(screen);
+        assert_eq!(reserve,if width<580.{54.}else{69.});
+        for left in [false,true]{
+            let side=if left{screen.left()}else{screen.right()-reserve};
+            let rail=Rect::from_min_size(pos2(side,screen.top()+54.),vec2(reserve,screen.height()-54.));
+            for tabs in [false,true]{
+                let base=bar::center_bar(screen,0.,tabs);
+                let toolbar=bar::avoid_rail(base,screen,reserve,left);
+                assert!(!toolbar.intersects(rail));
+                assert!(screen.contains_rect(toolbar));
+                assert!((toolbar.width()-8.)/6.>=40.);
+            }
+        }
+    }
+    assert!(!d.creative_rail_hidden());
+    d.creative_menu();
+    assert!(d.creative_rail_hidden());
+    assert!(d.creative_cancel());
+    assert!(!d.creative_rail_hidden());
+}
+#[test]
 fn hiding_or_locking_the_grid_does_not_disable_stroke_projection(){
     let mut d=scene();
     let a=Point::new(830.,560.);

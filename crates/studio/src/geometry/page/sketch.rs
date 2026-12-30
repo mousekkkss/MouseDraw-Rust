@@ -239,9 +239,10 @@ impl Page{
         let before=self.m;
         let mut close=false;
         let size=ctx.screen_rect().size();
+        let touch=d.android||size.x<780.;
         let modal=egui::Modal::new("compact-canvas-tools".into()).frame(egui::Frame::NONE).show(ctx,|ui|{
             let (outer,_)=ui.allocate_exact_size(size,Sense::hover());
-            self.board(d,ui,outer,d.android||size.x<780.);
+            self.board(d,ui,outer,touch);
             close=self.compact_bar(d,ui,outer);
         });
         if close||modal.should_close(){return false;}

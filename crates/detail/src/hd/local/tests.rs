@@ -89,4 +89,44 @@ fn synthetic_gpu_dense_skip_and_resize_match_the_analytic_solution(){
             }
         }
     }
+    drop(session);
+    check_late_tile_failure(&ctx);
+}
+
+fn check_late_tile_failure(ctx:&Context){
+    const CAP:usize=128<<20;
+    let mut weights=synthetic(Vec::new(),true);
+    let last=weights.layers.last().unwrap();
+    let centre=last.kernel+16*last.inputs*last.outputs;
+    weights.values[centre as usize][0]=64.;
+    let session=Local::device(weights,true,ctx).unwrap();
+    // Enough width to commit one visibly altered tile before the bright
+    // red end of the second tile makes both prediction modes invalid.
+    let mut pixels=Tiles::default();
+    let mut row=[[317,26418,48935,24033];166];
+    row[149..].fill([65535,998,435,45579]);
+    pixels.blit([0,0],[166,1],&row,166);
+    let source=Plane{area:[0,0,166,1],pixels};
+    let original=source.pixels.token();
+    let options=Settings{model:Model::Anime,size:Size::X2,aa:0,precision:Precision::Fast,
+        color_fix:false,..Default::default()};
+    let expected=render(&source,&options,false,Depth::Sixteen,CAP,ctx).unwrap();
+    let mut progress=Vec::new();
+    let got=render_with(&source,&options,false,Depth::Sixteen,CAP,ctx,Some(&session),
+        |p|progress.push(p)).unwrap();
+    assert_eq!(got.engine,Engine::Edge);
+    assert_eq!(got.precision,Precision::Exact);
+    assert!(got.fallback.as_deref().is_some_and(|s|s.contains(BAD_VALUES)),"{:?}",got.fallback);
+    assert!(progress.iter().any(|p|(p-0.525).abs()<1e-5),"first tile must finish");
+    assert!(progress.iter().all(|p|(0.0..=1.0).contains(p)));
+    assert!(progress.windows(2).all(|v|v[0]<=v[1]));
+    assert_eq!(progress.last(),Some(&1.));
+    assert!(original.matches(&source.pixels));
+    assert_eq!(got.plan,expected.plan);
+    assert_eq!(got.image.area,[0,0,332,2]);
+    for y in 0..2{
+        for x in 0..332{
+            assert_eq!(got.image.pixels.pixel(x,y),expected.image.pixels.pixel(x,y),"{x},{y}");
+        }
+    }
 }

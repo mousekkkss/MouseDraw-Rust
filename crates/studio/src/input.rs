@@ -115,6 +115,7 @@ impl Desk {
             if *key==Key::Enter&&!*repeat{return self.repeat_accept();}
             return false;
         }
+        if self.creative_filling()&&*key==Key::Enter&&!*repeat{return self.creative_fill_close(true);}
         if *key == Key::Escape && !*repeat {
             if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
@@ -568,6 +569,7 @@ impl Desk {
         }
         if p.source == Source::Finger && (!self.finger_paint || self.input.gesture.active()
             || self.ruler_finger_navigation() || self.drafting.shape().is_some()&&self.input.ink_tool()) {
+            if p.phase==Phase::Down&&!self.input.gesture.active()&&self.creative_filling()&&self.creative_fill_touch(p,pos){return;}
             if p.phase==Phase::Down&&!self.input.gesture.active()&&self.drafting.shape().is_some()
                 &&self.drafting_begin(p,pos){return;}
             if p.phase==Phase::Down&&self.geometry.active()&&!self.input.gesture.active()

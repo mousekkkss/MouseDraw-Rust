@@ -22,7 +22,7 @@ use handles::{Drag,Grip};
 use navigator::Navigator;
 use space::Space;
 
-const BASE:C=C::from_rgb(49,50,54);
+pub(crate) const BASE:C=C::from_rgb(39,40,43);
 const TEXT:C=C::from_rgb(240,241,244);
 const SUB:C=C::from_rgb(177,179,187);
 const FOCUS:C=C::from_rgb(111,197,255);
@@ -87,10 +87,19 @@ impl Creative{
 }
 
 impl Desk{
+    pub(crate) fn creative_rail_hidden(&self)->bool{
+        self.creative_active()&&(self.geometry.active()||self.creative_selecting()||self.creative_filling()||
+            matches!(self.creative.pane,Some(Pane::Catalog|Pane::Edit|Pane::More)))
+    }
+    pub(crate) fn creative_rail_width(&self,screen:Rect)->f32{
+        if !self.shell.layer_strip||!self.shell.options.rail||self.shell.palette||self.brush_open||self.panel{0.}
+        else if screen.width()<580.{54.}else{69.}
+    }
     pub(crate) fn creative_active(&self)->bool{
         self.shell.options.creative&&matches!(self.shell.active_layout,Mode::Tablet|Mode::Sketch)
     }
     pub(crate) fn creative_detach(&mut self){
+        if self.creative_filling(){self.creative_fill_close(false);}
         self.set_camera_lock(false);
         self.creative_abort_drag();
         self.creative.pane=None;

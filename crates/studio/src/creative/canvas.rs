@@ -60,7 +60,7 @@ fn symmetry(p:&Painter,v:&View,sym:Symmetry,prefs:&crate::guides::Preferences,in
 impl Desk{
     pub(crate) fn creative_overlay(&mut self,ui:&Ui){
         self.view.locked=self.creative_camera_locked();
-        if self.creative_selecting(){
+        if self.creative_selecting()||self.creative_filling(){
             self.creative.handles.clear();
             return
         }
@@ -168,8 +168,13 @@ impl Desk{
                         Handle::LineStart|Handle::LineEnd=>Icon::Plus,
                     };
                     let on=self.tracing.moving()==Some(k.handle);
-                    p.circle(spot,if on{16.}else{14.},if on{BLUE}else{BASE},Stroke::new(1.4,TEXT));
-                    p.text(spot,Align2::CENTER_CENTER,char::from(icon),FontId::new(15.,egui::FontFamily::Name("lucide".into())),TEXT);
+                    let radius=if on{16.}else{14.};
+                    for extra in [3.,1.]{
+                        p.circle_filled(spot+vec2(0.,1.2),radius+extra,C::from_black_alpha(20));
+                    }
+                    let outline=if on{BLUE}else{C::from_black_alpha(61)};
+                    p.circle(spot,radius,C::WHITE,Stroke::new(if on{1.75}else{0.8},outline));
+                    p.text(spot,Align2::CENTER_CENTER,char::from(icon),FontId::new(15.,egui::FontFamily::Name("lucide".into())),if on{BLUE}else{C::from_gray(28)});
                 }
                 if self.tracing.adjusting(){
                     let mark=if self.tracing.snapped_angle().is_some(){"吸附  "}else{""};

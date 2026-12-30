@@ -61,6 +61,15 @@ impl Pipeline{
         if let Some(m)=self.original.take(){*model=m;return true}
         false
     }
+    /// Another, already released stroke may still own the active worker. If
+    /// the new stroke has not reached it, discard only that queued tail.
+    pub(super) fn abort_stroke(&mut self,model:&mut Liquify)->bool{
+        if let Some(i)=self.commands.iter().rposition(|b|b.begin){
+            self.commands.truncate(i);
+            return false
+        }
+        self.abort(model)
+    }
 }
 impl Panel{
     pub(super) fn poll(&mut self,d:&mut Desk,model:&mut Liquify)->Result<(),String>{

@@ -223,7 +223,7 @@ impl Desk {
         self.projects.blank = false;
     }
     pub fn new_project_dialog(&mut self) {
-        if !self.selection_finish(){return;}
+        if !self.can_leave_fill()||!self.selection_finish(){return;}
         self.projects.new_dialog = Some(panel::New::default());
     }
     pub fn file_picker(&mut self, repair: bool) {
@@ -256,7 +256,7 @@ impl Desk {
         self.read_project(path, ReadMode::Version(generation));
     }
     pub fn project_copy(&mut self, legacy: bool, change_path: bool) {
-        if !self.selection_finish(){return;}
+        if !self.can_leave_fill()||!self.selection_finish(){return;}
         let change_path=change_path&&!self.interchange.smart_child(self.projects.current.key);
         if self.projects.picking.is_some() {
             return;
@@ -301,14 +301,14 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn save_project(&mut self) {
-        if !self.selection_finish(){return;}
+        if !self.can_leave_fill()||!self.selection_finish(){return;}
         self.history_on_save();
         if self.smart_save(){return;}
         self.projects.current.io.request(Destination::Library);
         self.context.request_repaint();
     }
     pub fn prompt_close(&mut self, all: bool) {
-        if !self.selection_finish()||!self.actions_finish(){return;}
+        if !self.can_leave_fill()||!self.selection_finish()||!self.actions_finish(){return;}
         self.finish_ink();
         if all {
             if self.close_embedded_first(){return;}

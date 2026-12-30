@@ -59,6 +59,7 @@ impl LayerPanel {
         self.touch_list(ui, desk, rows, c, false);
     }
     pub(in crate::dock) fn strip(&mut self, ctx: &Context, desk: &mut Desk, c: Chrome) {
+        if desk.creative_rail_hidden(){return}
         let s = ctx.screen_rect();
         let w = if s.width() < 580. { 54. } else { 69. };
         let h = (55. + (desk.editor.doc().layers.len() + 1) as f32 * (w - 3.))
@@ -79,7 +80,7 @@ impl LayerPanel {
             .show(ctx, |ui| {
                 let r = Rect::from_min_size(ui.min_rect().min, size);
                 ui.set_min_size(size);
-                ui.painter().rect_filled(r, 8., c.mist);
+                ui.painter().rect_filled(r, 8., if desk.creative_active(){crate::creative::BASE}else{c.mist});
                 if c.icon(
                     ui,
                     cell(x + 2., r.top() + 1., w - 4., 39.),

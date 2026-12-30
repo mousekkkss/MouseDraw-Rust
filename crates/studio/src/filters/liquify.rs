@@ -11,6 +11,7 @@ mod canvas;
 mod file;
 mod guide;
 mod pipeline;
+mod creative;
 #[cfg(test)]mod tests;
 use pipeline::{History,Pipeline};
 use canvas::Capture;
@@ -26,12 +27,14 @@ pub(super) struct Panel{
     guide:Guide,mask_source:Input,combine:MaskOp,rebuild:f32,relax:f32,
     last:Option<Arc<Liquify>>,frame:Option<u64>,capture:Option<Capture>,queue:Pipeline,history:History,
     transfer:Transfer,pub(super) dirty:bool,
+    strip:creative::Strip,
 }
 impl Default for Panel{
     fn default()->Self{
         Self{tab:Tab::Brush,tool:Tool::Warp,brush:Brush::default(),pen:false,limit:true,scope:None,
             guide:Guide::default(),mask_source:Input::Alpha,combine:MaskOp::Replace,rebuild:50.,relax:65.,
-            last:None,frame:None,capture:None,queue:Pipeline::default(),history:History::default(),transfer:Transfer::default(),dirty:false}
+            last:None,frame:None,capture:None,queue:Pipeline::default(),history:History::default(),transfer:Transfer::default(),dirty:false,
+            strip:Default::default()}
     }
 }
 impl Panel{

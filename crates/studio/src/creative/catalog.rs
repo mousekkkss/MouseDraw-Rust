@@ -303,6 +303,7 @@ impl Desk{
         self.creative.pane=None;
         if !matches!(item,Select(_)|Command(209..=214)|Lock|Navigator)
             &&self.creative_selecting()&&!self.creative_selection_close(true){return}
+        if self.creative_filling()&&!self.creative_fill_close(false){return}
         match item{
             Select(n)=>{
                 self.creative_abort_drag();
@@ -315,6 +316,10 @@ impl Desk{
             Edit(n)=>{self.run_command([42,319,79,284][n as usize]);}
             Repeat(n)=>self.repeat_command(n),
             Aid(kind)=>self.creative_select(kind),
+            Command(code @ (269|270|101))=>{
+                if self.drafting.shape().is_some(){self.drafting_select(None);}
+                self.creative_fill_open(code);
+            }
             Command(code)=>{self.run_command(code);}
             Reference=>self.reference_from_file(),
             Navigator=>{

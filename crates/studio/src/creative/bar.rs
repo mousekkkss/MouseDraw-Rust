@@ -2,6 +2,32 @@ use super::*;
 use crate::dock::chrome::glyph;
 use egui::{Area,Id,Order,Response,UiBuilder};
 
+/// The home and page controls have no panel. Their usable touch rectangles
+/// stay the same when a canvas rotation moves the sheet behind an icon.
+fn floating(ctx:&Context,key:&str,r:Rect,body:impl FnOnce(&mut Ui,Rect)){
+    Area::new(Id::new(key)).order(Order::Middle).movable(false).constrain(false)
+        .fixed_pos(r.min).default_size(r.size()).fade_in(false).show(ctx,|ui|{
+            ui.set_min_size(r.size());
+            ui.set_max_size(r.size());
+            ui.set_clip_rect(ui.clip_rect().intersect(r));
+            body(ui,r);
+        });
+}
+fn floating_color(d:&Desk,at:Pos2,selected:bool)->C{
+    if selected{return BLUE}
+    if d.view.hit(at){
+        let light=d.editor.doc().paper.is_none_or(|[r,g,b,_]|u32::from(r)+2*u32::from(g)+u32::from(b)>122000);
+        if light{return C::from_gray(146)}
+    }else if d.shell.light(){return C::from_gray(106)}
+    C::WHITE
+}
+fn floating_icon(d:&Desk,ui:&Ui,r:Rect,symbol:Icon,tip:&str,active:bool)->Response{
+    let hit=ui.interact(r,ui.id().with(tip),Sense::click());
+    let tint=floating_color(d,r.center(),active||hit.is_pointer_button_down_on());
+    glyph(ui,r.translate(vec2(0.,1.3)),symbol,23.,C::from_black_alpha(66));
+    glyph(ui,r,symbol,23.,tint);
+    hit.on_hover_text(tip)
+}
 pub(super) fn island(ctx:&Context,key:impl std::hash::Hash,r:Rect,front:bool,body:impl FnOnce(&mut Ui,Rect)){
     let order=if front{Order::Foreground}else{Order::Middle};
     Area::new(Id::new(key)).order(order).movable(false).constrain(false)
@@ -12,10 +38,9 @@ pub(super) fn island(ctx:&Context,key:impl std::hash::Hash,r:Rect,front:bool,bod
             ui.spacing_mut().interact_size.y=34.;
             let radius=if r.size()==Vec2::splat(46.){23.}else if front{19.}else{16.};
             for i in [5.,3.,1.]{
-                ui.painter().rect_filled(r.translate(vec2(0.,2.)).expand(i),radius+i,C::from_black_alpha(16));
+                ui.painter().rect_filled(r.translate(vec2(0.,2.)).expand(i),radius+i,C::from_black_alpha(13));
             }
             ui.painter().rect_filled(r,radius,BASE);
-            ui.painter().rect_stroke(r,radius,Stroke::new(1.,C::from_white_alpha(17)),StrokeKind::Inside);
             ui.set_clip_rect(ui.clip_rect().intersect(r));
             body(ui,r);
         });
@@ -42,6 +67,15 @@ pub(super) fn center_bar(screen:Rect,reserve:f32,tabs:bool)->Rect{
     let y=if single{8.}else if tabs{119.}else{62.};
     Rect::from_min_size(pos2(x,screen.top()+y),vec2(width,61.))
 }
+pub(super) fn avoid_rail(mut r:Rect,screen:Rect,rail:f32,left:bool)->Rect{
+    if rail<=0.||r.bottom()<=screen.top()+54.{return r}
+    let start=screen.left()+8.+if left{rail}else{0.};
+    let end=screen.right()-8.-if left{0.}else{rail};
+    let width=r.width().min((end-start).max(1.));
+    r.min.x=r.left().min(end-width).max(start);
+    r.max.x=r.min.x+width;
+    r
+}
 pub(super) fn sub(ui:&mut Ui,r:Rect,key:&str)->Ui{
     ui.new_child(UiBuilder::new().id_salt(key).max_rect(r)
         .layout(egui::Layout::top_down(egui::Align::Min)))
@@ -61,7 +95,7 @@ impl Desk{
         self.creative.switch(self.projects.current.key,self.editor.doc().dimensions());
         self.creative.bounds.clear();
         let selecting=self.creative_selecting();
-        if self.geometry.active()||selecting&&!self.creative_selection_brush(){
+        if self.geometry.active()||self.creative_filling()||selecting&&!self.creative_selection_brush(){
             self.creative.pane=None;
             self.creative.picker=None;
             self.creative.handles.clear();
@@ -91,35 +125,40 @@ impl Desk{
         }
         if selecting{
             center=Rect::from_center_size(center.center(),vec2(center.width().min(208.),center.height()));
+        }else{
+            center=avoid_rail(center,screen,self.creative_rail_width(screen),self.controls.left_handed);
         }
         self.creative.bounds.push(center);
         if !selecting{
         self.creative.bounds.extend([home,strip]);
-        island(ctx,"creative-home",home,false,|ui,r|{
+        floating(ctx,"creative-home",home,|ui,r|{
             let button=ui.interact(r,ui.id().with("home"),Sense::click()).on_hover_text("主页");
             let center=r.center();
             let path=[(-10.,-1.),(0.,-10.),(10.,-1.),(8.,-2.),(8.,8.),(3.,8.),(3.,2.),(-3.,2.),(-3.,8.),(-8.,8.),(-8.,-2.),(-10.,-1.)];
             let points=path.map(|(x,y)|center+vec2(x,y));
-            ui.painter().add(egui::Shape::line(points.to_vec(),Stroke::new(1.5,if button.hovered(){FOCUS}else{TEXT})));
+            let tint=floating_color(self,center,button.is_pointer_button_down_on());
+            let shadow=points.map(|q|q+vec2(0.,1.3));
+            ui.painter().add(egui::Shape::line(shadow.to_vec(),Stroke::new(1.7,C::from_black_alpha(66))));
+            ui.painter().add(egui::Shape::line(points.to_vec(),Stroke::new(1.7,tint)));
             if button.clicked(){self.creative.pane=None;self.show_gallery();}
         });
         if gear{
             self.creative.bounds.push(cog);
-            island(ctx,"creative-gear",cog,false,|ui,r|{
-                if icon(ui,r,Icon::Settings,"辅助设置",pane==Some(Pane::Parameters),22.).clicked(){self.creative_panel(Pane::Parameters);}
+            floating(ctx,"creative-gear",cog,|ui,r|{
+                if floating_icon(self,ui,r,Icon::Settings,"辅助设置",pane==Some(Pane::Parameters)).clicked(){self.creative_panel(Pane::Parameters);}
             });
         }
         }
         self.brush_bar(ctx,center);
         if !selecting{
-        island(ctx,"creative-strip",strip,false,|ui,r|{
+        floating(ctx,"creative-strip",strip,|ui,r|{
             let w=r.width()/4.;
             for (i,(ic,label,selected)) in [
                 (Icon::DraftingCompass,"创作",pane==Some(Pane::Catalog)),(Icon::Pencil,"编辑",pane==Some(Pane::Edit)),
                 (Icon::Layers,"图层",self.panel),(Icon::Ellipsis,"更多",pane==Some(Pane::More)),
             ].into_iter().enumerate(){
                 let cell=Rect::from_min_size(r.min+vec2(i as f32*w,0.),vec2(w,r.height()));
-                if icon(ui,cell,ic,label,selected,23.).clicked(){
+                if floating_icon(self,ui,cell,ic,label,selected).clicked(){
                     match i{
                         0=>self.creative_panel(Pane::Catalog),1=>self.creative_panel(Pane::Edit),
                         2=>{self.creative.pane=None;self.run_command(316);}
@@ -205,7 +244,7 @@ impl Desk{
     }
     fn badges(&mut self,ctx:&Context,screen:Rect,mut y:f32){
         let left=self.controls.left_handed;
-        let reserve=if self.shell.layer_strip{69.}else{0.};
+        let reserve=self.creative_rail_width(screen);
         let right=screen.right()-9.-if left{0.}else{reserve};
         let edge=screen.left()+9.+if left{reserve}else{0.};
         let mut x=right-46.;

@@ -22,6 +22,7 @@ mod controls;
 mod stops;
 mod strips;
 mod dock;
+mod creative;
 #[cfg(test)]mod tests;
 use handles::{Drag,Handles};
 use panel::{Panel,Page};
@@ -74,6 +75,7 @@ impl Settings{
 }
 #[derive(Default)]
 pub struct Gradient{
+    creative:Option<Box<creative::Sheet>>,
     pub settings:Settings,
     create_new:bool,
     panel:Option<Box<Panel>>,
@@ -87,9 +89,10 @@ pub struct Gradient{
 }
 impl Gradient{
     pub fn modal(&self)->bool{self.panel.is_some()||self.files.choosing()}
-    pub fn captured(&self)->bool{self.drag.is_some()}
+    pub fn captured(&self)->bool{self.drag.is_some()||self.creative.as_ref().is_some_and(|s|s.captured())}
     pub fn busy(&self)->bool{self.files.busy()}
     pub fn reset_graphics(&mut self){
+        if let Some(s)=self.creative.as_mut(){s.reset();}
         self.overlay=Default::default();self.strips=Default::default();
         self.handles=None;self.drag=None;self.adjustment=None;self.bypass=None;
         if let Some(panel)=&mut self.panel{panel.reset_graphics();}
@@ -141,6 +144,10 @@ impl Gradient{
 impl Desk{
     pub fn gradient_command(&mut self,code:u16)->bool{
         if !matches!(code,0|100|101|104|105|270){return false;}
+        if self.creative_filling(){
+            if matches!(code,100|101|104|270){return self.creative_fill_open(code);}
+            self.message="请先确认或取消画布填充".into();return false;
+        }
         if self.gradient.modal()||self.edits.modal()||self.gradient.captured(){return true;}
         self.finish_ink();
         if !self.selection_finish()||!self.paths_finish()||!self.retouch_finish(){return true;}
@@ -158,6 +165,7 @@ impl Desk{
         self.context.request_repaint();true
     }
     pub fn gradient_interrupt(&mut self){
+        if let Some(s)=self.gradient.creative.as_mut(){s.interrupt();}
         if let Some(panel)=&mut self.gradient.panel{panel.cancel_pattern_gesture();}
         self.gradient.drag=None;self.gradient.overlay.clear();
         self.gradient.handles=None;self.gradient.adjustment=None;self.gradient.bypass=None;
@@ -173,20 +181,23 @@ impl Desk{
     }
     pub fn gradient_cancel(&mut self)->bool{
         if self.materials.modal()||self.patterns.modal(){return false;}
+        if self.creative_filling(){return self.creative_fill_cancel();}
         if self.gradient.files.cancel(){return true;}
         if self.gradient.panel.take().is_some(){self.context.request_repaint();return true;}
         if self.gradient.captured(){self.gradient_interrupt();self.context.request_repaint();return true;}
         false
     }
     pub fn gradient_history(&mut self,redo:bool)->bool{
+        if let Some(s)=&mut self.gradient.creative{s.history(redo);self.context.request_repaint();return true;}
         if let Some(p)=&mut self.gradient.panel{p.history(redo);self.context.request_repaint();return true;}
         self.gradient.captured()
     }
     pub fn tick_gradient(&mut self){
-        if self.input.extra!=Some(270)&&!self.gradient.modal()&&!self.gradient.busy()&&!self.gradient.captured()
+        if self.gradient.creative.is_none()&&self.input.extra!=Some(270)&&!self.gradient.modal()&&!self.gradient.busy()&&!self.gradient.captured()
             &&self.gradient.handles.is_none()&&self.gradient.adjustment.is_none()&&!self.gradient.overlay.hold{return;}
         let mut g=std::mem::take(&mut self.gradient);
         g.files.tick(self,&mut g.panel);
+        if g.creative_tick(self){self.gradient=g;return;}
         if let Some(p)=&mut g.panel{
             if p.target.matches(self){p.tick(self);}else{g.panel=None;self.message="工程已更改，关闭了旧的填充预览".into();}
         }
@@ -204,6 +215,7 @@ impl Desk{
         self.gradient=g;
     }
     pub fn gradient_window(&mut self,ctx:&Context){
+        if self.creative_filling(){self.creative_fill_window(ctx);return;}
         if self.gradient.panel.is_none()||self.materials.modal()||self.patterns.modal(){return;}
         let mut g=std::mem::take(&mut self.gradient);
         if let Some(mut p)=g.panel.take(){

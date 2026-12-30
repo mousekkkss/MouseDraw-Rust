@@ -347,7 +347,8 @@ impl Desk{
             match p.show(self,ctx){adjust::Done::Open=>Action::None,adjust::Done::Close=>Action::Cancel,adjust::Done::Apply=>Action::ApplyTone}
         }else if let Some(p)=f.panel.as_mut(){
             p.refresh(self,ctx);
-            p.window(self,ctx,&mut f.favorites,&mut f.clipboard)
+            if p.creative_liquid_open(self){p.creative_liquid(self,ctx)}
+            else{p.window(self,ctx,&mut f.favorites,&mut f.clipboard)}
         }else if !self.gallery.open&&effect::editing(self.editor.doc().active_layer()){
             manager::source_bar(ctx)
         }else{Action::None};

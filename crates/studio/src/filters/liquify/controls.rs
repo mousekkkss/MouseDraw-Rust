@@ -32,7 +32,7 @@ const TOOLS:[(Tool,Icon,&str);13]=[
     (Tool::Freeze,Icon::Snowflake,"F"),(Tool::Thaw,Icon::Eraser,"D"),(Tool::Hand,Icon::Hand,"H"),(Tool::Zoom,Icon::ZoomIn,"Z"),
 ];
 impl Panel{
-    fn select(&mut self,tool:Tool){
+    pub(super) fn select(&mut self,tool:Tool){
         if self.capture.is_some(){return}
         self.tool=tool;
         if tool.mask()&&!self.guide.freeze{self.guide.freeze=true;self.dirty=true;}
@@ -91,7 +91,7 @@ impl Panel{
             });
         }));
     }
-    fn maximum(d:&Desk)->f32{
+    pub(super) fn maximum(d:&Desk)->f32{
         let [w,h]=d.editor.doc().dimensions();
         (w.max(h)as f32*0.7).round().clamp(1200.,4096.)
     }

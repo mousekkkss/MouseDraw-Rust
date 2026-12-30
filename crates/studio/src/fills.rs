@@ -53,7 +53,16 @@ impl Desk{
         if matches!(code,100|101|104|105|270){return self.gradient_command(code);}
         self.pattern_command(code)
     }
+    pub(crate) fn can_leave_fill(&mut self)->bool{
+        if self.creative_fill_dirty(){
+            self.message="请先确认或取消当前填充".into();
+            self.context.request_repaint();return false;
+        }
+        if self.creative_filling(){return self.creative_fill_close(false);}
+        true
+    }
     pub fn fill_windows(&mut self,ctx:&egui::Context){
+        if self.creative_filling(){return;}
         if self.focus||self.gallery.open||self.shell.active_layout==crate::shell::Mode::Desktop||self.retouch.modal()
             ||self.bucket.modal()||self.gradient.modal()||!self.input.extra.is_some_and(|k|Self::retouch_tool(k)||matches!(k,269|270)){return;}
         let r=self.view.rect;
