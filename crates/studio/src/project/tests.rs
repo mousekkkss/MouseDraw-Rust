@@ -409,3 +409,116 @@ fn android_recovery_returns_an_independent_copy_even_with_a_separate_picker_open
     assert_eq!(pixel(d.editor.doc()),0x1234);
     assert_eq!(fs::read(&source).unwrap(),untouched);
 }
+
+fn released(d: &Desk, path: &Path) -> usize {
+    d.requests.iter().filter(|r| {
+        matches!(r, Request::ReleaseAndroidCopy(p) if p == path)
+    }).count()
+}
+
+#[test]
+fn android_import_survives_release_and_a_fresh_gallery_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let source = cache.path().join("同名.mds");
+    let mut d = desk(&dir);
+    d.android = true;
+    ink(&mut d, 0x2b2c);
+    mds::save(&source, d.editor.doc(), None, 1, &Context::standalone()).unwrap();
+    let untouched = fs::read(&source).unwrap();
+    ink(&mut d, 0x0102);
+    d.file_picker(false);
+    d.event(Event::Open(source.clone()));
+    assert_eq!(d.projects.android_staged.as_ref(), Some(&source));
+    d.file_picker(true);
+    d.event(Event::Open(source.clone())); // Duplicate arrival while a worker owns it.
+    assert!(d.projects.launch == Some(ReadMode::Repair));
+    d.event(Event::OpenCancelled);
+    assert_eq!(released(&d, &source), 0);
+    let other = dir.path().join("同名.mds");
+    d.file_picker(false);
+    d.event(Event::Open(other.clone()));
+    assert_eq!(released(&d, &other), 1);
+    assert_eq!(released(&d, &source), 0);
+    until(&mut d, |x| released(x, &source) == 1);
+    assert_eq!(fs::read(&source).unwrap(), untouched);
+    fs::remove_file(&source).unwrap(); // Model Android consuming the exact claim.
+    settle(&mut d);
+    assert_eq!(released(&d, &source), 1);
+    assert!(d.projects.android_staged.is_none());
+    assert_eq!(pixel(d.editor.doc()), 0x2b2c);
+    let saved = d.projects.current.path.clone().unwrap();
+    assert!(saved.starts_with(dir.path()));
+    assert_eq!(pixel(&read(&saved)), 0x2b2c);
+    drop(d);
+
+    let mut restarted = desk(&dir);
+    restarted.android = true;
+    restarted.projects.recovering_scanned = false;
+    restarted.open_gallery_file(saved.clone());
+    settle(&mut restarted);
+    until(&mut restarted, |x| x.projects.rescan.is_none());
+    assert_eq!(pixel(restarted.editor.doc()), 0x2b2c);
+    assert_eq!(restarted.projects.current.path.as_ref(), Some(&saved));
+    assert!(restarted.projects.current.source.is_none());
+    assert!(restarted.projects.recovery.iter().all(|p| p.path != source));
+    assert_eq!(released(&restarted, &saved), 0);
+}
+
+#[test]
+fn android_failed_read_and_cancelled_picker_have_distinct_lifetimes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    d.android = true;
+    let key = d.projects.current.key;
+    let broken = dir.path().join("bad.clip");
+    fs::write(&broken, b"CSFCHUNK").unwrap();
+    d.file_picker(false);
+    d.event(Event::OpenCancelled);
+    assert!(d.projects.launch.is_none());
+    assert_eq!(released(&d, &broken), 0);
+    d.file_picker(false);
+    d.event(Event::Open(broken.clone()));
+    assert_eq!(released(&d, &broken), 0);
+    settle(&mut d);
+    assert_eq!(d.projects.current.key, key);
+    assert!(d.projects.android_staged.is_none());
+    assert_eq!(released(&d, &broken), 1);
+    assert!(broken.exists());
+    // A non-picker arrival, for instance an already-owned LAN file.
+    d.file_opened(broken.clone());
+    settle(&mut d);
+    assert_eq!(released(&d, &broken), 1);
+}
+
+#[test]
+fn android_cancelled_reader_releases_its_copy_only_after_completion() {
+    use std::sync::mpsc::channel;
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    d.android = true;
+    let key = d.projects.current.key;
+    let input = dir.path().join("repair.mds");
+    mds::save(&input, d.editor.doc(), None, 1, &Context::standalone()).unwrap();
+    let (ready, started) = channel();
+    let (release, wait) = channel();
+    let timeout = Duration::from_secs(10);
+    let blocker = d.resources.queue().unwrap()
+        .submit(Priority::Interactive, d.resources.limits.bytes(), move |_| {
+            ready.send(()).unwrap();
+            wait.recv_timeout(timeout).unwrap();
+            Ok(())
+        }).unwrap();
+    started.recv_timeout(timeout).unwrap();
+    d.file_picker(true);
+    d.event(Event::Open(input.clone()));
+    assert_eq!(d.projects.android_staged.as_ref(), Some(&input));
+    d.projects.opening.as_ref().unwrap().cancel();
+    assert_eq!(released(&d, &input), 0);
+    release.send(()).unwrap();
+    blocker.join().unwrap();
+    settle(&mut d);
+    assert_eq!(d.projects.current.key, key);
+    assert_eq!(released(&d, &input), 1);
+    assert!(d.projects.android_staged.is_none());
+}

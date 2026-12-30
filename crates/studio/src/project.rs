@@ -240,20 +240,24 @@ impl Desk {
     }
     pub(crate) fn import_android_copy(&mut self, path:PathBuf) {
         if !self.android {return;}
+        // An asynchronous legacy result never consumes a separate picker's intent.
+        self.read_android_stage(path, ReadMode::Import, true);
+    }
+    fn read_android_stage(&mut self, path: PathBuf, mode: ReadMode, legacy: bool) {
         // Retried delivery of the same message must not release a reader's file.
         if self.projects.android_staged.as_ref()==Some(&path){return;}
-        if !path.is_absolute() || path.extension().and_then(|x|x.to_str())!=Some("mds") {
-            self.message="旧工程副本路径无效".into();
+        if !path.is_absolute() || legacy && path.extension().and_then(|x|x.to_str())!=Some("mds") {
+            self.message="工程副本路径无效".into();
         } else if self.projects.opening.is_some() || self.projects.ready.is_some(){
-            self.message="请等待当前工程打开，再重新选择旧版副本".into();
+            self.message="请等待当前工程打开，再重新选择导入文件".into();
         } else {
-            // An asynchronous result never consumes a separate picker's intent.
-            self.read_project(path.clone(),ReadMode::Import);
+            self.read_project(path.clone(), mode);
             if self.projects.opening.is_some(){
                 self.projects.android_staged=Some(path);
                 return;
             }
         }
+        // Rejection before submission has no worker to acknowledge completion.
         self.requests.push(Request::ReleaseAndroidCopy(path));
     }
     pub fn file_picker(&mut self, repair: bool) {
@@ -265,6 +269,9 @@ impl Desk {
         self.requests.push(Request::Open);
     }
     pub fn file_opened(&mut self, path: PathBuf) {
+        if self.android && self.projects.android_staged.as_ref() == Some(&path) {
+            return;
+        }
         if std::mem::take(&mut self.projects.select_root) {
             if path.is_absolute() && !self.android {
                 self.projects.root = path.clone();
@@ -276,8 +283,15 @@ impl Desk {
             }
             return;
         }
-        let mode = self.projects.launch.take().unwrap_or(ReadMode::Import);
-        self.read_project(path, mode);
+        // Only the explicit independent project picker transfers custody of an
+        // ordinary Android copy. Linked/placed content, gallery files and LAN
+        // transfers retain their own lifetimes.
+        match self.projects.launch.take() {
+            Some(mode @ (ReadMode::Import | ReadMode::Repair)) if self.android => {
+                self.read_android_stage(path, mode, false);
+            }
+            mode => self.read_project(path, mode.unwrap_or(ReadMode::Import)),
+        }
     }
     pub fn open_gallery_file(&mut self, path: PathBuf) {
         self.read_project(path, ReadMode::Library);

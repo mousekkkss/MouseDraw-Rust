@@ -274,11 +274,17 @@ final class Documents {
 
     private void importCopy(Uri uri) {
         File local = stage(uri);
-        if (local != null) renderer.message(RenderLoop.OPEN, local.getAbsolutePath());
-        else {
-            renderer.controls(RenderLoop.OPEN_CANCELLED);
-            renderer.message(RenderLoop.STATUS, "导入失败，请检查文件和剩余空间。原件未修改");
+        if (local != null) {
+            try {
+                copies.retainImport(local.toPath().toAbsolutePath());
+                renderer.message(RenderLoop.OPEN, local.getAbsolutePath());
+                return;
+            } catch (IOException | RuntimeException unavailable) {
+                // Ownership could not be established. Leave the path alone.
+            }
         }
+        renderer.controls(RenderLoop.OPEN_CANCELLED);
+        renderer.message(RenderLoop.STATUS, "导入失败，请检查文件和剩余空间。原件未修改");
     }
 
     private File stage(Uri uri) {
@@ -299,7 +305,8 @@ final class Documents {
                 title = LegacyLibrary.title(title.substring(0, title.length() - 4))
                         + (lower.endsWith(".zip") ? ".zip" : ".mds");
             }
-            directory = Files.createTempDirectory(cacheRoot.toPath(), legacy ? LegacyCopies.PREFIX : "import-").toFile();
+            directory = Files.createTempDirectory(cacheRoot.toPath(),
+                    legacy ? LegacyCopies.PREFIX : LegacyCopies.IMPORT).toFile();
             copy = new File(directory, title);
             long free = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
             long limit = Math.max(0, free - RESERVED);
