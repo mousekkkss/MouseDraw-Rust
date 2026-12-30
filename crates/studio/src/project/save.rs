@@ -574,12 +574,18 @@ impl Project {
             && let Some(result) = job.task.try_take()
         {
             let job = self.io.active.take().unwrap();
+            // A pause can enqueue its flush after the scheduler has evicted
+            // the autosave, before we observe that eviction here. Only two
+            // adjacent library requests share a destination. Never skip over
+            // a copy, a change of file or an explicit history operation.
+            let followed_by_flush = matches!(&job.kind, Destination::Library)
+                && matches!(self.io.queued.front(), Some(Destination::Library));
             if result.is_err()
                 && let Some(start) = &job.admission
                 && !start.entered.load(Ordering::Acquire)
                 && start.bytes > pool.stats().memory_limit
             {
-                if self.io.discard.is_none() {
+                if self.io.discard.is_none() && !followed_by_flush {
                     self.io.reissue = Some(Reissue {
                         kind: job.kind,
                         revision: job.revision,
@@ -587,6 +593,13 @@ impl Project {
                     });
                 }
             } else {
+                // A successful in-flight write can also satisfy that flush,
+                // but never consume a request for newer or in-progress ink.
+                if followed_by_flush && result.is_ok() && job.revision == editor.revision()
+                    && !controlled && !editor.drawing()
+                {
+                    self.io.queued.pop_front();
+                }
                 self.accept(editor, &mut out, job, result);
             }
         }
