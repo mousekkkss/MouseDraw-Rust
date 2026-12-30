@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, Instant};
 use wgpu::{
     Backends, Device, Instance, Queue, Surface, SurfaceConfiguration, TextureFormat, TextureView,
 };
@@ -32,6 +33,48 @@ pub struct Display {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     extent: Extent,
+    retry: AcquireRetry,
+}
+
+pub(super) enum Acquisition {
+    Frame(wgpu::SurfaceTexture),
+    Later(Duration),
+}
+
+// Pacing only the wake timer is insufficient. Input and completion events
+// can overtake it and otherwise call the stalled graphics driver every time.
+#[derive(Default)]
+struct AcquireRetry {
+    failures: usize,
+    configured: bool,
+    earliest: Option<Instant>,
+}
+
+impl AcquireRetry {
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.earliest
+            .filter(|deadline| *deadline > now)
+            .map(|deadline| deadline.duration_since(now))
+    }
+
+    fn failed(&mut self, error: wgpu::SurfaceError, now: Instant) -> Result<(bool, Duration), String> {
+        let configure = match error {
+            wgpu::SurfaceError::Timeout => false,
+            wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated if !self.configured => true,
+            // If reconfiguring once did not help, the existing platform
+            // recovery path must recreate the actual native surface.
+            other => return Err(other.to_string()),
+        };
+        const RETRIES_MS: [u64; 8] = [8, 16, 32, 64, 128, 250, 250, 250];
+        let Some(&ms) = RETRIES_MS.get(self.failures) else {
+            return Err("绘画窗口连续取帧超时".into());
+        };
+        self.failures += 1;
+        self.configured |= configure;
+        let wait = Duration::from_millis(ms);
+        self.earliest = Some(now + wait);
+        Ok((configure, wait))
+    }
 }
 
 /// A drawable surface and its screen descriptor always have the same
@@ -244,6 +287,7 @@ impl Display {
                         surface,
                         config,
                         extent:Extent::Dormant,
+                        retry: AcquireRetry::default(),
                     });
                 }
                 Err(e) => errors.push(e),
@@ -257,6 +301,7 @@ impl Display {
             Resize::Notify=>return Some(self.gpu.max_size),
             Resize::Configure=>{}
         }
+        self.retry = AcquireRetry::default();
         if !self.gpu.lost.load(Ordering::Acquire) {
             self.config.width=width;
             self.config.height=height;
@@ -270,25 +315,62 @@ impl Display {
     pub fn oversized(&self)->bool {
         self.extent==Extent::Oversized
     }
-    pub fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>, String> {
+    pub(super) fn acquire(&mut self) -> Result<Acquisition, String> {
         if self.gpu.lost.load(Ordering::Acquire) {
             return Err("device lost".into());
         }
+        if let Some(delay) = self.retry.remaining(Instant::now()) {
+            return Ok(Acquisition::Later(delay));
+        }
         match self.surface.get_current_texture() {
-            Ok(frame) => Ok(Some(frame)),
-            Err(wgpu::SurfaceError::Timeout) => Ok(None),
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&self.gpu.device, &self.config);
-                Ok(None)
+            Ok(frame) => {
+                self.retry = AcquireRetry::default();
+                Ok(Acquisition::Frame(frame))
             }
-            Err(e) => Err(e.to_string()),
+            Err(error) => {
+                let (configure, delay) = self.retry.failed(error, Instant::now())?;
+                if configure {
+                    self.surface.configure(&self.gpu.device, &self.config);
+                }
+                Ok(Acquisition::Later(delay))
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod extent_tests {
-    use super::{Extent,Resize};
+    use super::{AcquireRetry, Duration, Extent, Instant, Resize};
+    use wgpu::SurfaceError::{Lost, OutOfMemory, Outdated, Timeout};
+
+    #[test]
+    fn a_permanently_stalled_surface_reaches_native_recovery_despite_frequent_input() {
+        let mut retry = AcquireRetry::default();
+        let mut now = Instant::now();
+        for ms in [8, 16, 32, 64, 128, 250, 250, 250] {
+            let duration = Duration::from_millis(ms);
+            assert_eq!(retry.failed(Timeout, now), Ok((false, duration)));
+            for offset in 0..ms {
+                let elapsed = Duration::from_millis(offset);
+                assert_eq!(retry.remaining(now + elapsed), Some(duration - elapsed));
+            }
+            now += duration;
+            assert!(retry.remaining(now).is_none());
+        }
+        assert!(retry.failed(Timeout, now).is_err());
+    }
+
+    #[test]
+    fn only_one_reconfiguration_per_failure_sequence() {
+        let mut retry = AcquireRetry::default();
+        let now = Instant::now();
+        assert!(retry.failed(Outdated, now).unwrap().0);
+        assert!(!retry.failed(Timeout, now + Duration::from_secs(1)).unwrap().0);
+        assert!(retry.failed(Lost, now + Duration::from_secs(2)).is_err());
+        assert!(AcquireRetry::default().failed(Lost, now).unwrap().0);
+        assert!(AcquireRetry::default().failed(OutOfMemory, now).is_err());
+    }
+
     #[test]
     fn never_publish_a_clipped_target_or_repeat_a_failed_size() {
         let mut state=Extent::default();

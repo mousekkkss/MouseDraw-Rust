@@ -237,8 +237,9 @@ impl App {
         self.desk.paint.before_acquire(&mut self.desk.editor,&mut self.desk.timing);
         let acquiring = Instant::now();
         let intake = acquiring.duration_since(start);
-        let Some(frame) = target.acquire()? else {
-            return Ok(Some(Duration::from_millis(8)));
+        let frame = match target.acquire()? {
+            gpu::Acquisition::Frame(frame) => frame,
+            gpu::Acquisition::Later(delay) => return Ok(Some(delay)),
         };
         let acquired = Instant::now();
         #[cfg(feature="diagnostics")]

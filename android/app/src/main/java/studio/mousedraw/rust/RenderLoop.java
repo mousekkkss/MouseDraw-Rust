@@ -171,6 +171,21 @@ final class RenderLoop implements Choreographer.FrameCallback {
         else pipe.submit(buffer, owner);
     }
 
+    // Some multi-window transitions report zero extent while keeping the
+    // Surface alive. Stop submitting immediately without destroying the
+    // device or waiting for a surfaceDestroyed callback that may never come.
+    void suspendViewport() {
+        gate.windowChanged();
+        redraws.release();
+        execute(() -> {
+            gate.suspendedViewport();
+            redrawThrough = 0;
+            worker.removeCallbacks(retry);
+            unschedule();
+            if (attached) resize(0, 0, scale);
+        });
+    }
+
     void viewport(Surface surface, int width, int height, float scale) {
         if (width < 1 || height < 1) return;
         long window = gate.viewport(width, height, scale);

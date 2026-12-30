@@ -1,6 +1,23 @@
 //! Scheduling decisions are independent of HWND, device clocks and the GPU.
 use std::time::{Duration, Instant};
 
+/// A newly attached device may time out from its very first frame.
+/// Keep the existing recovery delay until a frame was actually submitted.
+/// A dormant window has no next deadline and must accept the next resize.
+pub fn remaining_attempts(attempts: u32, before: u64, after: u64, delay: Option<Duration>) -> u32 {
+    if before == after && delay.is_some() { attempts } else { 0 }
+}
+
+#[test]
+fn device_recreation_without_a_submission_is_not_a_successful_recovery() {
+    let pending = Some(Duration::from_millis(8));
+    assert_eq!(remaining_attempts(3, 0, 0, pending), 3);
+    assert_eq!(remaining_attempts(3, 0, 1, pending), 0);
+    assert_eq!(remaining_attempts(3, u64::MAX, 0, pending), 0);
+    assert_eq!(remaining_attempts(3, 0, 0, None), 0);
+    assert_eq!(remaining_attempts(0, 20, 20, pending), 0);
+}
+
 /// Only constrain the window dimension that exceeds the adapter limit.
 /// A minimized window waits for the next real size from the OS.
 pub fn bounded_size(size:[u32;2],limit:u32)->Option<[u32;2]> {

@@ -456,11 +456,14 @@ impl Desk {
         }
         .and_then(|()| {
             self.wake.begin_frame();
-            self.app.frame()
+            let before = self.app.frame_submissions();
+            self.app.frame().map(|delay| (before, delay))
         });
         match result {
-            Ok(delay) => {
-                self.restore_attempts = 0;
+            Ok((before, delay)) => {
+                self.restore_attempts = crate::cadence::remaining_attempts(
+                    self.restore_attempts, before, self.app.frame_submissions(), delay,
+                );
                 self.next_frame = delay.and_then(|d| Instant::now().checked_add(d));
             }
             Err(error) => {

@@ -45,6 +45,14 @@ final class FrameGate {
 
     boolean acceptsCoordinates() { return inputLayout && !pausedForSize; }
 
+    // Runs only after the last input packet in the old coordinate space.
+    // The UI thread has already invalidated live() with windowChanged().
+    void suspendedViewport() {
+        currentWindow = 0;
+        inputLayout = false;
+        pausedForSize = true;
+    }
+
     boolean pauseIfUnconfigured(long reply) {
         // No submission and no retry means the surface has no drawable
         // extent. An acquire timeout has a distinct, nonnegative deadline.

@@ -8,6 +8,26 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 public class FrameGateTest {
+    @Test public void zeroSizeSuspendsBeforeDetachAndRestoresEvenAtTheOriginalExtent() {
+        FrameGate gate = new FrameGate();
+        gate.resume(gate.activityChanged());
+        long original = gate.viewport(1280, 720, 2);
+        assertTrue(gate.useWindow(original));
+        gate.windowChanged();
+        assertFalse(gate.live()); // A Choreographer callback may overtake the barrier.
+        assertTrue(gate.acceptsCoordinates()); // Last old-layout packet is still real.
+        long restored = gate.viewport(1280, 720, 2);
+        gate.suspendedViewport();
+        assertFalse(gate.acceptsCoordinates());
+        assertFalse(gate.live());
+        gate.resume(gate.activityChanged());
+        assertFalse(gate.live());
+        assertFalse(gate.useWindow(original));
+        assertTrue(gate.useWindow(restored));
+        assertTrue(gate.live());
+        assertTrue(gate.acceptsCoordinates());
+    }
+
     @Test public void aRejectedExtentWaitsForResizeWithoutRetryingIdleFrames() {
         FrameGate gate = new FrameGate();
         gate.resume(gate.activityChanged());

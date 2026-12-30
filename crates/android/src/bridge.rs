@@ -225,7 +225,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_resize(
         on_desk(|session| {
             session
                 .app
-                .resize(width.max(1) as u32, height.max(1) as u32, scale.max(0.5));
+                .resize(width.max(0) as u32, height.max(0) as u32, scale.max(0.5));
             Ok(())
         })
     });

@@ -228,6 +228,10 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         if (!valid) return;
         if (viewport.update(width, height, getResources().getDisplayMetrics().density)) {
             endCoordinates();
+            if (!viewport.drawable()) {
+                stopBoost();
+                renderer.suspendViewport();
+            }
         }
         if (!viewport.drawable()) return;
         refresh();
