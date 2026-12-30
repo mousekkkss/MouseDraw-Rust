@@ -8,7 +8,9 @@ use crate::{
 use mousedraw_canvas::{Blend, CLEAR, Color, Depth, Layer, Selection, Tiles, tiles};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+mod identity;
 mod vector;
+mod working_set;
 
 pub enum Plane<'a> {
     Raster(&'a Tiles, Color),
@@ -218,10 +220,13 @@ fn fields(
     if let Some(link) = layer.link {
         // Re-linking a subset of an imported group leaves the same legacy
         // name on independent links. Never merge these on the next open.
-        let original = row["link"].as_str();
+        let original = row["link"].as_str().filter(|s| identity::legal(s));
         let value = links.by_id
             .entry(link)
-            .or_insert_with(|| name(&mut links.used, original, &format!("rust-{link}")));
+            .or_insert_with(|| match original {
+                Some(key) if links.used.insert(key.to_owned()) => key.to_owned(),
+                _ => identity::fresh(&mut links.used,link),
+            });
         row["link"] = json!(value);
         row[STATE]["link"] = json!(link.to_string());
     } else {
@@ -307,7 +312,6 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
         used_extra: HashSet::new(),
     };
     let mut used = HashSet::new();
-    let mut ids = HashMap::new();
     let mut rows = Vec::new();
     for channel in manifest::list(&root, "channels")? {
         used.insert(channel["id"].as_str().ok_or(INVALID)?.to_string());
@@ -325,10 +329,9 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
             let scratch=budget.0.checked_sub((before-budget.0).saturating_mul(2)).ok_or(BUDGET)?;
             derived+=vector::check(doc,l,scratch,ctx)?;
         }
-        let id = name(&mut used, raw["id"].as_str(), &format!("rust-{}", l.id));
-        ids.insert(l.id, id);
         rows.push(raw);
     }
+    let ids = identity::resolve(doc,&mut root,&rows,&mut used,&mut budget)?;
     // Native selection and PSD alpha channels use temporary IDs starting at
     // 65536. They have no original MDS 1 grid or off-canvas strip references.
     let fresh=manifest::list(&root,"channels")?.iter()
@@ -419,8 +422,10 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
     // The old desktop decoder charges both byte planes even for a sparse
     // 16-bit drawing. It also checks logical surfaces plus their margins.
     let area = u64::from(doc.width) * u64::from(doc.height);
-    if area * physical as u64 > assets::DESKTOP_PIXELS {
-        return Err("图层及通道超过旧版桌面工程的像素总量上限，请保留 MDS 2 原稿".into());
+    if area * physical as u64 > assets::DESKTOP_PIXELS
+        && !working_set::deferred(&root,area,physical)?
+    {
+        return Err("图层及通道超过旧版桌面及 Android 的像素总量上限，请保留 MDS 2 原稿".into());
     }
     assets::move_margins(&mut root, &builder.remap, area * builder.planes.len() as u64, &mut budget)?;
     let parts = assets::project(&mut root,doc,part_sizes(doc)?,limit,ctx)?;

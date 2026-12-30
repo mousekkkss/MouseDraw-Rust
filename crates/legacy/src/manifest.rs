@@ -435,20 +435,62 @@ fn matches_paper(layer: &Layer, color: Color, size: [u32; 2]) -> bool {
     true
 }
 
-fn restore_ids(doc: &mut Document, original: &HashMap<u64, u64>) {
-    let mut unique = HashSet::new();
-    if doc.layers.iter().any(|l| {
-        original
-            .get(&l.id)
-            .is_none_or(|&id| id == 0 || !unique.insert(id))
-    }) {
-        return;
+fn restore_ids(
+    doc: &mut Document,
+    original: &HashMap<u64, u64>,
+    budget: &mut Budget,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    if original.is_empty() {
+        return Ok(());
     }
+    // A legacy editor may insert untagged layers, or copy a row including
+    // our numeric marker. Reserve the first owner in directory order even
+    // when arrangement has moved a group header to the end of its branch.
+    let slots: BTreeSet<_> = doc.layers.iter().map(|l| l.id).collect();
+    let mut ids = HashMap::new();
+    let mut used = HashSet::new();
+    for &slot in &slots {
+        if let Some(&id) = original.get(&slot)
+            && id != 0 && used.insert(id)
+        {
+            ids.insert(slot,id);
+        }
+    }
+    for &slot in &slots {
+        if let std::collections::hash_map::Entry::Vacant(dest) = ids.entry(slot)
+            && used.insert(slot)
+        {
+            dest.insert(slot);
+        }
+    }
+    let mut available = (1..=u64::MAX).filter(|id|!used.contains(id));
+    for slot in slots {
+        if let std::collections::hash_map::Entry::Vacant(dest) = ids.entry(slot) {
+            dest.insert(available.next().ok_or(RANGE)?);
+        }
+    }
+    let mut corrected = false;
     for l in &mut doc.layers {
-        l.id = original[&l.id];
-        l.parent = l.parent.map(|id| original[&id]);
+        let slot = l.id;
+        l.id = ids[&slot];
+        l.parent = l.parent.map(|id| ids[&id]);
+        // Repair only a real row with a conflicting marker. An additional
+        // run of a split group retains its stale marker so it cannot seize
+        // the original group's comp or layout key.
+        if original.get(&slot).is_some_and(|&owner| owner != l.id) {
+            let row = l.metadata.get_mut(ROW).ok_or(INVALID)?;
+            let mut raw = directory::parse_json(row.as_bytes(),budget)?;
+            raw[STATE]["id"] = json!(l.id.to_string());
+            *row = Arc::from(raw.to_string());
+            corrected = true;
+        }
     }
-    doc.active = original[&doc.active];
+    doc.active = ids[&doc.active];
+    if corrected {
+        warnings.push("已为工程中重复或无效的内部编号分配新编号，并保留原图层名称与引用".into());
+    }
+    Ok(())
 }
 
 pub fn build(
@@ -577,7 +619,7 @@ pub fn build(
         .insert(ROOT.into(), Arc::from(root.to_string()));
     restore_mask_defaults(&mut doc, budget)?;
     doc.validate()?;
-    restore_ids(&mut doc, &original);
+    restore_ids(&mut doc, &original, budget, &mut warnings)?;
     doc.canonicalize()?;
     Ok(Imported { doc, warnings })
 }
