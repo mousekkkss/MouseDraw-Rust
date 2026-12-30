@@ -1,6 +1,7 @@
 use super::*;
 use std::io::Cursor;
 use mousedraw_output as output;
+mod clip;
 const CAP:usize=96*MIB;
 
 fn scene()->Document{

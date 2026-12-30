@@ -32,7 +32,7 @@ impl Format{
             _ if raw.starts_with(mds::MAGIC)||raw.starts_with(b"MDS")||raw.starts_with(b"MDRAW")=>Self::Mds,
             _ if raw.starts_with(&[255,216,255])=>Self::Jpg,
             _ if raw.starts_with(b"BM")=>Self::Bmp,
-            _ if raw.starts_with(&[239,187,191])||raw.iter().find(|c|!c.is_ascii_whitespace())==Some(&b'<')=>Self::Svg,
+            _ if raw.starts_with(&[239,187,191])||raw[..8].iter().find(|c|!c.is_ascii_whitespace())==Some(&b'<')=>Self::Svg,
             _=>return None,
         })
     }
@@ -215,11 +215,29 @@ impl Source{
         Ok(s)
     }
     pub fn from_bytes(data:Arc<[u8]>,name:&str,budget:usize,ctx:&Context)->Result<Self>{
-        let format=Format::detect(&data).ok_or("请选择支持的图片或工程文件")?;
+        ctx.checkpoint()?;
         if data.len()>MAX_SOURCE{return Err(LIMIT.into());}
         let free=budget.checked_sub(data.len()).ok_or(LIMIT)?;
+        let format=Format::detect(&data).ok_or("请选择支持的图片或工程文件")?;
         let digest=hash(&data,ctx)?;
-        let loaded=decode(&data,free,ctx)?;
+        let mut loaded=decode(&data,free,ctx)?;
+        // Decoders can retain an untouched copy of their input. Reuse the
+        // parent's Arc for that exact attachment, including within a child
+        // editor. Never substitute bytes into a nested MDS snapshot.
+        let key=match format{
+            Format::Mds=>None,
+            Format::Psd|Format::Psb=>Some(io::photoshop::ORIGINAL_KEY),
+            Format::Svg=>Some("interchange.svg"),
+            _=>Some(io::ORIGINAL_KEY),
+        };
+        if let Some(key)=key&&let Some(embedded)=loaded.doc.assets.get_mut(key)
+            &&embedded.len()==data.len()&&!Arc::ptr_eq(embedded,&data){
+            for (a,b) in embedded.chunks(256<<10).zip(data.chunks(256<<10)){
+                ctx.checkpoint()?;
+                if a!=b{return Err(BAD.into());}
+            }
+            *embedded=data.clone();
+        }
         let levels=levels(&loaded.doc)?;
         Ok(Self{doc:loaded.doc,name:title(name),format,digest,warnings:loaded.warnings,bytes:data,levels})
     }
@@ -230,7 +248,8 @@ impl Source{
             digest:self.digest.clone(),linked,levels:self.levels,variant:None}
     }
     pub(super) fn composite(&self,budget:usize,ctx:&Context)->Result<(Tiles,usize)>{
-        let free=budget.checked_sub(memory(&self.doc).saturating_add(self.bytes.len())).ok_or(LIMIT)?;
+        let own=if self.doc.assets.values().any(|v|Arc::ptr_eq(v,&self.bytes)){0}else{self.bytes.len()};
+        let free=budget.checked_sub(memory(&self.doc).saturating_add(own)).ok_or(LIMIT)?;
         if let Some(t)=io::direct(&self.doc,true){return Ok((t.clone(),free));}
         let pixels=io::flatten(&self.doc,true,free,ctx)?;
         let free=free.checked_sub(pixels.len()*PAGE).ok_or(LIMIT)?;
