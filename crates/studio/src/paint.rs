@@ -722,7 +722,11 @@ impl Paint {
         if t.in_flight >= 2 || t.seal_sent || (t.sent == t.points.len() && t.released.is_none()) {
             return;
         }
-        let bounded = !flush && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
+        // Split only when BOTH slots can take the complete suffix now.
+        // A single free slot, a pending lift or a lifecycle flush must not
+        // wait for another vsync to hand the writer the rest of the ink.
+        let bounded = !flush && t.in_flight == 0 && t.released.is_none()
+            && editor.doc().depth == mousedraw_canvas::Depth::Sixteen;
         #[cfg(test)]
         let bounded = bounded && !self.legacy_dispatch;
         let pending = t.points.len() - t.sent;

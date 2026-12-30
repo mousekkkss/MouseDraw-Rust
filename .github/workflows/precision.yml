@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image, lanes, dispatch, spans, wake, texture]
+        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll]
         default: image
 permissions:
   contents: read
@@ -42,13 +42,15 @@ jobs:
           case "$CASE" in
             image) package=ink; test=paired_layered_image_spans ;;
             wake) package=studio; test=real_worker_wake_16bit_ab; features=(--features diagnostics) ;;
+            scroll) package=studio; test=scrolling_reuses_in_flight_neighbours ;;
+            deep) package=ink; test=paired_deep_color_memory ;;
             texture) package=ink; test=paired_color_reduction ;;
             lanes) package=studio; test=paired_material_worker_delivery ;;
             dispatch) package=studio; test=real_worker_slow_16bit_dispatch_ab; features=(--features diagnostics) ;;
             *) exit 1 ;;
           esac
           cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" --no-run
-          /usr/bin/time -v cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" "$test" -- --ignored --nocapture --test-threads=1 2>&1 | tee paired.log
+          /usr/bin/time -v cargo test --locked --release --lib -p "mousedraw-$package" "${features[@]}" "$test" -- --include-ignored --nocapture --test-threads=1 2>&1 | tee paired.log
           grep -q 'test result: ok. 1 passed' paired.log
   arithmetic:
     if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'spans'

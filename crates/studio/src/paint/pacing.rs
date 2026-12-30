@@ -28,16 +28,15 @@ impl Pacing {
     }
 
     pub fn chunk(&self, pending: usize) -> usize {
-        // Two slots cover approximately a 120 Hz period. Preserve grouping
-        // for raster kernels instead of publishing a fresh tile per sample.
-        let target = match self.us_per_point {
-            0 => 8,
-            us => (4000 / us).clamp(4, 24) as usize,
-        };
-        if pending <= target + 1 {
-            pending
-        } else {
-            target
+        // Keep small or cheap runs contiguous. The first slot should show
+        // useful progress after about half a 120 Hz period. The second gets
+        // every remaining point, without a round trip to the display loop.
+        if pending < 8 || (self.us_per_point == 0 && pending <= 12)
+            || (self.us_per_point != 0 && self.us_per_point.saturating_mul(pending as u64) <= 6000)
+        {
+            return pending;
         }
+        let target = if self.us_per_point == 0 { 8 } else { (4000 / self.us_per_point) as usize };
+        target.clamp(pending.div_ceil(3).max(4), pending / 2)
     }
 }

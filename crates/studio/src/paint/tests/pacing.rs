@@ -18,13 +18,15 @@ fn spec() -> StrokeSpec {
 #[test]
 fn cost_follows_the_worker_not_the_render_clock() {
     let mut pace = Pacing::default();
-    assert_eq!(pace.chunk(1000), 8);
+    assert_eq!(pace.chunk(20), 8);
     pace.observe(1, Duration::from_secs(5));
-    assert_eq!(pace.chunk(1000), 8);
+    assert_eq!(pace.chunk(20), 8);
     pace.observe(8, Duration::from_micros(240));
-    assert_eq!(pace.chunk(1000), 24);
+    assert_eq!(pace.chunk(20), 20);
     pace.observe(4, Duration::from_millis(16));
-    assert_eq!(pace.chunk(1000), 4);
+    assert_eq!(pace.chunk(20), 7);
+    assert_eq!(pace.chunk(10), 4);
+    assert_eq!(pace.chunk(1000), 334);
     assert_eq!(pace.chunk(5), 5);
     assert_eq!(pace.chunk(0), 0);
 }
@@ -38,7 +40,7 @@ fn percentile(durations: &[u64], p: usize) -> u64 {
 // Exercise the real sender, adoption and 16-bit editor with a deterministic
 // two-slot mailbox. Hold both replies across a simulated scheduling stall.
 // All times below are simulated, including the 120 Hz submission clock.
-fn delayed(legacy: bool, gaps: bool) -> [u64; 5] {
+fn delayed(legacy: bool, gaps: bool, lifted: bool, both: bool) -> [u64; 5] {
     const COUNT: usize = 37;
     const PERIOD: u64 = 4167;
     let lift = sample(COUNT);
@@ -67,7 +69,9 @@ fn delayed(legacy: bool, gaps: bool) -> [u64; 5] {
     }
     assert_eq!((paint.trails[0].sent, paint.trails[0].in_flight), (5, 2));
     let released = COUNT as u64 * PERIOD;
-    paint.release_at(&mut editor, lift, origin + Duration::from_micros(released));
+    if lifted {
+        paint.release_at(&mut editor, lift, origin + Duration::from_micros(released));
+    }
     assert!(direct.end_at(lift));
     let mut now = released;
     let mut offset = 0;
@@ -79,7 +83,7 @@ fn delayed(legacy: bool, gaps: bool) -> [u64; 5] {
         assert!(batch.points.iter().copied().eq((offset..offset + batch.points.len()).map(sample)));
         let through = offset + batch.points.len();
         assert_eq!(batch.gaps, (offset..through).filter(|i| is_gap(*i)).collect::<Vec<_>>());
-        assert_eq!(batch.end, through == COUNT);
+        assert_eq!(batch.end, if lifted { through == COUNT } else { offset == COUNT });
         assert_eq!(batch.up, batch.end.then_some(lift));
         if let Some(init) = batch.init {
             assert_eq!(offset, 0);
@@ -101,7 +105,15 @@ fn delayed(legacy: bool, gaps: bool) -> [u64; 5] {
             pixels: worker.doc().current_plane().clone(), change: worker.take_change(),
             completed: origin + Duration::from_micros(now) };
         assert!(reply.try_send(packet).is_ok());
-        paint.poll(&mut editor, &mut timing);
+        if !both || count > 0 {
+            paint.poll(&mut editor, &mut timing);
+        }
+        if count == 1 {
+            assert_eq!(paint.trails[0].sent, COUNT, "do not defer the tail to another frame");
+        }
+        if !lifted && !batch.end && through == COUNT {
+            paint.release_at(&mut editor, lift, origin + Duration::from_micros(now));
+        }
         offset = through;
         count += 1;
         assert!(count <= COUNT);
@@ -126,10 +138,17 @@ fn delayed(legacy: bool, gaps: bool) -> [u64; 5] {
 #[test]
 fn simulated_delayed_16bit_two_slot_delivery() {
     for gaps in [false, true] {
-        let old = delayed(true, gaps);
-        let paced = delayed(false, gaps);
-        println!("SIMULATED slow 16-bit; gaps={gaps}; [submit_p50_us,submit_p95_us,submit_p99_us,lift_compute_us,packets] whole={old:?} adaptive={paced:?}");
-        assert!(paced[1] < old[1] && paced[2] < old[2]);
-        assert!(paced[3] <= old[3] + 1200);
+        for (lifted, both) in [(false, true), (false, false), (true, true), (true, false)] {
+            let old = delayed(true, gaps, lifted, both);
+            let paced = delayed(false, gaps, lifted, both);
+            println!("SIMULATED slow 16-bit; gaps={gaps} lifted={lifted} both={both}; [submit_p50_us,submit_p95_us,submit_p99_us,drain_us,packets] whole={old:?} adaptive={paced:?}");
+            if both && !lifted {
+                assert!(paced[1] < old[1] && paced[2] < old[2]);
+                assert_eq!(paced[3], old[3] + 120);
+                assert_eq!(paced[4], old[4] + 1);
+            } else {
+                assert_eq!(paced, old);
+            }
+        }
     }
 }
