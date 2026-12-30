@@ -468,7 +468,7 @@ impl Editor {
         &mut self, points: &[InkPoint], raw: InkPoint, dabs: &mut Vec<Dab>,
     ) -> Option<bool> {
         if !self.batchable(points) { return None; }
-        Some(self.end_inner(Some(raw), Some((points, dabs))))
+        Some(self.end_inner(Some(raw), Some((points, dabs))).0)
     }
 
     /// Worker-only batching for a consecutive packet of ordinary pigment.
@@ -528,14 +528,20 @@ impl Editor {
         }
     }
     pub fn end(&mut self) -> bool {
-        self.end_inner(None, None)
+        self.end_inner(None, None).0
     }
     pub fn end_at(&mut self, raw: InkPoint) -> bool {
-        self.end_inner(Some(raw), None)
+        self.end_inner(Some(raw), None).0
     }
-    fn end_inner(&mut self, raw: Option<InkPoint>, pending: Option<(&[InkPoint], &mut Vec<Dab>)>) -> bool {
+    /// End exactly once. Return (changed, compatible with the original 8-bit
+    /// quantizer). A withdrawn virtual mask page would have turned black
+    /// with that quantizer, so old peers must receive the finished tiles.
+    pub fn end_replay(&mut self, raw: Option<InkPoint>) -> (bool,bool) {
+        self.end_inner(raw, None)
+    }
+    fn end_inner(&mut self, raw: Option<InkPoint>, pending: Option<(&[InkPoint], &mut Vec<Dab>)>) -> (bool,bool) {
         let Some(mut live) = self.live.take() else {
-            return false;
+            return (false,true);
         };
         let size = self.doc.dimensions();
         let eight = self.doc.depth == Depth::Eight;
@@ -566,9 +572,8 @@ impl Editor {
         } else {
             live.stroke.finish(&mut target);
         }
-        if eight {
-            pixels.quantize_eight(size, &live.dirty);
-        }
+        let withdrawn = eight && pixels.quantize_eight(size, &live.dirty);
+        let compatible = !withdrawn || live.mask_row.as_deref().is_none_or(|r|r[0][3]==0);
         if let Some(blank) = live.mask_row.as_deref() {
             for &key in &live.dirty {
                 if pixels
@@ -593,14 +598,14 @@ impl Editor {
         });
         if live.dirty.is_empty() {
             live.before.revert(&mut self.doc);
-            return false;
+            return (false,compatible);
         }
         let cost = live.dirty.len() * tiles::BYTES;
         if eight {
             self.change.merge(Change::Tiles(live.dirty.clone()));
         }
         self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into());
-        true
+        (true,compatible)
     }
     /// Install confirmed spans from the ordered raster lane. The visible paper and the
     /// snapshot used for saving remain distinct until the last span is acknowledged.

@@ -5,6 +5,8 @@ const MAX_POINTS: usize = 65536;
 const MAX_SPEC: usize = 64 << 10;
 // Also guard non-framed Replay payloads used in in-memory transports.
 const SPEC_LAYOUT: [u8; 4] = *b"INK6";
+#[cfg(test)]
+mod mask;
 
 fn read_points<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -161,6 +163,12 @@ impl Replay {
     }
 
     pub fn apply(&self, doc: &Document) -> Result<Document> {
+        self.render(doc).map(|(out,_)|out)
+    }
+
+    /// Combine the normal proof replay with the compatibility check. No
+    /// second pass or additional brush/point fields are needed on the wire.
+    fn render(&self, doc: &Document) -> Result<(Document,bool)> {
         doc.validate()?;
         if !self.within_limits() {
             return Err("笔迹需要使用结果图块同步".into());
@@ -183,14 +191,10 @@ impl Replay {
             dabs.clear();
             editor.push_into(*p, &mut dabs);
         }
-        if let Some(p) = self.up {
-            editor.end_at(p);
-        } else {
-            editor.end();
-        }
+        let (_,safe)=editor.end_replay(self.up);
         let mut out = editor.doc().clone();
         focus.apply(&mut out);
-        Ok(out)
+        Ok((out,safe))
     }
 }
 
@@ -256,7 +260,7 @@ impl Proposal {
         });
         let action = if let Some(s) = stroke
             && s.portable()
-            && let Ok(verified) = s.apply(&before)
+            && let Ok((verified,true)) = s.render(&before)
             && delta::digest(&verified)? == target
         {
             Action::Ink(Arc::new(s))
@@ -297,7 +301,13 @@ impl Proposal {
             return Err(CONTEXT.into());
         }
         let result = match &self.action {
-            Action::Ink(s) => s.apply(&active)?,
+            Action::Ink(s) => {
+                let (out,safe)=s.render(&active)?;
+                // Older senders can still present an incompatible replay.
+                // Reject it even on rebase, where the base digest changed.
+                if !safe {return Err("该蒙版笔迹包含已撤回的空页，需要使用结果图块同步".into());}
+                out
+            }
             Action::Tiles(t) if exact => delta::strict(&active, t, payload_budget(budget))?,
             Action::Tiles(t) => {
                 let merged = delta::merge(&active, t, payload_budget(budget))?;

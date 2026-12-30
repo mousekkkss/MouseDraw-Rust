@@ -14,8 +14,12 @@ fn quantize(pixels: &mut [Color]) {
 }
 
 impl Tiles {
-    pub(crate) fn quantize_eight(&mut self, [width, height]: Coord, dirty: &BTreeSet<Coord>) {
-        if dirty.is_empty() {return;}
+    /// Return whether an invalidated page was withdrawn before final conversion.
+    /// Unlike checking for empty pages after pruning, this distinguishes a
+    /// rewind from a newly painted value equal to the mask's default.
+    pub(crate) fn quantize_eight(&mut self, [width, height]: Coord, dirty: &BTreeSet<Coord>) -> bool {
+        if dirty.is_empty() {return false;}
+        let mut withdrawn=false;
         let bands=Arc::make_mut(&mut self.0);
         for &[cx,cy] in dirty {
             let w = width.saturating_sub(cx * EDGE).min(EDGE) as usize;
@@ -26,8 +30,8 @@ impl Tiles {
             // A provisional print may have been rewound when its direction
             // became known. Keep its invalidation, never allocate a missing
             // page. A missing mask reads the layer default, not transparent.
-            let Some(band)=bands.get_mut(&cy) else {continue;};
-            let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {continue;};
+            let Some(band)=bands.get_mut(&cy) else {withdrawn=true;continue;};
+            let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {withdrawn=true;continue;};
             let page=Arc::make_mut(tile).writable();
             let visible=&mut page[..h*SIDE];
             if w==SIDE {
@@ -36,6 +40,7 @@ impl Tiles {
                 for row in visible.chunks_exact_mut(SIDE) {quantize(&mut row[..w]);}
             }
         }
+        withdrawn
     }
 }
 
@@ -98,12 +103,12 @@ mod tests {
         let mut after=original.clone();
         let size=[EDGE*3-7,EDGE+13];
         let keys=BTreeSet::from([[0,0],[1,0],[0,1],[2,1]]);
-        after.quantize_eight(size,&BTreeSet::new());
+        assert!(!after.quantize_eight(size,&BTreeSet::new()));
         assert!(after.same(&original));
         let original_id=original.token();
         let packed=original.tile([1,0]).unwrap().buffer_bytes();
         assert!(packed<BYTES);
-        after.quantize_eight(size,&keys);
+        assert!(!after.quantize_eight(size,&keys));
         assert!(!original_id.matches(&after));
         assert!(Arc::ptr_eq(original.tile([1,1]).unwrap(),after.tile([1,1]).unwrap()));
         assert_eq!(original.tile([1,0]).unwrap().buffer_bytes(),packed);
@@ -166,6 +171,66 @@ mod tests {
                 check(&editor);
             }
         }
+    }
+
+    #[test]
+    fn replay_end_matches_standard_release_empty_cancel_and_batched_finish() {
+        use crate::{Brush,Depth,Document,Editor,InkPoint,StrokeSpec,Tool};
+        for depth in [Depth::Eight,Depth::Sixteen] {
+            let doc=Document::new(201,81,depth).unwrap();
+            let spec=StrokeSpec{
+                tool:Tool::Brush,seed:97,color:[137,3665,60113,65535],
+                brush:Brush{size:159.,opacity:0.79,flow:0.23,hardness:0.53,
+                    spacing:0.18, pressure_size:true, ..Default::default()}
+            };
+            let points:Vec<_>=(0..7).map(|i|InkPoint::new(39.5+16.*i as f32,40.5,
+                0.3+i as f32*0.07,300+i*1500)).collect();
+            let up=InkPoint::new(163.5,45.5,0.07,12900);
+            for release in [None,Some(up)] {
+                let mut replay=Editor::new(doc.clone());
+                let mut ordinary=Editor::new(doc.clone());
+                assert_eq!(replay.end_replay(release),(false,true));
+                assert!(replay.begin(spec.clone()));
+                assert!(ordinary.begin(spec.clone()));
+                for &p in &points {replay.push(p);ordinary.push(p);}
+                assert_eq!(replay.end_replay(release),(true,true));
+                assert!(match release {Some(p)=>ordinary.end_at(p),None=>ordinary.end()});
+                identical(replay.doc().current_plane(),ordinary.doc().current_plane());
+                assert!(replay.undo());
+                assert!(!replay.can_undo() && replay.doc().current_plane().is_empty());
+                assert!(replay.redo());
+                identical(replay.doc().current_plane(),ordinary.doc().current_plane());
+                if let Some(up)=release {
+                    let mut batch=Editor::new(doc.clone());
+                    let mut dabs=Vec::new();
+                    assert!(batch.begin(spec.clone()));
+                    batch.push(points[0]);
+                    assert_eq!(batch.try_end_batch_at(&points[1..3],up,&mut dabs),None);
+                    assert!(batch.drawing());
+                    assert_eq!(batch.try_end_batch_at(&points[1..],up,&mut dabs),Some(true));
+                    identical(replay.doc().current_plane(),batch.doc().current_plane());
+                    assert!(batch.undo() && !batch.can_undo());
+                }
+                let mut cancelled=Editor::new(doc.clone());
+                assert!(cancelled.begin(spec.clone()));
+                cancelled.push(points[0]);
+                cancelled.cancel();
+                assert_eq!(cancelled.end_replay(release),(false,true));
+                assert!(!cancelled.can_undo() && cancelled.doc().current_plane().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn conversion_reports_missing_page_and_missing_band_before_pruning() {
+        let mut tiles=Tiles::default();
+        tiles.row_mut(0,0,EDGE*2)[0]=[0,0,0,65534];
+        let size=[EDGE*2,EDGE*2];
+        assert!(!tiles.quantize_eight(size,&BTreeSet::from([[0,0]])));
+        assert_eq!(tiles.pixel(0,0),[0,0,0,65535]);
+        assert!(tiles.quantize_eight(size,&BTreeSet::from([[1,0]])));
+        assert!(tiles.quantize_eight(size,&BTreeSet::from([[0,1]])));
+        assert_eq!(tiles.len(),1);
     }
 
     #[test]
