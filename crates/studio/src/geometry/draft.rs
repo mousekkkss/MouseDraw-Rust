@@ -82,7 +82,7 @@ pub(super) fn prepare(doc:Document,ids:&[u64],options:Options,rect:tx::Bounds,ed
             for x in 0..w{
                 let [x0,y0]=[l+(x as u32*div+div/2).min(dims[0]-1),t+(y as u32*div+div/2).min(dims[1]-1)];
                 let a=doc.selection.as_ref().map_or(u16::MAX,|s|s.value(x0,y0));
-                let a=if options.scope==Scope::Mask{mul(a,layer.mask_weight(x0,y0))}else{a};
+                let a=if options.scope==Scope::Mask{mul(a,layer.mask_weight_at(doc.dimensions(),x0,y0))}else{a};
                 img.pixels[y*w+x]=Color32::from_rgba_unmultiplied(205,38,78,(a as u32*120/65535) as u8);
             }
         }

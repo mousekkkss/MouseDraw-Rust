@@ -59,7 +59,8 @@ fn dim()->Document{
 #[test]
 fn masks_and_nested_groups_keep_hidden_colors_and_low_bits(){
     for f in [Format::Psd,Format::Psb]{
-        let d=dim();
+        let mut d=dim();
+        d.active_mut().set_mask_feather(2.25).unwrap();
         let bytes=encode(&d,f);
         let head=probe(Cursor::new(&bytes)).unwrap();
         assert_eq!((head.format,head.channels,head.depth),(f,5,Depth::Sixteen));
@@ -81,6 +82,7 @@ fn masks_and_nested_groups_keep_hidden_colors_and_low_bits(){
             }
         }
         assert_eq!(out.active_layer().mask.as_ref().unwrap().pixel(130,1)[3],456);
+        assert_eq!(out.active_layer().mask_feather(),2.25);
         assert!(out.metadata[CHANNELS_KEY].contains("覆盖率 ☀"));
         assert_eq!(out.planes["psd.channel.0"].pixel(130,128)[3],19);
         let flat=decode(&bytes,Mode::Merged);

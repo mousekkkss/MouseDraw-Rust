@@ -617,3 +617,33 @@ fn nested_groups_isolation_pass_through_and_clip_mattes_follow_the_cpu() {
         check_half(&sparse, &half_sparse, x, 17);
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
+fn fractional_feather_updates_both_sides_of_a_tile_boundary_and_reuses_a_still_frame() {
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = stack();
+    let raw = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    doc.active_mut().set_mask_feather(2.25).unwrap();
+    let feathered = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&feathered, &doc, Blend::Normal);
+    assert_ne!(raw.words, feathered.words);
+    let still = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    assert_eq!(still.stats.uploaded_tiles, 0);
+    assert_eq!(still.stats.composited_tiles, 0);
+    assert_eq!(still.words, feathered.words);
+    for y in 32..66 {
+        doc.active_mut().mask.as_mut().unwrap().row_mut(126, y, WIDTH)[..2]
+            .fill([0, 0, 0, 65535]);
+    }
+    let changed = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&changed, &doc, Blend::Normal);
+    for block in 0..2 {
+        let region = block * tiles::PIXELS..(block + 1) * tiles::PIXELS;
+        assert_ne!(changed.words[region.clone()], feathered.words[region]);
+    }
+    doc.active_mut().set_mask_feather(0.).unwrap();
+    let cleared = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    check_words(&cleared, &doc, Blend::Normal);
+    assert_ne!(cleared.words, changed.words);
+}

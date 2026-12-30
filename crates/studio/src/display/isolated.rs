@@ -80,6 +80,7 @@ impl Target {
                         mask.parent=row.parent;
                         mask.mask_default=b.mask_default;
                         mask.mask_density=b.mask_density;
+                        let _=mask.set_mask_feather(b.mask_feather());
                         row.parent=Some(mask.id);
                         target.push(mask,bi,b,Source::Mask);
                     }

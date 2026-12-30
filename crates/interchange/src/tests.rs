@@ -175,6 +175,7 @@ fn ora_preserves_black_mask_pages_vector_controls_and_editable_text(){
     let l=d.active_mut();
     l.mask_default=65535;
     l.mask_density=31007;
+    l.set_mask_feather(2.25).unwrap();
     l.mask_linked=false;
     let mut raw=Tiles::default();
     raw.row_mut(0,0,260)[0]=[0;4];
@@ -189,6 +190,7 @@ fn ora_preserves_black_mask_pages_vector_controls_and_editable_text(){
     assert_eq!(text::read(l).unwrap(),t);
     assert_eq!(mousedraw_paths::layer_mask(l).unwrap(),mousedraw_paths::layer_mask(d.active_layer()).unwrap());
     assert_eq!(l.mask_density,31007);
+    assert_eq!(l.mask_feather(),2.25);
     assert_eq!(l.mask.as_ref().unwrap().pixel(130,6)[3],1792);
     for x in [0,2,128,130,258]{
         assert_eq!(l.mask_weight(x,6),d.active_layer().mask_weight(x,6));

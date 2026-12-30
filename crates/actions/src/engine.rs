@@ -233,7 +233,7 @@ pub(crate) fn supports(v:&Value)->bool{
             "all"|"none"|"inverse"|"reselect"|"clear"|"clearLayer"|"clearOutside"|"foreground"|"background"|"collapseGroups"|"expandGroups"|
             "cropSelection"|"flipX"|"flipY"|"left"|"right"|"half"|"copy"|"copyAll"|"cut"|"paste"|"pasteInside"|"pasteOutside"),
         "layer"|"new"=>["text","gradient","vector"].iter().all(|k|v[*k].is_null())&&v["patch"].as_object().is_some_and(|p|p.keys().all(|k|matches!(k.as_str(),
-            "name"|"opacity"|"fillOpacity"|"visible"|"locked"|"positionLock"|"pixelLock"|"alphaLock"|"clip"|"maskLinked"|"maskEnabled"|"maskDensity"|"blend"|"collapsed"|"adjustment"|"colorTag"|"tag"))),
+            "name"|"opacity"|"fillOpacity"|"visible"|"locked"|"positionLock"|"pixelLock"|"alphaLock"|"clip"|"maskLinked"|"maskEnabled"|"maskDensity"|"maskFeather"|"blend"|"collapsed"|"adjustment"|"colorTag"|"tag"))),
         "paint"|"paintLocal"=>ink::supports(v),
         "crop"=>matches!(field(v,"mode"),"crop"|"canvas"|"straighten"|"perspective"),
         "bucket"=>v["request"]["points"].as_array().is_some_and(|a|(1..=edits::bucket::MAX_POINTS).contains(&a.len())),

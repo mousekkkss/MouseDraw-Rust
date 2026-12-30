@@ -596,3 +596,19 @@ fn legacy_closed_fill_charges_the_interior_and_ignores_pen_diameter_and_pressure
     assert!(msg.contains("闭合涂色"),"{msg}");
     assert_eq!(p.preview().stored_tiles(),0);
 }
+
+#[test]
+fn mask_playback_keeps_fractional_feather_density_and_disabled_state_on_inversion(){
+    let op = |value| Step::new("蒙版控制", json!({"kind":"layer","patch":{
+        "maskFeather":value,"maskDensity":0.375,"maskEnabled":false
+    }}));
+    let d=play(vec![cmd("maskAdd"),op(2.25),cmd("maskInvert")]);
+    let l=d.active_layer();
+    assert_eq!(l.mask_feather(),2.25);
+    assert_eq!(l.mask_density,24576);
+    assert_eq!(l.mask_default,0);
+    assert!(!l.mask_enabled);
+    for steps in [vec![op(2.25)],vec![cmd("maskAdd"),op(512.01)],vec![cmd("maskAdd"),op(-1.)]]{
+        assert!(run(sample(),recipe(steps),Colors::default(),BUDGET,&Context::standalone()).is_err());
+    }
+}

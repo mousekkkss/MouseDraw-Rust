@@ -6,7 +6,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [images, storage, brushes, editing, creative, inputs, cooperation, menus, masks]
+        options: [images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite]
 permissions:
   contents: read
 concurrency:
@@ -48,6 +48,13 @@ jobs:
             inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ui:: shell::pickup:: materials:: ;;
             masks)
               cargo test --locked -p mousedraw-actions -p mousedraw-edits -p mousedraw-canvas -p mousedraw-selection -p mousedraw-composite-gpu -p mousedraw-psd -p mousedraw-interchange -p mousedraw-legacy --lib --no-fail-fast
+              ;;
+            composite)
+              bash tools/runner-packages.sh frames &
+              setup=$!
+              cargo test --locked -p mousedraw-composite-gpu --lib --no-run
+              wait "$setup"
+              cargo test --locked -p mousedraw-composite-gpu --lib -- --ignored --nocapture
               ;;
             menus)
               bash tools/runner-packages.sh frames &

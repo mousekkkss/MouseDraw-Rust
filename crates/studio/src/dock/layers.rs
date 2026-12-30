@@ -1,4 +1,5 @@
 mod classify;
+mod mask;
 mod properties;
 use classify::{Filter,KINDS};
 mod touch;
@@ -125,6 +126,7 @@ pub(super) struct LayerPanel {
     focus_query:bool,
     jump_first:bool,
     scrub: Option<Scrub>,
+    mask_edit: Option<mask::Draft>,
     options_open: bool,
     isolated:Option<HashSet<LayerId>>,
     selected: HashSet<LayerId>,
@@ -415,9 +417,11 @@ impl LayerPanel {
                         d.active_layer().mask_default,
                     );
                     let density = d.active_layer().mask_density;
+                    let enabled = d.active_layer().mask_enabled;
                     s.invert();
                     s.install_mask(d.active_mut());
                     d.active_mut().mask_density = density;
+                    d.active_mut().mask_enabled = enabled;
                 }
                 Ok(())
             }),
@@ -711,19 +715,7 @@ impl LayerPanel {
                             if ui.checkbox(&mut link, "蒙版随图层移动").changed() {
                                 edit(desk, "链接蒙版", |d| d.active_mut().mask_linked = link);
                             }
-                            let mut strength = percent(layer.mask_density);
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut strength, 0.0..=100.0)
-                                        .text("蒙版浓度")
-                                        .suffix("%"),
-                                )
-                                .changed()
-                            {
-                                edit(desk, "蒙版浓度", |d| {
-                                    d.active_mut().mask_density = amount(strength)
-                                });
-                            }
+                            self.mask_controls(ui, desk, &layer);
                         }
                         if ui.checkbox(&mut alpha, "锁定透明像素").changed() {
                             self.run(desk, Action::Alpha);
@@ -738,7 +730,10 @@ impl LayerPanel {
                 });
             self.options_open = open;
             let cancel=!open||ctx.input(|i|!i.focused||i.key_pressed(Key::Escape));
-            if cancel||!ctx.input(|i|i.pointer.any_down()){self.finish_scrub(desk,cancel);}
+            if cancel||!ctx.input(|i|i.pointer.any_down()){
+                self.finish_scrub(desk,cancel);
+                self.finish_mask(desk,cancel);
+            }
         }
     }
 

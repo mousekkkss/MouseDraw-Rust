@@ -16,6 +16,10 @@ fn patch(d:&mut Document,id:u64,p:&Value)->Result<()>{
             "opacity"=>l.opacity=unit(p,k)?,
             "fillOpacity"=>l.fill_opacity=unit(p,k)?,
             "maskDensity"=>l.mask_density=unit(p,k)?,
+            "maskFeather"=>{
+                if l.mask.is_none(){return Err("此图层没有蒙版".into());}
+                l.set_mask_feather(value.as_f64().ok_or("蒙版羽化半径无效")?)?;
+            }
             "visible"=>l.visible=yes()?,
             "locked"=>l.locked=yes()?,
             "positionLock"=>l.lock_position=yes()?,
@@ -188,7 +192,10 @@ impl Playback{
                     else{
                         w.reserve(tiles.len().saturating_mul(BYTES*2))?;
                         let mut mask=Selection::from_alpha(size,tiles,l.mask_default);
+                        let (density,enabled)=(l.mask_density,l.mask_enabled);
                         mask.invert();mask.install_mask(d.active_mut());
+                        d.active_mut().mask_density=density;
+                        d.active_mut().mask_enabled=enabled;
                     }
                 }
             }

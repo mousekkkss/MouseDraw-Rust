@@ -29,6 +29,9 @@ fn properties(old:&Layer,l:&Layer)->Map<String,Value>{
     field!("opacity",opacity,f64::from(l.opacity)/65535.);
     field!("fillOpacity",fill_opacity,f64::from(l.fill_opacity)/65535.);
     field!("maskDensity",mask_density,f64::from(l.mask_density)/65535.);
+    if l.mask.is_some()&&old.mask_feather()!=l.mask_feather(){
+        patch.insert("maskFeather".into(),json!(l.mask_feather()));
+    }
     field!("alphaLock",alpha_lock,l.alpha_lock);
     field!("pixelLock",lock_pixels,l.lock_pixels);
     field!("positionLock",lock_position,l.lock_position);

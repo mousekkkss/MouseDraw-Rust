@@ -109,3 +109,19 @@ fn precision_changes_leave_extra_channels_and_transaction_failure_intact(){
     change_depth(&mut d,Depth::Sixteen,&mut w).unwrap();
     assert_eq!(d.depth,Depth::Sixteen);
 }
+
+#[test]
+fn resizing_projects_the_feather_distance_without_changing_the_source_mask(){
+    let ctx=Context::standalone();
+    let mut w=Work::new(&ctx,32<<20);
+    let mut d=Document::new(256,96,Depth::Sixteen).unwrap();
+    d.active_mut().mask=Some(Tiles::default());
+    d.active_mut().mask_default=FULL;
+    d.active_mut().set_mask_feather(2.25).unwrap();
+    let small=proxy(&d,[128,48],Kernel::Area,&mut w).unwrap();
+    assert_eq!(small.active_layer().mask_feather(),1.125);
+    assert_eq!(d.active_layer().mask_feather(),2.25);
+    resize(&mut d,[512,192],Kernel::Cubic,&mut w).unwrap();
+    assert_eq!(d.active_layer().mask_feather(),4.5);
+    assert!(d.active_layer().mask.as_ref().unwrap().is_empty());
+}

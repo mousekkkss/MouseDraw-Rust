@@ -166,7 +166,7 @@ fn row(l:&Layer,flags:Flags)->Result<Row>{
         if l.mask.is_some(){
             look.mask=Some(l.mask_enabled);
             look.density=Some(unit(l.mask_density));
-            look.feather=Some(obj["maskFeather"].as_f64().unwrap_or_default());
+            look.feather=Some(l.mask_feather());
         }
         if !obj["vectorMask"].is_null(){
             look.vector=Some(obj["vectorMaskEnabled"]!=false);
@@ -193,6 +193,7 @@ impl Look{
         else{obj.as_object_mut().ok_or(INVALID)?.remove("style");}
         if l.mask.is_some()&&let Some(n)=self.feather{obj["maskFeather"]=n.into();}
         store(l,&obj)?;
+        if l.mask.is_some()&&self.feather.is_some(){l.metadata.remove("psd.feather");}
         l.opacity=channel(self.opacity);
         l.passthrough=l.group&&self.blend=="pass";
         l.blend=Blend::from_code(&self.blend).unwrap_or_default();

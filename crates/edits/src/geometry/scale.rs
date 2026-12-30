@@ -192,6 +192,7 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
         if !mousedraw_smart::is_smart(l)&&!crate::gradient::reproject(doc,l,size,Some(m),false,w)?{l.pixels=grid.pixels(&l.pixels,CLEAR,next.depth,w)?;}
         if let Some(m)=&mut l.mask{
             *m=grid.pixels(m,alpha(l.mask_default),Depth::Sixteen,w)?;
+            l.set_mask_feather((l.mask_feather()*ratio).min(512.))?;
         }
     }
     for (key,p) in &mut next.planes{
@@ -216,6 +217,7 @@ pub fn proxy(doc:&Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Result<Doc
     let grid=Grid::new(doc.dimensions(),size,kernel,w)?;
     let mut next=doc.clone();
     next.planes.clear();
+    let ratio=(size[0] as f64/doc.width as f64*size[1] as f64/doc.height as f64).sqrt();
     for layer in &mut next.layers{
         if !doc.effective_visible(layer.id)&&layer.id!=doc.active{
             layer.pixels=Tiles::default();
@@ -223,7 +225,10 @@ pub fn proxy(doc:&Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Result<Doc
             continue;
         }
         layer.pixels=grid.pixels(&layer.pixels,CLEAR,Depth::Sixteen,w)?;
-        if let Some(m)=&mut layer.mask{*m=grid.pixels(m,alpha(layer.mask_default),Depth::Sixteen,w)?;}
+        if let Some(m)=&mut layer.mask{
+            *m=grid.pixels(m,alpha(layer.mask_default),Depth::Sixteen,w)?;
+            layer.set_mask_feather((layer.mask_feather()*ratio).min(512.))?;
+        }
         if let Some((tile,base))=mousedraw_canvas::vector_mask::get(doc,layer.id){
             next.planes.insert(mousedraw_canvas::vector_mask::key(layer.id),grid.pixels(tile,alpha(base),Depth::Sixteen,w)?);
         }

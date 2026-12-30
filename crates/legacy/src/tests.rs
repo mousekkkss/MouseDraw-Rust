@@ -248,6 +248,7 @@ fn writer_round_trip_keeps_group_order_links_masks_paper_and_live_selection() {
     layer.opacity = 13789;
     layer.mask = Some(Tiles::default());
     layer.mask_density = 60222;
+    layer.set_mask_feather(2.25).unwrap();
     layer.mask_enabled = false;
     layer.mask_linked = false;
     layer.blend = Blend::ColorBurn;
@@ -283,6 +284,7 @@ fn writer_round_trip_keeps_group_order_links_masks_paper_and_live_selection() {
     assert!(!l.visible && !l.mask_enabled && !l.mask_linked && l.alpha_lock);
     assert_eq!(l.opacity, 13789);
     assert_eq!(l.mask_density, 60222);
+    assert_eq!(l.mask_feather(), 2.25);
     assert_eq!(l.blend, Blend::ColorBurn);
     assert_eq!(l.pixels.pixel(256, 128), [1, 0xbaff, 0x1000, 0]);
     let g = new.layer(202).unwrap();

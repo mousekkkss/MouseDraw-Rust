@@ -209,7 +209,8 @@ fn layer_patch(ui:&mut Ui,p:&mut Value){
     if !p.is_object(){ui.weak("图层属性格式错误");return;}
     for (key,label,base) in [("name","名称",json!("图层")),("opacity","不透明度",json!(1)),("fillOpacity","填充",json!(1)),
         ("blend","混合模式",json!("source-over")),("visible","可见",json!(true)),("locked","锁定",json!(false)),
-        ("alphaLock","锁定透明像素",json!(false)),("clip","剪贴蒙版",json!(false)),("maskDensity","蒙版浓度",json!(1))]{
+        ("alphaLock","锁定透明像素",json!(false)),("clip","剪贴蒙版",json!(false)),("maskDensity","蒙版浓度",json!(1)),
+        ("maskFeather","蒙版羽化",json!(0))]{
         ui.push_id(key,|ui|{
             ui.horizontal_wrapped(|ui|{
                 let mut enabled=!p[key].is_null();
@@ -221,6 +222,7 @@ fn layer_patch(ui:&mut Ui,p:&mut Value){
                         "name"=>text(ui,p,key,""),
                         "blend"=>blend(ui,p),
                         "opacity"|"fillOpacity"|"maskDensity"=>opacity(ui,p,key,""),
+                        "maskFeather"=>number(ui,p,key,"px",0.0..=512.0),
                         _=>check(ui,p,key,"开启"),
                     }
                 }

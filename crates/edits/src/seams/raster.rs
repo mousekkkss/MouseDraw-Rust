@@ -202,7 +202,7 @@ pub(super) fn preview(d:&Document,q:&State,field:&Field,grid:Grid,side:u32,w:&mu
             base.extend(before);
             if !changed{result.extend(before);continue;}
             let sample=plane.render(x,y);
-            let mut weight=matte.as_ref().map_or_else(||l.mask_weight(x,y),|p|l.mask_strength(p.render(x,y).pixel[3]));
+            let mut weight=matte.as_ref().map_or_else(||l.mask_weight_at(d.dimensions(),x,y),|p|l.mask_strength(p.render(x,y).pixel[3]));
             if let Some((tiles,blank))=vector{
                 let [a,b]=if move_vector{
                     q.source.at(field.source(q.target.uv([x as f64+0.5,y as f64+0.5]))).map(|n|n.floor()as u32)
