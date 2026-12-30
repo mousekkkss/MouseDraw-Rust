@@ -1,0 +1,144 @@
+//! Both tile owners consume every input and random roll. Only writes are split.
+use super::*;
+use mousedraw_ink::{
+    Curve, Deposition, Driver, InputSource, Paper, PaperMapping, PaperMotion,
+    PaperSurface, SequenceMode, TipSequence, WetEdges,
+};
+
+fn textured(case: usize) -> StrokeSpec {
+    let mut spec = wide();
+    let b = &mut spec.brush;
+    b.size = 238.;
+    b.spacing = 0.23;
+    b.minimum_size = 0.45;
+    b.texture = Texture::new(49, 53, (0..49 * 53)
+        .map(|i| (i as u16).wrapping_mul(3421)).collect());
+    b.paper = Some(Paper { depth: 0.63, stretch: 1.2 });
+    b.texture_strength = 0.71;
+    b.texture_angle = 0.43;
+    b.texture_scale = 0.71;
+    b.controls.opacity = vec![Driver {
+        source: InputSource::Pressure, minimum: 0.28, jitter: 0.15, ..Default::default()
+    }];
+    b.controls.flow = vec![Driver {
+        source: InputSource::Speed, minimum: 0.34, ..Default::default()
+    }];
+    b.controls.mirror_jitter = [true, true];
+    b.controls.pigment_jitter = [0.21, 0.34];
+    b.scatter = 0.09;
+    b.tilt = true;
+    b.controls.paper_gradation = Some(0.34);
+    match case {
+        0 => {
+            b.tip = None;
+            b.hardness = 0.63;
+        }
+        1 => {
+            b.controls.paper_motion = Some(PaperMotion {
+                mapping: PaperMapping::Warp, relative: true, phase: 0.62,
+                offset: 0.17, angle: 0.73, scale: 0.43,
+            });
+        }
+        _ => {
+            b.sequence = Some(TipSequence {
+                tips: vec![
+                    b.tip.take().unwrap(),
+                    Texture::new(1, 1, vec![16387]).unwrap(),
+                    Texture::new(2, 1, vec![0, 62432]).unwrap(),
+                ],
+                mode: SequenceMode::Shuffle,
+                repeat: 1,
+            });
+            b.paper = None;
+        }
+    }
+    spec
+}
+
+fn compare(base: &Document, split: &[Editor; 2], whole: &Editor) {
+    for y in 0..base.height.div_ceil(tiles::EDGE) {
+        for x in 0..base.width.div_ceil(tiles::EDGE) {
+            let key = [x, y];
+            let read = |d: &Document| d.current_plane().tile(key).cloned();
+            let p = ((x ^ y) & 1) as usize;
+            let ours = read(split[p].doc());
+            let other = read(split[1 - p].doc());
+            let expected = read(whole.doc());
+            let initial = read(base);
+            assert!(ours.as_ref().map(|t| t.pixels()) == expected.as_ref().map(|t| t.pixels()),
+                "single and parallel planes differ at {key:?}");
+            assert!(other.as_ref().map(|t| t.pixels()) == initial.as_ref().map(|t| t.pixels()),
+                "foreign tile written at {key:?}");
+        }
+    }
+}
+
+#[test]
+fn dry_material_partitions_share_tip_sequence_pressure_tilt_and_real_release() {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut doc = Document::new(401, 263, depth).unwrap();
+        for y in 52..212 {
+            let row = doc.active_mut().pixels.row_mut(128, y, 401);
+            for (i, px) in row.iter_mut().enumerate() {
+                *px = [62903, (i * 79) as u16, 30125, if i % 7 == 0 { 0 } else { (y * 139) as u16 }];
+            }
+        }
+        for case in 0..3 {
+            let spec = textured(case);
+            let (a, b) = Editor::bitmap_workers(&doc, &spec).unwrap();
+            let mut split = [a, b];
+            let mut whole = Editor::new(doc.clone());
+            assert!(whole.begin(spec));
+            let mut contacts = 0;
+            for (i, [x, y, p]) in [[-3.75, 7.1, 0.45], [73.9, 95.2, 0.92], [219., 136., 0.74],
+                [322.8, 183.3, 0.57], [371., 215., 0.86], [106., 109.25, 0.36]].into_iter().enumerate()
+            {
+                if i == 4 {
+                    whole.start_segment();
+                    for worker in &mut split { worker.start_segment(); }
+                }
+                let mut point = InkPoint::new(x, y, p, 4167 * i as u64);
+                point.tilt_x = 0.17 * i as f32;
+                point.tilt_y = -0.42;
+                let marks = whole.push(point);
+                contacts += marks.len();
+                for worker in &mut split {
+                    assert_eq!(worker.push(point), marks);
+                }
+                compare(&doc, &split, &whole);
+            }
+            assert!(contacts > 2);
+            let up = InkPoint::new(27.17, 82.21, 0., 27601);
+            let sealed = split[0].end_at(up) | split[1].end_at(up);
+            assert_eq!(whole.end_at(up), sealed);
+            compare(&doc, &split, &whole);
+            assert!(whole.undo());
+            for (key, tile) in doc.current_plane().iter() {
+                assert!(whole.doc().current_plane().tile(key).is_some_and(|t| t.pixels() == tile.pixels()));
+            }
+            assert!(whole.redo());
+            compare(&doc, &split, &whole);
+        }
+    }
+}
+
+#[test]
+fn special_transfers_replay_and_derived_planes_keep_the_single_worker() {
+    let doc = Document::new(270, 131, Depth::Sixteen).unwrap();
+    for case in 0..9 {
+        let mut spec = textured(1);
+        let b = &mut spec.brush;
+        match case {
+            0 => b.controls.wet_edges = Some(WetEdges { strength: 0.75, width: 0.1 }),
+            1 => b.controls.deposition = Some(Deposition { adhesion: 0.74, glaze: 0.44 }),
+            2 => b.controls.closed_fill = true,
+            3 => b.controls.size = vec![Driver { source: InputSource::Progress, ..Default::default() }],
+            4 => b.controls.paper_surface = Some(PaperSurface { softness: 0.77, ..Default::default() }),
+            5 => b.controls.head_profile = Curve(vec![[0., 0.], [0.5, 0.8], [1., 1.]]),
+            6 => b.color_pickup = 0.17,
+            7 => b.sample_lower = true,
+            _ => b.taper_end = 23.,
+        }
+        assert!(Editor::bitmap_workers(&doc, &spec).is_none(), "case {case}");
+    }
+}

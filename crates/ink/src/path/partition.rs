@@ -1,5 +1,37 @@
 use super::*;
 
+impl Brush {
+    /// Preflight immutable, independent stamps before either worker takes a
+    /// document snapshot. Per-contact streams run identically on both workers.
+    /// Tile ownership only affects the scanline writes, never input filtering,
+    /// spacing, tip selection, paper coordinates or random draws.
+    pub fn supports_tile_workers(&self, ink: Color) -> bool {
+        let c = &self.controls;
+        if self.dual.is_some() || self.uses_liquid() || self.sample_lower
+            || self.needs_length() || self.paint_mode != Default::default()
+            || self.symmetry != crate::Symmetry::None || self.continuous(Tool::Brush)
+            || c.closed_fill || c.ribbon.is_some() || c.pigment.is_some()
+            || c.contact_wash || c.deposition.is_some() || c.wet_edges.is_some()
+        {
+            return false;
+        }
+        // Preserve the existing single-tip and batched round cases.
+        if self.sequence.is_none() && *c == crate::Controls::default()
+            && (self.tip.is_some() || self.supports_round_packets(ink))
+        {
+            return true;
+        }
+        // Do not construct large derived texture planes on two workers.
+        // A plain warped/rotated paper is only a per-dab coordinate map.
+        (224.0..=2048.).contains(&self.size)
+            && !self.has_procedural() && !self.has_head_profile()
+            && c.paper_surface.is_none() && c.paper_recipe.is_none()
+            && (self.tip.is_some()
+                || self.sequence.as_ref().is_some_and(|s| !s.tips.is_empty())
+                || (self.texture.is_some() && self.texture_strength > 0.))
+    }
+}
+
 /// Opt in before the first sample. Never partition pickups, a second head,
 /// implicit contours or other tools which read outside their destination.
 /// The caller must use the same base, seed and sample sequence on both halves.
@@ -9,10 +41,7 @@ impl Stroke {
         if !edge.is_power_of_two() || !(32..=1024).contains(&edge)
             || self.cursor.point.is_some() || self.motion.latest.is_some()
             || self.raster.partition.is_some() || self.tool != Tool::Brush
-            || (b.tip.is_none() && !self.can_batch()) || b.dual.is_some() || b.sequence.is_some()
-            || b.uses_liquid() || b.sample_lower || b.needs_length()
-            || b.controls != Default::default() || b.paint_mode != Default::default()
-            || b.symmetry != crate::Symmetry::None || b.continuous(self.tool)
+            || self.raster.scalar || !b.supports_tile_workers(self.color)
             || self.closed.is_some() || self.ribbon.is_some() || self.pull.is_some()
         {
             return false;

@@ -248,3 +248,151 @@ fn automatic_policy_keeps_small_and_wet_contacts_on_one_lane() {
     spec.tool = Tool::Smudge;
     assert!(!pair.begin(&doc, &spec));
 }
+
+fn independent_material(pose: &str) -> StrokeSpec {
+    use mousedraw_ink::{Driver, InputSource, Paper, PaperMapping, PaperMotion, SequenceMode, TipSequence};
+    let mut spec = example();
+    let b = &mut spec.brush;
+    b.size = if pose == "sequence" { 256. } else { 512. };
+    b.spacing = 0.19;
+    b.tilt = true;
+    b.texture = Texture::new(53, 45, (0..53 * 45)
+        .map(|i| (i as u16).wrapping_mul(3461)).collect());
+    b.texture_strength = 0.83;
+    b.texture_angle = 0.41;
+    b.texture_scale = 0.68;
+    b.paper = Some(Paper { depth: 0.37, stretch: 1.21 });
+    b.controls.opacity = vec![Driver {
+        source: InputSource::Pressure, minimum: 0.31, jitter: 0.07, ..Default::default()
+    }];
+    b.controls.mirror_jitter = [true, true];
+    b.controls.pigment_jitter = [0.23, 0.37];
+    match pose {
+        "fixed" => {
+            b.tip = None;
+            b.hardness = 0.54;
+            b.controls.paper_gradation = Some(0.37);
+        }
+        "warp" => {
+            b.controls.paper_motion = Some(PaperMotion {
+                mapping: PaperMapping::Warp, relative: true, phase: 0.47, offset: 0.31,
+                angle: 0.73, scale: 0.69,
+            });
+        }
+        "sequence" => {
+            b.paper = None;
+            b.sequence = Some(TipSequence {
+                tips: vec![b.tip.take().unwrap(), Texture::new(2, 1, vec![63411, 701]).unwrap()],
+                mode: SequenceMode::Shuffle,
+                repeat: 1,
+            });
+        }
+        _ => unreachable!(),
+    }
+    spec
+}
+
+#[test]
+fn material_worker_cancellation_keeps_prior_tiles_and_publishes_each_prefix_once() {
+    let mut doc = Document::new(514, 271, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(128, 122, 514).fill([60217, 413, 11285, 27919]);
+    let spec = independent_material("sequence");
+    let mut pair = Pair::default();
+    pair.switch(true);
+    let samples = Arc::new(path(24));
+    let packet = |start, count| Input {
+        samples: samples.clone(), start, count, offset: start, gaps: vec![11],
+        end: (start + count == 24).then_some(Some(samples[24])), ticket: None,
+    };
+    assert!(pair.begin(&doc, &spec));
+    let first = pair.render(packet(0, 3)).unwrap();
+    let published = first.image.clone();
+    let ticket = Arc::new(());
+    let cancelled = Input { ticket: Some(Arc::downgrade(&ticket)), ..packet(3, 21) };
+    drop(ticket);
+    assert!(pair.render(cancelled).is_none());
+    assert!(!pair.active());
+    let mut reference = Editor::new(doc.clone());
+    assert!(pair.begin(&doc, &spec));
+    assert!(reference.begin(spec));
+    for (start, count) in [(0, 3), (3, 12), (15, 9)] {
+        for i in start..start + count {
+            if i == 11 { reference.start_segment(); }
+            reference.push(samples[i]);
+        }
+        let expected = (start + count == 24).then(|| reference.end_at(samples[24]));
+        let frame = pair.render(packet(start, count)).unwrap();
+        assert_eq!(frame.sealed, expected);
+        identical(&frame.image, reference.doc().current_plane());
+        if start == 0 { identical(&published, &frame.image); }
+    }
+    assert!(!pair.active());
+    assert!(reference.undo());
+    identical(reference.doc().current_plane(), doc.current_plane());
+}
+
+#[test]
+#[ignore = "paired serial and independent material stamp workers, release only"]
+fn paired_material_worker_delivery() {
+    let points: Vec<_> = path(119).into_iter().enumerate().map(|(i, p)| {
+        let t = i as f32 * 0.057;
+        InkPoint {
+            x: 197.3 + p.x * 1.28, y: 117.5 + p.y * 1.25,
+            tilt_x: 0.63 * t.sin(), tilt_y: 0.19 * t.cos(), ..p
+        }
+    }).collect();
+    let (&up, samples) = points.split_last().unwrap();
+    let mut workers = [Paint::paired_worker(2), Paint::paired_worker(3)];
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut doc = Document::new(1079, 695, depth).unwrap();
+        for y in 176..492 {
+            doc.active_mut().pixels.row_mut(384, y, 1079)
+                .fill([1201, 60311, 5277, (y * 113) as u16]);
+        }
+        for pose in ["sequence", "fixed", "warp"] {
+            let spec = independent_material(pose);
+            let mut check = Pair::default();
+            check.switch(true);
+            assert!(check.begin(&doc, &spec));
+            drop(check);
+            let mut reference = Editor::new(doc.clone());
+            assert!(reference.begin(spec.clone()));
+            for (i, &point) in samples.iter().enumerate() {
+                if i == 65 { reference.start_segment(); }
+                reference.push(point);
+            }
+            assert!(reference.end_at(up));
+            let mut full = [Vec::new(), Vec::new()];
+            let mut tail = [Vec::new(), Vec::new()];
+            for cycle in 0..13 {
+                for i in [cycle % 2, 1 - cycle % 2] {
+                    let mut editor = Editor::new(doc.clone());
+                    let mut timing = Timing::default();
+                    let worker = &mut workers[i];
+                    let start = Instant::now();
+                    assert!(worker.start(&mut editor, spec.clone(), samples[0]));
+                    for (index, &point) in samples.iter().enumerate().skip(1) {
+                        if index == 65 { worker.resume_segment(&mut editor, point); }
+                        else { worker.point(&mut editor, point); }
+                    }
+                    let lift = Instant::now();
+                    worker.release_at(&mut editor, up, lift);
+                    worker.finish_all(&mut editor, &mut timing);
+                    let done = Instant::now();
+                    assert!(worker.worker_available());
+                    identical(editor.doc().current_plane(), reference.doc().current_plane());
+                    if cycle >= 2 {
+                        full[i].push((done - start).as_nanos());
+                        tail[i].push((done - lift).as_nanos());
+                    }
+                }
+            }
+            for i in 0..2 {
+                full[i].sort_unstable();
+                tail[i].sort_unstable();
+                println!("measurement material_worker_delivery size={} pose={pose} depth={depth:?} lanes={} repetitions=11 packet_to_commit_p50_ns={} packet_to_commit_p95_ns={} lift_to_commit_p50_ns={} lift_to_commit_p95_ns={}",
+                    spec.brush.size, i + 1, full[i][5], full[i][10], tail[i][5], tail[i][10]);
+            }
+        }
+    }
+}
