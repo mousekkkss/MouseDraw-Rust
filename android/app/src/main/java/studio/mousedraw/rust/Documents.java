@@ -23,6 +23,7 @@ import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 
 /** Read user-selected originals once. Only an explicit Create Document can write outside the app. */
 final class Documents {
@@ -42,6 +43,7 @@ final class Documents {
     private final ArrayDeque<String> queue = new ArrayDeque<>();
     private final File privateRoot, cacheRoot;
     private String current;
+    private LegacyPicker legacyPicker;
 
     Documents(Activity activity, RenderLoop renderer, Bundle state) {
         this.activity = activity;
@@ -53,10 +55,21 @@ final class Documents {
     }
 
     void saveState(Bundle state) { if (current != null) state.putString(PENDING, current); }
-    void close() { io.shutdown(); }
+    void close() {
+        if (legacyPicker != null) legacyPicker.close();
+        io.shutdown();
+    }
     void open() { queue.add(""); next(); }
     void openBatch() { queue.add(BATCH); next(); }
-    void openLegacy() { queue.add(LEGACY); next(); }
+    void restoreAndroid() {
+        if (LEGACY.equals(current) || queue.contains(LEGACY)
+                || (legacyPicker != null && legacyPicker.active())) return;
+        legacyPicker = new LegacyPicker(activity, renderer, io, cacheRoot);
+        legacyPicker.choose(() -> {
+            queue.add(LEGACY);
+            next();
+        });
+    }
     void export(String path) {
         if (path.isEmpty()) {
             renderer.message(RenderLoop.STATUS, "未找到导出文件");
@@ -144,11 +157,8 @@ final class Documents {
         if (request == IMPORT && LEGACY.equals(source)) {
             if (status == Activity.RESULT_OK && uri != null
                     && ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
-                io.execute(() -> {
-                    File copy = stage(uri, true);
-                    if (copy == null) renderer.message(RenderLoop.STATUS, "请选择已导出的 MDS，并检查剩余空间");
-                    else renderer.message(RenderLoop.ANDROID_COPY, copy.getAbsolutePath());
-                });
+                legacyPicker = new LegacyPicker(activity, renderer, io, cacheRoot);
+                legacyPicker.fromDocument(stop -> stage(uri, stop));
             } else renderer.message(RenderLoop.STATUS, "已取消导入");
             next();
             return true;
@@ -178,6 +188,7 @@ final class Documents {
             case "image/webp" -> "MouseDraw.webp";
             case "image/vnd.adobe.photoshop" -> "MouseDraw.psd";
             case "image/tiff" -> "MouseDraw.tiff";
+            case "application/zip" -> "MouseDraw.zip";
             default -> "MouseDraw.mds";
         };
     }
@@ -219,25 +230,30 @@ final class Documents {
     }
 
     private File stage(Uri uri) {
-        return stage(uri, false);
+        return stage(uri, null);
     }
 
-    private File stage(Uri uri, boolean legacy) {
+    private File stage(Uri uri, BooleanSupplier cancelled) {
+        boolean legacy = cancelled != null;
         File directory = null, copy = null;
         try {
             String title = displayName(uri);
             if (legacy) {
-                if (!title.toLowerCase(Locale.ROOT).endsWith(".mds")) return null;
-                title = title.substring(0, title.length() - 4) + ".mds";
+                String lower = title.toLowerCase(Locale.ROOT);
+                if (cancelled.getAsBoolean() || (!lower.endsWith(".mds") && !lower.endsWith(".zip"))) {
+                    return null;
+                }
+                title = LegacyLibrary.title(title.substring(0, title.length() - 4))
+                        + (lower.endsWith(".zip") ? ".zip" : ".mds");
             }
             directory = Files.createTempDirectory(cacheRoot.toPath(), "import-").toFile();
             copy = new File(directory, title);
             long free = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
             long limit = Math.max(0, free - RESERVED);
-            if (legacy) limit = Math.min(limit, 1792L << 20);
+            if (legacy) limit = Math.min(limit, LegacyMds.DOCUMENT_LIMIT);
             try (InputStream in = resolver.openInputStream(uri);
                     FileOutputStream out = new FileOutputStream(copy)) {
-                if (in == null || transfer(in, out, limit) == 0) {
+                if (in == null || transfer(in, out, limit, cancelled) == 0) {
                     throw new IOException("Empty import");
                 }
                 out.getFD().sync();
@@ -272,10 +288,18 @@ final class Documents {
     }
 
     static long transfer(InputStream source, OutputStream dest, long limit) throws IOException {
+        return transfer(source, dest, limit, null);
+    }
+
+    static long transfer(InputStream source, OutputStream dest, long limit, BooleanSupplier cancelled)
+            throws IOException {
         byte[] block = new byte[256 * 1024];
         long written = 0;
         int count;
-        while ((count = source.read(block)) != -1) {
+        while (true) {
+            if (cancelled != null && cancelled.getAsBoolean()) throw new IOException("已停止导入");
+            count = source.read(block);
+            if (count == -1) break;
             if (count <= 0 || count > limit - written) throw new IOException("Invalid stream or insufficient storage");
             dest.write(block, 0, count);
             written += count;
