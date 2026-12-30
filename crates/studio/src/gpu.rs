@@ -219,6 +219,19 @@ impl Gpu {
     }
 }
 
+// Building the native brush and layer pipelines is synchronous during
+// attach. Prefer the Vulkan path before compiling those shaders with the
+// Windows DX12 backend. Retain a per-process override for driver issues.
+fn surface_backends(windows: bool, dx12_first: bool) -> [Backends; 3] {
+    if !windows {
+        [Backends::VULKAN, Backends::GL, Backends::empty()]
+    } else if dx12_first {
+        [Backends::DX12, Backends::VULKAN, Backends::GL]
+    } else {
+        [Backends::VULKAN, Backends::DX12, Backends::GL]
+    }
+}
+
 impl Display {
     /// Safety: the host must keep both handles alive through detach, on their owner thread.
     pub unsafe fn attach(
@@ -229,11 +242,9 @@ impl Display {
     ) -> Result<Self, String> {
         let mut errors = Vec::new();
         let mut startup_failures = Vec::new();
-        let options = if cfg!(windows) {
-            [Backends::DX12, Backends::VULKAN, Backends::GL]
-        } else {
-            [Backends::VULKAN, Backends::GL, Backends::empty()]
-        };
+        let dx12_first = cfg!(windows) && std::env::var("MOUSEDRAW_WINDOWS_GPU")
+            .is_ok_and(|name| name.eq_ignore_ascii_case("dx12"));
+        let options = surface_backends(cfg!(windows), dx12_first);
         for backends in options {
             if backends.is_empty() {
                 continue;
@@ -358,6 +369,14 @@ impl Display {
 mod extent_tests {
     use super::{AcquireRetry, Duration, Extent, Instant, Resize};
     use wgpu::SurfaceError::{Lost, OutOfMemory, Outdated, Timeout};
+
+    #[test]
+    fn windows_prefers_vulkan_and_retains_explicit_dx12_and_gl_fallbacks() {
+        use super::{Backends as B, surface_backends};
+        assert_eq!(surface_backends(true, false), [B::VULKAN, B::DX12, B::GL]);
+        assert_eq!(surface_backends(true, true), [B::DX12, B::VULKAN, B::GL]);
+        assert_eq!(surface_backends(false, true), [B::VULKAN, B::GL, B::empty()]);
+    }
 
     #[test]
     fn a_permanently_stalled_surface_reaches_native_recovery_despite_frequent_input() {
