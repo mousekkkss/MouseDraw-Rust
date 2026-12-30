@@ -247,7 +247,7 @@ fn painter_sampling(brush: &Brush, source_effect: bool) -> Sampling {
 pub(crate) fn painter(
     raw: &Value,
     budget: &mut Budget,
-    mut lookup: impl FnMut(&str, Use, bool, &mut Budget) -> Parse<Option<Texture>>,
+    mut lookup: impl FnMut(&crate::archive::AssetRef<'_>, Use, bool, &mut Budget) -> Parse<Option<Texture>>,
 ) -> Parse<Preset> {
     let head = &raw["head-properties"];
     let source = &raw["source-properties"];
@@ -281,6 +281,8 @@ pub(crate) fn painter(
     let paper_name = text(source, "stroke texture");
     let custom = text(source, "custom-head");
     let paper = text(source, "custom-stroke texture");
+    let tip_path = prbr::asset(head_name, custom)?;
+    let paper_path = prbr::asset(paper_name, paper)?;
     let mut brush = Brush {
         size: paint.size,
         opacity,
@@ -336,10 +338,9 @@ pub(crate) fn painter(
         texture_angle: prbr::angle(texture, false),
         ..Default::default()
     };
-    brush.tip = if custom.is_empty() && prbr::android_resource(head_name).is_some() {
-        None
-    } else {
-        lookup(if custom.is_empty() { head_name } else { custom }, Use::Head, false, budget)?
+    brush.tip = match tip_path {
+        Some(path) => lookup(&path, Use::Head, false, budget)?,
+        None => None,
     };
     let mut graphite = false;
     if brush.tip.is_none() {
@@ -393,10 +394,9 @@ pub(crate) fn painter(
     // Preserve the old decoded polarity for a plain sampled texture. For
     // shaped paper the response is evaluated before material inversion.
     let builtin = prbr::android_resource(paper_name);
-    brush.texture = if paper.is_empty() && builtin.is_some() {
-        None
-    } else {
-        lookup(paper_ref, Use::Paper, invert && curve.0.is_empty(), budget)?
+    brush.texture = match paper_path {
+        Some(path) => lookup(&path, Use::Paper, invert && curve.0.is_empty(), budget)?,
+        None => None,
     };
     let kind = if paper.is_empty() && brush.texture.is_none() {
         if graphite { Some(PaperKind::Graphite) } else { paper_kind(builtin.unwrap_or(paper_name)) }

@@ -4,6 +4,7 @@ use super::*;
 use crate::timing::Timing;
 use mousedraw_canvas::{Document,Editor,Depth,StrokeSpec,Tool,InkPoint};
 use std::path::PathBuf;
+mod point_progress;
 
 fn event(phase:Phase,n:u64)->Pointer{
     Pointer{phase,source:Source::Pen,id:182,time_us:7_000+n*1000,x:432.+n as f32*18.,y:322.,
@@ -137,6 +138,9 @@ fn physical_clock_is_optional_and_same_timestamp_changes_remain_distinct(){
     let row=&run.stats.lanes[0];
     assert_eq!((row.strokes,row.moves,row.lifts,row.changes),(1,2,1,1));
     assert_eq!(row.worker_points,3);
+    assert_eq!((row.point_worker.n,row.point_adoption.n),(3,3));
+    assert_eq!(row.point_clean_batch+row.point_dirty_batch,3);
+    assert_eq!(row.point_progress_dropped,0);
     assert_eq!(row.down.n,0);
     tracker.canvas(d.projects.current.key,d.editor.revision(),d.editor.doc().active);
     tracker.present(frame(Instant::now()));
@@ -207,5 +211,12 @@ fn offscreen_feedback_is_acknowledged_only_when_the_gpu_callback_encodes(){
     let row=&paint.diagnostics.run.as_ref().unwrap().stats.lanes[0];
     assert_eq!((row.down.n,row.motion.n,row.drawn_by_preview),(1,1,2));
     assert_eq!(row.drawn_by_raster,0);
+    // The preview consumed presentation probes only. The independent
+    // progress probes still have to observe the raster acknowledgements.
+    paint.finish_all(&mut editor,&mut Timing::default());
+    let row=&paint.diagnostics.run.as_ref().unwrap().stats.lanes[0];
+    assert_eq!((row.point_worker.n,row.point_adoption.n),(2,2));
+    assert_eq!(row.point_clean_batch+row.point_dirty_batch,2);
+    assert_eq!(row.point_progress_dropped,0);
     paint.cancel(&mut editor);
 }

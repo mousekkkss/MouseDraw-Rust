@@ -77,6 +77,16 @@ pub(super) struct Lane{
     pub worker_replays:u64,
     pub worker_batches:u64,
     pub pending_high:usize,
+    /// Accepted Down/Move observations, once per input that advanced the
+    /// point log. Times start at application receipt, not the device clock.
+    pub point_worker:Series,
+    pub point_adoption:Series,
+    /// Counts of observations grouped by their first covering packet.
+    /// A dirty packet does not imply that each of its points emitted ink.
+    pub point_dirty_batch:u64,
+    pub point_clean_batch:u64,
+    pub point_progress_dropped:u64,
+    pub point_progress_peak:usize,
     pub down:Series,
     pub motion:Series,
     pub device_down:Series,

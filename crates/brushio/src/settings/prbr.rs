@@ -3,6 +3,7 @@
 //! profiles already carry their own precision and bypass this conversion.
 use super::{ToolSettings, Value, tool_values};
 use crate::OriginalTool;
+use crate::{Parse, archive::AssetRef};
 
 fn number(from: &Value, key: &str, fallback: f64) -> f64 {
     from[key].as_f64().filter(|n| n.is_finite()).unwrap_or(fallback)
@@ -112,4 +113,16 @@ pub(super) fn android_resource(reference: &str) -> Option<&str> {
         && package.split('.').all(identifier)
         && identifier(key))
         .then_some(key)
+}
+
+/// A custom image supersedes the symbolic source. Only the selected
+/// reference can request archive data, and a custom path is never a symbol.
+pub(super) fn asset<'a>(name: &'a str, custom: &'a str) -> Parse<Option<AssetRef<'a>>> {
+    if !custom.is_empty() {
+        return AssetRef::parse(custom).map(Some);
+    }
+    if name.is_empty() || android_resource(name).is_some() {
+        return Ok(None);
+    }
+    AssetRef::parse(name).map(Some)
 }

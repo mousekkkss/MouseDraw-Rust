@@ -33,6 +33,10 @@ impl Session{
             "application_submission_hz":rates,
             "max_active_contacts":TRACKS,
             "max_pending_observations_per_contact":WAITERS,
+            "max_pending_progress_per_contact":WAITERS,
+            "point_progress":"receipt_to_first_covering_batch_completed_and_adopted",
+            "point_batch_classification":"counts_of_down_move_inputs_by_first_batch_change",
+            "individual_point_ink_verified":false,
             "aggregate":&self.stats,
         })
     }
@@ -129,12 +133,16 @@ impl Monitor{
                         q.drawn_by_preview,q.drawn_by_raster,q.prediction_dabs));
                     ui.label(format!("计算 {} 个轨迹点，{} 批，合并输入 {} 个，未关联帧 {} 个",
                         q.worker_points,q.worker_batches,q.raw_merged,q.raw_no_frame));
+                    ui.label(format!("首个覆盖批次有变化 {} 点，无变化 {} 点。单笔最多等待 {} 点，未计入进度 {} 点",
+                        q.point_dirty_batch,q.point_clean_batch,q.point_progress_peak,q.point_progress_dropped));
+                    ui.small("逐点从工作台收到落笔或移动事件计时，到首次覆盖该点的整批任务算完、由主线程采纳。批次有变化不代表每个点都落墨。同步回退时只在收笔时确认。");
                     if q.no_projection>0||q.synthetic_ends>0{
                         ui.label(format!("未匹配提交修订 {} 笔，缺少真实抬笔 {} 笔",q.no_projection,q.synthetic_ends));
                     }
                     rows(ui,SOURCES[i],&[
                         ("落笔收点到反馈",&q.down),("移动收点到反馈",&q.motion),
                         ("设备落笔到反馈",&q.device_down),("设备移动到反馈",&q.device_motion),
+                        ("逐点收点到批次算完",&q.point_worker),("逐点收点到主线程采纳",&q.point_adoption),
                         ("收笔到算完",&q.lift_worker),("算完到主线程采纳",&q.worker_adoption),
                         ("收笔到采纳",&q.lift_adoption),("收笔到正式帧",&q.lift_projection),
                         ("设备抬笔到正式帧",&q.device_lift_projection),

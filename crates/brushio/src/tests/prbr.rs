@@ -427,3 +427,104 @@ fn qualified_icons_cannot_be_used_as_custom_images_or_paths() {
     let b = import("custom.prbr", &bytes).unwrap().remove(0).brush;
     assert!(b.tip.is_some() && b.texture.is_some());
 }
+
+fn wrapped(properties: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":properties})).unwrap()
+}
+
+#[test]
+fn invalid_selected_resources_fail_before_lookup_in_every_painter_reader() {
+    let long = format!("./{}", "x".repeat(641));
+    for (field, name) in [
+        ("head", "file:///head_ink_bleed"),
+        ("head", "org.example:drawable/../head_copic_flat"),
+        ("head", r".\tips\..\head_copic_flat"),
+        ("head", "org..example:drawable/brush_head_proko_pencil"),
+        ("head", "/root/head_charcoal_fine"),
+        ("stroke texture", "https://example.invalid/texture_4"),
+        ("stroke texture", r"C:\material\texture_4"),
+        ("stroke texture", "tiles/thumbnail.png"),
+        ("custom-head", "org.example:drawable/head_copic_flat"),
+        ("custom-stroke texture", "org.example:raw/texture_4"),
+        ("custom-stroke texture", "./items//tile.png"),
+        ("custom-stroke texture", "texture/"),
+        ("custom-stroke texture", long.as_str()),
+    ] {
+        let mut raw = simple();
+        raw["source-properties"][field] = json!(name);
+        let plain = serde_json::to_vec(&raw).unwrap();
+        let signed = wrapped(&raw);
+        let pack = zip(&[("properties.json", &plain)]);
+        let expected = "笔刷素材引用路径无效";
+        for (ext, bytes) in [("prbr", &pack), ("json", &plain), ("mdbrush", &signed)] {
+            assert_eq!(import(ext, bytes).err().as_deref(), Some(expected), "{ext} {field} {name}");
+        }
+        for bytes in [&plain, &signed] {
+            assert_eq!(crate::migration::backup(bytes).err().as_deref(), Some(expected), "{field} {name}");
+        }
+        // A broken entry in the old desktop store must not replace a
+        // healthy record with the same ID or invalidate its favorite.
+        let copied = json!({
+            "brushes":[
+                {"key":"good","value":{"tip":"round","name":"keep","size":23}},
+                {"key":"good","value":{"properties":raw}}
+            ],
+            "localStorage":{"md:favoriteBrushes":["good"]}
+        });
+        let restored = crate::migration::backup(&serde_json::to_vec(&copied).unwrap()).unwrap();
+        assert_eq!(restored.presets.len(), 1);
+        assert_eq!(restored.presets[0].brush.size, 23.);
+        assert_eq!(restored.favorites, [0]);
+        assert!(restored.warnings.iter().any(|s| s.contains(expected)));
+    }
+}
+
+#[test]
+fn qualified_painter_sources_keep_their_tool_and_precision_across_all_records() {
+    let mut raw = simple();
+    raw["source-properties"] = json!({
+        "head":"org.example:drawable/head_copic_flat", "stroke texture":"org.example:raw/texture_4"
+    });
+    let plain = serde_json::to_vec(&raw).unwrap();
+    let record = wrapped(&raw);
+    let expected = open(&raw);
+    let desktop = json!({"brushes":{"prbr-1":{"properties":raw}}});
+    for preset in [
+        import("json", &plain).unwrap().remove(0),
+        import("mdbrush", &record).unwrap().remove(0),
+        crate::migration::backup(&record).unwrap().presets.remove(0),
+        crate::migration::backup(&serde_json::to_vec(&desktop).unwrap()).unwrap().presets.remove(0),
+    ] {
+        for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+            for high in [false, true] {
+                assert_eq!(preset.for_tool(tool).at_contact(tool, high),
+                           expected.for_tool(tool).at_contact(tool, high));
+            }
+        }
+    }
+}
+
+#[test]
+fn normalized_custom_aliases_keep_local_and_parent_priority_with_precise_alpha() {
+    let mut raw = simple();
+    raw["source-properties"] = json!({
+        "head":"org.example:mipmap/head_copic_flat", "custom-head":r".\tips\ink.png",
+        "stroke texture":"org.example:raw/texture_4", "custom-stroke texture":"./materials/tile"
+    });
+    let tip = alpha_image(&[0, 1, 40111, 65535]);
+    let paper = alpha_image(&[13, 30501, 65535]);
+    let shadow = alpha_image(&[65535, 0]);
+    let child = zip(&[
+        ("child/properties.json", raw.to_string().as_bytes()),
+        ("child/tips/ink.png", &tip),
+        ("tips/ink.png", &shadow),
+    ]);
+    let pack = zip(&[
+        ("painter.prbr", &child),
+        ("shared/tile.png", &paper),
+        ("child/tips/ink.png", &shadow),
+    ]);
+    let b = import("przp", &pack).unwrap().remove(0).brush;
+    assert_eq!(b.tip.as_ref().unwrap().coverage(), &[0, 1, 40111, 65535]);
+    assert_eq!(b.texture.as_ref().unwrap().coverage(), &[13, 30501, 65535]);
+}

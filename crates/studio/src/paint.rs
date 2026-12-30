@@ -852,15 +852,17 @@ impl Paint {
         #[cfg(test)]
         if !self.overlap_frames{return;}
         // Until a seal is sent, every possible answer is a movement prefix.
-        // A waiting hardware up may now have a free slot. Send it only AFTER
-        // draining the replies, and leave its own result for a frame boundary.
+        // Refill a freed slot with the unsent suffix even if the stylus has
+        // stopped moving. Drain replies before sending a waiting hardware up
+        // so only a frame boundary can adopt the terminal result.
         if self.lane.is_none() || !self.trails.front()
             .is_some_and(|t| t.in_flight!=0 && !t.seal_sent) {
             return;
         }
         self.take_ready(editor,timing);
-        if self.lane.is_some() && self.trails.front()
-            .is_some_and(|t| t.released.is_some() && t.in_flight<2 && !t.seal_sent) {
+        if self.lane.is_some() && self.trails.front().is_some_and(|t| {
+            t.in_flight < 2 && !t.seal_sent && (t.sent < t.points.len() || t.released.is_some())
+        }) {
             self.dispatch(editor);
         }
     }
@@ -1057,6 +1059,7 @@ mod tests {
     mod fence;
     mod segments;
     mod overlap;
+    mod suffix;
 
     #[test]
     fn active_pigment_uses_authoritative_frames_instead_of_a_normal_colour_prediction() {

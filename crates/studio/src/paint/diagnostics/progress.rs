@@ -1,0 +1,51 @@
+//! The paint worker acknowledges a prefix of the raw point log. A preview
+//! can reach the screen before the corresponding raster batch completes,
+//! and a batch can consume points without changing any tile. This queue
+//! therefore has an independent lifetime from the presentation probes.
+use super::{Lane, WAITERS};
+use std::{collections::VecDeque, time::Instant};
+
+struct Receipt {
+    through: usize,
+    received: Instant,
+    down: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Progress(VecDeque<Receipt>);
+
+impl Progress {
+    pub(super) fn receive(&mut self, row:&mut Lane, through:usize, received:Instant, down:bool) {
+        if self.0.len()==WAITERS {
+            // Retain the first press until acknowledged, then the most
+            // recent motions. Never trim or delay the real input stream.
+            let keep_down=self.0.front().is_some_and(|p|p.down);
+            self.0.remove(usize::from(keep_down));
+            row.point_progress_dropped+=1;
+        }
+        self.0.push_back(Receipt { through, received, down });
+        row.point_progress_peak=row.point_progress_peak.max(self.0.len());
+    }
+
+    // Only the first acknowledgement of a point is eligible. Later replays,
+    // including the seal at an unchanged prefix, cannot reclassify the point.
+    pub(super) fn acknowledge(&mut self,row:&mut Lane,through:usize,computed:Instant,adopted:Instant,dirty:bool) {
+        while self.0.front().is_some_and(|p|p.through<=through) {
+            let point=self.0.pop_front().unwrap();
+            if point.received>computed || computed>adopted {
+                // Do not manufacture zero-duration successes or give the
+                // two histograms different sample populations.
+                row.point_progress_dropped+=1;
+                continue;
+            }
+            row.point_worker.measure(point.received,computed);
+            row.point_adoption.measure(point.received,adopted);
+            if dirty { row.point_dirty_batch+=1; } else { row.point_clean_batch+=1; }
+        }
+    }
+
+    pub(super) fn discard(&mut self,row:&mut Lane) {
+        row.point_progress_dropped+=self.0.len() as u64;
+        self.0.clear();
+    }
+}

@@ -8,6 +8,7 @@ use mousedraw_preview::diagnostics::{Scope,Signal};
 use std::{collections::VecDeque,time::{Duration,Instant}};
 mod matrix;
 mod panel;
+mod progress;
 mod resources;
 pub(crate) mod network;
 #[cfg(test)]mod tests;
@@ -35,6 +36,7 @@ struct Contact{
     project:u64,
     lane:usize,
     outstanding:VecDeque<Pending>,
+    progress:progress::Progress,
     signal:Signal,
     last:usize,
     worker:usize,
@@ -46,6 +48,7 @@ struct Contact{
 impl Contact{
     fn new(serial:u64,project:u64,source:Source)->Self{
         Self{serial,project,lane:lane(source),outstanding:VecDeque::new(),signal:Signal::default(),
+            progress:progress::Progress::default(),
             last:0,worker:0,projected:None,dirty:0,lift:None,result:None}
     }
     fn receive(&mut self,row:&mut Lane,p:Phase,n:usize,at:Sample)->bool{
@@ -65,6 +68,12 @@ impl Contact{
             return false;
         }
         self.last=n;
+        if n>self.worker {
+            self.progress.receive(row,n,at.received,p==Phase::Down);
+        } else {
+            // An already acknowledged prefix has no new timing evidence.
+            row.point_progress_dropped+=1;
+        }
         let full=self.outstanding.len()==WAITERS;
         if full{
             // Keep the initial contact. Losing an observation never alters
@@ -79,6 +88,7 @@ impl Contact{
              computed:Instant,adopted:Instant){
         row.worker_batches+=1;
         if n>self.worker{
+            self.progress.acknowledge(row,n,computed,adopted,dirty);
             row.worker_points+=(n-self.worker)as u64;
             self.worker=n;
         }else if n<self.worker{
@@ -118,6 +128,7 @@ impl Contact{
             }
         }
         if let Some(changed)=self.result{
+            self.progress.discard(row);
             if changed&&visible{
                 if let Some(up)=self.lift{
                     row.lift_projection.measure(up.received,now);
@@ -153,7 +164,8 @@ impl Session{
             network:network::Inbox::default()}
     }
     fn retire(&mut self){
-        if let Some(old)=self.tracks.pop_front(){
+        if let Some(mut old)=self.tracks.pop_front(){
+            old.progress.discard(&mut self.stats.lanes[old.lane]);
             self.stats.operations.archived_contacts+=1;
             self.stats.operations.dropped_observations+=old.outstanding.len()as u64;
         }
@@ -245,8 +257,10 @@ impl Monitor{
     }
     pub(super) fn cancel(&mut self,serial:u64){
         if let Some(s)=self.session()&&let Some(i)=s.tracks.iter().position(|t|t.serial==serial){
-            let t=s.tracks.remove(i).unwrap();
-            s.stats.lanes[t.lane].cancelled+=1;
+            let mut t=s.tracks.remove(i).unwrap();
+            let row=&mut s.stats.lanes[t.lane];
+            t.progress.discard(row);
+            row.cancelled+=1;
         }
     }
     pub(super) fn restart(&mut self){

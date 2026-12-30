@@ -1,6 +1,7 @@
 use super::{Batch, Budget, MIB, Parse, Problem, debit, mask, settings, title};
 use mask::Use;
 use mousedraw_ink::Texture;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
@@ -35,6 +36,32 @@ fn is_preview(path: &str) -> bool {
         || leaf(path) == ".DS_Store"
         || base.eq_ignore_ascii_case("preview")
         || base.eq_ignore_ascii_case("thumbnail")
+}
+
+/// Validate a selected resource before asking any resolver, including the
+/// empty resolver used by a standalone JSON record or desktop backup.
+/// A pack and its parent must look up exactly the same normalized name.
+pub(crate) struct AssetRef<'a>(Cow<'a, str>);
+
+impl<'a> AssetRef<'a> {
+    pub(crate) fn parse(reference: &'a str) -> Parse<Self> {
+        const INVALID: &str = "笔刷素材引用路径无效";
+        let path = reference.strip_prefix("./")
+            .or_else(|| reference.strip_prefix(".\\"))
+            .unwrap_or(reference);
+        if path.len() > 640 {
+            return Err(INVALID.into());
+        }
+        let name = if path.contains('\\') {
+            Cow::Owned(path.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(path)
+        };
+        if !safe(&name) || is_preview(&name) || name.ends_with('/') {
+            return Err(INVALID.into());
+        }
+        Ok(Self(name))
+    }
 }
 
 fn u16_at(bytes: &[u8], pos: usize) -> Parse<usize> {
@@ -255,21 +282,13 @@ impl<'a> Pack<'a> {
 
     fn resolve(
         &mut self,
-        reference: &str,
+        reference: &AssetRef<'_>,
         dir: &str,
         role: Use,
         invert: bool,
         budget: &mut Budget,
     ) -> Parse<Option<Texture>> {
-        if reference.is_empty() {
-            return Ok(None);
-        }
-        let normalized = reference.replace('\\', "/");
-        let name = normalized.strip_prefix("./").unwrap_or(&normalized);
-        if !safe(name) || is_preview(name) || name.ends_with('/') {
-            return Err("笔刷素材引用路径无效".into());
-        }
-        let Some(index) = self.locate(name, dir) else {
+        let Some(index) = self.locate(&reference.0, dir) else {
             return Ok(None);
         };
         let key = (index, role, invert);
