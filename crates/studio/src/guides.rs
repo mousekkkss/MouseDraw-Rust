@@ -48,6 +48,10 @@ pub struct Guides{
 impl Guides{
     pub fn release_textures(&mut self){if let Some(panel)=&mut self.dialog{panel.release_preview();}}
     pub fn preferences(&self)->&Preferences{&self.prefs}
+    pub(crate) fn snap_checked(&self,code:u16)->bool {
+        let r=&self.display().rulers;
+        match code { 231=>r.ordinary, 232=>r.special, 233=>r.grid, 234=>r.snap, _=>false }
+    }
     pub fn restore_preferences(&mut self,mut p:Preferences){
         p.snaps.strength=p.snaps.strength.clamp(0.,100.);p.snaps.radius=p.snaps.radius.clamp(1.,64.);
         p.angle=if p.angle.is_finite(){p.angle.rem_euclid(360.)}else{0.};

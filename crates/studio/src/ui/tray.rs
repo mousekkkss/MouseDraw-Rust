@@ -25,13 +25,17 @@ impl Page{
 pub(crate) struct Trays{
     page:Option<Page>,
     category:usize,
+    submenu:Option<(u16,Rect,&'static [u16])>,
     mode:Mode,
     key:u64,
 }
 impl Trays{
     pub(crate) fn is(&self,page:Page)->bool{self.page==Some(page)}
     pub(crate) fn open(&self)->bool{self.page.is_some()}
-    pub(crate) fn close(&mut self)->bool{self.page.take().is_some()}
+    pub(crate) fn close(&mut self)->bool{
+        self.submenu=None;
+        self.page.take().is_some()
+    }
 }
 
 #[derive(Clone,Copy)]
@@ -44,14 +48,31 @@ enum Action{
 #[derive(Clone,Copy)]
 struct Entry{
     title:&'static str,icon:Icon,action:Action,
+    children:Option<&'static [u16]>,
 }
 impl Entry{
-    const fn new(title:&'static str,icon:Icon,action:Action)->Self{Self{title,icon,action}}
+    const fn new(title:&'static str,icon:Icon,action:Action)->Self{Self{title,icon,action,children:None}}
     const fn cmd(title:&'static str,icon:Icon,code:u16)->Self{Self::new(title,icon,Action::Command(code))}
     fn tool(d:&Desk,code:u16)->Self{Self::cmd(d.shortcuts.title(code),strip::symbol(code),code)}
     fn enabled(&self,d:&Desk)->bool{
         match self.action{
-            Action::Command(c)=>d.supports_command(c)&&(!d.geometry.active()||matches!(c,26..=28|45|47..=51|55|209..=217|235..=238)),
+            Action::Command(c)=>{
+                if !d.supports_command(c) || (d.geometry.active() && !matches!(c,26..=28|45|47..=51|55|209..=217|235..=238)){
+                    return false;
+                }
+                let selection=d.editor.doc().selection.is_some()||d.selections.quick_active();
+                match c{
+                    177|179|196..=203|207|415=>selection,
+                    178=>d.shell.last_selection.as_ref().is_some_and(|m|m.size()==d.editor.doc().dimensions()),
+                    43|113|129 if d.shell.tray.is(Page::Selection)=>{
+                        let layer=d.editor.doc().active_layer();
+                        selection && (c!=129 || (!layer.locked && layer.mask.is_none()))
+                    }
+                    223=>!d.aids.preferences().locked,
+                    224=>selection&&!d.aids.preferences().locked,
+                    _=>true,
+                }
+            }
             Action::Rule(_)=>!d.aids.busy()&&!d.geometry.active(),
             _=>true,
         }
@@ -59,9 +80,22 @@ impl Entry{
     fn active(&self,d:&Desk)->bool{
         match self.action{
             Action::Command(c)=>match c{
+                204=>d.selections.quick_active(),
+                205=>d.selections.edges_shown(),
                 213=>d.view.mirror,
                 215=>d.grid,
+                216=>d.aids.preferences().snaps.grid,
                 217=>d.rulers,
+                218=>d.aids.preferences().show,
+                219=>d.aids.preferences().locked,
+                220=>d.aids.preferences().snaps.enabled,
+                221=>d.aids.preferences().smart,
+                222=>d.aids.preferences().pixel_grid,
+                231..=234=>d.aids.snap_checked(c),
+                239=>d.shell.active_layout==Mode::Tablet,
+                240=>d.shell.active_layout==Mode::Float,
+                241=>d.shell.active_layout==Mode::Sketch,
+                242=>d.shell.active_layout==Mode::Desktop,
                 315=>d.shell.palette,
                 316=>d.panel,
                 317=>d.history_open,
@@ -101,6 +135,7 @@ impl Desk{
     pub(crate) fn toggle_tray(&mut self,page:Page){
         let t=&mut self.shell.tray;
         if t.is(page){t.close();}else{
+            t.submenu=None;
             t.page=Some(page);
             t.mode=self.shell.active_layout;
             t.key=self.projects.current.key;
@@ -186,8 +221,10 @@ impl Desk{
                             });
                     });
             });
+        let pop=self.pad_submenu(ctx);
         if ctx.input(|i|!i.focused||i.pointer.any_pressed()&&
-            i.pointer.interact_pos().is_some_and(|p|p.y>=pos.y&&!response.response.rect.contains(p))){
+            i.pointer.interact_pos().is_some_and(|p|p.y>=pos.y&&!response.response.rect.contains(p)
+                &&!pop.is_some_and(|r|r.contains(p)))){
             self.shell.tray.close();
             ctx.request_repaint();
         }

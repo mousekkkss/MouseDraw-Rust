@@ -1,5 +1,6 @@
 use super::*;
 use Entry as E;
+mod selection;
 
 const GROUPS:[&str;8]=["常用","文件","编辑","图像","图层","滤镜","视图","窗口"];
 
@@ -25,8 +26,7 @@ impl Desk{
                 let items=strip::SELECT.iter().map(|&id|E::tool(self,id)).collect::<Vec<_>>();
                 self.tray_grid(ui,"创建选区",&items,4,false);
                 ui.separator();
-                self.tray_list(ui,176..=208);
-                self.tray_list(ui,171..=175);
+                self.pad_selection_actions(ui);
             }
             Page::View=>{
                 let doc=self.editor.doc();
@@ -175,7 +175,7 @@ impl Desk{
     }
     fn tray_list(&mut self,ui:&mut Ui,codes:impl IntoIterator<Item=u16>){
         let entries=codes.into_iter().filter(|&id|self.supports_command(id)).map(|id|
-            E::cmd(self.shortcuts.title(id),crate::shortcuts::command_symbol(id),id)
+            E::cmd(self.shortcuts.title(id),self.pad_icon(id),id)
         ).collect::<Vec<_>>();
         self.action_cards(ui,&entries);
     }
@@ -187,7 +187,7 @@ impl Desk{
         let w=(ui.available_width()-5.*(cols-1) as f32)/cols as f32;
         for row in commands.chunks(cols){
             let labels=row.iter().map(|item|ui.painter().layout(item.title.to_owned(),
-                egui::FontId::proportional(13.),c.text,(w-39.).max(28.))).collect::<Vec<_>>();
+                egui::FontId::proportional(13.),c.text,(w-if item.children.is_some(){60.}else{41.}).max(28.))).collect::<Vec<_>>();
             let height=labels.iter().fold(41f32,|h,a|h.max(18.+a.size().y));
             let (row_id,space)=ui.allocate_space(vec2(ui.available_width(),height));
             for (i,(item,text)) in row.iter().zip(labels).enumerate(){
@@ -197,13 +197,29 @@ impl Desk{
                 } else { row_id.with(i) };
                 let resp=ui.interact(r,id,Sense::click());
                 let on=item.enabled(self);
-                let active=item.active(self);
+                let active=if let Some((key,_,_))=self.shell.tray.submenu {
+                    matches!(item.action,Action::Command(id) if id==key)
+                }else{item.active(self)};
                 if on&&(active||resp.hovered()){ui.painter().rect_filled(r,6.,if active{c.pink}else{c.hover});}
                 let ink=if !on{c.grip}else if active{c.accent}else{c.text};
-                glyph(ui,cell(r.left()+8.,r.top(),17.,height),item.icon,17.,ink);
-                let at=pos2(r.left()+33.,r.center().y-text.size().y/2.);
+                let at=if let Action::Command(code)=item.action{
+                    self.pad_glyph(ui,r,code,item.icon,ink)
+                }else{
+                    glyph(ui,cell(r.left()+8.,r.top(),17.,height),item.icon,17.,ink);
+                    r.left()+35.
+                };
+                if item.children.is_some(){
+                    glyph(ui,cell(r.right()-21.,r.top(),14.,height),Icon::ChevronRight,14.,ink);
+                }
+                let at=pos2(at,r.center().y-text.size().y/2.);
                 ui.painter().galley_with_override_text_color(at,text,ink);
-                if on&&resp.clicked(){self.tray_run(item.action);}
+                if on&&resp.clicked(){
+                    if let (Action::Command(code),Some(codes))=(item.action,item.children){
+                        self.shell.tray.submenu=(!self.shell.tray.submenu.is_some_and(|s|s.0==code))
+                            .then_some((code,r,codes));
+                        ui.ctx().request_repaint();
+                    }else{self.tray_run(item.action);}
+                }
                 if let Action::Command(id)=item.action&&resp.hovered(){
                     let key=self.shortcuts.label(id);
                     if !key.is_empty(){resp.on_hover_text(key);}

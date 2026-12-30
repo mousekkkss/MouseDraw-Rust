@@ -138,7 +138,7 @@ fn no_detached_palette_survives_a_layout_switch_and_palette_bounds_follow_rotati
 impl Desk{
     pub(crate) fn menu_example(&mut self,k:u8){
         let page=match k{
-            0|5=>Page::Selection,
+            0|5|8=>Page::Selection,
             1=>Page::Actions,
             2=>Page::Draw,
             3=>Page::Edit,
@@ -147,5 +147,55 @@ impl Desk{
             _=>Page::Tools,
         };
         self.toggle_tray(page);
+        if k==8{
+            self.shell.tray.submenu=Some((271,cell(31.,517.,165.,41.),strip::SELECT));
+        }
     }
+}
+
+#[test]
+fn selection_submenus_are_interactive_and_never_forward_a_pen_down_to_the_canvas(){
+    for mode in [Mode::Tablet, Mode::Float] {
+        let mut d=desk(mode);
+        d.toggle_tray(Page::Selection);
+        for _ in 0..4{frame(&mut d);}
+        let rect=|d:&Desk,key:&'static str,id:u16|{
+            let hit=d.context.read_response(Id::new((key,id))).unwrap();
+            assert!(hit.interact_rect.is_positive(),"{key} {id} clipped");
+            hit.interact_rect
+        };
+        let before=d.editor.revision();
+        let off=rect(&d,"pad-action",177);
+        tap(&mut d,off.center(),Source::Finger);
+        assert!(d.shell.tray.is(Page::Selection));
+        assert_eq!(d.editor.revision(),before);
+        let parent=rect(&d,"pad-action",271);
+        tap(&mut d,parent.center(),Source::Pen);
+        assert_eq!(d.selection_tool_id(),None);
+        assert!(d.shell.tray.submenu.is_some());
+        let ellipse=rect(&d,"pad-sub",328);
+        assert!(!d.in_canvas(ellipse.center()));
+        tap(&mut d,ellipse.center(),Source::Pen);
+        assert_eq!(d.selection_tool_id(),Some(328));
+        assert!(d.shell.tray.submenu.is_none()&&!d.shell.tray.open());
+        assert!(d.input.contact.is_none()&&!d.editor.drawing());
+        assert_eq!(d.editor.revision(),before);
+    }
+}
+
+#[test]
+fn selection_cards_use_the_active_document_and_previous_selection(){
+    let mut d=desk(Mode::Tablet);
+    let card=|code|Entry::cmd("",Icon::ChevronRight,code);
+    assert!(!card(177).enabled(&d)&&!card(178).enabled(&d));
+    assert!(!card(179).enabled(&d)&&!card(200).enabled(&d));
+    assert!(d.run_command(176));
+    assert!(card(177).enabled(&d)&&card(179).enabled(&d)&&card(200).enabled(&d));
+    assert!(d.run_command(177));
+    assert!(!card(177).enabled(&d)&&card(178).enabled(&d));
+    assert!(d.run_command(178));
+    assert!(d.editor.doc().selection.is_some());
+    assert!(card(205).active(&d));
+    d.run_command(205);
+    assert!(!card(205).active(&d));
 }

@@ -130,6 +130,8 @@ impl Selections{
     }
     pub(crate) fn special_view(&self)->bool{self.painting()||self.channels.overlay()}
     pub fn painting(&self)->bool{self.quick.is_some()||self.channels.editing()}
+    pub(crate) fn quick_active(&self)->bool { self.quick.is_some() }
+    pub(crate) fn edges_shown(&self)->bool { !self.hidden }
     pub fn busy(&self)->bool{self.job.is_some()||!self.pending.is_empty()}
 }
 fn matches_selection(token:&Option<SelectionToken>,current:Option<&Selection>)->bool{
