@@ -197,6 +197,7 @@ pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
     }).collect::<Vec<_>>();
     let attachment=data["attachment"].as_u64();
     let src=if let Some(n)=attachment{
+        io::legacy_originals::object_slot(d,usize::try_from(n).map_err(|_|BAD)?,budget,ctx)?;
         let bytes=d.assets.get(&format!("mds1.asset.{n}")).ok_or(BAD)?;
         Source::from_bytes(bytes.clone(),&l.name,budget,ctx)?
     }else{

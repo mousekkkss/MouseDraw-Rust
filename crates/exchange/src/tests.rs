@@ -547,6 +547,29 @@ fn read_caps_cover_image_and_current_or_historical_project_without_rewriting_old
 }
 
 #[test]
+fn no_transfer_of_a_previous_revision_that_contains_escaped_credentials(){
+    let root=tempdir().unwrap();
+    let path=root.path().join("versions.mds");
+    let ctx=Context::standalone();
+    let mut d=Document::new(25,19,Depth::Sixteen).unwrap();
+    d.metadata.insert("history".into(),r#"{"service":{"api\u004bey":"example"}}"#.into());
+    let saved=mousedraw_mds::save(&path,&d,None,1,&ctx).unwrap();
+    d.metadata.clear();
+    mousedraw_mds::checkpoint(&path,&d,Some(&saved.stamp),2,&ctx).unwrap();
+    let original=fs::read(&path).unwrap();
+    let mut share=Share::authorize(root.path()).unwrap();
+    let row=list(&mut share,"").into_iter().find(|f|f.name=="versions.mds").unwrap();
+    let check=Action::Check{path:row.path.clone(),version:row.version};
+    let read=Action::Read{path:row.path,version:row.version,offset:0};
+    for cmd in [check,read]{
+        let reason=request(&mut share,2,cmd).err().expect("old private fields must block the transfer");
+        assert!(reason.contains("凭据"),"{reason}");
+        assert!(!reason.contains("example"));
+    }
+    assert_eq!(fs::read(path).unwrap(),original);
+}
+
+#[test]
 fn busy_project_prevents_cached_reads_and_parent_recycling() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("work");

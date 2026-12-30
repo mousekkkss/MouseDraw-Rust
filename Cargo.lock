@@ -2064,6 +2064,7 @@ dependencies = [
  "mousedraw-canvas",
  "mousedraw-delta",
  "mousedraw-ink",
+ "mousedraw-legacy",
  "mousedraw-mds",
  "mousedraw-workset",
  "postcard",

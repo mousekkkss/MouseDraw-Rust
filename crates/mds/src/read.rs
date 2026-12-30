@@ -94,6 +94,85 @@ impl<R: Read + Seek> Reader<R> {
         self.body.metadata.get(key).map(AsRef::as_ref)
     }
 
+    /// Visit names, UTF-8 properties and nested projects of a compact
+    /// single-revision snapshot without loading its drawing pages. The
+    /// callback receives key, bytes, whether the value is binary, and the
+    /// remaining scratch budget. Non-project attachments supply only their
+    /// first verified block. No compressed block is decoded without a cap.
+    pub fn visit_embedded(
+        &mut self,budget:usize,ctx:&Context,
+        mut inspect:impl FnMut(&str,&[u8],bool,usize)->Result<()>,
+    )->Result<()>{
+        use std::io::SeekFrom;
+        const SINGLE:&str="内嵌工程包含额外版本或未提交数据，请先另存为完整的单版本副本";
+        ctx.checkpoint()?;
+        if self.body.previous.is_some()||self.head.version.generation!=1
+            ||self.input.seek(SeekFrom::End(0)).map_err(io)?!=self.head.root.end()?{
+            return Err(SINGLE.into());
+        }
+        self.last_index=None;
+        self.input.rewind().map_err(io)?;
+        for slot in 0..2{
+            let mut sector=[0u8;STRIDE as usize];
+            self.input.read_exact(&mut sector).map_err(io)?;
+            if slot==1&&sector.iter().all(|v|*v==0){continue;}
+            if sector[..SLOT]!=self.head.wire()||sector[SLOT..].iter().any(|b|*b!=0){
+                return Err(SINGLE.into());
+            }
+        }
+        let free=budget.min(LIMIT).checked_sub(manifest_memory(self.head.root)).ok_or(BUDGET)?;
+        for (key,value) in &self.body.metadata{
+            ctx.checkpoint()?;
+            inspect(key,value.as_bytes(),false,free)?;
+        }
+        for layer in &self.body.layers{
+            ctx.checkpoint()?;
+            inspect("",layer.name.as_bytes(),false,free)?;
+            for (key,value) in &layer.metadata{
+                inspect(key,value.as_bytes(),false,free)?;
+            }
+        }
+        for name in self.body.planes.keys(){inspect(name,&[],false,free)?;}
+        let mut work=budget.saturating_mul(3).min(1<<30);
+        for field in &self.body.fields{
+            ctx.checkpoint()?;
+            let n=field.data.len();
+            work=work.checked_sub(n).ok_or(BUDGET)?;
+            if fields::cost(n)>free{return Err(BUDGET.into());}
+            let mut loader=Loader::new(&mut self.input,self.body.grid(),false,ctx);
+            let text=loader.field(field)?;
+            drop(loader);
+            inspect(&field.key,text.as_bytes(),false,free-n)?;
+        }
+        for (name,asset) in &self.body.assets{
+            ctx.checkpoint()?;
+            let Some(first)=asset.parts.first()else{inspect(name,&[],true,free)?;continue};
+            let n=first.raw as usize;
+            work=work.checked_sub(n).ok_or(BUDGET)?;
+            if n.saturating_mul(2)>free{return Err(BUDGET.into());}
+            let start=first.read(&mut self.input)?;
+            let nested=start.starts_with(MAGIC)||start.starts_with(b"MDS\x1a0001")
+                ||start.starts_with(b"MDRAW001")||start.get(4096..4104)==Some(MAGIC.as_slice());
+            if !nested||asset.parts.len()==1{
+                inspect(name,&start,true,free-n)?;
+                continue;
+            }
+            let size=asset.len();
+            work=work.checked_sub(size-n).ok_or(BUDGET)?;
+            if size.saturating_add(PART*2)>free{return Err(BUDGET.into());}
+            let mut bytes=Vec::new();
+            bytes.try_reserve_exact(size).map_err(|_|BUDGET)?;
+            bytes.extend_from_slice(&start);
+            drop(start);
+            for part in asset.parts.iter().skip(1){
+                ctx.checkpoint()?;
+                bytes.extend_from_slice(&part.read(&mut self.input)?);
+            }
+            inspect(name,&bytes,true,free-size)?;
+        }
+        ctx.checkpoint()
+    }
+
     /// Read a single checked UTF-8 value without opening pixels, other
     /// fields or attachments. None as owner selects document metadata.
     pub fn read_metadata(&mut self,layer:Option<u64>,key:&str,budget:usize,ctx:&Context)->Result<Option<Arc<str>>>{

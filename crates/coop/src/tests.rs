@@ -7,6 +7,47 @@ use mousedraw_ink::Texture;
 fn blank() -> Document {
     Document::new(256, 128, Depth::Sixteen).unwrap()
 }
+
+#[test]
+fn credential_metadata_never_reaches_bootstrap_journal_or_a_deferred_offer(){
+    let mut bad=blank();
+    bad.metadata.insert("settings".into(),r#"{"api\u004bey":"example"}"#.into());
+    assert_eq!(Authority::new(8,1,bad.clone(),DEFAULT_BUDGET).err().unwrap(),mousedraw_legacy::transfer::PRIVATE);
+    let mut h=host(blank());
+    let mut c=attach(&mut h,7);
+    let mut changed=h.doc().clone();
+    let bytes=mousedraw_mds::encode_embedded(&bad,DEFAULT_BUDGET,&mousedraw_workset::Context::standalone()).unwrap();
+    changed.assets.insert("mousedraw.smart.source.test".into(),bytes.into());
+    assert_eq!(h.mark_local(changed,None).unwrap_err(),mousedraw_legacy::transfer::PRIVATE);
+    assert_eq!(h.revision(),0);
+    assert!(h.doc().assets.is_empty());
+    assert!(h.take_conflict().unwrap().assets.contains_key("mousedraw.smart.source.test"));
+    assert_eq!(c.mark_local(bad,None).unwrap_err(),mousedraw_legacy::transfer::PRIVATE);
+    assert!(c.retry().is_err());
+    assert!(c.drain().iter().all(|m|!matches!(&m.body,Body::Offer(..))));
+    let local=c.accept_authority().unwrap();
+    assert!(local.metadata.contains_key("settings"));
+    assert!(c.doc().unwrap().metadata.is_empty());
+    settle(&mut h,&mut c);
+    equal(&h,&c);
+}
+
+#[test]
+fn ordinary_layer_and_project_metadata_still_sync_with_a_compact_child(){
+    let mut d=blank();
+    let mut child=blank();
+    child.metadata.insert("guides".into(),r#"{"offset":3,"tokenCount":83,"seed":12}"#.into());
+    let raw=mousedraw_mds::encode_embedded(&child,DEFAULT_BUDGET,&mousedraw_workset::Context::standalone()).unwrap();
+    d.assets.insert("mousedraw.crop.original.v1".into(),raw.into());
+    let mut h=host(d);
+    let mut c=attach(&mut h,8);
+    let mut changed=c.doc().unwrap().clone();
+    changed.active_mut().metadata.insert("labels".into(),r#"{"color":"blue"}"#.into());
+    c.mark_local(changed,None).unwrap();
+    settle(&mut h,&mut c);
+    equal(&h,&c);
+}
+
 fn host(doc: Document) -> Authority {
     Authority::new(715, 1, doc, DEFAULT_BUDGET).unwrap()
 }

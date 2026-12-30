@@ -55,6 +55,7 @@ impl Authority {
         }
         check_budget(budget)?;
         doc.validate()?;
+        mousedraw_legacy::transfer::check(None,&doc,budget,&Context::standalone())?;
         let head = Checkpoint {
             revision: 0,
             hash: delta::digest(&canonical(&doc))?,
@@ -196,6 +197,7 @@ impl Authority {
         Ok(())
     }
     fn commit(&mut self, op: &Proposal, mut next: Document, focus: Focus) -> Result<()> {
+        mousedraw_legacy::transfer::check(Some(&self.doc),&next,self.budget,&Context::standalone())?;
         let updated = op.rebased(&self.doc, &next, self.budget)?;
         let revision = self.head.revision.checked_add(1).ok_or(INVALID)?;
         let head = Checkpoint {

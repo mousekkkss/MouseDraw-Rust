@@ -157,11 +157,20 @@ fn levels(d:&Document)->Result<u8>{
 }
 pub(super) fn decode(data:&[u8],budget:usize,ctx:&Context)->Result<io::Imported>{
     if data.len()<8{return Err(BAD.into());}
-    io::from_bytes(data,budget,ctx)
+    if data.starts_with(b"MDS\x1a0001")||data.starts_with(b"MDRAW001"){
+        let old=io::legacy_originals::object(data,budget,ctx)?;
+        return Ok(io::Imported{doc:old.doc,warnings:old.warnings});
+    }
+    let imported=io::from_bytes(data,budget,ctx)?;
+    if data.starts_with(mds::MAGIC)&&!imported.warnings.is_empty(){
+        return Err("该内嵌工程需清理精修记录，请另存清理后的独立副本再置入".into());
+    }
+    Ok(imported)
 }
 impl Source{
     pub fn from_document(doc:Document,name:&str,budget:usize,ctx:&Context)->Result<Self>{
         doc.validate()?;
+        io::legacy_originals::check_snapshot(None,&doc,budget,ctx)?;
         let levels=levels(&doc)?;
         let free=budget.checked_sub(2*MIB).ok_or(LIMIT)?;
         let bytes=mds::encode_embedded(&doc,(free/2).min(MAX_SOURCE),ctx)?;
@@ -214,13 +223,14 @@ impl Source{
         if data.len()>MAX_SOURCE{return Err(LIMIT.into());}
         let free=budget.checked_sub(data.len()).ok_or(LIMIT)?;
         let digest=hash(&data,ctx)?;
-        // Reject a damaged object before a codec allocates an image or an
-        // old document reader creates any temporary file.
+        // Reject a damaged object before opening the image or its document.
         if expected.is_some_and(|item|item.digest!=digest){return Err(BAD.into());}
         let format=Format::detect(&data).ok_or("请选择支持的图片或工程文件")?;
         if let Some(item)=expected{
             let prior=matches!((item.format,format),(Format::Tif,Format::Raw)|(Format::Mds,Format::Mdraw));
             if item.format!=format&&!prior{return Err(BAD.into());}
+        }else if data.starts_with(mds::MAGIC){
+            io::legacy_originals::embedded(&data,free,ctx)?;
         }
         let mut loaded=decode(&data,free,ctx)?;
         // Decoders can retain an untouched copy of their input. Reuse the
@@ -278,6 +288,9 @@ pub fn export_bytes(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<(Strin
     let item=info(d,id)?;
     // Validate both the declared format and the complete embedded document.
     let checked=read_source(d,&item,budget,ctx)?;
+    if checked.bytes.starts_with(mds::MAGIC){
+        io::legacy_originals::embedded(&checked.bytes,budget,ctx)?;
+    }
     let ext=original::extension(checked.format,&checked.bytes)?;
     Ok((original::filename(&item.name,ext),checked.bytes))
 }

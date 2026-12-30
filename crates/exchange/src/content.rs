@@ -264,6 +264,7 @@ fn inspect_document(doc: &Document, budget: usize, ctx: &Context) -> Result<()> 
 }
 
 fn decode_error(error: String) -> &'static str {
+    if error==mousedraw_legacy::transfer::PRIVATE{return mousedraw_legacy::transfer::PRIVATE;}
     if error.contains("预算") { LIMIT } else { BAD }
 }
 
@@ -314,7 +315,7 @@ pub fn inspect(
             }
             drop(preview);
             let imported =
-                mousedraw_legacy::read(&obj.path, false, budget, ctx).map_err(decode_error)?;
+                mousedraw_legacy::read_for_transfer(&mut obj.file, budget, ctx).map_err(decode_error)?;
             inspect_document(&imported.doc, budget, ctx)?;
         }
         return Ok(());
@@ -342,6 +343,7 @@ pub fn inspect(
             picture(&cover, budget.checked_sub(cover.len()).ok_or(LIMIT)?)?;
         }
         let doc = reader.document(budget, ctx).map_err(decode_error)?;
+        mousedraw_legacy::transfer::check(None,&doc,budget,ctx)?;
         inspect_document(&doc, budget, ctx)?;
         drop(doc);
         if !reader.previous_with_limit(budget).map_err(decode_error)? {

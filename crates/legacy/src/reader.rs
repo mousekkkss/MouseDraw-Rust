@@ -20,12 +20,25 @@ use std::{
 pub fn read(path: &Path, repair: bool, budget: usize, ctx: &Context) -> Result<Imported> {
     ctx.checkpoint()?;
     let mut file = File::open(path).map_err(io)?;
+    let intent=if repair{Intent::Repair}else{Intent::Open};
+    path_reader(&mut file,intent,budget,ctx)
+}
+
+/// Validate the locked handle selected for transfer, never a new file
+/// reached by resolving its name again. A sanitised copy is not authority
+/// to send the bytes from which it was derived.
+pub fn read_for_transfer(file:&mut File,budget:usize,ctx:&Context)->Result<Imported>{
+    ctx.checkpoint()?;
+    file.rewind().map_err(io)?;
+    path_reader(file,Intent::Transfer,budget,ctx)
+}
+
+fn path_reader(file:&mut File,intent:Intent,budget:usize,ctx:&Context)->Result<Imported>{
     let original = file.metadata().map_err(io)?;
     if !original.is_file() {
         return Err("请选择一个工程文件".into());
     }
-    let intent=if repair{Intent::Repair}else{Intent::Open};
-    let result=decode(&mut file,original.len(),intent,budget,ctx)?;
+    let result=decode(&mut *file,original.len(),intent,budget,ctx)?;
     let current=file.metadata().map_err(io)?;
     if current.len()!=original.len() || current.modified().ok()!=original.modified().ok() {
         return Err("读取期间原工程发生变化，请重新打开".into());
@@ -39,9 +52,15 @@ pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
     decode(Cursor::new(data),data.len() as u64,Intent::Open,budget,ctx)
 }
 
-enum Intent{Open,Repair,Crop([usize;2])}
+enum Intent{Open,Repair,Transfer,Embedded,Crop([usize;2])}
+
+pub fn object(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
+    transfer::embedded(data,budget,ctx)?;
+    decode(Cursor::new(data),data.len() as u64,Intent::Embedded,budget,ctx)
+}
 
 pub(crate) fn cropped(data:&[u8],size:[usize;2],budget:usize,ctx:&Context)->Result<Document>{
+    transfer::embedded(data,budget,ctx)?;
     Ok(decode(Cursor::new(data),data.len() as u64,Intent::Crop(size),budget,ctx)?.doc)
 }
 
@@ -112,11 +131,14 @@ fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Cont
         let notes=mousedraw_refine::sanitize_with_limit(&mut result.doc,reader.budget.0,ctx)?;
         // An original must be returned byte-for-byte. Never hand the
         // unsanitized payload to the save dialog after cleaning its copy.
-        if matches!(intent,Intent::Crop(_))&&!notes.is_empty(){
-            return Err("旧裁剪原稿含需清理的敏感内容，已保留当前工程，未导出或替换".into());
+        if matches!(intent,Intent::Transfer|Intent::Embedded|Intent::Crop(_))&&!notes.is_empty(){
+            return Err(transfer::PRIVATE.into());
         }
         result.warnings.extend(notes);
-        if matches!(intent,Intent::Crop(_)){
+        if matches!(intent,Intent::Transfer){
+            transfer::check(None,&result.doc,reader.budget.0,ctx)?;
+        }
+        if matches!(intent,Intent::Embedded|Intent::Crop(_)){
             mousedraw_paths::rebuild_masks(&mut result.doc,ctx,reader.budget.0)?;
             result.doc.validate()?;
         }

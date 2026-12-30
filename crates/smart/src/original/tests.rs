@@ -5,6 +5,24 @@ mod clip;
 const CAP:usize=96*MIB;
 
 #[test]
+fn typed_mds_attachments_cannot_return_unsanitized_payloads(){
+    let ctx=Context::standalone();
+    let mut child=scene();
+    child.metadata.insert("mds1.root".into(),
+        r#"{"extra":{"boxes":[{"id":"k","x":0,"y":0,"w":1,"h":1,"transport":{"token":"example"}}]}}"#.into());
+    let unsafe_bytes:Arc<[u8]>=mds::encode_embedded(&child,CAP,&ctx).unwrap().into();
+    assert!(!io::from_bytes(&unsafe_bytes,CAP,&ctx).unwrap().warnings.is_empty());
+    assert!(Source::from_bytes(unsafe_bytes.clone(),"content.mds",CAP,&ctx).is_err());
+    assert!(Source::from_document(child,"content",CAP,&ctx).is_err());
+    let mut host=scene();
+    host.active_mut().metadata.insert(effect::OLD_ROW.into(),
+        r#"{"smart":{"source":8,"attachment":4,"format":"mds","name":"old.mds"}}"#.into());
+    host.assets.insert("mds1.asset.4".into(),unsafe_bytes.clone());
+    assert!(extract_content(&host,host.active,CAP,&ctx).is_err());
+    assert!(Arc::ptr_eq(&host.assets["mds1.asset.4"],&unsafe_bytes));
+}
+
+#[test]
 fn reference_picker_returns_full_archived_photo_and_never_a_thumbnail_or_path(){
     let ctx=Context::standalone();
     let mut d=scene();

@@ -235,6 +235,8 @@ fn legacy(d:&Document,l:&Layer,budget:usize,ctx:&Context)->Result<Payload>{
     if !valid||!compatible(&declared,format,ext){return Err(DAMAGED.into());}
     let name=filename(record["name"].as_str().unwrap_or(&l.name),ext);
     drop(root);
+    io::legacy_originals::object_slot(d,usize::try_from(index).map_err(|_|DAMAGED)?,budget,ctx)?;
+    if bytes.starts_with(mds::MAGIC){io::legacy_originals::embedded(bytes,budget,ctx)?;}
     validate(bytes,budget,ctx)?;
     Ok(Payload{name,data:bytes.clone(),kind:if format==Format::Mds{PayloadKind::Project}else{PayloadKind::Object}})
 }

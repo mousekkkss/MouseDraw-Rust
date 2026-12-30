@@ -239,6 +239,7 @@ pub fn write_with_limit(path:&Path,doc:&Document,cover:&[u8],budget:usize,ctx:&C
         mousedraw_refine::sanitize_with_limit(&mut copy,limit,ctx)?;
         &copy
     }else{doc};
+    transfer::check(None,doc,limit,ctx)?;
     let mut plan = export::plan(doc,limit,ctx)?;
     let cover = cover::make(doc, cover, limit,ctx)?;
     let mut store = Store::new(path)?;

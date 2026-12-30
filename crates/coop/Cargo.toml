@@ -11,6 +11,7 @@ diagnostics = []
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-delta = { path = "../delta" }
 mousedraw-mds = { path = "../mds" }
+mousedraw-legacy = { path = "../legacy" }
 mousedraw-workset = { path = "../workset" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_bytes = "0.11"

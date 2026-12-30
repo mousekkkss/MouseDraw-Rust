@@ -2,6 +2,8 @@
 //! Slot numbers come exclusively from their typed fields in the root. No
 //! route accepts a file name, a free-form key or the index of a raw asset.
 use crate::*;
+pub use crate::reader::object;
+pub use crate::transfer::{embedded,check as check_snapshot};
 use mousedraw_workset::Context;
 use std::{cell::RefCell,sync::{Arc,Weak}};
 
@@ -66,6 +68,25 @@ pub fn list(d:&Document,cap:usize,ctx:&Context)->Result<Directory>{
         None=>Vec::new(),
     };
     Ok(Directory{crop:nonnull(&root,"cropSource").is_some(),photos:names})
+}
+
+/// Older isolated layers may have their own attachments without a full
+/// document directory. If the directory is present, enforce its ownership.
+pub fn object_slot(d:&Document,index:usize,cap:usize,ctx:&Context)->Result<()>{
+    ctx.checkpoint()?;
+    let mut budget=Budget(cap);
+    if d.metadata.contains_key(assets::PARTS){
+        find(d,&parts(d,&mut budget)?,index,ASSET_LIMIT)?;
+    }
+    if d.metadata.contains_key(manifest::ROOT){
+        let mut root=directory(d,&mut budget,ctx)?;
+        root["layers"]=Value::Array(Vec::new());
+        assets::check_remaining(&mut root,|v|{
+            if count(v)?==index{return Err(WRONG.into());}
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn parts(d:&Document,budget:&mut Budget)->Result<Value>{

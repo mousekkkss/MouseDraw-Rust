@@ -190,6 +190,7 @@ impl Replica {
         if self.deferred.is_some() || self.at_limit() {
             return Err(LARGE.into());
         }
+        mousedraw_legacy::transfer::check(self.visible.as_ref(),after,self.budget,&Context::standalone())?;
         let seq = self.last.checked_add(1).ok_or(INVALID)?;
         let focus = Focus::of(after);
         let Some(mut op) = Proposal::prepare(self.device, seq, before, after, stroke, self.budget)?
@@ -276,6 +277,9 @@ impl Replica {
         }
         if let Some(anchor) = &self.deferred {
             let local = self.visible.as_ref().ok_or(INVALID)?;
+            // A blocked local edit is deliberately retained for the user.
+            // Its optimistic view has never been authorised for transmission.
+            mousedraw_legacy::transfer::check(Some(&current),local,self.budget,&Context::standalone())?;
             let seq = self.last.checked_add(1).ok_or(INVALID)?;
             if let Some(op) = Proposal::prepare(self.device, seq, anchor, local, None, self.budget)?
             {
@@ -327,6 +331,7 @@ impl Replica {
         if self.ready() && at.revision < self.head.revision {
             return Ok(());
         }
+        mousedraw_legacy::transfer::check(self.base.as_ref(),&next,self.budget,&Context::standalone())?;
         let first = !self.ready();
         if first {
             self.last = through;
