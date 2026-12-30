@@ -201,3 +201,36 @@ fn arbitrary_legacy_strings_are_not_attachments_and_a_wrong_origin_stops_recover
     assert!(extract_original(&d,Attachment::Document,"wrong",CAP,&ctx).is_err());
     assert_eq!(d.assets[io::ORIGINAL_KEY],source);
 }
+
+#[test]
+fn verifies_digest_before_decoding_and_keeps_the_mdraw_envelope_identifiable(){
+    use io::clipboard::{encode,Format as Encoding};
+    let ctx=Context::standalone();
+    let pixels=scene();
+    let png=encode(Encoding::Png,pixels.dimensions(),Depth::Eight,&pixels.active_layer().pixels,CAP,&ctx).unwrap();
+    let manifest=serde_json::to_vec(&serde_json::json!({
+        "width":5,"height":3,"dpi":72,"active":"paint",
+        "layers":[{"id":"paint","name":"sample","image":0}],
+        "planes":[{"size":png.len(),"hash":source::hash(&png,&ctx).unwrap()}],
+    })).unwrap();
+    let mut raw=b"MDRAW001".to_vec();
+    raw.extend((manifest.len()as u32).to_le_bytes());
+    raw.extend(manifest);
+    raw.extend(png);
+    let data:Arc<[u8]>=raw.into();
+    let src=Source::from_bytes(data.clone(),"sample",CAP,&ctx).unwrap();
+    assert_eq!(src.format,Format::Mdraw);
+    let mut doc=scene();
+    let id=place(&mut doc,src,Fit::Actual,false,CAP,&ctx).unwrap();
+    let mut item=info(&doc,id).unwrap();
+    assert_eq!(item.filename(),"sample.mdraw");
+    item.format=Format::Mds;
+    item.store(doc.active_mut()).unwrap();
+    let (name,saved)=export_bytes(&doc,id,CAP,&ctx).unwrap();
+    assert_eq!(name,"sample.mdraw");
+    assert_eq!(saved,data);
+    // The stale bytes retain the identifying header but have no manifest.
+    // A decoder error would mean the digest guard did not run first.
+    doc.assets.insert(item.key(),b"MDRAW001".as_slice().into());
+    assert_eq!(export_bytes(&doc,id,CAP,&ctx).unwrap_err(),BAD);
+}

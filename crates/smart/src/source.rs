@@ -3,13 +3,13 @@ use std::{fs::File,io::{Read,Write},sync::atomic::{AtomicU64,Ordering}};
 const LEGACY:&str="此旧版智能对象的原稿格式暂不支持，请保留原件";
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="lowercase")]
-pub enum Format{Mds,Psd,Psb,Png,Jpg,Tif,Gif,Webp,Bmp,Ora,Svg,Clip,Raw}
+pub enum Format{Mds,Psd,Psb,Png,Jpg,Tif,Gif,Webp,Bmp,Ora,Svg,Clip,Raw,Mdraw}
 impl Format{
     pub fn extension(self)->&'static str{
         match self{
             Self::Mds=>"mds",Self::Psd=>"psd",Self::Psb=>"psb",Self::Png=>"png",Self::Jpg=>"jpg",
             Self::Tif=>"tif",Self::Gif=>"gif",Self::Webp=>"webp",Self::Bmp=>"bmp",Self::Ora=>"ora",Self::Svg=>"svg",
-            Self::Clip=>"clip",Self::Raw=>"raw",
+            Self::Clip=>"clip",Self::Raw=>"raw",Self::Mdraw=>"mdraw",
         }
     }
     pub(super) fn detect(raw:&[u8])->Option<Self>{
@@ -29,7 +29,8 @@ impl Format{
             b"II*\0"|b"MM\0*"=>Self::Tif,
             b"RIFF" if raw.get(8..12)==Some(b"WEBP")=>Self::Webp,
             b"PK\x03\x04"=>Self::Ora,
-            _ if raw.starts_with(mds::MAGIC)||raw.starts_with(b"MDS")||raw.starts_with(b"MDRAW")=>Self::Mds,
+            _ if raw.starts_with(mds::MAGIC)||raw.starts_with(b"MDS\x1a0001")=>Self::Mds,
+            _ if raw.starts_with(b"MDRAW001")=>Self::Mdraw,
             _ if raw.starts_with(&[255,216,255])=>Self::Jpg,
             _ if raw.starts_with(b"BM")=>Self::Bmp,
             _ if raw.starts_with(&[239,187,191])||raw[..8].iter().find(|c|!c.is_ascii_whitespace())==Some(&b'<')=>Self::Svg,
@@ -120,8 +121,10 @@ pub fn info(doc:&Document,id:u64)->Result<Object>{
     // Geometry previews call info() per frame. Avoid scanning sensor IFDs
     // here. source() verifies the full type, digest and dimensions on a worker.
     let header=Format::header(data);
-    if header!=Some(item.format)&&!(item.format==Format::Raw&&data.len()>=8
-        &&matches!(header,None|Some(Format::Tif))){return Err(BAD.into());}
+    let possible=header==Some(item.format)
+        ||(item.format==Format::Mds&&header==Some(Format::Mdraw))
+        ||(item.format==Format::Raw&&data.len()>=8&&matches!(header,None|Some(Format::Tif)));
+    if !possible{return Err(BAD.into());}
     Ok(item)
 }
 pub fn prune(d:&mut Document){
@@ -215,17 +218,27 @@ impl Source{
         Ok(s)
     }
     pub fn from_bytes(data:Arc<[u8]>,name:&str,budget:usize,ctx:&Context)->Result<Self>{
+        Self::read_bytes(data,name,budget,ctx,None)
+    }
+    fn read_bytes(data:Arc<[u8]>,name:&str,budget:usize,ctx:&Context,expected:Option<&Object>)->Result<Self>{
         ctx.checkpoint()?;
         if data.len()>MAX_SOURCE{return Err(LIMIT.into());}
         let free=budget.checked_sub(data.len()).ok_or(LIMIT)?;
-        let format=Format::detect(&data).ok_or("请选择支持的图片或工程文件")?;
         let digest=hash(&data,ctx)?;
+        // Reject a damaged object before a codec allocates an image or an
+        // old document reader creates any temporary file.
+        if expected.is_some_and(|item|item.digest!=digest){return Err(BAD.into());}
+        let format=Format::detect(&data).ok_or("请选择支持的图片或工程文件")?;
+        if let Some(item)=expected{
+            let prior=matches!((item.format,format),(Format::Tif,Format::Raw)|(Format::Mds,Format::Mdraw));
+            if item.format!=format&&!prior{return Err(BAD.into());}
+        }
         let mut loaded=decode(&data,free,ctx)?;
         // Decoders can retain an untouched copy of their input. Reuse the
         // parent's Arc for that exact attachment, including within a child
         // editor. Never substitute bytes into a nested MDS snapshot.
         let key=match format{
-            Format::Mds=>None,
+            Format::Mds|Format::Mdraw=>None,
             Format::Psd|Format::Psb=>Some(io::photoshop::ORIGINAL_KEY),
             Format::Svg=>Some("interchange.svg"),
             _=>Some(io::ORIGINAL_KEY),
@@ -258,21 +271,21 @@ impl Source{
 }
 pub fn source(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<Source>{
     let item=info(d,id)?;
+    read_source(d,&item,budget,ctx)
+}
+fn read_source(d:&Document,item:&Object,budget:usize,ctx:&Context)->Result<Source>{
     let data=d.assets.get(&item.key()).ok_or(BAD)?;
-    let s=Source::from_bytes(data.clone(),&item.name,budget,ctx)?;
+    let s=Source::read_bytes(data.clone(),&item.name,budget,ctx,Some(item))?;
     // Foreign Photoshop sources need not declare the depth of their children.
     // The decoder has checked each discovered child against MAX_DEPTH above.
     let foreign=matches!(item.format,Format::Psd|Format::Psb);
-    // Early builds tagged TIFF-wrapped raw files as Tif. Export the detected
-    // format only when the archived digest and decoded dimensions still match.
-    let matches=s.format==item.format||(item.format==Format::Tif&&s.format==Format::Raw);
-    if !matches||s.digest!=item.digest||s.size()!=item.dimensions||(!foreign&&s.levels!=item.levels){return Err(BAD.into());}
+    if s.size()!=item.dimensions||(!foreign&&s.levels!=item.levels){return Err(BAD.into());}
     Ok(s)
 }
 pub fn export_bytes(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<(String,Arc<[u8]>)>{
     let item=info(d,id)?;
     // Validate both the declared format and the complete embedded document.
-    let checked=source(d,id,budget,ctx)?;
+    let checked=read_source(d,&item,budget,ctx)?;
     let ext=original::extension(checked.format,&checked.bytes)?;
     Ok((original::filename(&item.name,ext),checked.bytes))
 }
