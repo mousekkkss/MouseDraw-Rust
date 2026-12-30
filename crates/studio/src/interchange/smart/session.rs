@@ -26,12 +26,18 @@ struct Job{
 struct Flush{
     root:u64,revision:u64,targets:Vec<(u64,u64)>,intent:Intent,child:u64,
 }
+struct Exit{
+    child:u64,parent:u64,revision:u64,rollback:Option<u64>,
+}
+fn in_flight(d:&Desk)->bool{
+    d.editor.drawing()||d.paint.busy()||d.input.contact.is_some()||d.edits.modal()||d.filters.busy()
+}
 #[derive(Default)]
 pub(super) struct Sessions{
     rows:BTreeMap<u64,Session>,
     pending:Option<Job>,
     flush:Option<Flush>,
-    closing:Option<(u64,u64)>,
+    closing:Option<Exit>,
 }
 fn checked(d:&mut Desk,key:u64,revision:u64)->Result<&mut mousedraw_canvas::Editor>{
     let editor=d.project_editor(key).ok_or(MISSING)?;
@@ -96,16 +102,61 @@ impl Sessions{
             seen:state,last:state,applied:false,idle:d.now,blocked:false});
         Ok(())
     }
-    fn queue_exit(&mut self,d:&mut Desk,key:u64,parent:u64)->Result<()>{
-        if key!=d.projects.current.key{return Err(CHANGED.into());}
+    fn close_target(&self,d:&Desk,key:u64,parent:u64)->Result<()>{
+        if key!=d.projects.current.key||in_flight(d){return Err(CHANGED.into());}
         if !d.projects.tabs.iter().any(|t|t.file.key==parent&&t.resident()){return Err(MISSING.into());}
         if self.rows.values().any(|r|r.parent==key){return Err("请先关闭更深一层的智能对象原稿".into());}
-        d.smart_discard_current();
-        self.closing=Some((key,parent));Ok(())
+        Ok(())
+    }
+    fn queue_exit(&mut self,d:&mut Desk,child:u64,parent:u64,rollback:Option<u64>)->Result<()>{
+        self.close_target(d,child,parent)?;
+        if let Some(expected)=rollback{
+            let editor=checked(d,parent,expected)?;
+            if editor.history().next_back()!=Some(LABEL)||editor.waiting_for(false).is_some(){
+                return Err(STALE.into());
+            }
+        }
+        let revision=d.editor.revision();
+        d.smart_retire_child(revision)?;
+        self.closing=Some(Exit{child,parent,revision,rollback});
+        Ok(())
+    }
+    fn complete_exit(&mut self,d:&mut Desk,exit:&Exit)->Result<bool,String>{
+        let Exit{child,parent,revision,rollback}=*exit;
+        self.close_target(d,child,parent)?;
+        if d.editor.revision()!=revision{return Err(CHANGED.into());}
+        if !d.smart_retired(revision)?{return Ok(false);}
+        // A request can span several scheduler ticks. Undo an applied
+        // change only at the final synchronous close, after validating both
+        // editors again. Never rewind the parent on an interrupted request.
+        if let Some(expected)=rollback{
+            let editor=checked(d,parent,expected)?;
+            if editor.history().next_back()!=Some(LABEL)||editor.waiting_for(false).is_some()
+                ||!editor.undo(){return Err(STALE.into());}
+        }
+        if !d.close_smart_child(parent){
+            if rollback.is_some()&&let Some(editor)=d.project_editor(parent){editor.redo();}
+            return Err(CHANGED.into());
+        }
+        if rollback.is_some(){
+            if let Some(row)=self.rows.get_mut(&parent){row.blocked=false;row.idle=d.now-2.;}
+            else{d.save_smart_parent(parent);}
+        }
+        self.rows.remove(&child);
+        Ok(true)
     }
     pub fn request(&mut self,d:&mut Desk,intent:Intent)->Result<()>{
         let child=d.projects.current.key;
         let Some(frame)=self.rows.get(&child).cloned()else{return Err(MISSING.into());};
+        if self.closing.is_some(){return Ok(());}
+        // Finish input before converting an automatic save into a return.
+        // Its revision may have changed while a worker held the last dab.
+        if intent!=Intent::Auto{
+            if !d.selection_finish(){return Err("请先结束选区编辑".into());}
+            d.finish_ink();
+        }
+        if in_flight(d){return Err("请先完成当前笔迹或图层操作".into());}
+        if matches!(intent,Intent::Return|Intent::Discard){self.close_target(d,child,frame.parent)?;}
         if let Some(job)=&mut self.pending{
             if intent==Intent::Discard{job.task.cancel();self.pending=None;}
             else if job.key==child&&job.revision==d.editor.revision(){job.intent=intent;return Ok(());}
@@ -117,24 +168,12 @@ impl Sessions{
             }
             return Err("正在等待上次原稿保存完成，请稍后再试".into());
         }
-        if self.closing.is_some(){return Ok(());}
-        if intent!=Intent::Auto{
-            if !d.selection_finish(){return Err("请先结束选区编辑".into());}
-            d.finish_ink();
-        }
-        if d.editor.drawing()||d.paint.busy()||d.edits.modal()||d.filters.busy(){return Err("请先完成当前笔迹或图层操作".into());}
         if intent==Intent::Discard{
-            if frame.applied{
-                let editor=checked(d,frame.parent,frame.expected)?;
-                if editor.history().next_back()!=Some(LABEL)||!editor.undo(){return Err(STALE.into());}
-                if let Some(row)=self.rows.get_mut(&frame.parent){row.blocked=false;row.idle=d.now-2.;}
-                else{d.save_smart_parent(frame.parent);}
-            }
-            return self.queue_exit(d,child,frame.parent);
+            return self.queue_exit(d,child,frame.parent,frame.applied.then_some(frame.expected));
         }
         let (revision,source)=d.editor.snapshot();
         if revision==frame.last&&!d.editor.unsaved(){
-            if intent==Intent::Return{return self.queue_exit(d,child,frame.parent);}
+            if intent==Intent::Return{return self.queue_exit(d,child,frame.parent,None);}
             let mut root=frame.parent;
             while let Some(s)=self.rows.get(&root){root=s.parent;}
             d.save_smart_parent(root);
@@ -217,7 +256,7 @@ impl Sessions{
                     }
                     if current&&wait.intent==Intent::Return&&d.projects.current.key==wait.child{
                         let parent=self.rows.get(&wait.child).ok_or(MISSING)?.parent;
-                        self.queue_exit(d,wait.child,parent)?;
+                        self.queue_exit(d,wait.child,parent,None)?;
                     }
                     if wait.intent!=Intent::Auto{d.message="已将原稿和联动副本保存到主工程".into();}
                 }
@@ -225,12 +264,12 @@ impl Sessions{
                 Err(e)=>{if let Some(row)=self.rows.get_mut(&wait.child){row.blocked=true;}return Err(e);}
             }
         }
-        if let Some((key,parent))=self.closing{
-            if key!=d.projects.current.key||!d.projects.tabs.iter().any(|t|t.file.key==parent&&t.resident()){
-                self.closing=None;
-                return Err(CHANGED.into());
+        if let Some(exit)=self.closing.take(){
+            match self.complete_exit(d,&exit){
+                Ok(false)=>self.closing=Some(exit),
+                Ok(true)=>{},
+                Err(e)=>{d.smart_resume_child(exit.child);return Err(e);}
             }
-            if d.close_smart_child(parent){self.rows.remove(&key);self.closing=None;}
         }
         Ok(())
     }

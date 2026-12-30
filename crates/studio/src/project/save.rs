@@ -43,6 +43,9 @@ fn compact_room(initial:usize,ceiling:usize,retry:Option<usize>)->(usize,Option<
 }
 pub struct Writes {
     pub embedded:bool,
+    // A child may wait for its recovery file to retire before closing.
+    // This applies to one exact revision, never to later edits in the tab.
+    pub(super) retire_child:Option<u64>,
     pub log_path: PathBuf,
     log_base: Option<mds::Stamp>,
     log: Option<LogJob>,
@@ -97,6 +100,7 @@ impl Writes {
             summary: String::new(),
             discard: false,
             embedded:false,
+            retire_child:None,
             generation_count: 0,
         }
     }
@@ -118,7 +122,12 @@ impl Writes {
     }
     pub fn busy(&self) -> bool {
         self.writing() || self.log.is_some() || self.waiting_log
-            || (self.discard && (self.log_base.is_some()||self.parked.is_some()))
+            || ((self.discard||self.retire_child.is_some()) && (self.log_base.is_some()||self.parked.is_some()))
+    }
+    pub(super) fn child_retirement_error(&self)->Option<&str>{
+        if self.log.is_none()&&(self.log_base.is_some()||self.parked.is_some()){
+            self.log_warning.as_deref()
+        }else{None}
     }
     pub fn next_wake(&self, now: f64, delay: u32) -> f64 {
         if self.embedded{return (delay as f64*0.001).clamp(0.25,2.);}
@@ -192,6 +201,7 @@ impl Writes {
         let pause = controlled
             || self.writing()
             || self.discard
+            || self.retire_child.is_some()
             || !editor.committed_unsaved()
             || base.revision != editor.revision();
         if let Some(LogJob::Compact(t,_)) = &self.log
@@ -236,11 +246,12 @@ impl Writes {
         if self.log.is_some() || now < self.log_retry || !self.log_path.is_absolute() {
             return Ok(());
         }
-        if self.log_base.is_none()&&!editor.committed_unsaved()&&!(self.discard&&self.parked.is_some()){
+        let retiring=self.discard||self.retire_child.is_some();
+        if self.log_base.is_none()&&(!editor.committed_unsaved()||retiring)&&!(retiring&&self.parked.is_some()){
             return Ok(());
         }
         if self.log_base.as_ref().is_some_and(|s| s.revision == editor.revision())
-            && editor.committed_unsaved() && !self.discard
+            && editor.committed_unsaved() && !retiring
         {
             return Ok(());
         }
@@ -252,17 +263,17 @@ impl Writes {
         }
         let path = self.log_path.clone();
         let base = self.log_base.clone();
-        if self.discard || !editor.committed_unsaved() {
+        if retiring || !editor.committed_unsaved() {
             if let Some(expected) = base {
                 let reservation=expected.directory_reservation().max(256<<10);
-                let keep=!self.discard&&!self.embedded&&self.failed.is_none()
+                let keep=!retiring&&!self.embedded&&self.failed.is_none()
                     &&saved==Some(expected.revision)&&editor.revision()==expected.revision;
                 let cache=cache.clone();
                 let t=pool.submit(Priority::Save,reservation,move|ctx|{
                     cache.retire(&path,&expected,keep,ctx).map(|kept|kept.then_some(reservation))
                 })?;
                 self.log=Some(LogJob::Clean(t));
-            }else if self.discard&&self.parked.is_some(){
+            }else if retiring&&self.parked.is_some(){
                 let cache=cache.clone();
                 let t=pool.submit(Priority::Save,256<<10,move|_|{
                     cache.discard(&path);
@@ -479,6 +490,9 @@ impl Project {
         {
             let job = self.io.active.take().unwrap();
             self.accept(editor, &mut out, job, result);
+        }
+        if self.io.retire_child.is_some_and(|r|!self.io.embedded||r!=editor.revision()||editor.drawing()||controlled){
+            self.io.retire_child=None;
         }
         self.io.maintain(pool, editor, now, controlled);
         self.io.poll_log(now);

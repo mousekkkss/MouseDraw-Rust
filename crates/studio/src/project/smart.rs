@@ -5,6 +5,7 @@ use super::*;
 
 impl Desk{
     pub(crate) fn detach_smart_child(&mut self){
+        self.projects.current.io.retire_child=None;
         self.projects.current.io.embedded=false;
         self.editor.mark_dirty();
         self.save_smart_parent(self.projects.current.key);
@@ -51,9 +52,30 @@ impl Desk{
         editor.saved_revision(state);
         true
     }
-    pub(crate) fn smart_discard_current(&mut self){
-        self.editor.saved_revision(self.editor.revision());
-        self.projects.current.io.discard=true;
+    pub(crate) fn smart_retire_child(&mut self,revision:u64)->Result<(),String>{
+        let file=&mut self.projects.current;
+        if !file.io.embedded||file.io.discard||self.projects.activate.is_some(){
+            return Err("正在切换或关闭工程，未放弃内部原稿".into());
+        }
+        file.io.retire_child=Some(revision);
+        self.context.request_repaint();
+        Ok(())
+    }
+    pub(crate) fn smart_retired(&self,revision:u64)->Result<bool,String>{
+        let io=&self.projects.current.io;
+        if !io.embedded||io.discard||io.retire_child!=Some(revision)||self.projects.activate.is_some(){
+            return Err("内部原稿已变化或正在切换标签，请重新确认关闭".into());
+        }
+        if let Some(error)=io.child_retirement_error(){return Err(error.to_owned());}
+        Ok(!io.busy())
+    }
+    pub(crate) fn smart_resume_child(&mut self,key:u64){
+        if let Some(file)=std::iter::once(&mut self.projects.current)
+            .chain(self.projects.tabs.iter_mut().map(|t|&mut t.file)).find(|f|f.key==key){
+            file.io.retire_child=None;
+        }
+        // Even if retirement completed concurrently, the dirty child will
+        // be checkpointed again by its normal active or inactive tab tick.
         self.context.request_repaint();
     }
 }
