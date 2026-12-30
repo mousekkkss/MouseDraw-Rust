@@ -12,6 +12,7 @@ use tempfile::tempdir;
 const LIMIT: usize = 64 << 20;
 mod auxiliary;
 mod compatibility;
+mod effects;
 mod identity;
 mod patterns;
 mod profiles;

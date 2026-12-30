@@ -372,30 +372,38 @@ fn restore_selection(
 /// MDS 1 page always means zero. Preserve zero holes explicitly, and elide
 /// pages that consist entirely of the saved virtual default.
 fn restore_mask_defaults(doc: &mut Document, budget: &mut Budget) -> Result<()> {
-    use mousedraw_canvas::{EDGE, SIDE as PAGE, Tile, tiles};
-    let mut zero: Option<Arc<Tile>> = None;
+    let mut zero=None;
+    let size=doc.dimensions();
     for layer in &mut doc.layers {
-        if layer.mask_default == 0 {
-            continue;
-        }
         let Some(mask) = &mut layer.mask else {
             continue;
         };
-        let default = [0, 0, 0, layer.mask_default];
-        for y in 0..doc.height.div_ceil(EDGE) {
-            for x in 0..doc.width.div_ceil(EDGE) {
+        restore_default(mask,size,layer.mask_default,&mut zero,budget)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_default(
+    mask:&mut Tiles,[width,height]:[u32;2],base:u16,
+    zero:&mut Option<Arc<mousedraw_canvas::Tile>>,budget:&mut Budget
+)->Result<()>{
+        use mousedraw_canvas::{EDGE, SIDE as PAGE, Tile, tiles};
+        if base==0 {return Ok(());}
+        let default = [0, 0, 0, base];
+        for y in 0..height.div_ceil(EDGE) {
+            for x in 0..width.div_ceil(EDGE) {
                 let key = [x, y];
                 let Some(page) = mask.tile(key) else {
                     if zero.is_none() {
                         budget.spend(tiles::BYTES)?;
-                        zero = Some(Arc::new(Tile::default()));
+                        *zero = Some(Arc::new(Tile::default()));
                     }
                     budget.spend(128)?;
                     mask.set(key, zero.clone());
                     continue;
                 };
-                let w = (doc.width - x * EDGE).min(EDGE) as usize;
-                let h = (doc.height - y * EDGE).min(EDGE) as usize;
+                let w = (width - x * EDGE).min(EDGE) as usize;
+                let h = (height - y * EDGE).min(EDGE) as usize;
                 if page
                     .pixels()
                     .chunks_exact(PAGE)
@@ -406,7 +414,6 @@ fn restore_mask_defaults(doc: &mut Document, budget: &mut Budget) -> Result<()> 
                 }
             }
         }
-    }
     Ok(())
 }
 
@@ -625,6 +632,9 @@ pub fn build(
     restore_mask_defaults(&mut doc, budget)?;
     doc.validate()?;
     restore_ids(&mut doc, &original, budget, &mut warnings)?;
+    if !raster_only {
+        filters::restore(&mut doc,root,budget,&mut warnings)?;
+    }
     doc.canonicalize()?;
     Ok(Imported { doc, warnings })
 }

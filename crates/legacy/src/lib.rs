@@ -9,6 +9,7 @@ mod codec;
 mod cover;
 mod directory;
 mod export;
+mod filters;
 mod manifest;
 mod media;
 mod profiles;
@@ -28,7 +29,12 @@ pub fn compatibility_note(doc:&mousedraw_canvas::Document)->Option<&'static str>
     use mousedraw_filters::icc;
     let type_layers=doc.layers.iter().any(|l|l.metadata.contains_key(mousedraw_typography::TEXT));
     let color=doc.metadata.contains_key(icc::SETTINGS);
-    if type_layers && color {
+    let filters=doc.layers.iter().any(|l|l.metadata.contains_key(mousedraw_canvas::effect::STACK));
+    if filters && (type_layers || color) {
+        Some("兼容副本已保留可见像素和滤镜原图。旧版重算滤镜或文字排版可能有差异，原生校样请在 Rust 版查看。请保留 MDS 2 原稿。")
+    } else if filters {
+        Some("已保存可见像素、原图及可编辑滤镜参数。旧版重算滤镜的效果可能有差异，请保留 MDS 2 原稿。")
+    } else if type_layers && color {
         Some("跨版本编辑文字需有相同字体，重排效果可能不同。旧版按原色显示，原生校样和文字辅助线请在 Rust 版查看。请保留 MDS 2 原稿。")
     } else if type_layers {
         Some("已保存可编辑文字和原像素，不含字体文件。旧版重新排版时字体和渲染差异可能改变字形或换行。请保留 MDS 2 原稿。")

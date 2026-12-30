@@ -303,6 +303,7 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
             .layers
             .iter()
             .any(|l| l.metadata.keys().any(|s| s != ROW && s != mousedraw_canvas::vector_mask::BASE
+                && s!=mousedraw_canvas::effect::STACK && s!=mousedraw_canvas::effect::SOURCE_EDIT
                 && s!=mousedraw_typography::TEXT && s!=mousedraw_typography::METRICS))
     {
         return Err(RANGE.into());
@@ -326,6 +327,7 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
         let before=budget.0;
         let mut raw = object(l.metadata.get(ROW).map(AsRef::as_ref), &mut budget)?;
         text::project(l,&mut raw,&mut budget)?;
+        derived+=filters::count_planes(doc,l)?;
         if let Some(index) = raw.pointer("/gradient/fill/tile/attachment").filter(|v| !v.is_null()) {
             let bytes = doc.assets.get(&assets::key(count(index)?)).ok_or(MISSING)?;
             compatible_pattern(bytes.len())?;
@@ -380,6 +382,8 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
             groups.push(raw);
         } else {
             manifest::aux(&mut raw, |v| builder.aux(v))?;
+            filters::project(doc,layer,&mut raw,&mut budget,ctx,|tiles,base|
+                builder.add(&Value::Null,Plane::Raster(tiles,[0,0,0,base])))?;
             layers.push(raw);
         }
     }

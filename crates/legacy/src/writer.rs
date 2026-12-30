@@ -199,6 +199,11 @@ pub fn write_reservation(doc:&Document)->usize{
     let mut scratch=0;
     for layer in &doc.layers{
         fields=layer.metadata.values().fold(fields,|n,v|n.saturating_add(v.len()));
+        if layer.metadata.get(mousedraw_canvas::effect::STACK)
+            .is_some_and(|data|data.contains("Liquify")){
+            // At most one packed mesh is inflated for compatibility checks.
+            scratch=scratch.max(50<<20);
+        }
         if layer.metadata.contains_key(mousedraw_canvas::vector_mask::BASE)
             && let Some(cache)=doc.planes.get(&mousedraw_canvas::vector_mask::key(layer.id)){
             // A16 masks and intermediate selection operations are reused one
