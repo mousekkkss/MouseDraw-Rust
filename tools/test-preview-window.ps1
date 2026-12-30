@@ -355,6 +355,10 @@ try {
         if (!$client.CloseMainWindow()) { throw 'Close request rejected' }
         if (!$client.WaitForExit(20000)) {
             $client.Refresh()
+            $waiting = @($client.Threads | ForEach-Object {
+                if ($_.ThreadState -eq 'Wait') { [string]$_.WaitReason } else { [string]$_.ThreadState }
+            } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" })
+            Write-Host "Native thread states $waiting"
             if (!$client.MainWindowHandle) { throw 'Window closed but process stalled during teardown' }
             $type = [NativeCanvasProbe]::Describe($client.MainWindowHandle)
             Write-Host "Window class $type. Threads $($client.Threads.Count). CPU $($client.TotalProcessorTime)."
@@ -362,6 +366,12 @@ try {
             throw "Window stayed open after save. Responding=$($client.Responding) sheet=$($probe | ConvertTo-Json -Compress)"
         }
         if ($client.ExitCode -ne 0) { throw "Unexpected exit $($client.ExitCode)" }
+        if (Test-Path -LiteralPath $trace -PathType Leaf) {
+            $checkpoints = @(Get-Content -LiteralPath $trace)
+            if ($checkpoints -notcontains 'destroyed' -or $checkpoints -contains 'missing-destroy') {
+                throw 'Missing native destruction acknowledgement'
+            }
+        }
         $info.ArgumentList.Clear()
         $info.ArgumentList.Add($project)
         $old = $client

@@ -156,6 +156,7 @@ pub fn run() -> Result<(), String> {
         contact: event_loop.create_proxy(),
         rate_probe,
         window: None,
+        closing: None,
         attached: false,
         error: None,
         native_input: false,
@@ -203,6 +204,7 @@ struct Desk {
     contact: EventLoopProxy<WorkReady>,
     rate_probe: metrics::RateProbe,
     window: Option<Window>,
+    closing: Option<(WindowId, Instant)>,
     attached: bool,
     error: Option<String>,
     native_input: bool,
@@ -539,7 +541,7 @@ impl Desk {
         }
     }
 
-    fn requests(&mut self, event_loop: &ActiveEventLoop) {
+    fn requests(&mut self) {
         let Some(window) = self.window.as_ref() else {
             return;
         };
@@ -755,9 +757,17 @@ impl Desk {
                     continue;
                 }
                 Request::Exit => {
+                    // The project coordinator has already resolved any dirty
+                    // tabs and outstanding saves. Release the surface first.
+                    // Dropping a winit window posts its destruction message to
+                    // this thread. Keep the event loop alive to dispatch it.
                     checkpoint("exit");
-                    event_loop.exit();
-                    break;
+                    self.closing = Some((window.id(), Instant::now() + Duration::from_secs(3)));
+                    self.disconnect();
+                    self.visible = false;
+                    self.window.take();
+                    checkpoint("destroy-posted");
+                    return;
                 }
             }
             changed = true;
@@ -815,6 +825,7 @@ impl Drop for Desk {
 
 impl ApplicationHandler<WorkReady> for Desk {
     fn user_event(&mut self, _: &ActiveEventLoop, event: WorkReady) {
+        if self.closing.is_some() { return; }
         match event {
             WorkReady::Output => {
                 if self.wake.dispatched() {
@@ -860,6 +871,7 @@ impl ApplicationHandler<WorkReady> for Desk {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.closing.is_some() { return; }
         if self.window.is_some() {
             self.visibility(true);
         } else if let Err(error) = self.start(event_loop) {
@@ -875,6 +887,13 @@ impl ApplicationHandler<WorkReady> for Desk {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some((owner, _)) = self.closing {
+            if id == owner && matches!(event, WindowEvent::Destroyed) {
+                checkpoint("destroyed");
+                event_loop.exit();
+            }
+            return;
+        }
         if !self.window.as_ref().is_some_and(|window| id == window.id()) {
             return;
         }
@@ -1031,9 +1050,20 @@ impl ApplicationHandler<WorkReady> for Desk {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.drain(false);
-        self.poll_paused_writes();
-        self.requests(event_loop);
+        if self.closing.is_none() {
+            self.drain(false);
+            self.poll_paused_writes();
+            self.requests();
+        }
+        if let Some((_, deadline)) = self.closing {
+            if Instant::now() >= deadline {
+                checkpoint("missing-destroy");
+                event_loop.exit();
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            }
+            return;
+        }
         let control = match self.next_frame.filter(|_| self.visible) {
             Some(when) if when <= Instant::now() => {
                 self.next_frame = None;
