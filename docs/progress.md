@@ -13,7 +13,7 @@
 |6 工作台与库|云端工作台与库检查通过，实机手感和后续专业面板待验|[工程库](gallery.md)、[素材库](materials.md)、[快捷键](shortcuts.md)、[调色](colors.md)、[多工程](tabs.md)、[界面耗时](performance.md)|
 |7 专业工具|四批回退点已验证，功能逐项核对与实机表现待验|[阶段记录](stage7.md) · [命令](commands.tsv) · [滤镜](filters.tsv)|
 |8 AI 与精修|双端已接入，离线模拟与云端编译通过，外部服务未验|[阶段检查](stage8.md)、[生成](generation.md)、[设备凭据](vault.md)、[Rat Image](rat.md)、[平板工具](creative.md)|
-|9 验收|已开始合成回归。真机和本地资源待验|[合成验收](acceptance.md)、[本机诊断](diagnostics.md)、全功能核对、真机性能和长期稳定性|
+|9 验收|已验证分组回归、软件图形、模拟器和合成压力场景，真机验收单独记录|[合成验收](acceptance.md)、[本机诊断](diagnostics.md)、全功能核对、真机性能和长期稳定性|
 |10 发布|预览构建和离线发布检查已接入，正式发布未放行|[构建与签名](release.md) · [更新回退](update.md)。真实验收、凭据及发布待授权，覆盖安装另行确认|
 
 ### 验证限制
@@ -21,6 +21,9 @@
 本轮执行环境不使用个人电脑构建、安装依赖、回放或跑分。无法复测目标机旧版和新版的原始延迟、真实 S Pen 以及热降频。历史表有独立标记。云端不接收个人笔刷、素材、样本、原项目和凭据。
 
 ## 里程碑
+
+- [完整工作区并行检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52757549650)在 bf1f302 通过。10 组常规测试共 2,220 项。另有 3 组界面回读、真实绘制与临时反馈交接、可选诊断、离线验收、软件 GPU、第二套 PSD 解码器、工具链和静态检查。分组规则和案例详见[验收记录](acceptance.md)。
+- [离线安卓模拟器](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52755284242)在独立调试包中验证生成笔刷、绘画、撤销与重做、保存重读以及双指操作。另有 [Windows 原生模块](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52756559598)、[四种布局的合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52756808009)、[长距离跳笔](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52756814823)与[剪贴图层取样](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52757279496)。合成回放和原生模块测试不能确认实际设备时延。
 
 - [stage-9i-pigment](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-9i-pigment) 标记 1e4660a。[两端构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52744872786)中 Windows 三组共 1,022 项检查通过。[成品程序](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52747824764)回读横线的 404 个点，最小化还原后相同，编辑菜单粘贴合成 PNG 到新图层。分离画笔颜料与图层混合，支持 25 种模式。[GPU 读回](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52744564196)与[协作回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52744564155)分别校验。
 - [共享核心检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52745500914)在 4234faa 通过 1,936 项。覆盖局部笔迹快照、共享撤销目录及不可见图层行压缩。[读写与退出](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52745112305)覆盖未确认草稿、后台载入和取消退出，随后增加 [MDS 1、PSD、PSB 与 ORA 逐行读取](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52745575305)。[绘画与内存](acceptance.md)提供可重放的合成数据规模和计时边界。
