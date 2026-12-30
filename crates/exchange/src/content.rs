@@ -338,6 +338,9 @@ pub fn inspect(
         if required > budget {
             return Err(LIMIT.into());
         }
+        reader.visit_manifest(budget,ctx,|text,free|{
+            mousedraw_legacy::transfer::serialized(text,free,ctx)
+        }).map_err(decode_error)?;
         if summary.has_preview {
             let cover = reader.preview().map_err(decode_error)?;
             picture(&cover, budget.checked_sub(cover.len()).ok_or(LIMIT)?)?;

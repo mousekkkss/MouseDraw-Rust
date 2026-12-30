@@ -87,7 +87,7 @@ pub(super) fn run(
     let id = serial()?;
     let (state, endpoint) = match start {
         Start::Host { address, doc } => {
-            let host = Authority::new(serial()?, id, *doc, budget)?;
+            let host=Authority::with_context(serial()?,id,*doc,budget,mousedraw_workset::Context::from_stop(io.stop.clone()))?;
             let mut link = Endpoint::listen(address)?;
             let invite = Zeroizing::new(link.take_invitation().ok_or(PROTOCOL)?);
             io.send.send(Reply::Invite(invite)).map_err(|_| OFFLINE)?;
@@ -95,7 +95,7 @@ pub(super) fn run(
             (State::Host(Box::new(host)), link)
         }
         Start::Join(pass, via) => {
-            let replica = Replica::new(id, budget)?;
+            let replica=Replica::with_context(id,budget,mousedraw_workset::Context::from_stop(io.stop.clone()))?;
             let link = match via {
                 Some(local) => Endpoint::connect_via(&pass, local)?,
                 None => Endpoint::connect(&pass)?,

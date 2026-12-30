@@ -68,7 +68,7 @@ fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Cont
     ctx.checkpoint()?;
     let repair=matches!(intent,Intent::Repair);
     let mut budget = Budget(budget);
-    let mut dir = directory::open(&mut file, total, repair, &mut budget)?;
+    let mut dir=directory::checked(&mut file,total,repair,&mut budget,matches!(intent,Intent::Transfer).then_some(ctx))?;
     if let Intent::Crop(size)=intent
         && (dir.mdraw||size!=[dir.width,dir.height]||nonnull(&dir.root,"cropSource").is_some()){
         return Err("裁剪原稿的尺寸或嵌套关系与记录不符".into());

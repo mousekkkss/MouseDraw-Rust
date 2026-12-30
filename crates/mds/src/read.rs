@@ -94,6 +94,22 @@ impl<R: Read + Seek> Reader<R> {
         self.body.metadata.get(key).map(AsRef::as_ref)
     }
 
+    /// Inspect the checked on-disk JSON, including any earlier occurrences
+    /// of duplicate map keys. Unlike document(), this never opens a tile.
+    pub fn visit_manifest(
+        &mut self,budget:usize,ctx:&Context,inspect:impl FnOnce(&str,usize)->Result<()>,
+    )->Result<()>{
+        ctx.checkpoint()?;
+        self.last_index=None;
+        let root=self.head.root;
+        let free=budget.min(LIMIT).checked_sub(manifest_memory(root)).ok_or(BUDGET)?;
+        if (root.raw as usize).saturating_mul(2)>free{return Err(BUDGET.into());}
+        let bytes=root.read(&mut self.input)?;
+        ctx.checkpoint()?;
+        inspect(std::str::from_utf8(&bytes).map_err(|_|DAMAGED)?,free-bytes.len())?;
+        ctx.checkpoint()
+    }
+
     /// Visit names, UTF-8 properties and nested projects of a compact
     /// single-revision snapshot without loading its drawing pages. The
     /// callback receives key, bytes, whether the value is binary, and the
@@ -116,23 +132,12 @@ impl<R: Read + Seek> Reader<R> {
             let mut sector=[0u8;STRIDE as usize];
             self.input.read_exact(&mut sector).map_err(io)?;
             if slot==1&&sector.iter().all(|v|*v==0){continue;}
-            if sector[..SLOT]!=self.head.wire()||sector[SLOT..].iter().any(|b|*b!=0){
+            if sector[..SLOT]!=self.head.wire()[..]||sector[SLOT..].iter().any(|b|*b!=0){
                 return Err(SINGLE.into());
             }
         }
         let free=budget.min(LIMIT).checked_sub(manifest_memory(self.head.root)).ok_or(BUDGET)?;
-        for (key,value) in &self.body.metadata{
-            ctx.checkpoint()?;
-            inspect(key,value.as_bytes(),false,free)?;
-        }
-        for layer in &self.body.layers{
-            ctx.checkpoint()?;
-            inspect("",layer.name.as_bytes(),false,free)?;
-            for (key,value) in &layer.metadata{
-                inspect(key,value.as_bytes(),false,free)?;
-            }
-        }
-        for name in self.body.planes.keys(){inspect(name,&[],false,free)?;}
+        self.visit_manifest(budget,ctx,|text,available|inspect("",text.as_bytes(),false,available))?;
         let mut work=budget.saturating_mul(3).min(1<<30);
         for field in &self.body.fields{
             ctx.checkpoint()?;
@@ -153,7 +158,10 @@ impl<R: Read + Seek> Reader<R> {
             let start=first.read(&mut self.input)?;
             let nested=start.starts_with(MAGIC)||start.starts_with(b"MDS\x1a0001")
                 ||start.starts_with(b"MDRAW001")||start.get(4096..4104)==Some(MAGIC.as_slice());
-            if !nested||asset.parts.len()==1{
+            let text=name.ends_with(".json")||name.ends_with(".txt")||matches!(
+                start.strip_prefix(&[239,187,191]).unwrap_or(&start).iter().take(512)
+                    .find(|c|!c.is_ascii_whitespace()).copied(),Some(b'{'|b'['|b'"'));
+            if !(nested||text)||asset.parts.len()==1{
                 inspect(name,&start,true,free-n)?;
                 continue;
             }

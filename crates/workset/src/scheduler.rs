@@ -83,11 +83,17 @@ pub struct Stats {
 struct Flag {
     cancelled: AtomicBool,
     finished: AtomicBool,
+    owner: Option<Arc<AtomicBool>>,
 }
 
 impl Flag {
     fn cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        if self.cancelled.load(Ordering::Acquire){return true;}
+        if self.owner.as_ref().is_some_and(|signal|signal.load(Ordering::Acquire)){
+            self.cancel();
+            return true;
+        }
+        false
     }
 
     fn cancel(&self) {
@@ -370,6 +376,17 @@ impl Context {
             shared: None,
             flag: Arc::default(),
             priority: Priority::Interactive,
+        }
+    }
+
+    /// Cooperative cancellation for a dedicated worker that has its own
+    /// lifetime. Checkpoints observe its stop flag without acquiring any
+    /// scheduler lock. The worker cannot change that flag through Context.
+    pub fn from_stop(owner:Arc<AtomicBool>)->Self{
+        Self{
+            shared:None,
+            flag:Arc::new(Flag{owner:Some(owner),..Flag::default()}),
+            priority:Priority::Interactive,
         }
     }
 
@@ -694,6 +711,22 @@ mod tests;
 mod cancellation_tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn an_actor_stop_is_observed_once_and_does_not_affect_other_sessions(){
+        let stop=Arc::new(AtomicBool::new(false));
+        let ctx=Context::from_stop(stop.clone());
+        let other=Context::standalone();
+        ctx.checkpoint().unwrap();
+        ctx.cancel_signal().store(true,Ordering::Release);
+        assert!(!stop.load(Ordering::Acquire));
+        assert!(!ctx.cancelled());
+        stop.store(true,Ordering::Release);
+        assert!(ctx.checkpoint().is_err());
+        stop.store(false,Ordering::Release);
+        assert!(ctx.cancelled()&&ctx.cancel_signal().load(Ordering::Acquire));
+        other.checkpoint().unwrap();
+    }
 
     #[test]
     fn decoder_signals_are_independent_and_cover_racing_and_late_subscribers() {

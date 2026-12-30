@@ -13,6 +13,7 @@ struct Queued {
 /// Confirmed base and independent optimistic view. The latter may represent
 /// additional unacknowledged work or an explicitly retained conflict draft.
 pub struct Replica {
+    context:Context,
     device: Device,
     host: Device,
     project: u64,
@@ -39,11 +40,16 @@ pub struct Replica {
 
 impl Replica {
     pub fn new(device: Device, budget: usize) -> Result<Self> {
+        Self::with_context(device,budget,Context::standalone())
+    }
+    pub fn with_context(device:Device,budget:usize,context:Context)->Result<Self>{
+        context.checkpoint()?;
         check_budget(budget)?;
         if device == 0 {
             return Err("客户端设备编号必须非零".into());
         }
         Ok(Self {
+            context,
             device,
             host: 0,
             project: 0,
@@ -190,7 +196,7 @@ impl Replica {
         if self.deferred.is_some() || self.at_limit() {
             return Err(LARGE.into());
         }
-        mousedraw_legacy::transfer::check(self.visible.as_ref(),after,self.budget,&Context::standalone())?;
+        mousedraw_legacy::transfer::check(self.visible.as_ref(),after,self.budget,&self.context)?;
         let seq = self.last.checked_add(1).ok_or(INVALID)?;
         let focus = Focus::of(after);
         let Some(mut op) = Proposal::prepare(self.device, seq, before, after, stroke, self.budget)?
@@ -218,6 +224,7 @@ impl Replica {
         Ok(())
     }
     fn enqueue(&mut self, op: Proposal) -> Result<()> {
+        self.context.checkpoint()?;
         let bytes = size(&op)?;
         if self.queue.len() >= MAX_PENDING
             || self.bytes.saturating_add(bytes) > payload_budget(self.budget)
@@ -279,7 +286,7 @@ impl Replica {
             let local = self.visible.as_ref().ok_or(INVALID)?;
             // A blocked local edit is deliberately retained for the user.
             // Its optimistic view has never been authorised for transmission.
-            mousedraw_legacy::transfer::check(Some(&current),local,self.budget,&Context::standalone())?;
+            mousedraw_legacy::transfer::check(Some(&current),local,self.budget,&self.context)?;
             let seq = self.last.checked_add(1).ok_or(INVALID)?;
             if let Some(op) = Proposal::prepare(self.device, seq, anchor, local, None, self.budget)?
             {
@@ -331,7 +338,7 @@ impl Replica {
         if self.ready() && at.revision < self.head.revision {
             return Ok(());
         }
-        mousedraw_legacy::transfer::check(self.base.as_ref(),&next,self.budget,&Context::standalone())?;
+        mousedraw_legacy::transfer::check(self.base.as_ref(),&next,self.budget,&self.context)?;
         let first = !self.ready();
         if first {
             self.last = through;
@@ -452,7 +459,7 @@ impl Replica {
                     return Ok(());
                 }
                 let next =
-                    mousedraw_mds::decode_with_limit(&bytes, self.budget, &Context::standalone())?;
+                    mousedraw_mds::decode_with_limit(&bytes, self.budget, &self.context)?;
                 if delta::digest(&canonical(&next))? != at.hash {
                     return Err("初始工程摘要校验失败".into());
                 }

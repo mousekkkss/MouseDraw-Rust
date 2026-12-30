@@ -9,6 +9,28 @@ fn blank() -> Document {
 }
 
 #[test]
+fn stopping_the_background_session_cancels_new_embedded_updates_on_either_side(){
+    use mousedraw_workset::Context;
+    use std::sync::atomic::{AtomicBool,Ordering};
+    let stop=Arc::new(AtomicBool::new(false));
+    let mut h=Authority::with_context(715,1,blank(),DEFAULT_BUDGET,Context::from_stop(stop.clone())).unwrap();
+    let mut c=Replica::with_context(9,DEFAULT_BUDGET,Context::from_stop(stop.clone())).unwrap();
+    h.receive(9,wire(c.connect())).unwrap();
+    settle(&mut h,&mut c);
+    let before=fingerprint(h.doc());
+    let mut changed=blank();
+    let content=mousedraw_mds::encode_embedded(&changed,DEFAULT_BUDGET,&Context::standalone()).unwrap();
+    changed.assets.insert("example".into(),content.into());
+    stop.store(true,Ordering::Release);
+    assert!(h.mark_local(changed.clone(),None).is_err());
+    assert_eq!(fingerprint(h.doc()),before);
+    assert!(c.mark_local(changed,None).is_err());
+    assert!(c.drain().iter().all(|m|!matches!(&m.body,Body::Offer(..))));
+    assert!(Authority::with_context(716,1,blank(),DEFAULT_BUDGET,Context::from_stop(stop.clone())).is_err());
+    assert!(Replica::with_context(11,DEFAULT_BUDGET,Context::from_stop(stop)).is_err());
+}
+
+#[test]
 fn credential_metadata_never_reaches_bootstrap_journal_or_a_deferred_offer(){
     let mut bad=blank();
     bad.metadata.insert("settings".into(),r#"{"api\u004bey":"example"}"#.into());

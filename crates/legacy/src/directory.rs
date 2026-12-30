@@ -89,6 +89,13 @@ pub fn open(
     repair: bool,
     budget: &mut Budget,
 ) -> Result<Directory> {
+    checked(source,total,repair,budget,None)
+}
+
+pub(crate) fn checked(
+    source:&mut impl Read,total:u64,repair:bool,budget:&mut Budget,
+    transfer:Option<&mousedraw_workset::Context>,
+)->Result<Directory>{
     let mut prefix = [0; 12];
     source.read_exact(&mut prefix).map_err(io)?;
     let length = dword(&prefix, 8);
@@ -107,11 +114,26 @@ pub fn open(
     let mut bytes = vec![0; size];
     bytes[..12].copy_from_slice(&prefix);
     source.read_exact(&mut bytes[12..]).map_err(io)?;
+    if let Some(ctx)=transfer{
+        let raw=json_slice(&bytes,mdraw)?;
+        crate::transfer::serialized(raw,budget.0,ctx)?;
+    }
     if mdraw {
         png_directory(&bytes, total, repair, budget)
     } else {
         tile_directory(&bytes, total, repair, budget)
     }
+}
+
+/// The caller has already checked the 12-byte prefix and loaded the
+/// complete directory. Compute the byte range before parsing into maps.
+pub(crate) fn json_slice(bytes:&[u8],mdraw:bool)->Result<&str>{
+    if bytes.len()<(if mdraw{12}else{HEADER}){return Err(INVALID.into());}
+    let (at,n)=if mdraw{(12,dword(bytes,8))}else{
+        (HEADER.checked_add(dword(bytes,20)).ok_or(INVALID)?,dword(bytes,16))
+    };
+    let raw=bytes.get(at..at.checked_add(n).ok_or(INVALID)?).ok_or(INVALID)?;
+    std::str::from_utf8(raw).map_err(|_|INVALID.into())
 }
 
 fn geometry(root: &Value) -> Result<(usize, usize, usize)> {

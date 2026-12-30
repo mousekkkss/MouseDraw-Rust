@@ -2,6 +2,37 @@ use super::*;
 use crate::transfer::{self as gate,PRIVATE};
 use std::sync::Arc;
 
+#[test]
+fn raw_directory_check_catches_discarded_duplicate_records_and_observes_cancellation(){
+    use std::sync::atomic::{AtomicBool,Ordering};
+    let stop=Arc::new(AtomicBool::new(false));
+    let ctx=Context::from_stop(stop.clone());
+    let mut meta=base();
+    meta["state"]=json!({"setting":"normal"});
+    let bytes=fixture(meta,&[&[0]],&[vec![0,3,5,7,9]],&[]);
+    let insert=br#""state":{"sessionToken":"example"},"#;
+    let mut injected=bytes.clone();
+    injected.splice(49..49,insert.iter().copied());
+    for offset in [8,16]{
+        let value=(u32_at(&bytes,offset)+insert.len())as u32;
+        injected[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+    }
+    crc(&mut injected);
+    let clean=from_bytes(&injected,LIMIT,&ctx).unwrap();
+    assert!(!clean.doc.metadata[manifest::ROOT].contains("example"));
+    let root=tempdir().unwrap();
+    let file=root.path().join("duplicates.mds");
+    fs::write(&file,&injected).unwrap();
+    let mut handle=fs::File::open(&file).unwrap();
+    assert_eq!(read_for_transfer(&mut handle,LIMIT,&ctx).err().unwrap(),PRIVATE);
+    assert_eq!(gate::embedded(&injected,LIMIT,&ctx).unwrap_err(),PRIVATE);
+    gate::embedded(&bytes,LIMIT,&ctx).unwrap();
+    stop.store(true,Ordering::Release);
+    assert!(gate::embedded(&bytes,LIMIT,&ctx).is_err());
+    assert!(gate::check(None,&clean.doc,LIMIT,&ctx).is_err());
+    assert_eq!(fs::read(file).unwrap(),injected);
+}
+
 fn nested(data:Vec<u8>)->Vec<u8>{
     let mut v=base();
     v["assets"]=json!([{"size":data.len(),"parts":[1,2]}]);

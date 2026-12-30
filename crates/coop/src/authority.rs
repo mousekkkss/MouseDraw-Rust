@@ -34,6 +34,7 @@ impl Peer {
 /// One authority for the lifetime of one project session. The project ID is
 /// an epoch, not a file name. Generate a new ID if this state is discarded.
 pub struct Authority {
+    context:Context,
     project: u64,
     host: Device,
     budget: usize,
@@ -50,17 +51,23 @@ pub struct Authority {
 
 impl Authority {
     pub fn new(project: u64, host: Device, doc: Document, budget: usize) -> Result<Self> {
+        Self::with_context(project,host,doc,budget,Context::standalone())
+    }
+    pub fn with_context(project:u64,host:Device,doc:Document,budget:usize,context:Context)->Result<Self>{
+        context.checkpoint()?;
         if project == 0 || host == 0 {
             return Err("工程会话和主机设备编号必须非零".into());
         }
         check_budget(budget)?;
         doc.validate()?;
-        mousedraw_legacy::transfer::check(None,&doc,budget,&Context::standalone())?;
+        mousedraw_legacy::transfer::check(None,&doc,budget,&context)?;
         let head = Checkpoint {
             revision: 0,
             hash: delta::digest(&canonical(&doc))?,
         };
+        context.checkpoint()?;
         Ok(Self {
+            context,
             project,
             host,
             budget,
@@ -173,6 +180,7 @@ impl Authority {
         result
     }
     fn local(&mut self, before: &Document, after: &Document, stroke: Option<Replay>) -> Result<()> {
+        self.context.checkpoint()?;
         if self.conflict.is_some() {
             return Err("请先取出未合并的本机修改".into());
         }
@@ -197,7 +205,7 @@ impl Authority {
         Ok(())
     }
     fn commit(&mut self, op: &Proposal, mut next: Document, focus: Focus) -> Result<()> {
-        mousedraw_legacy::transfer::check(Some(&self.doc),&next,self.budget,&Context::standalone())?;
+        mousedraw_legacy::transfer::check(Some(&self.doc),&next,self.budget,&self.context)?;
         let updated = op.rebased(&self.doc, &next, self.budget)?;
         let revision = self.head.revision.checked_add(1).ok_or(INVALID)?;
         let head = Checkpoint {
@@ -213,6 +221,7 @@ impl Authority {
             return Err(LARGE.into());
         }
         focus.apply(&mut next);
+        self.context.checkpoint()?;
         if head.hash != self.head.hash || Focus::of(&next) != Focus::of(&self.doc) {
             self.counters.generation += 1;
         }
@@ -356,7 +365,7 @@ impl Authority {
             if footprint > self.budget {
                 return Err(LARGE.into());
             }
-            let data = mousedraw_mds::encode(&self.doc, self.revision(), &Context::standalone())?;
+            let data = mousedraw_mds::encode(&self.doc, self.revision(), &self.context)?;
             if data.len() > payload_budget(self.budget) {
                 return Err(LARGE.into());
             }

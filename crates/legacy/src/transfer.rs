@@ -108,10 +108,7 @@ impl<'a> Guard<'a>{
     fn legacy(&mut self,data:&[u8],depth:u8,cap:usize)->Result<()>{
         let mut budget=Budget(cap);
         let dir=directory::open(&mut Cursor::new(data),data.len() as u64,false,&mut budget)?;
-        // All ranges and the header CRC have been checked by directory::open.
-        let len=|i:usize|u32::from_le_bytes(data[i..i+4].try_into().unwrap())as usize;
-        let (at,size)=if dir.mdraw{(12,len(8))}else{(HEADER+len(20),len(16))};
-        let fields=std::str::from_utf8(data.get(at..at+size).ok_or(UNSAFE)?).map_err(|_|UNSAFE)?;
+        let fields=directory::json_slice(data,dir.mdraw)?;
         self.text(fields,budget.0,0)?;
         for asset in &dir.assets{
             self.ctx.checkpoint()?;
@@ -165,9 +162,10 @@ fn protected(field:&str)->bool{
     let key=field.bytes().filter(u8::is_ascii_alphanumeric).map(|c|c.to_ascii_lowercase() as char).collect::<String>();
     matches!(key.as_str(),"password"|"token"|"passphrase"|"secret"|"bearer"|"cookie"|"authorization"
         |"authkey"|"authheader"|"authorizationheader"|"setcookie"|"sessionid"|"sessionkey"|"credentials")
-        ||["apikey","privatekey","accesstoken","refreshtoken","clientsecret","accesskeyid","secretaccesskey",
-            "password","servicekey","authkey","idtoken","authtoken","personalaccesstoken","signingkey"]
-            .iter().any(|s|key.ends_with(s))
+        ||["apikey","privatekey","accesstoken","refreshtoken","clientsecret","accesskey","secretkey",
+            "password","servicekey","authkey","authtoken","signingkey","sessiontoken","secretaccess"]
+            .iter().any(|s|key.contains(s))
+        ||["token","credential","credentials","secret","authorization","passphrase"].iter().any(|v|key.ends_with(v))
 }
 
 fn literal(data:&[u8])->bool{
@@ -218,6 +216,11 @@ pub fn check(prior:Option<&Document>,doc:&Document,cap:usize,ctx:&Context)->Resu
         guard.attachment(name,bytes,0,cap)?;
     }
     ctx.checkpoint()
+}
+
+/// Validate a serialized directory independently of its normalized form.
+pub fn serialized(text:&str,cap:usize,ctx:&Context)->Result<()>{
+    Guard::new(cap,ctx).text(text,cap,0)
 }
 
 /// Check a compact MDS object before returning its byte stream unchanged.
