@@ -166,12 +166,16 @@ impl Colors {
             .seed
             .replace(desk.seed)
             .is_some_and(|seed| seed != desk.seed);
+        let (_, foreground, background) = desk.committed_ink();
         if let Some(delay) = self.recent.track(
             &mut self.settings,
-            [desk.color, desk.background],
+            [foreground, background],
             desk.now,
             down,
             (began || desk.input.contact.is_some())
+                && desk.input.pick.is_none()
+                && !desk.selections.painting()
+                && !desk.editor.doc().edit_mask
                 && desk.tool == mousedraw_canvas::Tool::Brush
                 && !desk.shell.transparent,
         ) {
@@ -763,11 +767,56 @@ impl Colors {
             }
             if ui.button("记入历史").clicked() {
                 self.recent.flush(&mut self.settings);
-                self.settings.remember(self.get(desk));
+                let (_, foreground, background) = desk.committed_ink();
+                self.settings.remember(if self.background { background } else { foreground });
                 desk.message = "已记入颜色历史".into();
             }
         });
     }
+}
+
+#[test]
+fn a_native_pick_stays_out_of_recent_colors_until_lift() {
+    use crate::{Event, Phase, Pointer, Source};
+    let mut d = Desk::new(Default::default(), true, None);
+    d.size = [1280, 800];
+    d.gallery.open = false;
+    d.color = [35, 108, 199];
+    for i in 1..=3 { let _ = d.run(Duration::from_millis(i * 16)); }
+    let target = [128, 35, 118];
+    d.shell.options.sample_side = 1;
+    d.shell.options.sample_all = false;
+    let p = d.view.rect.center();
+    let pos = d.view.document(p);
+    d.editor.edit("合成取样", |doc| {
+        let width = doc.width;
+        doc.active_mut().pixels.row_mut(pos.x as u32, pos.y as u32, width)[0] =
+            mousedraw_canvas::rgba16([target[0], target[1], target[2], 255]);
+        Ok(())
+    }).unwrap();
+    d.input.picker = true;
+    let packet = |d: &mut Desk, phase, time_us| {
+        d.event(Event::Pointer(Pointer {
+            source: Source::Pen, id: 19, phase, time_us, x: p.x * d.ppp, y: p.y * d.ppp,
+            pressure: 0.7, tilt_x: 0., tilt_y: 0., azimuth: 0., buttons: 1,
+        }));
+    };
+    let before = d.dock.colors.settings.history.clone();
+    packet(&mut d, Phase::Down, 100_000);
+    assert_eq!(d.color, target);
+    for t in [120, 900] { let _ = d.run(Duration::from_millis(t)); }
+    assert_eq!(d.dock.colors.settings.history, before);
+    packet(&mut d, Phase::Cancel, 910_000);
+    for t in [930, 1300] { let _ = d.run(Duration::from_millis(t)); }
+    assert_eq!(d.dock.colors.settings.history, before);
+    for i in 2..=3 {
+        packet(&mut d, Phase::Down, i * 1_000_000);
+        packet(&mut d, Phase::Up, i * 1_000_000 + 1);
+        for t in [10, 320] { let _ = d.run(Duration::from_millis(i * 1000 + t)); }
+    }
+    let recent = &d.dock.colors.settings.history;
+    assert_eq!(recent.first(), Some(&target));
+    assert_eq!(recent.iter().filter(|&&rgb| rgb == target).count(), 1);
 }
 
 pub(super) fn button(

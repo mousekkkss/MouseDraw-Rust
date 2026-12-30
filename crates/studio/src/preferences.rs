@@ -231,6 +231,7 @@ impl Desk {
         }
     }
     pub fn save_preferences(&mut self, flush: bool) {
+        let (tool, color, background) = self.committed_ink();
         let prefs = &mut self.preferences;
         let Some(sink) = prefs.sink.as_ref() else {
             return;
@@ -244,7 +245,6 @@ impl Desk {
         {
             return;
         }
-        let (tool,color,background)=self.selections.underlying_tool().unwrap_or((self.tool,self.color,self.background));
         let same = prefs.last.as_ref().is_some_and(|s| {
             s.controls == self.controls
                 && self.selections.matches_preferences(&s.selection)

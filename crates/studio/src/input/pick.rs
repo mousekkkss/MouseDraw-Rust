@@ -46,6 +46,18 @@ impl Preview {
 }
 
 impl Desk {
+    /// Palette history and preference saves can run before a native lift.
+    /// A preview may be visible for many frames without becoming a choice.
+    pub(crate) fn committed_ink(&self) -> (mousedraw_canvas::Tool, [u8; 3], [u8; 3]) {
+        if let Some(original) = self.selections.underlying_tool() { return original; }
+        let mut colors = [self.color, self.background];
+        if let Some(t) = self.input.pick {
+            let slot = usize::from(t.background);
+            if t.applied == Some(colors[slot]) { colors[slot] = t.original; }
+        }
+        (self.tool, colors[0], colors[1])
+    }
+
     /// Direct picks keep ownership even when a floating toolbar is crossed.
     /// A held finger uses its own handoff logic for a second finger or pen.
     pub(super) fn pick_pointer(&mut self, p: Pointer, pos: Pos2) -> bool {

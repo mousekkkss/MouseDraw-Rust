@@ -10,7 +10,11 @@ const BLUE: [u8; 3] = [26, 61, 225];
 const GREEN: [u8; 3] = [23, 153, 43];
 
 fn setup() -> (Desk, [Pos2; 3]) {
-    let mut d = Desk::new(PathBuf::new(), true, None);
+    setup_in(PathBuf::new())
+}
+fn setup_in(path: PathBuf) -> (Desk, [Pos2; 3]) {
+    let mut d = Desk::new(path, true, None);
+    d.gallery.open = false;
     d.size = [2560, 1600];
     d.ppp = 2.;
     d.choose_layout(Mode::Float);
@@ -139,6 +143,29 @@ fn background_and_foreground_are_independent_on_cancel() {
     assert_eq!(d.color, OLD);
     assert!(d.shell.transparent && d.input.pick.is_none());
     assert_eq!(d.input.last_pressure, 0.);
+}
+
+#[test]
+fn a_forced_settings_save_during_preview_keeps_only_the_confirmed_pair() {
+    for background in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let expected;
+        {
+            let (mut d, [a,b,c]) = setup_in(root.path().to_owned());
+            d.input.picker = true;
+            d.input.pick_background = background;
+            pen(&mut d, Phase::Down, a, 1);
+            pen(&mut d, Phase::Up, b, 2);
+            expected = [d.color, d.background];
+            assert_eq!(expected[usize::from(background)], BLUE);
+            pen(&mut d, Phase::Down, c, 3);
+            assert_eq!([d.color, d.background][usize::from(background)], GREEN);
+            d.save_preferences(true);
+            // Dropping a desk also flushes preferences without requiring UP.
+        }
+        let reopened = Desk::new(root.path().to_owned(), true, None);
+        assert_eq!([reopened.color, reopened.background], expected);
+    }
 }
 
 #[test]
