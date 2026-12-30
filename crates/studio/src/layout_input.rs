@@ -82,6 +82,7 @@ impl App {
     }
 
     pub(super) fn route_pointer(&mut self,p:Pointer,sampled:Option<Instant>){
+        if self.layout_input.wait_for.is_some() && self.window_limited(){return;}
         if self.wait_for_layout() {
             self.layout_input.enqueue(self.desk.projects.current.key,self.desk.raw.modifiers,
                 Item::Pointer(p,sampled));
@@ -91,6 +92,7 @@ impl App {
     }
 
     pub(super) fn route_scroll(&mut self,x:f32,y:f32,dx:f32,dy:f32){
+        if self.layout_input.wait_for.is_some() && self.window_limited(){return;}
         if self.wait_for_layout() {
             self.layout_input.enqueue(self.desk.projects.current.key,self.desk.raw.modifiers,
                 Item::Scroll{x,y,dx,dy});

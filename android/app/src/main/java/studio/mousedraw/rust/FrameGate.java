@@ -13,6 +13,7 @@ final class FrameGate {
     private float requestedScale;
     private long currentWindow, currentSession;
     private boolean inputLayout;
+    private boolean pausedForSize;
     private float intervalMs = 1000f / 60;
 
     long windowChanged() {
@@ -37,16 +38,25 @@ final class FrameGate {
         // a skipped intermediate geometry must not paint on its neighbors.
         inputLayout = token != 0 && (token == requestedWindow || token == currentWindow);
         if (token != requestedWindow) return false;
+        if (currentWindow != token) pausedForSize = false;
         currentWindow = token;
         return true;
     }
 
-    boolean acceptsCoordinates() { return inputLayout; }
+    boolean acceptsCoordinates() { return inputLayout && !pausedForSize; }
+
+    boolean pauseIfUnconfigured(long reply) {
+        // No submission and no retry means the surface has no drawable
+        // extent. An acquire timeout has a distinct, nonnegative deadline.
+        if (reply != 0) return false;
+        pausedForSize = true;
+        return true;
+    }
 
     void resume(long token) { currentSession = token; }
 
     boolean live() {
-        return currentWindow != 0 && currentSession != 0
+        return !pausedForSize && currentWindow != 0 && currentSession != 0
                 && currentWindow == requestedWindow && currentSession == requestedSession;
     }
 

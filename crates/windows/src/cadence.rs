@@ -1,6 +1,26 @@
 //! Scheduling decisions are independent of HWND, device clocks and the GPU.
 use std::time::{Duration, Instant};
 
+/// Only constrain the window dimension that exceeds the adapter limit.
+/// A minimized window waits for the next real size from the OS.
+pub fn bounded_size(size:[u32;2],limit:u32)->Option<[u32;2]> {
+    if limit==0 || size.contains(&0) || size[0].max(size[1])<=limit {return None;}
+    Some(size.map(|n|n.min(limit)))
+}
+
+#[test]
+fn a_window_size_recommendation_is_finite_and_idempotent(){
+    for (initial,expected) in [
+        ([20000,1140],[16384,1140]),
+        ([1024,23000],[1024,16384]),
+        ([u32::MAX,u32::MAX],[16384,16384]),
+    ]{
+        assert_eq!(bounded_size(initial,16384),Some(expected));
+        assert_eq!(bounded_size(expected,16384),None);
+    }
+    assert_eq!(bounded_size([0,u32::MAX],4096),None);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Stale,

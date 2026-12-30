@@ -84,6 +84,7 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
     for request in app.take_requests() {
         let (kind, text) = match request {
             Request::Window(_) => continue,
+            Request::WindowLimit(limit) => (14,limit.to_string()),
             Request::Open | Request::PickDirectory { .. } => (0, String::new()),
             Request::SaveAs { name } => (1, name),
             Request::Share(path) | Request::EditPsd{path,..} => (2, path.to_string_lossy().into_owned()),

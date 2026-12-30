@@ -211,7 +211,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
         long ticket = redraws.expect(finished);
         if (!pipe.barrier(() -> {
             redrawThrough = ticket;
-            if (!ready || !resumed || closed) finishRedraw();
+            if (!ready || !resumed || closed || !gate.live()) finishRedraw();
             else schedule(0);
         })) redraws.finish(ticket);
     }
@@ -323,6 +323,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
             framePosted = false;
             if (!gate.live() || closed) return;
             long reply = frame(wakeDelay);
+            if (gate.pauseIfUnconfigured(reply)) {
+                unschedule();
+                finishRedraw();
+                return;
+            }
             if (FrameGate.submitted(reply)) {
                 attempts = 0;
                 if (gate.live()) finishRedraw();

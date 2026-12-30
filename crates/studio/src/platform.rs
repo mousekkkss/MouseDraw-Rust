@@ -93,6 +93,8 @@ pub enum WindowOp {
 
 pub enum Request {
     Window(WindowOp),
+    /// Notify once on crossing the adapter limit. A normal resize reactivates the surface.
+    WindowLimit(u32),
     Open,
     /// Explicit request for the Android legacy recovery browser.
     RestoreAndroid,

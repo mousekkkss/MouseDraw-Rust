@@ -152,6 +152,9 @@ impl App {
         self.desk.interrupt();
         self.display = None;
     }
+    pub fn window_limited(&self)->bool {
+        self.display.as_ref().is_some_and(gpu::Display::oversized)
+    }
     pub fn resize(&mut self, width: u32, height: u32, scale: f32) {
         let scale = Self::native_scale(scale);
         let pixels_changed = self.desk.size != [width, height];
@@ -162,8 +165,14 @@ impl App {
             self.layout_input.invalidate(self.desk.frame_count);
             self.desk.interrupt();
         }
-        if pixels_changed && let Some(d) = self.display.as_mut() {
-            d.resize(width, height);
+        if let Some(d) = self.display.as_mut()
+            && let Some(limit) = d.resize(width,height)
+        {
+            // Recovery on a different adapter can lower its limit even
+            // with unchanged dimensions. Preserve any actual ink first.
+            if self.desk.input.contact.is_some(){self.desk.interrupt();}
+            self.layout_input.invalidate(self.desk.frame_count);
+            self.desk.requests.push(Request::WindowLimit(limit));
         }
         self.desk.size = [width, height];
         self.desk.shell.native_scale = scale;
@@ -219,7 +228,7 @@ impl App {
         let Some(target) = self.display.as_mut() else {
             return Ok(None);
         };
-        if self.desk.size.contains(&0) {
+        if !target.ready(self.desk.size) {
             return Ok(None);
         }
         // Release coalesced samples before waiting on the next surface,

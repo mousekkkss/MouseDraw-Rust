@@ -31,6 +31,37 @@ pub struct Display {
     pub gpu: Gpu,
     surface: Surface<'static>,
     config: SurfaceConfiguration,
+    extent: Extent,
+}
+
+/// A drawable surface and its screen descriptor always have the same
+/// physical pixel dimensions. Never clamp just one side of that contract.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum Extent {
+    #[default]
+    Dormant,
+    Oversized,
+    Ready([u32;2]),
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Resize {
+    None,
+    Configure,
+    Notify,
+}
+impl Extent {
+    fn update(&mut self,size:[u32;2],limit:u32)->Resize {
+        let next=if size.contains(&0) { Self::Dormant }
+            else if size[0].max(size[1])>limit {Self::Oversized}
+            else {Self::Ready(size)};
+        if *self==next {return Resize::None;}
+        *self=next;
+        match next {
+            Self::Ready(_)=>Resize::Configure,
+            Self::Oversized=>Resize::Notify,
+            Self::Dormant=>Resize::None,
+        }
+    }
 }
 
 impl Gpu {
@@ -205,15 +236,14 @@ impl Display {
             config.desired_maximum_frame_latency = 1;
             match pollster::block_on(Gpu::new(&adapter, config.format)) {
                 Ok(gpu) => {
-                    if config.width > gpu.max_size || config.height > gpu.max_size {
-                        errors.push("窗口超过图形设备上限".into());
-                        continue;
-                    }
-                    surface.configure(&gpu.device, &config);
+                    // restore_viewport() configures the first valid extent.
+                    // An oversized maximized window can be resized without
+                    // destroying the device or entering a device-loss loop.
                     return Ok(Self {
                         gpu,
                         surface,
                         config,
+                        extent:Extent::Dormant,
                     });
                 }
                 Err(e) => errors.push(e),
@@ -221,13 +251,24 @@ impl Display {
         }
         Err(format!("无法创建原生绘画表面 · {}", errors.join(" / ")))
     }
-    pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 || self.gpu.lost.load(Ordering::Acquire) {
-            return;
+    pub fn resize(&mut self,width:u32,height:u32)->Option<u32>{
+        match self.extent.update([width,height],self.gpu.max_size){
+            Resize::None=>return None,
+            Resize::Notify=>return Some(self.gpu.max_size),
+            Resize::Configure=>{}
         }
-        self.config.width = width.min(self.gpu.max_size);
-        self.config.height = height.min(self.gpu.max_size);
-        self.surface.configure(&self.gpu.device, &self.config);
+        if !self.gpu.lost.load(Ordering::Acquire) {
+            self.config.width=width;
+            self.config.height=height;
+            self.surface.configure(&self.gpu.device,&self.config);
+        }
+        None
+    }
+    pub fn ready(&self,size:[u32;2])->bool {
+        self.extent==Extent::Ready(size)
+    }
+    pub fn oversized(&self)->bool {
+        self.extent==Extent::Oversized
     }
     pub fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>, String> {
         if self.gpu.lost.load(Ordering::Acquire) {
@@ -242,5 +283,35 @@ impl Display {
             }
             Err(e) => Err(e.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::{Extent,Resize};
+    #[test]
+    fn never_publish_a_clipped_target_or_repeat_a_failed_size() {
+        let mut state=Extent::default();
+        assert_eq!(state.update([1600,900],4096),Resize::Configure);
+        assert_eq!(state.update([1600,900],4096),Resize::None);
+        assert_eq!(state.update([6000,1200],4096),Resize::Notify);
+        for larger in [[6000,1200],[8400,1200],[1800,20000],[u32::MAX,u32::MAX]] {
+            assert_eq!(state.update(larger,4096),Resize::None);
+            assert_eq!(state,Extent::Oversized);
+        }
+        assert_eq!(state.update([1600,900],4096),Resize::Configure);
+        assert_eq!(state,Extent::Ready([1600,900]));
+    }
+
+    #[test]
+    fn a_minimized_or_large_initial_window_resumes_on_the_next_valid_geometry() {
+        let mut state=Extent::default();
+        assert_eq!(state.update([8200,1080],8192),Resize::Notify);
+        assert_eq!(state.update([8192,1080],8192),Resize::Configure);
+        assert_eq!(state.update([0,1080],8192),Resize::None);
+        assert_eq!(state,Extent::Dormant);
+        assert_eq!(state.update([8192,1080],8192),Resize::Configure);
+        assert_eq!(state.update([8192,1080],4096),Resize::Notify);
+        assert_eq!(state.update([8192,1080],16384),Resize::Configure);
     }
 }

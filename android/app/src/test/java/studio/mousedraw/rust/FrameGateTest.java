@@ -8,6 +8,24 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 public class FrameGateTest {
+    @Test public void aRejectedExtentWaitsForResizeWithoutRetryingIdleFrames() {
+        FrameGate gate = new FrameGate();
+        gate.resume(gate.activityChanged());
+        assertTrue(gate.useWindow(gate.viewport(10000, 720, 2)));
+        assertFalse(gate.pauseIfUnconfigured(18)); // Acquire retry.
+        assertFalse(gate.pauseIfUnconfigured(1));  // Submitted, idle.
+        assertTrue(gate.live());
+        assertTrue(gate.pauseIfUnconfigured(0));
+        assertFalse(gate.live());
+        assertFalse(gate.acceptsCoordinates());
+        gate.resume(gate.activityChanged());
+        assertTrue(gate.useWindow(gate.viewport(10000, 720, 2)));
+        assertFalse(gate.live());
+        assertTrue(gate.useWindow(gate.viewport(1440, 720, 2)));
+        assertTrue(gate.live());
+        assertTrue(gate.acceptsCoordinates());
+    }
+
     @Test public void aSkippedRotationDoesNotInjectItsContactsIntoTheFinalScreen() {
         FrameGate gate = new FrameGate();
         long first = gate.viewport(1200, 800, 1.75f);

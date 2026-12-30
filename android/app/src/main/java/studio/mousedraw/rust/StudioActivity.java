@@ -310,6 +310,9 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 11 -> documents.restoreAndroid();
             case 12 -> documents.releaseCopy(argument);
             case 13 -> surface.touchPolicy(Integer.parseInt(argument));
+            case 14 -> android.widget.Toast.makeText(this,
+                    "窗口超过图形设备上限，请缩小窗口至宽高均不超过 " + argument + " 像素。画纸尺寸不变。",
+                    android.widget.Toast.LENGTH_LONG).show();
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }
     }

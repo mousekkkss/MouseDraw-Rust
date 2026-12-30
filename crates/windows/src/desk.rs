@@ -298,12 +298,12 @@ impl Desk {
 
     fn update_contact(&self) {
         if self.native_input {
-            native::enable_contact(self.attached && self.visible && self.focused);
+            native::enable_contact(self.attached && self.visible && self.focused && !self.app.window_limited());
         }
     }
 
     fn request_frame(&mut self) {
-        if self.visible && self.restore_attempts == 0 {
+        if self.visible && self.restore_attempts == 0 && !self.app.window_limited() {
             self.queue_redraw();
         }
     }
@@ -414,6 +414,14 @@ impl Desk {
         if self.visible != visible {
             self.visible = visible;
             self.redraw = Redraw::Idle;
+            // A DPI-only move while occluded has no guaranteed second
+            // resize event on restoration. Re-read both units together.
+            if visible && self.attached && let Some(window)=self.window.as_ref() {
+                let size=window.inner_size();
+                if size.width!=0 && size.height!=0 {
+                    self.app.resize(size.width,size.height,window.scale_factor() as f32);
+                }
+            }
             self.update_contact();
             self.refresh(true);
             self.app
@@ -488,6 +496,32 @@ impl Desk {
         let mut changed = false;
         for request in self.app.take_requests() {
             match request {
+                Request::WindowLimit(limit) => {
+                    if !self.app.window_limited(){continue;}
+                    self.next_frame=None;
+                    self.restore_attempts=0;
+                    let size=window.inner_size();
+                    if let Some([w,h])=crate::cadence::bounded_size([size.width,size.height],limit) {
+                        native::allow_resize(true);
+                        if window.fullscreen().is_some(){window.set_fullscreen(None);}
+                        if window.is_maximized(){window.set_maximized(false);}
+                        window.set_max_inner_size(Some(PhysicalSize::new(limit,limit)));
+                        let _=window.request_inner_size(PhysicalSize::new(w,h));
+                    }
+                    // Some backends report success synchronously while
+                    // others defer Resized. Never loop on the rejected size.
+                    let actual=window.inner_size();
+                    if actual.width!=0 && actual.height!=0 {
+                        if actual.width.max(actual.height)<=limit {
+                            self.app.resize(actual.width,actual.height,window.scale_factor() as f32);
+                            self.app.event(Event::Status(format!("已将窗口缩至图形设备上限 {limit} 像素以内，画纸尺寸不变")));
+                        }else{
+                            native::alert(&format!("窗口超过图形设备上限。请将窗口宽高缩小到 {limit} 像素以内，原工程仍在内存中。"));
+                        }
+                    }
+                    self.app.event(frame_status(window));
+                    self.update_contact();
+                }
                 Request::Window(op) => {
                     match op {
                         WindowOp::Cursor(icon) => {
@@ -834,6 +868,7 @@ impl ApplicationHandler<WorkReady> for Desk {
                 {
                     self.app
                         .resize(size.width, size.height, window.scale_factor() as f32);
+                    self.update_contact();
                     self.refresh(false);
                 }
             }
@@ -845,6 +880,7 @@ impl ApplicationHandler<WorkReady> for Desk {
                     let size = window.inner_size();
                     self.app
                         .resize(size.width, size.height, scale_factor as f32);
+                    self.update_contact();
                 }
                 self.refresh(false);
             }
