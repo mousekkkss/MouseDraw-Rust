@@ -591,9 +591,11 @@ impl Frame {
                     &leaf.mask
                 };
                 records.push([
-                    leaf.color
-                        .as_ref()
-                        .map_or(missing, |t| self.raw_cache.slot(t)) | (vector<<16),
+                    (if s.adjustment != 0 {
+                        u32::from(s.adjustment)
+                    } else {
+                        leaf.color.as_ref().map_or(missing, |t| self.raw_cache.slot(t))
+                    }) | (vector<<16),
                     mask
                         .as_ref()
                         .map_or(missing, |t| self.raw_cache.slot(t)) | (u32::from(s.vector_base)<<16),

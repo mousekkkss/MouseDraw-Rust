@@ -648,3 +648,69 @@ fn fractional_feather_updates_both_sides_of_a_tile_boundary_and_reuses_a_still_f
     check_words(&cleared, &doc, Blend::Normal);
     assert_ne!(cleared.words, changed.words);
 }
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
+fn adjustment_words_and_coverage_stay_exact_across_reuse_edits_and_masks() {
+    use mousedraw_canvas::effect::OLD_ROW;
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = stack();
+    let mut v = mousedraw_canvas::Selection::new(doc.dimensions(), 51239);
+    for y in 0..HEIGHT {
+        for (x, a) in v.row_mut(0, y).iter_mut().enumerate() {
+            *a = (x as u32 * 307 + y * 573) as u16;
+        }
+    }
+    mousedraw_canvas::vector_mask::set(&mut doc, 2, Some(&v)).unwrap();
+    doc.active_mut().set_mask_feather(2.25).unwrap();
+    let expect = |frame: &Capture, doc: &Document| {
+        check_words(frame, doc, Blend::Normal);
+        for cx in 0..2 {
+            let gold = flatten_tile(doc, [cx, 0], false);
+            let start = cx as usize * tiles::PIXELS;
+            for (i, word) in gold.iter().enumerate() {
+                assert_eq!(frame.words[start + i], *word, "RGBA16 at tile {cx}, word {i}");
+            }
+        }
+    };
+    for count in [1, 2, 3, 6, 127, 255] {
+        let desc = if count == 1 {
+            r#"{"adjustment":{"id":"invert","values":[]}}"#.to_owned()
+        } else {
+            format!(r#"{{"adjustment":{{"id":"poster","values":[{count}]}}}}"#)
+        };
+        doc.active_mut().metadata.insert(OLD_ROW.into(), desc.into());
+        doc.active_mut().set_mask_feather(2.25).unwrap();
+        let capture = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        expect(&capture, &doc);
+        assert_eq!(capture.stats.composited_tiles, 2);
+        let repeat = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        assert_eq!(repeat.stats.upload_bytes, 0);
+        assert_eq!(repeat.stats.reused_tiles, 2);
+        assert_eq!(capture.words, repeat.words);
+    }
+    // The editor can move between layers. A change below the adjustment
+    // must refresh only the corresponding output, even at low coverage.
+    doc.layers[0].pixels.row_mut(128, 45, WIDTH)[0] = [13, 62001, 598, 61111];
+    let updated = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+    assert_eq!(updated.stats.composited_tiles, 1);
+    assert_eq!(updated.stats.uploaded_tiles, 1);
+    expect(&updated, &doc);
+    // A non-clipped adjustment is also the base of a new clipping chain.
+    doc.active_mut().clip = false;
+    let mut clipped = Layer::empty(3, "clipped");
+    clipped.pixels = doc.layers[0].pixels.clone();
+    clipped.clip = true;
+    clipped.opacity = 52367;
+    doc.layers.push(clipped);
+    for mode in [Blend::Normal, Blend::Multiply, Blend::Screen] {
+        doc.layers[1].blend = mode;
+        check_words(&gpu.draw(&doc, VIEW, Rect::EVERYTHING), &doc, mode);
+    }
+    let mut group = Layer::empty(4, "folder");
+    group.group = true;
+    group.opacity = 50789;
+    for layer in &mut doc.layers { layer.parent = Some(4); }
+    doc.layers.push(group);
+    check_words(&gpu.draw(&doc, VIEW, Rect::EVERYTHING), &doc, Blend::Normal);
+}

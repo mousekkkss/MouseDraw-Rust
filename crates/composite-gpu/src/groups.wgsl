@@ -47,6 +47,13 @@ fn group_fragment(job:Job)->@location(0) vec4u {
             base_alpha=0u;
             continue;
         }
+        if (op & 16384u)!=0u {
+            var factor=opacity_at(fields,offset);
+            if (op & 256u)!=0u {factor=product(factor,base_alpha);}
+            else {base_alpha=product(pixel.a,factor);}
+            pixel=adjust_backdrop(pixel,fields,factor,point);
+            continue;
+        }
         var src=vec4u(0u);
         var isolated_alpha=0u;
         if (op & 1024u)!=0u {

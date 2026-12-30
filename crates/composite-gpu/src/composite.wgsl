@@ -53,6 +53,27 @@ fn opacity_at(fields:vec4u,offset:vec2u)->u32 {
     return product(opacity,fallback);
 }
 
+// The source field carries a channel operation. Both supported operations
+// preserve alpha. Their interpolation fits u32 even at 65535, so no float
+// conversions or reduced-precision LUTs are needed.
+fn adjust_backdrop(pixel:vec4u,fields:vec4u,opacity:u32,point:vec2u)->vec4u {
+    if pixel.a==0u || opacity==0u {return pixel;}
+    let param=fields.x & WORD;
+    var rgb=vec3u(WORD)-pixel.rgb;
+    if param>=2u {
+        let steps=param-1u;
+        let bin=(pixel.rgb*steps+vec3u(32767u))/vec3u(WORD);
+        rgb=(bin*WORD+vec3u(steps/2u))/vec3u(steps);
+    }
+    let mode=fields.z & 255u;
+    if mode!=0u {
+        let result=composite(vec4u(pixel.rgb,WORD),vec4u(rgb,WORD),opacity,mode,point);
+        return vec4u(result.rgb,pixel.a);
+    }
+    let total=pixel.rgb*(WORD-opacity)+rgb*opacity;
+    return vec4u((total+vec3u(32767u))/vec3u(WORD),pixel.a);
+}
+
 fn flatten(stack:vec4u,point:vec2u)->vec4u {
     let offset=point-stack.xy;
     var pixel=vec4u(0u);
@@ -63,6 +84,12 @@ fn flatten(stack:vec4u,point:vec2u)->vec4u {
         let clip=(fields.z & 256u)!=0u;
         if clip && base_alpha==0u {continue;}
         var opacity=opacity_at(fields,offset);
+        if (fields.z & 16384u)!=0u {
+            if clip {opacity=product(opacity,base_alpha);}
+            else {base_alpha=product(pixel.a,opacity);}
+            pixel=adjust_backdrop(pixel,fields,opacity,point);
+            continue;
+        }
         let src=source_at(fields.x & WORD,offset);
         if clip {
             opacity=product(opacity,base_alpha);

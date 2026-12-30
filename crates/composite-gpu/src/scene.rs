@@ -21,6 +21,7 @@ const CLOSE: u32 = 1 << 10;
 const PASS: u32 = 1 << 11;
 const SAVE: u32 = 1 << 12;
 const REPLAY: u32 = 1 << 13;
+const ADJUST: u32 = 1 << 14;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Style {
@@ -30,6 +31,9 @@ pub(crate) struct Style {
     pub default: u16,
     pub density: u16,
     pub vector_base:u16,
+    // The source slot is unused for an adjustment, which operates on the
+    // current backdrop. 1 means invert and 2..=255 are posterization levels.
+    pub adjustment: u16,
 }
 
 #[derive(Clone)]
@@ -77,6 +81,7 @@ impl Leaf {
                 default: u16::MAX,
                 density: 0,
                 vector_base:u16::MAX,
+                adjustment: 0,
             },
         }
     }
@@ -91,6 +96,7 @@ impl Leaf {
             clipped: layer.clip,
             opacity,
             vector_base:vector.map_or(u16::MAX,|(_,a)|a),
+            adjustment: 0,
             default: if mask.is_some() {
                 layer.mask_default
             } else {
@@ -192,9 +198,7 @@ impl Scene {
         navigating: bool,
     ) -> Result<Option<Self>, ()> {
         let size = doc.dimensions();
-        if mousedraw_canvas::style::present(doc)||doc.layers.iter().any(|l|l.visible && mousedraw_canvas::effect::compiled(l).is_some()) {
-            // A baked plane would obscure edits made underneath the adjustment.
-            // Use the tile compositor for stacks that require live color math.
+        if mousedraw_canvas::style::present(doc) {
             return Err(());
         }
         if size.contains(&0)
@@ -279,7 +283,7 @@ impl Scene {
             total: 0,
         };
         let mut stacks = BTreeMap::<Coord, Stack>::new();
-        planner.collect(None, 0, false, &mut stacks)?;
+        planner.collect(None, 0, false, false, &mut stacks)?;
         if stacks.is_empty() {
             return Ok(None);
         }
@@ -327,6 +331,7 @@ impl Planner<'_> {
         parent: Option<LayerId>,
         depth: usize,
         replaying: bool,
+        inherited: bool,
         stacks: &mut BTreeMap<Coord, Stack>,
     ) -> Result<(), ()> {
         let doc = self.doc;
@@ -365,14 +370,14 @@ impl Planner<'_> {
                     // No parent depends on this group's isolated alpha. A new
                     // logical base still prevents its first clipped child
                     // from using the enclosing group's clipping chain.
-                    self.collect(Some(layer.id), depth, replaying, stacks)?;
+                    self.collect(Some(layer.id), depth, replaying, inherited, stacks)?;
                     continue;
                 }
                 if depth >= MAX_GROUP_DEPTH || (replaying && replay) {
                     return Err(());
                 }
                 let mut sub = BTreeMap::new();
-                self.collect(Some(layer.id), depth + 1, replaying || replay, &mut sub)?;
+                self.collect(Some(layer.id), depth + 1, replaying || replay, pass, &mut sub)?;
                 for (coord, child) in sub {
                     if layer.clip && stacks.get(&coord).is_none_or(|s| s.base != base) {
                         continue;
@@ -405,6 +410,38 @@ impl Planner<'_> {
                     let mut close = Leaf::capture(soft.clone(), layer, coord, None, opacity,vector);
                     close.style.mode |= CLOSE | flags | if replay { REPLAY } else { 0 };
                     stack.leaves.push(close);
+                }
+                continue;
+            }
+            if let Some(program) = mousedraw_canvas::effect::compiled(layer) {
+                // The sparse child stacks of a non-flattened pass-through
+                // group do not contain the entire inherited backdrop.
+                if inherited || !program.settings.alpha_curve.is_empty() {
+                    return Err(());
+                }
+                let code = match program.settings.command {
+                    83 => 1,
+                    90 => {
+                        let levels = program.settings.values[0];
+                        if !(2.0..=255.0).contains(&levels) || levels.fract() != 0.0 {
+                            return Err(());
+                        }
+                        levels as u16
+                    }
+                    _ => return Err(()),
+                };
+                // Adjustments never introduce alpha on transparent paper or
+                // consult their stale compatibility raster. The clip base
+                // follows the unmodified alpha of the underlying composite.
+                for stack in stacks.values_mut() {
+                    if layer.clip && stack.base != base { continue; }
+                    self.total += 1;
+                    if self.total > MAX_SCENE_ENTRIES { return Err(()); }
+                    let mut leaf = Leaf::capture(soft.clone(), layer, stack.coord, None, opacity, vector);
+                    leaf.style.mode |= ADJUST;
+                    leaf.style.adjustment = code;
+                    stack.base = base;
+                    stack.leaves.push(leaf);
                 }
                 continue;
             }
@@ -494,6 +531,36 @@ mod tests {
             1.,
             false,
         )
+    }
+
+    #[test]
+    fn live_adjustments_ignore_baked_pixels_and_decline_unsupported_backdrops() {
+        use mousedraw_canvas::effect::OLD_ROW;
+        let mut d = Document::new(256, 128, Depth::Sixteen).unwrap();
+        let mut effect = Layer::empty(2, "adjustment");
+        effect.metadata.insert(OLD_ROW.into(), r#"{"adjustment":{"id":"invert","values":[]}}"#.into());
+        effect.pixels.row_mut(190, 0, 256)[0] = [65535; 4];
+        d.layers.push(effect);
+        assert!(plan(&d, Rect::EVERYTHING).unwrap().is_none());
+        d.layers[0].pixels.row_mut(20, 0, 256)[0] = [51239; 4];
+        let live = plan(&d, Rect::EVERYTHING).unwrap().unwrap();
+        assert_eq!(live.tiles.len(), 1);
+        assert_eq!(live.tiles[0].coord, [0, 0]);
+        assert_eq!(live.tiles[0].leaves[1].style.adjustment, 1);
+        let mut group = Layer::empty(3, "inherit");
+        group.group = true;
+        group.passthrough = true;
+        group.opacity = 21299;
+        d.layers[1].parent = Some(3);
+        d.layers.push(group);
+        assert!(plan(&d, Rect::EVERYTHING).is_err());
+        d.layers[2].opacity = 65535;
+        assert!(plan(&d, Rect::EVERYTHING).unwrap().is_some());
+        d.layers[1].metadata.insert(OLD_ROW.into(), r#"{"adjustment":{"id":"vibrance","values":[22,12]}}"#.into());
+        assert!(mousedraw_canvas::effect::compiled(&d.layers[1]).is_some());
+        assert!(plan(&d, Rect::EVERYTHING).is_err());
+        d.layers[1].visible = false;
+        assert!(plan(&d, Rect::EVERYTHING).unwrap().is_some());
     }
 
     #[test]
