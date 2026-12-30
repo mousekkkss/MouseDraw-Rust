@@ -13,6 +13,7 @@ enum Kernel {
     AllPickups,
     OriginalMaterial,
     OriginalImage,
+    UncachedDirectImage,
 }
 
 thread_local! {
@@ -693,6 +694,75 @@ fn a_half_alpha_color_stamp_applies_paper_to_its_peak_only_once() {
             prior = Some(dab);
             assert_eq!(g.at(41, 21), [117, 17903, 46257, if high { high_a } else { 8192 }]);
             assert!(raster.paper_rows() > 0);
+        }
+    }
+}
+
+#[test]
+fn opaque_image_texture_crosses_cache_rows_without_splitting_surface_writes() {
+    use crate::dynamics::Mark;
+    use crate::symmetry::{Arm, Projection};
+    for color in [false, true] {
+        let tip = picture(157, 117, color);
+        let mut b = layered_image(216., &tip, "texture").for_precision(false);
+        b.opacity = 1.;
+        b.grain = 0.23;
+        assert_eq!(b.contact, Contact::Standard);
+        assert!(!b.dynamic_ceiling());
+        let mut actual = field((0..WIDTH * HEIGHT).map(pigment).collect());
+        let mut expected = field(actual.pixels.clone());
+        let mut fast = crate::raster::Raster::default();
+        let mut prior = crate::raster::Raster::default();
+        prior.uncached_texture = true;
+        // A 1024-pixel translation aliases the cache. Returning to the
+        // first location must fetch its own samples, with new strength.
+        let mut last = None;
+        for (x, texture, flow) in [
+            (151.375, 0.89, 0.31), (151.375, 0.07, 0.017),
+            (1175.375, 0.57, 0.96), (151.375, 1., 0.79), (0.16, 0.73, 0.24),
+        ] {
+            let dab = Dab {
+                break_before: false, distance: 0., flow, ceiling: 1., pickup: None, dilution: 0.,
+                texture, depth: 0., shape: DabShape::Round, tip_index: 0, x, y: 124.31,
+                radius: 101.67, ratio: 0.67, angle: 0.41, opacity: flow, hardness: 1., color: INK,
+            };
+            let stamp = || Projection {
+                mark: Mark::fixed(dab, 17), prior: last, arm: Arm::Original, index: 0,
+                overlaps: 0, all: &[], crop: None,
+            };
+            prior.draw(&mut expected, Tool::Brush, &b, stamp());
+            fast.draw(&mut actual, Tool::Brush, &b, stamp());
+            last = Some(dab);
+            assert!(actual.writes > 0);
+            assert_eq!(actual.writes, expected.writes);
+            assert_eq!(prior.paper_rows(), 0);
+            assert!(fast.paper_rows() > 0);
+            assert_eq!(fast.deposit_pages(), 0);
+            assert!(actual.pixels == expected.pixels, "color={color}, x={x}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired direct image path with stationary texture, release only"]
+fn paired_opaque_image_texture() {
+    let points = packet_fixture();
+    let base: Vec<_> = (0..WIDTH*HEIGHT).map(pigment).collect();
+    for color in [false, true] {
+        let tip = picture(701, 509, color);
+        tip.prepare();
+        for size in [256., 640.] {
+            let mut b = layered_image(size, &tip, "texture").for_precision(false);
+            b.opacity = 1.;
+            assert_eq!(b.contact, Contact::Standard);
+            assert!(!b.dynamic_ceiling());
+            let label = format!("opaque_image_texture size={size} color={color}");
+            pair(&label, [Kernel::UncachedDirectImage, Kernel::Current], &base, |g| {
+                let mode = u8::from(PREVIOUS.get() == Kernel::UncachedDirectImage);
+                let clock = Instant::now();
+                let dabs = paint_sheet(g, &b, &points, mode);
+                (dabs, clock.elapsed().as_nanos())
+            });
         }
     }
 }

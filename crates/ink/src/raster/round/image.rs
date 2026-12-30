@@ -34,14 +34,38 @@ impl Raster {
         let px = |i: usize| x as f32 + i as f32 + 0.5;
         if !PEAK && !fine && cap == u16::MAX {
             let mut changed = (pixels.len(), 0);
-            for (i, pixel) in self.changes.iter_mut().enumerate() {
-                let (amount, _, ink) = row.sample::<false>(px(i), dab.flow, dab.color, None);
-                if amount == 0 { continue; }
+            let mut blend = |i: usize, pixel: &mut Color, raw: Option<f32>| {
+                let (amount, _, ink) = row.sample::<false>(px(i), dab.flow, dab.color, raw);
+                if amount == 0 { return; }
                 let color = over_span(*pixel, ink, amount);
                 if color != *pixel {
                     *pixel = color;
                     changed.0 = changed.0.min(i);
                     changed.1 = i + 1;
+                }
+            };
+            if cache && x < 1 << 22 && let Some(sheet) = row.paper()
+                && sheet.stationary() && !sheet.material()
+            {
+                // The direct path can span several 32-pixel cache rows.
+                // Split only the texture lookup, retaining one borrow and
+                // one write range for the original surface row. Pressure
+                // still modulates each raw sample at the current contact.
+                let mut start = 0;
+                while start < pixels.len() {
+                    let at = x + start as u32;
+                    let key = (at / SIDE as u32, y / SIDE as u32);
+                    let ix = at as usize % SIDE;
+                    let raw = &self.paper.row(sheet, key, y)[ix..];
+                    let end = pixels.len().min(start + raw.len());
+                    for (j, pixel) in self.changes[start..end].iter_mut().enumerate() {
+                        blend(start + j, pixel, Some(raw[j]));
+                    }
+                    start = end;
+                }
+            } else {
+                for (i, pixel) in self.changes.iter_mut().enumerate() {
+                    blend(i, pixel, None);
                 }
             }
             return changed;
