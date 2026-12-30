@@ -95,18 +95,7 @@ impl LayerPanel {
                 let r = Rect::from_min_size(ui.min_rect().min, size);
                 ui.set_min_size(size);
                 ui.painter().rect_filled(r, 8., if desk.creative_active(){crate::creative::BASE}else{c.mist});
-                if c.icon(
-                    ui,
-                    cell(x + 2., r.top() + 1., w - 4., 39.),
-                    "新建图层",
-                    Icon::Plus,
-                    20.,
-                    false,
-                )
-                .clicked()
-                {
-                    self.run(desk, Action::Add);
-                }
+                self.sketch_add_button(ui,desk,cell(x + 2., r.top() + 1., w - 4., 39.),c);
                 self.touch_list(
                     ui,
                     desk,
@@ -426,7 +415,7 @@ impl LayerPanel {
                         } else if self.multi && !strip || primary && keys.alt && !is_mask {
                             self.toggle_member(desk,id);
                         } else {
-                            let (old,_) = desk.activate_panel_layer(id,true);
+                            let (old,mask) = desk.activate_panel_layer(id,true);
                             let folder = desk.editor.doc().layer(id).is_some_and(|l| l.group);
                             self.selected.clear();
                             desk.editor.edit_mask(is_mask);
@@ -434,13 +423,13 @@ impl LayerPanel {
                                 edit(desk, "折叠图层组", |doc| {
                                     doc.active_mut().expanded = !doc.active_layer().expanded
                                 });
-                            } else if strip && old == id {
+                            } else if strip && old == id && !mask {
                                 if pad{
                                     desk.shell.options.pad_layer_strip=false;
                                     self.run(desk,Action::Options);
                                 }
                                 else if desk.creative_active(){self.run(desk,Action::Options);}
-                                else{desk.panel = true;}
+                                else{self.toggle_sketch_card(desk,false);}
                             } else if !strip && pt.is_some_and(|p| p.x >= eye.left() - 50.) {
                                 self.run(desk, Action::Options);
                             } else if crate::widgets::double(&response) && !strip {

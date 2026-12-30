@@ -548,6 +548,10 @@ fn offscreen_draw_and_readback() {
         ("sketch-portrait", true, 832, 1180),
         ("sketch-colors", true, 1280, 800),
         ("sketch-brush-top", true, 1280, 800),
+        ("sketch-layer-card", true, 1280, 800),
+        ("sketch-layer-portrait", true, 412, 915),
+        ("sketch-layer-short", true, 915, 412),
+        ("sketch-layer-more", true, 1280, 800),
         ("sketch-brush-bottom", true, 1280, 800),
         ("sketch-brush-short", true, 740, 384),
         ("sketch-colors-short", true, 800, 500),
@@ -963,6 +967,10 @@ fn offscreen_draw_and_readback() {
             "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}
             "gallery-lens"=>{assert!(d.run_command(353));}
             "matte"=>{assert!(d.run_command(147));}
+            "sketch-layer-card"
+            | "sketch-layer-portrait"
+            | "sketch-layer-short"
+            | "sketch-layer-more" => d.sketch_layer_example(name == "sketch-layer-more"),
             "sketch-dial-blend" => d.select_tool(mousedraw_canvas::Tool::Smudge),
             "sketch-brush-top" | "sketch-brush-bottom" | "sketch-brush-short" => {
                 d.brush_open = true;

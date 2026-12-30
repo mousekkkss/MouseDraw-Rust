@@ -193,9 +193,11 @@ impl Desk{
         let quick=panel.touch.quick.take().is_some();
         panel.touch.range=None;
         let waiting=panel.touch.waiting.take().is_some();
-        dragging||quick||waiting
+        let sketch=panel.cancel_sketch_controls();
+        dragging||quick||waiting||sketch
     }
     pub fn touch_layer_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
+        if self.sketch_layer_pointer(p,pos){return true;}
         let previous=if p.phase==Phase::Down{self.dock.layers.touch.waiting.take()}else{None};
         let mut track=self.dock.layers.touch.tracking;
         if track.is_none() {
@@ -319,7 +321,7 @@ impl LayerPanel{
                     if strip&&d.pad_strip_available(){
                         d.shell.options.pad_layer_strip=false;
                         self.run(d,Action::Options);
-                    }else if strip&&!d.creative_active(){d.panel=true;}
+                    }else if strip&&!d.creative_active(){self.toggle_sketch_card(d,false);}
                     else{self.run(d,Action::Options);}
                 }
             }
@@ -331,8 +333,16 @@ impl LayerPanel{
                 }else if strip{
                     if dx<0.{
                         d.activate_panel_layer(id,true);
-                        self.run(d,Action::Options);
-                    }else{self.options_open=false;}
+                        if d.creative_active(){
+                            self.run(d,Action::Options);
+                        }else{
+                            self.selected.clear();
+                            self.toggle_sketch_card(d,true);
+                        }
+                    }else{
+                        self.cancel_sketch_controls();
+                        self.options_open=false;
+                    }
                 }else if dx<0.{
                     self.touch.quick=(self.touch.quick!=Some(id)).then_some(id);
                 }else if self.touch.quick.take().is_none(){
@@ -780,7 +790,9 @@ mod tests{
             at(&mut d,start,Phase::Down,10_000_000);
             let _=d.run(Duration::from_millis(10016));
             at(&mut d,start,Phase::Up,10_060_000);
-            if strip{assert!(d.panel);}else{assert!(d.dock.layers.options_open);}
+            if strip{
+                assert!(!d.panel && d.dock.layers.sketch.card_for(target.id));
+            }else{assert!(d.dock.layers.options_open);}
         }
     }
     #[test]

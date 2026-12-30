@@ -5,6 +5,7 @@ use classify::{Filter,KINDS};
 mod touch;
 mod footer;
 mod swipe;
+mod sketch;
 use super::chrome::*;
 use mousedraw_edits::paper;
 use crate::desk::Desk;
@@ -114,6 +115,7 @@ struct Scrub {
 #[derive(Default)]
 pub(super) struct LayerPanel {
     touch:swipe::Gestures,
+    sketch:sketch::Sketch,
     thumbs: HashMap<(LayerId, bool), Thumbnail>,
     edit: Option<Rename>,
     sweep: Option<Sweep>,
@@ -696,6 +698,7 @@ impl LayerPanel {
     }
 
     pub fn options(&mut self, ctx: &Context, desk: &mut Desk) {
+        self.sketch_panel(ctx, desk);
         if self.options_open {
             let mut open = true;
             let creative=desk.creative_active();
