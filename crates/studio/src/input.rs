@@ -553,6 +553,14 @@ impl Desk {
             self.gesture(p, pos);
             return;
         }
+        // A press to dismiss a transient sketch panel never starts a
+        // gesture or an egui drag. The pen can draw on that very packet.
+        if down && self.dismiss_sketch_panel(p, pos) {
+            if self.context.memory(|m| m.any_popup_open()) {
+                self.send_ui_pointer(p, pos);
+            }
+            return;
+        }
         if p.phase==Phase::Down && self.input.ui.is_none() && !self.geometry.active() && self.guides_pointer(p,pos){return;}
         if self.scale_pointer(p,pos){return;}
         // All specialist captures, the current stroke and touch gestures

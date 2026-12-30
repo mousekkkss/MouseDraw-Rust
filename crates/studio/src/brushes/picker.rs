@@ -400,21 +400,28 @@ impl Catalogue {
 }
 impl Desk {
     pub(crate) fn brush_palette(&mut self, ui: &mut Ui, pinned: bool) {
+        if self.brush_shelf(ui, Some(pinned)) {
+            self.brush_open = false;
+        }
+    }
+    pub(crate) fn brush_shelf(&mut self, ui: &mut Ui, side_pin: Option<bool>) -> bool {
         let old = self.tool;
         let close = self.catalogue.shelf(
             ui, &mut self.tool, &mut self.brushes, &mut self.requests,
-            ShelfMode { android: self.android, side_pin: Some(pinned),
+            ShelfMode { android: self.android, side_pin,
                 flash: &mut self.shell.options.brush_flash },
         );
         if old != self.tool || close {
             self.selection_tool_reset();
             self.input.clear_tools();
         }
-        if close { self.brush_open = false; }
+        close
     }
     pub(crate) fn brush_windows(&mut self, ctx: &egui::Context) {
         let area = ctx.screen_rect();
-        if self.brush_open && !self.catalogue.studio && !self.side_docked() {
+        if self.brush_open && !self.catalogue.studio && !self.side_docked()
+            && !self.sketch_brush_window(ctx)
+        {
             let mut open = true;
             let mut close = false;
             let w = (area.width() - 32.).clamp(218., 344.);
@@ -431,19 +438,7 @@ impl Desk {
                 .collapsible(false)
                 .show(ctx, |ui| {
                     ui.set_min_size(ui.available_size().min(vec2(w, h)));
-                    let old = self.tool;
-                    close = self.catalogue.shelf(
-                        ui,
-                        &mut self.tool,
-                        &mut self.brushes,
-                        &mut self.requests,
-                        ShelfMode { android: self.android, side_pin: None,
-                            flash: &mut self.shell.options.brush_flash },
-                    );
-                    if old != self.tool || close {
-                        self.selection_tool_reset();
-                        self.input.clear_tools();
-                    }
+                    close = self.brush_shelf(ui, None);
                 });
             self.brush_open = open && !close;
         }

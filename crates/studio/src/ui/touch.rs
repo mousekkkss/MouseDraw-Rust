@@ -6,6 +6,7 @@ use crate::shell::{anchor, position};
 use egui::{Area, CornerRadius, Pos2, TopBottomPanel};
 mod brush_hold;
 mod sketch_drag;
+mod sketch_shelf;
 pub(crate) use brush_hold::BrushButtons;
 mod islands;
 use islands::*;
@@ -122,7 +123,9 @@ impl Desk {
             self.shell.options.rail = true;
             self.panel = !self.panel;
             if self.panel && !self.shell.options.pinned {
-                self.brush_open = false;
+                if !self.catalogue.pinned {
+                    self.brush_open = false;
+                }
                 if !self.dock.color_pinned() {
                     self.shell.palette = false;
                 }

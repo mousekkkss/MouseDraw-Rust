@@ -187,6 +187,14 @@ impl Desk {
                 self.creative_cancel();
             }
             self.shell.palette = !self.shell.palette;
+            if target.mode == Mode::Sketch && self.shell.palette && !self.creative_active()
+                && !self.shell.options.pinned
+            {
+                if !self.catalogue.pinned {
+                    self.brush_open = false;
+                }
+                self.panel = false;
+            }
         }
     }
 

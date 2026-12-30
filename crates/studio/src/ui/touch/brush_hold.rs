@@ -48,6 +48,12 @@ struct Press {
 }
 
 impl BrushButtons {
+    pub(super) fn sketch_anchor(&self, tool: Tool, frame: u64) -> Option<Rect> {
+        self.visible[slot(tool)]
+            .filter(|button| button.mode == Mode::Sketch && button.frame == frame)
+            .map(|button| button.rect)
+    }
+
     pub(super) fn sketch_button_hint(&self) -> Option<(Instant, &'static str)> {
         let hold = self.press.as_ref()?;
         if !hold.can_lift || hold.intent != Intent::Tap { return None; }
