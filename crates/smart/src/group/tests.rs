@@ -329,3 +329,77 @@ fn embedded_legacy_identifiers_cannot_join_the_outer_document(){
     assert_eq!(source(&parent,inside[0],CAP,&ctx).unwrap().into_document()
         .active_layer().pixels.pixel(2,4)[0],19);
 }
+
+#[test]
+fn expanding_a_placed_mds_keeps_the_complete_validated_file_even_on_a_matching_canvas(){
+    let ctx=Context::standalone();
+    let mut parent=sheet();
+    let input:Arc<[u8]>=mds::encode(&sheet(),29,&ctx).unwrap().into();
+    let s=Source::from_bytes(input.clone(),"文件型",CAP,&ctx).unwrap();
+    let id=place(&mut parent,s,Fit::Actual,false,CAP,&ctx).unwrap();
+    let mut parent=reopen(&parent,&ctx);
+    let (group,kept)=unpack(&mut parent,id,CAP,&ctx).unwrap();
+    assert!(kept&&group!=id);
+    let after=reopen(&parent,&ctx);
+    assert!(!after.layer(id).unwrap().visible);
+    assert_eq!(export_bytes(&after,id,CAP,&ctx).unwrap().1,input);
+}
+
+#[test]
+fn only_an_unchanged_local_capture_can_expand_without_a_hidden_original(){
+    let ctx=Context::standalone();
+    for mode in 0..7{
+        let mut d=sheet();
+        d.active_mut().pixels.row_mut(20,14,21)[0]=[501,3245,6033,0];
+        d.active_mut().pixels.row_mut(20,7,21)[0]=[317,729,6139,53001];
+        let id=convert(&mut d,&[],CAP,&ctx).unwrap();
+        assert!(info(&d,id).unwrap().local_capture(d.layer(id).unwrap()));
+        match mode{
+            0=>{},
+            1=>{transform(&mut d,id,[1.,0.,5.,0.,1.,0.,0.,0.,1.],CAP,&ctx).unwrap();},
+            2=>{
+                d.depth=Depth::Eight;
+                for (x,y) in [(5,6),(20,14),(20,7)]{
+                    let p=d.active_layer().pixels.pixel(x,y);
+                    d.active_mut().pixels.row_mut(x,y,21)[0]=canvas::rgba16(canvas::rgba8(p));
+                }
+            },
+            3=>d.dpi=600.,
+            4=>{
+                let mut other=sheet();
+                other.active_mut().pixels.row_mut(20,14,21)[0]=[427,26,39,0];
+                let fresh=Source::from_document(other,"替换内容",CAP,&ctx).unwrap();
+                replace(&mut d,id,fresh,None,false,CAP,&ctx).unwrap();
+                assert!(!info(&d,id).unwrap().local_capture(d.layer(id).unwrap()));
+            },
+            5=>{d.active_mut().metadata.remove("mousedraw.smart.local-capture.v1");},
+            _=>{
+                let mut item=info(&d,id).unwrap();
+                item.linked=true;
+                item.store(d.active_mut()).unwrap();
+            }
+        }
+        let mut d=reopen(&d,&ctx);
+        let original=export_bytes(&d,id,CAP,&ctx).unwrap().1;
+        let (group,kept)=unpack(&mut d,id,CAP,&ctx).unwrap();
+        assert_eq!(kept,mode!=0,"mode {mode}");
+        assert!(d.layer(group).unwrap().group);
+        if kept{
+            let out=reopen(&d,&ctx);
+            assert!(!out.layer(id).unwrap().visible);
+            let data=export_bytes(&out,id,CAP,&ctx).unwrap().1;
+            assert_eq!(original,data);
+            let child=mds::decode_with_limit(&data,CAP,&ctx).unwrap();
+            let p=child.active_layer().pixels.pixel(20,14);
+            assert_eq!(p,if mode==4{[427,26,39,0]}else{[501,3245,6033,0]});
+            if mode==1{
+                assert_eq!(child.active_layer().pixels.pixel(20,7),[317,729,6139,53001]);
+                assert_eq!(canvas::sample(&out,20,7,false)[3],0);
+            }
+        }else{
+            assert_eq!(id,group);
+            assert!(d.assets.keys().all(|key|!key.starts_with(PREFIX)));
+            assert!(!d.active_layer().metadata.contains_key("mousedraw.smart.local-capture.v1"));
+        }
+    }
+}

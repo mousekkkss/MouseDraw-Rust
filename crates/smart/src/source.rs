@@ -67,10 +67,21 @@ impl Object{
     }
     pub(super) fn store(&self,l:&mut Layer)->Result<()>{
         self.validate()?;
+        let capture=l.metadata.get(LOCAL_CAPTURE).filter(|s|self.matches_capture(s)).cloned();
         detach(l)?;
         let data=serde_json::to_string(self).map_err(|_|BAD)?;
         l.metadata.insert(META.into(),data.into());
+        if let Some(raw)=capture{l.metadata.insert(LOCAL_CAPTURE.into(),raw);}
         Ok(())
+    }
+    fn matches_capture(&self,raw:&str)->bool{
+        raw.strip_prefix('"').and_then(|v|v.strip_suffix('"'))==Some(self.digest.as_str())
+    }
+    pub(super) fn remember_capture(&self,l:&mut Layer){
+        l.metadata.insert(LOCAL_CAPTURE.into(),serde_json::json!(self.digest).to_string().into());
+    }
+    pub(super) fn local_capture(&self,l:&Layer)->bool{
+        l.metadata.get(LOCAL_CAPTURE).is_some_and(|s|self.matches_capture(s))
     }
     pub(super) fn update(&mut self,s:&Source){
         self.format=s.format;self.dimensions=s.doc.dimensions();self.name=s.name.clone();
@@ -93,6 +104,9 @@ pub(super) fn unique(d:&Document)->String{
     }
 }
 pub fn is_smart(l:&Layer)->bool{!l.group&&effect::smart(l)}
+// A placed file and a layer selection can both be encoded as an MDS
+// snapshot. Only the latter is eligible for an exact inverse expansion.
+const LOCAL_CAPTURE:&str="mousedraw.smart.local-capture.v1";
 pub(super) fn parse(l:&Layer)->Result<Object>{
     let raw=l.metadata.get(META).ok_or(MISS)?;
     if raw.len()>4096{return Err(BAD.into());}
@@ -101,6 +115,7 @@ pub(super) fn parse(l:&Layer)->Result<Object>{
 }
 pub(super) fn detach(l:&mut Layer)->Result<()>{
     l.metadata.remove(META);
+    l.metadata.remove(LOCAL_CAPTURE);
     if let Some(raw)=l.metadata.get(effect::OLD_ROW)&&raw.contains("\"smart\""){
         if raw.len()>8<<20{return Err(BAD.into());}
         let mut root:serde_json::Value=serde_json::from_str(raw).map_err(|_|BAD)?;

@@ -137,6 +137,7 @@ pub fn convert(d:&mut Document,ids:&[u64],budget:usize,ctx:&Context)->Result<u64
     let item=s.item(d,Matrix::IDENTITY,false);
     let (pixels,_)=s.composite(budget,ctx)?;
     outer.pixels=pixels;item.store(&mut outer)?;
+    item.remember_capture(&mut outer);
     let mut next=d.clone();
     next.layers.retain(|l|!all.contains(&l.id));
     next.active=outer.id;next.edit_mask=false;
@@ -205,6 +206,10 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     }
     let original=scene.dimensions();
     let project=original!=next.dimensions()||item.matrix!=Matrix::IDENTITY;
+    // Even an ordinary raster MDS loses information when projected:
+    // clipped margins, transparent RGB, lower bits, placement or paper.
+    let changed_canvas=project||scene.depth!=next.depth||scene.dpi!=next.dpi||scene.paper.is_some()
+        ||item.reset!=Matrix::IDENTITY||item.linked||item.variant.is_some();
     if project{
         // An old placement's sourceMap is relative to the child canvas.
         // Resolve it exactly once before changing the coordinate system.
@@ -237,7 +242,8 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     // Keep a single hidden instance instead of moving its global attachment
     // names into the parent, which can already own another original.
     let backup=effect::has_stack(&group)||group.clip||group.link.is_some()
-        ||item.format!=Format::Mds||has_original(&scene)||keep_child;
+        ||item.format!=Format::Mds||has_original(&scene)||keep_child
+        ||changed_canvas||!item.local_capture(&group);
     if next.layers.len()+scene.layers.len()+usize::from(backup)>canvas::MAX_LAYERS{
         return Err("展开后的图层数量超过上限".into());
     }
