@@ -127,7 +127,7 @@ pub(super) fn capture(doc:Document,name:String,kind:Kind,space:usize,cap:usize,c
     let d=match kind{
         Kind::Full=>doc,
         Kind::Merged=>merged(&doc,cap*2/3,ctx)?,
-        Kind::Layer=>mousedraw_smart::isolate_layer(&doc,doc.active)?,
+        Kind::Layer=>mousedraw_smart::isolate_layer_with_limit(&doc,doc.active,cap,ctx)?,
     };
     let size=d.dimensions();
     let image=thumbnail(&d,ctx)?;

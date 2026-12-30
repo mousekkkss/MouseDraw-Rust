@@ -1,6 +1,9 @@
 use super::*;
 use mousedraw_paths as paths;
 use serde_json::Value;
+mod extras;
+#[cfg(test)]
+mod tests;
 
 fn children(d:&Document,ids:&[u64])->Result<(Vec<u64>,BTreeSet<u64>)>{
     let mut roots:BTreeSet<_>=ids.iter().copied().collect();
@@ -36,8 +39,8 @@ fn carry_outer(inner:&mut Layer,outer:&mut Layer)->Result<()>{
     inner.blend=Blend::Normal;inner.opacity=65535;inner.fill_opacity=65535;
     outer.mask=inner.mask.take();outer.mask_default=inner.mask_default;
     outer.mask_enabled=inner.mask_enabled;outer.mask_density=inner.mask_density;outer.mask_linked=inner.mask_linked;
-    if let Some(base)=inner.metadata.remove(vector_mask::BASE){
-        outer.metadata.insert(vector_mask::BASE.into(),base);
+    for key in [vector_mask::BASE,"psd.feather","psd.outside.-2","psd.outside.-3","mousedraw.crop.mask"]{
+        if let Some(value)=inner.metadata.remove(key){outer.metadata.insert(key.into(),value);}
     }
     for role in ["vector","mask"]{
         let key=format!("{}{role}",canvas::history::comps::EDGE_PREFIX);
@@ -60,37 +63,33 @@ fn carry_outer(inner:&mut Layer,outer:&mut Layer)->Result<()>{
     }
     Ok(())
 }
-fn legacy_refs(v:&Value,assets:&mut BTreeSet<String>,planes:&mut BTreeSet<String>){
-    match v{
-        Value::Object(o)=>for (key,item) in o{
-            if let Some(n)=item.as_u64(){
-                if matches!(key.as_str(),"filterBase"|"filterMask"|"depth"|"source"){
-                    planes.insert(format!("mds1.plane.{n}"));
-                }
-                if key=="attachment"{assets.insert(format!("mds1.asset.{n}"));}
-            }
-            legacy_refs(item,assets,planes);
-        }
-        Value::Array(a)=>for el in a{legacy_refs(el,assets,planes);},
-        Value::String(s) if s.starts_with("psd.")=>{assets.insert(s.clone());}
-        _=>{}
-    }
-}
-fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64])->Result<Document>{
+fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64],budget:usize,ctx:&Context)->Result<Document>{
     let mut out=Document::new(d.width,d.height,d.depth)?;
     out.dpi=d.dpi;out.paper=None;
+    let plan=io::legacy_originals::layer_sources(d,&layers,&out,false,budget,ctx)?;
+    for (i,row) in plan.rows{layers[i].metadata.insert(effect::OLD_ROW.into(),row);}
+    out.planes.extend(plan.planes);
+    out.assets.extend(plan.assets);
+    out.metadata.extend(plan.metadata);
     let mut assets=BTreeSet::from([io::ICC_KEY.to_owned()]);
     let mut planes=BTreeSet::new();
     for l in &mut layers{
+        ctx.checkpoint()?;
         if roots.contains(&l.id){l.parent=None;}
-        if l.metadata.contains_key(META){assets.insert(source::parse(l)?.key());}
+        l.forget_exterior(false);l.forget_exterior(true);
+        if l.metadata.contains_key(META){
+            let key=source::parse(l)?.key();
+            if !d.assets.contains_key(&key){return Err(BAD.into());}
+            assets.insert(key);
+        }
         if l.metadata.contains_key(vector_mask::BASE){planes.insert(vector_mask::key(l.id));}
-        let prefix=effect::plane_prefix(l.id);
-        for (k,_) in d.planes.range(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){planes.insert(k.clone());}
+        if l.metadata.contains_key(effect::STACK){
+            let prefix=effect::plane_prefix(l.id);
+            for (k,_) in d.planes.range(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){planes.insert(k.clone());}
+        }
+        extras::psd_assets(d,l,&mut assets)?;
         for (key,raw) in &l.metadata{
-            if key.starts_with(canvas::history::comps::EDGE_PREFIX)&&raw.len()==66&&let Ok(hash)=serde_json::from_str::<String>(raw){
-                assets.insert(format!("{}{hash}",canvas::history::comps::EDGE_PREFIX));
-            }
+            if let Some(edge)=extras::edge(key,raw){assets.insert(edge);}
             // A title or extra metadata string is not an attachment
             // capability. Include importer slots only via their typed roles.
             if matches!(key.as_str(),"interchange.source"|"interchange.profile")
@@ -100,12 +99,10 @@ fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64])->Result<Document>{
                     .is_some_and(|n|n=="ora"||n.parse::<u16>().is_ok_and(|i|(1..=128).contains(&i)));
                 if source||profile{assets.insert(slot);}
             }
-            if (key==effect::OLD_ROW||key.starts_with("psd."))&&raw.len()<=8<<20
-                &&let Ok(v)=serde_json::from_str(raw){legacy_refs(&v,&mut assets,&mut planes);}
         }
     }
     for key in assets{if let Some(raw)=d.assets.get(&key){out.assets.insert(key,raw.clone());}}
-    for key in planes{if let Some(t)=d.planes.get(&key){out.planes.insert(key,t.clone());}}
+    for key in planes{out.planes.insert(key.clone(),d.planes.get(&key).ok_or(BAD)?.clone());}
     out.active=if layers.iter().any(|l|l.id==d.active){d.active}else{roots[0]};
     out.layers=layers;
     out.canonicalize()?;
@@ -114,11 +111,14 @@ fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64])->Result<Document>{
 }
 /// A detached, single-layer snapshot with just that layer's editable sources.
 pub fn isolate_layer(d:&Document,id:u64)->Result<Document>{
+    isolate_layer_with_limit(d,id,64*MIB,&Context::standalone())
+}
+pub fn isolate_layer_with_limit(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<Document>{
     let mut layer=d.layer(id).ok_or(MISS)?.clone();
     if layer.group||effect::adjustment(&layer){return Err("图层组和调整图层请使用完整文档快照".into());}
     layer.parent=None;layer.clip=false;layer.link=None;layer.visible=true;
     layer.forget_exterior(false);layer.forget_exterior(true);
-    subset(d,vec![layer],&[id])
+    subset(d,vec![layer],&[id],budget,ctx)
 }
 pub fn convert(d:&mut Document,ids:&[u64],budget:usize,ctx:&Context)->Result<u64>{
     ctx.checkpoint()?;d.validate()?;
@@ -129,7 +129,7 @@ pub fn convert(d:&mut Document,ids:&[u64],budget:usize,ctx:&Context)->Result<u64
     outer.parent=root.parent;
     let mut layers=d.layers.iter().filter(|l|all.contains(&l.id)).cloned().collect::<Vec<_>>();
     if roots.len()==1{carry_outer(layers.iter_mut().find(|l|l.id==root.id).ok_or(MISS)?,&mut outer)?;}
-    let scene=subset(d,layers,&roots)?;
+    let scene=subset(d,layers,&roots,budget,ctx)?;
     let s=Source::from_document(scene,&outer.name,budget,ctx)?;
     let item=s.item(d,Matrix::IDENTITY,false);
     let (pixels,_)=s.composite(budget,ctx)?;
@@ -160,6 +160,8 @@ fn project_scene(d:&mut Document,target:Coord,depth:Depth,m:Matrix,free:&mut usi
     if old==target&&m==Matrix::IDENTITY&&depth==d.depth{return Ok(());}
     paths::transform(d,None,|p|m.map(p))?;
     for l in &mut d.layers{
+        ctx.checkpoint()?;
+        if effect::gradient(l)&&m!=Matrix::IDENTITY{extras::project_fill(l,m)?;}
         l.pixels=project::plane(&l.pixels,old,target,depth,m,[0;4],free,ctx)?;
         if let Some(mask)=&mut l.mask{
             *mask=project::plane(mask,old,target,Depth::Sixteen,m,[0,0,0,l.mask_default],free,ctx)?;
@@ -198,6 +200,31 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
         comps::project(&mut scene,catalog.find(id)?,free/2,ctx)?;
         free=free.checked_sub(mds::tile_charge(&scene,free,ctx)?).ok_or(LIMIT)?;
     }
+    let original=scene.dimensions();
+    let project=original!=next.dimensions()||item.matrix!=Matrix::IDENTITY;
+    if project{
+        // An old placement's sourceMap is relative to the child canvas.
+        // Resolve it exactly once before changing the coordinate system.
+        let ids=scene.layers.iter().filter(|l|is_smart(l)&&!l.metadata.contains_key(META))
+            .map(|l|l.id).collect::<Vec<_>>();
+        for k in ids{
+            if scene.layer(k).is_some_and(|l|l.metadata.contains_key(META)){continue;}
+            upgrade(&mut scene,k,free,ctx)?;
+            let source=info(&scene,k)?;
+            free=free.checked_sub(scene.assets.get(&source.key()).ok_or(BAD)?.len()).ok_or(LIMIT)?;
+        }
+    }
+    let plan=io::legacy_originals::layer_sources(&scene,&scene.layers,&next,project,free,ctx)?;
+    let keep_child=extras::prepare(&mut scene)?;
+    for (i,row) in plan.rows{scene.layers[i].metadata.insert(effect::OLD_ROW.into(),row);}
+    for (key,plane) in plan.planes{
+        let data=if project{
+            project::plane(&plane,original,next.dimensions(),Depth::Sixteen,item.matrix,[0;4],&mut free,ctx)?
+        }else{plane};
+        next.planes.insert(key,data);
+    }
+    next.metadata.extend(plan.metadata);
+    next.assets.extend(plan.assets);
     scene.selection=None;scene.edit_mask=false;
     paper_layer(&mut scene,&mut free,ctx)?;
     let slot=next.layers.iter().position(|l|l.id==id).ok_or(MISS)?;
@@ -205,15 +232,14 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     // An expanded image is not a replacement for the original container.
     // Keep a single hidden instance instead of moving its global attachment
     // names into the parent, which can already own another original.
-    const LOCAL:[&str;3]=["interchange.source","interchange.profile","interchange.camera.v1"];
     let backup=effect::has_stack(&group)||group.clip||group.link.is_some()
-        ||item.format!=Format::Mds||has_original(&scene)
-        ||scene.layers.iter().any(|l|l.metadata.contains_key(effect::OLD_ROW)||l.metadata.contains_key("psd.tagged")
-            ||LOCAL.iter().any(|k|l.metadata.contains_key(*k)));
+        ||item.format!=Format::Mds||has_original(&scene)||keep_child;
     if next.layers.len()+scene.layers.len()+usize::from(backup)>canvas::MAX_LAYERS{
         return Err("展开后的图层数量超过上限".into());
     }
     project_scene(&mut scene,next.dimensions(),next.depth,item.matrix,&mut free,ctx)?;
+    extras::edges(&mut next,&scene,ctx)?;
+    let links=extras::links(&next,&scene)?;
     let mut ids=(next.next_id()..=u64::MAX).chain(1..next.next_id()).filter(|&k|next.layer(k).is_none());
     let group_id=if backup{ids.next().ok_or(BAD)?}else{id};
     let remap=scene.layers.iter().map(|l|l.id).zip(ids.take(scene.layers.len())).collect::<BTreeMap<_,_>>();
@@ -224,6 +250,7 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     group.metadata.remove(effect::STACK);group.metadata.remove(effect::SOURCE_EDIT);
     if backup{
         next.layers[slot].visible=false;
+        next.layers[slot].link=None;
         vector_mask::duplicate(&mut next,id,group_id);
     }else{next.layers.remove(slot);}
     let mut sources=BTreeMap::new();
@@ -231,7 +258,7 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
         ctx.checkpoint()?;
         let old=l.id;let new=remap[&old];
         l.id=new;l.parent=Some(l.parent.and_then(|v|remap.get(&v).copied()).unwrap_or(group_id));
-        l.link=None;
+        l.link=l.link.and_then(|id|links.get(&id).copied());
         if let Some(v)=scene.planes.remove(&vector_mask::key(old)){next.planes.insert(vector_mask::key(new),v);}
         let prefix=effect::plane_prefix(old);
         for (key,plane) in scene.planes.range(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)){
@@ -246,19 +273,10 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
             next.assets.insert(child.key(),data);
             child.store(l)?;
         }
-        l.metadata.remove("psd.tagged");
         // The extracted plane has been projected into the parent's
         // coordinates. Its former sensor/profile references are local to
         // the hidden source and must not resolve against the parent.
-        for role in LOCAL{l.metadata.remove(role);}
-    }
-    for (key,raw) in scene.assets.iter().filter(|(k,_)|k.starts_with("mds1.asset.")||k.starts_with(canvas::history::comps::EDGE_PREFIX)){
-        if let Some(old)=next.assets.get(key)&&old!=raw{return Err("旧版素材附件编号冲突，请单独打开原稿并另存".into());}
-        next.assets.insert(key.clone(),raw.clone());
-    }
-    for (key,raw) in scene.planes.iter().filter(|(k,_)|k.starts_with("mds1.plane.")){
-        if next.planes.contains_key(key){return Err("旧版原稿的辅助通道编号冲突，请单独打开原稿并另存".into());}
-        next.planes.insert(key.clone(),raw.clone());
+        extras::clear_local(l);
     }
     scene.layers.push(group);
     let at=slot+usize::from(backup);

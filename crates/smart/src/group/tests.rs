@@ -1,0 +1,206 @@
+use super::*;
+use mousedraw_fill as fill;
+use serde_json::json;
+
+const CAP:usize=48<<20;
+fn sheet()->Document{
+    let mut d=Document::new(21,15,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.active_mut().pixels.row_mut(5,6,21)[0]=[58403,617,657,55673];
+    d
+}
+fn row(l:&Layer)->Value{serde_json::from_str(&l.metadata[effect::OLD_ROW]).unwrap()}
+fn plane(n:u16)->Tiles{
+    let mut t=Tiles::default();
+    t.row_mut(2,4,21)[0]=[n,427,295,0];
+    t.row_mut(5,6,21)[0]=[8000+n,112,296,617];
+    t
+}
+fn reopen(d:&Document,ctx:&Context)->Document{
+    let bytes=mds::encode_embedded_with_limit(d,CAP,CAP,ctx).unwrap();
+    mds::decode_with_limit(&bytes,CAP,ctx).unwrap()
+}
+fn put(d:&mut Document,src:Document,ctx:&Context)->u64{
+    let source=Source::from_document(src,"独立子稿",CAP,ctx).unwrap();
+    place(d,source,Fit::Actual,false,CAP,ctx).unwrap()
+}
+
+#[test]
+fn only_typed_sources_follow_a_layer_into_its_snapshot(){
+    let mut d=sheet();
+    for i in 1..=7{d.planes.insert(format!("mds1.plane.{i}"),plane(i));}
+    d.assets.insert("psd.private".into(),vec![0,1,2].into());
+    d.assets.insert("mds1.asset.0".into(),vec![3,4,5].into());
+    d.assets.insert("psd.block.1.0.TySh".into(),vec![6,7,8].into());
+    let l=d.active_mut();
+    l.metadata.insert(effect::OLD_ROW.into(),json!({
+        "filterBase":1,"filters":[{"mask":2,"depthMap":3,"depth":6}],
+        "warpSelection":4,"smart":{"source":5,"matrix":[1,0,0,1,0,0]},
+        "other":{"attachment":0,"source":7,"name":"psd.private"}
+    }).to_string().into());
+    l.metadata.insert("psd.unknown".into(),r#"["psd.private",{"attachment":0}]"#.into());
+    l.metadata.insert("psd.tagged".into(),json!({
+        "keys":["psd.block.1.0.TySh"],"hash":"a".repeat(64),"size":[21,15]
+    }).to_string().into());
+    let ctx=Context::standalone();
+    let snapshot=isolate_layer_with_limit(&d,d.active,CAP,&ctx).unwrap();
+    assert_eq!(snapshot.planes.len(),5);
+    for i in 1..=5{
+        let key=format!("mds1.plane.{i}");
+        assert!(snapshot.planes[&key].same(&d.planes[&key]));
+    }
+    assert_eq!(snapshot.assets.len(),1);
+    assert!(snapshot.assets.contains_key("psd.block.1.0.TySh"));
+    assert!(isolate_layer_with_limit(&d,d.active,100,&ctx).is_err());
+    d.planes.remove("mds1.plane.4");
+    assert!(isolate_layer(&d,d.active).is_err());
+}
+
+#[test]
+fn a_document_owned_slot_cannot_be_exported_by_a_fake_layer_reference(){
+    let mut d=sheet();
+    d.metadata.insert("mds1.root".into(),r#"{"referenceBoard":{"photos":[{"data":0}]}}"#.into());
+    d.metadata.insert("mds1.parts".into(),"[[5]]".into());
+    d.assets.insert("mds1.asset.0".into(),vec![5;5].into());
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),
+        r#"{"smart":{"attachment":0,"matrix":[1,0,0,1,0,0]}}"#.into());
+    assert!(isolate_layer(&d,d.active).is_err());
+    let mut parent=sheet();
+    let ctx=Context::standalone();
+    let id=put(&mut parent,d,&ctx);
+    let before=parent.clone();
+    assert!(unpack(&mut parent,id,CAP,&ctx).is_err());
+    assert_eq!(before.layers.len(),parent.layers.len());
+    assert_eq!(before.active,parent.active);
+    assert_eq!(parent.assets,before.assets);
+    assert!(parent.layer(id).unwrap().visible);
+}
+
+#[test]
+fn colliding_plane_numbers_do_not_bind_to_unrelated_parent_data(){
+    let ctx=Context::standalone();
+    let mut src=sheet();
+    src.planes.insert("mds1.plane.4".into(),plane(515));
+    src.planes.insert("mds1.plane.6".into(),plane(613));
+    src.active_mut().metadata.insert(effect::OLD_ROW.into(),
+        r#"{"warpSelection":4,"filters":[{"depthMap":4}],"extra":{"depth":4}}"#.into());
+    let mut parent=sheet();
+    parent.planes.insert("mds1.plane.4".into(),plane(517));
+    let id=put(&mut parent,src,&ctx);
+    let (group,kept)=unpack(&mut parent,id,CAP,&ctx).unwrap();
+    assert!(kept);
+    let out=reopen(&parent,&ctx);
+    let child=out.layers.iter().find(|l|l.parent==Some(group)).unwrap();
+    let data=row(child);
+    let slot=data["warpSelection"].as_u64().unwrap();
+    assert_ne!(slot,4);
+    assert_eq!(data["filters"][0]["depthMap"],slot);
+    assert_eq!(data["extra"]["depth"],4);
+    assert_eq!(out.planes["mds1.plane.4"].pixel(2,4),[517,427,295,0]);
+    assert_eq!(out.planes[&format!("mds1.plane.{slot}")].pixel(2,4),[515,427,295,0]);
+    assert!(!out.planes.contains_key("mds1.plane.6"));
+    let original=source(&out,id,CAP,&ctx).unwrap().into_document();
+    assert_eq!(original.planes["mds1.plane.6"].pixel(2,4),[613,427,295,0]);
+}
+
+#[test]
+fn projection_keeps_the_unrelated_parent_pattern_and_moves_only_child_controls(){
+    let ctx=Context::standalone();
+    let mut src=sheet();
+    src.metadata.insert("mds1.parts".into(),"[[3]]".into());
+    src.assets.insert("mds1.asset.0".into(),vec![1,2,3].into());
+    let mut model=fill::Spec::swatch(fill::Swatch::new("图样".into(),[3,2]));
+    let mut tile=Tiles::default();
+    tile.row_mut(0,0,3)[0]=[317,60617,139,65535];
+    let mut w=fill::Work::new(&ctx,16<<20);
+    fill::embed(&mut src,&mut model,&tile,&mut w).unwrap();
+    fill::save(src.active_mut(),&model).unwrap();
+    let mut data=row(src.active_layer());
+    data["gradient"]["vendor"]=json!({"depth":13});
+    src.active_mut().metadata.insert(effect::OLD_ROW.into(),data.to_string().into());
+    let child=isolate_layer(&src,src.active).unwrap();
+    assert_eq!(child.assets.len(),1);
+    assert_eq!(child.assets["mds1.asset.0"],src.assets["mds1.asset.1"]);
+    assert_eq!(row(child.active_layer())["gradient"]["fill"]["tile"]["attachment"],0);
+    assert!(fill::archive::index(&child).unwrap().contains_key(&0));
+    let mut parent=sheet();
+    parent.metadata.insert("mds1.parts".into(),"[[4]]".into());
+    parent.assets.insert("mds1.asset.0".into(),vec![13,21,34,55].into());
+    let id=put(&mut parent,child,&ctx);
+    transform(&mut parent,id,[1.,0.,2.,0.,1.,3.,0.,0.,1.],CAP,&ctx).unwrap();
+    let (group,kept)=unpack(&mut parent,id,CAP,&ctx).unwrap();
+    assert!(kept);
+    let reopened=reopen(&parent,&ctx);
+    let layer=reopened.layers.iter().find(|l|l.parent==Some(group)).unwrap();
+    assert_eq!(row(layer)["gradient"]["vendor"]["depth"],13);
+    let q=fill::open(layer).unwrap();
+    assert_eq!(q.start.x,model.start.x+2.);
+    assert_eq!(q.start.y,model.start.y+3.);
+    let actual=fill::pattern_tile(&reopened,&q,&mut w).unwrap().unwrap();
+    assert_eq!(actual.pixel(0,0),[317,60617,139,65535]);
+    assert!(fill::archive::index(&reopened).unwrap().contains_key(&1));
+    assert_eq!(&*reopened.assets["mds1.asset.0"],&[13,21,34,55]);
+}
+
+#[test]
+fn hidden_child_keeps_selection_channels_and_unknown_extensions_without_overlaying_parent(){
+    let mut src=sheet();
+    src.selection=Some(canvas::Selection::new(src.dimensions(),4093));
+    src.metadata.insert("vendor".into(),r#"{"child":true}"#.into());
+    src.planes.insert("vendor.gray".into(),plane(101));
+    src.assets.insert("vendor.data".into(),vec![1,2,3].into());
+    let mut parent=sheet();
+    parent.metadata.insert("vendor".into(),r#"{"parent":true}"#.into());
+    parent.planes.insert("vendor.gray".into(),plane(103));
+    let ctx=Context::standalone();
+    let id=put(&mut parent,src,&ctx);
+    let (group,kept)=unpack(&mut parent,id,CAP,&ctx).unwrap();
+    assert!(kept&&group!=id);
+    let reopened=reopen(&parent,&ctx);
+    assert!(!reopened.layer(id).unwrap().visible);
+    assert!(reopened.selection.is_none());
+    assert_eq!(reopened.metadata["vendor"].as_ref(),r#"{"parent":true}"#);
+    assert_eq!(reopened.planes["vendor.gray"].pixel(2,4)[0],103);
+    assert!(!reopened.assets.contains_key("vendor.data"));
+    let original=source(&reopened,id,CAP,&ctx).unwrap().into_document();
+    assert_eq!(original.selection.unwrap().base(),4093);
+    assert_eq!(original.metadata["vendor"].as_ref(),r#"{"child":true}"#);
+    assert_eq!(original.planes["vendor.gray"].pixel(2,4)[0],101);
+    assert_eq!(&*original.assets["vendor.data"],&[1,2,3]);
+}
+
+#[test]
+fn old_psd_feather_follows_the_mask_to_the_outer_instance(){
+    let ctx=Context::standalone();
+    let mut d=sheet();
+    let mut mask=Tiles::default();
+    mask.row_mut(5,6,21)[0]=[0,0,0,65535];
+    d.active_mut().mask=Some(mask);
+    d.active_mut().mask_default=0;
+    d.active_mut().metadata.insert("psd.feather".into(),"1.5".into());
+    let before=canvas::sample(&d,5,6,false);
+    assert!(before[3]>0&&before[3]<55673);
+    let id=convert(&mut d,&[],CAP,&ctx).unwrap();
+    assert_eq!(d.layer(id).unwrap().mask_feather(),1.5);
+    assert_eq!(canvas::sample(&d,5,6,false),before);
+    assert!(!source(&d,id,CAP,&ctx).unwrap().into_document().active_layer().metadata.contains_key("psd.feather"));
+}
+
+#[test]
+fn expanded_links_are_local_to_each_instance(){
+    let ctx=Context::standalone();
+    let mut d=sheet();
+    d.layers.push(Layer::empty(2,"二"));
+    d.layers.push(Layer::empty(3,"三"));
+    d.layers.push(Layer::empty(4,"四"));
+    for l in &mut d.layers[..2]{l.link=Some(9);}
+    for l in &mut d.layers[2..]{l.link=Some(1);}
+    let id=convert(&mut d,&[1,2],CAP,&ctx).unwrap();
+    let (group,kept)=unpack(&mut d,id,CAP,&ctx).unwrap();
+    assert!(!kept);
+    let inside=d.layers.iter().filter(|l|l.parent==Some(group)).map(|l|l.link).collect::<Vec<_>>();
+    assert_eq!(inside.len(),2);
+    assert!(inside[0].is_some()&&inside[0]==inside[1]&&inside[0]!=Some(1));
+    assert_eq!(d.layer(3).unwrap().link,Some(1));
+    assert_eq!(d.layer(4).unwrap().link,Some(1));
+}

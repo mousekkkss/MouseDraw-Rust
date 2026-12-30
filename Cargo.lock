@@ -2510,6 +2510,7 @@ name = "mousedraw-smart"
 version = "1.0.0-alpha.1"
 dependencies = [
  "mousedraw-canvas",
+ "mousedraw-fill",
  "mousedraw-filters",
  "mousedraw-guides",
  "mousedraw-interchange",

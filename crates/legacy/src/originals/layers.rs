@@ -1,0 +1,251 @@
+//! Project the explicit layer-owned part of a legacy directory. Build a
+//! detached plan first: a bad index must leave both documents untouched.
+use super::*;
+use mousedraw_canvas::{Layer,Tiles};
+use mousedraw_fill::archive;
+use std::collections::{BTreeMap,BTreeSet};
+
+#[derive(Default)]
+pub struct LayerSources {
+    /// Rewritten rows by position in the supplied slice.
+    pub rows: Vec<(usize,Arc<str>)>,
+    pub planes: BTreeMap<String,Tiles>,
+    pub assets: BTreeMap<String,Arc<[u8]>>,
+    pub metadata: BTreeMap<String,Arc<str>>,
+}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Role { Plane, Object, Pattern }
+
+fn visit(row:&mut Value,mut apply:impl FnMut(Role,&mut Value)->Result<()>)->Result<()> {
+    use Role::*;
+    if !row.is_object(){return Err(DAMAGED.into());}
+    for (role,path) in [
+        (Plane,"/filterBase"),(Plane,"/warpSelection"),(Plane,"/smart/source"),
+        (Object,"/smart/attachment"),(Object,"/smart/develop/attachment"),
+        (Pattern,"/gradient/fill/tile/attachment"),
+    ] {
+        if let Some(v)=row.pointer_mut(path).filter(|v|!v.is_null()){apply(role,v)?;}
+    }
+    if let Some(filters)=row.get_mut("filters").filter(|v|!v.is_null()){
+        for op in filters.as_array_mut().ok_or(DAMAGED)? {
+            for key in ["mask","depthMap"]{
+                if let Some(v)=op.get_mut(key).filter(|v|!v.is_null()){apply(Plane,v)?;}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reserved(d:&Document,cap:usize,ctx:&Context)->Result<BTreeSet<usize>>{
+    let mut slots=BTreeSet::new();
+    if d.metadata.contains_key(manifest::ROOT){
+        let mut root=directory(d,&mut Budget(cap),ctx)?;
+        root["layers"]=Value::Array(Vec::new());
+        assets::check_remaining(&mut root,|v|{
+            let i=count(v)?;
+            if i>=2048{return Err(DAMAGED.into());}
+            slots.insert(i);
+            Ok(())
+        })?;
+    }
+    Ok(slots)
+}
+
+fn index(d:&Document,b:&mut Budget)->Result<Vec<Vec<usize>>>{
+    let Some(raw)=d.metadata.get(assets::PARTS)else{return Ok(Vec::new());};
+    directory::reserve_json(raw.as_bytes(),b)?;
+    let parts:Vec<Vec<usize>>=serde_json::from_str(raw).map_err(|_|DAMAGED)?;
+    if parts.len()>2048{return Err(DAMAGED.into());}
+    let mut refs=0;
+    for (i,row) in parts.iter().enumerate(){
+        refs+=row.len();
+        if refs>MAX_REFS*4 || row.iter().any(|n|!(2..=MAX_BLOCK).contains(n))
+            || d.assets.get(&assets::key(i)).is_none_or(|data|
+                data.len()>ASSET_LIMIT||row.iter().map(|&v|v as u64).sum::<u64>()!=data.len() as u64){
+            return Err(DAMAGED.into());
+        }
+    }
+    Ok(parts)
+}
+
+// Older detached snapshots did not carry mds1.parts. Reconstruct chunks
+// only for the selected object, never an unreferenced part of its parent.
+fn lengths(mut n:usize)->Vec<usize>{
+    let mut out=Vec::new();
+    while n>0{
+        let k=n.min(MAX_BLOCK-1);
+        let k=if n-k==1{k-1}else{k};
+        out.push(k);
+        n-=k;
+    }
+    out
+}
+
+fn same_bytes(a:&Arc<[u8]>,b:&Arc<[u8]>,work:&mut Budget,ctx:&Context)->Result<bool>{
+    if Arc::ptr_eq(a,b){return Ok(true);}
+    if a.len()!=b.len(){return Ok(false);}
+    for (x,y) in a.chunks(256<<10).zip(b.chunks(256<<10)){
+        ctx.checkpoint()?;
+        work.spend(x.len())?;
+        if x!=y{return Ok(false);}
+    }
+    Ok(true)
+}
+fn same_plane(a:&Tiles,b:&Tiles,work:&mut Budget,ctx:&Context)->Result<bool>{
+    if a.same(b){return Ok(true);}
+    if a.len()!=b.len(){return Ok(false);}
+    for ((x,p),(y,q)) in a.iter().zip(b.iter()){
+        ctx.checkpoint()?;
+        work.spend(mousedraw_canvas::tiles::BYTES)?;
+        if x!=y||p.pixels()!=q.pixels(){return Ok(false);}
+    }
+    Ok(true)
+}
+
+struct Import<'a>{
+    source:&'a Document,
+    target:&'a Document,
+    work:Budget,
+    free:Budget,
+    ctx:&'a Context,
+    plan:LayerSources,
+}
+impl Import<'_>{
+    fn copy_assets(&mut self,needs:BTreeMap<usize,Role>)->Result<BTreeMap<usize,usize>>{
+        let mut map=BTreeMap::new();
+        if needs.is_empty(){return Ok(map);}
+        let blocked=reserved(self.source,self.free.0,self.ctx)?;
+        let occupied=reserved(self.target,self.free.0,self.ctx)?;
+        let old=index(self.source,&mut self.free)?;
+        let mut parts=index(self.target,&mut self.free)?;
+        if occupied.iter().any(|&i|i>=parts.len()) ||
+            self.target.assets.keys().filter(|k|k.starts_with("mds1.asset.")).count()!=parts.len(){
+            return Err(DAMAGED.into());
+        }
+        for d in [self.source,self.target]{
+            if let Some(raw)=d.metadata.get(archive::INDEX){
+                if raw.len()>192<<10{return Err(DAMAGED.into());}
+                self.free.spend(raw.len().saturating_mul(12))?;
+            }
+        }
+        let source_patterns=archive::index(self.source)?;
+        let mut patterns=archive::index(self.target)?;
+        let mut changed=false;
+        let mut changed_patterns=false;
+        for (id,role) in needs{
+            self.ctx.checkpoint()?;
+            if blocked.contains(&id){return Err(WRONG.into());}
+            let size=source_patterns.get(&id);
+            if size.is_some()&&role!=Role::Pattern{return Err(WRONG.into());}
+            let key=assets::key(id);
+            let data=self.source.assets.get(&key).filter(|v|(2..=ASSET_LIMIT).contains(&v.len())).ok_or(DAMAGED)?;
+            if id>=old.len()&&self.source.metadata.contains_key(assets::PARTS){return Err(DAMAGED.into());}
+            if id<parts.len()&&!occupied.contains(&id)&&patterns.get(&id)==size
+                &&let Some(prior)=self.target.assets.get(&key)
+                &&same_bytes(prior,data,&mut self.work,self.ctx)?{
+                map.insert(id,id);
+                continue;
+            }
+            if parts.len()>=2048{return Err(RANGE.into());}
+            let at=parts.len();
+            let row=old.get(id).cloned().unwrap_or_else(||lengths(data.len()));
+            self.free.spend(row.len()*32+512)?;
+            parts.push(row);
+            changed=true;
+            if let Some(size)=size{patterns.insert(at,*size);changed_patterns=true;}
+            self.plan.assets.insert(assets::key(at),data.clone());
+            map.insert(id,at);
+        }
+        if changed{
+            let raw=serde_json::to_string(&parts).map_err(|_|DAMAGED)?;
+            if raw.len()>HEAD_LIMIT||parts.iter().map(Vec::len).sum::<usize>()>MAX_REFS*4{return Err(RANGE.into());}
+            self.plan.metadata.insert(assets::PARTS.into(),raw.into());
+        }
+        if changed_patterns{
+            let raw=serde_json::to_string(&patterns).map_err(|_|DAMAGED)?;
+            if raw.len()>192<<10{return Err(RANGE.into());}
+            self.plan.metadata.insert(archive::INDEX.into(),raw.into());
+        }
+        Ok(map)
+    }
+
+    fn copy_planes(&mut self,needs:BTreeSet<usize>,project:bool)->Result<BTreeMap<usize,usize>>{
+        let mut map=BTreeMap::new();
+        let mut free=(0..1024).filter(|i|!needs.contains(i)&&!self.target.planes.contains_key(&manifest::plane_key(*i)));
+        for &id in &needs{
+            self.ctx.checkpoint()?;
+            let key=manifest::plane_key(id);
+            let plane=self.source.planes.get(&key).ok_or(MISSING)?;
+            let to=if let Some(prior)=self.target.planes.get(&key){
+                if !project&&same_plane(prior,plane,&mut self.work,self.ctx)?{
+                    map.insert(id,id);
+                    continue;
+                }
+                free.next().ok_or(RANGE)?
+            }else{id};
+            map.insert(id,to);
+            self.plan.planes.insert(manifest::plane_key(to),plane.clone());
+        }
+        Ok(map)
+    }
+}
+
+/// Plan an independent layer snapshot or a merge into an existing parent.
+/// Project the returned planes before installation when project is true.
+/// The caller commits the complete plan and the layers in one transaction.
+pub fn layer_sources(source:&Document,layers:&[Layer],target:&Document,project:bool,
+    cap:usize,ctx:&Context)->Result<LayerSources>{
+    ctx.checkpoint()?;
+    let mut job=Import{source,target,work:Budget(cap.saturating_mul(4)),free:Budget(cap),ctx,plan:LayerSources::default()};
+    let mut objects=BTreeMap::new();
+    let mut planes=BTreeSet::new();
+    let mut used=Vec::new();
+    for (pos,l) in layers.iter().enumerate(){
+        let Some(raw)=l.metadata.get(manifest::ROW)else{continue;};
+        ctx.checkpoint()?;
+        job.work.spend(raw.len())?;
+        let mut row=directory::parse_json(raw.as_bytes(),&mut Budget(job.free.0))?;
+        let mut referenced=false;
+        visit(&mut row,|role,v|{
+            let id=count(v)?;
+            if role==Role::Plane{
+                if id>=1024{return Err(RANGE.into());}
+                if planes.insert(id){job.free.spend(384)?;}
+            }else{
+                if id>=2048{return Err(RANGE.into());}
+                match objects.insert(id,role){
+                    Some(other) if other!=role=>return Err(WRONG.into()),
+                    None=>job.free.spend(384)?,
+                    _=>{}
+                }
+            }
+            referenced=true;
+            Ok(())
+        })?;
+        if referenced{used.push((pos,raw));}
+    }
+    let objects=job.copy_assets(objects)?;
+    let planes=job.copy_planes(planes,project)?;
+    if objects.iter().chain(planes.iter()).any(|(a,b)|a!=b){
+        for (pos,raw) in used{
+            ctx.checkpoint()?;
+            let mut row=directory::parse_json(raw.as_bytes(),&mut Budget(job.free.0))?;
+            let mut changed=false;
+            visit(&mut row,|role,v|{
+                let id=count(v)?;
+                let map=if role==Role::Plane{&planes}else{&objects};
+                let new=*map.get(&id).ok_or(DAMAGED)?;
+                if new!=id{*v=Value::from(new);changed=true;}
+                Ok(())
+            })?;
+            if changed{
+                let raw=row.to_string();
+                if raw.len()>HEAD_LIMIT{return Err(RANGE.into());}
+                job.free.spend(raw.len()+128)?;
+                job.plan.rows.push((pos,raw.into()));
+            }
+        }
+    }
+    Ok(job.plan)
+}
