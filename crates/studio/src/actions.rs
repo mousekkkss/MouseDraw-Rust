@@ -71,6 +71,11 @@ impl Actions{
     pub fn modal(&self)->bool{self.dialog.is_some()||self.busy()}
     pub fn saving(&self)->bool{self.library.saving()||self.task.as_ref().is_some_and(|t|t.saving)}
     pub fn recording(&self)->bool{self.recording.is_some()}
+    pub(crate) fn palette_open(&self) -> bool { self.open }
+    pub(crate) fn hide_palette(&mut self) {
+        self.open = false;
+        self.dragging = None;
+    }
     fn finishing_recording(&self)->bool{self.recording.as_ref().is_some_and(|r|r.closing)}
     fn fail(&mut self,d:&mut Desk,msg:impl Into<String>){
         self.error=msg.into();
@@ -193,6 +198,13 @@ impl Desk{
             a.poll_capture(d);
             a.poll_job(d);
             a.flush(d);
+        });
+    }
+    pub(crate) fn action_palette(&mut self, ui: &mut egui::Ui) {
+        self.with_actions(|a,d| {
+            let height=ui.available_height().max(96.);
+            a.palette_contents(d, ui, false, 29., height);
+            if !ui.input(|i| i.pointer.primary_down()) { a.dragging = None; }
         });
     }
     pub fn actions_ui(&mut self,ctx:&Context){

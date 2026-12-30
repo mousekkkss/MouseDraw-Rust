@@ -63,7 +63,7 @@ fn select_recipe(ui:&mut Ui,book:&mut Book){
 }
 impl Actions{
     pub(super) fn show(&mut self,d:&mut Desk,ctx:&Context){
-        if self.open&&!d.gallery.open{self.panel(d,ctx);}
+        if self.open&&!d.gallery.open&&!d.side_docked(){self.panel(d,ctx);}
         if self.recording()&&!self.open&&!self.busy(){
             let mut stop=false;
             egui::Area::new("actions-recording".into()).order(egui::Order::Foreground)

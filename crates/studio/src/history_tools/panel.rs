@@ -288,7 +288,34 @@ fn dialog(ctx:&Context,form:&mut Dialog,pad:bool)->(bool,Option<Action>){
     (false,Some(action))
 }
 impl Desk{
+    fn history_contents(&mut self, ui: &mut Ui, h:&mut HistoryTools)->Option<Action>{
+        let mut action=None;
+        if self.selections.painting(){
+            ui.label("临时蒙版或通道有独立历史。");
+            ui.horizontal(|ui|{
+                if icon(ui,Icon::Undo2,"撤销",false,31.).clicked(){self.step_history(false);}
+                if icon(ui,Icon::Redo2,"重做",false,31.).clicked(){self.step_history(true);}
+            });
+        }else{
+            let b=h.books.entry(h.current).or_default();
+            action=panel(ui,self,b,&mut h.prefs);
+        }
+        action
+    }
+
+    pub(crate) fn history_palette(&mut self,ui:&mut Ui){
+        if self.history_tools.modal(){return;}
+        let mut h=std::mem::take(&mut self.history_tools);
+        h.sync(self);
+        let action=self.history_contents(ui,&mut h);
+        let save=matches!(action,Some(Action::Apply(..)));
+        if let Some(a)=action&&let Err(e)=h.action(self,a){h.problem=Some(e);}
+        self.history_tools=h;
+        if save{self.save_preferences(false);}
+    }
+
     pub fn history_ui(&mut self,ctx:&Context){
+        if self.side_docked()&&!self.history_tools.modal(){return;}
         if self.gallery.open||!self.history_open&&!self.history_tools.modal(){return;}
         let mut h=std::mem::take(&mut self.history_tools);
         h.sync(self);
@@ -324,16 +351,7 @@ impl Desk{
             let width=(ctx.screen_rect().width()-42.).clamp(214.,302.);
             egui::Window::new(title).id("history-board".into()).open(&mut open)
                 .default_size(vec2(width,height)).min_width(width.min(251.)).min_height(248.).show(ctx,|ui|{
-                    if self.selections.painting(){
-                        ui.label("临时蒙版或通道有独立历史。");
-                        ui.horizontal(|ui|{
-                            if icon(ui,Icon::Undo2,"撤销",false,31.).clicked(){self.step_history(false);}
-                            if icon(ui,Icon::Redo2,"重做",false,31.).clicked(){self.step_history(true);}
-                        });
-                    }else{
-                        let b=h.books.entry(h.current).or_default();
-                        action=panel(ui,self,b,&mut h.prefs);
-                    }
+                    action=self.history_contents(ui,&mut h);
                 });
             self.history_open=open;
         }

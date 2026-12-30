@@ -45,7 +45,7 @@ def select(changed):
         elements = path.split("/")
         if elements[0] == "crates" and len(elements) > 2 and elements[1] in scopes:
             selected.add(scopes[elements[1]])
-        elif path.startswith("docs/") and path.endswith(".md"):
+        elif path == "README.md" or (path.startswith("docs/") and path.endswith(".md")):
             continue
         elif path in ("docs/commands.tsv", "docs/key-ids.tsv"):
             selected.add("mousedraw-studio")

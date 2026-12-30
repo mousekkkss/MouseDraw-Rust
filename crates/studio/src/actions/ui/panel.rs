@@ -34,48 +34,50 @@ impl Actions{
         egui::Window::new("动作").id("desk-actions".into()).open(&mut open)
             .default_pos(start).default_width(width).min_width(238.).max_width((screen.width()-28.).clamp(240.,495.))
             .default_height(cap.min(442.)).min_height(188.).max_height(cap).resizable(true)
-            .show(ctx,|ui|{
-                ui.spacing_mut().item_spacing=vec2(4.,4.);
-                ui.spacing_mut().interact_size.y=side;
-                if self.library.loading(){ui.spinner();return;}
-                let enabled=!self.modal();
-                ui.add_enabled_ui(enabled,|ui|{
-                    let side=side.min((ui.available_width()-30.)/7.);
-                    self.toolbar(d,ui,side);
-                    if self.recording(){
-                        ui.horizontal(|ui|{
-                            let c=widgets::color(ui);
-                            ui.colored_label(c.accent,"录制中");
-                            ui.weak(if self.book.tools{"含工具笔迹"}else{"不含工具笔迹"});
-                            ui.label(format!("{} 步",self.book.selected().map_or(0,|r|r.steps.len())));
-                        });
-                    }
-                    if self.library.blocked{
-                        ui.colored_label(widgets::color(ui).accent,"本地库只读，请另行导出");
-                    }
-                    if !self.error.is_empty(){
-                        ui.horizontal_wrapped(|ui|{
-                            notice(ui,&self.error);
-                            if ui.small_button("关闭提示").clicked(){self.error.clear();}
-                        });
-                    }else if !self.notice.is_empty()&&!self.recording(){
-                        ui.add(egui::Label::new(RichText::new(&self.notice).weak().size(11.)).truncate()).on_hover_text(&self.notice);
-                    }
-                    ui.separator();
-                    let bottom=if self.book.buttons{side+18.}else{side*2.+35.};
-                    let space=(ui.available_height()-bottom).clamp(80.,cap);
-                    egui::ScrollArea::vertical().id_salt("action-steps").max_height(space).min_scrolled_height(space)
-                        .auto_shrink([false,false]).show(ui,|ui|self.list(d,ui,side,mobile));
-                    if !self.book.buttons{
-                        ui.separator();
-                        self.step_buttons(d,ui,side);
-                    }
-                    ui.separator();
-                    self.foot(d,ui,side);
-                });
-            });
+            .show(ctx,|ui|self.palette_contents(d,ui,mobile,side,cap));
         self.open=open;
         if !ctx.input(|i|i.pointer.primary_down()){self.dragging=None;}
+    }
+
+    pub(crate) fn palette_contents(&mut self, d:&mut Desk, ui:&mut Ui, mobile:bool, side:f32, cap:f32) {
+        ui.spacing_mut().item_spacing=vec2(4.,4.);
+        ui.spacing_mut().interact_size.y=side;
+        if self.library.loading(){ui.spinner();return;}
+        let enabled=!self.modal();
+        ui.add_enabled_ui(enabled,|ui|{
+            let side=side.min((ui.available_width()-30.)/7.);
+            self.toolbar(d,ui,side);
+            if self.recording(){
+                ui.horizontal(|ui|{
+                    let c=widgets::color(ui);
+                    ui.colored_label(c.accent,"录制中");
+                    ui.weak(if self.book.tools{"含工具笔迹"}else{"不含工具笔迹"});
+                    ui.label(format!("{} 步",self.book.selected().map_or(0,|r|r.steps.len())));
+                });
+            }
+            if self.library.blocked{
+                ui.colored_label(widgets::color(ui).accent,"本地库只读，请另行导出");
+            }
+            if !self.error.is_empty(){
+                ui.horizontal_wrapped(|ui|{
+                    notice(ui,&self.error);
+                    if ui.small_button("关闭提示").clicked(){self.error.clear();}
+                });
+            }else if !self.notice.is_empty()&&!self.recording(){
+                ui.add(egui::Label::new(RichText::new(&self.notice).weak().size(11.)).truncate()).on_hover_text(&self.notice);
+            }
+            ui.separator();
+            let bottom=if self.book.buttons{side+18.}else{side*2.+35.};
+            let space=(ui.available_height()-bottom).clamp(80.,cap);
+            egui::ScrollArea::vertical().id_salt("action-steps").max_height(space).min_scrolled_height(space)
+                .auto_shrink([false,false]).show(ui,|ui|self.list(d,ui,side,mobile));
+            if !self.book.buttons{
+                ui.separator();
+                self.step_buttons(d,ui,side);
+            }
+            ui.separator();
+            self.foot(d,ui,side);
+        });
     }
 
     fn toolbar(&mut self,d:&mut Desk,ui:&mut Ui,side:f32){

@@ -477,6 +477,33 @@ impl Colors {
         }
     }
 
+    pub(super) fn precise_body(&mut self, ui: &mut Ui, desk: &mut Desk) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.background, false, "前景色");
+            ui.selectable_value(&mut self.background, true, "背景色");
+            if ui.button("对调").clicked() {
+                self.swap(desk);
+            }
+        });
+        let width = ui.available_width().max(190.);
+        let (r, _) = ui.allocate_exact_size(vec2(width, 165.0), Sense::hover());
+        self.picker(
+            ui,
+            desk,
+            cell(r.left(), r.top(), width - 31., 165.0),
+            cell(r.right() - 20.0, r.top(), 17.0, 165.0),
+        );
+        self.sliders(ui, desk);
+        ui.horizontal(|ui| {
+            let (sample, _) = ui.allocate_exact_size(vec2(40.0, 23.0), Sense::hover());
+            ui.painter().rect_filled(sample, 2.0, color(self.get(desk)));
+            self.hex_edit(ui, desk, 100.);
+            if ui.button("复制色值").clicked() {
+                ui.ctx().copy_text(hex(self.get(desk)));
+            }
+        });
+    }
+
     pub fn editor(&mut self, ctx: &Context, desk: &mut Desk, panel: Rect, _c: Chrome) {
         if !self.precise {
             return;
@@ -490,31 +517,7 @@ impl Colors {
             .default_width(285.0)
             .resizable(false)
             .collapsible(false)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.background, false, "前景色");
-                    ui.selectable_value(&mut self.background, true, "背景色");
-                    if ui.button("对调").clicked() {
-                        self.swap(desk);
-                    }
-                });
-                let (r, _) = ui.allocate_exact_size(vec2(275.0, 165.0), Sense::hover());
-                self.picker(
-                    ui,
-                    desk,
-                    cell(r.left(), r.top(), 244.0, 165.0),
-                    cell(r.right() - 20.0, r.top(), 17.0, 165.0),
-                );
-                self.sliders(ui, desk);
-                ui.horizontal(|ui| {
-                    let (sample, _) = ui.allocate_exact_size(vec2(40.0, 23.0), Sense::hover());
-                    ui.painter().rect_filled(sample, 2.0, color(self.get(desk)));
-                    self.hex_edit(ui, desk, 100.);
-                    if ui.button("复制色值").clicked() {
-                        ctx.copy_text(hex(self.get(desk)));
-                    }
-                });
-            });
+            .show(ctx, |ui| self.precise_body(ui, desk));
         self.precise = open;
     }
 }

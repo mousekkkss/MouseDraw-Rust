@@ -207,9 +207,7 @@ jobs:
             content-scale-tablet.png
             bucket.png
             bucket-tablet.png
-            dock-gradients.png
-            dock-patterns.png
-            dock-info.png
+            dock-*.png
             focus-layer.png
             focus-tablet.png
             pattern-library.png

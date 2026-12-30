@@ -5,6 +5,7 @@ pub(crate) mod colors;
 mod inspector;
 mod layers;
 mod overlay;
+mod fly;
 mod tabs;
 mod fade;
 pub(crate) mod workspace;
@@ -33,6 +34,7 @@ pub(crate) struct Layout {
     other_heights:[Option<f32>;2],
     pub(crate) sizes:workspace::Sizes,
     hidden: [bool; 2],
+    side_pinned: bool,
     // Read early previews without forcing future settings back to old tabs.
     #[serde(skip_serializing)]
     swatches: bool,
@@ -178,6 +180,7 @@ struct Resize {
 #[derive(Default)]
 pub struct Dock {
     panel_rect: Option<Rect>,
+    side: Option<fly::Page>,
     pub(crate) layout: Layout,
     reversed: bool,
     focus: Group,
@@ -358,6 +361,7 @@ impl Dock {
         }
         if c.icon(ui, bar(0.0), action, arrow, 15.0, false).clicked() {
             desk.panel = !open;
+            desk.actions.hide_palette();
             desk.history_open = false;
             desk.brush_open = false;
             self.colors.precise = false;
@@ -384,11 +388,17 @@ impl Dock {
         )
         .clicked()
         {
+            desk.panel = true;
+            desk.actions.hide_palette();
             desk.history_open = !desk.history_open;
             self.colors.precise = false;
             desk.brush_open = false;
         }
-        if c.icon(ui, bar(65. + offset), "动作面板  F9", Icon::Play, 16., false).clicked(){
+        if c.icon(ui, bar(65. + offset), "动作面板  F9", Icon::Play, 16., desk.actions.palette_open()).clicked(){
+            desk.panel = true;
+            desk.history_open = false;
+            desk.brush_open = false;
+            self.colors.precise = false;
             self.pending=Some(Jump::Command(401));
         }
         rule(101.0 + offset);
@@ -402,6 +412,8 @@ impl Dock {
         )
         .clicked()
         {
+            desk.panel = true;
+            desk.actions.hide_palette();
             desk.brush_open = !desk.brush_open;
             desk.history_open = false;
             self.colors.precise = false;
@@ -432,6 +444,8 @@ impl Dock {
         {
             desk.history_open = false;
             desk.brush_open = false;
+            desk.panel = true;
+            desk.actions.hide_palette();
             self.toggle_color_editor();
         }
         rule(205.0 + offset);

@@ -232,6 +232,7 @@ impl Catalogue {
         brushes: &mut [Brush; 3],
         out: &mut Vec<Request>,
         android: bool,
+        side_pin: Option<bool>,
     ) -> bool {
         let mut close = false;
         let c = color(ui);
@@ -274,7 +275,7 @@ impl Catalogue {
                         self.query.clear();
                     }
                 }
-                if icon(ui, Icon::Pin, "固定笔刷库", self.pinned, 28.).clicked() {
+                if side_pin.is_none() && icon(ui, Icon::Pin, "固定笔刷库", self.pinned, 28.).clicked() {
                     self.pinned = !self.pinned;
                 }
             });
@@ -332,7 +333,7 @@ impl Catalogue {
                 brushes[i] = b;
             }
             self.studio = studio;
-            close = !self.pinned && !studio;
+            close = !side_pin.unwrap_or(self.pinned) && !studio;
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -382,9 +383,20 @@ impl Catalogue {
     }
 }
 impl Desk {
+    pub(crate) fn brush_palette(&mut self, ui: &mut Ui, pinned: bool) {
+        let old = self.tool;
+        let close = self.catalogue.shelf(
+            ui, &mut self.tool, &mut self.brushes, &mut self.requests, self.android, Some(pinned)
+        );
+        if old != self.tool || close {
+            self.selection_tool_reset();
+            self.input.clear_tools();
+        }
+        if close { self.brush_open = false; }
+    }
     pub(crate) fn brush_windows(&mut self, ctx: &egui::Context) {
         let area = ctx.screen_rect();
-        if self.brush_open && !self.catalogue.studio {
+        if self.brush_open && !self.catalogue.studio && !self.side_docked() {
             let mut open = true;
             let mut close = false;
             let w = (area.width() - 32.).clamp(218., 344.);
@@ -408,6 +420,7 @@ impl Desk {
                         &mut self.brushes,
                         &mut self.requests,
                         self.android,
+                        None,
                     );
                     if old != self.tool || close {
                         self.selection_tool_reset();

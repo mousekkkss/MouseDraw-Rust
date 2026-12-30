@@ -412,6 +412,7 @@ impl Desk {
                     return;
                 }
                 if self.selections.modal()&&self.selection_cancel(){return;}
+                if self.escape_side_palette(){return;}
                 if self.input.contact.is_none()&&self.actions_cancel(){return;}
                 if self.input.contact.is_some() {
                     self.paint.cancel(&mut self.editor);

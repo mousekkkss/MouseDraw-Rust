@@ -124,6 +124,7 @@ impl Desk {
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
+            if self.escape_side_palette(){return true;}
             if self.input.contact.is_none()&&self.actions_cancel(){return true;}
             if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
                 return true;
@@ -574,6 +575,7 @@ impl Desk {
             self.send_ui_pointer(p, pos);
             return;
         }
+        if down && p.buttons & 6 == 0 { self.canvas_side_press(); }
         if p.source == Source::Finger && (!self.finger_paint || self.input.gesture.active()
             || self.ruler_finger_navigation() || self.drafting.shape().is_some()&&self.input.ink_tool()) {
             if p.phase==Phase::Down&&!self.input.gesture.active()&&self.creative_filling()&&self.creative_fill_touch(p,pos){return;}
