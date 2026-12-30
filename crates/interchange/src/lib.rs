@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod bitmap;
 pub mod clipboard;
+pub mod clip;
 mod container;
 mod ora;
 mod svg;
@@ -95,7 +96,7 @@ fn decode<R:Read+Seek>(input:&mut R,tag:[u8;8],mode:Mode,budget:usize,ctx:&Conte
     if budget<2<<20{return Err(LIMIT.into());}
     if tag.starts_with(psd::SIGNATURE){return psd::read_editable(input,mode,budget,ctx);}
     if tag.starts_with(b"PK\x03\x04"){return ora::open(input,budget,mode,ctx);}
-    if tag.starts_with(b"CSFC"){return Err("请先将 CLIP 导出为分层 PSD 或透明 PNG，原文件未更改".into());}
+    if tag.starts_with(b"CSFC"){return clip::open(input,mode,budget,ctx);}
     let size=input.seek(SeekFrom::End(0)).map_err(err)?;
     input.rewind().map_err(err)?;
     if tag.starts_with(b"\xef\xbb\xbf")||tag.iter().find(|c|!c.is_ascii_whitespace())==Some(&b'<'){
