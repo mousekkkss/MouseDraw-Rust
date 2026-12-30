@@ -2,6 +2,8 @@
 //! random streams, distances and the final-length replay stay single-pass.
 use crate::{Brush, Dab, TipShape, Tool, dynamics::Mark};
 use serde::{Deserialize, Serialize};
+mod sector;
+use sector::Crop;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Symmetry {
@@ -14,20 +16,63 @@ pub enum Symmetry {
     XY,
     /// Number of arms, including the original. Supported range is 2..=24.
     Radial(u8),
+    /// Extensions are appended so the original compact enum tags stay fixed.
+    ClippedX,
+    ClippedY,
+    ClippedXY,
+    /// Arc coverage in hundredths of a percent. A kaleidoscope cell
+    /// contains the original sector and its mirror, at most 24 arms total.
+    Fan{parts:u8,coverage:u16,mirror:bool,clip:bool},
 }
 impl Symmetry {
     pub fn count(self) -> u8 {
         match self {
             Self::None => 1,
-            Self::X | Self::Y => 2,
-            Self::XY => 4,
+            Self::X | Self::Y | Self::ClippedX | Self::ClippedY => 2,
+            Self::XY | Self::ClippedXY => 4,
             Self::Radial(n) => n.clamp(2, 24),
+            Self::Fan{parts,mirror:true,..}=>parts.clamp(2,12)*2,
+            Self::Fan{parts,..}=>parts.clamp(2,24),
         }
     }
     pub fn normalized(self) -> Self {
         match self {
             Self::Radial(_) => Self::Radial(self.count()),
+            Self::Fan{parts,coverage,mirror,clip}=>Self::fan(parts,f32::from(coverage)/10000.,mirror,clip),
             mode => mode,
+        }
+    }
+
+    pub fn fan(count:u8,span:f32,kaleidoscope:bool,clip:bool)->Self{
+        let parts=count.clamp(2,if kaleidoscope{12}else{24});
+        let coverage=if span.is_finite(){(span.clamp(0.01,1.)*10000.).round()as u16}else{10000};
+        if !kaleidoscope&&!clip&&coverage==10000{return Self::Radial(parts);}
+        Self::Fan{parts,coverage,mirror:kaleidoscope,clip}
+    }
+    pub fn clipped(self,enabled:bool)->Self{
+        match self{
+            Self::X|Self::ClippedX=>if enabled{Self::ClippedX}else{Self::X},
+            Self::Y|Self::ClippedY=>if enabled{Self::ClippedY}else{Self::Y},
+            Self::XY|Self::ClippedXY=>if enabled{Self::ClippedXY}else{Self::XY},
+            Self::Radial(_)|Self::Fan{..}=>{
+                let (parts,span,mirror,_)=self.detail();
+                Self::fan(parts,span,mirror,enabled)
+            }
+            Self::None=>Self::None,
+        }
+    }
+    pub fn base(self)->Self{
+        match self{
+            Self::ClippedX=>Self::X,Self::ClippedY=>Self::Y,Self::ClippedXY=>Self::XY,
+            Self::Fan{parts,..}=>Self::Radial(parts),
+            mode=>mode,
+        }
+    }
+    /// Cell count, fraction of a turn, alternating mirrors, clip to sector.
+    pub fn detail(self)->(u8,f32,bool,bool){
+        match self.normalized(){
+            Self::Fan{parts,coverage,mirror,clip}=>(parts,f32::from(coverage)/10000.,mirror,clip),
+            mode=>(mode.count(),1.,false,mode.base()!=mode),
         }
     }
 }
@@ -133,26 +178,28 @@ pub(crate) struct Projection<'a> {
     pub index: usize,
     pub overlaps: u32,
     pub all: &'a [Arm],
+    pub crop:Option<(&'a Crop,[f32;2])>,
 }
 
-pub(crate) struct Plan(Box<[Arm]>);
+pub(crate) struct Plan(Box<[Arm]>,Box<[Crop]>);
 impl Plan {
     pub fn new(mode: Symmetry,angle:f32) -> Self {
         let n = mode.count();
         let mut arms = match mode {
-            Symmetry::None => return Self(Box::default()),
+            Symmetry::None => return Self(Box::default(),Box::default()),
             _ => Vec::with_capacity(n.into()),
         };
         arms.push(Arm::Original);
         let [x,y]=Arm::mirrors(angle);
         match mode {
             Symmetry::None => unreachable!(),
-            Symmetry::X => arms.push(x),
-            Symmetry::Y => arms.push(y),
-            Symmetry::XY => arms.extend([x,y, Arm::OPPOSITE]),
+            Symmetry::X|Symmetry::ClippedX => arms.push(x),
+            Symmetry::Y|Symmetry::ClippedY => arms.push(y),
+            Symmetry::XY|Symmetry::ClippedXY => arms.extend([x,y, Arm::OPPOSITE]),
             Symmetry::Radial(_) => arms.extend((1..n).map(|i| Arm::rotation(i, n))),
+            Symmetry::Fan{..}=>sector::arms(mode,angle,&mut arms),
         }
-        Self(arms.into_boxed_slice())
+        Self(arms.into_boxed_slice(),sector::crops(mode,angle))
     }
     #[inline]
     pub fn visit(
@@ -172,6 +219,7 @@ impl Plan {
                 index: 0,
                 overlaps: 0,
                 all: &[],
+                crop:None,
             });
             return;
         }
@@ -181,17 +229,22 @@ impl Plan {
         let pivot=brush.symmetry_center.map_or([w*0.5,h*0.5],|[x,y]|[x.min(w),y.min(h)]);
         let on_x = x == pivot[0];
         let on_y = y == pivot[1];
-        let tilted=brush.symmetry_angle!=0.&&!matches!(brush.symmetry,Symmetry::Radial(_));
+        let tilted=brush.symmetry_angle!=0.&&!matches!(brush.symmetry.base(),Symmetry::Radial(_))
+            ||matches!(brush.symmetry,Symmetry::Fan{mirror:true,..});
         let coincides=|a:[f32;2],b:[f32;2]| a==b||tilted&&
             (a[0]-b[0]).abs().max((a[1]-b[1]).abs())<=w.max(h)*f32::EPSILON*2.;
-        let on_axis = match brush.symmetry {
-            Symmetry::Radial(_) => on_x && on_y,
+        let on_axis = self.1.is_empty() && match brush.symmetry {
+            Symmetry::Radial(_)|Symmetry::Fan{mirror:false,..} => on_x && on_y,
             _ if tilted=>true,
             Symmetry::X => on_x,
             Symmetry::Y => on_y,
             _ => on_x || on_y,
         };
         let swept = tool == Tool::Smudge || brush.continuous(tool);
+        // A round untextured profile is rotation invariant. Use the same
+        // basis on both sides of a clipped seam to avoid one-bit fringes.
+        let circular=!self.1.is_empty()&&mark.dab.shape==TipShape::Round&&mark.dab.ratio==1.
+            &&brush.tip_at(mark.dab.tip_index).is_none()&&brush.dual.is_none();
         let mut drawn = 0u32;
         for (i, &arm) in self.0.iter().enumerate() {
             if drawn & (1 << i) != 0 {
@@ -224,10 +277,11 @@ impl Plan {
             draw(Projection {
                 mark: Mark { dab, ..mark },
                 prior: from,
-                arm,
+                arm:if circular{Arm::Original}else{arm},
                 index: i,
                 overlaps,
                 all: &self.0,
+                crop:self.1.get(i).map(|crop|(crop,pivot)),
             });
         }
     }

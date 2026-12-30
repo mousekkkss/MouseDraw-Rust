@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-detail = { path = "../detail" }
 mousedraw-generation = { path = "../generation" }
 mousedraw-fusion = { path = "../fusion" }
 mousedraw-refine-output = { path = "../refine-output" }

@@ -632,7 +632,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                     // A shifted pivot can bring an off-page endpoint back
                     // onto the sheet. All pivots are clamped to the sheet.
                     pad+=(w as f64).hypot(h as f64);
-                }else if matches!(self.brush.symmetry, crate::Symmetry::Radial(_)) {
+                }else if matches!(self.brush.symmetry.base(), crate::Symmetry::Radial(_)) {
                     // A source outside a narrow canvas can rotate into it.
                     // Clip to a box enclosing the full circumscribed circle.
                     pad += 0.5 * ((w as f64).hypot(h as f64) - w.min(h) as f64);

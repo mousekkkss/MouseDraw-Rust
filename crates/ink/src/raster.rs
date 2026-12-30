@@ -246,6 +246,7 @@ impl Raster {
             index,
             mut overlaps,
             all,
+            crop,
         } = projection;
         let dab = mark.dab;
         let flow = dab.flow;
@@ -361,7 +362,7 @@ impl Raster {
                 top + row
             };
             let arc = circle.as_ref().map(|c| c.row(y));
-            let (mut x, stop) = if let Some(row) = &arc {
+            let (mut x, mut stop) = if let Some(row) = &arc {
                 row.clip(left, right)
             } else if let Some(rect) = &rectangle {
                 rect.clip(y, left, right)
@@ -370,6 +371,9 @@ impl Raster {
                     .as_ref()
                     .map_or((left, right), |line| line.row_span(y, left, right))
             };
+            if let Some((crop,pivot))=crop{
+                (x,stop)=crop.row(x,stop,y,pivot);
+            }
             if x >= stop {
                 continue;
             }

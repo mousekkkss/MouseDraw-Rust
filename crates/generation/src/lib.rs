@@ -23,7 +23,6 @@ pub use transport::{Progress,Step};
 pub type Result<T>=std::result::Result<T,String>;
 const SIZE_ERROR:&str="图像尺寸或处理范围超出限制";
 const BUDGET:&str="本次任务的内存额度不足，请缩小处理区域或减少参考图";
-const BAD_IMAGE:&str="图片数据不完整或无法解码";
 const MAX_BODY:usize=64<<20;
 const MAX_REPLY:usize=64<<20;
 const MAX_TEXT:usize=32<<10;

@@ -160,6 +160,28 @@ fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc5() {
 }
 
 #[test]
+fn mirrored_sectors_keep_mdc6_compatible_by_sending_exact_tiles(){
+    use mousedraw_ink::Symmetry;
+    let mut h=host(blank());
+    let mut sender=attach(&mut h,5);
+    let mut peer=attach(&mut h,6);
+    let mut replay=stroke(3,24.);
+    replay.spec.brush.symmetry=Symmetry::fan(3,0.75,true,false);
+    assert!(!replay.portable());
+    assert!(postcard::to_allocvec(&replay).is_err());
+    ink(&mut sender,replay);
+    let offer=wire(sender.drain().pop().unwrap());
+    assert!(matches!(&offer.body,Body::Offer(_,ops)
+        if ops.len()==1 && matches!(ops[0].action,Action::Tiles(_))));
+    h.receive(5,offer).unwrap();
+    settle(&mut h,&mut sender);
+    settle(&mut h,&mut peer);
+    equal(&h,&sender);
+    equal(&h,&peer);
+    assert_eq!(h.revision(),1);
+}
+
+#[test]
 fn invalid_or_over_budget_symmetry_is_never_a_remote_replay() {
     use mousedraw_ink::Symmetry;
     let mut replay = stroke(5, 16.);

@@ -56,7 +56,7 @@ fn storage([w,h]:[u32;2])->usize{
     (w.div_ceil(EDGE)as usize).saturating_mul(h.div_ceil(EDGE)as usize).saturating_mul(canvas::tiles::BYTES+512)
 }
 fn step(ctx:&Context,y:u32)->Result<()>{
-    if y%32==0{ctx.checkpoint()?;}else if ctx.cancelled(){return Err("已取消图片处理".into());}
+    if y.is_multiple_of(32){ctx.checkpoint()?;}else if ctx.cancelled(){return Err("已取消图片处理".into());}
     Ok(())
 }
 struct Output{data:Vec<u8>,max:usize}

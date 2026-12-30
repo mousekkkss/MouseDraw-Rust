@@ -484,6 +484,8 @@ impl Desk {
         self.paint.finish_all(&mut self.editor, &mut self.timing);
         self.input.contact = None;
         self.input.last = None;
+        self.input.trace=None;
+        self.input.spray=None;
     }
     pub fn undo(&mut self) {
         self.step_history(false);

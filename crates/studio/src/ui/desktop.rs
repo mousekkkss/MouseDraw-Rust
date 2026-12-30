@@ -410,7 +410,7 @@ impl Desk {
             }
             let smudge = self.tool == Tool::Smudge;
             let extra = if matches!(
-                self.shell.options.symmetry,
+                self.shell.options.symmetry.base(),
                 mousedraw_ink::Symmetry::Radial(_)
             ) {
                 64.

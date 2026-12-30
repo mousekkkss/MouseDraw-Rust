@@ -4,6 +4,7 @@ mod contracts;
 mod contact;
 mod drivers;
 mod mirrored;
+mod sector;
 mod modes;
 mod replay;
 mod response;

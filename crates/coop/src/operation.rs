@@ -21,13 +21,20 @@ fn valid_spec(spec: &StrokeSpec) -> bool {
         && b.dual.as_ref().is_none_or(|d| d.tip.is_none())
         && b.clone().normalized() == *b
 }
+
+// Keep the MDC6 layout and its original enum tags intact. New sector modes
+// are reproducible locally but exchanged as their precise resulting tiles.
+fn compatible(spec:&StrokeSpec)->bool{
+    let b=&spec.brush;
+    !b.sampling.is_legacy_painter()&&b.symmetry.base()==b.symmetry
+}
 // A small independent envelope caps nested controls/texture allocation
 // before the general brush deserializer sees any peer-supplied parameters.
 fn encode_spec<S: serde::Serializer>(
     spec: &StrokeSpec,
     s: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    if spec.brush.sampling.is_legacy_painter() || !valid_spec(spec) {
+    if !compatible(spec) || !valid_spec(spec) {
         return Err(serde::ser::Error::custom(INVALID));
     }
     let data = postcard::to_allocvec(&(SPEC_LAYOUT, spec)).map_err(serde::ser::Error::custom)?;
@@ -43,7 +50,7 @@ fn decode_spec<'de, D: serde::Deserializer<'de>>(
     let data = data.strip_prefix(&SPEC_LAYOUT).ok_or_else(|| serde::de::Error::custom(INVALID))?;
     let (spec, extra) =
         postcard::take_from_bytes::<StrokeSpec>(data).map_err(serde::de::Error::custom)?;
-    if !extra.is_empty() || spec.brush.sampling.is_legacy_painter() || !valid_spec(&spec) {
+    if !extra.is_empty() || !compatible(&spec) || !valid_spec(&spec) {
         return Err(serde::de::Error::custom(INVALID));
     }
     Ok(spec)
@@ -67,7 +74,7 @@ impl Replay {
     // work, unsupported resources and non-reproducible edits fall back to a
     // lossless patch of the resulting document.
     pub fn portable(&self) -> bool {
-        !self.spec.brush.sampling.is_legacy_painter() && self.within_limits()
+        compatible(&self.spec) && self.within_limits()
     }
 
     fn within_limits(&self) -> bool {

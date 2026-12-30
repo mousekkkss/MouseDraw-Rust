@@ -2,6 +2,9 @@ use super::*;
 use mousedraw_rulers::Viewport;
 
 impl Desk{
+    pub(crate) fn ruler_intermediate(&mut self,point:InkPoint){
+        self.paint.point(&mut self.editor,point);
+    }
     pub(crate) fn cancel_ruler_drag(&mut self)->bool{
         if self.input.ruler_drag.take().is_none(){return false;}
         self.tracing.cancel_adjust();

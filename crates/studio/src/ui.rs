@@ -268,8 +268,8 @@ impl Desk {
     fn symmetry(&mut self, ui: &mut Ui) {
         use mousedraw_ink::Symmetry as S;
         let sym = &mut self.shell.options.symmetry;
-        let arms = match sym {
-            S::Radial(n) => *n,
+        let arms = match sym.base() {
+            S::Radial(n) => n,
             _ => 6,
         };
         let choices = [
@@ -279,23 +279,25 @@ impl Desk {
             (S::XY, "四向对称"),
             (S::Radial(arms), "旋转对称"),
         ];
-        let name = choices
-            .iter()
-            .find_map(|(key, title)| (*key == *sym).then_some(*title))
-            .unwrap_or("无对称");
+        let (_,_,mirror,clip)=sym.detail();
+        let name=if mirror{"万花筒"}else{choices.iter().find_map(|(key,title)|(*key==sym.base()).then_some(*title)).unwrap_or("无对称")};
         egui::ComboBox::from_id_salt("symmetry")
             .width(90.)
             .selected_text(name)
             .show_ui(ui, |ui| {
                 for (mode, title) in choices {
-                    ui.selectable_value(sym, mode, title);
+                    if ui.selectable_label(mode==sym.base()&&!mirror,title).clicked(){
+                        if mode!=sym.base()||mirror{*sym=mode.clipped(clip);}
+                        ui.close_menu();
+                    }
                 }
             })
             .response
             .on_hover_text("对称绘画");
-        if let S::Radial(n) = sym {
-            ui.add(egui::DragValue::new(n).range(2..=24).suffix(" 轴"))
-                .on_hover_text("旋转对称轴数");
+        if let S::Radial(mut n) = sym.base() {
+            let (_,span,mirror,clip)=sym.detail();
+            if ui.add(egui::DragValue::new(&mut n).range(2..=if mirror{12}else{24}).suffix(" 轴"))
+                .on_hover_text("旋转对称轴数").changed(){*sym=S::fan(n,span,mirror,clip);}
         }
     }
     pub(crate) fn tool_id(&self) -> u16 {
@@ -332,7 +334,7 @@ impl Desk {
             ui.menu_button("编辑通道",|ui|self.command_menu(ui,361..=372));
         });
     }
-    fn tool_menu(&mut self, ui: &mut Ui) {
+    pub(crate) fn tool_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(182.);
         ui.menu_button("文件", |ui| self.menu_file(ui));
         ui.menu_button("编辑", |ui| {

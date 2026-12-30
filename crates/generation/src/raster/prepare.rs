@@ -76,7 +76,7 @@ pub fn prepare(plan:&Plan,doc:&Document,budget:usize,ctx:&Context)->Result<Input
         let sel=doc.selection.as_ref().ok_or("选区已变化，请重新确认")?;
         let bounds=selection_bounds(doc).ok_or("选区为空")?;
         if padded(bounds,doc.dimensions(),plan.params.padding)?!=plan.target()
-            &&!(plan.params.mode==Mode::Inpaint&&!plan.params.focused){
+            &&(plan.params.mode!=Mode::Inpaint||plan.params.focused){
             return Err("选区范围已变化，请重新确认".into());
         }
         Some(sel)
