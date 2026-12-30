@@ -353,7 +353,7 @@ impl Download {
                 }
                 self.parts.free_space(data.len() as u64)?;
                 let mut obj = self.parts.object(&self.part, Access::Write)?;
-                obj.file.try_lock().map_err(|_| CONFLICT)?;
+                mousedraw_workset::try_lock_exclusive(&obj.file).map_err(|_| CONFLICT)?;
                 if obj.len()? != offset {
                     return Err(CONFLICT.into());
                 }

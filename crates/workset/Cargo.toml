@@ -7,5 +7,6 @@ publish = false
 [dependencies]
 mousedraw-canvas = { path = "../canvas" }
 crc32fast = "1"
+fs2 = "0.4"
 snap = "1"
 tempfile = "3"

@@ -577,7 +577,7 @@ fn busy_project_prevents_cached_reads_and_parent_recycling() {
         .write(true)
         .open(&file)
         .unwrap();
-    writer.try_lock().unwrap();
+    mousedraw_workset::try_lock_exclusive(&writer).unwrap();
     assert!(request(&mut host, 1, check.clone()).is_err());
     assert!(request(&mut host, 1, move_file.clone()).is_err());
     assert!(request(&mut host, 1, recycle).is_err());

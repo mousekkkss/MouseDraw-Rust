@@ -95,7 +95,8 @@ fn locked(path: &Path, base: &Stamp) -> Result<File> {
         .write(true)
         .open(path)
         .map_err(io)?;
-    file.try_lock().map_err(|_| BUSY)?;
+    // Journal retirement and compaction use this same lock and stamp check.
+    mousedraw_workset::try_lock_exclusive(&file).map_err(|_| BUSY)?;
     current(path, &mut file, base)?;
     Ok(file)
 }

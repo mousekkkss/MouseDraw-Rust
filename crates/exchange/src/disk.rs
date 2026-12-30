@@ -271,7 +271,7 @@ impl Object {
         // The document writer takes the exclusive counterpart. Keep this
         // nonblocking and retain the lock until the last read or move.
         if !directory && matches!(access, Access::Read | Access::Move) {
-            file.try_lock_shared()
+            mousedraw_workset::try_lock_shared(&file)
                 .map_err(|_| "文件正在保存或被占用，请稍后再试")?;
         }
         let obj = Self {

@@ -521,7 +521,7 @@ fn protect_foreign_files_external_changes_and_locks() {
         .write(true)
         .open(&path)
         .unwrap();
-    lock.try_lock().unwrap();
+    mousedraw_workset::try_lock_exclusive(&lock).unwrap();
     assert!(checkpoint(&path, &d, Some(&base), 2, &ctx).is_err());
     drop(lock);
     let mut append = OpenOptions::new().append(true).open(&path).unwrap();
@@ -531,6 +531,40 @@ fn protect_foreign_files_external_changes_and_locks() {
     assert!(save(&path, &d, Some(&base), 4, &ctx).is_err());
     assert!(compact(&path, &base, 1, &ctx).is_err());
     assert_eq!(modified, fs::read(&path).unwrap());
+}
+
+#[test]
+fn a_contended_saved_document_and_journal_accept_the_same_revision_after_release() {
+    let ctx = Context::standalone();
+    let dir = tempdir().unwrap();
+    for journal in [false, true] {
+        let path = dir.path().join(if journal { "11-12-13.mds" } else { "busy.mds" });
+        let mut doc = Document::new(8, 8, Depth::Sixteen).unwrap();
+        let write = |doc: &Document, base: Option<&Stamp>, revision| {
+            if journal {
+                checkpoint_log(&path, doc, base, revision, &ctx)
+            } else {
+                save(&path, doc, base, revision, &ctx)
+            }
+        };
+        let base = write(&doc, None, 1).unwrap().stamp;
+        let original = fs::read(&path).unwrap();
+        doc.active_mut().pixels.row_mut(0, 0, 8)[0] = [537, 914, 117, 65535];
+        let competing = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        mousedraw_workset::try_lock_exclusive(&competing).unwrap();
+        let refused = write(&doc, Some(&base), 2);
+        #[cfg(not(windows))]
+        assert_eq!(refused.err().as_deref(), Some(BUSY));
+        // Windows can reject the read-only stamp check before try_lock.
+        #[cfg(windows)]
+        assert!(refused.is_err());
+        drop(competing);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let next = write(&doc, Some(&base), 2).unwrap().stamp;
+        assert_eq!(next.generation, base.generation + 1);
+        let (read, _) = load(&path, &ctx).unwrap();
+        assert_eq!(read.active_layer().pixels.pixel(0, 0), [537, 914, 117, 65535]);
+    }
 }
 
 #[test]

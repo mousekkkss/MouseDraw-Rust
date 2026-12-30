@@ -226,7 +226,7 @@ fn hold(card: &Card, src: &Path, ctx: &Context) -> Result<Vec<File>> {
                 o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
             }
             let f = o.open(&path).map_err(io)?;
-            f.try_lock_shared().map_err(|_| CHANGED)?;
+            mousedraw_workset::try_lock_shared(&f).map_err(|_| CHANGED)?;
             let latest = f.metadata().map_err(io)?;
             if linked(&latest) || Stamp::read(&latest) != Stamp::read(&m) {
                 return Err(CHANGED.into());

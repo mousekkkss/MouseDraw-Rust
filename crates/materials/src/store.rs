@@ -272,7 +272,7 @@ impl Library {
             .write(true)
             .open(lock_path)
             .map_err(|_| DISK)?;
-        writer.try_lock().map_err(|_| CONFLICT)?;
+        mousedraw_workset::try_lock_exclusive(&writer).map_err(|_| CONFLICT)?;
         let prior = self.primary()?;
         let version = Version::of(prior.as_deref());
         if prior.as_ref() == Some(&data) {

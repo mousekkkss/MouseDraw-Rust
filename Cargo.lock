@@ -2578,6 +2578,7 @@ name = "mousedraw-workset"
 version = "1.0.0-alpha.1"
 dependencies = [
  "crc32fast",
+ "fs2",
  "mousedraw-canvas",
  "snap",
  "tempfile",

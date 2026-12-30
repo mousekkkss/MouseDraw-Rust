@@ -185,7 +185,7 @@ impl Card {
             opts.custom_flags(0x00200000).share_mode(1);
         }
         let file = opts.open(path).map_err(io)?;
-        file.try_lock_shared().map_err(|_| CHANGED)?;
+        mousedraw_workset::try_lock_shared(&file).map_err(|_| CHANGED)?;
         let m = file.metadata().map_err(io)?;
         if !m.is_file() {
             return Err(INVALID.into());

@@ -65,7 +65,7 @@ pub(super) fn save(path:&Path,mut book:Book,previous:Signature,budget:usize,ctx:
     fs::create_dir_all(path).map_err(|e|e.to_string())?;
     let lock=OpenOptions::new().create(true).truncate(false).read(true).write(true)
         .open(path.join("layer-styles.lock")).map_err(|e|e.to_string())?;
-    lock.try_lock().map_err(|_|"样式库正由其他窗口写入，请稍后重试")?;
+    mousedraw_workset::try_lock_exclusive(&lock).map_err(|_|"样式库正由其他窗口写入，请稍后重试")?;
     if current(&file,limit)?.as_deref().map(sign)!=previous{return Err("样式库已在其他窗口中更改，请重新打开后再保存".into())}
     let mut temp=tempfile::NamedTempFile::new_in(path).map_err(|e|e.to_string())?;
     temp.write_all(&bytes).map_err(|e|e.to_string())?;

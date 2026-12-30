@@ -169,7 +169,7 @@ impl Store{
         let exclusive=OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .open(lock).map_err(|_|IO)?;
         if !regular(&exclusive.metadata().map_err(|_|IO)?){return Err(BLOCKED.into());}
-        exclusive.try_lock().map_err(|_|"另一个窗口正在保存设置，请稍后重试")?;
+        mousedraw_workset::try_lock_exclusive(&exclusive).map_err(|_|"另一个窗口正在保存设置，请稍后重试")?;
         if read(&self.path)?!=self.expected{return Err(CHANGED.into());}
         if self.first_write{
             self.backup(&bytes)?;

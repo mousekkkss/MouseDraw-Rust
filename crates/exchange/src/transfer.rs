@@ -148,7 +148,7 @@ impl Host {
             return Err(INVALID.into());
         }
         let mut obj = self.pending.object(&data(transfer), Access::Write)?;
-        obj.file.try_lock().map_err(|_| CONFLICT)?;
+        mousedraw_workset::try_lock_exclusive(&obj.file).map_err(|_| CONFLICT)?;
         let have = obj.len()?;
         if have > spec.len || offset > have {
             return Err(CONFLICT.into());

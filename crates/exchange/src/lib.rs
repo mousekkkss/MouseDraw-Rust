@@ -72,7 +72,7 @@ impl Share {
         } else {
             control.object(lock, Access::Create)?
         };
-        session.file.try_lock().map_err(|_| BUSY)?;
+        mousedraw_workset::try_lock_exclusive(&session.file).map_err(|_| BUSY)?;
         let trash = control.private("trash")?;
         let pending = control.private("pending")?;
         Ok(Self {
