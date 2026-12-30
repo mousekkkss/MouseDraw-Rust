@@ -1,0 +1,103 @@
+//! A pair of independent raster workers, never two user-visible edits.
+//! Both own the same immutable baseline. Interleaving whole pages keeps
+//! the copy-on-write cost proportional to the actual painted area.
+use super::*;
+
+impl Editor {
+    pub fn bitmap_workers(doc: &Document, spec: &StrokeSpec) -> Option<(Editor, Editor)> {
+        let l = doc.active_layer();
+        if doc.edit_mask || l.alpha_lock || l.locked || doc.selection.is_some()
+            || spec.tool != Tool::Brush || spec.brush.tip.is_none()
+            || doc.width <= tiles::EDGE && doc.height <= tiles::EDGE {
+            return None;
+        }
+        let make = |odd| {
+            let mut worker = Editor::new(doc.clone());
+            worker.set_history_limit(0, 1);
+            worker.take_change();
+            if !worker.begin(spec.clone()) ||
+                !worker.live.as_mut()?.stroke.partition_image(tiles::EDGE, odd) {
+                return None;
+            }
+            Some(worker)
+        };
+        Some((make(false)?, make(true)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousedraw_ink::Texture;
+
+    fn wide() -> StrokeSpec {
+        let mut brush = Brush::studio_default(Tool::Brush);
+        brush.size = 316.;
+        brush.opacity = 0.79;
+        brush.flow = 0.58;
+        brush.spacing = 0.12;
+        brush.tip = Texture::colored(65, 39, (0..65*39).map(|i| {
+            let v = (i as u16).wrapping_mul(5021);
+            [!v, v.rotate_left(3), v, v.rotate_left(11)]
+        }).collect());
+        assert!(brush.tip.is_some());
+        StrokeSpec { brush, tool: Tool::Brush, color: [65535, 2, 23123, 65283], seed: 9123 }
+    }
+
+    #[test]
+    fn checkerboard_image_workers_keep_every_pixel_up_sample_and_independent_undo() {
+        for depth in [Depth::Eight, Depth::Sixteen] {
+            let mut doc = Document::new(391, 273, depth).unwrap();
+            for y in 35..250 {
+                let px = [4567, 62621, 143, (y * 119) as u16];
+                doc.active_mut().pixels.row_mut(128, y, 391).fill(px);
+            }
+            let mut spec = wide();
+            if depth == Depth::Eight {
+                spec.brush.follow_initial = true;
+                spec.brush.angle = 0.73;
+            }
+            let (a,b) = Editor::bitmap_workers(&doc, &spec).unwrap();
+            let mut whole = Editor::new(doc.clone());
+            whole.take_change();
+            assert!(whole.begin(spec));
+            let mut workers = [a,b,whole];
+            for (i, [x,y,p]) in [[22.,3.,0.6],[103.,135.,0.8],[177.,165.,1.],
+                [190.5,103.2,0.42],[313.,73.,0.95],[388.,245.,0.12]].into_iter().enumerate() {
+                let pt = InkPoint::new(x,y,p,4185 * i as u64);
+                if i == 3 { for e in &mut workers { e.start_segment(); } }
+                for e in &mut workers {
+                    if i == 5 { assert!(e.end_at(pt)); } else { e.push(pt); }
+                }
+                for cy in 0..3 {
+                    for cx in 0..4 {
+                        let key = [cx,cy];
+                        let part = ((cx ^ cy) & 1) as usize;
+                        let tile = |e: usize| workers[e].doc().current_plane().tile(key).map(|t| t.pixels());
+                        let base = doc.current_plane().tile(key).map(|t| t.pixels());
+                        assert!(tile(1-part) == base, "write crossed a worker boundary {key:?}");
+                        assert!(tile(part) == tile(2), "pixel mismatch on input {i} at {key:?}");
+                    }
+                }
+            }
+            assert!(workers[2].undo());
+            assert_eq!(workers[2].doc().current_plane().pixel(142,190), doc.current_plane().pixel(142,190));
+        }
+    }
+
+    #[test]
+    fn wet_pickup_smudge_and_mask_edits_cannot_enter_the_split_path() {
+        let mut doc = Document::new(388, 255, Depth::Sixteen).unwrap();
+        let mut spec = wide();
+        assert!(Editor::bitmap_workers(&doc,&spec).is_some());
+        spec.brush.wetness = 0.5;
+        assert!(Editor::bitmap_workers(&doc,&spec).is_none());
+        spec.brush.wetness = 0.;
+        spec.tool = Tool::Smudge;
+        assert!(Editor::bitmap_workers(&doc,&spec).is_none());
+        spec.tool = Tool::Brush;
+        doc.active_mut().mask = Some(Tiles::default());
+        doc.edit_mask = true;
+        assert!(Editor::bitmap_workers(&doc,&spec).is_none());
+    }
+}

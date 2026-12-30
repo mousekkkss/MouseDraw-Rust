@@ -157,6 +157,9 @@ impl Deposit {
 
 #[derive(Default)]
 pub(crate) struct Raster {
+    // For independent, dry image stamps only. Two workers traverse the
+    // identical path but own disjoint checkerboard sets of whole tiles.
+    pub partition: Option<(u32, bool)>,
     pub originals: Originals,
     pub capture: bool,
     pub scalar: bool,
@@ -465,6 +468,14 @@ impl Raster {
             let skip = settled.as_ref().and_then(|disc| disc.covered(y));
             while x < stop {
                 let mut right = stop;
+                if let Some((edge, odd)) = self.partition {
+                    let cell = x / edge;
+                    right = right.min((cell + 1).saturating_mul(edge));
+                    if (((cell ^ (y / edge)) & 1) != 0) != odd {
+                        x = right;
+                        continue;
+                    }
+                }
                 if let Some((first, end)) = skip {
                     if x < first {
                         right = right.min(first);

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 
 mod timeline;
+mod partition;
 pub mod comps;
 pub use timeline::{HistoryPoint, HistoryValue};
 mod restore;

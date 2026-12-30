@@ -1,3 +1,4 @@
+mod partition;
 use crate::dynamics::{Mark, Signals, Streams};
 use crate::liquid::Liquid;
 use crate::motion::Motion;
