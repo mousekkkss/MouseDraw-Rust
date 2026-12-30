@@ -7,9 +7,9 @@ on:
         type: boolean
         default: false
       target:
-        description: Architecture
+        description: Kernel target or cross-platform document equivalence
         type: choice
-        options: [both, x64, arm64]
+        options: [both, x64, arm64, equivalence]
         default: both
 permissions:
   contents: read
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pixels:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.target != 'equivalence'
     strategy:
       fail-fast: false
       matrix:
@@ -59,3 +59,111 @@ jobs:
             laboratory.patch
           if-no-files-found: error
           retention-days: 1
+
+  linux:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.target == 'equivalence'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    outputs:
+      documents: ${{ steps.compare.outputs.documents }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the synthetic documents under ubuntu-24.04
+        id: compare
+        env:
+          EXPECTED_CPU: x86_64
+        shell: python
+        run: &nativecomparison |
+          """Run only the built-in synthetic stroke suite on an actual hosted CPU."""
+          import json
+          import os
+          import re
+          import subprocess
+
+
+          if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+              raise SystemExit("Use the hosted CPU comparison")
+          cpu = os.environ["EXPECTED_CPU"]
+          if cpu not in ("x86_64", "aarch64"):
+              raise SystemExit("Unknown architecture")
+          machine = subprocess.check_output(["rustc", "-vV"], text=True)
+          if f"host: {cpu}-" not in machine:
+              raise SystemExit("Native toolchain architecture mismatch")
+          print(machine, flush=True)
+          env = dict(os.environ, CARGO_PROFILE_RELEASE_LTO="false", CARGO_INCREMENTAL="0")
+          process = subprocess.run(
+              ["cargo", "test", "--locked", "--release", "-p", "mousedraw-coop", "--test", "portable",
+               "--", "--ignored", "--nocapture", "--test-threads=1"],
+              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+          )
+          print(process.stdout.encode("ascii", "replace").decode("ascii"))
+          if process.returncode != 0 or "test result: ok. 1 passed" not in process.stdout:
+              raise SystemExit("Missing or failed comparison")
+          rows = re.findall(r"DOCUMENT (Eight|Sixteen) ([a-z]+) ([0-9a-f]{64})\b", process.stdout)
+          table = {depth + "-" + name: digest for depth, name, digest in rows}
+          if len(rows) != 24 or len(table) != 24:
+              raise SystemExit("Expected one result per depth and stroke")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
+              print("documents=" + json.dumps(table, separators=(",", ":")), file=output)
+
+  arm:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.target == 'equivalence'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    outputs:
+      documents: ${{ steps.compare.outputs.documents }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the synthetic documents under ubuntu-24.04-arm
+        id: compare
+        env:
+          EXPECTED_CPU: aarch64
+        shell: python
+        run: *nativecomparison
+
+  windows:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.target == 'equivalence'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    outputs:
+      documents: ${{ steps.compare.outputs.documents }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the synthetic documents under windows-2025
+        id: compare
+        env:
+          EXPECTED_CPU: x86_64
+        shell: python
+        run: *nativecomparison
+
+  compare:
+    needs: [linux, arm, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require identical per-stroke full-document digests
+        env:
+          LINUX_DOCS: ${{ needs.linux.outputs.documents }}
+          ARM_DOCS: ${{ needs.arm.outputs.documents }}
+          WINDOWS_DOCS: ${{ needs.windows.outputs.documents }}
+        shell: python
+        run: |
+          import json, os
+          tables = [json.loads(os.environ[name + "_DOCS"]) for name in ("LINUX","ARM","WINDOWS")]
+          keys = set(tables[0])
+          assert len(keys) == 24 and all(set(d) == keys for d in tables)
+          differences = []
+          for k in sorted(keys):
+              if len({d[k] for d in tables}) != 1:
+                  differences.append(k)
+                  print("Mismatch", k, [d[k] for d in tables])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"{24-len(differences)} of 24 documents identical across Linux x64, Linux ARM64 and Windows x64.", file=summary)
+          if differences:
+              raise SystemExit("Mismatches: " + ", ".join(differences))
