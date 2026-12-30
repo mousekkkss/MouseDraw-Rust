@@ -4,6 +4,7 @@
 use super::*;
 use std::{collections::BTreeSet,io};
 mod frames;
+mod separated;
 pub(super) use frames::png as inspect_animation;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ struct Page{
     next:u64,
     skip_icc:bool,
     reduced:bool,
+    inks:separated::Plan,
 }
 
 struct View<'a,R>{
@@ -77,12 +79,14 @@ fn pages(
         let mut page=Page{first:Some(offset),next,..Default::default()};
         let mut size=[0;2];
         let mut profile=false;
-        for _ in 0..n {
+        for index in 0..n {
             let mut e=[0;12];
             input.read_exact(&mut e).map_err(err)?;
             let id=word(&e);
             let kind=word(&e[2..]);
             let count=long(&e[4..]);
+            let scalar=if count==1{match kind{3=>Some(u32::from(word(&e[8..]))),4=>Some(long(&e[8..])),_=>None}}else{None};
+            page.inks.note(id,scalar,count,budget)?;
             if matches!(id,254|256|257){
                 let v=match (kind,count){
                     (3,1)=>u32::from(word(&e[8..])),
@@ -100,6 +104,11 @@ fn pages(
                 if profile{return Err(TIFF.into());}
                 profile=true;
                 page.skip_icc=!matches!(kind,1|7)||count as usize>PROFILE;
+                if !page.skip_icc{
+                    let at=if count<=4{start+2+index as u64*12+8}else{u64::from(long(&e[8..]))};
+                    if at+u64::from(count)>len{return Err(TIFF.into());}
+                    page.inks.profile=Some((at,count as usize));
+                }
             }
         }
         safe_size(size)?;
@@ -255,6 +264,8 @@ pub(super) fn open(
     let mut warnings=vec![];
     let mut original=animation||list.len()>1;
     let mut profiles=false;
+    let mut source_profile=None;
+    let mut stored=std::collections::BTreeMap::<[u8;32],String>::new();
     let mut different=false;
     for (i,&page) in list.iter().take(n).enumerate(){
         ctx.checkpoint()?;
@@ -262,7 +273,11 @@ pub(super) fn open(
         let view=View{source:&mut input,position:0,page};
         let id=i as u64+1;
         let mut layer=Layer::empty(id,"原图");
-        let info=bitmap::decode(BufReader::new(view),&mut layer,[0,0],None,&mut free,ctx,page.skip_icc)?;
+        let info=if page.inks.active(){
+            separated::decode(BufReader::new(view),&mut layer,page,&mut free,ctx)?
+        }else{
+            bitmap::decode(BufReader::new(view),&mut layer,[0,0],None,&mut free,ctx,page.skip_icc)?
+        };
         layer.visible=i==0;
         let [w,h]=info.size;
         if i==0{doc.dpi=info.dpi.unwrap_or(72.);}
@@ -280,15 +295,22 @@ pub(super) fn open(
             if !warnings.iter().any(|w|w==message){warnings.push(message.into());}
             original=true;
         }
-        if i>0 && info.icc.as_deref()!=doc.assets.get(ICC_KEY).map(AsRef::as_ref){profiles=true;}
+        use sha2::Digest;
+        let hash=info.icc.as_ref().filter(|_|n>1).map(|p|<[u8;32]>::from(sha2::Sha256::digest(p.as_ref())));
+        if i==0{source_profile=hash;}else if hash!=source_profile{profiles=true;}
         if let Some(profile)=info.icc{
-            if i==0 && info.profile_note.is_none(){doc.assets.insert(ICC_KEY.into(),profile);}
-            else if doc.assets.get(ICC_KEY).is_some_and(|v|v.as_ref()==profile.as_ref()){
+            let key=if let Some(existing)=hash.and_then(|h|stored.get(&h))
+                && doc.assets.get(existing).is_some_and(|v|v.as_ref()==profile.as_ref()){
                 free+=profile.len();
+                existing.clone()
             }else{
-                let key=format!("interchange.profile.{id}");
+                let key=if i==0&&info.profile_note.is_none(){ICC_KEY.to_string()}else{format!("interchange.profile.{id}")};
+                if let Some(h)=hash{stored.insert(h,key.clone());}
+                doc.assets.insert(key.clone(),profile);
+                key
+            };
+            if key!=ICC_KEY{
                 layer.metadata.insert("interchange.profile".into(),serde_json::json!(&key).to_string().into());
-                doc.assets.insert(key,profile);
             }
         }
         original|=info.native||info.animated;

@@ -109,7 +109,7 @@ fn png_rows<R:BufRead+Seek>(
     *free+=reserve;
     Ok(Some(Stats{size,depth:if wide{Depth::Sixteen}else{Depth::Eight},dpi,icc,profile_note,native:wide,animated:false}))
 }
-fn density<R:BufRead+Seek>(src:&mut R,tag:[u8;8])->Option<f32>{
+pub(super) fn density<R:BufRead+Seek>(src:&mut R,tag:[u8;8])->Option<f32>{
     let ppm=if tag.starts_with(&[255,216,255,224]){
         let mut bytes=[0;18];src.read_exact(&mut bytes).ok()?;
         if &bytes[6..11]!=b"JFIF\0"{return None;}
