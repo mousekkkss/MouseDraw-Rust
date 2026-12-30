@@ -23,6 +23,7 @@ impl Session{
         self.gallery=gallery::Panel::for_step(&self.step);
         self.develop=develop::Panel::default();
         self.liquid=liquify::Panel::for_step(&self.step,doc.dimensions());
+        self.tablet=tablet::Panel::reopen(&self.step);
         self.edit=slot;
         self.nested=true;self.page=Page::Browser;self.output=Output::Stack;
         self.pane=if slot.is_some(){Pane::Parameters}else{Pane::Catalog};

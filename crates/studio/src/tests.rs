@@ -442,6 +442,13 @@ fn offscreen_draw_and_readback() {
         ("creative-navigator",true,1280,800),
         ("creative-portrait",true,800,1280),
         ("creative-compact",true,384,720),
+        ("creative-fx-shelf",true,1280,800),
+        ("creative-fx-curves",true,1280,800),
+        ("creative-fx-blur",true,1280,800),
+        ("creative-fx-grade",true,1280,800),
+        ("creative-fx-curves-portrait",true,384,720),
+        ("creative-fx-grade-compact",true,384,720),
+        ("creative-fx-band",true,910,520),
         ("generation-dock",false,1440,950),
         ("generation-params",false,1440,950),
         ("generation-board",false,1440,950),
@@ -652,6 +659,13 @@ fn offscreen_draw_and_readback() {
             "creative-kaleidoscope"=>d.creative_example(5),
             "creative-navigator"=>d.creative_example(6),
             "creative-portrait"|"creative-compact"=>d.creative_example(1),
+            "creative-fx-shelf"=>d.tablet_fx_example(0),
+            "creative-fx-curves"=>d.tablet_fx_example(1),
+            "creative-fx-blur"=>d.tablet_fx_example(2),
+            "creative-fx-grade"=>d.tablet_fx_example(3),
+            "creative-fx-curves-portrait"=>d.tablet_fx_example(1),
+            "creative-fx-grade-compact"=>d.tablet_fx_example(3),
+            "creative-fx-band"=>d.tablet_fx_example(4),
             "generation-dock"=>d.ai_example(0),
             "generation-params"=>d.ai_example(1),
             "generation-board"=>d.ai_example(2),
@@ -866,7 +880,7 @@ fn offscreen_draw_and_readback() {
                 std::thread::sleep(Duration::from_millis(16));
             }
         }
-        let await_effect=name.starts_with("creative-liquid")||name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
+        let await_effect=name.starts_with("creative-fx-")||name.starts_with("creative-liquid")||name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
         if name.starts_with("generation-")||name.starts_with("creative-fill-")||name.starts_with("creative-select-")||matches!(name,"dock-patterns"|"channels")||matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;

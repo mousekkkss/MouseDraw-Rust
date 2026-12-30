@@ -1,6 +1,7 @@
 //! Filter dialogs are local to one project and never edit the main document
 //! while dragging. Workers consume immutable revisions and return transactions.
 mod browser;
+mod tablet;
 mod profiles;
 mod gallery;
 mod develop;
@@ -65,6 +66,7 @@ struct Session{
     matte:matte::Panel,
     develop:develop::Panel,
     liquid:liquify::Panel,
+    tablet:Option<Box<tablet::Panel>>,
     parameters:bool,
     compare:proof::Display,
     stamp:u64,
@@ -91,7 +93,7 @@ impl Session{
         let op=Op::Filter(fx::definition(1).unwrap().defaults(d.color,d.background));
         Ok(Self{origin:Origin::capture(d),page,stack,output,visible,locked,nested:false,edit:None,
             step:Step::new(op,doc.selection.as_ref()),search:String::new(),group:"全部".into(),
-            list:true,pane:Pane::Catalog,gallery:gallery::Panel::default(),matte:matte::Panel::default(),develop:develop::Panel::default(),liquid:liquify::Panel::default(),parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
+            list:true,pane:Pane::Catalog,gallery:gallery::Panel::default(),matte:matte::Panel::default(),develop:develop::Panel::default(),liquid:liquify::Panel::default(),tablet:None,parameters:true,compare:Default::default(),cache:None,stamp:1,changed:true,
             proof:None,error:String::new(),painter:None,draft:false,confirm:false})
     }
     fn invalidate(&mut self){
@@ -175,7 +177,8 @@ pub struct Filters{
     adjust:Option<Box<adjust::Panel>>,
     layer_job:Option<adjust::ApplyLayer>,
     pending:Option<Pending>,
-    last:Option<(u64,Recipe)>,
+    last:Option<(u64,Recipe,Option<fx::Focus>,u16)>,
+    focus:Option<(u64,[u32;2],fx::Focus)>,
     last_mesh:Option<std::sync::Arc<fx::liquify::Liquify>>,
     favorites:BTreeSet<u16>,
     clipboard:Option<([u32;2],Vec<Step>)>,
@@ -186,6 +189,7 @@ impl Filters{
         if self.profiles.modal(){return self.profiles.ready()}
         if let Some(p)=&self.panel{
             if !p.error.is_empty(){return Err(p.error.clone())}
+            if let Some(t)=&p.tablet&&t.grid{return t.shelf_ready();}
             return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some()&&!p.develop.print.busy()&&!p.liquid.busy())
         }
         if let Some(p)=&self.adjust{
@@ -194,7 +198,7 @@ impl Filters{
         }
         Err("未打开滤镜参数窗口".into())
     }
-    pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask||p.page==Page::Browser&&matches!(p.step.op,Op::Liquify(_)))}
+    pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask||p.page==Page::Browser&&(matches!(p.step.op,Op::Liquify(_))||p.tablet.is_some()))}
     pub fn modal(&self)->bool{self.profiles.modal()||self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
     pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy()||p.page==Page::Browser&&(p.develop.print.busy()||p.liquid.busy()))}
     pub fn reset_graphics(&mut self){
@@ -202,6 +206,7 @@ impl Filters{
         if let Some(p)=self.adjust.as_mut(){p.reset_graphics()}
         if let Some(p)=self.panel.as_mut(){
             p.compare=Default::default();p.invalidate();
+            if let Some(t)=p.tablet.as_deref_mut(){t.reset_graphics();}
             if let Some(m)=p.painter.as_mut(){m.reset()}
         }
     }
@@ -239,8 +244,14 @@ impl Filters{
             if let Some(panel)=&self.panel&&panel.page==Page::Browser&&let Op::Liquify(mesh)=&panel.step.op{
                 self.last_mesh=Some(mesh.clone());
             }
+            if let Some(p)=self.panel.as_ref()&&p.tablet.is_some()&&p.page==Page::Browser&&!matches!(p.step.op,Op::Tone(_)){
+                self.focus=p.step.focus.map(|f|(d.projects.current.key,d.editor.doc().dimensions(),f));
+            }
             if let Some(capture)=task.capture{d.action_filter(&capture);}
-            if let Some(last)=task.last{self.last=Some((d.projects.current.key,last))}
+            if let Some(last)=task.last{
+                let (mask,amount)=self.panel.as_ref().map_or((None,65535),|p|(p.step.focus,p.step.opacity));
+                self.last=Some((d.projects.current.key,last,mask,amount));
+            }
             d.after_history();d.message=format!("已应用「{label}」");
             self.panel=None;self.adjust=None;
             Ok(())
@@ -259,8 +270,9 @@ impl Filters{
         if let Some(p)=self.adjust.as_ref(){if !p.transfer.busy(){self.adjust=None}return true}
         let Some(p)=self.panel.as_mut()else{return false};
         if p.develop.transfer.busy()||p.liquid.picking(){return true}
+        if let Some(t)=p.tablet.as_deref_mut()&&t.back_to_grid(&mut p.step){p.proof=None;return true;}
         if p.page==Page::Mask||p.nested{
-            p.liquid=liquify::Panel::default();p.painter=None;p.edit=None;p.nested=false;p.page=Page::Manage;p.invalidate()
+            p.tablet=None;p.liquid=liquify::Panel::default();p.painter=None;p.edit=None;p.nested=false;p.page=Page::Manage;p.invalidate()
         }else{self.panel=None}
         true
     }
@@ -272,6 +284,12 @@ impl Filters{
                 let op=[fx::Automatic::Tone,fx::Automatic::Contrast,fx::Automatic::Color,fx::Automatic::Desaturate][(code-74) as usize];
                 let j=Job::single(doc,Op::Automatic(op),Output::Replace,false)?;
                 self.run(d,j,None)?
+            }
+            79|84|319 if d.creative_active()=>{
+                let mut session=Session::new(d,Page::Browser)?;
+                if code!=79&&let Some((key,size,f))=self.focus&&key==d.projects.current.key&&size==doc.dimensions(){session.step.focus=Some(f);}
+                session.tablet=Some(tablet::Panel::open(code,&mut session.step,d)?);
+                self.panel=Some(Box::new(session));
             }
             78..=95|112=>self.adjust=Some(adjust::Panel::new(d,code,false)?),
             147..=150=>self.panel=Some(Box::new(Session::matte(d,code)?)),
@@ -286,8 +304,9 @@ impl Filters{
             }
             319..=321=>{
                 if code==320{
-                    if let Some((tab,r))=&self.last&&*tab==d.projects.current.key{
-                        let job=Job::single(doc,Op::Filter(r.clone()),Output::Replace,false)?;
+                    if let Some((tab,r,mask,amount))=&self.last&&*tab==d.projects.current.key{
+                        let mut job=Job::single(doc,Op::Filter(r.clone()),Output::Replace,false)?;
+                        job.steps[0].focus=*mask;job.steps[0].opacity=*amount;
                         return self.run(d,job,None)
                     }
                 }
@@ -346,8 +365,9 @@ impl Desk{
         }else if let Some(p)=f.adjust.as_mut(){
             match p.show(self,ctx){adjust::Done::Open=>Action::None,adjust::Done::Close=>Action::Cancel,adjust::Done::Apply=>Action::ApplyTone}
         }else if let Some(p)=f.panel.as_mut(){
-            p.refresh(self,ctx);
-            if p.creative_liquid_open(self){p.creative_liquid(self,ctx)}
+            if !p.tablet.as_ref().is_some_and(|t|t.grid){p.refresh(self,ctx);}
+            if p.tablet.is_some()&&p.page==Page::Browser{p.tablet_window(self,ctx)}
+            else if p.creative_liquid_open(self){p.creative_liquid(self,ctx)}
             else{p.window(self,ctx,&mut f.favorites,&mut f.clipboard)}
         }else if !self.gallery.open&&effect::editing(self.editor.doc().active_layer()){
             manager::source_bar(ctx)

@@ -47,7 +47,7 @@ const EDIT:[Category;6]=[
     ("选择",&[("套索",Select(0)),("矩形",Select(1)),("魔棒",Select(2)),("笔刷",Select(3))]),
     ("",&[("多边形",Select(4)),("路径",Select(5)),("圆形",Select(6)),("颜色",Select(7))]),
     ("变形",&[("基本",Transform(0)),("锚",Transform(1)),("扭曲",Transform(2)),("变形",Transform(3))]),
-    ("编辑",&[("填色",Edit(0)),("滤镜",Edit(1)),("曲线",Edit(2)),("液化",Edit(3))]),
+    ("编辑",&[("填色",Edit(0)),("滤镜",Edit(1)),("曲线",Edit(2)),("液化",Edit(3)),("调色",Edit(4))]),
     ("图案",&[("对称",Repeat(0)),("路径",Repeat(1)),("缝制",Repeat(2)),("拼贴",Repeat(3))]),
     ("画布",&[("裁切",Command(268)),("调整尺寸",Command(60)),("拉直",Command(64)),("翻转",Command(213)),("适配",Command(209))]),
 ];
@@ -109,7 +109,7 @@ fn icon_for(item:Item)->Icon{
             4=>Icon::Hexagon,5=>Icon::PenTool,6=>Icon::Circle,_=>Icon::Palette,
         },
         Transform(n)=>match n{0=>Icon::Maximize,1=>Icon::Move,2=>Icon::Spline,_=>Icon::Grid2X2},
-        Edit(n)=>match n{0=>Icon::PaintBucket,1=>Icon::SlidersHorizontal,2=>Icon::Spline,_=>Icon::Blend},
+        Edit(n)=>match n{0=>Icon::PaintBucket,1=>Icon::SlidersHorizontal,2=>Icon::Spline,4=>Icon::Palette,_=>Icon::Blend},
         Repeat(n)=>match n{0=>Icon::FlipHorizontal2,1=>Icon::Spline,2=>Icon::AlignJustify,_=>Icon::Grid2X2},
     }
 }
@@ -313,7 +313,7 @@ impl Desk{
                 self.creative_selection_tool(n);
             }
             Transform(n)=>{self.run_command([45,50,48,49][n as usize]);}
-            Edit(n)=>{self.run_command([42,319,79,284][n as usize]);}
+            Edit(n)=>{self.run_command([42,319,79,284,84][n as usize]);}
             Repeat(n)=>self.repeat_command(n),
             Aid(kind)=>self.creative_select(kind),
             Command(code @ (269|270|101))=>{
