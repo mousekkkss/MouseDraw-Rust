@@ -3,16 +3,25 @@ use std::{fs::File,io::{Read,Write},sync::atomic::{AtomicU64,Ordering}};
 const LEGACY:&str="此旧版智能对象的原稿格式暂不支持，请保留原件";
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="lowercase")]
-pub enum Format{Mds,Psd,Psb,Png,Jpg,Tif,Gif,Webp,Bmp,Ora,Svg}
+pub enum Format{Mds,Psd,Psb,Png,Jpg,Tif,Gif,Webp,Bmp,Ora,Svg,Clip,Raw}
 impl Format{
     pub fn extension(self)->&'static str{
         match self{
             Self::Mds=>"mds",Self::Psd=>"psd",Self::Psb=>"psb",Self::Png=>"png",Self::Jpg=>"jpg",
             Self::Tif=>"tif",Self::Gif=>"gif",Self::Webp=>"webp",Self::Bmp=>"bmp",Self::Ora=>"ora",Self::Svg=>"svg",
+            Self::Clip=>"clip",Self::Raw=>"raw",
         }
     }
-    fn detect(raw:&[u8])->Option<Self>{
+    pub(super) fn detect(raw:&[u8])->Option<Self>{
         if raw.len()<8{return None;}
+        // Sensor files may have an ordinary TIFF header and a reduced RGB
+        // IFD. Never export a RAW as its first thumbnail's container type.
+        if io::camera::detected_extension(raw).is_some(){return Some(Self::Raw);}
+        Self::header(raw)
+    }
+    fn header(raw:&[u8])->Option<Self>{
+        if raw.len()<8{return None;}
+        if raw.starts_with(io::clip::SIGNATURE){return Some(Self::Clip);}
         Some(match &raw[..4]{
             b"8BPS"=>if raw[5]==2{Self::Psb}else{Self::Psd},
             b"\x89PNG"=>Self::Png,
@@ -46,7 +55,7 @@ pub struct Object{
 }
 impl Object{
     pub fn key(&self)->String{format!("{PREFIX}{}",self.id)}
-    pub fn filename(&self)->String{format!("{}.{}",title(&self.name),self.format.extension())}
+    pub fn filename(&self)->String{original::filename(&self.name,self.format.extension())}
     fn validate(&self)->Result<()>{
         if self.id.len()!=32||self.digest.len()!=64||!self.id.bytes().chain(self.digest.bytes()).all(|b|b.is_ascii_hexdigit())
             ||self.dimensions.iter().any(|n|!(1..=canvas::MAX_SIDE).contains(n))||title(&self.name)!=self.name
@@ -67,7 +76,7 @@ impl Object{
         self.digest=s.digest.clone();self.levels=s.levels;
     }
 }
-fn hash(data:&[u8],ctx:&Context)->Result<String>{
+pub(super) fn hash(data:&[u8],ctx:&Context)->Result<String>{
     let mut h=Sha256::new();
     for part in data.chunks(256<<10){ctx.checkpoint()?;h.update(part);}
     Ok(format!("{:x}",h.finalize()))
@@ -107,7 +116,12 @@ pub fn info(doc:&Document,id:u64)->Result<Object>{
     if !l.metadata.contains_key(META){return Err(LEGACY.into());}
     let item=parse(l)?;
     let data=doc.assets.get(&item.key()).ok_or(BAD)?;
-    if data.len()>MAX_SOURCE||Format::detect(data)!=Some(item.format){return Err(BAD.into());}
+    if data.len()>MAX_SOURCE{return Err(BAD.into());}
+    // Geometry previews call info() per frame. Avoid scanning sensor IFDs
+    // here. source() verifies the full type, digest and dimensions on a worker.
+    let header=Format::header(data);
+    if header!=Some(item.format)&&!(item.format==Format::Raw&&data.len()>=8
+        &&matches!(header,None|Some(Format::Tif))){return Err(BAD.into());}
     Ok(item)
 }
 pub fn prune(d:&mut Document){
@@ -138,7 +152,7 @@ fn levels(d:&Document)->Result<u8>{
     if depth>MAX_DEPTH{return Err(LEVEL.into());}
     Ok(depth)
 }
-fn decode(data:&[u8],budget:usize,ctx:&Context)->Result<io::Imported>{
+pub(super) fn decode(data:&[u8],budget:usize,ctx:&Context)->Result<io::Imported>{
     if data.len()<8{return Err(BAD.into());}
     if !data.starts_with(mds::MAGIC)&&(data.starts_with(b"MDS")||data.starts_with(b"MDRAW")){
         // The MDS 1 reader requires a seekable file. Never use a filename
@@ -186,7 +200,11 @@ impl Source{
                 ctx.checkpoint()?;
                 input.read_exact(part).map_err(|_|"原稿读取未完成")?;
             }
-            Self::from_bytes(bytes.into(),&name,budget,ctx)?
+            let s=Self::from_bytes(bytes.into(),&name,budget,ctx)?;
+            if s.format==Format::Tif&&path.extension().and_then(|v|v.to_str()).is_some_and(io::camera::extension){
+                return Err("无法确认相机原稿，已停止置入，避免将内嵌预览作为普通 TIFF".into());
+            }
+            s
         };
         let after=std::fs::metadata(path).map_err(|_|BAD)?;
         if after.len()!=before.len()||before.modified().ok()!=after.modified().ok(){
@@ -226,12 +244,16 @@ pub fn source(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<Source>{
     // Foreign Photoshop sources need not declare the depth of their children.
     // The decoder has checked each discovered child against MAX_DEPTH above.
     let foreign=matches!(item.format,Format::Psd|Format::Psb);
-    if s.digest!=item.digest||s.size()!=item.dimensions||(!foreign&&s.levels!=item.levels){return Err(BAD.into());}
+    // Early builds tagged TIFF-wrapped raw files as Tif. Export the detected
+    // format only when the archived digest and decoded dimensions still match.
+    let matches=s.format==item.format||(item.format==Format::Tif&&s.format==Format::Raw);
+    if !matches||s.digest!=item.digest||s.size()!=item.dimensions||(!foreign&&s.levels!=item.levels){return Err(BAD.into());}
     Ok(s)
 }
 pub fn export_bytes(d:&Document,id:u64,budget:usize,ctx:&Context)->Result<(String,Arc<[u8]>)>{
     let item=info(d,id)?;
     // Validate both the declared format and the complete embedded document.
     let checked=source(d,id,budget,ctx)?;
-    Ok((item.filename(),checked.bytes))
+    let ext=original::extension(checked.format,&checked.bytes)?;
+    Ok((original::filename(&item.name,ext),checked.bytes))
 }

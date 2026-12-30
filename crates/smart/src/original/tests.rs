@@ -1,0 +1,153 @@
+use super::*;
+use std::io::Cursor;
+use mousedraw_output as output;
+const CAP:usize=96*MIB;
+
+fn scene()->Document{
+    let mut d=Document::new(5,3,Depth::Sixteen).unwrap();
+    d.paper=None;
+    let row=d.active_mut().pixels.row_mut(1,2,5);
+    row[0]=[2571,25,17,42007];
+    row[1]=[1,5,13,0];
+    d
+}
+fn image(format:output::Format)->Arc<[u8]>{
+    let mut out=Cursor::new(Vec::new());
+    let settings=output::Settings{format,paper:false,depth:Some(Depth::Sixteen),..Default::default()};
+    output::write(&mut out,&scene(),&settings,CAP,&Context::standalone()).unwrap();
+    out.into_inner().into()
+}
+
+#[test]
+fn plain_import_preserves_file_bytes_across_edits_tab_saves_and_projection(){
+    let ctx=Context::standalone();
+    let tiff=image(output::Format::Tiff);
+    let mut d=io::from_bytes(&tiff,CAP,&ctx).unwrap().doc;
+    assert!(has_original(&d));
+    d.active_mut().pixels.row_mut(1,2,5)[0]=[4,5,6,65535];
+    let saved=mds::encode(&d,45,&ctx).unwrap();
+    let d=mds::decode_with_limit(&saved,CAP,&ctx).unwrap();
+    let original=extract_original(&d,Attachment::Document,"folder/study.mds",CAP,&ctx).unwrap();
+    assert_eq!(original.kind,PayloadKind::Original);
+    assert_eq!(original.name,"study - 原件.tif");
+    assert_eq!(original.data,tiff);
+    assert!(Arc::ptr_eq(&d.assets[io::ORIGINAL_KEY],&original.data));
+    let mut host=scene();
+    let item=Source::from_bytes(original.data,"\\another\\sample.TIFF",CAP,&ctx).unwrap();
+    assert_eq!(item.format,Format::Tif);
+    let id=place(&mut host,item,Fit::Actual,false,CAP,&ctx).unwrap();
+    transform(&mut host,id,[1.,0.,10.,0.,1.,0.,0.,0.,1.],CAP,&ctx).unwrap();
+    let copy=extract_content(&host,id,CAP,&ctx).unwrap();
+    assert_eq!(copy.kind,PayloadKind::Object);
+    assert_eq!(copy.name,"sample.tif");
+    assert_eq!(copy.data,tiff);
+    let key=info(&host,id).unwrap().key();
+    host.assets.insert(key,image(output::Format::Png));
+    assert!(extract_content(&host,id,CAP,&ctx).is_err());
+}
+
+#[test]
+fn only_an_explicit_approved_slot_and_valid_source_can_supply_an_export(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let png=image(output::Format::Png);
+    d.assets.insert("some-other-attachment".into(),png.clone());
+    d.active_mut().metadata.insert("interchange.source".into(),r#""some-other-attachment""#.into());
+    assert!(!has_original(&d));
+    d.assets.insert(io::photoshop::ORIGINAL_KEY.into(),png.clone());
+    d.assets.insert(SVG.into(),png.clone());
+    d.assets.insert(io::ORIGINAL_KEY.into(),b"CSFCHUNKnot-complete".as_slice().into());
+    assert_eq!(Format::detect(&d.assets[io::ORIGINAL_KEY]),Some(Format::Clip));
+    assert!(Source::from_bytes(d.assets[io::ORIGINAL_KEY].clone(),"broken",CAP,&ctx).is_err());
+    for slot in Attachment::ALL{assert!(extract_original(&d,slot,"x",CAP,&ctx).is_err());}
+    for format in [output::Format::Psd,output::Format::Psb]{
+        let psd=image(format);
+        d.assets.insert(io::photoshop::ORIGINAL_KEY.into(),psd.clone());
+        let out=extract_original(&d,Attachment::Photoshop,"safe",CAP,&ctx).unwrap();
+        assert_eq!(out.name,format!("safe - 原件.{}",format.extension()));
+        assert_eq!(out.data,psd);
+        assert!(extract_original(&d,Attachment::Photoshop,"x",64,&ctx).is_err());
+    }
+    let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="8"><path d="M0 0H1V1Z"/></svg>"#;
+    d.assets.insert(SVG.into(),svg.as_slice().into());
+    let copy=extract_original(&d,Attachment::Svg,"safe",CAP,&ctx).unwrap();
+    assert_eq!(copy.data.as_ref(),svg.as_slice());
+    d.assets.insert(SVG.into(),b"<svg><script/></svg>".as_slice().into());
+    assert!(extract_original(&d,Attachment::Svg,"safe",CAP,&ctx).is_err());
+}
+
+#[test]
+fn legacy_develop_uses_the_asset_not_the_cached_pixels_or_link_text(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let source=image(output::Format::Tiff);
+    d.assets.insert("mds1.asset.5".into(),source.clone());
+    let raw=serde_json::json!({"smart":{"source":12,"develop":{"format":"tiff","name":"../a/print.tiff",
+        "attachment":5,"settings":{"exposure":2}}}}).to_string();
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),raw.clone().into());
+    let copy=extract_content(&d,d.active,CAP,&ctx).unwrap();
+    assert_eq!(copy.name,"print.tif");
+    assert_eq!(copy.data,source);
+    assert_eq!(&*d.active_layer().metadata[effect::OLD_ROW],raw.as_str());
+    assert!(!d.active_layer().metadata.contains_key(META));
+    d.assets.insert("mds1.asset.5".into(),image(output::Format::Png));
+    assert!(extract_content(&d,d.active,CAP,&ctx).is_err());
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),
+        r#"{"smart":{"source":12,"linked":{"path":"not-a-file"},"format":"png","attachment":5,"name":"sample"}}"#.into());
+    let valid=extract_content(&d,d.active,CAP,&ctx).unwrap();
+    assert_eq!(valid.name,"sample.png");
+    assert_eq!(valid.data,d.assets["mds1.asset.5"]);
+}
+
+#[test]
+fn a_legacy_object_without_an_attachment_can_only_claim_its_source_pixels(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    d.planes.insert("mds1.plane.5".into(),d.active_layer().pixels.clone());
+    d.active_mut().pixels=Tiles::default();
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),
+        r#"{"smart":{"source":5,"linked":{"path":"../not-a-file"}}}"#.into());
+    let content=extract_content(&d,d.active,CAP,&ctx).unwrap();
+    assert_eq!(content.kind,PayloadKind::Pixels);
+    assert!(content.name.ends_with(".png"));
+    let p=io::from_bytes(&content.data,CAP,&ctx).unwrap().doc;
+    assert_eq!(p.depth,Depth::Sixteen);
+    assert_eq!(p.layers[0].pixels.pixel(1,2),[2571,25,17,42007]);
+    assert_eq!(p.layers[0].pixels.pixel(2,2),[1,5,13,0]);
+}
+
+#[test]
+fn sensor_containers_use_their_detected_extension_and_check_the_archived_digest(){
+    let ctx=Context::standalone();
+    let data:Arc<[u8]>=crate::camera_fixture::dng(1).into();
+    let item=Source::from_bytes(data.clone(),"sensor.tif",CAP,&ctx).unwrap();
+    assert_eq!(item.format,Format::Raw);
+    let mut d=item.doc.clone();
+    let original=extract_original(&d,Attachment::Document,"study",CAP,&ctx).unwrap();
+    let ext=camera::detected_extension(&data).unwrap();
+    assert_ne!(ext,"tif");
+    assert!(camera::extension(ext));
+    assert_eq!(original.name,format!("study - 原件.{ext}"));
+    assert_eq!(original.data,data);
+    d.assets.insert(io::ORIGINAL_KEY.into(),crate::camera_fixture::dng(8).into());
+    assert!(extract_original(&d,Attachment::Document,"study",CAP,&ctx).is_err());
+    let mut host=scene();
+    let id=place(&mut host,item,Fit::Contain,false,CAP,&ctx).unwrap();
+    let saved=extract_content(&host,id,CAP,&ctx).unwrap();
+    assert_eq!(saved.name,format!("sensor.{ext}"));
+    assert_eq!(saved.data,data);
+    let mut previous=info(&host,id).unwrap();
+    previous.format=Format::Tif;
+    previous.store(host.active_mut()).unwrap();
+    let earlier=extract_content(&host,id,CAP,&ctx).unwrap();
+    assert_eq!(earlier.name,saved.name);
+    assert_eq!(earlier.data,data);
+}
+
+#[test]
+fn paths_windows_devices_and_direction_overrides_do_not_enter_suggested_names(){
+    assert_eq!(filename("../folder/CON.png","png"),"_CON.png");
+    assert_eq!(filename("LPT².psd","psd"),"_LPT².psd");
+    assert_eq!(filename("foo:report\u{202e}\u{200e}.jpg","png"),"report.png");
+    assert_eq!(filename("a/b\\c.clip","clip"),"c.clip");
+}

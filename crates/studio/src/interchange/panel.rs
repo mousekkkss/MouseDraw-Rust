@@ -4,7 +4,7 @@ use egui::{Align,Align2,FontId,Layout,ScrollArea,Sense,Stroke,StrokeKind,UiBuild
 use lucide_icons::Icon;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-pub(super) enum Decision{Accept,Close,Stay,Defaults}
+pub(super) enum Decision{Accept,Close,Stay,Defaults,Original}
 
 pub(super) fn heading(ui:&mut Ui,title:&str){
     let c=widgets::color(ui);
@@ -581,7 +581,16 @@ impl Form{
                     ui.painter().vline(right.left(),right.y_range(),Stroke::new(1.,chrome.edge));
                     middle.max.x=right.left()-1.;
                 }
-                scroll(&mut sub(ui,"output-settings",right),"settings",|ui|self.settings(ui,doc,!wide));
+                scroll(&mut sub(ui,"output-settings",right),"settings",|ui|{
+                    if !self.batch&&!self.web&&self.recipe.mode==Mode::Current
+                        &&self.recipe.regions.is_empty()&&d.has_embedded_source(){
+                        if ui.button("另存内嵌原件…").on_hover_text("取回导入时的文件，不合入当前画布修改").clicked(){
+                            out=Decision::Original;
+                        }
+                        ui.separator();
+                    }
+                    self.settings(ui,doc,!wide);
+                });
             }
             let status=self.plan(doc).map(|plan|(plan.count(),plan.total()));
             if wide||self.tab==1{

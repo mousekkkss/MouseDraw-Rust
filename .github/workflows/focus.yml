@@ -39,13 +39,13 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
-            images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery --lib --no-fail-fast ;;
+            images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery -p mousedraw-smart --lib --no-fail-fast ;;
             storage) cargo test --locked -p mousedraw-workset -p mousedraw-mds -p mousedraw-legacy --lib --no-fail-fast
                      cargo test --locked -p mousedraw-studio --lib project:: ;;
             brushes) cargo test --locked -p mousedraw-ink -p mousedraw-brushio -p mousedraw-preview --lib --no-fail-fast ;;
             editing) cargo test --locked -p mousedraw-studio --lib -- filters:: edits:: interchange:: ;;
             creative) cargo test --locked -p mousedraw-studio --lib -- drafting:: creative:: selection:: paths:: ;;
-            inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ;;
+            inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ui:: ;;
             cooperation) cargo test --locked -p mousedraw-coop -p mousedraw-exchange -p mousedraw-wire --lib --no-fail-fast ;;
             *) exit 2 ;;
           esac

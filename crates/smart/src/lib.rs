@@ -10,13 +10,18 @@ use serde::{Serialize,Deserialize};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},sync::Arc,path::Path};
 mod source;
+mod original;
 mod project;
 mod content;
 mod group;
 pub mod comps;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path="../../interchange/src/camera/fixture.rs"]
+mod camera_fixture;
 pub use source::{Source,Format,Object,info,source,export_bytes,is_smart,prune};
+pub use original::{Attachment,Payload,PayloadKind,has_original,extract_content,extract_original};
 pub use content::{place,replace,embed,rasterize,independent,reset,transform,transform_canvas,upgrade};
 pub use group::{convert,unpack,isolate_layer};
 pub use project::{Fit,Matrix};

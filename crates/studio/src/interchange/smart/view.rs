@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) enum Dialog{
+    Originals(Vec<smart::Attachment>),
+    Confirm(smart::Payload),
     Library(Input,Vec<PathBuf>,String),
     File(Input,PathBuf,smart::Fit,bool),
     Update(Option<PathBuf>),
@@ -12,7 +14,7 @@ impl Dialog{
 }
 enum Action{
     Close,Stay,Local(Input),File(Input,PathBuf),Apply(Input,PathBuf,smart::Fit,bool,bool),
-    Edit,Return,Discard,Separate,
+    Edit,Return,Discard,Separate,Recover(smart::Attachment),SaveCopy,
 }
 fn answer(ui:&mut Ui,accept:&str,enabled:bool,positive:Action)->Action{
     ui.separator();
@@ -31,6 +33,39 @@ impl Dialog{
             ui.set_width((ctx.screen_rect().width()-60.).clamp(172.,w));
             let available=(ctx.screen_rect().height()-198.).clamp(96.,390.);
             match self{
+                Dialog::Originals(choices)=>{
+                    panel::heading(ui,"选择内嵌原件");
+                    ui.label("将另存一份导入时的文件，当前画布不会改变。");
+                    for &slot in choices.iter(){
+                        let label=match slot{
+                            smart::Attachment::Document=>"原始图像或绘画文件",
+                            smart::Attachment::Photoshop=>"原始 Photoshop 文档",
+                            smart::Attachment::Svg=>"原始 SVG 轮廓",
+                        };
+                        if ui.button(label).clicked(){out=Action::Recover(slot);}
+                    }
+                    if ui.button("取消").clicked(){out=Action::Close;}
+                }
+                Dialog::Confirm(content)=>{
+                    use smart::PayloadKind;
+                    let (heading,message)=match content.kind{
+                        PayloadKind::Original=>("另存内嵌原件","取回导入时保存的完整文件。当前画布的修改、裁切和显影设置不会写入这份原件。"),
+                        PayloadKind::Object=>("导出智能对象内容","取回此对象中嵌入的源文件。外层的位置、变换、蒙版及图层效果不会合入。"),
+                        PayloadKind::Project=>("导出智能对象内容","导出当前内嵌的 MDS 工程快照，包含内部画布的修改。外层效果和外部文件的历史版本不会合入。"),
+                        PayloadKind::Pixels=>("导出缓存像素","此旧版对象只保留缓存图像。将按画布范围导出 PNG 图层像素，无法还原原始文件、画布外像素或其元数据。"),
+                    };
+                    panel::heading(ui,heading);
+                    egui::ScrollArea::vertical().max_height(available).show(ui,|ui|{
+                        ui.label(RichText::new(&content.name).strong());
+                        ui.small(amount(content.data.len() as u64));
+                        ui.label(message);
+                        if content.kind!=PayloadKind::Pixels{
+                            ui.label("文件可能含隐藏图层、其他页、相机定位或作者信息。对外分享前请核查内容。");
+                        }
+                        ui.small("请选择新文件名。现有文件和工程内容会保留。");
+                    });
+                    out=answer(ui,"另存副本…",true,Action::SaveCopy);
+                }
                 Dialog::Library(kind,paths,filter)=>{
                     panel::heading(ui,kind.label());
                     ui.horizontal_wrapped(|ui|{
@@ -127,6 +162,11 @@ impl Hub{
                 Action::Return=>self.sessions.request(d,Intent::Return)?,
                 Action::Discard=>self.sessions.request(d,Intent::Discard)?,
                 Action::Separate=>self.sessions.separate(d)?,
+                Action::Recover(slot)=>self.original(d,slot)?,
+                Action::SaveCopy=>{
+                    let Dialog::Confirm(content)=prompt.dialog else{return Err(CHANGED.into());};
+                    self.confirm(d,content);
+                }
                 Action::Close=>{}
             }
         }

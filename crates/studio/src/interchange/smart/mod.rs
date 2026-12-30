@@ -25,14 +25,14 @@ impl Input{
     fn replacing(self)->bool{matches!(self,Self::Replace|Self::Update)}
 }
 struct Pick{kind:Input,target:Target}
-struct Save{target:Target,name:String,data:Arc<[u8]>}
+struct Save{target:Target,content:smart::Payload}
 struct Prompt{target:Target,dialog:Dialog}
 struct Job{target:Target,label:String,task:Ticket<Done>}
 enum Done{
     Change(Document,String,Option<(String,Option<PathBuf>)>),
     Child(u64,String,Document),
-    Export(String,Arc<[u8]>),
-    Saved(PathBuf),
+    Export(smart::Payload),
+    Saved(PathBuf,smart::PayloadKind),
     List(Input,Vec<PathBuf>),
 }
 #[derive(Default)]
@@ -61,6 +61,16 @@ fn publish(path:&Path,data:&[u8],ctx:&Work)->Result<()>{
         return Err("请使用新的文件名，现有文件已保留".into());
     }
     let dir=path.parent().ok_or("找不到保存目录")?;
+    if path.components().any(|c|matches!(c,std::path::Component::ParentDir))
+        ||path.file_name().and_then(|n|n.to_str()).is_none_or(|s|s.contains([':', '/', '\\'])||s.ends_with([' ','.'])){
+        return Err("请使用普通本地文件名和新位置".into());
+    }
+    #[cfg(windows)]
+    for component in dir.ancestors(){
+        use std::os::windows::fs::MetadataExt;
+        let metadata=fs::symlink_metadata(component).map_err(|e|e.to_string())?;
+        if !metadata.is_dir()||metadata.file_attributes()&0x400!=0{return Err("请另选普通目录保存原件".into());}
+    }
     let mut out=tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
     for part in data.chunks(256<<10){
         ctx.checkpoint()?;
@@ -136,17 +146,36 @@ impl Hub{
         Ok(())
     }
     pub(super) fn save(&mut self,d:&mut Desk,path:Option<PathBuf>)->Result<()>{
-        let Some(Save{target,name,data})=self.output.take()else{return Ok(());};
+        let Some(Save{target,content})=self.output.take()else{return Ok(());};
         let Some(path)=path else{return Ok(());};
         if !target.matches(d){return Err(CHANGED.into());}
-        let ext=name.rsplit_once('.').map_or("",|(_,s)|s);
+        let ext=content.name.rsplit_once('.').map_or("",|(_,s)|s);
         if !d.android&&!path.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(ext)){
-            return Err(format!("请以 .{ext} 为文件后缀保存智能对象原稿"));
+            return Err(format!("请以 .{ext} 为文件后缀另存"));
         }
-        self.launch(d,"导出智能对象内容",move|_,_,ctx|{
-            publish(&path,&data,ctx)?;
-            Ok(Done::Saved(path))
+        self.launch(d,"另存内嵌内容",move|_,_,ctx|{
+            publish(&path,&content.data,ctx)?;
+            Ok(Done::Saved(path,content.kind))
         })
+    }
+    fn original(&mut self,d:&mut Desk,slot:smart::Attachment)->Result<()>{
+        let title=d.projects.current.title.clone();
+        self.launch(d,"检查内嵌原件",move|doc,cap,ctx|{
+            smart::extract_original(&doc,slot,&title,cap,ctx).map(Done::Export)
+        })
+    }
+    pub(super) fn recover(&mut self,d:&mut Desk)->Result<()>{
+        let candidates=smart::Attachment::ALL.into_iter()
+            .filter(|k|k.present(d.editor.doc())).collect::<Vec<_>>();
+        match candidates.as_slice(){
+            []=>Err("此工程没有可取回的内嵌原件。请另存当前图像，或查找导入时保留的原始文件。".into()),
+            [one]=>self.original(d,*one),
+            _=>{self.ask(d,Dialog::Originals(candidates));Ok(())}
+        }
+    }
+    fn confirm(&mut self,d:&mut Desk,content:smart::Payload){
+        d.requests.push(Request::SaveAs{name:content.name.clone()});
+        self.output=Some(Save{target:Target::new(d),content});
     }
     fn input(&mut self,d:&mut Desk,kind:Input,path:PathBuf,fit:smart::Fit,keep:bool,reuse:bool)->Result<()>{
         self.launch(d,kind.label(),move|mut doc,cap,ctx|{
@@ -181,6 +210,7 @@ impl Hub{
         })
     }
     pub(super) fn command(&mut self,d:&mut Desk,id:&str)->Result<()>{
+        if id=="sourceOriginal"{return self.recover(d);}
         if matches!(id,"placeEmbedded"|"placeLinked"){
             return self.browse(d,if id=="placeLinked"{Input::Linked}else{Input::Embedded});
         }
@@ -192,6 +222,7 @@ impl Hub{
             });
         }
         let l=d.editor.doc().active_layer();
+        if id=="smartExport"&&!smart::is_smart(l){return self.recover(d);}
         if !smart::is_smart(l){return Err(MISSING.into());}
         let layer=l.id;
         let item=smart::info(d.editor.doc(),layer).ok();
@@ -211,10 +242,8 @@ impl Hub{
                 let grant=item.and_then(|v|self.grants.get(&(d.projects.current.key,v.id)).cloned());
                 self.ask(d,Dialog::Update(grant));Ok(())
             }
-            "smartExport"=>self.launch(d,"读取智能对象内容",move|mut doc,cap,ctx|{
-                smart::upgrade(&mut doc,layer,cap,ctx)?;
-                let (name,bytes)=smart::export_bytes(&doc,layer,cap,ctx)?;
-                Ok(Done::Export(name,bytes))
+            "smartExport"=>self.launch(d,"读取智能对象内容",move|doc,cap,ctx|{
+                smart::extract_content(&doc,layer,cap,ctx).map(Done::Export)
             }),
             "smartReset"=>self.launch(d,"重置智能对象变换",move|mut doc,cap,ctx|{
                 smart::reset(&mut doc,layer,cap,ctx)?;
@@ -259,13 +288,15 @@ impl Hub{
                     d.message=message;
                 }
                 Done::Child(layer,name,doc)=>self.sessions.open(d,layer,name,doc)?,
-                Done::Export(name,data)=>{
-                    d.requests.push(Request::SaveAs{name:name.clone()});
-                    self.output=Some(Save{target:Target::new(d),name,data});
-                }
-                Done::Saved(file)=>{
+                Done::Export(data)=>self.ask(d,Dialog::Confirm(data)),
+                Done::Saved(file,kind)=>{
                     if d.android{d.requests.push(Request::Share(file));}
-                    d.message="已导出智能对象原稿".into();
+                    d.message=match kind{
+                        smart::PayloadKind::Original=>"已另存导入时的原件",
+                        smart::PayloadKind::Project=>"已另存内嵌 MDS 快照",
+                        smart::PayloadKind::Pixels=>"已将缓存图层像素另存为 PNG",
+                        smart::PayloadKind::Object=>"已另存智能对象原稿",
+                    }.into();
                 }
                 Done::List(kind,files)=>self.ask(d,Dialog::Library(kind,files,String::new())),
             }

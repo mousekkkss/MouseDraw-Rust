@@ -272,6 +272,7 @@ impl Desk{
     }
     pub fn smart_save(&mut self)->bool{self.smart_action(false)}
     pub fn smart_back(&mut self)->bool{self.smart_action(true)}
+    pub fn has_embedded_source(&self)->bool{mousedraw_smart::has_original(self.editor.doc())}
     pub fn rasterize_smart(&mut self,id:u64)->bool{
         if !self.editor.doc().layer(id).is_some_and(mousedraw_smart::is_smart){return false;}
         if self.interchange.modal()||!self.selection_finish(){return true;}
@@ -312,7 +313,7 @@ impl Desk{
         let mut state=std::mem::take(&mut self.interchange);
         match id{
             "exchange"=>state.exchange=Some(roundtrip::Dialog::new(self)),
-            "placeEmbedded"|"placeLinked"|"smart"|"smartCopy"|"smartEdit"|"smartReplace"|"smartExport"
+            "placeEmbedded"|"placeLinked"|"smart"|"smartCopy"|"smartEdit"|"smartReplace"|"smartExport"|"sourceOriginal"
             |"smartReset"|"smartUnpack"|"smartUpdate"|"smartEmbed"=>{
                 if let Err(e)=state.smart.command(self,id){state.problem=Some(e);}
             }
@@ -439,6 +440,9 @@ impl Desk{
         }else if state.selected.is_none()&&let Some(mut f)=state.form.take(){
             match f.show(self,ctx){
                 panel::Decision::Close=>{},
+                panel::Decision::Original=>{
+                    if let Err(e)=state.smart.recover(self){state.problem=Some(e);}
+                }
                 panel::Decision::Defaults=>{state.defaults=Some(state.prefs.for_document(self.editor.doc()));state.form=Some(f);}
                 action=>{
                     if action==panel::Decision::Accept{

@@ -146,3 +146,58 @@ fn a_link_update_needs_a_fresh_grant_and_original_exports_never_overwrite(){
     assert!(d.interchange_back());
     assert!(!d.interchange.busy());
 }
+
+fn approve_copy(d:&mut Desk)->String{
+    let mut state=std::mem::take(&mut d.interchange);
+    let Some(Prompt{target,dialog:Dialog::Confirm(content)})=state.smart.prompt.take()else{panic!("expected source confirmation");};
+    assert!(target.matches(d));
+    let name=content.name.clone();
+    state.smart.confirm(d,content);
+    d.interchange=state;
+    assert!(matches!(d.requests.pop(),Some(Request::SaveAs{name:n})if n==name));
+    name
+}
+
+#[test]
+fn recovery_requires_confirmation_before_picking_and_never_changes_the_canvas(){
+    let dir=tempfile::tempdir().unwrap();
+    let (mut d,_)=desk(PathBuf::new());
+    let data=crate::camera_fixture::dng(1);
+    let doc=mousedraw_interchange::from_bytes(&data,96*MIB,&Work::standalone()).unwrap().doc;
+    d.editor=Editor::new(doc);
+    let revision=d.editor.revision();
+    assert!(d.has_embedded_source());
+    d.delivery("sourceOriginal");
+    until(&mut d,|d|d.interchange.smart.prompt.is_some());
+    assert!(!d.requests.iter().any(|r|matches!(r,Request::SaveAs{..})));
+    assert!(d.interchange_back());
+    assert!(!d.interchange.modal());
+    d.delivery("sourceOriginal");
+    until(&mut d,|d|d.interchange.smart.prompt.is_some());
+    let filename=approve_copy(&mut d);
+    assert!(filename.ends_with(".dng"));
+    let dest=dir.path().join(filename);
+    assert!(d.interchange_save(Some(dest.clone())));
+    until(&mut d,|d|!d.interchange.busy());
+    assert_eq!(std::fs::read(dest).unwrap(),data);
+    assert_eq!(d.editor.revision(),revision);
+    assert!(!d.requests.iter().any(|r|matches!(r,Request::Share(_))));
+}
+
+#[test]
+fn embedded_content_picker_rejects_suffix_changes_and_stale_documents(){
+    let dir=tempfile::tempdir().unwrap();
+    let (mut d,_)=desk(PathBuf::new());
+    for stale in [false,true]{
+        d.delivery("smartExport");
+        until(&mut d,|d|d.interchange.smart.prompt.is_some());
+        let filename=approve_copy(&mut d);
+        assert!(filename.ends_with(".mds"));
+        let dest=dir.path().join(if stale{filename.as_str()}else{"not-project.exe"});
+        if stale{d.editor.add_layer().unwrap();}
+        assert!(d.interchange_save(Some(dest.clone())));
+        assert!(d.interchange.problem.is_some());
+        assert!(!dest.exists());
+        assert!(d.interchange_back());
+    }
+}
