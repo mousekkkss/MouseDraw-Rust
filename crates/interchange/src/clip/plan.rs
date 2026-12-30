@@ -246,12 +246,14 @@ impl Plan{
     pub fn render(
         self,src:&mut (impl Read+Seek),archive:&Archive,canvas:&Canvas,
         work:&mut Budget<'_>,notes:&mut Vec<String>,
-    )->Result<Document>{
+    )->Result<(Document,usize)>{
         let [w,h]=canvas.size;
         let mut doc=Document::new(w,h,Depth::Eight)?;
         doc.dpi=canvas.dpi;
         doc.paper=None;
         doc.layers.clear();
+        let mut missing=0;
+        let mut complete=false;
         for item in self.entries{
             work.ctx.checkpoint()?;
             let mut layer=item.layer;
@@ -259,11 +261,18 @@ impl Plan{
                 if let Some(color)=item.fill{
                     blocks::fill(&mut layer.pixels,canvas.size,color,work)?;
                 }else if let Some(screen)=self.screens.get(&item.image){
-                    if item.special&&!screen.occupied(){return Err(MISSING.into());}
                     let (pixels,border)=blocks::decode(src,archive,screen,false,canvas.size,item.at,work)?;
                     if border{note(notes,"画布外有像素。导入图层仅含画布内的区域，请保留原件。");}
+                    if item.special&&!screen.occupied()&&pixels.is_empty(){
+                        missing+=1;
+                        continue;
+                    }
+                    complete|=!pixels.is_empty();
                     if item.special{note(notes,SPECIAL);}
                     layer.pixels=pixels;
+                }else if item.special&&item.image==0{
+                    missing+=1;
+                    continue;
                 }else{return Err(MISSING.into());}
             }
             if item.mask!=0{
@@ -274,11 +283,12 @@ impl Plan{
             }
             doc.layers.push(layer);
         }
+        if missing!=0&&!complete{return Err(MISSING.into());}
         doc.canonicalize()?;
         doc.active=doc.layers.iter().find(|l|!l.group&&l.id==canvas.current)
             .or_else(||doc.layers.iter().rev().find(|l|!l.group&&doc.editable(l.id)))
             .or_else(||doc.layers.iter().rev().find(|l|!l.group)).ok_or(MISSING)?.id;
         doc.validate()?;
-        Ok(doc)
+        Ok((doc,missing))
     }
 }

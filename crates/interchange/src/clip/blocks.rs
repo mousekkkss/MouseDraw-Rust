@@ -246,7 +246,7 @@ pub(super) fn decode(
     let background=if !screen.opaque{[0;4]}else if mask{[0,0,0,65535]}else{WHITE};
     if screen.opaque&&!mask{fill(&mut pixels,size,WHITE,work)?;}
     let Some(blob)=screen.key.and_then(|key|archive.blocks.get(&key))else{
-        if screen.lengths.iter().any(|&n|n>104){return Err(SCREEN.into());}
+        if mask&&screen.key.is_some()||screen.lengths.iter().any(|&n|n>104){return Err(SCREEN.into());}
         return Ok((pixels,false));
     };
     work.compressed=work.compressed.checked_sub(blob.len).ok_or(LIMIT)?;

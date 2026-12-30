@@ -5,6 +5,7 @@ use std::{collections::BTreeMap,io::{Cursor,Read,Seek,SeekFrom},sync::Arc};
 
 mod blocks;
 mod plan;
+mod reference;
 mod sqlite;
 #[cfg(test)]
 mod tests;
@@ -131,7 +132,7 @@ struct Prepared{
     notes:Vec<String>,
 }
 fn load<R:Read+Seek>(
-    src:&mut Stream<'_,R>,archive:&Archive,mode:Mode,work:&mut Budget<'_>,
+    src:&mut Stream<'_,R>,archive:&Archive,mode:Mode,preview_only:bool,work:&mut Budget<'_>,
 )->Result<Prepared>{
     // One database image and at most one overflow record. Release both
     // before allocating tile planes. Never open a database by a path.
@@ -156,7 +157,7 @@ fn load<R:Read+Seek>(
         if picture.is_none(){notes.push("文件中的合成预览不可用。".into());}
     }
     let mut plan_budget=*work;
-    let plan=if mode==Mode::Merged&&picture.is_some(){Err(SNAPSHOT.into())}
+    let plan=if preview_only||mode==Mode::Merged&&picture.is_some(){Err(SNAPSHOT.into())}
         else{plan::Plan::read(&mut db,&canvas,&mut plan_budget,&mut notes)};
     work.ctx.checkpoint()?;
     let release=2*bytes.len();
@@ -205,7 +206,7 @@ pub fn preview<R:Read+Seek>(input:&mut R,budget:usize,ctx:&Context)->Result<Vec<
     let mut source=std::io::BufReader::new(input);
     let mut work=Budget::new(budget,ctx)?;
     let archive=Archive::read(&mut source,&mut work)?;
-    let prepared=load(&mut source,&archive,Mode::Merged,&mut work)?;
+    let prepared=load(&mut source,&archive,Mode::Merged,true,&mut work)?;
     let png=prepared.picture.ok_or(SNAPSHOT)?;
     decode_preview(&png,&mut work)?;
     Ok(png)
@@ -218,10 +219,41 @@ pub fn open<R:Read+Seek>(input:&mut R,mode:Mode,budget:usize,ctx:&Context)->Resu
     let mut src=std::io::BufReader::new(input);
     let mut work=Budget::new(budget,ctx)?;
     let archive=Archive::read(&mut src,&mut work)?;
-    let Prepared{canvas,picture,plan,work_left,mut notes}=load(&mut src,&archive,mode,&mut work)?;
+    let archive_work=work;
+    let mut prepared=load(&mut src,&archive,mode,false,&mut work)?;
+    let mut checked=None;
+    if mode==Mode::Merged&&let Some(raw)=prepared.picture.as_deref(){
+        let mut validate=work;
+        match decode_preview(raw,&mut validate){
+            Ok(doc)=>{checked=Some(doc);work=validate;}
+            Err(_)=>{
+                // An intact PNG header is not proof of intact IDAT data.
+                // Retry just the database and layer tree, not the image.
+                ctx.checkpoint()?;
+                drop(prepared);
+                work=archive_work;
+                prepared=load(&mut src,&archive,Mode::Layers,false,&mut work)?;
+                if let Some(unused)=prepared.picture.take(){
+                    work.left+=unused.len();
+                    prepared.work_left+=unused.len();
+                }
+                prepared.notes.push("合成预览不可读，已改用完整图层合成。".into());
+            }
+        }
+    }
+    let Prepared{canvas,picture,plan,work_left,mut notes}=prepared;
     let mut layered=work;
     layered.left=work_left;
-    let output=plan.and_then(|plan|plan.render(&mut src,&archive,&canvas,&mut layered,&mut notes));
+    let mut partial=false;
+    let output=plan.and_then(|plan|plan.render(&mut src,&archive,&canvas,&mut layered,&mut notes))
+        .and_then(|(mut doc,missing)|{
+            if missing!=0{
+                let raw=picture.as_deref().ok_or(reference::MISSING)?;
+                reference::add(&mut doc,raw,missing,&mut layered,&mut notes)?;
+                partial=true;
+            }
+            Ok(doc)
+        });
     ctx.checkpoint()?;
     let (mut doc,kind)=match output{
         Ok(mut doc)=>{
@@ -236,20 +268,20 @@ pub fn open<R:Read+Seek>(input:&mut R,mode:Mode,budget:usize,ctx:&Context)->Resu
                 doc.active=1;
                 (doc,"merged")
             }else{
-                if let Some(raw)=picture.as_deref(){
+                if !partial&&let Some(raw)=picture.as_deref(){
                     let mut verify=work;
                     if raw.len()<=work.left&&decode_preview(raw,&mut verify).is_ok(){
                         doc.assets.insert(PREVIEW.into(),Arc::from(raw));
                     }else{notes.push("合成预览损坏或超出剩余额度，未附加预览。".into());}
                 }
-                (doc,"layers")
+                (doc,if partial{"partial"}else{"layers"})
             }
         }
         Err(reason)=>{
             let Some(raw)=picture.as_deref()else{
                 return Err(format!("{reason}。没有可用的合成预览，请从原软件另存 PSD 或 PSB。"));
             };
-            let mut doc=decode_preview(raw,&mut work)?;
+            let mut doc=if let Some(doc)=checked{doc}else{decode_preview(raw,&mut work)?};
             if mode==Mode::Layers{notes.push(format!("{reason}。仅导入原文件的静态合成预览。"));}
             else{notes.push("已读取 CLIP 中保存的静态合成预览。".into());}
             if canvas.size!=doc.dimensions(){notes.push("预览尺寸不同，当前工程按实际预览像素建立。".into());}

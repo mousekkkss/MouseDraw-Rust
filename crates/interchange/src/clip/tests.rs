@@ -136,6 +136,9 @@ fn png()->Vec<u8>{
     crate::clipboard::encode(crate::clipboard::Format::Png,[1,1],Depth::Eight,&pixels,CAP,&Context::standalone()).unwrap()
 }
 fn sample(preview:bool,cycle:bool,depth:i64)->Vec<u8>{
+    fixture(preview.then(png),cycle,depth,false)
+}
+fn fixture(preview:Option<Vec<u8>>,cycle:bool,depth:i64,unsupported:bool)->Vec<u8>{
     let mut raw=vec![0;5*65536];
     raw[1]=128;
     raw[65536+4..65536+8].copy_from_slice(&[29,57,123,7]);
@@ -157,13 +160,14 @@ fn sample(preview:bool,cycle:bool,depth:i64)->Vec<u8>{
                 row(&[I(10),T("root"),I(0),I(1),I(0),I(20)]),
                 row(&[I(20),T("纸张"),I(1584),I(0),I(21),I(0)]),
                 row(&[I(21),T("折叠组"),I(0),I(17),I(0),I(22),I(0),I(0),I(1),Null,Null,Null,I(256),I(30)]),
-                row(&[I(22),T("彩色图层"),I(1),I(0),I(if cycle{22}else{0}),I(0),I(8),I(9),I(3),I(256),I(-1),I(1),I(128),I(2),I(16),I(4)]),
+                row(&[I(22),T("彩色图层"),I(1),I(0),I(if cycle{22}else if unsupported{23}else{0}),I(0),I(8),I(9),I(3),I(256),I(-1),I(1),I(128),I(2),I(16),I(4)]),
             ]),
         ("Mipmap","MainId, BaseMipmapInfo",vec![row(&[I(8),I(11)]),row(&[I(9),I(12)])]),
         ("MipmapInfo","MainId, Offscreen",vec![row(&[I(11),I(70)]),row(&[I(12),I(71)])]),
         ("Offscreen","MainId, Attribute, BlockData",vec![row(&[I(70),B(&attrs),B(PAINT.as_bytes())]),row(&[I(71),B(&mask_attr),T(MASK)])]),
     ];
-    if preview{tables.push(("CanvasPreview","ImageData, CanvasId",vec![row(&[B(&png()),I(4)])]));}
+    if unsupported{tables[1].2.push(row(&[I(23),T("专用效果"),I(4096),I(0),I(0),I(0)]));}
+    if let Some(data)=preview{tables.push(("CanvasPreview","ImageData, CanvasId",vec![row(&[B(&data),I(4)])]));}
     wrap(&database(&tables),&[(PAINT,paint),(MASK,mask)])
 }
 

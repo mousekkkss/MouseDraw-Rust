@@ -165,3 +165,40 @@ fn source_retention_requires_space_and_merged_falls_back_to_actual_composition()
     assert!(!imported.doc.assets.contains_key(ORIGINAL_KEY));
     assert!(imported.warnings.iter().any(|v|v.contains("内嵌额度")));
 }
+
+#[test]
+fn partial_import_keeps_editable_pixels_hidden_and_reference_fits_without_stretch(){
+    let ctx=Context::standalone();
+    let bytes=fixture(Some(png()),false,1,true);
+    let imported=crate::from_bytes(&bytes,CAP,&ctx).unwrap();
+    let doc=imported.doc;
+    assert_eq!(doc.dimensions(),[130,2]);
+    assert!(!doc.effective_visible(22));
+    assert!(!doc.effective_visible(20));
+    assert_eq!(doc.layer(22).unwrap().mask_weight(0,0),42*257);
+    assert_eq!(doc.layer(22).unwrap().pixels.pixel(129,0),[237*257,0,0,65535]);
+    assert!(doc.editable(doc.active));
+    let rendered=crate::flatten(&doc,false,CAP,&ctx).unwrap();
+    for y in [0,1]{
+        for x in [0,63,66,129]{assert_eq!(rendered.pixel(x,y),[0;4]);}
+        for x in [64,65]{assert_eq!(rendered.pixel(x,y),[65535,0,0,65535]);}
+    }
+    assert!(imported.warnings.iter().any(|s|s.contains("等比居中")));
+    let report:serde_json::Value=serde_json::from_str(&doc.metadata[REPORT]).unwrap();
+    assert_eq!(report["mode"],"partial");
+    assert!(crate::from_bytes(&fixture(None,false,1,true),CAP,&ctx).is_err());
+}
+
+#[test]
+fn failed_png_decode_can_still_recover_a_valid_merged_image(){
+    let ctx=Context::standalone();
+    let mut raw=png();
+    let i=raw.windows(4).position(|v|v==b"IDAT").unwrap();
+    raw[i+4]^=0xff;
+    let bytes=fixture(Some(raw),false,1,false);
+    assert!(super::super::preview(&mut Cursor::new(&bytes),CAP,&ctx).is_err());
+    let result=crate::clip::open(&mut Cursor::new(bytes),Mode::Merged,CAP,&ctx).unwrap();
+    assert_eq!(result.doc.dimensions(),[130,2]);
+    assert_eq!(result.doc.active_layer().pixels.pixel(1,1),[65535;4]);
+    assert!(result.warnings.iter().any(|m|m.contains("完整图层合成")));
+}
