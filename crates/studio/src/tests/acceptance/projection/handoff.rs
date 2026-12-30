@@ -305,3 +305,134 @@ fn long_crossing(pair:&mut Pair,depth:Depth,pen:Pen)->Value{
     assert!(drive::compare(truth.doc(),showing.doc())>0);
     json!({"pen":pen,"depth":depth,"samples":2085,"diff":diff})
 }
+
+
+fn drain_prefix(paint:&mut Paint, editor:&mut Editor, timing:&mut Timing){
+    let until=Instant::now()+Duration::from_secs(20);
+    while paint.backlog()>0 {
+        paint.poll(editor,timing);
+        assert!(Instant::now()<until,"prefix writer stalled");
+        std::thread::yield_now();
+    }
+}
+
+// Keep this short path on every drawing change. The full sweep remains
+// independently runnable so measurements never depend on a test timeout.
+#[test]
+#[ignore = "needs an offscreen adapter"]
+fn offscreen_real_inputs_survive_projection_and_bounded_feedback() {
+    let mut pair=Pair::new();
+    for (depth,pen,zoom) in [
+        (Depth::Eight,Pen::Thin79,50),
+        (Depth::Sixteen,Pen::Opaque,15),
+        (Depth::Eight,Pen::Erase,25),
+        (Depth::Sixteen,Pen::Smudge,100),
+        (Depth::Eight,Pen::Transfer,200),
+    ]{
+        sweep(&mut pair,depth,pen,zoom,true);
+    }
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        smudge_overflow(&mut pair,depth);
+        transfer_overflow(&mut pair,depth);
+    }
+}
+
+// A soft smear has an ordered dependency on the preceding pickup. On a
+// stalled mailbox the GPU can show only the first 32 whole groups. The
+// writer must eventually incorporate *every* group, exactly once.
+fn smudge_overflow(pair:&mut Pair,depth:Depth) {
+    use mousedraw_canvas::Brush;
+    let pen=Pen::Smudge;
+    let mut spec=pen.spec(100);
+    spec.brush=Brush{
+        size:32., spacing:1./32., pressure_size:false, stabilization:0.,
+        ..Brush::studio_default(Tool::Smudge)
+    }.for_precision(depth==Depth::Sixteen);
+    let mut shown=Editor::new(board(depth,pen));
+    let mut truth=Editor::new(shown.doc().clone());
+    let mut timing=Timing::default();
+    let mut paint=Paint::default();
+    let v=pose(0,false,false);
+    let point=|i:u64| InkPoint::new(95.5+3.*i as f32,120.5,1.,8000*i);
+    assert!(paint.start(&mut shown,spec.clone(),point(0)));
+    assert!(truth.begin(spec));
+    truth.push(point(0));
+    drain_prefix(&mut paint,&mut shown,&mut timing);
+    let (base,_)=pair.draw(shown.doc(),&v,false,true);
+    let mut at_limit=None;
+    let mut expected_prefix=None;
+    for i in 1..=33 {
+        paint.point(&mut shown,point(i));
+        truth.push(point(i));
+        if i==32 {
+            let (live,_)=pair.render(shown.doc(),&v,false,false,Some((&paint,true)));
+            let (expected,_)=pair.draw(truth.doc(),&v,false,true);
+            assert!(live!=base,"whole pickup groups were not displayed");
+            at_limit=Some(live);
+            expected_prefix=Some(expected);
+        }
+    }
+    let (bounded,_)=pair.render(shown.doc(),&v,false,false,Some((&paint,true)));
+    check_frame(&bounded,&at_limit.unwrap(),pen,100,33,"partial group");
+    drain_prefix(&mut paint,&mut shown,&mut timing);
+    let (all,_)=pair.render(shown.doc(),&v,false,false,Some((&paint,true)));
+    let (expected,_)=pair.draw(truth.doc(),&v,false,true);
+    assert!(expected!=expected_prefix.unwrap(),"last pickup must change this field");
+    check_frame(&all,&expected,pen,100,33,"late pickup missing");
+    paint.finish_all(&mut shown,&mut timing);
+    assert!(truth.end());
+    assert_eq!(paint.committed,1);
+    assert!(drive::compare(truth.doc(),shown.doc())>0);
+}
+
+// The prefix-dependent transfer path must never treat an arbitrary suffix
+// as a fresh pressure ceiling. Continue painting onto untouched pixels after
+// the cache fills, then reverse over the oldest region.
+fn transfer_overflow(pair:&mut Pair,depth:Depth) {
+    use mousedraw_ink::PreviewSampler;
+    let pen=Pen::Transfer;
+    let mut spec=pen.spec(100);
+    spec.brush.size=16.;
+    spec.brush.spacing=1./16.;
+    spec.brush=spec.brush.for_precision(depth==Depth::Sixteen);
+    let mut shown=Editor::new(board(depth,pen));
+    let mut truth=Editor::new(shown.doc().clone());
+    let mut timing=Timing::default();
+    let mut paint=Paint::default();
+    let v=pose(0,false,false);
+    let mut sampler=PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,SHEET);
+    let mut dabs=Vec::new();
+    let mut hit=false;
+    for i in 0..=1700_u64 {
+        let cycle=(i%192) as f32;
+        let dx=if i<=1536 { 96.-(cycle-96.).abs() } else { -(i as f32-1536.).min(80.) };
+        let pt=InkPoint::new(160.5+dx,134.25,if i<=1536 {0.71}else{0.97},i*4167);
+        sampler.push_into(pt,&mut dabs);
+        if i==0 {
+            assert!(paint.start(&mut shown,spec.clone(),pt));
+            assert!(truth.begin(spec.clone()));
+        } else {
+            paint.point(&mut shown,pt);
+        }
+        truth.push(pt);
+        let overflow=!hit && dabs.len()>1536;
+        if overflow || i==1577 || i==1700 {
+            let (before,_)=pair.draw(shown.doc(),&v,false,true);
+            let (live,_)=pair.render(shown.doc(),&v,false,false,Some((&paint,true)));
+            check_frame(&live,&before,pen,100,i as usize,"stale prefix overdraw");
+            drain_prefix(&mut paint,&mut shown,&mut timing);
+            let (after,_)=pair.render(shown.doc(),&v,false,false,Some((&paint,true)));
+            let (expected,_)=pair.draw(truth.doc(),&v,false,true);
+            check_frame(&after,&expected,pen,100,i as usize,"transfer lost");
+            if i==1577 {assert!(after!=before,"paint did not extend");}
+            hit|=overflow;
+        } else if i%96==0 {
+            drain_prefix(&mut paint,&mut shown,&mut timing);
+        }
+    }
+    assert!(hit);
+    paint.finish_all(&mut shown,&mut timing);
+    assert!(truth.end());
+    assert_eq!(paint.committed,1);
+    assert!(drive::compare(truth.doc(),shown.doc())>0);
+}
