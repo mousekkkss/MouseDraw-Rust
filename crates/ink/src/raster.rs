@@ -416,7 +416,7 @@ impl Raster {
         } else {
             oval.or_else(|| head.rectangle())
         };
-        let image = tool == Tool::Brush && circle.is_none() && !self.scalar && !dynamic
+        let image = tool == Tool::Brush && circle.is_none() && !self.scalar
             && !locked && !mask_paint && !custom && !continuous && variants.is_empty()
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
@@ -467,11 +467,15 @@ impl Raster {
                     n = n.min(values.len());
                 }
                 if let Some(row) = &stamp && mask.is_none() {
-                    if fine || cap != u16::MAX {
+                    if dynamic || fine || cap != u16::MAX {
                         n = n.min(SIDE - x as usize % SIDE);
                     }
                     assert!(n > 0, "empty image scanline");
-                    let (first, end) = self.image_row(row, x, y, &pixels[..n], dab, cap, fine);
+                    let (first, end) = if dynamic {
+                        self.image_row::<true>(row, x, y, &pixels[..n], &dab, cap, fine, cache)
+                    } else {
+                        self.image_row::<false>(row, x, y, &pixels[..n], &dab, cap, fine, cache)
+                    };
                     self.flush(surface, x, y, first, end);
                     x += n as u32;
                     continue;

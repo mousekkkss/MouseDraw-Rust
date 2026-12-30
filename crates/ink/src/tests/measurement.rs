@@ -644,3 +644,138 @@ fn paired_image_tip() {
         }
     }
 }
+
+fn layered_image(size: f32, tip: &Texture, pose: &str) -> Brush {
+    let mut b = image_brush(size, tip);
+    b.flow = 0.43;
+    b.texture = Some(picture(43, 61, false));
+    b.texture_angle = 1.37;
+    b.texture_strength = 0.89;
+    b.texture_scale = 0.53;
+    if pose != "texture" {
+        b.paper = Some(Paper { depth: 0.67, stretch: 1.17 });
+    }
+    if pose == "warp" {
+        b.controls.paper_motion = Some(PaperMotion {
+            mapping: PaperMapping::Warp, relative: true, phase: 0.89, offset: 0.21,
+            angle: 0.47, scale: 0.65,
+        });
+    }
+    b
+}
+
+#[test]
+fn a_half_alpha_color_stamp_applies_paper_to_its_peak_only_once() {
+    use crate::dynamics::Mark;
+    use crate::symmetry::{Arm, Projection};
+    let tip = Texture::colored(1, 1, vec![[117, 17903, 46257, 32768]]).unwrap();
+    for high in [false, true] {
+        let mut b = layered_image(72., &tip, "fixed").for_precision(high);
+        b.texture = Texture::new(1, 1, vec![0]);
+        b.paper.as_mut().unwrap().depth = 0.;
+        b.opacity = 1.;
+        b.contact = if high { Contact::Fine } else { Contact::Standard };
+        let mut g = Grid::blank(37);
+        let mut raster = crate::raster::Raster::default();
+        let mut prior = None;
+        for (flow, ceiling, texture, high_a) in [
+            (1., 0.5, 0.5, 8192), (1.0e-8, 1., 0.125, 28672), (0., 1., 0.01, 28672),
+        ] {
+            let dab = Dab {
+                break_before: false, distance: 0., flow, ceiling, pickup: None, dilution: 0.,
+                texture, depth: 0., shape: DabShape::Round, tip_index: 0, x: 41.5, y: 21.5,
+                radius: 12., ratio: 0.64, angle: 0.47, opacity: flow*ceiling, hardness: 1., color: INK,
+            };
+            raster.draw(&mut g, Tool::Brush, &b, Projection {
+                mark: Mark::fixed(dab, 17), prior, arm: Arm::Original, index: 0,
+                overlaps: 0, all: &[], crop: None,
+            });
+            prior = Some(dab);
+            assert_eq!(g.at(41, 21), [117, 17903, 46257, if high { high_a } else { 8192 }]);
+            assert!(raster.paper_rows() > 0);
+        }
+    }
+}
+
+#[test]
+fn colored_tip_and_sheet_match_scalar_during_dynamic_replay_and_turns() {
+    let points = [
+        InkPoint::new(7.31, -3.915, 0.73, 1000),
+        InkPoint::new(33.7, 31.57, 0.91, 3300),
+        InkPoint::new(35.9, 12.41, 0.22, 6890),
+        InkPoint::new(76.6, 15.9, 0.64, 8361),
+        InkPoint::new(44.8, 14.1, 0.78, 12675),
+        InkPoint::new(23.9, 9.97, 0., 15167),
+    ];
+    for high in [false, true] {
+        for color in [false, true] {
+            let tip = picture(141, 55, color);
+            for case in 0..7 {
+                let kind = ["texture", "texture", "fixed", "fixed", "warp", "warp", "fixed"][case];
+                let mut b = layered_image(71.41, &tip, kind);
+                b.document_per_pixel = 1.;
+                let mut input = Grid::blank(17);
+                input.pixels = (0..W*H).map(pigment).collect();
+                let pressure = Driver { source: InputSource::Pressure, ..Default::default() };
+                b.dynamics.texture = Curve(vec![[0., 0.], [0.59, 0.42], [1., 1.]]);
+                match case {
+                    0 => b.opacity = 1.,
+                    1 => { b.flow = 0.0041; b.pressure_opacity = true; }
+                    2 => { b.hue_jitter = 0.37; b.head_depth = 0.17; b.grain = 0.31; }
+                    3 => {
+                        b.controls.opacity = vec![pressure];
+                        b.controls.paper_surface = Some(PaperSurface {
+                            softness: 0.49, structure: 0.26, invert: true,
+                        });
+                    }
+                    4 => { b.taper_end = 6.31; b.symmetry = Symmetry::ClippedX; }
+                    5 => {
+                        b.controls.opacity = vec![pressure];
+                        b.controls.head_profile = Curve(vec![[0., 0.11], [0.33, 0.29], [1., 0.93]]);
+                    }
+                    _ => { b.paper = None; b.texture = None; b.controls.opacity = vec![pressure]; }
+                }
+                let b = b.for_precision(high);
+                let eval = |mode, span| {
+                    let mut grid = input.clone();
+                    grid.span = span;
+                    let marks = paint_sheet(&mut grid, &b, &points, mode);
+                    (grid.pixels, marks)
+                };
+                let expected = eval(2, 39);
+                for (mode, span) in [(0, 83), (1, 13)] {
+                    let got = eval(mode, span);
+                    assert_eq!(got.1, expected.1);
+                    if let Some(i) = got.0.iter().zip(&expected.0).position(|(a, b)| a != b) {
+                        panic!("color={color} high={high} case={case} mode={mode} at ({},{}): {:?} expected {:?}",
+                            i%W, i/W, got.0[i], expected.0[i]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired image tip with pressure and a second texture, release only"]
+fn paired_image_material() {
+    let points = packet_fixture();
+    let base: Vec<_> = (0..WIDTH*HEIGHT).map(pigment).collect();
+    for color in [false, true] {
+        let tip = picture(701, 509, color);
+        tip.prepare();
+        for high in [false, true] {
+            for pose in ["texture", "fixed", "warp"] {
+                let b = layered_image(512., &tip, pose).for_precision(high);
+                assert_eq!(b.paper_enabled(), pose != "texture");
+                assert_eq!(b.moving_paper(), pose == "warp");
+                let label = format!("image_material size=512 high={high} color={color} pose={pose}");
+                pair(&label, [Kernel::OriginalImage, Kernel::Current], &base, |g| {
+                    let clock = Instant::now();
+                    let dabs = paint_sheet(g, &b, &points, 0);
+                    (dabs, clock.elapsed().as_nanos())
+                });
+            }
+        }
+    }
+}

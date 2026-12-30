@@ -135,9 +135,11 @@ jobs:
         if: inputs.suite == 'image-tip'
         run: |
           mkdir -p target/ink-bench
-          cargo test --locked --release -p mousedraw-ink --lib paired_image_tip -- --ignored --nocapture --test-threads=1 | tee image.log
+          cargo test --locked --release -p mousedraw-ink --lib paired_image_ -- --ignored --nocapture --test-threads=1 | tee image.log
           grep -o 'measurement image_tip .*' image.log > target/ink-bench/images.txt
           test "$(wc -l < target/ink-bench/images.txt)" -eq 8
+          grep -o 'measurement image_material .*' image.log > target/ink-bench/materials.txt
+          test "$(wc -l < target/ink-bench/materials.txt)" -eq 12
           cp environment.txt target/ink-bench/
       - name: Compare fixed, rotated and warped material coverage with the reference
         if: inputs.suite == 'material'

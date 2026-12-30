@@ -285,11 +285,11 @@ impl<'a> Head<'a> {
         if let Some(contour) = &self.contour {
             return contour.coverage(x, y);
         }
-        self.modifiers(self.primary.coverage(x, y), x, y)
+        self.modifiers(self.primary.coverage(x, y), x, y, None)
     }
 
     #[inline]
-    fn modifiers(&self, mut c: f32, x: f32, y: f32) -> f32 {
+    fn modifiers(&self, mut c: f32, x: f32, y: f32, sample: Option<f32>) -> f32 {
         if c == 0.0 {
             return 0.0;
         }
@@ -306,7 +306,7 @@ impl<'a> Head<'a> {
             c = c * (1.0 - amount) + constrained * amount;
         }
         if let Some(paper) = &self.paper && !paper.material() {
-            c*=paper.factor(x,y);
+            c *= sample.map_or_else(|| paper.factor(x, y), |raw| paper.modulate(raw));
         }
         if self.grain > 0.0 {
             c *= grain(x as u32, y as u32, self.seed, self.grain);
@@ -317,7 +317,7 @@ impl<'a> Head<'a> {
     pub fn image_row(&self, y: u32) -> Option<ImageRow<'_>> {
         let p = &self.primary;
         let view = p.tip?;
-        if self.contour.is_some() || self.secondary.is_some() || self.paper.is_some()
+        if self.contour.is_some() || self.secondary.is_some()
             || p.shape != DabShape::Rectangle || p.x.abs() > 1.0e6 || p.y.abs() > 1.0e6
         {
             return None;
@@ -337,10 +337,14 @@ pub(crate) struct ImageRow<'a> {
 }
 
 impl ImageRow<'_> {
-    /// A zero rounded word cannot change a non-dynamic pixel. The caller
-    /// excludes dynamic ceilings, which can change even at sub-word flow.
+    pub fn paper(&self) -> Option<&Paper<'_>> { self.head.texture() }
+
+    /// A sub-word fine deposit may still raise an opacity peak. With
+    /// ordinary ceilings preserve the original zero-word rejection.
     #[inline]
-    pub fn sample(&self, x: f32, flow: f32, ink: crate::Color) -> (u16, f32, crate::Color) {
+    pub fn sample<const PEAK: bool>(&self, x: f32, flow: f32, ink: crate::Color,
+        sample: Option<f32>) -> (u16, f32, crate::Color)
+    {
         let p = &self.head.primary;
         let dx = x - p.x;
         let u = (dx * p.cos + self.sin_y) * p.inv_x;
@@ -358,9 +362,11 @@ impl ImageRow<'_> {
             p.area * ((end - d) / (end - start)).clamp(0., 1.)
         };
         let tap = self.view.stamp(0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.));
-        let coverage = self.head.modifiers(edge * tap.coverage(), x, self.py);
+        let coverage = self.head.modifiers(edge * tap.coverage(), x, self.py, sample);
         let word = crate::color::unit(coverage * flow);
-        if word == 0 { return (0, 0., ink); }
+        if word == 0 && !(PEAK && self.head.fine && coverage > 0. && flow > 0.) {
+            return (0, 0., ink);
+        }
         (word, coverage, tap.ink(ink))
     }
 }
@@ -406,7 +412,7 @@ pub(crate) struct Paper<'a> {
 }
 
 impl Paper<'_> {
-    fn material(&self) -> bool {
+    pub(crate) fn material(&self) -> bool {
         !matches!(self.transfer, Transfer::PerTip)
     }
 

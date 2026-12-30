@@ -2,6 +2,7 @@
 //! per-stroke coverage logic. Only image stamps can change ink per pixel.
 use super::{Alpha, Block, Color, Deposit, Raster, SIDE, over_span};
 use crate::Dab;
+use crate::color::unit;
 use crate::head::ImageRow;
 
 #[derive(Clone, Copy)]
@@ -24,17 +25,17 @@ impl<A: Alpha> Alpha for Stamp<A> {
 }
 
 impl Raster {
-    pub(in crate::raster) fn image_row(
+    pub(in crate::raster) fn image_row<const PEAK: bool>(
         &mut self, row: &ImageRow<'_>, x: u32, y: u32, pixels: &[Color],
-        dab: Dab, cap: u16, fine: bool,
+        dab: &Dab, cap: u16, fine: bool, cache: bool,
     ) -> (usize, usize) {
         self.changes.clear();
         self.changes.extend_from_slice(pixels);
-        let sample = |i| row.sample(x as f32 + i as f32 + 0.5, dab.flow, dab.color);
-        if !fine && cap == u16::MAX {
+        let px = |i: usize| x as f32 + i as f32 + 0.5;
+        if !PEAK && !fine && cap == u16::MAX {
             let mut changed = (pixels.len(), 0);
             for (i, pixel) in self.changes.iter_mut().enumerate() {
-                let (amount, _, ink) = sample(i);
+                let (amount, _, ink) = row.sample::<false>(px(i), dab.flow, dab.color, None);
                 if amount == 0 { continue; }
                 let color = over_span(*pixel, ink, amount);
                 if color != *pixel {
@@ -45,24 +46,44 @@ impl Raster {
             }
             return changed;
         }
+        let key = (x / SIDE as u32, y / SIDE as u32);
+        let ix = x as usize % SIDE;
+        let paper = row.paper();
+        let samples = if cache && x < 1 << 22 && let Some(sheet) = paper && sheet.stationary() {
+            Some(&self.paper.row(sheet, key, y)[ix..ix + pixels.len()])
+        } else { None };
+        // A per-tip texture attenuates contact density. A material instead
+        // attenuates the running local opacity ceiling. Never apply both.
+        let material = paper.filter(|s| s.material());
+        let density = if material.is_some() { None } else { samples };
+        let sample = |i| {
+            row.sample::<PEAK>(px(i), dab.flow, dab.color, density.map(|s| s[i]))
+        };
+        let ceiling = |i| {
+            let Some(sheet) = material else { return unit(dab.ceiling); };
+            let factor = samples.map_or_else(
+                || sheet.factor(px(i), y as f32 + 0.5),
+                |s| sheet.modulate(s[i]),
+            );
+            unit(dab.ceiling * factor)
+        };
         let block = Block {
             pixels: &mut self.changes,
-            ink: dab.color, cap,
-            key: (x / SIDE as u32, y / SIDE as u32),
-            offset: (y as usize % SIDE) * SIDE + x as usize % SIDE,
+            ink: dab.color, cap, key,
+            offset: (y as usize % SIDE) * SIDE + ix,
             pages: &mut self.pages,
             epoch: self.epochs.last_mut(),
         };
         let changed = if fine {
-            block.blend(|i| {
+            block.blend_with::<_, PEAK>(|i| {
                 let (_, coverage, ink) = sample(i);
                 Stamp { amount: f64::from(coverage) * f64::from(dab.flow), ink }
-            })
+            }, ceiling)
         } else {
-            block.blend(|i| {
+            block.blend_with::<_, PEAK>(|i| {
                 let (amount, _, ink) = sample(i);
                 Stamp { amount, ink }
-            })
+            }, ceiling)
         };
         changed.unwrap_or((pixels.len(), 0))
     }
