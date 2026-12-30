@@ -74,12 +74,21 @@ impl Map{
         Ok(())
     }
     fn finish(self,d:&mut Document,id:u64,key:&str,free:&mut usize,ctx:&Context)->Result<Tiles>{
-        let l=d.layer_mut(id).ok_or(MISS)?;
-        if self.edge.is_empty(){l.metadata.remove(key);}
+        if self.edge.is_empty(){d.layer_mut(id).ok_or(MISS)?.metadata.remove(key);}
         else{
             let digest=hash(&self.edge,ctx)?;
-            l.metadata.insert(key.into(),format!("\"{digest}\"").into());
-            d.assets.entry(format!("{EDGE_PREFIX}{digest}")).or_insert_with(||self.edge.into());
+            let slot=format!("{EDGE_PREFIX}{digest}");
+            if let Some(existing)=d.assets.get(&slot){
+                // Unreferenced attachment names can come from another
+                // application. Reuse an existing edge only on exact equality.
+                if existing.len()!=self.edge.len(){return Err(CORRUPT.into());}
+                for (a,b) in existing.chunks(256<<10).zip(self.edge.chunks(256<<10)){
+                    ctx.checkpoint()?;
+                    if a!=b{return Err(CORRUPT.into());}
+                }
+            }
+            d.layer_mut(id).ok_or(MISS)?.metadata.insert(key.into(),format!("\"{digest}\"").into());
+            d.assets.entry(slot).or_insert_with(||self.edge.into());
         }
         *free=self.free;
         Ok(self.tiles)

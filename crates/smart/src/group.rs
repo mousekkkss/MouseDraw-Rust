@@ -52,6 +52,11 @@ fn carry_outer(inner:&mut Layer,outer:&mut Layer)->Result<()>{
         let mut json:Value=serde_json::from_str(row).map_err(|_|BAD)?;
         let entries=json.as_object_mut().ok_or(BAD)?;
         let mut mask=serde_json::Map::new();
+        // The raw mask number also owns its legacy off-canvas strips.
+        // The new outer layer remains in that document's attachment space.
+        if outer.mask.is_some()&&let Some(slot)=entries.remove("mask"){
+            mask.insert("mask".into(),slot);
+        }
         for k in ["vectorMask","vectorMaskEnabled","vectorMaskLinked","vectorMaskDensity","vectorMaskFeather",
             "maskOrigin","maskFeather","compOrigin","id","style"]{
             if let Some(value)=entries.remove(k){mask.insert(k.to_owned(),value);}

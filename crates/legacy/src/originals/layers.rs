@@ -278,6 +278,7 @@ fn prepare(source:&Document,layers:&[Layer],target:&Document,project:bool,hints:
             let id=count(v)?;
             if matches!(role,Role::Plane|Role::Direct){
                 if id>=1024{return Err(RANGE.into());}
+                edges.check_source(id)?;
                 let ids=if role==Role::Direct{&mut primary}else{&mut planes};
                 if ids.insert(id){job.free.spend(384)?;}
             }else{

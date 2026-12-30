@@ -3,6 +3,52 @@ use crate::originals as recover;
 use std::sync::Arc;
 
 #[test]
+fn independent_mds1_grids_become_shared_native_spans_without_copying_a_whole_plane(){
+    use mousedraw_canvas::history::comps::{EDGE_PREFIX,strips};
+    let ctx=Context::standalone();
+    let meta=json!({
+        "width":1,"height":1,"dpi":72,"depth":16,"active":"one",
+        "layers":[{"id":"one","name":"Layer","image":0,"mask":1,"future":33}],
+        "margins":{
+            "0":[{"x":-1,"y":-1,"w":258,"h":1,"attachment":0}],
+            "1":[{"x":1,"y":0,"w":1,"h":1,"attachment":1}]},
+        "assets":[{"size":20,"parts":[4,5,6,7]},{"size":10,"parts":[8,9]}]
+    });
+    let bytes=fixture(meta,&[&[0],&[1],&[2],&[3]],&[
+        vec![0,1,2,3,255],vec![0,0,0,0,232],vec![0,4,5,6,255],vec![0,0,0,0,229],
+        vec![0,18,52,86,0],vec![0,86,18,52,0],vec![0,9,10,11,0],vec![0,41,42,43,0],
+        vec![0,0,0,0,177],vec![0,0,0,0,117],
+    ],&[]);
+    let src=from_bytes(&bytes,LIMIT,&ctx).unwrap().doc;
+    let mut editor=mousedraw_canvas::Editor::new(src.clone());
+    let peer=editor.duplicate_layers(&[src.active]).unwrap()[0];
+    let mut d=editor.snapshot().1;
+    let n=recover::Margins::prepare_edges(&mut d,LIMIT,&ctx,|_|Ok([true;2])).unwrap();
+    assert!(n>258*8&&n<64<<10);
+    assert_eq!(d.assets.len(),src.assets.len()+2);
+    for (name,data) in &src.assets{assert!(Arc::ptr_eq(&d.assets[name],data));}
+    for (role,count) in [("pixels",258),("mask",1)]{
+        let name=format!("{EDGE_PREFIX}{role}");
+        let first=&d.layer(src.active).unwrap().metadata[&name];
+        assert_eq!(first,&d.layer(peer).unwrap().metadata[&name]);
+        let digest:String=serde_json::from_str(first).unwrap();
+        let mut restored=Vec::new();
+        strips::visit(&d.assets[&format!("{EDGE_PREFIX}{digest}")],[1,1],|span|{
+            for i in 0..span.width(){restored.push((span.x+i as i32,span.y,span.color(i).unwrap()));}
+            Ok(())
+        }).unwrap();
+        assert_eq!(restored.len(),count);
+        if role=="pixels"{
+            assert_eq!(restored[0],(-1,-1,[0x1209,0x340a,0x560b,0]));
+            assert_eq!(restored[255],(254,-1,restored[0].2));
+            assert_eq!(restored[256],(255,-1,[0x5629,0x122a,0x342b,0]));
+        }else{assert_eq!(restored[0],(1,0,[0,0,0,0xb175]));}
+    }
+    assert_eq!(recover::Margins::prepare_edges(&mut d,LIMIT,&ctx,|_|Ok([true;2])).unwrap(),0);
+    assert_eq!(d.assets.len(),src.assets.len()+2);
+}
+
+#[test]
 fn a_cached_source_restores_each_high_and_low_margin_grid_before_repositioning(){
     let ctx=Context::standalone();
     let base=json!({

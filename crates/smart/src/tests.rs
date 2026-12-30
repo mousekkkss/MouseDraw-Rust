@@ -185,6 +185,36 @@ fn old_smart_plane_migration_keeps_cached_data_and_never_interprets_project_link
 }
 
 #[test]
+fn an_existing_edge_slot_must_really_contain_the_bytes_that_are_leaving_the_canvas(){
+    use canvas::history::comps::{Book,Flags,Point,EDGE_PREFIX,strips};
+    let ctx=Context::standalone();
+    let mut d=Document::new(16,8,Depth::Sixteen).unwrap();
+    let pixel=[51,292,157,0];
+    d.active_mut().pixels.row_mut(15,5,16)[0]=pixel;
+    let mut book=Book::default();
+    let id=book.add(&mut d,"Left","",Flags::ALL).unwrap();
+    let mut shift=book.find(id).unwrap().clone();
+    shift.rows[0].at=Some(Point{x:2.,y:0.});
+    let mut raw=Vec::new();
+    strips::append(&mut raw,d.dimensions(),17,5,&[pixel]).unwrap();
+    let slot=format!("{EDGE_PREFIX}{}",source::hash(&raw,&ctx).unwrap());
+    let mut broken=raw.clone();
+    broken[22]^=3;
+    d.assets.insert(slot.clone(),broken.into());
+    let before=d.clone();
+    assert!(comps::project(&mut d,&shift,CAP,&ctx).is_err());
+    assert_eq!(d.assets,before.assets);
+    assert_eq!(d.active_layer().metadata,before.active_layer().metadata);
+    assert!(d.active_layer().pixels.same(&before.active_layer().pixels));
+    let valid:Arc<[u8]>=raw.into();
+    d.assets.insert(slot.clone(),valid.clone());
+    comps::project(&mut d,&shift,CAP,&ctx).unwrap();
+    assert!(Arc::ptr_eq(&valid,&d.assets[&slot]));
+    comps::project(&mut d,book.find(id).unwrap(),CAP,&ctx).unwrap();
+    assert_eq!(d.active_layer().pixels.pixel(15,5),pixel);
+}
+
+#[test]
 fn comp_translation_retains_margin_pixels_mask_origins_and_unrelated_new_paint(){
     use canvas::history::comps::{Book,Flags,EDGE_PREFIX};
     let ctx=Context::standalone();

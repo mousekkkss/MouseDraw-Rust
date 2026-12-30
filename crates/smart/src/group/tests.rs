@@ -180,6 +180,61 @@ fn hidden_child_keeps_selection_channels_and_unknown_extensions_without_overlayi
 }
 
 #[test]
+fn a_snapshot_after_expansion_keeps_live_pixels_and_never_reuses_retired_numbers(){
+    let ctx=Context::standalone();
+    let mut d=margin_source(81);
+    d.layers.truncate(1);d.planes.clear();
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),json!({"image":9,"mask":5,"future":309}).to_string().into());
+    let used=prepare_canvas(&mut d,false,CAP,&ctx).unwrap();
+    d.width=22;d.height=16;
+    comps::remap_edges(&mut d,[21,15],[1.,0.,0.,0.,1.,1.,0.,0.,1.],CAP-used,&ctx).unwrap();
+    let d=reopen(&d,&ctx);
+    let point=reopen(&isolate_layer(&d,1).unwrap(),&ctx);
+    assert!(point.assets.is_empty());
+    assert_eq!(point.active_layer().pixels.pixel(0,0),[593,1,2,0]);
+    assert_eq!(point.active_layer().mask.as_ref().unwrap().pixel(21,3),[849,1,2,0]);
+    let mut host=d.clone();
+    host.active_mut().pixels=Tiles::default();
+    let restored=restore_layer(point.clone(),host,CAP,&ctx).unwrap();
+    assert_eq!(restored.assets,d.assets);
+    assert_eq!(restored.active_layer().pixels.pixel(0,0),[593,1,2,0]);
+    assert_eq!(row(restored.active_layer())["future"],309);
+
+    let mark=json!({"image":9,"mask":5}).to_string();
+    let mut stale=d.clone();
+    stale.active_mut().metadata.insert(effect::OLD_ROW.into(),mark.clone().into());
+    assert!(isolate_layer(&stale,1).is_err());
+    let mut independent=point;
+    independent.active_mut().metadata.insert(effect::OLD_ROW.into(),mark.into());
+    let mut merged=restore_layer(independent,d.clone(),CAP,&ctx).unwrap();
+    let labels=row(merged.active_layer());
+    assert_ne!(labels["image"],9);assert_ne!(labels["mask"],5);
+    assert_eq!(prepare_canvas(&mut merged,false,CAP,&ctx).unwrap(),0);
+    assert_eq!(merged.assets,d.assets);
+}
+
+#[test]
+fn the_outer_mask_keeps_its_original_strip_slot_while_the_child_gets_only_its_own_pixels(){
+    let ctx=Context::standalone();
+    let mut d=margin_source(37);
+    d.layers.truncate(1);d.planes.clear();
+    d.active_mut().metadata.insert(effect::OLD_ROW.into(),json!({"image":9,"mask":5,"maskFeather":3}).to_string().into());
+    let id=convert(&mut d,&[],CAP,&ctx).unwrap();
+    assert_eq!(row(d.layer(id).unwrap())["mask"],5);
+    let child=source(&d,id,CAP,&ctx).unwrap().into_document();
+    assert!(child.active_layer().mask.is_none());
+    assert!(row(child.active_layer()).get("mask").is_none());
+    assert_eq!(child.assets.len(),1);
+    let mut d=reopen(&d,&ctx);
+    let n=comps::prepare_layers(&mut d,&[id],true,CAP,&ctx).unwrap();
+    assert!(n>0);
+    comps::move_for_transform(&mut d,id,[1.,0.,-2.,0.,1.,0.,0.,0.,1.],true,CAP-n,&ctx).unwrap().unwrap();
+    assert_eq!(d.layer(id).unwrap().mask.as_ref().unwrap().pixel(19,2),[805,1,2,0]);
+    assert_eq!(d.layer(id).unwrap().mask_feather(),3.);
+    assert_eq!(d.assets["mds1.asset.0"].as_ref(),[88,78,34,55]);
+}
+
+#[test]
 fn old_psd_feather_follows_the_mask_to_the_outer_instance(){
     let ctx=Context::standalone();
     let mut d=sheet();
