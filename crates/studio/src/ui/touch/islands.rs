@@ -110,10 +110,17 @@ impl Desk {
         let room = s.width() - self.shell.window_width();
         let top = s.top() + 10.;
         let h = if s.height() < 590. { 43. } else { 49. };
-        let mix=self.tool_id()==276&&room>=780.;
-        let right=if room>=664.{if mix{276.}else{229.}}
-            else if room>=522.{183.}else if room>=431.{136.}else{92.};
-        let left = (room - right - 35.).clamp(53., 355.);
+        // Determine functions before adding a slot. Using the enlarged
+        // width as a breakpoint would also enable an unrelated button.
+        let base = if room >= 664. { 229. } else if room >= 522. { 183. }
+                   else if room >= 431. { 136. } else { 92. };
+        let mix = self.tool_id() == 276 && room >= base + 47. + 35. + 112.;
+        let right = base + if mix { 47. } else { 0. };
+        let mut left = (room - right - 35.).clamp(53., 355.);
+        if mix && room - left - base - 55. >= 93. {
+            // Preserve an already visible project title in portrait.
+            left = left.min(room - right - 55. - 93.);
+        }
         surface(
             ctx,
             "float-start",
@@ -151,13 +158,13 @@ impl Desk {
             let slot=|x|cell(x,r.top()+4.,43.,h-8.);
             if mix{
                 at-=47.;
-                self.smudge_settings(ui,slot(at));
+                self.smudge_settings(ui, cell(at, r.top() + 3., 43., h - 6.));
             }
-            if right>=158.{
+            if base>=158.{
                 at-=47.;
                 self.touch_ai(ui,slot(at));
             }
-            if right>=208.{
+            if base>=208.{
                 at-=47.;
                 self.touch_materials(ui,slot(at));
             }

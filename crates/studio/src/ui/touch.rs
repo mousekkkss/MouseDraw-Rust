@@ -309,20 +309,30 @@ impl Desk {
                         separator(ui, x, y);
                     }
                 }
-                if width>540.{
-                    let slot=if width<795.{41.}else{47.};
-                    x-=slot+3.;
-                    if width>860.&&self.tool_id()==276{
-                        self.smudge_settings(ui,cell(x,y-21.,slot-3.,42.));
-                        x-=slot;
-                    }
-                    self.touch_ai(ui,cell(x,y-21.,slot-3.,42.));
-                    if width>=795.{
-                        x-=slot;
-                        self.touch_materials(ui,cell(x,y-21.,slot-3.,42.));
-                    }
-                }
                 let layout = if width > 1080. { 71. } else { 36. };
+                // Keep the three pen slots fixed while the hold that
+                // activated smudge is still down. Fit its settings into
+                // the space before them, including portrait layouts.
+                let slot: f32 = if width < 795. { 41. } else { 47. };
+                let ai = width > 540.;
+                let materials = width >= 795.;
+                let other = if materials { 2. * slot } else if ai { slot } else { 0. };
+                let room = x - r.left() - layout - 7. - 112. - 3. - other;
+                let mix = self.tool_id() == 276 && room >= 32.;
+                if ai || mix { x -= 3.; }
+                if mix {
+                    let w = slot.min(room);
+                    x -= w;
+                    self.smudge_settings(ui, cell(x, y - 21., w - 3., 42.));
+                }
+                if ai {
+                    x -= slot;
+                    self.touch_ai(ui, cell(x, y - 21., slot - 3., 42.));
+                }
+                if materials {
+                    x -= slot;
+                    self.touch_materials(ui, cell(x, y - 21., slot - 3., 42.));
+                }
                 x -= layout + 7.;
                 self.touch_workspace(ui, cell(x, y - 20., layout, 40.), Mode::Tablet);
                 let avail = (x - r.left() - 8.).max(0.);

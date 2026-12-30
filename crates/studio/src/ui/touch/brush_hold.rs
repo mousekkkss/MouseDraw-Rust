@@ -312,6 +312,59 @@ mod tests {
     }
 
     #[test]
+    fn holding_smudge_keeps_all_pen_slots_and_its_popup_reachable_in_portrait() {
+        for mode in [Mode::Tablet, Mode::Float] {
+            let mut d = desk(mode);
+            let advance = |d: &mut Desk, millis: u64| {
+                let _ = d.run(Duration::from_secs_f64(d.now + millis as f64 * 0.001));
+            };
+            let pen_slots = |d: &Desk| [Tool::Brush, Tool::Smudge, Tool::Eraser]
+                .map(|tool| d.input.brush_buttons.visible[slot(tool)].unwrap().rect);
+            for (width, height, source) in [(752, 1100, Source::Finger),
+                (768, 1024, Source::Pen), (860, 1150, Source::Finger),
+                (1280, 800, Source::Pen), (720, 450, Source::Finger)]
+            {
+                d.size = [width * 2, height * 2];
+                d.select_tool(Tool::Brush);
+                for _ in 0..4 { advance(&mut d, 16); }
+                let original = pen_slots(&d);
+                let revision = d.editor.revision();
+                let at = original[1].center();
+                let t = (d.now * 1e6) as u64;
+                send(&mut d, source, Phase::Down, at, t);
+                send(&mut d, source, Phase::Up, at, t + 421_000);
+                advance(&mut d, 435);
+                for _ in 0..3 { advance(&mut d, 16); }
+                assert_eq!(d.tool, Tool::Smudge, "{mode:?} {width}");
+                assert_eq!(pen_slots(&d), original, "{mode:?} {width}");
+                assert!(!d.brush_open && !d.input.brush_buttons.captured());
+                let was = d.brush().sample_lower;
+                for title in ["涂抹混合", "采样可见下层", "关闭混合"] {
+                    let key = egui::Id::new(("smudge-mixture", title));
+                    let hit = d.context.read_response(key)
+                        .unwrap_or_else(|| panic!("missing {mode:?} {width} {title}"));
+                    let r = hit.interact_rect;
+                    assert!(r.width() >= 28. && r.height() >= 36., "{mode:?} {width} {title} {r:?}");
+                    assert!(d.context.screen_rect().contains_rect(r));
+                    assert!(!d.in_canvas(r.center()), "{mode:?} {width} {title}");
+                    if title == "涂抹混合" {
+                        assert!(original.iter().all(|b| !b.intersects(r)));
+                    }
+                    let t = (d.now * 1e6) as u64;
+                    send(&mut d, source, Phase::Down, r.center(), t);
+                    advance(&mut d, 16);
+                    send(&mut d, source, Phase::Up, r.center(), t + 24_000);
+                    for _ in 0..4 { advance(&mut d, 16); }
+                }
+                assert_ne!(d.brush().sample_lower, was, "{mode:?} {width}");
+                assert!(!d.context.memory(|m| m.any_popup_open()));
+                assert_eq!(d.editor.revision(), revision);
+                assert!(!d.editor.drawing() && d.input.contact.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn actual_current_tuning_is_copied_to_separate_tool_slots() {
         let mut d = desk(Mode::Tablet);
         d.brush_mut().size = 137.;
