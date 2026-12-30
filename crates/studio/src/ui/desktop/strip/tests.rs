@@ -228,3 +228,35 @@ fn save_failure_is_retryable_in_the_footer_even_with_a_separate_message() {
     assert!(d.projects.current.base.is_some());
     assert!(d.projects.current.path.as_ref().is_some_and(|file| file.starts_with(temp.path()) && file.is_file()));
 }
+
+#[test]
+fn options_wheel_reaches_the_last_action_without_zoom_and_each_tool_keeps_its_place() {
+    let key = egui::Id::new("desktop-pen-mode");
+    for width in [390, 720, 910, 1040] {
+        let mut d = desk([width, 755]);
+        let zoom = d.view.zoom;
+        let brush = d.brush().clone();
+        let initial = d.context.read_response(key).unwrap().rect;
+        let y = initial.center().y;
+        let scroll = |d: &mut Desk, dy: f32| {
+            d.event(Event::Scroll { x: 21. * d.ppp, y: y * d.ppp, dx: 0., dy });
+            for _ in 0..45 { frame(d); }
+        };
+        if initial.right() > width as f32 {
+            for _ in 0..3 { scroll(&mut d, -535.); }
+        }
+        let reached = response(&d, key);
+        assert!(reached.width() > 78., "{width} {reached:?}");
+        assert_eq!(d.view.zoom, zoom);
+        assert_eq!(d.brush(), &brush);
+        d.select_tool(Tool::Smudge);
+        for _ in 0..3 { frame(&mut d); }
+        assert!(d.context.read_response(key).unwrap().rect.right() > width as f32);
+        d.select_tool(Tool::Brush);
+        for _ in 0..3 { frame(&mut d); }
+        let still = response(&d, key);
+        assert!((still.left() - reached.left()).abs() < 2.);
+        click(&mut d, still.center(), 1);
+        assert!(d.catalogue.pen_open, "width={width}");
+    }
+}
