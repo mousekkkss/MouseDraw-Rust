@@ -158,12 +158,40 @@ fn parent(raw: &Value, group: bool, ids: &HashMap<String, u64>) -> Result<Option
     }
 }
 
+// Legacy names are authoritative. Reserve surviving numeric IDs before
+// assigning names added (or split off) in another editor.
+fn link_ids(layers: &[Value], groups: &[Value]) -> HashMap<String, u64> {
+    let mut ids = HashMap::new();
+    let mut used = HashSet::new();
+    let named = layers.iter().chain(groups).filter_map(|raw| {
+        raw["link"].as_str().filter(|s| !s.is_empty()).map(|name| (name, raw))
+    });
+    for (name, raw) in named.clone() {
+        if !ids.contains_key(name)
+            && let Some(id) = raw[STATE]["link"].as_str().and_then(|s| s.parse::<u64>().ok())
+            && id != 0 && used.insert(id)
+        {
+            ids.insert(name.to_owned(), id);
+        }
+    }
+    let mut next = 1;
+    for (name, _) in named {
+        if !ids.contains_key(name) {
+            while !used.insert(next) {
+                next += 1;
+            }
+            ids.insert(name.to_owned(), next);
+        }
+    }
+    ids
+}
+
 fn row(
     raw: Value,
     id: u64,
     group: bool,
     ids: &HashMap<String, u64>,
-    links: &mut HashMap<String, u64>,
+    links: &HashMap<String, u64>,
     planes: &mut [Option<Tiles>],
     warnings: &mut Vec<String>,
 ) -> Result<Layer> {
@@ -183,14 +211,7 @@ fn row(
     layer.opacity = unit(&raw["opacity"]);
     layer.fill_opacity = unit(&raw["fillOpacity"]);
     layer.tag = tag(&raw["colorTag"]);
-    if let Some(link) = raw["link"].as_str().filter(|v| !v.is_empty()) {
-        let next = links.len() as u64 + 1;
-        let token = raw[STATE]["link"]
-            .as_str()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(next);
-        layer.link = Some(*links.entry(link.to_string()).or_insert(token));
-    }
+    layer.link = raw["link"].as_str().and_then(|name| links.get(name)).copied();
     let code = raw["blend"].as_str();
     layer.passthrough = group && matches!(code, None | Some("pass"));
     if !layer.passthrough
@@ -248,7 +269,10 @@ fn arrange(
     let mut result = Vec::new();
     let mut open: Vec<(u64, Layer)> = Vec::new();
     let mut used = BTreeSet::new();
-    let mut next = (groups.len() + layers.len()) as u64 + 1;
+    // A restored paper can leave a hole at ID 1. The remaining IDs are
+    // positions in the original directory, not in the shorter layer list.
+    let mut count = groups.len() + layers.len();
+    let mut next = groups.iter().chain(&layers).map(|l| l.id).max().unwrap_or(0) + 1;
     for mut layer in layers {
         let chain = path(layer.parent)?;
         let shared = chain
@@ -262,9 +286,10 @@ fn arrange(
         for &original in &chain[shared..] {
             let mut g = (*templates[&original]).clone();
             if !used.insert(original) {
-                if next > 512 {
+                if count >= 512 {
                     return Err(RANGE.into());
                 }
+                count += 1;
                 if !warnings.iter().any(|w| w.contains("不连续")) {
                     warnings.push("旧图层组不连续，已按原绘制顺序拆分显示".into());
                 }
@@ -282,6 +307,18 @@ fn arrange(
     Ok(result)
 }
 
+// Only reverse the exact synthetic records produced by this exporter.
+// Flattening a reused marker would discard names, links, or new extensions.
+fn synthetic(row: &Value, prefix: &str, name: &str, fields: &[&str]) -> bool {
+    row["id"].as_str().and_then(|s| s.strip_prefix(prefix))
+        .is_some_and(|suffix| suffix.bytes().all(|b| b == b'_'))
+        && row["name"] == name
+        && row[STATE].as_object().is_some_and(|state| state.len() == 1)
+        && row.as_object().is_some_and(|o| o.keys().all(|k| {
+            matches!(k.as_str(), "id" | "name" | STATE) || fields.contains(&k.as_str())
+        }))
+}
+
 fn restore_selection(
     root: &mut Value,
     doc: &mut Document,
@@ -291,7 +328,8 @@ fn restore_selection(
     let Some(channels) = root.get_mut("channels").and_then(Value::as_array_mut) else {
         return Ok(());
     };
-    let Some(i) = channels.iter().position(|v| v[STATE]["selection"].is_u64()) else {
+    let Some(i) = channels.iter().position(|v| v[STATE]["selection"].is_u64()
+        && synthetic(v, "rust-selection", "当前选区", &["mask"])) else {
         return Ok(());
     };
     let source = planes
@@ -440,7 +478,7 @@ pub fn build(
             (raw_layers.len() + i + 1) as u64,
         );
     }
-    let mut links = HashMap::new();
+    let links = link_ids(&raw_layers, &raw_groups);
     let mut groups = Vec::new();
     for raw in raw_groups {
         let id = ids[raw["id"].as_str().ok_or(INVALID)?];
@@ -449,7 +487,7 @@ pub fn build(
             id,
             true,
             &ids,
-            &mut links,
+            &links,
             &mut planes,
             &mut warnings,
         )?);
@@ -461,6 +499,7 @@ pub fn build(
     let mut active = None;
     let mut advanced = false;
     let size = doc.dimensions();
+    let may_have_paper = raw_layers.len() > 1;
     for (i, raw) in raw_layers.into_iter().enumerate() {
         let id = i as u64 + 1;
         if raw["id"] == root["active"] {
@@ -482,8 +521,15 @@ pub fn build(
         {
             advanced = true;
         }
-        let paper = serde_json::from_value::<Color>(raw[STATE]["paper"].clone()).ok();
-        let l = row(raw, id, false, &ids, &mut links, &mut planes, &mut warnings)?;
+        let paper = if i == 0 && may_have_paper && active.is_none()
+            && raw["background"] == true && raw["blend"] == "source-over"
+            && synthetic(&raw, "rust-paper", "纸张", &["image", "opacity", "locked", "visible", "background", "blend"])
+        {
+            serde_json::from_value::<Color>(raw[STATE]["paper"].clone()).ok()
+        } else {
+            None
+        };
+        let l = row(raw, id, false, &ids, &links, &mut planes, &mut warnings)?;
         if i == 0
             && let Some(color) = paper
             && matches_paper(&l, color, size)

@@ -10,6 +10,7 @@ use std::{fs, io::Cursor, path::Path};
 use tempfile::tempdir;
 
 const LIMIT: usize = 64 << 20;
+mod compatibility;
 mod patterns;
 mod refine;
 mod vector;

@@ -168,11 +168,17 @@ fn fraction(v: &mut Value, field: &str, number: u16) {
     }
 }
 
+#[derive(Default)]
+struct Links {
+    by_id: HashMap<u64, String>,
+    used: HashSet<String>,
+}
+
 fn fields(
     row: &mut Value,
     layer: &Layer,
     ids: &HashMap<u64, String>,
-    links: &mut HashMap<u64, String>,
+    links: &mut Links,
 ) -> Result<()> {
     row["id"] = json!(ids[&layer.id]);
     row[STATE]["id"] = json!(layer.id.to_string());
@@ -210,10 +216,12 @@ fn fields(
         remove(row, parent);
     }
     if let Some(link) = layer.link {
-        let original = row["link"].as_str().filter(|id| !id.is_empty());
-        let value = links
+        // Re-linking a subset of an imported group leaves the same legacy
+        // name on independent links. Never merge these on the next open.
+        let original = row["link"].as_str();
+        let value = links.by_id
             .entry(link)
-            .or_insert_with(|| original.map_or_else(|| format!("rust-{link}"), str::to_owned));
+            .or_insert_with(|| name(&mut links.used, original, &format!("rust-{link}")));
         row["link"] = json!(value);
         row[STATE]["link"] = json!(link.to_string());
     } else {
@@ -316,7 +324,7 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
     }
     let mut layers = Vec::new();
     let mut groups = Vec::new();
-    let mut links = HashMap::new();
+    let mut links = Links::default();
     if let Some(color) = doc.paper {
         let index = builder.add(&Value::Null, Plane::Constant(color))?;
         let id = name(&mut used, None, "rust-paper");
