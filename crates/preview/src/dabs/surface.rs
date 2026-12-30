@@ -512,7 +512,7 @@ impl Backdrop {
         })
     }
 
-    fn anchor(&mut self, doc:&Document, origin:&Tiles) {
+    pub(super) fn anchor(&mut self, doc:&Document, origin:&Tiles) {
         // An empty pre-stroke plane is implicit. An unchanged plane can
         // share the existing GPU binding with the confirmed pixels.
         self.bits |= 8;

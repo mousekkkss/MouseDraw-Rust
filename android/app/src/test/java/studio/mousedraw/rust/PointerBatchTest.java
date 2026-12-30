@@ -53,6 +53,28 @@ public class PointerBatchTest {
         assertEquals(0, rows.get(2).getFloat(44), 0);
     }
 
+    @Test public void staleAndMalformedLiftsUseTheLastRealAxesAndReleasePressureAndButtons() {
+        batch.sample(DOWN, ERASER, 3, PEN_ID, 7000, 21, 31, 0.8f, 0.5f, 0, true);
+        batch.sample(UP, PEN, 2, PEN_ID, 6000, 99, 77, 1, 0.7f, 2);
+        batch.sample(DOWN, PEN, 1, PEN_ID, 7500, 25, 35, 0.4f, 0.48f, 0.7f);
+        batch.sample(UP, PEN, 2, PEN_ID, 7800, Float.NaN, 44, 1, 0.9f, 1);
+        sample(DOWN, PEN, PEN_ID, 8000);
+        batch.flush();
+        assertEquals(5, rows.size());
+        assertEquals(1 << 16 | ERASER << 8 | UP, rows.get(1).getInt(16));
+        assertEquals(7000, rows.get(1).getLong(8));
+        assertEquals(7800, rows.get(3).getLong(8));
+        for (int i : new int[]{1, 3}) {
+            ByteBuffer last = rows.get(i - 1), lift = rows.get(i);
+            for (int axis : new int[]{24, 28, 36, 40, 44}) {
+                assertEquals(last.getFloat(axis), lift.getFloat(axis), 0);
+            }
+            assertEquals(0, lift.getFloat(32), 0);
+            assertEquals(0, lift.getInt(20));
+        }
+        assertEquals(rows.get(2).getFloat(44), rows.get(4).getFloat(44), 0);
+    }
+
     @Test public void sustainedInputPreservesSubpixelsAndEqualTimestampsAcrossBuffers() {
         long start = 1L << 44;
         sample(DOWN, PEN, PEN_ID, start);

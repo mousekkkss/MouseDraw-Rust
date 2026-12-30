@@ -66,6 +66,7 @@ final class PointerBatch {
     boolean stalePenMove(long id, long time) {
         // Most moves do not need a second contact lookup. On overlap check
         // the exact contact, since a different digitizer may have moved too.
+        if (contacts.isEmpty()) return true;
         if (time >= lastPen) return false;
         Contact p = contact(id);
         return p == null || time < p.time;

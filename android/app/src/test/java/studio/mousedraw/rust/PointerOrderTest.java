@@ -30,6 +30,27 @@ public class PointerOrderTest {
         assertTrue(frame(MotionEvent.ACTION_UP, 1, 1, 2, false).isEmpty());
     }
 
+    @Test public void staleButtonSnapshotCannotConfirmOrReleaseAnExplicitPress() {
+        PointerBatch batch = new PointerBatch((bytes, owner) -> owner.recycle(bytes));
+        StylusButtons state = new StylusButtons();
+        long pen = id(3, PEN, 2);
+        int held = MotionEvent.BUTTON_STYLUS_PRIMARY;
+        assertTrue(state.action(held, 3, true));
+        int mask = PointerStream.snapshot(batch, state, PEN, DOWN, pen, 5000, 0);
+        assertEquals(3, mask);
+        batch.sample(DOWN, PEN, mask, pen, 5000, 1, 2, 0.5f, 0.2f, 0);
+        // The old packet must not turn a key-only latch into a confirmed
+        // snapshot, which would release the button on the next zero mask.
+        assertEquals(-1, PointerStream.snapshot(batch, state, PEN, MOVE, pen, 4000, held));
+        assertEquals(3, PointerStream.snapshot(batch, state, PEN, MOVE, pen, 5000, 0));
+        assertEquals(3, PointerStream.snapshot(batch, state, PEN, MOVE, pen, 5000, held));
+        assertEquals(-1, PointerStream.snapshot(batch, state, PEN, MOVE, pen, 4100, 0));
+        assertEquals(-1, PointerStream.snapshot(batch, state, PEN, HOVER, pen, 4200, 0));
+        assertEquals(1, PointerStream.snapshot(batch, state, PEN, MOVE, pen, 5100, 0));
+        batch.reset();
+        assertEquals(-1, PointerStream.snapshot(batch, state, PEN, MOVE, pen, 5200, held));
+    }
+
     @Test public void rejectedPalmNeverReplaysItsHistoryOrRemovesPenHistory() {
         assertEquals(Arrays.asList("0/0/1","0/1/1","0/-1/1","1/-1/0"),
                 frame(MotionEvent.ACTION_POINTER_DOWN, 1, 2, 2, false));
