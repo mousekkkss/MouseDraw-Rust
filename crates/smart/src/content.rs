@@ -384,11 +384,52 @@ pub(super) fn incoming_identities(parent:&Document,scene:&mut Document,budget:us
 /// a relative nor an absolute link from the file is interpreted as a path.
 pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
     ctx.checkpoint()?;
+    if d.layer(id).ok_or(MISS)?.metadata.contains_key(META){return Ok(());}
+    let mut next=d.clone();
+    upgrade_record(&mut next,id,budget,ctx)?;
+    ctx.checkpoint()?;
+    *d=next;
+    Ok(())
+}
+
+/// Resolve legacy placement against the old canvas, before changing any
+/// source planes, dimensions or precision. Linked peers are converted once.
+/// Depth changes leave file-backed and raw development recipes untouched.
+pub fn prepare_canvas(d:&mut Document,depth_only:bool,budget:usize,ctx:&Context)->Result<usize>{
+    ctx.checkpoint()?;
+    let old=|l:&Layer|!l.metadata.contains_key(META)&&is_smart(l);
+    if !d.layers.iter().any(old){return Ok(0);}
+    let mut next=d.clone();
+    let mut free=budget;
+    for i in 0..next.layers.len(){
+        ctx.checkpoint()?;
+        let l=&next.layers[i];
+        if !old(l){continue;}
+        if depth_only{
+            let row=serde_json::from_str::<Row<Legacy>>(legacy_row(l,free)?).map_err(|_|BAD)?.smart;
+            if row.attachment.is_some()||row.develop.is_some(){continue;}
+        }
+        let id=l.id;
+        let charge=upgrade_record(&mut next,id,free,ctx)?;
+        free=free.checked_sub(charge).ok_or(LIMIT)?;
+    }
+    ctx.checkpoint()?;
+    *d=next;
+    Ok(budget-free)
+}
+
+// The caller owns a private candidate. Failure never publishes any peer.
+fn upgrade_record(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<usize>{
     let l=d.layer(id).ok_or(MISS)?;
-    if l.metadata.contains_key(META){return Ok(());}
     let data=serde_json::from_str::<Row<Legacy>>(legacy_row(l,budget)?).map_err(|_|BAD)?.smart;
     if data.develop.is_some(){return Err("显影对象请先在原稿上完成显影或栅格化副本".into());}
     let peers=legacy_peers(d,id,&data,budget,ctx)?;
+    let mut retained=512usize;
+    for p in &peers{
+        let raw=legacy_row(d.layer(p.id).ok_or(MISS)?,budget)?;
+        retained=retained.saturating_add(raw.len()).saturating_add(4096);
+    }
+    let budget=budget.checked_sub(retained).ok_or(LIMIT)?;
     let linked=data.linked.is_some();
     let attachment=data.attachment;
     let slot=data.slot()?;
@@ -415,8 +456,13 @@ pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
         let free=budget.checked_sub(cache.retained).ok_or(LIMIT)?;
         (Source::from_document(scene,&l.name,free,ctx)?,Some(cache.origin))
     };
-    let mut next=d.clone();
     let mut item=src.item(d,Matrix::IDENTITY,linked);
+    let size=src.size();
+    // The input attachment (when present) is already held by the document.
+    // A freshly encoded plane is an additional allocation.
+    if attachment.is_none(){retained=retained.checked_add(src.bytes.len()).ok_or(LIMIT)?;}
+    let bytes=src.bytes;
+    drop(src.doc);
     for peer in peers{
         ctx.checkpoint()?;
         let initial=if let Some([x,y])=origin{
@@ -424,15 +470,14 @@ pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
             // matrix. Its local (0, 0) is the old cache's top left.
             Matrix([1.,0.,x as f64,0.,1.,y as f64,0.,0.,1.])
         }else if let Some(map)=peer.placement{
-            Matrix::rescale(src.size(),[1,1]).then(matrix(map))
-        }else{Matrix::rescale(src.size(),d.dimensions())};
+            Matrix::rescale(size,[1,1]).then(matrix(map))
+        }else{Matrix::rescale(size,d.dimensions())};
         item.reset=initial;
         item.matrix=initial.then(matrix(peer.matrix));
         item.variant=peer.variant;
-        item.store(next.layer_mut(peer.id).ok_or(MISS)?)?;
+        item.store(d.layer_mut(peer.id).ok_or(MISS)?)?;
     }
-    next.assets.insert(item.key(),src.bytes);
+    d.assets.insert(item.key(),bytes);
     ctx.checkpoint()?;
-    *d=next;
-    Ok(())
+    Ok(retained)
 }

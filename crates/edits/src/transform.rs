@@ -11,6 +11,11 @@ mod layers;
 #[cfg(test)]mod tests;
 pub use matrix::{Matrix,convex,bilinear,add,sub,scale,mix};
 pub use layers::{Scope,Options,targets,apply,range,remap_document};
+/// Keep the original unprojected cache before any operation changes a plane.
+pub(crate) fn prepare_smart(doc:&mut Document,depth_only:bool,w:&mut Work<'_>)->Result<()>{
+    let charge=mousedraw_smart::prepare_canvas(doc,depth_only,w.remaining(),w.ctx)?;
+    w.reserve(charge)
+}
 pub(crate) fn replace_smart(doc:&mut mousedraw_canvas::Document,matrix:[f64;9],w:&mut crate::Work<'_>)->crate::Result<()>{
     for i in 0..doc.layers.len(){
         let l=&doc.layers[i];

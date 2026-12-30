@@ -133,7 +133,7 @@ impl Grid{
             let block=self.page(key,blank,depth,w,|x,y|{
                 let k=tiles::coord(x,y);
                 if last!=Some(k){last=Some(k);tile=src.tile(k);}
-                tile.map_or(blank,|t|t.pixels()[tiles::offset(x,y)])
+                tile.map_or(blank,|t|t.span(tiles::offset(x,y),1)[0])
             })?;
             store(&mut dest,key,block,blank);
         }
@@ -178,6 +178,7 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     if doc.dimensions()==size{return Ok(());}
     let grid=Grid::new(doc.dimensions(),size,kernel,w)?;
     let mut next=doc.clone();
+    crate::transform::prepare_smart(&mut next,false,w)?;
     let transform=[size[0] as f32/doc.width as f32,0.,0.,size[1] as f32/doc.height as f32,0.,0.];
     mousedraw_canvas::history::comps::remap(&mut next,[size[0] as f64/doc.width as f64,0.,0.,size[1] as f64/doc.height as f64])?;
     mousedraw_paths::transform(&mut next,None,|[x,y]|[x*size[0] as f64/doc.width as f64,y*size[1] as f64/doc.height as f64])?;

@@ -117,11 +117,11 @@ fn transform_part(surface:Surface<'_>,selection:&Selection,after:&Selection,opti
     let mut result=surface.data.clone();
     for key in keys{
         w.page()?;
-        let mut block=surface.data.tile(key).map_or_else(||vec![base;PIXELS],|p|p.pixels().to_vec());
+        let mut block=surface.data.tile(key).map_or_else(||vec![base;PIXELS],|p|p.read_pixels().into_owned());
         let a=selection.page(key);let coverage=after.page(key);let top=lifted.tile(key);
         for (i,p) in block.iter_mut().enumerate(){
             let v=if options.copy{0}else{a.map_or(selection.base(),|q|q[i])};
-            let moved=top.map_or(CLEAR,|t|t.pixels()[i]);
+            let moved=top.map_or(CLEAR,|t|t.span(i,1)[0]);
             if mask{
                 let old=mul(p[3],!v);
                 let mix=coverage.map_or(after.base(),|q|q[i]);
@@ -229,6 +229,7 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     if size.iter().any(|&v|v==0||v>MAX_SIDE){return Err("变换目标尺寸无效".into());}
     let src=doc.dimensions();
     let mut next=doc.clone();
+    super::prepare_smart(&mut next,false,w)?;
     mousedraw_paths::transform(&mut next,None,|p|field.map_point(p))?;
     mousedraw_guides::transform(&mut next,None,|p|field.map_point(p))?;
     mousedraw_measure::transform(&mut next,src,size,|p|field.map_point(p))?;

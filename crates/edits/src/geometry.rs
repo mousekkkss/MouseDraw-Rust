@@ -8,6 +8,7 @@ mod scale;
 pub(crate) use scale::Accumulator;
 pub use scale::{Kernel,resize,proxy};
 #[cfg(test)]mod tests;
+#[cfg(test)]mod originals;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 pub enum Basis{Upright,FlipX,FlipY,Clockwise,Counterclockwise,Half}
@@ -149,7 +150,7 @@ impl Layout{
                         }
                         w.page()?;
                         let mut block=vec![blank;PIXELS];
-                        self.indices(key,|i,[x,y]|block[i]=tile.pixels()[tiles::offset(x,y)]);
+                        self.indices(key,|i,[x,y]|block[i]=tile.span(tiles::offset(x,y),1)[0]);
                         let result=Arc::new(Tile::from_pixels(block).ok_or("图块无效")?);
                         cache.insert(id,result.clone());
                         out.set(key,Some(result));
@@ -164,7 +165,7 @@ impl Layout{
             self.indices(key,|i,[x,y]|{
                 let k=tiles::coord(x,y);
                 if current!=Some(k){cached=src.tile(k);current=Some(k);}
-                if let Some(t)=cached{block[i]=t.pixels()[tiles::offset(x,y)];}
+                if let Some(t)=cached{block[i]=t.span(tiles::offset(x,y),1)[0];}
             });
             store(&mut out,key,block,blank);
         }
@@ -191,6 +192,7 @@ impl Layout{
         if self.source!=doc.dimensions(){return Err("画布尺寸已发生变化".into());}
         if self.id(){return Err("画布尺寸未变化".into());}
         let mut next=doc.clone();
+        crate::transform::prepare_smart(&mut next,false,w)?;
         let [a,b,c,d,tx,ty]=self.matrix().map(f64::from);
         mousedraw_canvas::history::comps::remap(&mut next,[a,b,c,d])?;
         mousedraw_paths::transform(&mut next,None,|[x,y]|[a*x+c*y+tx,b*x+d*y+ty])?;
@@ -223,8 +225,14 @@ impl Layout{
 /// selections, masks and embedded files remain lossless.
 pub fn change_depth(doc:&mut Document,depth:Depth,w:&mut Work<'_>)->Result<()>{
     if doc.depth==depth{return Err("当前已是所选通道位深".into());}
+    if depth==Depth::Sixteen&&!doc.layers.iter().any(mousedraw_smart::is_smart){
+        w.checkpoint()?;
+        doc.depth=depth;
+        return Ok(());
+    }
+    let mut next=doc.clone();
+    crate::transform::prepare_smart(&mut next,true,w)?;
     if depth==Depth::Eight{
-        let mut next=doc.clone();
         let mut converted=BTreeMap::new();
         for l in &mut next.layers{
             let mut dest=Tiles::default();
@@ -235,13 +243,13 @@ pub fn change_depth(doc:&mut Document,depth:Depth,w:&mut Work<'_>)->Result<()>{
                     dest.set(key,Some(Arc::clone(prev)));
                     continue;
                 }
-                if page.pixels().iter().all(|p|p.iter().all(|v|v%257==0)){
+                if (0..SIDE).all(|y|page.row(y).iter().all(|p|p.iter().all(|v|v%257==0))){
                     w.reserve(96)?;
                     dest.set(key,Some(page.clone()));
                     continue;
                 }
                 w.page()?;
-                let opaque=page.pixels().iter().map(|&p|quantize(p,depth)).collect();
+                let opaque=(0..SIDE).flat_map(|y|page.row(y)).map(|&p|quantize(p,depth)).collect();
                 let result=Arc::new(Tile::from_pixels(opaque).ok_or("位深转换失败")?);
                 converted.insert(id,result.clone());
                 dest.set(key,Some(result));
@@ -249,9 +257,10 @@ pub fn change_depth(doc:&mut Document,depth:Depth,w:&mut Work<'_>)->Result<()>{
             l.pixels=dest;
         }
         next.paper=doc.paper.map(|p|quantize(p,depth));
-        *doc=next;
     }
-    doc.depth=depth;
+    next.depth=depth;
+    w.checkpoint()?;
+    *doc=next;
     Ok(())
 }
 
@@ -265,7 +274,7 @@ pub fn bounds(tiles:&Tiles,size:Coord,w:&Work<'_>)->Result<Option<[u32;4]>>{
         if n==0||(x0>=l&&y0>=t&&x0+EDGE<=r&&y0+EDGE<=b){continue;}
         for y in y0..(y0+EDGE).min(size[1]){
             let i=(y-y0) as usize*SIDE;
-            let row=&page.pixels()[i..i+n];
+            let row=page.span(i,n);
             if let Some(index)=row.iter().position(|c|c[3]>0){
                 l=l.min(x0+index as u32);
                 r=r.max(x0+1+row.iter().rposition(|c|c[3]>0).unwrap_or(index) as u32);
