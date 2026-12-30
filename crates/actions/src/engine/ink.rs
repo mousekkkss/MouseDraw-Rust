@@ -269,6 +269,11 @@ impl Cost {
             // Smudge has per-arm masks with different source directions.
             let planes = if spec.tool == Tool::Smudge { b.symmetry.count() as usize } else { 1 };
             aux = (3 * BYTES + 4096) * planes;
+        } else if spec.tool == Tool::Smudge && b.requires_smudge_tiles() {
+            // The group has at most an A16 footprint and an A16 ceiling
+            // per arm, with a sparse 32-pixel directory for each plane.
+            let masks = if b.dynamic_ceiling() { BYTES / 2 } else { BYTES / 4 };
+            aux = (masks + 8192) * b.symmetry.count() as usize;
         }
         if total_work>512_000_000. || total_marks>2_000_000. {
             return Err("笔画的累计绘制量过大".into());

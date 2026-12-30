@@ -23,6 +23,7 @@ mod replay;
 mod response;
 mod sampling;
 mod pull;
+mod smudge;
 
 const W: usize = 83;
 const H: usize = 43;

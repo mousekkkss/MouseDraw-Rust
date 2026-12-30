@@ -5,11 +5,27 @@
 use crate::{Brush, Dab, Dynamics, InkPoint, Symmetry, TipShape, Tool};
 
 impl Brush {
+    /// General tips use a sparse mask per measured pickup. An earlier
+    /// renderer moved pigment between consecutive (even scattered) dabs,
+    /// so these strokes must use authoritative tiles on the old protocol.
+    pub fn requires_smudge_tiles(&self) -> bool {
+        Pull::for_tool(self, Tool::Smudge).is_none()
+    }
+
     /// The strength slider scales the amount of transported pigment. At
     /// maximum pressure a single pickup keeps 17% of the destination.
     pub fn smudge_gain(&self) -> f64 {
         f64::from(self.opacity) * f64::from(self.smudge_strength) * 0.83
     }
+}
+
+/// Divide each *reported* interval independently. A turn or lift never
+/// vanishes inside a long, coalesced segment. Preserve the original endpoint.
+pub(crate) fn pickups(start: InkPoint, end: InkPoint, size: f32) -> impl Iterator<Item = InkPoint> {
+    let length = f64::from(end.x - start.x).hypot(f64::from(end.y - start.y));
+    let step = (0.105 * f64::from(size)).max(2.);
+    let count = (length / step).ceil().clamp(1., 160.) as u32;
+    (1..=count).map(move |i| start.between(end, f64::from(i) / f64::from(count)))
 }
 
 /// The final mask of a soft smudge group carries the offset to read from and

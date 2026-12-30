@@ -223,6 +223,36 @@ fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc5() {
 }
 
 #[test]
+fn grouped_scatter_smudge_travels_as_exact_tiles_instead_of_different_legacy_marks() {
+    let mut h = host(blank());
+    let mut sender = attach(&mut h, 5);
+    let mut peer = attach(&mut h, 6);
+    ink(&mut sender, stroke(3, 39.));
+    settle(&mut h, &mut sender);
+    settle(&mut h, &mut peer);
+    let mut replay = stroke(5, 39.);
+    replay.spec.tool = Tool::Smudge;
+    replay.spec.brush = Brush {
+        size: 28., scatter: 0.18, count: 3, pressure_size: false,
+        ..Brush::studio_default(Tool::Smudge)
+    }.normalized();
+    assert!(replay.spec.brush.requires_smudge_tiles());
+    assert!(!replay.portable());
+    assert!(postcard::to_allocvec(&replay).is_err());
+    let before = fingerprint(h.doc());
+    ink(&mut sender, replay);
+    let offer = wire(sender.drain().pop().unwrap());
+    assert!(matches!(&offer.body, Body::Offer(_, ops)
+        if ops.len() == 1 && matches!(ops[0].action, Action::Tiles(_))));
+    h.receive(5, offer).unwrap();
+    settle(&mut h, &mut sender);
+    settle(&mut h, &mut peer);
+    assert_ne!(fingerprint(h.doc()), before);
+    equal(&h, &sender);
+    equal(&h, &peer);
+}
+
+#[test]
 fn mirrored_sectors_keep_mdc6_compatible_by_sending_exact_tiles(){
     use mousedraw_ink::Symmetry;
     let mut h=host(blank());

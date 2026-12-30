@@ -259,7 +259,8 @@ impl Plan {
         let swept = tool == Tool::Smudge || brush.continuous(tool);
         // A round untextured profile is rotation invariant. Use the same
         // basis on both sides of a clipped seam to avoid one-bit fringes.
-        let circular=!self.1.is_empty()&&mark.dab.shape==DabShape::Round&&mark.dab.ratio==1.
+        // Even a perfectly circular smudge still rotates its transport vector.
+        let circular=tool!=Tool::Smudge&&!self.1.is_empty()&&mark.dab.shape==DabShape::Round&&mark.dab.ratio==1.
             &&brush.tip_at(mark.dab.tip_index).is_none()&&brush.dual.is_none()
             &&!brush.tilted_paper()&&!brush.tip_grain();
         let mut drawn = 0u32;

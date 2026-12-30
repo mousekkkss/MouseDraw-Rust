@@ -1,6 +1,8 @@
 //! Two independent stamp trains. A contains pigment and its untouched base,
 //! B only an A16 mask. Either train can revisit a pixel many packets later.
 //! Resolve dirty bits, never the entire accumulated bounding rectangle.
+//! For single-head smudges, only B is needed: accumulate the contact
+//! without duplicating the underlying RGBA planes in temporary memory.
 use super::*;
 use crate::{DualTip, dynamics::Mark, symmetry::Arm};
 
@@ -8,6 +10,7 @@ use crate::{DualTip, dynamics::Mark, symmetry::Arm};
 struct Masks {
     a: Option<Page>,
     b: Option<Box<[u16]>>,
+    ceiling: Option<Box<[u16]>>,
     rows: [u32; SIDE],
     listed: bool,
 }
@@ -50,17 +53,18 @@ impl Plane {
     pub(super) fn record(
         &mut self, surface: &impl Surface, mut x: u32, stop: u32, y: u32, tool: Tool,
         mark: Mark, head: &Head<'_>, variants: &[Head<'_>], dynamic: bool,
-        material: bool, fine: bool, wet: bool,
+        material: bool, fine: bool, wet: bool, single_pull: bool,
     ) {
         let dab = mark.dab;
         let row = y as usize % SIDE;
         let py = y as f32 + 0.5;
         while x < stop {
             let column = x as usize % SIDE;
-            let src = surface.row(x, y);
+            let src = if single_pull { &[][..] } else { surface.row(x, y) };
             let selection = if wet { None } else { surface.mask(x, y) };
             let mut n = (stop - x) as usize;
-            n = n.min(SIDE - column).min(src.len());
+            n = n.min(SIDE - column);
+            if !single_pull { n = n.min(src.len()); }
             if let Some(mask) = selection { n = n.min(mask.len()); }
             assert_ne!(n, 0, "empty surface span");
             let key = (x / SIDE as u32, y / SIDE as u32);
@@ -79,16 +83,24 @@ impl Plane {
                     store.take().unwrap().entry(key).or_default()
                 });
                 let k = row * SIDE + column + i;
-                if mark.secondary() {
+                if mark.secondary() || single_pull {
                     let mask = masks.b.get_or_insert_with(|| vec![0; SIDE * SIDE].into_boxed_slice());
                     let prior = mask[k];
+                    let mut raised = false;
+                    if single_pull && dynamic {
+                        let peaks = masks.ceiling.get_or_insert_with(|| vec![0; SIDE * SIDE].into_boxed_slice());
+                        let paper = if material { head.shared_limit(variants, px, py) } else { 1. };
+                        let limit = unit(dab.ceiling * paper);
+                        raised = peaks[k] < limit;
+                        peaks[k] = peaks[k].max(limit);
+                    }
                     if fine {
                         let density = f64::from(cover) * f64::from(dab.flow);
                         mask[k] = (f64::from(prior) + f64::from(u16::MAX - prior) * density).round() as u16;
                     } else {
                         mask[k] = prior + mul(u16::MAX - prior, amount);
                     }
-                    if prior == mask[k] { continue; }
+                    if !raised && prior == mask[k] { continue; }
                 } else {
                     let page = masks.a.get_or_insert_with(|| Page::new(dynamic));
                     let ink = if tool != Tool::Brush {
@@ -130,8 +142,8 @@ impl Raster {
         self.dual = None;
     }
 
-    pub(crate) fn resolve_dual(
-        &mut self, surface: &mut impl Surface, brush: &Brush, tip: &DualTip,
+    pub(crate) fn resolve_masks(
+        &mut self, surface: &mut impl Surface, brush: &Brush, tip: Option<&DualTip>,
         tool: Tool, alpha: u16, movement: [f32; 2],
     ) {
         let Some(mut layers) = self.dual.take() else { return };
@@ -142,8 +154,9 @@ impl Raster {
             layers.pending[1] += movement[1];
             let [x, y] = layers.pending;
             let distance = x.hypot(y);
-            // Down only collects the first pair of masks. Conversely a
-            // short move can precede both of the next spaced impressions.
+            // Down collects a mask but never moves pigment, even when a
+            // dozen scattered copies land at different positions. A move
+            // shorter than the spacing carries its displacement forward.
             if distance == 0. || layers.planes.iter().all(|p| p.dirty.is_empty()) {
                 self.dual = Some(layers);
                 return;
@@ -166,7 +179,7 @@ impl Raster {
             if transport {
                 let delta = plane.arm.vector(source);
                 if delta != [0.; 2] {
-                    self.transport_dual(surface, plane, &paint, delta);
+                    self.transport_masks(surface, plane, &paint, delta);
                 }
                 // A pickup consumes both temporary planes. A later mark
                 // must never drag through an old secondary footprint.
@@ -201,7 +214,7 @@ impl Raster {
 
     /// Pin the full horizontal source span before changing the first tile
     /// of a scanline. Reverse the vertical order for upward source offsets.
-    fn transport_dual(
+    fn transport_masks(
         &mut self, surface: &mut impl Surface, plane: &mut Plane,
         paint: &Resolve<'_>, delta: [f32; 2],
     ) {
@@ -210,7 +223,7 @@ impl Raster {
         let mut left = w;
         let mut right = 0;
         plane.dirty.retain(|key| {
-            if plane.pages[key].a.is_none() { return false; }
+            if paint.tip.is_some() && plane.pages[key].a.is_none() { return false; }
             let x = key.0 * SIDE as u32;
             left = left.min(x);
             right = right.max(x.saturating_add(SIDE as u32).min(w));
@@ -244,7 +257,7 @@ impl Raster {
         &mut self, surface: &mut impl Surface, masks: &Masks, paint: &Resolve<'_>,
         start: u32, y: u32, source_x: u32,
     ) {
-        let a = masks.a.as_ref().unwrap();
+        let a = masks.a.as_ref();
         let deposition = paint.brush.deposition(paint.tool, paint.mask);
         let row = y as usize % SIDE;
         let bits = masks.rows[row];
@@ -263,12 +276,20 @@ impl Raster {
             for i in 0..n {
                 if bits & (1 << (col + i)) == 0 { continue; }
                 let k = row * SIDE + col + i;
-                let Deposit { original, paint: ink } = a.data[k];
-                if ink[3] == 0 || (paint.locked && original[3] == 0) { continue; }
                 let second = masks.b.as_ref().map_or(0, |b| b[k]);
-                let density = paint.tip.density(ink[3], second);
+                let (original, ink, density, peak) = if let Some(tip) = paint.tip {
+                    let primary = a.expect("resolved primary");
+                    let Deposit { original, paint: ink } = primary.data[k];
+                    if ink[3] == 0 { continue; }
+                    let peak = primary.peaks.as_ref().map_or(u16::MAX, |peaks| peaks[k]);
+                    (original, ink, tip.density(ink[3], second), peak)
+                } else {
+                    debug_assert_eq!(paint.tool, Tool::Smudge);
+                    let peak = masks.ceiling.as_ref().map_or(u16::MAX, |peaks| peaks[k]);
+                    (src[i], [0; 4], second, peak)
+                };
+                if paint.locked && original[3] == 0 { continue; }
                 let cap = selection.map_or(paint.cap, |m| mul(paint.cap, m[i]));
-                let peak = a.peaks.as_ref().map_or(u16::MAX, |peaks| peaks[k]);
                 let weight = if let Some(effect) = deposition {
                     mul(effect.coverage(density, peak, original[3]), cap)
                 } else {
@@ -314,7 +335,7 @@ impl Raster {
 struct Resolve<'a> {
     tool: Tool,
     brush: &'a Brush,
-    tip: &'a DualTip,
+    tip: Option<&'a DualTip>,
     mask: bool,
     locked: bool,
     cap: u16,

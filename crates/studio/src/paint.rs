@@ -55,6 +55,7 @@ impl DisplayInk {
         // A primary-only preview would paint an extra coat in the holes
         // left by a separately spaced second tip. Stream actual worker tiles.
         let preview = !brush.independent_dual()
+            && (spec.tool != Tool::Smudge || !brush.requires_smudge_tiles())
             && !brush.has_deposition(spec.tool)
             && !brush.path_geometry(spec.tool)
             && !brush.moving_paper()
@@ -965,6 +966,21 @@ mod tests {
     mod fence;
     mod segments;
     mod overlap;
+
+    #[test]
+    fn a_scattered_pickup_is_never_shown_as_individual_drags() {
+        let doc = Document::new(128, 32, Depth::Sixteen).unwrap();
+        let p = InkPoint::new(25., 18., 0.6, 13000);
+        let brush = Brush::studio_default(Tool::Smudge);
+        let mut spec = StrokeSpec { brush, tool: Tool::Smudge, color: [65535; 4], seed: 21 };
+        assert!(DisplayInk::new(&spec, &doc, p).preview);
+        spec.brush.count = 6;
+        spec.brush.scatter = 0.35;
+        let mut line = DisplayInk::new(&spec, &doc, p);
+        line.point(InkPoint { x: 65., time_us: 18000, ..p });
+        assert!(!line.preview && !line.predict && line.sampler.is_none());
+        assert!(line.dabs.is_empty() && line.expires.is_none());
+    }
 
     #[test]
     fn deposition_requires_the_true_layer_even_when_the_pen_is_opaque() {

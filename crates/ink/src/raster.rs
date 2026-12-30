@@ -301,14 +301,13 @@ impl Raster {
         if tool == Tool::Eraser && locked {
             return;
         }
-        let dynamic = tool != Tool::Smudge && brush.dynamic_ceiling();
+        let dynamic = brush.dynamic_ceiling();
         let material=brush.paper_enabled();
         let local_cap = unit(dab.ceiling);
-        let transport = brush.smudge_gain() * f64::from(dab.ceiling);
         let cap = match tool {
             Tool::Brush => mul(unit(brush.opacity), dab.color[3]),
             Tool::Eraser => unit(brush.opacity),
-            Tool::Smudge if transport == 0. => return,
+            Tool::Smudge if brush.drag == 0. || brush.smudge_gain() == 0. || dab.ceiling == 0. => return,
             Tool::Smudge => u16::MAX,
         };
         if cap == 0 {
@@ -354,9 +353,6 @@ impl Raster {
         if left >= right || top >= bottom {
             return;
         }
-        // Smudge diffusion depends on the original dab dimensions, even
-        // when clipping skips most of the source and destination spans.
-        let drag_size = (right - left, bottom - top);
         let mut oval = None;
         if dab.ratio < 1.
             && dab.shape == crate::DabShape::Round
@@ -373,10 +369,11 @@ impl Raster {
             }
             oval = Some(bands);
         }
-        if brush.independent_dual() {
+        let independent = brush.independent_dual();
+        if independent || tool == Tool::Smudge {
             let layers = self.dual.get_or_insert_with(Default::default);
             let plane = layers.plane(if tool == Tool::Smudge { index } else { 0 }, arm);
-            let peaks = brush.dynamic_ceiling() || material;
+            let peaks = dynamic || material;
             for y in top..bottom {
                 let (x, stop) = crop.map_or((left, right), |(region, pivot)| {
                     region.row(left, right, y, pivot)
@@ -384,27 +381,10 @@ impl Raster {
                 let (x, stop) = oval.as_ref().map_or((x, stop), |r| r.clip(y, x, stop));
                 if x < stop {
                     plane.record(surface, x, stop, y, tool, mark, &head, &variants, peaks,
-                        material, fine, wet);
+                        material, fine, wet, !independent);
                 }
             }
             return;
-        }
-        let mut delta = [0.0, 0.0];
-        if tool == Tool::Smudge {
-            let Some(old) = prior else { return };
-            let (dx, dy) = (old.x - dab.x, old.y - dab.y);
-            let reach = 2.0_f32.max(brush.size * 0.25);
-            let gain = 2.0 * brush.drag * reach / dx.hypot(dy).max(reach);
-            delta = [dx * gain, dy * gain];
-            if delta == [0.0, 0.0] {
-                return;
-            }
-        }
-        if tool == Tool::Smudge {
-            self.drag.begin(brush, drag_size.0, drag_size.1);
-            if mask_paint {
-                self.drag.lower = false;
-            }
         }
         // The capped brush needs both its accumulated density and the
         // untouched colour. It cannot use the direct source-over loop.
@@ -424,7 +404,7 @@ impl Raster {
             || mask_paint
             || locked
             || continuous
-            || (!capped_round && tool != Tool::Smudge && cap != u16::MAX)
+            || (!capped_round && cap != u16::MAX)
         {
             None
         } else if material_round {
@@ -448,14 +428,7 @@ impl Raster {
             && (brush.tip.is_some() || brush.sequence.is_some());
         #[cfg(test)]
         let image = image && !crate::tests::measurement::original_image();
-        for row in 0..bottom - top {
-            // Read in the direction opposite the drag so each source row is
-            // consumed before it is overwritten, including subpixel offsets.
-            let y = if delta[1] < 0.0 {
-                bottom - row - 1
-            } else {
-                top + row
-            };
+        for y in top..bottom {
             let arc = circle.as_ref().map(|c| c.row(y));
             let (mut x, mut stop) = if let Some(row) = &arc {
                 row.clip(left, right)
@@ -473,9 +446,6 @@ impl Raster {
                 continue;
             }
             let stamp = if image { head.image_row(y) } else { None };
-            if tool == Tool::Smudge {
-                self.drag.read(surface, left, right, y, delta, !self.scalar);
-            }
             let skip = settled.as_ref().and_then(|disc| disc.covered(y));
             while x < stop {
                 let mut right = stop;
@@ -541,13 +511,7 @@ impl Raster {
                         Tool::Eraser => {
                             row.apply(x, &pixels[..n], dest, |old, amount, _| erase(old, amount))
                         }
-                        Tool::Smudge => {
-                            let drag = &self.drag;
-                            row.apply(x, &pixels[..n], dest, |old, amount, i| {
-                                drag.sample((x - left) as usize + i)
-                                    .blend_span(old, f64::from(amount) / 65535. * transport)
-                            })
-                        }
+                        Tool::Smudge => unreachable!("smudges have a separate pickup mask"),
                     };
                     self.flush(surface, x, y, first, last);
                     x += n as u32;
@@ -555,8 +519,7 @@ impl Raster {
                 }
                 // Non-linear ink must see the original pixel throughout a stroke.
                 let capped = custom || dynamic || fine || deposition.is_some()
-                    || tool != Tool::Smudge
-                        && (mask.is_some() || cap != u16::MAX || (mask_paint && continuous));
+                    || mask.is_some() || cap != u16::MAX || (mask_paint && continuous);
                 if capped || continuous {
                     n = n.min(SIDE - x as usize % SIDE);
                 }
@@ -597,9 +560,6 @@ impl Raster {
                         continue;
                     }
                     let mut limit = mask.map_or(cap, |values| mul(cap, values[i]));
-                    if material && tool==Tool::Smudge {
-                        limit=mul(limit,unit(head.shared_limit(&variants,px,py)));
-                    }
                     if limit == 0 {
                         continue;
                     }
@@ -665,14 +625,6 @@ impl Raster {
                     });
                     let weight = mul(density, limit);
                     let color = match tool {
-                        Tool::Smudge if mask_paint => {
-                            let sample = self.drag.sample((x - left) as usize + i);
-                            let mut result = src;
-                            let alpha = src[3] as f64;
-                            result[3] = (alpha + (sample.alpha - alpha) * (weight as f64 / 65535.0 * transport))
-                                .round() as u16;
-                            result
-                        }
                         Tool::Brush | Tool::Eraser if mask_paint => {
                             paint_mask(base, paint, weight, tool == Tool::Eraser)
                         }
@@ -687,10 +639,7 @@ impl Raster {
                         Tool::Brush if !self.scalar && !locked => over_span(base, paint, weight),
                         Tool::Brush => over(base, paint, weight, locked),
                         Tool::Eraser => erase(base, weight),
-                        Tool::Smudge => {
-                            let sample = self.drag.sample((x - left) as usize + i);
-                            sample.blend(src, f64::from(weight) / 65535. * transport, locked)
-                        }
+                        Tool::Smudge => unreachable!("smudges have a separate pickup mask"),
                     };
                     if color != src {
                         self.changes[i] = color;

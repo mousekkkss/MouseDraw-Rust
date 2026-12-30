@@ -347,6 +347,9 @@ impl Stroke {
             || self.brush.dynamics.needs_length()
             || self.brush.controls.needs_length()
             || self.brush.independent_dual()
+            // An unfinished pickup may own an A16 mask and a displacement
+            // accumulated across a corner. Cursor alone cannot restore it.
+            || self.tool == Tool::Smudge
             || self.raster.abandoned
             || self.cursor.initial.is_none()
         {
@@ -506,16 +509,13 @@ impl Stroke {
     }
 
     fn trace(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
-        if self.tool == Tool::Smudge && self.brush.independent_dual()
+        if self.tool == Tool::Smudge && self.pull.is_none()
             && let Some(start) = self.cursor.point
         {
             // Each short pickup consumes only impressions since the last
             // transfer. Never interpolate between two measured segments.
-            let length = f64::from(point.x - start.x).hypot(f64::from(point.y - start.y));
-            let step = (0.105 * f64::from(self.brush.size)).max(2.);
-            let n = (length / step).ceil().clamp(1., 160.) as u32;
-            for i in 1..=n {
-                self.walk(start.between(point, f64::from(i) / f64::from(n)), surface, out, false);
+            for pickup in crate::pull::pickups(start, point, self.brush.size) {
+                self.walk(pickup, surface, out, false);
             }
             return;
         }
@@ -577,9 +577,10 @@ impl Stroke {
         } else {
             walk.trace(point);
         }
-        if let Some((tip, _)) = brush.second() {
+        let second = brush.second().map(|v| v.0);
+        if second.is_some() || tool == Tool::Smudge {
             let movement = before.map_or([0.; 2], |p| [p.x - point.x, p.y - point.y]);
-            raster.resolve_dual(surface, brush, tip, tool, self.color[3], movement);
+            raster.resolve_masks(surface, brush, second, tool, self.color[3], movement);
         }
         if brush.has_wet_edges(tool) {
             raster.resolve_wet(surface, brush, tool, self.color[3]);
@@ -648,7 +649,7 @@ impl PreviewSampler {
             self.size,
             &mut self.cursor,
             out,
-        ).trace(filtered);
+        ).trace_preview(filtered, self.pull.is_none());
         if let Some(pull) = &mut self.pull {
             pull.schedule(&self.brush, before, filtered, distance, out, first);
         }
@@ -680,7 +681,7 @@ impl PreviewSampler {
             &mut cursor,
             out,
         );
-        walker.trace(filtered);
+        walker.trace_preview(filtered, self.pull.is_none());
         if let Some(mut pull) = self.pull {
             drop(walker);
             pull.schedule(&self.brush, self.cursor.point, filtered, self.cursor.distance, out, first);
@@ -726,7 +727,7 @@ impl PreviewSampler {
             out,
         );
         if walker.cursor.point != Some(end) {
-            walker.trace(end);
+            walker.trace_preview(end, self.pull.is_none());
         }
         if self.pull.is_none() && (synthetic || self.tool == Tool::Smudge) {
             walker.cap(end);
@@ -774,6 +775,16 @@ struct Walker<'a, F> {
 }
 
 impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
+    fn trace_preview(&mut self, point: InkPoint, general: bool) {
+        if self.tool == Tool::Smudge && general && let Some(start) = self.cursor.point {
+            for pickup in crate::pull::pickups(start, point, self.brush.size) {
+                self.trace(pickup);
+            }
+        } else {
+            self.trace(point);
+        }
+    }
+
     fn cap(&mut self, point: InkPoint) {
         let needs_cap =
             self.tool == Tool::Smudge || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);

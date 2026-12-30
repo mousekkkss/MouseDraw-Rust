@@ -28,6 +28,7 @@ fn valid_spec(spec: &StrokeSpec) -> bool {
 fn compatible(spec:&StrokeSpec)->bool{
     let b=&spec.brush;
     !b.sampling.is_legacy_painter() && b.symmetry.base() == b.symmetry && b.supports_ink6()
+        && (spec.tool != mousedraw_canvas::Tool::Smudge || !b.requires_smudge_tiles())
 }
 // A small independent envelope caps nested controls/texture allocation
 // before the general brush deserializer sees any peer-supplied parameters.
