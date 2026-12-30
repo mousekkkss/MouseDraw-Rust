@@ -1,0 +1,179 @@
+//! Eyedropper and finger-hold colour are live previews until the real lift.
+//! A rejected contact must restore the previous swatch, including transparent ink.
+use super::{Desk, Phase, Pointer, Pos2, Source};
+use crate::View;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Preview {
+    project: u64,
+    layer: u64,
+    view: View,
+    scale: f32,
+    background: bool,
+    transparent: bool,
+    original: [u8; 3],
+    applied: Option<[u8; 3]>,
+    pending: Option<Pos2>,
+    hide: bool,
+    pub(super) invalid: bool,
+}
+
+impl Preview {
+    fn new(d: &Desk) -> Self {
+        let background = d.input.picker && d.input.pick_background;
+        Self {
+            project: d.projects.current.key,
+            layer: d.editor.doc().active,
+            view: d.view,
+            scale: d.ppp,
+            background,
+            transparent: d.shell.transparent,
+            original: if background { d.background } else { d.color },
+            applied: None,
+            pending: None,
+            hide: false,
+            invalid: false,
+        }
+    }
+    fn current(&self, d: &Desk) -> bool {
+        !self.invalid && d.projects.current.key == self.project
+            && d.editor.doc().active == self.layer && d.ppp == self.scale
+            && self.view.rect == d.view.rect && self.view.pan == d.view.pan
+            && self.view.zoom == d.view.zoom && self.view.radians == d.view.radians
+            && self.view.size == d.view.size && self.view.mirror == d.view.mirror
+            && (d.input.sampling.is_some() || d.input.gesture.sampling())
+    }
+}
+
+impl Desk {
+    /// Direct picks keep ownership even when a floating toolbar is crossed.
+    /// A held finger uses its own handoff logic for a second finger or pen.
+    pub(super) fn pick_pointer(&mut self, p: Pointer, pos: Pos2) -> bool {
+        let id = (p.source, p.id);
+        if self.input.pick.is_some_and(|v| !v.current(self)) {
+            self.cancel_pick();
+            return p.phase != Phase::Down;
+        }
+        if self.input.finger_hold.is_some() { return false; }
+        if self.input.gesture.sampling() {
+            if p.source != Source::Finger {
+                if p.phase != Phase::Down { return true; }
+                self.cancel_pick();
+            } else if self.input.gesture.contains(p.id) {
+                if p.phase == Phase::Leave {
+                    self.cancel_pick();
+                } else {
+                    self.gesture(p, pos);
+                }
+                return true;
+            }
+            return false;
+        }
+        let Some(owner) = self.input.sampling else { return false; };
+        if id != owner {
+            if p.phase == Phase::Down && owner.0 == Source::Finger
+                && matches!(p.source, Source::Pen | Source::Eraser)
+            {
+                self.cancel_pick();
+                return false;
+            }
+            return true;
+        }
+        match p.phase {
+            Phase::Move => self.move_pick(pos),
+            Phase::Up => self.accept_pick(pos),
+            Phase::Down | Phase::Cancel | Phase::Leave | Phase::Hover => {
+                self.cancel_pick();
+                return p.phase != Phase::Down;
+            }
+        }
+        true
+    }
+
+    fn apply_pick(&mut self, pos: Pos2) -> bool {
+        if !self.in_canvas(pos) { return false; }
+        let Some(rgb) = self.sample_color(pos) else { return false; };
+        let Some(t) = &mut self.input.pick else { return false; };
+        t.applied = Some(rgb);
+        self.input.pick_feedback = Some((pos, t.original, rgb));
+        self.input.hover = None;
+        if t.background {
+            self.background = rgb;
+        } else {
+            self.color = rgb;
+            self.shell.transparent = false;
+        }
+        true
+    }
+
+    pub(crate) fn pick(&mut self, pos: Pos2) {
+        self.input.pick = Some(Preview::new(self));
+        self.input.pick_feedback = None;
+        self.apply_pick(pos);
+    }
+
+    /// A 101×101 all-layer sample per coalesced pointer would make a
+    /// slow display fall further behind. Only defer moves, never the lift.
+    pub(super) fn move_pick(&mut self, pos: Pos2) {
+        if self.input.pick.is_none() {
+            self.pick(pos);
+            return;
+        }
+        let visible = self.view.hit(pos) && self.in_canvas(pos);
+        if let Some(t) = &mut self.input.pick {
+            t.hide = !visible;
+            if visible { t.pending = Some(pos); }
+            else { self.input.pick_feedback = None; }
+        }
+    }
+
+    pub(crate) fn flush_pick(&mut self) {
+        let Some(t) = self.input.pick else { return; };
+        if !t.current(self) {
+            self.cancel_pick();
+        } else if let Some(pos) = t.pending {
+            if let Some(preview) = &mut self.input.pick { preview.pending = None; }
+            if !self.apply_pick(pos) || t.hide {
+                self.input.pick_feedback = None;
+            }
+        }
+    }
+
+    pub(super) fn accept_pick(&mut self, pos: Pos2) {
+        if self.input.pick.is_none() {
+            // A complete long hold may arrive between two display frames.
+            self.pick(pos);
+        } else if !self.apply_pick(pos)
+            && let Some(previous) = self.input.pick.and_then(|t| t.pending)
+            && previous != pos
+        {
+            self.apply_pick(previous);
+        }
+        self.input.pick = None;
+        self.input.sampling = None;
+        self.input.pick_feedback = None;
+    }
+
+    pub(crate) fn cancel_pick(&mut self) -> bool {
+        let Some(t) = self.input.pick.take() else { return false; };
+        // A separate command or document switch may already have supplied
+        // a new colour. Never overwrite that change with stale UI state.
+        if let Some(rgb) = t.applied {
+            if t.background {
+                if self.background == rgb { self.background = t.original; }
+            } else if self.color == rgb {
+                self.color = t.original;
+                self.shell.transparent = t.transparent;
+            }
+        }
+        self.input.cancel_finger_hold();
+        if self.input.gesture.sampling() { self.input.gesture = Default::default(); }
+        self.input.sampling = None;
+        self.input.pick_feedback = None;
+        self.input.hover = None;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

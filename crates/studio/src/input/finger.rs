@@ -149,6 +149,7 @@ impl Desk {
     /// motion disarms it the regular ink transaction owns the real stroke.
     pub(crate) fn abort_finger_hold(&mut self) -> bool {
         let Some(h) = self.input.finger_hold else { return false; };
+        if h.stage == Stage::Sampling { self.cancel_pick(); }
         self.rollback_finger(h);
         self.input.cancel_finger_hold();
         true
@@ -178,7 +179,7 @@ impl Desk {
             !self.controls.hold_pick || !self.touch_can_sample() || !self.in_canvas(at)
         ) {
             self.input.gesture = Default::default();
-            self.input.pick_feedback = None;
+            self.cancel_pick();
         }
         let Some(h) = self.input.finger_hold else { return; };
         if !self.valid_hold(h) {
@@ -209,6 +210,7 @@ impl Desk {
             // A second contact over a toolbar must not turn the first into
             // a brush stroke or feed a stray UP to the toolbar.
             if p.source == Source::Finger && !self.in_canvas(pos) { return true; }
+            if h.stage == Stage::Sampling { self.cancel_pick(); }
             self.input.cancel_finger_hold();
             if h.stage == Stage::Drawing {
                 // Active-stroke transfer owns rollback and the current
@@ -245,11 +247,13 @@ impl Desk {
         if h.stage == Stage::Sampling {
             // Keep the last in-canvas sample when a drag ends over a
             // toolbar. Never turn its UP into a toolbar interaction.
-            if self.in_canvas(pos) {
-                self.pick(pos);
+            if p.phase == Phase::Up {
+                self.accept_pick(pos);
+                self.input.cancel_finger_hold();
+            } else {
+                self.move_pick(pos);
+                self.input.finger_hold=Some(h);
             }
-            if p.phase == Phase::Up { self.input.cancel_finger_hold(); }
-            else { self.input.finger_hold=Some(h); }
             return true;
         }
         if h.stage == Stage::Pending {

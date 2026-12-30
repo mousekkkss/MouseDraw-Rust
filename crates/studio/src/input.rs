@@ -8,6 +8,7 @@ use mousedraw_canvas::{InkPoint, StrokeSpec, Tool};
 mod rulers;
 mod finger;
 mod edge;
+mod pick;
 
 #[derive(Default)]
 pub struct Input {
@@ -15,6 +16,7 @@ pub struct Input {
     pub ruler_drag: Option<(Source,u64)>,
     pub palette_packets: Vec<Pointer>,
     pub pick_feedback: Option<(Pos2, [u8; 3], [u8; 3])>,
+    pub(crate) pick: Option<pick::Preview>,
     pub swatch: Option<crate::shell::pickup::Capture>,
     pub hovering_pen: bool,
     pub hover: Option<Pos2>,
@@ -42,6 +44,7 @@ pub struct Input {
 }
 impl Input {
     pub fn clear_tools(&mut self) {
+        if let Some(t) = &mut self.pick { t.invalid = true; }
         self.cancel_finger_hold();
         self.edge = None;
         self.extra=None;
@@ -132,7 +135,7 @@ impl Desk {
         }
         if self.creative_filling()&&*key==Key::Enter&&!*repeat{return self.creative_fill_close(true);}
         if *key == Key::Escape && !*repeat {
-            if self.abort_finger_hold() { return true; }
+            if self.cancel_pick() || self.abort_finger_hold() { return true; }
             if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
@@ -287,6 +290,7 @@ impl Desk {
         }
         let allow_pick = p.phase == Phase::Down && self.controls.hold_pick
             && (self.controls.profile == crate::gesture::Profile::Auto || self.touch_can_sample());
+        let sampling = self.input.gesture.sampling();
         self.timing.transform();
         match self
             .input
@@ -298,12 +302,13 @@ impl Desk {
                 self.redo();
             }
             Action::Tap(4) if self.controls.tap_focus => self.focus = !self.focus,
-            Action::Pick(at) if self.controls.profile == crate::gesture::Profile::Auto
-                || self.in_canvas(at) => self.pick(at),
+            Action::Pick(at) if p.phase == Phase::Up => self.accept_pick(at),
+            Action::Pick(at) => self.move_pick(at),
             _ => {}
         }
-        if !self.input.gesture.sampling() {
-            self.input.pick_feedback = None;
+        if sampling && !self.input.gesture.sampling() {
+            self.cancel_pick();
+            if p.phase == Phase::Down { self.input.gesture.disallow_tap(); }
         }
     }
     pub(crate) fn point(&self, p: Pointer, pos: Pos2) -> InkPoint {
@@ -332,33 +337,11 @@ impl Desk {
             time_us: p.time_us,
         }
     }
-    pub fn pick(&mut self, pos: Pos2) {
-        if let Some(rgb) = self.sample_color(pos) {
-            let background = self.input.picker && self.input.pick_background;
-            let old = self.input.pick_feedback.map_or(
-                if background {
-                    self.background
-                } else {
-                    self.color
-                },
-                |t| t.1,
-            );
-            self.input.pick_feedback = Some((pos, old, rgb));
-            self.input.hover = None;
-            if background {
-                self.background = rgb;
-                return;
-            }
-            self.color = rgb;
-            self.shell.transparent = false;
-        } else {
-            self.input.pick_feedback = None;
-        }
-    }
     pub fn pointer(&mut self, p: Pointer) {
         let received = std::time::Instant::now();
-        if matches!(p.source, Source::Pen | Source::Eraser) && p.pressure.is_finite() {
-            self.input.last_pressure = p.pressure;
+        if matches!(p.source, Source::Pen | Source::Eraser) {
+            self.input.last_pressure = if matches!(p.phase, Phase::Down | Phase::Move)
+                && p.pressure.is_finite() { p.pressure.clamp(0., 1.) } else { 0. };
         }
         let pos = pos2(p.x, p.y) / self.ppp;
         if self.input.edge.is_some() && self.input.contact == Some((p.source, p.id))
@@ -368,11 +351,12 @@ impl Desk {
         }
         if self.drafting.captured(){self.drafting_move(p,pos);return;}
         if !pos.is_finite() {
-            if matches!(p.phase, Phase::Up | Phase::Cancel) {
+            if matches!(p.phase, Phase::Up | Phase::Cancel | Phase::Leave) {
                 self.abandon_invalid_finger(p);
-                if self.input.sampling == Some((p.source,p.id)) {
-                    self.input.sampling = None;
-                    self.input.pick_feedback = None;
+                if self.input.sampling == Some((p.source,p.id))
+                    || p.source == Source::Finger && self.input.gesture.contains(p.id)
+                {
+                    self.cancel_pick();
                 }
             }
             if self.input.ruler_drag==Some((p.source,p.id))&&matches!(p.phase,Phase::Cancel|Phase::Up){
@@ -381,11 +365,7 @@ impl Desk {
             return;
         }
         if self.input.ruler_drag.is_some(){self.move_ruler(p,pos);return;}
-        // Android rejects these contacts in PointerBatch. Other platforms
-        // can dispatch overlapping finger packets during a barrel sample.
-        if p.source == Source::Finger && matches!(self.input.sampling,Some((Source::Pen | Source::Eraser,_))) {
-            return;
-        }
+        if self.pick_pointer(p, pos) { return; }
         if self.input.finger_hold.is_some() && self.track_finger(p, pos) { return; }
         if p.phase == Phase::Down && self.input.ui.is_none() && self.input.contact.is_none() {
             self.editor_press(pos);
@@ -503,16 +483,6 @@ impl Desk {
                 .gesture(centre, centre, 1., target - self.view.radians);
             if release {
                 self.input.turn = None;
-            }
-            return;
-        }
-        if self.input.sampling == Some(id) {
-            if p.phase != Phase::Cancel {
-                self.pick(pos);
-            }
-            if release {
-                self.input.sampling = None;
-                self.input.pick_feedback = None;
             }
             return;
         }
