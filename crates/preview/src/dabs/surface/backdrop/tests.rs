@@ -127,10 +127,10 @@ fn skipped_rows_on_a_large_sheet_leave_no_gaps_or_implicit_opaque_pixels() {
 fn paired_backdrop_strides() {
     use std::hint::black_box;
     const N:usize=21;
-    for step in [2,4,16,256] {
+    for step in [2,4,16,128,256] {
         let size=[191,117];
         let sheet=[step*size[0]-1,step*size[1]-1];
-        let doc=layers(sheet,Depth::Sixteen,step==256);
+        let doc=layers(sheet,Depth::Sixteen,step>=EDGE);
         let c=Samples::new([0,0],size,step,&doc);
         for planes in [1,3] {
             let run=|optimized| match (planes,optimized) {

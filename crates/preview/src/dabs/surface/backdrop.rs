@@ -101,6 +101,19 @@ impl Samples {
     }
 
     pub(super) fn plane(self,plane:&Tiles)->Vec<Color> {
+        if self.x.step>=EDGE {
+            // At this reduction a complete cell spans at least one page.
+            // An isolated image has no inter-layer work to amortize here;
+            // go straight to each sample without constructing tile runs.
+            let mut pixels=Vec::with_capacity(self.len());
+            for i in 0..self.y.count {
+                let y=self.y.at(i);
+                for j in 0..self.x.count {
+                    pixels.push(plane.pixel(self.x.at(j),y));
+                }
+            }
+            return pixels;
+        }
         let mut pixels=vec![[0;4];self.len()];
         let stride=self.x.step as usize;
         self.blocks(plane,|block,page| {
