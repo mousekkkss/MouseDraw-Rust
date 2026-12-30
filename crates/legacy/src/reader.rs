@@ -266,7 +266,7 @@ impl Reader<'_> {
                 .saturating_add(width * height * 12)
                 .saturating_add(1 << 20);
             self.budget.need(scratch)?;
-            let image = raw(&mut self.file, block).and_then(|bytes| png(bytes, width, height));
+            let image = raw(&mut self.file, block).and_then(|bytes| png(bytes, width, height, self.ctx));
             let image = match image {
                 Ok(image) => image,
                 Err(e) if self.repair && e == PAYLOAD => {
@@ -300,7 +300,49 @@ impl Reader<'_> {
     }
 }
 
-fn png(bytes: Vec<u8>, w: usize, h: usize) -> Result<image::RgbaImage> {
+// Decoders can finish after the last image row without consuming IEND.
+// The archive hash alone cannot detect a truncated PNG packed that way.
+fn png_chunks(bytes: &[u8], ctx: &Context) -> Result<()> {
+    let mut remaining = bytes.get(8..).ok_or(PAYLOAD)?;
+    let mut seen_data = false;
+    let mut after_data = false;
+    let mut chunks = 0usize;
+    while remaining.len() >= 12 {
+        if chunks.is_multiple_of(1024) {
+            ctx.checkpoint()?;
+        }
+        let size = u32::from_be_bytes(remaining[..4].try_into().unwrap()) as usize;
+        if size > remaining.len() - 12 {
+            return Err(PAYLOAD.into());
+        }
+        let kind = &remaining[4..8];
+        if (chunks == 0) != (kind == b"IHDR") || (chunks == 0 && size != 13) {
+            return Err(PAYLOAD.into());
+        }
+        let mut crc = crc32fast::Hasher::new();
+        for part in remaining[4..8 + size].chunks(1 << 20) {
+            if size >= 1 << 20 {
+                ctx.checkpoint()?;
+            }
+            crc.update(part);
+        }
+        if crc.finalize().to_be_bytes() != remaining[8 + size..12 + size] {
+            return Err(PAYLOAD.into());
+        }
+        remaining = &remaining[12 + size..];
+        match kind {
+            b"IEND" if seen_data && size == 0 && remaining.is_empty() => return Ok(()),
+            b"IDAT" if !after_data => seen_data = true,
+            b"IDAT" | b"IEND" | b"acTL" | b"fcTL" | b"fdAT" => return Err(PAYLOAD.into()),
+            _ if seen_data => after_data = true,
+            _ => {}
+        }
+        chunks += 1;
+    }
+    Err(PAYLOAD.into())
+}
+
+fn png(bytes: Vec<u8>, w: usize, h: usize, ctx: &Context) -> Result<image::RgbaImage> {
     if bytes.get(..8) != Some(b"\x89PNG\r\n\x1a\n")
         || bytes.len() < 33
         || bytes[24] > 8
@@ -309,6 +351,7 @@ fn png(bytes: Vec<u8>, w: usize, h: usize) -> Result<image::RgbaImage> {
     {
         return Err(PAYLOAD.into());
     }
+    png_chunks(&bytes, ctx)?;
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(w as u32);

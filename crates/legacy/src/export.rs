@@ -269,6 +269,21 @@ fn part_sizes(doc: &Document) -> Result<Vec<Vec<usize>>> {
     Ok(lengths)
 }
 
+// MouseDraw 0.10.19 applies one compressed-byte cap at the attachment
+// reader, even for 16-bit tiles. Native storage uses its own depth-aware cap.
+fn compatible_pattern(bytes: usize) -> Result<()> {
+    if bytes > (64 << 20) + (64 << 10) {
+        return Err("压缩后的图案超过旧版读取上限（64 MiB 加 64 KiB），请改存 MDS 2 以保留原精度".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn compressed_pattern_export_uses_the_legacy_reader_boundary_for_both_depths() {
+    assert!(compatible_pattern(67_174_400).is_ok());
+    assert!(compatible_pattern(67_174_401).unwrap_err().contains("MDS 2"));
+}
+
 pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -> Result<Plan<'a>> {
     doc.validate()?;
     dims(doc.width as usize, doc.height as usize)?;
@@ -302,6 +317,10 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
         ctx.checkpoint()?;
         let before=budget.0;
         let raw = object(l.metadata.get(ROW).map(AsRef::as_ref), &mut budget)?;
+        if let Some(index) = raw.pointer("/gradient/fill/tile/attachment").filter(|v| !v.is_null()) {
+            let bytes = doc.assets.get(&assets::key(count(index)?)).ok_or(MISSING)?;
+            compatible_pattern(bytes.len())?;
+        }
         if l.metadata.contains_key(mousedraw_canvas::vector_mask::BASE){
             let scratch=budget.0.checked_sub((before-budget.0).saturating_mul(2)).ok_or(BUDGET)?;
             derived+=vector::check(doc,l,scratch,ctx)?;

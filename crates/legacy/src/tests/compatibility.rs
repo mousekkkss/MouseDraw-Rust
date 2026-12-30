@@ -1,5 +1,81 @@
 use super::*;
 
+#[test]
+fn mdraw_rechecks_embedded_png_even_if_directory_hash_matches() {
+    let mut root = base();
+    root["width"] = json!(2);
+    let good = png();
+    let mut bad_crc = good.clone();
+    *bad_crc.last_mut().unwrap() ^= 1;
+    let mut junk = good.clone();
+    junk.push(5);
+    let mut oversized = good.clone();
+    oversized[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+    for broken in [&good[..good.len()-12], &bad_crc, &junk, &oversized] {
+        let bytes = md_raw(root.clone(),broken);
+        assert!(open(&bytes, false).is_err());
+        assert!(open(&bytes, true).is_err());
+    }
+
+    root["layers"] = json!([
+        {"id":"a","name":"A","image":0},
+        {"id":"b","name":"B","image":1}
+    ]);
+    root["planes"] = json!([
+        {"size":good.len(),"hash":format!("{:x}",Sha256::digest(&good))},
+        {"size":bad_crc.len(),"hash":format!("{:x}",Sha256::digest(&bad_crc))}
+    ]);
+    let text = serde_json::to_vec(&root).unwrap();
+    let mut archive = b"MDRAW001".to_vec();
+    archive.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    archive.extend_from_slice(&text);
+    archive.extend_from_slice(&good);
+    archive.extend_from_slice(&bad_crc);
+    assert!(open(&archive, false).is_err());
+    let repair = open(&archive, true).unwrap();
+    assert!(repair.warnings.iter().any(|w|w.contains("PNG")));
+    assert_eq!(repair.doc.layers[0].pixels.pixel(0,0), rgba16([23,31,45,0]));
+    assert!(repair.doc.layers[1].pixels.is_empty());
+}
+
+#[test]
+fn maximum_legacy_area_keeps_sparse_deep_pixels_without_materializing_the_canvas() {
+    let mut meta = base();
+    meta["width"] = json!(16384);
+    meta["height"] = json!(4096);
+    meta["depth"] = json!(16);
+    meta["layers"] = json!([
+        {"id":"a","name":"A","image":0,"mask":1,"visible":false},
+        {"id":"b","name":"B","image":2}
+    ]);
+    let parameters = json!({"pressure":[0.0625,0.25,1.0],"angle":-15.25,"flow":0.007});
+    meta["extra"] = json!({"futureStroke":parameters});
+    let mut grid = vec![0u32;64*16];
+    grid[1023] = 1;
+    let mut low = grid.clone();
+    low[1023] = 2;
+    let mut coverage = grid.clone();
+    coverage[1023] = 3;
+    let blank = vec![0u32;64*16];
+    let data = fixture(meta,&[&grid,&blank,&blank,&low,&coverage,&blank],&[
+        vec![0,0,0,0,0],vec![0,0,0x12,0xff,0],vec![0,1,0x34,0xfe,0],vec![0,0,0,0,17]
+    ],&[]);
+    let doc = open(&data,false).unwrap().doc;
+    let copy = round_trip(&doc);
+    for d in [&doc,&copy] {
+        assert_eq!(d.dimensions(),[16384,4096]);
+        assert_eq!(d.depth,Depth::Sixteen);
+        let l = d.active_layer();
+        assert!(!l.visible);
+        assert_eq!(l.pixels.len(),4);
+        assert_eq!(l.pixels.pixel(16383,4095),[1,0x1234,0xfffe,0]);
+        assert_eq!(l.pixels.pixel(16127,4095),[0;4]);
+        assert_eq!(l.mask.as_ref().unwrap().pixel(16383,4095)[3],17);
+        let root:Value = serde_json::from_str(&d.metadata[manifest::ROOT]).unwrap();
+        assert_eq!(root["extra"]["futureStroke"],parameters);
+    }
+}
+
 fn paper() -> Value {
     json!({
         "id":"rust-paper","name":"纸张","blend":"source-over","locked":true,
