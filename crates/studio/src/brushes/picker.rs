@@ -50,7 +50,7 @@ impl Catalogue {
                 .and_then(|s| s.to_str())
                 .unwrap_or("mdbrush");
             let name = safe_name(&preset.name, ext);
-            self.save_next = Some(Job::Copy(path, dest));
+            self.save_next = Some(Job::Copy(path, dest, self.choices.active[i].clone()));
             name
         } else {
             let name = safe_name(&preset.name, "mdbrush");
@@ -511,6 +511,33 @@ mod tests {
         cat.items.iter_mut().find(|v|v.key=="base-4").unwrap().preset.smudge_drag=None;
         let p=cat.copy_as("独立副本",drag,"base-4",Tool::Smudge);
         assert_eq!((p.brush.drag,p.smudge_drag),(0.15,Some(0.83)));
+    }
+    #[test]
+    fn cached_original_is_verified_before_reuse_load_and_raw_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = encode(raw_preset("A",Brush::default())).unwrap();
+        let replaced = encode(raw_preset("B",Brush::default())).unwrap();
+        assert_eq!(bytes.len(),replaced.len());
+        let item = unpack(dir.path(),"a.mdbrush",&bytes,true).unwrap().remove(0);
+        let path = item.original.unwrap();
+        let filename = path.file_name().unwrap().to_str().unwrap();
+        assert_eq!(original_bytes(&path,&item.key).unwrap(),bytes);
+        fs::write(&path,&replaced).unwrap();
+        assert!(unpack(dir.path(),filename,&replaced,false).is_err());
+        assert!(unpack(dir.path(),"a.mdbrush",&bytes,true).is_err());
+        assert_eq!(fs::read(&path).unwrap(),replaced);
+        assert!(original_bytes(&path,&item.key).is_err());
+        fs::write(&path,&replaced[..3]).unwrap();
+        assert!(unpack(dir.path(),"duplicate.mdbrush",&bytes,true).is_err());
+        assert_eq!(fs::read(&path).unwrap(),replaced[..3]);
+        // A named source in the library should be exported from that
+        // exact file, even when the cache has no digest-named duplicate.
+        let name = "named.mdbrush";
+        let named = dir.path().join(name);
+        fs::write(&named,&bytes).unwrap();
+        let loaded = unpack(dir.path(),name,&bytes,false).unwrap().remove(0);
+        assert_eq!(loaded.original.as_ref(),Some(&named));
+        assert_eq!(original_bytes(&named,&loaded.key).unwrap(),bytes);
     }
     #[test]
     fn custom_names_do_not_become_paths() {

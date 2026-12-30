@@ -41,7 +41,7 @@ enum Job {
     Merge(Box<mousedraw_brushio::migration::Migration>),
     Save(u64, Box<Preset>),
     Export(PathBuf, Box<Preset>),
-    Copy(PathBuf, PathBuf),
+    Copy(PathBuf, PathBuf, String),
 }
 enum Reply {
     Loaded(Vec<Item>, bool),
@@ -224,6 +224,46 @@ fn read_source(path: &Path) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+// The key recorded at import is the identity of an entire brush pack.
+fn original_bytes(source: &Path, key: &str) -> Result<Vec<u8>> {
+    let (expected, _) = key.split_once('-').ok_or("原始笔刷缺少校验信息")?;
+    let bytes = read_source(source)?;
+    if expected != format!("{:x}", Sha256::digest(&bytes)) {
+        return Err("本机笔刷原件已改变，请重新选择原件。已有导出文件保持不变。".into());
+    }
+    Ok(bytes)
+}
+
+fn cache_source(dir: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::{Read,Write};
+    // Repeated imports only need a bounded comparison. Never replace an
+    // unexpected file or follow a link as an implicit export destination.
+    let verify = || -> Result<()> {
+        let mismatch = "同名笔刷缓存与原件不符，已保留现有文件。请移出冲突文件后重新导入。";
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() != bytes.len() as u64 {
+            return Err(mismatch.into());
+        }
+        let mut file = fs::File::open(path).map_err(|e|e.to_string())?;
+        let mut block = [0;16384];
+        for chunk in bytes.chunks(block.len()) {
+            file.read_exact(&mut block[..chunk.len()]).map_err(|e|e.to_string())?;
+            if &block[..chunk.len()] != chunk { return Err(mismatch.into()); }
+        }
+        if file.read(&mut block[..1]).map_err(|e|e.to_string())? != 0 { return Err(mismatch.into()); }
+        Ok(())
+    };
+    if path.try_exists().map_err(|e|e.to_string())? { return verify(); }
+    fs::create_dir_all(dir).map_err(|e|e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e|e.to_string())?;
+    temp.write_all(bytes).and_then(|_|temp.as_file().sync_all()).map_err(|e|e.to_string())?;
+    match temp.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => verify(),
+        Err(err) => Err(err.error.to_string()),
+    }
+}
+
 fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>> {
     let ext = name
         .rsplit('.')
@@ -247,6 +287,19 @@ fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>>
     ) {
         return Err("无法确定笔刷格式".into());
     }
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let target = if copy {
+        dir.join(format!("{hash}.{ext}"))
+    } else {
+        let leaf = Path::new(name).file_name().ok_or("无效的笔刷文件名")?;
+        let stem = Path::new(leaf).file_stem().and_then(|s|s.to_str()).unwrap_or("");
+        if stem.len() == 64 && stem.bytes().all(|c|c.is_ascii_hexdigit())
+            && !stem.eq_ignore_ascii_case(&hash)
+        {
+            return Err("本机笔刷缓存校验失败，已跳过该文件".into());
+        }
+        dir.join(leaf)
+    };
     let presets = if ext == "mdbrush"
         && bytes.starts_with(b"{\"format\":\"MouseDraw-native-brush-1\"")
     {
@@ -261,12 +314,7 @@ fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>>
     } else {
         mousedraw_brushio::import(name, bytes)?
     };
-    let hash = format!("{:x}", Sha256::digest(bytes));
-    let target = dir.join(format!("{hash}.{ext}"));
-    if copy && !target.try_exists().map_err(|e| e.to_string())? {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        atomic_write(&target, bytes)?;
-    }
+    if copy { cache_source(dir,&target,bytes)?; }
     Ok(presets
         .into_iter()
         .enumerate()
@@ -341,9 +389,10 @@ fn worker(data: PathBuf, job: Receiver<Job>, reply: SyncSender<Reply>) {
                 atomic_write(&path, &encode(*preset)?)?;
                 Ok(Reply::Written(path))
             }
-            Job::Copy(source, path) => {
+            Job::Copy(source, path, key) => {
+                let bytes = original_bytes(&source, &key)?;
                 if source != path {
-                    atomic_write(&path, &read_source(&source)?)?;
+                    atomic_write(&path, &bytes)?;
                 }
                 Ok(Reply::Written(path))
             }
@@ -435,7 +484,7 @@ impl Catalogue {
         let job = self.save_next.take();
         if let Some(to) = path {
             match job {
-                Some(Job::Copy(from, _)) => self.post(Job::Copy(from, to)),
+                Some(Job::Copy(from, _, key)) => self.post(Job::Copy(from, to, key)),
                 Some(Job::Export(_, p)) => self.post(Job::Export(to, p)),
                 _ => {}
             }
