@@ -360,3 +360,6 @@ mod tests {
         assert_eq!(p.entries.len(), 3);
     }
 }
+
+#[cfg(all(test, not(debug_assertions)))]
+mod measurement;

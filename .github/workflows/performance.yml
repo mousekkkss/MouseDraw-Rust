@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
+        options: [ink, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","tryout","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","packet","relay","projection","handoff"]'), inputs.suite)
+    if: contains(fromJSON('["ui","tryout","feather","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -50,7 +50,14 @@ jobs:
             target/release
           key: ui-1.96-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: ui-1.96-
+      - name: Measure resident soft mask planning and tile filtering
+        if: inputs.suite == 'feather'
+        run: |
+          cargo test --release --locked -p mousedraw-composite-gpu --lib synthetic_resident_mask_planning -- --ignored --nocapture | tee mask.log
+          grep -o 'measurement mask_plan .*' mask.log > mask.txt
+          test "$(wc -l < mask.txt)" -eq 8
       - name: Build the shared release test binary while installing test dependencies
+        if: inputs.suite != 'feather'
         run: |
           bash tools/runner-packages.sh "$MOUSEDRAW_CASE" &
           packages_pid=$!
@@ -112,6 +119,7 @@ jobs:
             environment.txt
             crates/studio/ui-report.json
             tryout.txt
+            mask.txt
             delivery.txt
             canvas-delivery.txt
             crates/studio/acceptance-report.json
