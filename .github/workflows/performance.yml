@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
+        options: [ink, round, smudge, measurement, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -111,7 +111,7 @@ jobs:
           if-no-files-found: error
           retention-days: 5
   ink:
-    if: contains(fromJSON('["ink","round","smudge"]'), inputs.suite)
+    if: contains(fromJSON('["ink","round","smudge","measurement"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -131,6 +131,15 @@ jobs:
             rustc -Vv
             lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
           } > environment.txt
+      - name: Measure isolated paper and smudge paths with the reference pixels retained
+        if: inputs.suite == 'measurement'
+        run: |
+          mkdir -p target/ink-bench
+          cargo test --locked --release -p mousedraw-ink --lib tests::measurement:: -- --ignored --nocapture --test-threads=1 | tee measured.log
+          grep -o 'measurement .*' measured.log > target/ink-bench/measurement.txt
+          test "$(grep -c '^measurement paper_tail ' target/ink-bench/measurement.txt)" -eq 6
+          test "$(grep -c '^measurement repeat_axis ' target/ink-bench/measurement.txt)" -eq 4
+          cp environment.txt target/ink-bench/
       - name: Compare partial-opacity brush kernels with identical full-depth channels
         if: inputs.suite == 'round'
         run: |
