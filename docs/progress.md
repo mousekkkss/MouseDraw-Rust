@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- [四种工作台与可编辑滤镜](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52760885254)已验证各布局的 443 个命令入口和两种位深的 190 个滤镜。详见[验收边界及逐项数据](acceptance.md)。[Windows 两次退出](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52762256282)及[Android 重启后续画](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52762257737)通过。当前仍为开发包。
+
 - [完整工作区并行检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52757549650)在 bf1f302 通过。10 组常规测试共 2,220 项。另有 3 组界面回读、真实绘制与临时反馈交接、可选诊断、离线验收、软件 GPU、第二套 PSD 解码器、工具链和静态检查。分组规则和案例详见[验收记录](acceptance.md)。
 - [离线安卓模拟器](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52755284242)在独立调试包中验证生成笔刷、绘画、撤销与重做、保存重读以及双指操作。另有 [Windows 原生模块](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52756559598)、[四种布局的合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52756808009)、[长距离跳笔](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52756814823)与[剪贴图层取样](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52757279496)。合成回放和原生模块测试不能确认实际设备时延。
 
