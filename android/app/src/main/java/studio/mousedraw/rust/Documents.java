@@ -2,6 +2,7 @@ package studio.mousedraw.rust;
 
 import android.app.Activity;
 import android.content.ContentResolver;
+import android.content.res.AssetFileDescriptor;
 import android.content.ClipData;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -13,7 +14,6 @@ import android.os.StatFs;
 import android.provider.OpenableColumns;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,6 +33,7 @@ final class Documents {
     private static final String LEGACY = "mousedraw:legacy";
     private static final long RESERVED = 64L << 20;
     private static final String PENDING = "pending-document";
+    private static final String RECEIPT = "pending-export-receipt";
     private final Activity activity;
     private final ContentResolver resolver;
     private final RenderLoop renderer;
@@ -45,6 +46,8 @@ final class Documents {
     private final File privateRoot, cacheRoot;
     private final LegacyCopies copies;
     private String current;
+    private byte[] receipt;
+    private boolean preparing;
     private LegacyPicker legacyPicker;
 
     Documents(Activity activity, RenderLoop renderer, Bundle state) {
@@ -54,10 +57,17 @@ final class Documents {
         privateRoot = activity.getFilesDir();
         cacheRoot = activity.getCacheDir();
         copies = new LegacyCopies(cacheRoot.toPath());
-        if (state != null) current = state.getString(PENDING);
+        if (state != null) {
+            current = state.getString(PENDING);
+            receipt = state.getByteArray(RECEIPT);
+        }
     }
 
-    void saveState(Bundle state) { if (current != null) state.putString(PENDING, current); }
+    void saveState(Bundle state) {
+        if (current == null || preparing) return;
+        state.putString(PENDING, current);
+        if (receipt != null) state.putByteArray(RECEIPT, receipt);
+    }
     void close() {
         if (legacyPicker != null) legacyPicker.close();
     }
@@ -113,6 +123,38 @@ final class Documents {
     private void next() {
         if (current != null || queue.isEmpty() || activity.isFinishing() || activity.isDestroyed()) return;
         current = queue.remove();
+        receipt = null;
+        if (!current.isEmpty() && !BATCH.equals(current) && !LEGACY.equals(current)) {
+            String path = current;
+            preparing = true;
+            io.execute(() -> {
+                try {
+                    File local = DocumentStreams.local(path, privateRoot, cacheRoot);
+                    byte[] selected = DocumentStreams.capture(local);
+                    activity.runOnUiThread(() -> ready(path, selected));
+                } catch (IOException | RuntimeException unavailable) {
+                    activity.runOnUiThread(() -> ready(path, null));
+                }
+            });
+        } else {
+            launch();
+        }
+    }
+
+    private void ready(String path, byte[] selected) {
+        if (!preparing || !path.equals(current) || activity.isFinishing() || activity.isDestroyed()) return;
+        preparing = false;
+        if (selected == null) {
+            current = null;
+            renderer.message(RenderLoop.STATUS, "无法确认本机副本，未开始外部导出。请重新选择");
+            next();
+            return;
+        }
+        receipt = selected;
+        launch();
+    }
+
+    private void launch() {
         boolean batch = BATCH.equals(current);
         boolean legacy = LEGACY.equals(current);
         boolean importing = current.isEmpty() || batch || legacy;
@@ -130,6 +172,7 @@ final class Documents {
             activity.startActivityForResult(request, importing ? IMPORT : EXPORT);
         } catch (RuntimeException unavailable) {
             current = null;
+            receipt = null;
             if (batch) renderer.message(RenderLoop.BATCH_FILES, "");
             else if (importing && !legacy) renderer.controls(RenderLoop.OPEN_CANCELLED);
             renderer.message(RenderLoop.STATUS, "系统文件选择器不可用");
@@ -154,8 +197,13 @@ final class Documents {
 
     boolean result(int request, int status, Intent data) {
         if (request != IMPORT && request != EXPORT) return false;
+        if (preparing) return true;
         String source = current;
+        byte[] selected = receipt;
+        boolean importing = source != null && (source.isEmpty() || BATCH.equals(source) || LEGACY.equals(source));
+        if (source != null && importing != (request == IMPORT)) return true;
         current = null;
+        receipt = null;
         if (request == IMPORT && BATCH.equals(source)) {
             if (status == Activity.RESULT_OK && data != null) io.execute(() -> readBatch(data));
             else renderer.message(RenderLoop.BATCH_FILES, "");
@@ -175,7 +223,7 @@ final class Documents {
         if (status == Activity.RESULT_OK && source != null && uri != null &&
                 ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
             if (request == IMPORT && source.isEmpty()) io.execute(() -> importCopy(uri));
-            if (request == EXPORT && !source.isEmpty()) io.execute(() -> writeCopy(source, uri));
+            if (request == EXPORT && !source.isEmpty()) io.execute(() -> writeCopy(source, selected, uri));
         } else if (request == IMPORT) {
             renderer.controls(RenderLoop.OPEN_CANCELLED);
         } else if (request == EXPORT) {
@@ -291,6 +339,18 @@ final class Documents {
         return stage(uri, null);
     }
 
+    private long advertisedSize(Uri uri) {
+        try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int column = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (column >= 0 && !cursor.isNull(column)) return cursor.getLong(column);
+            }
+        } catch (RuntimeException unavailable) {
+            // Query access and stream access are independent.
+        }
+        return -1;
+    }
+
     private File stage(Uri uri, BooleanSupplier cancelled) {
         boolean legacy = cancelled != null;
         File directory = null, copy = null;
@@ -311,12 +371,19 @@ final class Documents {
             long free = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
             long limit = Math.max(0, free - RESERVED);
             if (legacy) limit = Math.min(limit, LegacyMds.DOCUMENT_LIMIT);
-            try (InputStream in = resolver.openInputStream(uri);
-                    FileOutputStream out = new FileOutputStream(copy)) {
-                if (in == null || transfer(in, out, limit, cancelled) == 0) {
-                    throw new IOException("Empty import");
+            long advertised = advertisedSize(uri);
+            if (legacy && cancelled.getAsBoolean()) throw new IOException("已停止导入");
+            boolean consistent;
+            try (AssetFileDescriptor source = resolver.openAssetFileDescriptor(uri, "r")) {
+                if (source == null) throw new IOException("Unable to open input");
+                try (InputStream in = source.createInputStream();
+                        FileOutputStream out = new FileOutputStream(copy)) {
+                    consistent = DocumentStreams.stage(in, out, limit, source.getDeclaredLength(), advertised, cancelled);
+                    out.getFD().sync();
                 }
-                out.getFD().sync();
+            }
+            if (!consistent) {
+                renderer.message(RenderLoop.STATUS, "文件提供方报告的大小与读取结果不同。正在核对副本，请保留原件");
             }
             return copy;
         } catch (IOException | RuntimeException failed) {
@@ -326,24 +393,16 @@ final class Documents {
         }
     }
 
-    private void writeCopy(String path, Uri target) {
+    private void writeCopy(String path, byte[] selected, Uri target) {
         try {
-            File source = new File(path).getCanonicalFile();
-            if ((!source.toPath().startsWith(privateRoot.getCanonicalFile().toPath()) &&
-                    !source.toPath().startsWith(cacheRoot.getCanonicalFile().toPath())) || !source.isFile()) {
-                throw new IOException("Invalid export location");
-            }
-            try (FileInputStream in = new FileInputStream(source);
-                    OutputStream out = resolver.openOutputStream(target, "w")) {
-                long expected = in.getChannel().size();
-                if (out == null || expected == 0 || transfer(in, out, expected) != expected) {
-                    throw new IOException("Incomplete export");
-                }
-                out.flush();
-            }
-            renderer.message(RenderLoop.STATUS, "已将副本导出至所选位置");
+            File source = DocumentStreams.local(path, privateRoot, cacheRoot);
+            boolean verified = DocumentStreams.publish(source, selected,
+                    mode -> resolver.openOutputStream(target, mode), () -> resolver.openInputStream(target));
+            renderer.message(RenderLoop.STATUS, verified
+                    ? "外部副本已导出并回读核对"
+                    : "文件提供方未允许回读，无法确认外部副本是否完整。请检查所选位置并保留本机副本");
         } catch (IOException | RuntimeException failed) {
-            renderer.message(RenderLoop.STATUS, "导出未完成，请检查目标位置。本机副本仍保留");
+            renderer.message(RenderLoop.STATUS, "外部导出未确认，源文件可能已变动或目标写入不完整。请检查所选位置并保留本机副本");
         }
     }
 
@@ -353,17 +412,6 @@ final class Documents {
 
     static long transfer(InputStream source, OutputStream dest, long limit, BooleanSupplier cancelled)
             throws IOException {
-        byte[] block = new byte[256 * 1024];
-        long written = 0;
-        int count;
-        while (true) {
-            if (cancelled != null && cancelled.getAsBoolean()) throw new IOException("已停止导入");
-            count = source.read(block);
-            if (count == -1) break;
-            if (count <= 0 || count > limit - written) throw new IOException("Invalid stream or insufficient storage");
-            dest.write(block, 0, count);
-            written += count;
-        }
-        return written;
+        return DocumentStreams.copy(source, dest, limit, cancelled);
     }
 }
