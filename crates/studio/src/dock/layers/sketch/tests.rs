@@ -160,6 +160,68 @@ fn deletion_requires_confirmation_and_the_same_project_revision() {
 }
 
 #[test]
+fn quick_pixels_and_detailed_mask_actions_select_exact_native_alpha() {
+    for mask in [false,true] {
+        let mut d=desk();
+        d.editor.edit("合成像素和蒙版",|doc|{
+            let w=doc.width;
+            let layer=doc.active_mut();
+            layer.pixels.row_mut(15,23,w)[0]=[0,0,0,21845];
+            let mut tiles=mousedraw_canvas::Tiles::default();
+            tiles.row_mut(26,18,w)[0]=[0,0,0,30011];
+            layer.mask=Some(tiles);
+            layer.mask_default=0;
+            Ok(())
+        }).unwrap();
+        let target=d.editor.doc().active;
+        settle(&mut d);
+        open(&mut d);
+        let control=if mask{
+            let more=bounds(&d).right_bottom()-vec2(28.,25.);
+            tap(&mut d,more);
+            let (r,enabled):(Rect,bool)=d.context.data_mut(|m|
+                m.get_temp(Id::new(("sketch-detail-cell","蒙版选区")))).unwrap();
+            assert!(enabled&&bounds(&d).contains_rect(r));
+            r.center()
+        }else{button(&d,7).0.center()};
+        tap(&mut d,control);
+        let start=Instant::now();
+        while d.selections.busy(){
+            d.tick_selection();
+            assert!(start.elapsed()<Duration::from_secs(10),"{}",d.message);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let doc=d.editor.doc();
+        assert!(d.dock.layers.sketch.card.is_none() && doc.active==target && !doc.edit_mask);
+        let selected=doc.selection.as_ref().unwrap();
+        assert_eq!(selected.value(15,23),if mask{0}else{21845});
+        assert_eq!(selected.value(26,18),if mask{30011}else{0});
+    }
+}
+
+#[test]
+fn expanded_properties_keep_the_footer_reachable_on_both_sides_after_rotation() {
+    let mut d=desk();
+    d.sketch_layer_example(true);
+    for (w,h) in [(320,690),(412,915),(915,412),(720,384),(800,1280)] {
+        for left in [true,false] {
+            d.size=[w*2,h*2];
+            d.controls.left_handed=left;
+            settle(&mut d);
+            let r=bounds(&d);
+            assert!(d.context.screen_rect().contains_rect(r) && !r.intersects(d.dock.layers.sketch.hit.unwrap().bounds));
+            assert!(d.dock.layers.sketch.card.unwrap().page==Page::More);
+            let back=r.right_bottom()-vec2(28.,25.);
+            tap(&mut d,back);
+            assert!(d.dock.layers.sketch.card.unwrap().page==Page::Quick);
+            let more=bounds(&d).right_bottom()-vec2(28.,25.);
+            tap(&mut d,more);
+            assert!(d.dock.layers.sketch.card.unwrap().page==Page::More);
+        }
+    }
+}
+
+#[test]
 fn both_display_modes_are_only_temporary_and_disappear_on_focus_loss() {
     let mut d=desk();
     for full in [false,true] {

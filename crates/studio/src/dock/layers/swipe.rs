@@ -21,9 +21,9 @@ pub(super) struct Row{
 #[derive(Clone,Copy,PartialEq,Debug)]
 enum Intent {Pending,Sort,Scroll,Swipe}
 #[derive(Clone,Copy)]
-enum EditorKind {Smart,Text,Gradient,Adjustment,Vector}
+pub(super) enum EditorKind {Smart,Text,Gradient,Adjustment,Vector}
 impl EditorKind {
-    fn of(layer:&mousedraw_canvas::Layer)->Option<Self>{
+    pub(super) fn of(layer:&mousedraw_canvas::Layer)->Option<Self>{
         use mousedraw_canvas::effect;
         if mousedraw_smart::is_smart(layer){Some(Self::Smart)}
         else if crate::typography::is_text(layer){Some(Self::Text)}
@@ -32,7 +32,7 @@ impl EditorKind {
         else if effect::vector(layer){Some(Self::Vector)}
         else{None}
     }
-    fn open(self,d:&mut Desk,id:LayerId){
+    pub(super) fn open(self,d:&mut Desk,id:LayerId){
         match self{
             Self::Smart=>d.delivery("smartEdit"),
             Self::Text=>d.edit_text(id),

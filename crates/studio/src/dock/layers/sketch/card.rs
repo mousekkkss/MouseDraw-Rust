@@ -1,9 +1,15 @@
 use super::*;
 use egui::{Area, Id, Order, ScrollArea, Vec2};
+mod details;
 
 enum Choice {
     Close,
     Visibility,
+    Style,
+    Selection(bool),
+    Gray,
+    Edit(super::super::swipe::EditorKind),
+    Command(u16),
     Apply(Action),
     Page(Page),
     LinkMask(bool),
@@ -151,7 +157,7 @@ fn quick(ui: &mut Ui, d: &Desk, row: f32) -> Option<Choice> {
         ("合并",Icon::Layers,!locked && merge,false,Choice::Apply(Action::Merge)),
         ("删除",Icon::Trash2,!locked && doc.layers.len()>1,false,Choice::Page(Page::Delete(d.editor.revision()))),
         (if l.clip {"释放"}else{"剪贴"},Icon::CornerDownRight,!locked && base,l.clip,Choice::Apply(Action::Clip)),
-        ("选择",Icon::Scan,true,false,Choice::Apply(Action::LoadMask)),
+        ("选择",Icon::Scan,true,false,Choice::Selection(false)),
         ("蒙版",Icon::CircleDot,!locked,l.mask.is_some(),Choice::Apply(if l.mask.is_some(){Action::EditMask(true)}else{Action::Reveal(true)})),
     ];
     let c = Chrome::from_visuals(ui.visuals());
@@ -200,15 +206,13 @@ fn footer(ui: &mut Ui, d: &Desk, page: Page) -> Option<Choice> {
 fn more(ui: &mut Ui, panel: &mut LayerPanel, d: &Desk, locked: bool, parent: bool) -> Option<Choice> {
     let l = d.editor.doc().active_layer();
     opacity(ui,panel,d,true,locked,false);
+    if let Some(action)=details::actions(ui,panel,d,locked,parent){return Some(action);}
+    ui.separator();
     for (title,mut on,action) in [
-        ("锁定图层",l.locked,Action::Lock),
-        ("锁定透明像素",l.alpha_lock,Action::Alpha),
         ("锁定图像像素",l.lock_pixels,Action::Pixels),
         ("锁定位置",l.lock_position,Action::Position),
-        ("剪贴到下方图层",l.clip,Action::Clip),
     ] {
-        let allowed = !parent && (!locked || matches!(action,Action::Lock));
-        if ui.add_enabled(allowed, egui::Checkbox::new(&mut on,title)).changed() {
+        if ui.add_enabled(!locked, egui::Checkbox::new(&mut on,title)).changed() {
             return Some(Choice::Apply(action));
         }
     }
@@ -219,14 +223,6 @@ fn more(ui: &mut Ui, panel: &mut LayerPanel, d: &Desk, locked: bool, parent: boo
         }
     }
     if l.mask.is_some() {
-        let mut on = l.mask_enabled;
-        if ui.add_enabled(!locked,egui::Checkbox::new(&mut on,"启用图层蒙版")).changed() {
-            return Some(Choice::Apply(Action::Mask));
-        }
-        let mut link = l.mask_linked;
-        if ui.add_enabled(!locked,egui::Checkbox::new(&mut link,"蒙版随图层移动")).changed() {
-            return Some(Choice::LinkMask(link));
-        }
         ui.add_enabled_ui(!locked,|ui|{
             ui.spacing_mut().slider_width = (ui.available_width()-146.).clamp(45.,142.);
             panel.mask_controls(ui,d,l);
@@ -262,7 +258,9 @@ fn current(d: &Desk, card: Card) -> bool {
     let doc = d.editor.doc();
     visible(d) && d.projects.current.key == card.project && doc.active == card.target
         && !doc.edit_mask && !d.shell.adjust.modal() && !d.projects.modal() && !d.close
-        && !d.shell.settings && !d.catalogue.studio && !d.filters.modal()
+        && !d.shell.settings && !d.catalogue.studio && !d.filters.modal() && !d.edits.modal()
+        && !d.typography.modal() && !d.paths.modal() && !d.selections.modal()
+        && !d.styles.modal() && !d.geometry.modal() && !d.history_tools.modal()
         && !d.interchange.modal() && !d.materials.modal() && !d.ai.modal()
         && match card.page {
             Page::Delete(revision) => d.editor.revision()==revision && doc.layers.len()>1
@@ -336,6 +334,20 @@ impl LayerPanel {
                 self.run(d,a);
             }
             Choice::LinkMask(link) => edit(d,"链接蒙版",|doc|doc.active_mut().mask_linked=link),
+            Choice::Selection(mask) => {
+                self.drop_card();
+                if !mask && d.editor.doc().active_layer().group {
+                    d.group_selection();
+                } else {
+                    d.load_layer_alpha(card.target,mask,egui::Modifiers::NONE);
+                }
+            }
+            Choice::Style => {self.drop_card();d.layer_style();}
+            Choice::Gray => {self.drop_card();d.mask_grayscale();}
+            Choice::Edit(kind) => {self.drop_card();kind.open(d,card.target);}
+            Choice::Command(138) => {self.invoke(d,138);}
+            Choice::Command(128) => {self.drop_card();self.invoke(d,128);}
+            Choice::Command(code) => {self.drop_card();d.run_command(code);}
             Choice::Page(page) => {
                 self.edit=None;
                 self.sketch.card=Some(Card{page,..card});
