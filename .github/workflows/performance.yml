@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, packet, relay, projection, handoff]
+        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","dense","pacing","packet","relay","projection","handoff"]'), inputs.suite)
+    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -62,6 +62,11 @@ jobs:
           cargo test --release --locked -p mousedraw-studio --lib synthetic_workbench_latency -- --ignored --nocapture
           test -s crates/studio/ui-report.json
           python3 -m json.tool crates/studio/ui-report.json >/dev/null
+      - name: Alternate three worker paths on the same CPU and compare every channel
+        if: inputs.suite == 'paired'
+        run: |
+          cargo test --release --locked -p mousedraw-studio --lib synthetic_worker_pairs -- --ignored --nocapture
+          python3 -m json.tool crates/studio/paired-report.json >/dev/null
       - name: Compare frame intake schedules and authoritative pixels
         if: inputs.suite == 'pacing' || inputs.suite == 'packet'
         run: |
@@ -100,6 +105,7 @@ jobs:
             crates/studio/projection-report.json
             crates/studio/dense-*.png
             crates/studio/pacing-report.json
+            crates/studio/paired-report.json
             crates/studio/relay-report.json
             crates/studio/handoff-report.json
           if-no-files-found: error

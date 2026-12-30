@@ -203,7 +203,7 @@ struct Lane {
     rx: Receiver<Packet>,
 }
 impl Lane {
-    fn spawn(wake: crate::wake::Wake) -> Option<Self> {
+    fn spawn<const GROUP:bool, const TERMINAL:bool>(wake: crate::wake::Wake) -> Option<Self> {
         let (work, inbox) = sync_channel::<Batch>(2);
         let (out, ready) = sync_channel(2);
         std::thread::Builder::new()
@@ -239,8 +239,8 @@ impl Lane {
                     let mut gaps=batch.gaps.into_iter().peekable();
                     for (index, points) in batch.points.chunks(64).enumerate() {
                         dabs.clear();
-                        if gaps.peek().is_none() {
-                            if batch.end && (index + 1) * 64 >= batch.points.len()
+                        if GROUP && gaps.peek().is_none() {
+                            if TERMINAL && batch.end && (index + 1) * 64 >= batch.points.len()
                                 && let Some(up) = batch.up
                             {
                                 if let Some(changed) = editor.try_end_batch_at(points, up, &mut dabs) {
@@ -348,12 +348,29 @@ impl Default for Paint {
 }
 impl Paint {
     pub fn with_wake(wake: crate::wake::Wake) -> Self {
+        Self::with_lane(Lane::spawn::<true,true>(wake))
+    }
+    #[cfg(test)]
+    pub(crate) fn paired_worker(arm:usize) -> Self {
+        let wake = Default::default();
+        let lane = match arm {
+            0 => Lane::spawn::<false,false>(wake),
+            1 => Lane::spawn::<true,false>(wake),
+            2 => Lane::spawn::<true,true>(wake),
+            _ => unreachable!(),
+        };
+        assert!(lane.is_some());
+        Self::with_lane(lane)
+    }
+    #[cfg(test)]
+    pub(crate) fn worker_available(&self) -> bool { self.lane.is_some() }
+    fn with_lane(lane:Option<Lane>) -> Self {
         Self {
             #[cfg(feature="diagnostics")]
             diagnostics:Default::default(),
             #[cfg(test)]
             overlap_frames: true,
-            lane: Lane::spawn(wake),
+            lane,
             trails: VecDeque::new(),
             retract: Cell::new(None),
             serial: 0,

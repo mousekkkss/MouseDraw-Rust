@@ -14,6 +14,7 @@ mod measure;
 mod mixed;
 mod pressure;
 mod pacing;
+mod paired;
 mod sheets;
 mod projection;
 
