@@ -7,7 +7,7 @@ packages=(fonts-wqy-zenhei)
 case "$1" in
   frames) packages+=(mesa-vulkan-drivers imagemagick) ;;
   projection|smoke|handoff) packages+=(mesa-vulkan-drivers) ;;
-  ui|matrix|mixed|soak|sheets|dense|pacing|paired|packet|relay) ;;
+  ui|tryout|matrix|mixed|soak|sheets|dense|pacing|paired|packet|relay) ;;
   *) echo "Unknown runner setup" >&2; exit 2 ;;
 esac
 opts=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1)

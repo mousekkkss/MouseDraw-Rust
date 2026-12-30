@@ -13,6 +13,8 @@ use std::{
 const W: u32 = 512;
 const H: u32 = 234;
 
+mod worker;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Trial {
     pub sixteen: bool,
@@ -175,8 +177,15 @@ fn sample_line(w: f32, h: f32, size: f32, opt: Trial) -> impl Iterator<Item = In
 fn finish_trace(editor: &mut Editor, moves: &[InkPoint], up: InkPoint,
     output: &mut Vec<mousedraw_ink::Dab>)
 {
+    finish_if_current(editor, moves, up, output, || true);
+}
+
+fn finish_if_current(editor: &mut Editor, moves: &[InkPoint], up: InkPoint,
+    output: &mut Vec<mousedraw_ink::Dab>, current: impl Fn() -> bool)
+{
     let mut packets = moves.chunks(64).peekable();
     while let Some(points) = packets.next() {
+        if !current() { return; }
         output.clear();
         if packets.peek().is_none() {
             if editor.try_end_batch_at(points, up, output).is_some() { return; }
@@ -184,11 +193,12 @@ fn finish_trace(editor: &mut Editor, moves: &[InkPoint], up: InkPoint,
             continue;
         }
         for &p in points {
+            if !current() { return; }
             output.clear();
             editor.push_into(p, output);
         }
     }
-    editor.end_at(up);
+    if current() { editor.end_at(up); }
 }
 
 fn example(request: &Swatch) -> ColorImage {
@@ -381,9 +391,10 @@ impl Renderer {
     }
 }
 
+#[derive(Clone)]
 struct Trace {
     seed: u64,
-    samples: Vec<InkPoint>,
+    samples: Arc<Vec<InkPoint>>,
     pixels: f32,
     tool: Tool,
 }
@@ -397,8 +408,11 @@ struct Sheet {
     cursor: usize,
     seed: u64,
     hold: Option<Instant>,
-    trace: Option<Trace>,
-    output: Vec<mousedraw_ink::Dab>,
+    queue: VecDeque<worker::Pending>,
+    lane: Option<worker::Worker>,
+    wake: Option<crate::wake::Wake>,
+    change: Change,
+    failed: bool,
 }
 impl Sheet {
     fn new(tool: Tool, trial: Trial) -> Self {
@@ -413,23 +427,41 @@ impl Sheet {
             cursor: 0,
             seed: trial.seed,
             hold: None,
-            trace: None,
-            output: Vec::new(),
+            queue: VecDeque::new(),
+            lane: None,
+            wake: None,
+            change: Change::All,
+            failed: false,
         }
     }
     fn cancel(&mut self) {
-        self.trace = None;
         self.hold = None;
-        self.editor.cancel();
+        // A lift already in the input log is a finished stroke, even if
+        // its last pixels have not been returned by the worker yet.
+        if self.queue.back().is_some_and(|p| !p.released || p.replay) {
+            self.queue.pop_back();
+            if self.queue.is_empty() {
+                if let Some(lane) = &self.lane { lane.reset(); }
+                self.restore();
+            }
+        }
+    }
+    fn restore(&mut self) {
+        self.editor = Editor::new(self.history[self.cursor].document.clone());
+        self.change = Change::All;
+    }
+    fn physical(&self) -> bool {
+        self.queue.front().is_some_and(|p| !p.replay)
     }
     fn step(&mut self, forward: bool) {
         self.cancel();
+        if self.physical() { return; }
         self.cursor = if forward {
             (self.cursor + 1).min(self.history.len() - 1)
         } else {
             self.cursor.saturating_sub(1)
         };
-        self.editor = Editor::new(self.history[self.cursor].document.clone());
+        self.restore();
     }
     fn record(&mut self, trace: Option<Trace>, replace: bool) {
         // The scratch log owns all earlier snapshots and replay data.
@@ -449,52 +481,49 @@ impl Sheet {
     }
     fn clear(&mut self, tool: Tool, trial: Trial) {
         self.cancel();
+        if self.physical() { return; }
         self.editor = make_base(W, H, tool, trial.bg, trial.rgb);
+        self.change = Change::All;
         self.record(None, false);
     }
     fn begin(&mut self, trial: Trial, brush: Brush, tool: Tool, pixels: f32) -> bool {
+        if self.queue.back().is_some_and(|p| !p.released) { return false; }
+        if self.queue.front().is_some_and(|p| p.replay) { self.cancel(); }
         self.seed = self.seed.wrapping_add(1);
         let spray = brush.airbrush_hz > 0.;
-        if !self
-            .editor
-            .begin(trial.spec(brush, tool, self.seed, pixels))
-        {
-            return false;
-        }
         self.hold = spray.then(Instant::now);
-        self.trace = Some(Trace {
+        let trace = Trace {
             seed: self.seed,
-            samples: Vec::with_capacity(96),
+            samples: Arc::new(Vec::with_capacity(96)),
             pixels,
             tool,
-        });
+        };
+        self.queue.push_back(worker::Pending::new(trace, trial, brush, false));
         true
     }
     fn push(&mut self, point: InkPoint, up: bool) {
-        let Some(trace) = &mut self.trace else {
-            return;
-        };
-        trace.samples.push(point);
-        if up {
-            self.editor.end_at(point);
-            self.hold = None;
-            let trace = self.trace.take();
-            self.record(trace, false);
-        } else {
-            self.output.clear();
-            self.editor.push_into(point, &mut self.output);
-            if self.hold.is_some() {
-                self.hold = Some(Instant::now());
-            }
-        }
+        let Some(p) = self.queue.back_mut().filter(|p| !p.released) else { return; };
+        Arc::make_mut(&mut p.trace.samples).push(point);
+        p.released = up;
+        if up { self.hold = None; }
+        else if self.hold.is_some() { self.hold = Some(Instant::now()); }
+        self.pump();
     }
     fn pulse(&mut self, ctx: &egui::Context) {
+        if !self.failed && !self.queue.is_empty() &&
+            self.lane.as_ref().is_some_and(|w| {
+                !w.in_flight || self.wake.as_ref().is_none_or(|wake| !wake.active())
+            })
+            && self.needs_poll()
+        {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         let Some(start) = self.hold else {
             return;
         };
         let delta = start.elapsed();
         if delta >= Duration::from_millis(26)
-            && let Some(mut p) = self.trace.as_ref().and_then(|t| t.samples.last()).copied()
+            && let Some(mut p) = self.queue.back().and_then(|t| t.trace.samples.last()).copied()
         {
             p.time_us = p
                 .time_us
@@ -505,25 +534,13 @@ impl Sheet {
     }
     fn replay(&mut self, trial: Trial, brush: Brush) {
         self.cancel();
-        if self.cursor == 0 {
-            return;
-        }
-        let Some(trace) = self.history[self.cursor].trace.take() else {
-            return;
-        };
-        let mut editor = Editor::new(self.history[self.cursor - 1].document.clone());
-        if let Some((up, moves)) = trace.samples.split_last()
-            && editor.begin(trial.spec(brush, trace.tool, trace.seed, trace.pixels))
-        {
-            finish_trace(&mut editor, moves, *up, &mut self.output);
-            self.editor = editor;
-            self.record(Some(trace), true);
-        } else {
-            self.history[self.cursor].trace = Some(trace);
-        }
+        if self.physical() || self.cursor == 0 { return; }
+        let Some(trace) = self.history[self.cursor].trace.clone() else { return; };
+        self.queue.push_back(worker::Pending::new(trace, trial, brush, true));
+        self.pump();
     }
     fn update(&mut self, ui: &Ui, tex: &mut Option<TextureHandle>) {
-        let change = self.editor.take_change();
+        let change = std::mem::take(&mut self.change);
         if let Some(handle) = tex {
             match change {
                 Change::None => {}
@@ -546,8 +563,9 @@ impl Sheet {
     }
     fn stats(&self) -> Option<String> {
         let path = &self
-            .trace
-            .as_ref()
+            .queue
+            .back()
+            .map(|p| &p.trace)
             .or(self.history[self.cursor].trace.as_ref())?
             .samples;
         let p = path.last()?;
@@ -785,7 +803,7 @@ impl Preview {
                         && self
                             .sheet
                             .as_ref()
-                            .is_some_and(|s| s.history.len() == 1 && s.trace.is_none())
+                            .is_some_and(|s| s.history.len() == 1 && s.queue.is_empty())
             })
         {
             self.sheet = Some(Sheet::new(tool, self.trial));
@@ -795,11 +813,23 @@ impl Preview {
         let Some(sheet) = &mut self.sheet else {
             return;
         };
+        if sheet.wake.is_none() { sheet.wake = self.studio.wake.clone(); }
+        sheet.check_replay(self.trial, brush);
+        // Commit before the toolbar is laid out. The final worker wake
+        // may be the last frame until the next pen event.
+        sheet.pump();
         ui.horizontal(|ui| {
             ui.strong("试笔");
+            if sheet.failed {
+                if ui.button("重试绘制").clicked() { sheet.retry(); }
+            } else if sheet.queue.front().is_some_and(|p| p.replay) {
+                if ui.button("停止回放").clicked() { sheet.cancel(); }
+            } else if self.contact.is_none() && sheet.physical() {
+                ui.small("正在绘制");
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = if wide { 11. } else { 2. };
-                if self.contact.is_some() {
+                if self.contact.is_some() || sheet.physical() {
                     ui.disable();
                 }
                 let side = if wide { 29. } else { 24. };
@@ -859,7 +889,6 @@ impl Preview {
                     .clicked()
                 {
                     sheet.replay(self.trial, brush.clone());
-                    self.tex = None;
                 }
             });
         });
@@ -1194,6 +1223,7 @@ mod tests {
         s.push(samples[0], false);
         s.push(samples[1], false);
         s.push(samples[2], true);
+        s.settle();
         let seed = s.seed;
         let mut expected = make_base(W, H, tool, trial.bg, trial.rgb);
         expected.begin(trial.spec(brush.clone(), tool, seed, 1.));
@@ -1203,8 +1233,9 @@ mod tests {
         let region = [0, 0, 120, 120];
         let reference = read(&expected, region).pixels;
         assert_eq!(read(&s.editor, region).pixels, reference);
-        assert_eq!(s.history[1].trace.as_ref().unwrap().samples, samples);
+        assert_eq!(s.history[1].trace.as_ref().unwrap().samples.as_slice(), samples);
         s.replay(trial, brush.clone());
+        s.settle();
         assert_eq!(s.cursor, 1);
         assert_eq!(s.history[1].trace.as_ref().unwrap().seed, seed);
         assert_eq!(read(&s.editor, region).pixels, reference);
@@ -1215,11 +1246,13 @@ mod tests {
             },
             brush.clone(),
         );
+        s.settle();
         assert_ne!(read(&s.editor, region).pixels, reference);
         s.step(false);
         assert!(read(&s.editor, region).pixels.iter().all(|p| p.a() == 0));
         s.step(true);
         s.replay(trial, brush.clone());
+        s.settle();
         s.clear(tool, trial);
         s.step(false);
         assert_eq!(read(&s.editor, region).pixels, reference);
@@ -1266,7 +1299,8 @@ mod tests {
                 buttons: if phase == Phase::Up { 0 } else { 1 },
             });
         }
-        let sheet = desk.catalogue.preview.sheet.as_ref().unwrap();
+        let sheet = desk.catalogue.preview.sheet.as_mut().unwrap();
+        sheet.settle();
         assert_eq!(sheet.cursor, 1);
         let samples = &sheet.history[1].trace.as_ref().unwrap().samples;
         assert_eq!(samples.len(), 3);
@@ -1284,7 +1318,8 @@ mod tests {
                 tilt_x:0.,tilt_y:0.,azimuth:0.,
             });
         }
-        let sheet=desk.catalogue.preview.sheet.as_ref().unwrap();
+        let sheet=desk.catalogue.preview.sheet.as_mut().unwrap();
+        sheet.settle();
         assert_eq!(sheet.cursor,2);
         let samples=&sheet.history[2].trace.as_ref().unwrap().samples;
         assert_eq!(samples.len(),3);
