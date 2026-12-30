@@ -124,7 +124,7 @@ impl Sessions{
         self.closing=Some(Exit{child,parent,revision,rollback});
         Ok(())
     }
-    fn complete_exit(&mut self,d:&mut Desk,exit:&Exit)->Result<bool,String>{
+    fn complete_exit(&mut self,d:&mut Desk,exit:&Exit)->Result<bool>{
         let Exit{child,parent,revision,rollback}=*exit;
         self.close_target(d,child,parent)?;
         if d.editor.revision()!=revision{return Err(CHANGED.into());}
