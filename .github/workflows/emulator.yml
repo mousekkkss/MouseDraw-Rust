@@ -3,6 +3,10 @@ name: Android emulator smoke test
 on:
   workflow_dispatch:
     inputs:
+      side_by_side:
+        description: Run the independent preview with a unique Android app ID
+        type: boolean
+        default: false
       keep_reports:
         description: Keep synthetic diagnostics for one day in addition to the run log
         type: boolean
@@ -95,6 +99,9 @@ jobs:
           cargo build --locked --release --target x86_64-linux-android -p mousedraw-android --features device-trial
           gradle --no-daemon --console=plain -p android -PemulatorSmoke=true -PdeviceTrial=true assemblePreviewDebug
           python3 tools/offline_trial.py x86_64
+      - name: Isolate this preview from earlier temporary signatures
+        if: inputs.side_by_side && inputs.trial != true
+        run: echo "ORG_GRADLE_PROJECT_previewInstance=$GITHUB_RUN_ID" >> "$GITHUB_ENV"
       - name: Build the x86_64 JNI preview and its separate test APK
         if: inputs.trial != true
         run: |

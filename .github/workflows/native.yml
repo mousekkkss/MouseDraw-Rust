@@ -12,6 +12,10 @@ on:
         type: choice
         options: [preview, check]
         default: preview
+      side_by_side:
+        description: Give this installable Android preview its own app ID and data folder
+        type: boolean
+        default: false
       keep_trial_apk:
         description: Retain one offline Android trial APK for one day
         type: boolean
@@ -207,6 +211,9 @@ jobs:
             ~/.gradle/caches/modules-2
           key: android64-1.96-r28-${{ inputs.mode }}-${{ hashFiles('**/Cargo.toml', 'android/**/*.gradle') }}
           restore-keys: android64-1.96-r28-${{ inputs.mode }}-
+      - name: Isolate this preview from earlier temporary signatures
+        if: github.event_name == 'workflow_dispatch' && inputs.side_by_side && inputs.mode == 'preview' && (inputs.platform == 'android' || inputs.platform == 'both')
+        run: echo "ORG_GRADLE_PROJECT_previewInstance=$GITHUB_RUN_ID" >> "$GITHUB_ENV"
       - name: Configure API 36 and NDK r28c
         if: inputs.platform != 'android-ui'
         run: |

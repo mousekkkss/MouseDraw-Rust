@@ -17,7 +17,10 @@ import time
 import zipfile
 from pathlib import Path
 
-APP = "studio.mousedraw.rust.preview"
+INSTANCE = os.environ.get("ORG_GRADLE_PROJECT_previewInstance", "")
+if INSTANCE and not re.fullmatch(r"[1-9][0-9]{3,19}", INSTANCE):
+    raise SystemExit("Invalid standalone preview identifier")
+APP = "studio.mousedraw.rust.preview" + (".r" + INSTANCE if INSTANCE else "")
 ACTIVITY = f"{APP}/studio.mousedraw.rust.StudioActivity"
 RUNNER = f"{APP}.smoke/studio.mousedraw.rust.smoke.PreviewSmoke"
 IMAGE = "system-images;android-35;default;x86_64"

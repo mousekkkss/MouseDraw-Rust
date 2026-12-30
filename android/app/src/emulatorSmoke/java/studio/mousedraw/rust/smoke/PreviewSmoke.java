@@ -42,7 +42,7 @@ import studio.mousedraw.rust.ImportSmoke;
  * insets. No screen image or injected input is written to storage.
  */
 public final class PreviewSmoke extends Instrumentation {
-    private static final String APP = "studio.mousedraw.rust.preview";
+    private String previewPackage;
     private static final String ACTIVITY = "studio.mousedraw.rust.StudioActivity";
     private volatile Activity activity;
     private String phase;
@@ -53,6 +53,8 @@ public final class PreviewSmoke extends Instrumentation {
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        previewPackage = getTargetContext().getPackageName();
+        check(previewPackage.matches("studio[.]mousedraw[.]rust[.]preview(?:[.]r[1-9][0-9]{3,19})?"));
         phase = args.getString("mdPhase", "");
         start();
     }
@@ -64,7 +66,7 @@ public final class PreviewSmoke extends Instrumentation {
 
     @Override public void callActivityOnResume(Activity target) {
         super.callActivityOnResume(target);
-        if (ACTIVITY.equals(target.getClass().getName()) && APP.equals(target.getPackageName())) {
+        if (ACTIVITY.equals(target.getClass().getName()) && previewPackage.equals(target.getPackageName())) {
             // A cold emulator can finish applying its configuration during
             // launch. The activity returned by startActivitySync can then
             // already be retired. Follow the actual resumed app window.
@@ -87,7 +89,7 @@ public final class PreviewSmoke extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            check(APP.equals(getTargetContext().getPackageName()));
+            check(previewPackage.equals(getTargetContext().getPackageName()));
             check("save".equals(phase) || "read".equals(phase)
                     || "continue".equals(phase) || "verify".equals(phase));
             // Only metadata in this disposable installation. No file body
@@ -143,7 +145,7 @@ public final class PreviewSmoke extends Instrumentation {
         check(system != null && system.setRotation(UiAutomation.ROTATION_FREEZE_90));
         Intent launch = new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setClassName(APP, ACTIVITY)
+                .setClassName(previewPackage, ACTIVITY)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity launched = startActivitySync(launch);
         check(launched != null && activity != null);
@@ -211,7 +213,7 @@ public final class PreviewSmoke extends Instrumentation {
         stage = "foreground";
         try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(
                 system.executeShellCommand("am start -W -a android.intent.action.MAIN "
-                        + "-c android.intent.category.LAUNCHER -n " + APP + "/" + ACTIVITY))) {
+                        + "-c android.intent.category.LAUNCHER -n " + previewPackage + "/" + ACTIVITY))) {
             byte[] discard = new byte[256];
             while (input.read(discard) != -1) { /* Consume without logging. */ }
         }
@@ -527,7 +529,7 @@ public final class PreviewSmoke extends Instrumentation {
     // Failure only. Copy one private preview surface or its own focused
     // error dialog. Never capture the display, launcher, IME or system bars.
     private void reportWindow() throws Exception {
-        if (activity == null || !APP.equals(activity.getPackageName())) return;
+        if (activity == null || !previewPackage.equals(activity.getPackageName())) return;
         Bitmap[] image = new Bitmap[1];
         int[] source = new int[1];
         CountDownLatch done = new CountDownLatch(1);
@@ -535,7 +537,7 @@ public final class PreviewSmoke extends Instrumentation {
             View decor = activity.getWindow().getDecorView();
             for (View root : WindowInspector.getGlobalWindowViews()) {
                 if (root == decor || !root.hasWindowFocus() || !root.isShown()
-                        || !APP.equals(root.getContext().getPackageName()) || surface(root) != null) continue;
+                        || !previewPackage.equals(root.getContext().getPackageName()) || surface(root) != null) continue;
                 int w = root.getWidth(), h = root.getHeight();
                 if (w <= 0 || h <= 0 || (long) w * h > 4_000_000) continue;
                 Bitmap dialog = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);

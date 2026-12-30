@@ -65,12 +65,28 @@ def sdk(tool, *args, passwords=None, negative=False):
     return result.stdout.decode("utf-8", errors="strict")
 
 
-def check(path, package, number, build, unsigned=False):
+def preview_package(instance):
+    require(not instance or re.fullmatch(r"[1-9][0-9]{3,19}", instance),
+            "Invalid standalone preview identifier")
+    return APP + ".rust.preview" + (".r" + instance if instance else "")
+
+
+def check(path, package, number, build, unsigned=False, *, preview=False):
+    if preview:
+        instance = os.environ.get("ORG_GRADLE_PROJECT_previewInstance", "")
+        require(not unsigned and package == preview_package(instance), "Unexpected preview channel")
+    else:
+        require(package == APP, "Unexpected Android signing channel")
     contents(path, unsigned)
     sdk("zipalign", "-c", "-P", "16", "4", path)
-    manifest(sdk("aapt", "dump", "badging", path), package, number, build)
+    badging = sdk("aapt", "dump", "badging", path)
+    manifest(badging, package, number, build)
+    if preview and instance:
+        require(f"application-label:'MouseDraw R{instance[-5:]}'" in badging
+                and "launchable-activity: name='studio.mousedraw.rust.StudioActivity'" in badging,
+                "Unexpected standalone preview launcher")
     result = sdk("apksigner", "verify", "--verbose", "--print-certs", path, negative=unsigned)
-    return None if unsigned else certificate(result, preview=package == APP + '.rust.preview')
+    return None if unsigned else certificate(result, preview=preview)
 
 
 def sign(source, destination, number, build, expected, temp, config):
@@ -104,7 +120,9 @@ def main(mode):
     number = workspace()
     if mode == "preview":
         path = OUTPUTS / "preview/release/app-preview-release.apk"
-        check(path, APP + ".rust.preview", number, 100)
+        package = preview_package(os.environ.get("ORG_GRADLE_PROJECT_previewInstance", ""))
+        check(path, package, number, 100, preview=True)
+        print(f"Verified preview package {package}.")
         print("Verified temporary preview signature, identity, ARM64 payload and 16 KiB alignment.")
         return
     version(number)

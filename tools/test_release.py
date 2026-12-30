@@ -68,6 +68,20 @@ class Identity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pin(value)
 
+    def test_isolated_preview(self):
+        self.assertEqual(android.preview_package(""), APP + ".rust.preview")
+        side = android.preview_package("123456789")
+        self.assertEqual(side, APP + ".rust.preview.r123456789")
+        android.manifest(LABEL.replace(APP, side), side, NUMBER, BUILD)
+        for value in ("00001", "12", "1234.dev", "1234\n", "-5678", "1" * 21):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                android.preview_package(value)
+        with self.assertRaises(ValueError):
+            android.manifest(LABEL, side, NUMBER, BUILD)
+        for target, preview in [(side, False), (APP, True)]:
+            with self.assertRaisesRegex(ValueError, "channel"):
+                android.check(None, target, NUMBER, BUILD, preview=preview)
+
     def test_apk_identity_and_signing_schemes(self):
         android.manifest(LABEL, APP, NUMBER, BUILD)
         for bad in (LABEL + "\n" + LABEL, LABEL + "\napplication-debuggable", LABEL.replace(APP, APP+".preview"),

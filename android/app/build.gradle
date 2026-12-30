@@ -29,6 +29,12 @@ def trialFlag = providers.gradleProperty("deviceTrial").getOrElse("false")
 if (!(trialFlag in ["true", "false"])) throw new GradleException("Invalid offline trial flag")
 def offlineTrial = trialFlag == "true"
 if (approved && offlineTrial) throw new GradleException("Offline trial requires the separate debug preview")
+def previewInstance = providers.gradleProperty("previewInstance").getOrElse("")
+if (!previewInstance.isEmpty() && (approved || offlineTrial || !(previewInstance ==~ /[1-9][0-9]{3,19}/))) {
+    throw new GradleException("Invalid standalone preview identifier")
+}
+def previewId = "studio.mousedraw.rust.preview" + (previewInstance.isEmpty() ? "" : ".r" + previewInstance)
+def previewTitle = previewInstance.isEmpty() ? "MouseDraw Preview" : "MouseDraw R" + previewInstance.takeRight(5)
 def codeText = providers.gradleProperty("versionCode").getOrElse(approved ? "" : "100")
 if (!(codeText ==~ /[1-9][0-9]{0,9}/) || codeText.toLong() > 2100000000L) {
     throw new GradleException("Supply a valid Android version code")
@@ -102,8 +108,8 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = approved ? "studio.mousedraw" : "studio.mousedraw.rust.preview"
-        manifestPlaceholders = [appTitle: approved ? "MouseDraw" : (offlineTrial ? "MouseDraw Offline Trial" : "MouseDraw Preview")]
+        applicationId = approved ? "studio.mousedraw" : previewId
+        manifestPlaceholders = [appTitle: approved ? "MouseDraw" : (offlineTrial ? "MouseDraw Offline Trial" : previewTitle)]
         resValue "bool", "offline_trial", offlineTrial.toString()
         minSdk = 26
         targetSdk = 36
@@ -111,7 +117,7 @@ android {
         versionCode = buildNumber
         ndk { abiFilters nativeAbi }
         if (emulatorSmoke && !offlineTrial) {
-            testApplicationId = "studio.mousedraw.rust.preview.smoke"
+            testApplicationId = previewId + ".smoke"
             testInstrumentationRunner = "studio.mousedraw.rust.smoke.PreviewSmoke"
         }
     }
