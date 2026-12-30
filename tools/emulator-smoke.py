@@ -152,6 +152,34 @@ class Emulator:
         if f"ANR in {APP}" in system:
             raise Failed("Application not responding")
 
+    def document_locks(self) -> None:
+        # An Android test executable uses the same MDS and journal writers as
+        # the APK. The shell sandbox needs no access to app-private storage.
+        binary = Path("out/emulator-tests/lock-checks")
+        if not binary.is_file() or binary.resolve() != Path.cwd() / binary:
+            raise Failed("Missing isolated document lock test")
+        with binary.open("rb") as stream:
+            header = stream.read(20)
+        if not (header.startswith(b"\x7fELF\x02\x01") and header[16:20] == b"\x03\x00\x3e\x00"):
+            raise Failed("Expected a position-independent x86_64 test executable")
+        report("Verifying document and recovery locks on the disposable Android filesystem")
+        target = "/data/local/tmp/md-lock-checks"
+        test = "tests::a_contended_saved_document_and_journal_accept_the_same_revision_after_release"
+        self.command("push", binary, target)
+        self.command("shell", "chmod", "700", target)
+        output = self.command("shell", "env", "TMPDIR=/data/local/tmp", target, "--exact", test,
+                              "--test-threads=1", "--format", "pretty", "--color", "never",
+                              required=False)
+        if (f"test {test} ... ok" not in output or
+                "test result: ok. 1 passed; 0 failed;" not in output):
+            source = re.search(r"crates/mds/src/tests\.rs:(\d{1,6}):", output)
+            if source:
+                report(f"Document lock assertion at synthetic test line {source[1]}")
+            if "CANNOT LINK EXECUTABLE" in output:
+                report("Android could not link the lock test executable")
+            raise Failed("Document lock conflict and retry checkpoints did not pass")
+        report("Document and recovery writes refused contention, then retried without losing pixels")
+
     def instrument(self, phase: str) -> str:
         expected = SAVE_CHECKS if phase == "save" else READ_CHECKS
         report("Creating a synthetic document" if phase == "save"
@@ -238,6 +266,8 @@ def main() -> None:
             try:
                 emulator = Emulator(sdk, process)
                 emulator.boot()
+                if env.get("MOUSEDRAW_LOCK_TEST") == "1":
+                    emulator.document_locks()
                 emulator.exercise(app, tests)
             finally:
                 if process.poll() is None:

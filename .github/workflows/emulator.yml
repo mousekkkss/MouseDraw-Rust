@@ -79,6 +79,15 @@ jobs:
           cargo build --locked --release --target x86_64-linux-android -p mousedraw-android
           gradle --no-daemon --console=plain -p android -PemulatorSmoke=true \
             assemblePreviewRelease assemblePreviewReleaseAndroidTest
+      - name: Cross-compile the project lock regression for this emulator
+        run: |
+          set -euo pipefail
+          mkdir -p out/emulator-tests
+          cargo test --locked --release --target x86_64-linux-android -p mousedraw-mds --lib \
+            --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/mds-tests.jsonl"
+          exe="$(jq -ers '[.[] | select(.reason=="compiler-artifact" and .target.name=="mousedraw_mds" and .profile.test==true and .executable!=null) | .executable] | if length==1 then .[0] else error("missing unique lock test binary") end' "$RUNNER_TEMP/mds-tests.jsonl")"
+          test -x "$exe"
+          install -m 700 "$exe" out/emulator-tests/lock-checks
       - if: steps.dependencies.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -92,6 +101,8 @@ jobs:
           key: emulator-ndk28-1.96-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
       - name: Check the native gallery, pen strokes and window recovery
         timeout-minutes: 10
+        env:
+          MOUSEDRAW_LOCK_TEST: '1'
         run: python3 tools/emulator-smoke.py
       - name: Inspect the synthetic preview on failure
         if: failure()
