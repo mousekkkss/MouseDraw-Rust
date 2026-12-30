@@ -68,11 +68,21 @@ struct Counts {
     pick_frames: usize,
 }
 
+/// One ordinal per input, independent of path, content and display name.
+/// Only present in the private offline sandbox. No per-preset timestamps.
+#[derive(Default, serde::Serialize)]
+struct Coverage {
+    attempts: [u16; 2],
+    changed: [u16; 2],
+    warnings: [source::Notices; 2],
+}
+
 pub(super) struct Trial {
     root: PathBuf,
     count: usize,
     passes: usize,
     checkpoints_ms: Vec<u64>,
+    coverage: Vec<Coverage>,
     queue: Receiver<Item>,
     started_at: Instant,
     step: Step,
@@ -98,6 +108,7 @@ impl Trial {
             count: count * passes,
             passes,
             checkpoints_ms: Vec::with_capacity(2 * passes),
+            coverage: (0..count).map(|_| Coverage::default()).collect(),
             queue,
             started_at: Instant::now(),
             step: Step::Await,
@@ -146,7 +157,8 @@ impl Trial {
                     if self.counts.rejected != 0 {
                         return Err("import");
                     }
-                    if self.checkpoints_ms.len() != self.passes * 2
+                    if self.coverage.iter().any(|c| c.attempts != [self.passes as u16; 2])
+                        || self.checkpoints_ms.len() != self.passes * 2
                         || self.sheet != 2 || self.reports.len() != 2 || self.counts.undo_redo != 2
                         || self.navigation.len() != 2 || self.controls.len() != 2 || self.ui.len() != 2
                         || self.counts.commits != expected as u64
@@ -176,6 +188,8 @@ impl Trial {
                         let depth = self.counts.notices_by_depth.get_mut(self.sheet.wrapping_sub(1))
                             .ok_or("sheet")?;
                         self.counts.warnings += depth.include(warnings);
+                        let ordinal = (self.line - source::CONTROLS) % self.coverage.len();
+                        self.coverage[ordinal].warnings[self.sheet-1] = warnings;
                     } else {
                         self.counts.controls += 1;
                     }
@@ -243,6 +257,12 @@ impl Trial {
                         return Err("commit");
                     }
                     self.counts.commits += 1;
+                    if self.imported {
+                        let ordinal = (self.line - source::CONTROLS) % self.coverage.len();
+                        let c = &mut self.coverage[ordinal];
+                        c.attempts[self.sheet-1] += 1;
+                        c.changed[self.sheet-1] += u16::from(d.editor.revision() != self.prior.1);
+                    }
                     if d.editor.revision() != self.prior.1 {
                         self.counts.changed += 1;
                         self.counts.changed_imported += u64::from(self.imported);
@@ -352,6 +372,7 @@ impl Trial {
         }
         let report = json!({
             "schema": 3, "status": status, "counts": self.counts,
+            "coverage": self.coverage,
             "passes_per_depth": self.passes, "checkpoints_ms": self.checkpoints_ms,
             "interface": self.ui, "interface_layouts": ["tablet", "sketch"],
             "navigation": self.navigation, "controls": self.controls, "imports": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,

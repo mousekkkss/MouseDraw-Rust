@@ -158,6 +158,10 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     assert_eq!(counts["imported"], 2);
     assert_eq!(counts["rejected"], 0);
     assert_eq!(counts["changed_imported"], 2);
+    assert_eq!(report["coverage"].as_array().unwrap().len(), 1);
+    assert_eq!(report["coverage"][0]["attempts"], json!([1, 1]));
+    assert_eq!(report["coverage"][0]["changed"], json!([1, 1]));
+    assert_eq!(report["checkpoints_ms"].as_array().unwrap().len(), 2);
     assert_eq!(counts["undo_redo"], 2);
     assert_eq!(counts["layer_taps"], 24);
     assert_eq!(counts["dial_frames"], 38);
