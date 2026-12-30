@@ -53,6 +53,49 @@ enum Done {
     },
 }
 
+#[cfg(test)]
+#[test]
+fn refreshing_one_brush_preserves_other_same_named_previews_by_full_id() {
+    let ctx=Context::default();
+    let mut shelf=Shelf::new(std::path::Path::new(""));
+    shelf.loaded=true;
+    shelf.open=true;
+    let mut cat=crate::brushes::Catalogue::new(std::path::Path::new(""));
+    for key in ["base-0","base-1","base-2"] {
+        cat.choices.names.insert(key.to_owned(),"同名笔刷".to_owned());
+    }
+    cat.choices.hidden.insert("base-2".to_owned());
+    shelf.sources.awaiting=true;
+    shelf.refresh_brushes(&cat,false);
+    let find=|key:&str| {
+        let id=format!("brush-{:x}",Sha256::digest(key.as_bytes()));
+        shelf.cards.iter().find(|c|c.id()==id.as_str()).unwrap().clone()
+    };
+    let a=find("base-0");
+    let b=find("base-1");
+    assert_ne!(a.id(),b.id());
+    assert_eq!(a.title,b.title);
+    for (card,red) in [(&a,16),(&b,210)] {
+        shelf.cache.fixture(&ctx,card,materials::Preview {
+            width:1,height:1,pixels:vec![red,4,7,255],palette:vec![],
+        });
+    }
+    cat.choices.hidden.remove("base-2");
+    shelf.sources.awaiting=true;
+    shelf.refresh_brushes(&cat,false);
+    for (card,red) in [(&a,16),(&b,210)] {
+        let visual=shelf.cache.show(&ctx,card,300).unwrap();
+        assert_eq!(visual.color(pos2(0.,0.)),Some([red,4,7]));
+    }
+    let mut edited=cat.restore(Tool::Brush).unwrap();
+    edited.size=91.;
+    cat.remember(Tool::Brush,&edited);
+    shelf.sources.awaiting=true;
+    shelf.refresh_brushes(&cat,false);
+    assert!(shelf.cache.show(&ctx,&a,300).is_none());
+    assert_eq!(shelf.cache.show(&ctx,&b,300).unwrap().color(pos2(0.,0.)),Some([210,4,7]));
+}
+
 impl Shelf {
     fn install(&mut self, report: Report) {
         let Report {
@@ -166,10 +209,14 @@ impl Shelf {
             ));
             self.sources.items.insert(id, (key, brush));
         }
-        // Opening the browser rebuilds the list even when the actual
-        // presets and their texture handles have not changed.
-        if previous != self.sources.items {
-            self.cache.invalidate_brushes();
+        // Saving one brush does not invalidate the rest of the catalogue.
+        // Compare stable source IDs and effective settings only on refresh,
+        // never while scrolling. Legacy image imports reset all previews.
+        let stale: BTreeSet<&str> = previous.iter().filter_map(|(id, old)| {
+            (self.sources.items.get(id) != Some(old)).then_some(id.as_str())
+        }).collect();
+        if !stale.is_empty() {
+            self.cache.invalidate_brushes(|id| stale.contains(id));
         }
         self.reindex();
     }

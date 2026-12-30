@@ -75,6 +75,7 @@ impl Cache {
             }
         }
         self.waiting.retain(|key, _| self.requests.contains(key));
+        self.uploads.staged.retain(|key, _| self.waiting.contains_key(key));
     }
 }
 

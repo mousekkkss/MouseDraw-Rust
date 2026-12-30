@@ -52,13 +52,23 @@ struct Uploads {
     remaining: u8,
     constrained: bool,
     painting: bool,
+    grid_bytes: usize,
+    grid_count: u8,
+    grid_limit: u8,
+    // Jobs have completed, but a texture did not fit in this frame. Their
+    // tickets still own their original slots so this cannot grow separately.
+    staged: BTreeMap<Key, Decoded>,
 }
+const GRID_SLOT: usize = 300 * 300 * 4;
 impl Uploads {
     fn begin(&mut self, frame: u64, constrained: bool, painting: bool) {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
             self.remaining = 2;
+            self.grid_bytes = 2 * GRID_SLOT;
+            self.grid_count = 0;
         }
+        self.grid_limit = 2;
         self.constrained = constrained;
         self.painting = painting;
     }
@@ -85,8 +95,42 @@ impl Uploads {
         let result = ticket.try_take()?;
         if result.is_ok() {
             self.remaining -= slots;
+            self.grid_bytes = self.grid_bytes.saturating_sub(slots as usize * GRID_SLOT);
         }
         Some(result)
+    }
+
+    fn take_card(&mut self, ctx: &Context, key: &Key, ticket: &mut Ticket<Decoded>) -> Option<Result<Decoded>> {
+        if key.1 > 300 {
+            return self.take(ctx,ticket,true);
+        }
+        if self.painting { return None; }
+        if self.grid_count >= self.grid_limit || self.grid_bytes == 0 {
+            ctx.request_repaint();
+            return None;
+        }
+        let data = match self.staged.remove(key) {
+            Some(data) => data,
+            None => match ticket.try_take()? {
+                Ok(data) => data,
+                Err(e) => return Some(Err(e)),
+            },
+        };
+        // Use the actual tightly packed RGBA transfer, not metadata or the
+        // brush's nominal 300 × 108. A stored source can instead be square.
+        let cost = data.image.pixels.len().saturating_mul(4);
+        if cost == 0 || cost > GRID_SLOT || data.image.size.iter().any(|&x| x > 300) {
+            return Some(Err("缩略图尺寸无效".into()));
+        }
+        if cost > self.grid_bytes {
+            self.staged.insert(key.clone(), data);
+            ctx.request_repaint();
+            return None;
+        }
+        self.remaining = self.remaining.saturating_sub(1);
+        self.grid_bytes -= cost;
+        self.grid_count += 1;
+        Some(Ok(data))
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,6 +239,9 @@ impl Cache {
         self.thumbs = 300;
     }
     pub fn visible_grid(&mut self, count: usize) {
+        if count >= 8 && !self.low {
+            self.uploads.grid_limit = if self.uploads.constrained { 6 } else { 8 };
+        }
         // Each RGBA preview lives on the CPU for color picking and on the GPU
         // for display. Reserve the other half for detail and reference views.
         let mib = if self.limit <= 720 {
@@ -210,6 +257,11 @@ impl Cache {
             .find(|&n| (n * n) as usize <= area)
             .unwrap_or(72);
     }
+    fn decode_slots(&self, ordinary: usize, budget: usize) -> usize {
+        // More queued *thumbnails* only. The scheduler still limits active
+        // decoders and reserves each job's full memory before starting it.
+        ordinary.max((self.uploads.grid_limit as usize).min(budget / (18 * MIB)))
+    }
     pub fn reference_size(&self, active: bool, count: usize) -> u32 {
         if self.limit <= 720 {
             if active || count == 1 { 600 } else { 300 }
@@ -221,16 +273,19 @@ impl Cache {
             768
         }
     }
-    pub fn invalidate_brushes(&mut self) {
-        self.requests.retain(|key| !key.0.starts_with("brush-"));
-        self.waiting.retain(|key, _| !key.0.starts_with("brush-"));
-        self.ready.retain(|key, _| !key.0.starts_with("brush-"));
-        self.failed.retain(|key, _| !key.0.starts_with("brush-"));
+    pub fn invalidate_brushes(&mut self, changed: impl Fn(&str) -> bool) {
+        let keep = |key: &Key| !key.0.starts_with("brush-") || !changed(&key.0);
+        self.requests.retain(keep);
+        self.waiting.retain(|key, _| keep(key));
+        self.uploads.staged.retain(|key, _| keep(key));
+        self.ready.retain(|key, _| keep(key));
+        self.failed.retain(|key, _| keep(key));
         self.used = self.ready.values().map(|(_, v)| v.cost()).sum();
     }
     pub(super) fn invalidate(&mut self, id: &str) {
         self.requests.retain(|key| key.0 != id);
         self.waiting.retain(|key, _| key.0 != id);
+        self.uploads.staged.retain(|key, _| key.0 != id);
         self.failed.retain(|key, _| key.0 != id);
         self.ready.retain(|key, _| key.0 != id);
         self.used = self.ready.values().map(|(_, v)| v.cost()).sum();
@@ -254,6 +309,7 @@ impl Cache {
     pub fn close_browser(&mut self) {
         self.detail = Crop::default();
         self.waiting.clear();
+        self.uploads.staged.clear();
         self.failed.clear();
         self.ahead = Default::default();
         self.requests.clear();
@@ -289,7 +345,7 @@ impl Cache {
         let key = self.key(card, side);
         if let Some(ctx) = ctx
             && let Some(task) = self.waiting.get_mut(&key)
-            && let Some(result) = self.uploads.take(ctx, task, key.1 > 300)
+            && let Some(result) = self.uploads.take_card(ctx, &key, task)
         {
             self.waiting.remove(&key);
             // The same card can appear in the grid and inspector in one
@@ -546,7 +602,7 @@ impl Desk {
         } else {
             96 * MIB
         };
-        let max_jobs = if self.android || low { 2 } else { 4 };
+        let ordinary = if self.android || low { 2 } else { 4 };
         let budget = (self.resources.limits.bytes() * 2 / 3).min(if low {
             80 * MIB
         } else if self.android {
@@ -560,6 +616,7 @@ impl Desk {
             ctx.request_repaint();
         }
         let cache = &mut shelf.cache;
+        let max_jobs = cache.decode_slots(ordinary,budget);
         cache.restore_budget(ctx, budget);
         if !self.paint.busy() { cache.read_ahead(ctx, &shelf.cards); }
         // Dropping a ticket cancels its work. Entries scrolled out of view
@@ -585,7 +642,7 @@ impl Desk {
         // may then use one slot without stalling the entire first screen.
         cache.requests.sort_by_key(|k| k.1 > 300);
         for key in cache.requests.drain(..) {
-            if cache.waiting.len() >= max_jobs {
+            if cache.waiting.len() >= (if key.1 > 300 { ordinary } else { max_jobs }) {
                 break;
             }
             if cache.waiting.contains_key(&key) {
@@ -699,7 +756,7 @@ mod tests {
         assert_eq!(cache.ready_size(&card, 960), Some([1, 2]));
         assert_eq!(v.display_size(&card), vec2(1., 2.));
         assert_eq!(viewport::raw(&card), vec2(300., 108.));
-        cache.invalidate_brushes();
+        cache.invalidate_brushes(|_| true);
         assert!(cache.ready_size(&card, 960).is_none());
         assert!(cache.show(&ctx, &card, 960).is_none());
         assert_eq!(cache.used, 0);
