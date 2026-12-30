@@ -25,11 +25,17 @@ pub struct Ribbon {
     pub scale: f32,
     pub flip_x: bool,
     pub flip_y: bool,
+    /// Continuous desktop strips vary width through pressure, tilt and
+    /// roundness. Native presets predating this option keep stamp dynamics.
+    #[serde(skip_serializing_if = "disabled")]
+    pub stable_width: bool,
 }
+
+fn disabled(flag:&bool) -> bool { !*flag }
 
 impl Default for Ribbon {
     fn default() -> Self {
-        Self { enabled: true, aspect: Vec::new(), scale: 1., flip_x: false, flip_y: false }
+        Self { enabled: true, aspect: Vec::new(), scale: 1., flip_x: false, flip_y: false, stable_width:false }
     }
 }
 
@@ -319,8 +325,12 @@ impl Cursor {
             let t = lerp(lo, hi, f64::from(i) / f64::from(sections));
             let point = a.between(p, t);
             let s = self.signals(point, base + length * t);
-            let frame = b.frame(s, pen.seed, &mut self.streams);
-            let mut dab = frame.mark(b, pen.seed, &mut self.streams, pen.color).dab;
+            let mut dab = if b.controls.ribbon.as_ref().is_some_and(|r| r.stable_width) {
+                b.ribbon_station(s, pen.seed, &mut self.streams, pen.color)
+            } else {
+                let frame = b.frame(s, pen.seed, &mut self.streams);
+                frame.mark(b, pen.seed, &mut self.streams, pen.color).dab
+            };
             dab.x = point.x;
             dab.y = point.y;
             dab.break_before = self.edge.is_none() && base > 0.;

@@ -774,10 +774,14 @@ fn ribbon_switch(ui: &mut Ui, b: &mut Brush) -> bool {
         // Give an unmodified round trip back to ordinary stamps the same
         // positional format as the original style.
         if !enabled && option.aspect.is_empty() && option.scale == 1.
-            && !option.flip_x && !option.flip_y
+            && !option.flip_x && !option.flip_y && !option.stable_width
         {
             b.controls.ribbon = None;
         }
+    }
+    if enabled && let Some(r) = &mut b.controls.ribbon {
+        ui.checkbox(&mut r.stable_width, "连续宽度与流量")
+            .on_hover_text("保留压感、倾斜放大和圆度控制。忽略单次印章的大小抖动、扁化投影和流量抖动。");
     }
     enabled
 }

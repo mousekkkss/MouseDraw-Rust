@@ -216,6 +216,112 @@ fn a_pressure_sensitive_tap_selects_its_image_before_the_zero_pressure_release()
 }
 
 #[test]
+fn continuous_width_ignores_particle_projection_and_preserves_image_seams() {
+    for high in [false,true] {
+        let mut base = images();
+        base.flow = 0.5;
+        base.opacity = 0.5;
+        let mut b = base.clone();
+        b.controls.ribbon.as_mut().unwrap().stable_width = true;
+        b.projection = true;
+        b.fixed_tilt_x = Some(b.max_tilt);
+        b.size_jitter = 1.;
+        b.angle_jitter = 2.;
+        b.flow_jitter = 0.93;
+        b.bleed_spread = 0.9;
+        b.bleed_glaze = 0.71;
+        b.dryout = 0.87;
+        b.scatter = 0.91;
+        b.count = 4;
+        let stroke = |brush:Brush,seed,span,split| {
+            let mut g = Grid::blank(span);
+            let mut pen = Stroke::new(brush.for_precision(high),Tool::Brush,INK,seed);
+            pen.push(point(4.,20.),&mut g);
+            if split {
+                for x in [9.,11.,16.,30.,53.] {
+                    pen.push(point(x,20.),&mut g);
+                }
+            }
+            pen.finish_at(point(68.,20.),&mut g);
+            g
+        };
+        let reference = stroke(base,17,19,false);
+        assert_eq!(reference.at(5,16)[3],16384);
+        assert_eq!(reference.at(5,15)[3],0);
+        assert_ne!(reference.at(5,20),reference.at(13,20));
+        for (seed,span,split) in [(17,3,true),(23,1,false),(11,W,true)] {
+            assert!(stroke(b.clone(),seed,span,split).pixels == reference.pixels);
+        }
+        b.controls.ribbon.as_mut().unwrap().stable_width = false;
+        assert!(stroke(b,17,5,false).pixels != reference.pixels);
+    }
+}
+
+#[test]
+fn continuous_width_retains_pressure_tilt_roundness_and_transfer_drivers() {
+    for high in [false,true] {
+        let mut b = plain();
+        b.controls.ribbon.as_mut().unwrap().stable_width = true;
+        b.size = 40.;
+        b.pressure_size = true;
+        b.minimum_size = 0.;
+        b.pressure_opacity = true;
+        b.flow = 0.8;
+        b.tilt = true;
+        b.ratio = 0.5;
+        b.dynamics.tilt_flow = Curve(vec![[0.,1.],[1.,0.25]]);
+        b.controls.roundness.push(Driver { source:InputSource::Pressure, minimum:0.2, ..Default::default() });
+        b.controls.opacity.push(Driver { source:InputSource::Tilt, ..Default::default() });
+        b.fixed_tilt_x = Some(b.max_tilt);
+        let mut g = Grid::blank(7);
+        let mut pen = Stroke::new(b.for_precision(high), Tool::Brush, INK, 31);
+        let d = pen.push(InkPoint::new(5.,20.,0.5,1),&mut g)[0];
+        // Width = 40 * 0.5 * 1.86 * 0.5 * 0.6. Projecting a second
+        // time would incorrectly narrow a 11.16 pixel strip to 3.68.
+        assert!((2.*d.radius*d.ratio-11.16).abs() < 1.0e-5);
+        assert!((d.flow-0.1).abs() < 1.0e-6);
+        assert_eq!(d.ceiling,1.);
+        pen.finish_at(InkPoint::new(54.,20.,0.5,9001),&mut g);
+        assert!(g.at(28,15)[3] > 0);
+        assert_eq!(g.at(28,12)[3],0);
+    }
+}
+
+#[test]
+fn continuous_roundness_takes_its_own_roll_without_a_particle_draw() {
+    let mut b = plain();
+    b.controls.ribbon.as_mut().unwrap().stable_width = true;
+    b.controls.roundness.push(Driver { jitter:0.75, ..Default::default() });
+    b.size_jitter = 0.9;
+    b.angle_jitter = 0.27;
+    let mut grid = Grid::blank(4);
+    let mut pen = Stroke::new(b,Tool::Brush,INK,0x5ac2_991c);
+    let mut marks = pen.push(point(10.,17.),&mut grid);
+    marks.extend(pen.push(point(14.,17.),&mut grid));
+    assert_eq!(marks.len(),3);
+    for (dab,word) in marks.iter().zip([270369u32,67634689,2647435461]) {
+        let roll = (f64::from(word)/4294967296.) as f32;
+        assert_eq!(dab.ratio,1.-0.75*roll);
+        assert_eq!(dab.radius,4.);
+    }
+}
+
+#[test]
+fn older_native_ribbons_round_trip_without_an_added_switch() {
+    let mut b = images().normalized();
+    let old = serde_json::to_value(&b).unwrap();
+    assert!(old["controls"]["ribbon"].get("stable_width").is_none());
+    assert_eq!(serde_json::from_value::<Brush>(old.clone()).unwrap(),b);
+    b.controls.ribbon.as_mut().unwrap().stable_width = true;
+    let stored = serde_json::to_vec(&b.style_only()).unwrap();
+    let restored = serde_json::from_slice::<Brush>(&stored).unwrap().with_resources_from(&b);
+    assert_eq!(restored,b);
+    assert!(!restored.supports_ink6());
+    b.controls.ribbon.as_mut().unwrap().stable_width = false;
+    assert_eq!(serde_json::to_value(&b).unwrap(),old);
+}
+
+#[test]
 fn serialized_recipe_is_bounded_and_style_only_never_manufactures_a_source() {
     let b = images().normalized();
     assert!(b.has_ribbon() && !b.supports_ink6());

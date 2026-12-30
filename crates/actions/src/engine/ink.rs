@@ -103,6 +103,7 @@ pub(super) fn supports(v: &Value) -> bool {
     if !ribbon.is_null() {
         let aspect = &ribbon["aspect"];
         if !ribbon.is_object()
+            || ribbon.get("stable_width").is_some_and(|flag| !flag.is_boolean())
             || (!aspect.is_null() && !aspect.as_array().is_some_and(|a| a.len() <= 24
                 && a.iter().all(|i| i.as_f64().is_some_and(|x| (0.03..=64.).contains(&x)))))
             || (ribbon["enabled"] != false

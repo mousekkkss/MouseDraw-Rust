@@ -669,7 +669,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         let shape = &advanced["shape"];
         let flip = enabled && flag(advanced, "enabled") && flag(shape, "enabled");
         b.controls.ribbon = Some(mousedraw_ink::Ribbon {
-            enabled, aspect, scale, flip_x: flip && flag(shape, "flipX"),
+            enabled, aspect, scale, stable_width: enabled, flip_x: flip && flag(shape, "flipX"),
             flip_y: flip && flag(shape, "flipY"),
         });
     }

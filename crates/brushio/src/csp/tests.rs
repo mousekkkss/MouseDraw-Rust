@@ -153,6 +153,7 @@ fn sut_ribbon_uses_intrinsic_image_aspect_and_thickness_for_length() {
     let b = &p.brush;
     assert!(b.has_ribbon());
     let r = b.controls.ribbon.as_ref().unwrap();
+    assert!(r.stable_width);
     assert_eq!(r.aspect, vec![1. / 3.]);
     assert_eq!(r.scale, 0.8);
     assert_eq!(b.ratio, 1.);

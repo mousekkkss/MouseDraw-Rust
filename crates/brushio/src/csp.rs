@@ -335,6 +335,7 @@ fn convert(
             // dimensions and colours, then orient it in strip coordinates.
             b.controls.ribbon = Some(mousedraw_ink::Ribbon {
                 enabled: true,
+                stable_width: true,
                 scale: percent("BrushThickness", 1.).clamp(0.1, 8.),
                 aspect: tips.iter().map(|t| (t.height() as f32 / t.width() as f32).clamp(0.03, 64.)).collect(),
                 flip_x: reverse_x, flip_y: reverse_y,

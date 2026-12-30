@@ -1540,7 +1540,7 @@ fn ribbon_import_keeps_original_pixels_proportions_and_orientation_once() {
     assert!(b.has_ribbon());
     assert!(!b.supports_ink6());
     let r = b.controls.ribbon.as_ref().unwrap();
-    assert!(r.enabled && r.flip_x && r.flip_y);
+    assert!(r.enabled && r.flip_x && r.flip_y && r.stable_width);
     assert_eq!(r.aspect, vec![0.5, 3.]);
     assert_eq!(r.scale, 2.4);
     assert_eq!(b.tip_at(0).unwrap().coverage(), [4101, 231]);
@@ -1553,6 +1553,7 @@ fn ribbon_import_keeps_original_pixels_proportions_and_orientation_once() {
     record["ribbon"]["enabled"] = json!(false);
     let off = decode(&record).unwrap().remove(0).brush;
     assert!(!off.has_ribbon());
+    assert!(!off.controls.ribbon.as_ref().unwrap().stable_width);
     assert_eq!(off.tip_at(0).unwrap().coverage(), [231,4101]);
     assert_eq!(off.tip_at(1).unwrap().coverage(), [231,50003]);
     for bad in [json!([1.]),json!([1.,0.]),json!([1.,65.]),json!([1.,"2"])] {

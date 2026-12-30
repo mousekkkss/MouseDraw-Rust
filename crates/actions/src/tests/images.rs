@@ -142,11 +142,18 @@ fn ribbon_replays_from_local_frames_and_rejects_an_ambiguous_sequence() {
     let key = op["localImages"]["texture"].clone();
     op["localImages"] = json!({"texture":key});
     assert!(!Step::new("缺少笔尖",op).available());
-    for invalid in [json!([]),json!({"aspect":vec![0.3;25]}),json!({"aspect":[0.]})] {
+    for invalid in [json!([]),json!({"aspect":vec![0.3;25]}),json!({"aspect":[0.]}),
+        json!({"stable_width":1})] {
         let (_, mut op) = recorded(&b);
         op["native"]["brush"]["controls"]["ribbon"] = invalid;
         assert!(!Step::new("无效丝带",op).available());
     }
+    assert_replays(b.clone());
+    b.controls.ribbon.as_mut().unwrap().stable_width = true;
+    b.size_jitter = 0.61;
+    b.flow_jitter = 0.24;
+    b.fixed_tilt_x = Some(b.max_tilt);
+    b.projection = true;
     assert_replays(b);
 }
 

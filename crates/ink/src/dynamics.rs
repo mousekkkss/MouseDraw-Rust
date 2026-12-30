@@ -477,9 +477,10 @@ impl Brush {
         ([rx.max(0.5), ry.max(0.5)], angle, shape)
     }
 
-    /// Resolve pressure, orientation and transfer once for a cluster. Particle
-    /// variations consume their own streams independently below.
-    pub(crate) fn frame(&self, s: Signals, seed: u64, random: &mut Streams) -> Frame {
+    /// Continuous image strips and independent stamps share the input,
+    /// physical diameter and pressure transfer, before particle variation.
+    #[inline(always)]
+    fn driven(&self, s: Signals, seed: u64, random: &mut Streams) -> Driven {
         let point = s.point;
         let d = &self.dynamics;
         if random.step == 0 {
@@ -532,6 +533,40 @@ impl Brush {
         };
         let response = input.response(&self.controls.flow, response, || random.flow.next());
         let ceiling = input.factor(&self.controls.opacity, || random.flow.next());
+        Driven { input, inclination, tilt, tilt_gain, taper, size, response, ceiling }
+    }
+
+    /// A strip cross-section has no stamp-sized random draw, angular roll
+    /// or projected short axis. Shape and flow each retain their own driver.
+    pub(crate) fn ribbon_station(&self, s: Signals, seed: u64, random: &mut Streams, color: Color) -> Dab {
+        let Driven { input, tilt, size, response, ceiling, taper, .. } = self.driven(s,seed,random);
+        let ratio = self.ratio * input.factor(&self.controls.roundness, || random.shape.next());
+        let d = &self.dynamics;
+        let flow = fraction(self.flow * response
+            * if self.tilt { d.tilt_flow.factor(tilt) } else { 1. }
+            * d.velocity_flow.factor(s.speed)
+            * self.profile(&d.stroke_flow,s)
+            * (self.taper_flow + (1. - self.taper_flow) * taper));
+        let dilution = self.dilution * d.dilution.factor(input.pressure)
+            * d.tilt_dilution.factor(tilt) * d.velocity_dilution.factor(s.speed);
+        Dab {
+            mirror: [false;2], break_before:false, distance:s.distance, flow, ceiling,
+            pickup:None, dilution, shape:self.shape.contact_shape(), tip_index:0,
+            texture:0., depth:0., x:s.point.x, y:s.point.y, radius:0.5*size, ratio,
+            angle:s.direction, opacity:self.opacity * flow, hardness:self.hardness,
+            color: Frame::tint(input,self,random,color),
+        }
+    }
+
+    /// Resolve pressure, orientation and transfer once for a cluster. Particle
+    /// variations consume their own streams independently below.
+    pub(crate) fn frame(&self, s: Signals, seed: u64, random: &mut Streams) -> Frame {
+        let Driven { input, inclination, tilt, tilt_gain, taper, size, response, ceiling }
+            = self.driven(s,seed,random);
+        let point = s.point;
+        let p = input.pressure;
+        let t = input.tilt;
+        let d = &self.dynamics;
         let flow_variation = if self.flow_jitter > 0.0 {
             self.flow_jitter * random.flow.next()
         } else {
@@ -640,6 +675,17 @@ impl Brush {
     }
 }
 
+struct Driven {
+    input: Sensors,
+    inclination: f32,
+    tilt: f32,
+    tilt_gain: f32,
+    taper: f32,
+    size: f32,
+    response: f32,
+    ceiling: f32,
+}
+
 pub(crate) struct Frame {
     input: Sensors,
     pub count: u32,
@@ -658,7 +704,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn tint(&self, brush: &Brush, random: &mut Streams, mut color: Color) -> Color {
+    fn tint(input: Sensors, brush: &Brush, random: &mut Streams, mut color: Color) -> Color {
         if let Some(saved) = random.stroke_color {
             return saved;
         }
@@ -669,7 +715,7 @@ impl Frame {
         };
         if brush.background_mix > 0.0 || brush.temperature != 0.0 {
             let mix = (brush.background_mix
-                * self.input.factor(&brush.controls.background, || rng.next()))
+                * input.factor(&brush.controls.background, || rng.next()))
                 as f64;
             let shift = brush.temperature as f64 * (68.0 * 257.0);
             for (i, delta) in [shift, 0., -shift].into_iter().enumerate() {
@@ -733,7 +779,7 @@ impl Frame {
             offset_x = -sin * radius;
             offset_y = cos * radius;
         }
-        let color = self.tint(brush, random, color);
+        let color = Self::tint(self.input, brush, random, color);
         let width =
             self.size * (1.0 - brush.size_jitter * variation) * (1.0 + brush.bleed_spread * 0.35);
         // The authored angle has already consumed its random value. Only
