@@ -110,7 +110,7 @@ impl Actions{
         let chosen=self.chosen().is_some();
         let selected=self.book.selected().is_some();
         if ui.checkbox(&mut self.book.buttons,"按钮模式").changed(){self.dirty(d);}
-        if ui.checkbox(&mut self.book.tools,"允许工具录制").on_hover_text("记录无贴图的笔刷参数和笔迹，省略笔尖及纹理图像").changed(){self.dirty(d);}
+        if ui.checkbox(&mut self.book.tools,"允许工具录制").on_hover_text("记录笔迹和笔刷参数。采样笔尖与纹理仅保存内容标识，回放时需要原笔刷。").changed(){self.dirty(d);}
         if self.book.tools{ui.checkbox(&mut self.relative,"按画布比例回放笔迹");}
         ui.menu_button("播放速度",|ui|{
             for (pace,name) in act::SPEEDS{

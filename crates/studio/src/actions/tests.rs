@@ -58,7 +58,7 @@ fn recording_pressure_uses_relative_time_and_discards_texture_payloads(){
     let mut d=desk();d.actions.book.tools=true;
     capture(&mut d);
     let tip=mousedraw_ink::Texture::new(2,2,vec![65535;4]).unwrap();
-    let brush=mousedraw_canvas::Brush{size:3.,tip:Some(tip),..Default::default()};
+    let brush=mousedraw_canvas::Brush{size:3.,tip:Some(tip.clone()),..Default::default()};
     let spec=StrokeSpec{brush,tool:mousedraw_canvas::Tool::Brush,color:[0,0,0,65535],seed:0};
     let p=InkPoint::new(5.,5.,1.,100000);
     assert!(d.paint.start(&mut d.editor,spec,p));
@@ -70,12 +70,31 @@ fn recording_pressure_uses_relative_time_and_discards_texture_payloads(){
     d.tick_actions();d.actions_command(403);wait(&mut d);
     let steps=&d.actions.book.selected().unwrap().steps;
     assert_eq!(steps.len(),1,"{}",d.message);
+    assert_eq!(steps[0].op["kind"],"paintLocal");
+    assert_eq!(steps[0].op["localImages"]["tip"].as_str().unwrap().len(),64);
+    assert!(!steps[0].op.to_string().contains("coverage"));
     assert!(steps[0].op["native"]["brush"]["tip"].is_null());
     assert_eq!(steps[0].op["points"][1]["us"],8000);
     assert_eq!(steps[0].op["points"][1]["p"],0.25);
     assert_eq!(steps[0].op["timeOriginKnown"],true);
     let tilt:[f32;2]=serde_json::from_value(steps[0].op["points"][1]["tiltRad"].clone()).unwrap();
     assert_eq!(tilt,[end.tilt_x,end.tilt_y]);
+    let expected=d.editor.doc().clone();
+    assert!(d.editor.undo());
+    let rev=d.editor.revision();
+    assert!(d.actions_command(404));wait(&mut d);
+    assert_eq!(d.editor.revision(),rev);
+    assert!(d.message.contains("原笔刷"),"{}",d.message);
+    assert!(!d.editor.can_undo());
+    d.brushes[0].tip=Some(tip);
+    assert!(d.actions_command(404));wait(&mut d);
+    assert!(d.editor.can_undo(),"{}",d.message);
+    for y in 0..19 {for x in 0..31 {
+        assert_eq!(d.editor.doc().active_layer().pixels.pixel(x,y),
+            expected.active_layer().pixels.pixel(x,y),"at {x},{y}");
+    }}
+    assert!(d.editor.undo());
+    assert!(!d.editor.can_undo());
 }
 #[test]
 fn three_commits_between_frames_keep_order_and_do_not_change_sharing(){

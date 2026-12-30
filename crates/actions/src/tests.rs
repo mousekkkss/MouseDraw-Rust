@@ -542,3 +542,5 @@ fn content_scale_replays_relative_to_each_source_and_checks_channel_and_marks(){
     Arc::make_mut(&mut q.guard.marks[0]).points[0].pressure=1.2;
     assert!(run(doc,recipe(vec![step(&q)]),Colors::default(),BUDGET,&ctx).is_err());
 }
+
+mod images;

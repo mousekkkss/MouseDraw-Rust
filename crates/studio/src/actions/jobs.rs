@@ -33,7 +33,9 @@ impl Actions{
         let recipe=self.book.selected().ok_or("请先选中动作")?.clone();
         let name=recipe.name.clone();
         let rows=d.selected_layers();
+        let images=d.catalogue.action_images(&recipe,&d.brushes);
         let mut playback=Playback::new(d.editor.doc().clone(),recipe,colors(d),start,single)?;
+        playback.set_images(images);
         playback.set_rows(&rows);
         self.player=Some(Player{target:Target::new(d),rows,name,paused:Some(Box::new(playback)),resume:None,preview:Default::default()});
         self.resume(d,false)

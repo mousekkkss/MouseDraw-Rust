@@ -94,7 +94,7 @@ impl Settings{
                 ui.checkbox(&mut self.tools,"允许录制工具笔迹");
                 if self.tools{
                     ui.checkbox(&mut a.relative,"回放时按画布比例缩放笔迹");
-                    ui.weak("记录压力、倾角和笔刷参数。采样笔尖与纹理图像会省略，外观可能变化。");
+                    ui.weak("记录压力、倾角和笔刷参数。笔尖与纹理仅保存内容标识，回放时需要本机已载入原笔刷。");
                 }
             }
             notice(ui,&a.error);

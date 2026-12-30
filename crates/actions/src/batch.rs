@@ -1,4 +1,4 @@
-use super::{Colors,MAX_INPUTS,Recipe,Result,clean,run};
+use super::{Colors,LocalImages,MAX_INPUTS,Recipe,Result,clean,engine::run_with_images};
 use mousedraw_canvas::{Document,tiles::BYTES};
 use mousedraw_output::{self as output,Format};
 use mousedraw_workset::Context;
@@ -113,10 +113,10 @@ fn encode(path:&Path,d:&Document,options:&BatchOptions,budget:usize,ctx:&Context
 }
 
 impl Batch{
-    fn process(&self,item:&Item,out:&Path,budget:usize,ctx:&Context)->Result<usize>{
+    fn process(&self,item:&Item,out:&Path,budget:usize,ctx:&Context,images:&mut LocalImages)->Result<usize>{
         let (d,warnings,remaining)=item.open(budget,ctx)?;
         ctx.checkpoint()?;
-        let d=run(d,self.recipe.clone(),self.colors,remaining,ctx)?;
+        let d=run_with_images(d,self.recipe.clone(),self.colors,remaining,ctx,images)?;
         ctx.checkpoint()?;
         let stored=d.stored_tiles().saturating_mul(BYTES+96);
         let available=if matches!(item,Item::Current(..)){budget/2}else{budget.saturating_sub(stored).min(remaining)};
@@ -125,7 +125,11 @@ impl Batch{
     /// Each decoded project and temporary output lives for one iteration.
     /// Failures while writing ZIP entries abort the whole archive, because a
     /// partially written entry cannot be silently dropped from a live stream.
-    pub fn write(&self,path:&Path,budget:usize,ctx:&Context,mut progress:impl FnMut(Progress))->Result<BatchReport>{
+    pub fn write(&self,path:&Path,budget:usize,ctx:&Context,progress:impl FnMut(Progress))->Result<BatchReport>{
+        self.write_with_images(path,budget,ctx,LocalImages::default(),progress)
+    }
+    pub fn write_with_images(&self,path:&Path,budget:usize,ctx:&Context,mut images:LocalImages,
+        mut progress:impl FnMut(Progress))->Result<BatchReport>{
         ctx.checkpoint()?;
         if !(1..=MAX_INPUTS).contains(&self.inputs.len()){return Err("请添加 1 至 500 个输入文件".into());}
         if path.try_exists().map_err(|_|ARCHIVE)?{return Err("目标文件已经存在，请另选名称".into());}
@@ -147,7 +151,7 @@ impl Batch{
             let dir=tempfile::tempdir_in(folder).map_err(|_|WRITE)?;
             let staged=dir.path().join(format!("result.{}",self.options.target.extension()));
             let mut record=Record{input:input.clone(),output:None,error:None,warnings:0};
-            match self.process(item,&staged,budget,ctx){
+            match self.process(item,&staged,budget,ctx,&mut images){
                 Err(reason)=>{
                     ctx.checkpoint()?;
                     // Never put path-bearing OS errors into a portable report.

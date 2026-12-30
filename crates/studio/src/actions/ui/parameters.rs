@@ -64,6 +64,7 @@ pub(super) fn summary(v:&Value)->String{
         "layer"|"new"=>v["patch"]["name"].as_str().map(|n|short(n,20)).unwrap_or_else(||format!("{} 项属性",v["patch"].as_object().map_or(0,|p|p.len()))),
         "group"|"saveSelection"=>short(s("name"),24),
         "paint"=>format!("{} 个采样点",size("points")),
+        "paintLocal"=>format!("{} 个采样点 · 本机笔刷",size("points")),
         "region"=>format!("{} 点    羽化 {:.1} px",size("points"),n("feather")),
         "modify"=>format!("{:.1} px",n("amount")),
         "moveSelection"=>format!("X {:.1}   Y {:.1}",n("x"),n("y")),
@@ -376,7 +377,7 @@ pub(super) fn controls(ui:&mut Ui,v:&mut Value){
             }
             if v["edit"]!=true{check(ui,v,"selection","限制在选区内");}
         }
-        "paint"=>native::paint(ui,v),
+        "paint"|"paintLocal"=>native::paint(ui,v),
         _=>{ui.label(summary(v));}
     }
 }

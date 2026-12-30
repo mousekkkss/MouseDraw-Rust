@@ -162,6 +162,9 @@ pub(super) fn scaling(ui:&mut Ui,q:&mut Value,target_mask:bool){
 
 pub(super) fn paint(ui:&mut Ui,v:&mut Value){
     ui.weak(summary(v));
+    if v["kind"]=="paintLocal" {
+        ui.weak("回放需要本机已有的原笔刷。动作文件不包含笔尖或纹理图像。");
+    }
     check(ui,v,"relative","随画布缩放笔迹");
     let native=v["native"]["brush"].is_object();
     let source=if native{"native"}else{"style"};

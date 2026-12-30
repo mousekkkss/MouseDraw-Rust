@@ -1,0 +1,144 @@
+use super::*;
+use mousedraw_canvas::{Editor, InkPoint};
+use mousedraw_ink::{Curve, DualTip, Texture, TipSequence};
+use serde_json::Value;
+
+fn pictured() -> Brush {
+    let tip = Texture::new(3, 2, vec![0, 17843, 45555, 62222, 42147, 65535]).unwrap();
+    let color = Texture::colored(2, 2,
+        vec![[5000,3200,5540,62001], [22011,9120,11,52300], [451,65535,249,62000], [0;4]]).unwrap();
+    let mut brush = Brush {
+        size: 6., flow: 0.7, spacing: 0.23,
+        tip: Some(tip.clone()),
+        dual: Some(DualTip { tip: Some(Texture::new(2, 1, vec![31415, 62565]).unwrap()),
+            strength: 0.57, ..Default::default() }),
+        texture: Some(Texture::new(2, 2, vec![100, 64431, 65110, 43444]).unwrap()),
+        texture_strength: 0.43,
+        sequence: Some(TipSequence { tips: vec![color.clone(), tip, color], ..Default::default() }),
+        ..Default::default()
+    };
+    brush.controls.head_profile = Curve(vec![[0.,0.],[0.6,0.41],[1.,0.96]]);
+    brush.normalized()
+}
+
+fn recorded(b: &Brush) -> (StrokeSpec, Value) {
+    let spec = StrokeSpec {
+        brush: b.clone(), tool: Tool::Brush, color: [1243,13597,27731,61947], seed: 51,
+    };
+    let local = references(b, &Context::standalone()).unwrap().unwrap();
+    let style = StrokeSpec { brush: b.style_only(), ..spec.clone() };
+    (spec, json!({"kind":"paintLocal","native":style,"localImages":local,"release":true,
+        "points":[{"x":2.25,"y":2.5,"p":0.95,"us":0},{"x":10.75,"y":3.5,"p":0.8,"us":7400}]}))
+}
+
+#[test]
+fn local_ink_reopens_without_embedded_images_and_renders_identically_at_both_depths() {
+    let b = pictured();
+    let (spec, op) = recorded(&b);
+    let ids = &op["localImages"];
+    assert_eq!(ids["frames"][0], ids["frames"][2]);
+    assert_eq!(ids["frames"][1], ids["tip"]);
+    assert_ne!(ids["texture"], ids["second"]);
+    let mut book = Book::default();
+    book.selected_mut().unwrap().steps = vec![Step::new("本机笔刷", op)];
+    let bytes = book.encode().unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    for private in ["coverage","\"rgb\":","\"path\":","file://","\"filename\":"] {
+        assert!(!text.contains(private),"{private}");
+    }
+    let loaded = Book::read(&bytes,true).unwrap();
+    let action = loaded.selected().unwrap().clone();
+    assert!(LocalImages::needs(&action));
+    let mut sources = LocalImages::default();
+    // Simulate a fresh import; Arc identity and preset identifiers must not matter.
+    sources.add_brush(&pictured());
+    let ctx = Context::standalone();
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let doc = Document::new(13,7,depth).unwrap();
+        let mut e = Editor::new(doc.clone());
+        assert!(e.begin(spec.clone()));
+        e.push_into(InkPoint::new(2.25,2.5,0.95,0),&mut Vec::new());
+        e.end_at(InkPoint::new(10.75,3.5,0.8,7400));
+        assert!(e.doc().stored_tiles()>0);
+        let result = engine::run_with_images(doc,action.clone(),Colors::default(),BUDGET,&ctx,&mut sources).unwrap();
+        for y in 0..7 { for x in 0..13 {
+            assert_eq!(result.active_layer().pixels.pixel(x,y),e.doc().active_layer().pixels.pixel(x,y),
+                "{depth:?} {x} {y}");
+        }}
+    }
+}
+
+#[test]
+fn missing_changed_or_incomplete_images_stop_before_painting() {
+    let b = pictured();
+    let (_, op) = recorded(&b);
+    for i in 0..5 {
+        let mut from_disk = pictured();
+        match i {
+            0 => from_disk = Brush::default(),
+            1 => from_disk.texture = Some(Texture::new(2,2,vec![101,64431,65110,43444]).unwrap()),
+            2 => from_disk.dual = None,
+            3 => from_disk.sequence = None,
+            _ => {
+                from_disk.tip = None;
+                from_disk.sequence.as_mut().unwrap().tips.remove(1);
+            }
+        }
+        let mut bank = LocalImages::default();
+        bank.add_brush(&from_disk);
+        let action = recipe(vec![Step::new("本机",op.clone())]);
+        let mut p = Playback::new(sample(),action,Colors::default(),0,false).unwrap();
+        p.set_images(bank);
+        let msg = p.advance(&Context::standalone(),BUDGET,false,false,true).unwrap_err();
+        assert!(msg.contains("原笔刷"),"{msg}");
+        assert_eq!(p.preview().stored_tiles(),0);
+    }
+}
+
+#[test]
+fn external_paint_rejects_embedded_planes_invalid_ids_and_ambiguous_fallbacks() {
+    let (_, valid) = recorded(&pictured());
+    let hash = "ab".repeat(32);
+    for bad in [json!({}), json!([]), json!({"path":"unused"}), json!({"tip":"some.png"}),
+        json!({"tip":"AB".repeat(32)}), json!({"frames":[]}), json!({"frames":vec![hash;25]}),
+        json!({"second":{"coverage":[11]}}), Value::Null] {
+        let mut op = valid.clone();
+        op["localImages"] = bad;
+        assert!(!Step::new("异常引用",op).available());
+    }
+    for i in 0..7 {
+        let mut op = valid.clone();
+        let b = &mut op["native"]["brush"];
+        match i {
+            0 => b["tip"] = json!({}),
+            1 => b["texture"] = json!([1]),
+            2 => b["dual"]["tip"] = json!({"coverage":[]}),
+            3 => b["sequence"]["tips"] = json!([{}]),
+            4 => b["sequence"] = Value::Null,
+            5 => b["dual"] = Value::Null,
+            _ => op["kind"] = "paint".into(),
+        }
+        assert!(!Step::new("异常结构",op).available());
+    }
+}
+
+#[test]
+fn batch_reuses_only_explicit_brush_sources_and_leaves_no_output_when_missing() {
+    let b = pictured();
+    let (_, op) = recorded(&b);
+    let batch = Batch {
+        inputs: (1..=2).map(|n| Item::Current(format!("{n}"),Box::new(sample()))).collect(),
+        recipe: recipe(vec![Step::new("本机",op)]),
+        colors: Colors::default(), options: BatchOptions::default(),
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("output.zip");
+    let ctx = Context::standalone();
+    assert!(batch.write(&path,BUDGET,&ctx,|_|{}).is_err());
+    assert!(!path.exists());
+    let mut bank = LocalImages::default();
+    bank.add_brush(&b);
+    let report = batch.write_with_images(&path,BUDGET,&ctx,bank,|_|{}).unwrap();
+    assert_eq!(report.succeeded,2);
+    assert_eq!(zip::ZipArchive::new(File::open(path).unwrap()).unwrap().len(),3);
+}

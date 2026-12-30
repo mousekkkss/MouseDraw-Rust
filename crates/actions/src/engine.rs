@@ -1,4 +1,4 @@
-use super::{Result,Recipe,Step,MAX_STEPS};
+use super::{LocalImages,Result,Recipe,Step,MAX_STEPS};
 use mousedraw_canvas::{Blend,Color,Document,Editor,Layer,Selection,Tiles,rgba16,tiles::BYTES};
 use mousedraw_edits::{self as edits,Pass,Work};
 use mousedraw_workset::Context;
@@ -34,11 +34,20 @@ pub struct Playback{
     previous:Option<Selection>,
     colors:Colors,
     ran:bool,
+    images:LocalImages,
 }
 
 pub fn run(doc:Document,recipe:Recipe,colors:Colors,budget:usize,ctx:&Context)->Result<Document>{
+    run_with_images(doc,recipe,colors,budget,ctx,&mut LocalImages::default())
+}
+
+pub(crate) fn run_with_images(doc:Document,recipe:Recipe,colors:Colors,budget:usize,
+    ctx:&Context,images:&mut LocalImages)->Result<Document>{
     let mut p=Playback::new(doc,recipe,colors,0,false)?;
-    p.advance(ctx,budget,false,false,true)?;
+    p.set_images(std::mem::take(images));
+    let result=p.advance(ctx,budget,false,false,true);
+    *images=std::mem::take(&mut p.images);
+    result?;
     p.finish()
 }
 
@@ -48,8 +57,9 @@ impl Playback{
         if recipe.steps.len()>MAX_STEPS||start>=recipe.steps.len(){return Err("请选择包含可执行步骤的动作".into());}
         let end=if single{start+1}else{recipe.steps.len()};
         let rows=vec![doc.active];
-        Ok(Self{source:doc.clone(),doc,recipe,index:start,end,rows,clip:None,previous:None,colors,ran:false})
+        Ok(Self{source:doc.clone(),doc,recipe,index:start,end,rows,clip:None,previous:None,colors,ran:false,images:LocalImages::default()})
     }
+    pub fn set_images(&mut self,images:LocalImages){self.images=images;}
     pub fn set_rows(&mut self,ids:&[u64]){
         if ids.contains(&self.doc.active)&&ids.len()<=self.doc.layers.len(){
             self.rows=self.doc.layers.iter().filter(|l|ids.contains(&l.id)).map(|l|l.id).collect();
@@ -147,7 +157,7 @@ impl Playback{
                 edits::fill(&mut self.doc,pass,&mut work)?;
             }
             "auto"|"tone"|"filter"|"resize"|"crop"|"trim"|"matrix"|"transform"|"depth"|"scaleContent"=>imaging::apply(&mut self.doc,op,self.colors,&self.rows,ctx,budget)?,
-            "paint"=>ink::paint(&mut self.doc,op,ctx,budget)?,
+            "paint"|"paintLocal"=>ink::paint(&mut self.doc,op,ctx,budget,&mut self.images)?,
             "gradient"=>gradient::replay(&mut self.doc,op,&mut work)?,
             "bucket"=>{
                 use serde::Deserialize;
@@ -224,7 +234,7 @@ pub(crate) fn supports(v:&Value)->bool{
             "cropSelection"|"flipX"|"flipY"|"left"|"right"|"half"|"copy"|"copyAll"|"cut"|"paste"|"pasteInside"|"pasteOutside"),
         "layer"|"new"=>["text","gradient","vector"].iter().all(|k|v[*k].is_null())&&v["patch"].as_object().is_some_and(|p|p.keys().all(|k|matches!(k.as_str(),
             "name"|"opacity"|"fillOpacity"|"visible"|"locked"|"positionLock"|"pixelLock"|"alphaLock"|"clip"|"maskLinked"|"maskEnabled"|"maskDensity"|"blend"|"collapsed"|"adjustment"|"colorTag"|"tag"))),
-        "paint"=>ink::supports(v),
+        "paint"|"paintLocal"=>ink::supports(v),
         "crop"=>matches!(field(v,"mode"),"crop"|"canvas"|"straighten"|"perspective"),
         "bucket"=>v["request"]["points"].as_array().is_some_and(|a|(1..=edits::bucket::MAX_POINTS).contains(&a.len())),
         "stop"|"choose"|"group"|"auto"|"tone"|"filter"|"selection"|"saveSelection"|"region"|"modify"|"match"|"moveSelection"|

@@ -1,7 +1,7 @@
 use super::*;
 use mousedraw_canvas::Tool;
 
-pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
+pub(super) fn stroke(mut s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
     let label=match s.spec.tool{Tool::Brush=>"画笔",Tool::Eraser=>"橡皮擦",Tool::Smudge=>"涂抹"};
     let time=s.points.first().ok_or("没有可用笔迹")?.time_us;
     let mut points=Vec::with_capacity(s.points.len());
@@ -17,6 +17,8 @@ pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
         p["startSegment"]=true.into();
     }
     let [r,g,b,_]=mousedraw_canvas::rgba8(s.spec.color);
+    let local=act::references(&s.spec.brush,ctx)?;
+    s.spec.brush=s.spec.brush.style_only();
     let brush=&s.spec.brush;
     let style=json!({"color":format!("#{r:02x}{g:02x}{b:02x}"),"seed":s.spec.seed,
         "brush":{"name":"动作笔迹","tip":"round","size":brush.size,"opacity":brush.opacity,"flow":brush.flow,
@@ -25,6 +27,10 @@ pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
     let mut op=json!({"kind":"paint","style":style,"native":s.spec,"width":s.size[0],"height":s.size[1],
         "relative":relative,"erase":s.spec.tool==Tool::Eraser,"release":s.release,
         "timeOriginKnown":time!=0});
+    if let Some(images)=local {
+        op["kind"]="paintLocal".into();
+        op["localImages"]=images;
+    }
     op["points"]=Value::Array(points);
     Ok(Step::new(label,op))
 }

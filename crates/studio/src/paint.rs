@@ -288,8 +288,9 @@ struct Trail {
     display: DisplayInk,
     baseline: Option<Tiles>,
 }
-/// A replayable committed stroke for a user-started action recording. The
-/// layer snapshot and resource-backed brush images never enter this queue.
+/// A committed stroke for a user-started action recording. Shared texture
+/// handles live only until the recording worker resolves their identifiers.
+/// No layer snapshot is queued.
 pub(crate) struct ActionInk {
     pub spec: StrokeSpec,
     pub points: Vec<InkPoint>,
@@ -590,7 +591,7 @@ impl Paint {
                 };
                 points.extend(trail.up);
                 let spec = StrokeSpec {
-                    brush: trail.spec.brush.style_only(),
+                    brush: trail.spec.brush.clone(),
                     tool: trail.spec.tool,
                     color: trail.spec.color,
                     seed: trail.spec.seed,

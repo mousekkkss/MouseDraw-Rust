@@ -146,13 +146,14 @@ impl Actions{
             if d.gallery.open||d.paint.busy()||d.editor.drawing(){return Err("请先完成当前工程的笔画".into());}
             inputs.insert(0,act::Item::Current(d.projects.current.title.clone(),Box::new(d.editor.doc().clone())));
         }
+        let images=d.catalogue.action_images(&recipe,&d.brushes);
         let batch=act::Batch{inputs,recipe,colors:colors(d),options:self.batch.options.clone()};
         let bytes=budget(d);
         let report=Arc::new(Mutex::new(None));
         let cell=report.clone();
         let wake=d.wake.clone();
         let task=d.resources.queue()?.submit(Priority::Background,bytes,move|ctx|{
-            let result=batch.write(&path,bytes,ctx,|p|{
+            let result=batch.write_with_images(&path,bytes,ctx,images,|p|{
                 if let Ok(mut progress)=cell.lock(){*progress=Some(p);}
                 wake.notify();
             })?;

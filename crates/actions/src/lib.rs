@@ -4,6 +4,7 @@
 mod atn;
 mod batch;
 mod engine;
+mod images;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ mod tests;
 pub use batch::{Batch, BatchOptions, BatchReport, Item, Progress, Target};
 pub use engine::{Playback, Pause, Colors, run, store_mask};
 pub use model::*;
+pub use images::{LocalImages, references};
 pub type Result<T> = std::result::Result<T,String>;
 
 use mousedraw_workset::Context;

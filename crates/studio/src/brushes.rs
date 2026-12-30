@@ -501,6 +501,21 @@ impl Catalogue {
     pub fn busy(&self) -> bool {
         self.pending > 0
     }
+    pub(crate) fn action_images(&self, recipe: &mousedraw_actions::Recipe, working: &[Brush])
+        -> mousedraw_actions::LocalImages
+    {
+        let mut images = mousedraw_actions::LocalImages::default();
+        if mousedraw_actions::LocalImages::needs(recipe) {
+            for item in &self.items {
+                if !self.choices.hidden.contains(&item.key) {
+                    images.add_brush(&item.preset.brush);
+                }
+            }
+            // The worker consumes recent working brushes first.
+            for brush in working { images.add_brush(brush); }
+        }
+        images
+    }
     pub(crate) fn material_brushes(&self) -> Vec<(String, String, Brush)> {
         self.items
             .iter()

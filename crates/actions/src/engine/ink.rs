@@ -18,7 +18,7 @@ fn channels(v: &Value, keys: &[&str]) -> bool {
 /// Check before serde. A JSON array can be deserialized as a positional
 /// struct and must never bypass checks on named texture fields.
 pub(super) fn supports(v: &Value) -> bool {
-    if !v["pattern"].is_null() { return false; }
+    if !crate::images::valid(v) || !v["pattern"].is_null() { return false; }
     let native = &v["native"];
     if native.is_null() {
         return mousedraw_brushio::parameter_only(&v["style"]["brush"]);
@@ -39,12 +39,13 @@ pub(super) fn supports(v: &Value) -> bool {
         && channels(inputs, &["count","scatter","background","spacing","roundness","size","flow","opacity"])
 }
 
-fn brush(v: &Value) -> Result<StrokeSpec> {
+fn brush(v: &Value, images: &mut LocalImages, ctx: &Context) -> Result<StrokeSpec> {
     if !supports(v) {
         return Err("笔画含有图像资源或不支持的参数".into());
     }
     if !v["native"].is_null() {
         let mut spec = StrokeSpec::deserialize(&v["native"]).map_err(|_|"笔画设置不兼容")?;
+        images.restore(&mut spec.brush, v, ctx)?;
         spec.brush = spec.brush.normalized();
         return Ok(spec);
     }
@@ -166,6 +167,7 @@ impl Cost {
         let peak = (3.+(self.longest/0.42).ceil()+pulses(self.peak_us))*f64::from(b.count);
         let bytes = pages.saturating_mul(3*BYTES+128+aux)
             .saturating_add(b.procedural_bytes())
+            .saturating_add(crate::images::mip_bytes(b))
             .saturating_add((peak as usize).saturating_mul(2*size_of::<Dab>()))
             .saturating_add(n.saturating_mul(3*size_of::<InkPoint>()))
             .saturating_add(self.gaps.saturating_mul(2*size_of::<usize>()));
@@ -174,7 +176,7 @@ impl Cost {
     }
 }
 
-pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize) -> Result<()> {
+pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize, images: &mut LocalImages) -> Result<()> {
     // Imported 0.10 strokes accepted 40,000 samples. Keep the native
     // recorder's lower limit and charge either representation in full.
     let legacy = v["native"].is_null();
@@ -189,7 +191,7 @@ pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize) -
         [d.width as f32/num(v,"width",1.,65536.)? as f32,
          d.height as f32/num(v,"height",1.,65536.)? as f32]
     } else {[1.;2]};
-    let mut spec = brush(v)?;
+    let mut spec = brush(v, images, ctx)?;
     let size = spec.brush.size*(sx*sy).sqrt();
     spec.brush.size = if legacy {size.clamp(1.,1200.)} else {size.clamp(0.0625,4096.)};
     if let Some(c) = &mut spec.brush.symmetry_center { c[0]*=sx; c[1]*=sy; }
