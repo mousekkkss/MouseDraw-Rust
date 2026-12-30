@@ -754,13 +754,13 @@ impl Preview {
         };
         self.trial = self.defaults;
     }
-    pub(super) fn strip(&mut self, ui: &Ui, key: &str, brush: &Brush, rect: Rect) {
+    fn strip_request(&self, ui: &Ui, brush: &Brush) -> Swatch {
         let rgb = if ui.visuals().dark_mode {
             [248; 3]
         } else {
             [38; 3]
         };
-        let req = Swatch {
+        Swatch {
             brush: brush.clone(),
             tool: Tool::Brush,
             small: true,
@@ -770,10 +770,26 @@ impl Preview {
                 sixteen: self.trial.sixteen,
                 ..Trial::default()
             },
-        };
+        }
+    }
+    pub(super) fn strip(&mut self, ui: &Ui, key: &str, brush: &Brush, rect: Rect) {
+        let req = self.strip_request(ui, brush);
         if let Some(tex) = self.gallery.get(ui, key, &req) {
             show_image(ui, tex, rect);
         }
+    }
+    /// Editors can show the previous frame while adjusting their sliders.
+    /// A confirmation view must only approve its own pixels.
+    pub(super) fn exact_strip(&mut self, ui: &Ui, key: &str, brush: &Brush, rect: Rect) -> bool {
+        let req = self.strip_request(ui, brush);
+        let _ = self.gallery.get(ui, key, &req);
+        if let Some((stored, image, _)) = self.gallery.images.get(key)
+            && stored.as_ref() == &req
+        {
+            show_image(ui, image, rect);
+            return true;
+        }
+        false
     }
     pub(super) fn panel(
         &mut self,
@@ -1123,6 +1139,32 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_confirmation_never_uses_a_stale_same_slot_texture() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut preview = Preview::default();
+                let (send, jobs) = mpsc::sync_channel(2);
+                let (reply, ready) = mpsc::sync_channel(2);
+                preview.gallery.send = Some(send);
+                preview.gallery.ready = Some(ready);
+                let mut brush = swatch(21.).brush;
+                brush.tip = mousedraw_ink::Texture::new(2,1,vec![65535,0]);
+                let rect = Rect::from_min_size(ui.min_rect().min, vec2(190.,42.));
+                let key = "binding-copy";
+                assert!(!preview.exact_strip(ui,key,&brush,rect));
+                assert!(Renderer::render(jobs.try_recv().unwrap(),&reply));
+                assert!(preview.exact_strip(ui,key,&brush,rect));
+                brush.tip = mousedraw_ink::Texture::new(2,1,vec![0,65535]);
+                assert!(!preview.exact_strip(ui,key,&brush,rect));
+                assert!(preview.gallery.images.contains_key(key));
+                assert!(Renderer::render(jobs.try_recv().unwrap(),&reply));
+                assert!(preview.exact_strip(ui,key,&brush,rect));
+            });
+        });
+    }
 
     fn swatch(size: f32) -> Swatch {
         Swatch {

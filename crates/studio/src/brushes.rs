@@ -538,6 +538,9 @@ impl Catalogue {
             result.inherit_drag(&source.preset,tool);
             result.prbr_tools = source.preset.prbr_tools.clone();
             result.inactive_material = source.preset.inactive_material.clone();
+            if tool == Tool::Brush {
+                picker::inherit_tool_metadata(&mut result, &source.preset);
+            }
             if tool==Tool::Smudge {
                 if let Some(saved)=self.choices.tuning[slot(Tool::Brush)].get(key) {
                     result.smudge_drag.get_or_insert(result.brush.drag);

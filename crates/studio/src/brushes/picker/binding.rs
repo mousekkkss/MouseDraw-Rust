@@ -70,11 +70,45 @@ fn resource(item: &Item, from: Plane, target: Plane) -> Option<&Texture> {
         .filter(|t| target != Plane::Paper || t.rgb().is_none())
 }
 
+const MANUAL_HEAD: &str = "副本使用手选笔尖，未核对来源应用中的内置图像";
+const MANUAL_PAPER: &str = "副本使用手选纸纹，未核对来源应用中的内置图像";
+const WET: &str = "颜料扩散以本机湿混色近似";
+
 fn bindable(p: &Preset) -> bool {
-    p.prbr_tools.is_some() || p.warnings.iter().any(|m| matches!(m.as_str(),
+    use mousedraw_ink::Program::*;
+    // Older shelf backups can contain a resolved Painter head without its
+    // per-tool block or a diagnostic. Never identify them by display name.
+    let painter_head = matches!(p.brush.shape, TipShape::Procedural {
+        kind: Pencil | FinePencil | Charcoal | CloudCharcoal | SquareCharcoal |
+              Marker | StreakMarker | InkWash, ..
+    });
+    p.prbr_tools.is_some() || painter_head || p.warnings.iter().take(20).any(|m| matches!(m.as_str(),
         "来源内置笔尖由本机形状参数近似" | "缺少来源内置笔尖，按圆头参数近似"
-        | "未找到内嵌纸纹，已停用该纹理" | "副本使用手选笔尖，未核对来源应用中的内置图像"
-        | "副本使用手选纸纹，未核对来源应用中的内置图像"))
+        | "未找到内嵌纸纹，已停用该纹理" | MANUAL_HEAD | MANUAL_PAPER))
+}
+
+// A native brush can be copied again from the shelf or the editor. Keep
+// its separate tool sizes and the remaining approximation notices. Never
+// forward arbitrary private notes or diagnostics about sibling entries.
+pub(in crate::brushes) fn inherit_tool_metadata(copy: &mut Preset, source: &Preset) {
+    if !bindable(source) { return; }
+    copy.eraser = source.eraser;
+    copy.smudge = source.smudge;
+    for notice in source.warnings.iter().take(20) {
+        let keep = match notice.as_str() {
+            WET => copy.brush.wet_alpha,
+            MANUAL_HEAD => copy.brush.tip.is_some(),
+            MANUAL_PAPER => copy.brush.texture.is_some(),
+            "来源内置笔尖由本机形状参数近似" | "缺少来源内置笔尖，按圆头参数近似" =>
+                copy.brush.tip.is_none(),
+            "未找到内嵌纸纹，已停用该纹理" => !copy.brush.has_paper_source(),
+            "笔尖覆盖曲线无效，保留原始覆盖率" | "纸面深浅曲线无效，已忽略该曲线"
+                | "已忽略无效的动态曲线" | "无法识别的纸纹映射方式，已按固定纸面处理"
+                | "程序化纸纹按本机颗粒模型近似" => true,
+            _ => false,
+        };
+        if keep && !copy.warnings.contains(notice) { copy.warnings.push(notice.clone()); }
+    }
 }
 
 fn display_id(key: &str) -> String {
@@ -88,6 +122,12 @@ fn display_id(key: &str) -> String {
 }
 
 impl Catalogue {
+    pub(super) fn can_bind(&self, index: usize) -> bool {
+        index == slot(Tool::Brush) && self.temporary[index].is_none()
+            && self.items.iter().any(|item| item.key == self.choices.active[index]
+                && item.original.is_some() && bindable(&item.preset))
+    }
+
     fn resource_label(&self, item: &Item, part: Plane, texture: &Texture) -> String {
         let name = self.choices.names.get(&item.key).unwrap_or(&item.preset.name);
         format!("{}  ·  {} × {}  ·  {}  ·  {}", name, texture.width(),
@@ -115,10 +155,7 @@ impl Catalogue {
             .ok_or("原画笔已变化")?.preset;
         let mut copy = self.copy_as(b.name.trim(), live.clone(), &b.source, Tool::Brush);
         copy.group = Some("我的笔刷".into());
-        copy.eraser = original.eraser;
-        copy.smudge = original.smudge;
         copy.inactive_pressure = original.inactive_pressure.clone();
-        copy.warnings = original.warnings.clone();
         if let Some(choice) = &b.head {
             if copy.brush.sequence.is_some() {
                 return Err("当前是多笔尖序列，请先在笔刷设置中确认使用单笔尖".into());
@@ -128,13 +165,9 @@ impl Catalogue {
             copy.brush.shape = TipShape::Round;
             // Ratio, orientation, profiles, density, dynamics and the wet
             // reservoir remain the stroke author's or the user's settings.
-            for message in &mut copy.warnings {
-                if matches!(message.as_str(),
-                    "来源内置笔尖由本机形状参数近似" | "缺少来源内置笔尖，按圆头参数近似")
-                {
-                    *message = "副本使用手选笔尖，未核对来源应用中的内置图像".into();
-                }
-            }
+            copy.warnings.retain(|m| !matches!(m.as_str(), MANUAL_HEAD |
+                "来源内置笔尖由本机形状参数近似" | "缺少来源内置笔尖，按圆头参数近似"));
+            copy.warnings.push(MANUAL_HEAD.into());
         }
         if let Some(choice) = &b.paper {
             let (_, sheet) = self.chosen_plane(choice, Plane::Paper)?;
@@ -145,11 +178,9 @@ impl Catalogue {
             if let Some(recipe) = &mut copy.brush.controls.paper_recipe {
                 recipe.source = None;
             }
-            for message in &mut copy.warnings {
-                if message.as_str() == "未找到内嵌纸纹，已停用该纹理" {
-                    *message = "副本使用手选纸纹，未核对来源应用中的内置图像".into();
-                }
-            }
+            copy.warnings.retain(|m| !matches!(m.as_str(), MANUAL_PAPER |
+                "未找到内嵌纸纹，已停用该纹理" | "程序化纸纹按本机颗粒模型近似"));
+            copy.warnings.push(MANUAL_PAPER.into());
         }
         copy.brush = copy.brush.normalized();
         Ok(copy)
@@ -271,12 +302,16 @@ impl Catalogue {
         };
         ui.small("当前笔迹");
         let (before, _) = ui.allocate_exact_size(vec2(width, 42.), Sense::hover());
-        self.preview.strip(ui, "binding-original", live, before);
+        let old_ready = self.preview.exact_strip(ui, "binding-original", live, before);
         ui.small("取样副本预览");
         let (after, _) = ui.allocate_exact_size(vec2(width, 42.), Sense::hover());
-        self.preview.strip(ui, "binding-copy", &copy.brush, after);
+        let new_ready = self.preview.exact_strip(ui, "binding-copy", &copy.brush, after);
+        if !old_ready || !new_ready {
+            ui.small("正在生成当前选择的对照笔迹…");
+        }
         ui.small("副本包含所选图像，保存到“我的笔刷”。原笔刷和原文件保留。");
-        let enabled = !self.busy() && !copy.name.is_empty() && !copy.name.chars().any(char::is_control);
+        let enabled = old_ready && new_ready && !self.busy() && !copy.name.is_empty()
+            && !copy.name.chars().any(char::is_control);
         if ui.add_enabled(enabled, egui::Button::new("另存取样副本").min_size(vec2(width, 34.))).clicked() {
             self.queue_binding(copy);
         }

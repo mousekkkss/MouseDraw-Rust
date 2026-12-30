@@ -97,6 +97,19 @@ fn sampled_copy_reopens_with_both_previews_without_donors_or_source_edits() {
     clean.items.push(loaded);
     let mut b = clean.choose(&stored.key, Tool::Brush).unwrap();
     assert_eq!(copy.brush,b);
+    let imported = clean.items.iter_mut().find(|p|p.key==stored.key).unwrap();
+    imported.preset.warnings.push("合成私有注记".to_owned());
+    let mut out = Vec::new();
+    clean.export(Tool::Brush, &b, false, &mut out);
+    let Some(Job::Export(_,saved_copy))=clean.save_next.take() else {panic!("copy missing")};
+    let bytes=encode(*saved_copy).unwrap();
+    assert!(!std::str::from_utf8(&bytes).unwrap().contains("合成私有注记"));
+    let exported=unpack(dir.path(),"export.mdbrush",&bytes,false).unwrap().remove(0);
+    assert_eq!(exported.preset.for_tool(Tool::Smudge),copy.for_tool(Tool::Smudge));
+    assert_eq!(exported.preset.for_tool(Tool::Eraser),copy.for_tool(Tool::Eraser));
+    assert!(exported.preset.warnings.iter().any(|s|s==WET));
+    assert!(exported.preset.warnings.iter().any(|s|s==MANUAL_HEAD));
+    assert!(exported.preset.warnings.iter().any(|s|s==MANUAL_PAPER));
     for sixteen in [false,true] {
         let old = binding_example(&live,sixteen);
         let preview = binding_example(&copy.brush,sixteen);
@@ -131,6 +144,25 @@ fn binding_requires_the_exact_available_slot_and_source_even_for_legacy_backups(
     c.choose(&id,Tool::Brush).unwrap();
     c.temporary[slot(Tool::Brush)] = Some(id);
     assert!(c.bound_copy(&b).is_err());
+}
+
+#[test]
+fn old_shelf_without_diagnostics_or_tools_still_has_an_explicit_binding_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let mut c = Catalogue::new(Path::new(""));
+    let mut preset = raw_preset("旧版合成笔",Brush {
+        shape:mousedraw_ink::Program::CloudCharcoal.shape(),..Default::default()
+    });
+    for expected in [true,false] {
+        let raw = encode(preset.clone()).unwrap();
+        let item = unpack(root.path(),"legacy.mdbrush",&raw,true).unwrap().remove(0);
+        let id = item.key.clone();
+        c.items.push(item);
+        let _ = c.choose(&id,Tool::Brush).unwrap();
+        assert!(c.notices(slot(Tool::Brush)).is_empty());
+        assert_eq!(c.can_bind(slot(Tool::Brush)),expected);
+        preset.brush.shape=mousedraw_ink::Program::Grain.shape();
+    }
 }
 
 #[test]

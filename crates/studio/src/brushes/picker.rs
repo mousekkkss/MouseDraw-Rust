@@ -6,7 +6,7 @@ use crate::{
 use egui::{Align2, FontId, Rect, ScrollArea, Stroke, StrokeKind};
 use lucide_icons::Icon;
 mod binding;
-pub(super) use binding::Binding;
+pub(super) use binding::{Binding, inherit_tool_metadata};
 
 struct ShelfMode<'a> {
     android: bool,
@@ -26,7 +26,9 @@ fn notice_group(text: &str) -> &'static str {
 }
 
 fn notice_button(ui: &mut Ui, summary: &str, open: bool, android: bool) -> egui::Response {
-    let title = if open { "‹  返回笔刷".to_owned() } else { format!("兼容说明  ›   {summary}") };
+    let title = if open { "‹  返回笔刷".to_owned() }
+        else if summary.is_empty() { "手选本机笔尖或纸纹  ›".to_owned() }
+        else { format!("兼容说明  ›   {summary}") };
     let text = RichText::new(title).size(12.).color(color(ui).accent);
     ui.add_sized(
         [ui.available_width(), if android { 36. } else { 28. }],
@@ -76,7 +78,9 @@ impl Catalogue {
             if !status.is_empty() {
                 ui.add(egui::Label::new(status).wrap());
             }
-            ui.small("以下说明来自导入时的检查。");
+            if !self.notices(i).is_empty() {
+                ui.small("以下说明来自导入时的检查。");
+            }
             // Native backup records can contain user-authored strings.
             // Bound layout work just as the importer bounds normal notices.
             let notes = self.notices(i);
@@ -373,7 +377,7 @@ impl Catalogue {
         let width = ui.available_width().max(216.);
         let state = ui.make_persistent_id("brush-compatibility-open");
         let key = state.with((i, &self.choices.active[i]));
-        let has_notes = !self.notices(i).is_empty();
+        let has_notes = !self.notices(i).is_empty() || self.can_bind(i);
         let expanded = ui.data_mut(|data| {
             let current = data.get_temp::<egui::Id>(state);
             if current.is_some() && (!has_notes || current != Some(key)) {
@@ -473,9 +477,13 @@ impl Catalogue {
         });
         let notes = self.notices(i);
         let status = self.job_status();
-        if let Some(first) = notes.first() {
-            let hint = if status.is_empty() { first.as_str() } else { status };
-            let summary = format!("{} 项  {}", notes.len(), hint.chars().take(64).collect::<String>());
+        if !notes.is_empty() || self.can_bind(i) {
+            let summary = if let Some(first) = notes.first() {
+                let hint = if status.is_empty() { first.as_str() } else { status };
+                format!("{} 项  {}", notes.len(), hint.chars().take(64).collect::<String>())
+            } else {
+                String::new()
+            };
             if notice_button(ui, &summary, expanded, android).clicked() {
                 ui.data_mut(|data| {
                     if expanded {
