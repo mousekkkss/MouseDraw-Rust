@@ -4,6 +4,7 @@ use super::*;
 use flate2::{Compression,write::ZlibEncoder};
 use mousedraw_canvas::Blend;
 use std::io::Write;
+mod storage;
 
 const CAP:usize=48*MIB;
 const PAGE:usize=4096;
