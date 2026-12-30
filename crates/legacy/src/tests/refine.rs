@@ -35,6 +35,35 @@ fn archive(mut root:Value,image:Vec<u8>)->Vec<u8>{
 }
 
 #[test]
+fn damaged_current_candidate_does_not_discard_the_workbench_or_healthy_settings(){
+    let mut root=complete();
+    let image=png();
+    root["extra"]["nai"]["boxes"][0]["candidates"][1]["data"]=json!(1);
+    root["assets"]=json!([{"size":image.len(),"parts":[1]},{"size":image.len(),"parts":[2]}]);
+    let mut bytes=fixture(root,&[&[0]],&[vec![0,7,8,42,255],image.clone(),image.clone()],&[]);
+    assert!(open(&bytes,false).is_ok());
+    *bytes.last_mut().unwrap()^=1;
+    assert!(open(&bytes,false).is_err());
+    let result=open(&bytes,true).unwrap();
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("repaired.mds");
+    write(&path,&result.doc,&[],&ctx).unwrap();
+    for d in [result.doc,load(&path)]{
+        let p=Project::read(&d).unwrap();
+        let board=p.board.unwrap();
+        assert_eq!(board.source.as_deref(),Some(image.as_slice()));
+        assert_eq!(board.boxes.len(),1);
+        let frame=&board.boxes[0];
+        assert_eq!(frame.candidates.len(),1);
+        assert_eq!(frame.candidates[0].id,"a");
+        assert_eq!(frame.candidates[0].params["seed"],0);
+        assert!(frame.mask.is_some());
+        assert_eq!(p.boxes[0].extra["extraSource"],"A");
+    }
+}
+
+#[test]
 fn workspace_and_canvas_candidates_remain_distinct_across_legacy_and_native_saves(){
     let source=archive(complete(),png());
     let mut d=open(&source,false).unwrap().doc;

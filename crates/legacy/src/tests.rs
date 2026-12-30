@@ -18,6 +18,7 @@ mod originals;
 mod patterns;
 mod profiles;
 mod refine;
+mod repair;
 mod text;
 mod transfer;
 mod vector;

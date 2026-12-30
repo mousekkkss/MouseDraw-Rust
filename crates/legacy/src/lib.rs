@@ -15,6 +15,7 @@ mod media;
 pub mod originals;
 mod profiles;
 mod reader;
+mod repair;
 mod text;
 pub mod transfer;
 mod vector;

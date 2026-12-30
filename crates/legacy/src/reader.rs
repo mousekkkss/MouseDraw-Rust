@@ -99,11 +99,7 @@ fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Cont
         losses: 0,
         intact: 0,
     };
-    let attachments = reader.attachments(&dir, &kinds)?;
-    let raster_only = attachments.is_none();
-    if raster_only {
-        manifest::strip_broken_attachments(&mut dir.root)?;
-    }
+    let attachments = reader.attachments(&mut dir, &kinds)?;
     let planes = if dir.mdraw {
         reader.png_planes(&dir, &labels)?
     } else {
@@ -122,21 +118,27 @@ fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Cont
     let mut result = manifest::build(
         dir,
         planes,
-        attachments.unwrap_or_default(),
+        attachments,
         reader.warnings,
-        raster_only,
         &mut reader.budget,
     )?;
-    if !raster_only{
+    {
         let records:mousedraw_fill::archive::Index=kinds.iter().enumerate().filter_map(|(id,kind)|{
-            if let Kind::Pattern(size)=kind{Some((id,*size))}else{None}
+            if let Kind::Pattern(size)=kind
+                && result.doc.assets.get(&assets::key(id)).is_some_and(|v|!v.is_empty()){
+                Some((id,*size))
+            }else{None}
         }).collect();
         if !records.is_empty(){
             let value=serde_json::to_string(&records).map_err(|_|INVALID)?;
             reader.budget.spend(value.len())?;
             result.doc.metadata.insert(mousedraw_fill::archive::INDEX.into(),value.into());
         }
-        let notes=mousedraw_refine::sanitize_with_limit(&mut result.doc,reader.budget.0,ctx)?;
+        let notes=if repair{
+            mousedraw_refine::repair_with_limit(&mut result.doc,reader.budget.0,ctx)?
+        }else{
+            mousedraw_refine::sanitize_with_limit(&mut result.doc,reader.budget.0,ctx)?
+        };
         // An original must be returned byte-for-byte. Never hand the
         // unsanitized payload to the save dialog after cleaning its copy.
         if matches!(intent,Intent::Transfer|Intent::Embedded|Intent::Crop(_))&&!notes.is_empty(){
@@ -219,13 +221,17 @@ impl<F:Read+Seek> Reader<'_,F> {
         Ok(bytes.into())
     }
 
-    fn attachments(&mut self, dir: &Directory, kinds: &[Kind]) -> Result<Option<AssetBytes>> {
+    fn attachments(&mut self, dir: &mut Directory, kinds: &[Kind]) -> Result<AssetBytes> {
         let mut values = Vec::new();
         let mut damaged = false;
         for (i, &kind) in kinds.iter().enumerate() {
+            let before=self.budget.0;
             match self.attachment(dir, i, kind) {
                 Ok(bytes) => values.push(bytes),
                 Err(e) if self.repair && e == PAYLOAD => {
+                    self.ctx.checkpoint()?;
+                    self.budget.0=before;
+                    values.push(Arc::from([]));
                     self.damage(format!("附件 {} 校验失败", i + 1));
                     damaged = true;
                 }
@@ -233,13 +239,9 @@ impl<F:Read+Seek> Reader<'_,F> {
             }
         }
         if damaged {
-            self.warnings.push(
-                "附件损坏，已生成仅含原图、蒙版和分组的副本，未保留扩展效果、附件和通道".into(),
-            );
-            Ok(None)
-        } else {
-            Ok(Some(values))
+            repair::attachments(dir,kinds,&mut values,&mut self.warnings,&mut self.budget,self.ctx)?;
         }
+        Ok(values)
     }
 
     fn piece(&mut self, block: &Block, w: usize, h: usize) -> Result<Option<Bytes>> {

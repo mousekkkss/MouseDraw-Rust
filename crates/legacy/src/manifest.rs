@@ -505,7 +505,6 @@ pub fn build(
     mut planes: Vec<Option<Tiles>>,
     attachments: Vec<Arc<[u8]>>,
     mut warnings: Vec<String>,
-    raster_only: bool,
     budget: &mut Budget,
 ) -> Result<Imported> {
     let root = &mut dir.root;
@@ -554,7 +553,7 @@ pub fn build(
         if raw["id"] == root["active"] {
             active = Some(id);
         }
-        let native_text=if raster_only {None} else {text::restore(&mut raw,budget,&mut warnings)?};
+        let native_text=text::restore(&mut raw,budget,&mut warnings)?;
         if [
             "text",
             "style",
@@ -604,80 +603,34 @@ pub fn build(
         .or(active.filter(|&id| doc.layer(id).is_some()))
         .unwrap_or(fallback);
     doc.edit_mask = root[STATE]["editMask"] == true && doc.active_layer().mask.is_some();
-    if !raster_only {
-        restore_selection(root, &mut doc, &mut planes, budget)?;
-        for (i, plane) in planes.into_iter().enumerate() {
-            if let Some(tiles) = plane {
-                doc.planes.insert(plane_key(i), tiles);
-            }
-        }
-        if !attachments.is_empty() {
-            let sizes: Vec<Vec<usize>> = dir
-                .assets
-                .iter()
-                .map(|a| a.parts.iter().map(|&i| dir.blocks[i].size).collect())
-                .collect();
-            doc.metadata
-                .insert(assets::PARTS.into(), Arc::from(json!(sizes).to_string()));
-            for (i, bytes) in attachments.into_iter().enumerate() {
-                doc.assets.insert(assets::key(i), bytes);
-            }
+    restore_selection(root, &mut doc, &mut planes, budget)?;
+    for (i, plane) in planes.into_iter().enumerate() {
+        if let Some(tiles) = plane {
+            doc.planes.insert(plane_key(i), tiles);
         }
     }
-    if !raster_only {
-        profiles::restore(&mut doc,root,budget,&mut warnings)?;
+    if !attachments.is_empty() {
+        let sizes:Vec<Vec<usize>>=dir.assets.iter().map(|a|{
+            if a.parts.is_empty()&&a.size!=0{
+                // A generated missing-thumbnail indicator has no file block.
+                vec![a.size]
+            }else{
+                a.parts.iter().map(|&i|dir.blocks[i].size).collect()
+            }
+        }).collect();
+        doc.metadata
+            .insert(assets::PARTS.into(), Arc::from(json!(sizes).to_string()));
+        for (i, bytes) in attachments.into_iter().enumerate() {
+            doc.assets.insert(assets::key(i), bytes);
+        }
     }
+    profiles::restore(&mut doc,root,budget,&mut warnings)?;
     doc.metadata
         .insert(ROOT.into(), Arc::from(root.to_string()));
     restore_mask_defaults(&mut doc, budget)?;
     doc.validate()?;
     restore_ids(&mut doc, &original, budget, &mut warnings)?;
-    if !raster_only {
-        filters::restore(&mut doc,root,budget,&mut warnings)?;
-    }
+    filters::restore(&mut doc,root,budget,&mut warnings)?;
     doc.canonicalize()?;
     Ok(Imported { doc, warnings })
-}
-
-pub fn strip_broken_attachments(root: &mut Value) -> Result<()> {
-    let map = root.as_object_mut().ok_or(INVALID)?;
-    map.retain(|k, _| {
-        matches!(
-            k.as_str(),
-            "width" | "height" | "depth" | "dpi" | "active" | "layers" | "groups"
-        )
-    });
-    for field in ["layers", "groups"] {
-        if let Some(rows) = map.get_mut(field).and_then(Value::as_array_mut) {
-            for row in rows {
-                row.as_object_mut().ok_or(INVALID)?.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "image"
-                            | "mask"
-                            | "name"
-                            | "id"
-                            | "group"
-                            | "parent"
-                            | "collapsed"
-                            | "opacity"
-                            | "fillOpacity"
-                            | "blend"
-                            | "locked"
-                            | "visible"
-                            | "pixelLock"
-                            | "positionLock"
-                            | "alphaLock"
-                            | "maskEnabled"
-                            | "maskDensity"
-                            | "maskLinked"
-                            | "clip"
-                            | "link"
-                            | "colorTag"
-                    )
-                });
-            }
-        }
-    }
-    Ok(())
 }
