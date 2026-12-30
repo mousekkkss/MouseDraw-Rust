@@ -73,7 +73,8 @@ fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64],budget:usize,ctx:&Conte
     out.planes.extend(plan.planes);
     out.assets.extend(plan.assets);
     out.metadata.extend(plan.metadata);
-    let mut assets=BTreeSet::from([io::ICC_KEY.to_owned()]);
+    io::legacy_originals::snapshot_colors(d,&mut out,budget,ctx)?;
+    let mut assets=BTreeSet::new();
     let mut planes=BTreeSet::new();
     for l in &mut layers{
         ctx.checkpoint()?;

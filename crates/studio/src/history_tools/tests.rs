@@ -107,6 +107,38 @@ fn packed_layer_keeps_its_mask_and_uses_the_live_clipping_group(){
 }
 
 #[test]
+fn compressed_merged_and_layer_snapshots_keep_the_external_proof_and_working_space(){
+    use mousedraw_filters::icc::{self,Settings,Profile,Kind as Space};
+    let ctx=Work::standalone();
+    let mut d=scene();
+    let working=Profile::builtin(Space::Adobe);
+    let proof=Profile::import(Profile::builtin(Space::P3).bytes().unwrap(),"校样").unwrap();
+    let original=Settings{assigned:working,target:proof,intent:3,paper:true,..Default::default()};
+    original.apply(&mut d).unwrap();
+    let cap=32*MIB;
+    for kind in [Kind::Layer,Kind::Merged]{
+        let snap=catalog::capture(d.clone(),"color".into(),kind,96<<10,cap,&ctx).unwrap();
+        assert!(matches!(&snap.body,catalog::Body::Packed(_)));
+        let decoded=snap.body.read(cap,&ctx).unwrap();
+        let cfg=Settings::read(&decoded).unwrap();
+        assert_eq!(cfg.intent,3);
+        assert!(cfg.paper);
+        assert_eq!(decoded.assets[icc::ASSIGNED],d.assets[icc::ASSIGNED]);
+        assert_eq!(decoded.assets[icc::TARGET],d.assets[icc::TARGET]);
+        let mut changed=d.clone();
+        let later=Settings{assigned:Profile::builtin(Space::Srgb),..Default::default()};
+        later.apply(&mut changed).unwrap();
+        let after=catalog::restore(decoded,changed.clone(),kind,cap,&ctx).unwrap();
+        if kind==Kind::Layer{
+            assert_eq!(after.assets[icc::ASSIGNED],changed.assets[icc::ASSIGNED]);
+            assert!(!after.assets.contains_key(icc::TARGET));
+        }else{
+            assert_eq!(after.assets[icc::TARGET],d.assets[icc::TARGET]);
+        }
+    }
+}
+
+#[test]
 fn repeated_history_pages_fit_both_live_and_packed_paths_and_charge_only_cold_origins(){
     let ctx=Work::standalone();
     let mut d=Document::new(16_384,256,Depth::Sixteen).unwrap();

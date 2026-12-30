@@ -6,6 +6,8 @@ pub use crate::reader::object;
 pub use crate::transfer::{embedded,check as check_snapshot};
 mod layers;
 pub use layers::{layer_sources,LayerSources};
+mod colors;
+pub use colors::snapshot_colors;
 use mousedraw_workset::Context;
 use std::{cell::RefCell,sync::{Arc,Weak}};
 

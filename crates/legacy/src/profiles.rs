@@ -13,6 +13,15 @@ const KEYS:[&str;2]=[icc::ASSIGNED,icc::TARGET];
 const BAD:&str="无法将工程色彩与 ICC 文件无损对应到旧版，请保留 MDS 2 原稿";
 const MAX_SETTINGS:usize=64<<10;
 
+pub(crate) fn snapshot_record(root:&Value,budget:&mut Budget)->Result<Arc<str>>{
+    // This is read back by both the native viewer and the legacy settings
+    // parser. Never produce a record the viewer would silently skip.
+    let bytes=workspace::data(root,budget)?;
+    if bytes.len()>8<<20{return Err(BAD.into());}
+    budget.spend(bytes.len())?;
+    Ok(String::from_utf8(bytes).map_err(|_|BAD)?.into())
+}
+
 #[derive(Default)]
 pub(crate) struct Projection<'a> {
     pub extra:Vec<&'a [u8]>,

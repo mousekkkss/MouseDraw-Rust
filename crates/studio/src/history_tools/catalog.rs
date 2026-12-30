@@ -113,12 +113,9 @@ fn merged(d:&Document,budget:usize,ctx:&Work)->Result<Document>{
     let mut out=Document::new(d.width,d.height,d.depth)?;
     out.dpi=d.dpi;out.paper=d.paper;
     out.active_mut().name="合并图层".into();
-    out.active_mut().pixels=io::flatten(d,false,budget,ctx)?;
-    let icc=io::ICC_KEY;
-    if let Some(profile)=d.assets.get(icc){out.assets.insert(icc.into(),profile.clone());}
-    if let Some(settings)=d.metadata.get(mousedraw_filters::icc::SETTINGS){
-        out.metadata.insert(mousedraw_filters::icc::SETTINGS.into(),settings.clone());
-    }
+    io::legacy_originals::snapshot_colors(d,&mut out,budget,ctx)?;
+    let extra=out.metadata.values().map(|s|s.len()).sum::<usize>();
+    out.active_mut().pixels=io::flatten(d,false,budget.checked_sub(extra).ok_or(HEAVY)?,ctx)?;
     Ok(out)
 }
 pub(super) fn capture(doc:Document,name:String,kind:Kind,space:usize,cap:usize,ctx:&Work)->Result<Snapshot>{

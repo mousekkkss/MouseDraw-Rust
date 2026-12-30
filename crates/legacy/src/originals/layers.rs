@@ -52,7 +52,7 @@ fn reserved(d:&Document,cap:usize,ctx:&Context)->Result<BTreeSet<usize>>{
     Ok(slots)
 }
 
-fn index(d:&Document,b:&mut Budget)->Result<Vec<Vec<usize>>>{
+pub(super) fn index(d:&Document,b:&mut Budget)->Result<Vec<Vec<usize>>>{
     let Some(raw)=d.metadata.get(assets::PARTS)else{return Ok(Vec::new());};
     directory::reserve_json(raw.as_bytes(),b)?;
     let parts:Vec<Vec<usize>>=serde_json::from_str(raw).map_err(|_|DAMAGED)?;
