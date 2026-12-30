@@ -67,7 +67,7 @@ fn split_archives_keep_original_sixteen_bit_plane_and_distinct_preview() {
         assert_eq!(card.kind, Kind::Tip);
         assert_eq!(card.meta.tags.len(), 2);
         assert!(card.meta.preview_dark);
-        assert_eq!(lib.load(card, MEMORY).unwrap().original(), original);
+        assert_eq!(lib.load(card, MEMORY).unwrap().original(), original.as_slice());
         assert_eq!(lib.preview(card, 300, MEMORY, &ctx).unwrap().pixels[3], 219);
         assert_eq!(lib.preview(card, 640, MEMORY, &ctx).unwrap().pixels[3], 11);
     }
@@ -222,7 +222,7 @@ fn guarded_handoff_keeps_bundle_suffixes_and_only_supplies_each_hash_once() {
             assert_eq!(presets[0].brush.size, 23.);
         } else {
             assert_eq!(path.extension().unwrap(), "przp");
-            assert_eq!(bytes, compressed);
+            assert_eq!(bytes.as_slice(), compressed.as_slice());
         }
         temporary.push(path);
     }

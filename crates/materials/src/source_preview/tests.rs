@@ -111,7 +111,7 @@ fn swapped_or_corrupt_binding_cannot_show_another_brush_and_cancellation_never_r
     let fallback = catalog.brush_preview(&key, Brush::default(), 300, BUDGET, &ctx).unwrap();
     assert_eq!(fallback.pixels, crate::brush_preview(Brush::default(), &ctx).unwrap().pixels);
     assert!(catalog.brush_preview(&key, Brush::default(), 300, BUDGET, &off).is_err());
-    assert_eq!(fs::read(path(&key)).unwrap(), b"partial");
+    assert_eq!(fs::read(path(&key)).unwrap().as_slice(), b"partial");
 }
 
 #[test]
@@ -140,11 +140,20 @@ fn transparent_hidden_rgb_does_not_tint_resized_white_ink() {
     let img = RgbaImage::from_fn(2, 2, |x, _| {
         Rgba(if x == 0 { [240, 0, 0, 0] } else { [255, 255, 255, 255] })
     });
+    let thumb = codec::png(&DynamicImage::ImageRgba8(img.clone())).unwrap();
     let tiny = scale(img, 1);
     let [r, g, b, a] = tiny.get_pixel(0, 0).0;
     assert_eq!([r, g, b], [255; 3]);
     assert!((127..=128).contains(&a));
     assert!(light_ink(tiny.as_raw()));
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Library::new(dir.path());
+    let ctx = Context::standalone();
+    let mut item = Material::from_bytes("白色笔尖", Kind::Tip, thumb.clone(), BUDGET).unwrap();
+    item.set_legacy_preview(&thumb, None, BUDGET, &ctx).unwrap();
+    let card = catalog.store(item).unwrap();
+    let shown = catalog.preview(&card, 1, BUDGET, &ctx).unwrap();
+    assert_eq!(shown.pixels.as_slice(), tiny.as_raw().as_slice());
 }
 
 #[test]

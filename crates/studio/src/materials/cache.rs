@@ -2,6 +2,33 @@ use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Key(String, u32);
+// Give a cancelled/replaced file one more chance while it remains visible.
+// A corrupt file must not keep an otherwise idle tablet awake indefinitely.
+enum Failure {
+    RetryAt(f64),
+    Budget(usize),
+    Unavailable(String),
+}
+impl Failure {
+    fn allows(&self, ctx: Option<&Context>) -> bool {
+        let (Self::RetryAt(at), Some(ctx)) = (self, ctx) else {
+            return false;
+        };
+        let wait = at - ctx.input(|i| i.time);
+        if wait <= 0. {
+            return true;
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(wait.min(0.25)));
+        false
+    }
+    fn message(&self) -> Option<&str> {
+        match self {
+            Self::RetryAt(_) => None,
+            Self::Budget(_) => Some("预览超过当前内存上限"),
+            Self::Unavailable(message) => Some(message),
+        }
+    }
+}
 struct Decoded {
     image: Arc<egui::ColorImage>,
     palette: Vec<[u8; 3]>,
@@ -107,7 +134,7 @@ pub(super) struct Cache {
     limit: u32,
     ready: BTreeMap<Key, (u64, Visual)>,
     waiting: BTreeMap<Key, Ticket<Decoded>>,
-    failed: BTreeMap<Key, String>,
+    failed: BTreeMap<Key, Failure>,
     requests: Vec<Key>,
     used: usize,
     detail: Crop,
@@ -182,10 +209,30 @@ impl Cache {
         }
     }
     pub fn invalidate_brushes(&mut self) {
+        self.requests.retain(|key| !key.0.starts_with("brush-"));
         self.waiting.retain(|key, _| !key.0.starts_with("brush-"));
         self.ready.retain(|key, _| !key.0.starts_with("brush-"));
         self.failed.retain(|key, _| !key.0.starts_with("brush-"));
         self.used = self.ready.values().map(|(_, v)| v.cost()).sum();
+    }
+    pub(super) fn invalidate(&mut self, id: &str) {
+        self.requests.retain(|key| key.0 != id);
+        self.waiting.retain(|key, _| key.0 != id);
+        self.failed.retain(|key, _| key.0 != id);
+        self.ready.retain(|key, _| key.0 != id);
+        self.used = self.ready.values().map(|(_, v)| v.cost()).sum();
+        if self.detail.wanted.as_ref().is_some_and(|w| w.id == id) {
+            self.detail = Crop::default();
+        }
+    }
+    fn restore_budget(&mut self, ctx: &Context, budget: usize) {
+        let old = self.failed.len();
+        self.failed.retain(|_, failure| {
+            !matches!(failure, Failure::Budget(required) if *required <= budget)
+        });
+        if self.failed.len() != old {
+            ctx.request_repaint();
+        }
     }
     pub fn close_browser(&mut self) {
         self.detail = Crop::default();
@@ -211,6 +258,11 @@ impl Cache {
     pub fn show(&mut self, ctx: &Context, card: &Card, side: u32) -> Option<Visual> {
         self.request(Some(ctx), card, side)
     }
+    /// The exact requested texture only. In particular, a temporary grid
+    /// thumbnail is not the resolution of a brush in the magnifier.
+    pub fn ready_size(&self, card: &Card, side: u32) -> Option<[usize; 2]> {
+        self.ready.get(&self.key(card, side)).map(|(_, v)| v.pixels.size)
+    }
     pub fn request(&mut self, ctx: Option<&Context>, card: &Card, side: u32) -> Option<Visual> {
         let key = self.key(card, side);
         if let Some(ctx) = ctx
@@ -218,8 +270,12 @@ impl Cache {
             && let Some(result) = self.uploads.take(ctx, task, key.1 > 300)
         {
             self.waiting.remove(&key);
+            // The same card can appear in the grid and inspector in one
+            // pass. A result received by the latter satisfies both requests.
+            self.requests.retain(|pending| pending != &key);
             match result {
                 Ok(data) => {
+                    self.failed.remove(&key);
                     let texture = ctx.load_texture(
                         "本机素材",
                         egui::ImageData::Color(data.image.clone()),
@@ -238,7 +294,12 @@ impl Cache {
                     }
                 }
                 Err(error) => {
-                    self.failed.insert(key.clone(), error);
+                    let failure = if self.failed.contains_key(&key) {
+                        Failure::Unavailable(error)
+                    } else {
+                        Failure::RetryAt(ctx.input(|i| i.time) + 0.25)
+                    };
+                    self.failed.insert(key.clone(), failure);
                 }
             }
         }
@@ -246,21 +307,40 @@ impl Cache {
             *frame = self.frame;
             return Some(value.clone());
         }
-        if !self.failed.contains_key(&key) && !self.requests.contains(&key) {
-            self.requests.push(key.clone());
+        let large = key.1 > 300;
+        let pending = self.waiting.contains_key(&key);
+        let eligible = pending || self.failed.get(&key).is_none_or(|f| f.allows(ctx));
+        // A change of grid density should not blank an already visible item.
+        // Do not substitute an original for a tailored grid thumbnail.
+        let available = self.ready.iter_mut().rev()
+            .find(|(k, _)| k.0 == key.0 && (large || k.1 <= 300))
+            .map(|(_, (frame, image))| {
+                *frame = self.frame;
+                image.clone()
+            });
+        // Load a cheap prefix first for a newly opened large local image.
+        // The next pass upgrades it without reserving two jobs for one card.
+        if large && available.is_none() && !pending
+            && (!eligible || (card.origin == Origin::Local
+                && card.meta.width.max(card.meta.height) > 300
+                && self.failure(card, 300).is_none()))
+        {
+            let preview = self.request(ctx, card, 300);
+            if !eligible || (preview.is_none() && self.failure(card, 300).is_none()) {
+                return preview;
+            }
+            if !self.requests.contains(&key) {
+                self.requests.push(key);
+            }
+            return preview;
         }
-        if side <= 300 {
-            return None;
+        if eligible && !self.requests.contains(&key) {
+            self.requests.push(key);
         }
-        if self.failed.contains_key(&key) {
-            return self.request(ctx, card, 300);
-        }
-        let available = self.ready.iter_mut().rev().find(|(k, _)| k.0 == key.0)?;
-        available.1.0 = self.frame;
-        Some(available.1.1.clone())
+        available
     }
     pub fn failure(&self, card: &Card, side: u32) -> Option<&str> {
-        self.failed.get(&self.key(card, side)).map(String::as_str)
+        self.failed.get(&self.key(card, side)).and_then(Failure::message)
     }
     pub fn detail(&mut self, ctx: &Context, card: &Card, window: [u32; 4]) -> Option<Visual> {
         let [x, y, r, b] = window;
@@ -411,7 +491,10 @@ impl Desk {
         });
         match task {
             Ok(ticket) => crop.ticket = Some(ticket),
-            Err(_) => ctx.request_repaint_after(Duration::from_millis(200)),
+            Err(error) if Scheduler::queue_full(&error) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            Err(_) => crop.failed = true,
         }
     }
 
@@ -438,6 +521,7 @@ impl Desk {
             ctx.request_repaint();
         }
         let cache = &mut shelf.cache;
+        cache.restore_budget(ctx, budget);
         // Dropping a ticket cancels its work. Entries scrolled out of view
         // should not monopolize all the decode slots during a fling.
         cache.waiting.retain(|key, _| cache.requests.contains(key));
@@ -445,8 +529,17 @@ impl Desk {
         if cache.requests.is_empty() || self.paint.busy() || cache.waiting.len() >= max_jobs {
             return;
         }
-        let Ok(pool) = self.resources.queue() else {
-            return;
+        let pool = match self.resources.queue() {
+            Ok(pool) => pool,
+            Err(error) => {
+                for key in cache.requests.drain(..) {
+                    if !cache.waiting.contains_key(&key) {
+                        cache.failed.insert(key, Failure::Unavailable(error.clone()));
+                        ctx.request_repaint();
+                    }
+                }
+                return;
+            }
         };
         cache.requests.sort_by_key(|k| std::cmp::Reverse(k.1));
         for key in cache.requests.drain(..) {
@@ -475,18 +568,18 @@ impl Desk {
                     .max(20 * MIB)
             };
             if bytes > budget {
-                cache
-                    .failed
-                    .insert(key, "原图超过预览内存上限，仍可使用缩略图".into());
+                cache.failed.insert(key, Failure::Budget(bytes));
+                // The widget requested this key before admission. There is
+                // no ticket (and thus no worker wake) to reveal the fallback.
+                ctx.request_repaint();
                 continue;
             }
             let lib = shelf.library.clone();
+            // Only visible cards reach here. Idle work is disabled entirely
+            // at high thermal levels. Background still yields to active ink,
+            // cooling, saves and the scheduler's reduced concurrency limit.
             let result = pool.submit(
-                if big {
-                    Priority::Background
-                } else {
-                    Priority::Idle
-                },
+                Priority::Background,
                 bytes,
                 move |ctx| {
                     let preview = if let Some((id, b)) = brush {
@@ -508,9 +601,13 @@ impl Desk {
                 Ok(ticket) => {
                     cache.waiting.insert(key, ticket);
                 }
-                Err(_) => {
+                Err(error) if Scheduler::queue_full(&error) => {
                     ctx.request_repaint_after(Duration::from_millis(200));
                     break;
+                }
+                Err(error) => {
+                    cache.failed.insert(key, Failure::Unavailable(error));
+                    ctx.request_repaint();
                 }
             }
         }
@@ -518,10 +615,13 @@ impl Desk {
 }
 
 #[cfg(test)]
+mod recovery;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn decoded(pool: &Scheduler, red: u8) -> Ticket<Decoded> {
+    pub(super) fn decoded(pool: &Scheduler, red: u8) -> Ticket<Decoded> {
         let task = pool.submit(Priority::Interactive, 64, move |_| {
             let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[red, 24, 42, 255]);
             Ok(Decoded { image: Arc::new(image), palette: vec![], light_ink: false })
@@ -552,9 +652,11 @@ mod tests {
         });
         let v = cache.show(&ctx, &card, 960).unwrap();
         assert!(v.light_ink);
+        assert_eq!(cache.ready_size(&card, 960), Some([1, 2]));
         assert_eq!(v.display_size(&card), vec2(1., 2.));
         assert_eq!(viewport::raw(&card), vec2(300., 108.));
         cache.invalidate_brushes();
+        assert!(cache.ready_size(&card, 960).is_none());
         assert!(cache.show(&ctx, &card, 960).is_none());
         assert_eq!(cache.used, 0);
     }

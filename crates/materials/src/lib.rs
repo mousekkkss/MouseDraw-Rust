@@ -5,6 +5,7 @@
 mod catalog;
 mod codec;
 mod imaging;
+mod legacy;
 mod placement;
 mod source_preview;
 mod stock;

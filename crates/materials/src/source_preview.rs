@@ -119,7 +119,7 @@ fn source(bytes: &[u8], side: u32, budget: usize, ctx: &Context) -> Result<RgbaI
 
 // Thumbnail filtering on straight RGB would mix hidden colours into the edge
 // of a translucent nib. Weight the colour by coverage only during resampling.
-fn scale(mut image: RgbaImage, side: u32) -> RgbaImage {
+pub(crate) fn scale(mut image: RgbaImage, side: u32) -> RgbaImage {
     if image.width().max(image.height()) <= side {
         return image;
     }

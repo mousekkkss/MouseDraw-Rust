@@ -31,7 +31,12 @@ pub struct Preview {
 impl Preview {
     pub fn render(source: DynamicImage, max: u32) -> Self {
         let limit = max.clamp(1, 4096);
-        let preview = if source.width().max(source.height()) > limit {
+        let side = source.width().max(source.height());
+        let preview = if side > limit && side <= 2048 && limit <= 300 && source.color().has_alpha() {
+            // Imported thumbnail PNGs and brush samples can carry arbitrary
+            // RGB behind zero alpha. Keep that colour out of low-memory cards.
+            DynamicImage::ImageRgba8(super::source_preview::scale(source.into_rgba8(), limit))
+        } else if side > limit {
             source.thumbnail(limit, limit)
         } else {
             source

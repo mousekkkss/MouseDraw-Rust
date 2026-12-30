@@ -107,6 +107,7 @@ impl Shelf {
             }
             card.update(&self.book);
             if let Some(&index) = self.results.by_id.get(card.id()) {
+                self.cache.invalidate(card.id());
                 self.cards[index] = card;
             } else {
                 self.cards.push(card);
@@ -557,7 +558,7 @@ impl Desk {
                 {
                     return Err("素材状态已变化，请稍后重试".into());
                 }
-                self.material_task("正在删除素材副本", true, 640 * MIB, move |lib, budget, ctx| {
+                self.material_task("正在删除素材副本", true, 96 * MIB, move |lib, budget, ctx| {
                     lib.purge(&card, budget, ctx)?;
                     Ok(Done::Purged(card.meta.id))
                 })?;

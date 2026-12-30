@@ -152,13 +152,40 @@ fn verify_material(item: &mut Member, card: &Card, budget: usize, ctx: &Context)
     {
         return Err(CHANGED.into());
     }
-    // Material::decode verifies the wrapper CRC, original SHA-256 and both
-    // image headers. Also require decodable image streams before deletion.
-    let available = budget.saturating_sub(item.len + MIB);
-    drop(codec::decode(packed.original(), available)?);
-    ctx.checkpoint()?;
-    drop(codec::decode(&packed.thumb, available)?);
-    ctx.checkpoint()
+    // The wrapper CRC, original SHA-256 and both image headers have passed.
+    // Verify all scanlines without expanding a full 16-bit texture in RAM.
+    let available = budget.saturating_sub(item.len + 2 * MIB);
+    verify_image(packed.original(), [packed.meta.width, packed.meta.height], available, ctx)?;
+    verify_image(
+        &packed.thumb,
+        [packed.meta.preview_width, packed.meta.preview_height],
+        available,
+        ctx,
+    )
+}
+
+fn verify_image(bytes: &[u8], size: [u32; 2], budget: usize, ctx: &Context) -> Result<()> {
+    // Ordinary single-file imports can retain a source APNG. Preserve that
+    // path's existing guarded first-frame validation. A four-byte coincidence
+    // inside compressed pixel data must never select the animated decoder.
+    let mut chunks = bytes.get(8..).ok_or(CHANGED)?;
+    for n in 0.. {
+        if n % 1024 == 0 {
+            ctx.checkpoint()?;
+        }
+        let header = chunks.get(..8).ok_or(CHANGED)?;
+        match &header[4..] {
+            b"IDAT" => break,
+            b"acTL" => {
+                drop(codec::decode(bytes, budget)?);
+                return ctx.checkpoint();
+            }
+            _ => {}
+        }
+        let length = u32::from_be_bytes(header[..4].try_into().map_err(|_| CHANGED)?);
+        chunks = chunks.get((length as usize).checked_add(12).ok_or(CHANGED)?..).ok_or(CHANGED)?;
+    }
+    crate::legacy::verify_png(bytes, size, budget, ctx)
 }
 
 impl Library {
@@ -244,6 +271,25 @@ mod tests {
         assert_eq!(fs::read(&sibling_path).unwrap(), before);
         assert_eq!(read_book(&lib.root, INDEX).unwrap(), book);
         assert!(reloaded.purge(actual, BUDGET, &ctx).is_err());
+    }
+
+    #[test]
+    fn large_static_material_is_validated_without_an_expanded_pixel_plane() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::new(dir.path());
+        let ctx = Context::standalone();
+        let image = DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(
+            1536, 1024, Rgba([403, 41, 65004, 40107]),
+        ));
+        let mut card = lib.store(Material::from_image("纯色纸", Kind::Texture, image).unwrap()).unwrap();
+        let mut book = Book::default();
+        book.mark(card.id()).deleted = true;
+        lib.save_book(&book).unwrap();
+        card.update(&book);
+        let budget = 10 * MIB;
+        assert!(lib.load(&card, budget).unwrap().image(budget).is_err());
+        lib.purge(&card, budget, &ctx).unwrap();
+        assert!(!lib.path(card.id()).unwrap().exists());
     }
 
     #[test]

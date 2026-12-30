@@ -206,7 +206,15 @@ impl Shelf {
             .collect::<Vec<_>>()
             .join(" / ");
         let usage = format!("{} 次", card.count);
-        let size = format!("{} × {}", m.preview_width, m.preview_height);
+        let size = if card.origin == Origin::Brush {
+            self.cache.ready_size(card, 960)
+                .map(|[w, h]| format!("{w} × {h}"))
+                .unwrap_or_default()
+        } else if m.preview_width > 0 {
+            format!("{} × {}", m.preview_width, m.preview_height)
+        } else {
+            String::new()
+        };
         egui::Grid::new("material-properties")
             .num_columns(2)
             .spacing(vec2(9., 7.))
@@ -218,7 +226,7 @@ impl Shelf {
                     ("文件夹", if name.is_empty() { "未分组" } else { &name }),
                     ("格式", &m.format),
                     ("来源", &m.set),
-                    ("预览图", if m.preview_width > 0 { &size } else { "" }),
+                    ("预览图", size.as_str()),
                     ("使用", &usage),
                     ("编号", &m.id),
                     ("SHA-256", &m.sha256),
@@ -535,8 +543,16 @@ impl Shelf {
                     if self.zoom.repeat != Repeat::None {
                         ui.checkbox(&mut self.zoom.guide, "边界");
                     }
-                    if ui.button("1 : 1").clicked() {
-                        let source = viewport::raw(&self.cards[index]);
+                    let card = &self.cards[index];
+                    let source = if card.origin == Origin::Brush {
+                        self.cache.ready_size(card, 2560)
+                            .map(|[w, h]| vec2(w as f32, h as f32))
+                    } else {
+                        Some(viewport::raw(card))
+                    };
+                    if ui.add_enabled(source.is_some(), egui::Button::new("1 : 1")).clicked()
+                        && let Some(source) = source
+                    {
                         let base = (area.width() / source.x).min(area.height() / source.y);
                         self.zoom.recenter();
                         self.zoom.factor = (1. / (base * ctx.pixels_per_point())).clamp(0.04, 64.);
@@ -555,10 +571,14 @@ impl Shelf {
                         } else {
                             format!("预览 {w} × {h}")
                         };
-                        ui.small(format!(
-                            "原图 {} × {}    {scale}",
-                            card.meta.width, card.meta.height
-                        ));
+                        if card.origin == Origin::Brush {
+                            ui.small(format!("笔刷预览 {w} × {h}"));
+                        } else {
+                            ui.small(format!(
+                                "原图 {} × {}    {scale}",
+                                card.meta.width, card.meta.height
+                            ));
+                        }
                     }
                 });
             });

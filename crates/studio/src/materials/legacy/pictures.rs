@@ -67,16 +67,9 @@ fn image(
         return Err(BUDGET.into());
     }
     let bytes = package.read(original, meta.bytes.min(64 * MIB), ctx)?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() != meta.bytes
-        || digest(&bytes) != meta.sha256
-    {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() != meta.bytes {
         return Err("旧版素材原图校验失败".into());
     }
-    let mut item = Material::from_bytes(&meta.name, meta.kind, bytes, budget - MIB)?;
-    if item.meta.width != meta.width || item.meta.height != meta.height {
-        return Err("旧版素材原图尺寸与索引不符".into());
-    }
-    ctx.checkpoint()?;
     if package.has(thumb) {
         let free = budget.saturating_sub(meta.bytes + MIB);
         let preview = package.read(thumb, free.min(8 * MIB), ctx)?;
@@ -85,10 +78,19 @@ fn image(
         {
             return Err("旧版素材预览图校验失败".into());
         }
-        item.set_legacy_preview(&preview, Some(meta.preview_dark), free, ctx)?;
+        let item = Material::from_legacy(meta, bytes, &preview, budget, ctx)?;
+        drop(preview);
+        return item.encode();
     }
-    // Prefer the supplied display thumbnail. If it wasn't in this split,
-    // from_bytes already created one without touching the original PNG.
+    // Missing thumbnails can still be generated within the ordinary
+    // full-image budget. Never substitute a scaled original on failure.
+    let mut item = Material::from_bytes(&meta.name, meta.kind, bytes, budget - MIB)?;
+    if item.meta.width != meta.width || item.meta.height != meta.height
+        || item.meta.sha256 != meta.sha256
+    {
+        return Err("旧版素材原图尺寸或摘要与索引不符".into());
+    }
+    ctx.checkpoint()?;
     meta.preview_width = item.meta.preview_width;
     meta.preview_height = item.meta.preview_height;
     meta.preview_dark = item.meta.preview_dark;
@@ -130,7 +132,7 @@ pub(super) fn prepare(
             if !pending.remove(&original) || !ids.insert(id) {
                 return Err("旧版素材编号重复".into());
             }
-            let encoded = image(package, row, &original, &thumb, budget * 3 / 4, ctx)?;
+            let encoded = image(package, row, &original, &thumb, budget - budget / 4, ctx)?;
             total += encoded.len() as u64;
             if total > 1024 * MIB as u64 {
                 return Err("本次素材总量超过 1 GiB，请分包导入".into());
@@ -157,13 +159,13 @@ pub(super) fn install(
         if bytes > budget / 2 {
             return Err(BUDGET.into());
         }
-        let mut raw = Vec::with_capacity(bytes);
-        File::open(&file).map_err(|_| DISK)?
-            .take(bytes as u64 + 1)
-            .read_to_end(&mut raw).map_err(|_| DISK)?;
-        if raw.len() != bytes {
+        let mut input = File::open(&file).map_err(|_| DISK)?;
+        if input.metadata().map_err(|_| DISK)?.len() != bytes as u64 {
             return Err(DISK.into());
         }
+        let mut raw = vec![0; bytes];
+        input.read_exact(&mut raw).map_err(|_| DISK)?;
+        drop(input);
         let item = Material::decode(raw)?;
         result.cards.push(lib.store(item)?);
     }
