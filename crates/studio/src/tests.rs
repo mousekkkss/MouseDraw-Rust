@@ -420,6 +420,17 @@ fn offscreen_draw_and_readback() {
         ("creative-navigator",true,1280,800),
         ("creative-portrait",true,800,1280),
         ("creative-compact",true,384,720),
+        ("generation-dock",false,1440,950),
+        ("generation-params",false,1440,950),
+        ("generation-board",false,1440,950),
+        ("generation-detail",false,1440,950),
+        ("generation-mix",false,1440,950),
+        ("generation-protect",false,1440,950),
+        ("generation-export",false,1440,950),
+        ("generation-rat",false,1440,950),
+        ("generation-account",false,1440,950),
+        ("generation-portrait",true,800,1280),
+        ("generation-queue",false,1440,950),
         ("creative-fill-linear",true,1280,800),
         ("creative-fill-radial",true,1280,800),
         ("creative-fill-sweep",true,1280,800),
@@ -619,6 +630,17 @@ fn offscreen_draw_and_readback() {
             "creative-kaleidoscope"=>d.creative_example(5),
             "creative-navigator"=>d.creative_example(6),
             "creative-portrait"|"creative-compact"=>d.creative_example(1),
+            "generation-dock"=>d.ai_example(0),
+            "generation-params"=>d.ai_example(1),
+            "generation-board"=>d.ai_example(2),
+            "generation-detail"=>d.ai_example(3),
+            "generation-mix"=>d.ai_example(4),
+            "generation-protect"=>d.ai_example(5),
+            "generation-export"=>d.ai_example(6),
+            "generation-rat"=>d.ai_example(7),
+            "generation-account"=>d.ai_example(8),
+            "generation-portrait"=>d.ai_example(9),
+            "generation-queue"=>d.ai_example(10),
             "creative-fill-linear"=>d.creative_fill_example(0),
             "creative-fill-radial"=>d.creative_fill_example(1),
             "creative-fill-sweep"=>d.creative_fill_example(2),
@@ -806,7 +828,9 @@ fn offscreen_draw_and_readback() {
                 | "graphite"
         );
         for i in 5..if modal { 17 } else { 8 } {
+            gpu.refine.register(&gpu.device,&mut gpu.renderer,&mut d);
             let (out, _) = d.run(Duration::from_millis(i * 16));
+            gpu.refine.stage(&d);
             gpu.draw(&d.context, out, &tv, [w, h]);
             if d.brush_open || d.catalogue.studio || name.starts_with("export-") || name.starts_with("selection-")
                 || name.starts_with("filter-") || name.starts_with("gallery-iris") || matches!(name,"gallery-lens"|"matte") || matches!(name,"adjustment"|"channels") {
@@ -821,15 +845,17 @@ fn offscreen_draw_and_readback() {
             }
         }
         let await_effect=name.starts_with("creative-liquid")||name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
-        if name.starts_with("creative-fill-")||name.starts_with("creative-select-")||matches!(name,"dock-patterns"|"channels")||matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        if name.starts_with("generation-")||name.starts_with("creative-fill-")||name.starts_with("creative-select-")||matches!(name,"dock-patterns"|"channels")||matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if name.starts_with("creative-fill-"){d.creative_fill_ready()}else if name.starts_with("creative-select-"){Ok(d.creative_selection_ready())}else if name=="dock-patterns"{d.patterns.quick_ready().and_then(|p|d.selections.channel_ready().map(|q|q&&p))}else if name=="channels"{d.selections.channel_ready()}else if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("layer-style"){d.styles.preview_ready()}else if name.starts_with("gradient-"){d.gradient.preview_ready()}else if name.starts_with("pattern-"){d.patterns.preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if name.starts_with("generation-"){d.ai_ready()}else if name.starts_with("creative-fill-"){d.creative_fill_ready()}else if name.starts_with("creative-select-"){Ok(d.creative_selection_ready())}else if name=="dock-patterns"{d.patterns.quick_ready().and_then(|p|d.selections.channel_ready().map(|q|q&&p))}else if name=="channels"{d.selections.channel_ready()}else if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("layer-style"){d.styles.preview_ready()}else if name.starts_with("gradient-"){d.gradient.preview_ready()}else if name.starts_with("pattern-"){d.patterns.preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));
+                gpu.refine.register(&gpu.device,&mut gpu.renderer,&mut d);
                 let (out,_)=d.run(Duration::from_millis(tick*16));
+                gpu.refine.stage(&d);
                 gpu.draw(&d.context,out,&tv,[w,h]);
                 tick+=3;
             }

@@ -99,7 +99,7 @@ impl Desk {
         }
     }
     fn workspace_menu(&mut self, ui: &mut Ui) {
-        self.command_menu(ui, [313, 314, 315, 316, 317]);
+        self.command_menu(ui, [313, 314, 315, 316, 317, 0, 318, 347]);
         if ui.button("素材库    F8").clicked() {
             self.materials.open = true;
             ui.close_menu();
@@ -235,6 +235,16 @@ impl Desk {
         ] {
             if !enabled {
                 continue;
+            }
+            if title=="素材库"&&w>1060.&&end-x>355.{
+                end-=99.;
+                let b=cell(end,y-16.,93.,32.);
+                let mut panel=section(ui,"image-generation",b);
+                let active=self.ai.visible();
+                if active{panel.painter().rect_filled(b,4,C::from_rgb(162,30,51));}
+                crate::dock::chrome::glyph(&panel,cell(b.left()+4.,y-12.,24.,24.),Icon::Sparkles,16.,if active{C::WHITE}else{c.sub});
+                panel.painter().text(pos2(b.left()+30.,y),egui::Align2::LEFT_CENTER,"NovelAI",egui::FontId::proportional(13.),if active{C::WHITE}else{c.text});
+                if panel.allocate_rect(b,egui::Sense::click()).on_hover_text("NovelAI 与 Rat Image AI").clicked(){self.run_command(318);}
             }
             end -= 35.;
             let b = cell(end, y - 16., 32., 32.);

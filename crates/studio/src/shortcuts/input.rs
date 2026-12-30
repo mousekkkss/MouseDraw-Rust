@@ -94,6 +94,7 @@ impl Desk {
             || self.selections.modal()
             || self.interchange.modal()
             || self.typography.modal()
+            || self.ai.modal()
             || self.repeat.active()
             || self.geometry.modal()
             || self.paths.modal()

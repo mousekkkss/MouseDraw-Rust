@@ -12,6 +12,7 @@ pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     pub renderer: Renderer,
+    pub refine:crate::ai::stage::Device,
     pub label: String,
     pub lost: Arc<AtomicBool>,
     pub max_size: u32,
@@ -60,6 +61,7 @@ impl Gpu {
         Ok(Self {
             composite,
             submissions: 0,
+            refine:Default::default(),
             device,
             queue,
             renderer,
@@ -89,6 +91,7 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        self.refine.paint(&self.device,&self.queue,&mut encoder,ctx);
         let before =
             self.renderer
                 .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &desc);

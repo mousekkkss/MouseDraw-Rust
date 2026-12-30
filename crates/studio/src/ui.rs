@@ -351,7 +351,7 @@ impl Desk {
             self.command_menu(ui, [209, 210, 211, 212, 213, 214, 215, 217, 235, 238])
         });
         ui.separator();
-        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 264, 267, 268, 0, 313, 314]);
+        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 264, 267, 268, 0, 313, 314, 0, 318, 347]);
         self.symmetry(ui);
         ui.separator();
         if ui.button("素材库").clicked() {
@@ -372,6 +372,9 @@ impl Desk {
         let creative=self.creative_active();
         self.dock.check_dividers(ctx, self.focus||self.gallery.open||mode!=Mode::Desktop);
         self.begin_materials_frame();
+        if self.ai.full()&&!self.gallery.open{
+            self.ai_ui(ctx);self.project_windows(ctx);self.lan_panel(ctx);return;
+        }
         if self.gallery.open {
             self.gallery_ui(ctx);
         } else {
@@ -425,6 +428,7 @@ impl Desk {
                 }
             }
         }
+        self.ai_ui(ctx);
         self.materials_ui(ctx);
         if !self.geometry.active()&&!self.geometry.modal(){
             if !self.aids.modal(){

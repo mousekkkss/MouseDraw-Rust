@@ -60,6 +60,7 @@ fn ui_button(p: Pointer) -> PointerButton {
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
         !self.close
+            && !self.ai.blocks(p)
             && !self.creative_blocked(p)
             && !self.lan.open
             && !self.filters.modal()
@@ -110,6 +111,8 @@ impl Desk {
             && self.context.wants_keyboard_input()) {
             return false;
         }
+        if self.ai_key(*key,*modifiers,*repeat){return true;}
+        if self.ai.modal(){return false;}
         if self.repeat.active(){
             if *key==Key::Escape&&!*repeat{return self.repeat_cancel();}
             if *key==Key::Enter&&!*repeat{return self.repeat_accept();}
@@ -349,6 +352,8 @@ impl Desk {
         if p.phase == Phase::Down && self.input.ui.is_none() && self.input.contact.is_none() {
             self.editor_press(pos);
         }
+        if self.input.contact.is_none()&&self.ai_pointer(p,pos){return;}
+        if self.input.contact.is_none()&&self.ai.modal(){self.send_ui_pointer(p,pos);return;}
         if self.repeat.active(){
             if !self.repeat_pointer(p,pos){self.send_ui_pointer(p,pos);}
             return;

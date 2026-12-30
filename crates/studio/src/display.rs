@@ -424,6 +424,7 @@ impl Desk {
         self.gradient_overlay(ui);
         self.region_overlay(ui);
         self.guides(ui);
+        self.ai_overlay(ui);
         self.creative_overlay(ui);
         self.drafting_overlay(ui);
         self.retouch_overlay(ui);

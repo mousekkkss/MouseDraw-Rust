@@ -26,6 +26,7 @@ mod resources;
 mod selection;
 mod typography;
 mod geometry;
+mod ai;
 mod repeat;
 mod paths;
 mod retouch;
@@ -180,6 +181,7 @@ impl App {
             && let Some(display) = self.display.as_mut()
         {
             mousedraw_preview::trim(&mut display.gpu.renderer);
+            display.gpu.refine.trim(&mut display.gpu.renderer);
             mousedraw_composite_gpu::trim(&mut display.gpu.renderer);
         }
         self.desk.event(event);
@@ -200,7 +202,9 @@ impl App {
             .timing
             .surface
             .record(acquired.duration_since(start));
+        target.gpu.refine.register(&target.gpu.device,&mut target.gpu.renderer,&mut self.desk);
         let (out, next) = self.desk.run(self.start.elapsed());
+        target.gpu.refine.stage(&self.desk);
         let rendered = Instant::now();
         self.desk
             .timing

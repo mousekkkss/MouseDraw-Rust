@@ -301,6 +301,7 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn save_project(&mut self) {
+        if self.ai_guard(None){return;}
         if !self.can_leave_fill()||!self.selection_finish(){return;}
         self.history_on_save();
         if self.smart_save(){return;}
@@ -308,6 +309,7 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn prompt_close(&mut self, all: bool) {
+        if self.ai_guard(Some(all)){return;}
         if !self.can_leave_fill()||!self.selection_finish()||!self.actions_finish(){return;}
         self.finish_ink();
         if all {

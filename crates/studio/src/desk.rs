@@ -26,6 +26,7 @@ pub struct Desk {
     pub interchange:crate::interchange::Interchange,
     pub typography:crate::typography::Typography,
     pub geometry:crate::geometry::Geometry,
+    pub ai:crate::ai::Workspace,
     pub repeat:crate::repeat::Repeat,
     pub paths:crate::paths::Paths,
     pub retouch:crate::retouch::Retouch,
@@ -127,6 +128,7 @@ impl Desk {
             interchange:Default::default(),
             typography:Default::default(),
             geometry:Default::default(),
+            ai:Default::default(),
             repeat:Default::default(),
             paths:Default::default(),
             retouch:Default::default(),
@@ -199,6 +201,7 @@ impl Desk {
         desk
     }
     pub fn reset_graphics(&mut self) {
+        self.ai.reset_graphics();
         self.projects.tabs_ui.release_textures();
         self.gallery.release_textures();
         self.filters.reset_graphics();
@@ -247,6 +250,7 @@ impl Desk {
         }
     }
     pub fn interrupt(&mut self) {
+        self.ai_interrupt();
         self.drafting_interrupt();
         self.cancel_ruler_drag();
         self.input.trace=None;
@@ -288,11 +292,12 @@ impl Desk {
         self.raw.events.push(egui::Event::PointerGone);
     }
     pub fn event(&mut self, event: Event) {
-        if self.preferences_file(&event)||self.pattern_file(&event)||self.style_file(&event)||self.gradient_file(&event)||self.retouch_file(&event)||self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
+        if self.ai_file(&event)||self.preferences_file(&event)||self.pattern_file(&event)||self.style_file(&event)||self.gradient_file(&event)||self.retouch_file(&event)||self.actions_file(&event)||self.regions_file(&event)||self.measure_file(&event)||self.paths_file(&event)||self.filter_file(&event){return;}
         match event {
             Event::Pointer(p) => self.pointer(p),
             Event::Scroll { x, y, dx, dy } => {
                 let pos = egui::pos2(x / self.ppp, y / self.ppp);
+                if self.ai_scroll(pos,dy){return;}
                 if self.in_canvas(pos) && !self.editor.drawing() {
                     if self.shortcut_wheel(pos, dx, dy) {
                         return;
@@ -371,6 +376,7 @@ impl Desk {
                 }
             }
             Event::MemoryPressure => {
+                self.ai.pressure();
                 self.projects.tabs_ui.release_textures();
                 self.gallery.release_textures();
                 self.materials.reset_graphics();
@@ -399,7 +405,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.dismiss_editor() { return; }
-                if self.repeat_cancel()||self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
+                if self.ai_back()||self.repeat_cancel()||self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
@@ -528,6 +534,7 @@ impl Desk {
         self.tick_bucket();
         self.tick_actions();
         self.tick_measure();
+        self.tick_ai();
         self.tick_projects();
         self.tick_tabs();
         self.tick_colors();
