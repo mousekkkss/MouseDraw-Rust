@@ -109,6 +109,9 @@ fn cursor(ui: &Ui, p: Pos2, r: f32) {
 }
 
 impl Colors {
+    pub(in crate::dock) fn sketch_attached(&self)->bool{
+        !self.panel.pin && !self.panel.expanded && (!self.panel.visible || self.panel.anchor.is_none())
+    }
     pub fn pinned(&self) -> bool {
         self.panel.pin
     }
@@ -126,7 +129,7 @@ impl Colors {
         }
     }
 
-    pub fn palette(&mut self, ctx: &Context, desk: &mut Desk, swatches: &mut Vec<Rgb>) {
+    pub fn palette(&mut self, ctx: &Context, desk: &mut Desk, swatches: &mut Vec<Rgb>, sketch_rect:Option<Rect>) {
         self.poll_storage(desk);
         let opening = desk.shell.palette && !self.panel.visible;
         let target = desk.shell.foreground.take();
@@ -150,7 +153,7 @@ impl Colors {
             && !desk.shell.adjust.modal()
             && desk.shell.action_dialog.is_none();
         if self.panel.visible && allowed {
-            self.overlay(ctx, desk, swatches, opening);
+            self.overlay(ctx, desk, swatches, opening,sketch_rect);
         }
         if allowed && desk.input.palette_pick.is_some() && desk.input.sampling.is_none() {
             palette_hint(ctx, desk);
@@ -193,7 +196,8 @@ impl Colors {
         self.save_when_idle(ctx, desk, down);
     }
 
-    fn overlay(&mut self, ctx: &Context, desk: &mut Desk, custom: &mut Vec<Rgb>, opening: bool) {
+    fn overlay(&mut self, ctx: &Context, desk: &mut Desk, custom: &mut Vec<Rgb>, opening: bool,
+        sketch_rect:Option<Rect>) {
         let screen = ctx.screen_rect();
         if screen.width() < 105. || screen.height() < 100. {
             return;
@@ -226,7 +230,7 @@ impl Colors {
         let (pos, size) = if self.panel.expanded {
             (safe.center() - size * 0.5, size)
         } else if !self.panel.pin && self.panel.anchor.is_none()
-            && let Some(bounds) = desk.sketch_color_rect(screen)
+            && let Some(bounds) = sketch_rect
         {
             (bounds.min, bounds.size())
         } else {
@@ -249,6 +253,8 @@ impl Colors {
             .constrain(false)
             .show(ctx, |ui| {
                 let (bounds, _) = ui.allocate_exact_size(size, Sense::hover());
+                #[cfg(test)]
+                ui.data_mut(|m|m.insert_temp(Id::new("sketch-color-frame"),bounds));
                 let radius = if sketch { 10. } else { 16. };
                 for i in (1..=12).rev() {
                     let v = i as f32;

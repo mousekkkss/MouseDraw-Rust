@@ -112,9 +112,7 @@ impl Desk {
         let qw = if wide { 208. } else { 28. };
         let quick = cell(if side { s.right() - qw } else { s.left() },
             s.top() + (s.height() * 0.64 - 17.).max(57.), qw, if wide { 46. } else { 85. });
-        let rail = if self.shell.options.rail && self.shell.layer_strip && !self.panel
-            && !self.shell.palette && !self.brush_open
-        {
+        let rail = if self.sketch_show_strip(s) {
             self.sketch_strip_bounds(s)
         } else { Rect::NOTHING };
         let tabs = if self.projects.tabs.is_empty() { Rect::NOTHING } else {

@@ -194,7 +194,7 @@ impl Desk{
     }
 
     pub fn cancel_layer_drag(&mut self)->bool{
-        let close_names=self.sketch_names_visible()&&!self.shell.tray.open()
+        let close_names=self.sketch_names_visible()&&!self.shell.tray.open()&&!self.brush_open&&!self.shell.palette
             && self.workbench_available(self.context.screen_rect().center());
         let panel=&mut self.dock.layers;
         let dragging=panel.touch.tracking.take().is_some();

@@ -69,16 +69,21 @@ impl Sketch {
     }
 }
 
-fn visible(d: &Desk) -> bool {
+fn rail_ready(d: &Desk) -> bool {
     d.shell.active_layout == Mode::Sketch && !d.creative_active()
         && !d.gallery.open && !d.focus && d.shell.options.rail && d.shell.layer_strip
-        && !d.shell.palette && !d.brush_open && !d.panel && !d.shell.tray.open()
+        && !d.panel && !d.shell.tray.open()
+}
+
+fn visible(d:&Desk)->bool{
+    rail_ready(d)&&!d.shell.palette&&!d.brush_open
 }
 
 impl Hit {
     fn current(self, d: &Desk, p: Pos2) -> bool {
         self.frame == d.frame_count && self.project == d.projects.current.key
-            && self.point_scale == d.ppp && self.bounds.contains(p) && visible(d)
+            && self.point_scale == d.ppp && self.bounds.contains(p) && rail_ready(d)
+            && d.sketch_show_strip(d.context.screen_rect())
             && d.workbench_available(p) && d.context.layer_id_at(p) == Some(self.surface)
     }
 }
@@ -100,9 +105,11 @@ impl LayerPanel {
         self.drop_card() || add
     }
 
-    pub(super) fn toggle_sketch_card(&mut self, d: &Desk, force: bool) {
+    pub(super) fn toggle_sketch_card(&mut self, d: &mut Desk, force: bool) {
         let project = d.projects.current.key;
         let target = d.editor.doc().active;
+        d.brush_open=false;
+        d.shell.palette=false;
         let same = self.sketch.card.is_some_and(|c| c.project == project && c.target == target);
         self.drop_card();
         if force || !same {
@@ -115,7 +122,7 @@ impl LayerPanel {
     }
 
     pub(super) fn sketch_add_button(&mut self, ui: &mut Ui, d: &mut Desk, r: Rect, c: Chrome) {
-        self.sketch.hit = visible(d).then_some(Hit {
+        self.sketch.hit = rail_ready(d).then_some(Hit {
             project: d.projects.current.key,
             frame: d.frame_count,
             point_scale: d.ppp,

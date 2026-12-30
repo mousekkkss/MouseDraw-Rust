@@ -110,7 +110,8 @@ fn draw(colors: &mut Colors, desk: &mut Desk, screen: Rect, events: Vec<Event>) 
     };
     let mut custom = Vec::new();
     let frame = ctx.run(raw, |ctx| {
-        colors.palette(ctx, desk, &mut custom);
+        let sketch_rect=desk.sketch_color_rect(screen);
+        colors.palette(ctx, desk, &mut custom,sketch_rect);
     });
     assert!(!frame.shapes.is_empty());
 }

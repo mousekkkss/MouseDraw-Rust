@@ -199,6 +199,40 @@ fn sketch_tracks_lock_the_first_axis_and_cancel_a_finger_adjustment() {
 }
 
 #[test]
+fn a_second_touch_on_the_rail_cannot_steal_a_live_size_slider() {
+    let mut d=tablet(Mode::Sketch);
+    d.sketch_strip_example(false);
+    settle(&mut d);
+    let n=d.editor.doc().layers.len();
+    let layer=d.editor.doc().active;
+    let plus=d.sketch_strip_bounds(d.context.screen_rect()).min+vec2(21.,22.);
+    sketch_panel(&mut d,0,false);
+    let line=sketch_row(&d,"笔尖大小").unwrap();
+    let at=pos2(line.center().x,line.bottom()-16.);
+    let to=at+vec2(34.,0.);
+    send(&mut d,at,Phase::Down);
+    settle(&mut d);
+    send(&mut d,to,Phase::Move);
+    settle(&mut d);
+    let before=d.brush().size;
+    assert!(d.shell.adjust.slide.is_some());
+    for phase in [Phase::Down,Phase::Move,Phase::Up] {
+        d.pointer(Pointer {
+            phase,source:Source::Finger,id:99,pressure:0.62,x:plus.x*d.ppp,y:plus.y*d.ppp,
+            tilt_x:0.,tilt_y:0.,azimuth:0.,buttons:u32::from(phase!=Phase::Up),time_us:(d.now*1e6) as u64,
+        });
+        settle(&mut d);
+        assert!(d.shell.adjust.slide.is_some()&&d.shell.adjust.modal());
+        assert_eq!(d.brush().size,before);
+    }
+    send(&mut d,at,Phase::Up);
+    settle(&mut d);
+    assert!(d.shell.adjust.slide.is_none()&&d.brush().size<before);
+    assert_eq!(d.editor.doc().layers.len(),n);
+    assert_eq!(d.editor.doc().active,layer);
+}
+
+#[test]
 fn opening_a_sketch_slider_preserves_a_tip_larger_than_the_quick_range() {
     let mut d = tablet(Mode::Sketch);
     d.brush_mut().size = 1729.;

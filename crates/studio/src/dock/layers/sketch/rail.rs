@@ -8,14 +8,18 @@ impl Sketch {
         self.expanded==Some(d.projects.current.key)
             && d.shell.active_layout==Mode::Sketch && !d.creative_active()
             && s.width()-d.shell.window_width()>=465.
+            && (!d.brush_open&&!d.shell.palette || s.width()-Self::name_width(s)>=320.)
+    }
+
+    fn name_width(s:Rect)->f32{
+        if s.width()<580. {180.}
+        else {(s.width()*0.28).round().clamp(184.,246.)}
     }
 
     pub(in crate::dock::layers) fn area(&self,d:&Desk,s:Rect)->Rect {
         let named=self.named(d,s);
         let base=if s.width()<580.{54.}else{69.};
-        let w=if !named {base}
-            else if s.width()<580. {180.}
-            else {(s.width()*0.28).round().clamp(184.,246.)};
+        let w=if named {Self::name_width(s)}else{base};
         let x=if d.controls.left_handed {s.left()}else{s.right()-w};
         let start=if named&&!d.projects.tabs.is_empty(){100.}else{54.};
         let h=(55.+(d.editor.doc().layers.len()+1) as f32*(base-3.))
@@ -25,14 +29,25 @@ impl Sketch {
 }
 
 impl Desk {
+    pub(crate) fn sketch_show_strip(&self,s:Rect)->bool{
+        if self.panel || !self.shell.options.rail || !self.shell.layer_strip {return false;}
+        if !self.brush_open && !self.shell.palette {return true;}
+        // Never squeeze the shelf into the rail's hit targets. A separate,
+        // pinned or manually positioned window keeps its own coordinates.
+        s.width()>=374. && self.shell.options.tools && !self.shell.options.pinned
+            && !self.creative_active() && !self.focus
+            && (!self.brush_open||!self.catalogue.pinned)
+            && (!self.shell.palette||self.dock.colors.sketch_attached())
+    }
+
     pub(crate) fn sketch_strip_bounds(&self,s:Rect)->Rect {
         self.dock.layers.sketch.area(self,s)
     }
 
     pub(crate) fn sketch_names_visible(&self)->bool {
-        !self.panel && self.shell.layer_strip && self.shell.options.rail
-            && !self.brush_open && !self.shell.palette
-            && self.dock.layers.sketch.named(self,self.context.screen_rect())
+        if self.dock.layers.sketch.expanded.is_none(){return false;}
+        let s=self.context.screen_rect();
+        self.sketch_show_strip(s)&&self.dock.layers.sketch.named(self,s)
     }
 
     pub(crate) fn toggle_sketch_names(&mut self){
@@ -79,11 +94,17 @@ impl LayerPanel {
             let hit=c.icon(ui,rect,label,icon,18.,i==1 && d.projects.current.layer_view);
             if i==0{
                 Self::adjustment_menu(ui,&hit,pending);
-                if hit.clicked()||pending.is_some(){self.drop_card();}
+                if hit.clicked()||pending.is_some(){
+                    self.drop_card();
+                    d.brush_open=false;
+                    d.shell.palette=false;
+                }
                 continue;
             }
             if !hit.clicked(){continue;}
             self.drop_card();
+            d.brush_open=false;
+            d.shell.palette=false;
             match i {
                 1=>d.toggle_layer_view(),
                 2=>self.run(d,Action::Group),

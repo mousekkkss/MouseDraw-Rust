@@ -549,6 +549,9 @@ fn offscreen_draw_and_readback() {
         ("sketch-colors", true, 1280, 800),
         ("sketch-brush-top", true, 1280, 800),
         ("sketch-strip", true, 1280, 800),
+        ("sketch-strip-colors", true, 1280, 800),
+        ("sketch-strip-colors-narrow", true, 412, 915),
+        ("sketch-strip-brush", true, 1280, 800),
         ("sketch-strip-card", true, 1280, 800),
         ("sketch-strip-left", true, 1280, 800),
         ("sketch-strip-portrait", true, 560, 892),
@@ -973,6 +976,16 @@ fn offscreen_draw_and_readback() {
             "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}
             "gallery-lens"=>{assert!(d.run_command(353));}
             "matte"=>{assert!(d.run_command(147));}
+            "sketch-strip-colors" | "sketch-strip-colors-narrow" | "sketch-strip-brush" => {
+                d.editor.add_layer().unwrap();
+                d.sketch_strip_example(false);
+                if name == "sketch-strip-brush" {
+                    d.brush_open = true;
+                } else {
+                    d.dock.color_page(373);
+                    d.shell.palette = true;
+                }
+            }
             "sketch-strip" | "sketch-strip-card" | "sketch-strip-left" | "sketch-strip-portrait" => {
                 d.controls.left_handed = name == "sketch-strip-left";
                 d.editor.add_layer().unwrap();

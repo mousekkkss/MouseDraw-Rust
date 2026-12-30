@@ -80,6 +80,47 @@ fn a_name_drag_is_reorderable_but_the_separate_visibility_control_only_changes_v
 }
 
 #[test]
+fn attached_palettes_and_brush_shelves_can_change_layers_without_hiding_the_rail(){
+    for (palette,left) in [(true,false),(false,true)]{
+        let mut d=desk();
+        d.controls.left_handed=left;
+        d.sketch_strip_example(false);
+        settle(&mut d);
+        let hot=d.shell.hot.unwrap();
+        let at=if palette{hot.button.center()}else{
+            hot.toolbar.left_center()+vec2(5.+(hot.toolbar.width()-10.)/12.,0.)
+        };
+        tap(&mut d,at);
+        let key=if palette {"sketch-color-frame"}else{"sketch-brush-frame"};
+        for w in [320,384,465,560,752,1280] {
+            d.size=[2*w,1632];
+            settle(&mut d);
+            assert_eq!(d.shell.palette,palette);
+            assert_eq!(d.brush_open,!palette);
+            let screen=d.context.screen_rect();
+            let tools=d.context.data_mut(|m|m.get_temp::<Rect>(Id::new(key))).unwrap();
+            assert!(screen.contains_rect(tools)&&tools.width()>=300.,"{tools:?} at {w}");
+            assert_eq!(d.sketch_show_strip(screen),w>=374);
+            assert_eq!(d.sketch_names_visible(),w>=500);
+            if w>=374 {
+                let rail=d.sketch_strip_bounds(screen);
+                let plus=d.dock.layers.sketch.hit.unwrap();
+                assert!(rail.contains_rect(plus.bounds)&&!rail.intersects(tools),"{rail:?} {tools:?}");
+            }
+        }
+        let id=d.editor.doc().layers.iter().find(|l|l.id!=d.editor.doc().active).unwrap().id;
+        let n=d.editor.doc().layers.len();
+        let title=name(&d,id);
+        tap(&mut d,title);
+        assert_eq!(d.editor.doc().active,id);
+        assert!(!d.editor.drawing()&&d.dock.layers.sketch.card.is_none());
+        tap(&mut d,title);
+        assert!(!d.shell.palette&&!d.brush_open&&d.dock.layers.sketch.card_for(id));
+        assert_eq!(d.editor.doc().layers.len(),n);
+    }
+}
+
+#[test]
 fn a_transient_narrow_screen_collapses_only_the_name_column_and_keeps_the_toolbar_clear(){
     let mut d=desk();
     d.sketch_strip_example(true);

@@ -26,8 +26,14 @@ impl Desk {
         if free.width()>=105. {free} else {view}
     }
     pub(crate) fn dock_windows(&mut self, ctx: &Context, mode: Mode) {
-        let mut dock = std::mem::take(&mut self.dock);
         let screen = ctx.screen_rect();
+        // Resolve against the real dock before borrowing its panels. The
+        // replacement dock does not know the expanded rail or pinned state.
+        let strip=mode==Mode::Sketch&&self.sketch_show_strip(screen);
+        let color_rect=if mode==Mode::Sketch && self.shell.palette {
+            self.sketch_color_rect(screen)
+        }else{None};
+        let mut dock = std::mem::take(&mut self.dock);
         let c = Chrome::from_visuals(&ctx.style().visuals);
         let mut panel = dock.panel_rect.unwrap_or_else(|| {
             cell(
@@ -40,15 +46,11 @@ impl Desk {
         if self.shell.options.rail {
             if self.panel && (mode != Mode::Desktop || self.desktop_overlay()) {
                 panel = dock.overlay(ctx, self, mode, c);
-            } else if mode == Mode::Sketch
-                && self.shell.layer_strip
-                && !self.shell.palette
-                && !self.brush_open
-            {
+            } else if strip {
                 dock.layers.strip(ctx, self, c,&mut dock.pending);
             }
         }
-        dock.colors.palette(ctx, self, &mut dock.layout.colors);
+        dock.colors.palette(ctx, self, &mut dock.layout.colors,color_rect);
         if !self.side_docked() {
             dock.colors.editor(ctx, self, panel, c);
         }
