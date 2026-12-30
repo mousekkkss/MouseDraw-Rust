@@ -5,7 +5,6 @@ import android.app.AlertDialog;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.DateFormat;
 import java.util.ArrayList;
@@ -25,16 +24,21 @@ final class LegacyPicker {
     private final RenderLoop renderer;
     private final ExecutorService executor;
     private final Path cache;
+    private final LegacyCopies copies;
+    private final Runnable chooseOriginal;
     private AlertDialog dialog;
     private volatile boolean ended;
     private LegacyLibrary library;
     private Path staged, result;
 
-    LegacyPicker(Activity activity, RenderLoop renderer, ExecutorService executor, File cache) {
+    LegacyPicker(Activity activity, RenderLoop renderer, ExecutorService executor, File cache,
+                 LegacyCopies copies, Runnable chooseOriginal) {
         this.activity = activity;
         this.renderer = renderer;
         this.executor = executor;
         this.cache = cache.toPath().toAbsolutePath().normalize();
+        this.copies = copies;
+        this.chooseOriginal = chooseOriginal;
     }
 
     boolean active() { return !ended; }
@@ -46,23 +50,20 @@ final class LegacyPicker {
         dialog = null;
         // A running job will have stopped or finished before this runs.
         executor.execute(() -> {
-            discard(staged);
-            discard(result);
+            copies.abandon(staged);
+            copies.abandon(result);
         });
     }
 
-    private void discard(Path path) {
-        if (path == null) return;
-        Path dir = path.getParent();
-        if (dir == null || !cache.equals(dir.getParent())) return;
-        String name = dir.getFileName().toString();
-        if (!name.startsWith("import-") && !name.startsWith("mds-recovery-")) return;
-        try {
-            Files.deleteIfExists(path);
-            Files.deleteIfExists(dir);
-        } catch (IOException | RuntimeException ignored) {
-            // A temporary cache file might already have been reclaimed.
-        }
+    private Path register(Path file) throws IOException {
+        result = file;
+        copies.retain(file);
+        return file;
+    }
+
+    private void pickAgain() {
+        close();
+        chooseOriginal.run();
     }
 
     private void cancel() {
@@ -113,10 +114,11 @@ final class LegacyPicker {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                 .setTitle("未导入工程").setMessage(text);
         if (choice != null) builder.setPositiveButton("返回列表", (d, i) -> choice.run());
+        else builder.setPositiveButton("重新选择", (d, i) -> pickAgain());
         show(builder);
     }
 
-    void choose(Runnable openDocument) {
+    void choose() {
         boolean local = LegacyLibrary.eligible(activity.getPackageName());
         String message = "请先在旧版原生画室与完整工作台分别导出 MDS，或多选工程后导出原件 ZIP。"
                 + "每次只导入一份选中的工程。请保留原应用与备份，核对图层和最近笔迹。";
@@ -125,10 +127,7 @@ final class LegacyPicker {
                 .setMessage(message + (local
                         ? "\n\n本机旧工程仅列出本应用原生工程和已完成的工作台恢复副本。恢复副本可能较早。"
                         : "\n\n独立预览版只能读取你从系统文件选择器授权的副本。"))
-                .setPositiveButton("选择 MDS 或 ZIP", (dialog, which) -> {
-                    close();
-                    openDocument.run();
-                });
+                .setPositiveButton("选择 MDS 或 ZIP", (dialog, which) -> pickAgain());
         if (local) builder.setNeutralButton("本机旧工程", (dialog, which) -> explore());
         show(builder);
     }
@@ -182,7 +181,7 @@ final class LegacyPicker {
                     .setItems(labels, (d, i) -> {
                         LegacyLibrary.Edition selected = catalog.items.get(i);
                         load("正在逐块核对所选版本…",
-                                () -> result = LegacyBlocks.restore(library, selected, cache),
+                                () -> register(LegacyBlocks.restore(library, selected, cache)),
                                 this::ready, () -> revisions(project));
                     })
                     .setNeutralButton("返回工程", (d, i) -> explore()));
@@ -196,6 +195,7 @@ final class LegacyPicker {
             staged = file.toPath().toAbsolutePath().normalize();
             if (file.getName().endsWith(".zip")) return LegacyBundle.list(staged, () -> ended);
             LegacyBundle.verify(staged, () -> ended);
+            copies.retain(staged);
             return new ArrayList<LegacyBundle.Item>();
         }, items -> {
             if (items.isEmpty()) ready(staged);
@@ -212,7 +212,7 @@ final class LegacyPicker {
         show(new AlertDialog.Builder(activity)
                 .setTitle("选择一份 MDS · " + items.size() + " 项")
                 .setItems(labels, (d, i) -> load("正在校验所选原件…",
-                        () -> result = LegacyBundle.extract(staged, items.get(i), cache, () -> ended),
+                        () -> register(LegacyBundle.extract(staged, items.get(i), cache, () -> ended)),
                         this::ready, () -> chooseEntry(items))));
     }
 }

@@ -356,11 +356,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
         if (queued) FrameGate.awaitRelease(thread, finished);
     }
 
-    void close() {
+    void close(Runnable retired) {
         if (closed) return;
         releaseWindow();
         closed = true;
-        worker.post(() -> {
+        boolean queued = worker.post(() -> {
             try {
                 if (updates != null) {
                     try { updates.close(); }
@@ -370,9 +370,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
                 if (ready) destroy();
                 ready = false;
             } finally {
+                retired.run();
                 thread.quitSafely();
             }
         });
+        if (!queued) retired.run();
     }
 
     private native int create(String directory, String vaultRoot, DeviceVault vault);

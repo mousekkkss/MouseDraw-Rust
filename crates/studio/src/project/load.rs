@@ -295,6 +295,9 @@ impl Desk {
             && let Some(result) = task.try_take()
         {
             p.opening = None;
+            if let Some(staged)=p.android_staged.take(){
+                self.requests.push(Request::ReleaseAndroidCopy(staged));
+            }
             match result {
                 Ok(doc) => p.ready = Some(doc),
                 Err(e) => {

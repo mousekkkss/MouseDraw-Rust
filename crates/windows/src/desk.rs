@@ -642,6 +642,7 @@ impl Desk {
                 Request::RestoreAndroid => self.app.event(Event::Status(
                     "请在原安卓设备导出旧工程副本，再打开导出的 MDS".into(),
                 )),
+                Request::ReleaseAndroidCopy(_) => {}
                 Request::Keyboard { session, caret, sensitive } => {
                     // Password fields accept direct characters and paste
                     // without sending the session through a candidate UI.

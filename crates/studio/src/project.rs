@@ -133,6 +133,7 @@ pub struct Projects {
     recovering_scanned: bool,
     listing: Option<(u64, Ticket<Vec<mds::Version>>)>,
     opening: Option<Ticket<Opened>>,
+    android_staged: Option<PathBuf>,
     ready: Option<Opened>,
     pub launch: Option<ReadMode>,
     pub picking: Option<(u64, SaveKind)>,
@@ -174,6 +175,7 @@ impl Projects {
             recovering_scanned: false,
             listing: None,
             opening: None,
+            android_staged: None,
             ready: None,
             launch: None,
             picking: None,
@@ -237,13 +239,21 @@ impl Desk {
     }
     pub(crate) fn import_android_copy(&mut self, path:PathBuf) {
         if !self.android {return;}
+        // Retried delivery of the same message must not release a reader's file.
+        if self.projects.android_staged.as_ref()==Some(&path){return;}
         if !path.is_absolute() || path.extension().and_then(|x|x.to_str())!=Some("mds") {
             self.message="旧工程副本路径无效".into();
-            return;
+        } else if self.projects.opening.is_some() || self.projects.ready.is_some(){
+            self.message="请等待当前工程打开，再重新选择旧版副本".into();
+        } else {
+            // An asynchronous result never consumes a separate picker's intent.
+            self.read_project(path.clone(),ReadMode::Import);
+            if self.projects.opening.is_some(){
+                self.projects.android_staged=Some(path);
+                return;
+            }
         }
-        // This result may arrive after the user opens a different picker.
-        // Keep its pending intent, destination and repair mode independent.
-        self.read_project(path,ReadMode::Import);
+        self.requests.push(Request::ReleaseAndroidCopy(path));
     }
     pub fn file_picker(&mut self, repair: bool) {
         self.projects.launch = Some(if repair {

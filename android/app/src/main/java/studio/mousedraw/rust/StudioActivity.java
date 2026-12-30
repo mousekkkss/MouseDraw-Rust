@@ -199,7 +199,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         if (scanner != null) scanner.cancel();
         if (warning != null) warning.dismiss();
         documents.close();
-        render.close();
+        render.close(documents::rendererRetired);
         super.onDestroy();
     }
 
@@ -308,6 +308,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 8 -> scanPairing();
             case 9 -> documents.openBatch();
             case 11 -> documents.restoreAndroid();
+            case 12 -> documents.releaseCopy(argument);
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }
     }

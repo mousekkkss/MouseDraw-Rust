@@ -96,6 +96,8 @@ pub enum Request {
     Open,
     /// Explicit request for the Android legacy recovery browser.
     RestoreAndroid,
+    /// Return exactly one issued copy to the Android cache owner. Never a source file.
+    ReleaseAndroidCopy(PathBuf),
     OpenBatch,
     PickDirectory {
         title: String,

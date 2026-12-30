@@ -42,6 +42,7 @@ final class Documents {
             }, "MouseDraw files"));
     private final ArrayDeque<String> queue = new ArrayDeque<>();
     private final File privateRoot, cacheRoot;
+    private final LegacyCopies copies;
     private String current;
     private LegacyPicker legacyPicker;
 
@@ -51,12 +52,21 @@ final class Documents {
         resolver = activity.getContentResolver();
         privateRoot = activity.getFilesDir();
         cacheRoot = activity.getCacheDir();
+        copies = new LegacyCopies(cacheRoot.toPath());
         if (state != null) current = state.getString(PENDING);
     }
 
     void saveState(Bundle state) { if (current != null) state.putString(PENDING, current); }
     void close() {
         if (legacyPicker != null) legacyPicker.close();
+    }
+    void releaseCopy(String key) {
+        io.execute(() -> copies.release(key));
+    }
+    // The render thread calls this after dropping the native session. The
+    // queue drains all outstanding handoff/cancellation work before cleanup.
+    void rendererRetired() {
+        io.execute(copies::retire);
         io.shutdown();
     }
     void open() { queue.add(""); next(); }
@@ -64,12 +74,10 @@ final class Documents {
     void restoreAndroid() {
         if (LEGACY.equals(current) || queue.contains(LEGACY)
                 || (legacyPicker != null && legacyPicker.active())) return;
-        legacyPicker = new LegacyPicker(activity, renderer, io, cacheRoot);
-        legacyPicker.choose(() -> {
-            queue.add(LEGACY);
-            next();
-        });
+        legacyPicker = new LegacyPicker(activity, renderer, io, cacheRoot, copies, this::chooseOriginal);
+        legacyPicker.choose();
     }
+    private void chooseOriginal() { queue.add(LEGACY); next(); }
     void export(String path) {
         if (path.isEmpty()) {
             renderer.message(RenderLoop.STATUS, "未找到导出文件");
@@ -157,7 +165,7 @@ final class Documents {
         if (request == IMPORT && LEGACY.equals(source)) {
             if (status == Activity.RESULT_OK && uri != null
                     && ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())) {
-                legacyPicker = new LegacyPicker(activity, renderer, io, cacheRoot);
+                legacyPicker = new LegacyPicker(activity, renderer, io, cacheRoot, copies, this::chooseOriginal);
                 legacyPicker.fromDocument(stop -> stage(uri, stop));
             } else renderer.message(RenderLoop.STATUS, "已取消导入");
             next();
@@ -246,7 +254,7 @@ final class Documents {
                 title = LegacyLibrary.title(title.substring(0, title.length() - 4))
                         + (lower.endsWith(".zip") ? ".zip" : ".mds");
             }
-            directory = Files.createTempDirectory(cacheRoot.toPath(), "import-").toFile();
+            directory = Files.createTempDirectory(cacheRoot.toPath(), legacy ? LegacyCopies.PREFIX : "import-").toFile();
             copy = new File(directory, title);
             long free = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
             long limit = Math.max(0, free - RESERVED);

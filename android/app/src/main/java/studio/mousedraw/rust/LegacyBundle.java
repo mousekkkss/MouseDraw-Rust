@@ -159,7 +159,7 @@ final class LegacyBundle {
         check(found && Files.isDirectory(cache, LinkOption.NOFOLLOW_LINKS)
                 && cache.toFile().getUsableSpace() >= selection.size + (64L << 20));
         String name = LegacyLibrary.title(selection.name.substring(0, selection.name.length() - 4));
-        Path stage = Files.createTempDirectory(cache, "mds-recovery-");
+        Path stage = Files.createTempDirectory(cache, LegacyCopies.PREFIX);
         Path file = stage.resolve("copy.part"), result = stage.resolve(name + ".mds");
         boolean created = false, complete = false;
         try {

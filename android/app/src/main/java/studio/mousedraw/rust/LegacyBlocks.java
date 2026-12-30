@@ -67,7 +67,7 @@ final class LegacyBlocks implements AutoCloseable {
         // writable. No copying, repairing or garbage collection inside a book.
         try (LegacyBlocks blocks = new LegacyBlocks(library, edition)) {
             check(base.toFile().getUsableSpace() >= blocks.plan.bytes + RESERVE);
-            Path stage = Files.createTempDirectory(base, "mds-recovery-");
+            Path stage = Files.createTempDirectory(base, LegacyCopies.PREFIX);
             Path partial = stage.resolve("copy.part");
             String name = LegacyLibrary.title(edition.project.label);
             Path complete = stage.resolve(name + ".mds");
@@ -81,6 +81,7 @@ final class LegacyBlocks implements AutoCloseable {
                     output.force(true);
                 }
                 library.poll();
+                blocks.close();
                 Files.move(partial, complete);
                 done = true;
                 return complete;
