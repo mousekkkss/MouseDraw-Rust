@@ -552,6 +552,8 @@ fn offscreen_draw_and_readback() {
         ("sketch-layer-portrait", true, 412, 915),
         ("sketch-layer-short", true, 915, 412),
         ("sketch-layer-more", true, 1280, 800),
+        ("sketch-layer-more-short", true, 915, 412),
+        ("sketch-layer-more-portrait", true, 412, 915),
         ("sketch-brush-bottom", true, 1280, 800),
         ("sketch-brush-short", true, 740, 384),
         ("sketch-colors-short", true, 800, 500),
@@ -970,7 +972,9 @@ fn offscreen_draw_and_readback() {
             "sketch-layer-card"
             | "sketch-layer-portrait"
             | "sketch-layer-short"
-            | "sketch-layer-more" => d.sketch_layer_example(name == "sketch-layer-more"),
+            | "sketch-layer-more"
+            | "sketch-layer-more-short"
+            | "sketch-layer-more-portrait" => d.sketch_layer_example(name.starts_with("sketch-layer-more")),
             "sketch-dial-blend" => d.select_tool(mousedraw_canvas::Tool::Smudge),
             "sketch-brush-top" | "sketch-brush-bottom" | "sketch-brush-short" => {
                 d.brush_open = true;

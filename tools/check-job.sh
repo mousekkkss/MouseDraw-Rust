@@ -4,9 +4,15 @@ set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 read -ra selection <<< "$PACKAGES"
+# Retry only setup of the pinned toolchain (e.g. an interrupted download).
+# Never mask or repeat a failing build, test assertion or decoder comparison.
+for attempt in 1 2 3; do
+  if rustup show active-toolchain && rustc -V; then break; fi
+  if (( attempt == 3 )); then exit 1; fi
+  sleep "$((attempt * 3))"
+done
 case "$TASK" in
   metadata)
-    rustup show active-toolchain
     rustc -Vv
     cargo -V
     cargo metadata --locked --no-deps --format-version=1 >/dev/null

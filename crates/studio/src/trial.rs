@@ -22,9 +22,13 @@ mod tests;
 type Outcome<T> = Result<T, &'static str>;
 const LAST: u64 = 40;
 const STEP: u64 = 4167;
-// The hosted x86 emulator rasterizes the whole window in software.
-// Do not extend the safety window on physical ARM devices.
-const MAX_SECONDS: u64 = if cfg!(all(target_os = "android", target_arch = "x86_64")) {
+// The hosted emulator renders in software. The generated 64-preset
+// desktop harness includes debug-only checks and unoptimized libraries.
+// Keep the shorter safety window on physical ARM devices.
+const MAX_SECONDS: u64 = if cfg!(any(
+    all(target_os = "android", target_arch = "x86_64"),
+    all(test, target_os = "linux")
+)) {
     420
 } else {
     210

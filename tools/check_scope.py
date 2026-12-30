@@ -56,7 +56,8 @@ def select(changed):
         if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml", ".github/workflows/focus.yml", "tools/benchmark-summary.py", ".github/workflows/performance.yml"):
             continue
         if path in (".github/workflows/desktop-smoke.yml", "tools/test-preview-window.ps1",
-                    ".github/workflows/emulator.yml", "tools/emulator-smoke.py", "tools/offline_trial.py"):
+                    ".github/workflows/emulator.yml", "tools/emulator-smoke.py", "tools/offline_trial.py",
+                    ".github/workflows/catalogue.yml"):
             continue
         if path in (".github/workflows/update-checks.yml", ".github/workflows/release.yml",
                     "tools/production.iss", ".github/workflows/native.yml", "tools/preview.iss",
@@ -138,7 +139,9 @@ def plan(changed, collect_frames=False):
     # Start slower jobs first. Each screen has exactly one owner. Manual
     # image export keeps a single archive with stable names for reviewers.
     visual = full or any(
-        not path.startswith(("crates/canvas/lab/", "crates/studio/src/tests/acceptance/", "crates/studio/src/tests/acceptance.rs"))
+        not path.startswith(("crates/canvas/lab/", "crates/studio/src/tests/acceptance/",
+                             "crates/studio/src/tests/acceptance.rs", "crates/studio/src/trial",
+                             "crates/studio/src/tests/coverage.rs"))
         and path.startswith(("crates/studio/", "crates/preview/", "crates/ink/", "crates/canvas/",
                              "crates/composite-gpu/", "crates/fusion/", "crates/detail/", "crates/gallery/", "crates/materials/"))
         for path in changed
@@ -182,6 +185,8 @@ assert all(j["packages"] for j in complete if j["task"] == "test")
 assert any(j["label"] == "studio" for j in plan(["crates/ink/src/path.rs"]))
 assert any(j["task"] == "trial" for j in plan(["crates/studio/src/trial.rs"]))
 assert "mousedraw-studio" in select(["crates/mds/src/lib.rs"])
+assert not any(j["task"] == "frames" for j in plan(["crates/studio/src/trial/interface.rs", ".github/workflows/catalogue.yml"]))
+assert any(j["task"] == "frames" for j in plan(["crates/studio/src/trial.rs", "crates/studio/src/ui/adjust.rs"]))
 jobs = plan(paths(), os.getenv("KEEP_REPORTS") == "true")
 matrix = json.dumps({"include": jobs}, separators=(",", ":"))
 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as stream:
