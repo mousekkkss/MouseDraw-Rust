@@ -9,7 +9,7 @@ use std::time::Instant;
 enum Kernel {
     Current,
     FillTail,
-    OriginalRepeat,
+    TrialRepeat,
     AllPickups,
 }
 
@@ -21,8 +21,8 @@ pub(crate) fn fill_terminal_cache() -> bool {
     PREVIOUS.get() == Kernel::FillTail
 }
 
-pub(crate) fn original_repeat() -> bool {
-    matches!(PREVIOUS.get(), Kernel::FillTail | Kernel::OriginalRepeat)
+pub(crate) fn trial_repeat() -> bool {
+    PREVIOUS.get() == Kernel::TrialRepeat
 }
 
 pub(crate) fn original_pickup() -> bool {
@@ -42,24 +42,19 @@ fn field(pixels: Vec<Color>) -> Field {
     Field { pixels, writes: 0 }
 }
 
-fn pair(label: &str, previous: Kernel, base: &[Color],
+fn pair(label: &str, modes: [Kernel; 2], base: &[Color],
     sample: impl Fn(&mut Field) -> (Vec<Dab>, u128))
 {
     let mut expected = field(base.to_vec());
     let mut output = field(base.to_vec());
-    let gold = with_kernel(previous, || sample(&mut expected).0);
+    let gold = with_kernel(modes[0], || sample(&mut expected).0);
     assert!(!gold.is_empty());
     let mut series = [Vec::new(), Vec::new()];
     for cycle in 0..13 {
         for index in [cycle%2, 1-cycle%2] {
             output.pixels.copy_from_slice(base);
             output.writes = 0;
-            // Each earlier comparison stays on its original sampler.
-            let after = match previous {
-                Kernel::FillTail => Kernel::OriginalRepeat,
-                _ => Kernel::Current,
-            };
-            let mode = [previous, after][index];
+            let mode = modes[index];
             let (dabs, elapsed) = with_kernel(mode, || sample(&mut output));
             assert_eq!(dabs, gold, "{label} cycle={cycle}");
             if let Some((i,(a,b))) = output.pixels.iter().zip(&expected.pixels)
@@ -113,7 +108,7 @@ fn paired_paper_tail() {
         let b = brush(640., true).for_precision(high);
         for prefix in [1, 18, 31] {
             let name = format!("paper_tail size=640 high={high} prefix={prefix}");
-            pair(&name, Kernel::FillTail, &base, |g| {
+            pair(&name, [Kernel::FillTail, Kernel::Current], &base, |g| {
                 let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
                 let mut dabs = Vec::new();
                 assert!(pen.can_batch());
@@ -134,8 +129,12 @@ fn fractional_paper_samples_are_bit_identical_through_wrap_and_reduction() {
         }).collect()).unwrap();
         for scale in [1., 0.49, 0.12] {
             let view = plane.view(scale);
-            let fast = view.repeat_mode(false);
+            let fast = with_kernel(Kernel::TrialRepeat, || view.repeat_mode(false));
             let previous = view.repeat_mode(true);
+            if scale == 1. && (w, h) == (43, 61) {
+                assert!(matches!(view.repeat_mode(false), crate::texture::Address::Repeat));
+                assert!(matches!(fast, crate::texture::Address::RepeatBy(_)));
+            }
             for x in [-1e10, -191.25, -1., -0.5, -0.0001, 0., 0.6875, 1., 19673.32, 1e10] {
                 for y in [-2.73, -1., -0.03125, 0., 0.2, 1., 49.63] {
                     assert_eq!(view.sample(x, y, fast).to_bits(), view.sample(x, y, previous).to_bits(),
@@ -169,8 +168,8 @@ fn odd_repeat_matches_the_original_divisions_on_a_clipped_reversal() {
                 let trace = run(&mut g, Tool::Brush, b.clone(), &path);
                 (g.pixels, trace)
             };
-            let prior = with_kernel(Kernel::OriginalRepeat, || paint(13));
-            assert_eq!(prior, paint(31));
+            let prior = paint(13);
+            assert_eq!(prior, with_kernel(Kernel::TrialRepeat, || paint(31)));
         }
     }
 }
@@ -185,7 +184,9 @@ fn paired_repeat_axis() {
         for prefix in [0, 18] {
             let b = brush(640., true).for_precision(high);
             let name = format!("repeat_axis size=640 high={high} prefix={prefix}");
-            pair(&name, Kernel::OriginalRepeat, &base, |g| {
+            // The second column of this experiment is the reciprocal
+            // candidate. Production uses the first column's remainder.
+            pair(&name, [Kernel::Current, Kernel::TrialRepeat], &base, |g| {
                 let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
                 let mut dabs = Vec::new();
                 assert!(pen.can_batch());
@@ -275,7 +276,7 @@ fn paired_smudge_span() {
             let b = Brush { document_per_pixel: 20., ..Brush::studio_default(Tool::Smudge) }
                 .for_precision(high);
             let name = format!("smudge_span size=68 high={high} scene={surface}");
-            pair(&name, Kernel::AllPickups, &base, |g| {
+            pair(&name, [Kernel::AllPickups, Kernel::Current], &base, |g| {
                 let clock = Instant::now();
                 let dabs = drag(g, &b, &pts, false);
                 (dabs, clock.elapsed().as_nanos())

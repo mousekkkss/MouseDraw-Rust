@@ -492,11 +492,13 @@ pub(crate) enum Address {
     Clamp,
     Repeat,
     RepeatPowerOfTwo,
+    #[cfg(test)]
     RepeatBy([u32; 2]),
 }
 
 /// Rounded 31-bit reciprocal of the positive axis length. The quotient
 /// error is at most 1/2 for the full signed 32-bit input domain.
+#[cfg(test)]
 #[inline]
 fn reciprocal(len: u32) -> u32 {
     ((1_u32 << 31) + len / 2) / len
@@ -505,6 +507,7 @@ fn reciprocal(len: u32) -> u32 {
 /// Bias down by 1/2 before taking the floor. The quotient is then exact
 /// or one low, so at most one subtraction gives the Euclidean remainder.
 /// Keep the calculation signed and wide for i32::MIN and one-texel axes.
+#[cfg(test)]
 #[inline]
 fn wrap(index: i32, len: u32, multiplier: u32) -> u32 {
     let x = i64::from(index);
@@ -519,9 +522,13 @@ impl View<'_> {
         if self.w.is_power_of_two() && self.h.is_power_of_two() {
             return Address::RepeatPowerOfTwo;
         }
+        // The reciprocal variant was inconsistent in paired timings. It
+        // stays available only in the unit test with an explicit opt-in.
         #[cfg(test)]
-        if crate::tests::measurement::original_repeat() { return Address::Repeat; }
-        Address::RepeatBy([reciprocal(self.w), reciprocal(self.h)])
+        if crate::tests::measurement::trial_repeat() {
+            return Address::RepeatBy([reciprocal(self.w), reciprocal(self.h)]);
+        }
+        Address::Repeat
     }
     pub(crate) fn colored(self) -> bool {
         self.rgb.is_some()
@@ -559,7 +566,7 @@ impl View<'_> {
 
     #[inline]
     pub(crate) fn sample(&self, u: f32, v: f32, address: Address) -> f32 {
-        let axis = |p: f32, len: u32, which: usize| {
+        let axis = |p: f32, len: u32, _which: usize| {
             let coord = p * len as f32 - 0.5;
             let low = coord.floor();
             let a = low as i32;
@@ -570,10 +577,10 @@ impl View<'_> {
                 let first = (a as u32) & mask;
                 (first, (first + 1) & mask, coord - low)
             } else if !matches!(address, Address::Clamp) {
-                let first = if let Address::RepeatBy(m) = address {
-                    wrap(a, len, m[which])
-                } else {
-                    a.rem_euclid(len as i32) as u32
+                let first = match address {
+                    #[cfg(test)]
+                    Address::RepeatBy(m) => wrap(a, len, m[_which]),
+                    _ => a.rem_euclid(len as i32) as u32,
                 };
                 (
                     first,
