@@ -23,10 +23,11 @@ fn valid_spec(spec: &StrokeSpec) -> bool {
 }
 
 // Keep the MDC6 layout and its original enum tags intact. New sector modes
-// are reproducible locally but exchanged as their precise resulting tiles.
+// and pressure mappings are reproducible locally. Send their exact tiles
+// when an earlier peer would interpret a selection of brush inputs differently.
 fn compatible(spec:&StrokeSpec)->bool{
     let b=&spec.brush;
-    !b.sampling.is_legacy_painter()&&b.symmetry.base()==b.symmetry
+    !b.sampling.is_legacy_painter() && b.symmetry.base() == b.symmetry && b.supports_ink6()
 }
 // A small independent envelope caps nested controls/texture allocation
 // before the general brush deserializer sees any peer-supplied parameters.

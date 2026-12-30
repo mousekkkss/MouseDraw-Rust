@@ -7,6 +7,78 @@ fn near(value: f32, expected: f32) {
 }
 
 #[test]
+fn ink6_checks_actual_pitch_and_aspect_bounds_without_disabling_common_tools(){
+    for tool in [Tool::Brush,Tool::Eraser,Tool::Smudge] {
+        for high in [false,true] {
+            assert!(Brush::studio_default(tool).for_precision(high).supports_ink6());
+        }
+    }
+    let mut b=Brush{sampling:Sampling::Legacy,size:512.,spacing:1./128.,flow:0.5,
+        ..Brush::default()};
+    assert!(!b.clone().for_precision(false).supports_ink6());
+    assert!(b.clone().for_precision(true).supports_ink6());
+    b.sampling=Sampling::Classic;
+    b.size=128.;
+    assert!(b.supports_ink6());
+    b.count=4;
+    b.symmetry=Symmetry::XY;
+    assert!(!b.supports_ink6());
+    b.spacing=0.075;
+    assert!(b.supports_ink6());
+    b.controls.spacing.push(Driver{source:InputSource::Pressure,minimum:0.1,..Driver::default()});
+    assert!(!b.supports_ink6());
+    let mut b=Brush{pressure_low:0.5,pressure_high:0.51,..Brush::default()};
+    assert!(!b.supports_ink6());
+    b.pressure_high=0.52;
+    assert!(b.supports_ink6());
+    b.controls.roundness.push(Driver{source:InputSource::Pressure,minimum:0.1,..Driver::default()});
+    b.projection=true;
+    assert!(b.supports_ink6());
+    b.ratio=0.25;
+    assert!(!b.supports_ink6());
+    b.controls.roundness.clear();
+    b.tilt=true;
+    b.tilt_offset=0.25;
+    assert!(!b.supports_ink6());
+    b.fixed_tilt_y=Some(0.01);
+    assert!(b.supports_ink6());
+}
+
+#[test]
+fn ink6_rejects_steps_in_every_dynamic_or_controller_but_accepts_smooth_profiles(){
+    let edge=Curve(vec![[0.,0.25],[0.5,0.25],[0.5,0.75],[1.,0.75]]);
+    let linear=Curve(vec![[0.,0.25],[0.5,0.5],[1.,0.75]]);
+    for index in 0..21 {
+        let mut b=Brush::default();
+        let d=&mut b.dynamics;
+        let entries=[
+            &mut d.size, &mut d.flow, &mut d.tilt_size, &mut d.tilt_flow, &mut d.tilt_scatter,
+            &mut d.velocity_flow, &mut d.texture, &mut d.velocity_texture, &mut d.tilt_texture,
+            &mut d.stroke_size, &mut d.stroke_flow, &mut d.velocity_size, &mut d.pressure_scatter,
+            &mut d.velocity_scatter, &mut d.dilution, &mut d.tilt_dilution, &mut d.velocity_dilution,
+            &mut d.head_depth, &mut d.tilt_head_depth, &mut d.velocity_head_depth,
+        ];
+        for (i,entry) in entries.into_iter().enumerate(){
+            *entry=if i==index {edge.clone()} else {linear.clone()};
+        }
+        assert_eq!(b.normalized().supports_ink6(),index==20);
+    }
+    for index in 0..=8 {
+        let mut b=Brush::default();
+        let c=&mut b.controls;
+        let fields=[&mut c.count,&mut c.scatter,&mut c.background,&mut c.spacing,
+            &mut c.roundness,&mut c.size,&mut c.flow,&mut c.opacity];
+        for (i,terms) in fields.into_iter().enumerate(){
+            for j in 0..=1 {
+                terms.push(Driver{source:InputSource::Pressure,minimum:0.6,
+                    curve:if i==index&&j==1 {edge.clone()} else {linear.clone()},..Driver::default()});
+            }
+        }
+        assert_eq!(b.normalized().supports_ink6(),index==8);
+    }
+}
+
+#[test]
 fn dense_legacy_marker_preserves_classic_spacing_and_native_work_limit() {
     let preset = Brush {
         size: 512.,

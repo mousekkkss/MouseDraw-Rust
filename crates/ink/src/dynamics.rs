@@ -673,7 +673,7 @@ impl Frame {
         // Applying it to the classic walker silently thins broad low-flow
         // strokes and shifts every subsequent random impression.
         if brush.classic() {
-            return (diameter * brush.spacing as f64 * pacing).max(0.42);
+            return (diameter * (brush.spacing as f64 * pacing)).max(0.42);
         }
         let copies = f64::from(brush.symmetry.count());
         let floor = (diameter * (self.count as f64 * copies).sqrt() * 0.000024).min(0.065);

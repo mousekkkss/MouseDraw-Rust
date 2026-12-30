@@ -725,3 +725,52 @@ fn excessive_batch_sizes_invalid_contacts_and_oversized_envelopes_are_rejected()
     .unwrap();
     assert!(postcard::from_bytes::<Replay>(&raw).is_err());
 }
+
+
+#[test]
+fn calibrated_thresholds_travel_as_exact_tiles_once_and_survive_mds() {
+    use mousedraw_ink::Curve;
+    use mousedraw_workset::Context;
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let mut h = host(Document::new(256,128,depth).unwrap());
+        let mut sender = attach(&mut h, 5);
+        let mut peer = attach(&mut h, 6);
+        for (i, pressure) in [0.5, 0.5001, 0.51].into_iter().enumerate() {
+            let y = 20 + i as u32 * 40;
+            let mut replay = stroke(3, y as f32);
+            let mut brush = Brush { size:32., hardness:1., minimum_size:0., ..Brush::default() };
+            if i < 2 {
+                brush.dynamics.size = Curve(vec![[0.,0.25],[0.5,0.25],[0.5,0.75],[1.,0.75]]);
+            } else {
+                brush.pressure_low = 0.50;
+                brush.pressure_high = 0.51;
+            }
+            replay.spec.brush = brush.normalized();
+            replay.points = vec![InkPoint::new(32.5,y as f32 + 0.5,pressure,3000)];
+            replay.up = None;
+            assert!(!replay.portable());
+            assert!(postcard::to_allocvec(&replay).is_err());
+            ink(&mut sender, replay);
+            let expected = fingerprint(sender.doc().unwrap());
+            let offer = wire(sender.drain().pop().unwrap());
+            assert!(matches!(&offer.body, Body::Offer(_,ops)
+                if ops.len()==1 && matches!(ops[0].action,Action::Tiles(_))));
+            h.receive(5, offer.clone()).unwrap();
+            h.receive(5, offer).unwrap();
+            settle(&mut h,&mut sender);
+            settle(&mut h,&mut peer);
+            equal(&h,&sender);
+            equal(&h,&peer);
+            assert_eq!(h.revision(),i as u64+1);
+            let plane=&h.doc().active_layer().pixels;
+            assert_eq!(plane.pixel(32,y)[3],65535);
+            assert_eq!(plane.pixel(40,y)[3] != 0,i >= 1);
+            assert_eq!(plane.pixel(46,y)[3] != 0,i == 2);
+            let ctx = Context::standalone();
+            let bytes = mousedraw_mds::encode(h.doc(),h.revision(),&ctx).unwrap();
+            let reopened = mousedraw_mds::decode_with_limit(&bytes,DEFAULT_BUDGET,&ctx).unwrap();
+            assert_eq!(expected,fingerprint(&reopened));
+        }
+        assert_eq!(h.stats().duplicates,3);
+    }
+}

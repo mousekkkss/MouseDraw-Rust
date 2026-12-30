@@ -49,6 +49,75 @@ impl Sampling {
 }
 
 impl Brush {
+    /// Check the numerical contract of earlier INK6 readers before sending
+    /// a normalized stroke. No wire fields are added. A false result asks
+    /// the caller to exchange the exact committed tiles instead.
+    pub fn supports_ink6(&self) -> bool {
+        if self.pressure_high < (self.pressure_low + 0.02).min(1.) {
+            return false;
+        }
+        let vertical = |curve: &crate::Curve| curve.0.windows(2).any(|w| w[0][0] == w[1][0]);
+        let d = &self.dynamics;
+        let c = &self.controls;
+        if [
+            &d.size, &d.flow, &d.tilt_size, &d.tilt_flow, &d.tilt_scatter, &d.velocity_flow,
+            &d.texture, &d.velocity_texture, &d.tilt_texture, &d.stroke_size, &d.stroke_flow,
+            &d.velocity_size, &d.pressure_scatter, &d.velocity_scatter, &d.dilution,
+            &d.tilt_dilution, &d.velocity_dilution, &d.head_depth, &d.tilt_head_depth,
+            &d.velocity_head_depth,
+        ].into_iter().any(vertical) || [
+            &c.count, &c.scatter, &c.background, &c.spacing, &c.roundness, &c.size, &c.flow,
+            &c.opacity,
+        ].into_iter().flatten().any(|v| vertical(&v.curve)) {
+            return false;
+        }
+        // Bound all possible inputs rather than inspecting just the down
+        // packet. Each curve is monotone between successive control points.
+        let minimum = |drivers: &[crate::Driver]| {
+            drivers.iter().fold(1_f32, |mut value, driver| {
+                if driver.source != crate::InputSource::Off {
+                    let low = driver.curve.0.iter().map(|p|p[1]).reduce(f32::min).unwrap_or(0.);
+                    value *= driver.minimum + (1. - driver.minimum) * low;
+                }
+                value * (1. - driver.jitter)
+            })
+        };
+        if !c.roundness.is_empty() {
+            let projected = self.tilt || self.projection;
+            let base = if !projected {
+                self.ratio
+            } else if self.classic() {
+                if self.ratio < 0.02 { 0.12 } else { self.ratio.min(0.12) }
+            } else {
+                (self.ratio * (1. - 0.67)).max(0.02)
+            };
+            if base >= 0.02 && base * minimum(&c.roundness) < 0.02 {
+                return false;
+            }
+        }
+        if self.tilt && self.tilt_offset != 0. {
+            let floor = self.fixed_tilt_x.unwrap_or(0.).hypot(self.fixed_tilt_y.unwrap_or(0.));
+            if floor < 0.001 && (floor > 0. || self.fixed_tilt_x.is_none() || self.fixed_tilt_y.is_none())
+                && (d.tilt_size.0.is_empty() || d.tilt_size.0.iter().any(|p|p[1] > 0.)) {
+                return false;
+            }
+        }
+        if self.sampling != Sampling::Native {
+            let spacing = f64::from(self.spacing) * f64::from(minimum(&c.spacing));
+            if spacing < 0.065 {
+                let gain = if !self.tilt { 1. } else if d.tilt_size.0.is_empty() { 1.86 }
+                    else { 1. + 1.35 * d.tilt_size.0.iter().map(|p|p[1]).fold(0_f32, f32::max) };
+                let width = f64::from((self.size * gain).clamp(1., 4100.));
+                let n = f64::from(self.count) * f64::from(self.symmetry.count());
+                let limit = (width * n.sqrt() * 0.000024).min(0.065);
+                if limit > spacing && width * limit > 0.42 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Professional effects that select the advanced walker even on an
     /// 8-bit target. Basic opacity, flow, scattering and grain do not.
     /// Flat flow is checked separately after applying per-tool overrides.
