@@ -410,7 +410,17 @@ fn offscreen_draw_and_readback() {
     println!("Offscreen adapter: {}, compact warm-up: {compact}", gpu.label);
     let mut frames=0;
     let mut folded=0;
-    for (name, android, w, h) in [
+    fn env_number(key: &str, default: usize) -> usize {
+        match std::env::var(key) {
+            Ok(value) => value.parse().unwrap_or_else(|_| panic!("invalid {key}")),
+            Err(std::env::VarError::NotPresent) => default,
+            Err(_) => panic!("invalid {key}"),
+        }
+    }
+    let part = env_number("MOUSEDRAW_FRAME_INDEX", 0);
+    let count = env_number("MOUSEDRAW_FRAME_COUNT", 1);
+    assert!(part < count && count <= 16);
+    let scenes = [
         ("desktop", false, 1664, 940),
         ("dock-edit-menu",false,1024,720),
         ("dock-smudge-menu",false,1366,768),
@@ -617,7 +627,12 @@ fn offscreen_draw_and_readback() {
         ("gallery-lens",false,1472,880),
         ("matte",false,1472,880),
         ("type-portrait",true,768,1112),
-    ] {
+    ];
+    let mut readbacks = 0;
+    let filtered = std::env::var_os("MOUSEDRAW_FRAME_SET").is_some();
+    assert!(!filtered || count == 1);
+    let expected = scenes.len().saturating_sub(part).div_ceil(count);
+    for (name, android, w, h) in scenes.into_iter().skip(part).step_by(count) {
         if matches!(std::env::var("MOUSEDRAW_FRAME_SET").as_deref(), Ok("workspace"))
             && !matches!(name, "desktop" | "tablet" | "float" | "light-left" | "graphite" |
                 "creative-tools" | "creative-portrait" | "portrait" | "dock-light-draw" | "tablet-layers")
@@ -1081,6 +1096,7 @@ fn offscreen_draw_and_readback() {
             for p in row[..(w*4) as usize].chunks_exact(4){file.write_all(&p[..3]).unwrap();}
         }
         file.flush().unwrap();
+        readbacks += 1;
         if modal {
             continue;
         }
@@ -1098,5 +1114,10 @@ fn offscreen_draw_and_readback() {
                 > (w * h / 20) as usize
         );
     }
+    assert!(readbacks > 0);
+    if !filtered {
+        assert_eq!(readbacks, expected);
+    }
+    println!("UI part {}/{} checked {} scenes", part + 1, count, readbacks);
     println!("UI settle passes rendered {frames}, coalesced {folded}. All final images read back.");
 }

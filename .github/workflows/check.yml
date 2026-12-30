@@ -32,19 +32,21 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: checks-${{ github.workflow }}-${{ github.ref }}
-  # A scoped push does not cover unrelated changes from the preceding push.
-  # Keep the running check alive while native smoke tests start separately.
+  group: checks-${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   source:
     if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    outputs:
+      matrix: ${{ steps.scope.outputs.matrix }}
+      count: ${{ steps.scope.outputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 32
       - run: python3 tools/public_tree.py
       - name: Verify migration register
         run: |
@@ -57,31 +59,37 @@ jobs:
               for i, row in enumerate(rows[1:], 1):
                   assert row[0] == f'{prefix}{i:03}' and len(row) == len(rows[0]) and all(row)
           PY
-      - name: Verify pinned toolchain
-        run: |
-          rustup show active-toolchain
-          rustc -Vv
-          cargo -V
+      - name: Schedule disjoint tests including dependent workspace members
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+          KEEP_REPORTS: ${{ github.event_name == 'workflow_dispatch' && inputs.keep_reports }}
+        run: python3 tools/check_scope.py
   core:
+    name: ${{ matrix.label }}
     needs: source
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.source.outputs.matrix) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       XDG_RUNTIME_DIR: /tmp/mousedraw-runtime
+      TASK: ${{ matrix.task }}
+      PACKAGES: ${{ matrix.packages }}
+      MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+      MOUSEDRAW_SETTLE: ${{ github.event_name == 'push' && 'compact' || 'complete' }}
+      MOUSEDRAW_FRAME_INDEX: ${{ matrix.shard }}
+      MOUSEDRAW_FRAME_COUNT: ${{ matrix.total }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 32
-      - name: Select changes and workspace consumers
-        id: scope
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: python3 tools/check_scope.py
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         id: cargo_cache
+        if: matrix.task != 'metadata'
         with:
           path: |
             ~/.cargo/registry/index
@@ -91,191 +99,34 @@ jobs:
           restore-keys: |
             linux-1.96-deps-
             linux-1.96-dev-
-      - name: Resolve workspace
-        run: |
-          mkdir -m 700 "$XDG_RUNTIME_DIR"
-          cargo metadata --format-version=1 > /dev/null
-          cargo fmt --all
+      - name: Verify the selected subsystem
+        run: bash tools/check-job.sh
       - name: Collect the formatter patch on request
-        if: github.event_name == 'workflow_dispatch' && inputs.keep_reports
+        if: matrix.task == 'metadata' && github.event_name == 'workflow_dispatch' && inputs.keep_reports
         run: git diff -- crates > formatting.patch
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: github.event_name == 'workflow_dispatch' && inputs.keep_reports
+        if: matrix.task == 'metadata' && github.event_name == 'workflow_dispatch' && inputs.keep_reports
         with:
           name: cargo-lock
           path: |
             Cargo.lock
             formatting.patch
           retention-days: 1
-      - name: Input and canonical pixels
-        if: steps.scope.outputs.ink == 'true'
-        run: cargo test --locked -p mousedraw-ink -p mousedraw-canvas
-      - name: Cross-platform tests
-        if: steps.scope.outputs.platform == 'true'
-        env:
-          PACKAGES: ${{ steps.scope.outputs.packages }}
-          VISUAL: ${{ steps.scope.outputs.visual }}
-        run: |
-          if [[ "$VISUAL" == true ]]; then
-            bash tools/runner-packages.sh frames &
-            packages_pid=$!
-          fi
-          cargo test --locked --no-fail-fast $PACKAGES
-          if [[ -n "${packages_pid:-}" ]]; then wait "$packages_pid"; fi
-      - name: Report lints
-        if: steps.scope.outputs.ink == 'true' || steps.scope.outputs.platform == 'true'
-        env:
-          PACKAGES: ${{ steps.scope.outputs.packages }}
-          INK: ${{ steps.scope.outputs.ink }}
-        run: |
-          if [[ "$INK" == true ]]; then
-            cargo clippy --locked --workspace --all-targets
-          else
-            cargo clippy --locked --all-targets $PACKAGES
-          fi
-      - name: Verify synthetic 16-bit PSD and PSB with a second decoder
-        if: steps.scope.outputs.psd == 'true'
-        run: |
-          cargo run --locked -p mousedraw-psd --example reference
-          python3 -m venv "$RUNNER_TEMP/psd"
-          "$RUNNER_TEMP/psd/bin/pip" install --only-binary=:all: psd-tools==1.17.4
-          "$RUNNER_TEMP/psd/bin/python" tools/check-psd.py
-      - name: Exercise drawing and UI on a software Vulkan adapter
-        if: steps.scope.outputs.visual == 'true'
-        env:
-          MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
-          MOUSEDRAW_SETTLE: ${{ github.event_name == 'push' && 'compact' || 'complete' }}
-        run: |
-          cargo test --locked -p mousedraw-preview --test impressions -- --ignored --nocapture
-          cargo test --locked -p mousedraw-composite-gpu -- --ignored --nocapture
-          cargo test --locked -p mousedraw-fusion --test vulkan -- --ignored --nocapture
-          cargo test --locked -p mousedraw-detail synthetic_gpu_dense_skip_and_resize_match_the_analytic_solution -- --ignored --nocapture
-          cargo test --locked -p mousedraw-studio offscreen_ -- --ignored --nocapture
-      - name: Verify optional local frame diagnostics on software Vulkan
-        if: steps.scope.outputs.diagnostics == 'true'
-        run: |
-          cargo test --locked -p mousedraw-studio -p mousedraw-preview -p mousedraw-coop --features diagnostics --lib diagnostics
-          cargo test --locked -p mousedraw-studio --features diagnostics --lib offscreen_feedback_is_acknowledged -- --ignored --nocapture
       - name: Inspect synthetic frames
-        if: always() && steps.scope.outputs.visual == 'true' && github.event_name == 'workflow_dispatch' && inputs.keep_reports
+        if: always() && matrix.task == 'frames' && github.event_name == 'workflow_dispatch' && inputs.keep_reports
         run: |
+          mkdir -p target/frames
           find crates/studio -maxdepth 1 -name '*.ppm' -print0 |
-            xargs -r -0 -n 1 -P 3 bash -c 'convert "$1" "$(basename "$1" .ppm).png"' --
+            xargs -r -0 -n 1 -P 3 bash -c 'convert "$1" "target/frames/$(basename "$1" .ppm).png"' --
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && steps.scope.outputs.visual == 'true' && github.event_name == 'workflow_dispatch' && inputs.keep_reports
+        if: always() && matrix.task == 'frames' && github.event_name == 'workflow_dispatch' && inputs.keep_reports
         with:
           name: synthetic-frames
-          path: |
-            creative-*.png
-            generation-*.png
-            desktop.png
-            workspace-wide.png
-            workspace-portrait.png
-            workspace-short.png
-            portrait.png
-            brush-shelf.png
-            brush-studio.png
-            new-project.png
-            new-portrait.png
-            network.png
-            network-portrait.png
-            gallery.png
-            gallery-portrait.png
-            gallery-light.png
-            gallery-list.png
-            gallery-grid.png
-            materials.png
-            materials-portrait.png
-            shortcuts.png
-            settings.png
-            tablet.png
-            tablet-layers.png
-            float.png
-            sketch.png
-            sketch-portrait.png
-            sketch-colors.png
-            tablet-compact.png
-            light-left.png
-            graphite.png
-            floating-dock.png
-            dual-view.png
-            dual-tablet.png
-            dual-float.png
-            selection-desktop.png
-            selection-portrait.png
-            selection-refine.png
-            selection-subject.png
-            channels.png
-            filter-workbench.png
-            filter-portrait.png
-            liquify-desktop.png
-            liquify-portrait.png
-            adjustment.png
-            export-workbench.png
-            export-portrait.png
-            type-desktop.png
-            crop.png
-            perspective-portrait.png
-            resize.png
-            canvas.png
-            proof-profile.png
-            proof-points.png
-            develop.png
-            develop-portrait.png
-            develop-camera*.png
-            shape-library.png
-            path-panel.png
-            guide-panel.png
-            layer-isolation.png
-            mask-overlay.png
-            paper-dialog.png
-            actions.png
-            actions-batch.png
-            perspective.png
-            perspective-tablet.png
-            content-scale.png
-            content-scale-tablet.png
-            bucket.png
-            bucket-tablet.png
-            dock-*.png
-            focus-layer.png
-            focus-tablet.png
-            pattern-library.png
-            pattern-define.png
-            pattern-portrait.png
-            bucket-compact.png
-            gradient-editor.png
-            gradient-curve.png
-            gradient-range.png
-            gradient-noise.png
-            gradient-canvas.png
-            gradient-solid.png
-            gradient-pattern.png
-            layer-style.png
-            layer-style-tablet.png
-            layer-style-library.png
-            artboards.png
-            slices-portrait.png
-            frame-mask.png
-            clone-sources.png
-            layer-comps.png
-            repair-lab.png
-            clone-toolbar.png
-            history-states.png
-            measure-line.png
-            history-options.png
-            transform-desktop.png
-            transform-portrait.png
-            warp-grid.png
-            gallery-iris.png
-            gallery-iris-portrait.png
-            gallery-lens.png
-            matte.png
-            type-portrait.png
-          if-no-files-found: ignore
+          path: target/frames/*.png
+          if-no-files-found: error
           retention-days: 1
       - name: Keep only reusable dependencies in the Linux build cache
-        if: steps.cargo_cache.outputs.cache-hit != 'true'
+        if: matrix.label == 'studio' && github.ref == 'refs/heads/main' && steps.cargo_cache.outputs.cache-hit != 'true'
         run: |
           python3 - <<'PY'
           import json, subprocess
@@ -285,3 +136,25 @@ jobs:
           selectors = [v for pkg in manifest["packages"] for v in ["-p",pkg["name"]]]
           subprocess.run(["cargo","clean",*selectors],check=True)
           PY
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: matrix.label == 'studio' && github.ref == 'refs/heads/main' && steps.cargo_cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: linux-1.96-deps-${{ hashFiles('**/Cargo.toml') }}
+  summary:
+    if: always() && github.event.repository.visibility == 'public'
+    needs: [source, core]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all selected checks
+        env:
+          SOURCE: ${{ needs.source.result }}
+          CORE: ${{ needs.core.result }}
+          COUNT: ${{ needs.source.outputs.count }}
+        run: |
+          echo "Source guard $SOURCE. Scheduled $COUNT independent jobs. Checks $CORE." >> "$GITHUB_STEP_SUMMARY"
+          test "$SOURCE" = success && test "$CORE" = success && test "$COUNT" -gt 0
