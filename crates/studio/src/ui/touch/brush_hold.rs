@@ -266,6 +266,14 @@ impl Desk {
         self.message = format!("{name} · {}", self.catalogue.title[slot(target)]);
     }
 
+    pub(in crate::ui) fn tap_visible_sketch_tool(&mut self, pos: Pos2) {
+        let Some(button) = self.input.brush_buttons.visible.iter().flatten().copied().find(|b|
+            b.frame == self.frame_count && b.mode == Mode::Sketch && b.rect.contains(pos)
+        ) else { return; };
+        let active = self.input.ink_tool() && self.selection_tool_id().is_none() && self.tool == button.tool;
+        self.tap_brush_button(button.tool, active);
+    }
+
     pub(super) fn tap_brush_button(&mut self, tool: Tool, active: bool) {
         self.shell.tray.close();
         if active {

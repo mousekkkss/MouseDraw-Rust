@@ -83,6 +83,30 @@ fn sketch_dials_follow_the_strip_and_expose_distinct_live_controls() {
 }
 
 #[test]
+fn sketch_sheet_hands_a_single_tap_to_the_adjacent_dial_tool_and_colour() {
+    let mut d = tablet(Mode::Sketch);
+    let brushes = d.brushes.clone();
+    let revision = d.editor.revision();
+    sketch_panel(&mut d, 0, false);
+    let power = d.shell.adjust.hits[1].unwrap().area.center();
+    tap(&mut d, power);
+    assert_eq!(d.shell.adjust.edit.map(|b| b.kind), Some(Power));
+    let toolbar = d.shell.hot.unwrap().toolbar;
+    let eraser = pos2(toolbar.left() + 5. + 2.5 * (toolbar.width() - 10.) / 6.,
+        toolbar.center().y);
+    tap(&mut d, eraser);
+    assert_eq!(d.tool, Tool::Eraser);
+    assert!(!d.shell.adjust.modal() && !d.brush_open);
+    sketch_panel(&mut d, 0, false);
+    let colour = d.shell.hot.unwrap().button.center();
+    tap(&mut d, colour);
+    assert!(d.shell.palette && !d.shell.adjust.modal());
+    assert_eq!(d.editor.revision(), revision);
+    assert_eq!(d.brushes, brushes);
+    assert!(!d.editor.drawing() && d.input.contact.is_none());
+}
+
+#[test]
 fn sketch_smudge_mixes_only_the_smudge_slot_and_outside_tap_does_not_draw() {
     let mut d = tablet(Mode::Sketch);
     d.select_tool(Tool::Smudge);

@@ -175,6 +175,29 @@ impl Desk {
         self.context.request_repaint();
         true
     }
+
+    fn tap_swatch(&mut self, target: Target) {
+        if target.settings_on_tap {
+            self.shell.tray.close();
+            self.run_command(313);
+        } else {
+            if self.creative_active() && !self.shell.palette {
+                self.dock.color_page(373);
+                self.shell.foreground = Some(true);
+                self.creative_cancel();
+            }
+            self.shell.palette = !self.shell.palette;
+        }
+    }
+
+    pub(crate) fn tap_sketch_swatch_at(&mut self, pos: Pos2) -> bool {
+        let Some(target) = self.shell.hot.filter(|t| t.mode == Mode::Sketch && t.button.contains(pos))
+            else { return false; };
+        if self.creative_active() || !self.workbench_available(pos) { return false; }
+        self.shell.tray.close();
+        self.tap_swatch(target);
+        true
+    }
     fn capture_cluster(&mut self, p: Pointer, pos: Pos2, target: Target, intent: Intent) {
         let creative = self.creative_active();
         self.shell.tray.close();
@@ -292,18 +315,7 @@ impl Desk {
         let t = tracker.target;
         let done = p.phase == Phase::Up;
         match tracker.intent {
-            Intent::Tap if done && t.settings_on_tap => {
-                self.shell.tray.close();
-                self.run_command(313);
-            }
-            Intent::Tap if done => {
-                if self.creative_active()&&!self.shell.palette{
-                    self.dock.color_page(373);
-                    self.shell.foreground=Some(true);
-                    self.creative_cancel();
-                }
-                self.shell.palette = !self.shell.palette;
-            }
+            Intent::Tap if done => self.tap_swatch(t),
             Intent::Pick if done => {
                 if let Some(value) = self.clean_pick(pos, t) {
                     self.color = value;

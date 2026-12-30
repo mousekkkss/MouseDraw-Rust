@@ -149,8 +149,33 @@ impl Desk {
         ctx.data_mut(|d| d.insert_temp(Id::new("sketch-dial-window"), response.response.rect));
         if edit || done || response.should_close() {
             self.shell.adjust.close();
-            if edit { self.run_command(313); }
+            if edit {
+                self.run_command(313);
+            } else if !done && !response.any_popup_open
+                && response.backdrop_response.clicked_by(egui::PointerButton::Primary)
+                && let Some(at) = response.backdrop_response.interact_pointer_pos()
+            {
+                self.switch_sketch_sheet(at, selected);
+            }
         }
+    }
+
+    fn switch_sketch_sheet(&mut self, at: Pos2, was: Binding) {
+        // The backdrop owns this tap. Only hand it to a currently visible
+        // control in the same toolbar. Never synthesize a pointer on paper.
+        if !self.workbench_available(at) || self.creative_active() || self.focus
+            || !self.shell.hot.is_some_and(|s| s.mode == Mode::Sketch && s.toolbar.contains(at))
+        { return; }
+        if let Some(target) = self.shell.adjust.hits.iter().flatten()
+            .find(|t| t.area.contains(at) && t.kind.current(self)).copied()
+        {
+            if target.kind.kind != was.kind {
+                self.shell.adjust.edit = Some(target.kind);
+            }
+        } else if !self.tap_sketch_swatch_at(at) {
+            self.tap_visible_sketch_tool(at);
+        }
+        self.context.request_repaint();
     }
 
     fn sketch_stabilizer(&mut self, ui: &mut Ui) {
