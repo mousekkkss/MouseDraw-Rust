@@ -27,6 +27,17 @@ on:
       diagnostics:
         type: boolean
         default: false
+      android_code:
+        type: string
+        default: ''
+      release_tag:
+        type: string
+        default: ''
+    outputs:
+      exe_sha256:
+        value: ${{ jobs.windows.outputs.digest }}
+      apk_sha256:
+        value: ${{ jobs.android.outputs.digest }}
 permissions:
   contents: read
 env:
@@ -36,12 +47,17 @@ env:
 jobs:
   windows:
     if: inputs.platform == 'both' || inputs.platform == 'windows'
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
+    env:
+      MOUSEDRAW_OFFICIAL: ${{ inputs.mode == 'candidate' && '1' || '0' }}
+      CHANNEL: ${{ inputs.mode }}
     # The package and the full release tests reuse the same dependency
     # cache. Keep their link steps independent and require both to pass.
     strategy:
       fail-fast: false
       matrix:
-        task: ${{ fromJSON(inputs.mode == 'preview' && '["tests","package"]' || '["tests"]') }}
+        task: ${{ fromJSON(inputs.mode != 'check' && '["tests","package"]' || '["tests"]') }}
     runs-on: windows-2025
     timeout-minutes: 50
     steps:
@@ -61,7 +77,7 @@ jobs:
       - name: Test Win32 input, native shell, project locks and file recovery
         if: matrix.task == 'tests'
         run: |
-          if ("${{ inputs.mode }}" -eq "preview") {
+          if ($env:CHANNEL -ne "check") {
             cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
           } else {
             cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
@@ -69,11 +85,33 @@ jobs:
       - name: Release-mode executable
         if: matrix.task == 'package'
         run: cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows
+      - name: Check unsigned Windows candidate and record the build digest
+        if: matrix.task == 'package' && inputs.mode == 'candidate'
+        id: candidate
+        env:
+          MD_TAG: ${{ inputs.release_tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./tools/update-mousedraw.ps1
+          $version = $env:MD_TAG.Substring(1)
+          $null = Get-MdVersion $version
+          $file = (Resolve-Path -LiteralPath 'target/release/MouseDraw-Rust.exe').ProviderPath
+          Assert-MdWindowsPe -File $file -Version $version
+          "digest=$(Get-MdHash $file)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.task == 'package' && inputs.mode == 'candidate'
+        with:
+          name: candidate-windows
+          path: target/release/MouseDraw-Rust.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Portable archive and per-user installer
-        if: matrix.task == 'package'
+        if: matrix.task == 'package' && inputs.mode == 'preview'
         run: ./tools/package-windows.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: matrix.task == 'package'
+        if: matrix.task == 'package' && inputs.mode == 'preview'
         with:
           name: Windows-x64
           path: out/*
@@ -82,6 +120,12 @@ jobs:
           retention-days: 5
   android:
     if: inputs.platform != 'windows'
+    outputs:
+      digest: ${{ steps.unsigned.outputs.digest }}
+    env:
+      CHANNEL: ${{ inputs.mode }}
+      MD_TAG: ${{ inputs.release_tag }}
+      MD_ANDROID_CODE: ${{ inputs.android_code }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -135,10 +179,15 @@ jobs:
           if [ ! -x "$manager" ]; then manager="$(command -v sdkmanager)"; fi
           "$manager" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0"
           gradle --no-daemon --console=plain -p android testPreviewReleaseUnitTest -x stageRenderer
+          if gradle --no-daemon --console=plain -p android -Pofficial=true -PversionCode=62 tasks > channel.log 2>&1; then
+            echo "Legacy Android code should have been rejected"
+            exit 1
+          fi
+          grep -F "Expected a newer Android version code" channel.log
       - name: Cross-compile Rust and JNI
         if: inputs.platform != 'android-ui'
         run: |
-          if [ "${{ inputs.mode }}" = preview ]; then
+          if [ "$CHANNEL" != check ]; then
             cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release --target aarch64-linux-android -p mousedraw-android
           else
             cargo check --locked ${{ env.DIAGNOSTIC_FLAGS }} --target aarch64-linux-android -p mousedraw-android
@@ -149,22 +198,37 @@ jobs:
       - name: Test Java and package independent preview
         if: inputs.mode == 'preview' && inputs.platform != 'android-ui'
         run: gradle --no-daemon --console=plain -p android testPreviewReleaseUnitTest assemblePreviewRelease
-      - name: Verify package, signing and alignment
-        if: inputs.mode == 'preview' && inputs.platform != 'android-ui'
+      - name: Build and test unsigned release candidate
+        if: inputs.mode == 'candidate' && inputs.platform == 'both'
         run: |
-          sdk="$ANDROID_HOME/build-tools/36.0.0"
-          apk=android/app/build/outputs/apk/preview/release/app-preview-release.apk
-          "$sdk/apksigner" verify --verbose "$apk"
-          "$sdk/zipalign" -c -P 16 4 "$apk"
-          "$sdk/aapt" dump badging "$apk" > manifest.txt
-          grep -F "package: name='studio.mousedraw.rust.preview'" manifest.txt
-          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libmousedraw_android.so'
+          gradle --no-daemon --console=plain -p android -Pofficial=true "-PversionCode=$MD_ANDROID_CODE" \
+            testProductionReleaseUnitTest assembleProductionRelease
+      - name: Verify ARM64 program and JNI symbols
+        if: inputs.mode != 'check' && inputs.platform != 'android-ui'
+        run: |
           so=target/aarch64-linux-android/release/libmousedraw_android.so
           readelf -lW "$so" | grep LOAD
           readelf --dyn-syms --wide "$so" > symbols.txt
           for symbol in PenSamples_available PenSamples_read; do
             grep -Fw "Java_studio_mousedraw_rust_${symbol}" symbols.txt
           done
+      - name: Check unsigned Android candidate and record the build digest
+        if: inputs.mode == 'candidate' && inputs.platform == 'both'
+        id: unsigned
+        run: python3 tools/release_android.py unsigned
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.mode == 'candidate' && inputs.platform == 'both'
+        with:
+          name: candidate-android
+          path: android/app/build/outputs/apk/production/release/app-production-release-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Check preview identity, signature and alignment
+        if: inputs.mode == 'preview' && inputs.platform != 'android-ui'
+        run: |
+          python3 tools/release_android.py preview
+          apk=android/app/build/outputs/apk/preview/release/app-preview-release.apk
           mkdir out
           cp "$apk" out/MouseDraw-Rust-Android-arm64-preview.apk
           cd out

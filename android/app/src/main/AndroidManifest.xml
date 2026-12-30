@@ -12,7 +12,7 @@
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:icon="@drawable/mark"
-        android:label="MouseDraw Preview"
+        android:label="${appTitle}"
         android:theme="@style/Studio"
         android:usesCleartextTraffic="false">
         <activity
