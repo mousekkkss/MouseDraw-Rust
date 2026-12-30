@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- [stage-9k-contact](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-9k-contact) 固定应用提交 `9517b92`。改进连续移动送达、选笔预热、PRBR 资源识别和触屏兼容说明。新增 Android 并排安装选项，保留旧应用的数据目录。[双端开发包](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52776088483)、[工作台与界面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52776082102)、[Windows 交互](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52778870694)和[Android 离线回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52776091473)均通过。跨平台像素、内存、排队压力及模拟输入限制见[验收记录](acceptance.md#选笔显示与数据保护)。个人设备记录留在本机。无正式签名与替换安装。
+
 - `stage-9j-portable` 固定应用提交 `5ab1a5a`。[双端预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52766379920)、[完整回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52766840795)、[安卓 64 支合成笔刷](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52766457361)、[Windows 保存重开](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52769852853)通过。进一步核对了跨 CPU 的 24 份正式笔迹文档和进程退出时的内存分配。详见[验收记录](acceptance.md#同一版应用的交叉检查)。这批开发包不使用正式签名。
 
 - [四种工作台与可编辑滤镜](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52760885254)已验证各布局的 443 个命令入口和两种位深的 190 个滤镜。详见[验收边界及逐项数据](acceptance.md)。[Windows 两次退出](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52762256282)及[Android 重启后续画](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52762257737)通过。当前仍为开发包。
