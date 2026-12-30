@@ -277,6 +277,88 @@ fn pressure_noise_and_sub_spacing_up_do_not_deposit_a_second_low_flow_dot() {
 }
 
 #[test]
+fn measured_tap_recomputes_only_the_start_of_a_length_profile() {
+    let mut b=Brush { size:16., flow:0.5, pressure_size:false, spacing:0.4, hardness:1.,
+        contact:Contact::Legacy, sampling:Sampling::Legacy,..Default::default() };
+    b.dynamics.stroke_flow=Curve(vec![[0.,0.25],[1.,1.]]);
+    b.dynamics.stroke_size=Curve(vec![[0.,0.5],[1.,1.]]);
+    let down=packet(32.5,1.,1);
+    for high in [false,true] {
+        let active=b.clone().for_precision(high);
+        assert_eq!(active.sampling,if high {Sampling::Native} else {Sampling::Classic});
+        for up in [Some(down),Some(packet(32.5,0.,5)),None] {
+            let mut grid=Grid::blank(7);
+            let mut pen=Stroke::new(active.clone(),Tool::Brush,INK,77);
+            pen.push(down,&mut grid);
+            assert_eq!(grid.at(32,20)[3],32768);
+            assert_eq!(grid.at(38,20)[3],32768);
+            assert_eq!(active.requires_tap_tiles(Tool::Brush,&[down],up),up.is_some());
+            if let Some(p)=up {
+                assert!(pen.finish_at(p,&mut grid).is_empty());
+                assert_eq!(grid.at(32,20)[3],8192);
+                assert_eq!(grid.at(38,20),[0;4]);
+            } else {
+                pen.finish(&mut grid);
+                assert_eq!(grid.at(32,20)[3],32768);
+                assert_eq!(grid.at(38,20)[3],32768);
+            }
+        }
+    }
+}
+
+#[test]
+fn stationary_profile_replays_the_original_spray_clock_and_exposes_only_new_pulses() {
+    for high in [false,true] {
+        let mut b=Brush { size:16., flow:0.5, hardness:1., pressure_size:false,
+            pressure_opacity:true, airbrush_hz:100., spray_flow:0.5, contact:Contact::Legacy,
+            ..Default::default() }.for_precision(high);
+        let mut constant=b.clone();
+        b.dynamics.stroke_flow=Curve(vec![[0.,0.5],[1.,1.]]);
+        constant.flow*=0.5;
+        let draw=|brush:Brush| {
+            let mut grid=Grid::blank(3);
+            grid.pixels.fill([4901,2567,45671,20511]);
+            let mut pen=Stroke::new(brush,Tool::Brush,INK,77);
+            pen.push(packet(32.5,0.25,0),&mut grid);
+            assert_eq!(pen.push(packet(32.5,0.5,10),&mut grid).len(),1);
+            let tail=pen.finish_at(packet(32.5,1.,30),&mut grid);
+            (grid.pixels,tail)
+        };
+        let (actual,tail)=draw(b);
+        let (reference,expected)=draw(constant);
+        assert_eq!(tail.len(),2);
+        assert_eq!(tail.iter().map(|d|d.flow).collect::<Vec<_>>(),[0.09375,0.125]);
+        assert_eq!(tail,expected);
+        assert_eq!(actual,reference);
+    }
+}
+
+#[test]
+fn percentage_taper_distinguishes_a_tap_a_flick_and_a_return() {
+    let b=Brush { size:16., hardness:1., pressure_size:false, taper_unit:TaperUnit::Percent,
+        taper_start:100., taper_end:0., taper_minimum:0.25, taper_ease:1.,
+        ..Default::default() }.normalized();
+    let down=packet(32.5,1.,1);
+    let tiny=packet(32.5+1./2048.,1.,2);
+    let flick=packet(32.5+1./32.,1.,2);
+    let returned=packet(49.5,1.,2);
+    let up=packet(32.5,1.,3);
+    assert!(b.continuous(Tool::Brush));
+    for (at,expected_width,fallback) in [(down,4,true),(tiny,10,true),(flick,16,false),(returned,16,false)] {
+        let points = if at==returned {vec![down,at]} else {vec![down]};
+        let end = if at==returned {up} else {at};
+        assert_eq!(b.requires_tap_tiles(Tool::Brush,&points,Some(end)),fallback);
+        let mut grid=Grid::blank(4);
+        let mut pen=Stroke::new(b.clone(),Tool::Brush,INK,77);
+        for p in points {pen.push(p,&mut grid);}
+        pen.finish_at(end,&mut grid);
+        let radius=expected_width/2;
+        assert_eq!(grid.at(32,20+radius-1),INK);
+        assert_eq!(grid.at(32,20+radius+1),[0;4]);
+    }
+}
+
+#[test]
 fn stationary_airbrush_emits_the_scheduled_lift_even_with_a_length_profile() {
     let b = Brush {
         pressure_opacity: true,

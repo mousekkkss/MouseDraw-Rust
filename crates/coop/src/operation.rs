@@ -60,8 +60,20 @@ fn decode_spec<'de, D: serde::Deserializer<'de>>(
 
 /// Down followed by real movement samples. Keep the raw lift separate so
 /// every participant runs exactly the same end_at path as the sender.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct Replay {
+    pub layer: u64,
+    pub mask: bool,
+    pub spec: StrokeSpec,
+    pub points: Vec<InkPoint>,
+    pub up: Option<InkPoint>,
+}
+
+// Check trajectory-dependent compatibility without adding a field or
+// cloning any points. The original five fields keep their wire order.
+#[derive(Serialize, Deserialize)]
+#[serde(remote="Replay")]
+struct Ink6Replay {
     pub layer: u64,
     pub mask: bool,
     #[serde(serialize_with = "encode_spec", deserialize_with = "decode_spec")]
@@ -71,12 +83,35 @@ pub struct Replay {
     pub up: Option<InkPoint>,
 }
 
+impl Serialize for Replay {
+    fn serialize<S:serde::Serializer>(&self,s:S)->std::result::Result<S::Ok,S::Error> {
+        if !self.compatible_tap() {
+            return Err(serde::ser::Error::custom(INVALID));
+        }
+        Ink6Replay::serialize(self,s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Replay {
+    fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error> {
+        let s=Ink6Replay::deserialize(d)?;
+        if !s.compatible_tap() {
+            return Err(serde::de::Error::custom(INVALID));
+        }
+        Ok(s)
+    }
+}
+
 impl Replay {
+    fn compatible_tap(&self)->bool {
+        !self.spec.brush.requires_tap_tiles(self.spec.tool,&self.points,self.up)
+    }
+
     // A local bitmap never becomes a serialized brush resource. Excessive
     // work, unsupported resources and non-reproducible edits fall back to a
     // lossless patch of the resulting document.
     pub fn portable(&self) -> bool {
-        compatible(&self.spec) && self.within_limits()
+        compatible(&self.spec) && self.within_limits() && self.compatible_tap()
     }
 
     fn within_limits(&self) -> bool {

@@ -476,8 +476,13 @@ impl Stroke {
         if self.brush.needs_length() {
             let (dx, dy) = (end.x as f64 - at.x as f64, end.y as f64 - at.y as f64);
             let length = self.cursor.distance + dx.hypot(dy);
-            if length > 0.0 {
-                if at != end {
+            // An actual lift supplies the second sample even when the
+            // stylus never travelled. Such a tap is at progress zero.
+            // Synthetic path ends and smudge probes retain their old caps.
+            let measured = !synthetic && self.tool != Tool::Smudge;
+            let tap = measured && length == 0.;
+            if length > 0.0 || tap {
+                if !tap && at != end {
                     self.recorded.push(end);
                 }
                 let angle = if self.brush.classic() && !self.brush.follow_initial {
@@ -485,11 +490,19 @@ impl Stroke {
                 } else {
                     self.cursor.initial.or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32))
                 };
-                let length = if self.brush.classic() { length.max(1.) } else { length };
+                let length = if self.brush.classic() {
+                    length.max(1.)
+                } else if measured {
+                    length.max(PROFILE_MIN_DISTANCE)
+                } else { length };
                 self.replay(surface, Some(length), angle);
+                // Replay only the prefix on a hold. Run the real up exactly
+                // once, exposing any due spray pulses to the caller. The
+                // minimum length never advances the spacing or spray clock.
+                if tap && at != end {
+                    self.trace(end,surface,out);
+                }
             } else if at != end {
-                // A stationary airbrush may still have a final timed pulse.
-                // There is no meaningful progress ratio to replay here.
                 self.accept(end, surface, out);
             }
         } else if at != end {
@@ -599,6 +612,34 @@ impl Stroke {
         if brush.has_wet_edges(tool) {
             raster.resolve_wet(surface, brush, tool, self.color[3]);
         }
+    }
+}
+
+const PROFILE_MIN_DISTANCE:f64 = 0.001;
+
+impl Brush {
+    /// Older INK6 receivers leave a held profile at its provisional
+    /// full-length value. Check just the affected measured trajectories.
+    /// A return to the down coordinate is not sufficient to call it a tap.
+    pub fn requires_tap_tiles(&self, tool: Tool, points:&[InkPoint], up:Option<InkPoint>) -> bool {
+        let (Some(&first),Some(up))=(points.first(),up) else { return false; };
+        if tool == Tool::Smudge || !self.needs_length() { return false; }
+        let distance = |a:InkPoint,b:InkPoint| {
+            (b.x as f64 - a.x as f64).hypot(b.y as f64 - a.y as f64)
+        };
+        if distance(first,up) >= PROFILE_MIN_DISTANCE { return false; }
+        let mut motion=Motion::default();
+        let mut prior=motion.filter(self,tool,None,first);
+        let mut length=0.;
+        for &p in &points[1..] {
+            if motion.duplicate(self,p) { continue; }
+            let next=motion.filter(self,tool,Some(prior),p);
+            length+=distance(prior,next);
+            if length>=PROFILE_MIN_DISTANCE { return false; }
+            prior=next;
+        }
+        length+=distance(prior,up);
+        length == 0. || (!self.classic() && length<PROFILE_MIN_DISTANCE)
     }
 }
 

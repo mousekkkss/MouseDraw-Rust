@@ -921,6 +921,57 @@ fn calibrated_thresholds_travel_as_exact_tiles_once_and_survive_mds() {
 }
 
 #[test]
+fn tap_profile_tiles_keep_moving_flicks_and_returning_strokes_on_ink6() {
+    use mousedraw_ink::Curve;
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut h=host(Document::new(256,128,depth).unwrap());
+        let mut sender=attach(&mut h,5);
+        let mut peer=attach(&mut h,6);
+        for n in 0..5u64 {
+            let mut s=stroke(n+1,20.+n as f32*18.);
+            let mut b=Brush {size:16.,flow:0.5,hardness:1.,spacing:0.4,pressure_size:false,
+                ..Default::default()};
+            if n!=0 { b.dynamics.stroke_flow=Curve(vec![[0.,0.25],[1.,1.]]); }
+            s.spec.brush=b.normalized();
+            let down=InkPoint::new(32.5,20.5+n as f32*18.,1.,3000);
+            s.points=vec![down];
+            let mut up=InkPoint { time_us:17000,..down };
+            match n {
+                2=>up.x+=1./2048.,
+                3=>up.x+=1./32.,
+                4=>s.points.push(InkPoint {x:63.5,time_us:11000,..down}),
+                _=>{}
+            }
+            s.up=Some(up);
+            let tiles=matches!(n,1|2);
+            assert_eq!(s.portable(),!tiles);
+            let inner=postcard::to_allocvec(&(*b"INK6",&s.spec)).unwrap();
+            let old=postcard::to_allocvec(&(s.layer,s.mask,inner,&s.points,s.up)).unwrap();
+            if tiles {
+                assert!(postcard::to_allocvec(&s).is_err());
+                assert!(postcard::from_bytes::<Replay>(&old).is_err());
+            }else{
+                assert_eq!(postcard::to_allocvec(&s).unwrap(),old);
+                assert!(postcard::from_bytes::<Replay>(&old).unwrap().portable());
+            }
+            ink(&mut sender,s);
+            let expected=fingerprint(sender.doc().unwrap());
+            let packet=wire(sender.drain().pop().unwrap());
+            assert!(matches!(&packet.body,Body::Offer(_,ops) if ops.len()==1 &&
+                matches!(ops[0].action,Action::Tiles(_))==tiles));
+            h.receive(5,packet.clone()).unwrap();
+            h.receive(5,packet).unwrap();
+            settle(&mut h,&mut sender);
+            settle(&mut h,&mut peer);
+            equal(&h,&sender);
+            equal(&h,&peer);
+            assert_eq!(h.revision(),n+1);
+            assert_eq!(fingerprint(h.doc()),expected);
+        }
+    }
+}
+
+#[test]
 fn active_pigment_falls_back_to_exact_tiles_while_toolbar_strokes_stay_portable() {
     use mousedraw_ink::{blend::Blend,PaintMode,Pigment};
     for depth in [Depth::Eight,Depth::Sixteen] {
