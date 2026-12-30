@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 
 mod timeline;
+mod resident;
+use resident::{Plane, Resident};
 mod partition;
 pub mod comps;
 pub use timeline::{HistoryPoint, HistoryValue};
@@ -60,14 +62,14 @@ impl HistoryId {
 }
 struct Entry {
     key: HistoryId,
-    doc: Option<Document>,
+    doc: Option<Resident>,
     state: u64,
     change: Change,
     cost: usize,
     label: String,
 }
 struct Live {
-    before: Document,
+    before: Plane,
     mask_row: Option<Box<[Color; tiles::SIDE]>>,
     stroke: Stroke,
     dirty: BTreeSet<Coord>,
@@ -122,6 +124,7 @@ impl Underlay {
 pub struct Editor {
     doc: Document,
     live: Option<Live>,
+    plane_base: std::sync::Weak<Document>,
     undo: VecDeque<Entry>,
     redo: VecDeque<Entry>,
     state: u64,
@@ -213,6 +216,7 @@ impl Editor {
         Self {
             doc,
             live: None,
+            plane_base: Default::default(),
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             change: Change::All,
@@ -246,6 +250,7 @@ impl Editor {
         if !self.suspendable() {
             return Err(self);
         }
+        self.plane_base = Default::default();
         self.doc = Document::new(1, 1, self.doc.depth).unwrap();
         Ok(Suspended(self))
     }
@@ -259,8 +264,11 @@ impl Editor {
         self.saved = Some(state);
     }
     pub fn snapshot(&self) -> (u64, Document) {
-        let current = self.live.as_ref().map_or(&self.doc, |v| &v.before);
-        (self.state, current.clone())
+        let saved = match &self.live {
+            Some(live) => live.before.document(),
+            None => self.doc.clone(),
+        };
+        (self.state, saved)
     }
     pub fn take_change(&mut self) -> Change {
         std::mem::take(&mut self.change)
@@ -335,7 +343,7 @@ impl Editor {
         [a, b].into_iter().find_map(|q| {
             q.iter()
                 .take(q.len().saturating_sub(keep))
-                .find_map(|e| e.doc.as_ref().map(|d| (e.key, d.clone())))
+                .find_map(|e| e.doc.as_ref().map(|d| (e.key, d.document())))
         })
     }
     /// Only the exact entry offered above may be released. An in-flight
@@ -386,7 +394,7 @@ impl Editor {
             self.undo.back_mut()
         }
         .unwrap();
-        e.doc = Some(doc);
+        e.doc = Some(Resident::full(doc));
         self.used = self.used.saturating_add(e.cost);
         Ok(if redo { self.redo() } else { self.undo() })
     }
@@ -394,11 +402,17 @@ impl Editor {
         if self.drawing() || !self.doc.layers.iter().any(|l| l.id == id) {
             return false;
         }
+        if self.doc.active != id || self.doc.edit_mask {
+            self.plane_base = Default::default();
+        }
         self.doc.active = id;
         self.doc.edit_mask = false;
         true
     }
     pub(crate) fn set_target(&mut self, mask: bool) {
+        if self.doc.edit_mask != mask {
+            self.plane_base = Default::default();
+        }
         self.doc.edit_mask = mask;
     }
     pub fn begin(&mut self, spec: StrokeSpec) -> bool {
@@ -413,9 +427,10 @@ impl Editor {
         if !mask && layer.alpha_lock && spec.tool == Tool::Eraser {
             return false;
         }
+        let mask_default = layer.mask_default;
         self.live = Some(Live {
-            before: self.doc.clone(),
-            mask_row: mask.then(|| Box::new([[0, 0, 0, layer.mask_default]; tiles::SIDE])),
+            before: self.capture_plane(),
+            mask_row: mask.then(|| Box::new([[0, 0, 0, mask_default]; tiles::SIDE])),
             lower: (!mask && spec.brush.sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
             stroke: Stroke::new(
@@ -442,7 +457,7 @@ impl Editor {
     fn batchable(&self, points: &[InkPoint]) -> bool {
         if points.len() < 3 || self.doc.edit_mask { return false; }
         let Some(live) = self.live.as_ref() else { return false; };
-        live.restore.is_none() && live.lower.is_none() && live.before.selection.is_none()
+        live.restore.is_none() && live.lower.is_none() && live.before.base.selection.is_none()
             && live.stroke.can_batch() && !self.doc.active_layer().alpha_lock
     }
 
@@ -464,7 +479,7 @@ impl Editor {
         let size = self.doc.dimensions();
         let mut target = Target {
             pixels: self.doc.active_mut().plane_mut(false),
-            baseline: live.before.current_plane(),
+            baseline: &live.before.pixels,
             selection: None, mask_row: None, lower: None, size, lock: false,
             change: &mut self.change,
             dirty: &mut live.dirty,
@@ -487,8 +502,8 @@ impl Editor {
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
             pixels,
-            baseline: live.before.current_plane(),
-            selection: live.before.selection.as_ref(),
+            baseline: &live.before.pixels,
+            selection: live.before.base.selection.as_ref(),
             mask_row: live.mask_row.as_deref(),
             lower: live.lower.as_ref(),
             size,
@@ -507,7 +522,7 @@ impl Editor {
     }
     pub fn cancel(&mut self) {
         if let Some(live) = self.live.take() {
-            self.doc = live.before;
+            live.before.revert(&mut self.doc);
             self.change.merge(Change::Tiles(live.dirty));
         }
     }
@@ -529,8 +544,8 @@ impl Editor {
         let pixels = layer.plane_mut(mask);
         let mut target = Target {
             pixels,
-            baseline: live.before.current_plane(),
-            selection: live.before.selection.as_ref(),
+            baseline: &live.before.pixels,
+            selection: live.before.base.selection.as_ref(),
             mask_row: live.mask_row.as_deref(),
             lower: live.lower.as_ref(),
             size,
@@ -576,7 +591,7 @@ impl Editor {
         } else {
             pixels.prune(&live.dirty);
         }
-        let prev = live.before.current_plane();
+        let prev = &live.before.pixels;
         live.dirty.retain(|&key| {
             let old = prev.tile(key);
             let now = pixels.tile(key);
@@ -587,14 +602,14 @@ impl Editor {
             changed
         });
         if live.dirty.is_empty() {
-            self.doc = live.before;
+            live.before.revert(&mut self.doc);
             return false;
         }
         let cost = live.dirty.len() * tiles::BYTES;
         if eight {
             self.change.merge(Change::Tiles(live.dirty.clone()));
         }
-        self.commit(live.before, Change::Tiles(live.dirty), cost, label.into());
+        self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into());
         true
     }
     /// Install confirmed spans from the ordered raster lane. The visible paper and the
@@ -614,13 +629,13 @@ impl Editor {
                 let live = self.live.take().unwrap();
                 let cost = live.dirty.len() * tiles::BYTES;
                 let label=restore::label(live.restore.as_deref());
-                self.commit(live.before, Change::Tiles(live.dirty), cost, label.into());
+                self.commit(Resident::Plane(live.before), Change::Tiles(live.dirty), cost, label.into());
             } else {
                 self.cancel();
             }
         }
     }
-    fn commit(&mut self, doc: Document, change: Change, cost: usize, label: String) {
+    fn commit(&mut self, doc: Resident, change: Change, cost: usize, label: String) {
         if self.nonlinear&&!self.redo.is_empty(){
             self.branch_commit(doc,cost,label);
             return;
@@ -656,13 +671,13 @@ impl Editor {
         let [cols,rows]=self.doc.dimensions().map(|n|n.div_ceil(tiles::EDGE));
         if dirty.iter().any(|&[x,y]|x>=cols||y>=rows){return Err("笔迹图块超出当前画布".into());}
         if dirty.is_empty(){return Ok(());}
-        let old=self.doc.clone();
+        let old=self.capture_plane();
         let target=self.doc.active_mut().plane_mut(mask);
         for &key in &dirty{target.set(key,pixels.tile(key).cloned());}
         let cost=dirty.len()*tiles::BYTES;
         let change=Change::Tiles(dirty);
         self.change.merge(change.clone());
-        self.commit(old,change,cost,label.into());
+        self.commit(Resident::Plane(old),change,cost,label.into());
         Ok(())
     }
     /// Atomic metadata or tool edit. A failed edit leaves document and history unchanged.
@@ -716,7 +731,8 @@ impl Editor {
             }
         }
         self.change = Change::All;
-        self.commit(old, Change::All, cost, label.into());
+        self.plane_base = Default::default();
+        self.commit(Resident::full(old), Change::All, cost, label.into());
         Ok(())
     }
     pub fn add_layer(&mut self) -> Result<(), String> {
@@ -751,10 +767,7 @@ impl Editor {
         })
     }
     fn exchange(&mut self, mut entry: Entry) -> Entry {
-        std::mem::swap(
-            &mut self.doc,
-            entry.doc.as_mut().expect("resident history entry"),
-        );
+        self.replace_resident(entry.doc.as_mut().expect("resident history entry"));
         entry.key = HistoryId::fresh();
         std::mem::swap(&mut self.state, &mut entry.state);
         self.change.merge(entry.change.clone());

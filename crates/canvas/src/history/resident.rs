@@ -1,0 +1,101 @@
+//! Many consecutive strokes change exactly one COW plane. Share the layer
+//! directory, extension maps and selection for that run. An empty target in
+//! the directory keeps its first pixels from being pinned after eviction.
+//! Every history value is still independently restorable, including after
+//! arbitrary jumps, branching and parking the neighbours on disk.
+use super::*;
+use std::sync::{Arc, Weak};
+
+pub(super) struct Plane {
+    pub(super) base: Arc<Document>,
+    pub(super) pixels: Tiles,
+}
+
+impl Plane {
+    pub(super) fn document(&self) -> Document {
+        let mut doc = (*self.base).clone();
+        *target(&mut doc) = self.pixels.clone();
+        doc
+    }
+
+    pub(super) fn revert(self, doc: &mut Document) {
+        debug_assert_eq!((doc.active, doc.edit_mask), (self.base.active, self.base.edit_mask));
+        *target(doc) = self.pixels;
+    }
+}
+
+fn target(doc: &mut Document) -> &mut Tiles {
+    let mask = doc.edit_mask;
+    doc.active_mut().plane_mut(mask)
+}
+
+pub(super) enum Resident {
+    Full(Box<Document>),
+    Plane(Plane),
+}
+
+impl Resident {
+    pub(super) fn full(doc: Document) -> Self {
+        Self::Full(Box::new(doc))
+    }
+
+    pub(super) fn document(&self) -> Document {
+        match self {
+            Self::Full(d) => (**d).clone(),
+            Self::Plane(p) => p.document(),
+        }
+    }
+
+    pub(super) fn into_document(self) -> Document {
+        match self {
+            Self::Full(d) => *d,
+            Self::Plane(p) => {
+                let mut doc = Arc::unwrap_or_clone(p.base);
+                *target(&mut doc) = p.pixels;
+                doc
+            }
+        }
+    }
+}
+
+impl Editor {
+    /// Only a plane change can keep this reference. Switching layer, mask,
+    /// selection, directory, session or any arbitrary edit invalidates it.
+    /// The editor never owns a directory after the last resident is parked.
+    pub(super) fn capture_plane(&mut self) -> Plane {
+        let base = if let Some(base) = self.plane_base.upgrade() {
+            debug_assert_eq!(base.active, self.doc.active);
+            debug_assert_eq!(base.edit_mask, self.doc.edit_mask);
+            base
+        } else {
+            let mut empty = self.doc.clone();
+            *target(&mut empty) = Tiles::default();
+            let base = Arc::new(empty);
+            self.plane_base = Arc::downgrade(&base);
+            base
+        };
+        Plane { base, pixels: self.doc.current_plane().clone() }
+    }
+
+    pub(super) fn replace_resident(&mut self, stored: &mut Resident) {
+        match stored {
+            Resident::Full(d) => {
+                std::mem::swap(&mut self.doc, d.as_mut());
+                self.plane_base = Weak::new();
+            }
+            Resident::Plane(p) if self.plane_base.as_ptr() == Arc::as_ptr(&p.base) => {
+                std::mem::swap(target(&mut self.doc), &mut p.pixels);
+            }
+            Resident::Plane(p) => {
+                // The current state need not have the same active layer or
+                // metadata, even if both transitions were labelled "stroke".
+                let replacement = p.document();
+                self.plane_base = Arc::downgrade(&p.base);
+                *stored = Resident::full(std::mem::replace(&mut self.doc, replacement));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

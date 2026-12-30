@@ -10,11 +10,12 @@ impl Editor {
     /// Keep the complete stack when lower layers or a history source are used.
     pub fn raster_source(&self) -> Document {
         let Some(live) = &self.live else { return self.doc.clone(); };
-        let d = &live.before;
+        let d = &live.before.base;
         if live.lower.is_some() || live.restore.is_some() {
-            return d.clone();
+            return live.before.document();
         }
         let mut layer = d.active_layer().clone();
+        *layer.plane_mut(d.edit_mask) = live.before.pixels.clone();
         layer.parent = None;
         layer.link = None;
         layer.clip = false;

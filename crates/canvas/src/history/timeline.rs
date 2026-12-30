@@ -43,7 +43,7 @@ impl Editor{
         if self.state==revision{return Some(HistoryValue::Live(self.snapshot().1));}
         let node=self.point_entry(self.history_index(revision)?)?;
         Some(match &node.doc{
-            Some(doc)=>HistoryValue::Live(doc.clone()),
+            Some(doc)=>HistoryValue::Live(doc.document()),
             None=>HistoryValue::Cold(node.key)
         })
     }
@@ -59,13 +59,14 @@ impl Editor{
         let index=self.history_index(revision).ok_or(STALE)?;
         let (from,to)=if index<self.undo.len(){(&mut self.undo,&mut self.redo)}else{(&mut self.redo,&mut self.undo)};
         let dest=from.iter_mut().find(|e|e.state==revision).ok_or(STALE)?;
-        let replacement=if let Some(doc)=dest.doc.take(){doc}else{
+        let replacement=if let Some(doc)=dest.doc.take(){doc.into_document()}else{
             let (key,doc)=loaded.ok_or("该状态需要先从本机暂存区读取")?;
             if dest.key!=key{return Err(STALE.into());}
             doc.validate()?;
             doc
         };
-        let old=std::mem::replace(&mut self.doc,replacement);
+        self.plane_base=Default::default();
+        let old=Resident::full(std::mem::replace(&mut self.doc,replacement));
         let mut carry=Entry{key:HistoryId::fresh(),doc:Some(old),state:self.state,
             change:Change::All,cost:0,label:String::new()};
         while let Some(mut entry)=from.pop_back(){
@@ -106,7 +107,7 @@ impl Editor{
     }
     /// With nonlinear history enabled, append new work after the old future
     /// instead of erasing it. The previous branch tip can be a cold entry.
-    pub(super) fn branch_commit(&mut self,doc:Document,cost:usize,label:String){
+    pub(super) fn branch_commit(&mut self,doc:Resident,cost:usize,label:String){
         let mut carry=Entry{key:HistoryId::fresh(),doc:Some(doc),state:self.state,
             change:Change::All,cost:0,label:String::new()};
         let mut boundary=cost;
@@ -174,7 +175,7 @@ mod tests{
         let mut e=states();
         let a=e.undo[1].key;
         let b=e.undo[3].key;
-        let stored=e.undo[1].doc.clone().unwrap();
+        let stored=e.undo[1].doc.as_ref().unwrap().document();
         assert!(e.park(a)&&e.park(b));
         assert!(e.jump_history(1,None).is_err());
         assert!(e.jump_history(1,Some((b,stored.clone()))).is_err());
