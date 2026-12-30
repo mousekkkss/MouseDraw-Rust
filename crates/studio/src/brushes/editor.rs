@@ -2017,6 +2017,7 @@ fn draw(ui: &mut Ui, cat: &mut Catalogue, d: &mut Draft, finger: bool, area: Rec
 impl Desk {
     pub(super) fn studio_window(&mut self, ctx: &egui::Context) {
         let cat = &mut self.catalogue;
+        cat.preview.set_wake(&self.wake);
         let sixteen = self.editor.doc().depth == Depth::Sixteen;
         if !cat.studio {
             cat.preview.trial.sixteen = sixteen;

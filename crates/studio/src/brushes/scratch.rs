@@ -6,6 +6,7 @@ use lucide_icons::Icon;
 use mousedraw_canvas::{Change, EDGE, rgba16};
 use std::{
     collections::HashMap,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -168,6 +169,28 @@ fn sample_line(w: f32, h: f32, size: f32, opt: Trial) -> impl Iterator<Item = In
     })
 }
 
+/// A recorded example already has its actual release. Feed the same
+/// bounded packets used by the canvas worker. The original event loop is
+/// still used on each unsupported brush or short packet.
+fn finish_trace(editor: &mut Editor, moves: &[InkPoint], up: InkPoint,
+    output: &mut Vec<mousedraw_ink::Dab>)
+{
+    let mut packets = moves.chunks(64).peekable();
+    while let Some(points) = packets.next() {
+        output.clear();
+        if packets.peek().is_none() {
+            if editor.try_end_batch_at(points, up, output).is_some() { return; }
+        } else if editor.try_push_batch_into(points, output) {
+            continue;
+        }
+        for &p in points {
+            output.clear();
+            editor.push_into(p, output);
+        }
+    }
+    editor.end_at(up);
+}
+
 fn example(request: &Swatch) -> ColorImage {
     let opt = request.options;
     let (w, h) = if request.small { (190, 42) } else { (820, 235) };
@@ -213,38 +236,64 @@ fn example(request: &Swatch) -> ColorImage {
         }
     } else {
         editor.begin(spec);
-        let mut points = sample_line(w as f32, h as f32, size, opt).peekable();
-        while let Some(p) = points.next() {
-            if points.peek().is_some() {
-                editor.push(p);
-            } else {
-                editor.end_at(p);
-            }
+        let mut points: Vec<_> = sample_line(w as f32, h as f32, size, opt).collect();
+        if let Some(up) = points.pop() {
+            finish_trace(&mut editor, &points, up, &mut Vec::new());
         }
     }
     read(&editor, [0, 0, w, h])
 }
 
+// The view owns the only strong request until the worker starts. A slider
+// change or a closed editor invalidates queued work without scanning the
+// channel. A second identity check covers races with completed work.
+struct Job {
+    key: String,
+    sample: Weak<Swatch>,
+    wake: Option<crate::wake::Wake>,
+}
+
+struct Ready {
+    key: String,
+    sample: Weak<Swatch>,
+    image: ColorImage,
+}
+
 #[derive(Default)]
 struct Renderer {
-    send: Option<SyncSender<(String, Swatch)>>,
-    ready: Option<Receiver<(String, Swatch, ColorImage)>>,
-    pending: BTreeSet<String>,
-    images: HashMap<String, (Swatch, TextureHandle, u64)>,
+    send: Option<SyncSender<Job>>,
+    ready: Option<Receiver<Ready>>,
+    pending: HashMap<String, Arc<Swatch>>,
+    staged: VecDeque<(String, Arc<Swatch>, ColorImage)>,
+    images: HashMap<String, (Arc<Swatch>, TextureHandle, u64)>,
     tick: u64,
+    wake: Option<crate::wake::Wake>,
 }
 impl Renderer {
+    fn clear(&mut self) {
+        self.pending.clear();
+        self.staged.clear();
+        self.images.clear();
+    }
+
+    fn render(job: Job, out: &SyncSender<Ready>) -> bool {
+        let Some(request) = job.sample.upgrade() else { return true; };
+        let image = example(&request);
+        drop(request);
+        if job.sample.strong_count() == 0 { return true; }
+        if out.send(Ready { key: job.key, sample: job.sample, image }).is_err() { return false; }
+        if let Some(wake) = job.wake { wake.notify(); }
+        true
+    }
+
     fn start(&mut self) {
-        let (tx, inbox) = mpsc::sync_channel::<(String, Swatch)>(10);
+        let (tx, inbox) = mpsc::sync_channel(10);
         let (out, rx) = mpsc::sync_channel(5);
         if std::thread::Builder::new()
             .name("brush-examples".into())
             .spawn(move || {
-                while let Ok((key, request)) = inbox.recv() {
-                    let image = example(&request);
-                    if out.send((key, request, image)).is_err() {
-                        break;
-                    }
+                while let Ok(job) = inbox.recv() {
+                    if !Renderer::render(job, &out) { break; }
                 }
             })
             .is_ok()
@@ -253,42 +302,79 @@ impl Renderer {
             self.ready = Some(rx);
         }
     }
+    fn completed(&mut self, key: &str, b: &Swatch) -> Option<(Arc<Swatch>, ColorImage)> {
+        if let Some(rx) = &self.ready {
+            while let Ok(item) = rx.try_recv() {
+                let Some(live) = self.pending.get(&item.key) else { continue; };
+                if !item.sample.ptr_eq(&Arc::downgrade(live)) { continue; }
+                let sample = self.pending.remove(&item.key).unwrap();
+                // Other visible catalogue rows are requested later in the
+                // frame. Hold their small CPU images until they are used.
+                if self.staged.len() >= 16 { self.staged.pop_front(); }
+                self.staged.push_back((item.key, sample, item.image));
+            }
+        }
+        let i = self.staged.iter().position(|(k, _, _)| k == key)?;
+        let (_, sample, image) = self.staged.remove(i)?;
+        (sample.as_ref() == b).then_some((sample, image))
+    }
+
+    /// False requests a timed retry. A full queue may contain only
+    /// cancelled jobs, so it cannot be relied on to produce a wake.
+    fn request(&mut self, key: &str, b: &Swatch) -> bool {
+        if self.pending.get(key).is_some_and(|p| p.as_ref() == b) { return true; }
+        self.pending.remove(key);
+        let Some(tx) = &self.send else { return false; };
+        let sample = Arc::new(b.clone());
+        let job = Job {
+            key: key.to_owned(), sample: Arc::downgrade(&sample), wake: self.wake.clone(),
+        };
+        match tx.try_send(job) {
+            Ok(()) => {
+                self.pending.insert(key.to_owned(), sample);
+                true
+            }
+            Err(mpsc::TrySendError::Full(_)) => false,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.send = None;
+                self.ready = None;
+                self.pending.clear();
+                false
+            }
+        }
+    }
+
     fn get(&mut self, ui: &Ui, key: &str, b: &Swatch) -> Option<&TextureHandle> {
         self.tick = self.tick.saturating_add(1);
-        if self.send.is_none() {
-            self.start();
-        }
-        if let Some(rx) = &self.ready {
-            while let Ok((k, req, image)) = rx.try_recv() {
-                self.pending.remove(&k);
-                let tex = ui
-                    .ctx()
-                    .load_texture("brush-preview", image, TextureOptions::LINEAR);
-                self.images.insert(k, (req, tex, self.tick));
+        if self.send.is_none() { self.start(); }
+        if let Some((sample, image)) = self.completed(key, b) {
+            if let Some((old, tex, tick)) = self.images.get_mut(key) {
+                tex.set(image, TextureOptions::LINEAR);
+                *old = sample;
+                *tick = self.tick;
+            } else {
+                let tex = ui.ctx().load_texture("brush-preview", image, TextureOptions::LINEAR);
+                self.images.insert(key.to_owned(), (sample, tex, self.tick));
             }
         }
         if self.images.len() > 80
             && let Some(oldest) = self
                 .images
                 .iter()
+                .filter(|(k, _)| k.as_str() != key)
                 .min_by_key(|(_, v)| v.2)
                 .map(|(k, _)| k.clone())
         {
             self.images.remove(&oldest);
         }
-        let item = self.images.get_mut(key);
-        if item.as_ref().is_none_or(|(stored, _, _)| stored != b)
-            && !self.pending.contains(key)
-            && let Some(tx) = &self.send
-            && tx.try_send((key.to_owned(), b.clone())).is_ok()
+        if self.images.get(key).is_some_and(|(stored, _, _)| stored.as_ref() == b) {
+            self.pending.remove(key);
+        } else if self.send.is_some()
+            && (!self.request(key, b) || !self.wake.as_ref().is_some_and(|w| w.active()))
         {
-            self.pending.insert(key.to_owned());
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
-        if !self.pending.is_empty() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
-        }
-        item.map(|t| {
+        self.images.get_mut(key).map(|t| {
             t.2 = self.tick;
             &t.1
         })
@@ -429,11 +515,7 @@ impl Sheet {
         if let Some((up, moves)) = trace.samples.split_last()
             && editor.begin(trial.spec(brush, trace.tool, trace.seed, trace.pixels))
         {
-            for p in moves {
-                self.output.clear();
-                editor.push_into(*p, &mut self.output);
-            }
-            editor.end_at(*up);
+            finish_trace(&mut editor, moves, *up, &mut self.output);
             self.editor = editor;
             self.record(Some(trace), true);
         } else {
@@ -531,11 +613,22 @@ fn paper(ui: &Ui, r: Rect, dark: bool, dots: bool) {
     }
 }
 impl Preview {
+    pub(super) fn set_wake(&mut self, wake: &crate::wake::Wake) {
+        if self.studio.wake.is_none() {
+            // A toolbar strip may have been submitted earlier in this
+            // frame without a wake. Its timer will resubmit with a wake.
+            self.studio.pending.clear();
+            self.gallery.pending.clear();
+            self.studio.wake = Some(wake.clone());
+            self.gallery.wake = Some(wake.clone());
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         self.cancel();
         self.tex = None;
-        self.studio.images.clear();
-        self.gallery.images.clear();
+        self.studio.clear();
+        self.gallery.clear();
     }
     pub(super) fn cancel(&mut self) {
         self.surface = None;
@@ -545,7 +638,7 @@ impl Preview {
         }
     }
     pub(super) fn close_session(&mut self) {
-        self.studio.images.clear();
+        self.studio.clear();
         self.cancel();
         self.sheet = None;
         self.tex = None;
@@ -882,6 +975,133 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn swatch(size: f32) -> Swatch {
+        Swatch {
+            brush: Brush { size, ..Brush::studio_default(Tool::Brush) },
+            tool: Tool::Brush,
+            options: Trial::default(),
+            small: true,
+        }
+    }
+
+    #[test]
+    fn slider_changes_cancel_waiting_work_and_reject_late_results_before_upload() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut renderer = Renderer::default();
+        let (tx, jobs) = mpsc::sync_channel(2);
+        let (out, rx) = mpsc::sync_channel(4);
+        renderer.send = Some(tx);
+        renderer.ready = Some(rx);
+        let count = Arc::new(AtomicUsize::new(0));
+        let hits = count.clone();
+        let wake = crate::wake::Wake::default();
+        wake.bind(Arc::new(move || { hits.fetch_add(1, Ordering::Relaxed); }));
+        wake.begin();
+        renderer.wake = Some(wake.clone());
+        let (old, new) = (swatch(5.), swatch(19.));
+        assert!(renderer.request("studio", &old));
+        assert!(renderer.request("studio", &old));
+        assert!(renderer.request("studio", &new));
+        let obsolete = jobs.try_recv().unwrap();
+        assert!(obsolete.sample.upgrade().is_none());
+        assert!(Renderer::render(obsolete, &out));
+        assert_eq!(count.load(Ordering::Relaxed), 1); // initial wake from bind
+        let stale = jobs.try_recv().unwrap();
+        assert!(jobs.try_recv().is_err());
+        assert!(renderer.request("studio", &old));
+        assert!(out.try_send(Ready {
+            key: stale.key, sample: stale.sample, image: ColorImage::new([1, 1], Color32::RED),
+        }).is_ok());
+        assert!(renderer.completed("studio", &old).is_none());
+        assert!(renderer.pending.contains_key("studio"));
+        let final_job = jobs.try_recv().unwrap();
+        assert!(Renderer::render(final_job, &out));
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        let (actual, image) = renderer.completed("studio", &old).unwrap();
+        assert!(actual.as_ref() == &old);
+        assert_eq!(image.pixels, example(&old).pixels);
+        assert!(renderer.pending.is_empty());
+        assert!(renderer.request("studio", &new));
+        let abandoned = jobs.try_recv().unwrap();
+        renderer.clear();
+        wake.begin();
+        assert!(Renderer::render(abandoned, &out));
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert!(renderer.completed("studio", &new).is_none());
+    }
+
+    #[test]
+    fn queue_saturation_and_out_of_order_gallery_items_keep_only_relevant_images() {
+        let mut renderer = Renderer::default();
+        let (tx, jobs) = mpsc::sync_channel(1);
+        let (out, rx) = mpsc::sync_channel(2);
+        renderer.send = Some(tx);
+        renderer.ready = Some(rx);
+        let (first, second) = (swatch(7.), swatch(13.));
+        assert!(renderer.request("a", &first));
+        assert!(!renderer.request("a", &second));
+        assert!(renderer.pending.is_empty());
+        assert!(jobs.try_recv().unwrap().sample.upgrade().is_none());
+        assert!(renderer.request("a", &second));
+        let a = jobs.try_recv().unwrap();
+        assert!(renderer.request("b", &first));
+        let b = jobs.try_recv().unwrap();
+        assert!(Renderer::render(b, &out));
+        assert!(Renderer::render(a, &out));
+        assert!(renderer.completed("a", &second).is_some());
+        assert_eq!(renderer.staged.len(), 1);
+        // A different gallery key drained the queue. Reject b's completed
+        // sample if the user has changed its parameters in the meantime.
+        assert!(renderer.completed("b", &second).is_none());
+        assert!(renderer.staged.is_empty());
+    }
+
+    #[test]
+    fn tryout_packets_match_serial_rgba16_and_preserve_the_actual_release() {
+        for sixteen in [false, true] {
+            for material in [false, true] {
+                let trial = Trial { sixteen, ..Trial::default() };
+                let mut brush = Brush {
+                    size: 136., hardness: 0.55, opacity: 0.62, spacing: 0.17,
+                    texture: mousedraw_ink::Texture::new(5, 1, vec![1, 3521, 65535, 46877, 117]),
+                    texture_strength: 0.83, texture_angle: 0.37,
+                    ..Brush::studio_default(Tool::Brush)
+                };
+                if material {
+                    brush.paper = Some(mousedraw_ink::Paper { depth: 0.71, stretch: 1.31 });
+                }
+                let mut raw = sample_line(W as f32, H as f32, brush.size, trial).collect::<Vec<_>>();
+                let mut up = raw.pop().unwrap();
+                assert!(raw.len() > 67);
+                up.pressure = 0.;
+                up.x += 7.625;
+                up.y += 0.125;
+                let spec = trial.spec(brush, Tool::Brush, 619, 1.);
+                let stroke = mousedraw_ink::Stroke::new(
+                    spec.brush.clone().for_precision(true), spec.tool, spec.color, spec.seed,
+                );
+                assert_eq!(stroke.can_batch(), !material);
+                let mut prior = make_base(W, H, Tool::Brush, trial.bg, trial.rgb);
+                let mut now = make_base(W, H, Tool::Brush, trial.bg, trial.rgb);
+                assert!(prior.begin(spec.clone()) && now.begin(spec));
+                for &p in &raw { prior.push(p); }
+                prior.end_at(up);
+                finish_trace(&mut now, &raw, up, &mut Vec::new());
+                assert!(!now.drawing());
+                let reference = prior.doc().current_plane();
+                let actual = now.doc().current_plane();
+                for y in 0..H {
+                    let mut x = 0;
+                    while x < W {
+                        let row = reference.row(x, y, W);
+                        assert_eq!(row, actual.row(x, y, W));
+                        x += row.len() as u32;
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn thumbnail_has_authentic_pressure_and_no_background() {
