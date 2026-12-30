@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 mod timeline;
 mod resident;
+pub mod standby;
 use resident::{Plane, Resident};
 mod partition;
 pub mod comps;

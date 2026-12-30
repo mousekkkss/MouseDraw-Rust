@@ -14,6 +14,9 @@ pub(super) struct Rows {
     index: [u8; SIDE],
     data: Box<[Color]>,
     full: OnceLock<Box<[Color]>>,
+    // Only set by a pixel-preserving background conversion. A weak
+    // identity keeps no source buffer alive. writable() discards it.
+    source: Option<std::sync::Weak<Tile>>,
 }
 
 impl Rows {
@@ -44,7 +47,7 @@ impl Rows {
         }
         let mut data = Vec::with_capacity(unique.len() * SIDE);
         for row in unique { data.extend_from_slice(row); }
-        Some(Box::new(Self { index, data: data.into_boxed_slice(), full: OnceLock::new() }))
+        Some(Box::new(Self { index, data: data.into_boxed_slice(), full: OnceLock::new(), source: Default::default() }))
     }
 
     #[inline]
@@ -72,6 +75,13 @@ impl Tile {
     pub fn compact_rows(&self) -> Option<Self> {
         let Storage::Raw(source) = &self.storage else { return None; };
         Rows::pack(source).map(|packed| Self { storage: Storage::Rows(packed) })
+    }
+
+    /// The caller can reuse a durable block for the very same page, or
+    /// for its lossless row representation until the first writable view.
+    pub fn matches_storage(self: &Arc<Self>, prior: &std::sync::Weak<Self>) -> bool {
+        prior.as_ptr() == Arc::as_ptr(self)
+            || matches!(&self.storage, Storage::Rows(r) if r.source.as_ref().is_some_and(|origin| origin.ptr_eq(prior)))
     }
 
     /// Pixel buffers only, excluding the Arc and the containing sparse map.
@@ -146,3 +156,55 @@ impl Tile {
 
 #[cfg(test)]
 mod tests;
+
+impl Tiles {
+    pub(crate) fn owners(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
+    /// Worker-only. Keep the source tree intact while scanning so that
+    /// COW of a band cannot change the ownership test for later columns.
+    pub(crate) fn compact_portion(
+        &self,
+        start: Coord,
+        mut checkpoint: impl FnMut() -> Result<(), String>,
+    ) -> Result<(Option<Coord>, Option<Self>, usize), String> {
+        let mut savings = 0;
+        let mut replace = Vec::new();
+        let mut scanned = 0;
+        let mut resume = None;
+        'rows: for (&y, band) in self.0.range(start[1]..) {
+            let x0 = if y == start[1] { start[0] } else { 0 };
+            for (&x, tile) in band.range(x0..) {
+                if scanned == 48 {
+                    resume = Some([x, y]);
+                    break 'rows;
+                }
+                if scanned % 4 == 0 {
+                    checkpoint()?;
+                }
+                scanned += 1;
+                // Previous distinct tree versions and duplicated coordinates
+                // may still own the old buffer. Do not make a second copy.
+                if Arc::strong_count(band) != 1 || Arc::strong_count(tile) != 1 {
+                    continue;
+                }
+                let Storage::Raw(data) = &tile.storage else { continue; };
+                if let Some(mut rows) = Rows::pack(data) {
+                    rows.source = Some(Arc::downgrade(tile));
+                    let packed = Arc::new(Tile { storage: Storage::Rows(rows) });
+                    savings += BYTES - packed.buffer_bytes();
+                    replace.push(([x, y], packed));
+                }
+            }
+        }
+        if replace.is_empty() {
+            return Ok((resume, None, 0));
+        }
+        let mut next = self.clone();
+        for (xy, page) in replace {
+            next.set(xy, Some(page));
+        }
+        Ok((resume, Some(next), savings))
+    }
+}

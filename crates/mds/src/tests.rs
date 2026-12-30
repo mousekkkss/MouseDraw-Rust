@@ -832,3 +832,29 @@ fn hidden_and_disabled_pages_can_be_resaved_without_pinning_an_expansion() {
     assert_eq!(sizes, [cold.buffer_bytes(), mask.buffer_bytes()]);
     assert_same(&d, &another);
 }
+
+#[test]
+fn exact_row_repacking_can_reuse_a_saved_block_only_until_a_pixel_changes() {
+    use mousedraw_canvas::{Editor, history::standby::Cursor};
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("idle.mds");
+    let ctx = Context::standalone();
+    let mut doc = Document::new(256, 256, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(0, 1, 256)[0] = [123, 456, 789, 0];
+    doc.active_mut().visible = false;
+    let mut e = Editor::new(doc);
+    let first = save(&path, e.doc(), None, 1, &ctx).unwrap();
+    let mut cursor = Cursor::default();
+    let pending = cursor.next(&e).unwrap().run(|| Ok(())).unwrap();
+    assert!(cursor.adopt(&mut e, pending) > 0);
+    let second = save(&path, e.doc(), Some(&first.stamp), 2, &ctx).unwrap();
+    assert_eq!(second.stats.shared_tiles, 1);
+    assert_eq!(second.stats.encoded_tiles, 0);
+    e.edit("change", |doc| {
+        doc.active_mut().pixels.row_mut(0, 1, 256)[0] = [123, 456, 790, 0];
+        Ok(())
+    }).unwrap();
+    let third = save(&path, e.doc(), Some(&second.stamp), 3, &ctx).unwrap();
+    assert_eq!(third.stats.encoded_tiles, 1);
+    assert_eq!(load(&path, &ctx).unwrap().0.active_layer().pixels.pixel(0, 1), [123, 456, 790, 0]);
+}

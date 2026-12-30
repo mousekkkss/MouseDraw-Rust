@@ -1,0 +1,140 @@
+//! Losslessly re-pack a single hidden or disabled plane during idle time.
+//! The job has no authority to edit a document. Even a successful scan is
+//! discarded if it would leave a second resident copy in undo, a current
+//! save, a pinned layer or another editor.
+use super::{Coord, Document, Editor, Entry, LayerId, Resident, Tiles};
+
+#[derive(Default)]
+pub struct Cursor {
+    position: usize,
+    start: Coord,
+}
+
+pub struct Scan {
+    position: usize,
+    layer: LayerId,
+    start: Coord,
+    input: Tiles,
+}
+
+pub struct Packed {
+    scan: Scan,
+    resume: Option<Coord>,
+    output: Option<Tiles>,
+    savings: usize,
+}
+
+fn hidden(doc: &Document, position: usize) -> Option<(LayerId, &Tiles)> {
+    let layer = doc.layers.get(position / 2)?;
+    let mask = position % 2 != 0;
+    let plane = if mask { layer.mask.as_ref()? } else { &layer.pixels };
+    if plane.is_empty() || (layer.visible && layer.opacity != 0 && (!mask || layer.mask_enabled)) {
+        return None;
+    }
+    Some((layer.id, plane))
+}
+
+impl Cursor {
+    pub fn finished(&self, doc: &Document) -> bool {
+        self.position / 2 >= doc.layers.len()
+    }
+
+    /// Look at a bounded number of directory slots per visit. Reaching a
+    /// visible layer never traverses or copies its tile map.
+    pub fn next(&mut self, editor: &Editor) -> Option<Scan> {
+        if editor.drawing() {
+            return None;
+        }
+        let stop = (self.position + 64).min(editor.doc.layers.len() * 2);
+        while self.position < stop {
+            if let Some((layer, input)) = hidden(&editor.doc, self.position) {
+                return Some(Scan {
+                    position: self.position,
+                    layer,
+                    start: self.start,
+                    input: input.clone(),
+                });
+            }
+            self.advance(None);
+        }
+        None
+    }
+
+    fn advance(&mut self, resume: Option<Coord>) {
+        if let Some(coord) = resume {
+            self.start = coord;
+        } else {
+            self.position += 1;
+            self.start = [0, 0];
+        }
+    }
+
+    /// Does not change history, selection, view, saved state or revision.
+    /// Only touch the same immutable root, including its exact history
+    /// aliases. Never walk hundreds of layers in each past snapshot.
+    pub fn adopt(&mut self, editor: &mut Editor, result: Packed) -> usize {
+        let Packed { scan, resume, output, savings } = result;
+        if self.position != scan.position || self.start != scan.start || editor.drawing() {
+            return 0;
+        }
+        if !hidden(&editor.doc, self.position).is_some_and(|(layer, current)| {
+            layer == scan.layer && current.same(&scan.input)
+        }) {
+            self.advance(None);
+            return 0;
+        }
+        let Some(next) = output else {
+            self.advance(resume);
+            return 0;
+        };
+        let owners = scan.input.owners();
+        if owners > 2 {
+            // Current editor and the job each own one reference. References
+            // to a shared plane directory are deliberately left alone.
+            if editor.undo.len() + editor.redo.len() > 256 {
+                self.advance(None);
+                return 0;
+            }
+            let aliases = editor.undo.iter_mut().chain(&mut editor.redo)
+                .filter_map(|entry| scan.alias(entry)).count();
+            if aliases + 2 != owners {
+                self.advance(None);
+                return 0;
+            }
+            for alias in editor.undo.iter_mut().chain(&mut editor.redo)
+                .filter_map(|entry| scan.alias(entry))
+            {
+                *alias = next.clone();
+            }
+        }
+        *scan.target(&mut editor.doc).expect("validated target") = next;
+        self.advance(resume);
+        savings
+    }
+}
+
+impl Scan {
+    pub fn run(self, checkpoint: impl FnMut() -> Result<(), String>) -> Result<Packed, String> {
+        let (resume, output, savings) = self.input.compact_portion(self.start, checkpoint)?;
+        Ok(Packed { scan: self, resume, output, savings })
+    }
+
+    fn target<'a>(&self, doc: &'a mut Document) -> Option<&'a mut Tiles> {
+        let layer = doc.layers.get_mut(self.position / 2)?;
+        if layer.id != self.layer {
+            return None;
+        }
+        if self.position % 2 == 0 { Some(&mut layer.pixels) } else { layer.mask.as_mut() }
+    }
+
+    fn alias<'a>(&self, entry: &'a mut Entry) -> Option<&'a mut Tiles> {
+        let plane = match entry.doc.as_mut()? {
+            Resident::Full(doc) => self.target(doc)?,
+            Resident::Plane(p) => &mut p.pixels,
+        };
+        plane.same(&self.input).then_some(plane)
+    }
+}
+
+#[cfg(test)]
+mod tests;

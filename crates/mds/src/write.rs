@@ -286,7 +286,7 @@ impl<W: Write> Writer<'_, W> {
             let old = prior.as_ref().and_then(|p| p.pages.get(&coord));
             let address=Arc::as_ptr(tile);
             let block = if let Some((token, block)) = old
-                && token.as_ptr() == address
+                && tile.matches_storage(token)
             {
                 self.stats.shared_tiles += 1;
                 self.stats.reused_blocks += 1;
