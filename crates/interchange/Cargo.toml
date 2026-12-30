@@ -9,6 +9,9 @@ mousedraw-canvas = { path = "../canvas" }
 mousedraw-fill = { path = "../fill" }
 mousedraw-filters = { path = "../filters" }
 moxcms = "0.8"
+flashraw = { version = "=0.7.0", default-features = false, features = ["simd"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+serde = { version = "1", features = ["derive"] }
 tiff = { version = "=0.11.3", default-features = false }
 mousedraw-style = { path = "../style" }
 mousedraw-paths = { path = "../paths" }
