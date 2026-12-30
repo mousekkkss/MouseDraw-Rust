@@ -579,6 +579,68 @@ fn painter_tool_slots_and_screen_space_curves() {
 }
 
 #[test]
+fn legacy_shelves_and_unembedded_prbr_sources_recreate_the_same_material_and_flips() {
+    use mousedraw_ink::{Program, TipShape};
+    for (id, name, mode, expected, ratio) in [
+        ("brush_head_proko_pencil","grain",0,Program::Pencil,0.58),
+        ("brush_head_flat_oval","grain",0,Program::FinePencil,0.38),
+        ("head_charcoal_fine","chalk",0,Program::Charcoal,1.),
+        ("head_charcoal_cloudy","chalk",0,Program::CloudCharcoal,0.9),
+        ("brush_head_charcoal_square","pastel",0,Program::SquareCharcoal,0.77),
+        ("head_ink_bleed","water",0,Program::InkWash,1.),
+        ("head_copic_flat","flat",0,Program::Marker,0.52),
+        ("head_copic_flat","flat",2,Program::StreakMarker,0.52),
+    ] {
+        let mut raw=parameters();
+        raw["display-name"]=json!("Synthetic Pencil");
+        raw["source-properties"]["head"]=json!(format!("sources/{id}"));
+        raw["texture-properties"]=json!({"style":mode});
+        let archive=zip(&[("properties.json",raw.to_string().as_bytes())]);
+        let mut pen=import("synthetic.prbr",&archive).unwrap().remove(0).brush;
+        assert!(pen.tip.is_none());
+        assert_eq!((pen.shape,pen.ratio),(expected.shape(),ratio));
+        if expected==Program::InkWash {assert_eq!(pen.wetness,0.63);}
+        pen.size=32.5;
+        pen.prepare_procedural();
+        let mut source=json!({"tip":name,"sourceTip":id,"size":32.5,"hardness":0.75,
+            "painter":{"enabled":true,"mapping":if mode==2 {"warp"} else {"fixed"}},
+            "advanced":{"enabled":true,"shape":{"enabled":true,"flipX":true},
+                "dual":{"enabled":true,"tip":name,"flipY":true,"size":1.,"hardness":0.75}}});
+        let mut b=legacy_parameters(&source).unwrap();
+        assert_eq!(b.shape,TipShape::Procedural{kind:expected,flip_x:true,flip_y:false});
+        assert_eq!(b.dual.as_ref().unwrap().shape,
+            TipShape::Procedural{kind:expected,flip_x:false,flip_y:true});
+        b.prepare_procedural();
+        let normal=pen.tip.as_ref().unwrap().coverage();
+        let xmirror=b.tip.as_ref().unwrap().coverage();
+        let ymirror=b.dual.as_ref().unwrap().tip.as_ref().unwrap().coverage();
+        for y in 0..65 {for x in 0..65 {
+            assert_eq!(normal[y*65+x], xmirror[y*65+64-x]);
+            assert_eq!(normal[y*65+x], ymirror[(64-y)*65+x]);
+        }}
+        source["painter"]["enabled"]=json!(false);
+        let disabled=legacy_parameters(&source).unwrap();
+        assert_ne!(disabled.shape,b.shape);
+        source["painter"]["enabled"]=json!(true);
+        source["tip"]=json!("spray");
+        assert!(matches!(legacy_parameters(&source).unwrap().shape,
+            TipShape::Procedural{kind:Program::Spray,..}));
+    }
+}
+
+#[test]
+fn a_real_custom_head_overrides_a_symbolic_painter_source_without_replacing_the_archive() {
+    let mut raw=parameters();
+    raw["source-properties"]=json!({"head":"head_charcoal_fine","custom-head":"coverage.png"});
+    let pixels=alpha_image(&[123,50491,38222]);
+    let data=zip(&[("properties.json",raw.to_string().as_bytes()),("coverage.png",&pixels)]);
+    let mut b=import("synthetic.prbr",&data).unwrap().remove(0).brush;
+    assert!(!b.has_procedural());
+    b.prepare_procedural();
+    assert_eq!(b.tip.unwrap().coverage(),&[123,50491,38222]);
+}
+
+#[test]
 fn legacy_material_settings_enable_flat_transfer_only_when_requested() {
     use mousedraw_ink::{Contact,Paper};
     let mut raw=parameters();

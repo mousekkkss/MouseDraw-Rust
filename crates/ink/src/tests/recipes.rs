@@ -122,3 +122,45 @@ fn primary_and_secondary_programs_are_individually_interpolated_before_multiplic
         }
     }
 }
+
+#[test]
+fn painter_materials_keep_lifted_charcoal_voids_marker_streaks_and_a_dilute_wash() {
+    let prepare=|kind| {
+        let mut b=pen(kind,32.);
+        b.prepare_procedural();
+        b.tip.unwrap()
+    };
+    let pencil=prepare(Program::Pencil);
+    let fine=prepare(Program::FinePencil);
+    let mut difference=0;
+    for (&dark,&light) in fine.coverage().iter().zip(pencil.coverage()) {
+        assert!(dark>=light);
+        if dark>light { difference+=1; }
+    }
+    assert!(difference>600);
+    for kind in [Program::Pencil,Program::Charcoal,Program::CloudCharcoal,Program::InkWash] {
+        let image=prepare(kind);
+        assert_eq!(image.coverage()[0],0);
+        assert!(image.coverage().iter().any(|&v|v>0));
+        if kind==Program::InkWash {
+            assert!(image.coverage().iter().all(|&v|v<=35*257));
+        }
+    }
+    let cloud=prepare(Program::CloudCharcoal);
+    let core=|y:usize,x:usize|y*64+x;
+    let open=(18..46).flat_map(|y|(18..46).map(move|x|(x,y)))
+        .filter(|&(x,y)|cloud.coverage()[core(y,x)]==0).count();
+    assert!((120..780).contains(&open));
+    let plain=prepare(Program::Marker);
+    let streak=prepare(Program::StreakMarker);
+    let square=prepare(Program::SquareCharcoal);
+    let mut lower=0;
+    for y in 12..52 { for x in 12..52 {
+        let i=core(y,x);
+        assert!(plain.coverage()[i]>=232*257);
+        assert!(square.coverage()[i]>=45*257);
+        assert!(streak.coverage()[i]<=plain.coverage()[i]);
+        if streak.coverage()[i]<plain.coverage()[i] { lower+=1; }
+    }}
+    assert!(lower>1400);
+}

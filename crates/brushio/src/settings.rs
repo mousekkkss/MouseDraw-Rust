@@ -265,26 +265,40 @@ pub(crate) fn painter(
         false,
         budget,
     )?;
+    let mut graphite = false;
     if brush.tip.is_none() {
         if !custom.is_empty() {
             return Err("缺少 PRBR 自定笔尖".into());
         }
         let symbol = head_name.rsplit('/').next().unwrap_or_default();
         match symbol {
-            "brush_head_flat_oval" => brush.ratio = 0.38,
+            "brush_head_flat_oval" => {
+                brush.ratio = 0.38;
+                // This specific legacy symbol served both ovals and
+                // pencils. It is the only ambiguous source identifier.
+                graphite = text(raw, "display-name").contains("Pencil");
+                if graphite { brush.shape = Program::FinePencil.shape(); }
+            }
             "head_copic_flat" => {
                 brush.ratio = 0.52;
-                brush.shape = TipShape::Rectangle;
+                let warped = n(texture, "style", 0.) == 2.;
+                brush.shape = (if warped { Program::StreakMarker } else { Program::Marker }).shape();
             }
             "brush_head_proko_pencil" => {
-                brush.grain = 0.48;
+                brush.shape = Program::Pencil.shape();
                 brush.ratio = 0.58;
             }
-            "head_charcoal_fine" | "head_charcoal_cloudy" => brush.grain = 0.55,
-            "head_ink_bleed" => brush.wetness = brush.wetness.max(0.63),
+            "head_charcoal_fine" => brush.shape = Program::Charcoal.shape(),
+            "head_charcoal_cloudy" => {
+                brush.shape = Program::CloudCharcoal.shape();
+                brush.ratio = 0.9;
+            }
+            "head_ink_bleed" => {
+                brush.shape = Program::InkWash.shape();
+                brush.wetness = 0.63;
+            }
             "brush_head_charcoal_square" => {
-                brush.shape = TipShape::Rectangle;
-                brush.grain = 0.4;
+                brush.shape = Program::SquareCharcoal.shape();
                 brush.ratio = 0.77;
             }
             "" => {}
@@ -298,9 +312,9 @@ pub(crate) fn painter(
     // sum of these two controls before applying the dynamic dilution.
     brush.wetness = (brush.wetness + unit(bleed, "bleed-mix", 0.0)).min(1.0);
     let paper_ref = if paper.is_empty() { paper_name } else { paper };
-    let procedural_paper = paper.is_empty() && matches!(paper_name,
+    let procedural_paper = paper.is_empty() && (graphite || matches!(paper_name,
         "texture_4" | "texture_10" | "texture_11" | "brush_texture_rough_rock"
-        | "brush_texture_smooth_metal");
+        | "brush_texture_smooth_metal"));
     brush.texture = lookup(paper_ref, Use::Paper, flag(texture, "invert"), budget)?;
     if brush.texture.is_some() {
         brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
@@ -309,7 +323,7 @@ pub(crate) fn painter(
             || unit(jitter,"texture-scale",0.)>0. || unit(jitter,"texture-position",0.)>0. {
             preset.warn("随笔尖变形或随机变化的纸纹暂按固定纸面计算");
         }
-    } else if !paper_ref.is_empty() {
+    } else if graphite || !paper_ref.is_empty() {
         if procedural_paper {
             brush.grain = brush.grain.max(0.42);
             preset.warn("来源内置纸纹由颗粒近似");
@@ -404,7 +418,25 @@ pub(crate) fn mouse(raw: &Value, budget: &mut Budget) -> Parse<Preset> {
     read_mouse(raw, budget, false)
 }
 
-fn program(kind: &str) -> Option<Program> {
+fn program(raw: &Value, kind: &str) -> Option<Program> {
+    let painter = &raw["painter"];
+    if flag(painter, "enabled") {
+        // Old editable shelves retain the original source identifier even
+        // when the head was subsequently changed. Require both to match.
+        let source = text(raw, "sourceTip").rsplit('/').next().unwrap_or_default();
+        let material = match (kind, source) {
+            ("grain", "brush_head_proko_pencil") => Some(Program::Pencil),
+            ("grain", "brush_head_flat_oval") => Some(Program::FinePencil),
+            ("chalk", "head_charcoal_fine") => Some(Program::Charcoal),
+            ("chalk", "head_charcoal_cloudy") => Some(Program::CloudCharcoal),
+            ("pastel", "brush_head_charcoal_square") => Some(Program::SquareCharcoal),
+            ("water", "head_ink_bleed") => Some(Program::InkWash),
+            ("flat", "head_copic_flat") if text(painter, "mapping") == "warp" => Some(Program::StreakMarker),
+            ("flat", "head_copic_flat") => Some(Program::Marker),
+            _ => None,
+        };
+        if material.is_some() { return material; }
+    }
     Some(match kind {
         "grain" => Program::Grain,
         "chalk" => Program::Chalk,
@@ -512,7 +544,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             preset.warn("几何笔尖以程序生成的覆盖图近似");
         }
         _ => {
-            let Some(head) = program(kind) else {
+            let Some(head) = program(raw, kind) else {
                 return Err("未知的 MouseDraw 笔尖类型".into());
             };
             b.shape = head.shape();
@@ -803,7 +835,7 @@ fn advanced_settings(
             "pixel" => TipShape::Pixel,
             "round" | "sample" | "star" | "ring" | "leaf" => TipShape::Round,
             _ => TipShape::Procedural {
-                kind: program(kind).unwrap_or(Program::Chalk),
+                kind: program(raw, if kind.is_empty() { "chalk" } else { kind }).unwrap_or(Program::Chalk),
                 flip_x: flag(dual, "flip"),
                 flip_y: flag(dual, "flipY"),
             },
@@ -831,7 +863,7 @@ fn advanced_settings(
             )?)
         } else {
             if !kind.is_empty() && !matches!(kind, "round" | "square" | "pixel")
-                && program(kind).is_none()
+                && program(raw, kind).is_none()
             {
                 preset.warn("未知副笔尖按旧版默认粉笔处理");
             }
