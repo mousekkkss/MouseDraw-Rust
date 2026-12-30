@@ -34,3 +34,6 @@ jobs:
       - name: Check manifest verification, staged updates and rollback on synthetic files
         shell: pwsh
         run: pwsh -NoProfile -NonInteractive -File ./tools/test-update.ps1
+      - name: Check Windows release identity, archive and installer using synthetic data
+        shell: pwsh
+        run: pwsh -NoProfile -NonInteractive -File ./tools/test-release.ps1
