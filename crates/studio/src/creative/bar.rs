@@ -1,0 +1,295 @@
+use super::*;
+use crate::dock::chrome::glyph;
+use egui::{Area,Id,Order,Response,UiBuilder};
+
+pub(super) fn island(ctx:&Context,key:impl std::hash::Hash,r:Rect,front:bool,body:impl FnOnce(&mut Ui,Rect)){
+    let order=if front{Order::Foreground}else{Order::Middle};
+    Area::new(Id::new(key)).order(order).movable(false).constrain(false)
+        .fixed_pos(r.min).default_size(r.size()).fade_in(false).show(ctx,|ui|{
+            ui.set_min_size(r.size());
+            ui.set_max_size(r.size());
+            *ui.visuals_mut()=egui::Visuals::dark();
+            ui.spacing_mut().interact_size.y=34.;
+            let radius=if r.size()==Vec2::splat(46.){23.}else if front{19.}else{16.};
+            for i in [5.,3.,1.]{
+                ui.painter().rect_filled(r.translate(vec2(0.,2.)).expand(i),radius+i,C::from_black_alpha(16));
+            }
+            ui.painter().rect_filled(r,radius,BASE);
+            ui.painter().rect_stroke(r,radius,Stroke::new(1.,C::from_white_alpha(17)),StrokeKind::Inside);
+            ui.set_clip_rect(ui.clip_rect().intersect(r));
+            body(ui,r);
+        });
+}
+pub(super) fn icon(ui:&Ui,r:Rect,symbol:Icon,tip:&str,active:bool,size:f32)->Response{
+    let response=ui.interact(r,ui.id().with(tip),Sense::click());
+    if active||response.hovered()||response.is_pointer_button_down_on(){
+        let color=if active{C::from_rgb(53,79,103)}else{C::from_white_alpha(18)};
+        ui.painter().rect_filled(r.shrink(3.),11.,color);
+    }
+    glyph(ui,r,symbol,size,if active{FOCUS}else{TEXT});
+    response.on_hover_text(tip)
+}
+pub(super) fn catalog_rect(screen:Rect)->Rect{
+    let size=(screen.size()-vec2(18.,16.)).max(Vec2::splat(1.)).min(vec2(390.,688.));
+    Rect::from_min_size(screen.right_top()+vec2(-9.-size.x,8.),size)
+}
+pub(super) fn center_bar(screen:Rect,reserve:f32,tabs:bool)->Rect{
+    let width=(screen.width()-16.).clamp(1.,292.);
+    let right=screen.right()-reserve-212.;
+    let x=screen.center().x-width*0.5;
+    let single=right-width>=screen.left()+120.;
+    let x=if single{x.min(right-width)}else{x};
+    let y=if single{8.}else if tabs{105.}else{62.};
+    Rect::from_min_size(pos2(x,screen.top()+y),vec2(width,61.))
+}
+pub(super) fn sub(ui:&mut Ui,r:Rect,key:&str)->Ui{
+    ui.new_child(UiBuilder::new().id_salt(key).max_rect(r)
+        .layout(egui::Layout::top_down(egui::Align::Min)))
+}
+fn close_icon(ui:&Ui,r:Rect){
+    let c=r.right_top()+vec2(-10.,10.);
+    ui.painter().circle_filled(c,7.,C::from_gray(91));
+    for sign in [-1.,1.]{
+        let d=vec2(2.5,2.5*sign);
+        ui.painter().line_segment([c-d,c+d],Stroke::new(1.3,TEXT));
+    }
+}
+enum Badge{Close(Aux),Magnet,Grid}
+impl Desk{
+    pub(crate) fn creative_ui(&mut self,ctx:&Context){
+        if self.creative.suspended{self.tracing.suspend(false);self.creative.suspended=false;}
+        self.creative.switch(self.projects.current.key,self.editor.doc().dimensions());
+        self.creative.bounds.clear();
+        let screen=ctx.screen_rect();
+        let pane=self.creative.pane;
+        let reserve=self.shell.window_width();
+        let tabs=!self.projects.tabs.is_empty();
+        let center=center_bar(screen,reserve,tabs);
+        let gear=self.current_aux().is_some();
+        let home=Rect::from_min_size(screen.min+vec2(8.,8.),Vec2::splat(46.));
+        let cog=home.translate(vec2(53.,0.));
+        let right=screen.right()-9.-reserve;
+        let strip=Rect::from_min_max(pos2((right-200.).max(if gear{cog.right()+5.}else{home.right()+5.}),home.top()),pos2(right,home.bottom()));
+        self.creative.bounds.extend([home,strip,center]);
+        island(ctx,"creative-home",home,false,|ui,r|{
+            if icon(ui,r,Icon::House,"主页",false,23.).clicked(){self.creative.pane=None;self.show_gallery();}
+        });
+        if gear{
+            self.creative.bounds.push(cog);
+            island(ctx,"creative-gear",cog,false,|ui,r|{
+                if icon(ui,r,Icon::Settings,"辅助设置",pane==Some(Pane::Parameters),22.).clicked(){self.creative_panel(Pane::Parameters);}
+            });
+        }
+        self.brush_bar(ctx,center);
+        island(ctx,"creative-strip",strip,false,|ui,r|{
+            let w=r.width()/4.;
+            for (i,(ic,label,selected)) in [
+                (Icon::DraftingCompass,"创作",pane==Some(Pane::Catalog)),(Icon::Pencil,"编辑",pane==Some(Pane::Edit)),
+                (Icon::Layers,"图层",self.panel),(Icon::Ellipsis,"更多",pane==Some(Pane::More)),
+            ].into_iter().enumerate(){
+                let cell=Rect::from_min_size(r.min+vec2(i as f32*w,0.),vec2(w,r.height()));
+                if icon(ui,cell,ic,label,selected,23.).clicked(){
+                    match i{
+                        0=>self.creative_panel(Pane::Catalog),1=>self.creative_panel(Pane::Edit),
+                        2=>{self.creative.pane=None;self.run_command(316);}
+                        _=>self.creative_panel(Pane::More),
+                    }
+                }
+            }
+        });
+        let y=(center.bottom()+8.).max(screen.top()+if tabs{104.}else{66.});
+        self.badges(ctx,screen,y);
+        self.navigator_ui(ctx,screen);
+        let Some(current)=self.creative.pane else{return};
+        let rect=match current{
+            Pane::Catalog=>catalog_rect(screen),
+            Pane::Parameters|Pane::Size|Pane::Power=>{
+                let simple=current!=Pane::Parameters;
+                let top=if simple{center.bottom()+8.}else{home.bottom()+9.};
+                let w=(screen.width()-18.).clamp(1.,306.);
+                let h=(screen.bottom()-top-8.).clamp(1.,if simple{132.}else{472.});
+                let x=if simple{center.center().x-w*0.5}else{screen.left()+9.};
+                Rect::from_min_size(pos2(x,top),vec2(w,h))
+            }
+            Pane::Edit|Pane::More=>{
+                let w=(screen.width()-18.).clamp(1.,248.);
+                let h=(screen.height()-74.).clamp(1.,if current==Pane::Edit{474.}else{600.});
+                Rect::from_min_size(screen.right_top()+vec2(-w-9.,62.),vec2(w,h))
+            }
+        };
+        let outside=pane==Some(current)&&ctx.input(|i|i.pointer.any_pressed()
+            &&i.pointer.interact_pos().is_some_and(|p|!rect.contains(p)&&!self.creative.bounds.iter().any(|a|a.contains(p))));
+        if outside&&!ctx.memory(|m|m.any_popup_open()){
+            self.creative.pane=None;
+            ctx.request_repaint();
+            return
+        }
+        island(ctx,"creative-popup",rect,true,|ui,r|{
+            let title=match current{
+                Pane::Catalog=>"创作",Pane::Parameters=>"辅助设置",Pane::Size=>"笔径",
+                Pane::Power if self.tool==mousedraw_ink::Tool::Smudge=>"涂抹力度",Pane::Power=>"不透明度",
+                Pane::Edit=>"编辑",Pane::More=>"更多",
+            };
+            let top=r.top()+25.;
+            let exit=Rect::from_center_size(pos2(r.right()-26.,top),Vec2::splat(42.));
+            if icon(ui,exit,Icon::X,"关闭菜单",false,19.).clicked(){self.creative.pane=None;return}
+            if current==Pane::Catalog{
+                glyph(ui,Rect::from_center_size(pos2(r.left()+28.,top),Vec2::splat(35.)),Icon::DraftingCompass,23.,TEXT);
+            }
+            let offset=if current==Pane::Catalog{50.}else{17.};
+            ui.painter().text(pos2(r.left()+offset,top),Align2::LEFT_CENTER,title,FontId::proportional(18.),TEXT);
+            if current==Pane::Catalog{self.creative_catalog(ui,r);return}
+            let inner=Rect::from_min_max(r.min+vec2(15.,51.),r.max-vec2(13.,11.));
+            let mut body=sub(ui,inner,"creative-body");
+            body.set_clip_rect(body.clip_rect().intersect(inner));
+            egui::ScrollArea::vertical().id_salt(("creative-scroll",current as u8)).auto_shrink([false,false])
+                .show(&mut body,|u|{
+                    u.spacing_mut().item_spacing=vec2(8.,7.);
+                    u.spacing_mut().interact_size.y=35.;
+                    u.spacing_mut().slider_width=(inner.width()-92.).max(42.);
+                    match current{
+                        Pane::More|Pane::Edit=>self.creative_commands(u,current),
+                        Pane::Size|Pane::Power=>self.precise_control(u,current),
+                        Pane::Parameters=>self.creative_controls(u),
+                        Pane::Catalog=>{}
+                    }
+                });
+        });
+    }
+    fn creative_commands(&mut self,ui:&mut Ui,pane:Pane){
+        if pane==Pane::More{
+            if ui.button("工作台设置…").clicked(){self.creative.pane=None;self.shell.settings=true;}
+            if ui.button("返回常规布局").clicked(){self.creative_toggle();return}
+            ui.separator();
+            self.tool_menu(ui);
+            return
+        }
+        for code in (26..=57).chain([303,304,305]){
+            if !self.supports_command(code){continue}
+            let title=self.shortcuts.title(code);
+            if ui.add_sized([ui.available_width(),36.],egui::Button::new(title).shortcut_text(self.shortcuts.label(code))).clicked(){
+                self.creative.pane=None;
+                self.run_command(code);
+                break
+            }
+        }
+    }
+    fn badges(&mut self,ctx:&Context,screen:Rect,mut y:f32){
+        let left=self.controls.left_handed;
+        let reserve=if self.shell.layer_strip{69.}else{0.};
+        let right=screen.right()-9.-if left{0.}else{reserve};
+        let edge=screen.left()+9.+if left{reserve}else{0.};
+        let mut x=right-46.;
+        let mut index=0;
+        if let Some(shape)=self.drafting.shape(){
+            let cell=Rect::from_min_size(pos2(x,y),Vec2::splat(46.));
+            self.creative.bounds.push(cell);
+            island(ctx,"creative-draft",cell,false,|ui,r|{
+                let symbol=match shape{
+                    crate::drafting::Shape::Pen=>Icon::PenTool,
+                    crate::drafting::Shape::Rectangle=>Icon::Square,
+                    crate::drafting::Shape::Arc=>Icon::Spline,
+                };
+                let exit=icon(ui,r,symbol,"结束形状工具",false,21.).clicked();
+                close_icon(ui,r);
+                if exit{self.drafting_select(None);}
+            });
+            x-=53.;
+        }
+        for aux in Aux::ALL{
+            if !self.creative_enabled(aux){continue}
+            for badge in [Badge::Close(aux),Badge::Magnet,Badge::Grid].into_iter().take(if aux==Aux::Space{3}else{1}){
+                if x<edge{x=right-46.;y+=53.;}
+                let cell=Rect::from_min_size(pos2(x,y),Vec2::splat(46.));
+                self.creative.bounds.push(cell);
+                island(ctx,("creative-badge",index),cell,false,|ui,r|{
+                    match badge{
+                        Badge::Close(a)=>{
+                            let label=format!("关闭{}",a.title());
+                            let hit=icon(ui,r,catalog::symbol(a),&label,false,21.);
+                            close_icon(ui,r);
+                            if hit.clicked(){self.close_aux(a);}
+                            else if hit.secondary_clicked(){self.creative.active=Some(a);self.creative_panel(Pane::Parameters);}
+                        }
+                        Badge::Magnet=>if let Some(s)=&mut self.creative.space
+                            &&icon(ui,r,Icon::Magnet,"透视吸附",s.rules.snap,20.).clicked(){s.rules.snap=!s.rules.snap;},
+                        Badge::Grid=>if let Some(s)=&mut self.creative.space
+                            &&icon(ui,r,Icon::Grid2X2,"显示透视网格",s.grid,20.).clicked(){s.grid=!s.grid;},
+                    }
+                });
+                x-=53.;index+=1;
+            }
+        }
+    }
+    fn brush_bar(&mut self,ctx:&Context,rect:Rect){
+        island(ctx,"creative-ink",rect,false,|ui,r|{
+            let w=(r.width()-8.)/6.;
+            let slot=|i:usize|Rect::from_min_size(r.min+vec2(4.+i as f32*w,5.),vec2(w,51.));
+            for (i,(code,ic,label)) in [(259,Icon::Brush,"画笔"),(276,Icon::Blend,"涂抹"),(260,Icon::Eraser,"橡皮")].into_iter().enumerate(){
+                let selected=self.tool_id()==code;
+                let res=icon(ui,slot(i),ic,label,selected,23.);
+                if res.clicked()||res.secondary_clicked(){
+                    self.creative.pane=None;
+                    if !selected{self.run_command(code);}
+                    if res.secondary_clicked(){self.run_command(313);}
+                    else if selected{self.run_command(314);}
+                }
+            }
+            let picker=slot(4);
+            let [r,g,b]=self.color;
+            let c=picker.center();
+            ui.painter().circle_filled(c,16.,C::from_rgb(r,g,b));
+            ui.painter().circle_stroke(c,16.,Stroke::new(1.8,TEXT));
+            if self.shell.transparent{
+                ui.painter().line_segment([c-vec2(11.,-11.),c+vec2(11.,-11.)],Stroke::new(2.,RED));
+            }
+            if ui.interact(picker,ui.id().with("ink-color"),Sense::click()).on_hover_text("颜色").clicked(){
+                self.creative.pane=None;
+                self.run_command(315);
+            }
+            for i in [3,5]{
+                let size=i==3;
+                let v=self.ink_value(size);
+                let cell=slot(i);
+                let hit=ui.interact(cell,ui.id().with(("ink-scale",i)),Sense::click_and_drag());
+                let dot=cell.center()-vec2(0.,8.);
+                if size{
+                    ui.painter().circle_filled(dot,(v.sqrt()*1.7).clamp(2.,12.),TEXT);
+                }else{
+                    ui.painter().circle_filled(dot,10.,C::from_gray((v*230.)as u8));
+                    ui.painter().circle_stroke(dot,10.,Stroke::new(1.2,TEXT));
+                }
+                let label=if !size{format!("{:.0}%",v*100.)}else if v<10.{format!("{v:.1}")}else{format!("{v:.0}")};
+                ui.painter().text(cell.center()+vec2(0.,15.),Align2::CENTER_CENTER,label,FontId::proportional(12.),TEXT);
+                if hit.clicked(){self.creative_panel(if size{Pane::Size}else{Pane::Power});}
+                if hit.drag_started(){self.creative.slide=Some((i,v));}
+                if hit.dragged()&&let Some((id,start))=self.creative.slide&&id==i{
+                    let d=hit.drag_delta();
+                    let amount=(d.x-d.y)/220.;
+                    let next=if size{(start.cbrt()+amount*10.).powi(3).clamp(0.1,4096.)}else{(start+amount).clamp(0.,1.)};
+                    self.set_ink_value(size,next);
+                    self.creative.slide=Some((i,next));
+                }
+                if hit.drag_stopped(){self.creative.slide=None;}
+            }
+        });
+    }
+    fn ink_value(&self,size:bool)->f32{
+        if size{self.brush().size}
+        else if self.tool==mousedraw_ink::Tool::Smudge{self.brush().smudge_strength}
+        else{self.brush().opacity}
+    }
+    fn set_ink_value(&mut self,size:bool,value:f32){
+        if size{self.brush_mut().size=value;}
+        else if self.tool==mousedraw_ink::Tool::Smudge{self.brush_mut().smudge_strength=value;}
+        else{self.brush_mut().opacity=value;}
+    }
+    fn precise_control(&mut self,ui:&mut Ui,pane:Pane){
+        let size=pane==Pane::Size;
+        let mut v=self.ink_value(size)*if size{1.}else{100.};
+        if size{
+            if ui.add(egui::Slider::new(&mut v,0.1..=4096.).logarithmic(true).suffix(" px")).changed(){self.set_ink_value(true,v);}
+        }else if ui.add(egui::Slider::new(&mut v,0.0..=100.).suffix("%")).changed(){self.set_ink_value(false,v*0.01);}
+        ui.label("在浮条上向上或向右拖动可增大数值");
+    }
+}

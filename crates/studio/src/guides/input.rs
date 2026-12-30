@@ -24,13 +24,22 @@ pub(super) fn scale_axis(v:&View,top:bool)->Axis{
     if delta.x.abs()>=delta.y.abs(){Axis::X}else{Axis::Y}
 }
 impl Desk{
+    pub(crate) fn creative_trajectory(&self)->Option<(Point,core::Track)>{
+        let s=self.aids.stroke.as_ref()?;
+        Some((s.control.start(),s.control.active()?))
+    }
     pub fn guided_ink(&mut self,p:Pointer,pos:Pos2)->InkPoint{
         let raw=self.point(p,pos);
         let at=Point::new(raw.x as f64,raw.y as f64);
         if p.phase==Phase::Down{
             self.aids.stroke=None;
-            if self.aids.state.rulers.items.is_empty()||!self.aids.same(self.editor.doc(),self.projects.current.key){return raw;}
-            let Some(control)=self.aids.state.rulers.begin(at,pixel(&self.view),&self.aids.layer)else{return raw;};
+            let rule=if let Some(rule)=self.creative_space(){
+                rule
+            }else{
+                if self.aids.state.rulers.items.is_empty()||!self.aids.same(self.editor.doc(),self.projects.current.key){return raw;}
+                &self.aids.state.rulers
+            };
+            let Some(control)=rule.begin(at,pixel(&self.view),&self.aids.layer)else{return raw;};
             let before=move_to(raw,control.start());
             self.aids.stroke=Some(StrokeLock{source:p.source,id:p.id,control,before});
             return before;
@@ -102,6 +111,7 @@ impl Desk{
         }
     }
     pub fn guides_pointer(&mut self,p:Pointer,position:Pos2)->bool{
+        if self.creative_dragging()&&self.creative_pointer(p,position){return true;}
         if let Some(mut drag)=self.aids.drag.take(){
             if (drag.first.id,drag.first.source)!=(p.id,p.source){
                 if drag.first.source==Source::Finger&&p.phase==Phase::Down{
@@ -132,6 +142,7 @@ impl Desk{
             self.geometry.active()||self.paths.editing()||self.paths.busy()||self.selections.painting()||self.selections.busy()||
             self.input.pan_tool||self.input.space||self.input.turn_tool||self.input.zoom_tool||self.input.contact.is_some()||
             p.buttons&4!=0||p.source==Source::Pen&&p.buttons&2!=0&&self.controls.barrel==Barrel::Pick{return false;}
+        if self.creative_pointer(p,position){return true;}
         let view=self.view;let rect=view.rect;
         if !rect.is_positive(){return false;}
         let top=self.rulers&&position.y<rect.top()&&position.y>=rect.top()-20.&&position.x>=rect.left()-20.&&position.x<=rect.right();

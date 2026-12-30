@@ -423,6 +423,8 @@ impl Desk {
         self.gradient_overlay(ui);
         self.region_overlay(ui);
         self.guides(ui);
+        self.creative_overlay(ui);
+        self.drafting_overlay(ui);
         self.retouch_overlay(ui);
         self.measure_overlay(ui);
         if !self.geometry.active(){self.selection_overlay(ui);self.paths_overlay(ui);}

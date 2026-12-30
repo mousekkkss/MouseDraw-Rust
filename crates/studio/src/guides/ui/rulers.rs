@@ -49,14 +49,15 @@ impl Dialog{
         let sx=self.size[0]as f32;
         let sy=self.size[1]as f32;
         ui.strong("画笔对称");
+        let (_,span,mirror,clip)=self.symmetry.detail();
         ui.horizontal_wrapped(|ui|{
             for (v,name) in [(Symmetry::None,"关闭"),(Symmetry::X,"左右"),(Symmetry::Y,"上下"),(Symmetry::XY,"双轴"),(Symmetry::Radial(self.arms),"旋转")]{
-                ui.selectable_value(&mut self.symmetry,v,name);
+                if ui.selectable_label(self.symmetry.base()==v,name).clicked()&&v!=self.symmetry.base(){self.symmetry=v.clipped(clip);}
             }
         });
-        if matches!(self.symmetry,Symmetry::Radial(_)){
-            ui.add(Slider::new(&mut self.arms,2..=24).text("份数"));
-            self.symmetry=Symmetry::Radial(self.arms);
+        if matches!(self.symmetry.base(),Symmetry::Radial(_))
+            &&ui.add(Slider::new(&mut self.arms,2..=if mirror{12}else{24}).text("份数")).changed(){
+            self.symmetry=Symmetry::fan(self.arms,span,mirror,clip);
         }
         ui.separator();
         ui.checkbox(&mut p.symmetry_axis,"显示对称轴");
@@ -65,7 +66,7 @@ impl Dialog{
         if let Some(q)=position(ui,Point::from([x*sx,y*sy])){
             p.symmetry_origin=Some([(q.x as f32/sx).clamp(0.,1.),(q.y as f32/sy).clamp(0.,1.)]);
         }
-        if !matches!(self.symmetry,Symmetry::Radial(_)){
+        if !matches!(self.symmetry.base(),Symmetry::Radial(_)){
             ui.add(Slider::new(&mut p.angle,0.0..=360.).suffix("°").text("旋转角度"));
         }
         if ui.button("恢复画布中心").clicked(){p.symmetry_origin=None;p.angle=0.;}

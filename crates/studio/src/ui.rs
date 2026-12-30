@@ -369,6 +369,7 @@ impl Desk {
         self.shell.adjust.begin();
         let mode = self.shell.layout(ctx.screen_rect().width());
         self.shell.active_layout = mode;
+        let creative=self.creative_active();
         self.dock.check_dividers(ctx, self.focus||self.gallery.open||mode!=Mode::Desktop);
         self.begin_materials_frame();
         if self.gallery.open {
@@ -378,7 +379,7 @@ impl Desk {
                 match mode {
                     Mode::Desktop => self.desktop_bars(ctx),
                     Mode::Tablet => {
-                        self.tablet_bar(ctx);
+                        if !creative{self.tablet_bar(ctx);}
                         self.tab_bar(ctx);
                     }
                     Mode::Float | Mode::Sketch => self.tab_bar(ctx),
@@ -409,11 +410,12 @@ impl Desk {
                         }
                     });
             } else {
-                if mode != Mode::Desktop {
+                if mode != Mode::Desktop && !creative {
                     self.touch_bars(ctx, mode);
                 }
                 self.layer_view_badge(ctx);
-                self.dock_windows(ctx, mode);
+                self.dock_windows(ctx, if creative{Mode::Sketch}else{mode});
+                if creative{self.creative_ui(ctx);}
                 self.adjust_panel(ctx);
                 if (mode!=Mode::Desktop||ctx.screen_rect().width()<960.)&&self.interchange.psd_updated()&&!self.interchange.modal(){
                     egui::Area::new("psd-update".into()).movable(false)

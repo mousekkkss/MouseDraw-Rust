@@ -3,6 +3,18 @@ use std::f32::consts::{FRAC_PI_2,FRAC_PI_4,PI};
 fn window()->Viewport{Viewport::axis_aligned([0.,0.,480.,360.],1.)}
 
 #[test]
+fn a_slow_first_segment_suppresses_spray_until_the_direction_is_known(){
+    let mut trace=line().begin_ink(p(50.,51.,0),1.).unwrap();
+    let mut out=Vec::new();
+    for n in 1..=6{trace.push(p(50.+0.05*n as f32,51.,n),|op|out.push(op));}
+    assert!(trace.paused()&&out.is_empty());
+    trace.push(p(50.4,51.,7),|op|out.push(op));
+    assert_eq!(out.len(),7);
+    assert!(!trace.paused());
+    for (i,s) in out.iter().enumerate(){assert_eq!(s.point().time_us,1625*(i+1)as u64);}
+}
+
+#[test]
 fn lazy_leash_tracks_screen_radius_and_never_catches_up_on_lift(){
     let mut r=Rulers::default();
     assert_eq!(r.settings().lazy.radius,50.);

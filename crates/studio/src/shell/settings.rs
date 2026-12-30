@@ -42,6 +42,12 @@ impl Desk {
         if self.shell.options.layout == Mode::Desktop && ui.ctx().screen_rect().width() < 748. {
             ui.small("窗口较窄时自动使用平板布局。");
         }
+        if matches!(self.shell.layout(ui.ctx().screen_rect().width()),Mode::Sketch|Mode::Tablet){
+            let mut use_bar=self.shell.options.creative;
+            if ui.checkbox(&mut use_bar,"创作浮条（平板 / 轻绘）").changed(){
+                self.creative_toggle();
+            }
+        }
     }
     fn appearance(&mut self, ui: &mut Ui) {
         ui.weak("绘画区外观");

@@ -59,6 +59,8 @@ pub struct Options {
     pub bottom: Option<[f32; 2]>,
     pub rail: bool,
     pub tools: bool,
+    pub creative: bool,
+    pub creative_rows: [u8;6],
 }
 impl Default for Options {
     fn default() -> Self {
@@ -84,6 +86,8 @@ impl Default for Options {
             bottom: None,
             rail: true,
             tools: true,
+            creative:false,
+            creative_rows:[0;6],
             pinned: false,
         }
     }
@@ -91,9 +95,7 @@ impl Default for Options {
 impl Options {
     pub fn validated(mut self) -> Self {
         self.scale = self.scale.clamp(0.75, 1.75);
-        if let mousedraw_ink::Symmetry::Radial(n) = &mut self.symmetry {
-            *n = (*n).clamp(2, 24);
-        }
+        self.symmetry=self.symmetry.normalized();
         self.dock_size = [
             self.dock_size[0].clamp(230., 620.),
             self.dock_size[1].clamp(185., 1320.),
@@ -258,6 +260,7 @@ impl Desk {
         if self.shell.options.layout == mode {
             return;
         }
+        if self.creative_active()&&!matches!(mode,Mode::Tablet|Mode::Sketch){self.creative_detach();}
         self.shell.options.layout = mode;
         self.shell.chooser = false;
         self.shell.tool_window = false;

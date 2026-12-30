@@ -79,15 +79,16 @@ impl Desk{
         if let Some(p)=self.aids.dialog.as_mut(){p.example();}
     }
     pub fn guides_supports(code:u16)->bool{(215..=234).contains(&code)}
+    pub fn guides_captured(&self)->bool{self.aids.drag.is_some()||self.creative_dragging()}
     pub(crate) fn guide_locked(&self)->bool{self.aids.stroke.is_some()}
-    pub fn guides_captured(&self)->bool{self.aids.drag.is_some()}
     pub fn guides_cancel(&mut self)->bool{
+        if self.creative_abort_drag(){return true;}
         if self.aids.dialog.take().is_some(){return true;}
         if self.aids.drag.take().is_some(){return true;}
         if self.aids.writer.take().is_some(){self.message="已取消辅助线修改".into();return true;}
         false
     }
-    pub fn guides_interrupt(&mut self){self.aids.drag=None;self.aids.stroke=None;self.aids.align=None;}
+    pub fn guides_interrupt(&mut self){self.creative_abort_drag();self.aids.drag=None;self.aids.stroke=None;self.aids.align=None;}
     pub fn guides_finish(&mut self)->bool{
         if self.aids.modal()||self.guides_captured()||self.aids.busy(){self.message="请先完成参考线或尺规设置".into();return false;}
         true

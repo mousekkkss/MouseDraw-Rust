@@ -63,6 +63,8 @@ pub struct Desk {
     pub focus: bool,
     pub rulers: bool,
     pub tracing:mousedraw_rulers::Rulers,
+    pub creative:crate::creative::Creative,
+    pub drafting:crate::drafting::Drafting,
     pub grid: bool,
     pub brush_open: bool,
     pub history_open: bool,
@@ -174,6 +176,7 @@ impl Desk {
             focus: false,
             rulers: false,
             tracing: Default::default(),
+            creative:Default::default(),drafting:Default::default(),
             grid: false,
             brush_open: false,
             history_open: false,
@@ -203,6 +206,7 @@ impl Desk {
         self.geometry.reset_graphics();
         self.retouch.reset_graphics();self.patterns.reset_graphics();self.gradient.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
         self.history_tools.reset_graphics();self.scaling.reset_graphics();
+        self.creative.reset_graphics();
         self.measures.release_textures();
         self.aids.release_textures();
         self.materials.reset_graphics();
@@ -241,6 +245,7 @@ impl Desk {
         }
     }
     pub fn interrupt(&mut self) {
+        self.drafting_interrupt();
         self.cancel_ruler_drag();
         self.input.trace=None;
         self.geometry_interrupt();
@@ -370,6 +375,7 @@ impl Desk {
                 self.geometry.reset_graphics();
                 self.retouch.reset_graphics();self.patterns.reset_graphics();self.gradient.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
                 self.history_tools.reset_graphics();self.scaling.reset_graphics();
+        self.creative.reset_graphics();
         self.measures.release_textures();
         self.aids.release_textures();
                 self.dock.release_textures();
@@ -390,7 +396,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.dismiss_editor() { return; }
-                if self.cancel_ruler_drag(){return;}
+                if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {

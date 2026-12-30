@@ -107,7 +107,7 @@ impl Trace{
     pub fn last(&self)->InkPoint{self.last}
     pub fn latest_pressure(&self)->f32{self.pending.last().copied().unwrap_or(self.raw).pressure}
     pub fn mode(&self)->Option<Mode>{self.path.map(|p|p.mode)}
-    pub fn paused(&self)->bool{self.gate.held}
+    pub fn paused(&self)->bool{self.gate.held||!self.pending.is_empty()}
     pub fn gaps(&self)->usize{self.gaps}
     pub fn distance(&self)->f64{self.distance}
     pub fn cursor(&self)->Option<Cursor>{
@@ -140,7 +140,11 @@ impl Trace{
                 emit(Output::Point(raw));
                 return;
             }
-            if !up&&delta.len()<self.pixel*1.5&&self.pending.len()<MAX_WAIT{
+            // Avoid holding an entire slow, high-frequency pressure ramp
+            // to decide a direction. A fast gesture gets 1.5 logical points,
+            // a slow one up to 10 ms of its original samples.
+            let elapsed=raw.time_us.saturating_sub(self.start.time_us);
+            if !up&&delta.len()<self.pixel*1.5&&elapsed<10_000&&self.pending.len()<MAX_WAIT{
                 self.pending.push(raw);
                 return;
             }

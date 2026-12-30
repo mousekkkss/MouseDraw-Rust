@@ -60,6 +60,7 @@ fn ui_button(p: Pointer) -> PointerButton {
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
         !self.close
+            && !self.creative_blocked(p)
             && !self.lan.open
             && !self.filters.modal()
             && !self.edits.modal()
@@ -110,7 +111,7 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape && !*repeat {
-            if self.cancel_ruler_drag(){return true;}
+            if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}

@@ -2,6 +2,8 @@
 //! A surface may disappear during rotation or device loss without destroying the desk.
 mod brushes;
 mod commands;
+mod creative;
+mod drafting;
 mod desk;
 mod display;
 mod dock;

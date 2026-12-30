@@ -118,6 +118,7 @@ impl Desk {
     }
     fn shortcut_dragging(&self) -> bool {
         self.input.contact.is_some()
+            || self.input.ruler_drag.is_some()
             || self.selection_captured()
             || self.geometry.captured()
             || self.paths_captured()

@@ -51,7 +51,7 @@ impl Dialog{
             code,state,selected:0,prefs:a.prefs.clone(),symmetry,size:doc.dimensions(),dpi:doc.dpi as f64,layer,area:full(doc),selection,
             base,layout:Layout{color:a.prefs.guide,..Default::default()},selected_area:false,invalid:None,error:None,
             grid:false,scales:false,tab:Tab::Edit,kind:Kind::Perspective2,node:0,cam:Camera::default(),
-            arms:if let Symmetry::Radial(n)=symmetry{n}else{6},
+            arms:if let Symmetry::Radial(n)=symmetry.base(){n}else{6},
             handle:None,pan:Vec2::ZERO,zoom:1.,fit_nodes:true,fixed_view:None,
             history:history::Changes::limit_for(a.root.as_ref().map_or(0,|v|v.len()).saturating_mul(4).saturating_add(256*1024)),
             canvas:Default::default(),trial:false,place:false,practice:Vec::new(),constraint:None,view_revision:None,

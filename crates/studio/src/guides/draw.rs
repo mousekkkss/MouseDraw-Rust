@@ -138,18 +138,20 @@ pub(super) fn symmetry(p:&Painter,v:&View,b:Bounds,pr:&Preferences,mode:Symmetry
     let origin=center(v,pr);
     let c=C::from_rgba_unmultiplied(39,140,247,174);
     let start=pr.angle.to_radians()as f64;
-    let count=match mode{Symmetry::XY=>2,Symmetry::Radial(n)=>n.clamp(2,24),_=>1};
-    for i in 0..count{
-        let radial=matches!(mode,Symmetry::Radial(_));
-        let step=if radial{std::f64::consts::TAU/count as f64}else{std::f64::consts::FRAC_PI_2};
-        let angle=start+step*(i+u8::from(mode==Symmetry::X))as f64;
+    let base=mode.base();
+    let (_,span,mirror,_)=mode.detail();
+    let count=match base{Symmetry::XY=>2,Symmetry::Radial(_)=>mode.count(),_=>1};
+    let radial=matches!(base,Symmetry::Radial(_));
+    for i in 0..count+u8::from(radial&&span<1.){
+        let step=if radial{std::f64::consts::TAU*f64::from(span)/count as f64}else{std::f64::consts::FRAC_PI_2};
+        let angle=start+step*(i+u8::from(base==Symmetry::X))as f64;
         let dir=Point::from_angle(angle);
         if let Some([mut a,z])=core::clip(origin,dir,b){
             if radial{
                 if (z-origin).dot(dir)<0.{continue;}
                 if (a-origin).dot(dir)<0.{a=origin;}
             }
-            segment(p,[screen(v,a),screen(v,z)],Stroke::new(1.2,c),Style::Dashed);
+            segment(p,[screen(v,a),screen(v,z)],Stroke::new(1.2,c),if mirror&&i%2==1{Style::Dots}else{Style::Dashed});
         }
     }
     p.circle_stroke(screen(v,origin),5.,Stroke::new(1.4,c));
@@ -194,11 +196,11 @@ impl Desk{
             let paper=Bounds::new(point(low),point(high));
             if self.grid{grid(&p,v,book,paper,false);}
             if pixels{grid(&p,v,book,paper,true);}
-            symmetry(&p,v,Bounds::new(Point::ZERO,size),pref,sym);
+            if !self.creative_active()||self.aids.modal(){symmetry(&p,v,Bounds::new(Point::ZERO,size),pref,sym);}
         }
         let drag=self.aids.drag.as_ref();
         if show_lines{guides(&p,v,scene,book,drag.and_then(|d|d.index),drag.is_some_and(|d|d.remove));}
-        rulers(&p,v,scene,&state.rulers,Some(&self.aids.layer));
+        if self.creative_space().is_none()||self.aids.modal(){rulers(&p,v,scene,&state.rulers,Some(&self.aids.layer));}
         if let Some((hit,_))=&self.aids.align{hints(&p,v,hit,color(pref.indicator));}
         if let Some(d)=drag{
             let text=if d.remove{"松开移除".into()}else if let Some(i)=d.index{
