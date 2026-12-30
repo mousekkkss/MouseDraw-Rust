@@ -34,16 +34,15 @@ struct Hint {
     feather: Option<f64>,
 }
 
-struct Radius {
-    row: Weak<str>,
-    px: Option<f64>,
+thread_local! {
+    static RADII: RefCell<crate::descriptor_cache::Cache<Option<f64>>> =
+        RefCell::new(crate::descriptor_cache::Cache::new());
+    static LOCAL: RefCell<VecDeque<Page>> = const { RefCell::new(VecDeque::new()) };
 }
 
-thread_local! {
-    // Do not reparse an entire layer descriptor for each sampled pixel.
-    // Weak identities also distinguish a second allocation after undo.
-    static RADII: RefCell<VecDeque<Radius>> = const { RefCell::new(VecDeque::new()) };
-    static LOCAL: RefCell<VecDeque<Page>> = const { RefCell::new(VecDeque::new()) };
+#[cfg(test)]
+pub(super) fn reference_cache(enabled: bool) {
+    RADII.with(|c| c.borrow_mut().reference(if enabled { 32 } else { 0 }));
 }
 
 fn legacy(row: &Arc<str>) -> Option<f64> {
@@ -51,24 +50,10 @@ fn legacy(row: &Arc<str>) -> Option<f64> {
         return None;
     }
     RADII.with(|cell| {
-        let mut recent = cell.borrow_mut();
-        if let Some(item) = recent
-            .iter()
-            .find(|v| std::ptr::eq(v.row.as_ptr(), Arc::as_ptr(row)))
-        {
-            return item.px;
-        }
-        let px = serde_json::from_str::<Hint>(row)
-            .ok()
-            .and_then(|h| h.feather);
-        if recent.len() >= 32 {
-            recent.pop_back();
-        }
-        recent.push_front(Radius {
-            row: Arc::downgrade(row),
-            px,
-        });
-        px
+        cell.borrow_mut().resolve(row, true, || {
+            let px = serde_json::from_str::<Hint>(row).ok().and_then(|h| h.feather);
+            (px, 0)
+        })
     })
 }
 

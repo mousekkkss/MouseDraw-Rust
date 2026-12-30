@@ -1,7 +1,8 @@
 //! Ownership rules for auxiliary images. No filter evaluation runs while a
 //! brush stroke is using the document. Clones get separate keys and share pages.
 use crate::{Document,Layer,LayerId};
-use std::{collections::{BTreeSet,VecDeque},sync::{Weak,Arc},cell::RefCell};
+use std::{collections::BTreeSet,sync::Arc,cell::RefCell};
+use crate::descriptor_cache::Cache;
 use mousedraw_tone::{Adjustment,Program};
 use crate::{Color,Blend,blend_at,interpolate};
 
@@ -20,8 +21,6 @@ pub fn depth_key(owner:LayerId,slot:usize)->String {format!("{}depth.{slot}",pla
 
 #[derive(Clone)]
 struct Memo{
-    token:Weak<str>,
-    old:bool,
     has_stack:bool,
     adjustment:bool,
     text:bool,
@@ -31,14 +30,14 @@ struct Memo{
     program:Option<Arc<Program>>,
 }
 thread_local!{
-    static CACHE:RefCell<VecDeque<Memo>>=const{RefCell::new(VecDeque::new())};
+    static CACHE:RefCell<Cache<Memo>> = RefCell::new(Cache::new());
 }
 fn valid_legacy_text(t:&serde_json::Value)->bool{
     t["font"].is_string()&&t["value"].is_string()&&["x","y","size","spacing","stroke"]
         .iter().all(|&k|t[k].as_f64().is_some_and(f64::is_finite))
 }
 fn parse(data:&Arc<str>,old:bool)->Memo{
-    let mut result=Memo{token:Arc::downgrade(data),old,has_stack:false,adjustment:!old,text:false,vector:false,smart:false,gradient:false,program:None};
+    let mut result=Memo{has_stack:false,adjustment:!old,text:false,vector:false,smart:false,gradient:false,program:None};
     if data.len()>8<<20{
         result.has_stack=old&&data.contains("filterBase");
         result.adjustment=!old||data.contains("adjustment");
@@ -69,15 +68,26 @@ fn parse(data:&Arc<str>,old:bool)->Memo{
     result.program=model.and_then(|a|Program::compile(Arc::new(a)).ok()).map(Arc::new);
     result
 }
-fn cached(data:&Arc<str>,old:bool)->Memo{
-    CACHE.with(|cache|{
-        let mut store=cache.borrow_mut();
-        if let Some(item)=store.iter().find(|item|item.old==old&&std::ptr::eq(item.token.as_ptr(),Arc::as_ptr(data))){
-            return item.clone()
-        }
-        store.retain(|item|item.token.strong_count()!=0);
-        if store.len()>=24{store.pop_back();}
-        let item=parse(data,old);store.push_front(item.clone());item
+#[cfg(test)]
+pub(super) fn reference_cache(enabled: bool) {
+    CACHE.with(|c| c.borrow_mut().reference(if enabled { 24 } else { 0 }));
+}
+
+fn cached(data: &Arc<str>, old: bool) -> Memo {
+    CACHE.with(|cache| {
+        cache.borrow_mut().resolve(data, old, || {
+            let item = parse(data, old);
+            // Each channel program can populate 256 pages of 256 RGB16 words.
+            let bytes = item.program.as_ref().map_or(0, |p| {
+                let fixed = if matches!(p.settings.command, 78 | 79 | 83..=85 | 90) {
+                    408 << 10
+                } else {
+                    24 << 10
+                };
+                data.len().saturating_add(fixed)
+            });
+            (item, bytes)
+        })
     })
 }
 fn has_legacy(l:&Layer,field:&str)->bool{

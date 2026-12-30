@@ -42,28 +42,26 @@ pub fn set(layer:&mut Layer,style:Option<&Style>)->Result<(),String>{
 }
 pub fn write(layer:&mut Layer,style:&Style)->Result<(),String>{set(layer,Some(style))}
 
-struct Memo{key:Weak<str>,program:Option<Arc<Program>>,bytes:usize}
-thread_local!{
-    static CACHE:RefCell<VecDeque<Memo>>=const{RefCell::new(VecDeque::new())};
+type Compiled = Option<Arc<Program>>;
+thread_local! {
+    static CACHE: RefCell<crate::descriptor_cache::Cache<Compiled>> =
+        RefCell::new(crate::descriptor_cache::Cache::new());
 }
-pub fn compiled(layer:&Layer)->Option<Arc<Program>>{
-    let key=layer.metadata.get(OLD_ROW)?;
-    CACHE.with(|store|{
-        let mut store=store.borrow_mut();
-        if let Some(i)=store.iter().position(|m|std::ptr::eq(m.key.as_ptr(),Arc::as_ptr(key))){
-            let item=store.remove(i).unwrap();
-            let result=item.program.clone();store.push_front(item);return result
-        }
-        let program=read(layer).ok().flatten().filter(Style::active)
-            .and_then(|s|Program::new(s).ok()).map(Arc::new);
-        let bytes=if program.is_some(){key.len().saturating_mul(2).saturating_add(8192)}else{0};
-        store.retain(|m|m.key.strong_count()>0);
-        let mut used=store.iter().map(|m|m.bytes).sum::<usize>().saturating_add(bytes);
-        while store.len()>=128||used>24<<20&&!store.is_empty(){
-            used=used.saturating_sub(store.pop_back().unwrap().bytes);
-        }
-        store.push_front(Memo{key:Arc::downgrade(key),program:program.clone(),bytes});
-        program
+
+#[cfg(test)]
+pub(super) fn reference_cache(enabled: bool) {
+    CACHE.with(|c| c.borrow_mut().reference(if enabled { 128 } else { 0 }));
+}
+
+pub fn compiled(layer: &Layer) -> Compiled {
+    let key = layer.metadata.get(OLD_ROW)?;
+    CACHE.with(|store| {
+        store.borrow_mut().resolve(key, true, || {
+            let program = read(layer).ok().flatten().filter(Style::active)
+                .and_then(|s| Program::new(s).ok()).map(Arc::new);
+            let bytes = if program.is_some() { key.len().saturating_add(8192) } else { 0 };
+            (program, bytes)
+        })
     })
 }
 pub fn active(layer:&Layer)->bool{compiled(layer).is_some()}

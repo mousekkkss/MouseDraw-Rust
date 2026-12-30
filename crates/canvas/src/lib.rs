@@ -6,6 +6,7 @@ pub use kernels::Coverage;
 pub fn combine_coverage(a:&[u16], b:&[u16], out:&mut [u16], op:Coverage) {
     kernels::Engine::native().coverage(a,b,out,op);
 }
+mod descriptor_cache;
 pub mod effect;
 pub mod style;
 mod style_bounds;

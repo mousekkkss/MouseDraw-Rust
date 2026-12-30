@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
+        options: [ink, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","tryout","feather","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
+    if: contains(fromJSON('["ui","tryout","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -56,8 +56,14 @@ jobs:
           cargo test --release --locked -p mousedraw-composite-gpu --lib synthetic_resident_mask_planning -- --ignored --nocapture | tee mask.log
           grep -o 'measurement mask_plan .*' mask.log > mask.txt
           test "$(wc -l < mask.txt)" -eq 8
+      - name: Replay repeated legacy metadata queries at three layer counts
+        if: inputs.suite == 'descriptors'
+        run: |
+          cargo test --release --locked -p mousedraw-canvas --lib synthetic_descriptors -- --ignored --nocapture | tee descriptor.log
+          grep -o 'measurement descriptors .*' descriptor.log > descriptors.txt
+          test "$(wc -l < descriptors.txt)" -eq 6
       - name: Build the shared release test binary while installing test dependencies
-        if: inputs.suite != 'feather'
+        if: inputs.suite != 'feather' && inputs.suite != 'descriptors'
         run: |
           bash tools/runner-packages.sh "$MOUSEDRAW_CASE" &
           packages_pid=$!
@@ -125,6 +131,7 @@ jobs:
             crates/studio/ui-report.json
             tryout.txt
             mask.txt
+            descriptors.txt
             delivery.txt
             canvas-delivery.txt
             crates/studio/acceptance-report.json
