@@ -295,6 +295,8 @@ pub(crate) struct ActionResults {
     samples: usize,
 }
 pub struct Paint {
+    #[cfg(test)]
+    pub(crate) overlap_frames: bool,
     #[cfg(feature="diagnostics")]
     pub(crate) diagnostics:diagnostics::Monitor,
     lane: Option<Lane>,
@@ -321,6 +323,8 @@ impl Paint {
         Self {
             #[cfg(feature="diagnostics")]
             diagnostics:Default::default(),
+            #[cfg(test)]
+            overlap_frames: true,
             lane: Lane::spawn(wake),
             trails: VecDeque::new(),
             retract: Cell::new(None),
@@ -601,7 +605,30 @@ impl Paint {
             self.recorded.push_back((revision, doc, replay));
         }
     }
-    pub fn poll(&mut self, editor: &mut Editor, timing: &mut Timing) {
+    /// Start pending pigment work before a swap-chain wait, then take a
+    /// second look immediately before resolving the canvas. Both calls
+    /// are strictly non-blocking. In particular a worker failure must not
+    /// move a complete replay into layout or target acquisition.
+    pub(crate) fn before_acquire(&mut self, editor:&mut Editor, timing:&mut Timing){
+        #[cfg(test)]
+        if !self.overlap_frames{return;}
+        if self.lane.is_none()||self.trails.is_empty(){return;}
+        self.take_ready(editor,timing);
+        if self.lane.is_some(){self.dispatch(editor);}
+    }
+
+    pub(crate) fn before_canvas(&mut self, editor:&mut Editor, timing:&mut Timing){
+        #[cfg(test)]
+        if !self.overlap_frames{return;}
+        // Never change revision, history or the active trail midway through
+        // UI layout. A terminal packet belongs at the next frame boundary.
+        if self.lane.is_some() && self.trails.front()
+            .is_some_and(|t|t.in_flight!=0&&!t.seal_sent&&t.released.is_none()){
+            self.take_ready(editor,timing);
+        }
+    }
+
+    fn take_ready(&mut self, editor: &mut Editor, timing: &mut Timing) {
         while let Some(lane) = &self.lane {
             match lane.rx.try_recv() {
                 Ok(p) => self.acknowledge(editor, timing, p),
@@ -612,6 +639,9 @@ impl Paint {
                 }
             }
         }
+    }
+    pub fn poll(&mut self, editor: &mut Editor, timing: &mut Timing) {
+        self.take_ready(editor,timing);
         if self.lane.is_none() {
             // A thread creation failure must not make the canvas read-only.
             while let Some(t) = self.trails.front_mut() {
@@ -780,6 +810,7 @@ mod tests {
     use mousedraw_ink::Brush;
     mod fence;
     mod segments;
+    mod overlap;
 
     #[test]
     fn forecast_retracts_once_even_if_the_pen_and_worker_are_idle() {

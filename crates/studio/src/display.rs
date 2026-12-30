@@ -375,6 +375,9 @@ impl Desk {
         }
         self.view.layout(bounds);
         self.fit_around_controls(bounds);
+        // The visible tile prefix and the pending preview suffix must be
+        // captured together. No acknowledgement may land between them.
+        self.paint.before_canvas(&mut self.editor,&mut self.timing);
         let changes = self.editor.take_change();
         self.projection.invalidate(changes);
         if self.geometry.page_open(){return;}

@@ -142,7 +142,7 @@ impl Monitor{
                 });
             }
             ui.collapsing("帧、图层与保存",|ui:&mut Ui|{
-                rows(ui,"all",&[("整帧",&f.all),("取得交换链",&f.acquire),("工作台",&f.layout),
+                rows(ui,"all",&[("整帧",&f.all),("描画收发",&f.early_ink),("取得交换链",&f.acquire),("工作台",&f.layout),
                     ("编码和提交",&f.encode_and_submit),("呈现调用",&f.present),
                     ("切层到激活",&op.layer_activate),("切层到对应画布帧",&op.layer_projection),
                     ("定时保存发起",&op.automatic_launch),("请求保存发起",&op.explicit_launch)]);

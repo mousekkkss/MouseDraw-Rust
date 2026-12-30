@@ -214,7 +214,7 @@ fn paint(d:&mut Desk,strokes:&[Stroke;COUNT],paced:bool,gauge:&mut Monitor,t:&mu
     d.poll_resources();
 }
 
-fn compare(expected:&Document,got:&Document)->usize{
+pub(super) fn compare(expected:&Document,got:&Document)->usize{
     assert_eq!(expected.dimensions(),got.dimensions());
     assert_eq!(expected.depth,got.depth);
     assert_eq!(expected.layers.len(),got.layers.len());

@@ -10,7 +10,7 @@ fn event(phase:Phase,n:u64)->Pointer{
         pressure:if phase==Phase::Up{0.}else{0.75},tilt_x:0.,tilt_y:-0.1,azimuth:0.,buttons:u32::from(phase!=Phase::Up)}
 }
 fn frame(at:Instant)->Frame{
-    Frame{start:at,acquired:at,rendered:at,submitted:at,returned:at+Duration::from_millis(1),
+    Frame{start:at,acquiring:at,acquired:at,rendered:at,submitted:at,returned:at+Duration::from_millis(1),
         active:true,refresh:120.}
 }
 

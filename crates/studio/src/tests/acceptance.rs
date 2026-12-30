@@ -13,6 +13,7 @@ mod fixture;
 mod measure;
 mod mixed;
 mod pressure;
+mod pacing;
 mod sheets;
 mod projection;
 

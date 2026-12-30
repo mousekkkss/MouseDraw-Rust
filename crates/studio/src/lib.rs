@@ -197,7 +197,12 @@ impl App {
         if self.desk.size.contains(&0) {
             return Ok(None);
         }
+        // Release coalesced samples before waiting on the next surface,
+        // even on platforms where acquisition lasts most of an interval.
         let start = Instant::now();
+        self.desk.paint.before_acquire(&mut self.desk.editor,&mut self.desk.timing);
+        let acquiring = Instant::now();
+        let intake = acquiring.duration_since(start);
         let Some(frame) = target.acquire()? else {
             return Ok(Some(Duration::from_millis(8)));
         };
@@ -207,7 +212,7 @@ impl App {
         self.desk
             .timing
             .surface
-            .record(acquired.duration_since(start));
+            .record(acquired.duration_since(acquiring));
         target.gpu.refine.register(&target.gpu.device,&mut target.gpu.renderer,&mut self.desk);
         let (out, next) = self.desk.run(self.start.elapsed());
         target.gpu.refine.stage(&self.desk);
@@ -215,7 +220,7 @@ impl App {
         self.desk
             .timing
             .widgets
-            .record(rendered.duration_since(acquired));
+            .record(intake + rendered.duration_since(acquired));
         if std::mem::take(&mut self.desk.resources.trim_gpu) {
             mousedraw_composite_gpu::trim(&mut target.gpu.renderer);
         }
@@ -230,7 +235,7 @@ impl App {
             .record(submitted.duration_since(rendered));
         // Waiting for the previous flip is not CPU saturation. In particular
         // don't throttle all work on a perfectly paced high-refresh surface.
-        let work = submitted.duration_since(acquired);
+        let work = intake + submitted.duration_since(acquired);
         self.desk.resources.frame_ms = work.as_secs_f32() * 1000.;
         self.desk
             .timing
@@ -240,7 +245,7 @@ impl App {
         if self.desk.paint.diagnostics.active(){
             let active=self.desk.paint.busy()||self.desk.timing.interacting();
             self.desk.paint.diagnostics.present(paint::diagnostics::Frame{
-                start,acquired,rendered,submitted,returned:Instant::now(),active,refresh:self.desk.refresh,
+                start,acquiring,acquired,rendered,submitted,returned:Instant::now(),active,refresh:self.desk.refresh,
             });
         }
         self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);

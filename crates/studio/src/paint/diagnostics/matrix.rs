@@ -105,6 +105,7 @@ pub(super) const CEILINGS:[u16;9]=[60,75,90,120,144,165,180,240,u16::MAX];
 pub(super) struct Frames{
     pub interactive:[Rate;CEILINGS.len()],
     pub all:Series,
+    pub early_ink:Series,
     pub acquire:Series,
     pub layout:Series,
     pub encode_and_submit:Series,
@@ -116,6 +117,7 @@ pub(super) struct Frames{
 }
 pub(crate) struct Frame{
     pub start:Instant,
+    pub acquiring:Instant,
     pub acquired:Instant,
     pub rendered:Instant,
     pub submitted:Instant,
@@ -126,7 +128,8 @@ pub(crate) struct Frame{
 impl Frames{
     pub fn observe(&mut self,f:Frame){
         self.all.measure(f.start,f.returned);
-        self.acquire.measure(f.start,f.acquired);
+        self.early_ink.measure(f.start,f.acquiring);
+        self.acquire.measure(f.acquiring,f.acquired);
         self.layout.measure(f.acquired,f.rendered);
         self.encode_and_submit.measure(f.rendered,f.submitted);
         self.present.measure(f.submitted,f.returned);
@@ -194,7 +197,7 @@ mod tests{
         for (ms,hz,active) in [(0,60.,true),(16,60.,true),(30,60.,false),
             (2800,60.,true),(2809,120.,true),(2816,120.,true),(2838,120.,true)]{
             let start=t+Duration::from_millis(ms);
-            frames.observe(Frame{start,acquired:start,rendered:start,submitted:start,
+            frames.observe(Frame{start,acquiring:start,acquired:start,rendered:start,submitted:start,
                 returned:start+Duration::from_millis(2),active,refresh:hz});
         }
         assert_eq!(frames.all.n,7);
