@@ -143,7 +143,9 @@ impl Desk {
         if self.selection_captured(){return;}
         self.selections.tool=id.filter(|c|matches!(*c,271..=273|328..=338)&&Self::selection_supports(*c));
     }
-    pub fn selection_captured(&self)->bool{self.selections.drag.is_some()}
+    pub fn selection_captured(&self)->bool{
+        self.selections.drag.is_some()||self.selections.creative.as_ref().is_some_and(|s|s.captured())
+    }
     pub fn selection_tool_reset(&mut self){
         if self.creative_selecting()&&!self.creative_selection_close(true){return;}
         self.selection_interrupt();
@@ -151,6 +153,7 @@ impl Desk {
         self.selections.tool=None;
     }
     pub fn selection_interrupt(&mut self){
+        if let Some(s)=self.selections.creative.as_mut(){s.interrupt();}
         if let Some(drag)=self.selections.drag.take(){
             if let Some(path)=&mut self.selections.path{
                 path.points.truncate(drag.fixed);
@@ -166,8 +169,10 @@ impl Desk {
         if self.selections.dialog.take().is_some(){self.selections.revert_options();return true;}
         if self.selections.busy(){
             self.selections.job=None; self.selections.pending.clear();
+            self.creative_polled(false);
             self.message="已取消选区处理".into();return true;
         }
+        if let Some(s)=self.selections.creative.as_mut()&&s.drawing(){s.drop_path();return true;}
         if self.creative_selecting(){return self.creative_selection_close(false);}
         if let Some(quick)=self.selections.quick.take(){
             quick.original.restore(self);
@@ -187,7 +192,9 @@ impl Desk {
             return true;
         }
         if self.selections.busy(){
-            if !redo&&self.selections.pending.pop_back().is_none(){self.selections.job=None;}
+            if !redo&&self.selections.pending.pop_back().is_none(){
+                self.selections.job=None;self.creative_polled(false);
+            }
             return true;
         }
         if let Some(quick)=&mut self.selections.quick{
@@ -261,6 +268,16 @@ impl Desk {
     pub fn selection_command(&mut self,code:u16)->bool{
         if !Self::selection_supports(code){return false;}
         if self.selection_captured(){return true;}
+        if self.creative_active(){
+            let slot=match code{272=>Some(0),271=>Some(1),273=>Some(2),335|336=>Some(3),331=>Some(4),328=>Some(6),_=>None};
+            if let Some(slot)=slot{
+                self.creative_selection_tool(slot);
+                if matches!(code,335|336)&&self.creative_selection_brush(){
+                    self.selections.options.mode=if code==336{Mode::Subtract}else{Mode::Add};
+                }
+                return true;
+            }
+        }
         self.finish_ink();
         self.check_selection_project();
         if code==205{

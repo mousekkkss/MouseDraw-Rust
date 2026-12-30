@@ -46,6 +46,9 @@ fn snap_axis(a:Point,b:Point)->Point{
 
 impl Desk{
     pub fn selection_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
+        if self.selections.creative.as_ref().is_some_and(|s|s.captured()){
+            return self.creative_contour_pointer(p,pos);
+        }
         if let Some(drag)=self.selections.drag.as_ref(){
             let first=drag.first;
             let start=drag.origin;
@@ -95,12 +98,14 @@ impl Desk{
         if p.phase!=Phase::Down || !self.in_canvas(pos) || !self.input.ink_tool() || self.input.space ||
             p.buttons&4!=0 || self.input.contact.is_some() {return false;}
         if p.source==Device::Mouse&&p.buttons&2!=0{
+            if self.creative_drawing(){self.close_creative_path();return true;}
             if self.selections.path.is_some(){self.close_selection_path();return true;}
             return false;
         }
         let side=p.source==Device::Pen&&p.buttons&2!=0;
         if side&&self.controls.barrel==Barrel::Pick{return false;}
         if self.selections.painting()&&self.raw.modifiers.alt{return false;}
+        if self.creative_selecting()&&(self.cancel_creative_popup()||self.creative_contour_pointer(p,pos)){return true;}
         if !self.view.hit(pos)&&self.selections.path.is_none(){return false;}
         if self.selections.tool.is_none()&&!self.selections.painting(){
             self.message="正在处理选区…".into();return true;
@@ -112,8 +117,15 @@ impl Desk{
         let sel=self.current_mask();
         let eraser=p.source==Device::Eraser||p.buttons&8!=0||side&&self.controls.barrel==Barrel::Erase;
         if eraser&&matches!(code,335|336){code=336;}
-        let mode=operation(self.selections.options.mode,code,sel.is_some(),m.shift,m.alt);
-        if self.creative_selecting()&&sel.is_none()&&matches!(self.selections.options.mode,Mode::Subtract|Mode::Intersect){
+        // A later gesture can arrive while its predecessor is still a job.
+        // Keep the explicit tablet operation until that predecessor resolves.
+        let mode=if self.creative_selecting(){
+            if code==336{Mode::Subtract}else{match (m.shift,m.alt){
+                (true,true)=>Mode::Intersect,(true,false)=>Mode::Add,(false,true)=>Mode::Subtract,
+                _=>self.selections.options.mode,
+            }}
+        }else{operation(self.selections.options.mode,code,sel.is_some(),m.shift,m.alt)};
+        if self.creative_selecting()&&sel.is_none()&&!self.selections.busy()&&matches!(mode,Mode::Subtract|Mode::Intersect){
             self.message="请先建立选区".into();return true;
         }
         if !self.creative_selecting()&&mode==Mode::Replace&&matches!(code,271|272|328)&&!m.shift&&!m.alt

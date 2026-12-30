@@ -107,6 +107,18 @@ fn cancellation_and_reveal_preserve_the_old_canvas_and_editor_undo(){
 }
 
 impl Desk{
+    pub(crate) fn creative_page_example(&mut self,code:u16){
+        self.creative_example(0);
+        assert!(self.run_command(code));
+        let page=self.geometry.page.as_mut().unwrap();
+        assert!(page.sketch.is_some());
+        let [w,h]=page.m.size;
+        match code{
+            60=>page.m.set_dimensions(0,w*0.80,false),
+            64=>page.m.level_drag([w*0.1,h*0.3],[w*0.8,h*0.46],true,false,1.),
+            _=>{page.m.rect=[w*0.12,h*0.10,w*0.87,h*0.90];page.m.normalize();}
+        }
+    }
     pub(crate) fn page_example(&mut self,code:u16){
         assert!(self.run_command(code));
         let page=self.geometry.page.as_mut().unwrap();

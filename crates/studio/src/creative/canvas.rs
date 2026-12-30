@@ -60,6 +60,10 @@ fn symmetry(p:&Painter,v:&View,sym:Symmetry,prefs:&crate::guides::Preferences,in
 impl Desk{
     pub(crate) fn creative_overlay(&mut self,ui:&Ui){
         self.view.locked=self.creative_camera_locked();
+        if self.creative_selecting(){
+            self.creative.handles.clear();
+            return
+        }
         let v=self.view;
         if !v.rect.is_positive()||self.geometry.active(){return}
         let creative=self.creative_active();

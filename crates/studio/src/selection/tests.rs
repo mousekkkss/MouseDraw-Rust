@@ -8,6 +8,68 @@ fn tablet()->Desk{
     d
 }
 #[test]
+fn tablet_oval_refit_subtracts_once_from_original_base_and_keeps_live_handles(){
+    let mut d=tablet();
+    d.creative_selection_tool(6);
+    d.creative_operation(176);
+    d.selections.options.mode=Mode::Subtract;
+    for (i,(a,b)) in [((83.,65.),(113.,65.)),((113.,65.),(97.,65.))].into_iter().enumerate(){
+        let t=i as u64*50000;
+        assert!(gesture(&mut d,Device::Pen,7,Phase::Down,a.0,a.1,t));
+        assert!(gesture(&mut d,Device::Pen,7,Phase::Up,b.0,b.1,t+20000));
+        wait(&mut d);
+        let m=d.current_mask().unwrap();
+        assert_eq!(m.value(84,65),0);
+        assert_eq!(m.value(108,65),if i==0{0}else{65535});
+    }
+    assert!(d.selection_history(false));
+    assert_eq!(d.current_mask().unwrap().value(108,65),0);
+    assert!(d.selection_history(true));
+    assert_eq!(d.current_mask().unwrap().value(108,65),65535);
+    assert!(d.creative_selection_close(false));
+    assert!(d.editor.doc().selection.is_none());
+}
+#[test]
+fn tablet_closed_curve_and_straight_polygon_have_distinct_coverage(){
+    for curved in [false,true]{
+        let mut d=tablet();
+        d.creative_selection_tool(if curved{5}else{4});
+        for (n,(x,y)) in [(43.,44.),(133.,44.),(135.,106.),(43.,106.)].into_iter().enumerate(){
+            let t=500000*(n+1)as u64;
+            assert!(gesture(&mut d,Device::Pen,7,Phase::Down,x,y,t));
+            assert!(gesture(&mut d,Device::Pen,7,Phase::Up,x,y,t+10000));
+        }
+        if curved{
+            assert!(gesture(&mut d,Device::Pen,7,Phase::Down,88.,44.,2600000));
+            assert!(gesture(&mut d,Device::Pen,7,Phase::Up,88.,23.,2610000));
+        }
+        assert!(d.creative_drawing()&&!d.selections.busy());
+        assert!(d.selection_enter());wait(&mut d);
+        let m=d.editor.doc().selection.as_ref().unwrap();
+        assert_eq!(m.value(88,60),65535);
+        assert_eq!(m.value(88,30),if curved{65535}else{0});
+    }
+}
+#[test]
+fn queued_tablet_additions_and_brush_preferences_are_private(){
+    let mut d=tablet();
+    let before=d.selections.options.clone();
+    d.creative_selection_tool(1);
+    for x in [14.,132.]{
+        assert!(gesture(&mut d,Device::Pen,3,Phase::Down,x,30.,1100));
+        assert!(gesture(&mut d,Device::Pen,3,Phase::Up,x+28.,64.,11100));
+    }
+    wait(&mut d);
+    let m=d.current_mask().unwrap();
+    assert_eq!(m.value(30,44),65535);
+    assert_eq!(m.value(150,44),65535);
+    d.creative_selection_tool(3);
+    d.creative_selection_set_pen(56.,0.26,true);
+    assert_eq!(d.creative_selection_pen(),Some((56.,0.26,true)));
+    assert!(d.creative_selection_close(false));
+    assert_eq!(d.selections.options,before);
+}
+#[test]
 fn tablet_selection_keeps_a_private_mask_and_applies_one_transaction(){
     let mut d=tablet();
     let revision=d.editor.revision();

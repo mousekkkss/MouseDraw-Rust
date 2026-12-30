@@ -264,7 +264,10 @@ impl Desk {
         if self.shell.options.layout == mode {
             return;
         }
-        if self.creative_active()&&!matches!(mode,Mode::Tablet|Mode::Sketch){self.creative_detach();}
+        if self.creative_active()&&!matches!(mode,Mode::Tablet|Mode::Sketch){
+            if self.creative_selecting()&&!self.creative_selection_close(true){return}
+            self.creative_detach();
+        }
         self.shell.options.layout = mode;
         self.shell.chooser = false;
         self.shell.tool_window = false;

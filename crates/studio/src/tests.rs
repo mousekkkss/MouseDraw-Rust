@@ -420,6 +420,21 @@ fn offscreen_draw_and_readback() {
         ("creative-navigator",true,1280,800),
         ("creative-portrait",true,800,1280),
         ("creative-compact",true,384,720),
+        ("creative-crop",true,1280,800),
+        ("creative-resize",true,1280,800),
+        ("creative-straighten",true,1280,800),
+        ("creative-text",true,1280,800),
+        ("creative-text-format",true,760,475),
+        ("creative-text-size",true,1280,800),
+        ("creative-text-input",true,800,1280),
+        ("creative-select-ellipse",true,1280,800),
+        ("creative-select-menu",true,1280,800),
+        ("creative-select-fuzz",true,1280,800),
+        ("creative-select-path",true,1280,800),
+        ("creative-repeat-axis",true,1280,800),
+        ("creative-repeat-path",true,1280,800),
+        ("creative-repeat-stitch",true,1280,800),
+        ("creative-repeat-tile",true,1280,800),
         ("creative-edit",true,1280,800),
         ("creative-clone",true,1280,800),
         ("creative-width",true,1280,800),
@@ -589,6 +604,21 @@ fn offscreen_draw_and_readback() {
             "creative-kaleidoscope"=>d.creative_example(5),
             "creative-navigator"=>d.creative_example(6),
             "creative-portrait"|"creative-compact"=>d.creative_example(1),
+            "creative-crop"=>d.creative_page_example(268),
+            "creative-resize"=>d.creative_page_example(60),
+            "creative-straighten"=>d.creative_page_example(64),
+            "creative-text"=>d.creative_text_example(0),
+            "creative-text-format"=>d.creative_text_example(1),
+            "creative-text-size"=>d.creative_text_example(2),
+            "creative-text-input"=>d.creative_text_example(3),
+            "creative-select-ellipse"=>d.creative_selection_example(0),
+            "creative-select-menu"=>d.creative_selection_example(1),
+            "creative-select-fuzz"=>d.creative_selection_example(2),
+            "creative-select-path"=>d.creative_selection_example(3),
+            "creative-repeat-axis"=>d.creative_repeat_example(0),
+            "creative-repeat-path"=>d.creative_repeat_example(1),
+            "creative-repeat-stitch"=>d.creative_repeat_example(2),
+            "creative-repeat-tile"=>d.creative_repeat_example(3),
             "creative-edit"=>d.creative_example(11),
             "creative-clone"=>d.creative_example(7),
             "creative-width"=>d.creative_example(8),
@@ -761,11 +791,11 @@ fn offscreen_draw_and_readback() {
             }
         }
         let await_effect=name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
-        if matches!(name,"dock-patterns"|"channels")||matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
+        if name.starts_with("creative-select-")||matches!(name,"dock-patterns"|"channels")||matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
             loop{
-                let ready=if name=="dock-patterns"{d.patterns.quick_ready().and_then(|p|d.selections.channel_ready().map(|q|q&&p))}else if name=="channels"{d.selections.channel_ready()}else if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("layer-style"){d.styles.preview_ready()}else if name.starts_with("gradient-"){d.gradient.preview_ready()}else if name.starts_with("pattern-"){d.patterns.preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
+                let ready=if name.starts_with("creative-select-"){Ok(d.creative_selection_ready())}else if name=="dock-patterns"{d.patterns.quick_ready().and_then(|p|d.selections.channel_ready().map(|q|q&&p))}else if name=="channels"{d.selections.channel_ready()}else if matches!(name,"perspective"|"perspective-tablet"){d.retouch.perspective_preview_ready()}else if name.starts_with("layer-style"){d.styles.preview_ready()}else if name.starts_with("gradient-"){d.gradient.preview_ready()}else if name.starts_with("pattern-"){d.patterns.preview_ready()}else if name.starts_with("bucket"){d.bucket.preview_ready()}else if name.starts_with("content-scale"){d.scaling.preview_ready()}else if name=="frame-mask"{d.frame_mask_ready()}else if name=="layer-comps"{d.history_tools.comp_ready()}else if name=="repair-lab"{d.retouch.repair_preview_ready()}else if await_effect{d.filters.preview_ready()}else if name=="export-workbench"{d.interchange.preview_ready()}else{d.selections.preview_ready()};
                 if ready.unwrap_or_else(|err|panic!("{name}: {err}")){break;}
                 assert!(std::time::Instant::now()<timeout,"{name} preview never completed");
                 std::thread::sleep(Duration::from_millis(50));

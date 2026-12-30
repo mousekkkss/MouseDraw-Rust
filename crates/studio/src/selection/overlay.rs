@@ -156,6 +156,8 @@ fn render(grid:Grid,sel:Option<&Selection>,tint:Tint,edges:bool,w:Work<'_>)->Res
     Ok(Image{pixels:image,edges:lines,bounds})
 }
 impl Overlay{
+    #[cfg(test)]
+    pub(super) fn ready(&self)->bool{self.cache.is_some()&&self.pending.is_none()}
     pub fn invalidate(&mut self){self.cache=None;self.pending=None;self.retry=0.;}
     pub fn bounds(&self)->Option<[u32;4]>{self.cache.as_ref().and_then(|c|c.bounds)}
 }
@@ -249,6 +251,7 @@ impl Desk{
             }
         }else{self.selections.overlay.invalidate();}
         self.selection_drag_overlay(&painter);
+        if outside{self.creative_contour(&painter);}
     }
     fn selection_drag_overlay(&self,painter:&egui::Painter){
         let view=self.view;
@@ -333,5 +336,23 @@ fn hatch(mesh:&mut Mesh,corners:[Pos2;4],bounds:Rect){
         let base=mesh.vertices.len()as u32;
         for &(pos,uv) in &strip{mesh.vertices.push(Vertex{pos,uv,color});}
         for j in 2..strip.len()as u32{mesh.indices.extend([base,base+j-1,base+j]);}
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn diagonal_outside_mask_preserves_uv_after_rotation_and_mirroring(){
+    let mut v=View::new([260,148]);
+    v.layout(Rect::from_min_size(Pos2::ZERO,vec2(700.,474.)));
+    v.radians=0.615;
+    v.mirror=true;
+    let mut mesh=Mesh::default();
+    hatch(&mut mesh,v.corners(Pos2::ZERO,v.size.to_pos2()),v.rect);
+    assert!(mesh.indices.len()>48);
+    for vertex in &mesh.vertices{
+        let p=(vertex.uv.to_vec2()*v.size).to_pos2();
+        assert!(v.screen(p).distance(vertex.pos)<0.001);
+        let d=(vertex.pos.x+vertex.pos.y)*std::f32::consts::FRAC_1_SQRT_2;
+        assert!((d-(d/12.).round()*12.).abs()<0.73);
     }
 }

@@ -6,7 +6,7 @@ use egui::{Align2,Color32 as C,FontId,Pos2,Rect,Stroke,Ui,Vec2,pos2,vec2};
 use mousedraw_canvas::{InkPoint,StrokeSpec,Tool};
 use std::collections::{BTreeMap,VecDeque};
 
-mod geometry;
+pub(crate) mod geometry;
 mod track;
 mod draw;
 mod input;

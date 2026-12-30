@@ -4,6 +4,7 @@ use model::{from_center,MAX};
 use egui::Modifiers;
 use tx::scale;
 mod lines;
+mod sketch;
 
 #[derive(PartialEq,Eq,Clone,Copy)]
 enum Hit{Hand,Move,Draw,Line,Rotate,Handle(usize)}
@@ -54,17 +55,38 @@ impl Page{
     fn hit(&self,pos:Pos2,touch:bool,hand:bool)->Hit{
         let m=self.m;
         if hand||self.hand||m.kind==Kind::Trim{return Hit::Hand;}
+        if let Some(sketch)=&self.sketch{
+            if sketch.locked{return Hit::Hand;}
+            if m.kind==Kind::Level{return if sketch.line{Hit::Line}else{Hit::Rotate};}
+        }
         let p=pt(self.view.document(pos));
         let quad=m.crop_quad();
         let reach=if touch{19.}else{9.}/f64::from(self.view.zoom);
         if self.draw&&m.kind.frame(){return Hit::Draw;}
         if let Some(i)=frame::nearest(anchors(quad),p,reach){return Hit::Handle(i);}
+        if self.sketch.is_some(){
+            // Every edge remains draggable even with a toolbar over its
+            // middle handle. Only the classic crop rotates from outside.
+            let [l,t,r,b]=m.rect;
+            if p[0]>=l&&p[0]<=r{
+                if (p[1]-t).abs()<=reach{return Hit::Handle(1);}
+                if (p[1]-b).abs()<=reach{return Hit::Handle(5);}
+            }
+            if p[1]>=t&&p[1]<=b{
+                if (p[0]-r).abs()<=reach{return Hit::Handle(3);}
+                if (p[0]-l).abs()<=reach{return Hit::Handle(7);}
+            }
+            return if m.kind==Kind::Crop&&inside(quad,p){Hit::Move}else{Hit::Hand};
+        }
         if m.kind==Kind::Level{return Hit::Line;}
         if m.kind==Kind::Resize{return Hit::Hand;}
         if inside(quad,p){Hit::Move}
         else if m.kind==Kind::Crop{Hit::Rotate}else{Hit::Hand}
     }
     pub(super) fn pointer(&mut self,p:Pointer,pos:Pos2,mods:Modifiers,touch:bool,hand:bool)->bool{
+        if self.drag.is_none()&&self.pinch.is_none()&&self.sketch.as_ref().is_some_and(|v|v.bar.contains(pos)){
+            return false;
+        }
         let up=p.phase==Phase::Up;
         let cancel=matches!(p.phase,Phase::Cancel|Phase::Leave);
         if let Some(g)=&mut self.pinch{
@@ -152,6 +174,9 @@ impl Page{
                     }
                 }
             }
+            Hit::Rotate|Hit::Line if enough&&self.sketch.is_some()&&next.kind==Kind::Level=>{
+                next.level_drag(start,end,hit==Hit::Line,mods.shift,f64::from(d.view.zoom));
+            }
             Hit::Rotate if enough=>{
                 let c=center(next.rect);
                 let a=(angle(sub(end,c))-angle(sub(start,c))).to_degrees();
@@ -195,6 +220,7 @@ impl Page{
             self.drag=None;self.tip=None;
             self.remember(old);
             if hit==Hit::Draw{self.draw=false;}
+            if hit==Hit::Line&&let Some(sketch)=&mut self.sketch{sketch.line=false;}
         }
         true
     }
@@ -214,6 +240,7 @@ impl Page{
     }
     pub(super) fn board(&mut self,d:&mut Desk,ui:&mut Ui,area:Rect,touch:bool){
         if !area.is_positive(){return;}
+        if self.sketch.is_some(){self.sketch_board(d,ui,area,touch);return;}
         let dark=ui.visuals().dark_mode;
         let mut body=section(ui,"crop-board",area);
         let painter=body.painter_at(area);

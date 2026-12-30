@@ -102,6 +102,7 @@ impl Desk{
         self.creative.navigator.close();
     }
     pub(crate) fn creative_toggle(&mut self){
+        if self.creative_selecting()&&!self.creative_selection_close(true){return}
         self.shell.options.creative=!self.shell.options.creative;
         if self.shell.options.creative{
             if !matches!(self.shell.layout(self.context.screen_rect().width()),Mode::Tablet|Mode::Sketch){

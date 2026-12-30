@@ -25,6 +25,7 @@ impl Kind{
 #[derive(Clone,Copy,PartialEq,Debug)]
 pub struct Model{
     pub kind:Kind,pub size:Pt,pub rect:Bounds,pub quad:Quad,pub angle:f64,
+    pub flip:[bool;2],
     pub line:Option<[Pt;2]>,pub ratio:usize,pub aspect:Pt,pub dpi:f32,
     pub output:Option<Pt>,pub grid:usize,pub variant:u8,pub shade:f32,pub outside:bool,
     pub relative:bool,pub unit:usize,pub anchor:Option<Pt>,pub tint:usize,pub custom:[u8;3],
@@ -35,7 +36,7 @@ impl Model{
         let size=d.dimensions().map(f64::from);
         let rect=tx::canvas(d.dimensions());
         let mut state=Self{
-            kind,size,rect,quad:rectangle(rect),angle:0.,line:None,ratio:usize::from(kind==Kind::Resize),
+            kind,size,rect,quad:rectangle(rect),angle:0.,flip:[false;2],line:None,ratio:usize::from(kind==Kind::Resize),
             aspect:size,dpi:d.dpi.clamp(1.,2400.),output:None,grid:if kind==Kind::Perspective{5}else{0},
             variant:0,shade:0.35,outside:kind==Kind::Canvas,relative:false,unit:0,anchor:Some([0.5;2]),
             tint:0,custom:[250,247,238],remove:false,trim:Default::default(),

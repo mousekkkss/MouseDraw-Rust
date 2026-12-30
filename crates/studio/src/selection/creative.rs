@@ -3,6 +3,9 @@
 //! Only the check mark (or a command needing pixels) commits the mask.
 use super::*;
 mod bar;
+mod contour;
+#[cfg(test)]
+mod examples;
 
 #[derive(Default,Clone,Copy,Debug,PartialEq,Eq)]
 enum Popup{#[default]None,Tools,Options,Clipboard,Combine}
@@ -21,13 +24,19 @@ pub(super) struct Session{
     past:VecDeque<Mask>,
     future:Vec<Mask>,
     pending_accept:bool,
+    sketch:contour::Sketch,
 }
 fn bytes(m:&Mask)->usize{m.as_ref().map_or(0,Selection::bytes)}
 fn same(a:&Mask,b:&Mask)->bool{
     matches!((a,b),(None,None))||a.as_ref().zip(b.as_ref()).is_some_and(|(a,b)|a.same(b))
 }
 impl Session{
+    pub(super) fn captured(&self)->bool{self.sketch.captured()}
+    pub(super) fn interrupt(&mut self){self.sketch.cancel();}
+    pub(super) fn drawing(&self)->bool{self.sketch.drawing()}
+    pub(super) fn drop_path(&mut self){self.sketch=contour::Sketch::default();}
     pub(super) fn store(&mut self,next:Mask,budget:usize){
+        self.sketch.stored();
         if same(&self.current,&next){return;}
         self.future.clear();
         self.past.push_back(std::mem::replace(&mut self.current,next));
@@ -38,6 +47,7 @@ impl Session{
     }
     pub(super) fn step(&mut self,redo:bool){
         self.pending_accept=false;
+        if self.sketch.step(redo){return;}
         if redo{
             if let Some(v)=self.future.pop(){
                 self.past.push_back(std::mem::replace(&mut self.current,v));
@@ -57,6 +67,24 @@ impl Session{
 
 impl Desk{
     pub(crate) fn creative_selecting(&self)->bool{self.selections.creative.is_some()}
+    pub(super) fn creative_drawing(&self)->bool{
+        self.selections.creative.as_deref().is_some_and(Session::drawing)
+    }
+    pub(crate) fn creative_selection_brush(&self)->bool{
+        self.selections.creative.as_ref().is_some_and(|s|s.tool==3)
+    }
+    pub(crate) fn creative_selection_pen(&self)->Option<(f32,f32,bool)>{
+        let o=&self.selections.options;
+        self.creative_selection_brush().then_some((o.diameter,o.opacity,o.mode==Mode::Subtract))
+    }
+    pub(crate) fn creative_selection_set_pen(&mut self,size:f32,opacity:f32,subtract:bool){
+        if !self.creative_selection_brush()||!size.is_finite()||!opacity.is_finite(){return;}
+        let o=&mut self.selections.options;
+        o.diameter=size.clamp(1.,1200.);
+        o.opacity=opacity.clamp(0.,1.);
+        o.mode=if subtract{Mode::Subtract}else{Mode::Add};
+        self.context.request_repaint();
+    }
     pub(crate) fn creative_selection(&mut self){
         if self.creative_selecting(){self.creative_selection_close(true);}
         else{self.creative_selection_tool(0);}
@@ -77,17 +105,19 @@ impl Desk{
                 before:doc.selection.as_ref().map(Selection::token),
                 current:doc.selection.clone(),past:VecDeque::new(),future:Vec::new(),
                 options:self.selections.options.clone(),previous:Previous::capture(self),
-                hidden:self.selections.hidden,tool,popup:Popup::None,pending_accept:false,
+                hidden:self.selections.hidden,tool,popup:Popup::None,pending_accept:false,sketch:Default::default(),
             }));
             self.selections.hidden=false;
             self.selections.options.mode=Mode::Add;
             self.selections.overlay.invalidate();
             self.input.clear_tools();
         }
-        if self.selections.path.is_some(){
+        if self.selections.busy(){self.message="正在处理选区…".into();return;}
+        if self.selections.path.is_some()||self.creative_drawing(){
             self.message="请先闭合路径，或按 Esc 放弃当前路径".into();return;
         }
         let s=self.selections.creative.as_mut().unwrap();
+        if s.tool!=tool{s.drop_path();}
         s.tool=tool;
         s.popup=Popup::None;
         self.selections.options.contiguous=tool!=7;
@@ -99,7 +129,7 @@ impl Desk{
     pub(crate) fn creative_selection_close(&mut self,apply:bool)->bool{
         let Some(s)=self.selections.creative.as_ref()else{return true;};
         if apply{
-            if self.selections.busy()||self.selection_captured()||self.selections.path.is_some(){
+            if self.selections.busy()||self.selection_captured()||self.selections.path.is_some()||s.drawing(){
                 self.message="请先完成当前选区".into();return false;
             }
             let doc=self.editor.doc();
@@ -122,13 +152,17 @@ impl Desk{
     }
     pub(super) fn cancel_creative_popup(&mut self)->bool{
         let Some(s)=self.selections.creative.as_mut()else{return false;};
-        s.pending_accept=false;
         if s.popup==Popup::None{return false;}
+        s.pending_accept=false;
         s.popup=Popup::None;
         self.context.request_repaint();
         true
     }
     pub(super) fn creative_accept(&mut self){
+        if self.creative_drawing()&&!self.selections.busy(){
+            self.close_creative_path();
+            if !self.selections.busy(){return;}
+        }
         if self.selections.path.is_some(){self.close_selection_path();}
         if self.selections.path.is_some(){return;}
         if self.selections.busy(){
@@ -136,6 +170,7 @@ impl Desk{
         }else{self.creative_selection_close(true);}
     }
     pub(super) fn creative_polled(&mut self,success:bool){
+        if let Some(s)=self.selections.creative.as_mut(){s.sketch.complete(success);}
         if !success{
             if let Some(s)=self.selections.creative.as_mut(){s.pending_accept=false;}
         }else if self.selections.creative.as_ref().is_some_and(|s|s.pending_accept)&&!self.selections.busy(){
@@ -144,7 +179,7 @@ impl Desk{
     }
     pub(super) fn creative_operation(&mut self,code:u16){
         if !self.creative_selecting()||self.selection_captured(){return;}
-        if self.selections.busy()||self.selections.path.is_some(){
+        if self.selections.busy()||self.selections.path.is_some()||self.creative_drawing(){
             self.message="请先完成当前选区".into();return;
         }
         if self.current_mask().is_none()&&!matches!(code,176|32|33|259){

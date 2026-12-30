@@ -380,6 +380,33 @@ impl Preview{
     fn frame(&self,t:&Spec)->[f32;4]{
         self.shown.as_ref().map_or([0.,0.,t.box_width.max(t.character.size),t.box_height.max(t.character.size)],|v|v.metrics.frame)
     }
+    pub(super) fn creative_frame(&self,t:&Spec)->[f32;4]{
+        let [x,y,w,h]=self.frame(t);
+        let scale=if let Some(shot)=&self.shown{
+            t.character.size/shot.spec.character.size.max(1.)
+        }else{1.};
+        let w=if t.box_width>0.{t.box_width}else{(w*scale).max(t.character.size*0.4)};
+        let h=if t.box_height>0.{t.box_height}else{(h*scale).max(t.character.size*0.4)};
+        [x,y,w,h]
+    }
+    pub(super) fn creative_paint(&mut self,p:&egui::Painter,v:&crate::View,t:&Spec,editing:bool,serial:u64){
+        self.surface=None;
+        let Some(base)=&self.base else{return};
+        let show_complete=editing&&self.shown.as_ref().is_some_and(|s|s.serial==serial);
+        if editing&&self.problem.is_empty(){
+            let id=if let Some(s)=&self.shown&&show_complete{s.complete.id()}else{base.background.id()};
+            let corners=v.corners(Pos2::ZERO,v.size.to_pos2());
+            p.add(egui::Shape::convex_polygon(corners.to_vec(),C::from_gray(222),Stroke::NONE));
+            creative::sheet(p,v,id,|q|q);
+        }
+        if !show_complete&&self.problem.is_empty()&&!t.value.trim().is_empty()&&let Some(shot)=&self.shown{
+            let ratio=t.character.size/shot.spec.character.size.max(1.);
+            creative::sheet(p,v,shot.ink.id(),|q|{
+                let local=shot.spec.local(q);
+                t.world(Point::new(local.x*ratio,local.y*ratio))
+            });
+        }
+    }
     fn handles(&self,t:&Spec,image:Rect)->Handles{
         Handles::new(t,self.frame(t),self.shown.as_ref().and_then(|v|v.metrics.start),image,self.camera.scale())
     }

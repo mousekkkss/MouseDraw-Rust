@@ -6,7 +6,7 @@ pub(super) const MAX_NODES:usize=512;
 const MAX_STEPS:usize=16384;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub(super) struct Knot{
+pub(crate) struct Knot{
     pub at:Pos2,
     pub smooth:bool,
     pub handle:Option<Vec2>,
@@ -57,7 +57,7 @@ impl Block{
 }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub(super) struct Bow{pub a:Pos2,pub b:Pos2,pub rise:f32}
+pub(crate) struct Bow{pub a:Pos2,pub b:Pos2,pub rise:f32}
 impl Bow{
     fn normal(self)->Vec2{let a=(self.b-self.a).normalized();vec2(-a.y,a.x)}
     pub fn mid(self)->Pos2{self.a.lerp(self.b,0.5)+self.normal()*self.rise}
@@ -119,7 +119,7 @@ impl Ring{
 }
 
 #[derive(Clone,Debug,Default,PartialEq)]
-pub(super) struct Draft{
+pub(crate) struct Draft{
     pub nodes:Vec<Knot>,
     pub closed:bool,
     pub locked:bool,

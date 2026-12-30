@@ -60,6 +60,12 @@ impl Desk{
         if self.creative.suspended{self.tracing.suspend(false);self.creative.suspended=false;}
         self.creative.switch(self.projects.current.key,self.editor.doc().dimensions());
         self.creative.bounds.clear();
+        let selecting=self.creative_selecting();
+        if selecting&&!self.creative_selection_brush(){
+            self.creative.pane=None;
+            self.creative.picker=None;
+            return
+        }
         let screen=ctx.screen_rect();
         let pane=self.creative.pane;
         let reserve=self.shell.window_width();
@@ -82,7 +88,12 @@ impl Desk{
                 center=base;
             }
         }
-        self.creative.bounds.extend([home,strip,center]);
+        if selecting{
+            center=Rect::from_center_size(center.center(),vec2(center.width().min(208.),center.height()));
+        }
+        self.creative.bounds.push(center);
+        if !selecting{
+        self.creative.bounds.extend([home,strip]);
         island(ctx,"creative-home",home,false,|ui,r|{
             let button=ui.interact(r,ui.id().with("home"),Sense::click()).on_hover_text("主页");
             let center=r.center();
@@ -97,7 +108,9 @@ impl Desk{
                 if icon(ui,r,Icon::Settings,"辅助设置",pane==Some(Pane::Parameters),22.).clicked(){self.creative_panel(Pane::Parameters);}
             });
         }
+        }
         self.brush_bar(ctx,center);
+        if !selecting{
         island(ctx,"creative-strip",strip,false,|ui,r|{
             let w=r.width()/4.;
             for (i,(ic,label,selected)) in [
@@ -117,6 +130,7 @@ impl Desk{
         let y=(base.bottom()+8.).max(screen.top()+if tabs{119.}else{66.});
         self.badges(ctx,screen,y);
         self.navigator_ui(ctx,screen);
+        }
         let Some(current)=self.creative.pane else{return};
         let rect=match current{
             Pane::Catalog|Pane::Edit=>catalog_rect(screen),
@@ -147,7 +161,7 @@ impl Desk{
         island(ctx,"creative-popup",rect,true,|ui,r|{
             let title=match current{
                 Pane::Catalog=>"创作",Pane::Parameters=>"辅助设置",Pane::Size=>"笔径",
-                Pane::Power if self.tool==mousedraw_ink::Tool::Smudge=>"涂抹力度",Pane::Power=>"不透明度",
+                Pane::Power if !selecting&&self.input.extra!=Some(275)&&self.tool==mousedraw_ink::Tool::Smudge=>"涂抹力度",Pane::Power=>"不透明度",
                 Pane::Edit=>"编辑",Pane::More=>"更多",
             };
             let top=r.top()+25.;
@@ -254,8 +268,18 @@ impl Desk{
     }
     fn brush_bar(&mut self,ctx:&Context,rect:Rect){
         island(ctx,"creative-ink",rect,false,|ui,r|{
-            let w=(r.width()-8.)/6.;
+            let pen=self.creative_selection_pen();
+            let w=(r.width()-8.)/if pen.is_some(){4.}else{6.};
             let slot=|i:usize|Rect::from_min_size(r.min+vec2(4.+i as f32*w,5.),vec2(w,51.));
+            if let Some((size,power,subtract))=pen{
+                self.creative.picker=None;
+                for (i,(ic,label)) in [(Icon::Brush,"加选"),(Icon::Eraser,"减选")].into_iter().enumerate(){
+                    if icon(ui,slot(i),ic,label,subtract==(i==1),23.).clicked(){
+                        self.creative.pane=None;
+                        self.creative_selection_set_pen(size,power,i==1);
+                    }
+                }
+            }else{
             for (i,(code,ic,label)) in [(259,Icon::Brush,"画笔"),(276,Icon::Blend,"涂抹"),(260,Icon::Eraser,"橡皮")].into_iter().enumerate(){
                 let selected=self.tool_id()==code;
                 let res=icon(ui,slot(i),ic,label,selected,23.);
@@ -269,10 +293,11 @@ impl Desk{
             let picker=slot(4);
             self.creative.picker=Some(picker);
             self.color_disc(ui,picker,r,ctx.screen_rect(),Mode::Tablet);
+            }
             for i in [3,5]{
                 let size=i==3;
                 let v=self.ink_value(size);
-                let cell=slot(i);
+                let cell=slot(if pen.is_some(){if size{2}else{3}}else{i});
                 let hit=ui.interact(cell,ui.id().with(("ink-scale",i)),Sense::click_and_drag());
                 let dot=cell.center()-vec2(0.,8.);
                 if size{
@@ -290,19 +315,26 @@ impl Desk{
                     let amount=(d.x-d.y)/220.;
                     let next=if size{(start.cbrt()+amount*10.).powi(3).clamp(0.1,4096.)}else{(start+amount).clamp(0.,1.)};
                     self.set_ink_value(size,next);
-                    self.creative.slide=Some((i,next));
+                    self.creative.slide=Some((i,self.ink_value(size)));
                 }
                 if hit.drag_stopped(){self.creative.slide=None;}
             }
         });
     }
-    fn ink_value(&self,size:bool)->f32{
+    pub(super) fn ink_value(&self,size:bool)->f32{
+        if let Some((diameter,power,_))=self.creative_selection_pen(){
+            return if size{diameter}else{power}
+        }
         if self.input.extra==Some(275){return self.clone_value(size)}
         if size{self.brush().size}
         else if self.tool==mousedraw_ink::Tool::Smudge{self.brush().smudge_strength}
         else{self.brush().opacity}
     }
-    fn set_ink_value(&mut self,size:bool,value:f32){
+    pub(super) fn set_ink_value(&mut self,size:bool,value:f32){
+        if let Some((diameter,power,minus))=self.creative_selection_pen(){
+            self.creative_selection_set_pen(if size{value}else{diameter},if size{power}else{value},minus);
+            return
+        }
         if self.input.extra==Some(275){self.set_clone_value(size,value);return}
         if size{self.brush_mut().size=value;}
         else if self.tool==mousedraw_ink::Tool::Smudge{self.brush_mut().smudge_strength=value;}
@@ -312,7 +344,7 @@ impl Desk{
         let size=pane==Pane::Size;
         let mut v=self.ink_value(size)*if size{1.}else{100.};
         if size{
-            let range=if self.input.extra==Some(275){1.0..=1200.}else{0.1..=4096.};
+            let range=if self.creative_selection_brush()||self.input.extra==Some(275){1.0..=1200.}else{0.1..=4096.};
             if ui.add(egui::Slider::new(&mut v,range).logarithmic(true).suffix(" px")).changed(){self.set_ink_value(true,v);}
         }else if ui.add(egui::Slider::new(&mut v,0.0..=100.).suffix("%")).changed(){self.set_ink_value(false,v*0.01);}
         ui.label("在浮条上向上或向右拖动可增大数值");

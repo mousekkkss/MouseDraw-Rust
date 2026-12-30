@@ -2,6 +2,48 @@ use super::*;
 use mousedraw_canvas::{Depth,Editor};
 use std::time::Instant;
 const INK:[u16;4]=[231,14131,533,45123];
+impl Desk{
+    pub(crate) fn creative_repeat_example(&mut self,n:u8){
+        self.creative_example(0);
+        self.editor.edit("合成图案样本",|doc|{
+            let [w,h]=doc.dimensions();
+            let x0=w/2+w/12;let y0=h/2-h/16;
+            let mut pixels=mousedraw_canvas::Tiles::default();
+            for j in 0..95{
+                let t=j as f32/94.;
+                let x=x0+(t*99.+(std::f32::consts::PI*t).sin()*28.).round()as u32;
+                let y=y0+j;
+                let width=2+((1.-t)*t*26.)as u32;
+                for i in 0..width{
+                    pixels.row_mut(x+i,y,w)[0]=[8100,9300,13000,65535];
+                }
+            }
+            doc.active_mut().pixels=pixels;
+            Ok(())
+        }).unwrap();
+        self.after_history();
+        self.repeat_command(n);settle(self,false);
+        let s=self.repeat.session.as_mut().expect("enter repeat tool");
+        let [w,h]=s.source.size.map(f64::from);
+        match n{
+            1=>s.spec.path=(0..64).map(|i|{
+                let t=i as f64/63.;
+                [w*(0.16+0.68*t),h*(0.53+0.18*(std::f64::consts::TAU*t).sin())]
+            }).collect(),
+            2=>{
+                s.spec.rectangle=Some([(w*0.23)as i32,(h*0.24)as i32,(w*0.79)as i32,(h*0.81)as i32]);
+                s.spec.spacing=[146,137];
+            }
+            3=>{
+                let [x,y,r,b]=s.source.bounds;
+                s.spec.rectangle=Some([x-32,y-26,r+32,b+26]);
+                s.spec.mirror[0]=true;s.spec.skew[0]=true;
+            }
+            _=>{}
+        }
+        s.changed(self.now);settle(self,true);
+    }
+}
 fn desk()->Desk{
     let mut d=Desk::new(Default::default(),false,None);
     d.size=[1280,800];

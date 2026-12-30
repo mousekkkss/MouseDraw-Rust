@@ -54,6 +54,21 @@ fn scene()->Desk{
     d
 }
 #[test]
+fn brush_selection_uses_its_own_diameter_opacity_and_subtract_state(){
+    let mut d=scene();
+    let before=(d.brush().size,d.brush().opacity,d.brush().smudge_strength);
+    d.creative_selection_tool(3);
+    d.creative_selection_set_pen(92.,0.45,true);
+    assert_eq!((d.ink_value(true),d.ink_value(false)),(92.,0.45));
+    d.set_ink_value(true,3030.);
+    d.set_ink_value(false,0.25);
+    assert_eq!(d.creative_selection_pen(),Some((1200.,0.25,true)));
+    d.set_ink_value(true,0.1);
+    assert_eq!(d.creative_selection_pen(),Some((1.,0.25,true)));
+    assert!(d.creative_selection_close(false));
+    assert_eq!((d.brush().size,d.brush().opacity,d.brush().smudge_strength),before);
+}
+#[test]
 fn tablet_is_opt_in_and_matches_the_reference_geometry(){
     let d=Desk::new(Default::default(),true,None);
     assert!(!d.shell.options.creative);

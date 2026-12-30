@@ -59,23 +59,47 @@ fn combine(ui:&Ui,q:Pos2,scale:f32,mode:Mode){
     }
 }
 fn list(ctx:&Context,frame:Rect,top:Pos2,scale:f32,n:usize,mut draw:impl FnMut(&Ui,usize,Rect)){
-    let slot=(33.*scale).min((top.y-frame.top()-10.)/n as f32).max(12.);
-    let size=vec2((132.*scale).min(frame.width()),slot*n as f32+10.);
+    let slot=33.*scale;
+    let size=vec2((132.*scale).min(frame.width()),(slot*n as f32+10.).min((top.y-frame.top()).max(40.)));
     let x=(top.x-size.x*0.5).clamp(frame.left(),(frame.right()-size.x).max(frame.left()));
     let at=pos2(x,(top.y-size.y).max(frame.top()));
     area(ctx,"tablet-selection-popup",Rect::from_min_size(at,size),|ui,r|{
         ui.painter().rect_filled(r,7.,C::from_rgb(26,27,29));
-        for n in 0..n{
-            let cell=Rect::from_min_size(r.min+vec2(4.,5.+n as f32*slot),vec2(size.x-8.,slot));
-            draw(ui,n,cell);
-        }
+        let space=r.shrink2(vec2(4.,5.));
+        let mut contents=ui.new_child(egui::UiBuilder::new().max_rect(space));
+        contents.set_clip_rect(space);
+        egui::ScrollArea::vertical().id_salt(n).auto_shrink([false,false]).max_height(space.height())
+            .show(&mut contents,|ui|{
+                for row in 0..n{
+                    let (cell,_)=ui.allocate_exact_size(vec2(ui.available_width(),slot),Sense::hover());
+                    draw(ui,row,cell);
+                }
+            });
     });
 }
-fn panel(view:Rect)->(Rect,f32){
+pub(super) fn panel(view:Rect)->(Rect,f32){
     let scale=(view.width()/768.).min(view.height()/480.).clamp(0.85,1.6);
-    let width=(view.width()-scale*50.).min(718.*scale).max(180.);
+    let inset=if view.width()<350.{8.}else{scale*25.};
+    let width=(view.width()-2.*inset).min(718.*scale).max(180.);
     let at=pos2(view.center().x,view.bottom()-80.5*scale);
     (Rect::from_center_size(at,vec2(width,99.*scale)),scale)
+}
+
+#[cfg(test)]
+#[test]
+fn tablet_selection_reference_slot_geometry_and_narrow_scroll_reserve(){
+    let (r,s)=panel(Rect::from_min_size(Pos2::ZERO,vec2(768.,480.)));
+    assert_eq!(s,1.);
+    assert_eq!(r,Rect::from_min_max(pos2(25.,350.),pos2(743.,449.)));
+    assert_eq!(r.center().x-18.-46.,320.);
+    assert_eq!(r.center().x-18.+66.,432.);
+    for width in [200.,238.,320.,440.,680.]{
+        let (r,s)=panel(Rect::from_min_size(Pos2::ZERO,vec2(width,440.)));
+        let upper=(r.width()/253.).min(s);
+        let tools=r.center().x-35.*upper;
+        assert!(tools-46.*upper>r.left()+41.*upper);
+        assert!(tools+123.*upper<r.right()-41.*upper);
+    }
 }
 impl Desk{
     pub(in crate::selection) fn creative_selection_bar(&mut self,ctx:&Context){
@@ -96,11 +120,14 @@ impl Desk{
         let mut wants_settings=false;
         let choices=sampling||tool==3;
         let y=bar.top()+24.*s;
-        let cx=bar.center().x-if sampling{35.*s}else{18.*s};
+        let upper=(bar.width()/253.).min(s);
+        let cx=bar.center().x-if sampling{35.*upper}else{18.*upper};
         let selector=pos2(cx,y);
-        let square=Vec2::splat(38.*s);
+        let square=Vec2::splat(38.*upper);
         area(ctx,"tablet-selection",bar,|ui,r|{
             ui.painter().rect_filled(r,6.,PAPER);
+            let lower=s;
+            let s=upper;
             for (ok,x,icon) in [(false,r.left()+22.*s,Icon::X),(true,r.right()-22.*s,Icon::Check)]{
                 let button=Rect::from_center_size(pos2(x,y),square);
                 if cell(ui,button,900+u16::from(ok),true).clicked(){done=Some(ok);}
@@ -112,7 +139,7 @@ impl Desk{
             glyph(ui,Rect::from_center_size(selector-vec2(30.,0.)*s,square),symbol,16.*s,TEXT);
             ui.painter().text(selector,Align2::CENTER_CENTER,name,FontId::proportional(12.*s),TEXT);
             glyph(ui,Rect::from_center_size(selector+vec2(34.,0.)*s,square),Icon::ChevronDown,13.*s,TEXT);
-            if cell(ui,tool_rect,902,true).clicked(){toggle(&mut popup,Popup::Tools);}
+            if ui.interact(tool_rect,ui.id().with(902),Sense::click()).clicked(){toggle(&mut popup,Popup::Tools);}
             let mix=Rect::from_center_size(selector+vec2(66.,0.)*s,square);
             let hit=cell(ui,mix,903,true);
             if hit.clicked(){mode=if mode==Mode::Add{Mode::Subtract}else{Mode::Add};popup=Popup::None;}
@@ -127,6 +154,7 @@ impl Desk{
             if busy&&bar.width()>345.*s{
                 ui.painter().text(pos2(r.left()+49.*s,y),Align2::LEFT_CENTER,"计算中",FontId::proportional(11.*s),DIM);
             }
+            let s=lower;
             let slots=Rect::from_min_max(r.min+vec2(8.,45.)*s,r.max-vec2(8.,4.)*s);
             let mut row=ui.new_child(egui::UiBuilder::new().max_rect(slots).id_salt("mask-tools"));
             row.set_clip_rect(slots);
@@ -154,7 +182,7 @@ impl Desk{
             area(ctx,"tablet-selection-settings",gear,|ui,r|{
                 ui.painter().rect_filled(r,6.,PAPER);
                 glyph(ui,r,Icon::Settings,19.*s,TEXT);
-                wants_settings=cell(ui,r,920,true).clicked();
+                wants_settings=ui.interact(r,ui.id().with(920),Sense::click()).clicked();
             });
             if wants_settings{toggle(&mut popup,Popup::Options);}
         }
@@ -191,7 +219,7 @@ impl Desk{
                     ui.painter().rect_filled(r,7.,PAPER);
                     let close=Rect::from_min_size(r.min,Vec2::splat(40.*s));
                     glyph(ui,close,Icon::Settings,19.*s,TEXT);
-                    if cell(ui,close,930,true).clicked(){popup=Popup::None;}
+                    if ui.interact(close,ui.id().with(930),Sense::click()).clicked(){popup=Popup::None;}
                     let label=if sampling{"公差"}else{"选择笔"};
                     let value=if sampling{format!("{:.0}",o.tolerance)}else{format!("{:.0} px",o.diameter)};
                     ui.painter().text(r.min+vec2(44.,20.)*s,Align2::LEFT_CENTER,label,FontId::proportional(13.*s),TEXT);

@@ -164,7 +164,7 @@ impl Desk{
         if self.selections.painting(){
             self.paint_banner(ctx);
         }else{
-            if !self.creative_active()&&self.shell.active_layout!=crate::shell::Mode::Desktop&&!self.focus&&(self.selections.tool.is_some()||self.selections.last_area.is_some()&&self.editor.doc().selection.is_some()){
+            if self.shell.active_layout!=crate::shell::Mode::Desktop&&!self.focus&&(self.selections.tool.is_some()||!self.creative_active()&&self.selections.last_area.is_some()&&self.editor.doc().selection.is_some()){
                 self.mobile_selection_bar(ctx);
             }
             if !self.creative_active()&&!self.selections.hidden&&self.selections.settings.enabled&&!self.focus&&self.editor.doc().selection.is_some()

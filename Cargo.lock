@@ -2385,6 +2385,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-repeat"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "mousedraw-canvas",
+ "mousedraw-workset",
+ "serde",
+]
+
+[[package]]
 name = "mousedraw-rulers"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -2458,6 +2467,7 @@ dependencies = [
  "mousedraw-psd",
  "mousedraw-refine",
  "mousedraw-refine-output",
+ "mousedraw-repeat",
  "mousedraw-rulers",
  "mousedraw-selection",
  "mousedraw-smart",

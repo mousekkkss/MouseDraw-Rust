@@ -11,6 +11,7 @@ use std::time::Duration;
 pub(crate) mod model;
 mod board;
 mod controls;
+mod sketch;
 #[cfg(test)]mod tests;
 use model::{Kind,Model,dimensions};
 use board::{Drag,Pinch};
@@ -27,6 +28,7 @@ pub(super) struct Page{
     requested:Option<crop::Trim>,detection:Option<Ticket<[u32;4]>>,
     error:String,tip:Option<String>,pub confirm:bool,
     accept_source:bool,
+    sketch:Option<sketch::Sketch>,
 }
 
 impl Desk{
@@ -53,11 +55,12 @@ impl Desk{
 impl Page{
     fn new(d:&Desk,code:u16)->Self{
         let doc=d.editor.doc();
-        let m=Model::new(Kind::get(code),doc);
+        let mut m=Model::new(Kind::get(code),doc);
+        let sketch=(d.creative_active()&&matches!(code,60|62|64|268)).then(||sketch::Sketch::new(&mut m));
         let view=View::new(doc.dimensions());
         Self{target:Target::new(d),m,view,fit:true,past:vec![],future:vec![],change:None,drag:None,pinch:None,hand:false,draw:false,snap:true,
             left:d.controls.left_handed,inspector:d.size[0] as f32/d.ppp>=690.,corner:0,hover:None,
-            requested:None,detection:None,error:String::new(),tip:None,confirm:false,accept_source:false}
+            requested:None,detection:None,error:String::new(),tip:None,confirm:false,accept_source:false,sketch}
     }
     fn remember(&mut self,old:Model){
         if self.m==old{return;}
@@ -119,6 +122,7 @@ impl Page{
         if m.command&&key(Key::Y){self.history(true);}
         if key(Key::Num0)&&m.command{self.fit=true;}
         if !m.command&&key(Key::O){self.m.grid=(self.m.grid+1)%model::GRIDS.len();}
+        if self.sketch.is_some()&&self.m.kind==Kind::Level{return;}
         if self.m.kind.frame()||self.m.kind==Kind::Canvas{
             let delta=[i32::from(key(Key::ArrowRight))-i32::from(key(Key::ArrowLeft)),i32::from(key(Key::ArrowDown))-i32::from(key(Key::ArrowUp))];
             if delta!=[0;2]{
@@ -132,6 +136,7 @@ impl Page{
         }
     }
     fn show(&mut self,d:&mut Desk,ctx:&Context)->bool{
+        if self.sketch.is_some(){return self.sketch_page(d,ctx);}
         self.keys(ctx);
         self.refresh_trim(d);
         let before=self.m;

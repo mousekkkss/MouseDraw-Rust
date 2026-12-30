@@ -4,6 +4,7 @@ mod library;
 mod preview;
 mod controls;
 mod panel;
+mod creative;
 #[cfg(test)]
 mod tests;
 
@@ -60,7 +61,7 @@ impl Typography{
             form.saving=None;
             match result{
                 Ok((doc,metrics))=>{
-                    let action=if form.layer.is_some(){"编辑文字"}else{"添加文字"};
+                    let action=if form.creative.raster{"文字转换为图片"}else if form.layer.is_some(){"编辑文字"}else{"添加文字"};
                     if let Err(e)=d.editor.edit(action,move|current|{*current=doc;Ok(())}){
                         form.message=e;
                     }else{
@@ -155,7 +156,7 @@ impl Desk{
         if state.opening.take().is_some(){return true;}
         if let Some(form)=state.dialog.as_mut(){
             if let Some(task)=&form.saving{task.cancel();}
-            else if !state.library.back(){state.dialog=None;}
+            else if !state.library.back()&&!form.creative.back(){state.dialog=None;}
             return true;
         }
         false
@@ -209,6 +210,7 @@ impl Step{
     }
 }
 struct Dialog{
+    creative:creative::Bar,
     spec:Spec,
     initial:Arc<Spec>,
     history:VecDeque<Step>,
@@ -237,7 +239,7 @@ impl Dialog{
         let locked=layer.is_some_and(|id|!can_edit(doc,id));
         let initial=Arc::new(spec.clone());
         let history=VecDeque::from([Step::new(initial.clone(),Range::default())]);
-        Self{spec,initial,history,cursor:0,last:None,target:Target::new(d),layer,selection:Range::default(),
+        Self{creative:creative::Bar::new(d.creative_active()&&layer.is_none()),spec,initial,history,cursor:0,last:None,target:Target::new(d),layer,selection:Range::default(),
             reselect:false,focus:true,body_focus:true,fixed,locked,tab:0,serial:1,
             preview:Default::default(),controls:Default::default(),message:String::new(),save_requested:false,saving:None}
     }
@@ -250,11 +252,17 @@ impl Dialog{
         self.spec.validate()?;
         let (_,mut doc)=d.editor.snapshot();
         let layer=self.layer;let spec=self.spec.clone();
+        let raster=self.creative.raster;
         let fonts=library.bundle(d,&spec);
         let pool=d.resources.queue()?;
         let cap=pool.stats().memory_limit.min(if d.android{384*MIB}else{1024*MIB});
         self.saving=Some(pool.submit(Priority::Interactive,cap,move|ctx|{
             let result=fonts.use_faces(cap,ctx,|faces,budget|text::apply(&mut doc,layer,&spec,faces,budget,ctx))?;
+            if raster{
+                ctx.checkpoint()?;
+                if !text::rasterize(doc.active_mut())?{return Err("未能转换文字，原图层未更改".into());}
+                doc.validate()?;
+            }
             Ok((doc,result))
         })?);
         Ok(())

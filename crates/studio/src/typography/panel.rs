@@ -13,7 +13,7 @@ fn selected_button(ui:&mut Ui,symbol:Icon,title:&str,allowed:bool,side:f32)->boo
 }
 
 impl Dialog{
-    fn area(&mut self,ui:&mut Ui,small:bool)->bool{
+    pub(super) fn area(&mut self,ui:&mut Ui,small:bool)->bool{
         let before=self.selection;
         let mut body=self.spec.value.clone();
         let format=FontId::proportional(if small{16.}else{18.});
@@ -50,7 +50,7 @@ impl Dialog{
         });
         typed
     }
-    fn selection_bar(&mut self,ui:&mut Ui,copied:&mut Option<Character>){
+    pub(super) fn selection_bar(&mut self,ui:&mut Ui,copied:&mut Option<Character>){
         let side=if ui.max_rect().width()>345.{31.}else{26.};
         let r=self.selection;
         ui.spacing_mut().item_spacing.x=3.;
@@ -148,6 +148,7 @@ impl Dialog{
         close
     }
     pub(super) fn show(&mut self,d:&mut Desk,ctx:&Context,library:&mut library::Library,clipboard:&mut Option<Character>)->bool{
+        if d.creative_active()&&!self.creative.classic{return self.creative_form(d,ctx,library,clipboard);}
         let screen=ctx.screen_rect().size();
         let mobile=screen.x<=570.;
         let compact=screen.x<=900.||screen.y<=650.;
