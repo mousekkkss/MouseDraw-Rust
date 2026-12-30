@@ -9,7 +9,7 @@ fn params(raw:Value)->Result<Value>{
     if raw.is_null(){return Ok(json!({}));}
     object(&raw)?;Ok(raw)
 }
-fn mask(mut raw:Value,canvas:[u32;2],paint:bool,images:&mut Reader<'_>,w:&mut Work<'_>)->Result<Option<Mask>>{
+pub(super) fn mask(mut raw:Value,canvas:[u32;2],paint:bool,images:&mut Reader<'_>,w:&mut Work<'_>)->Result<Option<Mask>>{
     if raw.is_null(){return Ok(None);}
     let area=rect(&raw["rect"],canvas)?;
     fraction(&mut raw,area,canvas)?;
@@ -20,7 +20,7 @@ fn mask(mut raw:Value,canvas:[u32;2],paint:bool,images:&mut Reader<'_>,w:&mut Wo
     keep_rect(&mut raw);
     Ok(Some(Mask{data,area,enabled,extra:raw}))
 }
-fn link(mut raw:Value,images:&mut Reader<'_>,w:&mut Work<'_>)->Result<Option<Link>>{
+pub(super) fn link(mut raw:Value,images:&mut Reader<'_>,w:&mut Work<'_>)->Result<Option<Link>>{
     if raw.is_null(){return Ok(None);}
     let layer_id=text(&raw,"layerId","");
     if !valid_id(&layer_id){return Err(BAD_ID.into());}
@@ -34,7 +34,7 @@ fn link(mut raw:Value,images:&mut Reader<'_>,w:&mut Work<'_>)->Result<Option<Lin
     keep_rect(&mut raw);
     Ok(Some(Link{layer_id,size,area,data,paint,refresh_on_unlock,extra:raw}))
 }
-fn candidate(mut raw:Value,n:usize,canvas:[u32;2],images:&mut Reader<'_>,w:&mut Work<'_>)->Result<Candidate>{
+pub(super) fn candidate(mut raw:Value,n:usize,canvas:[u32;2],images:&mut Reader<'_>,w:&mut Work<'_>)->Result<Candidate>{
     let id=text(&raw,"id",&format!("candidate-{}",n+1));
     let source=text(&raw,"source","candidate");
     let created_at=text(&raw,"createdAt","");
@@ -83,7 +83,7 @@ fn color_of(raw:&Value,n:usize,board:bool)->String{
     }
     if board{["#48ff69","#81b4ff","#ff7070","#f7f4bd"][n%4].into()}else{"#b7172d".into()}
 }
-fn ordinary_area(raw:&Value,canvas:[u32;2])->Result<Area>{
+pub(super) fn ordinary_area(raw:&Value,canvas:[u32;2])->Result<Area>{
     // A box from a prior canvas size may extend over a cropped edge. Keep
     // the intersection and reject a genuinely empty rectangle.
     let mut edges=[0.;4];

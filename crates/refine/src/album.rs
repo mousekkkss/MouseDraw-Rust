@@ -35,32 +35,34 @@ impl Index{
     pub fn matches(&self,doc:&Document)->bool{
         self.pictures.iter().all(|(&i,p)|doc.assets.get(&key(i)).is_some_and(|v|Arc::ptr_eq(v,&p.original)))
     }
-    fn check_external(&self,id:&Value)->Result<()>{
-        if id.is_null(){return Ok(());}
-        if self.pictures.contains_key(&index(id)?){return Err("精修图片与其他类型的附件共用同一编号，未替换".into());}
-        Ok(())
-    }
     pub fn unique(&self,doc:&Document,root:&Value,w:&mut Work<'_>)->Result<()>{
         if self.pictures.is_empty(){return Ok(());}
+        Self::external(doc,root,w,|i|{
+            if self.pictures.contains_key(&i){return Err("精修图片与其他类型的附件共用同一编号，未替换".into());}
+            Ok(())
+        })
+    }
+    fn external(doc:&Document,root:&Value,w:&mut Work<'_>,mut visit:impl FnMut(usize)->Result<()>)->Result<()>{
+        let mut check=|id:&Value|if id.is_null(){Ok(())}else{visit(index(id)?)};
         for p in ["/cropSource/data","/extra/colorManagement/assigned/attachment",
             "/extra/colorManagement/proof/target/attachment"]{
-            if let Some(id)=root.pointer(p){self.check_external(id)?;}
+            if let Some(id)=root.pointer(p){check(id)?;}
         }
         if let Some(rows)=root.pointer("/referenceBoard/photos").and_then(Value::as_array){
             for row in rows{
-                self.check_external(&row["data"])?;
-                self.check_external(&row["thumb"])?;
+                check(&row["data"])?;
+                check(&row["thumb"])?;
             }
         }
         if let Some(fields)=root.get("margins").and_then(Value::as_object){
             for pieces in fields.values().filter_map(Value::as_array){
-                for p in pieces{self.check_external(&p["attachment"])?;}
+                for p in pieces{check(&p["attachment"])?;}
             }
         }
         if let Some(raw)=doc.metadata.get("mds1.patterns"){
             let patterns=w.parse(raw,192<<10)?;
             for id in patterns.as_object().ok_or(BAD)?.keys(){
-                if self.pictures.contains_key(&id.parse::<usize>().map_err(|_|BAD)?){return Err(MISSING.into());}
+                check(&Value::from(id.parse::<usize>().map_err(|_|BAD)?))?;
             }
         }
         for layer in &doc.layers{
@@ -69,7 +71,7 @@ impl Index{
             let saved=w.left;
             let row=w.parse(raw,guards::ROOT_LIMIT)?;
             for p in ["/smart/attachment","/smart/develop/attachment","/gradient/fill/tile/attachment"]{
-                if let Some(id)=row.pointer(p){self.check_external(id)?;}
+                if let Some(id)=row.pointer(p){check(id)?;}
             }
             w.left=saved;
         }
@@ -84,12 +86,77 @@ pub(crate) struct Reader<'a>{
     doc:&'a Document,
     pub images:Index,
     total:usize,
+    blocked:BTreeSet<usize>,
 }
 impl<'a> Reader<'a>{
-    pub fn new(doc:&'a Document)->Self{Self{doc,images:Index::default(),total:0}}
+    pub fn new(doc:&'a Document)->Self{Self{doc,images:Index::default(),total:0,blocked:BTreeSet::new()}}
+    pub fn recovering(doc:&'a Document,root:&Value,w:&mut Work<'_>)->Result<Self>{
+        let mut reader=Self::new(doc);
+        Index::external(doc,root,w,|i|{reader.blocked.insert(i);Ok(())})?;
+        w.claim(reader.blocked.len()*64)?;
+        Ok(reader)
+    }
+    /// Missing MDS 2 assets are omitted by the block reader. Recreate
+    /// only the holes left by the refinement catalog, never shift another
+    /// tool's index or claim an attachment that belongs to two domains.
+    pub fn references(&self,board:&Value)->BTreeSet<usize>{
+        let mut refs=BTreeSet::new();
+        let mut note=|v:&Value|{
+            if let Ok(i)=index(v)&&!self.blocked.contains(&i){refs.insert(i);}
+        };
+        note(&board["source"]);note(&board["matte"]);
+        for row in board["boxes"].as_array().into_iter().flatten(){
+            for path in ["/mask/data","/displayMask/data","/lockArea/data","/lockImage/data","/link/data","/link/paint/data"]{
+                if let Some(id)=row.pointer(path){note(id);}
+            }
+            for item in row["candidates"].as_array().into_iter().flatten(){note(&item["data"]);}
+        }
+        refs
+    }
+    pub fn restore_slots(&self,next:&mut Document,refs:BTreeSet<usize>,w:&mut Work<'_>)->Result<()>{
+        if refs.is_empty(){return Ok(());}
+        let mut count=0;
+        for key in next.assets.keys().filter_map(|k|k.strip_prefix(PREFIX)){
+            let i=key.parse::<usize>().map_err(|_|MISSING)?;
+            if i>=MAX_SLOTS||i.to_string()!=key{return Err(MISSING.into());}
+            count=count.max(i+1);
+        }
+        w.claim(128*(count+refs.len()))?;
+        let mut lengths=Vec::with_capacity(count);
+        let mut total=0usize;
+        let old=if let Some(raw)=next.metadata.get(PARTS){
+            if raw.len()>8<<20||raw.matches('[').count()>MAX_SLOTS+1||
+                raw.matches(',').count()>MAX_REFS*4+MAX_SLOTS{return Err(BIG.into());}
+            w.claim(raw.len()*5)?;
+            serde_json::from_str::<Vec<Vec<usize>>>(raw).unwrap_or_default()
+        }else{vec![]};
+        for i in 0..count{
+            let name=key(i);
+            if refs.contains(&i)&&!self.images.pictures.contains_key(&i){
+                next.assets.insert(name.clone(),Arc::from([]));
+            }
+            let n=next.assets.get(&name).ok_or(MISSING)?.len();
+            if n==1||n>MAX_IMAGES-total{return Err(BIG.into());}
+            total+=n;
+            let prior=old.get(i).filter(|p|p.iter().all(|k|(2..=PART+1).contains(k))&&
+                p.iter().map(|&n|n as u64).sum::<u64>()==n as u64);
+            lengths.push(prior.cloned().unwrap_or_else(||split(n)));
+        }
+        while lengths.last().is_some_and(Vec::is_empty){
+            lengths.pop();next.assets.remove(&key(lengths.len()));
+        }
+        if lengths.is_empty(){next.metadata.remove(PARTS);}
+        else if lengths!=old{
+            let parts=serde_json::to_string(&lengths).map_err(|_|BAD)?;
+            w.claim(parts.len()*2)?;
+            next.metadata.insert(PARTS.into(),parts.into());
+        }
+        Ok(())
+    }
     pub fn fetch(&mut self,id:&Value,w:&mut Work<'_>)->Result<(Bytes,ImageInfo)>{
         w.ctx.checkpoint()?;
         let i=index(id)?;
+        if self.blocked.contains(&i){return Err(MISSING.into());}
         let raw=self.doc.assets.get(&key(i)).ok_or(MISSING)?;
         if raw.len()>MAX_IMAGE||raw.len()>MAX_IMAGES-self.total{return Err(BIG.into());}
         self.total+=raw.len();

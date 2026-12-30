@@ -295,3 +295,92 @@ fn old_selection_fallback_stays_within_the_same_box_and_fraction_tracks_movement
     assert_eq!(f["x"],0.125);assert_eq!(f["width"],0.5);
     assert_eq!(f["custom"],6);
 }
+
+#[test]
+fn recovery_of_a_missing_middle_asset_keeps_healthy_siblings_in_their_slots(){
+    let ctx=Context::standalone();
+    let mut d=document();
+    let mut p=drawing();
+    p.board.as_mut().unwrap().boxes[0].mask=Some(Mask::new(png(28),RECT));
+    p.write(&mut d).unwrap();
+    let mut raw=root(&d);
+    raw["extra"]["slices"]=json!([{"url":"#keep"}]);
+    let board=&mut raw["extra"]["nai"];
+    board["settings"]["password"]=json!("private");
+    board["settings"]["rows"]=json!(-1);
+    let frame=&mut board["boxes"][0];
+    frame["candidates"][1]["params"]["headers"]=json!({"a":7});
+    frame["candidates"][1]["params"]["steps"]=json!(60);
+    let missing=frame["candidates"][0]["data"].as_u64().unwrap();
+    let good=frame["candidates"][1]["data"].as_u64().unwrap();
+    frame["selectedResultId"]=json!("c-72");
+    replace(&mut d,raw);
+    d.assets.remove(&format!("mds1.asset.{missing}"));
+    let before=d.clone();
+    assert!(sanitize(&mut d).is_err());
+    let notes=repair_with_limit(&mut d,CAP,&ctx).unwrap();
+    assert!(notes.iter().any(|s|s==PRIVATE));
+    assert_eq!(root(&d)["extra"]["slices"][0]["url"],"#keep");
+    assert!(d.assets[&format!("mds1.asset.{missing}")].is_empty());
+    let key=format!("mds1.asset.{good}");
+    assert!(Arc::ptr_eq(&d.assets[&key],&before.assets[&key]));
+    let back=Project::read(&d).unwrap();
+    assert_eq!(back.boxes,p.boxes);
+    let b=back.board.unwrap();
+    assert_eq!(b.settings,p.board.as_ref().unwrap().settings);
+    assert_eq!(b.boxes[0].mask,p.board.as_ref().unwrap().boxes[0].mask);
+    assert_eq!(b.boxes[0].candidates.len(),1);
+    let c=b.boxes[0].current().unwrap();
+    assert_eq!(c.id,"c-99");
+    assert_eq!(c.params["steps"],60);
+    assert!(c.params.get("headers").is_none());
+    assert!(repair_with_limit(&mut d,CAP,&ctx).unwrap().is_empty());
+}
+
+#[test]
+fn recovery_never_inherits_images_that_belong_to_other_tools(){
+    let mut d=document();
+    let ctx=Context::standalone();
+    let mut p=drawing();
+    p.board.as_mut().unwrap().boxes.push(Frame::new([0,0,1,1]));
+    p.write(&mut d).unwrap();
+    let mut v=root(&d);
+    v["referenceBoard"]=json!({"photos":[{"data":1,"thumb":1}]});
+    let mut bad=png(12).to_vec();bad[22]^=1;
+    d.assets.insert("mds1.asset.0".into(),bad.into());
+    v["extra"]["nai"]["boxes"][0]["lockArea"]=json!({"data":2,"rect":{"x":0,"y":0,"w":1,"h":1}});
+    v["extra"]["nai"]["boxes"][1]["x"]=json!(-4);
+    replace(&mut d,v);
+    let before=d.clone();
+    assert!(repair_with_limit(&mut d,10,&ctx).is_err());
+    assert_eq!(d.metadata,before.metadata);
+    assert_eq!(d.assets,before.assets);
+    assert!(!repair_with_limit(&mut d,CAP,&ctx).unwrap().is_empty());
+    assert!(Arc::ptr_eq(&before.assets["mds1.asset.1"],&d.assets["mds1.asset.1"]));
+    assert_eq!(root(&d)["referenceBoard"],root(&before)["referenceBoard"]);
+    assert!(d.assets["mds1.asset.0"].is_empty());
+    let b=Project::read(&d).unwrap().board.unwrap();
+    assert!(b.source.is_none());
+    assert_eq!(b.boxes.len(),1);
+    assert_eq!(b.boxes[0].candidates,vec![photo(99)]);
+    assert!(b.boxes[0].lock_area.is_none());
+}
+
+#[test]
+fn recovery_preserves_the_other_directory_and_refuses_unreadable_outer_json(){
+    let mut d=document();
+    drawing().write(&mut d).unwrap();
+    let mut raw=root(&d);
+    raw["extra"]["boxes"]=json!("broken");
+    replace(&mut d,raw);
+    let ctx=Context::standalone();
+    repair_with_limit(&mut d,CAP,&ctx).unwrap();
+    let p=Project::read(&d).unwrap();
+    assert!(p.boxes.is_empty());
+    assert_eq!(p.board,drawing().board);
+    d.metadata.insert(ROOT.into(),r#"{"extra":{"nai":"#.into());
+    let before=d.clone();
+    assert!(repair_with_limit(&mut d,CAP,&ctx).is_err());
+    assert_eq!(before.metadata,d.metadata);
+    assert_eq!(before.assets,d.assets);
+}

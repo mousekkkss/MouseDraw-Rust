@@ -141,7 +141,13 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
         return Err("文件标识无效，无法读取为 MouseDraw 工程".into());
     };
     if &prefix==mds::MAGIC{
-        warnings.extend(mousedraw_interchange::guard_native(&mut doc,limit,ctx)?);
+        if mode==ReadMode::Repair{
+            let used=doc.stored_tiles().saturating_mul(mousedraw_canvas::tiles::BYTES+512);
+            let rest=doc.assets.values().fold(limit.saturating_sub(used),|n,b|n.saturating_sub(b.len()));
+            warnings.extend(mousedraw_refine::repair_with_limit(&mut doc,rest,ctx)?);
+        }else{
+            warnings.extend(mousedraw_interchange::guard_native(&mut doc,limit,ctx)?);
+        }
     }
     if &prefix==mds::MAGIC&&doc.metadata.contains_key(mousedraw_psd::CHANNELS_KEY){
         // Older native projects can carry a raw Photoshop channel directory.

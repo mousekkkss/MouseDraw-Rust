@@ -137,3 +137,32 @@ pub fn sanitize_with_limit(doc:&mut Document,budget:usize,ctx:&Context)->Result<
     if project.warnings.iter().any(|s|s==PRIVATE||s==MEDIA){apply(&project,doc,&mut work)?;}
     Ok(project.warnings)
 }
+
+/// For a recovery copy only. A malformed outer manifest may contain data
+/// belonging to other tools. Never replace such a manifest with defaults.
+pub fn repair_with_limit(doc:&mut Document,budget:usize,ctx:&Context)->Result<Vec<String>>{
+    match sanitize_with_limit(doc,budget,ctx){
+        Ok(warnings)=>return Ok(warnings),
+        Err(e) if e==BUDGET||e==BIG=>return Err(e),
+        Err(_)=>ctx.checkpoint()?,
+    }
+    let mut w=Work::new(budget,ctx)?;
+    let mut manifest=root(doc,&mut w)?;
+    let mut reader=album::Reader::recovering(doc,&manifest,&mut w)?;
+    let extra=manifest.get_mut("extra").and_then(Value::as_object_mut).ok_or(BAD)?;
+    let boxes=extra.remove("boxes").unwrap_or_default();
+    let board=extra.remove("nai").unwrap_or_default();
+    let refs=reader.references(&board);
+    drop(manifest);
+    let boxes=codec::repair::rows(boxes,doc.dimensions(),None,&mut reader,&mut w)?;
+    let board=codec::repair::workspace(board,&mut reader,&mut w)?;
+    let mut next=doc.clone();
+    reader.restore_slots(&mut next,refs,&mut w)?;
+    let revision=Revision::capture(&next,reader.images);
+    let project=Project{board,boxes,warnings:vec![],revision:Mutex::new(Some(revision))};
+    apply(&project,&mut next,&mut w)?;
+    w.warn("已在修复副本中重建可读取的精修目录，请检查候选和蒙版");
+    ctx.checkpoint()?;
+    *doc=next;
+    Ok(w.warnings)
+}

@@ -118,6 +118,7 @@ jobs:
         run: |
           cargo test --locked -p mousedraw-preview --test impressions -- --ignored --nocapture
           cargo test --locked -p mousedraw-composite-gpu -- --ignored --nocapture
+          cargo test --locked -p mousedraw-fusion --test vulkan -- --ignored --nocapture
           cargo test --locked -p mousedraw-studio offscreen_ -- --ignored --nocapture
       - name: Inspect synthetic frames
         if: always() && steps.scope.outputs.visual == 'true'

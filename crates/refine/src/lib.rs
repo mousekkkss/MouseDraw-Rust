@@ -17,7 +17,7 @@ mod store;
 #[cfg(test)]mod tests;
 pub use layers::{candidates,note,note_fit,select};
 pub use raster::{ImageInfo,image_info,image_info_with_context};
-pub use store::{sanitize,sanitize_with_limit};
+pub use store::{sanitize,sanitize_with_limit,repair_with_limit};
 
 pub type Area=[i32;4];
 pub type Bytes=Arc<[u8]>;
