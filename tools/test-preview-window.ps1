@@ -272,7 +272,10 @@ function Test-PreviewHistory {
     [NativeCanvasProbe]::Send($handle,0x0200,0,10,41)
 }
 
-function Wait-PreviewSave {
+function Wait-PreviewSave([string]$Original = '') {
+    # Native command-line files go through the independent import path.
+    # The library is the only entry point that takes ownership in place.
+    $expected = if ($Original) { 2 } else { 1 }
     # Search only the application data directory created for this job.
     $projects = Join-Path $root 'MouseDraw-Rust/Projects'
     $recovery = Join-Path $root 'MouseDraw-Rust/Recovery'
@@ -284,6 +287,12 @@ function Wait-PreviewSave {
         if ($client.HasExited) { throw 'Application exited before durable save' }
         if (!(Test-Path -LiteralPath $projects -PathType Container)) { continue }
         $files = @(Get-ChildItem -LiteralPath $projects -Filter '*.mds' -File)
+        if ($files.Count -gt $expected) { throw 'Unexpected extra project in isolated library' }
+        if ($files.Count -ne $expected) { $stable = 0; continue }
+        if ($Original) {
+            if ($files.FullName -notcontains $Original) { throw 'The original project disappeared' }
+            $files = @($files | Where-Object { $_.FullName -ne $Original })
+        }
         if ($files.Count -ne 1 -or $files[0].Length -lt 1024) { $stable = 0; continue }
         if (Test-Path -LiteralPath $recovery -PathType Container) {
             if (@(Get-ChildItem -LiteralPath $recovery -Filter '*.mds' -File).Count) {
@@ -372,6 +381,7 @@ try {
                 throw 'Missing native destruction acknowledgement'
             }
         }
+        $sourceStamp = (Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash
         $info.ArgumentList.Clear()
         $info.ArgumentList.Add($project)
         $old = $client
@@ -381,9 +391,19 @@ try {
         $restored = Wait-Sheet 'Fresh process opened the saved MDS' $true
         $handle = Get-DrawingHandle
         if ($restored.Painted -ne $painted.Painted) { throw 'Saved stroke coverage changed' }
-        if ((Wait-PreviewSave) -cne $project) { throw 'Opening MDS generated an unexpected copy' }
+        $owned = Wait-PreviewSave $project
+        if ($owned -eq $project -or (Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash -cne $sourceStamp) {
+            throw 'Command-line import must preserve the selected MDS unchanged'
+        }
+        Write-Host 'Verified independent imported MDS and unchanged source'
     }
     if ($env:TEST_IMAGE_EXCHANGE -eq 'true') { Test-ImagePaste }
+    if ($env:TEST_HISTORY_RELOAD -eq 'true' -and $env:TEST_IMAGE_EXCHANGE -eq 'true') {
+        if ((Wait-PreviewSave $project) -ne $owned) { throw 'Paste changed the active project path' }
+        if ((Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash -cne $sourceStamp) {
+            throw 'Second-session edits changed the source MDS'
+        }
+    }
     if ((Get-FileHash -LiteralPath $source).Hash -cne $before) { throw 'The imported image changed' }
     if (!$client.Responding) { throw 'Application stopped processing events' }
     'Portable preview passed isolated window, import, input and restore checks.'
