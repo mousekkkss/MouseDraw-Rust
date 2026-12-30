@@ -2,7 +2,7 @@
 //! follows the moving tip, unlike a paper grain fixed in document space.
 //! The worker prepares one immutable mask for each size at stroke start.
 
-use crate::{Brush, Texture, TipShape, dynamics::Sequence, finite};
+use crate::{Brush, Curve, Texture, TipShape, dynamics::Sequence, finite};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -44,6 +44,15 @@ struct Spec {
     shape: TipShape,
     edge: u16,
     hardness: u32,
+    profile: Option<[u8; 256]>,
+}
+
+/// Byte heads follow the original 256-entry transfer with nearest-even
+/// rounding. An intercept above zero must never fill transparent holes.
+pub(super) fn byte_response(curve: &Curve) -> [u8; 256] {
+    std::array::from_fn(|k| if k == 0 { 0 } else {
+        (255. * curve.sample(k as f32 / 255.)).round_ties_even() as u8
+    })
 }
 
 impl Spec {
@@ -52,6 +61,7 @@ impl Spec {
             shape,
             edge: (2. * finite(diameter, 1.)).ceil().clamp(64., 512.) as u16,
             hardness: finite(hardness, 1.).clamp(0., 1.).to_bits(),
+            profile: None,
         }
     }
 
@@ -73,20 +83,59 @@ impl Spec {
     fn cached(self) -> Option<Texture> { CACHE.try_lock().ok()?.get(self) }
 
     fn render(self) -> Texture {
-        let TipShape::Procedural { kind, flip_x, flip_y } = self.shape else {
-            unreachable!("a recipe must identify its procedural head");
-        };
         let n = usize::from(self.edge);
         let hardness = f64::from(f32::from_bits(self.hardness));
         let mut words = vec![0u16; n * n];
+        let (flip_x, flip_y) = match self.shape {
+            TipShape::Procedural { kind, flip_x, flip_y } => {
+                Self::generate(kind, &mut words, n, hardness);
+                (flip_x, flip_y)
+            }
+            TipShape::Rectangle | TipShape::Pixel => {
+                words.fill(u16::MAX);
+                (false, false)
+            }
+            TipShape::Round | TipShape::Diamond => {
+                let r = n as f64 * 0.5;
+                for (i, row) in words.chunks_exact_mut(n).enumerate() {
+                    let y = i as f64 + 0.5 - r;
+                    for (j, slot) in row.iter_mut().enumerate() {
+                        let x = j as f64 + 0.5 - r;
+                        let distance = if self.shape == TipShape::Diamond {
+                            x.abs() + y.abs()
+                        } else { (x * x + y * y).sqrt() };
+                        *slot = alpha(disc(distance, r, hardness));
+                    }
+                }
+                (false, false)
+            }
+        };
+        if let Some(table) = &self.profile {
+            for v in &mut words { *v = u16::from(table[usize::from(*v / 257)]) * 257; }
+        }
+        if flip_x {
+            for row in words.chunks_exact_mut(n) { row.reverse(); }
+        }
+        if flip_y {
+            let (upper, lower) = words.split_at_mut(n * (n / 2));
+            for (a, b) in upper.chunks_exact_mut(n).zip(lower.rchunks_exact_mut(n)) {
+                a.swap_with_slice(b);
+            }
+        }
+        let mut texture = Texture::new(n as u32, n as u32, words).unwrap();
+        texture.generated = true;
+        texture
+    }
+
+    fn generate(kind: Program, words: &mut [u16], n: usize, hardness: f64) {
         let mut noise = Sequence(942);
         match kind {
             Program::Pencil | Program::FinePencil | Program::Charcoal | Program::CloudCharcoal
             | Program::SquareCharcoal | Program::InkWash | Program::Marker | Program::StreakMarker => {
-                painter::render(&mut words, n, kind, hardness);
+                painter::render(words, n, kind, hardness);
             }
-            Program::Bristle => fibers(&mut words, n, &mut noise),
-            Program::Spray => droplets(&mut words, n, &mut noise),
+            Program::Bristle => fibers(words, n, &mut noise),
+            Program::Spray => droplets(words, n, &mut noise),
             Program::Pastel | Program::Flat => {
                 let powers: Vec<_> = (0..n).map(|k| (2. * k as f64 / n as f64 - 1.).powi(8)).collect();
                 let contrast = 1. / (0.66 * (1. - hardness)).max(0.004);
@@ -129,18 +178,6 @@ impl Spec {
                 }
             }
         }
-        if flip_x {
-            for row in words.chunks_exact_mut(n) { row.reverse(); }
-        }
-        if flip_y {
-            let (upper, lower) = words.split_at_mut(n * (n / 2));
-            for (a, b) in upper.chunks_exact_mut(n).zip(lower.rchunks_exact_mut(n)) {
-                a.swap_with_slice(b);
-            }
-        }
-        let mut texture = Texture::new(n as u32, n as u32, words).unwrap();
-        texture.generated = true;
-        texture
     }
 }
 
@@ -248,40 +285,74 @@ impl Brush {
             || self.dual.as_ref().is_some_and(|s| matches!(s.shape, TipShape::Procedural { .. }))
     }
 
+    #[inline]
+    pub fn has_head_profile(&self) -> bool {
+        !self.controls.head_profile.0.is_empty()
+    }
+
     /// Conservative upper bound for the worker's mask construction,
     /// including the source, reduction levels, and temporary scanlines.
     pub fn procedural_bytes(&self) -> usize {
-        let cost = |shape, size| {
-            if matches!(shape, TipShape::Procedural { .. }) {
+        let profile = self.has_head_profile();
+        let mapped = |t: &Texture| {
+            if !profile { return 0; }
+            let words = t.coverage().len();
+            let planes = if t.rgb().is_some() { 11 } else { 5 };
+            words * planes + 8192
+        };
+        let cost = |shape, size, present: Option<&Texture>| {
+            if let Some(t) = present.filter(|t| !t.generated) {
+                mapped(t)
+            } else if profile || matches!(shape, TipShape::Procedural { .. }) {
                 6 * Spec::new(shape, size, 1.).pixels() + 32768
             } else { 0 }
         };
-        cost(self.shape, self.size)
-            + self.dual.as_ref().map_or(0, |d| cost(d.shape, self.size * d.scale))
+        let mut bytes = cost(self.shape, self.size, self.tip.as_ref())
+            + self.dual.as_ref().map_or(0, |d| cost(d.shape, self.size * d.scale, d.tip.as_ref()));
+        if profile {
+            bytes += 65536 * 4;
+            if let Some(seq) = &self.sequence {
+                for t in seq.tips.iter().take(24) { bytes = bytes.saturating_add(mapped(t)); }
+            }
+        }
+        bytes
     }
 
     /// Use on a temporary stroke copy. Actual user-supplied image planes
     /// always take priority and are never inserted into the program cache.
     pub fn prepare_procedural(&mut self) {
-        let _ = self.programs(|spec| Some(spec.ready()));
+        let _ = self.programs(false);
     }
 
     /// All-or-nothing, nonblocking preview lookup. A cache miss, including
     /// a contended lock, means the caller should use authoritative pixels.
     pub fn attach_prepared(&mut self) -> bool {
-        self.programs(Spec::cached).is_some()
+        self.programs(true).is_some()
     }
 
-    fn programs(&mut self, fetch: impl Fn(Spec) -> Option<Texture>) -> Option<()> {
+    fn programs(&mut self, lookup: bool) -> Option<()> {
+        let profile = &self.controls.head_profile;
+        let response = self.has_head_profile().then(|| byte_response(profile));
         let resolve = |shape, size, hardness, present: &Option<Texture>| -> Option<Option<Texture>> {
-            if present.as_ref().is_some_and(|t| !t.generated) { return Some(present.clone()); }
-            if !matches!(shape, TipShape::Procedural { .. }) { return Some(None); }
-            fetch(Spec::new(shape, size, hardness)).map(Some)
+            if let Some(t) = present.as_ref().filter(|t| !t.generated) {
+                return t.with_profile(profile, lookup).map(Some);
+            }
+            if response.is_none() && !matches!(shape, TipShape::Procedural { .. }) {
+                return Some(None);
+            }
+            let mut spec = Spec::new(shape, size, hardness);
+            spec.profile = response;
+            Some(Some(if lookup { spec.cached()? } else { spec.ready() }))
         };
         let first = resolve(self.shape, self.size, self.hardness, &self.tip)?;
+        let sequence = if let Some(seq) = &self.sequence {
+            Some(seq.tips.iter().take(24).map(|t| t.with_profile(profile, lookup))
+                .collect::<Option<Vec<_>>>()?)
+        } else { None };
         if let Some(tip) = self.dual.as_mut() {
             tip.tip = resolve(tip.shape, self.size * tip.scale, tip.hardness, &tip.tip)?;
         }
+        if let (Some(seq), Some(tips)) = (&mut self.sequence, sequence) { seq.tips = tips; }
         self.tip = first;
         Some(())
     }

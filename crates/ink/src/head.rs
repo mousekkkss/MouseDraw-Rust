@@ -489,7 +489,7 @@ impl<'a> Footprint<'a> {
         let mut b = dab.radius * dab.ratio;
         let mut shape = shape;
         let mut center = [dab.x, dab.y];
-        let (sin, cos) = if shape == TipShape::Pixel && tip.is_none() {
+        let (sin, cos) = if shape == TipShape::Pixel && tip.is_none_or(|t| t.generated) {
             a = (2.0 * a).round().max(1.0) * 0.5;
             b = (2.0 * b).round().max(1.0) * 0.5;
             center = arm.pixel_center(center, [a, b], size);

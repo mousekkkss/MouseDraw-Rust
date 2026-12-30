@@ -186,7 +186,8 @@ impl Stroke {
     fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
         // The UI may create an empty transaction just for undo. Only the
         // editor receiving the first real contact ever generates a mask.
-        if self.cursor.point.is_none() && !self.cursor.break_before && self.brush.has_procedural() {
+        if self.cursor.point.is_none() && !self.cursor.break_before
+            && (self.brush.has_procedural() || self.brush.has_head_profile()) {
             self.brush.prepare_procedural();
         }
         let orient = ((!self.brush.classic() && self.brush.follow_direction)

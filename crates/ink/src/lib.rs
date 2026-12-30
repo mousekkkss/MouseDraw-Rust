@@ -478,6 +478,7 @@ impl Brush {
     /// at lift, or whose first orientation can change after the next sample.
     pub fn stable_transfer(&self) -> bool {
         (self.dynamic_ceiling() || !self.controls.flow.is_empty())
+            && !self.has_head_profile()
             && !self.needs_length()
             && !self.uses_liquid()
             && self.paint_mode == PaintMode::default()
@@ -505,6 +506,7 @@ impl Brush {
     /// Keep bitmap dynamics and individual low-flow impressions separate.
     pub fn continuous(&self, tool: Tool) -> bool {
         tool != Tool::Smudge
+            && !self.has_head_profile()
             && self.shape == TipShape::Round
             && self.tip.is_none()
             && self.texture.is_none()
@@ -656,6 +658,24 @@ impl Brush {
         if let Some(sequence) = &mut self.sequence {
             sequence.tips.truncate(24);
             sequence.repeat = sequence.repeat.clamp(1, 128);
+        }
+        if !self.has_head_profile() {
+            // A temporary prepared brush may be edited or used as the
+            // resource source of another style before the next stroke.
+            let clear = |shape, tip: &mut Option<Texture>| {
+                if let Some(t) = tip {
+                    if t.generated && !matches!(shape, TipShape::Procedural { .. }) {
+                        *tip = None;
+                    } else {
+                        t.clear_profile();
+                    }
+                }
+            };
+            clear(self.shape, &mut self.tip);
+            if let Some(dual) = &mut self.dual { clear(dual.shape, &mut dual.tip); }
+            if let Some(sequence) = &mut self.sequence {
+                for t in &mut sequence.tips { t.clear_profile(); }
+            }
         }
         self.pressure_size |= !self.dynamics.size.0.is_empty();
         self.pressure_opacity |= !self.dynamics.flow.0.is_empty();

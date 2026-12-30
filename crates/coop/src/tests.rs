@@ -821,3 +821,41 @@ fn calibrated_thresholds_travel_as_exact_tiles_once_and_survive_mds() {
         assert_eq!(h.stats().duplicates,3);
     }
 }
+
+#[test]
+fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_tiles() {
+    use mousedraw_ink::{Controls, Curve, InputSource};
+    let mut draw = stroke(6, 24.);
+    let c = &mut draw.spec.brush.controls;
+    c.force_direction = true;
+    c.angle = InputSource::Off;
+    c.angle_range = 1.43;
+    let fields = (&c.count, &c.scatter, &c.background, &c.spacing, &c.roundness,
+        c.angle, c.angle_range, c.force_direction, &c.size, &c.flow, &c.opacity);
+    let frozen = postcard::to_allocvec(&(fields, 0x9AD5u16)).unwrap();
+    assert_eq!(postcard::to_allocvec(&(&*c, 0x9AD5u16)).unwrap(), frozen);
+    let restored: (Controls, u16) = postcard::from_bytes(&frozen).unwrap();
+    assert_eq!(restored, (c.clone(), 0x9AD5));
+    c.head_profile = Curve(vec![[0.,0.], [0.5,0.22], [1.,0.74]]);
+    assert!(postcard::to_allocvec(c).is_err());
+    assert!(!draw.portable());
+    assert!(postcard::to_allocvec(&draw).is_err());
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let initial = Document::new(256,128,depth).unwrap();
+        let expected = fingerprint(&draw.apply(&initial).unwrap());
+        assert_ne!(expected, fingerprint(&initial));
+        let mut h = host(initial);
+        let mut author = attach(&mut h,5);
+        let mut peer = attach(&mut h,7);
+        ink(&mut author,draw.clone());
+        let packet = wire(author.drain().pop().unwrap());
+        assert!(matches!(&packet.body, Body::Offer(_,ops)
+            if ops.len()==1 && matches!(ops[0].action,Action::Tiles(_))));
+        h.receive(5,packet).unwrap();
+        settle(&mut h,&mut author);
+        settle(&mut h,&mut peer);
+        equal(&h,&author);
+        equal(&h,&peer);
+        assert_eq!(fingerprint(h.doc()),expected);
+    }
+}

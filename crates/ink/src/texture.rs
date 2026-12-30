@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize, de};
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const EDGE_LIMIT: u32 = 4096;
 const TEXEL_LIMIT: usize = EDGE_LIMIT as usize * EDGE_LIMIT as usize;
@@ -16,7 +16,11 @@ pub struct Texture {
     #[serde(skip_serializing_if = "Option::is_none")]
     rgb: Option<Arc<[[u16; 3]]>>,
     #[serde(skip)]
-    levels: Arc<OnceLock<Vec<Level>>>,
+    prepared: Arc<Prepared>,
+    // Only a temporary brush selects this response. Serialization and
+    // source editing always see the unchanged coverage and RGB planes.
+    #[serde(skip)]
+    response: Option<Arc<Response>>,
     /// Generated heads are temporary raster resources. Their descriptor,
     /// including flips, is stored in the brush shape instead of its pixels.
     #[serde(skip)]
@@ -111,6 +115,45 @@ struct Level {
     rgb: Option<Box<[[u16; 3]]>>,
 }
 
+#[derive(Default)]
+struct Prepared {
+    levels: OnceLock<Vec<Level>>,
+    action_id: OnceLock<[u8; 32]>,
+    // One small, most recently selected profile per source. Never retain
+    // all edited curves or the mapped planes of large imported images.
+    last: Mutex<Option<Arc<Response>>>,
+}
+
+struct Response {
+    curve: crate::Curve,
+    data: OnceLock<Box<[u16]>>,
+    levels: OnceLock<Vec<Level>>,
+}
+
+impl Response {
+    fn map(&self, source: &[u16]) -> Box<[u16]> {
+        if source.iter().all(|v| v % 257 == 0) {
+            let table = crate::program::byte_response(&self.curve);
+            return source.iter().map(|v| u16::from(table[usize::from(v / 257)]) * 257).collect();
+        }
+        let convert = |word: u16| {
+            if word == 0 { return 0; }
+            (65535. * self.curve.sample(f32::from(word) / 65535.)).round_ties_even() as u16
+        };
+        if source.len() <= 4096 {
+            return source.iter().copied().map(convert).collect();
+        }
+        // Evaluate only occupied ordinates on a native 16-bit source. The
+        // temporary lookup is released before starting the reduction chain.
+        let mut table = vec![0_u32; 65536];
+        source.iter().map(|&word| {
+            let cell = &mut table[usize::from(word)];
+            if *cell == 0 { *cell = u32::from(convert(word)) + 1; }
+            (*cell - 1) as u16
+        }).collect()
+    }
+}
+
 /// A twofold reduction of an odd-sized axis straddles at most three texels.
 /// Weights are exact integer intersections in a common denominator. An odd
 /// right or bottom texel must not receive the weight of a full pair.
@@ -139,7 +182,8 @@ impl Texture {
             height,
             coverage: coverage.into(),
             rgb: None,
-            levels: Arc::default(),
+            prepared: Arc::default(),
+            response: None,
             generated: false,
         })
     }
@@ -154,6 +198,79 @@ impl Texture {
 
     pub fn coverage(&self) -> &[u16] {
         &self.coverage
+    }
+
+    pub fn is_generated(&self) -> bool {
+        self.generated
+    }
+
+    /// Immutable local action reference. Call on a worker: the first read
+    /// visits the original planes, never a transfer, mip or serialized path.
+    pub fn source_id(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        *self.prepared.action_id.get_or_init(|| {
+            let mut hash = Sha256::new();
+            hash.update(b"MD-texture-v1");
+            hash.update(self.width.to_le_bytes());
+            hash.update(self.height.to_le_bytes());
+            hash.update([u8::from(self.rgb.is_some())]);
+            let mut bytes = [0_u8; 4096];
+            let mut append = |words: &[u16]| {
+                for block in words.chunks(bytes.len() / 2) {
+                    for (out, word) in bytes.chunks_exact_mut(2).zip(block) {
+                        out.copy_from_slice(&word.to_le_bytes());
+                    }
+                    hash.update(&bytes[..block.len() * 2]);
+                }
+            };
+            append(&self.coverage);
+            if let Some(rgb) = self.rgb() { append(rgb.as_flattened()); }
+            hash.finalize().into()
+        })
+    }
+
+    pub(super) fn clear_profile(&mut self) {
+        self.response = None;
+    }
+
+    /// Select a temporary transfer on a shared source. A foreground lookup
+    /// neither waits for the worker nor creates a table or a reduction level.
+    pub(super) fn with_profile(&self, curve: &crate::Curve, lookup: bool) -> Option<Self> {
+        let mut next = self.clone();
+        if curve.0.is_empty() {
+            next.response = None;
+            return Some(next);
+        }
+        let mut cache = self.prepared.last.try_lock().ok();
+        let candidate = self.response.as_ref().filter(|r| r.curve == *curve)
+            .or_else(|| cache.as_deref()?.as_ref().filter(|r| r.curve == *curve));
+        if let Some(hit) = candidate {
+            if lookup && (hit.data.get().is_none() || hit.levels.get().is_none()) {
+                return None;
+            }
+            next.response = Some(hit.clone());
+        } else {
+            if lookup { return None; }
+            let response = Arc::new(Response {
+                curve: curve.clone(), data: OnceLock::new(), levels: OnceLock::new(),
+            });
+            if self.coverage.len() <= 512 * 512 && let Some(slot) = cache.as_deref_mut() {
+                *slot = Some(response.clone());
+            }
+            next.response = Some(response);
+        }
+        Some(next)
+    }
+
+    fn active(&self) -> &[u16] {
+        match &self.response {
+            Some(r) => r.data.get_or_init(|| r.map(&self.coverage)),
+            None => self.coverage(),
+        }
+    }
+
+    fn pyramid(&self) -> &OnceLock<Vec<Level>> {
+        self.response.as_ref().map_or(&self.prepared.levels, |r| &r.levels)
     }
 
     /// Original, unassociated RGBA. Zero-alpha texels carry no visible color.
@@ -179,13 +296,15 @@ impl Texture {
     pub fn mip(&self, level: u32) -> (u32, u32, &[u16], Option<&[[u16; 3]]>) {
         if level > 0
             && let Some(v) = self
-                .levels
+                .pyramid()
                 .get()
                 .and_then(|all| all.get(level as usize - 1))
         {
             (v.width, v.height, &v.data, v.rgb.as_deref())
         } else {
-            (self.width, self.height, self.coverage(), self.rgb())
+            let ready = self.response.as_ref().and_then(|r| r.data.get());
+            let data = ready.map_or_else(|| self.coverage(), |v| &v[..]);
+            (self.width, self.height, data, self.rgb())
         }
     }
 
@@ -195,11 +314,11 @@ impl Texture {
     }
 
     fn levels(&self) -> &[Level] {
-        self.levels.get_or_init(|| {
+        self.pyramid().get_or_init(|| {
             let mut levels: Vec<Level> = Vec::new();
             loop {
                 let (width, height, data, rgb) = match levels.last() {
-                    None => (self.width, self.height, self.coverage(), self.rgb()),
+                    None => (self.width, self.height, self.active(), self.rgb()),
                     Some(level) => (
                         level.width,
                         level.height,
@@ -273,6 +392,11 @@ impl Texture {
 
     /// Use the least minified axis so thin brushes retain elongated detail.
     pub(crate) fn view(&self, scale: f32) -> View<'_> {
+        if self.response.is_some() && self.coverage.len() <= 512 * 512 && scale > 0.5 {
+            // Prepare preview levels once, only for a head actually used
+            // by a worker, never an entire sequence at pen down.
+            self.levels();
+        }
         if scale <= 0.5 {
             let levels = self.levels();
             let index = ((-scale.log2()) as usize).min(levels.len());
@@ -289,7 +413,7 @@ impl Texture {
         View {
             w: self.width,
             h: self.height,
-            data: self.coverage(),
+            data: self.active(),
             rgb: self.rgb(),
         }
     }

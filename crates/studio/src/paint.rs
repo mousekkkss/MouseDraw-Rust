@@ -75,7 +75,7 @@ impl DisplayInk {
             preview && opaque && !layer.alpha_lock && brush.paint_mode == Default::default();
         let sampler = if preview {
             let mut local = brush.clone();
-            if local.has_procedural() && !local.attach_prepared() {
+            if (local.has_procedural() || local.has_head_profile()) && !local.attach_prepared() {
                 return Self::default();
             }
             Some(PreviewSampler::new(

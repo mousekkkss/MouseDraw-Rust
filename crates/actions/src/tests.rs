@@ -355,6 +355,11 @@ fn independent_mask_cannot_bypass_action_limits_with_a_small_primary_or_nested_a
     let message=player.advance(&Context::standalone(),BUDGET,false,false,true).unwrap_err();
     assert!(message.contains("累计绘制量"),"{message}");
     assert_eq!(player.preview().stored_tiles(),0);
+    for invalid in [json!({"curve":[]}), json!(vec![[0,1];129])] {
+        let mut bad = op.clone();
+        bad["native"]["brush"]["controls"]["head_profile"] = invalid;
+        assert!(!Step::new("无效笔尖曲线",bad).available());
+    }
     for d in [json!([]),json!({"amount":[{},{},{},{}]}),json!({"diameter":[[]]}),
         json!({"spread":[{"curve":vec![[0,1];129]}]})] {
         let mut bad=op.clone();

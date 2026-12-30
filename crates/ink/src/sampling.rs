@@ -53,7 +53,8 @@ impl Brush {
     /// a normalized stroke. No wire fields are added. A false result asks
     /// the caller to exchange the exact committed tiles instead.
     pub fn supports_ink6(&self) -> bool {
-        if self.has_procedural() || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
+        if self.has_procedural() || self.has_head_profile()
+            || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
         }
@@ -123,7 +124,7 @@ impl Brush {
     /// 8-bit target. Basic opacity, flow, scattering and grain do not.
     /// Flat flow is checked separately after applying per-tool overrides.
     pub fn painter_effects(&self) -> bool {
-        self.tilt || self.texture.is_some()
+        self.tilt || self.texture.is_some() || self.has_head_profile()
             || self.dilution != 0. || self.color_pickup != 0.
             || self.dryout != 0. || self.bleed_spread != 0. || self.bleed_glaze != 0.
             || self.head_depth != 0.

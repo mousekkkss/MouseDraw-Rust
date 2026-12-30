@@ -170,7 +170,7 @@ impl Desk{
             layer.blend!=mousedraw_canvas::Blend::Normal||
             doc.layers.iter().rev().find(|l|l.visible).is_none_or(|l|l.id!=doc.active){return;}
         let mut spec=self.drafting_spec();
-        if spec.brush.has_procedural() && !spec.brush.attach_prepared(){return;}
+        if (spec.brush.has_procedural() || spec.brush.has_head_profile()) && !spec.brush.attach_prepared(){return;}
         // Keep the editable outline for two independent masks. A primary
         // dab alone cannot represent this stroke. Stamping uses both tips.
         if spec.brush.independent_dual() || spec.brush.symmetry!=mousedraw_ink::Symmetry::None{return;}

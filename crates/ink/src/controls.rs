@@ -27,8 +27,7 @@ pub struct Driver {
 
 /// Multiplicative controls for spacing, head aspect, particle count,
 /// scatter and foreground/background interpolation. Angles use radians.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Controls {
     pub count: Vec<Driver>,
     pub scatter: Vec<Driver>,
@@ -44,6 +43,60 @@ pub struct Controls {
     pub flow: Vec<Driver>,
     /// Peak opacity at each covered pixel, independent of flow accumulation.
     pub opacity: Vec<Driver>,
+    /// Transfer of nonzero source alpha, before reduction or interpolation.
+    /// Independent of pressure, flow, paper and the head-depth drivers.
+    #[serde(skip_serializing_if = "empty", serialize_with = "write_profile")]
+    pub head_profile: Curve,
+}
+
+fn empty(curve: &Curve) -> bool {
+    curve.0.is_empty()
+}
+
+fn write_profile<S: serde::Serializer>(curve: &Curve, s: S) -> Result<S::Ok, S::Error> {
+    if !s.is_human_readable() {
+        return Err(serde::ser::Error::custom("笔尖覆盖曲线须通过图块同步"));
+    }
+    curve.serialize(s)
+}
+
+impl<'de> Deserialize<'de> for Controls {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        if !d.is_human_readable() {
+            // A positional INK6 stream has no field count. Never consume a
+            // following brush property as the optional twelfth field.
+            let (count, scatter, background, spacing, roundness, angle, angle_range,
+                force_direction, size, flow, opacity) = Deserialize::deserialize(d)?;
+            return Ok(Self {
+                count, scatter, background, spacing, roundness, angle, angle_range,
+                force_direction, size, flow, opacity, head_profile: Curve::default(),
+            });
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Named {
+            count: Vec<Driver>,
+            scatter: Vec<Driver>,
+            background: Vec<Driver>,
+            spacing: Vec<Driver>,
+            roundness: Vec<Driver>,
+            angle: InputSource,
+            angle_range: Option<f32>,
+            force_direction: bool,
+            size: Vec<Driver>,
+            flow: Vec<Driver>,
+            opacity: Vec<Driver>,
+            head_profile: Curve,
+        }
+        let c = Named::deserialize(d)?;
+        Ok(Self {
+            count: c.count, scatter: c.scatter, background: c.background,
+            spacing: c.spacing, roundness: c.roundness, angle: c.angle,
+            angle_range: c.angle_range.unwrap_or(std::f32::consts::PI),
+            force_direction: c.force_direction, size: c.size, flow: c.flow,
+            opacity: c.opacity, head_profile: c.head_profile,
+        })
+    }
 }
 
 impl Default for Controls {
@@ -60,6 +113,7 @@ impl Default for Controls {
             size: vec![],
             flow: vec![],
             opacity: vec![],
+            head_profile: Curve::default(),
         }
     }
 }
@@ -68,6 +122,10 @@ impl Controls {
     pub(crate) fn normalize(&mut self) {
         let range = std::f32::consts::TAU;
         self.angle_range = finite(self.angle_range, 0.0).clamp(-range, range);
+        self.head_profile.normalize();
+        if self.head_profile.0.as_slice() == [[0., 0.], [1., 1.]] {
+            self.head_profile.0.clear();
+        }
         for (terms, inherit) in [
             (&mut self.count, false),
             (&mut self.scatter, false),

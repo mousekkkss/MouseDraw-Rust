@@ -362,7 +362,7 @@ impl Feedback {
         // A cold program belongs to the worker. Do not substitute a round
         // impression or generate a texture on the foreground thread.
         let mut cached;
-        let brush = if brush.has_procedural() {
+        let brush = if brush.has_procedural() || brush.has_head_profile() {
             cached = brush.clone();
             if !cached.attach_prepared() {
                 return None;

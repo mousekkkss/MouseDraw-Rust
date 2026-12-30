@@ -97,6 +97,19 @@ pub(crate) fn profile(nodes: &Value) -> Option<Curve> {
     Some(Curve(points))
 }
 
+fn head_profile(nodes: &Value, preset: &mut Preset) -> Curve {
+    match profile(nodes) {
+        Some(c) if c.0.as_slice() != [[0., 0.], [1., 1.]] => c,
+        Some(_) => Curve::default(),
+        None => {
+            if !nodes.is_null() && !nodes.as_array().is_some_and(Vec::is_empty) {
+                preset.warn("笔尖覆盖曲线无效，保留原始覆盖率");
+            }
+            Curve::default()
+        }
+    }
+}
+
 fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
     let mut read = |property: &str, input: &str, output: &str| {
         let source = if !painter {
@@ -337,9 +350,8 @@ pub(crate) fn painter(
     if flag(mix, "mix-wet") || n(stroke, "wet-edges", 0.0) > 0.0 {
         preset.warn("湿边与颜料扩散以本机湿混色近似");
     }
-    let shaped = profile(&source["head - profile"])
-        .is_some_and(|curve| curve.0.as_slice() != [[0.,0.],[1.,1.]]);
-    let source_effect = procedural_paper || shaped
+    brush.controls.head_profile = head_profile(&source["head - profile"], &mut preset);
+    let source_effect = procedural_paper
         || (brush.rotation != 0. && (brush.grain > 0. || head_name.ends_with("head_ink_bleed")))
         || ["adhesion","glaze-strokes","wet-edges"].iter().any(|key|unit(stroke,key,0.)>0.)
         || unit(bleed,"bleed-mix",0.)>0.;
@@ -452,6 +464,7 @@ fn program(raw: &Value, kind: &str) -> Option<Program> {
 pub(crate) fn parameter_only(raw: &Value) -> bool {
     let sequence = &raw["sequence"];
     let dual = &raw["advanced"]["dual"];
+    let shape = &raw["painter"]["profile"];
     let empty = |v: &Value| v.is_null() || v.as_str().is_some_and(str::is_empty);
     raw.is_object()
         && (raw["tip"].is_null() || raw["tip"].is_string())
@@ -460,6 +473,8 @@ pub(crate) fn parameter_only(raw: &Value) -> bool {
         && text(raw, "paper") != "sample"
         && !matches!(text(dual, "tip"), "sample" | "star" | "ring" | "leaf")
         && !flag(&raw["ribbon"], "enabled")
+        && (!flag(&raw["painter"], "enabled") || shape.is_null()
+            || shape.as_array().is_some_and(Vec::is_empty) || profile(shape).is_some())
         && (sequence.is_null() || sequence.is_object())
         && (sequence["images"].is_null() || sequence["images"].as_array().is_some_and(Vec::is_empty))
         && ["sample", "paperSample", "dualSample", "file", "path", "url", "texture"]
@@ -576,6 +591,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         }
     }
     if flag(painter, "enabled") {
+        b.controls.head_profile = head_profile(&painter["profile"], &mut preset);
         b.flat_deposit=text(painter,"deposit")=="flat";
         let per_tip=flag(advanced,"enabled") && flag(tex,"enabled")
             && (flag(tex,"perTip") || controls(&tex["depth"],0.).iter()
@@ -648,7 +664,6 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     } else if flag(painter, "enabled") {
         let source_effect = flag(painter,"fill")
             || !matches!(text(raw,"paper"), "" | "none")
-            || profile(&painter["profile"]).is_some()
             || (b.rotation != 0. && kind != "round")
             || ["adhesion","glaze","wetEdges","bleedMix"].iter().any(|key|unit(painter,key,0.)>0.);
         painter_sampling(&b,source_effect)

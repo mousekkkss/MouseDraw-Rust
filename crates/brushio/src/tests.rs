@@ -579,6 +579,58 @@ fn painter_tool_slots_and_screen_space_curves() {
 }
 
 #[test]
+fn shaped_source_keeps_the_unedited_16_bit_alpha_and_reopens_without_double_mapping() {
+    let mut raw = parameters();
+    let nodes = json!([0, 0.75, 1, 0.25]);
+    raw["source-properties"] = json!({"custom-head":"a.png", "head - profile":nodes});
+    let input = [0, 1, 12345, 65535];
+    let pixels = alpha_image(&input);
+    let data = zip(&[("properties.json", raw.to_string().as_bytes()), ("a.png", &pixels)]);
+    let mut preset = import("synthetic.prbr", &data).unwrap().remove(0);
+    let old = legacy_parameters(&json!({
+        "tip":"round", "painter":{"enabled":true, "profile":nodes}
+    })).unwrap();
+    assert!(old.has_head_profile());
+    for _ in 0..2 {
+        let b = &mut preset.brush;
+        assert_eq!(old.controls.head_profile, b.controls.head_profile);
+        assert!(!b.supports_ink6());
+        let id = b.tip.as_ref().unwrap().source_id();
+        b.prepare_procedural();
+        let head = b.tip.as_ref().unwrap();
+        head.prepare();
+        assert_eq!(head.mip(0).2, [0, 16384, 22556, 49151]);
+        assert_eq!(head.coverage(), input);
+        assert_eq!(head.source_id(), id);
+        preset = serde_json::from_slice(&serde_json::to_vec(&preset).unwrap()).unwrap();
+    }
+    let mut b = preset.for_tool(Tool::Eraser);
+    b.controls.head_profile = Default::default();
+    b.prepare_procedural();
+    assert_eq!(b.tip.unwrap().mip(0).2, input);
+}
+
+#[test]
+fn malformed_profile_warns_on_import_and_never_silently_changes_an_action() {
+    let mut raw = parameters();
+    for malformed in [json!([0, 1, 1]), json!([1, 0, 0, 1]), json!([0, 0, 1, false]),
+        json!(vec![0.; 66])] {
+        raw["source-properties"]["head - profile"] = malformed.clone();
+        let data = zip(&[("properties.json", raw.to_string().as_bytes())]);
+        let preset = import("bad.prbr", &data).unwrap().remove(0);
+        assert!(!preset.brush.has_head_profile());
+        assert!(preset.warnings.iter().any(|s| s.contains("笔尖覆盖曲线")));
+        let action = json!({"tip":"round", "painter":{"enabled":true,"profile":malformed}});
+        assert!(!parameter_only(&action));
+        assert!(legacy_parameters(&action).is_err());
+    }
+    for (enabled, nodes) in [(false, json!([0, 0.75, 1, 0.25])), (true, json!([0, 1, 1, 0]))] {
+        let action = json!({"tip":"round", "painter":{"enabled":enabled, "profile":nodes}});
+        assert!(!legacy_parameters(&action).unwrap().has_head_profile());
+    }
+}
+
+#[test]
 fn legacy_shelves_and_unembedded_prbr_sources_recreate_the_same_material_and_flips() {
     use mousedraw_ink::{Program, TipShape};
     for (id, name, mode, expected, ratio) in [

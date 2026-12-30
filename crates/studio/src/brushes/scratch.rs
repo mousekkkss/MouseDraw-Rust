@@ -175,7 +175,7 @@ fn example(request: &Swatch) -> ColorImage {
     let mut brush = request.brush.clone();
     // The example is already on a worker. Prepare the actual brush at
     // its native size before rendering the small version used by the UI.
-    if !request.small && brush.has_procedural() {
+    if !request.small && (brush.has_procedural() || brush.has_head_profile()) {
         brush.clone().prepare_procedural();
     }
     let size = brush.size.clamp(
