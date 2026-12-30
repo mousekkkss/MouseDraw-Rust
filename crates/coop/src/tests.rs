@@ -184,6 +184,54 @@ fn mirrored_pen_remains_one_replay_across_the_wire() {
 }
 
 #[test]
+fn ink6_falls_back_for_short_pending_classic_pulls_but_replays_fine_ones() {
+    use mousedraw_ink::Sampling;
+    for (depth, forced, portable) in [
+        (Depth::Eight, false, false),
+        (Depth::Sixteen, false, true),
+        (Depth::Sixteen, true, false),
+    ] {
+        let mut doc = Document::new(256, 128, depth).unwrap();
+        for x in 16..30 {
+            doc.active_mut().pixels.row_mut(x, 20, 256)[0] = [(x * 1000) as u16, 2001, 33127, 65535];
+        }
+        let mut drag = stroke(17, 20.5);
+        drag.spec.tool = Tool::Smudge;
+        let mut brush = Brush { size:16., spacing:0.25, smudge_strength:1.,
+            ..Brush::studio_default(Tool::Smudge) };
+        if forced { brush.sampling = Sampling::Classic; }
+        drag.spec.brush = brush.normalized().for_precision(depth == Depth::Sixteen);
+        drag.points = vec![
+            InkPoint::new(20.5,20.5,1.,1001),
+            InkPoint::new(21.5,20.5,1.,3001),
+            InkPoint::new(22.5,20.5,0.5,5001),
+        ];
+        drag.up = Some(InkPoint::new(22.5,20.5,0.,7001));
+        assert_eq!(drag.portable(), portable);
+        assert_eq!(postcard::to_allocvec(&drag).is_ok(), portable);
+        let mut clear = drag.clone();
+        clear.up = Some(InkPoint::new(28.5,20.5,1.,7001));
+        // At a 0.5 px maximum pitch, every 2 px subdivision has a mask.
+        clear.spec.brush.spacing = 0.03125;
+        assert!(clear.portable());
+        let reference = drag.apply(&doc).unwrap();
+        let mut h = host(doc);
+        let mut sender = attach(&mut h, 5);
+        let mut other = attach(&mut h, 6);
+        ink(&mut sender,drag);
+        let offer = wire(sender.drain().pop().unwrap());
+        assert!(matches!(&offer.body, Body::Offer(_,ops)
+            if ops.len() == 1 && matches!(ops[0].action, Action::Ink(_)) == portable));
+        h.receive(5,offer).unwrap();
+        settle(&mut h,&mut sender);
+        settle(&mut h,&mut other);
+        equal(&h,&sender);
+        equal(&h,&other);
+        assert_eq!(fingerprint(h.doc()),fingerprint(&reference));
+    }
+}
+
+#[test]
 fn independent_pressure_lanes_and_grouped_smudges_replay_across_mdc5() {
     use mousedraw_ink::{Driver, InputSource};
     let mut h = host(blank());

@@ -2,6 +2,84 @@
 use super::*;
 
 #[test]
+fn only_the_classic_disc_spends_the_last_pending_movement_once() {
+    let base = Brush {
+        size: 16., spacing: 0.25, smudge_strength: 1.,
+        ..Brush::studio_default(Tool::Smudge)
+    };
+    let forced = Brush { sampling: Sampling::Classic, ..base.clone() };
+    let native = Brush { sampling: Sampling::Native, contact: Contact::Standard, ..base.clone() };
+    let p = [
+        InkPoint::new(20.5, 20.5, 1., 1),
+        InkPoint::new(21.5, 20.5, 1., 2001),
+        InkPoint::new(22.5, 20.5, 0.5, 4001),
+        InkPoint::new(22.5, 20.5, 0., 5001),
+    ];
+    for (brush, legacy) in [
+        (base.clone().for_precision(false), true),
+        (base.for_precision(true), false),
+        (forced.for_precision(true), true),
+        (native.for_precision(false), false),
+    ] {
+        for n in [2, 3] {
+            let mut grid = Grid::blank(3);
+            for (i, pixel) in grid.pixels.iter_mut().enumerate() {
+                *pixel = [((i % W) * 1000) as u16, 2001, 33127, 65535];
+            }
+            let mut stroke = Stroke::new(brush.clone(), Tool::Smudge, INK, 8);
+            let mut preview = PreviewSampler::new(brush.clone(), Tool::Smudge, INK, 8, grid.size());
+            let (mut marks, mut shown) = (Vec::new(), Vec::new());
+            for &point in &p[..n] {
+                stroke.push_into(point, &mut grid, &mut marks);
+                preview.push_into(point, &mut shown);
+            }
+            assert_eq!(grid.at(22, 20), [21170, 2001, 33127, 65535]);
+            let start = marks.len();
+            stroke.finish_at_into(p[n], &mut grid, &mut marks);
+            preview.finish_at_into(p[n], &mut shown);
+            assert_eq!(marks, shown);
+            assert_eq!(marks.len() - start, usize::from(legacy));
+            assert_eq!(brush.requires_smudge_tail_tiles(&p[..n], Some(p[n])), legacy);
+            if legacy {
+                let cap = marks[start];
+                assert_eq!(cap.pickup, Some(Pickup { source: [-1., 0.], count: 1 }));
+                assert_eq!((cap.x, cap.y, cap.distance), (22.5, 20.5, 2.));
+                assert!((cap.radius - 4.8).abs() < 0.0001);
+            }
+            // At the centre of the full discs every 1 px movement transports
+            // 83% of one 1000-unit step in this synthetic linear gradient.
+            let red = if legacy { 20340 } else { 21170 };
+            assert_eq!(grid.at(22, 20), [red, 2001, 33127, 65535]);
+        }
+    }
+}
+
+#[test]
+fn an_empty_or_cancelled_disc_displacement_never_repeats_the_down_contact() {
+    let b = Brush {
+        size: 16., spacing: 0.25, pressure_size: false,
+        ..Brush::studio_default(Tool::Smudge)
+    }.for_precision(false);
+    for path in [&[20.5][..], &[20.5,21.5], &[20.5,24.5], &[20.5,21.5,22.5,21.5]] {
+        let mut g = Grid::blank(5);
+        let mut pen = Stroke::new(b.clone(), Tool::Smudge, INK, 5);
+        for &x in path {
+            pen.push(point(x, 12.5), &mut g);
+        }
+        let up = point(*path.last().unwrap(), 12.5);
+        assert!(pen.finish_at(up, &mut g).is_empty());
+    }
+    // A gap starts a fresh pending mask. It cannot inherit a movement
+    // that was never painted by the preceding segment.
+    let mut g = Grid::blank(5);
+    let mut pen = Stroke::new(b, Tool::Smudge, INK, 5);
+    for x in [20.5,21.5,22.5] { pen.push(point(x, 12.5), &mut g); }
+    pen.start_segment();
+    pen.push(point(15.5, 24.5), &mut g);
+    assert!(pen.finish_at(point(15.5, 24.5), &mut g).is_empty());
+}
+
+#[test]
 fn dense_soft_head_takes_one_pickup_for_the_first_short_segment() {
     let b = Brush {
         pressure_size: false,

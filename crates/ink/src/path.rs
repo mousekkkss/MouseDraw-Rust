@@ -473,6 +473,9 @@ impl Stroke {
             r.seal(&mut self.brush, end, surface, out);
             return Some(end);
         }
+        if let Some(pull) = &mut self.pull {
+            pull.releasing();
+        }
         if self.brush.needs_length() {
             let (dx, dy) = (end.x as f64 - at.x as f64, end.y as f64 - at.y as f64);
             let length = self.cursor.distance + dx.hypot(dy);
@@ -546,10 +549,12 @@ impl Stroke {
         let symmetry = &self.symmetry;
         let tool = self.tool;
         if let Some(pull) = &mut self.pull {
+            let first = out.len();
             if cap {
+                finish_pull(brush, self.color, self.seed, surface.size(), &mut self.cursor, pull, out);
+                raster.pull(surface, brush, &out[first..]);
                 return;
             }
-            let first = out.len();
             let before = self.cursor.point;
             let distance = self.cursor.distance;
             preview(brush, tool, self.color, self.seed, surface.size(), &mut self.cursor, out)
@@ -769,6 +774,9 @@ impl PreviewSampler {
 
     fn seal(mut self, out: &mut Vec<Dab>, synthetic: bool) -> Option<InkPoint> {
         let end = self.motion.latest?;
+        if let Some(pull) = &mut self.pull {
+            pull.releasing();
+        }
         let first = out.len();
         let before = self.cursor.point;
         let distance = self.cursor.distance;
@@ -790,8 +798,30 @@ impl PreviewSampler {
         drop(walker);
         if let Some(pull) = &mut self.pull {
             pull.schedule(&self.brush, before, end, distance, out, first);
+            finish_pull(&self.brush, self.color, self.seed, self.size, &mut self.cursor, pull, out);
         }
         self.cursor.point
+    }
+}
+
+// The last unspent motion of a classic soft disc consumes one more mask.
+// Both the document and feedback use the pressure at the last actual move,
+// even if the up reports only zero pressure at that same coordinate.
+fn finish_pull(
+    brush: &Brush,
+    color: Color,
+    seed: u64,
+    size: [u32; 2],
+    cursor: &mut Cursor,
+    pull: &mut Pull,
+    out: &mut Vec<Dab>,
+) {
+    let Some((point, pickup)) = pull.take_tail(brush) else { return; };
+    let first = out.len();
+    let distance = cursor.distance;
+    preview(brush, Tool::Smudge, color, seed, size, cursor, out).stamp(point, distance, false);
+    if let Some(dab) = out.get_mut(first) {
+        dab.pickup = Some(pickup);
     }
 }
 

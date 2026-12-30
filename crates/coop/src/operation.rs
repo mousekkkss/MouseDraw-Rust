@@ -85,7 +85,7 @@ struct Ink6Replay {
 
 impl Serialize for Replay {
     fn serialize<S:serde::Serializer>(&self,s:S)->std::result::Result<S::Ok,S::Error> {
-        if !self.compatible_tap() {
+        if !self.compatible_path() {
             return Err(serde::ser::Error::custom(INVALID));
         }
         Ink6Replay::serialize(self,s)
@@ -95,7 +95,7 @@ impl Serialize for Replay {
 impl<'de> Deserialize<'de> for Replay {
     fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error> {
         let s=Ink6Replay::deserialize(d)?;
-        if !s.compatible_tap() {
+        if !s.compatible_path() {
             return Err(serde::de::Error::custom(INVALID));
         }
         Ok(s)
@@ -103,15 +103,19 @@ impl<'de> Deserialize<'de> for Replay {
 }
 
 impl Replay {
-    fn compatible_tap(&self)->bool {
-        !self.spec.brush.requires_tap_tiles(self.spec.tool,&self.points,self.up)
+    fn compatible_path(&self)->bool {
+        if self.spec.tool == mousedraw_canvas::Tool::Smudge {
+            !self.spec.brush.requires_smudge_tail_tiles(&self.points, self.up)
+        } else {
+            !self.spec.brush.requires_tap_tiles(self.spec.tool,&self.points,self.up)
+        }
     }
 
     // A local bitmap never becomes a serialized brush resource. Excessive
     // work, unsupported resources and non-reproducible edits fall back to a
     // lossless patch of the resulting document.
     pub fn portable(&self) -> bool {
-        compatible(&self.spec) && self.within_limits() && self.compatible_tap()
+        compatible(&self.spec) && self.within_limits() && self.compatible_path()
     }
 
     fn within_limits(&self) -> bool {
