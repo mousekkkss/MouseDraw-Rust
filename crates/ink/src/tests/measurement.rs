@@ -5,6 +5,8 @@ use super::round::{Field, HEIGHT, WIDTH, brush, packet_fixture, pigment};
 use std::cell::Cell;
 use std::time::Instant;
 
+mod packets;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kernel {
     Current,
@@ -16,6 +18,7 @@ enum Kernel {
     UncachedDirectImage,
     SplitImageSpans,
     ScalarPacketCore,
+    TrialScatter,
 }
 
 thread_local! {
@@ -48,6 +51,10 @@ pub(crate) fn split_image_spans() -> bool {
 
 pub(crate) fn scalar_packet_core() -> bool {
     PREVIOUS.get() == Kernel::ScalarPacketCore
+}
+
+pub(crate) fn trial_scatter() -> bool {
+    PREVIOUS.get() == Kernel::TrialScatter
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {

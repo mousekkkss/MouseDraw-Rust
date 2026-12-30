@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll]
+        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter]
         default: image
 permissions:
   contents: read
@@ -43,6 +43,7 @@ jobs:
             image) package=ink; test=paired_layered_image_spans ;;
             wake) package=studio; test=real_worker_wake_16bit_ab; features=(--features diagnostics) ;;
             scroll) package=studio; test=scrolling_reuses_in_flight_neighbours ;;
+            scatter) package=ink; test=paired_scatter_packet ;;
             deep) package=ink; test=paired_deep_color_memory ;;
             texture) package=ink; test=paired_color_reduction ;;
             lanes) package=studio; test=paired_material_worker_delivery ;;
