@@ -1,5 +1,5 @@
-//! Test-only experiment. Keep the loops isolated in optimized test binaries
-//! for native x86-64 and ARM64 instruction inspection. No FMA or relaxed FP.
+//! Constant-coverage spans within a round contact. Keep the four tight
+//! loops isolated for x86-64 and ARM64 vectorization. No FMA or relaxed FP.
 use crate::color::unit;
 
 #[inline]

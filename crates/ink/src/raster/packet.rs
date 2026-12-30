@@ -13,7 +13,6 @@ use crate::{Brush, Color, Contact, Dab, Surface, Symmetry, TipShape, Tool};
 const LIMIT: usize = 64;
 const SPAN: u32 = 4096;
 
-#[cfg(test)]
 mod uniform;
 
 struct Disc {
@@ -351,15 +350,16 @@ fn accumulate<const FINE: bool>(runs: &[Run<'_>], left: u32, line: &mut [u16], f
     add: impl Fn(&CircleRow<'_>, f32, f32, u16) -> u16)
 {
     #[cfg(test)]
-    let trial = crate::tests::measurement::trial_packet_core();
+    let use_core = !crate::tests::measurement::scalar_packet_core();
+    #[cfg(not(test))]
+    let use_core = true;
     for run in runs {
         let start = run.x.max(left);
         let end = run.stop.min(left + line.len() as u32);
         if start >= end { continue; }
         let range = (start - left) as usize..(end - left) as usize;
         let density = &mut line[range.clone()];
-        #[cfg(test)]
-        if trial && let Some((first, stop, area, flow)) = run.row.uniform_core(start, density.len()) {
+        if use_core && let Some((first, stop, area, flow)) = run.row.uniform_core(start, density.len()) {
             let texture = if factors.is_empty() { &[][..] } else { &factors[range] };
             for i in (0..first).chain(stop..density.len()) {
                 let f = texture.get(i).copied().unwrap_or(1.);

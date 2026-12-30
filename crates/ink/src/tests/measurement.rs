@@ -15,7 +15,7 @@ enum Kernel {
     OriginalImage,
     UncachedDirectImage,
     SplitImageSpans,
-    PacketCore,
+    ScalarPacketCore,
 }
 
 thread_local! {
@@ -46,8 +46,8 @@ pub(crate) fn split_image_spans() -> bool {
     PREVIOUS.get() == Kernel::SplitImageSpans
 }
 
-pub(crate) fn trial_packet_core() -> bool {
-    PREVIOUS.get() == Kernel::PacketCore
+pub(crate) fn scalar_packet_core() -> bool {
+    PREVIOUS.get() == Kernel::ScalarPacketCore
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
@@ -1002,8 +1002,8 @@ fn packet_core_keeps_soft_fringe_mask_prefix_and_reversed_direction() {
                     assert!(marks.len() > 2);
                     (marks, tail, intermediate, grid.pixels)
                 };
-                let known = evaluate(23);
-                let trial = with_kernel(Kernel::PacketCore, || evaluate(31));
+                let known = with_kernel(Kernel::ScalarPacketCore, || evaluate(23));
+                let trial = evaluate(31);
                 assert_eq!(known.0, trial.0);
                 assert_eq!(known.1, trial.1);
                 assert!(known.2 == trial.2 && known.3 == trial.3,
@@ -1014,7 +1014,7 @@ fn packet_core_keeps_soft_fringe_mask_prefix_and_reversed_direction() {
 }
 
 #[test]
-#[ignore = "native CPU comparison of trial uniform cores, release only"]
+#[ignore = "native CPU comparison of scalar and uniform cores, release only"]
 fn paired_packet_core() {
     let points = packet_fixture();
     let (&up, samples) = points.split_last().unwrap();
@@ -1030,7 +1030,7 @@ fn paired_packet_core() {
             assert_eq!(b.contact == Contact::Fine, high);
             for prefix in [0, 18] {
                 let label = format!("packet_core size={size} high={high} paper={paper} prefix={prefix}");
-                pair(&label, [Kernel::Current, Kernel::PacketCore], &base, |grid| {
+                pair(&label, [Kernel::ScalarPacketCore, Kernel::Current], &base, |grid| {
                     let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17);
                     assert!(pen.can_batch());
                     let mut dabs = Vec::new();

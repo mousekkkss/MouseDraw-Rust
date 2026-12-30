@@ -572,7 +572,6 @@ impl CircleRow<'_> {
     /// Rounded limits are only a proposal. Both ends must pass the exact
     /// scalar test. Squared horizontal distance is monotone on each side of
     /// the centre, so all intermediate samples have the same area too.
-    #[cfg(test)]
     pub(crate) fn uniform_core(&self, start: u32, len: usize) -> Option<(usize, usize, f32, f32)> {
         let c = self.circle;
         if len < 32 || c.inner_sq <= self.vertical_sq { return None; }
