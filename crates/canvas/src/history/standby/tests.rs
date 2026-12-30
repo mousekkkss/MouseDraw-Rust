@@ -109,3 +109,53 @@ fn shared_pages_and_different_versions_of_a_band_are_not_replicated() {
     drop(alias);
     assert!(apply(&mut e) > 0);
 }
+
+#[test]
+#[ignore = "release-only idle conversion measurement"]
+fn synthetic_descriptors_standby() {
+    use crate::{Tile, PIXELS, SIDE};
+    use std::{sync::Arc, time::Instant};
+    for unique in [1, 24, 128] {
+        let mut doc = Document::new(48 * EDGE, 16 * EDGE, Depth::Sixteen).unwrap();
+        let sample = |page: usize, i: usize| {
+            let x = i % SIDE;
+            let y = (i / SIDE) % unique;
+            [page as u16, (x * 223) as u16, (y * 431) as u16, if x % 7 == 0 { 0 } else { 60000 }]
+        };
+        for page in 0..768 {
+            let tile = Tile::from_pixels((0..PIXELS).map(|i| sample(page, i)).collect()).unwrap();
+            doc.active_mut().pixels.set([page as u32 % 48, page as u32 / 48], Some(Arc::new(tile)));
+        }
+        let mut e = Editor::new(doc);
+        e.edit("hide", |doc| { doc.active_mut().visible = false; Ok(()) }).unwrap();
+        let mut cursor = Cursor::default();
+        let mut savings = 0;
+        let mut worker = Vec::new();
+        let mut apply = Vec::new();
+        while let Some(job) = cursor.next(&e) {
+            let start = Instant::now();
+            let batch = job.run(|| Ok(())).unwrap();
+            worker.push(start.elapsed().as_nanos());
+            let start = Instant::now();
+            savings += cursor.adopt(&mut e, batch);
+            apply.push(start.elapsed().as_nanos());
+        }
+        assert_eq!(apply.len(), 16);
+        apply.sort_unstable();
+        worker.sort_unstable();
+        assert!(e.undo());
+        let mut bytes = 0;
+        for ([x, y], tile) in e.doc().active_layer().pixels.iter() {
+            let page = (x + y * 48) as usize;
+            assert!(tile.read_pixels().iter().enumerate().all(|(i, &p)| p == sample(page, i)));
+            bytes += tile.buffer_bytes();
+        }
+        assert!(e.redo());
+        assert_eq!(savings + bytes, 768 * BYTES);
+        assert_eq!(savings > 0, unique < 65);
+        println!(
+            "measurement standby rows={unique} pages=768 raw_bytes={} kept_bytes={bytes} worker_batch_max_ns={} adopt_p50_ns={} adopt_max_ns={}",
+            768 * BYTES, worker[15], apply[7], apply[15]
+        );
+    }
+}

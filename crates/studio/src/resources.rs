@@ -123,6 +123,7 @@ pub struct Resources {
     pub pool: Result<Scheduler, String>,
     pub spool: Option<(PathBuf, Spool)>,
     pub cold: ColdHistory,
+    standby: standby::Standby,
     pub settings: bool,
     draft: Option<Budget>,
     pub frame_ms: f32,
@@ -145,6 +146,7 @@ impl Resources {
             limits,
             spool: None,
             cold: Default::default(),
+            standby: Default::default(),
             settings: false,
             draft: None,
             frame_ms: 0.,
@@ -350,6 +352,7 @@ impl Desk {
             gpu_busy: self.resources.frame_ms > budget || self.paint.backlog() > 32,
         });
         self.poll_retrieve();
+        self.poll_standby(&pool, interactive, low);
         let r = &mut self.resources;
         let limit = r.limits.bytes();
         // Protect active painting. The historical byte count estimates changed
@@ -401,6 +404,7 @@ impl Desk {
         }
     }
     pub fn resource_wake(&self, ctx: &egui::Context) {
+        self.resources.standby.wake(ctx, self.now);
         if self.resources.cold.busy() {
             ctx.request_repaint_after(Duration::from_millis(
                 if self.resources.cold.reading.is_some() {
@@ -413,5 +417,6 @@ impl Desk {
     }
 }
 mod panel;
+mod standby;
 #[cfg(test)]
 mod tests;

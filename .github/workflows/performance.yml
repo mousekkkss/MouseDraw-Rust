@@ -72,6 +72,8 @@ jobs:
           test "$(wc -l < history-capture.txt)" -eq 3
           grep -o 'measurement cold_rows .*' descriptor.log > cold-rows.txt
           test "$(wc -l < cold-rows.txt)" -eq 5
+          grep -o 'measurement standby .*' descriptor.log > idle-pages.txt
+          test "$(wc -l < idle-pages.txt)" -eq 3
       - name: Build the shared release test binary while installing test dependencies
         if: inputs.suite != 'feather' && inputs.suite != 'descriptors'
         run: |
@@ -147,6 +149,7 @@ jobs:
             worker-snapshot.txt
             history-capture.txt
             cold-rows.txt
+            idle-pages.txt
             delivery.txt
             canvas-delivery.txt
             crates/studio/acceptance-report.json
