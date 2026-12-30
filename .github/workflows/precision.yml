@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image, lanes, dispatch, spans]
+        options: [image, lanes, dispatch, spans, wake, texture]
         default: image
 permissions:
   contents: read
@@ -41,6 +41,8 @@ jobs:
           features=()
           case "$CASE" in
             image) package=ink; test=paired_layered_image_spans ;;
+            wake) package=studio; test=real_worker_wake_16bit_ab; features=(--features diagnostics) ;;
+            texture) package=ink; test=paired_color_reduction ;;
             lanes) package=studio; test=paired_material_worker_delivery ;;
             dispatch) package=studio; test=real_worker_slow_16bit_dispatch_ab; features=(--features diagnostics) ;;
             *) exit 1 ;;
@@ -79,6 +81,8 @@ jobs:
           import re
           for src in Path("target/release/deps").glob("mousedraw_ink-*.s"):
               body = src.read_text()
+              if "solid_words" not in body:
+                  continue
               for name in ("solid_words", "textured_words", "solid_fine", "textured_fine"):
                   match = re.search(r"^_\w*uniform\w*" + name + r"\w*:\s*$(.+?)(?=^\.Lfunc_end)", body, re.M | re.S)
                   if match:

@@ -2,6 +2,7 @@
 //! real. Input packets, 120 Hz frame opportunities and the brush are
 //! generated. No preview GPU path, surface, display or hardware input.
 use super::*;
+mod ready;
 
 const MOVES: usize = 48;
 const TRIALS: usize = 8;
@@ -42,6 +43,11 @@ fn expected(doc: &Document) -> Editor {
 }
 
 fn run(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usize) {
+    scheduled(worker, doc, reference, packet, None);
+}
+
+fn scheduled(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usize,
+             mut notifications: Option<&mut ready::Notifications>) {
     let mut editor = Editor::new(doc.clone());
     let mut timing = Timing::default();
     let spec = stroke();
@@ -51,7 +57,9 @@ fn run(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usize) {
     let mut tick = 0;
     while next <= MOVES || worker.busy() {
         assert!(start.elapsed() < Duration::from_secs(20), "stalled raster lane");
-        if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+        if let Some(n) = notifications.as_deref_mut() {
+            n.wait_until(deadline, worker, &mut editor, &mut timing);
+        } else if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
         }
         let prior = next;
@@ -83,6 +91,9 @@ fn run(worker: &mut Paint, doc: &Document, reference: &Editor, packet: usize) {
         }
         let now = Instant::now();
         worker.before_acquire(&mut editor, &mut timing);
+        if let Some(n) = notifications.as_deref_mut() {
+            n.wake.begin();
+        }
         worker.poll(&mut editor, &mut timing);
         worker.before_canvas(&mut editor, &mut timing);
         // The editor revision is available for submission. No GPU command
