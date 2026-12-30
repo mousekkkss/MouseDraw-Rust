@@ -63,7 +63,9 @@ fn paint_surface(
         return;
     }
     let layer = doc.active_layer();
-    if layer.locked
+    if doc.edit_mask
+        || doc.selection.is_some()
+        || layer.locked
         || !layer.visible
         || layer.blend != Blend::Normal
         || layer.clip
@@ -547,6 +549,38 @@ mod tests {
     use super::*;
     use mousedraw_canvas::{Brush, Depth, InkPoint, Layer};
     use mousedraw_ink::PreviewSampler;
+
+    #[test]
+    fn hidden_edit_mask_or_selection_never_gets_a_second_unmasked_overlay(){
+        let mut doc=Document::new(64,64,Depth::Sixteen).unwrap();
+        let spec=StrokeSpec{tool:Tool::Brush,brush:Brush::default(),color:[1200,4800,910,65535],seed:1};
+        let corners=[pos2(0.,0.),pos2(64.,0.),pos2(64.,64.),pos2(0.,64.)];
+        let mut sampler=PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,spec.seed,doc.dimensions());
+        let mut points=Vec::new();
+        sampler.push_into(InkPoint::new(31.5,31.5,1.,2000),&mut points);
+        let count=|doc:&Document|{
+            let ctx=egui::Context::default();
+            let output=ctx.run(egui::RawInput{
+                screen_rect:Some(Rect::from_min_max(corners[0],corners[2])),..Default::default()
+            },|ctx|{
+                let painter=ctx.layer_painter(egui::LayerId::background());
+                super::super::paint_dabs(&painter,&spec,doc,corners,&[],&points,&[]);
+                paint_liquid(&painter,&spec,doc,corners,&[],&points,&[]);
+                paint_liquid_with_baseline(&painter,&spec,doc,corners,&[],&points,&[],&doc.active_layer().pixels);
+            });
+            output.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Callback(_))).count()
+        };
+        assert_eq!(count(&doc),3);
+        doc.selection=Some(mousedraw_canvas::Selection::rectangle(doc.dimensions(),[0,0],[8,8]));
+        assert_eq!(count(&doc),0);
+        doc.selection=None;
+        doc.active_mut().mask=Some(Tiles::default());
+        doc.active_mut().mask_enabled=false;
+        doc.edit_mask=true;
+        assert_eq!(count(&doc),0);
+        doc.edit_mask=false;
+        assert_eq!(count(&doc),3);
+    }
 
     #[test]
     fn confirmed_eraser_or_smudge_must_not_bridge_a_discontinuity(){

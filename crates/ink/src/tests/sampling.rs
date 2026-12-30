@@ -198,6 +198,187 @@ fn classic_wet_probe_can_pick_up_without_deposit_and_does_not_change_native_pain
 }
 
 #[test]
+fn wet_sampler_uses_the_resolved_depth_even_when_the_source_preset_is_shared() {
+    let source = Brush {
+        sampling: Sampling::LegacyPainter,
+        contact: Contact::Legacy,
+        pressure_size: false,
+        size: 8.,
+        spacing: 1.,
+        wetness: 0.5,
+        pickup_blur: 0.,
+        ..Brush::default()
+    };
+    let ink = [100, 1, 40103, 65535];
+    let substrate = [50100, 20001, 103, 65535];
+    for high in [false, true, false] {
+        let brush = source.clone().for_precision(high);
+        assert_eq!(brush.supports_ink6(), high);
+        let expected = if high { [25100, 10001, 20103, 65535] } else { [9600, 3801, 32503, 65535] };
+        let mut grid = Grid::blank(2);
+        grid.pixels.fill(substrate);
+        let mut preview = PreviewSampler::new(brush.clone(), Tool::Brush, ink, 4, grid.size());
+        let mut pen = Stroke::new(brush, Tool::Brush, ink, 4);
+        let mut dabs = Vec::new();
+        let p = point(20.5, 20.5);
+        preview.push_into(p, &mut dabs);
+        assert_eq!(dabs[0].pickup.is_some(), !high);
+        let display = PreviewLiquid::new().mix(&source, dabs[0], |_, _| substrate, grid.size());
+        assert_eq!(display.color, expected);
+        assert_eq!(pen.push(p, &mut grid), [display]);
+        assert_eq!(grid.at(20, 20), expected);
+    }
+    assert!(source.sampling.is_legacy_painter());
+}
+
+#[test]
+fn wet_mask_keeps_luminance_and_classic_hue_jitter_bypasses_pickup() {
+    let wet = Brush {
+        sampling: Sampling::LegacyPainter,
+        contact: Contact::Legacy,
+        size: 8.,
+        spacing: 1.,
+        pressure_size: false,
+        hardness: 1.,
+        wetness: 0.75,
+        ..Brush::default()
+    };
+    for high in [false, true] {
+        let mut grid = Grid::blank(3);
+        grid.mask_paint = true;
+        let substrate = [51111, 31317, 19001, 35033];
+        grid.pixels.fill(substrate);
+        grid.mask = Some(vec![u16::MAX; W * H]);
+        grid.mask.as_mut().unwrap()[20 * W + 21] = 0;
+        let brush = wet.clone().for_precision(high);
+        let ink = [100, 200, 300, 65535];
+        let mut pen = Stroke::new(brush, Tool::Brush, ink, 12);
+        let committed = pen.push(point(20.5, 20.5), &mut grid);
+        assert_eq!(committed[0].color, ink);
+        assert!(committed[0].pickup.is_none());
+        assert_eq!(grid.at(20, 20), [51111, 31317, 19001, 181]);
+        assert_eq!(grid.at(21, 20), substrate);
+    }
+    let b = Brush {
+        sampling: Sampling::Classic,
+        classic_random: true,
+        hue_jitter: std::f32::consts::FRAC_PI_2,
+        count: 3,
+        scatter: 0.4,
+        ..wet
+    };
+    let mut grid = Grid::blank(7);
+    grid.pixels.fill([65535, 0, 0, 65535]);
+    let mut dry = grid.clone();
+    let path = [point(20.5, 20.5), point(28.5, 20.5)];
+    let expected = run(&mut dry, Tool::Brush, Brush { wetness: 0., ..b.clone() }, &path);
+    let actual = run(&mut grid, Tool::Brush, b.clone(), &path);
+    assert_eq!(expected, actual);
+    assert_eq!(dry.pixels, grid.pixels);
+    let mut preview = PreviewSampler::new(b.clone(), Tool::Brush, INK, 17, grid.size());
+    let mut dabs = Vec::new();
+    for p in path {
+        preview.push_into(p, &mut dabs);
+    }
+    preview.finish_into(&mut dabs);
+    let mut liquid = PreviewLiquid::new();
+    for d in &mut dabs {
+        *d = liquid.mix(&b, *d, |_, _| panic!("hue jitter must not read the substrate"), grid.size());
+    }
+    assert_eq!(dabs, actual);
+}
+
+#[test]
+fn off_canvas_wet_centres_do_not_dilute_or_refresh_the_previous_colour() {
+    let b = Brush {
+        sampling: Sampling::Classic,
+        wetness: 0.5,
+        pressure_size: false,
+        size: 8.,
+        spacing: 1.,
+        ..Brush::default()
+    };
+    let ink = [100, 1, 40103, 65535];
+    let substrate = [50100, 20001, 103, 65535];
+    for (outside, inside) in [(-0.5, 7.5), (W as f32, W as f32 - 8.)] {
+        let mut grid = Grid::blank(4);
+        grid.pixels.fill(substrate);
+        let mut sampler = PreviewSampler::new(b.clone(), Tool::Brush, ink, 8, grid.size());
+        let mut pen = Stroke::new(b.clone(), Tool::Brush, ink, 8);
+        let mut liquid = PreviewLiquid::new();
+        let mut reads = 0;
+        for (x, color) in [
+            (outside, ink),
+            (inside, [9600, 3801, 32503, 65535]),
+            (outside, ink),
+            (inside, [15490, 6157, 27791, 65535]),
+        ] {
+            let p = point(x, 20.5);
+            let mut dabs = Vec::new();
+            sampler.push_into(p, &mut dabs);
+            let shown = liquid.mix(&b, dabs[0], |u, v| {
+                assert_eq!([u, v], [inside as u32, 20]);
+                reads += 1;
+                substrate
+            }, grid.size());
+            assert_eq!(shown.color, color);
+            assert_eq!(pen.push(p, &mut grid), [shown]);
+        }
+        assert_eq!(reads, 2);
+    }
+}
+
+#[test]
+fn stationary_spray_advances_wet_colour_on_each_period_including_release() {
+    for sampling in [Sampling::Classic, Sampling::Native] {
+        let b = Brush {
+            sampling,
+            wetness: 0.5,
+            pickup_blur: 0.,
+            pressure_size: false,
+            size: 8.,
+            spacing: 1.,
+            airbrush_hz: 20.,
+            spray_flow: 0.25,
+            ..Brush::default()
+        };
+        let ink = [100, 1, 40103, 65535];
+        let substrate = [50100, 20001, 103, 65535];
+        let mut final_pixels = None;
+        for split in [false, true] {
+            let mut grid = Grid::blank(5);
+            grid.pixels.fill(substrate);
+            let mut preview = PreviewSampler::new(b.clone(), Tool::Brush, ink, 42, grid.size());
+            let mut pen = Stroke::new(b.clone(), Tool::Brush, ink, 42);
+            let (mut shown, mut actual) = (Vec::new(), Vec::new());
+            let times: &[u64] = if split { &[1, 25001, 50001, 100001, 149999] } else { &[1] };
+            for &time in times {
+                let p = InkPoint::new(24.5, 20.5, 1., time);
+                pen.push_into(p, &mut grid, &mut actual);
+                preview.push_into(p, &mut shown);
+            }
+            let end = InkPoint::new(24.5, 20.5, 1., 150001);
+            pen.finish_at_into(end, &mut grid, &mut actual);
+            preview.finish_at_into(end, &mut shown);
+            assert_eq!(actual.len(), 4);
+            let mut liquid = PreviewLiquid::new();
+            for (index, d) in shown.iter_mut().enumerate() {
+                *d = liquid.mix(&b, *d, |_, _| substrate, grid.size());
+                assert_eq!(d.flow, if index == 0 { 1. } else { 0.25 });
+                let fraction = if b.classic() { 1. - 0.62_f64.powi(index as i32 + 1) } else { 1. };
+                assert_eq!(d.color[0], (100. + 25000. * fraction).round() as u16);
+            }
+            assert_eq!(shown, actual);
+            if let Some(pixels) = &final_pixels {
+                assert_eq!(pixels, &grid.pixels);
+            } else {
+                final_pixels = Some(grid.pixels);
+            }
+        }
+    }
+}
+
+#[test]
 fn dense_legacy_marker_preserves_classic_spacing_and_native_work_limit() {
     let preset = Brush {
         size: 512.,

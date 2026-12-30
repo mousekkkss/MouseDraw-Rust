@@ -32,7 +32,7 @@ pub fn paint_dabs(
     pending: &[Dab],
     predicted: &[Dab],
 ) {
-    if pending.is_empty() && predicted.is_empty() {
+    if doc.edit_mask || doc.selection.is_some() || (pending.is_empty() && predicted.is_empty()) {
         return;
     }
     let Some(stroke) = Feedback::build(
