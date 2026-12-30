@@ -851,11 +851,17 @@ impl Paint {
     pub(crate) fn before_canvas(&mut self, editor:&mut Editor, timing:&mut Timing){
         #[cfg(test)]
         if !self.overlap_frames{return;}
-        // Never change revision, history or the active trail midway through
-        // UI layout. A terminal packet belongs at the next frame boundary.
+        // Until a seal is sent, every possible answer is a movement prefix.
+        // A waiting hardware up may now have a free slot. Send it only AFTER
+        // draining the replies, and leave its own result for a frame boundary.
+        if self.lane.is_none() || !self.trails.front()
+            .is_some_and(|t| t.in_flight!=0 && !t.seal_sent) {
+            return;
+        }
+        self.take_ready(editor,timing);
         if self.lane.is_some() && self.trails.front()
-            .is_some_and(|t|t.in_flight!=0&&!t.seal_sent&&t.released.is_none()){
-            self.take_ready(editor,timing);
+            .is_some_and(|t| t.released.is_some() && t.in_flight<2 && !t.seal_sent) {
+            self.dispatch(editor);
         }
     }
 
