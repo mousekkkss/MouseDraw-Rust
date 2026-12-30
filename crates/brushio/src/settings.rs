@@ -576,11 +576,28 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             // Likewise discrete spray droplets never enable a timed gun.
         }
     }
-    if flag(&raw["ribbon"], "enabled") {
-        preset.warn("丝带沿笔画方向盖印，未复原连续变形");
-        b.follow_direction = true;
-    }
     let advanced = &raw["advanced"];
+    if kind == "sample" && !raw["ribbon"].is_null() {
+        let ribbon = &raw["ribbon"];
+        let count = 1 + raw["sequence"]["images"].as_array().map_or(0, Vec::len);
+        let ratios = ribbon["aspect"].as_array()
+            .filter(|v| v.len() == count && count <= 24)
+            .ok_or("丝带图案数量与笔尖不一致")?;
+        let mut aspect = Vec::with_capacity(count);
+        for item in ratios {
+            let value = item.as_f64().filter(|v| (0.03..=64.).contains(v))
+                .ok_or("丝带图像比例无效")?;
+            aspect.push(value as f32);
+        }
+        let scale = ribbon["scale"].as_f64().ok_or("丝带图案长度无效")?.clamp(0.1, 8.) as f32;
+        let enabled = ribbon["enabled"] != false;
+        let shape = &advanced["shape"];
+        let flip = enabled && flag(advanced, "enabled") && flag(shape, "enabled");
+        b.controls.ribbon = Some(mousedraw_ink::Ribbon {
+            enabled, aspect, scale, flip_x: flip && flag(shape, "flipX"),
+            flip_y: flip && flag(shape, "flipY"),
+        });
+    }
     let tex = &advanced["texture"];
     let painter = &raw["painter"];
     let invert = (flag(advanced, "enabled") && flag(tex, "enabled") && flag(tex, "invert"))
@@ -664,7 +681,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     let enabled = flag(advanced, "enabled")
         && sections.iter().any(|key| flag(&advanced[*key], "enabled"));
     b.sampling = if enabled || b.sequence.is_some()
-        || (kind == "sample" && (flag(raw, "sampleColor") || flag(&raw["ribbon"], "enabled")))
+        || (kind == "sample" && (flag(raw, "sampleColor") || b.has_ribbon()))
     {
         Sampling::Native
     } else if flag(painter, "enabled") {
@@ -712,7 +729,7 @@ fn sequence(brush: &mut Brush, raw: &Value, budget: &mut Budget) -> Parse<()> {
         return Err("序列笔尖最多支持 24 张图像".into());
     }
     let shape = &raw["advanced"]["shape"];
-    let enabled = flag(&raw["advanced"], "enabled") && flag(shape, "enabled");
+    let enabled = !brush.has_ribbon() && flag(&raw["advanced"], "enabled") && flag(shape, "enabled");
     let (x, y) = (
         enabled && flag(shape, "flipX"),
         enabled && flag(shape, "flipY"),
@@ -811,7 +828,7 @@ fn advanced_settings(
             "" | "base" => {}
             _ => preset.warn("角度动态仅保留基础角度"),
         }
-        if (flag(shape, "flipX") || flag(shape, "flipY"))
+        if !b.has_ribbon() && (flag(shape, "flipX") || flag(shape, "flipY"))
             && let Some(tip) = b.tip.take()
         {
             b.tip = Some(mask::flip(

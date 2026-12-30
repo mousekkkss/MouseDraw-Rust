@@ -1153,6 +1153,41 @@ fn sequence_preserves_straight_color_and_orients_all_heads() {
 }
 
 #[test]
+fn ribbon_import_keeps_original_pixels_proportions_and_orientation_once() {
+    let source = |a: u16| format!("data:image/png;base64,{}", STANDARD.encode(alpha_image(&[a, 231])));
+    let mut record = json!({
+        "name":"合成条带", "tip":"sample", "sample": source(4101),
+        "sequence":{"enabled":true,"mode":"pressure","images":[source(50003)]},
+        "advanced":{"enabled":true,"shape":{"enabled":true,"flipX":true,"flipY":true}},
+        "ribbon":{"aspect":[0.5,3.0],"scale":2.4}
+    });
+    let decode = |v:&serde_json::Value| import("json", &serde_json::to_vec(v).unwrap());
+    let b = decode(&record).unwrap().remove(0).brush;
+    assert!(b.has_ribbon());
+    assert!(!b.supports_ink6());
+    let r = b.controls.ribbon.as_ref().unwrap();
+    assert!(r.enabled && r.flip_x && r.flip_y);
+    assert_eq!(r.aspect, vec![0.5, 3.]);
+    assert_eq!(r.scale, 2.4);
+    assert_eq!(b.tip_at(0).unwrap().coverage(), [4101, 231]);
+    assert_eq!(b.tip_at(1).unwrap().coverage(), [50003, 231]);
+    assert_eq!(b.sequence.as_ref().unwrap().mode, mousedraw_ink::SequenceMode::Pressure);
+    assert!(legacy_parameters(&record).is_err());
+    let reopened: mousedraw_ink::Brush =
+        serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+    assert_eq!(reopened, b);
+    record["ribbon"]["enabled"] = json!(false);
+    let off = decode(&record).unwrap().remove(0).brush;
+    assert!(!off.has_ribbon());
+    assert_eq!(off.tip_at(0).unwrap().coverage(), [231,4101]);
+    assert_eq!(off.tip_at(1).unwrap().coverage(), [231,50003]);
+    for bad in [json!([1.]),json!([1.,0.]),json!([1.,65.]),json!([1.,"2"])] {
+        record["ribbon"]["aspect"] = bad;
+        assert!(decode(&record).is_err());
+    }
+}
+
+#[test]
 fn prbr_keeps_vertical_pressure_edges_and_rejects_invalid_profiles_in_isolation() {
     let preset=|nodes:serde_json::Value|{
         let mut source=parameters();

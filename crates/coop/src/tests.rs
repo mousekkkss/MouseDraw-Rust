@@ -836,6 +836,9 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     assert_eq!(postcard::to_allocvec(&(&*c, 0x9AD5u16)).unwrap(), frozen);
     let restored: (Controls, u16) = postcard::from_bytes(&frozen).unwrap();
     assert_eq!(restored, (c.clone(), 0x9AD5));
+    c.ribbon = Some(Default::default());
+    assert!(postcard::to_allocvec(c).is_err());
+    c.ribbon = None;
     c.head_profile = Curve(vec![[0.,0.], [0.5,0.22], [1.,0.74]]);
     assert!(postcard::to_allocvec(c).is_err());
     assert!(!draw.portable());

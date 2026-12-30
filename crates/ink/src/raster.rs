@@ -14,9 +14,9 @@ mod dual;
 const SIDE: usize = 32;
 
 #[derive(Clone, Copy, Default)]
-struct Deposit {
-    original: Color,
-    paint: Color,
+pub(crate) struct Deposit {
+    pub(crate) original: Color,
+    pub(crate) paint: Color,
 }
 
 /// Allocate a second word plane only for brushes whose individual contacts
@@ -135,7 +135,7 @@ impl Deposit {
     // Round only after the new density has been applied to the remaining
     // coverage. Quantizing a weak contact first biases every repetition.
     #[inline]
-    fn add_density(&mut self,pixel:Color,ink:Color,density:f64)->(Color,Color) {
+    pub(crate) fn add_density(&mut self,pixel:Color,ink:Color,density:f64)->(Color,Color) {
         let old=f64::from(self.paint[3]);
         let next=old+(65535.-old)*density;
         if old==0. {

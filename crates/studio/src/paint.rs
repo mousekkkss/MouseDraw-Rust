@@ -55,6 +55,7 @@ impl DisplayInk {
         // A primary-only preview would paint an extra coat in the holes
         // left by a separately spaced second tip. Stream actual worker tiles.
         let preview = !brush.independent_dual()
+            && !brush.path_geometry(spec.tool)
             && (spec.tool != Tool::Brush || opaque || transfer)
             && brush.symmetry == mousedraw_ink::Symmetry::None
             && !doc.edit_mask

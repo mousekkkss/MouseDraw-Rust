@@ -36,6 +36,8 @@ mod motion;
 mod path;
 mod program;
 mod raster;
+mod ribbon;
+pub use ribbon::Ribbon;
 mod pull;
 mod sampling;
 mod sequence;
@@ -498,6 +500,12 @@ fn finite(value: f32, fallback: f32) -> f32 {
 }
 
 impl Brush {
+    /// Geometry is drawn on the paint worker. Do not put circular stamps or
+    /// a prediction on top during the handoff to the authoritative surface.
+    pub fn path_geometry(&self, tool: Tool) -> bool {
+        tool != Tool::Smudge && self.has_ribbon()
+    }
+
     /// A dry deposit with a single constant colour. The display can safely
     /// solve the opacity increment against its earlier prefix without reading
     /// layer pixels. Do not use this for a contact whose prefix may be redrawn
@@ -505,6 +513,7 @@ impl Brush {
     pub fn stable_transfer(&self) -> bool {
         (self.dynamic_ceiling() || !self.controls.flow.is_empty())
             && !self.has_head_profile()
+            && !self.has_ribbon()
             && !self.needs_length()
             && !self.uses_liquid()
             && self.paint_mode == PaintMode::default()
@@ -533,6 +542,7 @@ impl Brush {
     pub fn continuous(&self, tool: Tool) -> bool {
         tool != Tool::Smudge
             && !self.has_head_profile()
+            && !self.has_ribbon()
             && self.shape == TipShape::Round
             && self.tip.is_none()
             && self.texture.is_none()

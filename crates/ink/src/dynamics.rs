@@ -324,7 +324,7 @@ impl Brush {
     }
 
     #[inline]
-    fn calibrated_pressure(&self, raw: f32) -> f32 {
+    pub(crate) fn calibrated_pressure(&self, raw: f32) -> f32 {
         let normalized = fraction(
             (raw - self.pressure_low) / (self.pressure_high - self.pressure_low),
         );

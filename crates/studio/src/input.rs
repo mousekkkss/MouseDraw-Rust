@@ -753,7 +753,7 @@ impl Desk {
             brush.stabilization=0.;
             brush.adaptive_stabilization=false;
         }
-        let spray = brush.airbrush_hz;
+        let spray = if brush.path_geometry(tool) { 0. } else { brush.airbrush_hz };
         let spec = StrokeSpec {
             brush,
             tool,

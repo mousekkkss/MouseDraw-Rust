@@ -28,6 +28,18 @@ pub(super) fn supports(v: &Value) -> bool {
     let seq = &b["sequence"];
     let inputs = &b["controls"];
     let profiles = &b["dynamics"];
+    let ribbon = &inputs["ribbon"];
+    if !ribbon.is_null() {
+        let aspect = &ribbon["aspect"];
+        if !ribbon.is_object()
+            || (!aspect.is_null() && !aspect.as_array().is_some_and(|a| a.len() <= 24
+                && a.iter().all(|i| i.as_f64().is_some_and(|x| (0.03..=64.).contains(&x)))))
+            || (ribbon["enabled"] != false
+                && v["localImages"]["tip"].is_null() && v["localImages"]["frames"].is_null())
+        {
+            return false;
+        }
+    }
     native.is_object() && b.is_object()
         && b["tip"].is_null() && b["texture"].is_null()
         && (dual.is_null() || (dual.is_object() && dual["tip"].is_null()
@@ -120,7 +132,14 @@ impl Cost {
         let footprint = (diameter*gain+2.).powi(2);
         let pulses = |us: u64| (us as f64*1e-6*f64::from(b.airbrush_hz)).ceil();
         let continuous = b.continuous(spec.tool);
-        let (stamps,work) = if continuous {
+        let (stamps,work) = if b.path_geometry(spec.tool) {
+            // A strip subdivides on both a geometric step and a pattern boundary.
+            // Include width-dependent joins and a second pass for tapering.
+            let sections = n as f64 + self.length * (0.5 + 1. / 0.75);
+            let turns = (n as f64).min(self.length + 1.);
+            (2. * sections, 2. * (turns * footprint + sections * diameter * 2.
+                + self.length * (diameter * 2. + 2.)))
+        } else if continuous {
             let contacts = n as f64 + (self.length/(f64::from(b.size)*0.4).max(2.)).ceil();
             (contacts, contacts*footprint + self.length*diameter)
         } else {

@@ -313,8 +313,20 @@ fn convert(
         }
         let reverse_x = active("BrushPatternReverseHorizontal");
         let reverse_y = active("BrushPatternReverseVertical");
-        for tip in &mut tips {
-            *tip = mask::flip(tip, reverse_x, reverse_y, budget)?;
+        if active("BrushRibbon") {
+            // The embedded image is already unpadded. Keep its original
+            // dimensions and colours, then orient it in strip coordinates.
+            b.controls.ribbon = Some(mousedraw_ink::Ribbon {
+                enabled: true,
+                scale: percent("BrushThickness", 1.).clamp(0.1, 8.),
+                aspect: tips.iter().map(|t| (t.height() as f32 / t.width() as f32).clamp(0.03, 64.)).collect(),
+                flip_x: reverse_x, flip_y: reverse_y,
+            });
+            b.ratio = 1.;
+        } else {
+            for tip in &mut tips {
+                *tip = mask::flip(tip, reverse_x, reverse_y, budget)?;
+            }
         }
         if tips.len() == 1 {
             b.tip = tips.pop();
@@ -429,8 +441,8 @@ fn convert(
         b.value_jitter = percent("BrushValueChange", 0.0);
         b.hue_jitter = percent("BrushHueChange", 0.0) * PI;
     }
-    if active("BrushRibbon") {
-        preset.warn("丝带以沿笔画方向盖印近似");
+    if active("BrushRibbon") && !b.has_ribbon() {
+        preset.warn("丝带没有可用的内嵌主笔尖，保留基础笔形");
     }
     preset.brush = b;
     Ok(preset)

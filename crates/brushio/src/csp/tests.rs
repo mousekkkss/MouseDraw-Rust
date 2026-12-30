@@ -64,6 +64,10 @@ fn leaf(page: &mut [u8], offset: usize, rows: &[Vec<u8>]) {
 }
 
 fn synthetic() -> Vec<u8> {
+    synthetic_tool(false)
+}
+
+fn synthetic_tool(ribbon: bool) -> Vec<u8> {
     let mut bytes = vec![0; 4096];
     bytes[..16].copy_from_slice(b"SQLite format 3\0");
     bytes[16..18].copy_from_slice(&1024u16.to_be_bytes());
@@ -79,7 +83,7 @@ fn synthetic() -> Vec<u8> {
             ),
             table(
                 "Variant",
-                "CREATE TABLE Variant (VariantID INTEGER, BrushSize REAL, BrushThickness REAL, BrushSizeEffector BLOB, BrushPatternImageArray TEXT, BrushRotationEffector INTEGER, BrushFlow REAL, Opacity INTEGER)",
+                "CREATE TABLE Variant (VariantID INTEGER, BrushSize REAL, BrushThickness REAL, BrushSizeEffector BLOB, BrushPatternImageArray TEXT, BrushRotationEffector INTEGER, BrushFlow REAL, Opacity INTEGER, BrushRibbon INTEGER)",
                 3,
             ),
             table(
@@ -112,6 +116,7 @@ fn synthetic() -> Vec<u8> {
                 number(32),
                 number(65),
                 number(87),
+                number(u8::from(ribbon)),
             ],
         )],
     );
@@ -135,6 +140,18 @@ fn sut_regular_tables_are_decoded_without_opening_a_database() {
     assert_eq!(b.minimum_size, 0.25);
     assert!(b.pressure_size && b.follow_azimuth);
     assert_eq!(b.tip.as_ref().unwrap().coverage(), &[21, 64580, 201]);
+}
+
+#[test]
+fn sut_ribbon_uses_intrinsic_image_aspect_and_thickness_for_length() {
+    let p = crate::import("generated.sut", &synthetic_tool(true)).unwrap().remove(0);
+    let b = &p.brush;
+    assert!(b.has_ribbon());
+    let r = b.controls.ribbon.as_ref().unwrap();
+    assert_eq!(r.aspect, vec![1. / 3.]);
+    assert_eq!(r.scale, 0.8);
+    assert_eq!(b.ratio, 1.);
+    assert_eq!(b.tip_at(0).unwrap().coverage(), &[21,64580,201]);
 }
 
 #[test]

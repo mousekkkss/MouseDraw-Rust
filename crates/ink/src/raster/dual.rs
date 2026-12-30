@@ -303,7 +303,7 @@ struct Resolve<'a> {
 }
 
 impl DualTip {
-    fn density(&self, a: u16, b: u16) -> u16 {
+    pub(crate) fn density(&self, a: u16, b: u16) -> u16 {
         use crate::DualMode::*;
         // Both masks are already A16. Keep their full codes until the final
         // interpolation: f32 can round a product onto the wrong half integer.

@@ -20,7 +20,7 @@ impl InkPoint {
         Some(self)
     }
 
-    fn between(self, to: Self, t: f64) -> Self {
+    pub(crate) fn between(self, to: Self, t: f64) -> Self {
         if t >= 1.0 {
             return to;
         }
@@ -83,6 +83,7 @@ struct Checkpoint {
 /// without an additional device sample.
 /// For cancellation the document discards the in-progress transaction.
 pub struct Stroke {
+    ribbon: Option<Box<crate::ribbon::Strip>>,
     brush: Brush,
     symmetry: Plan,
     tool: Tool,
@@ -101,7 +102,9 @@ pub struct Stroke {
 impl Stroke {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {
         let brush=brush.normalized().for_precision(true);
+        let ribbon = crate::ribbon::Strip::new(&brush, tool, color, seed);
         Self {
+            ribbon,
             symmetry: Plan::new(brush.symmetry,brush.symmetry_angle),
             pull: Pull::for_tool(&brush, tool),
             brush,
@@ -159,6 +162,12 @@ impl Stroke {
     /// No geometry, stabilisation or spray clock bridges the lifted gap.
     pub fn start_segment(&mut self){
         if self.cursor.point.is_none(){return;}
+        if let Some(r) = &mut self.ribbon {
+            r.lift();
+            self.motion = Motion::default();
+            self.cursor.point = None;
+            return;
+        }
         if !self.recorded.is_empty(){self.gaps.push(self.recorded.len());}
         self.motion=Motion::default();
         if self.tool == Tool::Smudge { self.raster.clear_dual(); }
@@ -184,6 +193,11 @@ impl Stroke {
     }
 
     fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+        if let Some(r) = &mut self.ribbon {
+            r.push(&mut self.brush, point, surface, out);
+            self.cursor.point = Some(point);
+            return;
+        }
         // The UI may create an empty transaction just for undo. Only the
         // editor receiving the first real contact ever generates a mask.
         if self.cursor.point.is_none() && !self.cursor.break_before
@@ -354,6 +368,10 @@ impl Stroke {
         let (Some(end), Some(at)) = (self.motion.latest, self.cursor.point) else {
             return None;
         };
+        if let Some(r) = &mut self.ribbon {
+            r.seal(&mut self.brush, end, surface, out);
+            return Some(end);
+        }
         if self.brush.needs_length() {
             let (dx, dy) = (end.x as f64 - at.x as f64, end.y as f64 - at.y as f64);
             let length = self.cursor.distance + dx.hypot(dy);
@@ -386,6 +404,9 @@ impl Stroke {
     }
 
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
+        if self.brush.path_geometry(self.tool) {
+            return None;
+        }
         self.motion.predict(&self.brush, horizon_us)
     }
 
@@ -508,6 +529,9 @@ impl PreviewSampler {
     }
 
     pub fn push_into(&mut self, point: InkPoint, out: &mut Vec<Dab>) {
+        if self.brush.path_geometry(self.tool) {
+            return;
+        }
         let Some(point) = point.checked() else { return };
         if self.motion.duplicate(&self.brush, point) {
             return;
@@ -533,6 +557,9 @@ impl PreviewSampler {
     }
 
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
+        if self.brush.path_geometry(self.tool) {
+            return None;
+        }
         self.motion.predict(&self.brush, horizon_us)
     }
 

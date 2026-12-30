@@ -643,6 +643,25 @@ fn curve_graph(ui: &mut Ui, curve: &mut Curve, drag: &mut Option<usize>) {
     ui.small("点按增加节点，拖动或输入百分比调整。方向键微调，按住 Shift 放大步长。");
 }
 
+fn ribbon_switch(ui: &mut Ui, b: &mut Brush) -> bool {
+    if !b.tip_at(0).is_some_and(|t| !t.is_generated()) {
+        return false;
+    }
+    let mut enabled = b.has_ribbon();
+    if ui.checkbox(&mut enabled, "沿笔迹连续铺开图案").changed() {
+        let option = b.controls.ribbon.get_or_insert_with(Default::default);
+        option.enabled = enabled;
+        // Give an unmodified round trip back to ordinary stamps the same
+        // positional format as the original style.
+        if !enabled && option.aspect.is_empty() && option.scale == 1.
+            && !option.flip_x && !option.flip_y
+        {
+            b.controls.ribbon = None;
+        }
+    }
+    enabled
+}
+
 fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
     let b=&mut style.brush;
     let tab = cat.tab.min(SECTIONS.len() - 1);
@@ -676,17 +695,22 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                     cat.tab = 4;
                 }
             });
+            let strip = ribbon_switch(ui, b);
             let max_size = b.size.max(1200.);
             let min_size = b.size.min(1.);
             slider(ui, "直径", &mut b.size, min_size, max_size, "px", false);
             fraction(ui, "不透明度", &mut b.opacity);
             fraction(ui, "流量", &mut b.flow);
             fraction(ui, "硬度", &mut b.hardness);
-            spacing(ui, &mut b.spacing);
+            if strip && let Some(r) = &mut b.controls.ribbon {
+                slider(ui, "图案长度", &mut r.scale, 0.1, 8., "%", false);
+            } else {
+                spacing(ui, &mut b.spacing);
+            }
             slider(ui, "圆度", &mut b.ratio, 0.01, 1., "%", false);
-            angle(ui, "角度", &mut b.angle);
+            if !strip { angle(ui, "角度", &mut b.angle); }
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut b.follow_direction, "跟随方向");
+                if !strip { ui.checkbox(&mut b.follow_direction, "跟随方向"); }
                 ui.add_space((ui.available_width() - 88.).max(0.));
                 ui.checkbox(&mut b.tilt, "笔倾角");
             });
@@ -739,6 +763,13 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
         }
         3 => {
             shape(ui, &mut b.shape);
+            if ribbon_switch(ui,b) && let Some(r) = &mut b.controls.ribbon {
+                slider(ui, "图案长度", &mut r.scale, 0.1, 8., "%", false);
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut r.flip_x, "左右翻转");
+                    ui.checkbox(&mut r.flip_y, "前后翻转");
+                });
+            }
             if b.tip.is_none() {shape_details(ui,&mut b.shape,&mut style.paused_bundles[0]);}
             if let Some(s) = &mut b.sequence {
                 use mousedraw_ink::SequenceMode as Mode;
@@ -1178,6 +1209,7 @@ fn resources(ui: &mut Ui, b: &mut Brush, cat: &Catalogue) {
         if ui.button("改用基础笔尖").clicked() {
             b.tip = None;
             b.sequence = None;
+            b.controls.ribbon = None;
         }
     }
     if let Some(tex) = b.texture.as_ref() {
@@ -1225,6 +1257,11 @@ fn resources(ui: &mut Ui, b: &mut Brush, cat: &Catalogue) {
         } else {
             b.tip = source.tip.clone();
             b.sequence = source.sequence.clone();
+            if let Some(r) = &mut b.controls.ribbon {
+                r.aspect = source.controls.ribbon.as_ref().map(|s|s.aspect.clone()).unwrap_or_default();
+            } else if let Some(src) = &source.controls.ribbon {
+                b.controls.ribbon = Some(src.clone());
+            }
             b.ratio = source.ratio;
         }
     }

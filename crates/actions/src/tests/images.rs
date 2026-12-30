@@ -33,7 +33,29 @@ fn recorded(b: &Brush) -> (StrokeSpec, Value) {
 
 #[test]
 fn local_ink_reopens_without_embedded_images_and_renders_identically_at_both_depths() {
-    let b = pictured();
+    assert_replays(pictured());
+}
+
+#[test]
+fn ribbon_replays_from_local_frames_and_rejects_an_ambiguous_sequence() {
+    let mut b = pictured();
+    b.controls.ribbon = Some(mousedraw_ink::Ribbon {
+        flip_y: true, aspect: vec![1.25, 0.75, 1.25], scale: 0.63, ..Default::default()
+    });
+    let (_, mut op) = recorded(&b);
+    assert!(Step::new("丝带",op.clone()).available());
+    let key = op["localImages"]["texture"].clone();
+    op["localImages"] = json!({"texture":key});
+    assert!(!Step::new("缺少笔尖",op).available());
+    for invalid in [json!([]),json!({"aspect":vec![0.3;25]}),json!({"aspect":[0.]})] {
+        let (_, mut op) = recorded(&b);
+        op["native"]["brush"]["controls"]["ribbon"] = invalid;
+        assert!(!Step::new("无效丝带",op).available());
+    }
+    assert_replays(b);
+}
+
+fn assert_replays(b: Brush) {
     let (spec, op) = recorded(&b);
     let ids = &op["localImages"];
     assert_eq!(ids["frames"][0], ids["frames"][2]);
