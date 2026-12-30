@@ -5,6 +5,7 @@ use mousedraw_ink::{
     TipShape,
 };
 use mousedraw_ink::{Contact, Driver, InputSource, Paper, PaperMapping, PaperMotion, PaperSurface, Program, Sampling};
+use mousedraw_ink::{PaperBlend, PaperKind, PaperRecipe};
 use serde_json::Value;
 use std::f32::consts::PI;
 
@@ -118,6 +119,42 @@ fn head_profile(nodes: &Value, preset: &mut Preset) -> Curve {
             Curve::default()
         }
     }
+}
+
+fn paper_profile(nodes: &Value, preset: &mut Preset) -> Curve {
+    match profile(nodes) {
+        Some(c) if c.0.as_slice() != [[0.,0.],[1.,1.]] => c,
+        Some(_) => Curve::default(),
+        None => {
+            if !nodes.is_null() && !nodes.as_array().is_some_and(Vec::is_empty) {
+                preset.warn("纸面深浅曲线无效，已保留原始纹理");
+            }
+            Curve::default()
+        }
+    }
+}
+
+fn paper_kind(name: &str) -> Option<PaperKind> {
+    Some(match name {
+        "texture_4" | "fibre" => PaperKind::Fibre,
+        "texture_10" | "graphite" => PaperKind::Graphite,
+        "texture_11" | "paper" => PaperKind::Paper,
+        "brush_texture_rough_rock" | "rock" => PaperKind::Rock,
+        "brush_texture_smooth_metal" | "metal" => PaperKind::Metal,
+        _ => return None,
+    })
+}
+
+fn paper_blend(name: &str) -> Option<PaperBlend> {
+    Some(match name {
+        "" | "multiply" => PaperBlend::Multiply,
+        "height" => PaperBlend::Height,
+        "subtract" => PaperBlend::Subtract,
+        "burn" => PaperBlend::Burn,
+        "contrast" => PaperBlend::Contrast,
+        "light" => PaperBlend::Light,
+        _ => return None,
+    })
 }
 
 fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
@@ -335,11 +372,21 @@ pub(crate) fn painter(
     // sum of these two controls before applying the dynamic dilution.
     brush.wetness = (brush.wetness + unit(bleed, "bleed-mix", 0.0)).min(1.0);
     let paper_ref = if paper.is_empty() { paper_name } else { paper };
-    let procedural_paper = paper.is_empty() && (graphite || matches!(paper_name,
-        "texture_4" | "texture_10" | "texture_11" | "brush_texture_rough_rock"
-        | "brush_texture_smooth_metal"));
-    brush.texture = lookup(paper_ref, Use::Paper, flag(texture, "invert"), budget)?;
-    if brush.texture.is_some() {
+    let curve = paper_profile(&source["stroke texture - profile"], &mut preset);
+    let invert = flag(texture, "invert");
+    // Preserve the old decoded polarity for a plain sampled texture. For
+    // shaped paper the response is evaluated before material inversion.
+    brush.texture = lookup(paper_ref, Use::Paper, invert && curve.0.is_empty(), budget)?;
+    let kind = if paper.is_empty() && brush.texture.is_none() {
+        if graphite { Some(PaperKind::Graphite) } else { paper_kind(paper_name) }
+    } else { None };
+    let procedural_paper = kind.is_some();
+    if procedural_paper || (brush.texture.is_some() && !curve.0.is_empty()) {
+        brush.controls.paper_recipe = Some(PaperRecipe {
+            source: kind, profile: curve, ..Default::default()
+        });
+    }
+    if brush.has_paper_source() {
         brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
         brush.paper=Some(Paper{depth:unit(texture,"pressure",0.5),stretch:n(texture,"stretch",1.)});
         let mapping = match texture["style"].as_f64() {
@@ -363,18 +410,13 @@ pub(crate) fn painter(
         let surface = PaperSurface {
             softness: unit(texture, "softness", 0.),
             structure: unit(texture, "structure", 0.),
-            invert: false, // lookup has already inverted the source when requested
+            invert: invert && brush.controls.paper_recipe.is_some(),
         };
         brush.controls.paper_surface = (surface != PaperSurface::default()).then_some(surface);
         let gradation = unit(&raw["dynamics-properties"], "tilt - gradation", 0.);
         brush.controls.paper_gradation = (gradation > 0.).then_some(gradation);
-    } else if graphite || !paper_ref.is_empty() {
-        if procedural_paper {
-            brush.grain = brush.grain.max(0.42);
-            preset.warn("来源内置纸纹由颗粒近似");
-        } else {
-            preset.warn("未找到内嵌纸纹，已停用该纹理");
-        }
+    } else if !paper_ref.is_empty() {
+        preset.warn("未找到内嵌纸纹，已停用该纹理");
     }
     if flag(mix, "mix-wet") {
         preset.warn("颜料扩散以本机湿混色近似");
@@ -511,7 +553,14 @@ pub(crate) fn parameter_only(raw: &Value) -> bool {
         && (!custom || fibers.is_null() || (fibers.is_object()
             && (fibers["shape"].is_null() || bundle_shape(fibers).is_some())
             && FIBERS.iter().all(|k| fibers[*k].is_null() || fibers[*k].is_number())))
-        && text(raw, "paper") != "sample"
+        && (raw["paper"].is_null() || raw["paper"].is_string())
+        && (matches!(text(raw,"paper"),"" | "none") || paper_kind(text(raw,"paper")).is_some())
+        && (matches!(text(raw,"paper"),"" | "none")
+            || raw["profile"].is_null() || raw["profile"].as_array().is_some_and(Vec::is_empty)
+            || profile(&raw["profile"]).is_some())
+        && (matches!(text(raw,"paper"),"" | "none")
+            || !flag(&raw["advanced"],"enabled") || !flag(&raw["advanced"]["texture"],"enabled")
+            || paper_blend(text(&raw["advanced"]["texture"],"mode")).is_some())
         && !flag(&raw["ribbon"], "enabled")
         && (!flag(&raw["painter"], "enabled") || shape.is_null()
             || shape.as_array().is_some_and(Vec::is_empty) || profile(shape).is_some())
@@ -631,14 +680,42 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     }
     let tex = &advanced["texture"];
     let painter = &raw["painter"];
-    let invert = (flag(advanced, "enabled") && flag(tex, "enabled") && flag(tex, "invert"))
-        ^ (flag(painter, "enabled") && flag(painter, "invert"));
+    let tex_on = flag(advanced, "enabled") && flag(tex, "enabled");
+    let tex_invert = tex_on && flag(tex,"invert");
+    let painter_invert = flag(painter,"enabled") && flag(painter,"invert");
+    let per_tip = tex_on && (flag(tex,"perTip") || controls(&tex["depth"],0.).iter()
+        .any(|v|v.source!=InputSource::Off||v.jitter>0.));
+    let material = flag(painter, "enabled") && !flag(painter,"fill") && !per_tip;
+    let name = text(raw,"paper");
+    let mut recipe = PaperRecipe { source: paper_kind(name), ..Default::default() };
+    if recipe.source.is_some() || name == "sample" {
+        recipe.profile = paper_profile(&raw["profile"], &mut preset);
+        if !material { recipe.stretch = n(raw,"paperStretch",1.).clamp(0.1,24.); }
+        if tex_on {
+            recipe.mode = paper_blend(text(tex,"mode")).unwrap_or_else(|| {
+                preset.warn("无法识别的纸纹混合模式，已采用正片叠底");
+                PaperBlend::Multiply
+            });
+            recipe.noise = unit(tex,"noise",0.);
+            recipe.brightness = n(tex,"brightness",0.).clamp(-1.,1.);
+            recipe.contrast = n(tex,"contrast",0.).clamp(-1.,1.);
+        }
+    }
+    let deferred = recipe != PaperRecipe::default();
+    if deferred {
+        recipe.invert = tex_invert ^ (!material && painter_invert);
+        b.controls.paper_recipe = Some(recipe);
+    }
     match text(raw, "paper") {
         "sample" => {
-            b.texture = Some(mask::inline(text(raw, "paperSample"), invert, budget)?);
+            let baked = !deferred && (tex_invert ^ painter_invert);
+            b.texture = Some(mask::inline(text(raw, "paperSample"), baked, budget)?);
             b.texture_strength = unit(raw, "paperStrength", 0.65);
         }
         "" | "none" => {}
+        _ if deferred => {
+            b.texture_strength = unit(raw, "paperStrength", 0.66);
+        }
         _ => {
             b.grain = b.grain.max(unit(raw, "paperStrength", 0.65));
             preset.warn("程序化纸纹按本机颗粒模型近似");
@@ -649,10 +726,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         b.controls.deposition = deposition(painter, "glaze");
         b.controls.wet_edges = wet_edges(unit(painter, "wetEdges", 0.), 0.12);
         b.flat_deposit=text(painter,"deposit")=="flat";
-        let per_tip=flag(advanced,"enabled") && flag(tex,"enabled")
-            && (flag(tex,"perTip") || controls(&tex["depth"],0.).iter()
-                .any(|v|v.source!=InputSource::Off||v.jitter>0.));
-        if b.texture.is_some() && !flag(painter,"fill") && !per_tip {
+        if b.has_paper_source() && material {
             b.paper=Some(Paper{depth:unit(raw,"textureDepth",0.5),stretch:n(raw,"paperStretch",1.)});
             let motion = PaperMotion {
                 mapping: match text(painter, "mapping") {
@@ -670,7 +744,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
             let surface = PaperSurface {
                 softness: unit(painter, "softness", 0.),
                 structure: unit(painter, "structure", 0.),
-                invert: false,
+                invert: deferred && painter_invert,
             };
             b.controls.paper_surface = (surface != PaperSurface::default()).then_some(surface);
             let gradation = unit(painter, "gradation", 0.);

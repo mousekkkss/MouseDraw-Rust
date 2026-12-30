@@ -88,6 +88,36 @@ fn stroke_paper_coordinates_survive_local_recipe_replay() {
 }
 
 #[test]
+fn a_paper_recipe_uses_only_the_selected_local_source() {
+    use mousedraw_ink::{PaperKind, PaperRecipe, PaperBlend};
+    let mut b = pictured();
+    b.controls.paper_recipe = Some(PaperRecipe {
+        source: Some(PaperKind::Metal), mode: PaperBlend::Light, noise: 0.1,
+        profile: Curve(vec![[0.,0.2],[0.45,0.57],[1.,0.95]]),
+        ..Default::default()
+    });
+    let (_, op) = recorded(&b);
+    assert!(op["localImages"].get("texture").is_none());
+    let mut only = b.clone();
+    only.tip = None;
+    only.dual = None;
+    only.sequence = None;
+    assert!(references(&only,&Context::standalone()).unwrap().is_none());
+    for value in [json!([]), json!({"source":"unknown"}), json!({"source":"Rock","noise":3.}),
+        json!({"source":"Fibre","profile":vec![[0.,1.];129]}),json!({"mode":"Light"}),
+        json!({"source":"Fibre","file":"bad"}), json!({"source":"Rock","profile":[[-1,1]]})]
+    {
+        let mut invalid = op.clone();
+        invalid["native"]["brush"]["controls"]["paper_recipe"] = value;
+        assert!(!Step::new("纸面参数无效", invalid).available());
+    }
+    assert_replays(b.clone());
+    b.controls.paper_recipe.as_mut().unwrap().source = None;
+    assert!(recorded(&b).1["localImages"]["texture"].is_string());
+    assert_replays(b);
+}
+
+#[test]
 fn wet_boundaries_replay_with_local_images_and_validate_named_properties() {
     for width in [0.01, 0.12, 0.45] {
         let mut b = pictured();

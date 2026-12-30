@@ -44,6 +44,69 @@ fn graded() -> Brush {
 }
 
 #[test]
+fn a_procedural_sheet_matches_its_sampled_a16_plane_and_does_not_capture_dormant_images() {
+    for high in [false,true] {
+        for mapping in [PaperMapping::Fixed, PaperMapping::Rotate, PaperMapping::Warp] {
+            let mut b = recipe(mapping);
+            let imported = b.texture.clone();
+            b.controls.paper_recipe = Some(PaperRecipe {
+                source: Some(PaperKind::Rock), noise: 0.12,
+                profile: Curve(vec![[0.,0.15],[0.6,0.45],[1.,0.97]]),
+                mode: PaperBlend::Contrast, ..Default::default()
+            });
+            b.controls.paper_surface = Some(PaperSurface {
+                softness: 0.41, structure: 0.27, invert: true,
+            });
+            b.taper_end = 6.;
+            let b = b.for_precision(high);
+            let plain = b.style_only();
+            assert!(plain.texture.is_none() && plain.paper_enabled());
+            assert!(plain.prepared_paper_required() && !plain.supports_ink6());
+            assert_eq!(plain.clone().with_resources_from(&b), b);
+            let mut sampled = plain.clone();
+            sampled.prepare_recipe();
+            assert!(sampled.texture.as_ref().unwrap().is_generated());
+            sampled.controls.paper_recipe = None;
+            let apply = |brush, span| {
+                let mut g = Grid::blank(span);
+                let dabs = run(&mut g,Tool::Brush,brush,&[
+                    point(25.,13.),point(57.,31.),point(21.,30.)
+                ]);
+                (g.pixels,dabs)
+            };
+            let expected = apply(sampled,43);
+            assert!(expected.0.iter().any(|v|v[3]>0));
+            assert_eq!(apply(plain,1),expected);
+            assert_eq!(apply(b.clone(),7),expected);
+            assert_eq!(b.texture,imported);
+        }
+    }
+}
+
+#[test]
+fn closed_paper_and_plain_tips_share_the_same_repeat_origin() {
+    let mut paper = Brush {
+        texture_strength: 1., texture_scale: 0.5, size: 16., hardness: 1.,
+        pressure_size: false, ..Default::default()
+    };
+    paper.controls.paper_recipe = Some(PaperRecipe {
+        source: Some(PaperKind::Metal), ..Default::default()
+    });
+    let mut closed = paper.clone();
+    closed.controls.closed_fill = true;
+    let mut g = Grid::blank(1);
+    run(&mut g,Tool::Brush,closed,&[
+        point(1.,1.), point(80.,1.), point(80.,40.), point(1.,40.), point(1.,1.)
+    ]);
+    let mut ordinary = Grid::blank(7);
+    run(&mut ordinary,Tool::Brush,paper,&[point(32.5,20.5)]);
+    for x in 30..36 {
+        assert_eq!(g.at(x,20),ordinary.at(x,20));
+        assert_ne!(g.at(x,20)[3],0);
+    }
+}
+
+#[test]
 fn graded_paper_uses_sensor_direction_diameter_and_the_actual_short_axis() {
     for high in [false,true] {
         let b = graded().for_precision(high);

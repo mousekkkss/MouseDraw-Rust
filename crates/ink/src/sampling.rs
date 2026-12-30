@@ -57,6 +57,7 @@ impl Brush {
             || self.controls.closed_fill || self.controls.paper_motion.is_some()
             || self.controls.paper_surface.is_some() || self.controls.deposition.is_some()
             || self.controls.paper_gradation.is_some() || self.controls.wet_edges.is_some()
+            || self.controls.paper_recipe.is_some()
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
@@ -127,7 +128,7 @@ impl Brush {
     /// 8-bit target. Basic opacity, flow, scattering and grain do not.
     /// Flat flow is checked separately after applying per-tool overrides.
     pub fn painter_effects(&self) -> bool {
-        self.tilt || self.texture.is_some() || self.has_head_profile() || self.controls.deposition.is_some()
+        self.tilt || self.has_paper_source() || self.has_head_profile() || self.controls.deposition.is_some()
             || self.controls.wet_edges.is_some()
             || self.dilution != 0. || self.color_pickup != 0.
             || self.dryout != 0. || self.bleed_spread != 0. || self.bleed_glaze != 0.
@@ -209,7 +210,7 @@ impl Brush {
 
     #[inline]
     pub fn paper_enabled(&self)->bool {
-        self.paper.is_some() && self.texture.is_some() && self.texture_strength>0.
+        self.paper.is_some() && self.has_paper_source() && self.texture_strength>0.
     }
 
     /// One mapping for CPU tile sampling and GPU feedback. A legacy material
@@ -220,6 +221,10 @@ impl Brush {
         let (w,h,level)=if let Some(paper)=self.paper {
             let h=256.*(scale*2.).clamp(0.2,8.);
             let w=h*paper.stretch;
+            (w,h,(w/tex.width() as f32).min(h/tex.height() as f32))
+        } else if let Some(recipe) = &self.controls.paper_recipe {
+            let h = 256. * (scale * 2.).clamp(0.6, 8.);
+            let w = h * recipe.stretch;
             (w,h,(w/tex.width() as f32).min(h/tex.height() as f32))
         } else {(tex.width() as f32*scale,tex.height() as f32*scale,scale)};
         ([c/w,s/w,-s/h,c/h],level)

@@ -832,6 +832,72 @@ fn embedded_material_motion_matches_prbr_and_legacy_json_on_all_three_tools() {
 }
 
 #[test]
+fn paper_recipes_keep_prbr_identity_texture_profiles_and_legacy_orientation() {
+    use mousedraw_ink::{PaperKind,PaperMapping,PaperBlend};
+    let profile = json!([0,1,0.25,0.75,0.25,0.25,1,0]);
+    for (symbol,name,kind) in [
+        ("texture_4","fibre",PaperKind::Fibre), ("texture_10","graphite",PaperKind::Graphite),
+        ("texture_11","paper",PaperKind::Paper), ("brush_texture_smooth_metal","metal",PaperKind::Metal),
+        ("brush_texture_rough_rock","rock",PaperKind::Rock)
+    ] {
+        let mut parameters = parameters();
+        parameters["source-properties"] = json!({"stroke texture":symbol, "stroke texture - profile":profile});
+        parameters["texture-properties"] = json!({"style":2,"pressure":0.5,"stretch":3.5,"invert":true});
+        let bytes = zip(&[("properties.json", parameters.to_string().as_bytes())]);
+        let preset = import("generated.prbr",&bytes).unwrap().remove(0);
+        let action = legacy_parameters(&json!({"tip":"round","paper":name,"profile":profile,
+            "paperStretch":3.5,"textureDepth":0.5,"painter":{"enabled":true,"mapping":"warp","invert":true}
+        })).unwrap();
+        for b in [&preset.brush,&action] {
+            assert!(b.texture.is_none() && b.paper_enabled() && b.moving_paper());
+            assert_eq!(b.grain,0.);
+            let p = b.controls.paper_recipe.as_ref().unwrap();
+            assert_eq!(p.source,Some(kind));
+            assert_eq!(p.profile.0,vec![[0.,0.],[0.25,0.25],[0.25,0.75],[1.,1.]]);
+            assert_eq!(b.controls.paper_motion.unwrap().mapping,PaperMapping::Warp);
+            assert!(b.controls.paper_surface.unwrap().invert && !p.invert);
+            assert_eq!(b.paper.unwrap().stretch,3.5);
+        }
+    }
+    for (key,mode) in [("multiply",PaperBlend::Multiply), ("height",PaperBlend::Height),
+        ("subtract",PaperBlend::Subtract),("burn",PaperBlend::Burn),
+        ("contrast",PaperBlend::Contrast), ("light",PaperBlend::Light)]
+    {
+        let b = legacy_parameters(&json!({"tip":"square","paper":"fibre",
+            "advanced":{"enabled":true,"texture":{"enabled":true,"mode":key,"noise":0.6,
+                "invert":true,"brightness":-0.2,"contrast":0.4}}
+        })).unwrap();
+        assert!(b.has_paper_source() && b.paper.is_none());
+        let p = b.controls.paper_recipe.unwrap();
+        assert_eq!((p.mode,p.invert,p.brightness,p.contrast,p.noise),(mode,true,-0.2,0.4,0.6));
+    }
+}
+
+#[test]
+fn external_texture_profile_and_inversion_keep_the_full_original_sample() {
+    let codes = [177,17131,65514];
+    let paper = alpha_image(&codes);
+    let mut raw = parameters();
+    raw["source-properties"] = json!({"custom-stroke texture":"tile.png","stroke texture":"texture_11",
+        "stroke texture - profile":[0,0.8,1,0.1]});
+    raw["texture-properties"] = json!({"invert":true});
+    let bytes = zip(&[("properties.json",raw.to_string().as_bytes()),("tile.png",&paper)]);
+    let brush = import("sample.prbr",&bytes).unwrap().remove(0).brush;
+    assert_eq!(brush.texture.as_ref().unwrap().coverage(),&codes);
+    let p = brush.controls.paper_recipe.as_ref().unwrap();
+    assert_eq!(p.source,None);
+    assert_eq!(p.profile.0.len(),2);
+    assert!(brush.controls.paper_surface.unwrap().invert);
+    let stored = serde_json::to_vec(&brush.style_only()).unwrap();
+    let decoded = serde_json::from_slice::<Brush>(&stored).unwrap().with_resources_from(&brush);
+    assert_eq!(decoded,brush);
+    for bad in [json!("not-a-material"),json!("sample"),json!(true)] {
+        assert!(legacy_parameters(&json!({"tip":"round","paper":bad})).is_err());
+    }
+    assert!(legacy_parameters(&json!({"tip":"round","paper":"metal","profile":[0,1,1]})).is_err());
+}
+
+#[test]
 fn paper_treatment_preserves_once_inverted_source_bytes_and_merges_with_motion() {
     use mousedraw_ink::PaperSurface;
     let paper = alpha_image(&[0, 12345, 65535]);

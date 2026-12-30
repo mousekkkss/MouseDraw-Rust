@@ -39,7 +39,7 @@ mod head;
 mod liquid;
 mod motion;
 mod paper;
-pub use paper::{PaperMapping, PaperMotion, PaperSurface};
+pub use paper::{PaperBlend, PaperKind, PaperMapping, PaperMotion, PaperRecipe, PaperSurface};
 mod path;
 mod program;
 mod raster;
@@ -533,7 +533,7 @@ impl Brush {
             && self.count == 1
             && self.tip.is_none()
             && self.sequence.is_none()
-            && self.texture.is_none()
+            && !self.has_paper_source()
             && self.dual.is_none()
             && self.scatter == 0.
             && self.dynamics.tilt_scatter.0.is_empty()
@@ -558,7 +558,7 @@ impl Brush {
             && !self.has_ribbon()
             && self.shape == TipShape::Round
             && self.tip.is_none()
-            && self.texture.is_none()
+            && !self.has_paper_source()
             && self.sequence.is_none()
             && self.dual.is_none()
             && self.ratio == 1.0

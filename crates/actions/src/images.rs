@@ -35,6 +35,12 @@ fn sequence(b: &Brush) -> &[Texture] {
 pub fn references(brush: &Brush, ctx: &Context) -> Result<Option<Value>> {
     let mut refs = Map::new();
     for (slot, value) in sources(brush) {
+        // The original sample may be retained for switching back in the
+        // editor. It is still available for other recorded strokes but is
+        // not a dependency of this procedural sheet.
+        if slot == "texture"
+            && brush.controls.paper_recipe.as_ref().is_some_and(|p| p.source.is_some())
+        { continue; }
         if let Some(t) = value.filter(|t| !t.is_generated()) {
             ctx.checkpoint()?;
             refs.insert(slot.into(), id(t).into());

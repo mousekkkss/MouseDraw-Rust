@@ -15,6 +15,26 @@ fn channels(v: &Value, keys: &[&str]) -> bool {
     }))
 }
 
+fn paper_recipe(v: &Value, image: &Value) -> bool {
+    if v.is_null() { return true; }
+    let Some(fields) = v.as_object() else { return false };
+    if v["source"].is_null() == image.is_null() { return false; }
+    fields.iter().all(|(k,x)| match k.as_str() {
+        "source" => x.is_null() || matches!(x.as_str(),
+            Some("Paper" | "Rock" | "Fibre" | "Graphite" | "Metal")),
+        "profile" => x.as_array().is_some_and(|pairs| pairs.len() <= 128 &&
+            pairs.iter().all(|p| p.as_array().is_some_and(|a| a.len()==2 &&
+                a.iter().all(|s| s.as_f64().is_some_and(|n| (0. ..=1.).contains(&n)))))),
+        "mode" => matches!(x.as_str(), Some("Multiply" | "Height" | "Subtract"
+            | "Burn" | "Contrast" | "Light")),
+        "brightness" | "contrast" => x.as_f64().is_some_and(|n| (-1. ..=1.).contains(&n)),
+        "noise" => x.as_f64().is_some_and(|n| (0. ..=1.).contains(&n)),
+        "stretch" => x.as_f64().is_some_and(|n| (0.1f32..=24.).contains(&(n as f32))),
+        "invert" => x.is_boolean(),
+        _ => false,
+    })
+}
+
 /// Check before serde. A JSON array can be deserialized as a positional
 /// struct and must never bypass checks on named texture fields.
 pub(super) fn supports(v: &Value) -> bool {
@@ -28,6 +48,7 @@ pub(super) fn supports(v: &Value) -> bool {
     let seq = &b["sequence"];
     let inputs = &b["controls"];
     let profiles = &b["dynamics"];
+    if !paper_recipe(&inputs["paper_recipe"], &v["localImages"]["texture"]) { return false; }
     if !inputs["paper_gradation"].is_null()
         && !inputs["paper_gradation"].as_f64().is_some_and(|v| (0. ..=1.).contains(&v)) {
         return false;

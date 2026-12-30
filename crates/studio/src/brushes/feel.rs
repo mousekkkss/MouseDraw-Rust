@@ -98,6 +98,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
         controls.paper_motion,
         controls.paper_surface,
         controls.paper_gradation,
+        controls.paper_recipe,
         dynamics.texture,
         dynamics.tilt_texture,
         dynamics.velocity_texture,
@@ -701,6 +702,35 @@ mod tests {
         reopened.value.switch(13, true);
         assert_eq!(reopened.value.effective().pressure_smoothing, 0.72);
         assert_eq!(reopened.value.effective().pressure_low, 0.35);
+    }
+
+    #[test]
+    fn recipe_edits_reopen_without_replacing_the_stored_texture() {
+        use mousedraw_ink::{PaperKind,PaperRecipe,PaperBlend};
+        let mut cat = Catalogue::new(Path::new(""));
+        let mut d = open(&mut cat);
+        let recipe = Some(PaperRecipe {
+            source:Some(PaperKind::Fibre), mode:PaperBlend::Burn, brightness: 0.13,
+            profile:Curve(vec![[0.,0.17],[0.5,0.65],[1.,1.]]), ..Default::default()
+        });
+        let old = d.value.clone();
+        d.value.switch(10,true);
+        d.value.brush.controls.paper_recipe = recipe.clone();
+        d.value.brush.texture_strength = 0.65;
+        d.record(old.clone(),Group::Single,1.);
+        d.step(false);
+        assert!(d.value == old);
+        d.step(true);
+        assert_eq!(d.value.effective().controls.paper_recipe,recipe);
+        d.value.switch(10,false);
+        let brush = cat.apply_draft(&d,false).unwrap();
+        assert!(brush.controls.paper_recipe.is_none());
+        cat.choices = serde_json::from_slice(&serde_json::to_vec(&cat.choices).unwrap()).unwrap();
+        let mut restored = open(&mut cat);
+        restored.value.switch(10,true);
+        let b = restored.value.effective();
+        assert_eq!(b.controls.paper_recipe,recipe);
+        assert_eq!(b.texture,old.brush.texture);
     }
 
     #[test]

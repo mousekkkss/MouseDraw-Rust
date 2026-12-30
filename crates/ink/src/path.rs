@@ -264,6 +264,11 @@ impl Stroke {
     }
 
     fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+        if self.brush.controls.paper_recipe.is_some() && self.cursor.point.is_none()
+            && !self.cursor.break_before && self.ribbon.is_none()
+        {
+            self.brush.prepare_recipe();
+        }
         if let Some(c) = &mut self.closed {
             c.push(&self.brush, self.tool, self.color, self.seed, &self.symmetry, point, surface);
             self.cursor.point = Some(point);

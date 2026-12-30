@@ -27,7 +27,7 @@ const SECTIONS: [&str; 16] = [
     "笔刷示例",
     "试笔",
 ];
-const CURVES: [&str; 21] = [
+const CURVES: [&str; 22] = [
     "压感 → 大小",
     "压感 → 流量",
     "倾斜 → 大小",
@@ -49,6 +49,7 @@ const CURVES: [&str; 21] = [
     "倾斜 → 笔尖深度",
     "速度 → 笔尖深度",
     "笔尖深浅曲线",
+    "纸面深浅曲线",
 ];
 
 fn shape(ui: &mut Ui, tip: &mut TipShape) {
@@ -403,6 +404,20 @@ fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>)
                 }
             }
         });
+    if *key == 21 {
+        if !b.has_paper_source() {
+            ui.small("请在纹理页选用内置纸面或取样纹理。");
+            return;
+        }
+        let mut curve = b.controls.paper_recipe.as_ref().map(|r| r.profile.clone()).unwrap_or_default();
+        let before = curve.clone();
+        ui.push_id(*key, |ui| curve_graph(ui, &mut curve, drag));
+        if curve != before {
+            b.controls.paper_recipe.get_or_insert_with(Default::default).profile = curve;
+        }
+        ui.small("左侧为纸纹暗部，右侧为亮部。曲线只影响纸面覆盖，不修改取样图像。");
+        return;
+    }
     let d = &mut b.dynamics;
     let curve = match *key {
         0 => &mut d.size,
@@ -643,6 +658,58 @@ fn curve_graph(ui: &mut Ui, curve: &mut Curve, drag: &mut Option<usize>) {
     ui.small("点按增加节点，拖动或输入百分比调整。方向键微调，按住 Shift 放大步长。");
 }
 
+fn paper_recipe(ui: &mut Ui, b: &mut Brush, cat: &mut Catalogue) {
+    use mousedraw_ink::{PaperKind as Kind, PaperBlend as Blend};
+    let mut recipe = b.controls.paper_recipe.clone().unwrap_or_default();
+    let previous = recipe.clone();
+    let kinds = [
+        (None, if b.texture.is_some() { "取样纹理" } else { "无纸张" }),
+        (Some(Kind::Paper), "素描纸"), (Some(Kind::Graphite), "石墨"),
+        (Some(Kind::Rock), "粗颗粒"), (Some(Kind::Metal), "细密"),
+        (Some(Kind::Fibre), "纤维"),
+    ];
+    egui::ComboBox::from_id_salt("paper-recipe")
+        .width(ui.available_width())
+        .selected_text(kinds.iter().find(|(k,_)| *k == recipe.source).unwrap().1)
+        .show_ui(ui,|ui| {
+            for (kind,label) in kinds { ui.selectable_value(&mut recipe.source, kind, label); }
+        });
+    if recipe.source != previous.source && recipe.source.is_some() && b.texture_strength == 0. {
+        b.texture_strength = 0.66;
+    }
+    if recipe.source.is_none() && b.texture.is_none() {
+        if previous.source.is_some() { b.controls.paper_recipe = None; }
+        return;
+    }
+    ui.collapsing("纸面明暗与混合", |ui| {
+        let modes = [
+            (Blend::Multiply, "正片叠底"), (Blend::Height, "高度"),
+            (Blend::Subtract, "减去"), (Blend::Burn, "颜色加深"),
+            (Blend::Contrast, "对比增强"), (Blend::Light, "柔光"),
+        ];
+        egui::ComboBox::from_id_salt("paper-level")
+            .width(ui.available_width())
+            .selected_text(modes.iter().find(|(m,_)| *m == recipe.mode).unwrap().1)
+            .show_ui(ui,|ui| {
+                for (mode,label) in modes { ui.selectable_value(&mut recipe.mode,mode,label); }
+            });
+        slider(ui, "亮度", &mut recipe.brightness, -1., 1., "%", false);
+        slider(ui, "对比度", &mut recipe.contrast, -1., 1., "%", false);
+        fraction(ui, "纸面噪点", &mut recipe.noise);
+        if b.paper.is_none() {
+            slider(ui, "横向拉伸", &mut recipe.stretch, 0.1, 24., "%", true);
+        }
+        ui.checkbox(&mut recipe.invert, "反相后混合");
+        if ui.button("纸面深浅曲线").clicked() {
+            cat.tab = 1;
+            cat.curve_key = 21;
+        }
+    });
+    if recipe != previous {
+        b.controls.paper_recipe = (recipe != Default::default()).then_some(recipe);
+    }
+}
+
 fn paper_controls(ui: &mut Ui, b: &mut Brush) {
     use mousedraw_ink::{PaperMapping,PaperMotion};
     let mut motion = b.controls.paper_motion.unwrap_or_default();
@@ -866,8 +933,9 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                 resources(ui, b, cat);
                 ui.separator();
             }
+            paper_recipe(ui,b,cat);
             fraction(ui, "纹理深度", &mut b.texture_strength);
-            if b.texture.is_some() {
+            if b.has_paper_source() {
                 let mut sheet=b.paper.is_some();
                 if ui.checkbox(&mut sheet,"按纸纹限制单笔浓度").changed() {
                     b.paper=sheet.then(mousedraw_ink::Paper::default);
@@ -1276,6 +1344,7 @@ fn resources(ui: &mut Ui, b: &mut Brush, cat: &Catalogue) {
         ui.label(format!("纸张纹理　{} × {} px", tex.width(), tex.height()));
         if ui.button("移除纸张纹理").clicked() {
             b.texture = None;
+            if !b.has_paper_source() { b.controls.paper_recipe = None; }
         }
     }
     let mut select = None;
@@ -1313,6 +1382,9 @@ fn resources(ui: &mut Ui, b: &mut Brush, cat: &Catalogue) {
     if let Some((source, paper)) = select {
         if paper {
             b.texture = source.tip.clone();
+            if let Some(recipe) = &mut b.controls.paper_recipe {
+                recipe.source = None;
+            }
             b.texture_strength = 1.;
         } else {
             b.tip = source.tip.clone();

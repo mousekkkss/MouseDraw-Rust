@@ -549,6 +549,12 @@ mod tests {
         assert!(spec.brush.has_wet_edges(spec.tool));
         assert!(draw(&spec).is_none());
         spec.brush.controls.wet_edges = None;
+        spec.brush.controls.paper_recipe = Some(mousedraw_ink::PaperRecipe {
+            source: Some(mousedraw_ink::PaperKind::Fibre), ..Default::default()
+        });
+        spec.brush.texture_strength = 0.67;
+        assert!(draw(&spec).is_none());
+        spec.brush.controls.paper_recipe = None;
         spec.brush.tilt = true;
         spec.brush.paper = Some(Default::default());
         spec.brush.texture = Texture::new(1,1,vec![65535]);

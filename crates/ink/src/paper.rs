@@ -14,6 +14,8 @@ use std::{
 #[cfg(test)]
 #[path = "tests/sheets.rs"]
 mod tests;
+mod recipe;
+pub use recipe::{PaperBlend, PaperKind, PaperRecipe};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaperMapping {
@@ -61,6 +63,9 @@ impl Brush {
     }
 
     pub fn prepared_paper_required(&self) -> bool {
+        if self.controls.paper_recipe.is_some() && self.has_paper_source()
+            && self.texture_strength > 0. && !self.has_ribbon()
+        { return true; }
         self.controls.paper_surface.is_some_and(|s| s != PaperSurface::default())
             && self.paper_enabled() && !self.controls.closed_fill && !self.has_ribbon()
     }
