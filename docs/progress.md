@@ -22,6 +22,11 @@
 
 ## 里程碑
 
+- [1,734 项合成检查与 187 张界面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52712900399)通过。含移动端工程及资源库的跨进程锁适配、主动复制或粘贴系统图片的应用逻辑，以及宽笔末包直接写入。另有[连续八笔的同机回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52712904878)，各位深、笔型和视图的三种路径均核对正式像素及历史，见[性能和条件](acceptance.md)。
+- [闭合涂色与连续图案](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52710725985)覆盖 8 位、16 位、跨分块、选区、对称、蒙版、撤销、取消与后台任务中断。另有[工作台资源回收](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52708300502)与[首次模拟器检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52709258263)。首次模拟器检查只涵盖同一个进程，无法排除重新启动后工程缺笔。
+- `stage-9d-brushes` [1,661 项回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52705195519)和[Windows 原生窗口检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52707597313)通过。用合成图片和鼠标在实际 Win32 窗口画线，最小化还原后 404 个变动像素均可读回。此批早期安卓包存在增量保存风险，勿用于原件。
+- `stage-9c-dual` [双笔尖与工作台联测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52701483922)及[双端编译](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52701487443)通过。
+
 - [工作台 1,581 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52700246606)和[安卓预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52700264856)通过。覆盖手指长按取色、触绘和侧键切换、16 位工程复制图层后保留画布外内容。另有[181 项更新检查、67 项 Windows 发布检查和 9 组双端发布演练](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52700246551)。
 - [双笔尖相关回归 1,493 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52699191923)通过。包括联动与独立间距、双蒙版、倾角与压力控制、撤销重开、旧消息字节布局、以完整像素同步扩展笔迹。合成数据未包含个人笔刷。
 
