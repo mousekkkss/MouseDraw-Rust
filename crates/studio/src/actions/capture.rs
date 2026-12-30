@@ -13,7 +13,7 @@ pub(crate) struct ActionParam{
     candidate:Box<Candidate>,
 }
 enum Candidate{
-    SystemImage,
+    ExternalImage,
     Command(u16),
     Exact(Step),
     Deferred(Prepare),
@@ -112,8 +112,8 @@ impl Capture{
         self.undone.clear();
         let label=d.editor.history().next_back().unwrap_or("动作步骤").to_owned();
         let result=match candidate{
-            Some(Candidate::SystemImage) => {
-                // The operating system clipboard is external to the recipe.
+            Some(Candidate::ExternalImage) => {
+                // System images and camera files must never become recipe payloads.
                 self.skipped+=1;
                 Ok(())
             }
@@ -244,7 +244,7 @@ impl Desk{
         Some(ActionParam{session:c.session.clone(),candidate:Box::new(build())})
     }
     pub(crate) fn external_image_action(&self) -> Option<ActionParam> {
-        self.parameter(||Candidate::SystemImage)
+        self.parameter(||Candidate::ExternalImage)
     }
     pub(crate) fn action_parameter(&self,label:&str,op:impl FnOnce()->Value)->Option<ActionParam>{
         self.parameter(||Candidate::Exact(Step::new(label,op())))
@@ -264,6 +264,9 @@ impl Desk{
     }
     pub(crate) fn action_adjustment(&mut self,edit:bool,selection:bool){
         if self.actions.recording(){self.record_committed(Candidate::Adjustment{edit,selection});}
+    }
+    pub(crate) fn action_external_source(&mut self){
+        if self.actions.recording(){self.record_committed(Candidate::ExternalImage);}
     }
     pub(crate) fn action_filter(&mut self,job:&fx::Job){
         if self.actions.recording(){self.record_committed(Candidate::Filter(job.clone()));}

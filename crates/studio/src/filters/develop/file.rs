@@ -8,6 +8,8 @@ const MAX_PRESET:usize=8<<20;
 struct Preset{
     #[serde(rename="type")] kind:String,
     settings:Develop,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    camera:Option<camera::Recipe>,
     include:bool,
 }
 const SCHEMA:&str="MouseDraw Develop Rust 1";
@@ -35,6 +37,7 @@ fn read(path:PathBuf)->Result<Preset,String>{
     let p:Preset=serde_json::from_slice(&data).map_err(|_|"显影预设格式有误")?;
     if p.kind!=SCHEMA||!p.include&&!p.settings.masks.is_empty(){return Err("此预设不是原生显影格式".into())}
     p.settings.validate()?;
+    if p.camera.is_some_and(|c|!(-500..=500).contains(&c.compensation)){return Err("原片曝光补偿超限".into());}
     Ok(p)
 }
 pub(in crate::filters) fn write_new(mut path:PathBuf,ext:&str,write:impl FnOnce(&mut std::fs::File)->Result<(),String>)->Result<PathBuf,String>{
@@ -51,6 +54,7 @@ pub(in crate::filters) fn write_new(mut path:PathBuf,ext:&str,write:impl FnOnce(
 }
 fn preset(path:PathBuf,p:Preset)->Result<PathBuf,String>{
     p.settings.validate()?;
+    if p.camera.is_some_and(|c|!(-500..=500).contains(&c.compensation)){return Err("原片曝光补偿超限".into());}
     let data=serde_json::to_vec(&p).map_err(|e|e.to_string())?;
     if data.len()>MAX_PRESET{return Err("显影预设已超过 8 MB".into())}
     write_new(path,"json",|file|file.write_all(&data).map_err(|e|e.to_string()))
@@ -73,6 +77,7 @@ fn image(path:PathBuf,(mut doc,job):(Document,Job),format:Format,budget:usize,ct
 impl Session{
     pub(super) fn transfer_raw(&mut self,d:&mut Desk,kind:RequestKind){
         let Op::Develop(v)=&self.step.op else{return};
+        let camera=self.develop.recipe();
         let f=&mut self.develop.transfer;
         if f.busy(){return}
         let (intent,request)=match kind{
@@ -83,7 +88,7 @@ impl Session{
             RequestKind::Save=>{
                 let mut settings=(**v).clone();
                 if !f.include{settings.masks.clear()}
-                let p=Preset{kind:SCHEMA.into(),settings,include:f.include};
+                let p=Preset{kind:SCHEMA.into(),settings,camera,include:f.include};
                 (Intent::Save(p),Request::SaveAs{name:"显影预设.json".into()})
             }
             RequestKind::Image(format)=>(Intent::Image(format),Request::SaveAs{name:format!("原稿显影.{}",format.extension())}),
@@ -98,9 +103,12 @@ impl Session{
             Ok(Finished::Read(mut p))=>{
                 if !p.include&&let Op::Develop(v)=&self.step.op{p.settings.masks=v.masks.clone()}
                 self.develop.record(self.step.clone(),false);
+                let applied=if let Some(r)=p.camera&&let Some(s)=&mut self.develop.sensor{
+                    s.request(r);s.desired==r
+                }else{p.camera.is_none()};
                 self.step.op=Op::Develop(Arc::new(p.settings));
                 self.develop.reset_selection();self.invalidate();
-                "已导入显影预设".into()
+                if applied{"已导入显影预设".into()}else{"已导入显影参数，当前图层无法使用其中的相机设置。".into()}
             }
             Ok(Finished::Saved(path))=>{
                 if d.android{d.requests.push(Request::Share(path))}
@@ -206,9 +214,16 @@ mod tests{
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("tone.json");
         let settings=Develop{sharpen:89.,..Default::default()};
-        let p=||Preset{kind:SCHEMA.into(),settings:settings.clone(),include:false};
+        let p=||Preset{kind:SCHEMA.into(),settings:settings.clone(),camera:Some(camera::Recipe{compensation:40,..Default::default()}),include:false};
         preset(path.clone(),p()).unwrap();
         assert!(preset(path.clone(),p()).is_err());
-        assert_eq!(read(path).unwrap().settings,settings);
+        let saved=read(path.clone()).unwrap();
+        assert_eq!(saved.settings,settings);
+        assert_eq!(saved.camera.unwrap().compensation,40);
+        let old=dir.path().join("without-camera.json");
+        let mut raw=serde_json::to_value(p()).unwrap();
+        raw.as_object_mut().unwrap().remove("camera");
+        std::fs::write(&old,serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(read(old).unwrap().camera.is_none());
     }
 }

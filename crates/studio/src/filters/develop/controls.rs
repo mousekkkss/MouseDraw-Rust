@@ -192,6 +192,10 @@ impl Panel{
         let prior=self.tab;
         ScrollArea::horizontal().id_salt("develop-tabs").show(ui,|ui|{
             ui.horizontal(|ui|{
+                if self.sensor.is_some(){
+                    let button=ui.selectable_value(&mut self.tab,7,"原片");
+                    if self.tab==7{ui.painter().hline(button.rect.x_range(),button.rect.bottom()+1.,Stroke::new(2.,Chrome::from_visuals(ui.visuals()).accent));}
+                }
                 for (i,name) in ["基本","颜色","曲线","细节","蒙版","预设","分色"].into_iter().enumerate(){
                     let o=ui.selectable_value(&mut self.tab,i,name);
                     if self.tab==i{ui.painter().hline(o.rect.x_range(),o.rect.bottom()+1.,Stroke::new(2.,Chrome::from_visuals(ui.visuals()).accent));}
@@ -213,6 +217,7 @@ impl Panel{
                 3=>Self::details(ui,v),
                 4=>self.local(ui,v),
                 5=>self.presets(ui,v,transfer),
+                7=>if let Some(sensor)=&mut self.sensor{sensor.draw(ui)},
                 _=>self.print.ui(ui,transfer)
             }
         });

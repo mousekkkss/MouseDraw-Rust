@@ -54,6 +54,9 @@ use desk::Desk;
 pub use platform::{Event, Phase, Pointer, Request, Source, WindowOp};
 pub use edits::system::{ImageClipboard, ImageFormat, Prepared as PreparedImage};
 pub use mousedraw_interchange::camera::EXTENSIONS as CAMERA_EXTENSIONS;
+#[cfg(test)]
+#[path="../../interchange/src/camera/fixture.rs"]
+pub(crate) mod camera_fixture;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::{
     path::PathBuf,

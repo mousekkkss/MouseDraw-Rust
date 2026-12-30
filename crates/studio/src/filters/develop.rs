@@ -10,6 +10,9 @@ mod controls;
 mod masks;
 mod file;
 mod print;
+mod sensor;
+use mousedraw_interchange::camera;
+type Snapshot=(Step,Option<camera::Recipe>);
 use file::Transfer;
 pub(in crate::filters) use file::write_new;
 #[derive(Clone,Copy,PartialEq,Eq,Default)]
@@ -21,7 +24,8 @@ pub(super) struct Panel{
     tab:usize,tool:Tool,view:View,
     curve:Option<usize>,band:usize,channel:usize,original:bool,clip:[bool;2],
     mask:usize,part:usize,overlay:bool,brush:LocalStroke,drag:Option<masks::Drag>,
-    gesture:bool,undo:Vec<Step>,redo:Vec<Step>,
+    gesture:bool,undo:Vec<Snapshot>,redo:Vec<Snapshot>,
+    pub(in crate::filters) sensor:Option<sensor::Sensor>,
     pub transfer:Transfer,
     pub print:print::Print,
 }
@@ -39,17 +43,26 @@ impl Panel{
             }
         }
     }
+    fn recipe(&self)->Option<camera::Recipe>{self.sensor.as_ref().map(|s|s.desired)}
+    pub(in crate::filters) fn sensor_pending(&self)->bool{self.sensor.as_ref().is_some_and(|s|s.pending())}
+    pub(in crate::filters) fn sensor_busy(&self)->bool{self.sensor.as_ref().is_some_and(|s|s.busy())}
+    pub(in crate::filters) fn sensor_output(&self)->bool{self.sensor.as_ref().is_some_and(|s|s.changed())}
     fn record(&mut self,before:Step,pressed:bool){
+        self.remember(before,self.recipe(),pressed)
+    }
+    fn remember(&mut self,before:Step,recipe:Option<camera::Recipe>,pressed:bool){
         if !self.gesture{
             if self.undo.len()>=40{self.undo.remove(0);}
-            self.undo.push(before);self.redo.clear()
+            self.undo.push((before,recipe));self.redo.clear()
         }
         self.gesture=pressed
     }
     fn navigate(&mut self,current:&mut Step,redo:bool)->bool{
+        let current_recipe=self.recipe();
         let (from,to)=if redo{(&mut self.redo,&mut self.undo)}else{(&mut self.undo,&mut self.redo)};
-        let Some(step)=from.pop()else{return false};
-        to.push(std::mem::replace(current,step));
+        let Some((step,recipe))=from.pop()else{return false};
+        to.push((std::mem::replace(current,step),current_recipe));
+        if recipe!=current_recipe&&let (Some(s),Some(r))=(&mut self.sensor,recipe){s.request(r);}
         self.gesture=false;self.drag=None;self.curve=None;true
     }
     fn tools(&mut self,ui:&mut Ui,display:&mut proof::Display,mask:bool){
@@ -121,6 +134,8 @@ impl Session{
         let layer=d.editor.doc().active_layer();
         if layer.group||effect::adjustment(layer){return Err("请先选择含有像素的图层".into())}
         s.visible=false;
+        s.develop.sensor=sensor::Sensor::new(d.editor.doc(),&s.stack);
+        if s.develop.sensor.is_some(){s.develop.tab=7;}
         s.output=if s.locked{Output::NewStack}else{Output::Stack};
         if let Some(index)=s.stack.steps.iter().rposition(|p|matches!(p.op,Op::Develop(_))){
             s.step=s.stack.steps[index].clone();s.step.enabled=true;s.edit=Some(index);
@@ -132,6 +147,7 @@ impl Session{
         let Op::Develop(prior)=&self.step.op else{return};
         let mut model=(**prior).clone();
         let before=self.step.clone();
+        let previous=self.develop.recipe();
         let mut image=r;let mut settings=r;
         let compact=browser::compact_layout(r.size());
         if compact&&r.height()>300.{
@@ -148,19 +164,21 @@ impl Session{
         let mut reset=false;let mut navigate=None;let mut commit=false;
         let mut transfer=None;
         ui.add_enabled_ui(!busy,|ui|{
-            self.develop.canvas(ui,image,&mut model,&mut self.compare,self.cache.as_ref(),d,self.proof.is_some()||self.develop.print.busy());
+            self.develop.canvas(ui,image,&mut model,&mut self.compare,self.cache.as_ref(),d,self.proof.is_some()||self.develop.print.busy()||self.develop.sensor_busy());
             let mut panel=section(ui,"develop-control",settings.shrink2(vec2(if compact{8.}else{14.},7.)));
             self.develop.controls(&mut panel,&mut model,self.cache.as_ref().and_then(|c|c.study()),&mut transfer);
         });
-        let ready=!busy&&!self.develop.print.busy()&&self.proof.is_none()&&self.error.is_empty()&&!self.changed;
+        let camera_changed=self.develop.recipe()!=previous;
+        let ready=!busy&&!camera_changed&&!self.develop.sensor_pending()&&!self.develop.print.busy()&&self.proof.is_none()&&self.error.is_empty()&&!self.changed;
         let nested=self.nested;
         let mut options=|ui:&mut Ui|{
             ui.add_enabled_ui(!self.develop.undo.is_empty(),|ui|if icon(ui,Icon::Undo2,"撤销",false,30.).clicked(){navigate=Some(false)});
             ui.add_enabled_ui(!self.develop.redo.is_empty(),|ui|if icon(ui,Icon::Redo2,"重做",false,30.).clicked(){navigate=Some(true)});
             reset=icon(ui,Icon::RotateCcw,"重置显影设置",false,30.).clicked();
             if !nested{
-                let mut create=self.output==Output::NewStack;
-                if ui.add_enabled(!self.locked,egui::Checkbox::new(&mut create,"新建图层")).changed(){
+                let raw=self.develop.sensor_output();
+                let mut create=raw||self.output==Output::NewStack;
+                if ui.add_enabled(!self.locked&&!raw,egui::Checkbox::new(&mut create,"新建图层")).changed(){
                     self.output=if create{Output::NewStack}else{Output::Stack};
                 }
             }
@@ -185,10 +203,15 @@ impl Session{
             if self.develop.navigate(&mut self.step,redo){self.invalidate()}
             return
         }
-        if reset{model=Develop::default();self.develop.reset_selection()}
+        if reset{
+            model=Develop::default();self.develop.reset_selection();
+            if let Some(s)=&mut self.develop.sensor{s.request(camera::Recipe::default());}
+        }
+        let sensor_edit=self.develop.recipe()!=previous;
+        if sensor_edit&&let Some(s)=&mut self.develop.sensor{s.request(s.desired);}
         let edited=**prior!=model||before.mask_enabled!=self.step.mask_enabled;
-        if edited{
-            self.step.op=Op::Develop(Arc::new(model));self.develop.record(before,pressed);self.invalidate();
+        if edited||sensor_edit{
+            self.step.op=Op::Develop(Arc::new(model));self.develop.remember(before,previous,pressed);self.invalidate();
         }else if clip!=self.develop.clip||mode!=self.develop.overlay(){self.invalidate()}
         if !pressed{self.develop.gesture=false;self.develop.drag=None}
         if let Some(request)=transfer{self.transfer_raw(d,request)}

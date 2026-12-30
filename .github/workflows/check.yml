@@ -213,6 +213,7 @@ jobs:
             proof-points.png
             develop.png
             develop-portrait.png
+            develop-camera*.png
             shape-library.png
             path-panel.png
             guide-panel.png

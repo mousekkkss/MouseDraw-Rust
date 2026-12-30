@@ -103,6 +103,7 @@ impl Session{
         if let Some(t)=self.proof.take(){t.cancel()}
     }
     fn job(&self,d:&Document)->Result<(Job,usize),String>{
+        if self.develop.sensor_pending(){return Err("等待相机原稿解码完成，或恢复打开时的设置".into());}
         if self.page!=Page::Browser{
             return Ok((Job::stack(d,&self.stack),self.stack.steps.len()))
         }
@@ -111,7 +112,7 @@ impl Session{
             let k=self.edit.unwrap_or(stack.steps.len());
             if let Some(s)=stack.steps.get_mut(k){*s=self.step.clone()}else{stack.steps.push(self.step.clone())}
             let mut job=Job::stack(d,&stack);
-            job.output=self.output;
+            job.output=if self.develop.sensor_output(){Output::NewStack}else{self.output};
             job.validate(d)?;
             Ok((job,k))
         }else{
@@ -124,6 +125,14 @@ impl Session{
     fn refresh(&mut self,d:&Desk,ctx:&Context){
         if self.page!=Page::Browser{self.changed=false;return}
         if matches!(self.step.op,Op::Develop(_))&&self.develop.update_print(d){self.invalidate()}
+        if let Some(sensor)=self.develop.sensor.as_mut(){
+            match sensor.update(d,&mut self.stack){
+                Ok(true)=>{self.cache=None;self.invalidate();}
+                Ok(false) if sensor.pending()=>return,
+                Ok(false)=>{}
+                Err(e)=>{self.changed=false;self.error=e;return;}
+            }
+        }
         let ready=self.proof.as_mut().and_then(Ticket::try_take);
         if let Some(result)=ready{
             self.proof=None;
@@ -165,6 +174,8 @@ impl Session{
 }
 struct Pending {
     capture:Option<Job>,
+    sensor:Option<mousedraw_interchange::camera::Report>,
+    new_sensor:bool,
     origin:Origin,
     task:Ticket<(fx::Prepared,Option<mousedraw_canvas::Tiles>)>,
     last:Option<Recipe>,
@@ -190,7 +201,7 @@ impl Filters{
         if let Some(p)=&self.panel{
             if !p.error.is_empty(){return Err(p.error.clone())}
             if let Some(t)=&p.tablet&&t.grid{return t.shelf_ready();}
-            return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some()&&!p.develop.print.busy()&&!p.liquid.busy())
+            return Ok(p.page==Page::Browser&&!p.changed&&p.proof.is_none()&&p.cache.is_some()&&!p.develop.print.busy()&&!p.develop.sensor_pending()&&!p.liquid.busy())
         }
         if let Some(p)=&self.adjust{
             if !p.error.is_empty(){return Err(p.error.clone())}
@@ -200,7 +211,7 @@ impl Filters{
     }
     pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask||p.page==Page::Browser&&(matches!(p.step.op,Op::Liquify(_))||p.tablet.is_some()))}
     pub fn modal(&self)->bool{self.profiles.modal()||self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
-    pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.transfer.busy()||p.page==Page::Browser&&(p.develop.print.busy()||p.liquid.busy()))}
+    pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.sensor_busy()||p.develop.transfer.busy()||p.page==Page::Browser&&(p.develop.print.busy()||p.liquid.busy()))}
     pub fn reset_graphics(&mut self){
         self.profiles.reset_graphics();
         if let Some(p)=self.adjust.as_mut(){p.reset_graphics()}
@@ -212,7 +223,11 @@ impl Filters{
     }
     fn run(&mut self,d:&Desk,job:Job,last:Option<Recipe>)->Result<(),String>{
         let doc=d.editor.doc().clone();
-        let capture=d.actions.recording().then(||job.clone());
+        let panel=self.panel.as_ref().filter(|s|s.page==Page::Browser&&matches!(s.step.op,Op::Develop(_)));
+        let new_sensor=panel.is_some_and(|s|s.develop.sensor_output());
+        if new_sensor&&job.output!=Output::NewStack{return Err("请将重新显影的原稿输出到新图层".into());}
+        let sensor=panel.and_then(|s|s.develop.sensor.as_ref()).map(|v|v.report().clone());
+        let capture=(d.actions.recording()&&!new_sensor).then(||job.clone());
         let mut bytes=job.working_bytes(&doc,Quality::Final)?;
         let save=self.panel.as_ref().is_some_and(|p|p.page==Page::Browser&&!p.nested&&p.gallery.save_mask&&matches!(p.step.op,Op::Gallery(_)));
         if save{
@@ -227,7 +242,7 @@ impl Filters{
             }else{None};
             Ok((prepared,channel))
         })?;
-        self.pending=Some(Pending{origin:Origin::capture(d),task,last,capture});
+        self.pending=Some(Pending{origin:Origin::capture(d),task,last,capture,sensor,new_sensor});
         Ok(())
     }
     fn poll(&mut self,d:&mut Desk){
@@ -238,6 +253,9 @@ impl Filters{
             let label=p.label().to_owned();
             d.editor.edit(&label,|doc|{
                 p.apply(doc)?;
+                if let Some(report)=&task.sensor{
+                    mousedraw_interchange::camera::attach(doc.active_mut(),report)?;
+                }
                 if let Some(tiles)=channel{mousedraw_selection::add_channel(doc,mousedraw_selection::Channel::new("模糊蒙版"),tiles)?;}
                 Ok(())
             })?;
@@ -247,6 +265,7 @@ impl Filters{
             if let Some(p)=self.panel.as_ref()&&p.tablet.is_some()&&p.page==Page::Browser&&!matches!(p.step.op,Op::Tone(_)){
                 self.focus=p.step.focus.map(|f|(d.projects.current.key,d.editor.doc().dimensions(),f));
             }
+            if task.new_sensor{d.action_external_source();}
             if let Some(capture)=task.capture{d.action_filter(&capture);}
             if let Some(last)=task.last{
                 let (mask,amount)=self.panel.as_ref().map_or((None,65535),|p|(p.step.focus,p.step.opacity));

@@ -555,6 +555,8 @@ fn offscreen_draw_and_readback() {
         ("proof-points",true,768,1112),
         ("develop",false,1472,880),
         ("develop-portrait",true,768,1112),
+        ("develop-camera",false,1280,800),
+        ("develop-camera-portrait",true,600,1000),
         ("shape-library",false,1472,880),
         ("path-panel",true,768,1112),
         ("guide-panel",true,768,1112),
@@ -811,6 +813,12 @@ fn offscreen_draw_and_readback() {
             "proof-profile"=>{assert!(d.run_command(397));}
             "proof-points"=>{assert!(d.run_command(398));}
             "develop"|"develop-portrait"=>{assert!(d.run_command(287));}
+            "develop-camera"|"develop-camera-portrait"=>{
+                let bytes=crate::camera_fixture::dng(6);
+                let picture=mousedraw_interchange::from_bytes(&bytes,96<<20,&mousedraw_workset::Context::standalone()).unwrap();
+                d.editor=mousedraw_canvas::Editor::new(picture.doc);
+                assert!(d.run_command(287));
+            }
             "shape-library"=>{assert!(d.run_command(106));}
             "path-panel"=>{assert!(d.run_command(413));}
             "guide-panel"=>d.guide_example(),
@@ -948,7 +956,7 @@ fn offscreen_draw_and_readback() {
                 std::thread::sleep(Duration::from_millis(16));
             }
         }
-        let await_effect=name.starts_with("creative-fx-")||name.starts_with("creative-liquid")||name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait");
+        let await_effect=name.starts_with("creative-fx-")||name.starts_with("creative-liquid")||name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait"|"develop-camera"|"develop-camera-portrait");
         if name.starts_with("generation-")||name.starts_with("creative-fill-")||name.starts_with("creative-select-")||matches!(name,"dock-patterns"|"channels")||matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
             let timeout=std::time::Instant::now()+Duration::from_secs(30);
             let mut tick=17;
