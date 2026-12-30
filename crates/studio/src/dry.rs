@@ -40,19 +40,29 @@ impl Half {
 
     fn apply(&mut self, input: &Input) -> Option<bool> {
         let mut gaps = input.gaps.iter().copied().peekable();
-        for (i, &point) in input.samples[input.start..input.start + input.count]
-            .iter()
-            .enumerate()
-        {
-            if input.ticket.as_ref().is_some_and(|t| t.strong_count() == 0) {
-                return None;
+        let samples = &input.samples[input.start..input.start + input.count];
+        let cancelled = || input.ticket.as_ref().is_some_and(|t| t.strong_count() == 0);
+        for (chunk, points) in samples.chunks(64).enumerate() {
+            if cancelled() { return None; }
+            if gaps.peek().is_none() {
+                self.out.clear();
+                if (chunk + 1) * 64 >= samples.len() && let Some(Some(up)) = input.end {
+                    if let Some(done) = self.editor.try_end_batch_at(points, up, &mut self.out) {
+                        return Some(done);
+                    }
+                } else if self.editor.try_push_batch_into(points, &mut self.out) {
+                    continue;
+                }
             }
-            if gaps.peek() == Some(&(input.offset + i)) {
-                gaps.next();
-                self.editor.start_segment();
+            for (i, &point) in points.iter().enumerate() {
+                if cancelled() { return None; }
+                if gaps.peek() == Some(&(input.offset + chunk * 64 + i)) {
+                    gaps.next();
+                    self.editor.start_segment();
+                }
+                self.out.clear();
+                self.editor.push_into(point, &mut self.out);
             }
-            self.out.clear();
-            self.editor.push_into(point, &mut self.out);
         }
         input.end.map(|up| match up {
             Some(point) => self.editor.end_at(point),
@@ -136,12 +146,14 @@ pub(crate) struct Pair {
     active: Option<Active>,
     peer: Option<Peer>,
     enabled: Option<bool>,
+    #[cfg(test)]
+    forced: bool,
 }
 
 impl Pair {
     pub fn begin(&mut self, doc: &Document, spec: &StrokeSpec) -> bool {
         self.reset();
-        if spec.brush.size < 224. || spec.brush.tip.is_none() {
+        if spec.brush.size < 224. || (spec.brush.tip.is_none() && !self.test_rounds()) {
             return false;
         }
         // Leave capacity for input, presentation and the system on mobile.
@@ -176,10 +188,17 @@ impl Pair {
         self.active = None;
     }
 
+    fn test_rounds(&self) -> bool {
+        #[cfg(test)]
+        if self.forced { return true; }
+        false
+    }
+
     #[cfg(test)]
     pub(crate) fn switch(&mut self, on: bool) {
         assert!(!self.active());
         self.enabled = Some(on);
+        self.forced = true;
     }
 
     /// Both halves must acknowledge the same prefix before a frame escapes.

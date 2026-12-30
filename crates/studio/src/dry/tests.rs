@@ -177,3 +177,49 @@ fn cancel_drops_all_idle_project_references_without_a_following_frame() {
         assert!(editor.doc().current_plane().is_empty());
     }
 }
+
+#[test]
+fn paired_round_packets_match_individual_dabs_including_real_lift_and_gaps() {
+    let pts = Arc::new(path(107));
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        for textured in [false, true] {
+            let mut spec = example();
+            spec.brush.tip = None;
+            spec.brush.hardness = 0.55;
+            if textured {
+                spec.brush.texture = Texture::new(43, 61, (0..43*61)
+                    .map(|i| (i as u16).wrapping_mul(4919)).collect());
+                spec.brush.texture_strength = 0.84;
+                spec.brush.texture_angle = 0.37;
+                spec.brush.texture_scale = 0.88;
+            }
+            let mut doc = Document::new(547, 385, depth).unwrap();
+            for y in 22..225 {
+                doc.active_mut().pixels.row_mut(128, y, 547)
+                    .fill([4567, 62621, 143, (y * 119) as u16]);
+            }
+            let mut reference = Editor::new(doc.clone());
+            let mut both = Pair::default();
+            both.switch(true);
+            assert!(both.begin(&doc, &spec));
+            assert!(reference.begin(spec));
+            for (start, count) in [(0,1), (1,8), (9,12), (21,1), (22,85)] {
+                let stop = start + count;
+                let gaps = if start == 9 { vec![10] } else { Vec::new() };
+                let end = (stop == 107).then_some(Some(pts[107]));
+                for k in start..stop {
+                    if gaps.contains(&k) { reference.start_segment(); }
+                    reference.push(pts[k]);
+                }
+                let expected = end.map(|_| reference.end_at(pts[107]));
+                let frame = both.render(Input {
+                    samples: pts.clone(), start, count, offset: start,
+                    gaps, end, ticket: None,
+                }).unwrap();
+                assert_eq!(frame.sealed, expected);
+                identical(&frame.image, reference.doc().current_plane());
+            }
+            assert!(!both.active());
+        }
+    }
+}

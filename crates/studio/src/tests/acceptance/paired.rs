@@ -110,3 +110,45 @@ fn synthetic_worker_pairs(){
     });
     std::fs::write("paired-report.json",serde_json::to_vec_pretty(&report).unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "Interleaved single-worker and two-worker round-head contact bursts"]
+fn synthetic_worker_lanes() {
+    const TRIALS: usize = 12;
+    let mut results = Vec::new();
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let base = fixture::scene(depth, SIZE);
+        for tool in [Medium::Wide256, Medium::Wide512, Medium::Paper640] {
+            for zoom in [5, 50] {
+                let case = Case { sheet: None, tool, depth, zoom, mixed: false, epoch: 0 };
+                let strokes = fixture::strokes(case, STEP);
+                assert!(Editor::bitmap_workers(&base, &strokes[0].spec).is_some());
+                let mut gold = reference(&base, &strokes);
+                let mut times: [Timers; 2] = Default::default();
+                let mut peak = [0; 2];
+                let mut pages = 0;
+                for i in 0..2 { burst(2 + i, &base, &strokes, &mut gold, &mut Timers::default()); }
+                for cycle in 0..TRIALS {
+                    for i in [cycle % 2, 1 - cycle % 2] {
+                        let (backlog, n) = burst(2+i, &base, &strokes, &mut gold, &mut times[i]);
+                        peak[i] = peak[i].max(backlog);
+                        pages = n;
+                    }
+                }
+                let us = times.each_ref().map(|t| t.report()["eighth"]["p50"].as_u64().unwrap()/1000);
+                println!("round lanes case={} eighth_p50_us={us:?}", json!(case));
+                results.push(json!({
+                    "case":case, "policies":["single","paired"], "queue_max":peak,
+                    "ns":times.map(|t|t.report()), "pages_per_result":pages, "history_exact":true
+                }));
+            }
+        }
+    }
+    let report = json!({
+        "source":"Generated samples at 240 Hz timestamps replayed without waiting",
+        "scope":"Release to worker commit, with queueing. First and eighth contacts and whole bursts. No display.",
+        "size":SIZE, "stroke_count":COUNT, "sample_count_per_stroke":SAMPLES,
+        "order":"Alternating", "warmup_per_policy":1, "trials_per_policy":TRIALS, "groups":results,
+    });
+    std::fs::write("paired-report.json",serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+}

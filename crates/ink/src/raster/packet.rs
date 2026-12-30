@@ -130,7 +130,22 @@ impl Raster {
                     runs.push(Run { row, x:lo, stop:hi });
                 }
                 if x >= stop { continue; }
-                let line = &mut alpha[..(stop-x) as usize];
+                // Single contacts and grouped packets must select exactly
+                // the same owner. Bound before projecting paper so that a
+                // second worker never duplicates the expensive sample.
+                let mut next = x;
+                while next < stop {
+                    let x = next;
+                    if let Some((edge, odd)) = self.partition {
+                        let cell = x / edge;
+                        next = stop.min((cell + 1).saturating_mul(edge));
+                        if (((cell ^ (y / edge)) & 1) != 0) != odd {
+                            continue;
+                        }
+                    } else {
+                        next = stop;
+                    }
+                    let line = &mut alpha[..(next-x) as usize];
                 line.fill(0);
                 if prior { self.load(x, y, line); }
                 if let Some(texture) = paper {
@@ -163,6 +178,7 @@ impl Raster {
                     self.seal_row(surface, ink, cap, x, y, line, prior);
                 } else {
                     self.present(surface, ink, cap, x, y, line);
+                }
                 }
             }
         }
@@ -326,15 +342,18 @@ fn accumulate(runs: &[Run<'_>], left: u32, line: &mut [u16], factors: &[f32],
     add: impl Fn(&CircleRow<'_>, f32, f32, u16) -> u16)
 {
     for run in runs {
-        let range = (run.x - left) as usize..(run.stop - left) as usize;
+        let start = run.x.max(left);
+        let end = run.stop.min(left + line.len() as u32);
+        if start >= end { continue; }
+        let range = (start - left) as usize..(end - left) as usize;
         let density = &mut line[range.clone()];
         if factors.is_empty() {
             for (i, a) in density.iter_mut().enumerate() {
-                *a = add(&run.row, run.x as f32 + i as f32 + 0.5, 1., *a);
+                *a = add(&run.row, start as f32 + i as f32 + 0.5, 1., *a);
             }
         } else {
             for (i, (a, &factor)) in density.iter_mut().zip(&factors[range]).enumerate() {
-                *a = add(&run.row, run.x as f32 + i as f32 + 0.5, factor, *a);
+                *a = add(&run.row, start as f32 + i as f32 + 0.5, factor, *a);
             }
         }
     }

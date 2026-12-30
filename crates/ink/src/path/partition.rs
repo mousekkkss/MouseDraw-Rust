@@ -9,7 +9,7 @@ impl Stroke {
         if !edge.is_power_of_two() || !(32..=1024).contains(&edge)
             || self.cursor.point.is_some() || self.motion.latest.is_some()
             || self.raster.partition.is_some() || self.tool != Tool::Brush
-            || b.tip.is_none() || b.dual.is_some() || b.sequence.is_some()
+            || (b.tip.is_none() && !self.can_batch()) || b.dual.is_some() || b.sequence.is_some()
             || b.uses_liquid() || b.sample_lower || b.needs_length()
             || b.controls != Default::default() || b.paint_mode != Default::default()
             || b.symmetry != crate::Symmetry::None || b.continuous(self.tool)
