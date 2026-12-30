@@ -502,13 +502,22 @@ pub fn build(
     attachments: Vec<Arc<[u8]>>,
     mut warnings: Vec<String>,
     budget: &mut Budget,
+    trace_source:Option<&mousedraw_workset::Context>,
 ) -> Result<Imported> {
     let root = &mut dir.root;
     let raw_layers = take_list(root, "layers")?;
     let raw_groups = take_list(root, "groups")?;
     let mut ids = HashMap::new();
     let mut original = HashMap::new();
+    // Group IDs are resolved separately. A group cannot own a brush trace.
+    let trace_source=trace_source.filter(|_|!root["coInk"].is_null());
+    let mut stroke_slots=HashMap::new();
     for (i, item) in raw_layers.iter().chain(&raw_groups).enumerate() {
+        if trace_source.is_some()&&i<raw_layers.len()
+            &&let Some(key)=item["id"].as_str().filter(|s|s.len()<=512){
+            budget.spend(key.len()+128)?;
+            stroke_slots.insert(key.to_owned(),i as u64+1);
+        }
         if let Some(id) = item[STATE]["id"]
             .as_str()
             .and_then(|s| s.parse::<u64>().ok())
@@ -625,7 +634,14 @@ pub fn build(
         .insert(ROOT.into(), Arc::from(root.to_string()));
     restore_mask_defaults(&mut doc, budget)?;
     doc.validate()?;
+    // restore_ids may change the numerical key, but preserves this order.
+    let previous=if trace_source.is_some(){
+        doc.layers.iter().map(|l|l.id).collect::<Vec<_>>()
+    }else{Vec::new()};
     restore_ids(&mut doc, &original, budget, &mut warnings)?;
+    if let Some(ctx)=trace_source&&!previous.is_empty(){
+        traces::bind(&mut doc,root,&stroke_slots,&previous,budget,ctx)?;
+    }
     filters::restore(&mut doc,root,budget,&mut warnings)?;
     doc.canonicalize()?;
     Ok(Imported { doc, warnings })

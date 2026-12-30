@@ -17,6 +17,7 @@ mod profiles;
 mod reader;
 mod repair;
 mod text;
+mod traces;
 pub mod transfer;
 mod vector;
 mod writer;
@@ -35,7 +36,13 @@ pub fn compatibility_note(doc:&mousedraw_canvas::Document)->Option<&'static str>
     let type_layers=doc.layers.iter().any(|l|l.metadata.contains_key(mousedraw_typography::TEXT));
     let color=doc.metadata.contains_key(icc::SETTINGS);
     let filters=doc.layers.iter().any(|l|l.metadata.contains_key(mousedraw_canvas::effect::STACK));
-    if filters && (type_layers || color) {
+    let log=doc.metadata.contains_key(traces::INDEX)
+        ||doc.metadata.get(manifest::ROOT).is_some_and(|s|s.contains("\"coInk\""));
+    if log&&(filters||type_layers||color){
+        Some("旧版只启用仍与原图层匹配的协作笔迹。其余记录已单独保留。重排文字、滤镜效果或校样可能不同，请保留 MDS 2 原稿。")
+    }else if log{
+        Some("旧版只启用仍与原图层匹配的协作笔迹。其余记录已单独保留，不能在旧版中撤销。请保留 MDS 2 原稿。")
+    }else if filters && (type_layers || color) {
         Some("兼容副本已保留可见像素和滤镜原图。旧版重算滤镜或文字排版可能有差异，原生校样请在 Rust 版查看。请保留 MDS 2 原稿。")
     } else if filters {
         Some("已保存可见像素、原图及可编辑滤镜参数。旧版重算滤镜的效果可能有差异，请保留 MDS 2 原稿。")

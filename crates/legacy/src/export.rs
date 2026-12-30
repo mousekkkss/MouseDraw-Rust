@@ -301,7 +301,7 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
         || doc.layers.iter().all(|l| l.group)
         || doc.layers.iter().any(|l| doc.ancestors(l.id).count() > 32)
         || doc.metadata.keys().any(|s| s != ROOT && s != assets::PARTS && s!=mousedraw_fill::archive::INDEX
-            && s!=mousedraw_filters::icc::SETTINGS)
+            && s!=mousedraw_filters::icc::SETTINGS&&s!=traces::INDEX)
         || doc
             .layers
             .iter()
@@ -342,6 +342,7 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
         rows.push(raw);
     }
     let ids = identity::resolve(doc,&mut root,&rows,&mut used,&mut budget)?;
+    traces::project(doc,&mut root,&ids,&mut budget,ctx)?;
     // Native selection and PSD alpha channels use temporary IDs starting at
     // 65536. They have no original MDS 1 grid or off-canvas strip references.
     let fresh=manifest::list(&root,"channels")?.iter()

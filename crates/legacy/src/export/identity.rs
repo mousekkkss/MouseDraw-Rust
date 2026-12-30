@@ -42,6 +42,9 @@ fn layout(root:&mut Value,mut visit:impl FnMut(&mut Value)) {
 }
 
 fn persistently_bound(root:&mut Value,mut visit:impl FnMut(&Value)) {
+    if let Some(events)=root.pointer_mut("/coInk/events") {
+        for event in items(events) { visit(&event["layer"]); }
+    }
     if let Some(comps)=root.pointer_mut("/extra/layerComps/items") {
         for comp in items(comps) {
             if let Some(rows)=comp.get_mut("rows") {

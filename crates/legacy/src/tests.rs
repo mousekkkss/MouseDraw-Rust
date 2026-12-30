@@ -20,6 +20,7 @@ mod profiles;
 mod refine;
 mod repair;
 mod text;
+mod traces;
 mod transfer;
 mod vector;
 

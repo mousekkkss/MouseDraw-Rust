@@ -115,12 +115,16 @@ fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Cont
         ));
     }
     ctx.checkpoint()?;
+    // Never trust a restored default tile as the target of an old undo
+    // operation. Previews and read-only transport checks need no bindings.
+    let trace_source=(reader.losses==0&&!matches!(intent,Intent::Preview|Intent::Transfer)).then_some(ctx);
     let mut result = manifest::build(
         dir,
         planes,
         attachments,
         reader.warnings,
         &mut reader.budget,
+        trace_source,
     )?;
     {
         let records:mousedraw_fill::archive::Index=kinds.iter().enumerate().filter_map(|(id,kind)|{
