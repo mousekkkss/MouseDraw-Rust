@@ -6,6 +6,7 @@ use crate::{Brush, Color, Dab, Surface, Tool};
 use std::collections::HashMap;
 
 mod pull;
+mod round;
 
 /// A partially opaque stroke composites against the untouched pixel. A hard
 /// opaque contour needs extra pages only for pixels on its antialiased edge.
@@ -165,6 +166,11 @@ pub(crate) struct Raster {
     changes: Vec<Color>,
     drag: DragRows,
     pull: pull::Rows,
+    paper: round::Samples,
+    #[cfg(test)]
+    pub round_reference: bool,
+    #[cfg(test)]
+    pub uncached_texture: bool,
 }
 
 impl Raster {
@@ -334,6 +340,11 @@ impl Raster {
                 self.drag.lower = false;
             }
         }
+        // The capped brush needs both its accumulated density and the
+        // untouched colour. It cannot use the direct source-over loop.
+        let capped_round = tool == Tool::Brush && cap != u16::MAX;
+        #[cfg(test)]
+        let capped_round = capped_round && !self.round_reference;
         let circle = if self.scalar
             || !variants.is_empty()
             || dynamic
@@ -342,12 +353,17 @@ impl Raster {
             || mask_paint
             || locked
             || continuous
-            || (tool != Tool::Smudge && cap != u16::MAX)
+            || (!capped_round && tool != Tool::Smudge && cap != u16::MAX)
         {
             None
         } else {
-            head.circle(flow)
+            head.circle(flow, capped_round)
         };
+        // Widely separated contacts seldom revisit a sample. Huge heads
+        // would replace cached rows before the next dab can reuse them.
+        let cache = (64.0..=960.0).contains(&brush.size) && brush.spacing <= 0.35;
+        #[cfg(test)]
+        let cache = cache && !self.uncached_texture;
         let rectangle = if self.scalar || !variants.is_empty() {
             None
         } else {
@@ -401,6 +417,13 @@ impl Raster {
                     && mask.is_none()
                 {
                     assert!(n > 0, "empty round scanline");
+                    if capped_round {
+                        let span = round::Span { row, x, y, pixels: &pixels[..n], ink: dab.color, cap };
+                        let (first, end) = self.capped_row(span, head.texture(), cache);
+                        self.flush(surface, x, y, first, end);
+                        x += n as u32;
+                        continue;
+                    }
                     let dest = &mut self.changes;
                     let (first, last) = match tool {
                         Tool::Brush => row.apply(x, &pixels[..n], dest, |old, amount, _| {

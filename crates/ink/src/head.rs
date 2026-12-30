@@ -131,12 +131,12 @@ impl<'a> Head<'a> {
 
     /// Specialize only exactly axis-aligned circles. Even a mathematically
     /// equivalent rotation can change rounded edge samples in binary32.
-    pub fn circle(&self, flow: f32) -> Option<Circle> {
+    pub fn circle(&self, flow: f32, allow_texture: bool) -> Option<Circle> {
         let p = &self.primary;
         if self.contour.is_some()
             || p.analytic
             || self.secondary.is_some()
-            || self.paper.is_some()
+            || self.paper.as_ref().is_some_and(|p| !allow_texture || p.depth.is_some())
             || self.grain != 0.0
             || self.depth != 0.0
             || p.tip.is_some()
@@ -164,6 +164,10 @@ impl<'a> Head<'a> {
             flow,
             solid: crate::color::unit(p.area * flow),
         })
+    }
+
+    pub(crate) fn texture(&self) -> Option<&Paper<'a>> {
+        self.paper.as_ref()
     }
 
     pub fn rectangle(&self) -> Option<Rectangle> {
@@ -258,7 +262,7 @@ impl<'a> Head<'a> {
     }
 }
 
-struct Paper<'a> {
+pub(crate) struct Paper<'a> {
     view: View<'a>,
     address: Address,
     u: [f32; 2],
@@ -269,10 +273,19 @@ struct Paper<'a> {
 
 impl Paper<'_> {
     #[inline]
-    fn factor(&self,x:f32,y:f32)->f32 {
-        let u=x*self.u[0]+y*self.u[1];
-        let v=x*self.v[0]+y*self.v[1];
-        let mut sample=self.view.sample(u,v,self.address);
+    pub(crate) fn sample(&self, x: f32, y: f32) -> f32 {
+        let u = x * self.u[0] + y * self.u[1];
+        let v = x * self.v[0] + y * self.v[1];
+        self.view.sample(u, v, self.address)
+    }
+
+    #[inline]
+    fn factor(&self, x: f32, y: f32) -> f32 {
+        self.modulate(self.sample(x, y))
+    }
+
+    #[inline]
+    pub(crate) fn modulate(&self, mut sample: f32) -> f32 {
         if let Some(depth)=self.depth {
             sample=((sample-depth*0.23)/(1.-depth*0.57).max(0.15)).clamp(0.,1.);
         }
@@ -347,7 +360,7 @@ impl CircleRow<'_> {
     }
 
     #[inline]
-    fn amount(&self, x: f32) -> u16 {
+    pub fn amount(&self, x: f32) -> u16 {
         let c = self.circle;
         let u = (x - c.x) * c.inv;
         let d = u * u + self.vertical_sq;
@@ -359,6 +372,23 @@ impl CircleRow<'_> {
         }
         let base = c.area * ((c.outer - d.sqrt()) / c.width).clamp(0., 1.);
         crate::color::unit(base * c.flow)
+    }
+
+    /// Texture multiplies actual coverage before flow and the only
+    /// conversion to a 16-bit deposit. Never quantize the intermediate.
+    #[inline]
+    pub fn textured(&self, x: f32, factor: f32) -> u16 {
+        let c = self.circle;
+        let u = (x - c.x) * c.inv;
+        let d = u * u + self.vertical_sq;
+        let coverage = if d <= c.inner_sq {
+            c.area
+        } else if d >= c.outer_sq {
+            return 0;
+        } else {
+            c.area * ((c.outer - d.sqrt()) / c.width).clamp(0., 1.)
+        };
+        crate::color::unit(coverage * factor * c.flow)
     }
 
     #[inline]

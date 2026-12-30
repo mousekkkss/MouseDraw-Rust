@@ -6,6 +6,7 @@ mod drivers;
 mod mirrored;
 mod sector;
 mod gaps;
+mod round;
 mod modes;
 mod replay;
 mod response;

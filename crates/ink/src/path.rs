@@ -126,6 +126,13 @@ impl Stroke {
         self.recorded.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn round_strategy(mut self, original: bool, uncached: bool) -> Self {
+        self.raster.round_reference = original;
+        self.raster.uncached_texture = uncached;
+        self
+    }
+
     /// Select the general scalar rasterizer for exact comparison against
     /// specialized span kernels. Call before submitting the first contact.
     pub fn scalar_reference(mut self) -> Self {
