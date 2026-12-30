@@ -94,16 +94,12 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         boolean pen = source <= ERASER;
         long pointer = index == penIndex ? penId : PointerBatch.id(device, source, e.getPointerId(index));
         int offset = samples.offset(index, history);
-        long time = offset < 0 ? javaMicros(e, history) : 0;
+        long time = offset < 0 ? javaMicros(e, history) : samples.data.getLong(offset);
         if (pen && offset < 0 && Build.VERSION.SDK_INT < 34) time = batch.roundedPenTime(device, time);
-        if (pen && (phase == HOVER || phase == LEAVE)) {
-            long clock = offset >= 0 ? samples.data.getLong(offset) : time;
-            // Ignore late hover before it can alter a held barrel button.
-            if (batch.staleHover(device, clock)) return;
-        }
-        int mask = buttons.bits(device, source, phase, buttonState);
+        int mask = snapshot(batch, buttons, source, phase, pointer, time, buttonState);
+        if (mask < 0) return;
         if (offset >= 0) {
-            samples.emit(batch, offset, phase, source, mask, pointer);
+            samples.emit(batch, offset, phase, source, mask, pointer, time);
             return;
         }
         if (source == FINGER && (phase == DOWN || phase == MOVE)) {
@@ -121,6 +117,18 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
                 pen ? axis(e, index, history, MotionEvent.AXIS_PRESSURE) : 1,
                 pen ? axis(e, index, history, MotionEvent.AXIS_TILT) : 0,
                 pen ? axis(e, index, history, MotionEvent.AXIS_ORIENTATION) : 0, Build.VERSION.SDK_INT < 34);
+    }
+
+    static int snapshot(PointerBatch batch, StylusButtons buttons, int source, int phase,
+                        long pointer, long time, int state) {
+        int device = (int) (pointer >> 32);
+        // Filter before applying the snapshot: an earlier move with an
+        // empty mask cannot release a button confirmed by a later sample.
+        if (source <= ERASER) {
+            if ((phase == HOVER || phase == LEAVE) && batch.staleHover(device, time)) return -1;
+            if (phase == MOVE && batch.stalePenMove(pointer, time)) return -1;
+        }
+        return buttons.bits(device, source, phase, state);
     }
 
     private void interrupt() {

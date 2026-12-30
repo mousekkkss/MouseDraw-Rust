@@ -64,8 +64,8 @@ final class PenSamples {
         return history >= 0 && history < live / STRIDE ? history * STRIDE : -1;
     }
 
-    void emit(PointerBatch output, int offset, int phase, int source, int buttons, long id) {
-        output.sample(phase, source, buttons, id, data.getLong(offset),
+    void emit(PointerBatch output, int offset, int phase, int source, int buttons, long id, long time) {
+        output.sample(phase, source, buttons, id, time,
                 data.getFloat(offset + 8), data.getFloat(offset + 12),
                 data.getFloat(offset + 16), data.getFloat(offset + 20), data.getFloat(offset + 24));
     }

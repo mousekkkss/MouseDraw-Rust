@@ -75,7 +75,7 @@ public class PenSamplesTest {
             int offset = input.offset(index, history);
             if (index == 1) {
                 assertTrue(offset >= 0);
-                input.emit(batch, offset, phase, PEN, 1, pointer);
+                input.emit(batch, offset, phase, PEN, 1, pointer, input.data.getLong(offset));
             } else {
                 assertEquals(-1, offset);
                 assertEquals(CANCEL, phase);
@@ -85,7 +85,8 @@ public class PenSamplesTest {
         assertTrue(batch.active(pointer));
         put(pen, 0, 2150, 6.75f, 0);
         assertTrue(pen.select(0, 0, 2, 6.75f, 9.25f));
-        pen.emit(batch, pen.offset(0, -1), UP, PEN, 0, pointer);
+        int lift = pen.offset(0, -1);
+        pen.emit(batch, lift, UP, PEN, 0, pointer, pen.data.getLong(lift));
         batch.flush();
         assertEquals(List.of(1900L, 2101L, 2101L, 2147L, 2150L), times);
         assertEquals(List.of(0.2f, 0.1f, 0.4f, 0.65f, 0f), pressures);

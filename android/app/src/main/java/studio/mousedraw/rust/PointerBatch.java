@@ -63,6 +63,14 @@ final class PointerBatch {
         return hasPen() || (device == lastDevice && time < lastPen);
     }
 
+    boolean stalePenMove(long id, long time) {
+        // Most moves do not need a second contact lookup. On overlap check
+        // the exact contact, since a different digitizer may have moved too.
+        if (time >= lastPen) return false;
+        Contact p = contact(id);
+        return p == null || time < p.time;
+    }
+
     void flush() {
         if (current == null) return;
         sink.submit(current, this);
@@ -208,8 +216,8 @@ final class PointerBatch {
                 if (phase == MOVE) return;
                 // A delayed lift must end the transaction without rewinding a stroke.
                 time = p.time;
+                coarse = p.coarse;
                 positioned = false;
-                pressure = tilt = 0;
             }
         }
         p.id = id;
@@ -226,24 +234,30 @@ final class PointerBatch {
                 lastPen = time;
                 lastDevice = device;
             }
-            if (phase == HOVER || phase == LEAVE || phase == CANCEL) {
+            if (!positioned || phase == HOVER || phase == LEAVE || phase == CANCEL) {
                 p.pressure = 0;
             } else if (Float.isFinite(pressure)) {
                 p.pressure = Math.min(1, Math.max(0, pressure));
             } else if (phase == UP) {
                 p.pressure = 0;
             }
-            if (!Float.isFinite(tilt)) tilt = 0;
-            if (phase != LEAVE && phase != CANCEL && tilt > 0.035f && Float.isFinite(orientation)) {
-                // Android reports clockwise from display up. Native strokes use
-                // clockwise from +X. Preserve the last reliable upright direction.
-                p.azimuth = (float) Math.IEEEremainder(orientation - HALF_PI, Math.PI * 2);
-                azimuthDevice = device;
-                lastAzimuth = p.azimuth;
+            if (!positioned) {
+                // Ignore stale or invalid terminal axes as a unit. Keep the
+                // last real tilt for the brush tail and the next upright pen.
+                buttons = 0;
+            } else {
+                if (!Float.isFinite(tilt)) tilt = 0;
+                if (phase != LEAVE && phase != CANCEL && tilt > 0.035f && Float.isFinite(orientation)) {
+                    // Android reports clockwise from display up. Native strokes use
+                    // clockwise from +X. Preserve the last reliable upright direction.
+                    p.azimuth = (float) Math.IEEEremainder(orientation - HALF_PI, Math.PI * 2);
+                    azimuthDevice = device;
+                    lastAzimuth = p.azimuth;
+                }
+                double radial = Math.tan(Math.min(HALF_PI - 0.0001f, Math.max(0, tilt)));
+                p.tiltX = (float) Math.atan(radial * Math.cos(p.azimuth));
+                p.tiltY = (float) Math.atan(radial * Math.sin(p.azimuth));
             }
-            double radial = Math.tan(Math.min(HALF_PI - 0.0001f, Math.max(0, tilt)));
-            p.tiltX = (float) Math.atan(radial * Math.cos(p.azimuth));
-            p.tiltY = (float) Math.atan(radial * Math.sin(p.azimuth));
         } else {
             p.pressure = 1;
             p.tiltX = p.tiltY = p.azimuth = 0;
