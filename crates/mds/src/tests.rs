@@ -272,12 +272,17 @@ fn preview_skips_large_extension_planes_and_never_replaces_editor_data() {
     let tile = d.active_layer().pixels.tile([32, 16]).unwrap().clone();
     for i in 0..320 {
         extra.set([i % 64, i / 64], Some(tile.clone()));
+        // 128 different pages = 16 MiB even after verified sharing. Keep
+        // the other 192 references shared with the visible 16-bit page.
+        if i<128 {
+            extra.row_mut(i%64*128,i/64*128,8192)[0]=[i as u16+1,17,257,0];
+        }
     }
     d.planes.insert("large".into(), extra);
     let bytes = encode(&d, 9, &ctx).unwrap();
     let mut reader = Reader::new(Cursor::new(bytes)).unwrap();
     let budget = 12 << 20;
-    assert!(reader.document(budget, &ctx).is_err());
+    assert_eq!(reader.document(budget, &ctx).err().as_deref(),Some(BUDGET));
     let (size, rgba) = reader.preview_pixels(1024, budget, &ctx).unwrap();
     assert_eq!(size, [1024, 512]);
     assert_eq!(&rgba[0..4], &[0; 4]);
@@ -289,6 +294,10 @@ fn preview_skips_large_extension_planes_and_never_replaces_editor_data() {
         .unwrap()
         .unwrap();
     assert_eq!(real.pixels()[4 * 128 + 4], original);
+    let full=reader.document(24<<20,&ctx).unwrap();
+    assert_eq!(full.planes["large"].pixel(63*128,128),[128,17,257,0]);
+    assert!(Arc::ptr_eq(full.planes["large"].tile([0,2]).unwrap(),
+        full.active_layer().pixels.tile([32,16]).unwrap()));
 }
 
 #[test]
