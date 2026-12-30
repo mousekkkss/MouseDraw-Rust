@@ -19,6 +19,7 @@ mod write;
 
 pub use block::MAGIC;
 pub use read::{Reader, Summary, decode, decode_with_limit};
+pub use store::journal::JournalCache;
 pub use store::{
     checkpoint, checkpoint_log, compact, history, load, load_version, load_version_with_limit, load_with_limit,
     preview, recover, recover_with_limit, save, stamp,

@@ -258,3 +258,57 @@ fn old_mds_is_migrated_to_a_new_file_with_its_sub_byte_pixels() {
     assert_eq!(pixel(&read(&saved)), 12051);
     assert_eq!(fs::read(p).unwrap(), original);
 }
+
+#[test]
+fn saved_log_goes_quiet_then_wakes_incrementally_as_an_independent_recovery(){
+    let dir=tempfile::tempdir().unwrap();
+    let mut d=desk(&dir);
+    let mut seed=47557u32;
+    d.editor.edit("高精度样本",|doc|{
+        let w=doc.width;
+        assert!(w>=384&&doc.height>=160);
+        for y in 0..160{
+            for x in [0,128,256]{
+                for px in doc.active_mut().pixels.row_mut(x,y,w){
+                    for v in px{
+                        seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *v=(seed>>16)as u16;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }).unwrap();
+    ink(&mut d,725);
+    settle(&mut d);
+    let log=d.projects.current.io.log_path.clone();
+    let seed_stamp=mds::stamp(&log).unwrap();
+    assert!(seed_stamp.len()>256<<10);
+    d.save_project();
+    settle(&mut d);
+    assert!(d.projects.journal_cache.remaining().is_some());
+    assert!(!log.exists());
+    let base=d.projects.current.path.clone().unwrap();
+    let durable=mds::stamp(&base).unwrap();
+    // A separate workbench may scan at any time. It cannot restore or
+    // evict a still-active session's clean checkpoint.
+    let mut other=desk(&dir);
+    other.projects.recovering_scanned=false;
+    until(&mut other,|x|x.projects.rescan.is_none());
+    assert!(other.projects.recovery.is_empty());
+    let bytes=d.projects.current.io.journal_written;
+    ink(&mut d,923);
+    settle(&mut d);
+    assert_eq!(d.projects.current.io.journal_resumes,1);
+    assert_eq!(mds::stamp(&log).unwrap().generation,seed_stamp.generation+1);
+    assert!(d.projects.current.io.journal_written-bytes<seed_stamp.len()/2);
+    assert_eq!(mds::stamp(&base).unwrap(),durable);
+    assert_eq!(pixel(&read(&base)),725);
+    drop(d);
+    fs::remove_file(base).unwrap();
+    other.projects.recovering_scanned=false;
+    until(&mut other,|x|x.projects.rescan.is_none());
+    assert_eq!(other.projects.recovery.len(),1);
+    assert_eq!(other.projects.recovery[0].path,log);
+    assert_eq!(pixel(&read(&log)),923);
+}

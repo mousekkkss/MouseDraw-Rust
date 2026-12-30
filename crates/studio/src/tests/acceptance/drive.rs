@@ -87,6 +87,8 @@ impl Session{
         let before=d.editor.doc().clone();
         let seen=d.paint.committed;
         let prev=d.projects.current.io.generation_count;
+        let previous_write=d.projects.current.io.journal_written;
+        let previous_resumes=d.projects.current.io.journal_resumes;
         let start_us=(d.now*1e6).ceil() as u64+STEP;
         let strokes=fixture::strokes(case,start_us);
         let pool=d.resources.queue().unwrap();
@@ -109,6 +111,14 @@ impl Session{
         let log=mds::stamp(journal).unwrap();
         assert_eq!(log.revision,d.editor.revision());
         let log_len=log.len();
+        let new_write=d.projects.current.io.journal_written-previous_write;
+        let reactivated=d.projects.current.io.journal_resumes-previous_resumes;
+        assert!(new_write>0);
+        assert!(reactivated<=1);
+        if reactivated!=0{
+            assert!(log.generation>1);
+            if config.dense(){assert!(new_write<log_len/2);}
+        }
         assert!(log_len+d.projects.current.base.as_ref().unwrap().len()<=config.disk());
         // Advance the document clock only after the journal has caught up.
         // No user save action is queued. Measure the real launch timer in
@@ -145,7 +155,9 @@ impl Session{
         report.record(case,&t,&gauge,d,json!({"document":verified,"background":extra,"size":self.size,
             "layers":d.editor.doc().layers.len(),"region":sheets::region(case),
             "boundary_painted_pixels_min":boundary,
-            "journal_bytes":log_len,"commits":d.paint.committed-seen}));
+            "journal_bytes":log_len,"journal_generation":log.generation,
+            "journal_destination_bytes":new_write,"reactivations":reactivated,
+            "commits":d.paint.committed-seen}));
     }
 }
 

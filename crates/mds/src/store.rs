@@ -1,6 +1,7 @@
 //! Local files only. Fresh snapshots use a same-directory no-clobber
 //! publication. Updates stage an immutable delta, then append it under
 //! an exclusive lock and publish one inactive commit slot after sync.
+pub(crate) mod journal;
 use crate::{
     BUDGET, BUSY, CONFLICT, Cache, Context, DISK, Document, FileInfo, INVALID, LIMIT, Reader,
     Recovery, Result, Saved, Stamp, Stats, Version,

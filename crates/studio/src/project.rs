@@ -111,6 +111,8 @@ pub struct Projects {
     pub tabs_ui: tabs::Tabs,
     pub root: PathBuf,
     pub store: PathBuf,
+    journal_cache: mds::JournalCache,
+    evicting: Option<Ticket<()>>,
     pub delay_ms: u32,
     pub dormant_after: u32,
     pub new_dialog: Option<panel::New>,
@@ -148,6 +150,8 @@ impl Projects {
             current: Project::blank(&root, &store),
             root,
             store,
+            journal_cache: Default::default(),
+            evicting: None,
             tabs: Vec::new(),
             tabs_ui: Default::default(),
             delay_ms: 650,
@@ -417,6 +421,9 @@ impl Desk {
     }
     pub fn project_wake(&self, ctx: &egui::Context) {
         let p = &self.projects;
+        if let Some(wait)=p.journal_cache.remaining(){
+            ctx.request_repaint_after(wait.max(Duration::from_millis(50)));
+        }
         if p.opening.is_some()
             || p.ready.is_some()
             || p.activate.is_some()

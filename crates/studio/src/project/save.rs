@@ -25,8 +25,9 @@ struct WriteJob {
     task: Ticket<Commit>,
 }
 enum LogJob {
-    Write(Ticket<mds::Stamp>),
-    Clean(Ticket<()>),
+    Write(Ticket<mds::Saved>),
+    Clean(Ticket<Option<usize>>),
+    Resume(Ticket<Option<mds::Stamp>>),
     Compact(Ticket<mds::Stamp>),
 }
 pub struct Writes {
@@ -35,6 +36,13 @@ pub struct Writes {
     log_base: Option<mds::Stamp>,
     log: Option<LogJob>,
     log_retry: f64,
+    // Only a hint, never used as a commit stamp. The cached file may
+    // expire or be displaced by another document at any time.
+    parked: Option<usize>,
+    #[cfg(test)]
+    pub(crate) journal_written:u64,
+    #[cfg(test)]
+    pub(crate) journal_resumes:u64,
     floor: Option<(u64, u64)>,
     tidy_after: f64,
     log_warning: Option<String>,
@@ -55,6 +63,11 @@ impl Writes {
             log_base: None,
             log: None,
             log_retry: 0.,
+            parked: None,
+            #[cfg(test)]
+            journal_written:0,
+            #[cfg(test)]
+            journal_resumes:0,
             floor: None,
             tidy_after: 0.,
             log_warning: None,
@@ -87,7 +100,7 @@ impl Writes {
         self.active.is_some() || !self.queued.is_empty()
     }
     pub fn busy(&self) -> bool {
-        self.writing() || self.log.is_some() || (self.discard && self.log_base.is_some())
+        self.writing() || self.log.is_some() || (self.discard && (self.log_base.is_some()||self.parked.is_some()))
     }
     pub fn next_wake(&self, now: f64, delay: u32) -> f64 {
         if self.embedded{return (delay as f64*0.001).clamp(0.25,2.);}
@@ -104,10 +117,16 @@ impl Writes {
     }
     fn poll_log(&mut self, now: f64) {
         let result = match self.log.as_mut() {
-            Some(LogJob::Write(ticket) | LogJob::Compact(ticket)) => {
-                ticket.try_take().map(|r| r.map(Some))
+            Some(LogJob::Write(ticket))=>ticket.try_take().map(|r|r.map(|s|{
+                #[cfg(test)]
+                {self.journal_written+=s.stats.written_bytes;}
+                (Some(s.stamp),None)
+            })),
+            Some(LogJob::Compact(ticket)) => {
+                ticket.try_take().map(|r| r.map(|s|(Some(s),None)))
             }
-            Some(LogJob::Clean(ticket)) => ticket.try_take().map(|r| r.map(|()| None)),
+            Some(LogJob::Clean(ticket)) => ticket.try_take().map(|r| r.map(|hint| (None,hint))),
+            Some(LogJob::Resume(ticket))=>ticket.try_take().map(|r| r.map(|s|(s,None))),
             _ => None,
         };
         if let Some(result) = result {
@@ -115,7 +134,10 @@ impl Writes {
             let cleanup = matches!(job, Some(LogJob::Clean(_)));
             let compact = matches!(job, Some(LogJob::Compact(_)));
             match result {
-                Ok(stamp) => {
+                Ok((stamp,hint)) => {
+                    #[cfg(test)]
+                    if matches!(job,Some(LogJob::Resume(_)))&&stamp.is_some(){self.journal_resumes+=1;}
+                    self.parked=hint;
                     if self.floor.is_none() || compact || cleanup {
                         self.floor = stamp.as_ref().map(|s| (s.generation, s.len()));
                     }
@@ -126,6 +148,7 @@ impl Writes {
                 Err(_) if compact => self.tidy_after = now + 120.,
                 Err(e) => {
                     if cleanup && self.discard {
+                        self.parked=None;
                         self.log_base = None;
                     }
                     self.log_warning = Some(format!("本地恢复记录  {e}"));
@@ -179,9 +202,14 @@ impl Writes {
         editor: &Editor,
         title: &str,
         pool: &Scheduler,
+        cache:&mds::JournalCache,
+        saved:Option<u64>,
         now: f64,
     ) -> Result<(), String> {
         if self.log.is_some() || now < self.log_retry || !self.log_path.is_absolute() {
+            return Ok(());
+        }
+        if self.log_base.is_none()&&!editor.committed_unsaved()&&!(self.discard&&self.parked.is_some()){
             return Ok(());
         }
         let path = self.log_path.clone();
@@ -189,21 +217,31 @@ impl Writes {
         if self.discard || !editor.committed_unsaved() {
             if let Some(expected) = base {
                 let reservation=expected.directory_reservation().max(256<<10);
-                let t = pool.submit(Priority::Save, reservation, move |ctx| {
-                    ctx.checkpoint()?;
-                    // This name is a session-created recovery file. Never
-                    // remove an imported document or a replaced journal.
-                    if !path.try_exists().map_err(|e| e.to_string())? {
-                        return Ok(());
-                    }
-                    if mds::stamp(&path)? != expected {
-                        return Err("恢复文件已被修改，已保留".into());
-                    }
-                    fs::remove_file(path).map_err(|e| e.to_string())
+                let keep=!self.discard&&!self.embedded&&self.failed.is_none()
+                    &&saved==Some(expected.revision)&&editor.revision()==expected.revision;
+                let cache=cache.clone();
+                let t=pool.submit(Priority::Save,reservation,move|ctx|{
+                    cache.retire(&path,&expected,keep,ctx).map(|kept|kept.then_some(reservation))
                 })?;
-                self.log = Some(LogJob::Clean(t));
+                self.log=Some(LogJob::Clean(t));
+            }else if self.discard&&self.parked.is_some(){
+                let cache=cache.clone();
+                let t=pool.submit(Priority::Save,256<<10,move|_|{
+                    cache.discard(&path);
+                    Ok(None)
+                })?;
+                self.log=Some(LogJob::Clean(t));
             }
             return Ok(());
+        }
+        if let Some(reservation)=self.parked{
+            if cache.remaining().is_some(){
+                let cache=cache.clone();
+                let ticket=pool.submit(Priority::Save,reservation,move|ctx|cache.resume(&path,ctx))?;
+                self.log=Some(LogJob::Resume(ticket));
+                return Ok(());
+            }
+            self.parked=None;
         }
         if base
             .as_ref()
@@ -218,8 +256,7 @@ impl Writes {
         let reservation=mds::log_reservation(&doc,base.as_ref());
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
             fs::create_dir_all(path.parent().ok_or("恢复位置无效")?).map_err(|e| e.to_string())?;
-            let saved = mds::checkpoint_log(&path, &doc, base.as_ref(), revision, ctx)?;
-            Ok(saved.stamp)
+            mds::checkpoint_log(&path, &doc, base.as_ref(), revision, ctx)
         })?;
         self.log = Some(LogJob::Write(task));
         Ok(())
@@ -379,6 +416,7 @@ impl Project {
         delay: u32,
         enabled: bool,
         controlled: bool,
+        cache:&mds::JournalCache,
     ) -> Feedback {
         let mut out = Feedback::default();
         if let Some(job) = &mut self.io.active
@@ -396,7 +434,7 @@ impl Project {
             }
         }
         let start = Instant::now();
-        if enabled && let Err(e) = self.io.update_log(editor, &self.title, pool, now) {
+        if enabled && let Err(e) = self.io.update_log(editor, &self.title, pool,cache,self.base.as_ref().map(|b|b.revision),now) {
             self.io.log_retry = now + 5.;
             self.io.log_warning = Some(e);
         }
@@ -447,7 +485,18 @@ impl Desk {
     pub(super) fn tick_writes(&mut self, pool: &Scheduler) {
         let enabled = self.data.is_absolute();
         let controlled = self.editor.drawing() || self.paint.busy() || self.input.contact.is_some();
+        let evict=self.low_memory()||self.close;
         let p = &mut self.projects;
+        if p.evicting.as_mut().is_some_and(|job|job.try_take().is_some()){
+            p.evicting=None;
+        }
+        if p.evicting.is_none()&&p.journal_cache.remaining().is_some_and(|wait|evict||wait.is_zero()){
+            let cache=p.journal_cache.clone();
+            p.evicting=pool.submit(Priority::Save,256<<10,move |_|{
+                cache.evict(evict);
+                Ok(())
+            }).ok();
+        }
         let feedback = p.current.process(
             &mut self.editor,
             pool,
@@ -455,6 +504,7 @@ impl Desk {
             p.delay_ms,
             enabled,
             controlled,
+            &p.journal_cache,
         );
         if let Some(s) = feedback.alert {
             self.message = s;
@@ -479,7 +529,7 @@ impl Desk {
             }
         }
         for tab in &mut p.tabs {
-            if let Some(m) = tab.process(pool, self.now, p.delay_ms, enabled) {
+            if let Some(m) = tab.process(pool, self.now, p.delay_ms, enabled,&p.journal_cache) {
                 if m.changed {
                     self.gallery.refresh();
                 }
@@ -507,8 +557,9 @@ impl Tab {
         now: f64,
         delay: u32,
         enabled: bool,
+        cache:&mds::JournalCache,
     ) -> Option<Feedback> {
         let editor = self.body.editor_mut()?;
-        Some(self.file.process(editor, pool, now, delay, enabled, false))
+        Some(self.file.process(editor, pool, now, delay, enabled, false,cache))
     }
 }

@@ -38,6 +38,10 @@ fn scan(store: PathBuf, ctx: &Context) -> Result<Vec<RestorePoint>, String> {
             continue;
         }
         let path = file.path();
+        if path.extension().and_then(|p|p.to_str())==Some("mdcache"){
+            mds::JournalCache::sweep(&path);
+            continue;
+        }
         if path.extension().and_then(|p| p.to_str()) != Some("mds") {
             continue;
         }
