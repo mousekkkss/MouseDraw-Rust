@@ -142,6 +142,14 @@ impl Desk{
                     for a in [0.,FRAC_PI_2]{
                         p.line_segment([pt(e.at(a)),pt(e.at(a+PI))],Stroke::new(1.,c.gamma_multiply(0.52)));
                     }
+                    // Diagonal directions are measured in canvas space.
+                    // Ellipse parameter angles would skew with flatness.
+                    let diagonal=std::f32::consts::SQRT_2*e.minor/(1.+(e.minor/e.major).powi(2)).sqrt();
+                    for turn in [-PI*0.25,PI*0.25]{
+                        let dir=Vec2::angled(e.angle+turn)*diagonal;
+                        let a=pos2(e.center[0],e.center[1]);
+                        p.line_segment([v.screen(a-dir),v.screen(a+dir)],Stroke::new(1.,c.gamma_multiply(0.39)));
+                    }
                 }
             }
             if !active&&!self.focus{
@@ -156,8 +164,8 @@ impl Desk{
                         Handle::LineStart|Handle::LineEnd=>Icon::Plus,
                     };
                     let on=self.tracing.moving()==Some(k.handle);
-                    p.circle(spot,if on{14.}else{11.},if on{BLUE}else{BASE},Stroke::new(1.4,TEXT));
-                    p.text(spot,Align2::CENTER_CENTER,char::from(icon),FontId::new(13.,egui::FontFamily::Name("lucide".into())),TEXT);
+                    p.circle(spot,if on{16.}else{14.},if on{BLUE}else{BASE},Stroke::new(1.4,TEXT));
+                    p.text(spot,Align2::CENTER_CENTER,char::from(icon),FontId::new(15.,egui::FontFamily::Name("lucide".into())),TEXT);
                 }
                 if self.tracing.adjusting(){
                     let mark=if self.tracing.snapped_angle().is_some(){"吸附  "}else{""};

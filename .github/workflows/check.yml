@@ -132,6 +132,8 @@ jobs:
         with:
           name: synthetic-frames
           path: |
+            creative-*.png
+            generation-*.png
             desktop.png
             workspace-wide.png
             workspace-portrait.png

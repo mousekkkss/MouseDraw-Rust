@@ -249,6 +249,7 @@ impl Desk{
         }
     }
     pub fn geometry_finish(&mut self)->bool{
+        if self.repeat.active(){self.message="请先确认当前图案，或按 Esc 取消".into();return false;}
         if self.geometry.active()||self.geometry.modal(){
             self.message="请先确认当前变换，或按 Esc 取消".into();return false;
         }

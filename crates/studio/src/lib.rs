@@ -26,6 +26,7 @@ mod resources;
 mod selection;
 mod typography;
 mod geometry;
+mod repeat;
 mod paths;
 mod retouch;
 mod fills;

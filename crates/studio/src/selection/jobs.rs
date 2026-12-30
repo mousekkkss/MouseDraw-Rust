@@ -55,7 +55,8 @@ impl Desk{
     }
     fn start_selection_job(&mut self,request:Request)->Result<(),String>{
         if self.editor.drawing()||self.paint.busy(){return Err("请先结束笔画".into());}
-        let doc=self.editor.doc().clone();
+        let mut doc=self.editor.doc().clone();
+        if let Some(s)=&self.selections.creative{doc.selection=s.current.clone();}
         let quick=self.selections.quick.as_ref().map(|q|q.mask.clone());
         let ceiling=if self.low_memory(){64}else if self.android{224}else{640};
         let budget=(self.resources.limits.bytes()/2).min(ceiling*MIB);
@@ -80,6 +81,7 @@ impl Desk{
             if let Some(req)=self.selections.pending.pop_front(){self.start_selection_job(req)?;}
             Ok(())
         });
+        self.creative_polled(result.is_ok());
         if let Err(e)=result{
             self.message=e;self.selections.pending.clear();
         }
@@ -87,7 +89,11 @@ impl Desk{
     }
     fn apply_selection_answer(&mut self,title:&str,value:Answer)->Result<(),String>{
         match value{
-            Answer::Selection(next)=>self.commit_mask(title,next)?,
+            Answer::Selection(next)=>{
+                if let Some(s)=self.selections.creative.as_mut(){
+                    s.store(next,self.resources.limits.bytes()/6);
+                }else{self.commit_mask(title,next)?;}
+            }
             Answer::Quick(next)=>{
                 let quick=self.selections.quick.as_mut().ok_or("快速蒙版已关闭")?;
                 quick.update(next,self.resources.limits.bytes()/6);

@@ -26,6 +26,7 @@ pub struct Desk {
     pub interchange:crate::interchange::Interchange,
     pub typography:crate::typography::Typography,
     pub geometry:crate::geometry::Geometry,
+    pub repeat:crate::repeat::Repeat,
     pub paths:crate::paths::Paths,
     pub retouch:crate::retouch::Retouch,
     pub fills:crate::fills::Fills,
@@ -126,6 +127,7 @@ impl Desk {
             interchange:Default::default(),
             typography:Default::default(),
             geometry:Default::default(),
+            repeat:Default::default(),
             paths:Default::default(),
             retouch:Default::default(),
             fills:Default::default(),
@@ -203,7 +205,7 @@ impl Desk {
         self.selections.release_textures();
         self.interchange.reset_graphics();
         self.typography.reset_graphics();
-        self.geometry.reset_graphics();
+        self.geometry.reset_graphics();self.repeat.reset_graphics();
         self.retouch.reset_graphics();self.patterns.reset_graphics();self.gradient.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
         self.history_tools.reset_graphics();self.scaling.reset_graphics();
         self.creative.reset_graphics();
@@ -249,6 +251,7 @@ impl Desk {
         self.cancel_ruler_drag();
         self.input.trace=None;
         self.geometry_interrupt();
+        self.repeat_interrupt();
         self.paths_interrupt();
         self.retouch_interrupt();
         self.gradient_interrupt();
@@ -372,7 +375,7 @@ impl Desk {
                 self.gallery.release_textures();
                 self.materials.reset_graphics();
                 self.typography.reset_graphics();
-                self.geometry.reset_graphics();
+                self.geometry.reset_graphics();self.repeat.reset_graphics();
                 self.retouch.reset_graphics();self.patterns.reset_graphics();self.gradient.reset_graphics();self.styles.reset_graphics();self.bucket.reset_graphics();
                 self.history_tools.reset_graphics();self.scaling.reset_graphics();
         self.creative.reset_graphics();
@@ -396,7 +399,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.dismiss_editor() { return; }
-                if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
+                if self.repeat_cancel()||self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
@@ -513,6 +516,7 @@ impl Desk {
         self.tick_typography();
         self.tick_edits();
         self.tick_geometry();
+        self.tick_repeat();
         self.tick_paths();
         self.tick_guides();
         self.tick_retouch();

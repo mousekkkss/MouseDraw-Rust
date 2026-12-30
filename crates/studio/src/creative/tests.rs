@@ -41,6 +41,7 @@ impl Desk{
             8=>{self.creative_panel(Pane::Size);}
             9=>{self.run_command(373);}
             10=>{self.run_command(135);}
+            11=>self.creative_panel(Pane::Edit),
             _=>{}
         }
     }

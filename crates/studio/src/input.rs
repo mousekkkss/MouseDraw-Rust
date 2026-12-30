@@ -110,6 +110,11 @@ impl Desk {
             && self.context.wants_keyboard_input()) {
             return false;
         }
+        if self.repeat.active(){
+            if *key==Key::Escape&&!*repeat{return self.repeat_cancel();}
+            if *key==Key::Enter&&!*repeat{return self.repeat_accept();}
+            return false;
+        }
         if *key == Key::Escape && !*repeat {
             if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
@@ -342,6 +347,10 @@ impl Desk {
         if self.input.ruler_drag.is_some(){self.move_ruler(p,pos);return;}
         if p.phase == Phase::Down && self.input.ui.is_none() && self.input.contact.is_none() {
             self.editor_press(pos);
+        }
+        if self.repeat.active(){
+            if !self.repeat_pointer(p,pos){self.send_ui_pointer(p,pos);}
+            return;
         }
         if self.measure_captured()&&self.measure_pointer(p,pos){return;}
         if self.bucket.captured()&&self.bucket_pointer(p,pos){return;}

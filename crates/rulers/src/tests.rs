@@ -113,14 +113,16 @@ fn ellipse_has_four_independent_controls_and_no_jump_from_displaced_knobs(){
     assert!(r.begin_adjust([100.,140.],window()));
     assert!(r.end_adjust([100.,110.]));
     near(r.settings().ellipse.unwrap().minor,30.);
-    assert!(r.begin_adjust([200.,80.],window()));
-    assert!(r.end_adjust([250.,80.]));
+    let scale=r.handles(window()).into_iter().find(|h|h.handle==Handle::Scale).unwrap();
+    assert!(r.begin_adjust(scale.at,window()));
+    assert!(r.end_adjust([scale.at[0]+50.,scale.at[1]]));
     near(r.settings().ellipse.unwrap().minor,45.);
     let state=r.settings();
-    let rotate=r.handles(window()).into_iter().find(|h|h.handle==Handle::Rotate).unwrap();
-    assert!(rotate.at[0]>rotate.anchor[0]);
-    assert!(r.begin_adjust(rotate.at,window()));
-    r.adjust([rotate.at[0]+150.,rotate.at[1]+100.]);
+    let clipped=Viewport::axis_aligned([0.,40.,480.,360.],1.);
+    let rotate=r.handles(clipped).into_iter().find(|h|h.handle==Handle::Rotate).unwrap();
+    assert!(rotate.at[1]>rotate.anchor[1]);
+    assert!(r.begin_adjust(rotate.at,clipped));
+    r.adjust([rotate.at[0]-45.,rotate.at[1]+45.]);
     near(r.guide().unwrap().angle(),-FRAC_PI_2);
     r.cancel_adjust();
     assert_eq!(r.settings(),state);
@@ -138,6 +140,32 @@ fn ellipse_has_four_independent_controls_and_no_jump_from_displaced_knobs(){
     assert!(r.end_adjust([center.at[0]+9.,center.at[1]+18.]));
     let [x,y]=r.guide().unwrap().center();
     near(x,14.);near(y,21.);
+}
+
+#[test]
+fn rotated_ellipse_knobs_follow_both_axes_with_a_screen_space_leader(){
+    let mut r=Rulers::default();
+    let angle=113_f32.atan2(229.);
+    let major=229_f32.hypot(113.)-43.;
+    let minor=50_f32.hypot(101.);
+    r.set_guide(Guide::Ellipse(Ellipse{center:[340.,209.],major,minor,angle}));
+    for zoom in [1.,1.25]{
+        let view=Viewport::axis_aligned([340.-360./zoom,209.-225./zoom,720./zoom,450./zoom],1./zoom);
+        let controls=r.handles(view);
+        let knob=|h|*controls.iter().find(|k|k.handle==h).unwrap();
+        let top=knob(Handle::Rotate);
+        let low=knob(Handle::Flatten);
+        let side=knob(Handle::Scale);
+        for (k,[x,y]) in [(top,[390.,108.]),(low,[290.,310.])]{
+            assert!((k.at[0]-x).abs()<0.3&&(k.at[1]-y).abs()<0.3);
+            assert_eq!(r.hit(k.at,view),Some(k));
+        }
+        let gap=(side.at[0]-side.anchor[0]).hypot(side.at[1]-side.anchor[1])*zoom;
+        assert!((gap-43.).abs()<0.001);
+        if zoom==1.{
+            assert!((side.at[0]-569.).abs()<0.01&&(side.at[1]-322.).abs()<0.01);
+        }
+    }
 }
 
 #[test]

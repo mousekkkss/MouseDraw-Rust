@@ -22,7 +22,7 @@ impl Default for Preferences{
 impl Preferences{
     fn read(state:&Selections)->Self{
         let s=&state.settings;
-        let mut options=state.options.clone();
+        let mut options=state.creative.as_ref().map_or(&state.options,|s|&s.options).clone();
         let mode=std::mem::take(&mut options.mode) as u8;
         Self{options,mode,
             launch:s.launch.clone(),enabled:s.enabled,follow:s.follow,below:s.below,compact:s.compact,looks:s.looks.clone(),

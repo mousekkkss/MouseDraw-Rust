@@ -145,6 +145,10 @@ impl Desk{
             self.selection_dialog_ui(ctx,dialog);
             return;
         }
+        if self.creative_selecting()&&!self.focus{
+            self.creative_selection_bar(ctx);
+            return;
+        }
         if let Some(job)=&self.selections.job{
             let title=job.title;
             let mut cancel=false;
@@ -160,10 +164,10 @@ impl Desk{
         if self.selections.painting(){
             self.paint_banner(ctx);
         }else{
-            if self.shell.active_layout!=crate::shell::Mode::Desktop&&!self.focus&&(self.selections.tool.is_some()||self.selections.last_area.is_some()&&self.editor.doc().selection.is_some()){
+            if !self.creative_active()&&self.shell.active_layout!=crate::shell::Mode::Desktop&&!self.focus&&(self.selections.tool.is_some()||self.selections.last_area.is_some()&&self.editor.doc().selection.is_some()){
                 self.mobile_selection_bar(ctx);
             }
-            if !self.selections.hidden&&self.selections.settings.enabled&&!self.focus&&self.editor.doc().selection.is_some()
+            if !self.creative_active()&&!self.selections.hidden&&self.selections.settings.enabled&&!self.focus&&self.editor.doc().selection.is_some()
                 &&self.input.contact.is_none()&&!self.selection_captured()&&self.selections.path.is_none(){
                 self.launch_selection_actions(ctx);
             }

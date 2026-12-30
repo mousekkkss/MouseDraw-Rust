@@ -109,11 +109,14 @@ impl Desk{
         let mut pt=self.point(p,pos);
         let mut code=self.selections.tool.unwrap_or(0);
         let m=self.raw.modifiers;
-        let sel=self.editor.doc().selection.as_ref();
+        let sel=self.current_mask();
         let eraser=p.source==Device::Eraser||p.buttons&8!=0||side&&self.controls.barrel==Barrel::Erase;
         if eraser&&matches!(code,335|336){code=336;}
         let mode=operation(self.selections.options.mode,code,sel.is_some(),m.shift,m.alt);
-        if mode==Mode::Replace&&matches!(code,271|272|328)&&!m.shift&&!m.alt
+        if self.creative_selecting()&&sel.is_none()&&matches!(self.selections.options.mode,Mode::Subtract|Mode::Intersect){
+            self.message="请先建立选区".into();return true;
+        }
+        if !self.creative_selecting()&&mode==Mode::Replace&&matches!(code,271|272|328)&&!m.shift&&!m.alt
             && sel.is_some_and(|s|s.value(pt.x as u32,pt.y as u32)>=32768){
             code=338;
         }

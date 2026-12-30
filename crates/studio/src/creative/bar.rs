@@ -119,7 +119,7 @@ impl Desk{
         self.navigator_ui(ctx,screen);
         let Some(current)=self.creative.pane else{return};
         let rect=match current{
-            Pane::Catalog=>catalog_rect(screen),
+            Pane::Catalog|Pane::Edit=>catalog_rect(screen),
             Pane::Parameters|Pane::Size|Pane::Power=>{
                 let simple=current!=Pane::Parameters;
                 let top=if simple{
@@ -131,9 +131,9 @@ impl Desk{
                 let x=if simple{(center.center().x-w*0.5).min(screen.right()-w-9.).max(screen.left()+9.)}else{screen.left()+9.};
                 Rect::from_min_size(pos2(x,top),vec2(w,h))
             }
-            Pane::Edit|Pane::More=>{
+            Pane::More=>{
                 let w=(screen.width()-18.).clamp(1.,248.);
-                let h=(screen.height()-74.).clamp(1.,if current==Pane::Edit{474.}else{600.});
+                let h=(screen.height()-74.).clamp(1.,600.);
                 Rect::from_min_size(screen.right_top()+vec2(-w-9.,62.),vec2(w,h))
             }
         };
@@ -153,12 +153,14 @@ impl Desk{
             let top=r.top()+25.;
             let exit=Rect::from_center_size(pos2(r.right()-26.,top),Vec2::splat(42.));
             if icon(ui,exit,Icon::X,"关闭菜单",false,19.).clicked(){self.creative.pane=None;return}
-            if current==Pane::Catalog{
-                glyph(ui,Rect::from_center_size(pos2(r.left()+28.,top),Vec2::splat(35.)),Icon::DraftingCompass,23.,TEXT);
+            let grid=matches!(current,Pane::Catalog|Pane::Edit);
+            if grid{
+                let symbol=if current==Pane::Catalog{Icon::DraftingCompass}else{Icon::Pencil};
+                glyph(ui,Rect::from_center_size(pos2(r.left()+28.,top),Vec2::splat(35.)),symbol,23.,TEXT);
             }
-            let offset=if current==Pane::Catalog{50.}else{17.};
+            let offset=if grid{50.}else{17.};
             ui.painter().text(pos2(r.left()+offset,top),Align2::LEFT_CENTER,title,FontId::proportional(18.),TEXT);
-            if current==Pane::Catalog{self.creative_catalog(ui,r);return}
+            if grid{self.creative_catalog(ui,r,current==Pane::Edit);return}
             let inner=Rect::from_min_max(r.min+vec2(15.,51.),r.max-vec2(13.,11.));
             let mut body=sub(ui,inner,"creative-body");
             body.set_clip_rect(body.clip_rect().intersect(inner));
@@ -168,16 +170,15 @@ impl Desk{
                     u.spacing_mut().interact_size.y=35.;
                     u.spacing_mut().slider_width=(inner.width()-92.).max(42.);
                     match current{
-                        Pane::More|Pane::Edit=>self.creative_commands(u,current),
+                        Pane::More=>self.creative_commands(u),
                         Pane::Size|Pane::Power=>self.precise_control(u,current),
                         Pane::Parameters=>self.creative_controls(u),
-                        Pane::Catalog=>{}
+                        Pane::Catalog|Pane::Edit=>{}
                     }
                 });
         });
     }
-    fn creative_commands(&mut self,ui:&mut Ui,pane:Pane){
-        if pane==Pane::More{
+    fn creative_commands(&mut self,ui:&mut Ui){
             if ui.button("工作台设置…").clicked(){self.creative.pane=None;self.shell.settings=true;}
             if self.shell.options.creative_anchor.is_some()&&ui.button("浮条归位").clicked(){
                 self.shell.options.creative_anchor=None;
@@ -186,17 +187,6 @@ impl Desk{
             if ui.button("返回常规布局").clicked(){self.creative_toggle();return}
             ui.separator();
             self.tool_menu(ui);
-            return
-        }
-        for code in (26..=57).chain([303,304,305]){
-            if !self.supports_command(code){continue}
-            let title=self.shortcuts.title(code);
-            if ui.add_sized([ui.available_width(),36.],egui::Button::new(title).shortcut_text(self.shortcuts.label(code))).clicked(){
-                self.creative.pane=None;
-                self.run_command(code);
-                break
-            }
-        }
     }
     fn badges(&mut self,ctx:&Context,screen:Rect,mut y:f32){
         let left=self.controls.left_handed;

@@ -13,6 +13,15 @@ pub(super) fn budget(d:&Desk)->usize{
     (d.resources.limits.bytes()/2).min(cap<<20)
 }
 impl Patterns{
+    pub(crate) fn save_repeat(&mut self,d:&Desk,p:Pattern)->Result<(),String>{
+        if !self.loaded||self.busy(){return Err("请等待图案库载入或完成当前操作".into());}
+        if self.read_only{return Err("本机图案库当前只读，请先检查存储空间".into());}
+        store::valid([p.width,p.height])?;
+        let mut next=self.store.clone();
+        let id=next.add(vec![p],store::HOME)?;
+        next.index.selected=id;
+        self.submit(d,Task::Save(Box::new(next),After::Accept(id,Use::Select),false))
+    }
     fn submit(&mut self,d:&Desk,task:Task)->Result<(),String>{
         if self.blocked(){return Err("请等待当前任务完成".into())}
         if self.read_only&&matches!(task,Task::Save(..)|Task::Capture(..)){return Err("本机图案库当前只读，仍可试用和导出图案".into())}

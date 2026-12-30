@@ -1,0 +1,10 @@
+[package]
+name = "mousedraw-repeat"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-workset = { path = "../workset" }
+serde = { version = "1", features = ["derive"] }

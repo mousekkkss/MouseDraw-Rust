@@ -57,6 +57,9 @@ pub struct Creative{
     bounds:Vec<Rect>,
     picker:Option<Rect>,
     rows:[catalog::Row;6],
+    edit_rows:[catalog::Row;6],
+    edit_offsets:[u8;6],
+    scroll:[catalog::Scroll;2],
     slide:Option<(usize,f32)>,
     suspended:bool,
 }

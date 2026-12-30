@@ -118,7 +118,7 @@ fn options(ui:&mut Ui,o:&mut Options){
 impl Desk{
     pub(in crate::selection) fn open_selection_dialog(&mut self,code:u16){
         let doc=self.editor.doc();
-        if matches!(code,196..=200|203|207)&&doc.selection.is_none(){self.message="请先建立选区".into();return;}
+        if matches!(code,196..=200|203|207)&&self.current_mask().is_none(){self.message="请先建立选区".into();return;}
         let panel=&mut self.selections.channels;
         panel.refresh(doc);
         let s=&mut self.selections.settings;

@@ -379,7 +379,7 @@ impl Desk {
         self.projection.invalidate(changes);
         if self.geometry.page_open(){return;}
         let dragging = (self.input.gesture.navigating() || self.input.pan.is_some() || self.input.turn.is_some())
-            && self.input.contact.is_none() && !self.paint.busy() && !self.geometry.active();
+            && self.input.contact.is_none() && !self.paint.busy() && !self.repeat.active() && !self.geometry.active();
         if let Some(delay)=self.projection.navigation.update(&self.view,dragging,self.now){
             ui.ctx().request_repaint_after(delay);
         }
@@ -395,7 +395,8 @@ impl Desk {
                 LayerMatte{fade,touch:self.android}));
         let (budget,second)=isolated::budgets(budget,self.projection.independent.is_some());
         let lut=self.filters.display_lut(self.editor.doc());
-        let mut used_gpu = self.geometry.projection(ui,&self.view,budget,self.input.hover,lut.as_ref()).unwrap_or_else(||
+        let mut used_gpu = self.repeat.projection(ui,&self.view,budget,self.input.hover,lut.as_ref())
+            .or_else(||self.geometry.projection(ui,&self.view,budget,self.input.hover,lut.as_ref())).unwrap_or_else(||
             self.projection
                 .draw(ui, self.retouch.preview().unwrap_or_else(||self.editor.doc()), &self.view, budget, self.input.hover,lut.as_ref()));
         if let Some(proof)=self.projection.independent.as_mut(){
@@ -429,6 +430,7 @@ impl Desk {
         self.measure_overlay(ui);
         if !self.geometry.active(){self.selection_overlay(ui);self.paths_overlay(ui);}
         self.geometry_overlay(ui);
+        self.repeat_overlay(ui);
         self.render_peers(&painter);
         if let Some((_, at, _, _)) = self.input.resize {
             let b = self.brush();
@@ -461,7 +463,7 @@ impl Desk {
                 } else {
                     CursorIcon::ZoomIn
                 }
-            } else if self.geometry.active()||self.input.extra==Some(264){
+            } else if self.repeat.active()||self.geometry.active()||self.input.extra==Some(264){
                 CursorIcon::Move
             } else if self.input.ink_tool() && self.selection_tool_id().is_none() && (self.show_outline() || self.input.hovering_pen) {
                 CursorIcon::None
@@ -472,7 +474,7 @@ impl Desk {
         }
         if let Some(p) = self.input.hover
             && self.show_outline()
-            && !self.geometry.active()
+            && !self.repeat.active() && !self.geometry.active()
             && self.view.hit(p)
             && self.input.ink_tool()
             && self.selection_tool_id().is_none()

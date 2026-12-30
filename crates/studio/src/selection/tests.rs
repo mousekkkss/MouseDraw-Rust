@@ -1,5 +1,62 @@
 use super::*;
 use mousedraw_canvas::Editor;
+fn tablet()->Desk{
+    let mut d=desk();
+    d.gallery.open=false;
+    d.shell.options.creative=true;
+    d.shell.active_layout=crate::shell::Mode::Tablet;
+    d
+}
+#[test]
+fn tablet_selection_keeps_a_private_mask_and_applies_one_transaction(){
+    let mut d=tablet();
+    let revision=d.editor.revision();
+    d.creative_selection_tool(1);
+    assert!(d.creative_selecting());
+    assert!(gesture(&mut d,Device::Pen,2,Phase::Down,28.,22.,7000));
+    assert!(gesture(&mut d,Device::Pen,2,Phase::Up,120.,87.,27000));
+    wait(&mut d);
+    assert_eq!(d.current_mask().unwrap().bounds(),Some([28,22,120,87]));
+    assert!(d.editor.doc().selection.is_none());
+    d.creative_operation(179);wait(&mut d);
+    assert_eq!(d.current_mask().unwrap().value(70,42),0);
+    assert!(d.selection_history(false));
+    assert_eq!(d.current_mask().unwrap().value(70,42),65535);
+    d.creative_selection_tool(3);
+    d.selections.options.mode=Mode::Subtract;
+    pen(&mut d);wait(&mut d);
+    assert!(d.current_mask().unwrap().value(114,84)<65535);
+    assert_eq!(d.editor.revision(),revision);
+    assert!(d.creative_selection_close(true));
+    assert!(d.editor.doc().selection.is_some());
+    assert!(d.editor.undo());
+    assert!(d.editor.doc().selection.is_none()&&!d.editor.undo());
+}
+#[test]
+fn tablet_mask_cancel_restores_sampling_tool_and_never_replaces_external_changes(){
+    let mut d=tablet();
+    d.input.picker=true;
+    d.creative_selection_tool(7);
+    assert!(!d.selections.options.contiguous&&!d.input.picker);
+    d.creative_operation(176);
+    assert!(d.current_mask().is_some());
+    d.editor.edit("external",|doc|{doc.selection=Some(Selection::new(doc.dimensions(),128));Ok(())}).unwrap();
+    assert!(!d.creative_selection_close(true));
+    assert!(d.creative_selection_close(false));
+    assert!(d.input.picker&&d.selections.options.contiguous);
+    assert_eq!(d.editor.doc().selection.as_ref().unwrap().value(2,2),128);
+}
+#[test]
+fn tablet_completion_waits_for_pending_brush_selection(){
+    let mut d=tablet();
+    d.creative_selection_tool(3);
+    pen(&mut d);
+    assert!(d.selection_enter());
+    wait(&mut d);
+    assert!(!d.creative_selecting());
+    assert!(d.editor.doc().selection.as_ref().unwrap().value(124,87)>0);
+    assert!(d.editor.doc().active_layer().pixels.is_empty());
+}
 fn desk()->Desk{
     let mut d=Desk::new(Default::default(),false,None);
     d.size=[800,580];

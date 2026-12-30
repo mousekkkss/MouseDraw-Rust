@@ -70,8 +70,9 @@ impl Drag{
                     Handle::Center=>e.center=p.point(),
                     Handle::Rotate=>{
                         if v.len()<min{return None;}
-                        // This knob is on the negative end of the major axis.
-                        e.angle=self.angle(c-p)as f32;
+                        // The rotation knob lies opposite the flatten knob,
+                        // at the negative end of the minor axis.
+                        e.angle=self.angle(v.orthogonal())as f32;
                     }
                     Handle::Scale=>{
                         let r=v.len().max(min)as f32;
@@ -100,8 +101,8 @@ impl Rulers{
         let gap=34.0_f64.min(size.0.min(size.1)*0.34);
         let inset=gap*0.45;
         let limit=|p:V|V(p.0.clamp(inset,size.0-inset),p.1.clamp(inset,size.1-inset));
-        let mut place=|kind,anchor:V|{
-            let wanted=view.screen(anchor);
+        let mut place=|kind,anchor:V,at:V|{
+            let wanted=view.screen(at);
             let origin=limit(wanted);
             let free=|v:V|result.iter().all(|k:&Knob|(view.screen(k.at.into())-v).len()>=gap-0.01);
             let mut best=origin;
@@ -119,16 +120,20 @@ impl Rulers{
         };
         match guide{
             Guide::Line(l)=>{
-                place(Handle::LineStart,l.start.into());
-                place(Handle::LineEnd,l.end.into());
+                place(Handle::LineStart,l.start.into(),l.start.into());
+                place(Handle::LineEnd,l.end.into(),l.end.into());
             }
             Guide::Ellipse(e)=>{
                 let ring=e.ring();
-                let axis=ring.axis*f64::from(e.major);
-                place(Handle::Center,ring.center);
-                place(Handle::Scale,ring.center+axis);
-                place(Handle::Rotate,ring.center-axis);
-                place(Handle::Flatten,ring.center+ring.axis.orthogonal()*f64::from(e.minor));
+                let tip=ring.center+ring.axis*f64::from(e.major);
+                let short=ring.axis.orthogonal()*f64::from(e.minor);
+                // Leave the rim clear for a stroke. Dragging still applies
+                // the true radius change, independent of the display offset.
+                let margin=(size.0.min(size.1)*43./450.).clamp(26.,76.)*f64::from(view.pixel());
+                place(Handle::Center,ring.center,ring.center);
+                place(Handle::Scale,tip,tip+ring.axis*margin);
+                place(Handle::Rotate,ring.center-short,ring.center-short);
+                place(Handle::Flatten,ring.center+short,ring.center+short);
             }
         }
         result

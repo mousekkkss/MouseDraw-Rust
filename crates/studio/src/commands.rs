@@ -65,7 +65,7 @@ impl Desk {
             |322..=327|373..=379|381|441..=469)
     }
     pub(crate) fn run_command(&mut self, code: u16) -> bool {
-        if self.edits.modal()||self.actions.modal(){return false;}
+        if self.repeat.active()||self.edits.modal()||self.actions.modal(){return false;}
         if self.retouch.editing()||self.retouch.modal()||self.history_tools.modal()||self.scaling.modal()||self.patterns.modal()||self.gradient.modal()||self.styles.modal()||self.bucket.modal(){return false;}
         if !self.supports_command(code) || self.input.contact.is_some() && !matches!(code, 26..=28)
         {

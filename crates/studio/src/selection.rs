@@ -16,6 +16,7 @@ mod channels;
 mod paint;
 mod lab;
 mod preferences;
+mod creative;
 pub use preferences::Preferences;
 #[cfg(test)]
 mod tests;
@@ -103,6 +104,7 @@ impl Quick{
 
 #[derive(Default)]
 pub struct Selections{
+    creative:Option<Box<creative::Session>>,
     key:u64,tool:Option<u16>,options:Options,drag:Option<Drag>,path:Option<Path>,
     return_to:Option<Previous>,last_area:Option<u16>,
     hidden:bool,quick:Option<Quick>,channels:Panel,dialog:Option<Dialog>,settings:Settings,
@@ -143,6 +145,7 @@ impl Desk {
     }
     pub fn selection_captured(&self)->bool{self.selections.drag.is_some()}
     pub fn selection_tool_reset(&mut self){
+        if self.creative_selecting()&&!self.creative_selection_close(true){return;}
         self.selection_interrupt();
         self.selections.path=None;
         self.selections.tool=None;
@@ -157,6 +160,7 @@ impl Desk {
     }
     pub fn selection_cancel(&mut self)->bool{
         if self.selections.lab.take().is_some(){return true;}
+        if self.cancel_creative_popup(){return true;}
         if self.selection_captured(){self.selection_interrupt();return true;}
         if self.selections.path.take().is_some(){return true;}
         if self.selections.dialog.take().is_some(){self.selections.revert_options();return true;}
@@ -164,6 +168,7 @@ impl Desk {
             self.selections.job=None; self.selections.pending.clear();
             self.message="已取消选区处理".into();return true;
         }
+        if self.creative_selecting(){return self.creative_selection_close(false);}
         if let Some(quick)=self.selections.quick.take(){
             quick.original.restore(self);
             self.selections.overlay.invalidate();
@@ -188,9 +193,13 @@ impl Desk {
         if let Some(quick)=&mut self.selections.quick{
             quick.step(redo);self.selections.overlay.invalidate();return true;
         }
+        if let Some(session)=self.selections.creative.as_mut(){
+            session.step(redo);self.selections.overlay.invalidate();return true;
+        }
         false
     }
     pub fn selection_enter(&mut self)->bool{
+        if self.creative_selecting(){self.creative_accept();return true;}
         if self.selections.path.is_some(){self.close_selection_path();return true;}
         if self.selections.quick.is_some(){self.selection_finish();return true;}
         false
@@ -208,6 +217,7 @@ impl Desk {
         if self.selection_captured()||self.selections.path.is_some(){
             self.message="请先完成当前选区，或按 Esc 取消".into();return false;
         }
+        if self.creative_selecting(){return self.creative_selection_close(true);}
         if let Some(q)=self.selections.quick.take(){
             if q.changed{
                 let doc=self.editor.doc();
@@ -295,6 +305,7 @@ impl Desk {
     fn check_selection_project(&mut self){
         let key=self.projects.current.key;
         if self.selections.key==key{return;}
+        if self.creative_selecting(){self.creative_selection_close(false);}
         if let Some(q)=self.selections.quick.take(){q.original.restore(self);}
         self.end_channel_edit();
         self.selections.key=key;
@@ -314,6 +325,7 @@ impl Desk {
         self.tick_channels();
     }
     fn current_mask(&self)->Option<&Selection>{
+        if let Some(s)=self.selections.creative.as_ref(){return s.current.as_ref();}
         self.selections.quick.as_ref().map(|q|&q.mask).or_else(||self.editor.doc().selection.as_ref())
     }
 }

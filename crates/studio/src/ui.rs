@@ -415,7 +415,7 @@ impl Desk {
                 }
                 self.layer_view_badge(ctx);
                 self.dock_windows(ctx, if creative{Mode::Sketch}else{mode});
-                if creative{self.creative_ui(ctx);}
+                if creative&&!self.repeat.active(){self.creative_ui(ctx);}
                 self.adjust_panel(ctx);
                 if (mode!=Mode::Desktop||ctx.screen_rect().width()<960.)&&self.interchange.psd_updated()&&!self.interchange.modal(){
                     egui::Area::new("psd-update".into()).movable(false)
@@ -434,6 +434,7 @@ impl Desk {
             self.guides_ui(ctx);
         }
         self.geometry_ui(ctx);
+        self.repeat_ui(ctx);
         self.retouch_windows(ctx);
         self.measure_ui(ctx);
         self.fill_windows(ctx);

@@ -55,6 +55,7 @@ struct Image{
 struct Cache{key:Key,texture:Option<TextureHandle>,edges:Vec<[Point;2]>,bounds:Option<[u32;4]>}
 enum Tint{
     None,
+    Outside,
     Quick([u8;3],f32,bool),
     Planes(Document,u8,bool,Vec<Channel>),
 }
@@ -90,6 +91,7 @@ fn render(grid:Grid,sel:Option<&Selection>,tint:Tint,edges:bool,w:Work<'_>)->Res
             if edges{max=max.max(a);values[k]=a;}
             let Some(out)=image.as_mut()else{continue;};
             out.pixels[k]=match &tint{
+                Tint::Outside=>C::from_white_alpha(((u32::from(!a)+128)/257)as u8),
                 Tint::Quick([r,g,b],opacity,selected)=>{
                     let v=if *selected{a}else{!a};
                     C::from_rgba_unmultiplied(*r,*g,*b,(f32::from(v)*opacity/257.).round() as u8)
@@ -178,9 +180,10 @@ impl Desk{
         let painter=ui.painter_at(view.rect);
         let sel=self.current_mask().cloned();
         let quick=self.selections.quick.is_some();
+        let outside=self.creative_selecting()&&!quick;
         let hidden=self.selections.hidden||quick;
         let mask_visible=sel.is_some()&&!hidden;
-        let channels=self.selections.channels.overlay()&&!quick;
+        let channels=self.selections.channels.overlay()&&!quick&&!outside;
         if quick||channels||mask_visible{
             if let Some(grid)=Grid::new(view,self.editor.doc().dimensions(),self.ppp){
                 let revision=channels.then(||self.editor.revision());
@@ -203,6 +206,8 @@ impl Desk{
                     let tint=if quick{
                         let s=&self.selections.settings;
                         Tint::Quick(s.quick_color,s.quick_opacity,s.quick_selected)
+                    }else if outside{
+                        Tint::Outside
                     }else if channels{
                         let c=&self.selections.channels;
                         let shown=c.rows.iter().filter(|r|c.shown.contains(&r.plane)).cloned().collect();
@@ -221,10 +226,12 @@ impl Desk{
                         let [a,b]=grid.lo;let [x,y]=grid.hi;
                         let corners=view.corners(pos2(a as f32,b as f32),pos2(x as f32,y as f32));
                         let mut mesh=Mesh::with_texture(texture.id());
+                        let color=if outside{C::from_rgba_unmultiplied(36,37,40,76)}else{C::WHITE};
                         for (pos,uv) in corners.into_iter().zip([pos2(0.,0.),pos2(1.,0.),pos2(1.,1.),pos2(0.,1.)]){
-                            mesh.vertices.push(Vertex{pos,uv,color:C::WHITE});
+                            mesh.vertices.push(Vertex{pos,uv,color});
                         }
                         mesh.indices.extend([0,1,2,0,2,3]);
+                        if outside{hatch(&mut mesh,corners,view.rect);}
                         painter.add(mesh);
                     }
                     let offset=self.selections.drag.as_ref().filter(|d|d.code==338).map_or(Vec2::ZERO,|d|project(view,d.end())-project(view,d.start()));
@@ -285,5 +292,46 @@ impl Desk{
             let points=d.points.iter().step_by(d.points.len().div_ceil(4096)).map(|p|view.screen(pos2(p.x,p.y))).collect();
             painter.add(egui::Shape::line(points,Stroke::new(1.5,color)));
         }
+    }
+}
+
+/// Project stripes in screen space and interpolate the A16 coverage UVs
+/// at clipped vertices. The texture stays valid while panning, rotating and
+/// zooming within a cached grid, without regenerating a screen-sized image.
+fn hatch(mesh:&mut Mesh,corners:[Pos2;4],bounds:Rect){
+    type Pair=(Pos2,Pos2);
+    let initial=corners.into_iter().zip([pos2(0.,0.),pos2(1.,0.),pos2(1.,1.),pos2(0.,1.)])
+        .collect::<Vec<Pair>>();
+    let dot=|p:Pos2|(p.x+p.y)*std::f32::consts::FRAC_1_SQRT_2;
+    let clip=|input:&[Pair],output:&mut Vec<Pair>,cut:f32,high:bool|{
+        output.clear();
+        let Some(&mut_prev)=input.last()else{return;};
+        let mut prior=mut_prev;
+        for &now in input{
+            let a=dot(prior.0)-cut;
+            let b=dot(now.0)-cut;
+            if (a>=0.)!=(b>=0.){
+                let t=a/(a-b);
+                output.push((prior.0.lerp(now.0,t),prior.1.lerp(now.1,t)));
+            }
+            if (b>=0.)==high{output.push(now);}
+            prior=now;
+        }
+    };
+    let step=12.;
+    let mut left=Vec::with_capacity(8);
+    let mut strip=Vec::with_capacity(8);
+    let mut s=(dot(bounds.min)/step).floor()*step;
+    let end=dot(bounds.max)+step;
+    let color=C::from_rgba_unmultiplied(12,14,19,98);
+    for _ in 0..4096{
+        if s>end{break;}
+        clip(&initial,&mut left,s-0.72,true);
+        clip(&left,&mut strip,s+0.72,false);
+        s+=step;
+        if strip.len()<3{continue;}
+        let base=mesh.vertices.len()as u32;
+        for &(pos,uv) in &strip{mesh.vertices.push(Vertex{pos,uv,color});}
+        for j in 2..strip.len()as u32{mesh.indices.extend([base,base+j-1,base+j]);}
     }
 }
