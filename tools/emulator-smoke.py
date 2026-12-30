@@ -1,0 +1,196 @@
+"""Run the independent preview on one disposable, workflow-owned Android AVD.
+
+No arguments, external device discovery, log dumps, attachments or uploads.
+The only report is an allowlist of numeric checkpoints and a pass/fail result.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+APP = "studio.mousedraw.rust.preview"
+ACTIVITY = f"{APP}/studio.mousedraw.rust.StudioActivity"
+RUNNER = f"{APP}.smoke/studio.mousedraw.rust.smoke.PreviewSmoke"
+IMAGE = "system-images;android-35;default;x86_64"
+AVD = "md_clean_preview"
+PORT = "5578"
+EXPECTED = (
+    "started", "gallery", "canvas", "ink", "portrait", "landscape",
+    "background", "foreground", "redraw", "alive",
+)
+
+
+class Failed(Exception):
+    """A fixed diagnostic label, never raw device command output."""
+
+
+def report(label: str) -> None:
+    print(label, flush=True)
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf8") as summary:
+        summary.write(f"- {label}\n")
+
+
+def run(label: str, *args: str | Path, timeout: int = 40,
+        stdin: str | None = None, required: bool = True) -> str:
+    try:
+        proc = subprocess.run(
+            args, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding="utf-8", errors="replace", timeout=timeout, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        raise Failed(f"{label} unavailable or timed out") from None
+    if required and proc.returncode:
+        raise Failed(f"{label} failed with exit code {proc.returncode}")
+    return proc.stdout.strip()
+
+
+def previews(sdk: Path) -> tuple[Path, Path]:
+    out = Path("android/app/build/outputs/apk")
+    app = out / "preview/release/app-preview-release.apk"
+    tests = list((out / "androidTest/preview/release").glob("*.apk"))
+    if not app.is_file() or len(tests) != 1:
+        raise Failed("Missing preview or isolated instrumentation APK")
+    with zipfile.ZipFile(app) as apk:
+        entries = [path for path in apk.namelist() if path.startswith("lib/") and path.endswith(".so")]
+        if entries != ["lib/x86_64/libmousedraw_android.so"]:
+            raise Failed("Expected only the x86_64 preview renderer")
+    aapt = sdk / "build-tools/36.0.0/aapt"
+    for apk, package in ((app, APP), (tests[0], APP + ".smoke")):
+        meta = run("APK inspection", aapt, "dump", "badging", apk)
+        if not meta.startswith(f"package: name='{package}' "):
+            raise Failed("Unexpected preview package identity")
+    return app, tests[0]
+
+
+class Emulator:
+    def __init__(self, sdk: Path, process: subprocess.Popen):
+        self.process = process
+        self.adb = sdk / "platform-tools/adb"
+
+    def command(self, *args: str | Path, **options) -> str:
+        if self.process.poll() is not None:
+            raise Failed("Emulator stopped unexpectedly")
+        return run("Emulator " + str(args[0]), self.adb, "-s", f"emulator-{PORT}", *args, **options)
+
+    def boot(self) -> None:
+        deadline = time.monotonic() + 210
+        while time.monotonic() < deadline:
+            ready = self.command("shell", "getprop", "sys.boot_completed", required=False, timeout=15)
+            if ready == "1":
+                break
+            time.sleep(2)
+        else:
+            raise Failed("Boot deadline exceeded")
+        if self.command("shell", "getprop", "ro.boot.qemu") != "1":
+            raise Failed("Expected an Android emulator")
+        if self.command("shell", "getprop", "ro.product.cpu.abi") != "x86_64":
+            raise Failed("Incorrect test ABI")
+        if self.command("shell", "getprop", "ro.build.version.sdk") != "35":
+            raise Failed("Incorrect test SDK")
+        self.command("shell", "wm", "size", "800x1280")
+        self.command("shell", "wm", "density", "160")
+        self.command("shell", "wm", "dismiss-keyguard")
+        self.command("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        report("Clean API 35 x86_64 emulator ready with KVM and SwiftShader")
+
+    def app_errors(self, pid: str) -> None:
+        # Scope native failures to the app PID and ANRs to this exact package.
+        # Neither log is printed, written to a file, or added to the summary.
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", pid):
+            raise Failed("Invalid preview process identifier")
+        lines = self.command("logcat", "-d", "--pid", pid, "-b", "main", "-b", "crash")
+        for marker in ("FATAL EXCEPTION", "Fatal signal", "JNI DETECTED ERROR",
+                       "panicked at", "wgpu error:", "Validation Error", "UnsatisfiedLinkError"):
+            if marker in lines:
+                raise Failed("Application error marker " + marker)
+        system = self.command("logcat", "-d", "-b", "system", "ActivityManager:E", "*:S")
+        if f"ANR in {APP}" in system:
+            raise Failed("Application not responding")
+
+    def exercise(self, app: Path, tests: Path) -> None:
+        for apk in (app, tests):
+            if "Success" not in self.command("install", "-t", "--no-streaming", apk, timeout=70):
+                raise Failed("Preview installation failed")
+        output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",
+                              RUNNER, timeout=200, required=False)
+        checks = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmoke=([a-z_]{1,36})\.(\d{1,9})\s*$", output)
+        for label, value in checks:
+            if label in EXPECTED and label not in ("started", "alive"):
+                report(f"{label} checkpoint {value}")
+            elif label in ("last_levels", "last_paper", "last_red", "last_bands"):
+                report(f"{label} {value}")
+            elif label.startswith("failed_") and label[7:] in (*EXPECTED, "startup"):
+                report(f"Failure in {label[7:]} at instrumentation line {value}")
+        if checks and checks[0][0] == "started":
+            self.app_errors(checks[0][1])
+        if (tuple(label for label, _ in checks) != EXPECTED
+                or checks[0][1] != checks[-1][1]
+                or "INSTRUMENTATION_RESULT: mdSmokeResult=passed" not in output
+                or "INSTRUMENTATION_CODE: -1" not in output
+                or "INSTRUMENTATION_FAILED" in output):
+            raise Failed("Missing or unsuccessful native checkpoints")
+        report("The same preview process completed every interaction")
+
+        # Android may terminate a process when instrumentation finishes.
+        # Confirm an independent ordinary launcher start remains alive too.
+        self.command("shell", "am", "force-stop", APP)
+        launch = self.command("shell", "am", "start", "-W", "-n", ACTIVITY)
+        if "Status: ok" not in launch:
+            raise Failed("Uninstrumented launch failed")
+        initial = self.command("shell", "pidof", APP)
+        time.sleep(4)
+        if initial != self.command("shell", "pidof", APP):
+            raise Failed("Uninstrumented preview restarted")
+        self.app_errors(initial)
+        report("Uninstrumented launch stayed alive without app crash or ANR markers")
+
+
+def main() -> None:
+    # Never enumerate devices or accept a serial/path from a caller. This tool
+    # has no local mode and runs only inside the manually dispatched job.
+    env = os.environ
+    if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or env.get("RUNNER_OS") != "Linux" or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or env.get("SYSTEM_IMAGE") != IMAGE or not env.get("GITHUB_STEP_SUMMARY")):
+        raise SystemExit("Only the hosted Android emulator workflow may run this test")
+    sdk = Path(env["ANDROID_HOME"])
+    app, tests = previews(sdk)
+    with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="md-avd-") as temp:
+        env["ANDROID_AVD_HOME"] = temp
+        manager = sdk / "cmdline-tools/latest/bin/avdmanager"
+        run("AVD creation", manager, "create", "avd", "-n", AVD, "-k", IMAGE, "-d", "pixel_4",
+            stdin="no\n", timeout=60)
+        run("ADB server", sdk / "platform-tools/adb", "start-server")
+        args = [
+            sdk / "emulator/emulator", "-avd", AVD, "-port", PORT, "-accel", "on",
+            "-cores", "2", "-memory", "3072", "-gpu", "swiftshader", "-no-window",
+            "-no-audio", "-no-boot-anim", "-no-snapshot", "-wipe-data", "-no-metrics",
+            "-camera-back", "none", "-camera-front", "none",
+        ]
+        with subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT) as process:
+            try:
+                emulator = Emulator(sdk, process)
+                emulator.boot()
+                emulator.exercise(app, tests)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Failed as error:
+        report(f"Failed — {error}")
+        sys.exit(1)

@@ -19,6 +19,12 @@ def releaseName = versionField.group(1)
 def channel = providers.gradleProperty("official").getOrElse("false")
 if (!(channel in ["false", "true"])) throw new GradleException("Invalid build channel")
 def approved = channel == "true"
+// The emulator ABI and its instrumentation are opt-in and never part of
+// the production channel or the normal ARM64 preview.
+def smokeValue = providers.gradleProperty("emulatorSmoke").getOrElse("false")
+if (!(smokeValue in ["true", "false"])) throw new GradleException("Invalid emulator test flag")
+def emulatorSmoke = smokeValue == "true"
+if (approved && emulatorSmoke) throw new GradleException("Emulator tests require the independent preview")
 def codeText = providers.gradleProperty("versionCode").getOrElse(approved ? "" : "100")
 if (!(codeText ==~ /[1-9][0-9]{0,9}/) || codeText.toLong() > 2100000000L) {
     throw new GradleException("Supply a valid Android version code")
@@ -36,13 +42,15 @@ if (approved) {
 }
 def target = new File(providers.environmentVariable("CARGO_TARGET_DIR").getOrElse("target"))
 if (!target.isAbsolute()) target = new File(workspace, target.path)
-def library = new File(target, "aarch64-linux-android/release/libmousedraw_android.so")
-def nativeDir = layout.buildDirectory.dir("generated/native")
+def rustTarget = emulatorSmoke ? "x86_64-linux-android" : "aarch64-linux-android"
+def nativeAbi = emulatorSmoke ? "x86_64" : "arm64-v8a"
+def library = new File(target, rustTarget + "/release/libmousedraw_android.so")
+def nativeDir = layout.buildDirectory.dir(emulatorSmoke ? "generated/emulatorNative" : "generated/native")
 
 // Stage only the shared library produced by the cloud cross-build.
 def stageRenderer = tasks.register("stageRenderer", Sync) {
     inputs.file(library)
-    from(library) { into("arm64-v8a") }
+    from(library) { into(nativeAbi) }
     into(nativeDir)
 }
 
@@ -96,7 +104,11 @@ android {
         targetSdk = 36
         versionName = releaseName
         versionCode = buildNumber
-        ndk { abiFilters "arm64-v8a" }
+        ndk { abiFilters nativeAbi }
+        if (emulatorSmoke) {
+            testApplicationId = "studio.mousedraw.rust.preview.smoke"
+            testInstrumentationRunner = "studio.mousedraw.rust.smoke.PreviewSmoke"
+        }
     }
 
     // Select one channel per invocation. The production APK must leave
@@ -121,6 +133,10 @@ android {
     }
     sourceSets.main.jniLibs.srcDir(nativeDir)
     sourceSets.main.assets.srcDir(noticeDir)
+    if (emulatorSmoke) {
+        testBuildType = "release"
+        sourceSets.androidTest.java.srcDir("src/emulatorSmoke/java")
+    }
     packaging.jniLibs.useLegacyPackaging = false
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

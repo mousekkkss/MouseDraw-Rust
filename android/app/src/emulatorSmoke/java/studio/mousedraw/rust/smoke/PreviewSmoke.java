@@ -1,0 +1,319 @@
+package studio.mousedraw.rust.smoke;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.UiAutomation;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+
+import java.io.InputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+
+/**
+ * Platform instrumentation, built into the separate emulator test APK only.
+ * Coordinates are relative to the application SurfaceView, excluding system
+ * insets. No screen image or injected input is written to storage.
+ */
+public final class PreviewSmoke extends Instrumentation {
+    private static final String APP = "studio.mousedraw.rust.preview";
+    private static final String ACTIVITY = "studio.mousedraw.rust.StudioActivity";
+    private Activity activity;
+    private String stage = "startup";
+    private volatile int pauses, resumes;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        start();
+    }
+
+    @Override public void callActivityOnPause(Activity target) {
+        super.callActivityOnPause(target);
+        if (ACTIVITY.equals(target.getClass().getName())) pauses++;
+    }
+
+    @Override public void callActivityOnResume(Activity target) {
+        super.callActivityOnResume(target);
+        if (ACTIVITY.equals(target.getClass().getName())) resumes++;
+    }
+
+    private static void check(boolean value) {
+        if (!value) throw new AssertionError();
+    }
+
+    private void progress(String name, int value) {
+        Bundle status = new Bundle();
+        status.putString("mdSmoke", name + "." + value);
+        sendStatus(1, status);
+    }
+
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            check(APP.equals(getTargetContext().getPackageName()));
+            int pid = Process.myPid();
+            progress("started", pid);
+            runScenario();
+            check(pid == Process.myPid());
+            progress("alive", pid);
+            result.putString("mdSmokeResult", "passed");
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable failure) {
+            // Keep the workflow log free of arbitrary exception text or device data.
+            int line = 0;
+            for (StackTraceElement entry : failure.getStackTrace()) {
+                if (getClass().getName().equals(entry.getClassName()) && entry.getLineNumber() > 0) {
+                    line = entry.getLineNumber();
+                    break;
+                }
+            }
+            progress("failed_" + stage, line);
+            result.putString("mdSmokeResult", "failed");
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private void runScenario() throws Exception {
+        UiAutomation system = getUiAutomation();
+        check(system != null && system.setRotation(UiAutomation.ROTATION_FREEZE_90));
+        Intent launch = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClassName(APP, ACTIVITY)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity = startActivitySync(launch);
+        check(activity != null);
+
+        stage = "gallery";
+        Frame gallery = await(true, f -> f.width >= 1000 && f.height >= 520);
+        progress(stage, gallery.levels);
+        // The pinned 160 dpi AVD uses the landscape gallery header.
+        float tabX = Math.min(65, gallery.width * .035f) + 220 + 84 + 13 + 54;
+        tap(gallery.left + tabX, gallery.top + 25);
+
+        stage = "canvas";
+        Frame blank = await(true, f -> f.paper > 75 && f.red < 180);
+        progress(stage, blank.paper);
+        stage = "ink";
+        draw(blank, .47f);
+        Frame ink = await(true, f -> f.red > blank.red + 110 && f.bands >= 6);
+        progress(stage, ink.red - blank.red);
+
+        stage = "portrait";
+        check(system.setRotation(UiAutomation.ROTATION_FREEZE_0));
+        Frame portrait = await(false, f -> f.height > ink.height && f.paper > 50 && f.red >= 35);
+        progress(stage, portrait.red);
+
+        stage = "landscape";
+        check(system.setRotation(UiAutomation.ROTATION_FREEZE_90));
+        Frame restored = await(true, f -> f.paper > 65 && f.red >= 70 && f.bands >= 4);
+        progress(stage, restored.red);
+
+        stage = "background";
+        int beforePause = pauses;
+        int beforeResume = resumes;
+        runOnMainSync(() -> activity.moveTaskToBack(true));
+        long until = SystemClock.uptimeMillis() + 8000;
+        while (pauses == beforePause && SystemClock.uptimeMillis() < until) SystemClock.sleep(75);
+        check(pauses > beforePause);
+        progress(stage, pauses);
+        // Reopen the same singleTop launch activity through the OS launcher path.
+        SystemClock.sleep(600);
+        stage = "foreground";
+        try (InputStream input = new ParcelFileDescriptor.AutoCloseInputStream(
+                system.executeShellCommand("am start -W -a android.intent.action.MAIN "
+                        + "-c android.intent.category.LAUNCHER -n " + APP + "/" + ACTIVITY))) {
+            byte[] discard = new byte[256];
+            while (input.read(discard) != -1) { /* Consume without logging. */ }
+        }
+        Frame resumed = await(true, f -> resumes > beforeResume && f.red >= 70 && f.bands >= 4);
+        progress(stage, resumed.red);
+
+        // A stale last frame is insufficient. Require a new stroke in a
+        // separate band after the GPU surface has been handed back.
+        stage = "redraw";
+        draw(resumed, .60f);
+        Frame finalFrame = await(true, f -> f.red > resumed.red + 110
+                && f.lower > resumed.lower + 90 && f.bands >= 6);
+        progress(stage, finalFrame.lower - resumed.lower);
+    }
+
+    private static SurfaceView surface(View view) {
+        if (view instanceof SurfaceView board) return board;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                SurfaceView board = surface(group.getChildAt(i));
+                if (board != null) return board;
+            }
+        }
+        return null;
+    }
+
+    private Frame await(boolean landscape, Predicate<Frame> ready) throws Exception {
+        long until = SystemClock.uptimeMillis() + 25_000;
+        Frame last = null;
+        do {
+            SystemClock.sleep(140);
+            Frame frame = read(landscape);
+            if (frame != null) {
+                last = frame;
+                if (frame.levels >= 24 && ready.test(frame)) return frame;
+            }
+        } while (SystemClock.uptimeMillis() < until);
+        if (last != null) {
+            progress("last_levels", last.levels);
+            progress("last_paper", last.paper);
+            progress("last_red", last.red);
+            progress("last_bands", last.bands);
+        }
+        throw new AssertionError();
+    }
+
+    // PixelCopy reads only the application's native surface. Re-evaluate
+    // visibility and geometry on the UI thread on each configuration change.
+    private Frame read(boolean landscape) throws Exception {
+        CountDownLatch done = new CountDownLatch(1);
+        Frame[] answer = new Frame[1];
+        runOnMainSync(() -> {
+            SurfaceView board = surface(activity.getWindow().getDecorView());
+            if (board == null || !activity.hasWindowFocus() || !board.isShown()
+                    || !board.getHolder().getSurface().isValid()) {
+                done.countDown();
+                return;
+            }
+            int w = board.getWidth(), h = board.getHeight();
+            if (w < 300 || h < 300 || (w > h) != landscape || (long) w * h > 4_000_000) {
+                done.countDown();
+                return;
+            }
+            int[] xy = new int[2];
+            board.getLocationOnScreen(xy);
+            Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            try {
+                PixelCopy.request(board, bitmap, status -> {
+                    if (status == PixelCopy.SUCCESS && board.getWidth() == w && board.getHeight() == h) {
+                        answer[0] = new Frame(bitmap, xy[0], xy[1]);
+                    } else {
+                        bitmap.recycle();
+                    }
+                    done.countDown();
+                }, new Handler(Looper.getMainLooper()));
+            } catch (IllegalArgumentException restarting) {
+                bitmap.recycle();
+                done.countDown();
+            }
+        });
+        check(done.await(4, TimeUnit.SECONDS));
+        if (answer[0] != null) answer[0].measure();
+        return answer[0];
+    }
+
+    private static final class Frame {
+        final Bitmap bitmap;
+        final int left, top, width, height;
+        int levels, paper, red, lower, bands;
+
+        Frame(Bitmap image, int x, int y) {
+            bitmap = image;
+            left = x;
+            top = y;
+            width = image.getWidth();
+            height = image.getHeight();
+        }
+
+        void measure() {
+            // Count luminance levels to reject a clear/splash buffer. Then
+            // examine the central paper only, excluding toolbar and swatches.
+            boolean[] grey = new boolean[256];
+            int[] row = new int[width];
+            int total = 0, covered = 0;
+            for (int y = 0; y < height; y++) {
+                bitmap.getPixels(row, 0, width, 0, y, width, 1);
+                for (int x = 0; x < width; x++) {
+                    int r = Color.red(row[x]), g = Color.green(row[x]), b = Color.blue(row[x]);
+                    grey[(r + 2 * g + b) / 4] = true;
+                    if (x < width * .30f || x > width * .70f
+                            || y < height * .33f || y > height * .67f) continue;
+                    total++;
+                    if (Math.min(Math.min(r, b), g) > 175) paper++;
+                    if (r > g + 32 && r > b + 25) {
+                        red++;
+                        if (y > height * .55f) lower++;
+                        covered |= 1 << (x * 25 / width);
+                    }
+                }
+            }
+            bitmap.recycle();
+            for (boolean present : grey) if (present) levels++;
+            paper = paper * 100 / Math.max(total, 1);
+            bands = Integer.bitCount(covered);
+        }
+    }
+
+    private void tap(float x, float y) {
+        long down = SystemClock.uptimeMillis();
+        point(down, MotionEvent.ACTION_DOWN, false, x, y, 1);
+        SystemClock.sleep(45);
+        point(down, MotionEvent.ACTION_UP, false, x, y, 0);
+    }
+
+    private void draw(Frame f, float yRatio) {
+        long down = SystemClock.uptimeMillis();
+        float y = f.top + f.height * yRatio;
+        float start = f.left + f.width * .34f;
+        float step = f.width * .32f / 18;
+        point(down, MotionEvent.ACTION_DOWN, true, start, y, .5f);
+        for (int i = 1; i <= 18; i++) {
+            SystemClock.sleep(10);
+            float pressure = .5f + .48f * (1 - Math.abs(i - 9) / 9f);
+            point(down, MotionEvent.ACTION_MOVE, true, start + step * i, y, pressure);
+        }
+        SystemClock.sleep(10);
+        point(down, MotionEvent.ACTION_UP, true, start + step * 18, y, 0);
+        SystemClock.sleep(400);
+    }
+
+    private void point(long down, int action, boolean pen, float x, float y, float pressure) {
+        MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
+        props.id = 0;
+        props.toolType = pen ? MotionEvent.TOOL_TYPE_STYLUS : MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+        coords.x = x;
+        coords.y = y;
+        coords.size = .025f;
+        coords.pressure = pressure;
+        if (pen) coords.setAxisValue(MotionEvent.AXIS_TILT, .29f);
+        boolean batch = pen && action == MotionEvent.ACTION_MOVE;
+        long now = SystemClock.uptimeMillis();
+        if (batch) {
+            coords.x -= 5;
+            coords.pressure *= .94f;
+        }
+        MotionEvent event = MotionEvent.obtain(down, batch ? now - 3 : now, action, 1,
+                new MotionEvent.PointerProperties[] { props }, new MotionEvent.PointerCoords[] { coords },
+                0, 0, 1, 1, 0, 0, pen ? InputDevice.SOURCE_STYLUS : InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            if (batch) {
+                coords.x = x;
+                coords.pressure = pressure;
+                event.addBatch(now, new MotionEvent.PointerCoords[] { coords }, 0);
+            }
+            sendPointerSync(event);
+        } finally {
+            event.recycle();
+        }
+    }
+}
