@@ -158,24 +158,36 @@ fn sheet(depth: Depth) -> Option<Document> {
     Some(doc)
 }
 
-fn produce(root: PathBuf, count: usize, tx: SyncSender<Item>) -> Option<()> {
+/// Optional sustained drawing in the isolated trial only. Bound both the
+/// work and number of in-flight decoded brushes. Never grow the inbox.
+pub(super) fn passes(root: &Path, count: usize) -> Option<usize> {
+    let path = root.join("passes");
+    if !path.try_exists().ok()? { return Some(1); }
+    let raw = bytes(&path, 2)?;
+    let passes = std::str::from_utf8(&raw).ok()?.trim().parse::<usize>().ok()?;
+    ((1..=8).contains(&passes) && count.checked_mul(passes)? <= 272).then_some(passes)
+}
+
+fn produce(root: PathBuf, count: usize, passes: usize, tx: SyncSender<Item>) -> Option<()> {
     for depth in [Depth::Eight, Depth::Sixteen] {
         tx.send(Item::Sheet(sheet(depth)?)).ok()?;
         for index in 0..CONTROLS {
             tx.send(control(index)).ok()?;
         }
-        for index in 0..count {
-            tx.send(preset(&root, index).unwrap_or(Item::Rejected)).ok()?;
+        for _ in 0..passes {
+            for index in 0..count {
+                tx.send(preset(&root, index).unwrap_or(Item::Rejected)).ok()?;
+            }
         }
         tx.send(Item::Save).ok()?;
     }
     tx.send(Item::Done).ok()
 }
 
-pub(super) fn stream(root: PathBuf, count: usize) -> Option<Receiver<Item>> {
+pub(super) fn stream(root: PathBuf, count: usize, passes: usize) -> Option<Receiver<Item>> {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new().name("trial-source".into()).spawn(move || {
-        let _ = produce(root, count, tx);
+        let _ = produce(root, count, passes, tx);
     }).ok()?;
     Some(rx)
 }

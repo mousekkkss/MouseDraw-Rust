@@ -71,6 +71,8 @@ struct Counts {
 pub(super) struct Trial {
     root: PathBuf,
     count: usize,
+    passes: usize,
+    checkpoints_ms: Vec<u64>,
     queue: Receiver<Item>,
     started_at: Instant,
     step: Step,
@@ -89,10 +91,13 @@ pub(super) struct Trial {
 impl Trial {
     pub(super) fn open(data: &Path, android: bool) -> Option<Self> {
         let (root, count) = source::open(data, android)?;
-        let queue = source::stream(root.clone(), count)?;
+        let passes = source::passes(&root, count)?;
+        let queue = source::stream(root.clone(), count, passes)?;
         Some(Self {
             root,
-            count,
+            count: count * passes,
+            passes,
+            checkpoints_ms: Vec::with_capacity(2 * passes),
             queue,
             started_at: Instant::now(),
             step: Step::Await,
@@ -141,7 +146,8 @@ impl Trial {
                     if self.counts.rejected != 0 {
                         return Err("import");
                     }
-                    if self.sheet != 2 || self.reports.len() != 2 || self.counts.undo_redo != 2
+                    if self.checkpoints_ms.len() != self.passes * 2
+                        || self.sheet != 2 || self.reports.len() != 2 || self.counts.undo_redo != 2
                         || self.navigation.len() != 2 || self.controls.len() != 2 || self.ui.len() != 2
                         || self.counts.commits != expected as u64
                         || self.counts.samples != (LAST + 1) * expected as u64
@@ -242,6 +248,9 @@ impl Trial {
                         self.counts.changed_imported += u64::from(self.imported);
                     }
                     self.line += 1;
+                    if self.imported && (self.line - source::CONTROLS) % (self.count / self.passes) == 0 {
+                        self.checkpoints_ms.push(self.started_at.elapsed().as_millis() as u64);
+                    }
                     self.step = Step::Await;
                 }
             }
@@ -343,6 +352,7 @@ impl Trial {
         }
         let report = json!({
             "schema": 3, "status": status, "counts": self.counts,
+            "passes_per_depth": self.passes, "checkpoints_ms": self.checkpoints_ms,
             "interface": self.ui, "interface_layouts": ["tablet", "sketch"],
             "navigation": self.navigation, "controls": self.controls, "imports": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,
             "step_us": STEP, "depth_order": [8,16], "zoom_percent": [5,10,15,25,50,100,200],

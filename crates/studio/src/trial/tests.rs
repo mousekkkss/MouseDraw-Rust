@@ -42,6 +42,33 @@ fn compatibility_counts_distinguish_presets_from_multiple_notices_without_labels
 }
 
 #[test]
+fn bounded_replays_reuse_the_numbered_inbox_and_verify_each_sheet_once() {
+    let (_tmp, data) = setup();
+    let root = data.join("bench");
+    fs::write(root.join("000.prbr"), sample()).unwrap();
+    let marker = root.join("passes");
+    assert_eq!(source::passes(&root, 64), Some(1));
+    for invalid in ["0", "9", "1/2", "x"] {
+        fs::write(&marker, invalid).unwrap();
+        assert!(source::passes(&root, 1).is_none());
+    }
+    fs::write(&marker, "8").unwrap();
+    assert_eq!(source::passes(&root, 32), Some(8));
+    assert_eq!(source::passes(&root, 64), None);
+    let mut hits = 0;
+    let mut saved = 0;
+    for item in source::stream(root, 1, 3).unwrap() {
+        match item {
+            Item::Stroke { imported: true, .. } => hits += 1,
+            Item::Save => { saved += 1; assert_eq!(hits, saved * 3); }
+            Item::Rejected => panic!("generated source was lost"),
+            _ => {}
+        }
+    }
+    assert_eq!((hits, saved), (6, 2));
+}
+
+#[test]
 fn sandbox_requires_explicit_arming_and_never_overwrites_a_previous_run() {
     let (tmp, data) = setup();
     let ready = data.join("bench/ready");
@@ -82,7 +109,7 @@ fn staging_cannot_redirect_to_another_folder_or_follow_symlinked_inputs() {
     assert!(source::open(&data, true).is_none());
     fs::write(folder.join("sample"), sample()).unwrap();
     symlink(folder.join("sample"), path.join("000.prbr")).unwrap();
-    let items = source::stream(path, 1).unwrap();
+    let items = source::stream(path, 1, 1).unwrap();
     assert_eq!(items.iter().filter(|i| matches!(i, Item::Rejected)).count(), 2);
 }
 
