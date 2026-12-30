@@ -5,7 +5,7 @@ on:
       group:
         description: Native command layouts and editable filter persistence
         type: choice
-        options: [all, layouts, filters, desktop, tablet, float, sketch, filters-8, filters-16, trial, trial-pair]
+        options: [all, layouts, filters, desktop, tablet, float, sketch, filters-8, filters-16, trial, trial-pair, sustained]
         default: all
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(inputs.group == 'all' && '["desktop","tablet","float","sketch","filters-8","filters-16","trial"]' || inputs.group == 'trial-pair' && '["trial-reference","trial"]' || inputs.group == 'layouts' && '["desktop","tablet","float","sketch"]' || inputs.group == 'filters' && '["filters-8","filters-16"]' || format('[{0}]', toJSON(inputs.group))) }}
+        suite: ${{ fromJSON(inputs.group == 'all' && '["desktop","tablet","float","sketch","filters-8","filters-16","trial"]' || inputs.group == 'sustained' && '["trial-six","trial-limit"]' || inputs.group == 'trial-pair' && '["trial-reference","trial"]' || inputs.group == 'layouts' && '["desktop","tablet","float","sketch"]' || inputs.group == 'filters' && '["filters-8","filters-16"]' || format('[{0}]', toJSON(inputs.group))) }}
     timeout-minutes: 20
     env:
       CARGO_TERM_COLOR: never

@@ -177,9 +177,11 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
 #[ignore = "reads 64 generated fixtures from offline_trial.py on the hosted runner"]
 fn generated_full_playback() {
     use std::io::Read;
-    let reference = match std::env::var("MD_CHECK").as_deref() {
-        Ok("trial-reference") => true,
-        Ok("trial") => false,
+    let (reference, presets, passes): (bool, usize, usize) = match std::env::var("MD_CHECK").as_deref() {
+        Ok("trial-reference") => (true, 64, 1),
+        Ok("trial") => (false, 64, 1),
+        Ok("trial-six") => (false, 32, 6),
+        Ok("trial-limit") => (false, 34, 8),
         _ => panic!("expected the generated playback partition"),
     };
     let (_temp, data) = setup();
@@ -197,7 +199,10 @@ fn generated_full_playback() {
         }
         assert_eq!(input.read(&mut word).unwrap(), 0);
     }
-    fs::write(root.join("ready"), b"64\n").unwrap();
+    if passes > 1 {
+        fs::write(root.join("passes"), passes.to_string()).unwrap();
+    }
+    fs::write(root.join("ready"), format!("{presets}\n")).unwrap();
     let mut app = App::new(data, true, None);
     app.resize(1280, 800, 1.);
     app.event(crate::Event::Focus(true));
@@ -214,10 +219,23 @@ fn generated_full_playback() {
     let counts = &report["counts"];
     println!("generated playback reference={reference} counters={counts}");
     assert_eq!(report["status"], "ok");
-    assert_eq!(counts["imported"], 128);
+    let imports = 2 * presets * passes;
+    assert_eq!(counts["imported"], imports);
     assert_eq!(counts["rejected"], 0);
-    assert_eq!(counts["samples"], 5904);
-    assert_eq!(counts["commits"], 144);
+    assert_eq!(counts["samples"], (imports + 16) * 41);
+    assert_eq!(counts["commits"], imports + 16);
+    assert_eq!(report["passes_per_depth"], passes);
+    let checkpoints = report["checkpoints_ms"].as_array().unwrap();
+    assert_eq!(checkpoints.len(), 2 * passes);
+    assert!(checkpoints.windows(2).all(|v| v[0].as_u64().unwrap() < v[1].as_u64().unwrap()));
+    let coverage = report["coverage"].as_array().unwrap();
+    assert_eq!(coverage.len(), presets);
+    for record in coverage {
+        assert_eq!(record["attempts"], json!([passes, passes]));
+        if !reference {
+            assert_eq!(record["changed"], json!([passes, passes]));
+        }
+    }
     assert_eq!(counts["controls"], 16);
     assert_eq!(counts["undo_redo"], 2);
     assert_eq!(counts["layer_taps"], 24);
@@ -226,6 +244,6 @@ fn generated_full_playback() {
     assert_eq!(counts["gesture_pairs"], 100);
     assert!(counts["pages"].as_u64().unwrap() > 0);
     if !reference {
-        assert_eq!(counts["changed_imported"], 128);
+        assert_eq!(counts["changed_imported"], imports);
     }
 }
