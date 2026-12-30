@@ -197,6 +197,94 @@ fn comp_translation_retains_margin_pixels_mask_origins_and_unrelated_new_paint()
     assert!(comps::project(&mut d,b.find(a).unwrap(),CAP,&ctx).is_err());
     assert!(before.active_layer().pixels.same(&d.active_layer().pixels));
 }
+
+fn old_pair()->Document{
+    let mut d=host();
+    d.layers.push(Layer::empty(2,"Second"));
+    for (i,l) in d.layers.iter_mut().enumerate(){
+        l.metadata.insert(effect::OLD_ROW.into(),serde_json::json!({
+            "keep":true,"smart":{"id":"old-id","source":i+3,
+                "attachment":i,"format":"mds","name":"child.mds",
+                "sourceMap":[156,0,0,22,i*3,0],"matrix":[1,0,0,1,i*9,0]}
+        }).to_string().into());
+    }
+    d
+}
+
+#[test]
+fn colliding_old_object_ids_refuse_group_replacement_but_allow_individual_extraction(){
+    let ctx=Context::standalone();
+    let mut d=old_pair();
+    let mut changed=scene();
+    changed.active_mut().pixels.row_mut(6,14,156)[0]=[7,5,1,0];
+    let a:Arc<[u8]>=mds::encode_embedded(&scene(),CAP,&ctx).unwrap().into();
+    let b:Arc<[u8]>=mds::encode_embedded(&changed,CAP,&ctx).unwrap().into();
+    d.assets.insert("mds1.asset.0".into(),a.clone());
+    d.assets.insert("mds1.asset.1".into(),b.clone());
+    let before=d.clone();
+    assert!(upgrade(&mut d,1,CAP,&ctx).unwrap_err().contains("不同原稿"));
+    assert!(replace(&mut d,2,make(scene()),None,false,CAP,&ctx).is_err());
+    assert_eq!(d.assets,before.assets);
+    for (l,original) in d.layers.iter().zip([&a,&b]){
+        assert_eq!(l.metadata,before.layer(l.id).unwrap().metadata);
+        let payload=extract_content(&d,l.id,CAP,&ctx).unwrap();
+        assert!(Arc::ptr_eq(&payload.data,original));
+    }
+    let snapshot=mds::encode_embedded(&d,CAP,&ctx).unwrap();
+    let mut reopened=mds::decode_with_limit(&snapshot,CAP,&ctx).unwrap();
+    assert!(upgrade(&mut reopened,2,CAP,&ctx).is_err());
+    assert_eq!(extract_content(&reopened,2,CAP,&ctx).unwrap().data,b);
+}
+
+#[test]
+fn identical_old_attachments_allow_independent_maps_but_not_mixed_roles_or_links(){
+    let ctx=Context::standalone();
+    let mut d=old_pair();
+    let bytes=mds::encode_embedded(&scene(),CAP,&ctx).unwrap();
+    d.assets.insert("mds1.asset.0".into(),Arc::from(bytes.clone()));
+    d.assets.insert("mds1.asset.1".into(),Arc::from(bytes));
+    for (key,value) in [
+        ("format",serde_json::json!("png")),
+        ("attachment",serde_json::Value::Null),
+        ("linked",serde_json::json!({"path":"synthetic.mds","rev":"r"})),
+        ("develop",serde_json::json!({"attachment":1})),
+    ]{
+        let mut altered=d.clone();
+        let row=altered.layers[1].metadata.get_mut(effect::OLD_ROW).unwrap();
+        let mut v:serde_json::Value=serde_json::from_str(row).unwrap();
+        v["smart"][key]=value;
+        *row=v.to_string().into();
+        assert!(upgrade(&mut altered,1,CAP,&ctx).is_err());
+        assert!(altered.layers.iter().all(|l|!l.metadata.contains_key(META)));
+    }
+    upgrade(&mut d,2,CAP,&ctx).unwrap();
+    let a=info(&d,1).unwrap();
+    let b=info(&d,2).unwrap();
+    assert_eq!(a.key(),b.key());
+    assert_eq!(a.matrix.0[2],0.);
+    assert_eq!(b.reset.0[2],3.);
+    assert_eq!(b.matrix.0[2],12.);
+    assert!(d.layers.iter().all(|l|l.metadata[effect::OLD_ROW].contains("keep")));
+}
+
+#[test]
+fn legacy_plane_collision_compares_hidden_16_bit_colour_before_joining(){
+    let ctx=Context::standalone();
+    let mut d=old_pair();
+    for (i,l) in d.layers.iter_mut().enumerate(){
+        l.metadata.insert(effect::OLD_ROW.into(),serde_json::json!({
+            "smart":{"id":"same","source":i+1,"matrix":[1,0,0,1,0,0]}
+        }).to_string().into());
+        d.planes.insert(format!("mds1.plane.{}",i+1),scene().active_layer().pixels.clone());
+    }
+    d.planes.get_mut("mds1.plane.2").unwrap().row_mut(6,14,156)[0][0]=7;
+    assert!(upgrade(&mut d,1,CAP,&ctx).is_err());
+    assert!(!d.active_layer().metadata.contains_key(META));
+    assert_ne!(extract_content(&d,1,CAP,&ctx).unwrap().data,extract_content(&d,2,CAP,&ctx).unwrap().data);
+    d.planes.get_mut("mds1.plane.2").unwrap().row_mut(6,14,156)[0][0]=6;
+    upgrade(&mut d,1,CAP,&ctx).unwrap();
+    assert_eq!(info(&d,1).unwrap().key(),info(&d,2).unwrap().key());
+}
 #[test]
 fn smart_instance_comp_isolated_from_its_peer_survives_movement_and_replacement(){
     use canvas::history::comps::{Book,Flags};

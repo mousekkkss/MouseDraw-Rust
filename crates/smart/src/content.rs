@@ -170,55 +170,160 @@ pub fn reset(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
     remap(d,id,None,false,budget,ctx)?;
     Ok(())
 }
-fn matrix(value:&serde_json::Value)->Result<Matrix>{
-    let v=value.as_array().ok_or(BAD)?;
-    if v.len()!=6{return Err(BAD.into());}
-    let n=|i:usize|v[i].as_f64().ok_or(BAD);
-    Ok(Matrix([n(0)?,n(2)?,n(4)?,n(1)?,n(3)?,n(5)?,0.,0.,1.]))
+const CONFLICT:&str="同一编号的旧版智能对象关联了不同原稿或链接。请逐层导出原件并分别置入，当前工程未修改";
+
+// A layer can carry a large unrelated style tree. Stream past it and
+// retain only the object fields needed to check and position each peer.
+#[derive(Deserialize)]
+struct Row<T>{smart:T}
+#[derive(Deserialize)]
+struct Identity{id:Option<String>}
+#[derive(Deserialize,PartialEq)]
+struct Link{path:Option<String>,rev:Option<String>}
+#[derive(Deserialize)]
+struct Legacy{
+    id:Option<String>,
+    attachment:Option<usize>,
+    source:Option<usize>,
+    format:Option<String>,
+    linked:Option<Link>,
+    develop:Option<serde::de::IgnoredAny>,
+    matrix:[f64;6],
+    #[serde(rename="sourceMap")]
+    placement:Option<[f64;6]>,
+    variant:Option<i32>,
 }
-fn legacy(l:&Layer)->Result<serde_json::Value>{
-    let raw=l.metadata.get(effect::OLD_ROW).ok_or(MISS)?;
-    if raw.len()>8<<20{return Err(BAD.into());}
-    let root:serde_json::Value=serde_json::from_str(raw).map_err(|_|BAD)?;
-    let object=root.get("smart").filter(|v|v.is_object()).ok_or(MISS)?;
-    if !object["develop"].is_null(){return Err("显影对象请先在原稿上完成显影或栅格化副本".into());}
-    Ok(object.clone())
+struct Peer{
+    id:u64,
+    placement:Option<[f64;6]>,
+    matrix:[f64;6],
+    variant:Option<i32>,
 }
+impl Legacy{
+    fn slot(&self)->Result<usize>{self.attachment.or(self.source).ok_or_else(||BAD.into())}
+    fn peer(&self,id:u64)->Peer{
+        Peer{id,placement:self.placement,matrix:self.matrix,variant:self.variant.filter(|n|*n>=0)}
+    }
+}
+fn matrix([a,b,c,d,e,f]:[f64;6])->Matrix{Matrix([a,c,e,b,d,f,0.,0.,1.])}
+fn legacy_row(layer:&Layer,budget:usize)->Result<&str>{
+    let raw=layer.metadata.get(effect::OLD_ROW).ok_or(MISS)?;
+    if raw.len()>8*MIB || raw.len().saturating_mul(16)>budget/2{return Err(LIMIT.into());}
+    Ok(raw.as_ref())
+}
+
+fn same_source(
+    d:&Document,first:&Legacy,other:&Legacy,work:&mut usize,ctx:&Context,
+)->Result<()>{
+    let (a,b)=(first.slot()?,other.slot()?);
+    if first.attachment.is_some(){
+        let asset=|n|d.assets.get(&format!("mds1.asset.{n}")).ok_or(BAD);
+        let (left,right)=(asset(a)?,asset(b)?);
+        if Arc::ptr_eq(left,right){return Ok(());}
+        if left.len()!=right.len() || left.len()>MAX_SOURCE {return Err(CONFLICT.into());}
+        *work=work.checked_sub(left.len()).ok_or(LIMIT)?;
+        for (x,y) in left.chunks(256<<10).zip(right.chunks(256<<10)){
+            ctx.checkpoint()?;
+            if x!=y{return Err(CONFLICT.into());}
+        }
+    }else{
+        let plane=|n|d.planes.get(&format!("mds1.plane.{n}")).ok_or(BAD);
+        let (left,right)=(plane(a)?,plane(b)?);
+        if left.same(right){return Ok(());}
+        if left.len()!=right.len(){return Err(CONFLICT.into());}
+        // Include hidden RGB. Pointer equality is only a fast positive.
+        for ((x,p),(y,q)) in left.iter().zip(right.iter()){
+            ctx.checkpoint()?;
+            *work=work.checked_sub(512).ok_or(LIMIT)?;
+            if x!=y{return Err(CONFLICT.into());}
+            if !Arc::ptr_eq(p,q){
+                *work=work.checked_sub(tiles::BYTES).ok_or(LIMIT)?;
+                if p.pixels()!=q.pixels(){return Err(CONFLICT.into());}
+            }
+        }
+    }
+    Ok(())
+}
+
+// Merged legacy objects may use the same ID for unrelated sources. Require
+// evidence for each distinct slot before publishing one native shared key.
+// The placement matrix, layer name and displayed comp may differ.
+fn legacy_peers(
+    d:&Document,id:u64,data:&Legacy,budget:usize,ctx:&Context,
+)->Result<Vec<Peer>>{
+    let mut peers=vec![data.peer(id)];
+    let Some(identity)=data.id.as_deref().filter(|v|!v.is_empty()&&v.len()<256)else{return Ok(peers)};
+    let mut checked=BTreeSet::from([data.slot()?]);
+    let mut work=budget.saturating_mul(4).min(1<<30);
+    for l in &d.layers{
+        ctx.checkpoint()?;
+        if l.id==id||l.metadata.contains_key(META)||!is_smart(l){continue;}
+        let raw=legacy_row(l,budget)?;
+        work=work.checked_sub(raw.len()).ok_or(LIMIT)?;
+        let candidate=serde_json::from_str::<Row<Identity>>(raw).map_err(|_|BAD)?.smart;
+        if candidate.id.as_deref()!=Some(identity){continue;}
+        let v=serde_json::from_str::<Row<Legacy>>(raw).map_err(|_|CONFLICT)?.smart;
+        if v.develop.is_some() || v.linked!=data.linked
+            || v.attachment.is_some()!=data.attachment.is_some() || v.format!=data.format {
+            return Err(CONFLICT.into());
+        }
+        let index=v.slot()?;
+        if checked.insert(index){
+            if v.attachment.is_some(){
+                for key in ["mds1.root","mds1.parts"]{
+                    work=work.checked_sub(d.metadata.get(key).map_or(0,|s|s.len())).ok_or(LIMIT)?;
+                }
+                io::legacy_originals::object_slot(d,index,budget,ctx)?;
+            }
+            same_source(d,data,&v,&mut work,ctx)?;
+        }
+        peers.push(v.peer(l.id));
+    }
+    Ok(peers)
+}
+
 /// Import old cached source planes and supported attachments lazily. Neither
 /// a relative nor an absolute link from the file is interpreted as a path.
 pub fn upgrade(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<()>{
+    ctx.checkpoint()?;
     let l=d.layer(id).ok_or(MISS)?;
     if l.metadata.contains_key(META){return Ok(());}
-    let data=legacy(l)?;
-    let same=data["id"].as_str().filter(|s|!s.is_empty()&&s.len()<256);
-    let peers=d.layers.iter().filter(|l|is_smart(l)&&!l.metadata.contains_key(META)).filter_map(|l|{
-        let v=legacy(l).ok()?;
-        (l.id==id||same.is_some()&&v["id"].as_str()==same).then_some((l.id,v))
-    }).collect::<Vec<_>>();
-    let attachment=data["attachment"].as_u64();
-    let src=if let Some(n)=attachment{
-        io::legacy_originals::object_slot(d,usize::try_from(n).map_err(|_|BAD)?,budget,ctx)?;
-        let bytes=d.assets.get(&format!("mds1.asset.{n}")).ok_or(BAD)?;
+    let data=serde_json::from_str::<Row<Legacy>>(legacy_row(l,budget)?).map_err(|_|BAD)?.smart;
+    if data.develop.is_some(){return Err("显影对象请先在原稿上完成显影或栅格化副本".into());}
+    let peers=legacy_peers(d,id,&data,budget,ctx)?;
+    let linked=data.linked.is_some();
+    let attachment=data.attachment;
+    let slot=data.slot()?;
+    if attachment.is_some(){
+        io::legacy_originals::object_slot(d,slot,budget,ctx)?;
+        let bytes=d.assets.get(&format!("mds1.asset.{slot}")).ok_or(BAD)?;
+        let detected=Format::detect(bytes).ok_or(BAD)?;
+        if !matches!(detected,Format::Mds|Format::Psd|Format::Psb|Format::Png|Format::Jpg|Format::Webp)
+            || data.format.as_deref()!=Some(detected.extension()) {
+            return Err(BAD.into());
+        }
+    }
+    drop(data);
+    let src=if attachment.is_some(){
+        let bytes=d.assets.get(&format!("mds1.asset.{slot}")).ok_or(BAD)?;
         Source::from_bytes(bytes.clone(),&l.name,budget,ctx)?
     }else{
-        let n=data["source"].as_u64().ok_or(BAD)?;
-        let pixels=d.planes.get(&format!("mds1.plane.{n}")).ok_or(BAD)?;
+        let pixels=d.planes.get(&format!("mds1.plane.{slot}")).ok_or(BAD)?;
         let mut scene=Document::new(d.width,d.height,d.depth)?;
         scene.paper=None;scene.active_mut().pixels=pixels.clone();
         Source::from_document(scene,&l.name,budget,ctx)?
     };
     let mut next=d.clone();
-    let mut item=src.item(d,Matrix::IDENTITY,!data["linked"].is_null());
-    for (key,v) in peers{
+    let mut item=src.item(d,Matrix::IDENTITY,linked);
+    for peer in peers{
         ctx.checkpoint()?;
-        let unit=Matrix::rescale(src.size(),[1,1]);
-        let initial=if attachment.is_some()&&!v["sourceMap"].is_null(){
-            unit.then(matrix(&v["sourceMap"])?)
+        let initial=if let (Some(_),Some(map))=(attachment,peer.placement){
+            Matrix::rescale(src.size(),[1,1]).then(matrix(map))
         }else{Matrix::rescale(src.size(),d.dimensions())};
         item.reset=initial;
-        item.matrix=initial.then(matrix(&v["matrix"])?);
-        item.variant=v["variant"].as_i64().and_then(|v|i32::try_from(v).ok()).filter(|v|*v>=0);
-        item.store(next.layer_mut(key).ok_or(MISS)?)?;
+        item.matrix=initial.then(matrix(peer.matrix));
+        item.variant=peer.variant;
+        item.store(next.layer_mut(peer.id).ok_or(MISS)?)?;
     }
     next.assets.insert(item.key(),src.bytes);
     ctx.checkpoint()?;
