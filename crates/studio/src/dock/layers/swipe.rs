@@ -4,7 +4,7 @@ use super::*;
 use crate::{Pointer,Source,Phase};
 use egui::{Pos2, Vec2};
 use mousedraw_canvas::Placement;
-use std::time::Duration;
+use std::time::{Duration,Instant};
 
 const DELAY:u64=345_000;
 const SLOP:f32=8.;
@@ -22,15 +22,39 @@ enum Intent {Pending,Sort,Scroll,Swipe}
 #[derive(Clone,Copy)]
 struct Track {
     owner:(Source,u64),
+    project:u64,
+    revision:u64,
     layer:LayerId,
     allow_sort:bool,
     start:Pos2,
     at:Pos2,
     intent:Intent,
     time:u64,
-    due:f64,
+    received:Instant,
+    highlighted:bool,
 }
 impl Track{
+    fn current(&self,d:&Desk)->bool{
+        self.project==d.projects.current.key && self.revision==d.editor.revision()
+            && !d.focus && d.workbench_available(self.start)
+    }
+    // Use a clock local to this contact for the stationary highlight. The
+    // previous frame may be arbitrarily old after an idle, on-demand redraw.
+    // Only native sample times may turn a queued drag into a reorder.
+    fn timer(&mut self)->Option<Duration>{
+        if self.intent!=Intent::Pending || !self.allow_sort{return None;}
+        let wait=Duration::from_micros(DELAY).saturating_sub(self.received.elapsed());
+        self.highlighted=wait.is_zero();
+        (!self.highlighted).then_some(wait)
+    }
+    fn moved(&self)->bool{
+        (self.at-self.start).length_sq()>=SLOP*SLOP
+    }
+    fn edge(&self,r:Rect,offset:f32,max:f32)->f32{
+        if self.intent!=Intent::Sort || !self.moved(){return 0.;}
+        let step=if self.at.y<r.top()+32.{-6.}else if self.at.y>r.bottom()-32.{6.}else{0.};
+        (offset+step).clamp(0.,max)-offset
+    }
     fn update(&mut self,pos:Pos2,stamp:u64){
         if self.intent==Intent::Pending{
             let stride=pos-self.start;
@@ -52,6 +76,7 @@ pub(super) struct Gestures{
     pub rows:Vec<Row>,
     pub quick:Option<LayerId>,
     pub offset:f32,
+    pub max_offset:f32,
     pending_scroll:f32,
 }
 impl Gestures{
@@ -61,24 +86,23 @@ impl Gestures{
         self.rows.iter().find(|h|h.body.y_range().contains(y)).copied()
     }
     pub fn prepare(&mut self,d:&Desk,ui:&Ui,r:Rect,strip:bool)->Option<f32>{
-        if self.strip!=strip || self.frame+1<d.frame_count{
+        let panel=(ui.layer_id(),r.intersect(ui.clip_rect()));
+        if self.strip!=strip || self.frame+1<d.frame_count
+            || self.tracking.is_some_and(|t|self.panel!=Some(panel)||!t.current(d)){
             self.tracking=None;
             self.quick=None;
             self.pending_scroll=0.;
         }
         self.frame=d.frame_count;
         self.strip=strip;
-        self.panel=Some((ui.layer_id(),r.intersect(ui.clip_rect())));
+        self.panel=Some(panel);
         self.rows.clear();
         if let Some(t)=&mut self.tracking{
-            if t.intent==Intent::Pending && t.allow_sort{
-                if t.due<=d.now{t.intent=Intent::Sort;}
-                else{ui.ctx().request_repaint_after(Duration::from_secs_f64(t.due-d.now));}
-            }
-            if t.intent==Intent::Sort{
-                let step=if t.at.y<r.top()+32.{-6.}else if t.at.y>r.bottom()-32.{6.}else{0.};
+            if let Some(wait)=t.timer(){ui.ctx().request_repaint_after(wait);}
+            let step=t.edge(panel.1,self.offset,self.max_offset);
+            if step.abs()>0.01{
                 self.pending_scroll+=step;
-                if step!=0.{ui.ctx().request_repaint();}
+                ui.ctx().request_repaint();
             }
         }
         let scroll=std::mem::take(&mut self.pending_scroll);
@@ -92,7 +116,7 @@ impl Gestures{
     }
     pub fn highlight(&self,ui:&Ui,id:LayerId,r:Rect,c:Chrome){
         let Some(t)=self.tracking else{return;};
-        if t.intent!=Intent::Sort{return;}
+        if t.intent!=Intent::Sort && !(t.intent==Intent::Pending && t.highlighted){return;}
         if t.layer==id{
             ui.painter().rect_stroke(r.shrink(1.),6.,Stroke::new(2.,c.accent),StrokeKind::Inside);
         }else if r.y_range().contains(t.at.y)&&id!=PAPER{
@@ -114,15 +138,14 @@ impl Desk{
     pub fn touch_layer_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
         let mut track=self.dock.layers.touch.tracking;
         if track.is_none() {
-            if p.phase!=Phase::Down || p.buttons&6!=0 || self.input.ui.is_some() || self.input.contact.is_some() || self.creative_blocked(pos)
+            if p.phase!=Phase::Down || p.buttons&14!=0 || self.input.ui.is_some() || self.input.contact.is_some()
                 || self.input.swatch.is_some()||self.input.gesture.active()||self.input.pan.is_some()||self.input.sampling.is_some()
-                || self.shell.adjust.dragging()||self.shell.adjust.modal()||self.shell.settings||self.shell.action_dialog.is_some()
-                || self.close||self.focus||self.gallery.open||self.lan.open||self.projects.modal()||self.materials.modal()
-                || self.catalogue.studio ||self.catalogue.pen_open||self.shortcuts.modal()||self.dock.layers.edit.is_some()
+                || self.shell.adjust.dragging()||self.focus||self.dock.layers.edit.is_some()
                 || self.raw.modifiers!=egui::Modifiers::NONE{return false;}
             let state=&self.dock.layers.touch;
             let Some((layer,clip))=state.panel else{return false;};
-            if state.frame!=self.frame_count || !clip.contains(pos)||self.context.layer_id_at(pos)!=Some(layer){return false;}
+            if state.frame!=self.frame_count || !clip.contains(pos)||self.context.layer_id_at(pos)!=Some(layer)
+                || !self.workbench_available(pos){return false;}
             let Some(row)=state.row_at(pos.y)else{return false;};
             if !row.body.contains(pos)||row.eye.contains(pos)||row.id==PAPER{return false;}
             let thumb=row.thumb.contains(pos);
@@ -130,13 +153,15 @@ impl Desk{
             if !thumb && (pos.x>=row.eye.left()-50. || self.editor.doc().layer(row.id).is_some_and(|l|
                 l.mask.is_some()&&pos.x<row.thumb.right()+60.)){return false;}
             track=Some(Track{owner:(p.source,p.id),layer:row.id,allow_sort:thumb&&row.can_sort,
-                start:pos,at:pos,intent:Intent::Pending,time:p.time_us,due:self.now+DELAY as f64/1e6});
+                project:self.projects.current.key,revision:self.editor.revision(),
+                start:pos,at:pos,intent:Intent::Pending,time:p.time_us,
+                received:Instant::now(),highlighted:false});
             self.input.hover=None;
             self.raw.events.push(egui::Event::PointerGone);
         }
         let Some(mut t)=track else{return false;};
         if t.owner!=(p.source,p.id){return true;}
-        if matches!(p.phase,Phase::Cancel|Phase::Leave){
+        if matches!(p.phase,Phase::Cancel|Phase::Leave) || !t.current(self) {
             self.cancel_layer_drag();self.context.request_repaint();return true;
         }
         if p.phase==Phase::Hover{return true;}
@@ -148,6 +173,17 @@ impl Desk{
         if t.intent==Intent::Scroll{state.pending_scroll+=before.y-pos.y;}
         state.tracking=(p.phase!=Phase::Up).then_some(t);
         if p.phase==Phase::Up{
+            // A drag can outlive its panel or end under a newly opened popup.
+            // Keep horizontal swipes valid outside a narrow thumbnail rail.
+            let covered=state.frame!=self.frame_count || state.panel.is_none_or(|(layer,clip)|{
+                self.context.layer_id_at(t.start)!=Some(layer)
+                    || t.intent==Intent::Sort && (!clip.contains(pos)
+                        || self.context.layer_id_at(pos)!=Some(layer))
+            });
+            if covered{
+                self.cancel_layer_drag();
+                return true;
+            }
             let mut layers=std::mem::take(&mut self.dock.layers);
             layers.release_touch(self,t);
             self.dock.layers=layers;
@@ -198,6 +234,7 @@ impl LayerPanel{
                 }
             }
             Intent::Sort=>{
+                if !t.moved(){return;}
                 let Some(to)=self.touch.row_at(t.at.y)else{return;};
                 if to.id==id||to.id==PAPER{return;}
                 d.finish_ink();
@@ -257,6 +294,77 @@ mod tests{
             x:p.x*d.ppp,y:p.y*d.ppp,pressure:1.,tilt_x:0.,tilt_y:0.,azimuth:0.,buttons:1,time_us}));
     }
     fn order(d:&Desk)->Vec<u64>{d.editor.doc().layers.iter().map(|l|l.id).collect()}
+    #[test]
+    fn after_idle_short_taps_still_select_then_open_the_layer(){
+        for strip in [false,true]{
+            let mut d=desk(strip);
+            let before=order(&d);
+            let target=row(&d,2);
+            let start=target.thumb.center();
+            at(&mut d,start,Phase::Down,9_000_000);
+            // Last frame before Down was at 80 ms. The idle interval does
+            // not count towards the pressed duration.
+            let _=d.run(Duration::from_millis(9016));
+            assert_eq!(d.dock.layers.touch.tracking.unwrap().intent,Intent::Pending);
+            at(&mut d,start,Phase::Up,9_090_000);
+            assert_eq!(d.editor.doc().active,target.id);
+            assert_eq!(order(&d),before);
+            at(&mut d,start,Phase::Down,10_000_000);
+            let _=d.run(Duration::from_millis(10016));
+            at(&mut d,start,Phase::Up,10_060_000);
+            if strip{assert!(d.panel);}else{assert!(d.dock.layers.options_open);}
+        }
+    }
+    #[test]
+    fn delayed_native_scroll_cannot_reorder_after_the_hold_indicator_lights(){
+        for strip in [false,true]{
+            let mut d=desk(strip);
+            for _ in 0..18{d.editor.add_layer().unwrap();}
+            let _=d.run(Duration::from_millis(110));
+            assert!(d.dock.layers.touch.max_offset>0.);
+            let start=row(&d,4).thumb.center();
+            let end=row(&d,1).thumb.center();
+            let before=order(&d);
+            at(&mut d,start,Phase::Down,2_000_000);
+            d.dock.layers.touch.tracking.as_mut().unwrap().received-=Duration::from_secs(1);
+            let _=d.run(Duration::from_secs(3));
+            assert!(d.dock.layers.touch.tracking.unwrap().highlighted);
+            at(&mut d,end,Phase::Move,2_018_000);
+            assert_eq!(d.dock.layers.touch.tracking.unwrap().intent,Intent::Scroll);
+            at(&mut d,end,Phase::Up,2_400_000);
+            let _=d.run(Duration::from_millis(3020));
+            assert!(d.dock.layers.touch.offset>0.);
+            assert_eq!(order(&d),before);
+        }
+    }
+    #[test]
+    fn sort_stops_at_scroll_limits_and_requires_a_visible_drop(){
+        for strip in [false,true]{
+            let mut d=desk(strip);
+            let before=order(&d);
+            let start=row(&d,1).thumb.center();
+            let end=row(&d,3).thumb.center();
+            let (_,clip)=d.dock.layers.touch.panel.unwrap();
+            at(&mut d,start,Phase::Down,10);
+            let mut t=d.dock.layers.touch.tracking.unwrap();
+            t.update(egui::pos2(start.x,clip.top()+1.),DELAY+10);
+            assert_eq!(t.edge(clip,3.,400.),-3.);
+            assert_eq!(t.edge(clip,0.,400.),0.);
+            t.update(egui::pos2(start.x,clip.bottom()-1.),DELAY+20);
+            assert_eq!(t.edge(clip,397.,400.),3.);
+            assert_eq!(t.edge(clip,400.,400.),0.);
+            at(&mut d,end,Phase::Move,DELAY+30);
+            d.shell.settings=true;
+            at(&mut d,end,Phase::Up,DELAY+40);
+            d.shell.settings=false;
+            assert!(d.dock.layers.touch.tracking.is_none());
+            assert_eq!(order(&d),before);
+            at(&mut d,start,Phase::Down,1_000_000);
+            at(&mut d,end,Phase::Move,1_000_000+DELAY);
+            at(&mut d,egui::pos2(clip.left()-15.,end.y),Phase::Up,1_400_000);
+            assert_eq!(order(&d),before);
+        }
+    }
     #[test]
     fn long_thumbnail_drag_reorders_inside_a_single_history_step(){
         for strip in [false,true]{
