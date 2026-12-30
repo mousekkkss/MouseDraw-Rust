@@ -526,6 +526,31 @@ mod tests{
         assert_eq!(visible(&d),[b.id]);
     }
     #[test]
+    fn mask_preview_on_full_touch_panels_is_display_only_and_exits_on_regular_mask_press(){
+        for layout in [Mode::Tablet,Mode::Float,Mode::Sketch]{
+            let mut d=desk(false);
+            d.choose_layout(layout);
+            d.panel=true;
+            d.editor.add_mask(true).unwrap();
+            let before=d.editor.revision();
+            let active=d.editor.doc().active;
+            for i in 1..=4{let _=d.run(Duration::from_millis(100+i*20));}
+            let target=row(&d,0);
+            assert_eq!(target.id,active);
+            let mask=target.thumb.center()+vec2(55.,0.);
+            modified_click(&mut d,mask,false,false,true);
+            assert!(d.mask_is_gray() && d.editor.doc().edit_mask,"{layout:?}");
+            modified_click(&mut d,mask,false,false,true);
+            assert!(!d.inspecting_mask() && d.editor.doc().edit_mask);
+            modified_click(&mut d,mask,false,false,true);
+            assert!(d.mask_is_gray());
+            modified_click(&mut d,mask,false,false,false);
+            assert!(!d.inspecting_mask() && d.editor.doc().edit_mask);
+            assert!(d.dock.layers.selected.is_empty() && d.dock.layers.edit.is_none());
+            assert_eq!(d.editor.revision(),before);
+        }
+    }
+    #[test]
     fn shift_mask_targets_the_mask_without_range_selection_or_falling_through_to_source_edit(){
         let mut d=desk(false);
         let a=row(&d,1);

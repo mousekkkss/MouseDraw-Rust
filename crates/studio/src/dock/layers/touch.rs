@@ -407,17 +407,13 @@ impl LayerPanel {
                         let pt = response.interact_pointer_pos();
                         let keys=release_keys(ui,main);
                         let primary=response.clicked() && !paper;
-                        if primary && (keys.ctrl || keys.command) {
-                            self.touch.quick=None;
-                            desk.load_layer_alpha(id,is_mask,keys);
+                        if primary && is_mask{
+                            self.click_mask(desk,id,keys);
                             continue;
                         }
-                        if primary && is_mask{
-                            self.touch.range=None;
-                            self.selected.clear();
-                            desk.activate_panel_layer(id,true);
-                            desk.editor.edit_mask(true);
-                            if keys.shift{self.run(desk,Action::Mask);}
+                        if primary && (keys.ctrl || keys.command) {
+                            self.touch.quick=None;
+                            desk.load_layer_alpha(id,false,keys);
                             continue;
                         }
                         if primary && !is_mask && keys.shift {

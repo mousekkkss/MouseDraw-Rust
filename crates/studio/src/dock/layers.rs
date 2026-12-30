@@ -151,6 +151,23 @@ fn release_keys(ui:&Ui,r:Rect)->egui::Modifiers{
 }
 
 impl LayerPanel{
+    fn click_mask(&mut self,d:&mut Desk,id:LayerId,keys:egui::Modifiers){
+        self.touch.quick=None;
+        self.touch.range=None;
+        if keys.command || keys.ctrl {
+            d.load_layer_alpha(id,true,keys);
+            return;
+        }
+        self.selected.clear();
+        let showing=d.editor.doc().active==id && d.mask_is_gray();
+        d.activate_panel_layer(id,true);
+        if keys.alt && !keys.shift && !showing{
+            d.mask_grayscale();
+        }else{
+            d.editor.edit_mask(true);
+            if keys.shift{self.run(d,Action::Mask);}else{d.close_mask_view();}
+        }
+    }
     fn solo_layer(&mut self,desk:&mut Desk,id:LayerId){
         desk.finish_ink();
         let d=desk.editor.doc();
@@ -637,7 +654,9 @@ impl LayerPanel {
         if command(ui,if reference{"取消参照图层"}else{"设为参照图层"},true){self.invoke(desk,138);}
         if command(ui,if desk.projects.current.layer_view{"退出图层独立编辑"}else{"图层独立编辑"},true){desk.toggle_layer_view();}
         if command(ui,if isolating{"解除隔离"}else{"隔离图层"},true){self.invoke(desk,183);}
-        if command(ui,if desk.inspecting_mask(){"关闭红色蒙版叠加"}else{"红色蒙版叠加"},mask){desk.mask_display(true);}
+        let gray=desk.mask_is_gray();
+        if command(ui,if gray{"返回合成图"}else{"单独查看蒙版"},mask){desk.mask_grayscale();}
+        if command(ui,if desk.inspecting_mask()&&!gray{"关闭红色蒙版叠加"}else{"红色蒙版叠加"},mask){desk.mask_display(true);}
         desk.command_menu(ui,[112]);
         if crate::typography::is_text(desk.editor.doc().active_layer()){
             if command(ui,"编辑文字…",true){desk.edit_text(desk.editor.doc().active);}
@@ -686,6 +705,8 @@ impl LayerPanel {
                     .max_width(width)
                     .max_height((screen.height()-167.).clamp(120.,382.))
                     .vscroll(true);
+            }else if desk.editor.doc().active_layer().mask.is_some(){
+                dialog=dialog.max_height((ctx.screen_rect().height()-76.).max(96.)).vscroll(true);
             }
             dialog
                 .collapsible(false)
@@ -749,6 +770,12 @@ impl LayerPanel {
                             });
                         }
                         if layer.mask.is_some() {
+                            ui.horizontal_wrapped(|ui|{
+                                ui.spacing_mut().interact_size.y=if desk.shell.active_layout==crate::shell::Mode::Desktop{23.}else{36.};
+                                let gray=desk.mask_is_gray();
+                                if ui.selectable_label(gray,"单独查看蒙版").clicked(){desk.mask_grayscale();}
+                                if ui.selectable_label(!gray&&desk.inspecting_mask(),"红色叠加").clicked(){desk.mask_display(true);}
+                            });
                             let mut link = layer.mask_linked;
                             if ui.checkbox(&mut link, "蒙版随图层移动").changed() {
                                 edit(desk, "链接蒙版", |d| d.active_mut().mask_linked = link);
@@ -1291,7 +1318,11 @@ impl LayerPanel {
                     desk.paper_dialog(if paper::has_paper(desk.editor.doc()){97}else{96},false);
                 }
             } else {
-                let modifiers = ui.input(|input| input.modifiers);
+                let modifiers = release_keys(ui,content);
+                if hit_mask && body.clicked(){
+                    self.click_mask(desk,id,modifiers);
+                    return;
+                }
                 if body.clicked() && modifiers.shift {
                     if let Some(old) = all.iter().position(|id| *id == desk.editor.doc().active) {
                         self.selected.extend(

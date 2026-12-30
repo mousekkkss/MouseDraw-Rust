@@ -275,7 +275,7 @@ impl Desk{
         if !self.selection_finish(){return Ok(());}
         match action{
             Action::InspectLayerMask=>{
-                self.end_channel_edit();if !self.inspecting_mask(){self.mask_display(true);}
+                self.end_channel_edit();if !self.mask_is_gray(){self.mask_grayscale();}
             }
             Action::ToggleLayerMask=>{
                 self.editor.edit("切换图层蒙版",|d|{
@@ -433,7 +433,7 @@ impl Desk{
                         let input=Input::new(Source::Mask(l.id),Component::Alpha);
                         let name=format!("{} · 蒙版",l.name);
                         let hit=thumbs.button(ui,Item::Mask(l.id),side,side+4.,&name,"",doc.edit_mask,None,c);
-                        if hit.on_hover_text("编辑图层蒙版，Ctrl 载入选区").clicked(){
+                        if hit.on_hover_text("单独查看并编辑蒙版，Ctrl 载入选区").clicked(){
                             action=Some(if m.command{Action::Load(input,mode)}else{Action::InspectLayerMask});
                         }
                         if widgets::icon(ui,Icon::CircleDashed,"将蒙版载入选区",false,side).clicked(){action=Some(Action::Load(input,mode));}
@@ -482,7 +482,7 @@ mod tests{
         d.channel_example(false);
         let rev=d.editor.revision();
         d.channel_action(Action::InspectLayerMask).unwrap();
-        assert!(d.editor.doc().edit_mask&&d.inspecting_mask());
+        assert!(d.editor.doc().edit_mask&&d.mask_is_gray());
         d.channel_action(Action::Select(Choice::Rgb(7),false)).unwrap();
         assert!(!d.editor.doc().edit_mask&&!d.inspecting_mask());
         assert_eq!(rev,d.editor.revision());
