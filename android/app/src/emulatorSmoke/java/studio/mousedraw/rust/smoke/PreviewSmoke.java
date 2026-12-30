@@ -400,6 +400,32 @@ public final class PreviewSmoke extends Instrumentation {
                 white.left + white.inkX, white.top + white.inkY);
         Frame restored = await(true, p -> p.discRed >= 110 && p.fourStrokes());
         progress(stage, restored.discRed);
+        verifyRepeatedDown(restored);
+    }
+
+    private void verifyRepeatedDown(Frame before) throws Exception {
+        // Only the final, disposable process uses this direct SurfaceView
+        // path. A duplicated DOWN must not commit the live stroke before
+        // cancellation. Require a real visible change first, so a swallowed
+        // stroke or a cached pre-input frame cannot satisfy both checks.
+        stage = "repeat_ink";
+        check(before.probePaper >= 100);
+        int x = before.width / 2, y = before.probeY();
+        long down = SystemClock.uptimeMillis();
+        point(down, MotionEvent.ACTION_DOWN, true, x - 72, y, .8f, true);
+        for (int dx = -48; dx <= 72; dx += 24) {
+            SystemClock.sleep(16);
+            point(down, MotionEvent.ACTION_MOVE, true, x + dx, y, .85f, true);
+        }
+        Frame live = await(true, p -> p.probeInk >= before.probeInk + 24);
+        progress(stage, live.probeInk - before.probeInk);
+
+        stage = "repeat_cancel";
+        point(down, MotionEvent.ACTION_DOWN, true, x - 72, y, .8f, true);
+        point(down, MotionEvent.ACTION_CANCEL, true, x + 72, y, 0, true);
+        Frame after = await(true, p -> p.probeInk <= before.probeInk + 2
+                && p.probePaper >= before.probePaper - 2 && p.fourStrokes());
+        progress(stage, after.probePaper);
     }
 
     private void penPick(int sx, int sy, int x, int y) {
@@ -568,6 +594,7 @@ public final class PreviewSmoke extends Instrumentation {
             progress("last_disc_paper", last.discPaper);
             progress("last_ring_red", last.ringRed);
             progress("last_probe_paper", last.probePaper);
+            progress("last_probe_ink", last.probeInk);
         }
         throw new AssertionError();
     }
@@ -631,7 +658,7 @@ public final class PreviewSmoke extends Instrumentation {
         int levels, paper, red, lower, middle, upper, bands, upperBands;
         int openX, openY;
         int added, addedBands, lines;
-        int discRed, discPaper, probePaper, ringRed;
+        int discRed, discPaper, probePaper, probeInk, ringRed;
         int inkX, inkY, inkContrast;
 
         int discX() { return width - 35; }
@@ -687,6 +714,12 @@ public final class PreviewSmoke extends Instrumentation {
                         }
                     }
                     int delta = y - probeY();
+                    if (Math.abs(delta) <= 6) {
+                        for (int x = width / 2 - 18; x <= width / 2 + 18; x++) {
+                            int r = Color.red(row[x]), g = Color.green(row[x]), b = Color.blue(row[x]);
+                            if (r > g + 32 && r > b + 25) probeInk++;
+                        }
+                    }
                     if (Math.abs(delta) <= 6 || Math.abs(delta - 32) <= 4) {
                         for (int x = width / 2 - 6; x <= width / 2 + 6; x++) {
                             int r = Color.red(row[x]), g = Color.green(row[x]), b = Color.blue(row[x]);
@@ -803,7 +836,9 @@ public final class PreviewSmoke extends Instrumentation {
         coords.pressure = pressure;
         if (pen) coords.setAxisValue(MotionEvent.AXIS_TILT, .29f);
         boolean batch = pen && action == MotionEvent.ACTION_MOVE;
-        long now = SystemClock.uptimeMillis();
+        // A locally repeated DOWN must carry the identical event clock,
+        // whereas an old UP/CANCEL keeps its actual, later delivery time.
+        long now = local && action == MotionEvent.ACTION_DOWN ? down : SystemClock.uptimeMillis();
         if (batch) {
             // API 34+ can use the optional NDK reader at two historical
             // samples. Android may still choose to split the delivered event.
