@@ -107,6 +107,17 @@ impl Track{
         self.at=pos;
     }
 }
+#[derive(Clone,Copy,PartialEq)]
+struct Reveal {
+    project:u64,
+    active:LayerId,
+    rows:usize,
+    strip:bool,
+    named:bool,
+    row_height:f32,
+    available:f32,
+}
+
 #[derive(Default)]
 pub(super) struct Gestures{
     frame:u64,
@@ -120,7 +131,7 @@ pub(super) struct Gestures{
     pub max_offset:f32,
     pub range:Option<(u64,LayerId,LayerId)>,
     pending_scroll:f32,
-    revealed:Option<(u64,LayerId,usize,bool,f32)>,
+    revealed:Option<Reveal>,
 }
 impl Gestures{
     fn row_at(&self,y:f32)->Option<Row>{
@@ -156,12 +167,20 @@ impl Gestures{
     // Reveal a newly activated or inserted layer once. Never pull the
     // viewport back while the user is scrolling or reordering other rows.
     pub fn reveal(&mut self,d:&Desk,rows:&[LayerId],height:f32,gap:f32,available:f32)->Option<f32>{
-        if !d.pad_strip_available() || self.tracking.is_some(){return None;}
+        if self.tracking.is_some(){return None;}
+        let sketch=self.strip && d.shell.active_layout==crate::shell::Mode::Sketch && !d.creative_active();
+        if !sketch && !d.pad_strip_available(){return None;}
         let id=d.editor.doc().active;
-        let target=(d.projects.current.key,id,rows.len(),self.strip,available);
+        // The dock temporarily owns the panel, so use this frame's actual
+        // viewport instead of reading a placeholder panel from Desk.
+        let target=Reveal {
+            project:d.projects.current.key,active:id,rows:rows.len(),strip:self.strip,
+            named:sketch && self.panel.is_some_and(|(_,area)|area.width()>130.),
+            row_height:height+gap,available,
+        };
         if self.revealed==Some(target){return None;}
         self.revealed=Some(target);
-        let top=rows.iter().position(|&key|key==id)? as f32*(height+gap);
+        let top=rows.iter().position(|&key|key==id)? as f32*target.row_height;
         let bottom=top+height;
         let lo=(bottom-available).max(0.).min(top);
         Some(self.offset.clamp(lo,top))

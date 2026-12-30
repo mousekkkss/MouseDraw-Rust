@@ -121,6 +121,39 @@ fn attached_palettes_and_brush_shelves_can_change_layers_without_hiding_the_rail
 }
 
 #[test]
+fn reveal_tracks_selection_and_expansion_once_but_never_opposes_a_manual_scroll(){
+    let mut d=desk();
+    for _ in 0..20 {d.editor.add_layer().unwrap();}
+    settle(&mut d);
+    let first=d.editor.doc().layers[0].id;
+    d.activate_panel_layer(first,true);
+    settle(&mut d);
+    let active_visible=|d:&Desk|{
+        let area=d.sketch_strip_bounds(d.context.screen_rect());
+        d.dock.layers.touch.rows.iter().any(|r|r.id==first&&area.contains_rect(r.thumb))
+    };
+    let bottom=d.dock.layers.touch.offset;
+    assert!(bottom>250.&&active_visible(&d));
+    let area=d.sketch_strip_bounds(d.context.screen_rect());
+    let at=d.dock.layers.touch.rows.iter().find(|r| r.body.contains(area.center())&&r.id!=PAPER)
+        .or_else(||d.dock.layers.touch.rows.iter().find(|r|r.id!=PAPER&&area.contains_rect(r.thumb))).unwrap().thumb.center();
+    send(&mut d,Source::Finger,at,Phase::Down,1000);
+    send(&mut d,Source::Finger,at+vec2(0.,200.),Phase::Move,41_000);
+    send(&mut d,Source::Finger,at+vec2(0.,200.),Phase::Up,61_000);
+    settle(&mut d);
+    let after=d.dock.layers.touch.offset;
+    assert!(after<bottom-140.&&!active_visible(&d));
+    settle(&mut d);
+    assert!((d.dock.layers.touch.offset-after).abs()<1.);
+    let menu=trigger(&d);
+    tap(&mut d,menu);
+    assert!(d.sketch_names_visible()&&active_visible(&d));
+    d.activate_panel_layer(d.editor.doc().layers.last().unwrap().id,true);
+    settle(&mut d);
+    assert!(d.dock.layers.touch.offset<1.);
+}
+
+#[test]
 fn a_transient_narrow_screen_collapses_only_the_name_column_and_keeps_the_toolbar_clear(){
     let mut d=desk();
     d.sketch_strip_example(true);
