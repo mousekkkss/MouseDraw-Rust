@@ -64,6 +64,7 @@ impl Brush {
             || self.controls.contact_wash
             || self.controls.pigment.is_some()
             || self.controls.match_sampler_random || self.controls.neutral_smudge
+            || self.controls.painter_stamps
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
@@ -159,6 +160,13 @@ impl Brush {
         self.classic_random = enabled;
     }
 
+    /// These authored size drivers select the painter's discrete branch.
+    /// They may also be used by a native continuous brush, independently.
+    pub fn painter_stamp_drivers(&self) -> bool {
+        !self.dynamics.velocity_size.0.is_empty()
+            || (self.profile_span > 0. && !self.dynamics.stroke_size.0.is_empty())
+    }
+
     /// Compatibility helper for callers preparing a regular painting brush.
     /// Call at_contact for smudging or when the tool isn't known in advance.
     pub fn for_precision(self, sixteen: bool) -> Self {
@@ -181,6 +189,7 @@ impl Brush {
         // inspecting the remaining controls, then freeze the chosen streams
         // when the sampler is known. INK6 transmits just the existing bool.
         let match_sampler = std::mem::take(&mut self.controls.match_sampler_random);
+        let painter_stamps = std::mem::take(&mut self.controls.painter_stamps);
         // Keep unconfirmed suggestions, zero gain and overridden choices in
         // the editable preset. A transient stroke can omit these unused fields.
         if self.controls.pigment.is_some() && self.ink_mode() == self.paint_mode {
@@ -248,6 +257,10 @@ impl Brush {
                 Contact::Fine
             } else { Contact::Standard };
         }
+        // Drop dormant compatibility metadata on the working copy. Ordinary
+        // bitmap tips, soft pens and smudges were already stepped on INK6.
+        self.controls.painter_stamps = painter_stamps
+            && self.painter_stamp_drivers() && self.continuous(tool);
         self
     }
 

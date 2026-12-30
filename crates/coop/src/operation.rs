@@ -7,6 +7,8 @@ const MAX_SPEC: usize = 64 << 10;
 const SPEC_LAYOUT: [u8; 4] = *b"INK6";
 #[cfg(test)]
 mod mask;
+#[cfg(test)]
+mod speed;
 
 fn read_points<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -253,6 +255,7 @@ impl Proposal {
         let stroke = stroke.map(|mut s| {
             if (s.spec.brush.sampling.is_legacy_painter()
                 || s.spec.brush.controls.match_sampler_random
+                || s.spec.brush.controls.painter_stamps
                 || s.spec.brush.controls.neutral_smudge) && valid_spec(&s.spec) {
                 s.spec.brush = s.spec.brush.at_contact(s.spec.tool,before.depth==mousedraw_canvas::Depth::Sixteen);
             }

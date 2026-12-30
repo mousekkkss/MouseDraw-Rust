@@ -605,6 +605,7 @@ impl Brush {
             && self.dynamics.stroke_flow.0.is_empty()
             && (!self.classic() || self.dynamics.stroke_size.0.is_empty())
             && self.dynamics.tilt_scatter.0.is_empty()
+            && !(self.controls.painter_stamps && self.painter_stamp_drivers())
     }
 
     /// A parameter snapshot safe for preferences. It keeps the selected

@@ -219,7 +219,8 @@ fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
     }
 }
 
-fn import_streams(brush: &mut Brush) {
+fn import_streams(brush: &mut Brush, painter: bool) {
+    brush.controls.painter_stamps = painter && brush.painter_stamp_drivers();
     // Preserve the source brush itself when switching back from smudge.
     // Native archives and actions that already store a frozen brush skip
     // this conversion and retain their original sampling decisions.
@@ -446,7 +447,7 @@ pub(crate) fn painter(
         || ["adhesion","glaze-strokes","wet-edges"].iter().any(|key|unit(stroke,key,0.)>0.)
         || unit(bleed,"bleed-mix",0.)>0.;
     brush.sampling = painter_sampling(&brush,source_effect);
-    import_streams(&mut brush);
+    import_streams(&mut brush,true);
     preset.brush = brush;
     Ok(preset)
 }
@@ -868,7 +869,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         Sampling::Legacy
     };
     b.classic_random = matches!(b.sampling, Sampling::Classic | Sampling::Legacy);
-    import_streams(&mut b);
+    import_streams(&mut b,flag(painter,"enabled"));
     // Older advanced tips without the painter model transported colour
     // at the scattered contact, not the centre of the particle group.
     b.controls.contact_wash = b.sampling == Sampling::Native

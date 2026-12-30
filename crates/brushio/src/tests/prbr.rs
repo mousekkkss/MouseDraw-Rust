@@ -230,6 +230,103 @@ fn prbr_spacing_is_rounded_before_the_first_step_at_both_depths() {
 }
 
 #[test]
+fn painter_velocity_and_profile_keep_real_spacing_on_a_short_hard_round_contact() {
+    for velocity in [true,false] {
+        let mut raw=simple();
+        raw["head-properties"]=json!({"spacing":0.25,"softness":0,"flow":1});
+        raw["stroke-properties"]=json!({"paint-size":1.5625,"paint-opacity":0.79});
+        if velocity {
+            raw["dynamics-properties"]=json!({
+                "velocity - effects size":true,"velocity profile - size":[0,0,1,0.125]
+            });
+        } else {
+            raw["stroke-properties"]["has-size-profile"]=json!(true);
+            raw["stroke-properties"]["size-profile"]=json!([0,0,1,0.125]);
+        }
+        let original=open(&raw);
+        let encoded=serde_json::to_value(&original).unwrap();
+        let p:Preset=serde_json::from_value(encoded.clone()).unwrap();
+        let mut previous=encoded;
+        assert_eq!(previous["brush"]["controls"]["painter_stamps"],true);
+        previous["brush"]["controls"].as_object_mut().unwrap().remove("painter_stamps");
+        let prior:Preset=serde_json::from_value(previous).unwrap();
+        for high in [false,true] {
+            for tool in [Tool::Brush,Tool::Eraser] {
+                let b=p.for_tool(tool).at_contact(tool,high);
+                let old=prior.for_tool(tool).at_contact(tool,high);
+                assert_eq!((b.size,b.spacing),(16.,0.25));
+                assert!(b.controls.painter_stamps && !b.continuous(tool));
+                assert!(!b.supports_ink6());
+                assert!(old.continuous(tool) && old.supports_ink6());
+                assert_eq!(b.clone().at_contact(tool,high),b);
+                let initial=if tool==Tool::Eraser {[551,734,25007,65535]} else {[0;4]};
+                let color=[1799,5328,19317,65535];
+                let down=InkPoint::new(16.5,4.5,1.,1000);
+                let paused=InkPoint::new(16.5,4.5,0.75,1250);
+                let moved=InkPoint::new(18.5,4.5,1.,1500);
+                let up=InkPoint::new(19.5,4.5,1.,1750);
+                let mut actual=Field([[initial;48];9]);
+                let mut prior_field=Field([[initial;48];9]);
+                let mut preview=PreviewSampler::new(b.clone(),tool,color,19,actual.size());
+                let mut stroke=Stroke::new(b,tool,color,19);
+                let mut former=Stroke::new(old,tool,color,19);
+                let (mut dabs,mut shown)=(vec![],vec![]);
+                for sample in [down,paused,moved] {
+                    preview.push_into(sample,&mut shown);
+                    stroke.push_into(sample,&mut actual,&mut dabs);
+                    former.push(sample,&mut prior_field);
+                    assert_eq!(shown,dabs);
+                }
+                stroke.finish_at_into(up,&mut actual,&mut dabs);
+                preview.finish_at_into(up,&mut shown);
+                former.finish_at(up,&mut prior_field);
+                assert_eq!(shown,dabs);
+                assert_eq!(dabs.len(),1);
+                assert_eq!(dabs[0].radius,8.);
+                assert_ne!(actual.0[4][16],initial);
+                assert_eq!(actual.0[4][25],initial);
+                assert_ne!(prior_field.0[4][25],initial);
+            }
+        }
+    }
+}
+
+#[test]
+fn source_painter_checkbox_and_active_drivers_gate_the_discrete_compatibility_flag() {
+    let mut src=json!({
+        "tip":"round","size":16.,"hardness":1.,"flow":1.,"spacing":0.25,
+        "pressureSize":false,"pressureOpacity":false,"painter":{"version":1,"enabled":true},
+        "dynamics":{"velocitySize":[0,0,1,0.125]}
+    });
+    for high in [false,true] {
+        let b=legacy_parameters(&src).unwrap().for_precision(high);
+        assert!(b.controls.painter_stamps && !b.continuous(Tool::Brush));
+        let mut disabled=b.clone();
+        disabled.dynamics.velocity_size=Default::default();
+        let disabled=disabled.for_precision(high);
+        assert!(!disabled.controls.painter_stamps && disabled.continuous(Tool::Brush));
+        assert!(disabled.supports_ink6());
+        let mut soft=b.clone();
+        soft.hardness=0.85;
+        let soft=soft.for_precision(high);
+        assert!(!soft.controls.painter_stamps && soft.supports_ink6());
+        assert!(!soft.continuous(Tool::Brush));
+        assert!(!b.at_contact(Tool::Smudge,high).controls.painter_stamps);
+    }
+    src["painter"]["enabled"]=json!(false);
+    assert!(!legacy_parameters(&src).unwrap().controls.painter_stamps);
+    let mut disabled=simple();
+    disabled["dynamics-properties"]=json!({
+        "velocity - effects size":false,"velocity profile - size":[0,0,1,0.125]
+    });
+    assert!(!open(&disabled).brush.controls.painter_stamps);
+    disabled["dynamics-properties"]=json!({
+        "velocity - effects size":true,"velocity profile - size":[0,0,1]
+    });
+    assert!(!open(&disabled).brush.controls.painter_stamps);
+}
+
+#[test]
 fn prbr_control_boundaries_are_distinct_from_raw_sensor_and_paper_curves() {
     let mut raw = simple();
     raw["head-properties"] = json!({"spacing":0.26049, "softness":0.0054});

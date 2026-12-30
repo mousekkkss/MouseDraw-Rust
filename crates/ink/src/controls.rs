@@ -93,6 +93,10 @@ pub struct Controls {
     /// before selecting the walker or consuming the first colour roll.
     #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
     pub neutral_smudge: bool,
+    /// The source painter stepped its velocity and physical stroke-size
+    /// profiles by real width-dependent spacing, even on a hard round pen.
+    #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
+    pub painter_stamps: bool,
 }
 
 fn no_pigment(scales: &[f32; 2]) -> bool {
@@ -143,6 +147,7 @@ impl<'de> Deserialize<'de> for Controls {
                 pigment: None,
                 match_sampler_random: false,
                 neutral_smudge: false,
+                painter_stamps: false,
             });
         }
         #[derive(Default, Deserialize)]
@@ -175,6 +180,7 @@ impl<'de> Deserialize<'de> for Controls {
             pigment: Option<crate::Pigment>,
             match_sampler_random: bool,
             neutral_smudge: bool,
+            painter_stamps: bool,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -195,6 +201,7 @@ impl<'de> Deserialize<'de> for Controls {
             pigment: c.pigment,
             match_sampler_random: c.match_sampler_random,
             neutral_smudge: c.neutral_smudge,
+            painter_stamps: c.painter_stamps,
         })
     }
 }
@@ -222,6 +229,7 @@ impl Default for Controls {
             pigment: None,
             match_sampler_random: false,
             neutral_smudge: false,
+            painter_stamps: false,
         }
     }
 }
