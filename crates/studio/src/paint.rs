@@ -17,6 +17,9 @@ use std::{
 // last observation is old. Never refresh this deadline just by rendering.
 const PREDICTION_LIFETIME: Duration = Duration::from_millis(16);
 const PREFIX_LIMIT: usize = 1536;
+// Also bound stamp trains which do not depend on their covering prefix.
+// A single fast jump can contain thousands of particle groups at low zoom.
+const STAMP_LIMIT: usize = 4096;
 
 #[derive(Default)]
 struct DisplayInk {
@@ -25,6 +28,8 @@ struct DisplayInk {
     // A partially opaque deposit depends on the whole covering prefix.
     // Never reuse an arbitrary suffix as its opacity or flow history.
     full_prefix: bool,
+    budget: usize,
+    frozen: bool,
     expires: Option<Instant>,
     sampler: Option<PreviewSampler>,
     dabs: Vec<Dab>,
@@ -97,6 +102,10 @@ impl DisplayInk {
             preview,
             predict,
             full_prefix,
+            budget: if full_prefix {PREFIX_LIMIT}
+                else if preview && !brush.continuous(spec.tool) {STAMP_LIMIT}
+                else {0},
+            frozen:false,
             expires: None,
             sampler,
             dabs: Vec::new(),
@@ -107,17 +116,21 @@ impl DisplayInk {
         line
     }
     fn point(&mut self, p: InkPoint) {
-        if !self.preview {
+        if !self.preview || self.frozen {
             return;
         }
         if let Some(sampler) = &mut self.sampler {
-            sampler.push_into(p, &mut self.dabs);
+            if self.budget==0 {
+                sampler.push_into(p, &mut self.dabs);
+            } else if !sampler.try_push_into(p,&mut self.dabs,self.budget) {
+                self.stop_sampling();
+                return;
+            }
             if self.predict {
                 self.expires = Some(Instant::now() + PREDICTION_LIFETIME);
             }
         }
         self.ends.push(self.discarded + self.dabs.len());
-        self.limit_prefix();
     }
     fn predict_until(&self, now: Instant, hz: f32, out: &mut Vec<Dab>) -> Option<Instant> {
         let deadline = self.expires.filter(|&d| d > now)?;
@@ -131,12 +144,17 @@ impl DisplayInk {
         if !self.preview || ack == 0 {
             return 0;
         }
-        self.ends[ack - 1]
+        // A suspended sampler has no entries for later raw observations.
+        self.ends.get(ack-1).or_else(||self.ends.last()).copied().unwrap_or(0)
             .saturating_sub(self.discarded)
             .min(self.dabs.len())
     }
     fn trim(&mut self, ack: usize) {
         let n = self.confirmed(ack);
+        if self.frozen && n==self.dabs.len() {
+            *self=Self::default();
+            return;
+        }
         if n > PREFIX_LIMIT {
             if self.full_prefix {
                 *self = Self::default();
@@ -147,11 +165,17 @@ impl DisplayInk {
             self.discarded += drop;
         }
     }
-    fn limit_prefix(&mut self) {
-        if self.full_prefix && self.dabs.len() > PREFIX_LIMIT {
-            // Keep raw points on Trail. Dropping this cache cannot change
-            // the final document, action recording, or a worker restart.
+    fn stop_sampling(&mut self) {
+        if self.full_prefix || self.dabs.is_empty() {
+            // An incomplete transfer has no trustworthy opacity history.
             *self = Self::default();
+        } else {
+            // Retain already displayed complete groups until the worker
+            // covers them, so the stroke does not blink backwards.
+            self.sampler=None;
+            self.frozen=true;
+            self.predict=false;
+            self.expires=None;
         }
     }
     fn history<'a>(&self, complete: &'a [Dab]) -> &'a [Dab] {
@@ -164,12 +188,15 @@ impl DisplayInk {
     fn seal(&mut self, up: Option<InkPoint>) {
         self.expires = None;
         if let Some(sampler) = self.sampler.take() {
-            if let Some(raw) = up {
+            if self.budget!=0 {
+                if !sampler.try_finish_into(up,&mut self.dabs,self.budget) {
+                    self.stop_sampling();
+                }
+            } else if let Some(raw) = up {
                 sampler.finish_at_into(raw, &mut self.dabs);
             } else {
                 sampler.finish_into(&mut self.dabs);
             }
-            self.limit_prefix();
         }
     }
 }
@@ -551,7 +578,7 @@ impl Paint {
         // Wake the writer immediately for ink that must come from real pixels.
         // Further coalesced samples stay in the contiguous input log until a
         // channel slot is known to be free, even under GPU or disk pressure.
-        let early = !t.display.preview || t.display.full_prefix
+        let early = !t.display.preview || t.display.full_prefix || t.display.frozen
             || (t.spec.tool == Tool::Eraser && t.spec.brush.opacity < 1.);
         if (early && t.in_flight == 0)
             || t.points.len().saturating_sub(t.sent) >= if early { 4 } else { 16 }
@@ -628,7 +655,7 @@ impl Paint {
         self.diagnostics.restart();
         self.lane = None;
         if let Some(t) = self.trails.front_mut() {
-            if t.ack > 0 && t.display.full_prefix {
+            if t.ack > 0 && (t.display.full_prefix || t.display.frozen) {
                 // Old confirmed pixels remain on screen until poll replays
                 // the point log. Their old prefix cannot be painted again.
                 t.display = DisplayInk::default();

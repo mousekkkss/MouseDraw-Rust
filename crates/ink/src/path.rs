@@ -1,4 +1,5 @@
 mod partition;
+mod feedback;
 use crate::dynamics::{Mark, Signals, Streams};
 use crate::liquid::Liquid;
 use crate::motion::Motion;
@@ -688,12 +689,16 @@ impl PreviewSampler {
     }
 
     pub fn push_into(&mut self, point: InkPoint, out: &mut Vec<Dab>) {
+        self.receive(point, out, || true);
+    }
+
+    fn receive(&mut self, point: InkPoint, out: &mut Vec<Dab>, permit:impl FnMut()->bool) -> bool {
         if self.brush.path_geometry(self.tool) {
-            return;
+            return true;
         }
-        let Some(point) = point.checked() else { return };
+        let Some(point) = point.checked() else { return true };
         if self.motion.duplicate(&self.brush, point) {
-            return;
+            return true;
         }
         let filtered = self
             .motion
@@ -701,7 +706,7 @@ impl PreviewSampler {
         let first = out.len();
         let before = self.cursor.point;
         let distance = self.cursor.distance;
-        preview(
+        if !preview(
             &self.brush,
             self.tool,
             self.color,
@@ -709,10 +714,13 @@ impl PreviewSampler {
             self.size,
             &mut self.cursor,
             out,
-        ).trace_preview(filtered, self.pull.is_none());
+        ).trace_preview(filtered, self.pull.is_none(), permit) {
+            return false;
+        }
         if let Some(pull) = &mut self.pull {
             pull.schedule(&self.brush, before, filtered, distance, out, first);
         }
+        true
     }
 
     pub fn predict(&self, horizon_us: u64) -> Option<InkPoint> {
@@ -741,7 +749,7 @@ impl PreviewSampler {
             &mut cursor,
             out,
         );
-        walker.trace_preview(filtered, self.pull.is_none());
+        walker.trace_preview(filtered, self.pull.is_none(), || true);
         if let Some(mut pull) = self.pull {
             drop(walker);
             pull.schedule(&self.brush, self.cursor.point, filtered, self.cursor.distance, out, first);
@@ -763,16 +771,16 @@ impl PreviewSampler {
         if let Some(point) = up {
             self.motion.latest = Some(Motion::sensors(&self.brush, point));
         }
-        self.seal(out, up.is_none())
+        self.seal(out, up.is_none(), || true)
     }
 
     /// Append the remaining end of the live trace. Do not send these dabs
     /// back as input, and drop the overlay when the real tiles are confirmed.
     pub fn finish_into(self, out: &mut Vec<Dab>) {
-        let _ = self.seal(out, true);
+        let _ = self.seal(out, true, || true);
     }
 
-    fn seal(mut self, out: &mut Vec<Dab>, synthetic: bool) -> Option<InkPoint> {
+    fn seal(mut self, out: &mut Vec<Dab>, synthetic: bool, permit:impl FnMut()->bool) -> Option<InkPoint> {
         let end = self.motion.latest?;
         if let Some(pull) = &mut self.pull {
             pull.releasing();
@@ -789,8 +797,9 @@ impl PreviewSampler {
             &mut self.cursor,
             out,
         );
-        if walker.cursor.point != Some(end) {
-            walker.trace_preview(end, self.pull.is_none());
+        if walker.cursor.point != Some(end) &&
+            !walker.trace_preview(end, self.pull.is_none(), permit) {
+            return None;
         }
         if self.pull.is_none() && (synthetic || self.tool == Tool::Smudge) {
             walker.cap(end);
@@ -860,13 +869,14 @@ struct Walker<'a, F> {
 }
 
 impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
-    fn trace_preview(&mut self, point: InkPoint, general: bool) {
+    fn trace_preview(&mut self, point: InkPoint, general: bool, mut permit:impl FnMut()->bool) -> bool {
         if self.tool == Tool::Smudge && general && let Some(start) = self.cursor.point {
             for pickup in crate::pull::pickups(start, point, self.brush.size) {
-                self.trace(pickup);
+                if !self.trace_while(pickup,&mut permit) { return false; }
             }
+            true
         } else {
-            self.trace(point);
+            self.trace_while(point,&mut permit)
         }
     }
 
@@ -885,8 +895,15 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
     }
 
     fn trace(&mut self, point: InkPoint) {
+        // The worker always processes every contact. The zero-sized
+        // predicate specializes away on that path.
+        self.trace_while(point, &mut || true);
+    }
+
+    fn trace_while(&mut self, point: InkPoint, permit:&mut impl FnMut()->bool) -> bool {
         let Some(start) = self.cursor.point.replace(point) else {
             if !self.cursor.break_before||self.brush.continuous(self.tool)||self.tool==Tool::Smudge{
+                if !permit() { return false; }
                 let at=self.cursor.distance;
                 self.cursor.next=at+self.stamp(point,at,false);
                 if self.brush.independent_dual() {
@@ -896,7 +913,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
             if self.brush.airbrush_hz > 0.0 {
                 self.cursor.spray_in = 1000.0 / self.brush.airbrush_hz as f64;
             }
-            return;
+            return true;
         };
         let dx = point.x as f64 - start.x as f64;
         let dy = point.y as f64 - start.y as f64;
@@ -938,12 +955,13 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
                     1
                 };
                 for i in 1..=steps {
+                    if !permit() { return false; }
                     let t = i as f64 / steps as f64;
                     self.stamp(start.between(point, t), origin + length * t, false);
                 }
             }
             self.cursor.distance = end;
-            return;
+            return true;
         }
         if length > 0.0 {
             let mut next = self.cursor.next;
@@ -985,6 +1003,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
                 }
             }
             while next <= limit {
+                if !permit() { return false; }
                 let t = ((next - origin) / length).clamp(0.0, 1.0);
                 let mut contact = start.between(point, t);
                 if classic {
@@ -1000,6 +1019,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
             self.cursor.next = if limit == end { next } else { end + 0.42 };
             if self.brush.independent_dual() {
                 while second <= limit {
+                    if !permit() { return false; }
                     let t = ((second - origin) / length).clamp(0., 1.);
                     second += self.stamp_second(start.between(point, t), second);
                 }
@@ -1012,6 +1032,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
         if self.brush.airbrush_hz > 0.0 && dt > 0.0 {
             let period = 1000.0 / self.brush.airbrush_hz as f64;
             while self.cursor.spray_in <= dt + 1e-6 {
+                if !permit() { return false; }
                 let t = (self.cursor.spray_in / dt).clamp(0.0, 1.0);
                 self.stamp(start.between(point, t), origin + length * t, true);
                 if self.brush.independent_dual() {
@@ -1022,6 +1043,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
             self.cursor.spray_in -= dt;
         }
         self.cursor.distance = end;
+        true
     }
 
     fn stamp_second(&mut self, point: InkPoint, distance: f64) -> f64 {

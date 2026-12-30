@@ -124,6 +124,107 @@ fn semi_transparent_worker_and_fallback_keep_thin_edges_and_lift() {
     }
 }
 
+fn particle_eraser(opacity:f32) -> StrokeSpec {
+    StrokeSpec {
+        brush: Brush {
+            size:4.5, hardness:0.6, opacity, flow:0.51,
+            scatter:0.16, spacing:0.005, count:12, stabilization:0.,
+            pressure_size:true,
+            ..Brush::studio_default(Tool::Eraser)
+        },
+        tool: Tool::Eraser,
+        ..pen(opacity)
+    }
+}
+
+#[test]
+fn long_jump_keeps_only_complete_unconfirmed_groups_and_never_a_partial_opacity_history() {
+    let doc=Document::new(8192,32,Depth::Sixteen).unwrap();
+    let mut regular=DisplayInk::new(&pen(1.),&doc,sample(0));
+    assert!(regular.preview && regular.predict);
+    assert_eq!(regular.budget,0);
+    let far=InkPoint::new(4012.5,16.5,0.78,12000);
+    regular.point(far);
+    assert!(regular.preview && !regular.frozen);
+    for up_only in [false,true] {
+        for opacity in [1.,0.79] {
+            let mut line=DisplayInk::new(&particle_eraser(opacity),&doc,sample(0));
+            assert!(line.preview && !line.predict);
+            assert_eq!(line.full_prefix,opacity<1.);
+            assert_eq!(line.budget,if opacity==1. {STAMP_LIMIT}else{PREFIX_LIMIT});
+            line.point(sample(1));
+            let prefix=line.dabs.clone();
+            let ends=line.ends.clone();
+            if up_only {line.seal(Some(far));} else {line.point(far);}
+            assert!(line.sampler.is_none());
+            if opacity<1. {
+                assert!(!line.preview && line.dabs.is_empty() && line.ends.is_empty());
+            } else {
+                assert!(line.frozen && line.preview);
+                line.point(sample(4));
+                assert_eq!(line.dabs,prefix);
+                assert_eq!(line.ends,ends);
+                assert_eq!(line.confirmed(usize::MAX),prefix.len());
+                assert!(line.confirmed(1)>0 && line.confirmed(1)<prefix.len());
+                line.trim(1);
+                assert!(line.frozen);
+                line.trim(usize::MAX);
+                assert!(!line.preview && line.dabs.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn suspended_particle_feedback_preserves_every_movement_and_the_lift_in_one_undo() {
+    let equal=|a:&Document,b:&Document| {
+        for y in 0..32 {
+            for x in [0,128] {
+                assert_eq!(a.current_plane().row(x,y,256),b.current_plane().row(x,y,256),
+                    "tile row {x},{y}");
+            }
+        }
+    };
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut doc=Document::new(256,32,depth).unwrap();
+        for y in 0..32 {
+            for x in [0,128] {
+                doc.active_mut().pixels.row_mut(x,y,256).fill([771,4626,27756,65535]);
+            }
+        }
+        for up_only in [false,true] {
+            let pen=particle_eraser(1.);
+            let down=InkPoint::new(8.5,16.5,0.72,1000);
+            let far=InkPoint::new(232.5,13.5,0.49,4000);
+            let back=InkPoint::new(158.5,21.5,0.68,7000);
+            let up=if up_only {far}else{InkPoint::new(190.5,24.5,0.2,10000)};
+            let mut direct=Editor::new(doc.clone());
+            assert!(direct.begin(pen.clone()));
+            direct.push(down);
+            if !up_only {direct.push(far);direct.push(back);}
+            assert!(direct.end_at(up));
+            for inline in [false,true] {
+                let mut shown=Editor::new(doc.clone());
+                let mut paint=Paint::default();
+                if inline {paint.disconnect();}
+                assert!(paint.start(&mut shown,pen.clone(),down));
+                if !up_only {paint.point(&mut shown,far);paint.point(&mut shown,back);}
+                paint.release_at(&mut shown,up,Instant::now());
+                let t=paint.trails.back().unwrap();
+                assert!(t.display.frozen && t.display.sampler.is_none());
+                assert_eq!(t.points.len(),if up_only{1}else{3});
+                assert_eq!(t.up,Some(up));
+                paint.finish_all(&mut shown,&mut Timing::default());
+                assert_eq!(paint.committed,1);
+                equal(shown.doc(),direct.doc());
+                assert!(shown.undo());
+                equal(shown.doc(),&doc);
+                assert!(!shown.undo());
+            }
+        }
+    }
+}
+
 fn read_pixels(gpu: &crate::gpu::Gpu, texture: &wgpu::Texture) -> Vec<u8> {
     use wgpu::*;
     let size = texture.size();

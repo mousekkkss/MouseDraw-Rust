@@ -9,7 +9,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, backdrop, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
+        options: [ink, jump, backdrop, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -169,7 +169,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   ink:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ink","round","smudge","measurement","controls","material","image-tip","opaque"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ink","jump","round","smudge","measurement","controls","material","image-tip","opaque"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -189,6 +189,15 @@ jobs:
             rustc -Vv
             lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
           } > environment.txt
+      - name: Check preview work when input jumps or ends at a distant point
+        if: inputs.suite == 'jump'
+        run: |
+          set -euo pipefail
+          mkdir -p target/ink-bench
+          cargo test --locked --release -p mousedraw-ink --lib paired_preview_jump -- --ignored --nocapture --test-threads=1 | tee jump.log
+          grep -o 'preview_jump .*' jump.log > target/ink-bench/jump.txt
+          test "$(wc -l < target/ink-bench/jump.txt)" -eq 2
+          cp environment.txt target/ink-bench/
       - name: Compare the direct path with and without a stationary texture span
         if: inputs.suite == 'opaque'
         run: |
