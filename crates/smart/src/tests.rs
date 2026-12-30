@@ -362,6 +362,75 @@ fn smart_instance_comp_isolated_from_its_peer_survives_movement_and_replacement(
 }
 
 #[test]
+fn replacement_groups_projects_by_variant_and_retains_each_flattened_page_once(){
+    use canvas::history::comps::{Book,Flags};
+    let ctx=Context::standalone();
+    let mut src=Document::new(20,18,Depth::Sixteen).unwrap();
+    src.active_mut().pixels.row_mut(0,0,20)[0]=[565,177,509,65535];
+    let mut top=Layer::empty(2,"上");
+    top.pixels.row_mut(0,0,20)[0]=[167,211,917,65535];
+    src.layers.push(top);
+    let mut b=Book::default();
+    let upper=b.add(&mut src,"上","",Flags::ALL).unwrap();
+    src.layers[1].visible=false;
+    let lower=b.add(&mut src,"下","",Flags::ALL).unwrap();
+    src.layers[0].visible=false;
+    let paper=b.add(&mut src,"纸张","",Flags::ALL).unwrap();
+    b.save(&mut src).unwrap();
+    let mut canvas=Document::new(20,18,Depth::Sixteen).unwrap();
+    let first=place(&mut canvas,make(src.clone()),Fit::Actual,true,CAP,&ctx).unwrap();
+    let mut item=info(&canvas,first).unwrap();
+    for (i,variant) in [upper,upper,lower,paper].into_iter().enumerate(){
+        let mut l=canvas.layer(first).unwrap().clone();
+        l.id=first+i as u64;
+        item.variant=Some(variant);item.store(&mut l).unwrap();
+        if i==0{*canvas.layer_mut(first).unwrap()=l;}else{canvas.layers.push(l);}
+    }
+    let input=make(src.clone());
+    let resident=input.resident(CAP,&ctx).unwrap();
+    let before=canvas.clone();
+    // Two and a half fresh pages can render every individual comp, but
+    // cannot hold three different outputs at once. Never commit a prefix.
+    assert!(replace_counted(&mut canvas,first,input,None,false,resident+PAGE*5/2,&ctx).is_err());
+    assert_eq!(before.assets,canvas.assets);
+    for l in &before.layers{assert!(l.pixels.same(&canvas.layer(l.id).unwrap().pixels));}
+    let input=make(src);
+    let size=input.bytes.len();
+    let budget=input.resident(CAP,&ctx).unwrap()+PAGE*7/2;
+    let change=replace_counted(&mut canvas,first,input,None,false,budget,&ctx).unwrap();
+    assert_eq!(change.instances,4);
+    assert!((size+PAGE*3..size+PAGE*4).contains(&change.retained));
+    let data=|i:u64|&canvas.layer(first+i).unwrap().pixels;
+    assert!(data(0).same(data(1)));
+    assert_eq!(data(1).pixel(0,0),[167,211,917,65535]);
+    assert_eq!(data(2).pixel(0,0),[565,177,509,65535]);
+    assert_eq!(data(3).pixel(0,0),[65535;4]);
+    canvas.layer_mut(first).unwrap().pixels.row_mut(0,0,20)[0][0]=310;
+    assert_eq!(canvas.layer(first+1).unwrap().pixels.pixel(0,0)[0],167);
+}
+
+#[test]
+fn same_transform_copies_share_their_projected_pages_while_masks_remain_independent(){
+    let ctx=Context::standalone();
+    let mut d=host();
+    let id=place(&mut d,make(scene()),Fit::Actual,false,CAP,&ctx).unwrap();
+    transform(&mut d,id,translate(2.,1.),CAP,&ctx).unwrap();
+    let mut peer=d.active_layer().clone();
+    peer.id=d.next_id();let other=peer.id;
+    peer.mask=Some(plane_mask(5763));peer.mask_default=293;peer.locked=true;peer.visible=false;
+    d.layers.push(peer);
+    replace(&mut d,id,make(scene()),None,false,CAP,&ctx).unwrap();
+    let a=d.layer(id).unwrap();let b=d.layer(other).unwrap();
+    assert!(a.pixels.same(&b.pixels));
+    assert_eq!(b.pixels.pixel(132,10),[123,234,345,65535]);
+    assert!(a.mask.is_none()&&b.locked&&!b.visible);
+    assert_eq!(b.mask.as_ref().unwrap().pixel(132,10)[3],5763);
+    fn plane_mask(alpha:u16)->Tiles{
+        let mut mask=Tiles::default();mask.row_mut(132,10,156)[0]=[0,0,0,alpha];mask
+    }
+}
+
+#[test]
 fn hidden_margins_follow_canvas_turns_flips_and_expansion_exactly(){
     use canvas::history::comps as model;
     let ctx=Context::standalone();

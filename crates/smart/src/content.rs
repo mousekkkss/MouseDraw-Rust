@@ -50,18 +50,40 @@ pub(super) fn refresh(d:&mut Document,id:u64,object:&Object,plane:&Tiles,free:&m
 /// Replace all ordinary copies in one transaction. A replacement with a
 /// different resolution inherits the same four document-space corners.
 pub fn replace(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,budget:usize,ctx:&Context)->Result<usize>{
+    Ok(replace_counted(d,id,s,fit,linked,budget,ctx)?.instances)
+}
+
+#[derive(Clone,Copy,Debug)]
+pub struct Replacement{
+    pub instances:usize,
+    /// New bytes, projections and metadata retained by this parent after
+    /// the worker's scratch and input document have been released.
+    pub retained:usize,
+}
+
+/// Build a candidate for an enclosing smart document. Only one layer
+/// comp and one transform need to be materialized at a time. The copies'
+/// masks, visibility, filters and source placement remain independent.
+pub fn replace_counted(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,
+    budget:usize,ctx:&Context)->Result<Replacement>{
+    ctx.checkpoint()?;
     d.validate()?;writable(d,id)?;
     let mut next=d.clone();
     upgrade(&mut next,id,budget,ctx)?;
     let root=info(&next,id)?;
     let copies=shared(&next,&root)?;
-    let (plane,mut free)=s.composite(budget,ctx)?;
+    let instances=copies.len();
+    let bookkeeping=instances.saturating_mul(2048+s.name.len()*2);
+    let resident=s.resident(budget,ctx)?;
+    let start=budget.checked_sub(resident).and_then(|v|v.checked_sub(bookkeeping)).ok_or(LIMIT)?;
+    let mut free=start;
     let variants=if copies.iter().any(|(_,o)|o.variant.is_some()){
         Some(canvas::history::comps::Book::load(&s.doc)?)
     }else{None};
-    let resident=if variants.is_some(){s.resident(budget,ctx)?}else{0};
+    type Batch=BTreeMap<[u64;9],Vec<(u64,Object)>>;
+    let mut groups=BTreeMap::<Option<i32>,Batch>::new();
     let scale=Matrix::rescale(s.size(),root.dimensions);
-    for (key,mut item) in copies.iter().cloned(){
+    for (key,mut item) in copies{
         ctx.checkpoint()?;
         item.update(&s);
         item.linked=linked;
@@ -73,19 +95,45 @@ pub fn replace(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,budge
             item.reset=scale.then(item.reset);
         }
         item.variant=item.variant.filter(|v|variants.as_ref().is_some_and(|b|b.find(*v).is_ok()));
-        if item.variant.is_some(){
-            let allowance=free.saturating_add(resident);
-            let (pixels,mut cap)=comps::image(&s,item.variant,allowance,1,ctx)?;
-            let prior=cap;
-            refresh(&mut next,key,&item,&pixels,&mut cap,ctx)?;
-            free=free.checked_sub(prior-cap).ok_or(LIMIT)?;
-        }else{
-            refresh(&mut next,key,&item,&plane,&mut free,ctx)?;
+        let matrix=item.matrix.0.map(|x|if x==0.{0}else{x.to_bits()});
+        groups.entry(item.variant).or_default().entry(matrix).or_default().push((key,item));
+    }
+    drop(variants);
+    for (variant,positions) in groups{
+        ctx.checkpoint()?;
+        let (image,room)=comps::image(&s,variant,resident+free,1,ctx)?;
+        let mut left=room.min(free);
+        let base=left;
+        let mut direct=false;
+        for items in positions.into_values(){
+            let matrix=items[0].1.matrix;
+            let prior=left;
+            let plane=project::instance(&image,s.size(),next.dimensions(),next.depth,matrix,&mut left,ctx)?;
+            if plane.same(&image){left=prior;direct=true;}
+            for (key,item) in items{
+                ctx.checkpoint()?;
+                mousedraw_filters::replace_base(&mut next,key,plane.clone(),left,ctx)?;
+                let layer=next.layer_mut(key).ok_or(MISS)?;
+                if !layer.pixels.same(&plane){
+                    let filtered=mds::plane_charge(&layer.pixels,left,ctx)?;
+                    left=left.checked_sub(filtered).ok_or(LIMIT)?;
+                }
+                item.store(layer)?;
+            }
+        }
+        free=free.checked_sub(base-left).ok_or(LIMIT)?;
+        // A 1:1 projection may retain the freshly flattened image itself.
+        // Source pages that an ordinary single layer already owns were
+        // included in resident. All other retained images count once.
+        if direct&&!s.doc.layers.iter().any(|l|l.pixels.same(&image)){
+            let charge=mds::plane_charge(&image,free,ctx)?;
+            free=free.checked_sub(charge).ok_or(LIMIT)?;
         }
     }
+    let retained=s.bytes.len().saturating_add(bookkeeping).saturating_add(start-free);
     next.assets.insert(root.key(),s.bytes);
     publish(d,next,ctx)?;
-    Ok(copies.len())
+    Ok(Replacement{instances,retained})
 }
 pub fn embed(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<usize>{
     writable(d,id)?;

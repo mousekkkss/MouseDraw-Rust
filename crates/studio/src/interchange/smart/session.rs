@@ -48,10 +48,20 @@ fn checked(d:&mut Desk,key:u64,revision:u64)->Result<&mut mousedraw_canvas::Edit
     Ok(editor)
 }
 fn rebuild(mut source:Document,mut chain:Vec<Step>,budget:usize,ctx:&Work)->Result<Vec<Step>>{
+    const BUDGET:&str="多层智能对象同时保存超出内存预算，未更新父工程。请提高预算或先另存内部原稿";
+    let mut retained=0usize;
+    let mut last=0usize;
     for step in &mut chain{
         ctx.checkpoint()?;
-        let input=smart::Source::from_document(source,&step.name,budget,ctx)?;
-        smart::replace(&mut step.doc,step.layer,input,None,false,budget,ctx)?;
+        // All previously built parents stay live until the transaction
+        // commits. The encoder needs its own scratch above that storage.
+        let room=budget.checked_sub(retained).ok_or(BUDGET)?;
+        let input=smart::Source::from_document(source,&step.name,room,ctx)?;
+        // replace_counted reserves its input document, i.e. the immediately
+        // preceding step. Credit only that step, never the older ancestors.
+        let swap=smart::replace_counted(&mut step.doc,step.layer,input,None,false,room+last,ctx)?;
+        last=swap.retained;
+        retained=retained.checked_add(last).filter(|&n|n<=budget).ok_or(BUDGET)?;
         source=step.doc.clone();
     }
     Ok(chain)
@@ -295,5 +305,53 @@ impl Sessions{
         if wait>0.{d.context.request_repaint_after(Duration::from_secs_f64(wait.min(4.)));return Ok(());}
         row.blocked=true;
         self.request(d,Intent::Auto)
+    }
+}
+
+#[cfg(test)]
+mod budget_tests{
+    use super::*;
+    const CAP:usize=48*MIB;
+    fn paper()->Document{
+        let mut d=Document::new(19,11,Depth::Sixteen).unwrap();
+        d.paper=None;
+        d.active_mut().pixels.row_mut(4,6,19)[0]=[107,8102,303,52791];
+        d
+    }
+    fn chain(ctx:&Work)->Vec<Step>{
+        (0..3).map(|i|{
+            let mut doc=paper();
+            let input=smart::Source::from_document(paper(),"原稿",CAP,ctx).unwrap();
+            let layer=smart::place(&mut doc,input,smart::Fit::Actual,false,CAP,ctx).unwrap();
+            Step{child:i+1,parent:i+2,layer,expected:0,name:"原稿".into(),replace_last:false,doc}
+        }).collect()
+    }
+    #[test]
+    fn rebuilding_three_parents_accounts_for_the_older_staged_revisions(){
+        let ctx=Work::standalone();
+        let mut first=paper();
+        let mut state=0x93fa_7bd1u32;
+        let raw=(0..(384<<10)).map(|_|{
+            state^=state<<13;state^=state>>17;state^=state<<5;
+            state as u8
+        }).collect::<Vec<_>>();
+        first.assets.insert("sample.bin".into(),raw.into());
+        let complete=rebuild(first.clone(),chain(&ctx),CAP,&ctx).unwrap();
+        let inputs=std::iter::once(&first).chain(complete.iter().map(|s|&s.doc));
+        let mut tight=0;
+        for (doc,step) in inputs.clone().zip(&complete){
+            let item=smart::info(&step.doc,step.layer).unwrap();
+            let bytes=step.doc.assets[&item.key()].len();
+            assert!(bytes>320<<10);
+            tight=tight.max(mousedraw_mds::embedded_reservation(doc)+2*bytes+(64<<10));
+        }
+        // This is a real admission boundary, not a too-small-single-file
+        // check. Each parent fits if the earlier outputs have been dropped.
+        for (input,mut step) in inputs.zip(chain(&ctx)){
+            let source=smart::Source::from_document(input.clone(),"原稿",tight,&ctx).unwrap();
+            smart::replace(&mut step.doc,step.layer,source,None,false,tight,&ctx).unwrap();
+        }
+        assert!(rebuild(first.clone(),chain(&ctx),tight,&ctx).is_err());
+        assert_eq!(first.active_layer().pixels.pixel(4,6),[107,8102,303,52791]);
     }
 }
