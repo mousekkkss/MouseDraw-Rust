@@ -22,6 +22,14 @@ function Convert-TestJson($Data) { return Convert-TestBytes (ConvertTo-Json -Inp
 function Get-TestHash([byte[]] $Data) {
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Data)).ToLowerInvariant()
 }
+function Confirm-TestReadLocked([string] $Path) {
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $writer = $null
+    try { $writer = [IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Write,$share) }
+    catch [IO.IOException] { $script:checks++; return }
+    finally { if ($writer) { $writer.Dispose() } }
+    throw 'Staged payload or old file still writable while being verified.'
+}
 
 # Default-deny external interfaces. Specific scenarios below provide responses.
 function Invoke-MdTool { throw 'Offline test cannot start external programs.' }
@@ -201,6 +209,10 @@ function Test-MdWindows([string] $Folder) {
             return [version]'1.0.0.0'
         }
         if ($hash -cne $script:payloadHash) { throw 'unknown PE' }
+        if ($File -cne $target) {
+            Confirm-TestReadLocked $target
+            Confirm-TestReadLocked $File
+        }
         if ($script:failure -eq 'unsigned') { throw '缺少签名' }
         if ($script:failure -eq 'after' -and $File -ceq $target) { throw '模拟发布后校验失败' }
         return [version]'2.0.0.0'
@@ -226,6 +238,11 @@ function Test-MdWindows([string] $Folder) {
     $script:failure = 'foreign'
     Confirm-Refused { Update-MdWindows $script:record $script:pin $target $false } 'foreign application' '旧版'
     Confirm-Test ($script:fetches -eq 0) 'no binaries before target verification'
+    $script:failure = ''
+    $busy = [IO.File]::OpenRead($target)
+    try { Confirm-Refused { Update-MdWindows $script:record $script:pin $target $false } 'externally locked destination' }
+    finally { $busy.Dispose() }
+    Confirm-Test ((Get-MdHash $target) -ceq $old) 'locked file untouched'
     foreach ($reason in @('hash','unsigned','after')) {
         $script:failure = $reason
         $pattern = @{hash = 'SHA-256'; unsigned = '签名'; after = '已恢复'}
@@ -279,7 +296,8 @@ function Test-MdAndroid([string] $Folder) {
             $file = $Arguments[-1]
             $isNew = (Get-MdHash $file) -ceq $script:payloadHash
             if ($Program -eq 'java') {
-                if ($cmd -notmatch '^-jar signer verify --verbose --print-certs ') { throw 'unexpected verification' }
+                if ($cmd -notmatch '^-Xmx512m .* -jar signer verify --verbose --print-certs ') { throw 'unexpected verification' }
+                Confirm-TestReadLocked $file
                 $key = if ($script:fault -eq 'otherKey' -and -not $isNew) { 'c' * 64 } else { $script:androidPin }
                 return "Verified using v2 scheme (APK Signature Scheme v2): true`nSigner #1 certificate SHA-256 digest: $key"
             }
@@ -314,6 +332,7 @@ function Test-MdAndroid([string] $Folder) {
             }
             "install -r $package" {
                 if ($Arguments.Count -ne 5) { throw 'unsafe install flags' }
+                Confirm-TestReadLocked $package
                 $script:installs.Add($device)
                 if ($script:fault -eq 'partial' -and $device -ceq 'USB100') { return 'Failure [synthetic]' }
                 $script:updated[$device] = $true

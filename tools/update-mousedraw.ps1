@@ -363,15 +363,27 @@ function Publish-MdWindows(
     if ([IO.Path]::GetDirectoryName($Target) -cne [IO.Path]::GetDirectoryName($Staged)) {
         throw '替换文件必须位于原安装目录。'
     }
-    Assert-MdPayload $Staged $Entry
-    if ((Get-MdWindowsIdentity $Staged $Pin) -ne $Desired) { throw '下载程序版本和已签清单不一致。' }
-    if ((Get-MdWindowsState $Target) -cne $Before) { throw '更新期间原文件已变化。' }
-    Assert-MdClosed
+    $oldHash = $Before.Split('/')[-1]
     Assert-MdPath $Target -Writable
     Assert-MdPath $Staged
-    $oldHash = $Before.Split('/')[-1]
+    # ReplaceFile needs read and delete access on the old file. Deny
+    # concurrent writers but allow that rename, and release *both* handles
+    # before postflight so that restoring the backup remains possible.
+    $sharing = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+    $targetRead = [IO.File]::Open($Target,[IO.FileMode]::Open,[IO.FileAccess]::Read,$sharing)
     try {
-        [IO.File]::Replace($Staged,$Target,$backup,$false)
+        try {
+            $stageRead = [IO.File]::OpenRead($Staged)
+            try {
+                Assert-MdPayload $Staged $Entry
+                if ((Get-MdWindowsIdentity $Staged $Pin) -ne $Desired) { throw '下载程序版本和已签清单不一致。' }
+                if ((Get-MdWindowsState $Target) -cne $Before) { throw '更新期间原文件已变化。' }
+                Assert-MdClosed
+                Assert-MdPath $Target -Writable
+                Assert-MdPath $Staged
+            } finally { $stageRead.Dispose() }
+            [IO.File]::Replace($Staged,$Target,$backup,$false)
+        } finally { $targetRead.Dispose() }
         if ((Get-MdHash $backup) -cne $oldHash) { throw '原程序在替换瞬间有冲突。' }
         Assert-MdPayload $Target $Entry
         if ((Get-MdWindowsIdentity $Target $Pin) -ne $Desired) { throw '替换后的程序版本异常。' }
@@ -471,7 +483,7 @@ function Invoke-MdTool([string] $Program, [string[]] $Arguments, [string] $Purpo
     $sink = $null
     try {
         if (-not $process.Start()) { throw '无法启动本机工具。' }
-        $errors = $process.StandardError.ReadToEndAsync()
+        $errors = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null,$timeout.Token)
         if ($Destination) {
             $cap = 2GB - 1
             $sink = [IO.FileStream]::new($Destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
@@ -529,7 +541,8 @@ function Invoke-MdAdb([hashtable] $Sdk, [string] $Id, [string[]] $Arguments, [st
 
 function Get-MdApkIdentity([hashtable] $Sdk, [string] $File, [string] $Pin) {
     Assert-MdPin $Pin
-    $signature = Invoke-MdTool $Sdk.Java @('-jar',$Sdk.Signer,'verify','--verbose','--print-certs',$File) 'APK 验签'
+    $signature = Invoke-MdTool $Sdk.Java @('-Xmx512m','-Duser.language=en','-Duser.country=US',
+        '-jar',$Sdk.Signer,'verify','--verbose','--print-certs',$File) 'APK 验签'
     $certs = [regex]::Matches($signature,'(?m)^Signer #([0-9]+) certificate SHA-256 digest:[ \t]*([0-9a-fA-F]{64})[ \t]*\r?$')
     if ($certs.Count -ne 1 -or $certs[0].Groups[1].Value -cne '1' -or $certs[0].Groups[2].Value -ine $Pin -or
         $signature -cnotmatch '(?m)^Verified using v(?:2|3|3\.1) scheme [^\r\n]*:[ \t]*true[ \t]*\r?$') {
@@ -551,7 +564,7 @@ function Assert-MdAndroidClosed([hashtable] $Sdk, [string] $Id) {
     $state = Invoke-MdAdb $Sdk $Id @('get-state') '检查设备状态'
     if ($state -cne 'device') { throw '设备离线或未授权。' }
     $names = Invoke-MdAdb $Sdk $Id @('shell','ps','-A','-o','NAME') '检查运行状态'
-    if ($names -cnotmatch '\ANAME[ \t]*\r?\n' -or $names -cmatch '(?m)^[ \t]*studio\.mousedraw(?::\S+)?[ \t]*\r?$') {
+    if ($names -cnotmatch '\ANAME[ \t]*\r?\n' -or $names -cmatch '(?m)^[ \t]*studio\.mousedra(?:w(?::\S+)?)?[ \t]*\r?$') {
         throw '请先保存并正常关闭 Android 应用，且确保可以查询进程。'
     }
 }
@@ -567,7 +580,12 @@ function Get-MdInstalled([hashtable] $Sdk, [string] $Id, [string] $Folder, [stri
     $remote = $Matches[1]
     $local = [IO.Path]::Combine($Folder, "$([guid]::NewGuid().ToString('N')).apk")
     Invoke-MdAdb $Sdk $Id @('exec-out','cat',$remote) '读取已安装 APK' $local
-    try { return Get-MdApkIdentity $Sdk $local $Pin }
+    try {
+        Assert-MdPath $local
+        $read = [IO.File]::OpenRead($local)
+        try { return Get-MdApkIdentity $Sdk $local $Pin }
+        finally { $read.Dispose() }
+    }
     finally { Remove-MdTemporary $local }
 }
 
@@ -586,6 +604,17 @@ function Install-MdBatch(
     [hashtable] $Sdk, [string[]] $Ids, [hashtable] $Release, [string] $Folder, [string] $Package, [bool] $Explicit
 ) {
     Assert-MdSelection $Ids
+    Assert-MdPath $Package
+    # Keep the exact verified bytes in place while Java, aapt and adb open
+    # the APK separately, across every device in this batch.
+    $read = [IO.File]::OpenRead($Package)
+    try { Invoke-MdBatch $Sdk $Ids $Release $Folder $Package $Explicit }
+    finally { $read.Dispose() }
+}
+
+function Invoke-MdBatch(
+    [hashtable] $Sdk, [string[]] $Ids, [hashtable] $Release, [string] $Folder, [string] $Package, [bool] $Explicit
+) {
     $entry = $Release.Files[$script:Apk]
     $pin = $Release.AndroidCert
     Assert-MdPayload $Package $entry
@@ -641,7 +670,8 @@ function Install-MdBatch(
                 $job.Detail = "已通过保留数据安装和签名复核，版本 $($candidate.Version)。"
             } catch {
                 $job.Status = if ($started) { 'VerifyDevice' } else { 'Blocked' }
-                $job.Detail = $_.Exception.Message
+                $job.Detail = if ($started) { "已尝试保留数据安装，请先复核设备。$($_.Exception.Message)" }
+                    else { $_.Exception.Message }
             }
         }
         [pscustomobject]@{ Serial = $id; Status = $job.Status; Detail = $job.Detail }
@@ -667,7 +697,7 @@ function Update-MdAndroid(
             Write-Output "$($result.Serial) [$($result.Status)] $($result.Detail)"
         }
         if (@($report | Where-Object { $_.Status -notin @('Current','Updated') }).Count -ne 0) {
-            throw '部分设备未完成。保留应用和本地资料，请逐台复核后再试。'
+            throw '部分设备未完成。请先逐台复核，切勿卸载或清除数据。回退需同签名且版本代码更高的正式包。'
         }
     } finally {
         if ($owned) { Remove-MdTemporary $package }
