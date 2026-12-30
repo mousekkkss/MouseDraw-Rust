@@ -227,6 +227,20 @@ mod tests{
     use super::*;
     use mousedraw_canvas::Depth;
     #[test]
+    fn zero_opacity_moves_never_queue_source_repair_or_a_replacement(){
+        let mut d=Desk::new(Default::default(),true,None);
+        let mut doc=Document::new(64,32,Depth::Sixteen).unwrap();
+        doc.selection=Some(Selection::rectangle(doc.dimensions(),[4,5],[16,22]));
+        doc.active_mut().pixels.row_mut(4,5,16).fill([9654,48102,14980,65535]);
+        d.editor=mousedraw_canvas::Editor::new(doc);
+        d.gallery.open=false;
+        let mut p=Patch{style:Style::Move,opacity:Some(0.),..Default::default()};
+        let target=Placement::new(Stamp::new(&d),[4.,5.],[30.,0.]);
+        p.submit(&d,target).unwrap();
+        assert!(!p.busy()&&!p.editing()&&!d.editor.can_undo());
+        assert_eq!(d.editor.doc().active_layer().pixels.pixel(4,5),[9654,48102,14980,65535]);
+    }
+    #[test]
     fn destination_patch_and_selection_move_together_without_touching_donor(){
         let mut d=Document::new(109,34,Depth::Sixteen).unwrap();
         let blue=[1158,5503,61448,65535];let brown=[33863,11716,2292,65535];

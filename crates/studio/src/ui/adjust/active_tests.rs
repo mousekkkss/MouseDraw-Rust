@@ -103,3 +103,89 @@ fn stale_dials_and_number_pads_cannot_edit_the_next_tool() {
     assert!(!d.shell.adjust.dragging());
     assert_eq!(d.brush(), &b);
 }
+
+#[test]
+fn shape_width_arms_the_outline_only_on_release_and_bucket_keeps_its_own_alpha() {
+    let mut d = tablet(Mode::Tablet);
+    let brushes = d.brushes.clone();
+    assert!(d.run_command(274));
+    settle(&mut d);
+    let before = d.paths.preferences().clone();
+    let size = d.shell.adjust.hits[0].unwrap().area.center();
+    let before_size = d.paths.shape_rail(true);
+    for end in [Phase::Cancel, Phase::Up] {
+        send(&mut d, size, Phase::Down);
+        assert!(d.shell.adjust.dragging());
+        assert_eq!(d.paths.preferences(), &before);
+        send(&mut d, size, end);
+        if end == Phase::Cancel { assert_eq!(d.paths.preferences(), &before); }
+    }
+    assert!(d.paths.shape_rail(true) > before_size);
+    assert_eq!(serde_json::to_value(d.paths.preferences()).unwrap()["stroke"], true);
+    assert!(d.adjust_special_amount(21, false));
+    assert!((d.paths.shape_rail(false) - 21.).abs() < 0.001);
+    assert!(d.run_command(269));
+    settle(&mut d);
+    let size = Binding::for_desk(&d, Size).unwrap();
+    size.set(&mut d, 37.6);
+    assert_eq!(d.bucket.settings.options.diameter, 38);
+    assert!(d.adjust_special_amount(48, false));
+    assert_eq!(d.bucket.settings.options.opacity, 31457);
+    assert_eq!(d.brushes, brushes);
+    assert!(!d.editor.can_undo());
+}
+
+#[test]
+fn a_gradient_layer_uses_a_provisional_opacity_and_one_history_entry() {
+    use mousedraw_canvas::{Document, Editor, Depth};
+    use mousedraw_fill as fill;
+    let mut d = tablet(Mode::Tablet);
+    let mut doc = Document::new(96, 64, Depth::Sixteen).unwrap();
+    let spec = fill::Spec::new(doc.dimensions(), fill::Ramp::default());
+    fill::save(doc.active_mut(), &spec).unwrap();
+    doc.active_mut().opacity = 42119;
+    let before = doc.active_layer().metadata.clone();
+    d.editor = Editor::new(doc);
+    d.view = crate::View::new([96, 64]);
+    d.gradient.settings.layer = true;
+    d.gradient.settings.opacity = 51767;
+    assert!(d.run_command(270));
+    settle(&mut d);
+    assert!(d.gradient_rail_target().is_some());
+    assert!(d.shell.adjust.hits[0].is_none());
+    let r = d.shell.adjust.hits[1].unwrap().area;
+    for end in [Phase::Cancel, Phase::Up] {
+        send(&mut d, r.center(), Phase::Down);
+        assert!(d.shell.adjust.dragging());
+        for i in 1..=5 {
+            send(&mut d, r.center() - vec2(0., i as f32 * 2.), Phase::Move);
+        }
+        d.tick_gradient();
+        assert!(d.shell.adjust.gradient_preview(&d).is_some());
+        assert_eq!(d.editor.doc().active_layer().opacity, 42119);
+        assert!(!d.editor.can_undo());
+        send(&mut d, r.center(), end);
+        settle(&mut d);
+        assert!(d.shell.adjust.gradient_preview(&d).is_none());
+        if end == Phase::Cancel {
+            assert_eq!(d.editor.doc().active_layer().opacity, 42119);
+            assert!(!d.editor.can_undo());
+        }
+    }
+    assert_eq!(d.editor.doc().active_layer().opacity, 32768);
+    assert_eq!(d.gradient.settings.opacity, 51767);
+    assert_eq!(d.editor.doc().active_layer().metadata, before);
+    assert!(d.editor.undo());
+    assert_eq!(d.editor.doc().active_layer().opacity, 42119);
+    assert!(!d.editor.can_undo());
+    d.editor.edit("锁定", |d| { d.active_mut().lock_pixels = true; Ok(()) }).unwrap();
+    settle(&mut d);
+    let revision = d.editor.revision();
+    assert!(d.adjust_special_amount(44, false));
+    assert_eq!(d.editor.revision(), revision);
+    assert_eq!(d.editor.doc().active_layer().opacity, 42119);
+    d.gradient.settings.layer = false;
+    assert!(d.adjust_special_amount(44, false));
+    assert_eq!(d.gradient.settings.opacity, 28835);
+    assert_eq!(d.editor.revision(), revision);
+}
