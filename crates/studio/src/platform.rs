@@ -98,6 +98,8 @@ pub enum Request {
     RestoreAndroid,
     /// Return exactly one issued copy to the Android cache owner. Never a source file.
     ReleaseAndroidCopy(PathBuf),
+    /// 0 retains the existing policy, 1 matches the full workbench, 2 the independent studio.
+    TouchPolicy { profile: u8, palm: bool },
     OpenBatch,
     PickDirectory {
         title: String,

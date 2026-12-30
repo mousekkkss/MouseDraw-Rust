@@ -90,6 +90,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     }
 
     boolean active() { return active; }
+    void touchPolicy(int packed) { input.policy(packed); }
 
     void resetInput() {
         editBack.reset();

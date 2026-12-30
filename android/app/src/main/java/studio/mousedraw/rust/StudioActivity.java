@@ -309,6 +309,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 9 -> documents.openBatch();
             case 11 -> documents.restoreAndroid();
             case 12 -> documents.releaseCopy(argument);
+            case 13 -> surface.touchPolicy(Integer.parseInt(argument));
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }
     }

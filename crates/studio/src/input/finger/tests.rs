@@ -1,0 +1,174 @@
+use super::*;
+use crate::gesture::Barrel;
+use crate::{Event, Request};
+use std::path::PathBuf;
+
+fn desk(profile: Profile) -> Desk {
+    let mut d = Desk::new(PathBuf::new(), true, None);
+    d.size = [1280, 800];
+    for i in 1..=3 { let _ = d.run(Duration::from_millis(i * 16)); }
+    d.controls.apply_profile(profile);
+    d.finger_paint = true;
+    d
+}
+
+fn touch(d: &mut Desk, id: u64, phase: Phase, x: f32, time_us: u64) {
+    let point = d.view.rect.center() + egui::vec2(x, 0.);
+    d.event(Event::Pointer(Pointer {
+        source: Source::Finger, id, phase, x: point.x * d.ppp, y: point.y * d.ppp,
+        time_us, pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0., buttons: 1,
+    }));
+}
+
+#[test]
+fn full_workbench_delays_only_finger_down_and_short_taps_commit_once() {
+    let mut d = desk(Profile::Workbench);
+    touch(&mut d, 1, Phase::Down, 0., 0);
+    touch(&mut d, 1, Phase::Move, 2., 800);
+    assert!(d.input.finger_hold.is_some());
+    assert!(!d.editor.drawing() && !d.paint.busy());
+    touch(&mut d, 1, Phase::Up, 2., 10_000);
+    d.finish_ink();
+    assert!(d.editor.can_undo());
+    assert!(d.editor.doc().stored_tiles() > 0);
+    d.undo();
+    assert!(!d.editor.can_undo());
+}
+
+#[test]
+fn historical_hold_and_timer_both_cancel_the_provisional_ink() {
+    for (profile, delay) in [(Profile::Workbench, 420_000), (Profile::Studio, 425_000)] {
+        let mut d = desk(profile);
+        touch(&mut d, 1, Phase::Down, 0., 0);
+        assert_eq!(d.editor.drawing(), profile == Profile::Studio);
+        touch(&mut d, 1, Phase::Move, 3., delay - 1);
+        assert!(d.editor.drawing());
+        touch(&mut d, 1, Phase::Move, 3., delay);
+        assert_eq!(d.input.sampling, Some((Source::Finger, 1)));
+        assert!(!d.editor.drawing());
+        touch(&mut d, 1, Phase::Up, 3., delay + 10);
+        assert!(d.input.sampling.is_none() && d.input.finger_hold.is_none());
+        d.finish_ink();
+        assert_eq!(d.editor.doc().stored_tiles(), 0);
+        assert!(!d.editor.can_undo());
+        touch(&mut d, 2, Phase::Down, 0., 2 * delay);
+        d.input.finger_hold.as_mut().unwrap().born = Instant::now() - Duration::from_secs(1);
+        let ctx = d.context.clone();
+        d.tick_finger_hold(&ctx);
+        assert_eq!(d.input.sampling, Some((Source::Finger, 2)));
+        touch(&mut d, 2, Phase::Cancel, 0., 4 * delay);
+        assert!(d.input.sampling.is_none());
+        assert!(!d.editor.can_undo());
+    }
+}
+
+#[test]
+fn leaving_the_hold_area_disarms_sampling_even_after_a_return() {
+    let mut d = desk(Profile::Workbench);
+    touch(&mut d, 1, Phase::Down, 0., 0);
+    touch(&mut d, 1, Phase::Move, 8., 2000);
+    assert!(d.input.finger_hold.is_none());
+    touch(&mut d, 1, Phase::Move, 0., 600_000);
+    assert!(d.input.sampling.is_none() && d.editor.drawing());
+    touch(&mut d, 1, Phase::Up, 0., 610_000);
+    d.finish_ink();
+    assert!(d.editor.can_undo());
+}
+
+#[test]
+fn second_finger_before_first_mark_enters_navigation_without_a_dot() {
+    let mut d = desk(Profile::Workbench);
+    let before = d.view.zoom;
+    touch(&mut d, 1, Phase::Down, -80., 0);
+    touch(&mut d, 2, Phase::Down, 80., 100);
+    touch(&mut d, 2, Phase::Move, 160., 200);
+    assert!(d.view.zoom > before);
+    touch(&mut d, 2, Phase::Up, 160., 300);
+    let pan = d.view.pan;
+    touch(&mut d, 1, Phase::Move, -78., 350);
+    assert_eq!(d.view.pan, pan);
+    touch(&mut d, 1, Phase::Move, -52., 400);
+    assert_ne!(d.view.pan, pan);
+    touch(&mut d, 1, Phase::Up, -52., 450);
+    d.finish_ink();
+    assert!(!d.editor.can_undo() && !d.paint.busy());
+    assert_eq!(d.editor.doc().stored_tiles(), 0);
+}
+
+#[test]
+fn cancel_back_rotation_and_tool_change_do_not_replay_waiting_points() {
+    let mut d = desk(Profile::Workbench);
+    for step in 0..4 {
+        d.select_tool(Tool::Brush);
+        touch(&mut d, 1, Phase::Down, 0., 0);
+        assert!(d.input.finger_hold.is_some());
+        match step {
+            0 => touch(&mut d, 1, Phase::Cancel, 0., 1),
+            1 => d.event(Event::Back),
+            2 => d.event(Event::Interrupted),
+            _ => d.select_tool(Tool::Eraser),
+        }
+        assert!(d.input.finger_hold.is_none());
+        touch(&mut d, 1, Phase::Up, 0., 10_000);
+        assert!(!d.editor.drawing() && !d.editor.can_undo());
+    }
+}
+
+#[test]
+fn ui_and_ruler_contacts_never_join_the_finger_paint_timer() {
+    let mut d = desk(Profile::Workbench);
+    d.shell.settings = true;
+    touch(&mut d, 1, Phase::Down, 0., 1);
+    assert!(d.input.finger_hold.is_none());
+    touch(&mut d, 1, Phase::Up, 0., 100);
+    d.shell.settings = false;
+    d.tracing.select(mousedraw_rulers::Tool::Line);
+    assert!(!d.touch_can_sample());
+    touch(&mut d, 2, Phase::Down, 0., 200);
+    assert!(d.input.finger_hold.is_none() && !d.editor.drawing());
+    assert!(d.input.gesture.contains(2));
+    touch(&mut d, 2, Phase::Up, 0., 300);
+    d.tracing.select(mousedraw_rulers::Tool::Off);
+    d.selection_restore_tool(Some(335));
+    assert!(!d.touch_can_sample());
+    d.selection_restore_tool(None);
+    assert!(d.touch_can_sample());
+}
+
+#[test]
+fn pen_barrel_bypasses_pending_touch_and_never_creates_a_phantom_mark() {
+    let mut d = desk(Profile::Workbench);
+    assert_eq!(d.controls.barrel, Barrel::Pick);
+    touch(&mut d, 4, Phase::Down, 0., 0);
+    let point = d.view.rect.center() * d.ppp;
+    let mut pen = Pointer {
+        source: Source::Pen, id: 7, phase: Phase::Down, x: point.x, y: point.y,
+        time_us: 1234, pressure: 0.3, tilt_x: 0., tilt_y: 0., azimuth: 0., buttons: 3,
+    };
+    d.event(Event::Pointer(pen));
+    assert!(d.input.finger_hold.is_none());
+    assert_eq!(d.input.sampling, Some((Source::Pen, 7)));
+    pen.phase = Phase::Up;
+    d.event(Event::Pointer(pen));
+    touch(&mut d, 4, Phase::Up, 0., 100_000);
+    assert!(!d.editor.can_undo());
+    pen.phase = Phase::Down;
+    pen.buttons = 1;
+    pen.time_us = 101_000;
+    d.event(Event::Pointer(pen));
+    assert!(d.editor.drawing());
+    pen.phase = Phase::Cancel;
+    d.event(Event::Pointer(pen));
+}
+
+#[test]
+fn enabled_profile_is_dispatched_to_android_once_per_change() {
+    let mut d = desk(Profile::Studio);
+    let _ = d.run(Duration::from_millis(80));
+    let _ = d.run(Duration::from_millis(96));
+    assert_eq!(d.requests.iter().filter(|r| matches!(r,
+        Request::TouchPolicy { profile: 2, palm: true })).count(), 1);
+    d.controls.palm_guard = false;
+    let _ = d.run(Duration::from_millis(112));
+    assert!(d.requests.iter().any(|r| matches!(r, Request::TouchPolicy { profile: 2, palm: false })));
+}

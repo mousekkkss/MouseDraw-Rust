@@ -8,7 +8,39 @@ use std::{
 };
 const TAP: f32 = 5.;
 const MIN_SPAN: f32 = 10.;
-const PICK_DELAY: Duration = Duration::from_millis(420);
+
+/// Optional historical behavior, independent of the selected UI layout.
+/// Existing settings with no profile retain the current gesture rules.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Profile {
+    #[default]
+    Auto,
+    Workbench,
+    Studio,
+}
+
+impl Profile {
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::Workbench => "完整工作台",
+            Self::Studio => "独立画室",
+        }
+    }
+    pub(crate) fn platform_code(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Workbench => 1,
+            Self::Studio => 2,
+        }
+    }
+    pub(crate) fn pick_delay(self) -> Duration {
+        Duration::from_millis(if self == Self::Studio { 425 } else { 420 })
+    }
+    fn tap_us(self) -> u64 {
+        if self == Self::Studio { 300_000 } else { 360_000 }
+    }
+}
 
 /// One primary UI contact. Its ID already includes the platform device bits.
 /// The platform sends a constant paint pressure for fingers, not measured force.
@@ -41,6 +73,8 @@ pub enum Barrel {
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Controls {
+    pub profile: Profile,
+    pub palm_guard: bool,
     pub floor: f32,
     pub peak: f32,
     pub exponent: f32,
@@ -56,6 +90,8 @@ pub struct Controls {
 impl Default for Controls {
     fn default() -> Self {
         Self {
+            profile: Profile::Auto,
+            palm_guard: true,
             floor: 0.,
             peak: 1.,
             exponent: 1.,
@@ -71,6 +107,23 @@ impl Default for Controls {
     }
 }
 impl Controls {
+    pub(crate) fn apply_profile(&mut self, profile: Profile) {
+        self.profile = profile;
+        if profile == Profile::Auto {
+            return;
+        }
+        self.palm_guard = true;
+        self.hold_pick = true;
+        self.tap_undo = true;
+        self.tap_redo = true;
+        self.tap_focus = false;
+        self.hover = profile == Profile::Workbench;
+        self.barrel = if profile == Profile::Studio {
+            Barrel::Erase
+        } else {
+            Barrel::Pick
+        };
+    }
     pub fn pressure(&self, value: f32) -> f32 {
         if !self.pressure_enabled {
             return 1.;
@@ -114,6 +167,7 @@ impl Pair {
 }
 #[derive(Default)]
 pub struct Gesture {
+    profile: Profile,
     locked:bool,
     touches: BTreeMap<u64, Touch>,
     pair: Option<Pair>,
@@ -140,6 +194,11 @@ fn between(touches: &BTreeMap<u64, Touch>) -> Option<(Pos2, Vec2)> {
     Some((a + (b - a) * 0.5, b - a))
 }
 impl Gesture {
+    pub(crate) fn prepare(&mut self, profile: Profile) {
+        if !self.active() {
+            self.profile = profile;
+        }
+    }
     pub fn sampling(&self) -> bool {
         self.sampling
     }
@@ -170,8 +229,7 @@ impl Gesture {
         match p.phase {
             Phase::Down => {
                 if self.touches.is_empty() {
-                    *self = Self::default();
-                    self.started = p.time_us;
+                    *self = Self { profile: self.profile, started: p.time_us, ..Self::default() };
                 }
                 self.locked|=view.locked;
                 self.touches.insert(
@@ -182,7 +240,7 @@ impl Gesture {
                     },
                 );
                 self.count = self.count.max(self.touches.len());
-                self.hold = (pick && self.count == 1).then(|| Instant::now() + PICK_DELAY);
+                self.hold = (pick && self.count == 1).then(|| Instant::now() + self.profile.pick_delay());
                 self.sampling = false;
                 self.rebase(*view);
             }
@@ -195,15 +253,17 @@ impl Gesture {
                 let old = t.current;
                 t.current = pos;
                 let distance = t.start.distance(pos);
-                if distance > TAP {
+                let slop = if self.profile == Profile::Studio && self.count == 1 { 7. } else { TAP };
+                if distance > slop {
                     self.moved = true;
                     self.hold = None;
                 }
                 let pick = self.sampling && n == 1;
-                // The finger left behind by a pinch often slides just before
-                // lift. A new down may start a new pair, but the tail alone
-                // must never pull the page away from its last pinch anchor.
-                if !self.locked&&n == 1 && self.count == 1 && !pick && (self.dragging || distance > TAP) {
+                // The full workbench can continue a pinch as a one-finger
+                // pan. Never start that pan from an UP packet on its own.
+                let slide = self.count == 1 || (self.profile == Profile::Workbench
+                    && (p.phase == Phase::Move || self.dragging));
+                if !self.locked && n == 1 && slide && !pick && (self.dragging || distance > slop) {
                     // Direct translation avoids two inverse transforms (and
                     // their accumulated roundoff) on every historical point.
                     view.fitted = false;
@@ -278,7 +338,7 @@ impl Gesture {
                     if self.touches.is_empty()
                         && !self.moved
                         && self.count > 1
-                        && p.time_us.saturating_sub(self.started) < 360000
+                        && p.time_us.saturating_sub(self.started) < self.profile.tap_us()
                     {
                         return Action::Tap(self.count);
                     }
@@ -310,6 +370,51 @@ mod tests {
             azimuth: 0.,
             time_us: t,
             buttons: 0,
+        }
+    }
+    #[test]
+    fn profiles_preserve_individual_calibration_and_auto_keeps_manual_toggles() {
+        let mut c: Controls = serde_json::from_str(
+            r#"{"floor":0.15,"peak":0.8,"exponent":1.65,"left_handed":true,"pressure_enabled":false}"#
+        ).unwrap();
+        assert_eq!(c.profile, Profile::Auto);
+        assert!(c.palm_guard);
+        c.apply_profile(Profile::Studio);
+        assert_eq!(c.barrel, Barrel::Erase);
+        assert!(!c.hover && !c.tap_focus);
+        c.apply_profile(Profile::Workbench);
+        assert_eq!(c.barrel, Barrel::Pick);
+        assert!(c.hover && !c.tap_focus && c.tap_undo && c.tap_redo && c.hold_pick);
+        c.barrel = Barrel::Smudge;
+        c.palm_guard = false;
+        c.apply_profile(Profile::Auto);
+        assert_eq!(c.barrel, Barrel::Smudge);
+        assert!(!c.palm_guard && c.left_handed && !c.pressure_enabled);
+        assert_eq!((c.floor,c.peak,c.exponent),(0.15,0.8,1.65));
+        let saved: Controls = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert!(saved == c);
+    }
+    #[test]
+    fn timing_is_pinned_until_the_last_finger_lifts() {
+        for (profile, cutoff) in [(Profile::Studio, 300_000), (Profile::Workbench, 360_000)] {
+            let mut view = View::new([800,600]);
+            view.layout(Rect::from_min_size(Pos2::ZERO,vec2(800.,600.)));
+            for count in [2,3] {
+                for end in [cutoff-1,cutoff] {
+                    let mut g = Gesture::default();
+                    g.prepare(profile);
+                    for id in 1..=count {
+                        g.process(event(id,Phase::Down,id-1),pos2(id as f32*70.,120.),&mut view,true);
+                        g.prepare(if profile == Profile::Studio { Profile::Workbench } else { Profile::Studio });
+                    }
+                    assert!(g.hold.is_none());
+                    for id in (2..=count).rev() {
+                        g.process(event(id,Phase::Up,end-1),pos2(id as f32*70.,120.),&mut view,true);
+                    }
+                    let result=g.process(event(1,Phase::Up,end),pos2(70.,120.),&mut view,true);
+                    assert_eq!(matches!(result, Action::Tap(n) if n == count as usize),end<cutoff);
+                }
+            }
         }
     }
     #[test]

@@ -43,7 +43,13 @@ struct Position{x:f64,y:f64}
 struct Calibration{floor:f64,peak:f64,exponent:f64,side:String}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
-struct Pen{brush_cursor:Option<bool>,hover:Option<bool>,predict:Option<bool>,left_hand:Option<bool>}
+struct Pen{
+    brush_cursor:Option<bool>,hover:Option<bool>,predict:Option<bool>,left_hand:Option<bool>,
+    palm_guard:Option<bool>,
+    // Older full workbench exports can include these boolean-only device hints.
+    // The current engine schedules them independently. Do not apply them.
+    low_latency:Option<bool>,dynamic:Option<bool>,adaptive_smoothing:Option<bool>,auto_pan:Option<bool>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
 struct Tools{fg:Option<String>,bg:Option<String>,pen_only:Option<bool>}
@@ -52,7 +58,7 @@ struct Tools{fg:Option<String>,bg:Option<String>,pen_only:Option<bool>}
 enum Change{
     Layout(Mode),Theme(Theme),Slider(bool),Pos([f32;2]),Footer(bool),Strip(bool),Panel(bool),
     Pin(bool),Reduced(bool),Undo(bool),Redo(bool),Pick(bool),Focus(bool),
-    Pressure(f32,f32,f32,Barrel),Cursor(bool),Hover(bool),Predict(bool),
+    Pressure(f32,f32,f32,Barrel),Cursor(bool),Hover(bool),Predict(bool),Palm(bool),
     Color([u8;3]),Background([u8;3]),Finger(bool),Delay(u32),Presets(Vec<Preset>),
 }
 impl Change{
@@ -79,6 +85,7 @@ impl Change{
             }
             Self::Cursor(v)=>d.shell.options.brush_outline=Some(v),
             Self::Hover(v)=>d.controls.hover=v,
+            Self::Palm(v)=>d.controls.palm_guard=v,
             Self::Predict(v)=>d.prediction=v,
             Self::Color(v)=>d.color=v,
             Self::Background(v)=>d.background=v,
@@ -166,7 +173,11 @@ fn pressure(p:&Input)->Result<Section>{
     if let Some(v)=&p.drawing_performance{
         s.flag(v.brush_cursor,Change::Cursor,"笔刷光标");
         s.flag(v.hover,Change::Hover,"悬停笔尖");
+        s.flag(v.palm_guard,Change::Palm,"防止手掌误触");
         s.flag(v.predict,Change::Predict,"短距预测");
+        if v.low_latency.is_some() || v.dynamic.is_some() || v.adaptive_smoothing.is_some() || v.auto_pan.is_some() {
+            s.0.push("旧版性能与边缘平移选项不导入".into());
+        }
     }
     Ok(s)
 }
@@ -237,6 +248,17 @@ pub fn preview_import(raw:&[u8])->Result<ImportPreview>{
     if let Some(items)=p.canvas_presets{out.push("新建画布预设",presets(items)?);}
     if out.groups.is_empty(){return Err("没有可导入的设备偏好".into());}
     Ok(out)
+}
+#[cfg(test)]
+#[test]
+fn palm_guard_accepts_only_explicit_workbench_device_hints() {
+    let plan=preview_import(br#"{"md:drawingPerformance":{"palmGuard":false,"lowLatency":true,
+        "predict":true,"dynamic":true,"adaptiveSmoothing":true,"brushCursor":false,
+        "hover":true,"autoPan":false,"leftHand":false}}"#).unwrap();
+    assert!(plan.groups.iter().any(|(_,details)|details.contains("防止手掌误触关")));
+    assert!(plan.changes.iter().flatten().any(|change|matches!(change, Change::Palm(false))));
+    assert!(preview_import(br#"{"drawingPerformance":{"palmGuard":"off"}}"#).is_err());
+    assert!(preview_import(br#"{"drawingPerformance":{"palmGuard":true,"foreign":true}}"#).is_err());
 }
 impl Desk{
     pub fn apply_preferences_import(&mut self,preview:&ImportPreview,enabled:&[bool])->Result<()>{

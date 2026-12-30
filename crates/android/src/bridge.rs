@@ -97,6 +97,7 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
             Request::OpenBatch => (9, String::new()),
             Request::RestoreAndroid => (11, String::new()),
             Request::ReleaseAndroidCopy(path) => (12, path.to_string_lossy().into_owned()),
+            Request::TouchPolicy { profile, palm } => (13, (profile.min(2) * 2 + u8::from(palm)).to_string()),
         };
         let arg = env.new_string(text).map_err(|_| "平台请求过大")?;
         env.call_method(

@@ -62,6 +62,7 @@ pub struct Desk {
     pub color: [u8; 3],
     pub background: [u8; 3],
     pub controls: crate::gesture::Controls,
+    applied_touch: (u8, bool),
     pub focus: bool,
     pub rulers: bool,
     pub tracing:mousedraw_rulers::Rulers,
@@ -177,6 +178,7 @@ impl Desk {
             color: [157, 21, 38],
             background: [255; 3],
             controls: Default::default(),
+            applied_touch: (0, true),
             focus: false,
             rulers: false,
             tracing: Default::default(),
@@ -405,6 +407,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.dismiss_editor() { return; }
+                if self.input.cancel_waiting_finger() { return; }
                 if self.ai_back()||self.repeat_cancel()||self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
@@ -498,6 +501,7 @@ impl Desk {
         }
     }
     pub fn finish_ink(&mut self) {
+        self.input.cancel_finger_hold();
         self.paint.finish_all(&mut self.editor, &mut self.timing);
         self.input.contact = None;
         self.input.last = None;
@@ -558,6 +562,7 @@ impl Desk {
         let out = ctx.run(raw, |ctx| {
             self.ime.begin(ctx, delay_blur);
             crate::widgets::begin_clicks(ctx);
+            self.tick_finger_hold(ctx);
             if let Some(p) = self.input.gesture.timer(ctx) {
                 self.pick(p);
             }
@@ -583,6 +588,14 @@ impl Desk {
             self.save_preferences(false);
         });
         self.input.palette_packets.clear();
+        if self.android {
+            let profile = self.controls.profile.platform_code();
+            let palm = self.controls.palm_guard;
+            if self.applied_touch != (profile, palm) {
+                self.applied_touch = (profile, palm);
+                self.requests.push(Request::TouchPolicy { profile, palm });
+            }
+        }
         self.sync_editor(out.platform_output.ime.map(|i| (i.rect, i.cursor_rect)));
         if !self.android && self.shell.cursor != Some(out.platform_output.cursor_icon) {
             self.shell.cursor = Some(out.platform_output.cursor_icon);

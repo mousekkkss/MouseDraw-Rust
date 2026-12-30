@@ -13,6 +13,10 @@ final class PointerBatch {
     private static final float HALF_PI = (float) (Math.PI / 2);
     private static final long PALM_GUARD_US = 140_000;
     private static final long BROAD_GUARD_US = 700_000;
+    private static final long WORKBENCH_GUARD_US = 360_000;
+    private static final int AUTO = 0, WORKBENCH = 1, STUDIO = 2;
+    private int profile = AUTO;
+    private boolean guard = true;
     private static final long LOST_PEN_US = 2_500_000;
     private static final class Contact {
         long id, time;
@@ -50,6 +54,13 @@ final class PointerBatch {
         lastAzimuth = 0;
         hovering.time = -1;
         hovering.pressure = 0;
+    }
+
+    // A rotation retires coordinates, never the user's touch preferences.
+    void policy(int packed) {
+        if (packed < 0 || packed > 5) return;
+        profile = packed >> 1;
+        guard = (packed & 1) != 0;
     }
 
     // The desk ends the stroke at its last actual sample. Keep that
@@ -116,7 +127,20 @@ final class PointerBatch {
     }
 
     boolean recentPen(long time) {
-        return time >= lastPen && time - lastPen < BROAD_GUARD_US;
+        if (!guard || profile == STUDIO) return false;
+        long period = profile == WORKBENCH ? WORKBENCH_GUARD_US : BROAD_GUARD_US;
+        return time >= lastPen && time - lastPen < period;
+    }
+
+    boolean rejectBroad(int phase, float major, float minor, float density) {
+        if (!guard || profile == STUDIO) return false;
+        if (profile == AUTO) return broadTouch(major, minor, density);
+        // The older full workbench gated new contacts only. Do not cancel
+        // a deliberate pinch just because a finger flattens while dragging.
+        if (phase != DOWN || !Float.isFinite(major) || !Float.isFinite(minor)
+                || !Float.isFinite(density) || density <= 0 || minor <= 0 || major < minor) return false;
+        double x = major / (double) density, y = minor / (double) density;
+        return y > 34 || x * y > 1450;
     }
 
     // A Java fallback on API 31–33 can only tell us the millisecond.
@@ -190,7 +214,8 @@ final class PointerBatch {
         Contact p = contact(id);
         int device = (int) (id >> 32);
         if (phase == DOWN) {
-            if (source == FINGER && (hasPen() || time - lastContact < PALM_GUARD_US)) return;
+            if (source == FINGER && (hasPen()
+                    || (guard && profile != WORKBENCH && time - lastContact < PALM_GUARD_US))) return;
             if (source <= ERASER) cancelFingers(time);
             if (p != null) {
                 append(p, time, CANCEL, 0);

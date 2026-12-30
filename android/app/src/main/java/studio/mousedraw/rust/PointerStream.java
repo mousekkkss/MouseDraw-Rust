@@ -22,6 +22,7 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
     }
 
     boolean contact() { return batch.contact(); }
+    void policy(int packed) { batch.policy(packed); }
 
     void density(float value) {
         density = Float.isFinite(value) && value > 0 ? value : 1;
@@ -106,7 +107,7 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
             if (phase == DOWN && e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN
                     && !batch.hasFinger(device)) return;
             if (batch.recentPen(time) && e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
-                    && PointerBatch.broadTouch(axis(e, index, history, MotionEvent.AXIS_TOUCH_MAJOR),
+                    && batch.rejectBroad(phase, axis(e, index, history, MotionEvent.AXIS_TOUCH_MAJOR),
                     axis(e, index, history, MotionEvent.AXIS_TOUCH_MINOR), density)) {
                 batch.sample(CANCEL, FINGER, 0, pointer, time, Float.NaN, Float.NaN, 0, 0, 0);
                 return;

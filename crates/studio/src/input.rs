@@ -6,6 +6,7 @@ use crate::{
 use egui::{Key, Order, PointerButton, Pos2, pos2, vec2};
 use mousedraw_canvas::{InkPoint, StrokeSpec, Tool};
 mod rulers;
+mod finger;
 
 #[derive(Default)]
 pub struct Input {
@@ -31,12 +32,14 @@ pub struct Input {
     pub pan: Option<(u64, Pos2)>,
     pub ui: Option<(Source, u64, PointerButton)>,
     pub gesture: Gesture,
+    pub(crate) finger_hold: Option<finger::Hold>,
     pub spray: Option<(std::time::Instant, f32)>,
     pub finger_origin: Option<(Pointer, Pos2)>,
     pub sampling: Option<(Source, u64)>,
 }
 impl Input {
     pub fn clear_tools(&mut self) {
+        self.cancel_finger_hold();
         self.extra=None;
         self.zoom_tool = false;
         self.pan_tool = false;
@@ -125,6 +128,7 @@ impl Desk {
         }
         if self.creative_filling()&&*key==Key::Enter&&!*repeat{return self.creative_fill_close(true);}
         if *key == Key::Escape && !*repeat {
+            if self.input.cancel_waiting_finger() { return true; }
             if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
@@ -274,11 +278,16 @@ impl Desk {
         }
     }
     pub(crate) fn gesture(&mut self, p: Pointer, pos: Pos2) {
+        if p.phase == Phase::Down {
+            self.input.gesture.prepare(self.controls.profile);
+        }
+        let allow_pick = p.phase == Phase::Down && self.controls.hold_pick
+            && (self.controls.profile == crate::gesture::Profile::Auto || self.touch_can_sample());
         self.timing.transform();
         match self
             .input
             .gesture
-            .process(p, pos, &mut self.view, self.controls.hold_pick)
+            .process(p, pos, &mut self.view, allow_pick)
         {
             Action::Tap(2) if self.controls.tap_undo => self.undo(),
             Action::Tap(3) if self.controls.tap_redo => {
@@ -349,12 +358,16 @@ impl Desk {
         let pos = pos2(p.x, p.y) / self.ppp;
         if self.drafting.captured(){self.drafting_move(p,pos);return;}
         if !pos.is_finite() {
+            if matches!(p.phase, Phase::Up | Phase::Cancel) {
+                self.abandon_invalid_finger(p);
+            }
             if self.input.ruler_drag==Some((p.source,p.id))&&matches!(p.phase,Phase::Cancel|Phase::Up){
                 self.cancel_ruler_drag();
             }
             return;
         }
         if self.input.ruler_drag.is_some(){self.move_ruler(p,pos);return;}
+        if self.input.finger_hold.is_some() && self.track_finger(p, pos) { return; }
         if p.phase == Phase::Down && self.input.ui.is_none() && self.input.contact.is_none() {
             self.editor_press(pos);
         }
@@ -582,6 +595,7 @@ impl Desk {
         }
         if down && p.buttons & 6 == 0 { self.canvas_side_press(); }
         if p.source == Source::Finger && (!self.finger_paint || self.input.gesture.active()
+            || self.input.pan_tool && self.controls.profile != crate::gesture::Profile::Auto
             || self.ruler_finger_navigation() || self.drafting.shape().is_some()&&self.input.ink_tool()) {
             if p.phase==Phase::Down&&!self.input.gesture.active()&&self.creative_filling()&&self.creative_fill_touch(p,pos){return;}
             if p.phase==Phase::Down&&!self.input.gesture.active()&&self.drafting.shape().is_some()
@@ -696,6 +710,13 @@ impl Desk {
         } else {
             self.tool
         };
+        if p.source == Source::Finger && self.begin_finger_hold(p, pos, tool, received) {
+            return;
+        }
+        self.start_canvas_stroke(p, pos, tool, received);
+    }
+    fn start_canvas_stroke(&mut self, p: Pointer, pos: Pos2, tool: Tool, received: std::time::Instant) {
+        let id = (p.source, p.id);
         self.seed = self.seed.wrapping_add(1);
         let mut brush = self.brushes[slot(tool)].clone();
         brush.symmetry = self.shell.options.symmetry;

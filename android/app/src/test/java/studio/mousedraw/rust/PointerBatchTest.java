@@ -239,6 +239,50 @@ public class PointerBatchTest {
         assertEquals(ERASER << 8 | CANCEL, rows.get(7).getInt(16));
     }
 
+    @Test public void workbenchAllowsImmediatePinchButRejectsOnlyNewBroadTouchesNearThePen() {
+        batch.policy(3);
+        sample(DOWN, PEN, PEN_ID, 1000);
+        sample(DOWN, FINGER, FINGER_ID, 1010);
+        assertFalse(batch.active(FINGER_ID));
+        sample(UP, PEN, PEN_ID, 2000);
+        sample(DOWN, FINGER, FINGER_ID, 2010);
+        assertTrue(batch.active(FINGER_ID));
+        assertTrue(batch.recentPen(361999));
+        assertFalse(batch.recentPen(362000));
+        assertFalse(batch.rejectBroad(DOWN, 68, 68, 2));
+        assertTrue(batch.rejectBroad(DOWN, 70, 70, 2));
+        assertTrue(batch.rejectBroad(DOWN, 100, 60, 2));
+        assertFalse(batch.rejectBroad(DOWN, 100, 0, 2));
+        assertFalse(batch.rejectBroad(MOVE, 200, 150, 2));
+        batch.reset();
+        sample(HOVER, PEN, PEN_ID, 500000);
+        assertFalse(batch.recentPen(860000));
+    }
+
+    @Test public void studioTimeGateDoesNotRenewOnHoverAndDisabledGuardsKeepPenOwnership() {
+        batch.policy(5);
+        sample(DOWN, PEN, PEN_ID, 1000);
+        sample(UP, PEN, PEN_ID, 2000);
+        sample(HOVER, PEN, PEN_ID, 141900);
+        sample(DOWN, FINGER, FINGER_ID, 141999);
+        assertFalse(batch.active(FINGER_ID));
+        sample(DOWN, FINGER, FINGER_ID, 142000);
+        assertTrue(batch.active(FINGER_ID));
+        assertFalse(batch.recentPen(142000));
+        for (int disabled : new int[]{0, 2, 4}) {
+            batch.policy(disabled);
+            batch.reset();
+            sample(DOWN, PEN, PEN_ID, 200000);
+            sample(DOWN, FINGER, FINGER_ID, 200010);
+            assertFalse(batch.active(FINGER_ID));
+            sample(UP, PEN, PEN_ID, 210000);
+            sample(DOWN, FINGER, FINGER_ID, 210001);
+            assertTrue(batch.active(FINGER_ID));
+            assertFalse(batch.recentPen(210002));
+            assertFalse(batch.rejectBroad(DOWN, 300, 160, 1));
+        }
+    }
+
     @Test public void shortPalmGuardAndBroaderContactGuardHaveDifferentWindows() {
         sample(DOWN, PEN, PEN_ID, 100);
         sample(UP, PEN, PEN_ID, 200);
