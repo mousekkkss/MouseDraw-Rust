@@ -958,3 +958,50 @@ fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
     doc.active_mut().alpha_lock = true;
     assert_eq!(wet_pixel(&mut gpu, &doc), green);
 }
+
+#[test]
+#[ignore = "requires a GPU or the CI Vulkan software adapter"]
+fn ready_sheet_and_reused_preview_buffers_match_new_frames_after_every_handoff() {
+    use mousedraw_ink::PaperRecipe;
+    let mut gpu = pollster::block_on(TestGpu::new());
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        for opacity in [0.35, 0.79, 0.99, 1.] {
+            let mut brush = Brush {
+                size: 30., pressure_size: false, hardness: 0.74, flow: 0.36,
+                texture: Texture::new(3, 2, vec![19365, 911, 35013, 51155, 47321, 65372]),
+                texture_strength: 0.92, texture_scale: 0.13, texture_angle: 0.63,
+                opacity, spacing: 0.15, ..Brush::default()
+            };
+            brush.controls.paper_recipe = Some(PaperRecipe {
+                brightness: 0.05, contrast: 0.16, ..Default::default()
+            });
+            let s = spec(brush);
+            s.brush.clone().warm_materials(|| true);
+            compare_spec(&mut gpu, s.clone(), depth, [false; 2]);
+            let mut doc = blank();
+            doc.depth = depth;
+            let mut editor = Editor::new(doc.clone());
+            assert!(editor.begin(s.clone()));
+            let mut marks = Vec::new();
+            for (i, x) in [22.5, 31.5, 40.5, 31.5, 22.5].into_iter().enumerate() {
+                marks.extend(editor.push(InkPoint::new(x, 28.5, 0.92, 1+i as u64*900)));
+            }
+            assert!(marks.len() >= 3);
+            let mut flat = s.clone();
+            assert!(flat.brush.attach_fixed_recipe());
+            // At this scale both repeats are clamped to 256 * 0.6 pixels.
+            flat.brush.controls.paper_recipe = None;
+            flat.brush.texture_scale = 0.6;
+            assert_eq!(s.brush.paper_projection(flat.brush.texture.as_ref().unwrap()).0,
+                flat.brush.paper_projection(flat.brush.texture.as_ref().unwrap()).0);
+            for count in [1, 2, marks.len(), marks.len(), 2, 1] {
+                let current = &marks[..count];
+                let reference = gpu.draw(|p| paint_dabs(p, &flat, &doc, VIEW, &[], current, &[]));
+                let prepared = gpu.draw(|p| paint_dabs(p, &s, &doc, VIEW, &[], current, &[]));
+                assert_eq!(prepared, reference, "depth {depth:?}, opacity {opacity}, count {count}");
+                let again = gpu.draw(|p| paint_dabs(p, &s, &doc, VIEW, &[], current, &[]));
+                assert_eq!(again, reference);
+            }
+        }
+    }
+}
