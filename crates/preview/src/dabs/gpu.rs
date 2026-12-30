@@ -478,7 +478,34 @@ fn instances(device: &Device, bytes: u64) -> Buffer {
     })
 }
 
+// Tiny exact shadows, scoped to a single GPU allocation. The pending prefix
+// often stays identical while a busy painting worker catches up. A changed
+// transform can also reuse the same instance stream. No hashes or retained
+// pixel planes. Oversized streams invalidate the shadow before writing.
+#[derive(Default)]
+struct Upload {
+    sent: Vec<u8>,
+}
+
+impl Upload {
+    fn update(&mut self, bytes: &[u8]) -> Option<usize> {
+        if bytes.len() > 32 * 1024 {
+            self.sent.clear();
+            return Some(0);
+        }
+        if self.sent == bytes { return None; }
+        let offset = if !self.sent.is_empty() && bytes.starts_with(&self.sent) {
+            self.sent.len()
+        } else { 0 };
+        self.sent.truncate(offset);
+        self.sent.extend_from_slice(&bytes[offset..]);
+        Some(offset)
+    }
+}
+
 struct Slot {
+    params_sent: Upload,
+    vertices_sent: Upload,
     uniform: Buffer,
     bind: BindGroup,
     vertices: Buffer,
@@ -513,6 +540,8 @@ impl Slot {
         Self {
             uniform,
             bind,
+            params_sent: Upload::default(),
+            vertices_sent: Upload::default(),
             vertices: instances(device, bytes),
             paint,
             source: None,
@@ -698,6 +727,7 @@ impl CallbackTrait for Feedback {
         let slot = &mut state.slots[index];
         if slot.vertices.size() < len {
             slot.vertices = instances(device, len);
+            slot.vertices_sent.sent.clear();
         }
         if !slot.paint.fits(size, history, self.dynamic) {
             slot.paint = Deposit::new(device, &programs.samples, size, history, self.dynamic);
@@ -735,8 +765,13 @@ impl CallbackTrait for Feedback {
                 |s| [s.mode, s.bits, s.stride,self.contact_flags]),
             reduction: [self.map.block, 0, 0, 0],
         };
-        queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&params));
-        queue.write_buffer(&slot.vertices, 0, bytes);
+        let header = bytemuck::bytes_of(&params);
+        if slot.params_sent.update(header).is_some() {
+            queue.write_buffer(&slot.uniform, 0, header);
+        }
+        if let Some(offset) = slot.vertices_sent.update(bytes) {
+            queue.write_buffer(&slot.vertices, offset as u64, &bytes[offset..]);
+        }
         let groups: Vec<_> = self
             .batch
             .materials
@@ -845,6 +880,26 @@ impl CallbackTrait for Feedback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_frame_skips_unchanged_bytes_and_dab_growth_only_writes_the_suffix() {
+        let mut shadow = Upload::default();
+        let mut gpu = Vec::new();
+        for (count, value, expected) in [
+            (5, 1, Some(0)), (5, 1, None), (7, 1, Some(560)), (5, 1, Some(0)),
+            (8, 2, Some(0)), (700, 2, Some(0)), (8, 2, Some(0)), (8, 2, None),
+        ] {
+            let next = vec![value; count * size_of::<Instance>()];
+            let offset = shadow.update(&next);
+            assert_eq!(offset, expected);
+            if let Some(start) = offset {
+                gpu.resize(next.len(), 0);
+                gpu[start..].copy_from_slice(&next[start..]);
+            }
+            assert_eq!(gpu, next);
+            assert!(shadow.sent.len() <= 32 * 1024);
+        }
+    }
 
     #[test]
     fn impressions_validate_and_uniform_layout_matches_wgsl() {

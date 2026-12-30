@@ -366,16 +366,18 @@ impl Feedback {
     ) -> Option<Self> {
         let liquid = !matches!(grid, Grid::Screen);
         let brush = &spec.brush;
-        if brush.path_geometry(spec.tool) || brush.moving_paper() || brush.prepared_paper_required()
+        if brush.path_geometry(spec.tool) || brush.moving_paper()
             || brush.independent_dual() || brush.has_deposition(spec.tool) || brush.tilted_paper() {
             return None;
         }
         // A cold program belongs to the worker. Do not substitute a round
         // impression or generate a texture on the foreground thread.
         let mut cached;
-        let brush = if brush.has_procedural() || brush.has_head_profile() {
+        let head = brush.has_procedural() || brush.has_head_profile();
+        let sheet = brush.prepared_paper_required();
+        let brush = if head || sheet {
             cached = brush.clone();
-            if !cached.attach_prepared() {
+            if (sheet && !cached.attach_fixed_recipe()) || (head && !cached.attach_prepared()) {
                 return None;
             }
             &cached
@@ -543,6 +545,32 @@ mod tests {
         .push_into(InkPoint::new(48.5, 36.5, 1., 500), &mut dabs);
         let corners = [pos2(128., 0.), pos2(0., 0.), pos2(0., 96.), pos2(128., 96.)];
         (spec, doc, corners, dabs[0])
+    }
+
+    #[test]
+    fn prepared_fixed_sheet_reuses_the_worker_texture_and_never_guesses_a_cold_recipe() {
+        let (mut spec, doc, corners, dab) = fixture();
+        spec.brush.texture = Texture::new(3, 1, vec![0, 39234, 65535]);
+        spec.brush.controls.paper_recipe = Some(mousedraw_ink::PaperRecipe {
+            brightness: -0.21, contrast: 0.13, ..Default::default()
+        });
+        spec.brush.texture_strength = 0.7;
+        let dab = Dab { texture: 0.7, ..dab };
+        let draw = |s: &StrokeSpec| Feedback::build(s, &doc, corners, Rect::EVERYTHING, 1., &[], &[dab], &[]);
+        assert!(draw(&spec).is_none());
+        spec.brush.clone().warm_materials(|| true);
+        let mut hot = spec.clone();
+        assert!(hot.brush.attach_fixed_recipe());
+        let ready = draw(&spec).unwrap();
+        assert_eq!(ready.paper, hot.brush.paper_projection(hot.brush.texture.as_ref().unwrap()).0);
+        assert_eq!(spec.brush.texture.as_ref().unwrap().width(), 3);
+        let r = spec.brush.controls.paper_recipe.as_mut().unwrap();
+        r.after_stroke = true;
+        assert!(draw(&spec).is_none());
+        let r = spec.brush.controls.paper_recipe.as_mut().unwrap();
+        r.after_stroke = false;
+        r.brightness += 0.01;
+        assert!(draw(&spec).is_none());
     }
 
     #[test]

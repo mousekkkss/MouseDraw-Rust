@@ -266,6 +266,24 @@ impl Brush {
         self.texture.is_some() || self.controls.paper_recipe.as_ref().is_some_and(|v|v.source.is_some())
     }
 
+    /// Try a ready document-space texture on a disposable preview brush.
+    /// No lock wait, generation, profile conversion or source mutation.
+    pub fn attach_fixed_recipe(&mut self) -> bool {
+        let Some(recipe) = &self.controls.paper_recipe else { return false };
+        if recipe.attached() || recipe.after_stroke || self.paper.is_some()
+            || self.controls.paper_surface.is_some() || self.texture_strength <= 0.
+        { return false; }
+        let origin = if recipe.source.is_some() { None }
+            else { self.texture.as_ref().map(Texture::preview_owner) };
+        let Ok(entries) = CACHE.0.try_lock() else { return false };
+        let Some(ready) = entries.iter().find(|e| {
+            e.matches(&origin, recipe.source) && e.map.width() == SIDE as u32
+                && recipe.same_tone(&e.settings)
+        }) else { return false };
+        self.texture = Some(ready.map.clone());
+        true
+    }
+
     pub(crate) fn prepare_recipe(&mut self) {
         let Some(recipe) = &self.controls.paper_recipe else { return };
         if self.texture_strength <= 0. { return; }
