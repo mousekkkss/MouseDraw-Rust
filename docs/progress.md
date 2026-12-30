@@ -2,6 +2,8 @@
 
 目标 1.0.0。每一阶段保留可回退提交。已编写、云端测试、真机验收与正式发布分开记录。受设备、签名或授权限制的项目保持待办，独立工作可以继续。
 
+[笔触、素材与持久化专项验证](brush-latency.md)列出合成输入、性能对照和仍需实机核对的范围。
+
 |阶段|状态|证据或下一步|
 |---|---|---|
 |0 旧版与架构|已核对主要模块、注册项、历史报告，[云端检查通过](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52556056156)|[功能](migration.md) · [基线](performance.md) · [格式](formats.md) · [Android](android.md) · [设计](architecture.md)|
