@@ -84,21 +84,57 @@ struct Tail{
     prior:VecDeque<Sample>,
 }
 impl Tail{
+    const LIMIT:usize=64;
+
     fn new(head:Sample)->Self{Self{head,prior:VecDeque::new()}}
     fn append(&mut self,next:Sample){
+        if self.head==next{return;}
         let shared=if next.ticks!=0&&self.head.ticks!=0{next.ticks==self.head.ticks}
             else{next.ms==self.head.ms};
         if shared{
-            if self.prior.len()==64{self.prior.pop_back();}
+            if self.prior.len()==Self::LIMIT{self.prior.pop_back();}
             self.prior.push_front(self.head);
         }else{
             self.prior.clear();
         }
         self.head=next;
     }
-    fn repeated(&self,rows:&[impl Packet])->bool{
-        rows.len()<=self.prior.len()&&rows.iter().zip(&self.prior)
-            .all(|(r,&last)|Sample::new(r.info(),r.axes())==last)
+
+    // Both buffers are newest first. For A -> B -> A -> C within one
+    // coarse tick, the A nearest C may be a *return*, not the overlap.
+    // Require its older neighbours to agree before dropping the suffix.
+    // The first matching suffix is the longest verifiable one.
+    fn unseen<T:Packet>(&self,rows:&[T])->usize {
+        let same=|r:&T|self.head==Sample::new(r.info(),r.axes());
+        let Some(oldest)=rows.last() else{return 0;};
+        let time=oldest.info();
+        if self.head.ticks!=0 && time.PerformanceCount!=0 {
+            if self.head.ticks!=time.PerformanceCount{return rows.len();}
+        } else if self.head.ms!=time.dwTime {
+            return rows.len();
+        }
+        if rows.len()==1{return usize::from(!same(oldest));}
+        let mut adjacent=false;
+        for (i,row) in rows.iter().enumerate(){
+            let matched=same(row);
+            // Do not restart a comparison at every copy of an unchanged
+            // sample. A different axis, frame or raw position ends the run.
+            if matched && !adjacent && self.matches_prior(&rows[i+1..]){return i;}
+            adjacent=matched;
+        }
+        rows.len()
+    }
+    fn matches_prior(&self,rows:&[impl Packet])->bool{
+        let mut prior=self.prior.iter();
+        let mut previous=self.head;
+        for row in rows {
+            let sample=Sample::new(row.info(),row.axes());
+            if sample==previous{continue;}
+            let Some(&known)=prior.next() else{return self.prior.len()==Self::LIMIT;};
+            if sample!=known{return false;}
+            previous=sample;
+        }
+        true
     }
 }
 
@@ -144,12 +180,6 @@ impl Sample {
         }
     }
 
-    fn already_seen(self, row: &impl Packet) -> bool {
-        let info = row.info();
-        // Several legitimate samples can share a millisecond. A change
-        // only in pressure, tilt, or subpixel position still matters.
-        self.older(info) || self == Self::new(info, row.axes())
-    }
 }
 
 impl Axes {
@@ -360,7 +390,8 @@ impl PenState {
                 || first.info().pointerFlags & (POINTER_FLAG_UP | POINTER_FLAG_CANCELED) != 0;
             // The head owns the message transition. A lift may have exactly
             // the same coordinates and timestamp as the previous move.
-            if !terminal && first.info().pointerFlags & POINTER_FLAG_DOWN != 0 {
+            if !terminal && (first.info().pointerFlags & POINTER_FLAG_DOWN != 0
+                || last.older(first.info())) {
                 return;
             }
             for row in &rows[1..] {
@@ -373,17 +404,15 @@ impl PenState {
                 {
                     break;
                 }
-                if last.already_seen(row) {
+                if last.older(info) {
                     break;
                 }
                 count += 1;
             }
-            // A high-rate path may return to the previous point in the same
-            // coarse tick. Keep both ends when real samples were between them.
-            if !terminal && last.already_seen(first)
-                && (last!=Sample::new(first.info(),first.axes())||tail.repeated(&rows[1..count])) {
-                return;
-            }
+            // The head of a terminal packet is never part of the overlap.
+            let keep=usize::from(terminal);
+            count=keep+tail.unseen(&rows[keep..count]);
+            if count==0{return;}
         }
         let movement = Batch {
             msg: WM_POINTERUPDATE,
@@ -928,6 +957,59 @@ mod tests {
         assert_eq!(input.pending.len(),6);
         assert_eq!(last(&input).phase,Phase::Up);
         assert!(input.pen.last_sample.is_empty());
+    }
+
+    #[test]
+    fn a_mid_history_return_is_not_the_boundary_even_when_the_clock_does_not_advance(){
+        for (x,force) in [(115,300),(100,675),(115,675)] {
+            let mut a=pressure(440,300);
+            a.pointerInfo.ptPixelLocationRaw.x=100;
+            let mut b=pressure(440,force);
+            b.pointerInfo.ptPixelLocationRaw.x=x;
+            let mut c=pressure(440,425);
+            c.pointerInfo.ptPixelLocationRaw.x=120;
+            // Forward order A -> B -> A -> C. The last row can be an
+            // ordinary move, or arrive with the lift as its coalesced tail.
+            for terminal in [false,true]{
+                let mut input=Input::default();
+                history(&mut input,WM_POINTERDOWN,&[a]);
+                if !terminal {
+                    history(&mut input,WM_POINTERUPDATE,&[c,a,b,a]);
+                    history(&mut input,WM_POINTERUPDATE,&[c,a,b,a]);
+                    assert_eq!(input.pending.len(),4);
+                }
+                let mut lift=c;
+                lift.pointerInfo.pointerFlags=POINTER_FLAG_UP;
+                history(&mut input,WM_POINTERUP,&[lift,c,a,b,a]);
+                let delivered=input.pending.iter().map(|record|{
+                    let Record::Pointer(p,Stamp::Tick(440))=record else{panic!("unexpected transition")};
+                    assert_eq!(p.time_us,440_000);
+                    (p.phase,p.x,(p.pressure*1024.) as u32)
+                }).collect::<Vec<_>>();
+                assert_eq!(delivered,[
+                    (Phase::Down,100.,300),
+                    (Phase::Move,x as f32,force),
+                    (Phase::Move,100.,300),
+                    (Phase::Move,120.,425),
+                    (Phase::Up,120.,0),
+                ]);
+                assert!(input.contacts.is_empty() && input.pen.last_sample.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_anchor_without_an_intervening_sample_does_not_double_stamp(){
+        let mut input=Input::default();
+        let a=pressure(221,350);
+        let b=pressure(221,550);
+        history(&mut input,WM_POINTERDOWN,&[a]);
+        history(&mut input,WM_POINTERUPDATE,&[a,a]);
+        history(&mut input,WM_POINTERUPDATE,&[b,a,a]);
+        history(&mut input,WM_POINTERUPDATE,&[b,a,a]);
+        history(&mut input,WM_POINTERUP,&[b,b,b]);
+        assert_eq!(input.pending.len(),3);
+        assert_eq!(last(&input).phase,Phase::Up);
     }
 
     #[test]
