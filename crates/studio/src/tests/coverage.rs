@@ -135,7 +135,7 @@ fn catalog_roundtrip() {
     }
     println!("catalog depth={depth:?} reopened={checked} changed={changed} identity={identity:?}");
     assert_eq!(checked, 190);
-    assert!(changed > 0);
+    assert_eq!(changed, checked, "inert filter on the generated gradient");
 }
 
 fn command_sheet(mode: Mode, code: u16) -> Desk {
@@ -189,6 +189,19 @@ fn command_surfaces() {
             reserved += 1;
             continue;
         }
+        if code == 55 {
+            // Enter is intentionally inactive on a plain canvas. Transform
+            // only the selection, then commit a precise one-pixel move.
+            assert!(!d.run_command(55));
+            assert!(d.run_command(203));
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                d.tick_geometry();
+                if d.transform_key("ArrowRight", false, egui::Modifiers::default()) { break; }
+                assert!(std::time::Instant::now() < deadline && d.geometry.active(), "no selection transform");
+                std::thread::yield_now();
+            }
+        }
         let before = d.editor.revision();
         let title = d.shortcuts.title(code);
         assert!(!title.is_empty(), "{id}");
@@ -200,6 +213,21 @@ fn command_surfaces() {
         // Verify state transitions for common commands in addition to entry
         // and layout. Export, native pickers and networking remain unserviced.
         match code {
+            55 => {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while d.geometry.active() || d.edits.busy() {
+                    d.tick_edits();
+                    d.tick_geometry();
+                    assert!(std::time::Instant::now() < deadline, "commit timeout");
+                    std::thread::yield_now();
+                }
+                assert_ne!(before, d.editor.revision());
+                let moved = d.editor.doc().selection.as_ref().unwrap();
+                assert_eq!(moved.bounds(), Some([4, 0, 135, 13]));
+                assert_eq!(moved.value(128, 5), 32896);
+                assert!(d.editor.undo());
+                assert_eq!(d.editor.revision(), before);
+            }
             26 | 28 => assert!(d.editor.can_redo(), "{id}"),
             27 => assert!(!d.editor.can_redo(), "{id}"),
             110 | 115 | 127 | 176 | 177 | 179 => assert_ne!(before, d.editor.revision(), "{id}"),
