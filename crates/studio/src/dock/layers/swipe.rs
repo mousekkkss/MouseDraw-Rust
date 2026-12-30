@@ -120,6 +120,7 @@ pub(super) struct Gestures{
     pub max_offset:f32,
     pub range:Option<(u64,LayerId,LayerId)>,
     pending_scroll:f32,
+    revealed:Option<(u64,LayerId,usize,bool,f32)>,
 }
 impl Gestures{
     fn row_at(&self,y:f32)->Option<Row>{
@@ -134,6 +135,7 @@ impl Gestures{
             self.tracking=None;
             self.waiting=None;
             self.quick=None;
+            self.revealed=None;
             self.pending_scroll=0.;
         }
         self.frame=d.frame_count;
@@ -150,6 +152,19 @@ impl Gestures{
         }
         let scroll=std::mem::take(&mut self.pending_scroll);
         (scroll.abs()>0.01).then_some((self.offset+scroll).max(0.))
+    }
+    // Reveal a newly activated or inserted layer once. Never pull the
+    // viewport back while the user is scrolling or reordering other rows.
+    pub fn reveal(&mut self,d:&Desk,rows:&[LayerId],height:f32,gap:f32,available:f32)->Option<f32>{
+        if !d.pad_strip_available() || self.tracking.is_some(){return None;}
+        let id=d.editor.doc().active;
+        let target=(d.projects.current.key,id,rows.len(),self.strip,available);
+        if self.revealed==Some(target){return None;}
+        self.revealed=Some(target);
+        let top=rows.iter().position(|&key|key==id)? as f32*(height+gap);
+        let bottom=top+height;
+        let lo=(bottom-available).max(0.).min(top);
+        Some(self.offset.clamp(lo,top))
     }
     pub fn shift(&self,id:LayerId)->Vec2{
         if let Some(t)=self.tracking && t.layer==id && t.intent==Intent::Swipe{
@@ -301,13 +316,19 @@ impl LayerPanel{
                         self.touch.waiting=Some(FirstTap{track:t,released,when:Instant::now(),options:active});
                     }
                 }else if active{
-                    if strip&&!d.creative_active(){d.panel=true;}
+                    if strip&&d.pad_strip_available(){
+                        d.shell.options.pad_layer_strip=false;
+                        self.run(d,Action::Options);
+                    }else if strip&&!d.creative_active(){d.panel=true;}
                     else{self.run(d,Action::Options);}
                 }
             }
             Intent::Swipe=>{
                 if dx.abs()<=SWIPE{return;}
-                if strip{
+                if strip && d.pad_strip_available(){
+                    d.shell.options.pad_layer_strip=false;
+                    d.context.request_repaint();
+                }else if strip{
                     if dx<0.{
                         d.activate_panel_layer(id,true);
                         self.run(d,Action::Options);
@@ -606,6 +627,81 @@ mod tests{
         assert_eq!(order(&d).len(),before.len()+1);
         assert!(d.editor.undo());
         assert_eq!(order(&d),before);
+    }
+    #[test]
+    fn compact_panel_preserves_drawing_area_eye_and_add_then_swipes_open_in_either_direction(){
+        fn settle(d:&mut Desk){
+            for _ in 0..4{let _=d.run(Duration::from_secs_f64(d.now+0.04));}
+        }
+        for (layout,direction) in [(Mode::Tablet,-56.),(Mode::Float,39.)]{
+            let mut d=desk(false);
+            d.choose_layout(layout);
+            d.panel=true;
+            settle(&mut d);
+            let panel=d.dock.layers.touch.panel.unwrap().1;
+            assert!(panel.width()>260.);
+            // Click the collapse chevron in the real full-panel title.
+            let at_title=egui::pos2(panel.right()-142.5,panel.top()-79.);
+            tap(&mut d,at_title,Source::Finger,2,310_000);
+            settle(&mut d);
+            assert!(d.pad_layer_strip());
+            let slim=d.pad_strip_rect(d.context.screen_rect());
+            assert_eq!(slim.width(),78.);
+            assert!(d.dock.layers.touch.strip);
+            let target=row(&d,1);
+            assert!(target.eye.top()>=target.thumb.bottom() && target.eye.height()>=26.);
+            let active=d.editor.doc().active;
+            for (i,visible) in [false,true].into_iter().enumerate(){
+                tap(&mut d,target.eye.center(),Source::Finger,3,500_000+i as u64*200_000);
+                settle(&mut d);
+                assert_eq!(d.editor.doc().layer(target.id).unwrap().visible,visible);
+                assert_eq!(d.editor.doc().active,active);
+            }
+            let count=d.editor.doc().layers.len();
+            tap(&mut d,slim.center_top()+vec2(0.,69.),Source::Finger,4,900_000);
+            settle(&mut d);
+            assert_eq!(d.editor.doc().layers.len(),count+1);
+            assert!(d.pad_layer_strip());
+            let center=d.view.rect.center()+d.view.pan;
+            let before=d.editor.revision();
+            tap(&mut d,center,Source::Pen,7,1_100_000);
+            settle(&mut d);
+            assert_ne!(d.editor.revision(),before);
+            assert!(!d.shell.options.pinned && d.pad_layer_strip());
+            let current=d.editor.doc().active;
+            let from=row(&d,1).thumb.center();
+            at(&mut d,from,Phase::Down,1_560_000);
+            at(&mut d,from+vec2(direction,0.),Phase::Up,1_610_000);
+            settle(&mut d);
+            assert!(d.panel && !d.pad_layer_strip() && !d.dock.layers.touch.strip);
+            assert_eq!(d.editor.doc().active,current);
+            assert!(!d.dock.layers.options_open && d.dock.layers.touch.quick.is_none());
+            assert!(d.dock.layers.touch.panel.unwrap().1.width()>260.);
+        }
+    }
+    #[test]
+    fn compact_panel_switches_edges_for_slider_and_does_not_change_other_workspaces(){
+        let mut d=desk(false);
+        d.shell.options.pad_layer_strip=true;
+        let screen=Rect::from_min_size(egui::pos2(0.,0.),vec2(384.,640.));
+        for side in [true,false]{
+            d.shell.options.slider_right=Some(side);
+            let bar=d.pad_strip_rect(screen);
+            assert_eq!(bar.center().x<screen.center().x,side);
+            assert!(screen.contains_rect(bar) && bar.height()>300.);
+        }
+        d.shell.options.creative=true;
+        assert!(!d.pad_layer_strip());
+        d.shell.options.creative=false;
+        for mode in [Mode::Sketch,Mode::Desktop]{
+            d.choose_layout(mode);
+            d.panel=true;
+            let _=d.run(Duration::from_secs_f64(d.now+0.04));
+            assert!(!d.pad_layer_strip());
+            assert!(d.shell.options.pad_layer_strip && d.shell.layer_strip);
+        }
+        d.reset_panels();
+        assert!(!d.shell.options.pad_layer_strip && d.shell.layer_strip);
     }
     #[test]
     fn after_idle_short_taps_still_select_then_open_the_layer(){

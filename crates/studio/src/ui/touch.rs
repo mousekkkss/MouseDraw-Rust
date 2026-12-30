@@ -428,6 +428,37 @@ impl Desk {
             paint.galley(area.min + vec2(12., 7.5), galley, C::WHITE);
         }
     }
+    pub(crate) fn pad_strip_available(&self)->bool{
+        matches!(self.shell.active_layout,Mode::Tablet|Mode::Float) && !self.creative_active()
+    }
+    pub(crate) fn pad_layer_strip(&self)->bool{
+        self.panel && self.shell.options.rail && self.shell.options.pad_layer_strip
+            && self.pad_strip_available()
+    }
+    pub(crate) fn pad_strip_rect(&self,screen:Rect)->Rect{
+        let margin=12_f32.min(screen.width()*0.05);
+        let width=78_f32.min((screen.width()-2.*margin).max(1.));
+        let top=screen.top()+if screen.height()<495.{54.}else{67.};
+        let left=screen.left()+margin;
+        let right=screen.right()-margin-width;
+        let mut bottom=screen.bottom()-12.;
+        if self.shell.options.footer{
+            let footer=self.footer_rect(screen);
+            if footer.bottom()>=screen.bottom()-40.{bottom=footer.top()-5.;}
+        }
+        let h=(bottom-top).clamp(1.,960.);
+        let rail=|x|Rect::from_min_size(pos2(x,top),vec2(width,h));
+        let side=self.controls.left_handed;
+        let intended=rail(if side{left}else{right});
+        if self.shell.options.tools{
+            let slider=if self.shell.active_layout==Mode::Tablet{
+                self.tablet_rail(screen)
+            }else{self.float_rail(screen)};
+            let other=rail(if side{right}else{left});
+            if intended.intersects(slider)&&!other.intersects(slider){return other;}
+        }
+        intended
+    }
     pub(crate) fn fit_around_controls(&mut self, bounds: Rect) {
         if !self.view.fitted || self.focus {
             return;
@@ -471,6 +502,16 @@ impl Desk {
                     left = lo;
                 } else if hi > 0. && hi <= near {
                     right = hi;
+                }
+            }
+        }
+        if self.pad_layer_strip(){
+            let bar=self.pad_strip_rect(full);
+            if bar.height()>=166. && bar.intersects(bounds){
+                if bar.center().x<full.center().x{
+                    left=left.max(bar.right()-bounds.left()+5.);
+                }else{
+                    right=right.max(bounds.right()-bar.left()+5.);
                 }
             }
         }

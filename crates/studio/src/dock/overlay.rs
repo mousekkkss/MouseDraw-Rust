@@ -60,6 +60,16 @@ impl Desk {
 impl Dock {
     fn overlay(&mut self, ctx: &Context, d: &mut Desk, mode: Mode, c: Chrome) -> Rect {
         let s = ctx.screen_rect();
+        let compact=if d.pad_strip_available(){
+            let bounds=d.pad_strip_rect(s);
+            if bounds.height()>=166. && bounds.width()>=48.{
+                if d.pad_layer_strip(){
+                    self.layers.pad_strip(ctx,d,bounds,c,&mut self.pending);
+                    return bounds;
+                }
+                true
+            }else{false}
+        }else{false};
         let small = mode != Mode::Desktop;
         let temporary=!small && !d.shell.options.overlay && d.desktop_overlay();
         let pad = small && d.shell.options.dock.is_none();
@@ -101,7 +111,8 @@ impl Dock {
                 ui.set_min_size(size);
                 ui.set_max_size(size);
                 let h = if small { 54. } else { 32. };
-                let b = if small { 41. } else { 31. };
+                let b = if compact { ((r.width()-80.)/4.).clamp(30.,41.) }
+                    else if small { 41. } else { 31. };
                 let radius = if small { 17. } else { 7. };
                 ui.painter().rect_filled(
                     r.expand(2.).translate(vec2(0., 3.)),
@@ -115,7 +126,8 @@ impl Dock {
                     Stroke::new(1., c.edge),
                     StrokeKind::Inside,
                 );
-                let nav = cell(r.left() + 12., r.top(), r.width() - 3. * b - 19., h);
+                let buttons=if compact{4.}else{3.};
+                let nav = cell(r.left() + 12., r.top(), (r.width() - buttons * b - 19.).max(1.), h);
                 let title = if small { "图层" } else { "工作台面板" };
                 let hit = ui
                     .interact(nav, ui.id().with("move-panel"), Sense::click_and_drag())
@@ -127,7 +139,7 @@ impl Dock {
                     if small { 18. } else { 12. },
                     c.text,
                 );
-                if small {
+                if small && nav.width()>=65. {
                     glyph(
                         ui,
                         cell(nav.left() + 47., nav.top(), 18., h),
@@ -138,6 +150,10 @@ impl Dock {
                 }
                 let button = |i| cell(r.right() - 7. - i as f32 * b, r.top() + (h - b) / 2., b, b);
                 let pin = d.shell.options.pinned;
+                if compact && c.icon(ui,button(4),"收为图层缩略栏",
+                    if side{Icon::ChevronLeft}else{Icon::ChevronRight},18.,false).clicked(){
+                    self.layers.collapse_pad(d);
+                }
                 let back = if small {
                     if side {
                         Icon::PanelLeft

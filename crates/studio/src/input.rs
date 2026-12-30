@@ -750,7 +750,7 @@ impl Desk {
                 }
                 self.shell.tool_window = false;
                 if self.shell.active_layout != crate::shell::Mode::Desktop {
-                    self.panel = false;
+                    if !self.pad_layer_strip(){self.panel = false;}
                     if !self.catalogue.pinned {
                         self.brush_open = false;
                     }

@@ -116,19 +116,58 @@ impl LayerPanel {
                 );
             });
     }
+    pub(in crate::dock) fn collapse_pad(&mut self,d:&mut Desk){
+        d.shell.options.pad_layer_strip=true;
+        self.touch=Default::default();
+        self.multi=false;
+        self.selected.clear();
+        self.options_open=false;
+        d.context.request_repaint();
+    }
+    pub(in crate::dock) fn pad_strip(&mut self,ctx:&Context,d:&mut Desk,r:Rect,
+        c:Chrome,pending:&mut Option<crate::dock::Jump>){
+        Area::new("pad-layer-strip".into())
+            .fixed_pos(r.min).default_size(r.size()).fade_in(false).movable(false).constrain(false)
+            .show(ctx,|ui|{
+                let size=r.size();
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                let r=Rect::from_min_size(ui.min_rect().min,size);
+                ui.painter().rect(r,16.,c.sheet,Stroke::new(1.,c.edge),StrokeKind::Inside);
+                let h=((r.height()-82.)/3.).clamp(28.,46.);
+                let control=|y|cell(r.left()+5.,y+2.,r.width()-10.,h-4.);
+                let icon=if r.center().x<ctx.screen_rect().center().x{Icon::ChevronRight}else{Icon::ChevronLeft};
+                if c.icon(ui,control(r.top()),"展开图层面板",icon,20.,false).clicked(){
+                    d.shell.options.pad_layer_strip=false;
+                    ctx.request_repaint();
+                }
+                let add=c.icon(ui,control(r.top()+h),"新建图层",Icon::Plus,21.,true);
+                self.add_button(ui,d,add,pending);
+                let end=r.bottom()-h;
+                for y in [r.top()+h,end]{
+                    ui.painter().hline(r.left()+1.0..=r.right()-1.,y,Stroke::new(1.,c.edge));
+                }
+                if c.icon(ui,control(end),"收起面板",Icon::X,18.,false).clicked(){
+                    d.panel=false;
+                    ctx.request_repaint();
+                }
+                self.touch_list(ui,d,cell(r.left()+5.,r.top()+2.*h+2.,r.width()-10.,r.height()-3.*h-4.),c,true);
+            });
+    }
     fn touch_list(&mut self, ui: &mut Ui, desk: &mut Desk, area: Rect, c: Chrome, strip: bool) {
         if area.width() < 18. || area.height() < 12. {
             return;
         }
         let mut list = section(ui, "touch-rows", area);
-        let rows=self.row_ids(desk.editor.doc(),strip);
+        let pad=strip && desk.pad_strip_available();
+        let rows=self.row_ids(desk.editor.doc(),strip&&!pad);
         if !strip{
             if self.search||self.filtering(){
                 end(ui,cell(area.right()-98.,area.top()-if self.isolated.is_some(){76.}else{38.},67.,31.),&rows.len().to_string(),12.,c.sub);
             }
             self.select_result(desk,&rows);
         }
-        let height = if strip { area.width() + 3. } else { 74. };
+        let height = if pad {78.}else if strip { area.width() + 3. } else { 74. };
         if rows.is_empty() {
             center(
                 ui,
@@ -139,11 +178,12 @@ impl LayerPanel {
             );
         }
         let manual=self.touch.prepare(desk,&list,area,strip);
+        let reveal=self.touch.reveal(desk,&rows,height,list.spacing().item_spacing.y,area.height());
         let mut scroll=ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("tablet-layers")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        if let Some(y)=manual{scroll=scroll.vertical_scroll_offset(y);}
+        if let Some(y)=manual.or(reveal){scroll=scroll.vertical_scroll_offset(y);}
         let scrolled=scroll.show_rows(&mut list, height, rows.len(), |ui, range| {
                 for i in range {
                     let id = rows[i];
@@ -163,7 +203,9 @@ impl LayerPanel {
                     };
                     let name = if paper { paper::title(doc) } else { layer.name.as_str() };
                     let on = doc.active == id || self.selected.contains(&id);
-                    let eye = if strip&&desk.creative_active(){
+                    let eye = if pad {
+                        cell(r.left(),r.bottom()-27.,r.width(),27.)
+                    }else if strip&&desk.creative_active(){
                         let side=(r.width()*0.53).clamp(23.,32.);
                         cell(r.right()-side,r.top(),side,side)
                     }else if strip {
@@ -171,7 +213,9 @@ impl LayerPanel {
                     } else {
                         cell(r.right() - 41., r.top() + 6., 38., r.height() - 12.)
                     };
-                    let main = if strip {
+                    let main = if pad{
+                        cell(r.left(),r.top(),r.width(),eye.top()-r.top())
+                    }else if strip {
                         r
                     } else {
                         cell(r.left(), r.top(), r.width() - 43., r.height())
@@ -202,13 +246,15 @@ impl LayerPanel {
                     if !strip&&!paper&&let Some(color)=classify::swatch(layer.tag){
                         ui.painter().rect_filled(cell(r.left()+2.,r.top()+10.,3.,r.height()-20.),1.,color);
                     }
-                    let sz = if strip {
+                    let sz = if pad {
+                        main.width().min(main.height()).min(48.)-1.
+                    }else if strip {
                         r.width().min(r.height()) - 2.
                     } else {
                         48.
                     };
                     let thumb = if strip {
-                        Rect::from_center_size(r.center(), Vec2::splat(sz))
+                        Rect::from_center_size(main.center(), Vec2::splat(sz))
                     } else {
                         cell(r.left() + 8., r.center().y - sz / 2., sz, sz)
                     };
@@ -283,8 +329,9 @@ impl LayerPanel {
                                 StrokeKind::Inside,
                             );
                         }
-                        ui.painter()
-                            .rect_filled(eye.shrink(2.), 5., C::from_black_alpha(90));
+                        if !pad{
+                            ui.painter().rect_filled(eye.shrink(2.),5.,C::from_black_alpha(90));
+                        }
                     } else {
                         let blend = cell(eye.left() - 50., r.center().y - 18., 50., 36.);
                         let title = cell(tx, r.center().y - 22., blend.left() - tx, 24.);
@@ -328,8 +375,8 @@ impl LayerPanel {
                         if self.multi&&!strip&&!paper {
                             if on{Icon::Check}else{Icon::Square}
                         }else if visible { Icon::Eye } else { Icon::EyeOff },
-                        if strip&&!desk.creative_active() { 12. } else { 17. },
-                        if strip { C::WHITE } else { tint },
+                        if strip&&!pad&&!desk.creative_active() { 12. } else { 17. },
+                        if strip&&!pad { C::WHITE } else { tint },
                     );
                     if !paper && (eye_hit.secondary_clicked() || (eye_hit.clicked()
                         && (!self.multi||strip) && release_keys(ui,eye).alt)){
@@ -392,7 +439,11 @@ impl LayerPanel {
                                     doc.active_mut().expanded = !doc.active_layer().expanded
                                 });
                             } else if strip && old == id {
-                                if desk.creative_active(){self.run(desk,Action::Options);}
+                                if pad{
+                                    desk.shell.options.pad_layer_strip=false;
+                                    self.run(desk,Action::Options);
+                                }
+                                else if desk.creative_active(){self.run(desk,Action::Options);}
                                 else{desk.panel = true;}
                             } else if !strip && pt.is_some_and(|p| p.x >= eye.left() - 50.) {
                                 self.run(desk, Action::Options);

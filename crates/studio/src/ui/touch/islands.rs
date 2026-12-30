@@ -80,7 +80,7 @@ impl Desk {
             },
         );
         let mut mid = s.center().x;
-        if self.panel && s.width() > 840. && !self.shell.options.overlay {
+        if self.panel && !self.pad_layer_strip() && s.width() > 840. && !self.shell.options.overlay {
             mid += if self.controls.left_handed {
                 158.
             } else {

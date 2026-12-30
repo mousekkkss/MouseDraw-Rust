@@ -28,7 +28,8 @@ impl LayerPanel {
         });
     }
     pub(super) fn add_button(&mut self,ui:&Ui,desk:&mut Desk,hit:egui::Response,pending:&mut Option<Jump>){
-        let mods=ui.input(|i|i.modifiers);
+        if !hit.secondary_clicked() && !hit.clicked(){return;}
+        let mods=release_keys(ui,hit.rect);
         if hit.secondary_clicked()||hit.clicked()&&mods.alt{
             *pending=Some(Jump::Command(109));
         }else if hit.clicked(){

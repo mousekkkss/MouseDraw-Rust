@@ -54,6 +54,9 @@ pub struct Options {
     pub tablet_cluster: Option<[f32; 2]>,
     pub overlay: bool,
     pub pinned: bool,
+    /// Tablet and floating workspace layer-panel width. The sketch rail
+    /// has separate visibility, so expanding this never hides that rail.
+    pub pad_layer_strip: bool,
     pub floating: Option<[f32; 2]>,
     pub header: Option<[f32; 2]>,
     pub dock: Option<[f32; 2]>,
@@ -94,6 +97,7 @@ impl Default for Options {
             creative_rows:[0;6],
             creative_anchor:None,
             pinned: false,
+            pad_layer_strip: false,
         }
     }
 }
@@ -296,6 +300,7 @@ impl Desk {
         opts.creative_anchor=None;
         opts.dock_size = Options::default().dock_size;
         opts.overlay = false;
+        opts.pad_layer_strip = false;
         opts.compact = false;
         opts.rail = true;
         opts.tools = true;

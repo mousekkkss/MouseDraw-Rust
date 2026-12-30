@@ -8,6 +8,21 @@ fn example()->ImportPreview{
 }
 
 #[test]
+fn tablet_layer_width_migrates_and_persists_independently_of_sketch_visibility(){
+    let tmp=tempfile::tempdir().unwrap();
+    let view=preview_import(br#"{"md:padLayerStrip":true}"#).unwrap();
+    let mut d=Desk::new(tmp.path().to_path_buf(),false,None);
+    assert!(!d.shell.options.pad_layer_strip);
+    d.apply_preferences_import(&view,&vec![true;view.groups.len()]).unwrap();
+    assert!(d.shell.options.pad_layer_strip);
+    d.shell.layer_strip=false;
+    d.save_preferences(true);
+    drop(d);
+    let next=Desk::new(tmp.path().to_path_buf(),false,None);
+    assert!(next.shell.options.pad_layer_strip && !next.shell.layer_strip);
+}
+
+#[test]
 fn documented_input_is_previewed_and_only_selected_groups_commit(){
     let tmp=tempfile::tempdir().unwrap();
     let view=example();

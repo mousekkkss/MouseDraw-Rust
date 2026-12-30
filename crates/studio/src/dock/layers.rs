@@ -298,6 +298,7 @@ impl LayerPanel {
             }
             183=>{
                 desk.panel=true;
+                if desk.pad_strip_available(){desk.shell.options.pad_layer_strip=false;}
                 self.toggle_isolation(d);
                 return true;
             }

@@ -72,7 +72,10 @@ impl Change{
             }
             Self::Pos(v)=>d.shell.options.floating=Some(v),
             Self::Footer(v)=>d.shell.options.footer=v,
-            Self::Strip(v)=>d.shell.layer_strip=v,
+            Self::Strip(v)=>{
+                d.shell.layer_strip=v;
+                d.shell.options.pad_layer_strip=v;
+            }
             Self::Panel(v)=>d.panel=v,
             Self::Pin(v)=>d.shell.options.pinned=v,
             Self::Reduced(v)=>d.shell.options.reduced=v,
