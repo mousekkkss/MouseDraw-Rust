@@ -23,8 +23,12 @@ impl Tiles {
             if w==0 || h==0 {continue;}
             // Acquire the writable page once, including any copy necessary
             // to protect the visible prefix or a compact history snapshot.
-            let band=Arc::make_mut(bands.entry(cy).or_default());
-            let page=Arc::make_mut(band.entry(cx).or_default()).writable();
+            // A provisional print may have been rewound when its direction
+            // became known. Keep its invalidation, never allocate a missing
+            // page. A missing mask reads the layer default, not transparent.
+            let Some(band)=bands.get_mut(&cy) else {continue;};
+            let Some(tile)=Arc::make_mut(band).get_mut(&cx) else {continue;};
+            let page=Arc::make_mut(tile).writable();
             let visible=&mut page[..h*SIDE];
             if w==SIDE {
                 quantize(visible);
@@ -109,6 +113,58 @@ mod tests {
         identical(&after,&expected);
         for (i,key) in [[0,0],[1,0],[0,1],[1,1],[2,1]].into_iter().enumerate() {
             assert!(original.tile(key).unwrap().read_pixels()==page(i as u16,i%2==1).read_pixels());
+        }
+    }
+
+    #[test]
+    fn opening_direction_replay_keeps_withdrawn_mask_pages_implicit() {
+        use crate::{Brush,Change,Depth,Document,Editor,InkPoint,StrokeSpec,Tool};
+
+        for depth in [Depth::Eight,Depth::Sixteen] {
+            for blank in [u16::MAX,0,88*257] {
+                let mut doc=Document::new(2*EDGE,EDGE,depth).unwrap();
+                let layer=doc.active_mut();
+                layer.mask=Some(Tiles::default());
+                layer.mask_default=blank;
+                let ink=if blank==0 {u16::MAX} else {0};
+                layer.pixels.row_mut(192,35,2*EDGE)[0]=[8139,63227,219,56123];
+                let original=layer.pixels.clone();
+                doc.edit_mask=true;
+                let mut editor=Editor::new(doc);
+                let spec=StrokeSpec{
+                    tool:Tool::Brush, seed:19, color:[ink,ink,ink,65535],
+                    brush:Brush {size:48., ratio:0.25, pressure_size:false, follow_initial:true,
+                        hardness:1., spacing:0.08, opacity:0.79, ..Default::default()}
+                };
+                assert!(editor.begin(spec));
+                editor.take_change();
+                editor.push(InkPoint::new(116.5,35.5,1.,1100));
+                assert_ne!(editor.doc().active_layer().mask_weight(130,35),blank);
+                let published=editor.doc().current_plane().clone();
+                editor.take_change();
+                editor.push(InkPoint::new(116.5,71.5,1.,6100));
+                assert!(matches!(editor.take_change(),Change::Tiles(keys) if keys.contains(&[1,0])));
+                assert!(editor.doc().current_plane().tile([1,0]).is_none());
+                assert_eq!(editor.doc().active_layer().mask_weight(130,35),blank);
+                assert!(editor.end_at(InkPoint::new(116.5,86.5,1.,9300)));
+                let check=|editor:&Editor|{
+                    let layer=editor.doc().active_layer();
+                    assert!(layer.pixels.same(&original));
+                    assert_eq!(layer.mask_default,blank);
+                    assert_eq!(layer.mask_weight(130,35),blank);
+                    assert_eq!(layer.mask_weight(192,35),blank);
+                    assert_ne!(layer.mask_weight(116,56),blank);
+                    assert!(layer.mask.as_ref().unwrap().tile([1,0]).is_none());
+                };
+                check(&editor);
+                assert!(published.tile([1,0]).is_some());
+                assert!(editor.undo());
+                assert!(!editor.can_undo());
+                assert!(editor.doc().current_plane().is_empty());
+                assert_eq!(editor.doc().active_layer().mask_weight(116,56),blank);
+                assert!(editor.redo());
+                check(&editor);
+            }
         }
     }
 
