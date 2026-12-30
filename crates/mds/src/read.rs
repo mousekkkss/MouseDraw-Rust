@@ -36,6 +36,7 @@ pub struct Summary {
 pub struct Reader<R = File> {
     pub(crate) input: R,
     pub(crate) head: Head,
+    pub(crate) incomplete: Option<Head>,
     pub(crate) body: Manifest,
     last_index: Option<(Block, Vec<(Coord, Block)>)>,
 }
@@ -55,8 +56,16 @@ impl<R: Read + Seek> Reader<R> {
     /// Pass the same budget to document() and previous_with_limit() when
     /// reading untrusted or externally supplied projects.
     pub fn new_with_limit(mut input: R, budget: usize) -> Result<Self> {
-        let head = Head::read(&mut input)?;
-        Self::at(input, head, budget.min(LIMIT))
+        let (head,incomplete) = Head::current(&mut input)?;
+        let mut reader=Self::at(input, head, budget.min(LIMIT))?;
+        reader.incomplete=incomplete;
+        Ok(reader)
+    }
+
+    /// A newer, checksummed pointer exists but the supplied stream ended
+    /// early. This remains a property of the source when browsing history.
+    pub fn incomplete_newer(&self)->Option<Version>{
+        self.incomplete.map(|h|h.version)
     }
 
     pub(crate) fn at(mut input: R, head: Head, budget: usize) -> Result<Self> {
@@ -71,6 +80,7 @@ impl<R: Read + Seek> Reader<R> {
             input,
             body,
             head,
+            incomplete: None,
             last_index: None,
         })
     }
@@ -503,12 +513,12 @@ impl<R: Read + Seek> Reader<R> {
     /// Drop both caches before allocating the next root. Large adjacent
     /// revisions then cost only the largest directory, not their sum.
     pub(crate) fn into_previous(self,budget:usize)->Result<Option<Self>>{
-        let Self{mut input,head,body,last_index}=self;
+        let Self{mut input,head,incomplete,body,last_index}=self;
         let Some(root)=body.previous else{return Ok(None);};
         drop(last_index);
         drop(body);
         let (head,body)=Self::prior(&mut input,head,root,budget)?;
-        Ok(Some(Self{input,head,body,last_index:None}))
+        Ok(Some(Self{input,head,incomplete,body,last_index:None}))
     }
 
     fn info(&self, id: u64) -> Result<&LayerInfo> {

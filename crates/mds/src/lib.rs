@@ -93,11 +93,17 @@ pub struct Stamp {
     pub revision: u64,
     pub generation: u64,
     head: Head,
+    incomplete: Option<Arc<Head>>,
     file: FileInfo,
     cache: Option<Arc<Cache>>,
 }
 
 impl Stamp {
+    /// A newer, checksummed pointer references bytes beyond EOF. This
+    /// version is diagnostic only. Open the returned document as a copy.
+    pub fn incomplete_newer(&self)->Option<Version>{
+        self.incomplete.as_ref().map(|h|h.version)
+    }
     pub fn len(&self) -> u64 {
         self.file.len
     }
@@ -117,15 +123,21 @@ impl Stamp {
             revision: head.version.revision,
             generation: head.version.generation,
             head,
+            incomplete: None,
             file,
             cache: cache.map(Arc::new),
         }
+    }
+    fn with_incomplete(mut self,head:Option<Head>)->Self{
+        self.incomplete=head.map(Arc::new);
+        self
     }
 }
 
 impl PartialEq for Stamp {
     fn eq(&self, other: &Self) -> bool {
         self.head == other.head
+            && self.incomplete == other.incomplete
             && self.file == other.file
             && self.revision == other.revision
             && self.generation == other.generation
@@ -138,6 +150,7 @@ impl fmt::Debug for Stamp {
             .field("generation", &self.generation)
             .field("revision", &self.revision)
             .field("bytes", &self.file.len)
+            .field("incomplete_newer",&self.incomplete_newer())
             .finish()
     }
 }

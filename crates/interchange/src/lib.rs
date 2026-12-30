@@ -71,6 +71,12 @@ fn guarded(mut doc:Document,budget:usize,ctx:&Context)->Result<Imported>{
     let warnings=guard_native(&mut doc,budget,ctx)?;
     Ok(Imported{doc,warnings})
 }
+fn complete_native(newer:Option<mousedraw_mds::Version>)->Result<()>{
+    if let Some(v)=newer{
+        return Err(format!("第 {} 次提交的数据不完整。请先作为工程打开并核对恢复版本，另存完整副本后再置入或转换。",v.generation));
+    }
+    Ok(())
+}
 pub fn open(path:&Path,budget:usize,ctx:&Context)->Result<Imported>{file(path,Mode::Layers,budget,ctx)}
 pub fn open_merged(path:&Path,budget:usize,ctx:&Context)->Result<Imported>{file(path,Mode::Merged,budget,ctx)}
 fn file(path:&Path,mode:Mode,budget:usize,ctx:&Context)->Result<Imported>{
@@ -80,7 +86,9 @@ fn file(path:&Path,mode:Mode,budget:usize,ctx:&Context)->Result<Imported>{
     if !before.is_file(){return Err("请选择普通图片或工程文件".into());}
     let tag=signature(&mut f)?;
     let out=if &tag==mousedraw_mds::MAGIC{
-        let (doc,_)=mousedraw_mds::load_with_limit(path,budget,ctx)?;
+        let (doc,stamp)=mousedraw_mds::load_with_limit(path,budget,ctx)?;
+        complete_native(stamp.incomplete_newer())?;
+        drop(stamp);
         guarded(doc,budget,ctx)?
     }else if &tag==mousedraw_legacy::MAGIC||&tag==mousedraw_legacy::MDRAW{
         legacy(mousedraw_legacy::read(path,false,budget,ctx)?,budget,ctx)?
@@ -99,7 +107,12 @@ pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
     let mut input=Cursor::new(data);
     let tag=signature(&mut input)?;
     if &tag==mousedraw_mds::MAGIC{
-        return guarded(mousedraw_mds::decode_with_limit(data,budget,ctx)?,budget,ctx);
+        ctx.checkpoint()?;
+        let mut reader=mousedraw_mds::Reader::new_with_limit(input,budget)?;
+        complete_native(reader.incomplete_newer())?;
+        let doc=reader.document(budget,ctx)?;
+        drop(reader);
+        return guarded(doc,budget,ctx);
     }
     if &tag==mousedraw_legacy::MAGIC||&tag==mousedraw_legacy::MDRAW{
         return legacy(mousedraw_legacy::from_bytes(data,budget,ctx)?,budget,ctx);

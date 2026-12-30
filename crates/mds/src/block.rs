@@ -216,20 +216,29 @@ impl Head {
         Self::parse(bytes, slot, u64::MAX).is_ok_and(|h| h.root.end().is_ok_and(|end| end > len))
     }
 
-    pub fn candidates(input: &mut (impl Read + Seek)) -> Result<Vec<Self>> {
+    /// Keep a checksummed, structurally valid but unreachable successor
+    /// separate from the readable heads. Its bytes cannot be dereferenced.
+    /// A torn header, a failed checksum, or an uncommitted append cannot
+    /// establish that a more recent generation ever existed.
+    pub fn inspect(input: &mut (impl Read + Seek)) -> Result<(Vec<Self>,Option<Self>)> {
         let len = input.seek(SeekFrom::End(0)).map_err(io)?;
         if len < START {
             return Err(DAMAGED.into());
         }
         let mut heads = Vec::with_capacity(2);
+        let mut incomplete=None;
         for slot in 0..2 {
             input
                 .seek(SeekFrom::Start(u64::from(slot) * STRIDE))
                 .map_err(io)?;
             let mut bytes = [0; SLOT];
             input.read_exact(&mut bytes).map_err(io)?;
-            if let Ok(head) = Self::parse(&bytes, slot, len) {
-                heads.push(head);
+            if let Ok(head) = Self::parse(&bytes, slot, u64::MAX) {
+                if head.root.end()?<=len{
+                    heads.push(head);
+                }else{
+                    incomplete=Some(head);
+                }
             }
         }
         heads.sort_by_key(|h| std::cmp::Reverse(h.version.generation));
@@ -242,7 +251,15 @@ impl Head {
         if heads.is_empty() {
             return Err("没有可验证的 MDS 2 提交记录".into());
         }
-        Ok(heads)
+        let newer=incomplete.filter(|h|h.version.generation>heads[0].version.generation);
+        Ok((heads,newer))
+    }
+    pub fn current(input:&mut (impl Read+Seek))->Result<(Self,Option<Self>)>{
+        let (heads,tail)=Self::inspect(input)?;
+        Ok((heads[0],tail))
+    }
+    pub fn candidates(input: &mut (impl Read + Seek)) -> Result<Vec<Self>> {
+        Ok(Self::inspect(input)?.0)
     }
     pub fn read(input: &mut (impl Read + Seek)) -> Result<Self> {
         Ok(Self::candidates(input)?[0])

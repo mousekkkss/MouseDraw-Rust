@@ -119,7 +119,18 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
             }
             ReadMode::Import | ReadMode::Library | ReadMode::Resume => {
                 let (doc, stamp) = mds::load_with_limit(&path, limit, ctx)?;
-                if mode == ReadMode::Library {
+                if let Some(newer)=stamp.incomplete_newer(){
+                    // A partially transferred cloud file can end exactly
+                    // at an older, valid root. Never make this fallback the
+                    // base of an automatic in-place save or compaction.
+                    warnings.push(format!(
+                        "第 {} 次提交的数据不完整，已恢复到第 {} 次提交并打开为独立工程。请保留原件，核对完整副本后另存。",
+                        newer.generation,stamp.generation
+                    ));
+                    if mode!=ReadMode::Resume{
+                        title.push_str(&format!(" - 恢复到版本 {}",stamp.generation));
+                    }
+                }else if mode == ReadMode::Library {
                     base = Some(stamp);
                 }
                 doc
@@ -387,6 +398,52 @@ mod import_safety {
         let normal=scan(dir.path().into(),2<<20,&ctx).unwrap();
         assert_eq!(normal[0].title,"蓝色练习");
         assert_eq!(mds::stamp(&file).unwrap(),base);
+    }
+
+    #[test]
+    fn a_partial_sync_is_an_independent_foreground_recovery_before_paste_or_conversion(){
+        let temp=tempfile::tempdir().unwrap();
+        let path=temp.path().join("cloud-copy.mds");
+        let ctx=Context::standalone();
+        let budget=32<<20;
+        let mut doc=Document::new(8,7,Depth::Sixteen).unwrap();
+        let pixel=[65535,7,1234,0];
+        doc.active_mut().pixels.row_mut(4,5,8)[0]=pixel;
+        doc.metadata.insert("mousedraw.recovery.title".into(),"\"练习\"".into());
+        let first=mds::checkpoint(&path,&doc,None,177,&ctx).unwrap().stamp;
+        doc.active_mut().pixels.row_mut(4,5,8)[0]=[99;4];
+        let second=mds::checkpoint(&path,&doc,Some(&first),13,&ctx).unwrap().stamp;
+        let whole=fs::read(&path).unwrap();
+        let healthy=read(path.clone(),ReadMode::Library,budget,&ctx).unwrap();
+        assert_eq!(healthy.base.as_ref(),Some(&second));
+        assert!(healthy.warnings.is_empty());
+        // The provider returns exactly the old length, with an intact second
+        // commit header. Size matching alone cannot identify this state.
+        let short=&whole[..first.len()as usize];
+        fs::write(&path,short).unwrap();
+        for mode in [ReadMode::Library,ReadMode::Import,ReadMode::Resume,ReadMode::Repair]{
+            let opened=read(path.clone(),mode,budget,&ctx).unwrap();
+            assert!(opened.base.is_none());
+            assert_eq!(opened.doc.active_layer().pixels.pixel(4,5),pixel);
+            assert!(opened.warnings.iter().any(|s|s.contains("第 2 次提交")&&s.contains("恢复到第 1 次提交")));
+            let mut desk=Desk::new(Default::default(),false,None);
+            desk.install_project(opened);
+            assert!(desk.projects.report_open);
+            assert!(desk.projects.current.base.is_none()&&desk.projects.current.path.is_none());
+            assert_eq!(desk.projects.current.source.as_deref(),Some(path.as_path()));
+            assert!(desk.editor.unsaved());
+            assert_eq!(fs::read(&path).unwrap().as_slice(),short);
+        }
+        for result in [
+            mousedraw_interchange::open(&path,budget,&ctx),
+            mousedraw_interchange::open_merged(&path,budget,&ctx),
+            mousedraw_interchange::from_bytes(short,budget,&ctx),
+        ]{
+            assert!(result.is_err_and(|e|e.contains("第 2 次提交")&&e.contains("另存")));
+        }
+        assert_eq!(fs::read(&path).unwrap().as_slice(),short);
+        assert_eq!(mousedraw_interchange::from_bytes(&whole,budget,&ctx).unwrap().doc
+            .active_layer().pixels.pixel(4,5),[99;4]);
     }
 
     #[test]

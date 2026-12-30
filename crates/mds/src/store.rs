@@ -78,7 +78,7 @@ fn writable_path(path: &Path, file: &File) -> Result<()> {
 fn current(path: &Path, file: &mut File, expected: &Stamp) -> Result<()> {
     writable_path(path, file)?;
     if info(file)? != expected.file
-        || Head::read(file)? != expected.head
+        || Head::current(file)? != (expected.head,expected.incomplete.as_deref().copied())
         || expected.generation != expected.head.version.generation
         || expected.revision != expected.head.version.revision
     {
@@ -128,7 +128,7 @@ pub fn stamp_with_limit(path:impl AsRef<Path>,budget:usize)->Result<Stamp>{
     if info(&reader.input)? != before {
         return Err(CONFLICT.into());
     }
-    Ok(Stamp::from_head(reader.head, before, None))
+    Ok(Stamp::from_head(reader.head, before, None).with_incomplete(reader.incomplete))
 }
 
 /// Read two short commit records and the compressed PNG only.
@@ -151,14 +151,14 @@ pub fn load_with_limit(
     let path = path.as_ref();
     let mut file = File::open(path).map_err(io)?;
     let before = info(&file)?;
-    let head = Head::read(&mut file)?;
+    let (head,incomplete) = Head::current(&mut file)?;
     let mut reader = Reader::at(file, head, budget)?;
     let (doc, cache, _) = reader.materialize(budget, false, ctx)?;
     check_path(path, &reader.input)?;
-    if info(&reader.input)? != before || Head::read(&mut reader.input)? != head {
+    if info(&reader.input)? != before || Head::current(&mut reader.input)? != (head,incomplete) {
         return Err(CONFLICT.into());
     }
-    Ok((doc, Stamp::from_head(head, before, Some(cache))))
+    Ok((doc, Stamp::from_head(head, before, Some(cache)).with_incomplete(incomplete)))
 }
 
 pub fn recover(path: impl AsRef<Path>, ctx: &Context) -> Result<Recovery> {
@@ -175,7 +175,8 @@ pub fn recover_with_limit(
     let mut file = File::open(path).map_err(io)?;
     let before = info(&file)?;
     let mut last = INVALID.to_owned();
-    let candidates = Head::candidates(&mut file)?;
+    let snapshot = Head::inspect(&mut file)?;
+    let (candidates,incomplete)=&snapshot;
     for (i, &head) in candidates.iter().enumerate() {
         let mut reader = match Reader::at(&mut file, head, budget) {
             Ok(reader) => reader,
@@ -190,10 +191,15 @@ pub fn recover_with_limit(
         // Avoid handing the user a mixed snapshot or an outdated loss report.
         ctx.checkpoint()?;
         check_path(path, &file)?;
-        if info(&file)? != before || Head::candidates(&mut file)? != candidates {
+        if info(&file)? != before || Head::inspect(&mut file)? != snapshot {
             return Err(CONFLICT.into());
         }
-        if i > 0 || head.root.end()? != before.len {
+        if let Some(newer)=incomplete{
+            warnings.insert(0,format!(
+                "文件在第 {} 次提交的数据结束前已截断，修复副本恢复到第 {} 次提交。请保留原件并核对完整副本。",
+                newer.version.generation,head.version.generation
+            ));
+        }else if i > 0 || head.root.end()? != before.len {
             warnings.insert(
                 0,
                 format!(
