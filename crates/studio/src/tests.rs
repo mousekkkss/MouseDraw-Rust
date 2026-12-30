@@ -536,6 +536,11 @@ fn offscreen_draw_and_readback() {
         ("sketch", true, 1280, 800),
         ("sketch-portrait", true, 832, 1180),
         ("sketch-colors", true, 1280, 800),
+        ("sketch-dial-size", true, 1280, 800),
+        ("sketch-dial-strength", true, 752, 1200),
+        ("sketch-dial-blend", true, 560, 892),
+        ("sketch-compact", true, 482, 814),
+        ("sketch-narrow", true, 340, 640),
         ("tablet-compact", true, 384, 720),
         ("light-left", false, 1280, 800),
         ("graphite", false, 1024, 680),
@@ -613,6 +618,12 @@ fn offscreen_draw_and_readback() {
         ("matte",false,1472,880),
         ("type-portrait",true,768,1112),
     ] {
+        if matches!(std::env::var("MOUSEDRAW_FRAME_SET").as_deref(), Ok("workspace"))
+            && !matches!(name, "desktop" | "tablet" | "float" | "light-left" | "graphite" |
+                "creative-tools" | "creative-portrait" | "portrait" | "dock-light-draw" | "tablet-layers")
+            && !name.starts_with("sketch") {
+            continue;
+        }
         if matches!(std::env::var("MOUSEDRAW_FRAME_SET").as_deref(), Ok("menus"))
             && !(name.starts_with("dock-") && name.ends_with("-menu")) && name!="desktop" {
             continue;
@@ -932,6 +943,7 @@ fn offscreen_draw_and_readback() {
             "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}
             "gallery-lens"=>{assert!(d.run_command(353));}
             "matte"=>{assert!(d.run_command(147));}
+            "sketch-dial-blend" => d.select_tool(mousedraw_canvas::Tool::Smudge),
             "sketch-colors" => {
                 d.dock.color_page(373);
                 d.shell.palette = true;
@@ -971,7 +983,17 @@ fn offscreen_draw_and_readback() {
                 | "graphite"
         );
         let end=if modal {17}else{8};
+        let drawn_revision = d.editor.revision();
         for i in 5..end {
+            if name.starts_with("sketch-dial-") && matches!(i, 6 | 7) {
+                let ring = if name == "sketch-dial-size" {
+                    d.shell.adjust.size_center()
+                } else {
+                    d.shell.adjust.strength_center()
+                }.expect("missing sketch dial") * d.ppp;
+                let phase = if i == 6 { Phase::Down } else { Phase::Up };
+                d.event(pointer(91, Source::Finger, phase, ring.x, ring.y, 350000 + 16000 * i));
+            }
             if name=="dock-measure-menu"{d.strip_example(261,i);}
             if name=="dock-select-menu"{d.strip_example(272,i);}
             match name {
@@ -986,6 +1008,9 @@ fn offscreen_draw_and_readback() {
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.refine.stage(&d);
             show(&mut gpu,&d,out,i==5||i+1==end||i==8&&name.ends_with("-menu"));
+            if name.starts_with("sketch-dial-") {
+                std::thread::sleep(Duration::from_millis(8));
+            }
             if d.brush_open || d.catalogue.studio || name.starts_with("export-") || name.starts_with("selection-")
                 || name.starts_with("filter-") || name.starts_with("gallery-iris") || matches!(name,"gallery-lens"|"matte") || matches!(name,"adjustment"|"channels") {
                 std::thread::sleep(Duration::from_millis(24));
@@ -997,6 +1022,12 @@ fn offscreen_draw_and_readback() {
                 }
                 std::thread::sleep(Duration::from_millis(16));
             }
+        }
+        if name.starts_with("sketch-dial-") {
+            assert!(d.shell.adjust.modal(), "{name} did not open");
+            assert_eq!(d.editor.revision(), drawn_revision);
+            let rect = d.context.data_mut(|m| m.get_temp::<egui::Rect>(egui::Id::new("sketch-dial-window"))).unwrap();
+            assert!(d.context.screen_rect().contains_rect(rect), "{name} clipped {rect:?}");
         }
         let await_effect=name.starts_with("creative-fx-")||name.starts_with("creative-liquid")||name.starts_with("liquify-")||name.starts_with("proof-")||name.starts_with("gallery-iris")||matches!(name,"gallery-lens"|"matte"|"filter-workbench"|"filter-portrait"|"develop"|"develop-portrait"|"develop-camera"|"develop-camera-portrait");
         if name.starts_with("generation-")||name.starts_with("creative-fill-")||name.starts_with("creative-select-")||matches!(name,"dock-patterns"|"channels")||matches!(name,"perspective"|"perspective-tablet")||name.starts_with("layer-style")||name.starts_with("gradient-")||name.starts_with("pattern-")||name.starts_with("bucket")||name.starts_with("content-scale")||await_effect||name=="frame-mask"||name=="repair-lab"||name=="layer-comps"||matches!(name,"selection-subject"|"selection-refine"|"export-workbench"){
