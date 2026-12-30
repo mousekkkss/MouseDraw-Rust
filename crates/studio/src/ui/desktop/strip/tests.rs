@@ -1,0 +1,131 @@
+use super::*;
+use crate::{Event,Phase,Pointer,Source};
+use egui::{Modifiers,Pos2};
+use std::time::Duration;
+
+fn frame(d:&mut Desk){
+    let _=d.run(Duration::from_secs_f64(d.now+1./120.));
+}
+fn desk(size:[u32;2])->Desk{
+    let mut d=Desk::new(Default::default(),false,None);
+    d.size=size;
+    d.choose_layout(Mode::Desktop);
+    d.panel=true;
+    for _ in 0..4{frame(&mut d);}
+    d
+}
+fn response(d:&Desk,id:egui::Id)->Rect{
+    let hit=d.context.read_response(id).unwrap_or_else(||panic!("missing {id:?}"));
+    assert!(hit.interact_rect.is_positive(),"clipped {id:?} at {:?}",hit.rect);
+    hit.interact_rect
+}
+fn send(d:&mut Desk,p:Pos2,phase:Phase,buttons:u32){
+    d.event(Event::Pointer(Pointer{
+        source:Source::Mouse,id:2,phase,x:p.x*d.ppp,y:p.y*d.ppp,
+        time_us:(d.now*1_000_000.)as u64,buttons,pressure:1.,
+        tilt_x:0.,tilt_y:0.,azimuth:0.,
+    }));
+}
+fn click(d:&mut Desk,p:Pos2,buttons:u32){
+    for (phase,button) in [(Phase::Hover,0),(Phase::Down,buttons),(Phase::Up,0)]{
+        send(d,p,phase,button);
+        frame(d);
+    }
+    frame(d);
+    frame(d);
+}
+fn tool(d:&mut Desk,code:u16,buttons:u32){
+    let p=response(d,button_id(code)).center();
+    click(d,p,buttons);
+}
+
+#[test]
+fn every_group_opens_from_its_real_button_and_does_not_mark_the_sheet(){
+    let mut d=desk([1536,970]);
+    let revision=d.editor.revision();
+    for (slot,choice) in [(261,244),(271,329),(328,330),(272,332),(273,334),(271,338)]{
+        let prev=d.tool_id();
+        tool(&mut d,slot,2);
+        assert_eq!(d.tool_id(),prev);
+        for &id in group(slot){
+            let item=response(&d,option_id(id));
+            assert!(!d.in_canvas(item.center()),"unprotected menu row {id}");
+        }
+        let p=response(&d,option_id(choice)).center();
+        click(&mut d,p,1);
+        assert_eq!(d.tool_id(),choice,"from {slot}");
+        assert_eq!(d.editor.revision(),revision);
+        assert!(!d.editor.drawing()&&d.input.contact.is_none());
+    }
+}
+#[test]
+fn alt_picker_cycles_all_five_tools_and_normal_click_restores_the_dropper(){
+    let mut d=desk([1280,800]);
+    for expected in [261,243,244,245,246,261,243]{
+        d.event(Event::Modifiers(Modifiers{alt:true,..Default::default()}));
+        tool(&mut d,261,1);
+        assert_eq!(d.tool_id(),expected);
+        assert_eq!(active_slot(expected),261);
+    }
+    d.event(Event::Modifiers(Modifiers::NONE));
+    tool(&mut d,261,1);
+    assert_eq!(d.tool_id(),261);
+    assert_eq!(active_slot(332),272);
+    assert_eq!(active_slot(333),273);
+    assert_eq!(active_slot(328),328);
+}
+#[test]
+fn repeated_brush_click_and_overlapping_swatches_use_the_desktop_side_palette(){
+    let mut d=desk([1440,880]);
+    let revision=d.editor.revision();
+    tool(&mut d,260,1);
+    tool(&mut d,259,1);
+    assert!(!d.brush_open);
+    tool(&mut d,259,1);
+    assert!(d.brush_open);
+    let fg=response(&d,swatch_id(true));
+    let bg=response(&d,swatch_id(false));
+    click(&mut d,bg.right_bottom()-vec2(3.,3.),1);
+    assert_eq!(d.dock.color_target(),Some(true));
+    assert!(!d.brush_open&&!d.shell.palette);
+    click(&mut d,fg.intersect(bg).center(),1);
+    assert_eq!(d.dock.color_target(),Some(false));
+    assert!(!d.shell.palette);
+    assert_eq!(d.editor.revision(),revision);
+}
+#[test]
+fn rail_fits_short_and_portrait_screens_and_exposes_the_last_pair_by_scrolling(){
+    let mut d=desk([1280,720]);
+    let before=response(&d,swatch_id(true));
+    let p=response(&d,button_id(261)).center();
+    for _ in 0..3{
+        d.event(Event::Scroll{x:p.x,y:p.y,dx:0.,dy:-410.});
+        for _ in 0..28 {frame(&mut d);}
+    }
+    assert_eq!(before,response(&d,swatch_id(true)));
+    for code in [285,319]{
+        let r=response(&d,button_id(code));
+        assert!(r.bottom()<=before.top());
+    }
+    let mut d=desk([720,600]);
+    assert_eq!(d.view.rect.left(),52.);
+    let brush=response(&d,button_id(259));
+    let eraser=response(&d,button_id(260));
+    assert!(brush.bottom()<eraser.top());
+    assert_eq!(brush.height(),32.);
+    let d=desk([899,720]);
+    assert_eq!(d.view.rect.left(),81.);
+}
+impl Desk{
+    pub(crate) fn strip_example(&mut self,slot:u16,frame:u64){
+        if frame==5{self.run_command(if slot==261{244}else{332});}
+        if (6..=8).contains(&frame){
+            let p=response(self,button_id(slot)).center();
+            let (phase,buttons)=match frame{6=>(Phase::Hover,0),7=>(Phase::Down,2),_=>(Phase::Up,0)};
+            send(self,p,phase,buttons);
+        }
+        if frame==14{
+            for &id in group(slot){response(self,option_id(id));}
+        }
+    }
+}

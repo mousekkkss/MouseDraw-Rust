@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- `stage-9a-recovery` [工作台检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52685447224)和[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52685456730)通过。[密集图层复测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52685449783)对 42 次独立恢复续写逐层核对，整轮进程写入量下降 76.3%。保存完成 P95 略有增加。
+
 - [桌面停靠与涂抹](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52681889663)通过 1,497 次检查，产出 170 张合成画面。[密集图层](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52682764752)和[帧调度](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52683743427)对照通过，详见[第九阶段记录](acceptance.md)。[画笔和界面联测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52683741889)覆盖两种位深的分批接收、失去绘画线程后的重放及可选诊断。
 
 - [stage-8b-tablet 双端预览](stage8.md)已通过原生构建。后续[性能对照](acceptance.md)包括软笔、纹理和涂抹，另有 64,000 点测量矩阵、定时采样和 18 层六种尺寸的稀疏工程核对。完整高分辨率画稿测试继续进行。

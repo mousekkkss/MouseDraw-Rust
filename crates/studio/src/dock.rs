@@ -248,6 +248,14 @@ impl Dock {
         self.layout.tabs.select(Tab::Swatches);
         self.focus = Group::Color;
     }
+    pub(crate) fn open_color_editor(&mut self, background: bool) {
+        self.colors.background = background;
+        self.colors.precise = true;
+    }
+    #[cfg(test)]
+    pub(crate) fn color_target(&self) -> Option<bool> {
+        self.colors.precise.then_some(self.colors.background)
+    }
     pub fn toggle_color_editor(&mut self) {
         self.colors.precise = !self.colors.precise;
     }

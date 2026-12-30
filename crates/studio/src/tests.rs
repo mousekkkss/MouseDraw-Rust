@@ -442,6 +442,9 @@ fn offscreen_draw_and_readback() {
         ("creative-navigator",true,1280,800),
         ("creative-portrait",true,800,1280),
         ("creative-compact",true,384,720),
+        ("dock-measure-menu",false,1440,900),
+        ("dock-select-menu",false,1366,768),
+        ("dock-full-strip",false,1920,1080),
         ("dock-precise",false,1440,880),
         ("dock-brush-left",false,1310,818),
         ("dock-precise-portrait",false,830,1102),
@@ -662,6 +665,9 @@ fn offscreen_draw_and_readback() {
             "creative-kaleidoscope"=>d.creative_example(5),
             "creative-navigator"=>d.creative_example(6),
             "creative-portrait"|"creative-compact"=>d.creative_example(1),
+            "dock-measure-menu"=>{},
+            "dock-select-menu"=>{},
+            "dock-full-strip"=>{},
             "dock-precise"=>d.dock.toggle_color_editor(),
             "dock-brush-left"=>{ d.controls.left_handed=true; d.brush_open=true; },
             "dock-precise-portrait"=>d.dock.toggle_color_editor(),
@@ -870,6 +876,8 @@ fn offscreen_draw_and_readback() {
                 | "graphite"
         );
         for i in 5..if modal { 17 } else { 8 } {
+            if name=="dock-measure-menu"{d.strip_example(261,i);}
+            if name=="dock-select-menu"{d.strip_example(272,i);}
             gpu.refine.register(&gpu.device,&mut gpu.renderer,&mut d);
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.refine.stage(&d);

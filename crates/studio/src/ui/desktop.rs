@@ -1,49 +1,7 @@
 use super::*;
-use crate::dock::workspace::{Edge,Sizes};
+use crate::dock::workspace::Edge;
+mod strip;
 use egui::{SidePanel, TopBottomPanel};
-
-const TOOLS: [(u16, Icon); 40] = [
-    (259, Icon::Brush),
-    (260, Icon::Eraser),
-    (261, Icon::Pipette),
-    (269, Icon::PaintBucket),
-    (264, Icon::Move),
-    (262, Icon::Hand),
-    (271, Icon::SquircleDashed),
-    (272, Icon::Lasso),
-    (328, Icon::CircleDashed),
-    (273, Icon::Wand),
-    (270, Icon::Blend),
-    (267, Icon::Type),
-    (339, Icon::Minus),
-    (274, Icon::Square),
-    (340, Icon::Circle),
-    (341, Icon::Star),
-    (342, Icon::ArrowUpRight),
-    (343, Icon::Shapes),
-    (268, Icon::Crop),
-    (276, Icon::Fingerprint),
-    (344, Icon::Droplets),
-    (345, Icon::Triangle),
-    (275, Icon::Stamp),
-    (346, Icon::LayoutGrid),
-    (277, Icon::Sun),
-    (278, Icon::Moon),
-    (279, Icon::Bandage),
-    (280, Icon::BrushCleaning),
-    (281, Icon::SquircleDashed),
-    (293, Icon::MousePointer2),
-    (294, Icon::Pencil),
-    (288, Icon::PenTool),
-    (289, Icon::MousePointer2),
-    (290, Icon::MousePointer),
-    (385, Icon::History),
-    (386, Icon::Paintbrush),
-    (283, Icon::Waves),
-    (266, Icon::ZoomIn),
-    (347, Icon::Scan),
-    (263, Icon::RotateCw),
-];
 
 fn rule(ui: &Ui, x: f32, r: Rect, h: f32) {
     ui.painter().vline(
@@ -346,25 +304,17 @@ impl Desk {
             ui.spacing_mut().item_spacing.x = if width > 1400. { 13. } else { 8. };
             if self.geometry.active()&&self.geometry_options(ui,false){return;}
             let name = self.tool_id();
-            let symbol = TOOLS
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, v)| *v)
-                .unwrap_or(Icon::Paintbrush);
-            let (r, res) = ui.allocate_exact_size(
-                vec2(if width > 1400. { 46. } else { 53. }, 32.),
-                Sense::click(),
-            );
-            glyph(ui, cell(r.left(), r.top(), 20., 32.), symbol, 16., c.accent);
-            label(
-                ui,
-                cell(r.left() + 25., r.top(), 50., 32.),
-                self.shortcuts.title(name),
-                13.,
-                c.accent,
-            );
-            popup(ui, "toolbar-tools", &res, |ui| self.tool_menu(ui));
-            sep(ui, 22.);
+            if ui.ctx().screen_rect().width()>920. {
+                let title=if self.selection_tool_id().is_some(){""}else{self.shortcuts.title(name)};
+                let text_width=title.chars().count() as f32*13.5;
+                let (r,res)=ui.allocate_exact_size(vec2(25.+text_width,32.),Sense::click());
+                glyph(ui,cell(r.left(),r.top(),20.,32.),strip::symbol(name),16.,c.accent);
+                if !title.is_empty(){
+                    label(ui,cell(r.left()+25.,r.top(),text_width,32.),title,13.,c.accent);
+                }
+                popup(ui,"toolbar-tools",&res,|ui|self.tool_menu(ui));
+                sep(ui,22.);
+            }
             if self.geometry_options(ui,false){return;}
             if self.input.picker||matches!(self.input.extra,Some(243..=246)){
                 self.measure_options(ui);return;
@@ -513,153 +463,9 @@ impl Desk {
         };
         if wrap{ui.horizontal_wrapped(options);}else{ui.horizontal_centered(options);}
     }
-    fn desktop_tools(&mut self, ui: &mut Ui) {
-        let c = color(ui);
-        let r = ui.max_rect();
-        let start = pos2(r.left() + 4., r.top() + 7.);
-        let columns=Sizes::columns(r.width());
-        let small=columns==1;
-        let colors=if small{78.}else{56.};
-        let area=cell(r.left(),r.top()+6.,r.width(),(r.height()-colors-9.).max(1.));
-        let mut tools = section(ui, "toolbar", area);
-        let tool = self.tool_id();
-        let selected = C::from_rgb(166, 29, 48);
-        egui::ScrollArea::vertical()
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .id_salt("left-tools")
-            .auto_shrink([false, false])
-            .show(&mut tools, |ui| {
-                let len = TOOLS
-                    .iter()
-                    .filter(|(id, _)| self.supports_command(*id))
-                    .count();
-                let pitch=(area.width()-9.)/columns as f32;
-                let height=if ui.ctx().screen_rect().height()<=690.{32.}else{34.};
-                let gap=height+3.;
-                let p=ui.min_rect().min+vec2(4.,1.);
-                ui.set_min_height(gap*len.div_ceil(columns)as f32+5.);
-                let mut at = 0;
-                for (code, symbol) in TOOLS {
-                    if !self.supports_command(code) {
-                        continue;
-                    }
-                    let pos=p+vec2((at%columns)as f32*pitch,(at/columns)as f32*gap+if at>=columns{4.}else{0.});
-                    let b=Rect::from_min_size(pos,vec2(pitch-1.,height));
-                    at += 1;
-                    let response = ui.interact(b, ui.id().with(code), Sense::click());
-                    let active = code == tool;
-                    if active || response.hovered() {
-                        ui.painter()
-                            .rect_filled(b, 4., if active { selected } else { c.hover });
-                        if active {
-                            let fill = cell(
-                                b.left() + 1.,
-                                b.center().y,
-                                b.width() - 2.,
-                                b.height() / 2. - 1.,
-                            );
-                            ui.painter().rect_filled(fill, 3., C::from_white_alpha(12));
-                        }
-                    }
-                    let ink=if active { C::WHITE } else { c.text };
-                    match code{
-                        270=>{
-                            let a=Rect::from_center_size(b.center(),vec2(16.,14.));
-                            let mut mesh=egui::Mesh::default();
-                            for p in [a.left_top(),a.left_bottom(),a.right_top(),a.right_bottom()]{
-                                mesh.colored_vertex(p,if p.x==a.left(){C::WHITE}else{C::from_gray(28)});
-                            }
-                            mesh.add_triangle(0,1,2);mesh.add_triangle(1,2,3);
-                            ui.painter().add(egui::Shape::mesh(mesh));
-                            ui.painter().rect_stroke(a,1.,Stroke::new(1.,ink),egui::StrokeKind::Inside);
-                        }
-                        339=>{let v=vec2(6.3,-6.3);ui.painter().line_segment([b.center()-v,b.center()+v],Stroke::new(1.7,ink));}
-                        _=>glyph(ui,b,symbol,17.7,ink),
-                    }
-                    if response.clicked() {
-                        self.run_command(code);
-                    }
-                    if crate::widgets::double(&response) && matches!(code, 259 | 260 | 276) {
-                        self.brush_open = true;
-                    }
-                    if response.secondary_clicked() && matches!(code, 259 | 260 | 276) {
-                        self.run_command(code);
-                        self.run_command(313);
-                    }
-                    if response.hovered() {
-                        response.on_hover_text(format!(
-                            "{}    {}",
-                            self.shortcuts.title(code),
-                            self.shortcuts.label(code)
-                        ));
-                    }
-                }
-            });
-        let y = r.bottom() - colors;
-        ui.painter()
-            .hline(start.x..=r.right() - 5., y, Stroke::new(1., c.edge));
-        for foreground in [false, true] {
-            let base=if small{cell(r.center().x-16.,y+7.,23.,23.)}else{cell(r.center().x-30.,y+10.,26.,26.)};
-            let square = if foreground {
-                base
-            } else {
-                base.translate(vec2(10., 10.))
-            };
-            let [red, g, b] = if foreground {
-                self.color
-            } else {
-                self.background
-            };
-            let hit = ui.interact(
-                square,
-                ui.id().with(("paint-color", foreground)),
-                Sense::click(),
-            );
-            ui.painter().rect(
-                square,
-                3.,
-                C::from_rgb(red, g, b),
-                Stroke::new(1., if hit.hovered() { c.accent } else { c.edge }),
-                StrokeKind::Outside,
-            );
-            if foreground && self.shell.transparent {
-                ui.painter().line_segment(
-                    [square.left_bottom(), square.right_top()],
-                    Stroke::new(2., C::WHITE),
-                );
-            }
-            if hit
-                .on_hover_text(if foreground { "前景色" } else { "背景色" })
-                .clicked()
-            {
-                self.shell.foreground = Some(foreground);
-                self.shell.palette = true;
-            }
-        }
-        if c.icon(
-            ui,
-            if small{cell(r.center().x-12.,y+44.,24.,27.)}else{cell(r.center().x+8.,y+16.,23.,25.)},
-            "交换前后景色  X",
-            Icon::ArrowLeftRight,
-            14.,
-            false,
-        )
-        .clicked()
-        {
-            self.run_command(303);
-        }
-        let edge = if self.controls.left_handed {
-            r.left()
-        } else {
-            r.right() - 1.
-        };
-        ui.painter()
-            .vline(edge, r.y_range(), Stroke::new(1., c.edge));
-        self.dock.layout.sizes.divider(ui,Edge::Strip,r,r.width(),self.controls.left_handed,c);
-    }
     pub(super) fn desktop_bars(&mut self, ctx: &Context) {
         TopBottomPanel::top("header")
-            .exact_height(49.)
+            .exact_height(if ctx.screen_rect().height()<=690.{44.}else if self.android{54.}else{49.})
             .frame(frame(self.shell.panel(), 0, 0))
             .show(ctx, |ui| self.desktop_title(ui));
         let screen=ctx.screen_rect();

@@ -18,8 +18,8 @@ impl Edge{
     fn title(self)->&'static str{match self{Self::Strip=>"工具栏宽度",Self::Top=>"工具选项栏高度",Self::Bottom=>"面板高度"}}
     fn bounds(self,s:Rect,available:f32)->(f32,f32,f32){
         match self{
-            Self::Top=>(39.,(s.height()*0.28).floor().clamp(56.,180.),if s.height()<=690.{43.}else{46.}),
-            Self::Strip=>(46.,(s.width()*0.22).floor().clamp(79.,200.),if s.width()<=820.&&s.height()>=s.width(){52.}else{79.}),
+            Self::Top=>(39.,(s.height()*0.28).floor().clamp(56.,180.),if s.height()<=690.{43.}else if cfg!(target_os="android"){51.}else{46.}),
+            Self::Strip=>(46.,(s.width()*0.22).floor().clamp(79.,200.),if s.width()<=740.||s.width()<=820.&&s.height()>=s.width(){52.}else if s.width()<=920.{81.}else if cfg!(target_os="android"){92.}else{79.}),
             Self::Bottom=>(160.,(available*0.68).round().min(available-155.).max(160.),(s.height()*0.34).round().clamp(240.,405.)),
         }
     }

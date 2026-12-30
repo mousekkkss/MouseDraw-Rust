@@ -107,7 +107,7 @@ pub(super) struct Colors {
     recent: Recent,
     mix: mixer::Mixer,
     storage: storage::Storage,
-    background: bool,
+    pub(super) background: bool,
     pub precise: bool,
     remembered: [[f32; 3]; 2],
     last: [Option<Rgb>; 2],
