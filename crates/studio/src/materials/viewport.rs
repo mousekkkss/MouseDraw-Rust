@@ -329,7 +329,7 @@ impl Shelf {
         {
             return Some(color);
         }
-        self.cache.request(source, size)?.color(uv)
+        self.cache.request(None, source, size)?.color(uv)
     }
     pub fn finger(&mut self, p: Pointer, pos: Pos2) -> bool {
         if p.source != Source::Finger || !pos.is_finite() {
@@ -437,7 +437,7 @@ impl Shelf {
         let card = &self.cards[index];
         let raw = raw(card);
         let size = if target == Target::Loupe { 2560 } else { 960 };
-        let visual = self.cache.request(card, size);
+        let visual = self.cache.show(ui.ctx(), card, size);
         let response = ui.interact(rect, ui.id().with("image-stage"), Sense::click_and_drag());
         material_backdrop(ui, rect, self.prefs.surface, card);
         if self.form.is_none() && (!self.loupe || target == Target::Loupe) {

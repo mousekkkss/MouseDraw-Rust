@@ -522,7 +522,7 @@ impl Desk {
         shelf.touch = self.android;
         shelf.viewports.clear();
         shelf.board_control = None;
-        shelf.cache.begin_frame(low, self.android, self.max_texture);
+        shelf.cache.begin_frame(low, self.android, self.max_texture, self.frame_count, self.paint.busy());
         shelf.has_selection = self.editor.doc().selection.is_some();
         shelf.has_embedded = Material::has_embedded(self.editor.doc());
         shelf.tint = self.color;

@@ -124,7 +124,7 @@ impl Shelf {
             Rect::from_min_size(r.min + Vec2::splat(4.), Vec2::splat(r.width() - 8.))
         };
         viewport::material_backdrop(ui, main, self.prefs.surface, card);
-        if let Some(visual) = self.cache.request(card, 300) {
+        if let Some(visual) = self.cache.show(ui.ctx(), card, 300) {
             let inset = if response.hovered() && !self.touch {
                 1.
             } else {

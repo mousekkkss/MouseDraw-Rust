@@ -36,7 +36,7 @@ fn repeats(ui: &mut Ui, repeat: &mut Repeat) -> bool {
 }
 impl Shelf {
     fn color_row(&mut self, ui: &mut Ui, index: usize) {
-        let Some(image) = self.cache.request(&self.cards[index], 960) else {
+        let Some(image) = self.cache.show(ui.ctx(), &self.cards[index], 960) else {
             return;
         };
         let width = ((ui.available_width() - 30.) / 12.).clamp(13., 31.);
@@ -536,7 +536,7 @@ impl Shelf {
                 ui.horizontal_wrapped(|ui| {
                     self.preview_controls(ui);
                     let card = &self.cards[index];
-                    if let Some(v) = self.cache.request(card, 2560) {
+                    if let Some(v) = self.cache.show(ui.ctx(), card, 2560) {
                         let [w, h] = v.pixels.size;
                         let scale = if self.cache.detail_ready(card) {
                             "原始像素".to_owned()

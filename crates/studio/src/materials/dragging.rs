@@ -254,7 +254,7 @@ impl Shelf {
         );
         let preview = Rect::from_min_max(rect.min + Vec2::splat(6.), rect.max - vec2(6., 28.));
         let card = &self.cards[index];
-        if let Some(image) = self.cache.request(card, 300) {
+        if let Some(image) = self.cache.show(ctx, card, 300) {
             Zoom::default().paint(&painter, preview, viewport::raw(card), &image);
         }
         painter.text(

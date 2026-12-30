@@ -307,7 +307,7 @@ impl Shelf {
                                                 Sense::click(),
                                             );
                                             if let Some(visual) =
-                                                self.cache.request(&self.cards[i], 128)
+                                                self.cache.show(ui.ctx(), &self.cards[i], 128)
                                             {
                                                 Zoom::default().paint(
                                                     ui.painter(),
@@ -348,7 +348,7 @@ impl Shelf {
             return;
         };
         let raw = viewport::raw(&self.cards[item]);
-        let visual = self.cache.request(&self.cards[item], side);
+        let visual = self.cache.show(ctx, &self.cards[item], side);
         let selected = index == self.current_ref;
         let key = Id::new(("material-reference", &pin.id));
         let mut zoom = pin.zoom.clone();

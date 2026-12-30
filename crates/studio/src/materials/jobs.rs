@@ -295,7 +295,6 @@ impl Desk {
             return Ok(());
         }
         shelf.refresh_brushes(&self.catalogue,docked);
-        shelf.cache.poll(&self.context);
         if shelf.loaded && (shelf.saving.is_some() || shelf.dirty) {
             match self.resources.queue() {
                 Ok(pool) => shelf.save_if_needed(&pool)?,

@@ -6,6 +6,51 @@ struct Decoded {
     image: Arc<egui::ColorImage>,
     palette: Vec<[u8; 3]>,
 }
+
+// Decoding is asynchronous, but creating an egui texture still schedules a
+// transfer during this very submission. Only spend a slot when a widget asks
+// for the exact result. A second egui sizing/layout pass shares the budget.
+#[derive(Default)]
+struct Uploads {
+    frame: Option<u64>,
+    remaining: u8,
+    constrained: bool,
+    painting: bool,
+}
+impl Uploads {
+    fn begin(&mut self, frame: u64, constrained: bool, painting: bool) {
+        if self.frame != Some(frame) {
+            self.frame = Some(frame);
+            self.remaining = 2;
+        }
+        self.constrained = constrained;
+        self.painting = painting;
+    }
+    fn take(
+        &mut self,
+        ctx: &Context,
+        ticket: &mut Ticket<Decoded>,
+        large: bool,
+    ) -> Option<Result<Decoded>> {
+        // Completion or the next pointer packet will wake the desk when the
+        // current stroke yields. Do not spin a timer while a pen is held down.
+        if self.painting {
+            return None;
+        }
+        let slots = if self.constrained && large { 2 } else { 1 };
+        if self.remaining < slots {
+            if ticket.is_finished() {
+                ctx.request_repaint();
+            }
+            return None;
+        }
+        let result = ticket.try_take()?;
+        if result.is_ok() {
+            self.remaining -= slots;
+        }
+        Some(result)
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Detail {
     id: String,
@@ -43,6 +88,8 @@ impl Visual {
 #[derive(Default)]
 pub(super) struct Cache {
     frame: u64,
+    uploads: Uploads,
+    low: bool,
     limit: u32,
     ready: BTreeMap<Key, (u64, Visual)>,
     waiting: BTreeMap<Key, Ticket<Decoded>>,
@@ -76,7 +123,9 @@ impl Cache {
         }
         self.used += visual.cost();
     }
-    pub fn begin_frame(&mut self, low: bool, android: bool, max_texture: usize) {
+    pub fn begin_frame(&mut self, low: bool, android: bool, max_texture: usize, frame: u64, painting: bool) {
+        self.uploads.begin(frame, android || low, painting);
+        self.low = low;
         self.frame = self.frame.wrapping_add(1);
         self.requests.clear();
         self.detail.used = false;
@@ -143,8 +192,34 @@ impl Cache {
         };
         Key(card.id().to_owned(), target)
     }
-    pub fn request(&mut self, card: &Card, side: u32) -> Option<Visual> {
+    pub fn show(&mut self, ctx: &Context, card: &Card, side: u32) -> Option<Visual> {
+        self.request(Some(ctx), card, side)
+    }
+    pub fn request(&mut self, ctx: Option<&Context>, card: &Card, side: u32) -> Option<Visual> {
         let key = self.key(card, side);
+        if let Some(ctx) = ctx
+            && let Some(task) = self.waiting.get_mut(&key)
+            && let Some(result) = self.uploads.take(ctx, task, key.1 > 300)
+        {
+            self.waiting.remove(&key);
+            match result {
+                Ok(data) => {
+                    let texture = ctx.load_texture(
+                        "本机素材",
+                        egui::ImageData::Color(data.image.clone()),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    let visual = Visual { pixels: data.image, palette: data.palette, texture };
+                    self.used += visual.cost();
+                    if let Some((_, old)) = self.ready.insert(key.clone(), (self.frame, visual)) {
+                        self.used = self.used.saturating_sub(old.cost());
+                    }
+                }
+                Err(error) => {
+                    self.failed.insert(key.clone(), error);
+                }
+            }
+        }
         if let Some((frame, value)) = self.ready.get_mut(&key) {
             *frame = self.frame;
             return Some(value.clone());
@@ -156,7 +231,7 @@ impl Cache {
             return None;
         }
         if self.failed.contains_key(&key) {
-            return self.request(card, 300);
+            return self.request(ctx, card, 300);
         }
         let available = self.ready.iter_mut().rev().find(|(k, _)| k.0 == key.0)?;
         available.1.0 = self.frame;
@@ -165,8 +240,34 @@ impl Cache {
     pub fn failure(&self, card: &Card, side: u32) -> Option<&str> {
         self.failed.get(&self.key(card, side)).map(String::as_str)
     }
-    pub fn poll(&mut self, ctx: &Context) {
-        if let Some(result) = self.detail.ticket.as_mut().and_then(Ticket::try_take) {
+    pub fn detail(&mut self, ctx: &Context, card: &Card, window: [u32; 4]) -> Option<Visual> {
+        let [x, y, r, b] = window;
+        let area = (r.saturating_sub(x) as usize).saturating_mul(b.saturating_sub(y) as usize);
+        // Each crop retains RGBA on both CPU and GPU. Preserve half of the
+        // 12 MiB pressure budget for the visible grid and base preview. Until
+        // a 1:1 crop fits, keep displaying the explicitly labelled preview.
+        let max_area = if self.low { 6 * MIB / 8 } else { 5 * MIB };
+        if area == 0 || area > max_area {
+            self.detail = Crop::default();
+            return None;
+        }
+        let key = Detail {
+            id: card.id().into(),
+            window,
+        };
+        if self.detail.wanted.as_ref() != Some(&key) {
+            self.detail = Crop {
+                wanted: Some(key),
+                since: ctx.input(|i| i.time),
+                ..Default::default()
+            };
+        }
+        self.detail.used = true;
+        // A changed window drops the previous ticket above, including a
+        // completed but no longer visible crop. Never upload it speculatively.
+        if let Some(ticket) = self.detail.ticket.as_mut()
+            && let Some(result) = self.uploads.take(ctx, ticket, true)
+        {
             self.detail.ticket = None;
             if let Ok(data) = result {
                 let texture = ctx.load_texture(
@@ -183,61 +284,11 @@ impl Cache {
                 self.detail.failed = true;
             }
         }
-        let mut count = 0;
-        let mut completed = Vec::new();
-        for (key, task) in &mut self.waiting {
-            if count >= 2 {
-                ctx.request_repaint();
-                break;
-            }
-            if let Some(reply) = task.try_take() {
-                match reply {
-                    Ok(data) => {
-                        let texture = ctx.load_texture(
-                            "本机素材",
-                            egui::ImageData::Color(data.image.clone()),
-                            egui::TextureOptions::LINEAR,
-                        );
-                        let visual = Visual {
-                            pixels: data.image,
-                            palette: data.palette,
-                            texture,
-                        };
-                        self.used += visual.cost();
-                        if let Some((_, old)) = self.ready.insert(key.clone(), (self.frame, visual))
-                        {
-                            self.used = self.used.saturating_sub(old.cost());
-                        }
-                        count += 1;
-                    }
-                    Err(error) => {
-                        self.failed.insert(key.clone(), error);
-                    }
-                }
-                completed.push(key.clone());
-            }
-        }
-        for key in completed {
-            self.waiting.remove(&key);
-        }
-    }
-    pub fn detail(&mut self, ctx: &Context, card: &Card, window: [u32; 4]) -> Option<Visual> {
-        let key = Detail {
-            id: card.id().into(),
-            window,
-        };
-        if self.detail.wanted.as_ref() != Some(&key) {
-            self.detail = Crop {
-                wanted: Some(key),
-                since: ctx.input(|i| i.time),
-                ..Default::default()
-            };
-        }
-        self.detail.used = true;
         self.detail.ready.clone()
     }
     pub fn detail_ready(&self, card: &Card) -> bool {
-        self.detail.ready.is_some()
+        self.detail.used
+            && self.detail.ready.is_some()
             && self
                 .detail
                 .wanted
@@ -245,6 +296,9 @@ impl Cache {
                 .is_some_and(|w| w.id == card.id())
     }
     pub fn pick(&self, card: &Card, uv: Pos2) -> Option<[u8; 3]> {
+        if !self.detail.used {
+            return None;
+        }
         let d = self.detail.wanted.as_ref()?;
         if d.id != card.id() {
             return None;
@@ -282,7 +336,7 @@ impl Desk {
             *crop = Crop::default();
             return;
         }
-        if crop.failed || crop.ready.is_some() || crop.ticket.is_some() {
+        if crop.failed || crop.ready.is_some() || crop.ticket.is_some() || self.paint.busy() {
             return;
         }
         let Some(key) = &crop.wanted else {
@@ -442,6 +496,86 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decoded(pool: &Scheduler, red: u8) -> Ticket<Decoded> {
+        let task = pool.submit(Priority::Interactive, 64, move |_| {
+            let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[red, 24, 42, 255]);
+            Ok(Decoded { image: Arc::new(image), palette: vec![] })
+        }).unwrap();
+        // One worker, same FIFO priority. No sleeps or timing assumptions.
+        pool.submit(Priority::Interactive, 1, |_| Ok(())).unwrap().join().unwrap();
+        assert!(task.is_finished());
+        task
+    }
+
+    #[test]
+    fn moving_loupe_drops_a_completed_old_crop_before_any_gpu_upload() {
+        let ctx = Context::default();
+        let pool = Scheduler::new(1, 4, 4096).unwrap();
+        let mut cache = Cache::default();
+        let cards = Library::samples(&Book::default());
+        let card = &cards[0];
+        cache.begin_frame(false, true, 4096, 1, false);
+        assert!(cache.detail(&ctx, card, [0, 0, 1, 1]).is_none());
+        cache.detail.ticket = Some(decoded(&pool, 20));
+        cache.begin_frame(false, true, 4096, 2, false);
+        let wanted = [1, 0, 2, 1];
+        assert!(cache.detail(&ctx, card, wanted).is_none());
+        assert_eq!(cache.uploads.remaining, 2);
+        assert!(cache.detail.ticket.is_none());
+        cache.detail.ticket = Some(decoded(&pool, 219));
+        let shown = cache.detail(&ctx, card, wanted).unwrap();
+        assert_eq!(shown.color(pos2(0., 0.)), Some([219, 24, 42]));
+        assert!(cache.detail_ready(card));
+        assert_eq!(cache.uploads.remaining, 0);
+        cache.begin_frame(false, true, 4096, 3, false);
+        assert!(!cache.detail_ready(card));
+        assert!(cache.pick(card, pos2(0., 0.)).is_none());
+    }
+
+    #[test]
+    fn large_previews_share_one_mobile_transfer_even_across_layout_passes() {
+        let ctx = Context::default();
+        let pool = Scheduler::new(1, 4, 4096).unwrap();
+        let mut cache = Cache::default();
+        let cards = Library::samples(&Book::default());
+        cache.begin_frame(false, true, 4096, 17, true);
+        for (i, card) in cards[..3].iter().enumerate() {
+            let key = cache.key(card, 960);
+            cache.waiting.insert(key, decoded(&pool, (i + 1) as u8));
+        }
+        assert!(cache.show(&ctx, &cards[0], 960).is_none());
+        assert_eq!(cache.waiting.len(), 3);
+        cache.begin_frame(false, true, 4096, 18, false);
+        assert!(cache.request(None, &cards[1], 960).is_none());
+        assert!(cache.show(&ctx, &cards[1], 960).is_some());
+        cache.begin_frame(false, true, 4096, 18, false);
+        assert!(cache.show(&ctx, &cards[2], 960).is_none());
+        assert_eq!(cache.ready.len(), 1);
+        cache.begin_frame(false, true, 4096, 19, false);
+        assert!(cache.show(&ctx, &cards[2], 960).is_some());
+        assert_eq!(cache.waiting.len(), 1);
+        assert_eq!(cache.used, 2 * 8);
+    }
+
+    #[test]
+    fn low_memory_defers_a_large_original_region_until_zoom_makes_it_fit() {
+        let ctx = Context::default();
+        let mut cache = Cache::default();
+        let cards = Library::samples(&Book::default());
+        let card = &cards[0];
+        cache.begin_frame(false, true, 4096, 1, false);
+        let wide = [0, 0, 2048, 1536];
+        assert!(cache.detail(&ctx, card, wide).is_none());
+        assert!(cache.detail.used);
+        cache.begin_frame(true, true, 4096, 2, false);
+        assert!(cache.detail(&ctx, card, wide).is_none());
+        assert!(!cache.detail.used && cache.detail.wanted.is_none());
+        let tight = [256, 128, 1280, 896];
+        assert!(cache.detail(&ctx, card, tight).is_none());
+        assert_eq!(cache.detail.wanted.as_ref().unwrap().window, tight);
+    }
+
     #[test]
     fn low_memory_limits_visible_textures_without_degrading_stored_pixels() {
         let mut cache = Cache::default();
@@ -449,7 +583,7 @@ mod tests {
         let card = &cards[0];
         let size = (card.meta.width, card.meta.height);
         for (low, android, limit) in [(true, true, 12), (false, true, 48), (false, false, 96)] {
-            cache.begin_frame(low, android, 4096);
+            cache.begin_frame(low, android, 4096, 1, false);
             cache.visible_grid(72);
             let side = cache.key(card, 300).1 as usize;
             assert!(side * side * 8 * 72 <= limit * MIB / 2);

@@ -45,9 +45,9 @@ jobs:
             brushes) cargo test --locked -p mousedraw-ink -p mousedraw-brushio -p mousedraw-preview --lib --no-fail-fast ;;
             editing) cargo test --locked -p mousedraw-studio --lib -- filters:: edits:: interchange:: actions:: geometry:: ;;
             creative) cargo test --locked -p mousedraw-studio --lib -- drafting:: creative:: selection:: paths:: ;;
-            inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ui:: shell::pickup:: ;;
+            inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ui:: shell::pickup:: materials:: ;;
             masks)
-              cargo test --locked -p mousedraw-canvas -p mousedraw-selection -p mousedraw-composite-gpu -p mousedraw-psd -p mousedraw-interchange -p mousedraw-legacy --lib --no-fail-fast
+              cargo test --locked -p mousedraw-actions -p mousedraw-edits -p mousedraw-canvas -p mousedraw-selection -p mousedraw-composite-gpu -p mousedraw-psd -p mousedraw-interchange -p mousedraw-legacy --lib --no-fail-fast
               ;;
             menus)
               bash tools/runner-packages.sh frames &
