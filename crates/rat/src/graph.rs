@@ -89,7 +89,7 @@ impl Graph{
         Ok(Self{template,nodes})
     }
 
-    pub fn prepare(&self,catalog:&Catalog,job:&Job)->Result<(Settings,Value)>{
+    pub fn validate(&self,catalog:&Catalog,job:&Job)->Result<Settings>{
         let s=&job.settings;
         let f=flow(&s.flow).ok_or(BAD)?;
         if self.template.id!=f.id||catalog.template(f.id)!=Some(&self.template){return Err(BAD.into())}
@@ -103,7 +103,11 @@ impl Graph{
         }
         if job.mode=="inpaint"&&job.mask.is_none(){return Err("请选择重绘蒙版".into())}
         if (f.requires||f.ip)&&job.image.is_none()&&job.refs.is_empty(){return Err("请选择裁片或参考图".into())}
-        let mut settings=catalog.resolve(s)?;
+        catalog.resolve(s)
+    }
+    pub fn prepare(&self,catalog:&Catalog,job:&Job)->Result<(Settings,Value)>{
+        let mut settings=self.validate(catalog,job)?;
+        let f=flow(&settings.flow).ok_or(BAD)?;
         let mut assets=media::Assets::default();
         let source=job.image.as_ref().map(|data|assets.push("image",data)).transpose()?;
         let mut references=Vec::new();

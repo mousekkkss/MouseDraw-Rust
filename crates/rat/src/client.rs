@@ -1,4 +1,4 @@
-use crate::{catalog,graph::Graph,http::{Http,Issue},media,task,Catalog,Check,FLOWS,Flow,Job,MIB,Output,Result,STALE,stopped};
+use crate::{catalog,graph::Graph,http::{Http,Issue},media,task,Catalog,Check,FLOWS,Flow,Job,MIB,Output,Result,STALE,Settings,stopped};
 use serde_json::{Value,json};
 use std::{
     collections::{HashMap,VecDeque},
@@ -13,7 +13,14 @@ pub struct Health{
     pub healthy:bool,
 }
 #[derive(Clone)]
-pub struct Client(Arc<Shared>);
+pub struct Client(Backend);
+#[derive(Clone)]
+enum Backend{
+    Local(Local),
+    Shared(crate::relay::Remote),
+}
+#[derive(Clone)]
+pub(crate) struct Local(Arc<Shared>);
 struct Shared{
     http:Http,
     loading:AtomicBool,
@@ -29,20 +36,20 @@ struct Snapshot{
     graphs:HashMap<String,Graph>,
 }
 #[derive(Default)]
-struct Cache{
+pub(crate) struct Cache{
     data:Option<Arc<Snapshot>>,
     stale:bool,
     previews:VecDeque<((String,bool),Arc<[u8]>)>,
 }
 impl Cache{
-    fn find(&mut self,key:&(String,bool))->Option<Arc<[u8]>>{
+    pub fn find(&mut self,key:&(String,bool))->Option<Arc<[u8]>>{
         let index=self.previews.iter().position(|(k,_)|k==key)?;
         let entry=self.previews.remove(index)?;
         let bytes=entry.1.clone();
         self.previews.push_front(entry);
         Some(bytes)
     }
-    fn store(&mut self,key:(String,bool),data:Arc<[u8]>){
+    pub fn store(&mut self,key:(String,bool),data:Arc<[u8]>){
         self.previews.retain(|(k,_)|*k!=key);
         self.previews.push_front((key,data));
         let mut total:usize=self.previews.iter().map(|(_,v)|v.len()).sum();
@@ -75,6 +82,44 @@ pub(crate) fn identifier()->Result<String>{
     Ok(format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",n>>96,n>>80&65535,n>>64&65535,n>>48&65535,n&0xffff_ffff_ffff))
 }
 impl Client{
+    pub fn new(port:u16)->Result<Self>{Ok(Self(Backend::Local(Local::new(port)?)))}
+    pub(crate) fn remote(v:crate::relay::Remote)->Self{Self(Backend::Shared(v))}
+    pub fn is_remote(&self)->bool{matches!(&self.0,Backend::Shared(_))}
+    pub fn local_port(&self)->Option<u16>{
+        match &self.0{Backend::Local(c)=>Some(c.0.http.port),Backend::Shared(_)=>None}
+    }
+    pub fn same_instance(&self,other:&Self)->bool{
+        match (&self.0,&other.0){
+            (Backend::Local(a),Backend::Local(b))=>Arc::ptr_eq(&a.0,&b.0),
+            (Backend::Shared(a),Backend::Shared(b))=>a.same(b),
+            _=>false,
+        }
+    }
+    pub(crate) fn local(&self)->Result<Local>{
+        match &self.0{Backend::Local(c)=>Ok(c.clone()),Backend::Shared(_)=>Err("不能再次转发共享服务".into())}
+    }
+    pub fn health(&self,cancel:Check<'_>)->Result<Health>{
+        match &self.0{Backend::Local(c)=>c.health(cancel),Backend::Shared(c)=>c.health(cancel)}
+    }
+    pub fn catalog(&self,refresh:bool,cancel:Check<'_>)->Result<Arc<Catalog>>{
+        match &self.0{Backend::Local(c)=>c.catalog(refresh,cancel),Backend::Shared(c)=>c.catalog(refresh,cancel)}
+    }
+    pub fn preview(&self,token:&str,kind:&str,id:&str,large:bool,cancel:Check<'_>)->Result<Option<Arc<[u8]>>>{
+        match &self.0{
+            Backend::Local(c)=>c.preview(token,kind,id,large,cancel),
+            Backend::Shared(c)=>c.preview(token,kind,id,large,cancel),
+        }
+    }
+    pub fn run(&self,job:Job,confirmed:bool,cancel:Check<'_>,progress:&mut dyn FnMut(&str,f32))->Result<Output>{
+        if !confirmed{return Err("请先核对任务、图片和计费提示，再确认生成".into())}
+        match &self.0{
+            Backend::Local(c)=>c.run(job,identifier()?,cancel,progress),
+            Backend::Shared(c)=>c.run(job,cancel,progress),
+        }
+    }
+}
+
+impl Local{
     pub fn new(port:u16)->Result<Self>{
         Ok(Self(Arc::new(Shared{http:Http::new(port)?,running:AtomicBool::new(false),
             loading:AtomicBool::new(false),previewing:AtomicUsize::new(0),cache:Mutex::default()})))
@@ -186,10 +231,14 @@ impl Client{
         Ok(Some(data))
     }
 
-    /// Every call is one explicit approval. A dropped or uncertain submission
-    /// cannot authorize another submission.
-    pub fn run(&self,job:Job,confirmed:bool,cancel:Check<'_>,progress:&mut dyn FnMut(&str,f32))->Result<Output>{
-        if !confirmed{return Err("请先核对任务、图片和计费提示，再确认生成".into())}
+    pub(crate) fn review(&self,job:&Job)->Result<Settings>{
+        let snap=self.active(&job.token)?;
+        let graph=snap.graphs.get(&job.settings.flow).ok_or(STALE)?;
+        graph.validate(&snap.catalog,job)
+    }
+    /// The ID for a forwarded task is allocated before the user reviews
+    /// its immutable contents, and consumed together with the job.
+    pub fn run(&self,job:Job,attempt:String,cancel:Check<'_>,progress:&mut dyn FnMut(&str,f32))->Result<Output>{
         let _guard=Gate::enter(&self.0.running,"Rat 正在处理另一项生成任务")?;
         stopped(cancel)?;
         let active=self.active(&job.token)?;
@@ -201,7 +250,7 @@ impl Client{
             if health.pid!=active.pid{return Err("本机服务已重新启动，请重新同步模型目录".into())}
             if !health.healthy{return Err("服务的提交记录暂不可用，请检查本机控制台".into())}
             self.active(&active.catalog.token)?;
-            task::generate(&self.0.http,settings,input,cancel,progress).await
+            task::generate(&self.0.http,settings,input,attempt,cancel,progress).await
         })
     }
 }

@@ -155,3 +155,69 @@ fn preview_cache_is_bounded_to_the_slot_and_server_generation(){
     assert_ne!(c.catalog(false,&||false).unwrap().token,job.token);
     assert!(preview("model",false).is_err());
 }
+
+fn advance(a:&mut relay::Bridge,b:&mut relay::Bridge){
+    a.tick().unwrap();
+    while let Some(packet)=a.take_frame(){b.receive(&packet).unwrap();}
+}
+
+#[test]
+fn paired_client_cannot_approve_replay_or_resubmit_after_disconnect(){
+    let fixture=Local::new();
+    let mut host=relay::Bridge::host(&fixture.client,8*MIB).unwrap();
+    let mut guest=relay::Bridge::guest(&host.take_frame().unwrap(),8*MIB).unwrap();
+    let remote=guest.client().unwrap();
+    assert!(remote.is_remote());
+    let gone=remote.clone();
+    let submitted=Arc::new(AtomicBool::new(false));
+    let stage=submitted.clone();
+    let work=thread::spawn(move||{
+        let c=remote.catalog(false,&||false).unwrap();
+        let next=remote.catalog(true,&||false).unwrap();
+        assert!(Arc::ptr_eq(&c,&next));
+        let picture=remote.preview(&c.token,"model","cloud.ckpt",false,&||false).unwrap().unwrap();
+        assert_eq!(picture.as_ref(),png());
+        for approve in [false,true]{
+            let mut j=request("easy-use");
+            j.token=c.token.clone();
+            j.mode="image".into();
+            j.image=Some(png());
+            let res=remote.run(j,true,&||false,&mut |_,p|{if p>=0.28{stage.store(true,Ordering::Release);}});
+            if !approve{assert!(res.is_err_and(|s|s.contains("未确认")))}else{assert!(res.is_err())}
+        }
+    });
+    let mut prompts=0;
+    let deadline=std::time::Instant::now()+Duration::from_secs(15);
+    while !work.is_finished()&&!submitted.load(Ordering::Acquire){
+        assert!(std::time::Instant::now()<deadline);
+        advance(&mut guest,&mut host);
+        advance(&mut host,&mut guest);
+        if let Some(review)=host.review(){
+            let nonce=review.nonce;
+            assert_eq!(review.model,"cloud.ckpt");
+            assert!(guest.decide(nonce,true).is_err());
+            assert!(host.decide(nonce.wrapping_add(1),true).is_err());
+            prompts+=1;
+            host.decide(nonce,prompts==2).unwrap();
+            assert!(host.decide(nonce,true).is_err());
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+    assert_eq!(prompts,2);
+    assert!(submitted.load(Ordering::Acquire));
+    drop(host);
+    drop(guest);
+    work.join().unwrap();
+    assert!(gone.health(&||false).is_err());
+    loop{
+        let records=fixture.sim.requests.lock().unwrap();
+        if records.iter().any(|v|v["action"]=="cancel"){
+            assert_eq!(records.iter().filter(|v|v["action"]=="run").count(),1);
+            assert_eq!(records.iter().filter(|v|v["action"]=="cancel").count(),1);
+            break
+        }
+        drop(records);
+        assert!(std::time::Instant::now()<deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+}

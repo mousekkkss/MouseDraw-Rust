@@ -1,4 +1,4 @@
-use crate::{Check,Flow,Output,Result,Settings,STOP,client::identifier,flow,http::{Http,Issue},media,stopped};
+use crate::{Check,Flow,Output,Result,Settings,STOP,flow,http::{Http,Issue},media,stopped};
 use serde_json::{Value,json};
 use std::time::Duration;
 use tokio::time::{sleep,timeout};
@@ -107,10 +107,10 @@ impl Submission<'_>{
     }
 }
 
-pub(crate) async fn generate(http:&Http,settings:Settings,input:Value,cancel:Check<'_>,
+pub(crate) async fn generate(http:&Http,settings:Settings,input:Value,attempt:String,cancel:Check<'_>,
     progress:&mut dyn FnMut(&str,f32))->Result<Output>{
     let mut task=Submission{http,flow:flow(&settings.flow).ok_or(FAILED)?,
-        key:format!("mousedraw-{}",identifier()?),job:None,finished:false};
+        key:format!("mousedraw-{attempt}"),job:None,finished:false};
     let response=timeout(Duration::from_secs(25*60),task.execute(input,cancel,progress)).await;
     if cancel(){
         if !task.finished&&let Some(job_id)=&task.job{

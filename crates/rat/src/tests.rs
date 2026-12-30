@@ -27,7 +27,7 @@ fn legacy_candidates_fill_defaults_by_workflow_and_bound_arrays(){
     assert!(catalog.check(&other).is_err());
 }
 
-fn png()->Vec<u8>{
+pub(crate) fn png()->Vec<u8>{
     let mut data=Cursor::new(Vec::new());
     let image=ImageBuffer::from_pixel(3,2,Rgba([17u8,44,222,199]));
     image.write_to(&mut data,ImageFormat::Png).unwrap();
@@ -46,7 +46,7 @@ fn xl()->Value{
     g["4"]["inputs"]["ckpt_name"]="cloud.ckpt".into();
     v
 }
-fn request(id:&str)->Job{
+pub(crate) fn request(id:&str)->Job{
     Job{token:String::new(),settings:Settings::for_flow(id),prompt:"雾景".into(),negative:"".into(),
         mode:"text".into(),width:640,height:416,seed:99,strength:0.57,image:None,mask:None,refs:vec![]}
 }

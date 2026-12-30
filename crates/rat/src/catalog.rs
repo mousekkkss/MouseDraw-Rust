@@ -3,6 +3,25 @@ use serde::{Deserialize,Serialize};
 mod scan;
 pub(crate) use scan::{Names,collect};
 
+// Also bound collections when a paired computer supplies a picker snapshot.
+// A compact JSON array of empty objects can otherwise expand dramatically.
+fn limited<'de,T:Deserialize<'de>,D:serde::Deserializer<'de>,const N:usize>(d:D)->std::result::Result<Vec<T>,D::Error>{
+    struct Rows<T,const M:usize>(std::marker::PhantomData<T>);
+    impl<'de,T:Deserialize<'de>,const M:usize> serde::de::Visitor<'de> for Rows<T,M>{
+        type Value=Vec<T>;
+        fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"不超过 {M} 项")}
+        fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Self::Value,A::Error>{
+            let mut rows=Vec::new();
+            while let Some(item)=seq.next_element::<T>()?{
+                if rows.len()==M{return Err(serde::de::Error::custom("目录包含过多项目"))}
+                rows.push(item);
+            }
+            Ok(rows)
+        }
+    }
+    d.deserialize_seq(Rows::<T,N>(std::marker::PhantomData))
+}
+
 /// Contains only bounded picker fields. Paths for local previews and workflow
 /// nodes belong to the private snapshot and never cross the public API.
 #[derive(Clone,PartialEq,Eq,Serialize,Deserialize,Default)]
@@ -24,7 +43,9 @@ pub struct Entry{
     pub base:String,
     pub branch:String,
     pub model_type:String,
+    #[serde(deserialize_with="limited::<String,_,32>")]
     pub words:Vec<String>,
+    #[serde(deserialize_with="limited::<String,_,10>")]
     pub supported:Vec<String>,
     pub bytes:u64,
     pub added:u64,
@@ -43,7 +64,9 @@ pub struct Catalog{
     pub token:String,
     pub port:u16,
     pub current:bool,
+    #[serde(deserialize_with="limited::<Entry,_,32768>")]
     pub items:Vec<Entry>,
+    #[serde(deserialize_with="limited::<Template,_,8>")]
     pub flows:Vec<Template>,
 }
 fn fits(f:&Flow,item:&Entry)->bool{

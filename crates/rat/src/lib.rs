@@ -7,6 +7,7 @@ mod client;
 mod graph;
 mod http;
 mod media;
+pub mod relay;
 mod settings;
 mod task;
 

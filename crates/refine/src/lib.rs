@@ -107,6 +107,20 @@ impl Board{
             upscale_mode:"detail".into(),settings:json!({}),boxes:vec![],extra:json!({})}
     }
     pub fn count(&self)->usize{self.boxes.iter().map(|f|f.candidates.len()).sum()}
+    /// Produce a checked, sanitized workbench for an external export. The
+    /// returned reservation is conservative and excludes shared input bytes.
+    pub fn normalized(&self,budget:usize,ctx:&Context)->Result<(Self,usize,Vec<String>)>{
+        let mut work=guards::Work::new(budget,ctx)?;
+        if self.boxes.len()>MAX_BOXES||self.count()>MAX_TOTAL{return Err(BIG.into());}
+        let mut scratch=Document::new(1,1,mousedraw_canvas::Depth::Eight)?;
+        let mut slots=album::Writer::new(&scratch,None,&album::Index::default(),&mut work)?;
+        let data=codec::write_board(self,&mut slots,&mut work)?;
+        slots.finish(&mut scratch,&mut work)?;
+        let mut reader=album::Reader::new(&scratch);
+        let safe=codec::board(data,&mut reader,&mut work)?.ok_or(BAD)?;
+        ctx.checkpoint()?;
+        Ok((safe,budget-work.left,work.warnings))
+    }
 }
 
 #[derive(Clone,Debug,PartialEq)]

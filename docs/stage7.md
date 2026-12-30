@@ -7,10 +7,11 @@
 |[stage-7a-tools](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-7a-tools)|[666 项测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52598823666) · [双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52599462480) · [预览构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52599960961)|选区、图层合并、路径、文字、交互式变换、调整和滤镜，分层格式读写|
 |[stage-7b-guides](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-7b-guides)|[756 项测试与 60 张合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52603677595) · [双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52604387771)|在前批之上增加智能对象、尺规、双指变换、裁剪、尺寸、分色和校样。含测量和图框数据内核。画面检查发现尺规面板需要补入实际文档预览，后续批次修正|
 |[stage-7c-history](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-7c-history)|[819 项测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607745321) · [双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607747875) · [预览构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52608352360)|历史状态与参考源、图层复合、测量、修饰和液化工作台，尺规预览和多对象对齐修正。后续画板、动作和消失点需更高版本|
+|[stage-7d-workspace](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-7d-workspace)|[1,222 项测试与 105 张合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659341154) · [双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659343814) · [双端预览构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659948379)|专业工具、画板与图框、动作、消失点、图案与渐变、多栏布局、笔刷采样及输入法修订。AI 工作台另见后续批次。|
 
-预览构建在 Actions 的有效期内提供 [Windows x64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52608352360/artifacts/18182823325) 与 [Android ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52608352360/artifacts/18181653994)。独立应用标识供隔离试用，Windows 无正式签名，Android 使用单次构建密钥。建议先将预览工程另存到设备公共文件夹，避免清除应用数据时丢失。不能保证不同批次的 Android 预览包能直接覆盖。稳定版和正式签名未改动。
+第四批预览构建在 Actions 的有效期内提供 [Windows x64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659948379/artifacts/18202899810) 与 [Android ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659948379/artifacts/18203092115)。独立应用标识供隔离试用，Windows 无正式签名，Android 使用单次构建密钥。建议先将预览工程另存到设备公共文件夹，避免清除应用数据时丢失。不能保证不同批次的 Android 预览包能直接覆盖。稳定版和正式签名未改动。
 
-## 后续工作台
+## 第四批工作台
 
 - [渐变和填充](gradient.md)、[图案库与图章](patterns.md)、[油漆桶](bucket.md)、[图层样式](styles.md)共用工程内的真实参数、原图与选区。第三方格式单独记录能交换的类型和精度限制。
 - 桌面右侧由颜色、渐变、图案、色板组成第一组，调整、库、信息、属性组成第二组，图层、通道、路径组成第三组。支持分组记忆、折叠、最大化、拖离停靠区和 F7 切回图层。平板和轻绘使用各自的图层工具条。
