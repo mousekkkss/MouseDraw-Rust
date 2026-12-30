@@ -196,7 +196,7 @@ mod tests {
             assert!(app.service_paused_writes(Duration::ZERO).is_some());
             assert!(!pool.stats().drawing);
             if discard {
-                app.desk.projects.current.io.discard = true;
+                app.desk.projects.current.io.confirm_discard(&app.desk.editor);
             }
             release.send(()).unwrap();
             settle(&mut app);
@@ -241,7 +241,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut app = preview(root.path(), true);
         edit(&mut app, 9011);
-        app.desk.projects.current.io.discard = true;
+        app.desk.projects.current.io.confirm_discard(&app.desk.editor);
         app.event(Event::Pause);
         settle(&mut app);
         assert!(app.desk.projects.current.path.is_none());

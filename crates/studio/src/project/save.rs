@@ -70,7 +70,8 @@ pub struct Writes {
     active: Option<WriteJob>,
     pub failed: Option<String>,
     pub summary: String,
-    pub discard: bool,
+    // A close decision never marks pixels saved or applies to a future revision.
+    pub(super) discard: Option<u64>,
     pub generation_count: u64,
 }
 impl Writes {
@@ -98,7 +99,7 @@ impl Writes {
             active: None,
             failed: None,
             summary: String::new(),
-            discard: false,
+            discard: None,
             embedded:false,
             retire_child:None,
             generation_count: 0,
@@ -117,12 +118,21 @@ impl Writes {
         self.failed = None;
         self.queued.push_back(kind);
     }
+    pub(super) fn confirm_discard(&mut self, editor: &Editor) {
+        if !editor.drawing() {
+            self.discard = Some(editor.revision());
+            self.queued.clear();
+        }
+    }
+    pub(super) fn discarding(&self, editor: &Editor) -> bool {
+        self.discard == Some(editor.revision()) && !editor.drawing()
+    }
     pub fn writing(&self) -> bool {
         self.active.is_some() || !self.queued.is_empty()
     }
     pub fn busy(&self) -> bool {
         self.writing() || self.log.is_some() || self.waiting_log
-            || ((self.discard||self.retire_child.is_some()) && (self.log_base.is_some()||self.parked.is_some()))
+            || ((self.discard.is_some()||self.retire_child.is_some()) && (self.log_base.is_some()||self.parked.is_some()))
     }
     pub(super) fn child_retirement_error(&self)->Option<&str>{
         if self.log.is_none()&&(self.log_base.is_some()||self.parked.is_some()){
@@ -182,7 +192,7 @@ impl Writes {
                     }
                 }
                 Err(e) => {
-                    if cleanup && self.discard {
+                    if cleanup && self.discard.is_some() {
                         self.parked=None;
                         self.log_base = None;
                     }
@@ -200,7 +210,7 @@ impl Writes {
         };
         let pause = controlled
             || self.writing()
-            || self.discard
+            || self.discard.is_some()
             || self.retire_child.is_some()
             || !editor.committed_unsaved()
             || base.revision != editor.revision();
@@ -246,7 +256,7 @@ impl Writes {
         if self.log.is_some() || now < self.log_retry || !self.log_path.is_absolute() {
             return Ok(());
         }
-        let retiring=self.discard||self.retire_child.is_some();
+        let retiring=self.discard.is_some()||self.retire_child.is_some();
         if self.log_base.is_none()&&(!editor.committed_unsaved()||retiring)&&!(retiring&&self.parked.is_some()){
             return Ok(());
         }
@@ -418,7 +428,7 @@ impl Project {
     ) {
         let done = match result {
             Ok(v) => v,
-            Err(e) if !self.io.discard && job.compact_retry.is_some()
+            Err(e) if self.io.discard.is_none() && job.compact_retry.is_some()
                 && mds::compact_needs_more_memory(&e) => {
                 self.io.compact_retry_room=job.compact_retry;
                 self.io.queued.push_front(job.kind);
@@ -485,6 +495,9 @@ impl Project {
         cache:&mds::JournalCache,
     ) -> Feedback {
         let mut out = Feedback::default();
+        if self.io.discard.is_some() && !self.io.discarding(editor) {
+            self.io.discard = None;
+        }
         if let Some(job) = &mut self.io.active
             && let Some(result) = job.task.try_take()
         {
@@ -496,12 +509,6 @@ impl Project {
         }
         self.io.maintain(pool, editor, now, controlled);
         self.io.poll_log(now);
-        if self.io.discard {
-            self.io.queued.clear();
-            if self.io.active.is_none() {
-                editor.saved_revision(editor.revision());
-            }
-        }
         let start = Instant::now();
         // Waiting describes only this pass. A disabled store, a discarded
         // edit or an already clean document must not keep a tab busy.
@@ -514,7 +521,7 @@ impl Project {
                 self.io.log_warning = Some(e);
             }
         }
-        let dirty = editor.committed_unsaved() && !self.io.discard;
+        let dirty = editor.committed_unsaved() && self.io.discard.is_none();
         if !dirty {
             self.io.last_seen = None;
         } else if self.io.last_seen != Some(editor.revision()) {
@@ -524,7 +531,7 @@ impl Project {
             self.io.last = now;
             self.io.last_seen = Some(editor.revision());
         }
-        if self.io.active.is_none() && !self.io.discard {
+        if self.io.active.is_none() && self.io.discard.is_none() {
             let due = dirty
                 && !self.io.embedded
                 && enabled

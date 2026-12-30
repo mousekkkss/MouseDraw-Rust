@@ -358,8 +358,7 @@ impl Desk {
             self.close = false;
             self.projects.leaving = Some(mode);
             if discard {
-                self.projects.current.io.discard = true;
-                self.editor.saved_revision(self.editor.revision());
+                self.projects.current.io.confirm_discard(&self.editor);
                 if mode == Closing::All {
                     for t in &mut self.projects.tabs {
                         t.discard();

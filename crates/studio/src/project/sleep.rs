@@ -57,9 +57,11 @@ impl Tab {
     }
     pub fn discard(&mut self) {
         if let Some(e) = self.body.editor_mut() {
-            e.saved_revision(e.revision());
-            self.file.io.discard = true;
+            self.file.io.confirm_discard(e);
         }
+    }
+    pub(super) fn needs_save(&self) -> bool {
+        matches!(&self.body, Body::Live(e) if e.unsaved() && !self.file.io.discarding(e))
     }
     pub(super) fn cancel_hydrate(&mut self) {
         self.reading = None;

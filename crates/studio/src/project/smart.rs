@@ -54,7 +54,7 @@ impl Desk{
     }
     pub(crate) fn smart_retire_child(&mut self,revision:u64)->Result<(),String>{
         let file=&mut self.projects.current;
-        if !file.io.embedded||file.io.discard||self.projects.activate.is_some(){
+        if !file.io.embedded||file.io.discard.is_some()||self.projects.activate.is_some(){
             return Err("正在切换或关闭工程，未放弃内部原稿".into());
         }
         file.io.retire_child=Some(revision);
@@ -63,7 +63,7 @@ impl Desk{
     }
     pub(crate) fn smart_retired(&self,revision:u64)->Result<bool,String>{
         let io=&self.projects.current.io;
-        if !io.embedded||io.discard||io.retire_child!=Some(revision)||self.projects.activate.is_some(){
+        if !io.embedded||io.discard.is_some()||io.retire_child!=Some(revision)||self.projects.activate.is_some(){
             return Err("内部原稿已变化或正在切换标签，请重新确认关闭".into());
         }
         if let Some(error)=io.child_retirement_error(){return Err(error.to_owned());}

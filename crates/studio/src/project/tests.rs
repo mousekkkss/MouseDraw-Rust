@@ -522,3 +522,87 @@ fn android_cancelled_reader_releases_its_copy_only_after_completion() {
     assert_eq!(released(&d, &input), 1);
     assert!(d.projects.android_staged.is_none());
 }
+
+#[test]
+fn close_only_discards_the_approved_revision_while_an_old_save_is_finishing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    ink(&mut d, 1601);
+    d.save_project();
+    d.tick_projects();
+    ink(&mut d, 1602);
+    d.projects.current.io.confirm_discard(&d.editor);
+    d.projects.leaving = Some(Closing::All);
+    ink(&mut d, 1603);
+    settle(&mut d);
+    assert!(d.projects.current.io.discard.is_none());
+    assert!(d.close && d.editor.committed_unsaved());
+    assert!(!d.requests.iter().any(|r| matches!(r, Request::Exit)));
+    let saved = d.projects.current.path.clone().unwrap();
+    assert_eq!(pixel(&read(&saved)), 1601);
+    assert_eq!(pixel(&read(&d.projects.current.io.log_path)), 1603);
+    d.cancel_close();
+    d.save_project();
+    settle(&mut d);
+    assert_eq!(pixel(&read(&saved)), 1603);
+}
+
+#[test]
+fn cancelled_close_all_keeps_discarded_live_tabs_dirty_and_recoverable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    ink(&mut d, 1701);
+    d.keep_current();
+    d.open_generated(Document::new(64, 64, Depth::Sixteen).unwrap(), "临时图层".into());
+    ink(&mut d, 1702);
+    settle(&mut d);
+    d.projects.current.io.confirm_discard(&d.editor);
+    d.projects.tabs[0].discard();
+    d.projects.leaving = Some(Closing::All);
+    assert!(!d.projects.tabs[0].needs_save());
+    ink(&mut d, 1703);
+    until(&mut d, |d| d.close);
+    assert!(d.projects.tabs[0].needs_save());
+    d.cancel_close();
+    d.flush_projects();
+    settle(&mut d);
+    assert_eq!(pixel(&read(d.projects.tabs[0].file.path.as_ref().unwrap())), 1701);
+    assert_eq!(pixel(&read(d.projects.current.path.as_ref().unwrap())), 1703);
+}
+
+#[test]
+fn close_waits_for_a_live_stroke_and_does_not_swallow_the_next_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    d.projects.leaving = Some(Closing::Tab);
+    let key = d.projects.current.key;
+    assert!(d.editor.begin(mousedraw_canvas::StrokeSpec {
+        brush: Default::default(),
+        tool: mousedraw_canvas::Tool::Brush,
+        color: [11, 12, 13, 65535],
+        seed: 23,
+    }));
+    d.poll_close();
+    assert!(d.projects.leaving == Some(Closing::Tab) && !d.close);
+    d.editor.cancel();
+    ink(&mut d, 1801);
+    d.poll_close();
+    assert!(d.close && d.projects.closing == Some(Closing::Tab));
+    assert_eq!(d.projects.current.key, key);
+}
+
+#[test]
+fn an_unchanged_discard_closes_only_the_requested_tab_and_retires_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    ink(&mut d, 1901);
+    settle(&mut d);
+    let key = d.projects.current.key;
+    let path = d.projects.current.io.log_path.clone();
+    assert!(path.exists());
+    d.projects.current.io.confirm_discard(&d.editor);
+    d.projects.leaving = Some(Closing::Tab);
+    until(&mut d, |d| d.projects.current.key != key);
+    assert!(!path.exists());
+    assert!(!d.close && !d.requests.iter().any(|r| matches!(r, Request::Exit)));
+}

@@ -353,6 +353,7 @@ impl Desk {
         self.context.request_repaint();
     }
     pub fn prompt_close(&mut self, all: bool) {
+        if self.projects.leaving.is_some() || self.close { return; }
         if self.ai_guard(Some(all)){return;}
         if !self.can_leave_fill()||!self.selection_finish()||!self.actions_finish(){return;}
         self.finish_ink();
@@ -392,18 +393,22 @@ impl Desk {
         } else {
             self.projects.current.io.busy()
         };
-        if pending || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy()||self.aids.busy()||self.retouch.busy()||self.history_tools.busy()||self.scaling.busy()||self.patterns.busy()||self.gradient.busy()||self.styles.busy()||self.bucket.busy()||self.measures.busy()||self.actions.busy(){
+        // The close command flushed the contact that existed at that time.
+        // Do not abandon a newer one, including a stroke whose final packet
+        // has not yet been acknowledged by the raster thread.
+        if self.input.contact.is_some() {
+            self.cancel_close();
+            return;
+        }
+        if pending || self.paint.busy() || self.editor.drawing() || self.filters.busy() || self.edits.busy() || self.interchange.busy() || self.typography.busy() || self.paths.busy()||self.aids.busy()||self.retouch.busy()||self.history_tools.busy()||self.scaling.busy()||self.patterns.busy()||self.gradient.busy()||self.styles.busy()||self.bucket.busy()||self.measures.busy()||self.actions.busy(){
             self.context
                 .request_repaint_after(Duration::from_millis(32));
             return;
         }
-        let dirty = if mode == Closing::All {
-            self.projects.any_dirty(&self.editor)
-        } else {
-            self.editor.unsaved()
-        };
+        let dirty = (self.editor.unsaved() && !self.projects.current.io.discarding(&self.editor))
+            || (mode == Closing::All && self.projects.tabs.iter().any(Tab::needs_save));
         if dirty {
-            self.projects.leaving = None;
+            self.cancel_close();
             self.projects.closing = Some(mode);
             self.close = true;
             return;
@@ -431,6 +436,10 @@ impl Desk {
         }
     }
     pub fn cancel_close(&mut self) {
+        self.projects.current.io.discard = None;
+        for tab in &mut self.projects.tabs {
+            tab.file.io.discard = None;
+        }
         self.close = false;
         self.projects.closing = None;
         self.projects.leaving = None;
@@ -440,11 +449,11 @@ impl Desk {
         if !self.data.is_absolute() {
             return;
         }
-        if self.editor.committed_unsaved() && !self.projects.current.io.discard {
+        if self.editor.committed_unsaved() && !self.projects.current.io.discarding(&self.editor) {
             self.projects.current.io.request(Destination::Library);
         }
         for tab in &mut self.projects.tabs {
-            if tab.dirty() && !tab.file.io.discard {
+            if tab.needs_save() {
                 tab.file.io.request(Destination::Library);
             }
         }
