@@ -23,6 +23,36 @@ fn evaluate(b: &Brush, speed: f32) -> Dab {
 }
 
 #[test]
+fn roundness_and_near_vertical_offset_use_their_physical_limits() {
+    let mut b=Brush{
+        size:24., pressure_size:false, ratio:0.04, projection:true,
+        contact:Contact::Legacy, ..Brush::default()
+    };
+    b.controls.roundness=vec![driver(InputSource::Pressure)];
+    for high in [false,true] {
+        let mut active=b.clone().for_precision(high);
+        assert_eq!(evaluate(&active,0.).ratio,0.02);
+        active.projection=false;
+        active.ratio=0.0125;
+        active.controls.roundness.clear();
+        assert_eq!(evaluate(&active,0.).ratio,0.0125);
+        active.tilt=true;
+        active.tilt_offset=1.;
+        active.dynamics.tilt_size=Curve(vec![[0.,0.5],[1.,0.5]]);
+        // A constant 67.5% increase in diameter adds 8.1 px on the
+        // tilted side of this 24-pixel head. The guard uses degrees.
+        for (degrees,delta) in [(0_f32,0.),(0.0005,4.05),(0.01,8.1),(-0.01,-8.1)] {
+            let mut grid=Grid::blank(5);
+            let mut stroke=Stroke::new(active.clone(),Tool::Brush,INK,1);
+            let p=InkPoint {tilt_x:degrees.to_radians(),..point(32.5,20.5)};
+            let dab=stroke.push(p,&mut grid)[0];
+            assert!((dab.x-32.5-delta).abs()<1e-5,"tilt {degrees}°");
+            assert_eq!(dab.y,20.5);
+        }
+    }
+}
+
+#[test]
 fn main_input_replaces_pressure_and_extras_only_multiply_that_channel() {
     let mut b = Brush {
         size: 40.,

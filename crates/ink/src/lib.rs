@@ -617,8 +617,10 @@ impl Brush {
         self.minimum_size = finite(self.minimum_size, 0.12).clamp(0.0, 1.0);
         self.pressure_curve = finite(self.pressure_curve, 1.0).clamp(0.05, 20.0);
         self.pressure_low = finite(self.pressure_low, 0.0).clamp(0.0, 0.98);
-        self.pressure_high =
-            finite(self.pressure_high, 1.0).clamp((self.pressure_low + 0.02).min(1.0), 1.0);
+        // The full-pressure threshold has a 2% absolute floor. A calibrated
+        // pen can use a 1% window above a non-zero starting threshold.
+        self.pressure_high = finite(self.pressure_high, 1.0)
+            .clamp((self.pressure_low + 0.01).max(0.02), 1.0);
         self.pressure_smoothing = fraction(self.pressure_smoothing).min(0.97);
         self.max_tilt = finite(self.max_tilt, 70.0_f32.to_radians())
             .clamp(10.0_f32.to_radians(), std::f32::consts::FRAC_PI_2);

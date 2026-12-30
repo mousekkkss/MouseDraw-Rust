@@ -716,6 +716,55 @@ fn sequence_preserves_straight_color_and_orients_all_heads() {
 }
 
 #[test]
+fn prbr_keeps_vertical_pressure_edges_and_rejects_invalid_profiles_in_isolation() {
+    let preset=|nodes:serde_json::Value|{
+        let mut source=parameters();
+        source["dynamics-properties"]["pressure profile - size"]=nodes;
+        let bytes=serde_json::to_vec(&source).unwrap();
+        let archive=zip(&[("properties.json",&bytes)]);
+        import("curve.prbr",&archive).unwrap().remove(0)
+    };
+    // PRBR ordinates increase downwards. An equal input coordinate is an
+    // authored step, including when the adjacent regions are both flat.
+    let valid=preset(json!([0,0.75,0.5,0.75,0.5,0.25,1,0.25]));
+    let original=serde_json::to_vec(&valid).unwrap();
+    let restored:Preset=serde_json::from_slice(&original).unwrap();
+    for tool in [Tool::Brush,Tool::Eraser,Tool::Smudge] {
+        let b=restored.for_tool(tool);
+        assert_eq!(b.dynamics.size.0,[[0.,0.25],[0.5,0.25],[0.5,0.75],[1.,0.75]]);
+        assert_eq!(b.dynamics.size.sample(0.5),0.25);
+        assert_eq!(b.dynamics.size.sample(0.5_f32.next_up()),0.75);
+        assert_eq!(b.clone().normalized(),b);
+    }
+    assert_eq!(serde_json::to_vec(&restored).unwrap(),original);
+    for bad in [json!([0,1,0.8,0.5,0.2,0.3]),json!([0,1,0.5,0.5,1]),
+        json!([0,1,"bad",0]),json!(vec![0;66])] {
+        let rejected=preset(bad);
+        assert!(rejected.brush.dynamics.size.0.is_empty());
+        assert!(!rejected.brush.pressure_size);
+        assert_eq!(rejected.brush.dynamics.stroke_size,valid.brush.dynamics.stroke_size);
+        assert!(rejected.warnings.iter().any(|v|v.contains("动态曲线")));
+    }
+}
+
+#[test]
+fn narrow_legacy_pressure_calibration_survives_import_and_round_trip() {
+    for (low, high, expected) in [(0., 0.01, 0.02_f32), (0.5, 0.51, 0.51), (0.98, 0.9, 0.99)] {
+        let raw = json!({
+            "name":"合成压力窗口", "tip":"round", "minSize":0.0, "curve":2.0,
+            "advanced": { "enabled":true, "inputs":{"enabled":true, "low":low, "high":high} }
+        });
+        let brush = import("json", &serde_json::to_vec(&raw).unwrap()).unwrap().remove(0).brush;
+        assert_eq!(brush.pressure_high, expected);
+        assert_eq!(brush.size_response(expected), 1.);
+        assert_eq!(brush.size_response(low as f32), 0.);
+        let saved = serde_json::to_vec(&brush).unwrap();
+        let copy = serde_json::from_slice::<mousedraw_ink::Brush>(&saved).unwrap().normalized();
+        assert_eq!(copy, brush);
+    }
+}
+
+#[test]
 fn advanced_inputs_keep_their_units_and_only_enabled_overrides() {
     let raw = json!({
         "name":"校准", "tip":"round",

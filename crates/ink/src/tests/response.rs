@@ -7,6 +7,105 @@ fn packet(x: f32, pressure: f32, ms: u64) -> InkPoint {
 }
 
 #[test]
+fn calibrated_one_percent_window_reaches_full_size_and_flow_at_the_authored_limit() {
+    let preset = Brush {
+        size: 32., minimum_size: 0.25, hardness: 1.,
+        pressure_low: 0.5, pressure_high: 0.51, pressure_curve: 2.,
+        pressure_opacity: true, contact: Contact::Legacy, sampling: Sampling::Legacy,
+        ..Brush::default()
+    }.normalized();
+    assert_eq!(preset.pressure_high, 0.51);
+    assert_eq!(preset.clone().normalized(), preset);
+    for high in [false, true] {
+        let active = preset.clone().for_precision(high);
+        assert_eq!(active.contact, if high { Contact::Fine } else { Contact::Standard });
+        for (raw, diameter, alpha) in [(0.5, 8., 0), (0.505, 14., 16384),
+            (0.51, 32., 65535), (0.52, 32., 65535)] {
+            let mut grid = Grid::blank(3);
+            let mut pen = Stroke::new(active.clone(), Tool::Brush, INK, 1);
+            let mut live = PreviewSampler::new(active.clone(), Tool::Brush, INK, 1, grid.size());
+            let sensor = packet(32.5, raw, 1);
+            let up = packet(32.5, raw, 2);
+            let mut dabs = pen.push(sensor, &mut grid);
+            let mut shown = vec![];
+            live.push_into(sensor, &mut shown);
+            dabs.extend(pen.finish_at(up, &mut grid));
+            live.finish_at_into(up, &mut shown);
+            assert_eq!(dabs, shown);
+            assert_eq!(grid.at(32,20)[3], alpha);
+            assert_eq!(active.size * active.size_response(raw), diameter);
+            if alpha == 0 {
+                assert!(dabs.is_empty());
+            } else {
+                assert_eq!(dabs.len(), 1);
+                assert_eq!(dabs[0].radius * 2., diameter);
+            }
+        }
+    }
+    let minimum = Brush { pressure_low:0., pressure_high:0.001, ..preset.clone() }.normalized();
+    assert_eq!(minimum.pressure_high, 0.02);
+    let reversed = Brush { pressure_low:0.98, pressure_high:0.7, ..preset }.normalized();
+    assert_eq!(reversed.pressure_high, 0.99);
+}
+
+#[test]
+fn vertical_pressure_edges_keep_both_sides_and_rgba16_pixels() {
+    let edge = Curve(vec![[0.,0.25],[0.5,0.25],[0.5,0.75],[1.,0.75]]);
+    let mut brush = Brush {
+        sampling: Sampling::Legacy, contact: Contact::Legacy,
+        size: 32., minimum_size: 0., hardness: 1., ..Brush::default()
+    };
+    brush.dynamics.size = edge.clone();
+    brush.dynamics.flow = edge.clone();
+    let preset = brush.normalized();
+    assert_eq!(preset.dynamics.size, edge);
+    assert_eq!(preset.clone().normalized(), preset);
+    for high in [false,true] {
+        let active = preset.clone().for_precision(high);
+        assert_eq!(active.sampling, if high {Sampling::Native} else {Sampling::Classic});
+        for (raw, fraction, alpha) in [(0.25,0.25,16384),(0.5,0.25,16384),
+            (0.5_f32.next_up(),0.75,49151),(0.75,0.75,49151)] {
+            let mut grid=Grid::blank(9);
+            let mut pen=Stroke::new(active.clone(),Tool::Brush,INK,14);
+            let mut live=PreviewSampler::new(active.clone(),Tool::Brush,INK,14,grid.size());
+            let p=packet(32.5,raw,1);
+            let mut preview=Vec::new();
+            live.push_into(p,&mut preview);
+            let dabs=pen.push(p,&mut grid);
+            assert_eq!(dabs,preview);
+            assert_eq!(dabs.len(),1);
+            assert_eq!(dabs[0].radius,16.*fraction);
+            assert_eq!(dabs[0].flow,fraction);
+            assert_eq!(grid.at(32,20),[INK[0],INK[1],INK[2],alpha]);
+            assert_eq!(grid.at(40,20)[3],if raw>0.5 {alpha} else {0});
+        }
+    }
+}
+
+#[test]
+fn tied_channels_and_repaired_invalid_curves_normalize_idempotently() {
+    let mut b=Brush::default();
+    b.controls.opacity.push(Driver{
+        source:InputSource::Pressure,
+        curve:Curve(vec![[0.,0.],[0.,0.5],[1.,0.5],[1.,1.]]),
+        ..Driver::default()
+    });
+    b.dynamics.velocity_flow=Curve(vec![[2.,1.],[f32::NAN,1.],[0.4,0.2],
+        [0.4,0.8],[0.3,f32::INFINITY],[-1.,0.]]);
+    let b=b.normalized();
+    assert_eq!(b.dynamics.velocity_flow.0,[[0.,0.],[0.4,0.8],[1.,1.]]);
+    let edge=&b.controls.opacity[0].curve;
+    assert_eq!(edge.0.len(),4);
+    assert_eq!(edge.sample(0.),0.);
+    assert_eq!(edge.sample(0.0001),0.5);
+    assert_eq!(edge.sample(1.),0.5);
+    let bytes=serde_json::to_vec(&b).unwrap();
+    let restored=serde_json::from_slice::<Brush>(&bytes).unwrap().normalized();
+    assert_eq!(b,restored);
+    assert_eq!(bytes,serde_json::to_vec(&restored.normalized()).unwrap());
+}
+
+#[test]
 fn pressure_plot_and_actual_dab_share_sensor_range_curves_and_multipliers() {
     let mut b = Brush {
         size: 32.,

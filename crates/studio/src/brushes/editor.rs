@@ -882,12 +882,12 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             slider(ui, "满幅速度", &mut b.speed_limit, 0.1, 24., "", false);
             slider(ui, "压力响应", &mut b.pressure_curve, 0.2, 3., "", false);
             slider(ui, "起始压力", &mut b.pressure_low, 0., 0.98, "%", false);
-            b.pressure_high = b.pressure_high.max(b.pressure_low + 0.02).min(1.);
+            b.pressure_high = b.pressure_high.max((b.pressure_low + 0.01).max(0.02)).min(1.);
             slider(
                 ui,
                 "满幅压力",
                 &mut b.pressure_high,
-                (b.pressure_low + 0.02).min(0.9999),
+                (b.pressure_low + 0.01).max(0.02),
                 1.,
                 "%",
                 false,

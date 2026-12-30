@@ -18,15 +18,21 @@ impl Curve {
             p[0] = fraction(p[0]);
             p[1] = fraction(p[1]);
         }
-        self.0.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        self.0.dedup_by(|later, earlier| {
-            if later[0] == earlier[0] {
-                earlier[1] = later[1];
-                true
-            } else {
-                false
-            }
-        });
+        // An authored monotone sequence can contain a vertical edge.
+        // At the threshold use its first ordinate, just above it use the
+        // last one. Reordering malformed native data is different: keep
+        // its previous last-writer rule where the order was ambiguous.
+        if self.0.windows(2).any(|w| w[1][0] < w[0][0]) {
+            self.0.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            self.0.dedup_by(|later, earlier| {
+                if later[0] == earlier[0] {
+                    earlier[1] = later[1];
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         if self.0.len() < 2 {
             self.0.clear();
         }
@@ -473,7 +479,10 @@ impl Brush {
         let tilt_scale = if self.tilt_offset == 0.0 || tilt_gain == 1.0 {
             0.0
         } else {
-            self.tilt_offset * 0.5 * size * (1.0 - 1.0 / tilt_gain) / inclination.max(0.001)
+            // The original guard was one thousandth of a degree. Both
+            // sensor components and their magnitude are in radians here.
+            self.tilt_offset * 0.5 * size * (1.0 - 1.0 / tilt_gain)
+                / inclination.max(0.001_f32.to_radians())
         };
         let center = [
             point.x + point.tilt_x * tilt_scale,
@@ -643,7 +652,9 @@ impl Frame {
             x: self.center[0] + offset_x,
             y: self.center[1] + offset_y,
             radius: 0.5 * width.max(0.35),
-            ratio: (self.ratio * roundness).clamp(0.01, 1.),
+            // A second roundness input cannot flatten a conventional
+            // projected tip below 2%. Preserve explicitly narrower heads.
+            ratio: (self.ratio * roundness).clamp(if self.ratio < 0.02 { 0.01 } else { 0.02 }, 1.),
             angle: self.angle + turn,
             opacity: brush.opacity * self.flow,
             hardness: brush.hardness,
