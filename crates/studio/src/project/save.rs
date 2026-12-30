@@ -2,6 +2,31 @@
 //! The short recovery chain and the user-visible project have different files.
 use super::*;
 use std::{fs, time::Instant};
+#[cfg(test)]
+mod admission;
+
+// The scheduler limits running work, but snapshots retained by queued saves
+// already pin the source pages. Admit a bounded number of inactive snapshots
+// before cloning documents. Never throttle accepting or retiring a result.
+struct Admission {
+    slots: usize,
+    pause_tidy: bool,
+}
+impl Admission {
+    fn unrestricted(pause_tidy: bool) -> Self {
+        Self { slots: usize::MAX, pause_tidy }
+    }
+    fn background(tabs: &[Tab], constrained: bool, android: bool) -> Self {
+        let limit: usize = if constrained { 1 } else if android { 2 } else { 4 };
+        let outstanding = tabs.iter().map(|t| t.file.io.snapshots()).sum();
+        Self { slots: limit.saturating_sub(outstanding), pause_tidy: constrained }
+    }
+}
+impl Projects {
+    pub(super) fn has_active_save(&self) -> bool {
+        self.current.io.snapshots() != 0 || self.tabs.iter().any(|t| t.file.io.snapshots() != 0)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SaveKind {
@@ -75,6 +100,10 @@ pub struct Writes {
     pub generation_count: u64,
 }
 impl Writes {
+    fn snapshots(&self) -> usize {
+        usize::from(self.active.as_ref().is_some_and(|job| !job.task.is_finished()))
+            + usize::from(matches!(&self.log, Some(LogJob::Write(task)) if !task.is_finished()))
+    }
     pub fn new(log_path: PathBuf) -> Self {
         Self {
             log_path,
@@ -252,6 +281,7 @@ impl Writes {
         cache:&mds::JournalCache,
         saved:Option<u64>,
         now: f64,
+        admission: &mut Admission,
     ) -> Result<(), String> {
         if self.log.is_some() || now < self.log_retry || !self.log_path.is_absolute() {
             return Ok(());
@@ -302,6 +332,10 @@ impl Writes {
             }
             self.parked=None;
         }
+        if admission.slots == 0 {
+            self.waiting_log = true;
+            return Ok(());
+        }
         let (revision, mut doc) = editor.snapshot();
         let label = serde_json::to_string(&safe_name(title)).map_err(|e| e.to_string())?;
         doc.metadata
@@ -312,6 +346,7 @@ impl Writes {
             mds::checkpoint_log(&path, &doc, base.as_ref(), revision, ctx)
         })?;
         self.log = Some(LogJob::Write(task));
+        admission.slots -= 1;
         Ok(())
     }
 }
@@ -493,6 +528,7 @@ impl Project {
         enabled: bool,
         controlled: bool,
         cache:&mds::JournalCache,
+        admission: &mut Admission,
     ) -> Feedback {
         let mut out = Feedback::default();
         if self.io.discard.is_some() && !self.io.discarding(editor) {
@@ -507,13 +543,13 @@ impl Project {
         if self.io.retire_child.is_some_and(|r|!self.io.embedded||r!=editor.revision()||editor.drawing()||controlled){
             self.io.retire_child=None;
         }
-        self.io.maintain(pool, editor, now, controlled);
+        self.io.maintain(pool, editor, now, controlled || admission.pause_tidy);
         self.io.poll_log(now);
         let start = Instant::now();
         // Waiting describes only this pass. A disabled store, a discarded
         // edit or an already clean document must not keep a tab busy.
         self.io.waiting_log = false;
-        if enabled && let Err(e) = self.io.update_log(editor, &self.title, pool,cache,self.base.as_ref().map(|b|b.revision),now) {
+        if enabled && let Err(e) = self.io.update_log(editor, &self.title, pool,cache,self.base.as_ref().map(|b|b.revision),now,admission) {
             if Scheduler::queue_full(&e) {
                 self.io.waiting_log = true;
             } else {
@@ -549,10 +585,14 @@ impl Project {
             #[cfg(feature="diagnostics")]
             {out.automatic=request.is_none();}
             let requested = request.is_some();
+            if !requested && admission.slots == 0 {
+                return out;
+            }
             if let Some(kind) = request.or_else(|| due.then_some(Destination::Library)) {
                 let retry_room = self.io.compact_retry_room;
                 match self.schedule(editor, pool, kind.clone()) {
                     Ok(job) => {
+                        if !requested { admission.slots -= 1; }
                         self.io.active = Some(job);
                         self.io.first = now;
                     }
@@ -583,7 +623,9 @@ impl Desk {
     pub(super) fn tick_writes(&mut self, pool: &Scheduler) {
         let enabled = self.data.is_absolute();
         let controlled = self.editor.drawing() || self.paint.busy() || self.input.contact.is_some();
-        let evict=self.low_memory()||self.close;
+        let low = self.low_memory();
+        let constrained = controlled || low || self.thermal.unwrap_or(0) >= 3;
+        let evict=low||self.close;
         let p = &mut self.projects;
         if p.evicting.as_mut().is_some_and(|job|job.try_take().is_some()){
             p.evicting=None;
@@ -603,6 +645,7 @@ impl Desk {
             enabled,
             controlled,
             &p.journal_cache,
+            &mut Admission::unrestricted(constrained),
         );
         if let Some(s) = feedback.alert {
             self.message = s;
@@ -626,8 +669,25 @@ impl Desk {
                 p.history_open = false;
             }
         }
-        for tab in &mut p.tabs {
-            if let Some(m) = tab.process(pool, self.now, p.delay_ms, enabled,&p.journal_cache) {
+        let mut background = Admission::background(&p.tabs, constrained, self.android);
+        let len = p.tabs.len();
+        let start = p.next_write.min(len.saturating_sub(1));
+        for step in 0..len {
+            let index = (start + step) % len;
+            let tab = &mut p.tabs[index];
+            let previous = background.slots;
+            let mut immediate = Admission::unrestricted(constrained);
+            // Explicit copies, close/pause flushes and their journals keep
+            // the original destination order, even under thermal pressure.
+            let admission = if !tab.file.io.queued.is_empty() || self.close {
+                &mut immediate
+            } else {
+                &mut background
+            };
+            if let Some(m) = tab.process(pool, self.now, p.delay_ms, enabled,&p.journal_cache,admission) {
+                if background.slots < previous {
+                    p.next_write = (index + 1) % len;
+                }
                 if m.changed {
                     self.gallery.refresh();
                 }
@@ -656,8 +716,9 @@ impl Tab {
         delay: u32,
         enabled: bool,
         cache:&mds::JournalCache,
+        admission: &mut Admission,
     ) -> Option<Feedback> {
         let editor = self.body.editor_mut()?;
-        Some(self.file.process(editor, pool, now, delay, enabled, false,cache))
+        Some(self.file.process(editor, pool, now, delay, enabled, false,cache,admission))
     }
 }

@@ -115,6 +115,8 @@ pub struct Projects {
     pub store: PathBuf,
     journal_cache: mds::JournalCache,
     evicting: Option<Ticket<()>>,
+    // Only affects background admission order. Never rearrange the UI tabs.
+    next_write: usize,
     pub delay_ms: u32,
     pub dormant_after: u32,
     pub new_dialog: Option<panel::New>,
@@ -155,6 +157,7 @@ impl Projects {
             store,
             journal_cache: Default::default(),
             evicting: None,
+            next_write: 0,
             tabs: Vec::new(),
             tabs_ui: Default::default(),
             delay_ms: 650,
@@ -484,10 +487,16 @@ impl Desk {
             || p.listing.is_some()
             || p.rescan.is_some()
             || p.archiving.is_some()
-            || p.io_pending()
             || p.tabs.iter().any(Tab::busy)
         {
             ctx.request_repaint_after(Duration::from_millis(32));
+        } else if p.io_pending() {
+            // Published saves already notify the native loop. Keep a slow
+            // safety check for discarded tasks that produce no callback.
+            let quiet = self.wake.active()
+                && (self.low_memory() || self.thermal.unwrap_or(0) >= 3)
+                && p.has_active_save();
+            ctx.request_repaint_after(Duration::from_millis(if quiet { 250 } else { 32 }));
         } else if self.data.is_absolute() && p.any_dirty(&self.editor) {
             let dt = std::iter::once((&p.current, self.editor.unsaved()))
                 .chain(p.tabs.iter().map(|t| (&t.file, t.dirty())))
