@@ -383,7 +383,7 @@ impl Raster {
         }
         // The capped brush needs both its accumulated density and the
         // untouched colour. It cannot use the direct source-over loop.
-        let material_round = tool == Tool::Brush && material && !brush.moving_paper();
+        let material_round = tool == Tool::Brush && material;
         #[cfg(test)]
         let material_round = material_round && !self.round_reference
             && !crate::tests::measurement::original_material();

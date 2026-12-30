@@ -163,7 +163,7 @@ impl<'a> Head<'a> {
     /// A moving sheet must never enter the document-space row cache.
     pub fn material_circle(&self, flow: f32) -> Option<Circle> {
         let sheet = self.paper.as_ref()?;
-        if !sheet.material() || sheet.anchor.is_some() { return None; }
+        if !sheet.material() { return None; }
         self.circle_for(flow, true, true)
     }
 
@@ -356,6 +356,13 @@ impl Paper<'_> {
         !matches!(self.transfer, Transfer::PerTip)
     }
 
+    /// Transformed and randomized sheets carry a per-impression origin.
+    /// Even when two successive impressions happen to have equal angles,
+    /// their phase, scale and selected reduction level can still differ.
+    pub(crate) fn stationary(&self) -> bool {
+        self.anchor.is_none()
+    }
+
     #[inline]
     pub(crate) fn sample(&self, x: f32, y: f32) -> f32 {
         let u = x * self.u[0] + y * self.u[1];
@@ -364,7 +371,7 @@ impl Paper<'_> {
     }
 
     #[inline]
-    fn factor(&self, x: f32, y: f32) -> f32 {
+    pub(crate) fn factor(&self, x: f32, y: f32) -> f32 {
         if let Some([cx, cy, u0, v0]) = self.anchor {
             let (dx, dy) = (x - cx, y - cy);
             let u = u0 + dx * self.u[0] + dy * self.u[1];

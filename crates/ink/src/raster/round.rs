@@ -1,6 +1,6 @@
 //! Row kernels for soft and textured round brushes with partial opacity.
 //! Selection, alpha locks and non-linear paint retain the general path.
-//! A fixed material uses a separate peak plane and unmodulated pigment.
+//! A material uses a separate peak plane and unmodulated pigment.
 use super::{Deposit, Epoch, Key, Page, Raster, SIDE};
 use crate::Color;
 use crate::color::{mul, over_span, unit};
@@ -93,6 +93,7 @@ impl Raster {
     pub(super) fn material_row(&mut self, span: Span<'_>, paper: &Paper<'_>,
         cache: bool, fine: bool, ceiling: f32) -> (usize, usize)
     {
+        let cache = cache && paper.stationary();
         let row = span.row;
         if fine {
             self.contacts::<_, true>(span, Some(paper), cache, ceiling, |px, _| row.material_density(px))
@@ -139,8 +140,11 @@ impl Raster {
                 let py = y as f32 + 0.5;
                 let px = |i: usize| (at + i as u32) as f32 + 0.5;
                 block.blend_with::<_, true>(|i| amount(px(i), 1.), |i| {
-                    let raw = samples.map_or_else(|| paper.sample(px(i), py), |v| v[ix + i]);
-                    unit(ceiling * paper.modulate(raw))
+                    let factor = samples.map_or_else(
+                        || paper.factor(px(i), py),
+                        |v| paper.modulate(v[ix + i]),
+                    );
+                    unit(ceiling * factor)
                 })
             } else if let Some(paper) = texture {
                 if cache && x < 1 << 22 {

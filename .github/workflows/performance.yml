@@ -131,13 +131,15 @@ jobs:
             rustc -Vv
             lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
           } > environment.txt
-      - name: Compare fixed material coverage with the scalar reference
+      - name: Compare fixed, rotated and warped material coverage with the reference
         if: inputs.suite == 'material'
         run: |
           mkdir -p target/ink-bench
-          cargo test --locked --release -p mousedraw-ink --lib paired_material_fixed -- --ignored --nocapture --test-threads=1 | tee material.log
+          cargo test --locked --release -p mousedraw-ink --lib paired_material_ -- --ignored --nocapture --test-threads=1 | tee material.log
           grep -o 'measurement material_fixed .*' material.log > target/ink-bench/fixed.txt
           test "$(wc -l < target/ink-bench/fixed.txt)" -eq 4
+          grep -o 'measurement material_dynamic .*' material.log > target/ink-bench/moving.txt
+          test "$(wc -l < target/ink-bench/moving.txt)" -eq 8
           cp environment.txt target/ink-bench/
       - name: Measure sheet changes and validate the entire prepared surface
         if: inputs.suite == 'controls'

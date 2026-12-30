@@ -415,3 +415,113 @@ fn paired_material_fixed() {
         }
     }
 }
+
+fn mobile_sheet(size: f32, mapping: PaperMapping) -> Brush {
+    let mut b = material(size);
+    b.controls.paper_motion = Some(PaperMotion {
+        mapping, relative: true, phase: 0.79, offset: 0.32, angle: 0.41, scale: 0.57,
+    });
+    b
+}
+
+#[test]
+fn moving_material_reprojects_each_impression_and_never_reuses_world_samples() {
+    use crate::dynamics::Mark;
+    use crate::symmetry::{Arm, Projection};
+    for high in [false, true] {
+        for mapping in [PaperMapping::Fixed, PaperMapping::Rotate, PaperMapping::Warp] {
+            let mut b = mobile_sheet(73., mapping).for_precision(high);
+            b.texture_scale = 0.11;
+            assert!(b.moving_paper());
+            let mut actual = Grid::blank(73);
+            actual.pixels = (0..W*H).map(pigment).collect();
+            let mut expected = actual.clone();
+            expected.span = 19;
+            let mut raster = crate::raster::Raster::default();
+            let mut scalar = crate::raster::Raster::default();
+            scalar.scalar = true;
+            let mut prior = None;
+            for (i, angle) in [0., 0., 0.363, -1.587, 3.019].into_iter().enumerate() {
+                let dab = Dab {
+                    break_before: false, distance: 1.0e10 + i as f64 * 71.453125, flow: 0.17,
+                    ceiling: 0.48 + 0.11 * i as f32, pickup: None, dilution: 0., texture: 0.87,
+                    depth: 0., shape: DabShape::Round, tip_index: 0, x: 41.31, y: 21.87,
+                    radius: [21., 21., 35., 9.25, 34.][i], ratio: 1., angle: 0.,
+                    opacity: 0.15, hardness: 0.65, color: INK,
+                };
+                let mut mark = Mark::fixed(dab, 17);
+                mark.direction = angle;
+                mark.paper_cursor = std::num::NonZeroU32::new(17 + i as u32 * 71237963);
+                let shape = crate::head::Head::new(&b, mark, false, Arm::Original, [W as u32, H as u32]);
+                assert!(shape.material_circle(dab.flow).is_some());
+                assert!(!shape.texture().unwrap().stationary());
+                let pose = || Projection {
+                    mark, prior, arm: Arm::Original, index: 0, overlaps: 0, all: &[], crop: None,
+                };
+                let before = actual.pixels.clone();
+                scalar.draw(&mut expected, Tool::Brush, &b, pose());
+                raster.draw(&mut actual, Tool::Brush, &b, pose());
+                assert!(actual.pixels != before);
+                assert!(actual.pixels == expected.pixels, "{mapping:?} high={high} dab={i}");
+                assert_eq!(raster.paper_rows(), 0);
+                prior = Some(dab);
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_material_matches_scalar_through_first_tangent_replay_and_mirrored_turns() {
+    let points = [
+        InkPoint::new(18.5, 19.625, 0.27, 1000),
+        InkPoint::new(18.5, 19.625, 0.51, 1760),
+        InkPoint::new(19.25, -2.75, 0.73, 3310),
+        InkPoint::new(14.81, 33.42, 0.45, 6250),
+        InkPoint::new(42.89, 26.13, 0.93, 8520),
+        InkPoint::new(58.04, 4.94, 0.75, 10831),
+        InkPoint::new(73.41, 14.65, 0., 13391),
+    ];
+    for high in [false, true] {
+        for mapping in [PaperMapping::Rotate, PaperMapping::Warp] {
+            let mut b = mobile_sheet(68.63, mapping);
+            b.document_per_pixel = 1.;
+            b.symmetry = Symmetry::ClippedX;
+            b.taper_end = 6.3;
+            b.hue_jitter = 0.21;
+            b.flow = 0.00763;
+            b.controls.paper_surface = Some(PaperSurface {
+                softness: 0.29, structure: 0.43, invert: true,
+            });
+            let b = b.for_precision(high);
+            let mut actual = Grid::blank(83);
+            actual.pixels = (0..W*H).map(pigment).collect();
+            let mut expected = actual.clone();
+            expected.span = 7;
+            let reference = paint_sheet(&mut expected, &b, &points, 2);
+            let result = paint_sheet(&mut actual, &b, &points, 0);
+            assert_eq!(result, reference);
+            assert!(actual.pixels == expected.pixels, "{mapping:?} high={high}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired rotated and warped material timing, release only"]
+fn paired_material_dynamic() {
+    let points = packet_fixture();
+    let base: Vec<_> = (0..WIDTH*HEIGHT).map(pigment).collect();
+    for (mapping, pose) in [(PaperMapping::Rotate, "rotate"), (PaperMapping::Warp, "warp")] {
+        for high in [false, true] {
+            for size in [256., 640.] {
+                let b = mobile_sheet(size, mapping).for_precision(high);
+                assert!(b.moving_paper());
+                let label = format!("material_dynamic size={size} high={high} pose={pose}");
+                pair(&label, [Kernel::OriginalMaterial, Kernel::Current], &base, |g| {
+                    let clock = Instant::now();
+                    let dabs = paint_sheet(g, &b, &points, 0);
+                    (dabs, clock.elapsed().as_nanos())
+                });
+            }
+        }
+    }
+}
