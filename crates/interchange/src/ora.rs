@@ -7,6 +7,7 @@ use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 use zip::{ZipArchive,ZipWriter,write::SimpleFileOptions};
 mod appearance;
+mod coverage;
 mod directory;
 mod edges;
 mod stream;
@@ -88,6 +89,7 @@ impl<R:Read+Seek> Reader<'_,R>{
         Ok(())
     }
     fn expand(&mut self,n:Node<'_,'_>,l:&mut Layer,at:[i32;2])->Result<Option<Tiles>>{
+        coverage::verify(n,self.doc.dimensions(),l.group)?;
         if !l.group{
             let visible=n.attribute("src").ok_or(ORA)?;
             if let Some(src)=n.attribute((NS,"source")){
@@ -154,7 +156,7 @@ impl<R:Read+Seek> Reader<'_,R>{
     }
     fn contents(&mut self,n:Node<'_,'_>,l:&mut Layer,at:[i32;2])->Result<()>{
         if !["mask","source","vector","object","mask-hash","vector-hash","appearance","appearance-hash","baked-style",
-            "outer-pixels","outer-mask","outer-pixels-hash","outer-mask-hash"].iter().any(|&k|n.attribute((NS,k)).is_some()){
+            "outer-pixels","outer-mask","outer-pixels-hash","outer-mask-hash",coverage::TAG].iter().any(|&k|n.attribute((NS,k)).is_some()){
             if !l.group{self.plane(n.attribute("src").ok_or(ORA)?,l,at,false,None)?;}
             return Ok(());
         }
@@ -184,6 +186,7 @@ impl<R:Read+Seek> Reader<'_,R>{
                 self.doc.depth=depth;
                 if profile.is_none(){self.doc.assets.remove(ICC_KEY);}
                 note(&mut self.warnings,BAD_EXT);
+                coverage::protect(n,l,&mut self.warnings);
                 if flag(n,"baked-style"){l.fill_opacity=65535;}
                 if !l.group{self.plane(n.attribute("src").ok_or(ORA)?,l,at,false,None)?;}
             }
@@ -452,13 +455,14 @@ fn stack<W:Write+Seek>(
                 .and_then(|m|object::mask_data(&m,free).ok())
         }else{None};
         let merge=coverage.is_some()&&vector.is_none();
+        let mut controls=coverage::Binding::default();
         if let Some(data)=vector{
             let key=format!("data/{}-vector.json",l.id);
             start(zip,&key)?;
             zip.write_all(&data).map_err(err)?;
-            text.push_str(&format!(r#" md:vector="{key}" md:vector-hash="{}""#,digest(&data)));
+            controls.vector=digest(&data);
+            text.push_str(&format!(r#" md:vector="{key}" md:vector-hash="{}""#,controls.vector));
         }else if merge||has_vector{note(notes,MASK_ONLY);}
-        let mut mask_hash=String::new();
         if l.mask.is_some()||merge{
             let src=format!("data/{}-mask.png",l.id);
             let base=if merge{
@@ -466,15 +470,11 @@ fn stack<W:Write+Seek>(
                 mul(user,coverage.map_or(65535,|(_,base)|base))
             }else{l.mask_default};
             let check=image(zip,&src,Source::Mask(l,base,merge),doc,ctx)?;
-            text.push_str(&format!(r#" md:mask="{src}" md:mask-hash="{check}" md:mask-codec="xor16" md:mask-default="{base}" md:mask-density="{}" md:mask-disabled="{}" md:mask-unlinked="{}""#,
-                if merge{65535}else{l.mask_density},u8::from(!merge&&!l.mask_enabled),u8::from(!l.mask_linked)));
-            mask_hash=check;
-            if !merge && l.mask_feather()>0. {
-                text.push_str(&format!(r#" md:mask-feather="{}""#,l.mask_feather()));
-            }
+            controls.raster(text,&src,l,check,base,merge);
         }
         if l.group{
-            let proof=(!merge).then_some(edges::Proof{visible:"",source:"",mask:&mask_hash,default:l.mask_default});
+            controls.write(text,doc.dimensions(),true,"","");
+            let proof=(!merge).then_some(edges::Proof{visible:"",source:"",mask:controls.hash(),default:l.mask_default});
             outer.write(zip,l,text,proof,ctx,notes)?;
             drop(outer);
             if let Some(data)=appearance{data.write(zip,l,text,"","",ctx)?;}
@@ -502,12 +502,13 @@ fn stack<W:Write+Seek>(
                 text.push_str(&format!(r#" md:source="{original}" md:source-hash="{raw}""#));
                 raw
             }else{check.clone()};
-            if appearance.is_some()||bake||plain.is_none()&&outer.present(){
+            controls.write(text,doc.dimensions(),false,&check,&raw);
+            if appearance.is_some()||bake||controls.present()||plain.is_none()&&outer.present(){
                 text.push_str(&format!(r#" md:visible-hash="{check}""#));
             }
             if plain.is_none(){
                 let proof=(!merge&&(!styled||appearance.is_some())).then_some(edges::Proof{
-                    visible:&check,source:&raw,mask:&mask_hash,default:if l.mask.is_some(){l.mask_default}else{0}});
+                    visible:&check,source:&raw,mask:controls.hash(),default:if l.mask.is_some(){l.mask_default}else{0}});
                 outer.write(zip,l,text,proof,ctx,notes)?;
             }
             if let Some(data)=appearance{data.write(zip,l,text,&check,&raw,ctx)?;}

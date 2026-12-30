@@ -126,6 +126,73 @@ fn saved_ora(d:&Document)->Vec<u8>{
     write_ora(&mut target,d,CAP,&Context::standalone()).unwrap();
     target.into_inner()
 }
+
+#[test]
+fn damaged_group_coverage_is_reversible_without_showing_concealed_children(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(32,8,Depth::Sixteen).unwrap();
+    d.paper=None;
+    d.active_mut().parent=Some(9);
+    let ink=[11,2199,54003,65535];
+    d.active_mut().pixels.row_mut(7,1,32)[0]=ink;
+    let mut group=Layer::empty(9,"Masked");
+    group.group=true;group.passthrough=true;
+    group.mask=Some(Tiles::default());
+    group.mask_enabled=true;group.mask_default=0;
+    d.layers.push(group);
+    let bytes=saved_ora(&d);
+    let good=from_bytes(&bytes,CAP,&ctx).unwrap().doc;
+    assert!(good.layers[1].group&&good.layers[1].visible&&good.layers[1].mask.is_some());
+    assert_eq!(mousedraw_canvas::sample(&good,7,1,false)[3],0);
+    let broken=alter_ora(&bytes,|name,data|if name=="data/9-mask.png"{data.clear()});
+    let imported=from_bytes(&broken,CAP,&ctx).unwrap();
+    assert!(imported.warnings.iter().any(|s|s.contains("隐藏该组")));
+    let mut restored=imported.doc;
+    assert_eq!(restored.assets[ORIGINAL_KEY].as_ref(),broken.as_slice());
+    assert!(!restored.layers[1].visible);
+    assert!(restored.layers[0].visible);
+    assert_eq!(restored.layers[0].pixels.pixel(7,1),ink);
+    assert_eq!(mousedraw_canvas::sample(&restored,7,1,false)[3],0);
+    restored.layers[1].visible=true;
+    assert_eq!(mousedraw_canvas::sample(&restored,7,1,false),ink);
+}
+
+#[test]
+fn altered_mask_controls_never_restore_hidden_source_over_the_visible_png(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(5,9,Depth::Sixteen).unwrap();
+    d.paper=None;
+    let l=d.active_mut();
+    l.pixels.row_mut(3,2,5)[0]=[16,39,22222,65535];
+    l.mask=Some(Tiles::default());l.mask_default=0;l.mask_enabled=true;l.mask_density=65535;
+    let bytes=saved_ora(&d);
+    for (key,before,after) in [("disabled","0","1"),("density","65535","0"),
+        ("default","0","65535"),("codec","xor16","other")]{
+        let changed=alter_ora(&bytes,|name,data|if name=="stack.xml"{
+            let original=std::str::from_utf8(data).unwrap();
+            let xml=original.replace(&format!("md:mask-{key}=\"{before}\""),&format!("md:mask-{key}=\"{after}\""));
+            assert_ne!(xml,original);
+            *data=xml.into_bytes();
+        });
+        let imported=from_bytes(&changed,CAP,&ctx).unwrap();
+        assert!(!imported.warnings.is_empty());
+        assert_eq!(imported.doc.active_layer().pixels.pixel(3,2)[3],0);
+        assert!(imported.doc.active_layer().mask.is_none());
+        assert_eq!(imported.doc.assets[ORIGINAL_KEY].as_ref(),changed.as_slice());
+    }
+    // Existing documents with individual hashes still reopen losslessly.
+    let prior=alter_ora(&bytes,|name,data|if name=="stack.xml"{
+        let mut xml=std::str::from_utf8(data).unwrap().to_owned();
+        let tag=" md:coverage-hash=\"";
+        let i=xml.find(tag).unwrap();
+        xml.replace_range(i..i+tag.len()+65,"");
+        *data=xml.into_bytes();
+    });
+    let decoded=from_bytes(&prior,CAP,&ctx).unwrap();
+    assert!(decoded.warnings.is_empty());
+    assert_eq!(decoded.doc.active_layer().pixels.pixel(3,2)[3],65535);
+    assert_eq!(decoded.doc.active_layer().mask_weight(3,2),0);
+}
 fn alter_ora(bytes:&[u8],mut change:impl FnMut(&str,&mut Vec<u8>))->Vec<u8>{
     use zip::{ZipArchive,ZipWriter,write::SimpleFileOptions};
     let mut zip=ZipArchive::new(Cursor::new(bytes)).unwrap();
