@@ -167,6 +167,22 @@ impl Desk{
             Err(e)=>{panel.error=e;panel.hist_failed=Some(input);}
         }
     }
+    pub(crate) fn channel_status(&self) -> Option<&str> {
+        let panel = &self.selections.channels;
+        if let Some(channel) = &panel.edit {
+            return Some(&channel.name);
+        }
+        Some(match panel.bits {
+            1 => "红",
+            2 => "绿",
+            3 => "红、绿",
+            4 => "蓝",
+            5 => "红、蓝",
+            6 => "绿、蓝",
+            _ if panel.overlay() => "通道预览",
+            _ => return None,
+        })
+    }
     pub(super) fn end_channel_edit(&mut self){
         let c=&mut self.selections.channels;
         if !c.overlay()&&!c.editing(){return;}

@@ -56,45 +56,14 @@ impl Desk {
             return;
         }
         ui.horizontal_centered(|ui| {
-            let doc = self.editor.doc();
-            ui.spacing_mut().item_spacing.x = if ui.available_width() < 840. { 1. } else { 5. };
-            let sub = color(ui).sub;
-            let depth = if doc.depth == Depth::Eight { 8 } else { 16 };
-            ui.label(
-                RichText::new(format!("{} × {} px", doc.width, doc.height))
-                    .size(12.)
-                    .color(sub),
+            let width = ui.available_width();
+            ui.spacing_mut().item_spacing.x = if width < 840. { 1. } else { 5. };
+            let controls = if width < 840. { 354. } else { 402. };
+            let (bounds, _) = ui.allocate_exact_size(
+                vec2((width - controls).max(0.), ui.available_height()),
+                Sense::hover(),
             );
-            sep(ui, 13.);
-            ui.label(
-                RichText::new(format!("{:.0} DPI", doc.dpi))
-                    .size(12.)
-                    .color(sub),
-            );
-            sep(ui, 13.);
-            ui.label(
-                RichText::new(format!("RGB／{depth} 位"))
-                    .size(12.)
-                    .color(sub),
-            );
-            sep(ui, 13.);
-            if self.message.is_empty() {
-                ui.label(
-                    RichText::new(format!(
-                        "◇  {}",
-                        self.projects.current.status(self.editor.unsaved())
-                    ))
-                    .color(sub)
-                    .size(12.),
-                );
-            } else {
-                ui.add_sized(
-                    [(ui.available_width() - 394.).clamp(100., 460.), 25.],
-                    egui::Label::new(RichText::new(&self.message).color(color(ui).accent))
-                        .truncate(),
-                )
-                .on_hover_text(&self.message);
-            }
+            self.status_fields(ui, bounds);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon(ui, Icon::Maximize2, "专注模式  Tab", self.focus, 27.).clicked() {
                     self.focus = !self.focus;

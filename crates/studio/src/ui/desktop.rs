@@ -1,5 +1,6 @@
 use super::*;
 use crate::dock::workspace::Edge;
+mod status;
 pub(super) mod strip;
 pub(super) mod menus;
 use egui::{SidePanel, TopBottomPanel};
@@ -57,14 +58,7 @@ impl Desk {
             self.view.gesture(self.view.rect.center(),self.view.rect.center(),1./self.view.zoom/self.ppp,0.);
         }
         let space=cell(r.left(),r.top(),(x-r.left()-4.).max(0.),r.height());
-        let doc=self.editor.doc();
-        let state=self.projects.current.status(self.editor.unsaved());
-        let summary=if wide {format!("{} × {} px   {:.0} DPI   RGB／{} 位    ◇  {state}",
-            doc.width,doc.height,doc.dpi,if doc.depth==Depth::Eight{8}else{16})}
-            else{format!("{} × {} px    ◇  {state}",doc.width,doc.height)};
-        let (text,ink)=if self.message.is_empty(){(&summary,c.sub)}else{(&self.message,c.accent)};
-        label(ui,space,text,12.,ink);
-        ui.interact(space,ui.id().with("small-status"),Sense::hover()).on_hover_text(text);
+        self.status_fields(ui, space);
     }
     fn desktop_title(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();

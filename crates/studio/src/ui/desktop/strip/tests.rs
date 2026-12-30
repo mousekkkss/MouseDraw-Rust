@@ -173,3 +173,57 @@ impl Desk{
         }
     }
 }
+
+fn footer(d: &Desk, name: &str) -> Rect {
+    let r = response(d, egui::Id::new(("desktop-status", name)));
+    assert!(!d.in_canvas(r.center()));
+    assert!(r.left() >= 0. && r.right() <= d.size[0] as f32 / d.ppp);
+    r
+}
+
+#[test]
+fn actual_footer_routes_dimensions_and_channel_exit_at_different_widths() {
+    for width in [390, 635, 744, 920, 1370] {
+        let mut d = desk([width, 800]);
+        let revision = d.editor.revision();
+        d.message = "未关闭的提示不会覆盖保存与通道".repeat(40);
+        for code in [362, 364, 204] {
+            assert!(d.run_command(code));
+            for _ in 0..3 { frame(&mut d); }
+            assert!(d.selections.special_view());
+            let exit = footer(&d, "mode");
+            let save = footer(&d, "save");
+            assert!(save.right() <= exit.left(), "width={width}");
+            click(&mut d, exit.center(), 1);
+            assert!(!d.selections.special_view(), "width={width} code={code}");
+        }
+        let size = footer(&d, "size");
+        assert!(size.right() <= footer(&d, "save").left());
+        click(&mut d, size.center(), 1);
+        assert!(d.geometry.page_open(), "size shortcut missing at {width}");
+        assert_eq!(revision, d.editor.revision());
+    }
+}
+
+#[test]
+fn save_failure_is_retryable_in_the_footer_even_with_a_separate_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Desk::new(temp.path().into(), false, None);
+    d.size = [1200, 740];
+    d.choose_layout(Mode::Desktop);
+    for _ in 0..4 { frame(&mut d); }
+    d.projects.current.io.failed = Some("写入失败".into());
+    d.message = "当前工具选项".into();
+    frame(&mut d);
+    let save = footer(&d, "save");
+    assert!(save.right() <= footer(&d, "message").left());
+    click(&mut d, save.center(), 1);
+    let start = std::time::Instant::now();
+    while d.projects.current.io.writing() && start.elapsed() < Duration::from_secs(10) {
+        d.tick_projects();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(d.projects.current.io.failed.is_none(), "{}", d.message);
+    assert!(d.projects.current.base.is_some());
+    assert!(d.projects.current.path.as_ref().is_some_and(|file| file.starts_with(temp.path()) && file.is_file()));
+}
