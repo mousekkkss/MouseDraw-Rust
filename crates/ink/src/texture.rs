@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize, de};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+mod profiles;
+
 const EDGE_LIMIT: u32 = 4096;
 const TEXEL_LIMIT: usize = EDGE_LIMIT as usize * EDGE_LIMIT as usize;
 const PROFILE_CACHE_LIMIT: usize = 512 * 512;
@@ -120,8 +122,8 @@ struct Level {
 struct Prepared {
     levels: OnceLock<Vec<Level>>,
     action_id: OnceLock<[u8; 32]>,
-    // One small, most recently selected profile per source. Never retain
-    // all edited curves or the mapped planes of large imported images.
+    // At most one response per source. Larger profiles are only installed
+    // when actually sampled and space is reserved in the shared budget.
     last: Mutex<Option<Arc<Response>>>,
 }
 
@@ -361,7 +363,13 @@ impl Texture {
 
     fn active(&self) -> &[u16] {
         match &self.response {
-            Some(r) => r.data.get_or_init(|| r.map(&self.coverage)),
+            Some(r) => r.data.get_or_init(|| {
+                let data = r.map(&self.coverage);
+                if self.coverage.len() > PROFILE_CACHE_LIMIT && r.levels.get().is_none() {
+                    profiles::retain(self, r);
+                }
+                data
+            }),
             None => self.coverage(),
         }
     }
@@ -445,6 +453,12 @@ impl Texture {
                 }
                 let next = reduce(width, height, data, rgb, std::convert::identity);
                 levels.push(next);
+            }
+            if self.coverage.len() > PROFILE_CACHE_LIMIT
+                && let Some(r) = &self.response
+                && r.data.get().is_none()
+            {
+                profiles::retain(self, r);
             }
             levels
         })
