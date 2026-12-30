@@ -7,6 +7,7 @@ mod decode;
 mod encode;
 pub(crate) mod repair;
 pub mod regions;
+pub mod fit;
 pub(crate) use decode::{board,frames};
 pub(crate) use encode::{write_board,write_frames};
 const FRAME_FIELDS:&[&str]=&["x","y","w","h","id","name","color","fill","border","stroke",
@@ -56,8 +57,7 @@ fn keep_rect(v:&mut Value){
 }
 /// Keep a precise fractional placement if it still yields the stored pixel
 /// rectangle. Moving the box recomputes that placement on the new canvas.
-fn fraction(extra:&mut Value,area:Area,canvas:[u32;2])->Result<()>{
-    let Some(f)=extra.get_mut("fraction").filter(|f|!f.is_null())else{return Ok(());};
+fn pixels(f:&Value,canvas:[u32;2])->Result<Area>{
     let keys=["x","y","width","height"];
     let mut a=[0.;4];
     for (n,k) in a.iter_mut().zip(keys){*n=num(&f[k]).ok_or(SIZE)?;}
@@ -68,8 +68,13 @@ fn fraction(extra:&mut Value,area:Area,canvas:[u32;2])->Result<()>{
     let [w,h]=canvas.map(f64::from);
     let ix=(x*w).round().clamp(0.,w-1.);
     let iy=(y*h).round().clamp(0.,h-1.);
-    let mapped=[ix,iy,(width*w).round().clamp(1.,w-ix),(height*h).round().clamp(1.,h-iy)].map(|n|n as i32);
-    if mapped!=area{
+    Ok([ix,iy,(width*w).round().clamp(1.,w-ix),(height*h).round().clamp(1.,h-iy)].map(|n|n as i32))
+}
+fn fraction(extra:&mut Value,area:Area,canvas:[u32;2])->Result<()>{
+    let Some(f)=extra.get_mut("fraction").filter(|f|!f.is_null())else{return Ok(());};
+    if pixels(f,canvas)?!=area{
+        let keys=["x","y","width","height"];
+        let [w,h]=canvas.map(f64::from);
         for (i,key) in keys.iter().enumerate(){f[*key]=json!(area[i]as f64/[w,h][i%2]);}
     }
     Ok(())
