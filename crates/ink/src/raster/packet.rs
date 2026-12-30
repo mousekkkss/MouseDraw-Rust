@@ -59,7 +59,7 @@ impl Raster {
         seed: u64, dabs: &[Dab], terminal: bool)
     {
         let [w,h] = surface.size();
-        let make = |dab| Mark { dab, seed, secondary: false };
+        let make = |dab| Mark::fixed(dab, seed);
         let prepare = |dab| Head::new(b, make(dab), false, Arm::Original, [w,h]);
         let cap = mul(unit(b.opacity), ink[3]);
         for (index, group) in dabs.chunks(LIMIT).enumerate() {

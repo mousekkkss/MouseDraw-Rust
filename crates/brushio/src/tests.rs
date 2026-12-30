@@ -721,6 +721,72 @@ fn legacy_material_settings_enable_flat_transfer_only_when_requested() {
 }
 
 #[test]
+fn embedded_material_motion_matches_prbr_and_legacy_json_on_all_three_tools() {
+    use mousedraw_ink::{PaperMapping, PaperMotion};
+    let texels = [122, 0, 21953, 64536];
+    let paper = alpha_image(&texels);
+    let source = format!("data:image/png;base64,{}", STANDARD.encode(&paper));
+    for (id, name, mapping) in [
+        (0, "fixed", PaperMapping::Fixed),
+        (1, "rotate", PaperMapping::Rotate),
+        (2, "warp", PaperMapping::Warp),
+    ] {
+        let expected = PaperMotion {
+            mapping, relative: true, phase: 0.31, scale: 0.13, angle: 0.67, offset: 0.81,
+        };
+        let mut raw = parameters();
+        raw["source-properties"]["custom-stroke texture"] = json!("paper.png");
+        raw["texture-properties"] = json!({"style":id, "scale-size":true, "pressure":0.5});
+        raw["jitter-properties"] = json!({
+            "texture-start-position":0.31, "texture-scale":0.13,
+            "texture-angle":0.67, "texture-position":0.81
+        });
+        let bytes = zip(&[("properties.json", raw.to_string().as_bytes()), ("paper.png", &paper)]);
+        let prbr = import("synthetic.prbr", &bytes).unwrap().remove(0);
+        let brush = json!({
+            "tip":"round", "size":43, "paper":"sample", "paperSample":source,
+            "painter":{"version":1, "enabled":true, "mapping":name, "relative":true,
+                "phase":0.31, "textureScale":0.13, "textureAngle":0.67, "textureOffset":0.81}
+        });
+        let legacy = import("sample.json", &serde_json::to_vec(&json!([brush])).unwrap()).unwrap().remove(0);
+        for preset in [prbr, legacy] {
+            assert!(!preset.warnings.iter().any(|s| s.contains("固定纸面")));
+            for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+                let b = preset.for_tool(tool);
+                assert_eq!(b.controls.paper_motion, Some(expected));
+                assert!(b.moving_paper() && !b.supports_ink6());
+                assert_eq!(b.texture.as_ref().unwrap().coverage(), &texels);
+            }
+            let encoded = serde_json::to_vec(&preset).unwrap();
+            let restored: Preset = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(restored.brush.controls.paper_motion, Some(expected));
+            assert_eq!(restored.brush.texture.unwrap().coverage(), &texels);
+        }
+    }
+}
+
+#[test]
+fn inactive_material_controls_do_not_change_tip_texture_or_closed_fill() {
+    let source = format!("data:image/png;base64,{}", STANDARD.encode(alpha_image(&[781, 55322])));
+    for (enabled, fill, tip, motion) in [
+        (false, false, false, false),
+        (true, true, false, false),
+        (true, false, true, false),
+        (true, false, false, true),
+    ] {
+        let raw = json!([{
+            "tip":"round", "size":32, "paper":"sample", "paperSample":source,
+            "painter":{"version":1,"enabled":enabled,"fill":fill,"mapping":"warp"},
+            "advanced":{"enabled":true,"texture":{"enabled":true,"perTip":tip}}
+        }]);
+        let b = import("synthetic.json", raw.to_string().as_bytes()).unwrap().remove(0).brush;
+        assert_eq!(b.moving_paper(), motion);
+        assert_eq!(b.controls.paper_motion.is_some(), motion);
+        assert_eq!(b.texture.unwrap().coverage(), &[781, 55322]);
+    }
+}
+
+#[test]
 fn pack_resolves_inner_heads_and_outer_paper_with_no_loss_of_16_bit_alpha() {
     let mut raw = parameters();
     raw["source-properties"] =

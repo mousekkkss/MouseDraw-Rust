@@ -8,6 +8,7 @@ mod recipes;
 mod ribbon;
 mod closed;
 mod profiles;
+mod paper_motion;
 mod mirrored;
 mod sector;
 mod gaps;

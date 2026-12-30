@@ -288,7 +288,11 @@ impl Stroke {
         let normal = !self.brush.scatter_both
             && (self.brush.scatter > 0. || !self.brush.dynamics.tilt_scatter.0.is_empty());
         let second = self.brush.second().is_some_and(|(_, s)| s.follow || (!s.both && s.scatter > 0.));
-        let wait_for_tangent = (orient || normal || second) && self.cursor.initial.is_none();
+        // A material can follow the trajectory even with a fixed tip angle.
+        let paper = self.brush.controls.paper_motion.is_some_and(|m| {
+            m.mapping != crate::PaperMapping::Fixed && self.brush.moving_paper()
+        });
+        let wait_for_tangent = (orient || normal || second || paper) && self.cursor.initial.is_none();
         let record = self.brush.needs_length() || wait_for_tangent;
         self.raster.capture = !surface.has_baseline() && (record || self.brush.uses_liquid());
         if wait_for_tangent && let Some(start) = self.cursor.point {
@@ -535,7 +539,7 @@ impl Stroke {
             seed: self.seed,
             size: surface.size(),
             emit: |mut mark: Mark, prior: Option<Dab>, liquid: &mut Liquid| {
-                if !mark.secondary && tool == Tool::Brush && brush.uses_liquid() {
+                if !mark.secondary() && tool == Tool::Brush && brush.uses_liquid() {
                     if surface.mask_paint() {
                         mark.dab.pickup = None;
                     } else {
@@ -555,7 +559,7 @@ impl Stroke {
                 symmetry.visit(brush, tool, surface.size(), mark, prior, |projection| {
                     raster.draw(surface, tool, brush, projection);
                 });
-                if !mark.secondary { out.push(mark.dab); }
+                if !mark.secondary() { out.push(mark.dab); }
             },
         };
         if cap {
@@ -739,7 +743,7 @@ fn preview<'a>(
         size,
         cursor,
         emit: move |mark: Mark, _: Option<Dab>, _: &mut Liquid| {
-            if !mark.secondary { out.push(mark.dab); }
+            if !mark.secondary() { out.push(mark.dab); }
         },
     }
 }

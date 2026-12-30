@@ -66,14 +66,14 @@ impl Plane {
                 let mut cover = head.coverage(px, py);
                 for other in variants { cover = cover.max(other.coverage(px, py)); }
                 let amount = unit(cover * dab.flow);
-                if amount == 0 && !(fine && dynamic && cover > 0. && !mark.secondary) {
+                if amount == 0 && !(fine && dynamic && cover > 0. && !mark.secondary()) {
                     continue;
                 }
                 let masks = cached.get_or_insert_with(|| {
                     store.take().unwrap().entry(key).or_default()
                 });
                 let k = row * SIDE + column + i;
-                if mark.secondary {
+                if mark.secondary() {
                     let mask = masks.b.get_or_insert_with(|| vec![0; SIDE * SIDE].into_boxed_slice());
                     let prior = mask[k];
                     if fine {

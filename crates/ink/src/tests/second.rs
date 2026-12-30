@@ -157,7 +157,7 @@ fn secondary_sensor_drivers_have_a_separate_fade_counter_and_random_stream() {
         assert_eq!(pitch, 2.);
         assert_eq!(contacts.len(), n);
         for mark in contacts {
-            assert!(mark.secondary);
+            assert!(mark.secondary());
             assert_eq!(mark.dab.radius, 4.);
             assert_eq!(mark.dab.x, 20.);
             assert!((14.0..=22.).contains(&mark.dab.y));

@@ -15,7 +15,7 @@ pub enum Contact {
     Fine,
 }
 
-/// Fixed sheet material. Texture values remain 16-bit coverage, independent
+/// Sheet material. Texture values remain 16-bit coverage, independent
 /// of the pressure-controlled amount of material mixed into the ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,7 +54,7 @@ impl Brush {
     /// the caller to exchange the exact committed tiles instead.
     pub fn supports_ink6(&self) -> bool {
         if self.has_procedural() || self.has_head_profile() || self.controls.ribbon.is_some()
-            || self.controls.closed_fill
+            || self.controls.closed_fill || self.controls.paper_motion.is_some()
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;

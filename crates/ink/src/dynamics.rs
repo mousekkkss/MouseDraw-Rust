@@ -164,7 +164,22 @@ pub(crate) struct Signals {
 pub(crate) struct Mark {
     pub dab: Dab,
     pub seed: u64,
-    pub secondary: bool,
+    /// The primary paper generator is a nonzero xorshift state. A secondary
+    /// mark is a mask only and owns no paper sample. Together with direction
+    /// this occupies the former role flag and its padding on 64-bit targets.
+    pub paper_cursor: Option<std::num::NonZeroU32>,
+    pub direction: f32,
+}
+
+impl Mark {
+    pub(crate) fn fixed(dab: Dab, seed: u64) -> Self {
+        Self { dab, seed, paper_cursor: Some(std::num::NonZeroU32::MIN), direction: 0. }
+    }
+
+    #[inline]
+    pub(crate) fn secondary(self) -> bool {
+        self.paper_cursor.is_none()
+    }
 }
 
 /// The archived brushes use the 13/17/5 xorshift32 recurrence. Preserve its
@@ -206,6 +221,7 @@ pub(crate) struct Streams {
     scatter: Sequence,
     color: Sequence,
     flow: Sequence,
+    material: Sequence,
     classic: Sequence,
 }
 
@@ -227,6 +243,7 @@ impl Streams {
             scatter: stream(0x7de6_0ba9_u32.wrapping_neg()),
             color: stream(0x5443_8b03_u32.wrapping_neg()),
             flow: stream(0x65cd_87cd),
+            material: stream(0x17e3_2aef),
             classic: Sequence(if key == 0 { 12345 } else { key }),
         }
     }
@@ -670,7 +687,11 @@ impl Frame {
             hardness: brush.hardness,
             color,
         };
-        Mark { dab, seed, secondary: false }
+        let paper_cursor = std::num::NonZeroU32::new(random.material.0);
+        if let Some(motion) = brush.controls.paper_motion && brush.moving_paper() {
+            motion.advance(&mut random.material);
+        }
+        Mark { dab, seed, direction: self.direction, paper_cursor }
     }
 
     pub fn pitch(&self, brush: &Brush, random: &mut Streams) -> f64 {
@@ -738,7 +759,7 @@ impl Brush {
                     opacity: second.flow, tip_index: 0, texture: 0., depth: 0.,
                     color: [u16::MAX; 4], dilution: 0., pickup: None, break_before: false,
                 };
-                emit(Mark { dab, seed, secondary: true });
+                emit(Mark { dab, seed, paper_cursor: None, direction: s.direction });
             }
         }
         let n = f64::from(count) * f64::from(self.symmetry.count());

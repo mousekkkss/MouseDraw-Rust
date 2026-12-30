@@ -4,7 +4,7 @@ use mousedraw_ink::{
     Bristles, Brush, BundleShape, Curve, DualMode, DualStroke, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
     TipShape,
 };
-use mousedraw_ink::{Contact, Driver, InputSource, Paper, Program, Sampling};
+use mousedraw_ink::{Contact, Driver, InputSource, Paper, PaperMapping, PaperMotion, Program, Sampling};
 use serde_json::Value;
 use std::f32::consts::PI;
 
@@ -332,9 +332,27 @@ pub(crate) fn painter(
     if brush.texture.is_some() {
         brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
         brush.paper=Some(Paper{depth:unit(texture,"pressure",0.5),stretch:n(texture,"stretch",1.)});
-        if n(texture,"style",0.)!=0. || flag(texture,"scale-size") || unit(jitter,"texture-angle",0.)>0.
-            || unit(jitter,"texture-scale",0.)>0. || unit(jitter,"texture-position",0.)>0. {
-            preset.warn("随笔尖变形或随机变化的纸纹暂按固定纸面计算");
+        let mapping = match texture["style"].as_f64() {
+            Some(value) if value == 1. => PaperMapping::Rotate,
+            Some(value) if value == 2. => PaperMapping::Warp,
+            Some(value) if value != 0. => {
+                preset.warn("无法识别的纸纹映射方式，已按固定纸面处理");
+                PaperMapping::Fixed
+            }
+            _ => PaperMapping::Fixed,
+        };
+        let motion = PaperMotion {
+            mapping,
+            relative: flag(texture, "scale-size"),
+            phase: unit(jitter, "texture-start-position", 0.),
+            angle: unit(jitter, "texture-angle", 0.),
+            scale: unit(jitter, "texture-scale", 0.),
+            offset: unit(jitter, "texture-position", 0.),
+        };
+        brush.controls.paper_motion = (motion != PaperMotion::default()).then_some(motion);
+        if unit(texture, "softness", 0.) > 0. || unit(texture, "structure", 0.) > 0.
+            || unit(&raw["dynamics-properties"], "tilt - gradation", 0.) > 0. {
+            preset.warn("纸纹已保留，柔化、结构和倾斜渐变尚未应用");
         }
     } else if graphite || !paper_ref.is_empty() {
         if procedural_paper {
@@ -343,9 +361,6 @@ pub(crate) fn painter(
         } else {
             preset.warn("未找到内嵌纸纹，已停用该纹理");
         }
-    }
-    if n(texture, "style", 0.0) != 0.0 || n(texture, "stretch", 1.0) != 1.0 {
-        preset.warn("随笔弯曲与拉伸纹理按固定纸面近似");
     }
     if flag(mix, "mix-wet") || n(stroke, "wet-edges", 0.0) > 0.0 {
         preset.warn("湿边与颜料扩散以本机湿混色近似");
@@ -621,9 +636,21 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
                 .any(|v|v.source!=InputSource::Off||v.jitter>0.));
         if b.texture.is_some() && !flag(painter,"fill") && !per_tip {
             b.paper=Some(Paper{depth:unit(raw,"textureDepth",0.5),stretch:n(raw,"paperStretch",1.)});
-            if matches!(text(painter,"mapping"),"rotate"|"warp") || flag(painter,"relative")
-                || ["textureAngle","textureOffset","textureScale"].iter().any(|k|unit(painter,k,0.)>0.) {
-                preset.warn("随笔尖变形或随机变化的纸纹暂按固定纸面计算");
+            let motion = PaperMotion {
+                mapping: match text(painter, "mapping") {
+                    "rotate" => PaperMapping::Rotate,
+                    "warp" => PaperMapping::Warp,
+                    _ => PaperMapping::Fixed,
+                },
+                relative: flag(painter, "relative"),
+                phase: unit(painter, "phase", 0.),
+                angle: unit(painter, "textureAngle", 0.),
+                scale: unit(painter, "textureScale", 0.),
+                offset: unit(painter, "textureOffset", 0.),
+            };
+            b.controls.paper_motion = (motion != PaperMotion::default()).then_some(motion);
+            if ["softness", "structure", "gradation"].iter().any(|k| unit(painter, k, 0.) > 0.) {
+                preset.warn("纸纹已保留，柔化、结构和倾斜渐变尚未应用");
             }
         }
         b.profile_span = n(painter, "profileSpan", 0.0);

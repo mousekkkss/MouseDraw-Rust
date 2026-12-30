@@ -51,6 +51,10 @@ pub struct Controls {
     pub ribbon: Option<crate::Ribbon>,
     #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
     pub closed_fill: bool,
+    /// Optional material coordinates. Leave absent on fixed-paper recipes
+    /// so the original INK6 tuple can still be read positionally.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
+    pub paper_motion: Option<crate::PaperMotion>,
 }
 
 fn off(flag: &bool) -> bool {
@@ -59,7 +63,7 @@ fn off(flag: &bool) -> bool {
 
 fn write_extra<T: Serialize, S: serde::Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
     if !s.is_human_readable() {
-        return Err(serde::ser::Error::custom("路径笔迹须通过图块同步"));
+        return Err(serde::ser::Error::custom("扩展笔迹须通过图块同步"));
     }
     value.serialize(s)
 }
@@ -85,6 +89,7 @@ impl<'de> Deserialize<'de> for Controls {
             return Ok(Self {
                 count, scatter, background, spacing, roundness, angle, angle_range,
                 force_direction, size, flow, opacity, head_profile: Curve::default(), ribbon: None, closed_fill: false,
+                paper_motion: None,
             });
         }
         #[derive(Default, Deserialize)]
@@ -104,6 +109,7 @@ impl<'de> Deserialize<'de> for Controls {
             head_profile: Curve,
             ribbon: Option<crate::Ribbon>,
             closed_fill: bool,
+            paper_motion: Option<crate::PaperMotion>,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -112,6 +118,7 @@ impl<'de> Deserialize<'de> for Controls {
             angle_range: c.angle_range.unwrap_or(std::f32::consts::PI),
             force_direction: c.force_direction, size: c.size, flow: c.flow,
             opacity: c.opacity, head_profile: c.head_profile, ribbon: c.ribbon, closed_fill: c.closed_fill,
+            paper_motion: c.paper_motion,
         })
     }
 }
@@ -131,6 +138,7 @@ impl Default for Controls {
             flow: vec![],
             opacity: vec![],
             head_profile: Curve::default(), ribbon: None, closed_fill: false,
+            paper_motion: None,
         }
     }
 }
@@ -141,6 +149,9 @@ impl Controls {
         self.angle_range = finite(self.angle_range, 0.0).clamp(-range, range);
         if let Some(r) = &mut self.ribbon {
             r.normalize();
+        }
+        if let Some(motion) = self.paper_motion {
+            self.paper_motion = motion.normalized();
         }
         self.head_profile.normalize();
         if self.head_profile.0.as_slice() == [[0., 0.], [1., 1.]] {

@@ -466,7 +466,7 @@ impl Sheet {
         let width = 0.5 * (a.width + z.width);
         let scale = (width / f64::from(source.width())).max(length / f64::from(source.height()));
         let image = source.view(scale as f32);
-        let mark = Mark { dab: z.dab, seed: pen.seed, secondary: false };
+        let mark = Mark::fixed(z.dab, pen.seed);
         // Visiting as a swept path compares *both* section centres at a
         // symmetry axis. A coincident pair should not double the flow.
         pen.plan.visit(b, Tool::Smudge, dst.size(), mark, Some(a.dab), |pr| {

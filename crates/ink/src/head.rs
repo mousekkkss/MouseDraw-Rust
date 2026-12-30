@@ -17,7 +17,7 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     pub fn new(brush: &'a Brush, mark: Mark, reference: bool, arm: Arm, size: [u32; 2]) -> Self {
         let dab = mark.dab;
-        let image = if mark.secondary {
+        let image = if mark.secondary() {
             let (tip, _) = brush.second().expect("independent head");
             tip.tip.as_ref()
         } else {
@@ -31,7 +31,7 @@ impl<'a> Head<'a> {
             primary.outer_sq=1.;
             primary.analytic=true;
         }
-        if mark.secondary {
+        if mark.secondary() {
             // Only coverage is accumulated in the second mask. Colour and
             // canvas texture belong to the primary deposit.
             return Self {
@@ -72,12 +72,21 @@ impl<'a> Head<'a> {
             .as_ref()
             .filter(|_| dab.texture > 0.0)
             .map(|tex| {
-                let ([u0,u1,v0,v1],scale)=brush.paper_projection(tex);
+                let ([u0,u1,v0,v1],scale,anchor) = if let Some(motion) = brush.controls.paper_motion
+                    && brush.moving_paper()
+                {
+                    let plane = motion.project(brush, tex, mark, arm, size);
+                    (plane.basis, plane.level, Some(plane.anchor))
+                } else {
+                    let (axes, scale) = brush.paper_projection(tex);
+                    (axes, scale, None)
+                };
                 let view = tex.view(scale);
                 Paper {
                     view,
                     address: view.repeat_mode(reference),
                     u:[u0,u1],v:[v0,v1],
+                    anchor,
                     strength: dab.texture,
                     depth:brush.paper.map(|p|p.depth),
                 }
@@ -304,6 +313,7 @@ pub(crate) struct Paper<'a> {
     address: Address,
     u: [f32; 2],
     v: [f32; 2],
+    anchor: Option<[f32; 4]>,
     strength: f32,
     depth:Option<f32>,
 }
@@ -318,6 +328,12 @@ impl Paper<'_> {
 
     #[inline]
     fn factor(&self, x: f32, y: f32) -> f32 {
+        if let Some([cx, cy, u0, v0]) = self.anchor {
+            let (dx, dy) = (x - cx, y - cy);
+            let u = u0 + dx * self.u[0] + dy * self.u[1];
+            let v = v0 + dx * self.v[0] + dy * self.v[1];
+            return self.modulate(self.view.sample(u, v, self.address));
+        }
         self.modulate(self.sample(x, y))
     }
 

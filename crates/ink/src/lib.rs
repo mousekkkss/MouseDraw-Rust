@@ -34,6 +34,8 @@ mod dynamics;
 mod head;
 mod liquid;
 mod motion;
+mod paper;
+pub use paper::{PaperMapping, PaperMotion};
 mod path;
 mod program;
 mod raster;
