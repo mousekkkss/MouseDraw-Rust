@@ -25,7 +25,7 @@ impl Page{
 pub(crate) struct Trays{
     page:Option<Page>,
     category:usize,
-    submenu:Option<(u16,Rect,&'static [u16])>,
+    submenu:Option<(u16,&'static [u16])>,
     mode:Mode,
     key:u64,
 }

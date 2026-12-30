@@ -197,7 +197,7 @@ impl Desk{
                 } else { row_id.with(i) };
                 let resp=ui.interact(r,id,Sense::click());
                 let on=item.enabled(self);
-                let active=if let Some((key,_,_))=self.shell.tray.submenu {
+                let active=if let Some((key,_))=self.shell.tray.submenu {
                     matches!(item.action,Action::Command(id) if id==key)
                 }else{item.active(self)};
                 if on&&(active||resp.hovered()){ui.painter().rect_filled(r,6.,if active{c.pink}else{c.hover});}
@@ -216,7 +216,7 @@ impl Desk{
                 if on&&resp.clicked(){
                     if let (Action::Command(code),Some(codes))=(item.action,item.children){
                         self.shell.tray.submenu=(!self.shell.tray.submenu.is_some_and(|s|s.0==code))
-                            .then_some((code,r,codes));
+                            .then_some((code,codes));
                         ui.ctx().request_repaint();
                     }else{self.tray_run(item.action);}
                 }

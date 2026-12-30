@@ -148,7 +148,7 @@ impl Desk{
         };
         self.toggle_tray(page);
         if k==8{
-            self.shell.tray.submenu=Some((271,cell(31.,517.,165.,41.),strip::SELECT));
+            self.shell.tray.submenu=Some((271,strip::SELECT));
         }
     }
 }
@@ -198,4 +198,24 @@ fn selection_cards_use_the_active_document_and_previous_selection(){
     assert!(card(205).active(&d));
     d.run_command(205);
     assert!(!card(205).active(&d));
+}
+
+#[test]
+fn open_cascade_stays_anchored_after_width_changes_without_replaying_input(){
+    let mut d=desk(Mode::Tablet);
+    d.menu_example(8);
+    let revision=d.editor.revision();
+    for width in [1280,384,1130] {
+        d.size=[width,800];
+        for _ in 0..5 { frame(&mut d); }
+        let parent=d.context.read_response(Id::new(("pad-action",271u16))).unwrap().interact_rect;
+        let child=d.context.read_response(Id::new(("pad-sub",328u16))).unwrap().interact_rect;
+        assert!(parent.is_positive() && child.is_positive(),"{width}: {parent:?} {child:?}");
+        assert!(d.context.screen_rect().contains_rect(child));
+        if width>800 {
+            assert!((child.left()-parent.right()-10.).abs()<=2.,"{parent:?} {child:?}");
+        }
+        assert!(!d.in_canvas(child.center()));
+        assert_eq!(d.editor.revision(),revision);
+    }
 }

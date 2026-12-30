@@ -84,8 +84,11 @@ impl Desk {
     }
 
     pub(in crate::ui::tray) fn pad_submenu(&mut self,ctx:&Context)->Option<Rect>{
-        let (key,anchor,commands)=self.shell.tray.submenu?;
-        if ctx.input(|input|input.raw_scroll_delta.y!=0. && input.pointer.hover_pos().is_some_and(|p|anchor.contains(p))){
+        let (key,commands)=self.shell.tray.submenu?;
+        // The parent is already laid out this pass. Its interaction area
+        // follows scrolling, scale changes, rotation and the floating tray.
+        let anchor=ctx.read_response(Id::new(("pad-action",key)))?.interact_rect;
+        if !anchor.is_positive(){
             self.shell.tray.submenu=None;
             return None;
         }
