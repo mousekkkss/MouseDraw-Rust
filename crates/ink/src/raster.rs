@@ -328,6 +328,25 @@ impl Raster {
         if left >= right || top >= bottom {
             return;
         }
+        // Smudge diffusion depends on the original dab dimensions, even
+        // when clipping skips most of the source and destination spans.
+        let drag_size = (right - left, bottom - top);
+        let mut oval = None;
+        if dab.ratio < 1.
+            && dab.shape == crate::DabShape::Round
+            && !self.scalar
+            && variants.is_empty()
+            && let Some((bands, [l, t, r, b])) = head.oval()
+        {
+            left = left.max(l);
+            right = right.min(r);
+            top = top.max(t);
+            bottom = bottom.min(b);
+            if left >= right || top >= bottom {
+                return;
+            }
+            oval = Some(bands);
+        }
         if brush.independent_dual() {
             let layers = self.dual.get_or_insert_with(Default::default);
             let plane = layers.plane(if tool == Tool::Smudge { index } else { 0 }, arm);
@@ -336,6 +355,7 @@ impl Raster {
                 let (x, stop) = crop.map_or((left, right), |(region, pivot)| {
                     region.row(left, right, y, pivot)
                 });
+                let (x, stop) = oval.as_ref().map_or((x, stop), |r| r.clip(y, x, stop));
                 if x < stop {
                     plane.record(surface, x, stop, y, tool, mark, &head, &variants, peaks,
                         material, fine);
@@ -355,7 +375,7 @@ impl Raster {
             }
         }
         if tool == Tool::Smudge {
-            self.drag.begin(brush, right - left, bottom - top);
+            self.drag.begin(brush, drag_size.0, drag_size.1);
             if mask_paint {
                 self.drag.lower = false;
             }
@@ -387,7 +407,7 @@ impl Raster {
         let rectangle = if self.scalar || !variants.is_empty() {
             None
         } else {
-            head.rectangle()
+            oval.or_else(|| head.rectangle())
         };
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is

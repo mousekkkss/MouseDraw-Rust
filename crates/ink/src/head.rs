@@ -200,18 +200,35 @@ impl<'a> Head<'a> {
         // The fringe width depends on which local coordinate dominates.
         // Use the wider fringe to conservatively bound both axes.
         let bound = 1.0 + 0.5 * p.inv_x.max(p.inv_y);
-        let band = |x: f32, y: f32, inverse: f32| {
-            if x.abs() < 0.125 {
-                (0., f32::INFINITY)
-            } else {
-                (-y / x, bound / (inverse * x.abs()) + 1.5)
-            }
-        };
-        Some(Rectangle {
-            x: p.x,
-            y: p.y,
-            axes: [band(p.cos, p.sin, p.inv_x), band(-p.sin, p.cos, p.inv_y)],
-        })
+        Some(Rectangle::project(p, bound))
+    }
+
+    /// Conservative support for a rotated, untextured oval. The extrema of
+    /// each screen coordinate are the lengths of the two rows of the scaled
+    /// rotation matrix. Keep the same outer test as Footprint, including the
+    /// wider antialiasing fringe of a very thin minor axis.
+    pub fn oval(&self) -> Option<(Rectangle, [u32; 4])> {
+        let p = &self.primary;
+        if p.shape != DabShape::Round
+            || p.inv_x == p.inv_y
+            || self.contour.is_some()
+            || p.x.abs() > 65536.
+            || p.y.abs() > 65536.
+        {
+            return None;
+        }
+        let bound = p.outer_sq.sqrt();
+        let rx = bound / p.inv_x;
+        let ry = bound / p.inv_y;
+        let horizontal = (rx * p.cos).hypot(ry * p.sin) + 1.5;
+        let vertical = (rx * p.sin).hypot(ry * p.cos) + 1.5;
+        let bounds = [
+            (p.x - horizontal).floor() as u32,
+            (p.y - vertical).floor() as u32,
+            (p.x + horizontal).ceil() as u32,
+            (p.y + vertical).ceil() as u32,
+        ];
+        Some((Rectangle::project(p, bound), bounds))
     }
 
     pub fn bounds(&self, w: u32, h: u32) -> [u32; 4] {
@@ -319,6 +336,21 @@ pub(crate) struct Rectangle {
 }
 
 impl Rectangle {
+    fn project(p: &Footprint<'_>, bound: f32) -> Self {
+        let band = |x: f32, y: f32, inverse: f32| {
+            if x.abs() < 0.125 {
+                (0., f32::INFINITY)
+            } else {
+                (-y / x, bound / (inverse * x.abs()) + 1.5)
+            }
+        };
+        Self {
+            x: p.x,
+            y: p.y,
+            axes: [band(p.cos, p.sin, p.inv_x), band(-p.sin, p.cos, p.inv_y)],
+        }
+    }
+
     pub fn clip(&self, y: u32, mut left: u32, mut right: u32) -> (u32, u32) {
         let dy = y as f32 + 0.5 - self.y;
         for (slope, half) in self.axes {

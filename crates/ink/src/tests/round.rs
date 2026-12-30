@@ -87,6 +87,127 @@ fn round_deposits_match_every_channel_on_irregular_surface_spans() {
     }
 }
 
+#[test]
+fn narrow_oval_skips_empty_tile_reads_at_three_orientations() {
+    // Count actual row borrows on fixed 32-pixel tiles. A noisy timing
+    // threshold would be unsuitable on shared runners.
+    const SIDE: u32 = 544;
+    #[derive(Clone)]
+    struct Meter {
+        pixels: Vec<Color>,
+        reads: std::cell::Cell<usize>,
+    }
+    impl Meter {
+        fn span(x: u32, y: u32) -> std::ops::Range<usize> {
+            let start = (y * SIDE + x) as usize;
+            start..start + (32 - x % 32) as usize
+        }
+    }
+    impl Surface for Meter {
+        fn size(&self) -> [u32; 2] {
+            [SIDE; 2]
+        }
+        fn row(&self, x: u32, y: u32) -> &[Color] {
+            self.reads.set(self.reads.get() + 1);
+            &self.pixels[Self::span(x, y)]
+        }
+        fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
+            &mut self.pixels[Self::span(x, y)]
+        }
+    }
+    let blank = Meter {
+        pixels: vec![[0; 4]; (SIDE * SIDE) as usize],
+        reads: std::cell::Cell::new(0),
+    };
+    let tap = [
+        point(272.37, 272.61),
+        InkPoint::new(272.37, 272.61, 0., 8000),
+    ];
+    for angle in [0., 0.71, std::f32::consts::FRAC_PI_2] {
+        for high in [false, true] {
+            let b = Brush {
+                size: 512., ratio: 0.1, angle, pressure_size: false,
+                hardness: 0.68, opacity: 0.62, flow: 0.7, contact: Contact::Legacy,
+                ..Default::default()
+            }.for_precision(high);
+            let mut scalar = blank.clone();
+            let mut fast = blank.clone();
+            let expected = paint(&mut scalar, &b, &tap, 3);
+            assert_eq!(expected.len(), 1);
+            assert_eq!(paint(&mut fast, &b, &tap, 2), expected);
+            assert!(fast.pixels == scalar.pixels);
+            assert!(fast.pixels[(272 * SIDE + 272) as usize][3] > 0);
+            let (reads, baseline) = (fast.reads.get(), scalar.reads.get());
+            eprintln!("oval 512 angle={angle} high={high} reads={reads} scalar={baseline}");
+            assert!(reads > 0 && reads * 4 < baseline);
+        }
+    }
+}
+
+#[test]
+fn oval_crop_preserves_pressure_tilt_mask_and_smudge_diffusion() {
+    let pts = [
+        InkPoint::new(-1.4, 32.9, 0.11, 0),
+        InkPoint { tilt_x: -0.33, tilt_y: 0.65, ..InkPoint::new(41.5, 6.3, 0.95, 8000) },
+        InkPoint { tilt_x: 0.91, tilt_y: -0.28, ..InkPoint::new(80.8, 36.5, 0.74, 16000) },
+        InkPoint::new(37.74, 22.8, 0.81, 24000),
+        InkPoint::new(28.5, 20.4, 0., 26000),
+    ];
+    // Include both sides of the near-axis clipping cutoff, an almost
+    // circular brush, subpixel minor radii, and oblique reflections.
+    let cases = [
+        (0., 0.12), (0.124, 0.03), (0.127, 0.19), (-0.68, 0.47),
+        (1.57, 0.1), (1.01, 0.999), (2.56, 0.29), (-1.47, 0.02),
+    ];
+    for (case, (angle, ratio)) in cases.into_iter().enumerate() {
+        let mut b = Brush {
+            size: 77.7, angle, ratio, spacing: 0.21, contact: Contact::Legacy,
+            opacity: 0.79, flow: if case == 1 { 0.003 } else { 0.73 },
+            hardness: if case % 2 == 0 { 0.37 } else { 1. },
+            smudge_blur: 1., drag: 0.57,
+            ..Default::default()
+        };
+        let mut base = Grid::blank(7);
+        base.pixels = (0..W * H).map(pigment).collect();
+        match case {
+            1 => base.mask_paint = true,
+            2 => b.projection = true,
+            3 => b.symmetry = Symmetry::X,
+            4 => base.mask = Some((0..W * H).map(|i| pigment(i)[3]).collect()),
+            5 => b.grain = 0.6,
+            6 | 7 => {
+                b.dual = Some(DualTip {
+                    ratio: 0.16, angle: -0.61,
+                    independent: (case == 7).then_some(DualStroke {
+                        press: false, scatter: 0., ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+            _ => {}
+        }
+        for high in [false, true] {
+            let b = b.clone().for_precision(high);
+            for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+                let mut scalar = base.clone();
+                let mut fast = base.clone();
+                fast.span = 23;
+                let mut reference = Stroke::new(b.clone(), tool, INK, 47).scalar_reference();
+                let mut optimized = Stroke::new(b.clone(), tool, INK, 47);
+                let (&up, down) = pts.split_last().unwrap();
+                for (i, &pt) in down.iter().enumerate() {
+                    assert_eq!(reference.push(pt, &mut scalar), optimized.push(pt, &mut fast));
+                    assert!(scalar.pixels == fast.pixels,
+                        "case {case} high={high} tool={tool:?} point={i}");
+                }
+                assert_eq!(reference.finish_at(up, &mut scalar), optimized.finish_at(up, &mut fast));
+                assert!(scalar.pixels == fast.pixels,
+                    "case {case} high={high} tool={tool:?} release");
+            }
+        }
+    }
+}
+
 const WIDTH: usize = 1536;
 const HEIGHT: usize = 768;
 struct Field {
