@@ -726,6 +726,9 @@ fn adjustment_words_and_coverage_stay_exact_across_reuse_edits_and_masks() {
 
 struct TestChannelSource(Arc<crate::ChannelPages>);
 impl crate::ChannelSource for TestChannelSource {
+    fn rgba_pages(&mut self, _: &Layer) -> Option<Arc<crate::ChannelPages>> {
+        Some(self.0.clone())
+    }
     fn pages(&mut self, _: &Layer) -> Option<Arc<crate::ChannelPages>> {
         Some(self.0.clone())
     }
@@ -788,4 +791,50 @@ fn channel_table_reads_all_four_pages_and_never_treats_addresses_as_paint() {
     group.opacity = 42671;
     doc.layers.push(group);
     check_words(&gpu.draw(&doc, VIEW, Rect::EVERYTHING), &doc, Blend::Normal);
+}
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
+fn four_channel_curves_are_exact_and_masking_returns_to_cpu() {
+    use mousedraw_canvas::{Tile, effect};
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = stack();
+    let mut l = Layer::empty(2, "RGBA");
+    let identity = r#"[{"input":0,"output":0},{"input":255,"output":255}]"#;
+    let json = format!(r#"{{"adjustment":{{"id":"curves","curves":[{identity},{identity},{identity},{identity}]}}}}"#);
+    l.metadata.insert(effect::OLD_ROW.into(), json.into());
+    let mut a = (*effect::compiled(&l).unwrap().settings).clone();
+    a.alpha_curve = a.curves[0].clone();
+    a.alpha_curve[0].output = 477;
+    a.alpha_curve[1].output = 39017;
+    a.curves[2][0].output = 2111;
+    effect::set_adjustment(&mut l, &a).unwrap();
+    let program = effect::compiled(&l).unwrap();
+    gpu.curve = Some(Arc::new(std::array::from_fn(|page| {
+        let words = (0..tiles::PIXELS).map(|i| {
+            let n = (page * tiles::PIXELS + i) as u16;
+            program.apply([n, n, n, n.max(1)], 0, 0)
+        }).collect();
+        Arc::new(Tile::from_pixels(words).unwrap())
+    })));
+    doc.layers[1] = l;
+    for offset in [0, 32768] {
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let n = (offset + y * WIDTH + x) as u16;
+                doc.layers[0].pixels.row_mut(x, y, WIDTH)[0] = [n, !n, n.rotate_left(5), n];
+            }
+        }
+        let capture = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        for cx in 0..2 {
+            let gold = flatten_tile(&doc, [cx, 0], false);
+            let first = cx as usize * tiles::PIXELS;
+            for (i, pixel) in gold.iter().enumerate() {
+                assert_eq!(capture.words[first+i], *pixel, "alpha page {cx} pixel {i}");
+            }
+        }
+    }
+    let mut provider = TestChannelSource(gpu.curve.clone().unwrap());
+    doc.active_mut().mask = Some(Tiles::default());
+    assert!(Scene::plan_with_channels(&doc, VIEW, Rect::EVERYTHING, 1., false, Some(&mut provider)).is_err());
 }

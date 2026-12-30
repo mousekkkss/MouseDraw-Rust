@@ -58,15 +58,16 @@ fn map_word(code:u32,pages:vec4u)->vec4u {
     return source_at(pages[code/(EDGE*EDGE)],offset);
 }
 
-// The source field carries a channel operation. All supported operations
-// preserve alpha. Their interpolation fits u32 even at 65535.
+// Code 257 uses all four columns at full coverage. RGB-only operations
+// preserve alpha and their interpolation fits u32 even at 65535.
 fn adjust_backdrop(pixel:vec4u,fields:vec4u,opacity:u32,point:vec2u,record:u32)->vec4u {
     if pixel.a==0u || opacity==0u {return pixel;}
     let param=fields.x & WORD;
     var rgb=vec3u(WORD)-pixel.rgb;
-    if param==256u {
+    if param>=256u {
         let pages=textureLoad(metadata,vec2i(i32(record),0),0);
         rgb=vec3u(map_word(pixel.r,pages).r,map_word(pixel.g,pages).g,map_word(pixel.b,pages).b);
+        if param==257u {return vec4u(rgb,map_word(pixel.a,pages).a);}
     } else if param>=2u {
         let steps=param-1u;
         let bin=(pixel.rgb*steps+vec3u(32767u))/vec3u(WORD);
@@ -90,7 +91,7 @@ fn flatten(stack:vec4u,point:vec2u)->vec4u {
         let mode=fields.z & 255u;
         let clip=(fields.z & 256u)!=0u;
         // Advance past the page addresses even for a completely clipped pixel.
-        if (fields.z & 16384u)!=0u && (fields.x & WORD)==256u {index+=1u;}
+        if (fields.z & 16384u)!=0u && (fields.x & WORD)>=256u {index+=1u;}
         if clip && base_alpha==0u {continue;}
         var opacity=opacity_at(fields,offset);
         if (fields.z & 16384u)!=0u {

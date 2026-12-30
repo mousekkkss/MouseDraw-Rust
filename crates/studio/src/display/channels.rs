@@ -18,7 +18,8 @@ fn build(p: &Program, ctx: &Context) -> Result<Arc<ChannelPages>, String> {
             let n = (page * tiles::PIXELS + i) as u16;
             // Do not evaluate a transparent gray. Most transfer functions
             // intentionally preserve the hidden RGB of transparent samples.
-            words.push(p.apply([n, n, n, 65535], 0, 0));
+            let alpha = if p.settings.alpha_curve.is_empty() { 65535 } else { n.max(1) };
+            words.push(p.apply([n, n, n, alpha], 0, 0));
         }
         let tile = Tile::from_pixels(words).ok_or("缺少通道表数据")?;
         pages.push(Arc::new(tile));
@@ -62,11 +63,15 @@ impl Tables {
 }
 
 impl ChannelSource for Tables {
+    fn rgba_pages(&mut self, layer: &Layer) -> Option<Arc<ChannelPages>> {
+        if effect::compiled(layer)?.settings.alpha_curve.is_empty() { return None; }
+        self.pages(layer)
+    }
     fn pages(&mut self, layer: &Layer) -> Option<Arc<ChannelPages>> {
         let pool = self.queue.as_ref()?;
         let program = effect::compiled(layer)?;
         if !matches!(program.settings.command, 78 | 79 | 84 | 85 | 90)
-            || !program.settings.alpha_curve.is_empty() {
+        {
             return None;
         }
         if let Some(hit) = self.entries.iter_mut()
@@ -162,6 +167,25 @@ mod tests {
         }
         tables.setup(None);
         assert!(tables.entries.is_empty());
+    }
+
+    #[test]
+    fn alpha_table_maps_every_nontransparent_word_without_sacrificing_black_rgb() {
+        let mut l = row(79);
+        let mut a = (*effect::compiled(&l).unwrap().settings).clone();
+        a.alpha_curve = a.curves[0].clone();
+        a.alpha_curve[1].output = 42035;
+        effect::set_adjustment(&mut l, &a).unwrap();
+        let mut tables = Tables::default();
+        tables.setup(Some(Scheduler::new(1, 4, 2 << 20).unwrap()));
+        let pages = load(&mut tables, &l);
+        assert!(tables.rgba_pages(&l).is_some());
+        let p = effect::compiled(&l).unwrap();
+        for n in 0..=u16::MAX {
+            let expected = p.apply([n, n, n, n.max(1)], 0, 0);
+            let u = usize::from(n);
+            assert_eq!(pages[u / tiles::PIXELS].pixels()[u % tiles::PIXELS], expected);
+        }
     }
 
     #[test]

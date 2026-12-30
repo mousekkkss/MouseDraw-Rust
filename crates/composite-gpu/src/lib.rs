@@ -32,6 +32,9 @@ pub type ChannelPages = [Arc<Tile>; 4];
 /// Callers can schedule construction without blocking an input or GPU thread.
 pub trait ChannelSource {
     fn pages(&mut self, layer: &Layer) -> Option<Arc<ChannelPages>>;
+    /// Channels are independent. The A column must map every nonzero
+    /// alpha code, not the conventional opaque placeholder of RGB tables.
+    fn rgba_pages(&mut self, _layer: &Layer) -> Option<Arc<ChannelPages>> { None }
 }
 
 /// Statistics from the most recent preparation of the first callback.

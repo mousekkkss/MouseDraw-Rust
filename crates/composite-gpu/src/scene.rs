@@ -440,7 +440,12 @@ impl Planner<'_, '_> {
             if let Some(program) = mousedraw_canvas::effect::compiled(layer) {
                 // The sparse child stacks of a non-flattened pass-through
                 // group do not contain the entire inherited backdrop.
-                if inherited || !program.settings.alpha_curve.is_empty() {
+                let alpha = !program.settings.alpha_curve.is_empty();
+                // Unmasked normal adjustments use the exact fourth LUT column.
+                // Partial coverage would need premultiplied 48-bit arithmetic.
+                if inherited || (alpha && (opacity != u16::MAX || layer.clip
+                    || layer.blend != Blend::Normal || vector.is_some()
+                    || (layer.mask.is_some() && layer.mask_enabled && layer.mask_density != 0))) {
                     return Err(());
                 }
                 let mut channels = None;
@@ -452,8 +457,9 @@ impl Planner<'_, '_> {
                     }
                     78 | 79 | 84 | 85 | 90 => {
                         let source = self.channels.as_deref_mut().ok_or(())?;
-                        channels = Some(source.pages(layer).ok_or(())?);
-                        256
+                        channels = Some(if alpha { source.rgba_pages(layer) }
+                            else { source.pages(layer) }.ok_or(())?);
+                        if alpha { 257 } else { 256 }
                     }
                     _ => return Err(()),
                 };
