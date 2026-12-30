@@ -9,7 +9,7 @@
 |[stage-7c-history](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-7c-history)|[819 项测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607745321) · [双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52607747875) · [预览构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52608352360)|历史状态与参考源、图层复合、测量、修饰和液化工作台，尺规预览和多对象对齐修正。后续画板、动作和消失点需更高版本|
 |[stage-7d-workspace](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-7d-workspace)|[1,222 项测试与 105 张合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659341154) · [双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659343814) · [双端预览构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659948379)|专业工具、画板与图框、动作、消失点、图案与渐变、多栏布局、笔刷采样及输入法修订。AI 工作台另见后续批次。|
 
-第四批预览构建在 Actions 的有效期内提供 [Windows x64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659948379/artifacts/18202899810) 与 [Android ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659948379/artifacts/18203092115)。独立应用标识供隔离试用，Windows 无正式签名，Android 使用单次构建密钥。建议先将预览工程另存到设备公共文件夹，避免清除应用数据时丢失。不能保证不同批次的 Android 预览包能直接覆盖。稳定版和正式签名未改动。
+[第四批构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52659948379)用于保留开发记录。此批 Android 预览早于存储修复，可能无法继续写入已有工程。请保留应用数据，勿卸载含有草稿的应用，优先在公共文件夹另存并核对副本。较新的双端构建与验证见[进度](progress.md)。稳定版和正式签名未改动。
 
 ## 第四批工作台
 
