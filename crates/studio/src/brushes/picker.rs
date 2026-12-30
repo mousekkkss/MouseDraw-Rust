@@ -20,12 +20,13 @@ fn safe_name(title: &str, ext: &str) -> String {
     )
 }
 impl Catalogue {
-    pub(super) fn export_draft(&mut self, title: &str, brush: &Brush, out: &mut Vec<Request>) {
+    pub(super) fn export_draft(&mut self, draft: &feel::Draft, out: &mut Vec<Request>) {
         if !self.exporting() {
+            let title=draft.value.name.trim();
             let name = safe_name(title, "mdbrush");
             self.save_next = Some(Job::Export(
                 PathBuf::new(),
-                Box::new(raw_preset(title, brush.clone())),
+                Box::new(self.copy_as(title, draft.value.effective().normalized(), &draft.key, draft.tool)),
             ));
             out.push(Request::SaveAs { name });
         }
@@ -35,7 +36,7 @@ impl Catalogue {
             return;
         }
         let i = slot(tool);
-        let preset = raw_preset(&self.title[i], brush.clone());
+        let preset = self.copy_as(&self.title[i], brush.clone(), &self.choices.active[i], tool);
         let dest = PathBuf::new();
         let name = if raw
             && let Some(path) = self
@@ -472,6 +473,44 @@ mod tests {
         let again = unpack(dir.path(), "duplicate.mdbrush", &bytes, true).unwrap();
         assert_eq!(p[0].key, again[0].key);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    #[test]
+    fn copies_and_both_exports_keep_smudge_pull_separate_from_paint() {
+        let mut cat = Catalogue::new(Path::new(""));
+        let dir=tempfile::tempdir().unwrap();
+        let item=cat.items.iter_mut().find(|v|v.key=="base-4").unwrap();
+        item.preset.brush.drag=0.;
+        item.preset.smudge_drag=Some(0.5);
+        let mut paint=cat.choose("base-4",Tool::Brush).unwrap();
+        let mut drag=cat.choose("base-4",Tool::Smudge).unwrap();
+        assert_eq!((paint.drag,drag.drag),(0.,0.5));
+        paint.drag=0.15;
+        drag.drag=0.83;
+        drag.smudge_strength=0.71;
+        drag.smudge_blur=0.26;
+        drag.sample_lower=true;
+        cat.remember(Tool::Brush,&paint);
+        cat.remember(Tool::Smudge,&drag);
+        for (tool,brush) in [(Tool::Brush,&paint),(Tool::Smudge,&drag)]{
+            let draft=cat.begin_draft(tool,brush);
+            for editing in [true,false] {
+                let mut out=Vec::new();
+                if editing {cat.export_draft(&draft,&mut out);}
+                else{cat.export(tool,brush,false,&mut out);}
+                assert!(matches!(out.as_slice(),[Request::SaveAs{..}]));
+                let Some(Job::Export(_,chosen))=cat.save_next.take() else{panic!("missing copy")};
+                let bytes=encode(*chosen).unwrap();
+                let restored=unpack(dir.path(),"copy.mdbrush",&bytes,false).unwrap();
+                let preset=&restored[0].preset;
+                let other=preset.for_tool(Tool::Smudge);
+                assert_eq!(preset.for_tool(Tool::Brush).drag,0.15);
+                assert_eq!((other.drag,other.smudge_strength,other.smudge_blur,other.sample_lower),
+                    (0.83,0.71,0.26,true));
+            }
+        }
+        cat.items.iter_mut().find(|v|v.key=="base-4").unwrap().preset.smudge_drag=None;
+        let p=cat.copy_as("独立副本",drag,"base-4",Tool::Smudge);
+        assert_eq!((p.brush.drag,p.smudge_drag),(0.15,Some(0.83)));
     }
     #[test]
     fn custom_names_do_not_become_paths() {

@@ -1910,11 +1910,7 @@ impl Desk {
                 }
             }
             Command::ConfirmCopy => cat.save_copy(&mut d),
-            Command::Export => cat.export_draft(
-                d.value.name.trim(),
-                &d.value.effective().normalized(),
-                &mut self.requests,
-            ),
+            Command::Export => cat.export_draft(&d, &mut self.requests),
             _ => {}
         }
         if close {

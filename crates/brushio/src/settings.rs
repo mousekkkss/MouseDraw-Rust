@@ -63,6 +63,13 @@ fn unit(from: &Value, key: &str, default: f32) -> f32 {
     n(from, key, default).clamp(0.0, 1.0)
 }
 
+pub(super) const SMUDGE_POWER: f64 = 0.55;
+
+pub(super) fn smudge_strength(raw: &Value, power: f64) -> f32 {
+    let flow = raw["smear"]["flow"].as_f64().unwrap_or(1.0);
+    (power.clamp(0.0, 1.0) * flow.clamp(0.0, 1.0)) as f32
+}
+
 fn tool_values(size: f32, opacity: f32, flow: f32) -> ToolSettings {
     ToolSettings {
         size: size.clamp(1.0, 4096.0),
@@ -183,6 +190,9 @@ pub(crate) fn painter(
     };
     let paint = tool("paint");
     let mut preset = Preset::new(text(raw, "display-name"), Brush::default());
+    // A PRBR blend-property controls wet paint pickup. The independent
+    // smudge tool starts with its own 50% pull setting and global gain.
+    preset.smudge_drag = Some(0.5);
     if stroke.get("erase-size").is_some() || stroke.get("erase-opacity").is_some() {
         preset.eraser = Some(tool("erase"));
     }
@@ -244,7 +254,7 @@ pub(crate) fn painter(
         wet_alpha: flag(mix, "mix-wet"),
         dilution: unit(mix, "mix-in dilution", 0.0),
         drag: unit(mix, "smudge-amount", 0.5),
-        smudge_strength: unit(mix, "smudge-amount", 0.75),
+        smudge_strength: SMUDGE_POWER as f32,
         texture_scale: n(texture, "scale", 1.0),
         texture_angle: n(texture, "angle", 0.0),
         ..Default::default()
@@ -567,11 +577,11 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         }
     }
     let smear = &raw["smear"];
+    preset.smudge_drag = Some(unit(smear, "pull", 0.5));
+    b.smudge_strength = smudge_strength(raw, SMUDGE_POWER);
     if smear.is_object() {
-        b.drag = unit(smear, "pull", b.drag);
         b.smudge_blur = unit(smear, "blur", 0.0);
         b.sample_lower = flag(smear, "lower");
-        b.smudge_strength = unit(smear, "flow", b.smudge_strength);
     }
     if flag(advanced, "enabled") {
         advanced_settings(&mut b, raw, &mut preset, budget)?;

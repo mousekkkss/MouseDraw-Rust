@@ -179,3 +179,34 @@ fn explicit_wrapped_properties_and_old_smudge_strength_are_joined_by_id() {
     assert_eq!(out.presets[0].brush.size, 256.0);
     assert_eq!(out.tuning[2][&0].smudge_strength, 0.2);
 }
+
+#[test]
+fn matched_tip_state_owns_smear_flow_and_drag_even_with_a_stale_tools_record() {
+    let mut data = json!({
+        "localStorage":{
+            "md:tools":{
+                "smudgePower":0.8,
+                "smudge":{"id":"soft", "name":"备用", "tip":"round", "smear":{"pull":0.7,"flow":0.75}}
+            },
+            "md:tipState.smudge":{"token":"fresh","params":{
+                "id":"soft", "name":"合成涂抹", "tip":"round", "size":52, "flow":0.35,
+                "painter":{"enabled":true,"pull":0.95,"tools":{"blend":{"size":18, "flow":0.5}}},
+                "smear":{"pull":0.25, "flow":0.125}
+            }}
+        },
+        "slots":{"smudge":{"token":"fresh", "images":[null,null,null]}}
+    });
+    for (power, expected) in [(json!(0.8), 0.1), (json!(0.), 0.), (Value::Null, 0.06875)] {
+        data["localStorage"]["md:tools"]["smudgePower"] = power;
+        let out = backup(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(out.presets[0].brush.drag, 0.95);
+        let active = &out.tuning[2][&0];
+        assert_eq!((active.drag, active.smudge_strength), (0.25, expected));
+        assert_eq!((active.size, active.flow), (52., 0.35));
+    }
+    data["slots"]["smudge"]["token"] = json!("stale");
+    data["localStorage"]["md:tools"]["smudgePower"] = json!(0.8);
+    let out = backup(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let fallback = &out.tuning[2][&0];
+    assert_eq!((fallback.drag, fallback.smudge_strength), (0.7, 0.6));
+}

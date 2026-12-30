@@ -152,7 +152,7 @@ impl Builder {
         Ok(())
     }
 
-    fn selected(&mut self, slot: usize, raw: &Value, budget: &mut Budget) -> Parse<()> {
+    fn selected(&mut self, slot: usize, raw: &Value, power: f64, budget: &mut Budget) -> Parse<()> {
         if !raw.is_object() {
             return Err("工具记录缺少笔刷参数".into());
         }
@@ -163,14 +163,26 @@ impl Builder {
         budget.candidate()?;
         let mut preset = settings::mouse(raw, budget)?;
         preset.brush = preset.brush.normalized();
-        let current = preset.brush.clone();
+        let mut current = preset.brush.clone();
+        if TOOLS[slot] == Tool::Smudge {
+            // The active slot already contains the chosen diameter and
+            // flow. Do not reapply the original PRBR tool defaults here.
+            current.drag = preset.smudge_drag.unwrap_or(current.drag);
+            current.smudge_strength = settings::smudge_strength(raw, power);
+        }
         let index = self.resolve(key).unwrap_or_else(|| self.push(key, preset));
         self.output.tuning[slot].insert(index, current);
         self.output.selected[slot] = Some(index);
         Ok(())
     }
 
-    fn restore_slot(&mut self, slot: usize, label: &str, budget: &mut Budget) -> Parse<bool> {
+    fn restore_slot(
+        &mut self,
+        slot: usize,
+        label: &str,
+        power: f64,
+        budget: &mut Budget,
+    ) -> Parse<bool> {
         let Some(mut state) = self.desktop.local.remove(&format!("md:tipState.{label}")) else {
             return Ok(false);
         };
@@ -201,29 +213,23 @@ impl Builder {
         if raw["sequence"].is_object() {
             raw["sequence"]["images"] = Value::Array(values.collect());
         }
-        self.selected(slot, &raw, budget)?;
+        self.selected(slot, &raw, power, budget)?;
         Ok(true)
     }
 
     pub(super) fn restore_desktop(&mut self, budget: &mut Budget) -> Parse<()> {
         let tools = self.desktop.local.remove(TOOLS_KEY).unwrap_or_default();
+        let power = tools["smudgePower"].as_f64().unwrap_or(settings::SMUDGE_POWER);
         for (i, label) in SLOTS.iter().enumerate() {
-            match self.restore_slot(i, label, budget) {
+            match self.restore_slot(i, label, power, budget) {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(error) => self.recover(Err(error))?,
             }
             if tools[*label].is_object() {
-                let result = self.selected(i, &tools[*label], budget);
+                let result = self.selected(i, &tools[*label], power, budget);
                 self.recover(result)?;
             }
-        }
-        if let Some(index) = self.output.selected[2]
-            && let Some(power) = tools["smudgePower"].as_f64()
-            && let Some(brush) = self.output.tuning[2].get_mut(&index)
-        {
-            let flow = tools["smudge"]["smear"]["flow"].as_f64().unwrap_or(1.0);
-            brush.smudge_strength = (power.clamp(0.0, 1.0) * flow.clamp(0.0, 1.0)) as f32;
         }
         // A slot might be the only surviving copy of a brush, so resolve
         // history after loading all three slots.

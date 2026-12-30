@@ -42,6 +42,88 @@ fn parameters() -> serde_json::Value {
 }
 
 #[test]
+fn prbr_zero_wet_pull_keeps_default_smudge_across_word_and_byte_sources() {
+    use mousedraw_ink::{Color, InkPoint, Stroke, Surface};
+
+    struct Field([[Color; 48]; 9]);
+    impl Surface for Field {
+        fn size(&self) -> [u32; 2] {
+            [48, 9]
+        }
+        fn row(&self, x: u32, y: u32) -> &[Color] {
+            &self.0[y as usize][x as usize..]
+        }
+        fn row_mut(&mut self, x: u32, y: u32) -> &mut [Color] {
+            &mut self.0[y as usize][x as usize..]
+        }
+    }
+    let raw = json!({
+        "display-name": "合成双色笔", "head-properties": {"softness":0.5,"spacing":0.03125},
+        "dynamics-properties": {}, "source-properties": {},
+        "stroke-properties": {"size-maximum":1.25, "blend-size":2.5},
+        "blend-properties": {"smudge-amount":0.0, "strength":0.75}
+    });
+    let data = zip(&[("properties.json", &serde_json::to_vec(&raw).unwrap())]);
+    let preset = import("pull.prbr", &data).unwrap().remove(0);
+    let paint = preset.for_tool(Tool::Brush);
+    assert_eq!((paint.drag, paint.pickup_blur), (0., 0.75));
+    for (sixteen, left, right, moved) in [
+        (true, [100, 2001, 30003, 65535], [20100, 42001, 10003, 65535], [10970, 23741, 19133, 65535]),
+        (false, [257, 514, 51657, 65535], [51657, 51914, 257, 65535], [28193, 28450, 23721, 65535]),
+    ] {
+        let mut field = Field([[right; 48]; 9]);
+        for row in &mut field.0 {
+            row[..24].fill(left);
+        }
+        let b = preset.for_tool(Tool::Smudge).for_precision(sixteen);
+        assert_eq!((b.size, b.drag, b.smudge_strength, b.smudge_blur), (32., 0.5, 0.55, 0.));
+        let mut stroke = Stroke::new(b, Tool::Smudge, [65535; 4], 12);
+        stroke.push(InkPoint::new(23.5, 4.5, 1., 1), &mut field);
+        assert_eq!(field.0[4][24], right);
+        let dabs = stroke.finish_at(InkPoint::new(26.5, 4.5, 1., 8001), &mut field);
+        assert_eq!(dabs.last().unwrap().pickup.unwrap().source, [-3., 0.]);
+        // Exactly one full mask, with transport 0.55 * 0.83 = 0.4565.
+        // The byte source uses multiples of 257, ink still writes RGBA16.
+        assert_eq!(field.0[4][24..27], [moved; 3]);
+        assert_eq!(field.0[4][27], right);
+    }
+}
+
+#[test]
+fn painter_pull_and_smear_controls_survive_edits_copies_and_native_round_trip() {
+    let raw = json!({
+        "name":"合成双工具", "tip":"round", "painter":{"enabled":true, "pull":0.875, "blur":0.125},
+        "smear":{"pull":0.25, "flow":0.5, "blur":0.75, "lower":true}
+    });
+    let source = import("tools.json", &serde_json::to_vec(&raw).unwrap()).unwrap().remove(0);
+    let paint = source.for_tool(Tool::Brush);
+    let smear = source.for_tool(Tool::Smudge);
+    assert_eq!(legacy_parameters(&raw).unwrap(), paint);
+    assert_eq!((paint.drag, paint.pickup_blur), (0.875, 0.125));
+    assert_eq!((smear.drag, smear.smudge_strength, smear.smudge_blur), (0.25, 0.275, 0.75));
+    assert!(smear.sample_lower);
+    for (tool, drag, wet, pull) in [
+        (Tool::Brush, 0.375, 0.375, 0.25),
+        (Tool::Smudge, 0., 0.875, 0.),
+    ] {
+        let mut edited = source.for_tool(tool);
+        edited.drag = drag;
+        let mut copy = Preset::new("合成副本", edited);
+        copy.inherit_drag(&source, tool);
+        let saved = serde_json::to_vec(&copy).unwrap();
+        let restored: Preset = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.for_tool(Tool::Brush).drag, wet);
+        assert_eq!(restored.for_tool(Tool::Smudge).drag, pull);
+        assert_eq!(restored.for_tool(Tool::Smudge).smudge_strength, 0.275);
+    }
+    let native = Preset::new("原生", paint);
+    let old = serde_json::to_value(&native).unwrap();
+    assert!(old.get("smudge_drag").is_none());
+    let restored: Preset = serde_json::from_value(old).unwrap();
+    assert_eq!(restored.for_tool(Tool::Smudge).drag, 0.875);
+}
+
+#[test]
 fn omitted_legacy_fields_inherit_the_g_pen_but_explicit_zeroes_survive() {
     let raw = json!({"name":"合成省略字段","tip":"round"});
     let bytes = serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":raw})).unwrap();

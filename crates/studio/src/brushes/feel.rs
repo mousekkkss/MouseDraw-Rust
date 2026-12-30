@@ -435,7 +435,7 @@ impl Catalogue {
         if !d.valid(d.tool, self) || d.saving {
             return;
         }
-        let mut preset = raw_preset(name, d.value.effective().normalized());
+        let mut preset = self.copy_as(name, d.value.effective().normalized(), &d.key, d.tool);
         preset.group = Some("我的笔刷".into());
         let pending = self.pending;
         self.post(Job::Save(d.session, Box::new(preset)));

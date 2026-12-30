@@ -101,6 +101,7 @@ fn raw_preset(name: &str, brush: Brush) -> Preset {
         warnings: Vec::new(),
         eraser: None,
         smudge: None,
+        smudge_drag: None,
         inactive_pressure: None,
     }
 }
@@ -254,6 +255,7 @@ fn unpack(dir: &Path, name: &str, bytes: &[u8], copy: bool) -> Result<Vec<Item>>
             return Err("无法识别的笔刷版本".into());
         }
         local.preset.brush = local.preset.brush.normalized();
+        local.preset.smudge_drag=local.preset.smudge_drag.map(|n|n.clamp(0.,1.));
         local.preset.inactive_pressure=local.preset.inactive_pressure.map(|p|p.normalized());
         vec![local.preset]
     } else {
@@ -438,6 +440,26 @@ impl Catalogue {
                 _ => {}
             }
         }
+    }
+    // Preserve the independent pull of the other tool, including any
+    // remembered changes, without embedding the originating file path.
+    fn copy_as(&self, title:&str, brush:Brush, key:&str, tool:Tool)->Preset {
+        let mut result=raw_preset(title,brush);
+        if let Some(source)=self.items.iter().find(|p|p.key==key) {
+            result.inherit_drag(&source.preset,tool);
+            if tool==Tool::Smudge {
+                if let Some(saved)=self.choices.tuning[slot(Tool::Brush)].get(key) {
+                    result.smudge_drag.get_or_insert(result.brush.drag);
+                    result.brush.drag=saved.drag;
+                }
+            } else if let Some(saved)=self.choices.tuning[slot(Tool::Smudge)].get(key) {
+                result.smudge_drag=Some(saved.drag);
+                result.brush.smudge_strength=saved.smudge_strength;
+                result.brush.smudge_blur=saved.smudge_blur;
+                result.brush.sample_lower=saved.sample_lower;
+            }
+        }
+        result
     }
     pub(super) fn restore(&mut self, tool: Tool) -> Option<Brush> {
         let index = slot(tool);

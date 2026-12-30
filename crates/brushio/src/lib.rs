@@ -49,6 +49,10 @@ pub struct Preset {
     pub eraser: Option<ToolSettings>,
     #[serde(default)]
     pub smudge: Option<ToolSettings>,
+    /// A legacy smudge tool can have a different pull distance from the
+    /// delay used by a wet paint brush. Native presets formerly shared it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smudge_drag: Option<f32>,
     /// Authored but explicitly disabled response curves. These are local
     /// editing data and never included in a drawing or network StrokeSpec.
     #[serde(default,skip_serializing_if="Option::is_none")]
@@ -80,6 +84,7 @@ impl Preset {
             warnings: Vec::new(),
             eraser: None,
             smudge: None,
+            smudge_drag: None,
             inactive_pressure: None,
         }
     }
@@ -95,7 +100,12 @@ impl Preset {
         let settings = match tool {
             Tool::Brush => None,
             Tool::Eraser => self.eraser,
-            Tool::Smudge => self.smudge,
+            Tool::Smudge => {
+                if let Some(pull) = self.smudge_drag {
+                    brush.drag = pull;
+                }
+                self.smudge
+            }
         };
         if let Some(s) = settings {
             brush.size = s.size;
@@ -103,6 +113,19 @@ impl Preset {
             brush.flow = s.flow;
         }
         brush.normalized()
+    }
+
+    /// Preserve the other tool's pull when copying a single edited brush
+    /// into a new preset. Old native presets retain their shared control.
+    pub fn inherit_drag(&mut self, source: &Preset, tool: Tool) {
+        if let Some(pull) = source.smudge_drag {
+            if tool == Tool::Smudge {
+                self.smudge_drag = Some(self.brush.drag);
+                self.brush.drag = source.brush.drag;
+            } else {
+                self.smudge_drag = Some(pull);
+            }
+        }
     }
 }
 
