@@ -270,6 +270,76 @@ fn two_finger_reference_gesture_keeps_preview_anchor() {
     assert!(!shelf.finger(point(1, Phase::Move), a));
 }
 #[test]
+fn final_reference_positions_are_applied_once_without_requiring_a_move() {
+    let (_tmp, mut shelf) = example();
+    let rect = Rect::from_min_size(pos2(20., 30.), vec2(320., 200.));
+    shelf.viewports.push((Target::Panel, rect));
+    let a = pos2(108., 80.);
+    let b = pos2(170., 111.);
+    assert!(shelf.finger(point(8, Phase::Down), a));
+    assert!(shelf.finger(point(8, Phase::Up), b));
+    assert_eq!(shelf.zoom.offset, [62., 31.]);
+    assert!(!shelf.gesture.active());
+    assert!(shelf.finger(point(8, Phase::Down), b));
+    assert!(shelf.finger(point(8, Phase::Move), a));
+    assert!(shelf.finger(point(8, Phase::Up), a));
+    assert_eq!(shelf.zoom.offset, [0., 0.]);
+    for phase in [Phase::Cancel, Phase::Leave] {
+        assert!(shelf.finger(point(8, Phase::Down), a));
+        assert!(shelf.finger(point(8, phase), b));
+        assert_eq!(shelf.zoom.offset, [0., 0.]);
+        assert!(!shelf.gesture.active());
+    }
+}
+
+#[test]
+fn a_lower_id_third_contact_cannot_change_the_pinch_or_take_over_on_release() {
+    let (_tmp, mut shelf) = example();
+    let rect = Rect::from_min_size(pos2(20., 30.), vec2(320., 200.));
+    shelf.viewports.push((Target::Panel, rect));
+    let (a, b) = (pos2(100., 110.), pos2(160., 110.));
+    let raw = vec2(320., 200.);
+    let anchor = shelf.zoom.uv(rect, raw, a).unwrap();
+    assert!(shelf.finger(point(10, Phase::Down), a));
+    assert!(shelf.finger(point(20, Phase::Down), b));
+    assert!(shelf.finger(point(1, Phase::Down), pos2(290., 200.)));
+    assert!(shelf.finger(point(1, Phase::Move), pos2(10., 500.)));
+    assert_eq!(shelf.zoom.factor, 1.);
+    assert_eq!(shelf.zoom.offset, [0., 0.]);
+    assert!(shelf.finger(point(20, Phase::Up), pos2(220., 110.)));
+    assert_eq!(shelf.zoom.factor, 2.);
+    assert!(shelf.zoom.uv(rect, raw, a).unwrap().distance(anchor) < 1e-5);
+    let offset = shelf.zoom.offset;
+    assert!(shelf.finger(point(1, Phase::Move), pos2(120., 80.)));
+    assert!(shelf.finger(point(10, Phase::Up), a));
+    assert!(!shelf.gesture.active());
+    assert!(shelf.finger(point(1, Phase::Up), b));
+    assert_eq!(shelf.zoom.offset, offset);
+    assert_eq!(shelf.zoom.factor, 2.);
+    assert_eq!(shelf.zoom.rotation, 0.);
+    // Pointer ids can be used again by the very next Android stream.
+    assert!(shelf.finger(point(1, Phase::Down), b));
+    assert!(shelf.finger(point(1, Phase::Up), b + vec2(10., -8.)));
+    assert_eq!(shelf.zoom.offset, [offset[0] + 10., offset[1] - 8.]);
+}
+
+#[test]
+fn a_cancelled_reference_drag_breaks_the_double_tap_chain() {
+    let (_tmp, mut shelf) = example();
+    let rect = Rect::from_min_size(pos2(20., 30.), vec2(320., 200.));
+    shelf.viewports.push((Target::Panel, rect));
+    shelf.zoom.factor = 2.;
+    for phase in [Phase::Up, Phase::Cancel, Phase::Up] {
+        assert!(shelf.finger(point(1, Phase::Down), rect.center()));
+        assert!(shelf.finger(point(1, phase), rect.center()));
+    }
+    assert_eq!(shelf.zoom.factor, 2.);
+    assert!(shelf.finger(point(1, Phase::Down), rect.center()));
+    assert!(shelf.finger(point(1, Phase::Up), rect.center()));
+    assert_eq!(shelf.zoom.factor, 1.);
+}
+
+#[test]
 fn back_closes_the_active_level_first() {
     let (_tmp, mut shelf) = example();
     shelf.loupe = true;

@@ -15,6 +15,7 @@ pub(super) enum Target {
 pub(super) struct Gesture {
     target: Option<(Target, Rect)>,
     points: BTreeMap<u64, Pos2>,
+    extra: BTreeSet<u64>,
     distance: f32,
     multi: bool,
     tap: Option<(u64, Target, Pos2)>,
@@ -336,7 +337,19 @@ impl Shelf {
             return false;
         }
         let id = p.id;
+        let end = matches!(p.phase, Phase::Up | Phase::Leave | Phase::Cancel);
         if p.phase == Phase::Down {
+            self.gesture.extra.remove(&id);
+            if self.gesture.points.contains_key(&id) {
+                return true;
+            }
+            // Only the first two contacts define the transform. A third
+            // finger stays outside the pair even if its pointer id sorts
+            // first or one of the original fingers is subsequently lifted.
+            if self.gesture.points.len() >= 2 {
+                self.gesture.extra.insert(id);
+                return true;
+            }
             if self.gesture.target.is_none() {
                 if self.board_control.is_some_and(|r| r.contains(pos)) {
                     return false;
@@ -367,8 +380,15 @@ impl Shelf {
                 }
             } else {
                 self.gesture.multi = true;
+                self.gesture.tap = None;
             }
             self.gesture.points.insert(id, pos);
+            return true;
+        }
+        if self.gesture.extra.contains(&id) {
+            if end {
+                self.gesture.extra.remove(&id);
+            }
             return true;
         }
         let Some(&previous) = self.gesture.points.get(&id) else {
@@ -377,7 +397,10 @@ impl Shelf {
         let Some((target, rect)) = self.gesture.target else {
             return false;
         };
-        if p.phase == Phase::Move {
+        // Short drags can be delivered as DOWN then UP alone. The UP belongs
+        // to the old pair until its last delta has been consumed exactly once.
+        // A cancelled or leaving contact never contributes a synthetic delta.
+        if matches!(p.phase, Phase::Move | Phase::Up) && previous != pos {
             self.gesture.distance += previous.distance(pos);
             if let Some((_, &anchor)) = self.gesture.points.iter().find(|(other, _)| **other != id)
             {
@@ -407,9 +430,12 @@ impl Shelf {
                 self.reference_changed = true;
             }
         }
-        if matches!(p.phase, Phase::Up | Phase::Leave | Phase::Cancel) {
+        if end {
             self.gesture.points.remove(&id);
             if self.gesture.points.is_empty() {
+                if p.phase != Phase::Up || self.gesture.multi || self.pick || self.gesture.distance >= 8. {
+                    self.gesture.tap = None;
+                }
                 if p.phase == Phase::Up && !self.gesture.multi {
                     if self.pick {
                         if let Some(rgb) = self.sample_material(target, rect, pos) {
