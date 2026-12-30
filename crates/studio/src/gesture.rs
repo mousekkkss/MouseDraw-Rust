@@ -2,10 +2,7 @@
 use crate::{Phase, Pointer, View};
 use egui::{Pos2, Vec2};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 const TAP: f32 = 5.;
 const MIN_SPAN: f32 = 10.;
 
@@ -140,6 +137,7 @@ impl Controls {
 }
 #[derive(Clone, Copy)]
 struct Touch {
+    id:u64,
     start: Pos2,
     current: Pos2,
 }
@@ -171,7 +169,9 @@ impl Pair {
 pub struct Gesture {
     profile: Profile,
     locked:bool,
-    touches: BTreeMap<u64, Touch>,
+    // The first two contacts own the pinch. Android and Windows can
+    // recycle a smaller pointer ID before the previous gesture ends.
+    touches: Vec<Touch>,
     pair: Option<Pair>,
     started: u64,
     hold: Option<Instant>,
@@ -190,10 +190,9 @@ fn ease(angle: f32, threshold: f32) -> f32 {
     let t = ((angle.abs() / threshold - 1.) * 0.5).clamp(0., 1.);
     angle * t * t * (3. - 2. * t)
 }
-fn between(touches: &BTreeMap<u64, Touch>) -> Option<(Pos2, Vec2)> {
-    let mut it = touches.values();
-    let a = it.next()?.current;
-    let b = it.next()?.current;
+fn between(touches: &[Touch]) -> Option<(Pos2, Vec2)> {
+    let [one,two,..]=touches else{return None;};
+    let (a,b)=(one.current,two.current);
     Some((a + (b - a) * 0.5, b - a))
 }
 impl Gesture {
@@ -209,7 +208,7 @@ impl Gesture {
         if self.profile == Profile::Auto || self.hold.is_none() && !self.sampling {
             return None;
         }
-        self.touches.values().next().map(|t| t.start)
+        self.touches.first().map(|t| t.start)
     }
     pub fn active(&self) -> bool {
         !self.touches.is_empty()
@@ -218,7 +217,7 @@ impl Gesture {
         !self.locked&&(self.dragging || (self.moved && self.pair.is_some()))
     }
     pub fn contains(&self, id: u64) -> bool {
-        self.touches.contains_key(&id)
+        self.touches.iter().any(|t| t.id==id)
     }
     /// A previous finger already drew or sampled. Its movement belongs
     /// to that operation, not to the pinch starting at the current pose.
@@ -238,22 +237,19 @@ impl Gesture {
         }
         self.hold = None;
         self.sampling = true;
-        self.touches.values().next().map(|t| t.current)
+        self.touches.first().map(|t| t.current)
     }
     pub fn process(&mut self, p: Pointer, pos: Pos2, view: &mut View, pick: bool) -> Action {
         match p.phase {
             Phase::Down => {
                 if self.touches.is_empty() {
-                    *self = Self { profile: self.profile, started: p.time_us, ..Self::default() };
+                    let touches=std::mem::take(&mut self.touches);
+                    *self = Self { profile: self.profile, started: p.time_us, touches, ..Self::default() };
                 }
                 self.locked|=view.locked;
-                self.touches.insert(
-                    p.id,
-                    Touch {
-                        start: pos,
-                        current: pos,
-                    },
-                );
+                let new=Touch{id:p.id,start:pos,current:pos};
+                if let Some(t)=self.touches.iter_mut().find(|t|t.id==p.id){*t=new;}
+                else{self.touches.push(new);}
                 self.count = self.count.max(self.touches.len());
                 self.hold = (pick && self.count == 1).then(|| Instant::now() + self.profile.pick_delay());
                 self.sampling = false;
@@ -262,15 +258,18 @@ impl Gesture {
             Phase::Move | Phase::Up => {
                 self.locked|=view.locked;
                 let n = self.touches.len();
-                let Some(t) = self.touches.get_mut(&p.id) else {
+                let Some(index) = self.touches.iter().position(|t|t.id==p.id) else {
                     return Action::None;
                 };
+                let t=&mut self.touches[index];
                 let old = t.current;
                 t.current = pos;
                 let distance = t.start.distance(pos);
                 let slop = if self.profile == Profile::Studio && self.count == 1 { 7. } else { TAP };
                 if distance > slop {
-                    self.moved = true;
+                    // An extra finger can invalidate a tap without turning
+                    // a stationary pair into a navigation gesture.
+                    if index<2{self.moved=true;}else{self.tap_blocked=true;}
                     self.hold = None;
                 }
                 // UI batches can contain a complete hold before a frame
@@ -295,7 +294,7 @@ impl Gesture {
                     view.pan += pos - if self.dragging { old } else { t.start };
                     view.constrain_touch();
                     self.dragging = true;
-                } else if let Some(pair) = &mut self.pair
+                } else if index<2 && let Some(pair) = &mut self.pair
                     && let Some((mid, v)) = between(&self.touches)
                 {
                     let span = v.length();
@@ -351,12 +350,12 @@ impl Gesture {
                     }
                 }
                 if p.phase == Phase::Up {
-                    self.touches.remove(&p.id);
+                    self.touches.remove(index);
                     self.hold = None;
                     self.sampling = false;
                     self.rebase(*view);
                     if self.touches.len() == 1
-                        && let Some(last) = self.touches.values_mut().next()
+                        && let Some(last) = self.touches.first_mut()
                     {
                         last.start = last.current;
                     }
@@ -373,7 +372,19 @@ impl Gesture {
                     return Action::Pick(pos);
                 }
             }
-            Phase::Cancel => *self = Self::default(),
+            Phase::Cancel => {
+                let Some(index)=self.touches.iter().position(|t|t.id==p.id)else{return Action::None;};
+                if self.touches.len()>=3 {
+                    // A rejected palm cancels only that contact. Family-wide
+                    // cancellations still deliver a terminal for each owner.
+                    self.touches.remove(index);
+                    self.disallow_tap();
+                    self.sampling=false;
+                    self.rebase(*view);
+                }else{
+                    *self=Self::default();
+                }
+            }
             _ => {}
         }
         Action::None
@@ -536,6 +547,63 @@ mod tests {
         }
         assert!(ui_touch(key, Phase::Hover, point).is_none());
         assert!(ui_touch(key, Phase::Leave, point).is_none());
+    }
+    #[test]
+    fn a_recycled_lower_id_cannot_steal_the_pinch_when_a_third_contact_slides_or_is_rejected(){
+        for profile in [Profile::Auto,Profile::Workbench,Profile::Studio]{
+            let mut view=View::new([800,600]);
+            view.layout(Rect::from_min_size(Pos2::ZERO,vec2(800.,600.)));
+            let original=(view.pan,view.zoom,view.radians,view.fitted);
+            let mut g=Gesture::default();
+            g.prepare(profile);
+            let a=pos2(140.,250.);
+            let b=pos2(460.,250.);
+            let anchor=view.document(a+(b-a)*0.5);
+            for (id,at) in [(8,a),(12,b),(2,pos2(685.,420.))]{
+                g.process(event(id,Phase::Down,1),at,&mut view,true);
+            }
+            g.process(event(2,Phase::Move,2),pos2(780.,530.),&mut view,true);
+            assert_eq!(original,(view.pan,view.zoom,view.radians,view.fitted));
+            assert!(!g.navigating());
+            g.process(event(12,Phase::Move,3),pos2(540.,250.),&mut view,true);
+            assert!((view.zoom-original.1*1.25).abs()<0.0001);
+            assert!(view.screen(anchor).distance(pos2(340.,250.))<0.001);
+            let stable=(view.pan,view.zoom,view.radians);
+            for clock in [4,5]{
+                g.process(event(2,Phase::Cancel,clock),pos2(2.,2.),&mut view,true);
+                assert!(g.contains(8) && g.contains(12) && !g.contains(2));
+                assert_eq!(stable,(view.pan,view.zoom,view.radians));
+            }
+            g.process(event(12,Phase::Move,6),pos2(620.,250.),&mut view,true);
+            assert!((view.zoom-original.1*1.5).abs()<0.0001);
+            assert!(view.screen(anchor).distance(pos2(380.,250.))<0.001);
+            for id in [8,12]{
+                g.process(event(id,Phase::Cancel,7),pos2(0.,0.),&mut view,true);
+            }
+            assert!(!g.active() && !g.sampling());
+        }
+    }
+    #[test]
+    fn removing_an_owner_rebases_on_the_remaining_pair_and_disarms_the_three_finger_tap(){
+        for move_after in [true,false]{
+            let mut view=View::new([800,600]);
+            view.layout(Rect::from_min_size(Pos2::ZERO,vec2(800.,600.)));
+            let mut g=Gesture::default();
+            let before=(view.pan,view.zoom,view.radians);
+            for (id,x) in [(8,100.),(12,320.),(2,480.)]{
+                g.process(event(id,Phase::Down,100),pos2(x,250.),&mut view,true);
+            }
+            g.process(event(8,Phase::Cancel,110),pos2(0.,0.),&mut view,true);
+            assert_eq!(before,(view.pan,view.zoom,view.radians));
+            let x=if move_after{560.}else{480.};
+            g.process(event(2,Phase::Move,120),pos2(x,250.),&mut view,true);
+            assert!((view.zoom-before.1*(x-320.)/160.).abs()<0.0001);
+            for (id,x) in [(12,320.),(2,x)]{
+                let action=g.process(event(id,Phase::Up,140),pos2(x,250.),&mut view,true);
+                assert!(matches!(action,Action::None));
+            }
+            assert!(!g.active());
+        }
     }
     #[test]
     fn crossed_fingers_preserve_the_off_center_rotated_anchor() {

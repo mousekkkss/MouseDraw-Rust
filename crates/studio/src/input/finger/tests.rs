@@ -131,6 +131,31 @@ fn a_pinch_starts_where_the_finger_is_without_replaying_its_previous_stroke() {
 }
 
 #[test]
+fn low_id_palm_rejection_keeps_a_real_pinch_and_does_not_recreate_provisional_ink(){
+    for profile in [Profile::Auto,Profile::Workbench,Profile::Studio]{
+        let mut d=desk(profile);
+        let original=(d.view.zoom,d.view.pan,d.view.radians);
+        touch(&mut d,7,Phase::Down,-80.,1);
+        touch(&mut d,9,Phase::Down,80.,2);
+        touch(&mut d,0,Phase::Down,140.,3);
+        touch(&mut d,0,Phase::Move,180.,4);
+        assert_eq!(original,(d.view.zoom,d.view.pan,d.view.radians));
+        touch(&mut d,9,Phase::Move,120.,5);
+        assert!((d.view.zoom-original.0*1.25).abs()<0.0001);
+        touch(&mut d,0,Phase::Cancel,0.,6);
+        assert!(d.input.gesture.contains(7) && d.input.gesture.contains(9));
+        touch(&mut d,9,Phase::Move,160.,7);
+        assert!((d.view.zoom-original.0*1.5).abs()<0.0001);
+        touch(&mut d,9,Phase::Up,160.,8);
+        touch(&mut d,7,Phase::Up,-80.,9);
+        d.finish_ink();
+        assert!(!d.input.gesture.active() && d.input.contact.is_none());
+        assert_eq!(d.editor.doc().stored_tiles(),0);
+        assert!(!d.editor.can_undo());
+    }
+}
+
+#[test]
 fn a_second_contact_over_a_control_does_not_end_an_owned_finger_stroke() {
     for profile in [Profile::Auto,Profile::Workbench,Profile::Studio] {
         let mut d=desk(profile);
