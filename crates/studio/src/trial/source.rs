@@ -1,0 +1,142 @@
+//! An offline run can only be armed by creating a numbered, bounded inbox
+//! in the *debug* package's private files directory. No URI, file picker,
+//! command line, network endpoint or gallery is accepted as an input.
+use mousedraw_canvas::{Brush, Depth, Document, Layer, Tool};
+use mousedraw_ink::TipShape;
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, SyncSender},
+};
+
+pub(super) enum Item {
+    Sheet(Document),
+    Stroke { tool: Tool, brush: Box<Brush>, imported: bool, warnings: usize },
+    Rejected,
+    Save,
+    Done,
+}
+
+fn bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > limit {
+        return None;
+    }
+    let mut out = Vec::with_capacity(meta.len() as usize);
+    File::open(path).ok()?.take(limit + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 == meta.len()).then_some(out)
+}
+
+pub(super) fn open(data: &Path, android: bool) -> Option<(PathBuf, usize)> {
+    if !android || !data.is_absolute() || !data.ends_with("studio.mousedraw.rust.preview.dev/files") {
+        return None;
+    }
+    let root = data.join("bench");
+    if !fs::symlink_metadata(data).ok()?.is_dir() || !fs::symlink_metadata(&root).ok()?.is_dir() {
+        return None;
+    }
+    let raw = bytes(&root.join("ready"), 4)?;
+    let count = std::str::from_utf8(&raw).ok()?.trim().parse::<usize>().ok()?;
+    if !(1..=64).contains(&count) || root.join("result.json").try_exists().ok()? {
+        return None;
+    }
+    // An interrupted test cannot silently start again on the next launch.
+    fs::create_dir(root.join("workspace")).ok()?;
+    Some((root, count))
+}
+
+fn preset(root: &Path, index: usize) -> Option<Item> {
+    let data = bytes(&root.join(format!("{index:03}.prbr")), 8 << 20)?;
+    let mut presets = mousedraw_brushio::import("input.prbr", &data).ok()?;
+    if presets.len() != 1 {
+        return None;
+    }
+    let preset = presets.pop()?;
+    Some(Item::Stroke {
+        tool: Tool::Brush,
+        brush: Box::new(preset.for_tool(Tool::Brush)),
+        imported: true,
+        warnings: preset.warnings.len(),
+    })
+}
+
+pub(super) const CONTROLS: usize = 8;
+fn control(index: usize) -> Item {
+    let tool = match index {
+        6 => Tool::Eraser,
+        7 => Tool::Smudge,
+        _ => Tool::Brush,
+    };
+    let mut b = Brush::studio_default(tool);
+    b.size = [13., 13., 126., 256., 512., 85., 58., 74.][index];
+    match index {
+        1 => b.opacity = 0.79,
+        2 => {
+            b.shape = TipShape::Rectangle;
+            b.angle = 0.38;
+            b.ratio = 0.34;
+            b.spacing = 0.09;
+            b.flow = 0.82;
+            b.opacity = 0.71;
+        }
+        3 | 4 => {
+            b.spacing = 0.17;
+            b.hardness = 0.55;
+            b.opacity = 0.62;
+        }
+        5 => {
+            b.hardness = 0.;
+            b.airbrush_hz = 180.;
+            b.flow = 0.15;
+            b.spray_flow = 0.23;
+            b.spacing = 0.21;
+        }
+        6 => b.opacity = 0.62,
+        7 => {
+            b.sample_lower = true;
+            b.smudge_strength = 0.67;
+        }
+        _ => {}
+    }
+    Item::Stroke { tool, brush: Box::new(b.normalized()), imported: false, warnings: 0 }
+}
+
+fn sheet(depth: Depth) -> Option<Document> {
+    let mut doc = Document::new(5760, 3240, depth).ok()?;
+    doc.layers.push(Layer::empty(2, "Ink"));
+    doc.active = 2;
+    // A coloured patch beneath both tracks gives the wet/erase controls
+    // something to actually sample. The rest of the document stays sparse.
+    let mut row = [[0; 4]; 448];
+    for y in 0..176u32 {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let v = (x as u32 * 3 + y * 2) % 128;
+            *pixel = [124 + v, 232 - v, 78 + v, 255].map(|c| (c * 257) as u16);
+        }
+        doc.layers[0].pixels.blit([2656, 1532 + y], [448, 1], &row, 5760);
+    }
+    Some(doc)
+}
+
+fn produce(root: PathBuf, count: usize, tx: SyncSender<Item>) -> Option<()> {
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        tx.send(Item::Sheet(sheet(depth)?)).ok()?;
+        for index in 0..CONTROLS {
+            tx.send(control(index)).ok()?;
+        }
+        for index in 0..count {
+            tx.send(preset(&root, index).unwrap_or(Item::Rejected)).ok()?;
+        }
+        tx.send(Item::Save).ok()?;
+    }
+    tx.send(Item::Done).ok()
+}
+
+pub(super) fn stream(root: PathBuf, count: usize) -> Option<Receiver<Item>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new().name("trial-source".into()).spawn(move || {
+        let _ = produce(root, count, tx);
+    }).ok()?;
+    Some(rx)
+}

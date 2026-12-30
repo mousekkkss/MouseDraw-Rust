@@ -25,6 +25,10 @@ def smokeValue = providers.gradleProperty("emulatorSmoke").getOrElse("false")
 if (!(smokeValue in ["true", "false"])) throw new GradleException("Invalid emulator test flag")
 def emulatorSmoke = smokeValue == "true"
 if (approved && emulatorSmoke) throw new GradleException("Emulator tests require the independent preview")
+def trialFlag = providers.gradleProperty("deviceTrial").getOrElse("false")
+if (!(trialFlag in ["true", "false"])) throw new GradleException("Invalid offline trial flag")
+def offlineTrial = trialFlag == "true"
+if (approved && offlineTrial) throw new GradleException("Offline trial requires the separate debug preview")
 def codeText = providers.gradleProperty("versionCode").getOrElse(approved ? "" : "100")
 if (!(codeText ==~ /[1-9][0-9]{0,9}/) || codeText.toLong() > 2100000000L) {
     throw new GradleException("Supply a valid Android version code")
@@ -99,13 +103,14 @@ android {
 
     defaultConfig {
         applicationId = approved ? "studio.mousedraw" : "studio.mousedraw.rust.preview"
-        manifestPlaceholders = [appTitle: approved ? "MouseDraw" : "MouseDraw Preview"]
+        manifestPlaceholders = [appTitle: approved ? "MouseDraw" : (offlineTrial ? "MouseDraw Offline Trial" : "MouseDraw Preview")]
+        resValue "bool", "offline_trial", offlineTrial.toString()
         minSdk = 26
         targetSdk = 36
         versionName = releaseName
         versionCode = buildNumber
         ndk { abiFilters nativeAbi }
-        if (emulatorSmoke) {
+        if (emulatorSmoke && !offlineTrial) {
             testApplicationId = "studio.mousedraw.rust.preview.smoke"
             testInstrumentationRunner = "studio.mousedraw.rust.smoke.PreviewSmoke"
         }
@@ -131,9 +136,10 @@ android {
             debuggable = false
         }
     }
+    if (offlineTrial) sourceSets.debug.manifest.srcFile("src/deviceTrial/AndroidManifest.xml")
     sourceSets.main.jniLibs.srcDir(nativeDir)
     sourceSets.main.assets.srcDir(noticeDir)
-    if (emulatorSmoke) {
+    if (emulatorSmoke && !offlineTrial) {
         testBuildType = "release"
         sourceSets.androidTest.java.srcDir("src/emulatorSmoke/java")
     }
@@ -145,6 +151,9 @@ android {
 }
 
 androidComponents {
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        if (offlineTrial) variant.enable = false
+    }
     beforeVariants(selector().withBuildType("debug")) { variant ->
         if (approved) variant.enable = false
     }

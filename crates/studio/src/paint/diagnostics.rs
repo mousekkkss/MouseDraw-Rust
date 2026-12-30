@@ -196,6 +196,18 @@ impl Monitor{
     pub(crate) fn active(&self)->bool{self.run.as_ref().is_some_and(|s|s.active)}
     fn session(&mut self)->Option<&mut Session>{self.run.as_deref_mut().filter(|s|s.active)}
     fn begin(&mut self){self.run=Some(Box::new(Session::begin()));self.device=None;}
+    #[cfg(feature = "device-trial")]
+    pub(crate) fn begin_trial(&mut self) {
+        self.begin();
+    }
+    #[cfg(feature = "device-trial")]
+    pub(crate) fn end_trial(&mut self) -> Option<serde_json::Value> {
+        let run = self.session()?;
+        run.stop();
+        let mut report = run.report();
+        report["origin"] = "synthetic_pen_in_application".into();
+        Some(report)
+    }
     pub(crate) fn clock(&mut self,sampled:Option<Instant>){
         self.device=sampled.filter(|_|self.active());
     }

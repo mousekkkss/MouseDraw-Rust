@@ -47,6 +47,10 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (getResources().getBoolean(R.bool.offline_trial)) {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE
+                    | android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         mode.restore(saved != null && saved.getBoolean(FULLSCREEN, false));
         render = new RenderLoop(getFilesDir().getAbsolutePath(), getApplicationContext(), this);
         documents = new Documents(this, render, saved);

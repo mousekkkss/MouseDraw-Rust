@@ -1,0 +1,353 @@
+//! Opt-in, foreground-only playback in a disposable Android debug sandbox.
+//! The normal release and preview do not compile this module. Every sample
+//! crosses the application's real input, history, projection and save paths.
+//! Frame timings stop at present return, never at the display or pen sensor.
+use crate::{App, Desk, Phase, Pointer, Source};
+use mousedraw_canvas::{Depth, Document};
+use serde_json::{Value, json};
+use source::Item;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::{Duration, Instant},
+};
+
+mod source;
+#[cfg(test)]
+mod tests;
+
+type Outcome<T> = Result<T, &'static str>;
+const LAST: u64 = 40;
+const STEP: u64 = 4167;
+const ZOOMS: [f32; 7] = [0.05, 0.1, 0.15, 0.25, 0.5, 1., 2.];
+
+enum Step {
+    Await,
+    Prepare,
+    Start,
+    Drawing { origin: Instant, next: u64 },
+    Settle,
+    Saved,
+    Verify(Receiver<Outcome<usize>>),
+}
+
+#[derive(Default, serde::Serialize)]
+struct Counts {
+    imported: usize,
+    rejected: usize,
+    warnings: usize,
+    controls: usize,
+    samples: u64,
+    commits: u64,
+    changed: u64,
+    changed_imported: u64,
+    peak_backlog: usize,
+    pages: usize,
+    undo_redo: usize,
+    max_thermal_status: Option<u8>,
+}
+
+pub(super) struct Trial {
+    root: PathBuf,
+    count: usize,
+    queue: Receiver<Item>,
+    started_at: Instant,
+    step: Step,
+    sheet: usize,
+    line: usize,
+    imported: bool,
+    prior: (u64, u64),
+    counts: Counts,
+    reports: Vec<Value>,
+}
+
+impl Trial {
+    pub(super) fn open(data: &Path, android: bool) -> Option<Self> {
+        let (root, count) = source::open(data, android)?;
+        let queue = source::stream(root.clone(), count)?;
+        Some(Self {
+            root,
+            count,
+            queue,
+            started_at: Instant::now(),
+            step: Step::Await,
+            sheet: 0,
+            line: 0,
+            imported: false,
+            prior: (0, 0),
+            counts: Counts::default(),
+            reports: vec![],
+        })
+    }
+
+    pub(super) fn workspace(&self) -> PathBuf {
+        self.root.join("workspace")
+    }
+
+    pub(super) fn started(&self) -> bool {
+        self.sheet != 0
+    }
+
+    fn tick(&mut self, app: &mut App) -> Outcome<bool> {
+        let d = &mut app.desk;
+        self.counts.max_thermal_status = self.counts.max_thermal_status.max(d.thermal);
+        if d.thermal.is_some_and(|v| v >= 3) || d.memory.is_some_and(|m| m.2) {
+            return Err("resource");
+        }
+        if self.started_at.elapsed() > Duration::from_secs(210) {
+            return Err("timeout");
+        }
+        if !d.raw.focused || d.size.contains(&0) || d.frame_count < 3 {
+            return Ok(true);
+        }
+        if d.projects.current.io.warning().is_some() {
+            return Err("write");
+        }
+        match &self.step {
+            Step::Await => match self.queue.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return Err("source"),
+                Ok(Item::Done) => {
+                    let expected = (self.count + source::CONTROLS) * 2;
+                    if self.counts.rejected != 0 {
+                        return Err("import");
+                    }
+                    if self.sheet != 2 || self.reports.len() != 2 || self.counts.undo_redo != 2
+                        || self.counts.commits != expected as u64
+                        || self.counts.samples != (LAST + 1) * expected as u64
+                    {
+                        return Err("count");
+                    }
+                    return Ok(false);
+                }
+                Ok(Item::Sheet(doc)) => {
+                    self.sheet += 1;
+                    self.line = 0;
+                    d.gallery.open = false;
+                    d.projects.delay_ms = 650;
+                    d.open_generated(doc, format!("Offline {}", self.sheet));
+                    self.step = Step::Prepare;
+                }
+                Ok(Item::Rejected) => self.counts.rejected += 1,
+                Ok(Item::Stroke { tool, brush, imported, warnings }) => {
+                    self.imported = imported;
+                    if imported {
+                        self.counts.imported += 1;
+                        self.counts.warnings += warnings;
+                    } else {
+                        self.counts.controls += 1;
+                    }
+                    d.select_tool(tool);
+                    *d.brush_mut() = *brush;
+                    d.color = if self.line % 2 == 0 { [26, 42, 80] } else { [178, 39, 16] };
+                    d.activate_panel_layer(1 + (self.line % 2) as u64, false);
+                    d.view.fitted = false;
+                    d.view.zoom = ZOOMS[self.line % ZOOMS.len()];
+                    d.view.pan = egui::Vec2::ZERO;
+                    d.view.radians = (self.line % 5) as f32 * 0.055 - 0.11;
+                    d.message = format!("离线验收 · {} / 2 · {} / {}",
+                        self.sheet, self.line + 1, self.count + source::CONTROLS);
+                    self.step = Step::Start;
+                }
+                Ok(Item::Save) => {
+                    let rev = d.editor.revision();
+                    d.step_history(false);
+                    if !d.editor.can_redo() || d.editor.revision() == rev {
+                        return Err("undo");
+                    }
+                    d.step_history(true);
+                    if d.editor.revision() != rev {
+                        return Err("redo");
+                    }
+                    self.counts.undo_redo += 1;
+                    // Exercise automatic save on one sheet and the explicit
+                    // action on the other. Both pass through the project queue.
+                    if self.sheet == 2 {
+                        d.save_project();
+                    }
+                    self.step = Step::Saved;
+                }
+            },
+            Step::Prepare => {
+                if ready(d) && d.view.rect.is_positive() && d.view.rect.is_finite() {
+                    if d.editor.doc().depth != if self.sheet == 1 { Depth::Eight } else { Depth::Sixteen }
+                        || d.editor.doc().dimensions() != [5760, 3240]
+                    {
+                        return Err("sheet");
+                    }
+                    d.paint.diagnostics.begin_trial();
+                    self.step = Step::Await;
+                }
+            }
+            Step::Start => {
+                self.prior = (d.paint.committed, d.editor.revision());
+                self.step = Step::Drawing { origin: Instant::now(), next: 0 };
+            }
+            Step::Drawing { .. } => {}
+            Step::Settle => {
+                self.counts.peak_backlog = self.counts.peak_backlog.max(d.paint.backlog());
+                if !d.paint.busy() && !d.editor.drawing() {
+                    if d.paint.committed != self.prior.0 + 1 || d.input.contact.is_some() {
+                        return Err("commit");
+                    }
+                    self.counts.commits += 1;
+                    if d.editor.revision() != self.prior.1 {
+                        self.counts.changed += 1;
+                        self.counts.changed_imported += u64::from(self.imported);
+                    }
+                    self.line += 1;
+                    self.step = Step::Await;
+                }
+            }
+            Step::Saved => {
+                if ready(d) {
+                    self.reports.push(d.paint.diagnostics.end_trial().ok_or("recorder")?);
+                    let path = d.projects.current.path.clone().ok_or("missing")?;
+                    if !path.starts_with(self.workspace()) {
+                        return Err("directory");
+                    }
+                    let expected = d.editor.doc().clone();
+                    let rev = d.editor.revision();
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    std::thread::Builder::new().name("trial-reload".into()).spawn(move || {
+                        let _ = tx.send(verify(path, expected, rev));
+                    }).map_err(|_| "thread")?;
+                    self.step = Step::Verify(rx);
+                }
+            }
+            Step::Verify(rx) => match rx.try_recv() {
+                Ok(result) => {
+                    self.counts.pages += result?;
+                    self.step = Step::Await;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return Err("verify"),
+            }
+        }
+        if let Step::Drawing { origin, mut next } = self.step {
+            let through = (origin.elapsed().as_micros() as u64 / STEP).min(LAST);
+            if through >= next {
+                while next <= through {
+                    let at = origin + Duration::from_micros(next * STEP);
+                    let us = at.duration_since(self.started_at).as_micros() as u64;
+                    let point = pointer(&app.desk, self.line, next, us + 1_000_000);
+                    app.pointer_at(point, at);
+                    if next == 0 && app.desk.input.contact != Some((point.source, point.id)) {
+                        return Err("down");
+                    }
+                    next += 1;
+                    self.counts.samples += 1;
+                }
+                app.end_pointer_batch();
+                self.counts.peak_backlog = self.counts.peak_backlog.max(app.desk.paint.backlog());
+            }
+            self.step = if next > LAST { Step::Settle } else { Step::Drawing { origin, next } };
+        }
+        Ok(true)
+    }
+
+    fn finish(self, d: &mut Desk, status: &'static str) {
+        if d.paint.diagnostics.active() {
+            let _ = d.paint.diagnostics.end_trial();
+        }
+        if status != "ok" {
+            d.interrupt();
+        }
+        let report = json!({
+            "schema": 1, "status": status, "counts": self.counts,
+            "sheets": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,
+            "step_us": STEP, "depth_order": [8,16], "zoom_percent": [5,10,15,25,50,100,200],
+            "input": "synthetic_pressure_and_tilt", "origin": "app_present_return",
+            "optical_latency": false, "physical_pen": false,
+        });
+        d.message = if status == "ok" { "离线验证完成" } else { "离线验证已停止" }.into();
+        if let Ok(mut temp) = tempfile::NamedTempFile::new_in(&self.root)
+            && serde_json::to_writer(&mut temp, &report).is_ok()
+            && temp.flush().is_ok()
+        {
+            let _ = temp.persist_noclobber(self.root.join("result.json"));
+        }
+    }
+}
+
+fn pointer(d: &Desk, line: usize, index: u64, time_us: u64) -> Pointer {
+    let f = index as f32 / LAST as f32;
+    let phase = match index {
+        0 => Phase::Down,
+        LAST => Phase::Up,
+        _ => Phase::Move,
+    };
+    let a = f * std::f32::consts::PI;
+    let width = (d.view.rect.width() / d.view.zoom * 0.51).min(352.);
+    let x = (f - 0.5) * width;
+    let y = (a * 2.).sin() * 26. + ((line % 7) as f32 - 3.) * 10.;
+    let p = d.view.screen(egui::pos2(2880. + x, 1620. + y)) * d.ppp;
+    Pointer {
+        source: Source::Pen,
+        phase,
+        id: 37,
+        x: p.x,
+        y: p.y,
+        pressure: if index == LAST { 0. } else { 0.24 + 0.72 * a.sin() },
+        tilt_x: 0.32 * a.cos(),
+        tilt_y: -0.28,
+        azimuth: 0.25 + a * 0.5,
+        buttons: u32::from(index != LAST),
+        time_us,
+    }
+}
+
+fn ready(d: &Desk) -> bool {
+    !d.projects.current.io.busy() && !d.editor.committed_unsaved()
+        && d.projects.current.path.is_some()
+}
+
+fn verify(path: PathBuf, expected: Document, revision: u64) -> Outcome<usize> {
+    let ctx = mousedraw_workset::Context::standalone();
+    let (doc, stamp) = mousedraw_mds::load_with_limit(path, 256 << 20, &ctx).map_err(|_| "reload")?;
+    if revision != stamp.revision || doc.dimensions() != expected.dimensions()
+        || doc.depth != expected.depth || doc.layers.len() != expected.layers.len()
+        || doc.active != expected.active
+    {
+        return Err("metadata");
+    }
+    let mut pages = 0;
+    for (before, after) in expected.layers.iter().zip(doc.layers.iter()) {
+        if before.id != after.id || before.pixels.len() != after.pixels.len() {
+            return Err("layers");
+        }
+        for (coord, tile) in before.pixels.iter() {
+            let saved = after.pixels.tile(coord).ok_or("tile")?;
+            if saved.read_pixels().as_ref() != tile.read_pixels().as_ref() {
+                return Err("pixel");
+            }
+            pages += 1;
+        }
+    }
+    if pages == 0 || mousedraw_delta::digest(&expected).map_err(|_| "before")?
+        != mousedraw_delta::digest(&doc).map_err(|_| "after")?
+    {
+        return Err("contents");
+    }
+    Ok(pages)
+}
+
+impl App {
+    pub(super) fn step_trial(&mut self) {
+        // Only our own synthetic calls bypass the stop-on-input guard.
+        if let Some(mut trial) = self.trial.take() {
+            match trial.tick(self) {
+                Ok(true) => self.trial = Some(trial),
+                Ok(false) => trial.finish(&mut self.desk, "ok"),
+                Err(status) => trial.finish(&mut self.desk, status),
+            }
+        }
+    }
+
+    pub(super) fn stop_trial(&mut self, status: &'static str) {
+        if let Some(trial) = self.trial.take() {
+            trial.finish(&mut self.desk, status);
+        }
+    }
+}

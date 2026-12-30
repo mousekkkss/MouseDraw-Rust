@@ -1,0 +1,116 @@
+use super::*;
+use std::{fs, io::Cursor, thread};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn setup() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("studio.mousedraw.rust.preview.dev/files");
+    fs::create_dir_all(root.join("bench")).unwrap();
+    (temp, root)
+}
+
+fn sample() -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    zip.start_file("properties.json", SimpleFileOptions::default()).unwrap();
+    let json = json!({
+        "display-name":"sentinel-name",
+        "head-properties":{"spacing":0.13,"softness":0.15,"flow":0.88},
+        "stroke-properties":{"paint-size":32.5,"size-maximum":1},
+        "source-properties":{},"dynamics-properties":{}
+    });
+    zip.write_all(json.to_string().as_bytes()).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn sandbox_requires_explicit_arming_and_never_overwrites_a_previous_run() {
+    let (tmp, data) = setup();
+    let ready = data.join("bench/ready");
+    assert!(source::open(&data, true).is_none());
+    for count in ["", "0", "65", "00001", "-1", "../1"] {
+        fs::write(&ready, count).unwrap();
+        assert!(source::open(&data, true).is_none());
+    }
+    fs::write(&ready, "1").unwrap();
+    for pkg in ["studio.mousedraw", "studio.mousedraw.rust.preview", "other.dev"] {
+        let path = tmp.path().join(pkg).join("files");
+        fs::create_dir_all(path.join("bench")).unwrap();
+        fs::write(path.join("bench/ready"), "1").unwrap();
+        assert!(source::open(&path, true).is_none());
+        assert!(!path.join("bench/workspace").exists());
+    }
+    assert!(source::open(&data, false).is_none());
+    assert_eq!(source::open(&data, true), Some((data.join("bench"), 1)));
+    assert!(source::open(&data, true).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_cannot_redirect_to_another_folder_or_follow_symlinked_inputs() {
+    use std::os::unix::fs::symlink;
+    let (tmp, data) = setup();
+    let path = data.join("bench");
+    let folder = tmp.path().join("other");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("ready"), "1").unwrap();
+    fs::remove_dir(&path).unwrap();
+    symlink(&folder, &path).unwrap();
+    assert!(source::open(&data, true).is_none());
+    assert!(!folder.join("workspace").exists());
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    symlink(folder.join("ready"), path.join("ready")).unwrap();
+    assert!(source::open(&data, true).is_none());
+    fs::write(folder.join("sample"), sample()).unwrap();
+    symlink(folder.join("sample"), path.join("000.prbr")).unwrap();
+    let items = source::stream(path, 1).unwrap();
+    assert_eq!(items.iter().filter(|i| matches!(i, Item::Rejected)).count(), 2);
+}
+
+#[test]
+fn an_interruption_cancels_the_isolated_trial() {
+    let (_temp, data) = setup();
+    fs::write(data.join("bench/ready"), "1").unwrap();
+    let mut app = App::new(data.clone(), true, None);
+    assert!(app.trial.is_some());
+    app.event(crate::Event::Pause);
+    assert!(app.trial.is_none());
+    let report: Value = serde_json::from_slice(&fs::read(data.join("bench/result.json")).unwrap()).unwrap();
+    assert_eq!(report["status"], "interrupted");
+    assert_eq!(report["counts"]["commits"], 0);
+    assert!(App::new(data, true, None).trial.is_none());
+}
+
+#[test]
+fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
+    let (_temp, data) = setup();
+    let root = data.join("bench");
+    fs::write(root.join("000.prbr"), sample()).unwrap();
+    fs::write(root.join("ready"), b"1\n").unwrap();
+    let mut app = App::new(data, true, None);
+    app.resize(1280, 800, 1.);
+    app.event(crate::Event::Focus(true));
+    while app.trial.is_some() {
+        assert!(app.start.elapsed() < Duration::from_secs(70), "sheet {} line {} (busy={}, unsaved={}, file={}, gallery={}, focused={})",
+            app.trial.as_ref().unwrap().sheet, app.trial.as_ref().unwrap().line,
+            app.desk.projects.current.io.busy(), app.desk.editor.committed_unsaved(),
+            app.desk.projects.current.path.is_some(), app.desk.gallery.open, app.desk.raw.focused);
+        app.step_trial();
+        let _ = app.desk.run(app.start.elapsed());
+        app.publish_layout();
+        thread::sleep(Duration::from_millis(8));
+    }
+    let raw = fs::read_to_string(root.join("result.json")).unwrap();
+    assert!(!raw.contains("sentinel-name") && !raw.contains("prbr"));
+    let report: Value = serde_json::from_str(&raw).unwrap();
+    let counts = &report["counts"];
+    assert_eq!(report["status"], "ok", "{counts}");
+    assert_eq!(report["sheets"].as_array().unwrap().len(), 2);
+    assert_eq!(counts["imported"], 2);
+    assert_eq!(counts["rejected"], 0);
+    assert_eq!(counts["changed_imported"], 2);
+    assert_eq!(counts["undo_redo"], 2);
+    assert_eq!(counts["commits"], 18);
+    assert_eq!(counts["samples"], 738);
+    assert!(counts["pages"].as_u64().unwrap() > 0);
+}

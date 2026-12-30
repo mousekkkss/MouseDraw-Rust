@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
+device-trial = ["mousedraw-studio/device-trial"]
 diagnostics = ["mousedraw-studio/diagnostics"]
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -47,6 +47,8 @@ mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod timing;
+#[cfg(feature = "device-trial")]
+mod trial;
 mod ui;
 mod view;
 mod wake;
@@ -71,6 +73,8 @@ pub struct App {
     layout_input: layout_input::Pending,
     desk: Desk,
     start: Instant,
+    #[cfg(feature = "device-trial")]
+    trial: Option<trial::Trial>,
 }
 impl App {
     /// Platform code supplies the device-local vault before the window
@@ -92,7 +96,13 @@ impl App {
         self.desk.wake.bind(wake);
     }
     pub fn new(data: PathBuf, android: bool, font: Option<Vec<u8>>) -> Self {
+        #[cfg(feature = "device-trial")]
+        let trial = trial::Trial::open(&data, android);
+        #[cfg(feature = "device-trial")]
+        let data = trial.as_ref().map_or(data, trial::Trial::workspace);
         Self {
+            #[cfg(feature = "device-trial")]
+            trial,
             display: None,
             recovering: None,
             layout_input: Default::default(),
@@ -191,6 +201,10 @@ impl App {
     /// Native platforms with a comparable monotonic sample clock can
     /// backdate the preview without changing any recorded point or pressure.
     pub fn pointer_at(&mut self, p: Pointer, sampled: Instant) {
+        #[cfg(feature = "device-trial")]
+        if matches!(p.phase, Phase::Down) {
+            self.stop_trial("input");
+        }
         self.route_pointer(p,Some(sampled));
     }
     fn deliver_pointer(&mut self,p:Pointer,sampled:Option<Instant>) {
@@ -207,6 +221,16 @@ impl App {
         }
     }
     pub fn event(&mut self, event: Event) {
+        #[cfg(feature = "device-trial")]
+        if matches!(event, Event::Pointer(Pointer {phase:Phase::Down,..}) | Event::Back
+            | Event::Scroll{..} | Event::Close | Event::Pause | Event::MemoryPressure
+            | Event::MemoryBudget {low:true,..}) {
+            self.stop_trial("interrupted");
+        } else if matches!(event, Event::Focus(false) | Event::Interrupted)
+            && self.trial.as_ref().is_some_and(trial::Trial::started)
+        {
+            self.stop_trial("focus");
+        }
         match event {
             Event::Pointer(p)=>return self.route_pointer(p,None),
             Event::Scroll{x,y,dx,dy}=>return self.route_scroll(x,y,dx,dy),
@@ -238,6 +262,10 @@ impl App {
         }
     }
     pub fn frame(&mut self) -> Result<Option<Duration>, String> {
+        #[cfg(feature = "device-trial")]
+        if self.display.as_ref().is_some_and(|d| d.ready(self.desk.size)) {
+            self.step_trial();
+        }
         let Some(target) = self.display.as_mut() else {
             return Ok(None);
         };
@@ -299,6 +327,10 @@ impl App {
         self.desk.resources.gpu = mousedraw_composite_gpu::stats(&target.gpu.renderer);
         self.desk.timing.present(start, self.desk.editor.drawing());
         if self.publish_layout() {
+            return Ok(Some(Duration::ZERO));
+        }
+        #[cfg(feature = "device-trial")]
+        if self.trial.is_some() {
             return Ok(Some(Duration::ZERO));
         }
         let now = Instant::now();

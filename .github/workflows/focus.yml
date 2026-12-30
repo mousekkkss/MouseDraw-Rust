@@ -10,7 +10,7 @@ on:
         description: Targeted checks on a standard hosted runner
         required: true
         type: choice
-        options: [images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback]
+        options: [trial, images, storage, brushes, editing, creative, inputs, cooperation, menus, masks, composite, feedback]
 permissions:
   contents: read
 concurrency:
@@ -43,6 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
+            trial) cargo test --locked -p mousedraw-studio --lib --features device-trial trial:: ;;
             images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery -p mousedraw-smart -p mousedraw-edits --lib --no-fail-fast ;;
             storage) cargo test --locked -p mousedraw-workset -p mousedraw-mds -p mousedraw-legacy --lib --no-fail-fast
                      cargo test --locked -p mousedraw-studio --lib project:: ;;
