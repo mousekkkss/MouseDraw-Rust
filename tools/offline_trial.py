@@ -134,9 +134,10 @@ def exercise(emulator, apk, report, failed):
         raise failed("Invalid trial status")
     report(f"Trial {status}, {int(counts['commits'])} commits, {int(counts['pages'])} verified pages")
     expected_commits = 2 * (count + 8)
-    if (data["schema"] != 2 or status != "ok" or counts["imported"] != 2 * count
-            or any(len(data[k]) != 2 for k in ("imports", "controls", "navigation"))
-            or counts["gesture_pairs"] != 100
+    if (data["schema"] != 3 or status != "ok" or counts["imported"] != 2 * count
+            or any(len(data[k]) != 2 for k in ("imports", "controls", "navigation", "interface"))
+            or counts["gesture_pairs"] != 100 or counts["layer_taps"] != 24
+            or counts["dial_frames"] != 38 or counts["pick_frames"] != 38
             or counts["changed_imported"] != 2 * count or counts["rejected"] != 0
             or counts["controls"] != 16 or counts["commits"] != expected_commits
             or counts["samples"] != 41 * expected_commits or counts["undo_redo"] != 2 or counts["pages"] <= 0
@@ -145,13 +146,18 @@ def exercise(emulator, apk, report, failed):
         report("Generated playback counters " + " ".join(f"{k}={int(counts[k])}" for k in fields))
         raise failed("Trial outcome mismatch")
     for sheet, expected in ([(s, 8) for s in data["controls"]] + [(s, count) for s in data["imports"]]
-                            + [(s, 0) for s in data["navigation"]]):
+                            + [(s, 0) for s in data["navigation"] + data["interface"]]):
         agg = sheet["aggregate"]
         pen = agg["lanes"][0]
         if (sheet["origin"] != "synthetic_pen_in_application" or pen["strokes"] != expected
                 or pen["lifts"] != expected or pen["cancelled"] or agg["operations"]["schedule_error"]
                 or agg["frames"]["all"]["n"] == 0):
             raise failed("Foreground observations incomplete")
+    for session in data["interface"]:
+        op = session["aggregate"]["operations"]
+        if op["layer_activate"]["n"] != 12 or op["layer_projection"]["n"] != 12:
+            raise failed("Layer activation did not reach a presented frame")
+    report("Both touch layouts passed 24 layer taps, 38 diameter and 38 foreground sampling frames")
     report(f"Checked {count} generated presets per depth and {41 * expected_commits} input samples")
     report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
     report("Two-finger pan, rotation and scaling passed without adding a stroke or changing revision")

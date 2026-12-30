@@ -15,6 +15,7 @@ use std::{
 
 mod source;
 mod navigation;
+mod interface;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +41,7 @@ enum Step {
     Verify(Receiver<Outcome<usize>>),
     Navigate(u64),
     CheckNavigation,
+    Interface,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -57,6 +59,9 @@ struct Counts {
     undo_redo: usize,
     max_thermal_status: Option<u8>,
     gesture_pairs: usize,
+    layer_taps: usize,
+    dial_frames: usize,
+    pick_frames: usize,
 }
 
 pub(super) struct Trial {
@@ -73,6 +78,8 @@ pub(super) struct Trial {
     reports: Vec<Value>,
     controls: Vec<Value>,
     navigation: Vec<Value>,
+    ui: Vec<Value>,
+    controls_driver: interface::Interface,
 }
 
 impl Trial {
@@ -93,6 +100,8 @@ impl Trial {
             reports: vec![],
             controls: vec![],
             navigation: vec![],
+            ui: vec![],
+            controls_driver: interface::Interface::default(),
         })
     }
 
@@ -129,7 +138,7 @@ impl Trial {
                         return Err("import");
                     }
                     if self.sheet != 2 || self.reports.len() != 2 || self.counts.undo_redo != 2
-                        || self.navigation.len() != 2 || self.controls.len() != 2
+                        || self.navigation.len() != 2 || self.controls.len() != 2 || self.ui.len() != 2
                         || self.counts.commits != expected as u64
                         || self.counts.samples != (LAST + 1) * expected as u64
                     {
@@ -280,7 +289,21 @@ impl Trial {
                     return Err("gesture");
                 }
                 self.navigation.push(d.paint.diagnostics.end_trial().ok_or("gesture")?);
-                self.step = Step::Await;
+                self.controls_driver.begin(d, self.sheet);
+                self.step = Step::Interface;
+            }
+            Step::Interface => {
+                let running = self.controls_driver.tick(app, self.started_at, &mut self.counts)?;
+                let d = &mut app.desk;
+                if self.prior != (d.paint.committed, d.editor.revision())
+                    || d.editor.unsaved() || d.input.contact.is_some() || d.editor.drawing()
+                {
+                    return Err("unwantedink");
+                }
+                if !running {
+                    self.ui.push(d.paint.diagnostics.end_trial().ok_or("interface")?);
+                    self.step = Step::Await;
+                }
             }
         }
         if let Step::Drawing { origin, mut next } = self.step {
@@ -313,7 +336,8 @@ impl Trial {
             d.interrupt();
         }
         let report = json!({
-            "schema": 2, "status": status, "counts": self.counts,
+            "schema": 3, "status": status, "counts": self.counts,
+            "interface": self.ui, "interface_layouts": ["tablet", "sketch"],
             "navigation": self.navigation, "controls": self.controls, "imports": self.reports, "elapsed_ms": self.started_at.elapsed().as_millis() as u64,
             "step_us": STEP, "depth_order": [8,16], "zoom_percent": [5,10,15,25,50,100,200],
             "input": "synthetic_pressure_and_tilt", "origin": "app_present_return",

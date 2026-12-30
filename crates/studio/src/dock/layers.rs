@@ -20,6 +20,11 @@ const ROW: f32 = 33.0;
 const PAPER: LayerId = 0;
 
 impl Desk {
+    #[cfg(feature = "device-trial")]
+    pub(crate) fn trial_layer_target(&self, id: LayerId) -> Option<egui::Pos2> {
+        self.dock.layers.touch.rows.iter().find(|r| r.id == id).map(|r| r.thumb.center())
+    }
+
     /// Only explicit UI selection, never layers created or replaced by an
     /// edit. Preserve each caller's existing rule about finishing ink.
     #[inline]

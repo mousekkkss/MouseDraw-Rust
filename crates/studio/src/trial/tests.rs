@@ -105,7 +105,7 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     let report: Value = serde_json::from_str(&raw).unwrap();
     let counts = &report["counts"];
     assert_eq!(report["status"], "ok", "{counts}");
-    for section in ["imports", "controls", "navigation"] {
+    for section in ["imports", "controls", "navigation", "interface"] {
         assert_eq!(report[section].as_array().unwrap().len(), 2);
     }
     assert_eq!(counts["gesture_pairs"], 2 * (navigation::END + 1));
@@ -113,6 +113,9 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     assert_eq!(counts["rejected"], 0);
     assert_eq!(counts["changed_imported"], 2);
     assert_eq!(counts["undo_redo"], 2);
+    assert_eq!(counts["layer_taps"], 24);
+    assert_eq!(counts["dial_frames"], 38);
+    assert_eq!(counts["pick_frames"], 38);
     assert_eq!(counts["commits"], 18);
     assert_eq!(counts["samples"], 738);
     assert!(counts["pages"].as_u64().unwrap() > 0);
@@ -167,6 +170,9 @@ fn generated_full_playback() {
     assert_eq!(counts["commits"], 144);
     assert_eq!(counts["controls"], 16);
     assert_eq!(counts["undo_redo"], 2);
+    assert_eq!(counts["layer_taps"], 24);
+    assert_eq!(counts["dial_frames"], 38);
+    assert_eq!(counts["pick_frames"], 38);
     assert_eq!(counts["gesture_pairs"], 100);
     assert!(counts["pages"].as_u64().unwrap() > 0);
     if !reference {

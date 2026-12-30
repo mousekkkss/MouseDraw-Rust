@@ -111,7 +111,7 @@ impl Adjust {
         if drag.retired || binding.gradient_layer.is_none() || !binding.current(desk) { return None; }
         Some(to_word(drag.preview?))
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "device-trial"))]
     pub fn size_center(&self) -> Option<Pos2> {
         self.hits[0].map(|t| t.area.center())
     }
