@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- `stage-9j-portable` 固定应用提交 `5ab1a5a`。[双端预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52766379920)、[完整回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52766840795)、[安卓 64 支合成笔刷](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52766457361)、[Windows 保存重开](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52769852853)通过。进一步核对了跨 CPU 的 24 份正式笔迹文档和进程退出时的内存分配。详见[验收记录](acceptance.md#同一版应用的交叉检查)。这批开发包不使用正式签名。
+
 - [四种工作台与可编辑滤镜](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52760885254)已验证各布局的 443 个命令入口和两种位深的 190 个滤镜。详见[验收边界及逐项数据](acceptance.md)。[Windows 两次退出](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52762256282)及[Android 重启后续画](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52762257737)通过。当前仍为开发包。
 
 - [完整工作区并行检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52757549650)在 bf1f302 通过。10 组常规测试共 2,220 项。另有 3 组界面回读、真实绘制与临时反馈交接、可选诊断、离线验收、软件 GPU、第二套 PSD 解码器、工具链和静态检查。分组规则和案例详见[验收记录](acceptance.md)。
