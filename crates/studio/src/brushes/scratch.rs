@@ -299,7 +299,12 @@ pub(crate) fn flash_sample(
     if bytes > FLASH_MEMORY { return Err("画笔试画超出预览预算".into()); }
     let trial = Trial { rgb, bg, sixteen, seed: 4343, speed: 0.7,
         tilt: 15_f32.to_radians(), ..Default::default() };
-    let mut editor = make_base(WIDTH, HEIGHT, tool, bg, rgb);
+    // Clear mode needs paint to erase. Retain the brush (and its own
+    // settings) for the actual stroke, only borrowing the eraser's base.
+    let paper = if tool == Tool::Brush && brush.ink_mode() == mousedraw_ink::PaintMode::Clear {
+        Tool::Eraser
+    } else { tool };
+    let mut editor = make_base(WIDTH, HEIGHT, paper, bg, rgb);
     ctx.checkpoint()?;
     if !editor.begin(trial.spec(brush, tool, trial.seed, 1.)) {
         return Err("无法生成画笔试画".into());

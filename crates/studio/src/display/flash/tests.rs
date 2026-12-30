@@ -106,6 +106,34 @@ fn the_tiny_sheet_has_its_own_brush_eraser_and_smudge_pixels() {
 }
 
 #[test]
+fn a_clear_brush_uses_painted_paper_without_changing_the_active_preset() {
+    let mut d = Desk::new(Default::default(), false, None);
+    d.size = [1280, 800];
+    for i in 1..=3 { frame(&mut d, i * 16); }
+    let paint_mode = d.brush().paint_mode;
+    d.shell.transparent = true;
+    d.brush_mut().size = 33.4;
+    frame(&mut d, 100);
+    assert_eq!(trial(&d).unwrap().title, "橡皮擦 · 大小");
+    assert_eq!(d.brush().paint_mode, paint_mode);
+    d.shell.transparent = false;
+    frame(&mut d, 108);
+    assert!(trial(&d).is_none());
+    d.brush_mut().paint_mode = PaintMode::Clear;
+    d.brush_mut().size = 25.;
+    frame(&mut d, 142);
+    assert_eq!(trial(&d).unwrap().title, "橡皮擦 · 大小");
+    for sixteen in [true, false] {
+        let sample = flash_sample(d.brush().clone(), Tool::Brush, [[7;3],[255;3]], 1.,
+            sixteen, &Context::standalone()).unwrap();
+        assert!(sample.pixels.iter().any(|p| p.a() < 255));
+        assert!(sample.pixels.iter().any(|p| p.a() == 255));
+    }
+    assert_eq!(d.tool, Tool::Brush);
+    assert!(!d.editor.can_undo() && d.editor.doc().stored_tiles() == 0);
+}
+
+#[test]
 fn cancelled_trials_and_oversized_mip_sets_stop_before_sampling() {
     let stop = Context::from_stop(Arc::new(AtomicBool::new(true)));
     let colors = [[0;3],[255;3]];

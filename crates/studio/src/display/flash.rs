@@ -4,6 +4,7 @@ use crate::{brushes::{FLASH_MEMORY, flash_sample}, desk::{Desk, slot}};
 use egui::{Color32, ColorImage, FontId, Painter, Pos2, Rect, TextureHandle,
     TextureOptions, Ui, Vec2, vec2};
 use mousedraw_canvas::{Depth, Tool};
+use mousedraw_ink::PaintMode;
 use mousedraw_workset::{Priority, Ticket};
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ struct Values {
     flow: f32,
     opacity: f32,
     power: f32,
+    clear: bool,
     drag_origin: Option<(f32, f32)>,
 }
 
@@ -26,6 +28,7 @@ impl Values {
             hardness: drag.map_or(b.hardness, |p| p.hardness),
             flow: b.flow, opacity: b.opacity,
             power: if d.tool == Tool::Smudge { b.smudge_strength } else { 0. },
+            clear: d.tool == Tool::Brush && (d.shell.transparent || b.ink_mode() == PaintMode::Clear),
             // The real brush remains unchanged until navigation commits.
             drag_origin: drag.map(|_| (b.size, b.hardness)),
         }
@@ -117,6 +120,7 @@ impl Flash {
         let mut brush = d.brush().clone();
         brush.size = values.size;
         brush.hardness = values.hardness;
+        if values.clear { brush.paint_mode = PaintMode::Clear; }
         let (tool, colors, zoom) = (d.tool, trial.colors, trial.zoom);
         let sixteen = d.editor.doc().depth == Depth::Sixteen;
         if let Ok(task) = pool.submit(Priority::Background, FLASH_MEMORY, move |ctx| {
@@ -134,6 +138,7 @@ impl Flash {
         let project = d.projects.current.key;
         let switched = self.owner.as_ref().is_none_or(|(p,t,k)|
             *p != project || *t != d.tool || k != key);
+        let clear_changed = self.prior.is_some_and(|old| old.clear != b.clear);
         if switched {
             self.owner = Some((project, d.tool, key.clone()));
             self.tip = None;
@@ -154,7 +159,7 @@ impl Flash {
         let colors = [d.color, d.background];
         let ended = self.trial.as_ref().is_some_and(|t| d.now >= t.until
             || t.colors != colors || t.zoom != d.view.zoom);
-        if blocked || drew || ended || switched {
+        if blocked || drew || ended || switched || clear_changed {
             self.stop();
             self.side = None;
         }
@@ -180,6 +185,7 @@ impl Flash {
             } else if let Some((label, value)) = b.change(old) {
                 self.stop();
                 let tool = match d.tool {
+                    Tool::Brush if b.clear => "橡皮擦",
                     Tool::Brush => "画笔",
                     Tool::Eraser => "橡皮擦",
                     Tool::Smudge => "涂抹",
