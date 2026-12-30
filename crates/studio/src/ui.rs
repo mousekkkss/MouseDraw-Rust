@@ -1,6 +1,7 @@
 //! Shared native workbench. Only the occupied bounds of an overlay receive input.
 pub(crate) mod adjust;
 mod desktop;
+pub(crate) mod tray;
 mod touch;
 use crate::{
     Request,
@@ -215,7 +216,7 @@ impl Desk {
                 .interact(r, ui.id().with("project-tabs"), Sense::click_and_drag())
                 .on_hover_text(title);
             if hit.clicked() {
-                self.projects.manage = true;
+                if pad {self.toggle_tray(tray::Page::View);}else{self.projects.manage=true;}
             }
             if hit.drag_started() && self.shell.window_width() > 0. {
                 self.interrupt();
@@ -464,6 +465,7 @@ impl Desk {
         self.edit_ui(ctx);
         self.interchange_ui(ctx);
         self.typography_ui(ctx);
+        self.tablet_tray(ctx);
         self.pickup_ring(ctx);
     }
 }

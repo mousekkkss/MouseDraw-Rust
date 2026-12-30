@@ -11,6 +11,7 @@ mod jobs;
 mod pointer;
 mod overlay;
 mod inspection;
+mod tray;
 mod ui;
 mod channels;
 mod paint;

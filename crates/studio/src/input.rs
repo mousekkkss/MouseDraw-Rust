@@ -60,6 +60,7 @@ fn ui_button(p: Pointer) -> PointerButton {
 impl Desk {
     pub fn in_canvas(&self, p: Pos2) -> bool {
         !self.close
+            && !self.shell.tray.open()
             && !self.ai.blocks(p)
             && !self.creative_blocked(p)
             && !self.lan.open
@@ -110,6 +111,10 @@ impl Desk {
             | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown)
             && self.context.wants_keyboard_input()) {
             return false;
+        }
+        if self.shell.tray.open()&&*key==Key::Escape&&!*repeat{
+            self.shell.tray.close();
+            return true;
         }
         if self.ai_key(*key,*modifiers,*repeat){return true;}
         if self.ai.modal(){return false;}

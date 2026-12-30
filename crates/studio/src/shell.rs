@@ -137,6 +137,7 @@ pub struct Shell {
     pub fullscreen: bool,
     pub cursor: Option<CursorIcon>,
     pub tool_window: bool,
+    pub(crate) tray:crate::ui::tray::Trays,
     pub foreground: Option<bool>,
     pub hot: Option<pickup::Target>,
     pub layer_strip: bool,
@@ -167,6 +168,7 @@ impl Shell {
             fullscreen: false,
             cursor: None,
             tool_window: false,
+            tray:Default::default(),
             foreground: None,
             hot: None,
             layer_strip: true,
@@ -213,6 +215,7 @@ impl Shell {
         }
     }
     pub fn dismiss(&mut self) -> bool {
+        if self.tray.close(){return true;}
         if self.settings&&self.import.cancel(){return true;}
         if self.action_dialog.take().is_some()
             || self.adjust.close()
@@ -261,6 +264,7 @@ impl Desk {
             if self.creative_selecting()&&!self.creative_selection_close(true){return}
             self.creative_detach();
         }
+        self.shell.tray.close();
         self.shell.options.layout = mode;
         self.shell.chooser = false;
         self.shell.tool_window = false;

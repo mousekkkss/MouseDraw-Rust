@@ -64,6 +64,13 @@ impl Dialog{
         }
         out
     }
+    pub(super) fn begin_kind(&mut self,kind:Kind){
+        self.kind=kind;
+        match self.state.rulers.add(Ruler::new(kind,self.size)){
+            Ok(())=>self.current_ruler(),
+            Err(error)=>self.error=Some(error),
+        }
+    }
     fn title(&self)->&'static str{
         match self.code{225=>"管理参考线",226=>"新建参考线",227=>"新建参考线布局",228=>"标尺与网格",229=>"吸附设置",_=>"尺规与透视"}
     }

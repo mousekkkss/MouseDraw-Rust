@@ -1,6 +1,6 @@
 use super::*;
 use crate::dock::workspace::Edge;
-mod strip;
+pub(super) mod strip;
 use egui::{SidePanel, TopBottomPanel};
 
 fn rule(ui: &Ui, x: f32, r: Rect, h: f32) {

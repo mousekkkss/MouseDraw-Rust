@@ -301,3 +301,36 @@ fn editing_red_preserves_other_words_alpha_and_selection_gate(){
     d.selection_command(361);
     assert!(!d.selections.channels.editing());
 }
+
+#[test]
+fn group_and_vector_coverage_ignore_unrelated_artwork_and_undo_cleanly(){
+    let mut d=desk();
+    d.editor.edit("group fixture",|doc|{
+        doc.layers.push(Layer::empty(2,"working"));
+        doc.active=2;
+        doc.layers[0].pixels.row_mut(20,20,258)[0]=[65535;4];
+        doc.layers[1].pixels.row_mut(138,97,258)[0]=[100,0,0,29473];
+        let mut vector=Selection::new(doc.dimensions(),65535);
+        vector.row_mut(117,73)[0]=11601;
+        mousedraw_canvas::vector_mask::set(doc,2,Some(&vector))?;
+        Ok(())
+    }).unwrap();
+    let before=mousedraw_delta::digest(d.editor.doc()).unwrap();
+    d.load_coverage(Mode::Replace,true);
+    wait(&mut d);
+    let s=d.editor.doc().selection.as_ref().unwrap();
+    assert_eq!(s.value(117,73),11601);
+    assert_eq!(s.value(160,45),65535);
+    assert!(d.editor.undo());
+    assert_eq!(before,mousedraw_delta::digest(d.editor.doc()).unwrap());
+    d.editor.group_layers(&[2]).unwrap();
+    assert!(d.editor.doc().active_layer().group);
+    let group=mousedraw_delta::digest(d.editor.doc()).unwrap();
+    assert!(d.run_command(190));
+    wait(&mut d);
+    let s=d.editor.doc().selection.as_ref().unwrap();
+    assert_eq!(s.value(20,20),0);
+    assert_eq!(s.value(138,97),29473);
+    assert!(d.editor.undo());
+    assert_eq!(group,mousedraw_delta::digest(d.editor.doc()).unwrap());
+}

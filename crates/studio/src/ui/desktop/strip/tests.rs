@@ -128,7 +128,7 @@ fn resizing_does_not_replace_the_desktop_or_mutate_its_saved_dock(){
         assert!(d.view.rect.width()>=250.);
         assert_eq!(pref,d.shell.options);
         if w<740{
-            assert!(d.desktop_overlay());
+            assert_eq!(d.desktop_overlay(),w>=h);
             let fg=response(&d,swatch_id(true));
             assert!(fg.top()>response(&d,button_id(259)).bottom());
         }

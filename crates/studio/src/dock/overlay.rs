@@ -5,7 +5,8 @@ impl Desk {
     // A temporary split-screen or DPI change must not overwrite the user's
     // chosen workspace, pinned state, dimensions or detached coordinates.
     pub(crate) fn desktop_overlay(&self) -> bool {
-        self.shell.options.overlay || self.context.screen_rect().width()<=740.
+        let screen=self.context.screen_rect();
+        self.shell.options.overlay || screen.width()<=740.&&(screen.width()>=screen.height()||screen.height()<520.)
     }
     pub(crate) fn dock_windows(&mut self, ctx: &Context, mode: Mode) {
         let mut dock = std::mem::take(&mut self.dock);
@@ -60,7 +61,9 @@ impl Dock {
         } else {
             d.shell.options.dock_size[0]
         };
-        let height = if pad||temporary {
+        let height = if temporary {
+            (d.view.rect.bottom()-top-3.).max(165.)
+        } else if pad {
             (s.height() - top - 14.).max(165.)
         } else {
             d.shell.options.dock_size[1]

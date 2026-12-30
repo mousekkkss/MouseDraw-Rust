@@ -1,6 +1,7 @@
 //! Compact touch workspaces built from independent, hit-tested native surfaces.
 use super::adjust::Param::*;
 use super::*;
+use super::tray::Page;
 use crate::shell::{anchor, position};
 use egui::{Area, CornerRadius, Pos2, TopBottomPanel};
 mod islands;
@@ -89,17 +90,33 @@ fn touch_button(ui: &Ui, r: Rect, tip: &str, icon: Icon, active: bool, sz: f32) 
 }
 
 impl Desk {
-    fn touch_menu(&mut self, ui: &mut Ui, r: Rect) {
-        let res = touch_button(ui, r, "工具", Icon::LayoutGrid, false, 20.);
-        popup(ui, "tool-menu", &res, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height((ui.ctx().screen_rect().height() - 130.).max(90.))
-                .show(ui, |ui| self.tool_menu(ui));
-        });
+    fn touch_menu(&mut self,ui:&mut Ui,r:Rect){
+        if touch_button(ui,r,"工具箱",Icon::LayoutGrid,self.shell.tray.is(Page::Tools),20.).clicked(){
+            self.toggle_tray(Page::Tools);
+        }
+    }
+    fn touch_ai(&mut self,ui:&Ui,r:Rect){
+        if touch_button(ui,r,"NovelAI",Icon::Sparkles,self.ai.visible(),21.).clicked(){
+            self.shell.tray.close();
+            self.run_command(318);
+        }
+    }
+    fn touch_materials(&mut self,ui:&Ui,r:Rect){
+        if touch_button(ui,r,"素材库",Icon::Library,self.materials.open,21.).clicked(){
+            self.shell.tray.close();
+            self.materials.open=true;
+        }
+    }
+    fn smudge_settings(&mut self,ui:&Ui,r:Rect){
+        if touch_button(ui,r,"涂抹设置",Icon::Settings2,self.catalogue.studio,20.).clicked(){
+            self.shell.tray.close();
+            self.run_command(313);
+        }
     }
     fn layer_trigger(&mut self, ui: &Ui, r: Rect) {
         let on = self.panel;
         if touch_button(ui, r, "图层", Icon::Layers, on, 21.).clicked() {
+            self.shell.tray.close();
             self.shell.options.rail = true;
             self.panel = !self.panel;
             if self.panel && !self.shell.options.pinned {
@@ -160,6 +177,7 @@ impl Desk {
             (if sketch { 19_f32 } else { 21. }).min(0.59 * r.width()),
             fg,
         );
+        if hit.secondary_clicked()||hit.clicked(){self.shell.tray.close();}
         if hit.secondary_clicked() {
             self.select_tool(tool);
             self.run_command(313);
@@ -179,87 +197,41 @@ impl Desk {
         }
         hit.on_hover_text(format!("{tip} · 再次轻点打开笔刷库"));
     }
-    fn touch_left(&mut self, ui: &mut Ui, r: Rect) {
-        let w = r.width();
-        let y = r.center().y;
-        let home = if w > 162. { 86. } else { 46. };
-        self.back_to_library(ui, cell(r.left() + 5., y - 20., home, 40.), true);
-        let mut x = r.left() + home + 14.;
-        if w <= 105. {
-            return;
+    fn touch_left(&mut self,ui:&mut Ui,r:Rect){
+        let w=r.width();
+        let y=r.center().y;
+        if w<95.{
+            self.touch_menu(ui,cell(r.left(),y-20.,w.min(42.),40.));return;
         }
-        separator(ui, x, y);
-        x += 9.;
-        if r.right() - x >= 78. {
-            let mut quick = section(ui, "quick", cell(x, y - 19., 38., 38.));
-            quick.horizontal(|ui| self.shortcut_bar(ui, true));
-            x += 44.;
+        let home=if w>=322.&&ui.ctx().screen_rect().width()>=940.{86.}else{46.};
+        self.back_to_library(ui,cell(r.left()+5.,y-20.,home,40.),true);
+        let x=r.left()+home+14.;
+        separator(ui,x,y);
+        let available=(w-home-22.).max(30.);
+        let n=if available>=194.{5}else if available>=132.{3}else if available>=80.{2}else{1};
+        let advance=(available/n as f32).min(47.);
+        let rect=|i:usize|cell(x+9.+advance*i as f32,y-21.,(advance-3.).max(28.),42.);
+        if n>=2&&touch_button(ui,rect(0),"操作",Icon::Wrench,self.shell.tray.is(Page::Actions),21.).clicked(){
+            self.toggle_tray(Page::Actions);
         }
-        for (code, symbol) in [
-            (319, Icon::Sparkles),
-            (272, Icon::Lasso),
-            (264, Icon::MousePointer2),
-        ] {
-            if r.right() - x < 88. || !self.supports_command(code) {
-                continue;
+        if n==5{
+            let b=rect(1);
+            let filter=touch_button(ui,b,"滤镜与调整",Icon::Wand,false,20.);
+            glyph(ui,cell(b.center().x-11.,b.center().y-11.,10.,10.),Icon::Sparkles,9.,color(ui).text);
+            if filter.clicked(){
+                self.shell.tray.close();
+                self.run_command(319);
             }
-            if touch_button(
-                ui,
-                cell(x, y - 21., 43., 42.),
-                self.shortcuts.title(code),
-                symbol,
-                self.tool_id() == code,
-                21.,
-            )
-            .clicked()
-            {
-                self.run_command(code);
+            if touch_button(ui,rect(3),"自由变换",Icon::MousePointer2,self.geometry.active(),22.).clicked(){
+                self.shell.tray.close();
+                self.toggle_tablet_transform();
             }
-            x += 47.;
         }
-        if r.right() - x >= 38. {
-            self.touch_menu(ui, cell(x, y - 21., 41., 42.));
-            x += 43.;
+        if n>=3&&touch_button(ui,rect(if n==5{2}else{1}),"选择",Icon::Lasso,
+            self.shell.tray.is(Page::Selection)||self.selection_tool_id().is_some(),21.).clicked(){
+            self.toggle_tray(Page::Selection);
         }
-        if r.right() - x > 68. {
-            let i = touch_button(
-                ui,
-                cell(x, y - 21., 41., 42.),
-                "选择",
-                Icon::SquircleDashed,
-                false,
-                20.,
-            );
-            popup(ui, "pad-select", &i, |ui| self.selection_menu(ui));
-            x += 47.;
-        }
-        if r.right() - x >= 42. {
-            let i = touch_button(
-                ui,
-                cell(x, y - 21., 41., 42.),
-                "编辑",
-                Icon::MousePointer2,
-                false,
-                20.,
-            );
-            popup(ui, "pad-edit", &i, |ui| {
-                self.command_menu(ui, [26, 27, 109, 110, 115, 116, 117, 127, 213, 214])
-            });
-            x += 46.;
-        }
-        if r.right() - x >= 40.
-            && touch_button(
-                ui,
-                cell(x, y - 21., 40., 42.),
-                "保存",
-                Icon::Save,
-                false,
-                19.,
-            )
-            .clicked()
-        {
-            self.save_project();
-        }
+        self.touch_menu(ui,rect(n-1));
     }
     fn touch_workspace(&mut self, ui: &Ui, r: Rect, mode: Mode) {
         let c = color(ui);
@@ -338,31 +310,29 @@ impl Desk {
                         separator(ui, x, y);
                     }
                 }
-                if width > 660. {
-                    x -= 53.;
-                    if touch_button(
-                        ui,
-                        cell(x, y - 21., 42., 42.),
-                        "素材库",
-                        Icon::Library,
-                        false,
-                        20.,
-                    )
-                    .clicked()
-                    {
-                        self.materials.open = true;
+                if width>540.{
+                    let slot=if width<795.{41.}else{47.};
+                    x-=slot+3.;
+                    if width>860.&&self.tool_id()==276{
+                        self.smudge_settings(ui,cell(x,y-21.,slot-3.,42.));
+                        x-=slot;
+                    }
+                    self.touch_ai(ui,cell(x,y-21.,slot-3.,42.));
+                    if width>=795.{
+                        x-=slot;
+                        self.touch_materials(ui,cell(x,y-21.,slot-3.,42.));
                     }
                 }
-                let layout = if width > 688. { 71. } else { 36. };
+                let layout = if width > 1080. { 71. } else { 36. };
                 x -= layout + 7.;
                 self.touch_workspace(ui, cell(x, y - 20., layout, 40.), Mode::Tablet);
                 let avail = (x - r.left() - 8.).max(0.);
                 let left = if avail > 650. {
                     343.
                 } else {
-                    (avail - 120.).max(avail.min(165.)).min(302.)
+                    (avail - 78.).max(avail.min(165.)).min(302.)
                 };
-                if left > 88. {
+                if left >=95. {
                     self.touch_left(ui, cell(r.left() + 10., r.top(), left, height));
                 } else {
                     self.touch_menu(ui, cell(r.left(), y - 19., 38., 38.));

@@ -421,6 +421,7 @@ impl LayerPanel {
                 }
                 Ok(())
             }),
+            Action::LoadMask if active.group&&!desk.editor.doc().edit_mask=>{desk.group_selection();return;}
             Action::LoadMask => desk.editor.edit("载入选区", |d| {
                 let active = d.active_layer();
                 d.selection = Some(mousedraw_canvas::Selection::from_alpha(
@@ -523,7 +524,7 @@ impl LayerPanel {
             ("新建图层", Action::Add, true),
             ("复制图层", Action::Duplicate, true),
             ("重命名", Action::Rename, true),
-            ("载入选区", Action::LoadMask, !l.group || targeted),
+            ("载入选区", Action::LoadMask, true),
             ("混合选项", Action::Options, unlocked),
             (
                 if l.clip {

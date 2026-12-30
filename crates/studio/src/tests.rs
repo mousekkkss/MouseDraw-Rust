@@ -442,6 +442,14 @@ fn offscreen_draw_and_readback() {
         ("creative-navigator",true,1280,800),
         ("creative-portrait",true,800,1280),
         ("creative-compact",true,384,720),
+        ("dock-pad-selection",true,1280,800),
+        ("dock-pad-actions",true,1280,800),
+        ("dock-light-draw",true,1280,800),
+        ("dock-light-edit",true,1280,800),
+        ("dock-light-more",true,1280,800),
+        ("dock-pad-small",true,380,720),
+        ("dock-pad-view",true,1280,800),
+        ("dock-float-tools",true,1280,800),
         ("dock-small",false,720,600),
         ("dock-narrow",false,388,790),
         ("dock-measure-menu",false,1440,900),
@@ -590,10 +598,10 @@ fn offscreen_draw_and_readback() {
         if name.starts_with("pattern-")||name.starts_with("layer-style")||name.starts_with("gradient-"){
             d.data=session.path().to_path_buf();
         }
-        if name.starts_with("sketch") {
+        if name.starts_with("sketch")||name.starts_with("dock-light-") {
             d.choose_layout(shell::Mode::Sketch);
         }
-        if matches!(name, "float" | "dual-float") {
+        if matches!(name, "float" | "dual-float" | "dock-float-tools") {
             d.choose_layout(shell::Mode::Float);
         }
         if name == "light-left" {
@@ -645,7 +653,7 @@ fn offscreen_draw_and_readback() {
             d.event(pointer(1, Source::Pen, phase, p.x, p.y, i * 4000));
         }
         d.finish_ink();
-        assert!(d.editor.doc().stored_tiles() > 5);
+        assert!(d.editor.doc().stored_tiles()>5,"{name} cannot draw from {centre:?} in {:?}",d.view.rect);
         d.brush_open = name == "brush-shelf";
         d.catalogue.studio = name == "brush-studio";
         if name.starts_with("new-") {
@@ -667,8 +675,16 @@ fn offscreen_draw_and_readback() {
             "creative-kaleidoscope"=>d.creative_example(5),
             "creative-navigator"=>d.creative_example(6),
             "creative-portrait"|"creative-compact"=>d.creative_example(1),
+            "dock-pad-selection"=>d.menu_example(0),
+            "dock-pad-actions"=>d.menu_example(1),
+            "dock-light-draw"=>d.menu_example(2),
+            "dock-light-edit"=>d.menu_example(3),
+            "dock-light-more"=>d.menu_example(4),
+            "dock-pad-small"=>d.menu_example(5),
+            "dock-pad-view"=>d.menu_example(6),
+            "dock-float-tools"=>d.menu_example(7),
             "dock-small"=>{},
-            "dock-narrow"=>{d.panel=false;},
+            "dock-narrow"=>{},
             "dock-measure-menu"=>{},
             "dock-select-menu"=>{},
             "dock-full-strip"=>{},

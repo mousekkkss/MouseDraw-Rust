@@ -163,9 +163,7 @@ impl Dialog{
                     for k in Kind::ALL{ui.selectable_value(&mut self.kind,k,k.title());}
                 });
                 if ui.button("＋ 新建").clicked(){
-                    match self.state.rulers.add(Ruler::new(self.kind,self.size)){
-                        Ok(())=>self.current_ruler(),Err(e)=>self.error=Some(e),
-                    }
+                    self.begin_kind(self.kind);
                 }
             });
         }

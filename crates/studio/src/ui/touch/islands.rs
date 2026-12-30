@@ -98,13 +98,9 @@ impl Desk {
         let room = s.width() - self.shell.window_width();
         let top = s.top() + 10.;
         let h = if s.height() < 590. { 43. } else { 49. };
-        let right = if room >= 664. {
-            182.
-        } else if room >= 431. {
-            136.
-        } else {
-            92.
-        };
+        let mix=self.tool_id()==276&&room>=780.;
+        let right=if room>=664.{if mix{276.}else{229.}}
+            else if room>=522.{183.}else if room>=431.{136.}else{92.};
         let left = (room - right - 35.).clamp(53., 355.);
         surface(
             ctx,
@@ -139,29 +135,21 @@ impl Desk {
             };
         surface(ctx, "float-end", pos2(end, top), vec2(right, h), |ui, r| {
             island(ui, r, 15.);
-            self.touch_workspace(
-                ui,
-                cell(
-                    r.left() + 8.,
-                    r.top() + 3.,
-                    right - 59. - if right >= 159. { 45. } else { 0. },
-                    h - 6.,
-                ),
-                Mode::Float,
-            );
-            if right >= 159.
-                && touch_button(
-                    ui,
-                    cell(r.right() - 96., r.top() + 4., 43., h - 8.),
-                    "素材库",
-                    Icon::Library,
-                    false,
-                    20.,
-                )
-                .clicked()
-            {
-                self.materials.open = true;
+            let mut at=r.right()-50.;
+            let slot=|x|cell(x,r.top()+4.,43.,h-8.);
+            if mix{
+                at-=47.;
+                self.smudge_settings(ui,slot(at));
             }
+            if right>=158.{
+                at-=47.;
+                self.touch_ai(ui,slot(at));
+            }
+            if right>=208.{
+                at-=47.;
+                self.touch_materials(ui,slot(at));
+            }
+            self.touch_workspace(ui,cell(r.left()+8.,r.top()+3.,at-r.left()-10.,h-6.),Mode::Float);
             self.layer_trigger(ui, cell(r.right() - 50., r.top() + 3., 44., h - 6.));
         });
         self.window_island(ctx, s);
@@ -513,14 +501,10 @@ impl Desk {
                     )
                 };
                 if !tiny {
-                    let draw =
-                        touch_button(ui, entry(0), "绘制工具", Icon::DraftingCompass, false, 20.);
-                    popup(ui, "drawing", &draw, |ui| {
-                        self.command_menu(ui, [259, 260, 276, 261, 262, 266, 263, 0, 313, 314]);
-                        self.symmetry(ui);
-                        ui.checkbox(&mut self.finger_paint, "允许手指绘画");
-                    });
-                    let edit = touch_button(ui, entry(1), "编辑工具", Icon::Pencil, false, 14.);
+                    if touch_button(ui,entry(0),"绘制工具",Icon::DraftingCompass,self.shell.tray.is(Page::Draw),20.).clicked(){
+                        self.toggle_tray(Page::Draw);
+                    }
+                    let edit=touch_button(ui,entry(1),"编辑工具",Icon::Pencil,self.shell.tray.is(Page::Edit),14.);
                     let origin = entry(1).center();
                     let path = [
                         (-0.5, -7.5),
@@ -536,55 +520,12 @@ impl Desk {
                         path.map(|(x, y)| origin + vec2(x, y)).to_vec(),
                         Stroke::new(1.35, color(ui).text),
                     ));
-                    popup(ui, "edit", &edit, |ui| {
-                        self.command_menu(
-                            ui,
-                            [
-                                26, 27, 0, 109, 110, 115, 116, 118, 117, 0, 176, 177, 178, 179,
-                                180, 181, 182, 0, 209, 210, 213,
-                            ],
-                        );
-                    });
-                    self.layer_trigger(ui, entry(2));
+                    if edit.clicked(){self.toggle_tray(Page::Edit);}
+                    self.layer_trigger(ui,entry(2));
                 }
-                let more = touch_button(
-                    ui,
-                    if tiny { r } else { entry(3) },
-                    "更多",
-                    Icon::Ellipsis,
-                    false,
-                    21.,
-                );
-                popup(ui, "more", &more, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height((s.height() - 96.).max(85.))
-                        .show(ui, |ui| {
-                            self.command_menu(
-                                ui,
-                                [1, 2, 6, 7, 9, 11, 0, 316, 317, 0, 209, 213, 235],
-                            );
-                            ui.menu_button("多工程与视图", |ui| {
-                                self.command_menu(ui, 13..=21)
-                            });
-                            ui.checkbox(&mut self.shell.layer_strip, "显示图层缩略图");
-                            if ui.button("界面布局").clicked() {
-                                self.shell.chooser = true;
-                                ui.memory_mut(|m| m.close_popup());
-                            }
-                            if ui.button("素材库").clicked() {
-                                self.materials.open = true;
-                                ui.memory_mut(|m| m.close_popup());
-                            }
-                            if ui.button("悬浮参考图…").clicked() {
-                                self.reference_from_file();
-                                ui.memory_mut(|m| m.close_popup());
-                            }
-                            self.command_menu(ui, [0, 22, 23, 24, 25]);
-                            if tiny {
-                                self.tool_menu(ui);
-                            }
-                        });
-                });
+                let more=touch_button(ui,if tiny{r}else{entry(3)},"更多",Icon::Ellipsis,
+                    self.shell.tray.is(Page::More),21.);
+                if more.clicked(){self.toggle_tray(Page::More);}
             },
         );
         if self.shell.options.tools {
@@ -621,7 +562,8 @@ impl Desk {
                     self.paint_tool(ui, at(i), t, Mode::Sketch);
                 }
                 self.slider_touch(ui, at(3), Size, false);
-                self.color_disc(ui, at(4), r, s, Mode::Sketch);
+                if self.tool_id()==276{self.smudge_settings(ui,at(4));}
+                else{self.color_disc(ui, at(4), r, s, Mode::Sketch);}
                 self.slider_touch(ui, at(5), Power, false);
             });
         }

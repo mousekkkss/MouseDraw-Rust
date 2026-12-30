@@ -194,6 +194,12 @@ impl Desk{
         let request=self.resources.queue().and_then(|q|q.submit(Priority::Background,6*MIB,move|ctx|Targets::collect(&d,ctx)));
         if let Ok(t)=request{self.aids.collect=Some((version,t));}else{self.aids.version=Some(version);}
     }
+    pub(crate) fn sketch_ruler(&mut self,kind:Kind){
+        if self.aids.modal(){return;}
+        if self.run_command(230)&&let Some(panel)=&mut self.aids.dialog{
+            panel.begin_kind(kind);
+        }
+    }
     pub fn guides_command(&mut self,code:u16)->bool{
         if !Self::guides_supports(code){return false;}
         if self.aids.modal()||self.guides_captured()||self.aids.busy(){return true;}

@@ -2,7 +2,7 @@
 use super::*;
 use crate::dock::workspace::Sizes;
 
-const TOOLS: [(u16, Icon); 42] = [
+pub(in crate::ui) const TOOLS: [(u16, Icon); 42] = [
     (259, Icon::Brush),
     (260, Icon::Eraser),
     (261, Icon::Pipette),
@@ -48,7 +48,7 @@ const TOOLS: [(u16, Icon); 42] = [
 ];
 
 const MEASURE: &[u16] = &[261,243,244,245,246];
-const SELECT: &[u16] = &[271,328,329,330,272,331,332,273,333,334,335,336,337,338];
+pub(in crate::ui) const SELECT: &[u16] = &[271,328,329,330,272,331,332,273,333,334,335,336,337,338];
 
 fn group(slot:u16)->&'static [u16]{
     match slot {
@@ -68,7 +68,7 @@ fn active_slot(tool:u16)->u16 {
     }
 }
 
-pub(super) fn symbol(tool: u16) -> Icon {
+pub(in crate::ui) fn symbol(tool: u16) -> Icon {
     match tool {
         243=>Icon::Crosshair,
         244=>Icon::Ruler,
@@ -90,7 +90,7 @@ pub(super) fn symbol(tool: u16) -> Icon {
 
 // Keep the dashed frame, pointing cursor, baseline and brush orientation
 // distinct even in icon fonts that alias these shapes to other glyphs.
-pub(super) fn draw_symbol(ui:&Ui,r:Rect,id:u16,icon:Icon,size:f32,ink:C){
+pub(in crate::ui) fn draw_symbol(ui:&Ui,r:Rect,id:u16,icon:Icon,size:f32,ink:C){
     let p=ui.painter();
     let unit=size/24.;
     let at=|x:f32,y:f32|r.center()+vec2(x-12.,y-12.)*unit;

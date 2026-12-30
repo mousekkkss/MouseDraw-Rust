@@ -297,7 +297,7 @@ impl Dock {
         let w = if expanded { width } else { RAIL };
         let c = Chrome::from_visuals(&ctx.style().visuals);
         let screen=ctx.screen_rect();
-        if expanded&&screen.width()<=1100.&&screen.height()>screen.width()&&ctx.available_rect().height()>=315.{
+        if desk.panel&&!desk.desktop_overlay()&&screen.width()<=1100.&&screen.height()>screen.width()&&ctx.available_rect().height()>=315.{
             self.bottom(desk,ctx,c);return;
         }
         let panel = if self.reversed {
