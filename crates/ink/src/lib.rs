@@ -28,6 +28,7 @@ pub use blend::PaintMode;
 mod color;
 mod contour;
 mod controls;
+mod dual;
 mod dynamics;
 mod head;
 mod liquid;
@@ -43,6 +44,7 @@ mod tests;
 mod texture;
 
 pub use controls::{Controls, Driver, InputSource};
+pub use dual::DualStroke;
 pub use dynamics::{Curve, Dynamics};
 pub use liquid::PreviewLiquid;
 pub use path::{PreviewSampler, Stroke};
@@ -174,10 +176,9 @@ impl DualMode {
     }
 }
 
-/// The secondary head modulates the primary coverage. Scale and offsets are
-/// expressed as fractions of the instantaneous primary diameter.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// A second brush head. Existing presets use the instantaneous primary
+/// diameter and origin. An independent stroke has its own spacing and mask.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DualTip {
     pub mode: DualMode,
     pub shape: TipShape,
@@ -189,6 +190,8 @@ pub struct DualTip {
     pub hardness: f32,
     pub offset_x: f32,
     pub offset_y: f32,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "dual::serialize_extension")]
+    pub independent: Option<DualStroke>,
 }
 
 impl Default for DualTip {
@@ -204,6 +207,7 @@ impl Default for DualTip {
             hardness: 0.95,
             offset_x: 0.0,
             offset_y: 0.0,
+            independent: None,
         }
     }
 }
@@ -705,6 +709,9 @@ impl Brush {
             dual.hardness = fraction(dual.hardness);
             dual.offset_x = finite(dual.offset_x, 0.0).clamp(-4.0, 4.0);
             dual.offset_y = finite(dual.offset_y, 0.0).clamp(-4.0, 4.0);
+            if let Some(other) = &mut dual.independent {
+                other.normalize();
+            }
         }
         self
     }

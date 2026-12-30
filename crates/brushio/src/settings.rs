@@ -1,7 +1,7 @@
 use super::{Batch, Budget, MIB, MOBILE, Parse, Preset, ToolSettings, debit, mask, title};
 use mask::Use;
 use mousedraw_ink::{
-    Brush, Curve, DualMode, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
+    Brush, Curve, DualMode, DualStroke, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
     TipShape,
 };
 use mousedraw_ink::{Contact, Driver, InputSource, Paper, Sampling};
@@ -413,7 +413,7 @@ pub(crate) fn parameter_only(raw: &Value) -> bool {
         && matches!(text(raw, "tip"), "" | "round" | "flat" | "square" | "pixel"
             | "grain" | "bristle" | "chalk" | "pastel" | "water" | "spray")
         && text(raw, "paper") != "sample"
-        && text(dual, "tip") != "sample"
+        && !matches!(text(dual, "tip"), "sample" | "star" | "ring" | "leaf")
         && !flag(&raw["ribbon"], "enabled")
         && (sequence.is_null() || sequence.is_object())
         && (sequence["images"].is_null() || sequence["images"].as_array().is_some_and(Vec::is_empty))
@@ -725,6 +725,12 @@ fn advanced_settings(
 ) -> Parse<()> {
     let a = &raw["advanced"];
     let shape = &a["shape"];
+    let dual = &a["dual"];
+    // Both orientations are specified relative to the original resource.
+    // Reusing the already-flipped primary would mirror some tips twice.
+    let original = if flag(dual, "enabled") && text(dual, "tip") == "sample" {
+        b.tip.clone()
+    } else { None };
     if flag(shape, "enabled") {
         b.projection = flag(shape, "projection");
         b.controls.roundness = controls(&shape["roundness"], 0.25);
@@ -780,19 +786,27 @@ fn advanced_settings(
             preset.warn("纹理噪点采用固定画布颗粒近似，未随笔尖移动");
         }
     }
-    let dual = &a["dual"];
     if flag(dual, "enabled") {
-        let shape = match text(dual, "tip") {
+        let kind = text(dual, "tip");
+        let shape = match kind {
             "square" | "flat" | "pastel" => TipShape::Rectangle,
             "pixel" => TipShape::Pixel,
             _ => TipShape::Round,
         };
-        let tip = if text(dual, "tip") == "sample" {
-            let data = text(raw, "dualSample");
-            let mask = if data.is_empty() {
-                b.tip.clone().ok_or("缺少第二笔尖取样")?
-            } else {
-                mask::inline(data, false, budget)?
+        let tip = if matches!(kind, "sample" | "star" | "ring" | "leaf") {
+            let mask = match kind {
+                "sample" => {
+                    let data = text(raw, "dualSample");
+                    if data.is_empty() {
+                        original.ok_or("缺少第二笔尖取样")?
+                    } else {
+                        mask::inline(data, false, budget)?
+                    }
+                }
+                _ => {
+                    preset.warn("几何副笔尖以程序生成的覆盖图近似");
+                    geometric(kind, budget)?
+                }
             };
             Some(mask::flip(
                 &mask,
@@ -801,8 +815,23 @@ fn advanced_settings(
                 budget,
             )?)
         } else {
+            if !matches!(kind, "round" | "square" | "flat" | "pixel") {
+                preset.warn("程序化副笔尖采用基础轮廓近似，独立笔距与散布保留");
+            }
             None
         };
+        let press = dual["press"].as_bool().unwrap_or(true);
+        let mut diameter = controls(&dual["diameter"], 0.03);
+        // A disabled primary pressure curve is stored outside Brush. Keep
+        // the authored response of a secondary head still using that curve.
+        if press && raw["pressureSize"] == false && !b.dynamics.size.0.is_empty()
+            && let Some(base) = diameter.first_mut().filter(|d| d.source == InputSource::Off)
+        {
+            base.source = InputSource::Pressure;
+            base.minimum = b.minimum_size;
+            base.invert = false;
+            base.curve = b.dynamics.size.clone();
+        }
         b.dual = Some(DualTip {
             shape,
             tip,
@@ -816,11 +845,23 @@ fn advanced_settings(
                 "mix" => DualMode::Mix,
                 _ => DualMode::Multiply,
             },
-            scale: n(dual, "size", 1.0),
-            ratio: n(dual, "ratio", 1.0),
-            angle: n(dual, "angle", 0.0).to_radians(),
+            scale: n(dual, "size", 1.08).clamp(0.03, 5.),
+            ratio: n(dual, "ratio", 1.0).clamp(0.02, 1.),
+            angle: n(dual, "angle", 0.0).clamp(-180., 180.).to_radians(),
             strength: unit(dual, "strength", 1.0),
-            hardness: unit(dual, "hardness", 1.0),
+            hardness: unit(dual, "hardness", 0.8),
+            independent: Some(DualStroke {
+                spacing: n(dual, "spacing", 0.23).clamp(0.012, 5.),
+                flow: unit(dual, "flow", 1.),
+                count: n(dual, "count", 1.).round().clamp(1., 12.) as u32,
+                scatter: n(dual, "scatter", 0.12).clamp(0., 5.),
+                both: dual["both"].as_bool().unwrap_or(true),
+                press,
+                follow: flag(dual, "follow"),
+                diameter,
+                amount: controls(&dual["amount"], 0.2),
+                spread: controls(&dual["spread"], 0.),
+            }),
             ..Default::default()
         });
     }

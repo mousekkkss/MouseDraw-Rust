@@ -53,7 +53,8 @@ impl Brush {
     /// a normalized stroke. No wire fields are added. A false result asks
     /// the caller to exchange the exact committed tiles instead.
     pub fn supports_ink6(&self) -> bool {
-        if self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
+        if self.dual.as_ref().is_some_and(|d| d.independent.is_some())
+            || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
         }
         let vertical = |curve: &crate::Curve| curve.0.windows(2).any(|w| w[0][0] == w[1][0]);

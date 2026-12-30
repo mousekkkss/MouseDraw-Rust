@@ -8,6 +8,13 @@ fn curve(v: &Value) -> bool {
     v.is_null() || v.as_array().is_some_and(|a| a.len() <= 128)
 }
 
+fn channels(v: &Value, keys: &[&str]) -> bool {
+    v.is_null() || (v.is_object() && keys.iter().all(|key| {
+        v[*key].is_null() || v[*key].as_array().is_some_and(|terms| terms.len() <= 3
+            && terms.iter().all(|t| t.is_object() && curve(&t["curve"])))
+    }))
+}
+
 /// Check before serde. A JSON array can be deserialized as a positional
 /// struct and must never bypass checks on named texture fields.
 pub(super) fn supports(v: &Value) -> bool {
@@ -23,15 +30,12 @@ pub(super) fn supports(v: &Value) -> bool {
     let profiles = &b["dynamics"];
     native.is_object() && b.is_object()
         && b["tip"].is_null() && b["texture"].is_null()
-        && (dual.is_null() || (dual.is_object() && dual["tip"].is_null()))
+        && (dual.is_null() || (dual.is_object() && dual["tip"].is_null()
+            && channels(&dual["independent"], &["diameter","amount","spread"])))
         && (seq.is_null() || (seq.is_object() && (seq["tips"].is_null()
             || seq["tips"].as_array().is_some_and(Vec::is_empty))))
         && (profiles.is_null() || profiles.as_object().is_some_and(|p|p.values().all(curve)))
-        && (inputs.is_null() || (inputs.is_object()
-            && ["count","scatter","background","spacing","roundness","size","flow","opacity"]
-                .iter().all(|k| inputs[*k].is_null()
-                    || inputs[*k].as_array().is_some_and(|terms| terms.len() <= 3
-                        && terms.iter().all(|t| t.is_object() && curve(&t["curve"]))))))
+        && channels(inputs, &["count","scatter","background","spacing","roundness","size","flow","opacity"])
 }
 
 fn brush(v: &Value) -> Result<StrokeSpec> {
@@ -128,15 +132,38 @@ impl Cost {
             } else {footprint/0.42};
             (marks, timed*footprint+self.length*per_px)
         };
-        if arms*work>512_000_000. || arms*stamps>2_000_000. {
+        let mut total_work = arms * work;
+        let mut total_marks = arms * stamps;
+        let mut spread = diameter*(gain+2.*(f64::from(b.scatter)+0.2)+f64::from(b.tilt_offset.abs()));
+        let mut aux = 0;
+        if let Some(tip) = b.dual.as_ref().filter(|tip| tip.strength > 0.)
+            && let Some(head) = &tip.independent
+        {
+            // A small main mark can drive a very broad second head with
+            // independent scatter, count, pitch, symmetry and timed pulses.
+            let width = (f64::from(b.size) * f64::from(tip.scale)).clamp(1., 4100.);
+            let copies_b = copies * f64::from(head.count);
+            let timed = 2. + self.gaps as f64 + pulses(self.spray_us);
+            let area = (width * std::f64::consts::SQRT_2 + 2.).powi(2);
+            let per_px = (2. * width / f64::from(head.spacing)
+                + (6. * width + 4.) / 0.42).min(area / 0.42);
+            total_work += copies_b * (timed * area + self.length * per_px);
+            total_marks += copies_b * (timed + (self.length / 0.42).ceil());
+            let displacement = f64::from(b.size) * f64::from(tip.offset_x.abs() + tip.offset_y.abs());
+            spread = spread.max(width * (1.5 + 2. * f64::from(head.scatter)) + 2. * displacement);
+            // Original, pigment, peaks, mask and a sparse page directory.
+            // Smudge has per-arm masks with different source directions.
+            let planes = if spec.tool == Tool::Smudge { b.symmetry.count() as usize } else { 1 };
+            aux = (3 * BYTES + 4096) * planes;
+        }
+        if total_work>512_000_000. || total_marks>2_000_000. {
             return Err("笔画的累计绘制量过大".into());
         }
         let full = d.width.div_ceil(EDGE) as usize*d.height.div_ceil(EDGE) as usize;
-        let spread = diameter*(gain+2.*(f64::from(b.scatter)+0.2)+f64::from(b.tilt_offset.abs()));
         let extent = spread/f64::from(EDGE)+2.;
         let pages = full.min((copies*extent*(extent*(1.+self.gaps as f64)+self.length/f64::from(EDGE))).ceil() as usize);
         let peak = (3.+(self.longest/0.42).ceil()+pulses(self.peak_us))*f64::from(b.count);
-        let bytes = pages.saturating_mul(3*BYTES+128)
+        let bytes = pages.saturating_mul(3*BYTES+128+aux)
             .saturating_add((peak as usize).saturating_mul(2*size_of::<Dab>()))
             .saturating_add(n.saturating_mul(3*size_of::<InkPoint>()))
             .saturating_add(self.gaps.saturating_mul(2*size_of::<usize>()));

@@ -78,15 +78,7 @@ impl Controls {
             (&mut self.flow, true),
             (&mut self.opacity, false),
         ] {
-            terms.truncate(3);
-            for input in &mut *terms {
-                input.minimum = fraction(input.minimum);
-                input.jitter = fraction(input.jitter);
-                input.curve.normalize();
-            }
-            let active = |d: &Driver| d.source != InputSource::Off || d.jitter > 0.;
-            let mut preserve = inherit && terms.iter().skip(1).any(active);
-            terms.retain(|d| std::mem::take(&mut preserve) || active(d));
+            normalize_drivers(terms, inherit);
         }
     }
 
@@ -105,6 +97,18 @@ impl Controls {
             .iter()
             .any(|terms| terms.iter().any(|d| d.source == InputSource::Progress))
     }
+}
+
+pub(crate) fn normalize_drivers(terms: &mut Vec<Driver>, inherit: bool) {
+    terms.truncate(3);
+    for input in &mut *terms {
+        input.minimum = fraction(input.minimum);
+        input.jitter = fraction(input.jitter);
+        input.curve.normalize();
+    }
+    let active = |d: &Driver| d.source != InputSource::Off || d.jitter > 0.;
+    let mut preserve = inherit && terms.iter().skip(1).any(active);
+    terms.retain(|d| std::mem::take(&mut preserve) || active(d));
 }
 
 #[derive(Clone, Copy)]

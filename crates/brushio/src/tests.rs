@@ -67,6 +67,7 @@ fn prbr_zero_wet_pull_keeps_default_smudge_across_word_and_byte_sources() {
     let data = zip(&[("properties.json", &serde_json::to_vec(&raw).unwrap())]);
     let preset = import("pull.prbr", &data).unwrap().remove(0);
     let paint = preset.for_tool(Tool::Brush);
+    assert!(paint.dual.is_none());
     assert_eq!((paint.drag, paint.pickup_blur), (0., 0.75));
     for (sixteen, left, right, moved) in [
         (true, [100, 2001, 30003, 65535], [20100, 42001, 10003, 65535], [10970, 23741, 19133, 65535]),
@@ -634,6 +635,7 @@ fn old_shelf_and_json_array_produce_equivalent_dual_tips() {
     assert_eq!(b.angle, std::f32::consts::FRAC_PI_2);
     assert!(b.follow_azimuth);
     assert_eq!(b.taper_end, 28.0);
+    assert_eq!(b.dual.as_ref().unwrap().independent, Some(mousedraw_ink::DualStroke::default()));
     assert_eq!(
         b.dual.as_ref().unwrap().tip.as_ref().unwrap().coverage(),
         &[59321, 12]
@@ -641,6 +643,47 @@ fn old_shelf_and_json_array_produce_equivalent_dual_tips() {
     assert_eq!(b.tip.as_ref().unwrap().coverage(), &[12, 59321]);
     let bytes = serde_json::to_vec(&shelf[0]).unwrap();
     assert_eq!(serde_json::from_slice::<Preset>(&bytes).unwrap().brush, *b);
+
+    let mut both = record;
+    both["advanced"]["shape"]["flipX"] = json!(true);
+    let mirrored = import("synthetic.json", json!([both]).to_string().as_bytes()).unwrap().remove(0);
+    let b = mirrored.brush;
+    assert_eq!(b.tip.unwrap().coverage(), &[59321, 12]);
+    assert_eq!(b.dual.unwrap().tip.unwrap().coverage(), &[59321, 12]);
+}
+
+#[test]
+fn dual_legacy_controls_import_as_independent_drivers_with_their_own_limits() {
+    use mousedraw_ink::{DualMode, InputSource};
+    let raw = json!({"tip":"round","size":12,"minSize":0.25,"pressureSize":false,
+        "dynamics":{"size":[0,0.75,1,0]},
+        "advanced":{"enabled":true,"dual":{"enabled":true,"mode":"screen","tip":"pixel",
+            "spacing":0.25,"count":12.5,"scatter":4.5,"both":false,
+            "flow":0.375,"follow":true,"size":7,"ratio":0.001,
+            "diameter":{"extra":[{"source":"speed"}]},
+            "amount":{"source":"pressure","extra":[{"source":"tilt"},{"source":"fade"},{"source":"speed"}]},
+            "spread":{"source":"progress","invert":true}
+        }}});
+    let b = legacy_parameters(&raw).unwrap();
+    assert!(!b.pressure_size && b.dynamics.size.0.is_empty());
+    assert!(b.independent_dual());
+    let tip = b.dual.as_ref().unwrap();
+    assert_eq!((tip.scale, tip.ratio, tip.hardness, tip.mode), (5., 0.02, 0.8, DualMode::Screen));
+    let d = tip.independent.as_ref().unwrap();
+    assert_eq!((d.spacing, d.count, d.scatter, d.flow), (0.25, 12, 4.5, 0.375));
+    assert!(d.press && d.follow && !d.both);
+    assert_eq!(d.diameter.len(), 2);
+    assert_eq!(d.diameter[0].source, InputSource::Pressure);
+    assert_eq!(d.diameter[0].minimum, 0.25);
+    assert_eq!(d.diameter[0].curve.sample(0.), 0.25);
+    assert_eq!(d.diameter[1].source, InputSource::Speed);
+    assert_eq!(d.amount.len(), 3);
+    assert_eq!(d.amount[0].minimum, 0.2);
+    assert!(d.spread[0].invert);
+    assert_eq!(legacy_parameters(&raw).unwrap().normalized(), b);
+    let mut off = raw;
+    off["advanced"]["enabled"] = json!(false);
+    assert!(legacy_parameters(&off).unwrap().dual.is_none());
 }
 
 #[test]

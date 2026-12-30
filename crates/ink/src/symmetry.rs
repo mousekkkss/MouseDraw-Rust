@@ -103,6 +103,11 @@ impl Arm {
     pub fn reflected(self) -> bool {
         matches!(self, Self::X | Self::Y |Self::Mirror{..})
     }
+    pub(crate) fn vector(self, [dx, dy]: [f32; 2]) -> [f32; 2] {
+        let (s, c) = self.basis(0.);
+        let dx = if self.reflected() { -dx } else { dx };
+        [c * dx - s * dy, s * dx + c * dy]
+    }
     /// Reflection about a tilted vertical line is the horizontal flip
     /// followed by twice the tilt. Resolve quadrants before the first mark.
     fn mirrors(angle:f32)->[Self;2]{

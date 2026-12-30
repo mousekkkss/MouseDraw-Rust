@@ -170,7 +170,9 @@ impl Desk{
             layer.blend!=mousedraw_canvas::Blend::Normal||
             doc.layers.iter().rev().find(|l|l.visible).is_none_or(|l|l.id!=doc.active){return;}
         let spec=self.drafting_spec();
-        if spec.brush.symmetry!=mousedraw_ink::Symmetry::None{return;}
+        // Keep the editable outline for two independent masks. A primary
+        // dab alone cannot represent this stroke. Stamping uses both tips.
+        if spec.brush.independent_dual() || spec.brush.symmetry!=mousedraw_ink::Symmetry::None{return;}
         let lut=self.filters.display_lut(doc);
         let wet=spec.tool!=Tool::Brush||layer.alpha_lock||spec.brush.paint_mode!=Default::default()||
             spec.brush.wetness>0.||spec.brush.dilution>0.||spec.brush.color_pickup>0.;

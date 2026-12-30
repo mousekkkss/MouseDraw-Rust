@@ -603,6 +603,53 @@ fn a_painter_preset_is_resolved_before_ink6_proof_and_transmission() {
 }
 
 #[test]
+fn linked_heads_keep_ten_fields_and_separate_heads_sync_only_final_pixels() {
+    use mousedraw_ink::{DualMode, DualStroke, DualTip, TipShape};
+    let tip = DualTip {
+        mode: DualMode::Hard, shape: TipShape::Diamond, scale: 1.3, ratio: 0.82,
+        angle: 0.43, strength: 0.75, hardness: 0.39, offset_x: 0.1, offset_y: -0.17,
+        ..DualTip::default()
+    };
+    // Include the next field in both directions to catch stream misalignment.
+    let old = (tip.mode, tip.shape, &tip.tip, tip.scale, tip.ratio, tip.angle,
+        tip.strength, tip.hardness, tip.offset_x, tip.offset_y);
+    let frozen = postcard::to_allocvec(&(old, 0xC5D2_u16)).unwrap();
+    assert_eq!(postcard::to_allocvec(&(&tip, 0xC5D2_u16)).unwrap(), frozen);
+    let decoded: (DualTip, u16) = postcard::from_bytes(&frozen).unwrap();
+    assert_eq!(decoded, (tip.clone(), 0xC5D2));
+    let mut base = stroke(19, 34.);
+    base.spec.brush.dual = Some(tip.clone());
+    let raw = postcard::to_allocvec(&base).unwrap();
+    let after: Replay = postcard::from_bytes(&raw).unwrap();
+    assert_eq!(after.spec.brush, base.spec.brush);
+    for (depth, strength) in [(Depth::Eight, 0.75), (Depth::Sixteen, 0.75), (Depth::Sixteen, 0.)] {
+        let mut replay = base.clone();
+        let head = DualTip { independent: Some(DualStroke { spacing:0.74, count:3,
+            ..Default::default() }), strength, ..tip.clone() };
+        assert!(postcard::to_allocvec(&head).is_err());
+        replay.spec.brush.dual = Some(head);
+        assert!(!replay.portable());
+        assert!(postcard::to_allocvec(&replay).is_err());
+        let initial = Document::new(256,128,depth).unwrap();
+        let expected = fingerprint(&replay.apply(&initial).unwrap());
+        assert_ne!(expected, fingerprint(&initial));
+        let mut h = host(initial);
+        let mut author = attach(&mut h, 5);
+        let mut peer = attach(&mut h, 7);
+        ink(&mut author, replay);
+        let offer = wire(author.drain().pop().unwrap());
+        assert!(matches!(&offer.body, Body::Offer(_,ops)
+            if ops.len()==1 && matches!(ops[0].action,Action::Tiles(_))));
+        h.receive(5, offer).unwrap();
+        settle(&mut h, &mut author);
+        settle(&mut h, &mut peer);
+        equal(&h, &author);
+        equal(&h, &peer);
+        assert_eq!(fingerprint(h.doc()), expected);
+    }
+}
+
+#[test]
 fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay() {
     use mousedraw_ink::{Driver, DualTip, InputSource, TipSequence};
     for slot in 0..12 {

@@ -13,6 +13,8 @@ pub(super) struct Suspended {
     configured: u16,
     #[serde(default)]
     bypass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paused_secondary: Option<mousedraw_ink::DualStroke>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -22,6 +24,7 @@ pub(super) struct Style {
     pub configured: u16,
     pub muted: u16,
     pub bypass: bool,
+    paused_secondary: Option<mousedraw_ink::DualStroke>,
 }
 
 // The primary pressure, tilt, wetness and smoothing controls remain available
@@ -157,14 +160,31 @@ impl Style {
             configured,
             muted: 0,
             bypass: false,
+            paused_secondary: None,
         }
     }
     pub(super) fn active(&self, tab: usize) -> bool {
         !self.bypass && (self.configured & !self.muted & (1 << tab)) != 0
     }
+    /// Keep unlinked controls alongside the preset, outside the live brush.
+    /// Linking the dabs again restores the legacy wire representation.
+    pub(super) fn set_independent(&mut self, on: bool) {
+        let tip = self.brush.dual.get_or_insert_with(DualTip::default);
+        if on == tip.independent.is_some() {
+            return;
+        }
+        if on {
+            tip.independent = Some(self.paused_secondary.take().unwrap_or_default());
+        } else {
+            self.paused_secondary = tip.independent.take();
+        }
+    }
     pub(super) fn switch(&mut self, tab: usize, on: bool) {
         if !ADVANCED.contains(&tab) {
             return;
+        }
+        if tab == 9 && on {
+            self.brush.dual.get_or_insert_with(DualTip::default);
         }
         self.configured |= 1 << tab;
         if on {
@@ -201,11 +221,12 @@ impl Style {
             || (!b.pressure_opacity && !b.dynamics.flow.0.is_empty())
     }
     fn suspended(&self, temporary:bool) -> Option<Suspended> {
-        (self.muted!=0 || self.bypass || self.dormant_pressure()).then(|| Suspended {
+        (self.muted!=0 || self.bypass || self.dormant_pressure() || self.paused_secondary.is_some()).then(|| Suspended {
             fields: if temporary { self.brush.clone() } else { self.brush.style_only() },
             muted: self.muted,
             configured: self.configured,
             bypass: self.bypass,
+            paused_secondary: self.paused_secondary.clone(),
         })
     }
 
@@ -359,6 +380,7 @@ impl Catalogue {
             value.restore_pressure(&suspended);
             value.muted = saved.muted;
             value.bypass = saved.bypass;
+            value.paused_secondary = saved.paused_secondary.clone();
             value.configured |= saved.configured;
         } else if !temporary
             && let Some(item)=self.items.iter().find(|item|item.key==key) {
@@ -415,7 +437,7 @@ impl Catalogue {
                 // A cleared curve is an explicit override of the imported
                 // preset. Do not restore it again on the next visit.
                 self.choices.suspended[i].insert(d.key.clone(),Suspended{
-                    fields:value.style_only(),muted:0,configured:d.value.configured,bypass:false
+                    fields:value.style_only(),muted:0,configured:d.value.configured,bypass:false,paused_secondary:None
                 });
             } else {
                 self.choices.suspended[i].remove(&d.key);
@@ -705,6 +727,44 @@ mod tests {
         assert!(effective.controls.size.is_empty());
         assert_eq!(effective.controls.flow, fields.flow);
         assert_eq!(effective.controls.opacity, fields.opacity);
+    }
+
+    #[test]
+    fn secondary_controls_survive_linking_muting_undo_and_reopening() {
+        use mousedraw_ink::{Driver, InputSource};
+        let mut cat = Catalogue::new(Path::new(""));
+        let mut draft = open(&mut cat);
+        draft.value.switch(9, true);
+        draft.value.set_independent(true);
+        let tip = draft.value.brush.dual.as_mut().unwrap();
+        tip.scale = 0.8;
+        let motion = tip.independent.as_mut().unwrap();
+        motion.count = 7;
+        motion.spacing = 0.68;
+        motion.diameter.push(Driver { source:InputSource::Tilt, minimum:0.4, ..Driver::default() });
+        let active = draft.value.effective().normalized();
+        assert!(active.independent_dual());
+        let prev = draft.value.clone();
+        draft.value.set_independent(false);
+        draft.record(prev, Group::Single, 1.);
+        assert!(!draft.value.effective().independent_dual());
+        draft.step(false);
+        assert_eq!(draft.value.effective().normalized(), active);
+        draft.step(true);
+        let linked = cat.apply_draft(&draft, false).unwrap();
+        assert!(linked.dual.as_ref().unwrap().independent.is_none());
+        let data = serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices = serde_json::from_slice(&data).unwrap();
+        let mut reopened = open(&mut cat);
+        assert_eq!(reopened.value.effective().normalized(), linked);
+        reopened.value.set_independent(true);
+        assert_eq!(reopened.value.effective().normalized(), active);
+        reopened.value.switch(9, false);
+        let muted = cat.apply_draft(&reopened, false).unwrap();
+        assert!(muted.dual.is_none());
+        let mut next = open(&mut cat);
+        next.value.switch(9, true);
+        assert_eq!(next.value.effective().normalized(), active);
     }
 
     #[test]

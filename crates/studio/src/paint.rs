@@ -52,7 +52,10 @@ impl DisplayInk {
             && (brush.opacity < 1. || brush.dynamic_ceiling()));
         // The ordinary partially transparent pen stays on worker pixels.
         // Advanced transfer uses only the increment over the visible prefix.
-        let preview = (spec.tool != Tool::Brush || opaque || transfer)
+        // A primary-only preview would paint an extra coat in the holes
+        // left by a separately spaced second tip. Stream actual worker tiles.
+        let preview = !brush.independent_dual()
+            && (spec.tool != Tool::Brush || opaque || transfer)
             && brush.symmetry == mousedraw_ink::Symmetry::None
             && !doc.edit_mask
             && doc.selection.is_none()
@@ -834,6 +837,23 @@ mod tests {
     mod fence;
     mod segments;
     mod overlap;
+
+    #[test]
+    fn independent_masks_do_not_receive_an_unmasked_prediction_or_eraser() {
+        use mousedraw_ink::DualTip;
+        let doc = Document::new(128, 32, Depth::Sixteen).unwrap();
+        let p = InkPoint::new(25., 18., 0.6, 13000);
+        for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+            let brush = Brush { dual: Some(DualTip {
+                independent: Some(Default::default()), ..DualTip::default()
+            }), ..Brush::studio_default(tool) };
+            let spec = StrokeSpec { brush, tool, color: [65535; 4], seed: 21 };
+            let mut ink = DisplayInk::new(&spec, &doc, p);
+            ink.point(InkPoint { x: 68., time_us: 17000, ..p });
+            assert!(!ink.preview && !ink.predict && ink.sampler.is_none());
+            assert!(ink.dabs.is_empty() && ink.expires.is_none());
+        }
+    }
 
     #[test]
     fn forecast_retracts_once_even_if_the_pen_and_worker_are_idle() {

@@ -809,11 +809,18 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "落笔明度", &mut b.start_value_jitter);
         }
         9 => {
-            let mut enabled = b.dual.is_some();
-            if ui.checkbox(&mut enabled, "启用第二笔尖").changed() {
-                b.dual = enabled.then(DualTip::default);
+            if b.dual.is_none() {
+                if !ui.button("添加第二笔尖").clicked() {
+                    return;
+                }
+                style.switch(9, true);
             }
-            if let Some(d) = &mut b.dual {
+            let mut independent = style.brush.dual.as_ref().is_some_and(|d| d.independent.is_some());
+            if ui.checkbox(&mut independent, "独立笔距与散布")
+                .on_hover_text("关闭后跟随主笔尖。重新开启会恢复上次设置。").changed() {
+                style.set_independent(independent);
+            }
+            if let Some(d) = &mut style.brush.dual {
                 use mousedraw_ink::DualMode as Mode;
                 ui.horizontal_wrapped(|ui| {
                     for (m, n) in [
@@ -837,6 +844,22 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                 fraction(ui, "硬度", &mut d.hardness);
                 slider(ui, "水平偏移", &mut d.offset_x, -4., 4., "%", false);
                 slider(ui, "垂直偏移", &mut d.offset_y, -4., 4., "%", false);
+                if let Some(second) = &mut d.independent {
+                    ui.separator();
+                    ui.strong("第二笔尖动态");
+                    slider(ui, "笔距", &mut second.spacing, 0.012, 5., "%", true);
+                    fraction(ui, "流量", &mut second.flow);
+                    ui.add(egui::Slider::new(&mut second.count, 1..=12).text("数量"));
+                    slider(ui, "散布", &mut second.scatter, 0., 5., "%", false);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut second.both, "双轴散布");
+                        ui.checkbox(&mut second.press, "压感");
+                        ui.checkbox(&mut second.follow, "随方向旋转");
+                    });
+                    signal(ui, "副笔尖大小", &mut second.diameter, &mut cat.curve_drag);
+                    signal(ui, "副笔尖流量", &mut second.amount, &mut cat.curve_drag);
+                    signal(ui, "副笔尖散布", &mut second.spread, &mut cat.curve_drag);
+                }
             }
         }
         11 => {

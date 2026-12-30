@@ -164,6 +164,7 @@ pub(crate) struct Signals {
 pub(crate) struct Mark {
     pub dab: Dab,
     pub seed: u64,
+    pub secondary: bool,
 }
 
 /// The archived brushes use the 13/17/5 xorshift32 recurrence. Preserve its
@@ -192,6 +193,8 @@ impl Sequence {
 #[derive(Clone, Copy)]
 pub(crate) struct Streams {
     step: u32,
+    secondary_step: u32,
+    dual: Sequence,
     start: [f32; 4],
     stroke_color: Option<Color>,
     picker: crate::sequence::Picker,
@@ -211,6 +214,8 @@ impl Streams {
         };
         Self {
             step: 0,
+            secondary_step: 0,
+            dual: stream(0x2ef4_7973_u32.wrapping_neg()),
             start: [0.; 4],
             stroke_color: None,
             picker: crate::sequence::Picker::default(),
@@ -256,6 +261,7 @@ impl Brush {
     pub(crate) fn needs_length(&self) -> bool {
         self.dynamics.needs_length()
             || self.controls.needs_length()
+            || self.second().is_some_and(|(_, stroke)| stroke.needs_length())
             || match self.taper_unit {
                 crate::TaperUnit::Pixels => self.taper_end > 0.0,
                 crate::TaperUnit::Percent => self.taper_start > 0.0 || self.taper_end > 0.0,
@@ -660,7 +666,7 @@ impl Frame {
             hardness: brush.hardness,
             color,
         };
-        Mark { dab, seed }
+        Mark { dab, seed, secondary: false }
     }
 
     pub fn pitch(&self, brush: &Brush, random: &mut Streams) -> f64 {
@@ -678,5 +684,62 @@ impl Frame {
         let copies = f64::from(brush.symmetry.count());
         let floor = (diameter * (self.count as f64 * copies).sqrt() * 0.000024).min(0.065);
         (diameter * (brush.spacing as f64 * pacing).max(floor)).max(0.42)
+    }
+}
+
+impl Brush {
+    /// Only the filtered tablet signals, taper, distance and first direction
+    /// are shared. The second head must not consume a primary random value or
+    /// advance the primary fade counter, even when it emits several copies.
+    pub(crate) fn secondary_marks(
+        &self, s: Signals, seed: u64, streams: &mut Streams, mut emit: impl FnMut(Mark),
+    ) -> f64 {
+        let (tip, second) = self.second().expect("independent head");
+        let p = s.point;
+        let input = Sensors {
+            pressure: self.calibrated_pressure(p.pressure),
+            tilt: fraction(p.tilt_x.hypot(p.tilt_y) / self.max_tilt),
+            speed: s.speed,
+            progress: s.total.filter(|&n| n > 0.).map_or(1., |n| fraction((s.distance / n) as f32)),
+            fade: fraction(1. - streams.secondary_step as f32 / self.fade_steps.max(1) as f32),
+        };
+        streams.secondary_step = streams.secondary_step.saturating_add(1);
+        let rng = &mut streams.dual;
+        let base = if second.press {
+            self.minimum_size + (1. - self.minimum_size) * self.dynamics.size.sample(input.pressure)
+        } else { 1. };
+        let response = input.response(&second.diameter, base, || rng.next());
+        let taper = self.taper_minimum + (1. - self.taper_minimum) * self.taper(s);
+        let width = (self.size * tip.scale * response * taper).clamp(0.35, 4100.);
+        let count = (second.count as f32 * input.factor(&second.amount, || rng.next()))
+            .round().clamp(1., 12.) as u32;
+        let spread = second.scatter * width * input.factor(&second.spread, || rng.next());
+        let angle = tip.angle + if second.follow { s.direction } else { 0. };
+        let (sin, cos) = angle.sin_cos();
+        let x = p.x + self.size * (tip.offset_x * cos - tip.offset_y * sin);
+        let y = p.y + self.size * (tip.offset_y * cos + tip.offset_x * sin);
+        for _ in 0..count {
+            let offset = rng.jitter(spread);
+            let (dx, dy) = if second.both {
+                (offset, rng.jitter(spread))
+            } else {
+                let (s, c) = s.direction.sin_cos();
+                (-s * offset, c * offset)
+            };
+            if second.flow > 0. {
+                let dab = Dab {
+                    x: x + dx, y: y + dy, angle,
+                    radius: width * 0.5, ratio: tip.ratio, hardness: tip.hardness,
+                    distance: s.distance, shape: tip.shape, flow: second.flow, ceiling: 1.,
+                    opacity: second.flow, tip_index: 0, texture: 0., depth: 0.,
+                    color: [u16::MAX; 4], dilution: 0., pickup: None, break_before: false,
+                };
+                emit(Mark { dab, seed, secondary: true });
+            }
+        }
+        let n = f64::from(count) * f64::from(self.symmetry.count());
+        let width = f64::from(width);
+        let floor = (width * n.sqrt() * 0.000024).min(0.065);
+        (width * f64::from(second.spacing).max(floor)).max(0.42)
     }
 }

@@ -301,6 +301,67 @@ fn native_samples_are_deterministic_and_have_no_embedded_resources(){
     let next=play(vec![Step::new("笔画",op)]);
     assert_eq!(next.active_layer().pixels.pixel(6,3),d.active_layer().pixels.pixel(6,3));
 }
+
+#[test]
+fn independently_spaced_masks_round_trip_as_a_native_action_and_match_the_legacy_recipe() {
+    use mousedraw_canvas::{Editor, InkPoint};
+    let raw=json!({"tip":"round","size":8,"flow":0.5,"spacing":0.5,"smoothing":0.,
+        "pressureSize":false,"advanced":{"enabled":true,"dual":{"enabled":true,"tip":"round",
+        "size":1.,"hardness":1.,"spacing":0.25,"scatter":0.,"press":false,"flow":0.25}}});
+    let points=json!([{"x":3.5,"y":3.5,"us":0},{"x":5.5,"y":3.5,"us":3000}]);
+    let legacy=json!({"kind":"paint","style":{"brush":raw,"color":"#204060","seed":13},
+        "points":points});
+    let brush=mousedraw_brushio::legacy_parameters(&raw).unwrap();
+    let spec=StrokeSpec{brush,tool:Tool::Brush,color:[32*257,64*257,96*257,65535],seed:13};
+    let op=json!({"kind":"paint","native":spec,"release":true,"points":points});
+    let mut book=Book::default();
+    book.selected_mut().unwrap().steps=vec![Step::new("双重笔尖",op.clone())];
+    let restored=Book::read(&book.encode().unwrap(),false).unwrap();
+    let step=restored.selected().unwrap().steps[0].clone();
+    assert!(step.available() && step.enabled);
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        let source=Document::new(13,7,depth).unwrap();
+        let mut direct=Editor::new(source.clone());
+        assert!(direct.begin(spec.clone()));
+        direct.push(InkPoint::new(3.5,3.5,1.,0));
+        assert!(direct.end_at(InkPoint::new(5.5,3.5,1.,3000)));
+        for item in [step.clone(),Step::new("旧双重笔尖",legacy.clone())] {
+            let actual=run(source.clone(),recipe(vec![item]),Colors::default(),BUDGET,
+                &Context::standalone()).unwrap();
+            for y in 0..7 {for x in 0..13 {
+                assert_eq!(actual.active_layer().pixels.pixel(x,y),
+                    direct.doc().active_layer().pixels.pixel(x,y),"{depth:?} ({x}, {y})");
+            }}
+            if depth == Depth::Sixteen {assert_eq!(actual.active_layer().pixels.pixel(4,3)[3],14336);}
+        }
+    }
+    // A saved native packet from before this field was introduced keeps
+    // the original single-contact paired head, even on a modern receiver.
+    let mut old=op;
+    old["native"]["brush"]["dual"].as_object_mut().unwrap().remove("independent");
+    let unchanged=play(vec![Step::new("旧双头",old)]);
+    assert_eq!(unchanged.active_layer().pixels.pixel(4,3)[3],32768);
+}
+
+#[test]
+fn independent_mask_cannot_bypass_action_limits_with_a_small_primary_or_nested_arrays() {
+    use mousedraw_ink::{DualStroke,DualTip};
+    let brush=Brush {size:100.,airbrush_hz:240.,
+        dual:Some(DualTip {scale:5.,independent:Some(DualStroke {count:12,..Default::default()}),
+            ..Default::default()}),..Default::default()};
+    let spec=StrokeSpec{brush,tool:Tool::Brush,color:[0,0,0,65535],seed:1};
+    let op=json!({"kind":"paint","native":spec,"points":[{"x":5,"y":4,"us":0},{"x":5,"y":4,"us":500000}]});
+    let mut player=Playback::new(sample(),recipe(vec![Step::new("副笔尖预算",op.clone())]),Colors::default(),0,false).unwrap();
+    let message=player.advance(&Context::standalone(),BUDGET,false,false,true).unwrap_err();
+    assert!(message.contains("累计绘制量"),"{message}");
+    assert_eq!(player.preview().stored_tiles(),0);
+    for d in [json!([]),json!({"amount":[{},{},{},{}]}),json!({"diameter":[[]]}),
+        json!({"spread":[{"curve":vec![[0,1];129]}]})] {
+        let mut bad=op.clone();
+        bad["native"]["brush"]["dual"]["independent"]=d;
+        assert!(!Step::new("无效副笔尖",bad).available());
+    }
+}
 #[test]
 fn atn_roundtrip_rejects_truncation_and_unsupported_exports(){
     let mut set=Set::new("示例 🎨");

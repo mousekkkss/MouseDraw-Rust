@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 mod pull;
 mod round;
+mod dual;
 
 /// A partially opaque stroke composites against the untouched pixel. A hard
 /// opaque contour needs extra pages only for pixels on its antialiased edge.
@@ -165,6 +166,7 @@ pub(crate) struct Raster {
     pub abandoned: bool,
     changes: Vec<Color>,
     drag: DragRows,
+    dual: Option<Box<dual::Layers>>,
     pull: pull::Rows,
     paper: round::Samples,
     #[cfg(test)]
@@ -200,6 +202,7 @@ impl Raster {
     }
 
     pub fn rewind(&mut self, surface: &mut impl Surface) {
+        self.clear_dual();
         self.settled = None;
         self.other_settled.clear();
         self.epochs.clear();
@@ -323,6 +326,21 @@ impl Raster {
             variants.push(variant);
         }
         if left >= right || top >= bottom {
+            return;
+        }
+        if brush.independent_dual() {
+            let layers = self.dual.get_or_insert_with(Default::default);
+            let plane = layers.plane(if tool == Tool::Smudge { index } else { 0 }, arm);
+            let peaks = brush.dynamic_ceiling() || material;
+            for y in top..bottom {
+                let (x, stop) = crop.map_or((left, right), |(region, pivot)| {
+                    region.row(left, right, y, pivot)
+                });
+                if x < stop {
+                    plane.record(surface, x, stop, y, tool, mark, &head, &variants, peaks,
+                        material, fine);
+                }
+            }
             return;
         }
         let mut delta = [0.0, 0.0];

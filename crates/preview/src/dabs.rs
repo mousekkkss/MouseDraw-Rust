@@ -350,6 +350,9 @@ impl Feedback {
     ) -> Option<Self> {
         let liquid = !matches!(grid, Grid::Screen);
         let brush = &spec.brush;
+        if brush.independent_dual() {
+            return None;
+        }
         let layer = doc.active_layer();
         let layer_gain =
             (f32::from(layer.opacity) / 65535.) * (f32::from(layer.fill_opacity) / 65535.);

@@ -51,6 +51,8 @@ struct Cursor {
     distance: f64,
     total: Option<f64>,
     next: f64,
+    second: f64,
+    last_second: Option<[f32; 2]>,
     spray_in: f64,
     streams: Streams,
     liquid: Liquid,
@@ -62,6 +64,7 @@ impl Cursor{
         // state and random streams. A return produces no marks or time.
         self.point=None;
         self.last_center=None;
+        self.last_second=None;
         self.last_dab=None;
         self.break_before=true;
         self.speed=0.;
@@ -158,6 +161,7 @@ impl Stroke {
         if self.cursor.point.is_none(){return;}
         if !self.recorded.is_empty(){self.gaps.push(self.recorded.len());}
         self.motion=Motion::default();
+        if self.tool == Tool::Smudge { self.raster.clear_dual(); }
         self.cursor.lift(&mut self.pull);
     }
 
@@ -188,7 +192,8 @@ impl Stroke {
             && self.brush.fixed_angle.is_none();
         let normal = !self.brush.scatter_both
             && (self.brush.scatter > 0. || !self.brush.dynamics.tilt_scatter.0.is_empty());
-        let wait_for_tangent = (orient || normal) && self.cursor.initial.is_none();
+        let second = self.brush.second().is_some_and(|(_, s)| s.follow || (!s.both && s.scatter > 0.));
+        let wait_for_tangent = (orient || normal || second) && self.cursor.initial.is_none();
         let record = self.brush.needs_length() || wait_for_tangent;
         self.raster.capture = !surface.has_baseline() && (record || self.brush.uses_liquid());
         if wait_for_tangent && let Some(start) = self.cursor.point {
@@ -232,6 +237,7 @@ impl Stroke {
             || self.brush.taper_unit != crate::TaperUnit::Pixels
             || self.brush.dynamics.needs_length()
             || self.brush.controls.needs_length()
+            || self.brush.independent_dual()
             || self.raster.abandoned
             || self.cursor.initial.is_none()
         {
@@ -292,6 +298,7 @@ impl Stroke {
         for i in start..self.recorded.len() {
             if self.gaps.get(gap)==Some(&i){
                 self.cursor.lift(&mut self.pull);
+                if self.tool == Tool::Smudge { self.raster.clear_dual(); }
                 gap+=1;
             }
             let point = self.recorded[i];
@@ -377,6 +384,19 @@ impl Stroke {
     }
 
     fn trace(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+        if self.tool == Tool::Smudge && self.brush.independent_dual()
+            && let Some(start) = self.cursor.point
+        {
+            // Each short pickup consumes only impressions since the last
+            // transfer. Never interpolate between two measured segments.
+            let length = f64::from(point.x - start.x).hypot(f64::from(point.y - start.y));
+            let step = (0.105 * f64::from(self.brush.size)).max(2.);
+            let n = (length / step).ceil().clamp(1., 160.) as u32;
+            for i in 1..=n {
+                self.walk(start.between(point, f64::from(i) / f64::from(n)), surface, out, false);
+            }
+            return;
+        }
         self.walk(point, surface, out, false);
     }
 
@@ -398,6 +418,7 @@ impl Stroke {
             raster.pull(surface, brush, &out[first..]);
             return;
         }
+        let before = self.cursor.point;
         let mut walk = Walker {
             cursor: &mut self.cursor,
             brush,
@@ -406,7 +427,7 @@ impl Stroke {
             seed: self.seed,
             size: surface.size(),
             emit: |mut mark: Mark, prior: Option<Dab>, liquid: &mut Liquid| {
-                if tool == Tool::Brush && brush.uses_liquid() {
+                if !mark.secondary && tool == Tool::Brush && brush.uses_liquid() {
                     if surface.mask_paint() {
                         mark.dab.pickup = None;
                     } else {
@@ -426,13 +447,17 @@ impl Stroke {
                 symmetry.visit(brush, tool, surface.size(), mark, prior, |projection| {
                     raster.draw(surface, tool, brush, projection);
                 });
-                out.push(mark.dab);
+                if !mark.secondary { out.push(mark.dab); }
             },
         };
         if cap {
             walk.cap(point);
         } else {
             walk.trace(point);
+        }
+        if let Some((tip, _)) = brush.second() {
+            let movement = before.map_or([0.; 2], |p| [p.x - point.x, p.y - point.y]);
+            raster.resolve_dual(surface, brush, tip, tool, self.color[3], movement);
         }
     }
 }
@@ -599,7 +624,9 @@ fn preview<'a>(
         seed,
         size,
         cursor,
-        emit: move |mark: Mark, _: Option<Dab>, _: &mut Liquid| out.push(mark.dab),
+        emit: move |mark: Mark, _: Option<Dab>, _: &mut Liquid| {
+            if !mark.secondary { out.push(mark.dab); }
+        },
     }
 }
 
@@ -622,6 +649,12 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         if needs_cap && self.cursor.last_center != Some([point.x, point.y]) {
             self.stamp(point, self.cursor.distance, false);
         }
+        if let Some((_, second)) = self.brush.second()
+            && (self.tool == Tool::Smudge || (second.scatter == 0. && second.spacing <= 1.))
+            && self.cursor.last_second != Some([point.x, point.y])
+        {
+            self.stamp_second(point, self.cursor.distance);
+        }
     }
 
     fn trace(&mut self, point: InkPoint) {
@@ -629,6 +662,9 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             if !self.cursor.break_before||self.brush.continuous(self.tool)||self.tool==Tool::Smudge{
                 let at=self.cursor.distance;
                 self.cursor.next=at+self.stamp(point,at,false);
+                if self.brush.independent_dual() {
+                    self.cursor.second = at + self.stamp_second(point, at);
+                }
             }
             if self.brush.airbrush_hz > 0.0 {
                 self.cursor.spray_in = 1000.0 / self.brush.airbrush_hz as f64;
@@ -684,6 +720,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         }
         if length > 0.0 {
             let mut next = self.cursor.next;
+            let mut second = self.cursor.second;
             let mut limit = end;
             let [w, h] = self.size;
             // A malformed out-of-window jump must not generate millions of
@@ -691,6 +728,11 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             if length > w as f64 + h as f64 + self.brush.size as f64 + 4.0 {
                 let mut pad =
                     self.brush.size as f64 * (self.brush.scatter as f64 + 1.75) * 2.35 + 3.0;
+                if let Some((tip, stroke)) = self.brush.second() {
+                    let diameter = (self.brush.size * tip.scale).clamp(0.35, 4100.);
+                    let offsets = self.brush.size * (tip.offset_x.abs() + tip.offset_y.abs());
+                    pad = pad.max(f64::from(diameter * (stroke.scatter + 1.5) + offsets) + 3.);
+                }
                 if self.brush.symmetry!=crate::Symmetry::None &&
                     (self.brush.symmetry_center.is_some()||self.brush.symmetry_angle!=0.) {
                     // A shifted pivot can bring an off-page endpoint back
@@ -711,6 +753,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                     let a = (-pad - pos as f64) / dir * length;
                     let b = (size as f64 + pad - pos as f64) / dir * length;
                     next = next.max(origin + a.min(b));
+                    second = second.max(origin + a.min(b));
                     limit = limit.min(origin + a.max(b));
                 }
             }
@@ -728,6 +771,13 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                 next += pitch;
             }
             self.cursor.next = if limit == end { next } else { end + 0.42 };
+            if self.brush.independent_dual() {
+                while second <= limit {
+                    let t = ((second - origin) / length).clamp(0., 1.);
+                    second += self.stamp_second(start.between(point, t), second);
+                }
+                self.cursor.second = if limit == end { second } else { end + 0.42 };
+            }
         }
         // A stationary pressure update changes the next interpolation, but
         // advances neither spacing nor the random stream. A timed airbrush
@@ -737,11 +787,27 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             while self.cursor.spray_in <= dt + 1e-6 {
                 let t = (self.cursor.spray_in / dt).clamp(0.0, 1.0);
                 self.stamp(start.between(point, t), origin + length * t, true);
+                if self.brush.independent_dual() {
+                    self.stamp_second(start.between(point, t), origin + length * t);
+                }
                 self.cursor.spray_in += period;
             }
             self.cursor.spray_in -= dt;
         }
         self.cursor.distance = end;
+    }
+
+    fn stamp_second(&mut self, point: InkPoint, distance: f64) -> f64 {
+        self.cursor.last_second = Some([point.x, point.y]);
+        let signals = Signals {
+            point, continuous: false, distance, total: self.cursor.total, speed: self.cursor.speed,
+            direction: self.cursor.angle, initial: self.cursor.initial, spray: false,
+        };
+        let emit = &mut self.emit;
+        let liquid = &mut self.cursor.liquid;
+        self.brush.secondary_marks(signals, self.seed, &mut self.cursor.streams, |m| {
+            emit(m, None, liquid);
+        })
     }
 
     fn stamp(&mut self, point: InkPoint, distance: f64, spray: bool) -> f64 {

@@ -17,7 +17,12 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     pub fn new(brush: &'a Brush, mark: Mark, reference: bool, arm: Arm, size: [u32; 2]) -> Self {
         let dab = mark.dab;
-        let mut primary = Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index), arm, size);
+        let mut primary = if mark.secondary {
+            let (tip, _) = brush.second().expect("independent head");
+            Footprint::new(dab, tip.shape, tip.tip.as_ref(), arm, size)
+        } else {
+            Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index), arm, size)
+        };
         let fine=brush.contact==crate::Contact::Fine;
         if fine && primary.shape==TipShape::Round && primary.hardness<0.995 {
             primary.hardness=primary.hardness.min(0.98);
@@ -25,10 +30,18 @@ impl<'a> Head<'a> {
             primary.outer_sq=1.;
             primary.analytic=true;
         }
+        if mark.secondary {
+            // Only coverage is accumulated in the second mask. Colour and
+            // canvas texture belong to the primary deposit.
+            return Self {
+                contour: None, primary, secondary: None, paper: None, grain: 0.,
+                seed: 0, depth: 0., fine,
+            };
+        }
         let secondary = brush
             .dual
             .as_ref()
-            .filter(|v| v.strength > 0.0)
+            .filter(|v| v.strength > 0.0 && v.independent.is_none())
             .map(|dual| {
                 let (s, c) = arm.basis(dab.angle);
                 let offset_x = if arm.reflected() {
