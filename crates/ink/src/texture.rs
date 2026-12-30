@@ -119,9 +119,36 @@ struct Level {
     rgb: Option<Box<[[u16; 3]]>>,
 }
 
+struct Pyramid {
+    // Normally all reduced levels are contiguous, starting at half size.
+    // For a large, minified RGB source, level 1 can instead be added later
+    // without invalidating smaller levels held by a renderer or another pen.
+    half: Option<Box<OnceLock<Level>>>,
+    layers: Vec<Level>,
+}
+
+impl Pyramid {
+    fn len(&self) -> usize {
+        self.layers.len() + usize::from(self.half.is_some())
+    }
+
+    fn get(&self, index: usize) -> Option<&Level> {
+        match &self.half {
+            None => self.layers.get(index),
+            Some(slot) if index == 0 => slot.get(),
+            Some(_) => self.layers.get(index - 1),
+        }
+    }
+
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = &Level> {
+        self.half.as_deref().and_then(OnceLock::get).into_iter().chain(&self.layers)
+    }
+}
+
 #[derive(Default)]
 struct Prepared {
-    levels: OnceLock<Vec<Level>>,
+    levels: OnceLock<Pyramid>,
     action_id: OnceLock<[u8; 32]>,
     // At most one response per source. Larger profiles are only installed
     // when actually sampled and space is reserved in the shared budget.
@@ -131,7 +158,7 @@ struct Prepared {
 struct Response {
     curve: crate::Curve,
     data: OnceLock<Box<[u16]>>,
-    levels: OnceLock<Vec<Level>>,
+    levels: OnceLock<Pyramid>,
 }
 
 impl Response {
@@ -411,7 +438,7 @@ impl Texture {
         }
     }
 
-    fn pyramid(&self) -> &OnceLock<Vec<Level>> {
+    fn pyramid(&self) -> &OnceLock<Pyramid> {
         self.response.as_ref().map_or(&self.prepared.levels, |r| &r.levels)
     }
 
@@ -458,37 +485,51 @@ impl Texture {
         self.levels();
     }
 
-    fn levels(&self) -> &[Level] {
-        self.pyramid().get_or_init(|| {
-            let mut levels: Vec<Level> = Vec::new();
-            if self.coverage.len() > PROFILE_CACHE_LIMIT
-                && let Some(profile) = &self.response
-                && profile.data.get().is_none()
-            {
-                // Map the first reduction's individual source samples, not
-                // its averaged alpha. A 4096² source avoids a 32 MiB plane.
-                let data = self.coverage();
-                let first = if data.iter().all(|v| v % 257 == 0) {
-                    reduce(self.width, self.height, data, self.rgb(), profile.bytes())
-                } else {
-                    reduce(self.width, self.height, data, self.rgb(), profile.native())
-                };
-                levels.push(first);
+    fn first_level(&self, quarter: bool) -> Level {
+        fn build(source: &Texture, quarter: bool, data: &[u16], map: impl FnMut(u16) -> u16) -> Level {
+            if quarter && let Some(rgb) = source.rgb() {
+                return reduction::quarter(source.width, source.height, data, rgb, map);
             }
-            loop {
-                let (width, height, data, rgb) = match levels.last() {
-                    None => (self.width, self.height, self.active(), self.rgb()),
-                    Some(level) => (
-                        level.width,
-                        level.height,
-                        &level.data[..],
-                        level.rgb.as_deref(),
-                    ),
-                };
-                if width == 1 && height == 1 {
+            reduce(source.width, source.height, data, source.rgb(), map)
+        }
+        if self.coverage.len() > PROFILE_CACHE_LIMIT
+            && let Some(profile) = &self.response
+            && profile.data.get().is_none()
+        {
+            // Map individual source samples, not their averaged alpha.
+            // A 4096² source need not allocate a 32 MiB mapped A16 plane.
+            let data = self.coverage();
+            return if data.iter().all(|v| v % 257 == 0) {
+                build(self, quarter, data, profile.bytes())
+            } else {
+                build(self, quarter, data, profile.native())
+            };
+        }
+        build(self, quarter, self.active(), std::convert::identity)
+    }
+
+    fn levels(&self) -> &Pyramid {
+        self.chain(false)
+    }
+
+    fn chain(&self, minified: bool) -> &Pyramid {
+        let chain = self.pyramid().get_or_init(|| {
+            // RGB preview planes are bounded to 1024 per axis. The first
+            // level of a source over 2048 is never requested by that upload.
+            let quarter = minified && self.rgb.is_some() && self.width.max(self.height) > 2048
+                && self.width % 4 == 0 && self.height % 4 == 0;
+            let mut levels: Vec<Level> = Vec::new();
+            if self.width > 1 || self.height > 1 {
+                levels.push(self.first_level(quarter));
+            } else {
+                self.active();
+            }
+            while let Some(last) = levels.last() {
+                if last.width == 1 && last.height == 1 {
                     break;
                 }
-                let next = reduce(width, height, data, rgb, std::convert::identity);
+                let next = reduce(last.width, last.height, &last.data, last.rgb.as_deref(),
+                    std::convert::identity);
                 levels.push(next);
             }
             if self.coverage.len() > PROFILE_CACHE_LIMIT
@@ -497,8 +538,12 @@ impl Texture {
             {
                 profiles::retain(self, r);
             }
-            levels
-        })
+            Pyramid { half: quarter.then(Box::default), layers: levels }
+        });
+        if !minified && let Some(half) = &chain.half {
+            half.get_or_init(|| self.first_level(false));
+        }
+        chain
     }
 
     /// Use the least minified axis so thin brushes retain elongated detail.
@@ -509,10 +554,11 @@ impl Texture {
             self.levels();
         }
         if scale <= 0.5 {
-            let levels = self.levels();
-            let index = ((-scale.log2()) as usize).min(levels.len());
+            let requested = (-scale.log2()) as usize;
+            let levels = self.chain(requested >= 2);
+            let index = requested.min(levels.len());
             if index > 0 {
-                let level = &levels[index - 1];
+                let level = levels.get(index - 1).expect("requested mip must be prepared");
                 return View {
                     w: level.width,
                     h: level.height,
@@ -791,13 +837,13 @@ fn large_reduced_profiles_match_eager_planes_without_allocating_full_resolution(
                 let actual = deferred.levels();
                 let expected = eager.levels();
                 assert_eq!(actual.len(), expected.len());
-                for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+                for (i, (a, b)) in actual.iter().zip(expected.iter()).enumerate() {
                     assert_eq!((a.width, a.height), (b.width, b.height));
                     assert!(a.data == b.data, "alpha level {i}, {w}x{h}, byte {byte}, color {color}");
                     assert!(a.rgb == b.rgb, "RGB level {i}, {w}x{h}, byte {byte}, color {color}");
                 }
                 assert!(full.get().is_none());
-                let first = actual[0].data.as_ptr();
+                let first = actual.get(0).unwrap().data.as_ptr();
                 // Zooming in materializes the source once. Cached reduction
                 // levels must remain alive for the texture upload already queued.
                 assert!(deferred.view(1.).data == eager.coverage());

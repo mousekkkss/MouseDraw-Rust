@@ -1,10 +1,12 @@
-use super::super::{Level, Texture};
+use super::super::{Pyramid, Texture};
 use crate::Curve;
 use std::{cell::Cell, sync::Arc, time::Instant};
 
 thread_local! {
     pub(super) static REFERENCE: Cell<bool> = const { Cell::new(false) };
 }
+
+mod deep;
 
 fn previous<T>(on: bool, work: impl FnOnce() -> T) -> T {
     struct Reset(bool);
@@ -47,9 +49,9 @@ fn fresh(base: &Texture, profile: bool) -> Texture {
     t
 }
 
-fn equal(actual: &[Level], expected: &[Level]) {
+fn equal(actual: &Pyramid, expected: &Pyramid) {
     assert_eq!(actual.len(), expected.len());
-    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+    for (i, (a, b)) in actual.iter().zip(expected.iter()).enumerate() {
         assert_eq!((a.width, a.height), (b.width, b.height));
         assert!(a.data == b.data, "coverage level {}", i + 1);
         assert!(a.rgb == b.rgb, "RGB level {}", i + 1);

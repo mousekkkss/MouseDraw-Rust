@@ -32,7 +32,9 @@ fn charge(source: &Texture, profile: &Response) -> usize {
     }
     // The longest supported pyramid has 12 reductions. Its Vec grows
     // to 16 entries. Include the curve and the Arc's two counters.
-    bytes += 16 * size_of::<Level>() + size_of::<Response>() + 2 * size_of::<usize>();
+    // A deferred first level still reserves its slot and all of its pixels.
+    bytes += 16 * size_of::<Level>() + size_of::<Response>() + 2 * size_of::<usize>()
+        + size_of::<std::sync::OnceLock<Level>>();
     bytes.saturating_add(profile.curve.0.capacity().saturating_mul(size_of::<[f32; 2]>()))
 }
 

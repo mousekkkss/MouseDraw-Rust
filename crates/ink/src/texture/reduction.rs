@@ -35,17 +35,14 @@ fn average([a, b, c, d]: [u16; 4], [p, q, r, s]: [Rgb; 4]) -> (u16, Rgb) {
     (((sum + 2) >> 2) as u16, color)
 }
 
-pub(super) fn color(
-    width: u32,
-    height: u32,
+#[inline]
+fn pairs(
+    w: usize,
     data: &[u16],
     rgb: &[Rgb],
-    mut map: impl FnMut(u16) -> u16,
-) -> Level {
-    let w = width as usize;
-    let count = data.len() / 4;
-    let mut alpha = Vec::with_capacity(count);
-    let mut colors = Vec::with_capacity(count);
+    map: &mut impl FnMut(u16) -> u16,
+    mut write: impl FnMut(u16, Rgb),
+) {
     for (mask, ink) in data.chunks_exact(2 * w).zip(rgb.chunks_exact(2 * w)) {
         let (upper, lower) = mask.split_at(w);
         let (top, bottom) = ink.split_at(w);
@@ -54,13 +51,65 @@ pub(super) fn color(
                 [map(upper[i]), map(upper[i + 1]), map(lower[i]), map(lower[i + 1])],
                 [top[i], top[i + 1], bottom[i], bottom[i + 1]],
             );
+            write(a, c);
+        }
+    }
+}
+
+pub(super) fn color(
+    width: u32,
+    height: u32,
+    data: &[u16],
+    rgb: &[Rgb],
+    mut map: impl FnMut(u16) -> u16,
+) -> Level {
+    let count = data.len() / 4;
+    let mut alpha = Vec::with_capacity(count);
+    let mut colors = Vec::with_capacity(count);
+    pairs(width as usize, data, rgb, &mut map, |a, c| {
+        alpha.push(a);
+        colors.push(c);
+    });
+    Level {
+        width: width / 2,
+        height: height / 2,
+        data: alpha.into_boxed_slice(),
+        rgb: Some(colors.into_boxed_slice()),
+    }
+}
+
+/// Consume two exact 2× reductions. Store only a pair of intermediate
+/// scanlines (at most 32 KiB). Their rounded alpha, including any zero
+/// obtained from a sub-word sum, must be used for the second RGB weight.
+pub(super) fn quarter(
+    width: u32,
+    height: u32,
+    data: &[u16],
+    rgb: &[Rgb],
+    mut map: impl FnMut(u16) -> u16,
+) -> Level {
+    debug_assert!(width % 4 == 0 && height % 4 == 0);
+    let w = width as usize;
+    let count = data.len() / 16;
+    let mut alpha = Vec::with_capacity(count);
+    let mut colors = Vec::with_capacity(count);
+    let mut rows = Vec::with_capacity(w);
+    for (mask, ink) in data.chunks_exact(4 * w).zip(rgb.chunks_exact(4 * w)) {
+        rows.clear();
+        pairs(w, mask, ink, &mut map, |a, c| rows.push((a, c)));
+        let (top, bottom) = rows.split_at(w / 2);
+        for (u, v) in top.chunks_exact(2).zip(bottom.chunks_exact(2)) {
+            let (a, c) = average(
+                [u[0].0, u[1].0, v[0].0, v[1].0],
+                [u[0].1, u[1].1, v[0].1, v[1].1],
+            );
             alpha.push(a);
             colors.push(c);
         }
     }
     Level {
-        width: width / 2,
-        height: height / 2,
+        width: width / 4,
+        height: height / 4,
         data: alpha.into_boxed_slice(),
         rgb: Some(colors.into_boxed_slice()),
     }
