@@ -72,6 +72,130 @@ fn pinch_changes_shelf_size_without_tapping_the_card() {
 }
 
 #[test]
+fn thumbnail_zoom_recovers_the_original_gap_after_both_clamps_and_uses_the_last_lift() {
+    for scale in [1., 2.125] {
+        let mut gallery = Gallery::default();
+        gallery.view(View::Grid);
+        gallery.gesture.area = cell(0., 0., 600., 440.);
+        let finger = |id, phase, x: f32| point(id, phase, x * scale, 80. * scale, Source::Finger);
+        gallery.pointer(finger(5, Phase::Down, 100.), scale);
+        gallery.pointer(finger(6, Phase::Down, 200.), scale);
+        for (x, expected) in [(400., 2.), (200., 1.), (120., 0.62), (200., 1.)] {
+            gallery.pointer(finger(6, Phase::Move, x), scale);
+            assert!((gallery.state.zoom - expected).abs() < 1e-5);
+        }
+        gallery.pointer(finger(6, Phase::Up, 250.), scale);
+        gallery.pointer(finger(5, Phase::Up, 100.), scale);
+        assert!((gallery.state.zoom - 1.5).abs() < 1e-5);
+        assert!(!gallery.gesture.allow());
+        assert!(gallery.launch.is_none());
+    }
+}
+
+#[test]
+fn extra_fingers_never_reorder_the_active_pair_or_jump_the_gallery_scale() {
+    let mut gallery = Gallery::default();
+    gallery.view(View::Grid);
+    gallery.gesture.area = cell(0., 0., 600., 440.);
+    let finger = |id, phase, x| point(id, phase, x, 80., Source::Finger);
+    gallery.pointer(finger(7, Phase::Down, 100.), 1.);
+    gallery.pointer(finger(9, Phase::Down, 200.), 1.);
+    gallery.pointer(finger(1, Phase::Down, 500.), 1.);
+    gallery.pointer(finger(1, Phase::Move, 110.), 1.);
+    gallery.pointer(finger(9, Phase::Move, 250.), 1.);
+    assert_eq!(gallery.state.zoom, 1.);
+    gallery.pointer(finger(1, Phase::Cancel, 0.), 1.);
+    assert_eq!(gallery.state.zoom, 1.);
+    gallery.pointer(finger(9, Phase::Move, 280.), 1.);
+    assert!((gallery.state.zoom - 1.2).abs() < 1e-5);
+    gallery.pointer(finger(9, Phase::Cancel, 500.), 1.);
+    gallery.pointer(finger(7, Phase::Up, 100.), 1.);
+    assert!((gallery.state.zoom - 1.2).abs() < 1e-5);
+    assert!(!gallery.gesture.allow());
+    assert!(gallery.gesture.released.is_none());
+}
+
+#[test]
+fn a_two_contact_lift_zooms_the_full_preview_without_mutating_shelf_settings() {
+    let mut gallery = Gallery::default();
+    gallery.view(View::Grid);
+    gallery.gesture.area = cell(0., 0., 600., 440.);
+    gallery.preview = Some(input::Look::default());
+    for (id, phase, x) in [(1, Phase::Down, 200.), (2, Phase::Down, 300.),
+                           (2, Phase::Up, 400.), (1, Phase::Up, 200.)] {
+        gallery.pointer(point(id, phase, x, 220., Source::Finger), 1.);
+    }
+    assert_eq!(gallery.preview.as_ref().unwrap().zoom, 2.);
+    assert_eq!(gallery.state.zoom, 1.);
+    assert!(gallery.gesture.released.is_none());
+}
+
+#[test]
+fn a_stationary_pinch_origin_cannot_toggle_or_open_card_controls() {
+    fn paint(ctx: &Context, gallery: &mut Gallery, button: Option<(Pos2, bool)>) {
+        let bounds = cell(0., 0., 840., 520.);
+        let mut raw = egui::RawInput { screen_rect: Some(bounds), ..Default::default() };
+        if let Some((pos, pressed)) = button {
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::default(),
+            });
+        }
+        let _ = ctx.run(raw, |ctx| {
+            gallery.cache.begin(ctx, true, false);
+            gallery.gesture.controls.clear();
+            gallery.gesture.hits.clear();
+            egui::CentralPanel::default().frame(egui::Frame::NONE)
+                .show(ctx, |ui| gallery.shelf(ui, bounds, true));
+        });
+    }
+    for control in 0..4 {
+        let desk = Desk::new(PathBuf::new(), true, None);
+        let ctx = &desk.context;
+        let mut gallery = Gallery::default();
+        gallery.view(View::Grid);
+        gallery.choose.multi = control == 3;
+        gallery.page = Arc::new(Page {
+            items: vec![Arc::new(Card {
+                key: "synthetic.mds".into(), title: "合成".into(), path: "synthetic.mds".into(),
+                kind: Kind::Project, stamp: Default::default(), time: 0, bytes: 0, members: vec![],
+            })],
+            ..Default::default()
+        });
+        paint(ctx, &mut gallery, None);
+        let actions = gallery.gesture.controls[0];
+        let pos = match control {
+            1 => actions.center() + vec2(20., 0.),
+            2 => gallery.gesture.controls[1].center(),
+            _ => actions.center() - vec2(20., 0.),
+        };
+        // The toolkit sees the first finger as a primary pointer. The other
+        // contact is handled by the gallery and never moves that pointer.
+        let first = |phase| point(11, phase, pos.x, pos.y, Source::Finger);
+        let second = |phase| point(12, phase, pos.x + 80., pos.y, Source::Finger);
+        gallery.pointer(first(Phase::Down), 1.);
+        paint(ctx, &mut gallery, Some((pos, true)));
+        gallery.pointer(second(Phase::Down), 1.);
+        gallery.pointer(second(Phase::Up), 1.);
+        gallery.pointer(first(Phase::Up), 1.);
+        paint(ctx, &mut gallery, Some((pos, false)));
+        assert!(gallery.state.stars.is_empty() && gallery.choose.keys.is_empty());
+        assert!(gallery.dialog.is_none() && gallery.preview.is_none() && gallery.launch.is_none());
+        // The next deliberate touch must remain immediately actionable.
+        gallery.pointer(first(Phase::Down), 1.);
+        paint(ctx, &mut gallery, Some((pos, true)));
+        gallery.pointer(first(Phase::Up), 1.);
+        paint(ctx, &mut gallery, Some((pos, false)));
+        match control {
+            0 => assert!(gallery.state.stars.contains("synthetic.mds")),
+            1 => assert!(gallery.dialog.is_some()),
+            2 => assert!(gallery.preview.is_some()),
+            _ => assert!(gallery.choose.keys.contains("synthetic.mds")),
+        }
+    }
+}
+
+#[test]
 fn carousel_wraps_and_preview_pan_stays_bounded() {
     let mut g = Gallery::default();
     Arc::make_mut(&mut g.state).view = View::Gallery;

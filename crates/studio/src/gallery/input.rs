@@ -57,6 +57,7 @@ pub(super) struct Gestures {
     press: Option<Press>,
     fingers: BTreeMap<u64, Pos2>,
     pinching: bool,
+    grid_start: Option<(f32, f32)>,
     blocked: Option<Instant>,
     pub speed: f32,
     pub last_frame: Option<Instant>,
@@ -69,6 +70,7 @@ impl Default for Gestures {
             controls: vec![],
             released: None,
             pinching: false,
+            grid_start: None,
             feedback: None,
             press: None,
             fingers: BTreeMap::new(),
@@ -94,21 +96,72 @@ impl Gestures {
         self.controls.clear();
     }
     fn suppress(&mut self) {
-        self.blocked = Some(Instant::now() + Duration::from_millis(420));
+        self.blocked = Some(Instant::now() + Duration::from_millis(450));
     }
     pub fn allow(&self) -> bool {
         !self.pinching && self.blocked.is_none_or(|t| t <= Instant::now())
     }
     fn pair(&self) -> Option<(Pos2, f32)> {
+        if self.fingers.len() != 2 {
+            return None;
+        }
         let mut points = self.fingers.values();
         let (&a, &b) = (points.next()?, points.next()?);
-        Some((a.lerp(b, 0.5), a.distance(b).max(1.)))
+        let distance = a.distance(b);
+        distance.is_finite().then(|| (a.lerp(b, 0.5), distance.max(1.)))
     }
 }
 
 impl Gallery {
     pub fn cancel_gesture(&mut self) {
         self.gesture = Gestures::default();
+    }
+    fn pinch(&mut self, p: Pointer, point: Pos2) -> bool {
+        let old = self.gesture.pair();
+        let count = self.gesture.fingers.len();
+        if p.phase == Phase::Down && self.gesture.area.contains(point) {
+            self.gesture.fingers.entry(p.id).or_insert(point);
+        }
+        // Commit the last genuine coordinate before dropping its id. An UP
+        // with no intermediate MOVE is still a valid change in distance.
+        if matches!(p.phase, Phase::Move | Phase::Up)
+            && let Some(position) = self.gesture.fingers.get_mut(&p.id)
+            && *position != point
+        {
+            *position = point;
+            if let (Some((center, d0)), Some((now, d1))) = (old, self.gesture.pair()) {
+                if let Some(look) = &mut self.preview {
+                    look.adjust(self.gesture.area, center, d1 / d0, now - center);
+                } else if self.state.view == View::Grid
+                    && let Some((initial, gap)) = self.gesture.grid_start
+                {
+                    // Accumulating clamped per-sample ratios would make a
+                    // pinch out to 300% and back alter the original 100%.
+                    let zoom = (initial * (d1 / gap)).clamp(0.62, 2.);
+                    if self.state.zoom != zoom {
+                        self.update().zoom = zoom;
+                    }
+                }
+            }
+        }
+        if matches!(p.phase, Phase::Up | Phase::Leave | Phase::Cancel) {
+            self.gesture.fingers.remove(&p.id);
+        }
+        let remaining = self.gesture.fingers.len();
+        if remaining != count {
+            // Three or more fingers pause scaling. Establish a fresh baseline
+            // once a pair remains, independent of Android's pointer id order.
+            self.gesture.grid_start = self.gesture.pair().map(|(_, gap)| (self.state.zoom, gap));
+        }
+        if !self.gesture.pinching && remaining < 2 {
+            return false;
+        }
+        // The primary pointer is also held by egui. Keep its eventual
+        // release from opening or modifying a card after the pinch.
+        self.gesture.pinching = remaining > 0;
+        self.gesture.clear_press();
+        self.gesture.suppress();
+        true
     }
     pub fn pointer(&mut self, p: Pointer, ppp: f32) {
         if !self.open || !ppp.is_finite() || ppp <= 0. {
@@ -123,40 +176,12 @@ impl Gallery {
             return;
         }
         let touch = p.source == Source::Finger;
+        if touch && self.pinch(p, point) {
+            return;
+        }
         if p.phase == Phase::Cancel {
             self.cancel_gesture();
             return;
-        }
-        if touch {
-            let old = self.gesture.pair();
-            match p.phase {
-                Phase::Down if self.gesture.area.contains(point) => {
-                    self.gesture.fingers.insert(p.id, point);
-                }
-                Phase::Move if self.gesture.fingers.contains_key(&p.id) => {
-                    self.gesture.fingers.insert(p.id, point);
-                }
-                Phase::Up | Phase::Leave => {
-                    self.gesture.fingers.remove(&p.id);
-                }
-                _ => {}
-            }
-            if old.is_some() || self.gesture.fingers.len() >= 2 || self.gesture.pinching {
-                // egui still owns the primary contact. Suppress its eventual
-                // click even when one finger rests long after the pinch.
-                self.gesture.pinching = !self.gesture.fingers.is_empty();
-                self.gesture.clear_press();
-                self.gesture.suppress();
-                if let (Some((center, d0)), Some((now, d1))) = (old, self.gesture.pair()) {
-                    if let Some(look) = &mut self.preview {
-                        look.adjust(self.gesture.area, center, d1 / d0, now - center);
-                    } else if self.state.view == View::Grid {
-                        let zoom = (self.state.zoom * d1 / d0).clamp(0.62, 2.);
-                        self.update().zoom = zoom;
-                    }
-                }
-                return;
-            }
         }
         if p.phase == Phase::Down {
             self.gesture.clear_press();
