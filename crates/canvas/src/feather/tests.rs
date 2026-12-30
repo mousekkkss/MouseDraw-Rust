@@ -142,3 +142,25 @@ fn sparse_giant_extent_only_acquires_a_local_halo() {
     assert_eq!(l.mask_weight_at([65536,65536],32000,4096),65535);
     assert!(l.mask_weight_at([65536,65536],0,0)<65535);
 }
+
+#[test]
+fn edited_pixels_outside_a_block_do_not_flush_other_projections() {
+    let mut d=sheet(6*EDGE,2*EDGE);
+    let mut raw=Tiles::default();
+    raw.row_mut(33,12,6*EDGE)[0]=[0,0,0,65535];
+    d.active_mut().mask=Some(raw);
+    d.active_mut().set_mask_feather(3.).unwrap();
+    let before=d.active_layer().mask_tile(d.dimensions(),[0,0]).unwrap();
+    let key=Source::capture(d.active_layer(),d.dimensions()).unwrap().stamp([0,0]);
+    d.active_mut().mask.as_mut().unwrap().row_mut(5*EDGE,12,6*EDGE)[0]=[0,0,0,50001];
+    let other=Source::capture(d.active_layer(),d.dimensions()).unwrap();
+    assert!(key.matches(&other));
+    assert!(Arc::ptr_eq(&before,&other.resolve([0,0]).unwrap()));
+    d.active_mut().mask.as_mut().unwrap().row_mut(EDGE,12,6*EDGE)[0]=[0,0,0,53001];
+    let next=Source::capture(d.active_layer(),d.dimensions()).unwrap();
+    assert!(!key.matches(&next));
+    let after=next.resolve([0,0]).unwrap();
+    assert!(after.pixels()[tiles::offset(127,12)][3]>0);
+    assert_eq!(before.pixels()[tiles::offset(127,12)][3],0);
+    assert_eq!(other.resolve([0,0]).unwrap().pixels(),before.pixels());
+}

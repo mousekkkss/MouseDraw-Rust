@@ -628,6 +628,7 @@ fn fractional_feather_updates_both_sides_of_a_tile_boundary_and_reuses_a_still_f
     let feathered = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
     check_words(&feathered, &doc, Blend::Normal);
     assert_ne!(raw.words, feathered.words);
+    mousedraw_canvas::feather::trim();
     let still = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
     assert_eq!(still.stats.uploaded_tiles, 0);
     assert_eq!(still.stats.composited_tiles, 0);

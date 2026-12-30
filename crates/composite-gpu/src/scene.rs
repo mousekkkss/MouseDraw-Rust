@@ -1,7 +1,7 @@
 //! Snapshot only the visible leaves. A small viewport probes the tile map
 //! directly, whereas a full-page overview visits sparse entries instead.
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
-use mousedraw_canvas::{Blend, Coord, Document, EDGE, Layer, LayerId, Tile, mul};
+use mousedraw_canvas::{Blend, Coord, Document, EDGE, Layer, LayerId, Tile, feather, mul};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Weak, atomic::AtomicUsize},
@@ -36,6 +36,7 @@ pub(crate) struct Style {
 pub(crate) struct Leaf {
     pub color: Option<Arc<Tile>>,
     pub mask: Option<Arc<Tile>>,
+    pub soft: Option<Arc<feather::Source>>,
     pub vector: Option<Arc<Tile>>,
     pub style: Style,
 }
@@ -43,6 +44,7 @@ pub(crate) struct Leaf {
 pub(crate) struct Identity {
     color: Option<Weak<Tile>>,
     mask: Option<Weak<Tile>>,
+    soft: Option<Box<feather::Stamp>>,
     vector: Option<Weak<Tile>>,
     style: Style,
 }
@@ -53,6 +55,11 @@ impl Identity {
             && self.color.as_ref().map(Weak::as_ptr) == leaf.color.as_ref().map(Arc::as_ptr)
             && self.mask.as_ref().map(Weak::as_ptr) == leaf.mask.as_ref().map(Arc::as_ptr)
             && self.vector.as_ref().map(Weak::as_ptr) == leaf.vector.as_ref().map(Arc::as_ptr)
+            && match (&self.soft,&leaf.soft) {
+                (None,None) => true,
+                (Some(old),Some(current)) => old.matches(current),
+                _ => false,
+            }
     }
 }
 
@@ -61,6 +68,7 @@ impl Leaf {
         Self {
             color: None,
             mask: None,
+            soft: None,
             vector: None,
             style: Style {
                 mode,
@@ -72,7 +80,7 @@ impl Leaf {
             },
         }
     }
-    fn capture(size: Coord, layer: &Layer, coord: Coord, tile: Option<&Arc<Tile>>, opacity: u16,
+    fn capture(soft: Option<Arc<feather::Source>>, layer: &Layer, coord: Coord, tile: Option<&Arc<Tile>>, opacity: u16,
         vector:Option<(&mousedraw_canvas::Tiles,u16)>) -> Self {
         let mask = layer
             .mask
@@ -96,15 +104,17 @@ impl Leaf {
         };
         Self {
             color: tile.cloned(),
-            mask: mask.and_then(|_| layer.mask_tile(size,coord)),
+            mask: mask.filter(|_|soft.is_none()).and_then(|raw|raw.tile(coord)).cloned(),
+            soft,
             vector: vector.and_then(|(plane,_)|plane.tile(coord)).cloned(),
             style,
         }
     }
-    pub fn identity(&self) -> Identity {
+    pub fn identity(&self,coord: Coord) -> Identity {
         Identity {
             color: self.color.as_ref().map(Arc::downgrade),
             mask: self.mask.as_ref().map(Arc::downgrade),
+            soft: self.soft.as_ref().map(|m|m.stamp(coord)),
             vector: self.vector.as_ref().map(Arc::downgrade),
             style: self.style,
         }
@@ -123,7 +133,7 @@ impl Stack {
     pub fn cost(&self) -> u32 {
         self.leaves
             .iter()
-            .map(|leaf| 1 + u32::from(leaf.mask.is_some()) + u32::from(leaf.vector.is_some()))
+            .map(|leaf| 1 + u32::from(leaf.mask.is_some() || leaf.soft.is_some()) + u32::from(leaf.vector.is_some()))
             .sum()
     }
     pub fn matches(&self, old: &[Identity]) -> bool {
@@ -342,6 +352,7 @@ impl Planner<'_> {
             if !layer.visible || opacity == 0 {
                 continue;
             }
+            let soft = feather::Source::capture(layer,doc.dimensions());
             if layer.group {
                 let pass = layer.passthrough && layer.blend == Blend::Normal;
                 let replay = pass
@@ -391,7 +402,7 @@ impl Planner<'_> {
                         stack.leaves.push(Leaf::marker(SAVE));
                     }
                     stack.leaves.extend(child.leaves);
-                    let mut close = Leaf::capture(doc.dimensions(), layer, coord, None, opacity,vector);
+                    let mut close = Leaf::capture(soft.clone(), layer, coord, None, opacity,vector);
                     close.style.mode |= CLOSE | flags | if replay { REPLAY } else { 0 };
                     stack.leaves.push(close);
                 }
@@ -443,7 +454,7 @@ impl Planner<'_> {
                 stack.base = base;
                 stack
                     .leaves
-                    .push(Leaf::capture(doc.dimensions(), layer, coord, Some(tile), opacity,vector));
+                    .push(Leaf::capture(soft.clone(), layer, coord, Some(tile), opacity,vector));
                 Ok(())
             };
             if probes <= 1024 && probes as usize <= layer.pixels.len() * 3 {

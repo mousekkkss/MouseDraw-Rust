@@ -128,7 +128,7 @@ impl OutputCache {
         let mut dirty = Vec::new();
         for stack in &scene.tiles {
             let coord = stack.coord;
-            let capture = || stack.leaves.iter().map(|l| l.identity()).collect();
+            let capture = || stack.leaves.iter().map(|l| l.identity(coord)).collect();
             let slot = if let Some(entry) = self.pool.entries.get_mut(&coord) {
                 if !stack.matches(&entry.value) {
                     entry.value = capture();
@@ -189,7 +189,11 @@ fn key(tile: &Arc<Tile>) -> usize {
 }
 
 impl SourceCache {
-    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile)) {
+    pub fn prepare(&mut self, jobs: &[Job<'_>], capacity: u32, mut upload: impl FnMut(u32, &Tile)) -> Vec<Option<Arc<Tile>>> {
+        // Resolve only this dirty batch, after output residency checks.
+        // A scaled-down view can cover many times the CPU mask cache.
+        let soft:Vec<_> = jobs.iter().flat_map(|job| job.stack.leaves.iter()
+            .filter_map(move |leaf| leaf.soft.as_ref().map(|m|m.resolve(job.stack.coord)))).collect();
         // Unique allocation keys allow a mask or duplicated layer to point
         // at a resident colour plane without another upload.
         let mut unique = HashMap::new();
@@ -206,6 +210,7 @@ impl SourceCache {
                 }
             }
         }
+        for tile in soft.iter().flatten() { unique.insert(key(tile),tile); }
         self.pool.reserve(capacity, unique.keys().copied());
         for (id, plane) in unique {
             if !self.pool.entries.contains_key(&id) {
@@ -213,6 +218,7 @@ impl SourceCache {
                 upload(slot, plane);
             }
         }
+        soft
     }
 
     pub fn slot(&self, tile: &Arc<Tile>) -> u32 {
@@ -265,6 +271,60 @@ mod tests {
         // The two-slot source cache may have evicted either previous source.
         source.prepare(&update.dirty, 2, |_, _| uploads += 1);
         assert!(uploads <= 4);
+    }
+
+    #[test]
+    fn feather_is_deferred_and_only_raw_neighbors_invalidate_retained_outputs() {
+        use mousedraw_canvas::{Tiles, feather};
+        let mut d=Document::new(20*EDGE,9*EDGE,Depth::Sixteen).unwrap();
+        let l=d.active_mut();
+        l.pixels.row_mut(0,0,20*EDGE)[0]=[65535;4];
+        let page=l.pixels.tile([0,0]).unwrap().clone();
+        let mut mask=Tiles::default();
+        for y in 0..9 {
+            for x in 0..20 {
+                l.pixels.set([x,y],Some(page.clone()));
+                mask.set([x,y],Some(page.clone()));
+            }
+        }
+        l.mask=Some(mask);
+        l.set_mask_feather(2.25).unwrap();
+        let mut cache=OutputCache::default();
+        {
+            let s=view(&d);
+            let update=cache.update(&s,180);
+            assert_eq!(update.dirty.len(),180);
+            assert!(update.dirty.iter().all(|j| {
+                let leaf=&j.stack.leaves[0];
+                leaf.soft.is_some() && leaf.mask.is_none()
+            }));
+            let mut raw=SourceCache::default();
+            let mut uploaded=0;
+            let resolved=raw.prepare(&update.dirty[..2],4,|_,_|uploaded+=1);
+            assert_eq!(resolved.len(),2);
+            assert!(resolved.iter().any(Option::is_some));
+            assert!(uploaded<=3);
+        }
+        feather::trim();
+        assert!(cache.update(&view(&d),180).dirty.is_empty());
+        // New allocation with the same initial raw map. A single actual edit
+        // must refresh every possible neighbor including sparse boundaries.
+        let original=d.clone();
+        d.active_mut().mask.as_mut().unwrap().row_mut(7*EDGE,4*EDGE,20*EDGE)[0][3]=0;
+        let s=view(&d);
+        let update=cache.update(&s,180);
+        assert_eq!(update.dirty.len(),9);
+        for j in update.dirty {
+            let [x,y]=j.stack.coord;
+            assert!(x.abs_diff(7)<=1 && y.abs_diff(4)<=1);
+        }
+        assert_eq!(cache.update(&view(&original),180).dirty.len(),9);
+        d=original;
+        d.active_mut().set_mask_feather(5.25).unwrap();
+        assert_eq!(cache.update(&view(&d),180).dirty.len(),180);
+        d.active_mut().mask_enabled=false;
+        assert_eq!(cache.update(&view(&d),180).dirty.len(),180);
+        assert!(cache.update(&view(&d),180).dirty.is_empty());
     }
 
     #[test]

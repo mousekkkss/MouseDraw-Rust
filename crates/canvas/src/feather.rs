@@ -10,6 +10,8 @@ use std::{
 use crate::effect::OLD_ROW;
 
 mod kernel;
+mod source;
+pub use source::{Source, Stamp};
 pub use kernel::Kernel;
 #[cfg(test)] mod tests;
 
@@ -119,7 +121,7 @@ struct Spec {
 
 #[derive(Clone)]
 struct Page {
-    input: TilesToken,
+    input: source::Block,
     spec: Spec,
     coord: Coord,
     tile: Option<Arc<Tile>>,
@@ -202,7 +204,7 @@ fn compute(mask: &Tiles, spec: Spec, key: Coord) -> Vec<Page> {
     let nx = ow.div_ceil(SIDE);
     let ny = oh.div_ceil(SIDE);
     let mut pages = Vec::with_capacity(nx*ny);
-    let input = mask.token();
+    let input = source::Block::new(mask,lo,hi);
     for j in 0..ny {
         for i in 0..nx {
             pages.push(Page { input: input.clone(), spec, coord: [origin[0]+i as u32, origin[1]+j as u32], tile:None });

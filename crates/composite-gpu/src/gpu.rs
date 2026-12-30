@@ -558,7 +558,7 @@ impl Frame {
     ) {
         let capacity = self.sources.pages * RAW_PER_PAGE;
         let mut uploads = 0;
-        self.raw_cache.prepare(jobs, capacity, |slot, tile| {
+        let soft = self.raw_cache.prepare(jobs, capacity, |slot, tile| {
             write(
                 queue,
                 &self.sources.data,
@@ -569,6 +569,7 @@ impl Frame {
             );
             uploads += 1;
         });
+        let mut soft = soft.iter();
         self.stats.uploaded_tiles += uploads;
         self.stats.upload_bytes += u64::from(uploads) * tiles::BYTES as u64;
         self.stats.batches += 1;
@@ -584,11 +585,16 @@ impl Frame {
                 // the independent vector plane without enlarging a record.
                 let missing=u32::from(u16::MAX);
                 let vector=leaf.vector.as_ref().map_or(missing,|t|self.raw_cache.slot(t));
+                let mask = if leaf.soft.is_some() {
+                    soft.next().expect("one projection per feathered leaf")
+                } else {
+                    &leaf.mask
+                };
                 records.push([
                     leaf.color
                         .as_ref()
                         .map_or(missing, |t| self.raw_cache.slot(t)) | (vector<<16),
-                    leaf.mask
+                    mask
                         .as_ref()
                         .map_or(missing, |t| self.raw_cache.slot(t)) | (u32::from(s.vector_base)<<16),
                     s.mode | (u32::from(s.clipped) << 8) | (u32::from(s.opacity) << 16),
