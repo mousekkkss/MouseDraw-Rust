@@ -308,6 +308,31 @@ function Wait-PreviewSave([string]$Original = '') {
     throw 'No fully saved project with an idle recovery directory'
 }
 
+function Close-SavedPreview {
+    if (!$client.CloseMainWindow()) { throw 'Close request rejected' }
+    if (!$client.WaitForExit(20000)) {
+        $client.Refresh()
+        $waiting = @($client.Threads | ForEach-Object {
+            if ($_.ThreadState -eq 'Wait') { [string]$_.WaitReason } else { [string]$_.ThreadState }
+        } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" })
+        Write-Host "Native thread states $waiting"
+        if (!$client.MainWindowHandle) { throw 'Window closed but process stalled during teardown' }
+        $type = [NativeCanvasProbe]::Describe($client.MainWindowHandle)
+        Write-Host "Window class $type. Threads $($client.Threads.Count). CPU $($client.TotalProcessorTime)."
+        $probe = Read-SheetPixels $client.MainWindowHandle $false $false
+        throw "Window stayed open after save. Responding=$($client.Responding) sheet=$($probe | ConvertTo-Json -Compress)"
+    }
+    if ($client.ExitCode -ne 0) { throw "Unexpected exit $($client.ExitCode)" }
+    if (Test-Path -LiteralPath $trace -PathType Leaf) {
+        $checkpoints = @(Get-Content -LiteralPath $trace)
+        $windows = @($checkpoints | Where-Object { $_ -eq 'run' }).Count
+        $releases = @($checkpoints | Where-Object { $_ -eq 'destroyed' }).Count
+        if (!$windows -or $windows -ne $releases -or $checkpoints -contains 'missing-destroy') {
+            throw 'Missing native destruction acknowledgement'
+        }
+    }
+}
+
 function Test-ImagePaste {
     $scale = [NativeCanvasProbe]::GetDpiForWindow($handle) / 96.0
     if ($scale -le 0 -or $restored.Width/$scale -lt 990) { throw 'Expected desktop menubar' }
@@ -361,26 +386,7 @@ try {
         $project = Wait-PreviewSave
         $originalId = $client.Id
         Write-Host 'Saved one project. Closing the preview window'
-        if (!$client.CloseMainWindow()) { throw 'Close request rejected' }
-        if (!$client.WaitForExit(20000)) {
-            $client.Refresh()
-            $waiting = @($client.Threads | ForEach-Object {
-                if ($_.ThreadState -eq 'Wait') { [string]$_.WaitReason } else { [string]$_.ThreadState }
-            } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" })
-            Write-Host "Native thread states $waiting"
-            if (!$client.MainWindowHandle) { throw 'Window closed but process stalled during teardown' }
-            $type = [NativeCanvasProbe]::Describe($client.MainWindowHandle)
-            Write-Host "Window class $type. Threads $($client.Threads.Count). CPU $($client.TotalProcessorTime)."
-            $probe = Read-SheetPixels $client.MainWindowHandle $false $false
-            throw "Window stayed open after save. Responding=$($client.Responding) sheet=$($probe | ConvertTo-Json -Compress)"
-        }
-        if ($client.ExitCode -ne 0) { throw "Unexpected exit $($client.ExitCode)" }
-        if (Test-Path -LiteralPath $trace -PathType Leaf) {
-            $checkpoints = @(Get-Content -LiteralPath $trace)
-            if ($checkpoints -notcontains 'destroyed' -or $checkpoints -contains 'missing-destroy') {
-                throw 'Missing native destruction acknowledgement'
-            }
-        }
+        Close-SavedPreview
         $sourceStamp = (Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash
         $info.ArgumentList.Clear()
         $info.ArgumentList.Add($project)
@@ -395,6 +401,7 @@ try {
         if ($owned -eq $project -or (Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash -cne $sourceStamp) {
             throw 'Command-line import must preserve the selected MDS unchanged'
         }
+        $beforePaste = (Get-FileHash -LiteralPath $owned -Algorithm SHA256).Hash
         Write-Host 'Verified independent imported MDS and unchanged source'
     }
     if ($env:TEST_IMAGE_EXCHANGE -eq 'true') { Test-ImagePaste }
@@ -406,6 +413,17 @@ try {
     }
     if ((Get-FileHash -LiteralPath $source).Hash -cne $before) { throw 'The imported image changed' }
     if (!$client.Responding) { throw 'Application stopped processing events' }
+    if ($env:TEST_HISTORY_RELOAD -eq 'true') {
+        Close-SavedPreview
+        if ((Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash -cne $sourceStamp) {
+            throw 'Closing the import wrote to the original project'
+        }
+        if ($env:TEST_IMAGE_EXCHANGE -eq 'true' -and
+            (Get-FileHash -LiteralPath $owned -Algorithm SHA256).Hash -ceq $beforePaste) {
+            throw 'Clipboard changes did not reach the second saved project'
+        }
+        Write-Host 'Both processes exited normally. Verified both saved files after shutdown.'
+    }
     'Portable preview passed isolated window, import, input and restore checks.'
 } finally {
     if (Test-Path -LiteralPath $trace -PathType Leaf) {

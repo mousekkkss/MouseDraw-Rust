@@ -70,14 +70,16 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: win_deps
+        if: inputs.mode != 'candidate'
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target/release
             target/debug
-          key: win-x64-1.96-${{ inputs.mode }}-${{ hashFiles('**/Cargo.toml') }}
+          key: win-x64-1.96-${{ inputs.mode }}-full-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: win-x64-1.96-${{ inputs.mode }}-
       - name: Run the assigned Windows test packages
         if: matrix.task != 'package'
@@ -111,6 +113,24 @@ jobs:
           if ($result -ne 0 -or -not ($log -match 'test result: ok\. 1 passed')) {
             throw "The hosted Win32 clipboard test failed or was skipped."
           }
+      - name: Cache dependencies from the full native client, excluding workspace binaries
+        if: matrix.task == 'tests' && inputs.mode != 'candidate' && github.ref == 'refs/heads/main' && steps.win_deps.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $data = cargo metadata --locked --no-deps --format-version=1 | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$data.packages.Count) { throw 'Could not enumerate the workspace' }
+          $selectors = foreach ($package in $data.packages) { '-p'; $package.name }
+          cargo clean @selectors
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: matrix.task == 'tests' && inputs.mode != 'candidate' && github.ref == 'refs/heads/main' && steps.win_deps.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release
+            target/debug
+          key: ${{ steps.win_deps.outputs.cache-primary-key }}
       - name: Release-mode executable
         if: matrix.task == 'package'
         run: cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows
@@ -174,7 +194,9 @@ jobs:
         with:
           gradle-version: '8.13'
           cache-disabled: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: arm_deps
+        if: inputs.mode != 'candidate'
         with:
           path: |
             ~/.cargo/registry/index
@@ -286,3 +308,23 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
+      - name: Exclude local crates and generated libraries from the dependency cache
+        if: inputs.platform != 'android-ui' && inputs.platform != 'android-trial' && inputs.mode != 'candidate' && github.ref == 'refs/heads/main' && steps.arm_deps.outputs.cache-hit != 'true'
+        shell: python
+        run: |
+          import json, subprocess
+          metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version=1"]))
+          packages = [flag for item in metadata["packages"] for flag in ("-p", item["name"])]
+          assert packages
+          subprocess.run(["cargo", "clean", "--target", "aarch64-linux-android", *packages], check=True)
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: inputs.platform != 'android-ui' && inputs.platform != 'android-trial' && inputs.mode != 'candidate' && github.ref == 'refs/heads/main' && steps.arm_deps.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/aarch64-linux-android
+            target/release
+            target/debug
+            ~/.gradle/caches/modules-2
+          key: ${{ steps.arm_deps.outputs.cache-primary-key }}
