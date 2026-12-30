@@ -2416,6 +2416,7 @@ dependencies = [
  "mousedraw-fill",
  "mousedraw-filters",
  "mousedraw-guides",
+ "mousedraw-legacy",
  "mousedraw-mds",
  "mousedraw-paths",
  "mousedraw-style",
@@ -2583,6 +2584,7 @@ dependencies = [
  "wgpu",
  "windows-sys 0.59.0",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

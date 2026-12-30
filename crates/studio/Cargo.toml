@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
+device-trial = ["diagnostics"]
 diagnostics = ["mousedraw-preview/diagnostics", "mousedraw-coop/diagnostics", "dep:windows-sys", "dep:libc"]
 
 [target.'cfg(windows)'.dependencies]
@@ -69,3 +70,6 @@ sha2 = "0.10"
 tempfile = "3"
 
 mousedraw-psd = { path = "../psd" }
+
+[dev-dependencies]
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }

@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+mousedraw-legacy = { path = "../legacy" }
 mousedraw-guides = { path = "../guides" }
 mousedraw-style = { path = "../style" }
 mousedraw-fill = { path = "../fill" }
