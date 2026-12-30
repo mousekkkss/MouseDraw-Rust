@@ -3,6 +3,7 @@ use crate::*;
 mod contracts;
 mod contact;
 mod deposition;
+mod wet_edges;
 mod drivers;
 mod second;
 mod recipes;

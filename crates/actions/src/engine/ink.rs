@@ -33,6 +33,14 @@ pub(super) fn supports(v: &Value) -> bool {
         return false;
     }
     if !inputs["closed_fill"].is_null() && !inputs["closed_fill"].is_boolean() { return false; }
+    let edge = &inputs["wet_edges"];
+    if !edge.is_null() && !edge.as_object().is_some_and(|fields| {
+        fields.iter().all(|(k, v)| v.as_f64().is_some_and(|n| match k.as_str() {
+            "strength" => (0. ..=1.).contains(&n),
+            "width" => (0.01f32..=0.45).contains(&(n as f32)),
+            _ => false,
+        }))
+    }) { return false; }
     let deposition = &inputs["deposition"];
     if !deposition.is_null() && !deposition.as_object().is_some_and(|fields| {
         fields.iter().all(|(k, v)| matches!(k.as_str(), "adhesion" | "glaze")

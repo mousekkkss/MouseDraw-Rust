@@ -87,6 +87,24 @@ fn stroke_paper_coordinates_survive_local_recipe_replay() {
     assert_replays(b);
 }
 
+#[test]
+fn wet_boundaries_replay_with_local_images_and_validate_named_properties() {
+    for width in [0.01, 0.12, 0.45] {
+        let mut b = pictured();
+        b.controls.wet_edges = Some(mousedraw_ink::WetEdges { strength: 0.6, width });
+        b.controls.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.03, glaze: 0.75 });
+        assert!(b.has_wet_edges(Tool::Brush));
+        for bad in [json!([0.6,0.2]), json!({"strength":1.2}), json!({"width":0.}),
+            json!({"width":0.46}), json!({"strength":true}), json!({"radius":12})]
+        {
+            let (_, mut data) = recorded(&b);
+            data["native"]["brush"]["controls"]["wet_edges"] = bad;
+            assert!(!Step::new("湿边参数越界",data).available());
+        }
+        assert_replays(b);
+    }
+}
+
 fn assert_replays(b: Brush) {
     let (spec, op) = recorded(&b);
     let ids = &op["localImages"];

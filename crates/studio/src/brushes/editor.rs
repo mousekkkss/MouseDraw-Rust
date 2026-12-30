@@ -1041,6 +1041,12 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "取色", &mut b.color_pickup);
             ui.checkbox(&mut b.wet_alpha, "透明湿混");
             fraction(ui, "颜料耗尽", &mut b.dryout);
+            let mut edge = b.controls.wet_edges.unwrap_or_default();
+            fraction(ui, "笔触湿边", &mut edge.strength);
+            if edge.strength > 0. {
+                slider(ui, "湿边宽度", &mut edge.width, 0.01, 0.45, "%", false);
+            }
+            b.controls.wet_edges = (edge.strength > 0.).then_some(edge);
             fraction(ui, "湿边扩散", &mut b.bleed_spread);
             fraction(ui, "湿边罩染", &mut b.bleed_glaze);
         }

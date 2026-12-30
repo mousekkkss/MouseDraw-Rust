@@ -83,7 +83,7 @@ fn synthetic_tool(ribbon: bool) -> Vec<u8> {
             ),
             table(
                 "Variant",
-                "CREATE TABLE Variant (VariantID INTEGER, BrushSize REAL, BrushThickness REAL, BrushSizeEffector BLOB, BrushPatternImageArray TEXT, BrushRotationEffector INTEGER, BrushFlow REAL, Opacity INTEGER, BrushRibbon INTEGER)",
+                "CREATE TABLE Variant (VariantID INTEGER, BrushSize REAL, BrushThickness REAL, BrushSizeEffector BLOB, BrushPatternImageArray TEXT, BrushRotationEffector INTEGER, BrushFlow REAL, Opacity INTEGER, BrushRibbon INTEGER, BrushUseWaterEdge INTEGER)",
                 3,
             ),
             table(
@@ -117,6 +117,7 @@ fn synthetic_tool(ribbon: bool) -> Vec<u8> {
                 number(65),
                 number(87),
                 number(u8::from(ribbon)),
+                number(1),
             ],
         )],
     );
@@ -136,6 +137,9 @@ fn sut_regular_tables_are_decoded_without_opening_a_database() {
     let b = &p.brush;
     assert_eq!(b.size, 41.0);
     assert_eq!(b.flow, 0.65);
+    assert_eq!(b.controls.wet_edges, Some(mousedraw_ink::WetEdges {
+        strength: 0.65, width: 0.12,
+    }));
     assert_eq!(b.ratio, 0.8);
     assert_eq!(b.minimum_size, 0.25);
     assert!(b.pressure_size && b.follow_azimuth);

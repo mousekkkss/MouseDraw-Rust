@@ -69,6 +69,10 @@ fn deposition(from: &Value, glaze: &str) -> Option<mousedraw_ink::Deposition> {
     (adhesion > 0. || glaze > 0.).then_some(mousedraw_ink::Deposition { adhesion, glaze })
 }
 
+fn wet_edges(strength: f32, width: f32) -> Option<mousedraw_ink::WetEdges> {
+    (strength > 0.).then_some(mousedraw_ink::WetEdges { strength, width: width.clamp(0.01, 0.45) })
+}
+
 pub(super) const SMUDGE_POWER: f64 = 0.55;
 
 pub(super) fn smudge_strength(raw: &Value, power: f64) -> f32 {
@@ -372,9 +376,10 @@ pub(crate) fn painter(
             preset.warn("未找到内嵌纸纹，已停用该纹理");
         }
     }
-    if flag(mix, "mix-wet") || n(stroke, "wet-edges", 0.0) > 0.0 {
-        preset.warn("湿边与颜料扩散以本机湿混色近似");
+    if flag(mix, "mix-wet") {
+        preset.warn("颜料扩散以本机湿混色近似");
     }
+    brush.controls.wet_edges = wet_edges(unit(stroke, "wet-edges", 0.), 0.12);
     brush.controls.head_profile = head_profile(&source["head - profile"], &mut preset);
     brush.controls.deposition = deposition(stroke, "glaze-strokes");
     let source_effect = procedural_paper
@@ -642,6 +647,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     if flag(painter, "enabled") {
         b.controls.head_profile = head_profile(&painter["profile"], &mut preset);
         b.controls.deposition = deposition(painter, "glaze");
+        b.controls.wet_edges = wet_edges(unit(painter, "wetEdges", 0.), 0.12);
         b.flat_deposit=text(painter,"deposit")=="flat";
         let per_tip=flag(advanced,"enabled") && flag(tex,"enabled")
             && (flag(tex,"perTip") || controls(&tex["depth"],0.).iter()
@@ -987,6 +993,9 @@ fn advanced_settings(
         });
     }
     let paint = &a["paint"];
+    let painter_edge = b.controls.wet_edges.map_or(0., |w| w.strength);
+    let paint_edge = if flag(paint, "enabled") { unit(paint, "wetEdges", 0.) } else { 0. };
+    b.controls.wet_edges = wet_edges(painter_edge.max(paint_edge), n(paint, "edgeWidth", 0.12));
     if flag(paint, "enabled") && flag(paint, "airbrush") {
         b.airbrush_hz = n(paint, "rate", 24.0);
         b.spray_flow = unit(paint, "sprayFlow", 0.32);

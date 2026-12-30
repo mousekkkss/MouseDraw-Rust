@@ -182,6 +182,7 @@ impl Strip {
         self.sheet.journal = !dst.has_baseline() && (brush.needs_length() || brush.uses_liquid());
         if brush.needs_length() { self.log.push(Some(p)); }
         self.cursor.step(&self.pen, brush, &mut self.sheet, dst, p, out);
+        self.sheet.resolve_wet(brush, &self.pen, dst);
     }
 
     pub(crate) fn seal(&mut self, b: &mut Brush, end: InkPoint, dst: &mut impl Surface, out: &mut Vec<Dab>) {
@@ -220,6 +221,7 @@ impl Strip {
             z.dab.y += (0.5 * length) as f32;
             self.sheet.draw(&self.pen, b, dst, Patch { a, z, index, start: 0., stop: 1., length });
         }
+        self.sheet.resolve_wet(b, &self.pen, dst);
     }
 }
 
@@ -420,13 +422,14 @@ impl Vertex {
 
 fn cut(v: f64) -> u32 { (v - 0.50000001).ceil() as u32 }
 
-const TILE: usize = 32;
+const TILE: usize = crate::wet::SIDE;
 const AREA: usize = TILE * TILE;
 #[derive(Default)]
 struct Sheet {
     pages: HashMap<(u32, u32), Page>,
     originals: Originals,
     journal: bool,
+    wet: Option<Box<crate::wet::Pending>>,
 }
 #[derive(Default)]
 struct Page {
@@ -459,6 +462,13 @@ fn directions<'a>(p: &Projection<'a>) -> impl Iterator<Item = (u8, Arm)> + 'a {
 }
 
 impl Sheet {
+    fn resolve_wet(&mut self, brush: &Brush, pen: &Pen, dst: &mut impl Surface) {
+        if let Some(mut pending) = self.wet.take() {
+            pending.resolve(self, dst, brush, pen.tool, pen.color[3]);
+            self.wet = Some(pending);
+        }
+    }
+
     fn draw(&mut self, pen: &Pen, b: &Brush, dst: &mut impl Surface, patch: Patch) {
         let Patch { a, z, index, start, stop, length } = patch;
         let Some(source) = b.tip_at(index) else { return; };
@@ -560,13 +570,14 @@ impl Sheet {
         let mask = dst.mask_paint();
         let locked = !mask && dst.alpha_lock();
         let deposition = b.deposition(pen.tool, mask);
+        let wet = b.has_wet_edges(pen.tool);
         if locked && pen.tool == Tool::Eraser { return; }
         let cap = if pen.tool == Tool::Eraser { unit(b.opacity) } else { mul(unit(b.opacity), pen.color[3]) };
         if cap == 0 { return; }
         let mut output = [[0;4]; TILE];
         while x < end {
             let old = dst.row(x, y);
-            let selection = dst.mask(x, y);
+            let selection = if wet { None } else { dst.mask(x, y) };
             let col = x as usize % TILE;
             let n = (end - x) as usize;
             let n = n.min(old.len()).min(TILE - col).min(selection.map_or(n, |v| v.len()));
@@ -578,7 +589,7 @@ impl Sheet {
             output[..n].copy_from_slice(&old[..n]);
             for i in 0..n {
                 let bound = selection.map_or(cap, |s| mul(cap, s[i]));
-                if bound == 0 || (locked && old[i][3] == 0) { continue; }
+                if bound == 0 || (!wet && locked && old[i][3] == 0) { continue; }
                 let at = x + i as u32;
                 let Some(q) = sample(at) else { continue; };
                 if q.density * 65535. < 0.5 { continue; }
@@ -615,6 +626,7 @@ impl Sheet {
                     paint[k].color.add_density(base, q.color, q.density);
                     paint[k].peak = paint[k].peak.max(q.peak);
                 }
+                if wet { continue; }
                 let Some(plane) = &page.ink else { continue; };
                 let Pigment { color: Deposit { original, paint }, peak } = plane[k];
                 if paint[3] == 0 { continue; }
@@ -639,6 +651,9 @@ impl Sheet {
                     last = i + 1;
                 }
             }
+            if wet && page.is_some() {
+                self.wet.get_or_insert_with(Default::default).touch(x, y, n);
+            }
             if first < last && self.journal {
                 self.originals.save(dst, x + first as u32, x + last as u32, y);
             }
@@ -650,6 +665,40 @@ impl Sheet {
                 first += size;
             }
             x += n as u32;
+        }
+    }
+}
+
+impl crate::wet::Source for Sheet {
+    fn contains_ink(&self, key: (u32,u32)) -> bool {
+        self.pages.get(&key).is_some_and(|p| p.ink.is_some())
+    }
+
+    fn read_ink(&self, key: (u32,u32), first: usize, out: &mut [crate::wet::Cell],
+        brush: &Brush, transfer: crate::deposition::Transfer)
+    {
+        let Some(page) = self.pages.get(&key) else { return };
+        let Some(plane) = &page.ink else { return };
+        let tip = brush.dual.as_ref().filter(|d| d.strength > 0.);
+        for (i, dst) in out.iter_mut().enumerate() {
+            let k = first + i;
+            let p = plane[k];
+            let second = page.mask.as_ref().map_or(0, |v| v[k]);
+            *dst = crate::wet::Cell::from(p.color, p.peak, second, tip, transfer);
+        }
+    }
+
+    fn apply_ink(&mut self, dst: &mut impl Surface, x: u32, y: u32, pixels: &[Color]) {
+        if self.journal {
+            self.originals.save(dst, x, x + pixels.len() as u32, y);
+        }
+        let mut i = 0;
+        while i < pixels.len() {
+            let row = dst.row_mut(x + i as u32, y);
+            let n = row.len().min(pixels.len() - i);
+            assert!(n > 0, "empty writable ribbon span");
+            row[..n].copy_from_slice(&pixels[i..i+n]);
+            i += n;
         }
     }
 }

@@ -911,6 +911,9 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     c.paper_gradation = Some(0.6);
     assert!(postcard::to_allocvec(c).is_err());
     c.paper_gradation = None;
+    c.wet_edges = Some(mousedraw_ink::WetEdges { strength: 0.83, width: 0.095 });
+    assert!(postcard::to_allocvec(c).is_err());
+    c.wet_edges = None;
     c.closed_fill = true;
     assert!(postcard::to_allocvec(c).is_err());
     c.closed_fill = false;

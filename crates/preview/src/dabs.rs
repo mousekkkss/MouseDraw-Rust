@@ -545,6 +545,10 @@ mod tests {
         spec.brush.controls.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.57, glaze: 1. });
         assert!(draw(&spec).is_none());
         spec.brush.controls.deposition = None;
+        spec.brush.controls.wet_edges = Some(mousedraw_ink::WetEdges { strength: 0.59, width: 0.12 });
+        assert!(spec.brush.has_wet_edges(spec.tool));
+        assert!(draw(&spec).is_none());
+        spec.brush.controls.wet_edges = None;
         spec.brush.tilt = true;
         spec.brush.paper = Some(Default::default());
         spec.brush.texture = Texture::new(1,1,vec![65535]);

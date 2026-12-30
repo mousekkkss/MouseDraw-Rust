@@ -107,6 +107,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
     );
     channel!(
         11,
+        controls.wet_edges,
         dryout,
         bleed_spread,
         bleed_glaze,
@@ -708,24 +709,29 @@ mod tests {
         let mut draft = open(&mut cat);
         let before = draft.value.clone();
         let controls = Some(mousedraw_ink::Deposition { adhesion: 0.2, glaze: 0.75 });
+        let rim = Some(mousedraw_ink::WetEdges { strength: 0.73, width: 0.32 });
         draft.value.switch(7,true);
         draft.value.switch(11,true);
         draft.value.brush.controls.deposition = controls;
+        draft.value.brush.controls.wet_edges = rim;
         draft.value.brush.bleed_glaze = 0.31;
         draft.record(before.clone(), Group::Single, 1.);
         draft.step(false);
         assert!(draft.value == before);
         draft.step(true);
         assert_eq!(draft.value.effective().controls.deposition, controls);
+        assert_eq!(draft.value.effective().controls.wet_edges, rim);
         draft.value.switch(11,false);
         let applied = cat.apply_draft(&draft,false).unwrap();
         assert_eq!(applied.controls.deposition, controls);
         assert_eq!(applied.bleed_glaze, 0.);
+        assert_eq!(applied.controls.wet_edges, None);
         cat.choices = serde_json::from_slice(&serde_json::to_vec(&cat.choices).unwrap()).unwrap();
         let mut reopened = open(&mut cat);
         assert_eq!(reopened.value.effective().controls.deposition, controls);
         reopened.value.switch(11,true);
         assert_eq!(reopened.value.effective().bleed_glaze, 0.31);
+        assert_eq!(reopened.value.effective().controls.wet_edges, rim);
     }
 
     #[test]

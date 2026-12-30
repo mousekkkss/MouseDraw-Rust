@@ -25,6 +25,12 @@ pub(super) struct Plane {
 }
 
 impl Layers {
+    // Non-transporting tools share plane zero across all symmetry arms.
+    pub(super) fn ink(&self, key: Key) -> Option<(&Page, Option<&[u16]>)> {
+        let p = self.planes.first()?.pages.get(&key)?;
+        Some((p.a.as_ref()?, p.b.as_deref()))
+    }
+
     pub(super) fn plane(&mut self, index: usize, arm: Arm) -> &mut Plane {
         if index >= self.planes.len() {
             self.planes.resize_with(index + 1, || Plane {
@@ -44,7 +50,7 @@ impl Plane {
     pub(super) fn record(
         &mut self, surface: &impl Surface, mut x: u32, stop: u32, y: u32, tool: Tool,
         mark: Mark, head: &Head<'_>, variants: &[Head<'_>], dynamic: bool,
-        material: bool, fine: bool,
+        material: bool, fine: bool, wet: bool,
     ) {
         let dab = mark.dab;
         let row = y as usize % SIDE;
@@ -52,7 +58,7 @@ impl Plane {
         while x < stop {
             let column = x as usize % SIDE;
             let src = surface.row(x, y);
-            let selection = surface.mask(x, y);
+            let selection = if wet { None } else { surface.mask(x, y) };
             let mut n = (stop - x) as usize;
             n = n.min(SIDE - column).min(src.len());
             if let Some(mask) = selection { n = n.min(mask.len()); }
@@ -175,7 +181,14 @@ impl Raster {
                             if masks.rows[row] != 0 {
                                 let x = i * SIDE as u32;
                                 let y = j * SIDE as u32 + row as u32;
-                                self.combine_dual(surface, masks, &paint, x, y, x);
+                                if brush.has_wet_edges(tool) {
+                                    let first = masks.rows[row].trailing_zeros();
+                                    let end = SIDE as u32 - masks.rows[row].leading_zeros();
+                                    self.wet.get_or_insert_with(Default::default)
+                                        .touch(x + first, y, (end - first) as usize);
+                                } else {
+                                    self.combine_dual(surface, masks, &paint, x, y, x);
+                                }
                             }
                         }
                     }

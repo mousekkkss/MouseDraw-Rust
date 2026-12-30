@@ -63,6 +63,8 @@ pub struct Controls {
     /// bake this sensor response into the cached material texture.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
     pub paper_gradation: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
+    pub wet_edges: Option<crate::WetEdges>,
 }
 
 fn off(flag: &bool) -> bool {
@@ -98,6 +100,7 @@ impl<'de> Deserialize<'de> for Controls {
                 count, scatter, background, spacing, roundness, angle, angle_range,
                 force_direction, size, flow, opacity, head_profile: Curve::default(), ribbon: None, closed_fill: false,
                 paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
+                wet_edges: None,
             });
         }
         #[derive(Default, Deserialize)]
@@ -121,6 +124,7 @@ impl<'de> Deserialize<'de> for Controls {
             paper_surface: Option<crate::PaperSurface>,
             deposition: Option<crate::Deposition>,
             paper_gradation: Option<f32>,
+            wet_edges: Option<crate::WetEdges>,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -132,6 +136,7 @@ impl<'de> Deserialize<'de> for Controls {
             paper_motion: c.paper_motion, paper_surface: c.paper_surface,
             deposition: c.deposition,
             paper_gradation: c.paper_gradation,
+            wet_edges: c.wet_edges,
         })
     }
 }
@@ -152,6 +157,7 @@ impl Default for Controls {
             opacity: vec![],
             head_profile: Curve::default(), ribbon: None, closed_fill: false,
             paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
+            wet_edges: None,
         }
     }
 }
@@ -171,6 +177,7 @@ impl Controls {
         }
         self.deposition = self.deposition.and_then(crate::Deposition::normalized);
         self.paper_gradation = self.paper_gradation.map(fraction).filter(|v| *v > 0.);
+        self.wet_edges = self.wet_edges.and_then(crate::WetEdges::normalized);
         self.head_profile.normalize();
         if self.head_profile.0.as_slice() == [[0., 0.], [1., 1.]] {
             self.head_profile.0.clear();

@@ -31,6 +31,8 @@ mod contour;
 mod controls;
 mod deposition;
 pub use deposition::Deposition;
+mod wet;
+pub use wet::WetEdges;
 mod dual;
 mod dynamics;
 mod head;
@@ -518,6 +520,7 @@ impl Brush {
     pub fn stable_transfer(&self) -> bool {
         (self.dynamic_ceiling() || !self.controls.flow.is_empty())
             && self.controls.deposition.is_none()
+            && self.controls.wet_edges.is_none()
             && !self.has_head_profile()
             && !self.controls.closed_fill
             && !self.has_ribbon()
@@ -549,6 +552,7 @@ impl Brush {
     pub fn continuous(&self, tool: Tool) -> bool {
         tool != Tool::Smudge
             && self.controls.deposition.is_none()
+            && self.controls.wet_edges.is_none()
             && !self.has_head_profile()
             && !self.controls.closed_fill
             && !self.has_ribbon()

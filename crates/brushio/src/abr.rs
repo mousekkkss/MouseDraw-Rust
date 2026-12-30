@@ -261,7 +261,9 @@ impl Resources<'_> {
             b.grain = b.grain.max(0.73);
         }
         if flag(raw, "Wtdg") {
-            preset.warn("湿边效果需另行核对");
+            b.controls.wet_edges = Some(mousedraw_ink::WetEdges {
+                strength: 0.72, ..Default::default()
+            });
         }
         if flag(raw, "useTexture") {
             if let Some(paper) = self.papers.get(text(&raw["Txtr"], "Idnt")) {

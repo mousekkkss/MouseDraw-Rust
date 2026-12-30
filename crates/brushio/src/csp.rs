@@ -421,6 +421,11 @@ fn convert(
         b.scatter = size / (2.0 * b.size);
         preset.warn("喷雾使用颗粒直径及散布近似");
     }
+    if active("BrushUseWaterEdge") {
+        b.controls.wet_edges = Some(mousedraw_ink::WetEdges {
+            strength: 0.65, ..Default::default()
+        });
+    }
     if active("BrushUseWaterColor") {
         b.wet_alpha = active("BrushMixAlpha");
         b.color_pickup = percent("BrushMixColor", 0.25);

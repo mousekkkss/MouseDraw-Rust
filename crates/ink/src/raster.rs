@@ -12,7 +12,7 @@ mod dual;
 
 /// A partially opaque stroke composites against the untouched pixel. A hard
 /// opaque contour needs extra pages only for pixels on its antialiased edge.
-const SIDE: usize = 32;
+const SIDE: usize = crate::wet::SIDE;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Deposit {
@@ -171,6 +171,7 @@ pub(crate) struct Raster {
     changes: Vec<Color>,
     drag: DragRows,
     dual: Option<Box<dual::Layers>>,
+    wet: Option<Box<crate::wet::Pending>>,
     pull: pull::Rows,
     paper: round::Samples,
     #[cfg(test)]
@@ -182,6 +183,15 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
+    pub(crate) fn resolve_wet(
+        &mut self, surface: &mut impl Surface, brush: &Brush, tool: Tool, alpha: u16,
+    ) {
+        if let Some(mut pending) = self.wet.take() {
+            pending.resolve(self, surface, brush, tool, alpha);
+            self.wet = Some(pending);
+        }
+    }
+
     pub fn checkpoint(&mut self) {
         if self.epochs.len() == 2 {
             self.epochs.remove(0);
@@ -275,6 +285,7 @@ impl Raster {
         let flow = dab.flow;
         let mask_paint = surface.mask_paint();
         let deposition = brush.deposition(tool, mask_paint);
+        let wet = brush.has_wet_edges(tool);
         let locked = !mask_paint && surface.alpha_lock();
         let custom =
             tool == Tool::Brush && !mask_paint && brush.paint_mode != crate::PaintMode::default();
@@ -373,7 +384,7 @@ impl Raster {
                 let (x, stop) = oval.as_ref().map_or((x, stop), |r| r.clip(y, x, stop));
                 if x < stop {
                     plane.record(surface, x, stop, y, tool, mark, &head, &variants, peaks,
-                        material, fine);
+                        material, fine, wet);
                 }
             }
             return;
@@ -485,7 +496,9 @@ impl Raster {
                     }
                 }
                 let pixels = surface.row(x, y);
-                let mask = surface.mask(x, y);
+                // A selection clips the transfer, not the underlying
+                // pigment. Otherwise its border would produce a dark rim.
+                let mask = if wet { None } else { surface.mask(x, y) };
                 let mut n = pixels.len().min((right - x) as usize);
                 if let Some(values) = mask {
                     n = n.min(values.len());
@@ -562,7 +575,7 @@ impl Raster {
                 self.changes.extend_from_slice(&pixels[..n]);
                 for i in 0..n {
                     let src = pixels[i];
-                    if (locked || tool == Tool::Eraser) && src[3] == 0 {
+                    if !wet && (locked || tool == Tool::Eraser) && src[3] == 0 {
                         continue;
                     }
                     if continuous
@@ -646,6 +659,7 @@ impl Raster {
                         paint[3] = amount;
                         (src, paint)
                     };
+                    if wet { continue; }
                     let density = deposition.map_or(paint[3], |effect| {
                         effect.coverage(paint[3], peak, base[3])
                     });
@@ -684,10 +698,50 @@ impl Raster {
                         last = i + 1;
                     }
                 }
-                self.flush(surface, x, y, first, last);
+                if wet {
+                    if page.is_some() {
+                        self.wet.get_or_insert_with(Default::default).touch(x, y, n);
+                    }
+                } else {
+                    self.flush(surface, x, y, first, last);
+                }
                 x += n as u32;
             }
         }
+    }
+}
+
+impl crate::wet::Source for Raster {
+    fn contains_ink(&self, key: Key) -> bool {
+        match &self.dual {
+            Some(layers) => layers.ink(key).is_some(),
+            None => self.pages.contains_key(&key),
+        }
+    }
+
+    fn read_ink(&self, key: Key, first: usize, out: &mut [crate::wet::Cell],
+        brush: &Brush, transfer: crate::deposition::Transfer)
+    {
+        let (page, mask, tip) = if let Some(layers) = &self.dual {
+            let Some((page, mask)) = layers.ink(key) else { return };
+            (page, mask, brush.dual.as_ref())
+        } else {
+            let Some(page) = self.pages.get(&key) else { return };
+            // A paired, same-centre dual head is already part of coverage.
+            (page, None, None)
+        };
+        for (i, dst) in out.iter_mut().enumerate() {
+            let k = first + i;
+            let peak = page.peaks.as_ref().map_or(u16::MAX, |v| v[k]);
+            let second = mask.map_or(0, |v| v[k]);
+            *dst = crate::wet::Cell::from(page.data[k], peak, second, tip, transfer);
+        }
+    }
+
+    fn apply_ink(&mut self, dst: &mut impl Surface, x: u32, y: u32, pixels: &[Color]) {
+        self.changes.clear();
+        self.changes.extend_from_slice(pixels);
+        self.flush(dst, x, y, 0, pixels.len());
     }
 }
 

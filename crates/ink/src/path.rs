@@ -576,6 +576,9 @@ impl Stroke {
             let movement = before.map_or([0.; 2], |p| [p.x - point.x, p.y - point.y]);
             raster.resolve_dual(surface, brush, tip, tool, self.color[3], movement);
         }
+        if brush.has_wet_edges(tool) {
+            raster.resolve_wet(surface, brush, tool, self.color[3]);
+        }
     }
 }
 

@@ -388,6 +388,40 @@ fn procedural_heads_have_independent_controls_and_no_implicit_spray_or_wetness()
 }
 
 #[test]
+fn wet_edges_use_the_stronger_enabled_source_and_the_authored_width() {
+    use mousedraw_ink::WetEdges;
+    let mut raw = parameters();
+    raw["stroke-properties"]["wet-edges"] = json!(0.4375);
+    let bytes = zip(&[("properties.json", raw.to_string().as_bytes())]);
+    let p = import("edge.prbr", &bytes).unwrap().remove(0);
+    assert!(!p.warnings.iter().any(|s| s.contains("湿边")));
+    for t in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+        let brush = p.for_tool(t);
+        assert_eq!(brush.controls.wet_edges, Some(WetEdges { strength: 0.4375, width: 0.12 }));
+        assert_eq!(brush.has_wet_edges(t), t != Tool::Smudge);
+    }
+    for (painter, advanced, paint, value, expected) in [
+        (false,false,true,0.81,None),
+        (false,true,false,0.81,None),
+        (true,false,true,0.81,Some((0.5,0.12))),
+        (true,true,false,0.81,Some((0.5,0.27))),
+        (true,true,true,0.35,Some((0.5,0.27))),
+        (true,true,true,0.81,Some((0.81,0.27))),
+        (false,true,true,0.81,Some((0.81,0.27))),
+    ] {
+        let raw = json!({"tip":"round","size":19,
+            "painter":{"version":1,"enabled":painter,"wetEdges":0.5},
+            "advanced":{"enabled":advanced,"paint":{"enabled":paint,"edgeWidth":0.27,"wetEdges":value}}
+        });
+        let b = legacy_parameters(&raw).unwrap();
+        assert_eq!(b.controls.wet_edges, expected.map(|(strength,width)| WetEdges { strength, width }));
+        let saved = serde_json::to_vec(&b).unwrap();
+        let restored: Brush = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.normalized().controls.wet_edges, b.controls.wet_edges);
+    }
+}
+
+#[test]
 fn deposition_is_bound_to_the_source_switch_and_separate_from_bleed_glaze() {
     use mousedraw_ink::Deposition;
     let mut raw = parameters();
@@ -1184,6 +1218,7 @@ fn abr_modern_versions_join_descriptors_by_id_not_section_order() {
         &[
             ("Nm  ", tagged("TEXT", unicode("交叉引用"))),
             ("Brsh", tagged("Objc", shape)),
+            ("Wtdg", tagged("bool", vec![1])),
             (
                 "toolOptions",
                 tagged(
@@ -1218,6 +1253,9 @@ fn abr_modern_versions_join_descriptors_by_id_not_section_order() {
             .concat();
             let p = import("x.abr", &bytes).unwrap().remove(0);
             assert_eq!(p.name, "交叉引用");
+            assert_eq!(p.brush.controls.wet_edges, Some(mousedraw_ink::WetEdges {
+                strength: 0.72, width: 0.12,
+            }));
             assert_eq!(p.brush.flow, 0.25);
             assert_eq!(p.brush.ratio, 0.85);
             assert_eq!(p.brush.tip.unwrap().coverage(), &[0, 2, 65535]);
