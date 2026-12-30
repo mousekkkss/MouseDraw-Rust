@@ -32,19 +32,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Record runner and install a consistent CJK test font
+      - name: Check the public source tree and record runner details
         run: |
           python3 tools/public_tree.py
           mkdir -m 700 "$XDG_RUNTIME_DIR"
-          packages=(fonts-wqy-zenhei)
-          if [[ "$MOUSEDRAW_CASE" == 'handoff' || "$MOUSEDRAW_CASE" == 'projection' || "$MOUSEDRAW_CASE" == 'smoke' ]]; then
-            packages+=(mesa-vulkan-drivers)
-          fi
-          if ! sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends "${packages[@]}"; then
-            sudo apt-get -o Acquire::Retries=3 update -qq
-            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${packages[@]}"
-          fi
-          test -s "$MOUSEDRAW_CI_FONT"
           {
             echo "Synthetic $MOUSEDRAW_CASE on a shared Linux runner. No pen hardware or display. Projection uses software Vulkan."
             git rev-parse HEAD
@@ -59,6 +50,12 @@ jobs:
             target/release
           key: ui-1.96-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: ui-1.96-
+      - name: Build the shared release test binary while installing test dependencies
+        run: |
+          bash tools/runner-packages.sh "$MOUSEDRAW_CASE" &
+          packages_pid=$!
+          cargo test --release --locked -p mousedraw-studio --lib --no-run
+          wait "$packages_pid"
       - name: Replay native interaction and measure event, layout and tessellation costs
         if: inputs.suite == 'ui'
         run: |

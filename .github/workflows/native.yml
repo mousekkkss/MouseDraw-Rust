@@ -36,6 +36,12 @@ env:
 jobs:
   windows:
     if: inputs.platform != 'android'
+    # The package and the full release tests reuse the same dependency
+    # cache. Keep their link steps independent and require both to pass.
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ${{ fromJSON(inputs.mode == 'preview' && '["tests","package"]' || '["tests"]') }}
     runs-on: windows-2025
     timeout-minutes: 50
     steps:
@@ -53,6 +59,7 @@ jobs:
           key: win-x64-1.96-${{ inputs.mode }}-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: win-x64-1.96-${{ inputs.mode }}-
       - name: Test Win32 input, native shell, project locks and file recovery
+        if: matrix.task == 'tests'
         run: |
           if ("${{ inputs.mode }}" -eq "preview") {
             cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
@@ -60,13 +67,13 @@ jobs:
             cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
           }
       - name: Release-mode executable
-        if: inputs.mode == 'preview'
+        if: matrix.task == 'package'
         run: cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows
       - name: Portable archive and per-user installer
-        if: inputs.mode == 'preview'
+        if: matrix.task == 'package'
         run: ./tools/package-windows.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.mode == 'preview'
+        if: matrix.task == 'package'
         with:
           name: Windows-x64
           path: out/*

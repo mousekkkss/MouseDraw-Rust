@@ -406,7 +406,10 @@ fn offscreen_preview_respects_clipping_and_coverage() {
 fn offscreen_draw_and_readback() {
     use std::io::Write;
     let mut gpu = pollster::block_on(gpu::Gpu::offscreen()).unwrap();
-    println!("Offscreen adapter: {}", gpu.label);
+    let compact=std::env::var("MOUSEDRAW_SETTLE").as_deref()==Ok("compact");
+    println!("Offscreen adapter: {}, compact warm-up: {compact}", gpu.label);
+    let mut frames=0;
+    let mut folded=0;
     for (name, android, w, h) in [
         ("desktop", false, 1664, 940),
         ("workspace-portrait",false,800,1200),
@@ -632,9 +635,25 @@ fn offscreen_draw_and_readback() {
             view_formats: &[],
         });
         let tv = tex.create_view(&Default::default());
+        // A push still tests every layout, gesture and resulting framebuffer.
+        // Settle repeated widget and fade-in passes without rasterizing every
+        // redundant full window on a CPU adapter. Always preserve texture
+        // updates in order. Dispatch and PR checks render every iteration.
+        let mut show=|gpu:&mut gpu::Gpu,d:&Desk,out:egui::FullOutput,meaningful:bool|{
+            if !compact || meaningful || name.starts_with("generation-") || name.starts_with("dual-"){
+                gpu.draw(&d.context,out,&tv,[w,h]);
+                frames+=1;
+            } else {
+                for (id,delta) in &out.textures_delta.set{
+                    gpu.renderer.update_texture(&gpu.device,&gpu.queue,*id,delta);
+                }
+                for id in out.textures_delta.free{gpu.renderer.free_texture(&id);}
+                folded+=1;
+            }
+        };
         for i in 0..4 {
             let (out, _) = d.run(Duration::from_millis(16 * i));
-            gpu.draw(&d.context, out, &tv, [w, h]);
+            show(&mut gpu,&d,out,i==3);
         }
         let centre = d.view.screen(pos2(960., 540.));
         d.color = [172, 39, 66];
@@ -895,13 +914,14 @@ fn offscreen_draw_and_readback() {
                 | "light-left"
                 | "graphite"
         );
-        for i in 5..if modal { 17 } else { 8 } {
+        let end=if modal {17}else{8};
+        for i in 5..end {
             if name=="dock-measure-menu"{d.strip_example(261,i);}
             if name=="dock-select-menu"{d.strip_example(272,i);}
             gpu.refine.register(&gpu.device,&mut gpu.renderer,&mut d);
             let (out, _) = d.run(Duration::from_millis(i * 16));
             gpu.refine.stage(&d);
-            gpu.draw(&d.context, out, &tv, [w, h]);
+            show(&mut gpu,&d,out,i==5||i+1==end||i==8&&name.ends_with("-menu"));
             if d.brush_open || d.catalogue.studio || name.starts_with("export-") || name.starts_with("selection-")
                 || name.starts_with("filter-") || name.starts_with("gallery-iris") || matches!(name,"gallery-lens"|"matte") || matches!(name,"adjustment"|"channels") {
                 std::thread::sleep(Duration::from_millis(24));
@@ -983,4 +1003,5 @@ fn offscreen_draw_and_readback() {
                 > (w * h / 20) as usize
         );
     }
+    println!("UI settle passes rendered {frames}, coalesced {folded}. All final images read back.");
 }

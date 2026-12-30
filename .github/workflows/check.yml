@@ -90,10 +90,25 @@ jobs:
         if: steps.scope.outputs.platform == 'true'
         env:
           PACKAGES: ${{ steps.scope.outputs.packages }}
-        run: cargo test --locked --no-fail-fast $PACKAGES
+          VISUAL: ${{ steps.scope.outputs.visual }}
+        run: |
+          if [[ "$VISUAL" == true ]]; then
+            bash tools/runner-packages.sh frames &
+            packages_pid=$!
+          fi
+          cargo test --locked --no-fail-fast $PACKAGES
+          if [[ -n "${packages_pid:-}" ]]; then wait "$packages_pid"; fi
       - name: Report lints
         if: steps.scope.outputs.ink == 'true' || steps.scope.outputs.platform == 'true'
-        run: cargo clippy --locked --workspace --all-targets
+        env:
+          PACKAGES: ${{ steps.scope.outputs.packages }}
+          INK: ${{ steps.scope.outputs.ink }}
+        run: |
+          if [[ "$INK" == true ]]; then
+            cargo clippy --locked --workspace --all-targets
+          else
+            cargo clippy --locked --all-targets $PACKAGES
+          fi
       - name: Verify synthetic 16-bit PSD and PSB with a second decoder
         if: steps.scope.outputs.psd == 'true'
         run: |
@@ -101,20 +116,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/psd"
           "$RUNNER_TEMP/psd/bin/pip" install --only-binary=:all: psd-tools==1.17.4
           "$RUNNER_TEMP/psd/bin/python" tools/check-psd.py
-      - name: Install CPU Vulkan driver and system font on the runner
-        if: steps.scope.outputs.visual == 'true'
-        run: |
-          packages=(mesa-vulkan-drivers fonts-wqy-zenhei imagemagick)
-          # Use the runner's signed package indexes first. Refresh on a
-          # changed mirror or a stale package version, not on every edit.
-          if ! sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y --no-install-recommends "${packages[@]}"; then
-            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 update -qq
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 install -y --no-install-recommends "${packages[@]}"
-          fi
       - name: Exercise drawing and UI on a software Vulkan adapter
         if: steps.scope.outputs.visual == 'true'
         env:
           MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+          MOUSEDRAW_SETTLE: ${{ github.event_name == 'push' && 'compact' || 'complete' }}
         run: |
           cargo test --locked -p mousedraw-preview --test impressions -- --ignored --nocapture
           cargo test --locked -p mousedraw-composite-gpu -- --ignored --nocapture
@@ -129,9 +135,8 @@ jobs:
       - name: Inspect synthetic frames
         if: always() && steps.scope.outputs.visual == 'true'
         run: |
-          for f in crates/studio/*.ppm; do
-            if [ -f "$f" ]; then convert "$f" "$(basename "$f" .ppm).png"; fi
-          done
+          find crates/studio -maxdepth 1 -name '*.ppm' -print0 |
+            xargs -r -0 -n 1 -P 3 bash -c 'convert "$1" "$(basename "$1" .ppm).png"' --
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.scope.outputs.visual == 'true'
         with:
