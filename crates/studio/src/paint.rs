@@ -781,7 +781,7 @@ impl Paint {
                 t.pacing.observe(p.ack - t.ack, p.completed.saturating_duration_since(work.started));
             }
             #[cfg(feature="diagnostics")]
-            self.diagnostics.work(p.id, work, p.completed, p.ack - t.ack, p.sealed.is_some());
+            self.diagnostics.work(p.id, work, p.completed, t.ack..p.ack, p.sealed.is_some());
         }
         t.ack = p.ack;
         t.in_flight = t.in_flight.saturating_sub(1);

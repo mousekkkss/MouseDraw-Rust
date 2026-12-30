@@ -136,6 +136,8 @@ fn real_worker_slow_16bit_dispatch_ab() {
             assert_eq!(row.lifts, TRIALS as u64);
             assert_eq!(row.changes, row.lifts);
             assert_eq!(row.point_worker.n, (MOVES * TRIALS) as u64);
+            assert_eq!(row.point_dispatch.n, row.point_worker.n);
+            assert_eq!(row.point_start.n, row.point_worker.n);
             assert_eq!(row.point_adoption.n, row.point_worker.n);
             assert_eq!(row.batch_queue.n, row.worker_batches);
             assert_eq!(row.batch_seal_compute.n, row.lifts);

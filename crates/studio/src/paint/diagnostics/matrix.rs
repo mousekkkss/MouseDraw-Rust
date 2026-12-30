@@ -86,6 +86,10 @@ pub(super) struct Lane{
     pub pending_high:usize,
     /// Accepted Down/Move observations, once per input that advanced the
     /// point log. Times start at application receipt, not the device clock.
+    /// Dispatch and start require a real, ordered worker interval; a
+    /// synchronous replay has no measurable mailbox interval.
+    pub point_dispatch:Series,
+    pub point_start:Series,
     pub point_worker:Series,
     pub point_adoption:Series,
     /// Counts of observations grouped by their first covering packet.

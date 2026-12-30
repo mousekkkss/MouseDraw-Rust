@@ -7,6 +7,32 @@ fn receipt(received:Instant)->Sample{
 }
 
 #[test]
+fn owner_hold_and_worker_queue_have_independent_clocks_even_with_a_previous_preview() {
+    let mut t = Contact::new(11, 1, Source::Pen);
+    let mut row = Lane::default();
+    let origin = Instant::now();
+    let at = |us| origin + Duration::from_micros(us);
+    t.receive(&mut row, Phase::Down, 1, receipt(at(2)));
+    t.receive(&mut row, Phase::Move, 3, receipt(at(8)));
+    t.receive(&mut row, Phase::Move, 4, receipt(at(10)));
+    t.outstanding.clear();
+    t.progress.dispatched(&mut row, &(0..3), at(11), at(15), at(22));
+    t.adopt(&mut row, 3, 9, None, true, at(22), at(25));
+    assert_eq!((row.point_dispatch.n, row.point_dispatch.max), (2, 9));
+    assert_eq!((row.point_start.n, row.point_start.max), (2, 13));
+    assert_eq!((row.point_worker.n, row.point_worker.max), (2, 20));
+    t.progress.dispatched(&mut row, &(0..3), at(27), at(28), at(29));
+    t.progress.dispatched(&mut row, &(3..3), at(31), at(31), at(31));
+    t.progress.dispatched(&mut row, &(3..4), at(36), at(34), at(39));
+    assert_eq!((row.point_dispatch.n, row.point_start.n), (2, 2));
+    t.progress.dispatched(&mut row, &(3..4), at(41), at(48), at(54));
+    t.adopt(&mut row, 4, 10, Some(true), true, at(54), at(57));
+    assert_eq!((row.point_dispatch.n, row.point_dispatch.max), (3, 31));
+    assert_eq!((row.point_start.n, row.point_start.max), (3, 38));
+    assert_eq!((row.point_worker.n, row.point_adoption.max), (3, 47));
+}
+
+#[test]
 fn preview_first_clean_prefix_and_replays_do_not_change_worker_samples(){
     let mut track=Contact::new(45,3,Source::Pen);
     let mut row=Lane::default();

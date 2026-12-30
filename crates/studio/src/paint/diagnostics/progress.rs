@@ -27,6 +27,23 @@ impl Progress {
         row.point_progress_peak=row.point_progress_peak.max(self.0.len());
     }
 
+    // Called just before acknowledge on the owner thread. A "through" value
+    // is one past a point's zero-based index; do not time an unrelated gap
+    // or let a no-movement seal account for its last point twice.
+    pub(super) fn dispatched(&self, row: &mut Lane, covered: &std::ops::Range<usize>,
+                             submitted: Instant, started: Instant, completed: Instant) {
+        if submitted > started || started > completed || covered.is_empty() {
+            return;
+        }
+        for p in &self.0 {
+            if p.through > covered.end { break; }
+            if covered.start < p.through && p.received <= submitted {
+                row.point_dispatch.measure(p.received, submitted);
+                row.point_start.measure(p.received, started);
+            }
+        }
+    }
+
     // Only the first acknowledgement of a point is eligible. Later replays,
     // including the seal at an unchanged prefix, cannot reclassify the point.
     pub(super) fn acknowledge(&mut self,row:&mut Lane,through:usize,computed:Instant,adopted:Instant,dirty:bool) {

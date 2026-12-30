@@ -266,13 +266,15 @@ impl Monitor{
     pub(super) fn restart(&mut self){
         if let Some(s)=self.session(){s.stats.operations.worker_resets+=1;}
     }
-    pub(super) fn work(&mut self, id:u64, work:super::pacing::Work, done:Instant, count:usize, seal:bool) {
+    pub(super) fn work(&mut self, id:u64, work:super::pacing::Work, done:Instant,
+                       covered:std::ops::Range<usize>, seal:bool) {
         if let Some(s)=self.session()&&let Some(t)=s.tracks.iter().find(|t|t.serial==id){
             let row=&mut s.stats.lanes[t.lane];
+            t.progress.dispatched(row, &covered, work.submitted, work.started, done);
             row.batch_queue.measure(work.submitted, work.started);
             row.batch_compute.measure(work.started, done);
             row.batch_delivery.measure(done, Instant::now());
-            row.batch_points_max = row.batch_points_max.max(count);
+            row.batch_points_max = row.batch_points_max.max(covered.len());
             if seal {row.batch_seal_compute.measure(work.started, done);}
         }
     }
