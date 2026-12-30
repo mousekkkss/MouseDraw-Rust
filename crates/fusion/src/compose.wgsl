@@ -15,6 +15,12 @@ fn rgba(c:vec2<u32>)->vec4<u32>{
     return vec4<u32>(c.x & 65535u,c.x >> 16u,c.y & 65535u,c.y >> 16u);
 }
 fn scale16(a:u32,b:u32)->u32{return (a*b+32767u)/65535u;}
+fn associated(a:vec4<u32>,b:vec4<u32>,keep:u32,add:u32)->vec4<u32>{
+    let alpha=keep+add;
+    if alpha==0u{return vec4<u32>(0u);}
+    let rgb=(a.rgb*keep+b.rgb*add+vec3<u32>(alpha/2u))/vec3<u32>(alpha);
+    return vec4<u32>(rgb,alpha);
+}
 fn combine(a:vec4<u32>,b:vec4<u32>,t:u32,replace:bool)->vec4<u32>{
     if t==0u{return a;}
     if replace && all(a==b){return a;}
@@ -22,10 +28,7 @@ fn combine(a:vec4<u32>,b:vec4<u32>,t:u32,replace:bool)->vec4<u32>{
     let add=scale16(b.a,t);
     if !replace && add==0u{return a;}
     let keep=scale16(a.a,65535u-select(add,t,replace));
-    let alpha=keep+add;
-    if alpha==0u{return vec4<u32>(0u);}
-    let rgb=(a.rgb*keep+b.rgb*add+vec3<u32>(alpha/2u))/vec3<u32>(alpha);
-    return vec4<u32>(rgb,alpha);
+    return associated(a,b,keep,add);
 }
 fn shift16(c:u32,d:u32,t:u32)->u32{
     if d<32768u{return min(65535u,c+scale16(d,t));}
@@ -42,7 +45,10 @@ fn apply_cell(dst:vec4<u32>,x:u32,y:u32,i:u32)->vec4<u32>{
     let opacity=settings & 65535u;
     if opacity==0u{return dst;}
     let offset=(y-y0)*w+(x-x0);
-    let raw=cells[table[i+4u]+offset];
+    let filtered=(settings & 262144u)!=0u;
+    let protected_pixels=(settings & 65536u)!=0u && table[i+5u]!=0xffffffffu;
+    var raw=cells[table[i+4u]+offset];
+    if filtered && protected_pixels{raw=cells[table[i+5u]+offset];}
     var src=rgba(raw.xy);
     if (raw.z & 65535u)==32768u{return combine(dst,src,opacity,false);}
     let axis=table[i+6u];
@@ -50,18 +56,30 @@ fn apply_cell(dst:vec4<u32>,x:u32,y:u32,i:u32)->vec4<u32>{
     let v=table[axis+w+y-y0];
     let edge=scale16(u & 65535u,v & 65535u);
     let amount=scale16(edge,scale16(raw.w >> 16u,opacity));
-    if amount==0u{return dst;}
+    var ink=vec4<u32>(0u);
+    let edits=table[i+8u];
+    if edits!=0xffffffffu{
+        let pair=cells[edits+offset/2u];
+        ink=rgba(select(pair.xy,pair.zw,(offset & 1u)!=0u));
+    }
+    if amount==0u{return combine(dst,ink,opacity,false);}
     let wgt=max(u,v) >> 16u;
     if wgt!=0u && src.a!=0u{
         src.r=shift16(src.r,raw.z & 65535u,wgt);
         src.g=shift16(src.g,raw.z >> 16u,wgt);
         src.b=shift16(src.b,raw.w & 65535u,wgt);
     }
-    if (settings & 65536u)!=0u && table[i+5u]!=0xffffffffu{
+    if !filtered && protected_pixels{
         let locked=cells[table[i+5u]+offset];
         src=combine(src,rgba(locked.xy),locked.w >> 16u,true);
     }
-    return combine(dst,src,amount,(settings & 131072u)!=0u);
+    let replace=(settings & 131072u)!=0u;
+    if ink.a==0u{return combine(dst,src,amount,replace);}
+    let normal=scale16(src.a,amount);
+    let used=select(normal,amount,replace);
+    let manual=min(scale16(ink.a,opacity),65535u-used);
+    let mixed=associated(src,ink,normal,manual);
+    return associated(dst,mixed,scale16(dst.a,65535u-used-manual),mixed.a);
 }
 
 @fragment
@@ -71,7 +89,7 @@ fn preview(@builtin(position) pos:vec4<f32>)->@location(0) vec4<f32>{
     var result=rgba(bases[y*table[0u]+x]);
     if x>=table[1u]{
         for(var j=0u;j<table[2u];j++){
-            result=apply_cell(result,x,y,4u+8u*j);
+            result=apply_cell(result,x,y,4u+9u*j);
         }
     }
     let c=(result+vec4<u32>(128u))/vec4<u32>(257u);

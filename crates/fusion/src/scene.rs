@@ -1,6 +1,8 @@
 use super::*;
 use blend::Edge;
 use tone::Field;
+mod resample;
+const FILTERED:u32=1<<18;
 
 #[derive(Clone)]
 pub(crate) struct Matte {
@@ -93,16 +95,27 @@ fn cell(c:Color,delta:[i16;3],mask:u16)->Cell{
 
 /// Shared fixed-point equation, also implemented in compose.wgsl.
 #[inline]
-pub(crate) fn shade(dst:Color,src:Cell,guard:Cell,ax:u32,ay:u32,flags:u32)->Color {
+pub(crate) fn shade(dst:Color,mut src:Cell,guard:Cell,paint:[u32;2],ax:u32,ay:u32,mut flags:u32)->Color {
     let opacity=flags as u16;
+    if flags&FILTERED!=0&&flags&(1<<16)!=0{
+        src=guard;
+        flags&=!(1<<16);
+    }
     if src[2]as u16==32768{
         return over(dst,unpack([src[0],src[1]]),opacity,false);
     }
     let amount=mul(mul(ax as u16,ay as u16),mul((src[3]>>16)as u16,opacity));
-    if amount==0{return dst;}
+    if amount==0{return over(dst,unpack(paint),opacity,false);}
     let weight=(ax.max(ay)>>16)as u16;
     let color=corrected(src,guard,weight,flags);
-    over(dst,color,amount,flags&(1<<17)!=0)
+    let replace=flags&(1<<17)!=0;
+    if paint[1]>>16==0{return over(dst,color,amount,replace);}
+    let ink=unpack(paint);
+    let normal=mul(color[3],amount);
+    let used=if replace{amount}else{normal};
+    let manual=mul(ink[3],opacity).min(65535-used);
+    let mixed=combine(color,ink,normal,manual);
+    combine(dst,mixed,mul(dst[3],65535-used-manual),mixed[3])
 }
 #[inline]
 fn corrected(src:Cell,guard:Cell,weight:u16,flags:u32)->Color{
@@ -189,6 +202,10 @@ impl Layer {
     }
     #[inline]
     pub fn source(&self,x:i32,y:i32)->Cell{
+        self.from_pixel(x,y,self.src.sample(x,y))
+    }
+    #[inline]
+    fn from_pixel(&self,x:i32,y:i32,color:Color)->Cell{
         if let Some(c)=self.edits.as_ref().and_then(|e|e.color(x,y)){
             return cell(c,[i16::MIN,0,0],65535);
         }
@@ -197,7 +214,6 @@ impl Layer {
         let dy=y-y0;
         if dx<0||dy<0||dx>=w||dy>=h{return UNTOUCHED;}
         let coverage=self.coverage(x,y);
-        let color=self.src.pixels.pixel(dx as u32,dy as u32);
         let delta=self.tone.as_ref().map_or([0;3],|t|t.sample(dx as u32,dy as u32));
         cell(color,delta,coverage)
     }
@@ -309,12 +325,12 @@ impl Scene {
         let layers=single.map(std::slice::from_ref).unwrap_or(&self.layers);
         let mut spans=Vec::new();
         for layer in layers{
-            let mut flags=layer.flags();
+            let mut flags=layer.draw_flags(view);
             if single.is_some(){flags|=65535;}
             let Some([x,y,width,height])=view.projected(layer.rect())else{continue;};
             if flags as u16==0 {continue;}
             room=left(room,width as usize*4+128)?;
-            let axis:Vec<_>=(x..x+width).map(|col|layer.edge.word(0,view.coord(0,col))).collect();
+            let axis:Vec<_>=(x..x+width).map(|col|view.axis(0,col).edge(layer.edge,0)).collect();
             spans.push((layer,flags,x,y,y+height,axis));
         }
         let mut pixels=Tiles::default();
@@ -322,22 +338,18 @@ impl Scene {
         let split=view.split();
         for y in 0..h {
             tick(ctx,y)?;
-            let sy=view.coord(1,y);
             if single.is_some(){row.fill(CLEAR);}else{
-                for x in 0..w {row[x as usize]=self.base.sample(view.coord(0,x),sy);}
+                self.base.read_row(view,y,ctx,|i,p|row[i]=p)?;
             }
             for (l,flags,x0,start,end,axis) in &spans{
-                if y<*start||y>=*end{continue;}
-                let ay=l.edge.word(1,sy);
-                for (i,&ax) in axis.iter().enumerate(){
-                    let x=*x0+i as u32;
-                    if x<split{continue;}
-                    let sx=view.coord(0,x);
-                    let raw=l.source(sx,sy);
-                    let locked=if l.protected{l.guard(sx,sy)}else{UNTOUCHED};
-                    let dst=&mut row[x as usize];
-                    *dst=shade(*dst,raw,locked,ax,ay,*flags);
-                }
+                let cut=split.saturating_sub(*x0)as usize;
+                if y<*start||y>=*end||cut>=axis.len(){continue;}
+                let ay=view.axis(1,y).edge(l.edge,1);
+                let x=*x0+cut as u32;
+                l.read_row(view,y,x,(axis.len()-cut)as u32,ctx,|i,raw,lock,paint|{
+                    let dst=&mut row[x as usize+i];
+                    *dst=shade(*dst,raw,lock,paint,axis[cut+i],ay,*flags);
+                })?;
             }
             if self.depth==Depth::Eight{for c in &mut row{*c=quantize(*c,self.depth);}}
             pixels.blit([0,y],[w,1],&row,w);

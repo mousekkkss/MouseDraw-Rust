@@ -23,7 +23,7 @@ pub use store::{
     checkpoint, checkpoint_log, compact, history, load, load_version, load_version_with_limit, load_with_limit,
     preview, recover, recover_with_limit, save, stamp,
 };
-pub use write::{encode,encode_embedded,log_reservation};
+pub use write::{encode,encode_embedded,log_reservation,snapshot_reservation,write_snapshot};
 
 use block::{Block, Hash, Head};
 use directory::{Asset, Plane};

@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+mod scaling;
 const ROOM:usize=32<<20;
 const RED:Color=[65001,1,79,65535];
 const BLUE:Color=[17,31,65003,65535];
@@ -42,7 +43,7 @@ fn rgba16_and_hidden_rgb_survive_png_and_scaling_ignores_transparent_colour(){
     assert_eq!(restored.sample(15,7),transparent);
     assert_eq!(restored.sample(13,7),CLEAR);
     let bigger=Plane::decode(&encoded,[0,2,3,3],ROOM,&ctx()).unwrap();
-    assert_eq!(bigger.sample(1,3),[RED[0],RED[1],RED[2],32767]);
+    assert_eq!(bigger.sample(1,3),[RED[0],RED[1],RED[2],32768]);
     let reduced=original.png(Depth::Eight,ROOM,&ctx()).unwrap();
     let restored=Plane::decode(&reduced,original.area,ROOM,&ctx()).unwrap();
     assert_eq!(restored.sample(14,7),rgba16(rgba8(RED)));
@@ -180,6 +181,7 @@ fn manual_erasure_and_remembered_equal_pixels_survive_outside_a_new_crop(){
     let mut scene=Scene::prepare(&b,None,Depth::Sixteen,ROOM,&ctx()).unwrap();
     scene.set_edits(&b.boxes[0].id,Some(edits)).unwrap();
     check_stage(&scene,&scene.stage(View::full(size),ROOM,&ctx()).unwrap());
+    check_stage(&scene,&scene.stage(View::fit(size,89),ROOM,&ctx()).unwrap());
     let out=scene.render(View::full(size),ROOM,&ctx()).unwrap();
     assert_eq!(out.sample(127,2),CLEAR);
     assert_eq!(out.sample(244,1),[13,17,99,1]);

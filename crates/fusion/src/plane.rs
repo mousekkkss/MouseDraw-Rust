@@ -1,6 +1,7 @@
 use super::*;
 use image::{DynamicImage,ImageDecoder,ImageReader,metadata::Orientation};
 use std::io::{Cursor,Write};
+mod scan;
 
 /// Sparse straight RGBA16. The tile origin is local to the top-left corner
 /// of area. Coordinate-taking methods (including rgba8) use document pixels.
@@ -36,29 +37,48 @@ impl Plane {
     pub fn crop(&self,area:Area,budget:usize,ctx:&Context)->Result<Self>{
         self.check()?;
         if self.area==area{ctx.checkpoint()?;return Ok(self.clone());}
-        generate(area,budget,ctx,|x,y|self.sample(x,y))
+        let size=size_of_area(area)?;
+        let view=View{area,size,compare:None};
+        self.project(view,area,budget,ctx)
     }
     pub fn resized(&self,area:Area,budget:usize,ctx:&Context)->Result<Self>{
         let [w,h]=self.check()?;
         let [dw,dh]=size_of_area(area)?;
         if (w,h)==(dw,dh){ctx.checkpoint()?;return Ok(Self{area,pixels:self.pixels.clone()});}
-        generate(area,budget,ctx,|x,y|{
-            let (x0,x1,u)=filter((x-area[0])as u32,w,dw);
-            let (y0,y1,v)=filter((y-area[1])as u32,h,dh);
-            let line=|row|mix(self.pixels.pixel(x0,row),self.pixels.pixel(x1,row),u);
-            mix(line(y0),line(y1),v)
-        })
+        let view=View{area:self.area,size:[dw,dh],compare:None};
+        self.project(view,area,budget,ctx)
+    }
+    fn project(&self,view:View,area:Area,budget:usize,ctx:&Context)->Result<Self>{
+        ctx.checkpoint()?;
+        let [dw,dh]=view.size;
+        left(budget,cap([dw,dh])+dw as usize*8)?;
+        let mut row=buffer(dw as usize,CLEAR)?;
+        let mut pixels=Tiles::default();
+        for y in 0..dh{
+            tick(ctx,y)?;
+            self.read_row(view,y,ctx,|i,p|row[i]=p)?;
+            pixels.blit([0,y],[dw,1],&row,dw);
+        }
+        ctx.checkpoint()?;
+        Ok(Self{area,pixels})
     }
 
     pub fn decode(data:&[u8],area:Area,budget:usize,ctx:&Context)->Result<Self>{
+        Self::decode_checked(data,None,area,budget,ctx)
+    }
+    pub(crate) fn decode_checked(data:&[u8],png_size:Option<[u32;2]>,area:Area,budget:usize,ctx:&Context)->Result<Self>{
         let [w,h]=size_of_area(area)?;
         ctx.checkpoint()?;
         if data.len()>mousedraw_refine::MAX_IMAGE{return Err(IMAGE.into());}
         let room=left(budget,cap([w,h]))?;
         let info=mousedraw_refine::image_info_with_context(data,ctx)?;
+        if let Some(expected)=png_size && (info.mime!="image/png"||info.size!=expected){
+            return Err("链接底片与记录的裁片尺寸不符".into());
+        }
+        checked_size(info.size)?;
         ctx.checkpoint()?;
-        // Plain PNGs (including full 16-bit documents) require only a source
-        // scanline and two filtered rows instead of a second full image.
+        // Plain PNGs (including full 16-bit documents) need only scanline
+        // buffers, never a second full-size decoded image.
         if info.mime=="image/png" && data.get(28)==Some(&0) {
             return stream_png(data,info.size,area,room,ctx);
         }
@@ -82,16 +102,17 @@ impl Plane {
         bitmap.apply_orientation(rotation);
         let img=bitmap.into_rgba16();
         let (a,b)=img.dimensions();
-        generate(area,budget,ctx,|x,y|{
-            let (l,r,u)=filter((x-area[0])as u32,a,w);
-            let (t,b,v)=filter((y-area[1])as u32,b,h);
-            let line=|j|mix(img.get_pixel(l,j).0,img.get_pixel(r,j).0,u);
-            mix(line(t),line(b),v)
+        left(room,scan::scratch([a,b],[w,h])+count*8)?;
+        scan::stream([a,b],area,ctx,|y,row|{
+            for (x,c) in row.iter_mut().enumerate(){*c=img.get_pixel(x as u32,y).0;}
+            Ok(())
         })
     }
     pub fn png(&self,depth:Depth,budget:usize,ctx:&Context)->Result<Bytes>{
         let [w,h]=self.check()?;
-        encode([w,h],depth,budget,ctx,|x,y|self.pixels.pixel(x,y))
+        encode([w,h],depth,budget,ctx,|y,dst|{
+            self.each(self.area[0],self.area[1]+y as i32,w,|i,c|dst[i]=c);
+        })
     }
     pub fn rgba8(&self,view:View,budget:usize,ctx:&Context)->Result<Vec<u8>>{
         ctx.checkpoint()?;
@@ -102,11 +123,10 @@ impl Plane {
         let [w,h]=view.size;
         for y in 0..h{
             tick(ctx,y)?;
-            let sy=view.coord(1,y);
-            for x in 0..w{
-                let offset=((y*w+x)*4) as usize;
-                rgba[offset..offset+4].copy_from_slice(&rgba8(self.sample(view.coord(0,x),sy)));
-            }
+            self.read_row(view,y,ctx,|x,pixel|{
+                let offset=((y*w) as usize+x)*4;
+                rgba[offset..offset+4].copy_from_slice(&rgba8(pixel));
+            })?;
         }
         ctx.checkpoint()?;
         Ok(rgba)
@@ -130,19 +150,10 @@ pub(crate) fn generate(area:Area,budget:usize,ctx:&Context,mut color:impl FnMut(
     Ok(Plane{area,pixels})
 }
 
-fn filter(x:u32,input:u32,output:u32)->(u32,u32,u16){
-    let center=((2*x+1)*input).saturating_sub(output);
-    let index=(center/(2*output)).min(input-1);
-    let t=center%(2*output);
-    let weight=((t*65535+output)/(2*output)) as u16;
-    (index,if t==0{index}else{(index+1).min(input-1)},weight)
-}
-
 fn stream_png(data:&[u8],size:[u32;2],area:Area,room:usize,ctx:&Context)->Result<Plane>{
     use png::{BitDepth,ColorType};
     let [sw,sh]=size;
-    let [w,h]=size_of_area(area)?;
-    let columns=left(room,(w as usize)*48+(sw as usize)*32)?;
+    let columns=left(room,scan::scratch(size,size_of_area(area)?)+(sw as usize)*24)?;
     let mut limits=png::Limits::default();
     limits.bytes=columns.min(8<<20);
     let mut decoder=png::Decoder::new_with_limits(Cursor::new(data),limits);
@@ -158,16 +169,9 @@ fn stream_png(data:&[u8],size:[u32;2],area:Area,room:usize,ctx:&Context)->Result
     };
     let component=match depth{BitDepth::Eight=>1,BitDepth::Sixteen=>2,_=>return Err(IMAGE.into())};
     let stride=channels*component;
-    let horizontal:Vec<_>=(0..w).map(|x|filter(x,sw,w)).collect();
-    let mut old=buffer(w as usize,CLEAR)?;
-    let mut fresh=old.clone();
-    let mut out=old.clone();
-    let mut pixels=Tiles::default();
-    let mut y=0;
-    for sy in 0..sh {
-        tick(ctx,sy)?;
-        let scan=input.next_row().map_err(|_|IMAGE)?.ok_or(IMAGE)?;
-        let row=scan.data();
+    let plane=scan::stream(size,area,ctx,|_,src|{
+        let line=input.next_row().map_err(|_|IMAGE)?.ok_or(IMAGE)?;
+        let row=line.data();
         if row.len()!=stride*sw as usize{return Err(IMAGE.into());}
         let read=|x:u32|{
             let i=x as usize*stride;
@@ -182,27 +186,12 @@ fn stream_png(data:&[u8],size:[u32;2],area:Area,room:usize,ctx:&Context)->Result
                 _=>[v(0),v(1),v(2),v(3)]
             }
         };
-        for (&(x0,x1,u),dst) in horizontal.iter().zip(&mut fresh){
-            *dst=if x0==x1{read(x0)}else{mix(read(x0),read(x1),u)};
-        }
-        while y<h {
-            let (top,bottom,v)=filter(y,sh,h);
-            if bottom>sy{break;}
-            tick(ctx,y)?;
-            if top==bottom{
-                pixels.blit([0,y],[w,1],&fresh,w);
-            }else{
-                for ((dst,&a),&b) in out.iter_mut().zip(&old).zip(&fresh){*dst=mix(a,b,v);}
-                pixels.blit([0,y],[w,1],&out,w);
-            }
-            y+=1;
-        }
-        std::mem::swap(&mut old,&mut fresh);
-    }
-    if y!=h{return Err(IMAGE.into());}
+        for (x,c) in src.iter_mut().enumerate(){*c=read(x as u32);}
+        Ok(())
+    })?;
     input.finish().map_err(|_|IMAGE)?;
     ctx.checkpoint()?;
-    Ok(Plane{area,pixels})
+    Ok(plane)
 }
 
 struct Bounded {
@@ -224,11 +213,11 @@ impl Write for Bounded {
     fn flush(&mut self)->std::io::Result<()> {Ok(())}
 }
 pub(crate) fn encode(size:[u32;2],depth:Depth,budget:usize,ctx:&Context,
-    mut color:impl FnMut(u32,u32)->Color)->Result<Bytes>{
+    mut fill:impl FnMut(u32,&mut [Color]))->Result<Bytes>{
     ctx.checkpoint()?;
     checked_size(size)?;
     let [w,h]=size;
-    let limit=(left(budget,(1<<20)+(w as usize)*48)?/2).min(mousedraw_refine::MAX_IMAGE);
+    let limit=(left(budget,(1<<20)+(w as usize)*56)?/2).min(mousedraw_refine::MAX_IMAGE);
     let mut bytes=Bounded{data:Vec::new(),limit};
     let mut enc=png::Encoder::new(&mut bytes,w,h);
     enc.set_color(png::ColorType::Rgba);
@@ -236,12 +225,13 @@ pub(crate) fn encode(size:[u32;2],depth:Depth,budget:usize,ctx:&Context,
     let error=|_:png::EncodingError|"候选 PNG 写入失败或超出内存与文件限额".to_string();
     let mut writer=enc.write_header().map_err(error)?;
     let mut stream=writer.stream_writer().map_err(error)?;
+    let mut colors=buffer(w as usize,CLEAR)?;
     let mut row=Vec::with_capacity(w as usize*8);
     for y in 0..h {
         tick(ctx,y)?;
+        fill(y,&mut colors);
         row.clear();
-        for x in 0..w{
-            let c=color(x,y);
+        for &c in &colors{
             if depth==Depth::Sixteen{
                 for v in c{row.extend_from_slice(&v.to_be_bytes());}
             }else{row.extend_from_slice(&rgba8(c));}

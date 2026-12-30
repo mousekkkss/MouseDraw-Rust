@@ -9,6 +9,7 @@ struct Span{
     rect:[u32;4],
     start:u32,
     guard:u32,
+    paint:u32,
 }
 pub(crate) struct Data {
     scene:Arc<()>,
@@ -24,7 +25,7 @@ pub struct Stage {
     pub(crate) view:View,
 }
 const NONE:u32=u32::MAX;
-const STEP:usize=8;
+const STEP:usize=9;
 const HEADER:usize=4;
 
 impl Scene {
@@ -40,23 +41,23 @@ impl Scene {
             let Some(rect)=view.projected(l.rect())else{continue;};
             let [_,_,w,h]=rect;
             let pixels=(w*h) as usize;
-            let size=pixels*if l.has_guard(){2}else{1};
+            let source=pixels*if l.has_guard(){2}else{1};
+            let manual=if view.scaled()&&l.has_paint(){pixels.div_ceil(2)}else{0};
+            let size=source+manual;
             let start=count;
             count=count.checked_add(size).filter(|n|*n<u32::MAX as usize).ok_or(BUDGET)?;
             room=left(room,size*16)?;
             words+=STEP+(w+h) as usize;
             let guard=if l.has_guard(){(start+pixels)as u32}else{NONE};
-            spans.push(Span{layer:i,rect,start:start as u32,guard});
+            let paint=if manual>0{(start+source)as u32}else{NONE};
+            spans.push(Span{layer:i,rect,start:start as u32,guard,paint});
         }
         left(room,words*4+16)?;
         let [w,h]=view.size;
         let mut base=buffer(n,[0u32;2])?;
         for y in 0..h{
             tick(ctx,y)?;
-            let sy=view.coord(1,y);
-            for x in 0..w{
-                base[(y*w+x)as usize]=pack(self.base().sample(view.coord(0,x),sy));
-            }
+            self.base().read_row(view,y,ctx,|i,c|base[(y*w)as usize+i]=pack(c))?;
         }
         let mut samples=buffer(count.max(1),UNTOUCHED)?;
         for s in &spans{
@@ -64,13 +65,15 @@ impl Scene {
             let [left,top,w,h]=s.rect;
             for y in 0..h{
                 tick(ctx,y)?;
-                let sy=view.coord(1,top+y);
-                for x in 0..w{
-                    let sx=view.coord(0,left+x);
-                    let p=y*w+x;
-                    samples[(s.start+p)as usize]=l.source(sx,sy);
-                    if s.guard!=NONE{samples[(s.guard+p)as usize]=l.guard(sx,sy);}
-                }
+                l.read_row(view,top+y,left,w,ctx,|i,raw,guard,paint|{
+                    let p=y*w+i as u32;
+                    samples[(s.start+p)as usize]=raw;
+                    if s.guard!=NONE{samples[(s.guard+p)as usize]=guard;}
+                    if s.paint!=NONE{
+                        let pair=((p%2)*2)as usize;
+                        samples[(s.paint+p/2)as usize][pair..pair+2].copy_from_slice(&paint);
+                    }
+                })?;
             }
         }
         ctx.checkpoint()?;
@@ -99,10 +102,10 @@ impl Stage {
             let l=&scene.layers[s.layer];
             let base=HEADER+i*STEP;
             words[base..base+4].copy_from_slice(&s.rect);
-            words[base+4..base+STEP].copy_from_slice(&[s.start,s.guard,start as u32,l.flags()]);
+            words[base+4..base+STEP].copy_from_slice(&[s.start,s.guard,start as u32,l.draw_flags(self.view),s.paint]);
             for axis in [0,1]{
                 for j in 0..s.rect[axis+2]{
-                    words[start]=l.edge.word(axis,self.view.coord(axis,s.rect[axis]+j));
+                    words[start]=self.view.axis(axis,s.rect[axis]+j).edge(l.edge,axis);
                     start+=1;
                 }
             }
@@ -139,8 +142,12 @@ impl Stage {
                     let guard=if flags&(1<<16)!=0&&s.guard!=NONE{
                         d.samples[(s.guard+at)as usize]
                     }else{UNTOUCHED};
+                    let paint=if s.paint!=NONE{
+                        let pairs=d.samples[(s.paint+at/2)as usize];
+                        if at%2==0{[pairs[0],pairs[1]]}else{[pairs[2],pairs[3]]}
+                    }else{[0;2]};
                     let pixel=&mut row[(x0+x)as usize];
-                    *pixel=shade(*pixel,src,guard,params[off+x as usize],ay,flags);
+                    *pixel=shade(*pixel,src,guard,paint,params[off+x as usize],ay,flags);
                 }
             }
             for (&color,bytes) in row.iter().zip(out[4*start..].chunks_exact_mut(4)){

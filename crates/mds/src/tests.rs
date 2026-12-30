@@ -134,6 +134,73 @@ fn flip(path: &Path, position: u64) {
 }
 
 #[test]
+fn streaming_snapshot_checks_reservation_and_never_replaces_existing_content(){
+    let ctx=Context::standalone();
+    let d=scene();
+    let needed=snapshot_reservation(&d);
+    let mut sink=Cursor::new(Vec::new());
+    assert!(write_snapshot(&mut sink,&d,45,needed-1,&ctx).is_err());
+    assert!(sink.get_ref().is_empty());
+    write_snapshot(&mut sink,&d,45,needed,&ctx).unwrap();
+    let original=sink.get_ref().clone();
+    let mut reader=Reader::new(Cursor::new(&original)).unwrap();
+    assert_eq!(reader.summary().version.revision,45);
+    assert!(reader.preview().unwrap().starts_with(b"\x89PNG"));
+    assert_same(&d,&reader.document(32<<20,&ctx).unwrap());
+    sink.set_position(0);
+    assert!(write_snapshot(&mut sink,&d,46,needed,&ctx).is_err());
+    assert_eq!(sink.into_inner(),original);
+    let mut arbitrary=Cursor::new(b"prior".to_vec());
+    assert!(write_snapshot(&mut arbitrary,&d,47,needed,&ctx).is_err());
+    assert_eq!(arbitrary.into_inner(),b"prior");
+}
+
+#[test]
+fn interruption_before_publication_leaves_no_head_and_releases_the_temporary_file(){
+    use mousedraw_workset::{Priority,Scheduler};
+    use std::sync::mpsc::{Sender,Receiver,channel};
+    use std::time::Duration;
+    struct Hold{
+        file:tempfile::NamedTempFile,
+        signal:Option<Sender<()>>,
+        resume:Receiver<()>,
+    }
+    impl Write for Hold{
+        fn write(&mut self,b:&[u8])->std::io::Result<usize>{self.file.write(b)}
+        fn flush(&mut self)->std::io::Result<()>{
+            self.file.flush()?;
+            if let Some(tx)=self.signal.take(){
+                tx.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Ok(())
+        }
+    }
+    impl Seek for Hold{
+        fn seek(&mut self,at:SeekFrom)->std::io::Result<u64>{self.file.as_file_mut().seek(at)}
+    }
+    let (tx,ready)=channel();
+    let (release,resume)=channel();
+    let file=tempfile::NamedTempFile::new().unwrap();
+    let path=file.path().to_owned();
+    let mut gate=Hold{file,signal:Some(tx),resume};
+    let pool=Scheduler::new(1,2,64<<20).unwrap();
+    let task=pool.submit(Priority::Save,32<<20,move|ctx|{
+        let status=write_snapshot(&mut gate,&scene(),9,32<<20,ctx);
+        drop(gate);
+        status
+    }).unwrap();
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    let incomplete=fs::read(&path).unwrap();
+    assert!(incomplete.len()>START as usize);
+    assert!(Reader::new(Cursor::new(incomplete)).is_err());
+    task.cancel();
+    release.send(()).unwrap();
+    assert!(task.join().is_err());
+    assert!(!path.exists());
+}
+
+#[test]
 fn sparse_preview_preserves_masks_clip_groups_and_dissolve_in_source_space() {
     let ctx = Context::standalone();
     let mut d = scene();

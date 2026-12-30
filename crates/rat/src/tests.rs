@@ -8,6 +8,25 @@ use std::io::Cursor;
 
 mod loopback;
 
+#[test]
+fn legacy_candidates_fill_defaults_by_workflow_and_bound_arrays(){
+    let q:Settings=serde_json::from_value(json!({"flow":"qwen21-lonecats-fast"})).unwrap();
+    assert_eq!(q.cfg,1.);
+    assert_eq!(q.scheduler,"normal");
+    assert_eq!(q.steps,25);
+    let values=vec![json!({"id":"row.pt"});9];
+    assert!(serde_json::from_value::<Settings>(json!({"loras":values})).is_err());
+    let invalid:Settings=serde_json::from_value(json!({"flow":"unrecognized"})).unwrap();
+    assert!(invalid.check().is_err());
+    let t=Template{id:q.flow.clone(),clip:"base.clip.pt".into(),model:"normal.pt".into(),vae:"v.pt".into()};
+    let catalog=Catalog{flows:vec![t],items:["v.pt","unknown.pt"].map(|id|Entry{
+        id:id.into(),kind:"vae".into(),group:"other".into(),..Default::default()
+    }).to_vec(),..Default::default()};
+    assert!(catalog.check(&q).is_ok());
+    let other=Settings{vae:"unknown.pt".into(),..q};
+    assert!(catalog.check(&other).is_err());
+}
+
 fn png()->Vec<u8>{
     let mut data=Cursor::new(Vec::new());
     let image=ImageBuffer::from_pixel(3,2,Rgba([17u8,44,222,199]));

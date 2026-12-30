@@ -73,7 +73,7 @@ impl Default for Lora{
 }
 
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
-#[serde(default,rename_all="camelCase")]
+#[serde(from="Imported",rename_all="camelCase")]
 pub struct Settings{
     pub flow:String,
     pub model:String,
@@ -86,6 +86,53 @@ pub struct Settings{
     pub ref_weight:f32,
     pub use_refs:bool,
     pub loras:Vec<Lora>,
+}
+
+// Earlier candidates often stored only deviations from a workflow preset.
+// Fill omissions using that workflow, while keeping an unknown ID invalid.
+#[derive(Deserialize,Default)]
+#[serde(default,rename_all="camelCase")]
+struct Imported{
+    flow:Option<String>,
+    model:String,
+    clip:String,
+    vae:String,
+    sampler:Option<String>,
+    scheduler:Option<String>,
+    steps:Option<u32>,
+    cfg:Option<f32>,
+    ref_weight:Option<f32>,
+    use_refs:Option<bool>,
+    #[serde(deserialize_with="bounded_loras")]
+    loras:Vec<Lora>,
+}
+fn bounded_loras<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Vec<Lora>,D::Error>{
+    struct Rows;
+    impl<'de> serde::de::Visitor<'de> for Rows{
+        type Value=Vec<Lora>;
+        fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("最多 8 个 LoRA")}
+        fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Self::Value,A::Error>{
+            let mut rows=Vec::new();
+            while let Some(item)=seq.next_element::<Lora>()?{
+                if rows.len()==8{return Err(serde::de::Error::custom("LoRA 列表过长"))}
+                rows.push(item);
+            }
+            Ok(rows)
+        }
+    }
+    d.deserialize_seq(Rows)
+}
+impl From<Imported> for Settings{
+    fn from(v:Imported)->Self{
+        let id=v.flow.unwrap_or_else(||XL.id.into());
+        let preset=Self::for_flow(&id);
+        Self{
+            flow:id,model:v.model,clip:v.clip,vae:v.vae,loras:v.loras,
+            sampler:v.sampler.unwrap_or(preset.sampler),scheduler:v.scheduler.unwrap_or(preset.scheduler),
+            steps:v.steps.unwrap_or(preset.steps),cfg:v.cfg.unwrap_or(preset.cfg),
+            ref_weight:v.ref_weight.unwrap_or(preset.ref_weight),use_refs:v.use_refs.unwrap_or(preset.use_refs),
+        }
+    }
 }
 
 pub(crate) fn valid_id(s:&str)->bool{

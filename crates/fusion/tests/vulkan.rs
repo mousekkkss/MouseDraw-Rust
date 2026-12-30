@@ -1,8 +1,8 @@
 //! Software Vulkan is enough. Only synthetic pixels are uploaded, and the
 //! final target is read directly instead of through an image codec.
 use mousedraw_canvas::{Color,Depth,Tiles,rgba8};
-use mousedraw_fusion::{Blend,Gpu,Plane,Scene,View};
-use mousedraw_refine::{Area,Board,Candidate,Frame,Mask,Bytes};
+use mousedraw_fusion::{Blend,Edits,Gpu,Plane,Scene,View};
+use mousedraw_refine::{Area,Board,Candidate,Frame,Mask,Bytes,Link};
 use mousedraw_workset::Context;
 use serde_json::json;
 const MAX:usize=48<<20;
@@ -36,7 +36,16 @@ fn scene(depth:Depth,ctx:&Context)->(Scene,String){
     top.display_mask=Some(Mask::new(png([45,37,6,12],|_,_|[0,0,0,23923]),[45,37,6,12]));
     let id=top.id.clone();
     board.boxes=vec![top,bottom];
-    (Scene::prepare(&board,None,depth,MAX,ctx).unwrap(),id)
+    let mut scene=Scene::prepare(&board,None,depth,MAX,ctx).unwrap();
+    let r=[0,0,94,67];
+    let link=Link::new("layer".into(),board.size,r,
+        png(r,|x,y|if (x,y)==(32,23){[65535;4]}else{[0;4]}));
+    let mut current=Tiles::default();
+    current.row_mut(30,22,94)[0]=[1883,5159,64491,63288];
+    current.row_mut(31,22,94)[0]=[29390,60766,820,49987];
+    current.row_mut(1,14,94)[0]=[60112,218,31076,65235];
+    scene.set_edits(&id,Edits::detect(&current,board.size,&link,MAX,ctx).unwrap()).unwrap();
+    (scene,id)
 }
 
 #[test]
@@ -70,11 +79,13 @@ fn submitted_draws_preserve_their_individual_controls_and_match_every_cpu_pixel(
         let view=View{area:[1,2,90,64],size:[W,H],compare:None};
         let mut stage=scene.stage(view,MAX,&ctx).unwrap();
         for i in 0..6u32{
+            if i==2{stage=scene.stage(View{area:[4,8,W as i32,H as i32],..view},MAX,&ctx).unwrap();}
+            if i==4{stage=scene.stage(View{area:[18,10,39,26],..view},MAX,&ctx).unwrap();}
             let blend=Blend{overlap:i*3,feather:i*2,inside:i%2==0,natural:i%3!=0,
                 live:i!=1,overlap_set:i!=2,feather_set:i!=4,opacity:if i==1{1.}else{0.79}};
             scene.set_blend(&id,blend).unwrap();
             scene.set_protected(&id,i%2==1).unwrap();
-            stage.set_compare(Some(i as f32/5.));
+            stage.set_compare(Some([0.,0.1,0.2,0.26,0.24,0.31][i as usize]));
             let expected=stage.cpu(&scene,MAX,&ctx).unwrap();
             let full=scene.render(stage.view(),MAX,&ctx).unwrap();
             for y in 0..H{for x in 0..W{

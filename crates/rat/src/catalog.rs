@@ -72,13 +72,15 @@ impl Catalog{
         s.check()?;
         let f=flow(&s.flow).ok_or(STALE)?;
         let t=self.template(f.id).ok_or(STALE)?;
-        // An unlisted template default is valid. An explicit incompatible or
-        // unavailable row, including one matching the default, cannot be used.
+        // Some installed encoder/decoder defaults have no architecture tags.
+        // They are usable in their own template, never as arbitrary overrides.
         let pick=|kind:&str,id:&str,default:&str|->Result<String>{
             let name=if id.is_empty(){default}else{id};
             if !crate::settings::valid_id(name){return Err(STALE.into())}
             match self.items.iter().find(|e|e.kind==kind&&e.id==name){
                 Some(e) if fits(f,e)=>Ok(name.into()),
+                Some(e) if name==default&&matches!(kind,"clip"|"vae")
+                    &&e.group=="other"&&(e.base.is_empty()||e.base.eq_ignore_ascii_case("unknown"))=>Ok(name.into()),
                 None if name==default&&kind!="lora"=>Ok(name.into()),
                 _=>Err("选择的模型或 LoRA 不可用，请刷新目录并检查兼容性".into()),
             }

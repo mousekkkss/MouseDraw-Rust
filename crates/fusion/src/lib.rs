@@ -14,6 +14,7 @@ mod edits;
 mod gpu;
 mod mixer;
 mod plane;
+mod sampling;
 mod scene;
 mod stage;
 mod tone;
@@ -117,8 +118,8 @@ fn premul(c:Color)->[u8;4]{
     [f(r),f(g),f(b),a]
 }
 
-/// The source rectangle is in document pixels. Output samples are taken
-/// at the centres of the requested grid. compare=Some(t) shows the base
+/// The source rectangle is in document pixels. Each axis uses area reduction
+/// or linear enlargement independently. compare=Some(t) shows the base
 /// alone to the left of the split, never a baked-in divider.
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct View {
@@ -141,24 +142,22 @@ impl View {
     fn split(self)->u32{
         (self.compare.unwrap_or(0.).clamp(0.,1.)*self.size[0]as f32).round() as u32
     }
-    #[inline]
-    fn coord(self,axis:usize,index:u32)->i32{
-        self.area[axis]+(((index*2+1)*self.area[axis+2] as u32)/(2*self.size[axis])) as i32
-    }
     fn projected(self,area:Area)->Option<[u32;4]>{
-        let find=|axis:usize,n:i32|{
+        let find=|axis:usize,n:i32,first:bool|{
             let mut a=0;
             let mut b=self.size[axis];
             while a<b{
                 let mid=(a+b)/2;
-                if self.coord(axis,mid)<n{a=mid+1;}else{b=mid;}
+                let taps=self.axis(axis,mid);
+                let x=if first{taps.first}else{taps.last};
+                if x<n{a=mid+1;}else{b=mid;}
             }
             a
         };
-        let x=find(0,area[0]);
-        let y=find(1,area[1]);
-        let w=find(0,area[0]+area[2])-x;
-        let h=find(1,area[1]+area[3])-y;
+        let x=find(0,area[0],false);
+        let y=find(1,area[1],false);
+        let w=find(0,area[0]+area[2],true)-x;
+        let h=find(1,area[1]+area[3],true)-y;
         (w!=0 && h!=0).then_some([x,y,w,h])
     }
 }

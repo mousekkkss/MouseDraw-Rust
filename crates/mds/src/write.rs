@@ -481,6 +481,69 @@ pub fn encode(doc: &Document, revision: u64, ctx: &Context) -> Result<Vec<u8>> {
     encode_memory(doc,revision,Cover::Generate,usize::MAX,ctx)
 }
 
+/// Extra scratch for a fresh single-version capture. Shared input pages
+/// and the caller's sink are accounted for separately by the work pool.
+pub fn snapshot_reservation(doc:&Document)->usize{
+    let mut json=4096usize;
+    let mut parts=0usize;
+    let mut names=0usize;
+    for map in std::iter::once(&doc.metadata).chain(doc.layers.iter().map(|l|&l.metadata)){
+        for (name,value) in map{
+            names=names.saturating_add(name.len()+256);
+            let n=value.len().div_ceil(PART);
+            if value.len()>=fields::THRESHOLD{parts=parts.saturating_add(n);}
+            let cost=value.len().saturating_mul(6).max(128+n*320);
+            json=json.saturating_add(name.len().saturating_mul(6)).saturating_add(cost);
+        }
+    }
+    for layer in &doc.layers{
+        names=names.saturating_add(layer.name.len()+384);
+        json=json.saturating_add(1600).saturating_add(layer.name.len().saturating_mul(6));
+    }
+    for key in doc.planes.keys(){
+        names=names.saturating_add(key.len()+192);
+        json=json.saturating_add(key.len().saturating_mul(6)).saturating_add(384);
+    }
+    for (key,data) in &doc.assets{
+        let n=data.len().div_ceil(PART);
+        parts=parts.saturating_add(n);
+        names=names.saturating_add(key.len()+256);
+        json=json.saturating_add(key.len().saturating_mul(6)).saturating_add(128+n*320);
+    }
+    let selection=doc.selection.as_ref().map_or(0,|s|s.bytes()/(mousedraw_canvas::PIXELS*2));
+    let pages=doc.stored_tiles().saturating_add(selection).saturating_add(parts);
+    let render=if mousedraw_canvas::style::present(doc){24usize<<20}else{8usize<<20};
+    render.saturating_add(json.min(MAX_ROOT)*4)
+        .saturating_add(names.saturating_mul(3))
+        .saturating_add(pages.saturating_mul(768))
+}
+
+/// Stream one generation with its cover to a caller-owned, empty, seekable
+/// temporary destination. The caller must discard it on *any* error, and
+/// sync and publish only after success. Use save() for an existing file.
+pub fn write_snapshot<W:Write+Seek>(
+    mut sink:W,doc:&Document,revision:u64,budget:usize,ctx:&Context,
+)->Result<()>{
+    ctx.checkpoint()?;
+    if budget<snapshot_reservation(doc){return Err("完整工程快照超过本次内存额度".into());}
+    if sink.seek(SeekFrom::End(0)).map_err(io)?!=0{
+        return Err("工程快照需要空白临时文件，已有内容未修改".into());
+    }
+    sink.seek(SeekFrom::Start(START)).map_err(io)?;
+    let staged=stage(&mut sink,doc,Capture{
+        version:version(1,revision),previous:None,prior:None,at:START,
+        cover:Cover::Generate,disk:None,
+    },ctx)?;
+    sink.flush().map_err(io)?;
+    ctx.checkpoint()?;
+    // Until this final write there is no valid commit pointer. A cancelled
+    // job or a truncated body cannot be mistaken for a finished snapshot.
+    staged.head.write(&mut sink)?;
+    sink.flush().map_err(io)?;
+    sink.seek(SeekFrom::End(0)).map_err(io)?;
+    Ok(())
+}
+
 /// Limit the *encoded* capture as well as its decoded working set. Embedded
 /// originals are never shown in the library, so no duplicate cover is made.
 pub fn encode_embedded(doc:&Document,limit:usize,ctx:&Context)->Result<Vec<u8>>{

@@ -10,7 +10,10 @@ const BUDGET:&str="图像数据超出限制，请减少图片或缩小尺寸";
 fn static_chunks(bytes:&[u8],webp:bool)->bool{
     let mut pos=if webp{12}else{8};
     let mut image=false;
+    let mut chunks=0usize;
     while let Some(head)=bytes.get(pos..pos+8){
+        chunks+=1;
+        if chunks>131_072{return false}
         let len=if webp{u32::from_le_bytes([head[4],head[5],head[6],head[7]])}
             else{u32::from_be_bytes([head[0],head[1],head[2],head[3]])} as usize;
         let kind=if webp{&head[..4]}else{&head[4..]};
@@ -100,11 +103,12 @@ pub(crate) fn entries(reply:&Value)->Vec<&Value>{
         if seen.insert(id){images.push(item)}
     };
     if v.is_object(){
+        if !acceptable(v){return Vec::new()}
         for key in ["images","result_images","resultImages","files","result_files","resultFiles","media","image","result"]{
             if let Some(items)=v[key].as_array(){items.iter().for_each(&mut consider)}
             else if !v[key].is_null(){consider(&v[key])}
         }
-        if acceptable(v)&&images.is_empty()&&(content(v).is_some()||path(v).is_some()){images.push(v)}
+        if images.is_empty()&&(content(v).is_some()||path(v).is_some()){images.push(v)}
     }else if let Some(items)=v.as_array(){
         items.iter().for_each(consider);
     }else if v.is_string(){consider(v)}

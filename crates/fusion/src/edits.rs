@@ -25,11 +25,6 @@ fn remap(r:Area,from:[u32;2],to:[u32;2])->Result<Area>{
     }
     Ok(result)
 }
-fn check_png(data:&[u8],r:Area,ctx:&Context)->Result<()>{
-    let info=mousedraw_refine::image_info_with_context(data,ctx)?;
-    if info.mime!="image/png"||info.size!=size_of_area(r)?{return Err("链接底片与记录的裁片尺寸不符".into());}
-    Ok(())
-}
 impl Edits {
     pub fn area(&self)->Area{self.rect}
     pub fn size(&self)->[u32;2]{self.size}
@@ -40,15 +35,13 @@ impl Edits {
         let [w,h]=size;
         if !current.within(w.div_ceil(EDGE),h.div_ceil(EDGE)){return Err(BOUNDS.into());}
         let area=remap(link.area,link.size,size)?;
-        check_png(&link.data,link.area,ctx)?;
-        let previous=Plane::decode(&link.data,area,budget,ctx)?;
+        let previous=Plane::decode_checked(&link.data,Some(size_of_area(link.area)?),area,budget,ctx)?;
         let mut room=left(budget,previous.bytes())?;
         // Remembered edit masks are binary. Nearest sampling prevents a
         // document resize from silently growing the protected region.
         let prior=if let Some(m)=&link.paint{
             let dst=remap(m.area,link.size,size)?;
-            check_png(&m.data,m.area,ctx)?;
-            let raw=Plane::decode(&m.data,m.area,room,ctx)?;
+            let raw=Plane::decode_checked(&m.data,Some(size_of_area(m.area)?),m.area,room,ctx)?;
             room=left(room,raw.bytes())?;
             Some((raw,dst))
         }else{None};
@@ -144,8 +137,10 @@ impl Edits {
 
     pub fn mask(&self,budget:usize,ctx:&Context)->Result<Mask>{
         let size=size_of_area(self.rect)?;
-        let bytes=plane::encode(size,Depth::Eight,budget,ctx,|x,y|{
-            if self.color(self.rect[0]+x as i32,self.rect[1]+y as i32).is_some(){[65535;4]}else{CLEAR}
+        let bytes=plane::encode(size,Depth::Eight,budget,ctx,|y,row|{
+            for (x,c) in row.iter_mut().enumerate(){
+                *c=if self.color(self.rect[0]+x as i32,self.rect[1]+y as i32).is_some(){[65535;4]}else{CLEAR};
+            }
         })?;
         Ok(Mask::new(bytes,self.rect))
     }

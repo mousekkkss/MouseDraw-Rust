@@ -13,7 +13,7 @@ fn populated(v:&Value)->bool{
     !v.is_null() && v.as_str()!=Some("") && v.as_array().is_none_or(|a|!a.is_empty())
 }
 fn clean(s:&str,n:usize)->String{
-    if s.len()>2048||s.contains("://")||s.contains('\\')||s.starts_with('/')||s.contains("data:"){
+    if s.len()>2048||s.contains(":/")||s.contains('\\')||s.trim_start().starts_with('/')||s.to_ascii_lowercase().contains("data:"){
         return String::new()
     }
     s.trim().chars().filter(|c|!c.is_control()).take(n).collect()
