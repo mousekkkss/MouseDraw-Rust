@@ -1,5 +1,6 @@
 //! Visible display cache. The authoritative layer store never depends on a GPU texture.
 mod isolated;
+mod channels;
 use crate::{View, desk::Desk};
 use egui::{
     Color32, ColorImage, Context, Mesh, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions,
@@ -52,6 +53,7 @@ impl Navigation {
 #[derive(Default)]
 pub struct Projection {
     navigation: Navigation,
+    channels: channels::Tables,
     independent: Option<Box<isolated::Proof>>,
     board: Option<isolated::Board>,
     lut:Option<Lut>,
@@ -222,14 +224,17 @@ impl Projection {
         // through this gesture instead of transiently allocating a second
         // atlas, then reconsider the normal backend on release.
         if gpu_budget != 0 && (!moving || self.tiles.is_empty()) {
-            let scheduled = if let Some(board)=self.board.as_ref(){
-                board.matte.paint(&painter,doc,bounds,gpu_budget,lut.cloned(),
-                                  moving.then_some(&mut self.navigation.atlas))
-            } else if moving {
-                self.navigation.atlas.paint(&painter,doc,bounds,gpu_budget,focus,lut.cloned())
-            } else {
-                mousedraw_composite_gpu::paint_proof(&painter,doc,bounds,gpu_budget,focus,lut.cloned())
-            };
+            let scheduled = mousedraw_composite_gpu::paint_frame(
+                &painter, doc, bounds, gpu_budget, if self.board.is_some() { None } else { focus },
+                lut.cloned(), mousedraw_composite_gpu::Presentation {
+                    navigation: moving.then_some(&mut self.navigation.atlas),
+                    matte: self.board.as_ref().map(|board| board.matte),
+                    channels: Some(&mut self.channels),
+                },
+            );
+            if self.channels.waiting {
+                ui.ctx().request_repaint_after(Duration::from_millis(40));
+            }
             if scheduled {
                 self.tiles.clear();
                 return true;
@@ -391,6 +396,10 @@ impl Desk {
         } else {
             0
         };
+        let queue = if budget != 0 && !self.low_memory() {
+            self.resources.queue().ok()
+        } else { None };
+        self.projection.channels.setup(queue);
         let previous=self.projection.independent.take();
         self.projection.independent=self.layer_view_fade()
             .filter(|&fade|fade!=0)

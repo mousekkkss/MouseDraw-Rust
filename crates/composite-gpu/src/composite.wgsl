@@ -53,14 +53,21 @@ fn opacity_at(fields:vec4u,offset:vec2u)->u32 {
     return product(opacity,fallback);
 }
 
-// The source field carries a channel operation. Both supported operations
-// preserve alpha. Their interpolation fits u32 even at 65535, so no float
-// conversions or reduced-precision LUTs are needed.
-fn adjust_backdrop(pixel:vec4u,fields:vec4u,opacity:u32,point:vec2u)->vec4u {
+fn map_word(code:u32,pages:vec4u)->vec4u {
+    let offset=vec2u(code%EDGE,(code/EDGE)%EDGE);
+    return source_at(pages[code/(EDGE*EDGE)],offset);
+}
+
+// The source field carries a channel operation. All supported operations
+// preserve alpha. Their interpolation fits u32 even at 65535.
+fn adjust_backdrop(pixel:vec4u,fields:vec4u,opacity:u32,point:vec2u,record:u32)->vec4u {
     if pixel.a==0u || opacity==0u {return pixel;}
     let param=fields.x & WORD;
     var rgb=vec3u(WORD)-pixel.rgb;
-    if param>=2u {
+    if param==256u {
+        let pages=textureLoad(metadata,vec2i(i32(record),0),0);
+        rgb=vec3u(map_word(pixel.r,pages).r,map_word(pixel.g,pages).g,map_word(pixel.b,pages).b);
+    } else if param>=2u {
         let steps=param-1u;
         let bin=(pixel.rgb*steps+vec3u(32767u))/vec3u(WORD);
         rgb=(bin*WORD+vec3u(steps/2u))/vec3u(steps);
@@ -82,12 +89,14 @@ fn flatten(stack:vec4u,point:vec2u)->vec4u {
         let fields=textureLoad(metadata,vec2i(i32(index),0),0);
         let mode=fields.z & 255u;
         let clip=(fields.z & 256u)!=0u;
+        // Advance past the page addresses even for a completely clipped pixel.
+        if (fields.z & 16384u)!=0u && (fields.x & WORD)==256u {index+=1u;}
         if clip && base_alpha==0u {continue;}
         var opacity=opacity_at(fields,offset);
         if (fields.z & 16384u)!=0u {
             if clip {opacity=product(opacity,base_alpha);}
             else {base_alpha=product(pixel.a,opacity);}
-            pixel=adjust_backdrop(pixel,fields,opacity,point);
+            pixel=adjust_backdrop(pixel,fields,opacity,point,index);
             continue;
         }
         let src=source_at(fields.x & WORD,offset);

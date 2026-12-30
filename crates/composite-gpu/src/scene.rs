@@ -32,12 +32,14 @@ pub(crate) struct Style {
     pub density: u16,
     pub vector_base:u16,
     // The source slot is unused for an adjustment, which operates on the
-    // current backdrop. 1 means invert and 2..=255 are posterization levels.
+    // current backdrop. 1 means invert, 2..=255 are posterization levels,
+    // and 256 selects four independent table pages in the next record.
     pub adjustment: u16,
 }
 
 #[derive(Clone)]
 pub(crate) struct Leaf {
+    pub channels: Option<Arc<crate::ChannelPages>>,
     pub color: Option<Arc<Tile>>,
     pub mask: Option<Arc<Tile>>,
     pub soft: Option<Arc<feather::Source>>,
@@ -46,6 +48,7 @@ pub(crate) struct Leaf {
 }
 
 pub(crate) struct Identity {
+    channels: Option<Weak<crate::ChannelPages>>,
     color: Option<Weak<Tile>>,
     mask: Option<Weak<Tile>>,
     soft: Option<Box<feather::Stamp>>,
@@ -56,6 +59,7 @@ pub(crate) struct Identity {
 impl Identity {
     pub fn matches(&self, leaf: &Leaf) -> bool {
         self.style == leaf.style
+            && self.channels.as_ref().map(Weak::as_ptr) == leaf.channels.as_ref().map(Arc::as_ptr)
             && self.color.as_ref().map(Weak::as_ptr) == leaf.color.as_ref().map(Arc::as_ptr)
             && self.mask.as_ref().map(Weak::as_ptr) == leaf.mask.as_ref().map(Arc::as_ptr)
             && self.vector.as_ref().map(Weak::as_ptr) == leaf.vector.as_ref().map(Arc::as_ptr)
@@ -70,6 +74,7 @@ impl Identity {
 impl Leaf {
     fn marker(mode: u32) -> Self {
         Self {
+            channels: None,
             color: None,
             mask: None,
             soft: None,
@@ -109,6 +114,7 @@ impl Leaf {
             },
         };
         Self {
+            channels: None,
             color: tile.cloned(),
             mask: mask.filter(|_|soft.is_none()).and_then(|raw|raw.tile(coord)).cloned(),
             soft,
@@ -118,6 +124,7 @@ impl Leaf {
     }
     pub fn identity(&self,coord: Coord) -> Identity {
         Identity {
+            channels: self.channels.as_ref().map(Arc::downgrade),
             color: self.color.as_ref().map(Arc::downgrade),
             mask: self.mask.as_ref().map(Arc::downgrade),
             soft: self.soft.as_ref().map(|m|m.stamp(coord)),
@@ -139,7 +146,10 @@ impl Stack {
     pub fn cost(&self) -> u32 {
         self.leaves
             .iter()
-            .map(|leaf| 1 + u32::from(leaf.mask.is_some() || leaf.soft.is_some()) + u32::from(leaf.vector.is_some()))
+            .map(|leaf| {
+                let sources = if leaf.channels.is_some() { 4 } else { 1 };
+                sources + u32::from(leaf.mask.is_some() || leaf.soft.is_some()) + u32::from(leaf.vector.is_some())
+            })
             .sum()
     }
     pub fn matches(&self, old: &[Identity]) -> bool {
@@ -190,12 +200,24 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
+    #[cfg(test)]
     pub fn plan(
         doc: &Document,
         corners: [Pos2; 4],
         clip: Rect,
         ppp: f32,
         navigating: bool,
+    ) -> Result<Option<Self>, ()> {
+        Self::plan_with_channels(doc, corners, clip, ppp, navigating, None)
+    }
+
+    pub fn plan_with_channels(
+        doc: &Document,
+        corners: [Pos2; 4],
+        clip: Rect,
+        ppp: f32,
+        navigating: bool,
+        channels: Option<&mut dyn crate::ChannelSource>,
     ) -> Result<Option<Self>, ()> {
         let size = doc.dimensions();
         if mousedraw_canvas::style::present(doc) {
@@ -270,6 +292,7 @@ impl Scene {
             return Ok(None);
         }
         let mut planner = Planner {
+            channels,
             doc,
             tree: &tree,
             view,
@@ -311,7 +334,8 @@ impl Scene {
     }
 }
 
-struct Planner<'a> {
+struct Planner<'a, 'b> {
+    channels: Option<&'b mut dyn crate::ChannelSource>,
     doc: &'a Document,
     tree: &'a BTreeMap<Option<LayerId>, Vec<usize>>,
     view: View,
@@ -325,7 +349,7 @@ struct Planner<'a> {
     total: usize,
 }
 
-impl Planner<'_> {
+impl Planner<'_, '_> {
     fn collect(
         &mut self,
         parent: Option<LayerId>,
@@ -419,14 +443,17 @@ impl Planner<'_> {
                 if inherited || !program.settings.alpha_curve.is_empty() {
                     return Err(());
                 }
+                let mut channels = None;
                 let code = match program.settings.command {
                     83 => 1,
-                    90 => {
-                        let levels = program.settings.values[0];
-                        if !(2.0..=255.0).contains(&levels) || levels.fract() != 0.0 {
-                            return Err(());
-                        }
-                        levels as u16
+                    90 if program.settings.values[0].fract() == 0.0
+                        && (2.0..=255.0).contains(&program.settings.values[0]) => {
+                        program.settings.values[0] as u16
+                    }
+                    78 | 79 | 84 | 85 | 90 => {
+                        let source = self.channels.as_deref_mut().ok_or(())?;
+                        channels = Some(source.pages(layer).ok_or(())?);
+                        256
                     }
                     _ => return Err(()),
                 };
@@ -440,6 +467,7 @@ impl Planner<'_> {
                     let mut leaf = Leaf::capture(soft.clone(), layer, stack.coord, None, opacity, vector);
                     leaf.style.mode |= ADJUST;
                     leaf.style.adjustment = code;
+                    leaf.channels = channels.clone();
                     stack.base = base;
                     stack.leaves.push(leaf);
                 }

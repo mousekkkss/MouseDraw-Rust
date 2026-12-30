@@ -2,6 +2,7 @@
 //! the unquantized-to-8-bit integer atlas. No saved projects or presets.
 use super::*;
 use crate::paint;
+use std::sync::Arc;
 use egui::{Context, Pos2, Rect, pos2};
 use mousedraw_canvas::{Blend, Color, Depth, Document, Layer, Tiles, flatten_tile};
 
@@ -29,6 +30,7 @@ impl Capture {
 }
 
 struct Gpu {
+    curve: Option<Arc<crate::ChannelPages>>,
     proof:Option<crate::Lut>,
     matte:Option<crate::LayerMatte>,
     ctx: Context,
@@ -71,6 +73,7 @@ impl Gpu {
             TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         );
         Self {
+            curve: None,
             proof:None,
             matte:None,
             ctx: Context::default(),
@@ -101,7 +104,11 @@ impl Gpu {
             let p = ctx
                 .layer_painter(egui::LayerId::background())
                 .with_clip_rect(clip);
-            let ok = if let Some(matte)=self.matte {
+            let ok = if let Some(curve) = self.curve.clone() {
+                let mut provider = TestChannelSource(curve);
+                crate::paint_frame(&p, doc, corners, budget, focus, self.proof.clone(),
+                    crate::Presentation { channels: Some(&mut provider), ..Default::default() })
+            } else if let Some(matte)=self.matte {
                 matte.paint(&p,doc,corners,budget,self.proof.clone(),None)
             } else if self.proof.is_some(){
                 crate::paint_proof(&p,doc,corners,budget,focus,self.proof.clone())
@@ -711,6 +718,72 @@ fn adjustment_words_and_coverage_stay_exact_across_reuse_edits_and_masks() {
     group.group = true;
     group.opacity = 50789;
     for layer in &mut doc.layers { layer.parent = Some(4); }
+    doc.layers.push(group);
+    check_words(&gpu.draw(&doc, VIEW, Rect::EVERYTHING), &doc, Blend::Normal);
+}
+
+struct TestChannelSource(Arc<crate::ChannelPages>);
+impl crate::ChannelSource for TestChannelSource {
+    fn pages(&mut self, _: &Layer) -> Option<Arc<crate::ChannelPages>> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or DX12 adapter"]
+fn channel_table_reads_all_four_pages_and_never_treats_addresses_as_paint() {
+    use mousedraw_canvas::{Tile, effect};
+    let mut gpu = pollster::block_on(Gpu::new());
+    let mut doc = stack();
+    let pages = |l: &Layer| {
+        let p = effect::compiled(l).unwrap();
+        Arc::new(std::array::from_fn(|page| {
+            let words = (0..tiles::PIXELS).map(|i| {
+                let n = (page * tiles::PIXELS + i) as u16;
+                p.apply([n, n, n, 65535], 0, 0)
+            }).collect();
+            Arc::new(Tile::from_pixels(words).unwrap())
+        }))
+    };
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let i = (y * WIDTH + x) as u16;
+            doc.layers[0].pixels.row_mut(x, y, WIDTH)[0] = [
+                i, !i, i.rotate_left(7), if i % 17 == 0 { 0 } else { i | 1 },
+            ];
+        }
+    }
+    for recipe in [
+        r#"{"adjustment":{"id":"bc","values":[-13,16]}}"#,
+        r#"{"adjustment":{"id":"expose","values":[0.65,-0.001,1.18]}}"#,
+    ] {
+        doc.active_mut().metadata.insert(effect::OLD_ROW.into(), recipe.into());
+        gpu.curve = Some(pages(doc.active_layer()));
+        let capture = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        check_words(&capture, &doc, Blend::Normal);
+        for cx in 0..2 {
+            let gold = flatten_tile(&doc, [cx, 0], false);
+            let first = cx as usize * tiles::PIXELS;
+            for (i, pixel) in gold.iter().enumerate() {
+                assert_eq!(capture.words[first + i], *pixel, "page {cx} pixel {i}");
+            }
+        }
+        assert!(capture.stats.uploaded_tiles >= 4);
+        let still = gpu.draw(&doc, VIEW, Rect::EVERYTHING);
+        assert_eq!(still.stats.upload_bytes, 0);
+        assert_eq!(still.stats.composited_tiles, 0);
+    }
+    // A normal clipped layer after the two-record adjustment exercises the
+    // addressing even for the transparent pixels that skip that adjustment.
+    let mut paint = Layer::empty(3, "ink");
+    paint.clip = true;
+    paint.pixels = doc.layers[1].pixels.clone();
+    doc.layers.push(paint);
+    check_words(&gpu.draw(&doc, VIEW, Rect::EVERYTHING), &doc, Blend::Normal);
+    for l in &mut doc.layers { l.parent = Some(4); }
+    let mut group = Layer::empty(4, "isolate");
+    group.group = true;
+    group.opacity = 42671;
     doc.layers.push(group);
     check_words(&gpu.draw(&doc, VIEW, Rect::EVERYTHING), &doc, Blend::Normal);
 }

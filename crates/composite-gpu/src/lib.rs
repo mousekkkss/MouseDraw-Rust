@@ -20,7 +20,19 @@ pub use gpu::{install, stats, trim};
 pub use proof::{Lut, proof};
 
 use egui::{Painter, Pos2};
-use mousedraw_canvas::Document;
+use mousedraw_canvas::{Document, Layer, Tile};
+use std::sync::Arc;
+
+/// Four immutable 128 x 128 RGBA16 pages represent the complete input domain.
+/// For a given input code the first three words hold its R, G and B outputs.
+/// The atlas addresses are emitted with the draw, never stored in a document.
+pub type ChannelPages = [Arc<Tile>; 4];
+
+/// A missing table falls back to an exact CPU projection for the whole frame.
+/// Callers can schedule construction without blocking an input or GPU thread.
+pub trait ChannelSource {
+    fn pages(&mut self, layer: &Layer) -> Option<Arc<ChannelPages>>;
+}
 
 /// Statistics from the most recent preparation of the first callback.
 /// Upload counters exclude uniforms, draw metadata and sparse address tables.
@@ -117,15 +129,16 @@ impl LayerMatte {
     ) -> bool {
         self.fade == 0 || paint_frame(
             painter, doc, corners, budget_bytes, None, lut,
-            Presentation { navigation, matte: Some(self) },
+            Presentation { navigation, matte: Some(self), channels: None },
         )
     }
 }
 
 #[derive(Default)]
-struct Presentation<'a> {
-    navigation: Option<&'a mut Navigation>,
-    matte: Option<LayerMatte>,
+pub struct Presentation<'a> {
+    pub navigation: Option<&'a mut Navigation>,
+    pub matte: Option<LayerMatte>,
+    pub channels: Option<&'a mut dyn ChannelSource>,
 }
 
 /// A single live viewport's navigation preview. The caller must return to
@@ -172,11 +185,12 @@ impl Navigation {
         lut: Option<Lut>,
     ) -> bool {
         paint_frame(painter, doc, corners, budget_bytes, focus, lut,
-                    Presentation { navigation: Some(self), matte: None })
+                    Presentation { navigation: Some(self), matte: None, channels: None })
     }
 }
 
-fn paint_frame(
+#[must_use]
+pub fn paint_frame(
     painter: &Painter,
     doc: &Document,
     corners: [Pos2; 4],
@@ -185,14 +199,16 @@ fn paint_frame(
     lut: Option<Lut>,
     pass: Presentation<'_>,
 ) -> bool {
+    if pass.matte.is_some_and(|m| m.fade == 0) { return true; }
     if lut.as_ref().is_some_and(|v|v.len()!=proof::CELLS) {return false;}
     let ppp = painter.ctx().pixels_per_point();
-    match scene::Scene::plan(
+    match scene::Scene::plan_with_channels(
         doc,
         corners,
         painter.clip_rect(),
         ppp,
         pass.navigation.is_some(),
+        pass.channels,
     ) {
         Ok(Some(mut scene)) => {
             scene.budget = budget_bytes;

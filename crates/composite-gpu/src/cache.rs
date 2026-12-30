@@ -199,6 +199,11 @@ impl SourceCache {
         let mut unique = HashMap::new();
         for job in jobs {
             for leaf in &job.stack.leaves {
+                if let Some(table) = &leaf.channels {
+                    for page in table.iter() {
+                        unique.insert(key(page), page);
+                    }
+                }
                 if let Some(color) = &leaf.color {
                     unique.insert(key(color), color);
                 }

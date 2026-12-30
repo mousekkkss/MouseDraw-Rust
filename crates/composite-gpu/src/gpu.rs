@@ -602,6 +602,10 @@ impl Frame {
                     s.mode | (u32::from(s.clipped) << 8) | (u32::from(s.opacity) << 16),
                     u32::from(s.default) | (u32::from(s.density) << 16),
                 ]);
+                if let Some(table) = &leaf.channels {
+                    // Four source addresses, even when the atlas is fragmented.
+                    records.push(table.each_ref().map(|page| self.raw_cache.slot(page)));
+                }
             }
             let [cx, cy] = job.stack.coord;
             let [x, y, _] = address(job.slot, side);

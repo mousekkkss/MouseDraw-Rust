@@ -48,10 +48,11 @@ fn group_fragment(job:Job)->@location(0) vec4u {
             continue;
         }
         if (op & 16384u)!=0u {
+            if (fields.x & WORD)==256u {index+=1u;}
             var factor=opacity_at(fields,offset);
             if (op & 256u)!=0u {factor=product(factor,base_alpha);}
             else {base_alpha=product(pixel.a,factor);}
-            pixel=adjust_backdrop(pixel,fields,factor,point);
+            pixel=adjust_backdrop(pixel,fields,factor,point,index);
             continue;
         }
         var src=vec4u(0u);
