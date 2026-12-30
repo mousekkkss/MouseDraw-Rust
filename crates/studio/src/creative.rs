@@ -100,6 +100,7 @@ impl Desk{
     }
     pub(crate) fn creative_detach(&mut self){
         if self.creative_filling(){self.creative_fill_close(false);}
+        self.restore_space_view();
         self.set_camera_lock(false);
         self.creative_abort_drag();
         self.creative.pane=None;
@@ -182,6 +183,16 @@ impl Desk{
         self.creative.active.filter(|&a|self.creative_enabled(a))
             .or_else(||Aux::ALL.into_iter().find(|&a|self.creative_enabled(a)))
     }
+    fn restore_space_view(&mut self){
+        if self.creative.owner==Some((self.projects.current.key,self.editor.doc().dimensions()))
+            &&let Some(space)=&mut self.creative.space{
+            space.restore_camera(&mut self.view);
+        }
+    }
+    fn dismiss_space(&mut self){
+        self.restore_space_view();
+        self.creative.space=None;
+    }
     fn close_aux(&mut self,kind:Aux){
         self.creative_abort_drag();
         let state=self.tracing.settings();
@@ -190,7 +201,7 @@ impl Desk{
             Aux::Lazy=>{self.tracing.set_lazy(mousedraw_rulers::Lazy{enabled:false,..state.lazy});}
             Aux::Hatch=>{self.tracing.set_hatching(mousedraw_rulers::Hatching{enabled:false,..state.hatching});}
             Aux::Symmetry=>self.shell.options.symmetry=Symmetry::None,
-            Aux::Space=>self.creative.space=None,
+            Aux::Space=>self.dismiss_space(),
             Aux::Clone=>{self.run_command(259);}
         }
         if self.current_aux().is_none(){self.creative.pane=None;}
@@ -206,7 +217,7 @@ impl Desk{
                 if self.drafting.shape().is_some(){self.drafting_select(None);}
                 if self.run_command(275)&&self.input.extra==Some(275){
                     self.tracing.select(Axis::Off);
-                    self.creative.space=None;
+                    self.dismiss_space();
                     self.creative.active=Some(kind);
                     self.creative_panel(Pane::Parameters);
                 }
@@ -214,7 +225,7 @@ impl Desk{
             }
             Aux::Line|Aux::Ellipse=>{
                 if self.drafting.shape().is_some(){self.drafting_select(None);}
-                self.creative.space=None;
+                self.dismiss_space();
                 self.tracing.select(if kind==Aux::Line{Axis::Line}else{Axis::Ellipse});
             }
             Aux::Lazy=>{self.tracing.set_lazy(mousedraw_rulers::Lazy{enabled:true,..state.lazy});}
@@ -234,6 +245,7 @@ impl Desk{
         self.tracing.select(Axis::Off);
         let size=self.editor.doc().dimensions();
         self.creative.switch(self.projects.current.key,size);
+        self.restore_space_view();
         self.creative.space=Some(Space::new(kind,size));
         self.creative.active=Some(Aux::Space);
         self.creative_ink_tool();

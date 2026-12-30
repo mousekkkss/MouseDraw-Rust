@@ -23,6 +23,9 @@ pub(super) struct Model{
     pub layer:bool,
     pub opacity:u16,
     pub ramp:Arc<Ramp>,
+    // Only alpha stops created by a mobile colour pin travel with that
+    // pin. Existing alpha curves are independent, even at the same t.
+    pairs:Arc<Vec<(usize,usize)>>,
     pub solid:[u16;3],
     pub pattern:Option<Arc<Pattern>>,
     pub shifted:Vec2,
@@ -33,7 +36,7 @@ pub(super) struct Model{
 impl PartialEq for Model{
     fn eq(&self,b:&Self)->bool{
         self.style==b.style&&self.a==b.a&&self.b==b.b&&self.placed==b.placed&&self.mirror==b.mirror&&
-            self.reverse==b.reverse&&self.layer==b.layer&&self.opacity==b.opacity&&self.ramp==b.ramp&&
+            self.reverse==b.reverse&&self.layer==b.layer&&self.opacity==b.opacity&&self.ramp==b.ramp&&self.pairs==b.pairs&&
             self.solid==b.solid&&self.shifted==b.shifted&&self.flip==b.flip&&self.dither==b.dither&&
             self.blend==b.blend&&match (&self.pattern,&b.pattern){
                 (None,None)=>true,(Some(p),Some(q))=>Arc::ptr_eq(p,q),_=>false,
@@ -50,7 +53,7 @@ impl Model{
             else{Ramp::pair(wide(d.color),wide(d.background))};
         let mut model=Self{
             style,a,b,placed:false,mirror:false,reverse:false,layer:s.layer,opacity:s.opacity.max(1),
-            ramp:Arc::new(ramp),solid:wide(d.color),pattern:None,shifted:Vec2::ZERO,
+            ramp:Arc::new(ramp),pairs:Arc::default(),solid:wide(d.color),pattern:None,shifted:Vec2::ZERO,
             flip:false,dither:s.dither,blend:s.blend,
         };
         model.select(style);
@@ -65,6 +68,79 @@ impl Model{
         display(self.a).lerp(display(self.b),0.5)+self.shifted
     }
     pub fn stops(&mut self)->&mut Ramp{Arc::make_mut(&mut self.ramp)}
+    pub fn insert_color(&mut self,d:&Desk,t:f64)->Result<usize>{
+        let i=Track::Color.insert(self.stops(),t,None,d)?.i;
+        if !self.pairs.is_empty(){
+            for (k,_) in Arc::make_mut(&mut self.pairs){if *k>=i{*k+=1;}}
+        }
+        Ok(i)
+    }
+    fn attached(&self,i:usize)->Option<usize>{
+        self.pairs.iter().find_map(|&(k,j)|(k==i).then_some(j))
+    }
+    fn alpha_slot(&self,i:usize)->Option<usize>{
+        let at=self.ramp.colors[i].stop.at;
+        self.attached(i).or_else(||self.ramp.opacity.iter().enumerate().find_map(|(j,o)|{
+            ((at-o.stop.at).abs()<1e-10&&!self.pairs.iter().any(|p|p.1==j)).then_some(j)
+        }))
+    }
+    pub fn alpha(&self,i:usize)->u16{
+        if !self.ramp.transparency{return 65535;}
+        let t=self.ramp.colors[i].stop.at;
+        self.alpha_slot(i).map_or_else(||self.ramp.sampler().ok().map_or(65535,|v|v.color(t)[3]),
+            |k|(self.ramp.opacity[k].opacity*65535.).round()as u16)
+    }
+    pub fn set_alpha(&mut self,d:&Desk,i:usize,value:u16)->Result<()>{
+        let k=if let Some(k)=self.alpha_slot(i){k}else{
+            let t=self.ramp.colors[i].stop.at;
+            let j=Track::Alpha.insert(self.stops(),t,None,d)?.i;
+            let pairs=Arc::make_mut(&mut self.pairs);
+            for (_,slot) in pairs.iter_mut(){if *slot>=j{*slot+=1;}}
+            pairs.push((i,j));
+            j
+        };
+        let r=self.stops();
+        r.transparency=true;
+        r.opacity[k].opacity=f64::from(value)/65535.;
+        Ok(())
+    }
+    pub fn remove_color(&mut self,i:usize){
+        if self.ramp.colors.len()<=1{return;}
+        let j=self.attached(i);
+        Track::Color.node(i).remove(self.stops());
+        if let Some(j)=j{Track::Alpha.node(j).remove(self.stops());}
+        if !self.pairs.is_empty(){
+            let pairs=Arc::make_mut(&mut self.pairs);
+            pairs.retain(|p|p.0!=i);
+            for (k,slot) in pairs{
+                if *k>i{*k-=1;}
+                if j.is_some_and(|j|*slot>j){*slot-=1;}
+            }
+        }
+    }
+    pub fn move_color(&mut self,i:usize,t:f64)->usize{
+        // Stable sorting is important for hard edges. Keep the association
+        // by index across insertions, crossings and duplicate coordinates.
+        fn reorder(k:&mut usize,from:usize,to:usize){
+            if *k==from{*k=to;}
+            else if from<*k&&*k<=to{*k-=1;}
+            else if to<=*k&&*k<from{*k+=1;}
+        }
+        let mut node=Track::Color.node(i);
+        node.move_to(self.stops(),t);
+        let moved=self.attached(i).map(|j|{
+            let mut alpha=Track::Alpha.node(j);
+            alpha.move_to(self.stops(),t);
+            (j,alpha.i)
+        });
+        if !self.pairs.is_empty()&&(i!=node.i||moved.is_some_and(|(j,k)|j!=k)){
+            for (k,slot) in Arc::make_mut(&mut self.pairs){
+                reorder(k,i,node.i);
+                if let Some((j,to))=moved{reorder(slot,j,to);}
+            }
+        }
+        node.i
+    }
     pub fn recipe(&self)->Result<(Recipe,Option<Pattern>)>{
         if !self.placed||self.a.distance(self.b)<1e-6{return Err("请先拖出填充方向".into());}
         let mut source=None;

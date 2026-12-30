@@ -19,6 +19,29 @@ fn guides(p:&Painter,quad:[Pos2;4],count:usize){
         guide(p,[a.lerp(d,u),b.lerp(c,u)],major);
     }
 }
+// A single ring shares all eight vertices. Independently antialiased
+// polygons would leave faint seams along the extended crop edges.
+fn shade(p:&Painter,inner:[Pos2;4],opacity:u8){
+    let r=p.clip_rect();
+    let reach=r.size().length()+inner[0].lerp(inner[2],0.5).distance(r.center())+2.;
+    let x=(inner[1]-inner[0]).normalized()*reach;
+    let y=(inner[3]-inner[0]).normalized()*reach;
+    if x.length_sq()==0.||y.length_sq()==0.{
+        p.rect_filled(r,0.,C::from_black_alpha(opacity));
+        return;
+    }
+    let outer=[inner[0]-x-y,inner[1]+x-y,inner[2]+x+y,inner[3]-x+y];
+    let mut mesh=egui::Mesh::default();
+    for v in inner.into_iter().chain(outer){
+        mesh.colored_vertex(v,C::from_black_alpha(opacity));
+    }
+    for i in 0..4{
+        let j=(i+1)%4;
+        mesh.add_triangle(i,i+4,j+4);
+        mesh.add_triangle(i,j+4,j);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
 fn brackets(p:&Painter,corners:[Pos2;4],touch:bool,locked:bool){
     let length=if touch{20.}else{15.};
     for i in 0..4{
@@ -75,7 +98,7 @@ impl Page{
         if !used&&d.resources.gpu.is_some(){d.resources.trim_gpu=true;}
         let rect=rectangle(self.m.rect).map(|q|self.view.screen(pos(q)));
         if level{
-            lines::shade(&painter,rect,0.46);
+            shade(&painter,rect,117);
             guides(&painter,[area.left_top(),area.right_top(),area.right_bottom(),area.left_bottom()],16);
             for i in 0..4{line(&painter,[rect[i],rect[(i+1)%4]],1.);}
             if let Some(drag)=self.drag.as_ref().filter(|d|d.hit==Hit::Line){
@@ -85,7 +108,7 @@ impl Page{
             }
         }else{
             if self.m.kind==Kind::Crop{
-                lines::shade(&painter,rect,0.70);
+                shade(&painter,rect,179);
                 guides(&painter,rect,3);
             }
             let locked=self.sketch.as_ref().is_some_and(|v|v.locked);

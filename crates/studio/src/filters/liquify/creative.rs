@@ -68,7 +68,7 @@ impl Session{
                 }
                 panel.strip.view=Some(view);
                 if let Some(texture)=self.compare.texture(before){
-                    surface::paper(ui,&view,texture);
+                    surface::paper(ui,&view,texture,d.editor.doc().paper);
                     if !before{panel.cursor(ui,&layout,&view,&model);}
                 }else{
                     ui.put(Rect::from_center_size(r.center(),Vec2::splat(32.)),egui::Spinner::new());

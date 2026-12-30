@@ -102,7 +102,11 @@ impl Desk{
             return true;
         }
         let before=s.frame.clone();
-        let hit=s.frame.hit(at,radius,s.strip.modifiers(compact,s.frame.mode,s.options.scope,modifiers));
+        let modifiers=s.strip.modifiers(compact,s.frame.mode,s.options.scope,modifiers);
+        let hit=s.frame.hit(at,radius,modifiers);
+        // Adding an anchor changes the solver even if the pen is lifted at
+        // the same position as where it landed.
+        if before!=s.frame{s.changed(self.now);}
         if s.last_click.take().is_some_and(|(q,t)|q.distance(screen)<6.&&self.now-t<0.34)
             &&hit==Handle::Translate{
             self.transform_accept();return true;

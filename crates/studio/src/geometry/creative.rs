@@ -31,7 +31,7 @@ impl Layout{
     fn new(r:Rect)->Self{
         let scale=scale(r);
         let strip=Rect::from_min_size(r.center_top()+vec2(-137.,16.)*scale,vec2(274.,38.)*scale);
-        let menu=Rect::from_min_size(strip.min+vec2(62.,2.)*scale,vec2(70.,127.)*scale);
+        let menu=Rect::from_min_size(strip.min+vec2(62.,2.)*scale,vec2(58.,127.)*scale);
         Self{strip,menu,scale}
     }
     fn cell(&self,n:usize)->Rect{

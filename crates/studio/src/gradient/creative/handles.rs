@@ -12,6 +12,7 @@ pub(super)struct Drag{
     kind:Knob,
     start:Pos2,
     first:Pos2,
+    original_t:f64,
     moved:bool,
 }
 
@@ -127,11 +128,13 @@ impl Drag{
             Knob::Shift=>m.shifted=prior.shifted+delta,
             Knob::Stop(i)=>{
                 let (a,b)=line(&d.view,prior);
-                let u=project(a,b,at)as f64;
-                let mut node=Track::Color.node(i);
-                let reverse=m.reverse;
-                node.move_to(m.stops(),if reverse{1.-u}else{u});
-                self.kind=Knob::Stop(node.i);
+                // The hit area is larger than the dot, and overlapping
+                // pins can be drawn off the line. Use displacement from
+                // pointer-down, not the absolute position of the finger.
+                let direction=b-a;
+                let offset=f64::from((at-self.first).dot(direction)/direction.length_sq().max(1e-8));
+                let t=self.original_t+if prior.reverse{-offset}else{offset};
+                self.kind=Knob::Stop(m.move_color(i,t.clamp(0.00002,0.99998)));
             }
             _=>{}
         }
@@ -197,15 +200,16 @@ impl Sheet{
         }
         let kind=hit(&d.view,&self.model,at,p.source);
         if kind==Knob::New&&!d.view.hit(at){return None;}
-        self.grab=Some(Drag{before:self.model.clone(),pointer:p,kind,start:d.view.document(at),first:at,moved:false});
+        let original_t=if let Knob::Stop(i)=kind{self.model.ramp.colors[i].stop.at}else{0.};
+        self.grab=Some(Drag{before:self.model.clone(),pointer:p,kind,start:d.view.document(at),first:at,original_t,moved:false});
         d.input.hover=None;
         d.raw.events.push(egui::Event::PointerGone);
         d.timing.control();
         Some(Action::None)
     }
     fn insert(&mut self,d:&Desk,t:f64){
-        match Track::Color.insert(self.model.stops(),t,None,d){
-            Ok(node)=>self.popup=Popup::Colors(Some(node.i)),
+        match self.model.insert_color(d,t){
+            Ok(i)=>self.popup=Popup::Colors(Some(i)),
             Err(e)=>self.warning=e,
         }
     }

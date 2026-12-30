@@ -134,14 +134,17 @@ impl Dialog{
             self.focus=true;
             self.reselect=true;
         }
-        if !self.fixed&&!self.locked&&response.drag_started()
+        if !self.creative.cancelled&&!self.fixed&&!self.locked&&response.drag_started()
             &&let Some(q)=ui.input(|i|i.pointer.press_origin())&&clear(q)
             &&let Some(part)=hit(&self.spec,v,frame,q){
             self.creative.grab=Some(Grab::new(&self.spec,v,q,frame[2],part));
         }
         if let (Some(drag),Some(q))=(&self.creative.grab,pos)
             &&(response.dragged()||response.drag_stopped()){
+            let pose=|t:&Spec|[t.x,t.y,t.box_width];
+            let before=pose(&self.spec);
             drag.update(&mut self.spec,v,q);
+            if before!=pose(&self.spec){self.serial+=1;}
         }
         if response.drag_stopped()||!ui.input(|i|i.pointer.any_down()){self.creative.grab=None;}
         let p=ui.painter_at(region);

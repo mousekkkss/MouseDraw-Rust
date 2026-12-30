@@ -142,8 +142,7 @@ fn clip(input:&[Texel],axis:usize,edge:f64,sign:f64,out:&mut Vec<Texel>){
     }
 }
 impl Textures{
-    pub fn draw(&self,ui:&Ui,view:&View,frame:&Frame){
-        let Ok(grid)=frame.mesh()else{return;};
+    pub fn draw(&self,ui:&Ui,view:&View,frame:&Frame,grid:&tx::Mesh){
         let painter=ui.painter().with_clip_rect(view.rect);
         let mut mesh=Mesh::with_texture(self.subject.id());
         let mut a=Vec::with_capacity(10);let mut b=Vec::with_capacity(10);

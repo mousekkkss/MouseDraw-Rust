@@ -10,7 +10,7 @@ mod controls;
 #[cfg(test)]
 mod tests;
 pub(super) use canvas::sheet;
-const SURFACE:C=C::from_rgb(52,53,57);
+const SURFACE:C=C::from_rgb(39,40,43);
 const TEXT:C=C::from_rgb(239,240,243);
 const FOCUS:C=C::from_rgb(111,194,251);
 const DISABLED:C=C::from_rgb(119,124,134);
@@ -28,9 +28,26 @@ pub(super) struct Bar{
     popup:Option<Page>,
     bubble:Option<Instant>,
     grab:Option<canvas::Grab>,
+    sizing:bool,
+    owner:Option<(Source,u64)>,
+    cancelled:bool,
     query:String,
 }
 impl Bar{
+    pub(super) fn observe(&mut self,p:Pointer){
+        if self.classic{return}
+        let id=(p.source,p.id);
+        match p.phase{
+            Phase::Down if self.owner.is_none()=>self.owner=Some(id),
+            Phase::Cancel|Phase::Leave if self.owner==Some(id)=>{
+                self.owner=None;
+                self.cancelled=true;
+            }
+            Phase::Up if self.owner==Some(id)=>self.owner=None,
+            _=>{}
+        }
+    }
+    pub(super) fn dragging(&self)->bool{self.grab.is_some()||self.sizing}
     pub fn new(keyboard:bool)->Self{
         Self{popup:keyboard.then_some(Page::Input),..Default::default()}
     }
@@ -68,7 +85,7 @@ fn overlay(screen:Rect,dock:Rect,page:Page)->Rect{
         };
     let left=(at-width*0.5).min(screen.right()-width-7.).max(screen.left()+7.);
     let h:f32=match page{
-        Page::Input=>136.,Page::Font=>408.,Page::Fill=>262.,Page::Stroke=>244.,Page::Style=>221.,
+        Page::Input=>136.,Page::Font=>408.,Page::Fill=>223.,Page::Stroke=>223.,Page::Style=>139.,
         Page::Spacing=>197.,Page::Align=>169.,Page::Raster=>162.,
     };
     let bottom=dock.top()-8.;
@@ -84,11 +101,24 @@ fn button(ui:&Ui,r:Rect,name:&str,icon:Icon,on:bool,available:bool)->Response{
     hit.on_hover_text(name)
 }
 impl Dialog{
+    pub(super) fn cancel_compact_gesture(&mut self)->bool{
+        if !self.creative.dragging(){return false}
+        self.creative.grab=None;
+        self.creative.sizing=false;
+        self.creative.owner=None;
+        self.creative.bubble=None;
+        self.creative.cancelled=true;
+        self.spec=(*self.history[self.cursor].spec).clone();
+        self.selection=self.history[self.cursor].range;
+        self.serial+=1;
+        self.last=None;
+        true
+    }
     fn bar(&mut self,ui:&mut Ui,r:Rect)->bool{
         surface(ui.painter(),r);
         let scale=r.height()/156.;
         let top=r.height()*0.467;
-        let side=(r.width()*0.15).min(top*0.86);
+        let side=(r.width()*0.15).min(top*0.76);
         let top_button=|x:f32|Rect::from_min_size(pos2(x,r.top()),vec2(side,top));
         let cancel=button(ui,top_button(r.left()+3.),"取消文字",Icon::X,false,true).clicked();
         if button(ui,top_button(r.left()+side+3.),"键盘",Icon::Keyboard,self.creative.popup==Some(Page::Input),true).clicked(){
@@ -102,13 +132,14 @@ impl Dialog{
         if button(ui,ok,"应用文字",Icon::Check,true,enabled).clicked()&&enabled{self.save_requested=true;}
         let old=self.spec.selected_character(self.selection).size;
         let mut size=old;
-        let value_width=(62.*scale).max(45.);
+        let value_width=(57.*scale).max(37.);
         let value=Rect::from_min_max(pos2(ok.left()-value_width,r.top()),pos2(ok.left(),bottom)).shrink2(vec2(1.,6.));
-        let field=ui.put(value,egui::DragValue::new(&mut size).range(1.0..=4096.).speed(0.5).max_decimals(1));
+        let field=ui.put(value,egui::DragValue::new(&mut size).range(1.0..=4096.).speed(1.).max_decimals(0));
         let rail=Rect::from_min_max(pos2(r.left()+side*2.+7.,r.top()),pos2(value.left()-5.,bottom));
         let hit=ui.interact(rail,ui.id().with("font-size-track"),Sense::click_and_drag());
         let track=rail.shrink2(vec2(7.,0.));
-        if (hit.clicked()||hit.dragged()||hit.is_pointer_button_down_on()||hit.drag_stopped())
+        self.creative.sizing=!self.creative.cancelled&&(hit.is_pointer_button_down_on()||field.dragged());
+        if !self.creative.cancelled&&(hit.clicked()||hit.dragged()||hit.is_pointer_button_down_on()||hit.drag_stopped())
             &&let Some(q)=hit.interact_pointer_pos(){
             let t=((q.x-track.left())/track.width().max(1.)).clamp(0.,1.);
             size=(4096.*t.powi(3)).round().clamp(1.,4096.);
@@ -119,8 +150,9 @@ impl Dialog{
         p.hline(track.x_range(),y,Stroke::new(3.,C::from_gray(96)));
         p.hline(track.left()..=x,y,Stroke::new(3.,FOCUS));
         p.circle_filled(pos2(x,y),(10.*scale).max(6.),TEXT);
-        if old!=size{
+        if !self.creative.cancelled&&old!=size{
             self.spec.set_character(self.selection,CharacterPatch{size:Some(size),..Default::default()});
+            if self.creative.sizing{self.serial+=1;}
         }
         if field.changed()||hit.dragged()||hit.clicked(){
             self.creative.bubble=Some(Instant::now()+Duration::from_millis(675));
@@ -164,6 +196,10 @@ impl Dialog{
         let old=self.serial;
         let mut close=false;
         let initial=self.creative.popup;
+        if self.creative.cancelled||!ctx.input(|i|i.focused){
+            self.cancel_compact_gesture();
+            self.creative.owner=None;
+        }
         let response=egui::Modal::new(Id::new("creative-type"))
             .frame(egui::Frame::NONE).backdrop_color(C::TRANSPARENT).show(ctx,|ui|{
                 let (screen,_)=ui.allocate_exact_size(ctx.screen_rect().size(),Sense::hover());
@@ -190,9 +226,11 @@ impl Dialog{
                         .on_hover_text(hint).clicked(){self.creative.popup=Some(Page::Font);}
                 }
                 let key=if typed{"typing"}else if ui.input(|i|i.pointer.any_down()){"drag"}else{""};
-                self.record(key);
+                if !self.creative.dragging(){self.record(key);}
             });
-        if old!=self.serial||self.save_requested||self.reselect||library.requested()||initial!=self.creative.popup||self.creative.classic{ctx.request_repaint();}
+        self.creative.cancelled=false;
+        let restore_input=self.reselect&&self.creative.popup==Some(Page::Input);
+        if old!=self.serial||self.save_requested||restore_input||library.requested()||initial!=self.creative.popup||self.creative.classic{ctx.request_repaint();}
         if close{return false}
         if response.should_close()&&!library.picking(){return library.back()||self.creative.back()}
         true

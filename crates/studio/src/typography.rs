@@ -39,6 +39,7 @@ impl Typography{
     }
     pub fn pointer(&mut self,p:Pointer,ppp:f32){
         if let Some(f)=self.dialog.as_mut()&&f.saving.is_none()&&!self.library.picking(){
+            f.creative.observe(p);
             f.preview.pointer(p,ppp);
         }
     }
@@ -156,6 +157,7 @@ impl Desk{
         if state.opening.take().is_some(){return true;}
         if let Some(form)=state.dialog.as_mut(){
             if let Some(task)=&form.saving{task.cancel();}
+            else if form.cancel_compact_gesture(){self.context.request_repaint();}
             else if !state.library.back()&&!form.creative.back(){state.dialog=None;}
             return true;
         }
@@ -175,6 +177,7 @@ impl Desk{
         if self.typography.library.picking(){return false;}
         let Some(f)=self.typography.dialog.as_mut()else{return false;};
         if f.saving.is_some(){return false;}
+        if f.creative.dragging(){return true;}
         if f.key(key,m){self.context.request_repaint();return true;}
         false
     }

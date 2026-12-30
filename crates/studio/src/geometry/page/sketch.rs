@@ -152,7 +152,10 @@ fn button(ui:&mut Ui,index:u8,r:Rect,icon:Option<Icon>,hint:&str,selected:bool,m
 fn dimension(ui:&mut Ui,r:Rect,index:usize,m:&mut Model,locked:bool){
     let mut value=m.result()[index];
     let max=if m.kind==Kind::Crop{m.size[index]as u32}else{canvas::MAX_SIDE};
-    let changed=ui.scope(|ui|{
+    let changed={
+        // A parent scope here would append another row underneath the
+        // full-screen canvas and shift the entire centred modal upwards.
+        let mut ui=ui.new_child(egui::UiBuilder::new().id_salt(("dimension",index)).max_rect(r));
         let font=(r.height()*0.405).clamp(10.,20.);
         ui.style_mut().override_font_id=Some(FontId::proportional(font));
         ui.spacing_mut().button_padding=Vec2::ZERO;
@@ -165,7 +168,7 @@ fn dimension(ui:&mut Ui,r:Rect,index:usize,m:&mut Model,locked:bool){
         if locked{ui.disable();}
         ui.put(r,egui::DragValue::new(&mut value).speed((m.size[index]/760.).clamp(0.4,12.)).range(1..=max))
             .on_hover_text(if locked{"画框尺寸已锁定"}else if index==0{"宽度（像素）"}else{"高度（像素）"}).changed()
-    }).inner;
+    };
     if changed&&!locked{m.set_size_locked_axis(index,value);}
 }
 impl Page{

@@ -69,7 +69,7 @@ fn axis_controls(ui:&mut Ui,d:&mut Desk,kind:Aux){
         if row.add_enabled(d.tracing.can_undo(),Button::new("上一步")).clicked(){d.tracing.undo();}
         if row.add_enabled(d.tracing.can_redo(),Button::new("下一步")).clicked(){d.tracing.redo();}
     });
-    if d.tracing.settings().tool!=Axis::Off{d.creative.space=None;}
+    if d.tracing.settings().tool!=Axis::Off{d.dismiss_space();}
 }
 fn symmetry_controls(ui:&mut Ui,d:&mut Desk){
     let mut prefs=d.aids.preferences().clone();
@@ -161,10 +161,17 @@ fn grid_controls(ui:&mut Ui,d:&mut Desk){
         if changed{space.set_spacing(pitch);}
         optics(u,space,size);
     });
-    let (locate,reset)=pair(ui,if space.restore.is_some(){"恢复视野"}else if d.view.locked{"相机已锁定"}else{"查看控制点"},"复位");
+    let restore=space.restore.is_some();
+    let (locate,reset)=ui.horizontal(|row|{
+        let w=(row.available_width()-row.spacing().item_spacing.x)*0.5;
+        let label=if restore{"恢复视野"}else if d.view.locked{"相机已锁定"}else{"查看控制点"};
+        let locate=row.add_enabled(restore||!d.view.locked,Button::new(label).min_size(vec2(w,36.))).clicked();
+        let reset=row.add_sized([w,36.],Button::new("复位")).clicked();
+        (locate,reset)
+    }).inner;
     if locate{space.locate(&mut d.view);}
     if reset{
-        if space.restore.is_some(){space.locate(&mut d.view);}
+        space.restore_camera(&mut d.view);
         *space=Space::new(kind,size);
     }
 }

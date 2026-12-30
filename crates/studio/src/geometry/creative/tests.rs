@@ -121,3 +121,24 @@ fn stamp_creates_a_copy_only_after_commit_and_undo_restores_original(){
     assert_eq!(d.editor.doc().layers.len(),1);
     assert!(d.editor.doc().active_layer().pixels.same(&original));
 }
+#[test]
+fn projection_and_controls_reuse_one_lattice_until_undo_or_new_target(){
+    let mut d=desk();
+    d.creative_example(0);
+    assert!(d.geometry_command(49));
+    settle(&mut d);
+    let s=d.geometry.session.as_mut().unwrap();
+    let old=s.frame.clone();
+    let midpoint=s.mesh().unwrap().destination[456];
+    let first=s.mesh().unwrap().destination.as_ptr();
+    assert_eq!(first,s.mesh().unwrap().destination.as_ptr());
+    s.frame.translate([15.,24.]);
+    s.remember(old);
+    s.changed(d.now);
+    assert!(s.lattice.get().is_none());
+    let after=s.mesh().unwrap().destination[456];
+    assert!(frame::len(sub(add(midpoint,[15.,24.]),after))<1e-7);
+    s.step(false,d.now);
+    assert!(s.lattice.get().is_none());
+    assert_eq!(s.mesh().unwrap().destination[456],midpoint);
+}

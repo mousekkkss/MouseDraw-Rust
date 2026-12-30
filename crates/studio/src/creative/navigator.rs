@@ -1,6 +1,6 @@
 use super::*;
 use egui::{ColorImage,TextureHandle,TextureOptions};
-use mousedraw_canvas::{Document,rgba8,sample_span};
+use mousedraw_canvas::{Document,EDGE,SIDE,rgba8,sample_span};
 use mousedraw_composite_gpu::Lut;
 use mousedraw_workset::{Priority,Ticket};
 
@@ -27,22 +27,47 @@ impl Navigator{
     pub fn close(&mut self){self.open=false;self.reset_graphics();}
 }
 
+// One layer walk per sampled tile, with at most one tile row of scratch.
+// On a very wide sheet two adjacent preview texels can be many tiles apart.
+struct Section{
+    texels:std::ops::Range<usize>,
+    origin:u32,
+    count:usize,
+}
+fn centers(width:u32,n:usize)->Vec<u32>{
+    (0..n).map(|x|(((2*x+1)as u64*u64::from(width))/(2*n)as u64)as u32).collect()
+}
+fn sections(columns:&[u32])->Vec<Section>{
+    let mut plan=Vec::new();
+    let mut first=0;
+    while first<columns.len(){
+        let origin=columns[first];
+        let mut end=first+1;
+        while end<columns.len()&&columns[end]/EDGE==origin/EDGE{end+=1;}
+        let count=(columns[end-1]-origin+1)as usize;
+        plan.push(Section{texels:first..end,origin,count});
+        first=end;
+    }
+    plan
+}
 fn preview(doc:&Document,lut:Option<&Lut>,checkpoint:impl Fn()->Result<(),String>)->Result<ColorImage,String>{
     let factor=(288./doc.width as f64).min(196./doc.height as f64).min(1.);
     let w=(doc.width as f64*factor).round().max(1.)as usize;
     let h=(doc.height as f64*factor).round().max(1.)as usize;
     let mut out=ColorImage::new([w,h],C::TRANSPARENT);
-    // Whole spans are much cheaper than an independent layer walk for each
-    // pixel. Never allocate an intermediate image at document resolution.
-    let mut row=vec![[0u16;4];doc.width as usize];
-    for y in 0..h{
+    let columns=centers(doc.width,w);
+    let plan=sections(&columns);
+    let mut row=[[0u16;4];SIDE];
+    for (y,sy) in centers(doc.height,h).into_iter().enumerate(){
         checkpoint()?;
-        let sy=((y*2+1)*doc.height as usize/(h*2))as u32;
-        sample_span(doc,0,sy,true,&mut row);
-        for x in 0..w{
-            let sx=(x*2+1)*row.len()/(w*2);
-            let [r,g,b,a]=rgba8(crate::display::in_proof(row[sx],lut));
-            out.pixels[y*w+x]=C::from_rgba_unmultiplied(r,g,b,a);
+        for (i,section) in plan.iter().enumerate(){
+            if i>0&&i.is_multiple_of(64){checkpoint()?;}
+            sample_span(doc,section.origin,sy,true,&mut row[..section.count]);
+            for x in section.texels.clone(){
+                let offset=(columns[x]-section.origin)as usize;
+                let [r,g,b,a]=rgba8(crate::display::in_proof(row[offset],lut));
+                out.pixels[y*w+x]=C::from_rgba_unmultiplied(r,g,b,a);
+            }
         }
     }
     Ok(out)
@@ -114,11 +139,12 @@ impl Desk{
     pub(super) fn navigator_ui(&mut self,ctx:&Context,screen:Rect){
         if !self.creative.navigator.open{return}
         self.refresh_navigator(ctx);
+        let rail=self.creative_rail_width(screen);
         let nav=&mut self.creative.navigator;
-        let size=vec2(240.,205.).min((screen.size()-vec2(24.,120.)).max(vec2(166.,140.)));
+        let size=vec2(240.,205.).min((screen.size()-vec2(24.+rail,120.)).max(vec2(166.,140.)));
         let fallback=screen.left_bottom()+vec2(18.,-size.y-20.);
         let origin=nav.at.unwrap_or(fallback).min(screen.max-size-vec2(7.,7.)).max(screen.min+vec2(7.,7.));
-        let rect=Rect::from_min_size(origin,size);
+        let rect=bar::avoid_rail(Rect::from_min_size(origin,size),screen,rail,self.controls.left_handed);
         self.creative.bounds.push(rect);
         let ppp=self.ppp;
         let view=&mut self.view;
@@ -172,6 +198,57 @@ impl Desk{
             nav.texture=Some(self.context.load_texture("creative-fixture",image,TextureOptions::LINEAR));
             nav.state=Some(key);
             nav.open=true;
+        }
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn sampled_columns_are_exact_and_oversized_paper_skips_unsampled_tiles(){
+        for width in [1,EDGE-1,EDGE,EDGE+1,317,1283,24577,262144]{
+            let w=(width as usize).min(288);
+            let columns=centers(width,w);
+            let plan=sections(&columns);
+            let mut next=0;
+            let mut visited=0;
+            for part in &plan{
+                assert!(part.count>0&&part.count<=SIDE);
+                visited+=part.count;
+                for x in part.texels.clone(){
+                    assert_eq!(x,next);
+                    let expected=((2*x+1)*width as usize/(2*w))as u32;
+                    assert_eq!(columns[x],expected);
+                    assert_eq!(expected/EDGE,part.origin/EDGE);
+                    assert!(((expected-part.origin)as usize)<part.count);
+                    next+=1;
+                }
+            }
+            assert_eq!(next,w);
+            assert!(visited<=width as usize);
+            if width==262144{assert_eq!(visited,w);}
+        }
+    }
+    #[test]
+    fn sparse_preview_and_reference_composition_match_at_tile_edges(){
+        let mut d=Document::new(1057,17,mousedraw_canvas::Depth::Sixteen).unwrap();
+        d.paper=None;
+        for y in 0..d.height{
+            for x in (0..d.width).step_by(EDGE as usize){
+                let width=d.width;
+                d.active_mut().pixels.row_mut(x,y,width).fill([(x*27)as u16,(y*1031)as u16,21436,35001]);
+            }
+        }
+        let image=preview(&d,None,||Ok(())).unwrap();
+        let [w,h]=image.size;
+        let mut row=vec![[0;4];d.width as usize];
+        for y in 0..h{
+            let v=(2*y+1)*d.height as usize/(h*2);
+            sample_span(&d,0,v as u32,true,&mut row);
+            for x in 0..w{
+                let [r,g,b,a]=rgba8(row[(2*x+1)*row.len()/(w*2)]);
+                assert_eq!(image.pixels[y*w+x],C::from_rgba_unmultiplied(r,g,b,a));
+            }
         }
     }
 }

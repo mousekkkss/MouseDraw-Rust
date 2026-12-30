@@ -245,7 +245,6 @@ impl Sheet{
                 if ui.color_edit_button_srgb(&mut chip).changed(){value=wide(chip);}
                 if ui.button("前").on_hover_text("前景色").clicked(){value=wide(d.color);}
                 if ui.button("后").on_hover_text("背景色").clicked(){value=wide(d.background);}
-                if ui.small_button("✓").clicked(){close=true;}
             });
             ui.horizontal(|ui|{
                 for (channel,name) in value.iter_mut().zip(["R","G","B"]){
@@ -253,17 +252,13 @@ impl Sheet{
                 }
             });
             let width=ui.available_width();
-            if index.is_some(){
-                let alpha=m.ramp.opacity.iter().position(|a|(a.stop.at-t).abs()<1e-6);
-                let current=alpha.map_or_else(||m.ramp.sampler().ok().map_or(65535,|v|v.color(t)[3]),
-                    |k|(m.ramp.opacity[k].opacity*65535.).round()as u16);
+            if let Some(i)=index{
+                let current=m.alpha(i);
                 let mut word=current;
-                controls::opacity(ui,"色标透明度",&mut word,width);
-                if word!=current{
-                    let slot=alpha.or_else(||Track::Alpha.insert(m.stops(),t,None,d).ok().map(|n|n.i));
-                    if let Some(k)=slot{
-                        let r=m.stops();r.transparency=true;r.opacity[k].opacity=word as f64/65535.;
-                    }
+                controls::opacity(ui,"色标不透明度",&mut word,width);
+                if word!=current&&let Err(e)=m.set_alpha(d,i,word){
+                    self.warning=e;
+                    close=true;
                 }
             }
             controls::opacity(ui,"不透明度",&mut m.opacity,width);
@@ -276,8 +271,7 @@ impl Sheet{
             if let Some(i)=index{m.stops().colors[i].set(value);}else{m.solid=value;}
         }
         if remove&&let Some(i)=index{
-            let mut node=Track::Color.node(i);
-            node.remove(m.stops());
+            m.remove_color(i);
             close=true;
         }
         if close{self.popup=Popup::None;}

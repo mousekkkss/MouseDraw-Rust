@@ -105,3 +105,44 @@ fn rewind_edits_only_the_local_field_and_cancel_does_not_replace_pixels(){
     assert_eq!(d.editor.revision(),rev);
     assert!(d.editor.doc().active_layer().pixels.same(&before));
 }
+#[test]
+fn toolbar_grid_before_and_rewind_follow_real_pressed_and_released_events(){
+    let d=Desk::new(Default::default(),true,None);
+    let mut panel=Panel::default();
+    let size=[304,197];
+    let mut model=Liquify::new(Grid::blank(size,true).unwrap());
+    let mut grid=model.resolve().unwrap();
+    let from=Point{xy:[117.,85.],pressure:0.6};
+    let to=Point{xy:[148.,119.],pressure:0.85};
+    let op=Operation::Brush(Tool::Warp,Brush::default(),vec![Motion{from,to,seconds:0.1,reverse:false}],None);
+    grid.apply(size,op,&mousedraw_workset::Context::standalone()).unwrap();
+    let before=model.clone();
+    model.set_grid(grid);
+    panel.history.push(before,&model,true);
+    let screen=Rect::from_min_size(Pos2::ZERO,vec2(720.,450.));
+    let layout=Layout::new(screen);
+    let mut tick=|event:Option<(Rect,bool)>|{
+        let mut raw=egui::RawInput{screen_rect:Some(screen),..Default::default()};
+        if let Some((r,pressed))=event{
+            let pos=r.center();
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()});
+        }
+        let mut compare=false;
+        let _=d.context.run(raw,|ctx|{
+            egui::CentralPanel::default().frame(Frame::NONE).show(ctx,|ui|{
+                compare=panel.compare(ui,&layout);
+                assert!(!panel.toolbar(&d,ui,&layout,&mut model,compare,true));
+            });
+        });
+        panel.dirty=false;
+        (panel.guide.grid,compare,model.grid().unwrap().active())
+    };
+    assert_eq!(tick(None),(false,false,true));
+    tick(Some((layout.top(1),true)));
+    assert_eq!(tick(Some((layout.top(1),false))),(true,false,true));
+    assert_eq!(tick(Some((layout.top(3),true))),(true,true,true));
+    assert_eq!(tick(Some((layout.top(3),false))),(true,false,true));
+    tick(Some((layout.tool(6),true)));
+    assert_eq!(tick(Some((layout.tool(6),false))),(true,false,false));
+}

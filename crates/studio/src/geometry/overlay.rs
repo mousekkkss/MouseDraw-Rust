@@ -7,6 +7,11 @@ pub(super) fn guide(p:&Painter,line:[Pos2;2],label:bool){
     p.line_segment(line,Stroke::new(if label{2.5}else{1.75},C::from_black_alpha(if label{145}else{90})));
     p.line_segment(line,Stroke::new(if label{1.35}else{0.8},if label{BLUE}else{C::from_white_alpha(221)}));
 }
+fn curved_guide(p:&Painter,line:impl Iterator<Item=Pos2>,edge:bool){
+    let path=line.collect::<Vec<_>>();
+    p.add(egui::Shape::line(path.clone(),Stroke::new(if edge{2.5}else{1.9},C::from_black_alpha(if edge{145}else{100}))));
+    p.add(egui::Shape::line(path,Stroke::new(if edge{1.35}else{0.85},if edge{BLUE}else{C::from_white_alpha(210)})));
+}
 pub(super) fn node(p:&Painter,at:Pos2,radius:f32,active:bool,round:bool){
     let fill=if active{BLUE}else{C::WHITE};let outline=Stroke::new(1.25,INK);
     if round{p.circle(at,radius,fill,outline);}
@@ -89,7 +94,7 @@ impl Desk{
                 }
             }
             Mode::Corner|Mode::Distort=>{
-                if let Ok(mesh)=f.mesh(){
+                if let Some(mesh)=s.mesh(){
                     let stride=mesh.columns+1;
                     let at=|i:usize,j:usize|screen(mesh.destination[j*stride+i]);
                     for i in [8,16,24]{
@@ -106,15 +111,15 @@ impl Desk{
                 }
             }
             Mode::Grid|Mode::Planes|Mode::Puppet=>{
-                if let Ok(mesh)=f.mesh(){
-                    let column_step=if f.mode==Mode::Puppet{4}else{mesh.columns/f.grid.columns};
-                    let row_step=if f.mode==Mode::Puppet{4}else{mesh.rows/f.grid.rows};
+                if let Some(mesh)=s.mesh(){
+                    let column_step=if f.mode==Mode::Puppet{mesh.columns.min(4)}else{mesh.columns/f.grid.columns};
+                    let row_step=if f.mode==Mode::Puppet{mesh.rows.min(4)}else{mesh.rows/f.grid.rows};
                     let at=|i:usize,j:usize|screen(mesh.destination[j*(mesh.columns+1)+i]);
                     for i in (0..=mesh.columns).step_by(column_step.max(1)){
-                        for j in 0..mesh.rows{guide(&p,[at(i,j),at(i,j+1)],i==0||i==mesh.columns);}
+                        curved_guide(&p,(0..=mesh.rows).map(|j|at(i,j)),i==0||i==mesh.columns);
                     }
                     for j in (0..=mesh.rows).step_by(row_step.max(1)){
-                        for i in 0..mesh.columns{guide(&p,[at(i,j),at(i+1,j)],j==0||j==mesh.rows);}
+                        curved_guide(&p,(0..=mesh.columns).map(|i|at(i,j)),j==0||j==mesh.rows);
                     }
                 }
                 if f.mode==Mode::Puppet{

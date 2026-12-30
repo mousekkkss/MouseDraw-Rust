@@ -1,10 +1,14 @@
 use super::*;
 use egui::{Mesh,Shape,TextureId,epaint::Vertex};
 
-pub(super) fn paper(ui:&Ui,view:&View,texture:TextureId){
+pub(super) fn paper(ui:&Ui,view:&View,texture:TextureId,paper:Option<mousedraw_canvas::Color>){
     let points=view.corners(Pos2::ZERO,view.size.to_pos2());
     let p=ui.painter_at(view.rect);
-    p.add(Shape::convex_polygon(points.to_vec(),C::from_gray(232),Stroke::NONE));
+    let sheet=paper.map_or(C::from_gray(223),|color|{
+        let [r,g,b,a]=mousedraw_canvas::rgba8(color);
+        C::from_rgba_unmultiplied(r,g,b,a)
+    });
+    p.add(Shape::convex_polygon(points.to_vec(),sheet,Stroke::NONE));
     let mut mesh=Mesh::with_texture(texture);
     let uv=[Pos2::ZERO,pos2(1.,0.),pos2(1.,1.),pos2(0.,1.)];
     for (pos,uv) in points.into_iter().zip(uv){mesh.vertices.push(Vertex{pos,uv,color:C::WHITE});}

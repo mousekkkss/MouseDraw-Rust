@@ -51,6 +51,9 @@ struct Session{
     target:Target,ids:Vec<u64>,options:Options,frame:Frame,drag:Option<Drag>,
     move_tool:bool,selected:Option<usize>,past:Vec<(Frame,bool)>,future:Vec<(Frame,bool)>,
     strip:creative::Strip,
+    // Both the projected preview and control overlay read exactly the same
+    // lattice until a change to the transform. No pixel tiles are held here.
+    lattice:std::sync::OnceLock<Result<tx::Mesh>>,
     preparing:Option<Ticket<draft::Images>>,draft:Option<draft::Textures>,
     precise:Option<Ticket<Document>>,result:Option<Document>,projection:Projection,
     due:Option<f64>,error:String,relative:bool,comparison:bool,drag_change:Option<Frame>,
@@ -68,12 +71,16 @@ impl Session{
             move_tool:begin.movement.is_some(),selected:None,past:vec![],future:vec![],
             preparing:None,draft:None,precise:None,result:None,projection:Default::default(),
             due:None,error:String::new(),relative:false,comparison:false,drag_change:None,
-            last_click:None,committing:false,strip:Default::default()}
+            last_click:None,committing:false,strip:Default::default(),lattice:Default::default()}
+    }
+    fn mesh(&self)->Option<&tx::Mesh>{
+        self.lattice.get_or_init(||self.frame.mesh()).as_ref().ok()
     }
     fn changed(&mut self,now:f64){
+        self.lattice.take();
         if self.result.take().is_some(){self.projection=Default::default();}
         self.precise=None;
-        self.due=(self.frame.modified()&&!self.move_tool&&self.options.scope!=Scope::Selection)
+        self.due=((self.frame.modified()||self.options.copy)&&!self.move_tool&&self.options.scope!=Scope::Selection)
             .then_some(now+0.145);
         self.error.clear();
     }
@@ -170,11 +177,12 @@ impl Geometry{
     }
     pub fn projection(&mut self,ui:&Ui,view:&View,budget:u64,hover:Option<Pos2>,lut:Option<&mousedraw_composite_gpu::Lut>)->Option<bool>{
         let s=self.session.as_mut()?;
-        if s.comparison||!s.frame.modified(){return None;}
+        if s.comparison||(!s.options.copy&&!s.frame.modified()){return None;}
         if let Some(doc)=&s.result{return Some(s.projection.draw(ui,doc,view,budget,hover,lut));}
         let draft=s.draft.as_ref()?;
+        let mesh=s.lattice.get_or_init(||s.frame.mesh()).as_ref().ok()?;
         let used=s.projection.draw(ui,&draft.backdrop,view,budget,hover,lut);
-        draft.draw(ui,view,&s.frame);
+        draft.draw(ui,view,&s.frame,mesh);
         Some(used)
     }
     pub(crate) fn after_paste(&mut self){self.after_paste=true;}

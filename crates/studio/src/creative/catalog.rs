@@ -308,7 +308,7 @@ impl Desk{
             Select(n)=>{
                 self.creative_abort_drag();
                 if self.drafting.shape().is_some(){self.drafting_select(None);}
-                self.creative.space=None;
+                self.dismiss_space();
                 self.tracing.select(Axis::Off);
                 self.creative_selection_tool(n);
             }
@@ -328,7 +328,7 @@ impl Desk{
             }
             Shape(mode)=>{
                 self.creative_abort_drag();
-                self.creative.space=None;
+                self.dismiss_space();
                 self.tracing.select(Axis::Off);
                 self.drafting_select((self.drafting.shape()!=Some(mode)).then_some(mode));
             }

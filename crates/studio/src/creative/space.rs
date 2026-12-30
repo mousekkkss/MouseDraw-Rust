@@ -68,14 +68,19 @@ impl Space{
         if cam.roll!=0.{r.horizon_lock=false;self.align=false;}
         Ok(())
     }
+    pub fn restore_camera(&mut self,v:&mut View)->bool{
+        let Some(before)=self.restore.take()else{return false};
+        // Camera lock may have changed while the control points were in
+        // view. Preserve it, along with any subsequent layout resize.
+        let area=v.rect;
+        let lock=v.locked;
+        *v=before;
+        v.locked=lock;
+        if v.rect!=area{v.layout(area);}
+        true
+    }
     pub fn locate(&mut self,v:&mut View){
-        if v.locked{return}
-        if let Some(before)=self.restore.take(){
-            let area=v.rect;
-            *v=before;
-            v.rect=area;
-            return
-        }
+        if self.restore_camera(v)||v.locked{return}
         self.restore=Some(*v);
         let r=self.rule();
         let mut area=Rect::from_min_size(Pos2::ZERO,v.size);

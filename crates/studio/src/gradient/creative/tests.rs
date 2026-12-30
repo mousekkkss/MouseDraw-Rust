@@ -143,6 +143,60 @@ fn stop_insert_drag_preserves_16_bit_colours_and_does_not_touch_desktop_settings
     assert_eq!(d.gradient.settings,old);
 }
 #[test]
+fn colour_pin_tracks_relative_drag_with_offset_and_reverse(){
+    for reverse in [false,true]{
+        let mut d=scene(Depth::Sixteen);
+        let a=d.view.screen(pos2(12.,16.));
+        let b=d.view.screen(pos2(72.,16.));
+        stroke(&mut d,a,b);
+        let mut m=d.gradient.creative.as_ref().unwrap().model.clone();
+        let i=m.insert_color(&d,0.5).unwrap();
+        m.set_alpha(&d,i,13215).unwrap();
+        m.reverse=reverse;
+        d.gradient.creative.as_mut().unwrap().model=m;
+        let start=a.lerp(b,0.5)+vec2(5.,3.);
+        stroke(&mut d,start,start+vec2(24.,7.));
+        let m=&d.gradient.creative.as_ref().unwrap().model;
+        let t=if reverse{0.4}else{0.6};
+        assert!((m.ramp.colors[i].stop.at-t).abs()<1e-6);
+        assert_eq!(m.ramp.colors[i].stop.at,m.ramp.opacity[1].stop.at);
+        assert_eq!(m.alpha(i),13215);
+        assert!(d.gradient_history(false));
+        let m=&d.gradient.creative.as_ref().unwrap().model;
+        assert_eq!(m.ramp.colors[i].stop.at,0.5);
+        assert_eq!(m.ramp.opacity[1].stop.at,0.5);
+        assert!(d.gradient_history(true));
+        assert_eq!(d.gradient.creative.as_ref().unwrap().model.alpha(i),13215);
+    }
+}
+#[test]
+fn crossing_paired_pins_keeps_old_independent_opacity_curve_and_hard_edges(){
+    let d=scene(Depth::Sixteen);
+    let mut m=d.gradient.creative.as_ref().unwrap().model.clone();
+    m.stops().opacity.insert(1,Opacity::new(0.4,0.62));
+    let original=m.ramp.opacity.clone();
+    let a=m.insert_color(&d,0.64).unwrap();
+    m.set_alpha(&d,a,58711).unwrap();
+    let b=m.insert_color(&d,0.26).unwrap();
+    m.set_alpha(&d,b,2017).unwrap();
+    let b=m.move_color(b,0.64);
+    assert_eq!(m.alpha(b),2017);
+    assert_eq!(m.alpha(b+1),58711);
+    let b=m.move_color(b,0.8);
+    assert_eq!(m.alpha(b),2017);
+    assert_eq!(m.alpha(b-1),58711);
+    let a=m.move_color(b-1,0.09);
+    assert_eq!(m.alpha(a),58711);
+    m.remove_color(a);
+    assert_eq!(m.alpha(1),2017);
+    m.remove_color(1);
+    assert_eq!(m.ramp.opacity,original);
+    let independent=m.insert_color(&d,0.4).unwrap();
+    let independent=m.move_color(independent,0.7);
+    m.remove_color(independent);
+    assert_eq!(m.ramp.opacity,original);
+}
+#[test]
 fn all_five_accepted_modes_use_the_same_full_precision_render_recipe(){
     for depth in [Depth::Eight,Depth::Sixteen]{
         let mut d=scene(depth);
@@ -170,6 +224,65 @@ fn all_five_accepted_modes_use_the_same_full_precision_render_recipe(){
             }
             assert!(d.editor.undo());
         }
+    }
+}
+#[test]
+fn reflected_pattern_layer_matches_preview_through_a_soft_mask_and_keeps_the_original_tile(){
+    for depth in [Depth::Eight,Depth::Sixteen]{
+        let mut d=scene(depth);
+        assert!(d.creative_fill_close(false));
+        d.editor.edit("soft mask",|doc|{
+            let mut selection=mousedraw_canvas::Selection::new(doc.dimensions(),0);
+            for y in 4..58{
+                for (i,value) in selection.row_mut(14,y).iter_mut().take(60).enumerate(){
+                    *value=1701+1000*i as u16;
+                }
+            }
+            doc.selection=Some(selection);
+            Ok(())
+        }).unwrap();
+        let revision=d.editor.revision();
+        let before=d.editor.doc().assets.len();
+        assert!(d.creative_fill_open(101));
+        let m=&mut d.gradient.creative.as_mut().unwrap().model;
+        m.layer=true;
+        m.flip=true;
+        m.a=Point{x:11.75,y:14.5};
+        m.b=Point{x:48.125,y:54.};
+        m.shifted=vec2(-7.5,9.);
+        m.opacity=39561;
+        let (q,pattern)=m.recipe().unwrap();
+        let pattern=pattern.unwrap();
+        assert!(q.spec.aspect().0<0.);
+        assert!(display(q.spec.location(0.5,0.5)).distance(m.center())<0.0001);
+        let ctx=mousedraw_workset::Context::standalone();
+        let mut work=mousedraw_edits::Work::new(&ctx,64*MIB);
+        let original=d.editor.doc();
+        let reference=mousedraw_edits::gradient::preview(original,original,&q,Some(&pattern.pixels),&mut work).unwrap();
+        assert!(d.creative_fill_close(true));
+        wait(&mut d);
+        assert!(!d.creative_filling(),"{}",d.message);
+        let doc=d.editor.doc();
+        assert_eq!(doc.layers.len(),2);
+        assert_eq!(doc.active_layer().opacity,39561);
+        let mask=doc.active_layer().mask.as_ref().unwrap();
+        assert_eq!(mask.pixel(14,16)[3],1701);
+        assert_eq!(mask.pixel(2,16)[3],0);
+        let predicted=mousedraw_canvas::flatten_tile(&reference,[0,0],false);
+        let actual=mousedraw_canvas::flatten_tile(doc,[0,0],false);
+        for (i,(x,y)) in actual.iter().zip(&predicted).enumerate(){
+            assert_eq!(x,y,"{depth:?} sample {i}");
+        }
+        let stored=fill::open(doc.active_layer()).unwrap();
+        let mut w=fill::Work::new(&ctx,64*MIB);
+        let data=fill::pattern_tile(doc,&stored,&mut w).unwrap().unwrap();
+        for y in 0..pattern.height{
+            assert_eq!(data.row(0,y,pattern.width),pattern.pixels.row(0,y,pattern.width));
+        }
+        assert!(d.editor.undo());
+        assert_eq!(d.editor.revision(),revision);
+        assert_eq!(d.editor.doc().assets.len(),before);
+        assert_eq!(d.editor.doc().layers.len(),1);
     }
 }
 #[test]

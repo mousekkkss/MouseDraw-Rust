@@ -93,10 +93,12 @@ impl Sheet{
         if redo{
             if let Some(model)=self.future.pop(){
                 self.past.push_back(std::mem::replace(&mut self.model,model));
+                self.warning.clear();
                 self.queued=true;
             }
         }else if let Some(model)=self.past.pop_back(){
             self.future.push(std::mem::replace(&mut self.model,model));
+            self.warning.clear();
             self.queued=true;
         }
     }

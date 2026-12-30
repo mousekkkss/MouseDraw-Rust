@@ -187,6 +187,28 @@ fn locate_all_handles_restores_pan_rotation_mirror_and_zoom(){
     assert_eq!(before.mirror,v.mirror);
 }
 #[test]
+fn changing_rulers_restores_the_camera_while_retaining_lock_and_a_new_viewport(){
+    let mut d=scene();
+    d.choose_space(Kind::Perspective2);
+    d.creative.space.as_mut().unwrap().locate(&mut d.view);
+    assert!(!d.view.fitted);
+    let next=Rect::from_min_size(pos2(4.,8.),vec2(485.,687.));
+    d.view.layout(next);
+    d.set_camera_lock(true);
+    d.choose_space(Kind::Perspective3);
+    assert!(d.view.locked&&d.view.fitted);
+    assert_eq!(d.view.rect,next);
+    let mut expected=View::new(d.editor.doc().dimensions());
+    expected.layout(next);
+    assert_eq!(d.view.zoom,expected.zoom);
+    d.set_camera_lock(false);
+    d.creative.space.as_mut().unwrap().locate(&mut d.view);
+    d.close_aux(Aux::Space);
+    assert!(d.creative.space.is_none());
+    assert_eq!(d.view.zoom,expected.zoom);
+    assert_eq!(d.view.pan,expected.pan);
+}
+#[test]
 fn cropped_navigator_uses_canvas_transform_with_mirroring(){
     let thumb=Rect::from_min_size(pos2(24.,10.),vec2(190.,90.));
     let mut v=View::new([1900,900]);

@@ -56,3 +56,67 @@ fn closing_input_or_format_settings_does_not_discard_the_draft(){
     assert!(d.typography.dialog.is_none());
     assert_eq!(d.editor.revision(),rev);
 }
+#[test]
+fn raw_pointer_cancellation_restores_size_runs_and_pose_without_adding_history(){
+    let mut d=Desk::new(Default::default(),true,None);
+    d.creative_example(0);
+    d.add_text([185.,173.]);
+    let f=d.typography.dialog.as_mut().unwrap();
+    f.spec.value="文字ABC".into();
+    f.selection=Range::new(0,2);
+    f.spec.set_character(f.selection,CharacterPatch{size:Some(63.),..Default::default()});
+    f.record("typing");
+    let original=f.spec.clone();
+    let cursor=f.cursor;
+    let pen=Pointer{id:5,source:Source::Pen,phase:Phase::Down,x:144.,y:311.,pressure:0.85,buttons:1,
+        tilt_x:0.,tilt_y:0.,azimuth:0.,time_us:7};
+    f.creative.observe(pen);
+    f.creative.sizing=true;
+    f.spec.set_character(f.selection,CharacterPatch{size:Some(113.),..Default::default()});
+    f.spec.x+=77.;
+    f.spec.box_width=911.;
+    f.creative.observe(Pointer{id:6,phase:Phase::Cancel,..pen});
+    assert!(!f.creative.cancelled);
+    f.creative.observe(Pointer{phase:Phase::Cancel,..pen});
+    assert!(f.creative.cancelled&&f.cancel_compact_gesture());
+    assert!(f.spec==original);
+    assert_eq!(cursor,f.cursor);
+    assert!(!f.creative.dragging());
+}
+
+#[test]
+fn compact_popover_and_canvas_taps_do_not_consume_each_other(){
+    let mut d=Desk::new(Default::default(),true,None);
+    d.creative_example(0);
+    let screen=Rect::from_min_size(Pos2::ZERO,vec2(760.,475.));
+    d.view.layout(screen);
+    d.add_text([400.,290.]);
+    let f=d.typography.dialog.as_mut().unwrap();
+    f.spec.value="MouseDraw".into();
+    f.record("");
+    f.creative.popup=None;
+    let original=(f.spec.x,f.spec.y);
+    let ctx=d.context.clone();
+    let dock=geometry(screen);
+    let mut step=|touch:Option<(Pos2,bool)>|{
+        let mut raw=egui::RawInput{screen_rect:Some(screen),..Default::default()};
+        if let Some((pos,pressed))=touch{
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton{pos,pressed,button:egui::PointerButton::Primary,modifiers:Default::default()});
+        }
+        let _=ctx.run(raw,|ctx|d.typography_ui(ctx));
+        let f=d.typography.dialog.as_ref().unwrap();
+        (f.creative.popup,f.spec.x,f.spec.y)
+    };
+    step(None);step(None);
+    let style=dock.center()+vec2(0.,dock.height()*0.24);
+    step(Some((style,true)));
+    let (page,x,y)=step(Some((style,false)));
+    assert!(page==Some(Page::Style));
+    assert_eq!((x,y),original);
+    let outside=screen.left_top()+vec2(42.,92.);
+    step(Some((outside,true)));
+    let (page,x,y)=step(Some((outside,false)));
+    assert!(page.is_none());
+    assert_eq!((x,y),original);
+}
