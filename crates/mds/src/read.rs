@@ -6,7 +6,7 @@ use crate::{
 };
 use mousedraw_canvas::{Coord, Depth, Layer, Selection, Tile, Tiles};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{Cursor, Read, Seek},
     path::Path,
@@ -470,7 +470,7 @@ impl<R: Read + Seek> Reader<R> {
         loader.restore_fields(&self.body.fields,&mut doc)?;
         for (name, &plane) in &self.body.planes {
             let key = Axis::Extra(name.clone());
-            let tiles = loader.tiles(key, plane, || format!("扩展面“{name}”"))?;
+            let tiles = loader.tiles(key, plane, || format!("扩展面“{name:.96}”"))?;
             doc.planes.insert(name.clone(), tiles);
         }
         if let Some(s) = self.body.selection {
@@ -488,7 +488,7 @@ impl<R: Read + Seek> Reader<R> {
                     );
                     doc.assets.insert(key.clone(), data);
                 }
-                Err(e) => loader.warn(format!("附件“{key}”不完整，未载入。{e}"))?,
+                Err(e) => loader.warn(format!("附件“{key:.96}”不完整，未载入。{e}"))?,
             }
         }
         ctx.checkpoint()?;
@@ -525,9 +525,11 @@ struct Loader<'a, R> {
     repair: bool,
     ctx: &'a Context,
     seen: HashMap<Block, Arc<Tile>>,
+    damaged: HashSet<Block>,
     texts: HashMap<Vec<Block>,(Arc<str>,usize)>,
     cache: Cache,
     warnings: Vec<String>,
+    warning_bytes: usize,
     visited: usize,
 }
 
@@ -539,9 +541,11 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             repair,
             ctx,
             seen: HashMap::new(),
+            damaged: HashSet::new(),
             texts: HashMap::new(),
             cache: Cache::default(),
             warnings: Vec::new(),
+            warning_bytes: 0,
             visited: 0,
         }
     }
@@ -552,12 +556,19 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         if !self.repair {
             return Err(message);
         }
-        match self.warnings.len() {
-            0..4096 => self.warnings.push(message),
-            4096 => self
-                .warnings
-                .push("其余损坏位置过多，已截断列表。请保留原件".into()),
-            _ => {}
+        // One damaged shared block may be referenced thousands of times.
+        // Charge the diagnostic list itself, independently of the number
+        // of references, and never truncate the names in the document.
+        const CAP:usize=64<<10;
+        if self.warning_bytes<CAP {
+            let cost=message.capacity()+2*std::mem::size_of::<String>();
+            if self.warning_bytes+cost+256>CAP {
+                self.warnings.push("其余损坏位置过多，已截断列表。请保留原件".into());
+                self.warning_bytes=CAP;
+            } else {
+                self.warning_bytes+=cost;
+                self.warnings.push(message);
+            }
         }
         Ok(())
     }
@@ -581,7 +592,11 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         if let Some(tile) = self.seen.get(&block) {
             return Ok(tile.clone());
         }
-        let tile = Arc::new(decode_tile(&self.block(block)?)?);
+        if self.damaged.contains(&block){return Err(DAMAGED.into());}
+        let bytes=self.block(block).inspect_err(|error|{
+            if self.repair && error==DAMAGED {self.damaged.insert(block);}
+        })?;
+        let tile = Arc::new(decode_tile(&bytes)?);
         self.seen.insert(block, tile.clone());
         Ok(tile)
     }
@@ -675,11 +690,11 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     fn layer(&mut self, info: &LayerInfo) -> Result<Layer> {
         let mut layer = info.layer();
         layer.pixels = self.tiles(Axis::Pixels(info.id), info.pixels, || {
-            format!("图层“{}”", info.name)
+            format!("图层“{:.96}”", info.name)
         })?;
         if let Some(mask) = info.mask {
             layer.mask = Some(self.tiles(Axis::Mask(info.id), mask, || {
-                format!("图层“{}”的蒙版", info.name)
+                format!("图层“{:.96}”的蒙版", info.name)
             })?);
         }
         Ok(layer)

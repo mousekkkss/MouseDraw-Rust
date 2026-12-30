@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn repeated_damaged_pages_do_not_multiply_long_names_in_the_recovery_report() {
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("many-links.mds");
+    let name="甲🙂".repeat(8192);
+    let mut d=Document::new(16384,129,Depth::Sixteen).unwrap();
+    let mut row=Tiles::default();
+    row.row_mut(0,0,16384)[0]=[1,12341,52022,8];
+    let tile=row.tile([0,0]).unwrap().clone();
+    for x in 1..128 {row.set([x,0],Some(tile.clone()));}
+    let l=d.active_mut();
+    l.name=name.clone();
+    l.pixels=row.clone();
+    l.mask=Some(row.clone());
+    let safe=[65533,2,1,0];
+    l.pixels.row_mut(0,128,16384)[0]=safe;
+    d.planes.insert(name.clone(),row);
+    checkpoint(&path,&d,None,7,&ctx).unwrap();
+    let mut reader=Reader::open(&path).unwrap();
+    let grid=reader.body.grid();
+    let records=reader.body.layers[0].pixels.entries(&mut reader.input,grid,RGBA).unwrap();
+    assert_eq!(records[0].1,records[127].1);
+    drop(reader);
+    flip(&path,records[0].1.at);
+    let damaged=fs::read(&path).unwrap();
+    assert!(load_with_limit(&path,64<<20,&ctx).is_err());
+    let recovered=recover_with_limit(&path,64<<20,&ctx).unwrap();
+    assert_eq!(fs::read(&path).unwrap(),damaged);
+    assert_eq!(recovered.doc.active_layer().name,name);
+    assert_eq!(recovered.doc.active_layer().pixels.pixel(0,128),safe);
+    assert!(recovered.doc.planes[&name].is_empty());
+    assert!(recovered.warnings[0].contains("甲🙂"));
+    assert!(recovered.warnings.iter().all(|s|s.len()<1024));
+    assert!(recovered.warnings.iter().map(String::len).sum::<usize>()<=64<<10);
+    assert_eq!(recovered.warnings.iter().filter(|s|s.contains("截断列表")).count(),1);
+}
+
+#[test]
 fn read_only_source_allows_recovery_and_save_as_but_no_commit_or_retirement() {
     let temp = tempdir().unwrap();
     let path = temp.path().join("fe1-2-3.mds");
