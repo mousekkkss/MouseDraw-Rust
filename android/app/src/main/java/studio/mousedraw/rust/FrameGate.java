@@ -14,6 +14,7 @@ final class FrameGate {
     private long currentWindow, currentSession;
     private boolean inputLayout;
     private boolean pausedForSize;
+    private boolean claimed;
     private float intervalMs = 1000f / 60;
 
     long windowChanged() {
@@ -67,6 +68,19 @@ final class FrameGate {
         return !pausedForSize && currentWindow != 0 && currentSession != 0
                 && currentWindow == requestedWindow && currentSession == requestedSession;
     }
+
+    // Reserve before JNI can retain an NDK window. The UI thread first
+    // invalidates requestedWindow, then observes this bit under the same
+    // monitor. Whichever side wins, neither touches the driver under lock.
+    synchronized boolean claimWindow() {
+        if (!live()) return false;
+        claimed = true;
+        return true;
+    }
+
+    synchronized boolean needsHandoff() { return claimed; }
+
+    synchronized void detached() { claimed = false; }
 
     void refresh(float hz) {
         if (Float.isFinite(hz) && hz >= 24 && hz <= 480) intervalMs = 1000f / hz;

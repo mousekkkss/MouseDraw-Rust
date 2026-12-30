@@ -10,12 +10,13 @@ final class ViewportChange {
     private float density = 1;
     private int display = -1, rotation = -1;
     private int left, top;
-    private boolean positioned;
+    private boolean positioned, sizeReported;
 
     int width() { return width; }
     int height() { return height; }
     float density() { return density; }
     boolean drawable() { return width > 0 && height > 0; }
+    boolean needsInitialSize() { return !sizeReported; }
     boolean acceptsInput(boolean active, boolean valid) {
         return active && valid && drawable();
     }
@@ -42,6 +43,7 @@ final class ViewportChange {
     }
 
     boolean update(int w, int h, float scale) {
+        sizeReported = true;
         if (!Float.isFinite(scale) || scale <= 0) scale = 1;
         boolean changed = drawable() && (width != w || height != h || density != scale);
         width = w;
@@ -55,5 +57,6 @@ final class ViewportChange {
         density = 1;
         display = rotation = -1;
         positioned = false;
+        sizeReported = false;
     }
 }

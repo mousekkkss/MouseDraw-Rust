@@ -32,6 +32,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     private final EditorBack editBack = new EditorBack();
     private long activeUntil, boostRetryAt;
     private final ViewportChange viewport = new ViewportChange();
+    private final Runnable initialSize = this::adoptInitialSize;
     private final Runnable cool = new Runnable() {
         @Override public void run() {
             long left = activeUntil - SystemClock.uptimeMillis();
@@ -76,6 +77,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         }
         constraints();
         renderer.controls(RenderLoop.RESUME);
+        adoptInitialSize();
         refresh();
         boost(900);
     }
@@ -83,6 +85,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     void pause() {
         if (!active) return;
         active = false;
+        removeCallbacks(initialSize);
         if (watching) {
             try { displays.unregisterDisplayListener(this); }
             catch (RuntimeException unavailable) { /* Service may have stopped. */ }
@@ -201,18 +204,35 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     }
     @Override public void onDisplayAdded(int id) { refresh(); }
     @Override public void onDisplayRemoved(int id) { refresh(); }
-    @Override public void surfaceCreated(SurfaceHolder holder) { valid = true; }
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        valid = true;
+        // Let the ordinary surfaceChanged callback win. A redraw requested
+        // without a size callback can still use this holder's actual extent.
+        if (active) post(initialSize);
+    }
+
+    private void adoptInitialSize() {
+        if (!valid || !active || !viewport.needsInitialSize()) return;
+        android.graphics.Rect bounds = getHolder().getSurfaceFrame();
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            configure(bounds.width(), bounds.height());
+        }
+    }
+
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+        removeCallbacks(initialSize);
         boolean first = !viewport.drawable();
         configure(w, h);
         if (first && viewport.drawable()) boost(900);
     }
     @Override public void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable drawingFinished) {
+        adoptInitialSize();
         if (active && valid && viewport.drawable()) renderer.redraw(drawingFinished);
         else drawingFinished.run();
     }
     @Override public void surfaceRedrawNeeded(SurfaceHolder holder) {
         // Android 8+ uses the asynchronous callback above.
+        adoptInitialSize();
         if (active && valid && viewport.drawable()) renderer.redraw(() -> { });
     }
     void beforeWindowModeChange() {
@@ -227,6 +247,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         if (activeContact) renderer.controls(RenderLoop.INTERRUPTED);
     }
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        removeCallbacks(initialSize);
         endCoordinates();
         stopBoost();
         valid = false;
@@ -235,7 +256,8 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     }
 
     void configure() {
-        configure(viewport.width(), viewport.height());
+        if (viewport.needsInitialSize()) adoptInitialSize();
+        else configure(viewport.width(), viewport.height());
     }
 
     private void configure(int width, int height) {

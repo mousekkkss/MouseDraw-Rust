@@ -209,6 +209,7 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
                 unschedule();
                 attached = false;
                 detach(false);
+                gate.detached();
             }
             target = surface;
             attempts = 0;
@@ -254,6 +255,7 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
             retryWindow("画布窗口暂时不可用，请重试显示。");
             return;
         }
+        if (!gate.claimWindow()) return;
         try {
             attach(target, width, height, scale);
             attached = true;
@@ -270,6 +272,7 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
             // The Surface is still alive. Release its GPU resources, including
             // an incomplete attachment, without ending this pen contact.
             detach(true);
+            gate.detached();
         } catch (IllegalStateException error) {
             report(error.getMessage(), true);
             return;
@@ -378,6 +381,7 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
     void releaseWindow() {
         if (closed) return;
         gate.windowChanged();
+        boolean mustWait = gate.needsHandoff();
         // No handler timeout can run while this thread waits for the
         // required native window hand-off. Release redraw tokens first.
         redraws.release();
@@ -391,7 +395,10 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
                 redrawThrough = 0;
                 worker.removeCallbacks(retry);
                 unschedule();
-                if (ready && target != null) detach(false);
+                if (ready && target != null) {
+                    detach(false);
+                    gate.detached();
+                }
             } catch (IllegalStateException error) {
                 report(error.getMessage(), false);
             } finally {
@@ -401,7 +408,10 @@ final class RenderLoop implements Choreographer.FrameCallback, FramePulse.Driver
                 if (ready && resumed) startWriteChecks();
             }
         });
-        if (queued) FrameGate.awaitRelease(thread, finished);
+        // Initial engine startup may still be opening the desk. The barrier
+        // still runs, but an unclaimed window cannot be acquired after the
+        // invalidation above and there is no NDK reference to wait for.
+        if (queued && mustWait) FrameGate.awaitRelease(thread, finished);
     }
 
     // A worker can finish an old snapshot while Choreographer is stopped.

@@ -4,6 +4,23 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public final class ViewportChangeTest {
+    @Test public void missingFirstGeometryIsDistinctFromAnExplicitZeroExtent() {
+        ViewportChange v = new ViewportChange();
+        assertTrue(v.needsInitialSize());
+        assertFalse(v.drawable());
+        v.update(2560, 1600, 2.125f);
+        assertFalse(v.needsInitialSize());
+        assertTrue(v.drawable());
+        v.update(0, 0, 2.125f);
+        assertFalse(v.needsInitialSize());
+        assertFalse(v.acceptsInput(true, true));
+        v.reset();
+        assertTrue(v.needsInitialSize());
+        v.update(0, 1600, 2.125f);
+        assertFalse(v.needsInitialSize());
+        assertFalse(v.drawable());
+    }
+
     @Test public void shiftingAUniformGestureMarginRetiresOldLocalCoordinatesOnlyOnce() {
         ViewportChange v = new ViewportChange();
         assertFalse(v.positionChanged(28, 24));

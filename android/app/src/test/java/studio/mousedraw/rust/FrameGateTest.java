@@ -8,6 +8,38 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 
 public class FrameGateTest {
+    @Test public void retiredBeforeNativeStartupCannotClaimEvenTheSameJavaSurface() {
+        FrameGate gate = new FrameGate();
+        gate.resume(gate.activityChanged());
+        long old = gate.viewport(2560, 1600, 2);
+        assertTrue(gate.useWindow(old));
+        assertTrue(gate.live());
+        gate.windowChanged(); // Destruction between isValid and native attach.
+        assertFalse(gate.needsHandoff());
+        assertFalse(gate.claimWindow());
+        long next = gate.viewport(2560, 1600, 2);
+        assertFalse(gate.claimWindow());
+        gate.suspendedViewport();
+        assertFalse(gate.useWindow(old));
+        assertTrue(gate.useWindow(next));
+        assertTrue(gate.claimWindow());
+    }
+
+    @Test public void aClaimedWindowNeedsHandoffEvenDuringPauseOrFailedActivation() {
+        FrameGate gate = new FrameGate();
+        gate.resume(gate.activityChanged());
+        assertTrue(gate.useWindow(gate.viewport(2400, 1440, 1.8f)));
+        assertTrue(gate.claimWindow());
+        gate.activityChanged();
+        gate.windowChanged();
+        assertTrue(gate.needsHandoff());
+        gate.suspendedViewport();
+        assertTrue(gate.needsHandoff());
+        gate.detached();
+        assertFalse(gate.needsHandoff());
+        assertFalse(gate.claimWindow());
+    }
+
     @Test public void zeroSizeSuspendsBeforeDetachAndRestoresEvenAtTheOriginalExtent() {
         FrameGate gate = new FrameGate();
         gate.resume(gate.activityChanged());
