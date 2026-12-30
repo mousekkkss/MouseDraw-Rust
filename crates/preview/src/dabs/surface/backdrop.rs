@@ -87,7 +87,7 @@ impl Samples {
     #[inline]
     fn rows(
         self, block:Block, page:&Tile, pixels:&mut [Color],
-        mut visit:impl FnMut(usize,u32,&[Color],&mut[Color]),
+        mut visit:impl FnMut(usize,u32,&[Color],&mut[Color],usize),
     ) {
         let run=block.x;
         let width=(run.end-run.start) as usize;
@@ -96,7 +96,7 @@ impl Samples {
             let y=self.y.at(row);
             let start=tiles::offset(run.pixel,y);
             let offset=(row*self.x.count+run.start) as usize;
-            visit(start,y,page.span(start,extent),&mut pixels[offset..offset+width]);
+            visit(start,y,page.span(start,extent),&mut pixels[offset..offset+width],offset);
         }
     }
 
@@ -117,7 +117,7 @@ impl Samples {
         let mut pixels=vec![[0;4];self.len()];
         let stride=self.x.step as usize;
         self.blocks(plane,|block,page| {
-            self.rows(block,page,&mut pixels,|_,_,source,out|{
+            self.rows(block,page,&mut pixels,|_,_,source,out,_|{
                 for (i,dst) in out.iter_mut().enumerate() {
                     *dst=source[(i*stride).min(source.len()-1)];
                 }
@@ -126,10 +126,13 @@ impl Samples {
         pixels
     }
 
-    /// Flat layers need no clipping history or group isolation. Match the
-    /// canvas' multiplication order (opacity, raster mask, vector mask) and
-    /// call its exact integer/colour-space kernel with *absolute* coordinates.
-    fn compose(self,doc:&Document,layer:&Layer,target:&mut[Color]) {
+    /// Match the canvas' multiplication order (opacity, raster mask, vector
+    /// mask, clip). A clipped layer borrows the source coverage of its base,
+    /// *not* the blended destination alpha or the previous clipped layer.
+    /// Plain layers specialize away all coverage reads and writes.
+    fn compose<const TRACK:bool>(
+        self,doc:&Document,layer:&Layer,target:&mut[Color],base:&mut[u16],
+    ) {
         let gain=mul(layer.opacity,layer.fill_opacity);
         if !layer.visible || gain==0 {return;}
         let mask=layer.mask.as_ref().filter(|_|layer.mask_enabled && layer.mask_density!=0);
@@ -143,7 +146,7 @@ impl Samples {
             }else{gain};
             let fade=if shape.is_none(){vector.map_or(65535,|(_,a)|a)}else{65535};
             if gain==0 || fade==0 {return;}
-            self.rows(block,page,target,|start,y,source,out|{
+            self.rows(block,page,target,|start,y,source,out,offset|{
                 let raster=raster.map(|m|m.span(start,source.len()));
                 let shape=shape.map(|m|m.span(start,source.len()));
                 for (i,dst) in out.iter_mut().enumerate() {
@@ -152,7 +155,15 @@ impl Samples {
                     if src[3]==0 {continue;}
                     let gain=raster.map_or(gain,|m|mul(gain,layer.mask_strength(m[k][3])));
                     let a=shape.map_or(fade,|m|m[k][3]);
-                    let gain=if a==65535 {gain}else{mul(gain,a)};
+                    let mut gain=if a==65535 {gain}else{mul(gain,a)};
+                    if TRACK {
+                        if layer.clip {
+                            gain=mul(gain,base[offset+i]);
+                            if gain==0 {continue;}
+                        } else {
+                            base[offset+i]=mul(src[3],gain);
+                        }
+                    }
                     *dst=blend_at(*dst,src,gain,layer.blend,block.x.pixel+k as u32,y);
                 }
             });
@@ -164,12 +175,26 @@ impl Samples {
     // consecutive 1:1 reads already use its native span kernels.
     pub(super) fn lower(self,doc:&Document,index:usize)->Vec<Color> {
         let layers=&doc.layers[..index];
-        if self.x.step==1 || layers.iter().any(|l|l.group || l.clip || l.parent.is_some()
+        if self.x.step==1 || layers.iter().any(|l|l.group || l.parent.is_some()
             || l.visible && effect::adjustment(l)) {
             return self.reference(doc);
         }
         let mut pixels=vec![[0;4];self.len()];
-        for layer in layers {self.compose(doc,layer,&mut pixels);}
+        let mut base=Vec::new();
+        for (i,layer) in layers.iter().enumerate() {
+            if layer.clip {
+                // Clipping below the first base has zero coverage.
+                if base.is_empty() {continue;}
+            } else if layers.get(i+1).is_some_and(|l|l.clip) {
+                // Reset *before* skipping hidden layers or missing pages.
+                // An earlier stack must never supply their coverage.
+                if base.is_empty() {base.resize(self.len(),0);} else {base.fill(0);}
+            } else {
+                self.compose::<false>(doc,layer,&mut pixels,&mut []);
+                continue;
+            }
+            self.compose::<true>(doc,layer,&mut pixels,&mut base);
+        }
         pixels
     }
 

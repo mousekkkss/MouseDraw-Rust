@@ -58,8 +58,8 @@ jobs:
         if: inputs.suite == 'backdrop'
         run: |
           set -euo pipefail
-          cargo test --locked --release -p mousedraw-preview --lib paired_backdrop_strides -- --ignored --nocapture --test-threads=1 | tee backdrop.log
-          grep -q 'test result: ok. 1 passed' backdrop.log
+          cargo test --locked --release -p mousedraw-preview --lib paired_backdrop_ -- --ignored --nocapture --test-threads=1 | tee backdrop.log
+          grep -q 'test result: ok. 2 passed' backdrop.log
       - name: Measure resident soft mask planning and tile filtering
         if: inputs.suite == 'feather'
         run: |

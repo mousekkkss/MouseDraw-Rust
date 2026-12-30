@@ -109,6 +109,88 @@ fn sparse_grid_matches_each_source_word_mask_and_blend_at_clipped_edges() {
 }
 
 #[test]
+fn two_clipped_layers_share_one_masked_source_alpha_across_the_last_truncated_cell() {
+    let mut doc=Document::new(129,2,Depth::Sixteen).unwrap();
+    for id in 2..=4 {doc.layers.push(Layer::empty(id,"synthetic"));}
+    doc.active=4;
+    let bottom=[4123,9111,37001,41719];
+    let middle=[63811,50007,17803,52819];
+    let top=[1827,10001,65111,52599];
+    for (i,color) in [bottom,middle,top].into_iter().enumerate() {
+        let layer=&mut doc.layers[i];
+        for x in [127,128] {layer.pixels.row_mut(x,1,129)[0]=color;}
+        layer.clip=i!=0;
+    }
+    let layer=&mut doc.layers[0];
+    layer.opacity=57211;
+    layer.fill_opacity=45105;
+    layer.mask=Some(Tiles::default());
+    layer.mask_default=41791;
+    layer.mask_density=50103;
+    let raster=layer.mask_strength(layer.mask_default);
+    let mut vector=Selection::new(doc.dimensions(),51217);
+    vector.row_mut(128,1)[0]=0;
+    vector_mask::set(&mut doc,1,Some(&vector)).unwrap();
+    // x=127 and clamped x=128 land on different pages. Both colour layers
+    // use the very same coverage, even after compositing the first one.
+    let base=mul(mul(mul(57211,45105),raster),51217);
+    let alpha=mul(bottom[3],base);
+    let over=|a,b,gain|blend_at(a,b,gain,Blend::Normal,127,1);
+    let first=over([0;4],bottom,base);
+    let second=over(first,middle,alpha);
+    let correct=over(second,top,alpha);
+    assert_ne!(correct,over(second,top,second[3]));
+    let c=Samples::new([126,0],[2,1],2,&doc);
+    assert_eq!(c.reference(&doc),vec![correct,[0;4]]);
+    assert_eq!(c.lower(&doc,3),vec![correct,[0;4]]);
+}
+
+#[test]
+fn clipped_sparse_stacks_reset_coverage_for_hidden_absent_or_unparented_sources() {
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut doc=layers([385,261],depth,false);
+        doc.layers[1].clip=true;
+        doc.layers[2].clip=true;
+        let verify=|doc:&Document| {
+            for step in [2,4,7,16,128,256,512] {
+                let origin=[117,111];
+                let size=[(doc.width-origin[0]).div_ceil(step),(doc.height-origin[1]).div_ceil(step)];
+                let c=Samples::new(origin,size,step,doc);
+                compare(&c.reference(doc),&c.lower(doc,doc.active_index().unwrap()));
+            }
+        };
+        verify(&doc);
+        doc.layers[0].clip=true;
+        verify(&doc);
+        let c=Samples::new([0,0],[12,12],16,&doc);
+        assert!(c.lower(&doc,3).iter().all(|v| *v==[0;4]));
+        doc.layers[0].clip=false;
+        // A second source followed by another clipped layer reuses the
+        // scratch plane. Hidden/blank pages must clear its entire history.
+        doc.layers[2].clip=false;
+        let mut last=Layer::empty(5,"synthetic");
+        last.clip=true;
+        last.pixels=doc.layers[0].pixels.clone();
+        doc.layers.insert(3,last);
+        verify(&doc);
+        doc.layers[2].visible=false;
+        verify(&doc);
+        doc.layers[2].visible=true;
+        doc.layers[2].opacity=0;
+        verify(&doc);
+        doc.layers[2].opacity=45313;
+        doc.layers[2].pixels=Tiles::default();
+        verify(&doc);
+        doc.layers[2].pixels.set([1,1],Some(page(6)));
+        verify(&doc);
+        doc.layers[2].mask=Some(Tiles::default());
+        doc.layers[2].mask_density=u16::MAX;
+        doc.layers[2].mask_default=0;
+        verify(&doc);
+    }
+}
+
+#[test]
 fn skipped_rows_on_a_large_sheet_leave_no_gaps_or_implicit_opaque_pixels() {
     let doc=layers([65536,65536],Depth::Sixteen,true);
     let before=doc.stored_tiles();
@@ -122,11 +204,30 @@ fn skipped_rows_on_a_large_sheet_leave_no_gaps_or_implicit_opaque_pixels() {
     assert_eq!(doc.stored_tiles(),before);
 }
 
+fn measure(name:&str,planes:u32,step:u32,n:usize,run:impl Fn(bool)->Vec<Color>) {
+    use std::hint::black_box;
+    const N:usize=21;
+    let mut times=[[0_u128;N];2];
+    for i in 0..N+3 {
+        let mut frames=[Vec::new(),Vec::new()];
+        for k in [i%2,1-i%2] {
+            let at=Instant::now();
+            let words=black_box(run(black_box(k==1)));
+            let ns=at.elapsed().as_nanos();
+            if i>=3 {times[k][i-3]=ns;}
+            frames[k]=words;
+        }
+        compare(&frames[0],&frames[1]);
+    }
+    for set in &mut times {set.sort_unstable();}
+    let [old,new]=times;
+    println!("{name} layers={planes} step={step} pixels={n} n={N} reference_p50_ns={} optimized_p50_ns={} reference_p95_ns={} optimized_p95_ns={}",
+        old[N/2],new[N/2],old[19],new[19]);
+}
+
 #[test]
 #[ignore="paired release CPU timing of synthetic substrate reads"]
 fn paired_backdrop_strides() {
-    use std::hint::black_box;
-    const N:usize=21;
     for step in [2,4,16,128,256] {
         let size=[191,117];
         let sheet=[step*size[0]-1,step*size[1]-1];
@@ -139,22 +240,22 @@ fn paired_backdrop_strides() {
                 (_,false)=>c.reference(&doc),
                 (_,true)=>c.lower(&doc,3),
             };
-            let mut times=[[0_u128;N];2];
-            for i in 0..N+3 {
-                let mut frames=[Vec::new(),Vec::new()];
-                for k in [i%2,1-i%2] {
-                    let at=Instant::now();
-                    let words=black_box(run(black_box(k==1)));
-                    let ns=at.elapsed().as_nanos();
-                    if i>=3 {times[k][i-3]=ns;}
-                    frames[k]=words;
-                }
-                compare(&frames[0],&frames[1]);
-            }
-            for set in &mut times {set.sort_unstable();}
-            let [old,new]=times;
-            println!("backdrop layers={planes} step={step} pixels={} n={N} reference_p50_ns={} optimized_p50_ns={} reference_p95_ns={} optimized_p95_ns={}",
-                c.len(),old[N/2],new[N/2],old[19],new[19]);
+            measure("backdrop",planes,step,c.len(),run);
         }
+    }
+}
+
+#[test]
+#[ignore="paired CPU timing of one base and two clipped layers"]
+fn paired_backdrop_clip() {
+    for step in [2,4,16,128,256] {
+        let size=[191,117];
+        let sheet=[step*size[0]-1,step*size[1]-1];
+        let mut doc=layers(sheet,Depth::Sixteen,step>=EDGE);
+        doc.layers[1].clip=true;
+        doc.layers[2].clip=true;
+        let c=Samples::new([0,0],size,step,&doc);
+        measure("backdrop_clip",3,step,c.len(),|optimized|
+            if optimized {c.lower(&doc,3)} else {c.reference(&doc)});
     }
 }
