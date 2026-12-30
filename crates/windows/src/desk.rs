@@ -580,7 +580,7 @@ impl Desk {
                 }
                 Request::OpenBatch => {
                     let paths=FileDialog::new().set_parent(window).set_title("选择要导入或处理的文件")
-                        .add_filter("绘画工程、图像与图层样式",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","clip","ora","dng","cr2","cr3","nef","arw","raf","rw2","orf","pef","tiff","tif","gif","bmp","svg","mdstyle","json","asl"])
+                        .add_filter("绘画工程、图像与图层样式",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","clip","ora","raw","dng","cr2","cr3","nef","arw","raf","rw2","orf","pef","tiff","tif","gif","bmp","svg","mdstyle","json","asl"])
                         .add_filter("图层样式",&["mdstyle","json","asl"])
                         .add_filter("相机原稿",mousedraw_studio::CAMERA_EXTENSIONS)
                         .add_filter("所有文件",&["*"]).pick_files().unwrap_or_default();
@@ -617,7 +617,7 @@ impl Desk {
                                 "psd",
                                 "psb",
                                 "clip",
-                                "dng","cr2","cr3","crw","nef","nrw","arw","sr2","srf","arq",
+                                "raw","dng","cr2","cr3","crw","nef","nrw","arw","sr2","srf","arq",
                                 "raf","rw2","rwl","orf","ori","pef","srw","mrw","iiq","mos",
                                 "3fr","fff","kdc","dcr","dcs","erf","mef","x3f","ari",
                                 "cube",

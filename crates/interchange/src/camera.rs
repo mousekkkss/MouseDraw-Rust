@@ -8,7 +8,7 @@ use std::{io::{Read,Seek,SeekFrom},sync::Arc};
 mod probe;
 #[cfg(test)]
 mod tests;
-pub use probe::{EXTENSIONS,extension};
+pub use probe::{EXTENSIONS,extension,detected_extension};
 
 const MODEL:&str="interchange.camera.v1";
 const MAX_FILE:u64=512<<20;

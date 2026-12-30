@@ -33,6 +33,7 @@ fn rotation_and_reflection_write_in_display_order_and_keep_linear_shadow_detail(
 fn generated_dng_opens_from_signature_survives_mds_and_can_be_developed_again(){
     let ctx=Context::standalone();
     let bytes=dng(6);
+    assert_eq!(detected_extension(&bytes),Some("dng"));
     let imported=crate::from_bytes(&bytes,BUDGET_BYTES,&ctx).unwrap();
     let data=mousedraw_mds::encode(&imported.doc,8,&ctx).unwrap();
     let d=mousedraw_mds::decode_with_limit(&data,BUDGET_BYTES,&ctx).unwrap();
