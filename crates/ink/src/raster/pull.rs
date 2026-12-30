@@ -20,6 +20,93 @@ struct Disc {
     hardness: f64,
 }
 
+/// A bilinear pickup cannot change a constant field. An entirely transparent
+/// field can contain different hidden colours: the reference sampler keeps
+/// the destination RGB whenever the result alpha rounds to zero.
+fn uniform_footprint(
+    surface: &impl Surface, [l,t,r,b]: [u32; 4], [dx,dy]: [f32; 2],
+) -> bool {
+    // Only scan local groups. Do not walk the empty distance between two
+    // disjoint footprints on a far off-canvas move.
+    if !dx.is_finite() || !dy.is_finite()
+        || dx.abs() > (r-l) as f32 || dy.abs() > (b-t) as f32
+        || r-l > 2048 || b-t > 2048
+    {
+        return false;
+    }
+    let axis = |start: u32, stop: u32, offset: f32, limit: u32| {
+        let jump = offset.floor() as i64;
+        // Include both neighbours. Source coordinates outside the document
+        // sample a clamped edge, already contained in this union.
+        let low = (i64::from(start) + jump.min(0)).max(0);
+        let high = (i64::from(stop) + (jump+1).max(0)).min(i64::from(limit));
+        (low as u32, high as u32)
+    };
+    let [w,h] = surface.size();
+    let (left, right) = axis(l, r, dx, w);
+    let (top, bottom) = axis(t, b, dy, h);
+    let mid = top + (bottom-top) / 2;
+    let first = surface.row(left, mid)[0];
+    // Start in the middle to reject a detailed area surrounded by a
+    // transparent fringe without walking the fringe first.
+    for y in (mid..bottom).chain(top..mid) {
+        let mut x = left;
+        while x < right {
+            let pixels = surface.row(x,y);
+            let n = pixels.len().min((right-x) as usize);
+            assert!(n > 0, "empty smudge probe");
+            let equal = if first[3] == 0 {
+                pixels[..n].iter().all(|v| v[3] == 0)
+            } else {
+                pixels[..n].iter().all(|v| *v == first)
+            };
+            if !equal { return false; }
+            x += n as u32;
+        }
+    }
+    true
+}
+
+#[test]
+fn pickup_probe_covers_each_source_neighbour_and_distinguishes_invisible_rgb() {
+    struct Probe([[crate::Color; 32]; 16]);
+    impl Surface for Probe {
+        fn size(&self) -> [u32; 2] { [32,16] }
+        fn row(&self, x:u32, y:u32) -> &[crate::Color] {
+            let x = x as usize;
+            &self.0[y as usize][x..(x+3).min(32)]
+        }
+        fn row_mut(&mut self, _:u32, _:u32) -> &mut [crate::Color] {
+            panic!("the constant-field test is read-only")
+        }
+    }
+    let mut field = Probe([[[0;4];32];16]);
+    for y in 0..16 {
+        for x in 0..32 {
+            field.0[y][x] = [(y*x) as u16, (x*63) as u16, (y*51) as u16, 0];
+        }
+    }
+    let rect = [8,4,17,10];
+    let offsets = [-0.125,0.5];
+    assert!(uniform_footprint(&field, rect, offsets));
+    for y in 4..=10 {
+        for x in 7..=16 {
+            field.0[y][x][3] = 1;
+            assert!(!uniform_footprint(&field, rect, offsets), "source at {x},{y}");
+            field.0[y][x][3] = 0;
+        }
+    }
+    field.0 = [[[109,257,61937,1];32];16];
+    assert!(uniform_footprint(&field, [0,0,32,16], [-1.,3.1]));
+    for (delta, x, y) in [([-0.1, 0.3],7,10), ([1.1,-1.2],18,2), ([-1.,-1.],7,3)] {
+        for k in 0..4 {
+            field.0[y][x][k] ^= 1;
+            assert!(!uniform_footprint(&field, rect, delta));
+            field.0[y][x][k] ^= 1;
+        }
+    }
+}
+
 impl Disc {
     fn new(mark: &Dab) -> Self {
         let r = f64::from(mark.radius);
@@ -134,12 +221,18 @@ impl Raster {
         }
         let mask_paint = surface.mask_paint();
         let locked = !mask_paint && surface.alpha_lock();
-        let gain = brush.smudge_gain();
-        self.drag.begin(brush, right - left, bottom - top);
-        self.drag.lower &= !mask_paint;
         let fast = !self.scalar;
         #[cfg(test)]
         let fast = fast && !self.previous_pull;
+        let inspect = fast && !mask_paint && !locked && !brush.sample_lower && brush.smudge_blur == 0.;
+        #[cfg(test)]
+        let inspect = inspect && !crate::tests::measurement::original_pickup();
+        if inspect && uniform_footprint(surface, [left, top, right, bottom], delta) {
+            return;
+        }
+        let gain = brush.smudge_gain();
+        self.drag.begin(brush, right - left, bottom - top);
+        self.drag.lower &= !mask_paint;
         #[cfg(test)]
         { self.drag.previous = self.previous_pull; }
         self.pull.weights.resize((right - left) as usize, 0);

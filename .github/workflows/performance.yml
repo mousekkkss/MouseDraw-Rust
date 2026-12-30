@@ -139,6 +139,7 @@ jobs:
           grep -o 'measurement .*' measured.log > target/ink-bench/measurement.txt
           test "$(grep -c '^measurement paper_tail ' target/ink-bench/measurement.txt)" -eq 6
           test "$(grep -c '^measurement repeat_axis ' target/ink-bench/measurement.txt)" -eq 4
+          test "$(grep -c '^measurement smudge_span ' target/ink-bench/measurement.txt)" -eq 8
           cp environment.txt target/ink-bench/
       - name: Compare partial-opacity brush kernels with identical full-depth channels
         if: inputs.suite == 'round'

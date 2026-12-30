@@ -10,6 +10,7 @@ enum Kernel {
     Current,
     FillTail,
     OriginalRepeat,
+    AllPickups,
 }
 
 thread_local! {
@@ -22,6 +23,10 @@ pub(crate) fn fill_terminal_cache() -> bool {
 
 pub(crate) fn original_repeat() -> bool {
     matches!(PREVIOUS.get(), Kernel::FillTail | Kernel::OriginalRepeat)
+}
+
+pub(crate) fn original_pickup() -> bool {
+    PREVIOUS.get() == Kernel::AllPickups
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
@@ -187,6 +192,92 @@ fn paired_repeat_axis() {
                 pen.push_batch_into(&points[..prefix], g, &mut dabs);
                 let clock = Instant::now();
                 pen.finish_batch_at_into(&points[prefix..], up, g, &mut dabs);
+                (dabs, clock.elapsed().as_nanos())
+            });
+        }
+    }
+}
+
+fn drag(layer: &mut impl Surface, b: &Brush, points: &[InkPoint], scalar: bool) -> Vec<Dab> {
+    let mut stroke = Stroke::new(b.clone(), Tool::Smudge, INK, 373);
+    if scalar { stroke = stroke.scalar_reference(); }
+    let mut dabs = Vec::new();
+    let (&up, pts) = points.split_last().unwrap();
+    for &p in pts { stroke.push_into(p, layer, &mut dabs); }
+    stroke.finish_at_into(up, layer, &mut dabs);
+    dabs
+}
+
+#[test]
+fn skipping_uniform_transport_preserves_every_channel_at_turns_and_clamped_edges() {
+    let path = [
+        InkPoint::new(-3.75, 1.15, 0.89, 1000),
+        InkPoint::new(18.15, 20.37, 0.32, 5000),
+        InkPoint::new(47.625, 21.25, 0.98, 9250),
+        InkPoint::new(81.75, 43.125, 0.42, 13250),
+        InkPoint::new(37.45, 19.375, 0.81, 17100),
+        InkPoint::new(1.875, -2.15, 0., 21250),
+    ];
+    for high in [false, true] {
+        let b = Brush { size: 23., ..Brush::studio_default(Tool::Smudge) }.for_precision(high);
+        for case in 0..7 {
+            let mut input = Grid::blank(7);
+            for (i, px) in input.pixels.iter_mut().enumerate() {
+                let [r,g,b,_] = pigment(i);
+                let mid = i % W == 41 && i / W == 21;
+                *px = match case {
+                    0 => [r,g,b,0],
+                    1 => [113, 11217, 60839, 1],
+                    2 => [113, 11217, 60839, 34661],
+                    3 => [113, 11217, 60839, 65535],
+                    4 => [if mid { 202 } else { 113 }, 11217, 60839, 34661],
+                    5 => [113, 11217, 60839, if mid { 34721 } else { 34661 }],
+                    _ => pigment(i),
+                };
+            }
+            let mut prior = input.clone();
+            let mut scalar = input.clone();
+            let mut actual = input.clone();
+            scalar.span = W;
+            actual.span = 13;
+            let gold = with_kernel(Kernel::AllPickups, || drag(&mut prior, &b, &path, false));
+            assert!(gold.iter().any(|d| d.pickup.is_some()));
+            assert_eq!(drag(&mut scalar, &b, &path, true), gold);
+            assert_eq!(drag(&mut actual, &b, &path, false), gold);
+            assert!(prior.pixels == scalar.pixels, "baseline high={high} case={case}");
+            assert!(actual.pixels == scalar.pixels, "current high={high} case={case}");
+            if case < 4 {
+                assert_eq!(actual.pixels, input.pixels);
+                assert_eq!(actual.writes, 0);
+            } else {
+                assert!(actual.pixels != input.pixels);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired soft-smudge timing, including nonuniform input, release only"]
+fn paired_smudge_span() {
+    let pts = packet_fixture();
+    for surface in ["hidden", "flat", "sparse", "detail"] {
+        let base: Vec<_> = (0..WIDTH*HEIGHT).map(|i| {
+            let [r,g,b,a] = pigment(i);
+            match surface {
+                "hidden" => [r,g,b,0],
+                "flat" => [31937, 11217, 60839, 34661],
+                "sparse" if !(434..=513).contains(&(i%WIDTH))
+                    && !(915..=959).contains(&(i%WIDTH)) => [0;4],
+                _ => [r,g,b,a],
+            }
+        }).collect();
+        for high in [false, true] {
+            let b = Brush { document_per_pixel: 20., ..Brush::studio_default(Tool::Smudge) }
+                .for_precision(high);
+            let name = format!("smudge_span size=68 high={high} scene={surface}");
+            pair(&name, Kernel::AllPickups, &base, |g| {
+                let clock = Instant::now();
+                let dabs = drag(g, &b, &pts, false);
                 (dabs, clock.elapsed().as_nanos())
             });
         }
