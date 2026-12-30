@@ -106,6 +106,20 @@ fn the_tiny_sheet_has_its_own_brush_eraser_and_smudge_pixels() {
 }
 
 #[test]
+fn the_eraser_grid_shows_opacity_without_tinting_opaque_ink() {
+    let mut image = ColorImage::new([12,12], Color32::TRANSPARENT);
+    image.pixels[1] = Color32::RED;
+    image.pixels[2] = Color32::from_rgba_premultiplied(120, 40, 0, 128);
+    checkers(&mut image);
+    assert_eq!(image.pixels[1], Color32::RED);
+    assert_eq!(image.pixels[2], Color32::from_rgb(225,145,105));
+    assert_eq!(image.pixels[0], Color32::from_gray(210));
+    assert_eq!(image.pixels[6], Color32::from_gray(248));
+    assert_eq!(image.pixels[12 * 6], image.pixels[6]);
+    assert_eq!(image.pixels[12 * 6 + 6], image.pixels[0]);
+}
+
+#[test]
 fn a_clear_brush_uses_painted_paper_without_changing_the_active_preset() {
     let mut d = Desk::new(Default::default(), false, None);
     d.size = [1280, 800];
@@ -223,6 +237,22 @@ fn scrubbing_prioritizes_the_latest_value_without_touching_the_document() {
     assert!(d.projection.flash.is_none());
     assert_eq!(d.editor.revision(), revision);
     assert!(!d.editor.can_undo() && d.editor.doc().stored_tiles() == 0);
+}
+
+#[test]
+fn losing_focus_cancels_the_trial_without_a_surface_frame() {
+    let mut d = Desk::new(Default::default(), true, None);
+    d.size = [1280, 800];
+    for i in 1..=3 { frame(&mut d, i * 16); }
+    d.brush_mut().flow = 0.411;
+    frame(&mut d, 100);
+    assert!(trial(&d).is_some());
+    d.event(crate::Event::Focus(false));
+    assert!(d.projection.flash.is_none());
+    d.event(crate::Event::Focus(true));
+    frame(&mut d, 116);
+    assert!(trial(&d).is_none());
+    assert_eq!(d.brush().flow, 0.411);
 }
 
 #[test]

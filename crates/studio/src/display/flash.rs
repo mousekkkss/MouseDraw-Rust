@@ -124,7 +124,11 @@ impl Flash {
         let (tool, colors, zoom) = (d.tool, trial.colors, trial.zoom);
         let sixteen = d.editor.doc().depth == Depth::Sixteen;
         if let Ok(task) = pool.submit(Priority::Background, FLASH_MEMORY, move |ctx| {
-            flash_sample(brush, tool, colors, zoom, sixteen, ctx)
+            let mut image = flash_sample(brush, tool, colors, zoom, sixteen, ctx)?;
+            if tool == Tool::Eraser || values.clear {
+                checkers(&mut image);
+            }
+            Ok(image)
         }) {
             self.worker = Some(Pending { task, cancelled: false });
         }
@@ -210,7 +214,7 @@ impl Flash {
         let Some((panel, side)) = place(area, at, b.size * trial.zoom * 0.5, self.side)
             else { return false; };
         self.side = Some(side);
-        draw(&ui.painter().with_clip_rect(panel), panel, trial);
+        draw(&ui.painter().with_clip_rect(panel), panel, trial, crate::widgets::color(ui));
         true
     }
 }
@@ -235,16 +239,29 @@ fn place(area: Rect, at: Pos2, radius: f32, previous: Option<(bool, bool)>)
     Some((Rect::from_min_size(position, size), (left, below)))
 }
 
-fn draw(painter: &Painter, rect: Rect, trial: &Trial) {
+// Composite once on the worker. The tiny derived display texture is the
+// only copy that receives checkers. Color32 channels are premultiplied.
+fn checkers(image: &mut ColorImage) {
+    for (y, row) in image.pixels.chunks_exact_mut(image.size[0]).enumerate() {
+        for (x, p) in row.iter_mut().enumerate() {
+            if p.a() == 255 { continue; }
+            let paper: u16 = if (x / 6 + y / 6).is_multiple_of(2) { 210 } else { 248 };
+            let v = ((paper * u16::from(255 - p.a()) + 127) / 255) as u8;
+            *p = Color32::from_rgb(p.r().saturating_add(v), p.g().saturating_add(v),
+                                   p.b().saturating_add(v));
+        }
+    }
+}
+
+fn draw(painter: &Painter, rect: Rect, trial: &Trial, c: crate::dock::chrome::Chrome) {
     let scale = rect.width() / 198.;
     let mut body = rect;
     if trial.image.is_none() { body.set_height(28. * scale); }
-    painter.rect_filled(body, 7., Color32::from_rgba_unmultiplied(37, 39, 44, 243));
-    let title = Color32::from_gray(216);
+    painter.rect(body, 11., c.sheet, egui::Stroke::new(1., c.edge), egui::StrokeKind::Inside);
     let labels = |points| {
         let font = FontId::proportional(points);
-        (painter.layout_no_wrap(trial.title.clone(), font.clone(), title),
-         painter.layout_no_wrap(trial.value.clone(), font, Color32::WHITE))
+        (painter.layout_no_wrap(trial.title.clone(), font.clone(), c.text),
+         painter.layout_no_wrap(trial.value.clone(), font, c.accent))
     };
     let (mut left, mut right) = labels(12. * scale);
     let width = left.size().x + right.size().x;
@@ -252,9 +269,9 @@ fn draw(painter: &Painter, rect: Rect, trial: &Trial) {
         (left, right) = labels(12. * scale * (174. * scale / width));
     }
     let middle = rect.top() + 14. * scale;
-    painter.galley(egui::pos2(rect.left() + 8.*scale, middle - left.size().y/2.), left, title);
+    painter.galley(egui::pos2(rect.left() + 8.*scale, middle - left.size().y/2.), left, c.text);
     painter.galley(egui::pos2(rect.right() - 8.*scale - right.size().x, middle - right.size().y/2.),
-        right, Color32::WHITE);
+        right, c.accent);
     if let Some(image) = &trial.image {
         let sample = Rect::from_min_size(rect.min + vec2(8., 29.) * scale, vec2(182., 62.) * scale);
         let [r,g,b] = trial.colors[0].map(u32::from);
@@ -277,6 +294,12 @@ pub(super) fn show(d: &mut Desk, ui: &Ui) -> bool {
 }
 
 impl super::Projection {
+    pub(crate) fn end_brush_trial(&mut self) {
+        // Dropping the ticket cancels pending work even if the surface
+        // disappears before the next frame.
+        self.flash = None;
+    }
+
     pub(crate) fn shows_brush_trial(&self, frame: u64) -> bool {
         self.flash.as_ref().is_some_and(|f| f.visible_frame == Some(frame))
     }

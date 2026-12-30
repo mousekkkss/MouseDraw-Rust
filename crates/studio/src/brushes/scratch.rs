@@ -991,6 +991,7 @@ impl Preview {
 
 impl Desk {
     pub(crate) fn end_tryout(&mut self) {
+        self.projection.end_brush_trial();
         self.catalogue.preview.cancel();
     }
     pub(crate) fn tryout(&mut self, p: Pointer, pos: Pos2) -> bool {
