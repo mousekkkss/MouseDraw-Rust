@@ -23,6 +23,7 @@ permissions:
   contents: read
 jobs:
   release-gates:
+    if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -32,6 +33,7 @@ jobs:
       - name: Verify release gates, APK checks and draft transitions without signing or network access
         run: python3 -B tools/test_release.py
   offline:
+    if: github.event.repository.visibility == 'public'
     runs-on: windows-2025
     timeout-minutes: 7
     steps:

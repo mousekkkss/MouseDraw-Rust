@@ -3,6 +3,10 @@ name: Android emulator smoke test
 on:
   workflow_dispatch:
     inputs:
+      keep_reports:
+        description: Keep synthetic diagnostics for one day in addition to the run log
+        type: boolean
+        default: false
       extended:
         description: Validate another save, gallery transition and a third launch
         required: false
@@ -14,7 +18,7 @@ permissions:
 
 jobs:
   native-preview:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -112,7 +116,7 @@ jobs:
           MOUSEDRAW_EXTENDED_TEST: ${{ inputs.extended && '1' || '0' }}
         run: python3 tools/emulator-smoke.py
       - name: Inspect the synthetic preview on failure
-        if: failure()
+        if: failure() && inputs.keep_reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: synthetic-emulator-diagnostics
@@ -120,4 +124,4 @@ jobs:
             out/emulator-smoke/failure.png
             out/emulator-smoke/status.txt
           if-no-files-found: ignore
-          retention-days: 2
+          retention-days: 1

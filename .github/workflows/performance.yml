@@ -2,6 +2,10 @@ name: Synthetic benchmarks
 on:
   workflow_dispatch:
     inputs:
+      keep_reports:
+        description: Keep synthetic diagnostics for one day in addition to the run log
+        type: boolean
+        default: false
       suite:
         description: Measurement on a standard Linux runner
         type: choice
@@ -18,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","tryout","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ui","tryout","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -128,8 +132,10 @@ jobs:
         run: |
           cargo test --release --locked -p mousedraw-studio --lib synthetic_projection_acceptance -- --ignored --nocapture
           python3 -m json.tool crates/studio/projection-report.json >/dev/null
+      - name: Record synthetic measurements in the job log
+        run: python3 tools/benchmark-summary.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
+        if: always() && inputs.keep_reports
         with:
           name: synthetic-${{ inputs.suite }}
           path: |
@@ -152,9 +158,9 @@ jobs:
             crates/studio/relay-report.json
             crates/studio/handoff-report.json
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 1
   ink:
-    if: contains(fromJSON('["ink","round","smudge","measurement","controls","material","image-tip","opaque"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ink","round","smudge","measurement","controls","material","image-tip","opaque"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -256,14 +262,17 @@ jobs:
           test -s target/ink-bench/ink-bench.json
           python3 -m json.tool target/ink-bench/ink-bench.json > /dev/null
           head -n 4 target/ink-bench/ink-bench.tsv
+      - name: Record synthetic measurements in the job log
+        run: python3 tools/benchmark-summary.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.keep_reports
         with:
           name: synthetic-${{ inputs.suite }}
           path: target/ink-bench/
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 1
   mds:
-    if: inputs.suite == 'mds'
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'mds'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -288,16 +297,19 @@ jobs:
           cargo run --locked --release -p mousedraw-mds --example bench_mds
           test -s mds-report.json
           python3 -m json.tool mds-report.json > /dev/null
+      - name: Record synthetic measurements in the job log
+        run: python3 tools/benchmark-summary.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.keep_reports
         with:
           name: synthetic-mds
           path: |
             environment.txt
             mds-report.json
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 1
   gallery:
-    if: inputs.suite == 'gallery'
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'gallery'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -322,16 +334,19 @@ jobs:
           cargo run --locked --release -p mousedraw-gallery --example bench_gallery
           test -s gallery-report.json
           python3 -m json.tool gallery-report.json > /dev/null
+      - name: Record synthetic measurements in the job log
+        run: python3 tools/benchmark-summary.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.keep_reports
         with:
           name: synthetic-gallery
           path: |
             environment.txt
             gallery-report.json
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 1
   psd:
-    if: inputs.suite == 'psd'
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'psd'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -355,11 +370,14 @@ jobs:
           cargo run --locked --release -p mousedraw-psd --example bench_psd
           test -s psd-report.json
           python3 -m json.tool psd-report.json >/dev/null
+      - name: Record synthetic measurements in the job log
+        run: python3 tools/benchmark-summary.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.keep_reports
         with:
           name: synthetic-psd
           path: |
             environment.txt
             psd-report.json
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 1

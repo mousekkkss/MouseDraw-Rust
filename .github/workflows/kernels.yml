@@ -2,6 +2,10 @@ name: CPU kernel comparison
 on:
   workflow_dispatch:
     inputs:
+      keep_reports:
+        description: Keep synthetic diagnostics for one day in addition to the run log
+        type: boolean
+        default: false
       target:
         description: Architecture
         type: choice
@@ -14,6 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pixels:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +46,10 @@ jobs:
           fi
       - name: Cross-language equality, synthetic measurements and format report
         run: bash tools/run-kernels.sh
+      - name: Record both pixel benchmarks
+        run: cat baseline.tsv native.tsv
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.keep_reports
         with:
           name: kernels-${{ matrix.cpu }}
           path: |
@@ -50,4 +58,4 @@ jobs:
             native.tsv
             laboratory.patch
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 1
