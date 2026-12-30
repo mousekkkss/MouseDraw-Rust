@@ -1657,6 +1657,7 @@ dependencies = [
  "egui",
  "jni 0.21.1",
  "mousedraw-studio",
+ "mousedraw-vault",
  "raw-window-handle",
 ]
 
@@ -1866,6 +1867,7 @@ dependencies = [
  "mousedraw-mds",
  "mousedraw-paths",
  "mousedraw-psd",
+ "mousedraw-refine",
  "mousedraw-style",
  "mousedraw-typography",
  "mousedraw-workset",
@@ -1889,6 +1891,7 @@ dependencies = [
  "mousedraw-fill",
  "mousedraw-mds",
  "mousedraw-paths",
+ "mousedraw-refine",
  "mousedraw-workset",
  "serde_json",
  "sha2 0.10.9",
@@ -2021,6 +2024,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-refine"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "crc32fast",
+ "image",
+ "mousedraw-canvas",
+ "mousedraw-mds",
+ "mousedraw-workset",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "mousedraw-selection"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -2080,11 +2097,13 @@ dependencies = [
  "mousedraw-paths",
  "mousedraw-preview",
  "mousedraw-psd",
+ "mousedraw-refine",
  "mousedraw-selection",
  "mousedraw-smart",
  "mousedraw-style",
  "mousedraw-tone",
  "mousedraw-typography",
+ "mousedraw-vault",
  "mousedraw-wire",
  "mousedraw-workset",
  "pollster",
@@ -2140,12 +2159,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mousedraw-vault"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "jni 0.21.1",
+ "tempfile",
+ "windows-sys 0.59.0",
+ "zeroize",
+]
+
+[[package]]
 name = "mousedraw-windows"
 version = "1.0.0-alpha.1"
 dependencies = [
  "arboard",
  "egui",
  "mousedraw-studio",
+ "mousedraw-vault",
  "raw-window-handle",
  "rfd",
  "windows-sys 0.59.0",

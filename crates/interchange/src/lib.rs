@@ -46,6 +46,17 @@ fn signature<R:Read+Seek>(input:&mut R)->Result<[u8;8]>{
     input.rewind().map_err(err)?;
     Ok(data)
 }
+/// Treat refinement data as passive image data on every entry path, including
+/// embedded documents and tab recovery. Keep credentials out of undo snapshots.
+pub fn guard_native(doc:&mut Document,budget:usize,ctx:&Context)->Result<Vec<String>>{
+    let used=doc.stored_tiles().saturating_mul(tiles::BYTES+512);
+    let rest=doc.assets.values().fold(budget.saturating_sub(used),|n,b|n.saturating_sub(b.len()));
+    mousedraw_refine::sanitize_with_limit(doc,rest,ctx)
+}
+fn guarded(mut doc:Document,budget:usize,ctx:&Context)->Result<Imported>{
+    let warnings=guard_native(&mut doc,budget,ctx)?;
+    Ok(Imported{doc,warnings})
+}
 pub fn open(path:&Path,budget:usize,ctx:&Context)->Result<Imported>{file(path,Mode::Layers,budget,ctx)}
 pub fn open_merged(path:&Path,budget:usize,ctx:&Context)->Result<Imported>{file(path,Mode::Merged,budget,ctx)}
 fn file(path:&Path,mode:Mode,budget:usize,ctx:&Context)->Result<Imported>{
@@ -56,7 +67,7 @@ fn file(path:&Path,mode:Mode,budget:usize,ctx:&Context)->Result<Imported>{
     let tag=signature(&mut f)?;
     let out=if &tag==mousedraw_mds::MAGIC{
         let (doc,_)=mousedraw_mds::load_with_limit(path,budget,ctx)?;
-        Imported{doc,warnings:vec![]}
+        guarded(doc,budget,ctx)?
     }else if &tag==mousedraw_legacy::MAGIC||&tag==mousedraw_legacy::MDRAW{
         let result=mousedraw_legacy::read(path,false,budget,ctx)?;
         Imported{doc:result.doc,warnings:result.warnings}
@@ -73,7 +84,7 @@ pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
     let mut input=Cursor::new(data);
     let tag=signature(&mut input)?;
     if &tag==mousedraw_mds::MAGIC{
-        return Ok(Imported{doc:mousedraw_mds::decode_with_limit(data,budget,ctx)?,warnings:vec![]});
+        return guarded(mousedraw_mds::decode_with_limit(data,budget,ctx)?,budget,ctx);
     }
     decode(&mut input,tag,Mode::Layers,budget,ctx)
 }

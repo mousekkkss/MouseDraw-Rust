@@ -14,6 +14,7 @@ sha2 = "0.10"
 mousedraw-workset = { path = "../workset" }
 mousedraw-mds = { path = "../mds" }
 mousedraw-legacy = { path = "../legacy" }
+mousedraw-refine = { path = "../refine" }
 mousedraw-psd = { path = "../psd" }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png","jpeg","gif","bmp","webp","tiff"] }

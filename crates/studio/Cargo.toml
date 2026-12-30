@@ -35,6 +35,7 @@ mousedraw-composite-gpu = { path = "../composite-gpu" }
 mousedraw-workset = { path = "../workset" }
 mousedraw-mds = { path = "../mds" }
 mousedraw-legacy = { path = "../legacy" }
+mousedraw-refine = { path = "../refine" }
 mousedraw-brushio = { path = "../brushio" }
 lucide-icons = "=0.576.0"
 mousedraw-ink = { path = "../ink" }

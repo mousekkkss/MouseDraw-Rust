@@ -140,6 +140,9 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     } else {
         return Err("文件标识无效，无法读取为 MouseDraw 工程".into());
     };
+    if &prefix==mds::MAGIC{
+        warnings.extend(mousedraw_interchange::guard_native(&mut doc,limit,ctx)?);
+    }
     if &prefix==mds::MAGIC&&doc.metadata.contains_key(mousedraw_psd::CHANNELS_KEY){
         // Older native projects can carry a raw Photoshop channel directory.
         // Promote the in-memory copy only, retaining the current on-disk stamp.
@@ -340,6 +343,39 @@ mod import_safety {
     use mousedraw_canvas::{Depth,Layer};
     use mousedraw_psd::Format;
 
+    #[test]
+    fn native_open_and_recovery_remove_active_fields_before_publishing_any_snapshot(){
+        let dir=tempfile::tempdir().unwrap();
+        let ctx=Context::standalone();
+        let path=dir.path().join("drawing.mds");
+        let mut doc=Document::new(53,34,Depth::Sixteen).unwrap();
+        doc.active_mut().pixels.row_mut(4,7,53)[0]=[271,777,5799,35287];
+        let mut project=mousedraw_refine::Project::default();
+        let mut frame=mousedraw_refine::Frame::new([2,1,7,9]);
+        frame.prompt="旧图".into();project.boxes.push(frame);
+        project.write(&mut doc).unwrap();
+        let mut meta:serde_json::Value=serde_json::from_str(&doc.metadata["mds1.root"]).unwrap();
+        meta["extra"]["boxes"][0]["transport"]=serde_json::json!({"token":"example","autoUpload":true,"custom":"保留"});
+        doc.metadata.insert("mds1.root".into(),meta.to_string().into());
+        mds::save(&path,&doc,None,1,&ctx).unwrap();
+        let original=fs::read(&path).unwrap();
+        let limit=64<<20;
+        let inspect=|cleaned:&Document|{
+            let root=&cleaned.metadata["mds1.root"];
+            assert!(!root.contains("example"));assert!(!root.contains("autoUpload"));
+            assert!(root.contains("保留"));
+            assert_eq!(mousedraw_refine::Project::read(cleaned).unwrap().boxes[0].prompt,"旧图");
+            assert_eq!(cleaned.layers[0].pixels.pixel(4,7),[271,777,5799,35287]);
+        };
+        for kind in [ReadMode::Import,ReadMode::Library,ReadMode::Version(1),ReadMode::Resume,ReadMode::Repair]{
+            let opened=read(path.clone(),kind,limit,&ctx).unwrap();
+            inspect(&opened.doc);
+            assert!(!opened.warnings.is_empty());
+        }
+        inspect(&mousedraw_interchange::open(&path,limit,&ctx).unwrap().doc);
+        inspect(&mousedraw_interchange::from_bytes(&original,limit,&ctx).unwrap().doc);
+        assert_eq!(fs::read(&path).unwrap(),original);
+    }
     #[test]
     fn spot_planes_from_a_photoshop_file_or_older_mds_are_visible_without_saving_over_the_source(){
         let dir=tempfile::tempdir().unwrap();

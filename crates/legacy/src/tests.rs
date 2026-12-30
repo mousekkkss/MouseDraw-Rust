@@ -11,6 +11,7 @@ use tempfile::tempdir;
 
 const LIMIT: usize = 64 << 20;
 mod patterns;
+mod refine;
 mod vector;
 
 fn fixture(meta: Value, streams: &[&[u32]], chunks: &[Vec<u8>], cover: &[u8]) -> Vec<u8> {
