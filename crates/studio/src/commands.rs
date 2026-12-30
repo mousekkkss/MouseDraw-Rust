@@ -78,6 +78,9 @@ impl Desk {
     }
     pub(crate) fn run_command(&mut self, code: u16) -> bool {
         if !self.command_available(code) {return false;}
+        // Layer-mask shortcuts must not accept an unfinished quick mask or
+        // a selection path via the general selection_finish below.
+        if matches!(code,130|131) && !self.can_edit_layer_mask(){return false;}
         if matches!(code,318|347){return self.ai_command(code);}
         if Self::actions_supports(code){return self.actions_command(code);}
         // Saving an original is an explicit file operation. Never capture

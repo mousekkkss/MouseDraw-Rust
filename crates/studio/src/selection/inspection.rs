@@ -113,6 +113,26 @@ impl Mask{
     }
 }
 impl Desk{
+    pub(crate) fn can_edit_layer_mask(&mut self)->bool{
+        if self.selections.quick.is_some(){
+            self.message="快速蒙版仍在编辑，请先应用或取消".into();
+            return false;
+        }
+        if self.creative_selecting() || self.selection_captured() || self.selections.path.is_some()
+            || self.selections.modal() || self.selections.busy(){
+            self.message="请先完成当前选区操作".into();
+            return false;
+        }
+        true
+    }
+    pub(crate) fn prepare_mask_target(&mut self)->bool{
+        if !self.can_edit_layer_mask(){return false;}
+        self.finish_ink();
+        // An extra channel or RGB component owns the paint target until
+        // its temporary tool and channel state are released together.
+        self.end_channel_edit();
+        true
+    }
     pub(crate) fn mask_display(&mut self,select:bool){
         self.set_mask_view(select,false);
     }
@@ -120,13 +140,14 @@ impl Desk{
         self.set_mask_view(true,true);
     }
     fn set_mask_view(&mut self,select:bool,gray:bool){
-        self.finish_ink();
+        let d=self.editor.doc();
+        if !select&&!d.edit_mask||d.active_layer().mask.is_none(){
+            self.message="请先选中图层蒙版".into();return;
+        }
+        if !self.prepare_mask_target(){return;}
         let same=self.inspecting_mask();
         if select{self.editor.edit_mask(true);}
         let d=self.editor.doc();
-        if !d.edit_mask||d.active_layer().mask.is_none(){
-            self.message="请先选中图层蒙版".into();return;
-        }
         let panel=&mut self.selections.inspection;
         if same && panel.grayscale==gray{
             *panel=Mask::default();
@@ -152,7 +173,7 @@ impl Desk{
     pub(super) fn mask_overlay(&mut self,ui:&Ui){
         if self.selections.inspection.active.is_none(){return;}
         if !self.inspecting_mask(){self.selections.inspection=Mask::default();return;}
-        if self.selections.painting(){return;}
+        if self.selections.special_view(){return;}
         let s=&self.selections.settings;
         let lut=if self.selections.inspection.grayscale{
             MaskView::Grayscale

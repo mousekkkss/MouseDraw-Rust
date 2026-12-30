@@ -125,9 +125,9 @@ impl Desk{
     /// Read the layer under a modified thumbnail or label click. Activating
     /// the source first would redirect the next brush stroke to that layer.
     pub(crate) fn load_layer_alpha(&mut self,id:u64,mask:bool,modifiers:egui::Modifiers){
-        if self.selection_captured() || self.creative_selecting(){return;}
-        self.finish_ink();
         self.check_selection_project();
+        if !self.can_edit_layer_mask(){return;}
+        self.finish_ink();
         if !self.selection_finish(){return;}
         if !mask && self.editor.doc().layer(id).is_some_and(|l|l.group){
             self.message="请点按组内的像素图层或组蒙版".into();

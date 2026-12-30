@@ -272,6 +272,8 @@ impl Desk{
         });
     }
     fn channel_action(&mut self,action:Action)->Result<(),String>{
+        if matches!(&action,Action::InspectLayerMask|Action::ToggleLayerMask)
+            && !self.can_edit_layer_mask(){return Ok(());}
         if !self.selection_finish(){return Ok(());}
         match action{
             Action::InspectLayerMask=>{
@@ -492,6 +494,50 @@ mod tests{
         assert!(!d.editor.doc().active_layer().mask_enabled);
         d.editor.edit("锁定",|d|{d.active_mut().locked=true;Ok(())}).unwrap();
         assert!(d.channel_action(Action::ToggleLayerMask).is_err());
+    }
+    #[test]
+    fn entering_a_layer_mask_ends_channel_painting_and_restores_the_users_colors(){
+        let mut d=Desk::new(Default::default(),false,None);
+        d.channel_example(false);
+        let c=mask::channels(d.editor.doc()).unwrap().into_iter().next().unwrap();
+        let revision=d.editor.revision();
+        d.color=[120,33,221];
+        let before=(d.color,d.background);
+        d.channel_action(Action::Select(Choice::Extra(c),false)).unwrap();
+        assert!(d.selections.painting());
+        d.mask_grayscale();
+        assert!(d.mask_is_gray() && d.editor.doc().edit_mask);
+        assert!(!d.selections.special_view());
+        assert_eq!((d.color,d.background),before);
+        d.channel_action(Action::Select(Choice::Rgb(2),false)).unwrap();
+        assert!(d.selections.special_view());
+        d.mask_display(true);
+        assert!(d.inspecting_mask() && !d.mask_is_gray());
+        assert!(!d.selections.special_view());
+        assert_eq!(d.editor.revision(),revision);
+    }
+    #[test]
+    fn quick_mask_draft_survives_layer_shortcuts_thumbnail_inspection_and_channel_buttons(){
+        let mut d=Desk::new(Default::default(),true,None);
+        d.channel_example(false);
+        let revision=d.editor.revision();
+        assert!(d.selection_command(204));
+        let quick=d.selections.quick.as_mut().unwrap();
+        quick.mask=Selection::new(d.editor.doc().dimensions(),23213);
+        quick.changed=true;
+        for code in [130,131]{assert!(!d.run_command(code));}
+        d.mask_grayscale();
+        d.mask_display(true);
+        d.channel_action(Action::InspectLayerMask).unwrap();
+        d.channel_action(Action::ToggleLayerMask).unwrap();
+        let quick=d.selections.quick.as_ref().unwrap();
+        assert!(quick.changed);
+        assert_eq!(quick.mask.value(0,0),23213);
+        assert_eq!(d.editor.revision(),revision);
+        assert!(!d.inspecting_mask() && !d.editor.doc().edit_mask);
+        assert!(!d.editor.doc().active_layer().mask_enabled);
+        assert!(d.selection_command(204));
+        assert_eq!(d.editor.doc().selection.as_ref().unwrap().value(0,0),23213);
     }
     #[test]
     fn dock_previews_do_not_schedule_a_histogram_and_stop_after_close(){

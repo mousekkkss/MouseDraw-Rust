@@ -551,6 +551,32 @@ mod tests{
         }
     }
     #[test]
+    fn selecting_a_different_mask_cannot_commit_a_quick_mask_or_change_its_target(){
+        let mut d=desk(false);
+        let other=row(&d,1);
+        d.editor.edit("合成蒙版",|doc|{
+            doc.layer_mut(other.id).unwrap().mask=Some(mousedraw_canvas::Tiles::default());
+            Ok(())
+        }).unwrap();
+        let before=d.editor.doc().active;
+        let revision=d.editor.revision();
+        assert!(d.selection_command(204));
+        let _=d.run(Duration::from_millis(140));
+        let mask=other.thumb.center()+vec2(55.,0.);
+        modified_click(&mut d,other.thumb.center(),true,false,false);
+        assert!(d.selections.quick_active());
+        for (ctrl,shift,alt) in [(false,false,true),(false,true,false),(true,false,false),(false,false,false)]{
+            modified_click(&mut d,mask,ctrl,shift,alt);
+            assert!(d.selections.quick_active());
+            assert_eq!(d.editor.doc().active,before);
+            assert_eq!(d.editor.revision(),revision);
+        }
+        assert!(d.selection_cancel());
+        modified_click(&mut d,mask,false,false,true);
+        assert_eq!(d.editor.doc().active,other.id);
+        assert!(d.mask_is_gray());
+    }
+    #[test]
     fn shift_mask_targets_the_mask_without_range_selection_or_falling_through_to_source_edit(){
         let mut d=desk(false);
         let a=row(&d,1);

@@ -152,12 +152,14 @@ fn release_keys(ui:&Ui,r:Rect)->egui::Modifiers{
 
 impl LayerPanel{
     fn click_mask(&mut self,d:&mut Desk,id:LayerId,keys:egui::Modifiers){
+        if !d.can_edit_layer_mask(){return;}
         self.touch.quick=None;
         self.touch.range=None;
         if keys.command || keys.ctrl {
             d.load_layer_alpha(id,true,keys);
             return;
         }
+        if !d.prepare_mask_target(){return;}
         self.selected.clear();
         let showing=d.editor.doc().active==id && d.mask_is_gray();
         d.activate_panel_layer(id,true);
@@ -491,7 +493,10 @@ impl LayerPanel {
                 Ok(())
             }),
             Action::EditMask(mask) => {
-                desk.editor.edit_mask(mask);
+                if active.mask.is_some() && desk.prepare_mask_target(){
+                    desk.editor.edit_mask(mask);
+                    if !mask{desk.close_mask_view();}
+                }
                 return;
             }
             Action::Link(link) => desk.editor.link_layers(&ids, link),
