@@ -2210,6 +2210,7 @@ dependencies = [
  "mousedraw-mds",
  "mousedraw-paths",
  "mousedraw-refine",
+ "mousedraw-typography",
  "mousedraw-workset",
  "serde_json",
  "sha2 0.10.9",

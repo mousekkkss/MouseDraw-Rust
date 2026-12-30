@@ -16,6 +16,7 @@ mod identity;
 mod patterns;
 mod profiles;
 mod refine;
+mod text;
 mod vector;
 
 fn fixture(meta: Value, streams: &[&[u32]], chunks: &[Vec<u8>], cover: &[u8]) -> Vec<u8> {

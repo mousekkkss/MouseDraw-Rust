@@ -13,6 +13,7 @@ mod manifest;
 mod media;
 mod profiles;
 mod reader;
+mod text;
 mod writer;
 
 #[cfg(test)]
@@ -25,9 +26,15 @@ pub use writer::{write,write_reservation,write_with_limit};
 /// Cheap save-completion hint. Never decode a profile on the UI thread.
 pub fn compatibility_note(doc:&mousedraw_canvas::Document)->Option<&'static str>{
     use mousedraw_filters::icc;
-    if doc.metadata.contains_key(icc::SETTINGS) && !doc.assets.contains_key(icc::TARGET) {
+    let type_layers=doc.layers.iter().any(|l|l.metadata.contains_key(mousedraw_typography::TEXT));
+    let color=doc.metadata.contains_key(icc::SETTINGS);
+    if type_layers && color {
+        Some("跨版本编辑文字需有相同字体，重排效果可能不同。旧版按原色显示，原生校样和文字辅助线请在 Rust 版查看。请保留 MDS 2 原稿。")
+    } else if type_layers {
+        Some("已保存可编辑文字和原像素，不含字体文件。旧版重新排版时字体和渲染差异可能改变字形或换行。请保留 MDS 2 原稿。")
+    } else if color && !doc.assets.contains_key(icc::TARGET) {
         Some("旧版按原稿色彩显示，原生合成校样设置可在 MouseDraw Rust 重开此副本时恢复。请保留 MDS 2 原稿。")
-    } else if doc.metadata.contains_key(icc::SETTINGS) {
+    } else if color {
         Some("旧版使用嵌入的 ICC。原生校样选项请在 MouseDraw Rust 中查看，并保留 MDS 2 原稿。")
     } else {
         None

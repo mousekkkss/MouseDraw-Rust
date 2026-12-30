@@ -542,11 +542,12 @@ pub fn build(
     let mut advanced = false;
     let size = doc.dimensions();
     let may_have_paper = raw_layers.len() > 1;
-    for (i, raw) in raw_layers.into_iter().enumerate() {
+    for (i, mut raw) in raw_layers.into_iter().enumerate() {
         let id = i as u64 + 1;
         if raw["id"] == root["active"] {
             active = Some(id);
         }
+        let native_text=if raster_only {None} else {text::restore(&mut raw,budget,&mut warnings)?};
         if [
             "text",
             "style",
@@ -563,7 +564,7 @@ pub fn build(
         {
             advanced = true;
         }
-        let paper = if i == 0 && may_have_paper && active.is_none()
+        let paper = if i == 0 && may_have_paper && active.is_none() && native_text.is_none()
             && raw["background"] == true && raw["blend"] == "source-over"
             && synthetic(&raw, "rust-paper", "纸张", &["image", "opacity", "locked", "visible", "background", "blend"])
         {
@@ -571,7 +572,8 @@ pub fn build(
         } else {
             None
         };
-        let l = row(raw, id, false, &ids, &links, &mut planes, &mut warnings)?;
+        let mut l = row(raw, id, false, &ids, &links, &mut planes, &mut warnings)?;
+        if let Some(text)=native_text {text.apply(&mut l);}
         if i == 0
             && let Some(color) = paper
             && matches_paper(&l, color, size)

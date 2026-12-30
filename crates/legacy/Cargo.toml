@@ -10,6 +10,7 @@ mousedraw-refine = { path = "../refine" }
 mousedraw-fill = { path = "../fill" }
 mousedraw-filters = { path = "../filters" }
 mousedraw-paths = { path = "../paths" }
+mousedraw-typography = { path = "../typography" }
 mousedraw-workset = { path = "../workset" }
 base64 = "0.22"
 crc32fast = "1"
