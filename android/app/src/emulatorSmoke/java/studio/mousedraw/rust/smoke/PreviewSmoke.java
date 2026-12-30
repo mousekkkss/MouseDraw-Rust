@@ -347,6 +347,7 @@ public final class PreviewSmoke extends Instrumentation {
         stage = "pick_return";
         Frame returned = await(true, f -> f.discRed >= 110 && f.ringRed < 10 && f.fourStrokes());
         progress(stage, returned.discRed);
+        verifyDelayedFingerCancel(returned);
 
         // No intervening MOVE. The last actual stylus position must supply
         // the colour, independently of the preview frame and pointer kind.
@@ -360,6 +361,34 @@ public final class PreviewSmoke extends Instrumentation {
         Frame painted = await(true, f -> f.discRed >= 110 && f.fourStrokes());
         progress(stage, painted.discRed);
         verifyReusedContact(painted);
+    }
+
+    private void verifyDelayedFingerCancel(Frame f) throws Exception {
+        // Use local coordinates on the isolated test Surface. No stylus
+        // events intervene, so this also preserves the normal palm policy.
+        stage = "finger_late";
+        int sx = f.discX(), sy = f.discY();
+        long old = SystemClock.uptimeMillis();
+        point(old, MotionEvent.ACTION_DOWN, false, sx, sy, 1, true);
+        point(old, MotionEvent.ACTION_CANCEL, false, sx, sy, 0, true);
+        SystemClock.sleep(16);
+        long now = SystemClock.uptimeMillis();
+        check(now > old);
+        point(now, MotionEvent.ACTION_DOWN, false, sx, sy, 1, true);
+        try {
+            // A delayed family cancellation and release have fresh event
+            // clocks but still carry the previous gesture's down time.
+            point(old, MotionEvent.ACTION_CANCEL, false, sx, sy, 0, true);
+            point(old, MotionEvent.ACTION_UP, false, sx, sy, 0, true);
+            point(now, MotionEvent.ACTION_MOVE, false, f.width / 2, f.probeY(), 1, true);
+            Frame live = await(true, p -> p.discPaper >= 110 && p.ringRed >= 40);
+            progress(stage, live.ringRed);
+        } finally {
+            point(now, MotionEvent.ACTION_UP, false, sx, sy, 0, true);
+        }
+        stage = "finger_release";
+        Frame restored = await(true, p -> p.discRed >= 110 && p.ringRed < 10 && p.fourStrokes());
+        progress(stage, restored.discRed);
     }
 
     private void verifyReusedContact(Frame f) throws Exception {

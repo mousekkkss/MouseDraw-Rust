@@ -137,17 +137,17 @@ final class PointerBatch {
 
     // getDownTime identifies a gesture, not the last point. A second
     // pointer joining an existing stream shares its original down time.
-    void markPenStream(long id, long downMillis) {
+    void markStream(long id, long downMillis) {
         Contact c = contact(id);
-        if (c != null && c.source <= ERASER) c.streamMillis = downMillis;
+        if (c != null && c.source != MOUSE) c.streamMillis = downMillis;
     }
 
-    boolean olderPenStream(int device, long downMillis) {
-        if (downMillis <= 0) return false;
+    boolean olderStream(int device, int source, long downMillis) {
+        if (source == MOUSE || downMillis <= 0) return false;
         for (int i = 0; i < contacts.size(); i++) {
             Contact c = contacts.get(i);
-            if (c.source <= ERASER && (c.id >> 32) == device
-                    && c.streamMillis > downMillis) return true;
+            if ((c.id >> 32) != device || c.streamMillis <= downMillis) continue;
+            if (source == c.source || source <= ERASER && c.source <= ERASER) return true;
         }
         return false;
     }

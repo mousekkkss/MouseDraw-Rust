@@ -34,22 +34,22 @@ public class PointerBatchTest {
 
     @Test public void lateTerminalFromPreviousStreamCannotEndOrCancelTheReusedPenId() {
         sample(DOWN, PEN, PEN_ID, 40_111);
-        batch.markPenStream(PEN_ID, 40);
+        batch.markStream(PEN_ID, 40);
         sample(MOVE, PEN, PEN_ID, 50_800);
         batch.interrupt(); // no UP before the next contact
         long next = id(7, ERASER, 0);
         assertEquals(PEN_ID, next);
         sample(DOWN, ERASER, next, 61_234);
-        batch.markPenStream(next, 61);
+        batch.markStream(next, 61);
         for (int action : new int[]{MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP,
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_MOVE,
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN}) {
-            assertTrue(PointerStream.oldContact(batch, action, 7, 40));
+            assertTrue(PointerStream.oldContact(batch, action, 7, PEN, 40));
         }
         assertTrue(batch.active(next));
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_MOVE, 7, 61));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_MOVE, 7, PEN, 61));
         sample(MOVE, ERASER, next, 67_000);
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_UP, 7, 61));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_UP, 7, PEN, 61));
         // A driver returning an earlier event timestamp in the *same*
         // stream must still deliver the lift with the last valid axes.
         sample(UP, PEN, next, 65_000);
@@ -58,12 +58,47 @@ public class PointerBatchTest {
         assertEquals(ERASER << 8 | UP, rows.get(4).getInt(16));
         assertEquals(67_000, rows.get(4).getLong(8));
         assertFalse(batch.contact());
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_UP, 7, 40));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_UP, 7, PEN, 40));
+    }
+
+    @Test public void lateFingerFamilyCancelCannotTearDownThePinchAfterRotation() {
+        long second = id(7, FINGER, 2);
+        sample(DOWN, FINGER, FINGER_ID, 40_000);
+        batch.markStream(FINGER_ID, 40);
+        assertTrue(batch.endCoordinates());
+        assertFalse(batch.contact());
+
+        sample(DOWN, FINGER, FINGER_ID, 61_000);
+        batch.markStream(FINGER_ID, 61);
+        sample(DOWN, FINGER, second, 68_000);
+        // The second pointer has the same downTime, not its eventTime.
+        batch.markStream(second, 61);
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL}) {
+            assertTrue(PointerStream.oldContact(batch, action, 7, FINGER, 40));
+            assertFalse(PointerStream.oldContact(batch, action, 7, FINGER, 61));
+            assertFalse(PointerStream.oldContact(batch, action, 7, FINGER, 0));
+            assertFalse(PointerStream.oldContact(batch, action, 8, FINGER, 40));
+            assertFalse(PointerStream.oldContact(batch, action, 7, PEN, 40));
+            assertFalse(PointerStream.oldContact(batch, action, 7, MOUSE, 40));
+        }
+        sample(UP, FINGER, FINGER_ID, 70_000);
+        assertTrue(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, FINGER, 40));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, FINGER, 62));
+        sample(MOVE, FINGER, second, 71_000);
+        batch.cancelFamily(7, FINGER, 72_000);
+        batch.flush();
+        assertEquals(6, rows.size());
+        assertEquals(second, rows.get(5).getLong(0));
+        assertEquals(FINGER << 8 | CANCEL, rows.get(5).getInt(16));
+        assertFalse(batch.contact());
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, FINGER, 40));
     }
 
     @Test public void repeatedDownNeedsTheSameStreamToolTimeButtonsAndEveryOriginalAxis() {
         batch.sample(DOWN, PEN, 1, PEN_ID, 90_000, 4, 5, .25f, .4f, .2f, true);
-        batch.markPenStream(PEN_ID, 90);
+        batch.markStream(PEN_ID, 90);
         batch.sample(MOVE, PEN, 1, PEN_ID, 90_000, 4.25f, 5, .25f, .4f, .2f, true);
         batch.sample(MOVE, PEN, 1, PEN_ID, 90_000, 4.25f, 5, .7f, .4f, .2f, true);
         assertTrue(batch.repeatedPenDown(PEN_ID, PEN, 90, 90_000, 1, 4, 5, .25f, .4f, .2f));
@@ -88,13 +123,13 @@ public class PointerBatchTest {
 
     @Test public void perDeviceStreamTimeDoesNotFilterHoverButtonOrMatchingMillisecondEvents() {
         sample(DOWN, PEN, PEN_ID, 90_551);
-        batch.markPenStream(PEN_ID, 90);
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, 90));
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, 0));
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 8, 10));
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_HOVER_ENTER, 7, 10));
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_BUTTON_RELEASE, 7, 10));
-        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_DOWN, 7, 91));
+        batch.markStream(PEN_ID, 90);
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, PEN, 90));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, PEN, 0));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 8, PEN, 10));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_HOVER_ENTER, 7, PEN, 10));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_BUTTON_RELEASE, 7, PEN, 10));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_DOWN, 7, PEN, 91));
         batch.cancelFamily(7, PEN, 90_633);
         batch.flush();
         assertEquals(2, rows.size());

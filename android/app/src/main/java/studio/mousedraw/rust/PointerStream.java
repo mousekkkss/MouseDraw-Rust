@@ -142,11 +142,11 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         render.controls(RenderLoop.INTERRUPTED);
     }
 
-    static boolean oldContact(PointerBatch batch, int action, int device, long downMillis) {
+    static boolean oldContact(PointerBatch batch, int action, int device, int source, long downMillis) {
         return switch (action) {
             case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE,
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
-                    batch.olderPenStream(device, downMillis);
+                    batch.olderStream(device, source, downMillis);
             default -> false;
         };
     }
@@ -171,8 +171,14 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
             // Reuse of a pointer ID must not let a delayed UP/CANCEL end
             // the new stroke. Reject before orphan recovery, button latches
             // and family cancellation. Equal/unknown times remain valid.
-            if (penIndex >= 0 && batch.contact()
-                    && oldContact(batch, action, device, e.getDownTime())) return true;
+            if (batch.contact()) {
+                long downTime = e.getDownTime();
+                if (oldContact(batch, action, device, source, downTime)) return true;
+                // A family cancellation can name only a finger, even in a
+                // packet carrying historical samples for an active pen.
+                if (penIndex >= 0 && source > ERASER
+                        && oldContact(batch, action, device, penTool, downTime)) return true;
+            }
             // Never deduplicate movement or drop another pointer's history.
             if (action == MotionEvent.ACTION_DOWN && source <= ERASER && count == 1
                     && history == 0 && batch.active(penId) && repeatedDown(e, at, source)) return true;
@@ -206,9 +212,9 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
             default -> { }
         }
         boolean accepted = PointerOrder.emit(e, this, action, at, count, history, rejected);
-        if (source <= ERASER && (action == MotionEvent.ACTION_DOWN
+        if (source != MOUSE && (action == MotionEvent.ACTION_DOWN
                 || action == MotionEvent.ACTION_POINTER_DOWN)) {
-            batch.markPenStream(penId, e.getDownTime());
+            batch.markStream(source == FINGER ? id(e, at, source) : penId, e.getDownTime());
         }
         if (action == MotionEvent.ACTION_CANCEL) {
             // A device may report only its primary pointer on cancellation.

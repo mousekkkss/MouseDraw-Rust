@@ -32,7 +32,7 @@ READ_CHECKS = ("started", "gallery", "reopen", "latest", "alive")
 CONTINUE_CHECKS = (*READ_CHECKS[:-1], "fourth", "library", "settled", "alive")
 VERIFY_CHECKS = (
     *READ_CHECKS[:-1], "allfour", "fullscreen", "windowed",
-    "pick_preview", "pick_return", "pick_paper", "pick_ink",
+    "pick_preview", "pick_return", "finger_late", "finger_release", "pick_paper", "pick_ink",
     "reuse_preview", "reuse_cancel", "reuse_late", "reuse_ink",
     "repeat_ink", "repeat_cancel", "settled",
     "cache_identity", "cache_release", "cache_preserve", "alive",
