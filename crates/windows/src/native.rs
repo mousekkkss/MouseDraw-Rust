@@ -240,6 +240,10 @@ pub fn enable_contact(enabled: bool) {
     INPUT.with_borrow_mut(|input| input.pulse.enable(enabled));
 }
 
+pub fn touch_policy(profile:u8,palm:bool) {
+    INPUT.with_borrow_mut(|input| input.pen.touch_policy(profile,palm));
+}
+
 pub fn refresh_rate(mhz: u32) {
     INPUT.with_borrow_mut(|input| input.pulse.rate(mhz));
 }
@@ -260,7 +264,10 @@ pub fn damaged(hwnd: HWND) -> bool {
 
 /// Install only on our own winit window, on the creating thread.
 pub fn install(hwnd: HWND, notify: impl Fn() + 'static) -> bool {
-    INPUT.with_borrow_mut(|input| *input = Input::default());
+    INPUT.with_borrow_mut(|input| {
+        input.pen.reset_device();
+        *input = Input {pen:mem::take(&mut input.pen),..Input::default()};
+    });
     // SAFETY: the callback is a static function and keeps no pointer to Rust
     // state. WM_NCDESTROY removes it before Windows can reuse the handle.
     unsafe {
@@ -404,7 +411,7 @@ impl Input {
                 self.contacts.clear();
                 self.mouse = None;
                 self.mouse_owner = 0;
-                self.pen = PenState::default();
+                self.pen.reset_device();
                 self.anchor = TickAnchor::default();
             }
             WM_CANCELMODE => self.interrupt(None),

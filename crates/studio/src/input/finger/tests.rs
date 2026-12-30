@@ -225,13 +225,19 @@ fn sampled_drag_releases_outside_the_canvas_without_a_click_or_an_extra_pixel() 
 }
 
 #[test]
-fn enabled_profile_is_dispatched_to_android_once_per_change() {
-    let mut d = desk(Profile::Studio);
-    let _ = d.run(Duration::from_millis(80));
-    let _ = d.run(Duration::from_millis(96));
-    assert_eq!(d.requests.iter().filter(|r| matches!(r,
-        Request::TouchPolicy { profile: 2, palm: true })).count(), 1);
-    d.controls.palm_guard = false;
-    let _ = d.run(Duration::from_millis(112));
-    assert!(d.requests.iter().any(|r| matches!(r, Request::TouchPolicy { profile: 2, palm: false })));
+fn enabled_profile_is_dispatched_to_each_platform_once_per_change() {
+    for android in [true,false] {
+        let mut d=Desk::new(PathBuf::new(),android,None);
+        d.size=[1280,800];
+        let _=d.run(Duration::from_millis(64));
+        assert!(!d.requests.iter().any(|r|matches!(r,Request::TouchPolicy{..})));
+        d.controls.apply_profile(Profile::Studio);
+        let _ = d.run(Duration::from_millis(80));
+        let _ = d.run(Duration::from_millis(96));
+        assert_eq!(d.requests.iter().filter(|r| matches!(r,
+            Request::TouchPolicy { profile: 2, palm: true })).count(), 1);
+        d.controls.palm_guard = false;
+        let _ = d.run(Duration::from_millis(112));
+        assert!(d.requests.iter().any(|r| matches!(r, Request::TouchPolicy { profile: 2, palm: false })));
+    }
 }

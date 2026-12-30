@@ -87,23 +87,19 @@ impl Desk {
             if choice != Profile::Auto {
                 ui.small("应用后开启双指撤销、三指重做和长按取色，关闭四指专注。保留手指绘画许可、边缘平移、笔刷光标总开关与压感校准。");
             }
-            if self.android {
-                ui.small(match choice {
-                    Profile::Auto => "防掌开启时抬笔后短暂过滤手指，并拦截靠近笔尖的宽掌触。",
-                    Profile::Workbench => "应用后开启防掌。仅拦截笔尖附近的宽掌触，普通手指可立即缩放。",
-                    Profile::Studio => "应用后开启防掌。抬笔后 140 毫秒内忽略新的手指触点。",
-                });
-            }
+            ui.small(match choice {
+                Profile::Auto => "防掌开启时抬笔后短暂过滤手指，并拦截最近笔事件后的宽掌触。",
+                Profile::Workbench => "应用后开启防掌。只检查最近笔事件后 360 毫秒内的新宽掌触，普通手指可立即缩放。",
+                Profile::Studio => "应用后开启防掌。抬笔后 140 毫秒内忽略新的手指触点。",
+            });
             let free = self.input.contact.is_none() && !self.input.gesture.active();
             if ui.add_enabled(free, Button::new("应用所选预设")).clicked() {
                 self.controls.apply_profile(choice);
                 self.message = format!("已应用{}触控预设", choice.title());
             }
         });
-        if self.android {
-            ui.checkbox(&mut self.controls.palm_guard, "防止手掌误触");
-            ui.small("手写笔落笔期间始终优先，系统取消的触点不会参与绘画。");
-        }
+        ui.checkbox(&mut self.controls.palm_guard, "防止手掌误触");
+        ui.small("手写笔落笔期间始终优先。宽掌判定需要设备提供触点尺寸。");
         ui.checkbox(&mut self.finger_paint, "允许手指绘画");
         ui.small("关闭后单指平移，双指缩放和旋转。仍可用手写笔和鼠标绘画。");
         ui.checkbox(&mut self.controls.auto_pan, "手写笔靠近边缘自动平移");

@@ -597,13 +597,11 @@ impl Desk {
             self.save_preferences(false);
         });
         self.input.palette_packets.clear();
-        if self.android {
-            let profile = self.controls.profile.platform_code();
-            let palm = self.controls.palm_guard;
-            if self.applied_touch != (profile, palm) {
-                self.applied_touch = (profile, palm);
-                self.requests.push(Request::TouchPolicy { profile, palm });
-            }
+        let profile = self.controls.profile.platform_code();
+        let palm = self.controls.palm_guard;
+        if self.applied_touch != (profile, palm) {
+            self.applied_touch = (profile, palm);
+            self.requests.push(Request::TouchPolicy { profile, palm });
         }
         self.sync_editor(out.platform_output.ime.map(|i| (i.rect, i.cursor_rect)));
         if !self.android && self.shell.cursor != Some(out.platform_output.cursor_icon) {

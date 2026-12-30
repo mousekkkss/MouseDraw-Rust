@@ -5,6 +5,16 @@ use super::*;
 use std::collections::VecDeque;
 
 const BROAD_GUARD_US:u64=700_000;
+const WORKBENCH_GUARD_US:u64=360_000;
+
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum Palm {
+    #[default]
+    Auto,
+    Workbench,
+    Studio,
+    Off,
+}
 
 #[derive(Default)]
 pub(super) struct PenState {
@@ -15,6 +25,7 @@ pub(super) struct PenState {
     last_pen: Option<u64>,
     last_contact: Option<u64>,
     last_sample: HashMap<u64, Tail>,
+    palm: Palm,
 }
 
 #[derive(Clone, Copy)]
@@ -146,7 +157,16 @@ impl Axes {
     fn broad(self,dpi:u32)->bool{
         // Match the two-axis Android test, measured in logical pixels.
         let [w,h]=self.contact_size;
-        u64::from(w.max(h))*96>=144*u64::from(dpi)&&u64::from(w.min(h))*96>=96*u64::from(dpi)
+        dpi!=0 && u64::from(w.max(h))*96>=144*u64::from(dpi)&&u64::from(w.min(h))*96>=96*u64::from(dpi)
+    }
+    fn workbench_broad(self,dpi:u32)->bool {
+        let [w,h]=self.contact_size;
+        if dpi==0 || w==0 || h==0 {return false;}
+        // Compare in physical units without rounding to whole logical
+        // pixels. A malformed full-range RECT can exceed a u64 area.
+        let scale=u128::from(dpi);
+        u128::from(w.min(h))*96 > 34*scale
+            || u128::from(w)*u128::from(h)*96*96 > 1450*scale*scale
     }
 }
 
@@ -169,6 +189,35 @@ fn phase(msg: u32, flags: u32) -> Phase {
 }
 
 impl PenState {
+    pub(super) fn touch_policy(&mut self,profile:u8,palm:bool){
+        self.palm=match (profile,palm){
+            (0,true)=>Palm::Auto,
+            (1,true)=>Palm::Workbench,
+            (2,true)=>Palm::Studio,
+            (0..=2,false)=>Palm::Off,
+            _=>return,
+        };
+    }
+
+    pub(super) fn reset_device(&mut self){
+        *self=Self{palm:self.palm,..Self::default()};
+    }
+
+    fn reject_broad(&self,phase:Phase,time_us:u64,axes:Axes,dpi:u32)->bool{
+        let Some(last)=self.last_pen else{return false;};
+        match self.palm {
+            Palm::Auto => time_us.saturating_sub(last)<BROAD_GUARD_US && axes.broad(dpi),
+            Palm::Workbench => phase==Phase::Down && time_us>=last
+                && time_us-last<WORKBENCH_GUARD_US && axes.workbench_broad(dpi),
+            Palm::Studio|Palm::Off => false,
+        }
+    }
+
+    fn touch_delay(&self,time_us:u64)->bool {
+        matches!(self.palm,Palm::Auto|Palm::Studio)
+            && self.last_contact.is_some_and(|last|time_us.saturating_sub(last)<PALM_GUARD_US)
+    }
+
     fn stale(&self, info: &POINTER_INFO) -> bool {
         self.last_sample.get(&u64::from(info.pointerId))
             .is_some_and(|tail| tail.head.older(info))
@@ -311,8 +360,7 @@ impl PenState {
             return;
         }
         if !pen&&matches!(phase,Phase::Down|Phase::Move)
-            &&self.last_pen.is_some_and(|last|time_us.saturating_sub(last)<BROAD_GUARD_US)
-            &&axes.broad(batch.dpi){
+            && self.reject_broad(phase,time_us,axes,batch.dpi){
             if phase==Phase::Down{return;}
             phase=Phase::Cancel;
         }
@@ -335,9 +383,7 @@ impl PenState {
                     },stamp));
                     false
                 });
-            } else if self
-                .last_contact
-                .is_some_and(|last| time_us.saturating_sub(last) < PALM_GUARD_US)
+            } else if self.touch_delay(time_us)
                 || contacts
                     .values()
                     .any(|p| matches!(p.source, Source::Pen | Source::Eraser))
@@ -687,6 +733,65 @@ mod tests {
         record(&mut input, WM_POINTERUP, &pen, Source::Pen);
         assert_eq!(last(&input).buttons, 0);
         assert_eq!(last(&input).pressure, 0.0);
+    }
+
+    #[test]
+    fn profile_switching_keeps_the_original_auto_window_and_pen_ownership() {
+        for (profile,guard,delayed) in [(0,true,true),(1,true,false),(2,true,true),(0,false,false),(2,false,false)] {
+            let mut input=Input::default();
+            input.pen.touch_policy(profile,guard);
+            record(&mut input,WM_POINTERDOWN,&packet(4,10),Source::Pen);
+            record(&mut input,WM_POINTERDOWN,&packet(8,12),Source::Finger);
+            assert!(!input.contacts.contains_key(&8));
+            record(&mut input,WM_POINTERUP,&packet(4,15),Source::Pen);
+            record(&mut input,WM_POINTERDOWN,&packet(9,154),Source::Finger);
+            assert_eq!(input.contacts.contains_key(&9),!delayed);
+            record(&mut input,WM_POINTERDOWN,&packet(10,155),Source::Finger);
+            assert!(input.contacts.contains_key(&10));
+            record(&mut input,WM_POINTERDOWN,&packet(5,157),Source::Pen);
+            assert_eq!(input.contacts.len(),1);
+            assert!(input.contacts.contains_key(&5));
+        }
+    }
+
+    #[test]
+    fn workbench_requires_real_axes_and_never_evicts_a_moving_finger() {
+        let mut state=PenState::default();
+        state.touch_policy(1,true);
+        state.last_pen=Some(1234);
+        let finger=|size| Axes{contact_size:size,..Axes::basic(Source::Finger)};
+        let broad=finger([35,35]);
+        assert!(state.reject_broad(Phase::Down,361_233,broad,96));
+        assert!(!state.reject_broad(Phase::Down,361_234,broad,96));
+        assert!(!state.reject_broad(Phase::Move,1235,broad,96));
+        assert!(!state.reject_broad(Phase::Down,1235,broad,192));
+        assert!(state.reject_broad(Phase::Down,1235,finger([70,70]),192));
+        assert!(!finger([50,29]).workbench_broad(96));
+        assert!(finger([29,51]).workbench_broad(96));
+        assert!(!finger([34,34]).workbench_broad(96));
+        assert!(!finger([u32::MAX,0]).workbench_broad(96));
+        assert!(!finger([u32::MAX,u32::MAX]).workbench_broad(0));
+        assert!(finger([u32::MAX,u32::MAX]).workbench_broad(96));
+        let large=finger([300,300]);
+        state.touch_policy(2,true);
+        assert!(!state.reject_broad(Phase::Down,1235,large,96));
+        state.touch_policy(0,true);
+        assert!(state.reject_broad(Phase::Move,1235,large,96));
+        state.touch_policy(0,false);
+        assert!(!state.reject_broad(Phase::Down,1235,large,96));
+    }
+
+    #[test]
+    fn a_focus_reset_retires_samples_but_preserves_the_device_preference() {
+        let mut input=Input::default();
+        input.pen.touch_policy(1,true);
+        record(&mut input,WM_POINTERDOWN,&packet(4,10),Source::Pen);
+        assert!(input.pen.last_contact.is_some());
+        input.message(std::ptr::null_mut(),WM_KILLFOCUS,0,0);
+        assert_eq!(input.pen.palm,Palm::Workbench);
+        assert!(input.contacts.is_empty() && input.pen.last_pen.is_none() && input.pen.last_contact.is_none());
+        input.pen.touch_policy(7,true);
+        assert_eq!(input.pen.palm,Palm::Workbench);
     }
 
     #[test]
