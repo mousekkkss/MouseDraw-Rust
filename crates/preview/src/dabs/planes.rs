@@ -2,12 +2,13 @@
 //! and optional reduction levels. The preview never calls Texture::prepare.
 use mousedraw_ink::Texture;
 use std::collections::HashMap;
+use std::sync::Weak;
 use wgpu::{BindGroup, BindGroupLayout, Device, Queue, TextureFormat, TextureView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     alpha: usize,
-    color: usize,
+    owner: usize,
     width: u32,
     height: u32,
     stride: u32,
@@ -57,7 +58,7 @@ impl Plane {
             budget,
         );
         let wanted = ((-scale.log2()) as u32).clamp(minimum, span.next_power_of_two().ilog2());
-        let (width, height, alpha, color) = source.mip(wanted);
+        let (width, height, alpha, _) = source.mip(wanted);
         let level = if width == source.width() && height == source.height() {
             0
         } else {
@@ -65,7 +66,7 @@ impl Plane {
         };
         let key = Key {
             alpha: alpha.as_ptr() as usize,
-            color: color.map_or(0, |rgb| rgb.as_ptr() as usize),
+            owner: source.preview_key(),
             width,
             height,
             stride: 1 << minimum.saturating_sub(level),
@@ -94,8 +95,9 @@ impl Material {
 }
 
 struct Resident {
-    // Keeps the identity of a cached Arc alive until its last view is removed.
-    _source: Texture,
+    // Keep the key unique without retaining the original CPU image or
+    // pyramid behind what may be only a few KiB of GPU texture.
+    owner: Weak<dyn Send + Sync>,
     view: TextureView,
     bytes: usize,
     frame: u64,
@@ -185,7 +187,7 @@ fn load(device: &Device, queue: &Queue, plane: &Plane, frame: u64) -> Resident {
         )
     };
     Resident {
-        _source: plane.source.clone(),
+        owner: plane.source.preview_owner(),
         view,
         bytes,
         frame,
@@ -198,7 +200,12 @@ impl Cache {
     }
 
     pub fn end_frame(&mut self) {
-        let mut total: usize = self.textures.values().map(|v| v.bytes).sum();
+        let mut total = 0;
+        self.textures.retain(|_, tex| {
+            if tex.owner.strong_count() == 0 { return false; }
+            total += tex.bytes;
+            true
+        });
         const BUDGET: usize = 64 * 1024 * 1024;
         if total > BUDGET {
             let mut age: Vec<_> = self
@@ -273,6 +280,28 @@ mod tests {
                 assert!(count * side * side * bytes <= 24 * MIB);
             }
         }
+    }
+
+    #[test]
+    fn recycling_pixel_addresses_cannot_reuse_a_dead_gpu_entry() {
+        let old = Texture::colored(5, 7, vec![[123; 4]; 35]).unwrap();
+        let old_key = Plane::new(&old, 1.).key;
+        let witness = old.preview_owner();
+        let clone = old.clone();
+        assert!(old_key == Plane::new(&clone, 1.).key);
+        drop(old);
+        assert!(witness.strong_count() > 0);
+        drop(clone);
+        assert_eq!(witness.strong_count(), 0);
+        for value in 0..64u16 {
+            let next = Texture::colored(5, 7, vec![[value; 4]; 35]).unwrap();
+            let mut key = Plane::new(&next, 1.).key;
+            // Force a collision of the original pixel address, even on
+            // allocators that do not naturally reuse the previous block.
+            key.alpha = old_key.alpha;
+            assert!(old_key != key);
+        }
+        drop(witness);
     }
 
     #[test]

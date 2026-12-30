@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize, de};
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 const EDGE_LIMIT: u32 = 4096;
 const TEXEL_LIMIT: usize = EDGE_LIMIT as usize * EDGE_LIMIT as usize;
@@ -202,6 +202,27 @@ impl Texture {
 
     pub fn is_generated(&self) -> bool {
         self.generated
+    }
+
+    /// Process-local identity of the selected immutable plane. A cache
+    /// keeping this key must hold the matching preview_owner until eviction.
+    /// Unlike source_id this is constant time, including on first use.
+    pub fn preview_key(&self) -> usize {
+        match &self.response {
+            Some(r) => Arc::as_ptr(r) as usize,
+            None => Arc::as_ptr(&self.prepared) as usize,
+        }
+    }
+
+    /// Pin only the small owner allocation, never the unsized pixel Arcs.
+    /// Its address cannot be recycled while a stale GPU key still exists.
+    /// Dropping the last texture frees the owner contents and their mips.
+    pub fn preview_owner(&self) -> Weak<dyn Send + Sync> {
+        let owner: Arc<dyn Send + Sync> = match &self.response {
+            Some(r) => r.clone(),
+            None => self.prepared.clone(),
+        };
+        Arc::downgrade(&owner)
     }
 
     /// Immutable local action reference. Call on a worker: the first read
@@ -509,4 +530,37 @@ impl View<'_> {
         let bottom = b + (self.texel(x1, y1) - b) * tx;
         top + (bottom - top) * ty
     }
+}
+
+#[test]
+fn preview_witness_does_not_retain_source_or_mapped_pixel_allocations() {
+    let tex = Texture::colored(7, 5, vec![[2222, 3333, 4444, 5555]; 35]).unwrap();
+    tex.prepare();
+    let token = tex.preview_owner();
+    assert_eq!(token.as_ptr() as *const () as usize, tex.preview_key());
+    assert_eq!(Arc::weak_count(&tex.prepared), 1);
+    assert_eq!(Arc::strong_count(&tex.coverage), 1);
+    assert_eq!(Arc::weak_count(&tex.coverage), 0);
+    assert_eq!(Arc::strong_count(tex.rgb.as_ref().unwrap()), 1);
+    assert_eq!(Arc::weak_count(tex.rgb.as_ref().unwrap()), 0);
+
+    let curve = |v| crate::Curve(vec![[0., 0.], [1., v]]);
+    let first = tex.with_profile(&curve(0.5), false).unwrap();
+    first.prepare();
+    let old = first.preview_owner();
+    assert_eq!(old.as_ptr() as *const () as usize, first.preview_key());
+    assert_ne!(tex.preview_key(), first.preview_key());
+    assert_eq!(first.preview_key(), first.clone().preview_key());
+    assert_eq!(Arc::weak_count(&tex.coverage), 0);
+    let next = tex.with_profile(&curve(0.75), false).unwrap();
+    next.prepare();
+    let mapped = next.preview_owner();
+    assert_ne!(next.preview_key(), first.preview_key());
+    drop(first);
+    assert_eq!(old.strong_count(), 0);
+    drop(tex);
+    assert!(token.strong_count() > 0 && mapped.strong_count() > 0);
+    drop(next);
+    assert_eq!(token.strong_count(), 0);
+    assert_eq!(mapped.strong_count(), 0);
 }
