@@ -3,6 +3,9 @@ use mousedraw_canvas::{Blend,Document,Layer,LayerId,Selection,Tile,Tiles,effect,
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use std::sync::Arc;
+use std::collections::BTreeSet;
+#[cfg(test)]
+mod tests;
 
 pub const STEPS:usize=24;
 const INVALID:&str="可编辑滤镜数据异常，已保留原图和可见结果";
@@ -140,11 +143,10 @@ impl Stack{
         }
         let text=serde_json::to_string(&records).map_err(|e|e.to_string())?;
         if text.len()>LIMIT{return Err(INVALID.into())}
-        clear(d,id)?;
+        let required=usize::from(!self.steps.is_empty())+self.steps.iter().map(|s|
+            usize::from(s.mask.is_some())+usize::from(s.depth.is_some())).sum::<usize>();
+        clear_for(d,id,required)?;
         if self.steps.is_empty(){return Ok(())}
-        let mut n=d.planes.len()+1;
-        for s in &self.steps{n+=usize::from(s.mask.is_some())+usize::from(s.depth.is_some())}
-        if n>4096{return Err("滤镜源图和蒙版数量超过工程容量".into())}
         d.planes.insert(effect::source_key(id),self.base.clone());
         for (i,s) in self.steps.iter().enumerate(){
             if let Some(m)=&s.mask{d.planes.insert(effect::mask_key(id,i),m.tiles());}
@@ -206,24 +208,111 @@ fn old_stack(d:&Document,l:&Layer)->Result<Stack,String>{
     }
     Ok(Stack{base,steps,editing:false})
 }
-pub(crate) fn clear(d:&mut Document,id:LayerId)->Result<(),String>{
-    let key=effect::plane_prefix(id);
-    d.planes.retain(|name,_|!name.starts_with(&key));
-    let l=d.layer_mut(id).ok_or(INVALID)?;
-    l.metadata.remove(effect::STACK);l.metadata.remove(effect::SOURCE_EDIT);
-    let Some(legacy)=l.metadata.get(effect::OLD_ROW).cloned()else{return Ok(())};
-    if !legacy.contains("filterBase"){return Ok(())}
-    let mut row:Value=serde_json::from_str(&legacy).map_err(|_|INVALID)?;
-    if row["filterBase"].is_null(){return Ok(())}
-    let mut retired=vec![legacy_name(&row["filterBase"])?];
-    for s in row["filters"].as_array().ok_or(INVALID)?{
-        for f in ["mask","depthMap"]{if !s[f].is_null(){retired.push(legacy_name(&s[f])?)}}
+pub(crate) fn clear(d:&mut Document,id:LayerId)->Result<(),String>{clear_for(d,id,0)}
+
+// Read only the small set of fields which can own a legacy surface. In
+// particular, don't materialize other layers' fonts or compressed patterns.
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct Links {
+    image:Option<u64>,mask:Option<u64>,filter_base:Option<u64>,warp_selection:Option<u64>,
+    smart:Option<Original>,filters:Option<Slots>,channels:Option<Slots>,
+}
+#[derive(Deserialize)]
+struct Original{source:Option<u64>}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct Slot {mask:Option<u64>,depth_map:Option<u64>}
+struct Slots(Vec<Slot>);
+impl<'de> Deserialize<'de> for Slots {
+    fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error>{
+        struct List;
+        impl<'de> serde::de::Visitor<'de> for List {
+            type Value=Slots;
+            fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+                f.write_str("a bounded list of channels or filters")
+            }
+            fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->Result<Slots,A::Error>{
+                let mut items=Vec::new();
+                while let Some(v)=seq.next_element::<Slot>()? {
+                    if items.len()>=128{return Err(serde::de::Error::custom(INVALID));}
+                    items.push(v);
+                }
+                Ok(Slots(items))
+            }
+        }
+        d.deserialize_seq(List)
     }
-    let map=row.as_object_mut().ok_or(INVALID)?;
-    for k in ["filterBase","filters","editingSource"]{map.remove(k);}
-    l.metadata.insert(effect::OLD_ROW.into(),row.to_string().into());
-    if !d.layers.iter().any(|other|other.id!=id&&other.metadata.get(effect::OLD_ROW)==Some(&legacy)){
-        for name in retired{d.planes.remove(&name);}
+}
+
+fn protect(raw:&str,retired:&mut BTreeSet<u64>,left:&mut usize){
+    if retired.is_empty(){return;}
+    // If a separate record is newer, malformed, or unusually large, err
+    // on the side of retaining all ambiguous auxiliary pages.
+    if raw.len()>*left {retired.clear();return;}
+    *left-=raw.len();
+    let Ok(v)=serde_json::from_str::<Links>(raw)else{retired.clear();return;};
+    for n in [v.image,v.mask,v.filter_base,v.warp_selection,v.smart.and_then(|s|s.source)]
+        .into_iter().flatten(){retired.remove(&n);}
+    for list in [v.filters,v.channels].into_iter().flatten(){
+        for pair in list.0 {
+            for n in [pair.mask,pair.depth_map].into_iter().flatten(){retired.remove(&n);}
+        }
     }
+}
+
+fn retiring(d:&Document,l:&Layer)->Result<(Option<Arc<str>>,Vec<String>),String>{
+    let Some(raw)=l.metadata.get(effect::OLD_ROW)
+        .filter(|s|s.contains("filterBase")||s.contains("\\u"))
+    else{return Ok((None,Vec::new()));};
+    if raw.len()>LIMIT{return Err(INVALID.into());}
+    let mut row:Value=serde_json::from_str(raw).map_err(|_|INVALID)?;
+    if row["filterBase"].is_null(){return Ok((None,Vec::new()));}
+    let mut retired=BTreeSet::from([row["filterBase"].as_u64().ok_or(INVALID)?]);
+    let steps=row["filters"].as_array().ok_or(INVALID)?;
+    if steps.len()>STEPS{return Err(INVALID.into());}
+    for step in steps{
+        for key in ["mask","depthMap"]{
+            if !step[key].is_null(){retired.insert(step[key].as_u64().ok_or(INVALID)?);}
+        }
+    }
+    let fields=row.as_object_mut().ok_or(INVALID)?;
+    for k in ["filterBase","filters","editingSource"]{fields.remove(k);}
+    let updated:Arc<str>=row.to_string().into();
+    let mut left=32<<20;
+    protect(&updated,&mut retired,&mut left);
+    if let Some(root)=d.metadata.get("mds1.root"){
+        protect(root,&mut retired,&mut left);
+    }
+    for other in &d.layers {
+        if retired.is_empty(){break;}
+        if other.id==l.id{continue;}
+        if let Some(other)=other.metadata.get(effect::OLD_ROW){
+            if Arc::ptr_eq(raw,other){retired.clear();break;}
+            protect(other,&mut retired,&mut left);
+        }
+    }
+    let unused=retired.into_iter().map(|n|format!("mds1.plane.{n}"))
+        .filter(|key|d.planes.contains_key(key)).collect();
+    Ok((Some(updated),unused))
+}
+
+fn clear_for(d:&mut Document,id:LayerId,additional:usize)->Result<(),String>{
+    let i=d.layers.iter().position(|l|l.id==id).ok_or(INVALID)?;
+    let (updated,unused)=retiring(d,&d.layers[i])?;
+    let prefix=effect::plane_prefix(id);
+    if additional>0 {
+        let native=d.planes.range(prefix.clone()..).take_while(|(k,_)|k.starts_with(&prefix)).count();
+        if d.planes.len()-native-unused.len()+additional>4096 {
+            return Err("滤镜源图和蒙版数量超过工程容量".into());
+        }
+    }
+    // Nothing changes until every fallible parse and capacity check passes.
+    d.planes.retain(|name,_|!name.starts_with(&prefix));
+    for key in unused {d.planes.remove(&key);}
+    let l=&mut d.layers[i];
+    l.metadata.remove(effect::STACK);
+    l.metadata.remove(effect::SOURCE_EDIT);
+    if let Some(data)=updated{l.metadata.insert(effect::OLD_ROW.into(),data);}
     Ok(())
 }

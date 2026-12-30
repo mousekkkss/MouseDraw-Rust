@@ -161,6 +161,16 @@ impl Prepared{
     pub fn label(&self)->&str{&self.label}
     pub fn apply(self,d:&mut Document)->Result<(),String>{
         if d.active!=self.layer||d.edit_mask!=self.prior_mask{return Err(CHANGED.into())}
+        if self.stack.is_none(){return self.apply_to(d)}
+        // Saving an editable stack can still fail after rendering, e.g. if
+        // another layer shares its old surfaces and no more planes fit.
+        // Keep the original layer, visibility and focus until it succeeds.
+        let mut next=d.clone();
+        self.apply_to(&mut next)?;
+        *d=next;
+        Ok(())
+    }
+    fn apply_to(self,d:&mut Document)->Result<(),String>{
         if self.output.new_layer(){
             if d.layers.len()>=MAX_LAYERS{return Err("图层数量达到上限".into())}
             let id=d.next_id();
@@ -264,8 +274,9 @@ pub fn edit_source(d:&mut Document)->Result<(),String>{
     if stack.editing{return Err("正在编辑滤镜原图".into())}
     stack.editing=true;
     let id=l.id;
-    d.active_mut().pixels=stack.base.clone();
-    stack.store(d,id)
+    stack.store(d,id)?;
+    d.active_mut().pixels=stack.base;
+    Ok(())
 }
 pub fn bake(d:&mut Document)->Result<(),String>{
     let l=d.active_layer();
