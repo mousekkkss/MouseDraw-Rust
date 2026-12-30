@@ -1,6 +1,6 @@
 use super::*;
 use mousedraw_canvas::{Brush,Depth,Tool};
-use mousedraw_ink::Curve;
+use mousedraw_ink::{Curve, Driver, InputSource};
 
 fn example(brush:Brush)->Replay {
     Replay{
@@ -43,5 +43,46 @@ fn active_painter_stamps_never_shift_the_ink6_tuple_or_rewrite_a_previous_preset
         assert_transport(&read,depth,false);
         assert_transport(&active,depth,true);
         assert_transport(&inactive,depth,false);
+    }
+}
+
+#[test]
+fn continuous_speed_driver_uses_ink6_until_a_real_hold_changes_its_width() {
+    let mut b = Brush {
+        size:16., opacity:0.79, hardness:1., speed_damping:0.5, speed_limit:1.,
+        pressure_size:false, ..Default::default()
+    };
+    b.controls.size.push(Driver {source:InputSource::Speed, invert:true, ..Default::default()});
+    let mut line = example(b);
+    line.points[1].x = 40.5;
+    line.up = Some(line.points[1]);
+    let mut lift = line.clone();
+    lift.up.as_mut().unwrap().time_us += 250;
+    let mut held = lift.clone();
+    held.points.push(lift.up.unwrap());
+    held.up = Some(InkPoint::new(52.5,15.5,1.,1000));
+    let mut pressure = lift.clone();
+    pressure.up.as_mut().unwrap().pressure = 0.5;
+    let mut filtered = lift.clone();
+    filtered.spec.brush.stabilization = 0.7;
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        for s in [&line,&pressure,&filtered] {
+            assert!(s.portable());
+            assert_transport(s,depth,false);
+        }
+        for s in [&held,&lift] {
+            assert!(!s.portable());
+            assert!(postcard::to_allocvec(s).is_err());
+            assert_transport(s,depth,true);
+            // The unmodified five-field historical tuple remains readable.
+            // A relay cannot silently attest it under the changed sampler.
+            let spec = postcard::to_allocvec(&(SPEC_LAYOUT,&s.spec)).unwrap();
+            let old = postcard::to_allocvec(&(s.layer,s.mask,spec,&s.points,s.up)).unwrap();
+            let read:Replay = postcard::from_bytes(&old).unwrap();
+            assert_eq!(read.points,s.points);
+            assert_eq!(read.up,s.up);
+            assert_eq!(read.spec.brush,s.spec.brush);
+            assert!(!read.portable());
+        }
     }
 }

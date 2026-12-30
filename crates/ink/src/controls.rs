@@ -25,6 +25,14 @@ pub struct Driver {
     pub curve: Curve,
 }
 
+impl Driver {
+    #[inline]
+    pub(crate) fn mapped(&self, input: f32) -> f32 {
+        let amount = self.curve.sample(if self.invert { 1. - input } else { input });
+        self.minimum + (1. - self.minimum) * amount
+    }
+}
+
 /// Multiplicative controls for spacing, head aspect, particle count,
 /// scatter and foreground/background interpolation. Angles use radians.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -343,9 +351,7 @@ impl Sensors {
         };
         for d in drivers {
             if d.source != InputSource::Off {
-                let v = self.value(d.source);
-                let amount = d.curve.sample(if d.invert { 1.0 - v } else { v });
-                result *= d.minimum + (1.0 - d.minimum) * amount;
+                result *= d.mapped(self.value(d.source));
             }
             if d.jitter > 0.0 {
                 result *= 1.0 - d.jitter * random();

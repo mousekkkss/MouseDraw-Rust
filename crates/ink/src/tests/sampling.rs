@@ -722,3 +722,99 @@ fn stationary_explicit_tilt_can_expand_a_continuous_tip_without_a_pressure_chang
     near(after[0].radius, 10.);
     assert_eq!(grid.at(30, 25), INK);
 }
+
+fn speed_disc() -> Brush {
+    let mut b = Brush {
+        size:16., hardness:1., pressure_size:false, opacity:0.79,
+        speed_limit:1., speed_damping:0.5, stabilization:0.,
+        contact:Contact::Legacy, sampling:Sampling::Legacy,
+        ..Default::default()
+    };
+    b.controls.size.push(Driver {source:InputSource::Speed, invert:true, ..Default::default()});
+    b
+}
+
+#[test]
+fn held_reports_and_lift_update_speed_radius_without_darkening_the_stroke() {
+    let down = InkPoint::new(8.5,20.5,1.,1000);
+    let line = InkPoint::new(40.5,20.5,1.,1250);
+    let held = InkPoint {time_us:1500,..line};
+    let held_again = InkPoint {time_us:1750,..line};
+    let up = InkPoint {time_us:2000,..line};
+    for high in [false,true] {
+        for tool in [Tool::Brush,Tool::Eraser] {
+            for extra in [false,true] {
+                let mut b = speed_disc();
+                if extra {
+                    b.controls.size.insert(0,Driver {source:InputSource::Pressure,..Default::default()});
+                }
+                let b = b.at_contact(tool,high);
+                assert_eq!(b.sampling,Sampling::Native);
+                assert!(b.continuous(tool));
+                assert!(b.requires_speed_tiles(tool,&[down,line],Some(held)));
+                let mut grid = Grid::blank(3);
+                let base = if tool == Tool::Eraser { INK } else { [0;4] };
+                grid.pixels.fill(base);
+                let mut pen = Stroke::new(b.clone(),tool,INK,5);
+                let mut view = PreviewSampler::new(b,tool,INK,5,grid.size());
+                let (mut marks,mut shown) = (Vec::new(),Vec::new());
+                for p in [down,line] {
+                    pen.push_into(p,&mut grid,&mut marks);
+                    view.push_into(p,&mut shown);
+                    assert_eq!(marks,shown);
+                }
+                near(marks[0].radius,8.);
+                near(marks.last().unwrap().radius,4.);
+                let center = grid.at(40,20);
+                assert_ne!(center,base);
+                assert_eq!(grid.at(40,25),base);
+                for (p,r,n) in [(held,6.,1),(held,6.,0),(held_again,7.,1)] {
+                    let count = marks.len();
+                    pen.push_into(p,&mut grid,&mut marks);
+                    view.push_into(p,&mut shown);
+                    assert_eq!(marks,shown);
+                    assert_eq!(marks.len(),count+n);
+                    near(marks.last().unwrap().radius,r);
+                    assert_eq!(marks.last().unwrap().distance,32.);
+                    assert_eq!(grid.at(40,20),center);
+                    assert_eq!(grid.at(40,25),center);
+                }
+                let count = marks.len();
+                pen.finish_at_into(up,&mut grid,&mut marks);
+                view.finish_at_into(up,&mut shown);
+                assert_eq!(marks,shown);
+                assert_eq!(marks.len(),count+1);
+                near(marks.last().unwrap().radius,7.5);
+                assert_eq!(grid.at(40,20),center);
+            }
+        }
+    }
+}
+
+#[test]
+fn speed_holds_do_not_add_redundant_or_classic_stamps() {
+    let down = InkPoint::new(8.5,20.5,1.,1000);
+    let line = InkPoint::new(40.5,20.5,1.,1250);
+    let hold = InkPoint {time_us:1500,..line};
+    let b = speed_disc().for_precision(false);
+    for p in [line, InkPoint{pressure:0.75,..hold}, InkPoint{tilt_x:0.1,..hold}] {
+        assert!(!b.requires_speed_tiles(Tool::Brush,&[down,line],Some(p)));
+    }
+    assert!(!b.requires_speed_tiles(Tool::Brush,&[down],Some(InkPoint{time_us:1250,..down})));
+    for i in 0..5 {
+        let mut b = b.clone();
+        match i {
+            0 => b.controls.size[0].curve = Curve(vec![[0.,0.7],[1.,0.7]]),
+            1 => b.controls.size[0].minimum = 1.,
+            2 => b.controls.size.clear(),
+            3 => b.sampling = Sampling::Classic,
+            _ => b.flow = 0.45,
+        }
+        assert!(!b.requires_speed_tiles(Tool::Brush,&[down,line],Some(hold)));
+        let mut grid = Grid::blank(5);
+        let mut pen = Stroke::new(b,Tool::Brush,INK,3);
+        let _ = pen.push(down,&mut grid);
+        let _ = pen.push(line,&mut grid);
+        assert!(pen.push(hold,&mut grid).is_empty());
+    }
+}

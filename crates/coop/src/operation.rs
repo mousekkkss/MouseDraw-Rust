@@ -89,7 +89,7 @@ struct Ink6Replay {
 
 impl Serialize for Replay {
     fn serialize<S:serde::Serializer>(&self,s:S)->std::result::Result<S::Ok,S::Error> {
-        if !self.compatible_path() {
+        if !self.compatible_path() || !self.compatible_speed() {
             return Err(serde::ser::Error::custom(INVALID));
         }
         Ink6Replay::serialize(self,s)
@@ -107,6 +107,12 @@ impl<'de> Deserialize<'de> for Replay {
 }
 
 impl Replay {
+    // Preserve the original decoder for recorded INK6 tuples. New proposals
+    // with speed-only holds require exact pixels before they can be relayed.
+    fn compatible_speed(&self) -> bool {
+        !self.spec.brush.requires_speed_tiles(self.spec.tool,&self.points,self.up)
+    }
+
     fn compatible_path(&self)->bool {
         if self.spec.tool == mousedraw_canvas::Tool::Smudge {
             !self.spec.brush.requires_smudge_tail_tiles(&self.points, self.up)
@@ -119,7 +125,7 @@ impl Replay {
     // work, unsupported resources and non-reproducible edits fall back to a
     // lossless patch of the resulting document.
     pub fn portable(&self) -> bool {
-        compatible(&self.spec) && self.within_limits() && self.compatible_path()
+        compatible(&self.spec) && self.within_limits() && self.compatible_path() && self.compatible_speed()
     }
 
     fn within_limits(&self) -> bool {

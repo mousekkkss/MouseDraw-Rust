@@ -622,6 +622,62 @@ impl Stroke {
 const PROFILE_MIN_DISTANCE:f64 = 0.001;
 
 impl Brush {
+    #[inline]
+    fn segment_speed(&self, prior: f32, start_us: u64, elapsed: f64, length: f64) -> f32 {
+        // Only the interpolating sampler has a synthetic 120 Hz interval.
+        let ms = if self.classic() {
+            if start_us == 0 || elapsed == 0. { return prior; }
+            elapsed
+        } else if elapsed == 0. { 8.3333 } else { elapsed.min(500.) };
+        let speed = (length / ms / self.speed_limit as f64).min(1.) as f32;
+        prior + (1. - self.speed_damping) * (speed - prior)
+    }
+
+    /// Size controls can contain speed as the main or either extra input.
+    /// A held stylus still decelerates. Ignore flat portions of a curve.
+    #[inline]
+    fn speed_changes_width(&self, before: f32, after: f32) -> bool {
+        before != after && !self.classic() && self.controls.size.iter().any(|driver| {
+            driver.source == crate::InputSource::Speed && driver.mapped(before) != driver.mapped(after)
+        })
+    }
+
+    /// An earlier INK6 reader skips a speed-only hold between sweeps.
+    /// Filter exactly the stroke inputs, since identical raw positions can
+    /// still advance the stabilizer, and a real up bypasses that filter.
+    pub fn requires_speed_tiles(&self, tool: Tool, points: &[InkPoint], up: Option<InkPoint>) -> bool {
+        if self.classic() || !self.controls.size.iter().any(|d| {
+            d.source == crate::InputSource::Speed && d.minimum < 1.
+        }) || !self.continuous(tool) {
+            return false;
+        }
+        let mut motion = Motion::default();
+        let mut prior = None;
+        let mut speed = 0.;
+        for (i, &raw) in points.iter().chain(up.iter()).enumerate() {
+            let Some(raw) = raw.checked() else { continue; };
+            let point = if i == points.len() {
+                Motion::sensors(self, raw)
+            } else {
+                if motion.duplicate(self, raw) { continue; }
+                motion.filter(self, tool, prior, raw)
+            };
+            let Some(start) = prior.replace(point) else { continue; };
+            if start == point && i == points.len() { continue; }
+            let length = (point.x as f64 - start.x as f64).hypot(point.y as f64 - start.y as f64);
+            let elapsed = point.time_us.saturating_sub(start.time_us) as f64 * 0.001;
+            let next = self.segment_speed(speed, start.time_us, elapsed, length);
+            if length == 0. && point.pressure == start.pressure
+                && point.tilt_x == start.tilt_x && point.tilt_y == start.tilt_y
+                && self.speed_changes_width(speed, next)
+            {
+                return true;
+            }
+            speed = next;
+        }
+        false
+    }
+
     // Keep the opening correction identical in the ink and display walkers.
     // Scatter and paper can follow the path even with a fixed tip angle.
     fn orients_on_move(&self)->bool {
@@ -980,13 +1036,8 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
         let classic = self.brush.classic();
         let elapsed = point.time_us.saturating_sub(start.time_us) as f64 * 0.001;
         let dt = elapsed.min(500.);
-        // Invalid timestamps only use the synthetic 120Hz interval in the
-        // interpolating walker. Classic brushes keep their prior velocity.
-        if !classic || (start.time_us != 0 && elapsed > 0.) {
-            let ms = if classic { elapsed } else if dt == 0. { 8.3333 } else { dt };
-            let speed = (length / ms / self.brush.speed_limit as f64).min(1.0) as f32;
-            self.cursor.speed += (1.0 - self.brush.speed_damping) * (speed - self.cursor.speed);
-        }
+        let previous_speed = self.cursor.speed;
+        self.cursor.speed = self.brush.segment_speed(previous_speed, start.time_us, elapsed, length);
         let origin = self.cursor.distance;
         let end = origin + length;
         if length > if classic { 0.01 } else { 0.001 } {
@@ -996,7 +1047,8 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
         if self.brush.continuous(self.tool) {
             if length > 0.0 || point.pressure != start.pressure
                 || (!self.brush.controls.size.is_empty() && (point.tilt_x != start.tilt_x
-                    || point.tilt_y != start.tilt_y))
+                    || point.tilt_y != start.tilt_y
+                    || self.brush.speed_changes_width(previous_speed, self.cursor.speed)))
             {
                 let b = self.brush;
                 let nonlinear = b.taper_start > 0.0
