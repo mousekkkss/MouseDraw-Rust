@@ -127,6 +127,35 @@ fn stale_dials_and_number_pads_cannot_edit_the_next_tool() {
 }
 
 #[test]
+fn quick_tool_ranges_follow_the_active_tool_and_honor_precise_shape_widths() {
+    let mut d = tablet(Mode::Tablet);
+    let original = d.brushes.clone();
+    for (code, cap) in [(275, 500.), (279, 1200.), (333, 800.), (335, 800.),
+                        (336, 800.), (274, 360.), (332, 256.)] {
+        assert!(d.run_command(code));
+        let size = Binding::for_desk(&d, Size).unwrap();
+        assert!((size.value(1., true) - cap).abs() < 0.001, "range for {code}");
+        if code == 333 {
+            assert!(d.adjust_special_amount(36, false));
+            assert!((power(&d) - 36.).abs() < 0.001);
+        }
+        if code == 274 {
+            size.set(&mut d, 711.7);
+            let width = Binding::for_desk(&d, Size).unwrap();
+            assert!((width.get(&d) - 711.7).abs() < 0.001);
+            assert!((width.value(1., true) - 712.).abs() < 0.001);
+        }
+    }
+    d.selections.set_magnetic_width(255.);
+    assert!(d.run_command(307));
+    assert!(d.run_command(307));
+    assert_eq!(d.selections.magnetic_width(), 256.);
+    assert!(d.run_command(306));
+    assert_eq!(d.selections.magnetic_width(), 255.);
+    assert_eq!(d.brushes, original);
+}
+
+#[test]
 fn shape_width_arms_the_outline_only_on_release_and_bucket_keeps_its_own_alpha() {
     let mut d = tablet(Mode::Tablet);
     let brushes = d.brushes.clone();

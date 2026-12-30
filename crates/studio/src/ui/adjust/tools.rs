@@ -12,6 +12,7 @@ pub(super) struct Binding {
     brush: Tool,
     layout: Mode,
     shape: bool,
+    shape_max: f32,
     pub(super) gradient_layer: Option<(u64, u64)>,
 }
 
@@ -19,7 +20,7 @@ impl Binding {
     #[cfg(test)]
     pub(super) fn ordinary(kind: Param) -> Self {
         Self { kind, code: 259, project: 0, brush: Tool::Brush, layout: Mode::Tablet,
-               shape: false, gradient_layer: None }
+               shape: false, shape_max: 0., gradient_layer: None }
     }
 
     pub(super) fn current(self, d: &Desk) -> bool {
@@ -31,11 +32,11 @@ impl Binding {
 
     fn custom(d: &Desk) -> bool {
         let code = d.tool_id();
-        Desk::retouch_tool(code) || matches!(code, 269 | 270 | 333 | 335 | 336) || d.paths.shape_parameters(code)
+        Desk::retouch_tool(code) || matches!(code, 269 | 270 | 332 | 333 | 335 | 336) || d.paths.shape_parameters(code)
     }
 
     pub(super) fn special(self) -> bool {
-        Desk::retouch_tool(self.code) || matches!(self.code, 269 | 270 | 333 | 335 | 336) || self.shape
+        Desk::retouch_tool(self.code) || matches!(self.code, 269 | 270 | 332 | 333 | 335 | 336) || self.shape
     }
 
     pub(super) fn numeric(self) -> bool { self.kind == Smooth || self.special() }
@@ -53,20 +54,24 @@ impl Binding {
         let enabled = match code {
             270 | 281 => kind == Power,
             c if c == 269 || shape => matches!(kind, Size | Power),
-            333 => kind == Size,
-            335 | 336 => matches!(kind, Size | Power | Hardness),
+            332 => kind == Size,
+            333 | 335 | 336 => matches!(kind, Size | Power | Hardness),
             275 | 346 => matches!(kind, Size | Power | Flow | Hardness),
             c if Desk::retouch_tool(c) => matches!(kind, Size | Power | Hardness),
             _ => true,
         };
         let gradient_layer = if code == 270 { d.gradient_rail_target() } else { None };
+        let shape_max = if shape { d.paths.shape_rail(true).ceil().clamp(360., 2400.) } else { 0. };
         enabled.then_some(Self { kind, code, project: d.projects.current.key, brush: d.tool,
-                                 layout: d.shell.options.layout, shape, gradient_layer })
+                                 layout: d.shell.options.layout, shape, shape_max, gradient_layer })
     }
 
     pub(super) fn bounds(self) -> (f32, f32) {
         match self.kind {
             Size if self.shape => (0.1, 2400.),
+            Size if self.code == 332 => (1., 256.),
+            Size if matches!(self.code, 333 | 335 | 336) => (1., 800.),
+            Size if matches!(self.code, 275 | 277 | 278 | 283 | 344 | 345) => (1., 500.),
             Size => (1., 1200.),
             Flow if !self.special() => (0.1, 100.),
             Flow => (1., 100.),
@@ -80,6 +85,7 @@ impl Binding {
             269 => "填充",
             270 => "渐变",
             281 => "修补",
+            332 => "磁性套索",
             333 => "快速选择",
             335 => "选择笔",
             336 => "擦除选区",
@@ -93,6 +99,7 @@ impl Binding {
         match self.kind {
             Size if self.shape => "描边宽度",
             Size if self.code == 269 => "补漏笔直径",
+            Size if self.code == 332 => "吸附宽度",
             Size => "笔尖大小",
             Power if self.shape => "形状不透明度",
             Power => match self.code {
@@ -103,7 +110,7 @@ impl Binding {
                 279 | 280 => "修复不透明度",
                 281 => "修补不透明度",
                 283 | 344 | 345 => "强度",
-                335 | 336 => "选区不透明度",
+                333 | 335 | 336 => "选区不透明度",
                 _ => "不透明度",
             },
             Flow => "流量",
@@ -113,16 +120,19 @@ impl Binding {
     }
     pub(super) fn unit(self) -> &'static str { if self.kind == Size { "px" } else { "%" } }
 
+    fn dial_range(self) -> (f32, f32) {
+        if self.shape && self.kind == Size { (0.1, self.shape_max) } else { self.bounds() }
+    }
     pub(super) fn ratio(self, value: f32, rail: bool) -> f32 {
         // A percent track is always linear from zero. A nonzero minimum
         // limits the endpoint without shifting the rest of the scale.
         if self.kind != Size { return (value * 0.01).clamp(0., 1.); }
-        let (a, b) = self.bounds();
+        let (a, b) = self.dial_range();
         let u = ((value - a) / (b - a)).clamp(0., 1.);
         if rail { u.powf(1. / 2.6) } else { u.cbrt() }
     }
     pub(super) fn value(self, fraction: f32, rail: bool) -> f32 {
-        let (a, b) = self.bounds();
+        let (a, b) = self.dial_range();
         let v = fraction.clamp(0., 1.);
         if self.kind != Size { return (v * 100.).clamp(a, b); }
         a + (b - a) * if rail { v.powf(2.6) } else { v * v * v }
@@ -137,6 +147,7 @@ impl Binding {
         if self.shape {
             return d.paths.shape_rail(self.kind == Size);
         }
+        if self.code == 332 { return d.selections.magnetic_width(); }
         if self.code == 269 {
             let options = &d.bucket.settings.options;
             return if self.kind == Size { f32::from(options.diameter) }
@@ -170,6 +181,8 @@ impl Binding {
             let value = value.clamp(lo, hi);
             if self.shape {
                 d.paths.set_shape_rail(self.kind == Size, value);
+            } else if self.code == 332 {
+                d.selections.set_magnetic_width(value);
             } else if self.code == 269 {
                 let options = &mut d.bucket.settings.options;
                 if self.kind == Size { options.diameter = value.round() as u16; }
@@ -205,6 +218,8 @@ impl Desk {
         if let Some(binding) = Binding::for_desk(self, kind) {
             let v = binding.get(self);
             let next = match code {
+                306 if binding.code == 332 => v - 1.,
+                307 if binding.code == 332 => v + 1.,
                 306 => (v * 0.87).floor(),
                 307 => (v * 1.16).ceil(),
                 308 => v - 25.,

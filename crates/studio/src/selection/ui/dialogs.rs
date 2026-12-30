@@ -112,7 +112,8 @@ fn options(ui:&mut Ui,o:&mut Options){
     widgets::brush_slider(ui,"角度",&mut o.angle,-std::f32::consts::PI,std::f32::consts::PI,"°",false);
     ui.separator();ui.strong("磁性套索");
     ui.horizontal_wrapped(|ui|{
-        number(ui,"宽度",&mut o.magnet,64.," px");number(ui,"对比度",&mut o.contrast,100.,"");number(ui,"频率",&mut o.frequency,100.,"");
+        number(ui,"宽度",&mut o.magnet,256.," px");o.magnet=o.magnet.round().max(1.);
+        number(ui,"对比度",&mut o.contrast,100.,"");number(ui,"频率",&mut o.frequency,100.,"");
     });
 }
 impl Desk{

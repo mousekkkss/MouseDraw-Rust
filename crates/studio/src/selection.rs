@@ -115,6 +115,10 @@ pub struct Selections{
     overlay:overlay::Overlay,job:Option<Job>,pending:VecDeque<Request>,
 }
 impl Selections{
+    pub(crate) fn magnetic_width(&self)->f32{self.options.magnet}
+    pub(crate) fn set_magnetic_width(&mut self, value:f32){
+        self.options.magnet=value.round().clamp(1.,256.);
+    }
     pub(crate) fn pen_value(&self, kind:crate::ui::adjust::Param)->f32{
         use crate::ui::adjust::Param::*;
         match kind{

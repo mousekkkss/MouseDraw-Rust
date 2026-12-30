@@ -292,16 +292,25 @@ fn magnet(doc:&Document,points:&mut Vec<Point>,o:&Options,w:Work<'_>)->Result<()
     let reader=mask::Reader::new(doc,o.source(doc))?;
     let mut cache=BTreeMap::new();
     let mut output=Vec::new();
-    let rad=o.magnet.clamp(1.,64.);
+    let pages=(w.budget/(2*tiles::BYTES)).clamp(1,12);
+    let w=w.reserve(pages*tiles::BYTES)?;
+    let max_points=(w.budget/std::mem::size_of::<Point>()).min(262144);
+    let rad=o.magnet.clamp(1.,256.);
+    // Keep work between cancellation checks bounded even with a very
+    // wide search radius. Do not skip individual candidate pixels.
+    let batch=(8192/(2*rad as usize+1)).min(64);
     let step=(29.-o.frequency*0.265).max(2.);
     for i in 0..points.len(){
         let a=coords(points[i]);
         let b=coords(points[(i+1)%points.len()]);
         let count=((b-a).length()/step).ceil().max(1.) as usize;
         for j in 0..count{
-            if output.len()>262144{return Err("磁性套索节点过多".into());}
-            if j%64==0{w.check()?;}
-            if cache.len()>12{cache.clear();}
+            if output.len()>=max_points{return Err("磁性套索节点过多".into());}
+            if output.len()==output.capacity(){
+                output.try_reserve_exact((max_points-output.len()).min(4096))
+                    .map_err(|_|"磁性套索缓冲区内存不足")?;
+            }
+            if j.is_multiple_of(batch){w.check()?;}
             let p=a+(b-a)*(j as f32/count as f32);
             let direction=(b-a).normalized();
             let normal=vec2(-direction.y,direction.x);
@@ -310,6 +319,7 @@ fn magnet(doc:&Document,points:&mut Vec<Point>,o:&Options,w:Work<'_>)->Result<()
                 let [x,y]=[v.x as u32,v.y as u32];
                 if x>=doc.width||y>=doc.height{return [0.;2];}
                 let key=tiles::coord(x,y);
+                if cache.len()>=pages&&!cache.contains_key(&key){cache.clear();}
                 let c=cache.entry(key).or_insert_with(||reader.tile(key))[tiles::offset(x,y)];
                 [mask::luma(c) as f32,c[3] as f32]
             };
@@ -326,4 +336,30 @@ fn magnet(doc:&Document,points:&mut Vec<Point>,o:&Options,w:Work<'_>)->Result<()
     }
     *points=output;
     Ok(())
+}
+
+#[cfg(test)]
+mod magnetic_tests {
+    use super::*;
+
+    #[test]
+    fn a_wide_lasso_can_reach_a_distant_one_pixel_edge_and_obeys_its_budget() {
+        let mut doc = Document::new(400, 80, Depth::Sixteen).unwrap();
+        doc.paper = None;
+        for y in 0..80 {
+            doc.active_mut().pixels.row_mut(250, y, 251)[0] = [32770, 21, 4099, 65535];
+        }
+        let ctx = mousedraw_workset::Context::standalone();
+        let points = vec![[120., 10.], [120., 70.]];
+        for (width, expected) in [(64., 120.), (160., 249.), (256., 249.)] {
+            let mut line = points.clone();
+            let options = Options { magnet: width, ..Default::default() };
+            magnet(&doc, &mut line, &options, Work::new(&ctx, 4 * MIB)).unwrap();
+            assert!(line.len() >= 2);
+            assert!(line.iter().all(|p| (p[0] - expected).abs() < 0.01), "{line:?}");
+        }
+        let mut line = points.clone();
+        assert!(magnet(&doc, &mut line, &Options::default(), Work::new(&ctx, 0)).is_err());
+        assert_eq!(line, points);
+    }
 }

@@ -70,7 +70,7 @@ impl Selections{
         o.diameter=o.diameter.clamp(1.,1200.);o.hardness=o.hardness.clamp(0.,1.);o.opacity=o.opacity.clamp(0.,1.);
         o.spacing=o.spacing.clamp(0.01,1.);o.roundness=o.roundness.clamp(0.05,1.);
         o.angle=o.angle.clamp(-std::f32::consts::PI,std::f32::consts::PI);
-        o.contrast=o.contrast.clamp(0.,100.);o.frequency=o.frequency.clamp(0.,100.);o.magnet=o.magnet.clamp(1.,64.);
+        o.contrast=o.contrast.clamp(0.,100.);o.frequency=o.frequency.clamp(0.,100.);o.magnet=o.magnet.clamp(1.,256.);
         self.options=o;
         self.overlay.invalidate();
     }
