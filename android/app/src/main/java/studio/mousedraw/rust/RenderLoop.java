@@ -371,6 +371,10 @@ final class RenderLoop implements Choreographer.FrameCallback {
         CountDownLatch finished = new CountDownLatch(1);
         boolean queued = pipe.barrier(() -> {
             try {
+                // All packets addressed to the old window have crossed this
+                // ordered boundary. Do not accept any more until a new
+                // viewport is installed, even if it has identical geometry.
+                gate.suspendedViewport();
                 redrawThrough = 0;
                 worker.removeCallbacks(retry);
                 unschedule();

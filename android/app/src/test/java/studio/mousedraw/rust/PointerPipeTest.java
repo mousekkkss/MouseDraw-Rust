@@ -12,6 +12,65 @@ import static org.junit.Assert.*;
 import static studio.mousedraw.rust.PointerBatch.*;
 
 public class PointerPipeTest {
+    @Test public void destroyAndRecreateKeepsTheOldTailAndNeverReplaysAnEarlierPacket() {
+        FrameGate gate = new FrameGate();
+        gate.resume(gate.activityChanged());
+        long old = gate.viewport(2560, 1600, 2.125f);
+        assertTrue(gate.useWindow(old));
+        ArrayDeque<Runnable> inbox = new ArrayDeque<>();
+        List<Long> events = new ArrayList<>();
+        List<Long> rejected = new ArrayList<>();
+        PointerPipe pipe = new PointerPipe(inbox::add, bytes -> {
+            List<Long> target = gate.acceptsCoordinates() ? events : rejected;
+            for (int i = 0; i < bytes.position(); i += STRIDE) {
+                target.add(bytes.getLong(i + 8));
+            }
+        });
+        PointerBatch source = new PointerBatch(pipe);
+        long pen = id(7, PEN, 0);
+        for (int i = 0; i < 660; i++) {
+            source.sample(i == 0 ? DOWN : MOVE, PEN, 1, pen, i, i, 40, .65f, 0, 0);
+        }
+        // Vsync takes four of five full buffers ahead of their Handler tasks.
+        assertEquals(4, pipe.beforeFrame());
+        assertEquals(512, events.size());
+        assertTrue(source.endCoordinates()); // Flushes the final partial buffer.
+        assertTrue(pipe.barrier(() -> events.add(-1L))); // Interrupted
+        gate.windowChanged();
+        assertFalse(gate.live());
+        assertTrue(gate.acceptsCoordinates()); // The old tail is still in flight.
+        assertTrue(pipe.barrier(() -> {
+            gate.suspendedViewport();
+            events.add(-2L); // Native release
+        }));
+
+        // A late packet must not sneak into the next identical viewport.
+        PointerBatch stale = new PointerBatch(pipe);
+        stale.sample(HOVER, PEN, 0, pen, 730, 4, 4, 0, 0, 0);
+        stale.flush();
+        while (!inbox.isEmpty()) inbox.remove().run();
+        assertEquals(662, events.size());
+        for (int i = 0; i < 660; i++) assertEquals((long) i, events.get(i).longValue());
+        assertEquals(List.of(-1L, -2L), events.subList(660, 662));
+        assertEquals(List.of(730L), rejected);
+        assertFalse(gate.acceptsCoordinates());
+
+        long replacement = gate.viewport(2560, 1600, 2.125f);
+        assertNotEquals(old, replacement);
+        assertTrue(pipe.barrier(() -> assertTrue(gate.useWindow(replacement))));
+        source.sample(UP, PEN, 0, pen, 750, 4, 4, 0, 0, 0); // Old id has no active contact.
+        source.sample(DOWN, PEN, 1, pen, 760, 16, 16, .4f, 0, 0);
+        source.sample(UP, PEN, 0, pen, 761, 18, 16, .2f, 0, 0);
+        source.flush();
+        assertEquals(0, pipe.beforeFrame());
+        inbox.remove().run();
+        assertTrue(gate.live());
+        assertEquals(1, pipe.beforeFrame());
+        while (!inbox.isEmpty()) inbox.remove().run();
+        assertEquals(List.of(760L, 761L), events.subList(662, events.size()));
+        assertEquals(List.of(730L), rejected);
+    }
+
     @Test public void delayedRendererBatchesWithoutDroppingOrCrossingAnEventBarrier() {
         ArrayDeque<Runnable> inbox = new ArrayDeque<>();
         List<Long> times = new ArrayList<>();
