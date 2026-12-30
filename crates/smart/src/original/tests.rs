@@ -4,6 +4,41 @@ use mousedraw_output as output;
 mod clip;
 const CAP:usize=96*MIB;
 
+#[test]
+fn reference_picker_returns_full_archived_photo_and_never_a_thumbnail_or_path(){
+    let ctx=Context::standalone();
+    let mut d=scene();
+    let data=image(output::Format::Png);
+    let thumb=image(output::Format::Jpeg);
+    d.metadata.insert("mds1.root".into(),serde_json::json!({
+        "referenceBoard":{"version":2,"photos":[
+            {"data":0,"thumb":1,"name":"../../pictures/study.jpg","view":{"angle":43}},
+            {"data":0,"thumb":1,"name":"\u{202e}C:\\example\\detail"}
+        ]}
+    }).to_string().into());
+    d.metadata.insert("mds1.parts".into(),serde_json::json!([[data.len()],[thumb.len()]]).to_string().into());
+    d.assets.insert("mds1.asset.0".into(),data.clone());
+    d.assets.insert("mds1.asset.1".into(),thumb);
+    assert!(has_original(&d));
+    assert!(!has_legacy_crop(&d));
+    let items=original_choices(&d,CAP,&ctx).unwrap();
+    assert_eq!(items.len(),2);
+    assert_eq!(items[0].0,Attachment::Reference(0));
+    assert!(items[0].1.contains("study")&&!items[0].1.contains('/'));
+    assert!(!items[1].1.contains('\\')&&!items[1].1.contains('\u{202e}'));
+    let content=extract_original(&d,items[0].0,"unused",CAP,&ctx).unwrap();
+    assert_eq!(content.kind,PayloadKind::Reference);
+    assert!(content.name.ends_with(".png"));
+    assert!(!content.name.contains(".jpg"));
+    assert!(Arc::ptr_eq(&content.data,&data));
+    assert!(extract_original(&d,Attachment::Reference(2),"unused",CAP,&ctx).is_err());
+    assert!(extract_original(&d,Attachment::Reference(0),"unused",512,&ctx).is_err());
+    d.assets.remove("mds1.asset.0");
+    assert!(extract_original(&d,Attachment::Reference(0),"unused",CAP,&ctx).is_err());
+    d.metadata.remove("mds1.root");
+    assert!(!has_original(&d));
+}
+
 fn scene()->Document{
     let mut d=Document::new(5,3,Depth::Sixteen).unwrap();
     d.paper=None;

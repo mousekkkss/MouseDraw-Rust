@@ -8,7 +8,7 @@ use serde::{Serialize,Deserialize};
 #[cfg(test)]mod tests;
 mod frame;
 pub use frame::Frame;
-pub const SOURCE:&str="mousedraw.crop.original.v1";
+pub use mousedraw_smart::CROP_SOURCE as SOURCE;
 const PIX:&str="mousedraw.crop.pixels";
 const MASK:&str="mousedraw.crop.mask";
 const INVALID:&str="原稿数据不完整，工程保持不变";
@@ -21,15 +21,18 @@ fn entry(d:&Document)->Option<Entry>{
     serde_json::from_str(d.metadata.get(SOURCE)?).ok()
 }
 pub fn can_reveal(d:&Document)->bool{d.assets.contains_key(SOURCE)&&entry(d).is_some_and(|v|v.offset.is_some())}
-pub fn can_restore(d:&Document)->bool{d.assets.contains_key(SOURCE)}
+fn native(d:&Document)->bool{d.assets.contains_key(SOURCE)}
+pub fn can_restore(d:&Document)->bool{native(d)||mousedraw_smart::has_legacy_crop(d)}
 pub fn forget(d:&mut Document){
     d.assets.remove(SOURCE);d.metadata.remove(SOURCE);
     for l in &mut d.layers{l.forget_exterior(false);l.forget_exterior(true);}
 }
 fn estimate(d:&Document)->usize{
-    d.stored_tiles().saturating_mul(BYTES+256)
-        .saturating_add(d.selection.as_ref().map_or(0,Selection::bytes))
-        .saturating_add(d.assets.values().map(|a|a.len()).sum::<usize>())
+    let used=d.stored_tiles().saturating_mul(BYTES+256)
+        .saturating_add(d.selection.as_ref().map_or(0,Selection::bytes));
+    let used=d.assets.values().fold(used,|n,v|n.saturating_add(v.len()));
+    d.metadata.values().chain(d.layers.iter().flat_map(|l|l.metadata.values()))
+        .fold(used,|n,v|n.saturating_add(v.len()))
 }
 fn snapshot(doc:&Document,work:&mut Work<'_>)->Result<Arc<[u8]>>{
     let budget=work.remaining();
@@ -39,9 +42,8 @@ fn snapshot(doc:&Document,work:&mut Work<'_>)->Result<Arc<[u8]>>{
     Ok(bytes.into())
 }
 fn open(doc:&Document,work:&mut Work<'_>)->Result<Document>{
-    let bytes=doc.assets.get(SOURCE).ok_or("当前没有保留的裁剪原稿")?;
-    let restored=mds::decode_with_limit(bytes,work.remaining(),work.ctx)?;
-    if restored.assets.contains_key(SOURCE){return Err(INVALID.into());}
+    if !can_restore(doc){return Err("当前没有保留的裁剪原稿".into());}
+    let restored=mousedraw_smart::recover_crop(doc,work.remaining(),work.ctx)?;
     work.reserve(estimate(&restored))?;
     Ok(restored)
 }
@@ -78,6 +80,7 @@ fn join(current:&mut Tiles,other:&Tiles,bases:[Color;2],size:Coord,old:[i32;4],k
     Ok(())
 }
 fn complete(doc:&Document,work:&mut Work<'_>)->Result<(Document,[i32;2])>{
+    if !can_reveal(doc){return Err("当前工程没有可直接展开的隐藏区域".into());}
     let [dx,dy]=entry(doc).and_then(|v|v.offset).ok_or("当前工程没有可直接展开的隐藏区域")?;
     if dx.unsigned_abs()>65536||dy.unsigned_abs()>65536{return Err(INVALID.into());}
     let original=open(doc,work)?;
@@ -126,7 +129,7 @@ fn record(doc:&mut Document,data:Arc<[u8]>,offset:Option<[i32;2]>)->Result<()>{
 /// Non-integer transforms may be reverted to their intact embedded source,
 /// but no longer have a pixel-aligned border that can safely be stitched.
 pub fn preserve_for_warp(doc:&mut Document,work:&mut Work<'_>)->Result<()>{
-    if can_restore(doc)&&!can_reveal(doc){return Ok(());}
+    if native(doc)&&!can_reveal(doc){return Ok(());}
     let bytes=if can_reveal(doc){snapshot(&complete(doc,work)?.0,work)?}else{snapshot(doc,work)?};
     forget(doc);
     record(doc,bytes,None)
@@ -145,7 +148,9 @@ pub fn reframe(doc:&mut Document,size:Coord,offset:[i32;2],preserve:bool,work:&m
         ||at.iter().any(|v|v.unsigned_abs()>2*mousedraw_canvas::MAX_SIDE){return Err("裁剪尺寸或位置无效".into());}
     let lost=(0..2).any(|i|at[i]<0||at[i]+initial[i] as i32>size[i] as i32);
     if !preserve{forget(&mut next);}
-    else if lost&&!can_restore(&next){
+    // Legacy crop snapshots have independent layer identities. Preserve the
+    // edited state in its own native archive before any subsequent crop.
+    else if lost&&!native(&next){
         let original=snapshot(&next,work)?;
         for l in &mut next.layers{
             l.metadata.insert(PIX.into(),l.id.to_string().into());

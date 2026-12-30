@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) enum Dialog{
-    Originals(Vec<smart::Attachment>),
+    Originals(Vec<(smart::Attachment,String)>),
     Confirm(smart::Payload),
     Library(Input,Vec<PathBuf>,String),
     File(Input,PathBuf,smart::Fit,bool),
@@ -35,15 +35,14 @@ impl Dialog{
             match self{
                 Dialog::Originals(choices)=>{
                     panel::heading(ui,"选择内嵌原件");
-                    ui.label("将另存一份导入时的文件，当前画布不会改变。");
-                    for &slot in choices.iter(){
-                        let label=match slot{
-                            smart::Attachment::Document=>"原始图像或绘画文件",
-                            smart::Attachment::Photoshop=>"原始 Photoshop 文档",
-                            smart::Attachment::Svg=>"原始 SVG 轮廓",
-                        };
-                        if ui.button(label).clicked(){out=Action::Recover(slot);}
-                    }
+                    ui.label("请选择要另存的文件，当前画布不会改变。");
+                    egui::ScrollArea::vertical().max_height(available).show_rows(ui,30.,choices.len(),|ui,range|{
+                        for i in range{
+                            let (slot,label)=&choices[i];
+                            if ui.add_sized([ui.available_width(),28.],egui::Button::new(label.as_str()).truncate())
+                                .on_hover_text(label.as_str()).clicked(){out=Action::Recover(*slot);}
+                        }
+                    });
                     if ui.button("取消").clicked(){out=Action::Close;}
                 }
                 Dialog::Confirm(content)=>{
@@ -53,6 +52,8 @@ impl Dialog{
                         PayloadKind::Object=>("导出智能对象内容","取回此对象中嵌入的源文件。外层的位置、变换、蒙版及图层效果不会合入。"),
                         PayloadKind::Project=>("导出智能对象内容","导出当前内嵌的 MDS 工程快照，包含内部画布的修改。外层效果和外部文件的历史版本不会合入。"),
                         PayloadKind::Pixels=>("导出缓存像素","此旧版对象只保留缓存图像。将按画布范围导出 PNG 图层像素，无法还原原始文件、画布外像素或其元数据。"),
+                        PayloadKind::LegacyCrop=>("另存裁剪前工程","取回旧工程内保存的 MDS 1 裁剪原稿。裁剪后的笔迹不会合入，当前工程保持不变。"),
+                        PayloadKind::Reference=>("另存参考图","取回旧参考板内保存的完整图片。参考板上的缩放、旋转和裁切不会改变这份文件。"),
                     };
                     panel::heading(ui,heading);
                     egui::ScrollArea::vertical().max_height(available).show(ui,|ui|{

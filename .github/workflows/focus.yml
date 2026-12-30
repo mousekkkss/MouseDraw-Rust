@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$GROUP" in
-            images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery -p mousedraw-smart --lib --no-fail-fast ;;
+            images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery -p mousedraw-smart -p mousedraw-edits --lib --no-fail-fast ;;
             storage) cargo test --locked -p mousedraw-workset -p mousedraw-mds -p mousedraw-legacy --lib --no-fail-fast
                      cargo test --locked -p mousedraw-studio --lib project:: ;;
             brushes) cargo test --locked -p mousedraw-ink -p mousedraw-brushio -p mousedraw-preview --lib --no-fail-fast ;;

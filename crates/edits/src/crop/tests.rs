@@ -1,5 +1,30 @@
 use super::*;
 
+#[test]
+fn earlier_archives_cannot_be_stitched_by_forged_native_offsets_or_replace_newer_edits(){
+    let ctx=Context::standalone();
+    let mut d=image();
+    let prior=d.dimensions();
+    d.metadata.insert("mds1.root".into(),r#"{"cropSource":{"data":0,"width":1,"height":1}}"#.into());
+    d.metadata.insert("mds1.parts".into(),"[[8]]".into());
+    d.assets.insert("mds1.asset.0".into(),b"MDS\x1a0001".to_vec().into());
+    assert!(can_restore(&d)&&!can_reveal(&d));
+    assert!(restore(&mut d,&mut Work::new(&ctx,64<<20)).is_err());
+    assert_eq!(d.dimensions(),prior);
+    d.metadata.insert(SOURCE.into(),r#"{"offset":[4,8]}"#.into());
+    assert!(reveal(&mut d,&mut Work::new(&ctx,64<<20)).is_err());
+    assert!(restore(&mut d,&mut Work::new(&ctx,64<<20)).is_err());
+    d.metadata.remove(SOURCE);
+    reframe(&mut d,[70,60],[-10,-15],true,&mut Work::new(&ctx,64<<20)).unwrap();
+    assert!(can_reveal(&d));
+    assert!(restore(&mut d,&mut Work::new(&ctx,32)).is_err());
+    assert_eq!(d.dimensions(),[70,60]);
+    restore(&mut d,&mut Work::new(&ctx,64<<20)).unwrap();
+    assert_eq!(d.dimensions(),prior);
+    assert!(can_restore(&d)&&!can_reveal(&d));
+    assert_eq!(d.active_layer().pixels.pixel(1,12),[99,22,0,65535]);
+}
+
 fn image()->Document{
     let mut d=Document::new(385,132,Depth::Sixteen).unwrap();
     d.active_mut().pixels.row_mut(1,12,385)[0]=[99,22,0,65535];

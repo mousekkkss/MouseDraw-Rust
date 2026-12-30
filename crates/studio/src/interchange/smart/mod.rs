@@ -31,6 +31,7 @@ struct Job{target:Target,label:String,task:Ticket<Done>}
 enum Done{
     Change(Document,String,Option<(String,Option<PathBuf>)>),
     Child(u64,String,Document),
+    Originals(Vec<(smart::Attachment,String)>),
     Export(smart::Payload),
     Saved(PathBuf,smart::PayloadKind),
     List(Input,Vec<PathBuf>),
@@ -165,13 +166,17 @@ impl Hub{
         })
     }
     pub(super) fn recover(&mut self,d:&mut Desk)->Result<()>{
-        let candidates=smart::Attachment::ALL.into_iter()
-            .filter(|k|k.present(d.editor.doc())).collect::<Vec<_>>();
-        match candidates.as_slice(){
-            []=>Err("此工程没有可取回的内嵌原件。请另存当前图像，或查找导入时保留的原始文件。".into()),
-            [one]=>self.original(d,*one),
-            _=>{self.ask(d,Dialog::Originals(candidates));Ok(())}
+        if !smart::has_original(d.editor.doc()){
+            return Err("此工程没有可取回的内嵌原件。请另存当前图像，或查找导入时保留的原始文件。".into());
         }
+        let title=d.projects.current.title.clone();
+        self.launch(d,"检查内嵌原件",move|doc,cap,ctx|{
+            let choices=smart::original_choices(&doc,cap,ctx)?;
+            if let [(slot,_)]=choices.as_slice(){
+                return smart::extract_original(&doc,*slot,&title,cap,ctx).map(Done::Export);
+            }
+            Ok(Done::Originals(choices))
+        })
     }
     fn confirm(&mut self,d:&mut Desk,content:smart::Payload){
         d.requests.push(Request::SaveAs{name:content.name.clone()});
@@ -288,6 +293,7 @@ impl Hub{
                     d.message=message;
                 }
                 Done::Child(layer,name,doc)=>self.sessions.open(d,layer,name,doc)?,
+                Done::Originals(choices)=>self.ask(d,Dialog::Originals(choices)),
                 Done::Export(data)=>self.ask(d,Dialog::Confirm(data)),
                 Done::Saved(file,kind)=>{
                     if d.android{d.requests.push(Request::Share(file));}
@@ -296,6 +302,8 @@ impl Hub{
                         smart::PayloadKind::Project=>"已另存内嵌 MDS 快照",
                         smart::PayloadKind::Pixels=>"已将缓存图层像素另存为 PNG",
                         smart::PayloadKind::Object=>"已另存智能对象原稿",
+                        smart::PayloadKind::LegacyCrop=>"已另存旧版裁剪前工程",
+                        smart::PayloadKind::Reference=>"已另存旧版参考图",
                     }.into();
                 }
                 Done::List(kind,files)=>self.ask(d,Dialog::Library(kind,files,String::new())),

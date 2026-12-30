@@ -201,3 +201,93 @@ fn embedded_content_picker_rejects_suffix_changes_and_stale_documents(){
         assert!(d.interchange_back());
     }
 }
+
+#[test]
+fn opening_an_old_crop_can_return_the_exact_snapshot_and_restore_as_one_undoable_edit(){
+    use mousedraw_edits::crop;
+    let dir=tempfile::tempdir().unwrap();
+    let before=dir.path().join("before.mds");
+    let file=dir.path().join("cropped.mds");
+    let ctx=Work::standalone();
+    let mut original=scene(32719);
+    original.active_mut().pixels.row_mut(17,12,18)[0]=[31,60327,79,0];
+    mousedraw_legacy::write(&before,&original,&[],&ctx).unwrap();
+    let source=std::fs::read(&before).unwrap();
+    let mut current=Document::new(5,4,Depth::Sixteen).unwrap();
+    current.paper=None;
+    current.active_mut().pixels.row_mut(2,1,5)[0]=[301,0,0,65535];
+    current.metadata.insert("mds1.root".into(),serde_json::json!({
+        "width":5,"height":4,"depth":16,
+        "cropSource":{"width":18,"height":13,"data":0,"offset":{"x":3,"y":2}}
+    }).to_string().into());
+    current.metadata.insert("mds1.parts".into(),serde_json::json!([[source.len()]]).to_string().into());
+    current.assets.insert("mds1.asset.0".into(),source.clone().into());
+    mousedraw_legacy::write(&file,&current,&[],&ctx).unwrap();
+    let unchanged=std::fs::read(&file).unwrap();
+    let mut d=Desk::new(PathBuf::new(),false,None);
+    d.gallery.open=false;
+    d.open_gallery_file(file.clone());
+    until(&mut d,|d|d.projects.current.source.as_ref()==Some(&file));
+    assert!(d.projects.current.path.is_none());
+    assert_eq!(red(d.editor.doc()),301);
+    d.projects.report_open=false;
+    assert!(crop::can_restore(d.editor.doc()));
+    assert!(!crop::can_reveal(d.editor.doc()));
+    d.delivery("sourceOriginal");
+    until(&mut d,|d|d.interchange.smart.prompt.is_some());
+    assert!(matches!(&d.interchange.smart.prompt,Some(Prompt{dialog:Dialog::Confirm(item),..})
+        if item.kind==smart::PayloadKind::LegacyCrop));
+    let filename=approve_copy(&mut d);
+    let recovered=dir.path().join(filename);
+    assert!(d.interchange_save(Some(recovered.clone())));
+    until(&mut d,|d|!d.interchange.busy());
+    assert_eq!(std::fs::read(recovered).unwrap(),source);
+    assert_eq!(red(d.editor.doc()),301);
+    d.edit_pixels("恢复裁剪前工程",crop::restore);
+    let start=Instant::now();
+    while d.edits.busy(){
+        d.tick_edits();
+        assert!(start.elapsed()<Duration::from_secs(15));
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    assert_eq!(red(d.editor.doc()),32719,"{}",d.message);
+    assert_eq!(d.editor.doc().dimensions(),[18,13]);
+    assert_eq!(d.editor.doc().active_layer().pixels.pixel(17,12),[31,60327,79,0]);
+    assert!(d.editor.undo());
+    assert_eq!(red(d.editor.doc()),301);
+    assert_eq!(d.editor.doc().dimensions(),[5,4]);
+    assert_eq!(std::fs::read(file).unwrap(),unchanged);
+}
+
+#[test]
+fn board_choices_require_an_explicit_image_and_confirmation_before_save(){
+    let (mut d,_)=desk(PathBuf::new());
+    let mut doc=scene(777);
+    let mut photos=Vec::new();
+    let mut lengths=Vec::new();
+    for i in 0..2{
+        let mut bytes=Vec::new();
+        output::png(&mut bytes,&scene(101+i),true,CAP,&Work::standalone()).unwrap();
+        photos.push(serde_json::json!({"data":i,"thumb":i,"name":format!("study {i}")}));
+        lengths.push(vec![bytes.len()]);
+        doc.assets.insert(format!("mds1.asset.{i}"),bytes.into());
+    }
+    doc.metadata.insert("mds1.parts".into(),serde_json::to_string(&lengths).unwrap().into());
+    doc.metadata.insert("mds1.root".into(),serde_json::json!({"referenceBoard":{"photos":photos}}).to_string().into());
+    d.editor=Editor::new(doc);
+    d.delivery("sourceOriginal");
+    until(&mut d,|d|d.interchange.smart.prompt.is_some());
+    let mut state=std::mem::take(&mut d.interchange);
+    let Some(Prompt{target,dialog:Dialog::Originals(items)})=state.smart.prompt.take()else{panic!("expected two photos")};
+    assert!(target.matches(&d));
+    assert_eq!(items.len(),2);
+    assert_eq!(items[1].0,smart::Attachment::Reference(1));
+    state.smart.original(&mut d,items[1].0).unwrap();
+    d.interchange=state;
+    until(&mut d,|d|d.interchange.smart.prompt.is_some());
+    assert!(!d.requests.iter().any(|r|matches!(r,Request::SaveAs{..})));
+    assert!(matches!(&d.interchange.smart.prompt,Some(Prompt{dialog:Dialog::Confirm(item),..})
+        if item.kind==smart::PayloadKind::Reference&&item.data==d.editor.doc().assets["mds1.asset.1"]));
+    assert!(d.interchange_back());
+    assert_eq!(red(d.editor.doc()),777);
+}
