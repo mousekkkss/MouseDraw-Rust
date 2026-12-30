@@ -197,6 +197,49 @@ fn two_mask_smudge_waits_for_motion_and_mirrors_the_pickup_direction() {
 }
 
 #[test]
+fn two_a16_masks_do_not_round_up_to_a_false_half_integer() {
+    for high in [false, true] {
+        let mut b = pair().for_precision(high);
+        b.flow = 65534. / 65535.;
+        second(&mut b).flow = 32768. / 65535.;
+        let mut grid = Grid::blank(5);
+        run(&mut grid, Tool::Brush, b, &[point(31.5, 20.5)]);
+        // 65534 * 32768 / 65535 = 32767.49999...
+        assert_eq!(grid.at(31, 20), [INK[0], INK[1], INK[2], 32767]);
+    }
+}
+
+#[test]
+fn empty_secondary_overlap_cannot_erase_a_previous_smudge_arm() {
+    for high in [false, true] {
+        for mask in [false, true] {
+            let mut b = pair().for_precision(high);
+            b.size = 12.;
+            b.flow = 1.;
+            b.dual.as_mut().unwrap().scale = 0.25;
+            second(&mut b).flow = 1.;
+            second(&mut b).spacing = 1.;
+            b.smudge_strength = 1.;
+            b.drag = 0.5;
+            b.symmetry = Symmetry::X;
+            let mut grid = Grid::blank(5);
+            grid.mask_paint = mask;
+            grid.pixels.fill([0, 0, 0, if mask { 0 } else { 65535 }]);
+            for x in [39, W - 40] {
+                grid.pixels[20 * W + x] = [65535, 0, 0, 65535];
+            }
+            let mut pen = Stroke::new(b, Tool::Smudge, INK, 7);
+            pen.push(point(39.5, 20.5), &mut grid);
+            pen.finish_at(point(40.5, 20.5), &mut grid);
+            let channel = if mask { 3 } else { 0 };
+            // Both 12 px primary heads overlap, but only one of the
+            // 3 px secondary heads can contribute on each side.
+            for x in [40, W - 41] { assert_eq!(grid.at(x, 20)[channel], 54394); }
+        }
+    }
+}
+
+#[test]
 fn three_term_drivers_normalize_once_and_old_named_duals_stay_unextended() {
     let mut b = pair();
     let head = second(&mut b);

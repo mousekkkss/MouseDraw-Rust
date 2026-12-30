@@ -256,20 +256,22 @@ impl Raster {
                 let mut cap = selection.map_or(paint.cap, |m| mul(paint.cap, m[i]));
                 if let Some(peaks) = a.peaks.as_ref() { cap = mul(cap, peaks[k]); }
                 let weight = mul(density, cap);
-                // Subtraction can go all the way back to zero after
-                // earlier output. Restore the exact untouched pixel.
+                // Subtraction can remove an earlier deposit. Smudge masks
+                // are single-use: an empty overlap must not undo the work
+                // of another arm which already transported this pixel.
                 let pixel = match paint.tool {
+                    Tool::Smudge if weight == 0 => continue,
                     _ if weight == 0 => original,
                     Tool::Smudge => {
                         let pick = self.drag.sample((x - source_x) as usize + i);
                         let gain = f64::from(weight) / 65535. * paint.brush.smudge_gain();
                         if paint.mask {
-                            let mut p = original;
+                            let mut p = src[i];
                             let old = f64::from(p[3]);
                             p[3] = (old + (pick.alpha - old) * gain).round() as u16;
                             p
                         } else {
-                            pick.blend(original, gain, paint.locked)
+                            pick.blend(src[i], gain, paint.locked)
                         }
                     }
                     _ if paint.mask => paint_mask(original, ink, weight, paint.tool == Tool::Eraser),
@@ -302,8 +304,52 @@ struct Resolve<'a> {
 
 impl DualTip {
     fn density(&self, a: u16, b: u16) -> u16 {
-        let original = f32::from(a) / 65535.;
-        let target = self.mode.combine(original, f32::from(b) / 65535.);
-        unit(original + self.strength * (target - original))
+        use crate::DualMode::*;
+        // Both masks are already A16. Keep their full codes until the final
+        // interpolation: f32 can round a product onto the wrong half integer.
+        if self.strength == 1. && self.mode == Multiply { return mul(a, b); }
+        let base = f64::from(a);
+        let second = f64::from(b);
+        let x = second / 65535.;
+        let target = if b == 0 { 0. } else {
+            match self.mode {
+                Multiply => base * x,
+                Minimum => base.min(second),
+                Burn => (base + second - 65535.).max(0.),
+                Subtract => (base - second).max(0.),
+                Overlay => base * x * (2. - x),
+                Hard if b < 32768 => base * 2. * x * x,
+                Hard => base * (1. - 2. * (1. - x).powi(2)),
+                Screen => base * x.sqrt(),
+                Mix if a >= 65535 - b => base,
+                Mix => 0.,
+            }
+        };
+        (base + f64::from(self.strength) * (target - base)).round() as u16
     }
+}
+
+#[test]
+fn independent_modes_preserve_zero_and_the_exact_complement_boundary() {
+    use crate::DualMode::*;
+    let mut tip = DualTip::default();
+    // Primary = 2/3, secondary = 1/3. In Mix the exact complement
+    // belongs to the opaque side of the threshold.
+    for (mode, expected) in [
+        (Multiply, 14563), (Minimum, 21845), (Burn, 0), (Subtract, 21845),
+        (Overlay, 24272), (Hard, 9709), (Screen, (43690. / 3_f64.sqrt()).round() as u16),
+        (Mix, 43690),
+    ] {
+        tip.mode = mode;
+        assert_eq!(tip.density(43690, 21845), expected, "{mode:?}");
+        assert_eq!(tip.density(43690, 0), 0);
+        assert_eq!(tip.density(0, 21845), 0);
+    }
+    assert_eq!(tip.density(43690, 21844), 0);
+    tip.mode = Multiply;
+    tip.strength = 0.5;
+    // In the second case the blend target is just over 0.5, so rounding
+    // it first would yield 2 instead of rounding 1.25 to 1.
+    assert_eq!(tip.density(1, 32767), 1);
+    assert_eq!(tip.density(2, 16384), 1);
 }
