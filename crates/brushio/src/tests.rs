@@ -9,6 +9,53 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 mod abr_transfer;
 
 #[test]
+fn desktop_pigment_modes_keep_explicit_zero_and_yield_to_the_toolbar() {
+    use mousedraw_ink::{blend::Blend,PaintMode};
+    let mut raw = json!({"tip":"round","painter":{"version":1,"enabled":true}});
+    for &mode in &Blend::ALL[2..] {
+        raw["painter"]["pigment"] = json!(mode.code());
+        for amount in [0.,0.35,1.] {
+            raw["painter"]["blendIntensity"] = json!(amount);
+            let mut b = legacy_parameters(&raw).unwrap();
+            let p = b.controls.pigment.unwrap();
+            assert_eq!((p.mode,p.strength),(mode,amount));
+            assert_eq!(b.ink_mode(),if amount == 0. { PaintMode::default() } else { PaintMode::Color(mode) });
+            b.paint_mode = PaintMode::Behind;
+            assert_eq!(b.ink_mode(),PaintMode::Behind);
+            assert_eq!(b.pigment_strength(),1.);
+            assert!(b.for_precision(true).controls.pigment.is_none());
+        }
+    }
+    for bad in ["dissolve","unknown"] {
+        raw["painter"]["pigment"] = json!(bad);
+        assert!(legacy_parameters(&raw).is_err());
+    }
+    raw["painter"]["pigment"] = json!("multiply");
+    raw["painter"]["enabled"] = json!(false);
+    assert!(legacy_parameters(&raw).unwrap().controls.pigment.is_none());
+}
+
+#[test]
+fn numeric_import_modes_offer_a_manual_suggestion_without_changing_the_stroke() {
+    use mousedraw_ink::{blend::Blend,PaintMode};
+    for (id,expected) in [(2,Some(Blend::Multiply)),(3,Some(Blend::ColorBurn)),(91,None)] {
+        let mut raw = parameters();
+        raw["stroke-properties"]["blendmode"] = json!(id);
+        raw["stroke-properties"]["blendmode-intensity"] = json!(0.42);
+        let bytes = zip(&[("properties.json",raw.to_string().as_bytes())]);
+        let imported = import("generated.prbr",&bytes).unwrap().remove(0).brush;
+        let old = legacy_parameters(&json!({"tip":"round","inputMethod":id,
+            "painter":{"enabled":true,"version":1,"blendIntensity":0.42}})).unwrap();
+        for b in [imported,old] {
+            let p = b.controls.pigment.unwrap();
+            assert_eq!((p.mode,p.strength,p.suggestion),(Blend::Normal,0.42,expected));
+            assert_eq!(b.ink_mode(),PaintMode::default());
+            assert!(b.for_precision(true).controls.pigment.is_none());
+        }
+    }
+}
+
+#[test]
 fn desktop_advanced_wetness_with_no_painter_uses_contact_pickup_only_for_live_sections() {
     let mut raw = json!({"tip":"round","wet":0.5,"size":14,"smoothing":0,
         "advanced":{"enabled":true,"color":{"enabled":true,"hue":34}}});

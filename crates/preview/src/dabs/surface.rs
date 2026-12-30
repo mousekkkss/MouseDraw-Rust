@@ -109,7 +109,7 @@ fn paint_surface(
         // The irreversible colour operations are applied once to the growth of
         // the deposit over its untouched base, just like the canonical pen.
         if spec.tool == Tool::Brush
-            && spec.brush.paint_mode.index() != 0
+            && spec.brush.ink_mode().index() != 0
             && let Some(s) = &mut stroke.substrate
         {
             let [x, y, w, h] = s.crop;
@@ -491,11 +491,17 @@ impl Backdrop {
             }
         };
         let ink = if spec.tool == Tool::Brush {
-            1 + spec.brush.paint_mode.index()
+            1 + spec.brush.ink_mode().index()
         } else {
             0
         };
-        let bits = (ink << 8)
+        // Bits 0..7 are layer flags, 8..15 the ink operation. Store the
+        // inverse pigment gain in the spare top word. Zero keeps the old
+        // full-strength path, including all normal toolbar modes.
+        let inverse = if spec.tool == Tool::Brush {
+            ((1. - spec.brush.pigment_strength()) * 65535.).round() as u32
+        } else { 0 };
+        let bits = (inverse << 16) | (ink << 8)
             | u32::from(layer.alpha_lock)
             | (u32::from(spec.brush.sample_lower) << 1)
             | (u32::from(!below.is_empty()) << 2);

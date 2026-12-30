@@ -652,8 +652,8 @@ impl Sheet {
                 let result = if weight == 0 { original }
                 else if mask { paint_mask(original, paint, weight, pen.tool == Tool::Eraser) }
                 else if pen.tool == Tool::Eraser { erase(original, weight) }
-                else if b.paint_mode != Default::default() {
-                    b.paint_mode.ink(original, paint, weight, locked, at, y)
+                else if b.ink_mode() != Default::default() {
+                    b.lay_ink(original, paint, weight, locked, at, y)
                 } else { over(original, paint, weight, locked) };
                 if result != old[i] {
                     output[i] = result;

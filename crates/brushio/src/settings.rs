@@ -74,6 +74,20 @@ fn wet_edges(strength: f32, width: f32) -> Option<mousedraw_ink::WetEdges> {
     (strength > 0.).then_some(mousedraw_ink::WetEdges { strength, width: width.clamp(0.01, 0.45) })
 }
 
+fn pigment(name: &str, amount:f32, hint:&Value) -> Option<mousedraw_ink::Pigment> {
+    use mousedraw_ink::blend::Blend;
+    let mode = (name.len()<=48).then(|| Blend::from_code(name)).flatten()
+        .filter(|m| *m != Blend::Dissolve).unwrap_or(Blend::Normal);
+    // The numeric identifiers in painter archives are hints only. The
+    // operator must choose a mode explicitly before it can alter the ink.
+    let suggestion = match hint.as_f64() {
+        Some(2.) => Some(Blend::Multiply),
+        Some(3.) => Some(Blend::ColorBurn),
+        _ => None,
+    };
+    mousedraw_ink::Pigment { mode, strength:amount, suggestion }.normalized()
+}
+
 pub(super) const SMUDGE_POWER: f64 = 0.55;
 
 fn tool_values(size: f32, opacity: f32, flow: f32) -> ToolSettings {
@@ -419,6 +433,7 @@ pub(crate) fn painter(
     brush.controls.wet_edges = wet_edges(unit(stroke, "wet-edges", 0.), 0.12);
     brush.controls.head_profile = head_profile(&source["head - profile"], &mut preset);
     brush.controls.deposition = deposition(stroke, "glaze-strokes");
+    brush.controls.pigment = pigment("",unit(stroke,"blendmode-intensity",1.),&stroke["blendmode"]);
     let source_effect = procedural_paper
         || (brush.rotation != 0. && (brush.grain > 0. || head_name.ends_with("head_ink_bleed")))
         || ["adhesion","glaze-strokes","wet-edges"].iter().any(|key|unit(stroke,key,0.)>0.)
@@ -733,6 +748,14 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     }
     if flag(painter, "enabled") {
         b.controls.head_profile = head_profile(&painter["profile"], &mut preset);
+        let mode = text(painter,"pigment");
+        b.controls.pigment = pigment(mode,unit(painter,"blendIntensity",1.),&raw["inputMethod"]);
+        if !matches!(mode,""|"source-over"|"normal") && b.ink_mode() == Default::default()
+            && b.controls.pigment.is_none_or(|p| p.mode == mousedraw_ink::blend::Blend::Normal)
+        {
+            if parameters { return Err("无法回放未知的颜料混合模式".into()); }
+            preset.warn("未识别的颜料混合模式，已保留工具栏设置");
+        }
         b.controls.deposition = deposition(painter, "glaze");
         b.controls.wet_edges = wet_edges(unit(painter, "wetEdges", 0.), 0.12);
         b.flat_deposit=text(painter,"deposit")=="flat";

@@ -64,6 +64,16 @@ pub(super) fn supports(v: &Value) -> bool {
     if inputs.get("contact_wash").is_some_and(|flag| !flag.is_boolean()) {
         return false;
     }
+    if let Some(mix) = inputs.get("pigment") {
+        let Some(fields)=mix.as_object() else { return false; };
+        if fields.len()>3 || !fields.keys().all(|k| matches!(k.as_str(),"mode"|"strength"|"suggestion"))
+            || !mix["mode"].as_str().is_some_and(|m| m.len()<=32 && m!="Dissolve")
+            || !mix["strength"].as_f64().is_some_and(|t| (0.0..=1.0).contains(&t))
+            || !mix["suggestion"].is_null()
+                && !matches!(mix["suggestion"].as_str(),Some("Multiply"|"ColorBurn"))
+            || serde_json::from_value::<mousedraw_ink::Pigment>(mix.clone()).is_err()
+        { return false; }
+    }
     if !inputs["smudge_flow"].is_null()
         && !inputs["smudge_flow"].as_f64().is_some_and(|v| (0. ..=1.).contains(&v)) {
         return false;

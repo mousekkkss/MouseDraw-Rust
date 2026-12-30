@@ -245,8 +245,8 @@ impl Pass<'_> {
             paint_mask(cell.base, ink, weight, self.tool == Tool::Eraser)
         } else if self.tool == Tool::Eraser {
             erase(cell.base, weight)
-        } else if self.brush.paint_mode != Default::default() {
-            self.brush.paint_mode.ink(cell.base, ink, weight, self.locked, x, y)
+        } else if self.brush.ink_mode() != Default::default() {
+            self.brush.lay_ink(cell.base, ink, weight, self.locked, x, y)
         } else {
             over(cell.base, ink, weight, self.locked)
         }

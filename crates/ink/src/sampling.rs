@@ -62,6 +62,7 @@ impl Brush {
             || self.controls.pigment_jitter != [0.; 2]
             || self.rolls_unmixed_background()
             || self.controls.contact_wash
+            || self.controls.pigment.is_some()
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
@@ -154,6 +155,11 @@ impl Brush {
     /// semantics, including when switching from a 16-bit to an 8-bit document.
     /// Repeating this on an already resolved copy is a no-op.
     pub fn for_precision(mut self, sixteen: bool) -> Self {
+        // Keep unconfirmed suggestions, zero gain and overridden choices in
+        // the editable preset. A transient stroke can omit these unused fields.
+        if self.controls.pigment.is_some() && self.ink_mode() == self.paint_mode {
+            self.controls.pigment = None;
+        }
         let painter = self.sampling.is_legacy_painter();
         if self.sampling == Sampling::Legacy || painter {
             // A plain desktop paper mask was applied after the classic

@@ -322,8 +322,8 @@ impl Raster {
                     }
                     _ if paint.mask => paint_mask(original, ink, weight, paint.tool == Tool::Eraser),
                     Tool::Eraser => erase(original, weight),
-                    Tool::Brush if paint.brush.paint_mode != crate::PaintMode::default() => {
-                        paint.brush.paint_mode.ink(original, ink, weight, paint.locked, x + i as u32, y)
+                    Tool::Brush if paint.brush.ink_mode() != crate::PaintMode::default() => {
+                        paint.brush.lay_ink(original, ink, weight, paint.locked, x + i as u32, y)
                     }
                     Tool::Brush => over(original, ink, weight, paint.locked),
                 };

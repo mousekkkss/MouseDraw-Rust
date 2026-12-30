@@ -146,7 +146,19 @@ fn mounted_ink(base:vec4f,deposit:vec4f,mode:u32,doc:vec2f)->vec4f {
     if mode==27u {return base+deposit*(1.0-base.a);}
     var prior=word_color(base);
     if locked {prior.a=WORD;}
-    let output=composite(prior,word_color(deposit),WORD,mode,vec2u(max(doc,vec2f(0.0))));
+    let source=word_color(deposit);
+    let reduction=params.effect.y>>16u;
+    if reduction>0u && prior.a>0u && source.a>0u && mode>1u && mode<27u {
+        let dst=vec4f(prior)/ONE;
+        let top=vec4f(source)/ONE;
+        let kept=dst.a*(1.0-top.a);
+        let total=kept+top.a;
+        let fraction=dst.a*(1.0-f32(reduction)/ONE);
+        let mixed=mix(top.rgb,intersection(mode,vec3f(prior.rgb),vec3f(source.rgb)),fraction);
+        let alpha=select(total,base.a,locked);
+        return vec4f((dst.rgb*kept+mixed*top.a)*(alpha/total),alpha);
+    }
+    let output=composite(prior,source,WORD,mode,vec2u(max(doc,vec2f(0.0))));
     let alpha=select(f32(output.a)/ONE,base.a,locked);
     return vec4f(vec3f(output.rgb)*(alpha/ONE),alpha);
 }
@@ -190,7 +202,7 @@ fn contact_at(point:vec2i)->Contact {
                 original=substrate(stroke_start,q);
             }
             let locked=(params.effect.y & 1u)!=0u;
-            let brush=(params.effect.y>>8u)==1u;
+            let brush=((params.effect.y>>8u)&255u)==1u;
             let end_alpha=select(1.0,original.a,locked);
             let end=select(vec4f(0.0),vec4f(fresh.rgb/fresh.a,1.0)*end_alpha,brush);
             let candidate=mix(original,end,cap*fresh.a);
@@ -202,7 +214,7 @@ fn contact_at(point:vec2i)->Contact {
         var goal=change.goal;
         if params.effect.x==4u {goal=max(old,fresh*cap);}
         let weight=clamp((goal.a-old.a)/max(1.0-old.a,1.0e-7),0.0,1.0);
-        let ink=params.effect.y>>8u;
+        let ink=(params.effect.y>>8u)&255u;
         if ink>1u {
             a=mounted_ink(paint,old,ink-1u,doc);
             difference=mounted_ink(paint,goal,ink-1u,doc)-a;

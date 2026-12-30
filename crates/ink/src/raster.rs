@@ -288,7 +288,7 @@ impl Raster {
         let wet = brush.has_wet_edges(tool);
         let locked = !mask_paint && surface.alpha_lock();
         let custom =
-            tool == Tool::Brush && !mask_paint && brush.paint_mode != crate::PaintMode::default();
+            tool == Tool::Brush && !mask_paint && brush.ink_mode() != crate::PaintMode::default();
         if custom
             && locked
             && matches!(
@@ -629,9 +629,7 @@ impl Raster {
                             paint_mask(base, paint, weight, tool == Tool::Eraser)
                         }
                         Tool::Brush if custom => {
-                            brush
-                                .paint_mode
-                                .ink(base, paint, weight, locked, x + i as u32, y)
+                            brush.lay_ink(base, paint, weight, locked, x + i as u32, y)
                         }
                         Tool::Brush if weight == u16::MAX && !locked => {
                             [paint[0], paint[1], paint[2], weight]

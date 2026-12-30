@@ -921,6 +921,43 @@ fn calibrated_thresholds_travel_as_exact_tiles_once_and_survive_mds() {
 }
 
 #[test]
+fn active_pigment_falls_back_to_exact_tiles_while_toolbar_strokes_stay_portable() {
+    use mousedraw_ink::{blend::Blend,PaintMode,Pigment};
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut h = host(Document::new(256,128,depth).unwrap());
+        let mut sender = attach(&mut h,5);
+        let mut peer = attach(&mut h,6);
+        for i in 0..4u64 {
+            let mut spec = stroke(123+i,36.+2.*i as f32);
+            let mut b = spec.spec.brush;
+            if i != 0 {
+                b.controls.pigment = Some(Pigment {
+                    mode: Blend::Multiply, strength: if i==3 {0.} else {0.375}, suggestion:None
+                });
+            }
+            if i==2 { b.paint_mode = PaintMode::Color(Blend::Screen); }
+            spec.spec.brush = b.for_precision(depth==Depth::Sixteen);
+            assert_eq!(spec.portable(),i != 1);
+            assert_eq!(postcard::to_allocvec(&spec).is_ok(),i != 1);
+            ink(&mut sender,spec);
+            let expected=fingerprint(sender.doc().unwrap());
+            let packet=wire(sender.drain().pop().unwrap());
+            assert!(matches!(&packet.body,Body::Offer(_,ops) if ops.len()==1 &&
+                if i==1 {matches!(ops[0].action,Action::Tiles(_))}
+                else {matches!(ops[0].action,Action::Ink(_))}));
+            h.receive(5,packet.clone()).unwrap();
+            h.receive(5,packet).unwrap();
+            settle(&mut h,&mut sender);
+            settle(&mut h,&mut peer);
+            equal(&h,&sender);
+            equal(&h,&peer);
+            assert_eq!(h.revision(),i+1);
+            assert_eq!(fingerprint(h.doc()),expected);
+        }
+    }
+}
+
+#[test]
 fn independent_contact_wash_sends_exact_tiles_and_restores_legacy_ink_when_off() {
     for depth in [Depth::Eight,Depth::Sixteen] {
         let mut h = host(Document::new(256,128,depth).unwrap());
@@ -1048,6 +1085,11 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     c.contact_wash = true;
     assert!(postcard::to_allocvec(c).is_err());
     c.contact_wash = false;
+    c.pigment = Some(mousedraw_ink::Pigment {
+        mode:mousedraw_ink::blend::Blend::Multiply, ..Default::default()
+    });
+    assert!(postcard::to_allocvec(c).is_err());
+    c.pigment = None;
     assert_eq!(postcard::to_allocvec(&(&*c, 0x9AD5u16)).unwrap(), frozen);
     c.paper_motion = Some(mousedraw_ink::PaperMotion { phase:0.6,..Default::default() });
     assert!(postcard::to_allocvec(c).is_err());

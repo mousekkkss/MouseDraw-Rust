@@ -45,6 +45,8 @@ impl Editor{
         let seed=spec.seed;
         spec.color=[65535;4];spec.tool=Tool::Brush;
         spec.brush.paint_mode=PaintMode::default();
+        spec.brush.controls.pigment=None;spec.brush.controls.contact_wash=false;
+        spec.brush.dilution=0.;
         spec.brush.wetness=0.;spec.brush.wet_alpha=false;spec.brush.color_pickup=0.;
         spec.brush.bleed_spread=0.;spec.brush.bleed_glaze=0.;spec.brush.sample_lower=false;
         if !self.begin(spec){return false;}
@@ -217,6 +219,23 @@ mod tests{
             tool:Tool::Brush,brush:Brush{size:24.,pressure_size:false,hardness:1.,..Default::default()},
             color:[109,22,77,65535],seed:133,
         }
+    }
+    #[test]
+    fn history_coverage_ignores_colour_pickup_and_stored_pigment(){
+        let (d,src)=example();
+        let mut pen=spec();
+        pen.brush.controls.pigment=Some(mousedraw_ink::Pigment {
+            mode:Blend::Multiply,strength:0.77,..Default::default()
+        });
+        pen.brush.wetness=0.64;
+        pen.brush.controls.contact_wash=true;
+        pen.brush.dilution=0.41;
+        pen.brush.wet_alpha=true;
+        let mut e=Editor::new(d);
+        assert!(e.begin_history(pen,src.clone()));
+        e.push(InkPoint::new(127.5,7.5,1.,1));
+        assert!(e.end());
+        assert_eq!(e.doc().current_plane().pixel(127,7),src.pixels.pixel(127,7));
     }
     #[test]
     fn source_fill_retains_low_words_selection_and_alpha_lock(){

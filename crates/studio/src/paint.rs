@@ -55,6 +55,7 @@ impl DisplayInk {
         // A primary-only preview would paint an extra coat in the holes
         // left by a separately spaced second tip. Stream actual worker tiles.
         let preview = !brush.independent_dual()
+            && (spec.tool != Tool::Brush || brush.ink_mode() == brush.paint_mode)
             && (spec.tool != Tool::Smudge || !brush.requires_smudge_tiles())
             && !brush.has_deposition(spec.tool)
             && !brush.path_geometry(spec.tool)
@@ -78,7 +79,7 @@ impl DisplayInk {
                 .find(|l| l.visible)
                 .is_some_and(|l| l.id == doc.active);
         let predict =
-            preview && opaque && !layer.alpha_lock && brush.paint_mode == Default::default();
+            preview && opaque && !layer.alpha_lock && brush.ink_mode() == Default::default();
         let sampler = if preview {
             let mut local = brush.clone();
             if (local.has_procedural() || local.has_head_profile()) && !local.attach_prepared() {
@@ -891,7 +892,7 @@ impl Paint {
             }
             let brush = &trail.spec.brush;
             let wet = trail.spec.tool != Tool::Brush
-                || brush.paint_mode != mousedraw_ink::PaintMode::default()
+                || brush.ink_mode() != mousedraw_ink::PaintMode::default()
                 || layer.alpha_lock
                 || brush.color_pickup > 0.
                 || brush.wetness > 0.
@@ -977,6 +978,22 @@ mod tests {
     mod fence;
     mod segments;
     mod overlap;
+
+    #[test]
+    fn active_pigment_uses_authoritative_frames_instead_of_a_normal_colour_prediction() {
+        let doc = Document::new(128, 32, Depth::Sixteen).unwrap();
+        let p = InkPoint::new(25.,18.,0.6,13000);
+        let brush=Brush { hardness:1.,..Default::default() };
+        let mut s=StrokeSpec { brush, tool:Tool::Brush,color:[65535;4],seed:13 };
+        assert!(DisplayInk::new(&s,&doc,p).preview);
+        s.brush.controls.pigment=Some(mousedraw_ink::Pigment {
+            mode:mousedraw_canvas::Blend::Multiply,strength:0.41,..Default::default()
+        });
+        let ink=DisplayInk::new(&s,&doc,p);
+        assert!(!ink.preview && !ink.predict && ink.sampler.is_none());
+        s.brush.controls.pigment.as_mut().unwrap().strength=0.;
+        assert!(DisplayInk::new(&s,&doc,p).preview);
+    }
 
     #[test]
     fn a_scattered_pickup_is_never_shown_as_individual_drags() {

@@ -1,6 +1,6 @@
 //! Straight-alpha compositing. Mode codes follow the workbench's layer order.
 //! Shared by the pen, layers, picking, flattening, import and export.
-use crate::Color;
+use crate::{Brush, Color};
 use serde::{Deserialize, Serialize};
 
 macro_rules! modes {
@@ -56,6 +56,30 @@ impl Default for Blend {
         Self::Normal
     }
 }
+/// Brush-local interaction with the original layer colour. A numeric code
+/// from an external preset can suggest a mode, but cannot switch it on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct Pigment {
+    pub mode: Blend,
+    pub strength: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Blend>,
+}
+
+impl Default for Pigment {
+    fn default() -> Self {
+        Self { mode:Blend::Normal, strength:1., suggestion:None }
+    }
+}
+
+impl Pigment {
+    pub fn normalized(mut self) -> Option<Self> {
+        self.strength = crate::fraction(self.strength);
+        if self.mode == Blend::Dissolve { self.mode = Blend::Normal; }
+        self.suggestion = self.suggestion.filter(|m| matches!(m,Blend::Multiply | Blend::ColorBurn));
+        (self != Self::default()).then_some(self)
+    }
+}
 /// Behind and clear are tools for writing a layer and never layer modes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PaintMode {
@@ -90,9 +114,30 @@ impl PaintMode {
             Self::Clear => 28,
         }
     }
+}
+
+impl Brush {
     #[inline]
-    pub(crate) fn ink(
-        self,
+    fn coating(&self) -> (PaintMode,f32) {
+        if self.paint_mode == PaintMode::default()
+            && let Some(p) = self.controls.pigment
+            && !matches!(p.mode,Blend::Normal | Blend::Dissolve)
+            && p.strength > 0.
+        {
+            (PaintMode::Color(p.mode), p.strength.min(1.))
+        } else { (self.paint_mode,1.) }
+    }
+
+    /// A non-normal toolbar choice wins over the stored pigment.
+    #[inline]
+    pub fn ink_mode(&self) -> PaintMode { self.coating().0 }
+
+    #[inline]
+    pub fn pigment_strength(&self) -> f32 { self.coating().1 }
+
+    #[inline]
+    pub(crate) fn lay_ink(
+        &self,
         mut base: Color,
         mut src: Color,
         weight: u16,
@@ -100,24 +145,25 @@ impl PaintMode {
         x: u32,
         y: u32,
     ) -> Color {
-        if lock && (base[3] == 0 || !matches!(self, Self::Color(_))) {
+        let (paint, strength) = self.coating();
+        if lock && (base[3] == 0 || !matches!(paint, PaintMode::Color(_))) {
             return base;
         }
         src[3] = weight;
-        match self {
-            Self::Color(mode) => {
+        match paint {
+            PaintMode::Color(mode) => {
                 let alpha = base[3];
                 if lock {
                     base[3] = u16::MAX;
                 }
-                let mut out = blend_at(base, src, u16::MAX, mode, x, y);
+                let mut out = blend_strength(base, src, u16::MAX, mode, x, y, f64::from(strength));
                 if lock {
                     out[3] = alpha;
                 }
                 out
             }
-            Self::Behind => blend_at(src, base, u16::MAX, Blend::Normal, x, y),
-            Self::Clear => crate::color::erase(base, weight),
+            PaintMode::Behind => blend_at(src, base, u16::MAX, Blend::Normal, x, y),
+            PaintMode::Clear => crate::color::erase(base, weight),
         }
     }
 }
@@ -288,6 +334,11 @@ pub fn blend(back: Color, src: Color, opacity: u16, mode: Blend) -> Color {
 /// until the last conversion to a 16-bit output word.
 #[inline]
 pub fn blend_at(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32) -> Color {
+    blend_strength(d,s,opacity,mode,x,y,1.)
+}
+
+#[inline]
+fn blend_strength(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32, strength:f64) -> Color {
     if s[3] == 0 || opacity == 0 {
         return d;
     }
@@ -327,7 +378,10 @@ pub fn blend_at(d: Color, s: Color, opacity: u16, mode: Blend, x: u32, y: u32) -
     let mixed = intersection(mode, a, b);
     let remain = da * (1. - sa);
     let cov = remain + sa;
-    let c = |i: usize| word((a[i] * remain + sa * ((1. - da) * b[i] + da * mixed[i])) / cov);
+    // Only the intersecting pigment changes. Coverage and the alpha of
+    // the untouched layer retain their full precision until the final word.
+    let influence = da * strength;
+    let c = |i: usize| word((a[i] * remain + sa * ((1. - influence) * b[i] + influence * mixed[i])) / cov);
     [c(0), c(1), c(2), word(cov)]
 }
 /// Cross-fade premultiplied results to avoid a dark fringe at group borders.

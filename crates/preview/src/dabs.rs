@@ -35,6 +35,9 @@ pub fn paint_dabs(
     if doc.edit_mask || doc.selection.is_some() || (pending.is_empty() && predicted.is_empty()) {
         return;
     }
+    if spec.tool == Tool::Brush && spec.brush.ink_mode() != spec.brush.paint_mode {
+        return paint_liquid(painter,spec,doc,corners,confirmed,pending,predicted);
+    }
     let Some(stroke) = Feedback::build(
         spec,
         doc,
@@ -455,7 +458,7 @@ impl Feedback {
         // pre-stroke layer. This works even if it crosses a much older part
         // of the same stroke after the sampler has pruned its point cache.
         let anchored = continuous && matches!(grid, Grid::Stroke(_))
-            && (spec.tool == Tool::Eraser || brush.paint_mode == Default::default());
+            && (spec.tool == Tool::Eraser || brush.ink_mode() == Default::default());
         let substrate = if liquid {
             let mut source=surface::Backdrop::capture(
                 doc, spec, map, area, &batch, layer_gain, continuous,
@@ -472,7 +475,7 @@ impl Feedback {
         } else if continuous && !confirmed.is_empty() {
             prepare.visible = area;
             prepare.contour(&mut batch, None, confirmed, &[]);
-        } else if (dynamic || cap < 1. || brush.paint_mode.index() != 0) && spec.tool != Tool::Smudge {
+        } else if (dynamic || cap < 1. || brush.ink_mode().index() != 0) && spec.tool != Tool::Smudge {
             prepare.visible = area;
             for d in confirmed {
                 // Reject distant confirmed history before trigonometry or

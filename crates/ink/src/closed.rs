@@ -321,8 +321,8 @@ impl Closed {
                         let result = if weight == 0 { orig }
                         else if mask { paint_mask(orig,color,weight,erasing) }
                         else if erasing { erase(orig,weight) }
-                        else if brush.paint_mode != Default::default() {
-                            brush.paint_mode.ink(orig,color,weight,lock,at,y)
+                        else if brush.ink_mode() != Default::default() {
+                            brush.lay_ink(orig,color,weight,lock,at,y)
                         } else { over(orig,color,weight,lock) };
                         output[k] = result;
                         if result != before[k] { left=left.min(k); right=k+1; }

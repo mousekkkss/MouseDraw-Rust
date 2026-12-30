@@ -763,6 +763,36 @@ fn paper_controls(ui: &mut Ui, b: &mut Brush) {
     b.controls.paper_motion = (motion != PaperMotion::default()).then_some(motion);
 }
 
+fn pigment_settings(ui:&mut Ui,b:&mut Brush) {
+    use mousedraw_ink::blend::Blend;
+    let mut pigment = b.controls.pigment.unwrap_or_default();
+    let title = |mode:Blend| if mode == Blend::Normal { "跟随工具栏" } else { mode.name() };
+    ui.strong("颜料混合模式");
+    egui::ComboBox::from_id_salt("paint-pigment")
+        .selected_text(title(pigment.mode))
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for &mode in Blend::ALL {
+                if mode != Blend::Dissolve {
+                    ui.selectable_value(&mut pigment.mode,mode,title(mode));
+                }
+            }
+        });
+    if pigment.mode == Blend::Normal && let Some(hint)=pigment.suggestion {
+        ui.horizontal_wrapped(|ui| {
+            ui.small("导入建议");
+            if ui.button(hint.name()).clicked() { pigment.mode=hint; }
+        });
+    }
+    fraction(ui, "混合强度", &mut pigment.strength);
+    if b.paint_mode != Default::default() {
+        ui.small(format!("工具栏的“{}”优先。切回正常后使用此处的颜料模式。",b.paint_mode.name()));
+    } else if pigment.mode != Blend::Normal {
+        ui.small("强度只控制颜料与底色的混合，不改变笔迹透明度。");
+    }
+    b.controls.pigment=pigment.normalized();
+}
+
 fn ribbon_switch(ui: &mut Ui, b: &mut Brush) -> bool {
     if !b.tip_at(0).is_some_and(|t| !t.is_generated()) {
         return false;
@@ -897,6 +927,7 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                 ui.small("逐印湿色需要湿度大于零。混色、稀释和拾取透明度优先使用原有混色方式。");
             }
             fraction(ui, "颜料耗尽", &mut b.dryout);
+            if tool == Tool::Brush { pigment_settings(ui,b); }
             ui.strong("笔尖深浅曲线");
             ui.push_id("material-profile",|ui|curve_graph(ui,&mut b.controls.head_profile,&mut cat.curve_drag));
             if ui.button("笔压、速度和倾角曲线").clicked() {

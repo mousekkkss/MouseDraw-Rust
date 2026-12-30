@@ -431,6 +431,38 @@ fn twenty_nine_ink_modes_match_the_authoritative_deposit() {
         }
         assert_eq!(actual[2], upper);
     }
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        compare_pigment_strength(&mut gpu,depth);
+    }
+}
+
+fn compare_pigment_strength(gpu:&mut TestGpu,depth:Depth) {
+    use mousedraw_ink::{blend::Blend,Pigment};
+    let mut doc = stack([102,150,204,143],[38,81,162,255]);
+    doc.depth = depth;
+    doc.layers[1].alpha_lock = depth == Depth::Eight;
+    let base=mousedraw_canvas::rgba8(mousedraw_canvas::sample(&doc,31,25,false));
+    let all=Rect::from_min_max(VIEW[0],VIEW[2]);
+    for &mode in &Blend::ALL[2..] {
+        let mut b=Brush { size:20.,opacity:0.58,..Brush::studio_default(Tool::Brush) };
+        b.controls.pigment = Some(Pigment {mode,strength:0.375,suggestion:None});
+        let s=spec(b.for_precision(depth==Depth::Sixteen));
+        let mark=first_mark(&s,pos2(31.5,25.5));
+        let actual = gpu.draw(|p| {
+            p.rect_filled(all,0.,egui::Color32::from_rgb(base[0],base[1],base[2]));
+            mousedraw_preview::paint_dabs(p,&s,&doc,VIEW,&[],&[mark],&[]);
+        });
+        let mut truth=Editor::new(doc.clone());
+        assert!(truth.begin(s));
+        truth.push(InkPoint::new(31.5,25.5,1.,1000));
+        truth.end();
+        let expected=mousedraw_canvas::rgba8(mousedraw_canvas::sample(truth.doc(),31,25,false));
+        let pixel=actual[25*64+31];
+        for c in 0..4 {
+            assert!(pixel[c].abs_diff(expected[c])<=2,"{depth:?} / {mode:?}: {pixel:?} {expected:?}");
+        }
+        assert_eq!(actual[2],base);
+    }
 }
 
 #[test]

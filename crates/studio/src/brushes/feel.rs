@@ -849,6 +849,31 @@ mod tests {
     }
 
     #[test]
+    fn pigment_strength_and_suggestion_survive_undo_bypass_and_reopening() {
+        use mousedraw_ink::{blend::Blend,PaintMode,Pigment};
+        let mut cat = Catalogue::new(Path::new(""));
+        let mut d = open(&mut cat);
+        let before = d.value.clone();
+        let p = Pigment {mode:Blend::Multiply,strength:0.34,suggestion:Some(Blend::ColorBurn)};
+        d.value.brush.controls.pigment = Some(p);
+        d.record(before,Group::Single,0.5);
+        d.step(false);
+        assert!(d.value.brush.controls.pigment.is_none());
+        d.step(true);
+        d.value.bypass = true;
+        let live = cat.apply_draft(&d,false).unwrap();
+        assert_eq!(live.ink_mode(),PaintMode::Color(Blend::Multiply));
+        assert_eq!(live.pigment_strength(),p.strength);
+        let data = serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices = serde_json::from_slice(&data).unwrap();
+        let mut reopened = open(&mut cat);
+        reopened.value.brush.paint_mode = PaintMode::Clear;
+        assert_eq!(reopened.value.effective().ink_mode(),PaintMode::Clear);
+        reopened.value.brush.paint_mode = PaintMode::default();
+        assert_eq!(reopened.value.effective().controls.pigment,Some(p));
+    }
+
+    #[test]
     fn primary_contact_wash_survives_pausing_advanced_colour_and_reopening() {
         let mut cat = Catalogue::new(Path::new(""));
         let mut d = open(&mut cat);

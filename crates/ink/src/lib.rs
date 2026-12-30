@@ -24,7 +24,7 @@
 #![forbid(unsafe_code)]
 
 pub mod blend;
-pub use blend::PaintMode;
+pub use blend::{PaintMode,Pigment};
 mod color;
 mod closed;
 mod contour;
@@ -527,7 +527,7 @@ impl Brush {
             && !self.has_ribbon()
             && !self.needs_length()
             && !self.uses_liquid()
-            && self.paint_mode == PaintMode::default()
+            && self.ink_mode() == PaintMode::default()
             && self.shape == TipShape::Round
             && self.size <= 512.
             && self.ratio == 1.

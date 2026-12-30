@@ -83,6 +83,8 @@ pub struct Controls {
     /// original layer pixel at each scattered contact after colour dynamics.
     #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
     pub contact_wash: bool,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
+    pub pigment: Option<crate::Pigment>,
 }
 
 fn no_pigment(scales: &[f32; 2]) -> bool {
@@ -130,6 +132,7 @@ impl<'de> Deserialize<'de> for Controls {
                 mirror_jitter: [false; 2],
                 pigment_jitter: [0.; 2],
                 contact_wash: false,
+                pigment: None,
             });
         }
         #[derive(Default, Deserialize)]
@@ -159,6 +162,7 @@ impl<'de> Deserialize<'de> for Controls {
             mirror_jitter: [bool; 2],
             pigment_jitter: [f32; 2],
             contact_wash: bool,
+            pigment: Option<crate::Pigment>,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -176,6 +180,7 @@ impl<'de> Deserialize<'de> for Controls {
             mirror_jitter: c.mirror_jitter,
             pigment_jitter: c.pigment_jitter,
             contact_wash: c.contact_wash,
+            pigment: c.pigment,
         })
     }
 }
@@ -200,14 +205,15 @@ impl Default for Controls {
             mirror_jitter: [false; 2],
             pigment_jitter: [0.; 2],
             contact_wash: false,
+            pigment: None,
         }
     }
 }
 
 impl Controls {
-    /// A gain-only adjustment cannot change the active stamp walker.
+    /// Gain-only and final colour adjustments cannot change the stamp walker.
     pub(crate) fn plain(&self) -> bool {
-        *self == Self { smudge_flow: self.smudge_flow, ..Self::default() }
+        *self == Self { smudge_flow: self.smudge_flow, pigment:self.pigment, ..Self::default() }
     }
 
     pub(crate) fn normalize(&mut self) {
@@ -228,6 +234,7 @@ impl Controls {
         self.paper_recipe = self.paper_recipe.take().and_then(crate::PaperRecipe::normalized);
         self.smudge_flow = self.smudge_flow.map(|v| finite(v, 1.).clamp(0., 1.)).filter(|v| *v < 1.);
         self.pigment_jitter = self.pigment_jitter.map(fraction);
+        self.pigment = self.pigment.and_then(crate::Pigment::normalized);
         self.head_profile.normalize();
         if self.head_profile.0.as_slice() == [[0., 0.], [1., 1.]] {
             self.head_profile.0.clear();

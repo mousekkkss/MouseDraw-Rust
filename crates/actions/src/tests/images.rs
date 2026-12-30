@@ -37,6 +37,29 @@ fn local_ink_reopens_without_embedded_images_and_renders_identically_at_both_dep
 }
 
 #[test]
+fn pigment_actions_preserve_source_references_and_reject_invalid_modes() {
+    use mousedraw_ink::{blend::Blend,Pigment};
+    let mut b = pictured();
+    let (_, old) = recorded(&b);
+    assert!(old["native"]["brush"]["controls"].get("pigment").is_none());
+    b.controls.pigment = Some(Pigment {
+        mode: Blend::Multiply, strength:0.42, suggestion:Some(Blend::ColorBurn)
+    });
+    let (_, current) = recorded(&b);
+    assert_eq!(old["localImages"],current["localImages"]);
+    assert_replays(b);
+    for bad in [json!(null),json!(1),json!({"mode":"Dissolve","strength":0.5}),
+        json!({"mode":"Normal","strength":1.01}),json!({"mode":"Add","strength":-0.5}),
+        json!({"mode":"Add","strength":0.5,"suggestion":"Color"}),
+        json!({"mode":"Multiply","file":"x","strength":1}),
+        json!({"mode":"Unknown","strength":1}),json!({"mode":"Hue"})] {
+        let mut op = current.clone();
+        op["native"]["brush"]["controls"]["pigment"] = bad;
+        assert!(!Step::new("颜料混合参数损坏",op).available());
+    }
+}
+
+#[test]
 fn contact_wash_is_an_optional_strict_action_flag() {
     let mut b = pictured();
     b.wetness = 0.66;
@@ -269,7 +292,13 @@ fn assert_replays(b: Brush) {
     sources.add_brush(&pictured());
     let ctx = Context::standalone();
     for depth in [Depth::Eight, Depth::Sixteen] {
-        let doc = Document::new(13,7,depth).unwrap();
+        let mut doc = Document::new(13,7,depth).unwrap();
+        if b.controls.pigment.is_some() {
+            // A transparent surface cannot detect a discarded blend mode.
+            for y in 0..7 {
+                doc.active_mut().pixels.row_mut(0,y,13).fill([9252,15211,24672,40863]);
+            }
+        }
         let mut e = Editor::new(doc.clone());
         assert!(e.begin(spec.clone()));
         e.push_into(InkPoint::new(2.25,2.5,0.95,0),&mut Vec::new());
