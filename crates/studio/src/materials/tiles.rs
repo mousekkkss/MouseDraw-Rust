@@ -98,6 +98,7 @@ impl Shelf {
             }
             self.scroll_to = false;
         }
+        let mut visible = total..0;
         area.show_rows(ui, height, total, |ui, rows| {
             for row in rows {
                 let (strip, _) =
@@ -111,11 +112,16 @@ impl Shelf {
                         vec2(width, height),
                     );
                     if ui.is_rect_visible(r) {
+                        visible.start = visible.start.min(row);
+                        visible.end = visible.end.max(row + 1);
                         self.card_tile(ui, index, r, quick);
                     }
                 }
             }
         });
+        if !visible.is_empty() && !self.loupe && self.form.is_none() {
+            self.cache.follow_scroll(visible, cols, &self.results.list);
+        }
     }
     fn card_tile(&mut self, ui: &mut Ui, index: usize, r: Rect, quick: bool) {
         let c = color(ui);

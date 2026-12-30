@@ -1,4 +1,5 @@
 use super::*;
+mod ahead;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Key(String, u32);
@@ -10,6 +11,13 @@ enum Failure {
     Unavailable(String),
 }
 impl Failure {
+    fn decoded(ctx: &Context, error: String, retried: bool) -> Self {
+        if retried {
+            Self::Unavailable(error)
+        } else {
+            Self::RetryAt(ctx.input(|i| i.time) + 0.25)
+        }
+    }
     fn allows(&self, ctx: Option<&Context>) -> bool {
         let (Self::RetryAt(at), Some(ctx)) = (self, ctx) else {
             return false;
@@ -67,9 +75,11 @@ impl Uploads {
         }
         let slots = if self.constrained && large { 2 } else { 1 };
         if self.remaining < slots {
-            if ticket.is_finished() {
-                ctx.request_repaint();
-            }
+            // Workers publish their result and wake the UI before setting
+            // is_finished. That wake may already have triggered this frame.
+            // Retry once with a fresh quota; an unready job on that frame
+            // spends no quota and relies on its ordinary completion wake.
+            ctx.request_repaint();
             return None;
         }
         let result = ticket.try_take()?;
@@ -88,7 +98,7 @@ struct Detail {
 struct Crop {
     wanted: Option<Detail>,
     since: f64,
-    failed: bool,
+    failed: Option<Failure>,
     ticket: Option<Ticket<Decoded>>,
     ready: Option<Visual>,
     used: bool,
@@ -135,7 +145,9 @@ pub(super) struct Cache {
     ready: BTreeMap<Key, (u64, Visual)>,
     waiting: BTreeMap<Key, Ticket<Decoded>>,
     failed: BTreeMap<Key, Failure>,
+    budget: usize,
     requests: Vec<Key>,
+    ahead: ahead::Ahead,
     used: usize,
     detail: Crop,
     thumbs: u32,
@@ -171,6 +183,7 @@ impl Cache {
         self.low = low;
         self.frame = self.frame.wrapping_add(1);
         self.requests.clear();
+        self.ahead.indices.clear();
         self.detail.used = false;
         self.limit = (max_texture as u32).min(if low {
             720
@@ -226,6 +239,10 @@ impl Cache {
         }
     }
     fn restore_budget(&mut self, ctx: &Context, budget: usize) {
+        let previous = std::mem::replace(&mut self.budget, budget);
+        if budget <= previous {
+            return;
+        }
         let old = self.failed.len();
         self.failed.retain(|_, failure| {
             !matches!(failure, Failure::Budget(required) if *required <= budget)
@@ -238,8 +255,13 @@ impl Cache {
         self.detail = Crop::default();
         self.waiting.clear();
         self.failed.clear();
-        self.ready.retain(|key, _| key.1 == 960);
+        self.ahead = Default::default();
+        self.requests.clear();
+        self.ready.retain(|key, _| key.1 == 960 || (!self.low && key.1 <= 300));
         self.used = self.ready.values().map(|(_, v)| v.cost()).sum();
+        // Keep a small warm set across a quick jump to the canvas and back.
+        self.frame = self.frame.wrapping_add(1);
+        self.trim(if self.low { 6 * MIB } else { 16 * MIB });
     }
     fn key(&self, card: &Card, requested: u32) -> Key {
         let max = if self.limit == 0 { 2048 } else { self.limit };
@@ -294,11 +316,7 @@ impl Cache {
                     }
                 }
                 Err(error) => {
-                    let failure = if self.failed.contains_key(&key) {
-                        Failure::Unavailable(error)
-                    } else {
-                        Failure::RetryAt(ctx.input(|i| i.time) + 0.25)
-                    };
+                    let failure = Failure::decoded(ctx, error, self.failed.contains_key(&key));
                     self.failed.insert(key.clone(), failure);
                 }
             }
@@ -371,21 +389,25 @@ impl Cache {
             && let Some(result) = self.uploads.take(ctx, ticket, true)
         {
             self.detail.ticket = None;
-            if let Ok(data) = result {
-                let texture = ctx.load_texture(
-                    "原图局部",
-                    egui::ImageData::Color(data.image.clone()),
-                    egui::TextureOptions::NEAREST,
-                );
-                self.detail.ready = Some(Visual {
-                    pixels: data.image,
-                    texture,
-                    palette: Vec::new(),
-                    light_ink: false,
-                    thumbnail: false,
-                });
-            } else {
-                self.detail.failed = true;
+            match result {
+                Ok(data) => {
+                    self.detail.failed = None;
+                    let texture = ctx.load_texture(
+                        "原图局部",
+                        egui::ImageData::Color(data.image.clone()),
+                        egui::TextureOptions::NEAREST,
+                    );
+                    self.detail.ready = Some(Visual {
+                        pixels: data.image,
+                        texture,
+                        palette: Vec::new(),
+                        light_ink: false,
+                        thumbnail: false,
+                    });
+                }
+                Err(error) => {
+                    self.detail.failed = Some(Failure::decoded(ctx, error, self.detail.failed.is_some()));
+                }
             }
         }
         self.detail.ready.clone()
@@ -440,7 +462,8 @@ impl Desk {
             *crop = Crop::default();
             return;
         }
-        if crop.failed || crop.ready.is_some() || crop.ticket.is_some() || self.paint.busy() {
+        if crop.ready.is_some() || crop.ticket.is_some() || self.paint.busy()
+            || crop.failed.as_ref().is_some_and(|f| !f.allows(Some(ctx))) {
             return;
         }
         let Some(key) = &crop.wanted else {
@@ -494,7 +517,7 @@ impl Desk {
             Err(error) if Scheduler::queue_full(&error) => {
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
-            Err(_) => crop.failed = true,
+            Err(error) => crop.failed = Some(Failure::Unavailable(error)),
         }
     }
 
@@ -522,6 +545,7 @@ impl Desk {
         }
         let cache = &mut shelf.cache;
         cache.restore_budget(ctx, budget);
+        if !self.paint.busy() { cache.read_ahead(ctx, &shelf.cards); }
         // Dropping a ticket cancels its work. Entries scrolled out of view
         // should not monopolize all the decode slots during a fling.
         cache.waiting.retain(|key, _| cache.requests.contains(key));
@@ -541,7 +565,9 @@ impl Desk {
                 return;
             }
         };
-        cache.requests.sort_by_key(|k| std::cmp::Reverse(k.1));
+        // Small visible thumbnails go first. An expensive inspector view
+        // may then use one slot without stalling the entire first screen.
+        cache.requests.sort_by_key(|k| k.1 > 300);
         for key in cache.requests.drain(..) {
             if cache.waiting.len() >= max_jobs {
                 break;
@@ -575,7 +601,7 @@ impl Desk {
                 continue;
             }
             let lib = shelf.library.clone();
-            // Only visible cards reach here. Idle work is disabled entirely
+            // Visible cards and a bounded margin. Idle work is disabled entirely
             // at high thermal levels. Background still yields to active ink,
             // cooling, saves and the scheduler's reduced concurrency limit.
             let result = pool.submit(
@@ -602,7 +628,7 @@ impl Desk {
                     cache.waiting.insert(key, ticket);
                 }
                 Err(error) if Scheduler::queue_full(&error) => {
-                    ctx.request_repaint_after(Duration::from_millis(200));
+                    ctx.request_repaint_after(Duration::from_millis(32));
                     break;
                 }
                 Err(error) => {
