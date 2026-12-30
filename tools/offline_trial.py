@@ -132,7 +132,7 @@ def exercise(emulator, apk, report, failed):
     if "Status: ok" not in command("shell", "am", "start", "-W", "-n", ACTIVITY):
         raise failed("Trial failed to launch")
     pid = command("shell", "pidof", PACKAGE)
-    deadline = time.monotonic() + 450
+    deadline = time.monotonic() + 690
     while time.monotonic() < deadline:
         if command("shell", "pidof", PACKAGE, required=False) != pid:
             raise failed("Trial process exited or restarted")
