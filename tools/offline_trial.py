@@ -1,0 +1,134 @@
+"""Inspect only cloud-built trial packages and generate disposable AVD inputs.
+
+No serial, external file, preset directory or arbitrary input is accepted.
+The only Android connection belongs to emulator-smoke after its QEMU checks.
+"""
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import time
+import zipfile
+
+from release_android import certificate, sdk
+from release_common import require
+
+PACKAGE = "studio.mousedraw.rust.preview.dev"
+ACTIVITY = PACKAGE + "/studio.mousedraw.rust.StudioActivity"
+APK = Path("android/app/build/outputs/apk/preview/debug/app-preview-debug.apk")
+
+
+def inspect_apk(abi):
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_REF") == "refs/heads/main", "Use the manual hosted workflow")
+    require(abi in ("arm64-v8a", "x86_64") and APK.is_file() and not APK.is_symlink(), "Trial APK missing")
+    with zipfile.ZipFile(APK) as package:
+        names = package.namelist()
+        require(len(names) == len(set(names)), "Repeated APK entry")
+        require([p for p in names if p.endswith(".so")] == [f"lib/{abi}/libmousedraw_android.so"],
+                "Unexpected trial renderer")
+        require(not any(p.lower().endswith((".prbr", ".przp", ".abr", ".mds", ".mdbrush"))
+                        for p in names), "Unexpected application content")
+    badging = sdk("aapt", "dump", "badging", APK)
+    require(f"package: name='{PACKAGE}' " in badging and "application-debuggable" in badging,
+            "Expected the separate debuggable trial")
+    require("application-label:'MouseDraw Offline Trial'" in badging, "Incorrect label")
+    require(not re.search(r"(?m)^uses-permission", badging), "The offline trial must request no permissions")
+    tree = sdk("aapt", "dump", "xmltree", APK, "AndroidManifest.xml")
+    for flag in ("allowBackup", "fullBackupContent"):
+        require(re.search(rf"android:{flag}\([^)]+\)=\(type 0x12\)0x0\b", tree),
+                f"Missing disabled {flag}")
+    require("android.permission." not in tree, "Unexpected Android permission")
+    sdk("zipalign", "-c", "-P", "16", "4", APK)
+    certificate(sdk("apksigner", "verify", "--verbose", "--print-certs", APK), preview=True)
+    print(f"Verified {abi} offline preview, no permissions, backups disabled, separate package")
+    return APK
+
+
+def fixture(index):
+    props = {
+        "display-name": "Synthetic input " + str(index),
+        "head-properties": {"spacing": 0.11, "softness": 0.32 * index, "flow": 0.77},
+        "stroke-properties": {"paint-size": 28 + index * 19, "size-maximum": 1},
+        "source-properties": {}, "dynamics-properties": {},
+    }
+    if index == 1:
+        props["jitter-properties"] = {"angle": 0.2, "scatter": 0.17, "size": 0.18}
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("properties.json", json.dumps(props))
+    return base64.b64encode(stream.getvalue()).decode("ascii")
+
+
+def exercise(emulator, apk, report, failed):
+    command = emulator.command
+    if command("shell", "getprop", "ro.product.cpu.abi") != "x86_64" or apk != APK:
+        raise failed("The synthetic trial requires the disposable x86_64 emulator")
+    if "Success" not in command("install", "-t", "--no-streaming", apk, timeout=70):
+        raise failed("Trial installation failed")
+    private = f"run-as {PACKAGE} "
+    command("shell", private + "mkdir -p files/bench")
+    for index in range(2):
+        payload = fixture(index)
+        command("shell", "-T", private + f"sh -c 'base64 -d > files/bench/{index:03}.prbr'",
+                stdin=payload + "\n")
+    command("shell", "-T", private + "sh -c 'cat > files/bench/ready'", stdin="2\n")
+    if "Status: ok" not in command("shell", "am", "start", "-W", "-n", ACTIVITY):
+        raise failed("Trial failed to launch")
+    pid = command("shell", "pidof", PACKAGE)
+    deadline = time.monotonic() + 245
+    while time.monotonic() < deadline:
+        if command("shell", "pidof", PACKAGE, required=False) != pid:
+            raise failed("Trial process exited or restarted")
+        raw = command("shell", private + "cat files/bench/result.json", required=False)
+        if raw.startswith("{"):
+            break
+        time.sleep(1)
+    else:
+        emulator.app_errors(pid)
+        raise failed("Trial did not finish")
+    emulator.app_errors(pid)
+    data = json.loads(raw)
+    counts = data["counts"]
+    status = data.get("status", "")
+    if not re.fullmatch("[a-z]{1,18}", status):
+        raise failed("Invalid trial status")
+    report(f"Trial {status}, {int(counts['commits'])} commits, {int(counts['pages'])} verified pages")
+    if (status != "ok" or len(data["sheets"]) != 2 or counts["imported"] != 4
+            or counts["changed_imported"] != 4 or counts["rejected"] != 0
+            or counts["controls"] != 16 or counts["commits"] != 20
+            or counts["samples"] != 820 or counts["undo_redo"] != 2 or counts["pages"] <= 0
+            or data["physical_pen"] or data["optical_latency"]):
+        raise failed("Trial outcome mismatch")
+    for sheet in data["sheets"]:
+        agg = sheet["aggregate"]
+        pen = agg["lanes"][0]
+        if (sheet["origin"] != "synthetic_pen_in_application" or pen["strokes"] != 10
+                or pen["lifts"] != 10 or pen["cancelled"] or agg["operations"]["schedule_error"]
+                or agg["frames"]["all"]["n"] == 0):
+            raise failed("Foreground observations incomplete")
+    report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["x86_64"]:
+        inspect_apk("x86_64")
+    elif len(sys.argv) == 1:
+        apk = inspect_apk("arm64-v8a")
+        folder = Path("out/trial")
+        folder.mkdir(parents=True)
+        dest = folder / "MouseDraw-Offline-Trial.apk"
+        shutil.copyfile(apk, dest)
+        with dest.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        (folder / "SHA256SUMS.txt").write_text(f"{digest}  {dest.name}\n", encoding="ascii")
+        print("Trial APK sha256", digest)
+    else:
+        raise SystemExit("Unknown ABI")

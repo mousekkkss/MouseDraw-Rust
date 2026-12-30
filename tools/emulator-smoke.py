@@ -269,7 +269,12 @@ def main() -> None:
             or env.get("SYSTEM_IMAGE") != IMAGE or not env.get("GITHUB_STEP_SUMMARY")):
         raise SystemExit("Only the hosted Android emulator workflow may run this test")
     sdk = Path(env["ANDROID_HOME"])
-    app, tests = previews(sdk)
+    trial = env.get("MOUSEDRAW_OFFLINE_TRIAL") == "1"
+    if trial:
+        import offline_trial
+        app = offline_trial.inspect_apk("x86_64")
+    else:
+        app, tests = previews(sdk)
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"], prefix="md-avd-") as temp:
         env["ANDROID_AVD_HOME"] = temp
         manager = sdk / "cmdline-tools/latest/bin/avdmanager"
@@ -288,7 +293,10 @@ def main() -> None:
                 emulator.boot()
                 if env.get("MOUSEDRAW_LOCK_TEST") == "1":
                     emulator.document_locks()
-                emulator.exercise(app, tests)
+                if trial:
+                    offline_trial.exercise(emulator, app, report, Failed)
+                else:
+                    emulator.exercise(app, tests)
             finally:
                 if process.poll() is None:
                     process.terminate()

@@ -5,13 +5,17 @@ on:
       platform:
         description: Build platform
         type: choice
-        options: [both, windows, android, android-ui]
+        options: [both, windows, android, android-ui, android-trial]
         default: both
       mode:
         description: Check only, or package independent preview builds
         type: choice
         options: [preview, check]
         default: preview
+      keep_trial_apk:
+        description: Retain one offline Android trial APK for one day
+        type: boolean
+        default: false
       diagnostics:
         description: Include the optional local instrument panel, disabled at launch
         type: boolean
@@ -144,13 +148,14 @@ jobs:
           compression-level: 0
           retention-days: 2
   android:
-    if: github.event.repository.visibility == 'public' && inputs.platform != 'windows'
+    if: github.event.repository.visibility == 'public' && inputs.platform != 'windows' && (inputs.platform != 'android-trial' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview' && github.ref == 'refs/heads/main'))
     outputs:
       digest: ${{ steps.unsigned.outputs.digest }}
     env:
       CHANNEL: ${{ inputs.mode }}
       MD_TAG: ${{ inputs.release_tag }}
       MD_ANDROID_CODE: ${{ inputs.android_code }}
+      ANDROID_FLAGS: ${{ inputs.platform == 'android-trial' && '--features device-trial' || (inputs.diagnostics && '--features diagnostics' || '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -213,7 +218,7 @@ jobs:
         if: inputs.platform != 'android-ui'
         run: |
           if [ "$CHANNEL" != check ]; then
-            cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release --target aarch64-linux-android -p mousedraw-android
+            cargo build --locked ${{ env.ANDROID_FLAGS }} --release --target aarch64-linux-android -p mousedraw-android
           else
             cargo check --locked ${{ env.DIAGNOSTIC_FLAGS }} --target aarch64-linux-android -p mousedraw-android
           fi
@@ -221,8 +226,23 @@ jobs:
         if: inputs.mode == 'check' && inputs.platform != 'android-ui'
         run: gradle --no-daemon --console=plain -p android testPreviewReleaseUnitTest -x stageRenderer
       - name: Test Java and package independent preview
-        if: inputs.mode == 'preview' && inputs.platform != 'android-ui'
+        if: inputs.mode == 'preview' && inputs.platform != 'android-ui' && inputs.platform != 'android-trial'
         run: gradle --no-daemon --console=plain -p android testPreviewReleaseUnitTest assemblePreviewRelease
+      - name: Verify the isolated offline ARM64 sandbox
+        if: inputs.platform == 'android-trial'
+        run: |
+          set -euo pipefail
+          python3 tools/public_tree.py
+          gradle --no-daemon --console=plain -p android -PdeviceTrial=true testPreviewDebugUnitTest assemblePreviewDebug
+          python3 tools/offline_trial.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.platform == 'android-trial' && inputs.keep_trial_apk
+        with:
+          name: Android-offline-trial
+          path: out/trial/*
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 1
       - name: Build and test unsigned release candidate
         if: inputs.mode == 'candidate' && inputs.platform == 'both'
         run: |
@@ -250,7 +270,7 @@ jobs:
           compression-level: 0
           retention-days: 1
       - name: Check preview identity, signature and alignment
-        if: inputs.mode == 'preview' && inputs.platform != 'android-ui'
+        if: inputs.mode == 'preview' && inputs.platform != 'android-ui' && inputs.platform != 'android-trial'
         run: |
           python3 tools/release_android.py preview
           apk=android/app/build/outputs/apk/preview/release/app-preview-release.apk
@@ -259,7 +279,7 @@ jobs:
           cd out
           sha256sum *.apk > Android-SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.mode == 'preview' && inputs.platform != 'android-ui'
+        if: inputs.mode == 'preview' && inputs.platform != 'android-ui' && inputs.platform != 'android-trial'
         with:
           name: Android-arm64
           path: out/*
