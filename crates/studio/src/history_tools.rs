@@ -216,8 +216,10 @@ impl HistoryTools{
                 if d.lan.sharing(self.current){return Err(SHARED.into());}
                 let (_,host)=d.editor.snapshot();
                 self.launch(d,"还原快照",move|cap,ctx|{
-                    let point=source.read(cap,ctx)?;
-                    Ok(Done::Replace(catalog::restore(point,host,kind)?,format!("还原快照 · {title}")))
+                    let (point,remaining)=if kind==Kind::Layer{source.for_capture(cap,ctx)?}
+                        else{(source.read(cap,ctx)?,cap)};
+                    let restored=catalog::restore(point,host,kind,remaining,ctx)?;
+                    Ok(Done::Replace(restored,format!("还原快照 · {title}")))
                 })
             }
             Read::Duplicate(name)=>self.launch(d,"由历史状态新建工程",move|cap,ctx|{

@@ -56,6 +56,57 @@ fn full_merged_and_layer_snapshots_are_distinct_and_restore_is_undoable(){
 }
 
 #[test]
+fn packed_layer_keeps_its_mask_and_uses_the_live_clipping_group(){
+    let ctx=Work::standalone();
+    let cap=32*MIB;
+    let mut d=scene();
+    let mut mask=canvas::Tiles::default();
+    mask.row_mut(130,4,141)[0]=[0,0,0,53271];
+    let l=d.active_mut();
+    l.mask=Some(mask);
+    l.mask_density=20013;l.mask_default=1307;l.mask_linked=false;
+    l.metadata.insert(canvas::effect::OLD_ROW.into(),
+        r#"{"warpSelection":2,"filters":[{"mask":4}],"other":{"mask":2}}"#.into());
+    let selection=canvas::Selection::new(d.dimensions(),4179);
+    canvas::vector_mask::set(&mut d,1,Some(&selection)).unwrap();
+    let mut plane=canvas::Tiles::default();
+    plane.row_mut(130,4,141)[0]=[49017,19,33,0];
+    d.planes.insert("mds1.plane.2".into(),plane.clone());
+    d.planes.insert("mds1.plane.4".into(),plane);
+    let single=catalog::capture(d.clone(),"single".into(),Kind::Layer,96<<10,cap,&ctx).unwrap();
+    assert!(matches!(&single.body,catalog::Body::Packed(_)));
+    let (point,free)=single.body.for_capture(cap,&ctx).unwrap();
+    assert!(!point.planes["mds1.plane.4"].same(&d.planes["mds1.plane.4"]));
+    let mut group=Layer::empty(7,"新组");group.group=true;
+    let mut base=Layer::empty(2,"底层");
+    base.parent=Some(7);base.link=Some(3);
+    base.metadata.insert(canvas::effect::OLD_ROW.into(),r#"{"warpSelection":2}"#.into());
+    d.layers.insert(0,base);d.layers.push(group);
+    let dest=d.active_mut();
+    dest.parent=Some(7);dest.link=Some(3);dest.clip=true;
+    dest.mask_density=65535;dest.mask=None;dest.pixels=canvas::Tiles::default();
+    d.planes.get_mut("mds1.plane.2").unwrap().row_mut(130,4,141)[0][0]=49019;
+    canvas::vector_mask::set(&mut d,1,None).unwrap();
+    d.canonicalize().unwrap();
+    let out=catalog::restore(point,d.clone(),Kind::Layer,free,&ctx).unwrap();
+    let l=out.active_layer();
+    assert_eq!((l.id,l.parent,l.link,l.clip),(1,Some(7),Some(3),true));
+    assert_eq!(l.mask.as_ref().unwrap().pixel(130,4)[3],53271);
+    assert_eq!((l.mask_density,l.mask_default,l.mask_linked),(20013,1307,false));
+    assert_eq!(canvas::vector_mask::get(&out,1).unwrap().1,4179);
+    assert_eq!(l.pixels.pixel(130,4),[451,789,801,31642]);
+    let row:serde_json::Value=serde_json::from_str(&l.metadata[canvas::effect::OLD_ROW]).unwrap();
+    assert_eq!(row["filters"][0]["mask"],4);
+    let n=row["warpSelection"].as_u64().unwrap();
+    assert_ne!(n,2);assert_eq!(row["other"]["mask"],2);
+    assert_eq!(out.planes[&format!("mds1.plane.{n}")].pixel(130,4),[49017,19,33,0]);
+    assert_eq!(out.planes["mds1.plane.2"].pixel(130,4),[49019,19,33,0]);
+    assert!(out.planes["mds1.plane.4"].same(&d.planes["mds1.plane.4"]));
+    assert_eq!(out.layer(2).unwrap().metadata,d.layer(2).unwrap().metadata);
+    assert!(!out.edit_mask);
+}
+
+#[test]
 fn repeated_history_pages_fit_both_live_and_packed_paths_and_charge_only_cold_origins(){
     let ctx=Work::standalone();
     let mut d=Document::new(16_384,256,Depth::Sixteen).unwrap();

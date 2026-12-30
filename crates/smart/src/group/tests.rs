@@ -140,6 +140,16 @@ fn projection_keeps_the_unrelated_parent_pattern_and_moves_only_child_controls()
     assert_eq!(actual.pixel(0,0),[317,60617,139,65535]);
     assert!(fill::archive::index(&reopened).unwrap().contains_key(&1));
     assert_eq!(&*reopened.assets["mds1.asset.0"],&[13,21,34,55]);
+    // A dense snapshot table is not the layer's original slot number.
+    // Repeated restores must not append the same compressed pattern.
+    let point=reopen(&isolate_layer(&reopened,layer.id).unwrap(),&ctx);
+    let mut latest=reopened.clone();
+    for _ in 0..3{
+        latest=restore_layer(point.clone(),latest,CAP,&ctx).unwrap();
+        assert_eq!(latest.assets.len(),reopened.assets.len());
+        assert_eq!(latest.metadata["mds1.parts"],reopened.metadata["mds1.parts"]);
+        assert_eq!(row(latest.active_layer())["gradient"]["fill"]["tile"]["attachment"],1);
+    }
 }
 
 #[test]
@@ -203,4 +213,65 @@ fn expanded_links_are_local_to_each_instance(){
     assert!(inside[0].is_some()&&inside[0]==inside[1]&&inside[0]!=Some(1));
     assert_eq!(d.layer(3).unwrap().link,Some(1));
     assert_eq!(d.layer(4).unwrap().link,Some(1));
+}
+
+#[test]
+fn restoring_one_shared_instance_never_rolls_back_its_live_sibling(){
+    let ctx=Context::standalone();
+    let mut d=sheet();
+    let original=Source::from_document(sheet(),"第一个版本",CAP,&ctx).unwrap();
+    let id=place(&mut d,original,Fit::Actual,true,CAP,&ctx).unwrap();
+    let mut editor=canvas::Editor::new(d);
+    editor.duplicate_layer().unwrap();
+    let (_,mut d)=editor.snapshot();
+    let other=d.active;
+    let point=reopen(&isolate_layer(&d,id).unwrap(),&ctx);
+    let mut later=sheet();
+    later.active_mut().pixels.row_mut(5,6,21)[0]=[421,341,533,34567];
+    let data=Source::from_document(later,"后续版本",CAP,&ctx).unwrap();
+    assert_eq!(replace(&mut d,id,data,None,true,CAP,&ctx).unwrap(),2);
+    let before=info(&d,other).unwrap();
+    let draft=restore_layer(point,d.clone(),CAP,&ctx).unwrap();
+    let result=reopen(&draft,&ctx);
+    assert_eq!(info(&result,other).unwrap(),before);
+    assert_eq!(result.assets[&before.key()],d.assets[&before.key()]);
+    let restored=info(&result,id).unwrap();
+    assert_ne!(restored.id,before.id);
+    assert!(!restored.linked);
+    let pixel=|id|source(&result,id,CAP,&ctx).unwrap().into_document().active_layer().pixels.pixel(5,6);
+    assert_eq!(pixel(other),[421,341,533,34567]);
+    assert_eq!(pixel(id),[58403,617,657,55673]);
+}
+
+#[test]
+fn duplicate_psd_labels_keep_distinct_bytes_and_cannot_overwrite_document_originals(){
+    let ctx=Context::standalone();
+    let mut d=sheet();
+    let key="psd.block.1.0.TySh";
+    let spill="psd.extra.1.-1";
+    let l=d.active_mut();
+    l.metadata.insert("psd.tagged".into(),json!({"keys":[key],"hash":"f".repeat(64),"size":[21,15]}).to_string().into());
+    l.metadata.insert("psd.outside.-1".into(),json!(spill).to_string().into());
+    d.assets.insert(key.into(),vec![42,17].into());
+    d.assets.insert(spill.into(),b"MXP1-old".as_slice().into());
+    let mut other=d.active_layer().clone();other.id=2;d.layers.push(other);
+    let point=reopen(&isolate_layer(&d,1).unwrap(),&ctx);
+    d.assets.insert(key.into(),vec![13,11].into());
+    d.assets.insert(spill.into(),b"MXP1-new".as_slice().into());
+    let restored=restore_layer(point.clone(),d.clone(),CAP,&ctx).unwrap();
+    let again=restore_layer(point,restored.clone(),CAP,&ctx).unwrap();
+    assert_eq!(restored.assets,again.assets);
+    assert_eq!(again.layer(2).unwrap().metadata,d.layer(2).unwrap().metadata);
+    assert_eq!(again.assets[key],d.assets[key]);
+    assert_eq!(again.assets[spill],d.assets[spill]);
+    let one=isolate_layer(&again,1).unwrap();
+    assert_eq!(one.assets.len(),2);
+    assert!(one.assets.values().any(|v|v.as_ref()==[42,17]));
+    assert!(one.assets.values().any(|v|v.as_ref()==b"MXP1-old"));
+    d.active_mut().metadata.insert("interchange.source".into(),json!(io::ORIGINAL_KEY).to_string().into());
+    d.assets.insert(io::ORIGINAL_KEY.into(),vec![1,2,3].into());
+    let point=isolate_layer(&d,1).unwrap();
+    d.assets.insert(io::ORIGINAL_KEY.into(),vec![4,5,6].into());
+    assert!(restore_layer(point,d.clone(),CAP,&ctx).is_err());
+    assert_eq!(&*d.assets[io::ORIGINAL_KEY],&[4,5,6]);
 }

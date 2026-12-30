@@ -2,6 +2,8 @@ use super::*;
 use mousedraw_paths as paths;
 use serde_json::Value;
 mod extras;
+mod restore;
+pub use restore::restore_layer;
 #[cfg(test)]
 mod tests;
 

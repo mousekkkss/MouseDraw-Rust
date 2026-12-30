@@ -161,41 +161,11 @@ pub(super) fn separate(mut doc:Document)->Document{
     doc.metadata.remove("mousedraw.recovery.title");
     doc
 }
-pub(super) fn restore(point:Document,mut host:Document,kind:Kind)->Result<Document>{
+pub(super) fn restore(point:Document,host:Document,kind:Kind,cap:usize,ctx:&Work)->Result<Document>{
     if kind!=Kind::Layer{
         let mut d=separate(point);
         if let Some(link)=host.metadata.get(ASSOC){d.metadata.insert(ASSOC.into(),link.clone());}
         d.validate()?;return Ok(d);
     }
-    if point.dimensions()!=host.dimensions()||point.depth!=host.depth{
-        return Err("图层快照与当前画布的尺寸或位深不同，请由快照新建工程".into());
-    }
-    let id=point.active;
-    let mut layer=point.active_layer().clone();
-    if let Some(dest)=host.layer_mut(id){
-        if dest.group{return Err("原图层已变为图层组，请由快照新建工程".into());}
-        layer.clip=dest.clip;layer.link=dest.link;layer.parent=dest.parent;
-        *dest=layer;
-    }else{
-        if host.layers.len()>=canvas::MAX_LAYERS{return Err("图层数量已达上限".into());}
-        host.layers.push(layer);
-    }
-    let plane_prefix=canvas::effect::plane_prefix(id);
-    let vector=canvas::vector_mask::key(id);
-    host.planes.retain(|k,_|!k.starts_with(&plane_prefix)&&*k!=vector);
-    for (k,v) in point.planes{
-        if host.planes.get(&k).is_some_and(|old|!old.same(&v)){
-            return Err("图层依赖的旧版通道已变化，请由快照新建工程".into());
-        }
-        host.planes.insert(k,v);
-    }
-    for (k,v) in point.assets{
-        if k==io::ICC_KEY{continue;}
-        if host.assets.get(&k).is_some_and(|old|!Arc::ptr_eq(old,&v)&&**old!=*v){
-            return Err("该图层引用的联动素材已修改，请由快照新建工程".into());
-        }
-        host.assets.insert(k,v);
-    }
-    host.active=id;host.edit_mask=false;
-    host.canonicalize()?;host.validate()?;Ok(host)
+    mousedraw_smart::restore_layer(point,host,cap,ctx)
 }

@@ -92,6 +92,15 @@ fn same_bytes(a:&Arc<[u8]>,b:&Arc<[u8]>,work:&mut Budget,ctx:&Context)->Result<b
     }
     Ok(true)
 }
+// A short prefix and suffix only select candidates. Confirmation always
+// checks the complete compressed payload and its recorded pattern shape.
+fn sample(data:&[u8])->(usize,[u8;32]){
+    let mut key=[0;32];
+    let n=data.len().min(16);
+    key[..n].copy_from_slice(&data[..n]);
+    key[16..16+n].copy_from_slice(&data[data.len()-n..]);
+    (data.len(),key)
+}
 fn same_plane(a:&Tiles,b:&Tiles,work:&mut Budget,ctx:&Context)->Result<bool>{
     if a.same(b){return Ok(true);}
     if a.len()!=b.len(){return Ok(false);}
@@ -131,6 +140,15 @@ impl Import<'_>{
         }
         let source_patterns=archive::index(self.source)?;
         let mut patterns=archive::index(self.target)?;
+        let mut lookup=BTreeMap::new();
+        if !source_patterns.is_empty(){
+            self.free.spend(patterns.len()*256)?;
+            for &slot in patterns.keys(){
+                if occupied.contains(&slot){continue;}
+                let data=self.target.assets.get(&assets::key(slot)).ok_or(DAMAGED)?;
+                lookup.entry(sample(data)).or_insert_with(Vec::new).push(slot);
+            }
+        }
         let mut changed=false;
         let mut changed_patterns=false;
         for (id,role) in needs{
@@ -146,6 +164,20 @@ impl Import<'_>{
                 &&same_bytes(prior,data,&mut self.work,self.ctx)?{
                 map.insert(id,id);
                 continue;
+            }
+            // A detached snapshot has a dense table. The original may have
+            // the exact same pattern at a different index, including after
+            // a previous restore. Reuse it without changing either owner.
+            if size.is_some()&&let Some(slots)=lookup.get(&sample(data)){
+                for &slot in slots{
+                    if slot==id||patterns.get(&slot)!=size{continue;}
+                    let prior=self.target.assets.get(&assets::key(slot)).ok_or(DAMAGED)?;
+                    if same_bytes(prior,data,&mut self.work,self.ctx)?{
+                        map.insert(id,slot);
+                        break;
+                    }
+                }
+                if map.contains_key(&id){continue;}
             }
             if parts.len()>=2048{return Err(RANGE.into());}
             let at=parts.len();
