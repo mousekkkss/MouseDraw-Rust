@@ -362,16 +362,17 @@ impl Lane {
                     }
                     let ack = batch.offset + batch.points.len();
                     let mut sealed = None;
-                    let mut gaps=batch.gaps.into_iter().peekable();
-                    for (index, points) in batch.points.chunks(64).enumerate() {
+                    for run in crate::dry::runs(&batch.points,batch.offset,&batch.gaps) {
                         if batch.ticket.strong_count() == 0 {
                             active = None;
                             wake.notify();
                             continue 'receive;
                         }
+                        if run.lift {editor.start_segment();}
+                        let points=run.points;
                         dabs.clear();
-                        if GROUP && gaps.peek().is_none() {
-                            if TERMINAL && batch.end && (index + 1) * 64 >= batch.points.len()
+                        if GROUP {
+                            if TERMINAL && batch.end && run.last
                                 && let Some(up) = batch.up
                             {
                                 if let Some(changed) = editor.try_end_batch_at(points, up, &mut dabs) {
@@ -382,11 +383,7 @@ impl Lane {
                                 continue;
                             }
                         }
-                        for (i, &point) in points.iter().enumerate() {
-                            if gaps.peek()==Some(&(batch.offset + index * 64 + i)) {
-                                gaps.next();
-                                editor.start_segment();
-                            }
+                        for &point in points {
                             dabs.clear();
                             editor.push_into(point, &mut dabs);
                         }

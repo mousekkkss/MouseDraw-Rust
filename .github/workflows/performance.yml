@@ -9,7 +9,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, jump, backdrop, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
+        options: [ink, jump, backdrop, hatch, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ui","tryout","backdrop","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && contains(fromJSON('["ui","tryout","backdrop","hatch","feather","descriptors","smoke","matrix","mixed","soak","sheets","dense","pacing","paired","lanes","packet","relay","projection","handoff"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -60,6 +60,14 @@ jobs:
           set -euo pipefail
           cargo test --locked --release -p mousedraw-preview --lib paired_backdrop_ -- --ignored --nocapture --test-threads=1 | tee backdrop.log
           grep -q 'test result: ok. 2 passed' backdrop.log
+      - name: Compare delivery and commit of gapped wide brush strokes
+        if: inputs.suite == 'hatch'
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p mousedraw-studio --lib paired_hatch_delivery -- --ignored --nocapture --test-threads=1 | tee hatching.log
+          grep -o 'measurement hatch .*' hatching.log > hatch.txt
+          test "$(wc -l < hatch.txt)" -eq 4
+          grep -q 'test result: ok. 1 passed' hatching.log
       - name: Measure resident soft mask planning and tile filtering
         if: inputs.suite == 'feather'
         run: |
@@ -81,7 +89,7 @@ jobs:
           grep -o 'measurement standby .*' descriptor.log > idle-pages.txt
           test "$(wc -l < idle-pages.txt)" -eq 3
       - name: Build the shared release test binary while installing test dependencies
-        if: inputs.suite != 'feather' && inputs.suite != 'descriptors' && inputs.suite != 'backdrop'
+        if: inputs.suite != 'feather' && inputs.suite != 'descriptors' && inputs.suite != 'backdrop' && inputs.suite != 'hatch'
         run: |
           bash tools/runner-packages.sh "$MOUSEDRAW_CASE" &
           packages_pid=$!
@@ -157,6 +165,7 @@ jobs:
             cold-rows.txt
             idle-pages.txt
             delivery.txt
+            hatch.txt
             canvas-delivery.txt
             crates/studio/acceptance-report.json
             crates/studio/acceptance-groups.jsonl

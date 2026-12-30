@@ -3,6 +3,8 @@
 //! between packets, so cancel, close and an idle app release every page.
 use mousedraw_canvas::{Change, Coord, Document, Editor, InkPoint, StrokeSpec, Tiles};
 use mousedraw_ink::Dab;
+mod runs;
+pub(crate) use runs::runs;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -39,27 +41,21 @@ impl Half {
     }
 
     fn apply(&mut self, input: &Input) -> Option<bool> {
-        let mut gaps = input.gaps.iter().copied().peekable();
         let samples = &input.samples[input.start..input.start + input.count];
         let cancelled = || input.ticket.as_ref().is_some_and(|t| t.strong_count() == 0);
-        for (chunk, points) in samples.chunks(64).enumerate() {
+        for run in runs(samples,input.offset,&input.gaps) {
             if cancelled() { return None; }
-            if gaps.peek().is_none() {
-                self.out.clear();
-                if (chunk + 1) * 64 >= samples.len() && let Some(Some(up)) = input.end {
-                    if let Some(done) = self.editor.try_end_batch_at(points, up, &mut self.out) {
-                        return Some(done);
-                    }
-                } else if self.editor.try_push_batch_into(points, &mut self.out) {
-                    continue;
+            if run.lift {self.editor.start_segment();}
+            self.out.clear();
+            if run.last && let Some(Some(up)) = input.end {
+                if let Some(done) = self.editor.try_end_batch_at(run.points, up, &mut self.out) {
+                    return Some(done);
                 }
+            } else if self.editor.try_push_batch_into(run.points, &mut self.out) {
+                continue;
             }
-            for (i, &point) in points.iter().enumerate() {
+            for &point in run.points {
                 if cancelled() { return None; }
-                if gaps.peek() == Some(&(input.offset + chunk * 64 + i)) {
-                    gaps.next();
-                    self.editor.start_segment();
-                }
                 self.out.clear();
                 self.editor.push_into(point, &mut self.out);
             }
