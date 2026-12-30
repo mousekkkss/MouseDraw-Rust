@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -12,13 +14,16 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inspector.WindowInspector;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +40,7 @@ public final class PreviewSmoke extends Instrumentation {
     private Activity activity;
     private String stage = "startup";
     private volatile int pauses, resumes;
+    private volatile int surfaceStatus, width, height;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -82,6 +88,13 @@ public final class PreviewSmoke extends Instrumentation {
                 }
             }
             progress("failed_" + stage, line);
+            progress("last_surface", surfaceStatus);
+            progress("last_width", width);
+            progress("last_height", height);
+            progress("last_pauses", pauses);
+            progress("last_resumes", resumes);
+            try { reportWindow(); }
+            catch (Exception unavailable) { progress("last_capture", 0); }
             result.putString("mdSmokeResult", "failed");
             finish(Activity.RESULT_CANCELED, result);
         }
@@ -98,6 +111,7 @@ public final class PreviewSmoke extends Instrumentation {
         check(activity != null);
 
         stage = "gallery";
+        requestOrientation(true);
         Frame gallery = await(true, f -> f.width >= 1000 && f.height >= 520);
         progress(stage, gallery.levels);
         // The pinned 160 dpi AVD uses the landscape gallery header.
@@ -114,11 +128,13 @@ public final class PreviewSmoke extends Instrumentation {
 
         stage = "portrait";
         check(system.setRotation(UiAutomation.ROTATION_FREEZE_0));
+        requestOrientation(false);
         Frame portrait = await(false, f -> f.height > ink.height && f.paper > 50 && f.red >= 35);
         progress(stage, portrait.red);
 
         stage = "landscape";
         check(system.setRotation(UiAutomation.ROTATION_FREEZE_90));
+        requestOrientation(true);
         Frame restored = await(true, f -> f.paper > 65 && f.red >= 70 && f.bands >= 4);
         progress(stage, restored.red);
 
@@ -149,6 +165,77 @@ public final class PreviewSmoke extends Instrumentation {
         Frame finalFrame = await(true, f -> f.red > resumed.red + 110
                 && f.lower > resumed.lower + 90 && f.bands >= 6);
         progress(stage, finalFrame.lower - resumed.lower);
+    }
+
+    private void requestOrientation(boolean landscape) {
+        // The AOSP launcher can override a frozen rotation until its first
+        // transition has finished. Request the test activity orientation too.
+        runOnMainSync(() -> activity.setRequestedOrientation(landscape
+                ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+    }
+
+    // Failure only. Copy one private preview surface or its own focused
+    // error dialog. Never capture the display, launcher, IME or system bars.
+    private void reportWindow() throws Exception {
+        if (activity == null || !APP.equals(activity.getPackageName())) return;
+        Bitmap[] image = new Bitmap[1];
+        int[] source = new int[1];
+        CountDownLatch done = new CountDownLatch(1);
+        runOnMainSync(() -> {
+            View decor = activity.getWindow().getDecorView();
+            for (View root : WindowInspector.getGlobalWindowViews()) {
+                if (root == decor || !root.hasWindowFocus() || !root.isShown()
+                        || !APP.equals(root.getContext().getPackageName())) continue;
+                int w = root.getWidth(), h = root.getHeight();
+                if (w <= 0 || h <= 0 || (long) w * h > 4_000_000) continue;
+                Bitmap dialog = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                try {
+                    root.draw(new Canvas(dialog));
+                    image[0] = dialog;
+                    source[0] = 2;
+                    done.countDown();
+                    return;
+                } catch (RuntimeException ignored) { dialog.recycle(); }
+            }
+            SurfaceView board = surface(decor);
+            if (board == null || board.getWidth() <= 0 || board.getHeight() <= 0
+                    || !board.getHolder().getSurface().isValid()) {
+                done.countDown();
+                return;
+            }
+            int w = board.getWidth(), h = board.getHeight();
+            float factor = Math.min(1f, 896f / Math.max(w, h));
+            Bitmap copy = Bitmap.createBitmap(Math.max(1, (int) (factor * w)),
+                    Math.max(1, (int) (factor * h)), Bitmap.Config.ARGB_8888);
+            try {
+                PixelCopy.request(board, copy, status -> {
+                    if (status == PixelCopy.SUCCESS) {
+                        image[0] = copy;
+                        source[0] = 1;
+                    } else copy.recycle();
+                    done.countDown();
+                }, new Handler(Looper.getMainLooper()));
+            } catch (RuntimeException restarting) {
+                copy.recycle();
+                done.countDown();
+            }
+        });
+        if (!done.await(4, TimeUnit.SECONDS) || image[0] == null) {
+            progress("last_capture", 0);
+            return;
+        }
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        boolean copied = image[0].compress(Bitmap.CompressFormat.PNG, 100, png);
+        image[0].recycle();
+        if (!copied || png.size() > 512 * 1024) return;
+        progress("last_capture", source[0]);
+        String data = Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP);
+        for (int i = 0; i < data.length(); i += 16384) {
+            Bundle part = new Bundle();
+            part.putString("mdSmokeFrame", data.substring(i, Math.min(i + 16384, data.length())));
+            sendStatus(1, part);
+        }
     }
 
     private static SurfaceView surface(View view) {
@@ -189,13 +276,22 @@ public final class PreviewSmoke extends Instrumentation {
         Frame[] answer = new Frame[1];
         runOnMainSync(() -> {
             SurfaceView board = surface(activity.getWindow().getDecorView());
-            if (board == null || !activity.hasWindowFocus() || !board.isShown()
-                    || !board.getHolder().getSurface().isValid()) {
+            if (board == null) {
+                surfaceStatus = 1;
                 done.countDown();
                 return;
             }
             int w = board.getWidth(), h = board.getHeight();
+            width = w;
+            height = h;
+            if (!activity.hasWindowFocus() || !board.isShown()
+                    || !board.getHolder().getSurface().isValid()) {
+                surfaceStatus = !activity.hasWindowFocus() ? 2 : !board.isShown() ? 3 : 4;
+                done.countDown();
+                return;
+            }
             if (w < 300 || h < 300 || (w > h) != landscape || (long) w * h > 4_000_000) {
+                surfaceStatus = 5;
                 done.countDown();
                 return;
             }
@@ -204,6 +300,7 @@ public final class PreviewSmoke extends Instrumentation {
             Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             try {
                 PixelCopy.request(board, bitmap, status -> {
+                    surfaceStatus = 10 + status;
                     if (status == PixelCopy.SUCCESS && board.getWidth() == w && board.getHeight() == h) {
                         answer[0] = new Frame(bitmap, xy[0], xy[1]);
                     } else {
@@ -212,6 +309,7 @@ public final class PreviewSmoke extends Instrumentation {
                     done.countDown();
                 }, new Handler(Looper.getMainLooper()));
             } catch (IllegalArgumentException restarting) {
+                surfaceStatus = 20;
                 bitmap.recycle();
                 done.countDown();
             }

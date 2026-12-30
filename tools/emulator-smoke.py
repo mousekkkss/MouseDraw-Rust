@@ -1,11 +1,13 @@
 """Run the independent preview on one disposable, workflow-owned Android AVD.
 
-No arguments, external device discovery, log dumps, attachments or uploads.
-The only report is an allowlist of numeric checkpoints and a pass/fail result.
+No arguments, external device discovery or log dumps. On failure the runner
+may retain one image of the synthetic preview or its own application dialog.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
 import subprocess
@@ -25,6 +27,18 @@ EXPECTED = (
     "started", "gallery", "canvas", "ink", "portrait", "landscape",
     "background", "foreground", "redraw", "alive",
 )
+OUT = Path("out/emulator-smoke")
+SUMMARY: list[str] = []
+METRICS = {
+    "last_levels", "last_paper", "last_red", "last_bands", "last_width", "last_height",
+    "last_pauses", "last_resumes", "last_surface", "last_capture",
+}
+SURFACES = {
+    "0": "no callback", "1": "no view", "2": "focus elsewhere", "3": "hidden",
+    "4": "invalid holder", "5": "wrong orientation or bounds", "10": "pixel copy succeeded",
+    "11": "copy error", "12": "copy timeout", "13": "no submitted frame",
+    "14": "invalid source", "15": "invalid destination", "20": "copy unavailable",
+}
 
 
 class Failed(Exception):
@@ -33,8 +47,26 @@ class Failed(Exception):
 
 def report(label: str) -> None:
     print(label, flush=True)
+    SUMMARY.append(label)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf8") as summary:
         summary.write(f"- {label}\n")
+
+
+def failure_frame(output: str) -> None:
+    # Only the instrumented app can produce this bounded status field.
+    # Never ask adb for display screenshots, files, application state or logs.
+    parts = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmokeFrame=([A-Za-z0-9+/=]{1,16384})\r?$", output)
+    if not parts or len(parts) > 43:
+        return
+    try:
+        png = base64.b64decode("".join(parts), validate=True)
+    except binascii.Error:
+        return
+    if (len(png) > 512 * 1024 or not png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            or not png.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")):
+        return
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "failure.png").write_bytes(png)
 
 
 def run(label: str, *args: str | Path, timeout: int = 40,
@@ -99,6 +131,8 @@ class Emulator:
         self.command("shell", "wm", "density", "160")
         self.command("shell", "input", "keyevent", "KEYCODE_WAKEUP")
         self.command("shell", "wm", "dismiss-keyguard")
+        self.command("shell", "wm", "user-rotation", "lock", "1")
+        time.sleep(1)
         report("Clean API 35 x86_64 emulator ready with KVM and SwiftShader")
 
     def app_errors(self, pid: str) -> None:
@@ -125,10 +159,14 @@ class Emulator:
         for label, value in checks:
             if label in EXPECTED and label not in ("started", "alive"):
                 report(f"{label} checkpoint {value}")
-            elif label in ("last_levels", "last_paper", "last_red", "last_bands"):
+            elif label == "last_surface":
+                report(f"Surface {value} — {SURFACES.get(value, 'unknown')}")
+            elif label in METRICS:
                 report(f"{label} {value}")
             elif label.startswith("failed_") and label[7:] in (*EXPECTED, "startup"):
                 report(f"Failure in {label[7:]} at instrumentation line {value}")
+        if any(label.startswith("failed_") for label, _ in checks):
+            failure_frame(output)
         if checks and checks[0][0] == "started":
             self.app_errors(checks[0][1])
         if (tuple(label for label, _ in checks) != EXPECTED
@@ -194,4 +232,6 @@ if __name__ == "__main__":
         main()
     except Failed as error:
         report(f"Failed — {error}")
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / "status.txt").write_text("\n".join(SUMMARY) + "\n", encoding="utf-8")
         sys.exit(1)
