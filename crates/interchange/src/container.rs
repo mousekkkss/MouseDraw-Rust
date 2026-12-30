@@ -4,6 +4,7 @@
 use super::*;
 use std::{collections::BTreeSet,io};
 mod frames;
+mod precision;
 mod separated;
 pub(super) use frames::png as inspect_animation;
 #[cfg(test)]
@@ -275,6 +276,8 @@ pub(super) fn open(
         let mut layer=Layer::empty(id,"原图");
         let info=if page.inks.active(){
             separated::decode(BufReader::new(view),&mut layer,page,&mut free,ctx)?
+        }else if page.first.is_some()&&page.inks.raster(){
+            precision::decode(BufReader::new(view),&mut layer,page,size,&mut free,ctx,&mut warnings)?
         }else{
             bitmap::decode(BufReader::new(view),&mut layer,[0,0],None,&mut free,ctx,page.skip_icc)?
         };

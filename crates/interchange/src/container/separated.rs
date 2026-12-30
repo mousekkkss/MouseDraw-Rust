@@ -34,6 +34,9 @@ impl Default for Plan{
 }
 impl Plan{
     pub(super) fn active(&self)->bool{self.model==5}
+    pub(super) fn raster(&self)->bool{
+        self.model<=3&&matches!(self.compression,1|5|8|32773|32946)
+    }
     pub(super) fn note(&mut self,id:u16,value:Option<u32>,count:u32,budget:usize)->Result<()>{
         let v=value.unwrap_or(u32::MAX);
         match id{
