@@ -25,7 +25,26 @@ pub(super) struct PenState {
     last_pen: Option<u64>,
     last_contact: Option<u64>,
     last_sample: HashMap<u64, Tail>,
+    replacement: Option<(u64, ContactTime)>,
     palm: Palm,
+}
+
+/// A fresh DOWN with the previous contact still open is exceptional. Do
+/// not infer a contact boundary from position, pressure or a missing clock.
+#[derive(Clone,Copy)]
+struct ContactTime{
+    ticks:u64,
+    ms:u32,
+}
+impl ContactTime{
+    fn compare(self,info:&POINTER_INFO)->Option<std::cmp::Ordering>{
+        if self.ticks!=0 && info.PerformanceCount!=0 {
+            return Some(info.PerformanceCount.cmp(&self.ticks));
+        }
+        if self.ms==0 || info.dwTime==0 {return None;}
+        let delta=info.dwTime.wrapping_sub(self.ms) as i32;
+        (delta!=i32::MIN).then(||delta.cmp(&0))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +124,23 @@ impl Sample {
             info.PerformanceCount < self.ticks
         } else {
             (info.dwTime.wrapping_sub(self.ms) as i32) < 0
+        }
+    }
+
+    fn fresh_contact(self,info:&POINTER_INFO)->bool{
+        use std::cmp::Ordering;
+        if info.pointerFlags & POINTER_FLAG_DOWN==0 || info.pointerFlags & POINTER_FLAG_INCONTACT==0
+            || (self.frame!=0 && info.frameId==self.frame) {
+            return false;
+        }
+        let last=ContactTime{ticks:self.ticks,ms:self.ms};
+        match last.compare(info){
+            Some(Ordering::Less)=>false,
+            Some(Ordering::Greater)=>true,
+            // Equal/coarse clocks need independent proof that Windows
+            // reported a new pointer in a different input frame.
+            Some(Ordering::Equal)|None=>info.pointerFlags & POINTER_FLAG_NEW!=0
+                && self.frame!=0 && info.frameId!=0,
         }
     }
 
@@ -233,6 +269,7 @@ impl PenState {
 
     pub fn reset_history(&mut self) {
         self.last_sample.clear();
+        self.replacement=None;
     }
 
     /// Input from newest to oldest. Only the adjacent same-pointer run
@@ -274,7 +311,28 @@ impl PenState {
         contacts: &mut HashMap<u64, Pointer>,
     ) {
         let id = u64::from(current.pointerId);
-        if batch.msg==WM_POINTERDOWN{self.last_sample.remove(&id);}
+        if batch.msg==WM_POINTERDOWN && phase(batch.msg,current.pointerFlags)==Phase::Down{
+            if current.pointerType==PT_PEN && contacts.get(&id)
+                .is_some_and(|p|matches!(p.source,Source::Pen|Source::Eraser)){
+                // A duplicated notification must not cut the stroke. With
+                // multiple owners a global interruption would also end the
+                // wrong pointer; leave those captures to their own messages.
+                if contacts.len()!=1 || !self.last_sample.get(&id)
+                    .is_some_and(|tail|tail.head.fresh_contact(current)){return;}
+                contacts.remove(&id);
+                pending.push(Record::Interrupted);
+                self.replacement=Some((id,ContactTime{ticks:current.PerformanceCount,ms:current.dwTime}));
+            }else if self.replacement.is_some_and(|(owner,_)|owner==id){
+                self.replacement=None;
+            }
+            self.last_sample.remove(&id);
+        }else if let Some((owner,start))=self.replacement && owner==id
+            && matches!(phase(batch.msg,current.pointerFlags),Phase::Up|Phase::Cancel)
+            && start.compare(current)==Some(std::cmp::Ordering::Less){
+            // Older than the replacement DOWN, not merely older than the
+            // latest MOVE. A late lift within this stroke still reaches it.
+            return;
+        }
         let Some(first) = rows
             .first()
             .filter(|row| row.info().pointerId == current.pointerId)
@@ -347,6 +405,9 @@ impl PenState {
                 .or_insert_with(||Tail::new(next));
         } else {
             self.last_sample.remove(&id);
+            if self.replacement.is_some_and(|(owner,_)|owner==id){
+                self.replacement=None;
+            }
         }
     }
 
@@ -555,6 +616,81 @@ mod tests {
         row.penMask = PEN_MASK_PRESSURE;
         row.pressure = value;
         row
+    }
+
+    fn ink_contact(time:u32,frame:u32,flags:u32,force:u32)->POINTER_PEN_INFO{
+        let mut row=pressure(time,force);
+        row.pointerInfo.pointerType=PT_PEN;
+        row.pointerInfo.frameId=frame;
+        row.pointerInfo.pointerFlags=flags;
+        row
+    }
+
+    #[test]
+    fn omitted_lift_before_a_fresh_eraser_down_cannot_join_strokes_or_lose_the_new_tail(){
+        let mut input=Input::default();
+        let down=POINTER_FLAG_INCONTACT|POINTER_FLAG_DOWN;
+        let a=ink_contact(10,1,down,500);
+        let b=ink_contact(20,2,POINTER_FLAG_INCONTACT,600);
+        history(&mut input,WM_POINTERDOWN,&[a]);
+        history(&mut input,WM_POINTERUPDATE,&[b]);
+        history(&mut input,WM_POINTERDOWN,&[a]);
+        history(&mut input,WM_POINTERDOWN,&[ink_contact(20,3,down,800)]);
+        assert_eq!(input.pending.len(),2);
+
+        let mut fresh=ink_contact(40,4,down,300);
+        fresh.penFlags=PEN_FLAG_INVERTED;
+        fresh.pointerInfo.ptPixelLocationRaw.x=480;
+        history(&mut input,WM_POINTERDOWN,&[fresh]);
+        assert!(matches!(&input.pending[2],Record::Interrupted));
+        assert_eq!((last(&input).phase,last(&input).source),(Phase::Down,Source::Eraser));
+        assert_eq!(last(&input).x,480.);
+        for flags in [POINTER_FLAG_UP,POINTER_FLAG_CANCELED]{
+            history(&mut input,WM_POINTERUP,&[ink_contact(32,3,flags,0)]);
+        }
+        history(&mut input,WM_POINTERDOWN,&[fresh]);
+        assert_eq!(input.pending.len(),4);
+        let mut next=ink_contact(40,5,POINTER_FLAG_INCONTACT,860);
+        next.pointerInfo.ptPixelLocationRaw.x=480;
+        history(&mut input,WM_POINTERUPDATE,&[next]);
+        assert_eq!(last(&input).pressure,860./1024.);
+        assert_eq!(last(&input).source,Source::Eraser);
+        next.pointerInfo.dwTime=60;
+        next.pointerInfo.frameId=6;
+        next.pointerInfo.ptPixelLocationRaw.x=520;
+        history(&mut input,WM_POINTERUPDATE,&[next]);
+        // Late, but still inside the new contact: finish at the last real
+        // sample rather than ignoring the lift or connecting back to -85.
+        history(&mut input,WM_POINTERUP,&[ink_contact(52,7,POINTER_FLAG_UP,0)]);
+        let end=last(&input);
+        assert_eq!((end.phase,end.source,end.x,end.pressure),(Phase::Up,Source::Eraser,520.,0.));
+        assert_eq!(input.pending.len(),7);
+        assert!(input.contacts.is_empty() && input.pen.replacement.is_none());
+    }
+
+    #[test]
+    fn new_down_needs_real_clock_progress_or_a_new_pointer_in_a_distinct_frame(){
+        let down=POINTER_FLAG_INCONTACT|POINTER_FLAG_DOWN;
+        let sample=|row:&POINTER_PEN_INFO|Sample::new(&row.pointerInfo,Axes::pen(row));
+        let no_clock=ink_contact(0,1,down,300);
+        let mut b=ink_contact(0,2,down,780);
+        assert!(!sample(&no_clock).fresh_contact(&b.pointerInfo));
+        b.pointerInfo.pointerFlags|=POINTER_FLAG_NEW;
+        assert!(sample(&no_clock).fresh_contact(&b.pointerInfo));
+        b.pointerInfo.frameId=1;
+        assert!(!sample(&no_clock).fresh_contact(&b.pointerInfo));
+        b.pointerInfo.frameId=0;
+        assert!(!sample(&no_clock).fresh_contact(&b.pointerInfo));
+        let mut old=ink_contact(u32::MAX-6,70,down,520);
+        let mut next=ink_contact(5,71,down,310);
+        assert!(sample(&old).fresh_contact(&next.pointerInfo));
+        old.pointerInfo.PerformanceCount=91_000;
+        next.pointerInfo.PerformanceCount=90_999;
+        assert!(!sample(&old).fresh_contact(&next.pointerInfo));
+        next.pointerInfo.PerformanceCount=91_001;
+        assert!(sample(&old).fresh_contact(&next.pointerInfo));
+        next.pointerInfo.pointerFlags=POINTER_FLAG_INCONTACT;
+        assert!(!sample(&old).fresh_contact(&next.pointerInfo));
     }
 
     #[test]
