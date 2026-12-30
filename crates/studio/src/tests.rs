@@ -546,6 +546,10 @@ fn offscreen_draw_and_readback() {
         ("sketch", true, 1280, 800),
         ("sketch-portrait", true, 832, 1180),
         ("sketch-colors", true, 1280, 800),
+        ("sketch-brush-top", true, 1280, 800),
+        ("sketch-brush-bottom", true, 1280, 800),
+        ("sketch-brush-short", true, 740, 384),
+        ("sketch-colors-short", true, 800, 500),
         ("sketch-dial-size", true, 1280, 800),
         ("sketch-dial-strength", true, 752, 1200),
         ("sketch-dial-blend", true, 560, 892),
@@ -959,7 +963,13 @@ fn offscreen_draw_and_readback() {
             "gallery-lens"=>{assert!(d.run_command(353));}
             "matte"=>{assert!(d.run_command(147));}
             "sketch-dial-blend" => d.select_tool(mousedraw_canvas::Tool::Smudge),
-            "sketch-colors" => {
+            "sketch-brush-top" | "sketch-brush-bottom" | "sketch-brush-short" => {
+                d.brush_open = true;
+                if name != "sketch-brush-top" {
+                    d.shell.options.header = Some([0.5, 1.]);
+                }
+            }
+            "sketch-colors" | "sketch-colors-short" => {
                 d.dock.color_page(373);
                 d.shell.palette = true;
             }
