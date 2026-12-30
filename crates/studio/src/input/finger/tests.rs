@@ -155,6 +155,124 @@ fn low_id_palm_rejection_keeps_a_real_pinch_and_does_not_recreate_provisional_in
     }
 }
 
+fn escape(d: &mut Desk) {
+    for pressed in [true, false] {
+        d.event(Event::Ui(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed, repeat: false, modifiers: Default::default(),
+        }));
+    }
+}
+
+#[test]
+fn back_and_escape_end_navigation_before_focus_fullscreen_and_history() {
+    for profile in [Profile::Auto, Profile::Workbench, Profile::Studio] {
+        let mut d = desk(profile);
+        touch(&mut d, 4, Phase::Down, 0., 0);
+        touch(&mut d, 4, Phase::Move, 25., 1);
+        touch(&mut d, 4, Phase::Up, 28., 2);
+        d.finish_ink();
+        assert!(d.editor.can_undo());
+        let revision = d.editor.revision();
+        let project = d.projects.current.key;
+        d.finger_paint = false;
+        d.focus = true;
+        d.shell.fullscreen = true;
+        for (t, back) in [(100, true), (200, false)] {
+            touch(&mut d, 3, Phase::Down, -55., t);
+            touch(&mut d, 5, Phase::Down, 55., t+1);
+            assert!(d.input.gesture.active());
+            if back { d.event(Event::Back); } else { escape(&mut d); }
+            assert!(!d.input.gesture.active());
+            touch(&mut d, 3, Phase::Up, -55., t+2);
+            touch(&mut d, 5, Phase::Up, 55., t+3);
+            assert!(d.focus && d.shell.fullscreen && !d.close && !d.gallery.open);
+            assert_eq!(d.editor.revision(), revision);
+            assert_eq!(d.projects.current.key, project);
+            assert!(d.editor.can_undo());
+        }
+        touch(&mut d, 3, Phase::Down, -55., 300);
+        touch(&mut d, 5, Phase::Down, 55., 301);
+        touch(&mut d, 3, Phase::Up, -55., 302);
+        touch(&mut d, 5, Phase::Up, 55., 303);
+        assert!(!d.editor.can_undo());
+    }
+}
+
+#[test]
+fn a_second_finger_on_the_paper_joins_a_pan_started_in_the_margin() {
+    for profile in [Profile::Auto, Profile::Workbench, Profile::Studio] {
+        let mut d = desk(profile);
+        d.view.fitted = false;
+        d.view.zoom = 0.01;
+        let center = d.view.rect.center();
+        assert!(!d.view.hit(center - egui::vec2(130., 0.)));
+        touch(&mut d, 1, Phase::Down, -130., 1);
+        assert!(d.input.pan.is_some());
+        touch(&mut d, 1, Phase::Move, -110., 2);
+        assert!(d.view.hit(center + egui::vec2(20., 0.)));
+        let before = (d.view.zoom, d.view.pan);
+        touch(&mut d, 9, Phase::Down, 20., 3);
+        assert!(d.input.pan.is_none() && d.input.gesture.contains(1));
+        assert!(d.input.gesture.contains(9) && d.input.finger_hold.is_none());
+        assert_eq!(before, (d.view.zoom, d.view.pan));
+        touch(&mut d, 9, Phase::Move, 85., 4);
+        assert!((d.view.zoom - before.0 * 1.5).abs() < 0.0001);
+        touch(&mut d, 1, Phase::Up, -110., 5);
+        touch(&mut d, 9, Phase::Up, 85., 6);
+        assert!(!d.editor.can_undo() && !d.editor.drawing());
+        assert!(!d.input.gesture.active() && d.input.pan.is_none());
+    }
+}
+
+#[test]
+fn brush_size_pan_and_rotation_ignore_another_device_using_the_same_id() {
+    let mut d = desk(Profile::Workbench);
+    let center = d.view.rect.center();
+    let mouse = |d: &mut Desk, phase, buttons, x, y| {
+        let pos = (center + egui::vec2(x, y)) * d.ppp;
+        d.event(Event::Pointer(Pointer {
+            source: Source::Mouse, id: 3, phase, buttons, x: pos.x, y: pos.y,
+            pressure: 1., tilt_x: 0., tilt_y: 0., azimuth: 0., time_us: 100,
+        }));
+    };
+    mouse(&mut d, Phase::Down, 4, 0., 0.);
+    mouse(&mut d, Phase::Move, 4, 30., 0.);
+    let pan = d.view.pan;
+    touch(&mut d, 3, Phase::Down, 0., 1);
+    touch(&mut d, 3, Phase::Move, 110., 2);
+    touch(&mut d, 3, Phase::Up, 110., 3);
+    assert_eq!(d.view.pan, pan);
+    assert!(d.input.pan.is_some() && d.input.contact.is_none());
+    mouse(&mut d, Phase::Up, 0, 1800., 0.);
+    assert!(d.input.pan.is_none() && d.input.ui.is_none());
+
+    d.raw.modifiers.alt = true;
+    d.brush_mut().size = 15.;
+    let base = (d.brush().size, d.brush().hardness);
+    mouse(&mut d, Phase::Down, 2, 0., 0.);
+    mouse(&mut d, Phase::Move, 2, 40., -20.);
+    let preview = (d.brush().size, d.brush().hardness);
+    assert_ne!(base, preview);
+    touch(&mut d, 3, Phase::Up, 100., 4);
+    assert!(d.input.resize.is_some());
+    assert_eq!(preview, (d.brush().size, d.brush().hardness));
+    d.event(Event::Back);
+    assert_eq!(base, (d.brush().size, d.brush().hardness));
+    assert!(d.input.resize.is_none());
+
+    d.raw.modifiers.alt = false;
+    d.input.turn_tool = true;
+    mouse(&mut d, Phase::Down, 1, 50., 0.);
+    mouse(&mut d, Phase::Move, 1, 0., 50.);
+    touch(&mut d, 3, Phase::Cancel, 0., 5);
+    assert!(d.input.turn.is_some() && d.view.radians > 1.5);
+    escape(&mut d);
+    assert!(d.input.turn.is_none() && d.view.radians.abs() < 0.0001);
+    assert!(d.input.turn_tool && !d.editor.can_undo());
+}
+
 #[test]
 fn a_second_contact_over_a_control_does_not_end_an_owned_finger_stroke() {
     for profile in [Profile::Auto,Profile::Workbench,Profile::Studio] {

@@ -10,6 +10,9 @@ mod finger;
 mod edge;
 mod pick;
 mod hover;
+mod navigation;
+
+type ControlDrag = ((Source, u64), Pos2, f32, f32);
 
 #[derive(Default)]
 pub struct Input {
@@ -32,10 +35,10 @@ pub struct Input {
     pub pick_background: bool,
     pub zoom_tool: bool,
     pub turn_tool: bool,
-    pub resize: Option<(u64, Pos2, f32, f32)>,
-    pub turn: Option<(u64, Pos2, f32, f32)>,
+    pub resize: Option<ControlDrag>,
+    pub turn: Option<ControlDrag>,
     pub space: bool,
-    pub pan: Option<(u64, Pos2)>,
+    pub pan: Option<(Pointer, Pos2)>,
     pub ui: Option<(Source, u64, PointerButton)>,
     pub gesture: Gesture,
     pub(crate) finger_hold: Option<finger::Hold>,
@@ -144,6 +147,7 @@ impl Desk {
         if self.creative_filling()&&*key==Key::Enter&&!*repeat{return self.creative_fill_close(true);}
         if *key == Key::Escape && !*repeat {
             if self.cancel_swatch() || self.cancel_pick() || self.abort_finger_hold() { return true; }
+            if self.cancel_navigation() { return true; }
             if self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
@@ -359,6 +363,11 @@ impl Desk {
             }
         }
         let pos = pos2(p.x, p.y) / self.ppp;
+        if (self.input.pan.is_some() || self.input.resize.is_some() || self.input.turn.is_some())
+            && self.navigation_pointer(p, pos)
+        {
+            return;
+        }
         if self.input.brush_buttons.captured() && self.track_brush_button(p, pos) {
             return;
         }
@@ -461,50 +470,6 @@ impl Desk {
         let id = (p.source, p.id);
         let down = p.phase == Phase::Down;
         let release = matches!(p.phase, Phase::Up | Phase::Cancel);
-        if let Some((id, anchor, initial, hardness)) = self.input.resize {
-            self.timing.control();
-            if p.id != id {
-                return;
-            }
-            let adjust = if p.phase == Phase::Cancel {
-                egui::Vec2::ZERO
-            } else {
-                pos - anchor
-            };
-            let diameter = (initial + adjust.x * 2. / self.view.zoom)
-                .round()
-                .clamp(1., 1200.);
-            let b = self.brush_mut();
-            b.size = if p.phase == Phase::Cancel {
-                initial
-            } else {
-                diameter
-            };
-            b.hardness = (hardness + adjust.y / 150.).clamp(0., 1.);
-            if release {
-                self.input.resize = None;
-            }
-            return;
-        }
-        if let Some((id, centre, start, base)) = self.input.turn {
-            self.timing.transform();
-            if p.id != id {
-                return;
-            }
-            let mut target = base + (pos - centre).angle() - start;
-            if self.raw.modifiers.shift {
-                target = ((target.to_degrees() / 15.).round() * 15.).to_radians();
-            }
-            if p.phase == Phase::Cancel {
-                target = base;
-            }
-            self.view
-                .gesture(centre, centre, 1., target - self.view.radians);
-            if release {
-                self.input.turn = None;
-            }
-            return;
-        }
         if let Some(active) = self.input.contact {
             if active != id {
                 if down
@@ -581,19 +546,6 @@ impl Desk {
             }
             return;
         }
-        if let Some((i, prev)) = self.input.pan
-            && i == p.id
-        {
-            self.timing.transform();
-            if p.phase == Phase::Move {
-                self.view.gesture(prev, pos, 1., 0.);
-                self.input.pan = Some((i, pos));
-            }
-            if release {
-                self.input.pan = None;
-            }
-            return;
-        }
         if p.source == Source::Finger && self.input.gesture.contains(p.id) {
             self.gesture(p, pos);
             return;
@@ -628,7 +580,7 @@ impl Desk {
         }
         self.input.gesture = Gesture::default();
         if self.input.pan_tool || self.input.space || p.buttons & 4 != 0 {
-            self.input.pan = Some((p.id, pos));
+            self.begin_pan(p, pos);
             return;
         }
         // A combined barrel press still carries its original raw bits.
@@ -652,7 +604,7 @@ impl Desk {
             if p.buttons & 2 != 0 {
                 self.view.gesture(centre, centre, 1., -self.view.radians);
             } else {
-                self.input.turn = Some((p.id, centre, (pos - centre).angle(), self.view.radians));
+                self.input.turn = Some((id, centre, (pos - centre).angle(), self.view.radians));
             }
             return;
         }
@@ -679,7 +631,7 @@ impl Desk {
             && p.source == Source::Mouse
             && self.input.ink_tool()
         {
-            self.input.resize = Some((p.id, pos, self.brush().size, self.brush().hardness));
+            self.input.resize = Some((id, pos, self.brush().size, self.brush().hardness));
             return;
         }
         if side {
@@ -708,7 +660,7 @@ impl Desk {
         if self.drafting.shape().is_some()&&self.drafting_begin(p,pos){return;}
         if self.tracing.active()&&self.grab_ruler(p,pos){return;}
         if !self.view.hit(pos) {
-            self.input.pan = Some((p.id, pos));
+            self.begin_pan(p, pos);
             return;
         }
         self.message.clear();

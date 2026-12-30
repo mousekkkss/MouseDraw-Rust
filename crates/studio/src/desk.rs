@@ -412,6 +412,7 @@ impl Desk {
             Event::Back => {
                 if self.dismiss_editor() { return; }
                 if self.cancel_swatch() || self.cancel_pick() || self.abort_finger_hold() { return; }
+                if self.cancel_navigation() { return; }
                 if self.ai_back()||self.repeat_cancel()||self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
