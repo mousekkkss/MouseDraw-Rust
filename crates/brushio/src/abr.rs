@@ -1,14 +1,14 @@
 //! Photoshop ABR. Each section and each individual sample gets an independent
 //! reader, so corrupt dimensions or PackBits runs cannot consume the next item.
 mod descriptor;
+mod dynamics;
 mod raster;
 
 use self::descriptor::Reader;
 use super::{Batch, Budget, Parse, Preset, Problem, debit, mask, settings::text, title};
-use mousedraw_ink::{Bristles, Brush, BundleShape, Curve, DualTip, Program, Texture, TipShape};
+use mousedraw_ink::{Bristles, Brush, BundleShape, DualTip, Program, Texture, TipShape};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::f32::consts::PI;
 
 fn num(v: &Value, key: &str, default: f32) -> f32 {
     v[key]
@@ -150,10 +150,13 @@ impl Resources<'_> {
                 {
                     let n = side as u32;
                     budget.pixels(n, n)?;
-                    b.tip = Some(mask::texture(
+                    let map = mask::texture(
                         n,
                         n,
                         bytes.iter().map(|&v| u16::from(v) * 257).collect(),
+                    )?;
+                    b.tip = Some(mask::flip(
+                        &map, flag(raw,"flipX") ^ mirror, flag(raw,"flipY"), budget,
                     )?);
                 } else {
                     b.shape = match raw["dtipsType"].as_u64() {
@@ -179,114 +182,14 @@ impl Resources<'_> {
         if raw["Brsh"].get("Spcn").is_none() && raw["Brsh"]["Intr"] != false {
             b.spacing = num(raw, "Spcn", b.spacing);
         }
-        let tools = &raw["toolOptions"];
-        let prop = |key: &str, default| num(tools, key, default * 100.0) / 100.0;
-        b.opacity = prop("Opct", 1.0);
-        b.flow = prop("flow", 1.0);
-        if flag(tools, "smoothing") {
-            b.stabilization = prop("smoothingValue", 0.0);
-        }
-        if text(tools, "$class") == "MixB" {
-            b.color_pickup = prop("mix", 0.0);
-            b.dilution = prop("wetness", 0.0);
-            b.wet_alpha = true;
-            b.pigment_load = 1.0 - prop("dryness", 0.0);
-            preset.warn("混合器笔刷映射为湿混色，未导入笔槽内容");
-        } else if text(tools, "$class") == "SmTl" {
-            b.smudge_strength = prop("Prs ", b.opacity);
-        }
-        let enabled = flag(raw, "useTipDynamics");
-        let control = |key: &str, use_parent: bool| {
-            tools
-                .get(key)
-                .or_else(|| if use_parent { raw.get(key) } else { None })
-        };
-        if let Some(size) = control("szVr", enabled) {
-            b.size_jitter = num(size, "jitter", 0.0);
-            b.minimum_size = num(raw, "minimumDiameter", num(size, "Mnm ", 0.0));
-            match size["bVTy"].as_i64() {
-                Some(2) => b.pressure_size = true,
-                Some(3) => b.tilt = true,
-                Some(1) => {
-                    b.taper_end = b.size * b.spacing * num(size, "fStp", 25.0);
-                    b.taper_minimum = b.minimum_size;
-                    preset.warn("按步数淡出以固定长度收笔近似");
-                }
-                _ => {}
-            }
-        }
-        if enabled {
-            let direction = &raw["angleDynamics"];
-            b.follow_direction |= matches!(direction["bVTy"].as_i64(), Some(5 | 6));
-            b.follow_azimuth = direction["bVTy"] == 3;
-            b.angle_jitter = PI * num(direction, "jitter", 0.0);
-            if flag(raw, "brushProjection") {
-                b.tilt = true;
-            }
-        }
-        b.pressure_size |= flag(tools, "usePressureOverridesSize");
-        b.pressure_opacity = flag(tools, "usePressureOverridesOpacity");
-        for name in ["prVr", "opVr"] {
-            if let Some(v) = control(name, flag(raw, "usePaintDynamics")) {
-                let low = num(v, "Mnm ", 0.0);
-                let ramp = Curve(vec![[0.0, low], [1.0, 1.0]]);
-                match v["bVTy"].as_i64() {
-                    Some(2) => b.dynamics.flow = ramp,
-                    Some(3) => b.dynamics.tilt_flow = ramp,
-                    _ => {}
-                }
-                b.flow_jitter = b.flow_jitter.max(num(v, "jitter", 0.0));
-            }
-        }
-        if flag(raw, "useColorDynamics") {
-            b.hue_jitter = num(raw, "H   ", 0.0) * PI;
-            b.saturation_jitter = num(raw, "Strt", 0.0);
-            b.value_jitter = num(raw, "Brgh", 0.0);
-        }
-        if flag(raw, "useScatter") {
-            let scatter = &raw["scatterDynamics"];
-            b.scatter = num(scatter, "jitter", 0.0);
-            if scatter["bVTy"] == 2 {
-                b.dynamics.pressure_scatter =
-                    Curve(vec![[0.0, num(scatter, "Mnm ", 0.0)], [1.0, 1.0]]);
-            }
-            if num(raw, "Cnt ", 1.0) > 1.0 {
-                preset.warn("多重喷点已映射为单笔尖散布");
-            }
-        }
-        if flag(raw, "Rpt ") {
-            b.airbrush_hz = 24.0;
-        }
-        if flag(raw, "Wtdg") {
-            b.controls.wet_edges = Some(mousedraw_ink::WetEdges {
-                strength: 0.72, ..Default::default()
-            });
-        }
         if flag(raw, "useTexture") {
             if let Some(paper) = self.papers.get(text(&raw["Txtr"], "Idnt")) {
-                b.texture = Some(if flag(raw, "InvT") {
-                    budget.pixels(paper.width(), paper.height())?;
-                    mask::texture(
-                        paper.width(),
-                        paper.height(),
-                        paper.coverage().iter().map(|v| !v).collect(),
-                    )?
-                } else {
-                    paper.clone()
-                });
-                b.texture_strength = num(raw, "textureDepth", 1.0);
-                b.texture_scale = num(raw, "textureScale", 1.0);
+                // Preserve the source. Apply inversion and tone edits only
+                // to the worker's map so repeated saves remain lossless.
+                b.texture = Some(paper.clone());
             } else {
                 preset.warn("没有找到对应的 ABR 纸纹");
             }
-        }
-        if flag(raw,"Nose") {
-            let attached = b.texture.is_none();
-            if attached { b.texture_strength = 1.; }
-            b.controls.paper_recipe = Some(mousedraw_ink::PaperRecipe {
-                source: attached.then_some(mousedraw_ink::PaperKind::TipNoise),
-                per_tip: attached, noise: 0.73, ..Default::default()
-            });
         }
         let dual = &raw["dualBrush"];
         if flag(dual, "useDualBrush") {
@@ -299,16 +202,18 @@ impl Resources<'_> {
                         ratio: secondary.ratio,
                         angle: secondary.angle,
                         hardness: secondary.hardness,
+                        independent: Some(mousedraw_ink::DualStroke {
+                            spacing: secondary.spacing, scatter: 0., press: false,
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     });
-                    if flag(dual, "useScatter") || num(dual, "Cnt ", 1.0) > 1.0 {
-                        preset.warn("第二笔尖使用固定相对位置，未独立散布");
-                    }
                 }
                 Err(Problem::Invalid(_)) => preset.warn("第二笔尖不可读，已保留主笔尖"),
                 Err(limit) => return Err(limit),
             }
         }
+        dynamics::apply(raw, &mut b, &mut preset);
         preset.brush = b;
         Ok(preset)
     }

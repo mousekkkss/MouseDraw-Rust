@@ -95,7 +95,12 @@ impl<'a> Reader<'a> {
         debit(&mut budget.metadata, count, LARGE)?;
         for _ in 0..count {
             let name = self.key()?;
-            let value = self.field(budget, blobs, depth + 1)?;
+            // These controls have the same 0..100 domain for both integer
+            // and percentage-unit descriptors. Other #Prc values become
+            // 0..1 factors before reaching the brush importer.
+            let percent = matches!(name.as_str(), "Opct" | "flow" | "mix" | "wetness" | "dryness"
+                | "Prs " | "smoothingValue" | "textureBrightness" | "textureContrast");
+            let value = self.field(budget, blobs, depth + 1, percent)?;
             if fields.insert(name, value).is_some() {
                 return Err("ABR 描述符字段重复".into());
             }
@@ -103,7 +108,7 @@ impl<'a> Reader<'a> {
         Ok(Value::Object(fields))
     }
 
-    fn field(&mut self, budget: &mut Budget, blobs: &mut Vec<&'a [u8]>, depth: u8) -> Parse<Value> {
+    fn field(&mut self, budget: &mut Budget, blobs: &mut Vec<&'a [u8]>, depth: u8, percent: bool) -> Parse<Value> {
         if depth > 24 {
             return Err("ABR 描述符嵌套过深".into());
         }
@@ -115,7 +120,7 @@ impl<'a> Reader<'a> {
                 debit(&mut budget.metadata, n, LARGE)?;
                 let mut items = Vec::with_capacity(n.min(256));
                 for _ in 0..n {
-                    items.push(self.field(budget, blobs, depth + 1)?);
+                    items.push(self.field(budget, blobs, depth + 1, false)?);
                 }
                 Ok(Value::Array(items))
             }
@@ -142,7 +147,7 @@ impl<'a> Reader<'a> {
                 if !value.is_finite() {
                     return Err("ABR 参数不是有效数字".into());
                 }
-                Ok(Value::from(if &unit == b"#Prc" {
+                Ok(Value::from(if &unit == b"#Prc" && !percent {
                     value / 100.0
                 } else {
                     value
