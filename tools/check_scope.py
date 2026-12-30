@@ -53,10 +53,10 @@ def select(changed):
         return None
     selected = set()
     for path in changed:
-        if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml", ".github/workflows/focus.yml", ".github/workflows/performance.yml"):
+        if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml", ".github/workflows/focus.yml", "tools/benchmark-summary.py", ".github/workflows/performance.yml"):
             continue
         if path in (".github/workflows/desktop-smoke.yml", "tools/test-preview-window.ps1",
-                    ".github/workflows/emulator.yml", "tools/emulator-smoke.py"):
+                    ".github/workflows/emulator.yml", "tools/emulator-smoke.py", "tools/offline_trial.py"):
             continue
         if path in (".github/workflows/update-checks.yml", ".github/workflows/release.yml",
                     "tools/production.iss", ".github/workflows/native.yml", "tools/preview.iss",
@@ -84,7 +84,7 @@ def select(changed):
 
 # The manual timing harness runs in release mode on demand. Production
 # paint and renderer edits still transitively check their real consumers.
-assert select([".github/workflows/performance.yml"]) == set()
+assert select([".github/workflows/performance.yml", "tools/benchmark-summary.py", "tools/offline_trial.py"]) == set()
 assert "mousedraw-studio" in select([".github/workflows/performance.yml","crates/studio/src/tests/acceptance/dense.rs"])
 assert "mousedraw-studio" in select(["crates/ink/src/path.rs"])
 assert select(["tools/test-update.ps1", "tools/update-mousedraw.ps1", ".github/workflows/update-checks.yml"]) == set()

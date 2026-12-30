@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
+import zlib
 import sys
 import time
 import zipfile
@@ -52,18 +54,47 @@ def inspect_apk(abi):
     return APK
 
 
+def alpha_bitmap(seed):
+    """Generate a non-uniform RGBA16 texture with no external source."""
+    def chunk(kind, contents):
+        return (struct.pack(">I", len(contents)) + kind + contents
+                + struct.pack(">I", zlib.crc32(kind + contents)))
+
+    rows = bytearray()
+    for y in range(13):
+        rows.append(0)
+        for x in range(17):
+            value = (x * 1349 + y * 4237 + seed * 1379) % 54000 + 1024
+            rows.extend(struct.pack(">4H", 65535, 65535, 65535, value))
+    head = struct.pack(">IIBBBBB", 17, 13, 16, 6, 0, 0, 0)
+    return (bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", head)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def fixture(index):
     props = {
         "display-name": "Synthetic input " + str(index),
-        "head-properties": {"spacing": 0.11, "softness": 0.32 * index, "flow": 0.77},
-        "stroke-properties": {"paint-size": 28 + index * 19, "size-maximum": 1},
+        "head-properties": {"spacing": 0.11, "softness": 0.32 * (index % 3), "flow": 0.77},
+        "stroke-properties": {"paint-size": 28 + (index * 19) % 104, "size-maximum": 1},
         "source-properties": {}, "dynamics-properties": {},
     }
-    if index == 1:
+    if index % 2:
         props["jitter-properties"] = {"angle": 0.2, "scatter": 0.17, "size": 0.18}
+    if index & 2:
+        props["source-properties"]["custom-head"] = "tip.png"
+    if index & 4:
+        props["source-properties"]["custom-stroke texture"] = "texture.png"
+        props["texture-properties"] = {"pressure": 0.55, "stretch": 1.7}
+    if index >= 8:
+        props["head-properties"]["spacing"] = 0.08 + (index % 7) * 0.016
+        props["head-properties"]["flow"] = 0.25 + (index % 6) * 0.12
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("properties.json", json.dumps(props))
+        if index & 2:
+            archive.writestr("tip.png", alpha_bitmap(index))
+        if index & 4:
+            archive.writestr("texture.png", alpha_bitmap(index + 7))
     return base64.b64encode(stream.getvalue()).decode("ascii")
 
 
@@ -75,11 +106,12 @@ def exercise(emulator, apk, report, failed):
         raise failed("Trial installation failed")
     private = f"run-as {PACKAGE} "
     command("shell", private + "mkdir -p files/bench")
-    for index in range(2):
+    count = 64 if os.environ.get("MOUSEDRAW_ALL_PRESETS") == "1" else 2
+    for index in range(count):
         payload = fixture(index)
         command("shell", "-T", private + f"sh -c 'base64 -d > files/bench/{index:03}.prbr'",
                 stdin=payload + "\n")
-    command("shell", "-T", private + "sh -c 'cat > files/bench/ready'", stdin="2\n")
+    command("shell", "-T", private + "sh -c 'cat > files/bench/ready'", stdin=f"{count}\n")
     if "Status: ok" not in command("shell", "am", "start", "-W", "-n", ACTIVITY):
         raise failed("Trial failed to launch")
     pid = command("shell", "pidof", PACKAGE)
@@ -101,15 +133,16 @@ def exercise(emulator, apk, report, failed):
     if not re.fullmatch("[a-z]{1,18}", status):
         raise failed("Invalid trial status")
     report(f"Trial {status}, {int(counts['commits'])} commits, {int(counts['pages'])} verified pages")
-    if (data["schema"] != 2 or status != "ok" or counts["imported"] != 4
+    expected_commits = 2 * (count + 8)
+    if (data["schema"] != 2 or status != "ok" or counts["imported"] != 2 * count
             or any(len(data[k]) != 2 for k in ("imports", "controls", "navigation"))
             or counts["gesture_pairs"] != 100
-            or counts["changed_imported"] != 4 or counts["rejected"] != 0
-            or counts["controls"] != 16 or counts["commits"] != 20
-            or counts["samples"] != 820 or counts["undo_redo"] != 2 or counts["pages"] <= 0
+            or counts["changed_imported"] != 2 * count or counts["rejected"] != 0
+            or counts["controls"] != 16 or counts["commits"] != expected_commits
+            or counts["samples"] != 41 * expected_commits or counts["undo_redo"] != 2 or counts["pages"] <= 0
             or data["physical_pen"] or data["optical_latency"]):
         raise failed("Trial outcome mismatch")
-    for sheet, expected in ([(s, 8) for s in data["controls"]] + [(s, 2) for s in data["imports"]]
+    for sheet, expected in ([(s, 8) for s in data["controls"]] + [(s, count) for s in data["imports"]]
                             + [(s, 0) for s in data["navigation"]]):
         agg = sheet["aggregate"]
         pen = agg["lanes"][0]
@@ -117,6 +150,7 @@ def exercise(emulator, apk, report, failed):
                 or pen["lifts"] != expected or pen["cancelled"] or agg["operations"]["schedule_error"]
                 or agg["frames"]["all"]["n"] == 0):
             raise failed("Foreground observations incomplete")
+    report(f"Checked {count} generated presets per depth and {41 * expected_commits} input samples")
     report("Both 6K depths passed generated imports, pen contacts, undo, redo and exact MDS reload")
     report("Two-finger pan, rotation and scaling passed without adding a stroke or changing revision")
 
