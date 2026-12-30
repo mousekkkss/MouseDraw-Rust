@@ -30,7 +30,7 @@ impl Field {
     }
 }
 
-struct Grain {
+struct GrainSample {
     intensity: f64,
     texture: f64,
     softness: f64,
@@ -38,7 +38,7 @@ struct Grain {
 
 fn unit(x: f64) -> f64 { x.clamp(0., 1.) }
 
-impl Grain {
+impl GrainSample {
     fn graphite(&self, fine: bool, micro: f64, r2: f64) -> f64 {
         let edge = unit((1. - r2) / (0.13 + 0.9 * self.softness));
         let density = 0.52 * self.intensity + 0.25 * self.texture + 0.23 * micro;
@@ -90,7 +90,7 @@ pub(super) fn render(dst: &mut [u16], n: usize, kind: Program, hardness: f64) {
         for (x, (slot, &(u, x2))) in row.iter_mut().zip(&axis).enumerate() {
             let measure = x2 + y2;
             if !square && measure >= 1. { continue; }
-            let grain = Grain {
+            let grain = GrainSample {
                 intensity: field.stream.unit64(), texture: field.sample(x as i32, y as i32),
                 softness: 1. - hardness,
             };
