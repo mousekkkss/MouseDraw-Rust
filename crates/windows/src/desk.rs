@@ -580,7 +580,7 @@ impl Desk {
                 }
                 Request::OpenBatch => {
                     let paths=FileDialog::new().set_parent(window).set_title("选择要导入或处理的文件")
-                        .add_filter("绘画工程、图像与图层样式",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","ora","tiff","tif","gif","bmp","svg","mdstyle","json","asl"])
+                        .add_filter("绘画工程、图像与图层样式",&["mds","mdraw","png","jpg","jpeg","webp","psd","psb","clip","ora","tiff","tif","gif","bmp","svg","mdstyle","json","asl"])
                         .add_filter("图层样式",&["mdstyle","json","asl"])
                         .add_filter("所有文件",&["*"]).pick_files().unwrap_or_default();
                     if paths.len() > 500 {
@@ -615,6 +615,7 @@ impl Desk {
                                 "layer",
                                 "psd",
                                 "psb",
+                                "clip",
                                 "cube",
                                 "icc","icm",
                                 "ttf","otf","ttc","otc","woff","woff2","mdtype","csh","mdshape",
@@ -639,7 +640,7 @@ impl Desk {
                         )
                         .add_filter(
                             "分层图像",
-                            &["psd", "psb", "ora"],
+                            &["psd", "psb", "clip", "ora"],
                         )
                         .add_filter("动作",&["mdactions","atn","json"])
                         .add_filter("图层样式",&["mdstyle","asl","json"])

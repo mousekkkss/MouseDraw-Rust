@@ -22,6 +22,9 @@
 
 ## 里程碑
 
+- [安卓跨进程验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715658144)通过。Android 35 x86_64 模拟器内实际拒绝并发写入、释放后重试，另在原生应用中新建并反复写入同一工程。旋转、切后台、无测试组件启动后，在不同进程点开原件核对了三笔。另核对主设置和上版设置两份文件存在且非空。文件锁与工程目录修复已包含在 [53c9143 双端预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52714628044)。同步验证的 Windows 837 项含隔离桌面上的实际剪贴板交接，覆盖 16 位 PNG、带透明通道的 Windows 位图、过期请求和取消。
+- [1,753 项检查及 190 张界面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715655662)含三工具的合成纸纹参数、图案、闭合填色、旧预设与动作重放，以及多页和 CMYK 透明 TIFF。另见[同机分项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715966894)。重复纹理坐标的倒数算法部分场景慢于原实现，保留在对照测试中。
+
 - [1,734 项合成检查与 187 张界面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52712900399)通过。含移动端工程及资源库的跨进程锁适配、主动复制或粘贴系统图片的应用逻辑，以及宽笔末包直接写入。另有[连续八笔的同机回放](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52712904878)，各位深、笔型和视图的三种路径均核对正式像素及历史，见[性能和条件](acceptance.md)。
 - [闭合涂色与连续图案](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52710725985)覆盖 8 位、16 位、跨分块、选区、对称、蒙版、撤销、取消与后台任务中断。另有[工作台资源回收](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52708300502)与[首次模拟器检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52709258263)。首次模拟器检查只涵盖同一个进程，无法排除重新启动后工程缺笔。
 - `stage-9d-brushes` [1,661 项回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52705195519)和[Windows 原生窗口检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52707597313)通过。用合成图片和鼠标在实际 Win32 窗口画线，最小化还原后 404 个变动像素均可读回。此批早期安卓包存在增量保存风险，勿用于原件。

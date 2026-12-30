@@ -144,7 +144,7 @@ impl Card {
     pub fn previewable(&self) -> bool {
         matches!(self.kind, Kind::Study(_) | Kind::Picture)
             || self.kind == Kind::Project
-                && matches!(extension(&self.path).as_str(), "mds" | "mdraw")
+                && matches!(extension(&self.path).as_str(), "mds" | "mdraw" | "clip")
     }
     pub fn label(&self) -> String {
         match self.kind {

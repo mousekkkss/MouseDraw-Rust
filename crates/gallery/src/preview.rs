@@ -289,7 +289,12 @@ pub fn thumbnail(
         return Err(BAD.into());
     }
     let mut file = c.read(root)?;
-    let result = if c.kind == Kind::Picture {
+    let result = if c.kind == Kind::Project && crate::extension(&c.path) == "clip" {
+        // A gallery read never touches the editable layer tree or pulls
+        // external files. Missing previews leave explicit import available.
+        let bytes = mousedraw_interchange::clip::preview(&mut file, available, ctx)?;
+        cover(bytes, Info::default(), edge, available, ctx)?
+    } else if c.kind == Kind::Picture {
         if let Some(picture) = png_rows::thumbnail(&mut file, edge, available, ctx)? {
             picture
         } else {

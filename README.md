@@ -3,7 +3,7 @@
 面向 Windows x64 和 Android ARM64 的原生二维绘画工作台。目标版本 **1.0.0**，当前处于独立开发阶段。稳定版 0.10.19 继续保留。在完成兼容性、性能与恢复验收前，请仅使用工程副本。
 
 > **Android 预览版存档提示**
-> 包括 `d312c33` 在内的早期预览版可能无法写入已有工程。测试时请使用副本，保留应用数据，优先另存到新文件并重新打开检查。此问题只涉及 Rust 预览版。请勿为了换包卸载含有草稿的预览应用。
+> 包括 `d312c33` 在内的早期预览版可能无法写入已有工程。测试时请使用副本，保留应用数据，优先另存到新文件并重新打开检查。此问题只涉及 Rust 预览版。`53c9143` 已包含文件锁及工程目录修复。[独立模拟器验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715658144)在另一进程读回了全部三笔，实体平板待验。请勿为了换包卸载含有草稿的预览应用。
 
 ## 如何查看进展
 
@@ -11,7 +11,7 @@
 - [新旧功能对照](docs/migration.md) 可按工作流程查找，还有 [469 项命令](docs/commands.tsv) 及 [190 项滤镜](docs/filters.tsv) 的逐项台账。
 - [生成和精修工作台](docs/generation.md)、[平板辅助工具](docs/creative.md) 与[本机性能诊断](docs/diagnostics.md) 说明常用操作和限制。
 - [性能基线](docs/performance.md) 区分历史回放、云端模拟、设备提交和屏幕显示。
-- [工程格式](docs/formats.md) 与 [Android 迁移](docs/android.md) 约定如何保留旧作品、草稿、附加数据和签名。
+- [工程格式](docs/formats.md)、[CLIP 只读导入](docs/clip.md) 与 [Android 迁移](docs/android.md) 约定如何保留旧作品、草稿、附加数据和签名。
 - [设计与验证](docs/architecture.md) 说明输入、显示与持久化的边界。
 - [预览包与正式发布](docs/release.md) 和[更新与回退](docs/update.md) 分别说明独立试用、签名验证和保留数据的要求。
 

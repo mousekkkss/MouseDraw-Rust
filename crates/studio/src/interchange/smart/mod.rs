@@ -81,7 +81,7 @@ fn list(root:&Path,ctx:&Work)->Result<Vec<PathBuf>>{
         if !entry.file_type().is_ok_and(|t|t.is_file()){continue;}
         let path=entry.path();
         let ext=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
-        if matches!(ext.as_str(),"mds"|"mdraw"|"psd"|"psb"|"png"|"jpg"|"jpeg"|"webp"|"ora"|"bmp"|"gif"|"tif"|"tiff"|"svg"){
+        if matches!(ext.as_str(),"mds"|"mdraw"|"psd"|"psb"|"clip"|"png"|"jpg"|"jpeg"|"webp"|"ora"|"bmp"|"gif"|"tif"|"tiff"|"svg"){
             rows.push(path);
         }
     }
