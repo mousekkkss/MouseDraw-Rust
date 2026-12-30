@@ -39,9 +39,10 @@ fn damaged_current_candidate_does_not_discard_the_workbench_or_healthy_settings(
     let mut root=complete();
     let image=png();
     root["extra"]["nai"]["boxes"][0]["candidates"][1]["data"]=json!(1);
-    root["assets"]=json!([{"size":image.len(),"parts":[1]},{"size":image.len(),"parts":[2]}]);
-    let mut bytes=fixture(root,&[&[0]],&[vec![0,7,8,42,255],image.clone(),image.clone()],&[]);
-    assert!(open(&bytes,false).is_ok());
+    let second=png_variant(92);
+    root["assets"]=json!([{"size":image.len(),"parts":[1]},{"size":second.len(),"parts":[2]}]);
+    let mut bytes=fixture(root,&[&[0]],&[vec![0,7,8,42,255],image.clone(),second],&[]);
+    open(&bytes,false).expect("intact workbench with two distinct images");
     *bytes.last_mut().unwrap()^=1;
     assert!(open(&bytes,false).is_err());
     let result=open(&bytes,true).unwrap();

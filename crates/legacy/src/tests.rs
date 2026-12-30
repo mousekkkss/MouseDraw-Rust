@@ -95,8 +95,12 @@ fn base() -> Value {
 }
 
 fn png() -> Vec<u8> {
+    png_variant(60)
+}
+
+fn png_variant(red:u8) -> Vec<u8> {
     let mut output = Cursor::new(vec![]);
-    let pixels = image::RgbaImage::from_raw(2, 1, vec![23, 31, 45, 0, 60, 80, 127, 255]).unwrap();
+    let pixels = image::RgbaImage::from_raw(2, 1, vec![23, 31, 45, 0, red, 80, 127, 255]).unwrap();
     image::DynamicImage::ImageRgba8(pixels)
         .write_to(&mut output, image::ImageFormat::Png)
         .unwrap();
@@ -373,7 +377,17 @@ fn damaged_attachment_requires_opt_in_and_warns_about_downgraded_copy() {
     assert!(open(&bytes, false).is_err());
     let imported = open(&bytes, true).unwrap();
     assert!(imported.warnings.iter().any(|w| w.contains("附件")));
-    assert!(imported.doc.assets.is_empty() && imported.doc.planes.is_empty());
+    // The final block is part of smart attachment 0. Slot 1 (an
+    // off-canvas strip) and all six extension planes are independent.
+    assert_eq!(imported.doc.assets.len(),2);
+    assert!(imported.doc.assets[&assets::key(0)].is_empty());
+    assert_eq!(imported.doc.assets[&assets::key(1)].as_ref(),[0,2,3,4,5]);
+    assert_eq!(imported.doc.planes.len(),6);
+    let row:Value=serde_json::from_str(&imported.doc.active_layer().metadata[manifest::ROW]).unwrap();
+    assert!(row["smart"]["attachment"].is_null());
+    assert_eq!(row["style"]["future"]["opaque"],true);
+    let root:Value=serde_json::from_str(&imported.doc.metadata[manifest::ROOT]).unwrap();
+    assert_eq!(root["margins"]["3"][0]["attachment"],1);
     assert!(imported.doc.active_layer().mask.is_some());
     assert_eq!(
         imported.doc.active_layer().pixels.pixel(0, 0),

@@ -21,12 +21,13 @@ fn one_failed_original_keeps_hidden_colour_channels_source_plane_and_other_photo
     v["extra"]=json!({"independent":{"value":123}});
     v["referenceBoard"]=json!({"photos":[{"name":"source","data":1,"thumb":1}]});
     let photo=png();
-    v["assets"]=json!([{"size":photo.len(),"parts":[4]},{"size":photo.len(),"parts":[5]}]);
+    let original=png_variant(31);
+    v["assets"]=json!([{"size":original.len(),"parts":[4]},{"size":photo.len(),"parts":[5]}]);
     let mut bytes=fixture(v,&[&[0],&[1],&[2],&[3]],&[
         vec![0,27,16,9,255],vec![0,0,0,0,111],vec![0,2,18,44,0],vec![0,0,0,0,41],
-        photo.clone(),photo.clone(),
+        original,photo.clone(),
     ],&[]);
-    assert!(open(&bytes,false).is_ok());
+    open(&bytes,false).expect("intact object and reference attachments");
     let lost=u32_at(&bytes,8)+20;
     bytes[lost]^=1;
     assert!(open(&bytes,false).is_err());
@@ -74,8 +75,10 @@ fn thumbnail_loss_keeps_the_full_image_and_removes_only_failed_occurrences(){
         {"name":"good","data":1,"thumb":0},
         {"name":"shared","data":1,"thumb":1}
     ]});
-    v["assets"]=json!([{"size":source.len(),"parts":[1]},{"size":source.len(),"parts":[2]}]);
-    let mut bytes=fixture(v,&[&[0]],&[vec![0,43,2,4,233],source.clone(),source.clone()],&[]);
+    let thumb=png_variant(34);
+    v["assets"]=json!([{"size":thumb.len(),"parts":[1]},{"size":source.len(),"parts":[2]}]);
+    let mut bytes=fixture(v,&[&[0]],&[vec![0,43,2,4,233],thumb,source.clone()],&[]);
+    open(&bytes,false).expect("both image slots must be independently valid");
     let at=u32_at(&bytes,8)+5;
     bytes[at]^=1;
     let imported=open(&bytes,true).unwrap();
