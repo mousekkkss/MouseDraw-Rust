@@ -142,6 +142,15 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         render.controls(RenderLoop.INTERRUPTED);
     }
 
+    static boolean oldContact(PointerBatch batch, int action, int device, long downMillis) {
+        return switch (action) {
+            case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE,
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
+                    batch.olderPenStream(device, downMillis);
+            default -> false;
+        };
+    }
+
     boolean accept(MotionEvent e) {
         int action = e.getActionMasked(), at = e.getActionIndex(), count = e.getPointerCount();
         if (at < 0 || at >= count) return false;
@@ -151,6 +160,11 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         if (action != MotionEvent.ACTION_SCROLL && action != MotionEvent.ACTION_BUTTON_PRESS
                 && action != MotionEvent.ACTION_BUTTON_RELEASE) {
             prepare(e, at, source, count, history, action);
+            // Reuse of a pointer ID must not let a delayed UP/CANCEL end
+            // the new stroke. Reject before orphan recovery, button latches
+            // and family cancellation. Equal/unknown times remain valid.
+            if (penIndex >= 0 && batch.contact()
+                    && oldContact(batch, action, device, e.getDownTime())) return true;
         }
         switch (action) {
             case MotionEvent.ACTION_SCROLL -> {
@@ -181,6 +195,10 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
             default -> { }
         }
         boolean accepted = PointerOrder.emit(e, this, action, at, count, history, rejected);
+        if (source <= ERASER && (action == MotionEvent.ACTION_DOWN
+                || action == MotionEvent.ACTION_POINTER_DOWN)) {
+            batch.markPenStream(penId, e.getDownTime());
+        }
         if (action == MotionEvent.ACTION_CANCEL) {
             // A device may report only its primary pointer on cancellation.
             // Do not let a simultaneous finger stream cancel an unrelated pen.

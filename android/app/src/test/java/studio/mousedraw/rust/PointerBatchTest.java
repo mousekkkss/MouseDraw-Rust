@@ -1,5 +1,7 @@
 package studio.mousedraw.rust;
 
+import android.view.MotionEvent;
+
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
@@ -28,6 +30,51 @@ public class PointerBatchTest {
 
     private void sample(int phase, int source, long id, long time) {
         batch.sample(phase, source, phase == UP ? 0 : 1, id, time, 4, 5, 0.25f, 0, 0);
+    }
+
+    @Test public void lateTerminalFromPreviousStreamCannotEndOrCancelTheReusedPenId() {
+        sample(DOWN, PEN, PEN_ID, 40_111);
+        batch.markPenStream(PEN_ID, 40);
+        sample(MOVE, PEN, PEN_ID, 50_800);
+        batch.interrupt(); // no UP before the next contact
+        long next = id(7, ERASER, 0);
+        assertEquals(PEN_ID, next);
+        sample(DOWN, ERASER, next, 61_234);
+        batch.markPenStream(next, 61);
+        for (int action : new int[]{MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP,
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN}) {
+            assertTrue(PointerStream.oldContact(batch, action, 7, 40));
+        }
+        assertTrue(batch.active(next));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_MOVE, 7, 61));
+        sample(MOVE, ERASER, next, 67_000);
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_UP, 7, 61));
+        // A driver returning an earlier event timestamp in the *same*
+        // stream must still deliver the lift with the last valid axes.
+        sample(UP, PEN, next, 65_000);
+        batch.flush();
+        assertEquals(5, rows.size());
+        assertEquals(ERASER << 8 | UP, rows.get(4).getInt(16));
+        assertEquals(67_000, rows.get(4).getLong(8));
+        assertFalse(batch.contact());
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_UP, 7, 40));
+    }
+
+    @Test public void perDeviceStreamTimeDoesNotFilterHoverButtonOrMatchingMillisecondEvents() {
+        sample(DOWN, PEN, PEN_ID, 90_551);
+        batch.markPenStream(PEN_ID, 90);
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, 90));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 7, 0));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_CANCEL, 8, 10));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_HOVER_ENTER, 7, 10));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_BUTTON_RELEASE, 7, 10));
+        assertFalse(PointerStream.oldContact(batch, MotionEvent.ACTION_DOWN, 7, 91));
+        batch.cancelFamily(7, PEN, 90_633);
+        batch.flush();
+        assertEquals(2, rows.size());
+        assertEquals(CANCEL, rows.get(1).getInt(16));
+        assertFalse(batch.contact());
     }
 
     @Test public void passiveHalfTurnRetiresTheLastCursorOnceInEveryTouchProfile() {

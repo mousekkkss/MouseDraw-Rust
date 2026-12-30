@@ -267,7 +267,8 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
             requestUnbufferedDispatch(e);
         }
         boolean handled = input.accept(e);
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                && !input.contact()) {
             releaseInterception();
         }
         if (handled && input.contact()) boost(350);

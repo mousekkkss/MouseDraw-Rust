@@ -19,7 +19,7 @@ final class PointerBatch {
     private boolean guard = true;
     private static final long LOST_PEN_US = 2_500_000;
     private static final class Contact {
-        long id, time;
+        long id, time, streamMillis;
         int source;
         boolean coarse;
         float x, y, pressure, tiltX, tiltY, azimuth;
@@ -133,6 +133,23 @@ final class PointerBatch {
     }
 
     boolean active(long id) { return contact(id) != null; }
+
+    // getDownTime identifies a gesture, not the last point. A second
+    // pointer joining an existing stream shares its original down time.
+    void markPenStream(long id, long downMillis) {
+        Contact c = contact(id);
+        if (c != null && c.source <= ERASER) c.streamMillis = downMillis;
+    }
+
+    boolean olderPenStream(int device, long downMillis) {
+        if (downMillis <= 0) return false;
+        for (int i = 0; i < contacts.size(); i++) {
+            Contact c = contacts.get(i);
+            if (c.source <= ERASER && (c.id >> 32) == device
+                    && c.streamMillis > downMillis) return true;
+        }
+        return false;
+    }
 
     boolean contact() { return !contacts.isEmpty(); }
 
