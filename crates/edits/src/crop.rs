@@ -27,24 +27,19 @@ pub fn forget(d:&mut Document){
     d.assets.remove(SOURCE);d.metadata.remove(SOURCE);
     for l in &mut d.layers{l.forget_exterior(false);l.forget_exterior(true);}
 }
-fn estimate(d:&Document)->usize{
-    let used=d.stored_tiles().saturating_mul(BYTES+256)
-        .saturating_add(d.selection.as_ref().map_or(0,Selection::bytes));
-    let used=d.assets.values().fold(used,|n,v|n.saturating_add(v.len()));
-    d.metadata.values().chain(d.layers.iter().flat_map(|l|l.metadata.values()))
-        .fold(used,|n,v|n.saturating_add(v.len()))
-}
 fn snapshot(doc:&Document,work:&mut Work<'_>)->Result<Arc<[u8]>>{
     let budget=work.remaining();
-    if estimate(doc)>budget{return Err("当前内存不足以安全保留完整原稿，请先另存或提高内存预算".into());}
-    let bytes=mds::encode_embedded(doc,budget/2,work.ctx)?;
+    if mds::document_charge(doc,budget,work.ctx)?>budget{
+        return Err("当前内存不足以安全保留完整原稿，请先另存或提高内存预算".into());
+    }
+    let bytes=mds::encode_embedded_with_limit(doc,budget/2,budget,work.ctx)?;
     work.reserve(bytes.len())?;
     Ok(bytes.into())
 }
 fn open(doc:&Document,work:&mut Work<'_>)->Result<Document>{
     if !can_restore(doc){return Err("当前没有保留的裁剪原稿".into());}
     let restored=mousedraw_smart::recover_crop(doc,work.remaining(),work.ctx)?;
-    work.reserve(estimate(&restored))?;
+    work.reserve(mds::document_charge(&restored,work.remaining(),work.ctx)?)?;
     Ok(restored)
 }
 /// Restore replaces the current state, but the enclosing editor keeps an undo entry.

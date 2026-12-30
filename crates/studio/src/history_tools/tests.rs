@@ -54,6 +54,31 @@ fn full_merged_and_layer_snapshots_are_distinct_and_restore_is_undoable(){
     assert!(d.editor.undo());
     assert_eq!(d.editor.doc().layers.len(),1);
 }
+
+#[test]
+fn repeated_history_pages_fit_both_live_and_packed_paths_and_charge_only_cold_origins(){
+    let ctx=Work::standalone();
+    let mut d=Document::new(16_384,256,Depth::Sixteen).unwrap();
+    d.paper=None;
+    let pixels=&mut d.active_mut().pixels;
+    let hidden=[101,5001,257,0];
+    pixels.row_mut(0,0,16_384)[0]=hidden;
+    let tile=pixels.tile([0,0]).unwrap().clone();
+    for n in 1..256{pixels.set([n%128,n/128],Some(tile.clone()));}
+    let cap=16*MIB;
+    let live=catalog::capture(d.clone(),"shared".into(),Kind::Full,8*MIB,cap,&ctx).unwrap();
+    assert!(matches!(&live.body,catalog::Body::Shared(_)));
+    let (doc,free)=live.body.for_capture(cap,&ctx).unwrap();
+    assert_eq!(free,cap);
+    assert!(catalog::source(&doc,true,"source".into(),Origin::Revision(9),doc.dimensions(),MIB,&ctx).is_ok());
+    let small=catalog::capture(d.clone(),"packed".into(),Kind::Full,64<<10,cap,&ctx).unwrap();
+    assert!(matches!(&small.body,catalog::Body::Packed(_)));
+    assert!(small.bytes<=64<<10);
+    let (restored,free)=small.body.for_capture(cap,&ctx).unwrap();
+    assert_eq!(free+mds::document_charge(&restored,cap,&ctx).unwrap(),cap);
+    assert_eq!(restored.active_layer().pixels.pixel(127*128,128),hidden);
+    assert!(catalog::capture(d,"too small".into(),Kind::Full,64<<10,2*MIB,&ctx).is_err());
+}
 #[test]
 fn selecting_a_frozen_revision_as_a_paint_source_does_not_move_the_cursor(){
     let dir=tempfile::tempdir().unwrap();

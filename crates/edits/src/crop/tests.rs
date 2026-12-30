@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn shared_crop_original_pays_for_encoding_and_recovers_every_hidden_channel(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(16_384,128,Depth::Sixteen).unwrap();
+    let mut pixels=Tiles::default();
+    let hidden=[515,6,65_017,0];
+    pixels.row_mut(0,0,16_384)[0]=hidden;
+    let page=pixels.tile([0,0]).unwrap().clone();
+    for x in 1..128{pixels.set([x,0],Some(page.clone()));}
+    d.active_mut().pixels=pixels.clone();
+    assert!(preserve_for_warp(&mut d,&mut Work::new(&ctx,2<<20)).is_err());
+    assert!(d.active_layer().pixels.same(&pixels));
+    assert!(!can_restore(&d));
+    preserve_for_warp(&mut d,&mut Work::new(&ctx,12<<20)).unwrap();
+    assert!(can_restore(&d));
+    d.active_mut().pixels=Tiles::default();
+    restore(&mut d,&mut Work::new(&ctx,12<<20)).unwrap();
+    assert_eq!(d.active_layer().pixels.pixel(127*128,0),hidden);
+    assert!(!can_restore(&d));
+    assert!(Arc::ptr_eq(d.active_layer().pixels.tile([0,0]).unwrap(),
+        d.active_layer().pixels.tile([127,0]).unwrap()));
+}
+
+#[test]
 fn earlier_archives_cannot_be_stitched_by_forged_native_offsets_or_replace_newer_edits(){
     let ctx=Context::standalone();
     let mut d=image();

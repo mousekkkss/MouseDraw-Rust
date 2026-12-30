@@ -3,6 +3,36 @@ use std::io::Cursor;
 use mousedraw_filters::{Job,Mask,Op,definition,render};
 
 const CAP:usize=48<<20;
+
+#[test]
+fn a_repeated_filter_source_and_mask_fit_without_ignoring_the_index_budget(){
+    let ctx=Context::standalone();
+    let mut doc=Document::new(16_384,256,Depth::Sixteen).unwrap();
+    doc.paper=None;
+    let mut base=Tiles::default();
+    let pixel=[51,65530,16,3311];
+    base.row_mut(0,0,16_384)[0]=pixel;
+    let page=base.tile([0,0]).unwrap().clone();
+    for n in 1..256{base.set([n%128,n/128],Some(page.clone()));}
+    let mut invert=step(11);
+    invert.mask=Some(Mask::Plane(base.clone(),0));
+    let stack=Stack{base,steps:vec![invert],editing:false};
+    let cap=20<<20;
+    let layer=doc.active_layer();
+    let mut b=Budget::new(cap,&ctx).unwrap();
+    let bytes=encode(&doc,layer,&stack,None,None,&mut b).unwrap();
+    let mut b=Budget::new(cap,&ctx).unwrap();
+    let restored=decode(&doc,layer,None,&bytes,&mut b).unwrap();
+    assert!(restored.plain);
+    assert_eq!(restored.stack.base.pixel(127*128,128),pixel);
+    assert_eq!(restored.stack.steps[0].mask.as_ref().unwrap().value(127*128,128),3311);
+    assert!(b.free>16<<20);
+    let mut limited=Budget::new(4<<20,&ctx).unwrap();
+    let before=limited.free;
+    assert!(decode(&doc,layer,None,&bytes,&mut limited).is_err());
+    assert_eq!(limited.free,before);
+}
+
 fn step(code:u16)->Step{
     let mut r=definition(code).unwrap().defaults([1,2,3],[242,241,240]);
     if code==44{r.values[1]=100.;}

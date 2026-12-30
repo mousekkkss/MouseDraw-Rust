@@ -72,7 +72,7 @@ pub(crate) enum Cover {
 const LOG_INLINE:usize=512<<10;
 
 mod reservation;
-pub use reservation::{compact_reservation,log_reservation,save_reservation};
+pub use reservation::{compact_reservation,embedded_reservation,log_reservation,save_reservation};
 pub(crate) use reservation::{check_save,rebind_cost,COMPACT_LIMIT};
 
 pub(crate) struct Capture<'a> {
@@ -553,10 +553,17 @@ pub fn write_snapshot<W:Write+Seek>(
     Ok(())
 }
 
-/// Limit the *encoded* capture as well as its decoded working set. Embedded
-/// originals are never shown in the library, so no duplicate cover is made.
+/// Limit the *encoded* capture only. Use encode_embedded_with_limit on a
+/// bounded worker. Originals need no duplicate cover in the gallery.
 pub fn encode_embedded(doc:&Document,limit:usize,ctx:&Context)->Result<Vec<u8>>{
     encode_memory(doc,0,Cover::Skip,limit,ctx)
+}
+
+/// Encode a standalone original under both a delivery-size limit and a
+/// temporary workspace limit. Caller accounts for the input snapshot.
+pub fn encode_embedded_with_limit(doc:&Document,limit:usize,budget:usize,ctx:&Context)->Result<Vec<u8>>{
+    let max=reservation::embedded_room(doc,limit,budget,ctx)?;
+    encode_embedded(doc,max,ctx)
 }
 struct Limited<'a>{
     out:&'a mut Cursor<Vec<u8>>,

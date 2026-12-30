@@ -24,6 +24,14 @@ pub(super) enum Body{
     Packed(Arc<[u8]>),
 }
 impl Body{
+    /// A cold origin allocates a document before we start a second task
+    /// such as merging, compressing or flattening it in the same worker.
+    pub fn for_capture(self,cap:usize,ctx:&Work)->Result<(Document,usize)>{
+        let shared=matches!(&self,Self::Shared(_));
+        let doc=self.read(cap,ctx)?;
+        let used=if shared{0}else{mds::document_charge(&doc,cap,ctx)?};
+        Ok((doc,cap.checked_sub(used).ok_or(HEAVY)?))
+    }
     pub fn read(self,cap:usize,ctx:&Work)->Result<Document>{
         ctx.checkpoint()?;
         match self{
@@ -101,11 +109,6 @@ pub(super) fn thumbnail(d:&Document,ctx:&Work)->Result<egui::ColorImage>{
     }
     Ok(egui::ColorImage::from_rgba_unmultiplied([w,h],&out))
 }
-fn retained(d:&Document)->usize{
-    let base=d.layers.len()*512+d.stored_tiles()*(canvas::tiles::BYTES+128)+d.selection.as_ref().map_or(0,canvas::Selection::bytes);
-    let json=d.metadata.values().chain(d.layers.iter().flat_map(|l|l.metadata.values())).map(|v|v.len()+80);
-    d.assets.values().map(|v|v.len()).chain(json).fold(base,usize::saturating_add)
-}
 fn merged(d:&Document,budget:usize,ctx:&Work)->Result<Document>{
     let mut out=Document::new(d.width,d.height,d.depth)?;
     out.dpi=d.dpi;out.paper=d.paper;
@@ -120,6 +123,7 @@ fn merged(d:&Document,budget:usize,ctx:&Work)->Result<Document>{
 }
 pub(super) fn capture(doc:Document,name:String,kind:Kind,space:usize,cap:usize,ctx:&Work)->Result<Snapshot>{
     ctx.checkpoint()?;
+    if cap<64<<10{return Err(HEAVY.into());}
     let d=match kind{
         Kind::Full=>doc,
         Kind::Merged=>merged(&doc,cap*2/3,ctx)?,
@@ -129,11 +133,13 @@ pub(super) fn capture(doc:Document,name:String,kind:Kind,space:usize,cap:usize,c
     let image=thumbnail(&d,ctx)?;
     let keep=space.checked_sub(image.pixels.len()*8+1024).ok_or(HEAVY)?;
     let overhead=space-keep;
-    let estimated=retained(&d);
+    let estimated=mds::document_charge(&d,keep.min(12*MIB),ctx)?;
     let (body,bytes)=if estimated<=keep.min(12*MIB){
         (Body::Shared(Arc::new(d)),estimated)
     }else{
-        let encoded=mds::encode_embedded(&d,keep.min(cap/3),ctx)?;
+        let materialized=if kind==Kind::Merged{mds::document_charge(&d,cap,ctx)?}else{0};
+        let scratch=cap.saturating_sub(overhead).saturating_sub(materialized);
+        let encoded=mds::encode_embedded_with_limit(&d,keep.min(cap/3),scratch,ctx)?;
         let bytes=encoded.len();
         (Body::Packed(encoded.into()),bytes)
     };
@@ -147,7 +153,7 @@ pub(super) fn source(d:&Document,layer_only:bool,name:String,origin:Origin,size:
         if l.group||canvas::effect::adjustment(l){return Err("请选择有独立像素的图层作为来源".into());}
         l.pixels.clone()
     }else{io::flatten(d,false,cap,ctx)?};
-    if pixels.len()>cap/(canvas::tiles::BYTES+128){return Err("画笔来源超过当前工作内存".into());}
+    if mds::plane_charge(&pixels,cap,ctx)?>cap{return Err("画笔来源超过当前工作内存".into());}
     Ok(Source{title:name,origin,ink:HistoryInk::plain(pixels,size)})
 }
 pub(super) fn separate(mut doc:Document)->Document{

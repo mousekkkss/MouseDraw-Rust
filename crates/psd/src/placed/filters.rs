@@ -72,7 +72,10 @@ pub(super) fn encode(doc:&Document,l:&Layer,stack:&Stack,token:Option<Binding<'_
         temp.active_mut().metadata.insert(effect::SMART.into(),item.info);
     }
     let flags=u8::from(token.is_some())|u8::from(!effect::smart(l))<<1;
-    let data=mousedraw_mds::encode_embedded(&temp,cap,b.ctx)?;
+    // stack.store owns the serialized parameters. The source pages and
+    // original bytes are shared with the input, not a newly decoded copy.
+    let scratch=temp.active_layer().metadata.values().fold(b.free,|n,v|n.saturating_sub(v.len()+256));
+    let data=mousedraw_mds::encode_embedded_with_limit(&temp,cap,scratch,b.ctx)?;
     let signature=seal(doc,l,token,flags,&data,b.ctx)?;
     let mut out=Vec::with_capacity(data.len()+45);
     out.extend_from_slice(b"MDF2");
@@ -96,6 +99,9 @@ pub(super) fn decode(doc:&Document,l:&Layer,token:Option<Binding<'_>>,raw:&[u8],
     let temp=mousedraw_mds::decode_with_limit(data,b.free/2,b.ctx)?;
     if temp.layers.len()!=1||temp.active!=1||temp.dimensions()!=doc.dimensions()||temp.depth!=doc.depth
         ||!temp.active_layer().pixels.is_empty()||temp.planes.len()>49||temp.assets.len()>1{return Err(INVALID.into());}
+    let meta=temp.active_layer().metadata.values().map(|s|s.len()).sum::<usize>();
+    let resident=mousedraw_mds::document_charge(&temp,b.free/2,b.ctx)?;
+    if meta.saturating_mul(5)>b.free.saturating_sub(resident){return Err(LIMIT.into());}
     let stack=load(&temp,temp.active_layer(),b)?;
     let plain=flags&2!=0;
     let smart=if token.is_none()&&!plain{
@@ -104,9 +110,7 @@ pub(super) fn decode(doc:&Document,l:&Layer,token:Option<Binding<'_>>,raw:&[u8],
         if !temp.assets.is_empty()||effect::smart(temp.active_layer()){return Err(INVALID.into());}
         None
     };
-    let meta=temp.active_layer().metadata.values().map(|s|s.len()).sum::<usize>();
-    let used=temp.stored_tiles().saturating_mul(tiles::BYTES+512)
-        .saturating_add(meta.saturating_mul(3)).saturating_add(smart.as_ref().map_or(0,|s|s.data.len())).saturating_add(4096);
+    let used=resident.saturating_add(meta.saturating_mul(2)).saturating_add(4096);
     b.claim(used)?;
     Ok(Recovered{stack,plain,smart})
 }

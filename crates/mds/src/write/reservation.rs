@@ -82,6 +82,38 @@ impl Inventory {
             .saturating_add(self.names.saturating_mul(3))
             .saturating_add(self.entries.saturating_mul(768)))
     }
+
+    fn embedded(&self)->usize{
+        // One snapshot, no thumbnail or previous root. The codec buffer,
+        // uncompressed index and transaction-local maps outlive individual
+        // page writes. Input pages belong to the immutable source snapshot.
+        (3*MIB).saturating_add(self.root*4)
+            .saturating_add(self.names.saturating_mul(3))
+            .saturating_add(self.entries.saturating_mul(768))
+    }
+}
+
+/// Directory and encoding scratch only. Excludes input and output bytes.
+pub fn embedded_reservation(doc:&Document)->usize{
+    Inventory::collect(doc,false,None).embedded()
+}
+
+/// Split the remaining allowance between encoding and one handoff copy.
+/// A cheap upper estimate suffices unless escaping could shrink the output
+/// ceiling. In that case count the real UTF-8 quoting on this worker.
+pub(super) fn embedded_room(doc:&Document,limit:usize,budget:usize,ctx:&Context)->Result<usize>{
+    ctx.checkpoint()?;
+    fields::preflight(doc)?;
+    let room=|scratch:usize| limit.min(budget.saturating_sub(scratch)/2);
+    let mut bytes=room(embedded_reservation(doc));
+    if bytes<limit {
+        bytes=room(Inventory::collect(doc,false,Some(ctx)).embedded());
+    }
+    ctx.checkpoint()?;
+    if bytes<=START as usize{
+        return Err("保留原稿所需的目录、索引和输出缓冲超出本次内存额度，原工程未修改".into());
+    }
+    Ok(bytes)
 }
 
 pub fn log_reservation(doc:&Document,base:Option<&Stamp>)->usize{

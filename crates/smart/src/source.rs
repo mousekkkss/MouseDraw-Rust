@@ -172,8 +172,7 @@ impl Source{
         doc.validate()?;
         io::legacy_originals::check_snapshot(None,&doc,budget,ctx)?;
         let levels=levels(&doc)?;
-        let free=budget.checked_sub(2*MIB).ok_or(LIMIT)?;
-        let bytes=mds::encode_embedded(&doc,(free/2).min(MAX_SOURCE),ctx)?;
+        let bytes=mds::encode_embedded_with_limit(&doc,MAX_SOURCE,budget,ctx)?;
         let digest=hash(&bytes,ctx)?;
         Ok(Self{doc,levels,name:title(name),format:Format::Mds,digest,bytes:bytes.into(),warnings:vec![]})
     }

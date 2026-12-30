@@ -18,13 +18,14 @@ mod thumbnail;
 mod write;
 
 pub use block::MAGIC;
-pub use read::{Reader, Summary, decode, decode_with_limit,tile_charge};
+pub use read::{Reader, Summary, decode, decode_with_limit,tile_charge,plane_charge,document_charge};
 pub use store::journal::JournalCache;
 pub use store::{
     checkpoint, checkpoint_log, compact, compact_with_limit, history, load, load_version, load_version_with_limit, load_with_limit,
     preview, recover, recover_with_limit, save, save_with_limit, stamp,
 };
-pub use write::{encode,encode_embedded,compact_reservation,log_reservation,save_reservation,snapshot_reservation,write_snapshot};
+pub use write::{encode,encode_embedded,encode_embedded_with_limit,embedded_reservation,
+    compact_reservation,log_reservation,save_reservation,snapshot_reservation,write_snapshot};
 
 /// A retained historical directory exceeded the caller's reservation.
 /// Cancellation, damaged input and commit conflicts must not be retried.

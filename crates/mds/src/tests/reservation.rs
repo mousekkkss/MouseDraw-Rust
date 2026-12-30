@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn embedded_output_and_scratch_have_independent_limits_and_a_cancellable_exact_pass(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(120,99,Depth::Sixteen).unwrap();
+    d.metadata.insert("message".into(),format!("\"{}\"","a".repeat(1<<20)).into());
+    let budget=10<<20;
+    assert!(embedded_reservation(&d)>budget);
+    // Exact quoting on the worker fits. A smaller scratch allowance fails
+    // even though the repetitive text would compress to a tiny file.
+    assert!(encode_embedded_with_limit(&d,1<<20,5<<20,&ctx).is_err());
+    assert!(encode_embedded_with_limit(&d,120,budget,&ctx).is_err());
+    let bytes=encode_embedded_with_limit(&d,1<<20,budget,&ctx).unwrap();
+    assert!(bytes.len()<=1<<20);
+    assert_same(&d,&decode_with_limit(&bytes,budget,&ctx).unwrap());
+    let cancelled=Context::from_stop(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    assert!(encode_embedded_with_limit(&d,1<<20,budget,&cancelled).is_err());
+    assert!(document_charge(&d,budget,&cancelled).is_err());
+}
+
+#[test]
+fn an_embedded_snapshot_cannot_hide_a_large_index_behind_shared_pixels(){
+    let ctx=Context::standalone();
+    let mut d=Document::new(16_384,128,Depth::Sixteen).unwrap();
+    let mut planes=Tiles::default();
+    planes.row_mut(0,0,16_384)[0]=[0,1,2,3];
+    let page=planes.tile([0,0]).unwrap().clone();
+    for x in 1..128{planes.set([x,0],Some(page.clone()));}
+    for i in 0..128{d.planes.insert(i.to_string(),planes.clone());}
+    let budget=8<<20;
+    assert!(plane_charge(&planes,budget,&ctx).unwrap()<1<<20);
+    assert!(document_charge(&d,budget,&ctx).unwrap()>budget);
+    assert!(encode_embedded_with_limit(&d,2<<20,budget,&ctx).is_err());
+    let bytes=encode_embedded_with_limit(&d,2<<20,24<<20,&ctx).unwrap();
+    let opened=decode_with_limit(&bytes,24<<20,&ctx).unwrap();
+    assert_eq!(opened.planes.len(),128);
+    assert!(opened.planes["0"].same(&opened.planes["127"]));
+}
+
+#[test]
 fn normal_and_near_limit_saves_keep_the_original_on_rejection(){
     let ctx=Context::standalone();
     let tmp=tempdir().unwrap();

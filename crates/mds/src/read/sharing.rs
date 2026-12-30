@@ -2,7 +2,7 @@
 //! worker's reservation. No global content cache, cross-file hints or
 //! unchecked digest-only comparisons are used here.
 use super::{BUDGET, Context, Document, HashSet, Loader, Plane, RGBA, Read, Result, Seek, THUMB_LIMIT, tick};
-use mousedraw_canvas::{PIXELS, tiles::BYTES};
+use mousedraw_canvas::{Layer,PIXELS,Tiles, tiles::BYTES};
 use std::sync::Arc;
 
 // Charge every logical reference, even when two entire planes coincide.
@@ -68,15 +68,48 @@ pub fn tile_charge(doc:&Document,budget:usize,ctx:&Context)->Result<usize>{
         let bytes=s.bytes();
         bytes.saturating_add(bytes/(PIXELS*2)*512)
     });
+    let planes=doc.layers.iter().flat_map(|l|std::iter::once(&l.pixels).chain(&l.mask))
+        .chain(doc.planes.values());
+    charge(planes,references,selection,budget,ctx)
+}
+
+/// Additional retained memory for a single plane, e.g. a history-brush
+/// source. Identity is local to the lifetime of the borrowed tiles.
+pub fn plane_charge(tiles:&Tiles,budget:usize,ctx:&Context)->Result<usize>{
+    ctx.checkpoint()?;
+    charge(std::iter::once(tiles),tiles.len(),0,budget,ctx)
+}
+
+/// Conservative live-document estimate for workers that keep the full
+/// result, including names, JSON, attachments and selection. No pixel reads.
+pub fn document_charge(d:&Document,budget:usize,ctx:&Context)->Result<usize>{
+    ctx.checkpoint()?;
+    let mut fixed=std::mem::size_of::<Document>();
+    for (name,asset) in &d.assets{
+        fixed=fixed.saturating_add(name.len()+256).saturating_add(asset.len());
+    }
+    for name in d.planes.keys(){fixed=fixed.saturating_add(name.len()+192);}
+    for layer in &d.layers{
+        fixed=fixed.saturating_add(layer.name.len()+std::mem::size_of::<Layer>().max(512));
+    }
+    for fields in std::iter::once(&d.metadata).chain(d.layers.iter().map(|l|&l.metadata)){
+        ctx.checkpoint()?;
+        for (key,value) in fields{
+            fixed=fixed.saturating_add(key.len()+192).saturating_add(value.len());
+        }
+    }
+    let pages=tile_charge(d,budget.saturating_sub(fixed),ctx)?;
+    Ok(fixed.saturating_add(pages))
+}
+
+fn charge<'a>(planes:impl Iterator<Item=&'a Tiles>,references:usize,selection:usize,budget:usize,ctx:&Context)->Result<usize>{
     let estimate=selection.saturating_add(references.saturating_mul(BYTES+512));
     if estimate<budget || references>MAX_REFERENCES {return Ok(estimate);}
     let mut cost=selection.saturating_add(references.saturating_mul(PER_REFERENCE));
     if cost>=budget {return Ok(estimate);}
     let mut seen=HashSet::new();
     let mut visited=0usize;
-    for tiles in doc.layers.iter().flat_map(|l|std::iter::once(&l.pixels).chain(&l.mask))
-        .chain(doc.planes.values())
-    {
+    for tiles in planes {
         for (_,tile) in tiles.iter(){
             visited+=1;
             tick(ctx,visited)?;

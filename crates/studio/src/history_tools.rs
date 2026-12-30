@@ -198,15 +198,17 @@ impl HistoryTools{
                 let max=self.prefs.budget(d.android);
                 let space=self.book().remaining(max)?;
                 self.launch(d,"建立快照",move|cap,ctx|{
-                    let data=source.read(cap,ctx)?;
-                    Ok(Done::Snapshot(catalog::capture(data,name,scope,space,cap,ctx)?))
+                    let (data,remaining)=source.for_capture(cap,ctx)?;
+                    Ok(Done::Snapshot(catalog::capture(data,name,scope,space,remaining,ctx)?))
                 })
             }
             Read::Select(single)=>{
                 let size=d.editor.doc().dimensions();
                 self.launch(d,"读取恢复来源",move|cap,ctx|{
-                    let data=source.read(cap,ctx)?;
-                    let value=catalog::source(&data,single||kind==Kind::Layer,title,origin,size,cap/2,ctx)?;
+                    let (data,remaining)=source.for_capture(cap,ctx)?;
+                    let layer=single||kind==Kind::Layer;
+                    let available=if layer{cap/2}else{(cap/2).min(remaining)};
+                    let value=catalog::source(&data,layer,title,origin,size,available,ctx)?;
                     Ok(Done::Source(value))
                 })
             }
