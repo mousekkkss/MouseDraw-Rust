@@ -13,6 +13,7 @@ pub const BYTES: usize = PIXELS * size_of::<Color>();
 pub const CLEAR: Color = [0; 4];
 static EMPTY: [Color; SIDE] = [CLEAR; SIDE];
 
+mod quantize;
 mod rows;
 use rows::Storage;
 

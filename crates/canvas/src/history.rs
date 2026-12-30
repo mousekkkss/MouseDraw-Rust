@@ -567,18 +567,7 @@ impl Editor {
             live.stroke.finish(&mut target);
         }
         if eight {
-            for &[cx, cy] in &live.dirty {
-                let width = (size[0] - cx * tiles::EDGE).min(tiles::EDGE);
-                for y in cy * tiles::EDGE..((cy + 1) * tiles::EDGE).min(size[1]) {
-                    for p in pixels
-                        .row_mut(cx * tiles::EDGE, y, size[0])
-                        .iter_mut()
-                        .take(width as usize)
-                    {
-                        *p = rgba16(rgba8(*p));
-                    }
-                }
-            }
+            pixels.quantize_eight(size, &live.dirty);
         }
         if let Some(blank) = live.mask_row.as_deref() {
             for &key in &live.dirty {
