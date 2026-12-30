@@ -336,12 +336,11 @@ pub(crate) fn painter(
         texture_angle: prbr::angle(texture, false),
         ..Default::default()
     };
-    brush.tip = lookup(
-        if custom.is_empty() { head_name } else { custom },
-        Use::Head,
-        false,
-        budget,
-    )?;
+    brush.tip = if custom.is_empty() && prbr::android_resource(head_name).is_some() {
+        None
+    } else {
+        lookup(if custom.is_empty() { head_name } else { custom }, Use::Head, false, budget)?
+    };
     let mut graphite = false;
     if brush.tip.is_none() {
         if !custom.is_empty() {
@@ -393,9 +392,14 @@ pub(crate) fn painter(
     let invert = flag(texture, "invert");
     // Preserve the old decoded polarity for a plain sampled texture. For
     // shaped paper the response is evaluated before material inversion.
-    brush.texture = lookup(paper_ref, Use::Paper, invert && curve.0.is_empty(), budget)?;
+    let builtin = prbr::android_resource(paper_name);
+    brush.texture = if paper.is_empty() && builtin.is_some() {
+        None
+    } else {
+        lookup(paper_ref, Use::Paper, invert && curve.0.is_empty(), budget)?
+    };
     let kind = if paper.is_empty() && brush.texture.is_none() {
-        if graphite { Some(PaperKind::Graphite) } else { paper_kind(paper_name) }
+        if graphite { Some(PaperKind::Graphite) } else { paper_kind(builtin.unwrap_or(paper_name)) }
     } else { None };
     let procedural_paper = kind.is_some();
     if procedural_paper || (brush.texture.is_some() && !curve.0.is_empty()) {

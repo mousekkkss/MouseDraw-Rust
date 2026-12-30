@@ -93,3 +93,23 @@ pub(super) fn tool(raw: &Value, kind: &str) -> ToolSettings {
     }
     tool_values(size as f32, opacity as f32, flow as f32)
 }
+
+/// A qualified Android resource is a symbolic source, not a ZIP member.
+/// Keep explicit custom paths on the archive resolver's strict validation
+/// path. In particular, neither a URI nor a qualified symbol can request
+/// the contents of a file outside the archive.
+pub(super) fn android_resource(reference: &str) -> Option<&str> {
+    fn identifier(s: &str) -> bool {
+        s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }
+    if reference.len() > 640 {
+        return None;
+    }
+    let (package, typed) = reference.split_once(':')?;
+    let (kind, key) = typed.split_once('/')?;
+    (matches!(kind, "drawable" | "mipmap" | "raw")
+        && package.split('.').all(identifier)
+        && identifier(key))
+        .then_some(key)
+}

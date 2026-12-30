@@ -362,3 +362,68 @@ fn prbr_control_boundaries_are_distinct_from_raw_sensor_and_paper_curves() {
     assert_eq!(b.dynamics.size.0[1], [0.512345, 0.75]);
     assert_eq!((b.wetness, b.dilution), (0.129, 0.321987));
 }
+
+#[test]
+fn qualified_builtin_sources_do_not_search_archives_by_basename() {
+    use mousedraw_ink::{PaperKind, Program};
+    for (key, shape) in [
+        ("head_charcoal_fine", Program::Charcoal),
+        ("brush_head_proko_pencil", Program::Pencil),
+        ("head_copic_flat", Program::Marker),
+        ("head_ink_bleed", Program::InkWash),
+    ] {
+        let mut raw = simple();
+        raw["source-properties"] = json!({
+            "head": format!("org.example.studio:drawable/{key}"),
+            "stroke texture": "org.example.studio:raw/texture_4"
+        });
+        let shadow = alpha_image(&[0, 65535]);
+        let data = zip(&[
+            ("properties.json", raw.to_string().as_bytes()),
+            (&format!("{key}.png"), &shadow),
+            ("texture_4.png", &shadow),
+        ]);
+        let preset = import("example.prbr", &data).unwrap().remove(0);
+        assert_eq!(preset.brush.shape, shape.shape());
+        assert!(preset.brush.tip.is_none() && preset.brush.texture.is_none());
+        assert_eq!(preset.brush.controls.paper_recipe.as_ref().unwrap().source, Some(PaperKind::Fibre));
+        let mut regular = raw.clone();
+        regular["source-properties"] = json!({"head": key,"stroke texture":"texture_4"});
+        for tool in [Tool::Brush, Tool::Eraser, Tool::Smudge] {
+            let baseline = open(&regular).for_tool(tool);
+            let named = preset.for_tool(tool);
+            assert_eq!(named.shape, baseline.shape);
+            assert_eq!(named.size, baseline.size);
+            assert_eq!(named.flow, baseline.flow);
+            assert_eq!(named.opacity, baseline.opacity);
+        }
+    }
+}
+
+#[test]
+fn qualified_icons_cannot_be_used_as_custom_images_or_paths() {
+    for (field, reference) in [
+        ("custom-head", "org.example:drawable/head_copic_flat"),
+        ("custom-stroke texture", "org.example:raw/texture_4"),
+        ("head", "org.example:drawable/../head_copic_flat"),
+        ("head", "file:///head_copic_flat"),
+        ("head", "https://example.invalid/head_copic_flat"),
+        ("head", "org.example:drawable/a/head_copic_flat"),
+        ("head", "org..example:drawable/head_copic_flat"),
+        ("stroke texture", "org.example:raw/../texture_4"),
+    ] {
+        let mut raw = simple();
+        raw["source-properties"][field] = json!(reference);
+        let bytes = zip(&[("properties.json", raw.to_string().as_bytes())]);
+        assert!(import("invalid.prbr", &bytes).is_err());
+    }
+    let mut raw = simple();
+    raw["source-properties"] = json!({
+        "head": "org.example:mipmap/head_copic_flat", "custom-head": "tip.png",
+        "stroke texture": "org.example:raw/texture_4", "custom-stroke texture": "tip.png"
+    });
+    let bytes = zip(&[("properties.json", raw.to_string().as_bytes()),
+                       ("tip.png", &alpha_image(&[0, 32768, 65535]))]);
+    let b = import("custom.prbr", &bytes).unwrap().remove(0).brush;
+    assert!(b.tip.is_some() && b.texture.is_some());
+}

@@ -78,6 +78,10 @@ def fixture(index):
         "stroke-properties": {"paint-size": 28 + (index * 19) % 104, "size-maximum": 1},
         "source-properties": {}, "dynamics-properties": {},
     }
+    if index % 8 == 1:
+        # Built-in Android resource identifiers never resolve to archive files.
+        props["source-properties"]["head"] = "org.example.studio:drawable/head_copic_flat"
+        props["source-properties"]["stroke texture"] = "org.example.studio:raw/texture_4"
     if index % 2:
         props["jitter-properties"] = {"angle": 0.2, "scatter": 0.17, "size": 0.18}
     if index & 2:
