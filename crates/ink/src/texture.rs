@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 mod profiles;
+mod reduction;
 
 const EDGE_LIMIT: u32 = 4096;
 const TEXEL_LIMIT: usize = EDGE_LIMIT as usize * EDGE_LIMIT as usize;
@@ -194,6 +195,15 @@ fn reduce(
     mut map: impl FnMut(u16) -> u16,
 ) -> Level {
     let (w, h) = (width.div_ceil(2), height.div_ceil(2));
+    if let Some(rgb) = rgb && width == 2 * w && height == 2 * h {
+        #[cfg(test)]
+        let specialized = !reduction::reference();
+        #[cfg(not(test))]
+        let specialized = true;
+        if specialized {
+            return reduction::color(width, height, data, rgb, map);
+        }
+    }
     let mut reduced = Vec::with_capacity((w * h) as usize);
     let mut colors = rgb.map(|_| Vec::with_capacity((w * h) as usize));
     if width == 2 * w && height == 2 * h && rgb.is_none() {
