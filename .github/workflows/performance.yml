@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, projection]
+        options: [ink, round, smudge, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, projection]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ui:
-    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","projection"]'), inputs.suite)
+    if: contains(fromJSON('["ui","smoke","matrix","mixed","soak","sheets","dense","projection"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -86,6 +86,7 @@ jobs:
             crates/studio/acceptance-report.json
             crates/studio/acceptance-groups.jsonl
             crates/studio/projection-report.json
+            crates/studio/dense-*.png
           if-no-files-found: error
           retention-days: 5
   ink:

@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value,json};
 use std::time::{Duration,Instant};
 
+mod dense;
 mod drive;
 mod fixture;
 mod measure;
@@ -31,7 +32,7 @@ struct Config{
 impl Config{
     fn read()->Self{
         let suite=std::env::var("MOUSEDRAW_CASE").unwrap_or_else(|_|"smoke".into());
-        assert!(matches!(suite.as_str(),"smoke"|"matrix"|"mixed"|"soak"|"sheets"));
+        assert!(matches!(suite.as_str(),"smoke"|"matrix"|"mixed"|"soak"|"sheets"|"dense"));
         let rounds=if suite=="soak"{
             let n=std::env::var("MOUSEDRAW_ROUNDS").unwrap_or_else(|_|"6".into())
                 .parse::<usize>().expect("expected a positive soak round count");
@@ -40,6 +41,9 @@ impl Config{
         let paced=suite=="soak"&&!matches!(std::env::var("MOUSEDRAW_PACED").as_deref(),Ok("0"));
         Self{suite,rounds,paced}
     }
+    fn dense(&self)->bool{self.suite=="dense"}
+    fn disk(&self)->u64{if self.dense(){dense::DISK}else{DISK_CAP}}
+    fn load(&self)->usize{if self.dense(){dense::LOAD}else{REOPEN}}
     fn sessions(&self)->Vec<Vec<Case>>{
         let mut sessions=Vec::new();
         match self.suite.as_str(){
@@ -49,6 +53,7 @@ impl Config{
                 sessions.push(items.into_iter().enumerate().map(|(epoch,(tool,zoom))|
                     Case{sheet:None,tool,zoom,depth:Depth::Sixteen,mixed:epoch==3,epoch}).collect());
             }
+            "dense"=>dense::sessions(&mut sessions),
             "sheets"=>for size in sheets::SIZES {
                 for depth in [Depth::Eight, Depth::Sixteen] {
                     let cases = ALL.into_iter().enumerate().map(|(epoch, tool)| Case {
@@ -99,7 +104,7 @@ fn synthetic_document_acceptance(){
     report.note(json!({"event":"configuration","case":config}));
     for (i,cases) in config.sessions().into_iter().enumerate(){
         let depth=cases[0].depth;
-        let mut session=drive::Session::start(cases[0]);
+        let mut session=drive::Session::start(cases[0],&config);
         report.note(json!({"event":"session","index":i,"depth":depth,
             "logical_size":cases[0].sheet.unwrap_or(SIZE),"groups":cases.len()}));
         for case in cases{session.group(case,&config,&mut report);}

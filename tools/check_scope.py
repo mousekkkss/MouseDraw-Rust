@@ -40,7 +40,7 @@ def select(changed):
         return None
     selected = set()
     for path in changed:
-        if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml"):
+        if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml", ".github/workflows/performance.yml"):
             continue
         elements = path.split("/")
         if elements[0] == "crates" and len(elements) > 2 and elements[1] in scopes:
@@ -62,6 +62,13 @@ def select(changed):
             return selected
 
 
+# The manual timing harness runs in release mode on demand. Production
+# paint and renderer edits still transitively check their real consumers.
+assert select([".github/workflows/performance.yml"]) == set()
+assert "mousedraw-studio" in select([".github/workflows/performance.yml","crates/studio/src/tests/acceptance/dense.rs"])
+assert "mousedraw-studio" in select(["crates/ink/src/path.rs"])
+assert select(["Cargo.lock"]) is None
+assert select([]) is None
 changes = paths()
 scope = select(changes)
 all_packages = scope is None
@@ -70,7 +77,8 @@ flags = {
     "ink": all_packages or bool(scope & core),
     "platform": all_packages or bool(scope - core),
     "visual": all_packages or any(
-        not path.startswith("crates/canvas/lab/") and path.startswith(("crates/studio/", "crates/preview/", "crates/ink/", "crates/canvas/",
+        not path.startswith(("crates/canvas/lab/", "crates/studio/src/tests/acceptance/", "crates/studio/src/tests/acceptance.rs"))
+        and path.startswith(("crates/studio/", "crates/preview/", "crates/ink/", "crates/canvas/",
                          "crates/composite-gpu/", "crates/fusion/", "crates/detail/", "crates/gallery/", "crates/materials/"))
         for path in changes
     ),

@@ -22,6 +22,8 @@
 
 ## 里程碑
 
+- [stage-8b-tablet 双端预览](stage8.md)已通过原生构建。后续[性能对照](acceptance.md)包括软笔、纹理和涂抹，另有 64,000 点测量矩阵、定时采样和 18 层六种尺寸的稀疏工程核对。完整高分辨率画稿测试继续进行。
+
 - [第八阶段](stage8.md)已接入 NovelAI 面板和精修框。当前[命令台账](commands.tsv)有 443 项已接入、26 项按范围排除。接入表示入口能进入相应的操作流程。独立验收仍覆盖交互细节、像素、旧文件与设备。
 
 - [合成服务和精修文件](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52662648023)检查断线查询、取消与预览缓存。[候选混合与合成](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52661987112)覆盖 8 / 16 位、蒙版、工作区和导入恢复。[双端检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52660928431)覆盖系统密钥接口与工程数据分离。

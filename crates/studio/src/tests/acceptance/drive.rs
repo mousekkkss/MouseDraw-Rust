@@ -27,7 +27,7 @@ pub(super) struct Session{
     size:[u32;2],
 }
 impl Session{
-    pub fn start(case:Case)->Self{
+    pub fn start(case:Case,config:&Config)->Self{
         let depth=case.depth;
         let size=case.sheet.unwrap_or(SIZE);
         let scratch=tempfile::tempdir().unwrap();
@@ -36,7 +36,7 @@ impl Session{
         desk.projects.delay_ms=650;
         desk.projects.dormant_after=0;
         let mut budget=desk.resources.limits.clone();
-        budget.ram=256;budget.steps=16;
+        budget.ram=if config.dense(){1536}else{256};budget.steps=16;
         // This session measures hot operations only. The pressure trial
         // below independently enforces limited cold storage and readback.
         budget.scratch=0;
@@ -45,6 +45,7 @@ impl Session{
         drive_until(&mut desk,"create spare",ready);
         let spare=desk.projects.current.key;
         let scene=match case.sheet {
+            Some(size) if config.dense()=>dense::scene(depth,size),
             Some(size)=>sheets::scene(depth,size),
             None=>fixture::scene(depth,SIZE),
         };
@@ -108,7 +109,7 @@ impl Session{
         let log=mds::stamp(journal).unwrap();
         assert_eq!(log.revision,d.editor.revision());
         let log_len=log.len();
-        assert!(log_len+d.projects.current.base.as_ref().unwrap().len()<=DISK_CAP);
+        assert!(log_len+d.projects.current.base.as_ref().unwrap().len()<=config.disk());
         // Advance the document clock only after the journal has caught up.
         // No user save action is queued. Measure the real launch timer in
         // Project::process separately from polling the durable completion.
@@ -132,7 +133,13 @@ impl Session{
         let extra=background.finish([burst_start,burst_end],&mut t);
         let late=Instant::now();
         let boundary=sheets::boundary(case,d.editor.doc());
-        let verified=verify(d,before,&strokes,&mut t);
+        let verified=verify(d,before,&strokes,&mut t,config);
+        if config.dense() && case.tool==Medium::Paper640{
+            let png=mds::preview(d.projects.current.path.as_ref().unwrap()).unwrap();
+            assert!(png.starts_with(b"\x89PNG")&&png.len()>1024);
+            let [w,h]=self.size;
+            std::fs::write(format!("dense-{w}x{h}-{:?}.png",case.depth),png).unwrap();
+        }
         t.since("verification_including_serial_replay",late);
         gauge.sample(d);
         report.record(case,&t,&gauge,d,json!({"document":verified,"background":extra,"size":self.size,
@@ -227,7 +234,7 @@ fn compare(expected:&Document,got:&Document)->usize{
     count
 }
 
-fn verify(d:&mut Desk,before:Document,strokes:&[Stroke;COUNT],t:&mut Timers)->Value{
+fn verify(d:&mut Desk,before:Document,strokes:&[Stroke;COUNT],t:&mut Timers,config:&Config)->Value{
     let mut serial=Editor::new(before);
     serial.set_history_limit(REOPEN,2);
     let mut changed=0;
@@ -259,11 +266,11 @@ fn verify(d:&mut Desk,before:Document,strokes:&[Stroke;COUNT],t:&mut Timers)->Va
     let path=current.path.as_ref().unwrap();
     assert!(path.starts_with(&d.data));
     let start=Instant::now();
-    let (reopened,stamp)=mds::load_with_limit(path,REOPEN,&ctx).unwrap();
+    let (reopened,stamp)=mds::load_with_limit(path,config.load(),&ctx).unwrap();
     t.since("reopen_document",start);
     assert_eq!(stamp.revision,revision);
     assert_eq!(Some(&stamp),current.base.as_ref());
-    assert!(stamp.len()<=DISK_CAP);
+    assert!(stamp.len()<=config.disk());
     assert_eq!(compare(serial.doc(),&reopened),pages);
     json!({"revision":revision,"generation":stamp.generation,"changed_strokes":changed,
         "verified_pages":pages,"verified_channels":pages*mousedraw_canvas::PIXELS*4,

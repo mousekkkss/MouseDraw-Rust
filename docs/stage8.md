@@ -27,6 +27,13 @@
 | [服务复核](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52675249887)、[诊断](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52677179605) | 第二轮检查 1,484 次测试通过，另有[启用诊断的双端构建检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52677263202)。诊断默认关闭 |
 | [曲线与焦点](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52676131343)、[平板交互](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52677996855) | 可编辑效果、共享焦点蒙版，桌面、平板和窄屏的针对性检查 529 次通过，167 张合成画面 |
 
+### 双端试用包
+
+[stage-8b-tablet](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-8b-tablet) 的[原生构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52678491810)使用提交 33ef37f，含平板辅助、曲线与焦点、可选的本机逐笔诊断。两份产物均供隔离试用。下载需要登录，产物保留约五天。后续画笔性能和桌面浮窗修改见[验收记录](acceptance.md)。
+
+- [Windows x64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52678491810/artifacts/18210899995) 包含可执行程序、便携压缩包和安装程序。未使用正式签名。
+- [Android ARM64](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52678491810/artifacts/18211915596) 的包名为 `studio.mousedraw.rust.preview`，使用临时签名。不同预览构建间可能无法覆盖。请单独保存需要保留的试用文件。
+
 每次检查运行的范围不同，表中数字不能相加作为覆盖率。软件 Vulkan 负责合成输入和离屏画面。界面预览用程序生成的简单色块、线条和图层，原始录屏、实际设备图像和个人数据留在设备上。
 
 ## 待验收

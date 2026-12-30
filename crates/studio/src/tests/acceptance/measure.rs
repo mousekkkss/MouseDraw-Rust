@@ -152,13 +152,24 @@ impl Report{
         let mut limits=json!({"document":[SIZE[0],SIZE[1]],"sparse":true,"detail_crop":[1024,576],
             "layers":2,"autosave_delay_ms":650,"points":SAMPLES,"moves":SAMPLES-2,
             "interval_us":STEP,"logical_stroke_period_us":PERIOD,"strokes_per_group":COUNT,
-            "temporary_bytes_limit_per_session":DISK_CAP,"full_image_coverage":false});
+            "temporary_bytes_limit_per_session":config.disk(),"load_budget_bytes":config.load(),"full_image_coverage":false});
         if config.suite=="sheets" {
             limits["document"]=Value::Null;
             limits["documents"]=json!(sheets::SIZES);
             limits["layers"]=json!(sheets::LAYERS);
             limits["landscape_layers"]=json!(16);
             limits["regions"]=json!(["centre","bottom_right","top_left","right_edge"]);
+        }
+        if config.dense(){
+            limits["document"]=Value::Null;
+            limits["detail_crop"]=Value::Null;
+            limits["documents"]=json!(dense::SIZES);
+            limits["layers"]=json!(sheets::LAYERS);
+            limits["full_image_coverage"]=json!(true);
+            limits["sparse"]=json!(false);
+            limits["resident_full_page_layers"]=json!(2);
+            limits["empty_probe_border_px_on_paint_layer"]=json!(3);
+            limits["regions"]=json!(["centre","bottom_right","top_left"]);
         }
         let scope=json!({"source":"deterministic synthetic application input",
             "route":"View, Paint, raster worker, Editor, project scheduler, MDS",
