@@ -8,6 +8,7 @@ use crate::{
 use mousedraw_canvas::{Blend, CLEAR, Color, Depth, Layer, Selection, Tiles, tiles};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+mod auxiliary;
 mod identity;
 mod vector;
 mod working_set;
@@ -428,6 +429,7 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
         return Err("图层及通道超过旧版桌面及 Android 的像素总量上限，请保留 MDS 2 原稿".into());
     }
     assets::move_margins(&mut root, &builder.remap, area * builder.planes.len() as u64, &mut budget)?;
+    auxiliary::check(&root,doc.dimensions())?;
     let parts = assets::project(&mut root,doc,part_sizes(doc)?,limit,ctx)?;
     if grid(doc.width as usize, doc.height as usize) * physical
         + parts.iter().map(|(_,v)|v.len()).sum::<usize>()

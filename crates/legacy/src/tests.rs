@@ -10,6 +10,7 @@ use std::{fs, io::Cursor, path::Path};
 use tempfile::tempdir;
 
 const LIMIT: usize = 64 << 20;
+mod auxiliary;
 mod compatibility;
 mod identity;
 mod patterns;
@@ -266,13 +267,25 @@ fn writer_round_trip_keeps_group_order_links_masks_paper_and_live_selection() {
 
 fn extended() -> Vec<u8> {
     let image = png();
+    let pins:Vec<_>=[[0,0],[1,0],[1,1],[0,1]].into_iter().map(|[x,y]|
+        json!({"from":{"x":x,"y":y},"to":{"x":x,"y":y}})
+    ).collect();
     let root = json!({
         "width":1, "height":1, "dpi":72, "active":"l",
         "layers":[{
             "id":"l", "image":3, "mask":1, "name":"A", "group":"g",
             "smart":{"source":2, "matrix":[1,0,0,1,0,0], "attachment":0, "format":"png"},
-            "filterBase":0, "filters":[{"id":"lens", "mask":4, "depthMap":5}],
-            "warpSelection":8, "perspectiveWarp":{"selected":true},
+            "filterBase":0, "filters":[{
+                "id":"lensBlur","values":[],"mask":4,"depthMap":5,
+                "gallery":{"version":1,"mode":"lens","lens":{"depth":"alpha"}}
+            }],
+            "warpSelection":8, "perspectiveWarp":{
+                "version":1,"selected":true,"sourceId":"source",
+                "sourceHash":"1".repeat(64),"resultHash":"2".repeat(64),
+                "options":{"outer":"full","radius":8},"filter":"linear",
+                "layout":{"pins":pins,"faces":[[0,1,2,3]],"locks":[{"axis":"h","a":0,"b":1}]},
+                "region":{"x":0,"y":0,"w":1,"h":1}
+            },
             "style":{"future":{"opaque":true}}, "future":"kept"
         }],
         "groups":[{"id":"g","mask":7}],
