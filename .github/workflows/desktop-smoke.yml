@@ -1,0 +1,44 @@
+name: Windows preview interaction
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Successful native preview run on main
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 7
+    env:
+      PREVIEW_BUILD: ${{ inputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require a completed build from the main branch of this repository
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PREVIEW_BUILD -notmatch '^[0-9]{1,16}$') { throw 'Invalid build number' }
+          $job = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PREVIEW_BUILD" | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$job -or $job.conclusion -cne 'success' -or
+              $job.path -cne '.github/workflows/native.yml' -or $job.event -cne 'workflow_dispatch' -or
+              $job.head_branch -cne 'main' -or "$($job.head_repository.id)" -cne $env:GITHUB_REPOSITORY_ID -or
+              "$($job.repository.id)" -cne $env:GITHUB_REPOSITORY_ID) { throw 'Not a trusted preview build' }
+          "Testing main revision $($job.head_sha)"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build }}
+          name: Windows-x64
+          path: ${{ runner.temp }}/preview
+      - name: Open a synthetic sheet, draw and restore the native window
+        shell: pwsh
+        run: ./tools/test-preview-window.ps1
