@@ -203,6 +203,41 @@ function Assert-MdRedirect([uri] $Address) {
     }
 }
 
+function Copy-MdResponse(
+    [Net.Http.HttpContent] $Content, [long] $Limit, [bool] $ExactLength,
+    [string] $Destination, [Threading.CancellationToken] $Cancellation
+) {
+    $declared = $Content.Headers.ContentLength
+    if ($null -ne $declared -and ($declared -gt $Limit -or ($ExactLength -and $declared -ne $Limit))) {
+        throw '服务端声明的长度不符。'
+    }
+    $stream = $Content.ReadAsStream($Cancellation)
+    $sink = $null
+    $complete = $false
+    try {
+        if ($Destination) {
+            Assert-MdPath ([IO.Path]::GetDirectoryName($Destination)) -Directory
+            $sink = [IO.FileStream]::new($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        } else { $sink = [IO.MemoryStream]::new() }
+        $buffer = [byte[]]::new(131072)
+        while (($n = $stream.ReadAsync($buffer, 0, $buffer.Length, $Cancellation).GetAwaiter().GetResult()) -gt 0) {
+            if ($sink.Length + $n -gt $Limit) { throw '下载长度超出许可范围。' }
+            $sink.Write($buffer,0,$n)
+        }
+        $Cancellation.ThrowIfCancellationRequested()
+        if ($sink.Length -eq 0 -or ($ExactLength -and $sink.Length -ne $Limit) -or
+            ($null -ne $declared -and $sink.Length -ne $declared)) { throw '下载内容不完整。' }
+        if ($Destination) { $sink.Flush($true); $complete = $true; return }
+        return ,$sink.ToArray()
+    } finally {
+        $stream.Dispose()
+        if ($null -ne $sink) {
+            $sink.Dispose()
+            if ($Destination -and -not $complete) { Remove-MdTemporary $Destination }
+        }
+    }
+}
+
 function Receive-MdBytes([string] $Tag, [string] $Name, [long] $Limit, [string] $Destination) {
     if ($Tag) {
         if ($Tag -cnotmatch '\Av') { throw '需要正式 vX.Y.Z 标签。' }
@@ -236,29 +271,7 @@ function Receive-MdBytes([string] $Tag, [string] $Name, [long] $Limit, [string] 
                     continue
                 }
                 if ([int]$reply.StatusCode -ne 200) { throw "正式发布请求失败，HTTP $([int]$reply.StatusCode)。" }
-                $declared = $reply.Content.Headers.ContentLength
-                if ($null -ne $declared -and ($declared -gt $Limit -or ($Name -and $declared -ne $Limit))) {
-                    throw '服务端声明的长度不符。'
-                }
-                $stream = $reply.Content.ReadAsStream($timer.Token)
-                $sink = if ($Destination) {
-                    [IO.FileStream]::new($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-                } else { [IO.MemoryStream]::new() }
-                $complete = $false
-                try {
-                    $buffer = [byte[]]::new(131072)
-                    while (($n = $stream.ReadAsync($buffer, 0, $buffer.Length, $timer.Token).GetAwaiter().GetResult()) -gt 0) {
-                        if ($sink.Length + $n -gt $Limit) { throw '下载长度超出许可范围。' }
-                        $sink.Write($buffer,0,$n)
-                    }
-                    if ($sink.Length -eq 0 -or ($Name -and $sink.Length -ne $Limit)) { throw '下载内容不完整。' }
-                    if ($Destination) { $sink.Flush($true); $complete = $true; return }
-                    return ,$sink.ToArray()
-                } finally {
-                    $sink.Dispose()
-                    $stream.Dispose()
-                    if ($Destination -and -not $complete) { Remove-MdTemporary $Destination }
-                }
+                return Copy-MdResponse $reply.Content $Limit ([bool]$Name) $Destination $timer.Token
             } finally { $reply.Dispose() }
         }
         throw '发布资源跳转次数过多。'

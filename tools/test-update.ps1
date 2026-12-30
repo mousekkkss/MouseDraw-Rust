@@ -194,6 +194,50 @@ function Test-MdDiscovery {
 }
 Test-MdDiscovery
 
+function Test-MdTransfer([string] $Folder) {
+    $path = [IO.Path]::Combine($Folder,'download.exe')
+    $size = $script:loaded.Length
+    $active = [Threading.CancellationToken]::None
+    $aborted = [Threading.CancellationToken]::new($true)
+    foreach ($scenario in @('short','large','cancelled','declared','existing','memory','file')) {
+        $http = [Net.Http.ByteArrayContent]::new($script:loaded)
+        try {
+            switch ($scenario) {
+                'short' {
+                    $http.Headers.ContentLength = $size + 1
+                    Confirm-Refused { Copy-MdResponse $http ($size + 1) $true $path $active } 'truncated HTTP body' '不完整'
+                }
+                'large' {
+                    $http.Headers.ContentLength = $size - 1
+                    Confirm-Refused { Copy-MdResponse $http ($size - 1) $true $path $active } 'large HTTP body' '超出'
+                }
+                'cancelled' {
+                    Confirm-Refused { Copy-MdResponse $http $size $true $path $aborted } 'cancelled transfer'
+                }
+                'declared' {
+                    Confirm-Refused { Copy-MdResponse $http ($size - 1) $true $path $active } 'oversized header' '声明'
+                }
+                'existing' {
+                    [IO.File]::WriteAllBytes($path,$script:installed)
+                    Confirm-Refused { Copy-MdResponse $http $size $true $path $active } 'download destination already exists'
+                    Confirm-Test ((Get-MdHash $path) -ceq (Get-TestHash $script:installed)) 'download conflict preserved'
+                    [IO.File]::Delete($path)
+                }
+                'memory' {
+                    $result = Copy-MdResponse $http 1MB $false '' $active
+                    Confirm-Test ($result -is [byte[]] -and (Get-TestHash $result) -ceq $script:payloadHash) 'metadata response'
+                }
+                'file' {
+                    Copy-MdResponse $http $size $true $path $active
+                    Confirm-Test ((Get-MdHash $path) -ceq $script:payloadHash) 'complete HTTP payload'
+                    [IO.File]::Delete($path)
+                }
+            }
+            Confirm-Test (-not [IO.File]::Exists($path)) "cleanup $scenario"
+        } finally { $http.Dispose() }
+    }
+}
+
 function Test-MdWindows([string] $Folder) {
     # Exercise actual same-directory File.Replace on plain synthetic bytes.
     # An installed program, Authenticode lookup and process list are never used.
@@ -228,7 +272,7 @@ function Test-MdWindows([string] $Folder) {
     $settings = [IO.Path]::Combine($Folder,'unrelated')
     [IO.File]::WriteAllText($settings,'unchanged')
     Confirm-Refused { Update-MdWindows $script:record $script:pin $settings $false } 'unrelated path' '正式版'
-    Confirm-Refused { Update-MdWindows $script:record $script:pin $target $true } 'rollback to newer version' '较早'
+    Confirm-Refused { Update-MdWindows $script:record $script:pin $target $true } 'rollback to newer version' '回退须明确选择更早的正式标签'
     $script:running = $true
     Confirm-Refused { Update-MdWindows $script:record $script:pin $target $false } 'running app' '运行'
     $script:running = $false
@@ -367,6 +411,7 @@ function Test-MdAndroid([string] $Folder) {
 
 $workspace = [IO.Directory]::CreateTempSubdirectory('md-offline-').FullName
 try {
+    Test-MdTransfer $workspace
     Test-MdWindows $workspace
     Test-MdAndroid $workspace
     Write-Host "Passed $script:checks offline MouseDraw updater checks."
