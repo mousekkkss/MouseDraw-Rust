@@ -22,6 +22,11 @@
 
 ## 里程碑
 
+- `stage-9b-feedback` [Windows 全部测试和双端独立预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52694918170)通过。逐笔诊断可手动开启，默认关闭。临时构建留存五天，未作为原位更新发布。
+
+- [1,547 项检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52696098106)和 183 张合成界面，涵盖画笔参数、导入混色、长笔反馈、恢复副本、窄窗口和三种触控工具栏。自动推送去掉重复预热绘制，手动完整检查保留逐帧绘制。另见[笔迹和界面分项](acceptance.md)。
+- [安卓迁移与原生输入单测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52696970529)和[168 项离线更新检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52696940645)通过。安卓预览仅读取显式选择的导出副本，同包旧库、实际证书链及真机更新仍待验证。详见[安卓旧库](android.md)和[更新工具](update.md)。
+
 - [输入包边界回归](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52686209149)和[独立对照](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52686211706)通过。模拟逐点输入的新样本帧中，收到全部正式像素的比例从 81.9% 提高至 98.2%。批量输入该比例从 91.5% 变为 91.6%。[测量范围](acceptance.md)不含物理面板。
 
 - `stage-9a-recovery` [工作台检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52685447224)和[双端原生检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52685456730)通过。[密集图层复测](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52685449783)对 42 次独立恢复续写逐层核对，整轮进程写入量下降 76.3%。保存完成 P95 略有增加。
