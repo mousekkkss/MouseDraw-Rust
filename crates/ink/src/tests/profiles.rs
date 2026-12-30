@@ -9,6 +9,49 @@ fn settings() -> Controls {
 }
 
 #[test]
+fn compact_contact_shape_is_shared_by_preview_and_raster_without_a_recipe_per_dab() {
+    assert_eq!(std::mem::size_of::<DabShape>(), 1);
+    assert!(std::mem::size_of::<Dab>() <= 96);
+    for (shape, expected) in [
+        (TipShape::Round, DabShape::Round), (TipShape::Rectangle, DabShape::Rectangle),
+        (TipShape::Diamond, DabShape::Diamond), (TipShape::Pixel, DabShape::Pixel),
+        (Program::Bundle(Bristles::default()).shape(), DabShape::Procedural),
+        (TipShape::Procedural { kind: Program::Ring, flip_x: true, flip_y: true }, DabShape::Procedural),
+    ] {
+        let b = Brush { shape, size: 10., ..Default::default() };
+        let mut grid = Grid::blank(3);
+        let p = point(20.5, 10.5);
+        let mut dabs = vec![];
+        PreviewSampler::new(b.clone(), Tool::Brush, INK, 17, grid.size()).push_into(p, &mut dabs);
+        let live = Stroke::new(b, Tool::Brush, INK, 17).push(p, &mut grid);
+        assert_eq!(dabs, live);
+        assert_eq!(dabs[0].shape, expected);
+    }
+}
+
+#[test]
+fn generated_profile_changes_pixel_density_without_rotating_or_moving_the_grid() {
+    for high in [false, true] {
+        for mapped in [false, true] {
+            let mut b = Brush {
+                shape: TipShape::Pixel, size: 5.22, ratio: 0.75, angle: 1.2,
+                pressure_size: false, contact: Contact::Legacy, ..Default::default()
+            };
+            if mapped { b.controls.head_profile = Curve(vec![[0., 0.], [1., 0.5]]); }
+            let mut grid = Grid::blank(3);
+            run(&mut grid, Tool::Brush, b.for_precision(high), &[point(32.18, 20.37)]);
+            for y in 0..H {
+                for x in 0..W {
+                    let inside = (30..35).contains(&x) && (18..22).contains(&y);
+                    let a = if !inside { 0 } else if mapped { 128 * 257 } else { 65535 };
+                    assert_eq!(grid.at(x,y)[3], a, "{x} {y} {high} {mapped}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn local_source_id_uses_only_original_little_endian_planes_including_hidden_rgb() {
     use sha2::{Digest, Sha256};
     let source = Texture::colored(2, 1, vec![

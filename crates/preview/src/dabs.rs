@@ -7,7 +7,7 @@ mod surface;
 use bytemuck::{Pod, Zeroable};
 use egui::{Painter, Pos2, Rect, Vec2, vec2};
 use mousedraw_canvas::{Document, StrokeSpec, Tiles, Tool};
-use mousedraw_ink::{Brush, Dab, Texture, TipShape};
+use mousedraw_ink::{Brush, Dab, DabShape, Texture};
 use planes::{Material, MaterialId, Plane};
 use std::{collections::HashMap, ops::Range, sync::atomic::AtomicUsize};
 
@@ -137,7 +137,17 @@ impl Head {
         let mut y = dab.y;
         let mut rx = dab.radius;
         let mut ry = rx * dab.ratio;
-        let (mut sin, mut cos) = dab.angle.sin_cos();
+        // A generated profile changes the Pixel head's density but not
+        // its snap grid. An authored bitmap still uses its own orientation.
+        let (sin, cos) = if dab.shape == DabShape::Pixel && tip.is_none_or(Texture::is_generated) {
+            rx = (2. * rx).round().max(1.) * 0.5;
+            ry = (2. * ry).round().max(1.) * 0.5;
+            x = (x - rx).round() + rx;
+            y = (y - ry).round() + ry;
+            (0., 1.)
+        } else {
+            dab.angle.sin_cos()
+        };
         let mut hardness = dab.hardness.clamp(0., 1.);
         let code = if let Some(image) = tip {
             let width = image.width() as f32;
@@ -149,21 +159,13 @@ impl Head {
             if image.rgb().is_some() { 5. } else { 4. }
         } else {
             match dab.shape {
-                TipShape::Round => 0.,
-                TipShape::Rectangle => 1.,
-                TipShape::Diamond => 2.,
+                DabShape::Round => 0.,
+                DabShape::Rectangle => 1.,
+                DabShape::Diamond => 2.,
                 // Procedural heads use the image branch above. The caller
                 // rejects cache misses before a draw batch is built.
-                TipShape::Procedural { .. } => 4.,
-                TipShape::Pixel => {
-                    rx = (2. * rx).round().max(1.) * 0.5;
-                    ry = (2. * ry).round().max(1.) * 0.5;
-                    x = (x - rx).round() + rx;
-                    y = (y - ry).round() + ry;
-                    cos = 1.;
-                    sin = 0.;
-                    3.
-                }
+                DabShape::Procedural => 4.,
+                DabShape::Pixel => 3.,
             }
         };
         // A sub-pixel head needs a minimum reconstruction area. Conserve
@@ -255,7 +257,7 @@ impl Prepare<'_> {
         }
         let brush = self.brush;
         let image = brush.tip_at(d.tip_index);
-        if matches!(d.shape, TipShape::Procedural { .. }) && image.is_none() {
+        if d.shape == DabShape::Procedural && image.is_none() {
             return None;
         }
         let (main, kind) = Head::new(d, image, self.sample_step);
@@ -276,7 +278,7 @@ impl Prepare<'_> {
                 let (s, c) = d.angle.sin_cos();
                 let width = d.radius * 2.;
                 let other = Dab {
-                    shape: head.shape,
+                    shape: head.shape.contact_shape(),
                     x: d.x + width * (head.offset_x * c - head.offset_y * s),
                     y: d.y + width * (head.offset_x * s + head.offset_y * c),
                     radius: d.radius * head.scale,
@@ -568,7 +570,7 @@ mod tests {
         let pixel = Dab {
             radius: 2.61,
             ratio: 0.75,
-            shape: TipShape::Pixel,
+            shape: DabShape::Pixel,
             angle: 1.2,
             ..d
         };
@@ -577,5 +579,20 @@ mod tests {
         let [x, y, rx, ry] = head.size;
         assert_eq!([(x - rx).fract(), (y - ry).fract()], [0., 0.]);
         assert_eq!(head.style[0..2], [1., 0.]);
+        let mut brush = Brush {
+            shape: mousedraw_ink::TipShape::Pixel,
+            size: 5.22,
+            ..Default::default()
+        };
+        brush.controls.head_profile = mousedraw_ink::Curve(vec![[0., 0.], [1., 0.5]]);
+        brush.prepare_procedural();
+        let (mapped, code) = Head::new(&pixel, brush.tip.as_ref(), 1.);
+        assert_eq!(code, 4.);
+        assert_eq!(mapped.size, head.size);
+        assert_eq!(mapped.style[0..2], [1., 0.]);
+        let authored = Texture::new(1, 1, vec![32768]).unwrap();
+        let (sampled, _) = Head::new(&pixel, Some(&authored), 1.);
+        assert_eq!(sampled.size, [pixel.x, pixel.y, pixel.radius, pixel.radius * pixel.ratio]);
+        assert_ne!(sampled.style[0..2], [1., 0.]);
     }
 }

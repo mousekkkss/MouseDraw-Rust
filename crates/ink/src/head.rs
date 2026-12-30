@@ -1,7 +1,7 @@
 use crate::dynamics::Mark;
 use crate::symmetry::Arm;
 use crate::texture::{Address, View};
-use crate::{Brush, Dab, Texture, TipShape};
+use crate::{Brush, Dab, DabShape, Texture};
 
 pub(crate) struct Head<'a> {
     pub contour: Option<crate::contour::Contour>,
@@ -17,14 +17,15 @@ pub(crate) struct Head<'a> {
 impl<'a> Head<'a> {
     pub fn new(brush: &'a Brush, mark: Mark, reference: bool, arm: Arm, size: [u32; 2]) -> Self {
         let dab = mark.dab;
-        let mut primary = if mark.secondary {
+        let image = if mark.secondary {
             let (tip, _) = brush.second().expect("independent head");
-            Footprint::new(dab, tip.shape, tip.tip.as_ref(), arm, size)
+            tip.tip.as_ref()
         } else {
-            Footprint::new(dab, brush.shape, brush.tip_at(dab.tip_index), arm, size)
+            brush.tip_at(dab.tip_index)
         };
+        let mut primary = Footprint::new(dab, image, arm, size);
         let fine=brush.contact==crate::Contact::Fine;
-        if fine && primary.shape==TipShape::Round && primary.hardness<0.995 {
+        if fine && primary.shape==DabShape::Round && primary.hardness<0.995 {
             primary.hardness=primary.hardness.min(0.98);
             primary.inner_sq=primary.hardness*primary.hardness;
             primary.outer_sq=1.;
@@ -57,10 +58,11 @@ impl<'a> Head<'a> {
                     ratio: dual.ratio,
                     angle: dab.angle + dual.angle,
                     hardness: dual.hardness,
+                    shape: dual.shape.contact_shape(),
                     ..dab
                 };
                 (
-                    Footprint::new(second, dual.shape, dual.tip.as_ref(), arm, size),
+                    Footprint::new(second, dual.tip.as_ref(), arm, size),
                     dual.strength,
                     dual.mode,
                 )
@@ -153,7 +155,7 @@ impl<'a> Head<'a> {
             || self.grain != 0.0
             || self.depth != 0.0
             || p.tip.is_some()
-            || p.shape != TipShape::Round
+            || p.shape != DabShape::Round
             || p.inv_x != p.inv_y
             || p.cos.abs() != 1.0
             || p.sin != 0.0
@@ -187,7 +189,7 @@ impl<'a> Head<'a> {
 
     pub fn rectangle(&self) -> Option<Rectangle> {
         let p = &self.primary;
-        if p.shape != TipShape::Rectangle
+        if p.shape != DabShape::Rectangle
             || p.sin == 0.
             || p.cos == 0.
             || p.x.abs() > 65536.
@@ -219,7 +221,7 @@ impl<'a> Head<'a> {
         let p = &self.primary;
         let rx = 1.0 / p.inv_x;
         let ry = 1.0 / p.inv_y;
-        let (half_x, half_y) = if p.shape == TipShape::Round && p.tip.is_none() {
+        let (half_x, half_y) = if p.shape == DabShape::Round && p.tip.is_none() {
             (rx, rx)
         } else {
             (
@@ -469,7 +471,7 @@ fn analytic_coverage(distance: f32, hardness: f32, area: f32) -> f32 {
 struct Footprint<'a> {
     analytic:bool,
     reflected: bool,
-    shape: TipShape,
+    shape: DabShape,
     tip: Option<View<'a>>,
     x: f32,
     y: f32,
@@ -484,12 +486,12 @@ struct Footprint<'a> {
 }
 
 impl<'a> Footprint<'a> {
-    fn new(dab: Dab, shape: TipShape, tip: Option<&'a Texture>, arm: Arm, size: [u32; 2]) -> Self {
+    fn new(dab: Dab, tip: Option<&'a Texture>, arm: Arm, size: [u32; 2]) -> Self {
         let mut a = dab.radius;
         let mut b = dab.radius * dab.ratio;
-        let mut shape = shape;
+        let mut shape = dab.shape;
         let mut center = [dab.x, dab.y];
-        let (sin, cos) = if shape == TipShape::Pixel && tip.is_none_or(|t| t.generated) {
+        let (sin, cos) = if shape == DabShape::Pixel && tip.is_none_or(Texture::is_generated) {
             a = (2.0 * a).round().max(1.0) * 0.5;
             b = (2.0 * b).round().max(1.0) * 0.5;
             center = arm.pixel_center(center, [a, b], size);
@@ -501,7 +503,7 @@ impl<'a> Footprint<'a> {
             let span = t.width().max(t.height()) as f32;
             a *= t.width() as f32 / span;
             b *= t.height() as f32 / span;
-            shape = TipShape::Rectangle;
+            shape = DabShape::Rectangle;
             t.view(2.0 * dab.radius / span)
         });
         let rx = a.max(0.5);
@@ -539,15 +541,15 @@ impl<'a> Footprint<'a> {
         let (d, half) = match self.shape {
             // The worker resolves a recipe to a texture before this path.
             // It must never silently paint an ordinary solid substitute.
-            TipShape::Procedural { .. } => return 0.,
-            TipShape::Pixel => {
+            DabShape::Procedural => return 0.,
+            DabShape::Pixel => {
                 return if u.abs() < 1.0 && v.abs() < 1.0 {
                     1.0
                 } else {
                     0.0
                 };
             }
-            TipShape::Rectangle => {
+            DabShape::Rectangle => {
                 let half = 0.5
                     * if u.abs() > v.abs() {
                         self.inv_x
@@ -556,8 +558,8 @@ impl<'a> Footprint<'a> {
                     };
                 (u.abs().max(v.abs()), half)
             }
-            TipShape::Diamond => (u.abs() + v.abs(), 0.5 * self.inv_x.hypot(self.inv_y)),
-            TipShape::Round => {
+            DabShape::Diamond => (u.abs() + v.abs(), 0.5 * self.inv_x.hypot(self.inv_y)),
+            DabShape::Round => {
                 let d2 = u * u + v * v;
                 if d2 <= self.inner_sq {
                     return self.area;

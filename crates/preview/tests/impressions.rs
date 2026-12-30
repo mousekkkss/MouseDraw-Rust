@@ -223,6 +223,21 @@ fn sampled_brush_heads_follow_canonical_ink_and_do_not_reapply_visible_flow() {
         ],
     )
     .unwrap();
+    // A source response is applied before reduction. Generated Pixel
+    // contact stays axis-aligned, a real sample keeps its authored angle.
+    // Both must agree with the worker before and after enabling the curve.
+    for mapped in [false, true] {
+        for tip in [None, Some(alpha.clone()), Some(color.clone())] {
+            let mut b = Brush {
+                shape: TipShape::Pixel, tip, angle: 1.2, size: 29.22, ratio: 0.75,
+                pressure_size: false, ..base.clone()
+            };
+            if mapped {
+                b.controls.head_profile = mousedraw_ink::Curve(vec![[0., 0.25], [1., 0.75]]);
+            }
+            compare(&mut gpu, b);
+        }
+    }
     compare(
         &mut gpu,
         Brush {

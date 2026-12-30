@@ -1,6 +1,6 @@
 //! Project finished impressions, not input packets. Pressure, colors,
 //! random streams, distances and the final-length replay stay single-pass.
-use crate::{Brush, Dab, TipShape, Tool, dynamics::Mark};
+use crate::{Brush, Dab, DabShape, Tool, dynamics::Mark};
 use serde::{Deserialize, Serialize};
 mod sector;
 use sector::Crop;
@@ -248,7 +248,7 @@ impl Plan {
         let swept = tool == Tool::Smudge || brush.continuous(tool);
         // A round untextured profile is rotation invariant. Use the same
         // basis on both sides of a clipped seam to avoid one-bit fringes.
-        let circular=!self.1.is_empty()&&mark.dab.shape==TipShape::Round&&mark.dab.ratio==1.
+        let circular=!self.1.is_empty()&&mark.dab.shape==DabShape::Round&&mark.dab.ratio==1.
             &&brush.tip_at(mark.dab.tip_index).is_none()&&brush.dual.is_none();
         let mut drawn = 0u32;
         for (i, &arm) in self.0.iter().enumerate() {
@@ -271,7 +271,7 @@ impl Plan {
                     overlaps |= 1u32 << j;
                 }
                 drawn |= overlaps;
-                if dab.shape == TipShape::Round
+                if dab.shape == DabShape::Round
                     && dab.ratio == 1.
                     && brush.tip_at(dab.tip_index).is_none()
                     && brush.dual.is_none()

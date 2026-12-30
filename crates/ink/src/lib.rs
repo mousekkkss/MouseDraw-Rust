@@ -126,6 +126,32 @@ pub enum TipShape {
     Procedural { kind: Program, flip_x: bool, flip_y: bool },
 }
 
+/// The footprint is all an impression needs. Its source program, flips
+/// and custom bristle controls stay on the shared brush for the stroke.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DabShape {
+    #[default]
+    Round,
+    Rectangle,
+    Diamond,
+    Pixel,
+    Procedural,
+}
+
+impl TipShape {
+    #[inline]
+    pub const fn contact_shape(&self) -> DabShape {
+        match self {
+            Self::Round => DabShape::Round,
+            Self::Rectangle => DabShape::Rectangle,
+            Self::Diamond => DabShape::Diamond,
+            Self::Pixel => DabShape::Pixel,
+            Self::Procedural { .. } => DabShape::Procedural,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaperUnit {
     #[default]
@@ -769,7 +795,7 @@ pub struct Dab {
     pub dilution: f32,
     pub texture: f32,
     pub depth: f32,
-    pub shape: TipShape,
+    pub shape: DabShape,
     pub tip_index: usize,
     pub x: f32,
     pub y: f32,

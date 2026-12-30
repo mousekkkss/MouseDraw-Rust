@@ -647,7 +647,7 @@ impl Frame {
             ceiling: self.ceiling,
             pickup: None,
             dilution: self.dilution,
-            shape: brush.shape,
+            shape: brush.shape.contact_shape(),
             tip_index: brush.sequence.as_ref().map_or(0, |seq| {
                 random.picker.choose(
                     seq,
@@ -734,7 +734,7 @@ impl Brush {
                 let dab = Dab {
                     x: x + dx, y: y + dy, angle,
                     radius: width * 0.5, ratio: tip.ratio, hardness: tip.hardness,
-                    distance: s.distance, shape: tip.shape, flow: second.flow, ceiling: 1.,
+                    distance: s.distance, shape: tip.shape.contact_shape(), flow: second.flow, ceiling: 1.,
                     opacity: second.flow, tip_index: 0, texture: 0., depth: 0.,
                     color: [u16::MAX; 4], dilution: 0., pickup: None, break_before: false,
                 };
