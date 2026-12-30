@@ -415,7 +415,6 @@ pub(crate) fn restore_default(
 
 fn matches_paper(layer: &Layer, color: Color, size: [u32; 2]) -> bool {
     if !layer.locked
-        || !layer.visible
         || layer.parent.is_some()
         || layer.mask.is_some()
         || layer.blend != Blend::Normal
@@ -425,14 +424,29 @@ fn matches_paper(layer: &Layer, color: Color, size: [u32; 2]) -> bool {
         return false;
     }
     let [width, height] = size;
-    for y in 0..height {
-        let mut x = 0;
-        while x < width {
-            let row = layer.pixels.row(x, y, width);
-            if row.iter().any(|&p| p != color) {
+    // A solid 16-bit sheet commonly shares a page across all interior
+    // cells. Check each of the four shapes independently (including strips).
+    use mousedraw_canvas::tiles::{EDGE, SIDE as TILE};
+    let mut verified = [None; 4];
+    for y in (0..height).step_by(TILE) {
+        for x in (0..width).step_by(TILE) {
+            let Some(tile) = layer.pixels.tile([x / EDGE, y / EDGE]) else {
+                if color != [0; 4] {
+                    return false;
+                }
+                continue;
+            };
+            let w = (width - x).min(EDGE) as usize;
+            let h = (height - y).min(EDGE) as usize;
+            let index = usize::from(w < TILE) + 2 * usize::from(h < TILE);
+            let identity = Some(Arc::as_ptr(tile));
+            if verified[index] == identity {
+                continue;
+            }
+            if (0..h).any(|line| tile.row(line)[..w].iter().any(|&p| p != color)) {
                 return false;
             }
-            x += row.len() as u32;
+            verified[index] = identity;
         }
     }
     true
@@ -575,21 +589,21 @@ pub fn build(
         {
             advanced = true;
         }
-        let paper = if i == 0 && may_have_paper && active.is_none() && native_text.is_none()
-            && raw["background"] == true && raw["blend"] == "source-over"
-            && synthetic(&raw, "rust-paper", "纸张", &["image", "opacity", "locked", "visible", "background", "blend"])
-        {
-            serde_json::from_value::<Color>(raw[STATE]["paper"].clone()).ok()
+        let sheet = if i == 0 && may_have_paper && active.is_none() && native_text.is_none() {
+            paper::Sheet::decode(&raw, root)
         } else {
             None
         };
+        if i == 0 && sheet.is_none() {
+            paper::infer_old_role(&mut raw);
+        }
         let mut l = row(raw, id, false, &ids, &links, &mut planes, &mut warnings)?;
         if let Some(text)=native_text {text.apply(&mut l);}
-        if i == 0
-            && let Some(color) = paper
-            && matches_paper(&l, color, size)
+        if let Some(sheet) = sheet
+            && l.visible == sheet.visible
+            && matches_paper(&l, sheet.color, size)
         {
-            doc.paper = Some(color);
+            sheet.restore(&mut doc);
         } else {
             layers.push(l);
         }

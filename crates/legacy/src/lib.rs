@@ -12,6 +12,7 @@ mod export;
 mod filters;
 mod manifest;
 mod media;
+mod paper;
 pub mod originals;
 mod profiles;
 mod reader;

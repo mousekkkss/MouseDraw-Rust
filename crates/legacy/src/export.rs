@@ -10,6 +10,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 mod auxiliary;
 mod identity;
+pub(crate) use identity::references_layer;
 mod vector;
 mod working_set;
 
@@ -297,11 +298,13 @@ fn compressed_pattern_export_uses_the_legacy_reader_boundary_for_both_depths() {
 pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -> Result<Plan<'a>> {
     doc.validate()?;
     dims(doc.width as usize, doc.height as usize)?;
-    if doc.layers.len() + usize::from(doc.paper.is_some()) > 512
+    let sheet = paper::Sheet::capture(doc)?;
+    if doc.layers.len() + usize::from(sheet.is_some()) > 512
         || doc.layers.iter().all(|l| l.group)
         || doc.layers.iter().any(|l| doc.ancestors(l.id).count() > 32)
         || doc.metadata.keys().any(|s| s != ROOT && s != assets::PARTS && s!=mousedraw_fill::archive::INDEX
-            && s!=mousedraw_filters::icc::SETTINGS&&s!=traces::INDEX)
+            && s!=mousedraw_filters::icc::SETTINGS&&s!=traces::INDEX
+            && s!=paper::TITLE && s!=paper::HIDDEN)
         || doc
             .layers
             .iter()
@@ -358,18 +361,20 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
     let mut layers = Vec::new();
     let mut groups = Vec::new();
     let mut links = Links::default();
-    if let Some(color) = doc.paper {
-        let index = builder.add(&Value::Null, Plane::Constant(color))?;
+    if let Some(sheet) = sheet {
+        let index = builder.add(&Value::Null, Plane::Constant(sheet.color))?;
         let id = name(&mut used, None, "rust-paper");
-        layers.push(json!({
-            "id": id, "image": index, "name": "纸张", "opacity": 1,
-            "locked": true, "visible": true, "background": true,
-            "blend": "source-over", (STATE): {"paper":color}
-        }));
+        layers.push(sheet.row(&id, index));
     }
     for (layer, mut raw) in doc.layers.iter().zip(rows) {
         fields(&mut raw, layer, &ids, &mut links)?;
         if !layer.group {
+            // Suppress the pre-flag name heuristic for ordinary locked layers.
+            if layers.is_empty() && layer.locked && raw["background"].is_null()
+                && matches!(layer.name.as_str(), "纸张" | "背景")
+            {
+                raw["background"] = json!(false);
+            }
             raw["image"] = json!(builder.add(&raw["image"], Plane::Raster(&layer.pixels, CLEAR))?);
         } else if !layer.pixels.is_empty() || nonnull(&raw, "image").is_some() {
             return Err(MISSING.into());

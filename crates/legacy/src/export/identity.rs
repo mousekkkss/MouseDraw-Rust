@@ -66,6 +66,13 @@ fn persistently_bound(root:&mut Value,mut visit:impl FnMut(&Value)) {
     }
 }
 
+pub(crate) fn references_layer(root: &mut Value, id: &str) -> bool {
+    let mut found = false;
+    layout(root, |key| found |= key.as_str() == Some(id));
+    persistently_bound(root, |key| found |= key.as_str() == Some(id));
+    found
+}
+
 pub(super) fn resolve(
     doc:&Document, root:&mut Value, rows:&[Value], used:&mut HashSet<String>, budget:&mut Budget
 )->Result<HashMap<u64,String>> {
