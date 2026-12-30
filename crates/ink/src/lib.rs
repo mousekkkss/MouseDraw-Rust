@@ -35,7 +35,7 @@ mod head;
 mod liquid;
 mod motion;
 mod paper;
-pub use paper::{PaperMapping, PaperMotion};
+pub use paper::{PaperMapping, PaperMotion, PaperSurface};
 mod path;
 mod program;
 mod raster;

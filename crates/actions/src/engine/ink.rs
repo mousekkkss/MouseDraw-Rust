@@ -29,6 +29,12 @@ pub(super) fn supports(v: &Value) -> bool {
     let inputs = &b["controls"];
     let profiles = &b["dynamics"];
     if !inputs["closed_fill"].is_null() && !inputs["closed_fill"].is_boolean() { return false; }
+    let surface = &inputs["paper_surface"];
+    if !surface.is_null() && (!surface.is_object()
+        || ["softness","structure"].iter().any(|k|
+            !surface[*k].is_null() && !surface[*k].as_f64().is_some_and(|v|(0. ..=1.).contains(&v)))
+        || !surface["invert"].is_null() && !surface["invert"].is_boolean())
+    { return false; }
     let motion = &inputs["paper_motion"];
     if !motion.is_null() && (!motion.is_object()
         || ["phase","offset","angle","scale"].iter().any(|k|

@@ -63,7 +63,13 @@ fn stroke_paper_coordinates_survive_local_recipe_replay() {
         mapping:mousedraw_ink::PaperMapping::Warp,relative:true,phase:0.33,
         scale:0.05,offset:0.7,angle:0.14,
     });
-    assert!(b.moving_paper());
+    b.controls.paper_surface=Some(mousedraw_ink::PaperSurface{softness:0.35,structure:0.18,invert:true});
+    assert!(b.moving_paper() && b.prepared_paper_required());
+    for invalid in [json!("filter"),json!({"softness":1.2}),json!({"structure":-0.4}),json!({"invert":1})] {
+        let (_,mut op)=recorded(&b);
+        op["native"]["brush"]["controls"]["paper_surface"]=invalid;
+        assert!(!Step::new("无效纸纹",op).available());
+    }
     for invalid in [json!([]),json!({"mapping":"unknown"}),json!({"scale":-0.4}),json!({"relative":1})] {
         let (_,mut op)=recorded(&b);
         op["native"]["brush"]["controls"]["paper_motion"]=invalid;

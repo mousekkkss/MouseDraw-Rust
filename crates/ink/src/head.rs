@@ -88,7 +88,7 @@ impl<'a> Head<'a> {
                     u:[u0,u1],v:[v0,v1],
                     anchor,
                     strength: dab.texture,
-                    depth:brush.paper.map(|p|p.depth),
+                    transfer: Transfer::for_brush(brush),
                 }
             });
         Self {
@@ -160,7 +160,7 @@ impl<'a> Head<'a> {
         if self.contour.is_some()
             || (p.analytic && !allow_texture)
             || self.secondary.is_some()
-            || self.paper.as_ref().is_some_and(|p| !allow_texture || p.depth.is_some())
+            || self.paper.as_ref().is_some_and(|p| !allow_texture || p.material())
             || self.grain != 0.0
             || self.depth != 0.0
             || p.tip.is_some()
@@ -289,7 +289,7 @@ impl<'a> Head<'a> {
             let constrained = mode.combine(c, second.coverage(x, y));
             c = c * (1.0 - amount) + constrained * amount;
         }
-        if let Some(paper) = &self.paper && paper.depth.is_none() {
+        if let Some(paper) = &self.paper && !paper.material() {
             c*=paper.factor(x,y);
         }
         if self.grain > 0.0 {
@@ -308,6 +308,27 @@ pub(crate) fn grain(x: u32, y: u32, seed: u32, amount: f32) -> f32 {
     1.0 - amount * ((bits >> 8) as f32 / 16_777_216.0)
 }
 
+#[derive(Clone, Copy)]
+enum Transfer {
+    PerTip,
+    Material { depth: f32, invert: bool },
+    Filtered,
+}
+
+impl Transfer {
+    fn for_brush(brush: &Brush) -> Self {
+        let Some(sheet) = brush.paper else { return Self::PerTip; };
+        if let Some(style) = brush.controls.paper_surface && brush.prepared_paper_required() {
+            if style.filters() {
+                // Contrast was applied before reducing the prepared sheet.
+                return Self::Filtered;
+            }
+            return Self::Material { depth: sheet.depth, invert: style.invert };
+        }
+        Self::Material { depth: sheet.depth, invert: false }
+    }
+}
+
 pub(crate) struct Paper<'a> {
     view: View<'a>,
     address: Address,
@@ -315,10 +336,14 @@ pub(crate) struct Paper<'a> {
     v: [f32; 2],
     anchor: Option<[f32; 4]>,
     strength: f32,
-    depth:Option<f32>,
+    transfer: Transfer,
 }
 
 impl Paper<'_> {
+    fn material(&self) -> bool {
+        !matches!(self.transfer, Transfer::PerTip)
+    }
+
     #[inline]
     pub(crate) fn sample(&self, x: f32, y: f32) -> f32 {
         let u = x * self.u[0] + y * self.u[1];
@@ -339,8 +364,8 @@ impl Paper<'_> {
 
     #[inline]
     pub(crate) fn modulate(&self, mut sample: f32) -> f32 {
-        if let Some(depth)=self.depth {
-            sample=((sample-depth*0.23)/(1.-depth*0.57).max(0.15)).clamp(0.,1.);
+        if let Transfer::Material { depth, invert } = self.transfer {
+            sample = crate::paper::contrast(sample, depth, invert);
         }
         1.-self.strength*(1.-sample)
     }

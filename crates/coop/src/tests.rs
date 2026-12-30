@@ -839,6 +839,9 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     c.paper_motion = Some(mousedraw_ink::PaperMotion { phase:0.6,..Default::default() });
     assert!(postcard::to_allocvec(c).is_err());
     c.paper_motion = None;
+    c.paper_surface = Some(mousedraw_ink::PaperSurface { invert:true,..Default::default() });
+    assert!(postcard::to_allocvec(c).is_err());
+    c.paper_surface = None;
     c.closed_fill = true;
     assert!(postcard::to_allocvec(c).is_err());
     c.closed_fill = false;

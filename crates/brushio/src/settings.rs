@@ -4,7 +4,7 @@ use mousedraw_ink::{
     Bristles, Brush, BundleShape, Curve, DualMode, DualStroke, DualTip, Dynamics, SequenceMode, TaperUnit, Texture, TipSequence,
     TipShape,
 };
-use mousedraw_ink::{Contact, Driver, InputSource, Paper, PaperMapping, PaperMotion, Program, Sampling};
+use mousedraw_ink::{Contact, Driver, InputSource, Paper, PaperMapping, PaperMotion, PaperSurface, Program, Sampling};
 use serde_json::Value;
 use std::f32::consts::PI;
 
@@ -350,9 +350,14 @@ pub(crate) fn painter(
             offset: unit(jitter, "texture-position", 0.),
         };
         brush.controls.paper_motion = (motion != PaperMotion::default()).then_some(motion);
-        if unit(texture, "softness", 0.) > 0. || unit(texture, "structure", 0.) > 0.
-            || unit(&raw["dynamics-properties"], "tilt - gradation", 0.) > 0. {
-            preset.warn("纸纹已保留，柔化、结构和倾斜渐变尚未应用");
+        let surface = PaperSurface {
+            softness: unit(texture, "softness", 0.),
+            structure: unit(texture, "structure", 0.),
+            invert: false, // lookup has already inverted the source when requested
+        };
+        brush.controls.paper_surface = (surface != PaperSurface::default()).then_some(surface);
+        if unit(&raw["dynamics-properties"], "tilt - gradation", 0.) > 0. {
+            preset.warn("纸纹已保留，倾斜渐变尚未应用");
         }
     } else if graphite || !paper_ref.is_empty() {
         if procedural_paper {
@@ -649,8 +654,14 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
                 offset: unit(painter, "textureOffset", 0.),
             };
             b.controls.paper_motion = (motion != PaperMotion::default()).then_some(motion);
-            if ["softness", "structure", "gradation"].iter().any(|k| unit(painter, k, 0.) > 0.) {
-                preset.warn("纸纹已保留，柔化、结构和倾斜渐变尚未应用");
+            let surface = PaperSurface {
+                softness: unit(painter, "softness", 0.),
+                structure: unit(painter, "structure", 0.),
+                invert: false,
+            };
+            b.controls.paper_surface = (surface != PaperSurface::default()).then_some(surface);
+            if unit(painter, "gradation", 0.) > 0. {
+                preset.warn("纸纹已保留，倾斜渐变尚未应用");
             }
         }
         b.profile_span = n(painter, "profileSpan", 0.0);

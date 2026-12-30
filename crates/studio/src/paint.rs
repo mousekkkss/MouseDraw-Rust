@@ -57,6 +57,7 @@ impl DisplayInk {
         let preview = !brush.independent_dual()
             && !brush.path_geometry(spec.tool)
             && !brush.moving_paper()
+            && !brush.prepared_paper_required()
             && (spec.tool != Tool::Brush || opaque || transfer)
             && brush.symmetry == mousedraw_ink::Symmetry::None
             && !doc.edit_mask

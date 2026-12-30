@@ -186,3 +186,108 @@ fn fixed_paper_has_its_original_layout_and_motion_survives_detaching_resources()
     let loaded: Brush = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(loaded.with_resources_from(&b), b);
 }
+
+fn material(w: u32, h: u32, pixels: Vec<u16>, surface: PaperSurface) -> Brush {
+    let mut b = recipe(PaperMapping::Fixed);
+    b.texture = Texture::new(w, h, pixels);
+    b.controls.paper_surface = Some(surface);
+    b.normalized()
+}
+
+#[test]
+fn wrap_blur_and_left_minus_below_relief_cross_the_repeat_seam() {
+    let relief = PaperSurface { structure: 0.5, ..Default::default() };
+    let mut original = vec![0; 256*256];
+    original[255] = 65535;
+    original[256*256 - 1] = 65535;
+    let mut b = material(256, 256, original, relief);
+    b.prepare_surface();
+    let plane = b.texture.as_ref().unwrap().coverage();
+    assert_eq!(plane[0], 32768);
+    assert_eq!(plane[255], 65535);
+    assert_eq!(plane[256*256 - 1], 32768);
+
+    // The first of 257 source texels contributes exactly 256/257 of
+    // a full white value. A half-strength relief divides it equally.
+    let mut wide = vec![0; 257];
+    wide[0] = 65535;
+    let mut b = material(257, 1, wide, relief);
+    b.prepare_surface();
+    let plane = b.texture.as_ref().unwrap().coverage();
+    for row in plane.chunks_exact(256) {
+        assert_eq!(&row[..2], &[32640, 32640]);
+        assert!(row[2..].iter().all(|&v| v == 0));
+    }
+
+    let mut bar = vec![0; 256];
+    bar[0] = 65535;
+    let mut b = material(256, 1, bar, PaperSurface { softness: 0.2, ..Default::default() });
+    b.prepare_surface();
+    let plane = b.texture.as_ref().unwrap().coverage();
+    let expected = (65535. / (1. + 2. * (-2_f64).exp())).round() as u16;
+    assert_eq!(plane[0], expected);
+    assert_eq!(plane[1], plane[255]);
+    assert!(plane[1] > 0 && plane[2] == 0);
+    assert_eq!(plane[0], plane[256*255]);
+}
+
+#[test]
+fn direct_inversion_keeps_the_native_plane_and_filtered_depth_is_applied_once() {
+    let mut b = material(1, 1, vec![0], PaperSurface { invert: true, ..Default::default() });
+    b.paper.as_mut().unwrap().depth = 0.75;
+    assert!(b.prepared_paper_required() && !b.moving_paper() && !b.supports_ink6());
+    let key = b.texture.as_ref().unwrap().preview_key();
+    b.prepare_surface();
+    assert_eq!(b.texture.as_ref().unwrap().preview_key(), key);
+    let pos = point(36.5, 17.5);
+    for high in [false, true] {
+        for invert in [false, true] {
+            let mut pen = b.clone().for_precision(high);
+            pen.controls.paper_surface.as_mut().unwrap().invert = invert;
+            let mut g = Grid::blank(23);
+            run(&mut g, Tool::Brush, pen, &[pos]);
+            assert_eq!(g.at(36,17)[3], if invert { 65535 } else { 32768 });
+        }
+        let mut b = material(1, 1, vec![16384],
+            PaperSurface { structure: 0.25, ..Default::default() }).for_precision(high);
+        b.paper.as_mut().unwrap().depth = 0.75;
+        let value = (16384. / 65535. - 0.23 * 0.75) / (1. - 0.57 * 0.75);
+        let expected = (65535_f64 * (0.5 + 0.5 * value)).round() as u16;
+        let mut g = Grid::blank(5);
+        run(&mut g, Tool::Brush, b, &[pos]);
+        assert!(g.at(36,17)[3].abs_diff(expected) <= 1);
+    }
+}
+
+#[test]
+fn one_cached_sheet_follows_source_depth_and_controls_without_retaining_the_source() {
+    let mut surface = PaperSurface { softness: 0.2, structure: 0.3, invert: false };
+    let b = material(1, 2, vec![0, 47291], surface);
+    let witness = b.texture.as_ref().unwrap().preview_owner();
+    let mut first = b.clone();
+    first.prepare_surface();
+    let key = first.texture.as_ref().unwrap().preview_key();
+    let mut again = b.clone();
+    again.texture_scale = 0.72;
+    again.prepare_surface();
+    assert_eq!(again.texture.as_ref().unwrap().preview_key(), key);
+    let mut depth = b.clone();
+    depth.paper.as_mut().unwrap().depth = 0.75;
+    depth.prepare_surface();
+    assert_ne!(depth.texture.as_ref().unwrap().coverage(), first.texture.as_ref().unwrap().coverage());
+    surface.invert = true;
+    let mut inverted = b.clone();
+    inverted.controls.paper_surface = Some(surface);
+    inverted.paper.as_mut().unwrap().depth = 0.75;
+    inverted.prepare_surface();
+    assert_ne!(depth.texture.as_ref().unwrap().coverage(), inverted.texture.as_ref().unwrap().coverage());
+    assert_eq!(b.texture.as_ref().unwrap().coverage(), &[0, 47291]);
+    let style: Brush = serde_json::from_slice(&serde_json::to_vec(&b.style_only()).unwrap()).unwrap();
+    assert_eq!(style.with_resources_from(&b), b);
+    drop(b);
+    assert!(witness.upgrade().is_none());
+    let mut new = material(1, 2, vec![65535;2], surface);
+    new.paper.as_mut().unwrap().depth = 0.75;
+    new.prepare_surface();
+    assert!(new.texture.as_ref().unwrap().coverage().iter().all(|&v| v == 0));
+}

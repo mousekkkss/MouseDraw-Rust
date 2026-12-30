@@ -358,7 +358,7 @@ impl Feedback {
     ) -> Option<Self> {
         let liquid = !matches!(grid, Grid::Screen);
         let brush = &spec.brush;
-        if brush.path_geometry(spec.tool) || brush.moving_paper() || brush.independent_dual() {
+        if brush.path_geometry(spec.tool) || brush.moving_paper() || brush.prepared_paper_required() || brush.independent_dual() {
             return None;
         }
         // A cold program belongs to the worker. Do not substitute a round

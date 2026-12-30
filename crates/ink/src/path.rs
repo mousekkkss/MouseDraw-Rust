@@ -275,9 +275,13 @@ impl Stroke {
         }
         // The UI may create an empty transaction just for undo. Only the
         // editor receiving the first real contact ever generates a mask.
-        if self.cursor.point.is_none() && !self.cursor.break_before
-            && (self.brush.has_procedural() || self.brush.has_head_profile()) {
-            self.brush.prepare_procedural();
+        if self.cursor.point.is_none() && !self.cursor.break_before {
+            if self.brush.has_procedural() || self.brush.has_head_profile() {
+                self.brush.prepare_procedural();
+            }
+            if self.brush.controls.paper_surface.is_some() {
+                self.brush.prepare_surface();
+            }
         }
         let orient = ((!self.brush.classic() && self.brush.follow_direction)
             || self.brush.follow_initial

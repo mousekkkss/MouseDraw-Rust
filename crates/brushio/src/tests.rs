@@ -766,6 +766,35 @@ fn embedded_material_motion_matches_prbr_and_legacy_json_on_all_three_tools() {
 }
 
 #[test]
+fn paper_treatment_preserves_once_inverted_source_bytes_and_merges_with_motion() {
+    use mousedraw_ink::PaperSurface;
+    let paper = alpha_image(&[0, 12345, 65535]);
+    let source = format!("data:image/png;base64,{}", STANDARD.encode(&paper));
+    let mut raw = parameters();
+    raw["source-properties"]["custom-stroke texture"] = json!("paper.png");
+    raw["texture-properties"] = json!({
+        "style":2, "softness":0.4, "structure":0.63, "invert":true,
+    });
+    raw["dynamics-properties"]["tilt - gradation"] = json!(0.3);
+    let bytes = zip(&[("properties.json", raw.to_string().as_bytes()), ("paper.png", &paper)]);
+    let prbr = import("sample.prbr", &bytes).unwrap().remove(0);
+    let old = json!([{
+        "size":43,"tip":"round","paper":"sample","paperSample":source,
+        "painter":{"version":1, "enabled":true, "mapping":"warp", "invert":true,
+            "softness":0.4, "structure":0.63, "gradation":0.3}
+    }]);
+    let legacy = import("sample.json", old.to_string().as_bytes()).unwrap().remove(0);
+    for preset in [prbr, legacy] {
+        let b = preset.for_tool(Tool::Brush);
+        assert_eq!(b.controls.paper_surface,
+            Some(PaperSurface { softness: 0.4, structure: 0.63, invert: false }));
+        assert_eq!(b.texture.as_ref().unwrap().coverage(), &[65535, 53190, 0]);
+        assert!(b.prepared_paper_required() && b.moving_paper() && !b.supports_ink6());
+        assert!(preset.warnings.iter().any(|s| s.contains("倾斜渐变")));
+    }
+}
+
+#[test]
 fn inactive_material_controls_do_not_change_tip_texture_or_closed_fill() {
     let source = format!("data:image/png;base64,{}", STANDARD.encode(alpha_image(&[781, 55322])));
     for (enabled, fill, tip, motion) in [

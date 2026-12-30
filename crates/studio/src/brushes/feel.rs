@@ -96,6 +96,7 @@ fn transfer(to: &mut Brush, from: &Brush, mask: u16) -> u16 {
         texture_strength,
         paper,
         controls.paper_motion,
+        controls.paper_surface,
         dynamics.texture,
         dynamics.tilt_texture,
         dynamics.velocity_texture,

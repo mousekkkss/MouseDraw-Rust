@@ -173,7 +173,7 @@ impl Desk{
         if (spec.brush.has_procedural() || spec.brush.has_head_profile()) && !spec.brush.attach_prepared(){return;}
         // Keep the editable outline for two independent masks. A primary
         // dab alone cannot represent this stroke. Stamping uses both tips.
-        if spec.brush.path_geometry(spec.tool) || spec.brush.moving_paper() || spec.brush.independent_dual() || spec.brush.symmetry!=mousedraw_ink::Symmetry::None{return;}
+        if spec.brush.path_geometry(spec.tool) || spec.brush.moving_paper() || spec.brush.prepared_paper_required() || spec.brush.independent_dual() || spec.brush.symmetry!=mousedraw_ink::Symmetry::None{return;}
         let lut=self.filters.display_lut(doc);
         let wet=spec.tool!=Tool::Brush||layer.alpha_lock||spec.brush.paint_mode!=Default::default()||
             spec.brush.wetness>0.||spec.brush.dilution>0.||spec.brush.color_pickup>0.;
