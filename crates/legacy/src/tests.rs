@@ -14,6 +14,7 @@ mod auxiliary;
 mod compatibility;
 mod identity;
 mod patterns;
+mod profiles;
 mod refine;
 mod vector;
 

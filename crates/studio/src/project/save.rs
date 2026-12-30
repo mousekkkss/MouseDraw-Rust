@@ -17,6 +17,7 @@ pub enum Destination {
 }
 struct Commit {
     path: PathBuf,
+    compatibility: Option<&'static str>,
     saved: Option<mds::Saved>,
 }
 struct WriteJob {
@@ -323,6 +324,7 @@ impl Project {
                     mousedraw_legacy::write_with_limit(&p, &doc, &[], reservation,ctx)?;
                     return Ok(Commit {
                         path: p,
+                        compatibility: mousedraw_legacy::compatibility_note(&doc),
                         saved: None,
                     });
                 }
@@ -338,6 +340,7 @@ impl Project {
                         mds::compact(&p, base.as_ref().ok_or("当前工程缺少版本信息")?, keep, ctx)?;
                     return Ok(Commit {
                         path: p,
+                        compatibility: None,
                         saved: Some(saved),
                     });
                 }
@@ -345,6 +348,7 @@ impl Project {
             let saved = mds::save(&target, &doc, previous.as_ref(), revision, ctx)?;
             Ok(Commit {
                 path: target,
+                compatibility: None,
                 saved: Some(saved),
             })
         })?;
@@ -385,7 +389,12 @@ impl Project {
             );
         }
         if copy {
-            feedback.alert = Some(format!("已保存本机副本  {}", name(&done.path)));
+            let mut message = format!("已保存本机副本  {}", name(&done.path));
+            if let Some(note) = done.compatibility {
+                message.push('\n');
+                message.push_str(note);
+            }
+            feedback.alert = Some(message);
             feedback.share = Some(done.path);
         } else if let Some(saved) = done.saved {
             self.io.failed = None;

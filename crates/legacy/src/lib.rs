@@ -10,6 +10,8 @@ mod cover;
 mod directory;
 mod export;
 mod manifest;
+mod media;
+mod profiles;
 mod reader;
 mod writer;
 
@@ -19,6 +21,18 @@ mod tests;
 pub use cover::preview;
 pub use reader::read;
 pub use writer::{write,write_reservation,write_with_limit};
+
+/// Cheap save-completion hint. Never decode a profile on the UI thread.
+pub fn compatibility_note(doc:&mousedraw_canvas::Document)->Option<&'static str>{
+    use mousedraw_filters::icc;
+    if doc.metadata.contains_key(icc::SETTINGS) && !doc.assets.contains_key(icc::TARGET) {
+        Some("旧版按原稿色彩显示，原生合成校样设置可在 MouseDraw Rust 重开此副本时恢复。请保留 MDS 2 原稿。")
+    } else if doc.metadata.contains_key(icc::SETTINGS) {
+        Some("旧版使用嵌入的 ICC。原生校样选项请在 MouseDraw Rust 中查看，并保留 MDS 2 原稿。")
+    } else {
+        None
+    }
+}
 
 use mousedraw_canvas::Document;
 use serde_json::Value;

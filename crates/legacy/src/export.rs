@@ -245,18 +245,19 @@ fn fields(
 }
 
 fn part_sizes(doc: &Document) -> Result<Vec<Vec<usize>>> {
+    let legacy_assets=doc.assets.len()-profiles::native_assets(doc);
     let Some(raw) = doc.metadata.get(assets::PARTS) else {
-        return if doc.assets.is_empty() {
+        return if legacy_assets==0 {
             Ok(vec![])
         } else {
             Err(MISSING.into())
         };
     };
-    if raw.len() > HEAD_LIMIT || doc.assets.len() > 2048 {
+    if raw.len() > HEAD_LIMIT || legacy_assets > 2048 {
         return Err(RANGE.into());
     }
     let lengths: Vec<Vec<usize>> = serde_json::from_str(raw).map_err(|_| MISSING)?;
-    if lengths.len() != doc.assets.len() {
+    if lengths.len() != legacy_assets {
         return Err(MISSING.into());
     }
     let mut refs = 0usize;
@@ -296,7 +297,8 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
     if doc.layers.len() + usize::from(doc.paper.is_some()) > 512
         || doc.layers.iter().all(|l| l.group)
         || doc.layers.iter().any(|l| doc.ancestors(l.id).count() > 32)
-        || doc.metadata.keys().any(|s| s != ROOT && s != assets::PARTS && s!=mousedraw_fill::archive::INDEX)
+        || doc.metadata.keys().any(|s| s != ROOT && s != assets::PARTS && s!=mousedraw_fill::archive::INDEX
+            && s!=mousedraw_filters::icc::SETTINGS)
         || doc
             .layers
             .iter()
@@ -430,7 +432,16 @@ pub fn plan<'a>(doc: &'a Document,limit:usize,ctx:&mousedraw_workset::Context) -
     }
     assets::move_margins(&mut root, &builder.remap, area * builder.planes.len() as u64, &mut budget)?;
     auxiliary::check(&root,doc.dimensions())?;
-    let parts = assets::project(&mut root,doc,part_sizes(doc)?,limit,ctx)?;
+    let sizes=part_sizes(doc)?;
+    if let Some(options)=doc.metadata.get(mousedraw_filters::icc::SETTINGS) {
+        let mut scratch=Budget(budget.0);
+        directory::reserve_json(options.as_bytes(),&mut scratch)?;
+        scratch.need(512<<10)?;
+    }
+    let profiles=profiles::project(doc,&mut root,sizes.len())?;
+    let parts = assets::project(&mut root,doc,sizes,profiles,limit,ctx)?;
+    media::check(&root,&parts,ctx)?;
+    profiles::bind(&mut root,doc,&budget)?;
     if grid(doc.width as usize, doc.height as usize) * physical
         + parts.iter().map(|(_,v)|v.len()).sum::<usize>()
         > MAX_REFS

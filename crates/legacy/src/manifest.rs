@@ -615,6 +615,9 @@ pub fn build(
             }
         }
     }
+    if !raster_only {
+        profiles::restore(&mut doc,root,budget,&mut warnings)?;
+    }
     doc.metadata
         .insert(ROOT.into(), Arc::from(root.to_string()));
     restore_mask_defaults(&mut doc, budget)?;

@@ -44,10 +44,12 @@ fn references(root:&mut Value,mut apply:impl FnMut(&mut Value)->Result<()>)->Res
 }
 
 pub(crate) fn project<'a>(
-    root:&mut Value,doc:&'a Document,lengths:Vec<Vec<usize>>,limit:usize,ctx:&Context,
+    root:&mut Value,doc:&'a Document,lengths:Vec<Vec<usize>>,profiles:profiles::Projection<'a>,
+    limit:usize,ctx:&Context,
 )->Result<Vec<(&'a [u8],Vec<usize>)>>{
     let tracked=archive::index(doc)?;
-    let mut live=vec![false;lengths.len()];
+    let start=lengths.len();
+    let mut live=vec![false;start+profiles.extra.len()];
     references(root,|v|{
         *live.get_mut(count(v)?).ok_or(MISSING)?=true;
         Ok(())
@@ -66,8 +68,9 @@ pub(crate) fn project<'a>(
             continue;
         }
         if !live[i]{
-            // Only data with a known pattern origin and a valid matching
-            // stream can be omitted. Unknown attachments remain an error.
+            // Only superseded, validated profiles or confirmed pattern
+            // origins can be omitted. Unknown attachments remain an error.
+            if profiles.original.contains(&i)&&!tracked.contains_key(&i){continue;}
             let size=*tracked.get(&i).ok_or(MISSING)?;
             verify=verify.saturating_add(size.bytes()as u64);
             if verify>(limit as u64).saturating_mul(16).min(4u64<<30){return Err(BUDGET.into());}
@@ -77,6 +80,19 @@ pub(crate) fn project<'a>(
         total=total.checked_add(bytes.len()).ok_or(RANGE)?;
         if total>ASSET_LIMIT{return Err(RANGE.into());}
         map[i]=Some(parts.len());
+        parts.push((bytes,sizes));
+    }
+    for (offset,bytes) in profiles.extra.into_iter().enumerate() {
+        ctx.checkpoint()?;
+        let i=start+offset;
+        if !live[i] {return Err(MISSING.into());}
+        total=total.checked_add(bytes.len()).ok_or(RANGE)?;
+        if total>ASSET_LIMIT || parts.len()>=2048 {return Err(RANGE.into());}
+        map[i]=Some(parts.len());
+        // A one-byte tail is not a valid legacy block. Split into
+        // balanced chunks so even a 256 KiB + 1 ICC is representable.
+        let n=bytes.len().div_ceil(256<<10);
+        let sizes=(0..n).map(|j|bytes.len()/n+usize::from(j<bytes.len()%n)).collect();
         parts.push((bytes,sizes));
     }
     if parts.len()<map.len(){

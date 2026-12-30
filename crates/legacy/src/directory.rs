@@ -45,7 +45,7 @@ fn dword(bytes: &[u8], pos: usize) -> usize {
 
 /// Account for JSON node allocations before deserializing. A long string
 /// is inexpensive, a similarly sized array of tiny objects is not.
-pub fn parse_json(bytes: &[u8], budget: &mut Budget) -> Result<Value> {
+pub(crate) fn reserve_json(bytes: &[u8], budget: &mut Budget) -> Result<()> {
     let mut string = false;
     let mut escaped = false;
     let mut nodes = 1usize;
@@ -75,7 +75,11 @@ pub fn parse_json(bytes: &[u8], budget: &mut Budget) -> Result<Value> {
     if nodes > 2_000_000 || bytes.len() > HEAD_LIMIT {
         return Err(RANGE.into());
     }
-    budget.spend(bytes.len() * 3 + nodes * 96)?;
+    budget.spend(bytes.len() * 3 + nodes * 96)
+}
+
+pub fn parse_json(bytes: &[u8], budget: &mut Budget) -> Result<Value> {
+    reserve_json(bytes,budget)?;
     serde_json::from_slice(bytes).map_err(|_| "工程 JSON 格式无效".into())
 }
 

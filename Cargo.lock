@@ -2205,6 +2205,7 @@ dependencies = [
  "lz4_flex",
  "mousedraw-canvas",
  "mousedraw-fill",
+ "mousedraw-filters",
  "mousedraw-mds",
  "mousedraw-paths",
  "mousedraw-refine",
