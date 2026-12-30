@@ -100,6 +100,9 @@ pub struct Stroke {
     recorded: Vec<InkPoint>,
     // Recorded only when taper or a first tangent requires a replay.
     gaps:Vec<usize>,
+    // A lift before the first measurable direction closes the original
+    // tap. Do not orient that tap from motion on a different contour.
+    isolated_down:bool,
     pull: Option<Pull>,
     checkpoints: Vec<Checkpoint>,
     raster: Raster,
@@ -131,6 +134,7 @@ impl Stroke {
             },
             recorded: Vec::new(),
             gaps:Vec::new(),
+            isolated_down:false,
             checkpoints: Vec::new(),
             raster: Raster::default(),
         }
@@ -187,7 +191,13 @@ impl Stroke {
             self.cursor.point = None;
             return;
         }
-        if !self.recorded.is_empty(){self.gaps.push(self.recorded.len());}
+        self.isolated_down |= self.cursor.initial.is_none();
+        if self.brush.needs_length() {
+            if !self.recorded.is_empty(){self.gaps.push(self.recorded.len());}
+        } else {
+            // The provisional contact can no longer need a tangent replay.
+            self.recorded.clear();
+        }
         self.motion=Motion::default();
         if self.tool == Tool::Smudge { self.raster.clear_dual(); }
         self.cursor.lift(&mut self.pull);
@@ -306,7 +316,8 @@ impl Stroke {
         let paper = self.brush.controls.paper_motion.is_some_and(|m| {
             m.mapping != crate::PaperMapping::Fixed && self.brush.moving_paper()
         });
-        let wait_for_tangent = (orient || normal || second || paper) && self.cursor.initial.is_none();
+        let wait_for_tangent = (orient || normal || second || paper)
+            && self.cursor.initial.is_none() && !self.isolated_down;
         let record = self.brush.needs_length() || wait_for_tangent;
         self.raster.capture = !surface.has_baseline() && (record || self.brush.uses_liquid());
         if wait_for_tangent && let Some(start) = self.cursor.point {
@@ -489,7 +500,7 @@ impl Stroke {
                 if !tap && at != end {
                     self.recorded.push(end);
                 }
-                let angle = if self.brush.classic() && !self.brush.follow_initial {
+                let angle = if self.isolated_down || (self.brush.classic() && !self.brush.follow_initial) {
                     None
                 } else {
                     self.cursor.initial.or_else(|| (dx != 0.0 || dy != 0.0).then(|| dy.atan2(dx) as f32))
