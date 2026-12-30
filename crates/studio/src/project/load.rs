@@ -148,8 +148,7 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     };
     if &prefix==mds::MAGIC{
         if mode==ReadMode::Repair{
-            let budget=doc.assets.values().fold(limit,|n,b|n.saturating_sub(b.len()));
-            let rest=budget.saturating_sub(mds::tile_charge(&doc,budget,ctx)?);
+            let rest=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
             warnings.extend(mousedraw_refine::repair_with_limit(&mut doc,rest,ctx)?);
             let remaining=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
             warnings.extend(mousedraw_legacy::complete_masks(&mut doc,true,remaining,ctx)?);
@@ -160,8 +159,7 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
     if &prefix==mds::MAGIC&&doc.metadata.contains_key(mousedraw_psd::CHANNELS_KEY){
         // Older native projects can carry a raw Photoshop channel directory.
         // Promote the in-memory copy only, retaining the current on-disk stamp.
-        let budget=doc.assets.values().fold(limit,|n,value|n.saturating_sub(value.len()));
-        let available=budget.saturating_sub(mds::tile_charge(&doc,budget,ctx)?);
+        let available=limit.saturating_sub(mds::document_charge(&doc,limit,ctx)?);
         match mousedraw_psd::upgrade_channels(&mut doc,available,ctx){
             Ok(notes)=>warnings.extend(notes),
             Err(e)=>{

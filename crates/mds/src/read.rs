@@ -599,7 +599,10 @@ impl<R: Read + Seek> Reader<R> {
     ) -> Result<(Document, Cache, Vec<String>)> {
         ctx.checkpoint()?;
         self.last_index = None;
-        let estimate=self.body.required(self.head.root);
+        let mut estimate=self.body.required(self.head.root);
+        if estimate>budget && self.body.assets.len()>1 {
+            estimate=sharing::shared_attachments(&self.body,self.head.root,estimate,budget,ctx)?;
+        }
         let mut loader = Loader::new(&mut self.input, self.body.grid(), repair, ctx);
         if estimate>budget {
             let planes=self.body.layers.iter()
@@ -638,8 +641,14 @@ impl<R: Read + Seek> Reader<R> {
         if let Some(s) = self.body.selection {
             doc.selection = Some(loader.selection(s, self.body.size)?);
         }
+        // A single attachment may appear as an embedded original, a
+        // duplicate layer and a historical reference. Reuse the same
+        // allocation, retaining independent document keys and COW tokens.
+        let mut originals=HashMap::new();
         for (key, asset) in &self.body.assets {
-            match loader.asset(asset) {
+            ctx.checkpoint()?;
+            let data=originals.entry(asset.parts.as_slice()).or_insert_with(||loader.asset(asset));
+            match data.clone() {
                 Ok(data) => {
                     loader.cache.assets.insert(
                         key.clone(),
@@ -650,6 +659,7 @@ impl<R: Read + Seek> Reader<R> {
                     );
                     doc.assets.insert(key.clone(), data);
                 }
+                Err(e) if e==BUDGET=>return Err(e),
                 Err(e) => loader.warn(format!("附件“{key:.96}”不完整，未载入。{e}"))?,
             }
         }
@@ -924,12 +934,20 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         Ok(selection)
     }
     fn asset(&mut self, asset: &Asset) -> Result<Arc<[u8]>> {
-        let mut data = Vec::new();
-        data.try_reserve_exact(asset.len()).map_err(|_| BUDGET)?;
-        for &part in &asset.parts {
-            self.pulse()?;
-            data.extend(self.block(part)?);
+        let Some((&head,tail))=asset.parts.split_first()else{return Ok(Arc::from([]));};
+        self.ctx.checkpoint()?;
+        // Decode the first part before reserving space for the whole file.
+        // Every later part is no larger than half the final length, since
+        // non-final blocks are full. Assembly and Vec-to-Arc handoff each
+        // fit within the two payload lengths charged by the reader.
+        let mut data=self.block(head)?;
+        self.ctx.checkpoint()?;
+        data.try_reserve_exact(asset.len()-data.len()).map_err(|_|BUDGET)?;
+        for &part in tail {
+            self.ctx.checkpoint()?;
+            data.extend_from_slice(&self.block(part)?);
         }
+        self.ctx.checkpoint()?;
         Ok(data.into())
     }
 }

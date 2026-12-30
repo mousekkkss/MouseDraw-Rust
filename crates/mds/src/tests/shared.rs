@@ -15,6 +15,88 @@ fn repeated()->Document{
     doc
 }
 
+fn with_originals()->Document{
+    let mut d=Document::new(16_384,8192,Depth::Sixteen).unwrap();
+    let mut bytes=vec![73u8;block::PART];
+    bytes.extend_from_slice(&[7,3,9]);
+    let common:Arc<[u8]>=bytes.clone().into();
+    for i in 0..12{
+        d.assets.insert(format!("photo.{i:02}"),common.clone());
+    }
+    bytes[block::PART]=27;
+    d.assets.insert("variant".into(),bytes.into());
+    d
+}
+
+#[test]
+fn attachment_aliases_share_only_a_complete_sequence_and_detach_on_edit(){
+    let tmp=tempdir().unwrap();
+    let path=tmp.path().join("originals.mds");
+    let ctx=Context::standalone();
+    let d=with_originals();
+    let first=checkpoint(&path,&d,None,1,&ctx).unwrap();
+    assert_eq!(first.stats.shared_assets,11);
+    let mut r=Reader::open(&path).unwrap();
+    assert!(r.summary().required_bytes>CAP*3);
+    let a=&r.body.assets["photo.00"];
+    let b=&r.body.assets["variant"];
+    assert_eq!(a.parts[0],b.parts[0]);
+    assert_ne!(a.parts[1],b.parts[1]);
+    let n=a.len();
+    assert_eq!(r.read_asset("photo.01",n*2-1,&ctx).err().as_deref(),Some(BUDGET));
+    assert_eq!(r.read_asset("photo.01",n*2,&ctx).unwrap(),d.assets["photo.01"]);
+    assert_eq!(r.document(4<<20,&ctx).err().as_deref(),Some(BUDGET));
+    drop(r);
+    let (mut loaded,base)=load_with_limit(&path,CAP,&ctx).unwrap();
+    assert_same(&d,&loaded);
+    assert_eq!(loaded.assets.len(),13);
+    assert!(Arc::ptr_eq(&loaded.assets["photo.00"],&loaded.assets["photo.11"]));
+    assert!(!Arc::ptr_eq(&loaded.assets["photo.00"],&loaded.assets["variant"]));
+    assert!(document_charge(&loaded,CAP,&ctx).unwrap()<3<<20);
+    Arc::make_mut(loaded.assets.get_mut("photo.04").unwrap())[block::PART]=66;
+    assert_eq!(loaded.assets["photo.00"][block::PART],7);
+    let written=checkpoint(&path,&loaded,Some(&base),2,&ctx).unwrap();
+    assert_eq!(written.stats.shared_assets,12);
+    let restored=load_with_limit(&path,CAP,&ctx).unwrap().0;
+    assert_eq!(restored.assets["photo.04"][block::PART],66);
+    assert_eq!(restored.assets["variant"][block::PART],27);
+    assert_eq!(restored.assets["photo.00"][block::PART],7);
+    assert_same(&d,&load_version_with_limit(&path,1,CAP,&ctx).unwrap());
+}
+
+#[test]
+fn a_bad_tail_does_not_erase_other_sources_or_turn_an_insufficient_budget_into_loss(){
+    let tmp=tempdir().unwrap();
+    let path=tmp.path().join("lost-tail.mds");
+    let ctx=Context::standalone();
+    let d=with_originals();
+    checkpoint(&path,&d,None,1,&ctx).unwrap();
+    let mut bytes=fs::read(&path).unwrap();
+    let offset=Reader::new(Cursor::new(&bytes)).unwrap().body.assets["photo.00"].parts[1].at;
+    bytes[offset as usize]^=1;
+    fs::write(&path,&bytes).unwrap();
+    assert!(load_with_limit(&path,CAP,&ctx).is_err());
+    assert_eq!(recover_with_limit(&path,4<<20,&ctx).err().as_deref(),Some(BUDGET));
+    let recovery=recover_with_limit(&path,CAP,&ctx).unwrap();
+    assert_eq!(recovery.doc.assets.len(),1);
+    assert_eq!(recovery.doc.assets["variant"],d.assets["variant"]);
+    assert!(recovery.warnings.iter().any(|s|s.contains("photo.00")));
+    assert!(recovery.warnings.iter().any(|s|s.contains("photo.11")));
+    assert_eq!(fs::read(&path).unwrap(),bytes);
+}
+
+#[test]
+fn cancelling_during_the_first_attachment_part_aborts_recovery_before_assembly(){
+    let ctx=Context::standalone();
+    let data=encode_embedded(&with_originals(),CAP,&ctx).unwrap();
+    let stop=Arc::new(AtomicBool::new(false));
+    let job=Context::from_stop(stop.clone());
+    let mut r=Reader::new(Source{bytes:Cursor::new(data),fault:None,stop:Some(stop)}).unwrap();
+    r.input.fault=Some(r.body.assets["photo.00"].parts[0].at);
+    assert!(r.materialize(CAP,true,&job).is_err());
+    assert!(job.cancelled());
+}
+
 #[test]
 fn shared_16_bit_pages_open_edit_and_recover_under_the_physical_budget(){
     let tmp=tempdir().unwrap();

@@ -367,7 +367,7 @@ impl<W: Write> Writer<'_, W> {
         }
         let mut parts = Vec::with_capacity(bytes.len().div_ceil(PART));
         for part in bytes.chunks(PART) {
-            self.pulse()?;
+            self.ctx.checkpoint()?;
             parts.push(self.put(BLOB, part)?);
         }
         let asset = Asset { parts };
@@ -436,9 +436,26 @@ pub(crate) fn stage(
     drop(shared);
     let selection = doc.selection.as_ref().map(|s| w.selection(s)).transpose()?;
     let mut assets = BTreeMap::new();
+    // A fresh journal or Save As has no prior commit. A sequence of
+    // aliases should not cause repeated scans of a full embedded original.
+    // Keys are valid only for this borrowed, immutable source snapshot.
+    let mut originals=HashMap::<*const [u8],Arc<AssetState>>::new();
     for (key, data) in &doc.assets {
-        assets.insert(key.clone(), w.asset(key, data)?);
+        w.pulse()?;
+        let ptr=Arc::as_ptr(data);
+        if let Some(state)=originals.get(&ptr){
+            w.stats.shared_assets+=1;
+            w.stats.reused_blocks+=state.parts.parts.len()as u64;
+            assets.insert(key.clone(),state.parts.clone());
+            w.cache.assets.insert(key.clone(),state.clone());
+        }else{
+            assets.insert(key.clone(),w.asset(key,data)?);
+            if doc.assets.len()>1{
+                originals.insert(ptr,w.cache.assets.get(key).ok_or(crate::INVALID)?.clone());
+            }
+        }
     }
+    drop(originals);
     let journal=matches!(cover,Cover::Journal);
     let png = match cover {
         Cover::Generate => thumbnail::render(doc, ctx)?,

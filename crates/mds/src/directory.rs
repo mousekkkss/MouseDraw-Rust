@@ -73,10 +73,10 @@ pub(crate) struct Asset {
 }
 impl Asset {
     pub fn len(&self) -> usize {
-        self.parts.iter().map(|b| b.raw as usize).sum()
+        self.parts.iter().fold(0usize,|n,b|n.saturating_add(b.raw as usize))
     }
     pub(crate) fn check(&self, upper: u64) -> Result<()> {
-        if self.parts.len() > 4096 {
+        if self.parts.len() > 4096 || self.len()>isize::MAX as usize {
             return Err(INVALID.into());
         }
         for (i, block) in self.parts.iter().enumerate() {
@@ -275,7 +275,15 @@ impl Manifest {
     /// A small, highly compressible index cannot bypass the load budget.
     pub fn required(&self, root: Block) -> usize {
         let mut bytes = manifest_memory(root).saturating_add(crate::fields::required(&self.fields,None));
+        // The optional PNG is checked before loading the planes. Compressed
+        // blocks can have both encoded and decoded buffers live at once.
+        let mut scratch=self.preview.map_or(0,|p|{
+            p.raw as usize+if p.codec==1{p.stored as usize}else{0}
+        });
         let mut charge = |plane: Plane, per_page: usize| {
+            // The previous tile can remain resident while the next raw
+            // block, decoded tile and optional compact rows are assembled.
+            if plane.count()!=0{scratch=scratch.max(per_page*2);}
             bytes = bytes.saturating_add(plane.count().saturating_mul(per_page + 512));
         };
         for layer in &self.layers {
@@ -291,10 +299,17 @@ impl Manifest {
             charge(sel.plane, mousedraw_canvas::PIXELS * 2);
         }
         for asset in self.assets.values() {
+            bytes=bytes.saturating_add(asset_charge(asset));
             bytes = bytes.saturating_add(asset.len().saturating_mul(2));
         }
-        bytes
+        bytes.saturating_add(scratch)
     }
+}
+
+/// Logical keys and block references survive payload deduplication. Cover
+/// the per-key state, physical-identity lookup and the saved stamp.
+pub(crate) fn asset_charge(asset:&Asset)->usize{
+    512+asset.parts.len()*192
 }
 
 pub(crate) fn manifest_memory(root: Block) -> usize {

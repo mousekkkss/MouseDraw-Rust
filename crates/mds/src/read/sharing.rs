@@ -5,6 +5,27 @@ use super::{BUDGET, Context, Document, HashSet, Loader, Plane, RGBA, Read, Resul
 use mousedraw_canvas::{Layer,PIXELS,Tiles, tiles::BYTES};
 use std::sync::Arc;
 
+/// A metadata-only summary must continue to report the logical byte total
+/// to transport and untrusted-content checks. A local open can instead
+/// prove that *entire ordered lists* of validated blocks are identical.
+pub(super) fn shared_attachments(
+    body:&super::Manifest,root:super::Block,mut estimate:usize,budget:usize,ctx:&Context,
+)->Result<usize>{
+    if estimate==usize::MAX{return Err(BUDGET.into());}
+    let fixed=body.assets.values().fold(super::manifest_memory(root),|n,a|{
+        n.saturating_add(super::asset_charge(a))
+    });
+    if fixed>budget{return Err(BUDGET.into());}
+    let mut seen=HashSet::new();
+    for (i,asset) in body.assets.values().enumerate(){
+        tick(ctx,i)?;
+        if !seen.insert(asset.parts.as_slice()){
+            estimate=estimate.checked_sub(asset.len().saturating_mul(2)).ok_or(BUDGET)?;
+        }
+    }
+    Ok(estimate)
+}
+
 // Charge every logical reference, even when two entire planes coincide.
 // This includes room for index inflation, a live index, two COW trees,
 // the page ledger, the saved stamp, and bounded preflight hash tables.
@@ -85,9 +106,15 @@ pub fn plane_charge(tiles:&Tiles,budget:usize,ctx:&Context)->Result<usize>{
 pub fn document_charge(d:&Document,budget:usize,ctx:&Context)->Result<usize>{
     ctx.checkpoint()?;
     let mut fixed=std::mem::size_of::<Document>();
-    for (name,asset) in &d.assets{
-        fixed=fixed.saturating_add(name.len()+256).saturating_add(asset.len());
+    let mut originals=HashSet::new();
+    for (i,(name,asset)) in d.assets.iter().enumerate(){
+        tick(ctx,i)?;
+        fixed=fixed.saturating_add(name.len()+256);
+        if d.assets.len()==1||originals.insert(Arc::as_ptr(asset)){
+            fixed=fixed.saturating_add(asset.len());
+        }
     }
+    drop(originals);
     for name in d.planes.keys(){fixed=fixed.saturating_add(name.len()+192);}
     for layer in &d.layers{
         fixed=fixed.saturating_add(layer.name.len()+std::mem::size_of::<Layer>().max(512));
