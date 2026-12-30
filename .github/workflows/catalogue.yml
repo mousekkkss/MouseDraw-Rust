@@ -5,7 +5,7 @@ on:
       group:
         description: Native command layouts and editable filter persistence
         type: choice
-        options: [all, layouts, filters, desktop, tablet, float, sketch, filters-8, filters-16]
+        options: [all, layouts, filters, desktop, tablet, float, sketch, filters-8, filters-16, trial, trial-pair]
         default: all
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(inputs.group == 'all' && '["desktop","tablet","float","sketch","filters-8","filters-16"]' || inputs.group == 'layouts' && '["desktop","tablet","float","sketch"]' || inputs.group == 'filters' && '["filters-8","filters-16"]' || format('[{0}]', toJSON(inputs.group))) }}
+        suite: ${{ fromJSON(inputs.group == 'all' && '["desktop","tablet","float","sketch","filters-8","filters-16","trial"]' || inputs.group == 'trial-pair' && '["trial-reference","trial"]' || inputs.group == 'layouts' && '["desktop","tablet","float","sketch"]' || inputs.group == 'filters' && '["filters-8","filters-16"]' || format('[{0}]', toJSON(inputs.group))) }}
     timeout-minutes: 20
     env:
       CARGO_TERM_COLOR: never
@@ -36,7 +36,15 @@ jobs:
             target/debug
           key: linux-1.96-deps-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: linux-1.96-deps-
+      - name: Replay generated presets in a disposable test process
+        if: startsWith(matrix.suite, 'trial')
+        run: |
+          set -euo pipefail
+          python3 tools/offline_trial.py generated-stream | cargo test --locked -p mousedraw-studio --features device-trial --lib trial::tests::generated_full_playback -- --exact --ignored --test-threads=1 --nocapture | tee playback.log
+          grep -q 'test result: ok. 1 passed' playback.log
+          grep -oE 'generated playback .+' playback.log >> "$GITHUB_STEP_SUMMARY"
       - name: Require all registered entries in this partition
+        if: ${{ !startsWith(matrix.suite, 'trial') }}
         run: |
           set -euo pipefail
           case "$MD_CHECK" in

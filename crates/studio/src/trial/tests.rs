@@ -117,3 +117,59 @@ fn synthetic_import_uses_native_contacts_and_reopens_both_sheets() {
     assert_eq!(counts["samples"], 738);
     assert!(counts["pages"].as_u64().unwrap() > 0);
 }
+
+// Compare swatches under otherwise identical inputs. The reference deliberately
+// reuses a layer's colour and measures how many strokes become indistinguishable.
+#[test]
+#[ignore = "reads 64 generated fixtures from offline_trial.py on the hosted runner"]
+fn generated_full_playback() {
+    use std::io::Read;
+    let reference = match std::env::var("MD_CHECK").as_deref() {
+        Ok("trial-reference") => true,
+        Ok("trial") => false,
+        _ => panic!("expected the generated playback partition"),
+    };
+    let (_temp, data) = setup();
+    let root = data.join("bench");
+    {
+        let mut input = std::io::stdin().lock();
+        let mut word = [0; 4];
+        for index in 0..64 {
+            input.read_exact(&mut word).unwrap();
+            let len = u32::from_le_bytes(word) as usize;
+            assert!((1..=16384).contains(&len));
+            let mut bytes = vec![0; len];
+            input.read_exact(&mut bytes).unwrap();
+            fs::write(root.join(format!("{index:03}.prbr")), bytes).unwrap();
+        }
+        assert_eq!(input.read(&mut word).unwrap(), 0);
+    }
+    fs::write(root.join("ready"), b"64\n").unwrap();
+    let mut app = App::new(data, true, None);
+    app.resize(1280, 800, 1.);
+    app.event(crate::Event::Focus(true));
+    while let Some(t) = app.trial.as_ref() {
+        if reference && t.imported && matches!(t.step, Step::Start) {
+            app.desk.color = if t.line % 2 == 0 { [26, 42, 80] } else { [178, 39, 16] };
+        }
+        app.step_trial();
+        let _ = app.desk.run(app.start.elapsed());
+        app.publish_layout();
+        thread::sleep(Duration::from_millis(8));
+    }
+    let report: Value = serde_json::from_slice(&fs::read(root.join("result.json")).unwrap()).unwrap();
+    let counts = &report["counts"];
+    println!("generated playback reference={reference} counters={counts}");
+    assert_eq!(report["status"], "ok");
+    assert_eq!(counts["imported"], 128);
+    assert_eq!(counts["rejected"], 0);
+    assert_eq!(counts["samples"], 5904);
+    assert_eq!(counts["commits"], 144);
+    assert_eq!(counts["controls"], 16);
+    assert_eq!(counts["undo_redo"], 2);
+    assert_eq!(counts["gesture_pairs"], 100);
+    assert!(counts["pages"].as_u64().unwrap() > 0);
+    if !reference {
+        assert_eq!(counts["changed_imported"], 128);
+    }
+}

@@ -160,7 +160,17 @@ impl Trial {
                     }
                     d.select_tool(tool);
                     *d.brush_mut() = *brush;
-                    d.color = if self.line % 2 == 0 { [26, 42, 80] } else { [178, 39, 16] };
+                    // Successive presets revisit the same two layers and seven
+                    // tracks. Use a new swatch on each pass so an opaque stroke
+                    // can still be observed over a previous stroke of that width.
+                    d.color = if imported {
+                        let n = self.line - source::CONTROLS;
+                        [107, 57, 131].map(|step| (30 + n * step % 200) as u8)
+                    } else if self.line % 2 == 0 {
+                        [26, 42, 80]
+                    } else {
+                        [178, 39, 16]
+                    };
                     d.activate_panel_layer(1 + (self.line % 2) as u64, false);
                     d.view.fitted = false;
                     d.view.zoom = ZOOMS[self.line % ZOOMS.len()];

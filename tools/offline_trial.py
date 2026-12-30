@@ -141,6 +141,8 @@ def exercise(emulator, apk, report, failed):
             or counts["controls"] != 16 or counts["commits"] != expected_commits
             or counts["samples"] != 41 * expected_commits or counts["undo_redo"] != 2 or counts["pages"] <= 0
             or data["physical_pen"] or data["optical_latency"]):
+        fields = ("imported", "changed_imported", "rejected", "samples", "controls", "undo_redo", "gesture_pairs")
+        report("Generated playback counters " + " ".join(f"{k}={int(counts[k])}" for k in fields))
         raise failed("Trial outcome mismatch")
     for sheet, expected in ([(s, 8) for s in data["controls"]] + [(s, count) for s in data["imports"]]
                             + [(s, 0) for s in data["navigation"]]):
@@ -156,7 +158,12 @@ def exercise(emulator, apk, report, failed):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["x86_64"]:
+    if sys.argv[1:] == ["generated-stream"]:
+        for index in range(64):
+            record = base64.b64decode(fixture(index))
+            sys.stdout.buffer.write(struct.pack("<I", len(record)))
+            sys.stdout.buffer.write(record)
+    elif sys.argv[1:] == ["x86_64"]:
         inspect_apk("x86_64")
     elif len(sys.argv) == 1:
         apk = inspect_apk("arm64-v8a")
