@@ -1,0 +1,49 @@
+name: Catalogue acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: Native command layouts and editable filter persistence
+        type: choice
+        options: [all, layouts, filters, desktop, tablet, float, sketch, filters-8, filters-16]
+        default: all
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.group == 'all' && '["desktop","tablet","float","sketch","filters-8","filters-16"]' || inputs.group == 'layouts' && '["desktop","tablet","float","sketch"]' || inputs.group == 'filters' && '["filters-8","filters-16"]' || format('[{0}]', toJSON(inputs.group))) }}
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+      MD_CHECK: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inspect public inputs
+        run: python3 tools/public_tree.py
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: linux-1.96-deps-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: linux-1.96-deps-
+      - name: Require all registered entries in this partition
+        run: |
+          set -euo pipefail
+          case "$MD_CHECK" in
+            desktop|tablet|float|sketch) test=command_surfaces ;;
+            filters-8|filters-16) test=catalog_roundtrip ;;
+            *) exit 2 ;;
+          esac
+          cargo test --locked -p mousedraw-studio --lib "tests::coverage::$test" -- --exact --ignored --test-threads=1 --nocapture | tee catalog.log
+          grep -q 'test result: ok. 1 passed' catalog.log
+          grep -oE '(commands mode|catalog depth)=.+' catalog.log >> "$GITHUB_STEP_SUMMARY"

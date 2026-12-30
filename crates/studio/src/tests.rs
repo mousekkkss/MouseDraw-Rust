@@ -3,6 +3,7 @@ use egui::pos2;
 use mousedraw_canvas::sample;
 use std::time::Duration;
 mod acceptance;
+mod coverage;
 mod interaction;
 mod workbench;
 
