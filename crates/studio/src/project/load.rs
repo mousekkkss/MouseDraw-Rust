@@ -186,7 +186,8 @@ fn read(path: PathBuf, mode: ReadMode, limit: usize, ctx: &Context) -> Result<Op
 }
 impl Desk {
     pub fn read_project(&mut self, path: PathBuf, mode: ReadMode) {
-        if !self.selection_finish()||!self.actions_finish(){return;}
+        if !self.can_leave_fill() || !self.selection_finish() || !self.actions_finish()
+            || self.keep_canvas_draft() { return; }
         if mode == ReadMode::Library
             && let Some(id) = self.projects.contains(&path)
         {
@@ -311,7 +312,8 @@ impl Desk {
             && !self.editor.drawing()
             && !self.close
             && p.leaving.is_none()
-            && p.ready.is_some() && self.selection_finish()
+            && p.ready.is_some()
+            && (self.pending_canvas_draft().is_some() || self.selection_finish())
             && let Some(opened) = self.projects.ready.take()
         {
             self.install_project(opened);
@@ -342,6 +344,15 @@ impl Desk {
             if self.data.is_absolute() {
                 file.io.request(Destination::Library);
             }
+        }
+        if let Some(message) = self.pending_canvas_draft() {
+            // Imported and generated documents can finish while a local form
+            // owns the current editor. Install a real independent tab, leaving
+            // the form, selection, undo bank and input target untouched.
+            self.projects.tabs.push(Tab::background(file, editor, self.now));
+            self.message = format!("新工程已在后台打开。{message}");
+            self.context.request_repaint();
+            return;
         }
         self.activate_editor(file, editor, Default::default(), None);
         self.message = String::new();

@@ -209,6 +209,9 @@ impl Filters{
         }
         Err("未打开滤镜参数窗口".into())
     }
+    pub(crate) fn has_open_draft(&self) -> bool {
+        self.panel.is_some() || self.adjust.is_some() || self.profiles.modal()
+    }
     pub fn paints_mask(&self)->bool{self.panel.as_ref().is_some_and(|p|p.page==Page::Mask||p.page==Page::Browser&&(matches!(p.step.op,Op::Liquify(_))||p.tablet.is_some()))}
     pub fn modal(&self)->bool{self.profiles.modal()||self.adjust.is_some()||self.layer_job.is_some()||self.panel.is_some()||self.pending.is_some()}
     pub fn busy(&self)->bool{self.profiles.busy()||self.layer_job.is_some()||self.adjust.as_ref().is_some_and(|p|p.busy())||self.pending.is_some()||self.panel.as_ref().is_some_and(|p|p.proof.is_some()||p.develop.sensor_busy()||p.develop.transfer.busy()||p.page==Page::Browser&&(p.develop.print.busy()||p.liquid.busy()))}

@@ -72,6 +72,11 @@ pub struct Drafting{
     cache:Option<stamp::Preview>,
 }
 impl Drafting{
+    pub(crate) fn unstamped(&self, project: u64) -> bool {
+        self.owner.is_some_and(|(key, _, kind)| key == project && kind != Shape::Pen)
+            && (self.grab.is_some()
+                || self.sheet.draft.anchor().is_some() && !self.sheet.already_stamped())
+    }
     pub fn shape(&self)->Option<Shape>{self.shape}
     pub fn captured(&self)->bool{self.grab.is_some()}
     pub(crate) fn following(&self)->bool{self.follow.is_some()}

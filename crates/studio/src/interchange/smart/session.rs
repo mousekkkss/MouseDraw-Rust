@@ -101,6 +101,9 @@ impl Sessions{
         self.rows.iter().find(|(_,s)|s.parent==key&&s.layer==id).map(|(k,_)|*k)
     }
     pub fn open(&mut self,d:&mut Desk,layer:u64,name:String,doc:Document)->Result<()>{
+        // Opening runs in the background. The parent can acquire a draft
+        // without changing revision while the embedded file is decoded.
+        if let Some(message)=d.pending_canvas_draft(){return Err(message.into());}
         let mut key=d.projects.current.key;
         let mut depth=1;
         while let Some(s)=self.rows.get(&key){
@@ -117,6 +120,7 @@ impl Sessions{
     }
     fn close_target(&self,d:&Desk,key:u64,parent:u64)->Result<()>{
         if key!=d.projects.current.key||in_flight(d){return Err(CHANGED.into());}
+        if let Some(message)=d.pending_canvas_draft(){return Err(message.into());}
         if !d.projects.tabs.iter().any(|t|t.file.key==parent&&t.resident()){return Err(MISSING.into());}
         if self.rows.values().any(|r|r.parent==key){return Err("请先关闭更深一层的智能对象原稿".into());}
         Ok(())
@@ -167,6 +171,7 @@ impl Sessions{
         if intent!=Intent::Auto{
             if !d.selection_finish(){return Err("请先结束选区编辑".into());}
             d.finish_ink();
+            if let Some(message)=d.pending_canvas_draft(){return Err(message.into());}
         }
         if in_flight(d){return Err("请先完成当前笔迹或图层操作".into());}
         if matches!(intent,Intent::Return|Intent::Discard){self.close_target(d,child,frame.parent)?;}

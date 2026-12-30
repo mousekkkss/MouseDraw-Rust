@@ -606,3 +606,103 @@ fn an_unchanged_discard_closes_only_the_requested_tab_and_retires_its_log() {
     assert!(!path.exists());
     assert!(!d.close && !d.requests.iter().any(|r| matches!(r, Request::Exit)));
 }
+
+fn assert_draft_visible(d: &Desk, key: u64) {
+    assert!(d.typography.modal());
+    assert_eq!(d.projects.current.key, key);
+    assert!(!d.close && d.projects.leaving.is_none() && d.projects.closing.is_none());
+    assert!(!d.requests.iter().any(|r| matches!(r, Request::Exit)));
+}
+
+#[test]
+fn a_text_draft_on_an_unmodified_canvas_survives_close_tab_close_and_manual_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    d.gallery.open = false;
+    d.typography_example();
+    let key = d.projects.current.key;
+    assert!(!d.editor.unsaved() && !d.editor.can_undo());
+    d.event(Event::Close);
+    assert_eq!(d.message, "请先应用或取消文字编辑");
+    assert_draft_visible(&d, key);
+    d.prompt_close(false);
+    d.save_project();
+    assert!(!d.projects.current.io.busy());
+    d.show_gallery();
+    assert!(!d.gallery.open);
+    assert_draft_visible(&d, key);
+    assert!(d.typography_back());
+    if d.typography.modal() { assert!(d.typography_back()); }
+    d.prompt_close(true);
+    assert!(d.requests.iter().any(|r| matches!(r, Request::Exit)));
+}
+
+#[test]
+fn final_close_rechecks_a_late_draft_and_revokes_an_earlier_discard() {
+    for mode in [Closing::Tab, Closing::All] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = desk(&dir);
+        d.gallery.open = false;
+        ink(&mut d, 2012);
+        let key = d.projects.current.key;
+        let before = d.editor.revision();
+        d.projects.current.io.confirm_discard(&d.editor);
+        d.projects.leaving = Some(mode);
+        d.typography_example();
+        d.poll_close();
+        assert_draft_visible(&d, key);
+        assert!(d.projects.current.io.discard.is_none());
+        assert_eq!(before, d.editor.revision());
+        assert_eq!(pixel(d.editor.doc()), 2012);
+    }
+}
+
+#[test]
+fn completed_load_is_an_independent_tab_if_typing_started_during_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = desk(&dir);
+    d.gallery.open = false;
+    let key = d.projects.current.key;
+    d.typography_example();
+    let mut doc = Document::new(128, 256, Depth::Sixteen).unwrap();
+    doc.active_mut().pixels.row_mut(0, 0, 128)[0] = [17923; 4];
+    d.projects.ready = Some(Opened {
+        doc, title: "Second".into(), origin: None, base: None, warnings: vec![],
+    });
+    d.tick_projects();
+    assert_draft_visible(&d, key);
+    assert!(d.projects.ready.is_none() && d.projects.tabs.len() == 1);
+    let other = d.projects.tabs[0].file.key;
+    assert_eq!(pixel(d.project_editor(other).unwrap().doc()), 17923);
+    d.choose_tab(other);
+    assert!(d.projects.activate.is_none());
+    // A tap accepted before the new draft must not win on a later tick.
+    d.projects.activate = Some(other);
+    d.tick_projects();
+    assert!(d.projects.activate.is_none());
+    assert_draft_visible(&d, key);
+    assert!(d.typography_back());
+    if d.typography.modal() { assert!(d.typography_back()); }
+    d.choose_tab(other);
+    until(&mut d, |d| d.projects.current.key == other);
+    assert_eq!(pixel(d.editor.doc()), 17923);
+    settle(&mut d);
+}
+
+#[test]
+fn close_never_treats_a_filter_or_gradient_preview_as_a_clean_idle_canvas() {
+    for filter in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = desk(&dir);
+        d.gallery.open = false;
+        if filter { d.tablet_fx_example(1); }
+        else { d.gradient_example("gradient-solid"); }
+        assert!(d.pending_canvas_draft().is_some());
+        let revision = d.editor.revision();
+        d.event(Event::Close);
+        assert!(!d.close && d.projects.leaving.is_none());
+        assert_eq!(d.editor.revision(), revision);
+        assert!(d.pending_canvas_draft().is_some());
+        assert!(!d.requests.iter().any(|r| matches!(r, Request::Exit)));
+    }
+}

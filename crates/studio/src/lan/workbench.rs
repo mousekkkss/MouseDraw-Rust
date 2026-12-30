@@ -269,8 +269,9 @@ impl Desk {
             s.received = Some(v);
         }
         let active = s.key.is_none_or(|key| key == self.projects.current.key);
+        let draft = self.pending_canvas_draft().is_some();
         let blocked = active
-            && (self.paint.busy()
+            && (draft || self.paint.busy()
                 || self.input.contact.is_some()
                 || self.editor.drawing()
                 || self.input.ui.is_some()
@@ -285,7 +286,7 @@ impl Desk {
         {
             self.accept_visible(s, visible)?;
         }
-        if !blocked && let Some((title, doc)) = self.lan.recovered.pop_front() {
+        if !blocked && !draft && let Some((title, doc)) = self.lan.recovered.pop_front() {
             let original = self.projects.current.key;
             self.open_generated(*doc, title);
             self.choose_tab(original);

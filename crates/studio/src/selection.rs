@@ -121,6 +121,10 @@ impl Selections{
     pub fn preview_ready(&self)->Result<bool,String>{
         self.lab.as_ref().ok_or("选区预览未打开")?.ready()
     }
+    pub(crate) fn has_open_draft(&self) -> bool {
+        self.modal() || self.quick.is_some() || self.path.is_some() || self.drag.is_some()
+            || self.creative.is_some() || self.busy()
+    }
     pub fn modal(&self)->bool{self.dialog.is_some()||self.lab.is_some()}
     pub fn release_textures(&mut self){
         self.inspection.reset_graphics();

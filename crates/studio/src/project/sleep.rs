@@ -35,6 +35,19 @@ pub struct Tab {
     pub force: bool,
 }
 impl Tab {
+    pub(super) fn background(file: Project, editor: Editor, now: f64) -> Self {
+        Self {
+            file,
+            view: View::new(editor.doc().dimensions()),
+            body: Body::Live(Box::new(editor)),
+            cold: Default::default(),
+            parked_at: now,
+            pending: None,
+            reading: None,
+            retry: 0.,
+            force: false,
+        }
+    }
     pub fn dirty(&self) -> bool {
         matches!(&self.body,Body::Live(e) if e.unsaved())
     }
@@ -171,6 +184,7 @@ impl Desk {
             self.projects.activate = None;
             return;
         }
+        if self.keep_canvas_draft() { return; }
         if !self.projects.tabs.iter().any(|t| t.file.key == key) {
             return;
         }
@@ -272,6 +286,14 @@ impl Desk {
             || self.input.contact.is_some()
             || self.editor.drawing()
             || self.close;
+        if !busy && let Some(id) = self.projects.activate && self.keep_canvas_draft() {
+            self.projects.activate = None;
+            if self.projects.tabs_ui.visible_key() != Some(id)
+                && let Some(tab) = self.projects.tabs.iter_mut().find(|t| t.file.key == id)
+            {
+                tab.reading = None;
+            }
+        }
         if !busy && let Some(id) = self.projects.activate && self.can_leave_fill()&&self.selection_finish(){
             let Some(i) = self.projects.tabs.iter().position(|t| t.file.key == id) else {
                 self.projects.activate = None;

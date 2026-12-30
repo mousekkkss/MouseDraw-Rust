@@ -1,6 +1,7 @@
 //! Workbench document lifetime. Editors are only mutated by the render loop.
 //! A worker receives an immutable snapshot and cannot clear a later revision.
 mod background;
+mod guard;
 mod load;
 mod panel;
 mod save;
@@ -231,6 +232,7 @@ impl Desk {
     }
     pub fn new_project_dialog(&mut self) {
         if !self.can_leave_fill()||!self.selection_finish(){return;}
+        if self.keep_canvas_draft() { return; }
         self.projects.new_dialog = Some(panel::New::default());
     }
     pub(crate) fn browse_legacy_android(&mut self) {
@@ -301,6 +303,7 @@ impl Desk {
     }
     pub fn project_copy(&mut self, legacy: bool, change_path: bool) {
         if !self.can_leave_fill()||!self.selection_finish(){return;}
+        if self.keep_canvas_draft() { return; }
         let change_path=change_path&&!self.interchange.smart_child(self.projects.current.key);
         if self.projects.picking.is_some() {
             return;
@@ -347,6 +350,7 @@ impl Desk {
     pub fn save_project(&mut self) {
         if self.ai_guard(None){return;}
         if !self.can_leave_fill()||!self.selection_finish(){return;}
+        if self.keep_canvas_draft() { return; }
         self.history_on_save();
         if self.smart_save(){return;}
         self.projects.current.io.request(Destination::Library);
@@ -356,6 +360,7 @@ impl Desk {
         if self.projects.leaving.is_some() || self.close { return; }
         if self.ai_guard(Some(all)){return;}
         if !self.can_leave_fill()||!self.selection_finish()||!self.actions_finish(){return;}
+        if self.keep_canvas_draft() { return; }
         self.finish_ink();
         if all {
             if self.close_embedded_first(){return;}
@@ -396,7 +401,7 @@ impl Desk {
         // The close command flushed the contact that existed at that time.
         // Do not abandon a newer one, including a stroke whose final packet
         // has not yet been acknowledged by the raster thread.
-        if self.input.contact.is_some() {
+        if self.input.contact.is_some() || self.keep_canvas_draft() {
             self.cancel_close();
             return;
         }

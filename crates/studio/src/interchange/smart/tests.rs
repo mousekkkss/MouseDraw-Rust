@@ -108,6 +108,40 @@ fn a_stroke_during_application_exit_keeps_the_child_and_gets_its_own_recovery_lo
 }
 
 #[test]
+fn opening_or_returning_from_a_child_never_discards_a_late_text_draft(){
+    let root=tempfile::tempdir().unwrap();
+    let (mut d,id)=desk(root.path().to_owned());
+    let parent=d.projects.current.key;
+    let mut state=std::mem::take(&mut d.interchange);
+    let sessions=&mut state.smart.sessions;
+    d.typography_example();
+    assert!(d.typography.modal());
+    assert!(sessions.open(&mut d,id,"Child".into(),scene(901)).is_err());
+    assert_eq!(d.projects.current.key,parent);
+    assert!(d.typography.modal());
+    assert!(d.typography_back());
+    if d.typography.modal(){assert!(d.typography_back());}
+    assert!(!d.typography.modal());
+    sessions.open(&mut d,id,"Child".into(),scene(901)).unwrap();
+    let child=d.projects.current.key;
+    let revision=d.editor.revision();
+    sessions.request(&mut d,Intent::Return).unwrap();
+    assert!(sessions.active());
+    // An uncommitted form has no revision and no pending save task.
+    d.typography_example();
+    assert_eq!(revision,d.editor.revision());
+    assert!(d.typography.modal());
+    assert!(sessions.tick(&mut d,false).is_err());
+    assert!(!sessions.active());
+    assert_eq!(d.projects.current.key,child);
+    assert!(sessions.child(child));
+    assert!(d.typography.modal());
+    assert!(sessions.request(&mut d,Intent::Discard).is_err());
+    assert_eq!(red(d.project_editor(parent).unwrap().doc()),901);
+    d.interchange=state;
+}
+
+#[test]
 fn switching_away_during_discard_preserves_the_child_and_the_last_applied_parent(){
     let root=tempfile::tempdir().unwrap();
     let (mut d,_)=desk(root.path().to_owned());

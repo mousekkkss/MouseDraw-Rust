@@ -521,7 +521,7 @@ impl Desk {
         if close {
             return;
         }
-        if ok {
+        if ok && !self.keep_canvas_draft() {
             match new.build() {
                 Ok(opened) => {
                     let dir = new.folder(&self.projects.root).unwrap();
