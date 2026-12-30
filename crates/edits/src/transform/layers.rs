@@ -259,7 +259,7 @@ pub fn remap_document(doc:&mut Document,field:&Field,size:Coord,k:Kernel,w:&mut 
     }
     if next.layers.iter().any(mousedraw_smart::is_smart){
         let matrix=field.forward().ok_or("智能对象需要先栅格化副本才能使用网格变形")?;
-        super::replace_smart(&mut next,matrix.0,w)?;
+        super::replace_smart(&mut next,src,matrix.0,w)?;
     }
     next.validate()?;
     w.checkpoint()?;

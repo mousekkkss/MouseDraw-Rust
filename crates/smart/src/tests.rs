@@ -502,6 +502,83 @@ fn replacement_groups_projects_by_variant_and_retains_each_flattened_page_once()
     assert_eq!(data(3).pixel(0,0),[65535;4]);
     canvas.layer_mut(first).unwrap().pixels.row_mut(0,0,20)[0][0]=310;
     assert_eq!(canvas.layer(first+1).unwrap().pixels.pixel(0,0)[0],167);
+    transform_objects(&mut canvas,[20,18],translate(1.,2.),CAP,&ctx).unwrap();
+    assert!(canvas.layer(first).unwrap().pixels.same(&canvas.layer(first+1).unwrap().pixels));
+    for (i,color) in [[167,211,917,65535],[167,211,917,65535],[565,177,509,65535],[65535;4]].into_iter().enumerate(){
+        assert_eq!(canvas.layer(first+i as u64).unwrap().pixels.pixel(1,2),color);
+    }
+}
+
+#[test]
+fn a_canvas_batch_shares_only_matching_sources_positions_and_unfiltered_pixels(){
+    use mousedraw_filters::{Automatic,Op,Step,Stack};
+    let ctx=Context::standalone();
+    let mut d=host();
+    let id=place(&mut d,make(scene()),Fit::Actual,false,CAP,&ctx).unwrap();
+    let alone=independent(&mut d,id,CAP,&ctx).unwrap();
+    assert_ne!(info(&d,id).unwrap().id,info(&d,alone).unwrap().id);
+    for _ in 0..3{
+        let mut l=d.layer(id).unwrap().clone();
+        l.id=d.next_id();
+        d.layers.push(l);
+    }
+    let peer=alone+1;
+    let moved=peer+1;
+    let filtered=moved+1;
+    let mut mask=Tiles::default();
+    mask.row_mut(132,10,156)[0]=[0,0,0,545];
+    let hidden=d.layer_mut(peer).unwrap();
+    hidden.locked=true;hidden.visible=false;hidden.mask=Some(mask.clone());
+    let mut object=info(&d,moved).unwrap();
+    object.matrix=Matrix(translate(4.,0.));
+    object.store(d.layer_mut(moved).unwrap()).unwrap();
+    let step=Step::new(Op::Automatic(Automatic::Desaturate),None);
+    Stack{base:d.layer(id).unwrap().pixels.clone(),steps:vec![step],editing:false}
+        .store(&mut d,filtered).unwrap();
+    let charge=transform_objects(&mut d,[156,22],translate(2.,1.),CAP,&ctx).unwrap();
+    assert!(charge>0);
+    let main=&d.layer(id).unwrap().pixels;
+    let hidden=d.layer(peer).unwrap();
+    assert!(hidden.locked&&!hidden.visible&&hidden.mask.as_ref().unwrap().same(&mask));
+    assert!(main.same(&hidden.pixels));
+    assert!(!main.same(&d.layer(alone).unwrap().pixels));
+    assert_eq!(main.pixel(132,10),[123,234,345,65535]);
+    assert_eq!(main.pixel(8,15),[6,5,1,0]);
+    assert_eq!(d.layer(moved).unwrap().pixels.pixel(136,10),main.pixel(132,10));
+    assert_eq!(info(&d,moved).unwrap().reset,Matrix(translate(2.,1.)));
+    assert!(Stack::read(&d,filtered).unwrap().unwrap().base.same(main));
+    let grey=d.layer(filtered).unwrap().pixels.pixel(132,10);
+    assert_eq!(grey,[grey[0],grey[0],grey[0],65535]);
+    d.layer_mut(id).unwrap().pixels.row_mut(132,10,156)[0]=[0;4];
+    assert_eq!(d.layer(peer).unwrap().pixels.pixel(132,10)[0],123);
+    d.validate().unwrap();
+}
+
+#[test]
+fn a_failed_late_source_or_conflicting_peer_never_publishes_a_partial_transform(){
+    let ctx=Context::standalone();
+    let mut original=host();
+    let first=place(&mut original,make(scene()),Fit::Actual,false,CAP,&ctx).unwrap();
+    let second=independent(&mut original,first,CAP,&ctx).unwrap();
+    for scenario in 0..3{
+        let mut d=original.clone();
+        let a=info(&d,first).unwrap();
+        let mut b=info(&d,second).unwrap();
+        if scenario==0{
+            // Batches are sorted by ID. Make the second decode fail.
+            d.assets.insert(a.key().max(b.key()),vec![0;16].into());
+        }else if scenario==1{
+            b.id=a.id;b.linked=!a.linked;b.store(d.layer_mut(second).unwrap()).unwrap();
+        }
+        let before=d.clone();
+        let budget=if scenario==2{4096}else{CAP};
+        assert!(transform_objects(&mut d,[156,22],translate(-2.,1.),budget,&ctx).is_err());
+        assert_eq!(d.assets,before.assets);
+        for (l,r) in d.layers.iter().zip(&before.layers){
+            assert!(l.pixels.same(&r.pixels));
+            assert_eq!(l.metadata,r.metadata);
+        }
+    }
 }
 
 #[test]

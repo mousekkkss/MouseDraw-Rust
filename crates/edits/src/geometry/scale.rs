@@ -204,7 +204,7 @@ pub fn resize(doc:&mut Document,size:Coord,kernel:Kernel,w:&mut Work<'_>)->Resul
     let op=[size[0] as f64/doc.width as f64,0.,0.,0.,size[1] as f64/doc.height as f64,0.,0.,0.,1.];
     let charge=mousedraw_smart::comps::remap_edges(&mut next,doc.dimensions(),op,w.remaining(),w.ctx)?;
     w.reserve(charge)?;
-    crate::transform::replace_smart(&mut next,[size[0] as f64/doc.width as f64,0.,0.,0.,size[1] as f64/doc.height as f64,0.,0.,0.,1.],w)?;
+    crate::transform::replace_smart(&mut next,doc.dimensions(),op,w)?;
     next.validate()?;
     *doc=next;
     Ok(())

@@ -168,17 +168,16 @@ fn project_scene(d:&mut Document,target:Coord,depth:Depth,m:Matrix,free:&mut usi
     for l in &mut d.layers{
         ctx.checkpoint()?;
         if effect::gradient(l)&&m!=Matrix::IDENTITY{extras::project_fill(l,m)?;}
-        l.pixels=project::plane(&l.pixels,old,target,depth,m,[0;4],free,ctx)?;
+        // The old smart cache may be clipped by its child canvas. Sample its
+        // original once the masks and filter planes have new coordinates.
+        if !is_smart(l){
+            l.pixels=project::plane(&l.pixels,old,target,depth,m,[0;4],free,ctx)?;
+        }
         if let Some(mask)=&mut l.mask{
             *mask=project::plane(mask,old,target,Depth::Sixteen,m,[0,0,0,l.mask_default],free,ctx)?;
         }
         if effect::text(l){
             mousedraw_typography::transform(l,m.affine().ok_or("透视文字无法直接展开，请先在内部转换为像素图层")?)?;
-        }
-        if l.metadata.contains_key(META){
-            let mut item=source::parse(l)?;
-            item.matrix=item.matrix.then(m);item.reset=item.reset.then(m);
-            item.store(l)?;
         }
     }
     let bases=d.planes.keys().map(|k|(k.clone(),vector_mask::base_for(d,k))).collect::<Vec<_>>();
@@ -188,6 +187,8 @@ fn project_scene(d:&mut Document,target:Coord,depth:Depth,m:Matrix,free:&mut usi
     }
     [d.width,d.height]=target;d.depth=depth;
     let charge=comps::remap_edges(d,old,m.0,*free,ctx)?;
+    *free=free.checked_sub(charge).ok_or(LIMIT)?;
+    let charge=transform_objects(d,old,m.0,*free,ctx)?;
     *free=free.checked_sub(charge).ok_or(LIMIT)?;
     Ok(())
 }
@@ -215,14 +216,8 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     if project||scene.depth!=next.depth{
         // An old placement's sourceMap is relative to the child canvas.
         // Resolve it exactly once before changing the coordinate system.
-        let ids=scene.layers.iter().filter(|l|is_smart(l)&&!l.metadata.contains_key(META))
-            .map(|l|l.id).collect::<Vec<_>>();
-        for k in ids{
-            if scene.layer(k).is_some_and(|l|l.metadata.contains_key(META)){continue;}
-            upgrade(&mut scene,k,free,ctx)?;
-            let source=info(&scene,k)?;
-            free=free.checked_sub(scene.assets.get(&source.key()).ok_or(BAD)?.len()).ok_or(LIMIT)?;
-        }
+        let charge=prepare_canvas(&mut scene,false,free,ctx)?;
+        free=free.checked_sub(charge).ok_or(LIMIT)?;
     }
     content::incoming_identities(&next,&mut scene,free,ctx)?;
     let plan=io::legacy_originals::layer_sources(&scene,&scene.layers,&next,project,free,ctx)?;

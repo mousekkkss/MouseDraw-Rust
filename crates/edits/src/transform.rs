@@ -16,16 +16,9 @@ pub(crate) fn prepare_smart(doc:&mut Document,depth_only:bool,w:&mut Work<'_>)->
     let charge=mousedraw_smart::prepare_canvas(doc,depth_only,w.remaining(),w.ctx)?;
     w.reserve(charge)
 }
-pub(crate) fn replace_smart(doc:&mut mousedraw_canvas::Document,matrix:[f64;9],w:&mut crate::Work<'_>)->crate::Result<()>{
-    for i in 0..doc.layers.len(){
-        let l=&doc.layers[i];
-        if mousedraw_smart::is_smart(l){
-            let id=l.id;
-            let bytes=mousedraw_smart::transform_canvas(doc,id,matrix,w.remaining(),w.ctx)?;
-            w.reserve(bytes)?;
-        }
-    }
-    Ok(())
+pub(crate) fn replace_smart(doc:&mut Document,from:Coord,matrix:[f64;9],w:&mut Work<'_>)->Result<()>{
+    let charge=mousedraw_smart::transform_objects(doc,from,matrix,w.remaining(),w.ctx)?;
+    w.reserve(charge)
 }
 use matrix::cross;
 pub type Pt=[f64;2];

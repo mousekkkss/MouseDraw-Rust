@@ -72,6 +72,7 @@ fn the_source_survives_flip_translation_and_resampling_in_its_original_space(){
         assert_eq!(obj.dimensions,src);
         assert_eq!(obj.id,object::info(&doc,2).unwrap().id);
         assert!(!doc.layer(2).unwrap().visible&&doc.layer(2).unwrap().locked);
+        assert!(doc.layer(1).unwrap().pixels.same(&doc.layer(2).unwrap().pixels));
         assert_eq!(doc.layer(3).unwrap().metadata,original.layer(3).unwrap().metadata);
         let child=object::source(&doc,2,CAP,&ctx).unwrap().doc;
         assert_eq!(child.active_layer().pixels.pixel(2,3),INK);

@@ -351,6 +351,33 @@ fn restoring_old_margins_decouples_only_the_affected_source_mask_and_image(){
 }
 
 #[test]
+fn unpacking_a_moved_child_projects_the_shared_original_beyond_its_old_canvas(){
+    let ctx=Context::standalone();
+    let mut host=sheet();
+    let mut child=margin_source(81);
+    child.layers[1].visible=false;child.layers[1].locked=true;
+    let placed=put(&mut host,child,&ctx);
+    let shift=[1.,0.,2.,0.,1.,1.,0.,0.,1.];
+    transform(&mut host,placed,shift,CAP,&ctx).unwrap();
+    let (group,backup)=unpack(&mut host,placed,CAP,&ctx).unwrap();
+    assert!(backup&&!host.layer(placed).unwrap().visible);
+    let members=host.layers.iter().filter(|l|l.parent==Some(group)).collect::<Vec<_>>();
+    assert_eq!(members.len(),2);
+    let a=members[0];let b=members[1];
+    assert_eq!(info(&host,a.id).unwrap().id,info(&host,b.id).unwrap().id);
+    assert!(a.pixels.same(&b.pixels));
+    assert!(!b.visible&&b.locked);
+    assert_eq!(a.pixels.pixel(1,2),[337,1,2,0]);
+    assert_eq!(a.pixels.pixel(7,7),[8019,112,296,617]);
+    assert_eq!(a.mask.as_ref().unwrap().pixel(7,7),[8073,112,296,617]);
+    assert!(!host.assets.contains_key("mds1.asset.0"));
+    let restored=reopen(&host,&ctx);
+    let native=source(&restored,b.id,CAP,&ctx).unwrap().into_document();
+    assert_eq!(native.active_layer().pixels.pixel(0,0),[337,1,2,0]);
+    assert_eq!(restored.layer(a.id).unwrap().pixels.pixel(1,2),[337,1,2,0]);
+}
+
+#[test]
 fn unpacking_a_layer_without_strips_cannot_adopt_the_hosts_same_numbered_exterior(){
     let ctx=Context::standalone();
     let mut child=old_instances(19);

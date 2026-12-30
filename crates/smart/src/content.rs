@@ -21,14 +21,17 @@ pub fn place(d:&mut Document,s:Source,fit:Fit,linked:bool,budget:usize,ctx:&Cont
     publish(d,next,ctx)?;
     Ok(id)
 }
+fn compatible(a:&Object,b:&Object)->bool{
+    a.digest==b.digest&&a.dimensions==b.dimensions&&a.format==b.format
+        &&a.levels==b.levels&&a.linked==b.linked
+}
 fn shared(d:&Document,expected:&Object)->Result<Vec<(u64,Object)>>{
     let mut rows=vec![];
     for l in &d.layers{
         if !l.metadata.contains_key(META){continue;}
         let item=parse(l)?;
         if item.id!=expected.id{continue;}
-        if l.group||item.digest!=expected.digest||item.dimensions!=expected.dimensions||item.format!=expected.format
-            ||item.levels!=expected.levels||item.linked!=expected.linked{return Err(BAD.into());}
+        if l.group||!compatible(&item,expected){return Err(BAD.into());}
         rows.push((l.id,item));
     }
     if rows.is_empty(){return Err(MISS.into());}
@@ -76,12 +79,10 @@ pub fn replace_counted(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bo
     let bookkeeping=instances.saturating_mul(2048+s.name.len()*2);
     let resident=s.resident(budget,ctx)?;
     let start=budget.checked_sub(resident).and_then(|v|v.checked_sub(bookkeeping)).ok_or(LIMIT)?;
-    let mut free=start;
     let variants=if copies.iter().any(|(_,o)|o.variant.is_some()){
         Some(canvas::history::comps::Book::load(&s.doc)?)
     }else{None};
-    type Batch=BTreeMap<[u64;9],Vec<(u64,Object)>>;
-    let mut groups=BTreeMap::<Option<i32>,Batch>::new();
+    let mut groups=Projections::new();
     let scale=Matrix::rescale(s.size(),root.dimensions);
     for (key,mut item) in copies{
         ctx.checkpoint()?;
@@ -95,13 +96,29 @@ pub fn replace_counted(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bo
             item.reset=scale.then(item.reset);
         }
         item.variant=item.variant.filter(|v|variants.as_ref().is_some_and(|b|b.find(*v).is_ok()));
-        let matrix=item.matrix.0.map(|x|if x==0.{0}else{x.to_bits()});
-        groups.entry(item.variant).or_default().entry(matrix).or_default().push((key,item));
+        enqueue(&mut groups,key,item);
     }
     drop(variants);
+    let charge=draw_instances(&mut next,&s,groups,resident,start,false,ctx)?;
+    let retained=s.bytes.len().saturating_add(bookkeeping).saturating_add(charge);
+    next.assets.insert(root.key(),s.bytes);
+    publish(d,next,ctx)?;
+    Ok(Replacement{instances,retained})
+}
+type Instances=Vec<(u64,Object)>;
+type Projections=BTreeMap<Option<i32>,BTreeMap<[u64;9],Instances>>;
+fn enqueue(groups:&mut Projections,key:u64,item:Object){
+    let matrix=item.matrix.0.map(|x|if x==0.{0}else{x.to_bits()});
+    groups.entry(item.variant).or_default().entry(matrix).or_default().push((key,item));
+}
+fn draw_instances(next:&mut Document,s:&Source,groups:Projections,resident:usize,
+    start:usize,decoded:bool,ctx:&Context)->Result<usize>{
+    let mut free=start;
+    let mut borrowed=BTreeSet::new();
+    let mut held=0usize;
     for (variant,positions) in groups{
         ctx.checkpoint()?;
-        let (image,room)=comps::image(&s,variant,resident+free,1,ctx)?;
+        let (image,room)=comps::image(s,variant,resident+free,1,ctx)?;
         let mut left=room.min(free);
         let base=left;
         let mut direct=false;
@@ -112,7 +129,7 @@ pub fn replace_counted(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bo
             if plane.same(&image){left=prior;direct=true;}
             for (key,item) in items{
                 ctx.checkpoint()?;
-                mousedraw_filters::replace_base(&mut next,key,plane.clone(),left,ctx)?;
+                mousedraw_filters::replace_base(next,key,plane.clone(),left,ctx)?;
                 let layer=next.layer_mut(key).ok_or(MISS)?;
                 if !layer.pixels.same(&plane){
                     let filtered=mds::plane_charge(&layer.pixels,left,ctx)?;
@@ -125,15 +142,65 @@ pub fn replace_counted(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bo
         // A 1:1 projection may retain the freshly flattened image itself.
         // Source pages that an ordinary single layer already owns were
         // included in resident. All other retained images count once.
-        if direct&&!s.doc.layers.iter().any(|l|l.pixels.same(&image)){
-            let charge=mds::plane_charge(&image,free,ctx)?;
-            free=free.checked_sub(charge).ok_or(LIMIT)?;
+        if direct{
+            if let Some(layer)=s.doc.layers.iter().find(|l|l.pixels.same(&image)){
+                // A canvas transform discards its newly decoded document
+                // after each source. Any borrowed pixels then outlive it.
+                if decoded&&borrowed.insert(layer.id){
+                    held=held.checked_add(mds::plane_charge(&image,resident,ctx)?).ok_or(LIMIT)?;
+                }
+            }else{
+                let charge=mds::plane_charge(&image,free,ctx)?;
+                free=free.checked_sub(charge).ok_or(LIMIT)?;
+            }
         }
     }
-    let retained=s.bytes.len().saturating_add(bookkeeping).saturating_add(start-free);
-    next.assets.insert(root.key(),s.bytes);
-    publish(d,next,ctx)?;
-    Ok(Replacement{instances,retained})
+    (start-free).checked_add(held).ok_or_else(||LIMIT.into())
+}
+
+/// Reproject the smart layers of an already prepared canvas in one transaction.
+/// The caller has transformed ordinary planes and set the new canvas dimensions.
+/// Keep different source IDs isolated even when they share byte storage.
+pub fn transform_objects(d:&mut Document,from:Coord,matrix:[f64;9],budget:usize,ctx:&Context)->Result<usize>{
+    ctx.checkpoint()?;
+    if !d.layers.iter().any(is_smart){return Ok(0);}
+    let after=Matrix(matrix);
+    after.check(from)?;
+    let mut batches=BTreeMap::<String,Instances>::new();
+    let mut free=budget;
+    for l in &d.layers{
+        if !l.metadata.contains_key(META)&&!is_smart(l){continue;}
+        ctx.checkpoint()?;
+        let raw=l.metadata.get(META).ok_or("请先在原画布上解析旧版智能对象")?;
+        if l.group||raw.len()>4096{return Err(BAD.into());}
+        free=free.checked_sub(2048+raw.len()*2).ok_or(LIMIT)?;
+        let item=parse(l)?;
+        let peers=batches.entry(item.id.clone()).or_default();
+        if peers.first().is_some_and(|(_,a)|!compatible(a,&item)){return Err(BAD.into());}
+        peers.push((l.id,item));
+    }
+    let mut next=d.clone();
+    for peers in batches.into_values(){
+        ctx.checkpoint()?;
+        let s=source(d,peers[0].0,free,ctx)?;
+        let resident=s.resident(free,ctx)?;
+        let mut groups=Projections::new();
+        for (key,mut item) in peers{
+            item.matrix=item.matrix.then(after);
+            item.reset=item.reset.then(after);
+            item.matrix.check(item.dimensions)?;
+            item.reset.check(item.dimensions)?;
+            enqueue(&mut groups,key,item);
+        }
+        let room=free.checked_sub(resident).ok_or(LIMIT)?;
+        let charge=draw_instances(&mut next,&s,groups,resident,room,true,ctx)?;
+        free=free.checked_sub(charge).ok_or(LIMIT)?;
+    }
+    // Intermediate canvas states may still have old off-canvas bounds.
+    // The owner validates all planes together before publishing the edit.
+    ctx.checkpoint()?;
+    *d=next;
+    Ok(budget-free)
 }
 pub fn embed(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<usize>{
     writable(d,id)?;
