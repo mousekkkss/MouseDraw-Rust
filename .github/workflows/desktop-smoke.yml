@@ -2,6 +2,10 @@ name: Windows preview interaction
 on:
   workflow_dispatch:
     inputs:
+      history_reload:
+        description: Verify the titlebar undo/redo actions, clean close and saved MDS reopen
+        type: boolean
+        default: false
       image_exchange:
         description: Verify explicit PNG paste from the Windows Edit menu in the current layout
         type: boolean
@@ -19,6 +23,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 7
     env:
+      TEST_HISTORY_RELOAD: ${{ inputs.history_reload }}
       TEST_IMAGE_EXCHANGE: ${{ inputs.image_exchange }}
       PREVIEW_BUILD: ${{ inputs.build }}
     steps:

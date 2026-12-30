@@ -243,6 +243,53 @@ function Invoke-PreviewClick([int]$X,[int]$Y) {
     Start-Sleep -Milliseconds 320
 }
 
+function Test-PreviewHistory {
+    $scale = [NativeCanvasProbe]::GetDpiForWindow($handle) / 96.0
+    $width = $restored.Width/$scale
+    if ($scale -le 0 -or $width -lt 990) { throw 'Expected the desktop toolbar' }
+    # Match the right-docked actions including the separate window controls.
+    # Starting at 990 logical pixels the full AI action fits on the titlebar.
+    $material = if ($width -ge 1080) { 35 } else { 0 }
+    $rightEdge = $width - 102 - 22 - (5 * 35) - 99 - $material - 14
+    $x = [int](($rightEdge - 52) * $scale)
+    $y = [int](23 * $scale)
+    Invoke-PreviewClick $x $y
+    [NativeCanvasProbe]::Send($handle,0x0200,0,10,41)
+    $clear = Wait-Sheet 'Undo removed the stroke' $false
+    if ($clear.GreenSamples -lt 0.96*$blank.GreenSamples) { throw 'Undo did not restore the sheet' }
+    Invoke-PreviewClick ([int](($rightEdge - 18) * $scale)) $y
+    [NativeCanvasProbe]::Send($handle,0x0200,0,10,41)
+    $again = Wait-Sheet 'Redo restored the stroke' $true
+    if ($again.Painted -ne $restored.Painted) { throw 'Redo coverage mismatch' }
+}
+
+function Wait-PreviewSave {
+    # Search only the application data directory created for this job.
+    $projects = Join-Path $root 'MouseDraw-Rust/Projects'
+    $recovery = Join-Path $root 'MouseDraw-Rust/Recovery'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $stable = 0
+    $last = ''
+    while ($timer.Elapsed.TotalSeconds -lt 30) {
+        Start-Sleep -Milliseconds 400
+        if ($client.HasExited) { throw 'Application exited before durable save' }
+        if (!(Test-Path -LiteralPath $projects -PathType Container)) { continue }
+        $files = @(Get-ChildItem -LiteralPath $projects -Filter '*.mds' -File)
+        if ($files.Count -ne 1 -or $files[0].Length -lt 1024) { $stable = 0; continue }
+        if (Test-Path -LiteralPath $recovery -PathType Container) {
+            if (@(Get-ChildItem -LiteralPath $recovery -Filter '*.mds' -File).Count) {
+                $stable = 0
+                continue
+            }
+        }
+        $state = "$($files[0].Length),$($files[0].LastWriteTimeUtc.Ticks)"
+        if ($state -ceq $last) { $stable++ } else { $stable = 0 }
+        $last = $state
+        if ($stable -ge 4) { return $files[0].FullName }
+    }
+    throw 'No fully saved project with an idle recovery directory'
+}
+
 function Test-ImagePaste {
     $scale = [NativeCanvasProbe]::GetDpiForWindow($handle) / 96.0
     if ($scale -le 0 -or $restored.Width/$scale -lt 990) { throw 'Expected desktop menubar' }
@@ -291,6 +338,24 @@ try {
     if (![NativeCanvasProbe]::IsIconic($handle)) { throw 'Could not minimize the app window' }
     $null = [NativeCanvasProbe]::ShowWindowAsync($handle,9)
     $restored = Wait-Sheet 'Minimized then restored' $true
+    if ($env:TEST_HISTORY_RELOAD -eq 'true') {
+        Test-PreviewHistory
+        $project = Wait-PreviewSave
+        $originalId = $client.Id
+        if (!$client.CloseMainWindow() -or !$client.WaitForExit(20000) -or $client.ExitCode -ne 0) {
+            throw 'Clean close after autosave failed'
+        }
+        $info.ArgumentList.Clear()
+        $info.ArgumentList.Add($project)
+        $old = $client
+        $client = [Diagnostics.Process]::Start($info)
+        $old.Dispose()
+        if ($client.Id -eq $originalId) { throw 'Expected a fresh process' }
+        $restored = Wait-Sheet 'Fresh process opened the saved MDS' $true
+        $handle = Get-DrawingHandle
+        if ($restored.Painted -ne $painted.Painted) { throw 'Saved stroke coverage changed' }
+        if ((Wait-PreviewSave) -cne $project) { throw 'Opening MDS generated an unexpected copy' }
+    }
     if ($env:TEST_IMAGE_EXCHANGE -eq 'true') { Test-ImagePaste }
     if ((Get-FileHash -LiteralPath $source).Hash -cne $before) { throw 'The imported image changed' }
     if (!$client.Responding) { throw 'Application stopped processing events' }
