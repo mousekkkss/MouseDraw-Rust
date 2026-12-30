@@ -30,6 +30,7 @@ final class PointerBatch {
     private final ArrayBlockingQueue<ByteBuffer> free = new ArrayBlockingQueue<>(12);
     private final ArrayList<Contact> contacts = new ArrayList<>(4);
     private final Contact hovering = new Contact();
+    private Contact cursor;
     private final Sink sink;
     private ByteBuffer current;
     // Proximity gates broad touches only. A hovering pen must not keep
@@ -56,6 +57,17 @@ final class PointerBatch {
         hovering.pressure = 0;
     }
 
+    // A half-turn, an inset change or a display transfer can leave the
+    // Surface dimensions untouched. The OS need not send HOVER_EXIT first.
+    // In that case retire just the visible cursor at its last real position.
+    // Contacts take the existing interrupt path after all real points flush.
+    boolean endCoordinates() {
+        boolean active = contact();
+        if (!active && cursor != null) append(cursor, cursor.time, LEAVE, 0, 0);
+        reset();
+        return active;
+    }
+
     // A rotation retires coordinates, never the user's touch preferences.
     void policy(int packed) {
         if (packed < 0 || packed > 5) return;
@@ -68,6 +80,7 @@ final class PointerBatch {
     void interrupt() {
         flush();
         contacts.clear();
+        cursor = null;
     }
 
     boolean staleHover(int device, long time) {
@@ -90,14 +103,19 @@ final class PointerBatch {
     }
 
     private void append(Contact p, long time, int phase, int buttons) {
+        append(p, time, phase, buttons, p.pressure);
+    }
+
+    private void append(Contact p, long time, int phase, int buttons, float pressure) {
         if (current == null) {
             current = free.poll();
             if (current == null) current = ByteBuffer.allocateDirect(CAPACITY).order(ByteOrder.nativeOrder());
         }
         int flags = p.source << 8 | phase | (p.coarse ? 1 << 16 : 0);
         current.putLong(p.id).putLong(time).putInt(flags).putInt(buttons)
-                .putFloat(p.x).putFloat(p.y).putFloat(p.pressure)
+                .putFloat(p.x).putFloat(p.y).putFloat(pressure)
                 .putFloat(p.tiltX).putFloat(p.tiltY).putFloat(p.azimuth);
+        cursor = p.source != FINGER && (phase == HOVER || phase == UP) ? p : null;
         if (!current.hasRemaining()) flush();
     }
 

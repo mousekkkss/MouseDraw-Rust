@@ -30,6 +30,69 @@ public class PointerBatchTest {
         batch.sample(phase, source, phase == UP ? 0 : 1, id, time, 4, 5, 0.25f, 0, 0);
     }
 
+    @Test public void passiveHalfTurnRetiresTheLastCursorOnceInEveryTouchProfile() {
+        for (int policy = 0; policy <= 5; policy++) {
+            batch.policy(policy);
+            for (int tool : new int[]{PEN, ERASER, MOUSE}) {
+                rows.clear();
+                long id = id(8, tool, 3);
+                batch.sample(HOVER, tool, 2, id, 2291, 25.75f, 32, 0.6f, 0.3f, 0.8f, true);
+                batch.sample(HOVER, tool, 2, id, 2294, 27.25f, 36, 0.9f, 0.5f, 1.2f, true);
+                batch.flush();
+                assertFalse(batch.endCoordinates());
+                assertFalse(batch.endCoordinates());
+                assertEquals(3, rows.size());
+                ByteBuffer last = rows.get(1), exit = rows.get(2);
+                assertEquals(id, exit.getLong(0));
+                assertEquals(2294, exit.getLong(8));
+                assertEquals(1 << 16 | tool << 8 | LEAVE, exit.getInt(16));
+                assertEquals(0, exit.getInt(20));
+                assertEquals(0, exit.getFloat(32), 0);
+                for (int axis : new int[]{24, 28, 36, 40, 44}) {
+                    assertEquals(last.getFloat(axis), exit.getFloat(axis), 0);
+                }
+            }
+        }
+    }
+
+    @Test public void retiringAfterARealLiftDoesNotRewritePressureOrReplayHistory() {
+        batch.sample(DOWN, ERASER, 3, PEN_ID, 501, 11, 20, 0.3f, 0.1f, 0.7f);
+        batch.sample(MOVE, ERASER, 3, PEN_ID, 502, 13, 21, 0.7f, 0.2f, 0.7f);
+        batch.sample(MOVE, ERASER, 3, PEN_ID, 502, 13, 21, 0.8f, 0.2f, 0.7f);
+        batch.sample(UP, PEN, 2, PEN_ID, 503, 14, 22, 0.4f, 0.3f, 0.7f);
+        assertFalse(batch.endCoordinates());
+        assertFalse(batch.endCoordinates());
+        assertEquals(5, rows.size());
+        float[] pressures = {0.3f, 0.7f, 0.8f, 0.4f, 0};
+        int[] phases = {DOWN, MOVE, MOVE, UP, LEAVE};
+        for (int i = 0; i < rows.size(); i++) {
+            assertEquals(ERASER << 8 | phases[i], rows.get(i).getInt(16));
+            assertEquals(pressures[i], rows.get(i).getFloat(32), 0);
+        }
+        assertEquals(2, rows.get(3).getInt(20));
+        assertEquals(0, rows.get(4).getInt(20));
+        assertEquals(503, rows.get(4).getLong(8));
+    }
+
+    @Test public void systemExitCancelledContactAndFingerLiftsDoNotProduceExtraLeaves() {
+        sample(HOVER, PEN, PEN_ID, 170);
+        sample(LEAVE, PEN, PEN_ID, 180);
+        assertFalse(batch.endCoordinates());
+        sample(DOWN, FINGER, FINGER_ID, 181);
+        sample(UP, FINGER, FINGER_ID, 182);
+        assertFalse(batch.endCoordinates());
+        sample(DOWN, PEN, PEN_ID, 183);
+        sample(CANCEL, PEN, PEN_ID, 184);
+        assertFalse(batch.endCoordinates());
+        sample(HOVER, PEN, PEN_ID, 185);
+        sample(DOWN, PEN, PEN_ID, 186);
+        assertTrue(batch.endCoordinates());
+        assertFalse(batch.endCoordinates());
+        assertEquals(8, rows.size());
+        assertEquals(LEAVE, rows.get(1).getInt(16));
+        assertEquals(DOWN, rows.get(7).getInt(16));
+    }
+
     @Test public void halfTurnFlushesRealPointsAndRejectsTheTailInNewCoordinates() {
         ViewportChange viewport = new ViewportChange();
         viewport.update(1440, 960, 2);
@@ -39,7 +102,7 @@ public class PointerBatchTest {
         assertFalse(viewport.displayChanged(0, 1));
         assertTrue(batch.contact());
         assertTrue(viewport.displayChanged(0, 3));
-        batch.reset();
+        assertTrue(batch.endCoordinates());
         assertEquals(2, rows.size());
         assertEquals(5.25f, rows.get(1).getFloat(24), 0);
         assertEquals(0.65f, rows.get(1).getFloat(32), 0);

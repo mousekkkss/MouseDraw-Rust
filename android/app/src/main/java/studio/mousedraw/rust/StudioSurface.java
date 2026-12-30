@@ -220,10 +220,9 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     }
 
     private void endCoordinates() {
-        boolean activeContact = input.contact();
         // Flush real points first. A separate ordered signal survives even
         // if two rapid resizes later collapse into the original dimensions.
-        input.reset();
+        boolean activeContact = input.endCoordinates();
         releaseInterception();
         if (activeContact) renderer.controls(RenderLoop.INTERRUPTED);
     }

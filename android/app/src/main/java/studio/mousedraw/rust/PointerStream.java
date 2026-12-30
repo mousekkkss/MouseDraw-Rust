@@ -38,6 +38,11 @@ final class PointerStream implements PointerOrder.Sink<MotionEvent> {
         buttons.reset();
     }
 
+    boolean endCoordinates() {
+        buttons.reset();
+        return batch.endCoordinates();
+    }
+
     boolean stylusKey(int code, int device, boolean down) {
         return buttons.key(code, device, down);
     }
