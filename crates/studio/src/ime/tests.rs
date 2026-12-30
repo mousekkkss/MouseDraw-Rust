@@ -134,7 +134,7 @@ fn back_releases_editor_without_dismissing_the_dialog_or_committing_pinyin() {
 fn newlines_respect_one_and_multiple_lines_and_real_cursor_coordinates() {
     let (mut d,mut page) = setup(false);
     page.show(&mut d,Some(1));
-    assert!(d.requests.iter().any(|r|matches!(r,Request::Keyboard{session,caret}
+    assert!(d.requests.iter().any(|r|matches!(r,Request::Keyboard{session,caret,..}
         if *session>0 && caret[2]>=1 && caret[3]>1)));
     ime(&mut d,ImeEvent::Commit("\r\n".into()));
     page.show(&mut d,None);
@@ -253,4 +253,70 @@ fn two_controls_tapped_before_a_frame_are_hit_tested_separately() {
         assert_eq!(page.taps,[1,1]);
         assert!(d.raw.events.is_empty());
     }
+}
+
+fn masked_frame(d:&mut Desk, field:&mut zeroize::Zeroizing<String>, focus:bool) {
+    let ctx = d.context.clone();
+    let mut raw = d.take_frame_input();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO,vec2(460.,220.)));
+    let delay = d.ime.delay_blur(&raw);
+    let out = ctx.run(raw,|ctx| {
+        d.ime.begin(ctx,delay);
+        CentralPanel::default().show(ctx,|ui| {
+            if focus {
+                let id = ui.make_persistent_id(("protected-input","synthetic"));
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            d.ime.secret(ui,"synthetic",field,"masked",32);
+        });
+        d.ime.draw(ctx);
+    });
+    assert!(!out.platform_output.commands.iter()
+        .any(|command| matches!(command,egui::OutputCommand::CopyText(_))));
+    d.sync_editor(out.platform_output.ime.map(|data|(data.rect,data.cursor_rect)));
+}
+
+#[test]
+fn protected_inputs_send_only_masks_to_egui_and_skip_surface_restoration() {
+    let mut d = Desk::new(PathBuf::new(),true,None);
+    let mut value = zeroize::Zeroizing::default();
+    masked_frame(&mut d,&mut value,true);
+    assert!(d.ime.active());
+    assert!(d.ime.focused_id(&d.context).is_none());
+    assert!(d.requests.iter().any(|r| matches!(r,Request::Keyboard{sensitive:true,..})));
+    ime(&mut d,ImeEvent::Preedit("fictional".into()));
+    assert_eq!(d.ime.draft, "•");
+    masked_frame(&mut d,&mut value,false);
+    assert!(value.is_empty());
+    ime(&mut d,ImeEvent::Commit("甲乙".into()));
+    d.event(Event::Paste("X".into()));
+    d.event(Event::Ui(Ui::Text("Y".into())));
+    assert_eq!(d.raw.events.len(),3);
+    assert!(d.raw.events.iter().all(|ev|matches!(ev,Ui::Text(t) if t.chars().all(|c|c=='•'))));
+    masked_frame(&mut d,&mut value,false);
+    assert!(value.as_str()=="甲乙XY");
+    d.event(Event::Ui(Ui::Key {
+        key:Key::A, physical_key:None,pressed:true,repeat:false,
+        modifiers:egui::Modifiers {ctrl:true,command:true,..Default::default()},
+    }));
+    d.event(Event::Ui(Ui::Copy));
+    masked_frame(&mut d,&mut value,false);
+    assert!(value.as_str()=="甲乙XY");
+    d.reset_graphics();
+    masked_frame(&mut d,&mut value,false);
+    assert!(!d.ime.active());
+}
+
+#[test]
+fn protected_input_rejects_multiline_paste_and_oversized_replacement() {
+    let mut d = Desk::new(PathBuf::new(),false,None);
+    let mut value = zeroize::Zeroizing::new(String::from("synthetic"));
+    masked_frame(&mut d,&mut value,true);
+    d.event(Event::Paste("line\nbreak".into()));
+    d.event(Event::Ui(Ui::Paste("x".repeat(33))));
+    assert!(d.raw.events.is_empty());
+    masked_frame(&mut d,&mut value,false);
+    assert!(value.as_str()=="synthetic");
+    d.event(Event::Focus(false));
+    assert!(d.ime.focused_id(&d.context).is_none());
 }

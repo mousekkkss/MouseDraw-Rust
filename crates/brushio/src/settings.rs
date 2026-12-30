@@ -139,6 +139,17 @@ fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
     }
 }
 
+fn painter_sampling(brush: &Brush, source_effect: bool) -> Sampling {
+    if source_effect || brush.painter_effects() {
+        Sampling::Native
+    } else {
+        // An enabled but idle painter uses classic steps on an 8-bit layer
+        // and precise professional steps on a 16-bit layer. Evaluate flat
+        // deposition later: the eraser may have a different tool flow.
+        Sampling::LegacyPainter
+    }
+}
+
 pub(crate) fn painter(
     raw: &Value,
     budget: &mut Budget,
@@ -274,6 +285,9 @@ pub(crate) fn painter(
         }
     }
     let paper_ref = if paper.is_empty() { paper_name } else { paper };
+    let procedural_paper = paper.is_empty() && matches!(paper_name,
+        "texture_4" | "texture_10" | "texture_11" | "brush_texture_rough_rock"
+        | "brush_texture_smooth_metal");
     brush.texture = lookup(paper_ref, Use::Paper, flag(texture, "invert"), budget)?;
     if brush.texture.is_some() {
         brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
@@ -283,16 +297,7 @@ pub(crate) fn painter(
             preset.warn("随笔尖变形或随机变化的纸纹暂按固定纸面计算");
         }
     } else if !paper_ref.is_empty() {
-        if paper.is_empty()
-            && matches!(
-                paper_name,
-                "texture_4"
-                    | "texture_10"
-                    | "texture_11"
-                    | "brush_texture_rough_rock"
-                    | "brush_texture_smooth_metal"
-            )
-        {
+        if procedural_paper {
             brush.grain = brush.grain.max(0.42);
             preset.warn("来源内置纸纹由颗粒近似");
         } else {
@@ -305,6 +310,13 @@ pub(crate) fn painter(
     if flag(mix, "mix-wet") || n(stroke, "wet-edges", 0.0) > 0.0 {
         preset.warn("湿边与颜料扩散以本机湿混色近似");
     }
+    let shaped = profile(&source["head - profile"])
+        .is_some_and(|curve| curve.0.as_slice() != [[0.,0.],[1.,1.]]);
+    let source_effect = procedural_paper || shaped
+        || (brush.rotation != 0. && (brush.grain > 0. || head_name.ends_with("head_ink_bleed")))
+        || ["adhesion","glaze-strokes","wet-edges"].iter().any(|key|unit(stroke,key,0.)>0.)
+        || unit(bleed,"bleed-mix",0.)>0.;
+    brush.sampling = painter_sampling(&brush,source_effect);
     preset.brush = brush;
     Ok(preset)
 }
@@ -573,10 +585,17 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         "color", "taper", "inputs"];
     let enabled = flag(advanced, "enabled")
         && sections.iter().any(|key| flag(&advanced[*key], "enabled"));
-    b.sampling = if enabled || flag(painter, "enabled") || b.sequence.is_some()
+    b.sampling = if enabled || b.sequence.is_some()
         || (kind == "sample" && (flag(raw, "sampleColor") || flag(&raw["ribbon"], "enabled")))
     {
         Sampling::Native
+    } else if flag(painter, "enabled") {
+        let source_effect = flag(painter,"fill")
+            || !matches!(text(raw,"paper"), "" | "none")
+            || profile(&painter["profile"]).is_some()
+            || (b.rotation != 0. && kind != "round")
+            || ["adhesion","glaze","wetEdges","bleedMix"].iter().any(|key|unit(painter,key,0.)>0.);
+        painter_sampling(&b,source_effect)
     } else if painter.is_object() {
         // An explicit compatibility selection keeps classic interpolation
         // even when painting into a high-depth layer.
@@ -584,7 +603,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
     } else {
         Sampling::Legacy
     };
-    b.classic_random = b.sampling != Sampling::Native;
+    b.classic_random = matches!(b.sampling, Sampling::Classic | Sampling::Legacy);
     // Old JSON keeps the authored curve even with its checkbox off.
     // An omitted flag remains compatible with curve-only presets.
     let mut inactive=super::InactivePressure::default();
@@ -734,6 +753,14 @@ fn advanced_settings(
         let transfer = &a["transfer"];
         b.controls.flow = controls(&transfer["flow"], 0.1);
         b.controls.opacity = controls(&transfer["opacity"], 0.08);
+    }
+    let texture=&a["texture"];
+    if flag(texture,"enabled") && matches!(text(raw,"paper"), "" | "none") {
+        let noise=unit(texture,"noise",0.);
+        if noise>0. {
+            b.grain=b.grain.max(noise);
+            preset.warn("纹理噪点采用固定画布颗粒近似，未随笔尖移动");
+        }
     }
     let dual = &a["dual"];
     if flag(dual, "enabled") {

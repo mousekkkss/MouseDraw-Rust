@@ -6,6 +6,16 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public final class TextSessionTest {
+    @Test public void sensitivePreeditPublishesOnlyAMarkAndNeverReplaysItOnClose() {
+        List<String> values = new ArrayList<>();
+        TextSession session = new TextSession(19, (kind, text, editor) -> values.add(text), true);
+        assertTrue(session.update(19, "fictional"));
+        assertTrue(session.update(19, "fictional-more"));
+        session.retire();
+        assertFalse(session.finish(19));
+        assertEquals(List.of("•", "•", ""), values);
+    }
+
     @Test public void explicitCandidateAndFinishCommitOnce() {
         List<Integer> kinds = new ArrayList<>();
         List<String> values = new ArrayList<>();

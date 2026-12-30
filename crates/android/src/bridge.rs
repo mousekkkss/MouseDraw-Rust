@@ -91,6 +91,7 @@ fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(
             Request::Paste => (4, String::new()),
             Request::Exit => (5, String::new()),
             Request::Keyboard { session: 0, .. } => (7, String::new()),
+            Request::Keyboard { session, sensitive: true, .. } => (10, session.to_string()),
             Request::Keyboard { session, .. } => (6, session.to_string()),
             Request::ScanPairing => (8, String::new()),
             Request::OpenBatch => (9, String::new()),

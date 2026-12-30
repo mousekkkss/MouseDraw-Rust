@@ -131,6 +131,9 @@ jobs:
           name: synthetic-frames
           path: |
             desktop.png
+            workspace-wide.png
+            workspace-portrait.png
+            workspace-short.png
             portrait.png
             brush-shelf.png
             brush-studio.png

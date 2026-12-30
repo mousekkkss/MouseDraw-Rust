@@ -205,13 +205,7 @@ impl Desk {
                     .hint_text("192.168.1.8:46321"),
             );
             ui.label("配对码");
-            ui.add(
-                TextEdit::singleline(&mut *self.lan.key)
-                    .password(true)
-                    .char_limit(70)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("电脑本次生成的配对码"),
-            );
+            self.ime.secret(ui, "lan-pairing", &mut self.lan.key, "电脑本次生成的配对码", 70);
             if self.lan.address.starts_with("[fe80:") {
                 if ui.button("选择本机 IPv6 网卡").clicked() {
                     self.lookup_routes();

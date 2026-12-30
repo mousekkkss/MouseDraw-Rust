@@ -302,9 +302,9 @@ impl Desk {
                 }
             }
             Event::Modifiers(m) => self.raw.modifiers = m,
-            Event::Ui(ev) => {
+            Event::Ui(mut ev) => {
                 self.timing.control();
-                if self.editor_event(&ev) { return; }
+                if self.editor_event(&mut ev) { return; }
                 if !self.shortcut_event(&ev) && !self.shortcut(&ev) {
                     self.raw.events.push(ev);
                 }
@@ -313,7 +313,10 @@ impl Desk {
                 if let Some(s) = self.lan.paste(s)
                     && !s.is_empty()
                 {
-                    self.raw.events.push(egui::Event::Paste(s));
+                    let mut paste = egui::Event::Paste(s);
+                    if !self.editor_event(&mut paste) {
+                        self.raw.events.push(paste);
+                    }
                 }
             }
             Event::Pairing(text) => self.lan.pairing(text),

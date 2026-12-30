@@ -3,6 +3,8 @@
 use crate::{App, Request, desk::Desk};
 use egui::{Context, Event as Ui, Id, ImeEvent, Key, Pos2, Rect, vec2};
 
+mod masked;
+
 #[derive(Default)]
 pub struct Editor {
     field: Option<Id>,
@@ -13,6 +15,7 @@ pub struct Editor {
     retap: bool,
     defer_blur: Option<Id>,
     draft: String,
+    protected: masked::Protected,
 }
 
 impl App {
@@ -54,6 +57,7 @@ impl Editor {
     }
 
     pub fn begin(&mut self, ctx: &Context, delay_blur: bool) {
+        self.protected.seen = None;
         // Surrender inside the pass, after egui recorded its previous
         // focus, so lost_focus handlers still see the transition.
         if delay_blur {
@@ -64,12 +68,16 @@ impl Editor {
     }
 
     pub fn focused_id(&self, ctx: &Context) -> Option<Id> {
+        if self.protected.active.is_some() {return None;}
         self.field.or(self.suspended)
             .filter(|&id| self.defer_blur != Some(id) && ctx.memory(|m| m.focused() == Some(id)))
     }
 
     fn activate(&mut self, id: Id, area: Rect) {
-        if self.field != Some(id) {
+        let protected = self.protected.seen.filter(|seen| *seen == id);
+        if self.field != Some(id) || self.protected.active != protected {
+            self.protected.reset();
+            self.protected.active = protected;
             self.session = (self.session % i32::MAX as u32) + 1;
             self.field = Some(id);
         }
@@ -81,7 +89,9 @@ impl Editor {
         let session = if self.active() { self.session } else { 0 };
         let reopen = std::mem::take(&mut self.retap);
         if self.sent != (session, caret) || (reopen && session != 0) {
-            requests.push(Request::Keyboard { session, caret });
+            requests.push(Request::Keyboard {
+                session, caret, sensitive: session != 0 && self.protected.active.is_some(),
+            });
             self.sent = (session, caret);
         }
     }
@@ -143,9 +153,13 @@ impl Desk {
 
     pub fn suspend_editor(&mut self) {
         self.clear_preedit();
-        if let Some(id) = self.ime.field.take() {
+        if self.ime.protected.active.is_some() {
+            self.ime.suspended = None;
+            self.ime.field = None;
+        } else if let Some(id) = self.ime.field.take() {
             self.ime.suspended = Some(id);
         }
+        self.ime.protected.reset();
         self.ime.area = None;
         self.ime.publish(&mut self.requests, [0;4]);
     }
@@ -196,6 +210,7 @@ impl Desk {
             }
         } else {
             self.clear_preedit();
+            self.ime.protected.reset();
             self.ime.area = None;
             self.ime.field = None;
             self.ime.suspended = None;
@@ -221,8 +236,9 @@ impl Desk {
         }
     }
 
-    pub fn editor_event(&mut self, ev: &Ui) -> bool {
-        match ev {
+    pub fn editor_event(&mut self, ev: &mut Ui) -> bool {
+        if self.protect_input(ev) {return true;}
+        match &*ev {
             Ui::Ime(action) => {
                 if !self.ime.active() { return true; }
                 self.shortcut_event(ev);

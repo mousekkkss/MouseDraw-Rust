@@ -105,7 +105,7 @@ pub enum Request {
     EditPsd {path:PathBuf,editor:u8,choose:bool},
     /// Positive identifiers belong to exactly one focused text editor.
     /// Zero closes the input session. The caret is physical [x,y,w,h].
-    Keyboard { session: u32, caret: [i32; 4] },
+    Keyboard { session: u32, caret: [i32; 4], sensitive: bool },
     Copy(String),
     Paste,
     ScanPairing,

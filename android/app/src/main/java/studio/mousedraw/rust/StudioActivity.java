@@ -113,7 +113,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     @Override protected void onPause() {
         resumed = false;
         if (scanner != null) scanner.cancel();
-        if (activeEditor != 0) editSession(0);
+        if (activeEditor != 0) editSession(0, false);
         surface.pause();
         super.onPause();
     }
@@ -165,7 +165,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         render.controls(RenderLoop.BACK);
     }
 
-    private void editSession(int editor) {
+    private void editSession(int editor, boolean sensitive) {
         if (Build.VERSION.SDK_INT >= 33 && activeEditor != editor) {
             if (releaseEditorBack != null) {
                 releaseEditorBack.run();
@@ -183,7 +183,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             }
         }
         activeEditor = editor;
-        surface.keyboard(editor);
+        surface.keyboard(editor, sensitive);
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -301,10 +301,10 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             }
             case 4 -> paste(0);
             case 5 -> finish();
-            case 6 -> {
-                if (resumed) editSession(Integer.parseInt(argument));
+            case 6, 10 -> {
+                if (resumed) editSession(Integer.parseInt(argument), kind == 10);
             }
-            case 7 -> editSession(0);
+            case 7 -> editSession(0, false);
             case 8 -> scanPairing();
             case 9 -> documents.openBatch();
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");

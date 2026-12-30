@@ -103,6 +103,106 @@ fn action_parameters_match_a_procedural_preset_and_never_decode_images() {
 }
 
 #[test]
+fn dormant_painter_uses_classic_8_and_professional_16_for_basic_deposits() {
+    use mousedraw_ink::{Contact,Sampling};
+    for opacity in [1.,0.79] {
+        for flow in [1.,0.041] {
+            for grain in [false,true] {
+                let tip=if grain {"grain"} else {"round"};
+                let raw=json!({"name":"合成开关","tip":tip,"opacity":opacity,"flow":flow,
+                    "scatter":if grain {0.32} else {0.},"count":if grain {3} else {1},
+                    "painter":{"version":1,"enabled":true,"deposit":"build"}});
+                let brush=legacy_parameters(&raw).unwrap();
+                assert_eq!(brush.sampling,Sampling::LegacyPainter);
+                assert_eq!(brush.grain>0.,grain);
+                let bytes=serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":raw})).unwrap();
+                let preset=import("idle.mdbrush",&bytes).unwrap().remove(0);
+                assert_eq!(preset.for_tool(Tool::Brush),brush);
+                for classic_random in [false,true] {
+                    for (high,sampling,contact) in [(false,Sampling::Classic,Contact::Standard),
+                                                    (true,Sampling::Native,Contact::Fine)] {
+                        let mut b:Brush=serde_json::from_slice(&serde_json::to_vec(&brush).unwrap()).unwrap();
+                        b.classic_random=classic_random;
+                        let b=b.for_precision(high);
+                        assert_eq!((b.sampling,b.contact,b.classic_random),(sampling,contact,classic_random));
+                        assert_eq!(b.clone().for_precision(!high),b);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn noise_requires_an_active_texture_section_and_reduces_the_real_contact() {
+    use mousedraw_ink::{Color,InkPoint,Sampling,Stroke,Surface};
+    struct Sheet([[Color;7];7]);
+    impl Surface for Sheet {
+        fn size(&self)->[u32;2] {[7,7]}
+        fn row(&self,x:u32,y:u32)->&[Color] {&self.0[y as usize][x as usize..]}
+        fn row_mut(&mut self,x:u32,y:u32)->&mut [Color] {&mut self.0[y as usize][x as usize..]}
+    }
+    for high in [false,true] {
+        for outer in [false,true] {
+            for enabled in [false,true] {
+                let b=legacy_parameters(&json!({"size":18,"tip":"round","opacity":0.79,"flow":0.041,
+                    "pressureSize":false,"painter":{"version":1,"enabled":true},
+                    "advanced":{"enabled":outer,"texture":{"enabled":enabled,"noise":0.8}}})).unwrap()
+                    .for_precision(high);
+                let noisy=outer&&enabled;
+                assert_eq!(b.grain,if noisy {0.8} else {0.});
+                assert_eq!(b.sampling,if noisy||high {Sampling::Native} else {Sampling::Classic});
+                let mut sheet=Sheet([[[0;4];7];7]);
+                let mut stroke=Stroke::new(b,Tool::Brush,[101,1234,60000,65535],61);
+                let point=InkPoint::new(3.5,3.5,1.,1);
+                stroke.push(point,&mut sheet);
+                stroke.finish_at(point,&mut sheet);
+                let alpha=sheet.0.iter().flatten().map(|color|color[3]);
+                let lo=alpha.clone().min().unwrap();
+                let hi=alpha.max().unwrap();
+                assert!(lo>0 && hi<=2125);
+                if noisy {assert!(lo<hi);} else {assert!(lo==hi && hi>=2121);}
+            }
+        }
+    }
+}
+
+#[test]
+fn active_painter_effects_and_tool_dependent_flat_deposits_pick_the_correct_walker() {
+    use mousedraw_ink::Sampling;
+    for (extra,expected) in [
+        (json!({"pressureOpacity":true}),Sampling::Classic),
+        (json!({"advanced":{"enabled":true,"texture":{"enabled":false,"noise":0.8}}}),Sampling::Classic),
+        (json!({"advanced":{"enabled":true,"texture":{"enabled":true,"noise":0.8}}}),Sampling::Native),
+        (json!({"advanced":{"enabled":true,"transfer":{"enabled":true,"opacity":{"source":"pressure"}}}}),Sampling::Native),
+        (json!({"painter":{"version":1,"enabled":true,"rotation":0.27}}),Sampling::Classic),
+        (json!({"ratio":0.45,"painter":{"version":1,"enabled":true,"rotation":0.27}}),Sampling::Native),
+        (json!({"painter":{"version":1,"enabled":true,"flowJitter":0.1}}),Sampling::Native),
+        (json!({"painter":{"version":1,"enabled":true,"wetEdges":0.1}}),Sampling::Native),
+        (json!({"tilt":true}),Sampling::Native),
+    ] {
+        let mut raw=json!({"tip":"round","painter":{"version":1,"enabled":true}});
+        raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let b=legacy_parameters(&raw).unwrap();
+        assert_eq!(b.clone().for_precision(false).sampling,expected,"{raw}");
+        assert_eq!(b.for_precision(true).sampling,Sampling::Native,"{raw}");
+    }
+    let bytes=serde_json::to_vec(&json!({"format":"MouseDrawBrush/1","brush":{
+        "name":"合成工具","tip":"round","flow":1.,"painter":{"version":1,"enabled":true,
+            "deposit":"flat","tools":{"erase":{"size":7,"opacity":0.79,"flow":0.12}}}
+    }})).unwrap();
+    let p=import("tools.mdbrush",&bytes).unwrap().remove(0);
+    assert_eq!(p.for_tool(Tool::Brush).for_precision(false).sampling,Sampling::Classic);
+    assert_eq!(p.for_tool(Tool::Eraser).for_precision(false).sampling,Sampling::Native);
+    let properties=json!({"display-name":"合成专业开关","head-properties":{"flow":0.3},
+        "stroke-properties":{"paint-opacity":0.79},"dynamics-properties":{},"source-properties":{}});
+    let data=zip(&[("properties.json",properties.to_string().as_bytes())]);
+    let imported=import("idle.prbr",&data).unwrap().remove(0).for_tool(Tool::Brush);
+    assert_eq!(imported.clone().for_precision(false).sampling,Sampling::Classic);
+    assert_eq!(imported.for_precision(true).sampling,Sampling::Native);
+}
+
+#[test]
 fn old_import_selects_sampling_from_active_sections_and_preserves_it_per_tool() {
     use mousedraw_ink::Sampling;
     for (extra, source, eight, sixteen) in [

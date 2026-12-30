@@ -635,7 +635,10 @@ impl Desk {
                 Request::Copy(text) => keys::copy(&mut self.app, text),
                 Request::Paste => keys::paste(&mut self.app),
                 Request::ScanPairing => self.app.event(Event::Pairing(None)),
-                Request::Keyboard { session, caret } => {
+                Request::Keyboard { session, caret, sensitive } => {
+                    // Password fields accept direct characters and paste
+                    // without sending the session through a candidate UI.
+                    let session = if sensitive {0} else {session};
                     if self.ime_session != session {
                         if self.ime_session != 0 {
                             window.set_ime_allowed(false);

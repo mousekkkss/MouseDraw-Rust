@@ -27,7 +27,7 @@ fn encode_spec<S: serde::Serializer>(
     spec: &StrokeSpec,
     s: S,
 ) -> std::result::Result<S::Ok, S::Error> {
-    if !valid_spec(spec) {
+    if spec.brush.sampling.is_legacy_painter() || !valid_spec(spec) {
         return Err(serde::ser::Error::custom(INVALID));
     }
     let data = postcard::to_allocvec(&(SPEC_LAYOUT, spec)).map_err(serde::ser::Error::custom)?;
@@ -43,7 +43,7 @@ fn decode_spec<'de, D: serde::Deserializer<'de>>(
     let data = data.strip_prefix(&SPEC_LAYOUT).ok_or_else(|| serde::de::Error::custom(INVALID))?;
     let (spec, extra) =
         postcard::take_from_bytes::<StrokeSpec>(data).map_err(serde::de::Error::custom)?;
-    if !extra.is_empty() || !valid_spec(&spec) {
+    if !extra.is_empty() || spec.brush.sampling.is_legacy_painter() || !valid_spec(&spec) {
         return Err(serde::de::Error::custom(INVALID));
     }
     Ok(spec)
@@ -67,6 +67,10 @@ impl Replay {
     // work, unsupported resources and non-reproducible edits fall back to a
     // lossless patch of the resulting document.
     pub fn portable(&self) -> bool {
+        !self.spec.brush.sampling.is_legacy_painter() && self.within_limits()
+    }
+
+    fn within_limits(&self) -> bool {
         let b = &self.spec.brush;
         if self.layer == 0
             || self.points.is_empty()
@@ -110,7 +114,7 @@ impl Replay {
 
     pub fn apply(&self, doc: &Document) -> Result<Document> {
         doc.validate()?;
-        if !self.portable() {
+        if !self.within_limits() {
             return Err("笔迹需要使用结果图块同步".into());
         }
         let target = doc.layer(self.layer).ok_or(CONTEXT)?;
@@ -191,6 +195,14 @@ impl Proposal {
         if base == target {
             return Ok(None);
         }
+        // A preset-only choice was added after INK6. Keep it local and
+        // prove the actual, resolved wire brush against the edited pixels.
+        let stroke = stroke.map(|mut s| {
+            if s.spec.brush.sampling.is_legacy_painter() {
+                s.spec.brush = s.spec.brush.for_precision(before.depth==mousedraw_canvas::Depth::Sixteen);
+            }
+            s
+        });
         let action = if let Some(s) = stroke
             && s.portable()
             && let Ok(verified) = s.apply(&before)

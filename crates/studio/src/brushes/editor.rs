@@ -676,8 +676,16 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             ui.label("采样方式");
             ui.horizontal_wrapped(|ui| {
                 use mousedraw_ink::Sampling;
-                ui.selectable_value(&mut b.sampling, Sampling::Legacy, "按旧版位深")
-                    .on_hover_text("依据当前工程位深和笔刷参数选择姿态插值方式");
+                let automatic = matches!(b.sampling, Sampling::Legacy | Sampling::LegacyPainter);
+                if ui.selectable_label(automatic, "按旧版位深")
+                    .on_hover_text("依据原笔刷、当前工程位深和生效参数选择插值方式")
+                    .clicked() && !automatic {
+                    let key = &cat.choices.active[slot(tool)];
+                    b.sampling = if cat.items.iter().find(|item| &item.key==key)
+                        .is_some_and(|item| item.preset.brush.sampling.is_legacy_painter()) {
+                        Sampling::LegacyPainter
+                    } else { Sampling::Legacy };
+                }
                 ui.selectable_value(&mut b.sampling, Sampling::Classic, "经典分段")
                     .on_hover_text("同一输入段使用终点倾角，压力仍逐点插值");
                 ui.selectable_value(&mut b.sampling, Sampling::Native, "专业插值")

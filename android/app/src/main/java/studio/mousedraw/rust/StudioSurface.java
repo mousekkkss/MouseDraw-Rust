@@ -26,6 +26,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
     private final DevicePolicy policy = new DevicePolicy();
     private boolean valid, active, elevated, watching;
     private int editor, deadAccent;
+    private boolean sensitive;
     private Composition connection;
     private final EditorBack editBack = new EditorBack();
     private long activeUntil, boostRetryAt;
@@ -244,11 +245,12 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         return input.accept(e) || super.onGenericMotionEvent(e);
     }
 
-    void keyboard(int next) {
+    void keyboard(int next, boolean password) {
         boolean changed = next != editor;
         if (!changed && next == 0) return;
         if (changed) {
             editor = next;
+            sensitive = password;
             deadAccent = 0;
             if (connection != null) connection.session.retire();
             connection = null;
@@ -273,8 +275,9 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         if (editor == 0) return null;
         if (connection != null) connection.session.retire();
         out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+                | (sensitive ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         out.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        if (sensitive) out.imeOptions |= EditorInfo.IME_ACTION_DONE;
         out.initialSelStart = out.initialSelEnd = 0;
         connection = new Composition(this);
         return connection;
@@ -359,7 +362,7 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         final TextSession session;
         Composition(StudioSurface target) {
             super(target, true);
-            session = new TextSession(editor, renderer::edit);
+            session = new TextSession(editor, renderer::edit, sensitive);
         }
         @Override public void closeConnection() {
             // BaseInputConnection may call finishComposingText on close.

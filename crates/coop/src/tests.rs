@@ -548,6 +548,39 @@ fn legacy_geometry_follows_document_precision_and_rejects_old_ink_layouts() {
 }
 
 #[test]
+fn a_painter_preset_is_resolved_before_ink6_proof_and_transmission() {
+    use mousedraw_ink::{Contact,Sampling};
+    let mut replay=stroke(1,21.);
+    replay.spec.brush=Brush{size:18.,hardness:0.61,flow:0.25,opacity:0.79,
+        sampling:Sampling::LegacyPainter,contact:Contact::Legacy,..Brush::default()};
+    assert!(!replay.portable());
+    assert!(postcard::to_allocvec(&replay).is_err());
+    let inner=postcard::to_allocvec(&(*b"INK6",&replay.spec)).unwrap();
+    let raw=postcard::to_allocvec(&(replay.layer,replay.mask,inner,&replay.points,replay.up)).unwrap();
+    assert!(postcard::from_bytes::<Replay>(&raw).is_err());
+    for (depth,sampling,contact) in [(Depth::Eight,Sampling::Classic,Contact::Standard),
+                                    (Depth::Sixteen,Sampling::Native,Contact::Fine)] {
+        let original=Document::new(256,128,depth).unwrap();
+        let expected=fingerprint(&replay.apply(&original).unwrap());
+        let mut h=host(original);
+        let mut a=attach(&mut h,5);
+        let mut b=attach(&mut h,7);
+        ink(&mut a,replay.clone());
+        let message=wire(a.drain().pop().unwrap());
+        let Body::Offer(_,batch)=&message.body else {panic!("missing offer");};
+        let Action::Ink(op)=&batch[0].action else {panic!("expected a portable stroke");};
+        assert_eq!((op.spec.brush.sampling,op.spec.brush.contact),(sampling,contact));
+        assert!(op.portable());
+        h.receive(5,message).unwrap();
+        settle(&mut h,&mut a);
+        settle(&mut h,&mut b);
+        equal(&h,&a);
+        equal(&h,&b);
+        assert_eq!(fingerprint(h.doc()),expected);
+    }
+}
+
+#[test]
 fn restricted_tip_slots_and_nonfinite_nested_controls_never_enter_a_replay() {
     use mousedraw_ink::{Driver, DualTip, InputSource, TipSequence};
     for slot in 0..12 {
