@@ -117,6 +117,71 @@ fn dialog_release_and_cancel_keep_their_own_touch_and_button_pairs() {
 }
 
 #[test]
+fn preview_keeps_raw_samples_but_hover_cannot_move_the_button_release() {
+    use egui::Event as Ui;
+    let mut d = desk();
+    d.shell.settings = true;
+    d.shell.palette = true;
+    d.raw.focused = true;
+    for end in [Phase::Up, Phase::Cancel] {
+        d.raw.events.clear();
+        d.input.palette_packets.clear();
+        packet(&mut d, Source::Pen, Phase::Down, 1, 100);
+        packet(&mut d, Source::Pen, Phase::Move, 1, 105);
+        packet(&mut d, Source::Pen, end, 0, 110);
+        for (i, x) in [42., 60.].into_iter().enumerate() {
+            d.event(Event::Pointer(Pointer {
+                id: 7, source: Source::Pen, phase: Phase::Hover,
+                x, y: 75., time_us: 111 + i as u64, pressure: 0.,
+                tilt_x: 0.4, tilt_y: -0.2, azimuth: -0.5, buttons: 0,
+            }));
+        }
+        assert!(d.input.hovering_pen && d.input.ui.is_none());
+        let raw = d.take_frame_input();
+        let lift = raw.events.iter().rev().find_map(|event| match event {
+            Ui::PointerButton { pressed: false, pos, .. } => Some(*pos),
+            _ => None,
+        }).unwrap();
+        assert_eq!(end == Phase::Up, d.view.rect.contains(lift));
+        let final_move = raw.events.iter().rev().find_map(|event| match event {
+            Ui::PointerMoved(at) => Some(*at), _ => None,
+        });
+        assert_eq!(final_move, Some(lift));
+        assert_eq!(d.input.palette_packets.iter().map(|p| p.time_us).collect::<Vec<_>>(), [100, 105, 110]);
+        d.input.palette_packets.clear();
+        let after = d.take_frame_input();
+        assert!(matches!(&after.events[..], [Ui::PointerMoved(_), Ui::PointerMoved(at)]
+            if *at == Pos2::new(40., 50.)));
+        assert!(d.raw.events.is_empty());
+    }
+}
+
+#[test]
+fn preview_never_defers_text_or_another_contact_with_a_hover() {
+    use egui::Event as Ui;
+    let mut d = desk();
+    d.shell.settings = true;
+    d.shell.palette = true;
+    d.raw.events.clear();
+    packet(&mut d, Source::Pen, Phase::Down, 1, 100);
+    packet(&mut d, Source::Pen, Phase::Up, 0, 101);
+    packet(&mut d, Source::Pen, Phase::Hover, 0, 102);
+    d.raw.events.push(Ui::Text("字".into()));
+    let first = d.take_frame_input();
+    assert!(matches!(first.events.last(), Some(Ui::Text(s)) if s == "字"));
+    assert!(d.raw.events.is_empty());
+    d.input.palette_packets.clear();
+    packet(&mut d, Source::Pen, Phase::Down, 1, 110);
+    packet(&mut d, Source::Pen, Phase::Up, 0, 111);
+    packet(&mut d, Source::Pen, Phase::Hover, 0, 112);
+    packet(&mut d, Source::Pen, Phase::Down, 1, 113);
+    let second = d.take_frame_input();
+    assert!(matches!(second.events.last(), Some(Ui::PointerButton {pressed: true, ..})));
+    assert_eq!(d.input.palette_packets.iter().map(|p| p.time_us).collect::<Vec<_>>(), [110,111,113]);
+    assert!(d.raw.events.is_empty() && d.input.ui.is_some());
+}
+
+#[test]
 fn a_finger_lift_leaves_ink_with_no_stale_outline() {
     let mut d = desk();
     d.finger_paint = true;

@@ -280,13 +280,37 @@ impl Desk {
         // In egui 0.31 a pass hit-tests one pointer position. A second
         // click in the same batch could otherwise displace the first.
         // Custom preview painters consume their own complete packet array.
-        if raw.focused && self.input.palette_packets.is_empty()
-            && let Some(at) = next_pass(&raw.events)
-        {
-            self.raw.events = raw.events.split_off(at);
+        if raw.focused {
+            let at = if self.input.palette_packets.is_empty() {
+                next_pass(&raw.events)
+            } else if self.input.ui.is_none() {
+                preview_hover(&raw.events)
+            } else {
+                None
+            };
+            if let Some(at) = at {
+                self.raw.events = raw.events.split_off(at);
+            }
         }
         raw
     }
+}
+
+// Preview surfaces need all native samples in the original pass. Only
+// detach a trailing hover after the last release, never a new contact,
+// keyboard event, IME action or focus change. This protects the release
+// coordinate used by the controls next to the preview.
+fn preview_hover(events: &[Ui]) -> Option<usize> {
+    let mut start = None;
+    for (i, event) in events.iter().enumerate().rev() {
+        match event {
+            Ui::PointerMoved(_) => start = Some(i),
+            Ui::PointerGone => {}
+            Ui::PointerButton { pressed: false, .. } => return start,
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn next_pass(events: &[Ui]) -> Option<usize> {
