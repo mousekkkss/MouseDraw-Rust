@@ -381,6 +381,47 @@ fn history_checks_revision_and_rejects_a_replaced_project() {
 }
 
 #[test]
+fn gallery_small_and_large_previews_rebuild_old_vector_paths_before_display(){
+    use serde_json::json;
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let root=dir.path();
+    let mut doc=Document::new(24,12,Depth::Sixteen).unwrap();
+    doc.paper=None;
+    let colour=[65535,0,0,65535];
+    for x in 0..24{doc.active_mut().pixels.row_mut(x,5,24)[0]=colour;}
+    let nodes=[[8,0],[23,0],[23,11],[8,11]].map(|[x,y]|{
+        let point=json!({"x":x,"y":y});
+        json!({"x":x,"y":y,"enter":point,"exit":point})
+    });
+    let path=json!({"id":"square","nodes":nodes,"closed":true,"color":"#111111",
+        "fill":"#111111","width":1,"filled":true,"stroked":false,"opacity":1});
+    let row=json!({"vectorMask":{"items":[path]}});
+    doc.active_mut().metadata.insert("mds1.row".into(),row.to_string().into());
+    // A migrated project may lack the separate native cache until opened.
+    mousedraw_mds::save(&root.join("native.mds"),&doc,None,1,&ctx).unwrap();
+    let original=root.join("older.mds");
+    mousedraw_legacy::write(&original,&doc,&[],&ctx).unwrap();
+    let mut broken=doc.clone();
+    broken.active_mut().metadata.insert("mds1.row".into(),r#"{"vectorMask":true}"#.into());
+    mousedraw_mds::save(&root.join("broken.mds"),&broken,None,1,&ctx).unwrap();
+    let bank=scan(root,false,&ctx).unwrap();
+    for name in ["native.mds","older.mds"]{
+        let card=&bank.entries[name];
+        let before=fs::read(root.join(name)).unwrap();
+        for edge in [180,768]{
+            let p=thumbnail(root,card,edge,48<<20,&ctx).unwrap();
+            assert_eq!([p.width,p.height],[24,12]);
+            assert_eq!(p.rgba[(5*24+2)*4+3],0,"{name} {edge}");
+            let offset=(5*24+14)*4;
+            assert_eq!(&p.rgba[offset..offset+4],&[255,0,0,255]);
+            assert!(thumbnail(root,&bank.entries["broken.mds"],edge,48<<20,&ctx).is_err());
+        }
+        assert_eq!(before,fs::read(root.join(name)).unwrap());
+    }
+}
+
+#[test]
 fn quick_cover_then_high_resolution_and_low_image_bits() {
     let dir = tempdir().unwrap();
     let root = dir.path();

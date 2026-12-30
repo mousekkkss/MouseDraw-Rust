@@ -46,6 +46,40 @@ fn repeated_damaged_pages_do_not_multiply_long_names_in_the_recovery_report() {
 }
 
 #[test]
+fn path_only_migrated_masks_require_projection_and_disable_uncovered_previews(){
+    use mousedraw_canvas::{effect,vector_mask};
+    let ctx=Context::standalone();
+    let tmp=tempdir().unwrap();
+    for (i,(row,needs)) in [
+        (r#"{"vectorMask":{"items":[]}}"#,true),
+        (r#"{"vector\u004dask":true}"#,true),
+        (r#"{"vectorMask":null}"#,false),
+        (r#"{"vectorMask":{"items":[]},"vectorMaskEnabled":false}"#,false),
+        (r#"{"other":{"vectorMask":true}}"#,false),
+    ].into_iter().enumerate(){
+        let mut d=Document::new(32,8,Depth::Eight).unwrap();
+        d.paper=None;
+        d.active_mut().pixels.row_mut(0,0,32)[0]=[65535;4];
+        d.active_mut().metadata.insert(effect::OLD_ROW.into(),row.into());
+        let file=tmp.path().join(format!("mask-{i}.mds"));
+        let first=save(&file,&d,None,1,&ctx).unwrap();
+        let mut r=Reader::open(&file).unwrap();
+        assert_eq!(r.needs_mask_projection(8<<20,&ctx).unwrap(),needs);
+        assert_eq!(r.summary().has_preview,!needs);
+        assert_eq!(r.preview_pixels(64,8<<20,&ctx).is_err(),needs);
+        drop(r);
+        let mut a=Selection::new(d.dimensions(),0);
+        a.row_mut(15,0)[0]=5123;
+        vector_mask::set(&mut d,1,Some(&a)).unwrap();
+        save(&file,&d,Some(&first.stamp),2,&ctx).unwrap();
+        let mut r=Reader::open(&file).unwrap();
+        assert!(!r.needs_mask_projection(8<<20,&ctx).unwrap());
+        assert!(r.summary().has_preview);
+        assert_eq!(r.preview_pixels(64,8<<20,&ctx).unwrap().1[3],0);
+    }
+}
+
+#[test]
 fn damaged_positive_default_masks_never_uncover_source_colour_on_recovery(){
     use mousedraw_canvas::{sample,vector_mask};
     let ctx=Context::standalone();

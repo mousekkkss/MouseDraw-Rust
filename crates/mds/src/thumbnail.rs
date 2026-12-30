@@ -3,6 +3,32 @@ use crate::{DAMAGED, Result, block::THUMB_LIMIT, tick};
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use mousedraw_canvas::{Blend, Document, EDGE, flatten_tile, rgba8, sample,style,tiles};
 use mousedraw_workset::Context;
+use mousedraw_canvas::{effect,vector_mask};
+use serde::{Deserialize,de::IgnoredAny};
+use crate::directory::Metadata;
+use std::collections::BTreeMap;
+
+/// Older embedded documents may contain the editable path but no coverage
+/// plane. Do not interpret the missing cache as permission to show all paint.
+pub(super) fn active_mask(row:&str)->bool{
+    if !row.contains("\"vectorMask\"")&&!row.contains("\\u"){return false;}
+    #[derive(Deserialize)]
+    struct Row{
+        #[serde(rename="vectorMask")]
+        mask:Option<IgnoredAny>,
+        #[serde(rename="vectorMaskEnabled")]
+        enabled:Option<bool>,
+    }
+    serde_json::from_str::<Row>(row).map_or(true,|r|r.mask.is_some()&&r.enabled!=Some(false))
+}
+
+pub(super) fn incomplete_mask<T>(id:u64,meta:&Metadata,planes:&BTreeMap<String,T>)->bool{
+    let present=!planes.is_empty()&&planes.contains_key(&vector_mask::key(id));
+    if let Some(base)=meta.get(vector_mask::BASE){
+        return !present||base.parse::<u16>().is_err();
+    }
+    present||meta.get(effect::OLD_ROW).is_some_and(|s|active_mask(s))
+}
 
 fn work(doc: &Document, parent: Option<u64>) -> u64 {
     let clips = doc.layers.iter().any(|l| l.parent == parent && l.clip);
@@ -69,6 +95,10 @@ fn styled(doc:&Document,[w,h]:[u32;2],ctx:&Context)->Result<Vec<u8>>{
 }
 
 pub(crate) fn render(doc: &Document, ctx: &Context) -> Result<Option<Vec<u8>>> {
+    for layer in &doc.layers{
+        ctx.checkpoint()?;
+        if incomplete_mask(layer.id,&layer.metadata,&doc.planes){return Ok(None);}
+    }
     // Keep work bounded for deep clipped hierarchies. No cover is safer
     // than a misleading flat preview of an unrendered subtree.
     let samples = 32_000_000 / work(doc, None).max(1);

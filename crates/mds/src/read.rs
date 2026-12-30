@@ -204,6 +204,36 @@ impl<R: Read + Seek> Reader<R> {
         cover(&mut self.input, self.head)
     }
 
+    /// Before using an old embedded thumbnail, check if its generation
+    /// predates mandatory projection of an editable vector mask. In that
+    /// case the application must render a fully opened, completed document
+    /// or omit the preview. Never fall back to the embedded thumbnail.
+    pub fn needs_mask_projection(&mut self,budget:usize,ctx:&Context)->Result<bool>{
+        use mousedraw_canvas::{effect,vector_mask};
+        ctx.checkpoint()?;
+        let free=budget.min(LIMIT).checked_sub(manifest_memory(self.head.root)).ok_or(BUDGET)?;
+        let mut cached=HashSet::new();
+        for layer in &self.body.layers{
+            ctx.checkpoint()?;
+            if thumbnail::incomplete_mask(layer.id,&layer.metadata,&self.body.planes){return Ok(true);}
+            if !self.body.fields.is_empty()&&layer.metadata.contains_key(vector_mask::BASE){
+                cached.insert(layer.id);
+            }
+        }
+        // Only oversized out-of-line layer rows need a read. Decode one at
+        // a time and let go of the field cache before reading the next.
+        for field in &self.body.fields{
+            let Some(id)=field.layer else{continue};
+            if field.key==vector_mask::BASE{return Ok(true);}
+            if field.key!=effect::OLD_ROW||cached.contains(&id){continue;}
+            ctx.checkpoint()?;
+            if fields::cost(field.data.len())>free{return Err(BUDGET.into());}
+            let mut loader=Loader::new(&mut self.input,self.body.grid(),false,ctx);
+            if thumbnail::active_mask(&loader.field(field)?){return Ok(true);}
+        }
+        Ok(false)
+    }
+
     /// Composite a display-only, straight RGBA8 preview directly from the
     /// verified paint and mask planes. Coordinates stay in source space so
     /// dissolve, clipped layers and group masks match the canvas renderer.
@@ -306,6 +336,9 @@ impl<R: Read + Seek> Reader<R> {
             }
             if !visible {
                 continue;
+            }
+            if thumbnail::incomplete_mask(layer.id,&layer.metadata,&self.body.planes){
+                return Err("请先完整打开工程重建矢量蒙版，无法安全显示局部预览".into());
             }
             let vector=if layer.metadata.contains_key(mousedraw_canvas::vector_mask::BASE) {
                 let key=mousedraw_canvas::vector_mask::key(layer.id);

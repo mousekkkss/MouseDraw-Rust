@@ -19,6 +19,40 @@ fn make(ctx:&Context)->Document{
 }
 
 #[test]
+fn gallery_never_falls_back_to_a_stale_cover_with_a_mask_even_across_crc_blocks(){
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    let path=dir.path().join("thumbnail.mds");
+    let mut root=base();
+    let picture=png();
+    let chunks=[vec![0,1,2,3,4]];
+    let encode=|value:Value|fixture(value,&[&[0]],&chunks,&picture);
+    let check=|raw:&[u8],safe:bool|{
+        fs::write(&path,raw).unwrap();
+        assert_eq!(preview(&path).unwrap(),picture);
+        let mut f=fs::File::open(&path).unwrap();
+        let selected=gallery_cover(&mut f,LIMIT,&ctx).unwrap();
+        assert_eq!(!selected.is_empty(),safe);
+        assert_eq!(fs::read(&path).unwrap(),raw);
+    };
+    check(&encode(root.clone()),true);
+    root["layers"][0]["before"]=json!("");
+    root["layers"][0]["vectorMask"]=json!({"items":[]});
+    let text=serde_json::to_string(&root).unwrap();
+    let pos=text.find("\"vectorMask\"").unwrap();
+    for n in [1,6,11]{
+        root["layers"][0]["before"]=json!("x".repeat(8192-pos-n));
+        let bytes=encode(root.clone());
+        let key=HEADER+picture.len()+8192-n;
+        assert_eq!(&bytes[key..key+12],b"\"vectorMask\"");
+        check(&bytes,false);
+    }
+    root["width"]=json!(2);
+    root["preview"]=json!(format!("data:image/png;base64,{}",STANDARD.encode(&picture)));
+    check(&md_raw(root,&picture),false);
+}
+
+#[test]
 fn two_stage_mask_import_is_atomic_and_repair_hides_only_unreadable_layers(){
     let ctx=Context::standalone();
     let original=make(&ctx);

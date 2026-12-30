@@ -23,8 +23,8 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
-pub use cover::preview;
-pub use reader::{read,from_bytes,read_for_transfer};
+pub use cover::{preview,gallery_cover};
+pub use reader::{read,from_bytes,read_for_transfer,read_for_preview};
 pub use vector::complete_masks;
 pub use writer::{write,write_reservation,write_with_limit};
 

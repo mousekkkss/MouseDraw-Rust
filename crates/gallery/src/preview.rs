@@ -313,7 +313,6 @@ pub fn thumbnail(
         let mut head = [0u8; 48];
         file.read_exact(&mut head).map_err(io)?;
         file.rewind().map_err(io)?;
-        let path = root.join(&c.path);
         if &head[..8] == mousedraw_legacy::MAGIC || &head[..8] == mousedraw_legacy::MDRAW {
             let word = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]) as u32;
             let info = if &head[..8] == mousedraw_legacy::MAGIC {
@@ -326,11 +325,15 @@ pub fn thumbnail(
             } else {
                 Info::default()
             };
-            let bytes = mousedraw_legacy::preview(&path)?;
+            let bytes = mousedraw_legacy::gallery_cover(&mut file,available,ctx)?;
             if edge > 384 || bytes.is_empty() {
-                match mousedraw_legacy::read(&path, false, available, ctx) {
-                    Ok(imported) => render(imported.doc, edge, ctx)?,
-                    Err(_) if !bytes.is_empty() => cover(bytes, info, edge, available, ctx)?,
+                let remaining=available.checked_sub(bytes.len()).ok_or(BUDGET)?;
+                match mousedraw_legacy::read_for_preview(&mut file,remaining,ctx){
+                    Ok(doc) => render(doc, edge, ctx)?,
+                    Err(_) if !bytes.is_empty() => {
+                        ctx.checkpoint()?;
+                        cover(bytes,info,edge,available,ctx)?
+                    }
                     Err(e) => return Err(e),
                 }
             } else {
@@ -346,7 +349,16 @@ pub fn thumbnail(
                 layers: details.layers.len(),
                 dpi: details.dpi,
             };
-            if edge <= 384 && details.has_preview {
+            if reader.needs_mask_projection(available,ctx)? {
+                // Some previously embedded MDS 2 copies have paths without
+                // cached coverage. Their original cover can be unmasked.
+                let mut doc=reader.document(available,ctx)?;
+                drop(reader);
+                let charge=mousedraw_mds::document_charge(&doc,available,ctx)?;
+                let free=available.checked_sub(charge).ok_or(BUDGET)?;
+                mousedraw_legacy::complete_masks(&mut doc,false,free,ctx)?;
+                render(doc,edge,ctx)?
+            } else if edge <= 384 && details.has_preview {
                 cover(reader.preview()?, info, edge, available, ctx)?
             } else {
                 match reader.preview_pixels(edge, budget, ctx) {

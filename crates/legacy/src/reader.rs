@@ -33,6 +33,14 @@ pub fn read_for_transfer(file:&mut File,budget:usize,ctx:&Context)->Result<Impor
     path_reader(file,Intent::Transfer,budget,ctx)
 }
 
+/// Render the selected file without resolving its path again. Reading the
+/// logical legacy rows alone is insufficient for active vector masks.
+pub fn read_for_preview(file:&mut File,budget:usize,ctx:&Context)->Result<Document>{
+    ctx.checkpoint()?;
+    file.rewind().map_err(io)?;
+    Ok(path_reader(file,Intent::Preview,budget,ctx)?.doc)
+}
+
 fn path_reader(file:&mut File,intent:Intent,budget:usize,ctx:&Context)->Result<Imported>{
     let original = file.metadata().map_err(io)?;
     if !original.is_file() {
@@ -52,7 +60,7 @@ pub fn from_bytes(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
     decode(Cursor::new(data),data.len() as u64,Intent::Open,budget,ctx)
 }
 
-enum Intent{Open,Repair,Transfer,Embedded,Crop([usize;2])}
+enum Intent{Open,Repair,Preview,Transfer,Embedded,Crop([usize;2])}
 
 pub fn object(data:&[u8],budget:usize,ctx:&Context)->Result<Imported>{
     transfer::embedded(data,budget,ctx)?;
@@ -138,7 +146,7 @@ fn decode(mut file:impl Read+Seek,total:u64,intent:Intent,budget:usize,ctx:&Cont
         if matches!(intent,Intent::Transfer){
             transfer::check(None,&result.doc,reader.budget.0,ctx)?;
         }
-        if matches!(intent,Intent::Embedded|Intent::Crop(_)){
+        if matches!(intent,Intent::Embedded|Intent::Crop(_)|Intent::Preview){
             complete_masks(&mut result.doc,false,reader.budget.0,ctx)?;
             result.doc.validate()?;
         }

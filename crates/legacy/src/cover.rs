@@ -50,6 +50,45 @@ fn format(bytes: &[u8]) -> Result<ImageFormat> {
 /// the MDS directory CRC, not the image planes. Never seek into the payload.
 pub fn preview(path: &Path) -> Result<Vec<u8>> {
     let mut file = File::open(path).map_err(io)?;
+    read_cover(&mut file,64<<20,None)
+}
+
+/// Old thumbnails can precede a vector mask edit. A gallery may use
+/// ordinary covers directly. If a mask may be present it must render the
+/// checked drawing with read_for_preview(), even for a small thumbnail.
+pub fn gallery_cover(file:&mut File,budget:usize,ctx:&Context)->Result<Vec<u8>>{
+    ctx.checkpoint()?;
+    file.rewind().map_err(io)?;
+    read_cover(file,budget,Some(ctx))
+}
+
+#[derive(Default)]
+struct Probe{
+    at:usize,
+    backslash:bool,
+    found:bool,
+}
+
+impl Probe{
+    // Retain the partial key across the fixed-size CRC blocks. A Unicode
+    // escape may spell part of the key and needs the full JSON parser.
+    fn inspect(&mut self,bytes:&[u8]){
+        const KEY:&[u8]=b"\"vectorMask\"";
+        if self.found{return;}
+        for &byte in bytes{
+            if self.backslash&&byte==b'u'{self.found=true;return;}
+            self.backslash=byte==b'\\';
+            if byte==KEY[self.at]{
+                self.at+=1;
+                if self.at==KEY.len(){self.found=true;return;}
+            }else{
+                self.at=usize::from(byte==KEY[0]);
+            }
+        }
+    }
+}
+
+fn read_cover(file:&mut File,budget:usize,ctx:Option<&Context>)->Result<Vec<u8>>{
     let total = file.metadata().map_err(io)?.len();
     let mut head = [0; HEADER];
     file.read_exact(&mut head).map_err(io)?;
@@ -61,6 +100,7 @@ pub fn preview(path: &Path) -> Result<Vec<u8>> {
         {
             return Err(INVALID.into());
         }
+        if count.saturating_add(8192)>budget{return Err(BUDGET.into());}
         let mut cover = vec![0; count];
         file.read_exact(&mut cover).map_err(io)?;
         let mut crc = crc32fast::Hasher::new();
@@ -68,19 +108,34 @@ pub fn preview(path: &Path) -> Result<Vec<u8>> {
         crc.update(&cover);
         let mut scratch = [0; 8192];
         let mut left = len - count - HEADER;
+        let mut remaining=dword(16);
+        if ctx.is_some()&&!(2..=left).contains(&remaining){return Err(INVALID.into());}
+        let mut probe=Probe::default();
         while left > 0 {
             let n = left.min(scratch.len());
             file.read_exact(&mut scratch[..n]).map_err(io)?;
+            if let Some(ctx)=ctx{
+                ctx.checkpoint()?;
+                let text=remaining.min(n);
+                probe.inspect(&scratch[..text]);
+                remaining-=text;
+            }
             crc.update(&scratch[..n]);
             left -= n;
         }
         if crc.finalize() != dword(12) as u32 {
             return Err("MDS 封面目录校验失败".into());
         }
+        if probe.found{return Ok(Vec::new());}
         cover
     } else if &head[..8] == MDRAW {
         file.rewind().map_err(io)?;
-        directory::open(&mut file, total, false, &mut Budget(64 << 20))?.cover
+        let dir=directory::open(file, total, false, &mut Budget(budget))?;
+        if ctx.is_some()&&["layers","groups"].iter().any(|&key|{
+            dir.root[key].as_array().is_some_and(|rows|rows.iter().any(|row|
+                !row["vectorMask"].is_null()&&row["vectorMaskEnabled"]!=false))
+        }){return Ok(Vec::new());}
+        dir.cover
     } else {
         return Err(INVALID.into());
     };
@@ -94,6 +149,19 @@ pub fn preview(path: &Path) -> Result<Vec<u8>> {
 }
 
 pub fn make(doc: &Document, supplied: &[u8], limit:usize, ctx: &Context) -> Result<Vec<u8>> {
+    for layer in &doc.layers{
+        ctx.checkpoint()?;
+        if !layer.metadata.contains_key(mousedraw_canvas::vector_mask::BASE)
+            && let Some(row)=layer.metadata.get(manifest::ROW)
+            && (row.contains("\"vectorMask\"")||row.contains("\\u"))
+        {
+            // Compatibility export accepts logical MDS 1 records before
+            // projection. Leave the optional cover empty in that case.
+            let mut budget=Budget(limit/2);
+            directory::reserve_json(row.as_bytes(),&mut budget)?;
+            if mousedraw_paths::layer_mask(layer)?.is_some_and(|m|m.enabled){return Ok(Vec::new());}
+        }
+    }
     let image = if supplied.is_empty() {
         // A thumbnail is only ever synthesized from the immutable drawing.
         let scale = doc.width.max(doc.height).div_ceil(256);
