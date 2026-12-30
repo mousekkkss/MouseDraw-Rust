@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, measurement, controls, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
+        options: [ink, round, smudge, measurement, controls, material, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -111,7 +111,7 @@ jobs:
           if-no-files-found: error
           retention-days: 5
   ink:
-    if: contains(fromJSON('["ink","round","smudge","measurement","controls"]'), inputs.suite)
+    if: contains(fromJSON('["ink","round","smudge","measurement","controls","material"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -131,6 +131,14 @@ jobs:
             rustc -Vv
             lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
           } > environment.txt
+      - name: Compare fixed material coverage with the scalar reference
+        if: inputs.suite == 'material'
+        run: |
+          mkdir -p target/ink-bench
+          cargo test --locked --release -p mousedraw-ink --lib paired_material_fixed -- --ignored --nocapture --test-threads=1 | tee material.log
+          grep -o 'measurement material_fixed .*' material.log > target/ink-bench/fixed.txt
+          test "$(wc -l < target/ink-bench/fixed.txt)" -eq 4
+          cp environment.txt target/ink-bench/
       - name: Measure sheet changes and validate the entire prepared surface
         if: inputs.suite == 'controls'
         run: |

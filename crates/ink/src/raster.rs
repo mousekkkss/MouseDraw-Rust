@@ -383,12 +383,16 @@ impl Raster {
         }
         // The capped brush needs both its accumulated density and the
         // untouched colour. It cannot use the direct source-over loop.
-        let capped_round = tool == Tool::Brush && (fine || cap != u16::MAX);
+        let material_round = tool == Tool::Brush && material && !brush.moving_paper();
+        #[cfg(test)]
+        let material_round = material_round && !self.round_reference
+            && !crate::tests::measurement::original_material();
+        let capped_round = tool == Tool::Brush && (fine || cap != u16::MAX || material_round);
         #[cfg(test)]
         let capped_round = capped_round && !self.round_reference;
         let circle = if self.scalar
             || !variants.is_empty()
-            || dynamic
+            || (dynamic && !material_round)
             || (fine && !capped_round)
             || custom
             || mask_paint
@@ -397,6 +401,8 @@ impl Raster {
             || (!capped_round && tool != Tool::Smudge && cap != u16::MAX)
         {
             None
+        } else if material_round {
+            head.material_circle(flow)
         } else {
             head.circle(flow, capped_round)
         };
@@ -460,7 +466,12 @@ impl Raster {
                     assert!(n > 0, "empty round scanline");
                     if capped_round {
                         let span = round::Span { row, x, y, pixels: &pixels[..n], ink: dab.color, cap };
-                        let (first, end) = self.capped_row(span, head.texture(), cache, fine);
+                        let (first, end) = if material_round {
+                            let paper = head.texture().expect("material circle");
+                            self.material_row(span, paper, cache, fine, dab.ceiling)
+                        } else {
+                            self.capped_row(span, head.texture(), cache, fine)
+                        };
                         self.flush(surface, x, y, first, end);
                         x += n as u32;
                         continue;

@@ -11,6 +11,7 @@ enum Kernel {
     FillTail,
     TrialRepeat,
     AllPickups,
+    OriginalMaterial,
 }
 
 thread_local! {
@@ -27,6 +28,10 @@ pub(crate) fn trial_repeat() -> bool {
 
 pub(crate) fn original_pickup() -> bool {
     PREVIOUS.get() == Kernel::AllPickups
+}
+
+pub(crate) fn original_material() -> bool {
+    PREVIOUS.get() == Kernel::OriginalMaterial
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
@@ -279,6 +284,132 @@ fn paired_smudge_span() {
             pair(&name, [Kernel::AllPickups, Kernel::Current], &base, |g| {
                 let clock = Instant::now();
                 let dabs = drag(g, &b, &pts, false);
+                (dabs, clock.elapsed().as_nanos())
+            });
+        }
+    }
+}
+
+fn material(size: f32) -> Brush {
+    let mut b = brush(size, true);
+    b.paper = Some(Paper { depth: 0.62, stretch: 1.31 });
+    b.hardness = 0.61;
+    b.spacing = 0.17;
+    b.flow = 0.37;
+    b.minimum_size = 0.31;
+    b
+}
+
+fn paint_sheet(s: &mut impl Surface, b: &Brush, points: &[InkPoint], mode: u8) -> Vec<Dab> {
+    let mut pen = Stroke::new(b.clone(), Tool::Brush, INK, 17).round_strategy(false, mode == 1);
+    if mode == 2 { pen = pen.scalar_reference(); }
+    let mut dabs = Vec::new();
+    let (&up, moves) = points.split_last().unwrap();
+    for &p in moves { pen.push_into(p, s, &mut dabs); }
+    pen.finish_at_into(up, s, &mut dabs);
+    dabs
+}
+
+#[test]
+fn fixed_material_repeats_keep_the_peak_even_for_subword_flows() {
+    use crate::dynamics::Mark;
+    use crate::symmetry::{Arm, Projection};
+    for high in [false, true] {
+        let mut b = material(72.);
+        b.contact = if high { Contact::Fine } else { Contact::Standard };
+        b.texture = Texture::new(1, 1, vec![0]);
+        b.paper.as_mut().unwrap().depth = 0.;
+        b.opacity = 1.;
+        let mut g = Grid::blank(37);
+        let mut raster = crate::raster::Raster::default();
+        let mut prior = None;
+        for (flow, ceiling, texture, low_a, high_a) in [
+            (1., 0.5, 0.5, 16384, 16384),
+            (1.0e-8, 1., 0.125, 16384, 57343),
+            (0., 1., 0.0625, 16384, 57343),
+            (1., 0.5, 0.25, 24576, 57343),
+        ] {
+            let dab = Dab {
+                break_before: false, distance: 0., flow, ceiling, pickup: None, dilution: 0.,
+                texture, depth: 0., shape: DabShape::Round, tip_index: 0, x: 41.5, y: 21.5,
+                radius: 12., ratio: 1., angle: 0., opacity: flow * ceiling, hardness: 1., color: INK,
+            };
+            raster.draw(&mut g, Tool::Brush, &b, Projection {
+                mark: Mark::fixed(dab, 17), prior, arm: Arm::Original, index: 0,
+                overlaps: 0, all: &[], crop: None,
+            });
+            prior = Some(dab);
+            assert_eq!(g.at(41, 21), [INK[0], INK[1], INK[2], if high { high_a } else { low_a }]);
+            assert_eq!(g.at(0, 0), [0; 4]);
+            assert!(raster.paper_rows() > 0);
+        }
+    }
+}
+
+#[test]
+fn material_peak_rows_match_scalar_on_clipped_turns_and_varying_color() {
+    let points = [
+        InkPoint::new(-1.25, 5.6, 0.15, 0),
+        InkPoint::new(27.81, 29.22, 0.64, 3111),
+        InkPoint::new(59.875, 19.125, 0.98, 7111),
+        InkPoint::new(89.125, 43.25, 0.53, 9111),
+        InkPoint::new(42.125, 20.5, 0.72, 12331),
+        InkPoint::new(24.59, 25.5, 0.89, 16832),
+        InkPoint::new(21.5, 22.6, 0., 21456),
+    ];
+    for high in [false, true] {
+        for case in 0..7 {
+            let mut b = material(73.53);
+            b.document_per_pixel = 1.;
+            b.controls.opacity = vec![Driver { source: InputSource::Pressure, ..Default::default() }];
+            let mut start = Grid::blank(31);
+            start.pixels = (0..W*H).map(pigment).collect();
+            match case {
+                0 => { b.opacity = 1.; b.flow = 1.; b.hardness = 1.; }
+                1 => { b.hue_jitter = 0.54; b.pressure_opacity = true; b.taper_end = 17.; }
+                2 => { b.opacity = 1. / 65535.; b.flow = 0.001; b.hardness = 0.; }
+                3 => {
+                    b.controls.paper_surface = Some(PaperSurface {
+                        softness: 0.37, structure: 0.63, invert: true,
+                    });
+                    b.symmetry = Symmetry::ClippedX;
+                }
+                4 => start.mask = Some((0..W*H).map(|i| pigment(i)[3]).collect()),
+                5 => start.locked = true,
+                _ => start.mask_paint = true,
+            }
+            let b = b.for_precision(high);
+            let paint = |mode, span| {
+                let mut g = start.clone();
+                g.span = span;
+                let dabs = paint_sheet(&mut g, &b, &points, mode);
+                (g.pixels, dabs)
+            };
+            let expected = paint(2, 31);
+            for (mode, span) in [(0, 83), (1, 13)] {
+                let got = paint(mode, span);
+                assert_eq!(got.1, expected.1);
+                if let Some(i) = got.0.iter().zip(&expected.0).position(|(a, b)| a != b) {
+                    panic!("high={high} case={case} mode={mode} at ({},{}): {:?} expected {:?}",
+                        i%W, i/W, got.0[i], expected.0[i]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired fixed material peak timing, release only"]
+fn paired_material_fixed() {
+    let points = packet_fixture();
+    let base: Vec<_> = (0..WIDTH*HEIGHT).map(pigment).collect();
+    for high in [false, true] {
+        for size in [256., 640.] {
+            let b = material(size).for_precision(high);
+            let label = format!("material_fixed size={size} high={high}");
+            pair(&label, [Kernel::OriginalMaterial, Kernel::Current], &base, |g| {
+                let clock = Instant::now();
+                let dabs = paint_sheet(g, &b, &points, 0);
                 (dabs, clock.elapsed().as_nanos())
             });
         }

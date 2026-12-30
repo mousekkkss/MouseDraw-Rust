@@ -1,9 +1,9 @@
 //! Row kernels for soft and textured round brushes with partial opacity.
-//! Selection, alpha locks, non-linear paint, material depth and varying
-//! opacity ceilings continue through the general path.
+//! Selection, alpha locks and non-linear paint retain the general path.
+//! A fixed material uses a separate peak plane and unmodulated pigment.
 use super::{Deposit, Epoch, Key, Page, Raster, SIDE};
 use crate::Color;
-use crate::color::{mul, over_span};
+use crate::color::{mul, over_span, unit};
 use crate::head::{CircleRow, Paper};
 use std::collections::HashMap;
 
@@ -84,17 +84,29 @@ impl Raster {
     ) -> (usize, usize) {
         let row = span.row;
         if fine {
-            self.contacts(span, texture, cache, |px, factor| row.density(px, factor))
+            self.contacts::<_, false>(span, texture, cache, 1., |px, factor| row.density(px, factor))
         } else {
-            self.contacts(span, texture, cache, |px, factor| row.textured(px, factor))
+            self.contacts::<_, false>(span, texture, cache, 1., |px, factor| row.textured(px, factor))
         }
     }
 
-    fn contacts<A: Alpha>(
+    pub(super) fn material_row(&mut self, span: Span<'_>, paper: &Paper<'_>,
+        cache: bool, fine: bool, ceiling: f32) -> (usize, usize)
+    {
+        let row = span.row;
+        if fine {
+            self.contacts::<_, true>(span, Some(paper), cache, ceiling, |px, _| row.material_density(px))
+        } else {
+            self.contacts::<_, true>(span, Some(paper), cache, ceiling, |px, _| row.textured(px, 1.))
+        }
+    }
+
+    fn contacts<A: Alpha, const MATERIAL: bool>(
         &mut self,
         span: Span<'_>,
         texture: Option<&Paper<'_>>,
         cache: bool,
+        ceiling: f32,
         amount: impl Fn(f32, f32) -> A,
     ) -> (usize, usize) {
         let Span { pixels, x, y, ink, cap, .. } = span;
@@ -119,7 +131,18 @@ impl Raster {
                 pages: &mut self.pages,
                 epoch: self.epochs.last_mut(),
             };
-            let bounds = if let Some(paper) = texture {
+            let bounds = if MATERIAL {
+                let paper = texture.expect("material contact");
+                let samples = if cache && x < 1 << 22 {
+                    Some(self.paper.row(paper, key, y))
+                } else { None };
+                let py = y as f32 + 0.5;
+                let px = |i: usize| (at + i as u32) as f32 + 0.5;
+                block.blend_with::<_, true>(|i| amount(px(i), 1.), |i| {
+                    let raw = samples.map_or_else(|| paper.sample(px(i), py), |v| v[ix + i]);
+                    unit(ceiling * paper.modulate(raw))
+                })
+            } else if let Some(paper) = texture {
                 if cache && x < 1 << 22 {
                     let samples = self.paper.row(paper, key, y);
                     block.blend(|i| {
@@ -186,7 +209,14 @@ impl Alpha for f64 {
 
 impl Block<'_> {
     #[inline]
-    fn blend<A: Alpha>(self, mut amount: impl FnMut(usize) -> A) -> Option<(usize, usize)> {
+    fn blend<A: Alpha>(self, amount: impl FnMut(usize) -> A) -> Option<(usize, usize)> {
+        self.blend_with::<_, false>(amount, |_| u16::MAX)
+    }
+
+    #[inline]
+    fn blend_with<A: Alpha, const PEAK: bool>(self, mut amount: impl FnMut(usize) -> A,
+        mut ceiling: impl FnMut(usize) -> u16) -> Option<(usize, usize)>
+    {
         // Edge spans with no coverage must remain allocation free.
         let mut first = 0;
         let mut alpha = loop {
@@ -202,7 +232,7 @@ impl Block<'_> {
         if let Some(epoch) = self.epoch {
             epoch.save_coverage(self.pages, self.key);
         }
-        let page = self.pages.entry(self.key).or_insert_with(|| Page::new(false));
+        let page = self.pages.entry(self.key).or_insert_with(|| Page::new(PEAK));
         let deposits = &mut page.data[self.offset..self.offset + self.pixels.len()];
         let mut begin = self.pixels.len();
         let mut end = 0;
@@ -213,12 +243,21 @@ impl Block<'_> {
                     continue;
                 }
             }
-            if d.paint[3] == u16::MAX && d.paint[..3] == self.ink[..3] {
+            let (limit, raised) = if PEAK {
+                let high = &mut page.peaks.as_mut().expect("material peaks")[self.offset + i];
+                let candidate = ceiling(i);
+                let raised = candidate > *high;
+                *high = (*high).max(candidate);
+                (mul(self.cap, *high), raised)
+            } else {
+                (self.cap, false)
+            };
+            if !raised && d.paint[3] == u16::MAX && d.paint[..3] == self.ink[..3] {
                 continue;
             }
             // Liquid colour and colour jitter may change between dabs.
             alpha.deposit(d, *pixel, self.ink);
-            let color = over_span(d.original, d.paint, mul(d.paint[3], self.cap));
+            let color = over_span(d.original, d.paint, mul(d.paint[3], limit));
             if color != *pixel {
                 *pixel = color;
                 begin = begin.min(i);

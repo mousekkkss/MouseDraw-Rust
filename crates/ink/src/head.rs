@@ -156,11 +156,23 @@ impl<'a> Head<'a> {
     /// Specialize only exactly axis-aligned circles. Even a mathematically
     /// equivalent rotation can change rounded edge samples in binary32.
     pub fn circle(&self, flow: f32, allow_texture: bool) -> Option<Circle> {
+        self.circle_for(flow, allow_texture, false)
+    }
+
+    /// The material variant applies paper to the running local ceiling.
+    /// A moving sheet must never enter the document-space row cache.
+    pub fn material_circle(&self, flow: f32) -> Option<Circle> {
+        let sheet = self.paper.as_ref()?;
+        if !sheet.material() || sheet.anchor.is_some() { return None; }
+        self.circle_for(flow, true, true)
+    }
+
+    fn circle_for(&self, flow: f32, allow_texture: bool, material: bool) -> Option<Circle> {
         let p = &self.primary;
         if self.contour.is_some()
             || (p.analytic && !allow_texture)
             || self.secondary.is_some()
-            || self.paper.as_ref().is_some_and(|p| !allow_texture || p.material())
+            || self.paper.as_ref().is_some_and(|p| !allow_texture || p.material() != material)
             || self.grain != 0.0
             || self.depth != 0.0
             || p.tip.is_some()
@@ -486,6 +498,13 @@ impl CircleRow<'_> {
             return 0.;
         }
         f64::from(coverage) * f64::from(flow)
+    }
+
+    /// A sub-word contact can still raise the recorded peak on already
+    /// deposited pigment. Only zero coverage or flow skips the update.
+    #[inline]
+    pub fn material_density(&self, x: f32) -> f64 {
+        f64::from(self.coverage(x)) * f64::from(self.circle.flow)
     }
 
     #[inline]
