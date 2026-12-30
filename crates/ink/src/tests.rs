@@ -14,6 +14,7 @@ mod paper_motion;
 mod paper_overlay;
 mod tip_grain;
 mod mirrored;
+mod mirror_jitter;
 mod sector;
 mod gaps;
 mod round;

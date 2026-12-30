@@ -715,7 +715,17 @@ impl Frame {
         let color = self.tint(brush, random, color);
         let width =
             self.size * (1.0 - brush.size_jitter * variation) * (1.0 + brush.bleed_spread * 0.35);
+        // The authored angle has already consumed its random value. Only
+        // enabled axes advance the shape stream, horizontal first. Compare
+        // in f64 so the largest word below half cannot round up to 0.5.
+        let axes = brush.controls.mirror_jitter;
+        let mirror = if axes != [false; 2] && !brush.has_ribbon() {
+            axes.map(|active| active && random.shape.unit64() < 0.5)
+        } else {
+            [false; 2]
+        };
         let dab = Dab {
+            mirror,
             break_before:false,
             distance: self.distance,
             flow: self.flow,
@@ -815,6 +825,7 @@ impl Brush {
             };
             if second.flow > 0. {
                 let dab = Dab {
+                    mirror: [false; 2],
                     x: x + dx, y: y + dy, angle,
                     radius: width * 0.5, ratio: tip.ratio, hardness: tip.hardness,
                     distance: s.distance, shape: tip.shape.contact_shape(), flow: second.flow, ceiling: 1.,

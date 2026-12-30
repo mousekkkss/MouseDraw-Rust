@@ -946,6 +946,7 @@ fn advanced_settings(
             *flip_y = flag(shape, "flipY");
         }
         b.projection = flag(shape, "projection");
+        b.controls.mirror_jitter = [flag(shape, "jitterX"), flag(shape, "jitterY")];
         b.controls.roundness = controls(&shape["roundness"], 0.25);
         b.controls.spacing = controls(&shape["spacing"], 0.2);
         b.controls.angle_range = n(shape, "range", 180.0).to_radians();

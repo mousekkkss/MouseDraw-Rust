@@ -801,6 +801,9 @@ fn fraction(value: f32) -> f32 {
 /// includes flow and pressure, while color retains its original alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dab {
+    /// The two local image axes for this impression. These flags already
+    /// include its random rolls, but not the canvas symmetry transform.
+    pub mirror: [bool; 2],
     /// The first deposited mark after a lifted return. Do not join its
     /// contour or drag pigment from the preceding mark.
     pub break_before:bool,

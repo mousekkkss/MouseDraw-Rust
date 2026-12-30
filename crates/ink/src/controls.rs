@@ -71,6 +71,14 @@ pub struct Controls {
     /// previously saved strengths already contain any imported multiplier.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
     pub smudge_flow: Option<f32>,
+    /// Roll an independent local-axis reflection on each primary impression.
+    /// The saved head and the material source remain unchanged.
+    #[serde(skip_serializing_if = "no_mirror", serialize_with = "write_extra")]
+    pub mirror_jitter: [bool; 2],
+}
+
+fn no_mirror(flags: &[bool; 2]) -> bool {
+    *flags == [false; 2]
 }
 
 fn off(flag: &bool) -> bool {
@@ -107,6 +115,7 @@ impl<'de> Deserialize<'de> for Controls {
                 force_direction, size, flow, opacity, head_profile: Curve::default(), ribbon: None, closed_fill: false,
                 paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
                 wet_edges: None, paper_recipe: None, smudge_flow: None,
+                mirror_jitter: [false; 2],
             });
         }
         #[derive(Default, Deserialize)]
@@ -133,6 +142,7 @@ impl<'de> Deserialize<'de> for Controls {
             wet_edges: Option<crate::WetEdges>,
             paper_recipe: Option<crate::PaperRecipe>,
             smudge_flow: Option<f32>,
+            mirror_jitter: [bool; 2],
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -147,6 +157,7 @@ impl<'de> Deserialize<'de> for Controls {
             wet_edges: c.wet_edges,
             paper_recipe: c.paper_recipe,
             smudge_flow: c.smudge_flow,
+            mirror_jitter: c.mirror_jitter,
         })
     }
 }
@@ -168,6 +179,7 @@ impl Default for Controls {
             head_profile: Curve::default(), ribbon: None, closed_fill: false,
             paper_motion: None, paper_surface: None, deposition: None, paper_gradation: None,
             wet_edges: None, paper_recipe: None, smudge_flow: None,
+            mirror_jitter: [false; 2],
         }
     }
 }

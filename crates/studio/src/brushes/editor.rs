@@ -985,6 +985,12 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             slider(ui, "压力指数", &mut b.pressure_curve, 0.2, 3., "", false);
             fraction(ui, "大小抖动", &mut b.size_jitter);
             slider(ui, "角度抖动", &mut b.angle_jitter, 0., PI, "°", false);
+            ui.add_enabled_ui(!b.has_ribbon(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut b.controls.mirror_jitter[0], "随机水平翻转");
+                    ui.checkbox(&mut b.controls.mirror_jitter[1], "随机垂直翻转");
+                });
+            });
             slider(
                 ui,
                 "落笔角度抖动",

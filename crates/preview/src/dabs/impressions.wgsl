@@ -111,11 +111,15 @@ fn footprint(p:vec2f, shape:f32, box_:vec4f, style:vec4f, t:texture_2d<u32>, fin
     } else if shape==3.0 {
         return vec4f(0.0,0.0,0.0,select(0.0,style.w,all(q<vec2f(1.0))));
     }
-    let inner = max(style.z-edge,0.0);
+    // style.z is hardness for analytic tips. For sampled tips it is
+    // 1 + mirrorX + 2*mirrorY, with the same edge on every orientation.
+    let inner = max(min(style.z,1.0)-edge,0.0);
     let outer = 1.0+edge;
     let opacity = style.w*clamp((outer-dist)/max(outer-inner,1.0e-7),0.0,1.0);
     if shape>=4.0 && opacity>0.0 {
-        return opacity*sample_plane(t,(local+vec2f(1.0))*0.5,false);
+        let axes = vec2f(select(1.0,-1.0,style.z==2.0 || style.z==4.0),
+                         select(1.0,-1.0,style.z>=3.0));
+        return opacity*sample_plane(t,(local*axes+vec2f(1.0))*0.5,false);
     }
     return vec4f(0.0,0.0,0.0,opacity);
 }

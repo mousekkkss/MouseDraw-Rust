@@ -275,6 +275,37 @@ fn mixer_wetness_and_smudge_strength_do_not_duplicate_opacity_or_reduce_charge()
 }
 
 #[test]
+fn fixed_image_flip_and_per_dab_random_mirror_use_different_descriptors() {
+    let shape = object("sampledBrush", &[
+        ("sampledData",tagged("TEXT",unicode("mask"))),
+        ("flipX",on()), ("Dmtr",tagged("UntF#Pxl",16f64.to_be_bytes().to_vec())),
+    ]);
+    let item = object("preset",&[
+        ("Nm  ",tagged("TEXT",unicode("合成镜像"))), ("Brsh",shape),
+        ("useTipDynamics",on()), ("flipY",on()),
+    ]);
+    let list = tagged("VlLs",[long(1),item].concat());
+    let data = descriptor("null",&[("Brsh",list)]);
+    let sample = [vec![4],b"mask".to_vec(),vec![0;10],bitmap()].concat();
+    let bytes = [word(6),word(1),section("desc",[long(16),data].concat()),
+        section("samp",block(&sample,true))].concat();
+    let b = import("local.abr",&bytes).unwrap().remove(0).brush;
+    assert_eq!(b.tip.as_ref().unwrap().coverage(), &[65535,2,0]);
+    assert_eq!(b.controls.mirror_jitter,[false,true]);
+    let raw = json!({"tip":"round","size":16,"pressureSize":false,
+        "advanced":{"enabled":true,"shape":{"enabled":true,"jitterY":true}}});
+    let legacy = legacy_parameters(&raw).unwrap();
+    assert_eq!(legacy.controls.mirror_jitter,b.controls.mirror_jitter);
+    let inactive = brush(&[("flipX",on()),("flipY",on())]);
+    assert_eq!(inactive.controls.mirror_jitter,[false;2]);
+    let mut live = PreviewSampler::new(b.clone(),Tool::Brush,[65535;4],0x5ac2_991c,[48,9]);
+    let mut stamps = Vec::new();
+    live.push_into(InkPoint::new(24.,4.,1.,0),&mut stamps);
+    assert_eq!(stamps[0].mirror,[false,true]);
+    assert_eq!(b.tip.as_ref().unwrap().coverage(), &[65535,2,0]);
+}
+
+#[test]
 fn smudge_defaults_follow_tool_switches_without_replacing_authored_zeroes() {
     for kind in ["PbTl","MixB","SmTl"] {
         let mut preset = load(&[("toolOptions",object(kind,&[

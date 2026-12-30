@@ -154,11 +154,25 @@ fn spec(brush: Brush) -> StrokeSpec {
 // Compare associated display values against the live, unquantized tile.
 // The authority uses integer 16-bit compositing; the overlay uses float16.
 fn compare(gpu: &mut TestGpu, brush: Brush) {
-    let spec = spec(brush);
-    let mut editor = Editor::new(blank());
+    compare_spec(gpu,spec(brush),Depth::Sixteen,[false;2]);
+}
+
+fn compare_spec(gpu: &mut TestGpu, spec: StrokeSpec, depth: Depth, mirror: [bool;2]) {
+    let mut doc = blank();
+    doc.depth = depth;
+    let mut editor = Editor::new(doc);
     assert!(editor.begin(spec.clone()));
-    let dabs = editor.push(InkPoint::new(31.5, 34.5, 0.77, 1000));
+    let p = InkPoint::new(31.5, 34.5, 0.77, 1000);
+    let dabs = editor.push(p);
     assert_eq!(dabs.len(), 1);
+    assert_eq!(dabs[0].mirror,mirror);
+    if mirror != [false;2] {
+        assert!(editor.doc().stored_tiles() > 0);
+        editor.cancel();
+        assert_eq!(editor.doc().stored_tiles(),0);
+        assert!(editor.begin(spec.clone()));
+        assert_eq!(editor.push(p),dabs);
+    }
     let bytes = gpu.draw(|p| paint_dabs(p, &spec, editor.doc(), VIEW, &[], &dabs, &[]));
     let mut painted = 0;
     for y in 0..N {
@@ -223,6 +237,25 @@ fn sampled_brush_heads_follow_canonical_ink_and_do_not_reapply_visible_flow() {
         ],
     )
     .unwrap();
+    // Seed 0x5ac2991f starts the shape stream at 2. Both axis
+    // rolls after the size draw are below half on the first impression.
+    for depth in [Depth::Eight, Depth::Sixteen] {
+        for axes in [[true,false],[false,true],[true,true]] {
+            for tip in [alpha.clone(),color.clone()] {
+                let mut b = Brush {
+                    tip: Some(tip), size: 27., angle: 0.58, pressure_size: false,
+                    contact: mousedraw_ink::Contact::Legacy,
+                    dual: Some(DualTip { tip: Some(alpha.clone()), strength: 0.3,
+                        angle: 0.29, ..Default::default() }),
+                    ..base.clone()
+                };
+                b.controls.mirror_jitter = axes;
+                let mut s = spec(b);
+                s.seed = 0x5ac2_991f;
+                compare_spec(&mut gpu,s,depth,axes);
+            }
+        }
+    }
     // A source response is applied before reduction. Generated Pixel
     // contact stays axis-aligned, a real sample keeps its authored angle.
     // Both must agree with the worker before and after enabling the curve.

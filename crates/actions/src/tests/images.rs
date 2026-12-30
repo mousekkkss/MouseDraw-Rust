@@ -37,6 +37,22 @@ fn local_ink_reopens_without_embedded_images_and_renders_identically_at_both_dep
 }
 
 #[test]
+fn local_ink_restores_per_contact_mirrors_without_changing_source_references() {
+    let mut b = pictured();
+    let (_, old) = recorded(&b);
+    assert!(old["native"]["brush"]["controls"].get("mirror_jitter").is_none());
+    b.controls.mirror_jitter = [true,true];
+    let (_, current) = recorded(&b);
+    assert_eq!(old["localImages"],current["localImages"]);
+    for bad in [json!(null),json!([true]),json!([false,true,false]),json!([false,1]),json!("x")] {
+        let mut op = current.clone();
+        op["native"]["brush"]["controls"]["mirror_jitter"] = bad;
+        assert!(!Step::new("镜像参数损坏",op).available());
+    }
+    assert_replays(b);
+}
+
+#[test]
 fn smudge_action_preserves_independent_flow_and_old_effective_strength() {
     let operation = |strength, flow| {
         let mut brush = Brush {

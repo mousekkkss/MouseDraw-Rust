@@ -58,6 +58,7 @@ impl Brush {
             || self.controls.paper_surface.is_some() || self.controls.deposition.is_some()
             || self.controls.paper_gradation.is_some() || self.controls.wet_edges.is_some()
             || self.controls.paper_recipe.is_some() || self.controls.smudge_flow.is_some()
+            || self.controls.mirror_jitter != [false; 2]
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;

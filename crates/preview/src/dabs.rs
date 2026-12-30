@@ -155,7 +155,11 @@ impl Head {
             let span = width.max(height);
             rx *= width / span;
             ry *= height / span;
-            hardness = 1.;
+            // Sampled tips always have a hard rectangular boundary. The
+            // same lane can carry their two mirror flags without changing
+            // the instance stride or allocating mirrored texture copies.
+            hardness = 1. + f32::from(u8::from(dab.mirror[0]))
+                + 2. * f32::from(u8::from(dab.mirror[1]));
             if image.rgb().is_some() { 5. } else { 4. }
         } else {
             match dab.shape {
@@ -278,6 +282,7 @@ impl Prepare<'_> {
                 let (s, c) = d.angle.sin_cos();
                 let width = d.radius * 2.;
                 let other = Dab {
+                    mirror: [false; 2],
                     shape: head.shape.contact_shape(),
                     x: d.x + width * (head.offset_x * c - head.offset_y * s),
                     y: d.y + width * (head.offset_x * s + head.offset_y * c),

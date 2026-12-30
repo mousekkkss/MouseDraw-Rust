@@ -921,6 +921,36 @@ fn calibrated_thresholds_travel_as_exact_tiles_once_and_survive_mds() {
 }
 
 #[test]
+fn local_tip_mirror_uses_tiles_and_disabling_it_restores_ink6() {
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut h = host(Document::new(256,128,depth).unwrap());
+        let mut sender = attach(&mut h,5);
+        let mut peer = attach(&mut h,6);
+        for (i, axes) in [[true,false],[false,true],[true,true],[false,false]].into_iter().enumerate() {
+            let mut spec = stroke(6,16.+(i as f32)*30.);
+            spec.spec.brush.controls.mirror_jitter = axes;
+            let portable = i == 3;
+            assert_eq!(spec.portable(), portable);
+            assert_eq!(postcard::to_allocvec(&spec).is_ok(), portable);
+            ink(&mut sender,spec);
+            let expected = fingerprint(sender.doc().unwrap());
+            let packet = wire(sender.drain().pop().unwrap());
+            assert!(matches!(&packet.body, Body::Offer(_,ops) if ops.len()==1 &&
+                if portable { matches!(ops[0].action,Action::Ink(_)) }
+                else { matches!(ops[0].action,Action::Tiles(_)) }));
+            h.receive(5,packet.clone()).unwrap();
+            h.receive(5,packet).unwrap();
+            settle(&mut h,&mut sender);
+            settle(&mut h,&mut peer);
+            equal(&h,&sender);
+            equal(&h,&peer);
+            assert_eq!(h.revision(),i as u64+1);
+            assert_eq!(fingerprint(h.doc()),expected);
+        }
+    }
+}
+
+#[test]
 fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_tiles() {
     use mousedraw_ink::{Controls, Curve, InputSource};
     let mut draw = stroke(6, 24.);
@@ -934,6 +964,12 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     assert_eq!(postcard::to_allocvec(&(&*c, 0x9AD5u16)).unwrap(), frozen);
     let restored: (Controls, u16) = postcard::from_bytes(&frozen).unwrap();
     assert_eq!(restored, (c.clone(), 0x9AD5));
+    for axes in [[true,false],[false,true],[true,true]] {
+        c.mirror_jitter = axes;
+        assert!(postcard::to_allocvec(c).is_err());
+    }
+    c.mirror_jitter = [false; 2];
+    assert_eq!(postcard::to_allocvec(&(&*c, 0x9AD5u16)).unwrap(), frozen);
     c.paper_motion = Some(mousedraw_ink::PaperMotion { phase:0.6,..Default::default() });
     assert!(postcard::to_allocvec(c).is_err());
     c.paper_motion = None;

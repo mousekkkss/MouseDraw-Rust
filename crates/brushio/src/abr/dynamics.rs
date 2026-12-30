@@ -86,9 +86,9 @@ impl Inputs<'_> {
             Some(1) if self.fade.is_some() => b.controls.angle = InputSource::Fade,
             _ => b.controls.angle = self.source(turn),
         }
-        if flag(raw, "flipX") || flag(raw, "flipY") {
-            self.notes.warn("保留笔尖固定方向，未启用每次盖印的随机镜像");
-        }
+        // Brush shape flags are fixed transforms of the original image.
+        // These separate dynamics flags request a fresh choice per mark.
+        b.controls.mirror_jitter = [flag(raw, "flipX"), flag(raw, "flipY")];
     }
 
     fn dual(&mut self, raw: &Value, b: &mut Brush) {

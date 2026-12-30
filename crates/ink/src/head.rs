@@ -52,6 +52,7 @@ impl<'a> Head<'a> {
                 };
                 let width = dab.radius * 2.0;
                 let second = Dab {
+                    mirror: [false; 2],
                     x: dab.x + width * (offset_x * c - dual.offset_y * s),
                     y: dab.y + width * (offset_x * s + dual.offset_y * c),
                     radius: dab.radius * dual.scale,
@@ -740,6 +741,12 @@ impl<'a> Footprint<'a> {
         } else {
             arm.basis(dab.angle)
         };
+        // Negating both basis vectors is an exact half turn. Combine it
+        // with the existing horizontal sign to express a vertical flip.
+        // Both RGB and alpha, including the fast scanline and attached
+        // texture paths, now share the same frame without a per-pixel test.
+        let [flip_x, flip_y] = dab.mirror;
+        let (sin, cos) = if flip_y { (-sin, -cos) } else { (sin, cos) };
         let view = tip.map(|t| {
             let span = t.width().max(t.height()) as f32;
             a *= t.width() as f32 / span;
@@ -752,7 +759,7 @@ impl<'a> Footprint<'a> {
         let fringe = 0.5 / rx.min(ry);
         Self {
             analytic:false,
-            reflected: arm.reflected(),
+            reflected: arm.reflected() ^ flip_x ^ flip_y,
             shape,
             tip: view,
             x: center[0],

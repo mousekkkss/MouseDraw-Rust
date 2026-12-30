@@ -336,7 +336,7 @@ fn fixed_material_repeats_keep_the_peak_even_for_subword_flows() {
             (1., 0.5, 0.25, 24576, 57343),
         ] {
             let dab = Dab {
-                break_before: false, distance: 0., flow, ceiling, pickup: None, dilution: 0.,
+                mirror: [false; 2], break_before: false, distance: 0., flow, ceiling, pickup: None, dilution: 0.,
                 texture, depth: 0., shape: DabShape::Round, tip_index: 0, x: 41.5, y: 21.5,
                 radius: 12., ratio: 1., angle: 0., opacity: flow * ceiling, hardness: 1., color: INK,
             };
@@ -449,7 +449,7 @@ fn moving_material_reprojects_each_impression_and_never_reuses_world_samples() {
             let mut prior = None;
             for (i, angle) in [0., 0., 0.363, -1.587, 3.019].into_iter().enumerate() {
                 let dab = Dab {
-                    break_before: false, distance: 1.0e10 + i as f64 * 71.453125, flow: 0.17,
+                    mirror: [false; 2], break_before: false, distance: 1.0e10 + i as f64 * 71.453125, flow: 0.17,
                     ceiling: 0.48 + 0.11 * i as f32, pickup: None, dilution: 0., texture: 0.87,
                     depth: 0., shape: DabShape::Round, tip_index: 0, x: 41.31, y: 21.87,
                     radius: [21., 21., 35., 9.25, 34.][i], ratio: 1., angle: 0.,
@@ -683,7 +683,7 @@ fn a_half_alpha_color_stamp_applies_paper_to_its_peak_only_once() {
             (1., 0.5, 0.5, 8192), (1.0e-8, 1., 0.125, 28672), (0., 1., 0.01, 28672),
         ] {
             let dab = Dab {
-                break_before: false, distance: 0., flow, ceiling, pickup: None, dilution: 0.,
+                mirror: [false; 2], break_before: false, distance: 0., flow, ceiling, pickup: None, dilution: 0.,
                 texture, depth: 0., shape: DabShape::Round, tip_index: 0, x: 41.5, y: 21.5,
                 radius: 12., ratio: 0.64, angle: 0.47, opacity: flow*ceiling, hardness: 1., color: INK,
             };
@@ -722,7 +722,7 @@ fn opaque_image_texture_crosses_cache_rows_without_splitting_surface_writes() {
             (1175.375, 0.57, 0.96), (151.375, 1., 0.79), (0.16, 0.73, 0.24),
         ] {
             let dab = Dab {
-                break_before: false, distance: 0., flow, ceiling: 1., pickup: None, dilution: 0.,
+                mirror: [false; 2], break_before: false, distance: 0., flow, ceiling: 1., pickup: None, dilution: 0.,
                 texture, depth: 0., shape: DabShape::Round, tip_index: 0, x, y: 124.31,
                 radius: 101.67, ratio: 0.67, angle: 0.41, opacity: flow, hardness: 1., color: INK,
             };

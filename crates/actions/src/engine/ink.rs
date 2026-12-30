@@ -50,6 +50,11 @@ pub(super) fn supports(v: &Value) -> bool {
     let inputs = &b["controls"];
     let profiles = &b["dynamics"];
     if !paper_recipe(&inputs["paper_recipe"], &v["localImages"]["texture"]) { return false; }
+    if let Some(axes) = inputs.get("mirror_jitter")
+        && !axes.as_array().is_some_and(|v| v.len() == 2 && v.iter().all(Value::is_boolean))
+    {
+        return false;
+    }
     if !inputs["smudge_flow"].is_null()
         && !inputs["smudge_flow"].as_f64().is_some_and(|v| (0. ..=1.).contains(&v)) {
         return false;
