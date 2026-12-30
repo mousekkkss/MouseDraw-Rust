@@ -155,6 +155,67 @@ fn replay_after_pressure_turn_and_independent_mask_matches_direct_lift() {
 }
 
 #[test]
+fn coincident_tap_and_crossing_masks_preserve_the_original_colour_without_a_second_coat() {
+    let red = [65000, 7, 411, 65535];
+    let blue = [23, 71, 61651, 65535];
+    for high in [false, true] {
+        let mut b = plain().for_precision(high);
+        b.tip = Texture::colored(1, 2, vec![red, blue]);
+        b.flow = 0.5;
+        for mode in [Symmetry::Y, Symmetry::XY, Symmetry::Radial(4)] {
+            b.symmetry = mode;
+            let mut g = Grid::blank(5);
+            run(&mut g, Tool::Brush, b.clone(), &[point(41.5, 21.5)]);
+            assert_eq!(g.at(41,18), [65000, 7, 411, 32768]);
+            assert_eq!(g.at(41,24), [23, 71, 61651, 32768]);
+        }
+        b.symmetry = Symmetry::XY;
+        b.tip = Texture::new(1, 1, vec![65535]);
+        b.dual = Some(DualTip {
+            ratio: 1., scale: 1., hardness: 1.,
+            independent: Some(DualStroke {
+                press: false, flow: 0.5, scatter: 0., ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut mask = Grid::blank(17);
+        mask.mask_paint = true;
+        let mut pen = Stroke::new(b, Tool::Brush, [65535;4], 37);
+        pen.push(point(41.5,21.5), &mut mask);
+        pen.finish(&mut mask);
+        assert_eq!(mask.at(41,21)[3], 16384);
+    }
+}
+
+#[test]
+fn asymmetric_image_projects_both_sides_and_retracing_one_direction_still_accumulates() {
+    let mut b = plain();
+    b.flow = 0.5;
+    b.symmetry = Symmetry::X;
+    b.tip = Texture::new(2, 1, vec![65535, 0]);
+    let mut g = Grid::blank(7);
+    run(&mut g, Tool::Brush, b.clone(), &[point(41.5, 4.), point(41.5, 33.)]);
+    assert_eq!(g.at(38,16)[3], 32768);
+    assert_eq!(g.at(44,16)[3], 32768);
+    b.tip = Texture::new(1, 1, vec![65535]);
+    let mut pen = Stroke::new(b, Tool::Brush, INK, 17);
+    for y in [4., 33., 4.] { pen.push(point(16.,y), &mut g); }
+    pen.finish(&mut g);
+    assert_eq!(g.at(16,16)[3],49152);
+}
+
+#[test]
+fn a_pressure_sensitive_tap_selects_its_image_before_the_zero_pressure_release() {
+    let mut b = images();
+    b.sequence.as_mut().unwrap().mode = SequenceMode::Pressure;
+    let mut g = Grid::blank(4);
+    let mut s = Stroke::new(b, Tool::Brush, INK, 1);
+    s.push(point(40.,20.), &mut g);
+    s.finish_at(InkPoint::new(40.,20.,0.,2211), &mut g);
+    assert_eq!(g.at(40,20),[23,0,53274,65535]);
+}
+
+#[test]
 fn serialized_recipe_is_bounded_and_style_only_never_manufactures_a_source() {
     let b = images().normalized();
     assert!(b.has_ribbon() && !b.supports_ink6());

@@ -8,7 +8,7 @@ use crate::head::Head;
 use crate::liquid::{Liquid, Originals};
 use crate::raster::Deposit;
 use crate::sequence::Picker;
-use crate::symmetry::{Plan, Projection};
+use crate::symmetry::{Arm, Plan, Projection};
 use crate::texture::{Address, View};
 use crate::{Brush, Color, Dab, DualStroke, InkPoint, Surface, Tool, finite};
 use serde::{Deserialize, Serialize, de};
@@ -185,6 +185,7 @@ impl Strip {
     }
 
     pub(crate) fn seal(&mut self, b: &mut Brush, end: InkPoint, dst: &mut impl Surface, out: &mut Vec<Dab>) {
+        let tap_contact = self.cursor.last;
         if self.cursor.last != Some(end) { self.push(b, end, dst, out); }
         if !self.log.is_empty() && self.cursor.distance > 0. {
             let length = self.cursor.distance;
@@ -207,7 +208,7 @@ impl Strip {
         // A stationary tap places a complete image centred on the contact.
         if let Some(mut a) = self.cursor.edge
             && a.normal == [0., 0.]
-            && let Some(p) = self.cursor.last
+            && let Some(p) = tap_contact
         {
             let index = self.cursor.select(b, self.pen.seed, p);
             let ratio = b.controls.ribbon.as_ref().unwrap().length_ratio(b, index);
@@ -431,6 +432,9 @@ struct Sheet {
 struct Page {
     ink: Option<Box<[Pigment]>>,
     mask: Option<Box<[u16]>>,
+    // Only tiles reached by a non-original arm need these two bytes
+    // per pixel. A 24-way fan does not require 24 colour planes.
+    owners: Option<Box<[[u8; 2]]>>,
 }
 #[derive(Clone, Copy, Default)]
 struct Pigment {
@@ -441,6 +445,17 @@ struct Sample {
     density: f64,
     color: Color,
     peak: u16,
+}
+
+fn directions<'a>(p: &Projection<'a>) -> impl Iterator<Item = (u8, Arm)> + 'a {
+    let mut pending = p.overlaps;
+    let arms = p.all;
+    std::iter::once((p.index as u8, p.arm)).chain(std::iter::from_fn(move || {
+        if pending == 0 { return None; }
+        let i = pending.trailing_zeros() as usize;
+        pending &= pending - 1;
+        Some((i as u8, arms[i]))
+    }))
 }
 
 impl Sheet {
@@ -455,8 +470,8 @@ impl Sheet {
         // Visiting as a swept path compares *both* section centres at a
         // symmetry axis. A coincident pair should not double the flow.
         pen.plan.visit(b, Tool::Smudge, dst.size(), mark, Some(a.dab), |pr| {
-            let vertex = |e: Edge, at: Dab, side: f64, t: f64| {
-                let normal = pr.arm.vector(e.normal.map(|v| v as f32));
+            let vertex = |arm: Arm, e: Edge, at: Dab, side: f64, t: f64| {
+                let normal = arm.vector(e.normal.map(|v| v as f32));
                 let d = side * (e.width + 1.) * 0.5;
                 Vertex {
                     x: f64::from(at.x) + f64::from(normal[0]) * d,
@@ -468,18 +483,21 @@ impl Sheet {
             };
             let first = pr.prior.unwrap();
             let last = pr.mark.dab;
-            let tl = vertex(a, first, -1., start);
-            let tr = vertex(a, first, 1., start);
-            let br = vertex(z, last, 1., stop);
-            let bl = vertex(z, last, -1., stop);
-            for triangle in [[tl, tr, br], [tl, br, bl]] {
-                self.triangle(pen, b, dst, &pr, image, triangle);
+            for (id, arm) in directions(&pr) {
+                let tl = vertex(arm, a, first, -1., start);
+                let tr = vertex(arm, a, first, 1., start);
+                let br = vertex(arm, z, last, 1., stop);
+                let bl = vertex(arm, z, last, -1., stop);
+                for triangle in [[tl, tr, br], [tl, br, bl]] {
+                    self.triangle(pen, b, dst, &pr, id, image, triangle);
+                }
             }
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn triangle(&mut self, pen: &Pen, b: &Brush, dst: &mut impl Surface, pr: &Projection<'_>,
-        image: View<'_>, mut triangle: [Vertex; 3])
+        id: u8, image: View<'_>, mut triangle: [Vertex; 3])
     {
         let [w,h] = dst.size();
         triangle.sort_unstable_by(|u,v| u.y.total_cmp(&v.y));
@@ -497,7 +515,7 @@ impl Sheet {
             let end = cut(right.x).min(w);
             let (x, stop) = pr.crop.map_or((start, end), |(c, pivot)| c.row(start, end, y, pivot));
             if x >= stop { continue; }
-            self.row(pen, b, dst, x, stop, y, false, |x| {
+            self.row(pen, b, dst, x, stop, y, id, false, |x| {
                 let t = ((f64::from(x) + 0.5 - left.x) / width).clamp(0., 1.);
                 let q = left.mix(right, t);
                 let fringe = ((q.width + 1.) * 0.5 - q.cross.abs()).clamp(0., 1.);
@@ -518,24 +536,26 @@ impl Sheet {
     fn mask(&mut self, pen: &Pen, b: &Brush, dst: &mut impl Surface, mark: Mark) {
         let [w,h] = dst.size();
         pen.plan.visit(b, pen.tool, [w,h], mark, None, |p| {
-            let head = Head::new(b, p.mark, false, p.arm, [w,h]);
-            let [l,t,r,bottom] = head.bounds(w,h);
-            for y in t..bottom {
-                let (x, stop) = p.crop.map_or((l,r), |(c,pivot)| c.row(l,r,y,pivot));
-                self.row(pen, b, dst, x, stop, y, true, |x| {
-                    let coverage = head.coverage(x as f32 + 0.5, y as f32 + 0.5);
-                    (coverage > 0.).then(|| Sample {
-                        density: f64::from(coverage) * f64::from(mark.dab.flow),
-                        color: [0;4], peak: 0,
-                    })
-                });
+            for (id, arm) in directions(&p) {
+                let head = Head::new(b, p.mark, false, arm, [w,h]);
+                let [l,t,r,bottom] = head.bounds(w,h);
+                for y in t..bottom {
+                    let (x, stop) = p.crop.map_or((l,r), |(c,pivot)| c.row(l,r,y,pivot));
+                    self.row(pen, b, dst, x, stop, y, id, true, |x| {
+                        let coverage = head.coverage(x as f32 + 0.5, y as f32 + 0.5);
+                        (coverage > 0.).then(|| Sample {
+                            density: f64::from(coverage) * f64::from(mark.dab.flow),
+                            color: [0;4], peak: 0,
+                        })
+                    });
+                }
             }
         });
     }
 
     #[allow(clippy::too_many_arguments)]
     fn row(&mut self, pen: &Pen, b: &Brush, dst: &mut impl Surface, mut x: u32, end: u32,
-        y: u32, secondary: bool, mut sample: impl FnMut(u32) -> Option<Sample>)
+        y: u32, arm: u8, secondary: bool, mut sample: impl FnMut(u32) -> Option<Sample>)
     {
         let mask = dst.mask_paint();
         let locked = !mask && dst.alpha_lock();
@@ -563,13 +583,35 @@ impl Sheet {
                 if q.density * 65535. < 0.5 { continue; }
                 let page = page.get_or_insert_with(|| pages.take().unwrap().entry(key).or_default());
                 let k = (y as usize % TILE) * TILE + col + i;
+                // Repainting with one arm accumulates. Across arms use a
+                // union, including taps whose mirrored ends are reversed.
+                // Equal coverage retains the original direction's RGB.
+                let channel = usize::from(secondary);
+                let owner = page.owners.as_ref().map_or(0, |owners| owners[k][channel]);
+                let replace = arm != owner;
+                if replace {
+                    let before = if secondary {
+                        page.mask.as_ref().map_or(0, |m| m[k])
+                    } else {
+                        page.ink.as_ref().map_or(0, |ink| ink[k].color.paint[3])
+                    };
+                    let incoming = (q.density * 65535.).round() as u16;
+                    if incoming < before || (incoming == before && owner < arm) { continue; }
+                    let owners = page.owners.get_or_insert_with(|| vec![[0; 2]; AREA].into_boxed_slice());
+                    owners[k][channel] = arm;
+                }
                 if secondary {
                     let plane = page.mask.get_or_insert_with(|| vec![0; AREA].into_boxed_slice());
-                    let prior = f64::from(plane[k]);
+                    let prior = if replace { 0. } else { f64::from(plane[k]) };
                     plane[k] = (prior + (65535. - prior) * q.density).round() as u16;
                 } else {
                     let paint = page.ink.get_or_insert_with(|| vec![Pigment::default(); AREA].into_boxed_slice());
-                    paint[k].color.add_density(old[i], q.color, q.density);
+                    let mut base = old[i];
+                    if replace && paint[k].color.paint[3] != 0 {
+                        base = paint[k].color.original;
+                        paint[k] = Pigment::default();
+                    }
+                    paint[k].color.add_density(base, q.color, q.density);
                     paint[k].peak = paint[k].peak.max(q.peak);
                 }
                 let Some(plane) = &page.ink else { continue; };
