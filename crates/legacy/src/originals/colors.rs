@@ -115,6 +115,41 @@ mod tests{
         d
     }
     #[test]
+    fn snapshot_combines_colour_and_rebased_strips_without_the_photo(){
+        let ctx=Context::standalone();
+        let mut src=old();
+        let mut root=serde_json::from_str::<Value>(&src.metadata[manifest::ROOT]).unwrap();
+        root["width"]=8.into();root["height"]=6.into();root["depth"]=16.into();
+        root["margins"]=json!({"1":[{"x":-2,"y":1,"w":2,"h":1,"attachment":2}]});
+        src.metadata.insert(manifest::ROOT.into(),root.to_string().into());
+        let n=src.assets[&assets::key(0)].len();
+        src.metadata.insert(assets::PARTS.into(),json!([[n],[4],[5,5]]).to_string().into());
+        src.assets.insert(assets::key(2),vec![0,8,99,4,0,0,1,2,3,0].into());
+        src.planes.insert(manifest::plane_key(1),Default::default());
+        src.active_mut().metadata.insert(manifest::ROW.into(),
+            json!({"image":0,"smart":{"source":1,"matrix":[1,0,0,1,0,0]}}).to_string().into());
+        let mut target=sheet();
+        snapshot_colors(&src,&mut target,CAP,&ctx).unwrap();
+        let plan=layer_sources(&src,&src.layers,&target,false,CAP,&ctx).unwrap();
+        target.assets.extend(plan.assets);
+        target.metadata.extend(plan.metadata);
+        target.planes.extend(plan.planes);
+        target.layers=src.layers.clone();
+        for (i,raw) in plan.rows{target.layers[i].metadata.insert(manifest::ROW.into(),raw);}
+        let out=mousedraw_mds::decode_with_limit(&mousedraw_mds::encode(&target,1,&ctx).unwrap(),CAP,&ctx).unwrap();
+        let raw=serde_json::from_str::<Value>(&out.metadata[manifest::ROOT]).unwrap();
+        assert!(raw.get("referenceBoard").is_none());
+        assert_eq!(out.assets.len(),2);
+        assert_eq!(raw["extra"]["colorManagement"]["assigned"]["attachment"],0);
+        assert_eq!(raw["margins"]["1"][0]["attachment"],1);
+        assert_eq!(out.assets[&assets::key(1)],src.assets[&assets::key(2)]);
+        let pixels=expand_plane(&out,1,CAP,&ctx).unwrap();
+        assert_eq!(pixels.origin,[-2,1]);
+        assert_eq!(pixels.pixels.pixel(0,0),[0x801,0x6302,0x403,0]);
+        assert_eq!(Settings::read(&out).unwrap().assigned.bytes().unwrap(),src.assets[&assets::key(0)]);
+    }
+
+    #[test]
     fn legacy_assignment_and_proof_share_one_rebased_slot_without_the_reference_board(){
         let src=old();
         let mut target=sheet();

@@ -286,6 +286,93 @@ fn old_instances(n:u16)->Document{
     d
 }
 
+fn margin_source(n:u8)->Document{
+    let mut d=old_instances(19);
+    for l in &mut d.layers{
+        let mut v=row(l);
+        v["image"]=9.into();
+        v["mask"]=5.into();
+        l.mask=Some(plane(73));
+        l.metadata.insert(effect::OLD_ROW.into(),v.to_string().into());
+    }
+    d.metadata.insert("mds1.root".into(),json!({
+        "width":21,"height":15,"depth":16,
+        "referenceBoard":{"photos":[{"data":0}]},
+        "margins":{
+            "3":[{"x":-1,"y":1,"w":1,"h":1,"attachment":1,"future":17}],
+            "9":[{"x":0,"y":-1,"w":1,"h":1,"attachment":2,"future":18}],
+            "5":[{"x":21,"y":2,"w":1,"h":1,"attachment":3,"future":19}]
+        }
+    }).to_string().into());
+    d.metadata.insert("mds1.parts".into(),json!([[4],[5,5],[5,5],[5,5]]).to_string().into());
+    d.assets.insert("mds1.asset.0".into(),vec![88,78,34,55].into());
+    for i in 1..=3u8{
+        d.assets.insert(format!("mds1.asset.{i}"),vec![0,i,0,0,0,0,n,1,2,0].into());
+    }
+    d
+}
+fn assert_strips(doc:&Document,id:u64,low:u8){
+    let root:Value=serde_json::from_str(&doc.metadata["mds1.root"]).unwrap();
+    let l=row(doc.layer(id).unwrap());
+    for (number,path) in [(1u8,"/smart/source"),(2,"/image"),(3,"/mask")]{
+        let name=l.pointer(path).unwrap().as_u64().unwrap().to_string();
+        let strip=&root["margins"][name.as_str()][0];
+        assert_eq!(strip["future"],number+16);
+        let slot=strip["attachment"].as_u64().unwrap();
+        assert_eq!(doc.assets[&format!("mds1.asset.{slot}")].as_ref(),[0,number,0,0,0,0,low,1,2,0]);
+    }
+}
+
+#[test]
+fn restoring_old_margins_decouples_only_the_affected_source_mask_and_image(){
+    let ctx=Context::standalone();
+    let point=reopen(&isolate_layer(&margin_source(81),1).unwrap(),&ctx);
+    assert_eq!(point.assets.len(),3);
+    let original:Value=serde_json::from_str(&point.metadata["mds1.root"]).unwrap();
+    assert!(original.get("referenceBoard").is_none());
+    assert_strips(&point,1,81);
+    let mut host=margin_source(23);
+    let mut counts=None;
+    for _ in 0..3{
+        host=reopen(&restore_layer(point.clone(),host,CAP,&ctx).unwrap(),&ctx);
+        assert_strips(&host,1,81);
+        assert_strips(&host,2,23);
+        assert_eq!(host.assets["mds1.asset.0"].as_ref(),[88,78,34,55]);
+        assert_ne!(row(host.layer(1).unwrap())["smart"]["id"],row(host.layer(2).unwrap())["smart"]["id"]);
+        let state=(host.assets.len(),host.planes.len(),host.metadata["mds1.parts"].clone());
+        if let Some(previous)=&counts{assert_eq!(previous,&state);}
+        counts=Some(state);
+    }
+    for (id,n) in [(1,81),(2,23)]{
+        upgrade(&mut host,id,CAP,&ctx).unwrap();
+        let child=source(&host,id,CAP,&ctx).unwrap().into_document();
+        assert_eq!(child.active_layer().pixels.pixel(0,0),[256+n,1,2,0]);
+    }
+}
+
+#[test]
+fn unpacking_a_layer_without_strips_cannot_adopt_the_hosts_same_numbered_exterior(){
+    let ctx=Context::standalone();
+    let mut child=old_instances(19);
+    child.layers.truncate(1);
+    let mut v=row(child.active_layer());
+    v["image"]=9.into();
+    v["mask"]=5.into();
+    child.active_mut().mask=Some(plane(73));
+    child.active_mut().metadata.insert(effect::OLD_ROW.into(),v.to_string().into());
+    let mut host=margin_source(23);
+    let id=put(&mut host,child,&ctx);
+    let (group,kept)=unpack(&mut host,id,CAP,&ctx).unwrap();
+    assert!(kept);
+    let inside=host.layers.iter().find(|l|l.parent==Some(group)).unwrap().id;
+    let point=isolate_layer_with_limit(&host,inside,CAP,&ctx).unwrap();
+    assert!(!point.metadata.contains_key("mds1.root"));
+    assert!(point.assets.is_empty());
+    assert_strips(&host,1,23);
+    upgrade(&mut host,inside,CAP,&ctx).unwrap();
+    assert_eq!(info(&host,inside).unwrap().dimensions,[21,15]);
+}
+
 #[test]
 fn restoring_an_old_shared_source_only_splits_its_id_after_the_files_diverge(){
     let ctx=Context::standalone();

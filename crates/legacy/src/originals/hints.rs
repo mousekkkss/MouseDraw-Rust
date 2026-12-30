@@ -30,7 +30,7 @@ impl Hints{
                 remember(&mut out.assets,left,right,2048);
             }
         }
-        for path in ["/smart/source","/filterBase","/warpSelection"]{
+        for path in ["/smart/source","/filterBase","/warpSelection","/image","/mask"]{
             if let (Some(left),Some(right))=(first.pointer(path),second.pointer(path)){
                 remember(&mut out.planes,left,right,1024);
             }

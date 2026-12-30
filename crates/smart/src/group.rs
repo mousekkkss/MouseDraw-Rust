@@ -68,12 +68,14 @@ fn carry_outer(inner:&mut Layer,outer:&mut Layer)->Result<()>{
 fn subset(d:&Document,mut layers:Vec<Layer>,roots:&[u64],budget:usize,ctx:&Context)->Result<Document>{
     let mut out=Document::new(d.width,d.height,d.depth)?;
     out.dpi=d.dpi;out.paper=None;
+    // Claim any document-profile slots first. The layer plan can then
+    // append its own strip directory without overwriting the color record.
+    io::legacy_originals::snapshot_colors(d,&mut out,budget,ctx)?;
     let plan=io::legacy_originals::layer_sources(d,&layers,&out,false,budget,ctx)?;
     for (i,row) in plan.rows{layers[i].metadata.insert(effect::OLD_ROW.into(),row);}
     out.planes.extend(plan.planes);
     out.assets.extend(plan.assets);
     out.metadata.extend(plan.metadata);
-    io::legacy_originals::snapshot_colors(d,&mut out,budget,ctx)?;
     let mut assets=BTreeSet::new();
     let mut planes=BTreeSet::new();
     for l in &mut layers{
@@ -210,7 +212,7 @@ pub fn unpack(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<(u64,boo
     // clipped margins, transparent RGB, lower bits, placement or paper.
     let changed_canvas=project||scene.depth!=next.depth||scene.dpi!=next.dpi||scene.paper.is_some()
         ||item.reset!=Matrix::IDENTITY||item.linked||item.variant.is_some();
-    if project{
+    if project||scene.depth!=next.depth{
         // An old placement's sourceMap is relative to the child canvas.
         // Resolve it exactly once before changing the coordinate system.
         let ids=scene.layers.iter().filter(|l|is_smart(l)&&!l.metadata.contains_key(META))

@@ -4,6 +4,7 @@ use super::*;
 use mousedraw_canvas::{Layer,Tiles};
 use mousedraw_fill::archive;
 use std::collections::{BTreeMap,BTreeSet};
+use super::margins::Rebase;
 
 #[derive(Default)]
 pub struct LayerSources {
@@ -15,11 +16,14 @@ pub struct LayerSources {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Role { Plane, Object, Pattern }
+enum Role { Plane, Direct, Object, Pattern }
 
-fn visit(row:&mut Value,mut apply:impl FnMut(Role,&mut Value)->Result<()>)->Result<()> {
+fn visit(row:&mut Value,direct:[bool;2],mut apply:impl FnMut(Role,&mut Value)->Result<()>)->Result<()> {
     use Role::*;
     if !row.is_object(){return Err(DAMAGED.into());}
+    for (enabled,key) in direct.into_iter().zip(["image","mask"]){
+        if enabled&&let Some(v)=row.get_mut(key).filter(|v|!v.is_null()){apply(Direct,v)?;}
+    }
     for (role,path) in [
         (Plane,"/filterBase"),(Plane,"/warpSelection"),(Plane,"/smart/source"),
         (Object,"/smart/attachment"),(Object,"/smart/develop/attachment"),
@@ -82,7 +86,7 @@ fn lengths(mut n:usize)->Vec<usize>{
     out
 }
 
-fn same_bytes(a:&Arc<[u8]>,b:&Arc<[u8]>,work:&mut Budget,ctx:&Context)->Result<bool>{
+pub(super) fn same_bytes(a:&Arc<[u8]>,b:&Arc<[u8]>,work:&mut Budget,ctx:&Context)->Result<bool>{
     if Arc::ptr_eq(a,b){return Ok(true);}
     if a.len()!=b.len(){return Ok(false);}
     for (x,y) in a.chunks(256<<10).zip(b.chunks(256<<10)){
@@ -199,26 +203,38 @@ impl Import<'_>{
         Ok(map)
     }
 
-    fn copy_planes(&mut self,needs:BTreeSet<usize>,project:bool)->Result<BTreeMap<usize,usize>>{
+    fn copy_planes(&mut self,needs:BTreeSet<usize>,direct:BTreeSet<usize>,project:bool,edges:&Rebase)->Result<BTreeMap<usize,usize>>{
         let mut map=BTreeMap::new();
-        let mut free=(0..1024).filter(|i|!needs.contains(i)&&!self.target.planes.contains_key(&manifest::plane_key(*i)));
+        if !needs.is_disjoint(&direct){return Err(DAMAGED.into());}
+        let mut free=(0..1024).filter(|i|!needs.contains(i)&&!direct.contains(i)&&!edges.occupied.contains(i)
+            &&!self.target.planes.contains_key(&manifest::plane_key(*i)));
+        for &id in &direct{
+            let hint=self.hints.planes.get(&id).copied();
+            let to=match edges.direct(id,hint,self.target,&mut self.work,self.ctx)?{
+                Some(n)=>n,
+                None=>free.next().ok_or(RANGE)?,
+            };
+            map.insert(id,to);
+        }
         for &id in &needs{
             self.ctx.checkpoint()?;
             let key=manifest::plane_key(id);
             let plane=self.source.planes.get(&key).ok_or(MISSING)?;
             if !project&&let Some(&slot)=self.hints.planes.get(&id)
                 &&let Some(prior)=self.target.planes.get(&manifest::plane_key(slot))
+                &&edges.matches(id,slot,&mut self.work,self.ctx)?
                 &&planes_equal(prior,plane,&mut self.work.0,self.ctx)?{
                 map.insert(id,slot);
                 continue;
             }
             let to=if let Some(prior)=self.target.planes.get(&key){
-                if !project&&planes_equal(prior,plane,&mut self.work.0,self.ctx)?{
+                if !project&&edges.matches(id,id,&mut self.work,self.ctx)?
+                    &&planes_equal(prior,plane,&mut self.work.0,self.ctx)?{
                     map.insert(id,id);
                     continue;
                 }
                 free.next().ok_or(RANGE)?
-            }else{id};
+            }else if edges.occupied.contains(&id){free.next().ok_or(RANGE)?}else{id};
             map.insert(id,to);
             self.plan.planes.insert(manifest::plane_key(to),plane.clone());
         }
@@ -246,8 +262,10 @@ fn prepare(source:&Document,layers:&[Layer],target:&Document,project:bool,hints:
     ctx.checkpoint()?;
     let free=cap.checked_sub(128*(hints.assets.len()+hints.planes.len())).ok_or(BUDGET)?;
     let mut job=Import{source,target,work:Budget(cap.saturating_mul(4)),free:Budget(free),ctx,hints,plan:LayerSources::default()};
+    let edges=Rebase::new(source,target,project,&mut job.free,ctx)?;
     let mut objects=BTreeMap::new();
     let mut planes=BTreeSet::new();
+    let mut primary=BTreeSet::new();
     let mut used=Vec::new();
     for (pos,l) in layers.iter().enumerate(){
         let Some(raw)=l.metadata.get(manifest::ROW)else{continue;};
@@ -255,11 +273,13 @@ fn prepare(source:&Document,layers:&[Layer],target:&Document,project:bool,hints:
         job.work.spend(raw.len())?;
         let mut row=directory::parse_json(raw.as_bytes(),&mut Budget(job.free.0))?;
         let mut referenced=false;
-        visit(&mut row,|role,v|{
+        let direct=[edges.active()&&!l.group,edges.active()&&l.mask.is_some()];
+        visit(&mut row,direct,|role,v|{
             let id=count(v)?;
-            if role==Role::Plane{
+            if matches!(role,Role::Plane|Role::Direct){
                 if id>=1024{return Err(RANGE.into());}
-                if planes.insert(id){job.free.spend(384)?;}
+                let ids=if role==Role::Direct{&mut primary}else{&mut planes};
+                if ids.insert(id){job.free.spend(384)?;}
             }else{
                 if id>=2048{return Err(RANGE.into());}
                 match objects.insert(id,role){
@@ -271,18 +291,19 @@ fn prepare(source:&Document,layers:&[Layer],target:&Document,project:bool,hints:
             referenced=true;
             Ok(())
         })?;
-        if referenced{used.push((pos,raw));}
+        if referenced{used.push((pos,raw,direct));}
     }
     let objects=job.copy_assets(objects)?;
-    let planes=job.copy_planes(planes,project)?;
+    let planes=job.copy_planes(planes,primary,project,&edges)?;
+    edges.install(&planes,target,&mut job.plan,&mut job.free,&mut job.work,ctx)?;
     if objects.iter().chain(planes.iter()).any(|(a,b)|a!=b){
-        for (pos,raw) in used{
+        for (pos,raw,direct) in used{
             ctx.checkpoint()?;
             let mut row=directory::parse_json(raw.as_bytes(),&mut Budget(job.free.0))?;
             let mut changed=false;
-            visit(&mut row,|role,v|{
+            visit(&mut row,direct,|role,v|{
                 let id=count(v)?;
-                let map=if role==Role::Plane{&planes}else{&objects};
+                let map=if matches!(role,Role::Plane|Role::Direct){&planes}else{&objects};
                 let new=*map.get(&id).ok_or(DAMAGED)?;
                 if new!=id{*v=Value::from(new);changed=true;}
                 Ok(())

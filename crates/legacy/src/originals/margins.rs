@@ -4,6 +4,8 @@
 use super::*;
 use mousedraw_canvas::{Color,Depth,Tiles,MAX_SIDE,tiles};
 use std::collections::BTreeMap;
+mod transfer;
+pub(super) use transfer::Rebase;
 
 const MISALIGNED:&str="旧版画布外像素与当前尺寸或位深不符。请先取回未修改的旧工程";
 const INVALID_MARGIN:&str="旧版画布外像素的位置、块长或附件用途无效。未更改原件";
@@ -25,8 +27,8 @@ impl Area{
     }
 }
 
-struct Strip{rect:Area,slot:usize}
-struct Blocks{offsets:Vec<usize>,data:Arc<[u8]>}
+struct Strip{rect:Area,slot:usize,record:Value}
+struct Blocks{offsets:Vec<usize>,data:Arc<[u8]>,size:[usize;2]}
 impl Blocks{
     fn decode(&self,cell:usize,w:usize,h:usize)->Result<codec::Bytes>{
         let a=*self.offsets.get(cell).ok_or(INVALID_MARGIN)?;
@@ -55,8 +57,8 @@ impl Margins{
         if raw.len()>HEAD_LIMIT{return Err(RANGE.into());}
         if !raw.contains("\"margins\"")&&!raw.contains("\\u"){return Ok(out);}
         let mut root=directory(d,b,ctx)?;
-        let Some(strips)=root.as_object_mut().ok_or(DAMAGED)?.remove("margins").filter(|v|!v.is_null())else{return Ok(out);};
-        let groups=strips.as_object().ok_or(INVALID_MARGIN)?;
+        let Some(mut strips)=root.as_object_mut().ok_or(DAMAGED)?.remove("margins").filter(|v|!v.is_null())else{return Ok(out);};
+        let groups=strips.as_object_mut().ok_or(INVALID_MARGIN)?;
         if groups.is_empty(){return Ok(out);}
         if groups.len()>1024||root["width"]!=d.width||root["height"]!=d.height
             ||(root["depth"]==16)!=(d.depth==Depth::Sixteen){return Err(MISALIGNED.into());}
@@ -67,7 +69,7 @@ impl Margins{
         for (name,pieces) in groups{
             ctx.checkpoint()?;
             let n=name.parse::<usize>().map_err(|_|INVALID_MARGIN)?;
-            let entries=pieces.as_array().filter(|v|(1..=4).contains(&v.len())).ok_or(INVALID_MARGIN)?;
+            let entries=pieces.as_array_mut().filter(|v|(1..=4).contains(&v.len())).ok_or(INVALID_MARGIN)?;
             if n>=1024||n.to_string()!=*name{return Err(INVALID_MARGIN.into());}
             b.spend(256+entries.len()*64)?;
             let mut row:Vec<Strip>=Vec::with_capacity(entries.len());
@@ -79,7 +81,8 @@ impl Margins{
                     ||shapes.insert(slot,size).is_some_and(|prior|prior!=size){
                     return Err(INVALID_MARGIN.into());
                 }
-                row.push(Strip{rect,slot});
+                value.as_object_mut().ok_or(INVALID_MARGIN)?.remove("attachment");
+                row.push(Strip{rect,slot,record:value.take()});
             }
             row.sort_by_key(|s|s.rect);
             out.rows.insert(n,row);
@@ -102,7 +105,7 @@ impl Margins{
                 offsets.push(at);
             }
             if at!=data.len(){return Err(INVALID_MARGIN.into());}
-            out.assets.insert(slot,Blocks{data,offsets});
+            out.assets.insert(slot,Blocks{data,offsets,size:[w,h]});
         }
         Ok(out)
     }
@@ -115,7 +118,7 @@ impl Margins{
         let b=other.rows.get(&next).map_or(&[][..],Vec::as_slice);
         if a.len()!=b.len(){return Ok(false);}
         for (a,b) in a.iter().zip(b){
-            if a.rect!=b.rect{return Ok(false);}
+            if a.rect!=b.rect||a.record!=b.record{return Ok(false);}
             let left=self.assets.get(&a.slot).ok_or(INVALID_MARGIN)?;
             let right=other.assets.get(&b.slot).ok_or(INVALID_MARGIN)?;
             if left.offsets!=right.offsets{return Ok(false);}
