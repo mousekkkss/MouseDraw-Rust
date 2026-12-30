@@ -22,6 +22,17 @@
 
 ## 里程碑
 
+- [stage-9f-masks](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-9f-masks) 标记 1b46ebf。[两端构建](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52728280816)生成 Windows x64 及 Android ARM64 预览，Windows 900 项测试通过。[成品窗口](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52731339027)回读水平笔画的 404 个采样点，最小化后恢复再检查，并通过编辑菜单把剪贴板 PNG 放到新图层。[Android 35 模拟器](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52728858108)检查了四笔、重开和吸色。测试均在托管主机进行。
+- 后续改动已通过[笔刷 328 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52732741972)、[蒙版及编辑 414 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52732742015)、[协作 52 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52732736525)和[界面及输入 220 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52732736410)。覆盖纸面与逐笔尖纹理、桌面状态栏可重试保存和通道切换、平板图层多选及两条绘制路径的取消。各组可能包含相同用例。[性能记录](acceptance.md)另列图像笔尖、连续八笔与蒙版缓存配对测试。
+- [原稿 169 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52732490426)和[编辑 111 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52732490505)覆盖从旧版与原生裁剪快照另取原件，验证撤销、重开与源数据不变。[安卓 JVM](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52732712634)增加同一手写笔编号复用后的过期抬笔和取消事件。
+- [stage-9e-originals](https://github.com/mousekkkss/MouseDraw-Rust/tree/stage-9e-originals) 标记 f82ee9c。通过[共享检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52721754205)、[两端预览与 857 项 Windows 测试](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52722044288)和[独立桌面回读](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52725802692)，重开提取的 404 个采样点与预期一致。此标签早于之后的笔刷、蒙版和素材面板改动。
+- [蒙版相关 298 项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52725577271)覆盖跨图块高斯羽化、半径边界、默认白色蒙版、撤销、样式和导出。[Android 再次启动](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52725298584)复查四笔和取色，额外覆盖系统文件导入标识、完成后释放、无关缓存保留。
+
+- [Android 35 三进程检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52723952830)通过。模拟手指在前景色圆点按下，拖至白纸实时预览，返回工具栏释放后保留红色。模拟笔在按下和抬起之间不发移动事件，分别成功取到白纸和笔迹。重开前后的四笔、回车打开、全屏切换、单工程和恢复副本检查也通过。
+- [桌面菜单渲染](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52724208309)包含宽屏、分屏、小窗口、图像与窗口菜单。[143 项输入检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52724208231)含倾角轮廓、变换、手指吸色、菜单内滚动与画布缩放隔离。[107 项编辑检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52723277741)含真实主菜单点击、整图翻转和旋转、隐藏图层、选区、撤销及录制。
+- [图像与原件检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52725299370)和[工作台检查](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52725298146)涵盖内嵌工程、旧版裁剪原稿、参考图、来源隔离、另存确认及取消。旧程序的真实用户文件仍待核对。
+- [1,796 项检查及 192 张合成画面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52719741822)覆盖[原稿显影](camera.md)横屏和竖屏、合成传感器数据和可取消的参数预览。更早的 [Windows 窗口回读](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52716917106)中，最小化恢复前后均保留 404 个变化像素。
+
 - [安卓跨进程验证](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715658144)通过。Android 35 x86_64 模拟器内实际拒绝并发写入、释放后重试，另在原生应用中新建并反复写入同一工程。旋转、切后台、无测试组件启动后，在不同进程点开原件核对了三笔。另核对主设置和上版设置两份文件存在且非空。文件锁与工程目录修复已包含在 [53c9143 双端预览](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52714628044)。同步验证的 Windows 837 项含隔离桌面上的实际剪贴板交接，覆盖 16 位 PNG、带透明通道的 Windows 位图、过期请求和取消。
 - [1,753 项检查及 190 张界面](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715655662)含三工具的合成纸纹参数、图案、闭合填色、旧预设与动作重放，以及多页和 CMYK 透明 TIFF。另见[同机分项](https://github.com/mousekkkss/MouseDraw-Rust/actions/runs/52715966894)。重复纹理坐标的倒数算法部分场景慢于原实现，保留在对照测试中。
 
