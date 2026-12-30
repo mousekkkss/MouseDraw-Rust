@@ -2,6 +2,12 @@ name: Android emulator smoke test
 
 on:
   workflow_dispatch:
+    inputs:
+      extended:
+        description: Validate another save, gallery transition and a third launch
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -103,6 +109,7 @@ jobs:
         timeout-minutes: 10
         env:
           MOUSEDRAW_LOCK_TEST: '1'
+          MOUSEDRAW_EXTENDED_TEST: ${{ inputs.extended && '1' || '0' }}
         run: python3 tools/emulator-smoke.py
       - name: Inspect the synthetic preview on failure
         if: failure()

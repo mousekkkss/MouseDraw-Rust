@@ -29,12 +29,14 @@ SAVE_CHECKS = (
     "checkpoint", "settings", "alive",
 )
 READ_CHECKS = ("started", "gallery", "reopen", "latest", "alive")
+CONTINUE_CHECKS = (*READ_CHECKS[:-1], "fourth", "library", "settled", "alive")
+VERIFY_CHECKS = (*READ_CHECKS[:-1], "allfour", "settled", "alive")
 OUT = Path("out/emulator-smoke")
 SUMMARY: list[str] = []
 METRICS = {
     "last_levels", "last_paper", "last_red", "last_bands", "last_width", "last_height",
     "last_pauses", "last_resumes", "last_instances", "last_surface", "last_capture",
-    "last_upper", "last_middle", "last_lower",
+    "last_upper", "last_middle", "last_lower", "last_added", "last_lines",
 }
 SURFACES = {
     "0": "no callback", "1": "no view", "2": "focus elsewhere", "3": "hidden",
@@ -181,9 +183,13 @@ class Emulator:
         report("Document and recovery writes refused contention, then retried without losing pixels")
 
     def instrument(self, phase: str) -> str:
-        expected = SAVE_CHECKS if phase == "save" else READ_CHECKS
-        report("Creating a synthetic document" if phase == "save"
-               else "Reopening the synthetic document in a different process")
+        expected, description = {
+            "save": (SAVE_CHECKS, "Creating a synthetic document"),
+            "read": (READ_CHECKS, "Reopening the synthetic document in a different process"),
+            "continue": (CONTINUE_CHECKS, "Reopening, drawing a fourth stroke and returning to the gallery"),
+            "verify": (VERIFY_CHECKS, "Reloading the same project and checking four separate strokes"),
+        }[phase]
+        report(description)
         output = self.command("shell", "am", "instrument", "-w", "-r", "--no-window-animation",
                               "-e", "mdPhase", phase, RUNNER, timeout=210, required=False)
         checks = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmoke=([a-z_]{1,36})\.(\d{1,9})\s*$", output)
@@ -234,10 +240,17 @@ class Emulator:
         # Do not reinstall or clear the app. The next instrumented process
         # must choose its one fresh project from disk through the real gallery.
         self.command("shell", "am", "force-stop", APP)
-        reader = self.instrument("read")
+        extended = os.environ.get("MOUSEDRAW_EXTENDED_TEST") in ("true", "1")
+        reader = self.instrument("continue" if extended else "read")
         if reader in (writer, initial):
             raise Failed("The saved document check did not use a new process")
         report("All three synthetic strokes survived the process restart")
+        if extended:
+            self.command("shell", "am", "force-stop", APP)
+            final = self.instrument("verify")
+            if final in (reader, writer, initial):
+                raise Failed("The continuation check did not use a new process")
+            report("The single original project retained four strokes without an active recovery copy")
 
 
 def main() -> None:

@@ -27,6 +27,9 @@ import android.view.inspector.WindowInspector;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -83,9 +86,10 @@ public final class PreviewSmoke extends Instrumentation {
         Bundle result = new Bundle();
         try {
             check(APP.equals(getTargetContext().getPackageName()));
-            check("save".equals(phase) || "read".equals(phase));
-            // Only the default document and the settings pair produced in
-            // this clean AVD. Never enumerate, open or read files here.
+            check("save".equals(phase) || "read".equals(phase)
+                    || "continue".equals(phase) || "verify".equals(phase));
+            // Only metadata in this disposable installation. No file body
+            // is opened by the test, even in extended verification.
             File root = getTargetContext().getFilesDir().getCanonicalFile();
             project = new File(root, "Projects/未命名工程.mds");
             check(project.getCanonicalFile().equals(project));
@@ -146,8 +150,15 @@ public final class PreviewSmoke extends Instrumentation {
         requestOrientation(true);
         Frame gallery = await(true, f -> f.width >= 1000 && f.height >= 520);
         progress(stage, gallery.levels);
-        if ("read".equals(phase)) {
-            verifyReopened(gallery);
+        if (!"save".equals(phase)) {
+            Frame loaded = verifyReopened(gallery);
+            if ("continue".equals(phase)) continueDrawing(loaded);
+            if ("verify".equals(phase)) {
+                stage = "allfour";
+                check(loaded.fourStrokes());
+                progress(stage, loaded.added);
+                ensureSettled();
+            }
             return;
         }
         // The pinned 160 dpi AVD uses the landscape gallery header.
@@ -253,7 +264,7 @@ public final class PreviewSmoke extends Instrumentation {
         throw new AssertionError();
     }
 
-    private void verifyReopened(Frame gallery) throws Exception {
+    private Frame verifyReopened(Frame gallery) throws Exception {
         // Wait for the real cover and the Open button rather than sending a
         // keyboard event to an asynchronous, possibly still empty gallery.
         stage = "reopen";
@@ -275,6 +286,59 @@ public final class PreviewSmoke extends Instrumentation {
         stage = "latest";
         check(loaded.upper >= 150 && loaded.upperBands >= 6);
         progress(stage, loaded.upper);
+        return loaded;
+    }
+
+    private void continueDrawing(Frame loaded) throws Exception {
+        stage = "fourth";
+        check(loaded.added < 100);
+        draw(loaded, .525f);
+        Frame changed = await(true, f -> f.red > loaded.red + 150 && f.fourStrokes());
+        progress(stage, changed.added);
+
+        // Tap the tablet's library mark in the real top toolbar. This path
+        // asks the ordinary workspace to flush edits before leaving.
+        stage = "library";
+        tap(changed.left + 46, changed.top + 27);
+        Frame cover = await(true, f -> f.differsFrom(changed)
+                && f.projectCard() && f.lines >= 4);
+        progress(stage, cover.lines);
+        ensureSettled();
+    }
+
+    // Inspect only active MDS names in the two known directories in this
+    // clean emulator. No traversal, decoded content or file name reporting.
+    private boolean singleProject(Path root) throws Exception {
+        int count = 0;
+        for (String name : new String[] {"Projects", "Recovery"}) {
+            Path directory = root.resolve(name);
+            if (name.equals("Recovery") && Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)) continue;
+            check(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS));
+            try (var entries = Files.newDirectoryStream(directory, "*.mds")) {
+                for (Path path : entries) {
+                    if (!path.equals(project.toPath())) return false;
+                    check(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS));
+                    count++;
+                }
+            }
+        }
+        return count == 1;
+    }
+
+    private void ensureSettled() throws Exception {
+        stage = "settled";
+        Path root = getTargetContext().getFilesDir().getCanonicalFile().toPath();
+        long end = SystemClock.uptimeMillis() + 6000;
+        int stable = 0;
+        do {
+            SystemClock.sleep(200);
+            stable = singleProject(root) ? stable + 1 : 0;
+            if (stable == 3) {
+                progress(stage, 1);
+                return;
+            }
+        } while (SystemClock.uptimeMillis() < end);
+        throw new AssertionError();
     }
 
     private void requestOrientation(boolean landscape) {
@@ -378,6 +442,8 @@ public final class PreviewSmoke extends Instrumentation {
             progress("last_upper", last.upper);
             progress("last_middle", last.middle);
             progress("last_lower", last.lower);
+            progress("last_added", last.added);
+            progress("last_lines", last.lines);
         }
         throw new AssertionError();
     }
@@ -440,6 +506,12 @@ public final class PreviewSmoke extends Instrumentation {
         final int[] grid = new int[20 * 12];
         int levels, paper, red, lower, middle, upper, bands, upperBands;
         int openX, openY;
+        int added, addedBands, lines;
+
+        boolean fourStrokes() {
+            return paper > 75 && upper >= 150 && middle - added >= 150 && lower >= 150
+                    && added >= 150 && upperBands >= 6 && addedBands >= 6 && lines >= 4;
+        }
 
         boolean projectCard() {
             return openX != 0 && openY != 0 && paper >= 25 && paper < 70
@@ -473,12 +545,13 @@ public final class PreviewSmoke extends Instrumentation {
             }
             int total = 0, covered = 0, newest = 0;
             int buttonRows = 0, centerX = 0, centerY = 0;
+            int extra = 0, previousInk = -100;
             for (int y = 0; y < height; y++) {
                 bitmap.getPixels(row, 0, width, 0, y, width, 1);
                 // Only the lower center, where the gallery puts Open below
                 // the title and project metadata. Exclude the footer.
                 boolean seekButton = y > height * .82f && y < height * .93f;
-                int first = width, last = -1, solid = 0;
+                int first = width, last = -1, solid = 0, line = 0;
                 for (int x = 0; x < width; x++) {
                     int r = Color.red(row[x]), g = Color.green(row[x]), b = Color.blue(row[x]);
                     grey[(r + 2 * g + b) / 4] = true;
@@ -494,7 +567,12 @@ public final class PreviewSmoke extends Instrumentation {
                     if (Math.min(Math.min(r, b), g) > 175) paper++;
                     if (r > g + 32 && r > b + 25) {
                         red++;
+                        line++;
                         int stripe = 1 << (x * 25 / width);
+                        if (y >= height * .503f && y <= height * .55f) {
+                            added++;
+                            extra |= stripe;
+                        }
                         if (y > height * .55f) lower++;
                         else if (y >= height * .43f) middle++;
                         else {
@@ -503,6 +581,10 @@ public final class PreviewSmoke extends Instrumentation {
                         }
                         covered |= stripe;
                     }
+                }
+                if (line >= width * .04f) {
+                    if (y - previousInk > height * .006f) lines++;
+                    previousInk = y;
                 }
                 if (solid > width * .052f && last - first < width * .17f) {
                     centerX += (first + last) / 2;
@@ -519,6 +601,7 @@ public final class PreviewSmoke extends Instrumentation {
             paper = paper * 100 / Math.max(total, 1);
             bands = Integer.bitCount(covered);
             upperBands = Integer.bitCount(newest);
+            addedBands = Integer.bitCount(extra);
         }
     }
 
