@@ -114,7 +114,17 @@ mod tests {
             desk.gallery.open = false;
             let key = desk.projects.current.key;
             let revision = desk.editor.revision();
-            assert!(desk.run_command(238));
+            let prior = desk.requests.len();
+            for (pressed, repeat) in [(true, false), (true, true), (false, false)] {
+                desk.event(crate::Event::Ui(egui::Event::Key {
+                    key: egui::Key::F11,
+                    physical_key: Some(egui::Key::F11),
+                    pressed,
+                    repeat,
+                    modifiers: egui::Modifiers::default(),
+                }));
+            }
+            assert_eq!(desk.requests.len(), prior + 1);
             assert!(matches!(desk.requests.pop(), Some(Request::Window(WindowOp::ToggleFullscreen))));
             assert!(!desk.shell.fullscreen && !desk.focus);
             desk.event(crate::Event::WindowState {

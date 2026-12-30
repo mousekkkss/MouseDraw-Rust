@@ -4,6 +4,22 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public final class ViewportChangeTest {
+    @Test public void shiftingAUniformGestureMarginRetiresOldLocalCoordinatesOnlyOnce() {
+        ViewportChange v = new ViewportChange();
+        assertFalse(v.positionChanged(28, 24));
+        assertFalse(v.update(1260, 720, 1.5f));
+        assertFalse(v.positionChanged(28, 24));
+        assertFalse(v.update(1260, 720, 1.5f));
+        assertTrue(v.positionChanged(0, 24));
+        assertFalse(v.positionChanged(0, 24));
+        assertTrue(v.positionChanged(0, 52));
+        assertFalse(v.positionChanged(0, 52));
+        v.reset();
+        assertFalse(v.positionChanged(42, 60));
+        assertFalse(v.update(1260, 720, 1.5f));
+        assertFalse(v.positionChanged(42, 60));
+    }
+
     @Test public void halfTurnOrSameSizeDisplayMoveEndsContactButRateOnlyChangeDoesNot() {
         ViewportChange viewport = new ViewportChange();
         DevicePolicy policy = new DevicePolicy();

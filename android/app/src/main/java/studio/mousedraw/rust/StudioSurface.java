@@ -46,6 +46,9 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         displays = context.getSystemService(DisplayManager.class);
         power = context.getSystemService(PowerManager.class);
         getHolder().addCallback(this);
+        addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (viewport.positionChanged(left, top)) endCoordinates();
+        });
         setFocusable(true);
         setFocusableInTouchMode(true);
         if (Build.VERSION.SDK_INT >= 33) setAutoHandwritingEnabled(false);
