@@ -10,6 +10,12 @@ mod descriptor_cache;
 pub mod effect;
 pub mod style;
 mod style_bounds;
+/// Release disposable layer programs and mask samples on memory pressure.
+pub fn trim_layer_caches() {
+    effect::trim_descriptors();
+    style::trim_descriptors();
+    feather::trim();
+}
 pub mod vector_mask;
 pub mod feather;
 pub mod history;

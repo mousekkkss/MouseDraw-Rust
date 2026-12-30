@@ -381,7 +381,7 @@ impl Desk {
                 }
             }
             Event::MemoryPressure => {
-                mousedraw_canvas::feather::trim();
+                mousedraw_canvas::trim_layer_caches();
                 self.ai.pressure();
                 self.projects.tabs_ui.release_textures();
                 self.gallery.release_textures();

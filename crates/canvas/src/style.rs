@@ -48,6 +48,10 @@ thread_local! {
         RefCell::new(crate::descriptor_cache::Cache::new());
 }
 
+pub(super) fn trim_descriptors() {
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
 #[cfg(test)]
 pub(super) fn reference_cache(enabled: bool) {
     CACHE.with(|c| c.borrow_mut().reference(if enabled { 128 } else { 0 }));

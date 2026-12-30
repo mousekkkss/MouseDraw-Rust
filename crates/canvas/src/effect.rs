@@ -68,6 +68,10 @@ fn parse(data:&Arc<str>,old:bool)->Memo{
     result.program=model.and_then(|a|Program::compile(Arc::new(a)).ok()).map(Arc::new);
     result
 }
+pub(super) fn trim_descriptors() {
+    CACHE.with(|c| c.borrow_mut().clear());
+}
+
 #[cfg(test)]
 pub(super) fn reference_cache(enabled: bool) {
     CACHE.with(|c| c.borrow_mut().reference(if enabled { 24 } else { 0 }));

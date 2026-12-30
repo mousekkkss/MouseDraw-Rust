@@ -33,6 +33,10 @@ pub(crate) struct Cache<T> {
 }
 
 impl<T> Cache<T> {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::new();
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             entries: HashMap::new(),
