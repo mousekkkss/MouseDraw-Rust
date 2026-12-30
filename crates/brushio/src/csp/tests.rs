@@ -1,5 +1,6 @@
 use super::*;
 use crate::tests::{alpha_image, zip};
+use mousedraw_ink::{Color, InkPoint, PreviewSampler, Stroke, Surface, Tool};
 
 fn varint(n: usize) -> Vec<u8> {
     assert!(n < 16_384);
@@ -199,6 +200,174 @@ fn put(bytes: &mut [u8], offset: usize, value: usize) {
     bytes[offset..offset + 4].copy_from_slice(&(value as u32).to_be_bytes());
 }
 
+fn sensors(bits: usize, pressure: usize, tilt: usize, speed: usize, floor: usize) -> Vec<u8> {
+    let mut bytes = vec![0;44];
+    for (offset, value) in [(0,44),(8,bits),(12,pressure),(16,tilt),(20,speed),(24,floor)] {
+        put(&mut bytes,offset,value);
+    }
+    bytes
+}
+
+fn fixture(params: Vec<(&str, Value)>) -> Vec<u8> {
+    // Replace only the synthetic Variant table, keeping the same Node
+    // and three-word monochrome image in the two other ordinary leaf pages.
+    let mut data = synthetic();
+    let mut fields = vec![number(3), number(16)];
+    let mut sql = "CREATE TABLE Variant(VariantID INTEGER, BrushSize INTEGER".to_owned();
+    for (name, value) in params {
+        sql.push_str(&format!(", {name} BLOB"));
+        fields.push(value);
+    }
+    sql.push(')');
+    data[100..1024].fill(0);
+    leaf(&mut data[..1024],100,&[
+        table("Node","CREATE TABLE Node(NodeName TEXT, NodeVariantId INTEGER, NodeInitVariantID INTEGER)",2),
+        table("Variant",&sql,3),
+        table("MaterialFile","CREATE TABLE MaterialFile(OriginalPath TEXT, FileData BLOB)",4),
+    ]);
+    data[2048..3072].fill(0);
+    leaf(&mut data[2048..3072],0,&[entry(1, fields)]);
+    data
+}
+
+struct Line([Color;48]);
+
+impl Surface for Line {
+    fn size(&self) -> [u32;2] { [48,1] }
+    fn row(&self,x:u32,y:u32)->&[Color] {
+        assert_eq!(y,0);
+        &self.0[x as usize..]
+    }
+    fn row_mut(&mut self,x:u32,y:u32)->&mut [Color] {
+        assert_eq!(y,0);
+        &mut self.0[x as usize..]
+    }
+}
+
+#[test]
+fn sut_and_sutg_channels_drive_distinct_ink_and_spacing_at_both_depths() {
+    let raw = fixture(vec![
+        ("BrushInterval",number(25)),
+        ("BrushIntervalEffector",blob(&sensors(32,0,0,0,100))),
+        ("BrushFlowEffector",blob(&sensors(16,0,0,0,100))),
+        ("BrushOpacityEffector",blob(&sensors(16,50,0,0,100))),
+        ("BrushThicknessEffector",blob(&sensors(32,0,0,0,100))),
+        ("BrushRotationEffector",number(16)),
+    ]);
+    let b = crate::import("sample.sut", &raw).unwrap().remove(0).brush;
+    let group = zip(&[("a.sut",&raw)]);
+    assert_eq!(crate::import("sample.sutg",&group).unwrap()[0].brush,b);
+    assert!(!b.pressure_opacity && !b.tilt);
+    assert_eq!(b.controls.angle,InputSource::Pressure);
+    assert_eq!(b.controls.angle_range,2.*PI);
+    assert!(b.dynamics.flow.0.is_empty());
+    assert_eq!(b.controls.spacing[0].source,InputSource::Tilt);
+    for sixteen in [false,true] {
+        let pen = b.clone().for_precision(sixteen);
+        let mut field = Line([[0;4];48]);
+        let mut sampler = PreviewSampler::new(pen.clone(),Tool::Brush,[65535;4],2,field.size());
+        let mut stroke = Stroke::new(pen,Tool::Brush,[65535;4],2);
+        for (i,expected) in [24576,36864].into_iter().enumerate() {
+            let p = InkPoint { tilt_x:b.max_tilt * 0.5,
+                ..InkPoint::new(20.5 + 2. * i as f32, 0.5, 0.5, i as u64 * 4000) };
+            let mut preview = Vec::new();
+            sampler.push_into(p,&mut preview);
+            let dabs = stroke.push(p,&mut field);
+            assert_eq!(preview,dabs);
+            assert_eq!(dabs.len(),1);
+            let d = dabs[0];
+            assert_eq!((d.radius,d.ratio,d.angle,d.flow,d.ceiling),(8.,0.5,PI,0.5,0.75));
+            assert_eq!(field.0[21][3],expected);
+        }
+    }
+}
+
+#[test]
+fn invalid_offsets_preserve_other_sensor_graphs_and_their_minima() {
+    let mut bytes = sensors(240,25,50,10,75);
+    put(&mut bytes,32,u32::MAX as usize);
+    put(&mut bytes,36,44);
+    for value in [12_u32,4,16] { bytes.extend(value.to_be_bytes()); }
+    for value in [0_f64,0.,0.5,0.25,0.5,0.75,1.,1.] { bytes.extend(value.to_be_bytes()); }
+    let raw = fixture(vec![
+        ("BrushSizeEffector",blob(&bytes)),
+        ("BrushOpacityEffector",blob(&[1,2,3])),
+        ("BrushFlowEffector",blob(&sensors(128,0,0,0,40))),
+    ]);
+    let preset = crate::import("multi.sut",&raw).unwrap().remove(0);
+    assert!(preset.warnings.iter().any(|s|s.contains("线性响应")));
+    let b = preset.brush;
+    assert!(!b.pressure_size && !b.tilt && b.controls.opacity.is_empty());
+    assert_eq!(b.controls.size.len(),3);
+    let main = &b.controls.size[0];
+    assert_eq!((main.source,main.minimum,main.jitter),(InputSource::Pressure,0.25,0.25));
+    assert_eq!(main.curve.sample(0.5),0.5);
+    let tilt = &b.controls.size[1];
+    assert_eq!((tilt.source,tilt.minimum,tilt.jitter),(InputSource::Tilt,0.5,0.));
+    let speed = &b.controls.size[2];
+    assert_eq!((speed.source,speed.minimum,speed.jitter),(InputSource::Speed,0.1,0.));
+    assert_eq!(speed.curve.sample(0.5),0.25);
+    assert!(speed.curve.sample(0.5001)>0.74);
+    assert_eq!(b.controls.flow[0].source,InputSource::Off);
+    assert_eq!(b.controls.flow[0].jitter,0.6);
+    assert_eq!(b.flow_jitter,0.);
+    assert!(!b.supports_ink6());
+}
+
+#[test]
+fn sut_spray_and_secondary_channels_have_independent_amounts() {
+    let raw = fixture(vec![
+        ("BrushUseSpray",number(1)),("BrushSpraySize",number(4)),
+        ("BrushSprayDensity",number(8)),("BrushSprayDensityEffector",blob(&sensors(16,0,0,0,100))),
+        ("BrushSpraySizeEffector",blob(&sensors(32,0,50,0,100))),
+        ("DualUseBrush",number(1)),("DualSize",number(8)),("DualInterval",number(55)),
+        ("DualFlow",number(75)),("DualRotationEffector",number(64)),
+        ("DualUseSpray",number(1)),("DualSprayDensity",number(6)),
+        ("DualSizeEffector",blob(&sensors(16,25,0,0,100))),
+    ]);
+    let b = crate::import("particles.sut",&raw).unwrap().remove(0).brush;
+    assert_eq!((b.size,b.scatter,b.count),(4.,2.,8));
+    assert!(b.independent_dual());
+    let secondary = b.dual.as_ref().unwrap();
+    assert_eq!((secondary.strength,secondary.scale),(1.,0.5));
+    let train = secondary.independent.as_ref().unwrap();
+    assert_eq!((train.press,train.follow,train.count,train.flow,train.spacing),(false,true,6,0.75,0.55));
+    assert_eq!(train.diameter[0].minimum,0.25);
+    let mut line = Line([[0;4];48]);
+    let mut pen = Stroke::new(b,Tool::Brush,[65535;4],8);
+    let dabs = pen.push(InkPoint::new(24.5,0.5,0.5,0),&mut line);
+    assert_eq!(dabs.len(),4);
+    assert!(dabs.iter().all(|d|d.radius==1.));
+}
+
+#[test]
+fn sheet_drivers_do_not_rewrite_samples_or_change_wet_brush_smudge_pull() {
+    for moving in [false,true] {
+        let flags = if moving {16} else {0};
+        let raw = fixture(vec![
+            ("TextureImage",string("tip")), ("TextureDensity",number(80)),
+            ("TextureDensityEffector",blob(&sensors(flags,25,0,0,100))),
+            ("TextureCompositeMode",number(1)), ("TextureBrightness",number(15)),
+            ("TextureContrast",number(25)), ("BrushUseWaterColor",number(1)),
+            ("ColorStretch",number(84)), ("BrushChangeStrokeColor",number(1)),
+        ]);
+        let p = crate::import("paper.sut",&raw).unwrap().remove(0);
+        let b = p.for_tool(Tool::Brush);
+        assert_eq!(b.texture.as_ref().unwrap().coverage(), &[21,64580,201]);
+        assert_eq!(b.drag,0.84);
+        let smudge = p.for_tool(Tool::Smudge);
+        assert_eq!((smudge.drag,smudge.smudge_strength),(0.5,0.55));
+        assert!(!b.color_per_tip);
+        let recipe = b.controls.paper_recipe.as_ref().unwrap();
+        assert_eq!((recipe.invert,recipe.mode,recipe.brightness,recipe.contrast),
+            (true,PaperBlend::Subtract,0.15,0.25));
+        assert_eq!((b.paper.is_some(),recipe.per_tip,recipe.after_stroke),(!moving,moving,false));
+        if moving {
+            assert_eq!(recipe.depth[0].minimum,0.25);
+        }
+    }
+}
+
 fn named(bytes: &mut [u8], offset: usize, name: &str) {
     put(bytes, offset, name.len());
     for (index, ch) in name.encode_utf16().enumerate() {
@@ -263,7 +432,7 @@ fn tool_keeps_only_declared_plain_records_and_checks_chunk_integrity() {
             ),
             table(
                 "Variant",
-                "CREATE TABLE Variant(VariantID INTEGER, BrushSize INTEGER, BrushPatternImageArray TEXT)",
+                "CREATE TABLE Variant(VariantID INTEGER, BrushSize INTEGER, BrushPatternImageArray TEXT, BrushFlowEffector BLOB, BrushOpacityEffector BLOB)",
                 4,
             ),
         ],
@@ -276,7 +445,8 @@ fn tool_keeps_only_declared_plain_records_and_checks_chunk_integrity() {
     leaf(
         &mut chain[start + 8192..start + 12288],
         0,
-        &[entry(1, vec![number(5), number(60), string("plain/tip")])],
+        &[entry(1, vec![number(5), number(60), string("plain/tip"),
+            blob(&sensors(16,20,0,0,100)), blob(&sensors(32,0,55,0,100))])],
     );
     for i in 0..4 {
         let offset = 7168 + i * 4096;
@@ -287,6 +457,9 @@ fn tool_keeps_only_declared_plain_records_and_checks_chunk_integrity() {
     let preset = crate::import("archive.tool", &file).unwrap().remove(0);
     assert_eq!(preset.name, "工具页");
     assert_eq!(preset.brush.size, 60.0);
+    assert_eq!(preset.brush.controls.flow[0].minimum,0.2);
+    assert_eq!(preset.brush.controls.opacity[0].source,InputSource::Tilt);
+    assert_eq!(preset.brush.controls.opacity[0].minimum,0.55);
     assert_eq!(preset.brush.tip.unwrap().coverage(), &[0, 1212, 55000]);
     let last = file.len() - 17;
     file[last] ^= 1;

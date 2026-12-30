@@ -11,7 +11,10 @@ use super::{
     archive::Pack,
     mask::{self, Use},
 };
-use mousedraw_ink::{Brush, Curve, DualTip, SequenceMode, Texture, TipSequence};
+use mousedraw_ink::{
+    Brush, Contact, Curve, Driver, DualStroke, DualTip, InputSource, Paper, PaperBlend, PaperRecipe,
+    Sampling, SequenceMode, Texture, TipSequence,
+};
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
@@ -185,60 +188,70 @@ fn curve(data: &[u8], offset: usize, low: f32) -> Parse<Curve> {
     Ok(Curve(result))
 }
 
-fn effector(b: &mut Brush, key: &str, data: &[u8], notes: &mut Preset) -> Parse<()> {
+// Parse all sensor terms before changing the brush. Offset errors affect
+// only the corresponding graph, not the other channels in the same record.
+fn drivers(field: &Field, notes: &mut Preset) -> Vec<Driver> {
+    let parsed = match field {
+        Field::Null | Field::Integer(0) => return Vec::new(),
+        Field::Float(n) if *n == 0. => return Vec::new(),
+        Field::Bytes(data) => effector(data, notes),
+        _ => Err("动态参数格式无法识别".into()),
+    };
+    parsed.unwrap_or_else(|_| {
+        notes.warn("部分动态输入无法读取，请核对压感与速度设置");
+        Vec::new()
+    })
+}
+
+fn effector(data: &[u8], notes: &mut Preset) -> Parse<Vec<Driver>> {
     let header = be(data, 0)?;
     if !(44..=1024).contains(&header) || header > data.len() {
         return Err("不支持的动态参数结构".into());
     }
     let enabled = be(data, 8)?;
-    let d = &mut b.dynamics;
-    for (bit, pos, at) in [(16, 12, 32), (32, 16, 0), (64, 20, 36)] {
-        if enabled & bit == 0 {
-            continue;
-        }
-        let low = (be(data, pos)? as i32 as f32 / 100.0).clamp(0.0, 1.0);
+    let fraction = |i| -> Parse<f32> {
+        Ok((be(data, i)? as i32 as f32 / 100.).clamp(0., 1.))
+    };
+    let mut terms = Vec::new();
+    for (bit, source, pos, at) in [
+        (16, InputSource::Pressure, 12, 32),
+        (32, InputSource::Tilt, 16, 0),
+        (64, InputSource::Speed, 20, 36),
+    ] {
+        if enabled & bit == 0 { continue; }
         let offset = if at == 0 { 0 } else { be(data, at)? };
-        if offset > 0 && (offset < 44 || offset > data.len()) {
-            return Err("动态曲线偏移无效".into());
-        }
-        if offset != 0 && be(data, offset + 4)? > 128 {
-            notes.warn("超长动态曲线保留 128 个控制点");
-        }
-        let range = if key == "BrushSizeEffector" && bit == 16 {
-            b.minimum_size = low;
-            0.0
+        let shape = if offset == 0 {
+            Curve::default()
+        } else if offset >= 44 && let Ok(shape) = curve(data, offset, 0.) {
+            if be(data, offset + 4)? > 128 {
+                notes.warn("超长动态曲线保留 128 个控制点");
+            }
+            shape
         } else {
-            low
+            notes.warn("动态曲线无效，已保留输入来源和下限并改用线性响应");
+            Curve::default()
         };
-        let shape = curve(data, offset, range)?;
-        match (key, bit) {
-            ("BrushSizeEffector", 16) => d.size = shape,
-            ("BrushSizeEffector", 32) => {
-                d.tilt_size = shape;
-                b.tilt = true;
-            }
-            ("BrushSizeEffector", 64) => d.velocity_size = shape,
-            ("TextureDensityEffector", 16) => d.texture = shape,
-            ("TextureDensityEffector", 32) => d.tilt_texture = shape,
-            ("TextureDensityEffector", 64) => d.velocity_texture = shape,
-            (_, 16) => d.flow = shape,
-            (_, 32) => {
-                d.tilt_flow = shape;
-                b.tilt = true;
-            }
-            (_, 64) => d.velocity_flow = shape,
-            _ => {}
-        }
+        terms.push(Driver { source, minimum: fraction(pos)?, curve: shape, ..Default::default() });
     }
     if enabled & 128 != 0 {
-        let amount = 1.0 - (be(data, 24)? as i32 as f32 / 100.0).clamp(0.0, 1.0);
-        if key == "BrushSizeEffector" {
-            b.size_jitter = amount;
-        } else {
-            b.flow_jitter = amount;
+        let jitter = 1. - fraction(24)?;
+        if jitter > 0. {
+            if terms.is_empty() {
+                terms.push(Driver::default());
+            }
+            terms[0].jitter = jitter;
         }
     }
-    Ok(())
+    Ok(terms)
+}
+
+fn gap(auto: i64, fixed: f32) -> f32 {
+    match auto {
+        1 => 0.25,
+        2 => 0.1,
+        3 => 0.04,
+        _ => fixed.clamp(0.005, 5.),
+    }
 }
 
 fn convert(
@@ -273,13 +286,10 @@ fn convert(
         hardness: percent("BrushHardness", 1.0),
         ratio: percent("BrushThickness", 1.0),
         angle: angle.to_radians(),
-        spacing: match integer("BrushAutoIntervalType") {
-            1 => 0.25,
-            2 => 0.1,
-            3 => 0.04,
-            _ => percent("BrushInterval", 0.1),
-        },
+        spacing: gap(integer("BrushAutoIntervalType"), percent("BrushInterval", 0.1)),
         stabilization: scalar("BrushRevision", scalar("FlickerReduction", 0.0)) / 20.0,
+        contact: Contact::Legacy,
+        smudge_strength: super::settings::SMUDGE_POWER as f32,
         pressure_size: false,
         minimum_size: percent("BrushSizeMin", 0.02),
         follow_direction: rotate & 64 != 0 || active("BrushRibbon"),
@@ -291,6 +301,13 @@ fn convert(
         },
         ..Default::default()
     };
+    // ColorStretch is a paint pickup delay. It must not change the pull of
+    // the separate smudge tool when this preset is selected there.
+    preset.smudge_drag = Some(0.5);
+    if rotate & (16 | 32 | 64) == 16 {
+        b.controls.angle = InputSource::Pressure;
+        b.controls.angle_range = 2. * PI;
+    }
     if active("BrushSizeUnit") {
         preset.warn("物理单位尺寸按像素近似");
     }
@@ -344,24 +361,26 @@ fn convert(
             });
         }
     }
-    for key in [
-        "BrushSizeEffector",
-        "BrushFlowEffector",
-        "BrushOpacityEffector",
-        "TextureDensityEffector",
-    ] {
-        if let Some(raw) = field(key).bytes()
-            && effector(&mut b, key, raw, &mut preset).is_err()
-        {
-            preset.warn("部分动态输入无法读取，请核对压感与速度设置");
-        }
+    let mut diameter = drivers(field("BrushSizeEffector"), &mut preset);
+    if diameter.len() == 1 && diameter[0].source == InputSource::Pressure && diameter[0].jitter == 0. {
+        // Keep the legacy single-pressure channel editable in the basic UI.
+        let pressure = diameter.remove(0);
+        b.minimum_size = pressure.minimum;
+        b.pressure_size = true;
+        b.dynamics.size = pressure.curve;
+    } else {
+        b.controls.size = diameter;
     }
+    b.controls.flow = drivers(field("BrushFlowEffector"), &mut preset);
+    b.controls.opacity = drivers(field("BrushOpacityEffector"), &mut preset);
+    b.controls.spacing = drivers(field("BrushIntervalEffector"), &mut preset);
+    b.controls.roundness = drivers(field("BrushThicknessEffector"), &mut preset);
     if !fallback("TextureImage") && percent("TextureDensity", 1.0) > 0.0 {
         b.texture = pool
             .images(
                 field("TextureImage"),
                 Use::Paper,
-                !active("TextureReverseDensity"),
+                false,
                 false,
                 &mut preset,
                 budget,
@@ -369,8 +388,31 @@ fn convert(
             .pop();
         if b.texture.is_some() {
             b.texture_strength = percent("TextureDensity", 1.0);
-            b.texture_scale = percent("TextureScale2", percent("TextureScale", 1.0));
+            b.texture_scale = percent("TextureScale2", percent("TextureScale", 1.0)).clamp(0.06,4.);
             b.texture_angle = scalar("TextureRotate", 0.0).to_radians();
+            let depth = drivers(field("TextureDensityEffector"), &mut preset);
+            let per_tip = active("TextureForPlot") || !depth.is_empty();
+            let material = active("BrushUseWaterColor") && !per_tip;
+            if material {
+                b.paper = Some(Paper::default());
+            }
+            let mode = match integer("TextureCompositeMode") {
+                1 => PaperBlend::Subtract,
+                0 => PaperBlend::Multiply,
+                _ => {
+                    preset.warn("纸纹使用相乘覆盖");
+                    PaperBlend::Multiply
+                }
+            };
+            b.controls.paper_recipe = Some(PaperRecipe {
+                per_tip, depth, mode, after_stroke: !per_tip && !material,
+                invert: !active("TextureReverseDensity"),
+                brightness: percent("TextureBrightness",0.),
+                contrast: percent("TextureContrast",0.),
+                flip_x: per_tip && active("BrushPatternReverseHorizontal"),
+                flip_y: per_tip && active("BrushPatternReverseVertical"),
+                ..Default::default()
+            });
         } else {
             preset.warn("未找到内嵌纸纹，已保留主笔尖");
         }
@@ -406,7 +448,18 @@ fn convert(
                 hardness: percent("DualHardness", 1.0),
                 ratio: percent("DualThickness", 1.0),
                 angle: scalar("DualRotation", 0.0).to_radians(),
-                strength: percent("DualFlow", 1.0),
+                independent: Some(DualStroke {
+                    spacing: gap(integer("DualAutoIntervalType"), percent("DualInterval", 0.1)),
+                    flow: percent("DualFlow", 1.),
+                    press: false,
+                    follow: integer("DualRotationEffector") & 64 != 0,
+                    diameter: drivers(field("DualSizeEffector"), &mut preset),
+                    count: if active("DualUseSpray") {
+                        scalar("DualSprayDensity",1.).round().clamp(1.,12.) as u32
+                    } else { 1 },
+                    scatter: if active("DualUseSpray") { 0.12 } else { 0. },
+                    ..Default::default()
+                }),
                 ..Default::default()
             });
             if active("DualBrushCompositeMode") {
@@ -419,6 +472,12 @@ fn convert(
     if active("BrushUseSpray") {
         b.size = scalar("BrushSpraySize", size * 0.15).clamp(1.0, 4096.0);
         b.scatter = size / (2.0 * b.size);
+        b.count = scalar("BrushSprayDensity",1.).round().clamp(1.,8.) as u32;
+        b.controls.count = drivers(field("BrushSprayDensityEffector"), &mut preset);
+        let particle = drivers(field("BrushSpraySizeEffector"), &mut preset);
+        if !particle.is_empty() {
+            b.controls.size = particle;
+        }
         preset.warn("喷雾使用颗粒直径及散布近似");
     }
     if active("BrushUseWaterEdge") {
@@ -442,12 +501,25 @@ fn convert(
     }
     b.taper_minimum = percent("BrushOutRatio", percent("BrushInRatio", 0.1));
     if active("BrushChangePatternColor") || active("BrushChangeStrokeColor") {
+        b.color_per_tip = active("BrushChangePatternColor");
         b.saturation_jitter = percent("BrushSaturationChange", 0.0);
         b.value_jitter = percent("BrushValueChange", 0.0);
         b.hue_jitter = percent("BrushHueChange", 0.0) * PI;
     }
     if active("BrushRibbon") && !b.has_ribbon() {
         preset.warn("丝带没有可用的内嵌主笔尖，保留基础笔形");
+    }
+    let advanced = b.controls != Default::default() || b.follow_azimuth
+        || b.dual.is_some() || b.texture.is_some() || b.sequence.is_some()
+        || b.tip.as_ref().is_some_and(|tip|tip.rgb().is_some())
+        || ["BrushUseSpray","BrushUseIn","BrushUseOut","BrushPatternReverseHorizontal",
+            "BrushPatternReverseVertical","BrushChangePatternColor","BrushChangeStrokeColor"]
+            .iter().any(|name| active(name));
+    if !advanced {
+        b.sampling = if active("BrushUseWaterColor") {
+            if b.painter_effects() { Sampling::Native } else { Sampling::LegacyPainter }
+        } else { Sampling::Legacy };
+        b.classic_random = b.sampling == Sampling::Legacy;
     }
     preset.brush = b;
     Ok(preset)
