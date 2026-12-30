@@ -38,6 +38,9 @@ fn old(depth:Depth)->Document{
     d
 }
 fn check(d:&Document,depth:Depth,left:u32,right:u32){
+    check_with_row(d,depth,left,right,json!({"keep":{"raw":[3,1,4]}}))
+}
+fn check_with_row(d:&Document,depth:Depth,left:u32,right:u32,expected:serde_json::Value){
     let l=d.active_layer();
     let deep=depth==Depth::Sixteen;
     let hidden=if deep{[1031,9480,523,0]}else{rgba16([4,37,2,0])};
@@ -48,7 +51,7 @@ fn check(d:&Document,depth:Depth,left:u32,right:u32){
     assert_eq!(l.mask_weight(right,1),if deep{57941}else{58082});
     assert_eq!(l.mask_weight(3,1),65535);
     let row:serde_json::Value=serde_json::from_str(&l.metadata[effect::OLD_ROW]).unwrap();
-    assert_eq!(row,json!({"keep":{"raw":[3,1,4]}}));
+    assert_eq!(row,expected);
 }
 fn reopen(d:&Document,ctx:&Context)->Document{
     let saved=mousedraw_mds::encode(d,1,ctx).unwrap();
@@ -72,6 +75,7 @@ fn ordinary_strips_expand_losslessly_and_undo_redo_never_replay_over_new_paint()
         let mut d=reopen(e.doc(),&ctx);
         check(&d,depth,0,1);
         d.active_mut().pixels.row_mut(1,1,11)[0]=[2056,1028,0,65535];
+        let mut d=reopen(&d,&ctx);
         Layout::canvas([11,6],[12,6],[1,0]).apply(&mut d,&mut Work::new(&ctx,CAP)).unwrap();
         assert_eq!(d.active_layer().pixels.pixel(2,1),[2056,1028,0,65535]);
         assert_eq!(d.active_layer().pixels.pixel(0,1),CLEAR);
@@ -99,17 +103,28 @@ fn moving_only_an_unlinked_mask_keeps_the_pixels_and_their_legacy_reference(){
     let ctx=Context::standalone();
     let mut d=old(Depth::Sixteen);
     d.active_mut().mask_linked=false;
+    let row=|d:&Document|serde_json::from_str::<serde_json::Value>(&d.active_layer().metadata[effect::OLD_ROW]).unwrap();
+    assert_eq!(row(&d),json!({"image":5,"mask":6,"keep":{"raw":[3,1,4]}}));
     let pixels=d.active_layer().pixels.clone();
     let field=tx::Field::mapped(tx::canvas(d.dimensions()),tx::Matrix::translation([2.,0.])).unwrap();
     tx::apply(&mut d,&[],&field,tx::Options{scope:tx::Scope::Mask,..Default::default()},
         &mut Work::new(&ctx,CAP)).unwrap();
     assert_eq!(d.active_layer().mask_weight(1,1),57941);
     assert!(d.active_layer().pixels.same(&pixels));
-    let row:serde_json::Value=serde_json::from_str(&d.active_layer().metadata[effect::OLD_ROW]).unwrap();
-    assert_eq!(row["image"],5);
-    assert!(row.get("mask").is_none());
+    // Layer translations persist separate image and mask positions. A
+    // page-layout edit above leaves both absent when no comp was captured.
+    let mask_only=json!({"image":5,"keep":{"raw":[3,1,4]},
+        "compOrigin":{"x":0.0,"y":0.0},"maskOrigin":{"x":2.0,"y":0.0}});
+    assert_eq!(row(&d),mask_only);
+    let mut d=reopen(&d,&ctx);
+    assert_eq!(row(&d),mask_only);
+    assert!(!d.active_layer().mask_linked);
+    assert_eq!(d.active_layer().pixels.pixel(4,2),[257,514,1285,65535]);
     tx::apply(&mut d,&[],&field,tx::Options::default(),&mut Work::new(&ctx,CAP)).unwrap();
-    check(&d,Depth::Sixteen,0,1);
+    let both=json!({"keep":{"raw":[3,1,4]},
+        "compOrigin":{"x":2.0,"y":0.0},"maskOrigin":{"x":2.0,"y":0.0}});
+    check_with_row(&d,Depth::Sixteen,0,1,both.clone());
+    check_with_row(&reopen(&d,&ctx),Depth::Sixteen,0,1,both);
 }
 
 #[test]
