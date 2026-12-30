@@ -9,7 +9,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, jump, backdrop, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
+        options: [ink, jump, backdrop, round, smudge, measurement, controls, material, image-tip, opaque, mds, gallery, ui, tryout, feather, descriptors, psd, ora, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, lanes, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -397,5 +397,42 @@ jobs:
           path: |
             environment.txt
             psd-report.json
+          if-no-files-found: error
+          retention-days: 1
+
+  ora:
+    if: github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.suite == 'ora'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify public inputs and log the runner
+        run: |
+          python3 tools/public_tree.py
+          {
+            echo "Generated layers and temporary files. No user projects or real devices."
+            git rev-parse HEAD
+            rustc -Vv
+            lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
+          } > environment.txt
+      - name: Round-trip an oversized 16-bit OpenRaster layer with bounded working memory
+        run: |
+          cargo run --locked --release -p mousedraw-interchange --example bench_ora
+          test -s ora-report.json
+          python3 -m json.tool ora-report.json >/dev/null
+      - name: Record synthetic measurements in the job log
+        run: python3 tools/benchmark-summary.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.keep_reports
+        with:
+          name: synthetic-ora
+          path: |
+            environment.txt
+            ora-report.json
           if-no-files-found: error
           retention-days: 1

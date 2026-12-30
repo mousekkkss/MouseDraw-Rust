@@ -12,7 +12,7 @@ files = [
         "ui", "acceptance", "projection", "pacing", "paired", "relay", "handoff",
     )
 ]
-files.extend(Path(f"{name}-report.json") for name in ("mds", "gallery", "psd"))
+files.extend(Path(f"{name}-report.json") for name in ("mds", "gallery", "psd", "ora"))
 files.extend(Path("target/ink-bench").glob("*.json"))
 with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as out:
     print("### Synthetic measurements", file=out)
