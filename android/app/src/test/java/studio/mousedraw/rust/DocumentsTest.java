@@ -25,6 +25,46 @@ public class DocumentsTest {
         assertFalse(Character.isLowSurrogate(longName.charAt(0)));
     }
 
+    @Test public void explicitSuffixWinsWithoutAnotherProviderQuery() {
+        for (String title : new String[]{"plan.CLIP", "photo.NEF", "a.ORA", "普通.tif",
+                "a.psd", "pic.jpeg", "work.mds", "work.zip"}) {
+            assertEquals(title, Documents.providerName(title, () -> {
+                throw new AssertionError("Unexpected provider call");
+            }, false));
+        }
+        assertEquals("MouseDraw.clip", Documents.providerName(".clip", () -> "image/jpeg", false));
+    }
+
+    @Test public void restoreCameraExtensionsOnlyFromSpecificTypes() {
+        for (String pair : new String[]{"adobe-dng", "canon-cr2", "canon-cr3", "canon-crw",
+                "nikon-nef", "nikon-nrw", "sony-arw", "panasonic-rw2", "olympus-orf",
+                "pentax-pef", "samsung-srw", "fuji-raf"}) {
+            String suffix = "." + pair.substring(pair.indexOf('-') + 1);
+            for (String title : new String[]{"相机", "相机.", "相机.BIN", "相机.raw", "相机.tmp"}) {
+                assertEquals("相机" + suffix, Documents.providerName(title, () -> "image/x-" + pair, false));
+            }
+        }
+        assertEquals("MouseDraw.arw", Documents.providerName(null, () -> " IMAGE/X-Sony-ARW ; mode=1", false));
+        assertEquals("MouseDraw.tiff", Documents.providerName("", () -> "image/tiff", false));
+        assertEquals("opaque", Documents.providerName("opaque", () -> "application/octet-stream", false));
+        assertEquals("MouseDraw", Documents.providerName(null, () -> null, false));
+        assertEquals("opaque", Documents.providerName("opaque", () -> {
+            throw new SecurityException();
+        }, false));
+        assertEquals("frame", Documents.providerName("frame", () -> "image/x-adobe-dng/../x", false));
+        String safe = Documents.providerName("测🎨".repeat(40) + "/frame", () -> "image/x-nikon-nef", false);
+        assertFalse(safe.contains("/"));
+        assertTrue(safe.endsWith("_frame.nef"));
+        assertEquals(60, safe.codePointCount(0, safe.length()));
+        assertFalse(Character.isLowSurrogate(safe.charAt(0)));
+    }
+
+    @Test public void legacyPickerRetainsItsOwnVerifiedMdsAndZipRoute() {
+        assertEquals("MouseDraw.mds", Documents.providerName(null, () -> null, true));
+        assertEquals("备份.zip", Documents.providerName("备份", () -> "application/zip", true));
+        assertEquals("照片.dng", Documents.providerName("照片", () -> "image/x-adobe-dng", true));
+    }
+
     @Test public void partialReadsPreserveEveryByte() throws IOException {
         byte[] pixels = new byte[600_031];
         new Random(128).nextBytes(pixels);

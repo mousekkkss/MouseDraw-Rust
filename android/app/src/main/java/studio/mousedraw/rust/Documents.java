@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** Read user-selected originals once. Only an explicit Create Document can write outside the app. */
 final class Documents {
@@ -184,21 +185,64 @@ final class Documents {
         return true;
     }
 
-    private String displayName(Uri uri) {
+    private String displayName(Uri uri, boolean legacy) {
+        String display = null;
         try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) return name(cursor.getString(0));
+            if (cursor != null && cursor.moveToFirst()) display = cursor.getString(0);
         } catch (RuntimeException unavailable) {
             // Some providers offer only a stream and a MIME type.
         }
-        return switch (String.valueOf(resolver.getType(uri))) {
-            case "image/png" -> "MouseDraw.png";
-            case "image/jpeg" -> "MouseDraw.jpg";
-            case "image/webp" -> "MouseDraw.webp";
-            case "image/vnd.adobe.photoshop" -> "MouseDraw.psd";
-            case "image/tiff" -> "MouseDraw.tiff";
-            case "application/zip" -> "MouseDraw.zip";
-            default -> "MouseDraw.mds";
+        return providerName(display, () -> resolver.getType(uri), legacy);
+    }
+
+    // Only the staged copy gets a suffix. Preserve a real extension even when
+    // a provider incorrectly advertises the type of the embedded preview.
+    static String providerName(String display, Supplier<String> type, boolean legacy) {
+        String title = display == null ? "" : display.trim();
+        if (title.isEmpty() || title.equals(".") || title.equals("..")) title = "MouseDraw";
+        title = name(title);
+        int dot = title.lastIndexOf('.');
+        String suffix = dot < 0 ? "" : title.substring(dot + 1).toLowerCase(Locale.ROOT);
+        if (!suffix.isEmpty() && !suffix.equals("bin") && !suffix.equals("dat")
+                && !suffix.equals("tmp") && !suffix.equals("download") && !suffix.equals("raw")) {
+            return dot == 0 ? name("MouseDraw" + title) : title;
+        }
+        String mime;
+        try {
+            mime = type.get();
+        } catch (RuntimeException unavailable) {
+            // Metadata can be unavailable while the selected stream is readable.
+            mime = null;
+        }
+        if (mime == null) mime = "";
+        int end = mime.indexOf(';');
+        if (end >= 0) mime = mime.substring(0, end);
+        String extension = switch (mime.trim().toLowerCase(Locale.ROOT)) {
+            case "image/x-adobe-dng" -> "dng";
+            case "image/x-canon-cr2" -> "cr2";
+            case "image/x-canon-cr3" -> "cr3";
+            case "image/x-canon-crw" -> "crw";
+            case "image/x-nikon-nef" -> "nef";
+            case "image/x-nikon-nrw" -> "nrw";
+            case "image/x-sony-arw" -> "arw";
+            case "image/x-panasonic-rw2" -> "rw2";
+            case "image/x-olympus-orf" -> "orf";
+            case "image/x-pentax-pef" -> "pef";
+            case "image/x-samsung-srw" -> "srw";
+            case "image/x-fuji-raf" -> "raf";
+            case "image/png" -> "png";
+            case "image/jpeg" -> "jpg";
+            case "image/webp" -> "webp";
+            case "image/vnd.adobe.photoshop", "image/x-photoshop" -> "psd";
+            case "image/tiff" -> "tiff";
+            case "application/zip" -> "zip";
+            // The separate legacy picker verifies every MDS before handoff.
+            // General import can identify e.g. CLIP by signature without a suffix.
+            default -> legacy && suffix.isEmpty() ? "mds" : "";
         };
+        if (extension.isEmpty()) return title;
+        String stem = dot < 0 ? title : dot == 0 ? "MouseDraw" : title.substring(0, dot);
+        return name(stem + "." + extension);
     }
 
     private void readBatch(Intent data) {
@@ -245,7 +289,8 @@ final class Documents {
         boolean legacy = cancelled != null;
         File directory = null, copy = null;
         try {
-            String title = displayName(uri);
+            if (legacy && cancelled.getAsBoolean()) return null;
+            String title = displayName(uri, legacy);
             if (legacy) {
                 String lower = title.toLowerCase(Locale.ROOT);
                 if (cancelled.getAsBoolean() || (!lower.endsWith(".mds") && !lower.endsWith(".zip"))) {
