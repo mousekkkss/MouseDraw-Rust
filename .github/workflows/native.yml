@@ -304,7 +304,11 @@ jobs:
           python3 tools/release_android.py preview
           apk=android/app/build/outputs/apk/preview/release/app-preview-release.apk
           mkdir out
-          cp "$apk" out/MouseDraw-Rust-Android-arm64-preview.apk
+          filename=MouseDraw-Rust-Android-arm64-preview
+          if [[ -n "${ORG_GRADLE_PROJECT_previewInstance:-}" ]]; then
+            filename="$filename-r$ORG_GRADLE_PROJECT_previewInstance"
+          fi
+          cp "$apk" "out/$filename.apk"
           cd out
           sha256sum *.apk > Android-SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

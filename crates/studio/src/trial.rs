@@ -52,6 +52,7 @@ struct Counts {
     imported: usize,
     rejected: usize,
     warnings: usize,
+    notices_by_depth: [source::Notices; 2],
     controls: usize,
     samples: u64,
     commits: u64,
@@ -166,7 +167,9 @@ impl Trial {
                     self.imported = imported;
                     if imported {
                         self.counts.imported += 1;
-                        self.counts.warnings += warnings;
+                        let depth = self.counts.notices_by_depth.get_mut(self.sheet.wrapping_sub(1))
+                            .ok_or("sheet")?;
+                        self.counts.warnings += depth.include(warnings);
                     } else {
                         self.counts.controls += 1;
                     }

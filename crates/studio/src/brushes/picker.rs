@@ -12,6 +12,26 @@ struct ShelfMode<'a> {
     flash: &'a mut bool,
 }
 
+// Keep only a widget ID in transient UI memory. All text comes from the
+// selected local preset, never from preferences or the previous tool.
+fn notice_group(text: &str) -> &'static str {
+    if text.starts_with("已跳过 ") { "同一文件的其他条目" }
+    else if text.contains("曲线") { "曲线" }
+    else if text.contains("纹理") || text.contains("纸纹") { "纸纹" }
+    else if text.contains("笔尖") { "笔尖" }
+    else if text.contains("湿混色") { "混色" }
+    else { "导入说明" }
+}
+
+fn notice_button(ui: &mut Ui, summary: &str, open: bool, android: bool) -> egui::Response {
+    let title = if open { "‹  返回笔刷".to_owned() } else { format!("兼容说明  ›   {summary}") };
+    let text = RichText::new(title).size(12.).color(color(ui).accent);
+    ui.add_sized(
+        [ui.available_width(), if android { 36. } else { 28. }],
+        egui::Button::new(text).truncate(),
+    )
+}
+
 fn safe_name(title: &str, ext: &str) -> String {
     let stem: String = title
         .chars()
@@ -26,6 +46,49 @@ fn safe_name(title: &str, ext: &str) -> String {
     )
 }
 impl Catalogue {
+    fn notices(&self, i: usize) -> &[String] {
+        self.items.iter().find(|p| p.key == self.choices.active[i])
+            .map_or(&[], |p| p.preset.warnings.as_slice())
+    }
+
+    // choose() also mirrors the old selection's notices into the shared
+    // status label. Keep actual progress/errors but never show that mirror
+    // as a warning for a different tool.
+    fn job_status(&self) -> &str {
+        if self.status.is_empty() { return ""; }
+        let (prefix, detail) = self.status.split_once("   ")
+            .filter(|(label, _)| label.starts_with("已载入 ") && label.ends_with(" 支笔刷"))
+            .unwrap_or(("", &self.status));
+        if detail.is_empty() || self.items.iter().any(|p| {
+            let notes = &p.preset.warnings;
+            notes.first().is_some_and(|first| detail.starts_with(first.as_str()))
+                && notes.iter().map(String::as_str).eq(detail.split(" · "))
+        }) { prefix } else { &self.status }
+    }
+
+    fn notice_list(&self, ui: &mut Ui, i: usize, area: Rect, key: egui::Id) {
+        let mut panel = section(ui, "brush-compatibility", area);
+        ScrollArea::vertical().id_salt(key).auto_shrink([false, false]).show(&mut panel, |ui| {
+            ui.add(egui::Label::new(RichText::new(&self.title[i]).strong()).wrap());
+            let status = self.job_status();
+            if !status.is_empty() {
+                ui.add(egui::Label::new(status).wrap());
+            }
+            ui.small("以下说明来自导入时的检查。");
+            // Native backup records can contain user-authored strings.
+            // Bound layout work just as the importer bounds normal notices.
+            let notes = self.notices(i);
+            for msg in notes.iter().take(20) {
+                let mut note = msg.chars().take(480).collect::<String>();
+                if note.len() < msg.len() { note.push('…'); }
+                ui.separator();
+                ui.colored_label(color(ui).accent, notice_group(&note));
+                ui.add(egui::Label::new(note).wrap());
+            }
+            if notes.len() > 20 { ui.small("仅显示前 20 条说明。"); }
+        });
+    }
+
     pub(super) fn export_draft(&mut self, draft: &feel::Draft, out: &mut Vec<Request>) {
         if !self.exporting() {
             let title=draft.value.name.trim();
@@ -305,9 +368,24 @@ impl Catalogue {
         }
         ui.separator();
         let width = ui.available_width().max(216.);
-        let height =
-            (ui.available_height() - if self.status.is_empty() { 56. } else { 82. }).max(96.);
+        let state = ui.make_persistent_id("brush-compatibility-open");
+        let key = state.with((i, &self.choices.active[i]));
+        let has_notes = !self.notices(i).is_empty();
+        let expanded = ui.data_mut(|data| {
+            let current = data.get_temp::<egui::Id>(state);
+            if current.is_some() && (!has_notes || current != Some(key)) {
+                data.remove::<egui::Id>(state);
+                return false;
+            }
+            current.is_some()
+        });
+        let extra = if has_notes { if android { 40. } else { 32. } }
+            else if !self.job_status().is_empty() { 26. } else { 0. };
+        let height = (ui.available_height() - 56. - extra).max(if has_notes { 72. } else { 96. });
         let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        if expanded {
+            self.notice_list(ui, i, r, key);
+        } else {
         let cats = self.categories();
         let left = Rect::from_min_size(r.min, vec2(78., height));
         ui.painter().rect_filled(left, 3., c.mist);
@@ -351,6 +429,7 @@ impl Catalogue {
             self.studio = studio;
             close = !side_pin.unwrap_or(self.pinned) && !studio;
         }
+        }
         ui.separator();
         ui.horizontal(|ui| {
             if icon(ui, Icon::SlidersHorizontal, "笔刷设置", self.studio, 29.).clicked() {
@@ -389,11 +468,26 @@ impl Catalogue {
                 }
             });
         });
-        if !self.status.is_empty() {
+        let notes = self.notices(i);
+        let status = self.job_status();
+        if let Some(first) = notes.first() {
+            let hint = if status.is_empty() { first.as_str() } else { status };
+            let summary = format!("{} 项  {}", notes.len(), hint.chars().take(64).collect::<String>());
+            if notice_button(ui, &summary, expanded, android).clicked() {
+                ui.data_mut(|data| {
+                    if expanded {
+                        data.remove::<egui::Id>(state);
+                    } else {
+                        data.insert_temp(state, state.with((i, &self.choices.active[i])));
+                    }
+                });
+                ui.ctx().request_repaint();
+            }
+        } else if !status.is_empty() {
             ui.add(
-                egui::Label::new(RichText::new(&self.status).size(11.).color(c.accent)).truncate(),
+                egui::Label::new(RichText::new(status).size(11.).color(c.accent)).truncate(),
             )
-            .on_hover_text(&self.status);
+            .on_hover_text(status);
         }
         close
     }
@@ -468,6 +562,66 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compatibility_is_local_to_the_selected_tool_and_keeps_job_feedback() {
+        let mut cat = Catalogue::new(Path::new(""));
+        let item = cat.items.iter_mut().find(|x| x.key == "base-4").unwrap();
+        item.preset.warnings = vec![
+            "来源内置笔尖由本机形状参数近似".into(),
+            "已跳过 1 项，首项原因是缺少自定笔尖".into(),
+        ];
+        let brush = cat.choose("base-4", Tool::Brush).unwrap();
+        assert_eq!(cat.notices(slot(Tool::Brush)).len(), 2);
+        assert!(cat.notices(slot(Tool::Smudge)).is_empty());
+        assert_eq!(cat.job_status(), "");
+        assert_eq!(notice_group(&cat.notices(slot(Tool::Brush))[0]), "笔尖");
+        assert_eq!(notice_group(&cat.notices(slot(Tool::Brush))[1]), "同一文件的其他条目");
+        cat.status = format!("已载入 2 支笔刷   {}", cat.status);
+        assert_eq!(cat.job_status(), "已载入 2 支笔刷");
+        cat.status = "笔刷队列繁忙，请稍后再试".into();
+        assert_eq!(cat.job_status(), cat.status.as_str());
+        assert_eq!(cat.notices(slot(Tool::Brush)).len(), 2);
+        assert!(cat.copy_as("副本", brush, "base-4", Tool::Brush).warnings.is_empty());
+        cat.choose("base-1", Tool::Brush).unwrap();
+        assert!(cat.notices(slot(Tool::Brush)).is_empty());
+    }
+
+    #[test]
+    fn small_screen_notice_control_opens_and_closes_by_tap_without_hover() {
+        let ctx = egui::Context::default();
+        let mut expanded = false;
+        let mut button = Rect::NOTHING;
+        let mut frame = |pressed: Option<bool>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(cell(0., 0., 238., 272.)),
+                ..Default::default()
+            };
+            if let Some(pressed) = pressed {
+                let pos = button.center();
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::default(),
+                });
+                if !pressed { input.events.push(egui::Event::PointerGone); }
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let res = notice_button(ui, "2 项  来源内置笔尖由本机形状参数近似", expanded, true);
+                    assert!(res.rect.height() >= 35. && res.rect.width() <= 238.);
+                    button = res.rect;
+                    if res.clicked() { expanded = !expanded; }
+                });
+            });
+            expanded
+        };
+        assert!(!frame(None));
+        assert!(!frame(Some(true)));
+        assert!(frame(Some(false)));
+        assert!(frame(None));
+        assert!(frame(Some(true)));
+        assert!(!frame(Some(false)));
+    }
+
     #[test]
     fn local_roundtrip_restores_independent_tool_settings() {
         let dir = tempfile::tempdir().unwrap();

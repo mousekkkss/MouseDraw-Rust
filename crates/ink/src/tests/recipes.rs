@@ -315,6 +315,84 @@ fn first_and_last(b: Brush) -> (u128, Vec<Color>, Vec<Color>) {
     (elapsed, first, grid.pixels)
 }
 
+fn embedded(tip: Texture) -> Brush {
+    let mut brush = Brush {
+        size: 22., opacity: 0.79, flow: 0.68, pressure_size: false,
+        contact: Contact::Legacy, tip: Some(tip), ..Default::default()
+    };
+    brush.controls.head_profile = Curve(vec![[0., 0.25], [1., 0.75]]);
+    brush
+}
+
+#[test]
+fn selected_embedded_curve_supplies_a_complete_pyramid_and_exact_first_and_last_pixels() {
+    for high in [false, true] {
+        for rgb in [false, true] {
+            let make = || {
+                let words = (0..65 * 67).map(|i| (i * 2579 + 4811) as u16);
+                let tip = if rgb {
+                    Texture::colored(65, 67, words.map(|a| [a, 3719, 65535 - a, a]).collect())
+                } else {
+                    Texture::new(65, 67, words.collect())
+                };
+                embedded(tip.unwrap()).normalized().for_precision(high)
+            };
+            // Independent sources prevent the control stroke warming this one.
+            let (_, first, last) = first_and_last(make());
+            let brush = make();
+            assert!(!brush.clone().attach_prepared());
+            brush.clone().warm_materials(|| true);
+            let mut hot = brush.clone();
+            assert!(hot.attach_prepared());
+            let tip = hot.tip.as_ref().unwrap();
+            let reduced = tip.mip(1);
+            assert_eq!((reduced.0, reduced.1, reduced.3.is_some()), (33, 34, rgb));
+            assert_ne!(tip.mip(0).2[0], 4811);
+            assert_eq!(brush.tip.as_ref().unwrap().mip(0).2[0], 4811);
+            let (_, ready_first, ready_last) = first_and_last(brush);
+            assert_eq!(first, ready_first);
+            assert_eq!(last, ready_last);
+        }
+    }
+}
+
+#[test]
+fn selected_head_respects_the_small_source_boundary_and_total_budget() {
+    let source = |w| Texture::new(w, 512, vec![18017; w as usize * 512]).unwrap();
+    let b = embedded(source(512));
+    b.clone().warm_materials(|| true);
+    assert!(b.clone().attach_prepared());
+    let large = embedded(source(513));
+    assert!(large.procedural_bytes() < 6 << 20);
+    large.clone().warm_materials(|| true);
+    assert!(!large.clone().attach_prepared());
+
+    let mut crowded = embedded(source(512));
+    let first = crowded.tip.as_ref().unwrap().clone();
+    crowded.sequence = Some(TipSequence { tips: vec![first.clone(); 5], ..Default::default() });
+    assert!(crowded.procedural_bytes() > 6 << 20);
+    crowded.clone().warm_materials(|| true);
+    assert!(first.with_profile(&crowded.controls.head_profile, true).is_none());
+}
+
+#[test]
+fn embedded_preparation_yields_to_cancel_or_a_newer_stroke_without_blocking_it() {
+    let tip = Texture::new(7, 5, vec![16751; 35]).unwrap();
+    let first = Curve(vec![[0., 0.25], [1., 0.75]]);
+    let second = Curve(vec![[0., 0.1], [1., 0.6]]);
+    tip.warm_profile(&first, &|| false);
+    assert!(tip.with_profile(&first, true).is_none());
+    // Simulate an actual raster job changing the curve while the private
+    // prefetch is between mapping and reducing. No lock may span this call.
+    tip.warm_profile(&first, &|| {
+        assert!(tip.with_profile(&first, true).is_none());
+        tip.with_profile(&second, false).unwrap().prepare();
+        true
+    });
+    assert!(tip.with_profile(&second, true).is_some());
+    assert!(tip.with_profile(&first, true).is_none());
+}
+
 #[test]
 fn preparing_an_immutable_copy_preserves_first_and_final_words_even_if_cancelled() {
     for high in [false, true] {

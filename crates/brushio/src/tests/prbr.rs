@@ -433,6 +433,46 @@ fn wrapped(properties: &serde_json::Value) -> Vec<u8> {
 }
 
 #[test]
+fn independent_dynamics_and_head_notices_do_not_mask_each_other() {
+    let mut raw = simple();
+    raw["source-properties"] = json!({"head":"org.example:drawable/head_copic_flat"});
+    let expected = open(&raw).brush;
+    raw["dynamics-properties"] = json!({
+        "velocity - effects size":true,"velocity profile - size":[0,0,0],
+        "pressure - effects flow":true,"pressure profile - flow":[0,1,1]
+    });
+    let p = open(&raw);
+    assert_eq!(p.brush, expected);
+    assert_eq!(p.warnings.iter().filter(|s|s.contains("动态曲线")).count(), 1);
+    assert_eq!(p.warnings.iter().filter(|s|s.contains("形状参数近似")).count(), 1);
+    raw["source-properties"]["head"] = json!("org.example:drawable/unknown_head");
+    let p = open(&raw);
+    assert!(p.warnings.iter().any(|s|s.contains("圆头参数近似")));
+    assert!(!p.warnings.iter().any(|s|s.contains("形状参数近似")));
+    raw["source-properties"]["head"] = json!("");
+    assert_eq!(open(&raw).warnings.len(), 1);
+}
+
+#[test]
+fn ignored_paper_curve_does_not_claim_an_absent_texture_was_retained() {
+    let mut raw = simple();
+    raw["source-properties"] = json!({
+        "custom-stroke texture":"sheet.png", "stroke texture - profile":[0,0,1]
+    });
+    let missing = open(&raw);
+    assert!(!missing.brush.has_paper_source());
+    assert!(missing.warnings.iter().any(|s|s.contains("已停用")));
+    assert!(missing.warnings.iter().any(|s|s.contains("深浅曲线无效")));
+    assert!(!missing.warnings.iter().any(|s|s.contains("保留原始纹理")));
+    let image = alpha_image(&[0, 121, 65535]);
+    let pack = zip(&[("properties.json", raw.to_string().as_bytes()), ("sheet.png", &image)]);
+    let loaded = import("x.prbr", &pack).unwrap().remove(0);
+    assert_eq!(loaded.brush.texture.as_ref().unwrap().coverage(), &[0, 121, 65535]);
+    assert!(loaded.warnings.iter().any(|s|s.contains("深浅曲线无效")));
+    assert!(!loaded.warnings.iter().any(|s|s.contains("已停用")));
+}
+
+#[test]
 fn invalid_selected_resources_fail_before_lookup_in_every_painter_reader() {
     let long = format!("./{}", "x".repeat(641));
     for (field, name) in [

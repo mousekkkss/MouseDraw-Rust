@@ -23,6 +23,25 @@ fn sample() -> Vec<u8> {
 }
 
 #[test]
+fn compatibility_counts_distinguish_presets_from_multiple_notices_without_labels() {
+    let mut notices = source::Notices::default();
+    assert_eq!(notices.include(source::Notices::from_messages(&[])), 0);
+    assert_eq!(notices.include(source::Notices::from_messages(&[
+        "来源内置笔尖由本机形状参数近似".into(),
+        "未找到内嵌纸纹，已停用该纹理".into(),
+        "sentinel private importer message".into(),
+    ])), 3);
+    assert_eq!(notices.include(source::Notices::from_messages(&[
+        "缺少来源内置笔尖，按圆头参数近似".into(),
+        "颜料扩散以本机湿混色近似".into(),
+    ])), 2);
+    assert_eq!(json!(notices), json!({
+        "affected":2, "generated_tip":1, "fallback_round":1,
+        "disabled_paper":1, "wet_mix":1, "other":1
+    }));
+}
+
+#[test]
 fn sandbox_requires_explicit_arming_and_never_overwrites_a_previous_run() {
     let (tmp, data) = setup();
     let ready = data.join("bench/ready");

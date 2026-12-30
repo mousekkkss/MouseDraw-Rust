@@ -74,6 +74,13 @@ impl Spec {
 
     fn pixels(self) -> usize { usize::from(self.edge).pow(2) }
 
+    fn mask(shape: TipShape, size: f32, hardness: f32, profile: Option<[u8; 256]>) -> Option<Self> {
+        if profile.is_none() && !matches!(shape, TipShape::Procedural { .. }) { return None; }
+        let mut spec = Self::new(shape, size, hardness);
+        spec.profile = profile;
+        Some(spec)
+    }
+
     /// Build and reduce outside the cache lock. Racing workers may prepare
     /// the same head, but no preview waits behind a large mask calculation.
     fn ready(self) -> Texture {
@@ -342,12 +349,31 @@ impl Brush {
     /// disposable copy so preparing the selected brush can never replace an
     /// editable image, record an impression, or advance a stroke's RNG.
     pub fn warm_materials(mut self, proceed: impl Fn() -> bool) {
-        if self.has_ribbon() || self.controls.closed_fill { return; }
+        if self.has_ribbon() || self.controls.closed_fill || self.procedural_bytes() > 6 * 1024 * 1024 {
+            return;
+        }
         if self.controls.paper_recipe.is_some() && proceed() {
             self.prepare_recipe();
         }
         if (self.has_procedural() || self.has_head_profile()) && proceed() {
-            self.prepare_procedural();
+            let profile = &self.controls.head_profile;
+            let response = self.has_head_profile().then(|| byte_response(profile));
+            let warm = |shape, size, hardness, source: Option<&Texture>| {
+                if let Some(t) = source.filter(|t| !t.generated) {
+                    t.warm_profile(profile, &proceed);
+                } else if let Some(spec) = Spec::mask(shape, size, hardness, response) {
+                    spec.ready();
+                }
+            };
+            // A random or sensor-selected sequence has no predictable first
+            // head. Never force a complete sequence into memory at selection.
+            if self.sequence.as_ref().is_none_or(|s| s.tips.len() <= 1 ||
+                matches!(s.mode, crate::SequenceMode::Cycle | crate::SequenceMode::Bounce | crate::SequenceMode::Speed)) {
+                warm(self.shape, self.size, self.hardness, self.tip_at(0));
+            }
+            if let Some(d) = &self.dual && proceed() {
+                warm(d.shape, self.size * d.scale, d.hardness, d.tip.as_ref());
+            }
         }
         if self.controls.paper_surface.is_some() && proceed() {
             self.prepare_surface();
@@ -367,11 +393,7 @@ impl Brush {
             if let Some(t) = present.as_ref().filter(|t| !t.generated) {
                 return t.with_profile(profile, lookup).map(Some);
             }
-            if response.is_none() && !matches!(shape, TipShape::Procedural { .. }) {
-                return Some(None);
-            }
-            let mut spec = Spec::new(shape, size, hardness);
-            spec.profile = response;
+            let Some(spec) = Spec::mask(shape, size, hardness, response) else { return Some(None); };
             Some(Some(if lookup { spec.cached()? } else { spec.ready() }))
         };
         let first = resolve(self.shape, self.size, self.hardness, &self.tip)?;

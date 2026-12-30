@@ -10,9 +10,48 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender},
 };
 
+// The only compatibility data crossing the trial input boundary is a
+// fixed set of counts. Never forward strings from an importer or its input.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(super) struct Notices {
+    pub(super) affected: usize,
+    generated_tip: usize,
+    fallback_round: usize,
+    disabled_paper: usize,
+    wet_mix: usize,
+    other: usize,
+}
+
+impl Notices {
+    pub(super) fn from_messages(messages: &[String]) -> Self {
+        let mut result = Self { affected: usize::from(!messages.is_empty()), ..Self::default() };
+        for message in messages {
+            let entry = match message.as_str() {
+                "来源内置笔尖由本机形状参数近似" => &mut result.generated_tip,
+                "缺少来源内置笔尖，按圆头参数近似" => &mut result.fallback_round,
+                "未找到内嵌纸纹，已停用该纹理" => &mut result.disabled_paper,
+                "颜料扩散以本机湿混色近似" => &mut result.wet_mix,
+                _ => &mut result.other,
+            };
+            *entry += 1;
+        }
+        result
+    }
+
+    pub(super) fn include(&mut self, item: Self) -> usize {
+        self.affected += item.affected;
+        self.generated_tip += item.generated_tip;
+        self.fallback_round += item.fallback_round;
+        self.disabled_paper += item.disabled_paper;
+        self.wet_mix += item.wet_mix;
+        self.other += item.other;
+        item.generated_tip + item.fallback_round + item.disabled_paper + item.wet_mix + item.other
+    }
+}
+
 pub(super) enum Item {
     Sheet(Document),
-    Stroke { tool: Tool, brush: Box<Brush>, imported: bool, warnings: usize },
+    Stroke { tool: Tool, brush: Box<Brush>, imported: bool, warnings: Notices },
     Rejected,
     Save,
     Done,
@@ -57,7 +96,7 @@ fn preset(root: &Path, index: usize) -> Option<Item> {
         tool: Tool::Brush,
         brush: Box::new(preset.for_tool(Tool::Brush)),
         imported: true,
-        warnings: preset.warnings.len(),
+        warnings: Notices::from_messages(&preset.warnings),
     })
 }
 
@@ -99,7 +138,7 @@ fn control(index: usize) -> Item {
         }
         _ => {}
     }
-    Item::Stroke { tool, brush: Box::new(b.normalized()), imported: false, warnings: 0 }
+    Item::Stroke { tool, brush: Box::new(b.normalized()), imported: false, warnings: Notices::default() }
 }
 
 fn sheet(depth: Depth) -> Option<Document> {

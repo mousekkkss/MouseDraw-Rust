@@ -134,6 +134,10 @@ struct Response {
 }
 
 impl Response {
+    fn new(curve: &crate::Curve) -> Arc<Self> {
+        Arc::new(Self { curve: curve.clone(), data: OnceLock::new(), levels: OnceLock::new() })
+    }
+
     #[inline]
     fn convert(&self, word: u16) -> u16 {
         if word == 0 { return 0; }
@@ -350,15 +354,38 @@ impl Texture {
             next.response = Some(hit.clone());
         } else {
             if lookup { return None; }
-            let response = Arc::new(Response {
-                curve: curve.clone(), data: OnceLock::new(), levels: OnceLock::new(),
-            });
+            let response = Response::new(curve);
             if self.coverage.len() <= PROFILE_CACHE_LIMIT && let Some(slot) = cache.as_deref_mut() {
                 *slot = Some(response.clone());
             }
             next.response = Some(response);
         }
         Some(next)
+    }
+
+    /// Warm only an existing small-source slot. Build privately so a pen
+    /// racing this job can never wait behind its partially filled OnceLock.
+    pub(super) fn warm_profile(&self, curve: &crate::Curve, proceed: &impl Fn() -> bool) {
+        if curve.0.is_empty() || self.coverage.len() > PROFILE_CACHE_LIMIT { return; }
+        let previous = {
+            let Ok(slot) = self.prepared.last.try_lock() else { return; };
+            if slot.as_ref().is_some_and(|r| r.curve == *curve && (Arc::strong_count(r) > 1
+                || (r.data.get().is_some() && r.levels.get().is_some()))) { return; }
+            slot.as_ref().map(Arc::downgrade)
+        };
+        let mut copy = self.clone();
+        copy.response = Some(Response::new(curve));
+        copy.active();
+        if !proceed() { return; }
+        copy.levels();
+        if !proceed() { return; }
+        let Ok(mut slot) = self.prepared.last.try_lock() else { return; };
+        // Never evict a newer curve installed by a foreground stroke.
+        if previous.as_ref().map(Weak::as_ptr) == slot.as_ref().map(Arc::as_ptr) {
+            let retired = std::mem::replace(&mut *slot, copy.response);
+            drop(slot);
+            drop(retired);
+        }
     }
 
     fn active(&self) -> &[u16] {

@@ -140,7 +140,9 @@ fn paper_profile(nodes: &Value, preset: &mut Preset) -> Curve {
         Some(_) => Curve::default(),
         None => {
             if !nodes.is_null() && !nodes.as_array().is_some_and(Vec::is_empty) {
-                preset.warn("纸面深浅曲线无效，已保留原始纹理");
+                // The referenced texture may itself still be missing. This
+                // only describes the curve and makes no claim about the image.
+                preset.warn("纸面深浅曲线无效，已忽略该曲线");
             }
             Curve::default()
         }
@@ -348,6 +350,7 @@ pub(crate) fn painter(
             return Err("缺少 PRBR 自定笔尖".into());
         }
         let symbol = head_name.rsplit('/').next().unwrap_or_default();
+        let mut approximated = true;
         match symbol {
             "brush_head_flat_oval" => {
                 brush.ratio = 0.38;
@@ -378,10 +381,13 @@ pub(crate) fn painter(
                 brush.shape = Program::SquareCharcoal.shape();
                 brush.ratio = 0.77;
             }
-            "" => {}
-            _ => preset.warn("缺少来源内置笔尖，按圆头参数近似"),
+            "" => approximated = false,
+            _ => {
+                approximated = false;
+                preset.warn("缺少来源内置笔尖，按圆头参数近似");
+            }
         }
-        if !symbol.is_empty() && preset.warnings.is_empty() {
+        if approximated {
             preset.warn("来源内置笔尖由本机形状参数近似");
         }
     }
