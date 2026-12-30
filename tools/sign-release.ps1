@@ -27,7 +27,7 @@ function Get-MdReleaseSpec([hashtable] $Fields) {
     if ($Fields.MD_ANDROID_CODE -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Fields.MD_ANDROID_CODE -gt 2100000000) {
         throw 'Invalid Android version code.'
     }
-    foreach ($field in @('MD_ANDROID_CERT_SHA256','MD_WINDOWS_CERT_SHA256','MD_ANDROID_APK_SHA256')) {
+    foreach ($field in @('MD_ANDROID_CERT_SHA256','MD_WINDOWS_CERT_SHA256','MD_ANDROID_APK_SHA256','MD_WINDOWS_EXE_SHA256')) {
         Assert-MdPin $Fields[$field]
     }
     return @{
@@ -35,6 +35,7 @@ function Get-MdReleaseSpec([hashtable] $Fields) {
         Code = [long]$Fields.MD_ANDROID_CODE
         AndroidPin = $Fields.MD_ANDROID_CERT_SHA256.ToLowerInvariant()
         WindowsPin = $Fields.MD_WINDOWS_CERT_SHA256.ToLowerInvariant()
+        WindowsHash = $Fields.MD_WINDOWS_EXE_SHA256.ToLowerInvariant()
         AndroidHash = $Fields.MD_ANDROID_APK_SHA256.ToLowerInvariant()
     }
 }
@@ -51,16 +52,23 @@ function Assert-MdContents([string] $Folder, [string[]] $Expected) {
     }
 }
 
-function Assert-MdIncoming([string] $Folder, [hashtable] $Spec) {
+function Assert-MdBuildBytes([string] $Folder, [hashtable] $Spec) {
     Assert-MdContents $Folder @($script:Exe,$script:Apk)
+    if ((Get-MdHash ([IO.Path]::Combine($Folder,$script:Exe))) -cne $Spec.WindowsHash) {
+        throw 'Unsigned EXE differs from the verified Windows build job.'
+    }
+    if ((Get-MdHash ([IO.Path]::Combine($Folder,$script:Apk))) -cne $Spec.AndroidHash) {
+        throw 'APK differs from the verified Android signing job.'
+    }
+}
+
+function Assert-MdIncoming([string] $Folder, [hashtable] $Spec) {
+    Assert-MdBuildBytes $Folder $Spec
     $program = [IO.Path]::Combine($Folder,$script:Exe)
     Assert-MdWindowsPe -File $program -Version $Spec.Number
     $auth = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $program
     if ($auth.Status -ne 'NotSigned' -or $null -ne $auth.SignerCertificate) {
         throw 'Expected a fresh, unsigned official executable.'
-    }
-    if ((Get-MdHash ([IO.Path]::Combine($Folder,$script:Apk))) -cne $Spec.AndroidHash) {
-        throw 'APK differs from the verified Android signing job.'
     }
 }
 
@@ -283,7 +291,7 @@ function Get-MdSignArguments([string] $Thumb, [string] $File) {
 
 function Set-MdFileSignature(
     [string] $Tool, [string] $File, [byte[]] $Bag, [Security.SecureString] $Pass,
-    [string] $Thumb, [string] $Pin
+    [string] $Thumb, [string] $Pin, [string] $ExpectedHash
 ) {
     Assert-MdPath $File -Writable
     $arguments = Get-MdSignArguments $Thumb $File
@@ -315,6 +323,7 @@ function Set-MdFileSignature(
         $records = $store.Certificates.Find('FindByThumbprint',$Thumb,$false)
         try { Assert-MdOwnEntry $records $Pin $marker }
         finally { foreach ($item in $records) { $item.Dispose() } }
+        if ((Get-MdHash $File) -cne $ExpectedHash) { throw 'Release input changed before signing.' }
         Invoke-MdReleaseTool $Tool $arguments 'SHA-256 Authenticode signing and RFC 3161 timestamp'
     } finally {
         try {
@@ -349,7 +358,7 @@ function Invoke-MdProduction {
     $specFields = @{}
     foreach ($key in @('GITHUB_ACTIONS','RUNNER_OS','GITHUB_REPOSITORY','GITHUB_REF','GITHUB_SHA',
             'MD_VERSION','MD_TAG','MD_COMMIT','MD_ANDROID_CODE','MD_ANDROID_CERT_SHA256',
-            'MD_WINDOWS_CERT_SHA256','MD_ANDROID_APK_SHA256')) {
+            'MD_WINDOWS_CERT_SHA256','MD_WINDOWS_EXE_SHA256','MD_ANDROID_APK_SHA256')) {
         $specFields[$key] = [Environment]::GetEnvironmentVariable($key)
     }
     $spec = Get-MdReleaseSpec $specFields
@@ -398,11 +407,11 @@ function Invoke-MdProduction {
         Assert-MdIncoming $stage $spec
         $exePath = [IO.Path]::Combine($stage,$script:Exe)
         $setupPath = [IO.Path]::Combine($stage,$script:Setup)
-        Set-MdFileSignature $tools.SignTool $exePath $bag $secure $thumb $spec.WindowsPin
+        Set-MdFileSignature $tools.SignTool $exePath $bag $secure $thumb $spec.WindowsPin $spec.WindowsHash
         $signed = Get-MdHash $exePath
         New-MdPortable $stage
         New-MdInstaller $tools.Iscc $stage $spec.Number
-        Set-MdFileSignature $tools.SignTool $setupPath $bag $secure $thumb $spec.WindowsPin
+        Set-MdFileSignature $tools.SignTool $setupPath $bag $secure $thumb $spec.WindowsPin (Get-MdHash $setupPath)
         if ((Get-MdHash $exePath) -cne $signed) { throw 'The signed EXE changed during packaging.' }
         Assert-MdContents $stage $script:PayloadNames
         Assert-MdPortable $stage

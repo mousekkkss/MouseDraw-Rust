@@ -392,6 +392,7 @@ function Test-MdAndroid([string] $Folder) {
     $script:fault = ''
     $script:updated = @{}
     $script:installs = [Collections.Generic.List[string]]::new()
+    $script:unreachable = $false
     $ids = @('USB100','127.0.0.1:4444')
     function Invoke-MdTool($Program,[string[]]$Arguments,$Purpose,$Destination='') {
         $cmd = $Arguments -join ' '
@@ -425,6 +426,7 @@ function Test-MdAndroid([string] $Folder) {
             }
             'shell getprop ro.product.cpu.abilist64' { return 'arm64-v8a' }
             'shell pm path studio.mousedraw' {
+                if ($script:unreachable) { throw 'connection lost' }
                 if ($script:fault -eq 'path') { return 'package:/data/app/../other/base.apk' }
                 return 'package:/data/app/~~example==/studio.mousedraw-1==/base.apk'
             }
@@ -438,7 +440,9 @@ function Test-MdAndroid([string] $Folder) {
                 Confirm-TestReadLocked $package
                 $script:installs.Add($device)
                 if ($script:fault -eq 'partial' -and $device -ceq 'USB100') { return 'Failure [synthetic]' }
+                if ($script:fault -eq 'disconnect') { $script:unreachable = $true; throw 'no reply' }
                 $script:updated[$device] = $true
+                if ($script:fault -eq 'ambiguous') { throw 'no reply' }
                 return 'Success'
             }
             default { throw 'Unexpected ADB command' }
@@ -459,11 +463,20 @@ function Test-MdAndroid([string] $Folder) {
     }
     $script:fault = 'partial'
     $report = @(Install-MdBatch $sdk $ids $script:record $Folder $package $false)
-    Confirm-Test ($report[0].Status -ceq 'VerifyDevice' -and $report[1].Status -ceq 'Updated') 'report each device'
+    Confirm-Test ($report[0].Status -ceq 'Retained' -and $report[1].Status -ceq 'Updated') 'report each device'
     $script:fault = ''
     $report = @(Install-MdBatch $sdk $ids $script:record $Folder $package $false)
     Confirm-Test ($report[0].Status -ceq 'Updated' -and $report[1].Status -ceq 'Current') 'retry failed device only'
     Confirm-Test (($script:installs -join ',') -ceq 'USB100,127.0.0.1:4444,USB100') 'only selected installs'
+    $script:updated.Clear()
+    $script:fault = 'ambiguous'
+    $report = @(Install-MdBatch $sdk @('USB100') $script:record $Folder $package $false)
+    Confirm-Test ($report[0].Status -ceq 'VerifiedAfterError') 'commit after lost response'
+    $script:updated.Clear()
+    $script:fault = 'disconnect'
+    $report = @(Install-MdBatch $sdk @('USB100') $script:record $Folder $package $false)
+    Confirm-Test ($report[0].Status -ceq 'VerifyDevice') 'device state cannot be verified'
+    Confirm-Test ($script:installs.Count -eq 5) 'no forced fallback or repeated install'
     Confirm-Test ([IO.Directory]::GetFiles($Folder).Length -eq 1) 'all installed APK copies removed'
     [IO.File]::Delete($package)
 }

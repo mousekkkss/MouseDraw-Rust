@@ -36,6 +36,7 @@ $fields = @{
     MD_VERSION = '2.3.4'; MD_TAG = 'v2.3.4'; MD_COMMIT = 'e' * 40
     MD_ANDROID_CODE = '234'; MD_ANDROID_CERT_SHA256 = 'a' * 64; MD_WINDOWS_CERT_SHA256 = 'b' * 64
     MD_ANDROID_APK_SHA256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($android))
+    MD_WINDOWS_EXE_SHA256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($program))
 }
 $spec = Get-MdReleaseSpec $fields
 Confirm-ReleaseTest ($spec.Code -eq 234 -and $spec.Number -ceq '2.3.4') 'valid release'
@@ -46,7 +47,8 @@ foreach ($test in @(
     @{ MD_VERSION='1.02.3' }, @{ MD_VERSION='65536.0.0' }, @{ MD_VERSION='../other' },
     @{ MD_COMMIT='E' * 40; GITHUB_SHA='E' * 40 }, @{ MD_COMMIT='e' * 39; GITHUB_SHA='e' * 39 },
     @{ MD_ANDROID_CODE='0' }, @{ MD_ANDROID_CODE='2100000001' }, @{ MD_ANDROID_CODE='1.0' },
-    @{ MD_WINDOWS_CERT_SHA256='b' * 40 }, @{ MD_ANDROID_CERT_SHA256='?' * 64 }, @{ MD_ANDROID_APK_SHA256='' }
+    @{ MD_WINDOWS_CERT_SHA256='b' * 40 }, @{ MD_ANDROID_CERT_SHA256='?' * 64 }, @{ MD_ANDROID_APK_SHA256='' },
+    @{ MD_WINDOWS_EXE_SHA256='a' * 63 }
 )) {
     $bad = $fields.Clone()
     foreach ($key in $test.Keys) { $bad[$key] = $test[$key] }
@@ -98,6 +100,12 @@ try {
     Write-MdNewFile $exeFile $program
     Write-MdNewFile $apkFile $android
     Assert-MdContents $stage @($script:Exe,$script:Apk)
+    Assert-MdBuildBytes $stage $spec
+    foreach ($key in @('WindowsHash','AndroidHash')) {
+        $bad = $spec.Clone()
+        $bad[$key] = 'd' * 64
+        Confirm-Blocked { Assert-MdBuildBytes $stage $bad } "unverified job artifact $key"
+    }
     Confirm-Blocked { Assert-MdIncoming $stage $spec } 'synthetic bytes cannot pass PE preflight'
     Confirm-Blocked { Write-MdNewFile $exeFile $android } 'clobber source'
     Confirm-Blocked { Publish-MdStage $stage $destination } 'partial release'

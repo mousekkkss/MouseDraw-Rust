@@ -628,8 +628,10 @@ function Assert-MdAndroidClosed([hashtable] $Sdk, [string] $Id) {
     }
 }
 
-function Get-MdInstalled([hashtable] $Sdk, [string] $Id, [string] $Folder, [string] $Pin) {
-    Assert-MdAndroidClosed $Sdk $Id
+function Get-MdInstalled([hashtable] $Sdk, [string] $Id, [string] $Folder, [string] $Pin, [switch] $AfterAttempt) {
+    # A read-only check after an ambiguous install can still inspect the
+    # package if the OS relaunched it. It never authorizes an installation.
+    if (-not $AfterAttempt) { Assert-MdAndroidClosed $Sdk $Id }
     $abis = Invoke-MdAdb $Sdk $Id @('shell','getprop','ro.product.cpu.abilist64') '核对设备架构'
     if (($abis -split ',') -cnotcontains 'arm64-v8a') { throw '设备不支持 arm64-v8a。' }
     $reply = Invoke-MdAdb $Sdk $Id @('shell','pm','path',$script:AppId) '读取正式版安装位置'
@@ -728,9 +730,26 @@ function Invoke-MdBatch(
                 $job.Status = 'Updated'
                 $job.Detail = "已通过保留数据安装和签名复核，版本 $($candidate.Version)。"
             } catch {
-                $job.Status = if ($started) { 'VerifyDevice' } else { 'Blocked' }
-                $job.Detail = if ($started) { "已尝试保留数据安装，请先复核设备。$($_.Exception.Message)" }
-                    else { $_.Exception.Message }
+                $reason = $_.Exception.Message
+                $job.Status = 'Blocked'
+                $job.Detail = $reason
+                if ($started) {
+                    $job.Status = 'VerifyDevice'
+                    $job.Detail = "安装结果无法确认。请手动核实设备，切勿清除数据。$reason"
+                    try {
+                        $found = Get-MdInstalled $Sdk $id $Folder $pin -AfterAttempt
+                        if ($found.Hash -ceq $job.Before.Hash -and $found.Code -eq $job.Before.Code) {
+                            $job.Status = 'Retained'
+                            $job.Detail = "重新核查时仍是原签名包 $($found.Version)。请先检查工程和备份。$reason"
+                        } elseif ($found.Hash -ceq $candidate.Hash -and $found.Code -eq $candidate.Code) {
+                            $job.Status = 'VerifiedAfterError'
+                            $job.Detail = "已核实目标签名包 $($found.Version) 在设备上。安装过程有异常，请检查工程。$reason"
+                        }
+                    } catch {
+                        # A lost transport or foreign certificate must never
+                        # trigger retry, uninstall, downgrade or data removal.
+                    }
+                }
             }
         }
         [pscustomobject]@{ Serial = $id; Status = $job.Status; Detail = $job.Detail }
@@ -756,7 +775,7 @@ function Update-MdAndroid(
             Write-Output "$($result.Serial) [$($result.Status)] $($result.Detail)"
         }
         if (@($report | Where-Object { $_.Status -notin @('Current','Updated') }).Count -ne 0) {
-            throw '部分设备未完成。请先逐台复核，切勿卸载或清除数据。回退需同签名且版本代码更高的正式包。'
+            throw '部分设备需要复核，切勿卸载或清除数据。回退需同签名且版本代码更高的正式包。'
         }
     } finally {
         if ($owned) { Remove-MdTemporary $package }
@@ -778,7 +797,10 @@ function Invoke-MdMain {
     }
     if ($Action -eq 'RollbackWindows' -and -not $Version) { throw 'Windows 回退必须明确指定较早的正式标签。' }
     if ($Action -ne 'Check' -and (-not $SavedAndClosed -or -not $BackedUpAndExported)) {
-        throw '安装前请完整备份并导出旧库，保存所有工程并关闭应用，再明确提供 -BackedUpAndExported 和 -SavedAndClosed。'
+        throw '安装前请完整备份并导出旧库，保存所有工程并关闭应用，再明确提供 -BackedUpAndExported 和 -SavedAndClosed。无法确认所有修改已持久保存时，必须退出更新。'
+    }
+    if ($Action -ne 'Check') {
+        Write-Warning '工具无法读取工程的保存状态，不会代为备份，也不能保证回滚。无法确认所有修改已持久保存时，请立即退出更新。'
     }
     if ($Action -eq 'UpdateAndroid') {
         Assert-MdSelection $Serial
