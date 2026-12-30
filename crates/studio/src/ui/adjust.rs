@@ -27,7 +27,6 @@ struct Target {
     layer: LayerId,
     kind: Binding,
     rail: bool,
-    whole: bool,
 }
 #[derive(Clone, Copy)]
 struct Drag {
@@ -52,7 +51,7 @@ impl Drag {
             self.value = t
                 .kind
                 .value((r.bottom() - 13. - pt.y) / (r.height() - 26.).max(1.), true);
-            return Some(t.kind.quantize(self.value));
+            return Some(t.kind.quantize(self.value, false));
         }
         let delta = pt - self.at;
         if self.horizontal.is_none() {
@@ -77,13 +76,12 @@ impl Drag {
         self.fine = shift || across >= if self.fine { 52. } else { 68. };
         let (a, b) = t.kind.bounds();
         self.value = if self.fine {
-            (self.value + step * if t.whole { 0.2 } else { 0.05 }).clamp(a, b)
+            (self.value + step * if t.kind.whole_step() { 0.2 } else { 0.05 }).clamp(a, b)
         } else {
             t.kind
                 .value(t.kind.ratio(self.value, false) + step / 270., false)
         };
-        let m = if self.fine && !t.whole { 10. } else { 1. };
-        Some(((self.value * m).round() / m).clamp(a, b))
+        Some(t.kind.quantize(self.value, self.fine))
     }
 }
 
@@ -239,12 +237,10 @@ impl Desk {
     pub(super) fn slider_touch(&mut self, ui: &Ui, r: Rect, kind: Param, rail: bool) {
         let Some(kind) = Binding::for_desk(self, kind) else { return; };
         let c = color(ui);
-        let whole = kind.is_size() && self.shell.active_layout == Mode::Sketch;
         self.shell.adjust.hits[usize::from(!kind.is_size())] = Some(Target {
             kind,
             area: r,
             rail,
-            whole,
             layer: ui.layer_id(),
         });
         let value = kind.get(self);
@@ -354,12 +350,12 @@ impl Desk {
         if hit.hovered() {
             ui.painter().rect_filled(r, 4., c.hover);
         }
-        let units = if kind.is_size() { "" } else { "%" };
+        let text = kind.rail_text(kind.get(self));
         center(
             ui,
             r,
-            &format!("{:.0}{}", kind.get(self), units),
-            12.,
+            &text,
+            (r.width() * 1.56 / text.len() as f32).clamp(9., 12.),
             c.sub,
         );
         if hit.clicked() {
@@ -621,7 +617,6 @@ mod tests {
             area: Rect::NOTHING,
             kind: Binding::ordinary(Power),
             rail: false,
-            whole: false,
             layer: LayerId::background(),
         };
         let mut d = Drag {

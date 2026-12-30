@@ -42,10 +42,35 @@ impl Binding {
     pub(super) fn numeric(self) -> bool { self.kind == Smooth || self.special() }
     pub(super) fn is_size(self) -> bool { self.kind == Size }
 
-    pub(super) fn quantize(self, value: f32) -> f32 {
+    pub(super) fn whole_step(self) -> bool {
+        if self.layout == Mode::Sketch {
+            return self.kind == Size && !self.shape;
+        }
+        match self.kind {
+            Size => self.special() && !self.shape,
+            Power => matches!(self.code, 269 | 279..=281 | 333 | 335 | 336),
+            _ => false,
+        }
+    }
+
+    pub(super) fn quantize(self, value: f32, fine: bool) -> f32 {
         let (min, max) = self.bounds();
-        let n = if self.shape && self.kind == Size { 10. } else { 1. };
+        // Retain tenths for thin outlines even without holding Shift.
+        let thin = self.shape && self.kind == Size && value < 20.;
+        let n = if thin || (fine && !self.whole_step()) { 10. } else { 1. };
         ((value * n).round() / n).clamp(min, max)
+    }
+
+    pub(super) fn rail_text(self, value: f32) -> String {
+        if !self.is_size() {
+            return format!("{value:.0}%");
+        }
+        let width = (value * 10.).round() * 0.1;
+        if (width - width.round()).abs() > 0.01 {
+            format!("{width:.1}")
+        } else {
+            format!("{width:.0}")
+        }
     }
 
     pub(super) fn for_desk(d: &Desk, kind: Param) -> Option<Self> {

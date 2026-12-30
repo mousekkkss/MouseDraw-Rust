@@ -27,6 +27,49 @@ fn send(d: &mut Desk, at: Pos2, phase: Phase) {
 fn power(d: &Desk) -> f32 { Binding::for_desk(d, Power).unwrap().get(d) }
 
 #[test]
+fn the_smallest_outline_is_visible_and_drags_by_tenths_without_shift() {
+    for layout in [Mode::Float, Mode::Sketch] {
+        let mut d = tablet(layout);
+        assert!(d.run_command(274));
+        d.paths.set_shape_rail(true, 0.1);
+        settle(&mut d);
+        let target = d.shell.adjust.hits[0].unwrap();
+        let start = target.area.center();
+        let stop = start + vec2(16., 0.);
+        assert_eq!(target.kind.rail_text(target.kind.get(&d)), "0.1");
+        assert_eq!(target.kind.quantize(19.63, false), 19.6);
+        assert_eq!(target.kind.quantize(21.63, false), 22.);
+        assert_eq!(target.kind.quantize(21.63, true), 21.6);
+        send(&mut d, start, Phase::Down);
+        assert!(d.shell.adjust.dragging());
+        send(&mut d, stop, Phase::Move);
+        assert_eq!(target.kind.get(&d), 0.2);
+        assert_eq!(d.paths.shape_rail(true), 0.1);
+        send(&mut d, stop, Phase::Up);
+        assert_eq!(d.paths.shape_rail(true), 0.2);
+        assert!(!d.editor.can_undo());
+    }
+}
+
+#[test]
+fn fine_drag_uses_whole_repair_pixels_and_keeps_fractional_ink_controls() {
+    let mut d = tablet(Mode::Float);
+    assert!(!Binding::for_desk(&d, Size).unwrap().whole_step());
+    assert!(d.run_command(279));
+    settle(&mut d);
+    let target = d.shell.adjust.hits[0].unwrap();
+    target.kind.set(&mut d, 48.);
+    let p = target.area.center();
+    d.raw.modifiers.shift = true;
+    send(&mut d, p, Phase::Down);
+    send(&mut d, p + vec2(18., 0.), Phase::Up);
+    assert_eq!(target.kind.get(&d), 52.);
+    assert!(Binding::for_desk(&d, Power).unwrap().whole_step());
+    assert!(d.run_command(275));
+    assert!(!Binding::for_desk(&d, Power).unwrap().whole_step());
+}
+
+#[test]
 fn patch_rail_and_numbers_change_only_the_patch_opacity() {
     let mut d = tablet(Mode::Tablet);
     let brushes = d.brushes.clone();
