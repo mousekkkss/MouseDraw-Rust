@@ -21,6 +21,13 @@ mod tests;
 type Outcome<T> = Result<T, &'static str>;
 const LAST: u64 = 40;
 const STEP: u64 = 4167;
+// The hosted x86 emulator rasterizes the whole window in software.
+// Do not extend the safety window on physical ARM devices.
+const MAX_SECONDS: u64 = if cfg!(all(target_os = "android", target_arch = "x86_64")) {
+    420
+} else {
+    210
+};
 const ZOOMS: [f32; 7] = [0.05, 0.1, 0.15, 0.25, 0.5, 1., 2.];
 
 enum Step {
@@ -103,7 +110,7 @@ impl Trial {
         if d.thermal.is_some_and(|v| v >= 3) || d.memory.is_some_and(|m| m.2) {
             return Err("resource");
         }
-        if self.started_at.elapsed() > Duration::from_secs(210) {
+        if self.started_at.elapsed() > Duration::from_secs(MAX_SECONDS) {
             return Err("timeout");
         }
         if !d.raw.focused || d.size.contains(&0) || d.frame_count < 3 {

@@ -125,7 +125,7 @@ jobs:
           key: emulator-ndk28-1.96-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
       - name: Check foreground playback, pressure sampling and exact save integrity on Android
         if: inputs.trial
-        timeout-minutes: 10
+        timeout-minutes: 12
         env:
           MOUSEDRAW_OFFLINE_TRIAL: '1'
           MOUSEDRAW_ALL_PRESETS: ${{ inputs.extended && '1' || '0' }}
