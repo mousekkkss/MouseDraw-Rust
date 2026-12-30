@@ -235,6 +235,36 @@ impl PenState {
         self.last_sample.clear();
     }
 
+    /// Input from newest to oldest. Only the adjacent same-pointer run
+    /// of real contact movement can precede a missing-lift interruption.
+    /// Return the hover separately so neither its coordinates nor its
+    /// pressure can enter the stroke being ended by the caller.
+    pub(super) fn before_hover(
+        &mut self,batch:Batch,current:&POINTER_INFO,rows:&[POINTER_PEN_INFO],
+        pending:&mut Vec<Record>,contacts:&mut HashMap<u64,Pointer>,
+    )->Option<POINTER_PEN_INFO>{
+        let (head,tail)=rows.split_first()?;
+        let id=current.pointerId;
+        let tip=&head.pointerInfo;
+        if tip.pointerId!=id || phase(batch.msg,tip.pointerFlags)!=Phase::Hover {
+            return None;
+        }
+        let mut newer=tip;
+        let mut count=0;
+        for row in tail {
+            let info=&row.pointerInfo;
+            if info.pointerId!=id || phase(batch.msg,info.pointerFlags)!=Phase::Move
+                || Sample::new(info,Axes::pen(row)).older(newer)
+            {break;}
+            count+=1;
+            newer=info;
+        }
+        if count!=0 && contacts.contains_key(&u64::from(id)){
+            self.history(batch,&tail[0].pointerInfo,&tail[..count],pending,contacts);
+        }
+        Some(*head)
+    }
+
     pub fn history<T: Packet>(
         &mut self,
         batch: Batch,
@@ -525,6 +555,66 @@ mod tests {
         row.penMask = PEN_MASK_PRESSURE;
         row.pressure = value;
         row
+    }
+
+    #[test]
+    fn missing_lift_drains_last_real_pressures_once_before_hover() {
+        let mut input=Input::default();
+        let start=pressure(50,400);
+        let mut a=pressure(51,512);
+        a.pointerInfo.ptPixelLocationRaw.x=33;
+        let mut b=pressure(51,768);
+        b.pointerInfo.ptPixelLocationRaw.x=36;
+        b.penMask|=PEN_MASK_TILT_X;
+        b.tiltX=29;
+        let mut hover=pressure(53,1024);
+        hover.pointerInfo.pointerFlags=0;
+        hover.pointerInfo.ptPixelLocationRaw.x=710;
+        let batch=Batch{
+            clock:Clock{now_us:1_000_000,now_ms:1000},
+            mapping:Mapping{origin:POINT{x:0,y:0},x:None,y:None},
+            dpi:96,msg:WM_POINTERUPDATE,
+        };
+        history(&mut input,WM_POINTERDOWN,&[start]);
+        history(&mut input,WM_POINTERUPDATE,&[a,start]);
+        let head=input.pen.before_hover(batch,&hover.pointerInfo,&[hover,b,a,start],
+            &mut input.pending,&mut input.contacts);
+        assert_eq!(input.pending.len(),3);
+        assert_eq!((last(&input).x,last(&input).pressure),(36.,0.75));
+        assert_eq!(last(&input).tilt_x,29_f32.to_radians());
+        input.interrupt(Some(7));
+        history(&mut input,WM_POINTERUPDATE,head.as_slice());
+        assert_eq!(input.pending.len(),5);
+        assert!(matches!(&input.pending[3],Record::Interrupted));
+        assert_eq!((last(&input).phase,last(&input).x,last(&input).pressure),(Phase::Hover,710.,0.));
+        assert!(input.contacts.is_empty() && input.pen.last_sample.is_empty());
+    }
+
+    #[test]
+    fn hover_recovery_never_crosses_a_boundary_or_another_pointer() {
+        let batch=Batch{
+            clock:Clock{now_us:1_000_000,now_ms:1000},
+            mapping:Mapping{origin:POINT{x:0,y:0},x:None,y:None},
+            dpi:96,msg:WM_POINTERUPDATE,
+        };
+        let mut hover=pressure(80,0);
+        hover.pointerInfo.pointerFlags=0;
+        for (flags,id,time) in [
+            (0,7,70),(POINTER_FLAG_UP,7,70),(POINTER_FLAG_DOWN,7,70),
+            (POINTER_FLAG_CANCELED,7,70),(POINTER_FLAG_INCONTACT,8,70),
+            (POINTER_FLAG_INCONTACT,7,81)
+        ] {
+            let mut input=Input::default();
+            history(&mut input,WM_POINTERDOWN,&[pressure(20,400)]);
+            let mut boundary=pressure(time,500);
+            boundary.pointerInfo.pointerFlags=flags;
+            boundary.pointerInfo.pointerId=id;
+            let rows=[hover,boundary,pressure(60,710)];
+            let result=input.pen.before_hover(batch,&hover.pointerInfo,&rows,&mut input.pending,&mut input.contacts);
+            assert!(result.is_some());
+            assert_eq!(input.pending.len(),1);
+            assert!(input.pen.before_hover(batch,&hover.pointerInfo,&[],&mut input.pending,&mut input.contacts).is_none());
+        }
     }
 
     #[test]

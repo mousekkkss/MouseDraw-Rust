@@ -57,6 +57,17 @@ impl Wake {
         }
     }
 
+    /// A vsync requested by a real input can overtake the Looper's fd
+    /// callback. The frame about to poll the desk already covers that byte.
+    /// Read only when signalled and never drain in a loop: a result
+    /// published during this frame must still be able to wake the next one.
+    pub(crate) fn begin_frame(&self) -> io::Result<()> {
+        if self.pending.load(Ordering::Acquire) {
+            self.consume()?;
+        }
+        Ok(())
+    }
+
     /// Clear the latch *after* the read and *before* the scheduled frame.
     /// Signals up to here are covered by that frame. Later ones get a new
     /// byte, even if sent from a worker while render() is still in progress.
@@ -91,6 +102,32 @@ mod tests {
         assert!(wake.consume().unwrap());
         assert!(!wake.consume().unwrap());
         signal();
+        assert!(wake.consume().unwrap());
+        assert!(!wake.consume().unwrap());
+    }
+
+    #[test]
+    fn input_frame_covers_a_pending_worker_without_swallowing_new_work() {
+        let wake=Wake::new().unwrap();
+        let notify=wake.callback();
+        notify();
+        notify();
+        wake.begin_frame().unwrap();
+        assert!(!wake.consume().unwrap());
+        notify();
+        assert!(wake.consume().unwrap());
+        wake.begin_frame().unwrap();
+        notify();
+        assert!(wake.consume().unwrap());
+    }
+
+    #[test]
+    fn producer_between_latch_and_send_keeps_its_wake() {
+        let wake=Wake::new().unwrap();
+        assert!(!wake.pending.swap(true,Ordering::AcqRel));
+        wake.begin_frame().unwrap();
+        assert!(wake.pending.load(Ordering::Acquire));
+        wake.outgoing.send(&[1]).unwrap();
         assert!(wake.consume().unwrap());
         assert!(!wake.consume().unwrap());
     }

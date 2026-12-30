@@ -272,6 +272,7 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_frame(
             if let Ok(ns) = u64::try_from(wake_delay_ns) {
                 session.app.frame_wake(std::time::Duration::from_nanos(ns));
             }
+            session.wake.begin_frame().map_err(|_| "无法接收后台更新")?;
             let before = session.app.frame_submissions();
             let delay = session.app.frame()?;
             let submitted = session.app.frame_submissions() != before;

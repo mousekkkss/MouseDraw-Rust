@@ -445,7 +445,13 @@ impl Input {
         if self.pen.stale_hover(msg, &current) {
             return true;
         }
-        if current.pointerFlags & POINTER_FLAG_CANCELED == 0
+        // A coalesced non-contact head may still own undelivered contact
+        // rows. Leave the active sample high-water mark in place until
+        // those rows have been decoded. Explicit UP/CANCEL stay terminal.
+        let resume_hover = msg == WM_POINTERUPDATE && current.pointerType == PT_PEN
+            && current.pointerFlags & (POINTER_FLAG_INCONTACT|POINTER_FLAG_UP|POINTER_FLAG_CANCELED|POINTER_FLAG_DOWN)==0
+            && self.contacts.contains_key(&u64::from(id));
+        if !resume_hover && current.pointerFlags & POINTER_FLAG_CANCELED == 0
             && (msg == WM_POINTERLEAVE
                 || (msg == WM_POINTERUPDATE
                     && current.pointerFlags & (POINTER_FLAG_INCONTACT | POINTER_FLAG_UP) == 0))
@@ -483,8 +489,13 @@ impl Input {
                 // SAFETY: a valid, writable single output packet.
                 |row| unsafe { GetPointerPenInfo(id, row) != 0 },
             );
-            self.pen
-                .history(batch, &current, rows, &mut self.pending, &mut self.contacts);
+            if resume_hover {
+                let head=self.pen.before_hover(batch,&current,rows,&mut self.pending,&mut self.contacts);
+                self.interrupt(Some(u64::from(id)));
+                self.pen.history(batch,&current,head.as_slice(),&mut self.pending,&mut self.contacts);
+            } else {
+                self.pen.history(batch, &current, rows, &mut self.pending, &mut self.contacts);
+            }
         } else {
             let rows = history_or_current(
                 &mut self.fingers,
