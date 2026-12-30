@@ -2,8 +2,11 @@
 //! The short recovery chain and the user-visible project have different files.
 use super::*;
 use std::{fs, time::Instant};
+use std::sync::{Arc, atomic::AtomicBool};
 #[cfg(test)]
 mod admission;
+#[cfg(test)]
+mod memory;
 
 // The scheduler limits running work, but snapshots retained by queued saves
 // already pin the source pages. Admit a bounded number of inactive snapshots
@@ -50,6 +53,20 @@ struct WriteJob {
     revision: u64,
     task: Ticket<Commit>,
     compact_retry: Option<usize>,
+    // The memory ceiling can shrink while this snapshot is still queued.
+    // A marker is only needed on the first attempt. A completed I/O error,
+    // even a very early one, must never be mistaken for a cancelled job.
+    admission: Option<Start>,
+}
+struct Start {
+    entered: Arc<AtomicBool>,
+    bytes: usize,
+    automatic: bool,
+}
+struct Reissue {
+    kind: Destination,
+    revision: u64,
+    automatic: bool,
 }
 enum LogJob {
     Write(Ticket<mds::Saved>),
@@ -93,6 +110,7 @@ pub struct Writes {
     last: f64,
     queued: std::collections::VecDeque<Destination>,
     active: Option<WriteJob>,
+    reissue: Option<Reissue>,
     pub failed: Option<String>,
     pub summary: String,
     // A close decision never marks pixels saved or applies to a future revision.
@@ -126,6 +144,7 @@ impl Writes {
             last: 0.,
             queued: Default::default(),
             active: None,
+            reissue: None,
             failed: None,
             summary: String::new(),
             discard: None,
@@ -136,6 +155,13 @@ impl Writes {
     }
     pub fn request(&mut self, kind: Destination) {
         if self.embedded&&matches!(kind,Destination::Library){return;}
+        if matches!(kind, Destination::Library)
+            && self.reissue.as_ref().is_some_and(|r| matches!(r.kind, Destination::Library))
+        {
+            // A new explicit request is for the current revision and takes
+            // the place of the unstarted implicit save.
+            self.reissue = None;
+        }
         if matches!(kind, Destination::Library)
             && self
                 .queued
@@ -151,13 +177,14 @@ impl Writes {
         if !editor.drawing() {
             self.discard = Some(editor.revision());
             self.queued.clear();
+            self.reissue = None;
         }
     }
     pub(super) fn discarding(&self, editor: &Editor) -> bool {
         self.discard == Some(editor.revision()) && !editor.drawing()
     }
     pub fn writing(&self) -> bool {
-        self.active.is_some() || !self.queued.is_empty()
+        self.active.is_some() || self.reissue.is_some() || !self.queued.is_empty()
     }
     pub fn busy(&self) -> bool {
         self.writing() || self.log.is_some() || self.waiting_log
@@ -387,6 +414,7 @@ impl Project {
         editor: &Editor,
         pool: &Scheduler,
         dest: Destination,
+        automatic: bool,
     ) -> Result<WriteJob, String> {
         let (revision, doc) = editor.snapshot();
         let base = self.base.clone();
@@ -405,7 +433,14 @@ impl Project {
         let (reservation,compact_retry)=if matches!(&dest,Destination::Compact(_)){
             compact_room(estimate,limit,self.io.compact_retry_room.take())
         }else{(estimate.min(limit),None)};
+        let admission = self.io.reissue.is_none().then(|| Start {
+            entered: Arc::new(AtomicBool::new(false)),
+            bytes: reservation,
+            automatic,
+        });
+        let entered = admission.as_ref().map(|s| s.entered.clone());
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
+            if let Some(flag) = entered { flag.store(true, Ordering::Release); }
             ctx.checkpoint()?;
             let (target, previous) = match dest {
                 Destination::Library => {
@@ -452,6 +487,7 @@ impl Project {
             revision,
             task,
             compact_retry,
+            admission,
         })
     }
     fn accept(
@@ -538,7 +574,30 @@ impl Project {
             && let Some(result) = job.task.try_take()
         {
             let job = self.io.active.take().unwrap();
-            self.accept(editor, &mut out, job, result);
+            if result.is_err()
+                && let Some(start) = &job.admission
+                && !start.entered.load(Ordering::Acquire)
+                && start.bytes > pool.stats().memory_limit
+            {
+                if self.io.discard.is_none() {
+                    self.io.reissue = Some(Reissue {
+                        kind: job.kind,
+                        revision: job.revision,
+                        automatic: start.automatic,
+                    });
+                }
+            } else {
+                self.accept(editor, &mut out, job, result);
+            }
+        }
+        if let Some(reissue) = &self.io.reissue
+            && (self.io.discard.is_some() || reissue.revision != editor.revision()
+                || (reissue.automatic && !enabled))
+        {
+            if self.io.discard.is_none() && !reissue.automatic {
+                out.alert = Some("工作内存调整后，原保存任务未开始。画布已修改，请重新选择保存目标".into());
+            }
+            self.io.reissue = None;
         }
         if self.io.retire_child.is_some_and(|r|!self.io.embedded||r!=editor.revision()||editor.drawing()||controlled){
             self.io.retire_child=None;
@@ -574,25 +633,33 @@ impl Project {
                 && self.io.failed.is_none()
                 && (now - self.io.first >= 9.
                     || !controlled && now - self.io.last >= delay as f64 / 1000.);
-            if (due || !controlled && !self.io.queued.is_empty()) && !pool.save_slot_available() {
+            if self.io.reissue.is_some() && controlled {
                 return out;
             }
-            let request = if !controlled {
+            if (due || self.io.reissue.is_some() || !controlled && !self.io.queued.is_empty())
+                && !pool.save_slot_available()
+            {
+                return out;
+            }
+            let request = if let Some(pending) = &self.io.reissue {
+                Some(pending.kind.clone())
+            } else if !controlled {
                 self.io.queued.pop_front()
             } else {
                 None
             };
+            let automatic = self.io.reissue.as_ref().map_or(request.is_none(), |r| r.automatic);
             #[cfg(feature="diagnostics")]
-            {out.automatic=request.is_none();}
-            let requested = request.is_some();
-            if !requested && admission.slots == 0 {
+            {out.automatic=automatic;}
+            if automatic && admission.slots == 0 {
                 return out;
             }
             if let Some(kind) = request.or_else(|| due.then_some(Destination::Library)) {
                 let retry_room = self.io.compact_retry_room;
-                match self.schedule(editor, pool, kind.clone()) {
+                match self.schedule(editor, pool, kind.clone(), automatic) {
                     Ok(job) => {
-                        if !requested { admission.slots -= 1; }
+                        if automatic { admission.slots -= 1; }
+                        self.io.reissue = None;
                         self.io.active = Some(job);
                         self.io.first = now;
                     }
@@ -601,12 +668,13 @@ impl Project {
                         // worker started. Keep this tab's exact destination
                         // and ordering, including a user-selected copy.
                         self.io.compact_retry_room = retry_room;
-                        if requested {
+                        if !automatic && self.io.reissue.is_none() {
                             self.io.queued.push_front(kind);
                         }
                         return out;
                     }
                     Err(e) => {
+                        self.io.reissue = None;
                         #[cfg(feature="diagnostics")]
                         {out.schedule_error=true;}
                         self.io.failed = Some(e.clone());
@@ -679,7 +747,8 @@ impl Desk {
             let mut immediate = Admission::unrestricted(constrained);
             // Explicit copies, close/pause flushes and their journals keep
             // the original destination order, even under thermal pressure.
-            let admission = if !tab.file.io.queued.is_empty() || self.close {
+            let admission = if !tab.file.io.queued.is_empty() || self.close
+                || tab.file.io.reissue.as_ref().is_some_and(|r| !r.automatic) {
                 &mut immediate
             } else {
                 &mut background
