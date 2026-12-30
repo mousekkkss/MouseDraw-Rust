@@ -105,6 +105,17 @@ impl Authority {
     pub fn acknowledged(&self, peer: Device) -> Option<Revision> {
         self.peers.get(&peer)?.seen.map(|v| v.revision)
     }
+    /// Observe only peer checkpoints matching the current version or a
+    /// retained commit. A same-number hash mismatch is a repair request,
+    /// not proof that authoritative pixels have been accepted.
+    #[cfg(feature="diagnostics")]
+    pub fn verified_acknowledgement(&self,device:Device)->Option<Revision>{
+        let peer=self.peers.get(&device)?;
+        if !peer.online{return None;}
+        let at=peer.seen?;
+        (at==self.head||self.journal.iter().rev().any(|j|
+            j.item.revision==at.revision&&j.item.proposal.target==at.hash)).then_some(at.revision)
+    }
     pub fn conflict(&self) -> Option<&str> {
         self.conflict
             .as_ref()
@@ -444,4 +455,25 @@ impl Authority {
     pub fn drain_control(&mut self, device: Device) -> Vec<Message> {
         self.outbound(device, true)
     }
+}
+
+#[cfg(all(feature="diagnostics",test))]
+#[test]
+fn diagnostics_exclude_unknown_digests_and_old_disconnected_peers(){
+    let image=Document::new(32,32,mousedraw_canvas::Depth::Sixteen).unwrap();
+    let mut host=Authority::new(88,1,image,DEFAULT_BUDGET).unwrap();
+    let mut client=Replica::new(5,DEFAULT_BUDGET).unwrap();
+    host.receive(5,client.connect()).unwrap();
+    for m in host.drain(5){client.receive(m).unwrap();}
+    let seen=client.drain().pop().unwrap();
+    let mut damaged=seen.clone();
+    let Body::Seen(at,_)=&mut damaged.body else{unreachable!()};
+    at.hash[0]^=1;
+    host.receive(5,damaged).unwrap();
+    assert_eq!(host.acknowledged(5),Some(0));
+    assert_eq!(host.verified_acknowledgement(5),None);
+    host.receive(5,seen).unwrap();
+    assert_eq!(host.verified_acknowledgement(5),Some(0));
+    host.disconnect(5);
+    assert_eq!(host.verified_acknowledgement(5),None);
 }

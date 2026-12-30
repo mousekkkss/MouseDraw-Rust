@@ -185,8 +185,7 @@ impl LayerPanel{
     pub(super) fn select_result(&mut self,desk:&mut Desk,rows:&[LayerId]){
         if std::mem::take(&mut self.jump_first)&&let Some(&id)=rows.iter().find(|&&id|id!=PAPER){
             self.selected.clear();
-            desk.finish_ink();
-            desk.editor.activate(id);
+            desk.activate_panel_layer(id,true);
         }
     }
 }

@@ -15,6 +15,38 @@ fn frame(at:Instant)->Frame{
 }
 
 #[test]
+fn layer_projection_requires_the_actual_activated_layer_and_same_workspace(){
+    let mut monitor=Monitor::default();
+    monitor.begin();
+    let first=Instant::now();
+    monitor.canvas(7,1,2);
+    let switched=Instant::now();
+    monitor.activation(7,2,switched,true);
+    if switched>first{
+        // The projection was encoded before the click, so cannot confirm it.
+        monitor.present(frame(first));
+        assert_eq!(monitor.session().unwrap().stats.operations.layer_projection.n,0);
+    }
+    monitor.before_frame();
+    monitor.canvas(7,1,2);
+    monitor.present(frame(switched+Duration::from_millis(6)));
+    monitor.activation(7,3,Instant::now(),true);
+    monitor.activation(7,4,Instant::now(),true);
+    monitor.canvas(8,1,4);
+    monitor.present(frame(Instant::now()));
+    monitor.activation(7,2,Instant::now(),false);
+    monitor.activation(7,5,Instant::now(),true);
+    monitor.canvas(7,1,1);
+    monitor.present(frame(Instant::now()));
+    monitor.activation(7,6,Instant::now(),true);
+    monitor.session().unwrap().stop();
+    let op=&monitor.run.as_ref().unwrap().stats.operations;
+    assert_eq!(op.layer_activate.n,5);
+    assert_eq!((op.layer_projection.n,op.layer_projection.max),(1,7000));
+    assert_eq!((op.layer_refused,op.layer_superseded,op.layer_no_projection),(1,1,3));
+}
+
+#[test]
 fn a_frame_without_the_matching_changed_projection_never_ends_the_timer(){
     let mut track=Contact::new(1,5,Source::Pen);
     let mut row=Lane::default();
@@ -106,7 +138,7 @@ fn physical_clock_is_optional_and_same_timestamp_changes_remain_distinct(){
     assert_eq!((row.strokes,row.moves,row.lifts,row.changes),(1,2,1,1));
     assert_eq!(row.worker_points,3);
     assert_eq!(row.down.n,0);
-    tracker.canvas(d.projects.current.key,d.editor.revision());
+    tracker.canvas(d.projects.current.key,d.editor.revision(),d.editor.doc().active);
     tracker.present(frame(Instant::now()));
     let run=tracker.run.as_ref().unwrap();
     let row=&run.stats.lanes[0];
@@ -136,7 +168,7 @@ fn cancelled_contact_and_new_contact_do_not_share_a_report_even_with_a_reused_id
     paint.release_at(&mut editor,InkPoint::new(67.,12.,0.5,8000),up);
     paint.observe_input(event(Phase::Up,1),up,1);
     paint.finish_all(&mut editor,&mut Timing::default());
-    paint.diagnostics.canvas(1,editor.revision());
+    paint.diagnostics.canvas(1,editor.revision(),editor.doc().active);
     paint.diagnostics.present(frame(Instant::now()));
     let row=&paint.diagnostics.run.as_ref().unwrap().stats.lanes[0];
     assert_eq!((row.strokes,row.cancelled,row.down.n,row.changes),(2,1,1,1));

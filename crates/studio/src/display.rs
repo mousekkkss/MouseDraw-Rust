@@ -414,7 +414,7 @@ impl Desk {
         let painter = ui.painter().with_clip_rect(self.view.rect);
         #[cfg(feature="diagnostics")]
         if self.paint.diagnostics.active()&&!self.geometry.active()&&!self.repeat.active()&&self.retouch.preview().is_none(){
-            self.paint.diagnostics.canvas(self.projects.current.key,self.editor.revision());
+            self.paint.diagnostics.canvas(self.projects.current.key,self.editor.revision(),self.editor.doc().active);
         }
         self.paint.paint(
             &painter,

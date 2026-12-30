@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+diagnostics = []
+
 [dependencies]
 mousedraw-canvas = { path = "../canvas" }
 mousedraw-delta = { path = "../delta" }

@@ -77,7 +77,7 @@ impl Desk{
                     self.message="当前位置没有可选择的图层".into();return true;
                 };
                 if self.editor.doc().active!=layer{
-                    self.dock.clear_layer_state();self.editor.activate(layer);
+                    self.dock.clear_layer_state();self.activate_panel_layer(layer,false);
                 }
             }
             if self.editor.doc().active_layer().locked||self.editor.doc().active_layer().lock_position{

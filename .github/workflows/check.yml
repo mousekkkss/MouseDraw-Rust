@@ -124,7 +124,7 @@ jobs:
       - name: Verify optional local frame diagnostics on software Vulkan
         if: steps.scope.outputs.diagnostics == 'true'
         run: |
-          cargo test --locked -p mousedraw-studio -p mousedraw-preview --features diagnostics --lib diagnostics
+          cargo test --locked -p mousedraw-studio -p mousedraw-preview -p mousedraw-coop --features diagnostics --lib diagnostics
           cargo test --locked -p mousedraw-studio --features diagnostics --lib offscreen_feedback_is_acknowledged -- --ignored --nocapture
       - name: Inspect synthetic frames
         if: always() && steps.scope.outputs.visual == 'true'

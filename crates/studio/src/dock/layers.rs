@@ -17,6 +17,24 @@ use std::collections::{HashMap, HashSet};
 const ROW: f32 = 33.0;
 const PAPER: LayerId = 0;
 
+impl Desk {
+    /// Only explicit UI selection, never layers created or replaced by an
+    /// edit. Preserve each caller's existing rule about finishing ink.
+    #[inline]
+    pub(crate) fn activate_panel_layer(&mut self,id:LayerId,finish:bool)->(LayerId,bool) {
+        #[cfg(feature="diagnostics")]
+        let started=self.paint.diagnostics.active().then(std::time::Instant::now);
+        if finish {self.finish_ink();}
+        let old=(self.editor.doc().active,self.editor.doc().edit_mask);
+        let _changed=self.editor.activate(id);
+        #[cfg(feature="diagnostics")]
+        if let Some(start)=started&&old.0!=id{
+            self.paint.diagnostics.activation(self.projects.current.key,id,start,_changed);
+        }
+        old
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Add,
@@ -293,7 +311,7 @@ impl LayerPanel {
                     } else {
                         self.selected.clear();
                     }
-                    desk.editor.activate(next);
+                    desk.activate_panel_layer(next,false);
                 }
                 return true;
             }
@@ -302,7 +320,7 @@ impl LayerPanel {
                 let rows=self.row_ids(d,false);
                 self.selected=rows.iter().copied().filter(|&r|r!=PAPER).collect();
                 if !self.selected.contains(&id)&&let Some(&next)=rows.iter().find(|&&r|r!=PAPER){
-                    desk.finish_ink();desk.editor.activate(next);
+                    desk.activate_panel_layer(next,true);
                 }
                 return true;
             }
@@ -356,7 +374,7 @@ impl LayerPanel {
             self.selected.insert(id);Some(id)
         };
         if let Some(next)=owner{
-            desk.finish_ink();desk.editor.activate(next);
+            desk.activate_panel_layer(next,true);
         }
     }
     pub(super) fn replace_selection(&mut self,doc:&Document,ids:&[LayerId]){
@@ -1278,8 +1296,7 @@ impl LayerPanel {
                     self.selected.clear();
                 }
                 if !selected {
-                    desk.finish_ink();
-                    desk.editor.activate(id);
+                    desk.activate_panel_layer(id,true);
                 }
                 if hit_folder {
                     edit(desk, "折叠图层组", |d| {

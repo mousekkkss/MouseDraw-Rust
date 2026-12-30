@@ -10,6 +10,8 @@ impl Worker {
     fn detach(&mut self, link: Link) {
         self.rat.detach(link.id);
         if let Some(device) = link.device {
+            #[cfg(feature="diagnostics")]
+            self.observations.detach(device);
             if let State::Host(h) = &mut self.state {
                 h.disconnect(device);
             }
@@ -159,6 +161,8 @@ impl Worker {
                 }
             }
         }
+        #[cfg(feature="diagnostics")]
+        if !hello&&!first{self.observations.received(device,&self.state);}
         l.device = Some(device);
         l.last = Instant::now();
         if first {

@@ -172,10 +172,8 @@ impl LayerPanel{
                     if !self.selected.insert(id){self.selected.remove(&id);}
                     return;
                 }
-                d.finish_ink();
-                let active=d.editor.doc().active==id&&!d.editor.doc().edit_mask;
+                let active=d.activate_panel_layer(id,true)==(id,false);
                 self.selected.clear();
-                d.editor.activate(id);
                 d.editor.edit_mask(false);
                 if group&&row.thumb.contains(t.start) {
                     edit(d,"折叠图层组",|doc|doc.active_mut().expanded=!doc.active_layer().expanded);
@@ -188,8 +186,7 @@ impl LayerPanel{
                 if dx.abs()<=SWIPE{return;}
                 if strip{
                     if dx<0.{
-                        d.finish_ink();
-                        d.editor.activate(id);
+                        d.activate_panel_layer(id,true);
                         self.run(d,Action::Options);
                     }else{self.options_open=false;}
                 }else if dx<0.{
@@ -233,7 +230,7 @@ impl LayerPanel{
             if hit.on_hover_text(label).clicked()&&ok{self.touch.quick=None;action=operation;}
         }
         if let Some(action)=action{
-            d.finish_ink();d.editor.activate(id);d.editor.edit_mask(false);
+            d.activate_panel_layer(id,true);d.editor.edit_mask(false);
             self.selected.clear();self.multi=false;
             self.run(d,action);
         }

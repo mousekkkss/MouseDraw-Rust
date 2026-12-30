@@ -29,7 +29,13 @@ impl Worker {
         self.epoch = op.epoch;
         let previous = self.state.doc().ok_or(OFFLINE)?.clone();
         let before = self.state.stats().generation;
+        #[cfg(feature="diagnostics")]
+        let prior=self.state.issued();
         let result = self.state.mark(&op.before, op.doc, op.stroke);
+        #[cfg(feature="diagnostics")]
+        if let Some(ticket)=op.diagnostic{
+            self.observations.edited(ticket,prior,&self.state,result.is_ok(),self.links.values().filter_map(|l|l.device));
+        }
         if result.is_err() && self.state.host() {
             self.fork = true;
             return result;
@@ -68,7 +74,12 @@ impl Worker {
             State::Host(h) => h
                 .take_conflict()
                 .ok_or("请在发生冲突的设备上保留该设备原稿")?,
-            State::Guest(r) if r.conflict().is_some() => r.accept_authority()?,
+            State::Guest(r) if r.conflict().is_some() => {
+                let old=r.accept_authority()?;
+                #[cfg(feature="diagnostics")]
+                self.observations.retire();
+                old
+            }
             _ => return Err("当前没有需处理的本机冲突".into()),
         };
         self.fork = false;

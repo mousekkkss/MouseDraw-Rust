@@ -80,6 +80,13 @@ impl Replica {
     pub fn revision(&self) -> Revision {
         self.head.revision
     }
+    /// Last issued and last confirmed local sequence. This includes
+    /// retired IDs, so observers must forget abandoned operations at
+    /// accept_authority() time. No change to any serialized message.
+    #[cfg(feature="diagnostics")]
+    pub fn diagnostic_sequences(&self)->(u64,u64){
+        (self.last,self.acknowledged)
+    }
     pub fn generation(&self) -> u64 {
         self.counters.generation
     }

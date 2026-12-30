@@ -13,6 +13,8 @@ mod tests;
 mod workbench;
 
 use crate::desk::Desk;
+#[cfg(feature="diagnostics")]
+use crate::paint::diagnostics::network::{Probe,Outcome};
 use mousedraw_assist::Task;
 use mousedraw_canvas::Document;
 use mousedraw_coop::{Authority, Message, Mode, Replay, Replica, Stats};
@@ -74,6 +76,8 @@ enum Start {
     Join(Zeroizing<String>, Option<IpAddr>),
 }
 struct Local {
+    #[cfg(feature="diagnostics")]
+    diagnostic:Option<Probe>,
     before: Document,
     doc: Document,
     stroke: Option<Replay>,
@@ -203,8 +207,11 @@ impl Session {
             in_contact: false,
         })
     }
-    fn queue(&mut self, state: u64, doc: Document, stroke: Option<Replay>) {
+    fn queue(&mut self, state: u64, doc: Document, stroke: Option<Replay>,
+        #[cfg(feature="diagnostics")] diagnostic:Option<Probe>) {
         let Some((_, before)) = self.baseline.replace((state, doc.clone())) else {
+            #[cfg(feature="diagnostics")]
+            if let Some(probe)=diagnostic{probe.finish(Outcome::NoOperation);}
             return;
         };
         self.epoch += 1;
@@ -214,8 +221,14 @@ impl Session {
             last.doc = doc;
             last.epoch = self.epoch;
             last.stroke = None;
+            #[cfg(feature="diagnostics")]
+            if let Some(old)=std::mem::replace(&mut last.diagnostic,diagnostic){
+                old.finish(Outcome::Superseded);
+            }
         } else {
             self.waiting = Some(Box::new(Local {
+                #[cfg(feature="diagnostics")]
+                diagnostic,
                 before,
                 doc,
                 epoch: self.epoch,

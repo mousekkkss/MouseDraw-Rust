@@ -108,14 +108,16 @@ impl Desk {
             return;
         }
         while let Some((revision, doc, replay)) = self.paint.recorded.pop_front() {
-            s.queue(revision, doc, Some(replay));
+            s.queue(revision, doc, Some(replay),
+                #[cfg(feature="diagnostics")] self.paint.diagnostics.lan(self.lan.policy.mode));
         }
         if s.baseline
             .as_ref()
             .is_none_or(|(rev, _)| *rev != self.editor.revision())
         {
             let (revision, doc) = self.editor.snapshot();
-            s.queue(revision, doc, None);
+            s.queue(revision, doc, None,
+                #[cfg(feature="diagnostics")] self.paint.diagnostics.lan(self.lan.policy.mode));
         }
         let touching = self.input.contact.is_some();
         if self.lan.policy.mode == Mode::Live

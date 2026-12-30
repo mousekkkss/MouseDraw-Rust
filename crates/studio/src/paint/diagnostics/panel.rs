@@ -1,4 +1,4 @@
-//! The recorder never writes a file, opens a connection or starts a timer.
+//! The recorder never writes a file or opens a connection.
 //! Export is a deliberate clipboard action on a stopped aggregate.
 use super::*;
 use egui::Ui;
@@ -22,6 +22,10 @@ impl Session{
             "physical_device_verified":false,
             "optical_latency_measured":false,
             "gpu_completion_measured":false,
+            "process":&self.resources.usage,
+            "lan_mode_order":["live","stroke","interval","manual","once"],
+            "lan":&self.network.totals,
+            "unavailable":["gpu_utilization","gpu_memory","temperature","frequency","physical_disk_throughput"],
             "clock_unit":"us",
             "histogram":"nearest rank upper bound, 64 bins per octave, exact maximum",
             "source_order":SOURCES,
@@ -69,7 +73,7 @@ impl Monitor{
                 });
             }
             let Some(s)=self.run.as_deref()else{
-                ui.small("仅在本机内存汇总。请在落笔前启动，在结束绘画并等待确认后停止。");
+                ui.small("仅在本机内存汇总。记录期间每秒采样进程占用。请在落笔前启动，在结束绘画并等待确认后停止。");
                 return;
             };
             if s.active{
@@ -82,6 +86,33 @@ impl Monitor{
             ui.small("空缺表示没有对应时钟或有效样本。分位数按整段记录分桶取上界，小样本不宜比较尾延迟。");
             let op=&s.stats.operations;
             let f=&s.stats.frames;
+            ui.collapsing("局域网版本确认",|ui|{
+                let q=&s.network.totals;
+                ui.label(format!("本机请求 {} 次 · 未完成 {} 次 · 记录超限 {} 次",
+                    q.requested,q.open_at_stop,q.overflow+q.mailbox_dropped));
+                ui.label(format!("无对端 {} 次，未生成版本 {} 次，提交失败 {} 次，被合并 {} 次，断开 {} 次，放弃 {} 次",
+                    q.no_peer,q.no_operation,q.rejected,q.superseded,q.disconnected,q.retired));
+                for (i,name) in ["实时","每笔","定时","手动","一次"].into_iter().enumerate(){
+                    let host=&q.host_to_all_peers[i];
+                    let guest=&q.guest_to_authority[i];
+                    if host.n+guest.n>0{
+                        ui.label(name);
+                        rows(ui,&format!("lan-{i}"),&[("主机到全部对端",host),("客户端到主机",guest)]);
+                    }
+                }
+                ui.small("从本机提交协作操作到远端确认回到本机，包含同步等待和应用处理时间，不代表网络往返或对端显示。");
+            });
+            ui.collapsing("进程资源",|ui|{
+                let v=&s.resources.usage;
+                let bytes=|n:Option<u64>|n.map_or_else(||"不可用".into(),|b|format!("{:.1} MiB",b as f64/1048576.));
+                ui.label(format!("常驻内存 {} 次 · 开始 {} · 最近 {} · 采样峰值 {}",
+                    v.resident_samples,bytes(v.resident_first_bytes),bytes(v.resident_last_bytes),bytes(v.resident_sampled_peak_bytes)));
+                if let (Some(elapsed),Some(cpu),Some(pct))=(v.cpu_elapsed_us,v.cpu_process_us,v.average_cpu_one_core_percent){
+                    ui.label(format!("进程 CPU 时间 {:.2} 秒 / {:.2} 秒 · 单核基准 {pct:.1}%",
+                        cpu as f64/1e6,elapsed as f64/1e6));
+                }else{ui.label("进程 CPU 时间不可用或采样不足");}
+                ui.small("约每秒一次，短峰值可能未采到。多核处理可超过 100%。GPU 占用、显存、温度、频率和物理磁盘吞吐量不可用。");
+            });
             ui.label(format!("积压峰值 {} 点 / {} 笔　工作线程重启 {} 次",
                 f.waiting_peak,f.pending_contacts_peak,op.worker_resets));
             if op.archived_contacts+op.dropped_observations+op.unmatched_source>0{
@@ -110,10 +141,15 @@ impl Monitor{
                     ]);
                 });
             }
-            ui.collapsing("帧与保存",|ui:&mut Ui|{
+            ui.collapsing("帧、图层与保存",|ui:&mut Ui|{
                 rows(ui,"all",&[("整帧",&f.all),("取得交换链",&f.acquire),("工作台",&f.layout),
                     ("编码和提交",&f.encode_and_submit),("呈现调用",&f.present),
+                    ("切层到激活",&op.layer_activate),("切层到对应画布帧",&op.layer_projection),
                     ("定时保存发起",&op.automatic_launch),("请求保存发起",&op.explicit_launch)]);
+                if op.layer_refused+op.layer_superseded+op.layer_no_projection>0{
+                    ui.label(format!("图层切换拒绝 {} 次，被替代 {} 次，未匹配画布帧 {} 次",
+                        op.layer_refused,op.layer_superseded,op.layer_no_projection));
+                }
                 if op.schedule_error>0{ui.label(format!("保存任务发起失败 {} 次",op.schedule_error));}
                 for (index,rate) in f.interactive.iter().enumerate(){
                     if rate.frames==0{continue;}

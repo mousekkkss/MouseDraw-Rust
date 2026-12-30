@@ -8,6 +8,8 @@ use mousedraw_preview::diagnostics::{Scope,Signal};
 use std::{collections::VecDeque,time::{Duration,Instant}};
 mod matrix;
 mod panel;
+mod resources;
+pub(crate) mod network;
 #[cfg(test)]mod tests;
 use matrix::{Lane,Matrix};
 pub(crate)use matrix::Frame;
@@ -127,6 +129,12 @@ impl Contact{
     }
 }
 
+struct Activation{
+    start:Instant,
+    key:u64,
+    layer:u64,
+    matches:Option<bool>,
+}
 struct Session{
     active:bool,
     started:Instant,
@@ -134,11 +142,15 @@ struct Session{
     canvas:Option<(u64,u64)>,
     tracks:VecDeque<Contact>,
     stats:Matrix,
+    resources:resources::Sampler,
+    activation:Option<Activation>,
+    network:network::Inbox,
 }
 impl Session{
     fn begin()->Self{
         Self{active:true,stopped:None,canvas:None,tracks:VecDeque::with_capacity(TRACKS),
-            stats:Matrix::default(),started:Instant::now()}
+            stats:Matrix::default(),started:Instant::now(),resources:resources::Sampler::start(),activation:None,
+            network:network::Inbox::default()}
     }
     fn retire(&mut self){
         if let Some(old)=self.tracks.pop_front(){
@@ -149,10 +161,22 @@ impl Session{
     fn stop(&mut self){
         self.active=false;
         self.stopped=Some(Instant::now());
+        self.resources.stop();
+        self.network.stop();
+        if self.activation.take().is_some(){self.stats.operations.layer_no_projection+=1;}
         while !self.tracks.is_empty(){self.retire();}
     }
     fn present(&mut self,mut frame:Frame){
         if frame.start<self.started{return;}
+        self.network.drain();
+        // A layer selection can occur after this frame's projection. In
+        // that case the next frame is the first opportunity to observe it.
+        if let Some(a)=self.activation.as_ref()&&(a.matches.is_some()||frame.start>=a.start){
+            if a.matches==Some(true){
+                self.stats.operations.layer_projection.measure(a.start,frame.returned);
+            }else{self.stats.operations.layer_no_projection+=1;}
+            self.activation=None;
+        }
         for t in &mut self.tracks{
             t.present(&mut self.stats.lanes[t.lane],frame.returned,self.canvas);
         }
@@ -175,12 +199,24 @@ impl Monitor{
     pub(crate) fn clock(&mut self,sampled:Option<Instant>){
         self.device=sampled.filter(|_|self.active());
     }
-    pub(crate) fn canvas(&mut self,key:u64,revision:u64){
-        if let Some(s)=self.session(){s.canvas=Some((key,revision));}
+    pub(crate) fn activation(&mut self,key:u64,layer:u64,start:Instant,accepted:bool){
+        if let Some(s)=self.session(){
+            if !accepted{s.stats.operations.layer_refused+=1;return;}
+            let previous=s.activation.replace(Activation{start,key,layer,matches:None});
+            if previous.is_some(){s.stats.operations.layer_superseded+=1;}
+            s.stats.operations.layer_activate.measure(start,Instant::now());
+        }
+    }
+    pub(crate) fn canvas(&mut self,key:u64,revision:u64,layer:u64){
+        if let Some(s)=self.session(){
+            s.canvas=Some((key,revision));
+            if let Some(a)=&mut s.activation{a.matches=Some((key,layer)==(a.key,a.layer));}
+        }
     }
     pub(crate) fn before_frame(&mut self){
         if let Some(s)=self.session(){
             s.canvas=None;
+            if let Some(a)=&mut s.activation{a.matches=None;}
             for t in &s.tracks{t.signal.take();}
         }
     }

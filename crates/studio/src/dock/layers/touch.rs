@@ -339,11 +339,9 @@ impl LayerPanel {
                         } else if self.multi && !strip {
                             self.toggle_member(desk,id);
                         } else {
-                            desk.finish_ink();
-                            let old = desk.editor.doc().active;
+                            let (old,_) = desk.activate_panel_layer(id,true);
                             let folder = desk.editor.doc().layer(id).is_some_and(|l| l.group);
                             self.selected.clear();
-                            desk.editor.activate(id);
                             desk.editor.edit_mask(is_mask);
                             if folder && pt.is_some_and(|p| thumb.contains(p)) {
                                 edit(desk, "折叠图层组", |doc| {

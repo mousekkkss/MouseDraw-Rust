@@ -6,6 +6,8 @@ use super::{
 use mousedraw_wire::{Endpoint, Event};
 mod changes;
 mod connection;
+#[cfg(feature="diagnostics")]
+mod diagnostics;
 pub(super) struct Channel {
     pub wake: crate::wake::Wake,
     pub rx: Receiver<Cmd>,
@@ -47,6 +49,8 @@ impl State {
     }
 }
 struct Worker {
+    #[cfg(feature="diagnostics")]
+    observations:diagnostics::Waiters,
     personal: bool,
     rat: rat::Hub,
     files: files::Hub,
@@ -100,6 +104,8 @@ pub(super) fn run(
         }
     };
     let mut w = Worker {
+        #[cfg(feature="diagnostics")]
+        observations:Default::default(),
         personal: false,
         rat: rat::Hub::default(),
         files: files::Hub::new(state.host(), downloads),

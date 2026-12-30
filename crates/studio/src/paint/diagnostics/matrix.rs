@@ -150,6 +150,11 @@ impl Frames{
 
 #[derive(Default,Serialize)]
 pub(super) struct Operations{
+    pub layer_activate:Series,
+    pub layer_projection:Series,
+    pub layer_refused:u64,
+    pub layer_superseded:u64,
+    pub layer_no_projection:u64,
     pub automatic_launch:Series,
     pub explicit_launch:Series,
     pub schedule_error:u64,
