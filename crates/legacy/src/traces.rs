@@ -56,7 +56,7 @@ fn context(doc:&Document,root:&Value,ctx:&Context)->Result<String>{
     digest.update(doc.height.to_le_bytes());
     digest.update([if doc.depth==Depth::Eight{8}else{16}]);
     let crop=&root["cropSource"];
-    serde_json::to_writer(Sink(&mut digest),&(&root["coInk"],crop)).map_err(io)?;
+    serde_json::to_writer(Sink(&mut digest),&(&root["coInk"],crop)).map_err(|_| ERROR.to_owned())?;
     if let Some(slot)=crop.get("data"){
         let bytes=doc.assets.get(&assets::key(count(slot)?)).ok_or(MISSING)?;
         for part in bytes.chunks(256<<10){ctx.checkpoint()?;digest.update(part);}
