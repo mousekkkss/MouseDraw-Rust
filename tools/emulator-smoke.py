@@ -34,6 +34,7 @@ SUMMARY: list[str] = []
 METRICS = {
     "last_levels", "last_paper", "last_red", "last_bands", "last_width", "last_height",
     "last_pauses", "last_resumes", "last_surface", "last_capture",
+    "last_upper", "last_middle", "last_lower",
 }
 SURFACES = {
     "0": "no callback", "1": "no view", "2": "focus elsewhere", "3": "hidden",
@@ -159,7 +160,10 @@ class Emulator:
                               "-e", "mdPhase", phase, RUNNER, timeout=210, required=False)
         checks = re.findall(r"(?m)^INSTRUMENTATION_STATUS: mdSmoke=([a-z_]{1,36})\.(\d{1,9})\s*$", output)
         for label, value in checks:
-            if label in expected and label not in ("started", "alive"):
+            if label == "checkpoint":
+                note = {"1": "grew", "2": "unchanged", "3": "shorter"}.get(value, "unknown")
+                report(f"Project length {note} before restart, checking the rendered content")
+            elif label in expected and label not in ("started", "alive"):
                 report(f"{label} checkpoint {value}")
             elif label == "last_surface":
                 report(f"Surface {value} — {SURFACES.get(value, 'unknown')}")

@@ -176,7 +176,7 @@ public final class PreviewSmoke extends Instrumentation {
         progress(stage, resumed.red);
 
         stage = "baseline";
-        long previous = awaitNewGeneration(0);
+        long previous = awaitFirstSave();
         progress(stage, 1);
         // A stale last frame is insufficient. Require a new stroke in a
         // separate band after the GPU surface has been handed back.
@@ -207,23 +207,24 @@ public final class PreviewSmoke extends Instrumentation {
         check(pauses > paused);
         progress(stage, pauses);
         stage = "checkpoint";
-        long grown = awaitNewGeneration(previous);
-        // Allow any matching recovery journal retirement to finish too.
-        SystemClock.sleep(1200);
-        check(project.length() >= grown);
-        progress(stage, 1);
+        // The old project, its journal and a newly published snapshot
+        // have separate transactions. Size is diagnostic only. Give the
+        // non-rendering writer its full grace period in every case.
+        SystemClock.sleep(5300);
+        long size = project.length();
+        progress(stage, size > previous ? 1 : size == previous ? 2 : 3);
     }
 
     // File length is a readiness hint only. The second process must load
     // the actual MDS through the gallery and prove the newest ink visually.
-    private long awaitNewGeneration(long previous) {
+    private long awaitFirstSave() {
         long deadline = SystemClock.uptimeMillis() + 6000;
-        long last = previous;
+        long last = 0;
         int stable = 0;
         while (SystemClock.uptimeMillis() < deadline) {
             SystemClock.sleep(100);
             long length = project.length();
-            if (length > previous && length == last) {
+            if (length > 0 && length == last) {
                 if (++stable >= 4) return length;
             } else {
                 stable = 0;
@@ -346,6 +347,9 @@ public final class PreviewSmoke extends Instrumentation {
             progress("last_paper", last.paper);
             progress("last_red", last.red);
             progress("last_bands", last.bands);
+            progress("last_upper", last.upper);
+            progress("last_middle", last.middle);
+            progress("last_lower", last.lower);
         }
         throw new AssertionError();
     }
