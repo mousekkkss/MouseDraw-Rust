@@ -438,6 +438,27 @@ impl Editor {
     pub fn start_segment(&mut self){
         if let Some(live)=&mut self.live{live.stroke.start_segment();}
     }
+    /// Worker-only batching for a consecutive packet of ordinary pigment.
+    /// False means nothing was consumed. The caller keeps its original
+    /// one-event loop in that case (including restore and lower sampling).
+    pub fn try_push_batch_into(&mut self, points: &[InkPoint], dabs: &mut Vec<Dab>) -> bool {
+        if points.len() < 3 || self.doc.edit_mask { return false; }
+        let Some(live) = self.live.as_mut() else { return false; };
+        if live.restore.is_some() || live.lower.is_some() || live.before.selection.is_some()
+            || !live.stroke.can_batch() || self.doc.active_layer().alpha_lock
+        { return false; }
+        let size = self.doc.dimensions();
+        let mut target = Target {
+            pixels: self.doc.active_mut().plane_mut(false),
+            baseline: live.before.current_plane(),
+            selection: None, mask_row: None, lower: None, size, lock: false,
+            change: &mut self.change,
+            dirty: &mut live.dirty,
+        };
+        live.stroke.push_batch_into(points, &mut target, dabs);
+        true
+    }
+
     pub fn push_into(&mut self, point: InkPoint, dabs: &mut Vec<Dab>) {
         let Some(live) = self.live.as_mut() else {
             return;
@@ -793,6 +814,50 @@ mod tests {
             e.push(InkPoint::new(116. + i as f32, 127., 1., i * 1000));
         }
     }
+    #[test]
+    fn a_dry_packet_keeps_one_undo_and_the_original_depth_boundary() {
+        for depth in [Depth::Eight, Depth::Sixteen] {
+            let baseline = Document::new(257, 137, depth).unwrap();
+            let mut grouped = Editor::new(baseline.clone());
+            let mut serial = Editor::new(baseline);
+            let spec = StrokeSpec {
+                brush: Brush { size: 147., spacing: 0.117, opacity: 0.66, hardness: 0.56,
+                    contact: mousedraw_ink::Contact::Legacy, ..Default::default() },
+                tool: Tool::Brush,
+                color: [301, 2193, 65331, 50129], seed: 24,
+            };
+            let points: Vec<_> = (0..27).map(|i| {
+                InkPoint::new(20. + 8. * i as f32, 52.34, 0.32 + (i%5) as f32*0.13, i*4167)
+            }).collect();
+            let up = InkPoint::new(247.75, 73.38, 0., 118000);
+            let mut dabs = Vec::new();
+            assert!(grouped.begin(spec.clone()));
+            assert!(!grouped.try_push_batch_into(&points[..1], &mut dabs));
+            assert!(dabs.is_empty());
+            assert!(grouped.try_push_batch_into(&points, &mut dabs));
+            assert_eq!(grouped.snapshot().1.stored_tiles(), 0);
+            grouped.cancel();
+            assert_eq!(grouped.doc().stored_tiles(), 0);
+            assert!(grouped.begin(spec.clone()));
+            assert!(serial.begin(spec));
+            for part in points.chunks(9) {
+                dabs.clear();
+                assert!(grouped.try_push_batch_into(part, &mut dabs));
+                let mut expected = Vec::new();
+                for &p in part { serial.push_into(p, &mut expected); }
+                assert_eq!(dabs,expected);
+            }
+            assert!(serial.end_at(up) && grouped.end_at(up));
+            assert!(grouped.undo() && !grouped.can_undo() && grouped.redo());
+            for y in 0..137 {
+                for x in 0..257 {
+                    assert_eq!(serial.doc().active_layer().pixels.pixel(x,y),
+                        grouped.doc().active_layer().pixels.pixel(x,y));
+                }
+            }
+        }
+    }
+
     #[test]
     fn preview_is_not_saved_and_cancel_is_clean() {
         let mut e = editor();

@@ -657,9 +657,7 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         };
         preset.eraser = tool(&painter["tools"]["erase"]);
         preset.smudge = tool(&painter["tools"]["blend"]);
-        if flag(painter, "fill") {
-            preset.warn("填充笔刷仅恢复笔尖与混色参数");
-        }
+        b.controls.closed_fill = flag(painter, "fill");
     }
     let smear = &raw["smear"];
     preset.smudge_drag = Some(unit(smear, "pull", 0.5));

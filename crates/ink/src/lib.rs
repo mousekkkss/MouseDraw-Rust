@@ -26,6 +26,7 @@
 pub mod blend;
 pub use blend::PaintMode;
 mod color;
+mod closed;
 mod contour;
 mod controls;
 mod dual;
@@ -503,7 +504,7 @@ impl Brush {
     /// Geometry is drawn on the paint worker. Do not put circular stamps or
     /// a prediction on top during the handoff to the authoritative surface.
     pub fn path_geometry(&self, tool: Tool) -> bool {
-        tool != Tool::Smudge && self.has_ribbon()
+        tool != Tool::Smudge && (self.controls.closed_fill || self.has_ribbon())
     }
 
     /// A dry deposit with a single constant colour. The display can safely
@@ -513,6 +514,7 @@ impl Brush {
     pub fn stable_transfer(&self) -> bool {
         (self.dynamic_ceiling() || !self.controls.flow.is_empty())
             && !self.has_head_profile()
+            && !self.controls.closed_fill
             && !self.has_ribbon()
             && !self.needs_length()
             && !self.uses_liquid()
@@ -542,6 +544,7 @@ impl Brush {
     pub fn continuous(&self, tool: Tool) -> bool {
         tool != Tool::Smudge
             && !self.has_head_profile()
+            && !self.controls.closed_fill
             && !self.has_ribbon()
             && self.shape == TipShape::Round
             && self.tip.is_none()

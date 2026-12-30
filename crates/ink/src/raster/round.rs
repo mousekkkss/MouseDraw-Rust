@@ -34,7 +34,7 @@ pub(super) struct Samples {
 }
 
 impl Samples {
-    fn row(&mut self, paper: &Paper<'_>, key: Key, y: u32) -> &[f32; SIDE] {
+    pub(super) fn row(&mut self, paper: &Paper<'_>, key: Key, y: u32) -> &[f32; SIDE] {
         if self.table.is_empty() {
             self.table.resize_with(TILES * TILES, || None);
         }

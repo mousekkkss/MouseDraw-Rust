@@ -28,6 +28,7 @@ pub(super) fn supports(v: &Value) -> bool {
     let seq = &b["sequence"];
     let inputs = &b["controls"];
     let profiles = &b["dynamics"];
+    if !inputs["closed_fill"].is_null() && !inputs["closed_fill"].is_boolean() { return false; }
     let ribbon = &inputs["ribbon"];
     if !ribbon.is_null() {
         let aspect = &ribbon["aspect"];
@@ -108,12 +109,32 @@ struct Cost {
     spray_us: u64,
     peak_us: u64,
     gaps:usize,
+    outline: Option<[f64;4]>,
+    start: Option<[f64;2]>,
+    sweep: f64,
 }
 
 impl Cost {
+    fn vertex(&mut self, point: InkPoint, gap: bool) {
+        let (x,y) = (f64::from(point.x),f64::from(point.y));
+        let bounds = self.outline.get_or_insert([x,y,x,y]);
+        bounds[0] = bounds[0].min(x);
+        bounds[1] = bounds[1].min(y);
+        bounds[2] = bounds[2].max(x);
+        bounds[3] = bounds[3].max(y);
+        if self.start.is_none() || gap { self.start = Some([x,y]); }
+    }
+
     fn add(&mut self, a: InkPoint, b: InkPoint) -> Result<()> {
         let distance = (b.x as f64-a.x as f64).hypot(b.y as f64-a.y as f64);
         if distance>32768. {return Err("相邻笔迹采样点距离过大".into());}
+        if let Some([x,y]) = self.start {
+            let (ax,ay) = (f64::from(a.x)-x,f64::from(a.y)-y);
+            let (bx,by) = (f64::from(b.x)-x,f64::from(b.y)-y);
+            // Moving the virtual closing edge toggles a triangle. Charge
+            // both area and scan intersections, even for a very thin path.
+            self.sweep += 0.5 * (ax*by-ay*bx).abs() + 24. * (ax.hypot(ay)+distance+2.);
+        }
         self.length += distance;
         if self.length>500_000. {return Err("单笔路径过长".into());}
         self.longest = self.longest.max(distance);
@@ -126,6 +147,26 @@ impl Cost {
     fn check(&self, d: &Document, spec: &StrokeSpec, n: usize, budget: usize) -> Result<()> {
         let b = &spec.brush;
         let copies = f64::from(b.symmetry.count());
+        if spec.tool != Tool::Smudge && b.controls.closed_fill {
+            if copies * (self.sweep + 32.*n as f64) > 512_000_000. {
+                return Err("闭合路径的累计绘制量过大".into());
+            }
+            let [x0,y0,x1,y1] = self.outline.ok_or("缺少闭合路径")?;
+            let (w,h) = (x1-x0+4.,y1-y0+4.);
+            let (w,h) = if copies > 1. { (w.hypot(h), w.hypot(h)) } else { (w,h) };
+            let full = d.width.div_ceil(EDGE) as usize * d.height.div_ceil(EDGE) as usize;
+            let span = |x:f64| (x/f64::from(EDGE)).ceil() + 1.;
+            let pages = full.min((span(w)*span(h)*copies) as usize);
+            let rows = (h*copies).min(f64::from(d.height));
+            // Closed masks store contour crossings, not a full-resolution
+            // alpha plane. Tiny diameters must still budget the whole fill.
+            let bytes = pages.saturating_mul(3*BYTES+128)
+                .saturating_add((rows*4096. + copies*(self.length+n as f64)*1024.) as usize)
+                .saturating_add(d.width as usize * 8)
+                .saturating_add(crate::images::mip_bytes(b))
+                .saturating_add(n.saturating_mul(3*size_of::<InkPoint>()));
+            return if bytes > budget { Err("闭合涂色可能超出内存预算".into()) } else { Ok(()) };
+        }
         let arms = copies*f64::from(b.count);
         let diameter = (f64::from(b.size)*if b.tilt {2.35} else {1.}).clamp(1.,4100.);
         let gain = 1.+0.35*f64::from(b.bleed_spread);
@@ -259,6 +300,9 @@ pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize, i
         }
         if !legacy&&p.get("startSegment").is_some()&&!p["startSegment"].is_boolean(){
             return Err("笔迹分段标记无效".into());
+        }
+        if b.controls.closed_fill && spec.tool != Tool::Smudge {
+            cost.vertex(point,!legacy && p["startSegment"]==true);
         }
         if !legacy&&p["startSegment"]==true{
             if i==0||release&&i+1==list.len(){return Err("笔迹分段位置无效".into());}

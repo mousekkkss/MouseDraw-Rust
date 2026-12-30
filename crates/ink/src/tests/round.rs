@@ -253,6 +253,146 @@ fn paper_cache_wraps_without_reusing_another_world_position() {
     }
 }
 
+fn packet_fixture() -> Vec<InkPoint> {
+    (0..50).map(|i| {
+        let t = i as f32 / 49.;
+        let a = t * std::f32::consts::TAU;
+        InkPoint::new(338. + 860. * t, 384. + 58. * a.sin() + 12.6 * (2. * a).cos(),
+            0.12 + 0.76 * (0.5 * a).sin(), i * 4167)
+    }).collect()
+}
+
+fn packet_paint(s: &mut impl Surface, brush: &Brush, pts: &[InkPoint]) -> Vec<Dab> {
+    let mut pen = Stroke::new(brush.clone(), Tool::Brush, INK, 17);
+    assert!(pen.can_batch());
+    let (&up, points) = pts.split_last().unwrap();
+    let mut dabs = Vec::new();
+    pen.push_batch_into(points, s, &mut dabs);
+    pen.finish_at_into(up, s, &mut dabs);
+    dabs
+}
+
+#[test]
+fn wide_packet_writes_fewer_rows_and_matches_every_byte_of_the_original_walker() {
+    let pts = packet_fixture();
+    let base: Vec<_> = (0..WIDTH * HEIGHT).map(pigment).collect();
+    for (size, texture) in [(512., false), (640., true)] {
+        for high in [false, true] {
+            let b = brush(size, texture).for_precision(high);
+            let mut prior = Field { pixels: base.clone(), writes: 0 };
+            let expected = paint(&mut prior, &b, &pts, 2);
+            let mut fast = Field { pixels: base.clone(), writes: 0 };
+            assert_eq!(packet_paint(&mut fast, &b, &pts), expected);
+            if let Some((i,(a,z))) = prior.pixels.iter().zip(&fast.pixels)
+                .enumerate().find(|(_, (a,z))| a != z)
+            {
+                panic!("{size} high={high} at ({},{}) prior={a:?} fast={z:?}", i%WIDTH, i/WIDTH);
+            }
+            eprintln!("packet size={size} high={high} rows={} prior={}", fast.writes, prior.writes);
+            assert!(fast.writes > 0 && fast.writes < prior.writes);
+        }
+    }
+}
+
+#[test]
+fn batched_density_retains_low_flow_and_the_exact_confirmed_prefix_across_lifts() {
+    let mut pts: Vec<_> = (0..72).map(|i| {
+        let x = if i % 2 == 0 { -21.25 } else { 107.125 };
+        InkPoint::new(x, 16.07 + (i % 9) as f32, 0.21 + (i%5) as f32 * 0.181, i*4167)
+    }).collect();
+    pts[24] = pts[23];
+    pts[53].x = f32::NAN;
+    for high in [false, true] {
+        for (texture,flow) in [(true, 0.0004), (false, 0.29)] {
+            let mut b = brush(192., texture);
+            b.pressure_opacity = true;
+            b.flow = flow;
+            b.stabilization = 0.;
+            b.spacing = 0.24;
+            let b = b.for_precision(high);
+            let mut prior = Grid::blank(11);
+            prior.pixels = (0..W*H).map(pigment).collect();
+            prior.mask = Some((0..W*H).map(|i|pigment(i)[3]).collect());
+            let mut fast = prior.clone();
+            fast.span = 31;
+            let mut serial = Stroke::new(b.clone(), Tool::Brush, INK, 41).scalar_reference();
+            let mut grouped = Stroke::new(b, Tool::Brush, INK, 41);
+            assert!(grouped.can_batch());
+            let (mut a,mut z) = (vec![], vec![]);
+            let mut start = 0;
+            for stop in [1, 9, 10, 61, 70, 72] {
+                if start == 9 { serial.start_segment(); grouped.start_segment(); }
+                for &p in &pts[start..stop] {
+                    serial.push_into(p, &mut prior, &mut a);
+                }
+                if stop-start == 1 {
+                    grouped.push_into(pts[start], &mut fast, &mut z);
+                } else {
+                    grouped.push_batch_into(&pts[start..stop], &mut fast, &mut z);
+                }
+                assert_eq!(a,z);
+                assert!(prior.pixels == fast.pixels, "high={high} paper={texture} end={stop}");
+                start = stop;
+            }
+            let up = InkPoint::new(16., 17., 0., 310000);
+            assert_eq!(serial.finish_at(up, &mut prior), grouped.finish_at(up, &mut fast));
+            assert!(prior.pixels == fast.pixels);
+        }
+    }
+}
+
+#[test]
+fn batch_gate_keeps_geometric_live_and_dynamic_paths_unmodified() {
+    let dry = brush(640., true);
+    for case in 0..9 {
+        let mut b = dry.clone();
+        let mut tool = Tool::Brush;
+        match case {
+            0 => b.wetness = 0.03,
+            1 => b.symmetry = Symmetry::X,
+            2 => { b.flat_deposit = true; b.pressure_opacity = true; }
+            3 => b.controls.closed_fill = true,
+            4 => b.hue_jitter = 0.002,
+            5 => b.taper_end = 18.,
+            6 => b.paper = Some(Paper::default()),
+            7 => tool = Tool::Smudge,
+            _ => tool = Tool::Eraser,
+        }
+        assert!(!Stroke::new(b, tool, INK, 1).can_batch(), "case {case}");
+    }
+}
+
+#[test]
+#[ignore = "paired packet timing, release only, synthetic fields"]
+fn paired_packet_raster_benchmark() {
+    let pts = packet_fixture();
+    let base: Vec<_> = (0..WIDTH * HEIGHT).map(pigment).collect();
+    let mut g = Field { pixels: base.clone(), writes: 0 };
+    for (size, texture) in [(512., false), (640., true)] {
+        for high in [false, true] {
+            let b = brush(size, texture).for_precision(high);
+            let mut gold = Field { pixels: base.clone(), writes: 0 };
+            let expected = paint(&mut gold,&b,&pts,2);
+            let mut series = [Vec::new(),Vec::new()];
+            for cycle in 0..13 {
+                for index in [cycle%2, 1-cycle%2] {
+                    g.pixels.copy_from_slice(&base);
+                    let clock = Instant::now();
+                    let dabs = if index == 0 { paint(&mut g,&b,&pts,2) }
+                        else { packet_paint(&mut g,&b,&pts) };
+                    let ns = clock.elapsed().as_nanos();
+                    assert_eq!(dabs,expected);
+                    assert!(g.pixels==gold.pixels);
+                    if cycle > 1 { series[index].push(ns); }
+                }
+            }
+            for ns in &mut series { ns.sort_unstable(); }
+            println!("packet size={size} high={high} prior_p50_ns={} packet_p50_ns={} prior_p95_ns={} packet_p95_ns={}",
+                series[0][5],series[1][5],series[0][10],series[1][10]);
+        }
+    }
+}
+
 #[test]
 #[ignore = "manual release comparison, synthetic raster only"]
 fn paired_round_benchmark() {

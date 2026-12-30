@@ -49,6 +49,12 @@ pub struct Controls {
     pub head_profile: Curve,
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "write_extra")]
     pub ribbon: Option<crate::Ribbon>,
+    #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
+    pub closed_fill: bool,
+}
+
+fn off(flag: &bool) -> bool {
+    !*flag
 }
 
 fn write_extra<T: Serialize, S: serde::Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
@@ -78,7 +84,7 @@ impl<'de> Deserialize<'de> for Controls {
                 force_direction, size, flow, opacity) = Deserialize::deserialize(d)?;
             return Ok(Self {
                 count, scatter, background, spacing, roundness, angle, angle_range,
-                force_direction, size, flow, opacity, head_profile: Curve::default(), ribbon: None,
+                force_direction, size, flow, opacity, head_profile: Curve::default(), ribbon: None, closed_fill: false,
             });
         }
         #[derive(Default, Deserialize)]
@@ -97,6 +103,7 @@ impl<'de> Deserialize<'de> for Controls {
             opacity: Vec<Driver>,
             head_profile: Curve,
             ribbon: Option<crate::Ribbon>,
+            closed_fill: bool,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -104,7 +111,7 @@ impl<'de> Deserialize<'de> for Controls {
             spacing: c.spacing, roundness: c.roundness, angle: c.angle,
             angle_range: c.angle_range.unwrap_or(std::f32::consts::PI),
             force_direction: c.force_direction, size: c.size, flow: c.flow,
-            opacity: c.opacity, head_profile: c.head_profile, ribbon: c.ribbon,
+            opacity: c.opacity, head_profile: c.head_profile, ribbon: c.ribbon, closed_fill: c.closed_fill,
         })
     }
 }
@@ -123,7 +130,7 @@ impl Default for Controls {
             size: vec![],
             flow: vec![],
             opacity: vec![],
-            head_profile: Curve::default(), ribbon: None,
+            head_profile: Curve::default(), ribbon: None, closed_fill: false,
         }
     }
 }

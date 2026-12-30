@@ -188,6 +188,17 @@ pub(crate) struct Projection<'a> {
 
 pub(crate) struct Plan(Box<[Arm]>,Box<[Crop]>);
 impl Plan {
+    /// Path masks union the arms themselves, including coincident ones.
+    pub(crate) fn outlines(&self, mut visit: impl FnMut(usize, Arm, Option<&Crop>)) {
+        if self.0.is_empty() {
+            visit(0, Arm::Original, None);
+        } else {
+            for (index, &arm) in self.0.iter().enumerate() {
+                visit(index, arm, self.1.get(index));
+            }
+        }
+    }
+
     pub fn new(mode: Symmetry,angle:f32) -> Self {
         let n = mode.count();
         let mut arms = match mode {

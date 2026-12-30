@@ -696,6 +696,10 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                 }
             });
             let strip = ribbon_switch(ui, b);
+            if b.controls.closed_fill && tool != Tool::Smudge
+                && ui.button("正在闭合涂色 · 修改画材").clicked() {
+                cat.tab = 2;
+            }
             let max_size = b.size.max(1200.);
             let min_size = b.size.min(1.);
             slider(ui, "直径", &mut b.size, min_size, max_size, "px", false);
@@ -739,6 +743,10 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
         }
         1 => curves(ui, b, &mut cat.curve_key, &mut cat.curve_drag),
         2 => {
+            ui.checkbox(&mut b.controls.closed_fill, "闭合涂色");
+            if b.controls.closed_fill {
+                ui.small("沿轮廓实时填色，每笔计算一次流量和不透明度。涂抹仍使用笔尖。");
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.label("叠加方式");
                 ui.selectable_value(&mut b.flat_deposit,false,"逐次叠加");

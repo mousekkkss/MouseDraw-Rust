@@ -284,16 +284,19 @@ impl<'a> Head<'a> {
             c*=paper.factor(x,y);
         }
         if self.grain > 0.0 {
-            // Document coordinates keep the grain fixed across zoom and tiles.
-            let mut bits = (x as u32).wrapping_mul(0x85eb_ca6b)
-                ^ (y as u32).wrapping_mul(0x9e37_79b9)
-                ^ self.seed;
-            bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb_352d);
-            bits = (bits ^ (bits >> 15)).wrapping_mul(0x846c_a68b);
-            c *= 1.0 - self.grain * ((bits >> 8) as f32 / 16_777_216.0);
+            c *= grain(x as u32, y as u32, self.seed, self.grain);
         }
         c
     }
+}
+
+/// Document coordinates keep the grain fixed across zoom and tiles.
+#[inline]
+pub(crate) fn grain(x: u32, y: u32, seed: u32, amount: f32) -> f32 {
+    let mut bits = x.wrapping_mul(0x85eb_ca6b) ^ y.wrapping_mul(0x9e37_79b9) ^ seed;
+    bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb_352d);
+    bits = (bits ^ (bits >> 15)).wrapping_mul(0x846c_a68b);
+    1.0 - amount * ((bits >> 8) as f32 / 16_777_216.0)
 }
 
 pub(crate) struct Paper<'a> {

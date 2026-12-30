@@ -6,6 +6,7 @@ mod drivers;
 mod second;
 mod recipes;
 mod ribbon;
+mod closed;
 mod profiles;
 mod mirrored;
 mod sector;

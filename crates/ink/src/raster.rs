@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 mod pull;
 mod round;
+mod packet;
 mod dual;
 
 /// A partially opaque stroke composites against the untouched pixel. A hard

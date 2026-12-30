@@ -272,6 +272,7 @@ fn action_paint_rejects_hidden_planes_and_limits_stationary_spray() {
         json!({"style":{"brush":{"size":2,"tip":"round","dualSample":"hidden"}}}),
         json!({"style":{"brush":{"size":2,"sequence":{"images":["hidden"]}}}}),
         json!({"style":{"brush":{"size":2,"path":"synthetic.png"}}}),
+        json!({"native":{"brush":{"controls":{"closed_fill":"true"}}}}),
         json!({"native":{"brush":[]}}),json!({"native":{"brush":{"dual":[]}}}),
         json!({"native":{"brush":{"sequence":{"tips":[{}]}}}}),
         json!({"native":{"brush":{"controls":{"opacity":[{},{},{},{}]}}}}),
@@ -544,3 +545,27 @@ fn content_scale_replays_relative_to_each_source_and_checks_channel_and_marks(){
 }
 
 mod images;
+
+#[test]
+fn legacy_closed_fill_charges_the_interior_and_ignores_pen_diameter_and_pressure() {
+    let command = json!({"kind":"paint","style":{"color":"#204060","brush":{
+        "size":1,"tip":"round","smoothing":0.,"opacity":0.79,"flow":0.5,
+        "pressureSize":true,"pressureOpacity":true,"painter":{"enabled":true,"fill":true}}},
+        "points":[{"x":1,"y":1,"p":0.05},{"x":11,"y":1,"p":1},
+                 {"x":11,"y":6,"p":0.12},{"x":1,"y":6,"p":0.}]});
+    let step = Step::new("涂色",command.clone());
+    assert!(step.available());
+    let result = play(vec![step]);
+    let a = result.active_layer().pixels.pixel(6,3);
+    assert_eq!(&a[..3],&[32*257,64*257,96*257]);
+    assert!(a[3].abs_diff(25886)<=2,"{a:?}");
+    assert_eq!(result.active_layer().pixels.pixel(0,3),[0;4]);
+
+    let mut large = command;
+    large["points"] = json!([{"x":2,"y":2},{"x":4093,"y":2},{"x":4093,"y":4093},{"x":2,"y":4093}]);
+    let empty = Document::new(4096,4096,Depth::Eight).unwrap();
+    let mut p = Playback::new(empty,recipe(vec![Step::new("超限",large)]),Colors::default(),0,false).unwrap();
+    let msg = p.advance(&Context::standalone(),8*1024*1024,false,false,true).unwrap_err();
+    assert!(msg.contains("闭合涂色"),"{msg}");
+    assert_eq!(p.preview().stored_tiles(),0);
+}

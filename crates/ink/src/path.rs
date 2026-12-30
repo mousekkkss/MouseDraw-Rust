@@ -83,6 +83,7 @@ struct Checkpoint {
 /// without an additional device sample.
 /// For cancellation the document discards the in-progress transaction.
 pub struct Stroke {
+    closed: Option<Box<crate::closed::Closed>>,
     ribbon: Option<Box<crate::ribbon::Strip>>,
     brush: Brush,
     symmetry: Plan,
@@ -102,8 +103,15 @@ pub struct Stroke {
 impl Stroke {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {
         let brush=brush.normalized().for_precision(true);
-        let ribbon = crate::ribbon::Strip::new(&brush, tool, color, seed);
+        let closed = (tool != Tool::Smudge && brush.controls.closed_fill)
+            .then(|| Box::new(crate::closed::Closed::default()));
+        let ribbon = if closed.is_none() {
+            crate::ribbon::Strip::new(&brush, tool, color, seed)
+        } else {
+            None
+        };
         Self {
+            closed,
             ribbon,
             symmetry: Plan::new(brush.symmetry,brush.symmetry_angle),
             pull: Pull::for_tool(&brush, tool),
@@ -162,6 +170,12 @@ impl Stroke {
     /// No geometry, stabilisation or spray clock bridges the lifted gap.
     pub fn start_segment(&mut self){
         if self.cursor.point.is_none(){return;}
+        if let Some(c) = &mut self.closed {
+            c.lift();
+            self.motion = Motion::default();
+            self.cursor.point = None;
+            return;
+        }
         if let Some(r) = &mut self.ribbon {
             r.lift();
             self.motion = Motion::default();
@@ -172,6 +186,34 @@ impl Stroke {
         self.motion=Motion::default();
         if self.tool == Tool::Smudge { self.raster.clear_dual(); }
         self.cursor.lift(&mut self.pull);
+    }
+
+    /// Whether the worker can combine writes for several measured contacts.
+    /// The live surface can still force a per-point fallback.
+    pub fn can_batch(&self) -> bool {
+        self.tool == Tool::Brush && self.raster.can_batch(&self.brush, self.color)
+    }
+
+    /// Accept a consecutive packet with no lifted gap. Every sensor event
+    /// passes through the same filter and walker as push_into. Only the
+    /// presentation of a dry, fixed-colour contact can be deferred.
+    pub fn push_batch_into(
+        &mut self, points: &[InkPoint], surface: &mut impl Surface, out: &mut Vec<Dab>,
+    ) {
+        if points.len() < 3 || !self.can_batch() || surface.mask_paint() || surface.alpha_lock() {
+            for &point in points { self.push_into(point, surface, out); }
+            return;
+        }
+        let size = surface.size();
+        let start = out.len();
+        for &raw in points {
+            let Some(raw) = raw.checked() else { continue; };
+            if self.motion.duplicate(&self.brush, raw) { continue; }
+            let accepted = self.motion.filter(&self.brush, self.tool, self.cursor.point, raw);
+            preview(&self.brush, self.tool, self.color, self.seed, size, &mut self.cursor, out)
+                .trace(accepted);
+        }
+        self.raster.packet(surface, &self.brush, self.color, self.seed, &out[start..]);
     }
 
     /// Append into reusable storage for a batch of historical samples. The
@@ -193,6 +235,11 @@ impl Stroke {
     }
 
     fn accept(&mut self, point: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>) {
+        if let Some(c) = &mut self.closed {
+            c.push(&self.brush, self.tool, self.color, self.seed, &self.symmetry, point, surface);
+            self.cursor.point = Some(point);
+            return;
+        }
         if let Some(r) = &mut self.ribbon {
             r.push(&mut self.brush, point, surface, out);
             self.cursor.point = Some(point);
@@ -368,6 +415,12 @@ impl Stroke {
         let (Some(end), Some(at)) = (self.motion.latest, self.cursor.point) else {
             return None;
         };
+        if self.closed.is_some() {
+            if at != end {
+                self.accept(end, surface, out);
+            }
+            return Some(end);
+        }
         if let Some(r) = &mut self.ribbon {
             r.seal(&mut self.brush, end, surface, out);
             return Some(end);

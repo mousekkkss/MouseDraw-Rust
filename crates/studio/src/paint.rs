@@ -236,13 +236,19 @@ impl Lane {
                     }
                     let ack = batch.offset + batch.points.len();
                     let mut gaps=batch.gaps.into_iter().peekable();
-                    for (i,point) in batch.points.into_iter().enumerate() {
-                        if gaps.peek()==Some(&(batch.offset+i)){
-                            gaps.next();
-                            editor.start_segment();
-                        }
+                    for (index, points) in batch.points.chunks(64).enumerate() {
                         dabs.clear();
-                        editor.push_into(point, &mut dabs);
+                        if gaps.peek().is_none() && editor.try_push_batch_into(points, &mut dabs) {
+                            continue;
+                        }
+                        for (i, &point) in points.iter().enumerate() {
+                            if gaps.peek()==Some(&(batch.offset + index * 64 + i)) {
+                                gaps.next();
+                                editor.start_segment();
+                            }
+                            dabs.clear();
+                            editor.push_into(point, &mut dabs);
+                        }
                     }
                     let sealed = batch.end.then(|| commit(editor, batch.up));
                     let packet = Packet {

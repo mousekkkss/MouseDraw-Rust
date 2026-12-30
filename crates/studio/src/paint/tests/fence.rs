@@ -399,3 +399,63 @@ fn offscreen_advanced_transfer_matches_the_document_before_and_after_ack() {
     }
     }
 }
+
+#[test]
+fn path_brush_feedback_cancel_and_lift_match_single_editor_even_after_worker_loss() {
+    use mousedraw_ink::Texture;
+    let path = [
+        InkPoint::new(4.25,3.5,0.3,0),
+        InkPoint::new(154.5,5.75,0.92,5200),
+        InkPoint::new(149.5,40.,0.85,11300),
+        InkPoint::new(8.,42.,0.37,18000),
+        InkPoint::new(4.5,3.5,0.,21000),
+    ];
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        for ribbon in [false,true] {
+            let doc = Document::new(160,48,depth).unwrap();
+            let mut spec = pen(0.79);
+            spec.brush.flow = 0.41;
+            if ribbon {
+                spec.brush.controls.ribbon = Some(Default::default());
+                spec.brush.tip = Some(Texture::new(2,2,vec![3001,50555,42421,65535]).unwrap());
+            } else { spec.brush.controls.closed_fill = true; }
+            let mut target = Editor::new(doc.clone());
+            assert!(target.begin(spec.clone()));
+            for &p in &path[..4] { target.push(p); }
+            assert!(target.end_at(path[4]));
+            for mode in 0..3 {
+                let mut e = Editor::new(doc.clone());
+                let mut paint = Paint::default();
+                let mut clock = Timing::default();
+                if mode == 1 { paint.disconnect(); }
+                for cancel in [true,false] {
+                    assert!(paint.start(&mut e,spec.clone(),path[0]));
+                    assert!(!paint.trails[0].display.preview);
+                    for &p in &path[1..4] {
+                        paint.point(&mut e,p);
+                        paint.poll(&mut e,&mut clock);
+                    }
+                    if cancel {
+                        paint.cancel(&mut e);
+                        paint.finish_all(&mut e,&mut clock);
+                        assert_eq!(e.doc().stored_tiles(),0);
+                        assert!(!e.undo());
+                    } else {
+                        if mode == 2 { paint.disconnect(); }
+                        paint.release_at(&mut e,path[4],Instant::now());
+                        paint.finish_all(&mut e,&mut clock);
+                        assert_eq!(paint.committed,1);
+                        for y in 0..48 { for x in 0..160 {
+                            assert_eq!(e.doc().current_plane().pixel(x,y),
+                                target.doc().current_plane().pixel(x,y),"{x} {y} {depth:?} {mode} {ribbon}");
+                        }}
+                        assert!(e.undo());
+                        assert_eq!(e.doc().stored_tiles(),0);
+                        assert!(e.redo());
+                        assert!(e.doc().stored_tiles()>0);
+                    }
+                }
+            }
+        }
+    }
+}
