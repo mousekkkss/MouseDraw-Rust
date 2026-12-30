@@ -24,12 +24,22 @@ struct WriteJob {
     kind: Destination,
     revision: u64,
     task: Ticket<Commit>,
+    compact_retry: Option<usize>,
 }
 enum LogJob {
     Write(Ticket<mds::Saved>),
     Clean(Ticket<Option<usize>>),
     Resume(Ticket<Option<mds::Stamp>>),
-    Compact(Ticket<mds::Stamp>),
+    Compact(Ticket<mds::Stamp>,Option<usize>),
+}
+// An older generation may be much larger than the current one. Retry a
+// verified budget failure once through the scheduler; never allocate into
+// another task's reservation or retry a changed or unreadable source.
+fn compact_room(initial:usize,ceiling:usize,retry:Option<usize>)->(usize,Option<usize>){
+    if let Some(bytes)=retry{return (bytes.min(ceiling),None);}
+    let first=initial.min(ceiling);
+    let larger=if ceiling>=256<<20 {ceiling-(32<<20)} else {ceiling};
+    (first,(first<larger).then_some(larger))
 }
 pub struct Writes {
     pub embedded:bool,
@@ -46,6 +56,8 @@ pub struct Writes {
     pub(crate) journal_resumes:u64,
     floor: Option<(u64, u64)>,
     tidy_after: f64,
+    log_retry_room:Option<usize>,
+    compact_retry_room:Option<usize>,
     log_warning: Option<String>,
     last_seen: Option<u64>,
     first: f64,
@@ -71,6 +83,8 @@ impl Writes {
             journal_resumes:0,
             floor: None,
             tidy_after: 0.,
+            log_retry_room:None,
+            compact_retry_room:None,
             log_warning: None,
             last_seen: None,
             first: 0.,
@@ -123,7 +137,7 @@ impl Writes {
                 {self.journal_written+=s.stats.written_bytes;}
                 (Some(s.stamp),None)
             })),
-            Some(LogJob::Compact(ticket)) => {
+            Some(LogJob::Compact(ticket,_)) => {
                 ticket.try_take().map(|r| r.map(|s|(Some(s),None)))
             }
             Some(LogJob::Clean(ticket)) => ticket.try_take().map(|r| r.map(|hint| (None,hint))),
@@ -133,9 +147,10 @@ impl Writes {
         if let Some(result) = result {
             let job = self.log.take();
             let cleanup = matches!(job, Some(LogJob::Clean(_)));
-            let compact = matches!(job, Some(LogJob::Compact(_)));
+            let compact = matches!(job, Some(LogJob::Compact(..)));
             match result {
                 Ok((stamp,hint)) => {
+                    self.log_retry_room=None;
                     #[cfg(test)]
                     if matches!(job,Some(LogJob::Resume(_)))&&stamp.is_some(){self.journal_resumes+=1;}
                     self.parked=hint;
@@ -146,7 +161,14 @@ impl Writes {
                     self.log_warning = None;
                     self.log_retry = 0.;
                 }
-                Err(_) if compact => self.tidy_after = now + 120.,
+                Err(e) if compact => {
+                    self.tidy_after=now+120.;
+                    if let Some(LogJob::Compact(_,Some(bytes)))=job
+                        && mds::compact_needs_more_memory(&e){
+                        self.log_retry_room=Some(bytes);
+                        self.tidy_after=now;
+                    }
+                }
                 Err(e) => {
                     if cleanup && self.discard {
                         self.parked=None;
@@ -169,7 +191,7 @@ impl Writes {
             || self.discard
             || !editor.committed_unsaved()
             || base.revision != editor.revision();
-        if let Some(LogJob::Compact(t)) = &self.log
+        if let Some(LogJob::Compact(t,_)) = &self.log
             && pause
         {
             // Retain the ticket. Cancellation may race the final durable
@@ -190,12 +212,12 @@ impl Writes {
         }
         let base = base.clone();
         let path = self.log_path.clone();
-        let reservation=mds::compact_reservation(editor.doc(),&base,3)
-            .min(pool.stats().memory_limit);
+        let (reservation,retry)=compact_room(mds::compact_reservation(editor.doc(),&base,3),
+            pool.stats().memory_limit,self.log_retry_room.take());
         match pool.submit(Priority::Idle, reservation, move |ctx| {
             Ok(mds::compact_with_limit(path,&base,3,reservation,ctx)?.stamp)
         }) {
-            Ok(task) => self.log = Some(LogJob::Compact(task)),
+            Ok(task) => self.log = Some(LogJob::Compact(task,retry)),
             Err(_) => self.tidy_after = now + 60.,
         }
     }
@@ -308,13 +330,17 @@ impl Project {
         let dir = self.directory.clone();
         let title = self.title.clone();
         let kind = dest.clone();
-        let reservation=match &dest{
+        let estimate=match &dest{
             Destination::Named(_,SaveKind::Legacy)=>mousedraw_legacy::write_reservation(&doc),
             Destination::Compact(keep)=>mds::compact_reservation(
                 &doc,base.as_ref().ok_or("当前工程缺少版本信息")?,*keep),
             Destination::Library=>mds::save_reservation(&doc,base.as_ref()),
             Destination::Named(..)=>mds::save_reservation(&doc,None),
-        }.min(pool.stats().memory_limit);
+        };
+        let limit=pool.stats().memory_limit;
+        let (reservation,compact_retry)=if matches!(&dest,Destination::Compact(_)){
+            compact_room(estimate,limit,self.io.compact_retry_room.take())
+        }else{(estimate.min(limit),None)};
         let task = pool.submit(Priority::Save, reservation, move |ctx| {
             ctx.checkpoint()?;
             let (target, previous) = match dest {
@@ -361,6 +387,7 @@ impl Project {
             kind,
             revision,
             task,
+            compact_retry,
         })
     }
     fn accept(
@@ -372,6 +399,12 @@ impl Project {
     ) {
         let done = match result {
             Ok(v) => v,
+            Err(e) if !self.io.discard && job.compact_retry.is_some()
+                && mds::compact_needs_more_memory(&e) => {
+                self.io.compact_retry_room=job.compact_retry;
+                self.io.queued.push_front(job.kind);
+                return;
+            }
             Err(e) => {
                 let message = format!("{}  保存失败  {e}", self.title);
                 self.io.failed = Some(message.clone());

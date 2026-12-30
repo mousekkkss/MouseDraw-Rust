@@ -26,6 +26,10 @@ pub use store::{
 };
 pub use write::{encode,encode_embedded,compact_reservation,log_reservation,save_reservation,snapshot_reservation,write_snapshot};
 
+/// A retained historical directory exceeded the caller's reservation.
+/// Cancellation, damaged input and commit conflicts must not be retried.
+pub fn compact_needs_more_memory(error:&str)->bool{error==write::COMPACT_LIMIT}
+
 use block::{Block, Hash, Head};
 use directory::{Asset, Plane};
 use mousedraw_canvas::{Coord, Document, Tile, tiles::TilesToken};

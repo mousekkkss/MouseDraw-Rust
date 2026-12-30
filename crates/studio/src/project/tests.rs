@@ -139,6 +139,33 @@ fn size_limited_save_keeps_ink_and_journal_until_the_worker_can_retry(){
 }
 
 #[test]
+fn compact_retries_an_unexpected_large_old_root_without_losing_history(){
+    let dir=tempfile::tempdir().unwrap();
+    let ctx=Context::standalone();
+    let path=dir.path().join("shrunk.mds");
+    let mut doc=Document::new(7,4,Depth::Sixteen).unwrap();
+    doc.metadata.insert("old".into(),format!("\"{}\"","p".repeat(10<<20)).into());
+    let before=mds::checkpoint(&path,&doc,None,1,&ctx).unwrap().stamp;
+    doc.metadata.clear();
+    let latest=mds::checkpoint(&path,&doc,Some(&before),2,&ctx).unwrap().stamp;
+    assert!(mds::compact_reservation(&doc,&latest,2)<before.directory_reservation());
+    let mut d=desk(&dir);
+    d.resources.queue().unwrap().set_memory_limit(96<<20);
+    d.editor=Editor::new(doc);
+    let current=&mut d.projects.current;
+    current.base=Some(latest);
+    current.path=Some(path.clone());
+    current.io.request(Destination::Compact(2));
+    settle(&mut d);
+    assert!(d.projects.current.io.warning().is_none(),"{}",d.message);
+    assert_eq!(d.projects.current.io.generation_count,2);
+    assert_eq!(mds::history(&path,&ctx).unwrap().len(),2);
+    assert_eq!(mds::load_version_with_limit(&path,1,96<<20,&ctx).unwrap()
+        .metadata["old"].len(),(10<<20)+2);
+    assert!(read(&path).metadata.is_empty());
+}
+
+#[test]
 fn checkpoint_survives_unexpected_shutdown_and_opens_only_as_copy() {
     let dir = tempfile::tempdir().unwrap();
     let journal = {
