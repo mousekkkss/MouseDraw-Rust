@@ -89,7 +89,13 @@ fn tapered_paper_stays_registered_on_independently_tiled_masks_and_a_true_lift()
     a.mask = Some((0..W*H).map(|i|(i*997)as u16).collect());
     let mut z = a.clone();
     z.span = W;
-    let points = [point(-2.,13.75),point(38.,0.),point(40.,18.7),point(3.,29.)];
+    // The original sector runs clockwise from the positive X ray.
+    // A path entirely to the left should stay invisible in every arm.
+    let mut outside = Grid::blank(11);
+    run(&mut outside,Tool::Brush,b.clone(),
+        &[point(-2.,13.75),point(38.,0.),point(40.,18.7),point(3.,29.)]);
+    assert_eq!(outside.writes,0);
+    let points = [point(39.,19.75),point(86.,22.75),point(72.,39.7),point(45.,33.)];
     let mut s = Stroke::new(b.clone(),Tool::Brush,INK,17);
     for &p in &points[..3] { s.push(p,&mut a); }
     assert!(s.finish_at(points[3], &mut a).is_empty());
