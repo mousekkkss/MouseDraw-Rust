@@ -58,6 +58,7 @@ impl DisplayInk {
             && !brush.has_deposition(spec.tool)
             && !brush.path_geometry(spec.tool)
             && !brush.moving_paper()
+            && !brush.tilted_paper()
             && !brush.prepared_paper_required()
             && (spec.tool != Tool::Brush || opaque || transfer)
             && brush.symmetry == mousedraw_ink::Symmetry::None

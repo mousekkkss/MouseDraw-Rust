@@ -56,6 +56,7 @@ impl Brush {
         if self.has_procedural() || self.has_head_profile() || self.controls.ribbon.is_some()
             || self.controls.closed_fill || self.controls.paper_motion.is_some()
             || self.controls.paper_surface.is_some() || self.controls.deposition.is_some()
+            || self.controls.paper_gradation.is_some()
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;

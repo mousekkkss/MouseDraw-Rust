@@ -362,9 +362,8 @@ pub(crate) fn painter(
             invert: false, // lookup has already inverted the source when requested
         };
         brush.controls.paper_surface = (surface != PaperSurface::default()).then_some(surface);
-        if unit(&raw["dynamics-properties"], "tilt - gradation", 0.) > 0. {
-            preset.warn("纸纹已保留，倾斜渐变尚未应用");
-        }
+        let gradation = unit(&raw["dynamics-properties"], "tilt - gradation", 0.);
+        brush.controls.paper_gradation = (gradation > 0.).then_some(gradation);
     } else if graphite || !paper_ref.is_empty() {
         if procedural_paper {
             brush.grain = brush.grain.max(0.42);
@@ -668,9 +667,8 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
                 invert: false,
             };
             b.controls.paper_surface = (surface != PaperSurface::default()).then_some(surface);
-            if unit(painter, "gradation", 0.) > 0. {
-                preset.warn("纸纹已保留，倾斜渐变尚未应用");
-            }
+            let gradation = unit(painter, "gradation", 0.);
+            b.controls.paper_gradation = (gradation > 0.).then_some(gradation);
         }
         b.profile_span = n(painter, "profileSpan", 0.0);
         b.rotation = n(painter, "rotation", 0.0);

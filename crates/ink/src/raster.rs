@@ -244,12 +244,20 @@ impl Raster {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn draw(
+        &mut self, surface: &mut impl Surface, tool: Tool, brush: &Brush, projection: Projection<'_>,
+    ) {
+        self.draw_at(surface, tool, brush, projection, [0.; 2]);
+    }
+
+    pub(crate) fn draw_at(
         &mut self,
         surface: &mut impl Surface,
         tool: Tool,
         brush: &Brush,
         projection: Projection<'_>,
+        tilt: [f32; 2],
     ) {
         let Projection {
             mark,
@@ -294,6 +302,7 @@ impl Raster {
         }
         let [w, h] = surface.size();
         let mut head = Head::new(brush, mark, self.scalar, arm, [w, h]);
+        if brush.tilted_paper() { head.tilt_paper(brush, &dab, arm, tilt); }
         let continuous = brush.continuous(tool);
         let fine=brush.contact==crate::Contact::Fine && !continuous && tool!=Tool::Smudge;
         if continuous && let Some(from) = prior {
@@ -319,7 +328,8 @@ impl Raster {
         while overlaps != 0 {
             let i = overlaps.trailing_zeros() as usize;
             overlaps &= overlaps - 1;
-            let variant = Head::new(brush, mark, self.scalar, all[i], [w, h]);
+            let mut variant = Head::new(brush, mark, self.scalar, all[i], [w, h]);
+            if brush.tilted_paper() { variant.tilt_paper(brush, &dab, all[i], tilt); }
             let [l, t, r, b] = variant.bounds(w, h);
             left = left.min(l);
             top = top.min(t);
@@ -564,7 +574,7 @@ impl Raster {
                     }
                     let mut limit = mask.map_or(cap, |values| mul(cap, values[i]));
                     if material && tool==Tool::Smudge {
-                        limit=mul(limit,unit(head.paper_limit(px,py)));
+                        limit=mul(limit,unit(head.shared_limit(&variants,px,py)));
                     }
                     if limit == 0 {
                         continue;
@@ -598,7 +608,7 @@ impl Raster {
                             let mut raised = false;
                             if let Some(peaks) = &mut tile.peaks {
                                 let local_cap=if material {
-                                    unit(dab.ceiling*head.paper_limit(px,py))
+                                    unit(dab.ceiling*head.shared_limit(&variants,px,py))
                                 } else { local_cap };
                                 let high = &mut peaks[index];
                                 raised = local_cap > *high;

@@ -144,7 +144,7 @@ impl Raster {
                 block.blend_with::<_, true>(|i| amount(px(i), 1.), |i| {
                     let factor = samples.map_or_else(
                         || paper.factor(px(i), py),
-                        |v| paper.modulate(v[ix + i]),
+                        |v| paper.modulate_at(v[ix + i], px(i), py),
                     );
                     unit(ceiling * factor)
                 })

@@ -87,7 +87,7 @@ impl Raster {
             let Some(sheet) = material else { return unit(dab.ceiling); };
             let factor = samples.map_or_else(
                 || sheet.factor(px(i), y as f32 + 0.5),
-                |s| sheet.modulate(s[i]),
+                |s| sheet.modulate_at(s[i], px(i), y as f32 + 0.5),
             );
             unit(dab.ceiling * factor)
         };

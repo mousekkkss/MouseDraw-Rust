@@ -822,7 +822,16 @@ fn paper_treatment_preserves_once_inverted_source_bytes_and_merges_with_motion()
             Some(PaperSurface { softness: 0.4, structure: 0.63, invert: false }));
         assert_eq!(b.texture.as_ref().unwrap().coverage(), &[65535, 53190, 0]);
         assert!(b.prepared_paper_required() && b.moving_paper() && !b.supports_ink6());
-        assert!(preset.warnings.iter().any(|s| s.contains("倾斜渐变")));
+        assert!(!preset.warnings.iter().any(|s| s.contains("倾斜渐变")));
+        assert_eq!(b.controls.paper_gradation, Some(0.3));
+        let mut active = b.clone();
+        active.tilt = true;
+        assert!(active.tilted_paper());
+        active.tilt = false;
+        assert!(!active.tilted_paper());
+        let bytes = serde_json::to_vec(&active).unwrap();
+        let restored = serde_json::from_slice::<Brush>(&bytes).unwrap();
+        assert_eq!(restored.controls.paper_gradation, Some(0.3));
     }
 }
 
@@ -837,12 +846,13 @@ fn inactive_material_controls_do_not_change_tip_texture_or_closed_fill() {
     ] {
         let raw = json!([{
             "name":"合成固定纸面", "tip":"round", "size":32, "paper":"sample", "paperSample":source,
-            "painter":{"version":1,"enabled":enabled,"fill":fill,"mapping":"warp"},
+            "painter":{"version":1,"enabled":enabled,"fill":fill,"mapping":"warp","gradation":0.6},
             "advanced":{"enabled":true,"texture":{"enabled":true,"perTip":tip}}
         }]);
         let b = import("synthetic.json", raw.to_string().as_bytes()).unwrap().remove(0).brush;
         assert_eq!(b.moving_paper(), motion);
         assert_eq!(b.controls.paper_motion.is_some(), motion);
+        assert_eq!(b.controls.paper_gradation.is_some(), motion);
         assert_eq!(b.texture.unwrap().coverage(), &[781, 55322]);
     }
 }

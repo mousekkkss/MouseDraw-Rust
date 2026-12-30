@@ -48,6 +48,11 @@ pub struct PaperSurface {
 }
 
 impl Brush {
+    pub fn tilted_paper(&self) -> bool {
+        self.tilt && self.controls.paper_gradation.is_some_and(|g| g > 0.)
+            && self.paper_enabled() && !self.controls.closed_fill && !self.has_ribbon()
+    }
+
     /// The GPU fixed sheet projection cannot predict these coordinates.
     /// Retain the recipe when detaching a source from an editable preset.
     pub fn moving_paper(&self) -> bool {

@@ -31,6 +31,108 @@ fn close(x: f32, target: f32) {
     assert!((x-target).abs() < 1e-6, "{x} expected {target}");
 }
 
+fn graded() -> Brush {
+    let mut b = recipe(PaperMapping::Fixed);
+    b.texture = Texture::new(1, 1, vec![65535]);
+    b.size = 32.;
+    b.tilt = true;
+    b.max_tilt = 1.;
+    b.fixed_angle = Some(0.);
+    b.dynamics.tilt_size = Curve(vec![[0.,0.],[1.,0.]]);
+    b.controls.paper_gradation = Some(1.);
+    b
+}
+
+#[test]
+fn graded_paper_uses_sensor_direction_diameter_and_the_actual_short_axis() {
+    for high in [false,true] {
+        let b = graded().for_precision(high);
+        let draw = |b: Brush, tilt_x, tilt_y| {
+            let mut g = Grid::blank(7);
+            let p = InkPoint { tilt_x, tilt_y, ..point(41.5,20.5) };
+            run(&mut g, Tool::Brush, b, &[p]);
+            g
+        };
+        let along = |g: &Grid| [33,41,49].map(|x| g.at(x,20)[3]);
+        assert_eq!(along(&draw(b.clone(),1.,0.)), [49151,32768,16384]);
+        assert_eq!(along(&draw(b.clone(),-1.,0.)), [16384,32768,49151]);
+        assert_eq!(along(&draw(b.clone(),0.5,0.)), [57343,49151,40959]);
+        assert_eq!(along(&draw(b.clone(),0.,0.)), [65535;3]);
+        let vertical = draw(b.clone(),0.,1.);
+        let h = 32. * (1. - 0.67);
+        assert_eq!(vertical.at(41,23)[3], crate::color::unit(0.5 - 3. / h));
+        assert_eq!(vertical.at(41,17)[3], crate::color::unit(0.5 + 3. / h));
+        let mut turned = b.clone();
+        turned.fixed_angle = Some(std::f32::consts::FRAC_PI_2);
+        let rotated = draw(turned,0.,1.);
+        assert_eq!([12,20,28].map(|y|rotated.at(41,y)[3]), [49151,32768,16384]);
+        let mut both = b.clone();
+        both.symmetry = Symmetry::X;
+        assert_eq!(along(&draw(both.clone(),1.,0.)), [49151,32768,49151]);
+        // A slight tilt keeps the classic profile round, but its material
+        // is already asymmetric and still needs both mirrored axes.
+        both.sampling = Sampling::Classic;
+        let [l,m,r] = along(&draw(both,0.125,0.));
+        assert!(l > m && l == r);
+        let mut off = b.clone();
+        off.tilt = false;
+        assert_eq!(along(&draw(off,1.,0.)), [65535;3]);
+        let mut cached = b.clone();
+        cached.fixed_tilt_x = Some(-1.);
+        cached.fixed_tilt_y = Some(0.);
+        assert_eq!(along(&draw(cached,1.,0.)), [16384,32768,49151]);
+    }
+}
+
+#[test]
+fn rotating_tilt_does_not_poison_the_fixed_sheet_or_the_lift_replay() {
+    for high in [false,true] {
+        for mapping in [PaperMapping::Fixed, PaperMapping::Rotate, PaperMapping::Warp] {
+            let mut b = recipe(mapping).for_precision(high);
+            b.controls.paper_gradation = Some(0.78);
+            b.tip = Texture::colored(2,1,vec![[1,193,19715,65535],[179,40320,35,16003]]);
+            b.tilt = true;
+            b.taper_end = 5.;
+            b.spacing = 0.072;
+            b.fixed_angle = Some(0.48);
+            let sample = |i: u64, x, tilt_x, tilt_y| {
+                InkPoint { tilt_x,tilt_y, ..InkPoint::new(x,20.5,0.83,i*8217) }
+            };
+            let raw = [sample(0,7.2,0.7,0.),sample(1,34.9,-0.62,0.8),
+                sample(2,73.4,-0.2,-0.63),sample(3,14.9,0.41,0.24)];
+            let draw = |span, mode| {
+                let mut g = Grid::blank(span);
+                let mut pen = Stroke::new(b.clone(),Tool::Brush,INK,27)
+                    .round_strategy(false, mode == 1);
+                if mode == 2 { pen = pen.scalar_reference(); }
+                let mut marks = Vec::new();
+                for p in &raw[..3] { pen.push_into(*p,&mut g,&mut marks); }
+                pen.finish_at_into(raw[3],&mut g,&mut marks);
+                (g.pixels, marks)
+            };
+            let expected = draw(31,2);
+            assert!(expected.0.iter().any(|p| p[3] != 0));
+            assert_eq!(draw(3,0), expected);
+            assert_eq!(draw(37,1), expected);
+        }
+    }
+}
+
+#[test]
+fn graded_paper_retains_its_recipe_without_changing_contact_or_wire_layout() {
+    let mut b = graded().normalized();
+    assert!(b.tilted_paper() && !b.supports_ink6());
+    assert!(std::mem::size_of::<Mark>() <= 112 && std::mem::size_of::<Dab>() <= 96);
+    let saved = b.style_only();
+    assert!(!saved.tilted_paper());
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    assert_eq!(serde_json::from_slice::<Brush>(&bytes).unwrap().with_resources_from(&b),b);
+    b.controls.paper_gradation = Some(f32::NAN);
+    let plain = b.normalized();
+    assert!(plain.controls.paper_gradation.is_none());
+    assert!(serde_json::to_value(&plain).unwrap()["controls"].get("paper_gradation").is_none());
+}
+
 #[test]
 fn coordinates_use_actual_arc_length_and_diameter_independently_of_tip_angle() {
     use std::f32::consts::FRAC_PI_2;

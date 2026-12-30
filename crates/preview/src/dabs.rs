@@ -359,7 +359,7 @@ impl Feedback {
         let liquid = !matches!(grid, Grid::Screen);
         let brush = &spec.brush;
         if brush.path_geometry(spec.tool) || brush.moving_paper() || brush.prepared_paper_required()
-            || brush.independent_dual() || brush.has_deposition(spec.tool) {
+            || brush.independent_dual() || brush.has_deposition(spec.tool) || brush.tilted_paper() {
             return None;
         }
         // A cold program belongs to the worker. Do not substitute a round
@@ -543,6 +543,14 @@ mod tests {
         let draw = |s: &StrokeSpec| Feedback::build(s, &doc, corners, Rect::EVERYTHING, 1., &[], &[dab], &[]);
         assert!(draw(&spec).is_some());
         spec.brush.controls.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.57, glaze: 1. });
+        assert!(draw(&spec).is_none());
+        spec.brush.controls.deposition = None;
+        spec.brush.tilt = true;
+        spec.brush.paper = Some(Default::default());
+        spec.brush.texture = Texture::new(1,1,vec![65535]);
+        spec.brush.texture_strength = 1.;
+        spec.brush.controls.paper_gradation = Some(0.37);
+        assert!(spec.brush.tilted_paper());
         assert!(draw(&spec).is_none());
     }
 

@@ -94,7 +94,7 @@ impl Plane {
                     };
                     let mut raised = false;
                     if let Some(peaks) = page.peaks.as_deref_mut() {
-                        let paper = if material { head.paper_limit(px, py) } else { 1. };
+                        let paper = if material { head.shared_limit(variants, px, py) } else { 1. };
                         let limit = unit(dab.ceiling * paper);
                         raised = peaks[k] < limit;
                         peaks[k] = peaks[k].max(limit);

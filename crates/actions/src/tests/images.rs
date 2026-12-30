@@ -64,6 +64,15 @@ fn stroke_paper_coordinates_survive_local_recipe_replay() {
         scale:0.05,offset:0.7,angle:0.14,
     });
     b.controls.paper_surface=Some(mousedraw_ink::PaperSurface{softness:0.35,structure:0.18,invert:true});
+    b.controls.paper_gradation=Some(0.51);
+    b.tilt=true;
+    b.fixed_tilt_x=Some(0.64);
+    assert!(b.tilted_paper());
+    for invalid in [json!(-0.3),json!(2.1),json!([0.5])] {
+        let (_,mut op)=recorded(&b);
+        op["native"]["brush"]["controls"]["paper_gradation"]=invalid;
+        assert!(!Step::new("无效倾斜渐变",op).available());
+    }
     assert!(b.moving_paper() && b.prepared_paper_required());
     for invalid in [json!("filter"),json!({"softness":1.2}),json!({"structure":-0.4}),json!({"invert":1})] {
         let (_,mut op)=recorded(&b);

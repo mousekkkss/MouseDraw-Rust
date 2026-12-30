@@ -908,6 +908,9 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     c.deposition = Some(mousedraw_ink::Deposition { adhesion: 0.6, glaze: 0.7 });
     assert!(postcard::to_allocvec(c).is_err());
     c.deposition = None;
+    c.paper_gradation = Some(0.6);
+    assert!(postcard::to_allocvec(c).is_err());
+    c.paper_gradation = None;
     c.closed_fill = true;
     assert!(postcard::to_allocvec(c).is_err());
     c.closed_fill = false;

@@ -28,6 +28,10 @@ pub(super) fn supports(v: &Value) -> bool {
     let seq = &b["sequence"];
     let inputs = &b["controls"];
     let profiles = &b["dynamics"];
+    if !inputs["paper_gradation"].is_null()
+        && !inputs["paper_gradation"].as_f64().is_some_and(|v| (0. ..=1.).contains(&v)) {
+        return false;
+    }
     if !inputs["closed_fill"].is_null() && !inputs["closed_fill"].is_boolean() { return false; }
     let deposition = &inputs["deposition"];
     if !deposition.is_null() && !deposition.as_object().is_some_and(|fields| {

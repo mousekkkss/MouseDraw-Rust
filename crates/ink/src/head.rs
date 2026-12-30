@@ -89,6 +89,7 @@ impl<'a> Head<'a> {
                     anchor,
                     strength: dab.texture,
                     transfer: Transfer::for_brush(brush),
+                    gradient: None,
                 }
             });
         Self {
@@ -208,6 +209,25 @@ impl<'a> Head<'a> {
         self.paper.as_ref()
     }
 
+    pub(crate) fn tilt_paper(&mut self, brush: &Brush, dab: &Dab, arm: Arm, tilt: [f32; 2]) {
+        let Some(paper) = &mut self.paper else { return; };
+        let [tx, ty] = tilt;
+        let length = tx.hypot(ty);
+        if length <= 0. || !length.is_finite() { return; }
+        let strength = (length / brush.max_tilt).min(1.) * brush.controls.paper_gradation.unwrap_or(0.);
+        if strength <= 0. { return; }
+        // Project a unit sensor direction on the two tip axes, dividing
+        // each component by its own diameter before transforming back.
+        // Turning or mirroring the stroke transforms the gradient with it.
+        let (s, c) = dab.angle.sin_cos();
+        let width = (2. * dab.radius).max(1e-6);
+        let height = (width * dab.ratio).max(1e-6);
+        let u = (c * tx + s * ty) / length / width;
+        let v = (c * ty - s * tx) / length / height;
+        let [gx, gy] = arm.vector([c*u - s*v, s*u + c*v]);
+        paper.gradient = Some([dab.x, dab.y, gx, gy, strength]);
+    }
+
     pub fn rectangle(&self) -> Option<Rectangle> {
         let p = &self.primary;
         if p.shape != DabShape::Rectangle
@@ -278,6 +298,17 @@ impl<'a> Head<'a> {
     #[inline]
     pub fn paper_limit(&self,x:f32,y:f32)->f32 {
         self.paper.as_ref().map_or(1.,|paper|paper.factor(x,y))
+    }
+
+    #[inline]
+    pub fn shared_limit(&self, variants: &[Self], x: f32, y: f32) -> f32 {
+        if variants.is_empty() || self.paper.as_ref().is_none_or(|p| p.gradient.is_none()) {
+            return self.paper_limit(x,y);
+        }
+        // On the symmetry axis the same impression may reach a pixel
+        // through several directions. Union peaks without duplicating flow.
+        std::iter::once(self).chain(variants).filter(|h| h.coverage(x,y) > 0.)
+            .map(|h| h.paper_limit(x,y)).fold(0., f32::max)
     }
 
     #[inline]
@@ -409,6 +440,7 @@ pub(crate) struct Paper<'a> {
     anchor: Option<[f32; 4]>,
     strength: f32,
     transfer: Transfer,
+    gradient: Option<[f32; 5]>,
 }
 
 impl Paper<'_> {
@@ -436,9 +468,17 @@ impl Paper<'_> {
             let (dx, dy) = (x - cx, y - cy);
             let u = u0 + dx * self.u[0] + dy * self.u[1];
             let v = v0 + dx * self.v[0] + dy * self.v[1];
-            return self.modulate(self.view.sample(u, v, self.address));
+            return self.modulate_at(self.view.sample(u, v, self.address), x, y);
         }
-        self.modulate(self.sample(x, y))
+        self.modulate_at(self.sample(x, y), x, y)
+    }
+
+    #[inline]
+    pub(crate) fn modulate_at(&self, sample: f32, x: f32, y: f32) -> f32 {
+        let value = self.modulate(sample);
+        let Some([cx, cy, gx, gy, strength]) = self.gradient else { return value; };
+        let t = (0.5 + gx * (x - cx) + gy * (y - cy)).clamp(0., 1.);
+        value * (1. - strength * t)
     }
 
     #[inline]

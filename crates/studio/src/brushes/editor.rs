@@ -664,6 +664,12 @@ fn paper_controls(ui: &mut Ui, b: &mut Brush) {
         fraction(ui,"纹理柔化",&mut surface.softness);
         fraction(ui,"纹理起伏",&mut surface.structure);
         b.controls.paper_surface = (surface != Default::default()).then_some(surface);
+        let mut grade = b.controls.paper_gradation.unwrap_or_default();
+        fraction(ui,"倾斜渐变",&mut grade);
+        b.controls.paper_gradation = (grade > 0.).then_some(grade);
+        if grade > 0. {
+            ui.checkbox(&mut b.tilt, "启用笔倾斜以应用渐变");
+        }
     });
     if fixed {
         ui.small("闭合涂色和连续图案使用固定纸面，恢复普通笔尖后沿用这些设置。");
@@ -2141,6 +2147,8 @@ impl Desk {
             b.controls.paper_motion=Some(PaperMotion{mapping:PaperMapping::Warp,relative:true,
                 phase:0.13,offset:0.27,angle:0.06,scale:0.11});
             b.controls.paper_surface=Some(mousedraw_ink::PaperSurface{softness:0.22,structure:0.41,invert:true});
+            b.controls.paper_gradation=Some(0.61);
+            b.tilt=true;
         } else {
             b.tip=Some(small);
             b.controls.ribbon=Some(Ribbon{scale:1.27,flip_x:true,..Default::default()});

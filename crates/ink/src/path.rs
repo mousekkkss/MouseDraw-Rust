@@ -542,7 +542,7 @@ impl Stroke {
             color: self.color,
             seed: self.seed,
             size: surface.size(),
-            emit: |mut mark: Mark, prior: Option<Dab>, liquid: &mut Liquid| {
+            emit: |mut mark: Mark, prior: Option<Dab>, liquid: &mut Liquid, tilt: [f32; 2]| {
                 if !mark.secondary() && tool == Tool::Brush && brush.uses_liquid() {
                     if surface.mask_paint() {
                         mark.dab.pickup = None;
@@ -561,7 +561,7 @@ impl Stroke {
                     }
                 }
                 symmetry.visit(brush, tool, surface.size(), mark, prior, |projection| {
-                    raster.draw(surface, tool, brush, projection);
+                    raster.draw_at(surface, tool, brush, projection, tilt);
                 });
                 if !mark.secondary() { out.push(mark.dab); }
             },
@@ -738,7 +738,7 @@ fn preview<'a>(
     size: [u32; 2],
     cursor: &'a mut Cursor,
     out: &'a mut Vec<Dab>,
-) -> Walker<'a, impl FnMut(Mark, Option<Dab>, &mut Liquid) + 'a> {
+) -> Walker<'a, impl FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2]) + 'a> {
     Walker {
         brush,
         tool,
@@ -746,7 +746,7 @@ fn preview<'a>(
         seed,
         size,
         cursor,
-        emit: move |mark: Mark, _: Option<Dab>, _: &mut Liquid| {
+        emit: move |mark: Mark, _: Option<Dab>, _: &mut Liquid, _: [f32; 2]| {
             if !mark.secondary() { out.push(mark.dab); }
         },
     }
@@ -764,7 +764,7 @@ struct Walker<'a, F> {
     emit: F,
 }
 
-impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
+impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
     fn cap(&mut self, point: InkPoint) {
         let needs_cap =
             self.tool == Tool::Smudge || (self.brush.scatter == 0.0 && self.brush.spacing <= 1.0);
@@ -928,7 +928,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         let emit = &mut self.emit;
         let liquid = &mut self.cursor.liquid;
         self.brush.secondary_marks(signals, self.seed, &mut self.cursor.streams, |m| {
-            emit(m, None, liquid);
+            emit(m, None, liquid, [0.; 2]);
         })
     }
 
@@ -947,6 +947,9 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         let frame = brush.frame(signals, self.seed, &mut self.cursor.streams);
         self.cursor.last_center = Some([point.x, point.y]);
         let wash = self.tool == Tool::Brush && brush.classic_wash();
+        // Pass the interpolated sensor pose to this contact only. It need
+        // not inflate the retained preview history or the wire format.
+        let tilt = [point.tilt_x, point.tilt_y];
         for copy in 0..frame.count {
             let mut mark = frame.mark(brush, self.seed, &mut self.cursor.streams, self.color);
             if self.tool == Tool::Brush {
@@ -963,10 +966,10 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             let prior = self.cursor.last_dab.replace(mark.dab);
             if mark.dab.opacity > 0.0 {
                 self.cursor.break_before=false;
-                (self.emit)(mark, prior, &mut self.cursor.liquid);
+                (self.emit)(mark, prior, &mut self.cursor.liquid, tilt);
             } else if wash && copy == 0 {
                 // A zero-transfer centre still samples the pigment once.
-                (self.emit)(mark, prior, &mut self.cursor.liquid);
+                (self.emit)(mark, prior, &mut self.cursor.liquid, tilt);
             }
         }
         frame.pitch(brush, &mut self.cursor.streams)
