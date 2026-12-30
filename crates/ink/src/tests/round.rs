@@ -60,7 +60,7 @@ fn round_deposits_match_every_channel_on_irregular_surface_spans() {
         InkPoint::new(41. + 45.9 * t.sin(), 17. + 32. * t.cos(),
             0.05 + 0.93 * (0.33*t).sin().abs(), i*4167)
     }).collect();
-    for case in 0..10 {
+    for (case, sixteen) in (0..10).flat_map(|n| [(n, false), (n, true)]) {
         let mut b = brush(if case == 0 { 3.3 } else { 72.63 }, case % 2 != 0);
         b.document_per_pixel = 1.;
         b.spacing = 0.08;
@@ -75,6 +75,7 @@ fn round_deposits_match_every_channel_on_irregular_surface_spans() {
             9 => { b.symmetry = Symmetry::X; }
             _ => {}
         }
+        let b = b.for_precision(sixteen);
         let mut expected = start.clone();
         let dabs = paint(&mut expected, &b, &pts, 3);
         for (mode, span) in [(0, 29), (1, 17), (2, 1), (2, 80)] {
@@ -118,6 +119,8 @@ fn paper_cache_wraps_without_reusing_another_world_position() {
     b.spacing = 0.13;
     b.stabilization = 0.;
     b.document_per_pixel = 1.;
+    for sixteen in [false,true] {
+    let b = b.clone().for_precision(sixteen);
     let mut grid = Field { pixels: (0..WIDTH*HEIGHT).map(pigment).collect(), writes: 0 };
     let mut check = Field { pixels: grid.pixels.clone(), writes: 0 };
     let mut pts: Vec<_> = [23.7, 1411.9, 20.1].into_iter().enumerate()
@@ -125,7 +128,8 @@ fn paper_cache_wraps_without_reusing_another_world_position() {
     pts.push(InkPoint::new(28., 98., 0., 321000));
     assert_eq!(paint(&mut grid, &b, &pts, 2), paint(&mut check, &b, &pts, 0));
     assert!(grid.pixels == check.pixels);
-    assert!(grid.writes < check.writes);
+    assert!(grid.writes < check.writes, "sixteen={sixteen}, {} vs {}", grid.writes, check.writes);
+    }
 }
 
 #[test]
@@ -161,6 +165,7 @@ fn paired_round_benchmark() {
                 writes[mode] = grid.writes;
             }
         }
+        assert!(writes[2] < writes[0], "coverage fast path was not used for {size}");
         for (mode, ns) in times.iter_mut().enumerate() {
             if ns.is_empty() { continue; }
             ns.sort_unstable();

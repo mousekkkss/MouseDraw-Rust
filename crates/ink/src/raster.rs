@@ -342,13 +342,13 @@ impl Raster {
         }
         // The capped brush needs both its accumulated density and the
         // untouched colour. It cannot use the direct source-over loop.
-        let capped_round = tool == Tool::Brush && cap != u16::MAX;
+        let capped_round = tool == Tool::Brush && (fine || cap != u16::MAX);
         #[cfg(test)]
         let capped_round = capped_round && !self.round_reference;
         let circle = if self.scalar
             || !variants.is_empty()
             || dynamic
-            || fine
+            || (fine && !capped_round)
             || custom
             || mask_paint
             || locked
@@ -419,7 +419,7 @@ impl Raster {
                     assert!(n > 0, "empty round scanline");
                     if capped_round {
                         let span = round::Span { row, x, y, pixels: &pixels[..n], ink: dab.color, cap };
-                        let (first, end) = self.capped_row(span, head.texture(), cache);
+                        let (first, end) = self.capped_row(span, head.texture(), cache, fine);
                         self.flush(surface, x, y, first, end);
                         x += n as u32;
                         continue;

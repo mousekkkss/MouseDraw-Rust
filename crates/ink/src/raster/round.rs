@@ -1,7 +1,7 @@
 //! Row kernels for soft and textured round brushes with partial opacity.
 //! Selection, alpha locks, non-linear paint, material depth and varying
 //! opacity ceilings continue through the general path.
-use super::{Epoch, Key, Page, Raster, SIDE};
+use super::{Deposit, Epoch, Key, Page, Raster, SIDE};
 use crate::Color;
 use crate::color::{mul, over_span};
 use crate::head::{CircleRow, Paper};
@@ -66,8 +66,24 @@ impl Raster {
         span: Span<'_>,
         texture: Option<&Paper<'_>>,
         cache: bool,
+        fine: bool,
     ) -> (usize, usize) {
-        let Span { row, pixels, x, y, ink, cap } = span;
+        let row = span.row;
+        if fine {
+            self.contacts(span, texture, cache, |px, factor| row.density(px, factor))
+        } else {
+            self.contacts(span, texture, cache, |px, factor| row.textured(px, factor))
+        }
+    }
+
+    fn contacts<A: Alpha>(
+        &mut self,
+        span: Span<'_>,
+        texture: Option<&Paper<'_>>,
+        cache: bool,
+        amount: impl Fn(f32, f32) -> A,
+    ) -> (usize, usize) {
+        let Span { pixels, x, y, ink, cap, .. } = span;
         // Copy once for the entire readable tile span. Density pages use
         // smaller blocks, but do not force new surface lookups / undo writes.
         self.changes.clear();
@@ -94,17 +110,17 @@ impl Raster {
                     let samples = self.paper.row(paper, key, y);
                     block.blend(|i| {
                         let factor = paper.modulate(samples[ix + i]);
-                        row.textured((at + i as u32) as f32 + 0.5, factor)
+                        amount((at + i as u32) as f32 + 0.5, factor)
                     })
                 } else {
                     let py = y as f32 + 0.5;
                     block.blend(|i| {
                         let px = x as f32 + (start + i) as f32 + 0.5;
-                        row.textured(px, paper.modulate(paper.sample(px, py)))
+                        amount(px, paper.modulate(paper.sample(px, py)))
                     })
                 }
             } else {
-                block.blend(|i| row.amount(x as f32 + (start + i) as f32 + 0.5))
+                block.blend(|i| amount(x as f32 + (start + i) as f32 + 0.5, 1.))
             };
             if let Some((first, end)) = bounds {
                 changed.0 = changed.0.min(start + first);
@@ -126,9 +142,37 @@ struct Block<'a> {
     epoch: Option<&'a mut Epoch>,
 }
 
+trait Alpha: Copy {
+    fn empty(self) -> bool;
+    fn deposit(self, d: &mut Deposit, old: Color, ink: Color);
+}
+
+impl Alpha for u16 {
+    #[inline]
+    fn empty(self) -> bool { self == 0 }
+    #[inline]
+    fn deposit(self, d: &mut Deposit, old: Color, ink: Color) {
+        if d.paint[3] == 0 {
+            d.original = old;
+            d.paint = ink;
+            d.paint[3] = self;
+        } else {
+            d.add(old, ink, self);
+        }
+    }
+}
+impl Alpha for f64 {
+    #[inline]
+    fn empty(self) -> bool { self == 0. }
+    #[inline]
+    fn deposit(self, d: &mut Deposit, old: Color, ink: Color) {
+        d.add_density(old, ink, self);
+    }
+}
+
 impl Block<'_> {
     #[inline]
-    fn blend(self, mut amount: impl FnMut(usize) -> u16) -> Option<(usize, usize)> {
+    fn blend<A: Alpha>(self, mut amount: impl FnMut(usize) -> A) -> Option<(usize, usize)> {
         // Edge spans with no coverage must remain allocation free.
         let mut first = 0;
         let mut alpha = loop {
@@ -136,7 +180,7 @@ impl Block<'_> {
                 return None;
             }
             let a = amount(first);
-            if a != 0 {
+            if !a.empty() {
                 break a;
             }
             first += 1;
@@ -151,23 +195,15 @@ impl Block<'_> {
         for (i, (pixel, d)) in self.pixels.iter_mut().zip(deposits).enumerate().skip(first) {
             if i != first {
                 alpha = amount(i);
-                if alpha == 0 {
+                if alpha.empty() {
                     continue;
                 }
             }
-            if d.paint[3] == 0 {
-                d.original = *pixel;
-                d.paint = self.ink;
-                d.paint[3] = alpha;
-            } else if d.paint[..3] == self.ink[..3] {
-                if d.paint[3] == u16::MAX {
-                    continue;
-                }
-                d.paint[3] += mul(u16::MAX - d.paint[3], alpha);
-            } else {
-                // Liquid colour and colour jitter may change between dabs.
-                d.add(*pixel, self.ink, alpha);
+            if d.paint[3] == u16::MAX && d.paint[..3] == self.ink[..3] {
+                continue;
             }
+            // Liquid colour and colour jitter may change between dabs.
+            alpha.deposit(d, *pixel, self.ink);
             let color = over_span(d.original, d.paint, mul(d.paint[3], self.cap));
             if color != *pixel {
                 *pixel = color;

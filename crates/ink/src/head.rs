@@ -134,7 +134,7 @@ impl<'a> Head<'a> {
     pub fn circle(&self, flow: f32, allow_texture: bool) -> Option<Circle> {
         let p = &self.primary;
         if self.contour.is_some()
-            || p.analytic
+            || (p.analytic && !allow_texture)
             || self.secondary.is_some()
             || self.paper.as_ref().is_some_and(|p| !allow_texture || p.depth.is_some())
             || self.grain != 0.0
@@ -156,6 +156,8 @@ impl<'a> Head<'a> {
             x: p.x,
             y: p.y,
             inv: p.inv_x,
+            analytic: p.analytic,
+            hardness: p.hardness,
             inner_sq: p.inner_sq,
             outer_sq: p.outer_sq,
             outer,
@@ -319,6 +321,8 @@ pub(crate) struct Circle {
     x: f32,
     y: f32,
     inv: f32,
+    analytic: bool,
+    hardness: f32,
     inner_sq: f32,
     outer_sq: f32,
     outer: f32,
@@ -360,7 +364,7 @@ impl CircleRow<'_> {
     }
 
     #[inline]
-    pub fn amount(&self, x: f32) -> u16 {
+    fn amount(&self, x: f32) -> u16 {
         let c = self.circle;
         let u = (x - c.x) * c.inv;
         let d = u * u + self.vertical_sq;
@@ -378,17 +382,37 @@ impl CircleRow<'_> {
     /// conversion to a 16-bit deposit. Never quantize the intermediate.
     #[inline]
     pub fn textured(&self, x: f32, factor: f32) -> u16 {
+        crate::color::unit(self.coverage(x) * factor * self.circle.flow)
+    }
+
+    /// Legacy high-depth strokes round the remaining density *after*
+    /// applying both factors in f64. Keep the scalar zero cutoff too.
+    #[inline]
+    pub fn density(&self, x: f32, factor: f32) -> f64 {
+        let coverage = self.coverage(x) * factor;
+        let flow = self.circle.flow;
+        if crate::color::unit(coverage * flow) == 0 {
+            return 0.;
+        }
+        f64::from(coverage) * f64::from(flow)
+    }
+
+    #[inline]
+    fn coverage(&self, x: f32) -> f32 {
         let c = self.circle;
         let u = (x - c.x) * c.inv;
         let d = u * u + self.vertical_sq;
-        let coverage = if d <= c.inner_sq {
-            c.area
-        } else if d >= c.outer_sq {
-            return 0;
-        } else {
-            c.area * ((c.outer - d.sqrt()) / c.width).clamp(0., 1.)
-        };
-        crate::color::unit(coverage * factor * c.flow)
+        if d <= c.inner_sq {
+            return c.area;
+        }
+        if d >= c.outer_sq {
+            return 0.;
+        }
+        let distance = d.sqrt();
+        if c.analytic {
+            return analytic_coverage(distance, c.hardness, c.area);
+        }
+        c.area * ((c.outer - distance) / c.width).clamp(0., 1.)
     }
 
     #[inline]
@@ -416,6 +440,17 @@ impl CircleRow<'_> {
         }
         (first, end)
     }
+}
+
+#[inline]
+fn analytic_coverage(distance: f32, hardness: f32, area: f32) -> f32 {
+    let t = (distance - hardness) / (1. - hardness);
+    let weight = if t < 0.48 {
+        1. - t * (124. / (255. * 0.48))
+    } else {
+        (1. - t) * (131. / (255. * 0.52))
+    };
+    area * weight
 }
 
 struct Footprint<'a> {
@@ -516,13 +551,7 @@ impl<'a> Footprint<'a> {
                 }
                 let d = d2.sqrt();
                 if self.analytic {
-                    let t=(d-self.hardness)/(1.-self.hardness);
-                    let weight=if t<0.48 {
-                        1.-t*(124./(255.*0.48))
-                    } else {
-                        (1.-t)*(131./(255.*0.52))
-                    };
-                    return self.area*weight;
+                    return analytic_coverage(d, self.hardness, self.area);
                 }
                 let half = if self.inv_x == self.inv_y {
                     0.5 * self.inv_x
