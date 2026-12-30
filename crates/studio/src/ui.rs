@@ -49,6 +49,10 @@ pub fn brand(ui: &Ui, r: Rect) {
 }
 impl Desk {
     fn status(&mut self, ui: &mut Ui) {
+        if ui.available_width()<718. {
+            self.small_desktop_status(ui);
+            return;
+        }
         ui.horizontal_centered(|ui| {
             let doc = self.editor.doc();
             ui.spacing_mut().item_spacing.x = if ui.available_width() < 840. { 1. } else { 5. };
@@ -367,7 +371,7 @@ impl Desk {
     pub fn ui(&mut self, ctx: &Context) {
         self.prepare_swatch();
         self.shell.adjust.begin();
-        let mode = self.shell.layout(ctx.screen_rect().width());
+        let mode = self.shell.options.layout;
         self.shell.active_layout = mode;
         let creative=self.creative_active();
         self.dock.check_dividers(ctx, self.focus||self.gallery.open||mode!=Mode::Desktop);

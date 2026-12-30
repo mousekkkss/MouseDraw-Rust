@@ -116,24 +116,76 @@ impl Desk {
             _ => {}
         }
     }
+    pub(super) fn small_desktop_status(&mut self,ui:&mut Ui){
+        let r=ui.max_rect();
+        let c=color(ui);
+        let wide=r.width()>=475.;
+        let mut x=r.right();
+        for (id,icon) in [(5,Icon::Maximize2),(0,Icon::FlipHorizontal2),(1,Icon::RotateCw),
+            (2,Icon::Maximize),(3,Icon::ZoomIn),(4,Icon::ZoomOut)]{
+            if !wide&&matches!(id,1|3|4){continue;}
+            let (title,on)=match id{
+                5=>("专注模式",self.focus),
+                0=>("水平翻转",self.view.mirror),
+                1=>("顺时针旋转",false),
+                2=>("适合窗口",false),
+                3=>("放大",false),
+                _=>("缩小",false),
+            };
+            x-=29.;
+            if c.icon(ui,cell(x,r.center().y-13.5,27.,27.),title,icon,16.,on).clicked(){
+                let p=self.view.rect.center();
+                match id{
+                    5=>self.focus=!self.focus,
+                    0=>self.view.mirror=!self.view.mirror,
+                    1=>self.view.gesture(p,p,1.,15_f32.to_radians()),
+                    2=>self.view.fit(),
+                    3=>self.view.gesture(p,p,1.25,0.),
+                    _=>self.view.gesture(p,p,0.8,0.),
+                }
+            }
+        }
+        x-=66.;
+        let b=cell(x,r.center().y-12.,64.,24.);
+        let zoom=ui.interact(b,ui.id().with("small-zoom"),Sense::click());
+        if zoom.hovered(){ui.painter().rect_filled(b,4.,c.hover);}
+        center(ui,b,&format!("{:.1}%",self.view.zoom*self.ppp*100.),12.,c.sub);
+        if zoom.on_hover_text("原始像素").clicked(){
+            self.view.gesture(self.view.rect.center(),self.view.rect.center(),1./self.view.zoom/self.ppp,0.);
+        }
+        let space=cell(r.left(),r.top(),(x-r.left()-4.).max(0.),r.height());
+        let doc=self.editor.doc();
+        let state=self.projects.current.status(self.editor.unsaved());
+        let summary=if wide {format!("{} × {} px   {:.0} DPI   RGB／{} 位    ◇  {state}",
+            doc.width,doc.height,doc.dpi,if doc.depth==Depth::Eight{8}else{16})}
+            else{format!("{} × {} px    ◇  {state}",doc.width,doc.height)};
+        let (text,ink)=if self.message.is_empty(){(&summary,c.sub)}else{(&self.message,c.accent)};
+        label(ui,space,text,12.,ink);
+        ui.interact(space,ui.id().with("small-status"),Sense::hover()).on_hover_text(text);
+    }
     fn desktop_title(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let c = color(ui);
         let w = r.width();
         let y = r.center().y;
-        self.back_to_library(ui, cell(r.left() + 12., y - 17., 97., 34.), false);
-        rule(ui, r.left() + 112., r, 32.);
+        let space=w-self.shell.window_width();
+        let compact=space<610.;
+        let home=if compact{50.}else{97.};
+        let offset=if compact{6.}else{12.};
+        self.back_to_library(ui, cell(r.left()+offset,y-17.,home,34.),false);
+        let rule_x=r.left()+offset+home+3.;
+        rule(ui,rule_x,r,32.);
         let menus = [
             "文件", "编辑", "图像", "图层", "选择", "滤镜", "视图", "窗口",
         ];
-        let mut x = r.left() + 125.;
+        let mut x = rule_x+if compact{5.}else{13.};
         let width = if w < 937. { 41. } else { 48. };
         let mut menu_ui = section(
             ui,
             "main-menu",
             cell(x, y - 16., width * menus.len() as f32 + 15., 32.),
         );
-        let menu_count = if w < 815. {
+        let menu_count = if space<395.{0}else if compact{2}else if w < 815. {
             4
         } else if w < 930. {
             6
@@ -189,7 +241,7 @@ impl Desk {
                 false,
                 w > 906. && self.supports_command(9),
             ),
-            ("保存工程", Icon::Save, self.editor.unsaved(), true),
+            ("保存工程", Icon::Save, self.editor.unsaved(), space>270.),
         ] {
             if !enabled {
                 continue;
@@ -225,6 +277,7 @@ impl Desk {
         rule(ui, end, r, 18.);
         end -= 5.;
         for redo in [true, false] {
+            if end-x<36.{break;}
             end -= 34.;
             self.undo_icon(ui, cell(end, y - 15., 32., 30.), redo, 16.);
         }
@@ -479,6 +532,10 @@ impl Desk {
                 let mut body=section(ui,"desktop-options",inner);
                 if inner.height()>=72.{
                     egui::ScrollArea::vertical().auto_shrink([false,false]).id_salt("option-rows").show(&mut body,|ui|self.desktop_options(ui));
+                }else if inner.width()<735.{
+                    egui::ScrollArea::horizontal().id_salt("option-strip").auto_shrink([false,false])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(&mut body,|ui|{ui.set_min_width(710.);self.desktop_options(ui);});
                 }else{self.desktop_options(&mut body);}
                 self.dock.layout.sizes.divider(ui,Edge::Top,r,r.height(),false,color(ui));
             });

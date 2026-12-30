@@ -293,7 +293,7 @@ impl Dock {
         let (width, low, high) = self
             .layout
             .width(ctx.screen_rect().width(), ctx.available_rect().width());
-        let expanded = desk.panel && !desk.shell.options.overlay && width >= 230.0;
+        let expanded = desk.panel && !desk.desktop_overlay() && width >= 230.0;
         let w = if expanded { width } else { RAIL };
         let c = Chrome::from_visuals(&ctx.style().visuals);
         let screen=ctx.screen_rect();

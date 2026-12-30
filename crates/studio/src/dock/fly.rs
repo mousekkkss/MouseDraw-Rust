@@ -65,7 +65,7 @@ fn bounds(screen:Rect,panel:Rect,reversed:bool,page:Page) -> Rect {
 impl Desk {
     pub(crate) fn side_docked(&self) -> bool {
         self.shell.active_layout==Mode::Desktop && self.shell.options.rail
-            && !self.shell.options.overlay && !self.focus && !self.gallery.open
+            && !self.desktop_overlay() && !self.focus && !self.gallery.open
     }
 
     fn open_pages(&self) -> [(Page,bool);4] {

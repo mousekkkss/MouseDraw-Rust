@@ -115,7 +115,7 @@ impl Desk{
         if self.creative_selecting()&&!self.creative_selection_close(true){return}
         self.shell.options.creative=!self.shell.options.creative;
         if self.shell.options.creative{
-            if !matches!(self.shell.layout(self.context.screen_rect().width()),Mode::Tablet|Mode::Sketch){
+            if !matches!(self.shell.options.layout,Mode::Tablet|Mode::Sketch){
                 self.choose_layout(Mode::Tablet);
             }
             if self.creative.suspended{self.tracing.suspend(false);self.creative.suspended=false;}
@@ -126,7 +126,7 @@ impl Desk{
     }
     pub(crate) fn creative_menu(&mut self){
         if !self.shell.options.creative{self.creative_toggle();}
-        if !matches!(self.shell.layout(self.context.screen_rect().width()),Mode::Tablet|Mode::Sketch){
+        if !matches!(self.shell.options.layout,Mode::Tablet|Mode::Sketch){
             self.choose_layout(Mode::Tablet);
         }
         self.focus=false;

@@ -116,6 +116,26 @@ fn rail_fits_short_and_portrait_screens_and_exposes_the_last_pair_by_scrolling()
     let d=desk([899,720]);
     assert_eq!(d.view.rect.left(),81.);
 }
+#[test]
+fn resizing_does_not_replace_the_desktop_or_mutate_its_saved_dock(){
+    let mut d=desk([1350,820]);
+    let pref=d.shell.options.clone();
+    let panel=d.view.rect;
+    for (w,h) in [(720,600),(385,790),(632,504),(1350,820)]{
+        d.size=[w,h];
+        for _ in 0..3{frame(&mut d);}
+        assert_eq!(d.shell.active_layout,Mode::Desktop);
+        assert!(d.view.rect.width()>=250.);
+        assert_eq!(pref,d.shell.options);
+        if w<740{
+            assert!(d.desktop_overlay());
+            let fg=response(&d,swatch_id(true));
+            assert!(fg.top()>response(&d,button_id(259)).bottom());
+        }
+    }
+    assert_eq!(panel,d.view.rect);
+}
+
 impl Desk{
     pub(crate) fn strip_example(&mut self,slot:u16,frame:u64){
         if frame==5{self.run_command(if slot==261{244}else{332});}

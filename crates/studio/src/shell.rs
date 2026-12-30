@@ -190,13 +190,6 @@ impl Shell {
     pub fn light(&self) -> bool {
         self.options.theme == Theme::Light
     }
-    pub fn layout(&self, width: f32) -> Mode {
-        if width < 748. && self.options.layout == Mode::Desktop {
-            Mode::Tablet
-        } else {
-            self.options.layout
-        }
-    }
     pub fn board(&self) -> C {
         match self.options.theme {
             Theme::Dark if self.active_layout == Mode::Sketch => C::from_rgb(33, 34, 36),
