@@ -208,6 +208,10 @@ struct Lane {
 }
 impl Lane {
     fn spawn<const GROUP:bool, const TERMINAL:bool>(wake: crate::wake::Wake) -> Option<Self> {
+        Self::run::<GROUP,TERMINAL>(wake, None)
+    }
+
+    fn run<const GROUP:bool, const TERMINAL:bool>(wake: crate::wake::Wake, _split: Option<bool>) -> Option<Self> {
         let (work, inbox) = sync_channel::<Batch>(2);
         let (out, ready) = sync_channel(2);
         std::thread::Builder::new()
@@ -221,16 +225,47 @@ impl Lane {
                 }
                 let _guard = NotifyOnExit(wake.clone());
                 let mut active: Option<(u64, Editor)> = None;
+                let mut split = crate::dry::Pair::default();
+                #[cfg(test)]
+                if let Some(force) = _split { split.switch(force); }
+                let mut split_id = 0;
                 let mut dabs = Vec::new();
                 while let Ok(batch) = inbox.recv() {
                     if let Some(init) = batch.init {
                         let (doc, spec, history) = *init;
-                        let mut editor = Editor::new(doc);
-                        editor.take_change();
-                        if !begin(&mut editor,spec,history) {
-                            break;
+                        split.reset();
+                        active = None;
+                        if history.is_none() && split.begin(&doc, &spec) {
+                            split_id = batch.id;
+                        } else {
+                            let mut editor = Editor::new(doc);
+                            editor.take_change();
+                            if !begin(&mut editor,spec,history) {
+                                break;
+                            }
+                            active = Some((batch.id, editor));
                         }
-                        active = Some((batch.id, editor));
+                    }
+                    if split.active() {
+                        if batch.id != split_id { continue; }
+                        let count = batch.points.len();
+                        let Some(joined) = split.render(crate::dry::Input {
+                            samples: std::sync::Arc::new(batch.points), start: 0,
+                            count, offset: batch.offset, gaps: batch.gaps,
+                            end: batch.end.then_some(batch.up), ticket: None,
+                        }) else {
+                            // A failed peer must never publish a half stroke.
+                            // The producer owns every point for serial replay.
+                            break;
+                        };
+                        let packet = Packet {
+                            id: batch.id, ack: batch.offset + count,
+                            pixels: joined.image, change: joined.change, sealed: joined.sealed,
+                            completed: Instant::now(),
+                        };
+                        if out.send(packet).is_err() { return; }
+                        wake.notify();
+                        continue;
                     }
                     let Some((id, editor)) = &mut active else {
                         continue;
@@ -358,9 +393,10 @@ impl Paint {
     pub(crate) fn paired_worker(arm:usize) -> Self {
         let wake = Default::default();
         let lane = match arm {
-            0 => Lane::spawn::<false,false>(wake),
-            1 => Lane::spawn::<true,false>(wake),
-            2 => Lane::spawn::<true,true>(wake),
+            0 => Lane::run::<false,false>(wake, Some(false)),
+            1 => Lane::run::<true,false>(wake, Some(false)),
+            2 => Lane::run::<true,true>(wake, Some(false)),
+            3 => Lane::run::<true,true>(wake, Some(true)),
             _ => unreachable!(),
         };
         assert!(lane.is_some());

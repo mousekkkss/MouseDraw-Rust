@@ -69,7 +69,10 @@ jobs:
           grep -o 'measurement tryout_dispatch .*' tryout.log > tryout.txt
           test -s tryout.txt
           grep -o 'measurement tryout_delivery .*' tryout.log > delivery.txt
-          test "$(wc -l < delivery.txt)" -eq 8
+          test "$(grep -c 'lanes=1$' delivery.txt)" -eq 8
+          test "$(grep -c 'lanes=2$' delivery.txt)" -eq 8
+          grep -o 'measurement canvas_delivery .*' tryout.log > canvas-delivery.txt
+          test "$(wc -l < canvas-delivery.txt)" -eq 6
       - name: Alternate three worker paths on the same CPU and compare every channel
         if: inputs.suite == 'paired'
         run: |
@@ -110,6 +113,7 @@ jobs:
             crates/studio/ui-report.json
             tryout.txt
             delivery.txt
+            canvas-delivery.txt
             crates/studio/acceptance-report.json
             crates/studio/acceptance-groups.jsonl
             crates/studio/projection-report.json

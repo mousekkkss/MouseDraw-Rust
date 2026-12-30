@@ -48,6 +48,8 @@ pub(super) struct Worker {
 #[derive(Default)]
 struct Target {
     editor: Option<Editor>,
+    split: crate::dry::Pair,
+    sheet: Option<Document>,
     output: Vec<mousedraw_ink::Dab>,
 }
 
@@ -57,11 +59,33 @@ impl Target {
         let current = || ticket.strong_count() != 0;
         if !current() { return None; }
         if let Some((base, spec)) = packet.initial.take() {
-            let mut editor = Editor::new(base);
-            editor.set_history_limit(0, 1);
-            editor.take_change();
-            if !editor.begin(spec) { return None; }
-            self.editor = Some(editor);
+            self.clear();
+            if self.split.begin(&base, &spec) {
+                self.sheet = Some(base);
+            } else {
+                let mut editor = Editor::new(base);
+                editor.set_history_limit(0, 1);
+                editor.take_change();
+                if !editor.begin(spec) { return None; }
+                self.editor = Some(editor);
+            }
+        }
+        if self.split.active() {
+            let count = packet.samples.len().checked_sub(packet.start + usize::from(packet.finish))?;
+            let frame = self.split.render(crate::dry::Input {
+                samples: packet.samples.clone(),
+                start: packet.start,
+                count,
+                offset: 0,
+                gaps: Vec::new(),
+                end: packet.finish.then(|| packet.samples.last().copied()),
+                ticket: Some(ticket.clone()),
+            })?;
+            if frame.sealed.is_some() != packet.finish || !current() { return None; }
+            let mut document = self.sheet.as_ref()?.clone();
+            document.active_mut().pixels = frame.image;
+            let change = if packet.replay { Change::All } else { frame.change };
+            return Some((document, change));
         }
         let editor = self.editor.as_mut()?;
         self.output.clear();
@@ -83,22 +107,33 @@ impl Target {
         Some((editor.doc().clone(), change))
     }
 
+    fn clear(&mut self) {
+        self.sheet = None;
+        self.editor = None;
+        self.split.reset();
+    }
+
     fn apply(&mut self, mut packet: Box<Packet>) -> Reply {
         let frame = self.paint(&mut packet);
-        if frame.is_none() || packet.finish { self.editor = None; }
+        if frame.is_none() || packet.finish { self.clear(); }
         Reply { ticket: packet.ticket, finish: packet.finish, frame }
     }
 }
 
 impl Worker {
     fn start() -> Option<Self> {
+        Self::launch(None)
+    }
+    fn launch(_split: Option<bool>) -> Option<Self> {
         let (tx, request) = mpsc::sync_channel(2);
         let (output, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new().name("brush-tryout".into()).spawn(move || {
             let mut target = Target::default();
+            #[cfg(test)]
+            if let Some(on) = _split { target.split.switch(on); }
             while let Ok(command) = request.recv() {
                 match command {
-                    Command::Reset => target.editor = None,
+                    Command::Reset => target.clear(),
                     Command::Draw(mut packet) => {
                         let wake = packet.wake.take();
                         let reply = target.apply(packet);

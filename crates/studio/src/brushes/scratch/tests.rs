@@ -20,7 +20,7 @@ impl Harness {
         loop {
             match self.inbox.try_recv().unwrap() {
                 Command::Draw(packet) => return packet,
-                Command::Reset => self.target.editor = None,
+                Command::Reset => self.target.clear(),
             }
         }
     }
@@ -376,17 +376,21 @@ fn paired_tryout_dispatch_delivery() {
     let brush = wide_image();
     let trial = Trial::default();
     let expected = reference_burst(trial, &brush, &paths);
-    let mut worker = Some(Worker::start().unwrap());
-    let mut per_contact = vec![Vec::new(); paths.len()];
+    let mut workers = [false, true].map(|on| Some(Worker::launch(Some(on)).unwrap()));
+    let mut series = [(); 2].map(|_| vec![Vec::new(); paths.len()]);
     for cycle in 0..13 {
-        let times = burst(trial, &brush, &paths, &expected, &mut worker);
-        if cycle >= 2 {
-            for (series, ns) in per_contact.iter_mut().zip(times) { series.push(ns); }
+        for index in [cycle % 2, 1 - cycle % 2] {
+            let times = burst(trial, &brush, &paths, &expected, &mut workers[index]);
+            if cycle >= 2 {
+                for (row, ns) in series[index].iter_mut().zip(times) { row.push(ns); }
+            }
         }
     }
-    for (i, series) in per_contact.iter_mut().enumerate() {
-        series.sort_unstable();
-        println!("measurement tryout_delivery contact={} burst=8 samples={} repetitions={} up_to_accept_p50_ns={} up_to_accept_p95_ns={}",
-            i + 1, paths[i].len(), series.len(), series[5], series[10]);
+    for (index, per_contact) in series.iter_mut().enumerate() {
+        for (i, row) in per_contact.iter_mut().enumerate() {
+            row.sort_unstable();
+            println!("measurement tryout_delivery contact={} burst=8 samples={} repetitions={} up_to_accept_p50_ns={} up_to_accept_p95_ns={} lanes={}",
+                i + 1, paths[i].len(), row.len(), row[5], row[10], index + 1);
+        }
     }
 }

@@ -20,6 +20,7 @@ mod interchange;
 mod lan;
 mod materials;
 mod paint;
+mod dry;
 mod platform;
 mod preferences;
 mod project;

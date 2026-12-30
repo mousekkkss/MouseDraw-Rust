@@ -1,0 +1,134 @@
+use super::*;
+use crate::{paint::Paint, timing::Timing};
+use mousedraw_canvas::{Brush, Depth, Tool};
+use mousedraw_ink::Texture;
+use std::time::Instant;
+
+fn example() -> StrokeSpec {
+    let mut brush = Brush { size: 323., opacity: 0.79, spacing: 0.17, flow: 0.78,
+        ..Brush::studio_default(Tool::Brush) };
+    brush.tip = Texture::colored(119, 163, (0..119*163).map(|i| {
+        let a = (i as u16).wrapping_mul(4073);
+        [a.rotate_left(5), 52401, !a, a]
+    }).collect());
+    assert!(brush.tip.is_some());
+    StrokeSpec { brush, tool: Tool::Brush, color: [531,32819,65535,65535], seed: 7143 }
+}
+
+fn path(n: usize) -> Vec<InkPoint> {
+    (0..=n).map(|i| {
+        let t = i as f32 / n as f32;
+        InkPoint::new(6.5 + 534.75*t, 180.5 + 74.875 * (6.1*t).cos(),
+            if i == n { 0. } else { 0.23 + 0.71 * (3.1*t).sin() }, i as u64 * 3407)
+    }).collect()
+}
+fn identical(a: &Tiles,b: &Tiles) {
+    assert_eq!(a.len(),b.len());
+    for (key,page) in a.iter() {
+        assert!(b.tile(key).is_some_and(|p| p.pixels() == page.pixels()), "unequal tile {key:?}");
+    }
+}
+
+#[test]
+fn partial_packets_share_one_prefix_and_drop_cancelled_work_before_next_contact() {
+    let doc = Document::new(556, 319, Depth::Sixteen).unwrap();
+    let mut serial = Editor::new(doc.clone());
+    let mut pair = Pair::default();
+    pair.switch(true);
+    let spec = example();
+    let points = Arc::new(path(32));
+    let packet = |start,count,end| Input {
+        samples: points.clone(), start, count, offset: start, gaps: Vec::new(),
+        end, ticket: None,
+    };
+    assert!(pair.begin(&doc,&spec));
+    let ticket = Arc::new(());
+    let stale = Input { ticket: Some(Arc::downgrade(&ticket)), ..packet(0,4,None) };
+    drop(ticket);
+    assert!(pair.render(stale).is_none());
+    assert!(!pair.active());
+    assert!(pair.begin(&doc,&spec));
+    assert!(serial.begin(spec.clone()));
+    for (start,count) in [(0,1),(1,12),(13,19)] {
+        for &p in &points[start..start+count] { serial.push(p); }
+        let frame = pair.render(packet(start,count,None)).unwrap();
+        assert!(frame.sealed.is_none());
+        identical(&frame.image,serial.doc().current_plane());
+    }
+    let done = pair.render(packet(32,0,Some(Some(points[32])))).unwrap();
+    assert_eq!(done.sealed,Some(serial.end_at(points[32])));
+    identical(&done.image,serial.doc().current_plane());
+    assert!(!pair.active());
+    let wet = StrokeSpec { brush: Brush { wetness: 0.82,..spec.brush.clone() },..spec };
+    assert!(!pair.begin(&doc,&wet));
+}
+
+#[test]
+fn drawing_worker_preserves_released_gaps_and_real_low_bits_with_a_single_undo() {
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let doc = Document::new(556,319,depth).unwrap();
+        let mut editor = Editor::new(doc.clone());
+        let mut serial = Editor::new(doc.clone());
+        let mut paint = Paint::paired_worker(3);
+        let mut timing = Timing::default();
+        let spec = example();
+        let pts = path(48);
+        assert!(paint.start(&mut editor,spec.clone(),pts[0]));
+        assert!(serial.begin(spec));
+        for (i,&p) in pts[..48].iter().enumerate() {
+            if i == 17 {
+                serial.start_segment();
+                paint.resume_segment(&mut editor,p);
+            } else if i != 0 {
+                paint.point(&mut editor,p);
+            }
+            serial.push(p);
+        }
+        paint.release_at(&mut editor,pts[48],Instant::now());
+        paint.finish_all(&mut editor,&mut timing);
+        assert!(serial.end_at(pts[48]));
+        identical(editor.doc().current_plane(),serial.doc().current_plane());
+        assert!(editor.undo());
+        assert!(!editor.can_undo());
+        identical(editor.doc().current_plane(),doc.current_plane());
+        assert!(editor.redo());
+        identical(editor.doc().current_plane(),serial.doc().current_plane());
+    }
+}
+
+#[test]
+#[ignore = "same-worker delivery for colour stamps, release only"]
+fn paired_tryout_dispatch_canvas() {
+    let paths = path(256);
+    let mut workers = [Paint::paired_worker(2),Paint::paired_worker(3)];
+    for (size,depth) in [(256.,Depth::Eight),(360.,Depth::Sixteen),(640.,Depth::Sixteen)] {
+        let mut spec = example();
+        spec.brush.size = size;
+        let mut times = [Vec::new(),Vec::new()];
+        let doc = Document::new(1187, 760, depth).unwrap();
+        let points: Vec<_> = paths.iter().map(|p| InkPoint {x: 210.3+p.x*1.37, y: 143.75+p.y*1.3,..*p}).collect();
+        let mut reference = Editor::new(doc.clone());
+        assert!(reference.begin(spec.clone()));
+        for &p in &points[..256] { reference.push(p); }
+        assert!(reference.end_at(points[256]));
+        for cycle in 0..13 {
+            for i in [cycle%2,1-cycle%2] {
+                let mut editor = Editor::new(doc.clone());
+                let now = Instant::now();
+                let worker = &mut workers[i];
+                assert!(worker.start(&mut editor,spec.clone(),points[0]));
+                for &p in &points[1..256] { worker.point(&mut editor,p); }
+                worker.release_at(&mut editor,points[256],Instant::now());
+                worker.finish_all(&mut editor,&mut Timing::default());
+                let ns = now.elapsed().as_nanos();
+                identical(editor.doc().current_plane(),reference.doc().current_plane());
+                if cycle >= 2 { times[i].push(ns); }
+            }
+        }
+        for (i,seq) in times.iter_mut().enumerate() {
+            seq.sort_unstable();
+            println!("measurement canvas_delivery size={size} depth={depth:?} lanes={} repetitions={} packet_to_commit_p50_ns={} packet_to_commit_p95_ns={}",
+                i+1,seq.len(),seq[5],seq[10]);
+        }
+    }
+}
