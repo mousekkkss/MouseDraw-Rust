@@ -64,6 +64,9 @@ struct Pending {
     cancelled: bool,
 }
 
+const TRIAL_DURATION: f64 = 1.;
+const HOLD_DURING_SCRUB: f64 = 0.080;
+
 struct Trial {
     title: String,
     value: String,
@@ -82,6 +85,8 @@ pub(super) struct Flash {
     stroke: u64,
     tip: Option<Pos2>,
     trial: Option<Trial>,
+    // Same-control predecessor. Its label and pixels must always travel together.
+    previous: Option<Trial>,
     worker: Option<Pending>,
     next_submit: f64,
     side: Option<(bool, bool)>,
@@ -90,16 +95,49 @@ pub(super) struct Flash {
 impl Flash {
     fn stop(&mut self) {
         self.trial = None;
+        self.previous = None;
         if let Some(job) = &mut self.worker && !job.cancelled {
             job.cancelled = true;
             job.task.cancel();
         }
     }
 
+    fn begin(&mut self, next: Trial) {
+        // Only retain an actually presented, matching pair. A second update
+        // before the worker finishes must not advance the old sample's age.
+        let prior = self.trial.take().filter(|t| t.image.is_some())
+            .or_else(|| self.previous.take())
+            .filter(|t| t.title == next.title && t.colors == next.colors && t.zoom == next.zoom);
+        self.stop();
+        self.previous = prior;
+        self.trial = Some(next);
+    }
+
+    fn presented(&self, now: f64, dragging: bool) -> Option<&Trial> {
+        let current = self.trial.as_ref()?;
+        // Never show an old numerical result at release or after a failed
+        // request. The controls themselves always draw the actual value.
+        if dragging && current.image.is_none()
+            && (current.pending || self.worker.as_ref().is_some_and(|j| !j.cancelled))
+            && let Some(pair) = &self.previous
+            && now < pair.until - TRIAL_DURATION + HOLD_DURING_SCRUB
+        {
+            return Some(pair);
+        }
+        Some(current)
+    }
+
     fn receive(&mut self, ctx: &egui::Context) {
         if let Some(job) = &mut self.worker && let Some(done) = job.task.try_take() {
             if !job.cancelled && let Some(active) = &mut self.trial && let Ok(image) = done {
-                active.image = Some(ctx.load_texture("transient tip", image, TextureOptions::LINEAR));
+                // Reuse the same texture and bind group during a drag.
+                let prior = self.previous.take().and_then(|t| t.image);
+                active.image = Some(if let Some(mut handle) = prior.filter(|t| t.size() == image.size) {
+                    handle.set_partial([0, 0], image, TextureOptions::LINEAR);
+                    handle
+                } else {
+                    ctx.load_texture("transient tip", image, TextureOptions::LINEAR)
+                });
             }
             self.worker = None;
         }
@@ -171,6 +209,8 @@ impl Flash {
             self.receive(ctx);
             return false;
         }
+        // Drain a completed sample before the next scrub update can cancel it.
+        self.receive(ctx);
         // Keep one accepted label and its matching preview together for
         // up to 32 ms. Otherwise a 120 Hz scrub could cancel every task
         // before a single rendered example ever reaches the screen.
@@ -187,34 +227,35 @@ impl Flash {
             if b.drag_origin.is_none() && old.drag_origin == Some((b.size, b.hardness)) {
                 self.stop();
             } else if let Some((label, value)) = b.change(old) {
-                self.stop();
                 let tool = match d.tool {
                     Tool::Brush if b.clear => "橡皮擦",
                     Tool::Brush => "画笔",
                     Tool::Eraser => "橡皮擦",
                     Tool::Smudge => "涂抹",
                 };
-                self.trial = Some(Trial {
+                self.begin(Trial {
                     title: format!("{tool} · {label}"), value, colors, zoom: d.view.zoom,
-                    until: d.now + 1., pending: true, image: None,
+                    until: d.now + TRIAL_DURATION, pending: true, image: None,
                 });
             }
         }
-        self.receive(ctx);
         let allow = !d.low_memory() && d.thermal.unwrap_or(0) < 3;
         if !allow {
             self.stop();
             return false;
         }
         self.schedule(d, b, ctx);
-        let Some(trial) = &self.trial else { return false; };
-        ctx.request_repaint_after(Duration::from_secs_f64((trial.until - d.now).max(0.)));
+        let Some(current) = &self.trial else { return false; };
+        let dragging = d.input.resize.is_some() || d.shell.adjust.dragging();
+        let Some(trial) = self.presented(d.now, dragging) else { return false; };
+        let next = if std::ptr::eq(trial, current) { current.until } else { trial.until - TRIAL_DURATION + HOLD_DURING_SCRUB };
+        ctx.request_repaint_after(Duration::from_secs_f64((next - d.now).max(0.)));
         let area = d.view.rect.intersect(ui.clip_rect()).shrink(6.);
         let at = self.tip.filter(|p| area.contains(*p)).unwrap_or_else(|| area.center());
         let Some((panel, side)) = place(area, at, b.size * trial.zoom * 0.5, self.side)
             else { return false; };
-        self.side = Some(side);
         draw(&ui.painter().with_clip_rect(panel), panel, trial, crate::widgets::color(ui));
+        self.side = Some(side);
         true
     }
 }

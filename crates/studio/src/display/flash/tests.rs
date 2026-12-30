@@ -277,3 +277,84 @@ fn a_stroke_or_preset_change_retires_the_old_trial() {
     frame(&mut d, 250);
     assert!(trial(&d).is_none());
 }
+
+fn size_trial(value: usize, now: f64) -> Trial {
+    Trial {
+        title: "画笔 · 大小".into(),
+        value: format!("{value} px"),
+        colors: [[140, 30, 60], [255; 3]],
+        zoom: 1.,
+        until: now + TRIAL_DURATION,
+        pending: true,
+        image: None,
+    }
+}
+
+#[test]
+fn the_hover_sample_stays_paired_and_reuses_one_texture_across_a_scrub() {
+    let pool = mousedraw_workset::Scheduler::new(1, 8, 64 << 20).unwrap();
+    let ctx = egui::Context::default();
+    let mut flash = Flash::default();
+    let mut id = None;
+    for i in 0..32 {
+        let now = i as f64 * 0.033;
+        flash.begin(size_trial(13 + i, now));
+        if i > 0 {
+            let paired = flash.presented(now, true).unwrap();
+            assert_eq!(paired.value, format!("{} px", 12 + i));
+            assert_eq!(Some(paired.image.as_ref().unwrap().id()), id);
+            // Releasing must return the current value immediately, with no
+            // stale texture transferred to the new numeric readout.
+            let up = flash.presented(now, false).unwrap();
+            assert_eq!(up.value, format!("{} px", 13 + i));
+            assert!(up.image.is_none());
+        }
+        let shade = Color32::from_gray(90 + i as u8);
+        let task = pool.submit(Priority::Background, 64 << 10, move |_| {
+            Ok(ColorImage::new([182, 62], shade))
+        }).unwrap();
+        pool.submit(Priority::Background, 4096, |_| Ok(())).unwrap().join().unwrap();
+        flash.trial.as_mut().unwrap().pending = false;
+        flash.worker = Some(Pending { task, cancelled: false });
+        flash.receive(&ctx);
+        let shown = flash.presented(now + 0.008, true).unwrap();
+        assert_eq!(shown.value, format!("{} px", 13 + i));
+        let tex = shown.image.as_ref().unwrap().id();
+        assert_eq!(*id.get_or_insert(tex), tex);
+        let delta = ctx.run(Default::default(), |_| {}).textures_delta;
+        let uploads = delta.set.iter().filter(|(key,_)| *key == tex).collect::<Vec<_>>();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].1.pos, (i > 0).then_some([0, 0]));
+        assert!(!delta.free.contains(&tex));
+    }
+    flash.stop();
+    assert!(flash.previous.is_none() && flash.trial.is_none());
+    assert!(ctx.run(Default::default(), |_| {}).textures_delta.free.contains(&id.unwrap()));
+}
+
+#[test]
+fn an_old_sample_expires_even_if_new_requests_arrive_or_the_brush_changes() {
+    let ctx = egui::Context::default();
+    let mut flash = Flash::default();
+    for change in 0..4 {
+        flash.stop();
+        let mut first = size_trial(13, 0.1);
+        first.image = Some(ctx.load_texture("original",
+            ColorImage::new([182, 62], Color32::BLUE), TextureOptions::LINEAR));
+        first.pending = false;
+        flash.begin(first);
+        flash.begin(size_trial(18, 0.135));
+        let mut request = size_trial(33, 0.168);
+        match change {
+            1 => request.colors[0][0] += 1,
+            2 => request.title = "画笔 · 流量".into(),
+            3 => request.zoom = 1.5,
+            _ => {}
+        }
+        flash.begin(request);
+        assert_eq!(flash.presented(0.169, true).unwrap().image.is_some(), change == 0);
+        assert_eq!(flash.presented(0.182, true).unwrap().value, "33 px");
+        flash.trial.as_mut().unwrap().pending = false;
+        assert!(flash.presented(0.17, true).unwrap().image.is_none());
+    }
+}

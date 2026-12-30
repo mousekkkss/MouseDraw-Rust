@@ -309,16 +309,11 @@ pub(crate) fn flash_sample(
     if !editor.begin(trial.spec(brush, tool, trial.seed, 1.)) {
         return Err("无法生成画笔试画".into());
     }
-    let mut scratch = Vec::new();
-    let mut line = sample_line(WIDTH as f32, HEIGHT as f32, size, trial).peekable();
-    while let Some(point) = line.next() {
-        ctx.checkpoint()?;
-        if line.peek().is_none() {
-            editor.end_at(point);
-        } else {
-            scratch.clear();
-            editor.push_into(point, &mut scratch);
-        }
+    // The complete trace is known. Use the same bounded packet path as
+    // brush cards, with the exact event loop for unsupported paint modes.
+    let line: Vec<_> = sample_line(WIDTH as f32, HEIGHT as f32, size, trial).collect();
+    if let Some((&up, moves)) = line.split_last() {
+        finish_if_current(&mut editor, moves, up, &mut Vec::new(), || ctx.checkpoint().is_ok());
     }
     ctx.checkpoint()?;
     Ok(read(&editor, [0, 0, WIDTH, HEIGHT]))
