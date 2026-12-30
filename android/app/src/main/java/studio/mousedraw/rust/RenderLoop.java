@@ -22,7 +22,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
             OPEN_CANCELLED = 11, THERMAL = 12, MEMORY_BUDGET = 13;
     static final int OPEN = 0, SAVE = 1, PASTE = 2, STATUS = 3, TYPE = 4, IME_BEGIN = 5,
             IME_UPDATE = 6, IME_COMMIT = 7, IME_END = 8, PAIRING = 9, BATCH_FILES = 10,
-            EDIT_COPY = 11, EDIT_CUT = 12, EDIT_PASTE = 13, EDIT_DONE = 14;
+            EDIT_COPY = 11, EDIT_CUT = 12, EDIT_PASTE = 13, EDIT_DONE = 14, ANDROID_COPY = 15;
 
     interface Host {
         void request(int kind, String argument);

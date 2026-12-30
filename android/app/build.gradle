@@ -5,6 +5,7 @@ plugins {
 dependencies {
     // Apache 2.0. Local QR decoder only, no network or Play Services SDK.
     implementation "com.google.zxing:core:3.5.4"
+    implementation "com.google.code.gson:gson:2.13.2"
     testImplementation "junit:junit:4.13.2"
 }
 
@@ -50,6 +51,17 @@ The Apache License, Version 2.0 is included in the first section of
 Gradle-LICENSE.txt in this directory. Further Gradle notices do not
 apply to ZXing.
 https://github.com/zxing/zxing/blob/zxing-3.5.4/LICENSE
+""", "UTF-8")
+        new File(destinationDir, "licenses/Gson.txt").setText(
+            """Gson 2.13.2
+Copyright Google LLC and Gson contributors
+https://github.com/google/gson/tree/gson-parent-2.13.2
+
+The unmodified Gson library reads local project metadata.
+The Apache License, Version 2.0 is included in the first section of
+Gradle-LICENSE.txt in this directory. Further Gradle notices do not
+apply to Gson.
+https://github.com/google/gson/blob/gson-parent-2.13.2/LICENSE
 """, "UTF-8")
     }
 }

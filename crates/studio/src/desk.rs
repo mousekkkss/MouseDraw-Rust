@@ -474,6 +474,7 @@ impl Desk {
                 self.catalogue.import(path)
             }
             Event::SavePath(path) if self.catalogue.exporting() => self.catalogue.export_to(path),
+            Event::AndroidCopy(path) => self.import_android_copy(path),
             Event::Open(path) => self.file_opened(path),
             Event::BatchFiles(_) => {} // A dismissed batch panel must not open stale picker results.
             Event::SavePath(path) => {

@@ -639,6 +639,9 @@ impl Desk {
                 Request::Copy(text) => keys::copy(&mut self.app, text),
                 Request::Paste => keys::paste(&mut self.app),
                 Request::ScanPairing => self.app.event(Event::Pairing(None)),
+                Request::RestoreAndroid => self.app.event(Event::Status(
+                    "请在原安卓设备导出旧工程副本，再打开导出的 MDS".into(),
+                )),
                 Request::Keyboard { session, caret, sensitive } => {
                     // Password fields accept direct characters and paste
                     // without sending the session through a candidate UI.

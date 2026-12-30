@@ -69,6 +69,8 @@ pub enum Event {
     Back,
     /// Path to an imported file. The original is always read-only to the application.
     Open(PathBuf),
+    /// Validated private staging copy, deliberately separate from file picker callbacks.
+    AndroidCopy(PathBuf),
     /// Only files explicitly selected in a multi-document picker. Empty on cancellation.
     BatchFiles(Vec<PathBuf>),
     OpenCancelled,
@@ -92,6 +94,8 @@ pub enum WindowOp {
 pub enum Request {
     Window(WindowOp),
     Open,
+    /// Explicit request for the Android legacy recovery browser.
+    RestoreAndroid,
     OpenBatch,
     PickDirectory {
         title: String,

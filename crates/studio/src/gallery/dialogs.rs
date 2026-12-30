@@ -697,6 +697,10 @@ impl Gallery {
                     }
                 }
                 ui.separator();
+                if desk.android && menu_row(ui, Icon::History, "从旧版恢复工程副本…") {
+                    desk.browse_legacy_android();
+                    done=true;
+                }
                 if menu_row(ui, Icon::Upload, "导入旧版整理记录…") {
                     self.work.choose_organization = true;
                     desk.requests.push(Request::Open);

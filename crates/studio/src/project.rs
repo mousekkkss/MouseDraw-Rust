@@ -230,6 +230,21 @@ impl Desk {
         if !self.can_leave_fill()||!self.selection_finish(){return;}
         self.projects.new_dialog = Some(panel::New::default());
     }
+    pub(crate) fn browse_legacy_android(&mut self) {
+        if self.android && self.projects.opening.is_none() && self.projects.ready.is_none() {
+            self.requests.push(Request::RestoreAndroid);
+        }
+    }
+    pub(crate) fn import_android_copy(&mut self, path:PathBuf) {
+        if !self.android {return;}
+        if !path.is_absolute() || path.extension().and_then(|x|x.to_str())!=Some("mds") {
+            self.message="旧工程副本路径无效".into();
+            return;
+        }
+        // This result may arrive after the user opens a different picker.
+        // Keep its pending intent, destination and repair mode independent.
+        self.read_project(path,ReadMode::Import);
+    }
     pub fn file_picker(&mut self, repair: bool) {
         self.projects.launch = Some(if repair {
             ReadMode::Repair

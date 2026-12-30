@@ -312,3 +312,32 @@ fn saved_log_goes_quiet_then_wakes_incrementally_as_an_independent_recovery(){
     assert_eq!(other.projects.recovery[0].path,log);
     assert_eq!(pixel(&read(&log)),923);
 }
+
+#[test]
+fn android_recovery_returns_an_independent_copy_even_with_a_separate_picker_open() {
+    let dir=tempfile::tempdir().unwrap();
+    let mut d=desk(&dir);
+    let source=dir.path().join("old.mds");
+    ink(&mut d,0x1234);
+    mousedraw_legacy::write(&source,d.editor.doc(),&[],&Context::standalone()).unwrap();
+    let untouched=fs::read(&source).unwrap();
+    d.requests.clear();
+    d.browse_legacy_android();
+    assert!(d.requests.is_empty());
+    d.event(Event::AndroidCopy(source.clone()));
+    assert!(d.projects.opening.is_none());
+    d.android=true;
+    d.browse_legacy_android();
+    assert!(matches!(d.requests.pop(),Some(Request::RestoreAndroid)));
+    d.event(Event::AndroidCopy("relative.mds".into()));
+    assert!(d.projects.opening.is_none());
+    d.file_picker(true);
+    d.catalogue.import_next=true;
+    d.event(Event::AndroidCopy(source.clone()));
+    settle(&mut d);
+    assert!(d.catalogue.import_next);
+    assert!(d.projects.launch==Some(ReadMode::Repair));
+    assert!(d.projects.current.path.as_ref().is_some_and(|p|p!=&source));
+    assert_eq!(pixel(d.editor.doc()),0x1234);
+    assert_eq!(fs::read(&source).unwrap(),untouched);
+}

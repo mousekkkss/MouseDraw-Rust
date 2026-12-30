@@ -37,6 +37,10 @@ impl Desk {
                 self.requests.push(Request::Open);
                 ui.close_menu();
             }
+            if self.android && ui.button("从旧版恢复工程副本…").clicked(){
+                self.browse_legacy_android();
+                ui.close_menu();
+            }
             if ui.button("迁移本机笔刷备份…").clicked() {
                 self.catalogue.migration_next = true;
                 self.requests.push(Request::Open);
