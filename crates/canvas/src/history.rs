@@ -595,7 +595,7 @@ impl Editor {
         live.dirty.retain(|&key| {
             let old = prev.tile(key);
             let now = pixels.tile(key);
-            let changed = old.map(|p| p.pixels()) != now.map(|p| p.pixels());
+            let changed = old.map(|p| p.read_pixels()) != now.map(|p| p.read_pixels());
             if !changed {
                 pixels.set(key, old.cloned());
             }

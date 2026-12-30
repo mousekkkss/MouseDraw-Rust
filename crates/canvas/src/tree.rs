@@ -194,9 +194,9 @@ impl Editor {
                     for (key, p) in l.pixels.iter() {
                         let page = l.mask_tile(extent,key);
                         let mask = page.as_deref();
-                        let mut block = p.pixels().to_vec();
+                        let mut block = p.read_pixels().into_owned();
                         for (i, pixel) in block.iter_mut().enumerate() {
-                            let alpha = mask.map_or(l.mask_default, |page| page.pixels()[i][3]);
+                            let alpha = mask.map_or(l.mask_default, |page| page.span(i, 1)[0][3]);
                             pixel[3] = mul(pixel[3], l.mask_strength(alpha));
                         }
                         if let Some(t) = Tile::from_pixels(block)

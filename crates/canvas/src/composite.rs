@@ -38,7 +38,7 @@ impl Region<'_> {
             let vector_tile=vector.and_then(|(v,_)|v.tile(self.key));
             let weight=|alpha:u16,index:usize| match vector {
                 None=>alpha,
-                Some((_,base))=>mul(alpha,vector_tile.map_or(base,|v|v.pixels()[index][3])),
+                Some((_,base))=>mul(alpha,vector_tile.map_or(base,|v|v.span(index, 1)[0][3])),
             };
             // Adjustment layers take their input from the composited siblings
             // below them. They never add alpha to a transparent background.
@@ -49,7 +49,7 @@ impl Region<'_> {
                 for (i,dst) in out.iter_mut().enumerate(){
                     let index=self.start+i;
                     let mut factor=if mask.is_some(){
-                        mul(alpha,l.mask_strength(tile.map_or(l.mask_default,|m|m.pixels()[index][3])))
+                        mul(alpha,l.mask_strength(tile.map_or(l.mask_default,|m|m.span(index, 1)[0][3])))
                     }else{alpha};
                     factor=weight(factor,index);
                     if l.clip{factor=mul(factor,base[i]);}
@@ -132,7 +132,7 @@ impl Region<'_> {
             for (i, (dst, &src)) in out.iter_mut().zip(source).enumerate() {
                 let index = self.start + i;
                 let mut factor = if let Some(m) = matte {
-                    mul(alpha, l.mask_strength(m.pixels()[index][3]))
+                    mul(alpha, l.mask_strength(m.span(index, 1)[0][3]))
                 } else {
                     constant
                 };

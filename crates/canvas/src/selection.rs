@@ -110,7 +110,7 @@ impl Selection {
     pub fn from_alpha(size: Coord, source: &Tiles, base: u16) -> Self {
         let mut out = Self::new(size, base);
         for (k, t) in source.iter() {
-            let _ = out.set_page(k, t.pixels().iter().map(|p| p[3]).collect());
+            let _ = out.set_page(k, t.read_pixels().iter().map(|p| p[3]).collect());
         }
         out
     }

@@ -59,13 +59,15 @@ jobs:
       - name: Replay repeated legacy metadata queries at three layer counts
         if: inputs.suite == 'descriptors'
         run: |
-          cargo test --release --locked -p mousedraw-canvas --lib synthetic_descriptors -- --ignored --nocapture | tee descriptor.log
+          cargo test --release --locked -p mousedraw-canvas --lib synthetic_descriptors -- --ignored --nocapture --test-threads=1 | tee descriptor.log
           grep -o 'measurement descriptors .*' descriptor.log > descriptors.txt
           test "$(wc -l < descriptors.txt)" -eq 6
           grep -o 'measurement worker_snapshot .*' descriptor.log > worker-snapshot.txt
           test "$(wc -l < worker-snapshot.txt)" -eq 3
           grep -o 'measurement history_capture .*' descriptor.log > history-capture.txt
           test "$(wc -l < history-capture.txt)" -eq 3
+          grep -o 'measurement cold_rows .*' descriptor.log > cold-rows.txt
+          test "$(wc -l < cold-rows.txt)" -eq 5
       - name: Build the shared release test binary while installing test dependencies
         if: inputs.suite != 'feather' && inputs.suite != 'descriptors'
         run: |
@@ -138,6 +140,7 @@ jobs:
             descriptors.txt
             worker-snapshot.txt
             history-capture.txt
+            cold-rows.txt
             delivery.txt
             canvas-delivery.txt
             crates/studio/acceptance-report.json

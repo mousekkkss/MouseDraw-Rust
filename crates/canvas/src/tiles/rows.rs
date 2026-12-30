@@ -96,9 +96,17 @@ impl Tile {
         }
     }
 
-    /// Row-local spans stay cold. A multi-row contiguous view expands once.
+    /// One complete tile-local row, without allocating a full page.
     #[inline]
-    pub(crate) fn span(&self, start: usize, len: usize) -> &[Color] {
+    pub fn row(&self, y: usize) -> &[Color] {
+        assert!(y < SIDE);
+        self.span(y * SIDE, SIDE)
+    }
+
+    /// Row-local spans stay cold. A multi-row contiguous view expands once.
+    /// As with slice indexing, the range must fit inside one tile.
+    #[inline]
+    pub fn span(&self, start: usize, len: usize) -> &[Color] {
         match &self.storage {
             Storage::Raw(data) => &data[start..start+len],
             Storage::Rows(rows) if start < PIXELS && len <= SIDE - start % SIDE => {

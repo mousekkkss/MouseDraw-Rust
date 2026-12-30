@@ -98,3 +98,44 @@ fn revealed_mask_and_source_match_the_original_at_edges_and_on_undo() {
         assert_eq!(e.doc().current_plane().pixel(132,61), d.layers[1].mask.as_ref().unwrap().pixel(132,61));
     }
 }
+
+#[test]
+#[ignore = "release-only cold tile comparison"]
+fn synthetic_descriptors_hidden_rows() {
+    use std::time::Instant;
+    for n in [1, 8, 32, 64, 128] {
+        let full = Tile::from_pixels(raw(n)).unwrap();
+        let start = Instant::now();
+        let candidates: Vec<_> = (0..128).map(|_| {
+            std::hint::black_box(&full).compact_rows()
+        }).collect();
+        let pack = start.elapsed().as_nanos() / 128;
+        let packed = candidates[0].as_ref().unwrap_or(&full);
+        let before = packed.buffer_bytes();
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..160 {
+            for cold in [round % 2 == 0, round % 2 != 0] {
+                let tile = std::hint::black_box(if cold {packed} else {&full});
+                let t = Instant::now();
+                let mut check = 0u32;
+                for y in 0..SIDE {
+                    let row = tile.row(y);
+                    check += row[(y * 47 + round) % SIDE][1] as u32;
+                }
+                let elapsed = t.elapsed().as_nanos();
+                assert_eq!(check, (0..SIDE).map(|y| (y % n * 473) as u32).sum::<u32>());
+                samples[usize::from(cold)].push(elapsed);
+            }
+        }
+        for sample in &mut samples { sample.sort_unstable(); }
+        for candidate in &candidates {
+            assert_eq!(candidate.is_some(), n <= 64);
+            assert_eq!(candidate.as_ref().unwrap_or(&full).read_pixels().as_ref(), full.pixels());
+        }
+        assert_eq!(before, packed.buffer_bytes());
+        println!(
+            "measurement cold_rows unique={n} pages=128 raw_bytes={} after_bytes={} ns_per_pack={pack} samples=160 raw_p95_ns={} cold_p95_ns={}",
+            BYTES * 128, before * 128, samples[0][151], samples[1][151]
+        );
+    }
+}

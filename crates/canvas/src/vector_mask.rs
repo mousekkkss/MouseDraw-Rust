@@ -46,7 +46,7 @@ pub fn base_for(d:&Document,name:&str)->Color{
 pub fn weight(d:&Document,l:&Layer,x:u32,y:u32)->u16{
     let raster=l.mask_weight_at(d.dimensions(),x,y);
     if let Some((plane,base))=for_layer(d,l){
-        let vector=plane.tile(tiles::coord(x,y)).map_or(base,|p|p.pixels()[tiles::offset(x,y)][3]);
+        let vector=plane.tile(tiles::coord(x,y)).map_or(base,|p|p.span(tiles::offset(x,y), 1)[0][3]);
         mul(raster,vector)
     }else{raster}
 }

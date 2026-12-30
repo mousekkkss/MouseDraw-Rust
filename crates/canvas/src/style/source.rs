@@ -17,7 +17,7 @@ pub(super) struct Mask<'a>{
 }
 impl Mask<'_>{
     pub fn at(&self,i:usize)->u16{
-        let a=self.raster.as_ref().map_or(65535,|row|self.layer.mask_strength(row.as_deref().map_or(self.layer.mask_default,|p|p.pixels()[i][3])));
+        let a=self.raster.as_ref().map_or(65535,|row|self.layer.mask_strength(row.as_deref().map_or(self.layer.mask_default,|p|p.span(i, 1)[0][3])));
         self.vector.map_or(a,|(row,base)|mul(a,row.map_or(base,|p|p[i][3])))
     }
     pub fn empty(&self)->bool{self.raster.is_none()&&self.vector.is_none()}
@@ -54,7 +54,7 @@ impl<'a> Reader<'a>{
             let mask=self.mask(key,true);
             for j in 0..h{
                 let start=j as usize*SIDE;
-                let row=&t.pixels()[start..start+w as usize];
+                let row=t.span(start, w as usize);
                 let occupied=|(k,p):(usize,&Color)|p[3]>0&&(mask.empty()||mul(p[3],mask.at(start+k))!=0);
                 let Some(first)=row.iter().enumerate().position(occupied)else{continue};
                 let last=row.iter().enumerate().rposition(occupied).unwrap();
