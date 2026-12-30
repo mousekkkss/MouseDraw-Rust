@@ -1,0 +1,51 @@
+name: Focused regressions
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: Targeted checks on a standard hosted runner
+        required: true
+        type: choice
+        options: [images, storage, brushes, editing, creative, inputs, cooperation]
+permissions:
+  contents: read
+concurrency:
+  group: focus-${{ github.ref }}-${{ inputs.group }}
+  cancel-in-progress: false
+jobs:
+  regression:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: never
+      GROUP: ${{ inputs.group }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify tracked inputs
+        run: python3 tools/public_tree.py
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: linux-1.96-deps-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: linux-1.96-deps-
+      - name: Test only the requested subsystems
+        run: |
+          set -euo pipefail
+          case "$GROUP" in
+            images) cargo test --locked -p mousedraw-interchange -p mousedraw-gallery --lib --no-fail-fast ;;
+            storage) cargo test --locked -p mousedraw-workset -p mousedraw-mds -p mousedraw-legacy --lib --no-fail-fast
+                     cargo test --locked -p mousedraw-studio --lib project:: ;;
+            brushes) cargo test --locked -p mousedraw-ink -p mousedraw-brushio -p mousedraw-preview --lib --no-fail-fast ;;
+            editing) cargo test --locked -p mousedraw-studio --lib -- filters:: edits:: interchange:: ;;
+            creative) cargo test --locked -p mousedraw-studio --lib -- drafting:: creative:: selection:: paths:: ;;
+            inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ;;
+            cooperation) cargo test --locked -p mousedraw-coop -p mousedraw-exchange -p mousedraw-wire --lib --no-fail-fast ;;
+            *) exit 2 ;;
+          esac

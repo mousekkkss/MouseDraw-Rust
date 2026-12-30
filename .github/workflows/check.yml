@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths-ignore:
       - '.github/workflows/native.yml'
+      - '.github/workflows/focus.yml'
+      - '.github/workflows/performance.yml'
       - '.github/workflows/desktop-smoke.yml'
       - 'tools/test-preview-window.ps1'
       - '.github/workflows/emulator.yml'
