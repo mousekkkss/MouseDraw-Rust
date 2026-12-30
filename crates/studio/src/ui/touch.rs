@@ -266,6 +266,7 @@ impl Desk {
             glyph(ui, r, Icon::Tablet, 19., tint);
         }
         if hit.on_hover_text("界面布局").clicked() {
+            self.shell.tray.close();
             self.shell.chooser = !self.shell.chooser;
         }
     }
@@ -406,7 +407,7 @@ impl Desk {
             Mode::Sketch => self.sketch_bodies(ctx, screen),
             _ => {}
         }
-        if mode != Mode::Sketch && self.shell.options.footer {
+        if mode != Mode::Sketch && self.shell.options.footer && !self.shell.tray.open() && !self.geometry.active() {
             self.floating_footer(ctx, screen);
         }
         if !self.message.is_empty() {
@@ -435,6 +436,12 @@ impl Desk {
         }
         let mode = self.shell.active_layout;
         if mode == Mode::Desktop {
+            let free=self.fitted_desktop(bounds);
+            if free!=bounds{
+                let margin=(free.height()*0.095).min(68.);
+                self.view.zoom=self.view.zoom.min((free.width()-margin)/self.view.size.x).max(0.005);
+                self.view.pan=free.center()-bounds.center();
+            }
             return;
         }
         let full = self.context.screen_rect();

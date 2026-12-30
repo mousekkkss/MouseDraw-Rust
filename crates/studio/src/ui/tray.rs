@@ -90,7 +90,7 @@ fn placement(s:Rect,mode:Mode,page:Page)->(Pos2,f32,f32){
         else if page==Page::View{s.center().x-width/2.}
         else{s.left()+margin};
     let top=s.top()+match mode{
-        Mode::Sketch=>54.,
+        Mode::Sketch=>56.,
         Mode::Float=>if s.height()<590.{60.}else{68.},
         _=>if s.height()<=680.{59.}else if s.width()<1010.{62.}else{66.},
     };
@@ -137,7 +137,7 @@ impl Desk{
             Manage=>self.projects.manage=true,
             Reset=>self.shell.options.header=None,
             HistoryStrip=>self.shell.layer_strip=!self.shell.layer_strip,
-            TraySide=>self.controls.left_handed=!self.controls.left_handed,
+            TraySide=>self.flip_slider_side(),
             ToggleFooter=>self.shell.options.footer=!self.shell.options.footer,
             Shortcuts=>self.shortcuts.search(),
             Creative=>self.creative_toggle(),
@@ -208,16 +208,23 @@ impl Desk{
             let hit=ui.interact(r,Id::new(("touch-grid",key,i)),Sense::click());
             let active=item.active(self);
             let enabled=item.enabled(self);
-            let ink=if !enabled{c.grip}else if active{c.accent}else{c.text};
+            let ink=if !enabled{c.grip}
+                else if active&&light&&ui.visuals().dark_mode{C::from_rgb(253,89,107)}
+                else if active{c.accent}
+                else if light&&!hit.hovered(){c.sub}else{c.text};
             if (hit.hovered()||active)&&enabled{
                 ui.painter().rect_filled(r,7.,if active&&!light{c.pink}else{c.hover});
             }
             let icon=cell(r.left(),r.top()+h*0.12,w,25.);
             let code=if let Action::Command(id)=item.action{id}else{0};
-            strip::draw_symbol(ui,icon,code,item.icon,if light{22.}else{20.},ink);
+            if light && !matches!(code,271|339) {
+                glyph(ui,icon,item.icon,20.,ink);
+            }else{
+                strip::draw_symbol(ui,icon,code,item.icon,if light{23.}else{20.},ink);
+            }
             let n=item.title.chars().count()as f32;
             let font=((w-2.)/n.max(1.)).clamp(9.,12.);
-            center(ui,cell(r.left(),r.bottom()-23.,w,17.),item.title,font,if light&&active{c.text}else{ink});
+            center(ui,cell(r.left(),r.bottom()-21.,w,17.),item.title,font,if light&&active{c.text}else{ink});
             if enabled&&hit.clicked(){self.tray_run(item.action);}
             if n*font>w{hit.on_hover_text(item.title);}
         }

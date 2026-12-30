@@ -117,6 +117,30 @@ fn rail_fits_short_and_portrait_screens_and_exposes_the_last_pair_by_scrolling()
     assert_eq!(d.view.rect.left(),81.);
 }
 #[test]
+fn auto_fit_keeps_the_entire_sheet_in_front_of_the_temporary_panel(){
+    let mut d=desk([720,600]);
+    let original=d.shell.options.clone();
+    for left in [false,true]{
+        d.controls.left_handed=left;
+        d.view.fit();
+        for _ in 0..3{frame(&mut d);}
+        let free=d.fitted_desktop(d.view.rect);
+        assert_ne!(free,d.view.rect);
+        let a=d.view.screen(egui::Pos2::ZERO);
+        let b=d.view.screen(d.view.size.to_pos2());
+        assert!(free.contains(a)&&free.contains(b),"{free:?} {a:?} {b:?}");
+        let p=free.center();
+        d.view.gesture(p,p+egui::vec2(29.,0.),1.35,0.);
+        let prior=d.view;
+        d.panel=false;
+        frame(&mut d);
+        assert_eq!((prior.pan,prior.zoom),(d.view.pan,d.view.zoom));
+        d.panel=true;
+    }
+    assert_eq!(d.shell.options,original);
+}
+
+#[test]
 fn resizing_does_not_replace_the_desktop_or_mutate_its_saved_dock(){
     let mut d=desk([1350,820]);
     let pref=d.shell.options.clone();

@@ -12,7 +12,7 @@ use lucide_icons::Icon;
 mod editor;
 mod list;
 
-fn symbol(code: u16) -> Icon {
+pub(crate) fn symbol(code: u16) -> Icon {
     match code {
         1 | 109 | 110 => Icon::Plus,
         2 | 11 => Icon::FolderOpen,
@@ -46,6 +46,9 @@ fn symbol(code: u16) -> Icon {
         288 | 292 | 295 => Icon::PenTool,
         303 => Icon::ArrowLeftRight,
         306..=309 | 311 | 312 => Icon::Brush,
+        348..=353 => Icon::ScanLine,
+        319..=321 => Icon::Wand2,
+        354..=372 => Icon::Layers,
         315 | 373..=379 => Icon::Palette,
         317 => Icon::History,
         322 => Icon::Fingerprint,

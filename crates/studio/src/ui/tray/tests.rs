@@ -73,6 +73,51 @@ fn sketch_uses_independent_palettes_and_closing_on_the_canvas_never_lays_down_a_
 }
 
 #[test]
+fn actions_follow_the_original_groups_and_new_layer_is_a_real_edit(){
+    let mut d=desk(Mode::Tablet);
+    tap(&mut d,pos2(141.,28.),Source::Pen);
+    let card=|d:&Desk,code:u16|d.context.read_response(Id::new(("pad-action",code))).map(|r|r.rect);
+    let import=card(&d,3).unwrap();
+    let save=card(&d,6).unwrap();
+    assert!(import.right() < save.left() && import.top()==save.top());
+    assert!(import.height()>=41.);
+    for (tab,id) in [(3,58),(5,348),(4,100)]{
+        let r=d.context.read_response(Id::new(("pad-group",tab as usize))).unwrap().rect;
+        tap(&mut d,r.center(),Source::Finger);
+        assert!(card(&d,id).is_some());
+        assert!(card(&d,373).is_none());
+    }
+    let layers=d.editor.doc().layers.len();
+    let new=card(&d,110).unwrap();
+    tap(&mut d,new.center(),Source::Pen);
+    assert!(!d.shell.tray.open());
+    assert_eq!(d.editor.doc().layers.len(),layers+1);
+    assert_eq!(d.editor.revision(),1);
+}
+
+#[test]
+fn flipping_the_rail_does_not_move_panels_or_change_left_handed_settings(){
+    for mode in [Mode::Tablet,Mode::Float]{
+        let mut d=desk(mode);
+        for hand in [false,true]{
+            d.controls.left_handed=hand;
+            d.shell.options.slider_right=None;
+            d.shell.options.floating=None;
+            assert_eq!(d.slider_right(),hand);
+            d.tray_run(Action::TraySide);
+            assert_eq!(d.slider_right(),!hand);
+            assert_eq!(d.controls.left_handed,hand);
+            d.shell.options.floating=Some([0.87,0.22]);
+            assert!(d.slider_right());
+            d.flip_slider_side();
+            assert_eq!(d.shell.options.floating,None);
+            assert!(!d.slider_right());
+            assert_eq!(d.controls.left_handed,hand);
+        }
+    }
+}
+
+#[test]
 fn no_detached_palette_survives_a_layout_switch_and_palette_bounds_follow_rotation(){
     let mut d=desk(Mode::Float);
     tap(&mut d,pos2(148.,35.),Source::Pen);

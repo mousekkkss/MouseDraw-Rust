@@ -8,6 +8,23 @@ impl Desk {
         let screen=self.context.screen_rect();
         self.shell.options.overlay || screen.width()<=740.&&(screen.width()>=screen.height()||screen.height()<520.)
     }
+    fn temporary_width(screen:Rect)->f32{
+        298_f32.min((screen.width()-65.).max(1.))
+    }
+    pub(crate) fn fitted_desktop(&self,view:Rect)->Rect{
+        if !self.panel||!self.shell.options.rail||self.shell.options.overlay||!self.desktop_overlay(){
+            return view;
+        }
+        let screen=self.context.screen_rect();
+        let offset=Self::temporary_width(screen)+12.;
+        let mut free=view;
+        if self.controls.left_handed {
+            free.min.x=free.min.x.max(screen.left()+offset);
+        }else{
+            free.max.x=free.max.x.min(screen.right()-offset);
+        }
+        if free.width()>=105. {free} else {view}
+    }
     pub(crate) fn dock_windows(&mut self, ctx: &Context, mode: Mode) {
         let mut dock = std::mem::take(&mut self.dock);
         let screen = ctx.screen_rect();
@@ -55,7 +72,7 @@ impl Dock {
             110.
         };
         let width = if temporary {
-            298_f32.min((s.width()-65.).max(1.))
+            Desk::temporary_width(s)
         } else if pad {
             358.
         } else {

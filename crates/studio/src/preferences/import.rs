@@ -61,7 +61,7 @@ impl Change{
             Self::Layout(mode)=>d.choose_layout(mode),
             Self::Theme(theme)=>d.set_theme(theme),
             Self::Slider(right)=>{
-                d.controls.left_handed=right;
+                d.shell.options.slider_right=Some(right);
                 d.shell.options.floating=None;
             }
             Self::Pos(v)=>d.shell.options.floating=Some(v),

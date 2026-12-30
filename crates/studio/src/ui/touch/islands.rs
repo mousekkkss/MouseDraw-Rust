@@ -4,6 +4,18 @@ pub(super) fn sketch_size(s: Rect, win: f32) -> Vec2 {
     let w = (s.width() - win - 78.).clamp(168., 292.);
     vec2(w, if w >= 258. { 51. } else { 45. })
 }
+fn sketch_command(ui:&Ui,r:Rect,tip:&str,icon:Icon,active:bool,sz:f32)->egui::Response {
+    let c=color(ui);
+    let hit=ui.interact(r,ui.id().with(tip),Sense::click());
+    if active||hit.hovered(){
+        ui.painter().circle_filled(r.center(),r.width().min(r.height())*0.5,
+            if ui.visuals().dark_mode&&c.mist.r()<50{C::from_rgb(52,53,55)}else{c.hover});
+    }
+    let ink=if active&&ui.visuals().dark_mode{C::from_rgb(253,89,107)}
+        else if active{c.accent}else{c.text};
+    glyph(ui,r,icon,sz.min(r.width()*0.6),ink);
+    hit.on_hover_text(tip)
+}
 fn drag_handle(ui: &Ui, id: &str, grip: Rect, r: Rect, s: Rect, saved: &mut Option<[f32; 2]>) {
     let h = ui
         .interact(grip, ui.id().with(id), Sense::click_and_drag())
@@ -24,7 +36,7 @@ impl Desk {
         let bar = pad_height(s);
         let width = if s.width() < 600. { 44. } else { 52. };
         let h = (s.height() - bar - 26.).clamp(172., 504.);
-        let left = if self.controls.left_handed {
+        let left = if self.slider_right() {
             s.right() - 10. - width
         } else {
             s.left() + 10.
@@ -39,7 +51,7 @@ impl Desk {
         };
         let size = vec2(if s.width() < 600. { 48. } else { 54. }, h);
         let start = pos2(
-            if self.controls.left_handed {
+            if self.slider_right() {
                 s.right() - 12. - size.x
             } else {
                 s.left() + 12.
@@ -291,8 +303,14 @@ impl Desk {
             };
             let brush = cell(x, mid - 18., title_w, 36.);
             let hit = ui.interact(brush, ui.id().with("bottom-brush"), Sense::click_and_drag());
+            let id = self.tool_id();
+            let ink = matches!(id, 259 | 260 | 276);
             if hit.clicked() {
-                self.brush_open = !self.brush_open;
+                if ink {
+                    self.brush_open = !self.brush_open;
+                } else {
+                    self.toggle_tray(Page::Tools);
+                }
             }
             if hit.dragged() {
                 self.shell.options.bottom = Some(anchor(r.min + hit.drag_delta(), s, r.size()));
@@ -300,22 +318,13 @@ impl Desk {
             if hit.hovered() {
                 ui.painter().rect_filled(brush, 9., c.hover);
             }
-            glyph(
-                ui,
-                cell(x, mid - 16., 31., 32.),
-                match self.tool {
-                    Tool::Brush => Icon::Brush,
-                    Tool::Eraser => Icon::Eraser,
-                    Tool::Smudge => Icon::Fingerprint,
-                },
-                15.,
-                c.text,
-            );
+            use crate::ui::desktop::strip;
+            strip::draw_symbol(ui, cell(x, mid - 16., 31., 32.), id, strip::symbol(id), 16., c.text);
             if title_w > 40. {
                 label(
                     ui,
                     cell(x + 34., mid - 16., title_w - 35., 32.),
-                    &self.catalogue.title[slot(self.tool)],
+                    if ink { &self.catalogue.title[slot(self.tool)] } else { self.shortcuts.title(id) },
                     12.,
                     c.text,
                 );
@@ -346,20 +355,7 @@ impl Desk {
                     12.,
                     c.sub,
                 );
-                popup(ui, "zoom-menu", &response, |ui| {
-                    for value in [5, 10, 15, 25, 50, 66, 100, 150, 200, 400] {
-                        if ui.button(format!("{value}%")).clicked() {
-                            let p = self.view.rect.center();
-                            self.view.gesture(
-                                p,
-                                p,
-                                value as f32 / 100. / self.ppp / self.view.zoom,
-                                0.,
-                            );
-                            ui.memory_mut(|m| m.close_popup());
-                        }
-                    }
-                });
+                if response.clicked(){self.toggle_tray(Page::View);}
                 x += 49.;
             }
             if w > 292. {
@@ -386,30 +382,30 @@ impl Desk {
                     ui.painter().rect_filled(a, 6., c.hover);
                 }
                 if avail > 90. {
-                    glyph(ui, cell(x, mid - 14., 20., 28.), Icon::Pencil, 15., c.text);
+                    glyph(ui, cell(x, mid - 14., 20., 28.), if pen { Icon::Pencil } else { Icon::Hand }, 15., c.text);
                     label(
                         ui,
                         cell(x + 22., mid - 14., 51., 28.),
-                        "仅手写笔",
+                        if pen { "仅手写笔" } else { "手指绘画" },
                         12.,
                         c.text,
                     );
                 }
                 let toggle = cell(a.right() - 30., mid - 7., 24., 14.);
                 let anim = if self.shell.options.reduced {
-                    f32::from(u8::from(pen))
+                    f32::from(u8::from(!pen))
                 } else {
-                    ui.ctx().animate_bool_with_time(res.id, pen, 0.105)
+                    ui.ctx().animate_bool_with_time(res.id, !pen, 0.105)
                 };
                 ui.painter()
-                    .rect_filled(toggle, 7., if pen { c.accent } else { c.grip });
+                    .rect_filled(toggle, 7., if pen { c.grip } else { c.accent });
                 ui.painter().circle_filled(
                     pos2(toggle.left() + 7. + 10. * anim, mid),
                     5.5,
                     C::WHITE,
                 );
                 if res
-                    .on_hover_text("仅手写笔绘画，手指平移、缩放与旋转")
+                    .on_hover_text(if pen { "单指平移，双指缩放与旋转。轻点开启手指绘画" } else { "手指绘画已开。轻点改为仅手写笔" })
                     .clicked()
                 {
                     self.finger_paint = !self.finger_paint;
@@ -501,10 +497,10 @@ impl Desk {
                     )
                 };
                 if !tiny {
-                    if touch_button(ui,entry(0),"绘制工具",Icon::DraftingCompass,self.shell.tray.is(Page::Draw),20.).clicked(){
+                    if sketch_command(ui,entry(0),"绘制工具",Icon::DraftingCompass,self.shell.tray.is(Page::Draw),20.).clicked(){
                         self.toggle_tray(Page::Draw);
                     }
-                    let edit=touch_button(ui,entry(1),"编辑工具",Icon::Pencil,self.shell.tray.is(Page::Edit),14.);
+                    let edit=sketch_command(ui,entry(1),"编辑工具",Icon::Pencil,self.shell.tray.is(Page::Edit),14.);
                     let origin = entry(1).center();
                     let path = [
                         (-0.5, -7.5),
@@ -518,12 +514,12 @@ impl Desk {
                     ];
                     ui.painter().add(Shape::line(
                         path.map(|(x, y)| origin + vec2(x, y)).to_vec(),
-                        Stroke::new(1.35, color(ui).text),
+                        Stroke::new(1.35, if self.shell.tray.is(Page::Edit){color(ui).accent}else{color(ui).text}),
                     ));
                     if edit.clicked(){self.toggle_tray(Page::Edit);}
                     self.layer_trigger(ui,entry(2));
                 }
-                let more=touch_button(ui,if tiny{r}else{entry(3)},"更多",Icon::Ellipsis,
+                let more=sketch_command(ui,if tiny{r}else{entry(3)},"更多",Icon::Ellipsis,
                     self.shell.tray.is(Page::More),21.);
                 if more.clicked(){self.toggle_tray(Page::More);}
             },

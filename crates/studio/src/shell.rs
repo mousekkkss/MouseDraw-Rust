@@ -45,6 +45,8 @@ pub struct Options {
     pub reduced: bool,
     pub footer: bool,
     pub compact: bool,
+    /// None follows handedness until the user explicitly moves the thumb rail.
+    pub slider_right: Option<bool>,
     pub precise: bool,
     pub brush_outline: Option<bool>,
     pub sample_all: bool,
@@ -74,6 +76,7 @@ impl Default for Options {
             reduced: false,
             footer: true,
             compact: false,
+            slider_right: None,
             precise: false,
             brush_outline: None,
             sample_all: true,
@@ -273,9 +276,19 @@ impl Desk {
         self.focus = false;
         self.context.request_repaint();
     }
+    pub(crate) fn slider_right(&self) -> bool {
+        self.shell.options.floating.map(|p| p[0] > 0.5)
+            .or(self.shell.options.slider_right).unwrap_or(self.controls.left_handed)
+    }
+    pub(crate) fn flip_slider_side(&mut self) {
+        self.shell.options.slider_right = Some(!self.slider_right());
+        self.shell.options.floating = None;
+        self.context.request_repaint();
+    }
     pub fn reset_panels(&mut self) {
         let opts = &mut self.shell.options;
         opts.floating = None;
+        opts.slider_right = None;
         opts.header = None;
         opts.dock = None;
         opts.bottom = None;

@@ -149,6 +149,7 @@ impl Desk {
                 return false;
             }
             let creative=self.creative_active();
+            self.shell.tray.close();
             self.input.swatch = Some(Capture {
                 creative,
                 owner: id,

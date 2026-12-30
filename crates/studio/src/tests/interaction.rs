@@ -4,7 +4,8 @@
 use super::*;
 use crate::shell::Mode;
 use egui::{Pos2, vec2};
-use mousedraw_canvas::{Depth, Document, Editor};
+use mousedraw_canvas::{Depth, Document, Editor, Tool};
+use crate::ui::tray::Page;
 use serde::Serialize;
 use std::time::Instant;
 
@@ -160,6 +161,47 @@ fn board(mode: Mode) -> Desk {
     d
 }
 
+fn draw_path(d:&mut Desk,i:usize,count:usize){
+    for j in 0..3 {
+        let k=i*3+j;
+        let t=k as f32/(3*count-1) as f32;
+        let doc=pos2(420.+3000.*t,1080.+445.*(t*23.).sin());
+        let at=d.view.screen(doc);
+        let phase=if k==0 {Phase::Down} else if k+1==count*3 {Phase::Up} else {Phase::Move};
+        emit(d,Source::Pen,at,phase,j as u64*2000);
+    }
+}
+fn touch_palettes(d:&mut Desk,mode:Mode,count:usize)->Run{
+    let rev=d.editor.revision();
+    let mut viewed=0;
+    let frames=run(d,120,"open-scroll-dismiss",count,|d,i|{
+        // Open from the real header, scroll the contents, and dismiss by
+        // tapping the canvas. Reuse the same pen/finger event boundary.
+        let (head,inside)=match mode{
+            Mode::Sketch=>(pos2(1110.,26.),pos2(1060.,282.)),
+            Mode::Float=>(pos2(148.,35.),pos2(204.,282.)),
+            _=>(pos2(141.,28.),pos2(204.,282.)),
+        };
+        let page=if mode==Mode::Sketch{Page::Draw}else{Page::Actions};
+        if d.shell.tray.is(page){viewed+=1;}
+        match i%24{
+            0=>emit(d,Source::Finger,head,Phase::Down,0),
+            1=>emit(d,Source::Finger,head,Phase::Up,0),
+            5..=15=>d.event(Event::Scroll{
+                x:inside.x*d.ppp,y:inside.y*d.ppp,dx:0.,
+                dy:if i%24<10{-42.}else{42.},
+            }),
+            19=>emit(d,Source::Pen,pos2(629.,370.),Phase::Down,0),
+            20=>emit(d,Source::Pen,pos2(629.,370.),Phase::Up,0),
+            _=>{}
+        }
+    });
+    assert!(viewed>=count/2,"{mode:?} open on only {viewed} frames");
+    assert_eq!(d.editor.revision(),rev);
+    assert!(!d.shell.tray.open() && !d.paint.busy() && !d.editor.drawing());
+    frames
+}
+
 #[test]
 #[ignore = "synthetic interactive benchmark on a clean release runner"]
 fn synthetic_workbench_latency() {
@@ -237,28 +279,24 @@ fn synthetic_workbench_latency() {
             assert!(varied && !d.shell.adjust.dragging());
             d.brush_mut().size = initial;
         }
-        d.color = [172, 39, 66];
-        d.brush_mut().opacity = 0.79;
-        let points = d.timing.points;
-        runs.push(run(&mut d, hz, "pen-13px-79pct", N, |d, i| {
-            for j in 0..3 {
-                let k = i * 3 + j;
-                let t = k as f32 / (3 * N - 1) as f32;
-                let doc = pos2(420. + 3000. * t, 1080. + 445. * (t * 23.).sin());
-                let p = d.view.screen(doc);
-                let phase = if k == 0 {
-                    Phase::Down
-                } else if k == N * 3 - 1 {
-                    Phase::Up
-                } else {
-                    Phase::Move
-                };
-                emit(d, Source::Pen, p, phase, j as u64 * 2000);
-            }
-        }));
-        d.finish_ink();
-        assert_eq!(d.timing.points - points, (N * 3) as u64);
-        assert!(d.editor.can_undo());
+        if d.android {runs.push(touch_palettes(&mut d,mode,N));}
+        for (tool,size,opacity,rgb,name) in [
+            (Tool::Brush,13.,0.79,[172,39,66],"pen-13px-79pct"),
+            (Tool::Brush,13.,1.,[17,59,97],"pen-13px-solid"),
+            (Tool::Smudge,74.,1.,[17,59,97],"smudge-74px"),
+            (Tool::Eraser,58.,0.62,[17,59,97],"erase-58px-62pct"),
+        ]{
+            d.select_tool(tool);
+            d.color=rgb;
+            d.brush_mut().size=size;
+            d.brush_mut().opacity=opacity;
+            let points=d.timing.points;
+            runs.push(run(&mut d,hz,name,N,|d,i|draw_path(d,i,N)));
+            d.finish_ink();
+            assert_eq!(d.timing.points-points,(N*3) as u64,"{mode:?} {name}");
+            assert!(d.editor.can_undo());
+        }
+        d.select_tool(Tool::Brush);
         d.shell.palette = true;
         d.dock.color_page(373);
         runs.push(run(&mut d, 240, "palette-open", N, |d, i| {

@@ -7,6 +7,7 @@ mod input;
 #[cfg(test)]
 mod tests;
 mod ui;
+pub(crate) use ui::symbol as command_symbol;
 
 use crate::{Request, desk::Desk};
 use catalog::{CATALOG, Command, get};

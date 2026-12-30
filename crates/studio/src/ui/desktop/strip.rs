@@ -100,6 +100,7 @@ pub(in crate::ui) fn draw_symbol(ui:&Ui,r:Rect,id:u16,icon:Icon,size:f32,ink:C){
         p.add(Shape::line(points,Stroke::new(1.9*unit,ink)));
     };
     match id{
+        339=>line(at(4.,20.),at(20.,4.)),
         271|281=>{
             for edge in [3.,21.]{
                 for (a,b) in [(4.,7.),(10.,14.),(17.,20.)]{
@@ -279,7 +280,6 @@ impl Desk {
                             ui.painter().add(egui::Shape::mesh(mesh));
                             ui.painter().rect_stroke(a,1.,Stroke::new(1.,ink),egui::StrokeKind::Inside);
                         }
-                        339=>{let v=vec2(6.3,-6.3);ui.painter().line_segment([b.center()-v,b.center()+v],Stroke::new(1.7,ink));}
                         _=>draw_symbol(ui,b,code,icon,if self.android{21.}else if matches!(code,285|319){18.}else{19.},ink),
                     }
                     self.strip_action(ui,&response,code,tool);

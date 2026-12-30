@@ -94,7 +94,7 @@ impl Desk {
                     ui.spacing_mut().item_spacing.y = 9.;
                     self.layout_switch(ui);
                     ui.checkbox(&mut self.shell.options.footer, "显示底部工具栏");
-                    let label = if self.controls.left_handed {
+                    let label = if self.slider_right() {
                         "滑杆移到左侧"
                     } else {
                         "滑杆移到右侧"
@@ -103,8 +103,7 @@ impl Desk {
                         .add_sized([ui.available_width(), 38.], Button::new(label))
                         .clicked()
                     {
-                        self.controls.left_handed = !self.controls.left_handed;
-                        self.shell.options.floating = None;
+                        self.flip_slider_side();
                     }
                     ui.checkbox(&mut self.shell.options.pinned, "固定面板，落笔时不收起");
                     self.gestures_ui(ui);

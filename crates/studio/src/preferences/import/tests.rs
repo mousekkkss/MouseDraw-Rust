@@ -29,7 +29,8 @@ fn documented_input_is_previewed_and_only_selected_groups_commit(){
     d.apply_preferences_import(&view,&enabled).unwrap();
     assert_eq!(d.shell.options.layout,Mode::Tablet);
     assert_eq!(d.shell.options.theme,Theme::Light);
-    assert!(d.controls.left_handed);
+    assert!(d.slider_right());
+    assert!(!d.controls.left_handed);
     assert_eq!(d.shell.options.floating,Some([1.,0.5]));
     assert!(d.shell.options.pinned);
     assert!(!d.shell.layer_strip);
@@ -53,6 +54,7 @@ fn documented_input_is_previewed_and_only_selected_groups_commit(){
     d.save_preferences(true);
     drop(d);
     let next=Desk::new(tmp.path().to_path_buf(),false,None);
+    assert!(next.slider_right() && !next.controls.left_handed);
     assert_eq!(next.projects.delay_ms,850);
     assert_eq!(next.projects.presets[0].3,300);
     assert_eq!(next.color,[34,102,170]);
