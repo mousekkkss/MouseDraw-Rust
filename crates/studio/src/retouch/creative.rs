@@ -25,12 +25,12 @@ impl Desk{
     pub(crate) fn clone_value(&self,size:bool)->f32{
         let tip=&self.retouch.tips[0];
         if !size{return tip.opacity*0.01}
-        if tip.current{self.brushes[0].size}else{tip.diameter}
+        if tip.current{tip.linked_size.unwrap_or(self.brushes[0].size)}else{tip.diameter}
     }
     pub(crate) fn set_clone_value(&mut self,size:bool,v:f32){
         let tip=&mut self.retouch.tips[0];
         if !size{tip.opacity=(v*100.).clamp(1.,100.);}
-        else if tip.current{self.brushes[0].size=v.clamp(1.,1200.);}
+        else if tip.current{tip.linked_size=Some(v.clamp(1.,1200.));}
         else{tip.diameter=v.clamp(1.,1200.);}
     }
     pub(crate) fn clone_parameters(&mut self,ui:&mut Ui)->bool{
@@ -49,7 +49,9 @@ impl Desk{
             if u.checkbox(&mut s.aligned,"对齐").changed()&&let Some(a)=&mut s.slots[s.index]{a.destination=None;}
         });
         ui.checkbox(&mut s.freeze,"冻结下次取样");
-        ui.checkbox(&mut tip.current,"沿用当前画笔笔尖");
+        if ui.checkbox(&mut tip.current,"沿用当前画笔笔尖").changed(){
+            tip.linked_size=None;tip.linked_hardness=None;
+        }
         if !tip.current{
             ui.label("硬度");
             ui.add(egui::Slider::new(&mut tip.hardness,0.0..=100.).suffix("%"));

@@ -22,7 +22,9 @@ fn align(ui:&mut Ui,s:&mut Sources){
 pub(super) fn brush(ui:&mut Ui,tip:&mut Tip,kind:Kind){
     ui.menu_button(if tip.current{"当前笔刷"}else{"笔尖"},|ui|{
         ui.set_width(236.);
-        if kind.stamp(){ui.checkbox(&mut tip.current,"使用当前画笔的笔尖和动态");}
+        if kind.stamp() && ui.checkbox(&mut tip.current,"使用当前画笔的笔尖和动态").changed(){
+            tip.linked_size=None;tip.linked_hardness=None;
+        }
         ui.add_enabled_ui(!tip.current,|ui|{
             ui.horizontal(|ui|number(ui,"直径",&mut tip.diameter,1.,1200.," px"));
             ui.horizontal(|ui|number(ui,"硬度",&mut tip.hardness,0.,100.,"%"));

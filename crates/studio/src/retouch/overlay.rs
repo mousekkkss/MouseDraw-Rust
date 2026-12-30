@@ -81,7 +81,7 @@ impl Desk{
         let xy=[p.x as f64,p.y as f64];
         let t=&self.retouch.tips[tip_index(code)];
         let brush=if t.current{Some(&self.brushes[0])}else{None};
-        let radius=brush.map_or(t.diameter,|b|b.size).clamp(1.,1200.)*0.5;
+        let radius=brush.map_or(t.diameter,|b|t.linked_size.unwrap_or(b.size)).clamp(1.,1200.)*0.5;
         let ratio=brush.map_or(t.ratio*0.01,|b|b.ratio);
         let angle=brush.map_or(t.angle.to_radians(),|b|b.angle);
         if code==279&&self.retouch.healing.settings.method==mousedraw_filters::retouch::repair::Method::Eye{

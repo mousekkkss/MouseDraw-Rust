@@ -115,6 +115,24 @@ pub struct Selections{
     overlay:overlay::Overlay,job:Option<Job>,pending:VecDeque<Request>,
 }
 impl Selections{
+    pub(crate) fn pen_value(&self, kind:crate::ui::adjust::Param)->f32{
+        use crate::ui::adjust::Param::*;
+        match kind{
+            Size=>self.options.diameter,
+            Power=>self.options.opacity*100.,
+            Hardness=>self.options.hardness*100.,
+            _=>0.,
+        }
+    }
+    pub(crate) fn set_pen_value(&mut self, kind:crate::ui::adjust::Param, value:f32){
+        use crate::ui::adjust::Param::*;
+        match kind{
+            Size=>self.options.diameter=value,
+            Power=>self.options.opacity=value*0.01,
+            Hardness=>self.options.hardness=value*0.01,
+            _=>{}
+        }
+    }
     #[cfg(test)]
     pub fn channel_ready(&self)->Result<bool,String>{self.channels.previews.ready()}
     #[cfg(test)]

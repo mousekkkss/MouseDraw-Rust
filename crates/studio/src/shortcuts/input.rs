@@ -438,6 +438,7 @@ impl Desk {
     }
 
     fn shortcut_amount(&mut self, percent: u8, shift: bool) {
+        if self.adjust_special_amount(percent, shift) { return; }
         let value = f32::from(percent) / 100.;
         if self.input.ink_tool() {
             if shift {
@@ -511,6 +512,7 @@ impl Desk {
                 .view
                 .gesture(at, at, 1., (-delta.signum() * 5.).to_radians()),
             Wheel::Size => {
+                if self.adjust_special_wheel(delta) { return true; }
                 let brush = self.brush_mut();
                 brush.size = (brush.size * (delta * 0.004).exp()).clamp(0.0625, 4096.);
             }

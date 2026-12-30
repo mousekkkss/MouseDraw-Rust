@@ -291,6 +291,7 @@ impl Desk {
                 self.background = [255; 3];
             }
             305 => self.shell.transparent = !self.shell.transparent,
+            306..=309 if self.adjust_special_tip(code) => {}
             306 => self.brush_mut().size = (self.brush().size * 0.87).floor().max(1.),
             307 => self.brush_mut().size = (self.brush().size * 1.16).ceil().min(4096.),
             308 | 309 => {

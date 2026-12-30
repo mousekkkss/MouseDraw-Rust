@@ -6,84 +6,26 @@ use crate::{Phase, Pointer, Source};
 use egui::{Id, Key, LayerId, Order, Pos2};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+mod tools;
+#[cfg(test)]
+mod active_tests;
+use tools::Binding;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Param {
+pub(crate) enum Param {
     Size,
     Power,
     Flow,
     Smooth,
+    Hardness,
 }
 use Param::*;
-impl Param {
-    fn bounds(self) -> (f32, f32) {
-        match self {
-            Size => (1., 1200.),
-            Flow => (0.1, 100.),
-            _ => (0., 100.),
-        }
-    }
-    fn label(self, t: Tool) -> &'static str {
-        match self {
-            Size => "笔尖大小",
-            Power if t == Tool::Smudge => "涂抹强度",
-            Power => "不透明度",
-            Flow => "流量",
-            Smooth => "防抖",
-        }
-    }
-    fn unit(self) -> &'static str {
-        if self == Size { "px" } else { "%" }
-    }
-    fn ratio(self, value: f32, rail: bool) -> f32 {
-        let (a, b) = self.bounds();
-        let u = ((value - a) / (b - a)).clamp(0., 1.);
-        if self != Size {
-            u
-        } else if rail {
-            u.powf(1. / 2.6)
-        } else {
-            u.cbrt()
-        }
-    }
-    fn value(self, fraction: f32, rail: bool) -> f32 {
-        let (a, b) = self.bounds();
-        let v = fraction.clamp(0., 1.);
-        a + (b - a)
-            * if self != Size {
-                v
-            } else if rail {
-                v.powf(2.6)
-            } else {
-                v * v * v
-            }
-    }
-    fn get(self, d: &Desk) -> f32 {
-        let b = d.brush();
-        match self {
-            Size => b.size,
-            Power if d.tool == Tool::Smudge => b.smudge_strength * 100.,
-            Power => b.opacity * 100.,
-            Flow => b.flow * 100.,
-            Smooth => b.stabilization * 100.,
-        }
-    }
-    fn set(self, d: &mut Desk, value: f32) {
-        let smudge = d.tool == Tool::Smudge;
-        let b = d.brush_mut();
-        match self {
-            Size => b.size = value,
-            Power if smudge => b.smudge_strength = value * 0.01,
-            Power => b.opacity = value * 0.01,
-            Flow => b.flow = value * 0.01,
-            Smooth => b.stabilization = value * 0.01,
-        }
-    }
-}
+
 #[derive(Clone, Copy)]
 struct Target {
     area: Rect,
     layer: LayerId,
-    kind: Param,
+    kind: Binding,
     rail: bool,
     whole: bool,
 }
@@ -145,7 +87,7 @@ impl Drag {
 pub(crate) struct Adjust {
     hits: [Option<Target>; 2],
     active: Option<Drag>,
-    edit: Option<Param>,
+    edit: Option<Binding>,
     number: Option<String>,
     fresh: bool,
 }
@@ -161,7 +103,7 @@ impl Adjust {
         self.active.is_some()
     }
     pub(crate) fn numeric_readout(&self) -> bool {
-        self.active.is_some_and(|drag| drag.fine || drag.target.kind == Smooth)
+        self.active.is_some_and(|drag| drag.fine || drag.target.kind.kind == Smooth || drag.target.kind.special())
     }
     pub fn modal(&self) -> bool {
         self.edit.is_some()
@@ -216,6 +158,7 @@ impl Desk {
             else {
                 return false;
             };
+            if !t.kind.current(self) { return false; }
             if self
                 .context
                 .layer_id_at(pt)
@@ -243,6 +186,10 @@ impl Desk {
         if drag.owner != owner {
             return true;
         }
+        if !drag.target.kind.current(self) {
+            self.shell.adjust.active = None;
+            return true;
+        }
         if matches!(p.phase, Phase::Cancel | Phase::Leave) {
             self.cancel_adjust();
             return true;
@@ -262,9 +209,10 @@ impl Desk {
         true
     }
     pub(super) fn slider_touch(&mut self, ui: &Ui, r: Rect, kind: Param, rail: bool) {
+        let Some(kind) = Binding::for_desk(self, kind) else { return; };
         let c = color(ui);
-        let whole = kind == Size && self.shell.active_layout == Mode::Sketch;
-        self.shell.adjust.hits[usize::from(kind != Size)] = Some(Target {
+        let whole = kind.kind == Size && self.shell.active_layout == Mode::Sketch;
+        self.shell.adjust.hits[usize::from(kind.kind != Size)] = Some(Target {
             kind,
             area: r,
             rail,
@@ -278,8 +226,8 @@ impl Desk {
             .adjust
             .active
             .is_some_and(|a| a.target.kind == kind);
-        let h = ui.interact(r, ui.id().with(("instrument", kind as u8)), Sense::hover());
-        let text = kind.label(self.tool);
+        let h = ui.interact(r, ui.id().with(("instrument", kind.kind as u8, kind.code)), Sense::hover());
+        let text = kind.label();
         if rail {
             let x = r.center().x;
             let h0 = r.height() - 26.;
@@ -345,7 +293,7 @@ impl Desk {
             } else {
                 format!("{value:.0}")
             };
-            let suffix = if kind == Size { "" } else { "%" };
+            let suffix = if kind.kind == Size { "" } else { "%" };
             center(
                 ui,
                 r,
@@ -372,12 +320,13 @@ impl Desk {
         }
     }
     pub(super) fn slider_value(&mut self, ui: &Ui, r: Rect, kind: Param) {
+        let Some(kind) = Binding::for_desk(self, kind) else { return; };
         let c = color(ui);
-        let hit = ui.interact(r, ui.id().with(("count", kind as u8)), Sense::click());
+        let hit = ui.interact(r, ui.id().with(("count", kind.kind as u8, kind.code)), Sense::click());
         if hit.hovered() {
             ui.painter().rect_filled(r, 4., c.hover);
         }
-        let units = if kind == Size { "" } else { "%" };
+        let units = if kind.kind == Size { "" } else { "%" };
         center(
             ui,
             r,
@@ -393,6 +342,7 @@ impl Desk {
     }
     pub fn adjust_panel(&mut self, ctx: &Context) {
         if let Some(drag) = self.shell.adjust.active
+            && drag.target.kind.current(self)
             && (drag.target.rail || drag.horizontal.is_some())
             && !self.projection.shows_brush_trial(self.frame_count)
         {
@@ -423,14 +373,15 @@ impl Desk {
             );
             let [r, g, b] = self.color;
             let center = p + vec2(75., 54.);
-            let radius = (self.brush().size * self.view.zoom / 2.).clamp(1., 42.);
-            let a8 = (Power.get(self) * 2.55).round() as u8;
+            let radius = Binding::for_desk(self, Size).map_or(29., |b|
+                (b.get(self) * self.view.zoom / 2.).clamp(1., 42.));
+            let a8 = Binding::for_desk(self, Power).map_or(255, |b| (b.get(self) * 2.55).round() as u8);
             painter.circle_filled(center, radius, C::from_rgba_unmultiplied(r, g, b, a8));
             painter.circle_stroke(center, radius, Stroke::new(0.7, c.sub));
             let prefix = if drag.fine { "精调 · " } else { "" };
             let msg = format!(
                 "{prefix}{}　{} {}",
-                a.kind.label(self.tool),
+                a.kind.label(),
                 decimal(a.kind.get(self)),
                 a.kind.unit()
             );
@@ -445,6 +396,10 @@ impl Desk {
         let Some(kind) = self.shell.adjust.edit else {
             return;
         };
+        if !kind.current(self) {
+            self.shell.adjust.close();
+            return;
+        }
         let mut done = false;
         let response = egui::Modal::new("pen-dials".into()).show(ctx, |ui| {
             let c = color(ui);
@@ -452,7 +407,7 @@ impl Desk {
             ui.set_width(w);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(&self.catalogue.title[slot(self.tool)])
+                    RichText::new(kind.title(self))
                         .size(15.)
                         .color(c.text),
                 );
@@ -469,7 +424,7 @@ impl Desk {
                     if let Some(mut text) = self.shell.adjust.number.take() {
                         let (a, b) = kind.bounds();
                         ui.horizontal(|ui| {
-                            ui.label(kind.label(self.tool));
+                            ui.label(kind.label());
                             if ui
                                 .add(
                                     egui::TextEdit::singleline(&mut text)
@@ -552,22 +507,23 @@ impl Desk {
                         }
                     } else {
                         for k in [Size, Power, Flow, Smooth] {
+                            let Some(k) = Binding::for_desk(self, k) else { continue; };
                             let (a, b) = k.bounds();
                             let mut value = k.get(self);
                             let (r, _) = ui.allocate_exact_size(vec2(w, 42.), Sense::hover());
                             if k == kind {
                                 ui.painter().rect_filled(r, 6., c.pink);
                             }
-                            let fx = if k == Size { 1. } else { 100. };
+                            let fx = if k.kind == Size { 1. } else { 100. };
                             value /= fx;
                             if control(
                                 ui,
                                 cell(r.left() + 4., r.top(), w - 46., r.height()),
-                                k.label(self.tool),
+                                k.label(),
                                 &mut value,
                                 (a / fx, b / fx),
                                 k.unit(),
-                                k == Size,
+                                k.kind == Size,
                             )
                             .changed()
                             {
@@ -576,7 +532,7 @@ impl Desk {
                             if c.icon(
                                 ui,
                                 cell(r.right() - 37., r.top() + 3., 34., 34.),
-                                k.label(self.tool),
+                                k.label(),
                                 Icon::Calculator,
                                 16.,
                                 false,
@@ -588,14 +544,14 @@ impl Desk {
                                 self.shell.adjust.fresh = true;
                             }
                         }
-                        ui.horizontal_wrapped(|ui| {
+                        if !kind.special() { ui.horizontal_wrapped(|ui| {
                             if ui.button("笔刷设置").clicked() {
                                 self.run_command(313);
                                 done = true;
                             }
                             ui.checkbox(&mut self.controls.pressure_enabled, "启用笔压");
                             self.symmetry(ui);
-                        });
+                        }); }
                     }
                 });
         });
@@ -616,19 +572,20 @@ mod tests {
     use super::*;
     #[test]
     fn rail_curve_and_rotary_mapping_round_trip() {
+        let size = Binding::ordinary(Size);
         for n in [1., 3., 17., 27., 50., 126., 255., 512., 800., 1200.] {
             for rail in [true, false] {
-                assert!((Size.value(Size.ratio(n, rail), rail) - n).abs() < 0.001);
+                assert!((size.value(size.ratio(n, rail), rail) - n).abs() < 0.001);
             }
         }
-        assert!((Size.ratio(27., true) - 0.229).abs() < 0.002);
-        assert!((Power.value(0.79, true) - 79.).abs() < 1e-4);
+        assert!((size.ratio(27., true) - 0.229).abs() < 0.002);
+        assert!((Binding::ordinary(Power).value(0.79, true) - 79.).abs() < 1e-4);
     }
     #[test]
     fn dial_chooses_one_axis_and_reverses_after_overshoot() {
         let t = Target {
             area: Rect::NOTHING,
-            kind: Power,
+            kind: Binding::ordinary(Power),
             rail: false,
             whole: false,
             layer: LayerId::background(),

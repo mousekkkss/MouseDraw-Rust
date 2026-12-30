@@ -44,7 +44,7 @@ jobs:
                      cargo test --locked -p mousedraw-studio --lib project:: ;;
             brushes) cargo test --locked -p mousedraw-ink -p mousedraw-brushio -p mousedraw-preview --lib --no-fail-fast ;;
             editing) cargo test --locked -p mousedraw-studio --lib -- filters:: edits:: interchange:: actions:: history_tools:: geometry:: ;;
-            creative) cargo test --locked -p mousedraw-studio --lib -- drafting:: creative:: selection:: paths:: ;;
+            creative) cargo test --locked -p mousedraw-studio --lib -- drafting:: creative:: selection:: paths:: retouch:: gradient:: bucket:: ;;
             inputs) cargo test --locked -p mousedraw-studio --lib -- tests::interaction::large:: tests::resize_drag_and_rotation_obey_view_space input:: gesture:: display:: preferences:: brushes:: dock:: ui:: shell::pickup:: materials:: gallery:: dry:: paint:: ;;
             masks)
               cargo test --locked -p mousedraw-actions -p mousedraw-edits -p mousedraw-canvas -p mousedraw-selection -p mousedraw-composite-gpu -p mousedraw-psd -p mousedraw-interchange -p mousedraw-legacy --lib --no-fail-fast

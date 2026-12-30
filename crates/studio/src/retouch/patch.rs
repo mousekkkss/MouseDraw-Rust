@@ -42,7 +42,7 @@ struct Snapshot{
 #[derive(Default)]
 pub(super) struct Patch{
     style:Style,mode:Option<Mode>,destination:bool,transparent:bool,immediate:bool,
-    opacity:Option<f32>,capture:Option<Capture>,place:Option<Placement>,
+    pub(super) opacity:Option<f32>,capture:Option<Capture>,place:Option<Placement>,
     hint:Option<Ticket<Snapshot>>,image:Option<([u32;4],TextureHandle)>,job:Option<Job>,
 }
 impl Patch{

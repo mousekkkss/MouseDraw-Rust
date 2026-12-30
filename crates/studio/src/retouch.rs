@@ -8,6 +8,7 @@ use mousedraw_filters::retouch::{self as core,Recipe,Session,Kind,Map,Reference,
 use mousedraw_workset::{Ticket,Priority};
 use std::{collections::VecDeque};
 mod queue;
+mod adjust;
 mod creative;
 mod ui;
 mod overlay;
@@ -37,16 +38,22 @@ impl Stamp{
 struct Tip{
     diameter:f32,hardness:f32,spacing:f32,opacity:f32,flow:f32,amount:f32,
     pressure:bool,fade:bool,ratio:f32,angle:f32,current:bool,
+    linked_size:Option<f32>,linked_hardness:Option<f32>,
 }
 impl Default for Tip{
     fn default()->Self{
         Self{diameter:38.,hardness:84.,spacing:13.,opacity:100.,flow:100.,amount:100.,
-            pressure:true,fade:false,ratio:100.,angle:0.,current:false}
+            pressure:true,fade:false,ratio:100.,angle:0.,current:false,linked_size:None,linked_hardness:None}
     }
 }
 impl Tip{
     fn brush(&self,d:&Desk)->Brush{
-        let mut brush=if self.current{d.brushes[0].clone()}else{
+        let mut brush=if self.current{
+            let mut b=d.brushes[0].clone();
+            b.size=self.linked_size.unwrap_or(b.size);
+            b.hardness=self.linked_hardness.unwrap_or(b.hardness);
+            b
+        }else{
             Brush{size:self.diameter,pressure_size:self.pressure,pressure_opacity:self.fade,
                 minimum_size:0.12,hardness:self.hardness*0.01,spacing:self.spacing*0.01,
                 ratio:self.ratio*0.01,angle:self.angle.to_radians(),..Brush::default()}
