@@ -9,6 +9,8 @@ use mousedraw_ink::{PaperBlend, PaperKind, PaperRecipe};
 use serde_json::Value;
 use std::f32::consts::PI;
 
+mod prbr;
+
 /// Limit JSON token count separately from byte length. A large inline
 /// texture is cheap to parse, while a dense array of tiny values is not.
 pub(crate) fn json(bytes: &[u8], budget: &mut Budget) -> Parse<Value> {
@@ -245,18 +247,7 @@ pub(crate) fn painter(
         return Err("PRBR 缺少必要的参数分区".into());
     }
 
-    let scale = n(stroke, "size-maximum", 1.0).clamp(0.0001, 4.0) * 10.24;
-    let tool = |kind: &str| {
-        let size = n(stroke, &format!("{kind}-size"), 2.0).clamp(0.0, 100.0);
-        let opacity = unit(stroke, &format!("{kind}-opacity"), 1.0);
-        let flow = unit(head, "flow", 1.0)
-            * if kind == "blend" {
-                unit(mix, "flow", 1.0)
-            } else {
-                1.0
-            };
-        tool_values((size * scale).round(), opacity, flow)
-    };
+    let tool = |kind: &str| prbr::tool(raw, kind);
     let paint = tool("paint");
     let mut preset = Preset::new(text(raw, "display-name"), Brush::default());
     // A PRBR blend-property controls wet paint pickup. The independent
@@ -279,9 +270,9 @@ pub(crate) fn painter(
         flow: paint.flow,
         flat_deposit:n(head,"style",0.)==1.,
         contact:Contact::Legacy,
-        hardness: 1.0 - unit(head, "softness", 0.0),
-        spacing: n(head, "spacing", 0.09),
-        stabilization: unit(stroke, "lazy-stroke", 0.0),
+        hardness: prbr::hardness(head),
+        spacing: prbr::spacing(head),
+        stabilization: prbr::stabilization(stroke),
         minimum_size: 0.0,
         pressure_size: !curves.size.0.is_empty(),
         pressure_opacity: !curves.flow.0.is_empty(),
@@ -299,11 +290,11 @@ pub(crate) fn painter(
         follow_direction: flag(head, "use-trajectory"),
         rotation: n(head, "rotation", 0.0),
         tilt_offset: n(&raw["dynamics-properties"], "tilt - offset", 0.0),
-        angle: n(head, "angle", 0.0),
-        scatter: n(jitter, "scatter", 0.0),
+        angle: prbr::angle(head, true),
+        scatter: prbr::scatter(jitter),
         size_jitter: unit(jitter, "size", 0.0),
-        angle_jitter: PI * unit(jitter, "angle", 0.0),
-        hue_jitter: PI * unit(jitter, "color-hue", 0.0),
+        angle_jitter: prbr::jitter(jitter, "angle"),
+        hue_jitter: prbr::jitter(jitter, "color-hue"),
         saturation_jitter: unit(jitter, "color-saturation", 0.0),
         value_jitter: unit(jitter, "color-brightness", 0.0),
         flow_jitter: unit(jitter, "flow", 0.0),
@@ -315,7 +306,7 @@ pub(crate) fn painter(
         bleed_spread: unit(bleed, "bleed-rate", 0.0),
         bleed_glaze: unit(bleed, "bleed-glaze", 0.0),
         wetness: if flag(mix, "mix-wet") {
-            unit(mix, "mix-in dilution", 0.5) * 0.4
+            prbr::wetness(mix)
         } else {
             0.0
         },
@@ -324,8 +315,8 @@ pub(crate) fn painter(
         dilution: unit(mix, "mix-in dilution", 0.0),
         drag: unit(mix, "smudge-amount", 0.5),
         smudge_strength: SMUDGE_POWER as f32,
-        texture_scale: n(texture, "scale", 1.0),
-        texture_angle: n(texture, "angle", 0.0),
+        texture_scale: prbr::scale(texture),
+        texture_angle: prbr::angle(texture, false),
         ..Default::default()
     };
     brush.tip = lookup(
@@ -396,7 +387,7 @@ pub(crate) fn painter(
         });
     }
     if brush.has_paper_source() {
-        brush.texture_strength = (0.94 - unit(texture, "pressure", 0.5) * 0.55).clamp(0.2, 0.94);
+        brush.texture_strength = prbr::strength(texture);
         brush.paper=Some(Paper{depth:unit(texture,"pressure",0.5),stretch:n(texture,"stretch",1.)});
         let mapping = match texture["style"].as_f64() {
             Some(value) if value == 1. => PaperMapping::Rotate,

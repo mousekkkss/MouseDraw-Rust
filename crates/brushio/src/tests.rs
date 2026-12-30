@@ -7,6 +7,7 @@ use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 mod abr_transfer;
+mod prbr;
 
 #[test]
 fn desktop_pigment_modes_keep_explicit_zero_and_yield_to_the_toolbar() {
