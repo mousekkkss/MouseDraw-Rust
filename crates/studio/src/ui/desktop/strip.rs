@@ -9,7 +9,7 @@ const TOOLS: [(u16, Icon); 42] = [
     (269, Icon::PaintBucket),
     (264, Icon::Move),
     (262, Icon::Hand),
-    (271, Icon::SquareDashed),
+    (271, Icon::Square),
     (272, Icon::Lasso),
     (328, Icon::CircleDashed),
     (273, Icon::Wand),
@@ -31,14 +31,14 @@ const TOOLS: [(u16, Icon); 42] = [
     (278, Icon::Moon),
     (279, Icon::Bandage),
     (280, Icon::BrushCleaning),
-    (281, Icon::SquareDashedMousePointer),
+    (281, Icon::MousePointer2),
     (293, Icon::MousePointer2),
-    (294, Icon::PenLine),
+    (294, Icon::Pencil),
     (288, Icon::PenTool),
     (289, Icon::MousePointer2),
     (290, Icon::MousePointer2),
     (385, Icon::History),
-    (386, Icon::PaintbrushVertical),
+    (386, Icon::Paintbrush),
     (283, Icon::Waves),
     (266, Icon::ZoomIn),
     (347, Icon::ScanLine),
@@ -74,7 +74,7 @@ pub(super) fn symbol(tool: u16) -> Icon {
         244=>Icon::Ruler,
         245=>Icon::StickyNote,
         246=>Icon::Hash,
-        329=>Icon::Rows3,
+        329=>Icon::Rows,
         330=>Icon::Columns3,
         331=>Icon::Spline,
         332=>Icon::Magnet,
@@ -85,6 +85,53 @@ pub(super) fn symbol(tool: u16) -> Icon {
         337=>Icon::Shapes,
         338=>Icon::Move,
         _=>TOOLS.iter().find(|(id,_)| *id==tool).map_or(Icon::Brush,|(_,icon)|*icon)
+    }
+}
+
+// Keep the dashed frame, pointing cursor, baseline and brush orientation
+// distinct even in icon fonts that alias these shapes to other glyphs.
+pub(super) fn draw_symbol(ui:&Ui,r:Rect,id:u16,icon:Icon,size:f32,ink:C){
+    let p=ui.painter();
+    let unit=size/24.;
+    let at=|x:f32,y:f32|r.center()+vec2(x-12.,y-12.)*unit;
+    let line=|a,b|{p.line_segment([a,b],Stroke::new(1.9*unit,ink));};
+    let path=|xy:&[[f32;2]]|{
+        let points=xy.iter().map(|[x,y]|at(*x,*y)).collect();
+        p.add(Shape::line(points,Stroke::new(1.9*unit,ink)));
+    };
+    match id{
+        271|281=>{
+            for edge in [3.,21.]{
+                for (a,b) in [(4.,7.),(10.,14.),(17.,20.)]{
+                    if id==281&&edge==21.&&a>=10.{continue;}
+                    line(at(a,edge),at(b,edge));
+                    line(at(edge,a),at(edge,b));
+                }
+            }
+            for (x,y) in [(3.5,3.5),(20.5,3.5),(3.5,20.5),(20.5,20.5)]{
+                if id==281&&x>12.&&y>12.{continue;}
+                p.circle_filled(at(x,y),unit,ink);
+            }
+            if id==281{
+                path(&[[11.,11.],[21.,15.],[16.5,16.5],[15.,21.],[11.,11.]]);
+                line(at(16.5,16.5),at(21.,21.));
+            }
+        }
+        294=>{
+            path(&[[3.,21.],[4.5,16.],[17.5,3.],[19.5,3.],[21.,4.5],[21.,6.5],[8.,19.5],[3.,21.]]);
+            line(at(15.,5.5),at(18.5,9.));
+            line(at(12.,21.),at(21.,21.));
+        }
+        329=>{
+            p.rect_stroke(Rect::from_two_pos(at(3.,3.),at(21.,21.)),2.*unit,Stroke::new(1.9*unit,ink),StrokeKind::Middle);
+            for y in [9.,15.]{line(at(3.,y),at(21.,y));}
+        }
+        386=>{
+            path(&[[4.,14.],[4.,9.],[10.,9.],[10.,4.],[11.,2.],[13.,2.],[14.,4.],[14.,9.],[20.,9.],[20.,14.],[4.,14.],
+                [3.,21.],[21.,21.],[20.,14.]]);
+            for x in [8.,12.,16.]{line(at(x,17.),at(x,21.));}
+        }
+        _=>glyph(ui,r,icon,size,ink),
     }
 }
 
@@ -144,7 +191,7 @@ impl Desk {
                     let ink=if active{c.accent}else{c.text};
                     let x=row.left();
                     let y=row.top();
-                    glyph(ui,cell(x+4.,y,23.,27.),symbol(code),16.,ink);
+                    draw_symbol(ui,cell(x+4.,y,23.,27.),code,symbol(code),16.,ink);
                     label(ui,cell(x+32.,y,w-70.,27.),self.shortcuts.title(code),13.,ink);
                     let key=self.shortcuts.label(code);
                     if !key.is_empty(){
@@ -233,7 +280,7 @@ impl Desk {
                             ui.painter().rect_stroke(a,1.,Stroke::new(1.,ink),egui::StrokeKind::Inside);
                         }
                         339=>{let v=vec2(6.3,-6.3);ui.painter().line_segment([b.center()-v,b.center()+v],Stroke::new(1.7,ink));}
-                        _=>glyph(ui,b,icon,if self.android{21.}else if matches!(code,285|319){18.}else{19.},ink),
+                        _=>draw_symbol(ui,b,code,icon,if self.android{21.}else if matches!(code,285|319){18.}else{19.},ink),
                     }
                     self.strip_action(ui,&response,code,tool);
                     if response.hovered() {

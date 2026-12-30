@@ -308,7 +308,7 @@ impl Desk {
                 let title=if self.selection_tool_id().is_some(){""}else{self.shortcuts.title(name)};
                 let text_width=title.chars().count() as f32*13.5;
                 let (r,res)=ui.allocate_exact_size(vec2(25.+text_width,32.),Sense::click());
-                glyph(ui,cell(r.left(),r.top(),20.,32.),strip::symbol(name),16.,c.accent);
+                strip::draw_symbol(ui,cell(r.left(),r.top(),20.,32.),name,strip::symbol(name),16.,c.accent);
                 if !title.is_empty(){
                     label(ui,cell(r.left()+25.,r.top(),text_width,32.),title,13.,c.accent);
                 }

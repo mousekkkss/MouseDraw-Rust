@@ -3,7 +3,8 @@
 //! all pages discarded. Flat fields and known marks provide independent
 //! oracles so a shared clamp/sampling defect cannot hide behind equality.
 use super::*;
-use crate::{View,gpu::Gpu};
+use crate::{View,gpu::Gpu,paint::Paint};
+mod handoff;
 use egui::{Color32,Pos2,Rect,pos2,vec2};
 use mousedraw_canvas::{Blend,Editor,Layer,Tiles};
 use mousedraw_composite_gpu as gpu;
@@ -21,7 +22,7 @@ struct Track{
     nav:gpu::Navigation,
 }
 impl Track{
-    fn frame(&mut self,doc:&Document,view:&View,moving:bool)->egui::FullOutput{
+    fn frame(&mut self,doc:&Document,view:&View,moving:bool,ink:Option<(&Paint,bool)>)->egui::FullOutput{
         self.ctx.run(egui::RawInput{screen_rect:Some(view.rect),..Default::default()},|ctx|{
             let p=ctx.layer_painter(egui::LayerId::background());
             let [r,g,b,_]=BACKGROUND;
@@ -34,6 +35,9 @@ impl Track{
                 gpu::paint_budgeted(&p,doc,corners,BUDGET,None)
             };
             assert!(complete,"software fallback would invalidate this comparison");
+            if let Some((paint,predict))=ink{
+                paint.paint(&p,view,doc,predict,120.,None);
+            }
         })
     }
 }
@@ -69,13 +73,18 @@ impl Pair{
         Self{device,other,tex,view,read,kept:Track::default(),full:Track::default()}
     }
     fn draw(&mut self,doc:&Document,view:&View,moving:bool,fresh:bool)->(Vec<u8>,gpu::Stats){
+        self.render(doc,view,moving,fresh,None)
+    }
+    fn render(&mut self,doc:&Document,view:&View,moving:bool,fresh:bool,
+        ink:Option<(&Paint,bool)>)->(Vec<u8>,gpu::Stats){
+        assert!(ink.is_none()||!fresh);
         let d=&mut self.device;
         if fresh{
             std::mem::swap(&mut d.renderer,&mut self.other);
             gpu::trim(&mut d.renderer);
         }
         let track=if fresh{&mut self.full}else{&mut self.kept};
-        let frame=track.frame(doc,view,moving);
+        let frame=track.frame(doc,view,moving,ink);
         d.draw(&track.ctx,frame,&self.view,FRAME);
         let stats=gpu::stats(&d.renderer).expect("projection callback missing");
         assert!(stats.visible_tiles>0&&stats.resident_bytes<=BUDGET);

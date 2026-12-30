@@ -107,7 +107,7 @@ fn rail_fits_short_and_portrait_screens_and_exposes_the_last_pair_by_scrolling()
         let r=response(&d,button_id(code));
         assert!(r.bottom()<=before.top());
     }
-    let mut d=desk([720,600]);
+    let d=desk([720,600]);
     assert_eq!(d.view.rect.left(),52.);
     let brush=response(&d,button_id(259));
     let eraser=response(&d,button_id(260));

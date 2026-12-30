@@ -58,7 +58,7 @@ fn overlapping_traces_detect_one_missing_or_extra_application_and_nonoverlap_com
             assert!(pixel[3]>0);
             assert!(hashes.insert(pixel));
         }
-        for i in 0..4{direct(&mut b,&pass(depth,1,0));}
+        for _ in 0..4{direct(&mut b,&pass(depth,1,0));}
         for i in 0..PEERS{
             direct(&mut a,&pass(depth,2,i));
             direct(&mut b,&pass(depth,2,PEERS-1-i));
