@@ -34,3 +34,8 @@ windows-sys = { version = "=0.59.0", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+mousedraw-canvas = { path = "../canvas" }
+mousedraw-interchange = { path = "../interchange" }
+mousedraw-workset = { path = "../workset" }

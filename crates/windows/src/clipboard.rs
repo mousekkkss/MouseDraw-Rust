@@ -156,3 +156,85 @@ impl ImageClipboard for Images {
         }))
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousedraw_canvas::{Depth, Tiles};
+    use mousedraw_interchange::clipboard::{decode, encode};
+    use mousedraw_workset::Context;
+    use std::{ptr::null_mut, thread};
+    use windows_sys::Win32::{
+        System::DataExchange::GetClipboardOwner,
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
+    };
+
+    struct Owner(HWND);
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            // SAFETY: this test owns the hidden window on the creating thread.
+            unsafe { DestroyWindow(self.0); }
+        }
+    }
+
+    // The ordinary Windows and workspace test commands must *never* access
+    // the user's clipboard. Only a disposable GitHub-hosted machine opts in.
+    #[test]
+    #[ignore = "requires an isolated GitHub-hosted Windows desktop"]
+    fn hosted_image_roundtrip() {
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        assert_eq!(std::env::var("MOUSEDRAW_HOSTED_CLIPBOARD").as_deref(), Ok("github-hosted"));
+        let class:Vec<u16> = "STATIC".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: terminated system class, no callback data and no visible UI.
+        let owner=Owner(unsafe {
+            CreateWindowExW(0,class.as_ptr(),class.as_ptr(),WS_POPUP,0,0,1,1,
+                            null_mut(),null_mut(),null_mut(),std::ptr::null())
+        });
+        assert!(!owner.0.is_null());
+        let images=Images::new(owner.0 as isize);
+        assert_ne!(images.png,0);
+        let budget=8<<20;
+        let ctx=Context::standalone();
+        let color=[3,32767,63997,39998];
+        let mut pixels=Tiles::default();
+        pixels.row_mut(0,0,2)[0]=color;
+        pixels.row_mut(0,0,2)[1]=[65535,0,0,32896];
+        let pack=|format| encode(format,[2,1],Depth::Sixteen,&pixels,budget,&ctx).unwrap();
+        let png=pack(ImageFormat::Png);
+        let dib=pack(ImageFormat::DibV5);
+        let stamp=images.sequence();
+        let first=vec![(ImageFormat::Png,png.clone()),(ImageFormat::DibV5,dib.clone())];
+        let publish=thread::scope(|s|s.spawn(||images.prepare(stamp,first)).join().unwrap()).unwrap();
+        let superseded=images.prepare(stamp,vec![(ImageFormat::DibV5,dib.clone())]).unwrap();
+        publish().unwrap();
+        let current=images.sequence();
+        assert_ne!(current,stamp);
+        // SAFETY: identity comparison only. Read only the images we just put there.
+        assert_eq!(unsafe { GetClipboardOwner() },owner.0);
+        assert_eq!(superseded().unwrap_err(),STALE);
+        assert_eq!(images.read(stamp,budget).unwrap_err(),STALE);
+        assert_eq!(images.read(current,1).unwrap_err(),LARGE);
+        let (format,bytes)=thread::scope(|s|s.spawn(||images.read(current,budget)).join().unwrap()).unwrap();
+        assert_eq!(format,ImageFormat::Png);
+        assert!(bytes.starts_with(&png));
+        let actual=decode(format,&bytes,budget,&ctx).unwrap();
+        assert_eq!(actual.size,[2,1]);
+        assert_eq!(actual.depth,Depth::Sixteen);
+        assert_eq!(actual.pixels.pixel(0,0),color);
+        let cancelled=images.prepare(current,vec![(ImageFormat::DibV5,dib.clone())]).unwrap();
+        drop(cancelled);
+        assert_eq!(images.sequence(),current);
+        let second=images.prepare(current,vec![(ImageFormat::DibV5,dib)]).unwrap();
+        second().unwrap();
+        let latest=images.sequence();
+        assert_ne!(latest,current);
+        // SAFETY: compare an opaque owner handle. No unrelated contents are read.
+        assert_eq!(unsafe { GetClipboardOwner() },owner.0);
+        let (format,bytes)=images.read(latest,budget).unwrap();
+        assert_eq!(format,ImageFormat::DibV5);
+        let restored=decode(format,&bytes,budget,&ctx).unwrap();
+        assert_eq!(restored.size,[2,1]);
+        assert_eq!(restored.pixels.pixel(1,0),pixels.pixel(1,0));
+    }
+}

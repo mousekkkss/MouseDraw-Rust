@@ -82,6 +82,19 @@ jobs:
           } else {
             cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} -p mousedraw-windows -p mousedraw-vault -p mousedraw-refine -p mousedraw-mds -p mousedraw-legacy -p mousedraw-workset -p mousedraw-studio -p mousedraw-exchange -p mousedraw-wire -p mousedraw-coop
           }
+      - name: Verify synthetic image exchange on an isolated Windows runner
+        if: matrix.task == 'tests' && runner.environment == 'github-hosted'
+        env:
+          MOUSEDRAW_HOSTED_CLIPBOARD: ${{ runner.environment }}
+        run: |
+          $profileFlags = @()
+          if ($env:CHANNEL -ne "check") { $profileFlags += "--release" }
+          $log = cargo test --locked ${{ env.DIAGNOSTIC_FLAGS }} @profileFlags -p mousedraw-windows --bin MouseDraw-Rust -- --ignored --exact clipboard::tests::hosted_image_roundtrip --nocapture
+          $result = $LASTEXITCODE
+          $log
+          if ($result -ne 0 -or -not ($log -match 'test result: ok\. 1 passed')) {
+            throw "The hosted Win32 clipboard test failed or was skipped."
+          }
       - name: Release-mode executable
         if: matrix.task == 'package'
         run: cargo build --locked ${{ env.DIAGNOSTIC_FLAGS }} --release -p mousedraw-windows

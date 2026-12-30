@@ -2553,8 +2553,11 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "arboard",
  "egui",
+ "mousedraw-canvas",
+ "mousedraw-interchange",
  "mousedraw-studio",
  "mousedraw-vault",
+ "mousedraw-workset",
  "raw-window-handle",
  "rfd",
  "windows-sys 0.59.0",
