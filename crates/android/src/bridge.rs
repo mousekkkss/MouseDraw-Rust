@@ -248,6 +248,23 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_detach(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_pausedWrites(
+    env: JNIEnv<'_>,
+    _host: JObject<'_>,
+    elapsed_ms: jlong,
+) -> jlong {
+    checked(env, |_| {
+        on_desk(|session| {
+            let age = std::time::Duration::from_millis(elapsed_ms.max(0) as u64);
+            // No UI dispatch or attached Surface is needed to finish the
+            // immutable snapshots already owned by the project's writers.
+            Ok(session.app.service_paused_writes(age)
+                .map_or(0, |wait| wait.as_millis().max(1) as jlong))
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_destroy(
     env: JNIEnv<'_>,
     _host: JObject<'_>,

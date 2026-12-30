@@ -53,6 +53,9 @@ final class RenderLoop implements Choreographer.FrameCallback {
         schedule(0);
     };
     private final Runnable retry = this::openWindow;
+    private final Runnable savePulse = this::serviceWrites;
+    private long savingSince = -1;
+    private Runnable retiring;
 
     RenderLoop(String directory, android.content.Context application, Host host) {
         this.host = host;
@@ -136,6 +139,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
                 gate.refresh(value);
             }
             signal(code, value, 0, 0, 0);
+            if (code == PAUSE || (code == FOCUS && value == 0)) startWriteChecks();
             if (code == RESUME && !attached && target != null) openWindow();
         });
     }
@@ -183,6 +187,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
             worker.removeCallbacks(retry);
             unschedule();
             if (attached) resize(0, 0, scale);
+            startWriteChecks();
         });
     }
 
@@ -341,9 +346,11 @@ final class RenderLoop implements Choreographer.FrameCallback {
             if (gate.pauseIfUnconfigured(reply)) {
                 unschedule();
                 finishRedraw();
+                startWriteChecks();
                 return;
             }
             if (FrameGate.submitted(reply)) {
+                stopWriteChecks();
                 attempts = 0;
                 if (gate.live()) finishRedraw();
             }
@@ -373,9 +380,47 @@ final class RenderLoop implements Choreographer.FrameCallback {
                 target = null;
                 attached = false;
                 finished.countDown();
+                if (ready && resumed) startWriteChecks();
             }
         });
         if (queued) FrameGate.awaitRelease(thread, finished);
+    }
+
+    // A worker can finish an old snapshot while Choreographer is stopped.
+    // Keep polling the document writers only, on their existing owner.
+    // Rust provides a bounded delay and an absolute five-second deadline.
+    private void startWriteChecks() {
+        if (!ready || savingSince >= 0) return;
+        savingSince = SystemClock.uptimeMillis();
+        if (!worker.post(savePulse)) savingSince = -1;
+    }
+
+    private void stopWriteChecks() {
+        if (savingSince < 0) return;
+        savingSince = -1;
+        worker.removeCallbacks(savePulse);
+    }
+
+    private void serviceWrites() {
+        if (ready && savingSince >= 0) {
+            try {
+                long next = pausedWrites(SystemClock.uptimeMillis() - savingSince);
+                if (next > 0 && worker.postDelayed(savePulse, next)) return;
+            } catch (IllegalStateException failure) {
+                if (!closed) report("无法推进工程恢复副本，请返回工作台检查保存状态。", false);
+            }
+        }
+        stopWriteChecks();
+        if (retiring == null) return;
+        Runnable done = retiring;
+        retiring = null;
+        try {
+            if (ready) destroy();
+        } finally {
+            ready = false;
+            try { done.run(); }
+            finally { thread.quitSafely(); }
+        }
     }
 
     void close(Runnable retired) {
@@ -383,18 +428,17 @@ final class RenderLoop implements Choreographer.FrameCallback {
         releaseWindow();
         closed = true;
         boolean queued = worker.post(() -> {
-            try {
-                if (updates != null) {
-                    try { updates.close(); }
-                    catch (IOException ignored) { /* Native session closes its copy below. */ }
-                    updates = null;
-                }
-                if (ready) destroy();
-                ready = false;
-            } finally {
-                retired.run();
-                thread.quitSafely();
+            if (updates != null) {
+                try { updates.close(); }
+                catch (IOException ignored) { /* Native session closes its copy below. */ }
+                updates = null;
             }
+            // The Surface was already released. Never join a disk operation
+            // from Activity.onDestroy or hold up the Android window hand-off.
+            retiring = retired;
+            if (savingSince < 0) savingSince = SystemClock.uptimeMillis();
+            worker.removeCallbacks(savePulse);
+            serviceWrites();
         });
         if (!queued) retired.run();
     }
@@ -404,6 +448,7 @@ final class RenderLoop implements Choreographer.FrameCallback {
     private native void attach(Surface window, int width, int height, float scale);
     private native void resize(int width, int height, float scale);
     private native void detach(boolean retry);
+    private native long pausedWrites(long elapsedMillis);
     private native void destroy();
     private native long frame(long wakeDelayNanos);
     private native void points(ByteBuffer packet, int length, long receivedNanos);

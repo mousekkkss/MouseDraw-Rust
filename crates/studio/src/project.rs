@@ -1,5 +1,6 @@
 //! Workbench document lifetime. Editors are only mutated by the render loop.
 //! A worker receives an immutable snapshot and cannot clear a later revision.
+mod background;
 mod load;
 mod panel;
 mod save;
@@ -425,11 +426,11 @@ impl Desk {
         if !self.data.is_absolute() {
             return;
         }
-        if self.editor.committed_unsaved() {
+        if self.editor.committed_unsaved() && !self.projects.current.io.discard {
             self.projects.current.io.request(Destination::Library);
         }
         for tab in &mut self.projects.tabs {
-            if tab.dirty() {
+            if tab.dirty() && !tab.file.io.discard {
                 tab.file.io.request(Destination::Library);
             }
         }

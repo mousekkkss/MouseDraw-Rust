@@ -160,6 +160,7 @@ pub fn run() -> Result<(), String> {
         focused: true,
         redraw: Redraw::default(),
         next_frame: None,
+        paused_writes: None,
         next_rate_check: Instant::now(),
         next_memory_check: Instant::now(),
         restore_attempts: 0,
@@ -192,6 +193,7 @@ struct Desk {
     focused: bool,
     redraw: Redraw,
     next_frame: Option<Instant>,
+    paused_writes: Option<(Instant, Instant)>,
     next_rate_check: Instant,
     next_memory_check: Instant,
     restore_attempts: u32,
@@ -410,6 +412,18 @@ impl Desk {
         false
     }
 
+    fn begin_write_checks(&mut self) {
+        let now = Instant::now();
+        self.paused_writes.get_or_insert((now, now));
+    }
+
+    fn poll_paused_writes(&mut self) {
+        if let Some((start, due)) = self.paused_writes && Instant::now() >= due {
+            self.paused_writes = self.app.service_paused_writes(start.elapsed())
+                .map(|wait| (start, Instant::now() + wait));
+        }
+    }
+
     fn visibility(&mut self, visible: bool) {
         if self.visible != visible {
             self.visible = visible;
@@ -426,6 +440,9 @@ impl Desk {
             self.refresh(true);
             self.app
                 .event(if visible { Event::Resume } else { Event::Pause });
+            if !visible {
+                self.begin_write_checks();
+            }
             if visible {
                 self.next_memory_check = Instant::now();
                 if self.restore_attempts != 0 && self.next_frame.is_none() {
@@ -461,6 +478,9 @@ impl Desk {
         });
         match result {
             Ok((before, delay)) => {
+                if self.paused_writes.is_some() && before != self.app.frame_submissions() {
+                    self.paused_writes = None;
+                }
                 self.restore_attempts = crate::cadence::remaining_attempts(
                     self.restore_attempts, before, self.app.frame_submissions(), delay,
                 );
@@ -857,6 +877,9 @@ impl ApplicationHandler<WorkReady> for Desk {
                     self.next_memory_check = Instant::now();
                 }
                 self.app.event(Event::Focus(focus));
+                if !focus {
+                    self.begin_write_checks();
+                }
             }
             WindowEvent::Occluded(value) => self.visibility(!value),
             WindowEvent::Moved(_) => self.refresh(false),
@@ -969,6 +992,7 @@ impl ApplicationHandler<WorkReady> for Desk {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.drain(false);
+        self.poll_paused_writes();
         self.requests(event_loop);
         let control = match self.next_frame.filter(|_| self.visible) {
             Some(when) if when <= Instant::now() => {
@@ -978,6 +1002,13 @@ impl ApplicationHandler<WorkReady> for Desk {
             }
             Some(when) => ControlFlow::WaitUntil(when),
             None => ControlFlow::Wait,
+        };
+        // A minimized window does not receive paint callbacks. Check the
+        // pending document workers without posting WM_PAINT or busy-waiting.
+        let control = match (control, self.paused_writes) {
+            (ControlFlow::Wait, Some((_, due))) => ControlFlow::WaitUntil(due),
+            (ControlFlow::WaitUntil(frame), Some((_, due))) => ControlFlow::WaitUntil(due.min(frame)),
+            (other, _) => other,
         };
         event_loop.set_control_flow(control);
     }
