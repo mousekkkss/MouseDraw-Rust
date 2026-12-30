@@ -7,7 +7,9 @@ use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 use zip::{ZipArchive,ZipWriter,write::SimpleFileOptions};
 mod appearance;
+mod directory;
 mod edges;
+mod stream;
 
 const ORA:&str="OpenRaster 图层目录或像素记录无效";
 const NS:&str="urn:mousedraw:openraster:1";
@@ -31,9 +33,22 @@ fn bytes<R:Read+Seek>(archive:&mut ZipArchive<R>,name:&str,max:usize,ctx:&Contex
     let mut f=archive.by_name(name).map_err(|_|ORA)?;
     if !f.is_file()||f.size()>max as u64{return Err(LIMIT.into());}
     let length=f.size() as usize;
-    let out=read_all(&mut f,length,ctx)?;
-    if out.len()!=length{return Err(ORA.into());}
-    Ok(out)
+    exact(&mut f,length,ctx)
+}
+fn exact(input:&mut impl Read,length:usize,ctx:&Context)->Result<Vec<u8>>{
+    let mut out=Vec::new();
+    out.try_reserve_exact(length).map_err(|_|LIMIT)?;
+    let mut buf=[0u8;16384];
+    loop{
+        ctx.checkpoint()?;
+        let n=input.read(&mut buf).map_err(err)?;
+        if n>length-out.len(){return Err(ORA.into());}
+        if n==0{
+            if out.len()!=length{return Err(ORA.into());}
+            return Ok(out);
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
 }
 struct Reader<'a,R>{
     zip:ZipArchive<R>,
@@ -55,23 +70,7 @@ fn raw_mask(l:&Layer,x:u32,y:u32)->u16{
 }
 impl<R:Read+Seek> Reader<'_,R>{
     fn plane(&mut self,src:&str,l:&mut Layer,at:[i32;2],mask:bool,hash:Option<&str>)->Result<()>{
-        let data=bytes(&mut self.zip,src,(self.free/2).min(256<<20),self.ctx)?;
-        confirm(&data,hash)?;
-        if !data.starts_with(b"\x89PNG\r\n\x1a\n")||data.len()<24{return Err(ORA.into());}
-        let w=u32::from_be_bytes(data[16..20].try_into().map_err(|_|ORA)?);
-        let h=u32::from_be_bytes(data[20..24].try_into().map_err(|_|ORA)?);
-        safe_size([w,h])?;
-        if mask&&[w,h]!=self.doc.dimensions(){return Err(BAD_EXT.into());}
-        self.total=self.total.checked_sub(u64::from(w)*u64::from(h)*4).ok_or(LIMIT)?;
-        self.free-=data.len();
-        let stats=if !mask&&self.id!=0{
-            self.positioned(&data,l,at)?
-        }else{
-            let stats=bitmap::decode(Cursor::new(&data),l,at,Some(self.doc.dimensions()),&mut self.free,self.ctx,false)?;
-            if self.doc.dimensions()!=stats.size{return Err(ORA.into());}
-            stats
-        };
-        self.free+=data.len();
+        let stats=self.raster(src,l,at,mask,hash)?;
         if stats.animated{note(&mut self.warnings,"OpenRaster 中含动画 PNG，仅导入静态画面，请保留原件。");}
         if let Some(message)=stats.profile_note{note(&mut self.warnings,message);}
         if !mask&&stats.depth==Depth::Sixteen{self.doc.depth=Depth::Sixteen;}
@@ -93,17 +92,13 @@ impl<R:Read+Seek> Reader<'_,R>{
             let visible=n.attribute("src").ok_or(ORA)?;
             if let Some(src)=n.attribute((NS,"source")){
                 if n.attribute((NS,"mask")).is_none()&&n.attribute((NS,"vector")).is_none()&&!flag(n,"baked-style"){return Err(BAD_EXT.into());}
-                if n.attribute((NS,"appearance")).is_some()&&n.attribute((NS,"source-hash")).is_none(){
-                    return Err(BAD_EXT.into());
-                }
                 // Never resurrect stale unmasked pixels when an external
                 // application edits only the standard visible PNG.
-                if let Some(expected)=n.attribute((NS,"visible-hash")){
-                    if at!=[0,0]{return Err(BAD_EXT.into());}
-                    let shown=bytes(&mut self.zip,visible,(self.free/2).min(256<<20),self.ctx)?;
-                    confirm(&shown,Some(expected))?;
-                }
-                self.plane(src,l,at,false,n.attribute((NS,"source-hash")))?;
+                if at!=[0,0]{return Err(BAD_EXT.into());}
+                let expected=n.attribute((NS,"visible-hash")).ok_or(BAD_EXT)?;
+                let original=n.attribute((NS,"source-hash")).ok_or(BAD_EXT)?;
+                self.check_visible(visible,expected)?;
+                self.plane(src,l,at,false,Some(original))?;
             }else{
                 if flag(n,"baked-style"){return Err(BAD_EXT.into());}
                 self.plane(visible,l,at,false,n.attribute((NS,"visible-hash")))?;
@@ -177,6 +172,10 @@ impl<R:Read+Seek> Reader<'_,R>{
                 if let Some(p)=cache{self.doc.planes.insert(vector_mask::key(l.id),p);}
                 *l=staged;
             }
+            // A resource limit is not evidence that the hidden source is
+            // damaged. Do not silently replace an editable layer with its
+            // baked preview when a larger allowance can recover it intact.
+            Err(e) if e==LIMIT=>return Err(e),
             Err(_)=>{
                 self.ctx.checkpoint()?;
                 drop(staged);
@@ -255,15 +254,18 @@ fn solid(l:&Layer,[w,h]:[u32;2],c:Color,ctx:&Context)->Result<bool>{
     }
     Ok(true)
 }
-pub(super) fn open<R:Read+Seek>(input:R,budget:usize,mode:Mode,ctx:&Context)->Result<Imported>{
+pub(super) fn open<R:Read+Seek>(mut input:R,budget:usize,mode:Mode,ctx:&Context)->Result<Imported>{
+    let (count,free)=directory::check(&mut input,budget,ctx)?;
     let mut zip=ZipArchive::new(input).map_err(|_|ORA)?;
-    if zip.len()>4096{return Err(ORA.into());}
+    if zip.len()!=count{return Err(ORA.into());}
     let mut names=BTreeSet::new();
     for name in zip.file_names(){
         if !safe(name.trim_end_matches('/'))||!names.insert(name.to_lowercase()){return Err(ORA.into());}
     }
+    drop(names);
     if bytes(&mut zip,"mimetype",64,ctx)?!=MIME{return Err("所选 ZIP 并非 OpenRaster 绘画工程".into());}
-    let stack=bytes(&mut zip,"stack.xml",(budget/8).min(2<<20),ctx)?;
+    let stack=bytes(&mut zip,"stack.xml",(free/4).min(2<<20),ctx)?;
+    let free=directory::xml_room(&stack,free)?;
     let tree=roxmltree::Document::parse_with_options(std::str::from_utf8(&stack).map_err(|_|ORA)?,
         roxmltree::ParsingOptions{allow_dtd:false,nodes_limit:16384}).map_err(|_|ORA)?;
     let root=tree.root_element();
@@ -272,8 +274,8 @@ pub(super) fn open<R:Read+Seek>(input:R,budget:usize,mode:Mode,ctx:&Context)->Re
     doc.layers.clear();doc.active=0;doc.paper=None;
     doc.dpi=number(root.attribute("xres"),72.0)?;
     let stack_node=root.children().find(|n|n.has_tag_name("stack")).ok_or(ORA)?;
-    let mut reader=Reader{doc,zip,ctx,id:0,pending:edges::Pending::default(),free:budget.saturating_sub(stack.len()*4+512*1024),
-        total:(budget as u64).saturating_mul(16).min(8u64<<30),warnings:vec![]};
+    let mut reader=Reader{doc,zip,ctx,id:0,pending:edges::Pending::default(),free,
+        total:(budget as u64).saturating_mul(24).min(16u64<<30),warnings:vec![]};
     if let Some(key)=root.attribute((NS,"profile")){
         match bytes(&mut reader.zip,key,(reader.free/4).min(8<<20),ctx){
             Ok(data) if !data.is_empty()&&confirm(&data,root.attribute((NS,"profile-hash"))).is_ok()=>{
@@ -303,9 +305,11 @@ pub(super) fn open<R:Read+Seek>(input:R,budget:usize,mode:Mode,ctx:&Context)->Re
         let n=source.seek(SeekFrom::End(0)).map_err(err)?;
         if n<=128<<20&&n*2<reader.free as u64{
             source.rewind().map_err(err)?;
-            let original=read_all(&mut source,n as usize,ctx)?;
+            let original=exact(&mut source,n as usize,ctx)?;
             reader.doc.assets.insert(ORIGINAL_KEY.into(),original.into());
-            note(&mut reader.warnings,"已在工程附件中保留原始 OpenRaster 文件");
+            reader.warnings.push("已在工程附件中保留原始 OpenRaster 文件".into());
+        }else{
+            reader.warnings.push("原始 OpenRaster 文件超过附件或内存上限，未嵌入工程。请单独保留来源文件".into());
         }
     }
     reader.doc.validate()?;

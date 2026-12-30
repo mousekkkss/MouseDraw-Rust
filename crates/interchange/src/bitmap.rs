@@ -107,10 +107,10 @@ fn png_rows<R:BufRead+Seek>(
     let mut d=png::Decoder::new_with_limits(source,limits);
     d.set_ignore_text_chunk(true);
     d.set_transformations(png::Transformations::EXPAND);
-    let info=d.read_header_info().map_err(err)?;
+    let info=d.read_header_info().map_err(png_error)?;
     let size=[info.width,info.height];
     safe_size(size)?;
-    let mut reader=d.read_info().map_err(err)?;
+    let mut reader=d.read_info().map_err(png_error)?;
     let info=reader.info();
     let orientation=info.exif_metadata.as_deref().and_then(Orientation::from_exif_chunk);
     options.animated=info.animation_control.is_some();
@@ -130,7 +130,7 @@ fn png_rows<R:BufRead+Seek>(
     let [w,h]=size;
     for y in 0..h{
         if y%16==0{ctx.checkpoint()?;}
-        let scan=reader.next_row().map_err(err)?.ok_or(BAD)?;
+        let scan=reader.next_row().map_err(png_error)?.ok_or(BAD)?;
         let samples=scan.data();
         if samples.len()!=w as usize*stride{return Err(BAD.into());}
         options.scan(l,w,[at[0],at[1].saturating_add(y as i32)],canvas.unwrap_or(size),free,|x|{
@@ -143,9 +143,22 @@ fn png_rows<R:BufRead+Seek>(
             if components<3{[v(0),v(0),v(0),alpha]}else{[v(0),v(1),v(2),alpha]}
         })?;
     }
-    reader.finish().map_err(err)?;
+    reader.finish().map_err(png_error)?;
     *free+=reserve;
     Ok(Some(Stats{size,depth:if wide{Depth::Sixteen}else{Depth::Eight},dpi,icc,profile_note,native:wide,animated:false}))
+}
+fn png_error(e:png::DecodingError)->String{
+    match e{png::DecodingError::LimitsExceeded=>LIMIT.to_owned(),e=>err(e)}
+}
+/// Read the non-interlaced PNG carried by a sequential archive member.
+/// Return None before touching any pixel if the general decoder is needed.
+pub(super) fn png_layer<'a,R:BufRead+Seek>(
+    source:&mut R,l:&mut Layer,at:[i32;2],size:[u32;2],free:&mut usize,ctx:&Context,
+    exterior:Option<&'a mut Exterior<'a>>,
+)->Result<Option<Stats>>{
+    png_rows(source,l,at,Some(size),free,ctx,&mut Options{
+        skip_icc:false,animated:false,exterior,
+    })
 }
 pub(super) fn density<R:BufRead+Seek>(src:&mut R,tag:[u8;8])->Option<f32>{
     let ppm=if tag.starts_with(&[255,216,255,224]){

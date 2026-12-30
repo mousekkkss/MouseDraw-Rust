@@ -23,7 +23,7 @@ impl Pending{
 #[cfg(test)]
 mod tests;
 
-fn capture(output:&mut Vec<u8>,size:Coord,x:i32,y:i32,row:&[Color],free:&mut usize)->Result<()>{
+pub(super) fn capture(output:&mut Vec<u8>,size:Coord,x:i32,y:i32,row:&[Color],free:&mut usize)->Result<()>{
     let extra=10+row.len()*8+if output.is_empty(){12}else{0};
     if output.len()+extra>strips::MAX{return Err(LIMIT.into());}
     *free=free.checked_sub(3*extra).ok_or(LIMIT)?;
@@ -59,11 +59,16 @@ impl<R:Read+Seek> Reader<'_,R>{
         let mut raw=Vec::new();
         let stats=bitmap::decode_layer(Cursor::new(data),l,at,size,&mut self.free,self.ctx,
             &mut |x,y,row,free|capture(&mut raw,size,x,y,row,free))?;
+        self.store_exterior(l,raw)?;
+        Ok(stats)
+    }
+
+    pub(super) fn store_exterior(&mut self,l:&mut Layer,raw:Vec<u8>)->Result<()>{
         if !raw.is_empty(){
             self.free+=raw.len()*3;
             let digest=hash(&raw,self.ctx)?;
             self.stage(l,"pixels",raw,digest)?;
         }
-        Ok(stats)
+        Ok(())
     }
 }
