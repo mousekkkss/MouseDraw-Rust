@@ -717,7 +717,15 @@ mod tests{
             let before=d.editor.revision();
             tap(&mut d,center,Source::Pen,7,1_100_000);
             settle(&mut d);
-            assert_ne!(d.editor.revision(),before);
+            // Virtual frames can complete before the raster worker is scheduled.
+            // Poll the real handoff without synthesising another pen-up or cancelling gestures.
+            let limit=Instant::now()+Duration::from_secs(5);
+            while d.paint.busy() {
+                assert!(Instant::now()<limit,"{layout:?} tap left {} inputs queued",d.paint.backlog());
+                std::thread::yield_now();
+                d.paint.poll(&mut d.editor,&mut d.timing);
+            }
+            assert_ne!(d.editor.revision(),before,"{layout:?} tap on the exposed canvas");
             assert!(!d.shell.options.pinned && d.pad_layer_strip());
             let current=d.editor.doc().active;
             let from=row(&d,1).thumb.center();
