@@ -72,7 +72,7 @@ impl Leaf {
             },
         }
     }
-    fn capture(layer: &Layer, coord: Coord, tile: Option<&Arc<Tile>>, opacity: u16,
+    fn capture(size: Coord, layer: &Layer, coord: Coord, tile: Option<&Arc<Tile>>, opacity: u16,
         vector:Option<(&mousedraw_canvas::Tiles,u16)>) -> Self {
         let mask = layer
             .mask
@@ -96,7 +96,7 @@ impl Leaf {
         };
         Self {
             color: tile.cloned(),
-            mask: mask.and_then(|plane| plane.tile(coord)).cloned(),
+            mask: mask.and_then(|_| layer.mask_tile(size,coord)),
             vector: vector.and_then(|(plane,_)|plane.tile(coord)).cloned(),
             style,
         }
@@ -391,7 +391,7 @@ impl Planner<'_> {
                         stack.leaves.push(Leaf::marker(SAVE));
                     }
                     stack.leaves.extend(child.leaves);
-                    let mut close = Leaf::capture(layer, coord, None, opacity,vector);
+                    let mut close = Leaf::capture(doc.dimensions(), layer, coord, None, opacity,vector);
                     close.style.mode |= CLOSE | flags | if replay { REPLAY } else { 0 };
                     stack.leaves.push(close);
                 }
@@ -443,7 +443,7 @@ impl Planner<'_> {
                 stack.base = base;
                 stack
                     .leaves
-                    .push(Leaf::capture(layer, coord, Some(tile), opacity,vector));
+                    .push(Leaf::capture(doc.dimensions(), layer, coord, Some(tile), opacity,vector));
                 Ok(())
             };
             if probes <= 1024 && probes as usize <= layer.pixels.len() * 3 {

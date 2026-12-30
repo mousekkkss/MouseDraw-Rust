@@ -13,11 +13,11 @@ pub(super) struct Reader<'a>{
     pub bounds_hint:Option<&'a dyn Fn()->Rect>,
 }
 pub(super) struct Mask<'a>{
-    layer:&'a Layer,raster:Option<Option<&'a [Color]>>,vector:Option<(Option<&'a [Color]>,u16)>,
+    layer:&'a Layer,raster:Option<Option<Arc<crate::Tile>>>,vector:Option<(Option<&'a [Color]>,u16)>,
 }
 impl Mask<'_>{
     pub fn at(&self,i:usize)->u16{
-        let a=self.raster.map_or(65535,|row|self.layer.mask_strength(row.map_or(self.layer.mask_default,|p|p[i][3])));
+        let a=self.raster.as_ref().map_or(65535,|row|self.layer.mask_strength(row.as_deref().map_or(self.layer.mask_default,|p|p.pixels()[i][3])));
         self.vector.map_or(a,|(row,base)|mul(a,row.map_or(base,|p|p[i][3])))
     }
     pub fn empty(&self)->bool{self.raster.is_none()&&self.vector.is_none()}
@@ -33,7 +33,7 @@ impl<'a> Reader<'a>{
         Self{doc,layer,raster,vector:crate::vector_mask::for_layer(doc,layer),before,group:None,bounds_hint:None}
     }
     pub fn mask(&self,key:Coord,before:bool)->Mask<'_>{
-        let raster=self.raster.filter(|_|self.before[0]==before).map(|m|m.tile(key).map(|v|v.pixels()));
+        let raster=self.raster.filter(|_|self.before[0]==before).map(|_|self.layer.mask_tile(self.doc.dimensions(),key));
         let vector=self.vector.filter(|_|self.before[1]==before).map(|(m,b)|(m.tile(key).map(|v|v.pixels()),b));
         Mask{layer:self.layer,raster,vector}
     }

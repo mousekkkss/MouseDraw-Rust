@@ -10,6 +10,7 @@ pub mod effect;
 pub mod style;
 mod style_bounds;
 pub mod vector_mask;
+pub mod feather;
 pub mod history;
 mod layers;
 mod reorder;

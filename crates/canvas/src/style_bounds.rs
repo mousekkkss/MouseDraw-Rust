@@ -8,11 +8,13 @@ impl Document{
     pub fn style_reach(&self)->(u32,bool){
         let mut max=0;let mut global=false;
         for layer in self.layers.iter().filter(|l|l.visible&&l.opacity>0){
-            let Some(program)=style::compiled(layer)else{continue;};
-            let mut padding=program.padding();
+            let halo = layer.mask_halo();
+            let program = style::compiled(layer);
+            if halo==0 && program.is_none(){continue;}
+            let mut padding=program.as_ref().map_or(0,|p|p.padding()).saturating_add(halo);
             for p in self.ancestors(layer.id){padding=padding.saturating_add(style::padding(p));}
             max=max.max(padding);
-            global|=program.needs_bounds()||program.full_surface();
+            global|=program.is_some_and(|p|p.needs_bounds()||p.full_surface());
         }
         (max,global)
     }

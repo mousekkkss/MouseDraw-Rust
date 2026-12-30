@@ -44,7 +44,8 @@ impl Region<'_> {
             // below them. They never add alpha to a transparent background.
             if !l.group && let Some(program)=crate::effect::compiled(l){
                 let mask=l.mask.as_ref().filter(|_|l.mask_enabled&&l.mask_density!=0);
-                let tile=mask.and_then(|mask|mask.tile(self.key));
+                let page=mask.and_then(|_|l.mask_tile(self.doc.dimensions(),self.key));
+                let tile=page.as_deref();
                 for (i,dst) in out.iter_mut().enumerate(){
                     let index=self.start+i;
                     let mut factor=if mask.is_some(){
@@ -99,7 +100,8 @@ impl Region<'_> {
             } else {
                 None
             };
-            let matte = mask.and_then(|m| m.tile(self.key));
+            let page = mask.and_then(|_| l.mask_tile(self.doc.dimensions(),self.key));
+            let matte = page.as_deref();
             let constant = if mask.is_some() && matte.is_none() {
                 mul(alpha, l.mask_strength(l.mask_default))
             } else {

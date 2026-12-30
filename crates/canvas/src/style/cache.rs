@@ -18,7 +18,7 @@ fn channels(l:&Layer)->[u16;4]{[l.opacity,l.fill_opacity,l.mask_density,l.mask_d
 struct Signature{
     id:LayerId,parent:Option<LayerId>,flags:[bool;5],channels:[u16;4],blend:Blend,
     paint:TilesToken,mask:Option<TilesToken>,vector:Option<TilesToken>,base:Option<u16>,
-    legacy:Option<Weak<str>>,adjustment:Option<Weak<str>>,
+    legacy:Option<Weak<str>>,adjustment:Option<Weak<str>>,feather:Option<Weak<str>>,
 }
 impl Signature{
     fn new(doc:&Document,l:&Layer)->Self{
@@ -26,6 +26,7 @@ impl Signature{
         Self{id:l.id,parent:l.parent,flags:flags(l),channels:channels(l),blend:l.blend,
             paint:l.pixels.token(),mask:l.mask.as_ref().map(Tiles::token),vector:vector.map(|(v,_)|v.token()),
             base:vector.map(|(_,a)|a),legacy:l.metadata.get(OLD_ROW).map(Arc::downgrade),
+            feather:l.metadata.get("psd.feather").map(Arc::downgrade),
             adjustment:l.metadata.get(crate::effect::ADJUSTMENT).map(Arc::downgrade)}
     }
     fn matches(&self,doc:&Document,l:&Layer)->bool{
@@ -33,6 +34,7 @@ impl Signature{
         self.id==l.id&&self.parent==l.parent&&self.flags==flags(l)&&self.channels==channels(l)&&self.blend==l.blend
             &&self.paint.matches(&l.pixels)&&same_plane(&self.mask,l.mask.as_ref())
             &&same_plane(&self.vector,vector.map(|(v,_)|v))&&self.base==vector.map(|(_,a)|a)
+            &&same(&self.feather,l.metadata.get("psd.feather"))
             &&same(&self.legacy,l.metadata.get(OLD_ROW))&&same(&self.adjustment,l.metadata.get(crate::effect::ADJUSTMENT))
     }
 }

@@ -6,64 +6,7 @@ pub enum Corner{#[default] Sharp, Round}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Modify{Border,Smooth,Expand,Contract,Feather}
 
-struct Kernel{r:usize,edge:f64,taps:Vec<f64>,passes:usize}
-impl Kernel{
-    fn new(s:f64,gauss:bool)->Self {
-        if !gauss{return Self{r:(s.round() as usize).max(1),edge:0.,taps:vec![],passes:1};}
-        if s<=4. {
-            let r=(s*4.).ceil() as usize;
-            let mut taps:Vec<f64>=(0..=r).map(|i|(-0.5*(i as f64/s).powi(2)).exp()).collect();
-            let sum=2.*taps.iter().sum::<f64>()-1.;
-            for v in &mut taps{*v/=sum;}
-            return Self{r,edge:0.,taps,passes:1};
-        }
-        // Three equal-variance continuous box passes. Solve the remaining
-        // variance at the last two taps, avoiding steps at integer sigma.
-        let n=(s.hypot(0.5)-0.5).floor();
-        let variance=s*s/3.;
-        let edge=((2.*n+1.)*(variance-n*(n+1.)/3.)/(2.*((n+1.).powi(2)-variance))).clamp(0.,1.);
-        Self{r:n as usize,edge,taps:vec![],passes:3}
-    }
-    fn halo(&self)->usize{self.passes*(self.r+usize::from(self.edge>0.))}
-    fn apply(&self, values:&mut [f64], [w,h]:[usize;2], keep:bool,work:Work<'_>)->Result<()> {
-        let r=self.r;
-        let pad=r+1;
-        let mut temp=vec![0.;w.max(h)+pad*2];
-        let divisor=(2*r+1) as f64+2.*self.edge;
-        for (count,len,step,pitch) in [(h,w,1,w),(w,h,w,1)]{
-            for _ in 0..self.passes{
-                for j in 0..count{
-                    if j%32==0{work.check()?;}
-                    let start=j*pitch;
-                    for i in 0..len{temp[pad+i]=values[start+i*step];}
-                    if keep{
-                        temp[..pad].fill(values[start]);
-                        temp[pad+len..pad*2+len].fill(values[start+step*(len-1)]);
-                    }else{
-                        temp[..pad].fill(0.);
-                        temp[pad+len..pad*2+len].fill(0.);
-                    }
-                    if self.taps.is_empty(){
-                        let mut total=temp[1..2*pad].iter().sum::<f64>();
-                        for i in 0..len{
-                            let enter=temp[i+2*pad];
-                            values[start+i*step]=(total+(temp[i]+enter)*self.edge)/divisor;
-                            total+=enter-temp[i+1];
-                        }
-                    }else{
-                        for i in 0..len{
-                            let k=i+pad;
-                            let mut sum=temp[k]*self.taps[0];
-                            for d in 1..=r {sum+=self.taps[d]*(temp[k-d]+temp[k+d]);}
-                            values[start+i*step]=sum;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
+use mousedraw_canvas::feather::Kernel;
 
 fn sharp(data:&mut [u16],[w,h]:[usize;2],r:usize,grow:bool,keep:bool,work:Work<'_>)->Result<()> {
     if r==0{return Ok(());}
@@ -193,9 +136,9 @@ pub fn modify(mask:&Selection, mode:Modify, amount:f32, keep:bool, corner:Corner
     if !amount.is_finite()||!(0.0..=512.0).contains(&amount){return Err(INVALID.into());}
     if amount==0.{return Ok(mask.clone());}
     let k=Kernel::new((amount as f64).max(0.1),mode==Modify::Feather);
-    let halo=if mode==Modify::Border{k.r.div_ceil(2)}else{k.halo()};
+    let halo=if mode==Modify::Border{k.radius().div_ceil(2)}else{k.halo()};
     let peak=if mode==Modify::Smooth{peak(mask,work)?}else{0.};
-    let smooth=|v:f64|word(((v-0.5*peak)*(2*k.r+1) as f64+0.5*peak).clamp(0.,peak));
+    let smooth=|v:f64|word(((v-0.5*peak)*(2*k.radius()+1) as f64+0.5*peak).clamp(0.,peak));
     let base=match mode{Modify::Border=>0,Modify::Smooth=>smooth(mask.base().into()),_=>mask.base()};
     let mut out=Selection::new(mask.size(),base);
     let [width,height]=mask.size().map(|n|n as usize);
@@ -218,7 +161,7 @@ pub fn modify(mask:&Selection, mode:Modify, amount:f32, keep:bool, corner:Corner
             let result=match mode {
                 Modify::Feather|Modify::Smooth=>{
                     let mut data=win.read::<f64>(mask);
-                    k.apply(&mut data,[w,h],keep,work)?;
+                    k.apply(&mut data,[w,h],keep,||work.check())?;
                     let mut row=vec![0u16;win.right-win.left];
                     for j in win.top..win.bottom{
                         for (o,&v) in row.iter_mut().zip(&data[j*w+win.left..j*w+win.right]){
@@ -229,12 +172,12 @@ pub fn modify(mask:&Selection, mode:Modify, amount:f32, keep:bool, corner:Corner
                     continue;
                 }
                 Modify::Border=>{
-                    let mut outer=win.extreme(mask,k.r/2,true,corner,keep,work)?;
-                    let inner=win.extreme(mask,k.r.div_ceil(2),false,corner,keep,work)?;
+                    let mut outer=win.extreme(mask,k.radius()/2,true,corner,keep,work)?;
+                    let inner=win.extreme(mask,k.radius().div_ceil(2),false,corner,keep,work)?;
                     for (v,u) in outer.iter_mut().zip(inner){*v=v.saturating_sub(u);}
                     outer
                 }
-                Modify::Expand|Modify::Contract=>win.extreme(mask,k.r,mode==Modify::Expand,corner,keep,work)?,
+                Modify::Expand|Modify::Contract=>win.extreme(mask,k.radius(),mode==Modify::Expand,corner,keep,work)?,
             };
             for j in win.top..win.bottom{
                 put_row(&mut out,x as u32,(j+y0) as u32,&result[j*w+win.left..j*w+win.right],local)?;

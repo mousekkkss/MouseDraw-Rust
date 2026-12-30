@@ -125,6 +125,10 @@ impl<R:Read+Seek> Reader<'_,R>{
                 }
             }
             l.mask=Some(m.pixels);
+            if let Some(value)=n.attribute((NS,"mask-feather")){
+                let radius=value.parse::<f64>().map_err(|_|BAD_EXT)?;
+                l.set_mask_feather(radius)?;
+            }
         }else if n.attribute((NS,"mask-hash")).is_some(){return Err(BAD_EXT.into());}
         if let Some(src)=n.attribute((NS,"object")){
             let data=bytes(&mut self.zip,src,object::CAP.min(self.free/4),self.ctx)?;
@@ -358,7 +362,7 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
                 let value=if merge{
                     let v=cache.map_or(65535,|(tiles,base)|tiles.tile(tiles::coord(x,y))
                         .map_or(base,|t|t.pixels()[tiles::offset(x,y)][3]));
-                    mul(l.mask_weight(x,y),v)
+                    mul(l.mask_weight_at(doc.dimensions(),x,y),v)
                 }else{raw_mask(l,x,y)};
                 pixels[x as usize]=[0,0,0,value^base];
             },
@@ -374,7 +378,7 @@ fn image<W:Write+Seek>(zip:&mut ZipWriter<W>,key:&str,src:Source<'_>,doc:&Docume
                         let base=cache.map_or(65535,|(_,a)|a);
                         for (i,c) in part.iter_mut().enumerate(){
                             let v=tile.map_or(base,|p|p.pixels()[at+i][3]);
-                            c[3]=mul(c[3],mul(l.mask_weight(x+i as u32,y),v));
+                            c[3]=mul(c[3],mul(l.mask_weight_at(doc.dimensions(),x+i as u32,y),v));
                         }
                     }
                     x+=row.len() as u32;
@@ -444,6 +448,9 @@ fn stack<W:Write+Seek>(
             let check=image(zip,&src,Source::Mask(l,base,merge),doc,ctx)?;
             text.push_str(&format!(r#" md:mask="{src}" md:mask-hash="{check}" md:mask-codec="xor16" md:mask-default="{base}" md:mask-density="{}" md:mask-disabled="{}" md:mask-unlinked="{}""#,
                 if merge{65535}else{l.mask_density},u8::from(!merge&&!l.mask_enabled),u8::from(!l.mask_linked)));
+            if !merge && l.mask_feather()>0. {
+                text.push_str(&format!(r#" md:mask-feather="{}""#,l.mask_feather()));
+            }
         }
         if l.group{
             if let Some(data)=appearance{data.write(zip,l,text,"","",ctx)?;}

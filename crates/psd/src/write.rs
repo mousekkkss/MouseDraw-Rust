@@ -203,7 +203,8 @@ fn resources<W:Write+Seek>(w:&mut Output<W>,doc:&Document,layers:&[Part<'_>],ext
 }
 fn layer_mask<W:Write+Seek>(w:&mut Output<W>,l:&Layer,mask:Bounds,p:&Part<'_>)->Res<()>{
     let user=l.mask.is_some()&&(!p.generated()||p.real.is_some());
-    let feather=l.metadata.get("psd.feather").and_then(|s|s.parse::<f64>().ok()).filter(|v|user&&v.is_finite()&&*v>0.);
+    let radius=l.mask_feather();
+    let feather=(user&&radius>0.).then_some(radius);
     let density=user&&l.mask_density!=ONE;
     let vector_density=p.vector.as_ref().map_or(255,|v|v.density);
     let vector_feather=p.vector.as_ref().map_or(0.,|v|v.feather);

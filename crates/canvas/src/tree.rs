@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 impl Layer {
+    /// Density-adjusted source mask before spatial feathering. Compositors
+    /// should use mask_weight_at with the document extent.
     pub fn mask_weight(&self, x: u32, y: u32) -> u16 {
         if !self.mask_enabled {
             return u16::MAX;
@@ -168,6 +170,7 @@ impl Editor {
             if !reveal {
                 mask.invert();
             }
+            d.active_mut().set_mask_feather(0.)?;
             mask.install_mask(d.active_mut());
             d.edit_mask = true;
             Ok(())
@@ -181,6 +184,7 @@ impl Editor {
                 "删除蒙版"
             },
             |d| {
+                let extent = d.dimensions();
                 let l = d.active_mut();
                 if l.locked || l.mask.is_none() || apply && (l.group || crate::effect::protected(l)) {
                     return Err("当前层无法应用此蒙版操作".into());
@@ -188,7 +192,8 @@ impl Editor {
                 if apply {
                     let mut out = Tiles::default();
                     for (key, p) in l.pixels.iter() {
-                        let mask = l.mask.as_ref().and_then(|v| v.tile(key));
+                        let page = l.mask_tile(extent,key);
+                        let mask = page.as_deref();
                         let mut block = p.pixels().to_vec();
                         for (i, pixel) in block.iter_mut().enumerate() {
                             let alpha = mask.map_or(l.mask_default, |page| page.pixels()[i][3]);
@@ -202,6 +207,7 @@ impl Editor {
                     }
                     l.pixels = out;
                 }
+                l.set_mask_feather(0.)?;
                 l.mask = None;
                 d.edit_mask = false;
                 Ok(())

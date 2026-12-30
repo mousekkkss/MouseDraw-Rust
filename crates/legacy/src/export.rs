@@ -200,6 +200,9 @@ fn fields(
     fraction(row, "opacity", layer.opacity);
     fraction(row, "fillOpacity", layer.fill_opacity);
     fraction(row, "maskDensity", layer.mask_density);
+    if layer.mask.is_some() && layer.mask_feather()>0. {
+        row["maskFeather"] = json!(layer.mask_feather());
+    }
     if layer.group && layer.passthrough {
         if layer.blend != Blend::Normal {
             return Err(RANGE.into());
