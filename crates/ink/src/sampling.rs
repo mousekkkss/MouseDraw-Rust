@@ -61,6 +61,7 @@ impl Brush {
             || self.controls.mirror_jitter != [false; 2]
             || self.controls.pigment_jitter != [0.; 2]
             || self.rolls_unmixed_background()
+            || self.controls.contact_wash
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;

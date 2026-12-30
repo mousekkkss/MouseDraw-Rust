@@ -9,6 +9,35 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 mod abr_transfer;
 
 #[test]
+fn desktop_advanced_wetness_with_no_painter_uses_contact_pickup_only_for_live_sections() {
+    let mut raw = json!({"tip":"round","wet":0.5,"size":14,"smoothing":0,
+        "advanced":{"enabled":true,"color":{"enabled":true,"hue":34}}});
+    for painter in [None,Some(false),Some(true)] {
+        if let Some(enabled) = painter {
+            raw["painter"] = json!({"enabled":enabled,"version":1});
+        }
+        for advanced in [true,false] {
+            raw["advanced"]["color"]["enabled"] = json!(advanced);
+            let preset = legacy_parameters(&raw).unwrap();
+            let expected = advanced && painter!=Some(true);
+            assert_eq!(preset.controls.contact_wash,expected);
+            for high in [false,true] {
+                let resolved = preset.clone().for_precision(high);
+                assert_eq!(resolved.contact_wash(),expected);
+                if advanced {
+                    assert_eq!(resolved.sampling,mousedraw_ink::Sampling::Native);
+                    assert_eq!(resolved.supports_ink6(),!expected);
+                }
+            }
+        }
+    }
+    raw["painter"]["enabled"] = json!(false);
+    raw["advanced"]["color"]["enabled"] = json!(true);
+    raw["wet"] = json!(0);
+    assert!(!legacy_parameters(&raw).unwrap().controls.contact_wash);
+}
+
+#[test]
 fn desktop_colour_controls_keep_painter_rolls_even_with_explicit_zeroes() {
     let mut raw = json!({
         "name":"Colour rolls","tip":"round","pressureSize":false,

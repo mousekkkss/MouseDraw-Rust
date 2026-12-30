@@ -79,6 +79,10 @@ pub struct Controls {
     /// Each channel follows its matching primary roll at the same contact.
     #[serde(skip_serializing_if = "no_pigment", serialize_with = "write_extra")]
     pub pigment_jitter: [f32; 2],
+    /// Advanced desktop wetness without the painter reservoir. Sample one
+    /// original layer pixel at each scattered contact after colour dynamics.
+    #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
+    pub contact_wash: bool,
 }
 
 fn no_pigment(scales: &[f32; 2]) -> bool {
@@ -125,6 +129,7 @@ impl<'de> Deserialize<'de> for Controls {
                 wet_edges: None, paper_recipe: None, smudge_flow: None,
                 mirror_jitter: [false; 2],
                 pigment_jitter: [0.; 2],
+                contact_wash: false,
             });
         }
         #[derive(Default, Deserialize)]
@@ -153,6 +158,7 @@ impl<'de> Deserialize<'de> for Controls {
             smudge_flow: Option<f32>,
             mirror_jitter: [bool; 2],
             pigment_jitter: [f32; 2],
+            contact_wash: bool,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -169,6 +175,7 @@ impl<'de> Deserialize<'de> for Controls {
             smudge_flow: c.smudge_flow,
             mirror_jitter: c.mirror_jitter,
             pigment_jitter: c.pigment_jitter,
+            contact_wash: c.contact_wash,
         })
     }
 }
@@ -192,6 +199,7 @@ impl Default for Controls {
             wet_edges: None, paper_recipe: None, smudge_flow: None,
             mirror_jitter: [false; 2],
             pigment_jitter: [0.; 2],
+            contact_wash: false,
         }
     }
 }

@@ -325,7 +325,7 @@ impl Cursor {
             dab.y = point.y;
             dab.break_before = self.edge.is_none() && base > 0.;
             if pen.tool == Tool::Brush && b.uses_liquid() && !dst.mask_paint() {
-                self.liquid.pick(b, &mut dab, |x,y| sheet.originals.read(dst,x,y), dst.size());
+                self.liquid.pick(b, &mut dab, pen.color, |x,y| sheet.originals.read(dst,x,y), dst.size());
                 dab.opacity = b.opacity * dab.flow;
             }
             let width = (2. * f64::from(dab.radius) * f64::from(dab.ratio)).clamp(0.5, 4100.);

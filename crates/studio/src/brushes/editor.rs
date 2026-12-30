@@ -877,12 +877,21 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                     .on_hover_text("低流量或开启压感流量时，单笔浓度取每个位置曾达到的最高值。");
             });
             fraction(ui, "湿度", &mut b.wetness);
+            if tool == Tool::Brush {
+                ui.checkbox(&mut b.controls.contact_wash, "逐印湿色")
+                    .on_hover_text("散布后的每个笔印从当前图层取一点底色，保留 62% 的上次颜料。");
+            }
             fraction(ui, "混色", &mut b.color_pickup);
             fraction(ui, "稀释", &mut b.dilution);
             fraction(ui, "颜料负载", &mut b.pigment_load);
-            fraction(ui, "拖拽", &mut b.drag);
-            fraction(ui, "取色模糊", &mut b.pickup_blur);
+            ui.add_enabled_ui(tool != Tool::Brush || !b.contact_wash(), |ui| {
+                fraction(ui, "拖拽", &mut b.drag);
+                fraction(ui, "取色模糊", &mut b.pickup_blur);
+            });
             ui.checkbox(&mut b.wet_alpha, "拾取透明度");
+            if tool == Tool::Brush && b.controls.contact_wash {
+                ui.small("逐印湿色需要湿度大于零。混色、稀释和拾取透明度优先使用原有混色方式。");
+            }
             fraction(ui, "颜料耗尽", &mut b.dryout);
             ui.strong("笔尖深浅曲线");
             ui.push_id("material-profile",|ui|curve_graph(ui,&mut b.controls.head_profile,&mut cat.curve_drag));

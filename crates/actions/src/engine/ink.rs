@@ -61,6 +61,9 @@ pub(super) fn supports(v: &Value) -> bool {
     {
         return false;
     }
+    if inputs.get("contact_wash").is_some_and(|flag| !flag.is_boolean()) {
+        return false;
+    }
     if !inputs["smudge_flow"].is_null()
         && !inputs["smudge_flow"].as_f64().is_some_and(|v| (0. ..=1.).contains(&v)) {
         return false;

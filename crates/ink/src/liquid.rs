@@ -76,10 +76,18 @@ impl Brush {
     #[inline]
     pub(crate) fn classic_wash(&self) -> bool {
         self.sampling != crate::Sampling::Native
+            && !self.controls.contact_wash
             && self.wetness > 0.
             && self.color_pickup == 0.
             && self.dilution == 0.
             && !self.wet_alpha
+    }
+
+    /// The desktop advanced walker without a painter reservoir picked up
+    /// the local pixel after scatter and after each individual colour roll.
+    pub fn contact_wash(&self) -> bool {
+        self.controls.contact_wash && self.wetness > 0.
+            && self.color_pickup == 0. && self.dilution == 0. && !self.wet_alpha
     }
 }
 
@@ -88,11 +96,17 @@ impl Brush {
 /// Copy this state for a speculative prediction.
 /// The callback must read the immutable layer as it was before pointer-down.
 #[derive(Clone, Copy, Default)]
-pub struct PreviewLiquid(Liquid);
+pub struct PreviewLiquid(Liquid, Option<Color>);
 
 impl PreviewLiquid {
+    /// For solid colours the first contact already carries the foreground.
+    /// Use with_foreground when an authored colour ramp can alter that dab.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_foreground(color: Color) -> Self {
+        Self(Liquid::default(), Some(color))
     }
 
     pub fn mix(
@@ -103,7 +117,8 @@ impl PreviewLiquid {
         size: [u32; 2],
     ) -> Dab {
         if brush.uses_liquid() {
-            self.0.pick(brush, &mut dab, sample, size);
+            let foreground = self.1.unwrap_or(dab.color);
+            self.0.pick(brush, &mut dab, foreground, sample, size);
             dab.opacity = brush.opacity * dab.flow;
         }
         dab
@@ -111,27 +126,32 @@ impl PreviewLiquid {
 }
 
 impl Liquid {
-    fn classic(
+    fn wash(
         &mut self,
         brush: &Brush,
         dab: &mut Dab,
+        initial: Option<Color>,
         mut read: impl FnMut(u32, u32) -> Color,
         [w, h]: [u32; 2],
     ) {
-        // These coordinates belong to the filtered stroke. Neither a tip's
-        // random displacement nor a symmetry arm changes the source pixel.
+        // A classic cluster supplies its common centre and group index.
+        // Advanced wash samples every scattered contact at its own position.
         let pickup = dab.pickup.take().unwrap_or(crate::Pickup {
             source: [dab.x, dab.y],
             count: 0,
         });
         let [x, y] = pickup.source;
-        if brush.hue_jitter != 0. || x < 0. || y < 0. || x >= w as f32 || y >= h as f32 {
+        if (initial.is_none() && brush.hue_jitter != 0.)
+            || x < 0. || y < 0. || x >= w as f32 || y >= h as f32 {
             return;
         }
         let [r, g, b, _] = dab.color.map(f64::from);
         let foreground = [r, g, b];
         let first = self.supply.is_none();
-        let paint = self.supply.get_or_insert(foreground);
+        let paint = self.supply.get_or_insert_with(|| match initial {
+            None => foreground,
+            Some([r,g,b,_]) => [r,g,b].map(f64::from),
+        });
         if pickup.count == 0 || first {
             let pixel = read(x as u32, y as u32).map(f64::from);
             let wet = f64::from(brush.wetness) * pixel[3] / 65535.;
@@ -153,14 +173,16 @@ impl Liquid {
         &mut self,
         brush: &Brush,
         dab: &mut Dab,
+        foreground: Color,
         mut read: impl FnMut(u32, u32) -> Color,
         [w, h]: [u32; 2],
     ) {
         // The preview caller may still hold the unresolved source preset.
         // Its sampler has already chosen the target-depth walker and added
         // the marker only when that walker is the classic wet pen.
-        if dab.pickup.is_some() || (brush.classic() && brush.classic_wash()) {
-            self.classic(brush, dab, read, [w, h]);
+        let contact = brush.contact_wash();
+        if contact || dab.pickup.is_some() || (brush.classic() && brush.classic_wash()) {
+            self.wash(brush, dab, contact.then_some(foreground), read, [w, h]);
             return;
         }
         let distance = dab.distance;

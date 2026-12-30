@@ -849,6 +849,29 @@ mod tests {
     }
 
     #[test]
+    fn primary_contact_wash_survives_pausing_advanced_colour_and_reopening() {
+        let mut cat = Catalogue::new(Path::new(""));
+        let mut d = open(&mut cat);
+        d.value.brush.wetness = 0.63;
+        d.value.brush.color_pickup = 0.;
+        d.value.brush.dilution = 0.;
+        d.value.brush.wet_alpha = false;
+        d.value.brush.controls.contact_wash = true;
+        d.value.brush.hue_jitter = 0.31;
+        d.value.switch(8, false);
+        let live = cat.apply_draft(&d,false).unwrap();
+        assert!(live.contact_wash());
+        assert_eq!(live.hue_jitter,0.);
+        let data = serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices = serde_json::from_slice(&data).unwrap();
+        let mut restored = open(&mut cat);
+        assert!(restored.value.effective().contact_wash());
+        restored.value.switch(8,true);
+        assert_eq!(restored.value.effective().hue_jitter,0.31);
+        assert!(restored.value.effective().contact_wash());
+    }
+
+    #[test]
     fn independent_mirror_and_colour_rolls_follow_their_section_switches() {
         let mut cat = Catalogue::new(Path::new(""));
         let mut d = open(&mut cat);

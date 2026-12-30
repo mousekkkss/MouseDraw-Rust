@@ -87,7 +87,7 @@ fn paint_surface(
         // The pen updates its reservoir once per impression. Previews seed
         // a private copy from the current confirmed prefix. A predicted dab
         // can never feed pigment back to the pen or real input filter.
-        let mut liquid = PreviewLiquid::new();
+        let mut liquid = PreviewLiquid::with_foreground(spec.color);
         let mut tint = |d: &Dab| {
             liquid.mix(
                 &spec.brush,

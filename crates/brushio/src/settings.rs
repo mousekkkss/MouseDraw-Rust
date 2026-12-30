@@ -831,6 +831,10 @@ fn read_mouse(raw: &Value, budget: &mut Budget, parameters: bool) -> Parse<Prese
         Sampling::Legacy
     };
     b.classic_random = matches!(b.sampling, Sampling::Classic | Sampling::Legacy);
+    // Older advanced tips without the painter model transported colour
+    // at the scattered contact, not the centre of the particle group.
+    b.controls.contact_wash = b.sampling == Sampling::Native
+        && b.wetness > 0. && !flag(painter,"enabled");
     // Old JSON keeps the authored curve even with its checkbox off.
     // An omitted flag remains compatible with curve-only presets.
     let mut inactive=super::InactivePressure::default();

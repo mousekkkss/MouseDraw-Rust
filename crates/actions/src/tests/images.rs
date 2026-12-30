@@ -37,6 +37,24 @@ fn local_ink_reopens_without_embedded_images_and_renders_identically_at_both_dep
 }
 
 #[test]
+fn contact_wash_is_an_optional_strict_action_flag() {
+    let mut b = pictured();
+    b.wetness = 0.66;
+    b.hue_jitter = 0.91;
+    let (_, old) = recorded(&b);
+    assert!(old["native"]["brush"]["controls"].get("contact_wash").is_none());
+    b.controls.contact_wash = true;
+    let (_, current) = recorded(&b);
+    assert_eq!(old["localImages"],current["localImages"]);
+    assert_replays(b);
+    for bad in [json!(null),json!(1),json!([true]),json!("true")] {
+        let mut op = current.clone();
+        op["native"]["brush"]["controls"]["contact_wash"] = bad;
+        assert!(!Step::new("逐印湿色参数损坏",op).available());
+    }
+}
+
+#[test]
 fn stored_colour_rolls_replay_with_and_without_each_channel() {
     let mut b = pictured();
     b.saturation_jitter = 0.18;

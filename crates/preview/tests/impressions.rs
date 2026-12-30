@@ -588,6 +588,55 @@ fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
     }
 }
 
+// Geometry and dynamic tint from PreviewSampler precede the display pickup.
+// Compare the sampled overlay with real commits on each side of the split.
+fn compare_contact_wash(gpu: &mut TestGpu,depth:Depth) {
+    use mousedraw_ink::{Contact,PreviewSampler};
+    let mut doc = stack([255,0,0,255],[0,255,0,255]);
+    doc.depth = depth;
+    let mut b = Brush {
+        size:16., hardness:1., pressure_size:false, spacing:1.,
+        wetness:0.5, pickup_blur:1., sample_lower:true,
+        hue_shift:0.41,hue_jitter:0.63, contact:Contact::Legacy,
+        ..Default::default()
+    };
+    b.controls.contact_wash = true;
+    let s = spec(b.for_precision(depth == Depth::Sixteen));
+    let mut geometry = PreviewSampler::new(s.brush.clone(),Tool::Brush,s.color,s.seed,doc.dimensions());
+    let mut real = Editor::new(doc.clone());
+    assert!(real.begin(s.clone()));
+    let mut raw = vec![];
+    let start = InkPoint::new(18.5,28.5,1.,1000);
+    let next = InkPoint::new(34.5,28.5,1.,9000);
+    let first = real.push(start);
+    real.cancel();
+    assert!(real.doc().active_layer().pixels.same(&doc.active_layer().pixels));
+    assert!(real.begin(s.clone()));
+    assert_eq!(real.push(start),first);
+    geometry.push_into(start,&mut raw);
+    assert_eq!(raw.len(),1);
+    assert_ne!(raw[0].color,s.color);
+    let partial = real.doc().clone();
+    real.push(next);
+    geometry.push_into(next,&mut raw);
+    assert_eq!(raw.len(),2);
+    real.end();
+    for (split,current) in [(0,&doc),(1,&partial)] {
+        let image = gpu.draw(|p| {
+            p.rect_filled(Rect::from_min_max(VIEW[0],VIEW[2]),0.,egui::Color32::RED);
+            mousedraw_preview::paint_liquid_with_baseline(
+                p,&s,current,VIEW,&raw[..split],&raw[split..],&[],&doc.active_layer().pixels,
+            );
+        });
+        for &x in &[18_u32,34][split..] {
+            let expected=mousedraw_canvas::rgba8(mousedraw_canvas::sample(real.doc(),x,28,false));
+            let shown=image[(28*N+x) as usize];
+            assert!(shown.iter().zip(expected).all(|(a,b)|a.abs_diff(b)<=2),
+                "wet contact {depth:?} split {split} x {x} expected {expected:?}, saw {shown:?}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a GPU or the CI Vulkan software adapter"]
 fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
@@ -595,6 +644,9 @@ fn erase_and_drag_use_confirmed_layers_without_rectangle_or_color_leaks() {
     use mousedraw_ink::Dab;
     use mousedraw_preview::paint_liquid;
     let mut gpu = pollster::block_on(TestGpu::new());
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        compare_contact_wash(&mut gpu,depth);
+    }
     let red = [255, 0, 0, 255];
     let green = [0, 255, 0, 255];
     let hidden = [255, 0, 255, 0];

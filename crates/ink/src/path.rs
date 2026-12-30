@@ -562,6 +562,7 @@ impl Stroke {
                         liquid.pick(
                             brush,
                             &mut mark.dab,
+                            self.color,
                             |x, y| raster.originals.read(surface, x, y),
                             surface.size(),
                         );
@@ -980,6 +981,7 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
         let frame = brush.frame(signals, self.seed, &mut self.cursor.streams);
         self.cursor.last_center = Some([point.x, point.y]);
         let wash = self.tool == Tool::Brush && brush.classic_wash();
+        let local_wash = self.tool == Tool::Brush && brush.contact_wash();
         // Pass the interpolated sensor pose to this contact only. It need
         // not inflate the retained preview history or the wire format.
         let tilt = [point.tilt_x, point.tilt_y];
@@ -1000,8 +1002,9 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid, [f32; 2])> Walker<'_, F> {
             if mark.dab.opacity > 0.0 {
                 self.cursor.break_before=false;
                 (self.emit)(mark, prior, &mut self.cursor.liquid, tilt);
-            } else if wash && copy == 0 {
-                // A zero-transfer centre still samples the pigment once.
+            } else if local_wash || (wash && copy == 0) {
+                // A transparent contact still advances pigment. Classic
+                // groups read once, advanced wash reads each local sample.
                 (self.emit)(mark, prior, &mut self.cursor.liquid, tilt);
             }
         }
