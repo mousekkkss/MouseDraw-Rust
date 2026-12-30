@@ -206,6 +206,14 @@ impl Desk {
                     self.lan.minutes = policy.seconds % 60 == 0;
                 }
                 Reply::Status(state) => {
+                    if state.rat.review.as_ref().is_some_and(|new|s.status.rat.review.as_ref().is_none_or(|old|old.nonce!=new.nonce)){
+                        self.message="设备申请 Rat 生图，请在「局域网同步」中核对用途和可能的费用".into();
+                        self.lan.hint=self.message.clone();
+                    }
+                    if state.rat.peer!=s.status.rat.peer&&state.rat.peer.is_none()&&s.status.rat.may_have_submitted(){
+                        self.message="Rat 共享已结束，请在电脑端检查原任务，可能已产生费用".into();
+                        self.lan.hint=self.message.clone();
+                    }
                     if state.local_conflict && !s.status.local_conflict {
                         self.message = "协作遇到冲突，已保留本机画面。请在局域网同步中处理".into();
                     }

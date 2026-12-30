@@ -259,13 +259,29 @@ impl Desk {
         }
         if host {
             for &id in &status.devices {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(format!("设备 {id}    已连接"));
                     if ui.button("断开").clicked() {
                         self.lan.command(Cmd::Kick(id));
                     }
+                    if status.rat.peer==Some(id){
+                        if action(ui,"停止共享 Rat",true,false){
+                            self.lan.rat_revoke(id);
+                        }
+                    }else if self.lan.rat_port().is_some()&&status.rat.eligible.contains(&id)
+                        &&action(ui,"共享 Rat 目录",status.rat.peer.is_none(),false){
+                        self.lan.rat_offer(id);
+                    }
                 });
             }
+            if let Some(port)=self.lan.rat_port()&&!status.rat.eligible.is_empty(){
+                ui.weak(format!("Rat · 本机端口 {port}　一次只向一台设备共享模型列表和预览。每次生图需电脑另行确认。"));
+            }
+            if let Some(peer)=status.rat.peer{
+                self.rat_review(ui,peer,&status.rat);
+            }
+        }else if status.rat.peer.is_some(){
+            ui.weak("电脑已开放 Rat 图片服务。可在 AI 工作台选用，提交后请在电脑端核对费用。");
         }
         if let Some(why) = &status.conflict {
             ui.colored_label(color(ui).accent, why);
@@ -352,6 +368,44 @@ impl Desk {
                 stats.duplicates, stats.retries, stats.repairs, stats.conflicts
             ));
         });
+    }
+    fn rat_review(&mut self,ui:&mut Ui,peer:Peer,s:&rat::Snapshot){
+        use mousedraw_generation::rat::relay::Stage;
+        if let Some(request)=s.review.as_deref(){
+            card(ui).show(ui,|ui|{
+                ui.strong(format!("设备 {peer} 申请生成　编号 {}",request.reference));
+                let mode=match request.mode.as_str(){"image"=>"图生图","inpaint"=>"局部重绘",_=>"文生图"};
+                ui.label(format!("{} · {mode}　{} × {} px",request.workflow,request.width,request.height));
+                ui.label(format!("模型　{}",request.model));
+                ui.label(format!("LoRA {} 个　参考图 {} 张　种子 {}",request.loras,request.refs,request.seed));
+                if !request.prompt.is_empty(){
+                    ui.collapsing("查看提示词摘要",|ui|{ui.label(&request.prompt);});
+                }
+                ui.colored_label(color(ui).accent,format!("采样 {} 次，共 {} 步。Rat 可能将图片和提示词发送到云端，RunPod 可能计费。",request.samples,request.steps));
+                ui.weak("90 秒内未确认会自动拒绝。结束共享无法撤回已产生的费用。");
+                ui.push_id(request.nonce,|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        if action(ui,"拒绝",true,false){
+                            self.lan.rat_decide(peer,request.nonce,false);
+                        }
+                        if action(ui,"确认本次生成",true,true){
+                            self.lan.rat_decide(peer,request.nonce,true);
+                        }
+                    });
+                });
+            });
+        }else if let Some(r)=&s.receipt{
+            let status=match r.stage{
+                Stage::Review=>"等待确认",
+                Stage::Approved=>"已确认，正在复核生成参数",
+                Stage::Submitting=>"正在确认提交状态，请勿重复生成",
+                Stage::Accepted=>"已受理，等待结果",
+                Stage::Returned=>"已取得候选，请在原设备核对接收结果",
+                Stage::Declined=>"已拒绝或超时，未提交",
+                Stage::CheckService=>"请在 Rat 核对本次任务，可能已计费，请勿重复提交",
+            };
+            ui.label(format!("Rat　{}　{status}",r.reference));
+        }
     }
     fn assist_panel(&mut self, ui: &mut Ui, status: &Status, host: bool) {
         ui.separator();

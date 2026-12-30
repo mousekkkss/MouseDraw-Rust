@@ -62,6 +62,7 @@ pub struct Desk {
     pub controls: crate::gesture::Controls,
     pub focus: bool,
     pub rulers: bool,
+    pub tracing:mousedraw_rulers::Rulers,
     pub grid: bool,
     pub brush_open: bool,
     pub history_open: bool,
@@ -172,6 +173,7 @@ impl Desk {
             controls: Default::default(),
             focus: false,
             rulers: false,
+            tracing: Default::default(),
             grid: false,
             brush_open: false,
             history_open: false,
@@ -239,6 +241,8 @@ impl Desk {
         }
     }
     pub fn interrupt(&mut self) {
+        self.cancel_ruler_drag();
+        self.input.trace=None;
         self.geometry_interrupt();
         self.paths_interrupt();
         self.retouch_interrupt();
@@ -386,6 +390,7 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.dismiss_editor() { return; }
+                if self.cancel_ruler_drag(){return;}
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
                 if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {

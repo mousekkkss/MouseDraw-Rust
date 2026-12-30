@@ -8,6 +8,7 @@ pub(super) const DATA: u8 = 1;
 pub(super) const SIGNAL: u8 = 2;
 pub(super) const IMAGE: u8 = 3;
 pub(super) const FILES: u8 = 4;
+pub(super) const RAT: u8 = 5;
 pub(super) const PROTOCOL: &str = "对端协作数据无效或版本不兼容";
 const CONGESTED: &str = "同步通道繁忙，正在保留本机修改并重新对账";
 pub(super) const PIECE: usize = 256 << 10;
@@ -47,6 +48,7 @@ impl Note {
 }
 pub(super) struct Link {
     pub id: Peer,
+    pub rat_capable: bool,
     pub device: Option<u64>,
     pub decoder: mousedraw_coop::Decoder,
     out: VecDeque<Vec<u8>>,
@@ -69,6 +71,7 @@ impl Link {
         let now = Instant::now();
         Self {
             id,
+            rat_capable: false,
             device: None,
             decoder: mousedraw_coop::Decoder::new(budget),
             out: VecDeque::new(),
@@ -111,7 +114,32 @@ impl Link {
         if matches!(note, Note::Point(..)) && !self.out.is_empty() {
             return Ok(());
         }
+        if let Note::Policy(_) = note {
+            // Older peers ignore unknown fields of the existing Policy object.
+            // Never send a new message kind until the peer advertises support.
+            let mut data=serde_json::to_value(note).map_err(|_|PROTOCOL)?;
+            data["Policy"]["ratRelay"]=1.into();
+            return self.enqueue(SIGNAL,serde_json::to_vec(&data).map_err(|_|PROTOCOL)?);
+        }
         self.enqueue(SIGNAL, serde_json::to_vec(&note).map_err(|_| PROTOCOL)?)
+    }
+    pub fn clear_rat(&mut self){
+        self.out.retain(|data|{
+            if data.first()==Some(&RAT){
+                self.bytes=self.bytes.saturating_sub(data.len());
+                false
+            }else{true}
+        });
+    }
+    pub fn revoke_rat(&mut self,mut data:Vec<u8>){
+        // A single small revocation must fit even when the normal frame
+        // budget is full. Keep it behind any outstanding handshake traffic.
+        self.clear_rat();
+        if data.len()<=64{
+            data.insert(0,RAT);
+            self.bytes+=data.len();
+            self.out.push_back(data);
+        }
     }
     pub fn send(&mut self, msg: &Message, budget: usize) -> Result<()> {
         let frames = msg.frames(budget)?;

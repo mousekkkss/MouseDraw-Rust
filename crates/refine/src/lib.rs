@@ -9,6 +9,8 @@ use serde_json::{Value,json};
 use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,Mutex}};
 
 mod album;
+mod patch;
+pub use patch::{Anchor,Patch};
 mod codec;
 mod guards;
 mod layers;

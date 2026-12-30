@@ -8,6 +8,7 @@ impl Worker {
         self.retry_at = Some(Instant::now() + Duration::from_millis(500 << self.failures.min(6)));
     }
     fn detach(&mut self, link: Link) {
+        self.rat.detach(link.id);
         if let Some(device) = link.device {
             if let State::Host(h) = &mut self.state {
                 h.disconnect(device);
@@ -87,7 +88,24 @@ impl Worker {
         let device = l.device.ok_or(PROTOCOL)?;
         match tag {
             FILES => self.files.from_peer(l.id, device, data),
-            SIGNAL => self.note(l, device, Note::decode(data)?),
+            RAT=>{
+                if let Err(reason)=self.rat.receive(l,device,self.state.host(),self.budget,data){
+                    // An invalid optional service must not interrupt drawing
+                    // or force a replay of unrelated document operations.
+                    self.hint(reason);
+                    self.report=true;
+                }
+                Ok(())
+            }
+            SIGNAL=>{
+                let note=Note::decode(data)?;
+                if self.state.host()&&matches!(note,Note::Policy(_)){
+                    let value:serde_json::Value=serde_json::from_slice(data).map_err(|_|PROTOCOL)?;
+                    l.rat_capable=value["Policy"]["ratRelay"]==1;
+                    self.report=true;
+                }
+                self.note(l,device,note)
+            }
             IMAGE if !self.state.host() => self.aid.receive(data, &self.pool, self.budget),
             _ => Err(PROTOCOL.into()),
         }

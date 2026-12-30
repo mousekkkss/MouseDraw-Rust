@@ -48,6 +48,7 @@ impl State {
 }
 struct Worker {
     personal: bool,
+    rat: rat::Hub,
     files: files::Hub,
     id: u64,
     state: State,
@@ -100,6 +101,7 @@ pub(super) fn run(
     };
     let mut w = Worker {
         personal: false,
+        rat: rat::Hub::default(),
         files: files::Hub::new(state.host(), downloads),
         id,
         state,
@@ -124,6 +126,7 @@ pub(super) fn run(
         report: true,
     };
     w.drive();
+    w.rat=rat::Hub::default();
     w.endpoint.stop();
     Ok(())
 }
@@ -152,6 +155,10 @@ impl Worker {
                 self.event(event);
             }
             self.pump();
+            if let Err(reason)=self.rat.poll(&mut self.links){
+                self.hint(reason);
+                self.report=true;
+            }
             match self.files.poll(&mut self.links, &self.pool, self.budget) {
                 Ok(updates) => {
                     for update in updates {
@@ -217,6 +224,7 @@ impl Worker {
         let stats = self.state.stats();
         let status = Status {
             connected: devices.len(),
+            rat: self.rat.snapshot(&self.links),
             online: self.state.host() || !devices.is_empty(),
             stats,
             sent: self.sent,
@@ -253,6 +261,9 @@ impl Worker {
     }
     fn handle(&mut self, cmd: Cmd) -> Result<()> {
         match cmd {
+            Cmd::Rat(action) if self.state.host()=>{
+                self.rat.command(action,&mut self.links,self.budget)?;
+            }
             Cmd::Personal(enabled) => {
                 self.personal = enabled;
             }
@@ -337,7 +348,10 @@ impl Worker {
                     let _ = l.signal(Note::Point(self.id, p));
                 }
             }
-            Cmd::Kick(peer) if self.state.host() => self.endpoint.disconnect(peer),
+            Cmd::Kick(peer) if self.state.host() => {
+                self.rat.detach(peer);
+                self.endpoint.disconnect(peer);
+            }
             #[cfg(test)]
             Cmd::Break => {
                 for &peer in self.links.keys() {

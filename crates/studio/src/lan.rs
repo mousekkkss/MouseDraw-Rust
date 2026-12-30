@@ -7,6 +7,7 @@ mod files;
 mod history;
 mod packet;
 mod panel;
+mod rat;
 #[cfg(test)]
 mod tests;
 mod workbench;
@@ -81,6 +82,7 @@ struct Local {
 }
 enum Cmd {
     Files(files::User),
+    Rat(rat::Action),
     Personal(bool),
     Edit(Box<Local>),
     Policy(Policy),
@@ -101,6 +103,7 @@ enum Cmd {
 #[derive(Default, Clone, PartialEq)]
 struct Status {
     connected: usize,
+    rat: rat::Snapshot,
     stats: Stats,
     sent: u64,
     received: u64,
@@ -244,6 +247,7 @@ struct Cursor {
 }
 pub struct Lan {
     files: files::Library,
+    rat_local: Option<rat::Service>,
     pub open: bool,
     personal: bool,
     closing: Option<bool>,
@@ -273,6 +277,7 @@ impl Default for Lan {
     fn default() -> Self {
         Self {
             files: Default::default(),
+            rat_local: None,
             open: false,
             personal: false,
             closing: None,

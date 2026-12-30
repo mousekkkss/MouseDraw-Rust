@@ -5,9 +5,12 @@ use crate::{
 };
 use egui::{Key, Order, PointerButton, Pos2, pos2, vec2};
 use mousedraw_canvas::{InkPoint, StrokeSpec, Tool};
+mod rulers;
 
 #[derive(Default)]
 pub struct Input {
+    pub trace: Option<mousedraw_rulers::Trace>,
+    pub ruler_drag: Option<(Source,u64)>,
     pub palette_packets: Vec<Pointer>,
     pub pick_feedback: Option<(Pos2, [u8; 3], [u8; 3])>,
     pub swatch: Option<crate::shell::pickup::Capture>,

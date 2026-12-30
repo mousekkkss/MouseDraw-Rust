@@ -17,6 +17,7 @@ mousedraw-interchange = { path = "../interchange" }
 mousedraw-edits = { path = "../edits" }
 mousedraw-typography = { path = "../typography" }
 mousedraw-paths = { path = "../paths" }
+mousedraw-rulers = { path = "../rulers" }
 mousedraw-guides = { path = "../guides" }
 mousedraw-measure = { path = "../measure" }
 mousedraw-smart = { path = "../smart" }
