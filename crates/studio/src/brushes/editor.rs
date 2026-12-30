@@ -6,7 +6,7 @@ use crate::widgets::stroke_diamond;
 use crate::widgets::{brush_slider as slider, color, fraction, icon};
 use egui::{Align, Layout, Rect, ScrollArea, Shape, Stroke, UiBuilder, Vec2};
 use lucide_icons::Icon;
-use mousedraw_ink::{Driver, InputSource};
+use mousedraw_ink::{Bristles, BundleShape, Driver, InputSource, Program};
 use std::f32::consts::{PI, TAU};
 
 const SECTIONS: [&str; 16] = [
@@ -27,7 +27,7 @@ const SECTIONS: [&str; 16] = [
     "笔刷示例",
     "试笔",
 ];
-const CURVES: [&str; 20] = [
+const CURVES: [&str; 21] = [
     "压感 → 大小",
     "压感 → 流量",
     "倾斜 → 大小",
@@ -48,10 +48,10 @@ const CURVES: [&str; 20] = [
     "压感 → 笔尖深度",
     "倾斜 → 笔尖深度",
     "速度 → 笔尖深度",
+    "笔尖深浅曲线",
 ];
 
 fn shape(ui: &mut Ui, tip: &mut TipShape) {
-    use mousedraw_ink::Program;
     let options = [
         (TipShape::Round, "圆形"),
         (TipShape::Rectangle, "矩形"),
@@ -78,23 +78,69 @@ fn shape(ui: &mut Ui, tip: &mut TipShape) {
     ];
     egui::ComboBox::from_id_salt("tip-shape")
         .selected_text(
-            options
-                .iter()
-                .find(|(v, _)| v == tip || matches!((*v, *tip),
-                    (TipShape::Procedural { kind: a, .. }, TipShape::Procedural { kind: b, .. }) if a == b))
-                .map_or("预设笔尖", |p| p.1),
+            options.iter().find(|(v, _)| same_shape(*v,*tip)).map_or("预设笔尖", |p| p.1),
         )
         .width(ui.available_width())
         .show_ui(ui, |ui| {
             for (v, title) in options {
-                ui.selectable_value(tip, v, title);
+                let selected = same_shape(v,*tip);
+                if ui.selectable_label(selected,title).clicked() && !selected {
+                    *tip=v;
+                }
             }
         });
-    if let TipShape::Procedural { flip_x, flip_y, .. } = tip {
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(flip_x, "水平翻转");
-            ui.checkbox(flip_y, "垂直翻转");
+}
+
+fn same_shape(a:TipShape,b:TipShape)->bool {
+    let family = |s| match s {
+        TipShape::Procedural{kind:Program::Bundle(_),..}=>Program::Bristle.shape(),
+        TipShape::Procedural{kind,..}=>kind.shape(),
+        plain=>plain,
+    };
+    family(a)==family(b)
+}
+
+fn toggle_bundle(kind:&mut Program,saved:&mut Option<Bristles>,on:bool) {
+    match (*kind,on) {
+        (Program::Bundle(model),false)=>{
+            *saved=Some(model);
+            *kind=Program::Bristle;
+        }
+        (Program::Bristle,true)=>*kind=Program::Bundle(saved.take().unwrap_or_default()),
+        _=>{}
+    }
+}
+
+fn shape_details(ui:&mut Ui, tip:&mut TipShape, saved:&mut Option<Bristles>) {
+    let TipShape::Procedural { kind,flip_x,flip_y } = tip else {return};
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(flip_x,"水平翻转");
+        ui.checkbox(flip_y,"垂直翻转");
+    });
+    if !matches!(*kind,Program::Bristle|Program::Bundle(_)){return;}
+    ui.strong("鬃毛笔尖");
+    let mut enabled=matches!(*kind,Program::Bundle(_));
+    if ui.checkbox(&mut enabled,"调整毛束").changed(){
+        toggle_bundle(kind,saved,enabled);
+    }
+    if let Program::Bundle(model)=kind {
+        ui.horizontal(|ui|{
+            ui.label("毛束外形");
+            egui::ComboBox::from_id_salt("bundle-shape")
+                .selected_text(model.shape.label()).width(ui.available_width())
+                .show_ui(ui,|ui|{
+                    for shape in BundleShape::ALL {
+                        ui.selectable_value(&mut model.shape,shape,shape.label());
+                    }
+                });
         });
+        let mut levels=model.values();
+        for (name,value) in ["刷毛数量","毛束长度","毛束聚拢","刷毛粗细","刷毛刚度"]
+            .into_iter().zip(&mut levels) {
+            fraction(ui,name,value);
+        }
+        *model=Bristles::new(model.shape,levels);
+        ui.small("这些参数决定笔头接触纸面的形状。可在形状动态里调整倾斜、压感和转动。");
     }
 }
 fn heading(ui: &mut Ui, b: &mut Brush) {
@@ -378,6 +424,7 @@ fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>)
         16 => &mut d.velocity_dilution,
         17 => &mut d.head_depth,
         18 => &mut d.tilt_head_depth,
+        20 => &mut b.controls.head_profile,
         _ => &mut d.velocity_head_depth,
     };
     let prior = curve.clone();
@@ -398,6 +445,10 @@ fn curves(ui: &mut Ui, b: &mut Brush, key: &mut usize, drag: &mut Option<usize>)
         if *key == 1 {
             b.pressure_opacity = true;
         }
+    }
+    if *key == 20 {
+        ui.small("调整笔尖由浅到深的覆盖程度。透明区域仍然透明，纸纹和原图保持不变。");
+        return;
     }
     slider(ui, "满幅速度", &mut b.speed_limit, 0.1, 24., "", false);
     slider(ui, "笔迹跨度", &mut b.profile_span, 0., 24., "", false);
@@ -641,6 +692,7 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             });
             fraction(ui, "混色", &mut b.color_pickup);
             fraction(ui, "防抖", &mut b.stabilization);
+            if b.tip.is_none() {shape_details(ui,&mut b.shape,&mut style.paused_bundles[0]);}
             ui.strong("压力");
             pressure_flags(ui, b);
             let graph_clicked = if style.bypass || style.muted != 0 {
@@ -677,9 +729,17 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             fraction(ui, "取色模糊", &mut b.pickup_blur);
             ui.checkbox(&mut b.wet_alpha, "拾取透明度");
             fraction(ui, "颜料耗尽", &mut b.dryout);
+            ui.strong("笔尖深浅曲线");
+            ui.push_id("material-profile",|ui|curve_graph(ui,&mut b.controls.head_profile,&mut cat.curve_drag));
+            if ui.button("笔压、速度和倾角曲线").clicked() {
+                cat.tab=1;
+                cat.curve_key=0;
+                cat.curve_drag=None;
+            }
         }
         3 => {
             shape(ui, &mut b.shape);
+            if b.tip.is_none() {shape_details(ui,&mut b.shape,&mut style.paused_bundles[0]);}
             if let Some(s) = &mut b.sequence {
                 use mousedraw_ink::SequenceMode as Mode;
                 ui.label(format!("{} 个笔尖", s.tips.len()));
@@ -863,6 +923,7 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
                     }
                 });
                 shape(ui, &mut d.shape);
+                if d.tip.is_none() {shape_details(ui,&mut d.shape,&mut style.paused_bundles[1]);}
                 slider(ui, "缩放", &mut d.scale, 0.01, 8., "%", true);
                 slider(ui, "圆度", &mut d.ratio, 0.01, 1., "%", false);
                 slider(ui, "角度", &mut d.angle, 0., TAU, "°", false);
@@ -1971,5 +2032,68 @@ impl Desk {
         } else {
             cat.draft = Some(d);
         }
+    }
+}
+
+#[cfg(test)]
+impl Desk {
+    pub(crate) fn bundle_example(&mut self, profile: bool) {
+        let b = &mut self.brushes[slot(self.tool)];
+        b.tip = None;
+        b.shape = Program::Bundle(Bristles::new(
+            BundleShape::FlatAngle, [0.76,0.8,0.34,0.48,0.71],
+        )).shape();
+        b.controls.head_profile = Curve(vec![[0.,0.],[0.31,0.15],[0.63,0.82],[1.,1.]]);
+        self.catalogue.studio = true;
+        self.catalogue.tab = if profile { 1 } else { 3 };
+        self.catalogue.curve_key = 20;
+    }
+}
+
+#[cfg(test)]
+mod bundle_checks {
+    use super::*;
+
+    #[test]
+    fn active_and_paused_bundle_parameters_survive_undo_and_reopening_for_both_heads() {
+        let mut cat=Catalogue::new(std::path::Path::new(""));
+        let initial=cat.restore(Tool::Brush).unwrap();
+        let mut draft=cat.begin_draft(Tool::Brush,&initial);
+        let models=[
+            Bristles::new(BundleShape::RoundCurve,[0.37,0.5,0.8,0.15,0.92]),
+            Bristles::new(BundleShape::FlatFan,[0.56,0.8,0.1,0.55,0.35]),
+        ];
+        draft.value.switch(9,true);
+        draft.value.brush.controls.head_profile=Curve(vec![[0.,0.],[0.3,0.45],[1.,1.]]);
+        draft.value.brush.shape=TipShape::Procedural{
+            kind:Program::Bundle(models[0]),flip_x:true,flip_y:false,
+        };
+        draft.value.brush.dual.as_mut().unwrap().shape=Program::Bundle(models[1]).shape();
+        let active=draft.value.effective().normalized();
+        let toggle=|v:&mut Style,on| {
+            for (i,tip) in [&mut v.brush.shape,&mut v.brush.dual.as_mut().unwrap().shape]
+                .into_iter().enumerate() {
+                assert!(same_shape(*tip,Program::Bristle.shape()));
+                let TipShape::Procedural{kind,..}=tip else {panic!()};
+                toggle_bundle(kind,&mut v.paused_bundles[i],on);
+            }
+        };
+        let before=draft.value.clone();
+        toggle(&mut draft.value,false);
+        draft.record(before,Group::Single,1.);
+        assert_eq!(draft.value.paused_bundles,models.map(Some));
+        draft.step(false);
+        assert_eq!(draft.value.effective().normalized(),active);
+        draft.step(true);
+        let linked=cat.apply_draft(&draft,false).unwrap();
+        let data=serde_json::to_vec(&cat.choices).unwrap();
+        cat.choices=serde_json::from_slice(&data).unwrap();
+        let mut reopened=cat.begin_draft(Tool::Brush,&linked);
+        toggle(&mut reopened.value,true);
+        assert_eq!(reopened.value.effective().normalized(),active);
+        assert!(reopened.value.paused_bundles.iter().all(Option::is_none));
+        let saved=cat.apply_draft(&reopened,false).unwrap();
+        assert_eq!(saved,active);
+        assert_eq!(cat.restore(Tool::Brush).unwrap(),active);
     }
 }

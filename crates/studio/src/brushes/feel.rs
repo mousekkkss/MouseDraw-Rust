@@ -15,6 +15,8 @@ pub(super) struct Suspended {
     bypass: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     paused_secondary: Option<mousedraw_ink::DualStroke>,
+    #[serde(default)]
+    pub(super) paused_bundles: [Option<mousedraw_ink::Bristles>;2],
 }
 
 #[derive(Clone, PartialEq)]
@@ -25,6 +27,7 @@ pub(super) struct Style {
     pub muted: u16,
     pub bypass: bool,
     paused_secondary: Option<mousedraw_ink::DualStroke>,
+    pub(super) paused_bundles: [Option<mousedraw_ink::Bristles>;2],
 }
 
 // The primary pressure, tilt, wetness and smoothing controls remain available
@@ -161,6 +164,7 @@ impl Style {
             muted: 0,
             bypass: false,
             paused_secondary: None,
+            paused_bundles: [None;2],
         }
     }
     pub(super) fn active(&self, tab: usize) -> bool {
@@ -221,12 +225,14 @@ impl Style {
             || (!b.pressure_opacity && !b.dynamics.flow.0.is_empty())
     }
     fn suspended(&self, temporary:bool) -> Option<Suspended> {
-        (self.muted!=0 || self.bypass || self.dormant_pressure() || self.paused_secondary.is_some()).then(|| Suspended {
+        (self.muted!=0 || self.bypass || self.dormant_pressure() || self.paused_secondary.is_some()
+            || self.paused_bundles.iter().any(Option::is_some)).then(|| Suspended {
             fields: if temporary { self.brush.clone() } else { self.brush.style_only() },
             muted: self.muted,
             configured: self.configured,
             bypass: self.bypass,
             paused_secondary: self.paused_secondary.clone(),
+            paused_bundles: self.paused_bundles,
         })
     }
 
@@ -381,6 +387,7 @@ impl Catalogue {
             value.muted = saved.muted;
             value.bypass = saved.bypass;
             value.paused_secondary = saved.paused_secondary.clone();
+            value.paused_bundles = saved.paused_bundles;
             value.configured |= saved.configured;
         } else if !temporary
             && let Some(item)=self.items.iter().find(|item|item.key==key) {
@@ -437,7 +444,7 @@ impl Catalogue {
                 // A cleared curve is an explicit override of the imported
                 // preset. Do not restore it again on the next visit.
                 self.choices.suspended[i].insert(d.key.clone(),Suspended{
-                    fields:value.style_only(),muted:0,configured:d.value.configured,bypass:false,paused_secondary:None
+                    fields:value.style_only(),muted:0,configured:d.value.configured,bypass:false,paused_secondary:None,paused_bundles:[None;2]
                 });
             } else {
                 self.choices.suspended[i].remove(&d.key);
