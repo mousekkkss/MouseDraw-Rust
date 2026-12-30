@@ -164,6 +164,34 @@ impl Library{
         }
         Ok(entries)
     }
+    /// A thumbnail never allocates a canvas-sized mask. Stream the packed
+    /// tail through the digest before exposing the compressed image.
+    pub fn picture(&self,id:&str,budget:usize,ctx:&Context)->Result<Bytes>{
+        ctx.checkpoint()?;
+        if budget<4*MIB{return Err(BUDGET.into());}
+        let (entry,mut r,mut hash)=self.open(id)?;
+        let Header{plan,len,base,count}=read_json(&mut r,&mut hash,HEADER)?;
+        check(&plan)?;
+        if len==0||len>MAX_REPLY||count>MAX_PAGES||count>0&&base.is_none(){return Err(INVALID.into());}
+        if len*2+4*MIB>budget{return Err(BUDGET.into());}
+        let mut image=vec![0;len];
+        for chunk in image.chunks_mut(PART){ctx.checkpoint()?;take(&mut r,&mut hash,chunk)?;}
+        let mut scratch=vec![0;PAGE*2];
+        for _ in 0..count{
+            ctx.checkpoint()?;
+            let _x=number(&mut r,&mut hash)?;
+            let _y=number(&mut r,&mut hash)?;
+            let n=number(&mut r,&mut hash)? as usize;
+            if n==0||n>scratch.len(){return Err(INVALID.into());}
+            take(&mut r,&mut hash,&mut scratch[..n])?;
+        }
+        let mut digest=[0u8;32];
+        r.read_exact(&mut digest).map_err(|_|INVALID)?;
+        if digest!=<[u8;32]>::from(hash.finalize())||r.read(&mut [0]).map_err(|_|INVALID)?!=0{return Err(INVALID.into());}
+        let meta=mousedraw_refine::image_info_with_context(&image,ctx)?;
+        if meta.size!=entry.dimensions||meta.mime!="image/png"{return Err(INVALID.into());}
+        Ok(image.into())
+    }
     pub fn get(&self,id:&str,budget:usize,ctx:&Context)->Result<Record>{
         ctx.checkpoint()?;
         if budget<4*MIB{return Err(BUDGET.into());}

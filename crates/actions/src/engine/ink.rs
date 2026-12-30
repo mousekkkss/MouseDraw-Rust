@@ -89,6 +89,7 @@ struct Cost {
     longest: f64,
     spray_us: u64,
     peak_us: u64,
+    gaps:usize,
 }
 
 impl Cost {
@@ -119,7 +120,7 @@ impl Cost {
         } else {
             // A pressure-reduced mark has shorter pitch *and* smaller area.
             // With dynamic spacing the only safe pitch floor is 0.42 px.
-            let timed = 2.+pulses(self.spray_us);
+            let timed = 2.+self.gaps as f64+pulses(self.spray_us);
             let marks = timed+(self.length/0.42).ceil();
             let per_px = if b.controls.spacing.is_empty() {
                 (diameter*gain*gain/f64::from(b.spacing) + (4.*diameter*gain+4.)/0.42)
@@ -133,11 +134,12 @@ impl Cost {
         let full = d.width.div_ceil(EDGE) as usize*d.height.div_ceil(EDGE) as usize;
         let spread = diameter*(gain+2.*(f64::from(b.scatter)+0.2)+f64::from(b.tilt_offset.abs()));
         let extent = spread/f64::from(EDGE)+2.;
-        let pages = full.min((copies*extent*(extent+self.length/f64::from(EDGE))).ceil() as usize);
+        let pages = full.min((copies*extent*(extent*(1.+self.gaps as f64)+self.length/f64::from(EDGE))).ceil() as usize);
         let peak = (3.+(self.longest/0.42).ceil()+pulses(self.peak_us))*f64::from(b.count);
         let bytes = pages.saturating_mul(3*BYTES+128)
             .saturating_add((peak as usize).saturating_mul(2*size_of::<Dab>()))
-            .saturating_add(n.saturating_mul(3*size_of::<InkPoint>()));
+            .saturating_add(n.saturating_mul(3*size_of::<InkPoint>()))
+            .saturating_add(self.gaps.saturating_mul(2*size_of::<usize>()));
         if bytes>budget { return Err("笔画可能超出内存预算".into()); }
         Ok(())
     }
@@ -205,7 +207,13 @@ pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize) -
                 || point.x>d.width as f32+4096. || point.y>d.height as f32+4096.)) {
             return Err("笔迹坐标或持续时间超出上限".into());
         }
-        if let Some(raw) = previous { cost.add(raw,point)?; }
+        if !legacy&&p.get("startSegment").is_some()&&!p["startSegment"].is_boolean(){
+            return Err("笔迹分段标记无效".into());
+        }
+        if !legacy&&p["startSegment"]==true{
+            if i==0||release&&i+1==list.len(){return Err("笔迹分段位置无效".into());}
+            cost.gaps+=1;
+        }else if let Some(raw)=previous{cost.add(raw,point)?;}
         previous = Some(point);
         if legacy {
             point.pressure = b.fixed_pressure.unwrap_or(point.pressure);
@@ -228,9 +236,10 @@ pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize) -
         if !edit.begin(spec) {return Err("当前图层不可绘制".into());}
         let mut dabs = Vec::new();
         let raw = if release {samples.pop()} else {None};
-        for point in samples {
+        for (i,point) in samples.into_iter().enumerate() {
             ctx.checkpoint()?;
             dabs.clear();
+            if !legacy&&list[i]["startSegment"]==true{edit.start_segment();}
             edit.push_into(point,&mut dabs);
         }
         ctx.checkpoint()?;

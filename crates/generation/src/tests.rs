@@ -145,6 +145,7 @@ fn persisted_history_preserves_sparse_16_bit_selection_and_detects_corruption_an
     assert_ne!(rest[0].id,first.id);
     let record=store.get(&a.id,CAP,&ctx).unwrap();
     assert!(record.picture==image);
+    assert!(store.picture(&a.id,CAP,&ctx).unwrap()==image);
     assert_eq!(record.plan.params.seed,plan.seed.to_string());
     let again=record.coverage.unwrap();
     for [x,y] in [[1,2],[250,7],[256,96]]{assert_eq!(again.value(x,y),mask.value(x,y));}
@@ -156,6 +157,7 @@ fn persisted_history_preserves_sparse_16_bit_selection_and_detects_corruption_an
     *wrong.last_mut().unwrap()^=128;
     std::fs::write(&file,&wrong).unwrap();
     assert!(store.get(&a.id,CAP,&ctx).is_err());
+    assert!(store.picture(&a.id,CAP,&ctx).is_err());
     assert!(store.get(&b.id,CAP,&ctx).is_ok());
     store.delete(&a.id).unwrap();
     assert_eq!(store.scan(128,&ctx).unwrap().len(),1);

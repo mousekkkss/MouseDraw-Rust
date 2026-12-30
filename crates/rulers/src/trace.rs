@@ -105,6 +105,7 @@ impl Trace{
     }
     pub fn start(&self)->InkPoint{self.start}
     pub fn last(&self)->InkPoint{self.last}
+    pub fn latest_pressure(&self)->f32{self.pending.last().copied().unwrap_or(self.raw).pressure}
     pub fn mode(&self)->Option<Mode>{self.path.map(|p|p.mode)}
     pub fn paused(&self)->bool{self.gate.held}
     pub fn gaps(&self)->usize{self.gaps}

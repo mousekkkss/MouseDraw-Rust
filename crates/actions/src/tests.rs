@@ -251,6 +251,22 @@ fn native_relative_clock_and_radians_preserve_classic_velocity_and_pose() {
 }
 
 #[test]
+fn native_hatches_are_disconnected_and_bad_segment_markers_do_not_play(){
+    let spec=StrokeSpec{brush:Brush{size:1.5,hardness:1.,pressure_size:false,..Default::default()},
+        seed:11,tool:Tool::Brush,color:[8221,138,57781,65535]};
+    let mut op=json!({"kind":"paint","native":spec,"release":true,"points":[
+        {"x":1.5,"y":1.5,"p":1.0,"us":1},{"x":11.5,"y":1.5,"p":1.0,"us":5000},
+        {"x":1.5,"y":5.5,"p":1.0,"us":12000,"startSegment":true},
+        {"x":11.5,"y":5.5,"p":1.0,"us":18000}]});
+    let out=play(vec![Step::new("排线",op.clone())]);
+    assert!(out.current_plane().pixel(7,1)[3]>0);
+    assert!(out.current_plane().pixel(7,5)[3]>0);
+    assert_eq!(out.current_plane().pixel(6,3),[0;4]);
+    op["points"][3]["startSegment"]=true.into();
+    assert!(run(sample(),recipe(vec![Step::new("错位",op)]),Colors::default(),BUDGET,&Context::standalone()).is_err());
+}
+
+#[test]
 fn action_paint_rejects_hidden_planes_and_limits_stationary_spray() {
     for v in [
         json!({"style":{"brush":{"size":2,"tip":"round","dualSample":"hidden"}}}),

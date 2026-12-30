@@ -12,6 +12,10 @@ pub(super) fn stroke(s:ActionInk,relative:bool,ctx:&Work)->Result<Step>{
             "time":micros as f64/1000.,"us":micros,"azimuth":p.azimuth,
             "tiltRad":[p.tilt_x,p.tilt_y]}));
     }
+    for i in s.gaps{
+        let p=points.get_mut(i).ok_or("动作笔迹分段位置无效")?;
+        p["startSegment"]=true.into();
+    }
     let [r,g,b,_]=mousedraw_canvas::rgba8(s.spec.color);
     let brush=&s.spec.brush;
     let style=json!({"color":format!("#{r:02x}{g:02x}{b:02x}"),"seed":s.spec.seed,

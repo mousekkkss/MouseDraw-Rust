@@ -79,6 +79,7 @@ impl Desk{
         if let Some(p)=self.aids.dialog.as_mut(){p.example();}
     }
     pub fn guides_supports(code:u16)->bool{(215..=234).contains(&code)}
+    pub(crate) fn guide_locked(&self)->bool{self.aids.stroke.is_some()}
     pub fn guides_captured(&self)->bool{self.aids.drag.is_some()}
     pub fn guides_cancel(&mut self)->bool{
         if self.aids.dialog.take().is_some(){return true;}

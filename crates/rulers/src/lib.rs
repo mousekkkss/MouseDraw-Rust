@@ -195,6 +195,15 @@ impl Rulers{
         if !self.active()||self.drag.is_some()||self.awaiting_axis(){return None;}
         Trace::new(self.state.guide(),self.state.hatching,self.state.lazy,raw,pixel)
     }
+    /// The document guide has already selected a path. Keep its position
+    /// authoritative and apply only the optional return gate and lazy pen.
+    pub fn begin_auxiliary(&self,raw:InkPoint,pixel:f32)->Option<Trace>{
+        if self.suspended||self.drag.is_some()||!(self.state.hatching.enabled||self.state.lazy.enabled){
+            return None;
+        }
+        let hatch=Hatching{enabled:self.state.hatching.enabled,..Default::default()};
+        Trace::new(None,hatch,self.state.lazy,raw,pixel)
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ mod contact;
 mod drivers;
 mod mirrored;
 mod sector;
+mod gaps;
 mod modes;
 mod replay;
 mod response;

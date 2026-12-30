@@ -40,7 +40,7 @@ impl Desk{
         let last=lock.before;
         let q=lock.control.update(at,p.phase==Phase::Up,|xy,t|{
             let sample=between(last,raw,xy,t);
-            self.paint.point(&mut self.editor,sample);
+            self.ruler_intermediate(sample);
         });
         let next=move_to(raw,q);
         if p.phase==Phase::Move{lock.before=next;self.aids.stroke=Some(lock);}

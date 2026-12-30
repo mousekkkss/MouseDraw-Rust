@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod hd;
+pub mod matte;
 
 use mousedraw_canvas::{Color,Depth,Tiles,EDGE,tiles};
 pub use mousedraw_fusion::Plane;

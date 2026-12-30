@@ -42,6 +42,7 @@ impl InkPoint {
 #[derive(Clone, Copy, Default)]
 struct Cursor {
     point: Option<InkPoint>,
+    break_before:bool,
     last_center: Option<[f32; 2]>,
     last_dab: Option<Dab>,
     angle: f32,
@@ -53,6 +54,19 @@ struct Cursor {
     spray_in: f64,
     streams: Streams,
     liquid: Liquid,
+}
+
+impl Cursor{
+    fn lift(&mut self,pull:&mut Option<Pull>){
+        // Keep the cumulative distance, next pitch, tip sequence, colour
+        // state and random streams. A return produces no marks or time.
+        self.point=None;
+        self.last_center=None;
+        self.last_dab=None;
+        self.break_before=true;
+        self.speed=0.;
+        if let Some(p)=pull{*p=Pull::default();}
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +88,8 @@ pub struct Stroke {
     motion: Motion,
     cursor: Cursor,
     recorded: Vec<InkPoint>,
+    // Recorded only when taper or a first tangent requires a replay.
+    gaps:Vec<usize>,
     pull: Option<Pull>,
     checkpoints: Vec<Checkpoint>,
     raster: Raster,
@@ -95,6 +111,7 @@ impl Stroke {
                 ..Cursor::default()
             },
             recorded: Vec::new(),
+            gaps:Vec::new(),
             checkpoints: Vec::new(),
             raster: Raster::default(),
         }
@@ -120,6 +137,15 @@ impl Stroke {
         let mut out = Vec::new();
         self.push_into(point, surface, &mut out);
         out
+    }
+
+    /// The next sample starts a disconnected segment of this transaction.
+    /// No geometry, stabilisation or spray clock bridges the lifted gap.
+    pub fn start_segment(&mut self){
+        if self.cursor.point.is_none(){return;}
+        if !self.recorded.is_empty(){self.gaps.push(self.recorded.len());}
+        self.motion=Motion::default();
+        self.cursor.lift(&mut self.pull);
     }
 
     /// Append into reusable storage for a batch of historical samples. The
@@ -161,6 +187,7 @@ impl Stroke {
                 self.replay(surface, None, Some(dy.atan2(dx)));
                 if !self.brush.needs_length() {
                     self.recorded.clear();
+                    self.gaps.clear();
                     self.raster.capture = !surface.has_baseline() && self.brush.uses_liquid();
                 }
             }
@@ -172,6 +199,7 @@ impl Stroke {
             // consumes every raw update. Never compact after movement,
             // where same-position packets can change the damped velocity.
             if self.cursor.distance == 0.
+                && self.gaps.is_empty()
                 && self.recorded.len() >= 2
                 && self.brush.airbrush_hz == 0.
                 && point.x == self.recorded[0].x && point.y == self.recorded[0].y
@@ -247,7 +275,12 @@ impl Stroke {
         self.raster.capture = !surface.has_baseline()
             && (self.brush.uses_liquid() || (total.is_none() && self.brush.needs_length()));
         let mut scratch = Vec::new();
+        let mut gap=self.gaps.partition_point(|&i|i<start);
         for i in start..self.recorded.len() {
+            if self.gaps.get(gap)==Some(&i){
+                self.cursor.lift(&mut self.pull);
+                gap+=1;
+            }
             let point = self.recorded[i];
             self.trace(point, surface, &mut scratch);
             scratch.clear();
@@ -398,6 +431,13 @@ pub struct PreviewSampler {
 }
 
 impl PreviewSampler {
+    /// Same pen-up discontinuity as Stroke::start_segment.
+    pub fn start_segment(&mut self){
+        if self.cursor.point.is_none(){return;}
+        self.motion=Motion::default();
+        self.cursor.lift(&mut self.pull);
+    }
+
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2]) -> Self {
         let brush = brush.normalized().for_precision(true);
         Self {
@@ -565,7 +605,10 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
 
     fn trace(&mut self, point: InkPoint) {
         let Some(start) = self.cursor.point.replace(point) else {
-            self.cursor.next = self.stamp(point, 0.0, false);
+            if !self.cursor.break_before||self.brush.continuous(self.tool)||self.tool==Tool::Smudge{
+                let at=self.cursor.distance;
+                self.cursor.next=at+self.stamp(point,at,false);
+            }
             if self.brush.airbrush_hz > 0.0 {
                 self.cursor.spray_in = 1000.0 / self.brush.airbrush_hz as f64;
             }
@@ -700,8 +743,10 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
                 mark.dab.flow *= brush.pigment_load;
                 mark.dab.opacity = brush.opacity * mark.dab.flow;
             }
+            mark.dab.break_before=self.cursor.break_before;
             let prior = self.cursor.last_dab.replace(mark.dab);
             if mark.dab.opacity > 0.0 {
+                self.cursor.break_before=false;
                 (self.emit)(mark, prior, &mut self.cursor.liquid);
             }
         }

@@ -433,6 +433,11 @@ impl Editor {
         self.push_into(point, &mut dabs);
         dabs
     }
+    /// Keep one undo transaction and lift only the brush cursor. The next
+    /// input starts a new disconnected part of the same physical contact.
+    pub fn start_segment(&mut self){
+        if let Some(live)=&mut self.live{live.stroke.start_segment();}
+    }
     pub fn push_into(&mut self, point: InkPoint, dabs: &mut Vec<Dab>) {
         let Some(live) = self.live.as_mut() else {
             return;

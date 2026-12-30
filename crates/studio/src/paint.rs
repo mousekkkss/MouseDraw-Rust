@@ -174,6 +174,7 @@ struct Batch {
     init: Option<Box<(Document, StrokeSpec,Option<HistoryInk>)>>,
     offset: usize,
     points: Vec<InkPoint>,
+    gaps:Vec<usize>,
     end: bool,
     up: Option<InkPoint>,
 }
@@ -222,7 +223,12 @@ impl Lane {
                         continue;
                     }
                     let ack = batch.offset + batch.points.len();
-                    for point in batch.points {
+                    let mut gaps=batch.gaps.into_iter().peekable();
+                    for (i,point) in batch.points.into_iter().enumerate() {
+                        if gaps.peek()==Some(&(batch.offset+i)){
+                            gaps.next();
+                            editor.start_segment();
+                        }
                         dabs.clear();
                         editor.push_into(point, &mut dabs);
                     }
@@ -256,6 +262,9 @@ struct Trail {
     spec: StrokeSpec,
     history:Option<HistoryInk>,
     points: Vec<InkPoint>,
+    // Sorted indices of first points after a lifted return. The usual
+    // unbroken stroke keeps an empty vector and allocates no side buffer.
+    gaps:Vec<usize>,
     ack: usize,
     sent: usize,
     in_flight: usize,
@@ -272,6 +281,7 @@ struct Trail {
 pub(crate) struct ActionInk {
     pub spec: StrokeSpec,
     pub points: Vec<InkPoint>,
+    pub gaps:Vec<usize>,
     pub size: [u32;2],
     pub release: bool,
 }
@@ -353,6 +363,7 @@ impl Paint {
             spec,
             history,
             points: vec![point],
+            gaps:Vec::new(),
             ack: 0,
             sent: 0,
             in_flight: 0,
@@ -362,6 +373,20 @@ impl Paint {
         });
         self.dispatch(editor);
         true
+    }
+    pub(crate) fn resume_segment(&mut self,editor:&mut Editor,point:InkPoint){
+        let Some(t)=self.trails.back_mut().filter(|t|t.released.is_none())else{return;};
+        t.gaps.push(t.points.len());
+        if let Some(sampler)=&mut t.display.sampler{sampler.start_segment();}
+        self.point(editor,point);
+    }
+    /// Freehand prediction would extend beyond a lazy cursor, bridge a
+    /// return or leave a curved guide. Continue to show every real sample.
+    pub(crate) fn constrain_preview(&mut self){
+        if let Some(t)=self.trails.back_mut(){
+            t.display.expires=None;
+            t.display.predict=false;
+        }
     }
     pub fn point(&mut self, editor: &mut Editor, point: InkPoint) {
         let Some(t) = self.trails.back_mut() else {
@@ -472,6 +497,7 @@ impl Paint {
             id: t.id,
             init,
             points: t.points[t.sent..].to_vec(),
+            gaps:t.gaps[t.gaps.partition_point(|&i|i<t.sent)..].to_vec(),
             offset: t.sent,
             end,
             up: t.up,
@@ -516,6 +542,7 @@ impl Paint {
         let Some(mut trail) = self.trails.pop_front() else {
             return;
         };
+        let replayable=trail.history.is_none()&&trail.gaps.is_empty();
         if changed && let Some(queue) = &mut self.action_results {
             use mousedraw_actions::{MAX_SAMPLES,MAX_STEPS};
             queue.last = Some(editor.revision());
@@ -525,7 +552,7 @@ impl Paint {
             {
                 queue.skipped += 1;
             } else {
-                let mut points = if self.sharing {
+                let mut points = if self.sharing&&replayable {
                     trail.points.clone()
                 } else {
                     std::mem::take(&mut trail.points)
@@ -539,13 +566,16 @@ impl Paint {
                 };
                 queue.samples += count;
                 queue.strokes.push_back((editor.revision(),Box::new(ActionInk{
-                    spec,points,size:editor.doc().dimensions(),release:trail.up.is_some(),
+                    spec,points,gaps:std::mem::take(&mut trail.gaps),
+                    size:editor.doc().dimensions(),release:trail.up.is_some(),
                 })));
             }
         }
         // A history brush reads a private, session-only source. Peers get
         // the resulting tile delta, never the source or a regular pen replay.
-        if self.sharing && changed && trail.history.is_none() {
+        // MDC6 has no pen-lift markers inside a stroke. A tile delta retains
+        // the exact gaps for peers running that protocol.
+        if self.sharing && changed && replayable {
             let (revision, doc) = editor.snapshot();
             let replay = mousedraw_coop::Replay {
                 layer: doc.active,
@@ -575,7 +605,12 @@ impl Paint {
                     editor.cancel();
                     begin(editor,t.spec.clone(),t.history.clone());
                 }
-                for &point in &t.points[t.sent..] {
+                let mut gap=t.gaps.partition_point(|&i|i<t.sent);
+                for (i,&point) in t.points[t.sent..].iter().enumerate() {
+                    if t.gaps.get(gap)==Some(&(t.sent+i)){
+                        gap+=1;
+                        editor.start_segment();
+                    }
                     editor.push(point);
                 }
                 t.sent = t.points.len();
@@ -686,19 +721,16 @@ impl Paint {
                     * (layer.opacity as f32 / 65535.)
                     * (layer.fill_opacity as f32 / 65535.))
                     .round() as u8;
-                let points: Vec<_> = line.dabs[ack.saturating_sub(1)..]
-                    .iter()
-                    .chain(&predicted)
-                    .map(|d| {
-                        let at = view.screen(egui::pos2(d.x, d.y));
-                        mousedraw_preview::Point {
-                            x: at.x,
-                            y: at.y,
-                            radius: d.radius * view.zoom,
-                            opacity: (d.opacity / brush.opacity.max(0.00001)).clamp(0., 1.),
-                        }
-                    })
-                    .collect();
+                let tail=&line.dabs[ack.saturating_sub(1)..];
+                let mut points=Vec::with_capacity(tail.len()+predicted.len());
+                for d in tail.iter().chain(&predicted){
+                    if d.break_before&&!points.is_empty(){points.push(mousedraw_preview::Point::BREAK);}
+                    let at=view.screen(egui::pos2(d.x,d.y));
+                    points.push(mousedraw_preview::Point{
+                        x:at.x,y:at.y,radius:d.radius*view.zoom,
+                        opacity:(d.opacity/brush.opacity.max(0.00001)).clamp(0.,1.),
+                    });
+                }
                 let draw = if ack > 0 {
                     mousedraw_preview::paint_tail
                 } else {
@@ -727,6 +759,7 @@ mod tests {
     use mousedraw_canvas::Depth;
     use mousedraw_ink::Brush;
     mod fence;
+    mod segments;
 
     #[test]
     fn forecast_retracts_once_even_if_the_pen_and_worker_are_idle() {

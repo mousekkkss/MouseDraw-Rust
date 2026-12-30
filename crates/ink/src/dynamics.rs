@@ -622,6 +622,7 @@ impl Frame {
         let width =
             self.size * (1.0 - brush.size_jitter * variation) * (1.0 + brush.bleed_spread * 0.35);
         let dab = Dab {
+            break_before:false,
             distance: self.distance,
             flow: self.flow,
             ceiling: self.ceiling,

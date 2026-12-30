@@ -110,6 +110,7 @@ impl Desk {
             return false;
         }
         if *key == Key::Escape && !*repeat {
+            if self.cancel_ruler_drag(){return true;}
             if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return true;}
             if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return true;}
             if self.selections.modal()&&self.selection_cancel(){return true;}
@@ -286,7 +287,8 @@ impl Desk {
         let pressure = if matches!(p.source, Source::Mouse | Source::Finger) {
             1.
         } else if p.pressure <= 0. || !p.pressure.is_finite() {
-            self.input.last.map_or(0.005, |v| v.pressure)
+            self.input.trace.as_ref().map(|t|t.latest_pressure())
+                .unwrap_or_else(||self.input.last.map_or(0.005, |v| v.pressure))
         } else {
             self.controls.pressure(p.pressure)
         };
@@ -330,8 +332,12 @@ impl Desk {
         }
         let pos = pos2(p.x, p.y) / self.ppp;
         if !pos.is_finite() {
+            if self.input.ruler_drag==Some((p.source,p.id))&&matches!(p.phase,Phase::Cancel|Phase::Up){
+                self.cancel_ruler_drag();
+            }
             return;
         }
+        if self.input.ruler_drag.is_some(){self.move_ruler(p,pos);return;}
         if p.phase == Phase::Down && self.input.ui.is_none() && self.input.contact.is_none() {
             self.editor_press(pos);
         }
@@ -463,6 +469,7 @@ impl Desk {
                 {
                     self.paint.cancel(&mut self.editor);
                     self.timing.cancel();
+                    self.input.trace=None;
                     self.input.contact = None;
                     self.input.last = None;
                     self.input.spray = None;
@@ -491,6 +498,8 @@ impl Desk {
             if p.phase == Phase::Cancel {
                 self.timing.cancel();
                 self.paint.cancel(&mut self.editor);
+                self.input.trace=None;
+                self.input.spray=None;
                 self.input.contact = None;
                 self.input.last = None;
                 self.input.hover = None;
@@ -504,7 +513,9 @@ impl Desk {
                 if let Some((last, _)) = &mut self.input.spray {
                     *last = received;
                 }
-                if release {
+                if self.input.trace.is_some(){
+                    self.route_ruler_point(point,release.then_some(received));
+                }else if release {
                     self.paint.release_at(&mut self.editor, point, received);
                 } else {
                     self.paint.point(&mut self.editor, point);
@@ -543,7 +554,8 @@ impl Desk {
             self.send_ui_pointer(p, pos);
             return;
         }
-        if p.source == Source::Finger && (!self.finger_paint || self.input.gesture.active()) {
+        if p.source == Source::Finger && (!self.finger_paint || self.input.gesture.active()
+            || self.ruler_finger_navigation()) {
             if p.phase==Phase::Down&&self.geometry.active()&&!self.input.gesture.active()
                 &&self.geometry_pointer(p,pos){return;}
             self.gesture(p, pos);
@@ -637,6 +649,7 @@ impl Desk {
             self.pick(pos);
             return;
         }
+        if self.tracing.active()&&self.grab_ruler(p,pos){return;}
         if !self.view.hit(pos) {
             self.input.pan = Some((p.id, pos));
             return;
@@ -670,6 +683,7 @@ impl Desk {
         };
         let point = self.guided_ink(p, pos);
         if self.start_history_ink(spec, point) {
+            self.start_ruler_trace(point);
             self.shell.chooser = false;
             if !self.shell.options.pinned {
                 if !self.dock.color_pinned() {
@@ -698,6 +712,7 @@ impl Desk {
     }
     pub fn spray(&mut self) -> Option<std::time::Duration> {
         self.input.contact?;
+        if self.input.trace.as_ref().is_some_and(|trace|trace.paused()){return None;}
         let (last, hz) = self.input.spray?;
         let period = std::time::Duration::from_secs_f32(1. / hz.clamp(0.1, 240.));
         let delta = last.elapsed();

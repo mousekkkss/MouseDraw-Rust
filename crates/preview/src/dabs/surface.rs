@@ -156,6 +156,7 @@ impl Prepare<'_> {
                 previous = None;
                 continue;
             }
+            if d.break_before{previous=None;previous_gain=1.;}
             let a = previous.replace(d).unwrap_or(d);
             let last = previous_gain;
             let gain = if i < pending.len() {
@@ -236,6 +237,11 @@ impl Prepare<'_> {
             for chunk in marks.chunks(stride) {
                 let d = *chunk.last()?;
                 endpoint += chunk.len();
+                // The coalesced endpoint can belong to another hatch. Even
+                // under load never transport colour across a lifted return.
+                if let Some(start)=chunk.iter().rev().find(|m|m.break_before){
+                    previous=Some(*start);
+                }
                 let Some(a) = previous.replace(d) else {
                     continue;
                 };
@@ -515,6 +521,26 @@ mod tests {
     use super::*;
     use mousedraw_canvas::{Brush, Depth, InkPoint, Layer};
     use mousedraw_ink::PreviewSampler;
+
+    #[test]
+    fn confirmed_eraser_or_smudge_must_not_bridge_a_discontinuity(){
+        let doc=Document::new(160,64,Depth::Sixteen).unwrap();
+        let mut spec=StrokeSpec{tool:Tool::Eraser,color:[65535;4],seed:7,
+            brush:Brush{size:8.,hardness:1.,pressure_size:false,..Default::default()}};
+        let corners=[pos2(0.,0.),pos2(160.,0.),pos2(160.,64.),pos2(0.,64.)];
+        let mut marks=Vec::new();
+        let mut preview=PreviewSampler::new(spec.brush.clone(),spec.tool,spec.color,7,doc.dimensions());
+        preview.push_into(InkPoint::new(10.,10.,1.,2000),&mut marks);
+        preview.start_segment();
+        preview.push_into(InkPoint::new(130.,40.,1.,4000),&mut marks);
+        let stroke=Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,
+            &marks[..1],&marks[1..],&[],true).unwrap();
+        assert_eq!(stroke.batch.instances.len(),1);
+        assert_eq!(stroke.batch.instances[0].drag[2],0.);
+        spec.tool=Tool::Smudge;
+        assert!(Feedback::build_inner(&spec,&doc,corners,Rect::EVERYTHING,1.,
+            &marks[..1],&marks[1..],&[],true).is_none());
+    }
 
     #[test]
     fn dense_smudges_retain_a_complete_prefix_of_pickups() {

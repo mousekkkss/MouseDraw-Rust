@@ -716,6 +716,9 @@ fn fraction(value: f32) -> f32 {
 /// includes flow and pressure, while color retains its original alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dab {
+    /// The first deposited mark after a lifted return. Do not join its
+    /// contour or drag pigment from the preceding mark.
+    pub break_before:bool,
     /// Distance along the filtered path before any scatter.
     pub distance: f64,
     /// Per-contact flow including pigment load. Opacity additionally

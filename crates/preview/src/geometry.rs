@@ -12,6 +12,9 @@ pub struct Point {
 }
 
 impl Point {
+    /// CPU-only separator. Path::build splits here before any GPU upload.
+    pub const BREAK:Self=Self{x:0.,y:0.,radius:-1.,opacity:0.};
+
     pub(crate) fn valid(self) -> bool {
         self.x.is_finite()
             && self.y.is_finite()
