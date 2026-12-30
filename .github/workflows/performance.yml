@@ -5,7 +5,7 @@ on:
       suite:
         description: Measurement on a standard Linux runner
         type: choice
-        options: [ink, round, smudge, measurement, controls, material, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
+        options: [ink, round, smudge, measurement, controls, material, image-tip, mds, gallery, ui, psd, smoke, matrix, mixed, soak, sheets, dense, pacing, paired, packet, relay, projection, handoff]
         default: ink
       rounds:
         description: Soak rounds (1 through 12)
@@ -111,7 +111,7 @@ jobs:
           if-no-files-found: error
           retention-days: 5
   ink:
-    if: contains(fromJSON('["ink","round","smudge","measurement","controls","material"]'), inputs.suite)
+    if: contains(fromJSON('["ink","round","smudge","measurement","controls","material","image-tip"]'), inputs.suite)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -131,6 +131,14 @@ jobs:
             rustc -Vv
             lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread\(s\) per core|Core\(s\) per socket):'
           } > environment.txt
+      - name: Compare rotated alpha and color image tips at two bit depths
+        if: inputs.suite == 'image-tip'
+        run: |
+          mkdir -p target/ink-bench
+          cargo test --locked --release -p mousedraw-ink --lib paired_image_tip -- --ignored --nocapture --test-threads=1 | tee image.log
+          grep -o 'measurement image_tip .*' image.log > target/ink-bench/images.txt
+          test "$(wc -l < target/ink-bench/images.txt)" -eq 8
+          cp environment.txt target/ink-bench/
       - name: Compare fixed, rotated and warped material coverage with the reference
         if: inputs.suite == 'material'
         run: |

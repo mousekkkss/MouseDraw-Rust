@@ -12,6 +12,7 @@ enum Kernel {
     TrialRepeat,
     AllPickups,
     OriginalMaterial,
+    OriginalImage,
 }
 
 thread_local! {
@@ -32,6 +33,10 @@ pub(crate) fn original_pickup() -> bool {
 
 pub(crate) fn original_material() -> bool {
     PREVIOUS.get() == Kernel::OriginalMaterial
+}
+
+pub(crate) fn original_image() -> bool {
+    PREVIOUS.get() == Kernel::OriginalImage
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
@@ -517,6 +522,120 @@ fn paired_material_dynamic() {
                 assert!(b.moving_paper());
                 let label = format!("material_dynamic size={size} high={high} pose={pose}");
                 pair(&label, [Kernel::OriginalMaterial, Kernel::Current], &base, |g| {
+                    let clock = Instant::now();
+                    let dabs = paint_sheet(g, &b, &points, 0);
+                    (dabs, clock.elapsed().as_nanos())
+                });
+            }
+        }
+    }
+}
+
+fn picture(w: u32, h: u32, color: bool) -> Texture {
+    let pixels = (0..w*h).map(|i| pigment(i as usize));
+    if color {
+        Texture::colored(w, h, pixels.collect()).unwrap()
+    } else {
+        Texture::new(w, h, pixels.map(|p| p[3]).collect()).unwrap()
+    }
+}
+
+fn image_brush(size: f32, tip: &Texture) -> Brush {
+    let mut b = brush(size, false);
+    b.angle = 0.413;
+    b.ratio = 0.73;
+    b.minimum_size = 0.61;
+    b.tip = Some(tip.clone());
+    b
+}
+
+#[test]
+fn one_stamp_matches_both_original_bilinear_samplers_through_alpha_holes() {
+    let foreground = [1, 17563, 47001, 65234];
+    for (w, h) in [(1, 1), (317, 1), (1, 57), (61, 48), (143, 251)] {
+        let image = picture(w, h, true);
+        for scale in [1., 0.5, 0.12, 0.03125] {
+            let view = image.view(scale);
+            for i in -15..=137 {
+                for j in [-1.125, -0.01, 0., 0.00123, 0.25, 0.5, 0.9876, 1., 1.153] {
+                    let u = i as f32 / 117.;
+                    let tap = view.stamp(u, j);
+                    let word = view.sample(u, j, crate::texture::Address::Clamp);
+                    let old = view.color(u, j).map_or(foreground, |[r,g,b]| [r,g,b,foreground[3]]);
+                    assert_eq!(tap.coverage().to_bits(), word.to_bits(), "{w}x{h} scale={scale} ({u},{j})");
+                    assert_eq!(tap.ink(foreground), old, "{w}x{h} scale={scale} ({u},{j})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn image_rows_preserve_pressure_coverage_and_per_pixel_color_on_a_clipped_reversal() {
+    let points = [
+        InkPoint::new(-4.31, 26.17, 0.07, 1000),
+        InkPoint::new(22.7, 31.57, 0.91, 3300),
+        InkPoint::new(35.9, 12.41, 0.22, 6890),
+        InkPoint::new(76.6, 15.9, 0.64, 8361),
+        InkPoint::new(44.8, 14.1, 0.78, 12675),
+        InkPoint::new(23.9, 9.97, 0., 15167),
+    ];
+    for color in [false, true] {
+        let tip = picture(81, 75, color);
+        for high in [false, true] {
+            for case in 0..7 {
+                let mut b = image_brush(39.41, &tip);
+                b.document_per_pixel = 1.;
+                let mut input = Grid::blank(17);
+                input.pixels = (0..W*H).map(pigment).collect();
+                match case {
+                    0 => { b.opacity = 1.; b.angle = 0.; b.ratio = 1.; }
+                    1 => { b.flow = 0.0041; b.opacity = 0.79; b.pressure_opacity = true; }
+                    2 => { b.hue_jitter = 0.37; b.taper_end = 7.626; b.flow = 0.89; }
+                    3 => { b.size = 67.25; b.head_depth = 0.24; b.grain = 0.31; }
+                    4 => {
+                        b.symmetry = Symmetry::ClippedX;
+                        b.controls.head_profile = Curve(vec![[0., 0.16], [0.45, 0.59], [1., 0.91]]);
+                    }
+                    5 => { b.size = 1.43; b.ratio = 0.03; b.spacing = 0.85; }
+                    _ => input.mask = Some((0..W*H).map(|i| pigment(i)[3]).collect()),
+                }
+                let b = b.for_precision(high);
+                assert!(!b.dynamic_ceiling());
+                let eval = |mode, span| {
+                    let mut grid = input.clone();
+                    grid.span = span;
+                    let marks = paint_sheet(&mut grid, &b, &points, mode);
+                    (grid.pixels, marks)
+                };
+                let expected = eval(2, 19);
+                let prior = with_kernel(Kernel::OriginalImage, || eval(0, 47));
+                assert!(prior == expected);
+                let got = eval(0, 83);
+                assert_eq!(got.1, expected.1);
+                if let Some(i) = got.0.iter().zip(&expected.0).position(|(a, b)| a != b) {
+                    panic!("color={color} high={high} case={case} at ({},{}): {:?} expected {:?}",
+                        i%W, i/W, got.0[i], expected.0[i]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "paired rotated image tip timing on a nonuniform base, release only"]
+fn paired_image_tip() {
+    let points = packet_fixture();
+    let base: Vec<_> = (0..WIDTH*HEIGHT).map(pigment).collect();
+    for color in [false, true] {
+        let tip = picture(701, 509, color);
+        tip.prepare();
+        for high in [false, true] {
+            for size in [256., 640.] {
+                let b = image_brush(size, &tip).for_precision(high);
+                assert!(!b.dynamic_ceiling());
+                let label = format!("image_tip size={size} high={high} color={color}");
+                pair(&label, [Kernel::OriginalImage, Kernel::Current], &base, |g| {
                     let clock = Instant::now();
                     let dabs = paint_sheet(g, &b, &points, 0);
                     (dabs, clock.elapsed().as_nanos())

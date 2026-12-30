@@ -510,6 +510,47 @@ pub(crate) enum Address {
     RepeatBy([u32; 2]),
 }
 
+/// A clamped image stamp reads the same four source words for the
+/// f32 coverage interpolation and the f64 associated-color interpolation.
+/// Keep those two calculations separate without repeating the projection.
+pub(crate) struct Stamp<'a> {
+    rgb: Option<&'a [[u16; 3]]>,
+    indices: [usize; 4],
+    words: [u16; 4],
+    tx: f32,
+    ty: f32,
+}
+
+impl Stamp<'_> {
+    #[inline]
+    pub fn coverage(&self) -> f32 {
+        let [a, b, c, d] = self.words.map(|word| f32::from(word) * (1. / 65535.));
+        let top = a + (b - a) * self.tx;
+        let bottom = c + (d - c) * self.tx;
+        top + (bottom - top) * self.ty
+    }
+
+    #[inline]
+    pub fn ink(&self, foreground: crate::Color) -> crate::Color {
+        let Some(rgb) = self.rgb else { return foreground; };
+        let tx = f64::from(self.tx);
+        let ty = f64::from(self.ty);
+        let factors = [(1. - tx) * (1. - ty), tx * (1. - ty), (1. - tx) * ty, tx * ty];
+        let mut total = 0.;
+        let mut channels = [0.; 3];
+        for (i, factor) in factors.into_iter().enumerate() {
+            let weight = factor * f64::from(self.words[i]);
+            total += weight;
+            for (sum, channel) in channels.iter_mut().zip(rgb[self.indices[i]]) {
+                *sum += f64::from(channel) * weight;
+            }
+        }
+        if total == 0. { return foreground; }
+        let [r, g, b] = channels.map(|v| (v / total).round() as u16);
+        [r, g, b, foreground[3]]
+    }
+}
+
 /// Rounded 31-bit reciprocal of the positive axis length. The quotient
 /// error is at most 1/2 for the full signed 32-bit input domain.
 #[cfg(test)]
@@ -531,6 +572,24 @@ fn wrap(index: i32, len: u32, multiplier: u32) -> u32 {
 }
 
 impl View<'_> {
+    #[inline]
+    pub(crate) fn stamp(&self, u: f32, v: f32) -> Stamp<'_> {
+        // Outside an edge both coverage taps clamp to its endpoint.
+        // Clamping the coordinate first gives the same endpoint, and the
+        // original color sampler already uses precisely this convention.
+        let axis = |p: f32, len: u32| {
+            let coord = (p * len as f32 - 0.5).clamp(0., (len - 1) as f32);
+            let first = coord as u32;
+            (first, (first + 1).min(len - 1), coord - first as f32)
+        };
+        let (x0, x1, tx) = axis(u, self.w);
+        let (y0, y1, ty) = axis(v, self.h);
+        let (r0, r1) = (y0 * self.w, y1 * self.w);
+        let indices = [r0 + x0, r0 + x1, r1 + x0, r1 + x1].map(|i| i as usize);
+        let words = indices.map(|i| self.data[i]);
+        Stamp { rgb: self.rgb, indices, words, tx, ty }
+    }
+
     pub(crate) fn repeat_mode(&self, reference: bool) -> Address {
         if reference { return Address::Repeat; }
         if self.w.is_power_of_two() && self.h.is_power_of_two() {

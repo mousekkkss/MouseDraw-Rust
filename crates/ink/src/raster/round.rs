@@ -7,6 +7,8 @@ use crate::color::{mul, over_span, unit};
 use crate::head::{CircleRow, Paper};
 use std::collections::HashMap;
 
+mod image;
+
 pub(super) struct Span<'a> {
     pub row: &'a CircleRow<'a>,
     pub x: u32,
@@ -185,6 +187,8 @@ struct Block<'a> {
 
 trait Alpha: Copy {
     fn empty(self) -> bool;
+    #[inline]
+    fn color(self, ink: Color) -> Color { ink }
     fn deposit(self, d: &mut Deposit, old: Color, ink: Color);
 }
 
@@ -256,11 +260,12 @@ impl Block<'_> {
             } else {
                 (self.cap, false)
             };
-            if !raised && d.paint[3] == u16::MAX && d.paint[..3] == self.ink[..3] {
+            let ink = alpha.color(self.ink);
+            if !raised && d.paint[3] == u16::MAX && d.paint[..3] == ink[..3] {
                 continue;
             }
             // Liquid colour and colour jitter may change between dabs.
-            alpha.deposit(d, *pixel, self.ink);
+            alpha.deposit(d, *pixel, ink);
             let color = over_span(d.original, d.paint, mul(d.paint[3], limit));
             if color != *pixel {
                 *pixel = color;

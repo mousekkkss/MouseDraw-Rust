@@ -285,7 +285,11 @@ impl<'a> Head<'a> {
         if let Some(contour) = &self.contour {
             return contour.coverage(x, y);
         }
-        let mut c = self.primary.coverage(x, y);
+        self.modifiers(self.primary.coverage(x, y), x, y)
+    }
+
+    #[inline]
+    fn modifiers(&self, mut c: f32, x: f32, y: f32) -> f32 {
         if c == 0.0 {
             return 0.0;
         }
@@ -308,6 +312,56 @@ impl<'a> Head<'a> {
             c *= grain(x as u32, y as u32, self.seed, self.grain);
         }
         c
+    }
+
+    pub fn image_row(&self, y: u32) -> Option<ImageRow<'_>> {
+        let p = &self.primary;
+        let view = p.tip?;
+        if self.contour.is_some() || self.secondary.is_some() || self.paper.is_some()
+            || p.shape != DabShape::Rectangle || p.x.abs() > 1.0e6 || p.y.abs() > 1.0e6
+        {
+            return None;
+        }
+        let py = y as f32 + 0.5;
+        let dy = py - p.y;
+        Some(ImageRow { head: self, view, py, sin_y: dy * p.sin, cos_y: dy * p.cos })
+    }
+}
+
+pub(crate) struct ImageRow<'a> {
+    head: &'a Head<'a>,
+    view: View<'a>,
+    py: f32,
+    sin_y: f32,
+    cos_y: f32,
+}
+
+impl ImageRow<'_> {
+    /// A zero rounded word cannot change a non-dynamic pixel. The caller
+    /// excludes dynamic ceilings, which can change even at sub-word flow.
+    #[inline]
+    pub fn sample(&self, x: f32, flow: f32, ink: crate::Color) -> (u16, f32, crate::Color) {
+        let p = &self.head.primary;
+        let dx = x - p.x;
+        let u = (dx * p.cos + self.sin_y) * p.inv_x;
+        let v = (self.cos_y - dx * p.sin) * p.inv_y;
+        let (d, half) = if u.abs() > v.abs() {
+            (u.abs(), 0.5 * p.inv_x)
+        } else {
+            (v.abs(), 0.5 * p.inv_y)
+        };
+        let end = 1. + half;
+        if d >= end { return (0, 0., ink); }
+        // The rectangular support of a bitmap always uses hardness 1.
+        let start = (1. - half).max(0.);
+        let edge = if d <= start { p.area } else {
+            p.area * ((end - d) / (end - start)).clamp(0., 1.)
+        };
+        let tap = self.view.stamp(0.5 * (p.orient_u(u) + 1.), 0.5 * (v + 1.));
+        let coverage = self.head.modifiers(edge * tap.coverage(), x, self.py);
+        let word = crate::color::unit(coverage * flow);
+        if word == 0 { return (0, 0., ink); }
+        (word, coverage, tap.ink(ink))
     }
 }
 

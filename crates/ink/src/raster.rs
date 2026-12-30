@@ -416,6 +416,11 @@ impl Raster {
         } else {
             oval.or_else(|| head.rectangle())
         };
+        let image = tool == Tool::Brush && circle.is_none() && !self.scalar && !dynamic
+            && !locked && !mask_paint && !custom && !continuous && variants.is_empty()
+            && (brush.tip.is_some() || brush.sequence.is_some());
+        #[cfg(test)]
+        let image = image && !crate::tests::measurement::original_image();
         for row in 0..bottom - top {
             // Read in the direction opposite the drag so each source row is
             // consumed before it is overwritten, including subpixel offsets.
@@ -440,6 +445,7 @@ impl Raster {
             if x >= stop {
                 continue;
             }
+            let stamp = if image { head.image_row(y) } else { None };
             if tool == Tool::Smudge {
                 self.drag.read(surface, left, right, y, delta, !self.scalar);
             }
@@ -459,6 +465,16 @@ impl Raster {
                 let mut n = pixels.len().min((right - x) as usize);
                 if let Some(values) = mask {
                     n = n.min(values.len());
+                }
+                if let Some(row) = &stamp && mask.is_none() {
+                    if fine || cap != u16::MAX {
+                        n = n.min(SIDE - x as usize % SIDE);
+                    }
+                    assert!(n > 0, "empty image scanline");
+                    let (first, end) = self.image_row(row, x, y, &pixels[..n], dab, cap, fine);
+                    self.flush(surface, x, y, first, end);
+                    x += n as u32;
+                    continue;
                 }
                 if let Some(row) = &arc
                     && mask.is_none()
