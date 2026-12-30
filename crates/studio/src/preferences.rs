@@ -133,6 +133,8 @@ impl Preferences {
 }
 impl Desk {
     fn preference_state(&self,tool:Tool,color:[u8;3],background:[u8;3])->State{
+        let mut shell = self.shell.options.clone();
+        if let Some(swatch) = self.input.swatch { swatch.rollback_anchor(&mut shell); }
         State {
             geometry:self.geometry.settings,
             gradient:self.gradient.settings.clone(),
@@ -142,7 +144,7 @@ impl Desk {
             history:self.history_tools.prefs.clone(),
             measures:self.measures.preferences().clone(),
             selection:self.selections.preferences(),
-            shell: Some(self.shell.options.clone()),
+            shell: Some(shell),
             dock: Some(self.dock.layout.clone()),
             project: Some(ProjectPreferences {
                 delay: self.projects.delay_ms,
@@ -241,7 +243,8 @@ impl Desk {
             prefs.notice=Some(msg);
             prefs.failed=true;
         }
-        if !flush && (self.input.contact.is_some() || self.context.input(|i| i.pointer.any_down()))
+        if !flush && (self.input.contact.is_some() || self.input.swatch.is_some()
+            || self.context.input(|i| i.pointer.any_down()))
         {
             return;
         }

@@ -45,7 +45,7 @@ jobs:
             brushes) cargo test --locked -p mousedraw-ink -p mousedraw-brushio -p mousedraw-preview --lib --no-fail-fast ;;
             editing) cargo test --locked -p mousedraw-studio --lib -- filters:: edits:: interchange:: ;;
             creative) cargo test --locked -p mousedraw-studio --lib -- drafting:: creative:: selection:: paths:: ;;
-            inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ui:: ;;
+            inputs) cargo test --locked -p mousedraw-studio --lib -- input:: gesture:: brushes:: dock:: ui:: shell::pickup:: ;;
             cooperation) cargo test --locked -p mousedraw-coop -p mousedraw-exchange -p mousedraw-wire --lib --no-fail-fast ;;
             *) exit 2 ;;
           esac

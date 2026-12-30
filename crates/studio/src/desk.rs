@@ -244,6 +244,7 @@ impl Desk {
     }
     pub fn select_tool(&mut self, t: Tool) {
         self.cancel_pick();
+        self.cancel_swatch();
         if !self.geometry_finish()||!self.paths_finish()||!self.guides_finish()||!self.retouch_finish()||!self.measure_finish(){return;}
         if self.input.contact.is_none() {
             self.dismiss_editor();
@@ -408,11 +409,11 @@ impl Desk {
             Event::Resume => self.raw.focused = true,
             Event::Back => {
                 if self.dismiss_editor() { return; }
-                if self.cancel_pick() || self.abort_finger_hold() { return; }
+                if self.cancel_swatch() || self.cancel_pick() || self.abort_finger_hold() { return; }
                 if self.ai_back()||self.repeat_cancel()||self.creative_cancel()||self.drafting_cancel()||self.cancel_ruler_drag(){return;}
                 if self.cancel_edit() || self.typography_back() || self.cancel_filter() || self.interchange_back(){return;}
                 if self.bucket_cancel()||self.style_cancel()||self.pattern_cancel()||self.gradient_cancel()||self.scale_cancel()||self.history_back()||self.measure_cancel()||self.retouch_cancel()||self.guides_cancel()||self.geometry_cancel()||self.paths_cancel(){return;}
-                if self.cancel_adjust() || self.cancel_swatch() || self.cancel_layer_drag() || self.shortcut_back() {
+                if self.cancel_adjust() || self.cancel_layer_drag() || self.shortcut_back() {
                     return;
                 }
                 if self.selections.modal()&&self.selection_cancel(){return;}
@@ -503,6 +504,7 @@ impl Desk {
     }
     pub fn finish_ink(&mut self) {
         self.cancel_pick();
+        self.cancel_swatch();
         self.abort_finger_hold();
         self.input.edge = None;
         self.paint.finish_all(&mut self.editor, &mut self.timing);

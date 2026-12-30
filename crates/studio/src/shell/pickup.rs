@@ -1,9 +1,12 @@
 //! The colour button owns its contact all the way to lift or cancellation.
 //! No temporary tool, brush, history transaction or document edit is required.
 use super::{Mode, anchor};
-use crate::{Phase, Pointer, Source, desk::Desk};
+use crate::{Phase, Pointer, Source, desk::Desk, gesture::Profile};
 use egui::{Color32 as C, Context, LayerId, Order, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use mousedraw_canvas::{sample_span, tiles};
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Copy)]
 pub struct Target {
     pub button: Rect,
@@ -22,6 +25,13 @@ enum Intent {
 #[derive(Clone, Copy)]
 pub struct Capture {
     creative:bool,
+    project: u64,
+    tool: u16,
+    layout: Mode,
+    requested: Mode,
+    profile: Profile,
+    scale: f32,
+    view: crate::View,
     owner: (Source, u64),
     started: u64,
     initial: Pos2,
@@ -32,6 +42,55 @@ pub struct Capture {
     before: [u8; 3],
     preview: Option<[u8; 3]>,
     pending: bool,
+}
+
+fn long_drag(profile: Profile, mode: Mode, creative: bool) -> bool {
+    creative || mode == Mode::Sketch || profile != Profile::Workbench
+}
+
+fn cluster_anchor(prefs: &mut super::Options, mode: Mode, creative: bool) -> &mut Option<[f32; 2]> {
+    if creative { return &mut prefs.creative_anchor; }
+    match mode {
+        Mode::Sketch => &mut prefs.header,
+        Mode::Float => &mut prefs.floating,
+        _ => &mut prefs.tablet_cluster,
+    }
+}
+
+impl Capture {
+    pub(crate) fn rollback_anchor(&self, prefs: &mut super::Options) {
+        if self.intent == Intent::Move {
+            *cluster_anchor(prefs, self.target.mode, self.creative) = self.original;
+        }
+    }
+
+    fn valid(&self, d: &Desk) -> bool {
+        self.project == d.projects.current.key && self.tool == d.tool_id()
+            && self.creative == d.creative_active() && self.profile == d.controls.profile
+            && self.layout == d.shell.active_layout && self.requested == d.shell.options.layout
+            && self.scale == d.ppp && self.view.rect == d.view.rect
+            && self.view.pan == d.view.pan && self.view.zoom == d.view.zoom
+            && self.view.radians == d.view.radians && self.view.mirror == d.view.mirror
+            && self.view.size == d.view.size
+            && !d.gallery.open && !d.close && !d.shell.settings && !d.focus
+            && !d.projects.modal() && !d.shortcuts.modal() && !d.lan.open
+    }
+
+    fn classify(&self, travel: f32, now: u64) -> Intent {
+        if self.intent != Intent::Tap { return self.intent; }
+        let held = now.saturating_sub(self.started) >= 400_000
+            && long_drag(self.profile, self.target.mode, self.creative);
+        let threshold = if held && self.target.mode == Mode::Sketch {
+            3.
+        } else if self.owner.0 == Source::Finger {
+            7.
+        } else {
+            4.
+        };
+        if travel < threshold { Intent::Tap }
+        else if held { Intent::Move }
+        else { Intent::Pick }
+    }
 }
 fn rgb([r, g, b]: [u8; 3]) -> C {
     C::from_rgb(r, g, b)
@@ -95,22 +154,11 @@ impl Desk {
         }
         self.sample_color(p)
     }
-    fn cluster_anchor(&mut self, mode: Mode,creative:bool) -> &mut Option<[f32; 2]> {
-        if creative{return &mut self.shell.options.creative_anchor;}
-        let prefs = &mut self.shell.options;
-        match mode {
-            Mode::Sketch => &mut prefs.header,
-            Mode::Float => &mut prefs.floating,
-            _ => &mut prefs.tablet_cluster,
-        }
-    }
     pub fn cancel_swatch(&mut self) -> bool {
         let Some(t) = self.input.swatch.take() else {
             return false;
         };
-        if t.intent == Intent::Move {
-            *self.cluster_anchor(t.target.mode,t.creative) = t.original;
-        }
+        t.rollback_anchor(&mut self.shell.options);
         self.context.request_repaint();
         true
     }
@@ -152,13 +200,20 @@ impl Desk {
             self.shell.tray.close();
             self.input.swatch = Some(Capture {
                 creative,
+                project: self.projects.current.key,
+                tool: self.tool_id(),
+                layout: self.shell.active_layout,
+                requested: self.shell.options.layout,
+                profile: self.controls.profile,
+                scale: self.ppp,
+                view: self.view,
                 owner: id,
                 started: p.time_us,
                 initial: pos,
                 last: pos,
                 intent: Intent::Tap,
                 target,
-                original: *self.cluster_anchor(target.mode,creative),
+                original: *cluster_anchor(&mut self.shell.options, target.mode, creative),
                 before: self.color,
                 preview: None,
                 pending: false,
@@ -172,9 +227,17 @@ impl Desk {
             return false;
         };
         if tracker.owner != id {
+            if tracker.owner.0 == Source::Finger && p.phase == Phase::Down
+                && matches!(p.source, Source::Pen | Source::Eraser)
+            {
+                self.cancel_swatch();
+                return false;
+            }
             return true;
         }
-        if matches!(p.phase, Phase::Cancel | Phase::Leave)||self.creative_active()!=tracker.creative {
+        if !tracker.valid(self) || matches!(p.phase, Phase::Cancel | Phase::Leave | Phase::Hover)
+            || !pos.is_finite()
+        {
             self.cancel_swatch();
             return true;
         }
@@ -182,14 +245,7 @@ impl Desk {
             return true;
         }
         let delta = pos - tracker.initial;
-        let threshold = if p.source == Source::Finger { 7. } else { 4. };
-        if tracker.intent == Intent::Tap && delta.x.abs().max(delta.y.abs()) >= threshold {
-            tracker.intent = if p.time_us.saturating_sub(tracker.started) >= 400_000 {
-                Intent::Move
-            } else {
-                Intent::Pick
-            };
-        }
+        tracker.intent = tracker.classify(delta.x.abs().max(delta.y.abs()), p.time_us);
         self.timing.control();
         tracker.last = pos;
         let t = tracker.target;
@@ -215,7 +271,7 @@ impl Desk {
             }
             Intent::Pick => tracker.pending = true,
             Intent::Move => {
-                *self.cluster_anchor(t.mode,tracker.creative) =
+                *cluster_anchor(&mut self.shell.options, t.mode, tracker.creative) =
                     Some(anchor(t.toolbar.min + delta, t.screen, t.toolbar.size()));
             }
             _ => {}
@@ -226,7 +282,9 @@ impl Desk {
     /// Coalesce a burst into one sample per display frame. The final release
     /// always uses its own position, even if no intermediate frame ran.
     pub(crate) fn prepare_swatch(&mut self) {
-        if let Some(mut t) = self.input.swatch
+        if self.input.swatch.is_some_and(|t| !t.valid(self)) {
+            self.cancel_swatch();
+        } else if let Some(mut t) = self.input.swatch
             && t.pending
         {
             t.preview = self.clean_pick(t.last, t.target);
@@ -293,7 +351,11 @@ impl Desk {
             );
         }
         if self.input.swatch.is_none() {
-            hit.on_hover_text("单击选色，直接拖到画布吸色，长按拖动工具栏");
+            hit.on_hover_text(if long_drag(self.controls.profile, mode, self.creative_active()) {
+                "单击选色，直接拖到画布吸色，长按拖动工具栏"
+            } else {
+                "单击选色，拖到画布吸色，拖回工具栏放弃取色"
+            });
         }
     }
     pub(crate) fn pickup_ring(&self, ctx: &Context) {
