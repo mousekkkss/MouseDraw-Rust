@@ -415,6 +415,8 @@ fn offscreen_draw_and_readback() {
         ("dock-edit-menu",false,1024,720),
         ("dock-smudge-menu",false,1366,768),
         ("dock-smudge-tablet-menu",true,1280,800),
+        ("dock-tablet-layers-menu",true,1280,800),
+        ("dock-float-layers-menu",true,896,620),
         ("dock-image-menu",false,1340,940),
         ("dock-window-menu",false,1152,648),
         ("dock-compact-menu",false,812,601),
@@ -625,7 +627,7 @@ fn offscreen_draw_and_readback() {
         if name.starts_with("sketch")||name.starts_with("dock-light-") {
             d.choose_layout(shell::Mode::Sketch);
         }
-        if matches!(name, "float" | "dual-float" | "dock-float-tools") {
+        if matches!(name, "float" | "dual-float" | "dock-float-tools" | "dock-float-layers-menu") {
             d.choose_layout(shell::Mode::Float);
         }
         if name == "light-left" {
@@ -740,6 +742,17 @@ fn offscreen_draw_and_readback() {
                 b.drag = 0.72;
                 b.set_smudge_flow(0.86);
                 b.sample_lower = true;
+            }
+            "dock-tablet-layers-menu" | "dock-float-layers-menu" => {
+                if name == "dock-tablet-layers-menu" {
+                    d.choose_layout(shell::Mode::Tablet);
+                } else {
+                    d.controls.left_handed = true;
+                }
+                for _ in 0..4 { d.editor.add_layer().unwrap(); }
+                d.panel = true;
+                d.shell.options.pad_layer_strip = true;
+                assert!(d.pad_layer_strip());
             }
             "dock-measure-menu"=>{},
             "dock-select-menu"=>{},

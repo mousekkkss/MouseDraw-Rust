@@ -79,6 +79,8 @@ jobs:
               test -s target/menus/dock-narrow-menu.png
               test -s target/menus/dock-smudge-menu.png
               test -s target/menus/dock-smudge-tablet-menu.png
+              test -s target/menus/dock-tablet-layers-menu.png
+              test -s target/menus/dock-float-layers-menu.png
               ;;
             cooperation) cargo test --locked -p mousedraw-coop -p mousedraw-exchange -p mousedraw-wire --lib --no-fail-fast ;;
             *) exit 2 ;;
