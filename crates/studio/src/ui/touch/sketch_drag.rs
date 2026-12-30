@@ -115,10 +115,7 @@ impl Desk {
         let rail = if self.shell.options.rail && self.shell.layer_strip && !self.panel
             && !self.shell.palette && !self.brush_open
         {
-            let w = if s.width() < 580. { 54. } else { 69. };
-            let h = (55. + (self.editor.doc().layers.len() + 1) as f32 * (w - 3.))
-                .min((s.height() - 65.).max(42.));
-            cell(if side { s.left() } else { s.right() - w }, s.top() + 54., w, h)
+            self.sketch_strip_bounds(s)
         } else { Rect::NOTHING };
         let tabs = if self.projects.tabs.is_empty() { Rect::NOTHING } else {
             let w = ((self.projects.tabs.len() + 1) as f32 * 158. + 99.)

@@ -16,10 +16,9 @@ enum Choice {
     Export,
 }
 
-fn geometry(s: Rect, d:&Desk, page: Page, count: usize) -> (Rect, f32, bool) {
+fn geometry(s: Rect, d:&Desk, page: Page, count: usize,rail:f32) -> (Rect, f32, bool) {
     let short = s.height() < 532.;
     let mut row = if short { 49. } else { (s.height() * 0.086).clamp(56., 72.) };
-    let rail = if s.width() < 580. { 54. } else { 69. };
     let width = match page {
         Page::More => 316.,
         _ => (s.width() * 0.22).clamp(218., 264.),
@@ -301,7 +300,7 @@ impl LayerPanel {
         }
         let s = ctx.screen_rect();
         let entries=if card.page==Page::More {details::cells(self,d)}else{Vec::new()};
-        let (bounds,row,short) = geometry(s,d,card.page,entries.len());
+        let (bounds,row,short) = geometry(s,d,card.page,entries.len(),self.sketch.area(d,s).width());
         if bounds.height()<85. || bounds.width()<142. {self.drop_card();return;}
         let revision=d.editor.revision();
         if self.sketch.press.is_some_and(|key|key!=(revision,bounds)){

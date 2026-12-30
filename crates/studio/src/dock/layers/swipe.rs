@@ -194,6 +194,8 @@ impl Desk{
     }
 
     pub fn cancel_layer_drag(&mut self)->bool{
+        let close_names=self.sketch_names_visible()&&!self.shell.tray.open()
+            && self.workbench_available(self.context.screen_rect().center());
         let panel=&mut self.dock.layers;
         let dragging=panel.touch.tracking.take().is_some();
         panel.touch.pending_scroll=0.;
@@ -203,7 +205,7 @@ impl Desk{
         panel.touch.range=None;
         let waiting=panel.touch.waiting.take().is_some();
         let sketch=panel.cancel_sketch_controls();
-        dragging||quick||waiting||sketch
+        dragging||quick||waiting||sketch||close_names&&panel.sketch.collapse()
     }
     pub fn touch_layer_pointer(&mut self,p:Pointer,pos:Pos2)->bool{
         if self.dock.layers.touch.tracking.is_none() && self.sketch_layer_pointer(p,pos){return true;}
@@ -222,9 +224,10 @@ impl Desk{
             if !row.body.contains(pos)||row.eye.contains(pos)||row.id==PAPER{return false;}
             let thumb=row.thumb.contains(pos);
             if state.quick==Some(row.id)&&!thumb{return false;}
-            if !thumb && (pos.x>=row.eye.left()-50. || self.editor.doc().layer(row.id).is_some_and(|l|
+            let named=state.strip &&self.sketch_names_visible();
+            if !named && !thumb && (pos.x>=row.eye.left()-50. || self.editor.doc().layer(row.id).is_some_and(|l|
                 l.mask.is_some()&&pos.x<row.thumb.right()+60.)){return false;}
-            track=Some(Track{owner:(p.source,p.id),layer:row.id,allow_sort:thumb&&row.can_sort,
+            track=Some(Track{owner:(p.source,p.id),layer:row.id,allow_sort:(thumb||named)&&row.can_sort,
                 project:self.projects.current.key,revision:self.editor.revision(),
                 start:pos,at:pos,intent:Intent::Pending,time:p.time_us,
                 received:Instant::now(),highlighted:false,

@@ -5,6 +5,7 @@ use crate::{Phase, Pointer, Source, shell::Mode};
 use egui::{LayerId as Surface, Pos2};
 use std::time::{Duration, Instant};
 mod card;
+mod rail;
 #[cfg(test)]
 mod tests;
 
@@ -46,6 +47,7 @@ struct Card {
 
 #[derive(Default)]
 pub(super) struct Sketch {
+    expanded: Option<u64>,
     hit: Option<Hit>,
     add: Option<Add>,
     card: Option<Card>,
@@ -55,6 +57,8 @@ pub(super) struct Sketch {
 }
 
 impl Sketch {
+    pub(super) fn collapse(&mut self)->bool{self.expanded.take().is_some()}
+
     pub(super) fn add_owner(&self) -> Option<(Source, u64)> {
         self.add.map(|t|t.owner)
     }
@@ -80,7 +84,7 @@ impl Hit {
 }
 
 impl LayerPanel {
-    fn drop_card(&mut self) -> bool {
+    pub(super) fn drop_card(&mut self) -> bool {
         if self.sketch.card.take().is_none() { return false; }
         self.sketch.amount=None;
         self.sketch.press=None;

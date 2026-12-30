@@ -45,7 +45,7 @@ impl Desk {
                 && !self.shell.palette
                 && !self.brush_open
             {
-                dock.layers.strip(ctx, self, c);
+                dock.layers.strip(ctx, self, c,&mut dock.pending);
             }
         }
         dock.colors.palette(ctx, self, &mut dock.layout.colors);

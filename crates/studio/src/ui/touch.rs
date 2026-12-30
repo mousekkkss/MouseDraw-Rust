@@ -117,8 +117,15 @@ impl Desk {
         }
     }
     fn layer_trigger(&mut self, ui: &Ui, r: Rect) {
-        let on = self.panel;
+        let sketch=self.shell.active_layout==Mode::Sketch&&!self.creative_active();
+        let on = self.panel || sketch && self.sketch_names_visible();
+        #[cfg(test)]
+        if sketch{ui.data_mut(|m|m.insert_temp(egui::Id::new("sketch-layer-trigger"),r));}
         if touch_button(ui, r, "图层", Icon::Layers, on, 21.).clicked() {
+            if sketch{
+                self.toggle_sketch_names();
+                return;
+            }
             self.shell.tray.close();
             self.shell.options.rail = true;
             self.panel = !self.panel;

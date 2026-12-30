@@ -548,6 +548,10 @@ fn offscreen_draw_and_readback() {
         ("sketch-portrait", true, 832, 1180),
         ("sketch-colors", true, 1280, 800),
         ("sketch-brush-top", true, 1280, 800),
+        ("sketch-strip", true, 1280, 800),
+        ("sketch-strip-card", true, 1280, 800),
+        ("sketch-strip-left", true, 1280, 800),
+        ("sketch-strip-portrait", true, 560, 892),
         ("sketch-layer-card", true, 1280, 800),
         ("sketch-layer-portrait", true, 412, 915),
         ("sketch-layer-short", true, 915, 412),
@@ -969,6 +973,12 @@ fn offscreen_draw_and_readback() {
             "gallery-iris"|"gallery-iris-portrait"=>{assert!(d.run_command(349));}
             "gallery-lens"=>{assert!(d.run_command(353));}
             "matte"=>{assert!(d.run_command(147));}
+            "sketch-strip" | "sketch-strip-card" | "sketch-strip-left" | "sketch-strip-portrait" => {
+                d.controls.left_handed = name == "sketch-strip-left";
+                d.editor.add_layer().unwrap();
+                d.editor.add_layer().unwrap();
+                d.sketch_strip_example(name != "sketch-strip");
+            }
             "sketch-layer-card"
             | "sketch-layer-portrait"
             | "sketch-layer-short"
