@@ -565,10 +565,20 @@ impl<R: Read + Seek> Reader<R> {
             *layer = loader.layer(info)?;
         }
         loader.restore_fields(&self.body.fields,&mut doc)?;
+        let mut damaged_extras=HashSet::new();
         for (name, &plane) in &self.body.planes {
             let key = Axis::Extra(name.clone());
+            let before=loader.faults;
             let tiles = loader.tiles(key, plane, || format!("扩展面“{name:.96}”"))?;
+            if loader.faults!=before{damaged_extras.insert(name.as_str());}
             doc.planes.insert(name.clone(), tiles);
+        }
+        if !damaged_extras.is_empty(){
+            for layer in &mut doc.layers{
+                if damaged_extras.contains(mousedraw_canvas::vector_mask::key(layer.id).as_str()){
+                    loader.protect_mask(layer);
+                }
+            }
         }
         if let Some(s) = self.body.selection {
             doc.selection = Some(loader.selection(s, self.body.size)?);
@@ -590,6 +600,11 @@ impl<R: Read + Seek> Reader<R> {
         }
         ctx.checkpoint()?;
         doc.validate()?;
+        if loader.hidden!=0{
+            // Reserve space independently of the truncated detail list.
+            let at=loader.warnings.len().min(1);
+            loader.warnings.insert(at,format!("修复副本中有 {} 个图层的蒙版不完整，已暂时隐藏并保留图层像素。请核对遮挡范围后再显示。",loader.hidden));
+        }
         Ok((doc, loader.cache, loader.warnings))
     }
 }
@@ -622,13 +637,15 @@ struct Loader<'a, R> {
     repair: bool,
     ctx: &'a Context,
     seen: HashMap<Block, Arc<Tile>>,
-    planes: HashMap<Block, (Tiles, Arc<PlaneState>)>,
+    planes: HashMap<Block, (Tiles, Arc<PlaneState>, bool)>,
     pages_left: usize,
     damaged: HashSet<Block>,
     texts: HashMap<Vec<Block>,(Arc<str>,usize)>,
     cache: Cache,
     warnings: Vec<String>,
     warning_bytes: usize,
+    faults: usize,
+    hidden: usize,
     visited: usize,
 }
 
@@ -647,6 +664,8 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             cache: Cache::default(),
             warnings: Vec::new(),
             warning_bytes: 0,
+            faults: 0,
+            hidden: 0,
             visited: 0,
         }
     }
@@ -660,7 +679,8 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         // One damaged shared block may be referenced thousands of times.
         // Charge the diagnostic list itself, independently of the number
         // of references, and never truncate the names in the document.
-        const CAP:usize=64<<10;
+        self.faults+=1;
+        const CAP:usize=(64<<10)-256;
         if self.warning_bytes<CAP {
             let cost=message.capacity()+2*std::mem::size_of::<String>();
             if self.warning_bytes+cost+256>CAP {
@@ -726,16 +746,21 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         if fields.is_empty(){return Ok(());}
         let layers:BTreeMap<_,_>=doc.layers.iter().enumerate().map(|(i,l)|(l.id,i)).collect();
         for record in fields{
-            let dest=if let Some(id)=record.layer{
-                &mut doc.layers[*layers.get(&id).ok_or(INVALID)?].metadata
-            }else{&mut doc.metadata};
             match self.field(record){
-                Ok(text)=>{dest.insert(record.key.clone(),text);}
+                Ok(text)=>{
+                    let dest=if let Some(id)=record.layer{
+                        &mut doc.layers[*layers.get(&id).ok_or(INVALID)?].metadata
+                    }else{&mut doc.metadata};
+                    dest.insert(record.key.clone(),text);
+                }
                 Err(e) if e==BUDGET=>return Err(e),
                 Err(e)=>{
                     let owner=record.layer.map_or_else(||"工程".to_owned(),|n|format!("图层 {n}"));
                     let key:String=record.key.chars().take(96).collect();
                     self.warn(format!("{owner}的扩展字段“{key}”未能恢复，已保留可读像素。{e}"))?;
+                    if let Some(id)=record.layer && record.key==mousedraw_canvas::vector_mask::BASE{
+                        self.protect_mask(&mut doc.layers[*layers.get(&id).ok_or(INVALID)?]);
+                    }
                 }
             }
         }
@@ -763,13 +788,17 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
     }
     fn tiles(&mut self, key: Axis, plane: Plane, label: impl Fn() -> String) -> Result<Tiles> {
         if let Some(index)=plane.index
-            && let Some((tiles,state))=self.planes.get(&index)
+            && let Some((tiles,state,incomplete))=self.planes.get(&index)
         {
             self.ctx.checkpoint()?;
+            // Reusing a recovered plane after the diagnostics cap was
+            // reached must not make it appear intact to another consumer.
+            self.faults+=usize::from(*incomplete);
             self.cache.planes.insert(key,state.clone());
             return Ok(tiles.clone());
         }
         let before=self.warning_bytes;
+        let faults=self.faults;
         let entries = self.entries(plane, RGBA, &label)?;
         let mut pages = BTreeMap::new();
         let mut tiles = Tiles::default();
@@ -791,10 +820,16 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
         // Keep individual diagnostics for every damaged reference until
         // the report is full. Only this load owns the strong plane handle.
         if let Some(index)=plane.index && self.warning_bytes==before {
-            self.planes.insert(index,(tiles.clone(),state.clone()));
+            self.planes.insert(index,(tiles.clone(),state.clone(),self.faults!=faults));
         }
         self.cache.planes.insert(key,state);
         Ok(tiles)
+    }
+    fn protect_mask(&mut self,layer:&mut Layer){
+        if layer.visible{
+            layer.visible=false;
+            self.hidden+=1;
+        }
     }
     fn layer(&mut self, info: &LayerInfo) -> Result<Layer> {
         let mut layer = info.layer();
@@ -802,9 +837,13 @@ impl<'a, R: Read + Seek> Loader<'a, R> {
             format!("图层“{:.96}”", info.name)
         })?;
         if let Some(mask) = info.mask {
+            let before=self.faults;
             layer.mask = Some(self.tiles(Axis::Mask(info.id), mask, || {
                 format!("图层“{:.96}”的蒙版", info.name)
             })?);
+            if layer.mask_enabled && layer.mask_density!=0 && self.faults!=before {
+                self.protect_mask(&mut layer);
+            }
         }
         Ok(layer)
     }

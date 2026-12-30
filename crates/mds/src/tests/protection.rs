@@ -17,6 +17,11 @@ fn repeated_damaged_pages_do_not_multiply_long_names_in_the_recovery_report() {
     l.mask=Some(row.clone());
     let safe=[65533,2,1,0];
     l.pixels.row_mut(0,128,16384)[0]=safe;
+    for id in 2..=4{
+        let mut copy=Layer::empty(id,format!("copy {id}"));
+        copy.mask=Some(row.clone());
+        d.layers.push(copy);
+    }
     d.planes.insert(name.clone(),row);
     checkpoint(&path,&d,None,7,&ctx).unwrap();
     let mut reader=Reader::open(&path).unwrap();
@@ -32,10 +37,66 @@ fn repeated_damaged_pages_do_not_multiply_long_names_in_the_recovery_report() {
     assert_eq!(recovered.doc.active_layer().name,name);
     assert_eq!(recovered.doc.active_layer().pixels.pixel(0,128),safe);
     assert!(recovered.doc.planes[&name].is_empty());
+    assert!(recovered.doc.layers.iter().all(|l|!l.visible));
+    assert!(recovered.warnings.iter().any(|s|s.contains("4 个图层的蒙版")));
     assert!(recovered.warnings[0].contains("甲🙂"));
     assert!(recovered.warnings.iter().all(|s|s.len()<1024));
     assert!(recovered.warnings.iter().map(String::len).sum::<usize>()<=64<<10);
     assert_eq!(recovered.warnings.iter().filter(|s|s.contains("截断列表")).count(),1);
+}
+
+#[test]
+fn damaged_positive_default_masks_never_uncover_source_colour_on_recovery(){
+    use mousedraw_canvas::{sample,vector_mask};
+    let ctx=Context::standalone();
+    let dir=tempdir().unwrap();
+    for vector in [false,true]{
+        for index in [false,true]{
+            let path=dir.path().join(format!("hidden-{vector}-{index}.mds"));
+            let mut d=Document::new(257,3,Depth::Sixteen).unwrap();
+            d.paper=None;
+            let colour=[63333,1112,2345,65535];
+            d.active_mut().pixels.row_mut(0,0,257)[0]=colour;
+            let mut selection=Selection::new(d.dimensions(),65535);
+            selection.row_mut(0,0)[0]=0;
+            selection.row_mut(256,0)[0]=13017;
+            if vector{
+                vector_mask::set(&mut d,1,Some(&selection)).unwrap();
+            }else{
+                selection.install_mask(d.active_mut());
+                let mut disabled=Layer::empty(2,"disabled");
+                disabled.mask=d.active_layer().mask.clone();
+                disabled.mask_enabled=false;
+                d.layers.push(disabled);
+            }
+            assert_eq!(sample(&d,0,0,true)[3],0);
+            checkpoint(&path,&d,None,1,&ctx).unwrap();
+            let mut reader=Reader::open(&path).unwrap();
+            let grid=reader.body.grid();
+            let plane=if vector{reader.body.planes[&vector_mask::key(1)]}else{reader.body.layers[0].mask.unwrap()};
+            let at=if index{plane.index.unwrap().at}else{
+                plane.entries(&mut reader.input,grid,RGBA).unwrap()[0].1.at
+            };
+            drop(reader);
+            flip(&path,at);
+            let original=fs::read(&path).unwrap();
+            assert!(load(&path,&ctx).is_err());
+            let repair=recover(&path,&ctx).unwrap();
+            assert!(repair.warnings.iter().any(|s|s.contains("蒙版不完整")));
+            let layer=repair.doc.active_layer();
+            assert!(!layer.visible);
+            assert_eq!(layer.pixels.pixel(0,0),colour);
+            if !vector{assert!(repair.doc.layer(2).unwrap().visible);}
+            if !index{assert_eq!(vector_mask::weight(&repair.doc,layer,256,0),13017);}
+            assert_eq!(sample(&repair.doc,0,0,true)[3],0);
+            let copy=path.with_extension("copy.mds");
+            save(&copy,&repair.doc,None,2,&ctx).unwrap();
+            let reopened=load(&copy,&ctx).unwrap().0;
+            assert!(!reopened.active_layer().visible);
+            assert_eq!(sample(&reopened,0,0,true)[3],0);
+            assert_eq!(fs::read(&path).unwrap(),original);
+        }
+    }
 }
 
 #[test]
