@@ -7,6 +7,7 @@ use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 use zip::{ZipArchive,ZipWriter,write::SimpleFileOptions};
 mod appearance;
+mod edges;
 
 const ORA:&str="OpenRaster 图层目录或像素记录无效";
 const NS:&str="urn:mousedraw:openraster:1";
@@ -40,6 +41,7 @@ struct Reader<'a,R>{
     doc:Document,
     free:usize,
     total:u64,
+    pending:edges::Pending,
     id:u64,
     warnings:Vec<String>,
 }
@@ -62,7 +64,13 @@ impl<R:Read+Seek> Reader<'_,R>{
         if mask&&[w,h]!=self.doc.dimensions(){return Err(BAD_EXT.into());}
         self.total=self.total.checked_sub(u64::from(w)*u64::from(h)*4).ok_or(LIMIT)?;
         self.free-=data.len();
-        let stats=bitmap::decode(Cursor::new(&data),l,at,Some(self.doc.dimensions()),&mut self.free,self.ctx,false)?;
+        let stats=if !mask&&self.id!=0{
+            self.positioned(&data,l,at)?
+        }else{
+            let stats=bitmap::decode(Cursor::new(&data),l,at,Some(self.doc.dimensions()),&mut self.free,self.ctx,false)?;
+            if self.doc.dimensions()!=stats.size{return Err(ORA.into());}
+            stats
+        };
         self.free+=data.len();
         if stats.animated{note(&mut self.warnings,"OpenRaster 中含动画 PNG，仅导入静态画面，请保留原件。");}
         if let Some(message)=stats.profile_note{note(&mut self.warnings,message);}
@@ -77,10 +85,6 @@ impl<R:Read+Seek> Reader<'_,R>{
                 }
                 self.free+=profile.len();
             }
-        }
-        if (at[0]<0||at[1]<0||i64::from(at[0])+i64::from(w)>i64::from(self.doc.width)
-            ||i64::from(at[1])+i64::from(h)>i64::from(self.doc.height))&&self.warnings.len()<8{
-            self.warnings.push("OpenRaster 含画布外像素，预览已按画布裁切，请保留原件".into());
         }
         Ok(())
     }
@@ -174,6 +178,7 @@ impl<R:Read+Seek> Reader<'_,R>{
             Err(_)=>{
                 self.ctx.checkpoint()?;
                 drop(staged);
+                self.pending.clear();
                 self.free=free;
                 self.doc.depth=depth;
                 if profile.is_none(){self.doc.assets.remove(ICC_KEY);}
@@ -220,6 +225,7 @@ impl<R:Read+Seek> Reader<'_,R>{
             ];
             if l.group{self.walk(item,Some(l.id),at,depth+1)?;}
             self.contents(item,&mut l,at)?;
+            self.pending.commit(&mut self.doc);
             if item.attribute("selected")==Some("true"){self.doc.active=l.id;}
             if flag(item,"paper")&&parent.is_none()&&self.doc.layers.is_empty()&&l.visible&&!l.group&&l.mask.is_none()
                 &&l.metadata.is_empty()&&l.blend==Blend::Normal&&l.opacity==65535&&l.fill_opacity==65535{
@@ -264,7 +270,7 @@ pub(super) fn open<R:Read+Seek>(input:R,budget:usize,mode:Mode,ctx:&Context)->Re
     doc.layers.clear();doc.active=0;doc.paper=None;
     doc.dpi=number(root.attribute("xres"),72.0)?;
     let stack_node=root.children().find(|n|n.has_tag_name("stack")).ok_or(ORA)?;
-    let mut reader=Reader{doc,zip,ctx,id:0,free:budget.saturating_sub(stack.len()*4+512*1024),
+    let mut reader=Reader{doc,zip,ctx,id:0,pending:edges::Pending::default(),free:budget.saturating_sub(stack.len()*4+512*1024),
         total:(budget as u64).saturating_mul(16).min(8u64<<30),warnings:vec![]};
     if let Some(key)=root.attribute((NS,"profile")){
         match bytes(&mut reader.zip,key,(reader.free/4).min(8<<20),ctx){

@@ -60,8 +60,46 @@ pub(super) fn row(
     }
     Ok(())
 }
+type Exterior<'a>=dyn FnMut(i32,i32,&[[u16;4]],&mut usize)->Result<()>+'a;
+struct Options<'a>{
+    skip_icc:bool,
+    animated:bool,
+    exterior:Option<&'a mut Exterior<'a>>,
+}
+impl Options<'_>{
+    // Image import in place has no exterior sink. OpenRaster coordinates
+    // can be negative or fully off-canvas. Emit only those source samples
+    // which the normal tile writer will not visit.
+    fn scan(&mut self,l:&mut Layer,width:u32,at:[i32;2],size:[u32;2],free:&mut usize,
+        mut color:impl FnMut(usize)->[u16;4])->Result<()>{
+        let [x,y]=at;
+        if let Some(emit)=self.exterior.as_mut(){
+            let left=i64::from(x);
+            let right=left+i64::from(width);
+            let mut part=[[0u16;4];tiles::SIDE];
+            let mut emit_range=|mut start:i64,end:i64|->Result<()>{
+                while start<end{
+                    let count=((end-start)as usize).min(tiles::SIDE);
+                    let offset=(start-left)as usize;
+                    for (i,p) in part[..count].iter_mut().enumerate(){*p=color(offset+i);}
+                    if let Some(first)=part[..count].iter().position(|p|*p!=[0;4]){
+                        let last=part[..count].iter().rposition(|p|*p!=[0;4]).ok_or(BAD)?;
+                        let begin=i32::try_from(start+first as i64).map_err(|_|BAD)?;
+                        emit(begin,y,&part[first..=last],free)?;
+                    }
+                    start+=count as i64;
+                }
+                Ok(())
+            };
+            if y<0||y as u32>=size[1]{return emit_range(left,right);}
+            if left<0{emit_range(left,right.min(0))?;}
+            if right>i64::from(size[0]){emit_range(left.max(i64::from(size[0])),right)?;}
+        }
+        row(l,width,at,size,free,color)
+    }
+}
 fn png_rows<R:BufRead+Seek>(
-    source:&mut R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context,animated:&mut bool
+    source:&mut R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context,options:&mut Options<'_>
 )->Result<Option<Stats>>{
     let reserve=(*free/3).min(12<<20);
     let mut limits=png::Limits::default();
@@ -75,13 +113,13 @@ fn png_rows<R:BufRead+Seek>(
     let mut reader=d.read_info().map_err(err)?;
     let info=reader.info();
     let orientation=info.exif_metadata.as_deref().and_then(Orientation::from_exif_chunk);
-    *animated=info.animation_control.is_some();
-    if info.interlaced||*animated||!matches!(orientation,None|Some(Orientation::NoTransforms)){
+    options.animated=info.animation_control.is_some();
+    if info.interlaced||options.animated||!matches!(orientation,None|Some(Orientation::NoTransforms)){
         return Ok(None);
     }
     claim(free,reserve)?;
     let dpi=info.pixel_dims.filter(|p|p.unit==png::Unit::Meter&&p.xppu>0).map(|p|p.xppu as f32*0.0254);
-    let (icc,profile_note)=profile(info.icc_profile.as_deref(),free,false);
+    let (icc,profile_note)=profile(info.icc_profile.as_deref(),free,options.skip_icc);
     let (format,depth)=reader.output_color_type();
     let components:usize=match format{
         png::ColorType::Grayscale=>1,png::ColorType::GrayscaleAlpha=>2,
@@ -95,7 +133,7 @@ fn png_rows<R:BufRead+Seek>(
         let scan=reader.next_row().map_err(err)?.ok_or(BAD)?;
         let samples=scan.data();
         if samples.len()!=w as usize*stride{return Err(BAD.into());}
-        row(l,w,[at[0],at[1].saturating_add(y as i32)],canvas.unwrap_or(size),free,|x|{
+        options.scan(l,w,[at[0],at[1].saturating_add(y as i32)],canvas.unwrap_or(size),free,|x|{
             let v=|k:usize|{
                 let n=x*stride;
                 if wide{u16::from_be_bytes([samples[n+k*2],samples[n+k*2+1]])}
@@ -140,14 +178,23 @@ pub(super) fn density<R:BufRead+Seek>(src:&mut R,tag:[u8;8])->Option<f32>{
     (ppm.is_finite()&&ppm>0.).then_some(ppm)
 }
 pub(super) fn decode<R:BufRead+Seek>(
-    mut input:R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context,skip_icc:bool
+    input:R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context,skip_icc:bool
+)->Result<Stats>{
+    decode_inner(input,l,at,canvas,free,ctx,Options{skip_icc,animated:false,exterior:None})
+}
+pub(super) fn decode_layer<'a,R:BufRead+Seek>(
+    input:R,l:&mut Layer,at:[i32;2],size:[u32;2],free:&mut usize,ctx:&Context,exterior:&'a mut Exterior<'a>
+)->Result<Stats>{
+    decode_inner(input,l,at,Some(size),free,ctx,Options{skip_icc:false,animated:false,exterior:Some(exterior)})
+}
+fn decode_inner<R:BufRead+Seek>(
+    mut input:R,l:&mut Layer,at:[i32;2],canvas:Option<[u32;2]>,free:&mut usize,ctx:&Context,mut options:Options<'_>
 )->Result<Stats>{
     ctx.checkpoint()?;
-    let mut animated=false;
     let tag=signature(&mut input)?;
     if tag==*b"\x89PNG\r\n\x1a\n"{
-        if let Some(stats)=png_rows(&mut input,l,at,canvas,free,ctx,&mut animated)?{return Ok(stats);}
-        if animated{
+        if let Some(stats)=png_rows(&mut input,l,at,canvas,free,ctx,&mut options)?{return Ok(stats);}
+        if options.animated{
             let length=input.seek(SeekFrom::End(0)).map_err(err)?;
             container::inspect_animation(&mut input,length,ctx)?;
         }
@@ -172,8 +219,8 @@ pub(super) fn decode<R:BufRead+Seek>(
     let body=(u64::from(w)*u64::from(h)*if wide{8}else{4}).try_into().map_err(|_|LIMIT)?;
     if d.total_bytes().saturating_add(body as u64)>*free as u64{return Err(LIMIT.into());}
     claim(free,body)?;
-    let raw=if skip_icc{None}else{d.icc_profile().map_err(err)?};
-    let (icc,profile_note)=profile(raw.as_deref(),free,skip_icc);
+    let raw=if options.skip_icc{None}else{d.icc_profile().map_err(err)?};
+    let (icc,profile_note)=profile(raw.as_deref(),free,options.skip_icc);
     drop(raw);
     if d.total_bytes()>*free as u64{return Err(LIMIT.into());}
     let orientation=d.orientation().unwrap_or(Orientation::NoTransforms);
@@ -187,10 +234,10 @@ pub(super) fn decode<R:BufRead+Seek>(
     for y in 0..h{
         if y%16==0{ctx.checkpoint()?;}
         let i=y as usize*w as usize;
-        row(l,w,[at[0],at[1].saturating_add(y as i32)],canvas.unwrap_or(size),free,
+        options.scan(l,w,[at[0],at[1].saturating_add(y as i32)],canvas.unwrap_or(size),free,
             |x|std::array::from_fn(|k|sample((i+x)*4+k)))?;
     }
     *free+=body;
     Ok(Stats{size,dpi,icc,profile_note,depth:if wide{Depth::Sixteen}else{Depth::Eight},
-        native:wide||format==ImageFormat::Tiff,animated})
+        native:wide||format==ImageFormat::Tiff,animated:options.animated})
 }
