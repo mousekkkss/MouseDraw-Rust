@@ -435,6 +435,9 @@ impl Input {
         if !matches!(current.pointerType, PT_PEN | PT_TOUCH) {
             return false;
         }
+        if self.pen.stale_hover(msg, &current) {
+            return true;
+        }
         if current.pointerFlags & POINTER_FLAG_CANCELED == 0
             && (msg == WM_POINTERLEAVE
                 || (msg == WM_POINTERUPDATE

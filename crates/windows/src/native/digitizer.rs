@@ -89,16 +89,19 @@ impl Sample {
         }
     }
 
-    fn already_seen(self, row: &impl Packet) -> bool {
-        let info = row.info();
-        let older = if info.PerformanceCount != 0 && self.ticks != 0 {
+    fn older(self, info: &POINTER_INFO) -> bool {
+        if info.PerformanceCount != 0 && self.ticks != 0 {
             info.PerformanceCount < self.ticks
         } else {
             (info.dwTime.wrapping_sub(self.ms) as i32) < 0
-        };
+        }
+    }
+
+    fn already_seen(self, row: &impl Packet) -> bool {
+        let info = row.info();
         // Several legitimate samples can share a millisecond. A change
         // only in pressure, tilt, or subpixel position still matters.
-        older || self == Self::new(info, row.axes())
+        self.older(info) || self == Self::new(info, row.axes())
     }
 }
 
@@ -166,6 +169,19 @@ fn phase(msg: u32, flags: u32) -> Phase {
 }
 
 impl PenState {
+    fn stale(&self, info: &POINTER_INFO) -> bool {
+        self.last_sample.get(&u64::from(info.pointerId))
+            .is_some_and(|tail| tail.head.older(info))
+    }
+
+    // Evaluate before treating a non-contact update as a missing lift.
+    // Explicit cancellation, leave and up must always reach their owners.
+    pub(super) fn stale_hover(&self, msg: u32, info: &POINTER_INFO) -> bool {
+        msg == WM_POINTERUPDATE
+            && info.pointerFlags & (POINTER_FLAG_INCONTACT | POINTER_FLAG_UP | POINTER_FLAG_CANCELED) == 0
+            && self.stale(info)
+    }
+
     pub fn reset_history(&mut self) {
         self.last_sample.clear();
     }
@@ -185,6 +201,9 @@ impl PenState {
             .filter(|row| row.info().pointerId == current.pointerId)
         else {
             // Metadata lookup failed. Preserve the real position and phase.
+            if phase(batch.msg, current.pointerFlags) == Phase::Move && self.stale(current) {
+                return;
+            }
             let source = if current.pointerType == PT_TOUCH {
                 Source::Finger
             } else {
@@ -271,6 +290,18 @@ impl PenState {
         } else {
             Stamp::Tick(info.dwTime)
         };
+        if matches!(phase, Phase::Up | Phase::Cancel) && let Some(last) = previous && self.stale(info) {
+            // A late terminal packet still ends the contact. Do not connect
+            // its old position to the final sample, or change the remembered
+            // heading with stale tilt. Keep the real receipt clock for metrics.
+            push(pending, contacts, Pointer {
+                phase,
+                pressure: 0.0,
+                buttons: 0,
+                ..last
+            }, stamp);
+            return;
+        }
         if previous.is_none() && matches!(phase, Phase::Move | Phase::Up | Phase::Cancel) {
             // Capture may start outside the client area, or the contact may
             // have been rejected as a palm. Never resume from a stray move.
@@ -448,6 +479,62 @@ mod tests {
         row.penMask = PEN_MASK_PRESSURE;
         row.pressure = value;
         row
+    }
+
+    #[test]
+    fn delayed_lift_keeps_last_position_and_tool_with_the_original_clock_for_metrics() {
+        for cancel in [false, true] {
+            let mut input = Input::default();
+            let mut point = pressure(90, 512);
+            point.penFlags = PEN_FLAG_INVERTED;
+            point.penMask |= PEN_MASK_TILT_Y;
+            point.tiltY = 40;
+            point.pointerInfo.ptPixelLocationRaw.x = 206;
+            point.pointerInfo.ptPixelLocationRaw.y = 174;
+            history(&mut input, WM_POINTERDOWN, &[point]);
+            let contact = last(&input);
+            let mut lift = pressure(87, 170);
+            lift.penFlags = PEN_FLAG_BARREL;
+            lift.penMask |= PEN_MASK_TILT_X;
+            lift.tiltX = -45;
+            lift.pointerInfo.pointerFlags = if cancel { POINTER_FLAG_CANCELED } else { POINTER_FLAG_UP };
+            assert!(!input.pen.stale_hover(WM_POINTERUPDATE, &lift.pointerInfo));
+            history(&mut input, WM_POINTERUP, &[lift]);
+            let end = last(&input);
+            assert_eq!(end.phase, if cancel { Phase::Cancel } else { Phase::Up });
+            assert_eq!(end.source, Source::Eraser);
+            assert_eq!((end.x, end.y, end.time_us), (contact.x, contact.y, contact.time_us));
+            assert_eq!((end.tilt_y, end.azimuth), (contact.tilt_y, contact.azimuth));
+            assert_eq!((end.pressure, end.buttons), (0., 0));
+            assert!(matches!(input.pending.last(), Some(Record::Pointer(_, Stamp::Tick(87)))));
+            assert!(input.contacts.is_empty() && input.pen.last_sample.is_empty());
+        }
+    }
+
+    #[test]
+    fn old_proximity_cannot_preempt_a_contact_but_newer_hover_and_same_tick_lift_work() {
+        let mut input = Input::default();
+        let mut p = pressure(31, 512);
+        p.pointerInfo.PerformanceCount = 1000;
+        history(&mut input, WM_POINTERDOWN, &[p]);
+        let mut hover = p.pointerInfo;
+        hover.pointerFlags = 0;
+        hover.PerformanceCount = 990;
+        assert!(input.pen.stale_hover(WM_POINTERUPDATE, &hover));
+        assert!(!input.pen.stale_hover(WM_POINTERLEAVE, &hover));
+        hover.PerformanceCount = 1010;
+        assert!(!input.pen.stale_hover(WM_POINTERUPDATE, &hover));
+        p.pointerInfo.pointerFlags = POINTER_FLAG_UP;
+        p.pointerInfo.ptPixelLocationRaw.x = 133;
+        history(&mut input, WM_POINTERUP, &[p]);
+        assert_eq!((last(&input).phase, last(&input).x), (Phase::Up, 133.));
+        let mut down = pressure(2, 650);
+        history(&mut input, WM_POINTERDOWN, &[down]);
+        down.pointerInfo.pointerFlags = 0;
+        down.pointerInfo.dwTime = u32::MAX;
+        assert!(input.pen.stale_hover(WM_POINTERUPDATE, &down.pointerInfo));
+        down.pointerInfo.dwTime = 4;
+        assert!(!input.pen.stale_hover(WM_POINTERUPDATE, &down.pointerInfo));
     }
 
     #[test]
