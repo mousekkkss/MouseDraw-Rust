@@ -64,7 +64,7 @@ def previews(sdk: Path) -> tuple[Path, Path]:
     aapt = sdk / "build-tools/36.0.0/aapt"
     for apk, package in ((app, APP), (tests[0], APP + ".smoke")):
         meta = run("APK inspection", aapt, "dump", "badging", apk)
-        if not meta.startswith(f"package: name='{package}' "):
+        if not any(line.startswith(f"package: name='{package}' ") for line in meta.splitlines()):
             raise Failed("Unexpected preview package identity")
     return app, tests[0]
 
@@ -88,7 +88,8 @@ class Emulator:
             time.sleep(2)
         else:
             raise Failed("Boot deadline exceeded")
-        if self.command("shell", "getprop", "ro.boot.qemu") != "1":
+        if (self.command("shell", "getprop", "ro.boot.qemu") != "1"
+                and self.command("shell", "getprop", "ro.kernel.qemu") != "1"):
             raise Failed("Expected an Android emulator")
         if self.command("shell", "getprop", "ro.product.cpu.abi") != "x86_64":
             raise Failed("Incorrect test ABI")
@@ -96,8 +97,8 @@ class Emulator:
             raise Failed("Incorrect test SDK")
         self.command("shell", "wm", "size", "800x1280")
         self.command("shell", "wm", "density", "160")
-        self.command("shell", "wm", "dismiss-keyguard")
         self.command("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        self.command("shell", "wm", "dismiss-keyguard")
         report("Clean API 35 x86_64 emulator ready with KVM and SwiftShader")
 
     def app_errors(self, pid: str) -> None:

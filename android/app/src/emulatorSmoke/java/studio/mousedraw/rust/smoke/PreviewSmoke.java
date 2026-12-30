@@ -105,7 +105,7 @@ public final class PreviewSmoke extends Instrumentation {
         tap(gallery.left + tabX, gallery.top + 25);
 
         stage = "canvas";
-        Frame blank = await(true, f -> f.paper > 75 && f.red < 180);
+        Frame blank = await(true, f -> f.paper > 75 && f.red < 180 && f.differsFrom(gallery));
         progress(stage, blank.paper);
         stage = "ink";
         draw(blank, .47f);
@@ -224,6 +224,7 @@ public final class PreviewSmoke extends Instrumentation {
     private static final class Frame {
         final Bitmap bitmap;
         final int left, top, width, height;
+        final int[] grid = new int[20 * 12];
         int levels, paper, red, lower, bands;
 
         Frame(Bitmap image, int x, int y) {
@@ -234,11 +235,23 @@ public final class PreviewSmoke extends Instrumentation {
             height = image.getHeight();
         }
 
+        boolean differsFrom(Frame other) {
+            int changed = 0;
+            for (int i = 0; i < grid.length; i++) {
+                if (Math.abs(grid[i] - other.grid[i]) > 32) changed++;
+            }
+            return changed > 12;
+        }
+
         void measure() {
             // Count luminance levels to reject a clear/splash buffer. Then
             // examine the central paper only, excluding toolbar and swatches.
             boolean[] grey = new boolean[256];
             int[] row = new int[width];
+            for (int i = 0; i < grid.length; i++) {
+                grid[i] = Color.green(bitmap.getPixel((2 * (i % 20) + 1) * width / 40,
+                        (2 * (i / 20) + 1) * height / 24));
+            }
             int total = 0, covered = 0;
             for (int y = 0; y < height; y++) {
                 bitmap.getPixels(row, 0, width, 0, y, width, 1);
@@ -299,17 +312,23 @@ public final class PreviewSmoke extends Instrumentation {
         boolean batch = pen && action == MotionEvent.ACTION_MOVE;
         long now = SystemClock.uptimeMillis();
         if (batch) {
-            coords.x -= 5;
-            coords.pressure *= .94f;
+            // API 34+ can use the optional NDK reader at two historical
+            // samples. Android may still choose to split the delivered event.
+            coords.x -= 10;
+            coords.pressure *= .88f;
         }
-        MotionEvent event = MotionEvent.obtain(down, batch ? now - 3 : now, action, 1,
+        MotionEvent event = MotionEvent.obtain(down, batch ? now - 6 : now, action, 1,
                 new MotionEvent.PointerProperties[] { props }, new MotionEvent.PointerCoords[] { coords },
                 0, 0, 1, 1, 0, 0, pen ? InputDevice.SOURCE_STYLUS : InputDevice.SOURCE_TOUCHSCREEN, 0);
         try {
             if (batch) {
+                coords.x = x - 5;
+                coords.pressure = pressure * .94f;
+                event.addBatch(now - 3, new MotionEvent.PointerCoords[] { coords }, 0);
                 coords.x = x;
                 coords.pressure = pressure;
                 event.addBatch(now, new MotionEvent.PointerCoords[] { coords }, 0);
+                check(event.getHistorySize() == 2);
             }
             sendPointerSync(event);
         } finally {
