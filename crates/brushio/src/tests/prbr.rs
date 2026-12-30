@@ -433,6 +433,54 @@ fn wrapped(properties: &serde_json::Value) -> Vec<u8> {
 }
 
 #[test]
+fn wash_head_retains_explicit_reservoir_and_independent_smudge_controls() {
+    use mousedraw_ink::Program;
+    let mut raw = simple();
+    raw["source-properties"] = json!({"head":"head_ink_bleed"});
+    assert_eq!(open(&raw).brush.wetness, 0.63);
+    for (water, base) in [(0., 0.), (0.625, 0.25)] {
+        raw["blend-properties"] = json!({
+            "mix-wet":true,"mix-in dilution":water,"mix-in":0.5,"smudge-amount":0.875,
+            "strength":0.375
+        });
+        raw["bleed-properties"] = json!({"bleed-mix":0.125});
+        let p = open(&raw);
+        let b = p.for_tool(Tool::Brush);
+        assert_eq!(b.shape, Program::InkWash.shape());
+        assert_eq!(b.wetness, base + 0.125);
+        assert!(b.wet_alpha);
+        assert_eq!((b.dilution,b.color_pickup,b.pickup_blur), (water as f32,0.5,0.375));
+        assert_eq!(b.drag,0.875);
+        assert_eq!(p.for_tool(Tool::Smudge).drag,0.5);
+        assert!(p.warnings.iter().any(|w| w.contains("内置笔尖")));
+        assert!(p.warnings.iter().any(|w| w.contains("湿混色")));
+    }
+}
+
+#[test]
+fn pencil_uses_its_authored_paper_before_any_graphite_fallback() {
+    use mousedraw_ink::{PaperKind,Program};
+    let mut raw = simple();
+    raw["display-name"] = json!("Synthetic Pencil");
+    raw["source-properties"] = json!({"head":"brush_head_flat_oval"});
+    for (paper, kind) in [
+        ("", PaperKind::Graphite),
+        ("texture_11", PaperKind::Paper),
+        ("sources/texture_4", PaperKind::Fibre),
+        ("org.example:raw/brush_texture_smooth_metal", PaperKind::Metal),
+    ] {
+        raw["source-properties"]["stroke texture"] = json!(paper);
+        let b = open(&raw).brush;
+        assert_eq!(b.shape, Program::FinePencil.shape());
+        assert_eq!(b.controls.paper_recipe.unwrap().source, Some(kind));
+    }
+    raw["source-properties"]["stroke texture"] = json!("unavailable.png");
+    let p = open(&raw);
+    assert!(!p.brush.has_paper_source());
+    assert!(p.warnings.iter().any(|w| w.contains("未找到内嵌纸纹")));
+}
+
+#[test]
 fn independent_dynamics_and_head_notices_do_not_mask_each_other() {
     let mut raw = simple();
     raw["source-properties"] = json!({"head":"org.example:drawable/head_copic_flat"});

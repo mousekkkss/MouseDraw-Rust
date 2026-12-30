@@ -375,7 +375,12 @@ pub(crate) fn painter(
             }
             "head_ink_bleed" => {
                 brush.shape = Program::InkWash.shape();
-                brush.wetness = 0.63;
+                // This wash amount belongs to the synthetic head. An
+                // explicit wet mixer already has an authored reservoir,
+                // including when the dilution control was set to zero.
+                if !brush.wet_alpha {
+                    brush.wetness = 0.63;
+                }
             }
             "brush_head_charcoal_square" => {
                 brush.shape = Program::SquareCharcoal.shape();
@@ -405,7 +410,13 @@ pub(crate) fn painter(
         None => None,
     };
     let kind = if paper.is_empty() && brush.texture.is_none() {
-        if graphite { Some(PaperKind::Graphite) } else { paper_kind(builtin.unwrap_or(paper_name)) }
+        // The ambiguous pencil symbol supplies a fallback sheet only.
+        // Never let a display name erase an explicit paper assignment.
+        if graphite && paper_name.is_empty() {
+            Some(PaperKind::Graphite)
+        } else {
+            paper_kind(builtin.unwrap_or_else(|| paper_name.rsplit('/').next().unwrap_or_default()))
+        }
     } else { None };
     let procedural_paper = kind.is_some();
     if procedural_paper || (brush.texture.is_some() && !curve.0.is_empty()) {
