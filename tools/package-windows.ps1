@@ -5,6 +5,11 @@ $version = ($metadata.packages | Where-Object name -eq 'mousedraw-windows').vers
 if ($version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?$') {throw 'Invalid version'}
 $exe = 'target\release\MouseDraw-Rust.exe'
 if (-not (Test-Path -LiteralPath $exe)) {throw 'Missing native executable'}
+& {
+    param([string]$expected)
+    . (Join-Path $PSScriptRoot 'update-mousedraw.ps1')
+    Assert-MdWindowsPe -File 'target/release/MouseDraw-Rust.exe' -Version $expected -Preview
+} $version
 New-Item -ItemType Directory -Path out -Force | Out-Null
 Copy-Item -LiteralPath $exe -Destination out
 Compress-Archive -LiteralPath $exe -DestinationPath 'out\MouseDraw-Rust-Windows-x64-portable.zip'

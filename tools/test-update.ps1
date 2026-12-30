@@ -238,6 +238,65 @@ function Test-MdTransfer([string] $Folder) {
     }
 }
 
+function Test-MdWindowsPe {
+    $record = @{
+        ProductName = 'MouseDraw Rust'; FileDescription = 'MouseDraw Rust'
+        FileVersion = '1.2.3.0'; ProductVersion = '1.2.3'; OriginalFilename = 'MouseDraw-Rust.exe'
+        IsDebug = $false; IsPreRelease = $false; IsPrivateBuild = $false; IsPatched = $false; IsSpecialBuild = $false
+        FileMajorPart = 1; FileMinorPart = 2; FileBuildPart = 3; FilePrivatePart = 0
+        ProductMajorPart = 1; ProductMinorPart = 2; ProductBuildPart = 3; ProductPrivatePart = 0
+    }
+    Assert-MdVersionRecord $record '1.2.3' $false
+    foreach ($change in @(
+        @{ProductName = 'Other Application'}, @{OriginalFilename = 'other.exe'}, @{FileDescription = 'Old'},
+        @{IsDebug = $true}, @{IsPreRelease = $true}, @{IsSpecialBuild = $true}, @{IsPatched = $true},
+        @{IsPrivateBuild = $true}, @{FileVersion = '1.2.3.1'}, @{ProductVersion = '1.2.3-preview'},
+        @{FileMinorPart = 3}, @{ProductBuildPart = 2}, @{ProductPrivatePart = 1}
+    )) {
+        $bad = $record.Clone()
+        foreach ($key in $change.Keys) { $bad[$key] = $change[$key] }
+        Confirm-Refused { Assert-MdVersionRecord $bad '1.2.3' $false } 'invalid resource'
+    }
+    $copy = $record.Clone()
+    $copy.ProductVersion = '1.2.3-alpha.1'
+    Confirm-Refused { Assert-MdVersionRecord $copy '1.2.3-alpha.1' $false } 'preview suffix in official build'
+    $copy.ProductName = 'MouseDraw Rust Preview'
+    $copy.FileDescription = $copy.ProductName
+    $copy.IsPreRelease = $true
+    Assert-MdVersionRecord $copy '1.2.3-alpha.1' $true
+    Confirm-Refused { Assert-MdVersionRecord $copy '1.2.3-alpha.1' $false } 'preview identity in updater'
+    $synthetic = [byte[]]::new(512)
+    $synthetic[0] = 0x4d
+    $synthetic[1] = 0x5a
+    $synthetic[60] = 128
+    $synthetic[128] = 0x50
+    $synthetic[129] = 0x45
+    $synthetic[132] = 0x64
+    $synthetic[133] = 0x86
+    $synthetic[134] = 1
+    $synthetic[148] = 240
+    $synthetic[150] = 2
+    $synthetic[152] = 11
+    $synthetic[153] = 2
+    $stream = [IO.MemoryStream]::new($synthetic)
+    try { Assert-MdX64 $stream } finally { $stream.Dispose() }
+    foreach ($at in @(0,60,128,132,134,148,150,151,153)) {
+        $bad = $synthetic.Clone()
+        $bad[$at] = if ($at -eq 151) { 32 } else { 0 }
+        $stream = [IO.MemoryStream]::new($bad)
+        try { Confirm-Refused { Assert-MdX64 $stream } "invalid PE offset $at" }
+        finally { $stream.Dispose() }
+    }
+    foreach ($signature in @(
+        @{Status = 'Valid'; SignatureType = 'Catalog'},
+        @{Status = 'NotSigned'; SignatureType = 'None'},
+        @{Status = 'HashMismatch'; SignatureType = 'Authenticode'}
+    )) {
+        Confirm-Refused { Assert-MdAuthenticode $signature $script:pin } 'non-embedded or invalid signature' 'Authenticode'
+    }
+}
+Test-MdWindowsPe
+
 function Test-MdWindows([string] $Folder) {
     # Exercise actual same-directory File.Replace on plain synthetic bytes.
     # An installed program, Authenticode lookup and process list are never used.

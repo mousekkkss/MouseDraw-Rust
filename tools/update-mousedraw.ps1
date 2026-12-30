@@ -336,31 +336,77 @@ function Assert-MdClosed {
     }
 }
 
-function Get-MdWindowsIdentity([string] $File, [string] $Pin) {
-    Assert-MdPath $File
-    $sig = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $File
+function Assert-MdAuthenticode($Sig, [string] $Pin) {
     if ($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode') {
         throw '正式 EXE 必须有有效的嵌入式 Authenticode 签名。'
     }
     Assert-MdCertificate $sig.SignerCertificate $Pin $null
-    $meta = [Diagnostics.FileVersionInfo]::GetVersionInfo($File)
-    if ($meta.ProductName -cne 'MouseDraw Rust' -or $meta.OriginalFilename -cne $script:Exe -or
-        $meta.IsDebug -or $meta.IsPreRelease -or $meta.IsPrivateBuild -or $meta.IsPatched) {
-        throw '仅允许更新正式版 MouseDraw Rust，旧版、预览版和其他应用不受支持。'
+}
+
+function Assert-MdVersionRecord($Meta, [string] $Version, [bool] $Preview) {
+    $name = if ($Preview) { 'MouseDraw Rust Preview' } else { 'MouseDraw Rust' }
+    if ($Meta.ProductName -cne $name -or $Meta.FileDescription -cne $name -or
+        $Meta.OriginalFilename -cne $script:Exe -or $Meta.IsPreRelease -ne $Preview -or
+        $Meta.IsDebug -or $Meta.IsPrivateBuild -or $Meta.IsPatched -or $Meta.IsSpecialBuild) {
+        throw 'PE 产品名、文件名或正式版和预览版标志不符。'
     }
-    $v = Get-MdVersion $meta.ProductVersion
-    if ($meta.FileVersion -cne $v.ToString(4) -or
-        $meta.FileMajorPart -ne $v.Major -or $meta.FileMinorPart -ne $v.Minor -or
-        $meta.FileBuildPart -ne $v.Build -or $meta.FilePrivatePart -ne 0) { throw 'PE 版本资源不一致。' }
-    $pe = [IO.BinaryReader]::new([IO.File]::OpenRead($File))
+    if ($Meta.ProductVersion -cne $Version -or
+        $Version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?\z') {
+        throw 'PE 产品版本不符。'
+    }
+    $base = if ($Preview) { ($Version -split '[-+]',2)[0] } else { $Version }
+    $v = Get-MdVersion $base
+    if ($Meta.FileVersion -cne $v.ToString(4) -or
+        $Meta.FileMajorPart -ne $v.Major -or $Meta.FileMinorPart -ne $v.Minor -or
+        $Meta.FileBuildPart -ne $v.Build -or $Meta.FilePrivatePart -ne 0 -or
+        $Meta.ProductMajorPart -ne $v.Major -or $Meta.ProductMinorPart -ne $v.Minor -or
+        $Meta.ProductBuildPart -ne $v.Build -or $Meta.ProductPrivatePart -ne 0) { throw 'PE 版本资源不一致。' }
+}
+
+function Assert-MdX64([IO.Stream] $Stream) {
+    $pe = [IO.BinaryReader]::new($Stream,[Text.Encoding]::ASCII,$true)
     try {
         if ($pe.ReadUInt16() -ne 0x5A4D) { throw 'EXE 头无效。' }
         $pe.BaseStream.Position = 0x3c
         $offset = $pe.ReadUInt32()
+        if ($offset -lt 64 -or [long]$offset + 136 -gt $Stream.Length) { throw 'PE 头位置无效。' }
         $pe.BaseStream.Position = $offset
-        if ($pe.ReadUInt32() -ne 0x4550 -or $pe.ReadUInt16() -ne 0x8664) { throw '需要 Windows x64 程序。' }
+        if ($pe.ReadUInt32() -ne 0x4550 -or $pe.ReadUInt16() -ne 0x8664 -or $pe.ReadUInt16() -eq 0) {
+            throw '需要 Windows x64 程序。'
+        }
+        $pe.BaseStream.Position = $offset + 20
+        $bytes = $pe.ReadUInt16()
+        $flags = $pe.ReadUInt16()
+        if ($bytes -lt 112 -or $offset + 24 + $bytes -gt $Stream.Length -or
+            ($flags -band 0x2002) -ne 2 -or $pe.ReadUInt16() -ne 0x20b) { throw '需要 PE32+ 可执行程序。' }
     } finally { $pe.Dispose() }
-    return $v
+}
+
+# Packaging can call this before the first signature exists. Installation
+# always calls Get-MdWindowsIdentity, which additionally verifies the signer.
+function Assert-MdWindowsPe {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string] $File, [Parameter(Mandatory)][string] $Version, [switch] $Preview)
+    $absolute = [IO.Path]::GetFullPath($File,$PWD.ProviderPath)
+    Assert-MdPath $absolute
+    $read = [IO.File]::OpenRead($absolute)
+    try {
+        Assert-MdX64 $read
+        $meta = [Diagnostics.FileVersionInfo]::GetVersionInfo($absolute)
+        Assert-MdVersionRecord $meta $Version ([bool]$Preview)
+    } finally { $read.Dispose() }
+}
+
+function Get-MdWindowsIdentity([string] $File, [string] $Pin) {
+    Assert-MdPath $File
+    $read = [IO.File]::OpenRead($File)
+    try {
+        $sig = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $File
+        Assert-MdAuthenticode $sig $Pin
+        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($File).ProductVersion
+        Assert-MdWindowsPe -File $File -Version $version
+        return Get-MdVersion $version
+    } finally { $read.Dispose() }
 }
 
 function Get-MdWindowsState([string] $File) {

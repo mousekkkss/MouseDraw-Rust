@@ -63,6 +63,21 @@ $devices = @((Read-Host '从列表复制第一台设备的 Serial'))
 - 同一版本代码仅允许完全相同的包。Android 回退需由发布者以同一证书签发**版本代码高于当前安装**的回退包。若版本名称更早，必须显式指定 `-Version vX.Y.Z`。
 - 多台设备之间无法进行统一原子替换。`Updated` 表示安装并复核完成，`Current` 表示已安装同一包。`Blocked` 表示条件不符，`Skipped` 表示其他设备预检失败，`VerifyDevice` 表示安装已尝试而结果需要人工核实。部分失败时请先核查每台设备的版本及工程，再重试未完成的设备。
 
+## Windows 发布前校验
+
+原生 Windows x64 MSVC 的 release 构建使用标准 Windows SDK 安装目录中最新的 x64 `rc.exe` 写入[版本资源](https://learn.microsoft.com/en-us/windows/win32/menurc/versioninfo-resource)。正常开发构建以预览版标识发布。设置 `MOUSEDRAW_OFFICIAL=1` 后，只有无后缀三段 Cargo 版本和原生 Windows x64 MSVC release 环境才能生成正式资源。该环境变量只决定资源，不提供签名。普通调试及非 Windows 构建不调用 SDK。
+
+发行流水线可在签名前点入脚本，选择与构建对应的一条检查命令。`-Preview` 使用完整 Cargo 版本。正式检查严格要求三段版本。下列版本号均为示例。
+
+```powershell
+. .\tools\update-mousedraw.ps1
+Assert-MdWindowsPe -File target/release/MouseDraw-Rust.exe -Version 1.0.0-alpha.1 -Preview
+# 正式构建改用以下检查
+# Assert-MdWindowsPe -File target/release/MouseDraw-Rust.exe -Version 1.0.0
+```
+
+检查成功无输出，失败抛错。工具核对 x64 可执行文件头、产品及文件版本字符串和四段数字、原始文件名、产品名和构建标志。发布者仍须签署正式版并核对签名后字节的摘要。实际更新不接受仅通过资源检查的未签名文件。
+
 ## 离线回归范围
 
 `tools/test-update.ps1` 只供 Windows 云端回归。使用独立生成的清单、内存证书、临时文件和模拟设备，覆盖签名绑定、清单异常、安装前确认、进程与只读检查、目录联接、更新冲突、替换后回退、指定版退回及多台设备部分失败。网络、设备命令、操作系统信任查询和正式程序身份在测试中由固定响应替代。实际正式发布仍须另行完成在线证书链验证和双端签名安装验收。
