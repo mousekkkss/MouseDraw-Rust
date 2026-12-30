@@ -378,7 +378,7 @@ pub(crate) fn painter(
                 // This wash amount belongs to the synthetic head. An
                 // explicit wet mixer already has an authored reservoir,
                 // including when the dilution control was set to zero.
-                if !brush.wet_alpha {
+                if !brush.wet_alpha || !mix["mix-in dilution"].is_number() {
                     brush.wetness = 0.63;
                 }
             }

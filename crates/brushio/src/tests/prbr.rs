@@ -438,6 +438,15 @@ fn wash_head_retains_explicit_reservoir_and_independent_smudge_controls() {
     let mut raw = simple();
     raw["source-properties"] = json!({"head":"head_ink_bleed"});
     assert_eq!(open(&raw).brush.wetness, 0.63);
+    for partial in [
+        json!({"mix-wet":true,"mix-in":0.5}),
+        json!({"mix-wet":true,"mix-in dilution":null}),
+        json!({"mix-wet":true,"mix-in dilution":"invalid"}),
+        json!({"mix-wet":false,"mix-in dilution":0.125}),
+    ] {
+        raw["blend-properties"] = partial;
+        assert_eq!(open(&raw).brush.wetness, 0.63);
+    }
     for (water, base) in [(0., 0.), (0.625, 0.25)] {
         raw["blend-properties"] = json!({
             "mix-wet":true,"mix-in dilution":water,"mix-in":0.5,"smudge-amount":0.875,
