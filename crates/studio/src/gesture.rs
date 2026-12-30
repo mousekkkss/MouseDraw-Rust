@@ -75,6 +75,7 @@ pub enum Barrel {
 pub struct Controls {
     pub profile: Profile,
     pub palm_guard: bool,
+    pub auto_pan: bool,
     pub floor: f32,
     pub peak: f32,
     pub exponent: f32,
@@ -92,6 +93,7 @@ impl Default for Controls {
         Self {
             profile: Profile::Auto,
             palm_guard: true,
+            auto_pan: false,
             floor: 0.,
             peak: 1.,
             exponent: 1.,
@@ -395,6 +397,8 @@ mod tests {
         ).unwrap();
         assert_eq!(c.profile, Profile::Auto);
         assert!(c.palm_guard);
+        assert!(!c.auto_pan);
+        c.auto_pan=true;
         c.apply_profile(Profile::Studio);
         assert_eq!(c.barrel, Barrel::Erase);
         assert!(!c.hover && !c.tap_focus);
@@ -405,7 +409,7 @@ mod tests {
         c.palm_guard = false;
         c.apply_profile(Profile::Auto);
         assert_eq!(c.barrel, Barrel::Smudge);
-        assert!(!c.palm_guard && c.left_handed && !c.pressure_enabled);
+        assert!(!c.palm_guard && c.auto_pan && c.left_handed && !c.pressure_enabled);
         assert_eq!((c.floor,c.peak,c.exponent),(0.15,0.8,1.65));
         let saved: Controls = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
         assert!(saved == c);

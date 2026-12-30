@@ -85,7 +85,7 @@ impl Desk {
                 Profile::Studio => "主侧键橡皮，关闭悬停笔尖。轻点限时 300 毫秒，长按 425 毫秒取色。双指松开一指后停止平移。",
             });
             if choice != Profile::Auto {
-                ui.small("应用后开启双指撤销、三指重做和长按取色，关闭四指专注。保留手指绘画许可、笔刷光标总开关与压感校准。");
+                ui.small("应用后开启双指撤销、三指重做和长按取色，关闭四指专注。保留手指绘画许可、边缘平移、笔刷光标总开关与压感校准。");
             }
             if self.android {
                 ui.small(match choice {
@@ -106,6 +106,10 @@ impl Desk {
         }
         ui.checkbox(&mut self.finger_paint, "允许手指绘画");
         ui.small("关闭后单指平移，双指缩放和旋转。仍可用手写笔和鼠标绘画。");
+        ui.checkbox(&mut self.controls.auto_pan, "手写笔靠近边缘自动平移");
+        if self.controls.auto_pan {
+            ui.small("自由绘画时移到画布视口边缘，短暂停留后自动续画。抬笔、移出或锁定视口即停止。");
+        }
         ui.checkbox(&mut self.controls.tap_undo, "双指轻点撤销");
         ui.checkbox(&mut self.controls.tap_redo, "三指轻点重做");
         ui.checkbox(&mut self.controls.hold_pick, "单指长按画布取色");

@@ -502,6 +502,7 @@ impl Desk {
     }
     pub fn finish_ink(&mut self) {
         self.abort_finger_hold();
+        self.input.edge = None;
         self.paint.finish_all(&mut self.editor, &mut self.timing);
         self.input.contact = None;
         self.input.last = None;
@@ -546,6 +547,11 @@ impl Desk {
         self.tick_colors();
         self.tick_gallery();
         self.poll_materials();
+        // Move the camera exactly once per delivered frame. egui may run
+        // its layout closure more than once during the same frame.
+        let edge = if self.input.edge.is_some() {
+            self.advance_edge(std::time::Instant::now())
+        } else { None };
         let size = vec2(self.size[0] as f32, self.size[1] as f32) / self.ppp;
         self.raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
         self.raw.max_texture_side = Some(self.max_texture);
@@ -583,6 +589,9 @@ impl Desk {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
             if let Some(period) = spray {
+                ctx.request_repaint_after(period);
+            }
+            if let Some(period) = edge {
                 ctx.request_repaint_after(period);
             }
             self.save_preferences(false);

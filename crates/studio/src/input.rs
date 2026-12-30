@@ -7,6 +7,7 @@ use egui::{Key, Order, PointerButton, Pos2, pos2, vec2};
 use mousedraw_canvas::{InkPoint, StrokeSpec, Tool};
 mod rulers;
 mod finger;
+mod edge;
 
 #[derive(Default)]
 pub struct Input {
@@ -33,6 +34,7 @@ pub struct Input {
     pub ui: Option<(Source, u64, PointerButton)>,
     pub gesture: Gesture,
     pub(crate) finger_hold: Option<finger::Hold>,
+    pub(crate) edge: Option<edge::Edge>,
     pub spray: Option<(std::time::Instant, f32)>,
     pub finger_origin: Option<(Pointer, Pos2)>,
     pub sampling: Option<(Source, u64)>,
@@ -40,6 +42,7 @@ pub struct Input {
 impl Input {
     pub fn clear_tools(&mut self) {
         self.cancel_finger_hold();
+        self.edge = None;
         self.extra=None;
         self.zoom_tool = false;
         self.pan_tool = false;
@@ -357,6 +360,11 @@ impl Desk {
             self.input.last_pressure = p.pressure;
         }
         let pos = pos2(p.x, p.y) / self.ppp;
+        if self.input.edge.is_some() && self.input.contact == Some((p.source, p.id))
+            && (p.phase != Phase::Move || !pos.is_finite())
+        {
+            self.input.edge = None;
+        }
         if self.drafting.captured(){self.drafting_move(p,pos);return;}
         if !pos.is_finite() {
             if matches!(p.phase, Phase::Up | Phase::Cancel) {
@@ -567,6 +575,9 @@ impl Desk {
                 } else {
                     self.paint.point(&mut self.editor, point);
                     self.input.last = Some(point);
+                    if self.controls.auto_pan {
+                        self.edge_motion(p, pos, received);
+                    }
                 }
                 #[cfg(feature="diagnostics")]
                 self.paint.observe_input(p,received,self.projects.current.key);
