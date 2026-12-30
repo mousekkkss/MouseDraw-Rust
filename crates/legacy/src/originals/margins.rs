@@ -4,12 +4,19 @@
 use super::*;
 use mousedraw_canvas::{Color,Depth,Tiles,MAX_SIDE,tiles};
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 mod transfer;
 mod edges;
 pub(super) use transfer::Rebase;
 
 const MISALIGNED:&str="旧版画布外像素与当前尺寸或位深不符。请先取回未修改的旧工程";
 const INVALID_MARGIN:&str="旧版画布外像素的位置、块长或附件用途无效。未更改原件";
+
+fn number(name:&str)->Result<usize>{
+    let n=name.parse::<usize>().map_err(|_|INVALID_MARGIN)?;
+    if n>=1024||n.to_string()!=name{return Err(INVALID_MARGIN.into());}
+    Ok(n)
+}
 
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
 struct Area{x:i32,y:i32,w:usize,h:usize}
@@ -52,6 +59,10 @@ impl Margins{
     }
 
     pub(super) fn parse(d:&Document,b:&mut Budget,ctx:&Context)->Result<Self>{
+        Self::inspect(d,b,ctx,None)
+    }
+
+    fn inspect(d:&Document,b:&mut Budget,ctx:&Context,retire:Option<&mut BTreeSet<usize>>)->Result<Self>{
         ctx.checkpoint()?;
         let mut out=Self::default();
         let Some(raw)=d.metadata.get(manifest::ROOT)else{return Ok(out);};
@@ -61,17 +72,22 @@ impl Margins{
         let Some(mut strips)=root.as_object_mut().ok_or(DAMAGED)?.remove("margins").filter(|v|!v.is_null())else{return Ok(out);};
         let groups=strips.as_object_mut().ok_or(INVALID_MARGIN)?;
         if groups.is_empty(){return Ok(out);}
-        if groups.len()>1024||root["width"]!=d.width||root["height"]!=d.height
-            ||(root["depth"]==16)!=(d.depth==Depth::Sixteen){return Err(MISALIGNED.into());}
+        if groups.len()>1024{return Err(INVALID_MARGIN.into());}
+        if root["width"]!=d.width||root["height"]!=d.height
+            ||(root["depth"]==16)!=(d.depth==Depth::Sixteen){
+            let Some(slots)=retire else{return Err(MISALIGNED.into());};
+            b.spend(groups.len()*96)?;
+            for name in groups.keys(){slots.insert(number(name)?);}
+            return Ok(out);
+        }
         let canvas=Area{x:0,y:0,w:d.width as usize,h:d.height as usize};
         dims(canvas.w,canvas.h)?;
         let mut shapes=BTreeMap::new();
         let factor=if d.depth==Depth::Sixteen{2}else{1};
         for (name,pieces) in groups{
             ctx.checkpoint()?;
-            let n=name.parse::<usize>().map_err(|_|INVALID_MARGIN)?;
+            let n=number(name)?;
             let entries=pieces.as_array_mut().filter(|v|(1..=4).contains(&v.len())).ok_or(INVALID_MARGIN)?;
-            if n>=1024||n.to_string()!=*name{return Err(INVALID_MARGIN.into());}
             b.spend(256+entries.len()*64)?;
             let mut row:Vec<Strip>=Vec::with_capacity(entries.len());
             for value in entries{

@@ -2,7 +2,6 @@
 //! auxiliary plane. All three must be so remapped that a different layer
 //! never inherits a previous project’s outside strip solely by number.
 use super::*;
-use std::collections::BTreeSet;
 
 pub(in crate::originals) struct Rebase{
     pub incoming:Margins,
@@ -16,26 +15,11 @@ pub(in crate::originals) struct Rebase{
 // retained. Its old numbers may never be rebound to unrelated image data.
 // A detached snapshot that has no such references needs no archive bytes.
 fn ledger(d:&Document,b:&mut Budget,ctx:&Context)->Result<(Margins,BTreeSet<usize>)>{
-    if !Margins::possible(d){return Ok(Default::default());}
-    let mut trial=Budget(b.0);
-    match Margins::parse(d,&mut trial,ctx){
-        Ok(v)=>{b.0=trial.0;Ok((v,BTreeSet::new()))}
-        Err(e) if e==MISALIGNED=>{
-            let mut scratch=Budget(b.0);
-            let root=directory(d,&mut scratch,ctx)?;
-            let slots=root["margins"].as_object().filter(|v|v.len()<=1024).ok_or(INVALID_MARGIN)?;
-            let charge=slots.len()*96;
-            scratch.spend(charge)?;b.spend(charge)?;
-            let mut retired=BTreeSet::new();
-            for name in slots.keys(){
-                let n=name.parse::<usize>().map_err(|_|INVALID_MARGIN)?;
-                if n>=1024||n.to_string()!=*name{return Err(INVALID_MARGIN.into());}
-                retired.insert(n);
-            }
-            Ok((Margins::default(),retired))
-        }
-        Err(e)=>Err(e),
-    }
+    let mut retired=BTreeSet::new();
+    let mut scratch=Budget(b.0);
+    let book=Margins::inspect(d,&mut scratch,ctx,Some(&mut retired))?;
+    if retired.is_empty(){b.0=scratch.0;}else{b.spend(retired.len()*96)?;}
+    Ok((book,retired))
 }
 impl Rebase{
     pub fn new(source:&Document,target:&Document,project:bool,b:&mut Budget,ctx:&Context)->Result<Self>{

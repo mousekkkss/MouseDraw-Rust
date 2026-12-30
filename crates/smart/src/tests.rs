@@ -308,6 +308,40 @@ fn placing_a_shared_source_preserves_hidden_colour_and_charges_its_selection(){
 }
 
 #[test]
+fn replacing_a_legacy_object_reserves_both_live_documents_and_the_surviving_row(){
+    let ctx=Context::standalone();
+    let mut d=old_pair();
+    d.layers.truncate(1);
+    let asset=make(scene()).bytes;
+    d.assets.insert("mds1.asset.0".into(),asset.clone());
+    let raw=d.active_mut().metadata.get_mut(effect::OLD_ROW).unwrap();
+    let mut row:serde_json::Value=serde_json::from_str(raw).unwrap();
+    let retained="x".repeat(32<<10);
+    row["note"]=serde_json::json!(retained);
+    *raw=row.to_string().into();
+    let before=d.clone();
+    let mut fresh=scene();
+    fresh.assets.insert("extra".into(),vec![37;4*MIB].into());
+    let incoming=make(fresh.clone());
+    let room=incoming.resident(CAP,&ctx).unwrap()+256*1024;
+    // Each half can be prepared alone. They cannot coexist in this room.
+    upgrade(&mut d.clone(),1,room,&ctx).unwrap();
+    assert!(replace_counted(&mut d,1,incoming,None,false,room,&ctx).is_err());
+    assert_eq!(d.assets,before.assets);
+    assert_eq!(d.active_layer().metadata,before.active_layer().metadata);
+    assert!(d.active_layer().pixels.same(&before.active_layer().pixels));
+    let incoming=make(fresh);
+    let bytes=incoming.bytes.len();
+    let result=replace_counted(&mut d,1,incoming,None,false,CAP,&ctx).unwrap();
+    assert_eq!(result.instances,1);
+    assert!(result.retained>=bytes+retained.len());
+    let saved:serde_json::Value=serde_json::from_str(&d.active_layer().metadata[effect::OLD_ROW]).unwrap();
+    assert_eq!(saved["note"],retained);
+    assert!(Arc::ptr_eq(&asset,&d.assets["mds1.asset.0"]));
+    assert_eq!(source(&d,1,CAP,&ctx).unwrap().doc.assets["extra"].len(),4*MIB);
+}
+
+#[test]
 fn colliding_old_object_ids_refuse_group_replacement_but_allow_individual_extraction(){
     let ctx=Context::standalone();
     let mut d=old_pair();

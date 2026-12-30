@@ -4,7 +4,6 @@
 //! already revealed strip over later edits.
 use super::*;
 use mousedraw_canvas::{Layer,Coord,effect,history::comps::{EDGE_PREFIX,strips}};
-use std::collections::BTreeSet;
 
 const COLLISION:&str="旧版条带与已有画布外像素不一致，请保留原件，未执行变换";
 const KEYS:[&str;2]=["image","mask"];
@@ -21,7 +20,7 @@ impl Margins{
     /// Fast negative on documents which never used legacy strips. An
     /// affirmative hint is never sufficient to accept an attachment.
     pub fn possible(d:&Document)->bool{
-        d.metadata.get(manifest::ROOT).is_some_and(|v|v.contains("\"margins\"")||v.contains("\\u"))
+        d.metadata.get(manifest::ROOT).is_some_and(|v|v.len()>HEAD_LIMIT||v.contains("\"margins\"")||v.contains("\\u"))
     }
 
     /// Select image / mask separately. The caller owns the surrounding
@@ -31,6 +30,7 @@ impl Margins{
         mut select:impl FnMut(&Layer)->Result<[bool;2]>)->Result<usize>{
         if !Self::possible(d){return Ok(0);}
         ctx.checkpoint()?;
+        if d.metadata.get(manifest::ROOT).is_some_and(|v|v.len()>HEAD_LIMIT){return Err(RANGE.into());}
         let mut b=Budget(cap);
         let slots={
             let mut scratch=Budget(cap);
@@ -39,29 +39,31 @@ impl Margins{
             let table=v.as_object().filter(|v|v.len()<=1024).ok_or(INVALID_MARGIN)?;
             let charge=table.len()*96;
             scratch.spend(charge)?;b.spend(charge)?;
-            table.keys().map(|name|name.parse::<usize>().map_err(|_|INVALID_MARGIN.into()))
-                .collect::<Result<BTreeSet<_>>>()?
+            table.keys().map(|name|number(name)).collect::<Result<BTreeSet<_>>>()?
         };
         if slots.is_empty(){return Ok(0);}
         let mut rows=Vec::new();
+        let mut roles=[0u8;1024];
         let mut work=cap;
         let mut retained=0usize;
         for (index,l) in d.layers.iter().enumerate(){
             ctx.checkpoint()?;
             let Some(raw)=l.metadata.get(manifest::ROW)else{continue;};
-            let [image,mask]=select(l)?;
-            let roles=[image&&!l.group&&!effect::smart(l),mask&&l.mask.is_some()];
-            if !roles[0]&&!roles[1]{continue;}
+            let selected=select(l)?;
+            let live=[!l.group,l.mask.is_some()];
+            if !live[0]&&!live[1]{continue;}
             work=work.checked_sub(raw.len()).ok_or(BUDGET)?;
             let mut scratch=Budget(b.0);
             let mut v=directory::parse_json(raw.as_bytes(),&mut scratch)?;
             let fields=v.as_object_mut().ok_or(DAMAGED)?;
             let mut sources=[None;2];
             for i in 0..2{
-                if !roles[i]{continue;}
+                if !live[i]{continue;}
                 let Some(value)=fields.get(KEYS[i]).filter(|v|!v.is_null())else{continue;};
                 let slot=count(value)?;
                 if !slots.contains(&slot){continue;}
+                roles[slot]|=1<<i;
+                if !selected[i]||i==0&&effect::smart(l){continue;}
                 sources[i]=Some((slot,if i==1{l.mask_default}else{0}));
                 fields.remove(KEYS[i]);
             }
@@ -75,6 +77,15 @@ impl Margins{
             rows.push(Row{index,packed:packed.into(),sources});
         }
         if rows.is_empty(){return Ok(0);}
+        // Duplicating an image or a mask can preserve its typed number.
+        // An auxiliary plane or a different role cannot claim that number.
+        for row in &rows{
+            for (slot,_) in row.sources.into_iter().flatten(){
+                if roles[slot]!=1&&roles[slot]!=2||d.planes.contains_key(&manifest::plane_key(slot)){
+                    return Err(WRONG.into());
+                }
+            }
+        }
         let book=Self::parse(d,&mut b,ctx)?;
         let mut cache=BTreeMap::<Source,Option<Arc<str>>>::new();
         let mut additions=BTreeMap::<String,Arc<[u8]>>::new();
@@ -83,7 +94,7 @@ impl Margins{
             for (i,source) in row.sources.into_iter().enumerate(){
                 let Some(source)=source else{continue;};
                 let key=format!("{EDGE_PREFIX}{}",ROLES[i]);
-                if !cache.contains_key(&source){
+                if let std::collections::btree_map::Entry::Vacant(entry)=cache.entry(source){
                     b.spend(256)?;
                     let raw=book.native(source,d.dimensions(),b.0,&mut pixels,ctx)?;
                     let field=if raw.is_empty(){None}else{
@@ -105,7 +116,7 @@ impl Margins{
                         }
                         Some(format!("\"{digest}\"").into())
                     };
-                    cache.insert(source,field);
+                    entry.insert(field);
                 }
                 if let Some(prior)=d.layers[row.index].metadata.get(&key)
                     &&cache[&source].as_deref()!=Some(prior.as_ref()){return Err(COLLISION.into());}

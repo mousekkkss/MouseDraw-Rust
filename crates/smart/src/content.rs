@@ -70,15 +70,23 @@ pub struct Replacement{
 pub fn replace_counted(d:&mut Document,id:u64,s:Source,fit:Option<Fit>,linked:bool,
     budget:usize,ctx:&Context)->Result<Replacement>{
     ctx.checkpoint()?;
-    d.validate()?;writable(d,id)?;
+    d.validate()?;
+    let legacy=!writable(d,id)?.metadata.contains_key(META);
+    // The new document is already live while old placement is resolved.
+    // A migration must not borrow its budget for a second decoder.
+    let resident=s.resident(budget,ctx)?;
+    let room=budget.checked_sub(resident).ok_or(LIMIT)?;
     let mut next=d.clone();
-    upgrade(&mut next,id,budget,ctx)?;
+    let migrated=if legacy{upgrade_record(&mut next,id,room,ctx)?.rows}else{0};
     let root=info(&next,id)?;
+    // A legacy cache may have required a fresh MDS snapshot. Discard this
+    // temporary body before rendering, while keeping its original typed
+    // legacy attachments intact and charging the rewritten layer metadata.
+    if legacy{next.assets.insert(root.key(),s.bytes.clone());}
     let copies=shared(&next,&root)?;
     let instances=copies.len();
-    let bookkeeping=instances.saturating_mul(2048+s.name.len()*2);
-    let resident=s.resident(budget,ctx)?;
-    let start=budget.checked_sub(resident).and_then(|v|v.checked_sub(bookkeeping)).ok_or(LIMIT)?;
+    let bookkeeping=instances.saturating_mul(2048+s.name.len()*2).saturating_add(migrated);
+    let start=room.checked_sub(bookkeeping).ok_or(LIMIT)?;
     let variants=if copies.iter().any(|(_,o)|o.variant.is_some()){
         Some(canvas::history::comps::Book::load(&s.doc)?)
     }else{None};
@@ -484,7 +492,7 @@ pub fn prepare_canvas(d:&mut Document,depth_only:bool,budget:usize,ctx:&Context)
             if row.attachment.is_some()||row.develop.is_some(){continue;}
         }
         let id=l.id;
-        let charge=upgrade_record(&mut next,id,free,ctx)?;
+        let charge=upgrade_record(&mut next,id,free,ctx)?.retained();
         free=free.checked_sub(charge).ok_or(LIMIT)?;
     }
     let edges=io::legacy_originals::Margins::prepare_edges(&mut next,free,ctx,|_|Ok([true;2]))?;
@@ -494,8 +502,13 @@ pub fn prepare_canvas(d:&mut Document,depth_only:bool,budget:usize,ctx:&Context)
     Ok(budget-free)
 }
 
+struct Promotion{rows:usize,body:usize}
+impl Promotion{
+    fn retained(&self)->usize{self.rows.saturating_add(self.body)}
+}
+
 // The caller owns a private candidate. Failure never publishes any peer.
-fn upgrade_record(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<usize>{
+fn upgrade_record(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<Promotion>{
     let l=d.layer(id).ok_or(MISS)?;
     let data=serde_json::from_str::<Row<Legacy>>(legacy_row(l,budget)?).map_err(|_|BAD)?.smart;
     if data.develop.is_some(){return Err("显影对象请先在原稿上完成显影或栅格化副本".into());}
@@ -536,7 +549,8 @@ fn upgrade_record(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<usiz
     let size=src.size();
     // The input attachment (when present) is already held by the document.
     // A freshly encoded plane is an additional allocation.
-    if attachment.is_none(){retained=retained.checked_add(src.bytes.len()).ok_or(LIMIT)?;}
+    let body=if attachment.is_none(){src.bytes.len()}else{0};
+    if body>budget{return Err(LIMIT.into());}
     let bytes=src.bytes;
     drop(src.doc);
     for peer in peers{
@@ -555,5 +569,5 @@ fn upgrade_record(d:&mut Document,id:u64,budget:usize,ctx:&Context)->Result<usiz
     }
     d.assets.insert(item.key(),bytes);
     ctx.checkpoint()?;
-    Ok(retained)
+    Ok(Promotion{rows:retained,body})
 }

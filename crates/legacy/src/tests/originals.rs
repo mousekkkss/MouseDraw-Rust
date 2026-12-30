@@ -49,6 +49,40 @@ fn independent_mds1_grids_become_shared_native_spans_without_copying_a_whole_pla
 }
 
 #[test]
+fn a_margin_number_cannot_cross_between_images_masks_and_extra_planes(){
+    let ctx=Context::standalone();
+    let meta=json!({"width":2,"height":1,"dpi":72,"active":"one",
+        "layers":[{"id":"one","name":"Example","image":0}],
+        "margins":{"0":[{"x":-1,"y":0,"w":1,"h":1,"attachment":0}]},
+        "assets":[{"size":5,"parts":[1]}]});
+    let bytes=fixture(meta,&[&[0]],&[vec![0;5],vec![0,7,8,9,10]],&[]);
+    let d=from_bytes(&bytes,LIMIT,&ctx).unwrap().doc;
+    for case in 0..3{
+        let mut bad=d.clone();
+        match case{
+            0=>{bad.planes.insert(manifest::plane_key(0),Tiles::default());}
+            1=>{
+                let mut other=Layer::empty(bad.next_id(),"Other");
+                other.mask=Some(Tiles::default());
+                other.metadata.insert(manifest::ROW.into(),json!({"mask":0}).to_string().into());
+                bad.layers.push(other);
+            }
+            _=>{
+                let mut root:Value=serde_json::from_str(&bad.metadata[manifest::ROOT]).unwrap();
+                let record=root["margins"]["0"].take();
+                root["margins"]=json!({"18446744073709551615":record});
+                bad.metadata.insert(manifest::ROOT.into(),root.to_string().into());
+            }
+        }
+        let before=bad.clone();
+        assert!(recover::Margins::prepare_edges(&mut bad,LIMIT,&ctx,|_|Ok([true,false])).is_err());
+        assert_eq!(bad.metadata,before.metadata);
+        assert_eq!(bad.active_layer().metadata,before.active_layer().metadata);
+        assert_eq!(bad.assets,before.assets);
+    }
+}
+
+#[test]
 fn a_cached_source_restores_each_high_and_low_margin_grid_before_repositioning(){
     let ctx=Context::standalone();
     let base=json!({
