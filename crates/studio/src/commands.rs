@@ -214,7 +214,7 @@ impl Desk {
                     if self.shell.fullscreen {
                         self.fullscreen();
                     }
-                } else if self.shell.fullscreen || self.android {
+                } else if self.shell.fullscreen {
                     self.focus = true;
                 } else {
                     self.fullscreen();

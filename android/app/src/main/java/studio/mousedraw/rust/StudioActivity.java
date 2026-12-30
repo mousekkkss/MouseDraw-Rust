@@ -17,14 +17,19 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
 import android.os.PowerManager;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
 
 /** Owns Android lifecycle, display insets and user-mediated system interactions. */
 public final class StudioActivity extends Activity implements RenderLoop.Host {
     private static final int CAMERA_REQUEST = 483;
+    private static final String FULLSCREEN = "studio.window.fullscreen";
+    private final WindowMode mode = new WindowMode();
+    private Integer originalBarBehavior;
     private StudioSurface surface;
     private RenderLoop render;
     private Documents documents;
@@ -42,6 +47,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        mode.restore(saved != null && saved.getBoolean(FULLSCREEN, false));
         render = new RenderLoop(getFilesDir().getAbsolutePath(), getApplicationContext(), this);
         documents = new Documents(this, render, saved);
         surface = new StudioSurface(this, render);
@@ -50,9 +56,19 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             wrapper.setOnApplyWindowInsetsListener((view, insets) -> {
-                Insets padding = insets.getInsets(WindowInsets.Type.systemBars()
+                // In immersive mode a transient bar overlays the canvas.
+                // Avoid changing coordinates under a moving stylus when it
+                // appears. A window caption, cutout or IME always takes space.
+                int chrome = mode.active() ? WindowInsets.Type.captionBar() : WindowInsets.Type.systemBars();
+                Insets padding = insets.getInsets(chrome
                         | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-                view.setPadding(padding.left, padding.top, padding.right, padding.bottom);
+                Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars());
+                Insets gestures = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemGestures());
+                int home = insets.getInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures()).bottom;
+                int buttons = insets.getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement()).bottom;
+                view.setPadding(WindowMode.side(padding.left, bars.left, gestures.left), padding.top,
+                        WindowMode.side(padding.right, bars.right, gestures.right),
+                        WindowMode.bottom(padding.bottom, buttons, home));
                 return WindowInsets.CONSUMED;
             });
         }
@@ -104,6 +120,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         surface.resume();
         memory(false);
         resumed = true;
+        applyWindowMode(isInMultiWindowMode(), false);
         if (resumeScan) {
             resumeScan = false;
             openScanner();
@@ -122,11 +139,62 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
         super.onWindowFocusChanged(focused);
         if (!focused && surface != null) surface.resetInput();
         if (render != null) render.controls(RenderLoop.FOCUS, focused ? 1 : 0);
+        if (focused) applyWindowMode(isInMultiWindowMode(), true);
     }
 
     @Override public void onConfigurationChanged(Configuration next) {
         super.onConfigurationChanged(next);
+        applyWindowMode(isInMultiWindowMode(), false);
+        surface.requestApplyInsets();
         surface.configure();
+    }
+
+    @Override public void onMultiWindowModeChanged(boolean multiWindow, Configuration next) {
+        super.onMultiWindowModeChanged(multiWindow, next);
+        applyWindowMode(multiWindow, false);
+        if (surface != null) {
+            surface.requestApplyInsets();
+            surface.configure();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyWindowMode(boolean multiWindow, boolean refocused) {
+        if (!resumed || surface == null || isFinishing() || isDestroyed()) return;
+        boolean full = mode.target(multiWindow);
+        boolean changed = mode.active() != full;
+        if (!changed && !(refocused && full && activeEditor == 0)) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller == null) return; // Window not attached yet. Retry on focus.
+                if (changed) surface.beforeWindowModeChange();
+                int bars = WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars();
+                if (full) {
+                    if (originalBarBehavior == null) originalBarBehavior = controller.getSystemBarsBehavior();
+                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    controller.hide(bars);
+                } else {
+                    controller.show(bars);
+                    if (originalBarBehavior != null) controller.setSystemBarsBehavior(originalBarBehavior);
+                    originalBarBehavior = null;
+                }
+            } else {
+                View decor = getWindow().getDecorView();
+                int flags = View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                if (changed) surface.beforeWindowModeChange();
+                int prior = decor.getSystemUiVisibility();
+                decor.setSystemUiVisibility(full ? prior | flags : prior & ~flags);
+            }
+            if (mode.applied(full)) {
+                render.controls(RenderLoop.FULLSCREEN, full ? 1 : 0);
+                surface.requestApplyInsets();
+            }
+        } catch (RuntimeException unavailable) {
+            mode.restore(mode.active());
+            render.message(RenderLoop.STATUS, "当前窗口暂时无法切换全屏");
+        }
     }
 
     @Override public void onTrimMemory(int level) {
@@ -187,6 +255,7 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean(FULLSCREEN, mode.requested());
         documents.saveState(out);
         super.onSaveInstanceState(out);
     }
@@ -313,6 +382,11 @@ public final class StudioActivity extends Activity implements RenderLoop.Host {
             case 14 -> android.widget.Toast.makeText(this,
                     "窗口超过图形设备上限，请缩小窗口至宽高均不超过 " + argument + " 像素。画纸尺寸不变。",
                     android.widget.Toast.LENGTH_LONG).show();
+            case 15 -> {
+                boolean multiWindow = isInMultiWindowMode();
+                if (mode.toggle(multiWindow)) applyWindowMode(false, false);
+                else render.message(RenderLoop.STATUS, "退出多窗口模式后可以切换全屏");
+            }
             default -> render.message(RenderLoop.STATUS, "系统请求未识别");
         }
     }

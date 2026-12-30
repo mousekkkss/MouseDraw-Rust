@@ -83,6 +83,7 @@ fn string(env: &mut JNIEnv<'_>, text: &JString<'_>) -> Result<String, String> {
 fn dispatch(env: &mut JNIEnv<'_>, host: &JObject<'_>, app: &mut App) -> Result<(), String> {
     for request in app.take_requests() {
         let (kind, text) = match request {
+            Request::Window(mousedraw_studio::WindowOp::ToggleFullscreen) => (15, String::new()),
             Request::Window(_) => continue,
             Request::WindowLimit(limit) => (14,limit.to_string()),
             Request::Open | Request::PickDirectory { .. } => (0, String::new()),
@@ -415,6 +416,11 @@ pub extern "system" fn Java_studio_mousedraw_rust_RenderLoop_signal(
             9 => Event::SavePath(None),
             10 => Event::Interrupted,
             11 => Event::OpenCancelled,
+            14 => Event::WindowState {
+                custom: false,
+                maximized: false,
+                fullscreen: a != 0.0,
+            },
             _ => return Err("未知平台事件".to_owned()),
         };
         on_desk(|session| {

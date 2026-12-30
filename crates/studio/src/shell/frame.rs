@@ -98,11 +98,44 @@ impl Desk {
         }
     }
     pub(crate) fn fullscreen(&mut self) {
-        if !self.android {
-            self.requests
-                .push(Request::Window(WindowOp::ToggleFullscreen));
-        } else {
-            self.focus = !self.focus;
+        self.requests
+            .push(Request::Window(WindowOp::ToggleFullscreen));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_waits_for_the_platform_and_does_not_replace_focus_mode() {
+        for android in [false, true] {
+            let mut desk = Desk::new(Default::default(), android, None);
+            desk.gallery.open = false;
+            let key = desk.projects.current.key;
+            let revision = desk.editor.revision();
+            assert!(desk.run_command(238));
+            assert!(matches!(desk.requests.pop(), Some(Request::Window(WindowOp::ToggleFullscreen))));
+            assert!(!desk.shell.fullscreen && !desk.focus);
+            desk.event(crate::Event::WindowState {
+                custom: false,
+                maximized: false,
+                fullscreen: true,
+            });
+            assert!(desk.run_command(237));
+            assert!(desk.shell.fullscreen && desk.focus);
+            assert!(desk.run_command(237));
+            assert!(matches!(desk.requests.pop(), Some(Request::Window(WindowOp::ToggleFullscreen))));
+            assert!(!desk.focus);
+            desk.event(crate::Event::WindowState {
+                custom: false,
+                maximized: false,
+                fullscreen: false,
+            });
+            assert!(desk.run_command(235));
+            assert!(desk.focus && !desk.shell.fullscreen);
+            assert_eq!(desk.projects.current.key, key);
+            assert_eq!(desk.editor.revision(), revision);
         }
     }
 }

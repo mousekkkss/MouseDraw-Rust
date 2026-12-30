@@ -204,6 +204,10 @@ final class StudioSurface extends SurfaceView implements SurfaceHolder.Callback2
         // Android 8+ uses the asynchronous callback above.
         if (active && valid && viewport.drawable()) renderer.redraw(() -> { });
     }
+    void beforeWindowModeChange() {
+        if (input.contact()) endCoordinates();
+    }
+
     private void endCoordinates() {
         boolean activeContact = input.contact();
         // Flush real points first. A separate ordered signal survives even
