@@ -44,6 +44,9 @@ def select(changed):
     for path in changed:
         if path.startswith("crates/canvas/lab/") or path in ("tools/run-kernels.sh", ".github/workflows/kernels.yml", ".github/workflows/performance.yml"):
             continue
+        if path in (".github/workflows/desktop-smoke.yml", "tools/test-preview-window.ps1",
+                    ".github/workflows/emulator.yml", "tools/emulator-smoke.py"):
+            continue
         if path in (".github/workflows/update-checks.yml", ".github/workflows/release.yml",
                     "tools/production.iss", ".github/workflows/native.yml", "tools/preview.iss",
                     "tools/package-windows.ps1") or re.fullmatch(r"tools/[\w-]*(?:update|release)[\w-]*\.(?:ps1|py)", path):
@@ -74,6 +77,9 @@ assert select([".github/workflows/performance.yml"]) == set()
 assert "mousedraw-studio" in select([".github/workflows/performance.yml","crates/studio/src/tests/acceptance/dense.rs"])
 assert "mousedraw-studio" in select(["crates/ink/src/path.rs"])
 assert select(["tools/test-update.ps1", "tools/update-mousedraw.ps1", ".github/workflows/update-checks.yml"]) == set()
+assert select([".github/workflows/desktop-smoke.yml", "tools/test-preview-window.ps1"]) == set()
+assert select([".github/workflows/emulator.yml", "tools/emulator-smoke.py"]) == set()
+assert "mousedraw-studio" in select(["tools/emulator-smoke.py", "crates/ink/src/head.rs"])
 assert select(["Cargo.lock"]) is None
 assert select([]) is None
 changes = paths()

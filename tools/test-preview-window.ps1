@@ -39,6 +39,30 @@ public static class NativeCanvasProbe {
     public struct Bounds { public int left, top, right, bottom; }
     [StructLayout(LayoutKind.Sequential)]
     public struct Origin { public int x, y; }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int len);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string name);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeout(IntPtr window, int message, IntPtr wparam,
+        System.Text.StringBuilder text, uint flags, uint milliseconds, out IntPtr unused);
+    public static string Describe(IntPtr window) {
+        var caption = new System.Text.StringBuilder(1024);
+        GetClassName(window, caption, caption.Capacity);
+        if (caption.ToString() != "#32770") return caption.ToString();
+        // Only read static explanatory text in an error dialog in this
+        // process. Never inspect editable controls, input fields or a desktop.
+        var part = IntPtr.Zero;
+        for (int i = 0; i < 6; ++i) {
+            part = FindWindowEx(window, part, "Static", null);
+            if (part == IntPtr.Zero) break;
+            IntPtr result;
+            var text = new System.Text.StringBuilder(1024);
+            SendMessageTimeout(part, 0x000D, (IntPtr)text.Capacity, text, 2, 500, out result);
+            if (text.Length != 0) caption.Append(" ").Append(text);
+        }
+        return caption.ToString();
+    }
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Bounds rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Origin p);
@@ -85,7 +109,13 @@ function Get-DrawingHandle {
     $null = [NativeCanvasProbe]::GetWindowThreadProcessId($window,[ref]$ownerId)
     if ($ownerId -ne $client.Id) { throw 'Window owner mismatch' }
     if ($client.MainWindowTitle -notmatch '^MouseDraw\s+[0-9]') {
-        throw 'Preview did not open the drawing window'
+        $diagnostic = [NativeCanvasProbe]::Describe($window) -replace '[\r\n]+',' '
+        if ($diagnostic.StartsWith('#32770')) { throw "Preview startup dialog $diagnostic" }
+        if (!$script:noticed) {
+            Write-Host "Waiting for the drawing window. Temporary window class $diagnostic"
+            $script:noticed = $true
+        }
+        return [IntPtr]::Zero
     }
     return $window
 }
@@ -168,6 +198,7 @@ function Wait-Sheet([string]$Stage,[bool]$Ink) {
     throw "Did not confirm $Stage after 35 seconds ($detail)"
 }
 
+$script:noticed = $false
 $client = [Diagnostics.Process]::Start($info)
 try {
     $blank = Wait-Sheet 'Imported synthetic PNG' $false
