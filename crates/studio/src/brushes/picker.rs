@@ -5,6 +5,8 @@ use crate::{
 };
 use egui::{Align2, FontId, Rect, ScrollArea, Stroke, StrokeKind};
 use lucide_icons::Icon;
+mod binding;
+pub(super) use binding::Binding;
 
 struct ShelfMode<'a> {
     android: bool,
@@ -66,7 +68,7 @@ impl Catalogue {
         }) { prefix } else { &self.status }
     }
 
-    fn notice_list(&self, ui: &mut Ui, i: usize, area: Rect, key: egui::Id) {
+    fn notice_list(&mut self, ui: &mut Ui, i: usize, area: Rect, key: egui::Id, brush: &Brush) {
         let mut panel = section(ui, "brush-compatibility", area);
         ScrollArea::vertical().id_salt(key).auto_shrink([false, false]).show(&mut panel, |ui| {
             ui.add(egui::Label::new(RichText::new(&self.title[i]).strong()).wrap());
@@ -86,6 +88,7 @@ impl Catalogue {
                 ui.add(egui::Label::new(note).wrap());
             }
             if notes.len() > 20 { ui.small("仅显示前 20 条说明。"); }
+            self.bind_resources(ui, i, brush);
         });
     }
 
@@ -384,7 +387,7 @@ impl Catalogue {
         let height = (ui.available_height() - 56. - extra).max(if has_notes { 72. } else { 96. });
         let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         if expanded {
-            self.notice_list(ui, i, r, key);
+            self.notice_list(ui, i, r, key, &brushes[i]);
         } else {
         let cats = self.categories();
         let left = Rect::from_min_size(r.min, vec2(78., height));

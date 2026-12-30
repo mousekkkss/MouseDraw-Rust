@@ -207,6 +207,16 @@ fn example(request: &Swatch) -> ColorImage {
     example_if_current(request, || true).unwrap()
 }
 
+#[cfg(test)]
+pub(super) fn binding_example(brush: &Brush, sixteen: bool) -> ColorImage {
+    example(&Swatch {
+        brush: brush.clone(),
+        tool: Tool::Brush,
+        small: true,
+        options: Trial { rgb: [248;3], bg: [0;3], sixteen, ..Trial::default() },
+    })
+}
+
 fn example_if_current(request: &Swatch, current: impl Fn() -> bool) -> Option<ColorImage> {
     if !current() { return None; }
     let opt = request.options;
