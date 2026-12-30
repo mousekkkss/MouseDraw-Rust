@@ -406,14 +406,22 @@ impl Stroke {
             seed: self.seed,
             size: surface.size(),
             emit: |mut mark: Mark, prior: Option<Dab>, liquid: &mut Liquid| {
-                if tool == Tool::Brush && brush.uses_liquid() && !surface.mask_paint() {
-                    liquid.pick(
-                        brush,
-                        &mut mark.dab,
-                        |x, y| raster.originals.read(surface, x, y),
-                        surface.size(),
-                    );
-                    mark.dab.opacity = brush.opacity * mark.dab.flow;
+                if tool == Tool::Brush && brush.uses_liquid() {
+                    if surface.mask_paint() {
+                        mark.dab.pickup = None;
+                    } else {
+                        liquid.pick(
+                            brush,
+                            &mut mark.dab,
+                            |x, y| raster.originals.read(surface, x, y),
+                            surface.size(),
+                        );
+                        mark.dab.opacity = brush.opacity * mark.dab.flow;
+                    }
+                    if mark.dab.opacity == 0. {
+                        out.push(mark.dab);
+                        return;
+                    }
                 }
                 symmetry.visit(brush, tool, surface.size(), mark, prior, |projection| {
                     raster.draw(surface, tool, brush, projection);
@@ -750,9 +758,16 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
         };
         let frame = brush.frame(signals, self.seed, &mut self.cursor.streams);
         self.cursor.last_center = Some([point.x, point.y]);
-        for _ in 0..frame.count {
+        let wash = self.tool == Tool::Brush && brush.classic_wash();
+        for copy in 0..frame.count {
             let mut mark = frame.mark(brush, self.seed, &mut self.cursor.streams, self.color);
             if self.tool == Tool::Brush {
+                if wash {
+                    mark.dab.pickup = Some(crate::Pickup {
+                        source: [point.x, point.y],
+                        count: copy,
+                    });
+                }
                 mark.dab.flow *= brush.pigment_load;
                 mark.dab.opacity = brush.opacity * mark.dab.flow;
             }
@@ -760,6 +775,9 @@ impl<F: FnMut(Mark, Option<Dab>, &mut Liquid)> Walker<'_, F> {
             let prior = self.cursor.last_dab.replace(mark.dab);
             if mark.dab.opacity > 0.0 {
                 self.cursor.break_before=false;
+                (self.emit)(mark, prior, &mut self.cursor.liquid);
+            } else if wash && copy == 0 {
+                // A zero-transfer centre still samples the pigment once.
                 (self.emit)(mark, prior, &mut self.cursor.liquid);
             }
         }

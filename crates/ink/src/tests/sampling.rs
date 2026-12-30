@@ -79,6 +79,125 @@ fn ink6_rejects_steps_in_every_dynamic_or_controller_but_accepts_smooth_profiles
 }
 
 #[test]
+fn classic_wet_colour_uses_the_unpainted_centre_once_per_scattered_cluster() {
+    for high in [false, true] {
+        let (ink, pigment) = if high {
+            ([100, 1, 40103, 65535], [50100, 20001, 103, 65535])
+        } else {
+            ([257, 514, 51657, 65535], [51657, 26214, 257, 65535])
+        };
+        let mut expected = [ink; 3];
+        // 50% wetness at the first and last opaque centres. The hidden
+        // green of the transparent middle pixel has zero influence.
+        for (color, amount) in expected.iter_mut().zip([0.19, 0.1178, 0.263036]) {
+            for i in 0..3 {
+                let source = f64::from(pigment[i]);
+                let initial = f64::from(ink[i]);
+                color[i] = (initial + amount * (source - initial)).round() as u16;
+            }
+        }
+        if high {
+            assert_eq!(expected, [
+                [9600, 3801, 32503, 65535],
+                [5990, 2357, 35391, 65535],
+                [13252, 5262, 29582, 65535],
+            ]);
+        }
+        for (count, scatter) in [(1, 0.), (3, 0.75)] {
+            let preset = Brush {
+                sampling: Sampling::Legacy,
+                contact: Contact::Legacy,
+                size: 8.,
+                pressure_size: false,
+                spacing: 1.,
+                wetness: 0.5,
+                pickup_blur: 1.,
+                count,
+                scatter,
+                ..Brush::default()
+            };
+            let b = preset.clone().for_precision(high);
+            assert_eq!(b.sampling, Sampling::Classic);
+            assert!(!b.supports_ink6());
+            let mut grid = Grid::blank(3);
+            grid.pixels.fill([0, 65535, 0, 0]);
+            grid.pixels[20 * W + 20] = pigment;
+            let baseline = grid.clone();
+            let mut pen = Stroke::new(b.clone(), Tool::Brush, ink, 78);
+            let mut preview = PreviewSampler::new(b, Tool::Brush, ink, 78, grid.size());
+            let (mut committed, mut live) = (Vec::new(), Vec::new());
+            for d in [InkPoint::new(20.5, 20.5, 1., 1), InkPoint::new(28.5, 20.5, 1., 6001)] {
+                pen.push_into(d, &mut grid, &mut committed);
+                preview.push_into(d, &mut live);
+            }
+            let end = InkPoint::new(20.5, 20.5, 1., 12001);
+            pen.finish_at_into(end, &mut grid, &mut committed);
+            preview.finish_at_into(end, &mut live);
+            assert_eq!(committed.len(), count as usize * 3);
+            assert_eq!(live.len(), committed.len());
+            for (cluster, color) in committed.chunks_exact(count as usize).zip(expected) {
+                assert!(cluster.iter().all(|d| d.color == color && d.pickup.is_none()));
+            }
+            if count == 1 {
+                assert_eq!(grid.at(20, 20), expected[2]);
+                assert_eq!(grid.at(28, 20), expected[1]);
+            }
+            // Any split between confirmed and pending is valid, including
+            // mid-cluster. Speculative mixing must leave live state intact.
+            for split in 0..=live.len() {
+                let mut liquid = PreviewLiquid::new();
+                let mut reads = Vec::new();
+                let mut resolved = Vec::new();
+                for part in [&live[..split], &live[split..]] {
+                    for &d in part {
+                        let mut predicted = liquid;
+                        let guess = predicted.mix(&preset, d, |x, y| baseline.at(x as usize, y as usize), grid.size());
+                        let actual = liquid.mix(&preset, d, |x, y| {
+                            reads.push([x, y]);
+                            baseline.at(x as usize, y as usize)
+                        }, grid.size());
+                        assert_eq!(guess, actual);
+                        resolved.push(actual);
+                    }
+                }
+                assert_eq!(reads, [[20, 20], [28, 20], [20, 20]]);
+                assert_eq!(resolved, committed);
+            }
+        }
+    }
+}
+
+#[test]
+fn classic_wet_probe_can_pick_up_without_deposit_and_does_not_change_native_paint() {
+    let brush = Brush {
+        size: 8.,
+        pressure_size: false,
+        pressure_opacity: true,
+        spacing: 1.,
+        wetness: 0.5,
+        sampling: Sampling::Classic,
+        ..Brush::default()
+    };
+    let mut grid = Grid::blank(5);
+    grid.pixels[20 * W + 20] = [50100, 20001, 103, 65535];
+    let mut pen = Stroke::new(brush.clone(), Tool::Brush, [100, 1, 40103, 65535], 41);
+    let probe = pen.push(InkPoint::new(20.5, 20.5, 0., 1), &mut grid);
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe[0].opacity, 0.);
+    assert_eq!(grid.writes, 0);
+    pen.finish_at(InkPoint::new(28.5, 20.5, 1., 9001), &mut grid);
+    assert_eq!(grid.at(28, 20), [5990, 2357, 35391, 65535]);
+    for native in [
+        Brush { sampling: Sampling::Native, ..brush.clone() },
+        Brush { dilution: 0.25, ..brush.clone() },
+        Brush { color_pickup: 0.25, ..brush },
+    ] {
+        assert!(!native.classic_wash());
+        assert!(native.supports_ink6());
+    }
+}
+
+#[test]
 fn dense_legacy_marker_preserves_classic_spacing_and_native_work_limit() {
     let preset = Brush {
         size: 512.,

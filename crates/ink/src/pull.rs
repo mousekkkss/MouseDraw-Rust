@@ -17,6 +17,11 @@ impl Brush {
 /// An isolated down sample is a probe and never moves pigment. The first
 /// moving group includes its own copy of that probe, so it can be presented
 /// even when pointer-down was already acknowledged by the document.
+///
+/// For a classic wet brush, the uncoloured geometry uses this same space
+/// for the absolute pre-scatter centre and the zero-based copy index.
+/// PreviewLiquid consumes it before display. A painted dab then has no
+/// pickup, and dry brushes need no additional storage.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pickup {
     pub source: [f32; 2],

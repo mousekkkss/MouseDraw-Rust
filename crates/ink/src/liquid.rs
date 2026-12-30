@@ -70,10 +70,22 @@ impl Brush {
     pub fn uses_liquid(&self) -> bool {
         self.wetness > 0.0 || self.dilution > 0.0 || self.color_pickup > 0.0
     }
+
+    /// The classic pen carries a single colour between spaced centres.
+    /// Explicit dilution and reservoir mixing retain the advanced model.
+    #[inline]
+    pub(crate) fn classic_wash(&self) -> bool {
+        self.sampling != crate::Sampling::Native
+            && self.wetness > 0.
+            && self.color_pickup == 0.
+            && self.dilution == 0.
+            && !self.wet_alpha
+    }
 }
 
-/// One independent pigment reservoir per live preview. Feed real dabs once
-/// in their generated order. Copy this state for a speculative prediction.
+/// One independent pigment reservoir per live preview. Feed raw geometry
+/// dabs once in generated order, including the complete confirmed prefix.
+/// Copy this state for a speculative prediction.
 /// The callback must read the immutable layer as it was before pointer-down.
 #[derive(Clone, Copy, Default)]
 pub struct PreviewLiquid(Liquid);
@@ -99,6 +111,42 @@ impl PreviewLiquid {
 }
 
 impl Liquid {
+    fn classic(
+        &mut self,
+        brush: &Brush,
+        dab: &mut Dab,
+        mut read: impl FnMut(u32, u32) -> Color,
+        [w, h]: [u32; 2],
+    ) {
+        // These coordinates belong to the filtered stroke. Neither a tip's
+        // random displacement nor a symmetry arm changes the source pixel.
+        let pickup = dab.pickup.take().unwrap_or(crate::Pickup {
+            source: [dab.x, dab.y],
+            count: 0,
+        });
+        let [x, y] = pickup.source;
+        if brush.hue_jitter != 0. || x < 0. || y < 0. || x >= w as f32 || y >= h as f32 {
+            return;
+        }
+        let [r, g, b, _] = dab.color.map(f64::from);
+        let foreground = [r, g, b];
+        let first = self.supply.is_none();
+        let paint = self.supply.get_or_insert(foreground);
+        if pickup.count == 0 || first {
+            let pixel = read(x as u32, y as u32).map(f64::from);
+            let wet = f64::from(brush.wetness) * pixel[3] / 65535.;
+            for i in 0..3 {
+                let target = foreground[i] + wet * (pixel[i] - foreground[i]);
+                paint[i] = 0.62 * paint[i] + 0.38 * target;
+            }
+        }
+        // Round only the visible sample. Keep the reservoir at full
+        // precision through low-flow overlaps and reversals.
+        for (channel, value) in dab.color[..3].iter_mut().zip(paint.iter()) {
+            *channel = value.round() as u16;
+        }
+    }
+
     /// Update pigment once per real impression, sampling the immutable
     /// underlying layer rather than accidentally feeding back the preview.
     pub fn pick(
@@ -108,6 +156,13 @@ impl Liquid {
         mut read: impl FnMut(u32, u32) -> Color,
         [w, h]: [u32; 2],
     ) {
+        // The preview caller may still hold the unresolved source preset.
+        // Its sampler has already chosen the target-depth walker and added
+        // the marker only when that walker is the classic wet pen.
+        if dab.pickup.is_some() || (brush.classic() && brush.classic_wash()) {
+            self.classic(brush, dab, read, [w, h]);
+            return;
+        }
         let distance = dab.distance;
         let diameter = dab.radius as f64 * 2.0;
         let travel = ((distance - self.previous) / diameter.max(2.0)).clamp(0.001, 4.0);

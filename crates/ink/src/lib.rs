@@ -730,8 +730,8 @@ pub struct Dab {
     /// covered repeatedly, multiply accumulated flow by the highest limit.
     /// This is deliberately kept separate from the global brush opacity.
     pub ceiling: f32,
-    /// A soft round smudge emits one pickup after a group of masks.
-    /// Other tools and non-terminal masks leave this marker empty.
+    /// Smudge group transport or an unresolved classic paint sample.
+    /// See [Pickup] for the two tool-specific coordinate conventions.
     pub pickup: Option<Pickup>,
     pub dilution: f32,
     pub texture: f32,
