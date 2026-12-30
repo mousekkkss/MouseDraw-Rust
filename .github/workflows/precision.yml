@@ -4,7 +4,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter]
+        options: [image, lanes, dispatch, spans, wake, texture, deep, scroll, scatter, save, wet, grid]
         default: image
 permissions:
   contents: read
@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 64
       - run: |
           python3 tools/public_tree.py
           mkdir -m 700 "$XDG_RUNTIME_DIR"
@@ -35,7 +36,54 @@ jobs:
             target/release
           key: ui-1.96-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: ui-1.96-
+      - name: Repeat dense saves with matched inputs, host and file system
+        if: inputs.suite == 'save'
+        env:
+          MOUSEDRAW_CASE: dense
+          MOUSEDRAW_CI_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+          BASE: 25b7bd61b85410a3b00ccc627a6d5d7a68d9fe20
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE" HEAD
+          git worktree add --detach "$RUNNER_TEMP/prior" "$BASE"
+          bash tools/runner-packages.sh dense
+          export CARGO_TARGET_DIR="$PWD/target"
+          for rev in prior current; do
+            (
+              if [ "$rev" = prior ]; then cd "$RUNNER_TEMP/prior"; fi
+              git rev-parse HEAD
+              python3 tools/public_tree.py
+              # Keep registry dependencies and discard every local build
+              # so a cached test binary cannot represent both revisions.
+              names=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys;print(" ".join("-p "+p["name"] for p in json.load(sys.stdin)["packages"]))')
+              cargo clean --release $names
+              cargo test --release --locked --lib -p mousedraw-studio --no-run --message-format=json > "$RUNNER_TEMP/build"
+              python3 - "$RUNNER_TEMP/build" "$RUNNER_TEMP/$rev.bin" <<'PY'
+          import json, sys, shutil
+          rows = [json.loads(line) for line in open(sys.argv[1])]
+          paths = [r["executable"] for r in rows if r.get("executable") and r["profile"]["test"]]
+          assert len(paths) == 1
+          shutil.copy(paths[0], sys.argv[2])
+          PY
+            )
+          done
+          for tag in prior1 current1 current2 prior2; do
+            (
+              mkdir "$RUNNER_TEMP/$tag"
+              cd "$RUNNER_TEMP/$tag"
+              "$RUNNER_TEMP/${tag%?}.bin" synthetic_document_acceptance --ignored --nocapture | tee check.log
+              grep -q 'test result: ok. 1 passed' check.log
+              python3 - "$tag" <<'PY'
+          import json, sys
+          r = json.load(open("acceptance-report.json"))
+          assert r["complete"] and r["counts"]["verified_document_reopens"] == 42
+          keys = ("pen_up_to_worker_commit", "autosave_main_launch", "autosave_through_observed_completion")
+          print("dense_pair", sys.argv[1], json.dumps(dict(peak=r["process_end"]["process_peak_bytes"], **{key:r["duration_ns"][key] for key in keys})))
+          PY
+            )
+          done
       - name: Compare identical synthetic inputs in one process
+        if: inputs.suite != 'save'
         run: |
           set -euo pipefail
           features=()
@@ -43,6 +91,8 @@ jobs:
             image) package=ink; test=paired_layered_image_spans ;;
             wake) package=studio; test=real_worker_wake_16bit_ab; features=(--features diagnostics) ;;
             scroll) package=studio; test=scrolling_reuses_in_flight_neighbours ;;
+            wet) package=ink; test=paired_wet_packet ;;
+            grid) package=studio; test=twenty_four_wide_thumbnails ;;
             scatter) package=ink; test=paired_scatter_packet ;;
             deep) package=ink; test=paired_deep_color_memory ;;
             texture) package=ink; test=paired_color_reduction ;;

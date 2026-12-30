@@ -2,6 +2,8 @@
 //! published intermediate image, the recorded dabs and the real release.
 use super::*;
 
+mod wet;
+
 fn scattered(high: bool, size: f32, paper: bool, count: u32, scatter: f32) -> Brush {
     Brush {
         count,

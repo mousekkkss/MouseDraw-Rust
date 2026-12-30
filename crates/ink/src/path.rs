@@ -206,7 +206,20 @@ impl Stroke {
     /// Whether the worker can combine writes for several measured contacts.
     /// The live surface can still force a per-point fallback.
     pub fn can_batch(&self) -> bool {
+        #[cfg(test)]
+        if self.wet_packet() { return true; }
         self.tool == Tool::Brush && self.raster.can_batch(&self.brush, self.color)
+    }
+
+    #[cfg(test)]
+    fn wet_packet(&self) -> bool {
+        let b = &self.brush;
+        crate::tests::measurement::trial_wet()
+            && self.tool == Tool::Brush && b.has_wet_edges(self.tool)
+            && !self.raster.scalar && self.raster.partition.is_none()
+            && self.closed.is_none() && self.ribbon.is_none() && self.pull.is_none()
+            && b.dual.is_none() && !b.sample_lower && !b.needs_length()
+            && !b.orients_on_move() && b.symmetry == crate::Symmetry::None
     }
 
     /// Accept a consecutive packet with no lifted gap. Every sensor event
@@ -217,6 +230,23 @@ impl Stroke {
     ) {
         if points.len() < 3 || !self.can_batch() || surface.mask_paint() || surface.alpha_lock() {
             for &point in points { self.push_into(point, surface, out); }
+            return;
+        }
+        #[cfg(test)]
+        if self.wet_packet() {
+            if self.brush.uses_liquid() && !(surface.has_baseline() && surface.immutable_pickup()) {
+                for &point in points { self.push_into(point, surface, out); }
+                return;
+            }
+            // The sampler still sees every historical event in order. Only
+            // the final application of the halo to the surface is postponed.
+            // Bound pending dirty spans even for a long imported recording.
+            for group in points.chunks(16) {
+                self.raster.defer_edges = true;
+                for &point in group { self.push_into(point, surface, out); }
+                self.raster.defer_edges = false;
+                self.raster.resolve_wet(surface, &self.brush, self.tool, self.color[3]);
+            }
             return;
         }
         let start = out.len();
@@ -230,6 +260,11 @@ impl Stroke {
     pub fn finish_batch_at_into(
         mut self, points: &[InkPoint], raw: InkPoint, surface: &mut impl Surface, out: &mut Vec<Dab>,
     ) -> Option<InkPoint> {
+        #[cfg(test)]
+        if self.wet_packet() {
+            self.push_batch_into(points, surface, out);
+            return self.finish_at_into(raw, surface, out);
+        }
         let Some(up) = raw.checked().filter(|_| {
             points.len() >= 3 && self.can_batch() && !surface.mask_paint() && !surface.alpha_lock()
         }) else {

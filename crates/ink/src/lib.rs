@@ -104,6 +104,13 @@ pub trait Surface {
         None
     }
 
+    /// True only if all in-bounds coordinates, including missing tiles, have
+    /// a pre-stroke baseline_row independent of any writes in this packet.
+    #[cfg(test)]
+    fn immutable_pickup(&self) -> bool {
+        false
+    }
+
     /// Visible substrate for smudge pickup only, excluding paper and the
     /// active layer. A missing span is transparent. Never written by ink.
     fn lower_row(&self, _x: u32, _y: u32) -> Option<&[Color]> {

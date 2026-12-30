@@ -172,6 +172,8 @@ pub(crate) struct Raster {
     drag: DragRows,
     dual: Option<Box<dual::Layers>>,
     wet: Option<Box<crate::wet::Pending>>,
+    #[cfg(test)]
+    pub defer_edges: bool,
     pull: pull::Rows,
     paper: round::Samples,
     #[cfg(test)]
@@ -186,6 +188,8 @@ impl Raster {
     pub(crate) fn resolve_wet(
         &mut self, surface: &mut impl Surface, brush: &Brush, tool: Tool, alpha: u16,
     ) {
+        #[cfg(test)]
+        if self.defer_edges { return; }
         if let Some(mut pending) = self.wet.take() {
             pending.resolve(self, surface, brush, tool, alpha);
             self.wet = Some(pending);

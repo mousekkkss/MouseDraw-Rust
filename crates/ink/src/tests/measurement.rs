@@ -19,6 +19,7 @@ enum Kernel {
     SplitImageSpans,
     ScalarPacketCore,
     TrialScatter,
+    TrialWet,
 }
 
 thread_local! {
@@ -55,6 +56,10 @@ pub(crate) fn scalar_packet_core() -> bool {
 
 pub(crate) fn trial_scatter() -> bool {
     PREVIOUS.get() == Kernel::TrialScatter
+}
+
+pub(crate) fn trial_wet() -> bool {
+    PREVIOUS.get() == Kernel::TrialWet
 }
 
 fn with_kernel<T>(mode: Kernel, run: impl FnOnce() -> T) -> T {
