@@ -359,6 +359,47 @@ public final class PreviewSmoke extends Instrumentation {
         penPick(sx, sy, blank.left + blank.inkX, blank.top + blank.inkY);
         Frame painted = await(true, f -> f.discRed >= 110 && f.fourStrokes());
         progress(stage, painted.discRed);
+        verifyReusedContact(painted);
+    }
+
+    private void verifyReusedContact(Frame f) throws Exception {
+        // Android's system input dispatcher can repair or reject malformed
+        // sequences before a view sees them. Only this extra check feeds
+        // MotionEvents directly to our own foreground SurfaceView, in local
+        // coordinates. Ordinary stylus, touch and keys still use the system.
+        stage = "reuse_preview";
+        int x = f.width / 2, y = f.probeY();
+        long old = SystemClock.uptimeMillis();
+        point(old, MotionEvent.ACTION_DOWN, true, f.discX(), f.discY(), .6f, true);
+        SystemClock.sleep(20);
+        point(old, MotionEvent.ACTION_MOVE, true, x, y, .7f, true);
+        Frame preview = await(true, p -> p.discPaper >= 110 && p.ringRed >= 40);
+        progress(stage, preview.ringRed);
+
+        stage = "reuse_cancel";
+        point(old, MotionEvent.ACTION_CANCEL, true, x, y, 0, true);
+        Frame cancelled = await(true, p -> p.discRed >= 110 && p.ringRed < 10 && p.fourStrokes());
+        progress(stage, cancelled.discRed);
+
+        stage = "reuse_late";
+        long fresh = SystemClock.uptimeMillis();
+        check(fresh > old);
+        point(fresh, MotionEvent.ACTION_DOWN, true, f.discX(), f.discY(), .5f, true);
+        // Same device, same pointer id, older down time, *later* event time.
+        // Either stale terminal would otherwise abandon the new pickup.
+        point(old, MotionEvent.ACTION_CANCEL, true, f.discX(), f.discY(), 0, true);
+        point(old, MotionEvent.ACTION_UP, true, f.discX(), f.discY(), 0, true);
+        SystemClock.sleep(20);
+        point(fresh, MotionEvent.ACTION_UP, true, x, y, 0, true);
+        Frame white = await(true, p -> p.discPaper >= 110 && p.ringRed < 10 && p.fourStrokes());
+        progress(stage, white.discPaper);
+
+        stage = "reuse_ink";
+        check(white.inkContrast >= 65);
+        penPick(white.left + white.discX(), white.top + white.discY(),
+                white.left + white.inkX, white.top + white.inkY);
+        Frame restored = await(true, p -> p.discRed >= 110 && p.fourStrokes());
+        progress(stage, restored.discRed);
     }
 
     private void penPick(int sx, int sy, int x, int y) {
@@ -747,6 +788,11 @@ public final class PreviewSmoke extends Instrumentation {
     }
 
     private void point(long down, int action, boolean pen, float x, float y, float pressure) {
+        point(down, action, pen, x, y, pressure, false);
+    }
+
+    private void point(long down, int action, boolean pen, float x, float y, float pressure,
+                       boolean local) {
         MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
         props.id = 0;
         props.toolType = pen ? MotionEvent.TOOL_TYPE_STYLUS : MotionEvent.TOOL_TYPE_FINGER;
@@ -777,7 +823,18 @@ public final class PreviewSmoke extends Instrumentation {
                 event.addBatch(now, new MotionEvent.PointerCoords[] { coords }, 0);
                 check(event.getHistorySize() == 2);
             }
-            sendPointerSync(event);
+            if (local) {
+                boolean[] accepted = {false};
+                runOnMainSync(() -> {
+                    Activity owner = activity;
+                    if (owner == null || !owner.hasWindowFocus()) return;
+                    SurfaceView board = surface(owner.getWindow().getDecorView());
+                    accepted[0] = board != null && board.onTouchEvent(event);
+                });
+                check(accepted[0]);
+            } else {
+                sendPointerSync(event);
+            }
         } finally {
             event.recycle();
         }
