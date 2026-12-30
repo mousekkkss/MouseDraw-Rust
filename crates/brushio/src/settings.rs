@@ -220,6 +220,10 @@ fn dynamics(raw: &Value, painter: bool, preset: &mut Preset) -> Dynamics {
 }
 
 fn import_streams(brush: &mut Brush) {
+    // Preserve the source brush itself when switching back from smudge.
+    // Native archives and actions that already store a frozen brush skip
+    // this conversion and retain their original sampling decisions.
+    brush.controls.neutral_smudge = brush.wetness > 0. || brush.hue_jitter > 0.;
     // No change to native archives or explicitly selected samplers. Only
     // retain an automatic choice when there is a roll that can be seen.
     brush.controls.match_sampler_random =

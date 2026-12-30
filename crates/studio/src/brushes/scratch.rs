@@ -54,7 +54,7 @@ impl Trial {
         StrokeSpec {
             // The tryout stores high-precision words, but its input pose
             // follows the depth of the document the user is working on.
-            brush: brush.for_precision(self.sixteen),
+            brush: brush.at_contact(tool, self.sixteen),
             color: rgba(self.rgb),
             tool,
             seed,
@@ -985,6 +985,44 @@ impl Preview {
 }
 
 impl Desk {
+    fn sketch_swatch(&self, dark: bool) -> Swatch {
+        let mut brush = self.brush().clone();
+        brush.size = brush.size.clamp(1., 56.);
+        let rgb = match self.tool {
+            Tool::Brush if dark => [245, 245, 246],
+            Tool::Brush => [50, 54, 60],
+            _ => self.color,
+        };
+        Swatch {
+            brush,
+            tool: self.tool,
+            options: Trial {
+                rgb, bg: self.background, sixteen: self.editor.doc().depth == Depth::Sixteen,
+                seed: 2701, speed: 0.77, tilt: 0., ..Trial::default()
+            },
+            small: true,
+        }
+    }
+
+    /// The gallery worker already coalesces requests by key. A stale cached
+    /// texture from another tool must not stand in for this sample while busy.
+    pub(crate) fn sketch_sample(&mut self, ui: &Ui, rect: Rect) {
+        const KEY: &str = "sketch-quick-sample";
+        if !ui.is_rect_visible(rect) { return; }
+        let dark = ui.visuals().dark_mode;
+        paper(ui, rect, dark, self.tool == Tool::Eraser);
+        let swatch = self.sketch_swatch(dark);
+        let gallery = &mut self.catalogue.preview.gallery;
+        if gallery.get(ui, KEY, &swatch).is_some()
+            && let Some((stored, tex, _)) = gallery.images.get(KEY)
+            && stored.as_ref() == &swatch
+        {
+            let width = rect.width().min(rect.height() * (190. / 42.));
+            let size = vec2(width, width * (42. / 190.));
+            show_image(ui, tex, Rect::from_center_size(rect.center(), size));
+        }
+    }
+
     pub(crate) fn end_tryout(&mut self) {
         self.projection.end_brush_trial();
         self.catalogue.preview.cancel();
@@ -1083,6 +1121,30 @@ mod tests {
             options: Trial::default(),
             small: true,
         }
+    }
+
+    #[test]
+    fn sketch_sample_uses_the_open_slot_and_depth_without_changing_the_real_tip() {
+        let mut d = Desk::new(Default::default(), true, None);
+        d.editor = Editor::new(Document::new(60, 40, Depth::Eight).unwrap());
+        d.color = [197, 75, 11];
+        d.background = [51, 92, 136];
+        for tool in [Tool::Eraser, Tool::Smudge, Tool::Brush] {
+            d.select_tool(tool);
+            d.brush_mut().size = 941.;
+            let before = d.brushes.clone();
+            let request = d.sketch_swatch(false);
+            assert_eq!(request.tool, tool);
+            assert!(!request.options.sixteen && request.small);
+            assert_eq!(request.brush.size, 56.);
+            assert_eq!(request.options.bg, d.background);
+            if tool != Tool::Brush { assert_eq!(request.options.rgb, d.color); }
+            assert_eq!(d.brushes, before);
+        }
+        let light = d.sketch_swatch(false);
+        assert_ne!(light.options.rgb, d.sketch_swatch(true).options.rgb);
+        d.editor = Editor::new(Document::new(60, 40, Depth::Sixteen).unwrap());
+        assert!(d.sketch_swatch(false).options.sixteen);
     }
 
     #[test]

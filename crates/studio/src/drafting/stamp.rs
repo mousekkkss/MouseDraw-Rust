@@ -134,7 +134,7 @@ impl Desk{
         brush.stabilization=0.;
         brush.adaptive_stabilization=false;
         brush.airbrush_hz=0.;
-        let brush=brush.for_precision(self.editor.doc().depth==Depth::Sixteen);
+        let brush=brush.at_contact(self.tool,self.editor.doc().depth==Depth::Sixteen);
         StrokeSpec{brush,tool:self.tool,color:self.color16(),seed:self.seed.wrapping_add(1)}
     }
     pub(super) fn drafting_stamp(&mut self,confirm:bool)->bool{

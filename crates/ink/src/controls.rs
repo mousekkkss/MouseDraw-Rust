@@ -89,6 +89,10 @@ pub struct Controls {
     /// sampler. The working stroke retains only Brush::classic_random.
     #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
     pub match_sampler_random: bool,
+    /// The original smudge contact is a paint-free stencil. Resolve this
+    /// before selecting the walker or consuming the first colour roll.
+    #[serde(skip_serializing_if = "off", serialize_with = "write_extra")]
+    pub neutral_smudge: bool,
 }
 
 fn no_pigment(scales: &[f32; 2]) -> bool {
@@ -138,6 +142,7 @@ impl<'de> Deserialize<'de> for Controls {
                 contact_wash: false,
                 pigment: None,
                 match_sampler_random: false,
+                neutral_smudge: false,
             });
         }
         #[derive(Default, Deserialize)]
@@ -169,6 +174,7 @@ impl<'de> Deserialize<'de> for Controls {
             contact_wash: bool,
             pigment: Option<crate::Pigment>,
             match_sampler_random: bool,
+            neutral_smudge: bool,
         }
         let c = Named::deserialize(d)?;
         Ok(Self {
@@ -188,6 +194,7 @@ impl<'de> Deserialize<'de> for Controls {
             contact_wash: c.contact_wash,
             pigment: c.pigment,
             match_sampler_random: c.match_sampler_random,
+            neutral_smudge: c.neutral_smudge,
         })
     }
 }
@@ -214,6 +221,7 @@ impl Default for Controls {
             contact_wash: false,
             pigment: None,
             match_sampler_random: false,
+            neutral_smudge: false,
         }
     }
 }

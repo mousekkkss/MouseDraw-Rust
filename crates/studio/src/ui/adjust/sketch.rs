@@ -1,0 +1,160 @@
+//! The two sketch dials have independent pages. A popover follows its
+//! original dial, including after the user docks the strip at the bottom.
+use super::*;
+use std::f32::consts::PI;
+
+struct Flyout {
+    at: Pos2,
+    pivot: egui::Align2,
+    width: f32,
+    height: f32,
+}
+impl Flyout {
+    fn new(screen: Rect, ring: Rect) -> Self {
+        let gap = 12.;
+        let width = (screen.width() - 36.).clamp(144., 318.);
+        // The frame contributes 10 points on each side. Keep enough room
+        // around the pen and avoid placing the new surface over its trigger.
+        let left = screen.left() + 6.;
+        let right = (screen.right() - width - 26.).max(left);
+        let x = (ring.center().x - width * 0.5 - 10.).clamp(left, right);
+        let above = ring.top() - gap - screen.top();
+        let below = screen.bottom() - gap - ring.bottom();
+        let (pivot, y, available) = if above.max(below) < 148. {
+            (egui::Align2::LEFT_TOP, screen.top() + 5., screen.height() - 5.)
+        } else if above > below {
+            (egui::Align2::LEFT_BOTTOM, ring.top() - gap, above)
+        } else {
+            (egui::Align2::LEFT_TOP, ring.bottom() + gap, below)
+        };
+        Self { at: pos2(x, y), pivot, width, height: (available - 31.).max(55.) }
+    }
+}
+
+fn row(ui: &mut Ui, title: &str, height: f32) -> Rect {
+    let (_, r) = ui.allocate_space(vec2(ui.available_width(), height));
+    #[cfg(test)]
+    ui.data_mut(|d| d.insert_temp(Id::new(("sketch-adjust", title)), r));
+    #[cfg(not(test))]
+    let _ = title;
+    r
+}
+
+impl Desk {
+    pub(super) fn sketch_adjust_panel(&mut self, ctx: &Context, selected: Binding) {
+        let Some(target) = self.shell.adjust.hits[usize::from(!selected.is_size())]
+            .filter(|hit| hit.kind.current(self) && !hit.rail) else {
+            self.shell.adjust.close();
+            return;
+        };
+        let ring = target.area;
+        let fly = Flyout::new(ctx.screen_rect(), ring);
+        let brush = matches!(selected.code, 259 | 260 | 276);
+        let size = selected.is_size();
+        let id = Id::new(("sketch-adjust-popover", selected.code, size));
+        let area = egui::Area::new(id)
+            .order(Order::Foreground)
+            .pivot(fly.pivot)
+            .fixed_pos(fly.at)
+            .movable(false)
+            .fade_in(false)
+            .sense(Sense::hover());
+        let mut done = false;
+        let mut edit = false;
+        let response = egui::Modal::new(id)
+            .area(area)
+            .backdrop_color(C::TRANSPARENT)
+            .frame(Frame::popup(ctx.style().as_ref()).inner_margin(Margin::same(9)))
+            .show(ctx, |ui| {
+                ui.set_width(fly.width);
+                ui.spacing_mut().item_spacing.y = 3.;
+                let c = color(ui);
+                let controls = egui::ScrollArea::vertical().id_salt("sketch-dials")
+                    .auto_shrink([false, true]).max_height((fly.height - 45.).max(40.));
+                controls.show(ui, |ui| {
+                    if brush {
+                        let sample = row(ui, "试画", 58.);
+                        self.sketch_sample(ui, sample);
+                    }
+                    let name = if size && selected.shape { "线宽" }
+                        else if !size && selected.code == 259 { "笔触不透明度" }
+                        else { selected.label() };
+                    let r = row(ui, name, 44.);
+                    let fx = if size { 1. } else { 100. };
+                    let mut value = selected.get(self) / fx;
+                    let (a, b) = selected.bounds();
+                    let track = cell(r.left(), r.top(), r.width() - 42., r.height());
+                    if control(ui, track, name, &mut value, (a / fx, b / fx), selected.unit(), size).changed() {
+                        selected.set(self, value * fx);
+                    }
+                    let numeric = cell(r.right() - 39., r.top() + 2., 39., 40.);
+                    if c.icon(ui, numeric, "精确数值", Icon::Calculator, 17., false).clicked() {
+                        self.shell.adjust.number = Some(decimal(selected.get(self)));
+                        self.shell.adjust.fresh = true;
+                    }
+                    if !brush { return; }
+                    if size {
+                        let angle = row(ui, "角度", 42.);
+                        let mut value = self.brush().angle;
+                        if control(ui, angle, "角度", &mut value, (-PI, PI), "°", false).changed() {
+                            self.brush_mut().angle = value;
+                        }
+                        if self.tool == Tool::Brush {
+                            let editable = !self.editor.doc().edit_mask && !self.selections.painting();
+                            ui.add_enabled_ui(editable, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("混合模式");
+                                    ui.spacing_mut().interact_size.y = 36.;
+                                    let mode = &mut self.brush_mut().paint_mode;
+                                    egui::ComboBox::from_id_salt("sketch-brush-mode")
+                                        .width(ui.available_width()).selected_text(mode.name())
+                                        .show_ui(ui, |ui| {
+                                            for option in PaintMode::all() {
+                                                ui.selectable_value(mode, option, option.name());
+                                            }
+                                        });
+                                });
+                            });
+                        } else {
+                            self.sketch_stabilizer(ui);
+                        }
+                    } else if self.tool == Tool::Smudge {
+                        let width = ui.available_width();
+                        mix::rows(ui, self.brush_mut(), width, 42.);
+                    } else {
+                        let r = row(ui, "流量", 42.);
+                        control(ui, r, "流量", &mut self.brush_mut().flow, (0.001, 1.), "%", false);
+                        let r = row(ui, "柔软度", 42.);
+                        let mut softness = 1. - self.brush().hardness;
+                        if control(ui, r, "柔软度", &mut softness, (0., 1.), "%", false).changed() {
+                            self.brush_mut().hardness = (1. - softness).clamp(0., 1.);
+                        }
+                        if self.tool == Tool::Brush {
+                            self.sketch_stabilizer(ui);
+                        }
+                    }
+                });
+                let foot = row(ui, "操作", 42.);
+                let close = cell(foot.left(), foot.top(), 42., foot.height());
+                done = c.icon(ui, close, "关闭调节", Icon::X, 17., false).clicked();
+                let settings = cell(foot.right() - 42., foot.top(), 42., foot.height());
+                let right = if brush { settings.left() } else { foot.right() };
+                center(ui, Rect::from_min_max(close.right_top(), pos2(right, foot.bottom())),
+                    selected.title(self), 12.5, c.sub);
+                if brush {
+                    edit = c.icon(ui, settings, "编辑笔刷", Icon::SlidersHorizontal, 17., false).clicked();
+                }
+            });
+        #[cfg(test)]
+        ctx.data_mut(|d| d.insert_temp(Id::new("sketch-dial-window"), response.response.rect));
+        if edit || done || response.should_close() {
+            self.shell.adjust.close();
+            if edit { self.run_command(313); }
+        }
+    }
+
+    fn sketch_stabilizer(&mut self, ui: &mut Ui) {
+        let r = row(ui, "防抖", 42.);
+        control(ui, r, "防抖", &mut self.brush_mut().stabilization, (0., 1.), "%", false);
+    }
+}

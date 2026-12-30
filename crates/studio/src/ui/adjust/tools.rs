@@ -11,7 +11,7 @@ pub(super) struct Binding {
     project: u64,
     brush: Tool,
     layout: Mode,
-    shape: bool,
+    pub(super) shape: bool,
     shape_max: f32,
     pub(super) gradient_layer: Option<(u64, u64)>,
 }

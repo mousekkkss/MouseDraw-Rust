@@ -7,6 +7,7 @@ use egui::{Id, Key, LayerId, Order, Pos2};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 mod tools;
+mod sketch;
 #[cfg(test)]
 mod active_tests;
 use tools::Binding;
@@ -422,6 +423,12 @@ impl Desk {
         };
         if !kind.current(self) {
             self.shell.adjust.close();
+            return;
+        }
+        if self.shell.active_layout == Mode::Sketch && self.shell.adjust.number.is_none()
+            && matches!(kind.kind, Size | Power) && kind.gradient_layer.is_none()
+        {
+            self.sketch_adjust_panel(ctx, kind);
             return;
         }
         let mut done = false;

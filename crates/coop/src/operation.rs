@@ -243,11 +243,14 @@ impl Proposal {
         if base == target {
             return Ok(None);
         }
-        // A preset-only choice was added after INK6. Keep it local and
-        // prove the actual, resolved wire brush against the edited pixels.
+        // Preset-only choices added after INK6 stay local. Validate before
+        // resolving so discarding an inactive knob cannot hide malformed
+        // input. Prove the resolved wire stroke against the edited pixels.
         let stroke = stroke.map(|mut s| {
-            if s.spec.brush.sampling.is_legacy_painter() {
-                s.spec.brush = s.spec.brush.for_precision(before.depth==mousedraw_canvas::Depth::Sixteen);
+            if (s.spec.brush.sampling.is_legacy_painter()
+                || s.spec.brush.controls.match_sampler_random
+                || s.spec.brush.controls.neutral_smudge) && valid_spec(&s.spec) {
+                s.spec.brush = s.spec.brush.at_contact(s.spec.tool,before.depth==mousedraw_canvas::Depth::Sixteen);
             }
             s
         });

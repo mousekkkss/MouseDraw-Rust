@@ -434,7 +434,7 @@ impl Editor {
             lower: (!mask && spec.brush.sample_lower && self.doc.active_index() != Some(0))
                 .then(|| Underlay::new(&self.doc)),
             stroke: Stroke::new(
-                spec.brush.for_precision(self.doc.depth == Depth::Sixteen),
+                spec.brush.at_contact(spec.tool, self.doc.depth == Depth::Sixteen),
                 spec.tool,
                 spec.color,
                 spec.seed,

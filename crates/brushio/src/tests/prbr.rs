@@ -45,6 +45,51 @@ fn imported_screen_curves_retain_the_first_word_of_pressure_ink() {
 }
 
 #[test]
+fn the_original_paint_palette_does_not_change_the_smudge_stencil() {
+    use mousedraw_ink::{Contact, Sampling};
+    let mut raw = simple();
+    assert!(!open(&raw).brush.controls.neutral_smudge);
+    raw["jitter-properties"] = json!({"color-hue":0.25});
+    let prbr = open(&raw);
+    assert!(prbr.brush.controls.neutral_smudge);
+    let saved = serde_json::to_vec(&prbr).unwrap();
+    let saved:Preset = serde_json::from_slice(&saved).unwrap();
+    let mask = saved.for_tool(Tool::Smudge).at_contact(Tool::Smudge, false);
+    assert_eq!(mask.hue_jitter,0.);
+    assert_eq!(saved.for_tool(Tool::Brush).hue_jitter,prbr.brush.hue_jitter);
+    assert!(prbr.brush.hue_jitter>0.);
+    for (wet,hue) in [(0.,0.), (0.5,0.), (0.,45.), (0.5,45.)] {
+        let mut original = json!({
+            "name":"合成湿笔", "tip":"round", "size":24, "flow":1., "hardness":0.65,
+            "wet":wet, "hueJitter":hue, "pressureSize":false, "scatter":0.25
+        });
+        let source = import("legacy.json",&serde_json::to_vec(&original).unwrap()).unwrap().remove(0);
+        let b = source.for_tool(Tool::Smudge);
+        assert_eq!(b, legacy_parameters(&original).unwrap());
+        assert_eq!(b.controls.neutral_smudge,wet>0.||hue>0.);
+        for high in [false,true] {
+            let smudge = b.clone().at_contact(Tool::Smudge,high);
+            assert_eq!((smudge.wetness,smudge.hue_jitter),(0.,0.));
+            assert_eq!(smudge.contact, if high {Contact::Fine} else {Contact::Standard});
+            assert_eq!(smudge.classic_random,!high);
+            for tool in [Tool::Brush,Tool::Eraser] {
+                let live = b.clone().at_contact(tool,high);
+                assert_eq!((live.wetness,live.hue_jitter),(b.wetness,b.hue_jitter));
+                assert_eq!(live.classic_random,wet>0.||!high);
+            }
+        }
+        original["painter"] = json!({"version":1,"enabled":false});
+        let forced = legacy_parameters(&original).unwrap().at_contact(Tool::Smudge,true);
+        assert_eq!(forced.sampling, Sampling::Classic);
+        assert_eq!((forced.wetness,forced.hue_jitter),(0.,0.));
+        original["advanced"] = json!({"enabled":true,"shape":{"enabled":true}});
+        let advanced = legacy_parameters(&original).unwrap().at_contact(Tool::Smudge,true);
+        assert!(!advanced.controls.contact_wash);
+        assert_eq!((advanced.wetness,advanced.hue_jitter),(0.,0.));
+    }
+}
+
+#[test]
 fn random_import_follows_the_actual_sampler_including_tool_overrides() {
     use mousedraw_ink::Sampling;
     let mut raw = simple();

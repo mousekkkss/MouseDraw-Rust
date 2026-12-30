@@ -216,6 +216,64 @@ fn legacy_action_keeps_inactive_material_curves_out_of_both_depths() {
 }
 
 #[test]
+fn native_smudge_actions_freeze_imported_masks_and_preserve_old_choices() {
+    use mousedraw_canvas::{Editor,InkPoint};
+    let source=mousedraw_brushio::legacy_parameters(&json!({
+        "tip":"round","size":14,"hardness":0.6,"pressureSize":false,
+        "smoothing":0,"wet":0.75,"hueJitter":70,"sizeJitter":0.28,
+        "scatter":0.25,"spacing":0.125
+    })).unwrap();
+    let sample=[(12.5,12.5),(18.5,12.5),(23.5,14.5)];
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        let mut base=Document::new(40,27,depth).unwrap();
+        for y in 0..27 {
+            for x in 0..40 {
+                base.active_mut().pixels.row_mut(x,y,40)[0]=[(x*1499) as u16,825,55155,65535];
+            }
+        }
+        let mut pictures=Vec::new();
+        for neutral in [false,true] {
+            let mut b=source.clone();
+            b.controls.neutral_smudge=neutral;
+            b.controls.match_sampler_random=neutral;
+            let spec=StrokeSpec{brush:b.clone(),tool:Tool::Smudge,color:[65535;4],seed:1};
+            let op=json!({"kind":"paint","native":spec,"release":true,
+                "points":[{"x":12.5,"y":12.5,"us":0},{"x":18.5,"y":12.5,"us":3000},
+                         {"x":23.5,"y":14.5,"us":6000}]});
+            if !neutral {
+                assert!(op["native"]["brush"]["controls"].get("neutral_smudge").is_none());
+            }
+            let actual=run(base.clone(),recipe(vec![Step::new("合成涂抹",op.clone())]),
+                Colors::default(),BUDGET,&Context::standalone()).unwrap();
+            if neutral {
+                b.controls.neutral_smudge=false;
+                b.wetness=0.;
+                b.hue_jitter=0.;
+            }
+            let mut direct=Editor::new(base.clone());
+            assert!(direct.begin(StrokeSpec{brush:b.for_precision(depth==Depth::Sixteen),..spec}));
+            let p=|i:usize| InkPoint::new(sample[i].0,sample[i].1,1.,i as u64*3000);
+            direct.push(p(0));
+            direct.push(p(1));
+            assert!(direct.end_at(p(2)));
+            let mut pixels=Vec::new();
+            for y in 0..27 {for x in 0..40 {
+                let px=actual.active_layer().pixels.pixel(x,y);
+                assert_eq!(px,direct.doc().active_layer().pixels.pixel(x,y));
+                pixels.push(px);
+            }}
+            pictures.push(pixels);
+            for field in ["match_sampler_random","neutral_smudge"] {
+                let mut malformed=op.clone();
+                malformed["native"]["brush"]["controls"][field]=json!([true]);
+                assert!(!Step::new("损坏的控制项",malformed).available());
+            }
+        }
+        assert_ne!(pictures[0],pictures[1]);
+    }
+}
+
+#[test]
 fn legacy_paint_scales_once_filters_moves_and_uses_the_true_release() {
     use mousedraw_canvas::{Editor,InkPoint};
     let raw=json!({"size":3,"tip":"round","smoothing":0.5,"spacing":0.2,

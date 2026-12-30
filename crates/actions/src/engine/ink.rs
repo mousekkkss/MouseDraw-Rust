@@ -61,7 +61,8 @@ pub(super) fn supports(v: &Value) -> bool {
     {
         return false;
     }
-    if inputs.get("contact_wash").is_some_and(|flag| !flag.is_boolean()) {
+    if ["contact_wash", "match_sampler_random", "neutral_smudge"].iter()
+        .any(|&k| inputs.get(k).is_some_and(|flag| !flag.is_boolean())) {
         return false;
     }
     if let Some(mix) = inputs.get("pigment") {
@@ -348,7 +349,7 @@ pub(super) fn paint(d: &mut Document, v: &Value, ctx: &Context, budget: usize, i
     let size = spec.brush.size*(sx*sy).sqrt();
     spec.brush.size = if legacy {size.clamp(1.,1200.)} else {size.clamp(0.0625,4096.)};
     if let Some(c) = &mut spec.brush.symmetry_center { c[0]*=sx; c[1]*=sy; }
-    spec.brush = spec.brush.for_precision(d.depth==Depth::Sixteen);
+    spec.brush = spec.brush.at_contact(spec.tool,d.depth==Depth::Sixteen);
     let b = &mut spec.brush;
     let (retained,smooth) = if legacy {
         (0.91*f64::from(std::mem::take(&mut b.stabilization)),

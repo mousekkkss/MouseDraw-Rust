@@ -178,9 +178,9 @@ impl Style {
         !self.bypass && (self.configured & !self.muted & (1 << tab)) != 0
     }
 
-    pub(super) fn trial_classic_random(&self, sixteen: bool) -> bool {
+    pub(super) fn trial_classic_random(&self, tool: Tool, sixteen: bool) -> bool {
         if self.brush.controls.match_sampler_random {
-            self.effective().for_precision(sixteen).classic_random
+            self.effective().at_contact(tool, sixteen).classic_random
         } else {
             self.brush.classic_random
         }
@@ -591,6 +591,22 @@ mod tests {
     }
 
     #[test]
+    fn trial_follows_the_selected_tool_without_mutating_a_wet_preset() {
+        let mut brush = Brush {
+            wetness:0.63, hardness:0.6, hue_jitter:0.5,
+            ..Brush::studio_default(Tool::Brush)
+        };
+        brush.controls.match_sampler_random=true;
+        brush.controls.neutral_smudge=true;
+        let trial=Style::new("合成湿笔".into(),brush.clone());
+        for high in [false,true] {
+            assert_eq!(trial.trial_classic_random(Tool::Smudge,high),!high);
+            assert!(trial.trial_classic_random(Tool::Brush,high));
+            assert_eq!(trial.effective(),brush);
+        }
+    }
+
+    #[test]
     fn trial_streams_follow_active_sampling_until_the_manual_choice_is_saved() {
         let mut cat = Catalogue::new(Path::new(""));
         let key = cat.choices.active[0].clone();
@@ -599,14 +615,14 @@ mod tests {
         brush.size_jitter = 0.125;
         brush.controls.match_sampler_random = true;
         let mut d = open(&mut cat);
-        assert!(d.value.trial_classic_random(false));
-        assert!(!d.value.trial_classic_random(true));
+        assert!(d.value.trial_classic_random(d.tool,false));
+        assert!(!d.value.trial_classic_random(d.tool,true));
         let before = d.value.clone();
         d.value.brush.set_classic_random(true);
         d.record(before, Group::Single, 1.);
-        assert!(d.value.trial_classic_random(true));
+        assert!(d.value.trial_classic_random(d.tool,true));
         d.step(false);
-        assert!(!d.value.trial_classic_random(true));
+        assert!(!d.value.trial_classic_random(d.tool,true));
         assert!(d.value.brush.controls.match_sampler_random);
         d.step(true);
         cat.apply_draft(&d,false).unwrap();

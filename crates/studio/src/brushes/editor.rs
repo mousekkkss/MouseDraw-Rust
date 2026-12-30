@@ -827,6 +827,9 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
         fraction(ui, "涂抹模糊", &mut b.smudge_blur);
         ui.checkbox(&mut b.sample_lower, "采样可见下层");
     }
+    if tool == Tool::Smudge && b.controls.neutral_smudge && matches!(tab, 0 | 2 | 8 | 11) {
+        ui.small("保留原笔的湿度和色相抖动设置，涂抹时只取笔尖遮罩。");
+    }
     match tab {
         0 => {
             ui.horizontal(|ui| {
@@ -992,7 +995,7 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
             }
             ui.checkbox(&mut b.tilt, "倾斜投影");
             heading(ui, b);
-            random_streams(ui, style, cat.preview.trial.sixteen);
+            random_streams(ui, style, tool, cat.preview.trial.sixteen);
         }
         4 | 10 => {
             if tab == 4 {
@@ -1288,9 +1291,9 @@ fn settings(ui: &mut Ui, style: &mut Style, tool: Tool, cat: &mut Catalogue) {
     }
 }
 
-fn random_streams(ui: &mut Ui, style: &mut Style, sixteen: bool) {
+fn random_streams(ui: &mut Ui, style: &mut Style, tool: Tool, sixteen: bool) {
     let mut follow = style.brush.controls.match_sampler_random;
-    let mut classic = style.trial_classic_random(sixteen);
+    let mut classic = style.trial_classic_random(tool, sixteen);
     ui.horizontal_wrapped(|ui| {
         if ui.checkbox(&mut follow, "随机序列随采样方式")
             .on_hover_text("经典分段共用随机序列，专业插值分别计算形状、散布和颜色。")
@@ -1298,7 +1301,7 @@ fn random_streams(ui: &mut Ui, style: &mut Style, sixteen: bool) {
         {
             if follow {
                 style.brush.controls.match_sampler_random = true;
-                classic = style.trial_classic_random(sixteen);
+                classic = style.trial_classic_random(tool, sixteen);
             } else {
                 style.brush.set_classic_random(classic);
             }

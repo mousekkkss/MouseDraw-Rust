@@ -106,7 +106,7 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64) -> Self {
-        let brush=brush.normalized().for_precision(true);
+        let brush=brush.normalized().at_contact(tool,true);
         let closed = (tool != Tool::Smudge && brush.controls.closed_fill)
             .then(|| Box::new(crate::closed::Closed::default()));
         let ribbon = if closed.is_none() {
@@ -671,7 +671,7 @@ impl PreviewSampler {
     }
 
     pub fn new(brush: Brush, tool: Tool, color: Color, seed: u64, size: [u32; 2]) -> Self {
-        let brush = brush.normalized().for_precision(true);
+        let brush = brush.normalized().at_contact(tool, true);
         Self {
             pull: Pull::for_tool(&brush, tool),
             brush,

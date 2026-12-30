@@ -586,19 +586,34 @@ fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
     for y in 0..N {
         doc.active_mut().pixels.row_mut(0, y, N)[..32].fill(pigment([255, 0, 0, 255]));
     }
-    let mut spec = spec(Brush {
+    let base = spec(Brush {
         size: 32.,
         hardness: 0.5,
         spacing: 1. / 32.,
         pressure_size: false,
         ..Brush::studio_default(Tool::Smudge)
     });
-    spec.tool = Tool::Smudge;
+    for (depth,neutral) in [(Depth::Sixteen,false),(Depth::Eight,true),(Depth::Sixteen,true)] {
+    doc.depth=depth;
     for flow in [1., 0.375, 0.] {
-    spec.brush.set_smudge_flow(flow);
+    let mut source=base.clone();
+    source.tool=Tool::Smudge;
+    source.brush.set_smudge_flow(flow);
+    if neutral {
+        source.brush.wetness=0.8;
+        source.brush.hue_jitter=0.6;
+        source.brush.controls.match_sampler_random=true;
+        source.brush.controls.neutral_smudge=true;
+    }
+    let mut spec=source.clone();
+    if neutral {
+        spec.brush=spec.brush.at_contact(spec.tool,depth==Depth::Sixteen);
+        assert!(!spec.brush.uses_liquid());
+        assert_eq!(spec.brush.classic_random,depth==Depth::Eight);
+    }
     let mut line = PreviewSampler::new(spec.brush.clone(), spec.tool, spec.color, spec.seed, [N, N]);
     let mut truth = Editor::new(doc.clone());
-    assert!(truth.begin(spec.clone()));
+    assert!(truth.begin(source));
     let mut contacts = Vec::new();
     for p in [
         InkPoint::new(31.5, 32.5, 1., 1000),
@@ -622,9 +637,10 @@ fn soft_smudge_groups_match_the_word_renderer_across_the_entire_drag() {
             let expected = mousedraw_canvas::rgba8(truth.doc().active_layer().pixels.pixel(x, y));
             for k in 0..4 {
                 assert!(drawn[k].abs_diff(expected[k]) <= 2,
-                    "flow {flow} at {x},{y} preview {drawn:?} vs words {expected:?}");
+                    "{depth:?} neutral={neutral} flow={flow} at {x},{y} preview {drawn:?} vs words {expected:?}");
             }
         }
+    }
     }
     }
 }

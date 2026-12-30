@@ -22,6 +22,71 @@ fn split(span: usize) -> Grid {
 }
 
 #[test]
+fn neutral_stencil_preserves_dry_transport_and_the_classic_scatter_sequence() {
+    use crate::{Contact,Sampling};
+    let mut raw = Brush {
+        size: 10., hardness: 0.63, spacing: 0.125, pressure_size: false,
+        wetness: 0.73, hue_jitter: 0.8, size_jitter: 0.4, scatter: 0.5,
+        count: 2, angle_jitter: 1., classic_random: true,
+        ..Brush::studio_default(Tool::Smudge)
+    };
+    raw.controls.neutral_smudge = true;
+    raw.controls.match_sampler_random = true;
+    let render = |brush:Brush| {
+        let mut grid = split(5);
+        let mut pen = Stroke::new(brush.clone(), Tool::Smudge, INK, 1);
+        let mut live = PreviewSampler::new(brush, Tool::Smudge, INK, 1, grid.size());
+        let (mut actual, mut preview) = (vec![],vec![]);
+        for p in [point(31.5,20.5), point(33.5,20.5), point(37.5,22.5)] {
+            pen.push_into(p,&mut grid,&mut actual);
+            live.push_into(p,&mut preview);
+        }
+        let up = point(39.5,22.5);
+        pen.finish_at_into(up,&mut grid,&mut actual);
+        live.finish_at_into(up,&mut preview);
+        assert_eq!(actual,preview);
+        assert_ne!(grid.pixels,split(5).pixels);
+        (actual,grid.pixels)
+    };
+    for high in [false,true] {
+        let mask = raw.clone().at_contact(Tool::Smudge,high);
+        let brush = raw.clone().at_contact(Tool::Brush,high);
+        assert_eq!((brush.wetness,brush.hue_jitter),(0.73,0.8));
+        assert_eq!(brush.sampling,Sampling::Classic);
+        assert_eq!(mask.sampling,if high { Sampling::Native } else { Sampling::Classic });
+        assert_eq!(mask.contact,if high { Contact::Fine } else { Contact::Standard });
+        assert_eq!(mask.classic_random,!high);
+        assert_eq!((mask.wetness,mask.hue_jitter),(0.,0.));
+        assert!(!mask.controls.neutral_smudge);
+        assert_eq!(mask,mask.clone().at_contact(Tool::Smudge,!high));
+        let dry = Brush{wetness:0.,hue_jitter:0.,..raw.clone()}.for_precision(high);
+        let expected = render(dry);
+        let actual = render(mask);
+        assert_eq!(actual,expected);
+        if high {
+            assert_eq!(render(raw.clone()),expected);
+        } else {
+            // Roll five drives the second diameter. A colour roll before it
+            // would displace every subsequent scattered contact.
+            let roll = |v:u32| (f64::from(v) / 4294967296.) as f32;
+            let second = actual.0[1];
+            assert!((second.radius-5.*(1.-0.4*roll(2398689233))).abs()<0.00002);
+            assert!((second.x-31.5-5.*(2.*roll(745495504)-1.)).abs()<0.00002);
+        }
+        // Earlier native presets already stored the independent sampling
+        // rules and must retain the authored wet/hue behaviour.
+        let mut old = raw.clone();
+        old.controls.neutral_smudge = false;
+        let old = serde_json::to_value(old).unwrap();
+        assert!(old["controls"].get("neutral_smudge").is_none());
+        let old:Brush = serde_json::from_value(old).unwrap();
+        let old = old.at_contact(Tool::Smudge, high);
+        assert_eq!(old,brush);
+        assert_ne!(render(old).0[1].x,actual.0[1].x);
+    }
+}
+
+#[test]
 fn separate_smear_flow_changes_gain_only_and_never_reapplies_an_old_multiplier() {
     for high in [false, true] {
         for round in [false, true] {

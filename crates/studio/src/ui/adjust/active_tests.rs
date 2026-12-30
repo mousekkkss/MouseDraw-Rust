@@ -26,6 +26,80 @@ fn send(d: &mut Desk, at: Pos2, phase: Phase) {
 
 fn power(d: &Desk) -> f32 { Binding::for_desk(d, Power).unwrap().get(d) }
 
+fn tap(d: &mut Desk, p: Pos2) {
+    send(d, p, Phase::Down);
+    let _ = d.run(Duration::from_secs_f64(d.now + 0.016));
+    send(d, p, Phase::Up);
+    settle(d);
+}
+
+fn sketch_panel(d: &mut Desk, index: usize, above: bool) -> Rect {
+    settle(d);
+    let ring = d.shell.adjust.hits[index].unwrap().area;
+    tap(d, ring.center());
+    assert!(d.shell.adjust.modal());
+    let panel = d.context.data_mut(|m| m.get_temp::<Rect>(Id::new("sketch-dial-window"))).unwrap();
+    assert!(d.context.screen_rect().contains_rect(panel), "clipped {panel:?}");
+    assert!(if above { panel.bottom() < ring.top() } else { panel.top() > ring.bottom() },
+        "covered ring {ring:?} with {panel:?}");
+    panel
+}
+
+fn sketch_row(d: &Desk, name: &str) -> Option<Rect> {
+    d.context.data_mut(|m| m.get_temp::<Rect>(Id::new(("sketch-adjust", name))))
+}
+
+#[test]
+fn sketch_dials_follow_the_strip_and_expose_distinct_live_controls() {
+    let mut d = tablet(Mode::Sketch);
+    d.brush_mut().angle = 0.;
+    let revision = d.editor.revision();
+    let top = sketch_panel(&mut d, 0, false);
+    assert!(sketch_row(&d, "柔软度").is_none());
+    let angle = sketch_row(&d, "角度").unwrap();
+    assert!(top.contains_rect(angle));
+    tap(&mut d, angle.center() - vec2(42., 0.));
+    assert!(d.brush().angle < -0.4);
+    assert_eq!(d.editor.revision(), revision);
+    let foot = sketch_row(&d, "操作").unwrap();
+    tap(&mut d, foot.left_center() + vec2(21., 0.));
+    assert!(!d.shell.adjust.modal());
+
+    let mut d = tablet(Mode::Sketch);
+    d.size = [1440, 900];
+    d.shell.options.header = Some([0.28, 1.]);
+    d.select_tool(Tool::Eraser);
+    d.brush_mut().hardness = 0.9;
+    let ink = d.brushes[slot(Tool::Brush)].clone();
+    let bottom = sketch_panel(&mut d, 1, true);
+    assert!(sketch_row(&d, "角度").is_none());
+    assert!(sketch_row(&d, "防抖").is_none());
+    let soft = sketch_row(&d, "柔软度").unwrap();
+    assert!(bottom.contains_rect(soft));
+    tap(&mut d, soft.center());
+    assert!((0.35..0.7).contains(&d.brush().hardness));
+    assert_eq!(d.brushes[slot(Tool::Brush)], ink);
+    assert!(!d.editor.can_undo());
+}
+
+#[test]
+fn sketch_smudge_mixes_only_the_smudge_slot_and_outside_tap_does_not_draw() {
+    let mut d = tablet(Mode::Sketch);
+    d.select_tool(Tool::Smudge);
+    let before = d.brush().sample_lower;
+    let ink = d.brushes[slot(Tool::Brush)].clone();
+    let window = sketch_panel(&mut d, 1, false);
+    let hit = d.context.read_response(Id::new(("smudge-mixture", "采样可见下层"))).unwrap();
+    assert!(window.contains_rect(hit.interact_rect));
+    assert!(hit.interact_rect.height() >= 36.);
+    tap(&mut d, hit.interact_rect.center());
+    assert_ne!(d.brush().sample_lower, before);
+    assert_eq!(d.brushes[slot(Tool::Brush)], ink);
+    tap(&mut d, pos2(342., 614.));
+    assert!(!d.shell.adjust.modal());
+    assert!(!d.editor.drawing() && !d.editor.can_undo());
+}
+
 #[test]
 fn the_smallest_outline_is_visible_and_drags_by_tenths_without_shift() {
     for layout in [Mode::Float, Mode::Sketch] {

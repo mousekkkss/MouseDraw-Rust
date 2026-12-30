@@ -63,7 +63,7 @@ impl Brush {
             || self.rolls_unmixed_background()
             || self.controls.contact_wash
             || self.controls.pigment.is_some()
-            || self.controls.match_sampler_random
+            || self.controls.match_sampler_random || self.controls.neutral_smudge
             || self.dual.as_ref().is_some_and(|d| d.independent.is_some())
             || self.classic_wash() || self.pressure_high < (self.pressure_low + 0.02).min(1.) {
             return false;
@@ -159,10 +159,24 @@ impl Brush {
         self.classic_random = enabled;
     }
 
+    /// Compatibility helper for callers preparing a regular painting brush.
+    /// Call at_contact for smudging or when the tool isn't known in advance.
+    pub fn for_precision(self, sixteen: bool) -> Self {
+        self.at_contact(crate::Tool::Brush, sixteen)
+    }
+
     /// Resolve a temporary stroke copy. The original preset retains its source
-    /// semantics, including when switching from a 16-bit to an 8-bit document.
-    /// Repeating this on an already resolved copy is a no-op.
-    pub fn for_precision(mut self, sixteen: bool) -> Self {
+    /// semantics across tools and document depths. Repeating this on an
+    /// already resolved copy is a no-op.
+    pub fn at_contact(mut self, tool: crate::Tool, sixteen: bool) -> Self {
+        if std::mem::take(&mut self.controls.neutral_smudge) && tool == crate::Tool::Smudge {
+            // The old stencil had neither colour jitter nor a wet reservoir.
+            // Wetness vetoes fine coverage and hue consumes shared RNG draws
+            // even though the visible output uses only the stencil's alpha.
+            self.wetness = 0.;
+            self.hue_jitter = 0.;
+            self.controls.contact_wash = false;
+        }
         // The automatic switch is not a dynamic effect. Remove it before
         // inspecting the remaining controls, then freeze the chosen streams
         // when the sampler is known. INK6 transmits just the existing bool.

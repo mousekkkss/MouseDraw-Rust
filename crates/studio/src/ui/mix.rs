@@ -48,30 +48,35 @@ pub(super) fn button(ui: &mut Ui, bounds: Rect, brush: &mut Brush) -> bool {
             ui.memory_mut(|m| m.close_popup());
         }
         ui.separator();
-        let mut flow = brush.smudge_flow();
-        for (title, value) in [
-            ("模糊", &mut brush.smudge_blur),
-            ("拉色", &mut brush.drag),
-            ("流动", &mut flow),
-        ] {
-            let (_, row) = ui.allocate_space(vec2(width, side.max(36.)));
-            let area = row.shrink2(vec2(6., 0.));
-            control(ui, area, title, value, (0., 1.), "%", false);
-        }
-        if flow != brush.smudge_flow() {
-            brush.set_smudge_flow(flow);
-        }
-        let (_, row) = ui.allocate_space(vec2(width, side));
-        let check = ui.interact(row, key("采样可见下层"), Sense::click());
-        if check.clicked() { brush.sample_lower = !brush.sample_lower; }
-        if check.hovered() { ui.painter().rect_filled(row, 4., c.hover); }
-        let box_rect = cell(row.left() + 7., row.center().y - 8., 16., 16.);
-        ui.painter().rect(box_rect, 3.,
-            if brush.sample_lower { c.accent } else { c.field },
-            Stroke::new(1., c.edge), StrokeKind::Inside);
-        if brush.sample_lower { glyph(ui, box_rect, Icon::Check, 13., c.sheet); }
-        label(ui, cell(row.left() + 31., row.top(), width - 36., side),
-            "采样可见下层", 13., c.text);
+        rows(ui, brush, width, side);
     });
     trigger.clicked()
+}
+
+pub(super) fn rows(ui: &mut Ui, brush: &mut Brush, width: f32, side: f32) {
+    let mut flow = brush.smudge_flow();
+    for (title, value) in [
+        ("模糊", &mut brush.smudge_blur),
+        ("拉色", &mut brush.drag),
+        ("流动", &mut flow),
+    ] {
+        let (_, row) = ui.allocate_space(vec2(width, side.max(36.)));
+        let area = row.shrink2(vec2(6., 0.));
+        control(ui, area, title, value, (0., 1.), "%", false);
+    }
+    if flow != brush.smudge_flow() {
+        brush.set_smudge_flow(flow);
+    }
+    let c = color(ui);
+    let (_, row) = ui.allocate_space(vec2(width, side));
+    let check = ui.interact(row, key("采样可见下层"), Sense::click());
+    if check.clicked() { brush.sample_lower = !brush.sample_lower; }
+    if check.hovered() { ui.painter().rect_filled(row, 4., c.hover); }
+    let box_rect = cell(row.left() + 7., row.center().y - 8., 16., 16.);
+    ui.painter().rect(box_rect, 3.,
+        if brush.sample_lower { c.accent } else { c.field },
+        Stroke::new(1., c.edge), StrokeKind::Inside);
+    if brush.sample_lower { glyph(ui, box_rect, Icon::Check, 13., c.sheet); }
+    label(ui, cell(row.left() + 31., row.top(), width - 36., side),
+        "采样可见下层", 13., c.text);
 }

@@ -1196,6 +1196,61 @@ fn automatic_jitter_sends_only_the_frozen_ink6_choice_after_depth_resolution() {
 }
 
 #[test]
+fn smudge_freezes_a_neutral_mask_before_ink6_and_falls_back_for_scatter() {
+    for depth in [Depth::Eight,Depth::Sixteen] {
+        for scatter in [false,true] {
+            let mut doc=Document::new(256,128,depth).unwrap();
+            for y in 12..32 {
+                for x in 8..40 {
+                    doc.active_mut().pixels.row_mut(x,y,256)[0]=[(x*1303) as u16,177,13015,65535];
+                }
+            }
+            let mut raw=stroke(111,20.5);
+            raw.spec.tool=Tool::Smudge;
+            raw.spec.brush=Brush {
+                size:16., hardness:0.65, pressure_size:false, spacing:0.03125,
+                wetness:0.7, hue_jitter:0.4, scatter:if scatter {0.2} else {0.},
+                ..Brush::studio_default(Tool::Smudge)
+            }.normalized();
+            raw.spec.brush.controls.neutral_smudge=true;
+            raw.points=vec![InkPoint::new(19.5,20.5,1.,1000),InkPoint::new(22.5,20.5,1.,3000)];
+            raw.up=Some(InkPoint::new(24.5,20.5,1.,5000));
+            assert!(!raw.portable());
+            assert!(postcard::to_allocvec(&raw).is_err());
+            assert!(postcard::to_allocvec(&raw.spec.brush.controls).is_err());
+            let mut dry=raw.clone();
+            dry.spec.brush.controls.neutral_smudge=false;
+            dry.spec.brush.hue_jitter=0.;
+            dry.spec.brush.wetness=0.;
+            dry.spec.brush=dry.spec.brush.for_precision(depth==Depth::Sixteen);
+            let expected=fingerprint(&dry.apply(&doc).unwrap());
+            assert_ne!(expected,fingerprint(&doc));
+            assert_eq!(expected,fingerprint(&raw.apply(&doc).unwrap()));
+            let mut h=host(doc);
+            let mut sender=attach(&mut h,5);
+            let mut peer=attach(&mut h,6);
+            ink(&mut sender,raw);
+            let message=wire(sender.drain().pop().unwrap());
+            let Body::Offer(_,ops)=&message.body else { panic!("expected a stroke") };
+            assert_eq!(ops.len(),1);
+            match &ops[0].action {
+                Action::Ink(replay) => {
+                    assert!(!scatter);
+                    assert_eq!(postcard::to_allocvec(&**replay).unwrap(),postcard::to_allocvec(&dry).unwrap());
+                }
+                Action::Tiles(_) => assert!(scatter),
+            }
+            h.receive(5,message).unwrap();
+            settle(&mut h,&mut sender);
+            settle(&mut h,&mut peer);
+            equal(&h,&sender);
+            equal(&h,&peer);
+            assert_eq!(fingerprint(h.doc()),expected);
+        }
+    }
+}
+
+#[test]
 fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_tiles() {
     use mousedraw_ink::{Controls, Curve, InputSource};
     let mut draw = stroke(6, 24.);
@@ -1223,6 +1278,9 @@ fn eleven_ink6_controls_stay_positional_and_head_curves_travel_as_authoritative_
     c.match_sampler_random = true;
     assert!(postcard::to_allocvec(c).is_err());
     c.match_sampler_random = false;
+    c.neutral_smudge = true;
+    assert!(postcard::to_allocvec(c).is_err());
+    c.neutral_smudge = false;
     c.pigment = Some(mousedraw_ink::Pigment {
         mode:mousedraw_ink::blend::Blend::Multiply, ..Default::default()
     });
